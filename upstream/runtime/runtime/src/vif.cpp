@@ -10,7 +10,6 @@
 #include "ps2/state.hpp"
 
 #include <algorithm>
-#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -30,9 +29,9 @@ constexpr std::uint32_t kCaptureSetupWords = 7 * 4;
 
 struct Unit {
     std::uint32_t stat = 0, err = 0, mark = 0, cycle = 0, mode = 0, num = 0, mask = 0, code = 0;
-    std::uint32_t itops = 0, base = 0, ofst = 0, tops = 0, itop = 0, top = 0, vu_addr = 0;
+    std::uint32_t itops = 0, base = 0, ofst = 0, tops = 0, itop = 0, top = 0;
     std::uint32_t row[4] = {}, col[4] = {};
-    bool dbf = false, stalled = false, vu_pending = false;
+    bool dbf = false, stalled = false;
     std::vector<std::uint32_t> pending;
 };
 
@@ -41,29 +40,15 @@ constexpr std::uint32_t kStatMrk = 0x40u, kStatVis = 0x400u, kStatInt = 0x800u;
 constexpr std::uint32_t kFifoWords[2] = {16u, 32u};
 
 Unit g_units[2];
-Unit g_vu_side;
-// How many programs VIF1 started on VU1, and how many of those it held back until the UNPACKs behind the MSCAL were done (run_vu).
-// Only the thread that really runs VU1 counts; the emulation thread's shadow copy does not.
-std::atomic<std::uint64_t> g_vu_starts{0}, g_vu_held{0};  // one writer (the thread that runs VU1), read at the end of a run and in a report
-void count_up(std::atomic<std::uint64_t> &n) { n.store(n.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }
-// PS2_VIF_DEFER=0 starts every program at its MSCAL, as before the deferral (public pull request 64) was added: a way to tell whether
-// a game's trouble comes from it.
-bool defer_enabled() {
-    static const bool on = [] {
-        const char *e = std::getenv("PS2_VIF_DEFER");
-        return !(e && e[0] == '0');
-    }();
-    return on;
-}
+Unit g_ingress;
 std::uint64_t g_commands[2][128];
-std::uint8_t g_dry_run[16384];
 
-bool on_vu_thread() { return gs::queue::role() == gs::queue::Role::Vu; }
-bool shadow(int unit) { return unit == 1 && gs::queue::vu_active() && !on_vu_thread(); }
-Unit &state(int unit) { return unit == 1 && on_vu_thread() ? g_vu_side : g_units[unit]; }
+bool on_ingress_thread() { return gs::queue::role() == gs::queue::Role::Ingress; }
+bool shadow(int unit) { return unit == 1 && gs::queue::ingress_active() && !on_ingress_thread(); }
+Unit &state(int unit) { return unit == 1 && on_ingress_thread() ? g_ingress : g_units[unit]; }
 
 // The last 8 commands a unit decoded, for the log when a unit loses its place in the stream (a float or a vertex read as a command).
-// Three slots: VIF0, VIF1 and VIF1's copy on the VU thread. Not part of the save state. Per command the cost is three stores.
+// Three slots: VIF0, VIF1 and VIF1's copy on the ingress thread. Not part of the save state. Per command the cost is three stores.
 struct Seen {
     std::uint32_t cmd = 0, words = 0;
     std::uint64_t at = 0;  // the command's place in the stream, counted in words from the last reset
@@ -74,9 +59,9 @@ struct History {
     std::uint64_t received = 0, unknown = 0;
 };
 History g_hist[3];
-constexpr const char *kLabel[3] = {"vif0", "vif1", "vif1/vu"};
+constexpr const char *kLabel[3] = {"vif0", "vif1", "vif1/ingress"};
 
-int hist_index(int unit) { return unit == 1 && on_vu_thread() ? 2 : unit; }
+int hist_index(int unit) { return unit == 1 && on_ingress_thread() ? 2 : unit; }
 
 const char *command_name(std::uint32_t cmd) {
     const std::uint32_t op = (cmd >> 24) & 0x7Fu;
@@ -138,9 +123,6 @@ void note_unknown(int unit, std::uint32_t cmd) {
     }
 }
 
-std::uint8_t *vu_data(int unit) { return unit ? g_vu1_mem : g_vu0_mem; }
-std::uint32_t vu_qwords(int unit) { return unit ? 1024u : 256u; }
-
 std::uint32_t element_bits(std::uint32_t vl) {
     switch (vl) {
     case 0: return 32;
@@ -175,45 +157,21 @@ std::uint32_t unpack_words(std::uint32_t cmd, const Unit &u, std::uint32_t num) 
     return (data * bits + 31) / 32;
 }
 
-// What run() works out once per call instead of once per command: which copy of the unit it is (the vector thread keeps its own,
-// g_vu_side) and whether it is the emulation thread only following VIF1 (shadow). Each of the two asks a function in another file.
+// The ingress consumer has its own VIF1 cursor; the EE copy retains
+// synchronous MMIO status and interrupt stalls of the transport.
 struct Ctx {
     Unit &u;
-    bool vu_thread;
+    bool ingress_thread;
     bool dry;
 };
 
-void flush_vu(int unit) {
-    if (unit != 1) return;
-    Unit &u = state(1);
-    if (!u.vu_pending) return;
-    u.vu_pending = false;
-    if (shadow(1)) return;
-    vu::set_tops(u.top, u.itop);
-    vu::run(1, u.vu_addr);
-}
-
-void run_vu(int unit, std::uint32_t address, const Ctx &c) {
-    Unit &u = c.u;
-    if (unit == 1) {
-        flush_vu(1);
-        u.top = u.tops;
-        u.itop = u.itops;
-        u.dbf = !u.dbf;
-        u.tops = u.base + (u.dbf ? u.ofst : 0);
-        if (!c.dry) count_up(g_vu_starts);
-        if (u.ofst != 0 && defer_enabled()) {
-            if (!c.dry) count_up(g_vu_held);
-            u.vu_pending = true;
-            u.vu_addr = address;
-            return;
-        }
-        if (c.dry) return;
-        vu::set_tops(u.top, u.itop);
-    } else {
-        u.itop = u.itops;  // VU0 reads it from here (vif::itop); VU1's TOP and ITOP are not VU0's to change
-    }
-    vu::run(unit, address);
+// VIF1 remains the ordered texture/material transport. Geometry is authored
+// by the native scene owners before this boundary; no vector machine exists.
+[[noreturn]] void retired_geometry_command(std::uint32_t command) {
+    char message[128];
+    std::snprintf(message,sizeof message,
+        "Native scene received retired VU1 command 0x%08X",command);
+    throw std::runtime_error(message);
 }
 
 #if defined(__SSE4_1__)
@@ -410,20 +368,14 @@ void unpack_strided_qwords(std::uint8_t *mem, std::uint32_t wrap, std::uint32_t 
     unpack_linear_qwords(mem, wrap, addr, bytes, num);
 }
 
-void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &c) {
+void unpack(std::uint32_t cmd, const std::uint32_t *data, const Ctx &c) {
     Unit &u = c.u;
-    const bool dry = c.dry;
-    if (dry && u.mode < 2) {
-        u.num = 0;
-        return;
-    }
     const std::uint32_t vn = (cmd >> 26) & 3u, vl = (cmd >> 24) & 3u;
     const bool masked = (cmd >> 28) & 1u;
     const bool usn = (cmd >> 14) & 1u;
     std::uint32_t num = (cmd >> 16) & 0xFFu;
     if (!num) num = 256;
     std::uint32_t addr = cmd & 0x3FFu;
-    if (unit == 1 && ((cmd >> 15) & 1u)) addr += u.tops;
     const std::uint32_t wl = write_length(u), cl = cycle_length(u, wl);
     const std::uint32_t components = vn + 1;
     const std::uint32_t bits = element_bits(vl);
@@ -438,8 +390,8 @@ void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &c
         return raw;
     };
     std::uint32_t cycle = 0;
-    std::uint8_t *mem = dry ? g_dry_run : vu_data(unit);
-    const std::uint32_t wrap = vu_qwords(unit);
+    std::uint8_t *mem = g_vu0_mem;
+    constexpr std::uint32_t wrap = 256;
     if (!masked && !(wl > cl) && !(vn == 3 && vl == 3)) {
         const auto *bytes = reinterpret_cast<const std::uint8_t *>(data);
         if (vn == 3 && vl == 0 && u.mode == 0 && (cl == wl || (num >= 8 && num <= wl)))
@@ -513,20 +465,12 @@ std::uint32_t data_words(std::uint32_t cmd, const Unit &u) {
 void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &c, const ReadbackSlice *capture = nullptr) {
     Unit &u = c.u;
     const std::uint32_t op = (cmd >> 24) & 0x7Fu, imm = cmd & 0xFFFFu, num = (cmd >> 16) & 0xFFu;
-    if (unit == 1 && u.vu_pending) {
-        const bool skipping = (u.cycle & 0xFFu) > write_length(u);
-        const bool keep = op == 0x00 || op == 0x01 ||
-                          ((op == 0x05 || op == 0x20 || op == 0x30 || op == 0x31) && skipping) ||
-                          ((op & 0x60u) == 0x60u && skipping && ((cmd >> 15) & 1u) && u.ofst != 0);
-        if (!keep) flush_vu(1);
-    }
     u.code = cmd;
-    if (!c.vu_thread) ++g_commands[unit][op];
+    if (!c.ingress_thread) ++g_commands[unit][op];
     switch (op) {
     case 0x00: break;
     case 0x01:
         u.cycle = imm;
-        if (unit == 1 && u.vu_pending && (u.cycle & 0xFFu) <= write_length(u)) flush_vu(1);
         break;
     case 0x02: u.ofst = imm & 0x3FFu; u.dbf = false; u.tops = u.base; break;
     case 0x03: u.base = imm & 0x3FFu; break;
@@ -535,15 +479,16 @@ void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &
     case 0x06: gif::set_path3_masked((imm >> 15) & 1u); break;
     case 0x07: u.mark = imm; u.stat |= kStatMrk; break;
     case 0x10: case 0x11: case 0x13: break;
-    case 0x14: case 0x15: run_vu(unit, imm * 8u, c); break;
-    case 0x17: run_vu(unit, c.dry ? 0u : vu::tpc(unit), c); break;
+    case 0x14: case 0x15:
+        u.itop=u.itops; vu::run(imm*8u); break;
+    case 0x17:
+        u.itop=u.itops; vu::run(vu::tpc()); break;
     case 0x20: u.mask = data[0]; break;
     case 0x30: std::memcpy(u.row, data, 16); break;
     case 0x31: std::memcpy(u.col, data, 16); break;
     case 0x4A: {
-        if (c.dry) break;
-        std::uint8_t *code = unit ? g_vu1_code : g_vu0_code;
-        const std::uint32_t size = unit ? 16384u : 4096u;
+        std::uint8_t *code = g_vu0_code;
+        constexpr std::uint32_t size = 4096;
         const std::uint32_t count = num ? num : 256u;
         const std::uint32_t at = (imm * 8u) & (size - 1);
         const std::uint32_t bytes = count * 8u;
@@ -587,7 +532,7 @@ void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &
             pages|=upload(at,src,head);
             if(bytes!=head) pages|=upload(0,src+head,bytes-head);
         }
-        if (pages) vu::code_changed(unit, pages);
+        if (pages) vu::code_changed(pages);
         break;
     }
     case 0x50: case 0x51:
@@ -596,19 +541,18 @@ void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &
         else gif::transfer(2, reinterpret_cast<const std::uint8_t *>(data), imm ? imm : 0x10000u);
         break;
     default:
-        if ((op & 0x60u) == 0x60u) unpack(unit, cmd, data, c);
+        if ((op & 0x60u) == 0x60u) unpack(cmd, data, c);
         else note_unknown(unit, cmd);
         break;
     }
     if ((cmd & 0x80000000u) && !(u.err & 1u)) {
-        flush_vu(unit);
         // The interrupt bit raises INT and stalls the unit before the next command, except on MARK, which only raises INT.
         u.stat |= kStatInt;
         if (op != 0x07) {
             u.stat |= kStatVis;
             u.stalled = true;
         }
-        if (!c.vu_thread) hw::intc_raise(4u + static_cast<unsigned>(unit));
+        if (!c.ingress_thread) hw::intc_raise(4u + static_cast<unsigned>(unit));
     }
 }
 
@@ -624,14 +568,18 @@ void decode(int unit, std::uint32_t cmd) {
 
 // `base` is the stream position of words[0], for the history.
 std::size_t run(int unit, const std::uint32_t *words, std::size_t count, std::uint64_t base) {
-    const bool vu_thread = on_vu_thread();
-    const bool side = unit == 1 && vu_thread;  // the vector thread's own copy of VIF1
-    const Ctx c{side ? g_vu_side : g_units[unit], vu_thread, unit == 1 && gs::queue::vu_active() && !vu_thread};
+    const bool ingress_thread = on_ingress_thread();
+    const bool side = unit == 1 && ingress_thread;  // the ingress thread's own copy of VIF1
+    const Ctx c{side ? g_ingress : g_units[unit], ingress_thread, unit == 1 && gs::queue::ingress_active() && !ingress_thread};
     Unit &u = c.u;
     History &h = g_hist[side ? 2 : unit];
     std::size_t pos = 0;
     while (pos < count && !u.stalled) {
         const std::uint32_t cmd = words[pos];
+        const auto op=(cmd>>24)&0x7fu;
+        if (unit == 1 && (op == 0x14 || op == 0x15 || op == 0x17 ||
+                op == 0x4a || (op & 0x60u) == 0x60u))
+            retired_geometry_command(cmd);
         const std::size_t start = pos + 1;
         const std::uint32_t need = data_words(cmd, u);
         if (start + need > count) {
@@ -646,13 +594,12 @@ std::size_t run(int unit, const std::uint32_t *words, std::size_t count, std::ui
 }
 
 void retire_capture_setup(const std::uint32_t *words, const ReadbackSlice &slice) {
-    const bool vu_thread = on_vu_thread();
-    const Ctx c{state(1), vu_thread, shadow(1)};
+    const Ctx c{state(1), on_ingress_thread(), shadow(1)};
     auto &h = g_hist[hist_index(1)];
     const auto base = h.received;
     h.received += kCaptureSetupWords;
     // The DMA owner authenticated this complete VIF sequence. Execute its
-    // state, VU flush and DIRECT effects in the same original order.
+    // state and DIRECT effects in the same original order.
     for (unsigned i = 0; i < 3; ++i) {
         h.last[h.head++ & 7u] = {words[i], 0, base + i};
         execute(1, words[i], nullptr, c);
@@ -672,11 +619,14 @@ void process(int unit) {
 
 void reset() {
     for (Unit &u : g_units) u = Unit{};
-    for (History &h : g_hist) h = History{};
+    for (unsigned i=0;i<2;++i) g_hist[i]=History{};
+    if (gs::queue::ingress_active() && !on_ingress_thread())
+        gs::queue::ingress().post(gs::queue::kIngressReset,0,0,nullptr,0);
+    else reset_ingress();
 }
 
-void reset_vu_side() {
-    g_vu_side = Unit{};
+void reset_ingress() {
+    g_ingress = Unit{};
     g_hist[2] = History{};
 }
 
@@ -689,28 +639,8 @@ void stats() {
             if (g_commands[u][op]) std::fprintf(stderr, " %02X:%llu", op, static_cast<unsigned long long>(g_commands[u][op]));
         std::fprintf(stderr, "\n");
     }
-    if (const std::uint64_t held = g_vu_held.load(std::memory_order_relaxed))
-        std::fprintf(stderr, "[vif1] %llu programs started on VU1, %llu held back until the UNPACKs behind their MSCAL were done\n", static_cast<unsigned long long>(g_vu_starts.load(std::memory_order_relaxed)),
-                     static_cast<unsigned long long>(held));
     for (int i = 0; i < 3; ++i)
         if (g_hist[i].unknown) std::fprintf(stderr, "[%s] %llu unknown commands in this run\n", kLabel[i], static_cast<unsigned long long>(g_hist[i].unknown));
-}
-
-// What VIF1 looks like at the moment VU1 kicks a packet that does not end (vu_micro.cpp, the first one of a run): the double buffer, the
-// unpack settings, how many programs it held back, and the last commands it ran. Called on the thread that runs VU1.
-void describe_vu1() {
-    const Unit &u = state(1);
-    const History &h = g_hist[hist_index(1)];
-    std::fprintf(stderr, "[vif1] now: BASE %u OFFSET %u TOPS %u (%s), the running program got TOP %u ITOP %u; CYCLE CL %u WL %u, STMOD %u, MASK 0x%08X\n", u.base, u.ofst, u.tops,
-                 u.ofst ? "double buffer" : "single buffer", u.top, u.itop, u.cycle & 0xFFu, write_length(u), u.mode, u.mask);
-    std::fprintf(stderr, "[vif1] %llu programs started so far, %llu of them held back until the UNPACKs behind their MSCAL were done (PS2_VIF_DEFER=0 starts them at the MSCAL)\n",
-                 static_cast<unsigned long long>(g_vu_starts.load(std::memory_order_relaxed)), static_cast<unsigned long long>(g_vu_held.load(std::memory_order_relaxed)));
-    const std::uint32_t before = std::min<std::uint32_t>(h.head, 8u);
-    std::fprintf(stderr, "[vif1] the last %u commands it ran, oldest first:\n", before);
-    for (std::uint32_t i = before; i >= 1; --i) {
-        const Seen &s = h.last[(h.head - i) & 7u];
-        std::fprintf(stderr, "[vif1]   word %llu: 0x%08X %s, %u data words\n", static_cast<unsigned long long>(s.at), s.cmd, command_name(s.cmd), s.words);
-    }
 }
 
 // `count` words, not quadwords: the 64 bits of a DMA tag that a chain with the tag transfer enabled sends ahead of its data are two
@@ -751,15 +681,15 @@ static void transfer_local_words(int unit, const std::uint32_t *words, std::uint
 }
 
 void transfer_words(int unit, const std::uint32_t *words, std::uint32_t count) {
-    if (shadow(unit)) gs::queue::vu().post(gs::queue::kVif1, count, 0, words, count * 4);
+    if (shadow(unit)) gs::queue::ingress().post(gs::queue::kVif1, count, 0, words, count * 4);
     transfer_local_words(unit, words, count);
 }
 
 void transfer_capture_setup(const std::uint8_t *data, const ReadbackSlice &slice) {
     const auto *words = reinterpret_cast<const std::uint32_t *>(data);
-    // The VU receiver needs the original words if its FIFO cannot take the
+    // The ingress receiver needs the original words if its FIFO cannot take the
     // complete capture. Both byte ranges belong to this required message.
-    if (shadow(1) && !gs::queue::vu().post_split(gs::queue::kVif1Capture, 0, 0,
+    if (shadow(1) && !gs::queue::ingress().post_split(gs::queue::kVif1Capture, 0, 0,
             words, kCaptureSetupWords * 4, &slice, sizeof slice))
         throw std::logic_error("native VIF capture publication failed");
     const auto &u = state(1);
@@ -824,7 +754,7 @@ std::uint32_t read(int unit, std::uint32_t reg) {
 }
 
 void write(int unit, std::uint32_t reg, std::uint32_t value) {
-    if (shadow(unit)) gs::queue::vu().post(gs::queue::kVif1Write, reg, value, nullptr, 0);
+    if (shadow(unit)) gs::queue::ingress().post(gs::queue::kVif1Write, reg, value, nullptr, 0);
     Unit &u = state(unit);
     switch (reg) {
     case 0x00:
@@ -855,7 +785,7 @@ void write(int unit, std::uint32_t reg, std::uint32_t value) {
             if (u.stalled) {
                 u.stalled = false;
                 process(unit);
-                if (!stalled(unit) && !on_vu_thread()) dmac::resume(unit);
+                if (!stalled(unit) && !on_ingress_thread()) dmac::resume(unit);
             }
         }
         break;
@@ -868,16 +798,13 @@ void write(int unit, std::uint32_t reg, std::uint32_t value) {
     }
 }
 
-void flush(int unit) { flush_vu(unit); }
-
 }
 
 namespace ps2::vif {
 
 void state(ps2::state::Stream &s) {
-    if (!s.loading()) flush_vu(1);
     s.tag("vif");
-    for (Unit *u : {&g_units[0], &g_units[1], &g_vu_side}) {
+    for (Unit *u : {&g_units[0], &g_units[1], &g_ingress}) {
         s.pod(u->stat);
         s.pod(u->err);
         s.pod(u->mark);
@@ -898,12 +825,9 @@ void state(ps2::state::Stream &s) {
         s.pod(u->stalled);
         s.vec(u->pending);
     }
-    // The vector thread keeps its own copy of VIF1 (g_vu_side) and the emulation thread tracks the same unit in g_units[1] without
-    // running the vector unit. A run without the vector thread never touches g_vu_side, so a state it saved carries an empty one:
-    // loaded into a run with the thread, VIF1 would restart with cycle, mask, base and offset at zero, UNPACK would write
-    // nonsense into the vector unit's memory, and the program would loop on it forever (Robotech: Battlecry, issue #10). Both
-    // copies describe the same unit, so the one that is always right (g_units[1]) is also the vector thread's start.
-    if (s.loading()) g_vu_side = g_units[1];
+    // The EE copy owns MMIO/FIFO status, including interrupt stalls. Restore
+    // the transport consumer from the same authoritative stream position.
+    if (s.loading()) g_ingress = g_units[1];
 }
 
 }

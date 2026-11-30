@@ -27,7 +27,7 @@ static_assert(std::is_trivially_copyable_v<Command>);
 inline transport::Publish offer(transport::Stamp stamp, ::at1::effect_author::Group &&group,
                                bool requires_receipt=false) noexcept {
     if (queue::role()!=queue::Role::Emulation || !queue::active() ||
-        (!queue::vu_active() && !gif::native_ui_transfer_ready())) return transport::Publish::bus_refused;
+        (!queue::ingress_active() && !gif::native_ui_transfer_ready())) return transport::Publish::bus_refused;
     return commands.try_publish(stamp,std::move(group),[=](transport::Ticket ticket) noexcept {
         const Command packet{ticket,requires_receipt};
         return queue::outbox().try_post(queue::kAuthoredScene,0,0,&packet,sizeof packet);

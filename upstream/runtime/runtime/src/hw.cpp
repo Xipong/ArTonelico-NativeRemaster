@@ -123,7 +123,7 @@ void reset() {
     gs::reset();
     gif::reset();
     vif::reset();
-    vu::reset();
+    vu::code_changed();
     dmac::reset();
     ipu::reset();
     g_regs.clear();

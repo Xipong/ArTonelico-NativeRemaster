@@ -63,12 +63,12 @@
     {
       "id": "models",
       "label": "Модели, HiP, skinning, анимация и lifetime",
-      "aliases": ["models", "model", "hip", "skinning", "animation", "actor", "model resource", "модель", "модели", "анимация", "персонаж", "скелет"],
+      "aliases": ["models", "model", "hip", "vu1", "skinning", "animation", "actor", "model resource", "модель", "модели", "анимация", "персонаж", "скелет"],
       "owners": [{"path": "native/at1_scene_lists.hpp", "symbols": ["render_models", "project_model"]}, {"path": "upstream/runtime/runtime/include/at1_hip_scene.hpp", "symbols": ["prepare_part", "model_state", "submission", "UvHistory"]}, {"path": "native/at1_model_resource.hpp"}, {"path": "native/at1_geometry.hpp", "symbols": ["WorldResources"]}],
-      "adapters": [{"path": "tools/instrument_widescreen_units.py"}, {"path": "tools/instrument_model_resource_units.py"}, {"path": "upstream/runtime/runtime/include/at1_hip_matrix_ref.hpp"}],
+      "adapters": [{"path": "tools/instrument_widescreen_units.py"}, {"path": "tools/instrument_model_resource_units.py"}, {"path": "tools/instrument_authored_effect_units.py", "symbols": ["hip_source_unit"]}],
       "consumers": [{"path": "upstream/runtime/runtime/src/gs/gs.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/gpu.cpp", "symbols": ["draw_world_geometry"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp", "symbols": ["scene_world_draw"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl"}],
       "contracts": ["docs/rendering/scene/model-resource-lifetime.md", "docs/rendering/native-render-ownership.md"],
-      "tests": ["tests/rendering/geometry/test_native_model_visibility.py", "tests/rendering/geometry/test_model_resource.py", "tests/rendering/geometry/test_model_resource_hooks.py", "tests/rendering/geometry/test_model_resource_instrumentation.py", "tests/rendering/geometry/test_model_aux_lifetime.py", "tests/test_hip_matrix_ref.py", "tests/rendering/geometry/test_native_geometry_contract.py", "tests/run_qmap_apron_wgpu.py"]
+      "tests": ["tests/rendering/geometry/test_native_model_visibility.py", "tests/rendering/geometry/test_model_resource.py", "tests/rendering/geometry/test_model_resource_hooks.py", "tests/rendering/geometry/test_model_resource_instrumentation.py", "tests/rendering/geometry/test_model_aux_lifetime.py", "tests/rendering/geometry/test_native_geometry_contract.py", "tests/run_qmap_apron_wgpu.py"]
     },
     {
       "id": "hse",
@@ -132,13 +132,13 @@
     },
     {
       "id": "runtime",
-      "label": "EE/VU, AOT, RAM, guest scheduling и сохранения",
-      "aliases": ["ee", "vu", "aot", "ram", "guest scheduling", "save", "state", "dispatch", "recomp", "сохранение", "сохранения", "эмуляция", "симуляция", "перекомпиляция", "оперативная память"],
-      "owners": [{"path": "upstream/runtime/runtime/src/dispatch.cpp", "symbols": ["dispatch"]}, {"path": "upstream/runtime/runtime/src/system.cpp"}, {"path": "upstream/runtime/runtime/src/vu_micro.cpp"}, {"path": "native/at1_native_memory.cpp"}, {"path": "upstream/runtime/recomp/"}, {"path": "upstream/runtime/runtime/include/ps2/memory.hpp", "symbols": ["copy_to_ram", "fill_ram", "store_ram"]}, {"path": "upstream/runtime/runtime/include/ps2/ram_address.hpp", "symbols": ["physical", "offset"]}, {"path": "upstream/runtime/runtime/include/scene_registry_revision.hpp", "symbols": ["written"]}, {"path": "upstream/runtime/runtime/include/source_memory_revision.hpp", "symbols": ["CachedCheck", "replace_ram"]}, {"path": "upstream/runtime/runtime/src/memory.cpp"}],
+      "label": "EE/VU0, AOT, RAM, guest scheduling и сохранения",
+      "aliases": ["ee", "vu", "vu0", "aot", "ram", "guest scheduling", "save", "state", "dispatch", "recomp", "сохранение", "сохранения", "эмуляция", "симуляция", "перекомпиляция", "оперативная память"],
+      "owners": [{"path": "upstream/runtime/runtime/src/dispatch.cpp", "symbols": ["dispatch"]}, {"path": "upstream/runtime/runtime/src/system.cpp"}, {"path": "upstream/runtime/runtime/src/vu_micro.cpp"}, {"path": "upstream/runtime/runtime/src/vif.cpp"}, {"path": "native/at1_native_memory.cpp"}, {"path": "upstream/runtime/recomp/"}, {"path": "upstream/runtime/runtime/include/ps2/memory.hpp", "symbols": ["copy_to_ram", "fill_ram", "store_ram"]}, {"path": "upstream/runtime/runtime/include/ps2/ram_address.hpp", "symbols": ["physical", "offset"]}, {"path": "upstream/runtime/runtime/include/scene_registry_revision.hpp", "symbols": ["written"]}, {"path": "upstream/runtime/runtime/include/source_memory_revision.hpp", "symbols": ["CachedCheck", "replace_ram"]}, {"path": "upstream/runtime/runtime/src/memory.cpp"}],
       "adapters": [{"path": "tools/build_windows.py", "symbols": ["NATIVE_TRANSFORMS"]}],
       "consumers": [{"path": "upstream/runtime/runtime/src/gs/gif.cpp"}, {"path": "upstream/runtime/host/main.cpp"}],
       "contracts": ["docs/build/native-only-pipeline.md", "docs/runtime/native-iop-memory.md"],
-      "tests": ["tests/runtime/test_static_dispatch.py", "tests/runtime/test_native_state_layout.py", "tests/test_instrumentation_composition.py", "tests/runtime/test_bulk_write_sources.py", "tests/runtime/test_iop_read_publication.py", "tests/ui/test_native_label_lifecycle.py", "tests/runtime/test_ee_hotload.py"]
+      "tests": ["tests/runtime/test_native_vif1_source.py", "tests/runtime/test_vu_code_page_dirty.py", "tests/runtime/test_vu_q_branch_index.py", "tests/runtime/test_vu_branch_history.py", "tests/runtime/test_static_dispatch.py", "tests/runtime/test_native_state_layout.py", "tests/test_instrumentation_composition.py", "tests/runtime/test_bulk_write_sources.py", "tests/runtime/test_iop_read_publication.py", "tests/ui/test_native_label_lifecycle.py", "tests/runtime/test_ee_hotload.py"]
     },
     {
       "id": "resources",

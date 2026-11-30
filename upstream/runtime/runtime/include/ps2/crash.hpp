@@ -10,7 +10,7 @@
 namespace ps2::crash {
 
 // The threads of the program, named where each one starts. The names are what the crash lines and a debugger show.
-enum class Thread : std::uint8_t { Main, Game, VectorUnit, Gpu, Sound, Log, Watchdog, Tiles, Count };
+enum class Thread : std::uint8_t { Main, Game, Ingress, Gpu, Sound, Log, Watchdog, Tiles, Count };
 
 // Names the calling thread (kept for the crash report, and given to the system for debuggers and profilers) and, when the crash report
 // is installed, gives it what a crash needs on its own thread (a second stack for a stack overflow).
@@ -42,7 +42,7 @@ inline void note_syscall(std::uint32_t number, std::uint32_t pc) {
 void set_thread_hook(void (*hook)());
 
 // PS2_CRASH_TEST=<thread>:<kind>[:<frame>] makes <thread> fail on purpose (at <frame> of the game or later, default 0), so the crash
-// lines can be looked at. thread: main (the window thread), emu or game (the emulation thread), vu, gpu, sound, tee
+// lines can be looked at. thread: main (the window thread), emu or game (the emulation thread), ingress, gpu, sound, tee
 // (the thread that copies the log). kind: access (a write to address 0), read (a read of address 0), stack (endless recursion), divide
 // (an integer division by zero), illegal (an illegal instruction), abort, throw (an exception nobody catches), param (Windows: a C
 // runtime call with an argument it refuses). Off unless set; false and one comparison per call when off.

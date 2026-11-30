@@ -18,7 +18,8 @@ from typing import IO, NamedTuple
 import zipfile
 
 COLUMNS = ('frame', 'wall_ms', 'cpu_ms', 'wait_window_ms', 'wait_sound_ms',
-           'shapes', 'interpreted', 'audio_ms')
+           'shapes', 'audio_ms')
+ARCHIVED_COLUMNS = (*COLUMNS[:-1], 'interpreted', COLUMNS[-1])
 INTEGER_COLUMNS = {'frame', 'shapes', 'interpreted'}
 STRICT_ROUTE_LIMIT_NS = 18_000_000
 NS_PER_MS = 1_000_000
@@ -37,15 +38,16 @@ def load(path: Path) -> dict[int, dict]:
     else:
         text = path.read_text(encoding='utf-8')
     lines = text.splitlines()
-    if not lines or tuple(lines[0].split()) != COLUMNS:
+    columns = tuple(lines[0].split()) if lines else ()
+    if columns not in (COLUMNS, ARCHIVED_COLUMNS):
         raise ValueError('unexpected frame-log header: '+str(path))
     rows = {}
     for line in lines[1:]:
         fields = line.split()
-        if len(fields) != len(COLUMNS):
+        if len(fields) != len(columns):
             raise ValueError('incomplete frame row: '+line)
         row = {key: (int(value) if key in INTEGER_COLUMNS else float(value))
-               for key, value in zip(COLUMNS, fields)}
+               for key, value in zip(columns, fields)}
         if any(not math.isfinite(v) or v < 0 for v in row.values()) or row['frame'] == 0:
             raise ValueError('invalid frame metrics: '+line)
         frame = row['frame']
@@ -82,7 +84,8 @@ def summarize(rows: dict[int, dict], start: int, end: int) -> dict:
         'over_50_ms': sum(ms > 50 for ms in wall),
         'over_100_ms': sum(ms > 100 for ms in wall),
         'shapes': sum(row['shapes'] for row in selected),
-        'interpreted': sum(row['interpreted'] for row in selected),
+        **({'interpreted': sum(row['interpreted'] for row in selected)}
+           if all('interpreted' in row for row in selected) else {}),
     }
 
 

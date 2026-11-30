@@ -47,13 +47,13 @@ def source():
     cpu = cpu[:cpu.index('void write(unsigned reg,')] + gs_boundary + extracted + '\n' + cpu[cpu.index('std::vector<std::uint8_t> image_bytes;'):]
     # Use the actual kGif dispatch statements for an ordinary HSE trailer.
     # This fixture doesn't install a backdrop or an ordered particle lease.
-    vu = re.search(r'case gs::queue::kGif: (gif::[^;]+;)', system)
+    ingress = re.search(r'case gs::queue::kGif: (gif::[^;]+;)', system)
     render = scope(gs, 'case queue::kGif: {')
     draw = re.search(r'^\s*(?:else )?(gif::render_queued\([^;]+;)', render, re.M)
-    assert vu and draw
-    cpu, n = re.subn(r'if\(vu\)ps2::gif::transfer_queued[^\n]+',
+    assert ingress and draw
+    cpu, n = re.subn(r'if\(ingress\)ps2::gif::transfer_queued[^\n]+',
                      f'auto h=ps2::gs::queue::Header{{item.type, unsigned(item.bytes.size()),item.arg0,item.arg1}};'
-                     f'const auto *payload=item.bytes.data();if(vu)ps2::{vu[1]}else ps2::{draw[1]}}}', cpu)
+                     f'const auto *payload=item.bytes.data();if(ingress)ps2::{ingress[1]}else ps2::{draw[1]}}}', cpu)
     assert n == 1
     csr = gs[gs.index('void write_privileged('):].split('case 0x1000:',1)[1].split('case 0x1010:',1)[0]
     cpu = cpu.replace('struct Item {', 'struct Header {unsigned type, bytes, arg0, arg1;};\nstruct Item {')
@@ -66,16 +66,15 @@ void raise(unsigned){}
 void soft_reset(){g_state={};++g_setup_generation;}
 void csr_reset(std::uint64_t value){switch(0x1000){case 0x1000:'''+csr+'''}}
 bool native_sprite_ready(){''')
-    cpu = cpu.replace('else {if(vu){ps2::gif::drop_held();', '''
+    cpu = cpu.replace('else {if(ingress){ps2::gif::drop_held();', '''
   else if(item.type==ps2::gs::queue::kSoftReset){
-    if(vu)ps2::gs::queue::post(item.type,item.arg0,item.arg1,nullptr,0);
+    if(ingress)ps2::gs::queue::post(item.type,item.arg0,item.arg1,nullptr,0);
     else ps2::gs::soft_reset();
   }
-  else {if(vu){ps2::gif::drop_held();''')
+  else {if(ingress){ps2::gif::drop_held();''')
     for sig in ('std::array<std::uint8_t,80> packet(', 'void stage(unsigned offset,', 'std::vector<std::pair<unsigned,std::uint64_t>> expected('):
         cpu = cpu.replace(sig, '[[maybe_unused]] '+sig)
     return ('#define AT1_PACKET_TRANSPORT_HELPERS_ONLY\n#include "gs/gs.hpp"\n#include "ps2/os.hpp"\n#include <sstream>\n'
-            'namespace ps2::vu { std::uint32_t g_trace_vu1_pc; void trace_dump(const char *){std::abort();} }\n'
             +cpu+(HERE/'battle_hse_gif_cpu.inc').read_text())
 
 

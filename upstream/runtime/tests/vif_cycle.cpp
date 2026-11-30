@@ -26,13 +26,13 @@ std::uint32_t unpack_v4_32(std::uint32_t num, std::uint32_t addr, bool masked = 
     return (masked ? 0x7C000000u : 0x6C000000u) | (num << 16) | addr;
 }
 
-std::uint8_t *vu_mem(int unit) { return unit ? ps2::g_vu1_mem : ps2::g_vu0_mem; }
+std::uint8_t *vu_mem(int unit) { return ps2::g_vu0_mem; }
 std::uint32_t quad_word(int unit, std::uint32_t quad, int word) {
     std::uint32_t v;
     std::memcpy(&v, vu_mem(unit) + quad * 16 + word * 4, 4);
     return v;
 }
-void clear_vu(int unit) { std::memset(vu_mem(unit), 0, unit ? sizeof ps2::g_vu1_mem : sizeof ps2::g_vu0_mem); }
+void clear_vu(int unit) { std::memset(vu_mem(unit), 0, sizeof ps2::g_vu0_mem); }
 
 // `data` words kData + i, so every word of the stream can be told apart in VU memory.
 std::vector<std::uint32_t> stream(std::uint32_t cycle, bool set_cycle, std::uint32_t num, std::uint32_t data_words, std::uint32_t mark, bool masked = false) {
@@ -77,7 +77,7 @@ void run(int unit) {
     check(quad_word(unit, 2, 0) == 0, "first UNPACK before any STCYCL: nothing written behind", unit);
     in_step(unit, "first UNPACK before any STCYCL, cut inside the data", 0, false, 2, 2, 4);
 
-    // The same with the large NUM the Ridge Racer V case has, on both unit sizes, and the cut anywhere.
+    // The same with the large NUM the Ridge Racer V case has, on the VU0 memory size, and the cut anywhere.
     in_step(unit, "NUM 91 before any STCYCL", 0, false, 91, 91);
     in_step(unit, "NUM 91 before any STCYCL, cut", 0, false, 91, 91, 100);
 
@@ -146,37 +146,36 @@ void capture_setup() {
     check(gs::at1_new_game_transition::qualify_capture_setup(slice, {bytes, sizeof packet}),
           "StoreImage setup matches the authored DMA contract", 1);
 
-    // The small VU ring also exercises ownership when the receipt and payload
+    // The small ingress ring also exercises ownership when the receipt and payload
     // spill together. The fixture pumps each real ring in source order.
-    queue::vu().start(512);
+    queue::ingress().start(512);
     queue::render().start(1024);
-    const auto drain_vu = [] {
-        queue::role() = queue::Role::Vu;
+    const auto drain_ingress = [] {
+        queue::role() = queue::Role::Ingress;
         queue::Header h;
         const std::uint8_t *payload;
-        while (queue::vu().peek(h, payload)) {
-            if (h.type == queue::kVif1Capture) vif::transfer_queued_capture(payload, h.bytes);
+        while (queue::ingress().peek(h, payload)) {
+            if (h.type == queue::kIngressReset) vif::reset_ingress();
+            else if (h.type == queue::kVif1Capture) vif::transfer_queued_capture(payload, h.bytes);
             else if (h.type == queue::kVif1) vif::transfer_queued(h.arg0, payload, h.bytes);
-            else check(false, "unexpected message while delivering StoreImage to VU", 1);
-            queue::vu().pop(h);
+            else check(false, "unexpected message while delivering StoreImage to ingress", 1);
+            queue::ingress().pop(h);
         }
     };
-    const auto check_pending_row = [] {
-        check(vif::read(1, 0x110) == 0x06008000 && vif::read(1, 0x120) == 0x13000000 &&
-              vif::read(1, 0x130) == 0x50000006 && (vif::read(1, 0) & 3u) == 0,
-              "an unfinished STROW consumes the setup words on this VIF1 owner", 1);
+    constexpr std::uint32_t partial_direct = 0x50000008;
+    const auto check_pending_direct = [] {
+        check(vif::read(1, 0x80) == partial_direct && (vif::read(1, 0) & 3u) == 1,
+              "the preceding DIRECT still owns the setup words on this VIF1 owner", 1);
     };
     vif::reset();
-    const std::uint32_t strow = 0x30000000;
-    vif::transfer_words(1, &strow, 1);
+    vif::transfer_words(1, &partial_direct, 1);
     vif::transfer_capture_setup(bytes, slice);
-    check_pending_row();
-    drain_vu();
-    check_pending_row();
+    check_pending_direct();
+    drain_ingress();
+    check_pending_direct();
     check(queue::render().empty() && scheduled_at(hw::kEventGsFinish) == UINT64_MAX,
-          "setup data consumed by STROW does not issue DIRECT or FINISH", 1);
+          "an incomplete DIRECT does not issue GIF data or FINISH", 1);
 
-    vif::reset_vu_side();
     queue::role() = queue::Role::Emulation;
     vif::reset();
     vif::transfer_capture_setup(bytes, slice);
@@ -184,9 +183,9 @@ void capture_setup() {
           "the EE observes PATH3 masked and DIRECT retired", 1);
     check(scheduled_at(hw::kEventGsFinish) != UINT64_MAX,
           "StoreImage schedules its EE FINISH event", 1);
-    drain_vu();
+    drain_ingress();
     check(vif::read(1, 0x80) == 0x50000006 && (vif::read(1, 0) & 3u) == 0,
-          "VU VIF1 retires DIRECT without pending words", 1);
+          "ingress VIF1 retires DIRECT without pending words", 1);
 
     queue::role() = queue::Role::Render;
     queue::Header h;
@@ -203,7 +202,6 @@ void capture_setup() {
 
 int main() {
     run(0);
-    run(1);
     capture_setup();
     if (failed) { std::fprintf(stderr, "%d checks failed\n", failed); return 1; }
     std::puts("vif cycle: all checks passed");

@@ -50,16 +50,16 @@ Trace run_transport(void (*produce)(bool native,bool right),bool right,bool nati
         for(;;) {
             const std::uint8_t *payload;
             q::Header h;
-            q::role()=q::Role::Vu;
+            q::role()=q::Role::Ingress;
             auto &out=q::render();
-            if(q::vu_active())while(q::vu().peek(h,payload)) {
+            if(q::ingress_active())while(q::ingress().peek(h,payload)) {
                 switch(h.type) {
                     case q::kGif: gif::transfer_queued(h.arg0,payload,h.arg1,h.bytes);break;
-                    case q::kNativeUi: /* ACTUAL_VU_UI */ break;
+                    case q::kNativeUi: /* ACTUAL_INGRESS_UI */ break;
                     case q::kPresent: out.post(q::kPresent,0,0,nullptr,0);break;
                     default: std::abort();
                 }
-                q::vu().pop(h);
+                q::ingress().pop(h);
             }
             q::role()=q::Role::Render;
             while(out.peek(h,payload)) {
@@ -96,8 +96,8 @@ Trace run_transport(void (*produce)(bool native,bool right),bool right,bool nati
 
 void speaker_transport_check(void (*produce)(bool,bool)) {
     q::render().start(1<<20);
-    for(bool vu:{false,true}) {
-        if(vu)q::vu().start(1<<20);
+    for(bool ingress:{false,true}) {
+        if(ingress)q::ingress().start(1<<20);
         for(bool right:{false,true}) {
             const auto compat=run_transport(produce,right,false);
             const auto admitted=run_transport(produce,right,true);
@@ -110,7 +110,7 @@ void speaker_transport_check(void (*produce)(bool,bool)) {
                    std::equal(admitted.gif[0].begin(),admitted.gif[0].end(),compat.gif[0].begin()) &&
                    std::equal(admitted.gif[1].rbegin(),admitted.gif[1].rend(),compat.gif[0].rbegin()),
                    "native text changed adjacent chrome/tail bytes");
-            std::cout<<"PASS owned asynchronous speaker transport "<<(vu?"EE→VU→GS":"EE→GS")
+            std::cout<<"PASS owned asynchronous speaker transport "<<(ingress?"EE→ingress→GS":"EE→GS")
                      <<(right?" right":" left")<<": prefix="<<admitted.gif[0].size()
                      <<" native=1 tail="<<admitted.gif[1].size()<<" without an EE receipt wait\n";
         }

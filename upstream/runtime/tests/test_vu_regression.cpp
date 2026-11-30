@@ -1,7 +1,5 @@
 #include "ps2/vu_ops.hpp"
 #include "vu_micro.hpp"
-#include "gs/gif.hpp"
-#include "gs/queue.hpp"
 #include "ps2/system.hpp"
 #include "hw.hpp"
 #include <array>
@@ -16,7 +14,7 @@
 using namespace ps2;
 
 int main() {
-    printf("=== Test 1: VU1 Loop 0x31F8-0x3240 (vi7 decrement & IBGTZ) ===\n");
+    printf("=== Test 1: VU0 loop (vi7 decrement & IBGTZ) ===\n");
     const std::vector<std::array<std::uint32_t, 2>> loop_pairs = {
         {0x34082800u, 0x01C83B1Bu}, // 0x00: FMAND vi8, vi0
         {0x80082231u, 0x01C951ECu}, // 0x08: ISUB vi8, vi4, vi8
@@ -35,27 +33,26 @@ int main() {
     const std::uint16_t test_values[] = { 0x0000, 0x0001, 0x0002, 0x7FFF, 0x8000, 0xFFFF };
     int failures = 0;
 
-    for (int unit = 0; unit < 2; ++unit) {
-        printf("--- Unit %d (%s) ---\n", unit, unit ? "decoding vu1" : "exact vu0");
-        std::uint8_t *code = unit ? g_vu1_code : g_vu0_code;
-        std::uint8_t *data = unit ? g_vu1_mem : g_vu0_mem;
+    {
+        std::uint8_t *code = g_vu0_code;
+        std::uint8_t *data = g_vu0_mem;
 
-        std::memset(code, 0, unit ? 16384 : 4096);
+        std::memset(code, 0, 4096);
         for (std::size_t i = 0; i < loop_pairs.size(); ++i) {
             std::memcpy(code + i * 8, &loop_pairs[i][0], 4);
             std::memcpy(code + i * 8 + 4, &loop_pairs[i][1], 4);
         }
-        vu::code_changed(unit);
+        vu::code_changed();
 
         for (std::uint16_t vi7_init : test_values) {
-            std::memset(data, 0, unit ? 16384 : 4096);
-            Vu0Regs &r = vu::regs(unit);
+            std::memset(data, 0, 4096);
+            Vu0Regs &r = vu::regs();
             std::memset(&r, 0, sizeof(r));
             r.vf[0].w[3] = 0x3F800000u;
             r.vi[7] = vi7_init;
             r.vi[6] = 0;
 
-            vu::run(unit, 0);
+            vu::run(0);
 
             std::int16_t s_init = static_cast<std::int16_t>(vi7_init);
             std::uint16_t expected_vi6 = 0, expected_vi7 = 0;
@@ -79,8 +76,7 @@ int main() {
     }
 
     printf("\n=== Test 2: Subroutine BAL/JR and E-bit ===\n");
-    for (int unit = 0; unit < 2; ++unit) {
-        printf("--- Unit %d subroutine return ---\n", unit);
+    {
         const std::vector<std::array<std::uint32_t, 2>> sub_pairs = {
             {0x42010003u, 0x000002FFu}, // 0x00: BAL vi1, target=0x20
             {0x8000033Cu, 0x000002FFu}, // 0x08: NOP (delay slot)
@@ -91,20 +87,20 @@ int main() {
             {0x8000033Cu, 0x000002FFu}, // 0x30: Delay slot of JR
         };
 
-        std::uint8_t *code = unit ? g_vu1_code : g_vu0_code;
-        std::uint8_t *data = unit ? g_vu1_mem : g_vu0_mem;
-        std::memset(code, 0, unit ? 16384 : 4096);
+        std::uint8_t *code = g_vu0_code;
+        std::uint8_t *data = g_vu0_mem;
+        std::memset(code, 0, 4096);
         for (std::size_t i = 0; i < sub_pairs.size(); ++i) {
             std::memcpy(code + i * 8, &sub_pairs[i][0], 4);
             std::memcpy(code + i * 8 + 4, &sub_pairs[i][1], 4);
         }
-        vu::code_changed(unit);
-        std::memset(data, 0, unit ? 16384 : 4096);
-        Vu0Regs &r = vu::regs(unit);
+        vu::code_changed();
+        std::memset(data, 0, 4096);
+        Vu0Regs &r = vu::regs();
         std::memset(&r, 0, sizeof(r));
         r.vf[0].w[3] = 0x3F800000u;
 
-        vu::run(unit, 0);
+        vu::run(0);
 
         const bool ok = (r.vi[2] == 42 && r.vi[1] == 2);
         printf("  Subroutine return: final vi2=%d, vi1=0x%04X -> %s\n", r.vi[2], r.vi[1], ok ? "PASS" : "FAIL");
@@ -112,8 +108,7 @@ int main() {
     }
 
     printf("\n=== Test 3: R188 ILW branch-delay exemption (ILW.z -> IBEQ) ===\n");
-    for (int unit = 0; unit < 2; ++unit) {
-        printf("--- Unit %d ILW branch-delay test ---\n", unit);
+    {
         // Microprogram layout:
         // 0x00: ILW.z vi4, 0(vi0) -> loads word from memory (which is 0) into vi4.
         //       Upper: NOP
@@ -142,18 +137,18 @@ int main() {
             {0x8000033Cu,  0x000002FFu}, // 0x28: NOP (delay of E-bit)
         };
 
-        std::uint8_t *code = unit ? g_vu1_code : g_vu0_code;
-        std::uint8_t *data = unit ? g_vu1_mem : g_vu0_mem;
-        std::memset(code, 0, unit ? 16384 : 4096);
+        std::uint8_t *code = g_vu0_code;
+        std::uint8_t *data = g_vu0_mem;
+        std::memset(code, 0, 4096);
         for (std::size_t i = 0; i < ilw_pairs.size(); ++i) {
             std::memcpy(code + i * 8, &ilw_pairs[i][0], 4);
             std::memcpy(code + i * 8 + 4, &ilw_pairs[i][1], 4);
         }
-        vu::code_changed(unit);
+        vu::code_changed();
 
         // Memory at 0 has 0.
-        std::memset(data, 0, unit ? 16384 : 4096);
-        Vu0Regs &r = vu::regs(unit);
+        std::memset(data, 0, 4096);
+        Vu0Regs &r = vu::regs();
         std::memset(&r, 0, sizeof(r));
         r.vf[0].w[3] = 0x3F800000u;
         // Seed vi4 with stale non-zero value 0x8080 (the exact value seen in MKA):
@@ -162,7 +157,7 @@ int main() {
         r.vi[2] = 0;
         r.vi[3] = 0;
 
-        vu::run(unit, 0);
+        vu::run(0);
 
         // If ILW is exempt from branch VI delay:
         // ILW loads 0 into vi4.
@@ -177,9 +172,8 @@ int main() {
     }
 
     printf("\n=== Test 4: Champions of Norrath 4-SQI post-increment branch VI delay chain ===\n");
-    for (int unit = 0; unit < 2; ++unit) {
-        printf("--- Unit %d 4-SQI loop test ---\n", unit);
-        // Exact microprogram loop from Champions of Norrath (vu1_C4125B3E36875A2A, 0x12D8..0x1320):
+    {
+        // Integer branch-history regression: four stores advance the same index.
         // 0x00: IADDIU vi1, vi0, 0x0040
         // 0x08: IADDIU vi2, vi0, 0x0000
         // 0x10: IADDIU vi3, vi2, 0x00FB  (251 = 64 * 4 - 5)
@@ -202,20 +196,20 @@ int main() {
             {0x8000033Cu, 0x400002FFu}, // 0x40: [E=1] NOP
             {0x8000033Cu, 0x000002FFu}, // 0x48: NOP
         };
-        std::uint8_t *code = unit ? g_vu1_code : g_vu0_code;
-        std::uint8_t *data = unit ? g_vu1_mem : g_vu0_mem;
-        std::memset(code, 0, unit ? 16384 : 4096);
+        std::uint8_t *code = g_vu0_code;
+        std::uint8_t *data = g_vu0_mem;
+        std::memset(code, 0, 4096);
         for (std::size_t i = 0; i < sqi_pairs.size(); ++i) {
             std::memcpy(code + i * 8, &sqi_pairs[i][0], 4);
             std::memcpy(code + i * 8 + 4, &sqi_pairs[i][1], 4);
         }
-        vu::code_changed(unit);
-        std::memset(data, 0, unit ? 16384 : 4096);
-        Vu0Regs &r = vu::regs(unit);
+        vu::code_changed();
+        std::memset(data, 0, 4096);
+        Vu0Regs &r = vu::regs();
         std::memset(&r, 0, sizeof(r));
         r.vf[0].w[3] = 0x3F800000u;
 
-        vu::run(unit, 0);
+        vu::run(0);
 
         const bool ok = (r.vi[2] == 256 && r.vi[3] == 251);
         printf("  4-SQI loop result: vi2=%u (want 256), vi3=%u (want 251) -> %s\n",

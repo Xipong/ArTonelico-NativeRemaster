@@ -18,8 +18,23 @@ from struct import unpack
 from instrument_effect_asset_units import SITES, authenticate_elf, body, instrument_unit
 from instrument_widescreen_units import VISIBILITY_SITES, sprite_visibility_rejection
 
-HIP_MATRIX_UNIT = 'unit_008B.cpp'
-HIP_MATRIX_REF = (0x32ee44,0x32ef64,'0bd4c72c5ee5a978049c951dea0215dc40044f9ea4ef01f701243cbfdf588da7')
+HIP_SDK_UNIT = 'unit_008B.cpp'
+# Every retail caller of these SDK writers belongs to the Micro/Shape source
+# scopes replaced below. They used to construct VU1 code uploads, launches,
+# vertex UNPACKs and nested matrix command lists. The native source owner
+# publishes those inputs directly; no packet writer may survive as a second
+# implementation. Keep the independent FLUSH/DIRECT material transport.
+RETIRED_VU1_WRITERS = {
+    HIP_SDK_UNIT: (
+        (0x32e770,0x32eb28,'b434e97db4289b8a1470a2783595af723f731c0967b97d35a6560ad48c322a3b'),
+        (0x32ec00,0x32f710,'644707a3708630ad5c69dd9902bc22e6ca00f07b7cfd3be798c1d264dfa5107b'),
+    ),
+    # Unreferenced retail polygon uploader. Its active sibling at 0x157FC8
+    # is the EE/VU0 source projector used by native HSE and remains intact.
+    'unit_0015.cpp': (
+        (0x157d28,0x157fc8,'7335817176a49f3638a92c1da12ab7c9ff427ddcf6252f3ccb8fcda92609eeb3'),
+    ),
+}
 HIP_PREPARE_UNIT = 'unit_008D.cpp'
 HIP_PREPARE_RANGE = (
     (0x337d08,0x337da0,'84a8e0da91cdfea07c43bd42f9a94679926b9bb231d9252b1c8c58e2e277b297',
@@ -37,7 +52,7 @@ HIP_SHAPE_RANGES = (
 )
 
 SCOPES = {
-    HIP_MATRIX_UNIT: (),
+    **{name: () for name in RETIRED_VU1_WRITERS},
     HIP_SHAPE_UNIT: (),
     HIP_PREPARE_UNIT: (),
     'unit_000B.cpp': (), # raw attached battle camera transform
@@ -148,7 +163,7 @@ PARTICLE_INGRESS = '#include "at1_battle_particle_ingress.hpp"\n'
 RESULT = 'at1-authored-effect-instrumentation.json'
 FORMAT = 'at1-authored-effect-source-v1'
 PRODUCTION = 'effect-families'
-EFFECT_UNITS = {'unit_000B.cpp', 'unit_0018.cpp', 'unit_001E.cpp', 'unit_001F.cpp', 'unit_001D.cpp', 'unit_0009.cpp', 'unit_000A.cpp', HIP_MATRIX_UNIT, HIP_SHAPE_UNIT, HIP_PREPARE_UNIT}
+EFFECT_UNITS = {'unit_000B.cpp', 'unit_0018.cpp', 'unit_001E.cpp', 'unit_001F.cpp', 'unit_001D.cpp', 'unit_0009.cpp', 'unit_000A.cpp', *RETIRED_VU1_WRITERS, HIP_SHAPE_UNIT, HIP_PREPARE_UNIT}
 
 
 def units_for(profile):
@@ -342,25 +357,6 @@ def replace_hip_shape_owner(text,ranges,method,state,extra):
     return '#include "at1_scene_lists.hpp"\n'+text
 
 
-def replace_hip_matrix_ref(text):
-    lo, hi, pin = HIP_MATRIX_REF
-    source = body(text,lo,hi)
-    if digest(source.encode('ascii')) != pin:
-        raise ValueError('HiP VIF REF writer AOT body drift')
-    prefix, suffix = text.split(source)
-    for pc in (0x32eed0,0x32ef40):
-        label = f'L_{pc:08X}'
-        if label in prefix or label in suffix:
-            raise ValueError('new external HiP VIF REF writer continuation: '+label)
-    # Both the original SDK call's return and the central AOT dispatcher
-    # enter this label. The SDK error routes still use the shared epilogue.
-    if prefix.count('case 263u: goto L_0032EE44;') != 1:
-        raise ValueError('HiP VIF REF writer AOT entry drift')
-    return ('#include "at1_hip_matrix_ref.hpp"\n'+prefix+'\nL_0032EE44:\n'
-            '    ps2::at1_scene_lists::hip_shape::write_matrix_ref(c);\n'
-            '    goto L_0032EF64;'+suffix)
-
-
 def replace_hip_source_scope(text, lo, hi, pin, replacement, owner="HiP", fallthrough=False):
     """Retire the whole authenticated graphics owner, including its continuations."""
     import re
@@ -473,8 +469,10 @@ def particle_source_unit(text):
 
 
 def graph_unit(name, text, profile=PRODUCTION):
-    if name == HIP_MATRIX_UNIT:
-        return replace_hip_matrix_ref(text)
+    if name in RETIRED_VU1_WRITERS:
+        for lo,hi,pin in RETIRED_VU1_WRITERS[name]:
+            text=replace_hip_source_scope(text,lo,hi,pin,'',owner='VU1 packet')
+        return '#include <stdexcept>\n'+text
     if name == HIP_SHAPE_UNIT:
         return hip_source_unit(name,replace_hip_shape_owner(text,HIP_SHAPE_RANGES,'locate','Entry',''))
     if name == HIP_PREPARE_UNIT:

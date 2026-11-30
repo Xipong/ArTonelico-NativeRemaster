@@ -35,14 +35,14 @@ def test_world_scene_transport_backlog(tmp_path):
     world_work = owner[owner.index('using WorldWork'):owner.index('// Saving resolves native UV history')]
     material = '\n'.join(scope(owner, entry) for entry in ('bool submit_world_material(', 'void retire_world_geometry('))
     relay = (gs.parent / 'system.cpp').read_text()
-    vu_branch = relay[relay.index('case gs::queue::kWorldScene:'):relay.index('case gs::queue::kWorldRetire:')]
+    ingress_branch = relay[relay.index('case gs::queue::kWorldScene:'):relay.index('case gs::queue::kWorldRetire:')]
     scene_start = owner.index('case queue::kWorldScene:')
     uv_request = owner.index('case queue::kWorldUvResolve:', scene_start)
     material_start = owner.index('case queue::kWorldMaterial:', scene_start)
     gs_branch = owner[scene_start:uv_request] + owner[material_start:owner.index('case queue::kGif: {', material_start)]
     source = (ROOT / 'tests/world_scene_transport_cpu.cpp').read_text()
     source = source.replace('/* WORLD_OWNER */', world_work + material)
-    source = source.replace('/* VU_WORLD */', vu_branch).replace('/* GS_WORLD */', gs_branch)
+    source = source.replace('/* INGRESS_WORLD */', ingress_branch).replace('/* GS_WORLD */', gs_branch)
     unit = tmp_path / 'world_scene_transport.cpp'
     unit.write_text(source)
     run_cpu(tmp_path, 'world_scene_transport', unit)

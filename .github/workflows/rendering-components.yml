@@ -264,7 +264,7 @@ jobs:
             --suite tests/test_native_slice_pipeline.py --suite tests/resources/test_resource_archive_hook_count.py \
             --suite tests/rendering/geometry/test_native_geometry_contract.py \
             --suite tests/rendering/geometry/test_native_model_visibility.py --suite tests/rendering/geometry/test_native_actor_visibility.py \
-            --suite tests/test_hip_matrix_ref.py \
+            --suite tests/runtime/test_native_vif1_source.py \
             --suite tests/test_new_game_readback_source.py --suite tests/rendering/geometry/test_qmap_atlas_transport.py \
             --suite tests/ui/test_native_help_layout.py \
             --suite tests/rendering/geometry/test_native_fog_callbacks.py \
