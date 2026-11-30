@@ -30,7 +30,7 @@ bool typed_commit;
 bool wrong_strip, wrong_owner, changed_image;
 std::uint8_t changed_final_byte;
 constexpr unsigned changed_strip=6;
-bool compact_vu, compact_masked, compact_full, compact_alias;
+bool compact_ingress, compact_masked, compact_full, compact_alias;
 enum class NewGameTrial { off, raw, whole, changed, interrupted, blocked };
 NewGameTrial new_game_trial{};
 unsigned new_game_images, resident_uploads, new_game_commits, new_game_cluts, new_game_page;
@@ -92,7 +92,7 @@ void chain(Cpu &c,unsigned entry,unsigned depth) {
         if (compact_masked && game_dma>1) {
             const auto before=g_title_capture.used;
             assert(g_title_capture.id);
-            queue::role()=queue::Role::Vu;
+            queue::role()=queue::Role::Ingress;
             gif::set_path3_masked(false);
             gif::vif1_idle();
             queue::role()=queue::Role::Emulation;
@@ -184,7 +184,7 @@ void unit_008F(Cpu &c,unsigned entry,unsigned depth) {
         }
         if (strips_run && authored==7 && mutation==8) c.budget=-1;
         if (compact_masked && authored==1) {
-            queue::role()=queue::Role::Vu;
+            queue::role()=queue::Role::Ingress;
             gif::transfer(3,fast<std::uint8_t>(rr),n);
             assert(!compact_bands && !g_title_capture.used);
             gif::set_path3_masked(false);
@@ -215,7 +215,7 @@ bool g_watch_on;
 std::uint32_t g_watch_base,g_watch_end;
 void watch_hit(std::uint32_t,std::uint32_t,const char*) { std::abort(); }
 void watch_span(unsigned,unsigned,const char *) {}
-void drain_vu_thread() {std::abort();}
+void drain_ingress_thread() {std::abort();}
 std::uint64_t frames_run(){return 0;}
 std::uint8_t slow_ld8(unsigned) {std::abort();}
 std::uint16_t slow_ld16(unsigned) {std::abort();}
@@ -259,31 +259,30 @@ namespace ps2::vif {
 void transfer(int,const std::uint8_t *,unsigned){std::abort();}
 void transfer_words(int,const unsigned *,unsigned){std::abort();}
 void transfer_capture_setup(const std::uint8_t *,const ps2::gs::at1_new_game_transition::ReadbackSlice &){std::abort();}
-void flush(int){}
 bool stalled(int){return false;}
 }
-namespace ps2 { alignas(64) std::uint8_t g_vu0_code[4096],g_vu1_code[16384],g_vu0_mem[4096],g_vu1_mem[16384]; }
+namespace ps2 { alignas(64) std::uint8_t g_vu0_code[4096],g_vu0_mem[4096]; }
 namespace ps2::vu {
-void code_changed(int){std::abort();}
-void code_changed(int,std::uint32_t){std::abort();}
-unsigned g_trace_vu1_pc; void trace_dump(const char*){std::abort();}
+void code_changed(){std::abort();}
+void code_changed(std::uint32_t){std::abort();}
 }
 namespace ps2::gs::queue {
 void Ring::post_with_trailer(Type,std::uint32_t,std::uint32_t,const void*,std::uint32_t,const void*,std::uint32_t,const void*,std::uint32_t) {
     std::abort(); // HSE observation is not armed in this fixture
 }
 bool active(){return true;}
-bool vu_active(){return compact_vu;}
+bool ingress_active(){return compact_ingress;}
 Role &role(){static Role r=Role::Emulation; return r;}
 Ring &outbox(){static Ring r; return r;}
-Ring &vu(){return outbox();}
+Ring &ingress(){return outbox();}
 void wait(std::atomic<std::uint32_t>&,std::uint32_t){std::abort();}
+void notify(std::atomic<std::uint32_t>&){} // the fixture dispatches synchronously
 void post(Type type,std::uint32_t arg0,std::uint32_t arg1,const void *payload,std::uint32_t n) {
     if (type==kGif) {
         assert(n==arg1*16);
         const auto *bytes=static_cast<const std::uint8_t *>(payload);
-        if (compact_vu && role()==Role::Emulation) {
-            role()=Role::Vu;
+        if (compact_ingress && role()==Role::Emulation) {
+            role()=Role::Ingress;
             gif::transfer_queued(arg0,bytes,arg1,n);
             role()=Role::Emulation;
         } else deliver(arg0,bytes,arg1);
@@ -331,8 +330,8 @@ bool Ring::try_post(Type type,std::uint32_t a,std::uint32_t b,const void *p,std:
     assert(type==kScratchUpload);
     if (compact_full) return false;
     ++compact_posts;
-    if (compact_vu) {
-        role()=Role::Vu;
+    if (compact_ingress) {
+        role()=Role::Ingress;
         if (compact_masked) gif::set_path3_masked(true);
         const auto before=uploads;
         const auto scratch_before=scratch_calls;
@@ -568,7 +567,7 @@ int main(int argc,char **argv) {
         scratch_source=src;
         scratch_refusal=trial==9 ? 7 : 0;
         prove_compact_upload=trial==5 || trial>=8;
-        compact_vu=trial>=11;
+        compact_ingress=trial>=11;
         changed_image=trial==16;
         wrong_strip=trial==17;
         wrong_owner=trial==18;
@@ -646,7 +645,7 @@ int main(int argc,char **argv) {
     }
     std::puts("PASS shared retail CT24 AOT producer: two payloads, both banks, CLUT alias, PATH1, unwind, late REF, incomplete GIF");
 
-    prove_compact_upload=true; compact_vu=false; strips_run=false;
+    prove_compact_upload=true; compact_ingress=false; strips_run=false;
     gif::reset_scan(); gif::render_reset();
     ps2::state::Writer initial;
     gif::state(initial);

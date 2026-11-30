@@ -73,7 +73,7 @@ void soft_reset(){++soft_resets;}
 namespace queue {
 constexpr unsigned kPresent=7, kSoftReset=8;
 bool active() { return false; }
-bool vu_active() { return false; }  // controlled immediate publish; tracing must not change ownership
+bool ingress_active() { return false; }  // controlled immediate publish; tracing must not change ownership
 struct Message {unsigned kind,frame,aspect;DisplayRegs regs;std::uint32_t timeline;::at1::camera::AspectRatio next_scene_aspect;std::int64_t ee_time_ns;};
 std::vector<Message> messages;
 void post(unsigned kind,unsigned frame,unsigned aspect,const void *bytes,std::size_t size) {

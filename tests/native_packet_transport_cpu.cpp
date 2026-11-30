@@ -31,7 +31,6 @@ void render(int,const std::uint8_t*,std::uint32_t);void transfer(int,const std::
 void render_native(const at1::native_packets::Message&);void transfer_native(const at1::native_packets::Message&);
 void render_scene(const at1_scene_provenance::Message&);void transfer_scene(const at1_scene_provenance::Message&);
 void render_reset();bool native_packet_render_ready(bool);bool native_ui_render_ready();
-void end_runaway_kick(unsigned){throw std::runtime_error("unexpected runaway");}
 }
 namespace gs {
 struct State {float q=0;std::uint64_t prim=0,prmode=0,prmodecont=0,fog=0,rgbaq=0,uv=0;int count=0; struct Context {std::uint64_t frame{},test{},alpha{},zbuf{};} ctx[2];}g_state;
@@ -86,15 +85,15 @@ void write_image(const std::uint8_t *data,unsigned n){image_qwords+=n;image_byte
 void signal(unsigned,std::uint64_t){}void note_transfer(unsigned,std::uint64_t){}
 namespace queue {
 /* ACTUAL_QUEUE_TYPES */
-enum class Role {Emulation,Vu,Render};
+enum class Role {Emulation,Ingress,Render};
 struct Ring {static constexpr std::uint32_t kSpilled=0x80000000u;};
 struct Item {Type type;unsigned arg0,arg1;std::vector<std::uint8_t> bytes;};
-std::deque<Item> vu_messages,render_messages;bool on=false,vu_on=false;Role who=Role::Emulation;
-bool active(){return on;}bool vu_active(){return vu_on;}Role &role(){return who;}
+std::deque<Item> ingress_messages,render_messages;bool on=false,ingress_on=false;Role who=Role::Emulation;
+bool active(){return on;}bool ingress_active(){return ingress_on;}Role &role(){return who;}
 void post(Type type,unsigned a,unsigned b,const void*data,unsigned bytes){
  const auto*p=static_cast<const std::uint8_t*>(data);Item item{type,a,b,{}};
  if(bytes)item.bytes.assign(p,p+bytes);
- (who==Role::Emulation&&vu_on?vu_messages:render_messages).push_back(std::move(item));
+ (who==Role::Emulation&&ingress_on?ingress_messages:render_messages).push_back(std::move(item));
  }
  struct Outbox {
  void post(Type type,unsigned a,unsigned b,const void *data,unsigned bytes) { queue::post(type,a,b,data,bytes); }
@@ -113,7 +112,7 @@ void post(Type type,unsigned a,unsigned b,const void*data,unsigned bytes){
                          const void *records=nullptr,unsigned count=0) {
   const auto *suffix=static_cast<const std::uint8_t*>(trailer);
   post(type,a,b,data,bytes);
-  auto &item=(who==Role::Emulation&&vu_on?vu_messages:render_messages).back();
+  auto &item=(who==Role::Emulation&&ingress_on?ingress_messages:render_messages).back();
   item.bytes.insert(item.bytes.end(),suffix,suffix+n);
   if(count) {
    const auto *begin=static_cast<const std::uint8_t*>(records);
@@ -181,8 +180,8 @@ void fresh(unsigned mode){
  ps2::gs::writes.clear();ps2::gs::native_positions.clear();ps2::gs::hud_writes.clear();ps2::gs::caption_hud.clear();ps2::gs::g_state={};ps2::gs::native_draws=0;ps2::gs::image_qwords=0;ps2::gs::image_bytes.clear();ps2::gs::reject_gpu=false;ps2::gs::trace=false;
  ps2::gs::g_title_capture={};ps2::gs::g_new_game_scratch={};ps2::gs::g_new_game_band={};
  ps2::gs::g_new_game_capture={};ps2::gs::g_fmv_capture={};
- ps2::gs::queue::on=mode!=0;ps2::gs::queue::vu_on=mode==2;ps2::gs::queue::who=ps2::gs::queue::Role::Emulation;
- ps2::gs::queue::vu_messages.clear();ps2::gs::queue::render_messages.clear();
+ ps2::gs::queue::on=mode!=0;ps2::gs::queue::ingress_on=mode==2;ps2::gs::queue::who=ps2::gs::queue::Role::Emulation;
+ ps2::gs::queue::ingress_messages.clear();ps2::gs::queue::render_messages.clear();
  for(auto&p:ps2::gif::g_paths)p={};
  for(auto&p:ps2::gif::g_scan)p={};
  ps2::gif::g_held={};std::memset(ps2::gif::g_tags,0,sizeof ps2::gif::g_tags);
@@ -191,39 +190,39 @@ void stage(unsigned offset,const std::array<std::uint8_t,80>&p){
  ps2::scratch_revision::written(offset,80);std::memcpy(ps2::g_spr+offset,p.data(),80);
  check(at1::native_packets::stage(offset,p,canvas(p)));
 }
-void drain(bool vu){
- auto&q=vu?ps2::gs::queue::vu_messages:ps2::gs::queue::render_messages;
- ps2::gs::queue::who=vu?ps2::gs::queue::Role::Vu:ps2::gs::queue::Role::Render;
+void drain(bool ingress){
+ auto&q=ingress?ps2::gs::queue::ingress_messages:ps2::gs::queue::render_messages;
+ ps2::gs::queue::who=ingress?ps2::gs::queue::Role::Ingress:ps2::gs::queue::Role::Render;
  while(!q.empty()){
  auto item=std::move(q.front());q.pop_front();
  if(item.type==ps2::gs::queue::kGifNative){
   using namespace ps2;
   const struct {unsigned arg0,arg1,bytes;} h{item.arg0,item.arg1,unsigned(item.bytes.size())};
   const auto *payload=item.bytes.data();
-  if(vu){/* ACTUAL_VU_READER */}else{/* ACTUAL_GS_READER */}
+  if(ingress){/* ACTUAL_INGRESS_READER */}else{/* ACTUAL_GS_READER */}
  }
  else if(item.type==ps2::gs::queue::kScratchUpload){
   namespace gif=ps2::gif;
   const auto *data=item.bytes.data();
   if(item.arg1==ps2::gs::queue::movie_upload){
-   if(vu)gif::hold_upload({{},unsigned(item.bytes.size()/16),ps2::gs::queue::movie_upload},data);
+   if(ingress)gif::hold_upload({{},unsigned(item.bytes.size()/16),ps2::gs::queue::movie_upload},data);
    else {check(item.bytes.front()==55);ps2::gs::writes.emplace_back(127,55);}
   } else if(item.arg1==ps2::gs::queue::tim2_setup){
    ps2::at1_tim2_transfer::Setup setup{};
    check(item.bytes.size()==sizeof setup);std::memcpy(&setup,data,sizeof setup);check(setup.valid());
-   if(vu)gif::hold_upload({setup,0,{}},nullptr);
+   if(ingress)gif::hold_upload({setup,0,{}},nullptr);
    else gif::render_tim2_image_begin(setup.buf,setup.rect,setup.qwc);
   }else{
    check(item.arg1==ps2::gs::queue::tim2_pixels && item.bytes.size()%16==0);
    const auto qwc=unsigned(item.bytes.size()/16);
-   if(vu)gif::hold_upload({{},qwc,{}},data);
+   if(ingress)gif::hold_upload({{},qwc,{}},data);
    else gif::render_tim2_image_data(data,qwc);
   }
  }
  else if(item.type==ps2::gs::queue::kGifScene){check(item.bytes.size()==sizeof(ps2::at1_scene_provenance::Message));ps2::at1_scene_provenance::Message m;std::memcpy(&m,item.bytes.data(),sizeof m);
- if(vu)ps2::gif::transfer_scene(m);else ps2::gif::render_scene(m);}
- else if(item.type==ps2::gs::queue::kGif){if(vu)ps2::gif::transfer_queued(int(item.arg0),item.bytes.data(),item.arg1,item.bytes.size());else ps2::gif::render_queued(int(item.arg0),item.bytes.data(),item.arg1,item.bytes.size());}
- else {if(vu){ps2::gif::drop_held();ps2::gs::queue::post(item.type,item.arg0,item.arg1,nullptr,0);}else ps2::gif::render_reset();}
+ if(ingress)ps2::gif::transfer_scene(m);else ps2::gif::render_scene(m);}
+ else if(item.type==ps2::gs::queue::kGif){if(ingress)ps2::gif::transfer_queued(int(item.arg0),item.bytes.data(),item.arg1,item.bytes.size());else ps2::gif::render_queued(int(item.arg0),item.bytes.data(),item.arg1,item.bytes.size());}
+ else {if(ingress){ps2::gif::drop_held();ps2::gs::queue::post(item.type,item.arg0,item.arg1,nullptr,0);}else ps2::gif::render_reset();}
  }
 }
 void flush(){drain(true);drain(false);ps2::gs::queue::who=ps2::gs::queue::Role::Emulation;}
@@ -265,15 +264,15 @@ static void ordered_frame_fade() {
  const auto playback=[&](bool claim,bool aba,bool refuse) {
   fresh(2);
   f::positions.clear();
-  q::who=q::Role::Vu;gif::set_path3_masked(true);q::who=q::Role::Emulation;
+  q::who=q::Role::Ingress;gif::set_path3_masked(true);q::who=q::Role::Emulation;
   std::memcpy(g_spr,fade.data(),f::bytes);
   std::memcpy(g_spr+f::bytes,fade.data(),f::bytes);
   scratch_revision::written(0,2*f::bytes);
   if(claim) f::authored(kScratchpadBase+f::bytes,{g_spr+f::bytes,f::bytes});
   if(aba) scratch_revision::written(f::bytes,1);
   dma_fixture::deliver(2,0x80000000u,2*f::qwords);
-  check(q::vu_messages.size()==1 && q::render_messages.empty());
-  check(gif::stream_bytes(3,2*f::qwords,q::vu_messages.front().bytes.size())==2*f::bytes);
+  check(q::ingress_messages.size()==1 && q::render_messages.empty());
+  check(gif::stream_bytes(3,2*f::qwords,q::ingress_messages.front().bytes.size())==2*f::bytes);
   drain(true);
   check(q::render_messages.empty() && gif::g_held.data.size()==2*f::bytes);
   gif::set_path3_masked(false); // first, identical but unowned packet
@@ -292,7 +291,7 @@ static void ordered_frame_fade() {
  check(playback(true,false,false)==stock);
  check(playback(true,true,false)==stock);
  check(playback(true,false,true)==stock);
- std::cout<<"Ordered frame fade: duplicate tag, masked VU, interposed PATH1, ABA and late refusal preserve PATH3 writes.\n";
+ std::cout<<"Ordered frame fade: duplicate tag, masked ingress, interposed PATH1, ABA and late refusal preserve PATH3 writes.\n";
 }
 
 void compact_hse_pair() {
@@ -329,9 +328,9 @@ void compact_hse_pair() {
   }
   ps2::dma_fixture::deliver(2,0x80000000u|base,size/16);
   if(mode==2) {
-   const auto &vu=ps2::gs::queue::vu_messages;
-   check(vu.size()==1 && vu.front().arg0==3 && vu.front().arg1==size/16);
-   check(std::equal(scratch,scratch+size,vu.front().bytes.data()));
+   const auto &ingress=ps2::gs::queue::ingress_messages;
+   check(ingress.size()==1 && ingress.front().arg0==3 && ingress.front().arg1==size/16);
+   check(std::equal(scratch,scratch+size,ingress.front().bytes.data()));
    std::memset(scratch,0xfe,size);
    drain(true);
   }
@@ -416,7 +415,7 @@ void mixed_enter_tim2() {
  const auto stock=gs::writes;
 
  fresh(2);
- const auto mask=[](bool value){q::who=q::Role::Vu;gif::set_path3_masked(value);q::who=q::Role::Emulation;};
+ const auto mask=[](bool value){q::who=q::Role::Ingress;gif::set_path3_masked(value);q::who=q::Role::Emulation;};
  const auto one=[&] {mask(false);mask(true);drain(false);q::who=q::Role::Emulation;};
  mask(true);
  check(submit({},*a,{}));
@@ -526,11 +525,11 @@ void mixed_deferred_ranges() {
  // An invalid later interval refuses the entire batch before its first draw.
  fresh(2);std::array<std::uint8_t,256> packet{};
  const std::array<enter::Operation,2> bad{{{0,112,*draw},{96,112,*draw}}};
- check(!gif::transfer_deferred(packet,bad) && q::vu_messages.empty() && q::render_messages.empty() && gs::writes.empty());
+ check(!gif::transfer_deferred(packet,bad) && q::ingress_messages.empty() && q::render_messages.empty() && gs::writes.empty());
  const std::array<enter::Operation,2> good{{{0,112,*draw},{112,112,*draw}}};
  check(gif::transfer_deferred(std::span(packet).first(224),good));
- check(q::vu_messages.size()==2);
- auto damaged=q::vu_messages.front().bytes;
+ check(q::ingress_messages.size()==2);
+ auto damaged=q::ingress_messages.front().bytes;
  at1::native_packets::OperationHeader header;std::memcpy(&header,damaged.data(),sizeof header);
  check(header.kind==at1::native_packets::OperationKind::coverage && header.logical_bytes==112);
  header.kind=static_cast<at1::native_packets::OperationKind>(99);std::memcpy(damaged.data(),&header,sizeof header);
@@ -567,7 +566,7 @@ void generic_tim2_descriptors() {
   c.r[palette?18:17].w[0]=r.id;c.r[31].w[0]=palette?0x10cf14:0x10cd58;c.r[14].w[0]=qwc*16;
   {
    tim::Scope scope(c,palette,tim::Source::texture_manager);check(tim::active && !tim::active->header_sent);
-   check(!gif::try_tim2_upload(header+16,g_ram+header,6) && q::vu_messages.empty() && q::render_messages.empty());
+   check(!gif::try_tim2_upload(header+16,g_ram+header,6) && q::ingress_messages.empty() && q::render_messages.empty());
    check(gif::try_tim2_upload(header,g_ram+header,6) && tim::active->header_sent);
    check(!gif::try_tim2_upload(pixels+16,g_ram+pixels,qwc));
    check(gif::try_tim2_upload(pixels,g_ram+pixels,qwc));
@@ -592,7 +591,7 @@ void generic_tim2_descriptors() {
   for(unsigned i=0;i<128;++i)g_ram[pixels+i]=std::uint8_t(i*37);
   const std::vector<std::uint8_t> expected(g_ram+pixels,g_ram+pixels+128);
   Cpu c{};c.r[16].w[0]=desc;c.r[4].w[0]=header;c.r[5].w[0]=pixels;
-  if(masked){q::who=q::Role::Vu;gif::set_path3_masked(true);q::who=q::Role::Emulation;}
+  if(masked){q::who=q::Role::Ingress;gif::set_path3_masked(true);q::who=q::Role::Emulation;}
   {
    tim::Scope scope(c,false);check(tim::active);
    check(gif::try_tim2_upload(header,g_ram+header,6));
@@ -627,22 +626,22 @@ int main(){try{
    const auto &scan=ps2::gif::g_scan[3];
    check(!scan.active && scan.loop==1 && scan.nloop==1 && scan.nreg==8 &&
          scan.reg==0 && scan.flg==1 && scan.regs==0xf5353160ull);
-   check(ps2::gs::queue::vu_messages.size()==1 && ps2::gs::queue::render_messages.empty());
+   check(ps2::gs::queue::ingress_messages.size()==1 && ps2::gs::queue::render_messages.empty());
   }
   if(mode){
-   const auto &q=mode==2?ps2::gs::queue::vu_messages:ps2::gs::queue::render_messages;
+   const auto &q=mode==2?ps2::gs::queue::ingress_messages:ps2::gs::queue::render_messages;
    check(q.size()==1 && q.front().type==ps2::gs::queue::kGifNative && q.front().bytes.size()==112);
    check(std::equal(p.begin(),p.end(),q.front().bytes.begin()));
   }
   // Rewrite source BEFORE queued consumers: they must use their owned original.
   ps2::scratch_revision::written(offset,80);std::memset(ps2::g_spr+offset,0xff,80);
-  if(mode==2){const auto original=ps2::gs::queue::vu_messages.front().bytes;drain(true);
+  if(mode==2){const auto original=ps2::gs::queue::ingress_messages.front().bytes;drain(true);
    check(ps2::gs::queue::render_messages.size()==1 && ps2::gs::queue::render_messages.front().bytes==original);}
   flush();
   const auto native_held_after_pump=held_state();
   const auto native_scan_after_pump=scan_state(ps2::gif::g_scan[3]);
   check(ps2::gs::native_draws==1);check(ps2::gs::writes==expected(p));check(!ps2::gif::g_paths[3].active);check(ps2::gif::g_tags[3][1]==1);
-  // The original transfer/out owners scan on EE before posting to VU. Match
+  // The original transfer/out owners scan on EE before posting to ingress. Match
   // every scanner field both before and after the consumer queues are pumped.
   fresh(mode);ps2::gif::transfer(3,p.data(),5);
   check(held_state()==native_held_before_pump);
@@ -662,7 +661,7 @@ int main(){try{
   if(why==4)at1::native_packets::discard_pending();
   ps2::dma_fixture::deliver(2,0x80000000|bank,qwc);
   const auto scanned=scan_state(ps2::gif::g_scan[3]);
-  if(mode==2)check(ps2::gs::queue::vu_messages.size()==1);
+  if(mode==2)check(ps2::gs::queue::ingress_messages.size()==1);
   ps2::scratch_revision::written(bank,qwc*16);std::memset(ps2::g_spr+bank,0xff,qwc*16);
   drain(true);if(why==3){check(ps2::gif::g_held.data==std::vector<std::uint8_t>(bytes.begin(),bytes.begin()+qwc*16));ps2::gif::g_held.masked=false;ps2::gif::release(false);}flush();
   check(ps2::gs::native_draws==(why==0?1u:0u));
@@ -696,8 +695,8 @@ int main(){try{
    history.push_back(held_state());flush();history.push_back(held_state());
    check(!ps2::gif::g_held.mid_packet && !ps2::gif::g_held.left);
    check(ps2::gif::g_held.data==std::vector<std::uint8_t>(p.begin(),p.end()));
-   // release belongs to the VU owner when VU transport is enabled.
-   ps2::gs::queue::who=mode==2?ps2::gs::queue::Role::Vu:ps2::gs::queue::Role::Emulation;
+   // release belongs to the ingress owner when ingress transport is enabled.
+   ps2::gs::queue::who=mode==2?ps2::gs::queue::Role::Ingress:ps2::gs::queue::Role::Emulation;
    ps2::gif::g_held.masked=false;ps2::gif::release(false);flush();history.push_back(held_state());
    check(ps2::gs::native_draws==(native?1u:0u));
    return std::tuple(history,ps2::gs::writes,ps2::gs::image_qwords,scan_state(ps2::gif::g_paths[3]),scan_state(ps2::gif::g_scan[3]));
@@ -718,7 +717,7 @@ int main(){try{
  // malformed trailer and refuse a stream that cannot supply its original bytes.
  for(unsigned mode:{1u,2u})for(unsigned why=0;why<5;++why){
   fresh(mode);const auto p=packet(19);stage(0,p);ps2::dma_fixture::deliver(2,0x80000000,5);
-  auto &q=mode==2?ps2::gs::queue::vu_messages:ps2::gs::queue::render_messages;
+  auto &q=mode==2?ps2::gs::queue::ingress_messages:ps2::gs::queue::render_messages;
   auto &wire=q.front().bytes;
   const auto original=wire;
   if(why==0)wire.resize(p.size()-1);
@@ -742,7 +741,7 @@ int main(){try{
   if(why==1)ps2::scratch_revision::written(stale*80,1);
   if(why==2)ps2::gs::reject_gpu=true;
   ps2::dma_fixture::deliver(2,0x80000000,qwc);
-  if(mode==2)check(ps2::gs::queue::vu_messages.size()==1);
+  if(mode==2)check(ps2::gs::queue::ingress_messages.size()==1);
   std::memset(ps2::g_spr,0,qwc*16);flush();
   check(ps2::gs::native_draws==(why==2?0:count-(why==1)));
   std::vector<std::size_t> positions;
@@ -894,7 +893,7 @@ int main(){try{
    const auto scan_before=scan_state(ps2::gif::g_scan[3]);
    const auto held_before=held_state();
    if(test.mode){
-    const auto &queue=test.mode==2?ps2::gs::queue::vu_messages:ps2::gs::queue::render_messages;
+    const auto &queue=test.mode==2?ps2::gs::queue::ingress_messages:ps2::gs::queue::render_messages;
     check(queue.size()==1);
     check(queue.front().type==ps2::gs::queue::kGif&&queue.front().arg0==3&&queue.front().arg1==22);
     const auto &msg=queue.front();
@@ -908,7 +907,7 @@ int main(){try{
    flush();
    if(test.kind==HseCase::masked){
     check(ps2::gs::writes.empty()&&ps2::gif::g_held.data==bytes);
-    ps2::gs::queue::who=ps2::gs::queue::Role::Vu;
+    ps2::gs::queue::who=ps2::gs::queue::Role::Ingress;
     ps2::gif::g_held.masked=false;ps2::gif::release(false);flush();
    }
    const unsigned regs[]={6,1,3,5,3,5,3,5,3,5};
@@ -941,6 +940,6 @@ int main(){try{
   };
   const auto original=run(false);check(run(true)==original);
  }
- std::cout<<"PASS "<<checks<<" checks / "<<cases<<" cases; actual DMA/GIF/callback bodies, owned EE-VU-render transport including battle HSE, no gameplay/GPU claim\n";
+ std::cout<<"PASS "<<checks<<" checks / "<<cases<<" cases; actual DMA/GIF/callback bodies, owned EE-ingress-render transport including battle HSE, no gameplay/GPU claim\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
 #endif

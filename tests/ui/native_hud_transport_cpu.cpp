@@ -65,7 +65,7 @@ void immutable_and_short_packets() {
         fresh_hud(mode);copy_source(bank,p);stage_pair(bank,p,32,40);
         ps2::dma_fixture::deliver(2,0x80000000u|bank,3);
         if(mode) {
-            const auto &queue=mode==2?ps2::gs::queue::vu_messages:ps2::gs::queue::render_messages;
+            const auto &queue=mode==2?ps2::gs::queue::ingress_messages:ps2::gs::queue::render_messages;
             expect(queue.size()==1 && queue.front().type==ps2::gs::queue::kGifNative,"short bar lost its owned envelope");
             const auto &item=queue.front();Message m;
             expect(item.bytes.size()==p.size()+sizeof(native::WireClaims)+2*sizeof(Vertex),"short bar copied idle metadata capacity");
@@ -73,7 +73,7 @@ void immutable_and_short_packets() {
             expect(m.qwc==3 && !m.claim_count && m.hud.count==2 && native::valid_message(m),"HUD-only envelope required a caption");
         }
         // Writes after DMA may revoke pending source claims, but cannot rewrite
-        // the sealed envelope already owned by EE -> VU -> render queues.
+        // the sealed envelope already owned by EE -> ingress -> render queues.
         ps2::scratch_revision::written(bank,unsigned(p.size()));std::memset(ps2::g_spr+bank,0xee,p.size());
         flush();
         const auto pairs=ordinary_pairs();expect(pairs.size()==1,"short original bar did not retain exactly one HUD pair");
@@ -312,5 +312,5 @@ int main(){try{
     hud_test::terminal_fallback();hud_test::reset_replay_and_rejected_envelopes();
     hud_test::caption_coexistence();hud_test::packed_primitive_barrier();hud_test::portrait_rollover();
     std::cout<<"NATIVE_HUD_TRANSPORT PASS "<<hud_test::assertions<<" checks / "<<hud_test::scenarios
-             <<" scenarios; actual DMA/GIF/GsSink; immutable EE-VU-render; GS PRIM/count/XYZ2 boundary; no GPU/game claim\n";
+             <<" scenarios; actual DMA/GIF/GsSink; immutable EE-ingress-render; GS PRIM/count/XYZ2 boundary; no GPU/game claim\n";
 }catch(const std::exception &e){std::cerr<<"NATIVE_HUD_TRANSPORT FAIL "<<e.what()<<'\n';return 1;}}

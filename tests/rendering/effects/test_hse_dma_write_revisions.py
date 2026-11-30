@@ -25,13 +25,14 @@ def test_actual_dma_writers(tmp_path):
 #include <cassert>
 #include <cstdint>
 #include <cstring>
+#include <stdexcept>
 constexpr unsigned kRamSize=32u<<20,kScratchpadSize=16u<<10;
-std::uint8_t g_ram[kRamSize+64]{},g_spr[kScratchpadSize]{},g_vu0_code[4096]{},g_vu0_mem[4096]{},g_vu1_code[16384]{},g_vu1_mem[16384]{};
+std::uint8_t g_ram[kRamSize+64]{},g_spr[kScratchpadSize]{},g_vu0_code[4096]{},g_vu0_mem[4096]{};
 struct Channel{unsigned chcr{},qwc{},madr{};};Channel g_ch[10];bool g_watch_on=false,observe=false;unsigned finishes=0,drains=0;
 namespace scratch_revision{void written(unsigned,unsigned){}}
 namespace scene_registry_revision{void written(unsigned,unsigned){}}
-namespace vu{void code_changed(unsigned){}}
-void drain_vu_thread(){++drains;}void watch_span(unsigned,unsigned,const char*){}
+namespace vu{void code_changed(){}}
+void drain_ingress_thread(){++drains;}void watch_span(unsigned,unsigned,const char*){}
 void finish(int ch){++finishes;g_ch[ch].chcr&=~0x100u;}
 at1::hse_write_revisions::Ledger revisions;
 '''+selected+r'''
@@ -45,7 +46,10 @@ int main(){using at1::hse_write_revisions::Stamp;Stamp stamp{};constexpr unsigne
  arm(at,16);g_ch[3]={0x100,1,0x80000000u|at};assert(ipu_push(data.data()));assert(revisions.unchanged(stamp)&&!std::memcmp(g_spr,data.data(),16));
  // VU DMA window must not be mistaken for its RAM mirror.
  arm(0x1004000,16);g_ch[3]={0x100,1,0x11004000};assert(ipu_push(data.data()));assert(revisions.unchanged(stamp)&&!std::memcmp(g_vu0_mem,data.data(),16));
- arm(0x100c000,16);g_ch[3]={0x100,1,0x1100c000};assert(ipu_push(data.data()));assert(revisions.unchanged(stamp)&&drains==1);
+ // Retired VU1 addresses are refused before writes or RAM alias tracking.
+ arm(0x100c000,16);g_ch[3]={0x100,1,0x1100c000};
+ bool refused=false;try{(void)ipu_push(data.data());}catch(const std::runtime_error&){refused=true;}
+ assert(refused&&revisions.unchanged(stamp)&&drains==0&&g_ch[3].madr==0x1100c000&&g_ch[3].qwc==1);
  // Actual target aligns/masks DMA addresses before revision observation.
  arm(at,16);g_ch[3]={0x100,1,at+3};assert(ipu_push(data.data())&&!revisions.unchanged(stamp));
  arm(at,16);g_ch[3]={0x100,1,at+kRamSize};assert(ipu_push(data.data())&&!revisions.unchanged(stamp));

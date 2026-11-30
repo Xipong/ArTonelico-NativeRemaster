@@ -58,7 +58,6 @@
 #include <variant>
 #include <vector>
 
-namespace ps2::vu { extern std::uint32_t g_trace_vu1_pc; void trace_dump(const char *path); }
 
 namespace ps2::gs {
 namespace rb = readback_profile;
@@ -1038,7 +1037,7 @@ bool render_battle_numbers(const at1::battle_numbers::Draw &draw) {
 #endif
 }
 bool submit_battle_numbers(const at1::battle_numbers::Draw &draw) {
-    if (!queue::vu_active() && !gif::native_ui_transfer_ready()) return false;
+    if (!queue::ingress_active() && !gif::native_ui_transfer_ready()) return false;
     if (!queue::active()) {return render_battle_numbers(draw);}
     if (queue::role()!=queue::Role::Emulation) return false;
     auto request=std::make_shared<NativeUiRequest>();
@@ -1130,7 +1129,7 @@ bool submit_dialogue(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::T
 
 bool submit_native_ui(const at1::native_ui::Canvas &canvas) {
     if (!at1::native_ui::valid(canvas)) return false;
-    if (!queue::vu_active() && !gif::native_ui_transfer_ready()) return false;
+    if (!queue::ingress_active() && !gif::native_ui_transfer_ready()) return false;
     if (!queue::active()) {return render_native_ui(canvas);}
     if (queue::role() != queue::Role::Emulation) return false;
     if(canvas.ink) {
@@ -1937,7 +1936,6 @@ void raw_draw(const State &s, std::uint64_t attr, int needed, std::uint64_t fram
 void observe_draw(const State &s, int needed) {
     if (!traced(g_frame)) [[likely]] return;
     const std::uint64_t n = g_number++;
-    if (static const char *vd = std::getenv("PS2_DUMP_VU1AT"); vd && std::strchr(vd, ',') && n == std::strtoull(vd, nullptr, 10)) ps2::vu::trace_dump(std::strchr(vd, ',') + 1);
     static const char *dump_at = std::getenv("PS2_DUMP_TEXAT");
     if (dump_at && n == std::strtoull(dump_at, nullptr, 10)) dump_texture(s, s.prmodecont & 1u ? s.prim : (s.prim & 7u) | (s.prmode & ~7ull), dump_at);
     std::uint64_t attr = s.prim;
@@ -1959,7 +1957,6 @@ void observe_draw(const State &s, int needed) {
         raw_draw(s,attr,needed,g_frame,n);
     }
     std::string state = registers(s, attr);
-    { char tail[32]; std::snprintf(tail, sizeof tail, "| vu1pc %X ", ps2::vu::g_trace_vu1_pc); state += tail; }
     if (g_count && state == g_state && n == g_first + g_count) {
         ++g_count;
         g_x0 = std::min(g_x0, x0), g_y0 = std::min(g_y0, y0), g_x1 = std::max(g_x1, x1), g_y1 = std::max(g_y1, y1);
@@ -2039,7 +2036,7 @@ bool arm(Cpu &c, std::uint32_t packet, bool transition, bool direct) {
     const unsigned mode = direct ? 2 : transition ? 1 : 0;
     if (!plan.count) return refuse(mode, check, nullptr);
     if (!gpu_on() || !queue::active() || queue::role() != queue::Role::Emulation ||
-        (!queue::vu_active() && !gif::native_ui_transfer_ready())) return refuse(mode, check, "transfer-owner");
+        (!queue::ingress_active() && !gif::native_ui_transfer_ready())) return refuse(mode, check, "transfer-owner");
     if (lease_cpu) submit(TitleOp::cancel, lease_id);
     lease_cpu = nullptr;
     if (!++next_id) ++next_id;
@@ -2062,7 +2059,7 @@ void end(const Cpu &c) {
 
 void arm_strips(Cpu &c, std::uint32_t packet) {
     if (lease_cpu || !gpu_on() || !queue::active() || queue::role() != queue::Role::Emulation ||
-        (!queue::vu_active() && !gif::native_ui_transfer_ready())) return;
+        (!queue::ingress_active() && !gif::native_ui_transfer_ready())) return;
     const auto plan = from_source({PS2_RAM, kRamSize}, c.r[29].w[0], packet, false, false, nullptr, true);
     if (!plan.count) return;
     if (!++next_id) ++next_id;
@@ -2111,7 +2108,7 @@ void end_strips(const Cpu &c, bool complete) {
     // epilogue may commit, and then at the same stack frame that armed it.
     if (!lease_draw_only || lease_cpu != &c || (complete && !active(c))) return;
     lease_cpu = nullptr;
-    const bool blocked = !queue::vu_active() && !gif::native_ui_transfer_ready();
+    const bool blocked = !queue::ingress_active() && !gif::native_ui_transfer_ready();
     const bool committed = submit(complete && !blocked ? TitleOp::finish : TitleOp::cancel, lease_id);
     if (committed) {
         static bool reported = false;
@@ -2223,7 +2220,7 @@ void send_old_band(const Cpu &cpu) noexcept {
     if (cpu.r[16].w[0] != 0x1000a000 || cpu.r[18].w[0] != packet_owner ||
         (cpu.r[2].w[0] & 0x10du) != 0x101u || cpu.r[17].w[0] != packet.dma_source() ||
         ram.word(packet_owner+48) != packet.qwc || ram.word(packet_owner+4) != packet.source ||
-        (!queue::vu_active() && !gif::native_ui_transfer_ready())) {
+        (!queue::ingress_active() && !gif::native_ui_transfer_ready())) {
         cancel_band(cpu,"dma-owner");
         return;
     }
@@ -2282,7 +2279,7 @@ void freeze(const Cpu &cpu) {
 void arm(const Cpu &cpu) {
 #ifdef PS2_GPU
     if (!gpu_on() || !queue::active() || queue::role() != queue::Role::Emulation ||
-        (!queue::vu_active() && !gif::native_ui_transfer_ready())) return;
+        (!queue::ingress_active() && !gif::native_ui_transfer_ready())) return;
     const auto frame = g_new_game_snapshot.direct(cpu, Source({PS2_RAM, kRamSize}));
     if (frame.rgb.empty()) return;
     if (!++next_id) ++next_id;
@@ -2359,7 +2356,7 @@ bool send_movie(FmvOp op, std::uint64_t token, Frame *frame = nullptr) try {
 void arm(const Cpu &c) {
 #ifdef PS2_GPU
     if (!queue::active() || queue::role()!=queue::Role::Emulation || !gpu_on() ||
-        (!queue::vu_active() && !gif::native_ui_transfer_ready())) return;
+        (!queue::ingress_active() && !gif::native_ui_transfer_ready())) return;
     const auto record=first_upload_candidate({PS2_RAM,kRamSize},c);
     if (!record) return;
     if (retail_movie(record)->subtitle_only && !subtitle_source().bound(record)) return;
@@ -3504,7 +3501,7 @@ void post_present() {
     const auto movie = at1_widescreen::session().take_movie_packet();
     const QueuedPicture picture{display_regs(), g_source_aspect.generation, ::at1::camera::latch_aspect(), source_time_ns(ps2::now())};
     {
-        const tail_trace::Scope enqueue("ee-present-enqueue", frame, queue::vu_active());
+        const tail_trace::Scope enqueue("ee-present-enqueue", frame, queue::ingress_active());
         queue::post(queue::kPresent, static_cast<std::uint32_t>(frame), queued_aspect | (movie ? 4u : 0u), &picture, sizeof picture);
     }
     ++g_posted_presents;

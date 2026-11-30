@@ -608,42 +608,42 @@ int main(){
         run=subprocess.run([str(binary)],capture_output=True,text=True,timeout=10)
         self.assertEqual(run.returncode,0,run.stdout+run.stderr)
 
-    def test_exact_capture_fences_an_empty_vu_input(self):
+    def test_exact_capture_fences_an_empty_ingress_input(self):
         from cpp_source import scope
         system=(ROOT/'upstream/runtime/runtime/src/system.cpp').read_text()
-        drain=scope(system,'void drain_vu_thread() {')
+        drain=scope(system,'void drain_ingress_thread() {')
         source=r'''
 #include "ps2/os.hpp"
 #include <cassert>
 namespace ps2 {
 namespace gs::queue {
-enum class Role { Emulation,Vu,Render };
+enum class Role { Emulation,Ingress,Render };
 Role current=Role::Emulation;
 bool active=true;
 struct Ring { bool input_empty=true; bool empty()const{return input_empty;} } input;
 Role role(){return current;}
-bool vu_active(){return active;}
-Ring& vu(){return input;}
+bool ingress_active(){return active;}
+Ring& ingress(){return input;}
 }
 int fences=0;
-void sync_vu_thread(){++fences;}
+void sync_ingress_thread(){++fences;}
 ''' + drain + r'''
 }
 int main(int argc,char **argv){
     assert(argc==2);const int mode=std::atoi(argv[1]);
     ps2::os::set_env("PS2_NATIVE_SNAPSHOT",mode==2?"raw.ppm":"");
     ps2::os::set_env("PS2_PRESENT_CAPTURE_FRAMES",mode==1?"42":"");
-    ps2::drain_vu_thread();assert(ps2::fences==(mode?1:0));
+    ps2::drain_ingress_thread();assert(ps2::fences==(mode?1:0));
     ps2::gs::queue::input.input_empty=false;
-    ps2::drain_vu_thread();assert(ps2::fences==(mode?2:1));
+    ps2::drain_ingress_thread();assert(ps2::fences==(mode?2:1));
     ps2::gs::queue::active=false;
-    ps2::drain_vu_thread();assert(ps2::fences==(mode?2:1));
+    ps2::drain_ingress_thread();assert(ps2::fences==(mode?2:1));
     ps2::gs::queue::active=true;ps2::gs::queue::current=ps2::gs::queue::Role::Render;
-    ps2::drain_vu_thread();assert(ps2::fences==(mode?2:1));
+    ps2::drain_ingress_thread();assert(ps2::fences==(mode?2:1));
 }
 '''
-        unit=self.out/'capture-vu-fence.cpp';unit.write_text(source)
-        binary=self.out/'capture-vu-fence'
+        unit=self.out/'capture-ingress-fence.cpp';unit.write_text(source)
+        binary=self.out/'capture-ingress-fence'
         compiler=shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
         result=subprocess.run(compiler+['-std=c++20','-Wall','-Wextra','-Werror',
                               '-I'+str(ROOT/'upstream/runtime/runtime/include'),str(unit),'-o',str(binary)],

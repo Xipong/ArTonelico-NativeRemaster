@@ -1,13 +1,9 @@
-#include "gs/queue.hpp"
 #include "dmac.hpp"
 #include "hw.hpp"
-#include "vif.hpp"
-#include "vu_micro.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/system.hpp"
-#include "ps2/vu_ops.hpp"
 
-#include <cstdio>
+#include <stdexcept>
 
 namespace ps2 {
 
@@ -73,32 +69,6 @@ namespace {
 // vi24 is not a documented register, but the console reads back 0x0C0C after -1 is written to it.
 std::uint32_t g_vi24 = 0;
 
-// ctc2 to CMSAR1: VU1 starts at once at this microprogram address (in 64-bit instructions), whatever
-// the VIF1 is doing; the EE does not wait for it.
-void start_vu1(std::uint32_t address) {
-    if (gs::queue::vu_active()) {
-        // VU1 runs on its own thread and takes its work from the VIF1 queue, so the start goes through
-        // it as a MSCAL (which also latches TOP/ITOP, unlike the real start).
-        alignas(16) const std::uint32_t mscal[4] = {(0x14u << 24) | address, 0, 0, 0};
-        vif::transfer(1, reinterpret_cast<const std::uint8_t *>(mscal), 1);
-        return;
-    }
-    // The EE writes the microprogram memory directly, which the VIF's MPG upload would have announced.
-    vu::code_changed(1);
-    // The console lets a program without an E bit (garbage, or an empty memory) run forever beside the EE;
-    // here it would stop the EE for good, so it does not start.
-    bool ends = false;
-    for (const std::uint32_t pc : vu::reachable(g_vu1_code, 16383u, address * 8u))
-        if (g_vu1_code[pc + 7] & 0x40u) {
-            ends = true;
-            break;
-        }
-    if (!ends) {
-        std::fprintf(stderr, "[vu1] program at 0x%04X never ends, not started\n", (address * 8u) & 16383u);
-        return;
-    }
-    vu::run(1, address * 8u);
-}
 
 }
 
@@ -115,11 +85,10 @@ std::uint32_t cfc2(Cpu &c, std::uint32_t reg) {
     case 24: return g_vi24;
     case 26: return v.tpc >> 3;
     case 27: return v.cmsar0;
-    // Neither unit is ever busy: a microprogram runs to its end inside the instruction that starts it.
+    // VU0 runs synchronously. Native scene work has no guest vector busy bit.
     case 29: return 0;
-    case 31:  // VU1's own register, which the vector unit thread writes
-        drain_vu_thread();
-        return vu::regs(1).cmsar0;
+    case 31:
+        throw std::runtime_error("Native scene received a retired VU1 register read");
     default: return 0;
     }
 }
@@ -135,9 +104,7 @@ void ctc2(Cpu &c, std::uint32_t reg, std::uint32_t value) {
     case 24: g_vi24 = value & 0x0C0Cu; break;
     case 27: v.cmsar0 = value & 0xFFFFu; break;
     case 31:
-        vu::regs(1).cmsar0 = value & 0xFFFFu;
-        start_vu1(value & 0xFFFFu);
-        break;
+        throw std::runtime_error("Native scene received a retired VU1 start");
     // MAC (17), the constant in 19, TPC (26) and VPU_STAT (29) are read only; the reserved registers
     // (23, 25, 30) and FBRST (28) take no value.
     default: break;

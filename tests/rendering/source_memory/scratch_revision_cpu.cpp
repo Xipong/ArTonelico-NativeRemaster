@@ -12,7 +12,7 @@ std::uint32_t slow_ld32(unsigned){return 0;}std::uint64_t slow_ld64(unsigned){re
 void slow_ld128(unsigned,Reg128&){}
 // The test driver supplies the real slow-store bodies from memory.cpp below.
 namespace hw {void write32(unsigned,unsigned){} void write64(unsigned,std::uint64_t){} void write128(unsigned,const Reg128&){} }
-namespace vu {void code_changed(unsigned){} }
+namespace vu {void code_changed(){} }
 enum class Region {Ram,Scratchpad,Io,Vu,Rom,None};
 struct Target {Region region;std::uint8_t*host;unsigned address;};
 Target resolve(unsigned a){if((a>>14)==(kScratchpadBase>>14))return{Region::Scratchpad,g_spr+(a&16383),a};return{Region::None,nullptr,a};}

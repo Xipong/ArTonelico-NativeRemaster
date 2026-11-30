@@ -9,9 +9,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def execute(out: Path, program: str, name: str = 'vu-observed') -> str:
-    compiler = shlex.split(os.environ.get('CXX') or shutil.which('clang++') or '')
+    compiler = shlex.split(os.environ.get('CXX') or shutil.which('clang++') or shutil.which('g++') or '')
     if not compiler:
-        raise RuntimeError('a Clang C++20 compiler is required')
+        raise RuntimeError('a C++20 compiler is required')
     source = out.parent / (name + '.cpp')
     source.write_text(BOUNDARIES + program)
     exe = out.parent / name
@@ -35,14 +35,11 @@ namespace ps2::vu {
 void register_programs(const Program *programs,std::uint32_t count) {
     fixture::programs.insert(fixture::programs.end(),programs,programs+count);
 }
-void kick(int,std::uint32_t) {throw std::runtime_error("unexpected graphics output");}
-std::uint32_t top() {return 0;}
 std::uint32_t itop() {return 0;}
-std::uint32_t itop(int) {return 0;}
-void interpret(int,std::uint32_t) {throw std::runtime_error("unexpected interpreter fallback");}
+void interpret(std::uint32_t) {throw std::runtime_error("unexpected interpreter fallback");}
 bool stopped() {return false;}
 std::uint64_t vu0_key(std::uint32_t) {return 0;}
 void vu0_restart(std::uint32_t) {throw std::runtime_error("unexpected restart");}
 }
-void register_generated_vu();
+void register_generated_vu0();
 '''

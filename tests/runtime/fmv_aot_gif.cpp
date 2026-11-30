@@ -189,7 +189,7 @@ void unit_008F(Cpu &c,unsigned entry,unsigned depth) {
         tag=original_tag;
         if (pixel) last^=4;
         if (trial==roll_masked && !original_playback && sent) {
-            queue::role()=queue::Role::Vu;
+            queue::role()=queue::Role::Ingress;
             gif::set_path3_masked(false);
             gif::vif1_idle();
             queue::role()=queue::Role::Emulation;
@@ -223,7 +223,7 @@ void unit_008F(Cpu &c,unsigned entry,unsigned depth) {
             if (trial==late_ad) { bytes[16]=0x48; bytes[24]=0x42; }
         }
         if (trial==roll_masked && !original_playback && !sent) {
-            queue::role()=queue::Role::Vu;
+            queue::role()=queue::Role::Ingress;
             gif::transfer(3,bytes,9); // The original TEXFLUSH and sprite follow the held IMAGE.
             assert(!roll_render && !g_fmv_capture.used);
             gif::set_path3_masked(false);
@@ -258,9 +258,9 @@ bool g_watch_on;
 std::uint32_t g_watch_base,g_watch_end;
 void watch_hit(std::uint32_t,std::uint32_t,const char*) { std::abort(); }
 void watch_span(unsigned,unsigned,const char *) {}
-void drain_vu_thread(){std::abort();}
+void drain_ingress_thread(){std::abort();}
 std::uint64_t frames_run(){return 0;}
-alignas(64) std::uint8_t g_vu0_code[4096],g_vu1_code[16384],g_vu0_mem[4096],g_vu1_mem[16384];
+alignas(64) std::uint8_t g_vu0_code[4096],g_vu0_mem[4096];
 void breakpoint(Cpu &,std::uint32_t) {std::abort();}
 std::uint8_t slow_ld8(unsigned) {std::abort();}
 std::uint16_t slow_ld16(unsigned) {std::abort();}
@@ -305,7 +305,7 @@ void dmac_raise(unsigned channel){
     assert(channel==2);
     ++roll_irq;
     if (tim2_mid_mask) {
-        queue::role()=queue::Role::Vu;
+        queue::role()=queue::Role::Ingress;
         gif::set_path3_masked(bool(roll_irq&1u));
         queue::role()=queue::Role::Emulation;
     }
@@ -317,22 +317,20 @@ namespace ps2::vif {
 void transfer(int,const std::uint8_t *,unsigned){std::abort();}
 void transfer_words(int,const unsigned *,unsigned){std::abort();}
 void transfer_capture_setup(const std::uint8_t *,const ps2::gs::at1_new_game_transition::ReadbackSlice &){std::abort();}
-void flush(int){}
 bool stalled(int){return false;}
 }
 namespace ps2::vu {
-void code_changed(int){std::abort();}
-unsigned g_trace_vu1_pc; void trace_dump(const char*){std::abort();}
+void code_changed(){std::abort();}
 }
 namespace ps2::gs::queue {
 void Ring::post_with_trailer(Type,std::uint32_t,std::uint32_t,const void*,std::uint32_t,const void*,std::uint32_t,const void*,std::uint32_t) {
     std::abort(); // HSE observation is not armed in this fixture
 }
 bool active(){return true;}
-bool vu_active(){return tim2_sdk_test || (real_roll_sdk && trial==roll_masked);}
+bool ingress_active(){return tim2_sdk_test || (real_roll_sdk && trial==roll_masked);}
 Role &role(){static Role value=Role::Emulation; return value;}
 Ring &outbox(){static Ring ring; return ring;}
-Ring &vu(){return outbox();}
+Ring &ingress(){return outbox();}
 void wait(std::atomic<std::uint32_t>&,std::uint32_t){std::abort();}
 void notify(std::atomic<std::uint32_t>&){} // the fixture dispatches synchronously
 void Ring::publish(){std::abort();}
@@ -361,8 +359,8 @@ bool Ring::try_post_split(Type type,std::uint32_t a,std::uint32_t b,const void *
     assert(type==kScratchUpload && a==3 && b==movie_upload && real_roll_sdk && !original_playback);
     if (trial==roll_full) return false;
     ++roll_ee;
-    if (vu_active()) {
-        role()=Role::Vu;
+    if (ingress_active()) {
+        role()=Role::Ingress;
         gif::set_path3_masked(true);
         const auto before=roll_render;
         gif::transfer_title_upload_queued(static_cast<const std::uint8_t *>(p),n,b);
@@ -372,13 +370,13 @@ bool Ring::try_post_split(Type type,std::uint32_t a,std::uint32_t b,const void *
     return true;
 }
 void post(Type type,std::uint32_t arg0,std::uint32_t arg1,const void *data,std::uint32_t bytes) {
-    if (tim2_sdk_test && type==kGif && role()==Role::Vu) ++tim2_raw;
+    if (tim2_sdk_test && type==kGif && role()==Role::Ingress) ++tim2_raw;
     if (tim2_sdk_test && type==kScratchUpload) {
         assert(arg0==3 && (arg1==tim2_setup || arg1==tim2_pixels));
         const auto *p=static_cast<const std::uint8_t *>(data);
         if (role()==Role::Emulation) {
             ++tim2_source;
-            role()=Role::Vu;
+            role()=Role::Ingress;
             gif::transfer_title_upload_queued(p,bytes,arg1);
             role()=Role::Emulation;
         } else {
@@ -396,8 +394,8 @@ void post(Type type,std::uint32_t arg0,std::uint32_t arg1,const void *data,std::
     if (type==kGif) {
         assert(bytes==arg1*16);
         const auto *p=static_cast<const std::uint8_t *>(data);
-        if (vu_active() && role()==Role::Emulation) {
-            role()=Role::Vu;
+        if (ingress_active() && role()==Role::Emulation) {
+            role()=Role::Ingress;
             gif::transfer_queued(arg0,p,arg1,bytes);
             role()=Role::Emulation;
         } else ::dispatch({type,bytes,arg0,arg1},p);
@@ -602,7 +600,7 @@ static void check_tim2(const bool refused,const bool original) {
     build(112,0x3000,4,PSMT8,256,128);
     if (refused) st64(descriptor+112+80,ld64(descriptor+112+80)|(1ull<<58));
     if (tim2_masked) {
-        queue::role()=queue::Role::Vu;
+        queue::role()=queue::Role::Ingress;
         gif::set_path3_masked(true);
         queue::role()=queue::Role::Emulation;
     }
@@ -624,7 +622,7 @@ static void check_tim2(const bool refused,const bool original) {
     submit(false);
     if (tim2_masked) {
         assert(tim2_upload.empty() && tim2_render==0);
-        queue::role()=queue::Role::Vu;
+        queue::role()=queue::Role::Ingress;
         gif::set_path3_masked(false);
         gif::vif1_idle();
         queue::role()=queue::Role::Emulation;
@@ -684,7 +682,7 @@ static void check_tim2_manager(std::string_view mode) {
     build(false,256,128);
     build(true,clut_width,clut_height);
     const auto mask=[](bool value) {
-        queue::role()=queue::Role::Vu;
+        queue::role()=queue::Role::Ingress;
         gif::set_path3_masked(value);
         if (!value) gif::vif1_idle();
         queue::role()=queue::Role::Emulation;
@@ -711,7 +709,7 @@ static void check_tim2_manager(std::string_view mode) {
         std::array<Reg128,2> no_draw{};
         no_draw[0].d[0]=0x1000000000008001ull;no_draw[0].d[1]=0xe;
         no_draw[1].d[0]=value;no_draw[1].d[1]=0x42;
-        queue::role()=queue::Role::Vu;
+        queue::role()=queue::Role::Ingress;
         gif::transfer(3,reinterpret_cast<const std::uint8_t *>(no_draw.data()),no_draw.size());
         queue::role()=queue::Role::Emulation;
     };
@@ -726,7 +724,7 @@ static void check_tim2_manager(std::string_view mode) {
         // Held transfers own value copies while the original DMA is finished.
         PS2_RAM[image]^=0xff;
         PS2_RAM[palette]^=0xff;
-        queue::role()=queue::Role::Vu;
+        queue::role()=queue::Role::Ingress;
         if (mixed) {
             gif::set_path3_masked(false);
             assert(g_state.ctx[0].alpha==0x11 && tim2_upload.empty());

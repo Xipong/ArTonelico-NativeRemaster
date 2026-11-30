@@ -51,7 +51,6 @@ struct Options {
     std::vector<Press> presses;
     std::vector<AxisPress> axis_presses;
     std::function<void()> on_vblank;
-    std::function<void(const std::string &name, const std::uint8_t *code, std::size_t size)> on_vu_program;
     std::string memcard_path;
     std::function<void()> on_memcard_saved;
     std::string save_state_path;
@@ -136,13 +135,11 @@ const char *configure_window_video(std::uint32_t width, std::uint32_t height,
 bool present_frame();
 void init_graphics();
 void start_render_thread();
-void start_vu_thread();
-// The emulation thread is about to read or write the memory of VU1 itself: wait until the vector unit thread has done what was posted
-// to it (VIF1 packets, programs), as the console would have by then. Nothing happens without that thread or when it has nothing to do.
-void drain_vu_thread();
-void run_vu_thread();
-double vu_thread_idle_ms();
-std::uint64_t vu1_interpreted_calls();
+void start_ingress_thread();
+// Wait for prior native scene and texture/material ingress to reach the renderer.
+void drain_ingress_thread();
+void run_ingress_thread();
+double ingress_thread_idle_ms();
 void post_present();
 std::uint32_t picture_frame();  // the emulation frame of the picture render_pending is presenting now
 enum class Rendered { idle, presented, busy, source_turn };

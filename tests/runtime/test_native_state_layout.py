@@ -105,7 +105,7 @@ def production(built_state_machine):
     return root, exe, info
 
 
-@pytest.mark.parametrize('filename', ['v16-0.state', 'v16-2.state', 'v16-64.state', 'v16-0-inactive.state'])
+@pytest.mark.parametrize('filename', ['v17-0.state', 'v17-2.state', 'v17-64.state', 'v17-0-inactive.state'])
 def test_actual_writer_offsets_and_both_diagnostic_consumers(production, tmp_path, filename):
     root, exe, info = production
     expected = next(x for x in info['states'] if x['file'] == filename)
@@ -141,7 +141,7 @@ def test_actual_writer_offsets_and_both_diagnostic_consumers(production, tmp_pat
 # subsystem tail is deliberately sparse; these controls assert preflight only.
 def envelope(production, tmp_path, prefix=None):
     root, _, info = production
-    expected = next(x for x in info['states'] if x['file'] == 'v16-2.state')
+    expected = next(x for x in info['states'] if x['file'] == 'v17-2.state')
     source = root / expected['file']
     with source.open('rb') as f:
         header = bytearray(f.read(expected['ram_offset']))
@@ -203,7 +203,7 @@ def test_hostile_prefix_matches_actual_native_structural_guards(production, tmp_
 
 @pytest.mark.parametrize('size', [0, 7, 8, 11, 12, 19, 20, 23, 24, 87, 88, 111, 1623, 1624, 1631, 1632, 3087])
 def test_prefix_and_cpu_truncation_refused_without_tag_search(production, tmp_path, size):
-    with (production[0]/'v16-2.state').open('rb') as f:
+    with (production[0]/'v17-2.state').open('rb') as f:
         truncated = f.read(size)
     with pytest.raises(ValueError, match='truncated'):
         layout.read_layout(io.BytesIO(truncated))
@@ -219,7 +219,7 @@ def test_prefix_and_cpu_truncation_refused_without_tag_search(production, tmp_pa
     assert not tuple(owned.iterdir())
 
 
-@pytest.mark.parametrize('damage', ['magic', 'ee', 'shifted-ee', 'version10', 'version17', 'end', 'frame-short', 'overlapping-end'])
+@pytest.mark.parametrize('damage', ['magic', 'ee', 'shifted-ee', 'version10', 'version18', 'end', 'frame-short', 'overlapping-end'])
 def test_wrong_headers_versions_and_truncated_frame_envelope(production, tmp_path, damage):
     path, data, expected = envelope(production, tmp_path)
     ee = expected['cpu_offset']-8
@@ -240,7 +240,7 @@ def test_wrong_headers_versions_and_truncated_frame_envelope(production, tmp_pat
 
 
 def test_active_prefix_inspection_is_not_verified_package_load(production):
-    path = production[0]/'v16-2.state'
+    path = production[0]/'v17-2.state'
     with path.open('rb') as f: result = layout.read_layout(f)
     assert result.resource_active and not result.metadata()['resource_package_verified']
     assert run([production[1], 'prefix', BLOB, path]).strip() == 'accepted'

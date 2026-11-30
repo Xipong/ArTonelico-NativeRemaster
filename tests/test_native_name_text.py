@@ -52,12 +52,12 @@ def name_transport_source():
     gs=(RUNTIME_SRC/'gs/gs.cpp').read_text()
     system=(RUNTIME_SRC/'system.cpp').read_text()
     request=gs[gs.index('enum class TitleOp'):gs.index('std::uint64_t g_native_ui_accepted')]
-    vu_arm=system.split('            case gs::queue::kNativeUi:\n',1)[1].split('                break;\n',1)[0]
+    ingress_arm=system.split('            case gs::queue::kNativeUi:\n',1)[1].split('                break;\n',1)[0]
     render_arm=scope(gs,'case queue::kNativeUi: {').split('{',1)[1].rsplit('break;',1)[0]
     native=scope(gs,'bool render_native_ui(')+'\n'+scope(gs,'bool submit_native_ui(')
     fixture=(ROOT/'tests/native_name_transport_test.cpp').read_text()
     return ('#include "gs/queue.hpp"\n'+source+fixture.replace('/* ACTUAL_REQUEST */',request)
-            .replace('/* ACTUAL_NATIVE */',native).replace('/* ACTUAL_VU_UI */',vu_arm)
+            .replace('/* ACTUAL_NATIVE */',native).replace('/* ACTUAL_INGRESS_UI */',ingress_arm)
             .replace('/* ACTUAL_GS_UI */',render_arm))
 
 

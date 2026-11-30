@@ -73,14 +73,14 @@ void apply_world_tail(const scene_source::MaterialTail &tail) {
 /* WORLD_OWNER */
 
 void relay_world() {
-    bus::role() = bus::Role::Vu;
-    auto &in = bus::vu();
+    bus::role() = bus::Role::Ingress;
+    auto &in = bus::ingress();
     auto &out = bus::render();
     bus::Header h;
     const std::uint8_t *payload;
     while (in.peek(h, payload)) {
         switch (h.type) {
-        /* VU_WORLD */
+        /* INGRESS_WORLD */
         default:
             out.post(static_cast<bus::Type>(h.type), h.arg0, h.arg1, payload, h.bytes);
             break;
@@ -178,7 +178,7 @@ void backlog(bool relay) {
     }
     if (relay_owner.joinable()) {
         relay_owner.join();
-        assert(bus::vu().empty());
+        assert(bus::ingress().empty());
     }
     assert(bus::render().empty());
 }
@@ -207,7 +207,7 @@ int main() {
     namespace bus = ps2::gs::queue;
     bus::render().start(1u << 20);
     ps2::gs::backlog(false);
-    bus::vu().start(1u << 20);
+    bus::ingress().start(1u << 20);
     ps2::gs::backlog(true);
     ps2::gs::resize_and_world_change();
 }

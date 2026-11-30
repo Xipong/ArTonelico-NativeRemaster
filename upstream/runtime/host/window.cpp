@@ -2501,10 +2501,10 @@ WaitLog g_waits;
 
 // PS2_FRAME_LOG=<file>: one line per emulated frame, to find what happens when a scene suddenly gets slow (docs/speed.md, the arena).
 // Columns: frame number, milliseconds since the previous frame, CPU milliseconds all the threads used meanwhile, milliseconds the emulation
-// thread waited for the window thread and for the sound, shapes drawn, vector programs run by the slow interpreter, sound queued (ms).
+// thread waited for the window thread and for the sound, shapes drawn, sound queued (ms).
 struct FrameLog {
     std::FILE *file = nullptr;
-    std::uint64_t last_counter = 0, last_prims = 0, last_interpreted = 0;
+    std::uint64_t last_counter = 0, last_prims = 0;
     double last_cpu = 0;
     bool start() {
         // The embedded player clears inherited PS2_* before invoking the game.
@@ -2516,9 +2516,9 @@ struct FrameLog {
             std::fprintf(stderr, "[frame-timing] cannot create a new timing log\n");
             return false;
         }
-        last_counter = last_prims = last_interpreted = 0;
+        last_counter = last_prims = 0;
         last_cpu = 0;
-        std::fprintf(file, "frame wall_ms cpu_ms wait_window_ms wait_sound_ms shapes interpreted audio_ms\n");
+        std::fprintf(file, "frame wall_ms cpu_ms wait_window_ms wait_sound_ms shapes audio_ms\n");
         return true;
     }
     void finish() {
@@ -2528,15 +2528,14 @@ struct FrameLog {
     void frame(double wait_window_ms, double wait_sound_ms, double queued_ms) {
         const std::uint64_t now = SDL_GetPerformanceCounter();
         const double cpu = process_cpu_seconds();
-        const std::uint64_t prims = ps2::primitives_drawn(), interpreted = ps2::vu1_interpreted_calls();
+        const std::uint64_t prims = ps2::primitives_drawn();
         if (last_counter)
-            std::fprintf(file, "%llu %.2f %.2f %.2f %.2f %llu %llu %.0f\n", static_cast<unsigned long long>(ps2::frames_run()),
+            std::fprintf(file, "%llu %.2f %.2f %.2f %.2f %llu %.0f\n", static_cast<unsigned long long>(ps2::frames_run()),
                          static_cast<double>(now - last_counter) * 1000.0 / static_cast<double>(SDL_GetPerformanceFrequency()), (cpu - last_cpu) * 1000.0,
-                         wait_window_ms, wait_sound_ms, static_cast<unsigned long long>(prims - last_prims), static_cast<unsigned long long>(interpreted - last_interpreted), queued_ms);
+                         wait_window_ms, wait_sound_ms, static_cast<unsigned long long>(prims - last_prims), queued_ms);
         last_counter = now;
         last_cpu = cpu;
         last_prims = prims;
-        last_interpreted = interpreted;
         if (ps2::frames_run() % 60 == 0) std::fflush(file);
     }
 };
@@ -3430,9 +3429,9 @@ int run_window(const std::function<int()> &emulate) {
     std::unique_ptr<ps2::tail_trace::WindowPresentTrace> present_trace;
     if (trace_window) present_trace = std::make_unique<ps2::tail_trace::WindowPresentTrace>();
     ps2::start_render_thread();
-    if (!std::getenv("PS2_NO_VU_THREAD")) {
-        ps2::start_vu_thread();
-        std::thread(ps2::run_vu_thread).detach();
+    if (!std::getenv("AT1_NO_INGRESS_THREAD")) {
+        ps2::start_ingress_thread();
+        std::thread(ps2::run_ingress_thread).detach();
     }
 #ifdef __linux__
     if (!std::getenv("PS2_NO_WATCHDOG")) std::thread(watchdog).detach();
@@ -3441,10 +3440,10 @@ int run_window(const std::function<int()> &emulate) {
     int result = 0;
     ps2::host::BigStackThread emulation([&] {
         result = emulate();
-        // The extra diagnostic present passes through the VU outbox and forces
+        // The extra diagnostic present passes through the ingress outbox and forces
         // its final held render batch to publish before the owner drains it.
         if (want_native_snapshot) ps2::post_present();
-        if (drain_diagnostic_sources) ps2::drain_vu_thread();
+        if (drain_diagnostic_sources) ps2::drain_ingress_thread();
         done.store(true);
         ps2::wake_render_thread();
     });

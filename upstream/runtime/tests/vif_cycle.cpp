@@ -22,13 +22,13 @@ std::uint32_t unpack_v4_32(std::uint32_t num, std::uint32_t addr, bool masked = 
     return (masked ? 0x7C000000u : 0x6C000000u) | (num << 16) | addr;
 }
 
-std::uint8_t *vu_mem(int unit) { return unit ? ps2::g_vu1_mem : ps2::g_vu0_mem; }
+std::uint8_t *vu_mem(int unit) { return ps2::g_vu0_mem; }
 std::uint32_t quad_word(int unit, std::uint32_t quad, int word) {
     std::uint32_t v;
     std::memcpy(&v, vu_mem(unit) + quad * 16 + word * 4, 4);
     return v;
 }
-void clear_vu(int unit) { std::memset(vu_mem(unit), 0, unit ? sizeof ps2::g_vu1_mem : sizeof ps2::g_vu0_mem); }
+void clear_vu(int unit) { std::memset(vu_mem(unit), 0, sizeof ps2::g_vu0_mem); }
 
 // `data` words kData + i, so every word of the stream can be told apart in VU memory.
 std::vector<std::uint32_t> stream(std::uint32_t cycle, bool set_cycle, std::uint32_t num, std::uint32_t data_words, std::uint32_t mark, bool masked = false) {
@@ -73,7 +73,7 @@ void run(int unit) {
     check(quad_word(unit, 2, 0) == 0, "first UNPACK before any STCYCL: nothing written behind", unit);
     in_step(unit, "first UNPACK before any STCYCL, cut inside the data", 0, false, 2, 2, 4);
 
-    // The same with the large NUM the Ridge Racer V case has, on both unit sizes, and the cut anywhere.
+    // The same with the large NUM the Ridge Racer V case has, on the VU0 memory size, and the cut anywhere.
     in_step(unit, "NUM 91 before any STCYCL", 0, false, 91, 91);
     in_step(unit, "NUM 91 before any STCYCL, cut", 0, false, 91, 91, 100);
 
@@ -126,7 +126,6 @@ void run(int unit) {
 
 int main() {
     run(0);
-    run(1);
     ps2::vif::reset();
     if (failed) { std::fprintf(stderr, "%d checks failed\n", failed); return 1; }
     std::puts("vif cycle: all checks passed");

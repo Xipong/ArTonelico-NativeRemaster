@@ -13,7 +13,6 @@
 #include "gs.hpp"
 #include "queue.hpp"
 #include "../vif.hpp"
-#include "../vu_micro.hpp"
 
 #include "ps2/state.hpp"
 #include "ps2/at1_motion_ingress.hpp"
@@ -135,20 +134,14 @@ void walk(Path &p, const std::uint8_t *data, std::uint32_t qwc, Sink &sink) {
     }
 }
 
-// In the path argument of a GIF message: end that path's packet there (end_runaway_kick).
-constexpr int kEndPacket = 0x100;
-
-// Signs that the GIF is reading something that is not a packet (vertex data taken for a tag, which then sprays the rest over random
-// registers): writes to GS registers that do not exist, and XGKICK packets without an end. A game does neither on purpose. Counted
-// per path on the drawing thread (render()), with the first of each kept, and printed by stats(), so a player's log shows which
-// path and from which frame on (public issue #69, Nickelodeon Barnyard: about 15000 writes to every missing register).
+// Diagnose invalid register descriptors in remaining material/texture packets.
 struct Odd {
     std::uint64_t count = 0;
     std::uint32_t frame = 0, reg = 0, address = 0;
     char how = 0;  // 'a' an A+D address, 'p' a PACKED register descriptor, 'r' a REGLIST one
     std::uint64_t tag[2] = {0, 0};
 };
-Odd g_missing[4], g_runaway[4];
+Odd g_missing[4];
 std::uint64_t g_last_tag[4][2];
 
 // The GS registers by address (GS manual, register list; 0x7F is the address ps2sdk writes as a NOP).
@@ -164,13 +157,9 @@ void note(Odd &o, int path, std::uint32_t reg, char how, std::uint32_t address) 
     o.address = address;
     o.tag[0] = g_last_tag[path][0];
     o.tag[1] = g_last_tag[path][1];
-    if (how)
-        std::fprintf(stderr, "[gif] path %d writes a GS register that does not exist about frame %u (%s 0x%02X, packet tag %016llX %016llX)\n", path, o.frame,
-                     how == 'a' ? "A+D address" : how == 'p' ? "PACKED descriptor" : "REGLIST descriptor", reg,
-                     static_cast<unsigned long long>(o.tag[1]), static_cast<unsigned long long>(o.tag[0]));
-    else
-        std::fprintf(stderr, "[gif] path %d: an XGKICK packet did not end within VU1's data memory about frame %u (kicked at 0x%03X, last tag %016llX %016llX)\n",
-                     path, o.frame, address, static_cast<unsigned long long>(o.tag[1]), static_cast<unsigned long long>(o.tag[0]));
+    std::fprintf(stderr, "[gif] path %d writes a GS register that does not exist about frame %u (%s 0x%02X, packet tag %016llX %016llX)\n", path, o.frame,
+                 how == 'a' ? "A+D address" : how == 'p' ? "PACKED descriptor" : "REGLIST descriptor", reg,
+                 static_cast<unsigned long long>(o.tag[1]), static_cast<unsigned long long>(o.tag[0]));
 }
 
 namespace hse = at1_scene_capture::hse_gif;
@@ -481,7 +470,7 @@ struct Held {
     }
 } g_held;
 
-bool hold_here() { return !gs::queue::vu_active() || gs::queue::role() == gs::queue::Role::Vu; }
+bool hold_here() { return !gs::queue::ingress_active() || gs::queue::role() == gs::queue::Role::Ingress; }
 
 void out(int path, const std::uint8_t *data, std::uint32_t qwc) {
     if (!qwc) return;
@@ -489,7 +478,7 @@ void out(int path, const std::uint8_t *data, std::uint32_t qwc) {
         render(path, data, qwc);
         return;
     }
-    if (gs::queue::role() != gs::queue::Role::Vu) scan(g_scan[path], data, qwc);
+    if (gs::queue::role() != gs::queue::Role::Ingress) scan(g_scan[path], data, qwc);
     gs::queue::post(gs::queue::kGif, static_cast<std::uint32_t>(path), qwc, data, qwc * 16);
 }
 
@@ -555,11 +544,11 @@ void out_deferred(const at1::deferred_enter::DrawEvent &draw) {
         if constexpr (std::is_same_v<std::remove_cvref_t<decltype(record)>,at1::deferred_enter::Draw>) {
             header.kind=OperationKind::coverage;
             header.logical_bytes=(1+2*record.tail.spans)*16;
-            if (gs::queue::role()!=gs::queue::Role::Vu) finish_enter_path(g_scan[3],record.tail.spans);
+            if (gs::queue::role()!=gs::queue::Role::Ingress) finish_enter_path(g_scan[3],record.tail.spans);
         } else {
             header.kind=OperationKind::hse_sprite;
             header.logical_bytes=at1::hse_sprite::bytes;
-            if (gs::queue::role()!=gs::queue::Role::Vu) finish_hse_path(g_scan[3]);
+            if (gs::queue::role()!=gs::queue::Role::Ingress) finish_hse_path(g_scan[3]);
         }
         header.payload_bytes=sizeof record;
         gs::queue::outbox().post_with_trailer(gs::queue::kGifNative,3,0,&header,sizeof header,&record,sizeof record);
@@ -620,7 +609,7 @@ at1::deferred_enter::DrawEvent decode_deferred(const std::uint8_t *payload,std::
     }
     if(!count || bytes>UINT32_MAX){out(3,data,qwc);return;}
     if(!gs::queue::active()){render_hse(data,qwc,std::span(local).first(count));return;}
-    if(gs::queue::role()!=gs::queue::Role::Vu)scan(g_scan[3],data,qwc);
+    if(gs::queue::role()!=gs::queue::Role::Ingress)scan(g_scan[3],data,qwc);
     gs::queue::outbox().post_with_trailer(gs::queue::kGif,3,qwc,data,static_cast<std::uint32_t>(bytes),
                                          local.data(),count*sizeof(hse::Claim));
 }
@@ -630,7 +619,7 @@ at1::deferred_enter::DrawEvent decode_deferred(const std::uint8_t *payload,std::
 void out_q38(const std::uint8_t *data,std::uint32_t qwc,const q38::Receipt &r) {
     if (!q38::exact(r,{data,std::size_t(qwc)*16})) {out(3,data,qwc);return;}
     if (!gs::queue::active()) {render_q38(data,qwc,r);return;}
-    if (gs::queue::role()!=gs::queue::Role::Vu) scan(g_scan[3],data,qwc);
+    if (gs::queue::role()!=gs::queue::Role::Ingress) scan(g_scan[3],data,qwc);
     gs::queue::outbox().post_with_trailer(gs::queue::kGif,3,qwc,data,qwc*16,&r,sizeof r);
 }
 
@@ -649,7 +638,7 @@ void out_fade(const std::uint8_t *data,std::uint32_t qwc,std::size_t begin,
     }
     const fade::Receipt local{claim->at-static_cast<unsigned>(begin)};
     if (!gs::queue::active()) {render_fade(data,qwc,local); return;}
-    if (gs::queue::role()!=gs::queue::Role::Vu) scan(g_scan[3],data,qwc);
+    if (gs::queue::role()!=gs::queue::Role::Ingress) scan(g_scan[3],data,qwc);
     gs::queue::outbox().post_with_trailer(gs::queue::kGif,3,qwc,data,static_cast<unsigned>(bytes),&local,sizeof local);
 }
 
@@ -921,13 +910,6 @@ void render_reset() {
 }
 
 void render(int path, const std::uint8_t *data, std::uint32_t qwc) {
-    if (path & kEndPacket) [[unlikely]] {
-        path &= 3;
-        note(g_runaway[path], path, 0, 0, qwc);  // qwc carries the kick address here
-        g_paths[path].active = false;
-        return;
-    }
-
     GsSink sink{path};
     walk(g_paths[path], data, qwc, sink);
 }
@@ -1045,7 +1027,7 @@ static void transfer_native_impl(const at1::native_packets::Message &message, st
     std::uint32_t done=0;
     while(done<message.qwc) done+=packet_length(message.packet.data()+std::size_t(done)*16,message.qwc-done);
     if (!gs::queue::active()) { render_native(message); return; }
-    if (gs::queue::role() != gs::queue::Role::Vu) scan(g_scan[3], message.packet.data(), message.qwc);
+    if (gs::queue::role() != gs::queue::Role::Ingress) scan(g_scan[3], message.packet.data(), message.qwc);
     const auto claims=std::span(message.claims).first(message.claim_count);
     if (std::ranges::any_of(claims,[&](const auto &claim){return at1::native_packets::hse_tag(message,claim);}) &&
         post_compact_native(message)) return;
@@ -1070,7 +1052,7 @@ static void transfer_sparse_hse_impl(const at1::native_packets::Message &message
         if (!direct) {transfer(3,data,qwc);return;}
         if (here) for (unsigned done=0;done<qwc;)
             done+=packet_length(data+done*16,qwc-done);
-        if (gs::queue::active() && gs::queue::role()!=gs::queue::Role::Vu) scan(g_scan[3],data,qwc);
+        if (gs::queue::active() && gs::queue::role()!=gs::queue::Role::Ingress) scan(g_scan[3],data,qwc);
     };
     unsigned cursor=0;
     for (const auto &sprite:spans) {
@@ -1082,7 +1064,7 @@ static void transfer_sparse_hse_impl(const at1::native_packets::Message &message
                 g_held.eop=true;
                 g_held.mid_packet=false;
             }
-            if (gs::queue::active() && gs::queue::role()!=gs::queue::Role::Vu) finish_hse_path(g_scan[3]);
+            if (gs::queue::active() && gs::queue::role()!=gs::queue::Role::Ingress) finish_hse_path(g_scan[3]);
         }
         cursor=sprite.offset+at1::hse_sprite::bytes;
     }
@@ -1129,7 +1111,7 @@ void transfer_scene(const at1_scene_provenance::Message &m) {
     if(!native_ui_transfer_ready()){transfer(3,m.stream.data(),m.qwc);return;}
     std::uint32_t done=0;while(done<m.qwc)done+=packet_length(m.stream.data()+std::size_t(done)*16,m.qwc-done);
     if(!gs::queue::active()){render_scene(m);return;}
-    if(gs::queue::role()!=gs::queue::Role::Vu)scan(g_scan[3],m.stream.data(),m.qwc);
+    if(gs::queue::role()!=gs::queue::Role::Ingress)scan(g_scan[3],m.stream.data(),m.qwc);
     gs::queue::post(gs::queue::kGifScene,3,m.qwc,&m,sizeof m);
 }
 void render_scene(const at1_scene_provenance::Message &m) {
@@ -1188,20 +1170,6 @@ void render_native_queued(const std::uint8_t *payload,std::uint32_t qwc,std::uin
     else if (!at1::native_packets::original_bytes(qwc,wire).empty()) render(3,payload,qwc);
 }
 
-// VU1's GIF reads a kicked packet round the data memory until a tag with EOP has had all its data, and the next XGKICK waits for
-// that and then starts with a tag of its own (EE manual, PATH1). vu::xgkick sends at most one pass over the memory and stops before a
-// tag whose data is more than the memory holds; when the packet has not ended by then (only a tag that is not one, such as vertex
-// data, does that) this ends it, in order with the data, so the next kick is read as a new packet instead of as more of this one. Without it one bad tag with a large NLOOP swallowed the
-// packets of many kicks after it and sprayed them over random GS registers.
-void end_runaway_kick(std::uint32_t address) {
-    if (!gs::queue::active()) {
-        render(1 | kEndPacket, nullptr, address);
-        return;
-    }
-    if (gs::queue::role() != gs::queue::Role::Vu) g_scan[1].active = false;
-    gs::queue::post(gs::queue::kGif, static_cast<std::uint32_t>(1 | kEndPacket), address, nullptr, 0);
-}
-
 bool transfer_deferred(std::span<const std::uint8_t> packet,
                        std::span<const at1::deferred_enter::Operation> operations) {
     if (operations.empty() || (packet.size()&15u) || packet.size()>at1::native_packets::kBankBytes ||
@@ -1231,34 +1199,8 @@ bool transfer_deferred(std::span<const std::uint8_t> packet,
     return true;
 }
 
-bool transfer_wrapped_path1(const std::uint8_t *head, std::uint32_t head_qwc,
-                            const std::uint8_t *tail, std::uint32_t tail_qwc) {
-    // The queue assembles this into one owned message; a synchronous
-    // renderer still needs the caller's contiguous buffer.
-    if (!gs::queue::active() || !head || !tail || !head_qwc || !tail_qwc ||
-        std::uint64_t(head_qwc) + tail_qwc > 1024)
-        return false;
-    auto &out = gs::queue::outbox();
-    if (!out.active()) return false;
-    if (hold_here()) release_before_transfer(g_held);
-    if (gs::queue::role() != gs::queue::Role::Vu) {
-        // The scanner retains incomplete tags between spans. Keep GS
-        // SIGNAL/FINISH/transfer writes on the same thread and before post.
-        scan(g_scan[1], head, head_qwc);
-        scan(g_scan[1], tail, tail_qwc);
-    }
-    // With an active outbox and valid nonempty bounded ranges post_split
-    // cannot refuse; the scan and held packet release must run only once.
-    return out.post_split(gs::queue::kGif, 1, head_qwc + tail_qwc,
-                          head, head_qwc * 16, tail, tail_qwc * 16);
-}
-
 static void transfer_impl(int path,const std::uint8_t *data,std::uint32_t qwc,std::span<const hse::Claim> claims,
                           const q38::Receipt *fringe=nullptr,const fade::Receipt *fade_claim=nullptr) {
-    if (path & kEndPacket) [[unlikely]] {  // the message above, should it come through the vector thread's queue
-        end_runaway_kick(qwc);
-        return;
-    }
     Held &h = g_held;
     if (!hold_here()) {
         if(fringe)out_q38(data,qwc,*fringe);
@@ -1315,7 +1257,7 @@ void transfer_native_capture(const std::uint8_t *data, std::uint32_t qwc,
         transfer_impl(2,data,qwc,{});
         return;
     }
-    if (gs::queue::role()!=gs::queue::Role::Vu) scan(g_scan[2],data,qwc);
+    if (gs::queue::role()!=gs::queue::Role::Ingress) scan(g_scan[2],data,qwc);
     gs::queue::outbox().post_with_trailer(gs::queue::kGif,2,qwc,data,qwc*16,&slice,sizeof slice);
 }
 void transfer_hse(const std::uint8_t *data,std::uint32_t qwc,std::span<const hse::Claim> claims) {transfer_impl(3,data,qwc,claims);}
@@ -1393,11 +1335,7 @@ void stats() {
         if (const Odd &o = g_missing[p]; o.count)
             std::fprintf(stderr, "[gif] path %d: %llu writes to GS registers that do not exist (the first about frame %u): the GIF read something that is not a packet\n",
                          p, static_cast<unsigned long long>(o.count), o.frame);
-        if (const Odd &o = g_runaway[p]; o.count)
-            std::fprintf(stderr, "[gif] path %d: %llu XGKICK packets did not end within VU1's data memory (the first about frame %u); each was cut there\n",
-                         p, static_cast<unsigned long long>(o.count), o.frame);
     }
-    vu::runaway_summary();
 }
 
 std::uint32_t read(std::uint32_t a) {
@@ -1415,17 +1353,16 @@ void write(std::uint32_t a, std::uint32_t v) {
 
 void vif1_idle() {
     if (!hold_here()) {
-        gs::queue::vu().post(gs::queue::kPath3Idle, 0, 0, nullptr, 0);
+        gs::queue::ingress().post(gs::queue::kPath3Idle, 0, 0, nullptr, 0);
         return;
     }
-    vif::flush(1);
     Held &h = g_held;
     h.flowing = false;
     if (!h.masked) release(false);
 }
 
 void set_path3_masked(bool masked) {
-    if (gs::queue::role() != gs::queue::Role::Vu) g_stat = (g_stat & ~2u) | (masked ? 2u : 0u);
+    if (gs::queue::role() != gs::queue::Role::Ingress) g_stat = (g_stat & ~2u) | (masked ? 2u : 0u);
     static const bool trace = std::getenv("PS2_TRACE_PATH3") != nullptr;
     if (trace) std::fprintf(stderr, "[gif] path3 %s\n", masked ? "masked" : "unmasked");
     if (!hold_here()) return;

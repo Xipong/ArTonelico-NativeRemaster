@@ -92,11 +92,11 @@ int main(){
  std::memcpy(message.stream.data(),packet.data(),112);std::memcpy(message.stream.data()+112,packet.data(),112);std::memcpy(message.claims[0].packet.data(),packet.data(),112);
  assert(p::valid_message(message));
  // Exact production ring implementation, two independent ownership transfers.
- gs::queue::Ring vu,render;vu.start(65536);render.start(65536);
- vu.post(gs::queue::kGifScene,3,message.qwc,&message,sizeof message);
+ gs::queue::Ring ingress,render;ingress.start(65536);render.start(65536);
+ ingress.post(gs::queue::kGifScene,3,message.qwc,&message,sizeof message);
  auto pristine=message;message.stream.fill(0);gs::queue::Header h;const std::uint8_t *bytes;
- assert(vu.peek(h,bytes)&&h.type==gs::queue::kGifScene&&h.bytes==sizeof message);
- render.post(gs::queue::kGifScene,h.arg0,h.arg1,bytes,h.bytes);vu.pop(h);
+ assert(ingress.peek(h,bytes)&&h.type==gs::queue::kGifScene&&h.bytes==sizeof message);
+ render.post(gs::queue::kGifScene,h.arg0,h.arg1,bytes,h.bytes);ingress.pop(h);
  assert(render.peek(h,bytes));p::Message delivered;std::memcpy(&delivered,bytes,sizeof delivered);render.pop(h);
  assert(delivered.stream==pristine.stream&&p::valid_message(delivered));
  gs::g_state={};gs::draws.clear();Path original{};Sink baseline;walk(original,delivered.stream.data(),delivered.qwc,baseline);
@@ -128,11 +128,11 @@ int main(){
  delivered.serial=101;transport::g_paths[1].active=true;transport::render_scene(delivered);assert(p::primitive_count==count);transport::g_paths[1]={};
  transport::ready=false;transport::transfer_scene(delivered);transport::ready=true;
  assert(transport::fallback_bytes==std::vector<std::uint8_t>(delivered.stream.begin(),delivered.stream.begin()+224));
- // Actual EE -> VU -> render branches, including per-hop owned payload copies.
- gs::queue::vu().start(65536);gs::queue::render().start(65536);gs::queue::role()=gs::queue::Role::Emulation;
- transport::transfer_scene(delivered);assert(gs::queue::vu().peek(h,bytes)&&h.type==gs::queue::kGifScene);
- p::Message vu_message;std::memcpy(&vu_message,bytes,sizeof vu_message);gs::queue::vu().pop(h);
- gs::queue::role()=gs::queue::Role::Vu;transport::transfer_scene(vu_message);assert(gs::queue::render().peek(h,bytes)&&h.type==gs::queue::kGifScene);
+ // Actual EE -> ingress -> render branches, including per-hop owned payload copies.
+ gs::queue::ingress().start(65536);gs::queue::render().start(65536);gs::queue::role()=gs::queue::Role::Emulation;
+ transport::transfer_scene(delivered);assert(gs::queue::ingress().peek(h,bytes)&&h.type==gs::queue::kGifScene);
+ p::Message ingress_message;std::memcpy(&ingress_message,bytes,sizeof ingress_message);gs::queue::ingress().pop(h);
+ gs::queue::role()=gs::queue::Role::Ingress;transport::transfer_scene(ingress_message);assert(gs::queue::render().peek(h,bytes)&&h.type==gs::queue::kGifScene);
  p::Message render_message;std::memcpy(&render_message,bytes,sizeof render_message);gs::queue::render().pop(h);
  gs::queue::role()=gs::queue::Role::Render;transport::render_scene(render_message);assert(p::primitive_count==count+1&&transport::scans==1);
  // Guest replacement retires the old claim, even when capture diagnostics are

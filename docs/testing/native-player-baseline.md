@@ -85,22 +85,22 @@ and a warm revisit separately, checking that stock artwork shows while a
 replacement is pending. Do not attribute a different path or a different
 scene to frame pacing.
 
-### EE/VU/render handoff and snapshot attribution
+### EE/ingress/render handoff and snapshot attribution
 
 Use a separate bounded diagnostic run with `AT1_RENDER_TAIL_TRACE=8000:8120`
 in the player's process environment (choose markers on the matched route).
 Keep normal pacing; do not combine with `PS2_HITCH_LOG`, which can switch the
-submit path, or VU verification, which runs the reference interpreter too.
+submit path, or VU0 verification, which runs the reference interpreter too.
 Use the existing tail trace for the render message, worker drain,
 indexed-fence wait, encode, submit, acquire and present.
 
-- `ee-vu-fence`: EE tick; `a` is the fence sequence observed before posting.
-  This span includes enqueue and waiting for the VU to **publish** earlier
+- `ee-ingress-fence`: EE tick; `a` is the fence sequence observed before posting.
+  This span includes enqueue and waiting for the ingress worker to **publish** earlier
   output, not GPU completion.
-- `vu-message`: next expected present marker, not a presented ID; `a` is queue
+- `ingress-message`: next expected present marker, not a presented ID; `a` is queue
   message type, `b` is payload bytes. VIF1 intake, writes and PATH3-idle entries
   are recorded only at 100 μs or more; fence entries are always recorded in
-  range. A deferred MSCAL may execute during PATH3 idle.
+  range. PATH3 idle releases prior held material/texture traffic in order.
 - `scene-source-copy`, `scene-destination-copy`, `scene-exact-z-copy`:
   recorded scene-encoder copy counts in `a` and logical bytes in `b`. Sum
   across encoder calls for the same render marker. The shared interval is

@@ -206,7 +206,7 @@ void bus_order(bool via_relay) {
                 render.hold();
                 continue;
             }
-            // VU forwards these bytes only; it does not dereference or own Work.
+            // Ingress forwards these bytes only; it does not dereference or own Work.
             render.post(static_cast<bus::Type>(h.type), h.arg0, h.arg1, bytes, h.bytes);
             ee.pop(h);
             if (h.type == native_marker || h.type == bus::kPresent || h.type == bus::kReset) {
@@ -271,21 +271,21 @@ void bus_order(bool via_relay) {
 void cutover_admission() {
     namespace live = ps2::gs::authored_scene;
     auto &render=bus::render();
-    auto &vu=bus::vu();
+    auto &ingress=bus::ingress();
     render.start(4096);
     const auto stamp=live::source_stamp(551);
     auto refused=group(9);
     assert(!live::stage_for_cutover(stamp,std::move(refused)) && !refused.passes.empty() && render.empty());
-    vu.start(4096);
+    ingress.start(4096);
     std::thread relay([&] {
-        bus::role()=bus::Role::Vu;
+        bus::role()=bus::Role::Ingress;
         bus::Header h;
         const std::uint8_t *bytes;
         for (unsigned i=1;i<=3;++i) {
-            while (!vu.peek(h,bytes)) vu.wait_for_work(1);
+            while (!ingress.peek(h,bytes)) ingress.wait_for_work(1);
             assert(h.type==bus::kAuthoredScene && h.bytes==sizeof(live::Command));
             render.post(bus::kAuthoredScene,i==3,0,bytes,h.bytes);
-            vu.pop(h);
+            ingress.pop(h);
         }
     });
     std::thread consumer([&] {
@@ -313,7 +313,7 @@ void cutover_admission() {
     }
     relay.join();
     consumer.join();
-    assert(render.empty() && vu.empty());
+    assert(render.empty() && ingress.empty());
 }
 
 void wake_between_poll_and_wait() {

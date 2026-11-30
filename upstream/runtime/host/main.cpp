@@ -86,12 +86,12 @@ namespace ps2::gs::at1_fmv {void prepare_subtitle_source() noexcept;}
 #endif
 
 void register_generated_code();
-void register_generated_vu();
+void register_generated_vu0();
 
 namespace {
 
 // The game folder port.sh made (games/<name>): --game-dir when given, else the first of the program's folder, its parent and the
-// disc image's folder that holds vu1/ or entries.txt. Empty when none does. The log starts before the arguments are read in full
+// disc image's folder that holds vu0/ or entries.txt. Empty when none does. The log starts before the arguments are read in full
 // and needs the answer too, so this is one function used in both places.
 std::filesystem::path find_game_dir(const std::string &program_location, const std::string &disc_path, const std::string &explicit_dir) {
     std::error_code error;
@@ -103,7 +103,7 @@ std::filesystem::path find_game_dir(const std::string &program_location, const s
         if (!error) places.push_back(disc.parent_path());
     }
     for (const auto &place : places)
-        if (std::filesystem::is_directory(place / "vu1", error) || std::filesystem::is_regular_file(place / "entries.txt", error)) return place;
+        if (std::filesystem::is_directory(place / "vu0", error) || std::filesystem::is_regular_file(place / "entries.txt", error)) return place;
     return {};
 }
 
@@ -559,7 +559,7 @@ static void log_machine() {
     std::fprintf(stderr, "[cpu] %s: %s\n", name.c_str(), detail);
 }
 
-// The window run's threads without a window (PS2_THREADS=1): this thread draws, one runs the vector units, one is the emulation.
+// The window run's threads without a window (PS2_THREADS=1): this thread draws, one consumes graphics ingress, one is the emulation.
 // The emulation waits for the drawing as in a window (post_present lets it run two pictures ahead), nothing is shown.
 // --frames-dir works too: the pictures are read back here, on the drawing side, at the same frames as in a run with one thread, under the
 // same names (a picture that cannot be shown, such as one while the display is off, is skipped).
@@ -569,9 +569,9 @@ static int run_threads_headless(const std::function<int()> &emulate) {
     const std::string pictures = ps2::g_options.frames_dir;
     ps2::g_options.frames_dir.clear();  // the emulation thread must not read the picture back itself
     ps2::start_render_thread();
-    if (!std::getenv("PS2_NO_VU_THREAD")) {
-        ps2::start_vu_thread();
-        std::thread(ps2::run_vu_thread).detach();
+    if (!std::getenv("AT1_NO_INGRESS_THREAD")) {
+        ps2::start_ingress_thread();
+        std::thread(ps2::run_ingress_thread).detach();
     }
     std::atomic<bool> done{false};
     int result = 0;
@@ -820,19 +820,11 @@ static int run_game(int argc, char **argv) {
 #endif
 
 #ifdef PS2_WINDOW
-    // Playing records the vector programs that are not compiled into this build into the vu1 and vu0 folders of the game that
-    // port.sh made, games/<name>/{vu1,vu0}, so `port.sh <name> <image> --no-explore` can compile them afterwards (docs/gow2.md,
-    // docs/vu0-native.md). Without that, a game is slow wherever the exploring runs did not go: unknown programs run in the
-    // interpreter. A PS2_VU_RECORD or PS2_VU0_RECORD the user set wins, each on its own. This runs before anything reads the
-    // variables (the vector unit code reads them on its first program, long after main).
-    if (window) {
-        for (int unit : {1, 0}) {
-            const char *setting = unit ? "PS2_VU_RECORD" : "PS2_VU0_RECORD";
-            if (!ps2::os::env(setting).empty()) continue;
-            const std::filesystem::path directory = (data_dir / (unit ? "vu1" : "vu0")).lexically_normal();
-            if (std::filesystem::is_directory(directory, error) && ps2::os::set_env(setting, ps2::os::utf8(directory)))
-                std::fprintf(stderr, "[vu%d] recording vector programs that are not compiled yet into %s\n", unit, ps2::os::env(setting).c_str());
-        }
+    // VU0 still runs gameplay calculations. Graphics use native scene owners.
+    if (window && ps2::os::env("PS2_VU0_RECORD").empty()) {
+        const auto directory=(data_dir / "vu0").lexically_normal();
+        if (std::filesystem::is_directory(directory,error))
+            ps2::os::set_env("PS2_VU0_RECORD",ps2::os::utf8(directory));
     }
     // The window says which game runs: PS2_WINDOW_TITLE when a launcher sets it, else the disc's serial.
     if (window && ps2::os::env("PS2_WINDOW_TITLE").empty())
@@ -842,7 +834,7 @@ static int run_game(int argc, char **argv) {
     if (window) ps2::crash::enter_thread(ps2::crash::Thread::Gpu);  // this thread shows the pictures from now on
 #endif
     register_generated_code();
-    register_generated_vu();
+    register_generated_vu0();
     const auto emulate = [&]() -> int {
         boot_mark("graphics-ready");
         ps2::crash::enter_thread(ps2::crash::Thread::Game);  // the emulation thread (named again in ps2::run, the same name)
@@ -1199,7 +1191,7 @@ static int run_game(int argc, char **argv) {
         return run_window(emulate);
     }
 #endif
-    // PS2_THREADS=1: a headless run with the three threads of a window run (emulation, vector units, drawing) so that replays and
+    // PS2_THREADS=1: a headless run with the three threads of a window run (emulation, graphics ingress, drawing) so that replays and
     // tests can cover the path a player's window takes (docs/sh2.md).
     if (ps2::os::env("PS2_THREADS") == "1") {
         log_machine();

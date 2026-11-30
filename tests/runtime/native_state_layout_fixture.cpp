@@ -74,7 +74,7 @@ BOUNDARY(kernel) BOUNDARY(hw) BOUNDARY(dmac) BOUNDARY(vu)
 BOUNDARY(vif)
 namespace hip_scene { void source_state(state::Stream &) {} }
 BOUNDARY(ipu) BOUNDARY(gif) BOUNDARY(iop) BOUNDARY(sif)
-void sync_vu_thread() {}
+void sync_ingress_thread() {}
 struct Event { int id; std::uint64_t at; std::function<void()> action; };
 std::vector<Event> g_events;
 std::function<void()> event_action(int,std::uint64_t) { throw std::runtime_error("unexpected event"); }
@@ -206,7 +206,7 @@ int main(int argc,char **argv) { try {
         }
         auto invalid=past.out;
         at1_fastboot::session().active=true;
-        for (std::uint32_t version : {4u, 10u, 12u, 14u, 15u, 17u}) {
+        for (std::uint32_t version : {4u, 10u, 12u, 14u, 15u, 16u, 18u}) {
             std::memcpy(invalid.data()+8, &version, sizeof version);
             refuse(invalid);
         }
