@@ -14,7 +14,7 @@ void native_source_sprite_pixels() {
     };
     packets::enabled.store(true);
     unsigned wrong_pixels=0;
-    for(unsigned transform=0;transform<4;++transform)for(bool indexed:{false,true}) {
+    for(unsigned transform=0;transform<5;++transform)for(bool indexed:{false,true}) {
         std::array<std::array<std::uint8_t,768>,4> reference{};
         for(bool native:{false,true}) {
             gpu::restore_display(nullptr);
@@ -79,7 +79,8 @@ void native_source_sprite_pixels() {
                 packets::Pair pair{};
                 for(unsigned i=0;i<2;++i) {
                     auto &p=i?pair.second:pair.first;const auto &v=vertices[i];
-                    p.offset=48+i*16;p.owner=0x500000;p.family=packets::Family::source_sprite;
+                    p.offset=(transform==4?72:48)+i*16;p.owner=0x500000;
+                    p.family=transform==4?packets::Family::source_tile:packets::Family::source_sprite;
                     p.frame=1;p.epoch=packets::epoch.load();p.display={640,448,640,448,1};
                     p.original=p.actual=std::uint64_t(v.x)|(std::uint64_t(v.y)<<16)|(std::uint64_t(v.z)<<32);
                     p.texture.tex0=context.tex0;p.texture.image={object,0,0};
@@ -133,5 +134,5 @@ void native_source_sprite_pixels() {
     }
     packets::enabled.store(false);
     need(!wrong_pixels,"source sprite changed nearest texels, image identity or palette generation");
-    std::cout<<"native source sprite pixels PASS: same-TEX0 images, palette revisions, mirrored/stretched retained draws, no packed reads\n";
+    std::cout<<"native source sprite pixels PASS: same-TEX0 images, palette revisions, mirrored/stretched/tiled retained draws, no packed reads\n";
 }

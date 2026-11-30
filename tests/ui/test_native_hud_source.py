@@ -78,7 +78,10 @@ def transformed(tmp_path, monkeypatch):
         else:
             expression = f"{wide.SESSION}.party_panel_xyz(c, {sprite}, {original})"
             texture = (", c.r[18].w[0]" if pc in (0x1149AC, 0x114A00) else
-                       ", c.r[21].w[0], 1u" if pc in (0x114E98, 0x114F14) else "")
+                       ", c.r[21].w[0], 1u" if pc in (0x114E98, 0x114F14) else
+                       ", ~0u, 3u" if pc in (0x120590,0x1205C0) else
+                       ", ~0u, 4u" if pc in (0x1209C8,0x1209D0) else
+                       ", ~0u, 5u" if pc in (0x120C90,0x120C98) else "")
             expected = f"{wide.SESSION}.hud_panel_store(c, {sprite}, {address}, {original}{texture});"
             match = re.fullmatch(r"c\.r\[(\d+)\]\.w\[0\]", sprite)
             kind, register = ("panel", int(match[1])) if match else ("frame", 0)

@@ -1388,6 +1388,8 @@ void Patch::hud_panel_store(const Cpu &c,std::uint32_t sprite,std::uint32_t addr
     namespace pg=::at1::presented_geometry;
     namespace hp=::at1::hud_packets;
     hp::TextureSource texture{};
+    const auto source_tile=texture_writer>=3 ? at1_ui_texture_source::tile(c,texture_writer) : at1_ui_texture_source::Tile{};
+    if(address==source_tile.tuple+8 || address==source_tile.tuple+24)texture=source_tile.texture;
     const bool stretched=texture_writer==1;
     const auto source_packet=c.r[stretched?12:13].w[0];
     if (texture_writer<=1 && texture_index==c.r[stretched?21:18].w[0] && sprite==c.r[17].w[0] &&
@@ -1431,6 +1433,9 @@ void Patch::hud_panel_store(const Cpu &c,std::uint32_t sprite,std::uint32_t addr
        encounter_gauge_sprite(sp,ld32(sp+40),sprite)) {
         // Keep endpoint provenance for draws not retired by the authored path.
         hud_store(c,address,original,::at1::hud_packets::Family::encounter,texture);return;
+    }
+    if(source_tile.texture.image && address==source_tile.tuple+24 && ld64(address)==original) {
+        at1_ui_texture_source::stage_tile(c,source_tile);return;
     }
     // Calls outside a HUD family still own their material. Publish the exact
     // completed sprite; a later portrait/party owner can replace these lanes

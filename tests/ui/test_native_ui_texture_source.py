@@ -40,6 +40,13 @@ def test_retail_sprite_material_keeps_owned_image_and_palette(wide_stage, tmp_pa
         prefix=prefix.replace('[[clang::musttail]] return unit_0005(c, 13u, depth);','goto L_0011449C;')
         prefix+='L_00113F54:\ncheck(false,"unexpected rotated/scaled author branch");return;\n'
         authors.append(author(role+'_mirrored',unit,0x11449c,0x114764,prefix))
+        unit8=contents.get('unit_0008.cpp',files['unit_0008.cpp']).decode()
+        entries=dict(re.findall(r'^    case (\d+)u: goto (L_[0-9A-F]+);$',unit8,re.M))
+        prefix=files['unit_0007.cpp'].decode()
+        prefix=prefix[prefix.index('L_0011FDD0:\n'):prefix.rindex('\n}\n\n}')]
+        prefix=re.sub(r'\[\[clang::musttail\]\] return unit_0008\(c, (\d+)u, depth\);',
+                      lambda m:'goto '+entries[m[1]]+';',prefix)
+        authors.append(author(role+'_tiled',unit8,0x120000,0x120f24,prefix))
     source.write_text(fixture.replace('/* RETAIL_AUTHORS */', ''.join(authors)))
     binary = tmp_path / 'native-ui-texture-source'
     result = subprocess.run([

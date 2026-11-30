@@ -19,7 +19,7 @@
 
 namespace at1::hud_packets {
 inline constexpr unsigned bank_bytes=8192, capacity=256;
-enum class Family : std::uint32_t { party=1, encounter=2, burst=3, dialogue_advance=4, portrait_left=5, portrait_right=6, encounter_retired=7, party_burst_fill=8, party_card=9, party_bar=10, party_burst_frame=11, dialogue_actor_tip=12, pointer_group=13, source_sprite=14 };
+enum class Family : std::uint32_t { party=1, encounter=2, burst=3, dialogue_advance=4, portrait_left=5, portrait_right=6, encounter_retired=7, party_burst_fill=8, party_card=9, party_bar=10, party_burst_frame=11, dialogue_actor_tip=12, pointer_group=13, source_sprite=14, source_tile=15 };
 constexpr bool scene_party(Family f) {
     return f==Family::party_burst_fill || f==Family::party_burst_frame || f==Family::party_card || f==Family::party_bar;
 }
@@ -27,6 +27,7 @@ constexpr bool scene_party_card(Family f) {return f==Family::party_card || f==Fa
 constexpr bool scene_dialogue_tip(Family f) {return f==Family::dialogue_actor_tip;}
 constexpr bool exact_scene_sprite(Family f) {return scene_party(f) || scene_dialogue_tip(f);}
 constexpr bool exact_packet(Family f) {return exact_scene_sprite(f) || f==Family::pointer_group || f==Family::source_sprite;}
+constexpr bool source_material(Family f) {return f==Family::source_sprite || f==Family::source_tile;}
 inline constexpr unsigned party_capacity=160;
 constexpr bool portrait_family(Family f) noexcept {
     return f==Family::portrait_left || f==Family::portrait_right;
@@ -72,6 +73,8 @@ inline std::uint64_t next_serial=1;
 using SpritePacket = std::array<std::uint8_t,80>;
 inline constexpr std::uint64_t burst_fill_tag=0x8400000000008001ull, burst_fill_regs=0xf5353160ull;
 inline constexpr std::uint64_t party_bar_tag=0x4400000000008001ull, party_bar_regs=0x5510;
+inline constexpr std::uint64_t tile_material_tag=0x3400000000008001ull, tile_material_regs=0xf160;
+inline constexpr std::uint64_t tile_tag=0x4400000000008000ull, tile_regs=0x5353;
 constexpr unsigned packet_size(Family f) {return f==Family::party_bar?48:80;}
 constexpr unsigned first_xyz(Family f) {return f==Family::party_bar?32:48;}
 constexpr unsigned last_xyz(Family f) {return f==Family::party_bar?40:64;}
@@ -140,7 +143,7 @@ inline std::array<std::vector<Pending>,2> pending;
 inline std::atomic<unsigned> staged_banks{};
 inline bool family_valid(Family f) {
     return f==Family::party || f==Family::encounter || f==Family::burst || f==Family::dialogue_advance ||
-        f==Family::encounter_retired || exact_packet(f) || portrait_family(f);
+        f==Family::encounter_retired || f==Family::source_tile || exact_packet(f) || portrait_family(f);
 }
 constexpr bool whole_packet(Family f) {return portrait_family(f) || f==Family::encounter_retired || exact_packet(f);}
 inline bool valid(const Vertex &v,unsigned bytes) {
@@ -151,6 +154,10 @@ inline bool valid(const Vertex &v,unsigned bytes) {
     if (v.family==Family::source_sprite)
         return v.texture.image && !v.scene_invocation && !v.reserved &&
             v.portrait==PortraitTicket{} && v.original==v.actual;
+    if (v.family==Family::source_tile)
+        return v.texture.image && !v.scene_invocation && !(v.reserved&15u) &&
+            v.offset>=v.reserved+72 && v.offset/bank_bytes==v.reserved/bank_bytes &&
+            (v.offset-v.reserved)%16==8 && v.portrait==PortraitTicket{} && v.original==v.actual;
     if (v.family==Family::pointer_group)
         return v.scene_invocation && v.reserved<presented_geometry::parts_capacity &&
             v.portrait==PortraitTicket{} && v.original==v.actual;
@@ -171,7 +178,7 @@ inline bool same_owner(const Vertex &a,const Vertex &b) {
 }
 inline bool same_sprite(const Vertex &a,const Vertex &b) {
     return same_owner(a,b) && a.texture==b.texture &&
-           (a.family!=Family::source_sprite || b.offset==a.offset+16) &&
+           (!source_material(a.family) || (a.reserved==b.reserved && b.offset==a.offset+16)) &&
            (!exact_packet(a.family) || a.family==Family::source_sprite ||
            (a.scene_invocation && a.scene_invocation==b.scene_invocation && a.reserved==b.reserved &&
             b.offset==a.offset+last_xyz(a.family)-first_xyz(a.family))) &&
@@ -208,7 +215,7 @@ inline void on_kernel_yield() {
     for (unsigned index=0;index<pending.size();++index) {
         auto &bank=pending[index];
         std::erase_if(bank, [](const Pending &item) {
-            return !portrait_family(item.vertex.family) && !exact_packet(item.vertex.family);
+            return !portrait_family(item.vertex.family) && !exact_packet(item.vertex.family) && item.vertex.family!=Family::source_tile;
         });
         if (!bank.empty()) mask|=1u<<index;
     }
@@ -226,8 +233,8 @@ inline bool overlaps_pending(unsigned offset,unsigned bytes) {
         if (v.epoch!=epoch.load(std::memory_order_acquire) ||
             !ps2::scratch_revision::matches64(item.revision)) return false;
         const bool whole=whole_packet(v.family);
-        const auto at=whole ? item.packet.offset : v.offset;
-        const auto size=whole ? packet_size(v.family) : 8u;
+        const auto at=whole || v.family==Family::source_tile ? item.packet.offset : v.offset;
+        const auto size=v.family==Family::source_tile ? v.offset+8-at : whole ? packet_size(v.family) : 8u;
         return at<offset+bytes && offset<at+size;
     });
 }
@@ -274,7 +281,7 @@ inline bool stage(Vertex value, ps2::scratch_revision::Snapshot packet={}, const
     // A producer that owns a multi-sprite invocation supplies its birth
     // epoch. Never relabel its delayed stores after reset.
     if(!value.epoch)value.epoch=epoch.load(std::memory_order_acquire);
-    if(!enabled.load(std::memory_order_acquire) || !valid(value,2*bank_bytes))return false;
+    if(!enabled.load(std::memory_order_acquire) || value.family==Family::source_tile || !valid(value,2*bank_bytes))return false;
     if (exact_packet(value.family)!=bool(bytes)) return false;
     const auto bar=value.family==Family::party_bar;
     const auto revision=ps2::scratch_revision::snapshot64(value.offset);
@@ -290,6 +297,28 @@ inline bool stage(Vertex value, ps2::scratch_revision::Snapshot packet={}, const
         }
     }
     return detail::stage_pending(std::span{&item,1});
+}
+
+// A tiled material header precedes many 32-byte UV/XYZ pairs. Freeze only
+// its identity lanes and this pair: later tiles must not revoke earlier ones.
+// bytes = first 32 header bytes, 16-byte tile tag, 32-byte UV/XYZ pair.
+inline bool stage_tile(Vertex value,unsigned header,unsigned tuple,const SpritePacket &bytes) {
+    if(!value.epoch)value.epoch=epoch.load(std::memory_order_acquire);
+    value.family=Family::source_tile;value.reserved=header;value.offset=tuple+8;
+    std::memcpy(&value.actual,bytes.data()+56,8);value.original=value.actual;
+    auto second=value;second.offset+=16;
+    std::memcpy(&second.actual,bytes.data()+72,8);second.original=second.actual;
+    if(!enabled.load(std::memory_order_acquire) || !valid(value,2*bank_bytes) || !valid(second,2*bank_bytes) ||
+        (tuple&15u) || (tuple-header-64)%32 || tuple%bank_bytes>bank_bytes-32) return false;
+    const auto material=ps2::scratch_revision::snapshot80(header);
+    if(!ps2::scratch_revision::matches(material))return false;
+    Pending item{value,ps2::scratch_revision::snapshot64(value.offset),material,bytes};
+    for(unsigned i=0;i<4;++i) {
+        item.bar[i]=ps2::scratch_revision::snapshot64(tuple+8*i);
+        if(!ps2::scratch_revision::matches64(item.bar[i]))return false;
+    }
+    std::array items{item,item};items[1].vertex=second;items[1].revision=item.bar[3];
+    return detail::stage_pending(items);
 }
 
 inline void stage_encounter(Vertex first,std::uint64_t xyz1) {
@@ -365,6 +394,16 @@ inline void seal(unsigned offset,std::span<const std::uint8_t> bytes,Claims &out
         if(!enabled.load(std::memory_order_acquire) || v.epoch!=epoch.load(std::memory_order_acquire) ||
            !ps2::scratch_revision::matches64(item.revision) || v.offset<offset || v.offset-offset+8>bytes.size())continue;
         const auto size=packet_size(v.family);
+        if(v.family==Family::source_tile) {
+            const auto header=item.packet.offset;
+            const auto tuple=item.bar[0].offset;
+            if(header<offset || tuple<offset || header-offset+64>bytes.size() || tuple-offset+32>bytes.size() ||
+               !ps2::scratch_revision::matches(item.packet) ||
+               !std::ranges::all_of(std::span{item.bar}.first(4),ps2::scratch_revision::matches64) ||
+               std::memcmp(item.bytes.data(),bytes.data()+header-offset,32) ||
+               std::memcmp(item.bytes.data()+32,bytes.data()+header-offset+48,16) ||
+               std::memcmp(item.bytes.data()+48,bytes.data()+tuple-offset,32))continue;
+        }
         if(whole_packet(v.family) && (item.packet.offset<offset || item.packet.offset-offset+size>bytes.size() ||
             (v.family==Family::party_bar ? !std::ranges::all_of(item.bar, ps2::scratch_revision::matches64) :
              !ps2::scratch_revision::matches(item.packet))))continue;
@@ -374,6 +413,7 @@ inline void seal(unsigned offset,std::span<const std::uint8_t> bytes,Claims &out
         if(actual!=v.actual)continue;
         if(out.count==capacity){out.count=0;break;}
         out.vertices[out.count]=v;
+        if(v.family==Family::source_tile)out.vertices[out.count].reserved-=offset;
         out.vertices[out.count++].offset-=offset;
     }
     bank.clear();
@@ -443,7 +483,7 @@ public:
         active_scene_party=p&&scene_party(p->first.family)?p:nullptr;
         active_dialogue_tip=p&&scene_dialogue_tip(p->first.family)?p:nullptr;
         active_pointer=p&&p->first.family==Family::pointer_group?p:nullptr;
-        active=p&&!active_portrait&&!active_scene_party&&!active_dialogue_tip&&!active_pointer&&p->first.family!=Family::party&&p->first.family!=Family::encounter_retired&&p->first.family!=Family::source_sprite?p:nullptr;
+        active=p&&!active_portrait&&!active_scene_party&&!active_dialogue_tip&&!active_pointer&&p->first.family!=Family::party&&p->first.family!=Family::encounter_retired&&!source_material(p->first.family)?p:nullptr;
     }
     ~Scope(){active=previous_;active_portrait=previous_portrait_;active_scene_party=previous_scene_party_;active_dialogue_tip=previous_dialogue_tip_;active_pointer=previous_pointer_;active_source=previous_source_;}
 };
@@ -453,6 +493,7 @@ class Walker {
     const std::uint8_t *bytes_=nullptr;
     const Claims *claims_=nullptr;
     const std::uint8_t *party_tag_=nullptr;
+    const std::uint8_t *tile_tag_=nullptr;
     bool party_bar_{};
     std::optional<Vertex> first_;
 public:
@@ -461,6 +502,8 @@ public:
     void begin_tag(const std::uint8_t *tag,unsigned remaining,std::uint64_t lo,std::uint64_t hi) {
         party_bar_=remaining>=3 && lo==party_bar_tag && hi==party_bar_regs;
         party_tag_=bytes_ && (party_bar_ || (remaining>=5 && lo==burst_fill_tag && hi==burst_fill_regs)) ? tag : nullptr;
+        const auto tiles=unsigned(lo&0x7fff);
+        tile_tag_=bytes_ && tiles && remaining>=1+2*tiles && (lo&~0x7fffull)==tile_tag && hi==tile_regs ? tag : nullptr;
     }
     std::optional<Pair> endpoint(const std::uint8_t *word,std::uint64_t value,bool first) {
         const auto *v=bytes_&&claims_&&word>=bytes_?find(*claims_,unsigned(word-bytes_)):nullptr;
@@ -469,6 +512,8 @@ public:
            word!=party_tag_+(first?first_xyz(v->family):last_xyz(v->family)))) {
             first_.reset();return {};
         }
+        if(v->family==Family::source_tile && (!tile_tag_ || tile_tag_!=bytes_+v->reserved+48 ||
+           (v->offset-v->reserved-64)%32!=(first?8u:24u))) {first_.reset();return {};}
         if(first){first_=*v;return {};}
         auto a=std::move(first_);first_.reset();
         if(!a || !same_sprite(*a,*v))return {};
