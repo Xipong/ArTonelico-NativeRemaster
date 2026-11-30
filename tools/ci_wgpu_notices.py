@@ -1,6 +1,6 @@
 """Collect a conservative Cargo.lock-wide notice superset, executing no crates.
 
-All source archives are checked against the official release lockfile checksums.
+All source archives are checked against the project's Cargo.lock checksums.
 The inventory intentionally includes non-Windows/build-only packages rather than
 claiming binary-level linked-crate discovery. Fail closed on missing legal text.
 Requires Python 3.11+ (tomllib).
@@ -8,15 +8,20 @@ Requires Python 3.11+ (tomllib).
 import hashlib
 import io
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import tarfile
 import tomllib
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-COMMIT='6aed50955d934ac36049ba8d002034841633ae02'
-FILES={'Cargo.lock':'9f780c3e7e792c19ae22e708cf899eb177b5696c9ab61215c6ae235adcecbdb0','LICENSE.MIT':'c7fea58d1cfe49634cd92e54fc10a9d871f4b275321a4cd8c09e449122caaeb4','LICENSE.APACHE':'a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9'}
 def get(url,sha):
+    if url.startswith('https://static.crates.io/crates/'):
+        cargo=Path(os.environ.get('CARGO_HOME',str(Path.home()/'.cargo')))
+        for archive in (cargo/'registry/cache').glob('*/'+url.rsplit('/',1)[1]):
+            data=archive.read_bytes()
+            if len(data)<=64*1024*1024 and hashlib.sha256(data).hexdigest()==sha:
+                return data
     with urllib.request.urlopen(url,timeout=90) as r:data=r.read(64*1024*1024+1)
     if len(data)>64*1024*1024 or hashlib.sha256(data).hexdigest()!=sha:raise ValueError('notice source checksum/size mismatch: '+url)
     return data
@@ -70,19 +75,34 @@ def collect_package(p):
 def prepare(out):
     out=Path(out)
     if out.exists():raise ValueError('notice output must be fresh')
-    source={name:get(f'https://raw.githubusercontent.com/gfx-rs/wgpu-native/{COMMIT}/{name}',sha) for name,sha in FILES.items()}
-    packages=tomllib.loads(source['Cargo.lock'].decode('utf-8'))['package']
+    root=Path(__file__).resolve().parents[1]
+    lock=(root/'native/hal/Cargo.lock').read_bytes()
+    packages=tomllib.loads(lock.decode('utf-8'))['package']
     local=[p for p in packages if 'source' not in p]
-    if len(local)!=1 or local[0]['name']!='wgpu-native':raise ValueError('unexpected unbound local package')
-    with ThreadPoolExecutor(max_workers=4) as pool:records=list(pool.map(collect_package,[p for p in packages if 'source' in p]))
-    chunks=[f'wgpu-native v29.0.1.1, source commit {COMMIT}\nMIT OR Apache-2.0. Upstream license files accompany this notice.\n\nConservative full Cargo.lock notice superset, including build/other-platform crates.\nThe Rust standard library is MIT OR Apache-2.0, copyright The Rust Project Developers.\nNo claim of exact linked-crate selection.\n']
+    if len(local)!=1 or local[0]['name']!='at1-wgpu-hal':
+        raise ValueError('unexpected unbound local HAL package')
+    if any(p['name'] in ('wgpu-core','wgpu-native','wgpu') for p in packages):
+        raise ValueError('Core is not part of the direct HAL dependency graph')
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        records=list(pool.map(collect_package,[p for p in packages if 'source' in p]))
+    hal=next(r for r in records if r['name']=='wgpu-hal')
+    chunks=['Ar tonelico direct wgpu-hal adapter.\n'
+            'Dependencies bound by native/hal/Cargo.lock, including build/other-platform crates.\n'
+            'The Rust standard library is MIT OR Apache-2.0, copyright The Rust Project Developers.\n'
+            'No claim of exact linked-crate selection.\n']
     for r in records:
         chunks.append('\n'+'='*72+'\n'+json.dumps({k:v for k,v in r.items() if k!='texts'},ensure_ascii=False,indent=2)+'\n')
         for name,text in r['texts']:chunks.append('\n--- '+name+' ---\n'+text+'\n')
+    header_root=root/'third_party/webgpu-headers'
+    for name in ('LICENSE.MIT','LICENSE.BSD-3-Clause'):
+        chunks.append('\n--- C ABI declarations: '+name+' ---\n'+(header_root/name).read_text()+'\n')
     out.mkdir(parents=True)
-    for name in ['LICENSE.MIT','LICENSE.APACHE']:(out/(name+'.txt')).write_bytes(source[name])
+    for name in ('LICENSE.MIT','LICENSE.APACHE'):
+        text=next(text for path,text in hal['texts'] if PurePosixPath(path).name==name)
+        (out/(name+'.txt')).write_text(text,encoding='utf-8')
     (out/'NOTICE.txt').write_text(''.join(chunks),encoding='utf-8')
-    manifest={'wgpu_commit':COMMIT,'upstream_files':FILES,'packages':[{k:v for k,v in r.items() if k!='texts'} for r in records]}
+    manifest={'implementation':'at1-wgpu-hal','cargo_lock_sha256':hashlib.sha256(lock).hexdigest(),
+              'packages':[{k:v for k,v in r.items() if k!='texts'} for r in records]}
     (out/'source-inventory.txt').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8')
     return len(records)
 if __name__=='__main__':

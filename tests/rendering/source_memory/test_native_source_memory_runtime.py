@@ -29,7 +29,7 @@ def native_runtime(tmp_path_factory):
     if sys.platform != 'linux' or not sdk:
         pytest.skip('set AT1_LINUX_WGPU_ROOT to the pinned Linux WGPU SDK')
     sdk = Path(os.environ['AT1_LINUX_WGPU_ROOT']).resolve(strict=True)
-    lib = (sdk / 'lib/libwgpu_native.so').resolve(strict=True)
+    lib = (sdk / 'lib/libat1_wgpu_hal.so').resolve(strict=True)
     obj = tmp_path_factory.mktemp('source-memory-runtime')
     bound = obj / 'bound'
     test_dir = Path('tests')

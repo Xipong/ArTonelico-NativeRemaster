@@ -35,7 +35,7 @@ def world_pso_probe(tmp_path_factory):
         runtime / "runtime/include",
         runtime / "runtime/src",
         runtime / "engine/include",
-        ROOT / "tests/vendor/wgpu-native/include",
+        ROOT / "third_party/webgpu-headers/include",
     ]
     subprocess.run(
         [

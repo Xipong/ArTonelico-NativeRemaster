@@ -47,11 +47,12 @@ def main():
     backends={'vulkan':'Vulkan','gl':'OpenGL','dx12':'D3D12','metal':'Metal'}
     os.environ['WGPU_BACKEND_TYPE']=backends[args.backend]
     import numpy as np
-    import wgpu
+    from hal_test_support import load_hal_wgpu
+    wgpu = load_hal_wgpu()
     from wgpu.backends.wgpu_native._ffi import lib_version_info
-    pin=ROOT/'tests/vendor/wgpu-native/manifest.json'
+    pin=ROOT/'third_party/webgpu-headers/manifest.json'
     expected=tuple(int(part) for part in json.loads(pin.read_text())['wgpu_native']['tag'].removeprefix('v').split('.'))
-    if tuple(lib_version_info)!=expected:raise RuntimeError('wgpu-native SDK differs from production pin')
+    if tuple(lib_version_info)!=expected:raise RuntimeError('Python descriptors differ from production C ABI')
     paths=[SHADER,ROOT/'native/at1_window_ui.hpp',ROOT/'native/at1_hud_layout.hpp',
            ROOT/'native/at1_ui_layout_data.hpp',ROOT/'native/at1_ui_coordinates.hpp',
            ROOT/'tests/hud_layout_gpu_fixture.cpp',ROOT/'tests/run_window_ui_wgpu.py',Path(__file__),pin]
@@ -106,7 +107,7 @@ def main():
         return error,np.max(error,axis=2)>2
     report={'scope':'full shipping WGSL + actual C++ HUD encoding/fitted instances; independent original-cell oracle',
             'limitations':'no Windows, physical GPU or live-game acceptance',
-            'adapter':dict(adapter.info),'wgpu_python':wgpu.__version__,'wgpu_native':list(lib_version_info),
+            'adapter':dict(adapter.info),'wgpu_python':wgpu.__version__,'graphics':'direct-wgpu-hal','c_abi':list(lib_version_info),
             'source_sha256':sources,'cases':[],'negative_controls':[]}
     cases=[(320,240,(0,30,320,180),'anchors'),(480,300,(0,15,480,270),'anchors'),
            (640,360,(0,0,640,360),'anchors'),(481,301,(0,15,481,270),'anchors'),

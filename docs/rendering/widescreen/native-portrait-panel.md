@@ -86,7 +86,7 @@ Python-пакета `wgpu` с заголовками и библиотекой �
 ```sh
 agent-storage run --task at1-native-geometry -- env -u PYTHONPATH bash -c \
   'exec agent-python -B tests/rendering/geometry/run_native_geometry_wgpu.py \
-    --work-dir "$AGENT_OBJ_DIR" --wgpu-root "$1" --backend vulkan' _ "$WGPU_PACKAGE"
+    --work-dir "$AGENT_OBJ_DIR" --backend vulkan'
 ```
 
 Эти пробы не повторяют retail `Q38_012` на фоне из захвата и не проверяют

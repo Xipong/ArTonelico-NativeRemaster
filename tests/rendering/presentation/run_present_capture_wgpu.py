@@ -29,7 +29,7 @@ def main():
     shader = renderer / 'blit.wgsl'
     private_launch = ROOT / 'tools/windows_private_launch.ps1'
     files = [renderer / name for name in ('gpu.cpp', 'present_capture.hpp', 'blit.wgsl')]
-    files += [RUNTIME / 'include/ps2/native_video.hpp', WGPU / 'lib/wgpu_native.dll', fixture, Path(__file__), private_launch]
+    files += [RUNTIME / 'include/ps2/native_video.hpp', WGPU / 'lib/at1_wgpu_hal.dll', fixture, Path(__file__), private_launch]
     binding = {str(p.relative_to(ROOT) if p.is_relative_to(ROOT) else p): sha(p) for p in files}
     env = os.environ.copy()
     env['TEMP'] = env['TMP'] = winpath(obj)
@@ -37,7 +37,7 @@ def main():
                               if k and k.split('/')[0] not in {'TEMP', 'TMP'}] + ['TEMP', 'TMP'])
     subprocess.run([str(COMPILER), '-std=c++20', '-O2', '-static-libgcc', '-static-libstdc++',
                     '-Wall', '-Wextra', '-Werror', '-I' + winpath(RUNTIME / 'src'), '-I' + winpath(RUNTIME / 'include'),
-                    '-I' + winpath(WGPU / 'include'), winpath(fixture), winpath(WGPU / 'lib/libwgpu_native.dll.a'),
+                    '-I' + winpath(WGPU / 'include'), winpath(fixture), winpath(WGPU / 'lib/libat1_wgpu_hal.dll.a'),
                     '-luser32', '-o', winpath(binary)], check=True, env=env, timeout=120)
     def win(path):
         return winpath(path).replace('/', '\\')

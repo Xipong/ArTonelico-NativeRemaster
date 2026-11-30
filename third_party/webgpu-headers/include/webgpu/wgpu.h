@@ -1548,4 +1548,13 @@ extern "C"
 } // extern "C"
 #endif
 
+/* Project-owned direct HAL implementation identity. */
+#ifdef __cplusplus
+extern "C" {
+#endif
+WGPU_EXPORT uint32_t at1HalAbiVersion(void);
+#ifdef __cplusplus
+}
+#endif
+
 #endif

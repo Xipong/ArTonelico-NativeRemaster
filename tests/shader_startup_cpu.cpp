@@ -412,6 +412,8 @@ void wgpuBufferUnmap(WGPUBuffer) { std::abort(); }
 const void *wgpuBufferGetConstMappedRange(WGPUBuffer, std::size_t, std::size_t) { std::abort(); }
 void wgpuInstanceProcessEvents(WGPUInstance) {}
 WGPUBool wgpuDevicePoll(WGPUDevice, WGPUBool, const WGPUSubmissionIndex *) { return true; }
+std::uint32_t at1HalAbiVersion() { return 1; }
+float wgpuQueueGetTimestampPeriod(WGPUQueue) { return 1.0f; }
 }
 
 int main(int argc, char **argv) {

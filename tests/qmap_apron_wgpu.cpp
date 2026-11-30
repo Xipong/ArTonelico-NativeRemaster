@@ -1933,7 +1933,7 @@ void world_pass_join_regression(unsigned draws=34,unsigned w=3200,unsigned h=180
 
 int field_regression(std::string_view test) {
     build_tables(); need(init(Mode::primary)&&g_scale==1,"offscreen GPU");
-    need(wgpuGetVersion()==0x1d000101,"pinned WGPU");
+    need(at1HalAbiVersion()==1,"direct HAL implementation");
     need(g_pc_scene,"production headless scene pipelines");
     if (test=="depth-layers") { triangle_depth_layers(); projected_field_strips(); static_material_at_native_edge(); return 0; }
     if (test=="alpha-edge") { triangle_alpha_edge(); return 0; }

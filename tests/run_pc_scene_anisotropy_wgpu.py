@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pinned wgpu-native, full production scene WGSL, no game or assets.
+"""Production direct HAL, full production scene WGSL, no game or assets.
 
 Run under agent-storage with agent-python, e.g. --backend vulkan --baseline ded7f4f.
 """
@@ -177,22 +177,18 @@ def oracle(case, pixels):
 def build(fixture, obj, software, wgpu_library=None):
     if software:
         if wgpu_library is None:
-            import wgpu
-            from wgpu.backends.wgpu_native._ffi import lib_version_info
-            pin = json.loads((ROOT / 'tests/vendor/wgpu-native/manifest.json').read_text())['wgpu_native']['tag']
-            assert 'v' + '.'.join(map(str, lib_version_info)) == pin, lib_version_info
-            assert wgpu.__file__ is not None
-            dll = Path(wgpu.__file__).parent / 'resources/libwgpu_native-release.so'
+            from hal_test_support import library_path
+            dll = library_path()
         else:
             dll = wgpu_library.resolve(strict=True)
         exe = obj / 'pc-scene-anisotropy'
-        headers = ROOT / 'tests/vendor/wgpu-native/include'
+        headers = ROOT / 'third_party/webgpu-headers/include'
         subprocess.run([os.getenv('CXX', 'g++'), '-std=c++20', '-O2', '-pthread', '-I' + str(headers),
                         str(fixture), str(dll), '-Wl,-rpath,' + str(dll.parent), '-o', str(exe)],
                        check=True, timeout=120)
         return exe, dll, os.environ.copy()
 
-    dll = WGPU / 'lib/wgpu_native.dll'
+    dll = WGPU / 'lib/at1_wgpu_hal.dll'
     exe = obj / 'pc-scene-anisotropy.exe'
     env = os.environ.copy()
     env.update(TEMP=winpath(obj), TMP=winpath(obj))
@@ -200,7 +196,7 @@ def build(fixture, obj, software, wgpu_library=None):
                               if k and k.split('/')[0] not in {'TEMP', 'TMP'}] + ['TEMP', 'TMP'])
     subprocess.run([str(COMPILER), '-std=c++20', '-O2', '-static-libgcc', '-static-libstdc++',
                     '-I' + winpath(WGPU / 'include'), winpath(fixture),
-                    winpath(WGPU / 'lib/libwgpu_native.dll.a'), '-o', winpath(exe)],
+                    winpath(WGPU / 'lib/libat1_wgpu_hal.dll.a'), '-o', winpath(exe)],
                    env=env, check=True, timeout=120)
     return exe, dll, env
 
@@ -208,7 +204,7 @@ def build(fixture, obj, software, wgpu_library=None):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--backend', choices=('vulkan', 'dx12', 'vulkan-cpu'), default='vulkan')
-    p.add_argument('--wgpu-library', type=Path, help='pinned Linux wgpu-native shared library (vulkan-cpu only)')
+    p.add_argument('--wgpu-library', type=Path, help='project direct HAL shared library (vulkan-cpu only)')
     reference = p.add_mutually_exclusive_group()
     reference.add_argument('--baseline', help='compare marked and unmarked output to this Git revision')
     reference.add_argument('--reference-shader', type=Path, help='require exact output with this compatible WGSL source')

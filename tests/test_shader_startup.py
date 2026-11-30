@@ -14,7 +14,7 @@ import unittest
 PROJECT = Path(__file__).resolve().parents[1]
 WORK = Path('/home/xipong/agent-work-main')
 RUNTIME = Path(os.environ.get('AT1_RUNTIME_ROOT', PROJECT / 'upstream/runtime'))
-WGPU = Path(os.environ.get('AT1_WGPU_ROOT', PROJECT / 'tests/vendor/wgpu-native'))
+WGPU = Path(os.environ.get('AT1_WGPU_ROOT', PROJECT / 'third_party/webgpu-headers'))
 
 
 def integration_source() -> str:

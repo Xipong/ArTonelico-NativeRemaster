@@ -47,7 +47,7 @@ HeldSceneTarget::Lease HeldSceneTarget::retain(PoseTarget layout, std::uint64_t 
         WGPUTexture color, WGPUTexture depth, std::uint32_t depth_max, float x_scale) try {
     const auto matches=[&](WGPUTexture tex,WGPUTextureFormat format) {
         if (!tex) return false;
-        // wgpu-native reports the descriptor's sentinel for default 2D.
+        // An unspecified C descriptor dimension denotes the default 2D view.
         const auto dimension=wgpuTextureGetDimension(tex);
         return wgpuTextureGetFormat(tex)==format && wgpuTextureGetWidth(tex)==layout.width &&
             wgpuTextureGetHeight(tex)==layout.height &&

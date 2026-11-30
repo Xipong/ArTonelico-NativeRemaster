@@ -173,7 +173,7 @@ class Owner(unittest.TestCase):
                 os.environ.get('CXX', 'g++'), '-std=c++20', '-O1', '-UNDEBUG', '-Wall', '-Wextra', '-Werror',
                 '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
                 '-I' + str(RUNTIME_INCLUDE), '-I' + str(RUNTIME / 'engine/include'), '-I' + str(ROOT/'native'),
-                '-I' + str(GPU), '-I' + str(ROOT / 'tests/vendor/wgpu-native/include'),
+                '-I' + str(GPU), '-I' + str(ROOT / 'third_party/webgpu-headers/include'),
                 str(p / 'test.cpp'), '-o', str(p / 'test'),
             ], check=True)
             subprocess.run([str(p / 'test')], check=True, env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))

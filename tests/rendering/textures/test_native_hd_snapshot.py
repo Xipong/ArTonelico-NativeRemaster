@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[3]
 def test_original_and_selected_texture_snapshots(tmp_path):
     runtime = Path(os.environ.get('AT1_RUNTIME_ROOT', ROOT / 'upstream/runtime'))
     gpu = runtime / 'runtime/src/gs/gpu'
-    wgpu = Path(os.environ.get('AT1_WGPU_ROOT', ROOT / 'tests/vendor/wgpu-native'))
+    wgpu = Path(os.environ.get('AT1_WGPU_ROOT', ROOT / 'third_party/webgpu-headers'))
     binary = tmp_path / 'native-hd-snapshot'
     flags = ['-std=c++20', '-O1', '-g', '-DPS2_GPU', '-ffp-contract=off', '-pthread',
              '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',

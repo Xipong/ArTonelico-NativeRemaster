@@ -1273,8 +1273,6 @@ def main() -> int:
     parser.add_argument('--generated', type=Path, required=True)
     parser.add_argument('--destination', type=Path, required=True)
     parser.add_argument('--sdk-root', type=Path, default=Path('/home/xipong/agent-work-main/toolchains'))
-    parser.add_argument('--wgpu-static-library', type=Path,
-                        help='link a custom wgpu-native static library with the shared SDK headers')
     parser.add_argument('--jobs', type=int, help='compiler workers (default: available CPU/memory budget)')
     optimization_tools = build_optimization_tools()
     optimization_tools.add_arguments(parser)
@@ -1319,8 +1317,7 @@ def main() -> int:
     cmake = sdk / 'cmake-windows/cmake-3.31.8-windows-x86_64/bin/cmake.exe'
     ninja = sdk / 'ninja-windows/ninja.exe'
     deps = sdk / 'ps2-native-deps/windows-x64'
-    wgpu_library = (args.wgpu_static_library or deps / 'wgpu-native/lib/libwgpu_native.a').resolve()
-    for path in [compiler, cmake, ninja, wgpu_library, deps / 'sdl2/bin/SDL2.dll']:
+    for path in [compiler, cmake, ninja, deps / 'sdl2/bin/SDL2.dll']:
         if not path.is_file():
             parser.error('missing shared dependency: ' + str(path))
     if args.game_cache_patch is not None and not ar.is_file():
@@ -1345,8 +1342,17 @@ def main() -> int:
                'generated': str(generated), 'compiler': str(compiler), 'compiler_sha256': digest(compiler),
                'optimization': optimization.receipt(),
                'commands': [], 'status': 'started'}
-    receipt['wgpu_static_library'] = {'path': str(wgpu_library), **file_binding(wgpu_library)}
     project = Path(__file__).resolve().parents[1]
+    hal_script = Path(__file__).with_name('build_wgpu_hal.py')
+    hal_spec = importlib.util.spec_from_file_location('_at1_hal_build', hal_script)
+    hal = importlib.util.module_from_spec(hal_spec)
+    hal_spec.loader.exec_module(hal)
+    wgpu_library = hal.build(project=project, target=hal.WINDOWS_TARGET,
+                             target_dir=sdk / 'at1-hal-target', linker=compiler, jobs=args.jobs)
+    receipt['graphics'] = {'implementation': 'at1-wgpu-hal',
+                           'library': {'path': str(wgpu_library), **file_binding(wgpu_library)},
+                           'cargo_lock_sha256': digest(project / 'native/hal/Cargo.lock'),
+                           'sources': hal.source_binding(project)}
     entrypoint_files = (
         'native/port_launcher.cpp', 'native/at1_battle_text.hpp',
         'native/at1_player_settings.hpp', 'native/at1_resource_selection.hpp', 'native/at1_utf8.hpp', 'native/at1_named_text.hpp',
@@ -1542,7 +1548,11 @@ def main() -> int:
             sync_started = time.monotonic()
             synced = {
                 'runtime': workspace_tools.sync_tree(runtime, compile_runtime, names=source['source_files']),
-                'native': workspace_tools.sync_tree(project / 'native', compile_project / 'native'),
+                'native': workspace_tools.sync_tree(project / 'native', compile_project / 'native',
+                    names=(p.relative_to(project / 'native').as_posix()
+                           for p in (project / 'native').rglob('*')
+                           if p.is_file() and 'target' not in p.relative_to(project / 'native').parts
+                           and '__pycache__' not in p.parts)),
                 'generated': workspace_tools.sync_tree(generated, compile_generated),
             }
             build = workspace.build
@@ -1565,8 +1575,8 @@ def main() -> int:
                      '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON', '-DPS2_GAME_LIB=', '-DPS2_RUNTIME_LIB=',
                      '-DCMAKE_CXX_COMPILER=' + winpath(compiler), '-DCMAKE_MAKE_PROGRAM=' + winpath(ninja),
                      '-DCMAKE_CXX_FLAGS=-ffp-contract=off', '-DPS2_GENERATED=' + winpath(compile_generated),
-                     '-DPS2_WGPU_DIR=' + winpath(deps / 'wgpu-native'),
-                     '-DPS2_WGPU_STATIC_LIBRARY=' + winpath(wgpu_library),
+                     '-DAT1_WEBGPU_INCLUDE_DIR=' + winpath(project / 'third_party/webgpu-headers/include'),
+                     '-DAT1_HAL_LIBRARY=' + winpath(wgpu_library),
                      '-DSDL2_DIR=' + winpath(deps / 'sdl2/lib/cmake/SDL2')]
         configure.append('-DAT1_NATIVE_SOURCE_DIR=' + winpath(compile_project / 'native'))
         configure.append('-DPS2_EMBEDDED_PLAYER_SOURCE=' + winpath(compile_project / entrypoint_files[0]))

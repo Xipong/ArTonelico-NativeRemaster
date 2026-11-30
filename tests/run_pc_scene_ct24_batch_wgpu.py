@@ -28,7 +28,7 @@ def main():
     parser.add_argument('--work-dir', type=Path, required=True)
     parser.add_argument('--source-root', type=Path, default=ROOT,
                         help='Production checkout to test; fixtures remain from this checkout.')
-    parser.add_argument('--wgpu-library', type=Path, help='Pinned standalone Linux wgpu-native shared library.')
+    parser.add_argument('--wgpu-library', type=Path, help='Source-built direct HAL shared library.')
     parser.add_argument('--dialogue-canvases', type=Path,
                         help='AT1_DIALOGUE_CANVASES output from test_native_dialogue_recovery.py.')
     args = parser.parse_args()
@@ -37,23 +37,10 @@ def main():
     gpu = runtime / 'src/gs/gpu'
     work = args.work_dir.resolve()
     work.mkdir(parents=True, exist_ok=True)
-    pin = json.loads((source / 'tests/vendor/wgpu-native/manifest.json').read_text())['wgpu_native']['tag'].removeprefix('v')
-    if args.wgpu_library:
-        library = args.wgpu_library.resolve(strict=True)
-    else:
-        module_file = import_module('wgpu').__file__
-        if not module_file:
-            raise RuntimeError('Cannot locate the wgpu Python package library.')
-        library = Path(module_file).parent / 'resources/libwgpu_native-release.so'
-    if not library.is_file():
-        raise RuntimeError(f'Missing Linux WGPU library: {library}')
-    version = ctypes.CDLL(str(library)).wgpuGetVersion
-    version.argtypes = []
-    version.restype = ctypes.c_uint32
-    encoded = version()
-    actual = '.'.join(str((encoded >> shift) & 255) for shift in (24, 16, 8, 0))
-    if actual != pin:
-        raise RuntimeError(f'WGPU SDK mismatch: {actual} != {pin}')
+    from hal_test_support import library_path
+    library = args.wgpu_library.resolve(strict=True) if args.wgpu_library else library_path()
+    if ctypes.CDLL(str(library)).at1HalAbiVersion() != 1:
+        raise RuntimeError('Direct HAL ABI mismatch')
     inputs = [gpu / name for name in ('hwdraw.cpp', 'hwdraw.hpp', 'hwdraw.wgsl', 'source_memory.wgsl')]
     inputs += [runtime / 'src/gs/gs.cpp', ROOT / 'tests/pc_scene_ct24_batch_wgpu.cpp', Path(__file__)]
     inputs += [ROOT / 'tests/native_dialogue_canvas_wgpu.inc']
@@ -80,11 +67,11 @@ def main():
                '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-pthread',
                *['-I' + str(p) for p in (work, gpu, runtime / 'src', runtime / 'include',
                                          source / 'upstream/runtime/engine/include',
-                                         source / 'native', source / 'tests/vendor/wgpu-native/include')],
+                                         source / 'native', source / 'third_party/webgpu-headers/include')],
                str(ROOT / 'tests/pc_scene_ct24_batch_wgpu.cpp'), *map(str, dependencies), str(library),
                '-Wl,-rpath,' + str(library.parent), '-o', str(binary)]
     report = {'scope': 'Synthetic offscreen production CT24 upload, exact dirty-region batching and native canvas readback; no game/window acceptance.',
-              'wgpu_native': pin, 'sha256': hashes, 'cases': [], 'status': 'building', 'command': command}
+              'graphics': 'direct-wgpu-hal', 'sha256': hashes, 'cases': [], 'status': 'building', 'command': command}
     if captures:
         report['scope'] = ('Real edited-dialogue AOT canvas captures, production bridge/scene mapping and full shader on Vulkan; '
                            'controlled EVD/font/target, no GDI or gameplay visual acceptance.')

@@ -1582,6 +1582,7 @@ WGPUBool wgpuDevicePoll(WGPUDevice, WGPUBool wait, const WGPUSubmissionIndex *in
     return fake::retired == WGPUSubmissionIndex(fake::submits);
 }
 void wgpuInstanceProcessEvents(WGPUInstance) { fake::complete_maps(); }
+float wgpuQueueGetTimestampPeriod(WGPUQueue) { return 1.0f; }
 namespace fake { void (*before_surface_present)() = nullptr; }
 WGPUStatus wgpuSurfacePresent(WGPUSurface) {
     fake::gpu_boundary();

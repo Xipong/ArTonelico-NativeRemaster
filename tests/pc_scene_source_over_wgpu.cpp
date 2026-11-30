@@ -16,7 +16,7 @@ struct Device {
     std::atomic<unsigned> errors{};
 
     Device() {
-        check(wgpuGetVersion() == 0x1d000101u, "expected pinned wgpu-native v29.0.1.1");
+        check(at1HalAbiVersion() == 1, "expected project direct HAL implementation");
         instance = wgpuCreateInstance(nullptr);
         WGPURequestAdapterOptions options = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
         options.backendType = WGPUBackendType_Vulkan;

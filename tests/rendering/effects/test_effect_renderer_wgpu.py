@@ -15,7 +15,7 @@ def test_effect_renderer_warmup(tmp_path):
     if not sdk_root:
         return pytest.skip('set AT1_LINUX_WGPU_ROOT to the pinned WGPU SDK for Vulkan readback')
     sdk = Path(sdk_root).resolve()
-    library = (sdk / 'lib' / 'libwgpu_native.so').resolve(strict=True)
+    library = (sdk / 'lib' / 'libat1_wgpu_hal.so').resolve(strict=True)
     binary = tmp_path / 'effect-renderer'
     subprocess.run([
         os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-UNDEBUG', '-Wall', '-Wextra', '-Werror',
@@ -41,7 +41,7 @@ def test_mode5_retail_recipe_vulkan(tmp_path):
     from rendering.effects.test_effect_recipe import prepare_mode5_retail
     elf = prepare_mode5_retail(tmp_path)
     sdk = Path(sdk_root).resolve()
-    library = (sdk / 'lib' / 'libwgpu_native.so').resolve(strict=True)
+    library = (sdk / 'lib' / 'libat1_wgpu_hal.so').resolve(strict=True)
     binary = tmp_path / 'mode5-retail-vulkan'
     subprocess.run([
         os.environ.get('AT1_EFFECT_TRACE_CXX', os.environ.get('CXX', 'clang++')),

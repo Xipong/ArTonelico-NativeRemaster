@@ -1,6 +1,6 @@
 # Сборка единственного native PC player
 
-Поддерживается один полный профиль `at1-native-pc-v1`: **SDL2 + WGPU + встроенный `ArTonelico.exe`**. Исходники runtime находятся в `upstream/runtime`; общий список обязательных преобразований — `NATIVE_TRANSFORMS` в `tools/build_windows.py`.
+Поддерживается один полный профиль `at1-native-pc-v1`: **SDL2 + прямой wgpu-hal + встроенный `ArTonelico.exe`**. Исходники runtime находятся в `upstream/runtime`; общий список обязательных преобразований — `NATIVE_TRANSFORMS` в `tools/build_windows.py`.
 
 `eerecomp` и `vurecomp` работают на этапе сборки. Готовый runtime не компилирует EE/VU-код во время игры: для EE используются AOT-модули, а для неподготовленных VU-программ остаётся интерпретатор. `game-data/disc.at1layout` и файлы компонентов нужны для запуска; импорт ISO/AT1PAK выполняется отдельно. [Какие части оригинального runtime ещё используются](docs/build/native-only-pipeline.md).
 
@@ -41,7 +41,33 @@ python3 tools/build_windows.py \
   --sdk-root /absolute/toolchains
 ```
 
-Драйвер ожидает новые рабочие каталоги `AGENT_RUN_DIR`, `AGENT_OUT_DIR`, `AGENT_OBJ_DIR`, подготовленные используемым storage runner. `--generated` и `--destination` не должны содержать предыдущую сборку. **Объекты компиляции при этом сохраняются автоматически** в `SDK_ROOT/at1-build-cache`, вне временных каталогов агента. Следующий запуск той же команды с новыми выходными путями использует этот кэш. Схема SDK и закреплённые версии проверяются в драйвере: llvm-mingw, Windows CMake/Ninja, SDL2 и статический wgpu-native. Это не команда для обычного Linux-компилятора без Windows interop.
+Драйвер ожидает новые рабочие каталоги `AGENT_RUN_DIR`, `AGENT_OUT_DIR`, `AGENT_OBJ_DIR`, подготовленные используемым storage runner. `--generated` и `--destination` не должны содержать предыдущую сборку. **Объекты компиляции при этом сохраняются автоматически** в `SDK_ROOT/at1-build-cache`, вне временных каталогов агента. Следующий запуск той же команды с новыми выходными путями использует этот кэш. Схема SDK и закреплённые версии проверяются в драйвере: llvm-mingw, Windows CMake/Ninja и SDL2. Графическая библиотека собирается из `native/hal` через Cargo с закреплённым `Cargo.lock`; нужны Rust 1.93+, Windows GNU target и libclang. Это не команда для обычного Linux-компилятора без Windows interop.
+
+## Прямой HAL
+
+Единственный графический путь — проектный C ABI поверх `wgpu-hal` 29.0.3.
+`wgpu-core` и `wgpu-native` не входят в граф зависимостей и не скачиваются.
+Общие C-декларации находятся в `third_party/webgpu-headers`; сохранённые имена
+`wgpu*` обозначают интерфейс потребителей, а не прежнюю реализацию.
+Windows-драйверы автоматически собирают статический `at1_wgpu_hal` из текущего
+исходника и сохраняют хеш библиотеки и `Cargo.lock` в build receipt.
+
+Для Linux GPU-проверок (нужны Rust, libclang и Vulkan-драйвер):
+
+```sh
+python tools/build_wgpu_hal.py --sdk build/hal-sdk
+export AT1_LINUX_WGPU_ROOT="$PWD/build/hal-sdk"
+python tests/rendering/source_memory/run_wgpu_compute_order.py --backend vulkan-cpu
+```
+
+Для Windows/WSL установите Rust target `x86_64-pc-windows-gnu` и host-версию
+`llvm-dlltool` или `x86_64-w64-mingw32-dlltool` (можно задать `AT1_HAL_DLLTOOL`).
+Cargo собирает статический архив без запуска Windows linker; окончательную
+линковку выполняет штатный llvm-mingw builder. Сборщик находит target CRT
+headers рядом с llvm-mingw. Настройте `LIBCLANG_PATH` и при необходимости
+`BINDGEN_EXTRA_CLANG_ARGS`, если host libclang установлен отдельно. CMake при
+обычной сборке самостоятельно вызывает Cargo; драйверы с постоянным кэшем
+передают уже собранный архив. Неиспользуемые параметры старого SDK удаляются из постоянного CMake-кэша.
 
 ## Быстрые повторные сборки
 

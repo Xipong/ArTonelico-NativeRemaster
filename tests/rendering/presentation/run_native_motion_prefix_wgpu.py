@@ -14,7 +14,7 @@ from wgpu_test_support import G, R, ROOT, painter_sources
 def main():
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     sdk = Path(os.environ['AT1_LINUX_WGPU_ROOT'])
-    library = (sdk / 'lib/libwgpu_native.so').resolve(strict=True)
+    library = (sdk / 'lib/libat1_wgpu_hal.so').resolve(strict=True)
     engine = R.parent / 'engine'
     sources = [Path(__file__).with_name('native_motion_prefix_wgpu.cpp'), G / 'authored_painter.cpp',
                *(p for p in painter_sources(obj) if p != G / 'hwdraw.cpp'),

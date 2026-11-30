@@ -1,5 +1,5 @@
 // hwprobe: stand-alone measurements for the hardware drawing plan (rows 1 to 3 below).
-// It does not use the runtime. It opens a wgpu-native device by itself and prints one "[probe]" line per measured answer.
+// It does not use the runtime. It opens a direct HAL device by itself and prints one "[probe]" line per measured answer.
 //
 //   ps2hwprobe [--backend vulkan|dx12] [--rows 1,2,3] [--reps N] [--shapes N] [--side PIXELS] [--order up|random]
 //

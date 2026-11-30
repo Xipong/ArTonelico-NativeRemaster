@@ -26,8 +26,8 @@ def main():
     args = parser.parse_args()
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     sdk = Path(os.environ.get('AT1_LINUX_WGPU_ROOT', str(
-        ROOT.parents[1] / 'toolchains/ps2-native-deps/linux-x64/wgpu-native-v29.0.1.1')))
-    lib = (sdk / 'lib/libwgpu_native.so').resolve(strict=True)
+        ROOT.parents[1] / 'toolchains/ps2-native-deps/linux-x64/at1-wgpu-hal')))
+    lib = (sdk / 'lib/libat1_wgpu_hal.so').resolve(strict=True)
     engine = ROOT / 'upstream/runtime/engine'
     sources = [ROOT / 'tests/qmap_apron_wgpu.cpp', *painter_sources(obj), G / 'authored_painter.cpp',
                *(engine / name for name in ('wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp',

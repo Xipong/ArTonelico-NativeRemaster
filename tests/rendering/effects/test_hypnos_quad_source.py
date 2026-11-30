@@ -223,7 +223,7 @@ int main(int argc,char **argv){
     if offscreen:
         assert sdk_path
         sdk = Path(sdk_path)
-        library = (sdk / 'lib/libwgpu_native.so').resolve(strict=True)
+        library = (sdk / 'lib/libat1_wgpu_hal.so').resolve(strict=True)
         env.update(XDG_RUNTIME_DIR=str(tmp_path), XDG_CACHE_HOME=str(tmp_path / 'cache'))
         extra = ['-DAT1_QUAD_WGPU', '-I', sdk / 'include', '-I', ROOT / 'tests',
                  *(ENGINE / f for f in ('wgpu_effect.cpp', 'scene_renderer.cpp', 'wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'hse_geometry.cpp')),

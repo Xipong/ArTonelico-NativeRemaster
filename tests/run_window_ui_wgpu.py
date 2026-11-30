@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 
@@ -89,11 +90,12 @@ def main():
     backends={'vulkan':'Vulkan','gl':'OpenGL','dx12':'D3D12','metal':'Metal'}
     os.environ['WGPU_BACKEND_TYPE']=backends[args.backend]
     import numpy as np
-    import wgpu
+    from hal_test_support import load_hal_wgpu
+    wgpu = load_hal_wgpu()
     from wgpu.backends.wgpu_native._ffi import lib_version_info
-    pin=ROOT/'tests/vendor/wgpu-native/manifest.json'
+    pin=ROOT/'third_party/webgpu-headers/manifest.json'
     expected=tuple(int(part) for part in json.loads(pin.read_text())['wgpu_native']['tag'].removeprefix('v').split('.'))
-    if tuple(lib_version_info)!=expected:raise RuntimeError('wgpu-native SDK differs from production pin')
+    if tuple(lib_version_info)!=expected:raise RuntimeError('Python descriptors differ from production C ABI')
     paths=[SHADER,ROOT/'native/at1_window_ui.hpp',ROOT/'native/at1_ui_coordinates.hpp',ROOT/'tests/window_ui_gpu_fixture.cpp',Path(__file__)]
     hashes={str(path.relative_to(ROOT)):hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
     fixture=work/'window-ui-fixture'
@@ -135,7 +137,7 @@ def main():
         for buffer in buffers:buffer.destroy()
         return result
     report={'scope':'shipping full-window WGSL + actual C++ Packet encoder; source-cell coverage/nearest oracle, no game acceptance',
-            'adapter':dict(adapter.info),'wgpu_python':wgpu.__version__,'wgpu_native':list(lib_version_info),'source_sha256':hashes,'cases':[]}
+            'adapter':dict(adapter.info),'wgpu_python':wgpu.__version__,'graphics':'direct-wgpu-hal','c_abi':list(lib_version_info),'source_sha256':hashes,'cases':[]}
     # Both surface formats, full window/aspect changes, high DPI and fractional
     # display scale. The 4K page still uses its owned24/96 source glyphs directly.
     cases=[(1280,720,1280,720),(1920,1080,1920,1080),(2560,1440,1280,720),
@@ -161,11 +163,12 @@ def main():
     canvas=json.loads((work/'reference.json').read_text());want=reference(canvas,width,height)
     mutations={
         'source640x448':shader.replace('surface.logical','vec2<f32>(640.0,448.0)'),
-        'rounded-logical-origin':shader.replace('let d=draws[instance];','var d=draws[instance]; d.bounds=floor(d.bounds);').replace('let d=draws[index];','var d=draws[index]; d.bounds=floor(d.bounds);'),
+        'rounded-logical-origin':re.sub(r'let d=(draws\[[^]]+\]);',r'var d=\1; d.bounds=floor(d.bounds);',shader),
         'ignored-image-uv':shader.replace('let source_scale=(d.uv.zw-d.uv.xy)/(d.bounds.zw-d.bounds.xy);','let source_scale=size/(d.bounds.zw-d.bounds.xy);').replace('+d.uv.xy','+vec2<f32>(0.0)'),
     }
     report['negative_controls']=[]
     for name,code in mutations.items():
+        if code==shader:raise RuntimeError('negative control did not change the shader: '+name)
         got=render(code,'rgba8unorm',width,height,canvas)
         count=int(np.count_nonzero(np.max(np.abs(got.astype(np.int16)-want.astype(np.int16)),axis=2)>2))
         if count==0:raise AssertionError('undetected regression: '+name)

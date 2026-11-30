@@ -29,7 +29,7 @@ def _run_scene_wgpu(tmp_path, assets=()):
     if not sdk_root:
         return pytest.skip('set AT1_LINUX_WGPU_ROOT to the pinned WGPU SDK for native Vulkan readback')
     sdk = Path(sdk_root).resolve()
-    library = (sdk / 'lib' / 'libwgpu_native.so').resolve(strict=True)
+    library = (sdk / 'lib' / 'libat1_wgpu_hal.so').resolve(strict=True)
     runtime = tmp_path / 'runtime'
     runtime.mkdir(mode=0o700)
     cache = tmp_path / 'cache'

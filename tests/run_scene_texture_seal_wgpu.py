@@ -12,7 +12,7 @@ def main():
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     obj.mkdir(parents=True, exist_ok=True)
     sdk = Path(os.environ['AT1_LINUX_WGPU_ROOT'])
-    library = (sdk / 'lib/libwgpu_native.so').resolve(strict=True)
+    library = (sdk / 'lib/libat1_wgpu_hal.so').resolve(strict=True)
     engine = ROOT / 'upstream/runtime/engine'
     sources = [ROOT / 'tests/scene_texture_seal_wgpu.cpp', *painter_sources(obj), G / 'authored_painter.cpp',
                *(engine / name for name in ('wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'wgpu_effect.cpp', 'scene_renderer.cpp', 'hse_geometry.cpp'))]

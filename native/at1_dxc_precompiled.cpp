@@ -1,4 +1,4 @@
-// Private wgpu-native dynamic DXC path; never named dxcompiler.dll.
+// Private direct HAL dynamic DXC path; never named dxcompiler.dll.
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif

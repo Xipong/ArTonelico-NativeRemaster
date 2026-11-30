@@ -39,7 +39,7 @@ def test_window_hud_incremental_uploads(tmp_path):
                     '-fno-sanitize-recover=all', '-no-pie',
                     '-I' + str(ROOT / 'native'), '-I' + str(tmp_path),
                     '-I' + str(ROOT / 'upstream/runtime/runtime/src'),
-                    '-I' + str(ROOT / 'tests/vendor/wgpu-native/include'),
+                    '-I' + str(ROOT / 'third_party/webgpu-headers/include'),
                     str(ROOT / 'tests/ui/window_hud_upload_cpu.cpp'), '-o', str(binary)],
                    check=True, timeout=90)
     subprocess.run([str(binary)], check=True, timeout=30,

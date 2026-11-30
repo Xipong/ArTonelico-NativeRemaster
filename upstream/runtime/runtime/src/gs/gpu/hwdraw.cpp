@@ -3780,7 +3780,7 @@ static void prepare_scene_pipelines(bool parallel) {
             ~Results() { for (auto p : handles) if (p) memlog::del_rpipe(p); }
         } results;
         const auto device = g_gpu.ctx->device;
-        // wgpu-native's C scopes are a per-device stack, not per thread.
+        // The HAL adapter's C scopes are a per-device stack, not per thread.
         // Exactly one owner pushes/pops, outside the entire compile batch.
         // No submit/render consumers exist yet. Reject all results if one
         // descriptor fails validation: these handles may represent errors.

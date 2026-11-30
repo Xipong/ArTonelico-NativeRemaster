@@ -40,7 +40,7 @@ def build(folder, sdk):
         'namespace ps2::gs {\nstd::uint8_t g_memory[kMemorySize]{};\n'
         + tables + '\n'.join(scope(gs, name) for name in ('void swizzle_tables(', 'std::uint32_t address32(')) + '\n}\n'
         'namespace { using namespace ps2::gs; unsigned g_clut_slot = 0;\n' + setup + '\n}\n')
-    library = (sdk / 'lib/libwgpu_native.so').resolve(strict=True)
+    library = (sdk / 'lib/libat1_wgpu_hal.so').resolve(strict=True)
     engine = RUNTIME.parent / 'engine'
     binary = folder / 'source-over'
     subprocess.run([os.environ.get('CXX', 'g++'), '-std=c++20', '-DPS2_GPU', '-O1', '-ffp-contract=off',

@@ -12,9 +12,9 @@ from rendering.presentation.test_gpu_present_ack import scope
 def test_live_submission_depths(tmp_path):
     sdk_root = os.environ.get('AT1_LINUX_WGPU_ROOT')
     if not sdk_root:
-        pytest.skip('set AT1_LINUX_WGPU_ROOT to pinned wgpu-native for headless Vulkan')
+        pytest.skip('set AT1_LINUX_WGPU_ROOT to the direct HAL fixture SDK for headless Vulkan')
     sdk = Path(sdk_root).resolve()
-    lib = (sdk / 'lib/libwgpu_native.so').resolve(strict=True)
+    lib = (sdk / 'lib/libat1_wgpu_hal.so').resolve(strict=True)
     tests = Path(__file__).resolve().parent
     root = tests.parent
     runtime = Path(os.environ.get('AT1_RUNTIME_ROOT', root / 'upstream/runtime'))

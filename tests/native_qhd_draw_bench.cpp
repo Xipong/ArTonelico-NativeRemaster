@@ -194,11 +194,11 @@ void prove_adapter(std::string_view backend) {
     auto info = WGPU_ADAPTER_INFO_INIT;
     need(wgpuAdapterGetInfo(g_adapter, &info) == WGPUStatus_Success, "adapter query failed");
     const auto sv = [](WGPUStringView s) { return s.data ? std::string_view(s.data, s.length) : std::string_view(""); };
-    std::printf("ADAPTER vendor=%04x device=%04x type=%d backend=%d version=%08x name=%.*s driver=%.*s\n",
-                info.vendorID, info.deviceID, info.adapterType, info.backendType, wgpuGetVersion(),
+    std::printf("ADAPTER vendor=%04x device=%04x type=%d backend=%d hal_abi=%u name=%.*s driver=%.*s\n",
+                info.vendorID, info.deviceID, info.adapterType, info.backendType, at1HalAbiVersion(),
                 int(sv(info.device).size()), sv(info.device).data(), int(sv(info.description).size()), sv(info.description).data());
     std::fflush(stdout);
-    need(wgpuGetVersion() == 0x1d000101, "expected wgpu-native 29.0.1.1");
+    need(at1HalAbiVersion() == 1, "expected project direct HAL implementation");
     need(info.backendType == (backend == "dx12" ? WGPUBackendType_D3D12 : WGPUBackendType_Vulkan),
          "wrong adapter backend");
 #ifdef _WIN32

@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[3]
 def compile_fixture(output, source=None, sanitize=True):
     runtime = ROOT / 'upstream/runtime'
     gpu = runtime / 'runtime/src/gs/gpu'
-    vendor = Path(os.environ.get('AT1_WGPU_ROOT', ROOT / 'tests/vendor/wgpu-native'))
+    vendor = Path(os.environ.get('AT1_WGPU_ROOT', ROOT / 'third_party/webgpu-headers'))
     flags = ['-std=c++20', '-O1' if sanitize else '-O3', '-DPS2_GPU', '-pthread',
              '-fno-access-control', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
              '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-missing-field-initializers']

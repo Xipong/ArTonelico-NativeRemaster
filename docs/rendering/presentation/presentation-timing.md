@@ -53,13 +53,16 @@ fences обоих исходников при наличии свободног�
 оконный поток после освобождения своей очереди. Поток повторно проверяет
 срок, оба fences и свободный GPU-кредит до отправки.
 
-В wgpu-native v29.0.1.1 запись команд внутри Finish держит блокировку
-устройства на чтение. SurfacePresent на том же устройстве запрашивает
-эксклюзивный доступ. Долгий Finish на worker поэтому может задержать
-показ уже подготовленной картинки даже при свободном GPU-кредите.
-Отдельно измеряйте длительность записи команд и время входа в Present.
-[Код записи команд](https://github.com/gfx-rs/wgpu/blob/v29.0.3/wgpu-core/src/command/mod.rs#L944-L950) ·
-[Код показа поверхности](https://github.com/gfx-rs/wgpu/blob/v29.0.3/wgpu-core/src/present.rs#L259-L286).
+Прямой HAL адаптер записывает один native command buffer на публичный
+encoder. Внутренние переходы ресурсов находятся в его команде; при submit
+первое использование согласуется с последним реально отправленным состоянием
+ресурса. Это сохраняет порядок и при несовпадении порядка записи и отправки.
+Render-pass собирает зависимости до native Begin, compute-проходы ставят
+барьеры между зависимыми dispatch. Объекты удерживаются до завершения fence.
+Finish завершает native encoder; общий Core device lock в этом пути отсутствует.
+Измеряйте Finish, queue submit и SurfacePresent отдельно: fence wait и нехватка
+GPU-кредита сохраняют собственные причины задержек.
+[Владелец команд и очереди](../../../native/hal/src/commands.rs).
 
 <a id="avoid-duplicate-scanout-on-a-sealed-native-scene"></a>
 ## Повтор и смена владельца
@@ -136,7 +139,7 @@ Hide/restore, меню, reset/load и shutdown не воскрешают кви�
 - Окна и независимые часы: [`test_host_presentation.py`](../../../tests/test_host_presentation.py), [`test_simulation_clock.py`](../../../tests/rendering/presentation/test_simulation_clock.py).
 - ACK, очередь/fence и точный захват: [`test_gpu_present_ack.py`](../../../tests/rendering/presentation/test_gpu_present_ack.py), [`test_gpu_upload_batch.py`](../../../tests/rendering/source_memory/test_gpu_upload_batch.py), [`test_present_capture.py`](../../../tests/rendering/presentation/test_present_capture.py). [`test_runtime_scene_motion.py`](../../../tests/rendering/presentation/test_runtime_scene_motion.py) проверяет точные fences, три слота, отказ/просрочку acquire, resize/reset и смену lifetime. В `test_gpu_present_ack.py` отдельно проверяются cap предшественника и отрицательный ACK при потере устройства на старейшем fence. CPU fixture не измеряет GPU и не заменяет сборку PLAYER.
 - Геометрия/материал и motion: [`test_engine_scene_motion.py`](../../../tests/rendering/presentation/test_engine_scene_motion.py), [`run_qmap_apron_wgpu.py`](../../../tests/run_qmap_apron_wgpu.py) `--world-motion-only` и `--complete-motion-only` в `agent-storage` с `AT1_LINUX_WGPU_ROOT`. Поля/границы смотрите в [контракте боковой геометрии](../widescreen/native-scene-side-clip.md).
-- [`run_qhd_motion_windows.ps1`](../../../tests/run_qhd_motion_windows.ps1) с закреплёнными LLVM-MinGW и wgpu-native измеряет подготовленные позы отдельно от EE и окна; `-GpuTimestamps` добавляет собственные аппаратные метки. На Linux эквивалентный компонентный режим: `AT1_BENCH_QHD_MOTION=gpu python -m pytest -qs tests/rendering/presentation/test_engine_scene_motion.py::test_qhd_motion_benchmark`.
+- [`run_qhd_motion_windows.ps1`](../../../tests/run_qhd_motion_windows.ps1) с закреплённым LLVM-MinGW и текущей прямой HAL-библиотекой измеряет подготовленные позы отдельно от EE и окна; `-GpuTimestamps` добавляет собственные аппаратные метки. На Linux эквивалентный компонентный режим: `AT1_BENCH_QHD_MOTION=gpu python -m pytest -qs tests/rendering/presentation/test_engine_scene_motion.py::test_qhd_motion_benchmark`.
 
 Изолированный сравнительный запуск и фазовые счётчики: [Windows PLAYER baseline](../../testing/native-player-baseline.md). Не подавляйте исходный authored camera shake (например, `Event/1.evd: 0x7ffff0b6(2,-1)` до диалога) интерполяцией всего изображения.
 

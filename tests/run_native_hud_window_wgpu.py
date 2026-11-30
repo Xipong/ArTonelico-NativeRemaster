@@ -31,12 +31,13 @@ def main():
     source = args.source_root.resolve()
     os.environ['WGPU_BACKEND_TYPE'] = 'Vulkan'
     import numpy as np
-    import wgpu
+    from hal_test_support import load_hal_wgpu
+    wgpu = load_hal_wgpu()
     from wgpu.backends.wgpu_native._ffi import ffi, lib_path, lib_version_info
-    pin = json.loads((source / 'tests/vendor/wgpu-native/manifest.json').read_text())
+    pin = json.loads((source / 'third_party/webgpu-headers/manifest.json').read_text())
     expected = tuple(int(v) for v in pin['wgpu_native']['tag'].removeprefix('v').split('.'))
     if tuple(lib_version_info) != expected:
-        raise RuntimeError('wgpu-native SDK differs from the production pin')
+        raise RuntimeError('Python descriptors differ from the production C ABI')
     runtime, gpu = prepare_dependencies(source, work)
     cpp = (gpu / 'gpu.cpp').read_text()
     types = next(line for line in cpp.splitlines() if line.startswith('using WindowReceipts='))
@@ -47,7 +48,7 @@ def main():
                  scope(cpp, 'bool draw_window_ui(const at1::window_ui::Canvas &canvas,')]
     (work / 'hud_window_types.inc').write_text(types)
     (work / 'hud_window_functions.inc').write_text('\n'.join(functions))
-    resources = Path(wgpu.__file__).resolve().parent / 'resources'
+    resources = source / 'third_party/webgpu-headers/include/webgpu'
     sdk = work / 'sdk/webgpu'
     sdk.mkdir(parents=True, exist_ok=True)
     for header in ['webgpu.h', 'wgpu.h']:
@@ -153,7 +154,7 @@ def main():
         native.hud_window_end()
     if hashes != {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}:
         raise RuntimeError('production sources changed during connected acceptance')
-    report = {'scope': __doc__, 'adapter': dict(adapter.info), 'wgpu_native': list(lib_version_info),
+    report = {'scope': __doc__, 'adapter': dict(adapter.info), 'graphics': 'direct-wgpu-hal', 'c_abi': list(lib_version_info),
               'actual_window_functions_sha256': hashlib.sha256('\n'.join(functions).encode()).hexdigest(),
               'source_sha256': hashes, 'source_draws_admitted': 3, 'source_draws_refused': 1,
               'cases': results, 'pixels_checked': sum(case['pixels'] for case in results)}

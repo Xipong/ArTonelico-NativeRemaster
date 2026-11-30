@@ -29,8 +29,7 @@ def windows_checks(out, gpu, report):
     workspace = Path('/home/xipong/agent-work-main')
     compiler = shlex.split(os.environ.get('WINDOWS_CXX', str(workspace /
         'toolchains/llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe')))
-    sdk = Path(os.environ.get('AT1_WINDOWS_WGPU_ROOT', str(workspace /
-        'toolchains/ps2-native-deps/windows-x64/wgpu-native')))
+    sdk = PROJECT / 'third_party/webgpu-headers'
     env = os.environ.copy()
     env['TEMP'] = env['TMP'] = win(Path(os.environ['AGENT_RUN_DIR']))
     env['WSLENV'] = ':'.join([s for s in env.get('WSLENV', '').split(':')

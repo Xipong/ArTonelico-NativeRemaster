@@ -14,7 +14,7 @@ def test_title_whole_fusion(tmp_path):
     if not sdk_root:
         return pytest.skip('set AT1_LINUX_WGPU_ROOT to the pinned WGPU SDK')
     sdk = Path(sdk_root)
-    lib = (sdk / 'lib/libwgpu_native.so').resolve(strict=True)
+    lib = (sdk / 'lib/libat1_wgpu_hal.so').resolve(strict=True)
     engine = R.parent / 'engine'
     sources = painter_sources(tmp_path)
     bounds = sources[0]

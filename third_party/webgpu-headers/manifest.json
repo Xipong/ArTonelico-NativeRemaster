@@ -1,5 +1,5 @@
 {
-  "purpose": "Pinned official C API declarations for CPU-only production-owner fixtures. No GPU implementation or library.",
+  "purpose": "Canonical declaration-only C ABI for the direct wgpu-hal implementation and CPU test doubles. No wgpu-native/core implementation.",
   "wgpu_native": {
     "repository": "https://github.com/gfx-rs/wgpu-native",
     "tag": "v29.0.1.1",
@@ -13,9 +13,14 @@
   },
   "files": {
     "include/webgpu/wgpu.h": {
-      "bytes": 55926,
-      "sha256": "7bd23656d394f620a804b1f174444ea17082b6d330a2fca0c0e6b1121ec4b284",
-      "git_blob": "4f7d4e0d41e4611457df380faacac90d1177b454"
+      "upstream_sha256": "7bd23656d394f620a804b1f174444ea17082b6d330a2fca0c0e6b1121ec4b284",
+      "upstream_bytes": 55926,
+      "bytes": 56095,
+      "sha256": "937fdfeaf87f5f61b7143894dad31839e1f6de92d3951a2416e50a61b5f4f6c6",
+      "project_extensions": [
+        "at1HalAbiVersion"
+      ],
+      "upstream_git_blob": "4f7d4e0d41e4611457df380faacac90d1177b454"
     },
     "include/webgpu/webgpu.h": {
       "bytes": 259569,

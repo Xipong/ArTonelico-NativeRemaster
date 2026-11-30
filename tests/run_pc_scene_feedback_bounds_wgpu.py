@@ -12,7 +12,7 @@ import re
 import subprocess
 
 import numpy as np
-import wgpu
+from hal_test_support import hal_wgpu as wgpu
 
 from test_pc_scene_feedback import source
 from test_pc_scene_sprite_owner import scope

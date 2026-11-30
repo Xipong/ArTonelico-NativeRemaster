@@ -106,7 +106,7 @@ Windows системные DLL и API sets являются требования
 
 ## Лицензии
 
-PLAYER включает runtime LICENSE и IPU notice, лицензию SDL2 из SDK, notices LLVM/MinGW и комплектные font notices. `--wgpu-notices` обязателен: каталог должен содержать проверенные MIT/Apache/NOTICE и notices зависимостей, соответствующие используемому wgpu-native. Полный состав проверяет exporter. Лицензии удалённого внешнего GS не входят в native поставку.
+PLAYER включает runtime LICENSE и IPU notice, лицензию SDL2 из SDK, notices LLVM/MinGW и комплектные font notices. `--wgpu-notices` обязателен: каталог должен содержать проверенные MIT/Apache/NOTICE и notices зависимостей, соответствующие `native/hal/Cargo.lock` и декларациям `third_party/webgpu-headers`. Полный состав проверяет exporter. Лицензии удалённого внешнего GS не входят в native поставку.
 
 ## Сборка из архива
 

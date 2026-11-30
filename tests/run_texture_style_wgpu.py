@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import struct
 
-import wgpu
+from hal_test_support import hal_wgpu as wgpu
 
 from cpp_source import scope
 

@@ -2,7 +2,7 @@
 from pathlib import Path
 import argparse,json,random
 import numpy as np
-import wgpu
+from hal_test_support import hal_wgpu as wgpu
 ROOT=Path(__file__).resolve().parents[1]
 # Endpoint expansion is bit replication (not rounded normalization).
 def rgb(v):

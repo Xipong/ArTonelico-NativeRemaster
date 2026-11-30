@@ -11,7 +11,7 @@ import json
 import subprocess
 
 import numpy as np
-import wgpu
+from hal_test_support import hal_wgpu as wgpu
 
 from run_pc_scene_feedback_bounds_wgpu import GPU, build_producer
 

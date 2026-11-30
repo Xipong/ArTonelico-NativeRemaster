@@ -529,7 +529,6 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
         monkeypatch.setattr(module, 'validate_texture_label_receipt', lambda *a, **k: {})
     sdk = cache['sdk']
     for name in ['cmake-windows/cmake-3.31.8-windows-x86_64/bin/cmake.exe', 'ninja-windows/ninja.exe',
-                 'ps2-native-deps/windows-x64/wgpu-native/lib/libwgpu_native.a',
                  'ps2-native-deps/windows-x64/sdl2/bin/SDL2.dll']:
         path = sdk / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -555,6 +554,13 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
         return real_output(command, **kwargs)
 
     def run(command, **kwargs):
+        if Path(command[0]).name == 'cargo' and command[1] in ('build', 'rustc'):
+            directory = Path(command[command.index('--target-dir') + 1])
+            target = command[command.index('--target') + 1]
+            library = directory / target / 'release/libat1_wgpu_hal.a'
+            library.parent.mkdir(parents=True, exist_ok=True)
+            library.write_bytes(b'synthetic direct HAL compiler boundary')
+            return subprocess.CompletedProcess(command, 0)
         if command[0] == str(translator):
             events.append('translate')
             translated = Path(command[command.index('--out') + 1])

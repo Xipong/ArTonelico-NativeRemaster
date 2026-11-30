@@ -215,7 +215,7 @@ RU_BATTLE_FORMAT_FIELDS = {
 }
 NAMED_TEXT_PART = re.compile(r'\{\{|\}\}|\{([a-z]+)\}|[^{}]+')
 SOURCE_SUFFIXES = {'.py', '.cpp', '.hpp', '.h', '.cc', '.c', '.cxx', '.hxx', '.inc', '.inl', '.md', '.txt',
-                   '.json', '.ini', '.patch', '.ps1', '.sh', '.cmake', '.wgsl', '.ttf', '.svg', '.rgba', '.html'}
+                   '.json', '.toml', '.lock', '.rs', '.ini', '.patch', '.ps1', '.sh', '.cmake', '.wgsl', '.ttf', '.svg', '.rgba', '.html'}
 FORBIDDEN_SUFFIXES = {*RETIRED_DISC_SUFFIXES, '.elf', '.rpk', '.evd', '.a', '.o', '.obj', '.exe', '.dll', '.pdb', '.map',
                       '.pyc', '.csv', '.tsv', '.xlsx', '.at1ovl', '.at1ru', '.at1text', '.at1ui', '.at1labels', '.at1layout', '.at1res', '.dds', '.zip', '.bin', '.idx', '.ps2'}
 SHA = re.compile(r'[0-9a-f]{64}\Z')
@@ -917,7 +917,7 @@ def add_project_sources(payload: Payload, project: Path, *, exclude=()):
                 selected = path.suffix == '.md'  # workbook/data are deliberately private
         if not selected:
             continue
-        if any(x.casefold() in {'private', 'generated', 'overlays', 'workbook', 'packets', 'artifacts'} for x in parts):
+        if any(x.casefold() in {'private', 'generated', 'overlays', 'workbook', 'packets', 'artifacts', 'target'} for x in parts):
             continue
         if re.fullmatch(r'(?:unit_[0-9a-fA-F]{4}|table)\.cpp', path.name):
             fail('generated game C++ in project source roster: ' + name)
@@ -963,7 +963,7 @@ def inventory_dependencies(payload: Payload) -> dict:
                     fail('unbundled runtime dependency: ' + name + ' -> ' + dep)
                 resolutions[kind + ':' + dep] = resolution
         result[name] = {**info, 'resolutions': resolutions}
-    result['dynamic_loads'] = {'wgpu': 'statically linked; no wgpu_native.dll requirement',
+    result['dynamic_loads'] = {'wgpu-hal': 'project-owned static adapter; no wgpu-core or wgpu-native runtime',
                                'live_compilers': 'EE/VU live compilation disabled at game startup',
                                'limits': 'PE closure is not a GPU/audio/gameplay/Proton acceptance test'}
     return result
@@ -1526,7 +1526,7 @@ def prepare(args):
                                        'Regenerate game code privately from the matching boot.elf. The runtime uses only imported component data.\n'
                                        'RU authoring requires your own disc and a separately supplied translation kit; see localization/RU_OPENING.md.\n').encode())
         dependencies = {'compile_time_only': ['Clang/llvm-mingw', 'CMake', 'Ninja',
-                                               'Python 3.10+', 'SDL2 2.32.10 devel', 'wgpu-native v29.0.1.1 static'],
+                                               'Python 3.10+', 'SDL2 2.32.10 devel', 'Rust 1.93+, libclang, direct wgpu-hal (Cargo.lock)'],
                         'original_game': 'matching boot.elf for code regeneration; import component data offline for runtime use',
                         'reproducibility': 'source/input provenance; not a bit-for-bit reproducible binary claim'}
     payload.add('NOTICES.md', (

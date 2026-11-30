@@ -269,5 +269,5 @@ int main(){
     subprocess.run(['g++', '-std=c++20', '-Wall', '-Wextra', '-Werror',
                     '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
                     '-I' + str(ROOT / 'native'),
-                    '-I' + str(ROOT / 'tests/vendor/wgpu-native/include'), str(cpp), '-o', str(exe)], check=True)
+                    '-I' + str(ROOT / 'third_party/webgpu-headers/include'), str(cpp), '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)

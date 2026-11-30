@@ -353,10 +353,8 @@ void require_live_device() {
 void require_presented(WGPUStatus status, const char *route, std::uint64_t frame) {
     require_live_device();
     if (status == WGPUStatus_Success) return;
-    // wgpu-native 29.0.1.1 returns Error without calling the device-loss
-    // callback. It then treats a released image as unpresented and its discard
-    // can abort across the C ABI on a lost device. This is not an acquisition
-    // Timeout/Outdated: there is no usable image-lifetime result on this API.
+    // A failed present cannot acknowledge this picture. The HAL adapter has
+    // consumed its acquisition; keep this distinct from a retryable acquire.
     ::ps2::terminal_log::report("[gpu] terminal surface present failure: route=%s frame=%llu status=%u; refusing further native GPU work\n",
         route, static_cast<unsigned long long>(frame), static_cast<unsigned>(status));
     exit_failed_presentation();
@@ -3303,11 +3301,16 @@ struct LiveSubmissions {
     }
     WGPUSubmissionIndex submit(std::span<const WGPUCommandBuffer> batch, const char *route, std::uint64_t frame,
                               std::uint64_t commands = 0, std::uint64_t motion_seal = 0) {
-        // Pinned wgpu-native aborts inside either submit API on queue-submit
-        // errors. Do not try to catch/retry after commands may have run.
+        // HAL owns the submission fence. An error may have executed part of
+        // the batch, so it cannot be retried or acknowledged as a picture.
         const LiveStep step{LiveStep::queue, route, frame, commands, size};
         const auto fence = wgpuQueueSubmitForIndex(g_queue,batch.size(),batch.data());
         require_live_device(); // a returned submit may have reported terminal loss via its callback
+        if (!fence) {
+            ::ps2::terminal_log::report("[gpu] direct HAL submission failed: route=%s frame=%llu\n", route,
+                static_cast<unsigned long long>(frame));
+            exit_failed_presentation();
+        }
         last=fence;
         if (motion_seal) { seal_frame=motion_seal; seal_index=fence; seal_produced=host_presentation::Clock::now(); }
         fences[next] = fence;
@@ -5008,7 +5011,10 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
             std::uint64_t t[2];
             std::memcpy(t, mapped, sizeof t);
             if (t[1] > t[0]) {
-                g_measured_ns += t[1] - t[0];
+                // HAL resolves native timestamp ticks. Convert once on the
+                // CPU instead of inserting Core's GPU conversion dispatch.
+                g_measured_ns += static_cast<std::uint64_t>(
+                    static_cast<double>(t[1] - t[0]) * wgpuQueueGetTimestampPeriod(g_queue));
                 ++g_measured;
             }
         }
@@ -5886,8 +5892,8 @@ struct BackendTry {
 
 // Keep the routing rule CPU-testable. Vulkan emits SPIR-V directly, avoiding the
 // HLSL -> FXC/DXC compile at every process start. This is not a disk cache: the
-// v29.0.1.1 C API cannot create/export/attach a pipeline cache (cache: None in
-// wgpu-native). Driver-internal caches, if any, are not an application contract.
+// HAL adapter currently creates pipelines without an application disk cache.
+// Driver-internal caches, if any, are not an application contract.
 static bool backend_order(std::string requested, bool windows, std::vector<BackendTry> &order) {
     order.clear();
     for (char &c : requested) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -5916,6 +5922,10 @@ static bool surface_capabilities(WGPUAdapter adapter, WGPUSurfaceCapabilities &c
 // A failed graphics API candidate releases all of its startup resources.
 // Headless renderer tests can explicitly request a CPU WGPU device.
 static bool open_backend(std::uint32_t backends, const char *name, const std::string &dxc_dll, const SurfaceTarget *target = nullptr) {
+    if (at1HalAbiVersion() != 1) {
+        std::fprintf(stderr, "[gpu] incompatible direct HAL rendering library\n");
+        return false;
+    }
     const bool software_probe = !target && std::getenv("PS2_GPU_FALLBACK") != nullptr;
     WGPUInstanceExtras extras = {};
     extras.chain.sType = static_cast<WGPUSType>(WGPUSType_InstanceExtras);
@@ -6098,13 +6108,13 @@ static bool select_backend([[maybe_unused]] bool windows, const SurfaceTarget *t
     else if (order.size() > 1) std::fprintf(stderr, "[gpu] graphics API: %s (%s could not be used, see above)\n", chosen->name, order[0].name);
     if (g_dx12_compiler) std::fprintf(stderr, "[gpu] Direct3D 12 shader compiler: %s (PS2_DX12_COMPILER=fxc|dxc picks)\n", g_dx12_compiler);
     if (std::strcmp(g_shader_backend, "vulkan") == 0)
-        std::fprintf(stderr, "[gpu] shader route: WGSL -> SPIR-V -> Vulkan driver (no FXC/DXC); application pipeline cache unavailable in wgpu-native C API\n");
+        std::fprintf(stderr, "[gpu] shader route: WGSL -> SPIR-V -> Vulkan driver (no FXC/DXC); direct HAL pipeline creation\n");
     return true;
 }
 
-// The pinned wgpu-native error scopes are shared by all threads on the
-// device. Only the startup owner pushes/pops them, around both compilers.
-// A validation error can return a non-null error pipeline, not just nullptr.
+// The HAL adapter keeps a per-device error-scope stack. Only the startup
+// owner pushes/pops it, around both compiler workers. Inspect scope errors
+// as well as returned handles before publishing startup pipelines.
 struct ShaderStartupScopes {
     ShaderStartupScopes() {
         wgpuDevicePushErrorScope(g_device, WGPUErrorFilter_OutOfMemory);
@@ -6329,7 +6339,7 @@ bool init(Mode m, const SurfaceTarget *target) {
     // wgpu normally adds its own run-time checks to the shader: every buffer index clamped where the graphics API does not
     // bound it already, and a counter in every loop that breaks out after very many rounds. source_memory.wgsl keeps its indices inside
     // its buffers itself (the explicit bounds there) and all its loops end, so PS2_GPU_TRUSTED=1 makes
-    // the built-in draw program without them (wgpu-native's wgpuDeviceCreateShaderModuleTrusted). On by default only for Intel graphics on Windows (trusted.hpp), where it was measured (a laptop).
+    // the built-in draw program without them (the HAL adapter's wgpuDeviceCreateShaderModuleTrusted). On by default only for Intel graphics on Windows (trusted.hpp), where it was measured (a laptop).
 #ifdef _WIN32
     const bool is_windows = true;
 #else
@@ -8826,7 +8836,7 @@ struct PresentLog {
 };
 
 // Getting the next picture of the swap chain can block: on NVIDIA with Wayland the driver waits for the compositor to give a buffer back.
-// wgpu-native (wgpu-core, FRAME_TIMEOUT_MS) waits at most 1 s inside and then answers Timeout; Outdated and Lost mean the swap chain has
+// The HAL adapter requests at most 1 s from acquire; Outdated and Lost mean the swap chain has
 // to be made again; Error means it is not configured; Occluded (Metal only) means the window is covered and nothing was acquired.
 // A picture that did not come is dropped (the game goes on, the screen keeps the old picture); the swap chain is made again only for
 // Outdated, Lost and Error, or after kTimeoutsBeforeReconfigure Timeouts in a row. Every problem (and every wait over kSlowMs) leaves a

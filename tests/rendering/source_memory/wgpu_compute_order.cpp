@@ -11,6 +11,8 @@ WGPUStringView text(const char *s) { return {s, std::strlen(s)}; }
 
 int main(int argc, char **argv) {
     if (argc != 2 && argc != 3) return 2;
+    if (at1HalAbiVersion() != 1) return 2;
+    const bool software = std::strcmp(argv[1], "vulkan-cpu") == 0;
     const bool grouped = argc == 3 && (std::strcmp(argv[2], "grouped") == 0 || std::strcmp(argv[2], "debug") == 0);
     const bool debug = grouped && std::strcmp(argv[2], "debug") == 0;
     if (argc == 3 && !grouped) return 2;
@@ -24,6 +26,7 @@ int main(int argc, char **argv) {
     instance_desc.nextInChain = &extras.chain;
     auto instance = wgpuCreateInstance(&instance_desc);
     auto options = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
+    options.forceFallbackAdapter = software;
     options.backendType = dx12 ? WGPUBackendType_D3D12 : WGPUBackendType_Vulkan;
     WGPUAdapter adapter{};
     auto adapter_cb = WGPU_REQUEST_ADAPTER_CALLBACK_INFO_INIT;
@@ -36,7 +39,7 @@ int main(int argc, char **argv) {
     if (!adapter) return 3;
     auto info = WGPU_ADAPTER_INFO_INIT;
     if (wgpuAdapterGetInfo(adapter, &info) != WGPUStatus_Success ||
-        info.backendType != options.backendType || info.adapterType == WGPUAdapterType_CPU) return 4;
+        info.backendType != options.backendType || (!software && info.adapterType == WGPUAdapterType_CPU)) return 4;
     std::fprintf(stderr, "%.*s\n", int(info.device.length), info.device.data);
     wgpuAdapterInfoFreeMembers(info);
 

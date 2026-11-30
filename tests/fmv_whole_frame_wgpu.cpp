@@ -191,7 +191,7 @@ int run(const std::string &dir,unsigned scale) {
         ps2::ipu::convert_block<false>(raw,ram.data()+decoded+i*g.strip_size()+j*1024);
     }
     build_tables(); require(init(Mode::primary),"production headless GS");
-    require(wgpuGetVersion()==0x1d000101 && g_scale==scale,"pinned WGPU / GS scale");
+    require(at1HalAbiVersion()==1 && g_scale==scale,"direct HAL / GS scale");
     require(g_pc_scene && !g_pipelines[kSceneDraw] && !g_pipelines[kNativeUi],
             "production headless graphics owner without compute draw pipelines");
     // The compatibility pixel oracle observes the same logical grid as the

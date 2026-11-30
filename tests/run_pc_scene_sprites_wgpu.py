@@ -6,7 +6,7 @@ Needs g++, wgpu-py and numpy; writes only into --work-dir.
 from pathlib import Path
 import argparse, json, os, subprocess
 import numpy as np
-import wgpu
+from hal_test_support import hal_wgpu as wgpu
 from test_pc_scene_sprite_owner import scope
 ROOT=Path(__file__).resolve().parents[1]
 G=ROOT/'upstream/runtime/runtime/src/gs/gpu'

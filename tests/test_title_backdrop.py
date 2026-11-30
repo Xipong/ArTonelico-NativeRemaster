@@ -199,7 +199,7 @@ int main(){ps2::gs::gpu::run();}
     cpp = tmp_path / 'title.cpp'
     cpp.write_text(test)
     inc = ROOT / 'upstream/runtime/runtime/include'
-    sdk = ROOT / 'tests/vendor/wgpu-native/include'
+    sdk = ROOT / 'third_party/webgpu-headers/include'
     engine = ROOT / 'upstream/runtime/engine/include'
     binary = tmp_path / 'title'
     subprocess.run([os.environ.get('CXX', 'g++'), '-std=c++20', '-O1', '-I'+str(inc), '-I'+str(sdk),
