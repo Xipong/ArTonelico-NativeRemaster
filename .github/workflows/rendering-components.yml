@@ -156,7 +156,7 @@ jobs:
         run: |
           python -m pip install 'pytest==8.4.2' 'pytest-subtests==0.14.2' 'Pillow==13.0.0' 'numpy==2.2.6' 'wgpu==0.33.0'
           sudo apt-get update -qq
-          sudo apt-get install -y mesa-vulkan-drivers libclang-dev
+          sudo apt-get install -y mesa-vulkan-drivers libclang-dev libx11-dev xvfb xauth
           rustup toolchain install 1.93.0 --profile minimal
           rustup default 1.93.0
           export AT1_LINUX_WGPU_ROOT="$RUNNER_TEMP/at1-wgpu"
@@ -180,7 +180,7 @@ jobs:
           PY
       - name: Verify HAL resources, pipelines and ordered compute
         run: |
-          python tests/rendering/source_memory/run_wgpu_compute_order.py --backend vulkan-cpu --work-dir "$RUNNER_TEMP/hal-compute"
+          xvfb-run -a python tests/rendering/source_memory/run_wgpu_compute_order.py --surface-x11 --backend vulkan-cpu --work-dir "$RUNNER_TEMP/hal-compute"
           python tests/rendering/hal/run_hal_pipeline.py --library "$AT1_LINUX_WGPU_ROOT/lib/libat1_wgpu_hal.so" --work-dir "$RUNNER_TEMP/hal-pipelines"
       - name: Verify retained color, motion and Qmap with real GPU pixels
         run: |

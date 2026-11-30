@@ -102,24 +102,42 @@ pub(crate) struct SurfaceState {
     pub config: Option<hal::SurfaceConfiguration>,
     pub texture: Option<Arc<Texture>>,
     pub usage: u64,
+    pub needs_reconfigure: bool,
 }
+impl Surface {
+    pub(crate) unsafe fn discard_if_current(&self, texture: &Arc<Texture>) {
+        let mut state = self.state.lock();
+        if state.texture.as_ref().is_some_and(|current| Arc::ptr_eq(current, texture)) {
+            let _queue = texture.device.state.lock();
+            discard_acquired(&*self.raw, &mut state);
+            // In HAL 29 Vulkan's native discard does not release the image
+            // back to the swapchain. Request the caller's normal recreate
+            // path instead of issuing another potentially stalling acquire.
+            state.needs_reconfigure = self.backend == wgt::Backend::Vulkan;
+        }
+    }
+}
+
+unsafe fn discard_acquired(raw: &dyn hal::DynSurface, state: &mut SurfaceState) {
+    if let Some(texture) = state.texture.take() {
+        texture.destroyed.store(true, Ordering::Release);
+        if let TextureStorage::Surface(frame) = &texture.storage {
+            if let Some(acquired) = (*frame.raw.get()).take() {
+                raw.discard_texture(acquired);
+            }
+        }
+    }
+}
+
 impl Drop for Surface {
     fn drop(&mut self) {
         let state = self.state.get_mut();
         if let Some(device) = state.device.as_ref() {
             commands::wait_idle(device);
         }
-        if let Some(texture) = state.texture.take() {
-            if let TextureStorage::Surface(frame) = &texture.storage {
-                if let Some(raw) = unsafe { (*frame.raw.get()).take() } {
-                    unsafe {
-                        self.raw.discard_texture(raw);
-                    }
-                }
-            }
-        }
-        if let Some(device) = state.device.take() {
-            unsafe {
+        unsafe {
+            discard_acquired(&*self.raw, state);
+            if let Some(device) = state.device.take() {
                 self.raw.unconfigure(&*device.raw);
             }
         }
@@ -661,6 +679,7 @@ pub unsafe extern "C" fn wgpuInstanceCreateSurface(
                             config: None,
                             texture: None,
                             usage: 0,
+                            needs_reconfigure: false,
                         }),
                     }));
                 }
@@ -735,6 +754,7 @@ pub unsafe extern "C" fn wgpuInstanceCreateSurface(
                         config: None,
                         texture: None,
                         usage: 0,
+                        needs_reconfigure: false,
                     }),
                 }))
             }
@@ -911,15 +931,11 @@ pub unsafe extern "C" fn wgpuSurfaceConfigure(
     if let Some(old) = old_device.as_ref() {
         commands::wait_idle(old);
     }
-    commands::wait_idle(&device);
-    let mut state = surface.state.lock();
-    if let Some(texture) = state.texture.take() {
-        if let TextureStorage::Surface(frame) = &texture.storage {
-            if let Some(raw) = (*frame.raw.get()).take() {
-                surface.raw.discard_texture(raw);
-            }
-        }
+    if old_device.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &device)) {
+        commands::wait_idle(&device);
     }
+    let mut state = surface.state.lock();
+    discard_acquired(&*surface.raw, &mut state);
     if let Some(old) = old_device.as_ref().filter(|old| !Arc::ptr_eq(old, &device)) {
         surface.raw.unconfigure(&*old.raw);
         state.device = None;
@@ -930,6 +946,7 @@ pub unsafe extern "C" fn wgpuSurfaceConfigure(
             state.config = Some(config);
             state.device = Some(device);
             state.usage = c.usage;
+            state.needs_reconfigure = false;
         }
         Err(e) => {
             state.config = None;
@@ -946,13 +963,7 @@ pub unsafe extern "C" fn wgpuSurfaceUnconfigure(h: WGPUSurface) {
     }
     let mut state = surface.state.lock();
     if let Some(device) = state.device.take() {
-        if let Some(texture) = state.texture.take() {
-            if let TextureStorage::Surface(frame) = &texture.storage {
-                if let Some(raw) = (*frame.raw.get()).take() {
-                    surface.raw.discard_texture(raw);
-                }
-            }
-        }
+        discard_acquired(&*surface.raw, &mut state);
         surface.raw.unconfigure(&*device.raw);
     }
     state.config = None;
@@ -971,6 +982,10 @@ pub unsafe extern "C" fn wgpuSurfaceGetCurrentTexture(
         out.status = WGPUSurfaceGetCurrentTextureStatus_Error;
         return;
     };
+    if state.needs_reconfigure {
+        out.status = WGPUSurfaceGetCurrentTextureStatus_Outdated;
+        return;
+    }
     if state.texture.is_some() {
         device.report_error(WGPUErrorType_Validation, "surface texture already acquired");
         out.status = WGPUSurfaceGetCurrentTextureStatus_Error;
@@ -995,6 +1010,7 @@ pub unsafe extern "C" fn wgpuSurfaceGetCurrentTexture(
                 storage: TextureStorage::Surface(SurfaceFrame {
                     raw: std::cell::UnsafeCell::new(Some(acquired.texture)),
                     surface: Arc::downgrade(&surface),
+                    public_refs: std::sync::atomic::AtomicUsize::new(1),
                 }),
                 device: device.clone(),
                 size: config.extent,
@@ -1038,6 +1054,7 @@ pub unsafe extern "C" fn wgpuSurfacePresent(h: WGPUSurface) -> WGPUStatus {
     let Some(raw) = (*frame.raw.get()).take() else {
         return WGPUStatus_Error;
     };
+    texture.destroyed.store(true, Ordering::Release);
     let result = device.queue.present(&*surface.raw, raw);
     drop(_queue);
     match result {

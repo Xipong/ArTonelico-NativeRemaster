@@ -1,6 +1,10 @@
 use crate::*;
 use ffi::*;
-use std::{cell::UnsafeCell, ptr, sync::Weak};
+use std::{
+    cell::UnsafeCell,
+    ptr,
+    sync::{atomic::AtomicUsize, Weak},
+};
 
 pub(crate) struct Buffer {
     pub raw: Option<Box<dyn hal::DynBuffer>>,
@@ -33,18 +37,12 @@ impl Drop for Buffer {
 pub(crate) struct SurfaceFrame {
     pub raw: UnsafeCell<Option<Box<dyn hal::DynSurfaceTexture>>>,
     pub surface: Weak<Surface>,
+    // Only C texture handles carry the right to present; internal views
+    // and queued commands are not extra acquisition owners.
+    pub public_refs: AtomicUsize,
 }
 unsafe impl Send for SurfaceFrame {}
 unsafe impl Sync for SurfaceFrame {}
-impl Drop for SurfaceFrame {
-    fn drop(&mut self) {
-        if let (Some(raw), Some(surface)) = (self.raw.get_mut().take(), self.surface.upgrade()) {
-            unsafe {
-                surface.raw.discard_texture(raw);
-            }
-        }
-    }
-}
 pub(crate) enum TextureStorage {
     Owned(Option<Box<dyn hal::DynTexture>>),
     Surface(SurfaceFrame),
@@ -508,7 +506,29 @@ macro_rules! refs {
     };
 }
 refs!(Buffer, WGPUBuffer, wgpuBufferAddRef, wgpuBufferRelease);
-refs!(Texture, WGPUTexture, wgpuTextureAddRef, wgpuTextureRelease);
+#[no_mangle]
+pub unsafe extern "C" fn wgpuTextureAddRef(h: WGPUTexture) {
+    if !h.is_null() {
+        if let TextureStorage::Surface(frame) = &ref_handle::<Texture, _>(h).storage {
+            frame.public_refs.fetch_add(1, Ordering::Relaxed);
+        }
+        add_ref::<Texture, _>(h);
+    }
+}
+#[no_mangle]
+pub unsafe extern "C" fn wgpuTextureRelease(h: WGPUTexture) {
+    if h.is_null() {
+        return;
+    }
+    let texture = Arc::from_raw(h.cast::<Texture>());
+    if let TextureStorage::Surface(frame) = &texture.storage {
+        if frame.public_refs.fetch_sub(1, Ordering::AcqRel) == 1 {
+            if let Some(surface) = frame.surface.upgrade() {
+                surface.discard_if_current(&texture);
+            }
+        }
+    }
+}
 refs!(
     TextureView,
     WGPUTextureView,

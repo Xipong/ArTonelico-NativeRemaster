@@ -1551,6 +1551,32 @@ pub unsafe extern "C" fn wgpuCommandEncoderCopyTextureToTexture(
     );
 }
 #[no_mangle]
+pub unsafe extern "C" fn wgpuCommandEncoderWriteTimestamp(
+    h: WGPUCommandEncoder,
+    q: WGPUQuerySet,
+    index: u32,
+) {
+    let encoder = ref_handle::<Encoder, _>(h);
+    let set = clone_handle::<QuerySet, _>(q);
+    let mut state = encoder.state.lock();
+    if state.active
+        || state.raw.is_none()
+        || !Arc::ptr_eq(&encoder.device, &set.device)
+        || !matches!(&set.ty, wgt::QueryType::Timestamp)
+        || index >= set.count
+        || !encoder.device.features.contains(wgt::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
+    {
+        state.failed = true;
+        fail(&encoder.device, "Invalid timestamp query in command encoder");
+        return;
+    }
+    let raw = state.raw.as_mut().unwrap();
+    raw.reset_queries(set.raw(), index..index + 1);
+    raw.write_timestamp(set.raw(), index);
+    state.keep.push(Keep::Query(set));
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn wgpuCommandEncoderResolveQuerySet(
     h: WGPUCommandEncoder,
     q: WGPUQuerySet,
@@ -1621,7 +1647,8 @@ enum Upload {
     Buffer {
         buffer: Arc<Buffer>,
         offset: u64,
-        data: Vec<u8>,
+        source_offset: u64,
+        size: u64,
     },
     Texture {
         texture: Arc<Texture>,
@@ -1629,9 +1656,10 @@ enum Upload {
         origin: WGPUOrigin3D,
         aspect: u32,
         extent: WGPUExtent3D,
+        source_offset: u64,
+        layer_stride: u64,
         pitch: u32,
         rows: u32,
-        data: Vec<u8>,
     },
 }
 struct DoneCallback {
@@ -1655,6 +1683,7 @@ pub(crate) struct QueueState {
     pub last: u64,
     pub completed: u64,
     pending: Vec<Upload>,
+    upload_bytes: Vec<u8>,
     inflight: VecDeque<Submission>,
     callbacks: Vec<DoneCallback>,
     maps: Vec<PendingMap>,
@@ -1667,11 +1696,36 @@ impl QueueState {
             last: 0,
             completed: 0,
             pending: Vec::new(),
+            upload_bytes: Vec::new(),
             inflight: VecDeque::new(),
             callbacks: Vec::new(),
             maps: Vec::new(),
         }
     }
+    fn write_buffer(&mut self, buffer: Arc<Buffer>, offset: u64, data: &[u8]) {
+        if data.is_empty() {
+            return;
+        }
+        let start = self.upload_bytes.len().next_multiple_of(4);
+        self.upload_bytes.resize(start, 0);
+        self.upload_bytes.extend_from_slice(data);
+        self.pending.push(Upload::Buffer {
+            buffer,
+            offset,
+            source_offset: start as u64,
+            size: data.len() as u64,
+        });
+    }
+
+    fn clear_upload_bytes(&mut self) {
+        // Keep common frame-sized allocations, not an entire loading spike.
+        if self.upload_bytes.capacity() > 16 * 1024 * 1024 {
+            self.upload_bytes = Vec::new();
+        } else {
+            self.upload_bytes.clear();
+        }
+    }
+
     pub fn fence(&self) -> &dyn hal::DynFence {
         self.fence.as_deref().unwrap()
     }
@@ -1687,8 +1741,12 @@ impl QueueState {
     }
 }
 
-unsafe fn staging(device: &Arc<Device>, data: &[u8]) -> Result<UploadBuffer, hal::DeviceError> {
-    let size = (data.len() as u64).max(4).next_multiple_of(4);
+unsafe fn staging(
+    device: &Arc<Device>,
+    len: usize,
+    fill: impl FnOnce(*mut u8),
+) -> Result<UploadBuffer, hal::DeviceError> {
+    let size = (len as u64).max(4).next_multiple_of(4);
     let raw = device.raw().create_buffer(&hal::BufferDescriptor {
         label: Some("AT1 queue upload"),
         size,
@@ -1700,8 +1758,9 @@ unsafe fn staging(device: &Arc<Device>, data: &[u8]) -> Result<UploadBuffer, hal
         raw: Some(raw),
     };
     let mapped = device.raw().map_buffer(upload.raw(), 0..size)?;
-    ptr::write_bytes(mapped.ptr.as_ptr(), 0, size as usize);
-    ptr::copy_nonoverlapping(data.as_ptr(), mapped.ptr.as_ptr(), data.len());
+    let dst = mapped.ptr.as_ptr();
+    fill(dst);
+    ptr::write_bytes(dst.add(len), 0, size as usize - len);
     if !mapped.is_coherent {
         device.raw().flush_mapped_ranges(upload.raw(), &[0..size]);
     }
@@ -1710,46 +1769,44 @@ unsafe fn staging(device: &Arc<Device>, data: &[u8]) -> Result<UploadBuffer, hal
 }
 unsafe fn encode_uploads(
     device: &Arc<Device>,
-    pending: Vec<Upload>,
+    queue: &mut QueueState,
 ) -> Result<Recorded, hal::DeviceError> {
+    let data = &queue.upload_bytes;
+    let staging = staging(device, data.len(), |dst| {
+        ptr::copy_nonoverlapping(data.as_ptr(), dst, data.len())
+    })?;
     let mut state = new_state(device, Some("AT1 queued uploads"))?;
-    for upload in pending {
+    state.raw.as_mut().unwrap().transition_buffers(&[hal::BufferBarrier {
+        buffer: staging.raw(),
+        usage: hal::StateTransition {
+            from: wgt::BufferUses::MAP_WRITE,
+            to: wgt::BufferUses::COPY_SRC,
+        },
+    }]);
+    // Preserve write order, including overlapping destinations, while using
+    // a single GPU staging allocation and one host map for the entire prefix.
+    for upload in queue.pending.drain(..) {
         match upload {
             Upload::Buffer {
                 buffer,
                 offset,
-                data,
+                source_offset,
+                size,
             } => {
-                if data.is_empty() {
-                    continue;
-                }
-                let staging = staging(device, &data)?;
-                state
-                    .raw
-                    .as_mut()
-                    .unwrap()
-                    .transition_buffers(&[hal::BufferBarrier {
-                        buffer: staging.raw(),
-                        usage: hal::StateTransition {
-                            from: wgt::BufferUses::MAP_WRITE,
-                            to: wgt::BufferUses::COPY_SRC,
-                        },
-                    }]);
                 state.use_buffer_overwrite(
                     &buffer,
                     wgt::BufferUses::COPY_DST,
-                    offset == 0 && data.len() as u64 == buffer.allocation_size,
+                    offset == 0 && size == buffer.allocation_size,
                 );
                 state.raw.as_mut().unwrap().copy_buffer_to_buffer(
                     staging.raw(),
                     buffer.raw(),
                     &[hal::BufferCopy {
-                        src_offset: 0,
+                        src_offset: source_offset,
                         dst_offset: offset,
-                        size: NonZeroU64::new(data.len() as u64).unwrap(),
+                        size: NonZeroU64::new(size).unwrap(),
                     }],
                 );
-                state.uploads.push(staging);
             }
             Upload::Texture {
                 texture,
@@ -1757,22 +1814,11 @@ unsafe fn encode_uploads(
                 origin,
                 aspect,
                 extent,
+                source_offset,
+                layer_stride,
                 pitch,
                 rows,
-                data,
             } => {
-                let staging = staging(device, &data)?;
-                state
-                    .raw
-                    .as_mut()
-                    .unwrap()
-                    .transition_buffers(&[hal::BufferBarrier {
-                        buffer: staging.raw(),
-                        usage: hal::StateTransition {
-                            from: wgt::BufferUses::MAP_WRITE,
-                            to: wgt::BufferUses::COPY_SRC,
-                        },
-                    }]);
                 let info = WGPUTexelCopyTextureInfo {
                     texture: ptr::null_mut(),
                     mipLevel: mip,
@@ -1780,11 +1826,14 @@ unsafe fn encode_uploads(
                     aspect,
                 };
                 let layout = WGPUTexelCopyBufferLayout {
-                    offset: 0,
+                    offset: source_offset,
                     bytesPerRow: pitch,
                     rowsPerImage: rows,
                 };
-                let regions = buffer_texture_regions(&texture, &info, &layout, &extent);
+                let mut regions = buffer_texture_regions(&texture, &info, &layout, &extent);
+                for (layer, region) in regions.iter_mut().enumerate() {
+                    region.buffer_layout.offset = source_offset + layer as u64 * layer_stride;
+                }
                 state.use_texture_overwrite(
                     &texture,
                     copy_range(&texture, &info, &extent),
@@ -1796,10 +1845,10 @@ unsafe fn encode_uploads(
                     texture.raw(),
                     &regions,
                 );
-                state.uploads.push(staging);
             }
         }
     }
+    state.uploads.push(staging);
     state.finish()
 }
 
@@ -1894,8 +1943,8 @@ unsafe fn initialize_texture(
         let pitch = (extent.width.div_ceil(block_w) * t.format.block_copy_size(None).unwrap_or(4))
             .next_multiple_of(256);
         let rows = extent.height.div_ceil(block_h);
-        let zeros = vec![0; pitch as usize * rows as usize * extent.depth_or_array_layers as usize];
-        let staging = staging(device, &zeros)?;
+        let len = pitch as usize * rows as usize * extent.depth_or_array_layers as usize;
+        let staging = staging(device, len, |dst| ptr::write_bytes(dst, 0, len))?;
         raw.transition_buffers(&[hal::BufferBarrier {
             buffer: staging.raw(),
             usage: hal::StateTransition {
@@ -2046,10 +2095,12 @@ unsafe fn submit(device: &Arc<Device>, commands: &[WGPUCommandBuffer]) -> u64 {
     let mut queue = device.state.lock();
     let mut bodies = Vec::new();
     if !queue.pending.is_empty() {
-        let pending = std::mem::take(&mut queue.pending);
-        match encode_uploads(device, pending) {
+        let encoded = encode_uploads(device, &mut queue);
+        queue.clear_upload_bytes();
+        match encoded {
             Ok(body) => bodies.push(body),
             Err(error) => {
+                queue.pending.clear();
                 backend_error(device, error);
                 return 0;
             }
@@ -2219,11 +2270,10 @@ pub unsafe extern "C" fn wgpuQueueWriteBuffer(
     if !buffer_bounds(device, &buffer, offset, size as u64) {
         return;
     }
-    device.state.lock().pending.push(Upload::Buffer {
-        buffer,
-        offset,
-        data: slice(data.cast::<u8>(), size).to_vec(),
-    });
+    device
+        .state
+        .lock()
+        .write_buffer(buffer, offset, slice(data.cast::<u8>(), size));
 }
 #[no_mangle]
 pub unsafe extern "C" fn wgpuQueueWriteTexture(
@@ -2247,11 +2297,11 @@ pub unsafe extern "C" fn wgpuQueueWriteTexture(
         return;
     }
     let (block_w, block_h) = texture.format.block_dimensions();
-    let row_bytes = extent.width.div_ceil(block_w)
-        * texture
-            .format
-            .block_copy_size(Some(convert::aspect(info.aspect)))
-            .unwrap_or(4);
+    let block_bytes = texture
+        .format
+        .block_copy_size(Some(convert::aspect(info.aspect)))
+        .unwrap_or(4);
+    let row_bytes = extent.width.div_ceil(block_w) * block_bytes;
     let rows = extent.height.div_ceil(block_h);
     let source_pitch = if layout.bytesPerRow == u32::MAX {
         row_bytes
@@ -2271,28 +2321,48 @@ pub unsafe extern "C" fn wgpuQueueWriteTexture(
         fail(device, "Texture upload data is too short for its layout");
         return;
     }
-    let pitch = row_bytes.next_multiple_of(256);
-    let mut repacked = vec![0; pitch as usize * rows as usize * extent.depthOrArrayLayers as usize];
+    let align = &device.adapter.capabilities.alignments;
+    let pitch = row_bytes.next_multiple_of(align.buffer_copy_pitch.get().max(256) as u32);
+    let offset_align = align.buffer_copy_offset.get().max(u64::from(block_bytes)).max(4) as usize;
+    let slice_bytes = pitch as usize * rows as usize;
+    // Array layers are separate HAL buffer-image copies (DX12 needs aligned
+    // placement for each); a 3D copy uses a single, tightly strided footprint.
+    let layer_stride = if texture.dimension == wgt::TextureDimension::D2 {
+        slice_bytes.next_multiple_of(offset_align)
+    } else {
+        slice_bytes
+    };
     let source = slice(data.cast::<u8>(), data_size);
-    for z in 0..extent.depthOrArrayLayers as usize {
+    let mut queue = device.state.lock();
+    let start = queue.upload_bytes.len().next_multiple_of(offset_align);
+    let depth = extent.depthOrArrayLayers as usize;
+    let end = start + (depth - 1) * layer_stride + slice_bytes;
+    let additional = end - queue.upload_bytes.len();
+    queue.upload_bytes.reserve(additional);
+    queue.upload_bytes.resize(start, 0);
+    for z in 0..depth {
+        if z != 0 {
+            queue.upload_bytes.resize(start + z * layer_stride, 0);
+        }
         for y in 0..rows as usize {
             let from = layout.offset as usize
                 + z * source_pitch as usize * source_rows as usize
                 + y * source_pitch as usize;
-            let to = (z * rows as usize + y) * pitch as usize;
-            repacked[to..to + row_bytes as usize]
-                .copy_from_slice(&source[from..from + row_bytes as usize]);
+            queue.upload_bytes.extend_from_slice(&source[from..from + row_bytes as usize]);
+            let end = start + z * layer_stride + (y + 1) * pitch as usize;
+            queue.upload_bytes.resize(end, 0);
         }
     }
-    device.state.lock().pending.push(Upload::Texture {
+    queue.pending.push(Upload::Texture {
         texture,
         mip: info.mipLevel,
         origin: info.origin,
         aspect: info.aspect,
         extent,
+        source_offset: start as u64,
+        layer_stride: layer_stride as u64,
         pitch,
         rows,
-        data: repacked,
     });
 }
 
@@ -2431,7 +2501,10 @@ unsafe fn cancel_lost(device: &Device) {
         (
             std::mem::take(&mut queue.callbacks),
             std::mem::take(&mut queue.maps),
-            std::mem::take(&mut queue.pending),
+            {
+                queue.clear_upload_bytes();
+                std::mem::take(&mut queue.pending)
+            },
             std::mem::take(&mut queue.inflight),
         )
     };
@@ -2656,11 +2729,7 @@ pub unsafe extern "C" fn wgpuBufferUnmap(b: WGPUBuffer) {
     let previous = std::mem::replace(&mut *buffer.mapping.lock(), Mapping::Unmapped);
     match previous {
         Mapping::Initial(data) => {
-            buffer.device.state.lock().pending.push(Upload::Buffer {
-                buffer: buffer.clone(),
-                offset: 0,
-                data,
-            });
+            buffer.device.state.lock().write_buffer(buffer.clone(), 0, &data);
         }
         Mapping::Ready {
             range,

@@ -49,6 +49,8 @@ struct WGPUQueueWorkDoneCallbackInfo {
 // receipts and delayed polling are covered in the full GPU handoff fixture.
 void wgpuQueueOnSubmittedWorkDone(int,const WGPUQueueWorkDoneCallbackInfo &) {}
 void require_live_device() {}
+namespace ps2::terminal_log { void report(const char *, ...) {} }
+[[noreturn]] void exit_failed_presentation() { std::abort(); }
 struct LiveStep {
     enum Kind { fence, queue };
     LiveStep(Kind,const char *,std::uint64_t,std::uint64_t,unsigned) {}

@@ -246,7 +246,7 @@ int run(const std::string &dir,unsigned scale) {
             else if (!i) {
                 const auto vertices = prepared->strip_vertices(i);
                 const auto whole_frame = whole_draw(s,vertices.data(),prepared->geometry);
-                draw_fmv(whole_frame.state,whole_frame.vertices,prepared->image);
+                draw_fmv(whole_frame.state,whole_frame.vertices,prepared->image,true);
             }
         }
         if (rgba!=tint) {

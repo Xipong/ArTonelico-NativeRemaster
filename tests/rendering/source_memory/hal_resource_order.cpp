@@ -6,6 +6,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#if AT1_TEST_XLIB
+#include <X11/Xlib.h>
+#endif
 
 static void require(bool value, const char *message) {
     if (!value) { std::fprintf(stderr, "FAIL: %s\n", message); std::exit(1); }
@@ -16,7 +19,7 @@ struct Context {
     WGPUAdapter adapter{};
     WGPUDevice device{};
     WGPUQueue queue{};
-    bool timestamps{};
+    bool timestamps{}, encoder_timestamps{};
     explicit Context(const char *backend) {
         const bool software = std::strcmp(backend, "vulkan-cpu") == 0 || std::strcmp(backend, "--software") == 0;
         const bool dx12 = std::strcmp(backend, "dx12") == 0;
@@ -36,9 +39,12 @@ struct Context {
         wgpuInstanceRequestAdapter(instance, &options, acb);
         require(adapter, "HAL adapter");
         timestamps = wgpuAdapterHasFeature(adapter, WGPUFeatureName_TimestampQuery);
-        const WGPUFeatureName feature = WGPUFeatureName_TimestampQuery;
+        const WGPUFeatureName features[] = {WGPUFeatureName_TimestampQuery,
+            static_cast<WGPUFeatureName>(WGPUNativeFeature_TimestampQueryInsideEncoders)};
+        encoder_timestamps = timestamps && wgpuAdapterHasFeature(adapter, features[1]);
         auto dd = WGPU_DEVICE_DESCRIPTOR_INIT;
-        if (timestamps) { dd.requiredFeatureCount = 1; dd.requiredFeatures = &feature; }
+        dd.requiredFeatures = features;
+        dd.requiredFeatureCount = encoder_timestamps ? 2 : timestamps ? 1 : 0;
         dd.uncapturedErrorCallbackInfo.callback = [](WGPUDevice const *, WGPUErrorType, WGPUStringView message, void *, void *) {
             std::fprintf(stderr, "HAL error: %.*s\n", int(message.length), message.data); std::abort();
         };
@@ -220,6 +226,43 @@ static void textures(Context &c) {
     std::puts("PASS textures: packed queue uploads, independent mip/layer barriers, zero fill, texture copies");
 }
 
+// A mixed prefix exercises shared staging offsets and writes to the same
+// destination. One-row array layers require independent DX12 placement.
+static void mixed_uploads(Context &c) {
+    auto target = c.buffer(16, WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc);
+    auto out = c.buffer(1024 + 16, WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead);
+    auto t = texture(c, WGPUTextureFormat_RGBA8Unorm, WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst, 2);
+    const std::array<std::uint32_t, 2> before{11, 22}, after{33, 44};
+    const std::array<std::uint32_t, 10> pixels{0, 0x11223344, 0x22334455, 0, 0,
+                                               0, 0, 0x55667788, 0x66778899, 0};
+    wgpuQueueWriteBuffer(c.queue, target, 0, before.data(), sizeof(before));
+    auto dest = image(t);
+    const WGPUTexelCopyBufferLayout src{4, 12, 2};
+    const WGPUExtent3D size{2,1,2};
+    wgpuQueueWriteTexture(c.queue, &dest, pixels.data(), sizeof(pixels), &src, &size);
+    wgpuQueueWriteBuffer(c.queue, target, 4, after.data(), sizeof(after));
+    auto e = c.encoder();
+    for (unsigned layer=0; layer<2; ++layer) {
+        auto info = image(t, 0, layer);
+        auto dst = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+        dst.buffer = out; dst.layout = {layer*512u, 256, 1};
+        const WGPUExtent3D row{2,1,1};
+        wgpuCommandEncoderCopyTextureToBuffer(e, &info, &dst, &row);
+    }
+    wgpuCommandEncoderCopyBufferToBuffer(e, target, 0, out, 1024, 16);
+    c.submit(c.finish(e));
+    auto bytes = c.read(out, 1040);
+    const auto expect = [&](std::size_t offset, const auto &values) {
+        require(std::memcmp(bytes.data()+offset, values.data(), sizeof(values))==0,
+                "mixed prefix keeps exact offsets, layer contents and overlapping write order");
+    };
+    expect(0, std::array<std::uint32_t,2>{pixels[1], pixels[2]});
+    expect(512, std::array<std::uint32_t,2>{pixels[7], pixels[8]});
+    expect(1024, std::array<std::uint32_t,4>{11,33,44,0});
+    wgpuTextureRelease(t); wgpuBufferRelease(target); wgpuBufferRelease(out);
+    std::puts("PASS mixed buffer and layered texture uploads");
+}
+
 static void attachments(Context &c) {
     auto color=texture(c,WGPUTextureFormat_RGBA8Unorm,WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc);
     auto depth=texture(c,WGPUTextureFormat_Depth32Float,WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc);
@@ -258,25 +301,99 @@ static void completion(Context &c) {
     wgpuDevicePoll(c.device,false,nullptr);require(receipts[0]==1&&receipts[1]==1,"completion callbacks do not repeat");
     wgpuBufferRelease(source);wgpuBufferRelease(readback);
     if(c.timestamps){
-        auto qd=WGPU_QUERY_SET_DESCRIPTOR_INIT;qd.type=WGPUQueryType_Timestamp;qd.count=2;
+        auto qd=WGPU_QUERY_SET_DESCRIPTOR_INIT;qd.type=WGPUQueryType_Timestamp;
+        qd.count=c.encoder_timestamps?4:2;
+        const auto bytes=qd.count*sizeof(std::uint64_t);
         auto query=wgpuDeviceCreateQuerySet(c.device,&qd);require(query,"timestamp query");
-        auto resolve=c.buffer(16,WGPUBufferUsage_QueryResolve|WGPUBufferUsage_CopySrc);
-        auto mapped=c.buffer(16,WGPUBufferUsage_MapRead|WGPUBufferUsage_CopyDst);
+        auto resolve=c.buffer(bytes,WGPUBufferUsage_QueryResolve|WGPUBufferUsage_CopySrc);
+        auto mapped=c.buffer(bytes,WGPUBufferUsage_MapRead|WGPUBufferUsage_CopyDst);
         auto writes=WGPU_PASS_TIMESTAMP_WRITES_INIT;writes.querySet=query;writes.beginningOfPassWriteIndex=0;writes.endOfPassWriteIndex=1;
         auto pd=WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;pd.timestampWrites=&writes;
         auto e=c.encoder();auto pass=wgpuCommandEncoderBeginComputePass(e,&pd);wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);
-        wgpuCommandEncoderResolveQuerySet(e,query,0,2,resolve,0);wgpuCommandEncoderCopyBufferToBuffer(e,resolve,0,mapped,0,16);
+        if (c.encoder_timestamps) {
+            wgpuCommandEncoderWriteTimestamp(e,query,2);
+            wgpuCommandEncoderWriteTimestamp(e,query,3);
+        }
+        wgpuCommandEncoderResolveQuerySet(e,query,0,qd.count,resolve,0);
+        wgpuCommandEncoderCopyBufferToBuffer(e,resolve,0,mapped,0,bytes);
         auto command=c.finish(e);wgpuQuerySetRelease(query);wgpuBufferRelease(resolve);c.submit(command);
-        const auto data=c.read(mapped,16);std::uint64_t ticks[2]{};std::memcpy(ticks,data.data(),16);
+        const auto data=c.read(mapped,bytes);std::uint64_t ticks[4]{};std::memcpy(ticks,data.data(),bytes);
         require(ticks[0]>0&&ticks[1]>=ticks[0]&&wgpuQueueGetTimestampPeriod(c.queue)>0,"timestamp query values and conversion period");
+        if (c.encoder_timestamps) require(ticks[2]>0&&ticks[3]>=ticks[2],"direct encoder timestamp values");
         wgpuBufferRelease(mapped);
     }
     std::puts("PASS completion: queue prefix callbacks and timestamp readback");
 }
 
+#if AT1_TEST_XLIB
+static void surface_acquisition(Context &c) {
+    auto *display = XOpenDisplay(nullptr);
+    require(display, "X11 display");
+    const auto window = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, 64, 64, 0, 0, 0);
+    XMapWindow(display, window);
+    XSync(display, False);
+    auto native = WGPU_SURFACE_SOURCE_XLIB_WINDOW_INIT;
+    native.display = display; native.window = window;
+    auto desc = WGPU_SURFACE_DESCRIPTOR_INIT; desc.nextInChain = &native.chain;
+    auto surface = wgpuInstanceCreateSurface(c.instance, &desc);
+    require(surface, "X11 surface");
+    auto caps = WGPU_SURFACE_CAPABILITIES_INIT;
+    require(wgpuSurfaceGetCapabilities(surface,c.adapter,&caps)==WGPUStatus_Success
+            && caps.formatCount && caps.alphaModeCount, "surface capabilities");
+    auto config = WGPU_SURFACE_CONFIGURATION_INIT;
+    config.device=c.device; config.width=64; config.height=64;
+    config.format=caps.formats[0]; config.alphaMode=caps.alphaModes[0];
+    config.presentMode=WGPUPresentMode_Fifo; config.usage=WGPUTextureUsage_RenderAttachment;
+    wgpuSurfaceCapabilitiesFreeMembers(caps);
+    wgpuSurfaceConfigure(surface,&config);
+    const auto next = [&] {
+        auto result = WGPU_SURFACE_TEXTURE_INIT;
+        wgpuSurfaceGetCurrentTexture(surface,&result);
+        return result;
+    };
+    const auto acquire = [&] {
+        auto result = next();
+        require(result.texture && (result.status==WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal
+                || result.status==WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal), "surface acquisition");
+        return result.texture;
+    };
+    // Last external release abandons even though Surface still owns an Arc.
+    wgpuTextureRelease(acquire());
+    auto abandoned = next();
+    require(!abandoned.texture && abandoned.status==WGPUSurfaceGetCurrentTextureStatus_Outdated,
+            "discard requests Vulkan swapchain recovery without a second native acquire");
+    wgpuSurfaceConfigure(surface,&config);
+    auto shown = acquire();
+    wgpuTextureAddRef(shown);
+    wgpuTextureRelease(shown); // A second public reference still owns this frame.
+    auto view = wgpuTextureCreateView(shown,nullptr);
+    require(view, "texture view alive after first release");
+    auto color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    color.view=view; color.loadOp=WGPULoadOp_Clear; color.storeOp=WGPUStoreOp_Store;
+    auto pass_desc = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+    pass_desc.colorAttachmentCount=1; pass_desc.colorAttachments=&color;
+    auto e=c.encoder(); auto pass=wgpuCommandEncoderBeginRenderPass(e,&pass_desc);
+    wgpuRenderPassEncoderEnd(pass); wgpuRenderPassEncoderRelease(pass);
+    c.submit(c.finish(e));
+    require(wgpuSurfacePresent(surface)==WGPUStatus_Success,"present after discarded frame");
+    wgpuTextureViewRelease(view);
+    auto current=acquire();
+    wgpuTextureRelease(shown); // A late release must not consume the newer frame.
+    view=wgpuTextureCreateView(current,nullptr);
+    require(view,"new frame survives release of old frame");
+    wgpuTextureViewRelease(view); wgpuTextureRelease(current);
+    wgpuSurfaceRelease(surface);
+    XDestroyWindow(display,window); XCloseDisplay(display);
+    std::puts("PASS surface acquisition, abandonment, recovery and present");
+}
+#endif
+
 int main(int argc,char**argv){
     require(at1HalAbiVersion()==1,"direct HAL ABI");
-    Context c(argc==2?argv[1]:"vulkan");
-    buffers(c);partial_maps(c);textures(c);attachments(c);completion(c);
+    Context c(argc>=2?argv[1]:"vulkan");
+    buffers(c);partial_maps(c);textures(c);mixed_uploads(c);attachments(c);completion(c);
+#if AT1_TEST_XLIB
+    if (argc==3 && std::strcmp(argv[2],"surface-x11")==0) surface_acquisition(c);
+#endif
     std::puts("PASS direct HAL resource semantics");
 }

@@ -24,7 +24,10 @@ def main():
     parser.add_argument('--dxc-dir', type=Path)
     parser.add_argument('--work-dir', type=Path, default=Path(os.environ.get('AGENT_OBJ_DIR', ROOT / 'build/hal-compute')))
     parser.add_argument('--rounds', type=int, default=1)
+    parser.add_argument('--surface-x11', action='store_true', help='also exercise a real X11 swapchain')
     args = parser.parse_args()
+    if args.surface_x11 and (args.sdk_root or not sys.platform.startswith('linux')):
+        parser.error('--surface-x11 requires Linux Vulkan')
     if args.rounds < 1:
         parser.error('--rounds must be positive')
     work = args.work_dir.resolve()
@@ -59,10 +62,19 @@ def main():
     resource_command = [path(resource_source) if arg == path(source)
                         else path(resource_binary) if arg == path(binary) else arg
                         for arg in command]
+    if args.surface_x11:
+        resource_command += ['-DAT1_TEST_XLIB=1', '-lX11']
     subprocess.run(resource_command, check=True)
-    with (out / f'{args.backend}-resources.log').open('w') as log:
-        subprocess.run([str(resource_binary), args.backend], cwd=work,
-                       stdout=log, stderr=log, check=True)
+    resource_log = out / f'{args.backend}-resources.log'
+    argv = [str(resource_binary), args.backend]
+    if args.surface_x11:
+        argv.append('surface-x11')
+    try:
+        with resource_log.open('w') as log:
+            subprocess.run(argv, cwd=work, stdout=log, stderr=log, check=True, timeout=60)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        print(resource_log.read_text(errors='replace'), file=sys.stderr)
+        raise
     samples = {}
     for case in ('split', 'grouped', 'debug'):
         times = []
