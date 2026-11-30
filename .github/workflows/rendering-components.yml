@@ -181,7 +181,7 @@ jobs:
             --junitxml="$RUNNER_TEMP/native-gpu.xml"
           mkdir -p "$RUNNER_TEMP/at1-capture-cache"
           AGENT_OUT_DIR="$RUNNER_TEMP/at1-capture-cache" python -m pytest -q \
-            tests/rendering/source_memory/test_gpu_page_cache.py::GPUPageCacheCPU::test_native_capture_preserves_original_tiles_and_replaces_physical_maps \
+            tests/rendering/source_memory/test_gpu_page_cache.py::GPUPageCacheCPU::test_native_capture_preserves_original_tiles_and_mirror_isolation \
             --junitxml="$RUNNER_TEMP/native-capture-cache.xml"
           mkdir -p "$RUNNER_TEMP/at1-portrait-dialogue"
           AGENT_OBJ_DIR="$RUNNER_TEMP/at1-portrait-dialogue" python -B tests/rendering/presentation/run_native_motion_prefix_wgpu.py qhd-portrait-dialogue world-depth-snapshot-reuse world-storage-frontier
