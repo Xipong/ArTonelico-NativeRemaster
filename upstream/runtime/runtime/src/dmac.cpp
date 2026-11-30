@@ -30,6 +30,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include <stdexcept>
 
 namespace ps2::dmac {
 
@@ -109,19 +110,15 @@ bool tag_data_in_ring(std::uint32_t chcr) {
     return id == 1 || id == 7;
 }
 
-// The vector units' memories sit on the bus at 0x11000000..0x1100FFFF (EE memory map: VU0 code 0x11000000, VU0 data
-// 0x11004000, VU1 code 0x11008000, VU1 data 0x1100C000), and a DMA address there reaches them like one in main memory.
-// Silent Hill 2 copies what VU0 leaves in its data memory to the scratchpad with toSPR from 0x11004000 (the face morphs);
-// read as main memory that was 0x01004000, all zeros. Other addresses of the window fall through to main memory, as before.
+// The remaining VU0 microcode and data have ordinary DMA-visible storage.
+// All graphics source data belongs to the native scene, never a VU1 mirror.
 std::uint8_t *vu_window(std::uint32_t address, bool write) {
     if ((address & 0x7FFF0000u) != 0x11000000u) return nullptr;
     const std::uint32_t area = (address >> 12) & 0xFu;
-    if (area >= 0x8u) drain_vu_thread();  // VU1 runs on its own thread: what it was sent must have landed (memory.cpp does the same)
+    if (area >= 0x8u) throw std::runtime_error("Native scene received a retired VU1 DMA access");
     switch (area) {
-    case 0x0: if (write) vu::code_changed(0); return g_vu0_code + (address & 0xFF0u);
+    case 0x0: if (write) vu::code_changed(); return g_vu0_code + (address & 0xFF0u);
     case 0x4: return g_vu0_mem + (address & 0xFF0u);
-    case 0x8: case 0x9: case 0xA: case 0xB: if (write) vu::code_changed(1); return g_vu1_code + (address & 0x3FF0u);
-    case 0xC: case 0xD: case 0xE: case 0xF: return g_vu1_mem + (address & 0x3FF0u);
     default: return nullptr;
     }
 }

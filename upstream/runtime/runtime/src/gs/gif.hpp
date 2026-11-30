@@ -29,16 +29,12 @@ void state(ps2::state::Stream &s);
 void reset();
 void stats();
 void transfer(int path, const std::uint8_t *data, std::uint32_t qwc);
-[[nodiscard]] bool transfer_wrapped_path1(const std::uint8_t *head, std::uint32_t head_qwc,
-                                          const std::uint8_t *tail, std::uint32_t tail_qwc);
 void transfer_hse(const std::uint8_t *data, std::uint32_t qwc, std::span<const at1_scene_capture::hse_gif::Claim>);
 void transfer_q38(const std::uint8_t *data, std::uint32_t qwc, const q38_source::Receipt &);
 void transfer_queued(int path, const std::uint8_t *data, std::uint32_t qwc, std::uint32_t bytes);
 void render_queued(int path, const std::uint8_t *data, std::uint32_t qwc, std::uint32_t bytes);
 // Title/FMV see only the original bytes. If either stages this item, HSE metadata is retired.
 std::uint32_t stream_bytes(int path, std::uint32_t qwc, std::uint32_t bytes);
-// An XGKICK packet that did not end within VU1's data memory (kicked at `address`): end it, so the next kick starts a new packet
-void end_runaway_kick(std::uint32_t address);
 void render(int path, const std::uint8_t *data, std::uint32_t qwc);
 // Exact PACKED FST sprite envelope shared by the authored image producers.
 inline constexpr unsigned packed_image_sprite_qwc = 7;
@@ -79,7 +75,7 @@ void drop_held();
 void vif1_idle();
 // Native UI admission probes, read-only on the named owner. A masked/held or
 // incomplete GIF stream must finish through compatibility before native writes.
-bool native_ui_transfer_ready(); // GIF transfer owner (EE or VU)
+bool native_ui_transfer_ready(); // GIF transfer owner (EE or ingress)
 bool native_ui_render_ready();   // render owner only
 bool try_title_upload(const gs::at1_title_backdrop::CompactBandDma &);
 bool try_movie_upload(const void *source,std::span<const std::uint8_t> pixels);

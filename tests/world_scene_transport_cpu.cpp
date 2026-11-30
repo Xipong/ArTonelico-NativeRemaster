@@ -190,15 +190,15 @@ void apply_world_tail(const scene_source::MaterialTail &tail) {
 /* WORLD_OWNER */
 
 void relay_world(bool stale_capture=false) {
-    bus::role() = bus::Role::Vu;
-    auto &in = bus::vu();
+    bus::role() = bus::Role::Ingress;
+    auto &in = bus::ingress();
     auto &out = bus::render();
     bus::Header h;
     const std::uint8_t *payload;
     while (in.peek(h, payload)) {
         if(stale_capture && h.type==bus::kNativeCapture)gif::path3_ready=false;
         switch (h.type) {
-        /* VU_WORLD */
+        /* INGRESS_WORLD */
         default:
             out.post(static_cast<bus::Type>(h.type), h.arg0, h.arg1, payload, h.bytes);
             break;
@@ -318,7 +318,7 @@ void backlog(bool relay) {
     }
     if (relay_owner.joinable()) {
         relay_owner.join();
-        assert(bus::vu().empty());
+        assert(bus::ingress().empty());
     }
     assert(bus::render().empty());
 }
@@ -369,7 +369,7 @@ void image_order(bool relay) {
     consume(Operation::palette,19);
     consume(Operation::image_retire,0);
     gif::path3_ready=true;
-    assert(bus::render().empty() && (!relay || bus::vu().empty()));
+    assert(bus::render().empty() && (!relay || bus::ingress().empty()));
 }
 
 void pure_image_order(bool relay) {
@@ -392,7 +392,7 @@ void pure_image_order(bool relay) {
         consume(Operation::pure_image_retire,unsigned(pure_image_source.object));
     }
     require_pure_images=false;
-    assert(bus::render().empty() && (!relay || bus::vu().empty()));
+    assert(bus::render().empty() && (!relay || bus::ingress().empty()));
 }
 
 void capture_order(bool relay) {
@@ -417,7 +417,7 @@ void capture_order(bool relay) {
             catch(const std::runtime_error &) {threw=true;}
             catch(const std::logic_error &) {threw=true;}
         });
-        auto &incoming=relay?bus::vu():bus::render();
+        auto &incoming=relay?bus::ingress():bus::render();
         bus::Header header;const std::uint8_t *payload;
         while(!incoming.peek(header,payload))incoming.wait_for_work(10);
         if(relay)relay_world(failure==3);
@@ -434,7 +434,7 @@ void capture_order(bool relay) {
         for(unsigned i=0;i<result.size();++i)
             assert(result[i]==(failure ? 0xa5u : ((capture_x*13u+capture_y*17u+i*31u)&255u)));
         assert(lifetime.expired());
-        assert(bus::render().empty() && (!relay || bus::vu().empty()));
+        assert(bus::render().empty() && (!relay || bus::ingress().empty()));
     }
     // An unaccepted producer request must not enqueue a marker or wait.
     bus::role()=bus::Role::Emulation;
@@ -442,7 +442,7 @@ void capture_order(bool relay) {
     const display::CaptureTile source{owner.current(),owner.current()->colors[0],0,0};
     std::array<std::uint8_t,768> result{};Cpu cpu{};
     gif::path3_ready=false;assert(!capture_native_color(cpu,source,result));gif::path3_ready=true;
-    assert(bus::render().empty() && (!relay || bus::vu().empty()));
+    assert(bus::render().empty() && (!relay || bus::ingress().empty()));
 }
 
 void display_order(bool relay) {
@@ -514,7 +514,7 @@ void display_order(bool relay) {
         display_control.reset();
         gif::path3_ready=true;
     }
-    assert(bus::render().empty() && (!relay || bus::vu().empty()));
+    assert(bus::render().empty() && (!relay || bus::ingress().empty()));
 }
 
 void image_backpressure(bool relay) {
@@ -538,9 +538,9 @@ void image_backpressure(bool relay) {
     assert(published.load(std::memory_order_acquire)>0 && published.load(std::memory_order_acquire)<count);
     std::thread forwarding;
     if(relay)forwarding=std::thread([&] {
-        while(!done.load(std::memory_order_acquire) || !bus::vu().empty()) {
+        while(!done.load(std::memory_order_acquire) || !bus::ingress().empty()) {
             relay_world();
-            if(!done.load(std::memory_order_acquire))bus::vu().wait_for_work(1);
+            if(!done.load(std::memory_order_acquire))bus::ingress().wait_for_work(1);
         }
     });
     for(unsigned id=1;id<=count;++id) {
@@ -550,7 +550,7 @@ void image_backpressure(bool relay) {
     author.join();
     if(forwarding.joinable())forwarding.join();
     assert(published==count && source_stalls>0);
-    assert(bus::render().empty() && (!relay || bus::vu().empty()));
+    assert(bus::render().empty() && (!relay || bus::ingress().empty()));
 }
 
 void resize_and_world_change() {
@@ -582,7 +582,7 @@ int main() {
     ps2::gs::capture_order(false);
     ps2::gs::display_order(false);
     ps2::gs::image_backpressure(false);
-    bus::vu().start(1u << 20);
+    bus::ingress().start(1u << 20);
     ps2::gs::backlog(true);
     ps2::gs::image_order(true);
     ps2::gs::pure_image_order(true);

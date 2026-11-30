@@ -28,7 +28,7 @@ if tool is None:
 if tool is None or not tool.exists():
     sys.exit('vurecomp not found: build it (ninja -C build/tools vurecomp) or pass --vurecomp')
 
-MASK = 16383
+MASK = 4095
 FNV = 0x100000001B3
 M64 = (1 << 64) - 1
 NOP_UPPER, NOP_LOWER = 0x000002FF, 0x8000033C
@@ -75,11 +75,11 @@ def program(image, at, tag, jump_to=None):
         struct.pack_into('<II', image, at + n * 8, lo, hi)
 
 
-TAIL = 0x1000  # where a jump target program sits in the image of the program that jumps to it
+TAIL = 0x0800  # an independent entry stored in another recording's code image
 
 
 def recording(folder, index, entry, tag, jump_to=None, tail_only=False):
-    image = bytearray(16384)
+    image = bytearray(4096)
     if tail_only:
         program(image, TAIL, 900)
         entry = TAIL
@@ -119,15 +119,15 @@ def observe(out, expected, name):
     cases = ','.join(f'{{0x{key:x}ull,{value}}}' for key, value in expected.items())
     program = r'''
 int main() {
-    register_generated_vu();
+    register_generated_vu0();
     struct Expected {std::uint64_t key;unsigned result;};
     const Expected expected[]={CASES};
     assert(fixture::programs.size()==std::size(expected));
     for(const auto &want:expected) {
         const auto entry=std::find_if(fixture::programs.begin(),fixture::programs.end(),
-            [&](const auto &p){return p.key==want.key&&p.unit==1;});
+            [&](const auto &p){return p.key==want.key;});
         assert(entry!=fixture::programs.end());
-        ps2::Vu0Regs registers{};std::array<std::uint8_t,16384> memory{};
+        ps2::Vu0Regs registers{};std::array<std::uint8_t,4096> memory{};
         entry->function(registers,memory.data());
         assert(registers.vi[2]==want.result);
         assert(std::all_of(memory.begin(),memory.end(),[](auto v){return v==0;}));
@@ -138,7 +138,7 @@ int main() {
 
 with tempfile.TemporaryDirectory() as tmp:
     tmp = Path(tmp)
-    rec, out = tmp / 'vu1', tmp / 'generated'
+    rec, out = tmp / 'vu0', tmp / 'generated'
     rec.mkdir()
     made = []
     expected = {}
@@ -149,13 +149,14 @@ with tempfile.TemporaryDirectory() as tmp:
             made.append(recording(rec, n, 0x100 + (n % 5) * 0x40, 1 + n, **kw))
             expected[int(made[-1].stem.split("_")[0],16)] = 1+n
 
-    # run 1: 24 programs; the sixth jumps to a program of its own that it carries at TAIL (a jump target)
+    # Start with 24 programs. The sixth code image also contains a separate entry.
     add(5)
     made.append(recording(rec, 5, 0x100 + 5 * 0x40, 6, jump_to=TAIL))
     expected[int(made[-1].stem.split("_")[0],16)] = TAIL//8+6
-    tail_image=made[-1].read_bytes()
-    expected[key_of(tail_image,TAIL)] = 900
     add(18)
+    out.mkdir()
+    (out / "vu1_000.cpp").write_text("#error obsolete generated vector processor\n")
+    (out / "vu1_table.cpp").write_text("#error obsolete generated registry\n")
     print(run(rec, out))
     first = snapshot(out)
     observe(out,expected,'first')
@@ -169,19 +170,17 @@ with tempfile.TemporaryDirectory() as tmp:
     run(rec, out)
     observe(out,expected,'added')
 
-    # A standalone recording may have the same code identity as an existing
-    # jump target; the final registry must still have one usable function.
+    # A newly recorded entry in an existing code image becomes executable too.
     made.append(recording(rec, len(made), 0, 0, tail_only=True))
+    expected[int(made[-1].stem.split("_")[0],16)] = 900
     run(rec, out)
-    observe(out,expected,'duplicate-target')
+    observe(out,expected,'independent-entry')
 
     # 4. recordings taken away (the newest 8): the file they filled is gone, nothing else is left behind
-    # The separately recorded target remains reachable from its earlier caller.
     removed = made[-8:]
     for path in removed:
         path.unlink()
-        if int(path.stem.split('_')[0],16)!=key_of(tail_image,TAIL):
-            expected.pop(int(path.stem.split('_')[0],16))
+        expected.pop(int(path.stem.split('_')[0],16))
     run(rec, out)
     observe(out,expected,'removed')
     check(True,'all retained entries execute and removed entries are absent')

@@ -90,8 +90,8 @@ namespace ps2::gs {
 std::uint32_t reset_source_timeline(std::uint64_t){static std::uint32_t generation{};return ++generation;}
 }
 namespace ps2::gs::queue {
-bool vu_active(){return false;}
-Ring& vu(){std::abort();}
+bool ingress_active(){return false;}
+Ring& ingress(){std::abort();}
 void Ring::post(Type,std::uint32_t,std::uint32_t,const void*,std::uint32_t){std::abort();}
 void wait(std::atomic<std::uint32_t>&,std::uint32_t){std::abort();}
 }

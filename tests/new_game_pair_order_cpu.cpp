@@ -358,7 +358,7 @@ void unit_0090(Cpu &c,unsigned entry,unsigned) { require(entry==314,"cache sysca
 
 namespace ps2 {
 alignas(64) std::uint8_t g_ram[kRamSize],g_spr[kScratchpadSize];
-alignas(64) std::uint8_t g_vu0_code[4096],g_vu1_code[16384],g_vu0_mem[4096],g_vu1_mem[16384];
+alignas(64) std::uint8_t g_vu0_code[4096],g_vu0_mem[4096];
 bool g_watch_on;
 std::uint32_t g_watch_base,g_watch_end;
 [[noreturn]] void unexpected(const char *op, unsigned addr) { std::fprintf(stderr,"%s %08x\n",op,addr); std::abort(); }
@@ -386,7 +386,7 @@ void slow_st32(unsigned a,unsigned v) {
 void slow_st64(unsigned a,std::uint64_t v) { require((a>>28)==2,"RAM alias"); st64(a&0xfffffff,v); }
 void slow_st128(unsigned a,const Reg128 &) { unexpected("st128",a); }
 bool preempt(Cpu &) { require(mode==unwind || yields(),"unexpected EE budget"); return true; }
-void drain_vu_thread() { require(false,"unexpected VU fence"); }
+void drain_ingress_thread() { require(false,"unexpected ingress fence"); }
 std::uint64_t frame_count() { return 0; }
 std::uint64_t frames_run() { return 0; }
 std::uint64_t now() { return 0; }
@@ -396,10 +396,10 @@ namespace kernel { bool in_handler() { return false; } int current_thread() { re
 Incarnation current_incarnation() noexcept { return {1,incarnation}; } }
 namespace hw { void dmac_raise(unsigned ch) { require(ch==2,"foreign DMA"); ++dma_finished; } unsigned read32(unsigned a) { unexpected("hw read32",a); }
 void intc_raise(unsigned) { require(false,"unexpected interrupt"); } }
-namespace vu { void code_changed(int) { require(false,"VU code upload"); } void code_changed(int unit,std::uint32_t) { code_changed(unit); } std::uint32_t g_trace_vu1_pc; void trace_dump(const char *) {} }
+namespace vu { void code_changed() { require(false,"VU0 code upload"); } void code_changed(std::uint32_t) { code_changed(); } }
 namespace ipu { void dma_started(int) { require(false,"IPU"); } }
 namespace vif { void transfer_words(int,const unsigned *,unsigned) { require(false,"VIF words"); }
-void transfer(int,const std::uint8_t *,unsigned) { require(false,"VIF transfer"); } bool stalled(int) { return false; } void flush(int) {}
+void transfer(int,const std::uint8_t *,unsigned) { require(false,"VIF transfer"); } bool stalled(int) { return false; }
  }
 }
 

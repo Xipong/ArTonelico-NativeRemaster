@@ -92,7 +92,7 @@ CSM2 и переинтерпретация palette storage требуют соб
 ## Сохранение и восстановление
 
 `hip_textures::source_state` входит в production machine state перед GS
-renderer state. В версии 18 сохраняются активные asset lifetimes, material
+renderer state. В версии 19 сохраняются активные asset lifetimes, material
 bindings, mip sources, ordered pending requests и уже удержанные payloads
 завершившихся lifetimes. Renderer отдельно восстанавливает immutable images.
 RAM replacement не требует повторной инициализации модели. Только замена ELF

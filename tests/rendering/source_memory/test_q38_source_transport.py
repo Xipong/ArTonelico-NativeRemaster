@@ -1,4 +1,4 @@
-"""Original DMA/VU/GIF/GS ownership -> source-only batch marker (no renderer enable)."""
+"""Original DMA/ingress/GIF/GS ownership -> source-only batch marker (no renderer enable)."""
 import os
 import subprocess
 
@@ -73,7 +73,7 @@ void q38_case(unsigned mode,unsigned bank,Fault fault) {
     dma_fixture::deliver(2,0x80000000u|dma_bank,n);
     check(!q38::pending.receipt.invocation);
     if(fault==Replay){
-        auto &msgs=mode==2?gs::queue::vu_messages:gs::queue::render_messages;
+        auto &msgs=mode==2?gs::queue::ingress_messages:gs::queue::render_messages;
         check(msgs.size()==1 && msgs.front().bytes.size()==2*q38::size+sizeof(q38::Receipt));
         msgs.push_back(msgs.front());
     }

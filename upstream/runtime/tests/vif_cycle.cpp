@@ -1,5 +1,8 @@
 // No game data: an UNPACK while CYCLE is 0 (the state after power-on, before any STCYCL, or STCYCL 0) takes all its data, so the
 // commands behind it are still read as commands; with CL 0 and WL above 0 (Tekken 5) it takes none. Build and run: ninja ps2viftest && build/<dir>/ps2viftest
+#include "gs/gif.hpp"
+#include "gs/gs.hpp"
+#include "gs/queue.hpp"
 #include "hw.hpp"
 #include "vif.hpp"
 
@@ -22,13 +25,13 @@ std::uint32_t unpack_v4_32(std::uint32_t num, std::uint32_t addr, bool masked = 
     return (masked ? 0x7C000000u : 0x6C000000u) | (num << 16) | addr;
 }
 
-std::uint8_t *vu_mem(int unit) { return unit ? ps2::g_vu1_mem : ps2::g_vu0_mem; }
+std::uint8_t *vu_mem(int unit) { return ps2::g_vu0_mem; }
 std::uint32_t quad_word(int unit, std::uint32_t quad, int word) {
     std::uint32_t v;
     std::memcpy(&v, vu_mem(unit) + quad * 16 + word * 4, 4);
     return v;
 }
-void clear_vu(int unit) { std::memset(vu_mem(unit), 0, unit ? sizeof ps2::g_vu1_mem : sizeof ps2::g_vu0_mem); }
+void clear_vu(int unit) { std::memset(vu_mem(unit), 0, sizeof ps2::g_vu0_mem); }
 
 // `data` words kData + i, so every word of the stream can be told apart in VU memory.
 std::vector<std::uint32_t> stream(std::uint32_t cycle, bool set_cycle, std::uint32_t num, std::uint32_t data_words, std::uint32_t mark, bool masked = false) {
@@ -73,7 +76,7 @@ void run(int unit) {
     check(quad_word(unit, 2, 0) == 0, "first UNPACK before any STCYCL: nothing written behind", unit);
     in_step(unit, "first UNPACK before any STCYCL, cut inside the data", 0, false, 2, 2, 4);
 
-    // The same with the large NUM the Ridge Racer V case has, on both unit sizes, and the cut anywhere.
+    // The same with the large NUM the Ridge Racer V case has, on the VU0 memory size, and the cut anywhere.
     in_step(unit, "NUM 91 before any STCYCL", 0, false, 91, 91);
     in_step(unit, "NUM 91 before any STCYCL, cut", 0, false, 91, 91, 100);
 
@@ -122,12 +125,80 @@ void run(int unit) {
           "skipping write CL 4 WL 2: quadwords 2 and 3 untouched, the third written at 4", unit);
     in_step(unit, "normal write CL 4 WL 4", 0x0404, true, 8, 8);
 }
+
+void direct_transfer_setup() {
+    using namespace ps2;
+    namespace queue = gs::queue;
+    constexpr std::uint64_t buf = (1ull << 24) | (10ull << 16) | (140u * 32u);
+    constexpr std::uint64_t pos = 32u | (48ull << 16);
+    constexpr std::uint64_t extent = 16u | (16ull << 32);
+    constexpr std::uint64_t wire[]{
+        0x0600800000000000ull, 0x5000000613000000ull,
+        0x1000000000008005ull, 0xe,
+        buf, 0x50, pos, 0x51, extent, 0x52, 0, 0x61, 1, 0x53,
+    };
+    std::uint32_t packet[7 * 4];
+    static_assert(sizeof packet == sizeof wire);
+    std::memcpy(packet, wire, sizeof wire);
+    const auto *const bytes = reinterpret_cast<const std::uint8_t *>(packet);
+
+    // The small ingress ring retains ordinary VIF DIRECT bytes. The native
+    // capture author bypasses this compatibility transport entirely.
+    queue::ingress().start(512);
+    queue::render().start(1024);
+    const auto drain_ingress = [] {
+        queue::role() = queue::Role::Ingress;
+        queue::Header h;
+        const std::uint8_t *payload;
+        while (queue::ingress().peek(h, payload)) {
+            if (h.type == queue::kIngressReset) vif::reset_ingress();
+            else if (h.type == queue::kVif1) vif::transfer_queued(h.arg0, payload, h.bytes);
+            else check(false, "unexpected message while delivering StoreImage to ingress", 1);
+            queue::ingress().pop(h);
+        }
+    };
+    constexpr std::uint32_t partial_direct = 0x50000008;
+    const auto check_pending_direct = [] {
+        check(vif::read(1, 0x80) == partial_direct && (vif::read(1, 0) & 3u) == 1,
+              "the preceding DIRECT still owns the setup words on this VIF1 owner", 1);
+    };
+    vif::reset();
+    vif::transfer_words(1, &partial_direct, 1);
+    vif::transfer(1, bytes, 7);
+    check_pending_direct();
+    drain_ingress();
+    check_pending_direct();
+    check(queue::render().empty() && scheduled_at(hw::kEventGsFinish) == UINT64_MAX,
+          "an incomplete DIRECT does not issue GIF data or FINISH", 1);
+
+    queue::role() = queue::Role::Emulation;
+    vif::reset();
+    vif::transfer(1, bytes, 7);
+    check((gif::read(0x20) & 2u) != 0 && vif::read(1, 0x80) == 0x50000006,
+          "the EE observes PATH3 masked and DIRECT retired", 1);
+    check(scheduled_at(hw::kEventGsFinish) != UINT64_MAX,
+          "StoreImage schedules its EE FINISH event", 1);
+    drain_ingress();
+    check(vif::read(1, 0x80) == 0x50000006 && (vif::read(1, 0) & 3u) == 0,
+          "ingress VIF1 retires DIRECT without pending words", 1);
+
+    queue::role() = queue::Role::Render;
+    queue::Header h;
+    const std::uint8_t *payload;
+    if (queue::render().peek(h, payload)) {
+        gif::render_queued(h.arg0, payload, h.arg1, h.bytes);
+        queue::render().pop(h);
+    }
+    check(gs::g_state.bitbltbuf == buf && gs::g_state.trxpos == pos &&
+          gs::g_state.trxreg == extent && gs::g_state.trxdir == 1,
+          "the ordered renderer sees the StoreImage source bank, tile and direction", 1);
+    queue::role() = queue::Role::Emulation;
+}
 }  // namespace
 
 int main() {
     run(0);
-    run(1);
-    ps2::vif::reset();
+    direct_transfer_setup();
     if (failed) { std::fprintf(stderr, "%d checks failed\n", failed); return 1; }
     std::puts("vif cycle: all checks passed");
     return 0;

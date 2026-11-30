@@ -34,17 +34,16 @@ int main(int argc, char **argv) {
         argv = utf8_argv.data();
     }
 #endif
-    if ((argc != 3 && argc != 5) || (argc == 5 && std::string(argv[3]) != "--vu0-dir") ||
-        (argc == 3 && std::string(argv[1]) == "-")) {
-        std::fprintf(stderr, "usage: vurecomp <recorded VU1 dir | -> <out dir> [--vu0-dir <recorded VU0 dir>]\n");
+    if (argc != 3 || std::string(argv[1]) == "-") {
+        std::fprintf(stderr, "usage: vurecomp <recorded VU0 dir> <out dir>\n");
         return 1;
     }
     const fs::path out_dir = ps2::os::path(argv[2]);
     std::vector<ps2::vurecomp::Input> inputs;
-    const auto load = [&](const fs::path &dir, int unit) {
+    const auto load = [&](const fs::path &dir) {
         std::error_code error;
         if (!fs::is_directory(dir, error)) {
-            std::fprintf(stderr, "VU%d recording directory is unavailable: %s\n", unit, ps2::os::utf8(dir).c_str());
+            std::fprintf(stderr, "VU0 recording directory is unavailable: %s\n", ps2::os::utf8(dir).c_str());
             return false;
         }
         for (const auto &e : fs::directory_iterator(dir)) {
@@ -53,29 +52,28 @@ int main(int argc, char **argv) {
             unsigned entry = 0;
             int consumed = 0;
             const std::string stem = ps2::os::utf8(e.path().stem());
-            const unsigned bytes = unit == 0 ? 4096u : 16384u;
+            constexpr unsigned bytes = 4096u;
             if (std::sscanf(stem.c_str(), "%llx_%x%n", &key, &entry, &consumed) != 2 || static_cast<std::size_t>(consumed) != stem.size() || entry >= bytes || (entry & 7u)) {
-                std::fprintf(stderr, "VU%d invalid recording name: %s\n", unit, ps2::os::utf8(e.path()).c_str());
+                std::fprintf(stderr, "VU0 invalid recording name: %s\n", ps2::os::utf8(e.path()).c_str());
                 continue;
             }
-            ps2::vurecomp::Input in{key, entry, std::vector<std::uint8_t>(bytes), unit};
+            ps2::vurecomp::Input in{key, entry, std::vector<std::uint8_t>(bytes)};
             // Preserve signed file-clock order across library epochs; zero means unknown.
             std::error_code time_error;
             const auto written = fs::last_write_time(e.path(), time_error);
             if (!time_error) in.order = std::max<std::uint64_t>(static_cast<std::uint64_t>(written.time_since_epoch().count()) ^ (1ull << 63), 1);
             std::ifstream f(e.path(), std::ios::binary);
             if (!f.read(reinterpret_cast<char *>(in.code.data()), bytes) || f.peek() != std::ifstream::traits_type::eof()) {
-                std::fprintf(stderr, "VU%d recording must contain %u bytes: %s\n", unit, bytes, ps2::os::utf8(e.path()).c_str());
+                std::fprintf(stderr, "VU0 recording must contain %u bytes: %s\n", bytes, ps2::os::utf8(e.path()).c_str());
                 continue;
             }
             inputs.push_back(std::move(in));
         }
         return true;
     };
-    if (std::string(argv[1]) != "-" && !load(ps2::os::path(argv[1]), 1)) return 1;
-    if (argc == 5 && !load(ps2::os::path(argv[4]), 0)) return 1;
+    if (!load(ps2::os::path(argv[1]))) return 1;
     const ps2::vurecomp::Result result = ps2::vurecomp::generate_files(std::move(inputs), out_dir);
-    std::printf("%zu VU programs, %zu of them jump targets%s\n", result.programs, result.jump_targets, result.skipped ? ", the rest left to the interpreter" : "");
+    std::printf("%zu VU0 programs%s\n", result.programs, result.skipped ? ", the rest left to the interpreter" : "");
     return 0;
 }
 

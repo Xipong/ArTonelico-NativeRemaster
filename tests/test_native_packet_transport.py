@@ -64,7 +64,7 @@ def production_transport_source():
     queue=(RT/'src/gs/queue.hpp').read_text()
     source=source.replace('/* ACTUAL_QUEUE_TYPES */',';\n'.join(scope(queue,name) for name in
         ('enum Type : std::uint32_t {','enum ScratchUpload : std::uint32_t {'))+';')
-    for owner, code, arm in (('VU',system,'case gs::queue::kGifNative: {'),
+    for owner, code, arm in (('INGRESS',system,'case gs::queue::kGifNative: {'),
                              ('GS',gs,'case queue::kGifNative: {')):
         body=scope(code,arm).split('{',1)[1].rsplit('break;',1)[0]
         source=source.replace(f'/* ACTUAL_{owner}_READER */',body)

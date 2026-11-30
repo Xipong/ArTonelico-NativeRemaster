@@ -598,7 +598,7 @@ std::uint32_t video_options() { return g_video_options.load(std::memory_order_re
 namespace {
 
 constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
-constexpr std::uint32_t kStateVersion = 18;
+constexpr std::uint32_t kStateVersion = 19;
 
 enum class TimelineOperation { state, elf, boot };
 
@@ -643,14 +643,14 @@ std::function<void()> event_action(int id, std::uint64_t at) {
     return hw::event_action(id, at);
 }
 
-std::atomic<std::uint32_t> g_vu_fence{0};
+std::atomic<std::uint32_t> g_ingress_fence{0};
 
-void sync_vu_thread() {
-    if (!gs::queue::vu_active()) return;
-    const std::uint32_t seen = g_vu_fence.load();
-    const tail_trace::Scope wait("ee-vu-fence",g_frames,seen);
-    gs::queue::vu().post(gs::queue::kVuFence, 0, 0, nullptr, 0);
-    while (g_vu_fence.load() == seen) gs::queue::wait(g_vu_fence, seen);
+void sync_ingress_thread() {
+    if (!gs::queue::ingress_active()) return;
+    const std::uint32_t seen = g_ingress_fence.load();
+    const tail_trace::Scope wait("ee-ingress-fence",g_frames,seen);
+    gs::queue::ingress().post(gs::queue::kIngressFence, 0, 0, nullptr, 0);
+    while (g_ingress_fence.load() == seen) gs::queue::wait(g_ingress_fence, seen);
 }
 
 void machine_state_prefix(state::Stream &s, bool restore) {
@@ -731,7 +731,7 @@ void machine_state(state::Stream &s) {
     kernel::state(s);
     hw::state(s);
     dmac::state(s);
-    sync_vu_thread();
+    sync_ingress_thread();
     vif::state(s);
     vu::state(s);
     hip_scene::source_state(s);
@@ -972,7 +972,7 @@ unsigned long __stdcall GetCurrentProcessorNumber(void);
 
 namespace {
 
-enum class Who { Emulation = 0, Vu = 1, Render = 2 };
+enum class Who { Emulation = 0, Ingress = 1, Render = 2 };
 
 struct CoreLog {
     std::atomic<std::uint32_t> seen[3][64];
@@ -1016,7 +1016,7 @@ void thread_tune(Who who) {
 #endif
 }
 
-// Called once per frame (emulation thread), per work item (vector-unit thread) or per loop (window thread); cheap.
+// Called once per frame (emulation thread), per work item (ingress thread) or per loop (window thread); cheap.
 void core_sample(Who who) {
 #ifdef _WIN32
     static const bool on = !os::env("PS2_CORES").empty();
@@ -1027,7 +1027,7 @@ void core_sample(Who who) {
     const std::uint64_t t = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
     if (t - g_core_log.last_print < 3000) return;
     if (g_core_log.last_print) {
-        static const char *const kNames[3] = {"emulation", "vector units", "window"};
+        static const char *const kNames[3] = {"emulation", "graphics ingress", "window"};
         for (int w = 0; w < 3; ++w) {
             std::uint32_t total = 0, n[64];
             for (int i = 0; i < 64; ++i) total += n[i] = g_core_log.seen[w][i].exchange(0);
@@ -1153,56 +1153,55 @@ const char *configure_window_video(std::uint32_t width, std::uint32_t height,
 bool present_frame() { return gs::present(); }
 void init_graphics() { gs::init(); }
 void start_render_thread() { gs::start_thread(); }
-void start_vu_thread() { gs::queue::vu().start(32u << 20); }
+void start_ingress_thread() { gs::queue::ingress().start(32u << 20); }
 
-void drain_vu_thread() {
-    if (gs::queue::role() != gs::queue::Role::Emulation || !gs::queue::vu_active()) return;
-    // An empty input ring can still have the VU's final output batch unpublished.
+void drain_ingress_thread() {
+    if (gs::queue::role() != gs::queue::Role::Emulation || !gs::queue::ingress_active()) return;
+    // An empty input ring can still have the ingress worker's final output batch unpublished.
     // An explicitly requested native tail capture needs an acknowledged fence
     // even when the input ring already looks empty.
     static const bool native_tail = !os::env("PS2_NATIVE_SNAPSHOT").empty() ||
                                     !os::env("PS2_PRESENT_CAPTURE_FRAMES").empty();
-    if (!native_tail && gs::queue::vu().empty()) return;
-    sync_vu_thread();
+    if (!native_tail && gs::queue::ingress().empty()) return;
+    sync_ingress_thread();
 }
 
-std::atomic<double> g_vu_idle_ms{0.0};
+std::atomic<double> g_ingress_idle_ms{0.0};
 
-double vu_thread_idle_ms() { return g_vu_idle_ms.load(); }
-std::uint64_t vu1_interpreted_calls() { return vu::interpreted_calls(); }
+double ingress_thread_idle_ms() { return g_ingress_idle_ms.load(); }
 
-void run_vu_thread() {
-    gs::queue::role() = gs::queue::Role::Vu;
-    gs::queue::Ring &in = gs::queue::vu();
-    crash::enter_thread(crash::Thread::VectorUnit);
-    thread_tune(Who::Vu);
-    // PS2_VU_SPIN=<microseconds>: look for new work this long before going to sleep (a sleep and a wake-up cost a system call each)
-    static const long spin_us = std::atol(os::env("PS2_VU_SPIN").c_str());
-    // What this thread hands to the drawing thread goes in batches: the packets of the vector programs and of
-    // PATH2/3 are published together when the batch reaches Ring::kBatchBytes or this thread runs out of work, every other message
+void run_ingress_thread() {
+    gs::queue::role() = gs::queue::Role::Ingress;
+    gs::queue::Ring &in = gs::queue::ingress();
+    crash::enter_thread(crash::Thread::Ingress);
+    thread_tune(Who::Ingress);
+    // AT1_INGRESS_SPIN=<microseconds>: look for new work this long before going to sleep (a sleep and a wake-up cost a system call each)
+    static const long spin_us = std::atol(os::env("AT1_INGRESS_SPIN").c_str());
+    // This worker preserves the order of native scene jobs and texture/material
+    // transport. Its PATH2/3 batches are published together when the batch reaches Ring::kBatchBytes or this thread runs out of work, every other message
     // (present, download, state, reset, ...) at once with what came before it. The order of the messages stays as it was.
     gs::queue::Ring &out = gs::queue::render();
     static const int batch = [] { const std::string v = os::env("PS2_HANDOVER_BATCH"); return v.empty() ? 2 : std::atoi(v.c_str()); }();
-    const bool trace_vu = tail_trace::range().first != 0;
+    const bool trace_ingress = tail_trace::range().first != 0;
     std::uint64_t last_present = 0;
     for (;;) {
         gs::queue::Header h;
         const std::uint8_t *payload = nullptr;
-        core_sample(Who::Vu);
-        crash::test_poll(crash::Thread::VectorUnit);
+        core_sample(Who::Ingress);
+        crash::test_poll(crash::Thread::Ingress);
         if (batch) out.hold();
         while (in.peek(h, payload)) {
             // Keep the scope through the flush, not merely the copy into the
-            // VU's unpublished output batch. The render ring becomes visible
+            // ingress worker's unpublished output batch. The render ring becomes visible
             // only once this present and its preceding GIF data are published.
-            const tail_trace::Scope handoff("vu-present-publish", h.type == gs::queue::kPresent ? h.arg0 : 0);
+            const tail_trace::Scope handoff("ingress-present-publish", h.type == gs::queue::kPresent ? h.arg0 : 0);
             if (h.type == gs::queue::kPresent) last_present = h.arg0;
             // Queue commands have no source identity. Like the render message
             // trace, tag them with the next expected marker, not a display ID.
             const auto next_marker = last_present + 1;
-            const bool instrument = trace_vu && last_present && tail_trace::includes(next_marker) &&
+            const bool instrument = trace_ingress && last_present && tail_trace::includes(next_marker) &&
                 (h.type == gs::queue::kVif1 || h.type == gs::queue::kVif1Write ||
-                 h.type == gs::queue::kPath3Idle || h.type == gs::queue::kVuFence);
+                 h.type == gs::queue::kPath3Idle || h.type == gs::queue::kIngressFence);
             const auto work_begin = instrument ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
             switch (h.type) {
             case gs::queue::kVif1: vif::transfer_queued(h.arg0, payload, h.bytes); break;
@@ -1254,22 +1253,21 @@ void run_vu_thread() {
                 gif::drop_held();
                 gs::queue::render().post(gs::queue::kGifReset, h.arg0, h.arg1, payload, h.bytes);
                 break;
-            case gs::queue::kVuReset: {
-                vif::reset_vu_side();
-                vu::reset();
+            case gs::queue::kIngressReset: {
+                vif::reset_ingress();
                 break;
             }
-            case gs::queue::kVuFence:
+            case gs::queue::kIngressFence:
                 out.flush(); // Publish every prior output BEFORE acknowledging the fence.
-                g_vu_fence.fetch_add(1);
-                gs::queue::notify(g_vu_fence);
+                g_ingress_fence.fetch_add(1);
+                gs::queue::notify(g_ingress_fence);
                 break;
             default: gs::queue::render().post(static_cast<gs::queue::Type>(h.type), h.arg0, h.arg1, payload, h.bytes); break;
             }
             if (instrument) {
                 const auto end=tail_trace::Clock::now();
-                if (h.type == gs::queue::kVuFence || end-work_begin >= std::chrono::microseconds(100))
-                    tail_trace::event("vu-message",next_marker,h.type,h.bytes,work_begin,end);
+                if (h.type == gs::queue::kIngressFence || end-work_begin >= std::chrono::microseconds(100))
+                    tail_trace::event("ingress-message",next_marker,h.type,h.bytes,work_begin,end);
             }
             in.pop(h);
             if (batch == 1 || (h.type != gs::queue::kVif1 && h.type != gs::queue::kVif1Write &&
@@ -1290,7 +1288,7 @@ void run_vu_thread() {
             }
         }
         if (!found) in.wait_for_work(50);
-        g_vu_idle_ms.store(g_vu_idle_ms.load() + std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+        g_ingress_idle_ms.store(g_ingress_idle_ms.load() + std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
     }
 }
 void post_present() { gs::post_present(); }
@@ -1507,7 +1505,7 @@ struct ThreadInfo {
 constexpr ThreadInfo kThreads[] = {
     {"main (window)", "ps2 main", "main"},
     {"emulation (EE)", "ps2 emulation", "game"},
-    {"vector unit (VU1)", "ps2 vu1", "vu"},
+    {"graphics ingress", "at1 ingress", "ingress"},
     {"window and drawing (GPU)", "ps2 gpu", "gpu"},
     {"sound", "ps2 sound", "sound"},
     {"log copy", "ps2 log", "tee"},
@@ -1619,7 +1617,7 @@ void test_parse(const char *spec) {
             if (key == kThreads[i].test) which = static_cast<int>(i);
     if ((which < 0 && g_test_here.empty()) || !known_kind) {
         g_test_here.clear();
-        std::fprintf(stderr, "[crash-test] PS2_CRASH_TEST=%s not understood: <thread>:<kind>[:<frame>], thread main, emu, game, vu, gpu, sound, "
+        std::fprintf(stderr, "[crash-test] PS2_CRASH_TEST=%s not understood: <thread>:<kind>[:<frame>], thread main, emu, game, ingress, gpu, sound, "
                              "tee; kind access, read, stack, divide, illegal, abort, throw, param\n", spec);
         return;
     }

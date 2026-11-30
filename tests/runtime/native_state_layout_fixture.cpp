@@ -81,7 +81,7 @@ BOUNDARY(kernel) BOUNDARY(hw) BOUNDARY(dmac) BOUNDARY(vu)
 BOUNDARY(vif)
 namespace hip_scene { void source_state(state::Stream &) {} }
 BOUNDARY(ipu) BOUNDARY(gif) BOUNDARY(iop) BOUNDARY(sif)
-void sync_vu_thread() {}
+void sync_ingress_thread() {}
 struct Event { int id; std::uint64_t at; std::function<void()> action; };
 std::vector<Event> g_events;
 std::function<void()> event_action(int,std::uint64_t) { throw std::runtime_error("unexpected event"); }

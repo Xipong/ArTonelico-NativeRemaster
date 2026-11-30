@@ -28,7 +28,7 @@ std::array<std::uint8_t,176> quad(bool adc3,bool adc4){
 enum Kind { plain, masked, image_first, image_second_owned, held_image_gate, reset_queue, reset_held, guest_reset_queue, unwind_queue, aba, unsupported, adc_first,adc_last,adc_both, two_owned };
 constexpr const char* names[]={"plain","masked","image_first","image_later_owned","held_image_gate","reset_queue","reset_held","guest_reset_queue","unwind_queue","aba","unsupported","adc3","adc4","adc34","two_owned"};
 void mask(unsigned mode,bool on){
- if(mode==2){gs::queue::who=gs::queue::Role::Vu;gif::set_path3_masked(on);gs::queue::who=gs::queue::Role::Emulation;}
+ if(mode==2){gs::queue::who=gs::queue::Role::Ingress;gif::set_path3_masked(on);gs::queue::who=gs::queue::Role::Emulation;}
  else gif::set_path3_masked(on);
 }
 void ctl_reset(){gif::reset();}
@@ -60,7 +60,7 @@ std::pair<unsigned,unsigned> check_case(unsigned mode,unsigned bank,Kind kind){
   dma_fixture::g_ch[2].chcr=kind==unsupported?9:1;
   dma_fixture::deliver(2,0x80000000u|bank,22);
   if(mode) {
-   const auto &queue=mode==2?gs::queue::vu_messages:gs::queue::render_messages;
+   const auto &queue=mode==2?gs::queue::ingress_messages:gs::queue::render_messages;
    if(!is_masked || mode==2){
      const auto &q=queue.back();check(q.type==gs::queue::kGif&&q.arg0==3&&q.arg1==22);
      const bool sealed=on&&kind!=aba&&kind!=unsupported;

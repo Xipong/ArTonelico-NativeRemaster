@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 
 namespace ps2 {
 
@@ -14,8 +15,6 @@ alignas(64) std::uint8_t g_ram[kRamSize + 64];
 alignas(64) std::uint8_t g_spr[kScratchpadSize];
 alignas(64) std::uint8_t g_vu0_code[4096];
 alignas(64) std::uint8_t g_vu0_mem[4096];
-alignas(64) std::uint8_t g_vu1_code[16384];
-alignas(64) std::uint8_t g_vu1_mem[16384];
 
 namespace {
 
@@ -82,8 +81,9 @@ std::uint8_t *vu_memory(std::uint32_t p) {
     switch ((p >> 12) & 0xFu) {
     case 0x0: return g_vu0_code + (p & 0xFFFu);
     case 0x4: return g_vu0_mem + (p & 0xFFFu);
-    case 0x8: case 0x9: case 0xA: case 0xB: return g_vu1_code + (p & 0x3FFFu);
-    case 0xC: case 0xD: case 0xE: case 0xF: return g_vu1_mem + (p & 0x3FFFu);
+    case 0x8: case 0x9: case 0xA: case 0xB:
+    case 0xC: case 0xD: case 0xE: case 0xF:
+        throw std::runtime_error("Native scene received a retired VU1 memory access");
     default: return nullptr;
     }
 }
@@ -95,14 +95,6 @@ Target resolve(std::uint32_t a) {
     if (p < 0x10000000u) return {Region::Ram, g_ram + (p & (kRamSize - 1)), p};
     if (p >= 0x11000000u && p < 0x11010000u) {
         if (std::uint8_t *host = vu_memory(p)) {
-            // VU1 runs on its own thread beside the emulation: what the game wrote to it with the VIF1 must have landed before it
-            // reads or writes the memory itself, and VU1 must be done with it (a game asks the status registers, which say "idle").
-            if (p & 0x8000u) {
-                static const bool trace = std::getenv("PS2_TRACE_VU_ACCESS") != nullptr;
-                static int shown = 0;
-                if (trace && shown++ < 40) std::fprintf(stderr, "[vu1-ee] the EE touches VU1 memory at 0x%08X (pc 0x%08X, frame %llu)\n", p, g_cpu.pc, static_cast<unsigned long long>(frame_count()));
-                drain_vu_thread();
-            }
             return {Region::Vu, host, p};
         }
     }
@@ -171,7 +163,7 @@ void write_slow(std::uint32_t a, T v) {
         if (t.region == Region::Scratchpad)
             scratch_revision::written(t.address & (kScratchpadSize - 1), sizeof v);
         std::memcpy(t.host, &v, sizeof v);
-        if (t.region == Region::Vu && (t.address & 0x4000u) == 0) vu::code_changed((t.address >> 15) & 1u);
+        if (t.region == Region::Vu && (t.address & 0x4000u) == 0) vu::code_changed();
         return;
     }
     if (t.region == Region::Io) {

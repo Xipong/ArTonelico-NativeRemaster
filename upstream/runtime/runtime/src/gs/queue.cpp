@@ -41,7 +41,7 @@ namespace {
 
 constexpr std::uint64_t align16(std::uint64_t n) { return (n + 15) & ~15ull; }
 
-Ring g_render, g_vu;
+Ring g_render, g_ingress;
 thread_local Role g_role = Role::Emulation;
 
 // PS2_QUEUE_STATS=1 prints, every 2 s per ring, how the hand-over behaves.
@@ -58,7 +58,7 @@ std::atomic<std::uint32_t> g_qmax[2];
 void note_size(int ring, std::uint32_t type, std::uint32_t bytes) {
     std::uint32_t old = g_qmax[ring].load(std::memory_order_relaxed);
     while (bytes > old && !g_qmax[ring].compare_exchange_weak(old, bytes)) {}
-    if (bytes > old && bytes > 4096) std::fprintf(stderr, "[queue %s] largest message so far: %u bytes (type %u)\n", ring ? "vu" : "render", bytes, type);
+    if (bytes > old && bytes > 4096) std::fprintf(stderr, "[queue %s] largest message so far: %u bytes (type %u)\n", ring ? "ingress" : "render", bytes, type);
 }
 std::uint64_t now_us() { return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
@@ -112,21 +112,21 @@ void notify(std::atomic<std::uint32_t> &value) {
 }
 
 Ring &render() { return g_render; }
-Ring &vu() { return g_vu; }
+Ring &ingress() { return g_ingress; }
 Role &role() { return g_role; }
 
 Ring &outbox() {
-    if (g_role == Role::Emulation && g_vu.active()) return g_vu;
+    if (g_role == Role::Emulation && g_ingress.active()) return g_ingress;
     return g_render;
 }
 
 bool active() { return g_render.active(); }
-bool vu_active() { return g_vu.active(); }
+bool ingress_active() { return g_ingress.active(); }
 
 void post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes) { outbox().post(type, arg0, arg1, data, bytes); }
 
 void Ring::start(std::size_t capacity) {
-    while (capacity & (capacity - 1)) capacity &= capacity - 1;   // a power of two (8 MiB for the drawing thread, 32 MiB for the vector-unit thread), so a position is a mask away
+    while (capacity & (capacity - 1)) capacity &= capacity - 1;   // a power of two (8 MiB for the drawing thread, 32 MiB for the ingress thread), so a position is a mask away
     // Readers only see a published header and its copied bytes. Leaving
     // unwritten capacity alone avoids touching the entire ring at startup.
     buffer_ = std::make_unique_for_overwrite<std::uint8_t[]>(capacity);
@@ -297,10 +297,10 @@ void Ring::wait_for_space(std::uint64_t until_tail) {
         q.full_us.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(end-begin).count());
     }
     if (trace && end-begin >= std::chrono::milliseconds(1)) {
-        const char *route = this == &g_vu ? (g_role == Role::Emulation ? "ee-to-vu" : "other-to-vu") :
+        const char *route = this == &g_ingress ? (g_role == Role::Emulation ? "ee-to-ingress" : "other-to-ingress") :
             this != &g_render ? "private-ring" :
             g_role == Role::Emulation ? "ee-to-render" :
-            g_role == Role::Vu ? "vu-to-render" : "render-loopback";
+            g_role == Role::Ingress ? "ingress-to-render" : "render-loopback";
         // Producer pressure is not a source frame or GPU execution interval.
         // Correlate its monotonic interval with frame ACKs after capture.
         tail_trace::slow_journal().add("producer-backpressure",route,0,0,0,begin,end);
@@ -422,7 +422,7 @@ bool Ring::wait_for_deadline(std::chrono::steady_clock::time_point deadline,
 }
 
 // Looking for new work for a few microseconds before going to sleep: a sleep and the wake-up of the other thread are two system calls
-// (several microseconds each, 6000 to 15000 times a second between the vector-unit thread and the window thread in a fight), and the
+// (several microseconds each, 6000 to 15000 times a second between the ingress thread and the window thread in a fight), and the
 // next message is usually less than 20 microseconds away. PS2_SPIN_US=<n> sets how long. Measured on the laptop (docs/speed.md, lane cpu):
 // it does not make the game faster (60 fps is reached without it) and costs 3 to 5 % more processor time, so the default is 0 (off).
 static int spin_us() {
@@ -470,7 +470,7 @@ void Ring::wait_for_work(int timeout_ms, std::uint32_t seen) {
         q.sleeps.fetch_add(1);
         q.sleep_us.fetch_add(t1 - t0);
         if (t1 - q.last_print > 2000000) {
-            if (q.last_print) std::fprintf(stderr, "[queue %s] per second: posts %llu (published %llu times), MB %.1f, consumer sleeps %llu (%.0f ms asleep), wakes sent %llu, producer stalls %llu (%.0f ms)\n", this == &g_render ? "render" : "vu",
+            if (q.last_print) std::fprintf(stderr, "[queue %s] per second: posts %llu (published %llu times), MB %.1f, consumer sleeps %llu (%.0f ms asleep), wakes sent %llu, producer stalls %llu (%.0f ms)\n", this == &g_render ? "render" : "ingress",
                 (unsigned long long)(q.posts.exchange(0) / 2), (unsigned long long)(q.publishes.exchange(0) / 2), q.bytes.exchange(0) / 2.0 / 1048576.0, (unsigned long long)(q.sleeps.exchange(0) / 2), q.sleep_us.exchange(0) / 2000.0, (unsigned long long)(q.notifies.exchange(0) / 2), (unsigned long long)(q.full_waits.exchange(0) / 2), q.full_us.exchange(0) / 2000.0);
             q.last_print = t1;
         }

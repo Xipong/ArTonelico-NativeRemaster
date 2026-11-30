@@ -15,8 +15,8 @@
 
 namespace {
 
-std::uint8_t *vu_mem(int unit) { return unit ? ps2::g_vu1_mem : ps2::g_vu0_mem; }
-std::uint32_t vu_qwords(int unit) { return unit ? 1024u : 256u; }
+std::uint8_t *vu_mem(int unit) { return ps2::g_vu0_mem; }
+std::uint32_t vu_qwords(int unit) { return 256u; }
 
 // The unpack rules, one lane at a time (the PS2's VIF documentation: STCYCL, STMOD, STMASK, STROW, STCOL and the UNPACK formats).
 struct Model {
@@ -101,7 +101,7 @@ int main() {
     int failed = 0;
     long unpacks = 0, fast_like = 0;
     for (int round = 0; round < 6000 && failed < 10; ++round) {
-        const int unit = static_cast<int>(rnd(2));
+        constexpr int unit = 0;
         ps2::vif::reset();
         Model m;
         m.mem.assign(vu_qwords(unit) * 16, 0);

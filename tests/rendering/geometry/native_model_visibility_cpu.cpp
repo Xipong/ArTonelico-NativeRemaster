@@ -35,9 +35,7 @@ bool native_projector=false;
 void bad_entry(Cpu&, unsigned) { throw std::runtime_error("bad native model entry"); }
 void dispatch(Cpu& c,unsigned,unsigned);
 unsigned g_vi24{};
-void drain_vu_thread() { throw std::runtime_error("unexpected VU1 drain"); }
-void start_vu1(unsigned) { throw std::runtime_error("unexpected VU1 start"); }
-namespace vu { Vu0Regs &regs(int) { throw std::runtime_error("unexpected VU1 registers"); } }
+void drain_ingress_thread() { throw std::runtime_error("unexpected ingress drain"); }
 }
 #include "model_visibility_aot.inc"
 namespace ps2 {
