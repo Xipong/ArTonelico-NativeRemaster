@@ -107,11 +107,7 @@ def test_current_source_delivery_binds_identity_helper(source_export):
     import test_package_port as ep
     from test_native_build_inputs import args, rewrite_archive
     case = source_export
-    build = ep.port.build_helper()
-    assert identity.SELF in build.texture_label_source_files(ROOT)
-    assert identity.SELF in ep.port.name_source_tools(lambda name:(ROOT/name).read_bytes())
     ep.port.export(args(case))
     for replacement in (None, b'# changed and rehashed\n'):
         with pytest.raises(ValueError, match='missing|binding|mismatch|inventory'):
             ep.port.verify_archive(rewrite_archive(case, {identity.SELF:replacement}))
-    assert identity.SELF not in ep.port.name_source_tools(lambda name:b'# historical standalone producer\n')

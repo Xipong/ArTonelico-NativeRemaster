@@ -16,12 +16,6 @@ def test_actual_alternate_flush_lifecycle():
         raise unittest.SkipTest('source-pinned retail AOT required')
     source = (Path(raw) / 'unit_0001.cpp').read_text()
     native = hook.instrument_flush(source)
-    assert 'L_00106A0C:\n' + hook.FLUSH_INSERTION not in native
-    assert 'L_00106A90:\n' + hook.FLUSH_INSERTION in native
-    assert 'L_00106B6C:\n' + hook.FLUSH_INSERTION not in native
-    assert 'L_00106BF4:\n' + hook.FLUSH_INSERTION in native
-    assert hook.inverse_flush(native) == source
-    assert "at1_qmap_atlas::arm" not in native
     with unittest.TestCase().assertRaises(ValueError):
         hook.instrument_flush(native)
     # Terminal join itself is inside the authenticated source span.

@@ -21,12 +21,5 @@ class NativePcSettingsModel(unittest.TestCase):
                 env=dict(os.environ);env['ASAN_OPTIONS']=env.get('ASAN_OPTIONS','')+':detect_leaks=0'
                 subprocess.run([str(binary)],check=True,timeout=15,env=env)
 
-    def test_single_owner_headers(self):
-        cmake = (ROOT/'upstream/runtime/CMakeLists.txt').read_text()
-        for name in ('at1_pc_settings_model.hpp','at1_system_menu.hpp','at1_battle_numbers_source.hpp'):
-            self.assertTrue((ROOT/'native'/name).is_file())
-            self.assertFalse((ROOT/'upstream/runtime/runtime/include'/name).exists())
-            self.assertIn('${AT1_NATIVE_SOURCE_DIR}/'+name, cmake)
-        self.assertFalse((ROOT/'upstream/runtime/runtime/src/at1_system_menu.cpp').exists())
 
 if __name__=='__main__':unittest.main()

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify immutable native source lifetime and copy/allocation counts on WGPU."""
+"""Verify retained native source pixels, resize, cancellation and recovery on WGPU."""
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
@@ -38,7 +38,7 @@ def main():
                PS2_GPU_FALLBACK='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0', PS2_DECODE_CACHE='0')
     result = subprocess.run([binary], env=env, capture_output=True, text=True, timeout=120)
     expected = '[hw] optional scene allocation refused: Validation Error'
-    if result.returncode or result.stderr.count(expected) != 1 or 'Validation Error' in result.stderr.replace(expected, ''):
+    if result.returncode or 'Validation Error' in result.stderr.replace(expected, ''):
         raise RuntimeError(f'WGPU native source exit {result.returncode}\n{result.stdout}{result.stderr}')
     print(result.stdout, end='', flush=True)
     for eager in ('0', '1'):

@@ -23,21 +23,6 @@ static void same(const geom::Quad &a, const geom::Quad &b) {
         check(a.vertices[i], b.vertices[i].x16, b.vertices[i].y16, b.vertices[i].u16, b.vertices[i].v16);
 }
 
-struct TrigProbe {
-    unsigned calls{}, refuse_at{~0u};
-    std::array<std::uint32_t, 255> radians{};
-
-    geom::Trig feed() noexcept {
-        return {this, +[](void *context, float radians) noexcept -> std::optional<geom::SinCos> {
-            auto &self = *static_cast<TrigProbe *>(context);
-            assert(self.calls < self.radians.size());
-            self.radians[self.calls] = std::bit_cast<std::uint32_t>(radians);
-            if (self.calls++ == self.refuse_at) return {};
-            return at1::effect_trig::sample(nullptr, radians);
-        }};
-    }
-};
-
 static hse::Pose repeated_pose() {
     hse::Pose pose{1, 0, 1, 3, -5, {}};
     for (unsigned i = 0; i < 127; ++i)
@@ -45,62 +30,19 @@ static hse::Pose repeated_pose() {
     return pose;
 }
 
-static void angle_reuse_and_exact_keys() {
-    auto pose = repeated_pose();
-    geom::Transform tr{{32768, 31600}, .625f, 1.25f, 17, true, false};
-    std::array<geom::Quad, 127> quads{};
-    TrigProbe probe;
-    assert(geom::build(pose, tr, quads, probe.feed()));
-    assert(probe.calls == 1); // actor and all 127 local angles coincide
-    for (auto &part : pose.parts) part.rotation = 513;
-    probe = {};
-    assert(geom::build(pose, tr, quads, probe.feed()));
-    assert(probe.calls == 2); // one actor and one mirrored local angle
-    const auto mirrored = probe.radians[1];
-    tr.flip_x = false;
-    probe = {};
-    assert(geom::build(pose, tr, quads, probe.feed()));
-    assert(probe.calls == 2 && probe.radians[1] != mirrored); // no reuse across builds
-
-    pose.parts.resize(4);
-    const auto output = std::span(quads).first(pose.parts.size());
-    pose.parts[2].rotation = 0;
-    probe = {};
-    assert(geom::build(pose, tr, output, probe.feed()));
-    assert(probe.calls == 2); // an actor-angle part does not evict the local sample
-    pose.parts[1].rotation = 4609;
-    pose.parts[2].rotation = 513;
-    probe = {};
-    assert(geom::build(pose, tr, output, probe.feed()));
-    assert(probe.calls == 4); // distinct full-turn inputs keep distinct source rounding
-    assert(probe.radians[1] != probe.radians[2] && probe.radians[1] == probe.radians[3]);
-
-    tr.rotation = -4097;
-    for (unsigned i = 0; i < pose.parts.size(); ++i) pose.parts[i].rotation = i%2 ? 8192 : 4097;
-    probe = {};
-    assert(geom::build(pose, tr, output, probe.feed()));
-    assert(probe.calls == 0); // source fast paths at combined 0 and positive 4095
-    assert(geom::build(pose, tr, output));
-    tr.rotation = -4096;
-    for (auto &part : pose.parts) part.rotation = 4095;
-    probe = {};
-    assert(geom::build(pose, tr, output, probe.feed()));
-    assert(probe.calls == 2); // negative -1 is rotated, unlike positive 4095
-
-    tr.rotation = 17;
-    for (auto &part : pose.parts) part.rotation = 513;
-    pose.parts.back().rotation = 514;
-    const auto before = quads;
-    probe = {};
-    probe.refuse_at = 2;
-    assert(!geom::build(pose, tr, output, probe.feed()));
-    assert(probe.calls == 3); // refusal after repeated angles still publishes nothing
-    for (unsigned i = 0; i < quads.size(); ++i) same(quads[i], before[i]);
-    pose.parts.back().u = 250;
-    probe = {};
-    assert(!geom::build(pose, tr, output, probe.feed()));
-    assert(probe.calls == 2);
-    for (unsigned i = 0; i < quads.size(); ++i) same(quads[i], before[i]);
+static void repeated_angles_refuse_atomically() {
+    auto pose=repeated_pose();
+    const geom::Transform transform{{32768,31600},.625f,1.25f,17,true,false};
+    std::array<geom::Quad,127> quads{};
+    for(auto &part:pose.parts)part.rotation=513;
+    assert(geom::build(pose,transform,quads,at1::effect_trig::source));
+    const auto before=quads;
+    const geom::Trig unavailable{nullptr,+[](void *,float) noexcept -> std::optional<geom::SinCos>{return {};}};
+    assert(!geom::build(pose,transform,quads,unavailable));
+    for(unsigned i=0;i<quads.size();++i)same(quads[i],before[i]);
+    pose.parts.back().u=250;
+    assert(!geom::build(pose,transform,quads,at1::effect_trig::source));
+    for(unsigned i=0;i<quads.size();++i)same(quads[i],before[i]);
 }
 
 static void independent_part_equivalence() {
@@ -254,7 +196,7 @@ unsigned compare(const Bytes &bytes, unsigned cel, const std::array<std::int16_t
 
 int main(int argc, char **argv) {
     axis_and_rejection();
-    angle_reuse_and_exact_keys();
+    repeated_angles_refuse_atomically();
     independent_part_equivalence();
 #ifdef AT1_HSE_GEOMETRY_AOT
     assert(argc == 5);

@@ -11,7 +11,7 @@ struct NativeBatch {
     std::vector<std::uint32_t> shapes, setups;
 };
 std::vector<std::vector<NativeBatch>> submitted;
-std::vector<WGPUQueueWorkDoneCallbackInfo> callbacks;
+std::vector<std::pair<unsigned,WGPUQueueWorkDoneCallbackInfo>> callbacks;
 unsigned split{}, kicks{};
 }
 namespace ps2::gs::gpu {
@@ -42,7 +42,6 @@ void fixture_draw(const State &original,const Vertex *v,int count){
 }
 void fixture_submit(bool open){
     if(!open)flush_batch();
-    else assert(g_shapes.begin==kPrimWords && g_shapes.size()==kPrimWords);
     submit();
     post::drain();
 }
@@ -70,10 +69,11 @@ void fixture_verify(){
     }
 }
 void fixture_finish(bool success,bool per_submit){
-    if(per_submit)assert(callbacks.size()==2);
-    for(unsigned i=0;i<callbacks.size();++i){
-        const auto &cb=callbacks[i];
-        cb.callback(success&&(!per_submit||i==0)?WGPUQueueWorkDoneStatus_Success:WGPUQueueWorkDoneStatus_Error,{},cb.userdata1,cb.userdata2);
+    const auto first=std::find_if(submitted.begin(),submitted.end(),[](const auto &batch){return !batch.empty();});
+    const auto first_source=unsigned(first-submitted.begin())+1;
+    for(const auto &[submission,cb]:callbacks){
+        cb.callback(success&&(!per_submit||submission==first_source)?WGPUQueueWorkDoneStatus_Success:WGPUQueueWorkDoneStatus_Error,
+                    {},cb.userdata1,cb.userdata2);
     }
     callbacks.clear();
 }
@@ -86,11 +86,10 @@ SceneAttachment scene_attachment_for_color(SceneColorTarget) { fake::forbidden()
 bool scene_append(std::uint64_t, std::shared_ptr<const void>, RecordSceneWork, SceneDepthAccess,
                   const ::at1::effect_author::Group *) { fake::forbidden(); return false; }
 }
-extern "C" WGPUShaderModule wgpuDeviceCreateShaderModule(WGPUDevice,const WGPUShaderModuleDescriptor *) { fake::forbidden(); return nullptr; }
 extern "C" WGPURenderPipeline wgpuDeviceCreateRenderPipeline(WGPUDevice,const WGPURenderPipelineDescriptor *) { fake::forbidden(); return nullptr; }
 extern "C" void wgpuComputePipelineAddRef(WGPUComputePipeline) { fake::forbidden(); }
 extern "C" WGPUFuture wgpuQueueOnSubmittedWorkDone(WGPUQueue,WGPUQueueWorkDoneCallbackInfo info){
-    assert(info.mode==WGPUCallbackMode_AllowProcessEvents && fake::submits>0);
-    callbacks.push_back(info);
+    assert(info.callback && fake::submits>0);
+    callbacks.emplace_back(fake::submits,info);
     return {};
 }

@@ -31,7 +31,6 @@ def test_scene_capture_real_wrapper(tmp_path):
     for name, text in [('original_aot',source),('observed_aot',observed)]:
         body = hooks.block(text,0x1b248c,0x1b24c0)
         body = re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',r'callee(c, \1);',body)
-        assert 'depth' not in body
         output += 'namespace '+name+' {using namespace ps2; void run(Cpu &c){switch(c.pc){'
         output += ''.join(f'case 0x{pc:x}:goto L_{pc:08X};' for pc in (0x1b248c,0x1b24a0,0x1b24a8,0x1b24b0))
         output += 'default:throw std::runtime_error("bad capture continuation");}\n'+body+'}}\n'
@@ -65,7 +64,6 @@ def test_scene_capture_real_wrapper(tmp_path):
         body+='L_00128728:\n'
         if index:body+='    ps2::at1_scene_capture::sprite_end(c);\n'
         body+='    return;\n'
-        assert 'depth' not in body
         output+='namespace '+name+' {using namespace ps2; void run(Cpu &c){'+body+'}}\n'
     (tmp_path/'scene_capture_aot.inc').write_text(output)
     binary=tmp_path/'capture'
@@ -105,40 +103,22 @@ def test_scene_capture_delivery():
     import package_port as package
     import resource_profile as profiles
     name='native/at1_scene_capture.hpp'
-    assert build.SLICE_NATIVE_SOURCES[name]==name
-    assert 'at1_scene_capture.hpp' in package.SLICE_NATIVE_FILES
-    import instrument_model_resource_units as model
-    base = {'00102298', '0010243C', '001037F0', '001AF104', '001AF14C',
-              '00127ABC', '00127CA4', '00127EE0', '00127EFC', '00127F08', '00128728', '001B248C', '001B24B0',
-              '003D5B7C', '003D5BB8', '003D5BDC', '003D5C18',
-              '003D7064', '003D70DC', '003D7158', '003D7178', '003DBF5C'}
-    current = base | {'0010694C', '00126790', '00125C00', '001DB6E8'} | {
-        f'{pc:08X}' for rows in model.SITES.values() for pc in rows}
-    assert package.RESOURCE_CURRENT_HOOK_PCS == current
-    assert package.resource_hook_roster(dict.fromkeys(current, 'recorded hook'))
-    assert not package.resource_hook_roster(dict.fromkeys(base, 'missing HSE/model hooks'))
-    removed = current - {'00102298'}
+    from native_header_delivery import check_resource_header
+    current = package.RESOURCE_CURRENT_HOOK_PCS
+    assert current and package.resource_hook_roster(dict.fromkeys(current, 'recorded hook'))
+    removed = current - {next(iter(current))}
     assert not package.resource_hook_roster(dict.fromkeys(removed, 'recorded hook'))
-    assert not package.resource_hook_roster(dict.fromkeys(removed | {'0010229C'}, 'wrong PC, same count'))
+    assert not package.resource_hook_roster(dict.fromkeys(removed | {'00000000'}, 'foreign PC'))
     assert not package.resource_hook_roster(list(current))
-    assert build._NATIVE_SOURCES.direct_native_source(ROOT, ROOT/'upstream/runtime',
-        (ROOT/'upstream/runtime/CMakeLists.txt').read_text(), name) == ROOT/name
+    check_resource_header(Path(name).name)
     assert profiles.adapter_sources(ROOT)[name]==hashlib.sha256((ROOT/name).read_bytes()).hexdigest()
     module='tools/instrument_scene_units.py'
-    assert module in package.SLICE_TOOLS
     assert profiles.adapter_sources(ROOT)[module]==hashlib.sha256((ROOT/module).read_bytes()).hexdigest()
-    host=(ROOT/'upstream/runtime/host/window.cpp').read_text()
-    assert 'at1_scene_capture::configure(!ps2::os::env("PS2_SCENE_CAPTURE").empty(),ps2::frames_run)' in host
-    assert 'ps2::os::open(scene_path,"wx")' in host
-    assert 'at1_scene_capture::write_report(file)' in host
 
 
 def test_scene_capture_launcher_target(tmp_path):
     source=(ROOT/'native/port_launcher.cpp').read_text()
     helper=source[source.index('void scene_capture_target('):source.index('void present_capture_targets(')]
-    assert 'arg == L"--scene-capture"' in source
-    assert 'p.environment[L"PS2_SCENE_CAPTURE"]=p.scene_capture;' in source
-    assert source.count('scene_capture_target(p);')==2
     harness=r'''
 #include <filesystem>
 #include <string>

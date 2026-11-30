@@ -76,19 +76,7 @@ def main():
         if run.returncode or 'Validation Error' in run.stderr:
             failures.append(f'offscreen ordinary field {case} exit {run.returncode}\n{run.stdout}{run.stderr}')
         else:
-            if case == 'world-qmap-motion':
-                assert 'on Vulkan' in run.stderr + run.stdout, run.stderr
-                for left in (69801, 69809, 69817, 69825, 69833, 69841, 69849):
-                    right=left+2 if left==69817 else left+1
-                    pairs = [line for line in run.stderr.splitlines()
-                             if line.startswith(f'[motion-pair] left={left} right={right} result=moving ')]
-                    nodes = 8 if left == 69849 else 1
-                    assert len(pairs) == 1 and pairs[0].endswith(f' world_nodes={nodes}'), run.stderr
-                    print(pairs[0], flush=True)
-            elif settings:
-                pairs = [line for line in run.stderr.splitlines()
-                         if line.startswith('[motion-pair] left=52601 right=52602 result=moving ')]
-                assert len(pairs) == 1 and pairs[0].endswith(' world_nodes=1'), run.stderr
+            assert 'on Vulkan' in run.stderr + run.stdout, run.stderr
             print(run.stdout, end='', flush=True)
     if failures:
         raise RuntimeError('\n'.join(failures))

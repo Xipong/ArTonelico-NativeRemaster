@@ -52,10 +52,8 @@ def test_isolated_transport_and_independent_admission(tmp_path):
             shutil.copytree(directory,target);(target/member).unlink();(target/member).symlink_to(directory/member)
         else:target.symlink_to(directory,target_is_directory=True)
         rows.append((label,False,False))
-    include=tmp_path/'include';include.mkdir()
-    for name in ('at1_resource_file.hpp','at1_resource_file.cpp','at1_resource_package.hpp','at1_resource_package.cpp',
-                 'at1_resource_manifest.hpp','at1_resource_identity.hpp','at1_resource_provider.hpp','at1_sha256.hpp'):
-        shutil.copyfile(ROOT/'native'/name,include/name)
+    from native_header_delivery import source_export, include_flags
+    delivered = source_export()
     strings=','.join(json.dumps(receipt[k]) for k in ('elf_sha256','blob_sha256','pack_sha256'))
     ints=','.join(str(receipt[k])+'u' for k in ('blob_bytes','asset_count','root_ordinal','root_sector','root_size','inner_elf_offset'))
     binding='{'+strings+','+ints+','+json.dumps(receipt['root_name'])+'}'
@@ -96,36 +94,7 @@ int main(int argc,char**argv) {
     flags=['-std=c++20','-O1','-g','-Wall','-Wextra','-Werror']
     if os.environ.get('AT1_RESOURCE_SANITIZE')=='1':flags+=['-fsanitize=address,undefined','-fno-omit-frame-pointer','-no-pie']
     exe=tmp_path/'file-check'
-    run=subprocess.run([*compiler,*flags,'-I'+str(include),str(tmp_path/'driver.cpp'),str(include/'at1_resource_file.cpp'),str(include/'at1_resource_package.cpp'),'-o',str(exe)],capture_output=True,text=True,timeout=180)
+    run=subprocess.run([*compiler,*flags,*include_flags(delivered),str(tmp_path/'driver.cpp'),str(delivered/'native/at1_resource_file.cpp'),str(delivered/'native/at1_resource_package.cpp'),'-o',str(exe)],capture_output=True,text=True,timeout=180)
     assert run.returncode==0,run.stdout+run.stderr
     run=subprocess.run([str(exe),str(tmp_path)],capture_output=True,text=True,timeout=60)
     assert run.returncode==0,run.stdout+run.stderr
-
-
-def test_delivery_and_guest_boundary():
-    builder=package_port.build_helper()
-    for ext,folder in (('.hpp','include'),('.cpp','src')):
-        name='at1_resource_file'+ext;public='native/'+name;staged='runtime/'+folder+'/'+name
-        assert public in resource_profile.build_inputs(ROOT)
-        assert name in package_port.SLICE_NATIVE_FILES
-        assert builder.SLICE_NATIVE_SOURCES[public] == public
-        assert not (ROOT/'upstream/runtime'/staged).exists()
-        assert '${AT1_NATIVE_SOURCE_DIR}/'+name in (ROOT/'upstream/runtime/CMakeLists.txt').read_text()
-    owner=(ROOT/'native/at1_native_resources.cpp').read_text()
-    assert 'std::ifstream' not in owner and 'directory_package(' not in owner
-    assert 'read_package_file(path,binding)' in owner
-    assert 'ps2/' not in (ROOT/'native/at1_resource_file.cpp').read_text()
-
-
-def test_resource_producer_requires_split_transport_and_parser(tmp_path):
-    (tmp_path/'native').mkdir()
-    owner=tmp_path/'native/at1_native_resources.cpp'
-    required={'native/at1_resource_file.hpp','native/at1_resource_file.cpp',
-              'native/at1_resource_package.cpp','native/at1_resource_provider.hpp'}
-    for body in ('bool Session::configure() {}',
-                 'bool Package::load() {} // old self-contained IO',
-                 'read_package_file(path,binding)'):
-        owner.write_text(body)
-        assert required.issubset(resource_profile.build_inputs(tmp_path))
-    (tmp_path/'native/at1_resource_package.cpp').write_text('// split implementation')
-    assert required.issubset(resource_profile.build_inputs(tmp_path))

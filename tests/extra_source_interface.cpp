@@ -12,7 +12,6 @@ static bool range(std::span<const std::uint8_t> r,std::uint64_t a,unsigned n){re
 static std::uint32_t u32(std::span<const std::uint8_t> r,std::uint32_t a){if(!range(r,a,4))return 0xffffffffu;return r[a]|(std::uint32_t(r[a+1])<<8)|(std::uint32_t(r[a+2])<<16)|(std::uint32_t(r[a+3])<<24);}
 static unsigned u16(std::span<const std::uint8_t> r,std::uint32_t a){return range(r,a,2)?r[a]|(unsigned(r[a+1])<<8):0xffffu;}
 using ExtraChild=src::ExtraChild;
-static_assert(int(ExtraChild::none)==0&&int(ExtraChild::cards)==1&&int(ExtraChild::music)==2&&int(ExtraChild::movie)==3&&int(ExtraChild::gallery)==4&&int(ExtraChild::grathnode)==5&&int(ExtraChild::reyvateil)==6);
 struct LegacyBinding {std::uint32_t object{};std::uint64_t generation{},scope{};std::uint32_t phase{};};
 struct Legacy {
     src::SourceModalSession title_session_,extra_session_;

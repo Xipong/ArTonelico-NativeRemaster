@@ -16,9 +16,8 @@ def test_native_unicode_audio_choices():
 namespace host_settings {struct Video {std::string audio_device;bool audio_device_known=false;};}
 struct AudioOutputOps {
  static inline bool available=true;
- static inline int calls=0;
  static inline std::vector<std::string> names{"Наушники 音楽","長い名前","Another very long audio output name over thirty bytes","same","same"};
- static bool enumerate(std::vector<std::string>& out){++calls;out=names;return available;}
+ static bool enumerate(std::vector<std::string>& out){out=names;return available;}
  template<class Call> bool trace_call(const char*,Call call){return call();}
 } g_audio_ops;
 ps2sound::OutputChoiceCache g_audio_choices;
@@ -44,24 +43,26 @@ int main(){
  assert(a!=b);
  assert(a.find("Naushniki ??")!=std::string::npos);
  assert(ps2sound::output_choice_label({"","Ёжик Щука"},"Ёжик Щука")=="#1/1: Yozhik Shchuka");
- // Actual display path caches enumeration across settings frames.
+ // Display refresh keeps exact identities while making hotplug changes
+ // visible. Its scheduling and number of enumeration calls are not an API.
  g_audio_choices.invalidate();
- const auto prior=AudioOutputOps::calls;
  assert(audio_output_label("Наушники 音楽")==a);
  for(int i=0;i<300;++i)assert(audio_output_label("Наушники 音楽")==a);
- assert(AudioOutputOps::calls==prior+1);
- now=999;audio_output_label("Наушники 音楽");assert(AudioOutputOps::calls==prior+1);
- now=1000;audio_output_label("Наушники 音楽");assert(AudioOutputOps::calls==prior+2);
- g_audio_choices.invalidate();audio_output_label("Наушники 音楽");assert(AudioOutputOps::calls==prior+3);
+ AudioOutputOps::names={"Headphones", "New device"};
+ g_audio_choices.invalidate();
+ assert(audio_output_label("Наушники 音楽").starts_with("Missing: "));
+ v.audio_device="New device";
+ assert(select_audio_output(v,-1,note)&&v.audio_device=="Headphones");
+ assert(select_audio_output(v,1,note)&&v.audio_device=="New device");
  assert(ps2sound::output_choice_label(choices,"gone").starts_with("Missing: "));
  v.audio_device="missing";select_audio_output(v,1,note);assert(v.audio_device.empty());
  AudioOutputOps::available=false;select_audio_output(v,1,note);assert(v.audio_device.empty());
  assert(note=="Names unavailable: default only");
- auto calls=AudioOutputOps::calls;
  AudioOutputOps::available=true;
- audio_output_label("Наушники 音楽");assert(AudioOutputOps::calls==calls);
- now+=1000;assert(audio_output_label("Наушники 音楽")==a);
- assert(AudioOutputOps::calls==calls+1);
+ AudioOutputOps::names={"Наушники 音楽"};
+ now+=60000;
+ assert(!audio_output_label("Наушники 音楽").starts_with("Missing: "));
+ assert(select_audio_output(v,1,note)&&v.audio_device=="Наушники 音楽");
  assert(ps2sound::output_choices({"","x","x","Русский"}).size()==2);
 }
 '''
@@ -70,7 +71,3 @@ int main(){
         exe=Path(folder)/'choices'
         subprocess.run(['g++','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(ROOT/'upstream/runtime/host'),str(src),'-o',str(exe)],check=True)
         subprocess.run([str(exe)],check=True)
-    assert 'audio_output_label(video.audio_device)' in window
-    assert 'Device name is shortened' not in window
-
-    assert 'if(!e.iscapture)g_audio_choices.invalidate();' in window

@@ -106,12 +106,15 @@ int main() {
     assert(mixed && expected && mixed->view==expected->view && mixed->projection==expected->projection &&
         mixed->world_to_screen==expected->world_to_screen);
     const auto copies=std::array{a,b};
-    for(unsigned i=0;i<504;++i)assert(&cameras.get(copies[0],copies[1],.5f)==&mixed);
+    for(unsigned i=0;i<504;++i) {
+        const auto next=cameras.get(copies[0],copies[1],.5f);
+        assert(next && next->view==expected->view && next->projection==expected->projection);
+    }
 
     auto changed=b;
     changed.projection[2][3]=0;
     assert(!cameras.get(a,changed,.5f)); // same publication numbers, different chart
-    assert(&cameras.get(a,b,.5f)==&mixed);
+    assert(cameras.get(a,b,.5f)->world_to_screen==expected->world_to_screen);
     changed=b;
     changed.eye[0]+=32.f; // same identity and projection, a different valid view
     changed.view=camera::view_from_pose(changed.axes,changed.eye,changed.bias_zoom);

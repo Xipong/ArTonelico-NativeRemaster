@@ -1,5 +1,9 @@
 """The private DXIL compiler input must be reproduced and independently pinned."""
 import hashlib
+import os
+import shlex
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 import struct
@@ -41,7 +45,6 @@ def test_pack_requires_reproduced_bytecode_and_pins_output(tmp_path):
         verify_player(manifest, player)
     out = tmp_path / 'at1_dxc_precompiled_data.hpp'
     header(path, expected, out)
-    assert 'std::array<Entry,1> kBytecodes' in out.read_text()
     with pytest.raises(ValueError, match='untrusted DXIL pack'):
         decode(path, 'a0' * 32)
     with pytest.raises(FileExistsError):
@@ -65,3 +68,47 @@ def test_bad_seed_extent_and_archive_member_refused(tmp_path):
         z.writestr('foreign.txt', b'data')
     with pytest.raises(ValueError, match='unexpected archive member names'):
         decode(path, hashlib.sha256(path.read_bytes()).hexdigest())
+
+
+def test_generated_header_supplies_the_exact_decoded_bytecodes(tmp_path):
+    first, second, player, _ = fixture(tmp_path)
+    for directory in (first, second):
+        (directory / ('01' * 32 + '.dxil')).write_bytes(witness(0xA7))
+    archive = tmp_path / 'bytecodes.zip'
+    expected = pack(first, second, player, archive)
+    manifest, entries = decode(archive, expected)
+    header(archive, expected, tmp_path / 'at1_dxc_precompiled_data.hpp')
+    source = tmp_path / 'consume.cpp'
+    source.write_text(r'''#include "at1_dxc_precompiled_data.hpp"
+#include <cassert>
+#include <cstdio>
+int main() {
+    using namespace at1::dxc_precompiled;
+    assert(sorted_unique(kBytecodes));
+    for (const auto &entry : kBytecodes) {
+        for (auto byte : entry.key) std::printf("%02x", unsigned(byte));
+        std::printf(":");
+        for (auto byte : entry.blob) std::printf("%02x", unsigned(byte));
+        std::printf(":");
+        for (auto byte : entry.sha256) std::printf("%02x", unsigned(byte));
+        std::printf("\n");
+    }
+}
+''')
+    compiler = shlex.split(os.environ.get('CXX', 'c++'))
+    if not compiler or not shutil.which(compiler[0]):
+        pytest.skip('C++20 compiler unavailable')
+    binary = tmp_path / 'consume'
+    result = subprocess.run([*compiler, '-std=c++20', '-I' + str(tmp_path),
+                             '-I' + str(Path(__file__).resolve().parents[2] / 'native'),
+                             str(source), '-o', str(binary)], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr
+    result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    actual = {}
+    for line in result.stdout.splitlines():
+        key, payload, digest = line.split(':')
+        assert key not in actual
+        actual[key] = bytes.fromhex(payload)
+        assert digest == hashlib.sha256(actual[key]).hexdigest()
+    assert actual == entries

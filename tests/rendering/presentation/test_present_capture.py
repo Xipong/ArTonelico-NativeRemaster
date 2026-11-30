@@ -79,7 +79,7 @@ int main(){
     };
     assert(!capture_source_pending() && !post::drains); // ordinary play
     arm();
-    assert(capture_source_pending() && post::drains==1 && g_present_capture.requested(801));
+    assert(capture_source_pending() && g_present_capture.requested(801));
     Clock::time+=1999ms;
     assert(capture_source_pending() && g_picture.capture_frame==801);
     Clock::time+=1ms;

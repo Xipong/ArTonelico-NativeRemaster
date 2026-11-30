@@ -305,7 +305,8 @@ def generate_witness(args):
     flags = ["-std=c++20", "-O1", "-DPS2_GPU", "-ffp-contract=off", "-pthread",
              "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
              "-Wno-missing-field-initializers"]
-    includes = (gpu, runtime / "src", runtime / "include", PROJECT / "tests", args.wgpu_include)
+    includes = (gpu, runtime / "src", runtime / "include", runtime.parent / "engine/include", PROJECT / "native",
+                PROJECT / "tests", args.wgpu_include)
     env = {key: value for key, value in os.environ.items() if not key.startswith("PS2_")}
     env["PS2_GPU_SUBMIT_THREAD"] = "0"
     output = args.output.resolve()

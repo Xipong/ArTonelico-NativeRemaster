@@ -7,13 +7,14 @@ down, in the delay slot of another branch, going back to it) did not give that i
 stopped the build of the whole game with "use of undeclared label". No game data is used: the inputs are made up, one of them
 a relocatable module of the SNR2 kind (the kind of module of Cold Winter's DNAS library).
 
-Every check is the same: each `goto L_x;` of a generated file has its `L_x:`, and (with clang++ on the PATH) the file compiles.
+Every generated program must compile; the relocatable fixture also executes through its emitted registry.
 A last part feeds random programs to the translator and holds it to the same.
 """
 from pathlib import Path
 import argparse
 import random
-import re
+import os
+import shlex
 import shutil
 import struct
 import subprocess
@@ -24,7 +25,10 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--recompiler', type=Path, default=root / 'build/tools/eerecomp')
 parser.add_argument('--random', type=int, default=400, help='how many random programs (0: none)')
 args = parser.parse_args()
-compiler = shutil.which('clang++')   # clang only, like scripts/cxx.sh: the runtime headers use clang builtins that GCC lacks
+compiler = shlex.split(os.environ.get('CXX') or shutil.which('clang++') or '')
+if not compiler:
+    raise RuntimeError('Clang C++20 is required to compile generated output')
+from ee_generated_fixture import execute
 BASE = 0x100000
 
 # --- instruction words
@@ -61,22 +65,10 @@ def snr2(words, name=b'DNAS.IRX'):
 def run(*argv):
     return subprocess.run([str(args.recompiler.resolve()), *map(str, argv)], capture_output=True, text=True)
 
-def broken_labels(out):
-    """The goto targets of the generated units that the file has no label for."""
-    missing = []
-    for unit in sorted(Path(out).glob('*unit*.cpp')):
-        text = unit.read_text()
-        labels = set(re.findall(r'^(L_[0-9A-F]+):', text, re.M))
-        for target in sorted(set(re.findall(r'goto (L_[0-9A-F]+);', text)) - labels):
-            missing.append(f'{unit.name}: goto {target}')
-    return missing
-
 def compile_check(out):
     """The compiler's errors for the generated units (none when there is no clang++ to ask)."""
-    if not compiler:
-        return []
     units = sorted(Path(out).glob('*.cpp'))
-    result = subprocess.run([compiler, '-std=c++20', '-fsyntax-only', '-I' + str(root / 'runtime/include'), '-I' + str(out), *map(str, units)],
+    result = subprocess.run([*compiler, '-std=c++20', '-fsyntax-only', '-I' + str(root / 'runtime/include'), '-I' + str(out), *map(str, units)],
                             capture_output=True, text=True)
     return [line for line in result.stderr.splitlines() if 'error' in line] if result.returncode else []
 
@@ -111,16 +103,22 @@ with tempfile.TemporaryDirectory(prefix='ps2-labels-test-') as temp:
     (work / 'modules' / 'DNAS.bin').write_bytes(snr2(shape(0x40)))
     result = run(work / 'main.elf', '--modules', work / 'modules', '--out', work / 'module-out')
     assert result.returncode == 0, result.stderr
-    assert '1 modules' in result.stdout, result.stdout
-    assert list((work / 'module-out').glob('m_DNAS_unit_*.cpp')), 'the module was not translated'
-    problems += [f'module: {m}' for m in broken_labels(work / 'module-out')]
+    execute(work/'module-out', r'''
+namespace ps2 {bool preempt(Cpu &){return false;}}
+int main(){
+ register_generated_code();assert(fixture::modules.size()==1);
+ const auto &module=fixture::modules.front();
+ fixture::units.assign(module.units,module.units+module.count);
+ ps2::Cpu c{};c.budget=100;c.r[31].w[0]=0x200000;
+ assert(fixture::invoke(c,0x40)&&c.pc==0x200000&&c.r[9].w[0]==1);
+}
+''')
     problems += [f'module: clang++: {e.split("error:")[-1].strip()}' for e in compile_check(work / 'module-out')]
 
     # 2. the same shape in a plain program: it is not a matter of modules
     (work / 'shape.elf').write_bytes(elf(shape(BASE)))
     result = run(work / 'shape.elf', '--out', work / 'plain-out')
     assert result.returncode == 0, result.stderr
-    problems += [f'program: {m}' for m in broken_labels(work / 'plain-out')]
     problems += [f'program: clang++: {e.split("error:")[-1].strip()}' for e in compile_check(work / 'plain-out')]
 
     # 3. random programs (branches of every kind, jumps, calls, syscalls, much of it in delay slots). A program that the translator
@@ -155,10 +153,10 @@ with tempfile.TemporaryDirectory(prefix='ps2-labels-test-') as temp:
         if run(work / 'random.elf', '--out', out).returncode:
             continue
         checked += 1
-        problems += [f'random program {case}: {m} (words {" ".join(f"{w:08x}" for w in words)})' for m in broken_labels(out)]
+        problems += [f'random program {case}: {m} (words {" ".join(f"{w:08x}" for w in words)})' for m in compile_check(out)]
         if len(problems) > 5:
             break
 
     if problems:
-        raise SystemExit('goto to a label that does not exist:\n  ' + '\n  '.join(problems[:6]))
+        raise SystemExit('generated program does not compile:\n  ' + '\n  '.join(problems[:6]))
 print(f'Labels regression passed ({checked} random programs translated)')

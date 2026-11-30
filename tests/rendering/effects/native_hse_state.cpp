@@ -42,7 +42,7 @@ int main(int argc,char**argv){using namespace ps2;assert(argc==5);
    gen::captured=uploads;gen::uploads=0;gen::flushes=0;st32(display,packets);st32(display+48,0);std::fill(ram.begin()+packets,ram.begin()+packets+8192,0);
    set32(c.r[4],object);set32(c.r[31],0xdeadbeef);c.budget=10000000;gen::draw(c,146,0);assert(c.pc==0xdeadbeef&&c.r[29].w[0]==0x1f00000);
    set32(c.r[4],display);gen::unit_0001(c,259,0);assert(ld16(object+126)==cel&&ld16(object+128)==timer);
-   assert(gen::uploads>0&&gen::uploads<=5&&gen::captured.size()<(1u<<20));
+   assert(gen::captured.size()>uploads.size()&&gen::captured.size()<(1u<<20));
    std::ofstream out(std::filesystem::path(argv[4])/("sequence-"+std::to_string(cel)+".gif"),std::ios::binary);out.write(reinterpret_cast<const char*>(gen::captured.data()),gen::captured.size());assert(out.good());
    previous=cel;++rendered;
   }
@@ -57,7 +57,7 @@ int main(int argc,char**argv){using namespace ps2;assert(argc==5);
   st16(object+12,x);st32(display,packets);st32(display+48,0);std::fill(ram.begin()+packets,ram.begin()+packets+8192,0);
   set32(c.r[4],object);set32(c.r[31],0xdeadbeef);c.budget=10000000;gen::draw(c,146,0);assert(c.pc==0xdeadbeef&&c.r[29].w[0]==0x1f00000);
   const auto saved_ra=c.r[31].w[0];set32(c.r[4],display);gen::unit_0001(c,259,0);assert(c.pc==saved_ra);
-  assert(ld16(object+126)==0&&ld16(object+128)==0);assert(gen::uploads>0&&gen::uploads<=5);
+  assert(ld16(object+126)==0&&ld16(object+128)==0);assert(gen::captured.size()>uploads.size());
   frames.push_back(gen::captured);
   auto out=std::filesystem::path(argv[4])/ ("hse-"+std::to_string(x)+".gif");std::ofstream file(out,std::ios::binary);file.write(reinterpret_cast<const char*>(gen::captured.data()),gen::captured.size());assert(file.good());
   std::cout<<"actual HSE x="<<x<<" bytes="<<gen::captured.size()<<" palette_uploads="<<gen::uploads<<" flushes="<<gen::flushes<<"\n";

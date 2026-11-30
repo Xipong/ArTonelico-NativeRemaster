@@ -53,8 +53,8 @@ def test_numeric_gif_retirement(tmp_path):
     from rendering.presentation.test_gpu_present_ack import scope
     source = (RT / 'src/gs/gs.cpp').read_text()
     write = scope(source, 'void write(std::uint32_t reg,')
-    alpha = '    case 0x42: case 0x43: s.ctx[reg - 0x42].alpha = value; break;'
-    assert alpha in write
+    alpha_start = write.index('    case 0x42:')
+    alpha = write[alpha_start:write.index('    case ', alpha_start + len('    case 0x42: case 0x43:'))]
     write = write[:write.index('    case 0x14:')] + alpha + '\n    default: break;\n    }\n}'
     signatures = ('void load_clut(std::uint64_t tex0) {', 'static inline void kick(',
                   'static inline void vertex(')

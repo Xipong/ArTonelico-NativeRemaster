@@ -43,7 +43,7 @@ template<class T> struct vec4 {
 };
 vec4<f32> clamp(vec4<f32> v,vec4<f32> lo,vec4<f32> hi){return {clamp(v.x,lo.x,hi.x),clamp(v.y,lo.y,hi.y),clamp(v.z,lo.z,hi.z),clamp(v.w,lo.w,hi.w)};}
 vec4<f32> floor(vec4<f32> v){return {floor(v.x),floor(v.y),floor(v.z),floor(v.w)};}
-std::vector<u32> scene_arena,texture_pixels;
+std::vector<u32> scene_arena, texture_pixels;
 std::array<u32,46> setups;
 u32 arrayLength(const std::vector<u32>*d){return u32(d->size());}
 #include "native_hd_sampling_cpu.hpp"

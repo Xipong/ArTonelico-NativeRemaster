@@ -130,9 +130,12 @@ def prepare_mode17_retail(tmp_path, *, family=False, mode=17, plain=False):
             entries += [(int(slot),int(pc,16)) for slot,pc in
                         re.findall(r'case (\d+)u: goto L_([0-9A-F]+);',source) if pc in labels]
         cases = ''
-        for slot, pc in dict(entries).items():
-            assert f'case {slot}u: goto L_{pc:08X};' in source
-            cases += f'case {slot}: goto L_{pc:08X};'
+        for pc in dict(entries).values():
+            # Preserve the real dispatch mapping in the executable slice.
+            match = re.search(rf'case (\d+)u: goto L_{pc:08X};', source)
+            if match is None:
+                raise ValueError(f'missing source entry {pc:08X}')
+            cases += f'case {match.group(1)}: goto L_{pc:08X};'
         dispatch = 'dispatch_entry:' if any('goto dispatch_entry;' in b for b in blocks) else ''
         # No removed fallthrough may reach the next disjoint block.
         text = 'std::abort();\n'.join(blocks)

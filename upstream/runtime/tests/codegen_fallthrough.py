@@ -6,20 +6,16 @@ goto to a label that does not exist. No game data is used by this fixture.
 """
 from pathlib import Path
 import argparse
-import shutil
 import struct
 import subprocess
 import tempfile
+from ee_generated_fixture import execute
 
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--recompiler', type=Path, default=root / 'build/tools/eerecomp')
 args = parser.parse_args()
-# clang only, like scripts/cxx.sh: the runtime headers use clang builtins that GCC lacks
-compiler = shutil.which('clang++')
-if not compiler:
-    raise SystemExit('clang++ required (the runtime headers use clang builtins; GCC cannot compile them)')
 with tempfile.TemporaryDirectory(prefix='ps2-codegen-test-') as temp:
     work = Path(temp)
     data = bytearray(0x114)
@@ -32,7 +28,13 @@ with tempfile.TemporaryDirectory(prefix='ps2-codegen-test-') as temp:
     (work / 'entries.txt').write_text('100004\n')
     result = subprocess.run([str(args.recompiler.resolve()), str(work / 'input.elf'), '--entries',
                     str(work / 'entries.txt'), '--out', str(work / 'generated')], check=True, capture_output=True, text=True)
-    assert 'code 3 instructions' in result.stdout, result.stdout
-    subprocess.run([compiler, '-std=c++20', '-fsyntax-only', '-I' + str(root / 'runtime/include'),
-                    '-I' + str(work / 'generated'), *map(str, (work / 'generated').glob('*.cpp'))], check=True)
+    execute(work/'generated', r'''
+namespace ps2 {bool preempt(Cpu &){return false;}}
+int main(){
+ register_generated_code();ps2::Cpu c{};c.budget=100;
+ assert(fixture::invoke(c,0x100000)&&c.pc==0x100014&&fixture::last_breakpoint==0x100010);
+ c.budget=100;assert(fixture::invoke(c,0x100004)&&c.pc==0x100008);
+ assert(!fixture::find(0x100008));
+}
+''')
 print('Untranslated fallthrough regression passed')

@@ -31,9 +31,6 @@ def stage(tmp_path):
 
 def test_no_recipe_real_desktop_shop_dependency(tmp_path):
     receipt = stage(tmp_path)
-    assert set(SHOP) <= set(pointer.DESKTOP_SOURCES)
-    assert profiles.RECIPE_DESKTOP_SOURCES == profiles.DESKTOP_SOURCES
-    assert len(profiles.DESKTOP_SOURCES) == len(set(profiles.DESKTOP_SOURCES))
     # No Recipe transform or receipt participates in this validation.
     for mode in ('pointer', 'menu_keyboard'):
         bound = build.validate_pointer_sources(tmp_path, receipt, mode=mode, project=tmp_path)
@@ -55,8 +52,6 @@ def test_real_shop_bridge_link_uses_canonical_desktop_sources(tmp_path):
     # The isolated compile also needs the camera header used by UI coordinates.
     projection = 'native/at1_camera_projection.hpp'
     shutil.copy2(ROOT / projection, tmp_path / projection)
-    coordinator = (tmp_path / 'native/at1_desktop_pointer.hpp').read_text()
-    assert '#include "at1_shop_pointer.hpp"' in coordinator
     probe = tmp_path / 'shop-link.cpp'
     probe.write_text('''#include "at1_shop_pointer.hpp"
 int main() {

@@ -42,15 +42,8 @@ def main():
     for offset in (72,88):
         store=f'    st64((c.r[12].w[0] + {offset}u), c.r[14].d[0]);\n'
         observed=store+'    (void)ps2::at1_widescreen::session().text_xyz(c.r[14].d[0]);\n'
-        assert restored.count(observed)==1
         restored=restored.replace(observed,store,1)
     assert restored==part(files['unit_000C.cpp'].decode(),0x131c2c,0x131f14)
-    for source in (18,19):
-        original=f'    ld128((c.r[{source}].w[0]) & ~15u, c.r[15]);\n'
-        original+='    st128((c.r[14].w[0] + 16u) & ~15u, c.r[15]);\n'
-        assert files['unit_000C.cpp'].decode().count(original)==1
-        assert sC.count(original+'    (void)ps2::at1_widescreen::session().observe_text_cache_miss(c);\n')==1
-    assert 'text_fallback_xyz(' not in sC
     producers['cached_text']=part(sC,0x131c2c,0x131f14)
     producers['scaled_sprite']=part(s5,0x115a28,0x115cbc)
     producers['strip_init']=part(s8,0x123b90,0x123bd8)

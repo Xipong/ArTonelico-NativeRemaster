@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-from ui_native_ownership import assert_direct_native_sources
+from ui_native_ownership import assert_exported_native_sources
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -15,7 +15,6 @@ ROOT = Path(__file__).resolve().parents[2]
 class NativePcWindow(unittest.TestCase):
     def test_source_scene_coordinator_and_deferred_ack(self):
         profile = ROOT / "tests/native_input_link_profiles.py"
-        self.assertTrue(profile.is_file() and not profile.is_symlink())
         spec = importlib.util.spec_from_file_location("_pc_window_link_profile", profile)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -56,9 +55,9 @@ class NativePcWindow(unittest.TestCase):
             subprocess.run([str(binary)], check=True, timeout=30,
                            env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
 
-    def test_canonical_producers(self):
-        assert_direct_native_sources(ROOT, 'at1_system_menu.cpp', 'at1_system_menu.hpp',
-                                     'at1_desktop_pointer.cpp', 'at1_desktop_pointer.hpp')
+    def test_exported_producers(self):
+        assert_exported_native_sources('at1_system_menu.cpp', 'at1_system_menu.hpp',
+                                       'at1_desktop_pointer.cpp', 'at1_desktop_pointer.hpp')
 
 
 if __name__ == "__main__":

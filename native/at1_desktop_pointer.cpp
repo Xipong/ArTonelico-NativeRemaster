@@ -212,21 +212,23 @@ at1_crafting_pointer::Binding Coordinator::main_menu_binding() const noexcept {
     return menu_depth_ ? menus_[menu_depth_-1].binding : at1_crafting_pointer::Binding{};
 }
 at1_shop_pointer::Binding Coordinator::shop_live_binding(KeyboardMenuBinding b) const {
-    if(owner_!=Owner::shop || framework_depth_<2 || environment_.wide_layout() || !b.object)return {};
+    // The displayed geometry receipt authenticates aspect before an action.
+    // A live Shop owner can supply that receipt in classic and wide layouts.
+    if(owner_!=Owner::shop || framework_depth_<2 || !b.object)return {};
     return {b.object,framework_[framework_depth_-1].stack,b.phase,shop_id_,b.generation,b.scope,true};
 }
 at1_shop_pointer::Binding Coordinator::shop_confirmation_binding(std::span<const std::uint8_t> ram) const {
-    if(owner_!=Owner::shop || framework_depth_<2 || environment_.wide_layout())return {};
+    if(owner_!=Owner::shop || framework_depth_<2)return {};
     const auto b=keyboard_menu_binding(ram);
     return b.phase==1 || b.phase==7 || b.phase==14 ? shop_live_binding(b) : at1_shop_pointer::Binding{};
 }
 at1_shop_pointer::Binding Coordinator::shop_quantity_binding(std::span<const std::uint8_t> ram) const {
-    if(owner_!=Owner::shop || framework_depth_<2 || environment_.wide_layout())return {};
+    if(owner_!=Owner::shop || framework_depth_<2)return {};
     const auto b=keyboard_menu_binding(ram);
     return b.phase==6 || b.phase==13 ? shop_live_binding(b) : at1_shop_pointer::Binding{};
 }
 at1_shop_pointer::Binding Coordinator::shop_binding(std::span<const std::uint8_t> ram) const {
-    if(owner_!=Owner::shop || framework_depth_<2 || environment_.wide_layout())return {};
+    if(owner_!=Owner::shop || framework_depth_<2)return {};
     const auto b=keyboard_menu_binding(ram);
     return b.phase==3 || b.phase==10 ? shop_live_binding(b) : at1_shop_pointer::Binding{};
 }

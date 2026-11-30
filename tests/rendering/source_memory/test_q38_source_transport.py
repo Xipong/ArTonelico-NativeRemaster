@@ -9,7 +9,7 @@ def test_q38_exact_original_tag_transport(tmp_path):
     code = source().replace('int main(int argc,char **argv){try{', 'int hse_fixture_main(int argc,char **argv){try{', 1)
     at = code.rindex('}catch(const std::exception')
     code = code[:at] + 'return 0;\n' + code[at:]
-    seam = 'void draw(State &s,const Vertex *vertices,int needed) {\n'
+    seam = 'void draw(const State &s,const Vertex *vertices,int needed) {\n'
     assert code.count(seam) == 1
     code = code.replace(seam, 'void q38_record(const State &,const Vertex *,int);\n'+seam+
                         '    if ((s.prim&7u)==6) q38_record(s,vertices,needed);\n', 1)

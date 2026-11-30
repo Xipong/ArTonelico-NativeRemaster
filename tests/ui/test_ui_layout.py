@@ -1,9 +1,12 @@
-"""Authoring edits must reach canonical/mirrored consumers or fail before writing."""
+"""Authored layout changes reach compiled consumers and reject invalid edits atomically."""
 from __future__ import annotations
 
 import copy
 import importlib.util
 import json
+import os
+import shlex
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -26,13 +29,54 @@ class LayoutAuthoring(unittest.TestCase):
         (self.root / layout.PROFILE).write_bytes((ROOT / layout.PROFILE).read_bytes())
         layout.generate(self.root)
 
+    def compiled_profile(self):
+        source=self.root/'profile.cpp'
+        source.write_text(r'''
+#include "at1_ui_layout_data.hpp"
+#include <iostream>
+int main(){using namespace at1::ui_layout;
+ std::cout<<battle_party.extra_inset16<<" "<<battle_party.burst_gap16<<" "
+          <<battle_commands.font_px<<" "<<battle_commands.margin_px<<" "<<battle_commands.baseline_px;
+}
+''')
+        return self.compile_and_run(source)
+
+    def rendered_names(self):
+        # The real renderer resolves its authored data next to its own header.
+        # Relocate that header with the generated edit, keeping other production
+        # dependencies unchanged.
+        shutil.copyfile(ROOT/'native/at1_battle_names.hpp',self.root/'native/at1_battle_names.hpp')
+        source=self.root/'names.cpp'
+        source.write_text(r'''
+#include "at1_battle_names.hpp"
+#include <cassert>
+#include <iostream>
+struct Glyph {int y=-24;unsigned width=24,height=32;std::vector<std::uint8_t> alpha=std::vector<std::uint8_t>(24*32,255);};
+int main(){
+ Glyph glyph;at1::native_ui::Canvas canvas;
+ assert(at1::battle_names::render(0,[&](char32_t){return &glyph;},canvas));
+ for(auto pixel:canvas.rgba)std::cout<<pixel<<" ";
+}
+''')
+        return self.compile_and_run(source)
+
+    def compile_and_run(self, source):
+        executable=source.with_suffix('')
+        compiler=shlex.split(os.environ.get('CXX','g++'))
+        result=subprocess.run([*compiler,'-std=c++20','-O1','-I'+str(self.root/'native'),
+                               '-I'+str(ROOT/'native'),str(source),'-o',str(executable)],capture_output=True,text=True)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        result=subprocess.run([str(executable)],capture_output=True,text=True)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        return result.stdout
+
     def test_installed_profile_and_canonical_header_are_current(self):
         layout.check_generated(ROOT)
 
     def test_party_profile_uses_source_units_and_a_wide_scene_guide(self):
         layout.set_values(self.root, 'battle.party', ['extra_inset_px=6', 'burst_gap_px=4'])
         layout.check_generated(self.root)
-        self.assertIn('battle_party{SceneAnchor::right, 96, 64}', (self.root / layout.HEADERS[0]).read_text())
+        self.assertEqual(list(map(float,self.compiled_profile().split()))[:2],[96,64])
         doc = layout.load(self.root / layout.PROFILE)
         self.assertIn('M 1906.5 0 v 1080', layout.preview_svg(doc, 'battle.party', '16:9'))
         self.assertNotIn('v 1080', layout.preview_svg(doc, 'battle.party', '4:3'))
@@ -48,7 +92,7 @@ class LayoutAuthoring(unittest.TestCase):
         self.assertEqual(doc['typography']['battle.commands']['baseline_px'], 17.5)
         layout.check_generated(self.root)
         before = (self.root / layout.HEADERS[0]).read_bytes()
-        self.assertIn(b'battle_commands{16, 0.5, 17.5}', before)
+        self.assertEqual(list(map(float,self.compiled_profile().split()))[2:],[16,0.5,17.5])
         # A direct JSON edit without generation is an actionable failure,
         # including the same imported gate used by the production builder.
         doc['typography']['battle.commands']['baseline_px'] = 18
@@ -61,18 +105,6 @@ class LayoutAuthoring(unittest.TestCase):
         self.assertEqual((self.root / layout.HEADERS[0]).read_bytes(), before)
         subprocess.run([*command, 'generate'], check=True, capture_output=True, text=True)
         layout.check_generated(self.root)
-        # Export/private-runtime use need not mount the runtime below project.
-        alternate = self.root / 'private-runtime'
-        target = alternate / 'runtime/include/at1_ui_layout_data.hpp'
-        target.parent.mkdir(parents=True)
-        layout.check_generated(self.root, alternate)
-        for data in ((self.root / layout.HEADERS[0]).read_bytes(), before):
-            target.write_bytes(data)
-            with self.assertRaisesRegex(ValueError, 'retired native runtime mirror'):
-                layout.check_generated(self.root, alternate)
-            target.unlink()
-        layout.check_generated(self.root, alternate)
-
     def test_rejected_edit_preserves_profile_and_header(self):
         paths = [self.root / name for name in (layout.PROFILE, *layout.HEADERS)]
         before = [path.read_bytes() for path in paths]
@@ -105,12 +137,12 @@ class LayoutAuthoring(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'duplicate'):
             layout.load(path)
 
-    def test_name_typography_edit_disables_baked_default_skip(self):
+    def test_name_typography_edit_changes_rendered_pixels(self):
+        default=self.rendered_names()
         layout.set_values(self.root, 'battle.names', ['font_px=13'])
-        header = (self.root / layout.HEADERS[0]).read_text()
-        self.assertIn('default_battle_names = false;', header)
+        self.assertNotEqual(self.rendered_names(),default)
         layout.set_values(self.root, 'battle.names', ['font_px=14'])
-        self.assertIn('default_battle_names = true;', (self.root / layout.HEADERS[0]).read_text())
+        self.assertEqual(self.rendered_names(),default)
 
     def test_preview_records_aspect_and_authored_geometry(self):
         doc = layout.load(self.root / layout.PROFILE)

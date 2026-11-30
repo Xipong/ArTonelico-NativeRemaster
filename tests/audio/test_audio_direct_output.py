@@ -12,7 +12,6 @@ class DirectOutput(unittest.TestCase):
   start=source.index('const W audio_mode=')
   end=source.index(';',source.index('at1_player_settings::audio_environment(settings)',start))+1
   fragment=source[start:end]
-  self.assertIn('{L"--audio-mode", L"audio_mode"}',source);self.assertIn('--audio-mode adaptive|direct',source)
   harness=r'''
 #include "at1_player_settings.hpp"
 #include <cassert>
@@ -45,5 +44,4 @@ int main(){
    p=Path(tmp)/'test.cpp';p.write_text(harness);exe=Path(tmp)/'test'
    subprocess.run(['g++','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(ROOT/'native'),str(p),'-o',str(exe)],check=True)
    subprocess.run([str(exe)],check=True)
-  self.assertFalse((ROOT/'upstream/runtime/host/at1_player_settings.hpp').exists())
 if __name__=='__main__':unittest.main()

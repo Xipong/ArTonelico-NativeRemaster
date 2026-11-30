@@ -186,12 +186,3 @@ def test_builder_refuses_free_space_below_required_reserve(retail_fixture, tmp_p
     with pytest.raises(ValueError, match='insufficient free space.*10 GiB reserve'):
         gd.build_game_data(source, destination, work, receipt)
     assert not destination.exists() and not receipt.exists() and not list(work.iterdir())
-
-
-def test_actual_runtime_elf_identity_remains_authority():
-    host = (P / 'upstream/runtime/host/main.cpp').read_text()
-    assert 'prepare_direct_disc(program, ps2::g_options.disc_path, args[0], why)' in host
-    assert 'ps2::load_elf(loaded_bytes, entry)' in host
-    assert 'ps2::at1_text::supports_elf(loaded_bytes)' in host
-    assert 'ps2::at1_fastboot::session().bind_cold_boot(loaded_bytes' in host
-    assert 'confirm-to-Start alias enabled (no automatic skip)' in host

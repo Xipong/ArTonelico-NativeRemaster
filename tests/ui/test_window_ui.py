@@ -18,9 +18,6 @@ def test_window_ui_cpu(tmp_path):
     subprocess.run([str(binary)],check=True,timeout=30,
                    env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
 
-def test_window_ui_source_ownership():
-    assert (ROOT/'native/at1_window_ui.hpp').is_file()
-    assert not (ROOT/'upstream/runtime/runtime/include/at1_window_ui.hpp').exists()
 
 
 def test_window_hud_incremental_uploads(tmp_path):

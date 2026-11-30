@@ -1,25 +1,43 @@
-"""Production source write epochs versus the CPU GS byte oracle, without a GPU SDK.
-
-Inspired by Grandia3-OpenSkies' explicit block ownership and differential
-renderer checks. No Grandia source is copied. Extracted code stays production
-code, not a separately maintained implementation of the cache algorithm.
-"""
-
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
+"""Production transfers and CLUT consumers against ordered source-byte oracles."""
 import hashlib
 import json
 import os
+from pathlib import Path
 import shlex
 import subprocess
+import sys
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 ROOT = Path(__file__).resolve().parents[3]
 RUNTIME = ROOT / 'upstream/runtime/runtime'
 GPU = RUNTIME / 'src/gs/gpu'
+
+
+def test_production_vram_coherence(tmp_path):
+    binary = tmp_path / 'vram-coherence'
+    sdk = Path(os.environ.get('AT1_WGPU_ROOT', ROOT / 'tests/vendor/wgpu-native'))
+    flags = ['-std=c++20', '-O1', '-g', '-DPS2_GPU', '-ffp-contract=off', '-pthread',
+             '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+             '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-missing-field-initializers']
+    if os.environ.get('AT1_UI_SANITIZE') == '1':
+        flags += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie']
+    includes = [RUNTIME / 'src', RUNTIME / 'include', RUNTIME.parent / 'engine/include',
+                ROOT / 'native', sdk / 'include']
+    command = [*shlex.split(os.environ.get('CXX', 'g++')), *flags,
+               *['-I' + str(path) for path in includes],
+               str(Path(__file__).with_name('vram_coherence_cpu.cpp')), str(GPU / 'at1_hd_textures.cpp'),
+               '-o', str(binary)]
+    subprocess.run(command, check=True, timeout=180)
+    env = {key: value for key, value in os.environ.items() if not key.startswith('PS2_')}
+    for mode in (0, 1, 2):
+        result = subprocess.run([str(binary)], env=env | {'PS2_GPU_SUBMIT_THREAD': str(mode)},
+                                capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert 'inherited bytes PASS' in result.stdout
+        print(result.stdout.strip())
 
 
 def source_slice():
@@ -57,7 +75,7 @@ MUTATIONS = {
 
 
 @pytest.mark.parametrize('mutation', ['baseline', *MUTATIONS])
-def test_production_vram_coherence(tmp_path, mutation):
+def test_source_write_epochs(tmp_path, mutation):
     source = source_slice()
     expected_error = None
     if mutation != 'baseline':
@@ -65,10 +83,10 @@ def test_production_vram_coherence(tmp_path, mutation):
         assert source.count(old) == 1
         source = source.replace(old, new)
     (tmp_path / 'vram_coherence.inc').write_text(source)
-    binary = tmp_path / 'vram-coherence'
+    binary = tmp_path / 'source-write-epochs'
     command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                '-I' + str(tmp_path), '-I' + str(GPU), '-I' + str(RUNTIME / 'include'), '-I' + str(ROOT / 'native'),
-               str(ROOT / 'tests/rendering/source_memory/vram_coherence_cpu.cpp'), '-o', str(binary)]
+               str(ROOT / 'tests/rendering/source_memory/source_write_epochs_cpu.cpp'), '-o', str(binary)]
     if os.environ.get('AT1_UI_SANITIZE') == '1':
         command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie']
     build = subprocess.run(command, capture_output=True, text=True, timeout=90)

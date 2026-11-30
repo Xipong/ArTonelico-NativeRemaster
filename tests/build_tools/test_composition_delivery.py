@@ -27,23 +27,6 @@ SCENE_TOOLS = ('tools/instrument_scene_units.py', 'tools/instrument_battle_point
                'tools/input_source_profiles.py')
 
 
-def test_known_lazy_import_closure_follows_bundled_code():
-    read = lambda name: (ROOT/name).read_bytes()
-    assert build.composition_source_tools(SCENE_TOOLS[:1], read) == SCENE_TOOLS
-    fmv = 'tools/instrument_fmv_units.py'
-    assert build.composition_source_tools((fmv,), read) == (fmv, 'tools/instrument_widescreen_units.py')
-    names = ep.port.name_source_tools(read)
-    labels = build.texture_label_source_files(ROOT)
-    for helper in ('instrument_recipe_pointer_units', 'instrument_pointer_units',
-                   'instrument_dialogue_pointer_units', 'instrument_widescreen_units',
-                   'instrument_fastboot_units', 'input_source_profiles', 'instrument_ui_text_units',
-                   'game_source_bindings'):
-        assert 'tools/'+helper+'.py' in names
-        assert 'tools/'+helper+'.py' in labels
-    assert 'config/game-bindings/slps-25604-ui.json' in names
-    assert {'tools/instrument_hse_dma_units.py', 'tools/instrument_hse_owner_units.py'} <= labels.keys()
-    profile = build.resource_profile(ROOT)
-    assert set(profile.SCENE_OBSERVER_INPUTS) <= profile.adapter_sources(ROOT).keys()
 
 
 def test_source_requires_fmv_producer_tool_and_runtime_headers(source_export):

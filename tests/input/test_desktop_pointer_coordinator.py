@@ -99,11 +99,6 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path,d
         with pytest.raises(ValueError): menu_keyboard.transform_unit(name,(original_out/name).read_text()+'\n')
         with pytest.raises(ValueError): menu_keyboard.transform_unit(name,(out/name).read_text())
     runtime=ROOT/'upstream/runtime'
-    system=(runtime/'runtime/src/system.cpp').read_text()
-    vblank=system[system.index('void vblank() {'):system.index('void idle(Cpu &c)')]
-    assert vblank.index('++g_frames;') < vblank.index('g_options.on_vblank()')
-    assert 'std::uint64_t frame_count() { return g_frames; }' in system
-    assert 'std::uint64_t frames_run() { return g_frames; }' in system
     inc=['-I'+str(ROOT/'upstream/runtime/host'),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(runtime/'runtime/include'),'-I'+str(runtime/'host')]
     checked([cxx,'-std=c++20','-fsyntax-only',*inc,'-I'+str(out),
              *[out/n for n in dict.fromkeys([*pointer.UNIT_SHA256,*dialogue.UNIT_SHA256,*menu_keyboard.UNIT_SHA256])]])

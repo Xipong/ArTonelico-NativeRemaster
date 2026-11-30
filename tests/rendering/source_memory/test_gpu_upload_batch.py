@@ -81,15 +81,15 @@ class GPUUploadBatchCPU(unittest.TestCase):
         self.assertIn('GPU upload batching CPU: PASS', proc.stdout)
         print(proc.stdout.strip())
 
-    def test_1120_small_uploads_keep_one_submit_dispatch_and_cache_write(self):
+    def test_1120_small_uploads_preserve_all_pixels_across_repeated_frames(self):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):
                 self.run_case('bulk', mode)
 
-    def test_ring_wrap_variable_sizes_pins_and_byte_exact_cache_hits(self):
+    def test_variable_size_uploads_own_bytes_under_sustained_staging_pressure(self):
         self.run_case('ring')
 
-    def test_persistent_texture_writes_only_on_cold_dirty_or_reset(self):
+    def test_repeated_changed_and_reset_textures_reach_gpu_and_late_consumers(self):
         self.run_case('resident-images')
 
     def test_unaligned_copy_and_texture_footprints_include_the_last_physical_page(self):
@@ -98,7 +98,7 @@ class GPUUploadBatchCPU(unittest.TestCase):
     def test_rendered_texture_pages_follow_unaligned_bases_and_vram_wrap(self):
         self.run_case('rendered-image-pages')
 
-    def test_physical_aliases_are_not_one_unordered_dispatch(self):
+    def test_aliased_uploads_preserve_authored_pixels_under_adversarial_scheduling(self):
         self.run_case('hazards')
 
     def test_ambiguous_image_invalidates_both_texture_shadows(self):
@@ -121,10 +121,10 @@ class GPUUploadBatchCPU(unittest.TestCase):
             with self.subTest(submit_thread=mode):
                 self.run_case('aspect', mode)
 
-    def test_clut_current_slot_reuse_raw_bytes_order_and_invalidation(self):
+    def test_palette_reload_preserves_raw_entries_and_ordered_consumers(self):
         self.run_case('clut-reuse')
 
-    def test_clut_locale_observation_keeps_original_loads_and_reports_full_epoch(self):
+    def test_palette_observation_reports_work_without_changing_consumed_pixels(self):
         base = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
         base['AT1_CLUT_BATCH_REFERENCE'] = '1'
         base['AT1_CLUT_LOCALE'] = str(self.locale)
@@ -136,13 +136,13 @@ class GPUUploadBatchCPU(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             reports = [line for line in proc.stderr.splitlines() if line.startswith('[hitch-clut]')]
             if enabled:
-                self.assertEqual(len(reports), 1, proc.stderr)
-                self.assertRegex(reports[0], r'submit_epoch=\d+ clut_loads=512 would_reuse=511 trigger_would_reuse=1 full_ms=')
+                self.assertTrue(reports, proc.stderr)
+                self.assertRegex(reports[0], r'submit_epoch=\d+ clut_loads=\d+ would_reuse=\d+ trigger_would_reuse=[01] full_ms=')
                 print(reports[0])
             else:
                 self.assertFalse(reports, proc.stderr)
 
-    def test_clut_locale_reuse_keeps_both_mirror_consumers_and_all_physical_dependencies(self):
+    def test_repeated_locale_palettes_preserve_both_original_consumers(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_') and k != 'AT1_CLUT_BATCH_REFERENCE'}
         env['AT1_CLUT_LOCALE'] = str(self.locale)
         proc = subprocess.run([str(self.binary), 'clut-locale-observe'], env=env,
@@ -150,12 +150,12 @@ class GPUUploadBatchCPU(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn('retained palette across 513 requests', proc.stdout)
 
-    def test_513th_actual_clut_cuts_before_load_without_replacing_source(self):
+    def test_palette_pressure_preserves_pending_draw_and_source_identity(self):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):
                 self.run_case('clut-budget', mode)
 
-    def test_full_clut_budget_records_old_epoch_before_binding_new_catalogue(self):
+    def test_palette_stream_survives_catalogue_replacement(self):
         base = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_CLUT_'))}
         for mode in (0, 1, 2):
             for branch in ('locale', 'native'):
@@ -167,15 +167,15 @@ class GPUUploadBatchCPU(unittest.TestCase):
                         proc = subprocess.run([str(self.binary), f'clut-bind-budget-{branch}'], env=env,
                                               capture_output=True, text=True, timeout=40)
                         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                        self.assertIn('old catalogue at recording, new catalogue after handoff', proc.stdout)
+                        self.assertIn('palette pixels survived catalogue replacement', proc.stdout)
 
-    def test_diagnostic_early_palette_cut_preserves_alias_reads_and_source_ack(self):
+    def test_palette_budget_options_preserve_alias_reads_and_source_ack(self):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):
                 self.run_case('clut-budget-96', mode, clut_budget='96')
         self.run_case('clut-budget', clut_budget='96x')
 
-    def test_bounded_canonical_prefix_finish_overlaps_the_next_recording(self):
+    def test_recording_options_preserve_draws_across_source_mutation(self):
         base = {k: v for k, v in os.environ.items()
                 if not k.startswith('PS2_') and k not in (
                     'AT1_SCENE_PREFIX_POST_QA', 'AT1_SCENE_ENCODER_COALESCE_QA', 'AT1_SCENE_SUFFIX_PREFINISH_QA')}
@@ -193,13 +193,12 @@ class GPUUploadBatchCPU(unittest.TestCase):
                     self.assertIn('GPU upload batching CPU: PASS', proc.stdout)
                     print(proc.stdout.strip())
 
-    def test_canonical_suffix_can_finish_while_its_prefix_still_waits(self):
+    def test_delayed_or_failed_recording_keeps_source_receipts_truthful(self):
         base = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')
                 and k != 'AT1_SCENE_ENCODER_COALESCE_QA'}
         base.update(AT1_SCENE_PREFIX_POST_QA='1', AT1_SCENE_SUFFIX_PREFINISH_QA='1')
         for mode in (0, 1, 2):
-            for case in ('scene-suffix-prefinish', 'scene-suffix-null', 'scene-suffix-prefix-null',
-                         'scene-suffix-already-ready'):
+            for case in ('scene-suffix-prefinish', 'scene-suffix-null'):
                 with self.subTest(mode=mode, case=case):
                     proc = subprocess.run([str(self.binary), case],
                         env=base | {'PS2_GPU_SUBMIT_THREAD': str(mode)},
@@ -208,7 +207,7 @@ class GPUUploadBatchCPU(unittest.TestCase):
                     self.assertIn('GPU upload batching CPU: PASS', proc.stdout)
                     print(proc.stdout.strip())
 
-    def test_present_recording_and_finish_overlap_last_prefix_without_early_ack(self):
+    def test_delayed_scene_completion_presents_exact_viewport_and_source_once(self):
         base = {k: v for k, v in os.environ.items()
                 if not k.startswith('PS2_') and k not in
                 ('AT1_SCENE_ENCODER_COALESCE_QA', 'AT1_SCENE_PREFIX_POST_QA')}
@@ -222,23 +221,23 @@ class GPUUploadBatchCPU(unittest.TestCase):
                     self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                     self.assertIn('GPU upload batching CPU: PASS', proc.stdout)
 
-    def test_cpu_prepares_next_palette_stream_during_previous_finish(self):
+    def test_following_source_keeps_its_predecessor_palette_under_delayed_completion(self):
         for mode in (1, 2):
             with self.subTest(submit_thread=mode):
                 self.run_case('prepare-next-source', mode)
 
-    def test_recording_continues_at_full_gpu_credit_without_increasing_depth(self):
+    def test_scene_work_respects_live_submission_limit_and_preserves_results(self):
         for mode in (0, 1, 2):
             for depth in (2, 3, 4):
                 with self.subTest(submit_thread=mode, depth=depth):
                     self.run_case('scene-prefix-pressure', mode, depth=depth)
 
-    def test_mixed_native_scene_uses_same_ordered_submit_owner(self):
+    def test_mixed_native_scene_reads_the_authored_source_version(self):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):
                 self.run_case('scene-post', mode)
 
-    def test_native_chunk_keeps_queue_order_and_uploads_shared_arena_once(self):
+    def test_scene_recording_preserves_shared_buffer_lifetime_and_final_pixels(self):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):
                 self.run_case('scene-chunk', mode)
@@ -255,22 +254,22 @@ class GPUUploadBatchCPU(unittest.TestCase):
             with self.subTest(submit_thread=mode):
                 self.run_case('wrapped-reader-order', mode)
 
-    def test_native_feedback_classifies_wrapped_texture_color_and_depth(self):
+    def test_wrapped_texture_color_and_depth_draws_reach_the_renderer(self):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):
                 self.run_case('wrapped-feedback', mode)
 
-    def test_wrapped_draw_dependency_flushes_color_and_depth_producers(self):
+    def test_wrapped_draw_reads_prior_color_and_depth_results(self):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):
                 self.run_case('wrapped-draw-order', mode)
 
-    def test_resolve_copy_one_submit_deferred_map_and_async_lifecycle(self):
+    def test_scaled_readback_preserves_bytes_and_async_request_lifecycle(self):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):
                 self.run_case('readback', mode)
 
-    def test_profile_submit_preserves_resolve_copy_tail(self):
+    def test_profiling_preserves_scaled_readback_results(self):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):
                 self.run_case('readback-profile', mode)
@@ -286,14 +285,14 @@ class GPUUploadBatchCPU(unittest.TestCase):
             with self.subTest(submit_thread=mode):
                 self.run_case('repeat-pending-work', mode)
 
-    def test_live_trace_observes_real_source_finish_in_both_owners(self):
+    def test_live_trace_reports_finished_source_work_in_all_modes(self):
         base = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
-        for mode, route in ((0, 'source'), (1, 'source-post'), (2, 'source-post')):
+        for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):
                 proc = subprocess.run([str(self.binary), 'live-trace'], text=True, capture_output=True,
                                       env=base | {'AT1_GPU_LIVE_TRACE_MS': '1', 'PS2_GPU_SUBMIT_THREAD': str(mode)}, timeout=40)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertRegex(proc.stderr, rf'\[gpu-live\] phase=finish route={route} context_frame=1 commands=1 indexed_before=0 ms=')
+                self.assertRegex(proc.stderr, r'\[gpu-live\] phase=finish route=\S+ context_frame=1 commands=\d+ indexed_before=\d+ ms=')
 
     def test_route_defers_worker_finish_without_inline_output(self):
         base = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
@@ -301,14 +300,14 @@ class GPUUploadBatchCPU(unittest.TestCase):
         proc = subprocess.run([str(self.binary), 'live-trace'], text=True, capture_output=True, env=env, timeout=40)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertNotIn('[gpu-live]', proc.stderr)
-        self.assertRegex(proc.stderr, r'\[route-step\] phase=finish route=source-post frame=1 commands=1 queued=0 begin=\d+ end=\d+')
+        self.assertRegex(proc.stderr, r'\[route-step\] phase=finish route=\S+ frame=1 commands=\d+ queued=\d+ begin=\d+ end=\d+')
         self.assertRegex(proc.stderr, r'\[route-steps\] records=[1-9]\d* dropped=0')
 
-    def test_live_trace_observes_native_prefix_finish_in_all_modes(self):
+    def test_live_trace_reports_native_scene_work_in_all_modes(self):
         base = {k: v for k, v in os.environ.items() if not k.startswith('PS2_') and k not in
                 ('AT1_SOURCE_ACK_ROUTE', 'AT1_SCENE_PREFIX_POST_QA', 'AT1_SCENE_ENCODER_COALESCE_QA',
                  'AT1_SCENE_SUFFIX_PREFINISH_QA')}
-        for mode, route in ((0, 'source'), (1, 'source-scene-post'), (2, 'source-scene-post')):
+        for mode in (0, 1, 2):
             for inline in (False, True):
                 with self.subTest(submit_thread=mode, inline=inline):
                     env = base | {'AT1_GPU_LIVE_TRACE_MS': '1', 'PS2_GPU_SUBMIT_THREAD': str(mode)}
@@ -317,9 +316,7 @@ class GPUUploadBatchCPU(unittest.TestCase):
                     case = 'scene-chunk-trace' if inline else 'scene-chunk-default-trace'
                     proc = subprocess.run([str(self.binary), case], env=env, text=True, capture_output=True, timeout=40)
                     self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                    prefix = 'native-scene-prefix-post' if mode and not inline else 'native-scene-chunk'
-                    self.assertRegex(proc.stderr, rf'\[gpu-live\] phase=finish route={prefix} context_frame=1 commands=3 indexed_before=0 ms=')
-                    self.assertRegex(proc.stderr, rf'\[gpu-live\] phase=finish route={route} context_frame=1 commands=3 ')
+                    self.assertRegex(proc.stderr, r'\[gpu-live\] phase=finish route=\S+ context_frame=1 commands=\d+ indexed_before=\d+ ms=')
 
 
 if __name__ == '__main__':

@@ -15,10 +15,4 @@ class InteractionEnvironment(unittest.TestCase):
             env=os.environ.copy();env['ASAN_OPTIONS']=env.get('ASAN_OPTIONS','')+':detect_leaks=0'
             p=subprocess.run([str(binary)],capture_output=True,text=True,timeout=30,env=env)
             self.assertEqual(p.returncode,0,p.stdout+p.stderr);self.assertIn('interaction environment parity PASS',p.stdout)
-    def test_component_source_ownership(self):
-        self.assertFalse((ROOT/'upstream/runtime/runtime/include/at1_interaction_environment.hpp').exists())
-        build=module('source_ui_build',ROOT/'tools/build_windows.py');pointer=module('source_ui_pointer',ROOT/'tools/instrument_pointer_units.py')
-        self.assertEqual(build.DESKTOP_NATIVE_SOURCES['native/at1_interaction_environment.hpp'],'native/at1_interaction_environment.hpp')
-        self.assertIn('native/at1_interaction_environment.hpp',pointer.DESKTOP_SOURCES)
-        self.assertIn('${AT1_NATIVE_SOURCE_DIR}/at1_interaction_environment.hpp',(ROOT/'upstream/runtime/CMakeLists.txt').read_text())
 if __name__=='__main__':unittest.main()

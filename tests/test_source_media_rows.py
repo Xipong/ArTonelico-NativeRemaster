@@ -24,11 +24,9 @@ class SourceMediaRows(unittest.TestCase):
             environment["ASAN_OPTIONS"] = environment.get("ASAN_OPTIONS", "") + ":detect_leaks=0"
             subprocess.run([binary], check=True, timeout=10, env=environment)
 
-    def test_canonical_source(self):
-        self.assertTrue((ROOT / "native/at1_source_media.hpp").is_file())
-        self.assertFalse((ROOT / "upstream/runtime/runtime/include/at1_source_media.hpp").exists())
-        self.assertIn("${AT1_NATIVE_SOURCE_DIR}/at1_source_media.hpp",
-                      (ROOT / "upstream/runtime/CMakeLists.txt").read_text())
+    def test_exported_media_header_compiles(self):
+        from native_header_delivery import check_resource_header
+        check_resource_header('at1_source_media.hpp')
 
 
 if __name__ == "__main__":

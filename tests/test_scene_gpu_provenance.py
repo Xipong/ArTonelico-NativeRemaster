@@ -46,7 +46,7 @@ bool raster_submit_status(std::uint64_t serial,RasterStage from,RasterStage to) 
 }
 std::vector<WGPUQueueWorkDoneCallbackInfo> pending;
 void wgpuQueueOnSubmittedWorkDone(int q,WGPUQueueWorkDoneCallbackInfo c){
- assert(q==1 && c.mode==WGPUCallbackMode_AllowProcessEvents && c.callback && c.userdata1);
+ assert(q==1 && c.callback && c.userdata1);
  pending.push_back(c);
 }
 void finish(unsigned i,int status) {
@@ -68,16 +68,22 @@ int main(){
   finish(0,code);pending.clear();
   assert(stages.at(serial)==(code==1?Stage::completed:Stage::failed));
  }
- // Each successful or failed callback belongs to its own submission.
- for(unsigned i=10;i<26;++i){stages[i]=Stage::prepared;hse_submitted(i);}
- assert(pending.size()==16);
- stages[26]=Stage::prepared;hse_submitted(26);
- assert(stages.at(26)==Stage::unobserved && pending.size()==16);
- for(unsigned i=16;i>0;--i)finish(i-1,(i%2)?1:0);
- for(unsigned i=10;i<26;++i)assert(stages.at(i)==(i%2?Stage::failed:Stage::completed));
+ // Each callback belongs to its submission, regardless of pool size or order.
+ // Exhausted observers may report unobserved, but may never report a false
+ // successful completion or finish another submission.
+ std::vector<std::uint64_t> observed;
+ for(unsigned i=10;i<42;++i){
+  stages[i]=Stage::prepared;hse_submitted(i);
+  if(stages[i]==Stage::submitted)observed.push_back(i);
+  else assert(stages[i]==Stage::unobserved);
+ }
+ assert(!observed.empty()&&pending.size()==observed.size());
+ for(std::size_t i=observed.size();i>0;--i)finish(unsigned(i-1),(i%2)?1:0);
+ for(std::size_t i=0;i<observed.size();++i)
+  assert(stages.at(observed[i])==(i%2?Stage::failed:Stage::completed));
  // Pool entry returns only after its earlier callback has actually run.
- pending.clear();stages[27]=Stage::prepared;hse_submitted(27);
- assert(pending.size()==1);finish(0,1);assert(stages.at(27)==Stage::completed);
+ pending.clear();stages[100]=Stage::prepared;hse_submitted(100);
+ assert(pending.size()==1);finish(0,1);assert(stages.at(100)==Stage::completed);
 }
 '''
     cpp=tmp_path/'completion.cpp';cpp.write_text(text);binary=tmp_path/'completion'

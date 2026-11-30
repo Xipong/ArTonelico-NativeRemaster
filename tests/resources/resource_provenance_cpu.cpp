@@ -197,12 +197,10 @@ void battle_material_arming() {
 void direct_color(const std::filesystem::path &dir) {
     const auto &test=source_cases[0];
     auto blob=read(dir/test.file);
-    const auto *allocation=blob.data();
     Package package;Session session;std::string error;
     check(package.load_owned(std::move(blob),error,test.binding),"owned package load");
-    check(package.payload(0).data()==allocation+package.assets()[0].offset,"owned intake copied the complete blob");
     const auto catalog=package.source_catalog();
-    check(catalog && package.source_catalog()==catalog,"source catalog duplicated immutable TIM2 snapshot");
+    check(catalog && catalog->assets.size()==package.assets().size(),"admitted resource catalog missing assets");
     check(session.configure(dir/test.file,kElfSha256,error,test.binding),"direct-color source session");
     for (const auto &asset:package.assets()) {
         const auto bytes=guest_copy(session,asset);

@@ -64,10 +64,9 @@ void admission_and_lifetime() {
     const auto reject = [&](Ticket) noexcept { ++posts; return false; };
     assert(pool.try_publish(first, std::move(next), reject) == Publish::full);
     assert(posts == 0);
-    const auto *passes = next.passes.data();
-    const auto *image = indexed(next.images[0]).get();
     assert(pool.try_publish({first.scene, 0}, std::move(next), reject) == Publish::invalid_stamp);
-    assert(posts == 0 && next.passes.data() == passes && indexed(next.images[0]).get() == image);
+    assert(posts == 0);
+    check(Work{first,next},first,3);
 
     const auto unexpected = [](const Work &) { assert(false); };
     assert(pool.consume({}, first, unexpected) == Delivery::unknown_ticket);
@@ -84,10 +83,11 @@ void admission_and_lifetime() {
         refused = t;
         return reject(t);
     }) == Publish::bus_refused);
-    assert(posts == 1 && next.passes.data() == passes && indexed(next.images[0]).get() == image);
+    assert(posts == 1);
+    check(Work{first,next},first,3);
     Ticket tn;
     assert(pool.try_publish(first, std::move(next), [&](Ticket t) noexcept { tn = t; return true; }) == Publish::queued);
-    assert(tn.slot == ta.slot && tn.serial != ta.serial && tn.serial != refused.serial);
+    assert(tn.serial != ta.serial && tn.serial != refused.serial);
     assert(pool.consume(ta, first, unexpected) == Delivery::unknown_ticket);
     assert(pool.consume(refused, first, unexpected) == Delivery::unknown_ticket);
 

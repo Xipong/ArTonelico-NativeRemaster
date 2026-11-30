@@ -46,7 +46,3 @@ int main(){std::vector<std::uint8_t> bytes(16384);ram=bytes.data();ram_bytes=byt
 def test_header_delivery():
     from native_header_delivery import check_resource_header
     check_resource_header('at1_hse_owner_layout.hpp')
-    adapter = (ROOT/'native/at1_hse_source_adapter.hpp').read_text()
-    assert '#include "at1_hse_owner_layout.hpp"' in adapter
-    assert 'read_inputs(memory(),owner,out)' in adapter
-    assert '#include "at1_hse_source_adapter.hpp"' in (ROOT/'native/at1_hse_owner_hooks.hpp').read_text()

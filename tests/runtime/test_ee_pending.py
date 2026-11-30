@@ -24,10 +24,11 @@ def test_ee_pending(tmp_path):
     flags = ['-fsanitize=undefined', '-fno-sanitize-recover=all'] if os.environ.get('AT1_EE_SANITIZE') else []
     command = [*compiler, '-std=c++20', '-O0', '-ffunction-sections', '-fdata-sections', *flags,
                '-include', str(seam), '-I' + str(runtime / 'runtime/include'),
-               '-I' + str(project / 'native'), '-I' + str(runtime / 'runtime/src'),
+               '-I' + str(project / 'native'), '-I' + str(runtime / 'engine/include'), '-I' + str(runtime / 'runtime/src'),
                *map(str, sources), '-Wl,--gc-sections', '-o', str(exe)]
     env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
-    subprocess.run(command, check=True, capture_output=True, text=True, timeout=180, env=env)
+    compiled = subprocess.run(command, capture_output=True, text=True, timeout=180, env=env)
+    assert compiled.returncode == 0, compiled.stdout + compiled.stderr
     result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, env=env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'ei pending: 0 failed' in result.stdout

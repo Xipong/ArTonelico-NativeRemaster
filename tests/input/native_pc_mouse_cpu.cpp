@@ -281,8 +281,13 @@ int main() {
     check(state.sample(ps2::pc_frame).test(keymap::kWheelUp));
     SDL_DestroyWindow(window);SDL_Quit();
 #endif
-    // Refused or unacknowledged images never become clickable.
-    draw();seal(false);check(!transport.click(ps2::pc_frame,20000,20000,false).owned);
+    // A failed replacement leaves the displayed page and its action usable.
+    // Source changes are checked separately below, before any guest action.
+    draw();seal();
+    draw();seal(false);
+    click(0);update();
+    check(page::host_take(request)&&request.command==page::Command::resolution);
+    check(page::host_complete(request,host,true));update();
     draw();seal();
     page::string(h,1,"> Resolution: 800 x 600");click(0);update();check(!page::host_take(request));
     page::string(h,1,lines[1]);

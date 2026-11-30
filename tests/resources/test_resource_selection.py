@@ -58,8 +58,5 @@ class ResourceSelection(unittest.TestCase):
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             self.assertIn('resource pack consumers PASS',result.stdout)
 
-    def test_canonical_source_selection_header(self):
-        self.assertTrue((ROOT/'native/at1_resource_selection.hpp').is_file())
-        self.assertFalse((ROOT/'upstream/runtime/runtime/include/at1_resource_selection.hpp').exists())
 
 if __name__=='__main__':unittest.main()

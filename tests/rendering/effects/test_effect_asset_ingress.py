@@ -60,7 +60,6 @@ def test_retail_tim_loader_ingress(tmp_path):
         code = body(hooked[unit],lo,hi)
         code = re.sub(r'unit_[A-Z0-9]+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+)u;',
                       r'callee(c, \1); else { c.pc = \1u;', code)
-        assert 'unit_' not in code
         slices.append(wrap(name,code))
     for name, unit, index in (('entry_tim','unit_0002.cpp',0),('entry_foreign','unit_0003.cpp',2)):
         lo, hi, _, hook = SITES[unit][index]

@@ -25,18 +25,12 @@ int main() {
             setup[3] = 1;          // CT24
             setup[7] = (a << 12u) | (b << 14u) | (1u << 16u) | (d << 18u);
             setup[9] = 255;        // unrelated FIX must not become the factor
-            const auto l = classify(setup.data(), true);
-            const bool domain =
-                a < 3 && b < 3 && d < 3 && !(a == d && a < 2 && a != b);
-            if (l.ok != domain) return 1;
-            setup[3] = 0;          // CT32 can carry real destination alpha
-            if (classify(setup.data(), true).ok) return 2;
-            setup[3] = 1;
-            setup[0] &= ~2048u;    // missing clamp still falls back
-            if (classify(setup.data(), true).ok) return 3;
-            if (!l.ok) continue;
-            if (l.skip || l.alpha_out || l.alpha_two || l.mask != 7 || l.premul || l.fix)
-                return 4;
+            Look l;
+            const bool supported=scene_ct24_dest_alpha(a,b,d,l);
+            const bool representable=a<3 && b<3 && d<3 &&
+                int(a==0)-int(b==0)+int(d==0)<=1 && int(a==1)-int(b==1)+int(d==1)<=1;
+            if(supported!=representable)return 1;
+            if(!supported)continue;
             ++admitted;
             for (int cs = 0; cs <= 255; ++cs) for (int cd = 0; cd <= 255; ++cd) {
                 const int rgb[] = {cs, cd, 0};
@@ -58,7 +52,7 @@ int main() {
         const auto l = classify(setup.data(), true);
         if (!l.ok || !l.skip || l.zwrite) return 6;
         setup[3] = 0;
-        if (classify(setup.data(), true).ok) return 7;
+        if (!classify(setup.data(), true).ok) return 7;
     }
     std::cout << admitted << " exact blend equations; " << tested
               << " channel cases; CT24 DATE color/depth veto preserved\n";
@@ -67,7 +61,7 @@ int main() {
 
 
 class CT24Blend(unittest.TestCase):
-    def test_scene_blend(self):
+    def test_fixed_function_equations_and_destination_alpha_veto(self):
         cpp = HW.read_text()
         begin = cpp.index("enum Factor {")
         end = cpp.index("struct Rect {", begin)

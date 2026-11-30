@@ -3,10 +3,6 @@ import subprocess
 ROOT=Path(__file__).resolve().parents[3]
 def test_real_presentation_config(tmp_path):
     launcher=(ROOT/'native/port_launcher.cpp').read_text()
-    assert '{L"--present-mode", L"present_mode"}' in launcher
-    assert '{L"--frame-latency", L"frame_latency"}' in launcher
-    assert 'at1_player_settings::presentation_environment(settings)' in launcher
-    assert 'p.environment.insert(presentation.begin(),presentation.end());' in launcher
     envsource=launcher[launcher.index('bool replaced_environment('):launcher.index('void mkdir_owned(')]
     install_start=launcher.index('    const auto inherited = current_environment();')
     install=launcher[install_start:launcher.index('    require(SetCurrentDirectoryW(',install_start)]
@@ -67,7 +63,3 @@ int main(int argc,char**argv){
     src=tmp_path/'check.cpp';src.write_text(code.replace('/*ENVIRONMENT*/',envsource).replace('/*INSTALL*/',install));exe=tmp_path/'check'
     subprocess.run(['g++','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(ROOT/'native'),str(src),'-o',str(exe)],check=True)
     subprocess.run([str(exe),str(tmp_path/'player.ini')],check=True)
-
-def test_canonical_settings_owner():
-    assert (ROOT/'native/at1_player_settings.hpp').is_file()
-    assert not (ROOT/'upstream/runtime/host/at1_player_settings.hpp').exists()

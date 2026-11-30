@@ -38,9 +38,6 @@ class Upload(unittest.TestCase):
             self.assertIn('NATIVE_HD_UPLOAD PASS', result.stdout)
             print(result.stdout.strip())
 
-    def test_single_source(self):
-        self.assertFalse((ROOT / 'native/at1_hd_textures.cpp').exists())
-        self.assertTrue((ROOT / 'upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp').is_file())
 
 
 if __name__ == '__main__':

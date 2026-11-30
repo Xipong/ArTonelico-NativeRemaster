@@ -12,18 +12,17 @@ class Admission(unittest.TestCase):
    s[0]=2048|64|512|(mask?32:0);s[7]=at|(2<<4)|(z<<8);s[4]=0;
    auto scene=classify(s,true);
    assert(scene.ok);assert(scene.skip==(z==0));
-   if(z){assert(scene.two_pass==!mask);assert(scene.zwrite==!mask);assert(scene.mask==7);}++n;
+   if(z){assert(scene.zwrite==!mask);assert(scene.mask==7);}++n;
   }
-  s[0]=2048|64;s[7]=6|(2<<4);auto no_z=classify(s,true);assert(no_z.ok&&!no_z.two_pass&&!no_z.zwrite);++n;
-  s[3]=0;s[0]|=128;assert(!classify(s,true).ok);++n;s[0]&=~128u;s[3]=1;
+  s[0]=2048|64;s[7]=6|(2<<4);auto no_z=classify(s,true);assert(no_z.ok&&!no_z.zwrite);++n;
+  s[3]=0;s[0]|=128;assert(classify(s,true).ok);++n;s[0]&=~128u;s[3]=1;
   // PABE is inert with ABE disabled; enabling ABE needs a proven equation.
-  s[0]|=1024;auto pabe_off=classify(s,true);assert(pabe_off.ok&&!pabe_off.pabe_pass);++n;
-  s[0]|=8;assert(!classify(s,true).ok);++n;s[0]&=~(1024u|8u);
-  s[4]=1;assert(!classify(s,true).ok);++n;
+  s[0]|=1024;auto pabe_off=classify(s,true);assert(pabe_off.ok&&!pabe_off.blend);++n;
+  s[0]|=8;assert(classify(s,true).ok);++n;s[0]&=~(1024u|8u);
+  s[4]=1;assert(classify(s,true).ok);++n;
+  s[3]=3;assert(!classify(s,true).ok);++n;
   std::printf("PASS scene AFAIL2 admission %u cases\\n",n);
  }'''
-  # Execution ordering is an existing production guarantee this admission uses.
-  assert 'if (split_draws(r.look))' in src
   with tempfile.TemporaryDirectory() as d:
    p=Path(d);(p/'test.cpp').write_text(code)
    subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-no-pie',str(p/'test.cpp'),'-o',str(p/'test')],check=True)

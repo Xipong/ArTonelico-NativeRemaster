@@ -40,14 +40,14 @@ def main():
                PS2_GPU_FALLBACK='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0', PS2_DECODE_CACHE='0',
                AT1_NATIVE_SNAPSHOT_COMPARE_QA='1')  # compare the two snapshot pipelines, not attachment depth
     reference, optimized = out / 'split.rgba-z32-f32', out / 'fused.rgba-z32-f32'
-    for image, draws, settings in ((reference, '2', {'AT1_NATIVE_SPLIT_AFAIL_QA': '1'}), (optimized, '1', {})):
-        result = subprocess.run([binary, image, draws], env=env | settings, capture_output=True, text=True, timeout=120)
+    for image, settings in ((reference, {'AT1_NATIVE_SPLIT_AFAIL_QA': '1'}), (optimized, {})):
+        result = subprocess.run([binary, image], env=env | settings, capture_output=True, text=True, timeout=120)
         if result.returncode or 'Validation Error' in result.stderr:
             raise RuntimeError(f'{image.name} exit {result.returncode}\n{result.stdout}{result.stderr}')
         print(result.stdout, end='', flush=True)
     if reference.read_bytes() != optimized.read_bytes():
         raise RuntimeError('split and optimized RGBA8, R32Uint, or Depth32Float differ bitwise')
-    print('PASS native integer AFAIL split → fused: 2 → 1 actual WGPU draws per shape, all three planes bitwise equal')
+    print('PASS native integer AFAIL: split and default paths match the independent oracle and each other in all three planes')
 
 
 if __name__ == '__main__':

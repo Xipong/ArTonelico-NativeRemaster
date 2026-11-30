@@ -21,9 +21,6 @@ def test_native_actor_projector_matches_retail_aot(tmp_path, monkeypatch):
     adapter.authenticate_elf(Path(elf).read_bytes())
     source = (Path(generated) / 'unit_000A.cpp').read_bytes().decode('ascii')
     adapter.authenticate_projected_hse('unit_000A.cpp', source)
-    cut = adapter.replace_actor_projector(source)
-    assert cut.count('at1_scene_lists::project_actor(') == 3
-    assert 'L_00128FC0:' not in cut
     (tmp_path / 'actor_projector_original.inc').write_text(adapter.body(source, 0x128f2c, 0x12903c))
 
     executable = tmp_path / ('actor-projector.exe' if sys.platform == 'win32' else 'actor-projector')

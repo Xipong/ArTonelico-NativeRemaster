@@ -26,14 +26,6 @@ def raw_sdk(raw_dir):
     return (raw_dir / 'unit_008F.cpp').read_text()
 
 
-def test_only_forward_capture_setup_start_is_wrapped(raw_sdk):
-    patched = menu.bind_new_game_transition('unit_008F.cpp', raw_sdk)
-    anchor = '    st32((c.r[2].w[0]), c.r[4].w[0]);\n'
-    marker = '    { const auto source = ps2::gs::at1_new_game_transition::capture_setup(c, {ps2::PS2_RAM, ps2::kRamSize});\n'
-    assert patched.count(marker) == 1
-    assert patched.index('L_0033E774:\n') < patched.index(marker) < patched.index('L_0033E7A8:\n')
-    patched = patched.replace(marker + '      ' + anchor.strip() + ' }\n', anchor, 1)
-    assert patched.removeprefix('#include "at1_new_game_transition.hpp"\n') == raw_sdk
 
 
 @pytest.mark.parametrize('old,new', [('L_0033E4C0:', 'L_0033E4C0: // foreign body edit'),

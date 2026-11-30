@@ -51,6 +51,9 @@ struct ReplacementKey {
     // Old -r<hex64> pack filenames need NOT be renamed: the index maps them here.
     std::string lookup_name() const {
         std::ostringstream out;
+        // A failed allocation must not publish a truncated key as a valid
+        // cached identity. Let the caller retry the complete lookup.
+        out.exceptions(std::ios::badbit | std::ios::failbit);
         out << std::hex << tex0_hash;
         if (has_palette(bits & 63)) out << '-' << clut_hash;
         if (region_width || region_height)

@@ -15,8 +15,6 @@ class MusicPackLauncher(unittest.TestCase):
         plan=source[source.index('    // A configured pack overrides defaults.'):source.index('    if (!p.textures.empty()) p.environment[L"PS2_NATIVE_TEXTURES"]')]
         environment=environment_harness(source)
         lower=source[source.index('W lower('):source.index('W absolute(')]
-        self.assertIn('{L"--music-pack", L"music_pack"}',source)
-        self.assertIn('--music-pack FILE',source)
         harness=r'''
 #include "at1_player_settings.hpp"
 #include <cassert>

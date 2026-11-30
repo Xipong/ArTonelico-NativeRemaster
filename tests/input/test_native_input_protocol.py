@@ -1,9 +1,8 @@
-"""ABI and staged host-header closure; no SDL/game dependencies or input policy."""
+"""Pointer actions, context retirement and exported-source delivery."""
 from pathlib import Path
 import os
 import hashlib
 import json
-import re
 import shlex
 import shutil
 import subprocess
@@ -17,62 +16,80 @@ sys.path.insert(0,str(ROOT/'tools'))
 import package_port
 
 
-def test_value_abi_and_isolated_host_header_closure(tmp_path):
-    staged_host=tmp_path/'host';staged_host.mkdir()
-    for name in ('native_input_protocol.hpp','desktop_pointer.hpp','native_input_coordinates.hpp'):
-        shutil.copyfile(HOST/name,staged_host/name)
-    geometry=tmp_path/'runtime/include/native_input_geometry.hpp';geometry.parent.mkdir(parents=True)
-    shutil.copyfile(ROOT/'upstream/runtime/runtime/include/native_input_geometry.hpp',geometry)
-    shutil.copyfile(ROOT/'tests/input/native_input_protocol_legacy.hpp',tmp_path/'legacy.hpp')
-    fields={
-      'DragRegion':['target','bounds'],
-      'Surface':['kind','generation','frame','can_advance','can_cancel','can_adjust','drag_owner','drag_regions'],
-      'PointerCommand':['action','generation','frame','x','y','presented_frame','gesture','target'],
-      'PointerResult':['owned','buttons','generation'],
+def test_pointer_commands_roundtrip_and_retire_on_context_change(tmp_path):
+    source = tmp_path / 'protocol.cpp'
+    source.write_text(r'''
+#include "desktop_pointer.hpp"
+#include <cassert>
+#include <vector>
+using namespace desktop_input;
+int main() {
+    PointerBridge bridge;
+    HostEnvironment environment{};
+    environment.published = environment.focused = true;
+    environment.viewport_revision = 7;
+    bridge.publish_environment(environment);
+    Surface surface{};
+    surface.kind = SurfaceKind::menu;
+    surface.generation = 17;
+    surface.frame = 40;
+    surface.can_cancel = surface.can_adjust = true;
+    bridge.publish(surface);
+    PointerCommand command{};
+    auto clicked = bridge.click(41, 12000, 34000, false);
+    assert(clicked.owned && !clicked.buttons);
+    assert(bridge.take(41, surface.generation, command));
+    assert(command.action == PointerAction::activate);
+    assert(command.x == 12000 && command.y == 34000);
+    assert(command.frame == 41 && command.presented_frame == 40);
+    assert(command.generation == surface.generation);
+    assert(!bridge.take(41, surface.generation, command));
+    for (int direction : {-1, 1}) {
+        bridge.wheel(41, 5000, 6000, direction);
+        assert(bridge.take(41, surface.generation, command));
+        assert(command.action == (direction < 0 ? PointerAction::decrement : PointerAction::increment));
+        assert(command.x == 5000 && command.y == 6000);
     }
-    code='#include "native_input_protocol.hpp"\n#include "legacy.hpp"\n#include <cstddef>\n#include <type_traits>\n'
-    for t,names in fields.items():
-        comparison='>=' if t=='Surface' else '=='
-        code+=f'static_assert(sizeof(desktop_input::{t}){comparison}sizeof(original_input::{t}));\n'
-        code+=f'static_assert(alignof(desktop_input::{t})==alignof(original_input::{t}));\n'
-        code+=f'static_assert(std::is_standard_layout_v<desktop_input::{t}> && std::is_trivially_copyable_v<desktop_input::{t}> && std::is_aggregate_v<desktop_input::{t}>);\n'
-        for n in names:code+=f'static_assert(offsetof(desktop_input::{t},{n})==offsetof(original_input::{t},{n}));\n'
-    code+='static_assert(offsetof(desktop_input::Surface,space)>=sizeof(original_input::Surface));\n'
-    code+='static_assert(desktop_input::Surface{}.space==desktop_input::PointerSpace::source_scene);\n'
-    code+='static_assert(offsetof(desktop_input::Surface,geometry_serial)>=sizeof(original_input::Surface));\n'
-    code+='static_assert(desktop_input::Surface{}.geometry_serial==0 && desktop_input::Surface{}.geometry_image==0);\n'
-    for t,names in {'SurfaceKind':['none','dialogue','menu'],'PointerAction':['activate','cancel','increment','decrement','position']}.items():
-        code+=f'static_assert(std::is_same_v<std::underlying_type_t<desktop_input::{t}>,std::underlying_type_t<original_input::{t}>>);\n'
-        for n in names:code+=f'static_assert(int(desktop_input::{t}::{n})==int(original_input::{t}::{n}));\n'
-    # Queue policy remains in the existing transport. Compile from staged headers
-    # only; no repository include paths may silently supply missing dependencies.
-    code+='static_assert(std::is_standard_layout_v<desktop_input::HostEnvironment> && std::is_trivially_copyable_v<desktop_input::HostEnvironment>);\n'
-    code+='#include "desktop_pointer.hpp"\nint main(){desktop_input::PointerBridge bridge;bridge.clear();return 0;}\n'
-    source=tmp_path/'contract.cpp';source.write_text(code)
-    binary=tmp_path/'contract'
-    subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-Wall','-Wextra','-Werror','-pthread','-I'+str(staged_host),str(source),'-o',str(binary)],check=True,timeout=30,cwd=tmp_path)
-    subprocess.run([str(binary)],check=True,timeout=10)
-
-
-def test_source_command_values_and_surface_prefix_remain_unchanged():
-    # Frozen command ABI/defaults from desktop_pointer.hpp blob457def46.
-    # Surface gains a tagged host-only tail; source consumers retain the exact
-    # PointerCommand, result and original aggregate prefix.
-    legacy=(ROOT/'tests/input/native_input_protocol_legacy.hpp').read_text().split('namespace original_input {\n',1)[1].rsplit('}\n',1)[0]
-    current=(HOST/'native_input_protocol.hpp').read_text().split('namespace desktop_input {\n',1)[1].rsplit('} // namespace desktop_input\n',1)[0]
-    def declaration(source,name):
-        source=re.sub(r'//[^\n]*','',source)
-        start=re.search(r'\b(?:struct|enum class)\s+'+name+r'\b',source).start()
-        opening=source.index('{',start);depth=0
-        for end in range(opening,len(source)):
-            depth+=(source[end]=='{')-(source[end]=='}')
-            if not depth:return re.sub(r'\s+','',source[start:end+1])
-        raise AssertionError('unclosed value declaration')
-    for name in ('SurfaceKind','PointerAction','DragRegion','PointerCommand','PointerResult'):
-        assert declaration(current,name)==declaration(legacy,name)
-    surface=declaration(current,'Surface').replace('PointerSpacespace{PointerSpace::source_scene};','').replace('boolworld_pick{};','').replace('std::uint64_tgeometry_serial{},geometry_image{};','')
-    assert surface==declaration(legacy,'Surface')
-    assert "external" not in current.split("struct HostEnvironment",1)[1]
+    // Cancel replaces pending activation; the old action cannot leak afterwards.
+    bridge.click(41, 12000, 34000, false);
+    bridge.click(41, 1000, 2000, true);
+    assert(bridge.take(41, surface.generation, command));
+    assert(command.action == PointerAction::cancel);
+    assert(!bridge.take(41, surface.generation, command));
+    // Deferred delivery obeys the same context checks as synchronous delivery.
+    std::vector<PointerDispatch> delayed;
+    bridge.set_event_sink([&](const PointerDispatch &value) { delayed.push_back(value); });
+    bridge.click(41, 15000, 25000, false);
+    assert(delayed.size() == 1);
+    assert(bridge.submit(delayed.back(), 41));
+    assert(bridge.take(41, surface.generation, command));
+    assert(command.action == PointerAction::activate && command.x == 15000);
+    bridge.click(41, 16000, 26000, false);
+    environment.focused = false;
+    bridge.publish_environment(environment);
+    assert(!bridge.submit(delayed.back(), 41));
+    assert(!bridge.take(41, surface.generation, command));
+    environment.focused = true;
+    bridge.publish_environment(environment);
+    assert(!bridge.submit(delayed.back(), 41)); // regaining focus cannot revive a click
+    bridge.publish(surface);
+    bridge.click(41, 17000, 27000, false);
+    const auto previous = delayed.back();
+    ++environment.viewport_revision;
+    bridge.publish_environment(environment);
+    bridge.publish(surface);
+    assert(!bridge.submit(previous, 41));
+    bridge.click(41, 18000, 28000, false);
+    assert(!bridge.submit(delayed.back(), 44)); // stale source event
+    bridge.clear();
+    assert(!bridge.submit(delayed.back(), 41));
+}
+''')
+    binary = tmp_path / 'protocol'
+    subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20',
+                    '-Wall', '-Wextra', '-Werror', '-pthread', '-I' + str(HOST),
+                    str(source), '-o', str(binary)], check=True, timeout=30)
+    subprocess.run([str(binary)], check=True, timeout=10)
 
 
 def test_source_package_collector_preserves_new_host_dependency(tmp_path):
@@ -102,71 +119,71 @@ def load_consumer(path):
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module);return module
 
 
-def stage_consumer_sources(tmp_path,current):
-    project=tmp_path/'project';runtime=project/'upstream/runtime'
-    for name in ('host/window.cpp','host/keymap.cpp','host/keymap.hpp','host/desktop_input.hpp','host/native_snapshot.hpp','host/at1_host_input.hpp','host/at1_cursor.hpp','runtime/src/hw.cpp','runtime/src/kernel.cpp','runtime/src/system.cpp','runtime/src/dispatch.cpp','runtime/src/os.cpp','runtime/src/quick_keys.inc','runtime/include/example.hpp'):
-        p=runtime/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_text('// isolated receipt input\n')
-    for path in (EE_CONSUMER,WIN32_CONSUMER,'tests/ee_hotload.cpp','tests/ee_hotload_stubs.cpp',
-                 'tests/ee_pending_gcc.hpp','tests/desktop_input_win32.cpp'):
-        p=project/path;p.parent.mkdir(parents=True,exist_ok=True);p.write_text('// isolated receipt input\n')
-    (project/'native').mkdir();(project/'native/at1_input_prompts.hpp').write_text('// input prompt fixture\n')
-    (runtime/'host/desktop_pointer.hpp').write_bytes((HOST/'desktop_pointer.hpp').read_bytes() if current else b'// historical self-contained transport\n')
-    if current:
-        for name in ('native_input_protocol.hpp','native_input_coordinates.hpp'):
-            (runtime/'host'/name).write_bytes((HOST/name).read_bytes())
-        (runtime/'runtime/include/native_input_geometry.hpp').write_bytes((ROOT/'upstream/runtime/runtime/include/native_input_geometry.hpp').read_bytes())
+def stage_consumer_sources(tmp_path):
+    project=tmp_path/'project'
+    runtime=project/'upstream/runtime'
+    # Keep the fixture's actual dependency graph current. It exercises the
+    # receipt author; compiler and Win32 execution remain controlled endpoints.
+    for directory in ('native','upstream/runtime/host','upstream/runtime/runtime/include',
+                      'upstream/runtime/runtime/src','upstream/runtime/engine/include'):
+        shutil.copytree(ROOT/directory,project/directory)
+    for relative in (EE_CONSUMER,WIN32_CONSUMER,Path('tests/ee_hotload.cpp'),
+                     Path('tests/ee_hotload_stubs.cpp'),Path('tests/ee_pending_gcc.hpp'),
+                     Path('tests/desktop_input_win32.cpp')):
+        target=project/relative;target.parent.mkdir(parents=True,exist_ok=True)
+        target.write_bytes((ROOT/relative).read_bytes())
     return project,runtime
 
 
-def test_actual_ee_receipt_source_inventory(tmp_path):
+def test_actual_ee_receipt_tracks_inputs_and_refuses_missing_dependency(tmp_path):
     from types import SimpleNamespace
-    # Execute the original consumer, with only its compiler/executable boundary
-    # replaced. This proves metadata flow, not EE gameplay or compilation.
+    import pytest
     consumer=load_consumer(EE_CONSUMER)
-    for current in (False,True):
-        base=tmp_path/str(current);project,runtime=stage_consumer_sources(base,current)
-        out=base/'out';out.mkdir()
-        with patch.object(consumer,'__file__',str(project/EE_CONSUMER)), patch.dict(os.environ,{'AT1_RUNTIME':str(runtime),'CXX':'fake-cxx'},clear=True), patch.object(consumer.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='hot-load cache: 0 failed',stderr='')) as run:
+    project,runtime=stage_consumer_sources(tmp_path)
+    out=tmp_path/'out';out.mkdir()
+    with patch.object(consumer,'__file__',str(project/EE_CONSUMER)), patch.dict(os.environ,{'AT1_RUNTIME':str(runtime),'CXX':'fake-cxx'},clear=True), patch.object(consumer.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='hot-load cache: 0 failed',stderr='')) as run:
+        for relative in ('host/native_input_protocol.hpp','runtime/include/native_input_geometry.hpp'):
+            dependency=runtime/relative
             consumer.test_ee_hotload(out)
-            receipt=json.loads((out/'ee-hotload.json').read_text())
-            key=str(runtime/'host/native_input_protocol.hpp')
-            assert (key in receipt['sources'])==current
-            if current:assert receipt['sources'][key]==hashlib.sha256((runtime/'host/native_input_protocol.hpp').read_bytes()).hexdigest()
-            geometry=runtime/'runtime/include/native_input_geometry.hpp'
-            assert (str(geometry) in receipt['sources'])==current
-            if current:assert receipt['sources'][str(geometry)]==hashlib.sha256(geometry.read_bytes()).hexdigest()
-            assert len(run.call_args_list)==2
-            if current:
-                import pytest
-                for required in (runtime/'host/native_input_protocol.hpp',geometry):
-                    original=required.read_bytes();required.unlink()
-                    with pytest.raises(FileNotFoundError):consumer.test_ee_hotload(out)
-                    assert len(run.call_args_list)==2 # refused before compiler boundary
-                    required.write_bytes(original)
+            before=json.loads((out/'ee-hotload.json').read_text())
+            original=dependency.read_bytes()
+            dependency.write_bytes(original+b'\n// changed source input\n')
+            consumer.test_ee_hotload(out)
+            changed=json.loads((out/'ee-hotload.json').read_text())
+            assert changed['sources'][str(dependency)]==hashlib.sha256(dependency.read_bytes()).hexdigest()
+            assert changed['sources']!=before['sources']
+            dependency.unlink();run.reset_mock()
+            with pytest.raises(FileNotFoundError):consumer.test_ee_hotload(out)
+            run.assert_not_called()
+            dependency.write_bytes(original)
 
 
-def test_actual_win32_receipt_source_inventory(tmp_path):
+def check_win32_receipt_dependencies(tmp_path, dependencies):
     from types import SimpleNamespace
+    import pytest
     consumer=load_consumer(WIN32_CONSUMER)
-    for current in (False,True):
-        base=tmp_path/str(current);project,runtime=stage_consumer_sources(base,current)
-        sdk=base/'sdk';sdl=sdk/'ps2-native-deps/windows-x64/sdl2/bin';sdl.mkdir(parents=True);(sdl/'SDL2.dll').write_bytes(b'fixture-not-executable')
-        out=base/'out';out.mkdir();(out/'desktop-input.exe').write_bytes(b'fixture-not-executable')
-        environment={'AGENT_OUT_DIR':str(out),'AGENT_RUN_DIR':str(out)}
-        with patch.object(consumer,'__file__',str(project/WIN32_CONSUMER)), patch.dict(os.environ,environment,clear=True), patch.object(sys,'argv',[WIN32_CONSUMER.name,'--runtime',str(runtime),'--sdk-root',str(sdk)]), patch.object(consumer,'winpath',side_effect=lambda p:str(p)), patch.object(consumer.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='',stderr='')) as run:
+    project,runtime=stage_consumer_sources(tmp_path)
+    sdk=tmp_path/'sdk';sdl=sdk/'ps2-native-deps/windows-x64/sdl2/bin';sdl.mkdir(parents=True)
+    (sdl/'SDL2.dll').write_bytes(b'fixture native-library endpoint')
+    out=tmp_path/'out';out.mkdir();(out/'desktop-input.exe').write_bytes(b'fixture executable endpoint')
+    environment={'AGENT_OUT_DIR':str(out),'AGENT_RUN_DIR':str(out)}
+    with patch.object(consumer,'__file__',str(project/WIN32_CONSUMER)), patch.dict(os.environ,environment,clear=True), patch.object(sys,'argv',[WIN32_CONSUMER.name,'--runtime',str(runtime),'--sdk-root',str(sdk)]), patch.object(consumer,'winpath',side_effect=str), patch.object(consumer.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='',stderr='')) as run:
+        for relative in dependencies:
+            dependency=runtime/relative
             assert consumer.main()==0
-            receipt=json.loads((out/'desktop-input-receipt.json').read_text())
-            key=str(runtime/'host/native_input_protocol.hpp')
-            assert (key in receipt['sources'])==current
-            if current:assert receipt['sources'][key]==hashlib.sha256((runtime/'host/native_input_protocol.hpp').read_bytes()).hexdigest()
-            geometry=runtime/'runtime/include/native_input_geometry.hpp'
-            assert (str(geometry) in receipt['sources'])==current
-            if current:assert receipt['sources'][str(geometry)]==hashlib.sha256(geometry.read_bytes()).hexdigest()
-            assert len(run.call_args_list)==3
-            if current:
-                import pytest
-                for required in (runtime/'host/native_input_protocol.hpp',geometry):
-                    original=required.read_bytes();required.unlink()
-                    with pytest.raises(FileNotFoundError):consumer.main()
-                    assert len(run.call_args_list)==3
-                    required.write_bytes(original)
+            before=json.loads((out/'desktop-input-receipt.json').read_text())
+            assert before['status']=='passed'
+            original=dependency.read_bytes()
+            dependency.write_bytes(original+b'\n// changed source input\n')
+            assert consumer.main()==0
+            changed=json.loads((out/'desktop-input-receipt.json').read_text())
+            assert changed['sources'][str(dependency)]==hashlib.sha256(dependency.read_bytes()).hexdigest()
+            assert changed['sources']!=before['sources']
+            dependency.unlink();run.reset_mock()
+            with pytest.raises(FileNotFoundError):consumer.main()
+            run.assert_not_called()
+            dependency.write_bytes(original)
+
+
+def test_actual_win32_receipt_tracks_protocol_inputs(tmp_path):
+    check_win32_receipt_dependencies(tmp_path,('host/native_input_protocol.hpp','runtime/include/native_input_geometry.hpp'))

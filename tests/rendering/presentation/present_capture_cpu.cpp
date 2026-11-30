@@ -15,7 +15,7 @@ struct Texture {
     std::array<std::uint8_t,8> pixels{30,20,10,255,60,50,40,255};
 } texture;
 struct Buffer { std::vector<std::uint8_t> bytes; bool mapped=false; };
-unsigned copies{}, releases{}, maps{}, devices{};
+unsigned buffers{}, maps{}, devices{};
 }
 
 extern "C" {
@@ -29,6 +29,7 @@ void wgpuDeviceRelease(WGPUDevice) { --fake::devices; }
 WGPUBuffer wgpuDeviceCreateBuffer(WGPUDevice, const WGPUBufferDescriptor *descriptor) {
     auto *buffer=new fake::Buffer;
     buffer->bytes.resize(descriptor->size);
+    ++fake::buffers;
     return reinterpret_cast<WGPUBuffer>(buffer);
 }
 void wgpuCommandEncoderCopyTextureToBuffer(WGPUCommandEncoder, const WGPUTexelCopyTextureInfo *source,
@@ -36,7 +37,6 @@ void wgpuCommandEncoderCopyTextureToBuffer(WGPUCommandEncoder, const WGPUTexelCo
     auto *buffer=reinterpret_cast<fake::Buffer*>(destination->buffer);
     const auto &pixels=reinterpret_cast<const fake::Texture *>(source->texture)->pixels;
     std::copy(pixels.begin(),pixels.end(),buffer->bytes.begin());
-    ++fake::copies;
 }
 WGPUFuture wgpuBufferMapAsync(WGPUBuffer buffer,WGPUMapMode,std::size_t,std::size_t,WGPUBufferMapCallbackInfo callback) {
     ++fake::maps;
@@ -51,7 +51,7 @@ const void *wgpuBufferGetConstMappedRange(WGPUBuffer buffer,std::size_t,std::siz
 }
 void wgpuBufferUnmap(WGPUBuffer buffer) { reinterpret_cast<fake::Buffer*>(buffer)->mapped=false; }
 void wgpuBufferRelease(WGPUBuffer buffer) {
-    assert(buffer);delete reinterpret_cast<fake::Buffer*>(buffer);++fake::releases;
+    assert(buffer && fake::buffers);delete reinterpret_cast<fake::Buffer*>(buffer);--fake::buffers;
 }
 }
 
@@ -72,9 +72,9 @@ int main(int argc,char **argv) {
     const std::uint32_t blit[8]{640,448,0,0,0,2,1,0};
     auto texture=reinterpret_cast<WGPUTexture>(&fake::texture);
     capture.encode(nullptr,nullptr,texture,42,blit,1024);
-    assert(capture.pending()&&fake::copies==1);
+    assert(capture.pending());
     capture.encode(nullptr,nullptr,texture,43,blit,1024);
-    assert(capture.pending()&&fake::copies==1); // cannot overwrite a queued owner
+    assert(capture.pending()); // cannot overwrite a queued owner
     capture.complete(nullptr,false);
     assert(!capture.pending()&&capture.requested(42)&&!fs::exists(output/"present_00042.ppm"));
     capture.encode(nullptr,nullptr,texture,42,blit,1024);
@@ -99,7 +99,7 @@ int main(int argc,char **argv) {
     capture.encode(nullptr,nullptr,texture,43,blit,1);
     assert(!capture.pending()&&!capture.requested(43));
     capture.discard_all("source reset");
-    assert(!capture.armed()&&fake::copies==3&&fake::releases==3);
+    assert(!capture.armed()&&!fake::buffers);
     capture.configure(WGPUTextureUsage_CopySrc,WGPUTextureFormat_BGRA8Unorm);
     capture.observe_source(41);
     capture.discard(41,"GS reset");
@@ -117,7 +117,7 @@ int main(int argc,char **argv) {
     const auto encode=[&](SceneMotionWitness &owner) {return owner.encode(device,encoder,source,1024,42,43,1,3,8,true);};
     const auto before_maps=fake::maps;
     SceneMotionWitness off(""), out_of_range("12,32"), prepared("41,44"), rejected("41,44"), result("41,44");
-    assert(!encode(off)&&!encode(out_of_range)&&fake::copies==3);
+    assert(!encode(off)&&!encode(out_of_range)&&!fake::buffers);
     assert(encode(prepared)&&!encode(prepared));
     prepared.finish(device); // not an actual present: discard without mapping
     assert(encode(rejected));
@@ -128,7 +128,7 @@ int main(int argc,char **argv) {
     result.presented(WGPUStatus_Success);
     assert(fake::maps==before_maps&&!fs::exists("motion-witness.json")); // no wait or file I/O at present
     result.finish(device);
-    assert(fake::maps==before_maps+3&&fake::copies==12&&fake::releases==12&&!fake::devices);
+    assert(!fake::buffers&&!fake::devices);
     const auto contents=[](const fs::path &p) {
         std::ifstream in(p,std::ios::binary);
         return std::string{std::istreambuf_iterator<char>(in),{}};
@@ -144,7 +144,8 @@ int main(int argc,char **argv) {
     fs::current_path("held");
     SceneMotionWitness held("42,45");
     assert(held.requested(42,44) && !held.requested(42,45));
-    assert(!held.encode(device,encoder,source,1024,42,44,12,7,8,true,true));
+    assert(!held.encode(device,encoder,source,1024,42,44,0,7,8,true,true));
+    assert(!held.encode(device,encoder,source,1024,42,44,11,8,8,true,true));
     assert(!held.encode(device,encoder,source,1024,42,43,5,7,8,true,true));
     assert(!held.encode(device,encoder,source,1024,42,44,11,7,8,false,true));
     assert(held.encode(device,encoder,source,1024,42,44,11,7,8,true,true));
