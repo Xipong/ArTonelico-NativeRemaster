@@ -15,7 +15,7 @@ struct Range {
 enum class Proof : unsigned {
     actor, portrait, encounter_tint, encounter_layout, encounter_packet, hse_owner, hse_dma,
     shop_list, shop_preview, shop_footer, battle_stats_font, battle_burst_font,
-    adx_pair, adx_stereo_pair, adx_mono_block, adx_stereo_block, count,
+    adx_pair, adx_stereo_pair, adx_mono_block, adx_stereo_block, display_source, count,
 };
 static_assert(static_cast<unsigned>(Proof::count) <= 32);
 struct BoundRange {
@@ -23,6 +23,7 @@ struct BoundRange {
     Proof proof;
 };
 inline constexpr BoundRange code_ranges[] = {
+    {{0x106320, 0x10694c}, Proof::display_source},
     {{0x10694c, 0x106a0c}, Proof::hse_dma},
     {{0x114914, 0x114a04}, Proof::encounter_packet},
     {{0x11660c, 0x116668}, Proof::encounter_tint},
@@ -31,10 +32,14 @@ inline constexpr BoundRange code_ranges[] = {
     {{0x126328, 0x126f18}, Proof::hse_dma},
     {{0x127a88, 0x1287d8}, Proof::actor},
     {{0x128f2c, 0x12903c}, Proof::actor},
+    {{0x183cfc, 0x183d30}, Proof::display_source},
     {{0x18bb2c, 0x18bb80}, Proof::portrait},
     {{0x1af380, 0x1af3ec}, Proof::actor},
     {{0x1b5034, 0x1b52c0}, Proof::actor},
     {{0x1db6e8, 0x1db800}, Proof::hse_owner},
+    {{0x33cff0, 0x33d190}, Proof::display_source},
+    {{0x33d2a8, 0x33d9d0}, Proof::display_source},
+    {{0x33ec78, 0x33f350}, Proof::display_source},
     {{0x3bfe58, 0x3bff7c}, Proof::adx_mono_block},
     {{0x3bfeb8, 0x3bff68}, Proof::adx_pair},
     {{0x3c04e8, 0x3c0658}, Proof::adx_stereo_pair},
