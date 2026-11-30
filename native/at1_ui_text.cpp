@@ -135,6 +135,8 @@ struct PickupMessage {
 struct State {
     at1_text::Mode mode=at1_text::Mode::observe_only;bool attempted{},configured{},proportional{};
     std::uint32_t base{},pool_offset{},elf_end{};Bytes blob,font;std::vector<Target> targets;
+    std::filesystem::path admitted_package;
+    at1_text::NativeFontConfig admitted_font;
     std::bitset<65536> original_glyphs;
     // The AT1UI01 prefix is immutable and keeps its wire order/row indices.
     // External generations reuse slots only in the independent suffix.
@@ -2124,6 +2126,8 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
                 require(at1_text::reserve_external_text_blob(state.blob,state.pool_offset,why),why.c_str());
             }
         }
+        state.admitted_package=package;
+        state.admitted_font=font;
         state.configured=true;return true;
     } catch(const std::exception &e) {
         error=e.what();state.configured=false;state.targets.clear();state.blob.clear();state.help_pages.clear();
@@ -2136,6 +2140,22 @@ bool configure(const std::filesystem::path &package,const std::filesystem::path 
 }
 std::span<const std::uint8_t> guest_blob() {return state.blob;}
 std::span<const char32_t> required_glyphs() {return state.glyphs;}
+bool cold_name_source(const std::filesystem::path &package, at1_text::Mode mode,
+                      const at1_text::NativeFontConfig &font) {
+    const auto &f=state.admitted_font;
+    return state.configured && !state.base && state.mode==mode &&
+        state.admitted_package==package && f.file==font.file && f.face==font.face &&
+        f.weight==font.weight && f.em==font.em && f.baseline==font.baseline &&
+        f.registration==font.registration && f.proportional==font.proportional;
+}
+std::optional<ColdNameRow> cold_name_row(std::uint32_t source) {
+    if (!state.configured || state.base) return {};
+    const auto i=indexed_row(state.static_sources,source);
+    if (i==state.targets.size()) return {};
+    const auto &row=state.targets[i];
+    if (row.external || !row.live) return {};
+    return ColdNameRow{row.original,row.target,row.format};
+}
 bool state_requires_cold_boot() {return state.configured && !state.targets.empty();}
 bool publish(std::uint32_t base,std::string &error) {
     error.clear();

@@ -123,7 +123,7 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
         if(package.empty())return true;
         require(mode==at1_text::Mode::present || mode==at1_text::Mode::observe_only,"name mode");
         require(at1_text::supports_elf(elf),"actual name ELF hash drift");
-        require(at1_ui_text::state_requires_cold_boot(),"configure the same UI package before names");
+        require(at1_ui_text::cold_name_source(package,mode,font),"configure the same UI package before names");
         for(const auto &w:words)require(word(elf,elf_offset(elf,w[0],4))==w[1],"name source instruction/data drift");
         for(const auto &n:names) {
             Name row;row.id=n[0];row.source=n[1];
@@ -133,24 +133,15 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
             auto so=elf_offset(elf,sprite+(row.id-1)*20,20);
             row.image.assign(elf.begin()+so,elf.begin()+so+20);state.rows.push_back(std::move(row));
         }
-        auto b=read(package);require(b.size()>=44 && std::equal(b.begin(),b.begin()+8,"AT1UI01\0"),"name UI package format");
-        // The UI owner validates the complete payload. Independently bind its
-        // executable identity and exact selected source rows, not equal contents.
-        constexpr std::array<std::uint8_t,32> digest{0x2f,0x0a,0x3f,0xe2,0xd1,0x05,0x74,0x66,0x0c,0xe2,0x01,0xce,0x67,0x0d,0x4f,0x6e,0x74,0x56,0x8e,0x15,0xbe,0x83,0xb9,0xd8,0x79,0xc5,0x8e,0x17,0x17,0xfa,0x5a,0x15};
-        require(std::equal(digest.begin(),digest.end(),b.begin()+8),"name package ELF binding");
-        const auto count=word(b,40);require(count>0 && count<=at1_ui_text::package_max_rows,"name UI row count");
-        std::size_t at=44;unsigned found=0;
-        for(unsigned i=0;i<count;++i) {
-            const auto off=word(b,at),ns=word(b,at+4),nt=word(b,at+8),flags=word(b,at+12);at+=16;
-            require(ns>0 && ns<=at1_ui_text::package_max_row_bytes && nt>0 && nt<=at1_ui_text::package_max_row_bytes &&
-                    at<=b.size() && std::uint64_t(ns)+nt<=b.size()-at,"name UI row bounds");
-            for(auto &row:state.rows)if(off==elf_offset(elf,row.source,row.original.size())) {
-                require(row.target.empty() && flags==0 && ns==row.original.size() && std::equal(row.original.begin(),row.original.end(),b.begin()+at),"name source row identity");
-                row.target.assign(b.begin()+at+ns,b.begin()+at+ns+nt);++found;
+        unsigned found=0;
+        for (auto &row:state.rows) {
+            if (const auto admitted=at1_ui_text::cold_name_row(row.source)) {
+                require(admitted->format==0 && std::ranges::equal(row.original,admitted->original),
+                        "name source row identity");
+                row.target.assign(admitted->target.begin(),admitted->target.end());
+                ++found;
             }
-            at+=std::size_t(ns)+nt;
         }
-        require(at==b.size() && found<=std::size(names),"name exact UI rows/EOF");
         // Names are an optional consumer of a valid UI package. A custom UI
         // subset or the retained fixed-grid mode must not become a boot error.
         // UI still authenticates the complete package; matched name identities
