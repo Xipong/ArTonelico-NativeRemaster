@@ -8,7 +8,7 @@
 
 namespace ps2::gs::queue {
 
-enum Type : std::uint32_t { kWrap, kGif, kGifReset, kReset, kSoftReset, kVblank, kPresent, kDownload, kVif1, kVif1Write, kVuReset, kState, kVuFence, kDownloadAsync, kPath3Idle, kNativeUi, kGifNative, kGifScene, kAuthoredScene, kAuthoredBand, kWorldScene, kWorldRetire, kWorldMaterial, kWorldUvResolve, kNativeDialogue, kScratchUpload };
+enum Type : std::uint32_t { kWrap, kGif, kGifReset, kReset, kSoftReset, kVblank, kPresent, kDownload, kVif1, kVif1Write, kVuReset, kState, kVuFence, kDownloadAsync, kPath3Idle, kNativeUi, kGifNative, kGifScene, kAuthoredScene, kAuthoredBand, kWorldScene, kWorldRetire, kWorldMaterial, kWorldUvResolve, kNativeDialogue, kScratchUpload, kVif1Capture };
 
 enum ScratchUpload : std::uint32_t { title_upload, movie_upload, tim2_setup, tim2_pixels };
 enum class Role { Emulation, Vu, Render };
