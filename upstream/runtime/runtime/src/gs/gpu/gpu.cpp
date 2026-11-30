@@ -7997,6 +7997,17 @@ bool select_palette(const scene_source::PaletteSource &source) {
 }
 
 void image_state(ps2::state::Stream &state) {
+    // The inherited native palette is a value in its own right. It can have
+    // defined entries from several retired source images, so serializing the
+    // current source registry (or rebuilding a fully valid physical CLUT)
+    // cannot reconstruct it. Keep its samples and validity with this owner.
+    bool has_palette=state.saving() && bool(g_image_palette);
+    std::array<std::uint32_t,512> palette{};
+    std::array<std::uint32_t,16> valid{};
+    if(has_palette) {
+        palette=g_image_palette->entries;
+        for(unsigned i=0;i<512;++i)if(g_image_palette->valid[i])valid[i/32]|=1u<<(i%32);
+    }
     auto images=state.saving() ? g_native_images.snapshot() : std::vector<owned_image::SavedImage>{};
     state.tag("images");
     state.vec(images,[&](auto &image) {
@@ -8008,8 +8019,19 @@ void image_state(ps2::state::Stream &state) {
            (std::uint64_t(image.layout.width)*image.layout.height*bits+7)/8!=image.pixels.size())
             throw std::runtime_error("invalid native image snapshot");
     });
+    state.pod(has_palette);
+    if(has_palette) {state.pod(palette);state.pod(valid);}
     if(state.loading()) {
         g_native_images.restore(images);g_image_bindings.clear();g_palette_views.clear();g_palette_selection.reset();
+        g_image_palette.reset();g_image_palette_dirty=false;
+        if(has_palette) {
+            std::bitset<512> mask;
+            for(unsigned i=0;i<512;++i)mask[i]=bool(valid[i/32]&(1u<<(i%32)));
+            g_image_palette=g_native_images.intern_palette(palette,mask);
+            // Only a subsequent unmigrated address consumer needs to copy
+            // these entries into the physical CLUT. Native views use the lease.
+            g_image_palette_dirty=true;
+        }
     }
 }
 

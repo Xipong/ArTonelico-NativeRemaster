@@ -157,6 +157,24 @@ void native_source_image_pixels() {
             }
             if(indexed)select_palette(3);
             draw(32,2,colors[2]);
+            if(indexed) {
+                if(native) {
+                    // Inherited palette values must survive independently of
+                    // their source image and the physical CLUT. Save, mutate,
+                    // then restore without any packed-memory checkpoint.
+                    need(gpu::select_palette(source.palette_source),"native inherited palette selection failed");
+                    ps2::state::Writer inherited;
+                    gpu::image_state(inherited);
+                    publish_palette(4,true);
+                    select_palette(4);
+                    need(gpu::select_palette(source.palette_source),"changed inherited palette selection failed");
+                    gpu::retire_images(palette_object);
+                    ps2::state::Reader restore(inherited.out.data(),inherited.out.size());
+                    gpu::image_state(restore);
+                    source.palette_source={};
+                }
+                draw(32,2,colors[2]);
+            }
             const auto actual=read();
             for(unsigned i=0;i<expected.size();++i) {
                 const unsigned at=6u*width+6u+i*24u;
