@@ -1023,6 +1023,15 @@ std::uint64_t native_texa(const owned_image::Texture &texture) {
     return (texture.texa&255u) | (std::uint64_t((texture.texa>>8)&255u)<<32) |
         (texture.aem ? 0x8000u : 0u);
 }
+bool native_shape(const Request &r,const owned_image::Texture &texture) {
+    const auto tw=std::uint32_t((r.tex0>>26)&15),th=std::uint32_t((r.tex0>>30)&15);
+    const auto &image=texture.images[0];
+    return texture.levels==1 && image && image->id && image->revision &&
+        image->format==((r.tex0>>20)&63u) && tw<=10 && th<=10 &&
+        texture.width>=(1u<<tw) && texture.height>=(1u<<th) &&
+        image->width>=texture.width && image->height>=texture.height &&
+        std::uint64_t(image->width)*image->height==image->samples.size();
+}
 }
 std::string Consumer::native_hash(const Request &r,const owned_image::Texture &texture) {
     const auto psm=std::uint32_t((r.tex0>>20)&63),tw=std::uint32_t((r.tex0>>26)&15),th=std::uint32_t((r.tex0>>30)&15);
@@ -1127,45 +1136,61 @@ SourceMatch Consumer::native_source_match(const Request &r,const owned_image::Te
 }
 std::shared_ptr<const Image> Consumer::lookup_native(const Request &r,const owned_image::Texture &texture,
                                                     std::string *computed_key) {
+    return lookup_native_selected(r,texture,computed_key,nullptr);
+}
+Consumer::NativeMemo &Consumer::native_memo(const Request &r,const owned_image::Texture &texture) {
+    NativeKey key{};
+    const auto identity=texture.key();
+    std::copy(identity.begin(),identity.end(),key.begin());
+    key[21]=((r.tex0>>20)&0x3fffu)|(std::uint64_t(r.mipmapped)<<14);
+    key[22]=r.clamp;
+    auto found=native_memo_.find(key);
+    if (found==native_memo_.end()) {
+        if (native_memo_.size()>=2048) native_memo_.clear();
+        found=native_memo_.try_emplace(key).first;
+    }
+    auto &memo=found->second;
+    // Registries can be replaced while retained materials stay alive.
+    // Numeric IDs alone cannot conflate two independent owner domains.
+    if (!same_native_owner(memo.image,texture.images[0]) || !same_native_owner(memo.palette,texture.palette)) {
+        memo={}; memo.image=texture.images[0]; memo.palette=texture.palette;
+    }
+    return memo;
+}
+SourceMatch Consumer::source_match_native(const Request &r,const owned_image::Texture &texture) {
+    if (!source_catalog_ || r.mipmapped || !native_shape(r,texture)) return {};
+    try {
+        auto &memo=native_memo(r,texture);
+        if (!memo.source_ready) {
+            memo.match=native_source_match(r,texture);
+            if (memo.match.status==SourceMatch::Status::unique_package_content)
+                memo.source_key="asset-"+memo.match.asset->asset_id.substr(4);
+            memo.source_ready=true;
+        }
+        return memo.match;
+    } catch (const std::bad_alloc &) { return {}; }
+}
+std::shared_ptr<const Image> Consumer::lookup_native_selected(const Request &r,const owned_image::Texture &texture,
+                                                             std::string *computed_key,bool *refused) {
+    if (refused) *refused=false;
     if (computed_key) computed_key->clear();
     if (!enabled_) return {};
     ++stats_.lookup;
     const bool try_compatible=computed_key || overrides_.may_have_compatible_key(r.tex0);
     const bool try_source=overrides_.source_keys();
     if (!try_compatible && !try_source) return {};
-    const auto tw=std::uint32_t((r.tex0>>26)&15),th=std::uint32_t((r.tex0>>30)&15);
-    const auto &image=texture.images[0];
-    if (texture.levels!=1 || !image || !image->id || !image->revision ||
-        image->format!=((r.tex0>>20)&63u) || tw>10 || th>10 ||
-        texture.width<(1u<<tw) || texture.height<(1u<<th) ||
-        image->width<texture.width || image->height<texture.height ||
-        std::uint64_t(image->width)*image->height!=image->samples.size()) {
+    if (!native_shape(r,texture)) {
         ++stats_.unsupported; ++stats_.reject; return {};
     }
     try {
-        NativeKey key{};
-        const auto identity=texture.key();
-        std::copy(identity.begin(),identity.end(),key.begin());
-        key[21]=((r.tex0>>20)&0x3fffu)|(std::uint64_t(r.mipmapped)<<14);
-        key[22]=r.clamp;
-        auto found=native_memo_.find(key);
-        if (found==native_memo_.end()) {
-            if (native_memo_.size()>=2048) native_memo_.clear();
-            found=native_memo_.try_emplace(key).first;
-        }
-        auto &memo=found->second;
-        // Registries can be replaced while retained materials stay alive.
-        // Numeric IDs alone cannot conflate two independent owner domains.
-        if (!same_native_owner(memo.image,image) || !same_native_owner(memo.palette,texture.palette)) {
-            memo={}; memo.image=image; memo.palette=texture.palette;
-        }
+        auto &memo=native_memo(r,texture);
         if (try_compatible && !memo.compatible_ready) {
             memo.key=native_hash(r,texture); memo.compatible_ready=true;
         }
         if (try_source && !memo.source_ready) {
-            const auto source=native_source_match(r,texture);
-            if (source.status==SourceMatch::Status::unique_package_content)
-                memo.source_key="asset-"+source.asset->asset_id.substr(4);
+            memo.match=native_source_match(r,texture);
+            if (memo.match.status==SourceMatch::Status::unique_package_content)
+                memo.source_key="asset-"+memo.match.asset->asset_id.substr(4);
             memo.source_ready=true;
         }
         if (computed_key) *computed_key=memo.key;
@@ -1173,8 +1198,9 @@ std::shared_ptr<const Image> Consumer::lookup_native(const Request &r,const owne
             if (try_compatible) ++stats_.reject;
             return {};
         }
-        return lookup_resolved(memo.key,memo.source_key,nullptr);
+        return lookup_resolved(memo.key,memo.source_key,refused);
     } catch (const std::bad_alloc &) {
+        if (refused) *refused=true;
         ++stats_.cache_pressure; ++stats_.reject; return {};
     }
 }
@@ -1449,6 +1475,106 @@ std::shared_ptr<const TextureSnapshot> Consumer::snapshot_region(const Request &
             result->art_profile=replacement->art_profile;
             result->pixels.reserve(std::size_t(width)*height);
             for (std::uint32_t y=0;y<height;++y) for (std::uint32_t x=0;x<width;++x)
+                result->pixels.push_back(decode_texel(*replacement,pixels.x+x,pixels.y+y));
+        }
+        if (status) *status=SnapshotStatus::ready;
+        return result;
+    } catch (const std::bad_alloc &) { return fail(SnapshotStatus::allocation_failure); }
+}
+std::shared_ptr<const TextureSnapshot> Consumer::snapshot_native(const Request &r,const owned_image::Texture &texture,
+                                                               SnapshotStatus *status) {
+    return snapshot_native_region(r,texture,nullptr,status);
+}
+std::shared_ptr<const TextureSnapshot> Consumer::snapshot_native(const Request &r,const owned_image::Texture &texture,
+                                                               TextureRect required,SnapshotStatus *status) {
+    return snapshot_native_region(r,texture,&required,status);
+}
+std::shared_ptr<const TextureSnapshot> Consumer::snapshot_native_region(const Request &r,const owned_image::Texture &texture,
+                                                                      const TextureRect *required,SnapshotStatus *status) {
+    const auto fail=[&](SnapshotStatus why)->std::shared_ptr<const TextureSnapshot> {
+        if (status) *status=why;
+        return {};
+    };
+    if (r.mipmapped || texture.levels!=1) return fail(SnapshotStatus::unsupported_mipmap);
+    const auto psm=std::uint32_t((r.tex0>>20)&63),cpsm=texture.palette_format;
+    const auto count=stream::palette_entries(psm);
+    if ((!count && psm!=0 && psm!=1 && psm!=2 && psm!=10) ||
+        (count && cpsm!=0 && cpsm!=1 && cpsm!=2 && cpsm!=10))
+        return fail(SnapshotStatus::unsupported_format);
+    const auto tw=std::uint32_t((r.tex0>>26)&15),th=std::uint32_t((r.tex0>>30)&15);
+    if (tw>10 || th>10) return fail(SnapshotStatus::invalid_dimensions);
+    if (!native_shape(r,texture)) return fail(SnapshotStatus::unknown_texel);
+    if (count && (!texture.palette || texture.palette_first>512u-count)) return fail(SnapshotStatus::invalid_palette);
+    const auto source_width=1u<<tw,source_height=1u<<th;
+    if (required && (!required->width || !required->height ||
+        required->x>=source_width || required->y>=source_height ||
+        required->width>source_width-required->x || required->height>source_height-required->y))
+        return fail(SnapshotStatus::invalid_region);
+    const auto ta0=texture.texa&255u,ta1=(texture.texa>>8)&255u;
+    const auto expand16=[&](std::uint32_t value) {
+        const auto alpha=(value&0x8000u) ? ta1 : texture.aem && !(value&0x7fffu) ? 0u : ta0;
+        return ((value&31u)<<3)|(((value>>5)&31u)<<11)|(((value>>10)&31u)<<19)|(alpha<<24);
+    };
+    try {
+        bool refused=false;
+        const auto replacement=lookup_native_selected(r,texture,nullptr,&refused);
+        if (!replacement && refused) return fail(SnapshotStatus::replacement_unavailable);
+        TextureRect rect=required?*required:TextureRect{0,0,source_width,source_height};
+        TextureRect pixels{};
+        if (replacement) {
+            const auto region=stream::source_region(r.tex0,r.clamp);
+            rect={region.x,region.y,region.width?region.width:source_width,
+                  region.height?region.height:source_height};
+            if (rect.x>1023 || rect.y>1023 || rect.width>1024 || rect.height>1024 ||
+                rect.x+rect.width>1024 || rect.y+rect.height>1024)
+                return fail(SnapshotStatus::invalid_region);
+            pixels={0,0,replacement->width,replacement->height};
+            if (required) {
+                if (required->x<rect.x || required->y<rect.y ||
+                    std::uint64_t(required->x)+required->width>std::uint64_t(rect.x)+rect.width ||
+                    std::uint64_t(required->y)+required->height>std::uint64_t(rect.y)+rect.height)
+                    return fail(SnapshotStatus::invalid_region);
+                const auto x=snapshot_axis(required->x,required->width,rect.x,rect.width,replacement->width);
+                const auto y=snapshot_axis(required->y,required->height,rect.y,rect.height,replacement->height);
+                rect={x.source,y.source,x.extent,y.extent};
+                pixels={x.pixel,y.pixel,x.count,y.count};
+            }
+        }
+        const auto used=required?*required:rect;
+        const auto width=replacement?pixels.width:rect.width;
+        const auto height=replacement?pixels.height:rect.height;
+        if (!width || !height || width>4096 || height>4096 ||
+            std::uint64_t(width)*height>snapshot_pixel_limit)
+            return fail(SnapshotStatus::invalid_dimensions);
+        const auto &image=*texture.images[0];
+        if (used.x>=image.width || used.y>=image.height ||
+            used.width>image.width-used.x || used.height>image.height-used.y)
+            return fail(SnapshotStatus::invalid_region);
+        auto result=std::make_shared<TextureSnapshot>();
+        result->width=width;result->height=height;
+        result->source_width=source_width;result->source_height=source_height;result->source_rect=rect;
+        result->pixels.reserve(std::size_t(width)*height);
+        // The image is complete and immutable. Only selected indexed texels
+        // need to prove palette validity; no mutable shadow is consulted,
+        // including when a DDS replacement is already resident.
+        if (!replacement || count) {
+            for (unsigned y=0;y<used.height;++y) for (unsigned x=0;x<used.width;++x) {
+                auto value=image.samples[std::size_t(used.y+y)*image.width+used.x+x];
+                if (count) {
+                    const auto index=texture.palette_first+(value&(count-1));
+                    if (!texture.palette->valid[index]) return fail(SnapshotStatus::unknown_palette);
+                    value=texture.palette->entries[index];
+                    if (cpsm==2 || cpsm==10) value=expand16(value);
+                } else if (psm==1) {
+                    const auto alpha=texture.aem && !(value&0xffffffu) ? 0u : ta0;
+                    value=(value&0xffffffu)|(alpha<<24);
+                } else if (psm==2 || psm==10) value=expand16(value);
+                if (!replacement) result->pixels.push_back(value);
+            }
+        }
+        if (replacement) {
+            result->source=replacement->source;result->art_profile=replacement->art_profile;
+            for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x)
                 result->pixels.push_back(decode_texel(*replacement,pixels.x+x,pixels.y+y));
         }
         if (status) *status=SnapshotStatus::ready;

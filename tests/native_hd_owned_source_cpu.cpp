@@ -39,12 +39,29 @@ void fixture(const std::filesystem::path &root,unsigned psm,unsigned tw,unsigned
     check(!legacy_key.empty(),"native HD key oracle rejected a supported coherent source");
     owned::Registry registry;
     auto texture=material(source,registry,serial);
+    const auto region=ps2::gs::gpu::replacement::source_region(source.request.tex0,source.request.clamp);
+    const at1::hd::TextureRect required{region.x,region.y,region.width?region.width:texture.width,
+                                      region.height?region.height:texture.height};
+    const auto same_snapshot=[](const auto &a,const auto &b) {
+        return a && b && a->width==b->width && a->height==b->height &&
+            a->source_width==b->source_width && a->source_height==b->source_height &&
+            a->source_rect==b->source_rect && a->pixels==b->pixels &&
+            a->source.layer==b->source.layer && a->art_profile==b->art_profile;
+    };
+    const auto original=g_hd.snapshot(source.request,required);
+    check(same_snapshot(original,g_hd.snapshot_native(source.request,texture,required)),
+          "immutable native snapshot differs from actual legacy source conversion");
     std::string native_key;
     g_hd.lookup_native(source.request,texture,&native_key);
     check(native_key==legacy_key,"immutable source key changed PCSX2 raw-block/region/palette bytes");
     if (psm!=PSMCT32) check(native_key==expected(source),"native key differs from independently executed index/CLUT oracle");
 
     save(path/(legacy_key+".dds"),dds(16,16));g_hd.configure(path.string());
+    // This consumer has original-HUD tracking disabled. Changing its pack
+    // deliberately clears the legacy shadow, so republish the reference
+    // input before asking it for the independently decoded DDS snapshot.
+    feed_source(source);
+    const auto replaced=g_hd.snapshot(source.request,required);
     auto foreign=source;for (auto &byte:foreign.bytes) byte^=0x5bu;
     feed_source(foreign);
     std::string foreign_key;g_hd.lookup(foreign.request,&foreign_key);
@@ -56,8 +73,13 @@ void fixture(const std::filesystem::path &root,unsigned psm,unsigned tw,unsigned
     relocated.tex0^=0x2a55ull|(5ull<<14)|(1111ull<<37);
     relocated.slot=1777;
     check(g_hd.lookup_native(relocated,texture)==selected,"native HD selection used stale address or palette-slot state");
+    relocated.texa^=0x93ull|(0x72ull<<32)|0x8000ull;
+    check(same_snapshot(replaced,g_hd.snapshot_native(relocated,texture,required)),
+          "native DDS snapshot consulted foreign placement, mutable slot or request TEXA");
     g_hd.reset();
     check(g_hd.lookup_native(source.request,texture)==selected,"native HD lease depended on coherent shadow pages after reset");
+    check(same_snapshot(replaced,g_hd.snapshot_native(source.request,texture,required)),
+          "native DDS snapshot depended on known shadow pixels after reset");
     auto next=material(foreign,registry,serial);
     g_hd.lookup_native(foreign.request,next,&native_key);
     check(native_key==foreign_key && native_key!=legacy_key && g_hd.lookup_native(source.request,texture)==selected,

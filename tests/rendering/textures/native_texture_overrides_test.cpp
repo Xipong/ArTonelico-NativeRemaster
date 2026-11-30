@@ -58,6 +58,11 @@ void check(bool ok,const char *message) { ++checks; if (!ok) throw std::runtime_
 void put(Bytes &b,std::size_t at,std::uint32_t value) {
     for (unsigned i=0;i<4;++i) b[at+i]=std::uint8_t(value>>(i*8));
 }
+std::uint32_t u32(const Bytes &bytes,std::size_t at) {
+    std::uint32_t value=0;
+    for (unsigned i=0;i<4;++i) value|=std::uint32_t(bytes[at+i])<<(8*i);
+    return value;
+}
 Bytes dds(std::uint32_t marker,unsigned side=4) {
     Bytes b(128+std::size_t((side+3)/4)*((side+3)/4)*16);
     put(b,0,0x20534444); put(b,4,124); put(b,8,0x81007);
@@ -254,6 +259,13 @@ void native_owned(const Path &root) {
     const auto source_key="asset-"+std::string(64,'a');
     save(f.ru/(source_key+".dds"),dds(0x71));
     c.bind_sources(catalog);c.configure(f.hd.string(),f.ru.string(),f.fix.string());
+    const auto match=c.source_match_native(relocated,a);
+    check(match.status==SourceMatch::Status::unique_package_content && match.asset==&catalog->assets.front(),
+          "native caption source matching used foreign shadow content");
+    {
+        cache_probe::Scope no_allocation(1);
+        check(c.source_match_native(relocated,a).asset==match.asset,"warm native source match allocated or lost its lease");
+    }
     check(c.lookup_native(relocated,a)->key==f.ka,"native source naming changed same-layer exact-key precedence");
     std::filesystem::remove(f.ru/(f.ka+".dds"));
     c.configure(f.hd.string(),f.ru.string(),f.fix.string());
@@ -264,6 +276,8 @@ void native_owned(const Path &root) {
     auto ambiguous=std::make_shared<at1::resources::SourceCatalog>(*catalog);
     ambiguous->assets.push_back(ambiguous->assets.front());ambiguous->assets.back().asset_id="at1:"+std::string(64,'b');
     c.bind_sources(ambiguous);
+    check(c.source_match_native(relocated,a).status==SourceMatch::Status::ambiguous,
+          "native caption source match kept a stale unique catalogue result");
     check(c.lookup_native(relocated,a)->key==f.ka,"ambiguous native content retained a guessed source identity");
     c.bind_sources(catalog);save(f.ru/(source_key+".dds"),Bytes{1,2,3});
     c.configure(f.hd.string(),f.ru.string(),f.fix.string());
@@ -291,6 +305,64 @@ void native_owned(const Path &root) {
     const auto weak=std::weak_ptr(a.images[0]);
     a.images[0].reset();updated.images[0].reset();registry.clear();
     check(weak.expired(),"native HD memo retained a retired source image");
+}
+void native_snapshots(const Path &root) {
+    namespace owned=ps2::gs::gpu::hw::native_image;
+    Fixture f(root);owned::Registry registry;
+    Consumer raw([](auto,auto,auto,auto,auto)->Location {
+        throw std::runtime_error("native snapshot consulted the legacy address locator");
+    });
+    owned::Texture texture;texture.width=texture.height=4;
+    texture.images[0]=registry.upload({0xc800000000000001ull,0,0},{4,4,0},f.a.bytes);
+    check(!raw.tracking(),"native-only snapshot fixture allocated a shadow");
+    const auto retained=raw.snapshot_native(f.a.request,texture,TextureRect{1,1,2,2});
+    check(retained && retained->source_rect==TextureRect{1,1,2,2} && retained->pixels.size()==4 &&
+          retained->pixels.front()==u32(f.a.bytes,20),"native snapshot did not crop exact original samples");
+    auto other=f.a.bytes;std::fill(other.begin(),other.end(),0x83);
+    texture.images[0]=registry.upload({0xc800000000000001ull,0,0},{4,4,0},other);
+    registry.clear();raw.reset();
+    check(retained->pixels.front()==u32(f.a.bytes,20) &&
+          raw.snapshot_native(f.a.request,texture)->pixels.front()==0x83838383,
+          "native snapshot did not survive update/retirement/reset independently of the shadow");
+    for (unsigned format:{1u,2u,10u}) {
+        Bytes bytes(16*(format==1?3u:2u));bytes[format==1?3:2]=0x1f;
+        owned::Texture colour;colour.width=colour.height=4;colour.texa=0xc031;colour.aem=true;
+        colour.images[0]=registry.upload({0xc800000000000100ull+format,0,0},{4,4,format},bytes);
+        auto request=f.a.request;request.tex0=(request.tex0&~(63ull<<20))|(std::uint64_t(format)<<20);
+        request.texa=0; // the material owns TEXA, independently of this diagnostic request
+        const auto snapshot=raw.snapshot_native(request,colour);
+        check(snapshot && snapshot->pixels[0]==0 && snapshot->pixels[1]==(format==1?0x3100001fu:0x310000f8u),
+              "native direct-colour snapshot lost material TEXA/AEM or raw alpha");
+    }
+    owned::Texture indexed;indexed.width=indexed.height=4;indexed.palette_first=64;indexed.palette_format=2;
+    indexed.texa=0xc031;indexed.aem=true;
+    const Bytes indices{0x21,0x33,0x33,0x33,0x33,0x33,0x33,0x33};
+    indexed.images[0]=registry.upload({0xc800000000000200ull,0,0},{4,4,0x14},indices);
+    std::array<std::uint32_t,512> entries{};std::bitset<512> valid;
+    entries[65]=0x8000|0x1f;valid.set(65);
+    indexed.palette=registry.intern_palette(entries,valid);
+    auto request=f.a.request;request.tex0|=0x14ull<<20;request.slot=65535;
+    SnapshotStatus status{};
+    const auto crop=raw.snapshot_native(request,indexed,TextureRect{0,0,1,1},&status);
+    check(crop && status==SnapshotStatus::ready && crop->pixels.front()==0xc00000f8u,
+          "native indexed crop ignored its selected palette range or used mutable slot state");
+    check(!raw.snapshot_native(request,indexed,TextureRect{1,0,1,1},&status) && status==SnapshotStatus::unknown_palette,
+          "native indexed snapshot guessed a missing selected palette entry");
+    request.mipmapped=true;
+    check(!raw.snapshot_native(request,indexed,&status) && status==SnapshotStatus::unsupported_mipmap,
+          "native snapshot silently sampled base level of an unsupported mip request");
+    Consumer replacements(locate);
+    texture.images[0]=registry.upload({0xc800000000000300ull,0,0},{4,4,0},f.a.bytes);
+    save(f.ru/(f.ka+".dds"),dds(0x71,6));replacements.configure(f.hd.string(),f.ru.string());
+    const auto image=replacements.lookup_native(f.a.request,texture);
+    const auto scaled=replacements.snapshot_native(f.a.request,texture,TextureRect{1,1,1,1},&status);
+    check(scaled && status==SnapshotStatus::ready && scaled->source.layer==OverrideLayer::localization &&
+          scaled->source_rect==TextureRect{0,0,2,2} && scaled->width==3 && scaled->height==3 &&
+          scaled->pixels.front()==decode_texel(*image,0,0) && scaled->pixels.back()==decode_texel(*image,2,2),
+          "native DDS crop changed fractional source grid or selected texels");
+    save(f.ru/(f.ka+".dds"),Bytes{1,2,3});replacements.configure(f.hd.string(),f.ru.string());
+    check(!replacements.snapshot_native(f.a.request,texture,&status) && status==SnapshotStatus::replacement_unavailable,
+          "native snapshot fell through a selected corrupt localization file");
 }
 void localization_startup(const Path &root) {
     Fixture f(root);
@@ -1007,6 +1079,7 @@ int main(int argc,char **argv) {
         const std::string mode=argv[1];const Path root=argv[2];
         if (mode=="precedence") precedence(root);
         else if (mode=="native-owned") native_owned(root);
+        else if (mode=="native-snapshots") native_snapshots(root);
         else if (mode=="localization-startup") localization_startup(root);
         else if (mode=="localization-aliases") localization_aliases(root);
         else if (mode=="payload-layers") payload_layers(root,false);

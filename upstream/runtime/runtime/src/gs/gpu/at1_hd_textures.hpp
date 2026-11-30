@@ -179,6 +179,7 @@ public:
     void bind_sources(std::shared_ptr<const at1::resources::SourceCatalog>);
     // Pointer valid until bind_sources; never cached in a replacement Image.
     SourceMatch source_match(const Request &);
+    SourceMatch source_match_native(const Request &, const ps2::gs::gpu::hw::native_image::Texture &);
     // Read-only comparison for a typed native owner with an already validated
     // T8 atlas. CLD=1 observes the prospective CSM1/CT32 load from shadow VRAM;
     // CLD=0 observes the current latched slot. No binding, palette load, memo,
@@ -266,6 +267,13 @@ public:
     // Only required source texels/CLUT entries need to be known. The existing
     // replacement-key resolver may independently require a wider known region.
     std::shared_ptr<const TextureSnapshot> snapshot(const Request &, TextureRect required, SnapshotStatus * = nullptr);
+    // The source lease supplies all pixels, palette selection and TEXA. This
+    // route works without a shadow allocation and retains the same DDS crop,
+    // raw-alpha and explicit replacement-refusal contract as snapshot().
+    std::shared_ptr<const TextureSnapshot> snapshot_native(const Request &,
+        const ps2::gs::gpu::hw::native_image::Texture &, SnapshotStatus * = nullptr);
+    std::shared_ptr<const TextureSnapshot> snapshot_native(const Request &,
+        const ps2::gs::gpu::hw::native_image::Texture &, TextureRect required, SnapshotStatus * = nullptr);
     void count_draw(std::uint64_t n) { stats_.draw += n; }
     void refuse() { ++stats_.reject; }
     const Stats &stats() const { return stats_; }
@@ -338,6 +346,7 @@ private:
         std::weak_ptr<const ps2::gs::gpu::hw::native_image::Image> image;
         std::weak_ptr<const ps2::gs::gpu::hw::native_image::Palette> palette;
         std::string key, source_key;
+        SourceMatch match;
         bool compatible_ready{}, source_ready{};
     };
     struct NativeSourceMemo {
@@ -400,11 +409,16 @@ private:
     const std::string &compatible_key(const Request &);
     std::string native_hash(const Request &, const ps2::gs::gpu::hw::native_image::Texture &);
     SourceMatch native_source_match(const Request &, const ps2::gs::gpu::hw::native_image::Texture &) const;
+    NativeMemo &native_memo(const Request &, const ps2::gs::gpu::hw::native_image::Texture &);
     bool ensure_tracking();
     void clear_tracking();
     std::shared_ptr<const Image> lookup_selected(const Request &, std::string *, bool *refused, const SourceMatch *observed = nullptr);
+    std::shared_ptr<const Image> lookup_native_selected(const Request &,
+        const ps2::gs::gpu::hw::native_image::Texture &, std::string *, bool *refused);
     std::shared_ptr<const Image> lookup_resolved(const std::string &, const std::string &, bool *refused);
     std::shared_ptr<const TextureSnapshot> snapshot_region(const Request &, const TextureRect *, SnapshotStatus *);
+    std::shared_ptr<const TextureSnapshot> snapshot_native_region(const Request &,
+        const ps2::gs::gpu::hw::native_image::Texture &, const TextureRect *, SnapshotStatus *);
     static std::shared_ptr<Payload> matching_payload(const PayloadIndex &, const BlockPayload &, std::uint64_t digest);
     static std::shared_ptr<Payload> retain_payload(PayloadIndex &, const BlockPayload &, std::uint64_t digest);
     static void attach_payload(Cached &, std::shared_ptr<Payload>, std::shared_ptr<Image>);
