@@ -1575,6 +1575,20 @@ struct OrderedSceneFrame final : ::at1::wgpu_scene::MotionScene {
         const ::at1::wgpu_scene::HeldSceneTarget &,ChunkProof *chunks=nullptr) const;
 };
 
+struct SceneShadow {
+    At1HalTexture texture{};
+    At1HalTextureView view{};
+    std::uint64_t bytes{};
+    std::uint64_t recording{};
+    SceneShadow() = default;
+    SceneShadow(const SceneShadow &) = delete;
+    ~SceneShadow() {
+        if (view) at1HalTextureViewRelease(view);
+        if (texture) memlog::del_texture(texture);
+        g_scene_shadow_bytes-=bytes;
+    }
+};
+
 struct Gen {
     struct MotionHistory {
         ::at1::effect_author::Group group;
@@ -1612,36 +1626,22 @@ struct Gen {
     bool obsolete_extent = false;
     float x_scale = ::at1::camera::classic_x_scale;
     native_memory::Layout memory_layout{};
-    std::uint64_t scene_shadow_bytes = 0;
+    std::uint64_t source_snapshot_bytes = 0;
     std::uint64_t id = 0;  // never reused, so a cached bind group can name the picture it samples
     At1HalTexture color = nullptr, depth = nullptr;
     At1HalTextureView color_view = nullptr, depth_view = nullptr;
     std::weak_ptr<const void> sealed_color;
     std::shared_ptr<SceneDepth> depth_owner;
-    At1HalTexture shadow = nullptr;  // a copy of a box of the colour picture, for batches that sample the picture they draw on (made on first use)
-    At1HalTextureView shadow_view = nullptr;
     At1HalTexture source_snapshot = nullptr;
     At1HalTextureView source_snapshot_view = nullptr;
     At1HalBuffer view_buf = nullptr;
-    At1HalBindGroup render_group = nullptr;
-    std::uint64_t render_gen = 0;
-    struct SrcGroup {
-        std::uint64_t src = 0, gen = 0;  // the id of the sampled picture (this one's own id: the shadow copy), and LV.render_gen when it was made
-        At1HalBindGroup group = nullptr;
-    };
-    SrcGroup src_groups[4];  // render bind groups whose texture is another picture or the shadow copy, most recent first
-    void release_color_scratch() {
-        if (shadow_view) at1HalTextureViewRelease(std::exchange(shadow_view,nullptr));
-        if (shadow) memlog::del_texture(std::exchange(shadow,nullptr));
+    void release_source_snapshot() {
         if (source_snapshot_view) at1HalTextureViewRelease(std::exchange(source_snapshot_view,nullptr));
         if (source_snapshot) memlog::del_texture(std::exchange(source_snapshot,nullptr));
-        g_scene_shadow_bytes-=std::exchange(scene_shadow_bytes,0);
+        g_scene_shadow_bytes-=std::exchange(source_snapshot_bytes,0);
     }
     ~Gen() {
-        for (SrcGroup &s : src_groups)
-            if (s.group) memlog::del_group(s.group);
-        release_color_scratch();
-        if (render_group) memlog::del_group(render_group);
+        release_source_snapshot();
         if (view_buf) memlog::del_buffer(view_buf);
         if (color_view) at1HalTextureViewRelease(color_view);
         if (color) memlog::del_texture(color);
@@ -1700,6 +1700,11 @@ struct LOp {
 
 struct SceneWork {
     Context ctx{};
+    using ShadowExtent = std::pair<std::uint32_t,std::uint32_t>;
+    std::map<ShadowExtent,SceneShadow> shadows;
+    ShadowExtent last_shadow_extent{};
+    SceneShadow *last_shadow{};
+    std::uint64_t shadow_recording{1};
     std::vector<std::unique_ptr<Gen>> retired;
     std::array<std::unique_ptr<Gen>,4> recycled;
     std::vector<Vtx> vertices;
@@ -1754,6 +1759,7 @@ struct SceneWork {
         At1HalQueue queue{};
         std::uint32_t width{},height{};
         std::unique_ptr<Gen> planes;
+        std::unique_ptr<SceneShadow> shadow;
     } replay_scratch;
     struct MotionSeeds {
         struct Slot {
@@ -2849,21 +2855,69 @@ Gen *writable_scene(Gen *old, bool discard_color = false) try {
     return result;
 } catch (const std::bad_alloc &) { return nullptr; }
 
-void make_shadow(Gen &g,bool canonical_budget=true) {
-    if (g.shadow) return;
+bool create_shadow(SceneShadow &shadow,int width,int height) {
     At1HalTextureDescriptor td = AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
-    td.size = {static_cast<std::uint32_t>(g.w), static_cast<std::uint32_t>(g.h), 1};
+    td.size = {static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height), 1};
     td.mipLevelCount = 1;
     td.sampleCount = 1;
     td.format = At1HalTextureFormat_RGBA8Unorm;
     td.usage = At1HalTextureUsage_TextureBinding | At1HalTextureUsage_CopyDst;
-    g.shadow = memlog::new_texture(g_gpu.ctx->device, &td);
-    if (g.shadow) g.shadow_view = at1HalTextureCreateView(g.shadow, nullptr);
-    if (canonical_budget && g.shadow) {
-        const auto bytes = static_cast<std::uint64_t>(g.w) * g.h * 4;
-        g_scene_shadow_bytes += bytes;
-        g.scene_shadow_bytes += bytes;
+    shadow.texture = memlog::new_texture(g_gpu.ctx->device, &td);
+    if (shadow.texture) shadow.view = at1HalTextureCreateView(shadow.texture, nullptr);
+    return shadow.view != nullptr;
+}
+
+void retire_idle_shadows(SceneWork::ShadowExtent drawable) {
+    for (auto it=LV.shadows.begin();it!=LV.shadows.end();) {
+        if (it->first==drawable || it->second.recording==LV.shadow_recording) { ++it; continue; }
+        if (LV.last_shadow==&it->second) LV.last_shadow=nullptr;
+        it=LV.shadows.erase(it);
     }
+}
+
+// The source recorder queues each copy before its readers and drains the
+// previous handoff before recording the next. Published colors and frozen
+// source snapshots have separate storage. Use the exact extent for dither.
+const SceneShadow *scene_shadow(const Gen &g,bool acquire=true,const char **failure=nullptr) try {
+    const SceneWork::ShadowExtent extent{std::uint32_t(g.w),std::uint32_t(g.h)};
+    auto *shadow=extent==LV.last_shadow_extent ? LV.last_shadow : nullptr;
+    if (!shadow) {
+        const auto existing=LV.shadows.find(extent);
+        if (existing!=LV.shadows.end()) shadow=&existing->second;
+        else if (!acquire) return nullptr;
+        else {
+            const auto bytes=std::uint64_t(g.w)*g.h*4;
+            const auto over_budget=[&] {
+                return g_scene_shadow_bytes>LV.cap_bytes || bytes>LV.cap_bytes-g_scene_shadow_bytes;
+            };
+            if (over_budget()) {
+                retire_idle_shadows({scene_output.width,scene_output.height});
+                if (over_budget()) {
+                    if (failure) *failure="scene snapshot memory budget";
+                    return nullptr;
+                }
+            }
+            const auto slot=LV.shadows.try_emplace(extent).first;
+            shadow=&slot->second;
+            bool created;
+            try { created=create_shadow(*shadow,g.w,g.h); }
+            catch (...) { LV.shadows.erase(slot); throw; }
+            if (!created) {
+                LV.shadows.erase(slot);
+                if (failure) *failure="scene snapshot allocation";
+                return nullptr;
+            }
+            shadow->bytes=bytes;
+            g_scene_shadow_bytes+=bytes;
+        }
+        LV.last_shadow_extent=extent;
+        LV.last_shadow=shadow;
+    }
+    if (acquire) shadow->recording=LV.shadow_recording;
+    return shadow;
+} catch (const std::bad_alloc &) {
+    if (failure) *failure="scene snapshot allocation";
+    return nullptr;
 }
 
 NativeImportPlan plan_native_import(const native_memory::Layout &layout,const native_memory::Coverage *coverage) {
@@ -2892,23 +2946,21 @@ NativeImportPlan plan_native_import(const native_memory::Layout &layout,const na
 // a real source supplies current VRAM, a replay its exact retained snapshot.
 bool record_native_import(At1HalEncoder enc,Gen &g,At1HalTexture color,At1HalTextureView color_view,
                           At1HalTextureView depth_view,At1HalBuffer packed,const native_memory::Layout &layout,
-                          const native_memory::Coverage *coverage,const NativeImportPlan &plan,bool canonical_budget=true) {
+                          const native_memory::Coverage *coverage,const NativeImportPlan &plan,
+                          const SceneShadow *shadow=nullptr) {
     using native_memory::ImportRect;
     auto &z=*g.depth_owner;
-    if(plan.copy_color) {
-        make_shadow(g,canonical_budget);
-        if(!g.shadow_view)return false;
-    }
+    if(plan.copy_color && !shadow && !(shadow=scene_shadow(g))) return false;
     const auto copy=[&](At1HalTexture src,At1HalTexture dst,ImportRect box) {
         auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT,to=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
         from.texture=src;to.texture=dst;from.origin=to.origin={box.x,box.y,0};
         const At1HalExtent3D size{box.width,box.height,1};
         at1HalEncoderCopyTextureToTexture(enc,&from,&to,&size);
     };
-    if(plan.copy_color)copy(color,g.shadow,plan.color);
+    if(plan.copy_color)copy(color,shadow->texture,plan.color);
     if(plan.copy_depth)copy(z.integer,z.snapshot,plan.depth);
     native_memory_bridge.import_surface(enc,LV.ctx.queue,packed,LV.ctx.tables,layout,color_view,z.integer_view,
-        plan.copy_color ? g.shadow_view : LV.dummy_view,z.snapshot_view,coverage,plan.extent);
+        plan.copy_color ? shadow->view : LV.dummy_view,z.snapshot_view,coverage,plan.extent);
     if(NativeImportPlan::area(plan.depth)) {
         auto depth_layout=layout;
         depth_layout.color=false;
@@ -2928,7 +2980,7 @@ void make_source_snapshot(Gen &g,bool canonical_budget=true) {
     if(g.source_snapshot) g.source_snapshot_view=at1HalTextureCreateView(g.source_snapshot,nullptr);
     if(canonical_budget && g.source_snapshot) {
         const auto bytes=std::uint64_t(g.w)*g.h*4;
-        g_scene_shadow_bytes+=bytes;g.scene_shadow_bytes+=bytes;
+        g_scene_shadow_bytes+=bytes;g.source_snapshot_bytes+=bytes;
     }
 }
 
@@ -2941,17 +2993,19 @@ Gen *native_replay_scratch(std::uint32_t width,std::uint32_t height) {
     // optional encoder before recording another, on this same queue. A
     // submitted command retains its resources and queue order precedes the
     // next overwrite. None of these planes is in an output/source lease.
-    pool={ctx.device,ctx.queue,width,height,{}};
+    pool={ctx.device,ctx.queue,width,height,{},{}};
     constexpr std::uint64_t limit=96ull<<20;
     const auto pixels=std::uint64_t(width)*height;
     if (!pixels || pixels>limit/16) return nullptr;
     auto planes=std::make_unique<Gen>();
     planes->w=width; planes->h=height;
     make_depth(*planes,false); // the float plane belongs to the exclusive output
-    make_shadow(*planes,false);
+    auto shadow=std::make_unique<SceneShadow>();
+    if (!create_shadow(*shadow,width,height)) return nullptr;
     make_source_snapshot(*planes,false);
     if (!planes->depth_owner->integer_view || !planes->depth_owner->snapshot_view ||
-        !planes->shadow_view || !planes->source_snapshot_view) return nullptr;
+        !planes->source_snapshot_view) return nullptr;
+    pool.shadow=std::move(shadow);
     pool.planes=std::move(planes);
     return pool.planes.get();
 }
@@ -3749,6 +3803,8 @@ static void prepare_scene_pipelines(bool parallel) {
 static bool init_scene(Context &ctx) {
     using namespace live;
     if (SC.on) return LV.ctx.device == ctx.device;
+    LV.last_shadow=nullptr;
+    LV.shadows.clear();
     LV.replay_scratch={};
     LV.world_sample_pose_page.reset();
     LV.ctx = ctx;
@@ -3996,6 +4052,7 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
     }
     native_targets.clear();
     if (scene_output.width!=width || scene_output.height!=height) {
+        retire_idle_shadows({width,height});
         // Pending work still names these attachments until scene_submitted.
         // A past drawable extent cannot warm the new bank, and a held
         // picture or alias has its own WGPU references for later readers.
@@ -4186,10 +4243,7 @@ static bool append_fringe(const FringeCandidate &c, Look look) {
     std::uint32_t destination[4];
     const bool snapshot=look.native_compose || look.gs_source_over;
     if (snapshot && !scene_primitive_destination(c.primitive.data(),false,sc,destination)) return false;
-    if (snapshot) {
-        make_shadow(*SC.gen);
-        if (!SC.gen->shadow_view) return false;
-    }
+    if (snapshot && !scene_shadow(*SC.gen)) return false;
     Run run;
     try {
         LV.setups.reserve(LV.setups.size()+kHwSetup);
@@ -5697,13 +5751,9 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             pending=LV.runs.size();
         }
         const auto destination_snapshot_failure = [&]() -> const char * {
-            if (!SC.gen->shadow) {
-                const auto bytes = std::uint64_t(SC.width) * SC.height * 4;
-                if (g_scene_shadow_bytes > LV.cap_bytes ||
-                    bytes > LV.cap_bytes - g_scene_shadow_bytes) return "scene snapshot memory budget";
-                make_shadow(*SC.gen);
-            }
-            return SC.gen->shadow && SC.gen->shadow_view ? nullptr : "scene snapshot allocation";
+            const char *failure=nullptr;
+            scene_shadow(*SC.gen,true,&failure);
+            return failure;
         };
         if (snapshot) {
             std::uint32_t destination[4];
@@ -7456,23 +7506,6 @@ std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1HalEncoder encod
     return result;
 }
 
-At1HalBindGroup render_group_of(Gen &g, At1HalBuffer view_buf, At1HalTextureView source = nullptr,
-                             const DecodedTexture *texture = nullptr, bool destination_read = true) {
-    const bool transient = view_buf || source || texture || !destination_read;
-    if (!transient && g.render_group && g.render_gen == LV.render_gen) return g.render_group;
-    if (destination_read) make_shadow(g);
-    const SceneBindingKey key{LV.sbuf,LV.scene_arena ? LV.scene_arena : LV.dummy_buf,
-        view_buf ? view_buf : g.view_buf,texture ? texture->pixels : LV.dummy_buf,
-        texture ? texture->levels : LV.dummy_buf,source ? source : LV.dummy_view,
-        destination_read ? g.shadow_view : LV.dummy_view,g.depth_owner->snapshot_view};
-    const auto grp=create_scene_material_group(key);
-    if (transient) return grp; // caller owns a group that borrows its extra source/view
-    if (g.render_group) memlog::del_group(g.render_group);
-    g.render_group = grp;
-    g.render_gen = LV.render_gen;
-    return grp;
-}
-
 bool OrderedSceneFrame::moves_to(const MotionScene &other) const noexcept try {
     const auto *right=dynamic_cast<const OrderedSceneFrame *>(&other);
     if(right && evaluated_successor.lock()==right->identity)return evaluated_motion;
@@ -8600,16 +8633,17 @@ bool record_world_instance(At1HalEncoder encoder,WorldRenderPass &world_pass,Sce
     if (phase_camera) camera=&phase_camera->binding;
     if(!camera)return false;
     const auto camera_offset=static_cast<std::uint32_t>(camera->slice.offset);
-    if (destination) make_shadow(target);
+    const auto *shadow=replay ? LV.replay_scratch.shadow.get() : scene_shadow(target,destination);
+    if (destination && !shadow) return false;
     SceneBindingKey key{node.material->buffer.get(),node.mesh->local.get(),uniform.buffer,
         node.material->replacement ? node.material->replacement->storage.get() : node.texture ? node.texture->pixels : LV.dummy_buf,
         node.texture ? node.texture->levels : LV.dummy_buf,LV.dummy_view,
-        destination ? target.shadow_view : LV.dummy_view,
+        destination ? shadow->view : LV.dummy_view,
         exact ? target.depth_owner->snapshot_view : LV.dummy_depth_view,true,program_uniform.buffer,
         uv ? uv->value.slice.buffer : LV.dummy_buf,uv ? uv->value.slice.buffer : LV.dummy_buf};
     const auto &z=*target.depth_owner;
-    const WorldAttachments attachments{color,z.integer,target.shadow,z.snapshot,color_view,z.integer_view,
-        look.storage_depth ? nullptr : depth_view,target.shadow_view,z.snapshot_view};
+    const WorldAttachments attachments{color,z.integer,shadow ? shadow->texture : nullptr,z.snapshot,color_view,z.integer_view,
+        look.storage_depth ? nullptr : depth_view,shadow ? shadow->view : nullptr,z.snapshot_view};
     WorldPaint paint;
     const bool clipped=state.floor_info[0]!=0;
     if (clipped && !node.mesh->clipped_vertices) return false;
@@ -9059,6 +9093,7 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
     const auto scratch=native_replay_scratch(width,height);
     if(!scratch)return false;
     auto &target=*scratch;
+    const auto *shadow=LV.replay_scratch.shadow.get();
     target.logical_w=logical_w;target.logical_h=logical_h;target.x_scale=projection;target.widescreen=projection<1.f;
     unsigned binding_creates=0,field_groups=0,field_members=0,gather_passes=0,snapshot_groups=0,joined=0;
     const float alpha=static_cast<float>(sample.alpha());
@@ -9109,11 +9144,10 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
         copy_box(src,dst,{0,0,width,height},aspect);
     };
     const auto bind_for=[&](const Draw &draw,bool destination) -> At1HalBindGroup {
-        if(destination)make_shadow(target);
         const SceneBindingKey key{sb,LV.dummy_buf,view,
             draw.texture ? draw.texture->pixels : LV.dummy_buf,draw.texture ? draw.texture->levels : LV.dummy_buf,
             draw.self_source ? target.source_snapshot_view : LV.dummy_view,
-            destination ? target.shadow_view : LV.dummy_view,target.depth_owner->snapshot_view};
+            destination ? shadow->view : LV.dummy_view,target.depth_owner->snapshot_view};
         if(!key.source || !key.destination)return nullptr;
         bool hit=false;
         return geometry->bindings->get(key,[&]{++binding_creates;return create_scene_material_group(key);},hit);
@@ -9218,13 +9252,9 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
             for (unsigned slot=0;slot<count;++slot)
                 if (planes[slot]&(1u<<plane)) regions[used++]=boxes[slot];
             if (!used) continue;
-            if (!plane) {
-                make_shadow(target);
-                if (!target.shadow_view) return false;
-            }
             scene_snapshot_batch::emit_copy_regions(std::span(regions).first(used),[&](Box region) {
                 copy_box(plane ? target.depth_owner->integer : output.color(),
-                         plane ? target.depth_owner->snapshot : target.shadow,region,At1HalTextureAspect_All);
+                         plane ? target.depth_owner->snapshot : shadow->texture,region,At1HalTextureAspect_All);
                 if (plane) cached_depth=region;
             });
         }
@@ -9253,7 +9283,7 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
             cached_depth={};
             finish_pass();
             if(!record_native_import(encoder,target,output.color(),actual.color,actual.depth,
-                    i->packed.get(),i->layout,i->coverage.get(),i->plan,false)) return false;
+                    i->packed.get(),i->layout,i->coverage.get(),i->plan,shadow)) return false;
             if (NativeImportPlan::area(i->plan.depth)) {
                 const auto &z=i->plan.depth;
                 const bool complete=!i->coverage && !i->layout.partial &&
@@ -9527,33 +9557,6 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
 } catch (const std::exception &error) {
     std::fprintf(stderr,"[motion-replay] refused: %s\n",error.what());
     return false;
-}
-
-At1HalBindGroup src_group_of(Gen &g, Gen &src, bool frozen = false, const DecodedTexture *texture = nullptr) {
-    if(texture) return render_group_of(g,g.view_buf,
-        frozen ? src.source_snapshot_view : &src==&g ? g.shadow_view : src.color_view,texture);
-    Gen::SrcGroup *slots = g.src_groups;
-    const auto source_key=src.id*2+unsigned(frozen);
-    for (int i = 0; i < 4; ++i) {
-        if (slots[i].group && slots[i].src == source_key && slots[i].gen == LV.render_gen) {
-            const Gen::SrcGroup hit = slots[i];
-            for (int k = i; k > 0; --k) slots[k] = slots[k - 1];
-            slots[0] = hit;
-            return hit.group;
-        }
-    }
-    make_shadow(g);
-    // Capture the exact attachment generation and arena, not a mutable
-    // register pointer. A cached group keeps every referenced handle alive.
-    const SceneBindingKey key{LV.sbuf,LV.scene_arena ? LV.scene_arena : LV.dummy_buf,
-        g.view_buf,LV.dummy_buf,LV.dummy_buf,
-        frozen ? src.source_snapshot_view : &src==&g ? g.shadow_view : src.color_view,
-        g.shadow_view,g.depth_owner->snapshot_view};
-    const auto grp=create_scene_material_group(key);
-    if (slots[3].group) memlog::del_group(slots[3].group);
-    for (int k = 3; k > 0; --k) slots[k] = slots[k - 1];
-    slots[0] = {source_key, LV.render_gen, grp};
-    return grp;
 }
 
 } // namespace live
@@ -10159,7 +10162,11 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             const auto emit_copy=[&](batch::Rect r, unsigned plane) {
                 auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT, to=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
                 from.texture=plane==2 ? op.g->depth_owner->integer : op.g->color;
-                to.texture=plane==2 ? op.g->depth_owner->snapshot : plane==0 ? op.g->source_snapshot : op.g->shadow;
+                if (plane==1) {
+                    const auto *shadow=scene_shadow(*op.g);
+                    if (!shadow) throw std::runtime_error("Native destination snapshot unavailable");
+                    to.texture=shadow->texture;
+                } else to.texture=plane==2 ? op.g->depth_owner->snapshot : op.g->source_snapshot;
                 to.origin=from.origin={r.x,r.y,0};
                 const At1HalExtent3D size{r.w,r.h,1};
                 at1HalEncoderCopyTextureToTexture(enc, &from, &to, &size);
@@ -10623,11 +10630,11 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                             texture=decode_source(setup,cached);
                         }
                     }
-                    const auto source=draw.src ? draw.src_frozen ? draw.src->source_snapshot_view :
-                        draw.src==draw.g ? g.shadow_view : draw.src->color_view : draw.native_effect.view;
+                    const auto source=draw.src ? (draw.src_frozen ? draw.src->source_snapshot_view : draw.src->color_view)
+                                               : draw.native_effect.view;
                     const bool destination_read=(run.look.native_compose && !setup[51]) || run.look.gs_source_over;
-                    if (destination_read) make_shadow(g);
-                    const auto create=[&] { return render_group_of(g,g.view_buf,source,texture.get(),destination_read); };
+                    const auto *shadow=destination_read ? scene_shadow(g) : nullptr;
+                    if (destination_read && !shadow) throw std::runtime_error("Native destination snapshot unavailable");
                     auto &binding=items[prepared++];
                     binding.op=&draw;
                     binding.run=&run;
@@ -10635,10 +10642,11 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                     binding.z16_write=setup[23]<=0xffffu;
                     if (LV.motion_capture) binding.motion_texture=texture;
                     bool hit=false;
-                    const SceneBindingKey key{LV.sbuf,LV.scene_arena,g.view_buf,
+                    const SceneBindingKey key{LV.sbuf,LV.scene_arena ? LV.scene_arena : LV.dummy_buf,g.view_buf,
                         texture ? texture->pixels : LV.dummy_buf,texture ? texture->levels : LV.dummy_buf,
-                        source ? source : LV.dummy_view,destination_read ? g.shadow_view : LV.dummy_view,
+                        source ? source : LV.dummy_view,shadow ? shadow->view : LV.dummy_view,
                         g.depth_owner->snapshot_view};
+                    const auto create=[&] { return create_scene_material_group(key); };
                     auto *slot=previous && *previous==key ? nullptr : batch_slot(key);
                     if (previous && *previous==key && items[prepared-2].group) {
                         // The preceding item chain pins this group until the
@@ -11000,26 +11008,15 @@ void scene_submitted() {
     LV.vertices.clear();
     LV.setups.clear();
     LV.runs.clear();
-    // Invalid targets have no remaining draw or scanout proof. Previously
-    // encoded work and the alias bridge own independent WGPU references.
-    std::vector<std::uint64_t> invalid;
+    // Keep repeated extents warm across idle frames. A resize or budget
+    // pressure reclaims idle slots, and encoded commands retain those views.
+    ++LV.shadow_recording;
+    // Invalid targets have no remaining draw or scanout proof. Encoded work
+    // and the alias bridge retain their own references.
     for (auto it=native_targets.begin();it!=native_targets.end();) {
         const auto &bank=it->second;
         if (bank.owned() || (bank.gen && bank.gen.get()==SC.selection)) { ++it; continue; }
-        if (bank.gen) invalid.push_back(bank.gen->id);
         it=native_targets.erase(it);
-    }
-    if (!invalid.empty()) {
-        std::sort(invalid.begin(),invalid.end());
-        const auto release_sources=[&](Gen *g) {
-            if (!g) return;
-            for (auto &s:g->src_groups)
-                if (s.group && std::binary_search(invalid.begin(),invalid.end(),s.src/2)) {
-                    memlog::del_group(s.group);s={};
-                }
-        };
-        release_sources(SC.gen.get());
-        for (auto *bank:retained_scenes()) release_sources(bank->gen.get());
     }
     // Reuse detached attachments only after all commands referring to their
     // Gen have been recorded and every presentation lease has expired. Queue
@@ -11027,7 +11024,7 @@ void scene_submitted() {
     // Bound the pool independently of resolution and slow presentation.
     constexpr std::uint64_t pool_limit = 128ull<<20;
     const auto bytes = [](const Gen &g) {
-        return std::uint64_t(g.w)*g.h*(4u+(g.depth_owner?12u:0u))+g.scene_shadow_bytes;
+        return std::uint64_t(g.w)*g.h*(4u+(g.depth_owner?12u:0u))+g.source_snapshot_bytes;
     };
     for (auto &retired : LV.retired) {
         if (!retired || retired->obsolete_extent || bytes(*retired)>pool_limit) continue;
@@ -11038,18 +11035,10 @@ void scene_submitted() {
         std::uint64_t total=bytes(*retired);
         for (const auto &spare : LV.recycled) if (&spare!=slot && spare) total+=bytes(*spare);
         if (total<=pool_limit) {
-            // Cached groups can retain other generations' sampled views.
-            // Release those hidden owners before charging only our planes.
-            if (retired->render_group) memlog::del_group(retired->render_group);
-            retired->render_group=nullptr; retired->render_gen=0;
-            for (auto &source:retired->src_groups) {
-                if (source.group) memlog::del_group(source.group);
-                source={};
-            }
             // Only color, view parameters and eligible depth are reused.
             // Sealed motion frames and encoded commands own their resources.
             retired->motion.reset();
-            retired->release_color_scratch();
+            retired->release_source_snapshot();
             *slot=std::move(retired);
         }
     }
