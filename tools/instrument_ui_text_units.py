@@ -1205,7 +1205,8 @@ def instrument_native_list(source, *, help_layout=True):
             old=f'    st64((c.r[13].w[0] + {offset}u), c.r[14].d[0]);\n'
             wrapped=wide.observed_store(old, 'ps2::at1_widescreen::session().panel_xyz(c.r[17].w[0], c.r[14].d[0])')
             scoped=wrapped.replace('panel_xyz(c.r[17]', 'panel_xyz(c, c.r[17]')
-            stamped=wide.hud_value_store(old,'party_panel_xyz(c, c.r[17].w[0], c.r[14].d[0])',13,offset)
+            stamped=wide.hud_value_store(old,'party_panel_xyz(c, c.r[17].w[0], c.r[14].d[0])',13,offset,
+                                         pc=0x1149ac if offset==48 else 0x114a00)
             # The wide producer may attach a party receipt after the final XYZ.
             # Invert the exact attached pair for authentication, not for output.
             if offset==64:
@@ -1229,7 +1230,8 @@ def instrument_native_list(source, *, help_layout=True):
             old=f'    st64((c.r[12].w[0] + {offset}u), c.r[14].d[0]);\n'
             wrapped=wide.observed_store(old, 'ps2::at1_widescreen::session().panel_xyz(c.r[17].w[0], c.r[14].d[0])')
             scoped=wrapped.replace('panel_xyz(c.r[17]', 'panel_xyz(c, c.r[17]')
-            stamped=wide.hud_value_store(old,'party_panel_xyz(c, c.r[17].w[0], c.r[14].d[0])',12,offset)
+            stamped=wide.hud_value_store(old,'party_panel_xyz(c, c.r[17].w[0], c.r[14].d[0])',12,offset,
+                                         pc=0x114e98 if offset==48 else 0x114f14)
             if offset==64:
                 body=body.replace(stamped+wide.BATTLE_SPRITE_STORES[0x114f14],stamped,1)
             if sum(body.count(v) for v in (wrapped,scoped,stamped))!=1:raise ValueError('System meter wide producer drift')

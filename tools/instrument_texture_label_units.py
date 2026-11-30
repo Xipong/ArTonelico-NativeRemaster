@@ -111,7 +111,7 @@ def packet_validation_body(source):
             continue
         store = f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
         legacy = store.replace('c.r[14].d[0]', wide.SESSION + '.panel_xyz(c.r[17].w[0], c.r[14].d[0])')
-        current = wide.hud_value_store(store, expression, base, offset)
+        current = wide.hud_value_store(store, expression, base, offset, pc=pc)
         variants = (legacy, current, current.replace('.party_panel_xyz(', '.category_panel_xyz('))
         if sum(body.count(v) for v in variants) != 1:
             raise ValueError('caption exact wide packet producer drift')
