@@ -2210,6 +2210,7 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
 #include "portrait_dialogue_wgpu.inc"
 #include "native_display_resource_pixels.inc"
 #include "native_source_image_pixels.inc"
+#include "native_source_sprite_pixels.inc"
 #include "native_surface_capture_pixels.inc"
 
 } // namespace
@@ -2241,6 +2242,10 @@ int main(int argc,char **argv) try {
     }
     if(argc==2 && std::string_view(argv[1])=="world-source-images") {
         hw::native_source_image_pixels();
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="native-source-sprites") {
+        hw::native_source_sprite_pixels();
         return 0;
     }
     if(argc==2 && (std::string_view(argv[1])=="native-surface-capture" ||

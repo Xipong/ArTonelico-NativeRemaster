@@ -187,17 +187,20 @@ std::uint32_t plan_hd(std::uint32_t prims) try {
         const auto *canvas = captions ? captions->find(slot) : nullptr;
         if (!canvas && !other_textures) continue;
         const auto &r=b.hd[i];
+        const auto native=i<b.images.size() ? b.images[i].texture : owned_image::TextureLease{};
         const auto sr=ps2::gs::gpu::replacement::source_region(r.tex0,r.clamp);
         const auto sw=sr.width?sr.width:1u<<((r.tex0>>26)&15u), sh=sr.height?sr.height:1u<<((r.tex0>>30)&15u);
         // Feedback may occur INSIDE the batch, after the coherent lookup point.
         // Refuse physical page AND bitplane overlap. Unknown/wrapped ranges
         // still fail closed, even when the formats otherwise look disjoint.
-        const auto used=pages(w[12],w[13],w[14],int(sr.x),int(sr.y),int(sr.x+sw-1),int(sr.y+sh-1));
-        const auto read_mask=hd_read_mask(w[14]);
-        const auto unsafe=[](const Range &p) { return p.lo>=p.hi || p.hi>kMemorySize; };
-        if (unsafe(used) || unsafe(fb) || (b.zwrite && unsafe(z)) ||
-            (used.overlaps(fb.lo,fb.hi) && (read_mask&hd_write_mask(b.fpsm))) ||
-            (b.zwrite && used.overlaps(z.lo,z.hi) && (read_mask&hd_write_mask(b.zpsm)))) { g_hd.refuse(); continue; }
+        if(!native) {
+            const auto used=pages(w[12],w[13],w[14],int(sr.x),int(sr.y),int(sr.x+sw-1),int(sr.y+sh-1));
+            const auto read_mask=hd_read_mask(w[14]);
+            const auto unsafe=[](const Range &p) { return p.lo>=p.hi || p.hi>kMemorySize; };
+            if (unsafe(used) || unsafe(fb) || (b.zwrite && unsafe(z)) ||
+                (used.overlaps(fb.lo,fb.hi) && (read_mask&hd_write_mask(b.fpsm))) ||
+                (b.zwrite && used.overlaps(z.lo,z.hi) && (read_mask&hd_write_mask(b.zpsm)))) { g_hd.refuse(); continue; }
+        }
         const auto use_caption=[&](const char *evidence) {
             auto &at=g_battle_payload[slot];
             if(at==~0u)at=material_payload(canvas->rgba);
@@ -220,7 +223,8 @@ std::uint32_t plan_hd(std::uint32_t prims) try {
             // restricted CLAMP. Original wrapping/filtering stays in the draw.
             auto source_request=r;
             source_request.clamp=0;
-            const auto source=g_battle_probe.source_match(source_request);
+            const auto source=native ? g_battle_probe.source_match_native(source_request,*native) :
+                g_battle_probe.source_match(source_request);
             if(source.status==at1::hd::SourceMatch::Status::unique_package_content &&
                battle::owns(slot,*source.asset)) {
                 if(use_caption(source.asset->original_name.c_str()))continue;
@@ -236,7 +240,8 @@ std::uint32_t plan_hd(std::uint32_t prims) try {
         }
         if (!other_textures) continue;
         at1::hd::SourceMatch source;
-        const auto im=g_hd.lookup_observed(r,source);
+        const auto im=native ? (source=g_hd.source_match_native(r,*native),g_hd.lookup_native(r,*native)) :
+            g_hd.lookup_observed(r,source);
         if (source.status==at1::hd::SourceMatch::Status::unique_package_content) {
             provenance[i]=1;
             if (g_source_messages<16) {

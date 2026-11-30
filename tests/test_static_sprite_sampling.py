@@ -158,7 +158,7 @@ int main() {
     subprocess.run([str(exe)], check=True, timeout=5)
 
 
-def test_indexed_composite_cells_admission(tmp_path):
+def test_indexed_point_cells_preserve_texels_across_materials(tmp_path):
     cpp = tmp_path / 'indexed-cells.cpp'
     exe = tmp_path / 'indexed-cells'
     cpp.write_text(r'''
@@ -178,7 +178,7 @@ int main() {
         put(4,x);put(5,y);put(6,w);put(7,h);
         put(15,u*16);put(16,v*16);put(18,(u+w)*16);put(19,(v+h)*16);
     };
-    const auto admit=[&]{return native_sprite_sampling::indexed_composite_cells(s.data(),r.data(),bounds,offset,mirror);};
+    const auto admit=[&]{return native_sprite_sampling::indexed_point_cells(s.data(),r.data(),bounds,offset,mirror);};
     const auto refuse=[&]{
         bounds.fill(~0u);offset.fill(1024);mirror=true;
         assert(!admit()&&bounds[0]==~0u&&bounds[1]==~0u&&offset[0]==1024&&offset[1]==1024&&mirror);
@@ -190,10 +190,16 @@ int main() {
     position(-12,239,46,27,108.5f,101.5f);
     assert(admit()&&!mirror&&offset[0]==120&&offset[1]==-138&&bounds[1]==(101u|(127u<<16)));
     const auto saved_r=r;const auto saved_s=s;
-    for(unsigned bit:{2,4,8,16,32,64,128,1024,8192,16384}) {s[0]^=bit;refuse();s=saved_s;}
-    for(unsigned fmt:{0u,0x14u,0x24u,0x2cu}) {s[14]=fmt;refuse();s=saved_s;}
-    s[3]=0;refuse();s=saved_s;s[16]=2;refuse();s=saved_s;
-    s[7]^=1u<<8;refuse();s=saved_s;s[7]^=1u<<12;refuse();s=saved_s;
+    for(unsigned bit:{2,16,16384}) {s[0]^=bit;refuse();s=saved_s;}
+    // Independent material operations cannot move a source texel to its
+    // neighbour. Cover unblended DECAL, alpha tests, masks and palette widths.
+    for(unsigned bit:{4,8,32,64,128,512,1024,8192}) {
+        s[0]^=bit;assert(admit()&&offset[0]==120&&offset[1]==-138);s=saved_s;
+    }
+    for(unsigned fmt:{0x13u,0x14u,0x1bu,0x24u,0x2cu}) {s[14]=fmt;assert(admit());s=saved_s;}
+    s[14]=0;refuse();s=saved_s;
+    s[3]=0;assert(admit());s=saved_s;s[16]=2;assert(admit());s=saved_s;
+    s[7]^=1u<<8;assert(admit());s=saved_s;s[7]^=1u<<12;assert(admit());s=saved_s;
     for(unsigned bit:{0x200u,0x400u}) {r[1]|=bit;refuse();r=saved_r;}
     position(-12.5f,239,46,27,108.5f,101.5f);refuse();
     position(-12,239,46,27,108.f,101.5f);refuse();

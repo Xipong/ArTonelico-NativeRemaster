@@ -5786,6 +5786,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     if(b.frozen_snapshot) {
         push_op(LOp::TextureFreeze,SC.gen.get());
         for(unsigned i=0;i<b.setup_count;++i) {
+            if(i<b.native_images.size() && b.native_images[i])continue;
             if(scene_native_source(b.setups+i*kSetupWords,false)!=SC.gen.get()) continue;
             // Keep the original batch-start boundary, but a declared setup
             // may be clipped, masked or replaced by HD artwork. Allocate and
@@ -5802,6 +5803,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         const auto *part = party.at(i);
         const auto *r = b.prims + i * kPrimWords;
         const auto *s = setup(r);
+        const auto owned_image=r[0]<b.native_images.size() ? b.native_images[r[0]] : native_image::TextureLease{};
         const bool backdrop_draw = i==0 && backdrop;
         // A draw with no physical samples cannot read or write the native
         // attachments. Refuse only a material that could affect the picture.
@@ -5842,18 +5844,18 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         if ((l.ztest || l.zwrite) && (!SC.depth || SC.zbp != b.zbp || SC.zpsm != b.zpsm)) return fail("unowned depth");
         std::int32_t feedback_offset[2]{};
         std::uint32_t feedback_phase[2]{};
-        Gen *native_source=scene_native_source(s,!rgba8.empty());
+        Gen *native_source=owned_image ? nullptr : scene_native_source(s,!rgba8.empty());
         const bool charted_source=native_source!=nullptr;
-        const bool feedback = charted_source ? native_source==SC.gen.get() :
+        const bool feedback = !owned_image && (charted_source ? native_source==SC.gen.get() :
             scene_translated_feedback(s,r,!rgba8.empty(),feedback_offset) ||
-            scene_bilinear_feedback(s,r,!rgba8.empty(),feedback_offset,feedback_phase);
+            scene_bilinear_feedback(s,r,!rgba8.empty(),feedback_offset,feedback_phase));
         SceneEffect effect;
         const char *effect_refusal = nullptr;
         Gen *bank_copy = charted_source && !feedback ? native_source : nullptr;
         bool physical_bank_copy=false;
         // A full CT24 identity copy preserves every physical texel, including
         // the wide side bands. General UV sampling maps into the source chart.
-        if (!feedback && (r[1]&~hw::kSceneRenderedTexture)==1 && (s[0] & (2u|16u)) == (2u|16u) &&
+        if (!owned_image && !feedback && (r[1]&~hw::kSceneRenderedTexture)==1 && (s[0] & (2u|16u)) == (2u|16u) &&
             s[14] == 1 && s[12] != b.fbp) {
             const scene_bank_copy::Chart chart{SC.logical_w, SC.logical_h, SC.width, SC.height, SC.widescreen,SC.x_scale};
             DeferredScene *best = nullptr;
@@ -5874,10 +5876,10 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             // its texture; same-submit rendering is already GPU-ordered.
             if (best) {bank_copy=best->gen.get();physical_bank_copy=true;}
         }
-        const bool disjoint_effect = !feedback && !bank_copy && scene_disjoint_effect(s,r,!rgba8.empty(),b.frozen_snapshot,material_writes,effect,&effect_refusal);
+        const bool disjoint_effect = !owned_image && !feedback && !bank_copy && scene_disjoint_effect(s,r,!rgba8.empty(),b.frozen_snapshot,material_writes,effect,&effect_refusal);
         std::array<std::uint32_t,2> sprite_bounds{};
         const unsigned static_sprite_scale = feedback || disjoint_effect ? 0u :
-            scene_static_sprite_scale(s,r,l.scene_rgba8,material_writes,sprite_bounds);
+            scene_static_sprite_scale(s,r,l.scene_rgba8,owned_image ? Pg{} : material_writes,sprite_bounds);
         // Canonical non-identity reads snapshot at the batch boundary. Small
         // cached self-reads may deliberately share that snapshot, so a fresh
         // per-primitive copy is only equivalent for a single-primitive batch.
@@ -6052,7 +6054,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         std::array<std::int32_t,2> cell_offset{};
         bool cell_mirror_u = false;
         const bool indexed_cells = atlas_bounds && !full_surface &&
-            native_sprite_sampling::indexed_composite_cells(s,r,sprite_bounds,cell_offset,cell_mirror_u);
+            native_sprite_sampling::indexed_point_cells(s,r,sprite_bounds,cell_offset,cell_mirror_u);
         // Integer depth origins and sampling charts are primitive-local.
         const auto si=static_cast<std::uint32_t>(LV.setups.size()/kHwSetup);
         LV.setups.resize(LV.setups.size()+kHwSetup,0);

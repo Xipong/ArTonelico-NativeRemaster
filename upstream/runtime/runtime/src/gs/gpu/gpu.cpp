@@ -1243,6 +1243,12 @@ struct FringeProof {
     hw::FringePosition position;
 };
 std::optional<FringeProof> g_fringe_at_tag;
+struct SpriteImageMaterial {
+    scene_source::ImageSource image;
+    scene_source::PaletteSource palette;
+    owned_image::TextureLease texture;
+    bool operator==(const SpriteImageMaterial &) const = default;
+};
 struct Batch {
     Shapes &prims = g_shapes;
     struct SceneOnlySprite {
@@ -1252,6 +1258,7 @@ struct Batch {
     std::vector<SceneOnlySprite> scene_only;
     bool across_clut = false;
     std::vector<std::uint32_t> setups;
+    std::vector<SpriteImageMaterial> images; // immutable source selection at the draw, one per setup
     std::vector<at1::hd::Request> hd; // raw source registers, not clamped setup fields
     std::array<hw::ScenePortrait, hw::kScenePortraitLimit> portraits;
     unsigned portrait_count = 0;
@@ -2163,6 +2170,7 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
     };
     for (std::uint32_t i = 0; i < prims; ++i) {
         const std::uint32_t *rec = b.prims.data() + i * kPrimWords;
+        if(rec[0]<b.images.size() && b.images[rec[0]].texture)continue;
         const std::uint32_t *setup = b.setups.data() + rec[0] * kSetupWords;
         const std::uint32_t *mip = b.any_mip && (rec[0] + 1) * kMipWords <= b.mips.size() ? b.mips.data() + rec[0] * kMipWords : nullptr;
         const std::uint32_t top = mip ? mip_top_of(mip) : 0u;
@@ -2212,6 +2220,7 @@ void reset_batch() {
     b.fringe.present = b.fringe.refused = false;
     b.fringe_proof.reset();
     b.setups.clear();
+    b.images.clear();
     b.hd.clear();
     b.battle_caption.clear();
     b.mips.clear();
@@ -2487,11 +2496,16 @@ static void record_scene_input(const Batch &b,hw::SceneBatch batch,std::uint32_t
     batch.mipmaps={b.mips.data(),b.mips.size()};
     static std::vector<owned_image::TextureLease> images;
     images.clear();
-    if(!g_image_placements.empty()) {
+    if(!g_image_placements.empty() || !b.images.empty()) {
         images.reserve(batch.setup_count);
-        for(unsigned i=0;i<batch.setup_count;++i)
-            images.push_back(bind_native_image(batch.setups+i*kSetupWords,
+        for(unsigned i=0;i<batch.setup_count;++i) {
+            // A refused explicit view must not acquire a different asset from
+            // a recycled placement. Its ordered address reader is prepared
+            // below; source-only resources refuse before reaching this point.
+            if(i<b.images.size() && b.images[i].image)images.push_back(b.images[i].texture);
+            else images.push_back(bind_native_image(batch.setups+i*kSetupWords,
                 b.mips.size()>=(i+1)*kMipWords ? b.mips.data()+i*kMipWords : nullptr));
+        }
         batch.native_images=images;
     }
     const bool mip_selection=b.any_mip && scene_requires_mip_selection(b.setups,b.mips);
@@ -2512,9 +2526,12 @@ void flush_batch() {
         materialize_images(pages(b.fbp,b.fbw,b.fpsm,0,0,int(extent[0])-1,int(extent[1])-1),true);
         materialize_images(pages(b.zbp,b.fbw,b.zpsm,0,0,int(extent[0])-1,int(extent[1])-1),true);
     }
-    for(unsigned i=0;i<b.setups.size()/kSetupWords;++i)
-        prepare_image_reader(b.setups.data()+i*kSetupWords,
+    for(unsigned i=0;i<b.setups.size()/kSetupWords;++i) {
+        if(i<b.images.size() && b.images[i].image) {
+            if(!b.images[i].texture) {materialize_images();materialize_palette();}
+        } else prepare_image_reader(b.setups.data()+i*kSetupWords,
             b.mips.size()>=(i+1)*kMipWords ? b.mips.data()+i*kMipWords : nullptr);
+    }
     if(b.fringe.present) {
         // The recovered border reads its own unlatched palette. Resolve
         // these two inputs even if its neighbour already owns a native lease.
@@ -6739,18 +6756,25 @@ struct Window {
 // effective setup, not whether the canonical tile raster has any samples.
 // Call after prior conflicting uploads/draws have been ordered in either route.
 static void mark_scene_static_material(const std::uint32_t *setup,std::uint32_t *rec,
-                                       int count) {
+                                       int count,bool owned=false) {
     if (!g_pc_scene) return;
     const auto flags=setup[0];
     // AF can leave the original texel footprint. Prove the entire stock
     // texture has no rendered subpixels; scene_batch checks final write pages.
     if ((rec[1]&255u)==0 && (flags&(2u|8u|64u|512u|16384u))==(2u|512u|16384u) &&
         ((setup[7]>>8)&2u) && (setup[14]<=2 || setup[14]==0x0au)) {
-        const auto source=pages(setup[12],setup[13],setup[14],0,0,
-                                (1u<<(setup[15]&255u))-1,(1u<<(setup[15]>>8))-1);
-        if (source.lo<source.hi && source.hi<=kMemorySize && !rendered(source)) rec[1]|=hw::kSceneStaticTexture;
+        if(owned)rec[1]|=hw::kSceneStaticTexture;
+        else {
+            const auto source=pages(setup[12],setup[13],setup[14],0,0,
+                                    (1u<<(setup[15]&255u))-1,(1u<<(setup[15]>>8))-1);
+            if (source.lo<source.hi && source.hi<=kMemorySize && !rendered(source)) rec[1]|=hw::kSceneStaticTexture;
+        }
     }
-    if (count>=2 && scene_static_sprite_texture(setup,rec)) rec[1]|=hw::kSceneStaticSprite;
+    std::array<std::uint32_t,2> bounds{};
+    if(count>=2 && (owned ?
+        native_sprite_sampling::unit_texel_centers(setup,rec,bounds) ||
+        native_sprite_sampling::doubled_point_texel_centers(setup,rec,bounds) :
+        scene_static_sprite_texture(setup,rec)))rec[1]|=hw::kSceneStaticSprite;
 }
 
 static unsigned scene_battle_caption(const at1::hd::Request &request,
@@ -6903,6 +6927,7 @@ static bool draw_impl(const State &st, const Vertex *v, int count) {
     }
     const std::uint32_t *setup = cache.setup;
     const std::uint32_t flags = cache.flags;
+    const auto source_image=scene_sprite_image(st,v,count,setup,cache.mip);
     const bool fst = flags & 16u, iip = flags & 1u;
     const int ofx = static_cast<int>(c.xyoffset & 0xFFFFu), ofy = static_cast<int>((c.xyoffset >> 32) & 0xFFFFu);
     const int scax0 = static_cast<int>(setup[10] & 0xFFFFu), scax1 = static_cast<int>(setup[10] >> 16);
@@ -7016,7 +7041,7 @@ static bool draw_impl(const State &st, const Vertex *v, int count) {
     }
 
     const Range &tex = cache.tex;
-    if (flags & 2u) {
+    if ((flags & 2u) && !source_image.texture) {
         if (!b.prims.empty()) {
             batch_ranges();
             // A texture made of the upper byte of 32-bit words (PSMT8H, PSMT4HL, PSMT4HH) is not changed by a 24-bit depth buffer: the drawing
@@ -7099,20 +7124,23 @@ static bool draw_impl(const State &st, const Vertex *v, int count) {
     // unrelated draw is still queued. Existing setups have no typed material.
     if (track_battle && b.battle_caption.empty()) b.battle_caption.resize(setups,battle::no_caption);
     if (track_texture && b.hd.empty()) b.hd.resize(setups);
+    if(b.images.size()<setups)b.images.resize(setups);
     const auto caption = track_battle ? scene_battle_caption(request,setup,v,count,prim) : battle::no_caption;
     const bool same_caption = !track_battle || (!b.battle_caption.empty() && b.battle_caption.back()==caption);
+    const bool same_image=!setups || b.images.back()==source_image;
     std::uint32_t setup_index;
-    if (setups && b.setup_serial == cache.serial && same_caption) {
+    if (setups && b.setup_serial == cache.serial && same_caption && same_image) {
         // the setup words did not change since the shape that wrote the last entry (the cache is only rebuilt in the block at the top)
         setup_index = static_cast<std::uint32_t>(setups - 1);
     } else {
         if (setups && std::memcmp(b.setups.data() + (setups - 1) * kSetupWords, setup, kSetupWords * 4) == 0 &&
             std::memcmp(b.mips.data() + (setups - 1) * kMipWords, cache.mip, kMipWords * 4) == 0 &&
-            same_caption && (!track_texture || (!b.hd.empty() && hd_same(b.hd.back(), request)))) {
+            same_caption && same_image && (!track_texture || (!b.hd.empty() && hd_same(b.hd.back(), request)))) {
             setup_index = static_cast<std::uint32_t>(setups - 1);
         } else {
             setup_index = static_cast<std::uint32_t>(setups);
             b.setups.insert(b.setups.end(), setup, setup + kSetupWords);
+            b.images.push_back(source_image);
             if (track_texture) b.hd.push_back(request);
             if (track_battle) b.battle_caption.push_back(caption);
             b.mips.insert(b.mips.end(), cache.mip, cache.mip + kMipWords);
@@ -7124,7 +7152,7 @@ static bool draw_impl(const State &st, const Vertex *v, int count) {
         b.setup_serial = cache.serial;
     }
     if (cache.mip[0]) ++(cache.mip_top ? g_mip_shapes : g_filter_shapes);
-    if (flags & 2u) {
+    if ((flags & 2u) && !source_image.texture) {
         if (g_batch_reads.empty() || g_batch_reads.back().lo != tex.lo || g_batch_reads.back().hi != tex.hi) {
             bool known = false;
             for (const Range &t : g_batch_reads) known = known || (t.lo <= tex.lo && tex.hi <= t.hi);
@@ -7145,7 +7173,7 @@ static bool draw_impl(const State &st, const Vertex *v, int count) {
         rt_window.scan(frame_count());
     const bool native_rendered = g_scale == 1 && g_pc_scene && prim == 6 && count == 2 && fst &&
         (flags & 16384u) && setup[3] <= PSMCT24 && (setup[14] <= PSMCT16 || setup[14] == PSMCT16S);
-    if (!g_title_backdrop.batch && (flags & 2u) &&
+    if (!source_image.texture && !g_title_backdrop.batch && (flags & 2u) &&
         ((g_scale > 1 && ((flags & 16384u) || nearest_probe || exact_candidate)) || native_rendered)) {
         int rect[4];
         if (texel_rect(setup, v, count, prim, fst, rect)) {
@@ -7184,7 +7212,7 @@ static bool draw_impl(const State &st, const Vertex *v, int count) {
             }
         }
     }
-    mark_scene_static_material(setup,rec,count);
+    mark_scene_static_material(setup,rec,count,bool(source_image.texture));
     rec[0] = setup_index;
     rec[2] = static_cast<std::uint32_t>(minx) | (static_cast<std::uint32_t>(miny) << 16);
     rec[3] = static_cast<std::uint32_t>(maxx) | (static_cast<std::uint32_t>(maxy) << 16);
