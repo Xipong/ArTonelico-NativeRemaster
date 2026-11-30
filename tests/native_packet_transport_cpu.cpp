@@ -18,6 +18,7 @@
 #include <variant>
 #include <source_location>
 namespace ps2 {
+#ifndef AT1_PACKET_TRANSPORT_SHARED_MEMORY
 alignas(64) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 bool g_watch_on=false;std::uint32_t g_watch_base{},g_watch_end{};
 void watch_hit(std::uint32_t,std::uint32_t,const char*){std::abort();}
@@ -26,6 +27,7 @@ std::uint32_t slow_ld32(std::uint32_t){std::abort();}
 std::uint64_t slow_ld64(std::uint32_t){std::abort();}
 void slow_st16(std::uint32_t,std::uint16_t){std::abort();}
 void slow_st32(std::uint32_t,std::uint32_t){std::abort();}
+#endif
 namespace gif {
 void render(int,const std::uint8_t*,std::uint32_t);void transfer(int,const std::uint8_t*,std::uint32_t);
 void render_native(const at1::native_packets::Message&);void transfer_native(const at1::native_packets::Message&);

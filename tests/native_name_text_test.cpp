@@ -226,8 +226,7 @@ int main(int argc,char **argv){try{
     at1_text::config.guest_blob=0xe00000;
     std::copy(at1_text::config.blob.begin(),at1_text::config.blob.end(),g_ram+at1_text::config.guest_blob);
     ui::state.mode=Mode::present;ui::state.proportional=true;
-    for(auto ch:ui::state.glyphs){auto pair=ch>=32&&ch<=126?translated_ascii_cp932(ch):russian_cp932(ch);
-        ui::state.metrics.emplace_back(pair,NativeGlyphMetrics{ch==' '?5:10,ch==' '?0:10});}
+    seed_ui_fixture_metrics({5,0});
     auto tile=name_ink(2,3);tile[23*12+3]=15;
     for(auto &row:name::state.rows)if(!row.target.empty()) {
         // Linux controls the low-density font; the AOT pen uses the same

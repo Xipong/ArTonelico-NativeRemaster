@@ -42,8 +42,6 @@ def name_transport_source():
     # Reuse the real GIF parser/DMA delivery projection, replacing its deque
     # with the actual ring. The shared GS write observer remains a CPU fixture.
     source=production_transport_source().split('namespace {\nunsigned checks=',1)[0]
-    source=source.replace('alignas(64) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};', '')
-    source=source.replace('bool g_watch_on=false;', '')
     queue=scope(source,'namespace queue {')
     source=source.replace(queue,'',1)
     source=source.replace('frame{},test{},alpha{},zbuf{};',
@@ -56,7 +54,7 @@ def name_transport_source():
     render_arm=scope(gs,'case queue::kNativeUi: {').split('{',1)[1].rsplit('break;',1)[0]
     native=scope(gs,'bool render_native_ui(')+'\n'+scope(gs,'bool submit_native_ui(')
     fixture=(ROOT/'tests/native_name_transport_test.cpp').read_text()
-    return ('#include "gs/queue.hpp"\n'+source+fixture.replace('/* ACTUAL_REQUEST */',request)
+    return ('#define AT1_PACKET_TRANSPORT_SHARED_MEMORY\n#include "gs/queue.hpp"\n'+source+fixture.replace('/* ACTUAL_REQUEST */',request)
             .replace('/* ACTUAL_NATIVE */',native).replace('/* ACTUAL_INGRESS_UI */',ingress_arm)
             .replace('/* ACTUAL_GS_UI */',render_arm))
 
@@ -251,7 +249,8 @@ class NameTests(unittest.TestCase):
         transport=self.out/'name-transport.cpp';transport.write_text(name_transport_source())
         exe=self.out/'name-cpu'
         command(['clang++','-std=c++20','-O1','-w','-ffunction-sections','-fdata-sections',
-                 '-DUI_TEST_CORE_HAS_SHARED_HEAP','-DPS2_GPU','-I',ROOT/'native','-I',RUNTIME,'-I',RUNTIME_SRC,'-I',staged,
+                 '-DUI_TEST_CORE_HAS_SHARED_HEAP','-DPS2_GPU','-I',ROOT/'native','-I',RUNTIME,'-I',RUNTIME_SRC,
+                 '-I',ROOT/'upstream/runtime/engine/include','-I',staged,
                  ROOT/'tests/native_name_text_test.cpp',ROOT/'native/at1_font_raster.cpp',ROOT/'native/at1_story_controls.cpp',
                  ROOT/'native/at1_input_prompts.cpp',source,transport,RUNTIME_SRC/'gs/queue.cpp',
                  '-pthread','-Wl,--gc-sections','-o',exe])
@@ -271,7 +270,7 @@ class NameTests(unittest.TestCase):
         legacy=self.out/'without-id49.at1ui';legacy.write_bytes(payload)
         baseline=command([exe,ELF,legacy]);print(baseline.stdout)
         result=command([exe,ELF,canonical,'viola']);self.assertIn('PASS Viola speaker image 49',result.stdout)
-        self.assertIn('PASS speaker transport',result.stdout)
+        self.assertIn('PASS owned asynchronous speaker transport',result.stdout)
         print(result.stdout)
         if full_ui:=os.environ.get('AT1_CAMPAIGN_UI'):
             checked=command([exe,ELF,full_ui,'campaign']);print(checked.stdout)
