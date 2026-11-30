@@ -948,7 +948,7 @@ void clut_budget(unsigned limit) {
     g_surface_width = 1280; g_surface_height = 720;
     set_scheduled_presentation(true);
     const DisplaySource src{0, 10, 0, 0, 0, 640, 448, false, {}};
-    check(present(src, 90, 0), "initial source was not handled");
+    check(present(src, {90}, 0), "initial source was not handled");
     post::drain();
     const auto field = g_field;
 
@@ -989,7 +989,7 @@ void clut_budget(unsigned limit) {
     for (unsigned k = 0; k < 16; ++k)
         raw[k] = 0x81000000u | std::uint32_t(rgb[k * 3]) | std::uint32_t(rgb[k * 3 + 1]) << 8 |
                  std::uint32_t(rgb[k * 3 + 2]) << 16;
-    check(present(src, 91, 0), "next source was not handled");
+    check(present(src, {91}, 0), "next source was not handled");
     post::drain();
     check(!observed_cluts.empty() && observed_cluts.back() == raw && g_field == field + 1,
           "next source did not execute the triggering load after aliased IMAGE and before display");
@@ -1010,7 +1010,8 @@ void aspect() {
             // packed source scanout therefore stays 4:3 for either request.
             const auto expected = ps2::native_video::fit(1281, 721, false);
             const auto frame = (std::uint64_t{1} << 40) + pictures.size() + 1;
-            check(present(src, frame, override), "aspect override changed handled bool");
+            check(present(src, {ps2::native_pointer_source_frame(frame), ps2::native_pointer_source_timeline(frame)}, override),
+                  "aspect override changed handled bool");
             check(!g_picture.widescreen && g_picture.source_viewport_matches == !requested_wide,
                   "canonical fallback retained the requested wide source geometry");
             check(ps2::g_options.widescreen == preference, "per-frame aspect wrote the host preference");
@@ -1042,7 +1043,7 @@ void submission_pressure() {
     g_surface = reinterpret_cast<At1HalSurface>(1);
     g_surface_width = 1280; g_surface_height = 720;
     set_scheduled_presentation(true);
-    check(present(src, 91, 0), "scheduled source was not handled");
+    check(present(src, {91}, 0), "scheduled source was not handled");
     post::drain();
     check(acknowledgements.empty() && pictures.empty(), "source seal tried an early present");
     present_again(); post::drain();
@@ -1075,7 +1076,7 @@ void repeat_pending_work() {
     hp::boundary.configure(240);
     set_scheduled_presentation(true);
     const DisplaySource src{0, 10, 0, 0, 0, 640, 448, false, {}};
-    check(present(src, 91, 0), "scheduled source was not handled");
+    check(present(src, {91}, 0), "scheduled source was not handled");
     post::drain();
     const auto update = state(PSMCT32, 128, 1, 0, 0, 1, 1);
     // The same destination forces separate ordered upload dispatches. These
@@ -1099,7 +1100,7 @@ void repeat_pending_work() {
     check(g_field == before_field && hp::boundary.snapshot().presents == before_stats.presents + repeats &&
           acknowledgements == decltype(acknowledgements){{91, true}}, "repeat changed source cadence or pointer ownership");
     check(maps == 0 && buffer_copies == 0, "ordinary repeated presentation triggered a readback");
-    check(present(src, 92, 0), "next scheduled source was not handled"); post::drain();
+    check(present(src, {92}, 0), "next scheduled source was not handled"); post::drain();
     check(read_pixel(PSMCT32, 128, 1, 0, 0) == edits,
           "source submit lost, reordered or duplicated pending guest transfers");
     const auto repeat = [&] {

@@ -16,7 +16,7 @@ int main(int argc,char **argv) {
     const std::string op(argv[1]);
     if(op=="submit") submit();
     else if(op=="configure") configure_surface();
-    else if(op=="present") { DisplaySource s{};present(s,42); }
+    else if(op=="present") { DisplaySource s{};present(s,{42}); }
     else if(op=="redraw") present_again();
     else if(op=="worker") { post::Job j;post::run(j); }
     else if(op=="threaded") { auto &j=post::slot();j.enc=reinterpret_cast<At1HalEncoder>(11);post::go();post::drain(); }

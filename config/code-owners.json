@@ -48,7 +48,7 @@
       "adapters": [],
       "consumers": [],
       "contracts": ["docs/rendering/presentation/presentation-timing.md"],
-      "tests": ["tests/rendering/presentation/test_native_source_presentation.py", "tests/rendering/presentation/test_gpu_present_ack.py", "tests/rendering/presentation/run_gpu_presentation.py", "tests/test_host_presentation.py", "tests/rendering/source_memory/test_gpu_upload_batch.py", "tests/rendering/presentation/test_simulation_clock.py", "tests/test_scene_transport.py", "tests/rendering/presentation/test_compare_frame_timing.py", "tests/rendering/source_memory/run_wgpu_compute_order.py"]
+      "tests": ["tests/rendering/presentation/test_gpu_present_ack.py", "tests/rendering/presentation/test_native_source_presentation.py", "tests/rendering/presentation/run_gpu_presentation.py", "tests/test_host_presentation.py", "tests/rendering/source_memory/test_gpu_upload_batch.py", "tests/rendering/presentation/test_simulation_clock.py", "tests/test_scene_transport.py", "tests/rendering/presentation/test_compare_frame_timing.py", "tests/rendering/source_memory/run_wgpu_compute_order.py"]
     },
     {
       "id": "motion",

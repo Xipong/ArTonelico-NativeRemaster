@@ -99,7 +99,7 @@ void cached_page_during_present() {
     g_surface_height=720;
     set_scheduled_presentation(true);
     const DisplaySource source{0,10,0,0,0,640,448,false,{}};
-    check(present(source,91,0),"initial cached-page source was not sealed");
+    check(present(source,{91},0),"initial cached-page source was not sealed");
     post::drain();
     sync_exact();
     const auto oracle=expected();
@@ -283,7 +283,7 @@ void sequence(unsigned scale, bool native_bank = false) {
         g_surface_height = 720;
         set_scheduled_presentation(true);
         const DisplaySource source{0,10,0,0,0,640,448,false,{}};
-        check(present(source, 91, 0), "initial source was not sealed");
+        check(present(source, {91}, 0), "initial source was not sealed");
         post::drain();
     }
     ps2::gs::queue::render().start(1u << 20); // actual queue selects repeated-range async path
