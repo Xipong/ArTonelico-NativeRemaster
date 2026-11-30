@@ -38,9 +38,10 @@ def main():
     binary = work / ('hal-compute.exe' if args.sdk_root else 'hal-compute')
     if args.sdk_root:
         sys.path.insert(0, str(ROOT / 'tools'))
-        from build_wgpu_hal import build, WINDOWS_TARGET
+        from build_wgpu_hal import build, checkout_cache_dir, WINDOWS_TARGET
         cxx = args.sdk_root / 'llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe'
-        library = build(target=WINDOWS_TARGET, target_dir=args.sdk_root / 'at1-hal-target', linker=cxx)
+        cache = checkout_cache_dir(args.sdk_root / 'at1-hal-target')
+        library = build(target=WINDOWS_TARGET, target_dir=cache, linker=cxx)
         for name in ('dxcompiler.dll', 'dxil.dll') if args.dxc_dir else ():
             copy2(args.dxc_dir / name, work / name)
         command = [str(cxx), '-O3', '-std=c++20', '-I', windows(HEADERS),

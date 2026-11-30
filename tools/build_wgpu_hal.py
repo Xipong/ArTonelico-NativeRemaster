@@ -23,6 +23,13 @@ ROOT = Path(__file__).resolve().parents[1]
 WINDOWS_TARGET = 'x86_64-pc-windows-gnu'
 
 
+def checkout_cache_dir(cache_root, project=ROOT):
+    # Cargo can reuse a path crate's build script across checkouts with the same
+    # crate identity, even when the older source has different bindings.
+    identity = hashlib.sha256(os.fsencode(Path(project).resolve())).hexdigest()[:16]
+    return Path(cache_root) / identity
+
+
 def source_binding(project=ROOT):
     project = Path(project).resolve()
     files = {}

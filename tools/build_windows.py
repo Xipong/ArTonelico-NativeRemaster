@@ -1347,8 +1347,9 @@ def main() -> int:
     hal_spec = importlib.util.spec_from_file_location('_at1_hal_build', hal_script)
     hal = importlib.util.module_from_spec(hal_spec)
     hal_spec.loader.exec_module(hal)
+    hal_cache = hal.checkout_cache_dir(sdk / 'at1-hal-target', project)
     wgpu_library = hal.build(project=project, target=hal.WINDOWS_TARGET,
-                             target_dir=sdk / 'at1-hal-target', linker=compiler, jobs=args.jobs)
+                             target_dir=hal_cache, linker=compiler, jobs=args.jobs)
     receipt['graphics'] = {'implementation': 'at1-wgpu-hal',
                            'library': {'path': str(wgpu_library), **file_binding(wgpu_library)},
                            'cargo_lock_sha256': digest(project / 'native/hal/Cargo.lock'),
