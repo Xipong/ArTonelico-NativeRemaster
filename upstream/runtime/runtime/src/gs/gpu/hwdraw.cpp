@@ -6092,9 +6092,9 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             !rgba8[3] && !rgba8[4] && tw <= 11 && th <= 11 &&
             rgba8[5] == (1u<<tw) && rgba8[6] == (1u<<th);
         std::array<std::int32_t,2> cell_offset{};
-        bool cell_mirror_u = false;
-        const bool indexed_cells = atlas_bounds && !full_surface &&
-            native_sprite_sampling::indexed_point_cells(s,r,sprite_bounds,cell_offset,cell_mirror_u);
+        unsigned cell_mirror_axes=0;
+        const bool point_cells=!l.scene_rgba8 && !full_surface &&
+            native_sprite_sampling::point_cells(s,r,sprite_bounds,cell_offset,cell_mirror_axes);
         // Integer depth origins and sampling charts are primitive-local.
         const auto si=static_cast<std::uint32_t>(LV.setups.size()/kHwSetup);
         LV.setups.resize(LV.setups.size()+kHwSetup,0);
@@ -6127,11 +6127,11 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             w[41] = 16u | (native_effect ? kNativeCt16Sample : 0u);
             std::memcpy(w+44,effect.shift,sizeof effect.shift);
             pending_native_effect |= native_effect;
-        } else if (atlas_bounds) {
+        } else if (point_cells || atlas_bounds) {
             using namespace native_sprite_sampling;
             Footprint footprint;
-            if(indexed_cells) {
-                footprint={sprite_bounds,Chart::source_cells,cell_offset,unsigned(cell_mirror_u)};
+            if(point_cells) {
+                footprint={sprite_bounds,Chart::source_cells,cell_offset,cell_mirror_axes};
             } else {
                 footprint.bounds={point_span(f(r[4]),f(r[6]),f(r[15]),f(r[18])),
                                   point_span(f(r[5]),f(r[7]),f(r[16]),f(r[19]))};
@@ -6409,7 +6409,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             const auto l=fixed(x), t=fixed(y), end_x=fixed(x+w), end_y=fixed(y+h);
             if (l && t && end_x && end_y && *l<*end_x && *t<*end_y) {
                 PartyPiece piece{{*l,*t,*end_x,*end_y},LV.ops.size(),LV.runs.size()-1,vertex_begin};
-                if (indexed_cells) piece.phase=std::size_t(si)*kHwSetup+47;
+                if (point_cells) piece.phase=std::size_t(si)*kHwSetup+47;
                 if (snapshot) piece.copy=LV.ops.size()-1;
                 party.admit(piece);
             }

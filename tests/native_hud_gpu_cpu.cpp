@@ -8,6 +8,8 @@
 #include "at1_battle_numbers.hpp"
 #include "at1_hd_textures.hpp"
 #include "at1_native_ui_bridge.hpp"
+#include "at1_tim2_transfer.hpp"
+#include "native_image_binding.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -47,6 +49,7 @@ bool source_material_trace(){return false;}
 bool battle_material_trace(){return false;}
 std::uint64_t frame_count(){return 1;}
 #include "hud_material_bindings.inc"
+#include "hud_native_materials.inc"
 void flush_all() {
     ++boundary::flushes;
     if(boundary::invalidate_on_flush) {
@@ -138,6 +141,8 @@ void reset() {
     std::atomic_store(&battle::sources,std::shared_ptr<const at1::resources::SourceCatalog>{});
     g_battle_probe.bind_sources(nullptr);g_battle_probe.reset();
     g_hd.configure("");g_hd.bind_sources(nullptr);g_hd.enable_original_tracking(true);g_hd.reset();
+    g_native_images.clear();g_image_placements.clear();g_image_bindings.clear();
+    g_palette_views.clear();g_image_palette.reset();
     provenance::enabled=true;provenance::epoch=7;ui::publish_display(display);
     ps2::gs::g_state={};ps2::gs::g_state.ctx[0].scissor=scissor(0,0,1,1);
 }
@@ -205,6 +210,48 @@ void original_material() {
     check(last().pixels[0]==0x80603020u,"decal TCC did not preserve texture RGBA");
     s.ctx[0].tex0&=~(1ull<<34);check(draw(s,tinted,p),"RGB decal refused");
     check(last().pixels[0]==0x80603020u,"decal without TCC changed vertex alpha");
+}
+void native_image_material() {
+    begin("source-owned HUD images sharing the same TEX0");reset();
+    const auto source=ps2::at1_tim2_transfer::kNativeSourceBit|17u;
+    const auto other=ps2::at1_tim2_transfer::kNativeSourceBit|18u;
+    const auto publish=[&](std::uint64_t object,const Pixels &pixels) {
+        check(bool(g_native_images.upload({object,0,0},{8,4,PSMCT32},
+            {reinterpret_cast<const std::uint8_t *>(pixels.data()),pixels.size()*sizeof pixels[0]})),
+            "native HUD publication refused");
+    };
+    auto p=pair();auto s=state();const auto v=vertices(p);const auto pixels=source_pixels();
+    p.first.texture=p.second.texture={s.ctx[0].tex0,{source,0,0},{}};
+    publish(source,pixels);publish(other,Pixels(32,0x80654321));
+    check(draw(s,v,p),"native HUD required a packed texture upload");
+    for(unsigned i=0;i<pixels.size();++i)
+        check(last().pixels[i]==at1::hud_canvas::conventional_alpha(pixels[i]),"native HUD changed source RGBA");
+    const auto retained=boundary::accepted;
+    p.first.texture.image.object=p.second.texture.image.object=other;
+    check(draw(s,v,p) && last().pixels[0]==0xff654321u,"same TEX0 replaced explicit image identity");
+    publish(source,Pixels(32,0x80223344));g_native_images.release_object(other);
+    p.first.texture.image.object=p.second.texture.image.object=source;
+    check(draw(s,v,p) && last().pixels[0]==0xff223344u,"native HUD image revision did not update");
+    check(retained.images[0].pixels[7]==at1::hud_canvas::conventional_alpha(pixels[7]),
+          "retained HUD image changed after publication or retirement");
+
+    begin("source-owned HUD palette revisions without CLUT shadow");reset();
+    s.ctx[0].tex0=tex0(PSMT4);p.first.texture=p.second.texture={s.ctx[0].tex0,{source,0,0},
+        {{source,1,3},0,16,0,0,ps2::scene_source::PaletteSource::Order::linear}};
+    Bytes indices(16);for(unsigned i=0;i<32;++i)indices[i/2]|=std::uint8_t((i%16)<<((i&1)*4));
+    check(bool(g_native_images.upload({source,0,0},{8,4,PSMT4},indices)),"native indexed HUD publication refused");
+    Pixels palette(16);for(unsigned i=0;i<16;++i)palette[i]=0x80000000u|(i*0x010307u);
+    const auto publish_palette=[&] {
+        check(bool(g_native_images.upload({source,1,3},{16,1,PSMCT32},
+            {reinterpret_cast<const std::uint8_t *>(palette.data()),palette.size()*sizeof palette[0]})),
+            "native HUD palette publication refused");
+    };
+    publish_palette();check(draw(s,v,p),"native indexed HUD required a physical CLUT");
+    for(unsigned i=0;i<32;++i)
+        check(last().pixels[i]==at1::hud_canvas::conventional_alpha(palette[i%16]),"native HUD palette selection changed");
+    const auto indexed=boundary::accepted;const auto old=palette[5];palette[5]=0x80776655;
+    publish_palette();check(draw(s,v,p) && last().pixels[5]==0xff776655u,"native HUD palette revision did not update");
+    check(indexed.images[0].pixels[5]==at1::hud_canvas::conventional_alpha(old),"retained HUD palette revision changed");
 }
 void atomicity() {
     begin("append refusal ordering and frame ownership");reset();upload_original();auto p=pair();const auto v=vertices(p);auto s=state();
@@ -607,7 +654,7 @@ int main(int argc,char **argv) {
             return 0;
         }
         if(argc!=1)throw std::runtime_error("unknown native HUD fixture mode");
-        fixture::party_status_shared_owner();fixture::original_material();fixture::atomicity();fixture::encounter_fallback();fixture::gate_refusals();fixture::clipping();fixture::modern_anchors();fixture::atlas_region();
+        fixture::party_status_shared_owner();fixture::original_material();fixture::native_image_material();fixture::atomicity();fixture::encounter_fallback();fixture::gate_refusals();fixture::clipping();fixture::modern_anchors();fixture::atlas_region();
         fixture::localized_material();fixture::dense_caption();
         std::cout<<"NATIVE_HUD_GPU PASS checks="<<fixture::checks<<" scenarios="<<fixture::scenarios
             <<" actual_adapter=1 real_consumer=1 gs_tables=1 controlled_flush=1 controlled_canvas_submit=1"

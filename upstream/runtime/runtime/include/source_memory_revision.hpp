@@ -16,7 +16,7 @@ enum class Proof : unsigned {
     actor, portrait, encounter_tint, encounter_layout, encounter_packet, hse_owner, hse_dma,
     shop_list, shop_preview, shop_footer, battle_stats_font, battle_burst_font,
     adx_pair, adx_stereo_pair, adx_mono_block, adx_stereo_block, display_source, hip_textures, native_capture, ui_texture,
-    ui_mirrored_texture, ui_stretched_texture, texture_upload, count,
+    ui_mirrored_texture, ui_stretched_texture, ui_tiled_texture, texture_upload, count,
 };
 static_assert(static_cast<unsigned>(Proof::count) <= 32);
 struct BoundRange {
@@ -33,6 +33,7 @@ inline constexpr BoundRange code_ranges[] = {
     {{0x114ccc, 0x114f44}, Proof::ui_stretched_texture},
     {{0x11660c, 0x116668}, Proof::encounter_tint},
     {{0x118b58, 0x118b88}, Proof::encounter_layout},
+    {{0x11fdd0, 0x120f24}, Proof::ui_tiled_texture},
     {{0x125c00, 0x125d38}, Proof::hse_owner},
     {{0x126328, 0x126f18}, Proof::hse_dma},
     {{0x127a88, 0x1287d8}, Proof::actor},

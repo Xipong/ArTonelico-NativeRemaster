@@ -6,12 +6,13 @@
 #include "source_memory_revision.hpp"
 
 namespace ps2::at1_ui_texture_source {
-enum class Writer : unsigned { sprite, stretched, mirrored };
+enum class Writer : unsigned { sprite, stretched, mirrored, tiled };
 struct Source {unsigned first,bytes,hash;source_memory_revision::Proof proof;};
 inline constexpr Source sources[]{
     {0x1147e8,0x240,0xed6e6f28,source_memory_revision::Proof::ui_texture},
     {0x114ccc,0x278,0x65ff0902,source_memory_revision::Proof::ui_stretched_texture},
     {0x11449c,0x284,0x73396676,source_memory_revision::Proof::ui_mirrored_texture},
+    {0x11fdd0,0x1154,0x49d34a2e,source_memory_revision::Proof::ui_tiled_texture},
 };
 static_assert([] {for (const auto &s:sources) if (!source_memory_revision::covers_code(s.proof,s.first,s.bytes)) return false;return true;}());
 // Every writer owns its material/residency calls and complete sprite stores.
@@ -53,5 +54,44 @@ inline void stage_sprite(const Cpu &c,std::uint32_t packet,std::uint32_t index,W
         v.offset=offset+lane;v.original=v.actual=ld64(packet+lane);
         hud::stage(v,stamp,&bytes);
     }
+}
+struct Tile {
+    unsigned header{},tuple{};
+    ::at1::hud_packets::TextureSource texture{};
+};
+// 11FDD0's three material authors keep different live registers: the fill
+// keeps its source record in r21; horizontal/vertical strips keep the index
+// in r21/r20. Width, tile ordinal and GS placement are never image identity.
+inline Tile tile(const Cpu &c,unsigned writer) noexcept {
+    namespace hud=::at1::hud_packets;
+    if(writer<3 || writer>5 || !source_matches(Writer::tiled))return {};
+    const auto header=c.r[writer==3?12:13].w[0];
+    const auto tuple=c.r[writer==3?13:15].w[0]+64;
+    if(header<kScratchpadBase || header>kScratchpadBase+kScratchpadSize-96 || (header&15) ||
+       tuple<header+64 || tuple>kScratchpadBase+kScratchpadSize-32 || (tuple-header-64)%32 ||
+       header/hud::bank_bytes!=tuple/hud::bank_bytes || tuple%hud::bank_bytes>hud::bank_bytes-32 ||
+       ld64(header)!=hud::tile_material_tag || ld64(header+8)!=hud::tile_material_regs || ld64(header+16)!=0x156 ||
+       (ld64(header+48)&~0x7fffull)!=hud::tile_tag || ld64(header+56)!=hud::tile_regs) return {};
+    const auto count=unsigned(ld64(header+48)&0x7fff);
+    if(!count || count>(hud::bank_bytes-64-header%hud::bank_bytes)/32 || tuple>=header+64+count*32)return {};
+    auto index=c.r[writer==5?20:21].w[0];
+    if(writer==3) {
+        if(index>kRamSize-2)return {};
+        index=ld16(index);
+    }
+    return {header,tuple,capture(index,ld64(header+24),Writer::tiled)};
+}
+inline void stage_tile(const Cpu &c,const Tile &tile) noexcept {
+    namespace hud=::at1::hud_packets;
+    if(!tile.texture.image)return;
+    hud::SpritePacket bytes{};
+    const auto header=tile.header-kScratchpadBase,tuple=tile.tuple-kScratchpadBase;
+    std::memcpy(bytes.data(),scratch_bytes(header,32),32);
+    std::memcpy(bytes.data()+32,scratch_bytes(header+48,16),16);
+    std::memcpy(bytes.data()+48,scratch_bytes(tuple,32),32);
+    hud::Vertex v{};
+    v.owner=c.r[29].w[0];v.frame=hud::source_frame();v.texture=tile.texture;
+    v.display=::at1::window_ui::display();
+    hud::stage_tile(v,header,tuple,bytes);
 }
 } // namespace ps2::at1_ui_texture_source

@@ -19,6 +19,7 @@ alignas(64) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 bool g_watch_on{};std::uint32_t g_watch_base{},g_watch_end{};
 void watch_hit(std::uint32_t,std::uint32_t,const char*) {throw std::runtime_error("unexpected watch");}
 void breakpoint(Cpu&,unsigned) {throw std::runtime_error("unexpected source division breakpoint");}
+bool preempt(Cpu&) {throw std::runtime_error("unexpected source timeslice");}
 #define LOAD(N,T) T slow_ld##N(std::uint32_t) {throw std::runtime_error("unexpected slow load");}
 #define STORE(N,T) void slow_st##N(std::uint32_t,T) {throw std::runtime_error("unexpected slow store");}
 LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
@@ -42,7 +43,7 @@ void unit_0003(Cpu &c,unsigned entry,unsigned) {
     calls.push_back({3,entry,c.r[4].d[0],c.r[5].d[0],c.r[31].d[0]});
     if (entry==92) st32(descriptor,0x240);
     else if (entry==108) {st16(descriptor+306,ld16(descriptor+304));st32(descriptor+4,0x270);}
-    else check(entry==175,"unexpected material leaf");
+    else check(entry==175 || entry==251 || entry==225,"unexpected material/scissor leaf");
     c.pc=c.r[31].w[0];
     if (entry==108 && defer && !suspended) {suspended=true;c.pc=0x10cd80;}
 }
@@ -57,9 +58,13 @@ void unit_0001(Cpu &c,unsigned entry,unsigned) {
     st32(context,kScratchpadBase+8192);st32(context+4,kScratchpadBase+8192);st32(context+48,0);
     c.pc=c.r[31].w[0];
 }
+void unit_0005(Cpu &c,unsigned entry,unsigned) {
+    check(entry==30 || entry==88,"unexpected tile corner leaf");
+    calls.push_back({5,entry,c.r[4].d[0],c.r[5].d[0],c.r[31].d[0]});c.pc=c.r[31].w[0];
+}
 /* RETAIL_AUTHORS */
 
-std::array<std::uint8_t,0x114f44-0x113e98> source_code{};
+std::array<std::uint8_t,0x120f24-0x113e98> source_code{};
 std::uint64_t tex0(unsigned relocation=0) {
     return (0x123u+relocation)|(1ull<<14)|(0x13ull<<20)|(5ull<<26)|(5ull<<30)|
         (1ull<<34)|(std::uint64_t(0x700+relocation)<<37)|(1ull<<55)|(2ull<<56)|(1ull<<61);
@@ -80,17 +85,28 @@ Cpu prepare(unsigned variant,unsigned relocation=0,Writer writer=Writer::sprite,
     st32(0xc26534,12);st64(0xa7a778,0x3f80000080402010ull);st32(0xa7a798,0x10203040);
     st32(0xa7a784,mirror);st32(0x56e288,0x3f800000);st32(0x56e28c,0x3f800000);
     calls.clear();defer=variant==1;suspended=false;
-    Cpu c{};c.budget=100000;c.pc=writer==Writer::sprite?0x1147e8:writer==Writer::stretched?0x114ccc:0x113e98;
+    Cpu c{};c.budget=100000;c.pc=writer==Writer::sprite?0x1147e8:writer==Writer::stretched?0x114ccc:
+        writer==Writer::mirrored?0x113e98:0x11fdd0;
     for (unsigned i=1;i<32;++i) {c.r[i].d[0]=0x1234567800000000ull+i;c.r[i].d[1]=0x9876543200000000ull+i;}
     c.r[4].d[0]=context;c.r[5].d[0]=sprite;c.r[6].d[0]=0x6d20;c.r[7].d[0]=0x7330;
     c.r[29].d[0]=stack;c.r[31].d[0]=0x180024;
     c.r[8].d[0]=8*16;c.r[9].d[0]=9*16;
     if(writer==Writer::mirrored){c.r[6].d[0]=100;c.r[7].d[0]=90;c.r[8].d[0]=c.r[9].d[0]=0x10203040;}
+    if(writer==Writer::tiled) {
+        constexpr unsigned object=sprite+0x200;
+        for(unsigned i=0;i<9;++i) {
+            const auto part=sprite+20*i;
+            st16(part,index);st16(part+2,3);st16(part+4,5);st16(part+6,9);st16(part+8,13);
+            st16(part+10,7);st16(part+12,9);
+        }
+        st32(object,sprite);st32(object+4,0x6d20);st32(object+8,0x7330);
+        st32(object+12,35*16);st32(object+16,45*16);c.r[5].d[0]=object;
+    }
     return c;
 }
 using Author=void(*)(Cpu&,unsigned);
-constexpr std::array originals{original_sprite,original_stretched,original_mirrored};
-constexpr std::array observers{observed_sprite,observed_stretched,observed_mirrored};
+constexpr std::array originals{original_sprite,original_stretched,original_mirrored,original_tiled};
+constexpr std::array observers{observed_sprite,observed_stretched,observed_mirrored,observed_tiled};
 void execute(Author author,Cpu &c) {
     author(c,0);
     if (c.pc==0x10cd80) {
@@ -158,6 +174,62 @@ void source_case(Writer writer,unsigned variant,unsigned mirror=0) {
           relocated.vertices[0].texture.tex0!=previous.tex0,
           "source texture identity depended on image/palette placement");
 }
+struct TileCapture {std::vector<std::uint8_t> bytes;hud::Claims claims;};
+TileCapture seal_tiles(unsigned variant,unsigned edit=0) {
+    const unsigned offset=variant==3?8192:0;
+    const unsigned size=ld32(context)-kScratchpadBase-offset;
+    check(size && size<=8192 && !(size&15),"tile author emitted an invalid byte range");
+    if(edit==1)st64(kScratchpadBase+offset+24,ld64(kScratchpadBase+offset+24));
+    if(edit==2)st64(kScratchpadBase+offset+96,ld64(kScratchpadBase+offset+96));
+    TileCapture result{{g_spr+offset,g_spr+offset+size},{}};
+    if(edit==3)result.bytes[24]^=1;
+    result.claims=hud::seal(offset,result.bytes);return result;
+}
+void tiled_case(unsigned variant) {
+    auto c=prepare(variant,0,Writer::tiled);execute(original_tiled,c);const Result control(c);
+    c=prepare(variant,0,Writer::tiled);execute(observed_tiled,c);control.same(c);
+    hud::on_kernel_yield();
+    auto sent=seal_tiles(variant);
+    check(sent.claims.count==42,"nine fill and twelve edge tiles did not retain both source endpoints");
+    const auto selected=sent.claims.vertices[0].texture;
+    for(unsigned i=0;i<sent.claims.count;++i)
+        check(sent.claims.vertices[i].texture==selected && selected.image==scene_source::ImageSource{descriptor,0,0},
+              "fill or horizontal/vertical strip selected a width/ordinal as its texture identity");
+    packets::Message message{};message.qwc=unsigned(sent.bytes.size()/16);message.hud=sent.claims;
+    packets::TrailerBuffer encoded{};const auto wire=packets::encode_metadata(message,encoded);
+    st64(descriptor+32,tex0(0x100));st16(descriptor+306,7);st32(0xc26534,30);
+    std::memset(g_spr,0x5a,kScratchpadSize);scratch_revision::invalidate();
+    packets::Message received{};
+    check(packets::decode_metadata(message.qwc,wire,received) && hud::accept(received.hud,sent.bytes.size()),
+          "tiled image selectors did not survive the owned queue payload");
+    const auto word=[&](unsigned at){std::uint64_t value;std::memcpy(&value,sent.bytes.data()+at,8);return value;};
+    hud::Walker walker(sent.bytes.data(),received.hud);
+    unsigned pairs=0;
+    for(unsigned header=0;header<sent.bytes.size();) {
+        check(word(header)==hud::tile_material_tag,"unexpected source material packet");
+        walker.begin_tag(sent.bytes.data()+header,unsigned((sent.bytes.size()-header)/16),word(header),word(header+8));
+        const auto count=unsigned(word(header+48)&0x7fff);
+        walker.begin_tag(sent.bytes.data()+header+48,unsigned((sent.bytes.size()-header-48)/16),word(header+48),word(header+56));
+        for(unsigned i=0;i<count;++i) {
+            const auto first=header+72+i*32,last=first+16;
+            check(!walker.endpoint(sent.bytes.data()+first,word(first),true),"tile completed at first XYZ");
+            const auto pair=walker.endpoint(sent.bytes.data()+last,word(last),false);
+            check(pair && pair->first.texture==selected,"tiled pair escaped its original material header");
+            const hud::Scope scope(&*pair);
+            check(hud::active_source && !hud::active,"source tile altered window HUD ownership");++pairs;
+        }
+        header+=64+count*32;
+    }
+    check(pairs==21,"tiled transport lost a fill or edge strip");
+    for(unsigned edit=1;edit<=3;++edit) {
+        c=prepare(variant,0,Writer::tiled);execute(observed_tiled,c);
+        const auto changed=seal_tiles(variant,edit);
+        check(changed.claims.count==(edit==2?40u:24u),
+              "rewritten material/UV lane retained a tile claim or revoked an unrelated material");
+    }
+    c=prepare(variant,0,Writer::tiled);st32(0x1204cc,ld32(0x1204cc)^1);execute(observed_tiled,c);
+    check(!seal_tiles(variant).claims.count,"tiled source code mutation retained its cold proof");
+}
 void invalidation() {
     for(const auto writer:{Writer::sprite,Writer::stretched,Writer::mirrored}) {
         const auto i=static_cast<unsigned>(writer),pc=at1_ui_texture_source::sources[i].first+4;
@@ -178,8 +250,9 @@ int main(int argc,char **argv) {
         for (const auto writer:{Writer::sprite,Writer::stretched,Writer::mirrored})
             for (unsigned variant=0;variant<4;++variant) source_case(writer,variant);
         for (unsigned mirror=1;mirror<4;++mirror) source_case(Writer::mirrored,0,mirror);
+        for(unsigned variant=0;variant<4;++variant)tiled_case(variant);
         invalidation();
-        std::printf("NATIVE_UI_TEXTURE_SOURCE PASS retail_authors=1147e8,114ccc,11449c variants=15 cpu_ram_packet=identical owned_palette=1 checks=%u\n",checks);
+        std::printf("NATIVE_UI_TEXTURE_SOURCE PASS retail_authors=1147e8,114ccc,11449c,11fdd0 variants=19 cpu_ram_packet=identical owned_palette=1 checks=%u\n",checks);
         return 0;
     } catch (const std::exception &error) {std::fprintf(stderr,"NATIVE_UI_TEXTURE_SOURCE FAIL %s\n",error.what());return 1;}
 }

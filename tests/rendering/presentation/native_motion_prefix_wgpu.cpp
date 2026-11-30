@@ -2209,6 +2209,7 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
 
 #include "portrait_dialogue_wgpu.inc"
 #include "native_display_resource_pixels.inc"
+#include "native_surface_feedback_pixels.inc"
 #include "native_source_image_pixels.inc"
 #include "native_source_sprite_pixels.inc"
 #include "native_surface_capture_pixels.inc"
@@ -2234,6 +2235,10 @@ int main(int argc,char **argv) try {
     }
     if(argc==2 && std::string_view(argv[1])=="world-native-images") {
         hw::persistent_world_source_fixture(true);
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="native-surface-feedback") {
+        hw::native_surface_feedback_pixels();
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="native-display-surfaces") {
@@ -2296,6 +2301,7 @@ int main(int argc,char **argv) try {
     hw::persistent_world_source_fixture(true);
     hw::persistent_world_source_fixture();
     hw::native_display_resource_pixels();
+    hw::native_surface_feedback_pixels();
     hw::native_source_image_pixels();
     hw::native_surface_capture_pixels();
     hw::seed_pool_fixture();
