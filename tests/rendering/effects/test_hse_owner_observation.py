@@ -31,11 +31,7 @@ int main(){
     subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(cpp),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})
 
-def test_inventory_and_encapsulation():
+def test_header_delivery():
     name='at1_hse_owner_observation.hpp'
     from native_header_delivery import check_resource_header
     check_resource_header(name)
-    dma=(ROOT/'native/at1_hse_dma_hooks.hpp').read_text()
-    for direct in ('owner::draw.', 'owner::draw_sequence', 'owner::retained', 'owner::have_receipt', 'owner::ledger.', 'owner::enabled'):
-        assert direct not in dma
-    assert 'owner::take(receipt)' in dma

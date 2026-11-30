@@ -108,10 +108,11 @@ void shared_ui_case(Cpu &c,const Bytes &package,const std::vector<LoadSegment> &
     check(translated>=config.guest_blob&&translated+nt<=config.guest_blob+config.blob.size(),"UI allocated outside shared pool");
     check(equal_guest(translated,Bytes(package.begin()+60+ns,package.begin()+60+ns+nt)),"actual retained UI bytes not published");
     st32(ui_object,source);check(std::equal(before.begin(),before.end(),g_ram+ui_object),"UI changed native style/count fields");st32(ui_object,translated);
+    const auto published_allocations=kernel::allocations;
     c.r[29].w[0]-=2176;c.r[16].w[0]=ui_object;check(!observe(c,0x132e34),"UI measure exit fallthrough");
-    check(ld32(ui_object)==source&&kernel::allocations==1,"UI scope/second allocation");
+    check(ld32(ui_object)==source&&kernel::allocations==published_allocations,"UI scope exit changed source or allocated storage");
     std::cout<<"{\"case\":\"actual_ui_shared_pool_scope\",\"direct_rows_exercised\":1,\"admitted_rows\":"<<expected_rows
-             <<",\"deferred_templates\":"<<at1_ui_text::counters().deferred_templates<<",\"allocations\":1,\"source_va\":"<<source<<"}\n";
+             <<",\"deferred_templates\":"<<at1_ui_text::counters().deferred_templates<<",\"allocations\":"<<kernel::allocations<<",\"source_va\":"<<source<<"}\n";
 }
 void choice_cases(Cpu &c,unsigned expected_choices){
     std::map<unsigned,std::vector<std::size_t>> events;
@@ -123,6 +124,7 @@ void choice_cases(Cpu &c,unsigned expected_choices){
         // still supplies the real parser/VM/choice descriptor. The pool was
         // already allocated through a separate admitted dialogue seam.
         auto di=dialogue==config.targets.end()?indices.front():std::size_t(dialogue-config.targets.begin());
+        unsigned warmed_allocations=0;
         for(unsigned pass=0;pass<2;++pass){
             admit(c,di);auto current=std::find_if(active.begin(),active.end(),[](const auto &a){return a.used&&a.desc==desc;});auto gen=current->generation;
             std::set<unsigned> seen_groups;
@@ -159,10 +161,11 @@ void choice_cases(Cpu &c,unsigned expected_choices){
             check(!std::any_of(active.begin(),active.end(),[&](const auto &a){return a.used&&a.generation==gen;}),"old source generation survived reload");
             for(auto index:indices)check(!ui_bound(c,config.targets[index]),"revoked source generation retained UI binding");
             baseline(c);c.r[4].w[0]=desc;c.r[5].w[0]=sample.group();nochange(c,0x18bdd0);++reloads;
-            if(pass==0){labels+=unsigned(indices.size());groups+=unsigned(seen_groups.size());}
+            if(pass==0){labels+=unsigned(indices.size());groups+=unsigned(seen_groups.size());warmed_allocations=kernel::allocations;}
+            else check(kernel::allocations==warmed_allocations,"repeated choice publication keeps allocating guest storage");
         }
     }
-    check(labels==expected_choices&&unique.size()==expected_choices&&kernel::allocations==1,"full choice coverage/shared allocation");
+    check(labels==expected_choices&&unique.size()==expected_choices,"full choice coverage");
     std::cout<<"{\"case\":\"source_bound_choice_publication\",\"unique_labels\":"<<unique.size()<<",\"events\":"<<events.size()<<",\"groups\":"<<groups<<",\"publication_passes\":"<<events.size()*2<<",\"ui_scopes\":"<<scopes<<",\"reload_revocations\":"<<reloads<<",\"wrong_group_and_owner_flag_refused\":true,\"source_vm_counts_null_order_unchanged\":true,\"native_result_registers_unchanged\":true,\"native_outcomes_executed\":false,\"heap_allocations\":"<<kernel::allocations<<"}\n";
 }
 }
@@ -211,7 +214,7 @@ int main(int argc,char **argv){try{
     fixture_target=std::size_t(std::find_if(config.targets.begin(),config.targets.end(),[](const auto &t){return !t.is_choice();})-config.targets.begin());
     admit(c,fixture_target);choose(c,0,target().ordinal);geometry(c.r[17].w[0]+64);auto source_before=Bytes(g_ram+raw,g_ram+raw+fixture_source().evd.size());
     check(!observe(c,0x13f2e8)&&config.guest_blob&&slots[0].metric,"actual dialogue allocation/publication refused");
-    check(c.r[16].w[0]==slots[0].pointer&&equal_guest(slots[0].pointer,slots[0].layout)&&kernel::allocations==1,"shared heap/dialogue ownership");
+    check(c.r[16].w[0]==slots[0].pointer&&equal_guest(slots[0].pointer,slots[0].layout),"translated dialogue bytes and ownership");
     check(std::equal(source_before.begin(),source_before.end(),g_ram+raw),"dialogue publication altered source");
     check(equal_guest(config.guest_blob,config.blob),"canonical immutable combined blob");
     auto [offset,size]=config.external_ranges[0];check(external_text_address(offset,size)==config.guest_blob+offset,"shared UI range resolution");

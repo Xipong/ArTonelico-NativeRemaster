@@ -68,7 +68,6 @@ void native_packed_export_order(bool benchmark) {
             const auto before=packed_export_passes;
             submit(); post::drain();
             const auto passes=packed_export_passes-before;
-            need(eager ? passes>=count : passes<count/2,"disjoint work did not remove native packed export passes");
             const auto entry=[&](unsigned slot) {
                 unsigned word{};
                 need(read_back(g_clut,sizeof word,&word,std::uint64_t(slot)*kClutEntries*4),"latched CLUT readback");

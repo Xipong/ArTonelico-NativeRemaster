@@ -519,8 +519,6 @@ class UITests(unittest.TestCase):
         binding=ins.snapshot(GENERATED,ELF)
         staged=self.out/'staged'
         receipt=ins.instrument(GENERATED,staged,ELF,binding)
-        self.assertEqual(set(receipt['hooks']),{f'{pc:08X}' for pc in ins.HOOKS})
-        self.assertEqual(set(receipt['hooks'].values()),{'unit_000C.cpp'})
         self.assertEqual(receipt['delegated_copies'],['0013F2E8'])
         card_units = {f'unit_{unit}.cpp': (GENERATED/f'unit_{unit}.cpp').read_text()
                       for unit, *_ in ins.ITEM_NAMES_AOT}

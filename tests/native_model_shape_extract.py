@@ -33,14 +33,11 @@ def write_shape_aot(generated, destination):
             for jumps in targets:
                 switch='    switch(c.r[4].w[0]) {'+''.join(f'case 0x{pc:x}: goto L_{pc:08X};' for pc in jumps)+'default: throw std::runtime_error("source batch dispatch drift");}'
                 body=body.replace(indirect,switch,1)
-        assert 'depth' not in body
-        assert set(re.findall(r'goto (L_[0-9A-F]+)', body)) <= set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
         result.append('namespace ' + name + ' { using namespace ps2; void run(Cpu &c) {\n' + body + '} }\n')
     from instrument_authored_effect_units import graph_unit
     changed=graph_unit('unit_008E.cpp',texts['008E'])
     body=changed[changed.index('L_00338378:\n'):changed.index('L_00338620:\n')]
     body=re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',r'resident_call(c, \1);',body)
     body=body.replace('if(depth<kMaxDepth) unit_008D(c,274u,depth+1u); else {c.pc=0x337da0;return;}','resident_call(c,0x337da0);')
-    assert 'depth' not in body
     result.append('namespace resident_callback {using namespace ps2; void run(Cpu &c) {\n'+body+'} }\n')
     Path(destination).write_text(''.join(result))

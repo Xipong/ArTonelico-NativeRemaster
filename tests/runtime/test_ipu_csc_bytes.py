@@ -97,13 +97,6 @@ int main() {
             subprocess.run([cxx, '-std=c++20', '-O2', str(src), '-o', str(exe)], check=True)
             subprocess.run([str(exe)], check=True)
 
-    def test_wiring(self):
-        source = SOURCE.read_text()
-        csc = source[source.index('case kCsc:'):source.index('case kSetth:')]
-        self.assertIn('get_bytes(raw, sizeof raw);', csc)
-        self.assertIn('atomic([&]', csc)
-        self.assertIn('convert(raw, (cmd >> 27) & 1u);', csc)
-        self.assertIn('commit();', csc)
 
 if __name__ == '__main__':
     unittest.main()

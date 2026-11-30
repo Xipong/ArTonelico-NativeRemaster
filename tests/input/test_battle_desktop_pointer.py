@@ -17,8 +17,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
 RUNTIME = ROOT/'upstream/runtime'  # Compile the coordinator against the headers shipped with it.
-GENERATED = PRIVATE/'generated/retail-2f0a3fe2-text-ascii'
-ELF = PRIVATE/'retail-files/SLPS_256.04'
+GENERATED = Path(os.environ.get('AT1_WIDE_GENERATED', os.environ.get('AT1_GENERATED', PRIVATE/'generated/retail-2f0a3fe2-text-ascii')))
+ELF = Path(os.environ.get('AT1_ELF', PRIVATE/'retail-files/SLPS_256.04'))
 sys.path.insert(0, str(ROOT/'tools'))
 import instrument_battle_pointer_units as battle
 
@@ -93,14 +93,14 @@ void setup_cpu(){
  g_cpu.budget=kernel::battle_pointer_setter_budget;
  st32(SP-16,0x1d0704);st32(SP+32,0x1cf874);st32(SP+88,0x1e1214);
 }
-void birth(){
+void birth(bool admitted=true){
  fixture();setup_cpu();
  Cpu c{};c.r[4].w[0]=B;c.r[16].w[0]=B;c.r[17].w[0]=4;c.r[31].w[0]=0x1cf830;c.r[29].w[0]=SP+48;
  bp::notify(c,bp::Seam::command_enter);
  check(!co.battle_binding().active,"entry alone adopted battle allocation");
  c.r[29].w[0]=SP-48;c.r[19].w[0]=B;c.r[18].w[0]=A;st32(SP+40,0x1cf830);
  bp::notify(c,bp::Seam::command_ready);
- check(co.owner()==dp::Owner::battle&&co.battle_binding().active,"actual stage4 entry/ready ledger");
+ check((co.owner()==dp::Owner::battle&&co.battle_binding().active)==admitted,"actual stage4 entry/ready ledger");
 }
 void render_sword(int offset=0,bool finish=true,int ordinal=0,int origin_move=0,bool colored=false,
                   const std::function<void()> &after_begin={}){
@@ -154,13 +154,15 @@ void accept(unsigned pad=0){
  check(ld32(0xadea30)==pad,"scene/global pad mutation");
 }
 void battle_picture_retirement_proof(){
- // The next actual sword packet is at disjoint coordinates. A refused older
- // picture must retire its input, but cannot abort the next draw or its ACK.
+ // The next actual sword packet is at disjoint coordinates. A failed Present
+ // keeps the displayed image; an invalid successful replacement retires it.
+ // Neither callback may abort a later draw or consume its matching ACK.
  std::string broken;
  for(const auto *mode:{"drawing","sealed","pending","no_geometry","late"}){
   const std::string_view seam=mode;
   birth();present();const auto live=co.battle_binding();
-  check(click().owned,"precondition: successful old image with queued click");
+  const auto old_click=click();
+  check(old_click.owned,"precondition: successful old image with queued click");
   render_sword(0,seam!="no_geometry");const auto old=post_picture();
   // A late successful ACK cannot prove freshness (age 3 at next submit).
   std::uint64_t skipped[2]{};
@@ -171,9 +173,15 @@ void battle_picture_retirement_proof(){
   const auto next=post_picture();
   if(seam=="pending"){report_old();co.frame_boundary(ram());}
   check(co.battle_binding()==live,"picture rejection changed stage/actor identity");
-  check(!click(440).owned,"older rejected picture published a surface");
+  if(seam=="drawing"||seam=="sealed"||seam=="pending"){
+   desktop_input::PointerCommand pending{};
+   check(transport.take(tick,old_click.generation,pending),"failed Present discarded the displayed image's click");
+   check(pending.action==desktop_input::PointerAction::activate&&pending.presented_frame==old-1,
+         "failed Present substituted an unshown image for the queued click");
+  }else check(!click(440).owned,"invalid successful replacement retained its input surface");
+  click(440);
   const auto before=dispatch_count;accept();
-  check(dispatch_count==before&&ld16(A+598)==8,"rejected picture retained its click or resurrected an older image");
+  check(dispatch_count==before&&ld16(A+598)==8,"unshown or invalid geometry accepted a sword action");
   if(seam=="late")for(auto id:skipped)(void)present_result(id,false);
   if(!present_result(next,true)){broken+=std::string(mode)+":next_ACK_lost ";continue;}
   co.frame_boundary(ram());
@@ -289,13 +297,42 @@ void target_kernel_proof(const std::vector<char>&elf){
 }
 /* SDL BATTLE HOST */
 int main(int argc,char **argv){try{
- check(argc==2,"ELF");std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
+ check(argc==2||argc==3,"ELF and optional source fault");std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
  check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
  bp::set_hooks({observe,pressed,kernel::set_battle_target_pointer_focus});check(co.bind_cold_boot(bp::retail_sha256),"actual SHA binding");
 #ifdef AT1_BATTLE_SDL_HOST
  sdl_battle_host();co.cancel();return 0;
 #endif
  transport.publish_environment({true,true,false,7});
+ if(argc==3) {
+  struct SourceCase {bp::Seam seam;unsigned pc;};
+  const SourceCase cases[]{
+   {bp::Seam::command_enter,0x1d04c8},{bp::Seam::command_ready,0x1d0698},
+   {bp::Seam::command_return,0x1d07f0},{bp::Seam::draw_begin,0x2ba528},
+   {bp::Seam::draw_end,0x2ba8b8},{bp::Seam::icon_enter,0x2ba288},
+   {bp::Seam::primitive_drawn,0x12d134},{bp::Seam::label_drawn,0x2ba510},
+   {bp::Seam::before_selector,0x2b9df4},{bp::Seam::target_enter,0x1d12e4},
+   {bp::Seam::target_return,0x1d15c8},{bp::Seam::target_ready,0x1d149c},
+   {bp::Seam::target_draw_begin,0x1ced54},{bp::Seam::target_draw_end,0x1cf648},
+   {bp::Seam::body_enter,0x1d573c},{bp::Seam::body_renderer,0x1db800},
+   {bp::Seam::body_drawn,0x128728},{bp::Seam::before_target_selector,0x1e2704},
+   {bp::Seam::actor_reset,0x1d5104},{bp::Seam::before_ring_navigation,0x2b9da8},
+   {bp::Seam::colored_primitive,0x12d08c},
+  };
+  const auto index=std::stoul(argv[2]);check(index<std::size(cases),"source case");
+  birth();present();click();
+  const auto site=cases[index];const auto instruction=ld32(site.pc);
+  st32(site.pc,instruction^1u);g_cpu.r[10].w[0]=3;
+  const auto cpu=g_cpu;const auto memory=std::vector<unsigned char>(g_ram,g_ram+kRamSize);
+  const auto dispatches=dispatch_count;
+  co.battle_observe(g_cpu,site.seam,ram());
+  check(!std::memcmp(&g_cpu,&cpu,sizeof cpu)&&std::equal(memory.begin(),memory.end(),g_ram),"invalid source notification mutated game state");
+  check(dispatch_count==dispatches&&!co.battle_binding().active,"invalid source notification dispatched or retained battle");
+  check(!click().owned,"invalid source notification retained clickable pixels");
+  st32(site.pc,instruction);birth(false);
+  check(!co.battle_binding().active,"repair silently restored cancelled source identity");
+  return 0;
+ }
  target_kernel_proof(elf);
  // Full original setter closure, including the 1024-byte clear and real VU
  // identity/sincos/rotation. Full Cpu (including upper lanes/PC/RA/FCR/VU) restored.
@@ -370,10 +407,11 @@ int main(int argc,char **argv){try{
  bp::notify(g_cpu,bp::Seam::command_return);
  g_cpu.r[4].w[0]=W+40;g_cpu.r[29].w[0]=SP-48;g_cpu.r[31].w[0]=0x2b9dfc;
  check(co.battle_binding().active&&co.battle_binding().generation==native_generation&&pressed(g_cpu,0)==0,"-1 return retained pending selector pulse");
- // No original label seam => no sealed sword fallback. Failed present, focus
- // loss and unfinished setup also drop queued mouse intent before guest writes.
+ // No original label seam means no sealed sword fallback. A failed Present
+ // leaves the previous visible sword usable, while focus loss retires input.
  birth();render_sword(0,false);submit();check(!click().owned,"draw_end sealed before label");
- birth();present();click();render_sword();submit(false);before=dispatch_count;accept();check(dispatch_count==before,"failed present retained click");
+ birth();present();click();render_sword(130);submit(false);before=dispatch_count;accept();
+ check(dispatch_count==before+1&&ld16(A+598)==0,"failed Present discarded the visible sword's action");
  battle_picture_retirement_proof();
  birth();present();click();transport.publish_environment({true,false,false,7});before=dispatch_count;accept();check(dispatch_count==before,"focus loss retained click");
  transport.publish_environment({true,true,false,7});birth();const auto old=co.battle_binding().generation;
@@ -511,6 +549,10 @@ def test_battle_desktop_kernel_coordinator(tmp_path):
     print(output.strip())
 
 
+def test_battle_source_notifications_refuse_changed_instructions(tmp_path):
+    run_battle_desktop(tmp_path, source_faults=True)
+
+
 def test_sdl_battle_desktop(tmp_path):
     if os.environ.get('SDL2_INCLUDE_DIR'):
         flags = ['-I'+os.environ['SDL2_INCLUDE_DIR']]
@@ -546,8 +588,20 @@ def sdl_host_fixture():
     return fixture
 
 
-def run_battle_desktop(tmp_path, sdl=None):
+def run_battle_desktop(tmp_path, sdl=None, source_faults=False):
+    global ELF, GENERATED
     assert os.environ.get('AGENT_OUT_DIR'), 'run through agent-storage'
+    # The shared witnesses consume the authenticated text stage. Accept the
+    # portable runner's raw AOT by creating that stage through its real author.
+    ELF = Path(os.environ.get('AT1_ELF', ELF))
+    if os.environ.get('AT1_WIDE_GENERATED'):
+        GENERATED = Path(os.environ['AT1_WIDE_GENERATED'])
+    elif os.environ.get('AT1_GENERATED'):
+        import instrument_text_units as text
+        raw_stage = Path(os.environ['AT1_GENERATED'])
+        GENERATED = Path(os.environ.get('AT1_PORTABLE_TEXT_STAGE', tmp_path / 'text-stage'))
+        if not (GENERATED / 'at1-text-instrumentation.json').is_file():
+            text.instrument(raw_stage, GENERATED, ELF, text.snapshot(raw_stage, ELF))
     if not ELF.is_file() or not GENERATED.is_dir():
         pytest.skip('private exact retail unavailable; NOT native/game PASS')
     cxx = os.environ.get('CXX') or shutil.which('clang++')
@@ -645,6 +699,10 @@ void unit_0003(Cpu &c,unsigned e,unsigned){
              *[ROOT/'native'/(n+'.cpp') for n in ('at1_pointer','at1_pointer_runtime','at1_crafting_pointer',
                                                  'at1_dialogue_pointer','at1_recipe_pointer', 'at1_items_pointer','at1_items_categories','at1_items_confirmation','at1_items_target','at1_shop_pointer','at1_battle_pointer','at1_input_prompts','at1_desktop_pointer','at1_system_menu','at1_widescreen')],
              *sdl_sources, *libs, '-Wl,--gc-sections', '-o', binary])
+    if source_faults:
+        for case in range(21):
+            checked([binary, ELF, case])
+        return 'source notification rejection PASS'
     return checked([binary, ELF])
 
 

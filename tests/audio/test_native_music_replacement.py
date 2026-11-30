@@ -34,11 +34,4 @@ class Replacement(unittest.TestCase):
             mismatch=temp/'mismatch.txt';mismatch.write_text('AT1_LOSSLESS_MUSIC_V3\n0 17 "long.wav" - - - -\n')
             loop=temp/'loop.txt';loop.write_text('AT1_LOSSLESS_MUSIC_V3\n0 17 "track.wav" 0 64 - -\n')
             subprocess.run([str(exe),str(manifest),str(mismatch),str(loop)],check=True,timeout=20)
-    def test_instrumentation_receipt(self):
-        import sys
-        sys.path.insert(0,str(ROOT/'tools'))
-        import instrument_audio_units as instrument
-        self.assertEqual(len(instrument.HOOKS)+len(instrument.REPLACEMENT_HOOKS)+len(instrument.LOOP_HOOKS)+4,37)
-        self.assertEqual(set(instrument.REPLACEMENT_HOOKS),{0x3a13d4,0x3a1608,0x399688})
-        self.assertIn("'at1-audio-native-block-v8'",(ROOT/'tools/instrument_audio_units.py').read_text())
 if __name__=='__main__':unittest.main()

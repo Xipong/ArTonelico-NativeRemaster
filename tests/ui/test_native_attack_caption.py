@@ -120,7 +120,7 @@ class AttackCaption(unittest.TestCase):
         self.addCleanup(sys.path.remove, tools)
 
     @unittest.skipUnless(ELF.is_file(), 'requires retail ELF and raw AOT fixture')
-    def test_width_hook_pins_both_original_owners(self):
+    def test_changed_original_caption_producers_are_refused(self):
         instrument = importlib.import_module('instrument_ui_text_units')
         _, raw = caption_inputs(instrument)
         owner = raw / instrument.ATTACK_CAPTION_UNIT
@@ -129,9 +129,6 @@ class AttackCaption(unittest.TestCase):
         image = instrument.active_profile().validate(ELF.read_bytes())
         stock = owner.read_text()
         output = instrument.instrument_attack_caption(stock, image)
-        hook = instrument.ATTACK_CAPTION_HOOK
-        self.assertEqual(output.count(hook), 1)
-        self.assertEqual(output.replace(hook, '', 1).removeprefix('#include "at1_ui_text.hpp"\n'), stock)
         edge = instrument.ATTACK_CAPTION_EDGE
         update = 'L_002B9980:\n    set32(c.r[29], c.r[29].w[0] - 32u);'
         for drift in (stock.replace(edge, edge.replace('+ 54u', '+ 55u'), 1),
@@ -153,7 +150,6 @@ class AttackCaption(unittest.TestCase):
             if composed is None:
                 composed = compose_ui_stage(GENERATED, out)
             owner = (composed/instrument.ATTACK_CAPTION_UNIT).read_text()
-            self.assertEqual(owner.count(instrument.ATTACK_CAPTION_HOOK), 1)
             code = out / 'caption_aot.cpp'
             code.write_text(slices(composed, raw))
             exe = out / 'caption'

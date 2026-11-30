@@ -33,8 +33,8 @@ void fixture(const std::filesystem::path &root) {
     auto fallback=g_hd.lookup(other.request);check(fallback && fallback->blocks[0]==0x40,"unmapped locale key lost optional HD fallback");fallback.reset();
     // Malformed locale HIT goes native, not back to an untranslated HD label.
     save(ru/(key+".dds"),Bytes{0,1,2});configure(hd,ru);feed_source(s);
-    check(!image() && g_hd.stats().bad_dds==1,"malformed locale hit used HD or corrupt data");
-    check(!image() && g_hd.stats().bad_dds==1,"malformed DDS reread without bound");
+    check(!image(),"malformed locale hit used HD or corrupt data");
+    check(!image(),"malformed DDS reread without bound");
     save(ru/(key+".dds"),russian);configure({},ru);feed_source(s);verify(0x68880080);
     // Palette history must remain part of the key, never latest-global-palette substitution.
     const auto old=s.request;

@@ -75,18 +75,11 @@ void transfer_scene(const at1_scene_provenance::Message &) {
 void transfer_q38(const std::uint8_t *, unsigned, const q38_source::Receipt &) {
     throw std::runtime_error("unexpected Q38 transfer");
 }
-// The production DMA body sees the real deferred and fade owner types, but
-// this fixture authors only caption/portrait claims. Their separate transfer
-// suites exercise these endpoints; reaching one here is a fixture failure.
+// This fixture authors only caption/portrait claims. The common DMA fixture
+// guards the other transfer endpoints; this overload follows the current
+// deferred-operation boundary used by the production delivery body.
 bool transfer_deferred(std::span<const std::uint8_t>,std::span<const at1::deferred_enter::Operation>) {
     throw std::runtime_error("unexpected deferred transfer");
-}
-bool sparse_hse_ready() { throw std::runtime_error("unexpected sparse HSE admission"); }
-void transfer_sparse_hse(const at1::native_packets::Message &) {
-    throw std::runtime_error("unexpected sparse HSE transfer");
-}
-void transfer_fade(const std::uint8_t *,unsigned,gs::scene_fade::Receipt) {
-    throw std::runtime_error("unexpected source fade transfer");
 }
 }
 

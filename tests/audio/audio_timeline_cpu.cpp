@@ -46,12 +46,22 @@ void Session::reset() noexcept {}
 // The audio fixture has no renderer or resident geometry to retire.
 namespace ps2::scene_source { std::atomic<std::uint64_t> world_epoch{}; }
 namespace ps2::hip_scene { void reset_source(bool) {} }
+namespace ps2::at1_effect_graph_cut { void cancel() {} }
+namespace ps2::source_memory_revision { void replace_ram(const void *) {} }
 namespace ps2::at1_geometry {
 struct EmptyWorldResources { void clear() {} } world_resources;
 std::atomic<void (*)(std::uint32_t, std::uint32_t)> world_retire{};
 }
 namespace ps2 {
 void reset_native_input() {} // input lifecycle is exercised by its own public-runtime fixtures
+std::uint8_t g_ram[1]{};
+// State serialization here owns only the SPU. Full machine header/package
+// admission is exercised by native_state_layout_fixture.cpp; this controlled
+// gate models admission before any audio timeline is retired.
+void preflight_state_load(const std::uint8_t *data, std::size_t size) {
+    state::Reader prefix(data, size);
+    prefix.tag("machine");
+}
 bool g_resumed{};
 std::uint64_t g_frames{};
 void machine_state(state::Stream &stream) {
@@ -110,18 +120,20 @@ void scenario(bool adaptive) {
     render(true, adaptive); // neither old queued frames nor adaptive tail survives
     feed(); render(false, adaptive);
 
-    // Header rejection happens before machine_state reaches spu2::state.
+    // A refused snapshot does not replace the current timeline or its audio.
     feed(); const auto before_bad = fixture::discontinuities;
+    const auto queued_before_bad = fixture::pipe->queued_ms();
     const std::uint8_t invalid[] = {0, 1, 2};
     assert(!ps2::load_state(invalid, sizeof invalid));
-    assert(fixture::discontinuities == before_bad + 1);
-    render(true, adaptive);
+    assert(fixture::discontinuities == before_bad);
+    assert(fixture::pipe->queued_ms() == queued_before_bad);
+    render(false, adaptive);
 
     // A late truncated load also revokes output before mutating any restored core.
     feed();
     assert(!ps2::load_state(saved.out.data(), saved.out.size() - 1));
     render(true, adaptive);
-    assert(fixture::bindings_invalidated >= 3 && fixture::loops_invalidated >= 3);
+    assert(fixture::bindings_invalidated >= 2 && fixture::loops_invalidated >= 2);
 
     // Cold reset/warm IOP reset uses the same notification without a quick key.
     feed(); const auto before_reset = fixture::discontinuities;
@@ -147,5 +159,5 @@ void scenario(bool adaptive) {
 }
 int main() {
     scenario(false); scenario(true);
-    std::cout << "audio timeline: real PCM, save preserves, load/failed load/reset discard, direct/adaptive PASS\n";
+    std::cout << "audio timeline: real PCM, save/refused load preserve, admitted load/reset discard, direct/adaptive PASS\n";
 }

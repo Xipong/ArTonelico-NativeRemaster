@@ -21,10 +21,6 @@ class NativeUtf8(unittest.TestCase):
                 env=dict(os.environ);env['ASAN_OPTIONS']=env.get('ASAN_OPTIONS','')+':detect_leaks=0'
                 subprocess.run([str(binary)],check=True,timeout=15,env=env)
 
-    def test_canonical_source(self):
-        self.assertTrue((ROOT/'native/at1_utf8.hpp').is_file())
-        self.assertFalse((ROOT/'upstream/runtime/runtime/include/at1_utf8.hpp').exists())
-        self.assertFalse((ROOT/'upstream/runtime/runtime/src/at1_texture_labels.cpp').exists())
 
 if __name__=='__main__':
     unittest.main()

@@ -43,14 +43,14 @@ template<class T> struct vec4 {
 };
 vec4<f32> clamp(vec4<f32> v,vec4<f32> lo,vec4<f32> hi){return {clamp(v.x,lo.x,hi.x),clamp(v.y,lo.y,hi.y),clamp(v.z,lo.z,hi.z),clamp(v.w,lo.w,hi.w)};}
 vec4<f32> floor(vec4<f32> v){return {floor(v.x),floor(v.y),floor(v.z),floor(v.w)};}
-std::vector<u32> scene_arena;
+std::vector<u32> scene_arena, texture_pixels;
 std::array<u32,46> setups;
 u32 arrayLength(const std::vector<u32>*d){return u32(d->size());}
 #include "native_hd_sampling_cpu.hpp"
 unsigned checks=0;
 void check(bool ok,const char*why){++checks;if(!ok)throw std::runtime_error(why);}
 u32 pack(vec4<f32> v){return u32(v.x)|(u32(v.y)<<8)|(u32(v.z)<<16)|(u32(v.w)<<24);}
-u32 sample(f32 u,f32 v,bool linear=false){return pack(pc_hd_sample(0,{u,v},linear));}
+u32 sample(f32 u,f32 v,bool linear=false){return pack(pc_hd_sample(0,{u,v},linear,vec4<f32>(0.f)));}
 void bind(const at1::hd::Image&im,u32 sw,u32 sh,u32 ox=0,u32 oy=0){
     scene_arena={8,im.width,im.height,ox,oy,sw,sh,im.format};
     scene_arena.insert(scene_arena.end(),im.blocks.begin(),im.blocks.end());

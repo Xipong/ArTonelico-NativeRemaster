@@ -26,9 +26,6 @@ class InputLifecycle(unittest.TestCase):
             environment["ASAN_OPTIONS"] = environment.get("ASAN_OPTIONS", "") + ":detect_leaks=0"
             subprocess.run([binary], check=True, timeout=10, env=environment)
 
-    def test_canonical_source(self):
-        self.assertTrue((ROOT / "native/at1_input_lifecycle.hpp").is_file())
-        self.assertFalse((ROOT / "upstream/runtime/runtime/include/at1_input_lifecycle.hpp").exists())
 
 
 if __name__ == "__main__":

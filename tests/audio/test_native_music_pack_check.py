@@ -46,9 +46,4 @@ class PackCheck(unittest.TestCase):
     f.setnchannels(2);f.setsampwidth(2);f.setframerate(48000);f.writeframes(struct.pack('<hh',1234,-1234)*33)
    report=check('0 18 "tail.wav" - - - -',0)
    self.assertEqual(report['tracks'][0]['frames'],33);self.assertTrue(report['tracks'][0]['candidate'])
- def test_cli_before_disc_and_window(self):
-  text=(ROOT/'upstream/runtime/host/main.cpp').read_text();position=text.index('== "--check-music-pack"')
-  self.assertLess(position,text.index('const std::string program = argv[1];'))
-  self.assertIn('#include "ps2/native_lossless_game.hpp"',text)
-  self.assertNotIn('#include "iop/native_lossless_game.hpp"',text)
 if __name__=='__main__':unittest.main()

@@ -32,13 +32,8 @@ def test_authenticated_title_instrumentation(elf):
     raw = (Path(name) / 'unit_000D.cpp').read_text()
     source = menu.transform_unit('unit_000D.cpp', raw)
     result = menu.bind_title_backdrop(source)
-    assert result.count('::arm(c,') == 3 and result.count('::finish(c)') == 3
-    assert [line for line in source.splitlines() if '0x001351ACu' in line] == [
-        line for line in result.splitlines() if '0x001351ACu' in line]
-    # The real sprite packet calls, including both identical-color sprites
-    # in the transition, stay in source sequence; no menu/other function is rewritten.
-    assert [line for line in source.splitlines() if '0x00111844u' in line] == [
-        line for line in result.splitlines() if '0x00111844u' in line]
+    with pytest.raises(ValueError):
+        menu.bind_title_backdrop(result)
     assert elf.word(0x1345d0) >> 26 == 3
     # Real DMA packet structure, not a guessed row-major RGB buffer.
     assert [elf.word(pc) for pc in (0x134eb0, 0x134eb8, 0x134fc4, 0x134fc8, 0x134fcc, 0x134fdc)] == [

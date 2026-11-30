@@ -5,8 +5,8 @@ import subprocess
 import tempfile
 ROOT=Path(__file__).resolve().parents[1]
 def test_multi_claim_registry():
-    assert (ROOT/'native/at1_native_packets.hpp').is_file()
-    assert not (ROOT/'upstream/runtime/runtime/include/at1_native_packets.hpp').exists()
+    from native_header_delivery import check_resource_header
+    check_resource_header('at1_native_packets.hpp')
     with tempfile.TemporaryDirectory() as tmp:
         binary=Path(tmp)/'test'
         r=subprocess.run(['g++','-std=c++20','-O1','-g','-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'tests/native_multi_claim_registry_cpu.cpp'),'-o',str(binary)],capture_output=True,text=True)

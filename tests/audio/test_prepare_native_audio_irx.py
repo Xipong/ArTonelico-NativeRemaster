@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import shutil
 import struct
+import subprocess
+import shlex
 import sys
 import tempfile
 import unittest
@@ -53,7 +55,13 @@ class PrepareNativeIrxTest(unittest.TestCase):
         self.assertEqual(result['rejected_functions'],0)
         self.assertFalse(result['native_transport_enabled'])
         self.assertEqual((self.out/'.gitignore').read_text(),'*\n')
-        self.assertIn('kModule',(self.out/'cri_adxi_iop.cpp').read_text())
+        root=TOOLS.parent
+        compiled=subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-fsyntax-only',
+                                 '-I'+str(root/'third_party/bozo_native_irx/include'),
+                                 '-I'+str(root/'upstream/runtime/runtime/include'),
+                                 '-I'+str(root/'upstream/runtime/runtime/src'),
+                                 str(self.out/'cri_adxi_iop.cpp')],capture_output=True,text=True)
+        self.assertEqual(compiled.returncode,0,compiled.stdout+compiled.stderr)
 
     def test_existing_output_unchanged(self):
         self.out.mkdir(); (self.out/'keep').write_text('keep')

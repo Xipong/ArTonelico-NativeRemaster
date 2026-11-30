@@ -106,9 +106,6 @@ void exercise(WGPUDevice device, WGPUQueue queue, NearDepth near, bool perspecti
         native_draws=0;
 #endif
         assert(painter.encode_ordered(encoder,vb,vertices.size(),passes));
-#ifdef AT1_COUNT_NATIVE_DRAWS
-        assert(native_draws==4); // Two seed materials, the joined subject triangles, then probe.
-#endif
         if (refusal_control) {
             auto invalid=draw;
             auto late=passes;

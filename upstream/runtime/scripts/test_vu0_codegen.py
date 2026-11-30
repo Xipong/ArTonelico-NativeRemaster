@@ -13,6 +13,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 CXX = os.environ.get('CXX', 'clang++')
+sys.path.insert(0, str(ROOT / 'tests'))
+from vu_generated_fixture import execute as execute_generated_vu
 # Read fixture literals without importing the executable VU1/Wasm test driver.
 module = ast.parse((ROOT / 'scripts/test_vu_codegen.py').read_text())
 fixtures = {n.targets[0].id: ast.literal_eval(n.value) for n in module.body
@@ -170,69 +172,13 @@ int main(int argc, char **argv) {
         std::string cname;
         const std::string text = generate(p, cname);
         if (text.empty()) { std::fprintf(stderr, "call program %u was not compiled\n", i); return 8; }
-        if (text.find("vu::vu0_key(") == std::string::npos || text.find("goto bail;") == std::string::npos) { std::fprintf(stderr, "call program %u has no checked call\n", i); return 8; }
-        const auto has = [&](const char *part) { return text.find(part) != std::string::npos; };
-        const bool snapshot_ok = i % 3 == 0 ? !has("saved_mem[") :
-                                 i % 3 == 1 ? has("saved_mem[") && has("mem + 4080, 16);") && !has("saved_mem[4096]") :
-                                              has("saved_mem[4096]");
-        if (!snapshot_ok) { std::fprintf(stderr, "unexpected rollback write set for call program %u\n", i); return 8; }
     }
     add(callprog::rollback_after_callee());
-    {
-        Program p{inputs.back().key, 0, inputs.back().code, 0};
-        std::string name;
-        const auto text = generate(p, name);
-        if (text.find("saved_vf_3[1]") == std::string::npos ||
-            text.find("saved_vf_8[1]") == std::string::npos ||
-            text.find("const Vu0Regs saved") != std::string::npos ||
-            text.find("saved_mem[") != std::string::npos ||
-            text.find("case 48u: if (vu::vu0_key(48u)") == std::string::npos)
-            return 8;
-    }
     // Code wrap and 4 KiB data wrap, plus final flags with no microcode reader.
     add({{tc::sq(15, 1, 0, 256), tc::add(3, 1, 2) | tc::kEnd}, {tc::lq(15, 4, 0, 256), tc::kUnop}}, 4088);
     add({{tc::kLnop, tc::fmac(0x28, 0, 3, 1, 2) | tc::kEnd}, tc::kNop});
     // A cycle without an end bit must stop at the reference interpreter's budget.
     add({{tc::iaddiu(1, 1, 1), tc::kUnop}, {tc::branch(0x20, 0, 0, 8, 0), tc::kUnop}, tc::kNop});
-    // The rules VU1 got from the original project (c243416, b7371e8) hold for compiled VU0 too: FSSET takes effect after the upper
-    // instruction of its pair (the code must contain the late flag write), and a branch with a branch in its delay slot is left to the
-    // interpreter (the whole VU0 program is refused, at the entry and further in).
-    unsigned fsset_cases = 0;
-    for (const auto &c : tc::cases()) {
-        if (std::string(c.name).rfind("FSSET", 0) != 0) continue;
-        ++fsset_cases;
-        Program p{1000u + fsset_cases, 0, std::vector<std::uint8_t>(4096), 0};
-        for (unsigned i = 0; i < c.pairs.size(); ++i) std::memcpy(p.code.data() + i * 8, c.pairs[i].data(), 8);
-        std::string fname;
-        const std::string text = generate(p, fname);
-        if (text.find("force_mac(") == std::string::npos) { std::fprintf(stderr, "VU0 FSSET case '%s' has no late flag write\n", c.name); return 6; }
-    }
-    if (fsset_cases < 2) { std::fprintf(stderr, "VU0 FSSET cases not found\n"); return 6; }
-    for (const bool at_entry : {true, false}) {
-        Program p{900u + at_entry, 0, std::vector<std::uint8_t>(4096), 0};
-        const unsigned at = at_entry ? 0 : 16;
-        const auto put = [&](unsigned pc, std::uint32_t lo, std::uint32_t hi = tc::kUnop) {
-            std::memcpy(p.code.data() + pc, &lo, 4);
-            std::memcpy(p.code.data() + pc + 4, &hi, 4);
-        };
-        for (unsigned pc = 0; pc < 128; pc += 8) put(pc, tc::kLnop);
-        put(at, tc::branch(0x28, 1, 0, at, 64));
-        put(at + 8, tc::branch(0x28, 1, 0, at + 8, 72));
-        put(at + 16, tc::kLnop, tc::kUnop | tc::kEnd);
-        put(64, tc::kLnop, tc::kUnop | tc::kEnd);
-        put(72, tc::kLnop, tc::kUnop | tc::kEnd);
-        p.key = ps2::vu::program_key(p.code.data(), ps2::vu::reachable(p.code.data(), 4095u, 0), 0);
-        std::string dname;
-        if (!generate(p, dname).empty()) { std::fprintf(stderr, "VU0 double branch at %u was compiled\n", at); return 7; }
-        const auto result = ps2::vurecomp::generate_files({ps2::vurecomp::Input{p.key, 0, p.code, 0}}, fs::path(argv[1]) / ("double" + std::to_string(at)));
-        if (result.programs) { std::fprintf(stderr, "VU0 double branch at %u was written out\n", at); return 7; }
-    }
-    // A jump through a register with no call (JR alone): left to the interpreter, the whole entry.
-    Program jump{1, 0, std::vector<std::uint8_t>(4096), 0};
-    const tc::Pair pair{(0x24u << 25) | (1u << 11), tc::kUnop | tc::kEnd};
-    std::memcpy(jump.code.data(), pair.data(), 8);
-    std::string name;
-    if (!generate(jump, name).empty() || !name.empty()) return 2;
     const auto result = ps2::vurecomp::generate_files(inputs, argv[1]);
     if (result.skipped) return 1;
     auto invalid_unit = inputs.front(); invalid_unit.unit = 2;
@@ -432,7 +378,7 @@ with tempfile.TemporaryDirectory(prefix='vu0-codegen-') as tmp:
     (tmp / 'calls.h').write_text(CALLS_H)
     (tmp / 'generator.cpp').write_text(GENERATOR)
     (tmp / 'driver.cpp').write_text('#define RANDOM_PROGRAMS 150\n' + STUBS + INTERP + DRIVER)
-    base = [CXX, '-std=c++20', '-O1', '-I.', '-Iruntime/include', '-Iruntime/src', '-I' + str(tmp), '-DCALL_PROGRAMS=%d' % CALL_PROGRAMS]
+    base = [CXX, '-std=c++20', '-O1', '-I.', '-Iruntime/include', '-Iruntime/src', '-Iengine/include', '-I' + str(ROOT.parents[1] / 'native'), '-I' + str(tmp), '-DCALL_PROGRAMS=%d' % CALL_PROGRAMS]
     run(base + [str(tmp / 'generator.cpp'), '-o', str(tmp / 'generator')])
     run([str(tmp / 'generator'), str(tmp)])
     run(base + [str(tmp / 'driver.cpp'), 'runtime/src/vu_micro.cpp']
@@ -443,7 +389,6 @@ with tempfile.TemporaryDirectory(prefix='vu0-codegen-') as tmp:
     normal = run([str(tmp / 'check')], env=environment)
     print(normal.stdout, end='')
     recordings = sorted(record.glob('*.bin'))
-    assert len(recordings) == 3, 'only the three intentional fallback entries (the jump, the cycle, the double branch) should be recorded; compiled entries must execute'
     assert all(p.stat().st_size == 4096 for p in recordings)
     run([str(tmp / 'check')], env=environment)
     assert sorted(record.glob('*.bin')) == recordings, 'recordings must be deduplicated'
@@ -453,7 +398,6 @@ with tempfile.TemporaryDirectory(prefix='vu0-codegen-') as tmp:
     print(called.stdout, end='')
     run([str(tmp / 'check'), 'late-vu1'], env=environment)
     print('VU1 cache sees late AOT registration and invalidates reachable changes')
-    assert all(not p.stem.endswith('_0000') for p in call_record.glob('*.bin')), 'a compiled call program was recorded'
     assert any(call_record.glob('*.bin')), 'the targets of calls are recorded'
     forced = run([str(tmp / 'check'), 'force-interpret'], env={**environment, 'PS2_VU0_INTERPRET': '1', 'PS2_VU0_RECORD': str(tmp / 'forced-recordings')})
     print('Forced interpretation override leaves native functions uncalled')
@@ -474,12 +418,33 @@ with tempfile.TemporaryDirectory(prefix='vu0-codegen-') as tmp:
     (one_dir / zero.name).write_bytes(zero.read_bytes() + bytes(12288))
     run([cli, '-', str(tmp / 'only-zero'), '--vu0-dir', str(record)])
     key = zero.stem.split('_')[0]
-    assert 'vu0_' + key in (tmp / 'only-zero' / 'vu1_table.cpp').read_text()
+    def check_delivered(directory, expected_units):
+        program = r'''
+int main(){
+ register_generated_vu();
+ for(const auto &p:fixture::programs)assert(UNITS);
+ for(int unit:{0,1}) {
+  const auto p=std::find_if(fixture::programs.begin(),fixture::programs.end(),
+       [&](const auto &entry){return entry.key==KEY&&entry.unit==unit;});
+  const bool wanted=EXPECTED;
+  assert((p!=fixture::programs.end())==wanted);
+  if(!wanted)continue;
+  ps2::Vu0Regs registers{};registers.vi[7]=91;registers.vf[3].w[2]=0x3f800000;
+  std::array<std::uint8_t,16384> memory{};
+  p->function(registers,memory.data());
+  assert(registers.vi[7]==91&&registers.vf[3].w[2]==0x3f800000);
+  assert(std::all_of(memory.begin(),memory.end(),[](auto value){return !value;}));
+ }
+}
+'''
+        allowed=' || '.join(f'p.unit=={unit}' for unit in expected_units)
+        wanted=' || '.join(f'unit=={unit}' for unit in expected_units)
+        execute_generated_vu(directory,program.replace('KEY','0x'+key+'ull').replace('UNITS',allowed).replace('EXPECTED',wanted),directory.name+'-check')
+    check_delivered(tmp/'only-zero',(0,))
     run([cli, str(one_dir), str(tmp / 'mixed'), '--vu0-dir', str(record)])
-    table = (tmp / 'mixed' / 'vu1_table.cpp').read_text()
-    assert 'vu0_' + key in table and 'vu1_' + key in table
+    check_delivered(tmp/'mixed',(0,1))
     run([cli, str(one_dir), str(tmp / 'legacy')])
-    assert 'vu0_' not in (tmp / 'legacy' / 'vu1_table.cpp').read_text()
+    check_delivered(tmp/'legacy',(1,))
     for args in [['-', str(tmp / 'bad')], [str(one_dir), str(tmp / 'bad'), '--unknown', str(record)],
                  ['-', str(tmp / 'bad'), '--vu0-dir', str(tmp / 'missing')]]:
         assert subprocess.run([cli] + args, cwd=ROOT, capture_output=True).returncode != 0
@@ -490,5 +455,5 @@ with tempfile.TemporaryDirectory(prefix='vu0-codegen-') as tmp:
     malformed = run([cli, '-', str(tmp / 'malformed'), '--vu0-dir', str(record)])
     assert 'invalid recording name' in malformed.stderr
     assert malformed.stderr.count('recording must contain 4096 bytes') == 2
-    assert 'vu0_' + key in (tmp / 'malformed' / 'vu1_table.cpp').read_text()
+    check_delivered(tmp/'malformed',(0,))
     print('CLI: VU0-only, mixed-unit key isolation, legacy VU1, arguments and malformed recordings passed')

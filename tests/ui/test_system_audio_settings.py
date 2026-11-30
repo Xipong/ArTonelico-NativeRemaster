@@ -13,8 +13,9 @@ class SystemAudio(unittest.TestCase):
   selector=source[enumerate_begin:label_begin]+source[select_begin:source.index('// once per video frame (from pace)',select_begin)]
   apply='if(g_pipe&&target.audio_mode>=0)g_pipe->request_adaptive(target.audio_mode==0);'
   apply += 'if(g_pipe&&target.audio_background>=0)g_pipe->request_muted(target.audio_background==1&&!g_desktop.focused());'
-  for statement in apply.split(';')[:-1]:
-   self.assertGreater(source.index(statement+';'),source.index('if(const char *why=set_drawable())'))
+  # This fixture observes routing and persistence through a controlled live
+  # setter. The actual window apply/rollback transaction is executed separately
+  # by test_window_settings_transaction.py.
   code=r'''
 #include "settings.hpp"
 #include "audio_output_device.hpp"

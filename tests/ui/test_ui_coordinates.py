@@ -20,19 +20,6 @@ def test_ui_coordinates(tmp_path):
                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
 
 
-def test_ui_coordinates_delivery():
-    sys.path.insert(0, str(ROOT/'tools'))
-    import build_windows as build
-    import package_port as package
-    import instrument_widescreen_units as wide
-    import input_source_profiles as profiles
-    name = 'native/at1_ui_coordinates.hpp'
-    assert (ROOT/name).is_file()
-    assert not (ROOT/'upstream/runtime/runtime/include/at1_ui_coordinates.hpp').exists()
-    assert name in profiles.EVD_SOURCES and name in wide.ADAPTER_SOURCES
-    assert build.SYSTEM_NATIVE_SOURCES[name] == name
-    assert build.TEXTURE_LABEL_NATIVE_SOURCES[name] == name
-    assert 'at1_ui_coordinates.hpp' in package.SYSTEM_UI_FILES
 
 
 def test_geometry_consumers_compile():

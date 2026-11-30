@@ -16,25 +16,6 @@ HEADERS = {'at1_input_lifecycle.hpp': 'host/at1_host_input.hpp',
            'at1_utf8.hpp': 'host/quickmenu.cpp'}
 
 
-def test_ordinary_host_requires_canonical_headers_without_optional_game_ui(tmp_path):
-    for name, consumer in HEADERS.items():
-        ep.put(tmp_path, consumer, '#include "' + name + '"\n')
-    cmake = ep.put(tmp_path, 'CMakeLists.txt', '\n'.join(
-        '${AT1_NATIVE_SOURCE_DIR}/' + name for name in HEADERS) + '\n')
-    expected = {'native/' + name: ep.port.digest(ROOT / 'native' / name) for name in HEADERS}
-    assert build.validate_native_sources(tmp_path) == expected
-    original = cmake.read_text()
-    cmake.write_text(original.replace('${AT1_NATIVE_SOURCE_DIR}/at1_utf8.hpp', ''))
-    with pytest.raises(ValueError, match='source absent from runtime CMake consumer'):
-        build.validate_native_sources(tmp_path)
-    cmake.write_text(original)
-    path = ep.put(tmp_path, 'runtime/include/at1_utf8.hpp', '// stale copy\n')
-    with pytest.raises(ValueError, match='retired native runtime mirror'):
-        build.validate_native_sources(tmp_path)
-    path.unlink()
-    path.symlink_to(ROOT / 'native/at1_utf8.hpp')
-    with pytest.raises(ValueError, match='retired native runtime mirror'):
-        build.validate_native_sources(tmp_path)
 
 
 @contextmanager
@@ -90,12 +71,6 @@ def test_source_consumer_still_requires_headers_after_records_are_removed(tmp_pa
             ep.port.verify_archive(changed)
 
 
-@pytest.mark.parametrize('source', [True, False])
-def test_self_contained_host_cannot_omit_native_profile_headers(tmp_path, monkeypatch, source):
-    with host_case(tmp_path, monkeypatch, active=False) as case:
-        result = case.call(source=source, success=False)
-        assert 'canonical native/runtime source missing' in result['error']
-        assert not case.destination.exists()
 
 
 def test_only_real_includes_activate_host_support(tmp_path):

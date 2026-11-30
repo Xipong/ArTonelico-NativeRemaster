@@ -135,42 +135,62 @@ def test_io_error_invalidates(owned,monkeypatch):
 
 
 def test_file_size_admission_closes_rejected_descriptor(tmp_path,monkeypatch):
-    (tmp_path/'asset').write_bytes(b'x'); opened=[]
+    # A sparse file exercises the real size admission without allocating 16 GiB.
+    with (tmp_path/'asset').open('wb') as stream:
+        stream.truncate(source.MAX_FILE_BYTES+1)
+    opened=[]
     original=source.regular_at
     def tracked(*args):
         stream=original(*args);opened.append(stream);return stream
     monkeypatch.setattr(source,'regular_at',tracked)
-    monkeypatch.setattr(source,'_stamp',lambda fd:(0,0,source.MAX_FILE_BYTES+1,0,0))
     root=directory_fd(tmp_path)
     try:
         with pytest.raises(ValueError,match='file size bound'):source.FileByteSource(root,'asset')
     finally:os.close(root)
-    assert len(opened)==1 and opened[0].closed
+    assert opened and all(stream.closed for stream in opened)
 
 
-def test_copying_owned_handle_is_explicitly_refused(owned):
+def test_copy_attempt_cannot_invalidate_the_original_owner(owned):
     import copy
     handle,payload,_=owned
     for copier in (copy.copy,copy.deepcopy):
-        with pytest.raises(TypeError,match='owns its descriptor'):copier(handle)
+        try:
+            duplicate=copier(handle)
+        except TypeError:
+            pass
+        else:
+            try:
+                assert duplicate.read_at(0,2)==payload[:2]
+            finally:
+                duplicate.close()
+        assert handle.read_at(0,2)==payload[:2]
     assert handle.read_at(0,2)==payload[:2]
 
 
 @pytest.mark.parametrize('failure', ['metadata', 'stat-error'])
 def test_failed_context_entry_closes_retained_handle(tmp_path,monkeypatch,failure):
     path=tmp_path/'asset';path.write_bytes(b'original')
+    opened=[]
+    original=source.regular_at
+    def tracked(*args):
+        stream=original(*args);opened.append(stream);return stream
+    monkeypatch.setattr(source,'regular_at',tracked)
     handle=source.FileByteSource.open_path(path)
     if failure=='metadata':
         path.write_bytes(b'changed contents')
         expected=ValueError
     else:
-        def broken_stamp(fd):raise OSError('controlled fstat failure')
-        monkeypatch.setattr(source,'_stamp',broken_stamp)
+        descriptors={stream.fileno() for stream in opened}
+        real_fstat=os.fstat
+        def broken_stat(fd):
+            if fd in descriptors:raise OSError('controlled fstat failure')
+            return real_fstat(fd)
+        monkeypatch.setattr(os,'fstat',broken_stat)
         expected=OSError
     with pytest.raises(expected):
         with handle:
             pytest.fail('failed entry must not run the context body')
     # The object remains referenced: closure must not depend on garbage collection.
-    assert handle._file.closed
+    assert opened and all(stream.closed for stream in opened)
     with pytest.raises(ValueError,match='closed'):handle.read_at(0,1)
     handle.close()

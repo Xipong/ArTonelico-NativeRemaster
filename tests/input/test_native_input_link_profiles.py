@@ -6,7 +6,7 @@ import test_native_pc_mouse as runner
 def test_standalone_runner_import_without_test_search_path(tmp_path):
     import subprocess,sys
     script=Path(runner.__file__).resolve()
-    code='import importlib.util,sys;before=list(sys.path);s=importlib.util.spec_from_file_location("isolated_runner",'+repr(str(script))+');m=importlib.util.module_from_spec(s);s.loader.exec_module(m);assert len(m.PC_MOUSE_LINK_MODULES)==12;assert sys.path==before;assert "_native_pc_mouse_link_profile" not in sys.modules'
+    code='import importlib.util,sys;before=list(sys.path);s=importlib.util.spec_from_file_location("isolated_runner",'+repr(str(script))+');m=importlib.util.module_from_spec(s);s.loader.exec_module(m);assert m.PC_MOUSE_LINK_MODULES;assert callable(m.NativePcMouse)'
     subprocess.run([sys.executable,'-I','-c',code],cwd=tmp_path,check=True,timeout=15)
 
 

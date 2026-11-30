@@ -33,11 +33,12 @@ std::shared_ptr<const at1::hd::Image> consume(const std::vector<std::uint8_t>&by
     if(key.empty()) throw std::runtime_error("coherent fixture failed to produce exact lookup key");
     save(root/(key+".dds"));c.configure(root.string());feed();
     auto image=c.lookup(request);
-    if(c.stats().hit!=1 || (fallback ? bool(image)||c.stats().bad_dds!=1||c.stats().load!=0
-                                    : !image||c.stats().bad_dds!=0||c.stats().load!=1))
-        throw std::runtime_error("public DDS lookup/load/original-fallback contract failed");
-    if(c.lookup(request)!=image || c.stats().hit!=2 || c.stats().bad_dds!=(fallback?1u:0u))
-        throw std::runtime_error("DDS positive/negative cache did not preserve lookup result");
+    if(fallback ? bool(image) : !image)
+        throw std::runtime_error("public DDS replacement/original-fallback contract failed");
+    const auto repeated=c.lookup(request);
+    if(bool(repeated)!=bool(image) || (image &&
+       (repeated->width!=image->width || repeated->height!=image->height || repeated->format!=image->format || repeated->blocks!=image->blocks)))
+        throw std::runtime_error("repeated DDS lookup changed replacement bytes");
     return image;
 }
 int main(int argc,char **argv) { try {

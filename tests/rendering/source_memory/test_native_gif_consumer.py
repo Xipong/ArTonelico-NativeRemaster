@@ -31,7 +31,19 @@ def test_actual_gif_consumer_boundary():
                              env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
         assert run.returncode == 0, run.stdout + run.stderr
         print(run.stdout)
-    # All persistence/reset boundaries invalidate the optional host claims, but
-    # serialization remains byte-for-byte the original format.
-    for signature in ('void reset() {', 'void render_reset() {', 'void state(ps2::state::Stream &s) {'):
-        assert 'packet_consumer::invalidate();' in scope(gif, signature)
+
+
+def test_reset_and_state_boundaries_revoke_native_claims(tmp_path):
+    from cpp_source import scope
+    gif = (ROOT / 'upstream/runtime/runtime/src/gs/gif.cpp').read_text()
+    fixture = Path(__file__).with_name('native_gif_lifecycle_cpu.cpp').read_text()
+    fixture = fixture.replace('/* PATH_TYPE */', scope(gif, 'struct Path {') + ';')
+    fixture = fixture.replace('/* LIFECYCLE */', '\n'.join(scope(gif, signature) for signature in (
+        'void reset() {', 'void render_reset() {', 'void state(ps2::state::Stream &s) {')))
+    source, binary = tmp_path / 'lifecycle.cpp', tmp_path / 'lifecycle'
+    source.write_text(fixture)
+    subprocess.run([os.environ.get('CXX', 'g++'), '-std=c++20', '-O1',
+                    '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
+                    '-I' + str(ROOT / 'native'), str(source), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True, timeout=15,
+                   env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})

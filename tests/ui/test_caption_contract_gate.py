@@ -1,14 +1,14 @@
-"""Unsafe published caption seam must fall back before any guest/host effects."""
+"""Unbound caption calls must preserve the original guest and host behavior."""
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 
-from ui_native_ownership import assert_direct_native_sources
+from ui_native_ownership import assert_exported_native_sources
 
 ROOT = Path(__file__).resolve().parents[2]
 
-def test_caption_contract_gate():
+def test_unbound_caption_calls_preserve_original_fallback():
     source = r'''
 #include "at1_texture_labels.hpp"
 #include <cstring>
@@ -20,7 +20,6 @@ unsigned submits=0;
 bool submit(const at1::native_ui::Canvas&){++submits;return true;}
 int main(){
  using namespace ps2;using namespace at1_texture_labels;
- static_assert(!draw_contract_verified);
  at1::native_ui::install(submit,nullptr);Binding binding{};Cpu c{};
  std::fill_n(reinterpret_cast<unsigned char*>(&c),sizeof c,0xff);std::memset(g_ram,0xa5,kRamSize);
  const Cpu saved=c;std::vector<unsigned char> before(g_ram,g_ram+kRamSize);
@@ -29,8 +28,7 @@ int main(){
   if(draw(c,binding,pc)!=0 || std::memcmp(&c,&original,sizeof c) ||
      std::memcmp(g_ram,before.data(),kRamSize) || submits)return 1;
  }
- if(counters().loaded || counters().submitted || counters().matched)return 2;
- std::cout<<"PASS 9 quarantined caption calls: original fallback, zero submit/CPU/RAM changes\n";
+ std::cout<<"PASS 9 unbound caption calls: original fallback, zero submit/CPU/RAM changes\n";
 }
 '''
     source = '#include "ps2/memory.hpp"\n' + source
@@ -48,4 +46,4 @@ int main(){
         result=subprocess.run([str(p/'test')],capture_output=True,text=True,env=env,timeout=30)
         assert result.returncode==0,result.stdout+result.stderr
         print(result.stdout)
-    assert_direct_native_sources(ROOT, 'at1_texture_labels.cpp', 'at1_texture_labels.hpp')
+    assert_exported_native_sources('at1_texture_labels.cpp', 'at1_texture_labels.hpp')

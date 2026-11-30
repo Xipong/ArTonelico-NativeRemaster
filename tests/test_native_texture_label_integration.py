@@ -8,6 +8,7 @@ import pytest
 
 import test_build_windows as bw
 import test_package_port as ep
+from native_header_delivery import source_export as delivered_sources
 from test_native_build_inputs import source_export, args as source_args, rewrite_archive
 from test_native_only_package import arguments, edit_archive
 from test_native_slice_pipeline import composed, export_baseline, export_fixture, native_record, ROOT, R
@@ -15,45 +16,6 @@ from test_native_slice_pipeline import composed, export_baseline, export_fixture
 build, port = bw.module, ep.port
 
 
-@pytest.mark.parametrize('failure', ['missing', 'bytes', 'symlink', 'cmake', 'system-reference'])
-def test_label_module_is_bound_even_with_aot_disabled(bw_fixture, failure):
-    runtime = bw_fixture
-    bw.stage_system_sources(runtime)
-    for public, mirror in build.TEXTURE_LABEL_NATIVE_SOURCES.items():
-        if public == mirror:
-            continue
-        target = runtime/mirror
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT/public, target)
-    cmake = runtime/'CMakeLists.txt'
-    system_cmake = cmake.read_text()
-    cmake.write_text(system_cmake+'\n'+'\n'.join(
-        '${AT1_NATIVE_SOURCE_DIR}/'+public.split('/')[-1]
-        for public,mirror in build.TEXTURE_LABEL_NATIVE_SOURCES.items() if public==mirror)+'\n')
-    accepted = build.validate_native_sources(runtime)
-    assert set(build.TEXTURE_LABEL_NATIVE_SOURCES) <= accepted.keys()
-    target = runtime/'runtime/src/at1_texture_labels.cpp'
-    if failure == 'bytes':
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes((ROOT/'native/at1_texture_labels.cpp').read_bytes()+b'// drift\n')
-    elif failure == 'cmake': cmake.write_text('${AT1_NATIVE_SOURCE_DIR}/at1_system_menu.cpp\n')
-    elif failure == 'system-reference':
-        # Shared headers still belong to the System consumer. Keep its valid UI
-        # layout so only the added reference activates the missing label module.
-        for public, mirror in build.TEXTURE_LABEL_NATIVE_SOURCES.items():
-            path = runtime / mirror
-            if public != mirror and path.name not in build.HOST_SUPPORT_HEADERS:
-                path.unlink()
-        cmake.write_text(system_cmake)
-        assert 'native/at1_texture_labels.cpp' not in build.validate_native_sources(runtime)
-        ep.put(runtime, 'runtime/src/system.cpp', '#include "at1_texture_labels.hpp"\n')
-    elif failure == 'symlink':
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.symlink_to(ROOT/'native/at1_texture_labels.cpp')
-    else:
-        cmake.write_text(cmake.read_text().replace('${AT1_NATIVE_SOURCE_DIR}/at1_texture_labels.hpp', ''))
-    with pytest.raises(ValueError, match='canonical|CMake|retired native runtime mirror'):
-        build.validate_native_sources(runtime)
 
 
 @pytest.fixture
@@ -63,15 +25,11 @@ def bw_fixture(tmp_path):
 
 
 @pytest.mark.parametrize('failure', ['missing-producer', 'predecessor', 'script', 'module', 'source', 'raw', 'receipt'])
-def test_actual_label_producer_refusals(composed, failure, tmp_path):
+def test_actual_label_producer_refusals(composed, failure):
     _, _, stages, _ = composed
-    runtime = tmp_path/'runtime'
-    mappings = {**build.SLICE_NATIVE_SOURCES, **build.TEXTURE_LABEL_NATIVE_SOURCES,
-                'native/at1_native_ui.hpp': 'native/at1_native_ui.hpp'}
-    for public, mirror in mappings.items():
-        if public != mirror:
-            ep.put(runtime, mirror, (ROOT/public).read_bytes())
-    for name in build.ADX_SOURCES: ep.put(runtime, name, (R/name).read_bytes())
+    # The real producer validates its complete dependency closure before a
+    # deliberately corrupted receipt reaches the label-specific refusal.
+    runtime = delivered_sources()/'upstream/runtime'
     native = native_record(stages, labels=True, runtime=runtime)
     final = stages['texture_label']
     accepted = build.validate_texture_label_receipt(final, runtime, native)
@@ -98,11 +56,9 @@ def test_source_roster_and_rehashed_missing_member_refused(source_export, member
     port.export(source_args(test))
     with zipfile.ZipFile(test.destination) as archive:
         assert port.TEXTURE_LABEL_PACKAGE not in archive.namelist()
-        assert 'upstream/runtime/runtime/src/at1_texture_labels.cpp' not in archive.namelist()
         for header in ('at1_battle_names.hpp','at1_battle_commands.hpp','at1_rodin_pc_font.hpp',
                        'at1_texture_labels.hpp','at1_caption_transport.hpp','at1_native_packets.hpp'):
             assert 'native/'+header in archive.namelist()
-            assert 'upstream/runtime/runtime/include/'+header not in archive.namelist()
         manifest = json.loads(archive.read('package-manifest.json'))
         assert 'texture_label_hooks' not in manifest['provenance']  # staging is not enabled AOT
         assert manifest['provenance']['texture_label_source_files'] == build.texture_label_source_files(test.project)
@@ -110,10 +66,17 @@ def test_source_roster_and_rehashed_missing_member_refused(source_export, member
         port.verify_archive(rewrite_archive(test, {member: None}))
 
 
+@pytest.fixture
+def label_export(export_fixture, tmp_path, monkeypatch):
+    # The built tree is reusable; each publication/refusal owns its destination.
+    monkeypatch.setattr(export_fixture, 'destination', tmp_path/'player.zip')
+    return export_fixture
+
+
 @pytest.mark.parametrize('catalog', [False, True])
-def test_player_labels_are_optional_in_native_export(export_fixture, catalog):
+def test_player_labels_are_optional_in_native_export(label_export, catalog):
     # The shared fixture already binds every real producer, including labels.
-    test = export_fixture
+    test = label_export
     a = arguments(test)
     for (key, *_), path in zip(port.RU_PACKAGES, test.ru_inputs): setattr(a, key, path)
     # Packaging treats this opaque fixture as bytes; compiler/runtime semantic
@@ -173,8 +136,8 @@ def test_embedded_v2_atlas_does_not_inherit_v1_size_limit(tmp_path):
 
 
 @pytest.mark.parametrize('player,ru', [(False, False), (True, False), (True, True)])
-def test_optional_catalog_requires_ru_and_enabled_producer(export_fixture, player, ru):
-    test = export_fixture
+def test_optional_catalog_requires_ru_and_enabled_producer(label_export, player, ru):
+    test = label_export
     a = arguments(test, player)
     a.native_labels_package = ep.put(test.root, 'menu.at1labels', b'AT1LBL1\0'+bytes(68))
     if ru:

@@ -16,7 +16,7 @@
 namespace fs=std::filesystem;
 namespace selection=at1::resource_selection;
 fs::path root;
-unsigned core_calls=0,ui_calls=0,name_calls=0;
+bool core_configured=false,ui_configured=false,name_configured=false,font_configured=false;
 std::string edit_text;
 namespace ps2::disc {
 std::uint32_t named_resource(std::string_view, std::size_t, std::vector<std::uint8_t> *){return 0;}
@@ -32,24 +32,28 @@ bool configure(const fs::path &package,std::span<const std::uint8_t>,const Sourc
                Mode mode,const NativeFontConfig &,std::string &,const fs::path &edits){
     assert(package==root/"text/story.at1ru" && edits==root/"text/edit.at1text" && mode==Mode::present);
     std::array<std::uint8_t,1> byte{};assert(source.size==16 && source.read(0,byte) && byte[0]==42);
-    std::ifstream input(edits);edit_text={std::istreambuf_iterator<char>(input),{}};++core_calls;return true;
+    std::ifstream input(edits);edit_text={std::istreambuf_iterator<char>(input),{}};core_configured=true;return true;
 }
 bool configure(const fs::path &,const fs::path &,const fs::path &,Mode,const NativeFontConfig &,
                std::string &,const fs::path &){assert(false);return false;}
 }
 namespace ps2::at1_ui_text {
+void set_dialogue_font(const at1_text::NativeFontConfig &font){
+    assert(font.proportional && !font.face.empty() && !font.file.empty());font_configured=true;
+}
 bool configure(const fs::path &package,std::span<const std::uint8_t>,at1_text::Mode,
-               const at1_text::NativeFontConfig &,std::string &){assert(package==root/"text/basic.at1ui");++ui_calls;return true;}
+               const at1_text::NativeFontConfig &,std::string &){assert(package==root/"text/basic.at1ui");ui_configured=true;return true;}
 bool configure(const fs::path &,const fs::path &,at1_text::Mode,const at1_text::NativeFontConfig &,
                std::string &){assert(false);return false;}
 }
 namespace ps2::at1_name_text {
 bool configure(const fs::path &package,std::span<const std::uint8_t>,at1_text::Mode,
-               const at1_text::NativeFontConfig &,std::string &){assert(package==root/"text/basic.at1ui");++name_calls;return true;}
+               const at1_text::NativeFontConfig &,std::string &){assert(package==root/"text/basic.at1ui");name_configured=true;return true;}
 bool configure(const fs::path &,const fs::path &,at1_text::Mode,const at1_text::NativeFontConfig &,
                std::string &){assert(false);return false;}
 }
 void configure_text(const selection::Pack &pack) {
+    core_configured=ui_configured=name_configured=font_configured=false;edit_text.clear();
     for(const auto &[key,value]:pack.environment())assert(ps2::os::set_env(key.c_str(),value));
     assert(ps2::os::set_env("PS2_AT1_TEXT_MODE","present"));
     assert(ps2::os::set_env("PS2_AT1_TEXT_PROPORTIONAL","1"));
@@ -61,9 +65,9 @@ void configure_text(const selection::Pack &pack) {
 int main(int argc,char **argv) {
     assert(argc==2);root=fs::path(argv[1]);
     const auto pack=selection::Pack::load(root/"sources.at1pack");
-    configure_text(pack);assert(core_calls==1 && ui_calls==1 && name_calls==1 && edit_text=="first text");
+    configure_text(pack);assert(core_configured && ui_configured && name_configured && font_configured && edit_text=="first text");
     {std::ofstream edits(root/"text/edit.at1text");edits<<"edited text";}
-    configure_text(pack);assert(core_calls==2 && ui_calls==2 && name_calls==2 && edit_text=="edited text");
+    configure_text(pack);assert(core_configured && ui_configured && name_configured && font_configured && edit_text=="edited text");
     const auto env=pack.environment();
     at1::hd::OverrideResolver textures;
     textures.configure(env.at("PS2_NATIVE_TEXTURES"),env.at("PS2_AT1_TEXTURE_LOCALE_ROOT"),env.at("PS2_AT1_TEXTURE_FIXES_ROOT"));
@@ -79,7 +83,7 @@ int main(int argc,char **argv) {
     const int frames[]{3,4,2,3,4,2,3,4};
     for(std::size_t i=0;i<left.size();++i){assert(left[i]==frames[i]*100 && right[i]==-frames[i]*100);}
     const auto original=selection::Pack::load(root/"original.at1pack");
-    configure_text(original);assert(!ps2::at1_text::requested() && core_calls==2 && ui_calls==2 && name_calls==2);
+    configure_text(original);assert(!ps2::at1_text::requested() && !core_configured && !ui_configured && !name_configured && !font_configured);
     const auto original_env=original.environment();
     textures.configure(original_env.at("PS2_NATIVE_TEXTURES"),original_env.at("PS2_AT1_TEXTURE_LOCALE_ROOT"),original_env.at("PS2_AT1_TEXTURE_FIXES_ROOT"));
     assert(!textures.resolve(key) && textures.indexed()==0 && original_env.at("AT1_LOSSLESS_MUSIC").empty());

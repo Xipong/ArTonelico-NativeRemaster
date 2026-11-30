@@ -135,6 +135,15 @@ int main(){
  gs::queue::role()=gs::queue::Role::Vu;transport::transfer_scene(vu_message);assert(gs::queue::render().peek(h,bytes)&&h.type==gs::queue::kGifScene);
  p::Message render_message;std::memcpy(&render_message,bytes,sizeof render_message);gs::queue::render().pop(h);
  gs::queue::role()=gs::queue::Role::Render;transport::render_scene(render_message);assert(p::primitive_count==count+1&&transport::scans==1);
+ // Guest replacement retires the old claim, even when capture diagnostics are
+ // disabled. Equal packet bytes after reset must obtain a fresh identity.
+ p::configure(true);
+ assert(p::stage(112,pristine.claims[0].packet,pristine.claims[0].identity));
+ at1_scene_capture::retire_for_guest_reset(false);
+ p::Message reset_message;
+ assert(!p::seal(0,pristine.stream,reset_message));
+ assert(p::stage(112,pristine.claims[0].packet,pristine.claims[0].identity));
+ assert(p::seal(0,pristine.stream,reset_message)&&p::valid_message(reset_message));
  using DialogueEdge=at1::dialogue_scene::Edge;
  const at1::dialogue_scene::Ticket dialogue{};
  assert(gs::render_dialogue(DialogueEdge::begin,dialogue,false));

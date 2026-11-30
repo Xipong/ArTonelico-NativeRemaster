@@ -32,8 +32,6 @@ class ModelInstrumentation(unittest.TestCase):
      with self.assertRaises(ValueError):model.instrument(current.replace(hook,'').replace('L_002DD4F8:\n','L_002DD4F8:\n'+hook),owner)
  def test_delivery_inventory(self):
   from native_header_delivery import check_resource_header
-  package=(ROOT/'tools/package_port.py').read_text();profile=(ROOT/'tools/resource_profile.py').read_text()
   for name in ('at1_model_resource.hpp','at1_model_sha256.hpp','at1_model_resource_hooks.hpp'):
    check_resource_header(name)
-  self.assertIn('tools/instrument_model_resource_units.py',package);self.assertIn('tools/instrument_model_resource_units.py',profile)
 if __name__=='__main__':unittest.main()

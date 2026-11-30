@@ -18,11 +18,6 @@ class NativeTextPen(unittest.TestCase):
                            check=True, timeout=60)
             subprocess.run([binary], check=True, timeout=10)
 
-    def test_canonical_source(self):
-        for name in ("at1_native_ui.hpp", "at1_text_renderer.hpp"):
-            with self.subTest(name=name):
-                self.assertTrue((ROOT / "native" / name).is_file())
-                self.assertFalse((ROOT / "upstream/runtime/runtime/include" / name).exists())
 
 
 if __name__ == "__main__":

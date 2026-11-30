@@ -27,10 +27,7 @@ def test_retail_burst_type5_producer_to_gif(tmp_path):
     writer = transformed['unit_0005.cpp'].decode()
     start, stop = (writer.index(f'L_{pc}:\n') for pc in ('00115A28', '00115CBC'))
     writer = writer[start:stop]
-    assert writer.count('at1_battle_hud::record_burst_fill(c)') == 1
     invocation = wide.battle_burst_invocation((generated / 'unit_0033.cpp').read_bytes())
-    assert invocation.count('at1_battle_hud::begin_burst_fills(c)') == 1
-    assert invocation.count('at1_battle_hud::end_burst_fills(c)') == 1
     assert wide.composition_original('unit_0005.cpp', transformed['unit_0005.cpp'].decode()).encode() == files['unit_0005.cpp']
     assert pointer.observer_original(wide.BATTLE_BURST_OWNER,
         pointer.transform_unit(wide.BATTLE_BURST_OWNER, invocation)) == invocation

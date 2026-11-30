@@ -15,13 +15,16 @@ def motion_slice(host):
     return 'struct WindowMotion' + host.split('struct WindowMotion', 1)[1].split('\n#endif', 1)[0]
 
 
-def test_source_tick_publication_order():
-    # Preserve the live EE/host boundary check from the retired packed replay
-    # fixture. Increment the source before announcing it to the host, then
-    # retire the VBlank through the hardware path.
+def test_source_tick_publishes_new_frame_to_each_consumer(tmp_path):
+    from cpp_source import scope
     system = (ROOT / 'upstream/runtime/runtime/src/system.cpp').read_text()
-    mark = system.index('g_options.on_vblank()')
-    assert system.rindex('++g_frames', 0, mark) < mark < system.index('hw::vblank_start();', mark)
+    fixture = (ROOT / 'tests/host_source_tick.cpp').read_text()
+    unit, binary = tmp_path/'source-tick.cpp', tmp_path/'source-tick'
+    unit.write_text(fixture.replace('/* SOURCE_TICK */', scope(system, 'void vblank()')))
+    compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
+    subprocess.run(compiler + ['-std=c++20', '-Wall', '-Wextra', '-Werror',
+                               str(unit), '-o', str(binary)], check=True, timeout=60)
+    subprocess.run([str(binary)], check=True, timeout=10)
 
 
 class HostPresentation(unittest.TestCase):
@@ -103,35 +106,6 @@ int main() {
         self.assertEqual(len(lines), 8194)
         self.assertEqual(lines[-1], '[at1-tail] event limit reached')
 
-    def test_threaded_owner_wiring_and_capture_exclusion(self):
-        # Structural integration guard; the Win32 runner separately EXECUTES
-        # these exact owner functions with real SDL visibility and controlled
-        # WGPU outcomes; GPU tests cover submission and ACK separately.
-        source = (ROOT / 'upstream/runtime/host/window.cpp').read_text()
-        self.assertIn('g_scheduled_gpu = threads;', source)
-        self.assertIn('ps2::gs::gpu::set_scheduled_presentation(g_scheduled_gpu,ps2::wake_render_thread);', source)
-        self.assertIn('if (g_scheduled_gpu) return;', source)
-        self.assertIn('g_menu_redraw && !g_scheduled_gpu', source)
-        self.assertIn('ps2::gs::gpu::suspend_presentation();', source)
-        self.assertIn('ps2::gs::gpu::set_scheduled_presentation(false);', source)
-        self.assertIn('&& ps2::g_options.frames_dir.empty()', source)
-        loop = source.split('> no_readback;', 1)[1].split('    emulation.join();', 1)[0]
-        self.assertLess(loop.index('const auto observed_wake=ps2::render_wake_ticket();'),
-                        loop.index('if (done.load()) break;'))
-        self.assertIn('ps2::wait_render_work(timeout,observed_wake);', loop)
-        self.assertEqual(loop.count('service_gpu_presentation(idle,'), 1)
-        self.assertIn('host_presentation::boundary.work_budget_ms(8.0)', loop)
-        self.assertLess(loop.index('service_gpu_presentation(false,'), loop.index('ps2::render_pending(true,'))
-        self.assertIn('const int timeout = presentation_wait_timeout();', loop)
-        self.assertIn('const bool capture_held = capture_holds_source();', loop)
-        self.assertIn('const auto rendered = capture_held ? ps2::Rendered::idle : ps2::render_pending', loop)
-        self.assertNotIn('midpoint_turn ? ps2::Rendered::idle', loop)
-        self.assertIn('service_midpoint_before_native(', loop)
-        self.assertIn('if (capture_holds_source()) std::this_thread::sleep_for', loop)
-        self.assertNotIn('continue;', loop)  # instrumentation must not bypass pump
-        callback = source.split('void on_vblank() {', 1)[1].split('void hold_for_menu()', 1)[0]
-        self.assertNotIn('service_gpu_presentation();', callback)
-        self.assertIn('present();\n    pace();', callback)
 
     def test_native_display_readback_refusal_clears_capture(self):
         from cpp_source import scope
@@ -564,19 +538,6 @@ int main(){
                 result = subprocess.run([str(binary)],capture_output=True,text=True,timeout=10)
                 self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
-    def test_exact_capture_barrier_and_final_queue_drain(self):
-        host=(ROOT/'upstream/runtime/host/window.cpp').read_text()
-        self.assertIn('!ps2::os::env("PS2_GPU_SCENE_AUDIT").empty()',host)
-        self.assertIn('if (drain_diagnostic_sources) ps2::drain_vu_thread();',host)
-        ending=host.split('    emulation.join();',1)[1].split('    if (!write_closing_native_snapshot()',1)[0]
-        self.assertIn('if (drain_diagnostic_sources)',ending)
-        self.assertIn('poll();',ending)
-        self.assertIn('service_gpu_presentation();',ending)
-        self.assertIn('if (state == ps2::Rendered::idle && !capture_held) break;',ending)
-        self.assertNotIn('post_present();',ending)
-        gs=(ROOT/'upstream/runtime/runtime/src/gs/gs.cpp').read_text()
-        owner=gs.split('Rendered render_pending(',1)[1]
-        self.assertLess(owner.index('gpu::capture_source_pending()'),owner.index('queue::render().peek'))
 
     def test_final_capture_drain_executes_real_host_loop(self):
         from cpp_source import scope
@@ -678,29 +639,7 @@ int main(int argc,char **argv){
             run=subprocess.run([str(binary),mode],capture_output=True,text=True,timeout=10)
             self.assertEqual(run.returncode,0,run.stdout+run.stderr)
 
-    def test_gpu_reset_and_async_completion_seams(self):
-        source = (ROOT / 'upstream/runtime/runtime/src/gs/gpu/gpu.cpp').read_text()
-        reset = source.split('void reset_downloads(bool cancel_pending) {', 1)[1].split('\n}', 1)[0]
-        self.assertIn('reset_presentation();', reset)  # hard/soft reset and load's existing seam
-        self.assertIn('reset_downloads(true); // before direct queue writes', source)
-        self.assertIn('j.present_frame = view ? frame : 0;', source)
-        worker = source.split('void run(Job &j) {', 1)[1].split('\n}', 1)[0]
-        self.assertLess(worker.index('require_presented(status, j.trace_route, j.present_frame);'),
-                        worker.index('acknowledge_present(j.present_frame,true,j.window_receipts,j.source_viewport_matches,j.side_balloon,j.pointer_geometry);'))
-        self.assertIn('fail_lost_presentation();', source)
-        from cpp_source import scope
-        viewport = scope(source, 'WindowReceipts encode_picture(')
-        self.assertIn('picture_viewport(words)', viewport)
-        self.assertIn('words[5]', scope(source, 'FittedViewport picture_viewport('))  # immutable picture words
-        self.assertIn('g_picture.widescreen', source)
 
-    def test_native_settings_share_refresh_aware_preset_owner(self):
-        owner = ROOT / 'native/at1_player_settings.hpp'
-        self.assertTrue(owner.is_file())
-        self.assertFalse((ROOT / 'upstream/runtime/host/at1_player_settings.hpp').exists())
-        host = (ROOT / 'upstream/runtime/host/window.cpp').read_text()
-        self.assertIn('host_presentation::rates_for_display(at1_player_settings::presentation_rates,hz,g_settings.draft.fps)', host)
-        self.assertIn('host_settings::cycle(g_settings.draft.fps,step,rates)', host)
 
 
 if __name__ == '__main__':

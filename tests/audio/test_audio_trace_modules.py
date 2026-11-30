@@ -1,38 +1,13 @@
-"""Current split trace modules retain one owner and the passive capture contract."""
+"""Execute passive trace/reset behavior and a broken source-binding control."""
 import importlib.util
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 import unittest
 ROOT=Path(__file__).resolve().parents[2]
-MODULES=('at1_audio_guest_read.inc','at1_audio_trace.inc',
-         'at1_audio_replacement.inc','at1_audio_adx.inc','at1_audio_loop.inc')
+MODULES=tuple(path.name for path in (ROOT/'native').glob('at1_audio_*.inc'))
 
 class TraceModules(unittest.TestCase):
-    def test_current_module_composition(self):
-        native=ROOT/'native'
-        source=(native/'at1_native_music.cpp').read_text()
-        includes=r'^#include "(at1_audio_[^"]+\.inc)"$'
-        self.assertEqual(tuple(re.findall(includes,source,re.MULTILINE)),MODULES)
-        modules={name:(native/name).read_text() for name in MODULES}
-        for module in modules.values():
-            self.assertEqual(re.findall(includes,module,re.MULTILINE),[])
-        read=modules['at1_audio_guest_read.inc']
-        trace=modules['at1_audio_trace.inc']
-        self.assertEqual(read.count('bool word('),1)
-        self.assertNotIn('bool word(',trace)
-        self.assertEqual(trace.count('void snapshot('),1)
-        self.assertNotIn('ReplacementBinding',trace)
-        self.assertNotIn('LoopOwner',trace)
-        self.assertNotIn('decode_adx_',trace)
-        # Pair/block EE costs and the final seed write belong to the live
-        # adapter; the independent codec no longer owns block cycle counters.
-        for marker in ('c.budget-=38+','c.budget-=80+',
-                       'c.budget-=24+16*43+3*int(block.clipped_samples);',
-                       'c.budget-=52+16*87+3*int(l.clipped_samples+r.clipped_samples);',
-                       '&rh.next_seed,2'):
-            self.assertEqual(modules['at1_audio_adx.inc'].count(marker),1,marker)
 
     def test_staged_trace_semantics_and_binding_mutant(self):
         spec=importlib.util.spec_from_file_location('capture',ROOT/'tests/native_music_trace_acceptance.py')
@@ -68,20 +43,6 @@ class TraceModules(unittest.TestCase):
             self.assertNotEqual(mutant.returncode,0,'trace ELF-binding mutation must be observable')
             self.assertIn('wrong ELF accepted',mutant.stderr)
 
-    def test_single_owner_fragment_inventory(self):
-        headers=('at1_native_music.hpp','at1_audio_codec.hpp','at1_audio_contract.hpp',
-                 'at1_audio_trace.hpp','at1_audio_loop_contract.hpp')
-        for name,directory in [('at1_native_music.cpp','src'),
-                               *((name,'include') for name in (*headers,*MODULES))]:
-            self.assertTrue((ROOT/'native'/name).is_file())
-            self.assertFalse((ROOT/'upstream/runtime/runtime'/directory/name).exists())
-        for tool in ('build_windows.py','package_port.py','instrument_audio_units.py'):
-            text=(ROOT/'tools'/tool).read_text()
-            for name in MODULES:
-                self.assertIn(name,text)
-        cmake=(ROOT/'upstream/runtime/CMakeLists.txt').read_text()
-        for name in headers:
-            self.assertIn('${AT1_NATIVE_SOURCE_DIR}/'+name,cmake)
 
     def test_production_source_compiles_with_runtime_include_path(self):
         runtime=ROOT/'upstream/runtime/runtime'

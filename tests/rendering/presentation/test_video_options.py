@@ -47,11 +47,6 @@ class NativeContract(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(int(result.stdout), expected)
 
-    def test_current_runtime_executes_the_project_contract(self):
-        projection = ROOT / 'upstream/runtime/runtime/include/at1_camera_projection.hpp'
-        self.assertFalse(projection.exists())
-        self.assertTrue((ROOT / 'native/at1_camera_projection.hpp').is_file())
-
     def test_drawable_shape_without_resolution_presets(self):
         for width, height in ((960, 720), (1280, 800), (1600, 1000), (1280, 720), (1680, 720), (1601, 991), (3440, 1440)):
             with self.subTest(width=width,height=height):

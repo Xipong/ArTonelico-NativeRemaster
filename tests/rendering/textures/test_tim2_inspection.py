@@ -1,5 +1,4 @@
 """Byte-only metadata contract, no game assets or IO provider."""
-import ast
 from pathlib import Path
 import struct
 import sys
@@ -57,55 +56,31 @@ class Inspection(unittest.TestCase):
         data = bytearray(picture()); data[35] = 255
         self.assertEqual(inspect_tim2(bytes(data))['pictures'][0]['image_type'],255)
 
-    def test_no_io_dependencies_and_wrapper(self):
-        tree = ast.parse((TOOLS/'at1_tim2.py').read_text())
-        imports = [n.names[0].name for n in ast.walk(tree) if isinstance(n,ast.Import)]
-        self.assertEqual(imports, ['struct'])
-        tree = ast.parse((TOOLS/'asset_registry.py').read_text())
-        fn = next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='tim2_metadata')
-        import types
-        ns = {'inspect_tim2': inspect_tim2, 'ar': types.SimpleNamespace(FormatError=LegacyError)}
-        exec(compile(ast.Module(body=[fn],type_ignores=[]),'<actual wrapper>','exec'),ns)
-        self.assertEqual(ns['tim2_metadata'](picture()), inspect_tim2(picture()))
-        with self.assertRaises(LegacyError): ns['tim2_metadata'](b'')
+    def test_registry_reports_the_same_metadata_and_format_errors(self):
+        from asset_registry import tim2_metadata
+        from artonelico_resources import FormatError
+        for alignment in (0, 1):
+            for count in (1, 2, 3):
+                data = picture(alignment, count)
+                self.assertEqual(tim2_metadata(data), inspect_tim2(data))
+        with self.assertRaises(FormatError):
+            tim2_metadata(b'')
 
-    def test_original_body_ast_parity(self):
-        import hashlib
-        tree=ast.parse((TOOLS/'at1_tim2.py').read_text())
-        fn=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='inspect_tim2')
-        # Original published body, with only ar.FormatError renamed to injected
-        # error_type; even unsupported-layout and trailing-data behavior remains.
-        body=ast.Module(body=fn.body,type_ignores=[])
-        self.assertEqual(hashlib.sha256(ast.dump(body,include_attributes=False).encode()).hexdigest(),
-                         '5792fab76f3c878059c279a17d3bedeb3887d7d3c3ef8a4c17c2023fc61bb50a')
+    def test_trailing_bytes_and_inspection_do_not_change_the_payload(self):
+        for alignment in (0, 1):
+            data = bytearray(picture(alignment, 3))
+            original = bytes(data)
+            expected = inspect_tim2(original)
+            for suffix in (b'', b'\0' * 19, b'TIM2' * 12):
+                candidate = data + suffix
+                self.assertEqual(inspect_tim2(candidate), expected)
+                self.assertEqual(candidate, original + suffix)
+            self.assertEqual(data, original)
 
-    def test_actual_package_dependency_branch(self):
-        import zipfile
-        import io
-        import package_port
-        tree=ast.parse((TOOLS/'package_port.py').read_text())
-        ns=vars(package_port).copy()
-        verify=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='verify_archive')
-        branch=next(n for n in ast.walk(verify) if isinstance(n,ast.If) and any(isinstance(x,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='tool_inventory' for t in x.targets) for x in n.body))
-        start=next(i for i,n in enumerate(branch.body) if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='tool_inventory' for t in n.targets))
-        end=next(i for i,n in enumerate(branch.body[start:],start) if isinstance(n,ast.If) and 'native slice tool inventory missing' in ast.unparse(n))
-        gate=compile(ast.Module(body=branch.body[start:end+1],type_ignores=[]),'<actual ZIP inventory gate>','exec')
-        def fail(msg): raise ValueError(msg)
-        current=(TOOLS/'asset_registry.py').read_bytes()
-        for source in (b'def tim2_metadata(data): pass\n',current):
-            expected=ns['SLICE_TOOLS']
-            buf=io.BytesIO()
-            with zipfile.ZipFile(buf,'w') as z: z.writestr('tools/asset_registry.py',source)
-            with zipfile.ZipFile(buf) as archive:
-                env={**ns,'manifest':{'kind':'source'},'names':set(archive.namelist()),'archive':archive,
-                     'tools':dict.fromkeys(expected,{}),'resource_manifest':{'package':{}},'selected':(),'fail':fail}
-                exec(gate,env)
-                self.assertEqual(set(env['tool_inventory']),set(expected))
-                wrong=dict(env['tools'])
-                wrong.pop('tools/at1_tim2.py')
-                env['tools']=wrong
-                with self.assertRaisesRegex(ValueError,'tool inventory'): exec(gate,env)
-        self.assertIn('tools/at1_tim2.py',ns['SLICE_TOOLS'])
-        profile=ast.parse((TOOLS/'resource_profile.py').read_text())
-        declaration=next(n for n in profile.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='BUILD_INPUTS' for t in n.targets))
-        self.assertIn('tools/at1_tim2.py',ast.literal_eval(declaration.value))
+    def test_each_truncated_picture_is_rejected(self):
+        for alignment in (0, 1):
+            data = picture(alignment, 3)
+            for size in range(len(data)):
+                with self.subTest(alignment=alignment, size=size):
+                    with self.assertRaises(ValueError):
+                        inspect_tim2(data[:size])

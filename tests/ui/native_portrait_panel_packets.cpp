@@ -9,13 +9,12 @@
 #include <iterator>
 
 namespace ps2 {
-std::uint32_t g_watch_base{},g_watch_end{};
 [[noreturn]] void bad(const char *s) {throw std::runtime_error(s);}
-void watch_hit(unsigned,unsigned,const char*) {bad("watch");}
-#define MEMORY(W) std::uint##W##_t slow_ld##W(unsigned){bad("slow load");} \
-                  void slow_st##W(unsigned,std::uint##W##_t){bad("slow store");}
-MEMORY(8) MEMORY(16) MEMORY(32) MEMORY(64)
-#undef MEMORY
+// The shared production transport fixture owns its memory/watch boundaries.
+// These additional operations are referenced by the retail AOT slices only.
+std::uint8_t slow_ld8(unsigned){bad("slow byte load");}
+void slow_st8(unsigned,std::uint8_t){bad("slow byte store");}
+void slow_st64(unsigned,std::uint64_t){bad("slow doubleword store");}
 void slow_ld128(unsigned,Reg128&){bad("slow quad load");}
 void slow_st128(unsigned,const Reg128&){bad("slow quad store");}
 bool preempt(Cpu&){bad("unexpected yield");}

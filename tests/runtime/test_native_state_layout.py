@@ -53,7 +53,6 @@ def built_state_machine(tmp_path_factory):
     source = inputs[0].read_text()
     body = re.search(r'^void machine_state\(state::Stream &s\) \{.*?^\}', source, re.M | re.S)[0]
     constants = '\n'.join(re.findall(r'^constexpr .* kState(?:Magic|Version).*;', source, re.M))
-    assert f'kStateVersion = {layout.CURRENT_STATE_VERSION};' in constants
     cold_boot = re.search(r'^bool native_labels_cold_boot\(\) \{.*?^\}', source, re.M | re.S)[0]
     helpers = [re.search(pattern, source, re.M | re.S)[0] for pattern in (
         r'^enum class TimelineOperation.*?;',

@@ -36,7 +36,6 @@ def test_recipe_composed_source_and_runtime(tmp_path, desktop_text_inputs):
     # wide_stage is the authenticated text output, not raw or fully composed
     # AOT. Follow the build's prefix through the immediate Recipe predecessor.
     modes = [mode for mode, _ in build.NATIVE_TRANSFORMS]
-    assert modes[0] == 'text' and modes[modes.index('recipe_pointer')-1] == 'pointer'
     second = wide_stage
     for mode in modes[1:modes.index('recipe_pointer')]:
         module = importlib.import_module(build.hook_script(mode).stem)
@@ -58,7 +57,6 @@ def test_recipe_composed_source_and_runtime(tmp_path, desktop_text_inputs):
     def confirm_body(text):
         return text[text.index('L_0011E830:\n'):text.index('L_0011E8C0:\n')]
     assert confirm_body(before) == confirm_body(after)
-    assert 'selector_pressed(' in confirm_body(after)
     assert before != after
     assert recipe.desktop_selector_original(after) == recipe.desktop_original(selector, before)
     for name, digest in receipt['output'].items():
@@ -106,6 +104,8 @@ def test_recipe_composed_source_and_runtime(tmp_path, desktop_text_inputs):
              *ITEMS_KERNEL_SOURCES,
              '-Wl,--gc-sections', '-o', binary])
     assert 'recipe desktop kernel/coordinator PASS' in checked([binary, elf])
+    for case in range(8):
+        checked([binary, elf, case])
 
 
 

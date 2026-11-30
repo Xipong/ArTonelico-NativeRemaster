@@ -47,17 +47,10 @@ class TitleSourceInterface(unittest.TestCase):
 
 
 class TitleSourceOwnership(unittest.TestCase):
-    def test_component_source_ownership(self):
-        build=module('source_ui_build',ROOT/'tools/build_windows.py')
-        pointer=module('source_ui_pointer',ROOT/'tools/instrument_pointer_units.py')
-        cmake=(ROOT/'upstream/runtime/CMakeLists.txt').read_text()
-        for name in ('at1_title_source.hpp','at1_source_title_session.hpp'):
-            with self.subTest(header=name):
-                self.assertFalse((ROOT/'upstream/runtime/runtime/include'/name).exists())
-                public='native/'+name
-                self.assertEqual(build.DESKTOP_NATIVE_SOURCES[public],public)
-                self.assertIn(public,pointer.DESKTOP_SOURCES)
-                self.assertIn('${AT1_NATIVE_SOURCE_DIR}/'+name,cmake)
+    def test_exported_title_headers_compile(self):
+        from native_header_delivery import check_resource_header
+        for name in ('at1_title_source.hpp', 'at1_source_title_session.hpp'):
+            check_resource_header(name)
 
 
 if __name__=='__main__':unittest.main()

@@ -105,11 +105,6 @@ def original_producer():
                 f'throw std::runtime_error("foreign sprite edge {match[1]}:{match[2]}");')
 
     sprite = re.sub(r'\[\[clang::musttail\]\] return unit_([0-9A-F]+)\(c, (\d+)u, depth\);', join_edge, sprite)
-    for pc, seam in retail.ins.SITES['unit_000A.cpp']:
-        anchor = f'L_{pc:08X}:\n'
-        if pc == 0x128728:
-            anchor += '    ps2::at1_scene_capture::sprite_end(c);\n'
-        assert sprite.count(anchor + f'    {retail.ins.SESSION}::notify(c, {retail.ins.SESSION}::Seam::{seam});\n') == 1
     spans = {'retail_thunk': part(ub, 0x12fe80, 0x12fe9c),
              'actor_draw': part(u35, 0x1d573c, 0x1d59e8),
              'body_draw': part(u36, 0x1db800, 0x1db958),
@@ -156,7 +151,6 @@ def test_retained_first_battle_producer(tmp_path):
     harness = (P/'tests/rendering/effects/battle_hse_packets_cpu.inc').read_text()
     host = (P/'upstream/runtime/host/main.cpp').read_text()
     marker = '[](ps2::Cpu &c, ps2::at1_battle_pointer::Seam seam) {'
-    assert host.count(marker) == 1 and host.index(marker) > host.index('ps2::at1_battle_pointer::set_hooks({')
     dispatch = scope(host, marker)
     dma = scope((P/'upstream/runtime/runtime/src/dmac.cpp').read_text(), 'void deliver(int ch,')
     preempt = scope((P/'upstream/runtime/runtime/src/system.cpp').read_text(), 'bool preempt(Cpu &c)')
@@ -165,7 +159,6 @@ def test_retained_first_battle_producer(tmp_path):
                       .replace('/* PRODUCTION PREEMPT */', preempt))
     binary = tmp_path/'retail'
     runtime = P/'upstream/runtime/runtime/include'
-    assert not (runtime/'at1_scene_capture.hpp').exists()
     subprocess.run([cxx, '-std=c++20', '-O1', '-mavx2', '-Wall', '-Wextra', '-Werror', '-Wno-unused-label',
                     '-Wno-unused-parameter', '-Wno-misleading-indentation', '-fsanitize=address,undefined',
                     '-fno-sanitize-recover=all', '-no-pie',

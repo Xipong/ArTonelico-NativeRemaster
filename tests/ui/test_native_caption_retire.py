@@ -21,8 +21,7 @@ def test_native_caption_gs_state_retirement():
     # Exact register cases consumed by original REGLIST and retirement XYZ3.
     # Keep their actual write counters and setup-generation prefix as well.
     # Preserve all actual vertex/TEX0 cases and actual ignored-register default.
-    nop = '    default:\n        break;\n    }\n}'
-    assert nop in write[write.index('    case 0x14:'):]
+    nop = write[write.rindex('    default:'):]
     write = write[:write.index('    case 0x14:')] + nop
     body = '\n'.join(scope(source, signature) for signature in (
         'static inline void kick(', 'static inline void vertex('))
@@ -69,7 +68,3 @@ void image(const std::uint8_t*,unsigned){throw std::runtime_error("unexpected IM
     assert result['checks'] >= 6000
     result['source_slice_sha256'] = hashlib.sha256((body+gif_body).encode()).hexdigest()
     Path(os.environ['AGENT_OUT_DIR'], 'native-caption-retire.json').write_text(json.dumps(result) + '\n')
-    assert (ROOT / 'native/at1_native_ui.hpp').is_file()
-    assert not (RUNTIME / 'include/at1_native_ui.hpp').exists()
-    assert not (RUNTIME / 'src/gs/gpu/at1_native_ui_bridge.hpp').exists()
-    assert (ROOT / 'native/at1_native_ui_bridge.hpp').is_file()

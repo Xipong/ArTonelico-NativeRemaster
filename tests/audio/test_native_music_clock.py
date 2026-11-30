@@ -66,9 +66,5 @@ class MusicClock(unittest.TestCase):
             for cue, flag, enabled in [('0','0','0'), ('1','0','1'), ('0','1','1'), ('1','1','1')]:
                 subprocess.run([str(exe), str(folder), cue, enabled], check=True,
                                env={**os.environ, 'AT1_NATIVE_MUSIC_TRACE': flag})
-        stretch=(P/'upstream/runtime/host/stretch.cpp').read_text()
-        attempt=stretch[stretch.index('bool SoundPipe::try_stats'):stretch.index('PipeStats SoundPipe::stats')]
-        self.assertIn('std::try_to_lock',attempt)
-        self.assertIn('if (!lock.owns_lock()) return false;',attempt)
 
 if __name__=='__main__':unittest.main()

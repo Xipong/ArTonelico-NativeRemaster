@@ -1,6 +1,9 @@
 """Notice extraction tests; no network and no crate execution."""
 import importlib.util
 import io
+import hashlib
+import os
+import tempfile
 from pathlib import Path
 import tarfile
 import unittest
@@ -27,17 +30,36 @@ class Notices(unittest.TestCase):
     def test_checksum_mismatch_refused(self):
         with patch.object(ci.urllib.request,'urlopen',return_value=io.BytesIO(b'wrong')):
             with self.assertRaises(ValueError):ci.get('https://example.invalid','0'*64)
-    def test_recovery_has_no_github_api_or_token_dependency(self):
-        source=(ROOT/'tools/ci_wgpu_notices.py').read_text()
-        self.assertNotIn('api.github.com',source)
-        self.assertNotIn('GITHUB_TOKEN',source)
-        pins=ci.json.loads((ROOT/'tools/ci_wgpu_legal_pins.json').read_text())
-        self.assertEqual(len(pins),12)
-        for key,files in pins.items():
-            self.assertRegex(key,r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$')
-            for path,sha in files.items():
-                self.assertNotIn('..',ci.PurePosixPath(path).parts)
-                self.assertRegex(sha,r'^[0-9a-f]{64}$')
+    def test_missing_crate_notice_recovers_verified_text_without_credentials(self):
+        commit = 'a' * 40
+        legal = b'Fixture license and author attribution\n'
+        crate = archive({
+            'demo-1.0.0/Cargo.toml': '[package]\nname="demo"\nrepository="https://github.com/example/demo"\n',
+            'demo-1.0.0/.cargo_vcs_info.json': ci.json.dumps({'git': {'sha1': commit}}),
+        })
+        expected = {
+            'https://static.crates.io/crates/demo/demo-1.0.0.crate': crate,
+            f'https://raw.githubusercontent.com/example/demo/{commit}/LICENSE': legal,
+        }
+        requested = []
+        def fetch(url, **kwargs):
+            self.assertIn(url, expected)
+            requested.append(url)
+            return io.BytesIO(expected[url])
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / 'ci_wgpu_legal_pins.json').write_text(ci.json.dumps({
+                f'example/demo@{commit}': {'LICENSE': hashlib.sha256(legal).hexdigest()},
+            }))
+            with patch.object(ci, '__file__', str(root / 'notice.py')), \
+                    patch.dict(os.environ, {}, clear=True), \
+                    patch.object(ci.urllib.request, 'urlopen', side_effect=fetch):
+                result = ci.collect_package({'name': 'demo', 'version': '1.0.0',
+                    'source': 'registry+https://github.com/rust-lang/crates.io-index',
+                    'checksum': hashlib.sha256(crate).hexdigest()})
+        self.assertEqual(result['texts'], [
+            (f'https://github.com/example/demo/blob/{commit}/LICENSE', legal.decode())])
+        self.assertEqual(set(requested), set(expected))
     def test_unreviewed_recovery_refused(self):
         data=archive({'demo-1.0.0/Cargo.toml':'[package]\nname="demo"\nrepository="https://github.com/example/demo"\n', 'demo-1.0.0/.cargo_vcs_info.json':'{"git":{"sha1":"'+'a'*40+'"}}'})
         with patch.object(ci,'get',return_value=data):

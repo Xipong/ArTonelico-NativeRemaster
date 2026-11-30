@@ -38,14 +38,6 @@ class MouseEventCoordinates(unittest.TestCase):
                             *libs, "-o", binary], check=True)
             subprocess.run([binary], check=True, timeout=30)
 
-    def test_window_uses_event_coordinates(self):
-        window = (ROOT / "upstream/runtime/host/window.cpp").read_text()
-        start = window.index("bool menu_pointer_select(const SDL_Event &e)")
-        end = window.index("// Keys, buttons", start)
-        self.assertIn("mouse_event_position(e,g_window,x,y)", window[start:end])
-        self.assertNotIn("SDL_GetMouseState", window[start:end])
-        self.assertIn("menu_pointer_select(e)", window)
-        self.assertIn("desktop_input::wheel_vertical(e.wheel)", window)
 
 
 if __name__ == "__main__":

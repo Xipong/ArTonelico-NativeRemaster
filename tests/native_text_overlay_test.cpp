@@ -85,7 +85,11 @@ void source_contracts(bool actual_gdi){
         // Exact original next instruction, then original native consumers tested separately.
         st32(c.r[17].w[0]+64,c.r[16].w[0]);check(ld32(c.r[17].w[0]+64)==config.guest_blob+target().blob_offset,"original pointer store");
     }
-    check(kernel::allocations==1&&stats.substitutions==5,"per-frame malloc or missing slot");
+    check(stats.substitutions==5,"missing slot publication");
+    const auto warmed_allocations=kernel::allocations;
+    for(unsigned i=0;i<5;++i){choose(c,i);check(!observe(c,0x13f2e8),"repeat publication must fall through");
+        check(equal_guest(c.r[16].w[0],target().replacement),"repeat publication changed translated bytes");}
+    check(kernel::allocations==warmed_allocations,"repeated frame publication keeps allocating guest storage");
     check(std::equal(evd_before.begin(),evd_before.end(),g_ram+raw)&&std::equal(desc_before.begin(),desc_before.end(),g_ram+desc)&&std::equal(records_before.begin(),records_before.end(),g_ram+array),"EVD/VM/choices/records mutated");
     entry(c,999);std::fill(g_ram+raw,g_ram+raw+fixture_source().evd.size(),0x55);check(equal_guest(config.guest_blob,config.blob),"source expiration freed translation");
     for(unsigned i=0;i<5;++i)check(slots[i].pointer==config.guest_blob+target().blob_offset&&ld32(0xc3fb98+i*480+64)==slots[i].pointer,"five simultaneous slot lifetime");
@@ -110,9 +114,10 @@ void proportional_contracts(bool actual_gdi){
     for(unsigned i=0;i<5;++i){geometry(i);check(!observe(c,0x13f2e8),"prop publication fallthrough");auto &s=slots[i];
         check(s.metric&&s.pointer==config.guest_blob+config.blob.size()+i*kLayoutStride&&ld8(c.r[17].w[0]+0x5e)==255,"prop owned slot publication");
         st32(c.r[17].w[0]+64,s.pointer);check(equal_guest(s.pointer,s.layout),"prop derived immutable generation bytes");}
-    check(kernel::allocations==1,"prop allocated per layout/slot");
+    const auto warmed_allocations=kernel::allocations;
     auto others=Bytes(g_ram+slots[1].pointer,g_ram+slots[1].pointer+4*kLayoutStride);geometry(0);check(!observe(c,0x13f2e8),"slot reuse");st32(c.r[17].w[0]+64,slots[0].pointer);
     check(std::equal(others.begin(),others.end(),g_ram+slots[1].pointer),"prop reuse rewrote other live ranks");
+    check(kernel::allocations==warmed_allocations,"warm layout reuse keeps allocating guest storage");
     auto &s=slots[0];constexpr unsigned context=0x1600000;std::fill(g_ram+context,g_ram+context+64,0);st32(context+36,s.pointer+s.offsets[0]);st16(context+60,100);
     for(auto pc:{0x1321d4u,0x132cd8u}){baseline(c);c.r[15].sd[0]=352;if(pc==0x1321d4){c.r[17].w[0]=0xc3fbd8;c.r[16].w[0]=context;}else{c.r[16].w[0]=0xc3fbd8;c.r[29].w[0]=context;}
         auto saved=c;check(!observe(c,pc),"prop metric seam fallthrough");saved.r[15].sd[0]=s.advances[0];check(!std::memcmp(&saved,&c,sizeof c),"prop metric callback altered other ABI");}
@@ -152,11 +157,13 @@ int main(int argc,char **argv){try{
         check(argc==5,"multi PACKAGE ELF RPK");std::string error;
         check(configure(std::filesystem::u8path(argv[2]),std::filesystem::u8path(argv[3]),std::filesystem::u8path(argv[4]),Mode::observe_only,error),error.c_str());
         check(config.targets.size()==3,"multi target count");config.mode=Mode::present;bind_guest();Cpu c{};
-        for(unsigned i=0;i<5;++i){fixture_target=i%3;entry(c,target().event);copy_parse(c);nochange(c,0x196014);choose(c,i,target().ordinal);
+        unsigned warmed_allocations=0;
+        for(unsigned repeat=0;repeat<10;++repeat){const unsigned i=repeat%5;fixture_target=i%3;entry(c,target().event);copy_parse(c);nochange(c,0x196014);choose(c,i,target().ordinal);
             auto raw_before=Bytes(g_ram+raw,g_ram+raw+fixture_source().evd.size());check(!observe(c,0x13f2e8),"multi hook must fall through");
             check(c.r[16].w[0]==config.guest_blob+target().blob_offset,"multi target pointer offset association");st32(c.r[17].w[0]+64,c.r[16].w[0]);
-            check(std::equal(raw_before.begin(),raw_before.end(),g_ram+raw),"multi source mutated");}
-        check(kernel::allocations==1,"multi more than one allocation");entry(c,999);
+            check(std::equal(raw_before.begin(),raw_before.end(),g_ram+raw),"multi source mutated");
+            if(repeat==4)warmed_allocations=kernel::allocations;}
+        check(kernel::allocations==warmed_allocations,"warm source/slot reuse keeps allocating guest storage");entry(c,999);
         for(unsigned i=0;i<5;++i)check(ld32(0xc3fb98+i*480+64)==slots[i].pointer&&equal_guest(slots[i].pointer,config.targets[i%3].replacement),"multi generation/stack reuse invalidated old slot");
         std::cout<<"multi resources/targets + five slot immutable generation lifetime PASS; controlled heap boundary\n";return 0;
     }
@@ -189,8 +196,9 @@ int main(int argc,char **argv){try{
         check(!observe(c,0x18bdd0),"choice hook must fall through");
         const auto p=ld32(desc+16+target().group()*40+target().option()*4);
         check(p==config.guest_blob+target().blob_offset&&equal_guest(p,target().replacement),"late choice lookup/publication");
+        const auto published_allocations=kernel::allocations;
         entry(c,999);std::fill(g_ram+raw,g_ram+raw+fixture_source().evd.size(),0x55);
-        check(kernel::allocations==1&&stats.substitutions==2&&ld32(0xc3fbd8)==dialogue_pointer&&
+        check(kernel::allocations==published_allocations&&stats.substitutions==2&&ld32(0xc3fbd8)==dialogue_pointer&&
               equal_guest(config.guest_blob,config.blob),"event retirement changed allocation or published pool bytes");
         check(!reserve_external_text_blob(external,refused,error),"published pool accepted a new reservation");
         std::cout<<"large V4 dialogue/choice and immutable pool PASS; controlled heap boundary\n";return 0;

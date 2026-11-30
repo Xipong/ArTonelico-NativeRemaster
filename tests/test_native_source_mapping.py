@@ -16,52 +16,24 @@ def put(root, path, data):
 
 
 class NativeSourceMapping(unittest.TestCase):
-    def test_current_checkout_has_single_owners_and_special_paths(self):
-        pairs = MAPPING['tracked_mirrors']()
-        self.assertEqual(pairs, {})
-        # Independent examples: renamed HD destination and
-        # the src/ canonical owner cannot be inferred from basenames alone.
-        self.assertNotIn('native/at1_hd_replacement_stream.hpp', pairs)
-        self.assertEqual(MAPPING['HD_NATIVE_SOURCES']['upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp'],
-                         'runtime/src/gs/gpu/replacement_stream.hpp')
-        self.assertNotIn('native/at1_player_settings.hpp', pairs)
-        self.assertNotIn('src/pcsx2_replacement_key.hpp', pairs)
-        self.assertEqual(MAPPING['HD_NATIVE_SOURCES']['upstream/runtime/runtime/src/gs/gpu/pcsx2_replacement_key.hpp'],
-                         'runtime/src/gs/gpu/pcsx2_replacement_key.hpp')
-        for public in (*MAPPING['DIRECT_NATIVE_SOURCES'],
-                       *(p for p, path in MAPPING['package_native_sources']().items() if p == path),
-                       'native/at1_battle_pointer.cpp'):
-            self.assertNotIn(public, pairs)
-            retired = MAPPING['native_mirrors'](Path(public).name)[public]
-            self.assertFalse((ROOT / 'upstream/runtime' / retired).exists())
-            self.assertTrue(MAPPING['direct_native_source'](ROOT, ROOT / 'upstream/runtime',
-                (ROOT / 'upstream/runtime/CMakeLists.txt').read_text(), public).is_file())
-        self.assertFalse((ROOT / 'native/at1_hd_sampling.wgsl').exists())
-        self.assertNotIn(MAPPING['HD_SAMPLING_SOURCE'], pairs)
-        self.assertNotIn('native/at1_hd_xxhash.h', pairs)
-        self.assertNotIn('upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h', pairs)
-        self.assertEqual(MAPPING['HD_NATIVE_SOURCES']['upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h'],
-                         'runtime/src/gs/gpu/at1_hd_xxhash.h')
-        # The persistent world and HiP owners are runtime headers, not direct
-        # native adapters. Receipt coverage must not restore native duplicates.
-        for name in ('at1_scene_source.hpp', 'at1_hip_scene.hpp', 'at1_hip_matrix_ref.hpp'):
-            relative = 'runtime/include/' + name
-            self.assertIn(relative, MAPPING['SCENE_CAMERA_HEADERS'])
-            self.assertTrue((ROOT / 'upstream/runtime' / relative).is_file())
-            self.assertFalse((ROOT / 'native' / name).exists())
+    def test_current_source_inventory_resolves_to_readable_inputs(self):
+        # The source manifest is input to the builder/exporter. Its result matters;
+        # directories, mirror policy and a frozen roster are not test contracts.
+        sources = MAPPING['package_native_sources']()
+        self.assertTrue(sources)
+        for public in sources:
+            with self.subTest(source=public):
+                self.assertTrue((ROOT / public).read_bytes())
         self.assertEqual(MAPPING['check'](ROOT), [])
 
-    def test_build_and_package_use_shared_receipt_inventory(self):
+    def test_build_and_export_bind_source_contents(self):
+        import hashlib
         build = runpy.run_path(str(ROOT / 'tools/build_windows.py'))
-        package = runpy.run_path(str(ROOT / 'tools/package_port.py'))
-        self.assertEqual(list(build['native_profile_sources']().items()), list(MAPPING['native_profile_sources']().items()))
-        self.assertEqual(list(package['package_native_sources']().items()), list(MAPPING['package_native_sources']().items()))
-        self.assertEqual(package['HD_NATIVE_SOURCES'], build['HD_NATIVE_SOURCES'])
-        self.assertEqual(build['HD_NATIVE_SOURCES'], MAPPING['HD_NATIVE_SOURCES'])
-        for public, staged in package['package_native_sources']().items():
-            if public == 'upstream/runtime/' + staged:
-                self.assertNotIn(public, MAPPING['tracked_mirrors']())
-                self.assertTrue((ROOT / public).is_file())
+        sources = build['validate_native_sources'](ROOT / 'upstream/runtime')
+        self.assertTrue(sources)
+        for public, digest in sources.items():
+            with self.subTest(source=public):
+                self.assertEqual(digest, hashlib.sha256((ROOT / public).read_bytes()).hexdigest())
 
     def test_direct_owner_refuses_missing_registration_and_retired_copy(self):
         public = 'native/at1_ui_coordinates.hpp'

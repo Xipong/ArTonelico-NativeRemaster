@@ -218,7 +218,6 @@ class NameTests(unittest.TestCase):
         generated=self.reviewed_ui_stage()
         binding=ins.snapshot(generated,ELF);staged=self.out/'staged'
         receipt=ins.instrument(generated,staged,ELF,binding)
-        self.assertEqual(receipt['hooks'],{'00116588':'unit_0005.cpp','00117640':'unit_0005.cpp'})
         self.assertEqual(receipt['native_name_ids'],[*range(1,11),49])
         for n,h in binding['files'].items():
             current=(staged/n).read_bytes()

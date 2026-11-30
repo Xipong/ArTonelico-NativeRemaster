@@ -216,12 +216,26 @@ def environment(directory: Path, compiler: str) -> dict:
     return env
 
 
+def aot_source_files() -> tuple[list[Path], list[Path]]:
+    """Compilation inputs and their receipt closure, shared by reuse fixtures."""
+    sys.path.insert(0, str(ROOT / 'tools'))
+    from game_source_bindings import UI_PROFILE_PATH
+    import instrument_resource_units as resource_hooks
+    sources = [RUNTIME / 'recomp' / name for name in
+               ('main.cpp', 'r5900.cpp', 'elf.cpp', 'analysis.cpp', 'codegen.cpp', 'eerecomp_gen.cpp', 'snr2.cpp')]
+    bound = [*sources, *(RUNTIME / 'recomp').glob('*.hpp'), *(RUNTIME / 'runtime/include').rglob('*.hpp'),
+             ROOT / 'tools/build_windows.py', UI_PROFILE_PATH,
+             ROOT / 'tools/instrument_resource_units.py', ROOT / 'tools/instrument_fastboot_units.py',
+             *(ROOT / name for name in resource_hooks.profiles.adapter_sources(ROOT))]
+    return sources, bound
+
+
 def generate_aot(directory: Path, compiler: str, elf: Path) -> dict:
     """Build the standalone translator; this does not relax runtime Clang requirements."""
     directory.mkdir()
     sys.path.insert(0, str(ROOT / 'tools'))
     from build_windows import bootstrap_entries, retail_aot_args
-    from game_source_bindings import UI_PROFILE_PATH, load_profile
+    from game_source_bindings import load_profile
     import instrument_resource_units as resource_hooks
     source = elf.read_bytes()
     load_profile().validate(source)
@@ -232,12 +246,7 @@ def generate_aot(directory: Path, compiler: str, elf: Path) -> dict:
     # Use the production discovery and serialization order. Omitting .init and
     # .fini changes reachable code and direct-entry IDs in other EE units.
     entries.write_text(''.join(f'{value:x}\n' for value in seeds.values()))
-    sources = [RUNTIME / 'recomp' / name for name in
-               ('main.cpp', 'r5900.cpp', 'elf.cpp', 'analysis.cpp', 'codegen.cpp', 'eerecomp_gen.cpp', 'snr2.cpp')]
-    bound = [*sources, *(RUNTIME / 'recomp').glob('*.hpp'), *(RUNTIME / 'runtime/include').rglob('*.hpp'),
-             ROOT / 'tools/build_windows.py', UI_PROFILE_PATH,
-             ROOT / 'tools/instrument_resource_units.py', ROOT / 'tools/instrument_fastboot_units.py',
-             *(ROOT / name for name in resource_hooks.profiles.adapter_sources(ROOT))]
+    sources, bound = aot_source_files()
     receipt = {'scope': 'Production-seeded retail EE translation and resource source bindings; no runtime/game execution.',
                'elf_sha256': hashlib.sha256(source).hexdigest(),
                'compiler_sha256': digest(Path(compiler)),

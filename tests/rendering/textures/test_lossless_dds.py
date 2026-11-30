@@ -10,9 +10,6 @@ ROOT = Path(__file__).resolve().parents[3]
 GPU = ROOT / 'upstream/runtime/runtime/src/gs/gpu'
 
 class LosslessDDS(unittest.TestCase):
-    def test_authoring_sources_keep_runtime_lossless_formats(self):
-        shader = (GPU/'hwdraw.wgsl').read_text()
-        self.assertIn('if (fmt == 4u || fmt == 5u)', shader)
 
     def test_formats_and_envelope(self):
         with tempfile.TemporaryDirectory() as tmp:

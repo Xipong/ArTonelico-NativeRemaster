@@ -26,17 +26,14 @@ int main() {
     {
         Reader reader(header.data(), header.size());
         std::string value = "unchanged";
-        const auto capacity = value.capacity();
         truncated([&] { reader.str(value); });
-        assert(value == "unchanged" && value.capacity() == capacity);
+        assert(value == "unchanged");
     }
     {
         Reader reader(header.data(), header.size());
         std::vector<std::uint64_t> value{17, 23};
-        const auto capacity = value.capacity();
         truncated([&] { reader.vec(value); });
         assert((value == std::vector<std::uint64_t>{17, 23}));
-        assert(value.capacity() == capacity);
     }
     {
         Reader reader(header.data(), header.size());

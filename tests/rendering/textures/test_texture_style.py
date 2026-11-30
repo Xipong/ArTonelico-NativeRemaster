@@ -12,15 +12,3 @@ def test_content_bound_profile(tmp_path):
     r=subprocess.run([str(exe),str(tmp_path/'fixtures')],text=True,capture_output=True)
     assert r.returncode==0,r.stdout+r.stderr
     print(r.stdout)
-
-def test_real_submit_descriptor_policy_does_not_mutate_guest_setup():
-    source=(ROOT/'upstream/runtime/runtime/src/gs/gpu/at1_hd_gpu.inc').read_text()
-    assert 'sw,sh,at1::hd::art_descriptor_format(im->art_profile,im->format)' in source
-    assert 'art_sampling_flags' not in source
-    assert 'art_profiles' not in source
-    # The PC scene shader is the only replacement sampler. HDQuality exercises
-    # descriptor decoding and nearest/bilinear taps against the Pillow oracle.
-    hw=(GPU/'hwdraw.wgsl').read_text()
-    sampler=hw.split('fn pc_hd_sample(',1)[1].split('fn ',1)[0]
-    assert '(scene_arena[setups[b + 42u] + 7u] & 256u) != 0u' in sampler
-    assert 'material && (scene_arena[image + 7u] & 256u) == 0u' in hw

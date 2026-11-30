@@ -55,17 +55,6 @@ bool write_key_lines(const std::vector<int>&){std::abort();}
         assert 'PASS actual host bridge' in result.stdout
 
 
-def test_system_bridge_runs_on_host_and_all_load_inputs_invalidate_transaction():
-    source = (ROOT / 'upstream/runtime/host/window.cpp').read_text()
-    poll = source.split('void poll() {', 1)[1].split('void show_pixels(', 1)[0]
-    assert 'service_system_settings();' in poll
-    assert source.count('ps2::quick_request(') == 1
-    assert 'if (key == ps2::QuickKey::load && !reset_system_settings()) return;' in source
-    assert 'if (!reset_system_settings()) return;' in source.split('void open_menu(', 1)[1].split('void close_menu(', 1)[0]
-    command = source.split('void menu_command(', 1)[1].split('bool is_help_key(', 1)[0]
-    assert 'edit_player_setting' not in command
-    assert 'accepted=edit_player_setting(request.command, request.step);' in source
-    assert 'g_settings.draft.fps=' not in command
 
 
 def test_native_preview_countdown_caption(tmp_path):
@@ -110,4 +99,3 @@ int main() {
     result=subprocess.run([str(binary)],capture_output=True,text=True,timeout=30)
     assert result.returncode==0,result.stdout+result.stderr
     assert 'PASS native preview countdown captions' in result.stdout
-    assert not (ROOT/'upstream/runtime/runtime/src/at1_system_menu.cpp').exists()

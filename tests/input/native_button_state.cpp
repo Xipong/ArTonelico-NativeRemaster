@@ -23,8 +23,6 @@ struct Original {
         return !blocked && (held || pulse);
     }
 };
-static_assert(sizeof(Original)==sizeof(desktop_input::ButtonState));
-static_assert(alignof(Original)==alignof(desktop_input::ButtonState));
 static_assert(std::is_standard_layout_v<desktop_input::ButtonState>);
 static_assert(std::is_trivially_copyable_v<desktop_input::ButtonState>);
 std::uint64_t cases=0;

@@ -79,9 +79,3 @@ def test_recipe_validation_remains_closed(tmp_path,monkeypatch,fault):
     elif fault=='inert':receipt['desktop_modal']=False
     elif fault=='mode':mode='unknown'
     with pytest.raises(ValueError):build.validate_pointer_sources(runtime,receipt,mode=mode,project=tmp_path/'project')
-
-
-def test_builder_passes_explicit_mode():
-    # The producer cannot select its own broader profile by injecting a field.
-    source=(ROOT/'tools/build_windows.py').read_text()
-    assert 'validate_pointer_sources(runtime, transformed, mode=mode)' in source

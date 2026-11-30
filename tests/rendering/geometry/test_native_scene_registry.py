@@ -45,17 +45,6 @@ def test_native_scene_registry_actual_aot(tmp_path):
     if out:=os.environ.get('AGENT_OUT_DIR'):Path(out,'native-scene-registry.json').write_text(json.dumps(result)+'\n')
 
 
-def test_scene_registry_delivery_inventory():
-    import hashlib
-    sys.path.insert(0,str(ROOT/'tools'))
-    import build_windows as build
-    import package_port as package
-    import resource_profile as profiles
-    name='native/at1_scene_registry.hpp'
-    assert build.SLICE_NATIVE_SOURCES[name]==name
-    assert 'at1_scene_registry.hpp' in package.SLICE_NATIVE_FILES
-    canonical=ROOT/name
-    assert not (ROOT/'upstream/runtime/runtime/include'/canonical.name).exists()
-    runtime=ROOT/'upstream/runtime'
-    assert build._NATIVE_SOURCES.direct_native_source(ROOT,runtime,(runtime/'CMakeLists.txt').read_text(),name)==canonical
-    assert profiles.adapter_sources(ROOT)[name]==hashlib.sha256(canonical.read_bytes()).hexdigest()
+def test_scene_registry_header_delivery():
+    from native_header_delivery import check_resource_header
+    check_resource_header('at1_scene_registry.hpp')

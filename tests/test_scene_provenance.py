@@ -10,17 +10,6 @@ def test_scene_provenance_cpu(tmp_path):
     subprocess.run([str(binary)],check=True,env=dict(os.environ,ASAN_OPTIONS="detect_leaks=0:halt_on_error=1"))
 
 
-def test_scene_provenance_wiring():
-    assert not (ROOT/'upstream/runtime/runtime/include/at1_scene_provenance.hpp').exists()
-    source=(ROOT/'upstream/runtime/runtime/src/dmac.cpp').read_text()
-    start=source.index('    case 2: {\n')
-    stop=source.index('    case 9:',start)
-    branch=source[start:stop]
-    assert branch.count('at1_scene_provenance::observe_dma(')==1
-    assert branch.index('observe_dma(')<branch.index('at1::native_packets::Message')
-    assert 'gif::transfer_native(message);' in branch and 'gif::transfer(3, data, qwc);' in branch
-    header=(ROOT/'native/at1_scene_provenance.hpp').read_text()
-    assert 'at1_native_packets' not in header and 'gif::' not in header and 'gs::' not in header
-
+def test_exported_provenance_header_compiles():
     from native_header_delivery import check_resource_header
     check_resource_header('at1_scene_provenance.hpp')
