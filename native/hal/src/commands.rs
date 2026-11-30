@@ -2368,8 +2368,8 @@ impl QueueState {
     }
 }
 
-unsafe fn staging(device: &Arc<Device>, data: &[u8]) -> Result<UploadBuffer, hal::DeviceError> {
-    let size = (data.len() as u64).max(4).next_multiple_of(4);
+unsafe fn zero_staging(device: &Arc<Device>, len: usize) -> Result<UploadBuffer, hal::DeviceError> {
+    let size = (len as u64).max(4).next_multiple_of(4);
     let raw = device.raw().create_buffer(&hal::BufferDescriptor {
         label: Some("AT1 queue upload"),
         size,
@@ -2382,7 +2382,6 @@ unsafe fn staging(device: &Arc<Device>, data: &[u8]) -> Result<UploadBuffer, hal
     };
     let mapped = device.raw().map_buffer(upload.raw(), 0..size)?;
     ptr::write_bytes(mapped.ptr.as_ptr(), 0, size as usize);
-    ptr::copy_nonoverlapping(data.as_ptr(), mapped.ptr.as_ptr(), data.len());
     if !mapped.is_coherent {
         device.raw().flush_mapped_ranges(upload.raw(), &[0..size]);
     }
@@ -2482,8 +2481,8 @@ unsafe fn initialize_texture(
         let pitch = (extent.width.div_ceil(block_w) * t.format.block_copy_size(None).unwrap_or(4))
             .next_multiple_of(256);
         let rows = extent.height.div_ceil(block_h);
-        let zeros = vec![0; pitch as usize * rows as usize * extent.depth_or_array_layers as usize];
-        let staging = staging(device, &zeros)?;
+        let len = pitch as usize * rows as usize * extent.depth_or_array_layers as usize;
+        let staging = zero_staging(device, len)?;
         raw.transition_buffers(&[hal::BufferBarrier {
             buffer: staging.raw(),
             usage: hal::StateTransition {
