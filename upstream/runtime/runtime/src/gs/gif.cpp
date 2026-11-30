@@ -818,6 +818,8 @@ bool try_tim2_upload(unsigned address,const std::uint8_t *data,unsigned qwc) {
     using namespace ps2::gs::queue;
     auto *const owner=at1_tim2_transfer::active;
     if (!owner || !active() || role()!=Role::Emulation) return false;
+    auto &path=g_scan[3];
+    const auto &setup=owner->setup;
     const bool local_hold=hold_here();
     if (!owner->header_sent) {
         if (local_hold) {
@@ -826,19 +828,25 @@ bool try_tim2_upload(unsigned address,const std::uint8_t *data,unsigned qwc) {
             // bytes yet. Establish the source boundary before admission.
             if (!native_ui_transfer_ready()) return false;
         }
-        if (qwc!=6 || ram_address::offset(address)!=owner->descriptor_packet || g_scan[3].active) return false;
-        const auto expected=owner->setup.wire();
+        if (qwc!=6 || ram_address::offset(address)!=owner->descriptor_packet || path.active) return false;
+        const auto expected=setup.wire();
         if (std::memcmp(data,expected.data(),sizeof expected)) return false;
-        scan(g_scan[3],data,qwc);
-        if (local_hold) hold_upload({owner->setup,0},nullptr);
-        else post(kScratchUpload,3,tim2_setup,&owner->setup,sizeof owner->setup);
+        // The admitted wire's only synchronous effects are these four A+D
+        // writes. Its last tag opens an IMAGE that the next STR completes.
+        gs::note_transfer(0x50,setup.buf);
+        gs::note_transfer(0x51,0);
+        gs::note_transfer(0x52,setup.rect);
+        gs::note_transfer(0x53,0);
+        path={.active=true,.nloop=setup.qwc,.nreg=16,.flg=2,.eop=path.eop};
+        if (local_hold) hold_upload({setup,0},nullptr);
+        else post(kScratchUpload,3,tim2_setup,&setup,sizeof setup);
         owner->header_sent=true;
         return true;
     }
-    const auto &path=g_scan[3];
-    if (qwc!=owner->setup.qwc || ram_address::offset(address)!=owner->pixels || !path.active ||
+    if (qwc!=setup.qwc || ram_address::offset(address)!=owner->pixels || !path.active ||
         path.flg!=2 || path.loop || path.nloop!=qwc) return false;
-    scan(g_scan[3],data,qwc);
+    path.loop=qwc;
+    path.active=false;
     if (local_hold) hold_upload({{},qwc},data);
     else post(kScratchUpload,3,tim2_pixels,data,qwc*16);
     return true;
