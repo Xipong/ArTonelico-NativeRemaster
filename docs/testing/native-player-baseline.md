@@ -191,8 +191,8 @@ source pairs. Neither observes a physical display. See [motion ownership](../ren
 
 ## Component and diagnostic routes
 
-Use the actual pinned WGPU SDK (`AT1_LINUX_WGPU_ROOT`, SDK layout
-`include/webgpu/{webgpu.h,wgpu.h}`, `lib/libat1_wgpu_hal.so`) and intended
+Use the pinned game HAL SDK (`AT1_LINUX_WGPU_ROOT`, SDK layout
+`include/at1/hal.h`, `lib/libat1_wgpu_hal.so`) and intended
 Vulkan ICD. Offscreen tests are source/pixel/lifetime evidence, not
 Windows display acceptance. Preserve assertions and report skipped private
 inputs separately.

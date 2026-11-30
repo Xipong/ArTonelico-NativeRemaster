@@ -4,8 +4,8 @@
 
 - При пустом/отсутствующем `PS2_GPU_BACKEND` Windows runtime пробует Vulkan → DX12 на аппаратных адаптерах; на других native OS выбирается Primary. Явные `vulkan`, `dx12`/`d3d12` (без учёта регистра ASCII) требуют совпадения фактического `At1HalAdapterInfo.backendType`. Неизвестное значение, `auto`, список, пробелы или недоступный явно запрошенный backend — ошибка, а не переход на другой API или CPU GS.
 - `PS2_GPU_FALLBACK` по наличию разрешает CPU-адаптер WGPU только без оконной поверхности, для тестов рендерера. `PS2_GPU_LOW_POWER` по наличию запрашивает энергоэффективный адаптер. DX12 может использовать `dxcompiler.dll` и `dxil.dll` рядом с EXE. `PS2_DX12_COMPILER=fxc` выбирает FXC, `=dxc` запрашивает DXC; при отказе возможен объявленный переход на FXC. Проверяйте строку реального компилятора. Vulkan использует SPIR-V и не нуждается в DXC.
-- Plain и mip могут компилироваться параллельно. При включённых mipmaps старт требует успешного создания обеих конфигураций. `PS2_MIPMAP=0` выключает mip и worker для отдельного эксперимента. Для приёмки оставьте переменную незаданной. Для параллельных стадий измеряйте общее прошедшее время.
-- Шейдеры разбирает и проверяет Naga, после чего проектный адаптер создаёт pipeline через `wgpu-hal` напрямую. Приложение пока не сохраняет pipeline cache на диск. Драйверный кэш не принадлежит приложению; не стирайте его для сравнения. [Граф зависимостей](../../../native/hal/Cargo.lock) и [C-декларации](../../../native/hal/include/at1/hal.h).
+- `PS2_MIPMAP=0` ограничивает выборку базовым уровнем и фильтром MMAG. Для приёмки оставьте переменную незаданной. Для параллельных стадий измеряйте общее прошедшее время.
+- Naga разбирает и проверяет WGSL, а `wgpu-hal 29.0.3` создаёт pipeline для выбранного API. Для воспроизводимых сравнений сохраняйте драйверный кэш. [Граф зависимостей](../../../native/hal/Cargo.lock) и [C-декларации](../../../native/hal/include/at1/hal.h).
 
 ## Загрузка до первого кадра
 
@@ -60,17 +60,22 @@ CT24 с отдельной записью глубины при отказе alp
 
 ## Проверка изменения
 
-Команды ниже выполняются из корня проекта внутри `agent-storage run` с `AGENT_OUT_DIR`; для CPU fixtures пути к checkout runtime и SDK можно задать через `AT1_RUNTIME_ROOT` и `AT1_WGPU_ROOT`.
+Команды ниже выполняются из корня проекта внутри `agent-storage run` с `AGENT_OUT_DIR`. Для GPU-проверок укажите `AT1_LINUX_WGPU_ROOT` на каталог SDK, собранный из этого checkout.
 
 ```sh
 python -m pytest -q tests/test_shader_startup.py
 AT1_SHADER_STARTUP_SANITIZE=1 CXX=g++ python -m pytest -q tests/test_shader_startup.py
-python tests/run_shader_startup_wgpu.py --backend vulkan --work-dir "$AGENT_OUT_DIR/shader-validation"
-WGPU_BACKEND_TYPE=Vulkan python tests/run_texture_style_wgpu.py --work-dir "$AGENT_OUT_DIR/sampler-validation"
+export AT1_LINUX_WGPU_ROOT="$AGENT_OUT_DIR/hal-sdk"
+python tools/build_wgpu_hal.py --sdk "$AT1_LINUX_WGPU_ROOT"
+AGENT_OBJ_DIR="$AGENT_OUT_DIR/scene-seal" python tests/run_scene_texture_seal_wgpu.py
+python tests/run_native_blit_linux.py --out "$AGENT_OUT_DIR/blit-validation"
+python tests/run_window_ui_wgpu.py --backend vulkan-cpu --work-dir "$AGENT_OUT_DIR/window-ui"
+python tests/run_texture_style_wgpu.py --backend vulkan-cpu --work-dir "$AGENT_OUT_DIR/sampler-validation"
+python tests/run_scene_bc_wgpu.py --backend vulkan-cpu --out "$AGENT_OUT_DIR/bc-validation.json"
 ```
 
-Используйте среду с закреплённым `wgpu` (связка Python `wgpu==0.33.0` и SDK 29.0.1.1). CPU fixture подменяет C API и проверяет ветки отказа/cleanup. Проверка запуска компилирует текущие `source_memory.wgsl`, `hwdraw.wgsl`, blit, overlay и window UI. Она проверяет раскладки, source-memory entry points, canvas и нативные RGB/HD pipelines с целочисленной плоскостью Z. JSON содержит adapter и хеши исходников.
+CPU-тест проверяет выбор backend, ветки отказа и освобождение ресурсов. `run_scene_texture_seal_wgpu.py` вызывает штатный старт рендерера и сравнивает пиксели и целочисленную плоскость глубины после записи, повторного использования и смены размера. Отдельные пиксельные проверки blit и window UI компилируют их штатные WGSL-модули на HAL. Строки `[shader-startup]` в журнале обычного PLAYER показывают компиляцию обязательных entry points на выбранном API.
 
-`run_texture_style_wgpu.py` исполняет `pc_hd_sample` из [production `hwdraw.wgsl`](../../../upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl) в отдельном compute probe. Readback сравнивает все четыре канала BC3/RGBA8 с независимыми значениями: painted nearest — `0x000000ff`, обычная bilinear — `0x200040bf`. Фактический backend указан в `sampler-validation/report.json`. Успех на llvmpipe — не Windows PLAYER.
+`run_texture_style_wgpu.py` исполняет `pc_hd_sample` из полного [штатного `hwdraw.wgsl`](../../../upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl) и сравнивает все четыре канала BC3, RGBA8 и BGRA8 при чтении из арены и резидентного буфера. `run_scene_bc_wgpu.py` сравнивает чтение BC1, BC2, BC3 и RGBA8 с независимым целочисленным декодером. Оба JSON-отчёта содержат фактический адаптер.
 
 Для сравнения startup: RX 6800 XT, обычный painter, internal 4×, DX12/FXC против Vulkan в отдельных холодных процессах, затем повтор с прогретым драйвером. Оставьте одинаковыми WGSL, trust/FMA, `PS2_SCALE`, `PS2_SHARP_2D`, `PS2_TILE`, потоки, окно, ввод и captures. Запишите API/GPU/compiler, module/plain/mip ms, время до первого кадра и disc, отдельно steady-state. Сравните FMV, меню, первую сцену и бой, включая края, палитру и blend; нужен отдельный потребитель mip. Ноль mip draws в прологе не проверяет уровни.

@@ -62,7 +62,7 @@ python3 tests/run_portable.py --suite tests/rendering/presentation/test_gpu_pres
 Это production CPU-логика с контролируемыми границами GPU/растра. Для
 сравнения RGBA и depth на реальном Vulkan запусти
 `python -B tests/run_qmap_apron_wgpu.py --world-motion-only` через `agent-storage run`
-с `AT1_LINUX_WGPU_ROOT` (SDK с `include/webgpu` и `lib/libat1_wgpu_hal.so`).
+с `AT1_LINUX_WGPU_ROOT` (SDK с `include/at1/hal.h` и `lib/libat1_wgpu_hal.so`).
 `--complete-motion-only` проверяет полную упорядоченную композицию,
 `--particle-motion-only` — источник частиц и промежуточные позы. Эти тесты не запускают PLAYER.
 
@@ -165,5 +165,5 @@ Runner по исходникам компилирует EE translator, пров�
 |---|---|
 | PCM, фазировка стерео, очередь при загрузке сохранения, бинарный формат состояния | `tests/audio/test_audio_cpu.py` и `tests/runtime/test_native_state_layout.py` проверяют SPU2/SoundPipe, чтение и запись v16, отказ старых снимков и повреждённых данных. CPU-тесты изолируют устройство и планировщик. Для Windows audio предусмотрены `WINDOWS_CXX` и `WINDOWS_PYTHON`. |
 | Очередь GPU, invalidation, device loss, успешный present | [`test_gpu_present_ack.py`](../../tests/rendering/presentation/test_gpu_present_ack.py) и [`test_runtime_scene_motion.py`](../../tests/rendering/presentation/test_runtime_scene_motion.py) исполняют реального владельца с подставными GPU-вызовами. [`run_qmap_apron_wgpu.py`](../../tests/run_qmap_apron_wgpu.py) `--world-motion-only` сравнивает цвет и глубину мира на Vulkan. [Граница игрового замера](../rendering/presentation/presentation-timing.md). |
-| Выполнение оконного UI-шейдера | `tests/run_window_ui_wgpu.py --work-dir <owned-output> --backend vulkan` проверяет штатный `window_ui.wgsl`, C++ packet encoder и пиксели при разных размерах и DPI. Для независимого GPU-прогона нужен Python `wgpu==0.33.0`. `tests/run_native_hud_window_wgpu.py --work-dir <owned-output>` проверяет реальные `HUD → Window UI → HAL` и пиксели через SDK игры. |
+| Выполнение оконного UI-шейдера | `tests/run_window_ui_wgpu.py --work-dir <owned-output> --backend vulkan` проверяет штатный `window_ui.wgsl`, C++ packet encoder и пиксели при разных размерах и DPI. `tests/run_hud_layout_wgpu.py` проверяет привязку HUD и обрезку. `tests/run_native_hud_window_wgpu.py --work-dir <owned-output>` выполняет связанный путь HUD через Window UI. Все три проверки используют SDK игрового HAL. |
 | Игра, скорость, изображение, сохранения | [Обычный Windows PLAYER](../../SOURCE-BUILD.md), [изолированный прогон](native-player-baseline.md), [маршрут с русским пакетом](qa-ru-nemo-route.md). Для сравнения фиксируй данные, настройки и участок, для скорости — отдельно median/p95/p99 времени кадра, темп симуляции и показ. |

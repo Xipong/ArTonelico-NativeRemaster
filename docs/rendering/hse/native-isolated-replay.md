@@ -36,7 +36,7 @@ python -m pytest -q tests/rendering/geometry/test_sprite_translation.py \
 
 Эталоны проверяют привязку world sprite к завершённой source submission, отказ при выходе за допустимые границы и неизменность входа при отказе, а для B01 — сохранение соседних GIF-пакетов, порядка и полей вне координат. Эти проверки не строят GPU-кадр и не заменяют исходное вычисление позы.
 
-Нативные пиксели и порядок проверяются через собранный из текущего исходника прямой HAL и Vulkan; `AT1_LINUX_WGPU_ROOT` должен указывать на SDK с `include/webgpu` и `lib/libat1_wgpu_hal.so`:
+Проверка нативных пикселей и порядка использует Vulkan и прямой HAL из текущего исходника. Задайте `AT1_LINUX_WGPU_ROOT` на SDK с `include/at1/hal.h` и `lib/libat1_wgpu_hal.so`.
 
 ```sh
 python -m pytest -q \

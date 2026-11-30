@@ -172,11 +172,11 @@ CPU-проверки выполняют реальные consumers с альте
 
 Отдельный readback проверяет полный рабочий WGSL, настоящий C++ encoder и
 независимый расчёт пикселей для трёх якорей, area/nearest, RGBA/BGRA,
-letterbox/pillarbox и внеэкранных координат. Для независимой проверки шейдера
-нужны C++20, NumPy и Python `wgpu==0.33.0`.
+letterbox/pillarbox и внеэкранных координат. Для проверки нужны C++20, NumPy и
+[SDK игрового HAL](../../SOURCE-BUILD.md#прямой-hal).
 
 ```sh
-python tests/run_hud_layout_wgpu.py --backend gl --work-dir /tmp/hud-layout-wgpu
+python tests/run_hud_layout_wgpu.py --backend vulkan-cpu --work-dir /tmp/hud-layout-wgpu
 ```
 
 Параметр `--backend` выбирает доступный бэкенд. Программный llvmpipe проверяет

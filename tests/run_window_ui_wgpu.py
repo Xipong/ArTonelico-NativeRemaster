@@ -7,6 +7,7 @@ GPU acceptance is implied. Missing dependencies/backend fail this command.
 """
 from __future__ import annotations
 import argparse
+import ctypes
 import hashlib
 import json
 import os
@@ -14,9 +15,81 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import sys
 
-ROOT=Path(__file__).resolve().parents[1]
+from hal_test_support import HEADERS, ROOT, library_path
+
 SHADER=ROOT/'upstream/runtime/runtime/src/gs/gpu/window_ui.wgsl'
+PROBE_SOURCES = [ROOT/'tests/window_ui_hal.cpp', ROOT/'tests/hal_offscreen.hpp',
+                 HEADERS/'at1/hal.h']
+BACKENDS = {'vulkan': 'Vulkan', 'vulkan-cpu': 'Vulkan', 'dx12': 'D3D12', 'metal': 'Metal'}
+
+
+class WindowReadback:
+    Surface = ctypes.c_float * 4
+    Scissor = ctypes.c_uint32 * 4
+
+    def __init__(self, work, backend):
+        hal = library_path()
+        if os.name == 'nt':
+            probe = work / 'window-ui-hal.dll'
+            flags = ['-shared']
+            import_library = hal.with_name('libat1_wgpu_hal.dll.a')
+            link = [str(import_library if import_library.is_file() else hal)]
+        else:
+            macos = sys.platform == 'darwin'
+            probe = work / ('window-ui-hal.dylib' if macos else 'window-ui-hal.so')
+            flags = ['-dynamiclib' if macos else '-shared', '-fPIC']
+            link = [str(hal), f'-Wl,-rpath,{hal.parent}']
+        subprocess.run([
+            *shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', '-O2',
+            '-Wall', '-Wextra', '-Werror', *flags, '-I' + str(HEADERS),
+            '-I' + str(ROOT/'native'), str(PROBE_SOURCES[0]), *link, '-o', str(probe),
+        ], check=True, timeout=90)
+        if os.name == 'nt':
+            with os.add_dll_directory(str(hal.parent)):
+                self.lib = ctypes.CDLL(str(probe))
+        else:
+            self.lib = ctypes.CDLL(str(probe))
+        self.lib.window_open.argtypes = [ctypes.c_char_p]
+        self.lib.window_open.restype = ctypes.c_void_p
+        self.lib.window_close.argtypes = [ctypes.c_void_p]
+        self.lib.window_close.restype = None
+        self.lib.window_adapter.argtypes = [ctypes.c_void_p]
+        self.lib.window_adapter.restype = ctypes.c_char_p
+        self.lib.window_error.restype = ctypes.c_char_p
+        self.lib.window_read.argtypes = [
+            ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int,
+            ctypes.POINTER(ctypes.c_float), ctypes.c_uint, ctypes.c_uint,
+            ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32, ctypes.c_void_p,
+        ]
+        self.lib.window_read.restype = ctypes.c_int
+        self.handle = self.lib.window_open(backend.encode())
+        if not self.handle:
+            raise RuntimeError(self.lib.window_error().decode())
+        self.adapter = {'device': self.lib.window_adapter(self.handle).decode(),
+                        'backend_type': BACKENDS[backend]}
+        self.work = work
+
+    def close(self):
+        self.lib.window_close(self.handle)
+
+    def __call__(self, code, fmt, width, height, canvas, *, fit=None, draws=None):
+        import numpy as np
+        draw_bytes = (self.work/'draws.bin').read_bytes() if draws is None else bytes(draws)
+        atlas = (self.work/'atlas.bin').read_bytes()
+        surface = self.Surface(width, height, *canvas['logical'])
+        scissor = self.Scissor(*fit) if fit is not None else None
+        pixels = np.empty((height, width, 4), dtype=np.uint8)
+        bgra = fmt == 'bgra8unorm'
+        if not self.lib.window_read(
+            self.handle, code.encode(), bgra, surface, width, height,
+            draw_bytes, len(draw_bytes), atlas, len(atlas), scissor,
+            canvas.get('first_instance', 0), pixels.ctypes.data,
+        ):
+            raise RuntimeError(self.lib.window_error().decode())
+        return pixels[..., [2, 1, 0, 3]] if bgra else pixels
 
 
 def reference(canvas,width,height):
@@ -85,55 +158,29 @@ def reference(canvas,width,height):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work-dir',type=Path,required=True)
-    parser.add_argument('--backend',choices=['vulkan','gl','dx12','metal'],default='vulkan')
+    parser.add_argument('--backend', choices=BACKENDS, default='vulkan')
     args=parser.parse_args();work=args.work_dir.resolve();work.mkdir(parents=True,exist_ok=True)
-    backends={'vulkan':'Vulkan','gl':'OpenGL','dx12':'D3D12','metal':'Metal'}
-    os.environ['WGPU_BACKEND_TYPE']=backends[args.backend]
-    import numpy as np
-    import wgpu
-
-    paths=[SHADER,ROOT/'native/at1_window_ui.hpp',ROOT/'native/at1_ui_coordinates.hpp',ROOT/'tests/window_ui_gpu_fixture.cpp',Path(__file__)]
+    paths=[SHADER,ROOT/'native/at1_window_ui.hpp',ROOT/'native/at1_ui_coordinates.hpp',
+           ROOT/'tests/window_ui_gpu_fixture.cpp',*PROBE_SOURCES,Path(__file__)]
     hashes={str(path.relative_to(ROOT)):hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
-    fixture=work/'window-ui-fixture'
+    fixture=work/('window-ui-fixture.exe' if os.name == 'nt' else 'window-ui-fixture')
     subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O2','-I'+str(ROOT/'native'),str(ROOT/'tests/window_ui_gpu_fixture.cpp'),'-o',str(fixture)],check=True)
-    adapter=wgpu.gpu.request_adapter_sync(power_preference='low-power')
-    if adapter.info['backend_type']!=backends[args.backend]:raise RuntimeError('requested backend was not selected')
-    device=adapter.request_device_sync()
-    layout=device.create_bind_group_layout(entries=[
-        {'binding':0,'visibility':wgpu.ShaderStage.VERTEX|wgpu.ShaderStage.FRAGMENT,'buffer':{'type':'uniform','min_binding_size':16}},
-        {'binding':1,'visibility':wgpu.ShaderStage.VERTEX|wgpu.ShaderStage.FRAGMENT,'buffer':{'type':'read-only-storage'}},
-        {'binding':2,'visibility':wgpu.ShaderStage.FRAGMENT,'buffer':{'type':'read-only-storage'}},
-    ])
-    pipeline_layout=device.create_pipeline_layout(bind_group_layouts=[layout])
-    shader=SHADER.read_text()
-    blend={'color':{'src_factor':'src-alpha','dst_factor':'one-minus-src-alpha','operation':'add'},
-           'alpha':{'src_factor':'one','dst_factor':'one-minus-src-alpha','operation':'add'}}
-    pipelines={}
-    def pipeline(code,fmt):
-        key=(code,fmt)
-        if key not in pipelines:
-            module=device.create_shader_module(code=code)
-            pipelines[key]=device.create_render_pipeline(layout=pipeline_layout,
-                vertex={'module':module,'entry_point':'vs'},fragment={'module':module,'entry_point':'fs','targets':[{'format':fmt,'blend':blend}]},
-                primitive={'topology':'triangle-list','cull_mode':'none'})
-        return pipelines[key]
-    def render(code,fmt,width,height,canvas):
-        values=[np.array([width,height,*canvas['logical']],np.float32).tobytes(),(work/'draws.bin').read_bytes(),(work/'atlas.bin').read_bytes()]
-        buffers=[device.create_buffer_with_data(data=data,usage=wgpu.BufferUsage.UNIFORM if i==0 else wgpu.BufferUsage.STORAGE) for i,data in enumerate(values)]
-        group=device.create_bind_group(layout=layout,entries=[{'binding':i,'resource':{'buffer':buffer}} for i,buffer in enumerate(buffers)])
-        target=device.create_texture(size=(width,height,1),format=fmt,usage=wgpu.TextureUsage.RENDER_ATTACHMENT|wgpu.TextureUsage.COPY_SRC)
-        encoder=device.create_command_encoder()
-        renderpass=encoder.begin_render_pass(color_attachments=[{'view':target.create_view(),'load_op':'clear','store_op':'store','clear_value':(0,0,0,0)}])
-        renderpass.set_pipeline(pipeline(code,fmt));renderpass.set_bind_group(0,group)
-        renderpass.draw(6,len(values[1])//48);renderpass.end();device.queue.submit([encoder.finish()])
-        data=device.queue.read_texture({'texture':target},{'bytes_per_row':width*4,'rows_per_image':height},(width,height,1))
-        result=np.frombuffer(data,np.uint8).reshape(height,width,4).copy()
-        if fmt=='bgra8unorm':result=result[...,[2,1,0,3]]
-        target.destroy()
-        for buffer in buffers:buffer.destroy()
-        return result
+    render = WindowReadback(work, args.backend)
+    try:
+        report = check_pixels(render, fixture, work, SHADER.read_text(), hashes)
+    finally:
+        render.close()
+    if hashes!={str(path.relative_to(ROOT)):hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}:
+        raise RuntimeError('source changed during acceptance')
+    (work/'report.json').write_text(json.dumps(report,indent=2)+'\n')
+    print(json.dumps(report,indent=2))
+
+
+def check_pixels(render, fixture, work, shader, hashes):
+    import numpy as np
+
     report={'scope':'shipping full-window WGSL + actual C++ Packet encoder; source-cell coverage/nearest oracle, no game acceptance',
-            'adapter':dict(adapter.info),'wgpu_python':wgpu.__version__,'graphics':'wgpu-py-reference','source_sha256':hashes,'cases':[]}
+            'adapter':render.adapter,'graphics':'direct-wgpu-hal','source_sha256':hashes,'cases':[]}
     # Both surface formats, full window/aspect changes, high DPI and fractional
     # display scale. The 4K page still uses its owned24/96 source glyphs directly.
     cases=[(1280,720,1280,720),(1920,1080,1920,1080),(2560,1440,1280,720),
@@ -169,11 +216,8 @@ def main():
         count=int(np.count_nonzero(np.max(np.abs(got.astype(np.int16)-want.astype(np.int16)),axis=2)>2))
         if count==0:raise AssertionError('undetected regression: '+name)
         report['negative_controls'].append({'mutation':name,'mismatch_pixels':count});print(f'PASS rejected {name}: {count} mismatching pixels',flush=True)
-    if hashes!={str(path.relative_to(ROOT)):hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}:
-        raise RuntimeError('source changed during acceptance')
     report['cases_passed']=len(report['cases']);report['pixels_checked']=sum(c['pixels'] for c in report['cases'])
-    (work/'report.json').write_text(json.dumps(report,indent=2)+'\n')
-    print(json.dumps(report,indent=2))
+    return report
 
 
 if __name__=='__main__':main()

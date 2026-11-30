@@ -721,6 +721,220 @@ void triangle_depth_layers() {
     std::cout<<"Overlapping layers: native and canonical integer Z agree on both slopes, GEQUAL and GREATER\n";
 }
 
+std::vector<unsigned> ordinary_scene_pixels(unsigned w,unsigned h,unsigned format,unsigned frame) {
+    flush_all();
+    const auto picture=hw::scene_picture({0,10,format,0,0,640,448,0,false,false,frame,false,true,true},true,true);
+    need(picture.width==w && picture.height==h,"ordinary test scene did not publish");
+    const auto pitch=(w*4+255u)&~255u;
+    const auto bytes=std::uint64_t(pitch)*h;
+    const auto buffer=make_buffer(bytes,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
+    hw::scene_position(static_cast<unsigned>(g_commands.size()));
+    hw::scene_seal(buffer,pitch);
+    submit();
+    std::vector<unsigned> padded(bytes/4),pixels(std::size_t(w)*h);
+    need(read_replay_buffer(buffer,bytes,padded.data()),"ordinary scene readback");
+    at1HalBufferRelease(buffer);
+    for (unsigned y=0;y<h;++y) std::copy_n(padded.data()+std::size_t(y)*pitch/4,w,pixels.data()+std::size_t(y)*w);
+    return pixels;
+}
+
+void ordinary_discrete_and_scanmask() {
+    constexpr unsigned logical_w=640,logical_h=448;
+    constexpr auto bg=0x00251b11u, diagonal=0x00d247a3u, point=0x00ffe060u;
+    constexpr auto even=0x005968d1u, odd=0x00c4b03du;
+    constexpr double sprite_x=252.3125,sprite_y=160.375,sprite_w=27.5,sprite_h=19.25;
+    const auto texel=[](int x,int y) { return unsigned(11+13*x)|unsigned((19+11*y)<<8)|0x00490000u; };
+    for (const auto &[w,h]:{std::array{2560u,1440u},std::array{2557u,1439u}}) {
+        hw::scene_reset(); hw::scene_extent(w,h,logical_w,logical_h);
+        auto s=apron_state(0);
+        apron_solid(s,0,0,logical_w,logical_h,0,bg,true);
+        auto make_vertex=[](int x,int y,unsigned rgb) {
+            Vertex v{};
+            v.x=27648+16*x;v.y=29184+16*y;v.q=1;
+            v.r=rgb;v.g=rgb>>8;v.b=rgb>>16;v.a=128;
+            return v;
+        };
+        const auto line=[&](int x,int y,int x1,int y1,unsigned start,unsigned end) {
+            auto shape=s;
+            shape.prim=1|8; // LINE and IIP
+            shape.ctx[0].test=0;
+            const std::array vertices{make_vertex(x,y,start),make_vertex(x1,y1,end)};
+            ++g_setup_generation; draw(shape,vertices.data(),vertices.size());
+        };
+        line(100,70,132,70,0x00406020,0x00e080a0);
+        line(211,141,179,109,diagonal,diagonal);
+        auto dot=s;
+        dot.prim=0;dot.ctx[0].test=0;
+        for (int x:{300,639,640}) {
+            const auto vertex=make_vertex(x,200,point);
+            ++g_setup_generation;draw(dot,&vertex,1);
+        }
+        // GS SCANMSK=2/3 discards even/odd logical rows respectively.
+        s.scanmsk=2; apron_solid(s,410,110,38,14,1,odd);
+        s.scanmsk=3; apron_solid(s,410,110,38,14,1,even);
+        std::array<unsigned,16*16> texture{};
+        for (int y=0;y<16;++y) for (int x=0;x<16;++x) texture[y*16+x]=0x80000000u|texel(x,y);
+        apron_upload(0x3000,1,PSMCT32,16,16,texture.data(),sizeof texture);
+        auto textured=apron_state(0);
+        textured.prim=6|16|256;
+        auto &material=textured.ctx[0];
+        material.test=0;material.tex1=0;
+        material.tex0=0x3000|(1ull<<14)|(4ull<<26)|(4ull<<30)|(1ull<<34)|(1ull<<35);
+        std::array<Vertex,2> vertices{};
+        for (unsigned i=0;i<vertices.size();++i) {
+            auto &v=vertices[i];
+            v.x=27648+unsigned(16*(sprite_x+i*sprite_w));v.y=29184+unsigned(16*(sprite_y+i*sprite_h));
+            v.u=v.v=i*16*16;v.r=v.g=v.b=v.a=128;v.q=1;
+        }
+        ++g_setup_generation;draw(textured,vertices.data(),vertices.size());
+        const auto actual=ordinary_scene_pixels(w,h,PSMCT24,43501);
+        unsigned subcell_edges=0;
+        for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
+            const auto gx=(2*x+1)*logical_w/(2*w), gy=(2*y+1)*logical_h/(2*h);
+            const auto at=std::size_t(y)*w+x;
+            const auto got=actual[at]&0xffffffu;
+            auto expected=bg;
+            if (gy==70 && gx>=100 && gx<132) {
+                const auto step=gx-100;
+                expected=(32+4*step)|((96+step)<<8)|((64+5*step)<<16);
+            }
+            if (gx>179 && gx<=211 && gy+70==gx) expected=diagonal;
+            if (gy==200 && (gx==300 || gx==639)) expected=point;
+            if (gx>=410 && gx<448 && gy>=110 && gy<124) expected=gy%2 ? odd : even;
+            const auto cx=(x+.5)*logical_w/w,cy=(y+.5)*logical_h/h;
+            if (cx>=sprite_x && cx<sprite_x+sprite_w && cy>=sprite_y && cy<sprite_y+sprite_h) {
+                const auto tx=16*(cx-sprite_x)/sprite_w,ty=16*(cy-sprite_y)/sprite_h;
+                const auto ix=std::clamp(int(std::floor(tx)),0,15),iy=std::clamp(int(std::floor(ty)),0,15);
+                expected=texel(ix,iy);
+                if (x && gx==(2*x-1)*logical_w/(2*w) && got!=(actual[at-1]&0xffffffu)) ++subcell_edges;
+                // The rasterizer's subpixel grid can move a nearest tap
+                // to the immediately adjacent texel at an analytic boundary.
+                const auto accepted=[](double position,int texel,int value) {
+                    return value==texel || (std::abs(value-texel)==1 &&
+                           std::abs(position-std::round(position))<=1./64.);
+                };
+                const int red=got&255u,green=(got>>8)&255u;
+                if ((got>>16)==73 && red>=11 && green>=19 && (red-11)%13==0 && (green-19)%11==0 &&
+                    accepted(tx,ix,(red-11)/13) && accepted(ty,iy,(green-19)/11)) continue;
+            }
+            if (got!=expected) {
+                std::cerr<<"ordinary discrete/SCANMSK "<<w<<'x'<<h<<" sample "<<x<<','<<y
+                         <<" GS "<<gx<<','<<gy<<" got "<<std::hex<<got
+                         <<" expected "<<expected<<std::dec<<'\n';
+                throw std::runtime_error("point, line or scan mask changed an ordinary scene pixel");
+            }
+        }
+        need(subcell_edges>100,"fractional sprite must retain native subcell edges");
+        std::cout<<"Ordinary GS points, lines, logical SCANMSK and fractional CT32 sprite: RGB matches at "
+                 <<w<<'x'<<h<<'\n';
+    }
+}
+
+void ordinary_feedback_pixels() {
+    constexpr unsigned logical_w=640,logical_h=448;
+    struct Sample { unsigned x,y,w,h; int dx16,dy16; bool linear; };
+    // Both passes cross color boundaries written by the seed and the other
+    // pass. The second samples the result of the first from its own snapshot.
+    constexpr std::array samples{
+        Sample{74,40,480,320,16*16,-14*16,false},
+        Sample{181,63,258,233,-36,56,true},
+    };
+    unsigned frame=43601;
+    for (const auto &[w,h]:{std::array{2560u,1440u},std::array{2557u,1439u}}) {
+        for (unsigned format:{PSMCT24,PSMCT32}) {
+            hw::scene_reset(); hw::scene_extent(w,h,logical_w,logical_h);
+            auto seed=apron_state(0);
+            seed.ctx[0].frame=(10u<<16)|(format<<24);
+            apron_solid(seed,0,0,logical_w,logical_h,0,0x00251b11,true);
+            auto expected=ordinary_scene_pixels(w,h,format,frame++);
+
+            auto feedback=seed;
+            feedback.prim=6|16|256;  // fixed-UV textured sprite, GS MODULATE
+            auto &context=feedback.ctx[0];
+            context.zbuf|=1ull<<32;context.test=0;
+            context.tex0=(10ull<<14)|(std::uint64_t(format)<<20)|(10ull<<26)|(9ull<<30)|(1ull<<34);
+            feedback.texa=128;
+            const auto paint=[&](const Sample &rect,int bottom16) {
+                context.tex1=rect.linear ? 0x60 : 0;
+                std::array<Vertex,2> vertices{};
+                for (unsigned i=0;i<vertices.size();++i) {
+                    auto &v=vertices[i];
+                    const int x16=16*int(rect.x+i*rect.w);
+                    const int y16=16*int(rect.y)+i*bottom16;
+                    v.x=27648+x16;v.y=29184+y16;
+                    v.u=x16+rect.dx16;v.v=y16+rect.dy16;
+                    v.r=v.g=v.b=64;v.a=128;v.q=1;
+                }
+                ++g_setup_generation;
+                draw(feedback,vertices.data(),vertices.size());
+                flush_all();
+            };
+
+            // Cover the whole logical target with the same almost-touching
+            // 32-row identity strips used by the original coverage probe.
+            for (unsigned y=0;y<logical_h;y+=32) paint(Sample{0,y,logical_w,32,0,0,false},32*16-1);
+            const auto half=[](unsigned rgba) { return (rgba&0xff000000u)|((rgba&0x00fefefeu)>>1); };
+            for (auto &pixel:expected) pixel=half(pixel);
+            const auto check=[&](std::string_view stage,const auto &actual) {
+                for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
+                    const auto at=std::size_t(y)*w+x;
+                    const auto mask=format==PSMCT24 ? 0xffffffu : 0xffffffffu;
+                    if ((actual[at]&mask)==(expected[at]&mask)) continue;
+                    std::cerr<<stage<<" "<<w<<'x'<<h<<" CT"<<(format==PSMCT24 ? 24 : 32)
+                             <<" sample "<<x<<','<<y<<" got "<<std::hex<<actual[at]
+                             <<" expected "<<expected[at]<<std::dec<<'\n';
+                    throw std::runtime_error("framebuffer feedback changed the ordered image");
+                }
+            };
+            check("identity strips",ordinary_scene_pixels(w,h,format,frame++));
+
+            apron_solid(seed,96,60,112,139,1,0x008f7395);
+            apron_solid(seed,185,129,219,91,1,0x00d247a3);
+            apron_solid(seed,409,214,111,98,1,0x003bbf7f);
+            expected=ordinary_scene_pixels(w,h,format,frame++);
+            for (const auto &rect:samples) {
+                paint(rect,int(rect.h)*16);
+                const auto source=expected;
+                const auto source_pixel=[&](int x,int y) {
+                    return source[std::size_t(std::clamp(y,0,int(h)-1))*w+std::clamp(x,0,int(w)-1)];
+                };
+                const auto edge=[](unsigned cell,unsigned extent,unsigned logical) {
+                    return unsigned(std::ceil(double(cell)*extent/logical-.5));
+                };
+                const auto left=edge(rect.x,w,logical_w),right=edge(rect.x+rect.w,w,logical_w);
+                const auto top=edge(rect.y,h,logical_h),bottom=edge(rect.y+rect.h,h,logical_h);
+                // Coverage snaps to the first physical sample of each
+                // logical cell. UV endpoints still refer to the authored
+                // coordinates, so interpolate over these physical edges.
+                for (unsigned y=top;y<bottom;++y) for (unsigned x=left;x<right;++x) {
+                    const double u=(rect.x+rect.dx16/16. + (x+.5-left)*rect.w/(right-left))*w/logical_w;
+                    const double v=(rect.y+rect.dy16/16. + (y+.5-top)*rect.h/(bottom-top))*h/logical_h;
+                    const auto at=std::size_t(y)*w+x;
+                    if (!rect.linear) {
+                        expected[at]=half(source_pixel(int(std::floor(u)),int(std::floor(v))));
+                        continue;
+                    }
+                    const int sx=int(std::floor(u-.5)),sy=int(std::floor(v-.5));
+                    const double fx=u-.5-sx,fy=v-.5-sy;
+                    const auto a=source_pixel(sx,sy), b=source_pixel(sx+1,sy);
+                    const auto c=source_pixel(sx,sy+1), d=source_pixel(sx+1,sy+1);
+                    unsigned rgba=0;
+                    for (unsigned shift:{0u,8u,16u,24u}) {
+                        const auto channel=[&](unsigned pixel) { return (pixel>>shift)&255u; };
+                        const double top=channel(a)*(1-fx)+channel(b)*fx;
+                        const double bottom=channel(c)*(1-fx)+channel(d)*fx;
+                        rgba|=unsigned(std::floor(top*(1-fy)+bottom*fy+.5))<<shift;
+                    }
+                    expected[at]=half(rgba);
+                }
+            }
+            check("translated point and bilinear snapshots",ordinary_scene_pixels(w,h,format,frame++));
+            std::cout<<"Ordinary exact framebuffer feedback "<<w<<'x'<<h<<" CT"
+                     <<(format==PSMCT24 ? 24 : 32)<<": identity strips, translated point and bilinear pixels\n";
+        }
+    }
+}
+
 void retained_target_pressure() {
     constexpr unsigned w=1280,h=720;
     constexpr auto mib=1ull<<20;
@@ -1940,6 +2154,8 @@ int field_regression(std::string_view test) {
     if (test=="depth-layers") { triangle_depth_layers(); projected_field_strips(); static_material_at_native_edge(); return 0; }
     if (test=="alpha-edge") { triangle_alpha_edge(); return 0; }
     if (test=="center-clip") { center_clip_regression(); wide_clear_scanout(); retained_bank_writes(); depth_reseed_keeps_rgb(); return 0; }
+    if (test=="ordinary-discrete") { ordinary_discrete_and_scanmask(); return 0; }
+    if (test=="ordinary-feedback") { ordinary_feedback_pixels(); return 0; }
     if (test=="target-pressure") { retained_target_pressure(); return 0; }
     if (test=="stock-stream" || test=="stock-stream-reference") {
         const bool reference=test=="stock-stream-reference";

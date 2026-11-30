@@ -23,6 +23,8 @@ def main():
                         help='check resident HiP UV dependencies and source-state sampling on Vulkan')
     parser.add_argument('--stock-stream-only', action='store_true',
                         help='check a 545-draw ordered stock stream, page uploads and exact RGBA/depth')
+    parser.add_argument('--ordinary-pixels-only', action='store_true',
+                        help='check pixels of ordinary GS primitives and framebuffer feedback')
     args = parser.parse_args()
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     sdk = Path(os.environ.get('AT1_LINUX_WGPU_ROOT', str(
@@ -56,7 +58,7 @@ def main():
     cases = ['stock-stream', 'world-qmap-motion', 'world-uv-motion', 'particle-motion', 'complete-motion', 'actor-cel-motion', 'ordinary-actor-cel-motion']
     cases += ['dialogue-motion', 'ordinary-dialogue-motion']
     if not args.complete_motion_only:
-        cases += ['center-clip', 'alpha-edge', 'depth-layers', 'target-pressure']
+        cases += ['center-clip', 'alpha-edge', 'depth-layers', 'ordinary-discrete', 'ordinary-feedback', 'target-pressure']
     if args.world_motion_only:
         cases = ['world-qmap-motion']
     if args.particle_motion_only:
@@ -67,6 +69,8 @@ def main():
         cases = ['dialogue-motion', 'ordinary-dialogue-motion']
     if args.stock_stream_only:
         cases = ['stock-stream']
+    if args.ordinary_pixels_only:
+        cases = ['ordinary-discrete', 'ordinary-feedback']
     failures = []
     for case in cases:
         settings = {'AT1_MOTION_INGRESS_TRACE': '52601:52607'} if case == 'ordinary-actor-cel-motion' else {}

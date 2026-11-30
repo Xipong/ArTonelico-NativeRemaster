@@ -5,43 +5,29 @@ from pathlib import Path
 import struct
 
 
-from cpp_source import scope
+from hal_texture_probes import BACKENDS, dispatch, probe_input, words
 
-ROOT = Path(__file__).resolve().parents[1]
-SHADER = ROOT / 'upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl'
+
+PROBE = '''
+@group(1) @binding(3) var<storage, read_write> texture_probe_result: array<u32>;
+@compute @workgroup_size(1)
+fn style_probe(@builtin(global_invocation_id) gid: vec3u) {
+    let at = 60u + gid.x * 3u;
+    let uv = vec2f(bitcast<f32>(setups[at + 1u]), bitcast<f32>(setups[at + 2u]));
+    let p = vec4u(pc_hd_sample(0u, uv, setups[at] != 0u, vec4f(0.0)));
+    texture_probe_result[gid.x] = p.x | (p.y << 8u) | (p.z << 16u) | (p.w << 24u);
+}
+'''
 
 
 def main():
-    import wgpu
-
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work-dir', type=Path, required=True)
+    parser.add_argument('--backend', choices=BACKENDS, default='vulkan')
     args = parser.parse_args()
     args.work_dir.mkdir(parents=True, exist_ok=True)
-
-    source = SHADER.read_text()
-    names = ('fn unpack(', 'fn pc_hd_wrap(', 'struct SceneTexture {', 'fn pc_hd_rgb565(',
-             'fn pc_hd_decode(', 'fn pc_hd_tap(', 'fn pc_hd_texture(', 'fn pc_hd_linear(',
-             'fn pc_round_sample(', 'fn pc_hd_sample(')
-    code = '''@group(0) @binding(0) var<storage,read> scene_arena:array<u32>;
-@group(0) @binding(1) var<storage,read> setups:array<u32>;
-@group(0) @binding(2) var<storage,read_write> output:array<u32>;
-'''
-    code += '\n'.join(scope(source, name) for name in names)
-    code += '''
-@compute @workgroup_size(1) fn probe(@builtin(global_invocation_id) gid: vec3<u32>) {
-    // Probe parameters follow the 46-word production setup.
-    let at = 46u + gid.x * 3u;
-    let uv = vec2<f32>(bitcast<f32>(setups[at + 1u]), bitcast<f32>(setups[at + 2u]));
-    let p = vec4<u32>(pc_hd_sample(0u, uv, setups[at] != 0u));
-    output[gid.x] = p.x | (p.y << 8u) | (p.z << 16u) | (p.w << 24u);
-}
-'''
-    adapter = wgpu.gpu.request_adapter_sync(power_preference='low-power')
-    device = adapter.request_device_sync()
-    module = device.create_shader_module(label='PC scene HD sampler', code=code)
-    pipeline = device.create_compute_pipeline(layout='auto', compute={'module': module, 'entry_point': 'probe'})
-    layout = pipeline.get_bind_group_layout(0)
+    report_path = args.work_dir / 'report.json'
+    report_path.unlink(missing_ok=True)
     # Both encodings represent columns of transparent red and alpha-128 green.
     selectors = [int(x >= 2) for _ in range(4) for x in range(4)]
     alpha = 0x8000 | sum(index << (16+3*i) for i, index in enumerate(selectors))
@@ -74,34 +60,28 @@ def main():
     ]
 
     cases = []
+    inputs = []
     for fmt, payload, size_exp, clamp, painted, probes in fixtures:
         size = 1 << size_exp
-        words = [8, size, size, 0, 0, size, size, fmt | (256 if painted else 0), *payload]
-        setups = [0] * 46
+        texture = words(8, size, size, 0, 0, size, size, fmt | (256 if painted else 0), *payload)
+        setups = [0] * 60
         setups[7] = ((1 << 24) | (1 << 26)) if clamp else 0
         setups[15] = size_exp | (size_exp << 8)
         probe_args = b''.join(struct.pack('<I2f', bilinear, *uv) for _, uv, bilinear, _ in probes)
-        inputs = (struct.pack(f'<{len(words)}I', *words), struct.pack('<46I', *setups) + probe_args)
-        buffers = [device.create_buffer_with_data(data=data, usage=wgpu.BufferUsage.STORAGE) for data in inputs]
-        out = device.create_buffer(size=4 * len(probes), usage=wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC)
-        group = device.create_bind_group(layout=layout, entries=[
-            {'binding': i, 'resource': {'buffer': buf}} for i, buf in enumerate([*buffers, out])])
-        encoder = device.create_command_encoder()
-        probe = encoder.begin_compute_pass()
-        probe.set_pipeline(pipeline)
-        probe.set_bind_group(0, group)
-        probe.dispatch_workgroups(len(probes))
-        probe.end()
-        device.queue.submit([encoder.finish()])
-        readback = struct.unpack(f'<{len(probes)}I', device.queue.read_buffer(out))
-        for actual, (name, _, bilinear, expected) in zip(readback, probes, strict=True):
-            case = {'probe': name, 'format': fmt, 'painted': painted, 'bilinear': bilinear,
-                    'rgba': actual, 'expected': expected}
-            assert actual == expected, case
-            cases.append(case)
-    report = {'adapter': dict(adapter.info), 'cases': cases, 'cases_passed': len(cases),
-              'scope': 'production pc_hd_sample with synthetic BC3/RGBA8/BGRA8; not full draw/game'}
-    (args.work_dir / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
+        for resident in (False, True):
+            setups[41] = int(resident) << 19
+            arena, storage = (words(0), texture) if resident else (texture, words(0))
+            inputs.append(probe_input(words(*setups) + probe_args, arena, storage, len(probes), len(probes)))
+            cases.extend({'probe': name, 'format': fmt, 'painted': painted, 'bilinear': bilinear,
+                          'resident': resident, 'expected': expected} for name, _, bilinear, expected in probes)
+    adapter, readback = dispatch(args.work_dir, args.backend, 'style_probe', PROBE, inputs)
+    for case, (actual,) in zip(cases, struct.iter_unpack('<I', readback), strict=True):
+        case['rgba'] = actual
+        if actual != case['expected']:
+            raise AssertionError(case)
+    report = {'adapter': adapter, 'cases': cases, 'cases_passed': len(cases),
+              'scope': 'production pc_hd_sample compute readback with synthetic BC3/RGBA8/BGRA8'}
+    report_path.write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report, indent=2))
 
 

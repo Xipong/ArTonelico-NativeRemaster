@@ -78,10 +78,10 @@
 [Тест транспорта ячейки](../../../tests/rendering/geometry/test_qmap_atlas_transport.py)
 сравнивает материалы и границы ячеек из нативного автора с точным retail
 AOT. Нужны `AT1_QMAP_ELF` и `AT1_QMAP_AOT` (либо `AT1_ELF` и `AT1_GENERATED`).
-[Нативный offscreen WGPU](../../../tests/rendering/geometry/run_native_geometry_wgpu.py)
+[Нативный offscreen HAL](../../../tests/rendering/geometry/run_native_geometry_wgpu.py)
 проверяет на синтетическом PSMT8-атласе ограничение U, палитры, совпадение
-цвета и глубины нативной сцены с исходным материалом. Из корня проекта, где `WGPU_PACKAGE` — каталог
-Python-пакета `wgpu` с заголовками и библиотекой в `resources/`:
+цвета и глубины нативной сцены с исходным материалом. Из корня проекта
+с переменной `AT1_LINUX_WGPU_ROOT`, указывающей на собранный SDK игры:
 
 ```sh
 agent-storage run --task at1-native-geometry -- env -u PYTHONPATH bash -c \
