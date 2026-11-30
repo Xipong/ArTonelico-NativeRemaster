@@ -8833,9 +8833,11 @@ namespace {
 void refresh_motion_receipt();
 }
 
-bool present(const DisplaySource &src, std::uint64_t source, int aspect_override,
-             std::optional<::at1::camera::AspectRatio> next_scene_aspect, std::int64_t ee_time_ns) {
-    const auto frame=std::uint64_t(native_pointer_source_frame(source));
+bool present(const DisplaySource &src, scene_source::Frame publication, int aspect_override,
+             std::optional<::at1::camera::AspectRatio> next_scene_aspect) {
+    const auto frame=std::uint64_t(publication.token);
+    const auto source=native_pointer_source(publication.epoch,publication.token);
+    const auto source_epoch=publication.token ? publication.epoch : 0;
     require_live_device();
     if (!g_surface) return false; // unhandled: the fallback caller still owns this source token
     post::drain(); // complete the old blit and surface attempt before reusing its fields
@@ -8853,7 +8855,7 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
         // Only the exact certified native texture can be held across source
         // ingestion. No second queue of mutable GS scratch, or delayed ACK.
         const bool continuous=g_picture.frame && frame>g_picture.frame && frame-g_picture.frame==1 &&
-            native_pointer_source_timeline(source)==native_pointer_source_timeline(g_picture.pointer_source);
+            source_epoch==prior_timeline;
         if (!continuous) retire_delayed_sources("retire-cut");
         const bool motion_pending=g_picture.motion_deadline!=PresentationClock::time_point{} && motion::enabled() &&
             host_presentation::source_edge.motion_deadline(g_picture.frame)==g_picture.motion_deadline;
@@ -8876,7 +8878,7 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
     const auto prior_frame = g_picture.frame;
     const bool adjacent = (!frame && !prior_frame) || (frame > prior_frame && prior_frame && frame - prior_frame == 1);
     const bool blend = src.halved && g_have_previous && adjacent &&
-                       native_pointer_source_timeline(source)==native_pointer_source_timeline(g_picture.pointer_source) &&
+                       source_epoch==prior_timeline &&
                        g_last_width == src.width && g_last_height == src.height && !weave_off;
     // An admitted native progressive picture owns a sealed color texture or
     // the packed scene buffer. Keep the original dispatch for field scanout
@@ -8916,7 +8918,7 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
     g_picture.available = true;
     g_picture.frame = frame;
     g_picture.pointer_source = source;
-    if (!same_picture) g_picture.motion_timeline={native_pointer_source_timeline(source),ee_time_ns};
+    if (!same_picture) g_picture.motion_timeline={source_epoch,publication.time_ns};
     g_picture.revision = g_retained_revision.fetch_add(1,std::memory_order_relaxed)+1;
     g_picture.motion_deadline={};
     g_picture.original_timing={};
@@ -9005,7 +9007,7 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
             unsigned(prior_scene_generation==g_scene_texture.texture.generation),unsigned(g_picture.source_viewport_matches),
             unsigned(g_picture.texture_scene),(unsigned long long)g_scene_texture.texture.motion_candidate,
             (unsigned long long)g_picture.held_world_of,(unsigned long long)(hud ? hud->packet.owner_epoch : 0),
-            unsigned(bool(g_picture.window.layers[1])),(long long)motion::ns(g_picture.motion_deadline),(long long)ee_time_ns);
+            unsigned(bool(g_picture.window.layers[1])),(long long)motion::ns(g_picture.motion_deadline),(long long)publication.time_ns);
     }
     ++g_field;
     // A progressive fallback or diagnostic display also writes scratch, but

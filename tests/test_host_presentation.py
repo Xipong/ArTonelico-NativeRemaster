@@ -401,8 +401,8 @@ int main(){
         host = (runtime/'host/window.cpp').read_text()
         loop = gs.split('    for (std::uint32_t n = 1; queue::render().peek',1)[1]
         ingress = '    for (std::uint32_t n = 1; queue::render().peek' + loop.split('        bool presented = false;',1)[0]
-        egress = '        queue::render().pop(h);\n        if (presented) {' + loop.split(
-            '        queue::render().pop(h);\n        if (presented) {',1)[1].split('\n}',1)[0] + '\n}'
+        egress = '        if (presented) return Rendered::presented;' + loop.split(
+            '        if (presented) return Rendered::presented;',1)[1].split('\n}',1)[0] + '\n}'
         shim = r'''
 namespace ps2::gs {
 Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn, double budget_ms=8.0) {
@@ -414,8 +414,14 @@ Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn, double budget
         marker = r'''
         const bool presented = h.type==queue::kPresent;
         ::now+=queue::render().message_cost;
-        if (presented) gpu::seal(h.arg0);
+        if (presented) {
+            const auto prior = g_received_sources.load();
+            receive_source_marker(h);
+            assert(g_received_sources.load()==prior+1);
+            gpu::seal(h.arg0);
+        }
 '''
+        receive_source = 'namespace ps2::gs {\n' + scope(gs, 'static void receive_source_marker(') + '\n}\n'
         gpu_owner = 'namespace ps2::gs::gpu {\n' + '\n'.join(scope(gpu, name) for name in (
             'bool clocked_original(', 'PresentationClock::time_point original_surface_deadline(',
             'bool pending_source_precedes(', 'PreparedOriginal prepared_original(')) + '\n}\n'
@@ -436,7 +442,7 @@ Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn, double budget
                     self.assertEqual(replacements,1)
                 if guarded and not protect_gif:
                     observed = observed.replace(scope(observed, 'if (h.type == queue::kGif &&'), '')
-                slice_file.write_text(gpu_owner + shim + observed + marker + egress + '\n}\n' + host_owner)
+                slice_file.write_text(gpu_owner + receive_source + shim + observed + marker + egress + '\n}\n' + host_owner)
                 binary = self.out/'source-turn'
                 subprocess.run(compiler+['-std=c++20','-DPS2_GPU','-Wall','-Wextra','-Werror','-pthread',
                                          '-I'+str(runtime/'host'),'-I'+str(runtime/'runtime/include'),'-I'+str(ROOT/'native'),

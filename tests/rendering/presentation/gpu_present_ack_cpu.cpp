@@ -365,6 +365,10 @@ void at1HalDeviceDestroy(At1HalDevice) { std::abort(); }
 
 }
 
+static ps2::scene_source::Frame published_frame(std::uint64_t token, std::int64_t time_ns = -1) {
+    return {ps2::native_pointer_source_frame(token), ps2::native_pointer_source_timeline(token), time_ns};
+}
+
 #include "gpu_present_slow_fixture.hpp"
 
 void verify_parallel_finish() {
@@ -539,7 +543,7 @@ int main(int argc, char **argv) {
                 edge.defer(frame); // seal early, before this source can present
                 auto &worker = fake::native_finish;
                 worker.encoder = reinterpret_cast<At1HalEncoder>(11);
-                check(present(src, frame), "early source was not retained");
+                check(present(src, published_frame(frame)), "early source was not retained");
                 {
                     std::unique_lock lock(worker.mutex);
                     check(worker.cv.wait_for(lock, std::chrono::seconds(3), [&] { return worker.entered; }),
@@ -620,7 +624,7 @@ int main(int argc, char **argv) {
                 if (clocked_fused)
                     check(edge.original_timing(frame).deadline==due,"zero-delay originals did not publish their exact edge");
                 fake::native_texture_without_motion=true;
-                check(present(src,frame),"opt-in canonical scene was not ingested");
+                check(present(src, published_frame(frame)),"opt-in canonical scene was not ingested");
                 post::drain();
                 // A source without a motion candidate still reaches native
                 // presentation, including the retained fallback when needed.
@@ -640,14 +644,14 @@ int main(int argc, char **argv) {
                     fake::time_ns=second.time_since_epoch().count();
                     check(!host_presentation::boundary.ready(),"ordinary cap opened before its full interval");
                     edge.time_motion_source(epoch,frame+1,second,period);
-                    check(present(src,frame+1),"second source rejected");
+                    check(present(src, published_frame(frame+1)),"second source rejected");
                     post::drain();
                     fake::expect_ack(2,frame+1,true);
 
                     const auto third=second+measured;
                     fake::time_ns=(third-1ns).time_since_epoch().count();
                     edge.time_motion_source(epoch,frame+2,third,period);
-                    check(present(src,frame+2),"early source rejected");
+                    check(present(src, published_frame(frame+2)),"early source rejected");
                     post::drain();
                     check(scheduled_source_deadline()==third && fake::events().size()==2,
                           "fused and retained lanes disagreed on the early source");
@@ -684,7 +688,7 @@ int main(int argc, char **argv) {
             if(where=="surface-error" || where=="retained-surface-error") fake::present_status=At1HalStatus_Error;
             const bool retained=where=="lose-on-retained-acquire" || where=="lose-on-retained-view" || where=="retained-surface-error";
             if (retained) set_scheduled_presentation(true);
-            present(src, 99);
+            present(src, published_frame(99));
             post::drain();
             if (retained) present_again();
             throw std::runtime_error("native device loss did not terminate");
@@ -696,7 +700,7 @@ int main(int argc, char **argv) {
             constexpr std::uint64_t frame_b = frame_a + 1;
             { std::lock_guard lock(fake::mutex); fake::block = true; fake::release = false; }
             fake::latest_ee_frame = frame_a;
-            check(present(src, frame_a), "async GPU present must preserve handled=true");
+            check(present(src, published_frame(frame_a)), "async GPU present must preserve handled=true");
             {
                 std::unique_lock lock(fake::mutex);
                 check(fake::cv.wait_for(lock, std::chrono::seconds(3), [] { return fake::inside_present; }), "submit worker did not reach surface present");
@@ -708,7 +712,7 @@ int main(int argc, char **argv) {
             post::drain();
             fake::expect_ack(++expected, frame_a, true);
             { std::lock_guard lock(fake::mutex); fake::block = false; }
-            check(present(src, frame_b), "second async frame rejected");
+            check(present(src, published_frame(frame_b)), "second async frame rejected");
             post::drain();
             fake::expect_ack(++expected, frame_b, true);
             // A normal upload reuses the same job, but must not re-ack frame B.
@@ -719,7 +723,7 @@ int main(int argc, char **argv) {
                             At1HalSurfaceGetCurrentTextureStatus_SuccessSuboptimal}) {
             fake::acquire = status;
             const auto frame = 200 + expected;
-            check(present(src, frame), "successful present changed handled contract");
+            check(present(src, published_frame(frame)), "successful present changed handled contract");
             post::drain();
             fake::expect_ack(++expected, frame, true);
         }
@@ -731,7 +735,7 @@ int main(int argc, char **argv) {
             fake::acquire = status;
             const int before = fake::presents;
             const auto frame = 300 + expected;
-            check(present(src, frame), "acquire failure must remain handled=true, not CPU fallback");
+            check(present(src, published_frame(frame)), "acquire failure must remain handled=true, not CPU fallback");
             post::drain();
             fake::expect_ack(++expected, frame, false);
             check(fake::presents == before, "failed acquire reached surfacePresent");
@@ -741,7 +745,7 @@ int main(int argc, char **argv) {
             fake::missing_texture = no_texture; fake::missing_view = !no_texture;
             const int before = fake::presents;
             const auto frame = 400 + expected;
-            check(present(src, frame), "missing acquire resource changed handled bool");
+            check(present(src, published_frame(frame)), "missing acquire resource changed handled bool");
             post::drain();
             fake::expect_ack(++expected, frame, false);
             check(fake::presents == before, "missing texture/view was acknowledged as shown");
@@ -761,12 +765,12 @@ int main(int argc, char **argv) {
         host_presentation::boundary.configure(1);
         const auto stats_before = host_presentation::boundary.snapshot();
         const auto presents_before = fake::presents;
-        check(present(src, 800), "first capped-policy source not handled"); post::drain();
+        check(present(src, published_frame(800)), "first capped-policy source not handled"); post::drain();
         fake::expect_ack(++expected, 800, true);
         const int acquire_before_cap = fake::acquisitions, submit_before_cap = fake::submissions;
         const int display_before_cap = fake::display_calls;
         const auto field_before_cap = g_field;
-        check(present(src, 801), "capped source must still retire as handled"); post::drain();
+        check(present(src, published_frame(801)), "capped source must still retire as handled"); post::drain();
         fake::expect_ack(++expected, 801, false);
         check(fake::acquisitions == acquire_before_cap && !fake::outstanding_image, "capped source acquired a swapchain image");
         check(fake::submissions == submit_before_cap + 1 && fake::display_calls == display_before_cap + 1,
@@ -782,7 +786,7 @@ int main(int argc, char **argv) {
         check(fake::events().size() == expected, "capped redraw acknowledged an unrelated source");
         host_presentation::boundary.configure(0);
         const int released_before_next = fake::texture_releases, views_before_next = fake::view_releases;
-        check(present(src, 802), "next admitted source rejected after cap"); post::drain();
+        check(present(src, published_frame(802)), "next admitted source rejected after cap"); post::drain();
         fake::expect_ack(++expected, 802, true);
         check(fake::acquisitions == acquire_before_cap + 1 && fake::presents == presents_before + 2 && !fake::outstanding_image,
               "next admitted source did not acquire/present exactly once");
@@ -821,7 +825,7 @@ int main(int argc, char **argv) {
             check(!ui::presented(frame,9,77),"submission invented a native receipt");
             fake::expected_window_frame=frame;fake::expected_window_receipt=kind==0;
             fake::acquire=kind==1?At1HalSurfaceGetCurrentTextureStatus_Outdated:At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal;
-            check(present(src,frame),"window layer source not handled");post::drain();
+            check(present(src, published_frame(frame)),"window layer source not handled");post::drain();
             check(fake::window_ack_valid,"window layer native acknowledgement must precede pointer ACK");
             fake::expect_ack(++expected,frame,kind!=1);
             check(ui::presented(frame,9,77)==(kind==0),"window receipt ignored render/present outcome");
@@ -843,7 +847,7 @@ int main(int argc, char **argv) {
             if(post::enabled()) {
                 std::lock_guard lock(fake::mutex);fake::block=true;fake::release=false;
             }
-            check(present(src,frame,1),"wide-source native presentation not handled");
+            check(present(src, published_frame(frame),1),"wide-source native presentation not handled");
             check(fake::display_calls == display_count + int(!promoted) && !g_have_previous,
                   "native progressive picture issued a redundant GS display or fallback lost its field");
             check(g_picture.widescreen==promoted && g_picture.source_viewport_matches==promoted,
@@ -878,19 +882,19 @@ int main(int argc, char **argv) {
         const ::at1::camera::AspectRatio deck{1280,800}, odd{1601,991};
         g_hardware_scene_wide=true;g_hardware_scene_aspect=deck;
         g_surface_width=1280;g_surface_height=800;::at1::camera::request_aspect(deck);
-        check(present(src,1020,1,deck),"native 16:10 source not handled");
+        check(present(src, published_frame(1020),1,deck),"native 16:10 source not handled");
         post::drain();fake::expect_ack(++expected,1020,true,true);
         check(g_picture.aspect==deck&&g_picture.blit[5]==1280&&g_picture.blit[6]==800,
               "native 16:10 source did not fill its drawable");
         g_surface_width=1601;g_surface_height=991;::at1::camera::request_aspect(odd);
-        check(present(src,1021,1,odd),"old chart must survive a pending resize");
+        check(present(src, published_frame(1021),1,odd),"old chart must survive a pending resize");
         post::drain();fake::expect_ack(++expected,1021,true,false);
         check(g_picture.aspect==deck&&g_picture.blit[5]==1585&&g_picture.blit[6]==991,
               "resize reinterpreted an already recorded source's aspect");
         // The fake seal controls geometry; production adopts the stamped
         // chart for the next recording after sealing the preceding frame.
         g_hardware_scene_aspect=odd;
-        check(present(src,1022,1,odd),"odd-aspect scene not handled");
+        check(present(src, published_frame(1022),1,odd),"odd-aspect scene not handled");
         post::drain();fake::expect_ack(++expected,1022,true,true);
         check(g_picture.aspect==odd&&g_picture.blit[5]==1601&&g_picture.blit[6]==991,
               "odd drawable still uses a fixed 16:9 fit");
@@ -903,7 +907,7 @@ int main(int argc, char **argv) {
         for (unsigned i=0; i<2; ++i) {
             const auto count = fake::display_calls;
             const auto frame = 1040 + i;
-            check(present(interlaced, frame, 0), "field after native progressive source not handled");
+            check(present(interlaced, published_frame(frame), 0), "field after native progressive source not handled");
             post::drain();fake::expect_ack(++expected,frame,true);
             check(g_picture.blit[4] == i && fake::display_calls == count + 1 && g_have_previous,
                   "field scanout blended a skipped scratch field or failed to weave a valid next field");
@@ -912,7 +916,7 @@ int main(int argc, char **argv) {
         // scratch history or issue another packed-memory display dispatch.
         fake::scene_promoted = true;
         const auto progressive_count = fake::display_calls;
-        check(present(src,1050,0), "native progressive scene not handled");
+        check(present(src, published_frame(1050),0), "native progressive scene not handled");
         post::drain();fake::expect_ack(++expected,1050,true);
         check(fake::display_calls == progressive_count && !g_have_previous,
               "native progressive scene issued packed display or retained field history");
@@ -936,7 +940,7 @@ int main(int argc, char **argv) {
         };
         const auto show=[&](DisplaySource input,std::uint32_t frame,std::uint32_t domain=0) {
             const auto token=ps2::native_pointer_source(domain,frame);
-            check(present(input,token,0),"field HUD source was not handled");
+            check(present(input, published_frame(token),0),"field HUD source was not handled");
             post::drain();
             fake::expect_ack(++expected,token,true);
         };
@@ -985,7 +989,7 @@ int main(int argc, char **argv) {
         set_scheduled_surface_visible(false);
         const auto start_acquires=fake::acquisitions;
         const auto stage_field=[&](const DisplaySource &input,std::uint64_t frame,bool blend) {
-            check(present(input,frame,0),"hidden scheduled source was not retained");
+            check(present(input, published_frame(frame),0),"hidden scheduled source was not retained");
             post::drain();
             check(g_picture.blit[4]==unsigned(blend) && fake::acquisitions==start_acquires,
                   "hidden source field history or surface admission drift");
@@ -1029,7 +1033,7 @@ int main(int argc, char **argv) {
         ui::publish_display({1280,720,1280,720,10});
         check(!ui::presented(900,9,77), "viewport change retained native proof");
         set_scheduled_presentation(true);
-        check(present(src,1060),"scheduled source wasn't retained");
+        check(present(src, published_frame(1060)),"scheduled source wasn't retained");
         post::drain();
         const auto scheduled = [&](bool repeat) {
             const auto result = present_scheduled_picture(repeat,false);
@@ -1077,7 +1081,7 @@ int main(int argc, char **argv) {
         edge.time_motion_source(edge.motion_epoch(),1080,stamp,std::chrono::milliseconds(16));
         g_surface_width=1280; g_surface_height=720;
         stage_layer(1080,ui::Layer::hud,84,1);
-        check(present(src,1080),"motion endpoint A not ingested");
+        check(present(src, published_frame(1080)),"motion endpoint A not ingested");
         post::drain();
         g_picture.motion_deadline=edge.motion_deadline(1080);
         g_picture.texture_scene=true;
@@ -1086,7 +1090,7 @@ int main(int argc, char **argv) {
         check(!scheduled_picture_available() && fake::events().size()==expected,"qualified A escaped before its presentation edge");
         edge.defer(1081);
         stage_layer(1081,ui::Layer::hud,85,2);
-        check(present(src,1081),"motion endpoint B not ingested");
+        check(present(src, published_frame(1081)),"motion endpoint B not ingested");
         post::drain();
         g_picture.pointer_geometry=geometry_b;
         check(pending_original_frame()==1080 && g_pending_present_source.load()==1081 && fake::events().size()==expected,
@@ -1164,7 +1168,7 @@ int main(int argc, char **argv) {
         fake::expected_window_frame=0;
         set_scheduled_presentation(false);
         g_surface = nullptr;
-        check(!present(src, 600), "no-surface must preserve handled=false");
+        check(!present(src, published_frame(600)), "no-surface must preserve handled=false");
         check(fake::events().size() == expected, "unhandled source stole fallback ACK ownership");
         ps2::native_pointer_presented(600, false); // stand-in for caller fallback completion
         fake::expect_ack(++expected, 600, false);
@@ -1193,7 +1197,7 @@ int main(int argc, char **argv) {
         check(overlay_visible(),"same-size overlay resize retry did not draw");
         set_scheduled_presentation(true);
         const auto source=ps2::native_pointer_source(2,1200);
-        check(present(src,source), "scheduled source not staged");
+        check(present(src, published_frame(source)), "scheduled source not staged");
         post::drain();
         const auto admission=present_scheduled_picture(false,false);
         check(admission==(post::enabled()?PictureAdmission::pending:PictureAdmission::completed),
@@ -1212,7 +1216,7 @@ int main(int argc, char **argv) {
               scheduled_picture_needs_present(),"failed admission retired dirty overlay");
         set_scheduled_presentation(false);
         fake::acquire=At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal;
-        check(present(src,1201),"legacy source not staged");
+        check(present(src, published_frame(1201)),"legacy source not staged");
         post::drain();
         fake::expect_ack(++expected,1201,true);
         set_overlay(panel.data(),16,16,0,0);

@@ -42,7 +42,7 @@ struct Ring {
 Ring &render(){return ring;}
 void notify(std::atomic<unsigned> &){++ring.wakes;}
 }
-std::atomic<unsigned> g_presented{0};
+std::atomic<unsigned> g_received_sources{0};
 namespace gpu {
 bool g_scheduled_presentation=true,g_scheduled_window_visible=true,g_surface=true,allow_submit=true;
 unsigned g_surface_width=1,g_surface_height=1;
@@ -119,7 +119,7 @@ struct Fixture {
         gpu::g_device_lost=gpu::g_present_inflight=false;
         gpu::g_picture={};gpu::g_pending_present_frame=0;gpu::midpoint_drawable=false;gpu::canonical_worker_wait=false;
         gpu::g_motion_shown_successor_revision=0;
-        shown.clear();retired.clear();q::ring={};gs::g_presented=0;
+        shown.clear();retired.clear();q::ring={};gs::g_received_sources=0;
         assert(hp::boundary.begin(now)); // f9 uses the slot before f10 is sealed
         now+=3ms;
         hp::source_edge.defer(10);assert(hp::source_edge.release(10));
@@ -148,7 +148,7 @@ int main(){
             std::cerr<<"source 10 replaced before its first legal present slot\n";
             return 1;
         }
-        assert(q::ring.pops==2 && q::ring.wakes==1 && gs::g_presented==1 && retired.empty());
+        assert(q::ring.pops==2 && q::ring.wakes==1 && gs::g_received_sources==1 && retired.empty());
         assert(q::ring.pending.size()==1 && q::ring.pending.front().arg0==11);
         service_gpu_presentation(false);
         assert(shown.empty()); // capped, no early ACK
@@ -169,7 +169,7 @@ int main(){
         q::ring.pending.push_front({q::kGif,0});
         gpu::midpoint_drawable=true; // the owner has a finished, drawable midpoint
         assert(f.render()==Rendered::busy && q::ring.pending.front().type==q::kGif);
-        assert(q::ring.pops==1 && gs::g_presented==1);
+        assert(q::ring.pops==1 && gs::g_received_sources==1);
         assert(f.render()==Rendered::presented && q::ring.pending.empty());
     }
     {
@@ -344,7 +344,7 @@ int main(){
         now=std::max(now,hp::boundary.deadline());
         service_gpu_presentation(false);
         assert(shown==Frames{10}); // host gets a legal turn before the next item
-        assert(gs::g_presented==1 && q::ring.wakes==1); // no fabricated source ACK
+        assert(gs::g_received_sources==1 && q::ring.wakes==1); // no second transport credit
         for (unsigned i=1;i<7;++i) {
             assert(q::ring.pending.front().arg0==i); // FIFO ownership survives the yield
             const auto result=gs::render_turn(f.source_turn,0.0);

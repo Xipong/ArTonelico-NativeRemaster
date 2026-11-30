@@ -24,7 +24,7 @@ class NativeSourcePresentation(unittest.TestCase):
             "void write_privileged(std::uint32_t address, std::uint64_t value)",
         ))
         fixture = (ROOT / "tests/rendering/presentation/native_source_presentation.cpp").read_text()
-        source_state = gs[gs.index("std::uint32_t g_present_frame = 0;"):
+        source_state = gs[gs.index("int g_present_aspect = -1;"):
                           gs.index("static std::uint32_t submit_source_aspect(")]
         fixture = fixture.replace("/*PRODUCTION_SOURCE_STATE*/", source_state)
         wide = (ROOT / "native/at1_widescreen.cpp").read_text()
