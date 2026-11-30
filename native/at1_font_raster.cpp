@@ -247,12 +247,57 @@ struct Session {
         return true;
     }
 };
+// The finite translated alphabet is shared by all three cold consumers.
+// No glyph or pathname receipt escapes this transaction.
+struct ColdGlyph {
+    char32_t scalar{};
+    int inset{};
+    Tile tile{};
+    NativeGlyphMetrics metrics{};
+};
+struct ColdBatch {
+    bool active{};
+    std::unique_ptr<Session> session;
+    std::vector<ColdGlyph> glyphs;
+};
+thread_local ColdBatch cold_batch;
 std::unique_ptr<Session> &label_session(LabelFont role) {
     thread_local std::unique_ptr<Session> menu, dialogue;
     return role == LabelFont::translated_dialogue ? dialogue : menu;
 }
 #endif
 } // namespace
+
+ColdRasterScope::ColdRasterScope() {
+#ifdef _WIN32
+    if (cold_batch.active) throw std::logic_error("nested cold font preparation");
+    cold_batch.active=true;
+    active_=true;
+#endif
+}
+ColdRasterScope::~ColdRasterScope() {
+#ifdef _WIN32
+    if (active_) cold_batch={};
+#endif
+}
+bool ColdRasterScope::finish(std::string &error) {
+#ifdef _WIN32
+    if (active_ && cold_batch.session) {
+        const auto &session=*cold_batch.session;
+        SourceFile current;
+        if (!current.open(session.config.file,error)) return false;
+        if (!(current.stamp==session.source->stamp)) {
+            error="private TTF changed during cold text preparation";
+            return false;
+        }
+    }
+    if (active_) cold_batch={};
+    active_=false;
+#else
+    (void)error;
+#endif
+    return true;
+}
 
 bool rasterize(char32_t c, const NativeFontConfig &font, Tile &out, std::string &error,
                NativeGlyphMetrics *metrics, int pen_inset) {
@@ -264,9 +309,42 @@ bool rasterize(char32_t c, const NativeFontConfig &font, Tile &out, std::string 
     // installed-font mutation, unbounded glyph map or default-Japanese work.
     static thread_local std::unique_ptr<Session> cached;
     try {
+        if (pen_inset < 0 || pen_inset > 1) { error = "invalid glyph pen inset"; return false; }
+        if (cold_batch.active && !font.file.empty()) {
+            auto &batch=cold_batch;
+            if (!batch.session) {
+                std::wstring face;
+                if (!font_face(font,face,error)) return false;
+                auto next=std::make_unique<Session>();
+                next->config=font;
+                next->config.file=std::filesystem::absolute(font.file);
+                next->source=std::make_unique<SourceFile>();
+                if (!next->source->open(next->config.file,error) || !next->initialize(face,error)) return false;
+                batch.glyphs.reserve(2*(95+66+2));
+                batch.session=std::move(next);
+            }
+            // Bootstrap passes the same immutable font configuration through
+            // core, UI and names. A foreign face cannot borrow these tiles.
+            auto key=font;
+            if (key.file!=batch.session->config.file) key.file=std::filesystem::absolute(key.file);
+            if (!same_config(batch.session->config,key)) {
+                error="cold text consumers selected different fonts"; return false;
+            }
+            const auto inset=font.proportional ? pen_inset : 0;
+            const auto found=std::find_if(batch.glyphs.begin(),batch.glyphs.end(),[&](const ColdGlyph &g) {
+                return g.scalar==c && g.inset==inset;
+            });
+            if (found!=batch.glyphs.end()) {
+                out=found->tile;if(metrics)*metrics=found->metrics;return true;
+            }
+            ColdGlyph glyph;glyph.scalar=c;glyph.inset=inset;
+            if (!batch.session->glyph<1>(c,glyph.tile,error,&glyph.metrics,inset)) return false;
+            out=glyph.tile;if(metrics)*metrics=glyph.metrics;
+            batch.glyphs.push_back(std::move(glyph));
+            return true;
+        }
         std::wstring face;
         if (!font_face(font, face, error)) return false;
-        if (pen_inset < 0 || pen_inset > 1) { error = "invalid glyph pen inset"; return false; }
         NativeFontConfig key = font;
         std::unique_ptr<SourceFile> source;
         if (!key.file.empty()) {
