@@ -214,8 +214,16 @@ template<unsigned Kind> static void exercise() {
     check(draws.front().geometry==first.geometry && !draws.front().atlas_cell,
           "type-51 material can share the mesh without inheriting the prior cell");
     cpu=seed(Kind);st16(row+2,9);st16(row+10,32);native<Kind>(cpu);
-    check(draws.front().geometry==first.geometry && draws.front().atlas_cell==std::array{9,12,40,44},
-          "descriptor-only cell changes must update material without rebuilding geometry");
+    check(draws.front().geometry==first.geometry && !draws.front().atlas_cell,
+          "descriptor-only cell changes cannot clamp mismatched source UVs");
+    cpu=seed(Kind);st16(row+2,9);st16(row+10,32);
+    for(unsigned i=0;i<count;++i) {
+        if(rectangle ? i==0 : (i&1)==0)
+            st16(data+(Kind<2 ? 12*count+4*i : 10*i),9*16);
+    }
+    native<Kind>(cpu);
+    check(draws.front().geometry!=first.geometry && draws.front().atlas_cell==std::array{9,12,40,44},
+          "matching authored UV revision certifies new cell");
     check(first.atlas_cell==std::array{8,12,40,44},"retained draw keeps its original cell");
     // A real source mutation publishes a new immutable revision while old
     // queued frames retain their original vertex values.

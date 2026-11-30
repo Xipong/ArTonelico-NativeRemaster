@@ -22,6 +22,9 @@ COLUMNS = ('frame', 'wall_ms', 'cpu_ms', 'wait_window_ms', 'wait_sound_ms',
 INTEGER_COLUMNS = {'frame', 'shapes', 'interpreted'}
 STRICT_ROUTE_LIMIT_NS = 18_000_000
 NS_PER_MS = 1_000_000
+STOCK_SOURCE_HZ = 60.0
+STOCK_P99_MS = 16.75
+STOCK_MIN_INTERVALS = 1000
 
 
 def load(path: Path) -> dict[int, dict]:
@@ -273,6 +276,7 @@ def summarize_source_acks(events: list[tuple[int, int]], first: int, last: int) 
     seen, repeats, longest = source_ack_intervals(events, first, last)
     gaps = [ns / NS_PER_MS for ns, _, _ in longest]
     n = len(longest)
+    span_ns = sum(ns for ns, _, _ in longest)
     return {
         'scope': 'application source acknowledgements; not physical scanout',
         'observed_sources': len(seen), 'repeated_ack_events': repeats,
@@ -280,6 +284,7 @@ def summarize_source_acks(events: list[tuple[int, int]], first: int, last: int) 
         'missing_sources': sorted(set(range(first, last + 1)) - seen),
         'both_endpoints_covered': first in seen and last in seen,
         'intervals': n, 'median_ms': statistics.median(gaps) if n else None,
+        'source_hz': n * 1e9 / span_ns if span_ns else None,
         'p95_ms': gaps[math.ceil(n*.95)-1] if n else None, 'p99_ms': gaps[math.ceil(n*.99)-1] if n else None,
         'p999_ms': gaps[math.ceil(n*.999)-1] if n else None,
         'max_ms': gaps[-1] if n else None, 'over_20_ms': sum(ms > 20 for ms in gaps),
@@ -411,6 +416,67 @@ def motion_budget(report: dict, expected_tokens: int, min_hz: float, p99_ms: flo
             'expected_source_tokens': expected_tokens}
 
 
+def stock_run_settings(path: Path) -> dict:
+    """Use the existing PLAYER probe receipt, not a filename claiming 'stock'."""
+    reasons = []
+    with zipfile.ZipFile(path) as archive:
+        receipts = [name for name in archive.namelist() if Path(name).name == 'public-probe.json']
+        if len(receipts) != 1:
+            return {'status': 'incomplete', 'reasons': ['one public-probe.json required'], 'settings': None}
+        run = json.loads(archive.read(receipts[0]))
+        with native_log(archive) as log:
+            text = log.read().decode('utf-8')
+    presentation = run.get('presentation_settings', {})
+    if (presentation.get('requested_cap') != 60 or presentation.get('requested_motion_hz') != 0 or
+            presentation.get('motion_grid_hz') != 0 or run.get('interpolation_hz', {}).get('planned') != 0):
+        reasons.append('60 Hz cap and disabled interpolation must be observed')
+    if run.get('speed_limiter') != 'enabled' or '[pace] PS2_NO_LIMIT is set:' in text:
+        reasons.append('normal simulation pacing required')
+    if run.get('audio_output', {}).get('requested') != 'normal':
+        reasons.append('normal audio required')
+    if run.get('hd_disabled') is not True or run.get('resource_pack') is not None:
+        reasons.append('original resources must be selected with --no-hd')
+    if run.get('renderer') != 'native' or run.get('exit_code') != 0 or run.get('evidence_error') or run.get('native_failure_lines'):
+        reasons.append('a successful native PLAYER probe required')
+    if any(run.get(key) for key in ('capture', 'presented_frames', 'motion_witness', 'scene_audit')):
+        reasons.append('timing must be recorded separately from visual readback and scene audit')
+    rasters = sorted(set(tuple(map(int, match)) for match in re.findall(
+        r'^\[video\] native PC scene: render (\d+)%, fitted (\d+)x(\d+), raster target (\d+)x(\d+)\r?$', text, re.M)))
+    if not rasters or any(row[0] < 100 for row in rasters) or '[video-live]' in text:
+        reasons.append('unchanged native raster at 100 percent or higher required')
+    settings = {
+        'raster': rasters, 'language': run.get('language'),
+        'gpu_backend': run.get('gpu_backend', {}).get('actual'),
+        'present_mode': run.get('surface_presentation', {}).get('actual_mode'),
+        'latency_hint': run.get('surface_presentation', {}).get('actual_latency_hint'),
+        'audio_driver': run.get('audio_output', {}).get('driver'),
+        'card_seed_sha256': run.get('qa_card_seed_sha256'),
+    }
+    if not settings['gpu_backend'] or not settings['present_mode'] or not settings['audio_driver']:
+        reasons.append('actual GPU, presentation and audio settings required')
+    return {'status': 'incomplete' if reasons else 'complete', 'reasons': reasons, 'settings': settings}
+
+
+def stock_source_budget(report: dict, runs: dict) -> dict:
+    reasons = []
+    if any(run['status'] != 'complete' for run in runs.values()):
+        reasons.append('stock run settings are incomplete')
+    if runs['before']['settings'] != runs['after']['settings']:
+        reasons.append('baseline and candidate run settings differ')
+    if report['intervals'] < STOCK_MIN_INTERVALS:
+        reasons.append(f'at least {STOCK_MIN_INTERVALS} source intervals required')
+    source = app_budget(report, p99_limit_ms=STOCK_P99_MS, require_complete_trace=True)
+    if reasons or source['status'] == 'incomplete':
+        status = 'incomplete'
+    elif source['status'] != 'passed' or report['source_hz'] < STOCK_SOURCE_HZ:
+        status = 'over_budget'
+    else:
+        status = 'passed'
+    return {'scope': 'original source application presents only; visual fidelity and scanout need separate validation',
+            'status': status, 'reasons': reasons, 'min_source_hz': STOCK_SOURCE_HZ,
+            'max_p99_ms': STOCK_P99_MS, 'min_intervals': STOCK_MIN_INTERVALS}
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--before', type=Path, required=True)
@@ -427,6 +493,8 @@ def main() -> int:
                    help='exit 1 if the candidate misses the application budget in any explicit range')
     p.add_argument('--require-source-p99', type=float, metavar='MS',
                    help='require complete source ACKs and P99 at or below MS in each explicit range')
+    p.add_argument('--require-stock-60', action='store_true',
+                   help='require matching stock PLAYER probes, >=60 original sources/s, P99 <=16.75 ms and >=1000 intervals')
     p.add_argument('--strict-20ms', action='store_true',
                    help='reject any source ACK interval above 20 ms, even if p99 passes')
     route_limit = p.add_mutually_exclusive_group()
@@ -440,6 +508,10 @@ def main() -> int:
                    help='inclusive expected source tokens for a strict route (not inferred from observed ACKs)')
     a = p.parse_args()
     route_bounds = None
+    if a.require_stock_60:
+        if a.require_source_p99 is not None or a.motion_presents or a.require_motion_budget is not None:
+            p.error('--require-stock-60 does not combine with a different source or motion budget')
+        a.require_source_p99 = STOCK_P99_MS
     require_source_p99 = a.require_source_p99 is not None
     source_budget_gate = a.require_source_budget or require_source_p99 or a.strict_20ms
     if require_source_p99 and (not math.isfinite(a.require_source_p99) or a.require_source_p99 <= 0):
@@ -500,6 +572,9 @@ def main() -> int:
               'sources': {label: {'path': str(path), 'sha256': hashlib.file_digest(path.open('rb'), 'sha256').hexdigest()}
                           for label, path in paths.items()},
               'ranges': {}}
+    stock_runs = {label: stock_run_settings(path) for label, path in paths.items()} if a.require_stock_60 else {}
+    if stock_runs:
+        result['stock_runs'] = stock_runs
     for name in ranges:
         first, last = map(int, name.split(':'))
         if not 1 <= first <= last or first not in before or last not in before:
@@ -524,6 +599,8 @@ def main() -> int:
                                   require_complete_trace=require_source_p99)
                 for label, report in reports.items()
             }
+            if stock_runs:
+                result['ranges'][name]['stock_budget'] = stock_source_budget(reports['after'], stock_runs)
         if traces:
             result['ranges'][name]['motion_presents'] = {
                 label: summarize_motion_presents(source, motion, first, last)
@@ -554,6 +631,8 @@ def main() -> int:
     print(json.dumps(result, ensure_ascii=False, indent=2))
     if route_bounds is not None:
         return int(result['source_ack_route']['after']['status'] != 'passed')
+    if stock_runs and any(window['stock_budget']['status'] != 'passed' for window in result['ranges'].values()):
+        return 1
     if a.require_motion_budget is not None and any(window['motion_budget']['status'] != 'passed'
                                                   for window in result['ranges'].values()):
         return 1

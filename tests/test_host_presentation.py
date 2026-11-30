@@ -182,9 +182,9 @@ int main() {
 #include <chrono>
 #include <cstdint>
 using namespace std::chrono_literals;
-std::uint64_t target{};
+std::chrono::nanoseconds target{};
 std::uint32_t ticket=9;
-bool wake_during_lookup=false;
+bool wake_during_lookup=false, waited_for_marker=false, precise_supported=true;
 namespace host_presentation {
 struct Clock {
     using duration=std::chrono::nanoseconds;
@@ -197,6 +197,11 @@ namespace hp = host_presentation;
 hp::Clock::time_point deadline{};
 namespace ps2 {
 std::uint32_t render_wake_ticket(){return ticket;}
+bool wait_render_deadline(hp::Clock::time_point at,std::uint32_t observed,bool held_marker) {
+    assert(observed==ticket);
+    target=at.time_since_epoch();waited_for_marker=held_marker;
+    return precise_supported;
+}
 namespace gs::gpu {
 hp::Clock::time_point scheduled_source_deadline() {
     if (wake_during_lookup) ++ticket;
@@ -204,16 +209,16 @@ hp::Clock::time_point scheduled_source_deadline() {
 }
 }
 }
-std::uint64_t SDL_GetPerformanceCounter(){return 50'000;}
-std::uint64_t SDL_GetPerformanceFrequency(){return 1'000'000;}
-void wait_until(std::uint64_t at){target=at;}
 ''' + helper + r'''
 int main(){
     deadline=hp::Clock::now()+1500us;
-    assert(wait_for_original_deadline(false,9) && target==51'500);
+    assert(wait_for_original_deadline(false,9) && target==101500us && !waited_for_marker);
     deadline=hp::Clock::now()+8ms;
     assert(!wait_for_original_deadline(false,9));
-    assert(wait_for_original_deadline(true,9) && target==52'000);
+    assert(wait_for_original_deadline(true,9) && target==102ms && waited_for_marker);
+    precise_supported=false;
+    assert(!wait_for_original_deadline(true,9));
+    precise_supported=true;
     deadline=hp::Clock::now();
     assert(!wait_for_original_deadline(true,9));
     deadline=hp::Clock::now()+1500us;

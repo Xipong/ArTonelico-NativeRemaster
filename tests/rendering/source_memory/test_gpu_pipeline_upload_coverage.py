@@ -19,7 +19,7 @@ def pipeline(tmp_path_factory):
     gpu = RUNTIME / "runtime/src/gs/gpu"
     binary = directory / "gpu-pipeline-coverage"
     flags = [
-        "-std=c++20", "-O2", "-ffp-contract=off", "-DPS2_GPU",
+        "-std=c++20", "-O2", "-ffp-contract=off", "-DPS2_GPU", "-DAT1_FIXTURE_REAL_QUEUE",
         "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
         "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
         "-Wno-missing-field-initializers", "-pthread"
@@ -32,7 +32,8 @@ def pipeline(tmp_path_factory):
         "-I" + str(RUNTIME / "runtime/include"), "-I" + str(RUNTIME / "engine/include"),
         "-I" + str(PROJECT / "native"), "-I" + str(WGPU / "include"),
         str(PROJECT / "tests/rendering/source_memory/gpu_pipeline_upload_coverage_cpu.cpp"),
-        str(gpu / "at1_hd_textures.cpp"), "-o", str(binary)
+        str(gpu / "at1_hd_textures.cpp"), str(RUNTIME / "runtime/src/gs/queue.cpp"),
+        "-o", str(binary)
     ], check=True, timeout=180)
     return binary
 

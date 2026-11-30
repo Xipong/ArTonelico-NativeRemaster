@@ -12,9 +12,6 @@
 constexpr std::uint32_t kMemorySize = 4u << 20, kClutSlots = 2048;
 std::uint8_t g_memory[kMemorySize];
 std::vector<std::uint32_t> g_swizzle;
-// The producer's source-identity gate is always on in PLAYER; allow the
-// original disabled-identity control when exercising the extracted predicate.
-bool g_source_identity = true;
 // Fake only the external owners; keep the production certificate and its checks.
 struct PaletteOwner {
     bool on = false;
@@ -41,8 +38,8 @@ std::uint32_t random_word() {
     x ^= x << 13; x ^= x >> 17; x ^= x << 5; return x;
 }
 void reset() {
-    g_id = {}; g_id.slot.resize(kClutSlots);
-    everything_fresh(); g_current_clut = {}; g_batch = {};
+    g_source_writes = {};
+    reset_source_writes(); g_current_clut = {}; g_batch = {};
     g_clut_slot = 0;
 }
 using Upload = std::array<std::uint32_t, 11>;
@@ -53,11 +50,10 @@ void apply_upload(const Upload& r, std::uint32_t seed) {
         write_pixel(r[2], r[0], r[1], (r[3] + n % r[5]) & 2047,
                     (r[4] + n / r[5]) & 2047, seed + k * 0x1020305u);
     }
-    id_upload(r.data(), seed); ++uploads;
+    stamp_upload(r.data()); ++uploads;
 }
 void upload_oracle() {
     std::vector<std::uint8_t> before(kMemorySize);
-    std::array<std::uint64_t, 16384> ids;
     for (auto psm : {PSMCT32, PSMCT24, PSMCT16, PSMCT16S, PSMZ32, PSMZ24,
                      PSMZ16, PSMZ16S, PSMT8, PSMT4, PSMT8H, PSMT4HL, PSMT4HH}) {
         for (unsigned iteration = 0; iteration < 24; ++iteration) {
@@ -67,25 +63,43 @@ void upload_oracle() {
             Upload r{bp, 2, psm, iteration == 23 ? 2047u : random_word() % 80,
                      iteration == 22 ? 2047u : random_word() % 80, rrw, done, 1 + random_word() % 1024, 0, 0, bits_per_pixel(psm)};
             std::memcpy(before.data(), g_memory, kMemorySize);
-            for (unsigned b = 0; b < ids.size(); ++b) { bool drawn = false; ids[b] = block_id(b, drawn); }
+            const auto previous = g_source_writes.touched;
             apply_upload(r, random_word());
-            for (unsigned b = 0; b < ids.size(); ++b) {
-                bool drawn = false;
+            for (unsigned b = 0; b < kMemorySize / 256; ++b) {
                 const bool changed = std::memcmp(before.data() + b * 256, g_memory + b * 256, 256) != 0;
-                require(!changed || block_id(b, drawn) != ids[b], "changed VRAM bytes retained stale block identity");
-                if (changed) { ++changed_blocks; require(g_id.touched[b >> 5] != 0, "changed page not stamped"); }
+                require(!changed || g_source_writes.touched[b >> 5] > previous[b >> 5], "changed VRAM bytes retained stale page epoch");
+                if (changed) ++changed_blocks;
             }
         }
     }
-    // Full overwrite is content-identical; partial word writes retain history.
+    // Real writes always advance their destination epoch, even when their
+    // payload bytes repeat after a draw. Resident no-write reuse is decided
+    // upstream against this epoch and the byte-checked upload cache.
     for (auto psm : {PSMCT32, PSMCT24, PSMT8H, PSMT4HL, PSMT4HH}) {
         reset();
         Upload r{0, 1, psm, 0, 0, 8, 0, 64, 0, 0, bits_per_pixel(psm)};
-        apply_upload(r, 97); bool drawn = false; const auto original = block_id(0, drawn);
-        stamp_pages({0, 8192}, true); std::memset(g_memory, 0xa5, 8192);
-        apply_upload(r, 97); const auto after = block_id(0, drawn);
-        require((after == original) == (psm == PSMCT32), "partial write forgot preserved bits or full upload failed reuse");
+        apply_upload(r, 97); const auto original = g_source_writes.touched[0];
+        stamp_pages({0, 8192}); std::memset(g_memory, 0xa5, 8192);
+        const auto after_draw = g_source_writes.touched[0];
+        require(after_draw > original, "changed page not stamped");
+        apply_upload(r, 97);
+        require(g_source_writes.touched[0] > after_draw, "repeated upload forgot intervening draw");
     }
+    // Physical wrap must retain unrelated pages.
+    // Empty transfers must not revoke any producer certificate.
+    reset();
+    const auto before_empty = g_source_writes.touched;
+    const auto empty_epoch = g_source_writes.seq;
+    stamp_upload(Upload{0, 1, PSMCT32, 0, 0, 0, 0, 1}.data());
+    stamp_upload(Upload{0, 1, PSMCT32, 0, 0, 8, 0, 0}.data());
+    require(g_source_writes.touched == before_empty && g_source_writes.seq == empty_epoch,
+            "empty transfer invalidated source pages");
+    apply_upload({16383, 1, PSMCT32, 0, 0, 16, 0, 256, 0, 0, 32}, 11);
+    require(g_source_writes.touched[511] > empty_epoch && g_source_writes.touched[0] > empty_epoch,
+            "unaligned physical wrap missed a written page");
+    for (unsigned page = 1; page < 511; ++page)
+        require(g_source_writes.touched[page] == before_empty[page], "small upload invalidated unrelated page");
+
 }
 void clut_oracle() {
     for (auto psm : {PSMCT32, PSMCT16, PSMCT16S})
@@ -112,9 +126,9 @@ void clut_oracle() {
         for (unsigned i = 0; i < g_current_clut.count; ++i) {
             const auto page = g_current_clut.pages[i];
             remember_current_clut(r.data(), false);
-            const auto previous_stamp = g_id.touched[page];
-            stamp_pages({std::uint64_t(page) * 8192 + kMemorySize, std::uint64_t(page) * 8192 + kMemorySize + 1}, true);
-            require(g_id.touched[page] > previous_stamp, "changed page not stamped");
+            const auto previous_stamp = g_source_writes.touched[page];
+            stamp_pages({std::uint64_t(page) * 8192 + kMemorySize, std::uint64_t(page) * 8192 + kMemorySize + 1});
+            require(g_source_writes.touched[page] > previous_stamp, "changed page not stamped");
             require(!current_clut_reusable(r.data()), "wrapped draw/copy invalidation ignored");
             remember_current_clut(r.data(), false);
             g_batch = {}; g_batch.prims.push_back(1); g_batch.fbp = page * 32;
@@ -129,12 +143,11 @@ void clut_oracle() {
         bool unrelated = false;
         for (unsigned p = 0; p < 512 && !unrelated; ++p) {
             if (std::find(g_current_clut.pages.begin(), g_current_clut.pages.begin()+g_current_clut.count, p) != g_current_clut.pages.begin()+g_current_clut.count) continue;
-            stamp_pages({p*8192ull, p*8192ull+1}, false);
+            stamp_pages({p*8192ull, p*8192ull+1});
             require(current_clut_reusable(r.data()), "unrelated page needlessly invalidated palette"); unrelated = true;
         }
         g_hd.on = true; require(!current_clut_reusable(r.data()), "unsupported VRAM owner accepted"); g_hd.on = false;
-        g_source_identity = false; require(!current_clut_reusable(r.data()), "disabled source identities accepted certificate"); g_source_identity = true;
-        everything_fresh(); require(!current_clut_reusable(r.data()), "savestate invalidation ignored");
+        reset_source_writes(); require(!current_clut_reusable(r.data()), "savestate invalidation ignored");
         ++clut_cases;
     }
 }
@@ -173,24 +186,10 @@ void clut_observation_oracle() {
     require(!current_clut_source_unchanged(r.data()), "observer accepted stale palette after CT24 alias upload");
     g_hd = {}; g_battle_probe = {};
 }
-void palette_inheritance() {
-    for (unsigned csm : {0u, 1u}) for (unsigned eight : {0u, 1u}) for (unsigned csa = 0; csa < 32; ++csa) {
-        reset();
-        for (unsigned g = 0; g < 32; ++g) g_id.slot[0][g] = 100 + g;
-        const auto before = g_id.slot[0];
-        std::uint32_t r[]{0, 1, 0, PSMCT32, csm, csa, eight, 1, 0, 0};
-        id_clut(r);
-        for (unsigned g = 0; g < 32; ++g) {
-            const bool changed = csm ? ((g + 32 - csa) % 32 < (eight ? 16u : 1u)) : eight ? g < 16 : g == (csa & 15);
-            require((g_id.slot[1][g] != before[g]) == changed, "CLUT inheritance or wrap mismatch");
-        }
-        require(g_id.slot[0] == before, "palette load mutated historical slot");
-    }
-}
 int main() {
     try {
         build_tables(); swizzle_tables(g_swizzle); reset();
-        upload_oracle(); clut_oracle(); palette_inheritance(); clut_observation_oracle();
+        upload_oracle(); clut_oracle(); clut_observation_oracle();
         std::printf("{\"checks\":%llu,\"changed_blocks\":%llu,\"uploads\":%llu,\"clut_cases\":%llu}\n",
             (unsigned long long)checks, (unsigned long long)changed_blocks, (unsigned long long)uploads, (unsigned long long)clut_cases);
     } catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return 1; }

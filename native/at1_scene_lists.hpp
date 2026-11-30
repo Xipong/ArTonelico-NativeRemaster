@@ -189,7 +189,9 @@ inline std::shared_ptr<const scene_source::WorldGeometry> floor_geometry(unsigne
             for(unsigned i=0;i<geometry.count;++i) {
                 auto &vertex=geometry.vertices[i];
                 vertex.local=read.template operator()<scene_source::Vector>(160+16*i);
-                vertex.uv=read.template operator()<std::array<float,2>>(16*i);
+                const auto stq=read.template operator()<scene_source::Vector>(16*i);
+                vertex.uv={stq[0],stq[1]};
+                vertex.q=stq[2];vertex.uv_w=stq[3];
                 vertex.rgba=0x80808080u;
             }
             return true;
@@ -212,6 +214,46 @@ inline void begin_floor_draw(const Cpu &c,unsigned record,unsigned context) {
         std::uint32_t value;std::memcpy(&value,reinterpret_cast<const std::uint8_t *>(camera)+4*i,4);
         st32(sp+64+4*i,value);
     }
+    // Snapshot the original clip arguments before material callbacks can
+    // yield. The guest continuation owns the values, never RAM pointers.
+    const auto count=ld32(sp+836),origins=ld32(sp+832),normals=c.r[30].w[0];
+    if (count>scene_source::floor_clip_capacity ||
+        (count && (!field_camera::span(origins,count*16) || !field_camera::span(normals,count*16))))
+        throw std::runtime_error("Invalid authored floor clipping planes");
+    std::array<scene_source::Vector,scene_source::floor_clip_capacity> points{},directions{};
+    for (unsigned i=0;i<count;++i) {
+        std::memcpy(points[i].data(),PS2_RAM+origins+i*16,16);
+        std::memcpy(directions[i].data(),PS2_RAM+normals+i*16,16);
+        if (!scene_source::finite(points[i]) || !scene_source::finite(directions[i]))
+            throw std::runtime_error("Invalid authored floor clipping plane");
+    }
+    // Widen only the structurally authenticated camera side-plane pair.
+    // Preserve all other authored planes, including the depth plane.
+    const auto scale=::at1::camera::active_x_scale();
+    const auto xyz=[](const auto &v) {return std::array<double,3>{v[0],v[1],v[2]};};
+    const auto dot=[](const auto &a,const auto &b) {
+        return double(a[0])*b[0]+double(a[1])*b[1]+double(a[2])*b[2];
+    };
+    const auto unit=[&](const auto &v) {const auto n=dot(v,v);return n>.99 && n<1.01;};
+    if (count==4 && scale<1.f && c.r[31].d[0]==0x15b7d4u &&
+        origins==context+1024 && normals==context+1088 && points[0]==points[1] &&
+        unit(directions[0]) && unit(directions[1]) &&
+        dot(directions[0],directions[1])>-.84 && dot(directions[0],directions[1])<-.80) {
+        const auto left=xyz(directions[0]),right=xyz(directions[1]);
+        const auto a=at1_widescreen::scene_cull::widened_normal(left,right,scale);
+        const auto b=at1_widescreen::scene_cull::widened_normal(right,left,scale);
+        for (unsigned j=0;j<3;++j) {directions[0][j]=float(a[j]);directions[1][j]=float(b[j]);}
+        if (points[0]==points[3] && unit(directions[2]) && unit(directions[3]) &&
+            std::abs(dot(directions[3],directions[2])-224./std::hypot(1024.,224.))<.005) {
+            const auto bottom=at1_widescreen::scene_cull::widened_bottom_normal(xyz(directions[3]),xyz(directions[2]));
+            for (unsigned j=0;j<3;++j) directions[3][j]=float(bottom[j]);
+        }
+    }
+    st32(sp+304,count);
+    for (unsigned i=0;i<count;++i) {
+        auto plane=directions[i];plane[3]=float(-dot(plane,points[i]));
+        for (unsigned j=0;j<4;++j) st32(sp+320+i*16+j*4,std::bit_cast<std::uint32_t>(plane[j]));
+    }
 }
 inline scene_source::WorldDraw floor_draw(const Cpu &c,unsigned record) {
     scene_source::WorldDraw draw;
@@ -223,6 +265,9 @@ inline scene_source::WorldDraw floor_draw(const Cpu &c,unsigned record) {
     std::memcpy(draw.model.data(),PS2_RAM+c.r[29].w[0],sizeof draw.model);
     draw.frame=draw.source.camera.sample;draw.source.anchor={0,0,0,1};
     draw.space=scene_source::WorldSpace::world;draw.tint=0;
+    draw.floor_plane_count=ld32(c.r[29].w[0]+304);
+    if (draw.floor_plane_count>draw.floor_planes.size()) throw std::runtime_error("Invalid saved floor clipping planes");
+    std::memcpy(draw.floor_planes.data(),PS2_RAM+c.r[29].w[0]+320,draw.floor_plane_count*16);
     for(unsigned i=0;i<4;++i)draw.tint|=(ld32(record+4*i)&255u)<<(8*i);
     return draw;
 }

@@ -19,6 +19,7 @@ Role& role(){throw std::runtime_error("unexpected queue role");}
 void post(Type,unsigned,unsigned,const void*,unsigned){throw std::runtime_error("unexpected queue post");}
 Ring& outbox(){throw std::runtime_error("unexpected queue outbox");}
 void wait(std::atomic<unsigned>&,unsigned){throw std::runtime_error("unexpected queue wait");}
+void notify(std::atomic<unsigned>&){throw std::runtime_error("unexpected queue notify");}
 }
 namespace ps2::gif {bool native_ui_render_ready(){throw std::runtime_error("unexpected native UI");}bool native_packet_render_ready(){throw std::runtime_error("unexpected native packet");}bool native_ui_transfer_ready(){throw std::runtime_error("unexpected native UI transfer");}}
 namespace ps2::at1_system_menu {bool rasterize_pc_glyph(char32_t,at1::native_ui::Glyph&){throw std::runtime_error("unexpected native glyph");}}

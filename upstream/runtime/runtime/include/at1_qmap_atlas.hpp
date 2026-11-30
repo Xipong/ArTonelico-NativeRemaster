@@ -225,9 +225,21 @@ submit: {
         const auto slot=ld32(sp);
         draw.instance=(0x51ull<<56)|(std::uint64_t(context&0x1ffffffu)<<25)|(slot ? slot : data);
         draw.geometry=world_geometry<Kind>(data);
+        // The descriptor alone does not certify atlas ownership: the
+        // old packet proof checked all authored UV corners. Do not clamp
+        // mirrored, offset or arbitrary UV charts to a guessed cell.
         if(const auto owner=source(slot,data,rectangle,Kind==1 ? 0 : Kind))
-            if(const auto cell=source_cell(*owner))
-                draw.atlas_cell=std::array{cell->left,cell->top,cell->right,cell->bottom};
+            if(const auto cell=source_cell(*owner); cell && draw.geometry) {
+                bool exact=true;
+                for (unsigned i=0;i<draw.geometry->count;++i) {
+                    const auto &uv=draw.geometry->vertices[i].uv;
+                    const bool right=rectangle ? i!=0 : (i&1)!=0;
+                    const bool bottom=rectangle ? i!=0 : (i&2)!=0;
+                    exact &= uv[0]==float(right ? cell->right+1 : cell->left) &&
+                             uv[1]==float(bottom ? cell->bottom+1 : cell->top);
+                }
+                if (exact) draw.atlas_cell=std::array{cell->left,cell->top,cell->right,cell->bottom};
+            }
         draw.lifetime=at1_geometry::world_resources.lifetime(data);draw.frame=camera->sample;
         draw.source.version=scene_source::qmap_version;
         draw.source.kind=rectangle ? scene_source::qmap_rectangle : scene_source::qmap_quad;

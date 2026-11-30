@@ -27,7 +27,7 @@ class GPUUploadBatchCPU(unittest.TestCase):
         if not out:
             raise RuntimeError('Run through scripts/agent-storage: AGENT_OUT_DIR required')
         cls.binary = Path(out) / 'gpu-upload-batch-cpu'
-        flags = ['-std=c++20', '-O1', '-g', '-ffp-contract=off', '-DPS2_GPU',
+        flags = ['-std=c++20', '-O1', '-g', '-ffp-contract=off', '-DPS2_GPU', '-DAT1_FIXTURE_REAL_QUEUE',
                  '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                  '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
                  '-Wno-missing-field-initializers', '-pthread']
@@ -38,6 +38,7 @@ class GPUUploadBatchCPU(unittest.TestCase):
                '-I' + str(RUNTIME / 'engine/include'), '-I' + str(PROJECT / 'native'),
                '-I' + str(WGPU / 'include'), str(PROJECT / 'tests/gpu_upload_batch_cpu.cpp'),
                str(RUNTIME / 'runtime/src/gs/gpu/at1_hd_textures.cpp'),
+               str(RUNTIME / 'runtime/src/gs/queue.cpp'),
                '-o', str(cls.binary)]
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
         if proc.returncode:

@@ -155,6 +155,19 @@ with interpolation off and use `--source-acks --range FIRST:LAST
 --require-source-p99 16.75`. The candidate needs one ACK per expected
 source, a complete journal and P99 at or below 16.75 ms.
 
+For the combined **60 original sources/s and p99 ≤ 16.75 ms** gate, use
+`--source-acks --range FIRST:LAST --require-stock-60` on the base/candidate
+`public-probe.zip` archives. Select at least 1000 intervals. This additionally
+requires observed 60 Hz settings, interpolation off, normal audio and pacing,
+original resources (`--no-hd`), a matching raster at 100% or higher, matching
+backend/presentation/audio settings and a complete successful probe. Readback
+and scene-audit runs cannot satisfy this timing gate. All original tokens must
+be acknowledged; repeats and interpolated pictures earn no throughput credit.
+The measured source rate is checked separately from its percentile: a smooth
+59.7 Hz run does not pass as 60 Hz. Existing audio steering remains unchanged,
+so a slower source cadence remains a visible failure. A passed timing gate
+does not establish visual equivalence or physical display cadence.
+
 On Windows, test FreeSync separately within the monitor's reported range.
 Use DX12 with the Immediate present mode and borderless fullscreen. Verify
 the selected mode and tearing flags in a PresentMon capture, then confirm

@@ -19,8 +19,15 @@ struct Page {
 // and descriptor watches are ready before RAM is installed on cold boot.
 inline constinit std::array<Page,count> pages=[] {
     std::array<Page,count> flags{};
-    for(unsigned page=0;page<count;++page)
-        if(source_memory_revision::watches_page(page))flags[page].flags=source;
+    const auto mark=[&](source_memory_revision::Range span) {
+        for(unsigned page=span.begin>>shift,last=(span.end-1)>>shift;page<=last;++page)
+            flags[page].flags=source;
+    };
+    // Stamp the few bound ranges once; an all-pages/all-ranges search also
+    // needlessly exhausts Clang's default constant-evaluation budget.
+    for(const auto range:source_memory_revision::code_ranges)mark(range.span);
+    for(const auto range:source_memory_revision::data_ranges)mark(range.span);
+    for(const auto table:source_memory_revision::descriptor_tables)mark(table.span());
     return flags;
 }();
 inline std::uint8_t load(unsigned page) noexcept {

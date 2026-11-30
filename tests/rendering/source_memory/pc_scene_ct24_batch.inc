@@ -12,6 +12,12 @@
 #include <string_view>
 #include <vector>
 
+// Static scene streams retain this callback from gs.cpp, but the coverage
+// oracle never submits scene work or starts a queue. Detect accidental use.
+namespace ps2::gs::queue {
+void notify(std::atomic<std::uint32_t> &) { std::abort(); }
+}
+
 struct WGPUBufferImpl {
     std::vector<std::uint32_t> words;
 };

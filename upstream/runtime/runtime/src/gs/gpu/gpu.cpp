@@ -1616,7 +1616,6 @@ struct CacheEntry {
     std::uint32_t offset, words;
     std::size_t bytes;
     std::uint64_t used;
-    std::uint64_t uid;  // a number no other entry ever had: two uploads that find the same entry uploaded the same bytes (the decode cache's identities)
     std::array<std::uint32_t,10> destination{};
     std::uint64_t written_after{};
     std::uint64_t hd_lifetime{}, battle_lifetime{};
@@ -1637,7 +1636,6 @@ struct Rgb24ScratchPlan {
     std::array<unsigned,28> uploads{};
     unsigned count{};
 } g_rgb24_scratch_plan;
-std::uint64_t g_cache_uids = 0, g_cache_uid = 0;  // entries made so far; the uid of the entry the last cache_find / cache_insert gave
 CacheEntry *g_cache_entry = nullptr;
 // Inserts advance through the ring contiguously. Entries used by this submit
 // cannot be evicted, so at most one wrap (two dirty spans) fits before submit.
@@ -1680,7 +1678,6 @@ bool cache_find(std::uint64_t key, const std::uint8_t *bytes, std::size_t n, std
         if (e.bytes != n || std::memcmp(g_cache_copy.data() + e.offset, bytes, n) != 0) continue;
         e.used = g_serial;
         offset = e.offset;
-        g_cache_uid = e.uid;
         g_cache_entry = &e;
         return true;
     }
@@ -1721,8 +1718,7 @@ bool cache_insert(std::uint64_t key, const std::uint8_t *bytes, std::size_t n, s
     const std::uint64_t lo = static_cast<std::uint64_t>(offset) * 4, hi = static_cast<std::uint64_t>(offset + words) * 4;
     Range &dirty = g_cache_dirty[0].lo == ~0ull || g_cache_dirty[0].hi == lo ? g_cache_dirty[0] : g_cache_dirty[1];
     dirty.add(lo, hi);
-    g_cache_ring.push_back({key, offset, words, n, g_serial, ++g_cache_uids});
-    g_cache_uid = g_cache_uids;
+    g_cache_ring.push_back({key, offset, words, n, g_serial});
     g_cache_entry = &g_cache_ring.back();
     g_cache_index.emplace(key, &g_cache_ring.back());
     g_cache_head += words;
@@ -1860,50 +1856,24 @@ bool rendered(const Range &r) {
     return false;
 }
 
-// Source upload and palette identities serve native material provenance.
-constexpr bool g_source_identity = true;
-
 void fmt_words(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uint32_t *out);
 #include "at1_hd_gpu.inc"
 
-std::uint64_t mix64(std::uint64_t a, std::uint64_t b) {
-    std::uint64_t z = a ^ (b + 0x9E3779B97F4A7C15ull + (a << 6) + (a >> 2));
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
-    return z ^ (z >> 31);
-}
+// Producer-side write epochs only certify resident uploads and palette reuse.
+// Native decoded textures own their packed and latched versions at the ordered
+// encoder boundary (native_texture_versions.hpp); no content hashes live here.
+struct SourceWrites {
+    std::array<std::uint64_t, 512> touched{};
+    std::uint64_t seq{};
+} g_source_writes;
 
-struct Identities {
-    std::uint64_t block[16384] = {}, block_seq[16384] = {};  // a block's own number and when it was set
-    std::uint64_t page[512] = {}, page_seq[512] = {};        // a page's number and when it was set: newer than a block's own, it is the block's
-    std::uint64_t touched[512] = {};                         // the last write of any kind into the page
-    std::uint64_t block_write[512] = {};                     // the last write of a block's own number in the page
-    bool page_drawn[512] = {};
-    std::uint64_t seq = 0, fresh = 0;
-    std::vector<std::array<std::uint64_t, 32>> slot;  // palette slots: the number of each group of 16 entries
-} g_id;
-
-std::uint64_t fresh_id() { return mix64(0xF7E5Bull, ++g_id.fresh) | 1; }
-
-inline std::uint64_t block_id(std::uint32_t b, bool &drawn) {
-    const std::uint32_t p = b >> 5;
-    if (g_id.page_seq[p] > g_id.block_seq[b]) {
-        drawn = drawn || g_id.page_drawn[p];
-        return mix64(g_id.page[p], b);
-    }
-    return g_id.block[b];
-}
-
-// Every page the bytes lo .. hi - 1 lie in gets a new number.
-void stamp_pages(const Range &r, bool drawn) {
+// Every physical page the bytes lo .. hi - 1 lie in gets the next write epoch.
+void stamp_pages(const Range &r) {
     if (r.hi <= r.lo) return;
+    const auto seq = ++g_source_writes.seq;
     const std::uint64_t first = r.lo >> 13, last = (r.hi - 1) >> 13;
-    for (std::uint64_t q = first; q <= last && q - first < 512; ++q) {
-        const std::uint32_t p = static_cast<std::uint32_t>(q & 511u);
-        g_id.page[p] = fresh_id();
-        g_id.page_seq[p] = g_id.touched[p] = ++g_id.seq;
-        g_id.page_drawn[p] = drawn;
-    }
+    for (std::uint64_t q = first; q <= last && q - first < 512; ++q)
+        g_source_writes.touched[q & 511u] = seq;
 }
 
 // The blocks of the rectangle x0..x1, y0..y1 of a format (fmt_words `f`), one call per block-sized cell: fn(block, cell x0, y0, x1, y1). A block of
@@ -1928,72 +1898,24 @@ void scene_rgb_completed_image(const Image &im) {
     });
 }
 
-void everything_fresh() {
-    stamp_pages(Range{0, kMemorySize}, false);
-    for (auto &s : g_id.slot)
-        for (auto &g : s) g = fresh_id();
-}
-
-// A host-to-local upload (`rec` as queue_upload builds it: dbp, dbw, dpsm, dsax, dsay, rrw, done, pixels, offset, lead bits, bits per pixel) of
-// bytes whose number is `content`.
-void id_upload(const std::uint32_t *rec, std::uint64_t content) {
-    const std::uint32_t rrw = rec[5], done = rec[6], pixels = rec[7], psm = rec[2];
+// Keep the producer's exact swizzle-block footprint for reuse certificates.
+// The payload and per-block content hashes had no native consumer; each real
+// write needs only the epoch of the physical pages it can change.
+void stamp_upload(const std::uint32_t *rec) {
+    const std::uint32_t rrw = rec[5], done = rec[6], pixels = rec[7];
     if (!rrw || !pixels) return;
-    const std::uint32_t x0 = rec[3], x1 = rec[3] + rrw - 1, y0 = rec[4] + done / rrw, y1 = rec[4] + (done + pixels - 1) / rrw;
-    if (x1 > 2047 || y1 > 2047) {  // wraps around the 2048 x 2048 space: not followed, everything counts as written
-        everything_fresh();
+    const std::uint32_t x0 = rec[3], x1 = rec[3] + rrw - 1;
+    const std::uint32_t y0 = rec[4] + done / rrw, y1 = rec[4] + (done + pixels - 1) / rrw;
+    if (x1 > 2047 || y1 > 2047) {
+        stamp_pages(Range{0, kMemorySize});
         return;
     }
-    const std::uint32_t full0 = rec[4] + (done + rrw - 1) / rrw, full_end = rec[4] + (done + pixels) / rrw;  // the rows written whole
-    const bool whole_words = psm != 0x01 && psm != 0x31 && psm != 0x1B && psm != 0x24 && psm != 0x2C;
-    std::uint64_t chunk = mix64(content, 0x0B10Cull);
-    for (int k : {0, 1, 2, 3, 4, 5, 6, 7, 9}) chunk = mix64(chunk, rec[k]);
-    chunk = mix64(chunk, rec[10] & 0x7FFFFFFFu);
-    std::uint32_t f[5];
-    fmt_words(psm, rec[0], rec[1], f);
-    for_cells(f, x0, y0, x1, y1, [&](std::uint32_t b, std::uint32_t cx0, std::uint32_t cy0, std::uint32_t cx1, std::uint32_t cy1) {
-        const bool full = whole_words && cx0 >= x0 && cx1 <= x1 && cy0 >= full0 && cy1 < full_end;
-        bool drawn = false;
-        g_id.block[b] = (full ? mix64(chunk, b) : mix64(mix64(block_id(b, drawn), chunk), b)) | 1;
-        g_id.block_seq[b] = ++g_id.seq;
-        g_id.touched[b >> 5] = g_id.block_write[b >> 5] = g_id.seq;
+    const auto seq = ++g_source_writes.seq;
+    std::uint32_t format[5];
+    fmt_words(rec[2], rec[0], rec[1], format);
+    for_cells(format, x0, y0, x1, y1, [&](std::uint32_t block, auto, auto, auto, auto) {
+        g_source_writes.touched[block >> 5] = seq;
     });
-}
-
-std::uint64_t bytes_id(const std::uint8_t *p, std::size_t n) {
-    std::uint64_t h = mix64(0xB17E5ull, n), v;
-    std::size_t i = 0;
-    for (; i + 8 <= n; i += 8) {
-        std::memcpy(&v, p + i, 8);
-        h = mix64(h, v);
-    }
-    v = 0;
-    std::memcpy(&v, p + i, n - i);
-    return mix64(h, v) | 1;
-}
-
-// A palette load (`rec` as load_clut builds it: from slot, to slot, cbp, cpsm, csm, csa, 8-bit, cbw, cou, cov), as the load program in source_memory.wgsl does it.
-void id_clut(const std::uint32_t *rec) {
-    const std::uint32_t cpsm = rec[3], csm = rec[4], csa = rec[5], entries = rec[6] ? 256u : 16u;
-    std::uint64_t h = 0xC1u;
-    for (int k = 2; k < 10; ++k) h = mix64(h, rec[k]);
-    std::uint32_t f[5];
-    fmt_words(cpsm, rec[2], csm ? rec[7] : 1u, f);
-    const auto fold = [&](std::uint32_t b, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {
-        bool drawn = false;
-        h = mix64(h, block_id(b, drawn));
-    };
-    if (csm) for_cells(f, rec[8] * 16, rec[9], rec[8] * 16 + entries - 1, rec[9], fold);
-    else if (entries == 256) for_cells(f, 0, 0, 15, 15, fold);
-    else for_cells(f, 0, 0, 7, 1, fold);
-    h |= 1;
-    std::array<std::uint64_t, 32> next = g_id.slot[rec[0] % kClutSlots];
-    if (csm)
-        for (std::uint32_t g = 0; g < entries / 16; ++g) next[(csa + g) & 31u] = mix64(h, g);
-    else if (entries == 256)
-        for (std::uint32_t g = 0; g < 16; ++g) next[g] = mix64(h, g);
-    else next[csa & 15u] = h;
-    g_id.slot[rec[1] % kClutSlots] = next;
 }
 
 // One certificate for the CURRENT raw slot, not a content-hash palette cache.
@@ -2025,7 +1947,7 @@ bool observe_locale_clut() {
 }
 
 bool clut_source_trackable(const std::uint32_t *rec) {
-    return g_source_identity && !g_swizzle.empty() &&
+    return !g_swizzle.empty() &&
            (rec[3] == PSMCT32 || rec[3] == PSMCT16 || rec[3] == PSMCT16S);
 }
 
@@ -2044,7 +1966,7 @@ bool clut_pages_unchanged(std::span<const std::uint16_t> pages_read, std::uint64
     for (const auto p : pages_read) {
         // Upload/copy/flushed-draw/state writes are already stamped. An OPEN
         // batch is not: reject its possible writes before avoiding queue_pre.
-        if (g_id.touched[p] > seq || contains_page(fb, p) || contains_page(z, p)) return false;
+        if (g_source_writes.touched[p] > seq || contains_page(fb, p) || contains_page(z, p)) return false;
     }
     return true;
 }
@@ -2070,7 +1992,7 @@ void remember_current_clut(const std::uint32_t *rec, bool observe) {
         m.battle = g_battle_probe.palette_observation();
     }
     std::copy(rec + 2, rec + 10, m.source.begin());
-    m.slot = rec[1]; m.seq = g_id.seq; m.count = 0;
+    m.slot = rec[1]; m.seq = g_source_writes.seq; m.count = 0;
     std::uint32_t f[5];
     fmt_words(rec[3], rec[2], rec[4] ? rec[7] : 1u, f);
     const auto visit = [&](std::uint32_t block, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {
@@ -2079,7 +2001,7 @@ void remember_current_clut(const std::uint32_t *rec, bool observe) {
         if (m.count == m.pages.size()) { m.valid = false; return; }
         m.pages[m.count++] = p;
     };
-    // Same source cells as id_clut / WGSL clut_read, not just CBP's page.
+    // Same source cells as WGSL clut_read, not just CBP's page.
     const auto entries = rec[6] ? 256u : 16u;
     if (rec[4]) for_cells(f, rec[8] * 16, rec[9], rec[8] * 16 + entries - 1, rec[9], visit);
     else if (rec[6]) for_cells(f, 0, 0, 15, 15, visit);
@@ -2115,7 +2037,7 @@ NativeClutLatch &native_clut_latch(std::uint32_t cbp) {
 
 void remember_native_clut(std::uint32_t cbp, std::uint32_t slot) {
     auto &l = native_clut_latch(cbp);
-    l = {g_serial, g_clut_inheritance, g_id.seq, cbp, slot};
+    l = {g_serial, g_clut_inheritance, g_source_writes.seq, cbp, slot};
     std::uint32_t f[5];
     fmt_words(PSMCT32, cbp, 1, f);
     for_cells(f, 0, 0, 15, 15, [&](std::uint32_t block, auto, auto, auto, auto) {
@@ -2127,10 +2049,9 @@ void remember_native_clut(std::uint32_t cbp, std::uint32_t slot) {
     l.battle = l.shadow(g_battle_probe);
 }
 
-// The palette groups a set-up's texture reads (convert in source_memory.wgsl): 0 to 255 for 8-bit indices, the 16 entries at CSA for 4-bit ones.
-void reset_source_identities() {
-    if (g_id.slot.empty()) g_id.slot.assign(kClutSlots, {});
-    everything_fresh();
+// A replaced memory allocation or loaded state invalidates every certificate.
+void reset_source_writes() {
+    stamp_pages(Range{0, kMemorySize});
 }
 
 std::uint32_t mip_top_of(const std::uint32_t *mip);
@@ -2614,10 +2535,9 @@ void flush_batch() {
     if (b.zwrite) hd_written(pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy), b.zpsm);
     mark_rendered(pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy));
     if (b.zwrite) mark_rendered(pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy));
-    if (g_source_identity) {  // source material identities advance after this batch's readers
-        stamp_pages(pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy), true);
-        if (b.zwrite) stamp_pages(pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy), true);
-    }
+    // Reuse certificates advance after this batch's readers.
+    stamp_pages(pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy));
+    if (b.zwrite) stamp_pages(pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy));
 
     b.prims.commit();
     reset_batch();
@@ -2860,7 +2780,7 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
         rec[0],rec[1],rec[2],rec[3],rec[4],rec[5],rec[6],rec[7],rec[9],rec[10]&0x7fffffffu};
     hd_bind_sources();
     if (resident && g_pc_scene && !im.authored_scratch && op.rect_unaliased &&
-        resident->written_after && resident->written_after<=g_id.seq && resident->destination==destination &&
+        resident->written_after && resident->written_after<=g_source_writes.seq && resident->destination==destination &&
         resident->hd_lifetime==g_hd.palette_lifetime() && resident->battle_lifetime==g_battle_probe.palette_lifetime()) {
         if (batch_conflict(op.range,false)) emit_all();
         bool unchanged=!rendered(op.range);
@@ -2868,7 +2788,7 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
         hw::texture_import::write_upload(written,op.rec,pw,ph);
         unchanged=unchanged && (!hw::has_dirty_surfaces() || !hw::dirty_surfaces_touch(written));
         for (auto page=op.range.lo>>13;unchanged && page<=(op.range.hi-1)>>13;++page)
-            unchanged=g_id.touched[page]<=resident->written_after;
+            unchanged=g_source_writes.touched[page]<=resident->written_after;
         if (unchanged) { im.done+=pixels; return used; }
     }
     queue_pre(op);
@@ -2889,10 +2809,10 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
             if (g_battle_probe.tracking()) g_battle_probe.upload(op.rec, uploaded);
         }
     }
-    if (g_source_identity) id_upload(op.rec, source ? mix64(g_cache_uid, 0xCAC4Eull) : n < kCacheMinBytes ? bytes_id(bytes, n) : fresh_id());  // after queue_pre flushed readers of the old bytes
+    stamp_upload(op.rec);  // after queue_pre flushed readers of the old bytes
     if (resident && op.rect_unaliased) {
         resident->destination=destination;
-        resident->written_after=g_id.seq;
+        resident->written_after=g_source_writes.seq;
         resident->hd_lifetime=g_hd.palette_lifetime();
         resident->battle_lifetime=g_battle_probe.palette_lifetime();
     }
@@ -4420,7 +4340,7 @@ void publish() try {
                 ? PresentationClock::now() : PresentationClock::time_point{};
             output->warm_banks(ordinals,completed(),[](WGPUTextureView view) {
                 return make_blit_group(g_scratch,0,WGPU_WHOLE_SIZE,view);
-            });
+            },hw::try_motion_allocation);
             if (warming!=PresentationClock::time_point{})
                 source_ledger.record("optional-warm",ledger_front,sealed.picture,ledger_due,ordinals,warming);
         }
@@ -5159,7 +5079,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
             const auto rgb_frontier=next_rgb24<g_ordered_rgb24.size ?
                 g_ordered_rgb24.items[next_rgb24].before : g_commands.size();
             while (frontier<rgb_frontier && frontier<g_commands.size() &&
-                   frontier-command_index<32 && native_command(g_commands[frontier].pipeline))
+                   native_command(g_commands[frontier].pipeline))
                 ++frontier;
             record_scene(frontier);
             current = kPipelines;
@@ -6364,7 +6284,7 @@ bool init(Mode m, const SurfaceTarget *target) {
     g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words) * 4,
                             WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
     g_cache = make_buffer(static_cast<std::uint64_t>(kCacheWords) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
-    reset_source_identities();
+    reset_source_writes();
     g_cache_copy.assign(kCacheWords, 0);
     g_readback = make_buffer(static_cast<std::uint64_t>(g_copy_words) * 4, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
     if (g_timestamps) {
@@ -6530,7 +6450,8 @@ bool init(Mode m, const SurfaceTarget *target) {
         // plan startup; draw admission still verifies live texels and CLUT.
         const auto *title_locale=g_hd.override_source("6a18a63fd2d34991-4d389934a77c9229-00001e24");
         const bool localized_title=title_locale && title_locale->layer==at1::hd::OverrideLayer::localization;
-        hw::Context hc{g_device, g_queue, g_vram, g_tables, g_clut, g_layout, g_scale, kSourceMemoryShader, vulkan, localized_title, post::drain, g_discrete_adapter};
+        hw::Context hc{g_device, g_queue, g_vram, g_tables, g_clut, g_layout, g_scale, kSourceMemoryShader, vulkan, localized_title, post::drain, g_discrete_adapter,
+            [] { return motion::optional_finish.idle(); }};
         g_pc_scene = hw::scene_init(hc);
         if (!g_pc_scene) throw std::runtime_error("native PC scene initialization failed");
         ShaderStartupScopes authored_errors;
@@ -6724,7 +6645,7 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
         const Range r{lo,hi};
         hd_written(r, target.psm);
         mark_rendered(r);
-        if (g_source_identity) stamp_pages(r, true);
+        stamp_pages(r);
     });
     return true;
 }
@@ -6834,7 +6755,7 @@ bool draw_authored_rgb24_band(const State &s,const Vertex *v,std::span<const std
     } catch (const std::bad_alloc &) { return false; }
     hd_written(written,psm);
     mark_rendered(written);
-    if (g_source_identity) stamp_pages(written,true);
+    stamp_pages(written);
     return true;
 }
 
@@ -7593,7 +7514,7 @@ void draw_world_geometry(const State &state,const scene_source::WorldDraw &sourc
                                int(w[10]>>16),int(w[11]>>16));
         hd_written(range,psm);
         mark_rendered(range);
-        stamp_pages(range,true);
+        stamp_pages(range);
     };
     written(w[1],w[3]);
     if ((w[0]&(512u|32u))==512u) written(w[5],w[6]);
@@ -7972,7 +7893,7 @@ void local_copy(const State &s) {
             g_battle_probe.local_copy(from,to);
         }
     }
-    if (g_source_identity) destination([](const Range &to) { stamp_pages(to, true); });
+    destination([](const Range &to) { stamp_pages(to); });
     const std::uint32_t read = push_params({static_cast<std::uint32_t>(buf) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 16) & 0x3Fu, static_cast<std::uint32_t>(buf >> 24) & 0x3Fu,
                                             static_cast<std::uint32_t>(pos) & 0x7FFu, static_cast<std::uint32_t>(pos >> 16) & 0x7FFu, w, h});
     const std::uint32_t write = push_params({static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu,
@@ -8145,7 +8066,6 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
     }
     g_hd.palette_load(op.rec);
     if (g_battle_probe.tracking()) g_battle_probe.palette_load(op.rec);
-    if (g_source_identity) id_clut(op.rec);
     remember_current_clut(op.rec, observe || locale_reuse);  // after queue_pre flushed any pending source writer
     // Even a wrapping write must cross 256 before wrapping at 512. Unknown
     // CPSM can reset a CPU shadow even when the GPU preserves the upper half.
@@ -8448,7 +8368,7 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
     wait_idle();
     scene_rgb_reset();
     if (stat::g_on) stat::state_loaded();
-    reset_source_identities();  // memory and palette are new: nothing kept is valid
+    reset_source_writes();  // memory and palette are new: nothing kept is valid
     g_hd.reset(); // states retain native pixels, but do not certify uploaded-only source materials
     g_texture_resident.transfers.clear(); // if idle had no commands, the full CPU arena remains usable
     g_texture_resident.clear_entries();

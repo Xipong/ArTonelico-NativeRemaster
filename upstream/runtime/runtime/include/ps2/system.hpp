@@ -4,6 +4,7 @@
 #include "at1_input_events.hpp"
 
 #include <cstdint>
+#include <chrono>
 #include <functional>
 #include <string>
 #include <span>
@@ -150,6 +151,8 @@ Rendered render_pending(bool surface, const std::function<void(const std::uint32
 void wait_render_work(int timeout_ms);
 std::uint32_t render_wake_ticket();
 void wait_render_work(int timeout_ms, std::uint32_t observed_wake);
+bool wait_render_deadline(std::chrono::steady_clock::time_point deadline,
+                          std::uint32_t observed_wake, bool held_marker);
 void wake_render_thread();
 bool parse_press(const std::string &spec, Press &press);
 bool parse_axis(const std::string &spec, AxisPress &press);

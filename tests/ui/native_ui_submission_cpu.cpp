@@ -28,7 +28,7 @@ std::vector<Range> rendered;
 void flush_all() { events.push_back("flush"); }
 void hd_written(Range, unsigned) { events.push_back("hd"); }
 void mark_rendered(Range r) { events.push_back("rendered"); rendered.push_back(r); }
-void stamp_pages(Range, bool) { events.push_back("decode"); }
+void stamp_pages(Range) { events.push_back("decode"); }
 bool draw_hud_caption(const State &, const at1::native_ui::Canvas &, const char **) {
     // This fixture exercises canonical canvases without authenticated HUD
     // ownership; that separate consumer must never be entered here.
