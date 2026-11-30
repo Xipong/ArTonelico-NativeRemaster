@@ -1,0 +1,171 @@
+// Complete retail 1147E8 is executed twice. Only its called material/residency
+// leaves and packet-bank flush are controlled boundaries; the author, CPU
+// continuation, packet stores and metadata transport are production code.
+#include "at1_widescreen.hpp"
+#include "at1_battle_hud.hpp"
+#include "at1_ui_texture_source.hpp"
+#include "at1_native_packets.hpp"
+#include "ps2/generated.hpp"
+#include <array>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <stdexcept>
+#include <vector>
+
+namespace ps2 {
+alignas(64) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
+bool g_watch_on{};std::uint32_t g_watch_base{},g_watch_end{};
+void watch_hit(std::uint32_t,std::uint32_t,const char*) {throw std::runtime_error("unexpected watch");}
+#define LOAD(N,T) T slow_ld##N(std::uint32_t) {throw std::runtime_error("unexpected slow load");}
+#define STORE(N,T) void slow_st##N(std::uint32_t,T) {throw std::runtime_error("unexpected slow store");}
+LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
+STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
+#undef LOAD
+#undef STORE
+}
+namespace {
+using namespace ps2;
+namespace hud=at1::hud_packets;
+namespace packets=at1::native_packets;
+constexpr unsigned index=25,descriptor=0xadeae0+320*index,sprite=0x480000,context=0x150000,stack=0x180000;
+unsigned checks{};
+void check(bool value,const char *why) {++checks;if(!value)throw std::runtime_error(why);}
+std::uint64_t frame() {return 42;}
+struct Call {unsigned unit,entry;std::uint64_t a,b,ra;bool operator==(const Call&) const=default;};
+std::vector<Call> calls;
+bool defer{},suspended{};
+void unit_0003(Cpu &c,unsigned entry,unsigned) {
+    calls.push_back({3,entry,c.r[4].d[0],c.r[5].d[0],c.r[31].d[0]});
+    if (entry==92) st32(descriptor,0x240);
+    else if (entry==108) {st16(descriptor+306,ld16(descriptor+304));st32(descriptor+4,0x270);}
+    else check(entry==175,"unexpected material leaf");
+    c.pc=c.r[31].w[0];
+    if (entry==108 && defer && !suspended) {suspended=true;c.pc=0x10cd80;}
+}
+void unit_0004(Cpu &c,unsigned entry,unsigned) {
+    check(entry==290,"unexpected palette selector");
+    calls.push_back({4,entry,c.r[4].d[0],c.r[5].d[0],c.r[31].d[0]});
+    st16(descriptor+304,3);c.pc=c.r[31].w[0];
+}
+void unit_0001(Cpu &c,unsigned entry,unsigned) {
+    check(entry==259 && ld32(context+48)>=512,"unexpected packet reservation flush");
+    calls.push_back({1,entry,c.r[4].d[0],c.r[5].d[0],c.r[31].d[0]});
+    st32(context,kScratchpadBase+8192);st32(context+4,kScratchpadBase+8192);st32(context+48,0);
+    c.pc=c.r[31].w[0];
+}
+/* RETAIL_AUTHORS */
+
+std::array<std::uint8_t,0x240> source_code{};
+std::uint64_t tex0(unsigned relocation=0) {
+    return (0x123u+relocation)|(1ull<<14)|(0x13ull<<20)|(5ull<<26)|(5ull<<30)|
+        (1ull<<34)|(std::uint64_t(0x700+relocation)<<37)|(1ull<<55)|(2ull<<56)|(1ull<<61);
+}
+Cpu prepare(unsigned variant,unsigned relocation=0) {
+    std::memset(g_ram,0,kRamSize);std::memset(g_spr,0xa5,kScratchpadSize);
+    std::memcpy(g_ram+0x1147e8,source_code.data(),source_code.size());
+    source_memory_revision::replace_ram(g_ram);scratch_revision::invalidate();
+    hud::reset();hud::enabled=true;hud::frame_provider=frame;
+    at1::window_ui::publish_display({1280,720,2560,1440,7});
+    st16(sprite,index);st16(sprite+2,3);st16(sprite+4,5);st16(sprite+6,10);st16(sprite+8,12);
+    st16(sprite+10,8);st16(sprite+12,9);
+    st32(context,kScratchpadBase);st32(context+4,kScratchpadBase);st32(context+48,variant==3?507:0);
+    st32(descriptor,variant==1?~0u:0x240);st32(descriptor+4,variant==1?~0u:0x270);
+    st16(descriptor+16,variant==2?0:variant==1?4:1);
+    st16(descriptor+26,7);st16(descriptor+304,1);st16(descriptor+306,1);
+    st64(descriptor+32,variant==2 ? (tex0(relocation)&~(63ull<<20)) : tex0(relocation));
+    st32(0xc26534,12);st64(0xa7a778,0x3f80000080402010ull);st32(0xa7a798,0x10203040);
+    calls.clear();defer=variant==1;suspended=false;
+    Cpu c{};c.budget=100000;c.pc=0x1147e8;
+    for (unsigned i=1;i<32;++i) {c.r[i].d[0]=0x1234567800000000ull+i;c.r[i].d[1]=0x9876543200000000ull+i;}
+    c.r[4].d[0]=context;c.r[5].d[0]=sprite;c.r[6].d[0]=0x6d20;c.r[7].d[0]=0x7330;
+    c.r[29].d[0]=stack;c.r[31].d[0]=0x180024;
+    return c;
+}
+using Author=void(*)(Cpu&,unsigned);
+void execute(Author author,Cpu &c) {
+    author(c,0);
+    if (c.pc==0x10cd80) {
+        check(suspended && hud::pending[0].empty() && hud::pending[1].empty(),"suspended author published an incomplete source sprite");
+        c.pc=c.r[31].w[0];author(c,0);
+    }
+    check(c.pc==0x180024 && c.r[29].d[0]==stack,"author changed return continuation or stack");
+}
+struct Result {
+    Cpu cpu;
+    std::vector<std::uint8_t> ram;
+    std::array<std::uint8_t,kScratchpadSize> scratch;
+    std::vector<Call> sequence;
+    explicit Result(const Cpu &c):cpu(c),ram(g_ram,g_ram+kRamSize),sequence(calls) {
+        std::memcpy(scratch.data(),g_spr,scratch.size());
+    }
+    void same(const Cpu &c) const {
+        check(!std::memcmp(&cpu,&c,sizeof c),"source metadata changed CPU register/budget/continuation effects");
+        check(!std::memcmp(ram.data(),g_ram,kRamSize),"source metadata changed guest RAM stores");
+        check(!std::memcmp(scratch.data(),g_spr,scratch.size()),"source metadata changed packet bytes or padding");
+        check(sequence==calls,"source metadata reordered material calls or packet reservation");
+    }
+};
+struct Captured {hud::Claims claims;hud::SpritePacket bytes;};
+Captured seal(unsigned variant) {
+    const unsigned offset=variant==3?8192:0;
+    Captured result{};std::memcpy(result.bytes.data(),g_spr+offset,80);
+    result.claims=hud::seal(offset,result.bytes);
+    return result;
+}
+void source_case(unsigned variant) {
+    auto c=prepare(variant);execute(original,c);const Result control(c);
+    c=prepare(variant);execute(observed,c);control.same(c);
+    auto issued=seal(variant);
+    check(issued.claims.count==2,"complete native source author did not publish both endpoints");
+    const auto selected=issued.claims.vertices[0].texture;
+    check(selected.tex0==ld64(descriptor+32) && selected.image==scene_source::ImageSource{descriptor,0,0},
+          "native source was identified by a destination address instead of its descriptor");
+    if (variant==2) check(!selected.palette,"direct colour sprite acquired an indexed palette");
+    else check(selected.palette.image==scene_source::ImageSource{descriptor,1,variant==1?3u:1u} &&
+               selected.palette.row==12 && selected.palette.first==32 && selected.palette.count==256 &&
+               selected.palette.order==scene_source::PaletteSource::Order::linear,
+               "sprite did not capture the authored committed palette bank/row");
+    packets::Message message{};message.qwc=5;message.hud=issued.claims;
+    packets::TrailerBuffer encoded{};const auto wire=packets::encode_metadata(message,encoded);
+    st64(descriptor+32,tex0(0x100));st16(descriptor+306,7);st32(0xc26534,30);
+    std::memset(g_spr,0x5a,kScratchpadSize);scratch_revision::invalidate();
+    packets::Message received{};
+    check(packets::decode_metadata(5,wire,received) && hud::accept(received.hud,80),"owned source metadata did not survive transport");
+    hud::Walker walker(issued.bytes.data(),received.hud);
+    walker.begin_tag(issued.bytes.data(),5,hud::burst_fill_tag,hud::burst_fill_regs);
+    std::uint64_t first{},last{};std::memcpy(&first,issued.bytes.data()+48,8);std::memcpy(&last,issued.bytes.data()+64,8);
+    check(!walker.endpoint(issued.bytes.data()+48,first,true),"source sprite completed at its first endpoint");
+    const auto pair=walker.endpoint(issued.bytes.data()+64,last,false);
+    check(pair && pair->first.texture==selected && pair->second.texture==selected,
+          "queued source sprite consulted a later palette/descriptor/scratch value");
+    {hud::Scope scope(&*pair);check(hud::active_source && !hud::active,"source-only sprite changed window-HUD ownership");}
+    check(!hud::active_source,"source material escaped its primitive scope");
+    auto mismatched=*pair;mismatched.second.texture.palette.row^=1;
+    {hud::Scope scope(&mismatched);check(!hud::active_source,"different selected source palettes formed one sprite");}
+    const auto previous=selected;
+    c=prepare(variant,0x100);execute(observed,c);const auto relocated=seal(variant).claims;
+    check(relocated.count==2 && relocated.vertices[0].texture.image==previous.image &&
+          relocated.vertices[0].texture.tex0!=previous.tex0,
+          "source texture identity depended on image/palette placement");
+}
+void invalidation() {
+    auto c=prepare(0);execute(observed,c);check(seal(0).claims.count==2,"cold source proof failed");
+    c=prepare(0);st32(0x1147ec,ld32(0x1147ec)^1);execute(observed,c);
+    check(!seal(0).claims.count,"mutated source code borrowed a cached texture identity");
+    c=prepare(0);execute(observed,c);check(seal(0).claims.count==2,"new RAM source proof did not recover");
+    check(!at1_ui_texture_source::capture(index,tex0(1)).image &&
+          !at1_ui_texture_source::capture(~0u,tex0()).image,"unmatched descriptor/material was accepted");
+}
+}
+int main(int argc,char **argv) {
+    try {
+        check(argc==2,"retail ELF path required");std::ifstream input(argv[1],std::ios::binary);
+        input.seekg(0x1147e8-0xff000);input.read(reinterpret_cast<char*>(source_code.data()),source_code.size());
+        check(input.good(),"retail code read failed");
+        for (unsigned variant=0;variant<4;++variant) source_case(variant);
+        invalidation();
+        std::printf("NATIVE_UI_TEXTURE_SOURCE PASS retail_author=1147e8 variants=4 cpu_ram_packet=identical owned_palette=1 checks=%u\n",checks);
+        return 0;
+    } catch (const std::exception &error) {std::fprintf(stderr,"NATIVE_UI_TEXTURE_SOURCE FAIL %s\n",error.what());return 1;}
+}

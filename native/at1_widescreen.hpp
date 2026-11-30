@@ -7,6 +7,7 @@
 #include "at1_scene_visibility.hpp"
 #include "at1_encounter_gauge.hpp"
 #include "at1_window_ui.hpp"
+#include "at1_hud_packets.hpp"
 #include <cstdint>
 #include <array>
 #include <cmath>
@@ -175,7 +176,8 @@ public:
     std::uint64_t native_encounter_tints() const noexcept {return native_encounter_tints_;}
     bool prepare_encounter_type0(Cpu &) noexcept;
     std::uint64_t native_encounter_type0_layouts() const noexcept {return native_encounter_type0_layouts_;}
-    void hud_panel_store(const Cpu&,std::uint32_t sprite,std::uint32_t address,std::uint64_t original) noexcept;
+    void hud_panel_store(const Cpu&,std::uint32_t sprite,std::uint32_t address,std::uint64_t original,
+                         std::uint32_t texture_index=~0u) noexcept;
     // Original 1251C0 entry / 125604 return, shared by both ordinary roots.
     void begin_portrait(const Cpu&) noexcept;
     void portrait_packet_store(const Cpu&, unsigned kind) noexcept;
@@ -218,11 +220,13 @@ private:
         unsigned side{}, portraits{}, stones{}, next{};
         scratch_revision::Snapshot last_packet{};
         std::uint64_t last_first{}, last_second{};
+        ::at1::hud_packets::TextureSource last_texture{};
     };
     PortraitInput portrait_input_{};
     bool observe_portrait_part(const Cpu &, unsigned kind, unsigned base) noexcept;
     static bool stage_portrait(const PortraitInput &, unsigned ordinal, scratch_revision::Snapshot,
-                               std::uint64_t first, std::uint64_t second) noexcept;
+                               std::uint64_t first, std::uint64_t second,
+                               const ::at1::hud_packets::TextureSource &) noexcept;
     struct EncounterInput {
         at1_encounter_gauge::PreparedDraw draw{};
         std::uint32_t caller_stack{};

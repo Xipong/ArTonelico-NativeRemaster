@@ -7,6 +7,7 @@
 #include "at1_battle_hud.hpp"
 #include "at1_encounter_gauge.hpp"
 #include "at1_hud_packets.hpp"
+#include "at1_ui_texture_source.hpp"
 #include "at1_dialogue_scene.hpp"
 #include "at1_window_ui.hpp"
 #include "ps2/memory.hpp"
@@ -916,7 +917,8 @@ std::uint64_t Patch::party_bar_xyz(const Cpu &c,std::uint64_t xyz) noexcept {
 
 namespace {
 void hud_store(const Cpu &c,std::uint32_t address,std::uint64_t original,
-               ::at1::hud_packets::Family family) noexcept {
+               ::at1::hud_packets::Family family,
+               const ::at1::hud_packets::TextureSource &texture={}) noexcept {
     namespace hud=::at1::hud_packets;
     if(!hud::enabled.load(std::memory_order_acquire) ||
        address<kScratchpadBase || address>kScratchpadBase+kScratchpadSize-8 || (address&7))return;
@@ -930,6 +932,7 @@ void hud_store(const Cpu &c,std::uint32_t address,std::uint64_t original,
     v.offset=address-kScratchpadBase;v.owner=c.r[29].w[0];v.family=family;
     v.original=original;v.actual=actual;v.frame=frame;
     v.display=::at1::window_ui::display();
+    v.texture=texture;
     hud::stage(v);
 }
 }
@@ -1041,12 +1044,14 @@ bool Patch::observe_portrait_part(const Cpu &c,unsigned kind,unsigned base) noex
     // The two stores are in one authenticated basic block with no yield or
     // calls. Claim the whole packet's write revision only after the second.
     const auto stamp=scratch_revision::snapshot80(packet-kScratchpadBase);
+    const auto texture=kind==0 ? at1_ui_texture_source::capture(c.r[18].w[0],ld64(packet+24)) : hud::TextureSource{};
     const auto position=p.next++;
-    if (p.next!=total) return stage_portrait(p,position,stamp,first,second);
+    if (p.next!=total) return stage_portrait(p,position,stamp,first,second,texture);
     // Withhold the last ticket until the original wrapper returns. Earlier
     // members may already have gone through DMA; no complete roster escapes
     // if an extra/malformed continuation is observed before return.
     p.last_packet=stamp;p.last_first=first;p.last_second=second;
+    p.last_texture=texture;
     return true;
 }
 
@@ -1058,14 +1063,15 @@ void Patch::finish_portrait(const Cpu &c) noexcept {
         ld32(0x125604)==0xdfbf0000 && ld64(p.owner+96)==p.caller &&
         p.epoch==hud::epoch.load(std::memory_order_acquire) &&
         !ld32(p.portrait+48*p.portraits) && !ld32(p.stone+48*p.stones) &&
-        stage_portrait(p,p.next-1,p.last_packet,p.last_first,p.last_second)) {
+        stage_portrait(p,p.next-1,p.last_packet,p.last_first,p.last_second,p.last_texture)) {
         ::at1::dialogue_scene::producer::portraits[p.side-1]={{p.invocation,p.frame,p.epoch,p.side},ld32(p.slot)};
     }
     portrait_input_={};
 }
 
 bool Patch::stage_portrait(const PortraitInput &p,unsigned ordinal,scratch_revision::Snapshot stamp,
-                           std::uint64_t first,std::uint64_t second) noexcept {
+                           std::uint64_t first,std::uint64_t second,
+                           const ::at1::hud_packets::TextureSource &texture) noexcept {
     namespace hud=::at1::hud_packets;
     hud::Vertex v{};
     v.offset=stamp.offset+48;
@@ -1075,6 +1081,7 @@ bool Patch::stage_portrait(const PortraitInput &p,unsigned ordinal,scratch_revis
     v.frame=p.frame;v.epoch=p.epoch;v.display=p.display;
     v.portrait={p.invocation,std::uint16_t(ordinal),std::uint16_t(p.portraits)};
     v.original=v.actual=first;
+    v.texture=texture;
     if (!hud::stage(v,stamp)) return false;
     v.offset+=16;
     v.original=v.actual=second;
@@ -1341,6 +1348,7 @@ bool Patch::emit_encounter_packet_tail(Cpu &c) noexcept {
         v.offset=packet-kScratchpadBase;v.owner=sp;
         v.frame=encounter_input_.frame;v.epoch=encounter_input_.epoch;v.display=display();
         v.original=v.actual=first|z;
+        v.texture=at1_ui_texture_source::capture(bucket,tex0);
         hud::stage_encounter(v,second|z);
     }
     auto &retire=encounter_window_;
@@ -1371,12 +1379,21 @@ bool Patch::emit_encounter_packet_tail(Cpu &c) noexcept {
 }
 
 void Patch::hud_panel_store(const Cpu &c,std::uint32_t sprite,std::uint32_t address,
-                            std::uint64_t original) noexcept {
+                            std::uint64_t original,std::uint32_t texture_index) noexcept {
     // Passive provenance for the completed source-owned pointer group. Both
     // original XYZ lanes and all packet bytes must survive to the real draw.
     // No coordinate or GS command is changed for input bookkeeping.
     namespace pg=::at1::presented_geometry;
     namespace hp=::at1::hud_packets;
+    hp::TextureSource texture{};
+    const auto source_packet=c.r[13].w[0];
+    if (texture_index==c.r[18].w[0] && sprite==c.r[17].w[0] &&
+        source_packet>=kScratchpadBase && source_packet<=kScratchpadBase+kScratchpadSize-80 &&
+        !(source_packet&15) && source_packet%hp::bank_bytes<=hp::bank_bytes-80 &&
+        (address==source_packet+48 || address==source_packet+64) &&
+        ld64(source_packet)==hp::burst_fill_tag && ld64(source_packet+8)==hp::burst_fill_regs &&
+        ld64(source_packet+16)==0x156)
+        texture=at1_ui_texture_source::capture(texture_index,ld64(source_packet+24));
     if (pg::active && pg::active.identity.source==hp::source_frame() &&
         address>=kScratchpadBase+64 && address<=kScratchpadBase+kScratchpadSize-16 && !(address&15)) {
         const auto packet=address-64;
@@ -1391,6 +1408,7 @@ void Patch::hud_panel_store(const Cpu &c,std::uint32_t sprite,std::uint32_t addr
                 v.owner=pg::active.identity.owner;v.family=hp::Family::pointer_group;v.reserved=ordinal;
                 v.frame=pg::active.identity.source;v.epoch=pg::active.packet_epoch;
                 v.scene_invocation=pg::active.identity.serial;v.display=::at1::window_ui::display();
+                v.texture=texture;
                 v.offset=stamp.offset+48;v.original=v.actual=ld64(packet+48);
                 const bool first=hp::stage(v,stamp,&bytes);
                 v.offset+=16;v.original=v.actual=original;
@@ -1400,15 +1418,31 @@ void Patch::hud_panel_store(const Cpu &c,std::uint32_t sprite,std::uint32_t addr
     }
     const auto sp=c.r[29].w[0];
     if(at1_battle_hud::panel(sp,sprite)) {
-        hud_store(c,address,original,::at1::hud_packets::Family::party);return;
+        hud_store(c,address,original,::at1::hud_packets::Family::party,texture);return;
     }
     if(dialogue_advance_sprite(sp,sprite)) {
-        hud_store(c,address,original,::at1::hud_packets::Family::dialogue_advance);return;
+        hud_store(c,address,original,::at1::hud_packets::Family::dialogue_advance,texture);return;
     }
     if(stack_fits(sp,96) && ld64(sp+48)==0x114a70 && ld64(sp+80)==0x118b90 &&
        encounter_gauge_sprite(sp,ld32(sp+40),sprite)) {
         // Keep endpoint provenance for draws not retired by the authored path.
-        hud_store(c,address,original,::at1::hud_packets::Family::encounter);
+        hud_store(c,address,original,::at1::hud_packets::Family::encounter,texture);return;
+    }
+    // Calls outside a HUD family still own their material. Publish the exact
+    // completed sprite; a later portrait/party owner can replace these lanes
+    // with its stronger invocation ticket while retaining the same resource.
+    if (!pg::active && texture.image && address==source_packet+64 && ld64(address)==original) {
+        hp::SpritePacket bytes{};
+        const auto offset=source_packet-kScratchpadBase;
+        std::memcpy(bytes.data(),scratch_bytes(offset,bytes.size()),bytes.size());
+        const auto stamp=scratch_revision::snapshot80(offset);
+        hp::Vertex v{};
+        v.owner=sp;v.family=hp::Family::source_sprite;v.frame=hp::source_frame();
+        v.display=::at1::window_ui::display();v.texture=texture;
+        for (const auto lane:{48u,64u}) {
+            v.offset=offset+lane;v.original=v.actual=ld64(source_packet+lane);
+            hp::stage(v,stamp,&bytes);
+        }
     }
 }
 void Patch::hud_number_store(const Cpu &c,std::uint32_t address,std::uint64_t original) noexcept {

@@ -664,7 +664,7 @@ def portrait_stage(source, inverse=False):
     # Apply last, reverse first; the exact pre-existing arrows and HUD
     # observers keep their own source-preserving contracts.
     for kind, lo, hi, after in (
-        (0, '001147E8', '00114A28', f'    {SESSION}.hud_panel_store(c, c.r[17].w[0], (c.r[13].w[0] + 64u), c.r[14].d[0]);\n'),
+        (0, '001147E8', '00114A28', f'    {SESSION}.hud_panel_store(c, c.r[17].w[0], (c.r[13].w[0] + 64u), c.r[14].d[0], c.r[18].w[0]);\n'),
         (3, '0011449C', '00114720', observed_store('    st64((c.r[13].w[0] + 64u), c.r[15].d[0]);\n',
                                                  f'{SESSION}.category_arrow_xyz(c, c.r[15].d[0])')),
     ):
@@ -683,12 +683,13 @@ def portrait_validation_source(source):
     return portrait_stage(source, inverse=True) if '.portrait_packet_store(' in source else source
 
 
-def hud_value_store(old, expression, base, offset, value='c.r[14].d[0]'):
+def hud_value_store(old, expression, base, offset, value='c.r[14].d[0]', *, pc=0):
     """Preserve source bytes, then observe layout and stamp the stored endpoint."""
     new = observed_store(old, SESSION+'.'+expression)
     if expression.startswith('party_panel_xyz(c, '):
         sprite = expression[len('party_panel_xyz(c, '):expression.rfind(', ')]
-        new += f'    {SESSION}.hud_panel_store(c, {sprite}, (c.r[{base}].w[0] + {offset}u), {value});\n'
+        texture = ', c.r[18].w[0]' if pc in (0x1149ac, 0x114a00) else ''
+        new += f'    {SESSION}.hud_panel_store(c, {sprite}, (c.r[{base}].w[0] + {offset}u), {value}{texture});\n'
     elif expression.startswith('party_number_xyz(c, '):
         new += f'    {SESSION}.hud_number_store(c, (c.r[{base}].w[0] + {offset}u), {value});\n'
     return new
@@ -756,7 +757,7 @@ def composition_original(name, source):
     for pc, unit, lo, hi, base, offset, expression in VALUE_SITES:
         if name != f'unit_{unit}.cpp': continue
         old=f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
-        wrapped=hud_value_store(old,expression,base,offset)
+        wrapped=hud_value_store(old,expression,base,offset,pc=pc)
         if burst:
             wrapped+=BATTLE_SPRITE_STORES.get(pc,'')
         if raw.count(wrapped)!=1: raise ValueError('wide inverse seam drift')
@@ -896,7 +897,7 @@ def composition_transform(files, apply):
         a, b = text.index(start), text.index(end)
         body = text[a:b]
         old = f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
-        new = hud_value_store(old,expression,base,offset)
+        new = hud_value_store(old,expression,base,offset,pc=pc)
         new += BATTLE_SPRITE_STORES.get(pc,'')
         if body.count(old) != 1:
             raise ValueError(f'composition XYZ store drift {pc:08X}')

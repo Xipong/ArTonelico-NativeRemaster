@@ -99,6 +99,7 @@ HD_SAMPLING_SOURCE = 'upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl'
 SCENE_CAMERA_HEADERS = ('runtime/include/at1_qmap_atlas.hpp',
                         'runtime/include/at1_display_source.hpp',
                         'runtime/include/at1_native_capture_source.hpp',
+                        'runtime/include/at1_ui_texture_source.hpp',
                         'runtime/include/at1_field_camera.hpp',
                         'runtime/include/at1_scene_source.hpp',
                         'runtime/include/at1_scene_camera.hpp',

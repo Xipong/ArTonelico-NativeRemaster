@@ -3,6 +3,7 @@
 // never reads the guest stack, a live pointer, or the EE scratchpad tracker.
 #include "at1_ui_coordinates.hpp"
 #include "at1_presented_geometry.hpp"
+#include "at1_scene_source.hpp"
 #include "ps2/scratch_revision.hpp"
 #include <algorithm>
 #include <array>
@@ -18,14 +19,14 @@
 
 namespace at1::hud_packets {
 inline constexpr unsigned bank_bytes=8192, capacity=256;
-enum class Family : std::uint32_t { party=1, encounter=2, burst=3, dialogue_advance=4, portrait_left=5, portrait_right=6, encounter_retired=7, party_burst_fill=8, party_card=9, party_bar=10, party_burst_frame=11, dialogue_actor_tip=12, pointer_group=13 };
+enum class Family : std::uint32_t { party=1, encounter=2, burst=3, dialogue_advance=4, portrait_left=5, portrait_right=6, encounter_retired=7, party_burst_fill=8, party_card=9, party_bar=10, party_burst_frame=11, dialogue_actor_tip=12, pointer_group=13, source_sprite=14 };
 constexpr bool scene_party(Family f) {
     return f==Family::party_burst_fill || f==Family::party_burst_frame || f==Family::party_card || f==Family::party_bar;
 }
 constexpr bool scene_party_card(Family f) {return f==Family::party_card || f==Family::party_bar;}
 constexpr bool scene_dialogue_tip(Family f) {return f==Family::dialogue_actor_tip;}
 constexpr bool exact_scene_sprite(Family f) {return scene_party(f) || scene_dialogue_tip(f);}
-constexpr bool exact_packet(Family f) {return exact_scene_sprite(f) || f==Family::pointer_group;}
+constexpr bool exact_packet(Family f) {return exact_scene_sprite(f) || f==Family::pointer_group || f==Family::source_sprite;}
 inline constexpr unsigned party_capacity=160;
 constexpr bool portrait_family(Family f) noexcept {
     return f==Family::portrait_left || f==Family::portrait_right;
@@ -38,6 +39,14 @@ struct PortraitTicket {
     std::uint16_t ordinal{}, portrait_count{}; // sprite units, not XYZ endpoints
     bool operator==(const PortraitTicket &) const = default;
 };
+// The author selects an image and palette before its ordered command is
+// copied. TEX0 verifies the material boundary; it is not the resource key.
+struct TextureSource {
+    std::uint64_t tex0{};
+    ps2::scene_source::ImageSource image{};
+    ps2::scene_source::PaletteSource palette{};
+    bool operator==(const TextureSource &) const = default;
+};
 struct Vertex {
     std::uint32_t offset{}, owner{};
     Family family=Family::party;
@@ -46,6 +55,7 @@ struct Vertex {
     ui_coordinates::DisplayMetrics display{};
     PortraitTicket portrait{};
     std::uint64_t scene_invocation{};
+    TextureSource texture{};
 };
 struct Claims {
     std::uint32_t count{}, reserved{};
@@ -138,6 +148,9 @@ inline bool valid(const Vertex &v,unsigned bytes) {
         !v.frame || !v.epoch || (!scene_dialogue_tip(v.family) && !ui_coordinates::valid(v.display))) return false;
     if (scene_dialogue_tip(v.family))
         return v.scene_invocation && !v.reserved && v.portrait==PortraitTicket{} && v.original==v.actual;
+    if (v.family==Family::source_sprite)
+        return v.texture.image && !v.scene_invocation && !v.reserved &&
+            v.portrait==PortraitTicket{} && v.original==v.actual;
     if (v.family==Family::pointer_group)
         return v.scene_invocation && v.reserved<presented_geometry::parts_capacity &&
             v.portrait==PortraitTicket{} && v.original==v.actual;
@@ -157,7 +170,9 @@ inline bool same_owner(const Vertex &a,const Vertex &b) {
     return a.owner==b.owner && a.family==b.family && a.frame==b.frame && a.epoch==b.epoch && a.display==b.display;
 }
 inline bool same_sprite(const Vertex &a,const Vertex &b) {
-    return same_owner(a,b) && (!exact_packet(a.family) ||
+    return same_owner(a,b) && a.texture==b.texture &&
+           (a.family!=Family::source_sprite || b.offset==a.offset+16) &&
+           (!exact_packet(a.family) || a.family==Family::source_sprite ||
            (a.scene_invocation && a.scene_invocation==b.scene_invocation && a.reserved==b.reserved &&
             b.offset==a.offset+last_xyz(a.family)-first_xyz(a.family))) &&
            (a.family!=Family::encounter_retired || (a.reserved==b.reserved && b.offset==a.offset+16)) &&
@@ -410,22 +425,27 @@ inline thread_local const Pair *active_portrait=nullptr;
 inline thread_local const Pair *active_scene_party=nullptr;
 inline thread_local const Pair *active_dialogue_tip=nullptr;
 inline thread_local const Pair *active_pointer=nullptr;
+// Every authenticated source sprite, including owners that stay in the
+// original target, lends its immutable material to the scene recorder.
+inline thread_local const Pair *active_source=nullptr;
 class Scope {
     const Pair *previous_;
     const Pair *previous_portrait_;
     const Pair *previous_scene_party_;
     const Pair *previous_dialogue_tip_;
     const Pair *previous_pointer_;
+    const Pair *previous_source_;
 public:
-    explicit Scope(const Pair *p):previous_(active),previous_portrait_(active_portrait),previous_scene_party_(active_scene_party),previous_dialogue_tip_(active_dialogue_tip),previous_pointer_(active_pointer){
+    explicit Scope(const Pair *p):previous_(active),previous_portrait_(active_portrait),previous_scene_party_(active_scene_party),previous_dialogue_tip_(active_dialogue_tip),previous_pointer_(active_pointer),previous_source_(active_source){
         if(p&&!current(*p))p=nullptr;
+        active_source=p;
         active_portrait=p&&portrait_family(p->first.family)?p:nullptr;
         active_scene_party=p&&scene_party(p->first.family)?p:nullptr;
         active_dialogue_tip=p&&scene_dialogue_tip(p->first.family)?p:nullptr;
         active_pointer=p&&p->first.family==Family::pointer_group?p:nullptr;
-        active=p&&!active_portrait&&!active_scene_party&&!active_dialogue_tip&&!active_pointer&&p->first.family!=Family::party&&p->first.family!=Family::encounter_retired?p:nullptr;
+        active=p&&!active_portrait&&!active_scene_party&&!active_dialogue_tip&&!active_pointer&&p->first.family!=Family::party&&p->first.family!=Family::encounter_retired&&p->first.family!=Family::source_sprite?p:nullptr;
     }
-    ~Scope(){active=previous_;active_portrait=previous_portrait_;active_scene_party=previous_scene_party_;active_dialogue_tip=previous_dialogue_tip_;active_pointer=previous_pointer_;}
+    ~Scope(){active=previous_;active_portrait=previous_portrait_;active_scene_party=previous_scene_party_;active_dialogue_tip=previous_dialogue_tip_;active_pointer=previous_pointer_;active_source=previous_source_;}
 };
 // Per GIF walk, never retained across a fragmented/masked transfer. Both
 // endpoints must be authentic members of the same source owner and frame.

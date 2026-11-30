@@ -3,6 +3,7 @@
 #include "ps2/memory.hpp"
 #include "at1_battle_numbers.hpp"
 #include "at1_hud_packets.hpp"
+#include "at1_ui_texture_source.hpp"
 #include "at1_ui_coordinates.hpp"
 #include "at1_window_ui.hpp"
 #include "ps2/cpu.hpp"
@@ -195,7 +196,8 @@ inline bool parent(const BurstFills &p,const Cpu &c) noexcept {
     return current(p,c) && c.r[29].d[0]==p.sp && c.r[23].d[0]==p.battle &&
         c.r[22].d[0]==p.context && ld64(p.sp+184)==p.parent_return;
 }
-inline void packet(BurstFills &p,packets::Family family,std::uint64_t addr,std::uint64_t context) noexcept {
+inline void packet(BurstFills &p,packets::Family family,std::uint64_t addr,std::uint64_t context,
+                   const packets::TextureSource &texture={}) noexcept {
     const auto size=packets::packet_size(family);
     if (p.next>=packets::party_capacity || context!=p.context || addr<kScratchpadBase ||
         addr>kScratchpadBase+kScratchpadSize-size || (addr&15)) {p={}; return;}
@@ -214,6 +216,7 @@ inline void packet(BurstFills &p,packets::Family family,std::uint64_t addr,std::
     packets::Vertex v{};
     v.owner=p.sp; v.family=family; v.reserved=p.next++;
     v.frame=p.frame; v.epoch=p.epoch; v.display=p.display; v.scene_invocation=p.invocation;
+    v.texture=texture;
     for (unsigned xy : {packets::first_xyz(family),packets::last_xyz(family)}) {
         v.offset=offset+xy; v.actual=v.original=load<std::uint64_t>(bytes.data()+xy);
         if (!packets::stage(v,stamp,&bytes)) {p={}; return;}
@@ -306,13 +309,15 @@ inline void record_party_sprite(const Cpu &c,bool stretch) noexcept {
     const auto sp=c.r[29].w[0], sprite=c.r[17].w[0];
     if (c.r[29].d[0]!=sp || !stack(sp,2704)) return;
     const auto addr=c.r[stretch?12:13].d[0];
+    const auto texture=!stretch && addr>=kScratchpadBase && addr<=kScratchpadBase+kScratchpadSize-80 ?
+        at1_ui_texture_source::capture(c.r[18].w[0],ld64(unsigned(addr)+24)) : packets::TextureSource{};
     const auto d=ld32(sp+40);
     const auto ra=ld64(sp+80);
     if (p.phase==1 && !stretch && ld64(sp+48)==0x114a70 && ra==0x118b90 &&
         (d==burst_sign-96 || d==burst_sign-48) && ld64(sp+2312)==0x1163f4 &&
         burst_row(p,sp+2320,d)) {
         if (p.next!=2+(d-(burst_sign-96))/48 || c.r[17].d[0]!=ld32(d)) {p={};return;}
-        packet(p,packets::Family::party_burst_frame,addr,c.r[16].d[0]);
+        packet(p,packets::Family::party_burst_frame,addr,c.r[16].d[0],texture);
         return;
     }
     if (p.phase!=3 || !panel(sp,sprite)) return;
@@ -335,7 +340,7 @@ inline void record_party_sprite(const Cpu &c,bool stretch) noexcept {
     }
     if (!card_member(p,*slot,bit)) {p={};return;}
     accept_card_member(p,*slot,bit);
-    packet(p,packets::Family::party_card,addr,c.r[16].d[0]);
+    packet(p,packets::Family::party_card,addr,c.r[16].d[0],texture);
 }
 
 inline bool bar(std::uint32_t sp) noexcept;
