@@ -2,6 +2,7 @@
 // fixture substitutes only their resource I/O, legacy texture parser/upload
 // and allocation boundary calls. Unknown AOT edges trap.
 #include "at1_native_effect_assets.hpp"
+#include "at1_texture_manager.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/mmi.hpp"
@@ -34,6 +35,7 @@ namespace assets = ps2::at1_native_effect_assets;
 constexpr unsigned table = 0xadeae0, stride = 0x140, stack = 0x1f00000, ret = 0x789abc;
 constexpr unsigned raw = 0x1000000, pack = 0x1100000, fp_data = 0x1200000, slots = fp_data+128;
 unsigned resource_calls{}, tim_calls{}, frees{};
+std::vector<std::uint64_t> retired_descriptors;
 std::span<const std::uint8_t> payload;
 bool before_parser{};
 void entry_tim(Cpu &), entry_foreign(Cpu &);
@@ -118,6 +120,9 @@ void acquire(assets::ImageId id, std::string name, std::span<const std::uint8_t>
 
 int main(int argc,char **argv) {
     assert(argc == 3);
+    at1_tim2_transfer::retire.store(+[](Cpu &,std::uint64_t address) {
+        retired_descriptors.push_back(address);
+    });
     const auto tim = read_file(argv[1]), other = read_file(argv[2]);
     constexpr assets::ImageId a{3805}, b{3808};
     auto &s = assets::session();
@@ -187,6 +192,7 @@ int main(int argc,char **argv) {
     assert(!cache_only.expired());
     auto clear = cpu(0);
     reset_images(clear,0,0);
+    assert((retired_descriptors == std::vector<std::uint64_t>{table+stride*b.value,0}));
     assert(!s.lookup(a) && !s.lookup(b) && cache_only.expired() && ld16(table+stride*a.value+0x52) == 0);
     acquire(a,"anm/M21B/m21b_09.tim",tim,true);
     s.reset(); // Host reset/restore must call this only with EE quiesced.
