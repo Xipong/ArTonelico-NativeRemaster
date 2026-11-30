@@ -317,6 +317,7 @@ void at1HalEncoderRelease(At1HalEncoder enc) {
 void at1HalQueueOnSubmittedWorkDone(At1HalQueue, At1HalQueueWorkDoneCallbackInfo callback) {
     fake::completion.push_back({At1HalSubmissionIndex(fake::submissions),callback});
 }
+void at1HalFinishQueueTiming(At1HalDevice) {}
 At1HalBool at1HalDevicePoll(At1HalDevice, At1HalBool sync, const At1HalSubmissionIndex *index) {
     if (sync && index) fake::waited.push_back(*index);
     if (sync && index && fake::lose_on_oldest_fence) {
@@ -662,7 +663,7 @@ int main(int argc, char **argv) {
                         std::fputs("host retained complete terminal line\n",stdout); std::fflush(stdout);
                     }
                 };
-                on_error(nullptr, At1HalErrorType_Validation, {"bounded callback message",AT1_HAL_STRLEN}, nullptr, nullptr);
+                on_error(nullptr, At1HalErrorType_Validation, {"bounded callback message",AT1_HAL_STRLEN}, nullptr);
                 std::_Exit(38);
             }
             // A returning native submit publishes terminal device loss before
