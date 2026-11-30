@@ -1222,8 +1222,9 @@ void run_vu_thread() {
                 break;
             case gs::queue::kWorldScene:
                 // Immutable resources and source-only UV preparation do not
-                // depend on a compatibility packet or a GS material boundary.
-                out.post(gs::queue::kWorldScene,h.arg0 || (!h.arg1 && !gif::native_ui_transfer_ready()),h.arg1,payload,h.bytes);
+                // depend on a compatibility packet. Draws and display clears
+                // both require the completed material boundary.
+                out.post(gs::queue::kWorldScene,h.arg0 || ((h.arg1==0 || h.arg1==5) && !gif::native_ui_transfer_ready()),h.arg1,payload,h.bytes);
                 break;
             case gs::queue::kWorldMaterial:
                 // Relay only. No VIF, VU or GIF geometry work belongs to an

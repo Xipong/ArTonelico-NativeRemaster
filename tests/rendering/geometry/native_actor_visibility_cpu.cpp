@@ -54,6 +54,7 @@ void material_call(Cpu &c, unsigned address) {
     if (address!=0x10d954 && address!=0x10cbd4 && address!=0x10cd80 && address!=0x10e194 && address!=0x10ecdc && address!=0x33d6e0)
         throw std::runtime_error("unexpected material boundary");
     ++material_calls;boundaries.push_back(address);
+    if(address==0x10e194)st32(0xc26534,c.r[5].w[0]);
     if(address==0x33d6e0)
         for(unsigned i=0;i<8;++i) { st64(c.r[4].w[0]+16*i,0x1000000000000000ull+i);st64(c.r[4].w[0]+16*i+8,0x4c+i); }
     c.pc = c.r[31].w[0];
@@ -141,12 +142,13 @@ void verify_effect_sources() {
         st32(resource+16,resource+64);st32(resource+64,component);
         st16(resource+32,0);st16(resource+38,0);st16(resource+40,0);st8(resource+48,1);
         st16(object+52,slot);st16(object+124,0);st16(object+126,0);
-        st32(object+116,0x80808080);st8(object+131,1);st32(object+140,bits(1));st32(object+144,bits(1));
+        st32(object+116,0x80808080);st8(object+130,7);st8(object+131,1);st32(object+140,bits(1));st32(object+144,bits(1));
         st16(component,11);st16(component+2,17);st16(component+4,128);st16(component+6,128);
         st32(component+8,0);st16(component+12,32);st16(component+14,48);st16(component+16,0);
         st32(component+20,0);st16(component+24,4096);st16(component+26,4096);
-        st32(0xadeae0+320*slot,0);st16(0xadeae0+320*slot+16,0);
-        st64(0xadeae0+320*slot+32,0x2000000400200000ull);
+        st32(0xadeae0+320*slot,0);st32(0xadeae0+320*slot+4,0);st16(0xadeae0+320*slot+16,8);
+        st16(0xadeae0+320*slot+304,2);st16(0xadeae0+320*slot+306,2);st32(0xc26534,7);
+        st64(0xadeae0+320*slot+32,0x2000000400000000ull|(0x14ull<<20)|(2ull<<51)|(1ull<<55)|(3ull<<56));
         st32(writer,scratch);st32(writer+4,scratch);st32(writer+48,0);st32(context,writer);st32(context+1156,1);
         boundaries.clear();material_tails.clear();material_calls=flush_calls=0;
     };
@@ -181,6 +183,7 @@ void verify_effect_sources() {
             if(projected)resident_effect::run(c);else resident_hse::run(c);
             if(yielding) {
                 check(c.pc==(0x10694cu|kUnwind) && material_tails.empty(),"HSE must wait for material flush");
+                st8(object+130,9); // The earlier source selector write is already complete.
                 cut::cancel(); // saved guest phase, no host continuation after load
                 c.pc=0x10694c;dispatch(c,0,0);
                 if(projected)resident_effect::run(c);else resident_hse::run(c);
@@ -189,6 +192,12 @@ void verify_effect_sources() {
             const auto &tail=material_tails.front();
             check(tail.mask==expected.mask && tail.tex0==expected.tex0 && tail.rgbaq==expected.rgbaq,
                   "HSE final inherited material changed");
+            check(tail.image_source==scene_source::ImageSource{0xadeae0+320*slot,0,0},
+                  "HSE material must retain its manager-owned source resource");
+            check(tail.palette_source.image==scene_source::ImageSource{0xadeae0+320*slot,1,2} &&
+                  tail.palette_source.row==7 && tail.palette_source.first==48 && tail.palette_source.count==16 &&
+                  tail.palette_source.order==scene_source::PaletteSource::Order::linear,
+                  "HSE material captures the completed source palette selection across a yield");
             check(tail.prim==(projected ? 0x156u : expected.prim),"HSE original primitive mode changed");
             const auto uv=projected ? std::uint64_t((11+32)*16)|std::uint64_t((17+48)*16)<<16 : expected.uv;
             check(tail.uv==uv,"HSE exact final UV changed");
@@ -296,6 +305,7 @@ void verify_motion() {
     store(g_ram+component+12,std::uint16_t(32));store(g_ram+component+14,std::uint16_t(48));
     store(g_ram+component+24,std::int16_t(4096));store(g_ram+component+26,std::int16_t(4096));
     std::memset(g_ram+0xadeae0,0,320);store(g_ram+0xadeae0+32,0x20157c85ddb09d00ull);
+    st16(0xadeae0+16,4);st16(0xadeae0+304,2);st16(0xadeae0+306,2);
     scene_source::Camera camera;
     camera.identity=1;camera.generation=1;camera.sample=1;
     camera.view={{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
@@ -339,6 +349,16 @@ void verify_motion() {
     check(first.source.anchor[0]+3==moved.source.anchor[0] && first.model==moved.model &&
           first.uv_transform==moved.uv_transform,"movement changes only instance placement");
     check(first.tex0==0x20157c85ddb09d00ull && first.prim==0x156,"original HSE material and primitive");
+    check(first.image_source==scene_source::ImageSource{0xadeae0,0,0} && moved.image_source==first.image_source,
+          "actor movement must retain the manager-owned image resource");
+    check(first.palette_source.image==scene_source::ImageSource{0xadeae0,1,2} &&
+          first.palette_source.count==256 && first.palette_source.order==scene_source::PaletteSource::Order::index8 &&
+          moved.palette_source==first.palette_source,"actor movement retains its selected palette asset");
+    store(g_ram+0xadeae0+32,0x20157c85ddb09c00ull);
+    const auto relocated=run(83);
+    check(relocated.image_source==first.image_source && relocated.tex0!=first.tex0 &&
+          first.tex0==0x20157c85ddb09d00ull,
+          "GS placement changes must not replace the actor's source image resource");
     check(std::uint32_t(first.resource)==actor,"actor GPU alias must retire with its source allocation");
     at1_scene_capture::retire_for_guest_reset(false);
     const auto saved=run(83);

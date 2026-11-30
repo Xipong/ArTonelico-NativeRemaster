@@ -89,6 +89,7 @@ struct DisplayOverlay {
 
 struct DisplayRegs {
     std::uint64_t pmode, smode2, dispfb[2], display[2];
+    std::uint64_t native_color{};
 };
 DisplayRegs display_regs();
 

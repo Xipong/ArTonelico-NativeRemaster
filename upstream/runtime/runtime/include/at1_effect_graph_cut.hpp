@@ -4,6 +4,7 @@
 #include "ps2/at1_tail_trace.hpp"
 #include "at1_scene_epoch.hpp"
 #include "at1_geometry.hpp"
+#include "at1_texture_manager.hpp"
 #include <stdexcept>
 #include "../../engine/include/at1/effect_modes.hpp"
 #include <bit>
@@ -261,7 +262,8 @@ inline void hse_complete(Cpu &c) {
     if(!hse_active(c))throw std::runtime_error("Resident HSE continuation lost its source phase");
     const auto actor=c.r[18].w[0],part=c.r[19].w[0];
     const auto image=static_cast<unsigned>(static_cast<std::int16_t>(ld16(actor+52+((ld32(part+20)>>13)&62))));
-    if(image>32767 || std::uint64_t{0xadeae0}+std::uint64_t{320}*image+40>kRamSize)
+    const auto descriptor=std::uint64_t{0xadeae0}+std::uint64_t{320}*image;
+    if(image>32767 || descriptor>kRamSize-320u)
         throw std::runtime_error("Resident HSE material descriptor is invalid");
     const auto flags=ld32(part+20),square=ld32(part+8)>>28;
     const auto width=square ? square*8 : ld16(part+12),height=square ? square*8 : ld16(part+14);
@@ -277,7 +279,9 @@ inline void hse_complete(Cpu &c) {
     scene_source::MaterialTail tail;
     tail.mask=scene_source::material_prim|scene_source::material_tex0|scene_source::material_rgbaq|scene_source::material_uv;
     tail.prim=static_cast<unsigned>((ld64(rotated ? 0xa76df8 : 0xa76df0)>>47)&0x7ffu);
-    tail.tex0=ld64(0xadeae0+320*image+32);
+    tail.tex0=ld64(static_cast<unsigned>(descriptor+32));
+    tail.image_source={descriptor,0,0};
+    tail.palette_source=at1_texture_manager::palette_source(static_cast<unsigned>(descriptor),tail.tex0);
     const auto alpha=(unsigned(ld8(actor+119))*(128-((flags&1023)>>3)))/128;
     tail.rgbaq=(ld32(actor+116)&0xffffffu)|(alpha<<24)|(std::uint64_t{0x3f800000}<<32);
     tail.uv=(u&0x3fffu)|(std::uint64_t(v&0x3fffu)<<16);
@@ -333,7 +337,8 @@ inline void projected_hse_complete(Cpu &c) {
     if(!projected_hse_active(c))throw std::runtime_error("Resident projected HSE continuation lost its source phase");
     const auto actor=c.r[20].w[0],part=c.r[19].w[0],context=c.r[30].w[0];
     const auto image=static_cast<unsigned>(static_cast<std::int16_t>(ld16(actor+52+((ld32(part+20)>>13)&62))));
-    if(image>32767 || std::uint64_t{0xadeae0}+std::uint64_t{320}*image+40>kRamSize || context>kRamSize-1160)
+    const auto descriptor=std::uint64_t{0xadeae0}+std::uint64_t{320}*image;
+    if(image>32767 || descriptor>kRamSize-320u || context>kRamSize-1160)
         throw std::runtime_error("Resident projected HSE material descriptor is invalid");
     const auto flags=ld32(part+20),square=ld32(part+8)>>28;
     const auto width=square ? square*8 : ld16(part+12),height=square ? square*8 : ld16(part+14);
@@ -347,7 +352,9 @@ inline void projected_hse_complete(Cpu &c) {
     scene_source::MaterialTail tail;
     tail.mask=scene_source::material_prim|scene_source::material_tex0|scene_source::material_rgbaq|scene_source::material_uv;
     tail.prim=static_cast<unsigned>((ld64(!rotated && ld32(context+1156) ? 0xa76e28 : 0xa76e30)>>47)&0x7ffu);
-    tail.tex0=ld64(0xadeae0+320*image+32);
+    tail.tex0=ld64(static_cast<unsigned>(descriptor+32));
+    tail.image_source={descriptor,0,0};
+    tail.palette_source=at1_texture_manager::palette_source(static_cast<unsigned>(descriptor),tail.tex0);
     const auto alpha=(unsigned(ld8(actor+119))*(128-((flags&1023)>>3)))/128;
     tail.rgbaq=(ld32(actor+116)&0xffffffu)|(alpha<<24)|(std::uint64_t{0x3f800000}<<32);
     tail.uv=(u&0x3fffu)|(std::uint64_t(v&0x3fffu)<<16);

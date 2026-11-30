@@ -1,0 +1,127 @@
+#pragma once
+
+#include "at1_tim2_transfer.hpp"
+#include "at1_scene_source.hpp"
+#include "ps2/generated.hpp"
+#include <stdexcept>
+
+namespace ps2::at1_texture_manager {
+inline constexpr unsigned descriptors=0xadeae0,stride=320;
+
+inline bool span(unsigned address,std::uint64_t bytes) noexcept {
+    return address && address<=kRamSize && bytes<=kRamSize-address;
+}
+inline unsigned descriptor(const Cpu &c,bool palette) {
+    const auto index=c.r[palette ? 18 : 17].w[0];
+    const auto address=ram_address::offset(c.r[16].w[0]);
+    if(index>(kRamSize-descriptors-stride)/stride || address!=descriptors+index*stride ||
+       !span(address,stride) || ld16(address+82)!=1)
+        throw std::runtime_error("Invalid source texture-manager descriptor");
+    return address;
+}
+
+inline scene_source::PaletteSource palette_source(unsigned address,std::uint64_t tex0) {
+    if(!span(address,stride))throw std::runtime_error("Invalid source palette descriptor");
+    const auto format=unsigned(tex0>>20)&63u;
+    const bool eight=format==0x13 || format==0x1b;
+    const bool four=format==0x14 || format==0x24 || format==0x2c;
+    if((!eight && !four) || !ld16(address+16))return {};
+    const auto csa=unsigned(tex0>>56)&31u;
+    const bool linear=(tex0>>55)&1u;
+    scene_source::PaletteSource source;
+    // CF14 commits the uploaded bank to +306. +304 is only the requested
+    // bank and may already name a later source update.
+    source.image={address,1,ld16(address+306)};
+    source.first=linear ? (csa*16)&511u : eight ? 0u : (csa&15u)*16;
+    source.count=eight ? 256u : 16u;
+    source.order=linear ? scene_source::PaletteSource::Order::linear :
+        eight ? scene_source::PaletteSource::Order::index8 : scene_source::PaletteSource::Order::index4;
+    // Pinned 10E194 authors CBW=1 and COU=0, then records its selected COV
+    // in the source CPU latch. Read that completed write, not mutable actor
+    // parameters which may change while a resource callback is suspended.
+    source.row=linear ? ld32(0xc26534)&1023u : 0u;
+    return source;
+}
+
+inline at1_tim2_transfer::Upload image(unsigned address,bool palette) {
+    using namespace at1_tim2_transfer;
+    Upload upload;
+    upload.source={address,unsigned(palette),palette ? unsigned(ld16(address+304)) : 0u};
+    upload.format=ld16(address+(palette ? 10 : 8));
+    upload.block=ld32(address+(palette ? 4 : 0));
+    upload.pitch=palette ? 64 : unsigned(ld16(address+14))*64;
+    auto pixels=std::uint64_t(ram_address::offset(ld32(address+(palette ? 100 : 96))));
+    if(palette) {
+        const auto indexed=ld16(address+8);
+        const bool eight=indexed==0x13 || indexed==0x1b;
+        const bool four=indexed==0x14 || indexed==0x24 || indexed==0x2c;
+        if(!eight && !four)throw std::runtime_error("Invalid source palette image format");
+        upload.width=eight ? 16 : 8;
+        upload.height=eight ? 16 : 2;
+        // 10CAA8 normalizes a multi-palette CT16 descriptor through 10A720:
+        // CSM2 addresses its complete 16-wide source, rather than one CSM1 bank.
+        if(upload.format==2 && ld16(address+16)>=2 && (ld64(address+32)&(1ull<<55))) {
+            upload.width=16;upload.height=ld16(address+16);
+        }
+        const auto bank_bytes=(upload.format==2 ? 2u : 4u)*(eight ? 256u : 16u);
+        pixels+=std::uint64_t(upload.source.bank)*bank_bytes;
+    } else {
+        upload.width=ld16(address+22);upload.height=ld16(address+24);
+    }
+    const auto bytes=(std::uint64_t(upload.width)*upload.height*transfer_bits(upload.format)+7u)/8u;
+    // The pinned source SDK truncates incomplete quadwords. Such a partial
+    // upload is not an immutable whole image and cannot acquire this owner.
+    if(bytes&15u)throw std::runtime_error("Incomplete source texture-manager image");
+    if(pixels>kRamSize || !span(unsigned(pixels),bytes))
+        throw std::runtime_error("Source texture-manager payload exceeds RAM");
+    upload.pixels={PS2_RAM+unsigned(pixels),std::size_t(bytes)};
+    if(!upload.valid())throw std::runtime_error("Invalid source texture-manager image");
+    return upload;
+}
+
+// Enter after the original loader/allocator/eviction result. Preserve source
+// descriptor and residency effects, then submit an owned image after pending
+// display work. The original guest continuation survives a yielding flush.
+inline bool upload(Cpu &c,bool palette,bool begin,unsigned depth) {
+    const auto address=descriptor(c,palette);
+    const auto display=ram_address::offset(c.r[palette ? 17 : 18].w[0]);
+    if(!span(display,52))throw std::runtime_error("Invalid source texture-manager display");
+    if(begin) {
+        if(palette) {
+            const auto block=ld32(address+4),base=ld32(0xa7a748);
+            if(block<base || block-base>=256)
+                throw std::runtime_error("Invalid source palette residency");
+            st32(0xc25520+4*(block-base),c.r[18].w[0]);
+            st64(address+32,(ld64(address+32)&ld64(0xa76d10))|
+                (std::uint64_t(block)<<37)|(std::uint64_t(ld16(address+10))<<51));
+            c.budget-=22;
+        } else {
+            st64(address+32,(ld64(address+32)&0xfffffffffc0fc000ull)|
+                std::uint64_t(ld32(address))|(std::uint64_t(ld16(address+8))<<20));
+            c.budget-=12;
+        }
+        if(ld32(display+48)) {
+            c.r[4].d[0]=c.r[palette ? 17 : 18].d[0];
+            const auto resume=palette ? 0x10ce94u : 0x10cd1cu;
+            set32(c.r[31],resume);c.pc=0x10694c;c.budget-=2;
+            if(depth<kMaxDepth)dispatch(c,0,depth+1);
+            if(c.pc!=resume)return false;
+        }
+    }
+    const auto value=image(address,palette);
+    const auto consume=at1_tim2_transfer::submit.load(std::memory_order_acquire);
+    if(!consume || !consume(c,display,value))
+        throw std::runtime_error("Source texture-manager publication failed");
+    c.pc=palette ? 0x10cf14u : 0x10cd58u;
+    return true;
+}
+
+inline void retire(Cpu &c,unsigned address) {
+    const auto physical=ram_address::offset(address);
+    if(address && (!span(physical,stride) || (physical&15u)))
+        throw std::runtime_error("Invalid retired texture descriptor");
+    const auto consume=at1_tim2_transfer::retire.load(std::memory_order_acquire);
+    if(!consume)throw std::runtime_error("Source texture retirement is not installed");
+    consume(c,physical);
+}
+} // namespace ps2::at1_texture_manager

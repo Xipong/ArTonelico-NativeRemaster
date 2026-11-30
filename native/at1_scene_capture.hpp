@@ -7,6 +7,7 @@
 #include "at1_battle_pointer.hpp"
 #include "at1_camera_projection.hpp"
 #include "at1_geometry.hpp"
+#include "at1_texture_manager.hpp"
 #include "at1_field_camera.hpp"
 #include "at1/effect_trig.hpp"
 #include "at1_scene_provenance.hpp"
@@ -356,8 +357,10 @@ inline void submit(Cpu &c) {
     auto &draw=instances[owner.slot][owner.ordinal].draw;
     const auto image=c.r[18].w[0];
     const auto descriptor=std::uint64_t{0xadeae0}+std::uint64_t(image)*320;
-    if(descriptor>kRamSize-40u)throw std::runtime_error("World actor texture descriptor is invalid");
+    if(descriptor>kRamSize-320u)throw std::runtime_error("World actor texture descriptor is invalid");
     draw.tex0=load<std::uint64_t>(PS2_RAM+descriptor+32);
+    draw.image_source={descriptor,0,0};
+    draw.palette_source=at1_texture_manager::palette_source(static_cast<unsigned>(descriptor),*draw.tex0);
     const auto emit=at1_geometry::world_submit.load(std::memory_order_acquire);
     if(!emit || !emit(c,c.r[16].w[0],draw))throw std::runtime_error("World actor publication failed");
     if(const auto retire=at1_geometry::world_material.load(std::memory_order_acquire)) {
@@ -497,7 +500,7 @@ inline bool submit(Cpu &cpu) {
     const auto image=cpu.r[18].w[0];
     const auto descriptor=std::uint64_t(0xadeae0)+std::uint64_t(image)*320;
     if(g_watch_on || !actor || !emit || !material || !frame_number ||
-       ordinal>=actor_scene::max_parts || descriptor>kRamSize-40u ||
+       ordinal>=actor_scene::max_parts || descriptor>kRamSize-320u ||
        !range(context,kContextBytes) || !field_camera::span(part,28))return false;
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     scene_source::Matrix projection;
@@ -545,6 +548,8 @@ inline bool submit(Cpu &cpu) {
     draw.tint=(color&0xffffffu)|((((color>>24)*(128u-((flags&1023u)>>3)))/128u)<<24);
     draw.prim=rectangle ? 0x156u : 0x154u;
     draw.tex0=ld64(static_cast<unsigned>(descriptor+32));
+    draw.image_source={descriptor,0,0};
+    draw.palette_source=at1_texture_manager::palette_source(static_cast<unsigned>(descriptor),*draw.tex0);
     const auto writer=cpu.r[16].w[0];
     // An unfinished PATH3 transfer can still refuse this draw after the
     // source flush. Refusal publishes nothing, so preserve the original writer.

@@ -36,9 +36,34 @@ ELF_WORDS = {
     0x49C370: 785, 0x49C374: 0x636301, 0x49C378: 0x951470,
 }
 
+# The source publisher owns these complete upload tails. Their original
+# loader and lifetime bodies establish descriptor dimensions and reuse.
+SOURCE_IMAGE_BODIES = (
+    (0x10CBD4,0x10CF40,'e0956f9b538cd0787ccacc03349c0e08b0cf0a3af8360e43558c663e93558ca3'),
+    (0x10A7C8,0x10A804,'864b42c42d9aead286e93c78ef90f26cb9a7b3bd24112e912239f2ab83571021'),
+    (0x10C5D8,0x10C638,'8ccc07c612558a79e42d8499289860fa20aaaef6ae73434f25ea211eb4321b61'),
+    (0x10D0B0,0x10D148,'5c4e299c5505ec7317fd35ab43526d53083d1a9223cfa8993882b565472377c0'),
+    (0x109C24,0x109D88,'3810d1556f1e0633b4537366885396338a709a46dae372e9584dc3a6f2d99c92'),
+    (0x109E94,0x109F70,'84756a7bf4524ea0cf64153c50a0c9cd5cd46028d6bebfccf395d8ca24b95d20'),
+    (0x10A720,0x10A7C8,'764ce5b6ee59c2dc18ce59721489f62d8bc9fa0fb9e0783ca6f367e3e159238d'),
+    (0x10CAA8,0x10CB58,'14739449cd856190739e2bbf5705917e24ceb5d616be36dc6ff8194701d841b5'),
+    (0x10E194,0x10E264,'fec6d428d979815abf71d173d772dfd02f76bb7af6cfbe3e002d0de2d969862a'),
+)
+SOURCE_LIFETIMES = {
+    'unit_0002.cpp': ((0x10A7C8,0x10A804,
+        '30b043dbfd2f5f2ac381b17b369bfcd3ebc7f193840e348cea72a9b34517afc0',0x10A7E0,'c.r[16].w[0]'),),
+    'unit_0003.cpp': (
+        (0x10C5D8,0x10C638,'545a9dc05ff8ae104d1734b69151db5069d1f7d09c84843cad3081402b0f66db',0x10C5D8,'0'),
+        (0x10D0B0,0x10D148,'2230b100ca9045fc03b47b05bb7f93e74c41f8bcbee2a2b9c098120d44087252',0x10D12C,'c.r[16].w[0]'),
+    ),
+}
+
 
 def authenticate_elf(elf):
     image = validate_elf(elf, load_profile())
+    for lo,hi,pin in SOURCE_IMAGE_BODIES:
+        if sha256(image.read(lo,hi-lo)).hexdigest()!=pin:
+            raise ValueError(f'native texture source ELF drift: {lo:#x}')
     for pc, expected in ELF_WORDS.items():
         if unpack_from('<I', image.read(pc, 4))[0] != expected:
             raise ValueError(f'effect asset ELF instruction drift: 0x{pc:x}')
@@ -60,7 +85,7 @@ def body(text, lo, hi):
     return text[start:end]
 
 
-def instrument_tim2_sites(text, sites, source=''):
+def instrument_tim2_sites(text, sites):
     # The original delay-slot source read precedes the scope. A call through
     # the AOT trampoline still follows the ordinary SDK route.
     for lo, hi, pin, palette in sites:
@@ -69,7 +94,7 @@ def instrument_tim2_sites(text, sites, source=''):
             raise ValueError(f'TIM2 AOT submit drift: {lo:#x}')
         call = 'unit_008F(c, 158u, depth + 1u);'
         assert old.count(call) == 1
-        scoped = '{ ps2::at1_tim2_transfer::Scope receipt(c, '+str(palette).lower()+source+'); '+call+' }'
+        scoped = '{ ps2::at1_tim2_transfer::Scope receipt(c, '+str(palette).lower()+'); '+call+' }'
         text = text.replace(old, old.replace(call, scoped), 1)
     return '#include "at1_tim2_transfer.hpp"\n'+text
 
@@ -82,18 +107,42 @@ def instrument_tim2_submit(text):
 
 
 def instrument_tim2_manager(text):
-    return instrument_tim2_sites(text, (
-        (0x10CD4C, 0x10CD58, '369e29c9ca5f4b77f7ae1b802725adf8cff894d77f723508d523afd1ad75f54b', False),
-        (0x10CEF4, 0x10CF14, 'c460e0b3d74bdd163db2462342d5f597a6c5103324fd7522f4aaea1b68e7389f', True),
-    ), ', ps2::at1_tim2_transfer::Source::texture_manager')
+    import re
+    original=body(text,0x10CBD4,0x10CF40)
+    if sha256(original.encode('ascii')).hexdigest()!='90b48e027d51a94335461b7d298fc5f07a937e01e86d1837fef3b4869357eb36':
+        raise ValueError('native texture-manager complete body drift')
+    for lo,hi,palette in ((0x10CCC4,0x10CD58,False),(0x10CE10,0x10CF14,True)):
+        old=body(text,lo,hi)
+        labels=re.findall(r'^L_([0-9A-F]{8}):$',old,re.M)
+        replacement=''.join(
+            f'\nL_{label}:\n'
+            f'    if (!ps2::at1_texture_manager::upload(c, {str(palette).lower()}, '
+            f'{str(int(label,16)==lo).lower()}, depth)) return;\n'
+            f'    goto L_{hi:08X};\n' for label in labels)
+        text=text.replace(old,replacement,1)
+    return '#include "at1_texture_manager.hpp"\n'+text
+
+
+def instrument_tim2_lifetimes(text,name):
+    for lo,hi,pin,pc,address in SOURCE_LIFETIMES.get(name,()):
+        old=body(text,lo,hi)
+        if sha256(old.encode('ascii')).hexdigest()!=pin:
+            raise ValueError(f'native texture lifetime AOT drift: {lo:#x}')
+        label=f'\nL_{pc:08X}:\n'
+        if old.count(label)!=1:
+            raise ValueError(f'native texture lifetime label drift: {pc:#x}')
+        text=text.replace(label,label+f'    ps2::at1_texture_manager::retire(c, {address});\n',1)
+    return '#include "at1_texture_manager.hpp"\n'+text
 
 
 def instrument_unit(name, text):
     """Call only after authenticate_elf; text in/out for NATIVE_TRANSFORMS."""
     if name not in SITES:
         return text
+    original=text
+    text=instrument_tim2_lifetimes(text,name)
     for lo, hi, pin, hook in SITES[name]:
-        old = body(text, lo, hi)
+        old = body(original, lo, hi)
         if sha256(old.encode('ascii')).hexdigest() != pin:
             raise ValueError(f'effect asset AOT body drift: {name}:0x{lo:x}')
         label = f'\nL_{lo:08X}:\n'
