@@ -1086,6 +1086,7 @@ struct RenderState {
     blend: [f32; 4],
     stencil: u32,
     dependencies: PassResources,
+    indirect: [Option<Arc<Buffer>>; 2],
     segment_buffer_writes: Vec<usize>,
     segment_texture_writes: Vec<(usize, u32, u32)>,
     groups_dirty: u32,
@@ -1263,6 +1264,7 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
             blend: [0.0; 4],
             stencil: 0,
             dependencies: PassResources::default(),
+            indirect: [None, None],
             segment_buffer_writes: Vec::new(),
             segment_texture_writes: Vec::new(),
             groups_dirty: 0,
@@ -1650,6 +1652,9 @@ impl RenderState {
             self.dependencies
                 .add_buffer(&stream.buffer, wgt::BufferUses::VERTEX);
         }
+        for buffer in self.indirect.iter().flatten() {
+            self.dependencies.add_buffer(buffer, wgt::BufferUses::INDIRECT);
+        }
         if !self.dependencies.valid()
             || self
                 .dependencies
@@ -1819,12 +1824,51 @@ pub unsafe extern "C" fn at1HalRenderPassDraw(
 }
 
 unsafe fn draw_render(device: &Device, encoder: &mut EncoderState, state: &mut RenderState, vertices: u32, instances: u32, first_vertex: u32, first_instance: u32) {
+    set_indirect_buffers(state, [None, None]);
     if state.draw_ready(device, encoder) {
         encoder
             .raw
             .as_mut()
             .unwrap()
             .draw(first_vertex, vertices, first_instance, instances);
+    }
+}
+
+unsafe fn apply_render_state(device: &Device, encoder: &mut EncoderState, state: &mut RenderState, pending: *const At1HalRenderDrawState) {
+    if let Some(pending) = pending.as_ref() {
+        if (pending.groupMask | pending.vertexMask) & !0b11 != 0 {
+            return render_error(device, encoder, "Invalid batched render state slot");
+        }
+        if pending.setPipeline != 0 {
+            set_render_pipeline(device, encoder, state, pending.pipeline);
+        }
+        let mut groups = pending.groupMask;
+        while groups != 0 && !encoder.failed {
+            let slot = groups.trailing_zeros();
+            groups &= groups - 1;
+            let bound = &pending.groups[slot as usize];
+            let Some(offsets) = bound.offsets.get(..bound.offsetCount as usize) else {
+                return render_error(device, encoder, "Too many batched dynamic offsets");
+            };
+            set_render_bind_group(device, encoder, state, slot, bound.group, offsets);
+        }
+        let mut streams = pending.vertexMask;
+        while streams != 0 && !encoder.failed {
+            let slot = streams.trailing_zeros();
+            streams &= streams - 1;
+            let stream = &pending.streams[slot as usize];
+            set_render_vertex(device, encoder, state, slot, stream.buffer, stream.offset, stream.size);
+        }
+        if encoder.failed {
+            return;
+        }
+        if pending.setScissor != 0 {
+            let [x, y, w, h] = pending.scissor;
+            set_render_scissor(encoder, state, hal::Rect { x, y, w, h });
+        }
+        if pending.setBlend != 0 {
+            set_render_blend(encoder, state, &pending.blend);
+        }
     }
 }
 
@@ -1838,42 +1882,97 @@ pub unsafe extern "C" fn at1HalRenderPassDrawWithState(
     first_instance: u32,
 ) {
     with_render(h, |device, encoder, state| {
-        if let Some(pending) = pending.as_ref() {
-            if (pending.groupMask | pending.vertexMask) & !0b11 != 0 {
-                return render_error(device, encoder, "Invalid batched render state slot");
-            }
-            if pending.setPipeline != 0 {
-                set_render_pipeline(device, encoder, state, pending.pipeline);
-            }
-            let mut groups = pending.groupMask;
-            while groups != 0 && !encoder.failed {
-                let slot = groups.trailing_zeros();
-                groups &= groups - 1;
-                let bound = &pending.groups[slot as usize];
-                let Some(offsets) = bound.offsets.get(..bound.offsetCount as usize) else {
-                    return render_error(device, encoder, "Too many batched dynamic offsets");
-                };
-                set_render_bind_group(device, encoder, state, slot, bound.group, offsets);
-            }
-            let mut streams = pending.vertexMask;
-            while streams != 0 && !encoder.failed {
-                let slot = streams.trailing_zeros();
-                streams &= streams - 1;
-                let stream = &pending.streams[slot as usize];
-                set_render_vertex(device, encoder, state, slot, stream.buffer, stream.offset, stream.size);
-            }
-            if encoder.failed {
-                return;
-            }
-            if pending.setScissor != 0 {
-                let [x, y, w, h] = pending.scissor;
-                set_render_scissor(encoder, state, hal::Rect { x, y, w, h });
-            }
-            if pending.setBlend != 0 {
-                set_render_blend(encoder, state, &pending.blend);
+        apply_render_state(device, encoder, state, pending);
+        if !encoder.failed {
+            draw_render(device, encoder, state, vertices, instances, first_vertex, first_instance);
+        }
+    });
+}
+
+fn set_indirect_buffers(state: &mut RenderState, buffers: [Option<Arc<Buffer>>; 2]) {
+    if state.indirect.iter().zip(&buffers).any(|(old, new)| match (old, new) {
+        (Some(old), Some(new)) => !Arc::ptr_eq(old, new),
+        (None, None) => false,
+        _ => true,
+    }) {
+        state.dependencies_dirty = true;
+        state.indirect = buffers;
+    }
+}
+
+unsafe fn indirect_range(device: &Device, buffer: At1HalBuffer, offset: u64, bytes: u64) -> Option<Arc<Buffer>> {
+    if buffer.is_null() || offset % 4 != 0 || bytes == 0 {
+        return None;
+    }
+    let buffer = clone_handle::<Buffer, _>(buffer);
+    if !std::ptr::eq(device, buffer.device.as_ref())
+        || buffer.usage & At1HalBufferUsage_Indirect == 0
+        || offset.checked_add(bytes).is_none_or(|end| end > buffer.size)
+    {
+        return None;
+    }
+    Some(buffer)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1HalRenderPassDrawIndirectWithState(
+    h: At1HalRenderPass,
+    pending: *const At1HalRenderDrawState,
+    arguments: At1HalBuffer,
+    offset: u64,
+    draws: u32,
+) {
+    with_render(h, |device, encoder, state| {
+        if draws == 0 { return; }
+        let Some(arguments) = indirect_range(device, arguments, offset, u64::from(draws) * 16) else {
+            return render_error(device, encoder, "Invalid indirect draw argument range");
+        };
+        apply_render_state(device, encoder, state, pending);
+        if encoder.failed { return; }
+        set_indirect_buffers(state, [Some(arguments.clone()), None]);
+        if state.draw_ready(device, encoder) {
+            let raw = encoder.raw.as_mut().unwrap();
+            if draws == 1 || device.features.contains(wgt::Features::MULTI_DRAW_INDIRECT_COUNT) {
+                raw.draw_indirect(arguments.raw(), offset, draws);
+            } else {
+                // Vulkan implementations without multiDrawIndirect may only
+                // record one command at a time; the GPU still owns arguments.
+                for i in 0..draws {
+                    raw.draw_indirect(arguments.raw(), offset + u64::from(i) * 16, 1);
+                }
             }
         }
-        draw_render(device, encoder, state, vertices, instances, first_vertex, first_instance);
+    });
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1HalRenderPassDrawIndirectCountWithState(
+    h: At1HalRenderPass,
+    pending: *const At1HalRenderDrawState,
+    arguments: At1HalBuffer,
+    offset: u64,
+    count: At1HalBuffer,
+    count_offset: u64,
+    max_draws: u32,
+) {
+    with_render(h, |device, encoder, state| {
+        if max_draws == 0 { return; }
+        if !device.features.contains(wgt::Features::MULTI_DRAW_INDIRECT_COUNT) {
+            return render_error(device, encoder, "Indirect count feature not enabled");
+        }
+        let Some(arguments) = indirect_range(device, arguments, offset, u64::from(max_draws) * 16) else {
+            return render_error(device, encoder, "Invalid indirect draw argument range");
+        };
+        let Some(count) = indirect_range(device, count, count_offset, 4) else {
+            return render_error(device, encoder, "Invalid indirect draw count range");
+        };
+        apply_render_state(device, encoder, state, pending);
+        if encoder.failed { return; }
+        set_indirect_buffers(state, [Some(arguments.clone()), Some(count.clone())]);
+        if state.draw_ready(device, encoder) {
+            encoder.raw.as_mut().unwrap().draw_indirect_count(
+                arguments.raw(), offset, count.raw(), count_offset, max_draws);
+        }
     });
 }
 

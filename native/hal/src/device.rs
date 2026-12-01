@@ -166,6 +166,8 @@ fn feature(name: u32) -> Option<wgt::Features> {
         At1HalFeatureName_TextureCompressionBC => wgt::Features::TEXTURE_COMPRESSION_BC,
         At1HalFeatureName_DualSourceBlending => wgt::Features::DUAL_SOURCE_BLENDING,
         At1HalFeatureName_PrimitiveIndex => wgt::Features::PRIMITIVE_INDEX,
+        At1HalFeatureName_IndirectFirstInstance => wgt::Features::INDIRECT_FIRST_INSTANCE,
+        At1HalFeatureName_MultiDrawIndirectCount => wgt::Features::MULTI_DRAW_INDIRECT_COUNT,
         At1HalFeatureName_TimestampQueryInsideEncoders => {
             wgt::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
         }
