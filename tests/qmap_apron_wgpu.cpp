@@ -17,7 +17,7 @@ std::uint64_t world_uv_writes{},world_uv_dispatches{};
 enum class ParameterPage { other, immediate, replay, world, model, camera };
 std::unordered_map<At1HalBuffer,ParameterPage> parameter_pages;
 std::uint64_t native_parameter_queue_writes{},native_parameter_queue_bytes{};
-std::uint64_t replay_uniform_copies{},replay_uniform_bytes{};
+std::uint64_t replay_uniform_bytes{};
 bool capture_replay_uniform{};
 At1HalBuffer captured_replay_uniform{};
 }
@@ -28,7 +28,7 @@ extern "C" At1HalBuffer __wrap_at1HalDeviceCreateBuffer(At1HalDevice dev,const A
         d->label.length==AT1_HAL_STRLEN ? std::strlen(d->label.data) : d->label.length) : std::string_view{};
     auto descriptor=*d;
     const bool replay=label=="replay world uniform";
-    if(replay && capture_replay_uniform) descriptor.usage|=At1HalBufferUsage_CopySrc;
+    if(replay) descriptor.usage|=At1HalBufferUsage_CopySrc;
     const auto buffer=__real_at1HalDeviceCreateBuffer(dev,&descriptor);
     if(label.starts_with("world mesh")) {++world_mesh_allocations;world_mesh_bytes+=d->size;}
     if(label=="world material") ++world_material_allocations;
@@ -57,18 +57,17 @@ extern "C" void __wrap_at1HalQueueWriteBuffer(At1HalQueue queue,At1HalBuffer buf
         ++world_uv_writes;
     __real_at1HalQueueWriteBuffer(queue,buffer,offset,data,bytes);
 }
-extern "C" void __real_at1HalEncoderCopyBufferToBuffer(At1HalEncoder,At1HalBuffer,std::uint64_t,
-    At1HalBuffer,std::uint64_t,std::uint64_t);
-extern "C" void __wrap_at1HalEncoderCopyBufferToBuffer(At1HalEncoder encoder,At1HalBuffer source,
-        std::uint64_t source_offset,At1HalBuffer dest,std::uint64_t dest_offset,std::uint64_t size) {
-    if(const auto it=parameter_pages.find(dest);it!=parameter_pages.end() && it->second==ParameterPage::replay) {
-        ++replay_uniform_copies;replay_uniform_bytes+=size;
+extern "C" At1HalBool __real_at1HalEncoderSealBufferPrefix(At1HalEncoder,At1HalBuffer,std::uint64_t);
+extern "C" At1HalBool __wrap_at1HalEncoderSealBufferPrefix(At1HalEncoder encoder,At1HalBuffer dest,std::uint64_t size) {
+    const auto sealed=__real_at1HalEncoderSealBufferPrefix(encoder,dest,size);
+    if(const auto it=parameter_pages.find(dest);sealed && size && it!=parameter_pages.end() && it->second==ParameterPage::replay) {
+        replay_uniform_bytes+=size;
         if(capture_replay_uniform && !captured_replay_uniform) {
             at1HalBufferAddRef(dest);
             captured_replay_uniform=dest;
         }
     }
-    __real_at1HalEncoderCopyBufferToBuffer(encoder,source,source_offset,dest,dest_offset,size);
+    return sealed;
 }
 extern "C" At1HalComputePass __real_at1HalEncoderBeginComputePass(At1HalEncoder,const At1HalComputePassDescriptor *);
 extern "C" At1HalComputePass __wrap_at1HalEncoderBeginComputePass(At1HalEncoder encoder,const At1HalComputePassDescriptor *descriptor) {
@@ -1555,47 +1554,58 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     need(control_rgba_a==rgba_a && control_rgba_b==rgba_b &&
         control_z_a==left_z && control_z_b==right_z,"native Qmap changed an original endpoint");
 
+    // The live queue admits at most three optional submissions with its
+    // four-slot override. Give this throughput probe the same fence bound.
+    std::array<At1HalSubmissionIndex,3> pending{};
+    unsigned next_submission=0;
+    std::chrono::steady_clock::duration record_submit{};
     const auto record=[&](::at1::scene_motion::Sample sample,bool queued=true) {
+        auto &slot=pending[next_submission];
+        if (queued && slot>at1HalDeviceGetCompletedSubmissionIndex(g_device)) {
+            at1HalDevicePoll(g_device,true,&slot);
+            need(at1HalDeviceGetCompletedSubmissionIndex(g_device)>=slot,"retire the oldest sampled submission");
+        }
+        const auto begin=std::chrono::steady_clock::now();
         const auto enc=at1HalBeginEncoding(g_device,nullptr);
         need(left_pose->scene->record_to(*right_pose->scene,sample,enc,*target),"resident scene sample");
         const auto command=at1HalEncoderFinish(enc,nullptr);
-        if(queued)at1HalSubmit(g_queue,1,&command);
+        need(command,"finish resident scene sample");
+        if (queued) {
+            slot=at1HalSubmit(g_queue,1,&command);
+            need(slot,"submit resident scene sample");
+            next_submission=(next_submission+1)%pending.size();
+        }
         at1HalCommandBufferRelease(command);at1HalEncoderRelease(enc);
+        record_submit+=std::chrono::steady_clock::now()-begin;
     };
-    if(modeled && model_program==1) {
-        const auto queued_pose=world_parameter_writes,queued_model=world_model_writes;
-        const auto previous_copies=replay_uniform_copies;
-        capture_replay_uniform=true;
-        for(bool submitted:{false,true}) {
-            record({1,2},submitted);
-            std::array<std::uint32_t,4> words{};
+    if (modeled && model_program==1) {
+        const auto read_parameters=[&] {
+            std::array<std::uint32_t,256> words{};
             need(captured_replay_uniform && read_replay_buffer(captured_replay_uniform,sizeof(words),words.data()),
                 "replay uniform cancellation readback");
-            need(std::ranges::any_of(words,[](auto value) {return value!=0;})==submitted,
-                "unsubmitted replay changed the queue or submitted replay lost its exact copy");
             at1HalBufferRelease(std::exchange(captured_replay_uniform,nullptr));
-        }
+            return words;
+        };
+        capture_replay_uniform=true;
+        record({1,3});
+        const auto prior=read_parameters();
+        need(std::ranges::any_of(prior,[](auto value) {return value!=0;}),"submitted replay uploaded its parameters");
+        record({1,2},false);
+        need(read_parameters()==prior,"discarded replay changed the previously submitted parameters");
+        record({1,2});
+        need(read_parameters()!=prior,"submitted replay lost the new pose parameters");
         capture_replay_uniform=false;
-
-        std::cout<<"Dropped World replay left its uniform buffer at zero on the next real queue submission.\n";
+        std::cout<<"Dropped World replay preserves the preceding submitted uniform bytes.\n";
     }
     record({1,2});
-    const auto unchanged_writes=world_parameter_writes;
-    const auto unchanged_model_writes=world_model_writes,unchanged_camera_writes=world_camera_writes;
     record({1,2});
 
-
-
-    const auto begin=std::chrono::steady_clock::now();
+    const auto time_before=record_submit;
     const auto writes_before=world_parameter_writes,object_bytes_before=world_parameter_bytes;
     const auto model_writes_before=world_model_writes,camera_writes_before=world_camera_writes;
-    const auto copies_before=replay_uniform_copies,copy_bytes_before=replay_uniform_bytes;
+    const auto copy_bytes_before=replay_uniform_bytes;
     for(unsigned i=1;i<33;++i) record({i,33});
-    const auto micros=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-begin).count()/32.;
-
-
-
-
+    const auto micros=std::chrono::duration<double,std::micro>(record_submit-time_before).count()/32.;
 
     std::cout<<"Resident world: "<<world_mesh_bytes-bytes_before<<" immutable bytes once; 32 visual samples, "
         <<world_parameter_bytes-object_bytes_before+(world_model_writes-model_writes_before)*640+

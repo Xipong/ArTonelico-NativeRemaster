@@ -7725,18 +7725,23 @@ public:
         size_=std::min<std::uint64_t>(slots,capacity/stride)*stride;
         if (!size_) return false;
 
-        for (unsigned slot=0;slot<pages.size();++slot) {
-            auto &page=pages[slot];
-            if (!page) {
-                auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
-                desc.label=sv(label_);
-                desc.size=capacity;
-                desc.usage=usage_|At1HalBufferUsage_CopyDst;
-                page={memlog::new_buffer(device_,&desc),memlog::del_buffer};
-                if (!page) return false;
+        for (bool refresh:{false,true}) {
+            // A standalone recorder may fill the pool between device polls.
+            // Observe completed readers once before refusing this optional pose.
+            if (refresh) at1HalDevicePoll(device_,false,nullptr);
+            for (unsigned slot=0;slot<pages.size();++slot) {
+                auto &page=pages[slot];
+                if (!page) {
+                    auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
+                    desc.label=sv(label_);
+                    desc.size=capacity;
+                    desc.usage=usage_|At1HalBufferUsage_CopyDst;
+                    page={memlog::new_buffer(device_,&desc),memlog::del_buffer};
+                    if (!page) return false;
+                }
+                mapped_=static_cast<std::byte *>(at1HalEncoderReserveBufferPrefix(encoder_,page.get(),size_));
+                if (mapped_) { destination_=page.get(); slot_=slot; return true; }
             }
-            mapped_=static_cast<std::byte *>(at1HalEncoderReserveBufferPrefix(encoder_,page.get(),size_));
-            if (mapped_) { destination_=page.get(); slot_=slot; return true; }
         }
         return false;
     }

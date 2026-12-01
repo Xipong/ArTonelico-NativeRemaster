@@ -59,6 +59,8 @@ public:
     // Only encode, never submit. When using reusable scratch, callers
     // must submit on the same ordered queue or release the previous command
     // buffer/encoder before any further recording may reuse that scratch.
+    // Bound submitted work with the caller's queue admission window. A pose
+    // can be refused while the GPU or a held recording owns every upload slot.
     virtual bool record_to(const MotionScene &right, scene_motion::Sample,
                            At1HalEncoder, const HeldSceneTarget &) const = 0;
     // Record one ordered transaction across the supplied encoders. The
