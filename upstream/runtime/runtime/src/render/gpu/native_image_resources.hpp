@@ -118,11 +118,28 @@ public:
     }
     void release(SourceKey key) { images_.erase(key); }
     void release_object(std::uint64_t object) {
-        if(!object)images_.clear();
-        else std::erase_if(images_,[&](const auto &entry){return entry.first.object==object;});
+        release_object_ordered(object,[] {});
+    }
+    template<class BeforeChange> bool release_object_ordered(std::uint64_t object, BeforeChange before_change) {
+        const auto first=object ? images_.lower_bound({object,0,0}) : images_.begin();
+        if(first==images_.end() || (object && first->first.object!=object))return false;
+        const auto last=object ? images_.upper_bound({object,UINT32_MAX,UINT32_MAX}) : images_.end();
+        before_change();
+        images_.erase(first,last);
+        return true;
     }
     template<class Predicate> void release_if(Predicate matches) {
-        std::erase_if(images_,[&](const auto &entry){return matches(entry.first);});
+        release_if_ordered(matches,[] {});
+    }
+    template<class Predicate,class BeforeChange>
+    bool release_if_ordered(Predicate matches, BeforeChange before_change) {
+        bool changed=false;
+        for(auto it=images_.begin();it!=images_.end();) {
+            if(!matches(it->first)) {++it;continue;}
+            if(!changed) {before_change();changed=true;}
+            it=images_.erase(it);
+        }
+        return changed;
     }
     std::vector<SavedImage> snapshot() const {
         std::vector<SavedImage> result;result.reserve(images_.size());
@@ -142,6 +159,14 @@ public:
     }
 
     std::shared_ptr<const Image> upload(SourceKey key, Upload upload, std::span<const std::uint8_t> bytes) {
+        return upload_ordered(key,upload,bytes,[] {});
+    }
+
+    // Recorded draws must keep the previous revision. A byte-identical
+    // publication needs no ordering barrier because it creates no new value.
+    template<class BeforeChange>
+    std::shared_ptr<const Image> upload_ordered(SourceKey key, Upload upload,
+                                               std::span<const std::uint8_t> bytes, BeforeChange before_change) {
         const auto bits = bits_per_sample(upload.format);
         const auto count = std::uint64_t(upload.width) * upload.height;
         const auto max_samples = std::vector<std::uint32_t>{}.max_size();
@@ -156,6 +181,7 @@ public:
         if (previous != images_.end() && payload_equal(*previous->second, upload, bytes, odd_nibble))
             return previous->second;
 
+        before_change();
         auto value = std::make_shared<Image>();
         value->width = upload.width; value->height = upload.height; value->format = upload.format;
         value->samples.resize(static_cast<std::size_t>(count));

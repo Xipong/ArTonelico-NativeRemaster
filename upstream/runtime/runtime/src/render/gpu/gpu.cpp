@@ -4200,10 +4200,9 @@ void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
 
 void publish_image(const at1_tim2_transfer::Upload &source) {
     if(!source.valid())throw std::logic_error("invalid authored image resource");
-    flush_all();
     if(!g_pc_scene || source.width>2048 || source.height>2048 ||
-       !g_native_images.upload({source.source.object,source.source.part,source.source.bank},
-                              {source.width,source.height,source.format},source.pixels))
+       !g_native_images.upload_ordered({source.source.object,source.source.part,source.source.bank},
+                              {source.width,source.height,source.format},source.pixels,flush_all))
         throw std::runtime_error("Cannot publish native image resource");
     if(++g_image_publications==64) {
         std::erase_if(g_image_bindings,[](const auto &entry){return entry.second.expired();});
@@ -4215,10 +4214,9 @@ void publish_image(const at1_tim2_transfer::Upload &source) {
 void retire_images(std::uint64_t object) {
     // Queued draws capture their immutable leases before the source object
     // can be retired or published again with a new revision.
-    flush_all();
-    if(object)g_native_images.release_object(object);
-    else g_native_images.release_if([](const auto &key){return !(key.object&at1_tim2_transfer::kNativeSourceBit);});
-    std::erase_if(g_image_bindings,[](const auto &entry){return entry.second.expired();});
+    const bool changed=object ? g_native_images.release_object_ordered(object,flush_all) :
+        g_native_images.release_if_ordered([](const auto &key){return !(key.object&at1_tim2_transfer::kNativeSourceBit);},flush_all);
+    if(changed)std::erase_if(g_image_bindings,[](const auto &entry){return entry.second.expired();});
 }
 
 bool select_palette(const scene_source::PaletteSource &source) {

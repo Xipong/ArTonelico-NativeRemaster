@@ -10,7 +10,7 @@ class SourceRamView(unittest.TestCase):
         if not cxx:self.skipTest('existing C++20 compiler unavailable')
         with tempfile.TemporaryDirectory() as tmp:
             binary=Path(tmp)/'source-ui'
-            p=subprocess.run([cxx,'-std=c++20','-O1','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-I'+str(ROOT/'native'),str(ROOT/'tests/runtime/source_ram_view.cpp'),'-o',str(binary)],capture_output=True,text=True,timeout=60)
+            p=subprocess.run([cxx,'-std=c++20','-O1','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'tests/runtime/source_ram_view.cpp'),'-o',str(binary)],capture_output=True,text=True,timeout=60)
             self.assertEqual(p.returncode,0,p.stdout+p.stderr)
             env=os.environ.copy();env['ASAN_OPTIONS']=env.get('ASAN_OPTIONS','')+':detect_leaks=0'
             p=subprocess.run([str(binary)],capture_output=True,text=True,timeout=30,env=env)

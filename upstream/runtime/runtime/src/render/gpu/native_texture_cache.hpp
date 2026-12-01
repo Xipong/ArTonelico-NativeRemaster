@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <list>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -28,6 +29,9 @@ inline std::pair<unsigned,unsigned> source_texture_extent(const std::uint32_t *s
 
 struct DecodedTexture {
     At1HalBuffer pixels{},levels{};
+    // Retain an interned palette's identity while its decoded derivative
+    // can still be reused by the cache or an in-flight consumer.
+    std::shared_ptr<const native_image::Palette> palette;
     std::uint64_t bytes{};
     std::uint32_t width{},height{},level_count{};
     ~DecodedTexture() {
@@ -41,12 +45,14 @@ class TextureDecoder {
     struct LevelEntry { At1HalBuffer buffer{}; std::uint64_t used{}; };
     std::map<std::array<std::uint32_t,32>,LevelEntry> level_buffers_;
     std::uint64_t level_clock_{};
+    using Key=native_image::Texture::Key;
+    std::list<Key> recent_;
     struct OwnedEntry {
         std::shared_ptr<DecodedTexture> texture;
-        std::uint64_t used{};
+        std::list<Key>::iterator recent;
     };
-    std::map<native_image::Texture::Key,OwnedEntry> owned_;
-    std::uint64_t usage_clock_{},owned_bytes_{},budget_evictions_{};
+    std::map<Key,OwnedEntry> owned_;
+    std::uint64_t owned_bytes_{},budget_evictions_{};
     std::uint64_t budget_=96ull<<20;
     static At1HalStringView text(const char *value) { return {value,std::strlen(value)}; }
     At1HalBuffer buffer(std::uint64_t bytes,At1HalBufferUsage usage,const void *initial=nullptr) {
@@ -64,10 +70,10 @@ class TextureDecoder {
     }
     void make_room(std::uint64_t incoming) {
         while(!owned_.empty() && owned_bytes_+incoming>budget_) {
-            const auto oldest=std::min_element(owned_.begin(),owned_.end(),
-                [](const auto &a,const auto &b){return a.second.used<b.second.used;});
+            const auto oldest=owned_.find(recent_.back());
             owned_bytes_-=oldest->second.texture->bytes;
             owned_.erase(oldest);
+            recent_.pop_back();
             ++budget_evictions_;
         }
     }
@@ -109,7 +115,7 @@ public:
     TextureDecoder &operator=(const TextureDecoder &)=delete;
     ~TextureDecoder() {reset();}
     void reset() {
-        owned_.clear();clear_levels();owned_bytes_=usage_clock_=0;device_=nullptr;
+        owned_.clear();recent_.clear();clear_levels();owned_bytes_=0;device_=nullptr;
     }
     bool init(At1HalDevice device,bool discrete_adapter=false) {
         if(device_!=device) {reset();device_=device;}
@@ -122,7 +128,8 @@ public:
     std::shared_ptr<DecodedTexture> acquire(const native_image::Texture &source) {
         const auto key=source.key();
         if(auto it=owned_.find(key);it!=owned_.end()) {
-            it->second.used=++usage_clock_;return it->second.texture;
+            recent_.splice(recent_.begin(),recent_,it->second.recent);
+            return it->second.texture;
         }
         std::array<std::uint32_t,32> levels{};
         std::vector<std::uint32_t> pixels;
@@ -141,11 +148,19 @@ public:
         for(unsigned i=source.levels;i<8;++i)std::copy_n(levels.data(),4,levels.data()+i*4);
         auto value=std::make_shared<DecodedTexture>();
         value->width=source.width;value->height=source.height;value->level_count=source.levels;
+        value->palette=source.palette;
         value->bytes=pixels.size()*4+sizeof levels;
+        // Release idle victims before the next allocation. Queued work
+        // still owns its leases; the budget covers cache-owned bytes only.
+        const bool cacheable=value->bytes<=budget_;
+        if(cacheable)make_room(value->bytes);
         value->levels=retain_levels(levels);
         value->pixels=buffer(pixels.size()*4,At1HalBufferUsage_Storage|At1HalBufferUsage_CopySrc,pixels.data());
-        make_room(value->bytes);
-        owned_.emplace(key,OwnedEntry{value,++usage_clock_});owned_bytes_+=value->bytes;
+        if(!cacheable)return value;
+        const auto recent=recent_.insert(recent_.begin(),key);
+        try { owned_.emplace(key,OwnedEntry{value,recent}); }
+        catch(...) { recent_.erase(recent); throw; }
+        owned_bytes_+=value->bytes;
         return value;
     }
 

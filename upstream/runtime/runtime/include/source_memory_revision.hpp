@@ -288,20 +288,60 @@ inline std::uint64_t revision(const void *ram, Proof proof) noexcept {
     return ram && ram == tracked_ram ? revisions[static_cast<unsigned>(proof)] : 0;
 }
 
+// The outer RAM write filter already selects watched pages. Index exact
+// intervals within those pages too: normal stores need not scan other owners.
+namespace page_ranges {
+inline constexpr unsigned shift=12;
+constexpr auto page(unsigned address) noexcept { return address>>shift; }
+constexpr auto pages_in(Range range) noexcept { return page(range.end-1)-page(range.begin)+1; }
+constexpr unsigned count=[] {
+    const auto code=envelope(code_ranges).end, data=envelope(data_ranges).end;
+    return page((code>data ? code : data)-1)+1;
+}();
+constexpr unsigned entries=[] {
+    unsigned size=0;
+    for(const auto &range:code_ranges)size+=pages_in(range.span);
+    for(const auto &range:data_ranges)size+=pages_in(range.span);
+    return size;
+}();
+static_assert(entries<=0xffffu);
+struct Index {
+    std::array<std::uint16_t,count+1> offsets{};
+    std::array<BoundRange,entries> ranges{};
+};
+inline constexpr Index index=[] {
+    Index result{};
+    const auto visit=[](auto apply) {
+        const auto add=[&](const BoundRange &range) {
+            for(unsigned p=page(range.span.begin),last=page(range.span.end-1);p<=last;++p)
+                apply(p,range);
+        };
+        for(const auto &range:code_ranges)add(range);
+        for(const auto &range:data_ranges)add(range);
+    };
+    visit([&](unsigned p,const BoundRange &) {++result.offsets[p+1];});
+    for(unsigned p=1;p<=count;++p)result.offsets[p]+=result.offsets[p-1];
+    auto cursor=result.offsets;
+    visit([&](unsigned p,const BoundRange &range) {result.ranges[cursor[p]++]=range;});
+    return result;
+}();
+}
+
 inline void written(unsigned address, unsigned bytes) noexcept {
     if (!bytes) return;
     const std::uint64_t last = std::uint64_t(address) + bytes;
     std::uint64_t touched = 0;
-    constexpr auto code_bound=envelope(code_ranges),data_bound=envelope(data_ranges);
-    if (code_bound.overlaps(address, last)) {
-        for (const auto &range : code_ranges)
-            if (range.span.overlaps(address, last))
-                touched |= 1ull << static_cast<unsigned>(range.proof);
-    }
-    if (data_bound.overlaps(address, last)) {
-        for (const auto &range : data_ranges)
-            if (range.span.overlaps(address, last))
-                touched |= 1ull << static_cast<unsigned>(range.proof);
+    const auto first_page=page_ranges::page(address);
+    if(first_page<page_ranges::count) {
+        const auto end_page=(last-1)>>page_ranges::shift;
+        const auto limit=end_page<page_ranges::count ? unsigned(end_page)+1 : page_ranges::count;
+        const auto &index=page_ranges::index;
+        const auto end=index.offsets[limit];
+        for(unsigned i=index.offsets[first_page];i<end;++i) {
+            const auto &range=index.ranges[i];
+            if(range.span.overlaps(address,last))
+                touched|=1ull<<static_cast<unsigned>(range.proof);
+        }
     }
     if (Range{descriptor_tables[0].base, descriptor_tables[std::size(descriptor_tables)-1].span().end}.overlaps(address, last)) {
         for (const auto &table : descriptor_tables)
