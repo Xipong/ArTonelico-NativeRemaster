@@ -6145,9 +6145,12 @@ double busy_ms() {
 bool display(const DisplaySource &src,std::vector<std::uint32_t> &rgba,std::uint32_t &width,std::uint32_t &height) {
     flush_all();
     const auto picture=hw::scene_read_color(src.native_color);
-    if(!picture)throw std::logic_error("display requires a source-owned native surface");
-    width=picture.width;height=picture.height;
-    if(read_native_surface_pixels(picture.color,width,height,At1HalTextureAspect_All,rgba))return true;
+    // A diagnostic can still name the last displayed surface after a state
+    // replacement has retired its resource. Report no image to that caller.
+    if(picture) {
+        width=picture.width;height=picture.height;
+        if(read_native_surface_pixels(picture.color,width,height,At1HalTextureAspect_All,rgba))return true;
+    }
     rgba.clear();width=height=0;return false;
 }
 

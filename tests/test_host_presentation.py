@@ -119,6 +119,7 @@ int main() {
 struct DisplaySource { std::uint64_t native_color; };
 constexpr unsigned At1HalTextureAspect_All=1;
 bool ready=true;
+bool device_error=false;
 unsigned phase=0;
 void flush_all() { assert(phase++==0); }
 namespace hw {
@@ -134,6 +135,7 @@ Picture scene_read_color(std::uint64_t source) {
 bool read_native_surface_pixels(unsigned color,unsigned width,unsigned height,
                                 unsigned aspect,std::vector<std::uint32_t> &out) {
     assert(phase++==2 && color==23 && width==3 && height==2 && aspect==At1HalTextureAspect_All);
+    if (device_error) throw std::runtime_error("readback device error");
     if (!ready) return false;
     out={1,2,3,4,5,6};
     return true;
@@ -145,9 +147,14 @@ int main() {
     assert(display({17},pixels,w,h) && phase==3 && w==3 && h==2 && pixels.back()==6);
     ready=false;phase=0;
     assert(!display({17},pixels,w,h) && phase==3 && !w && !h && pixels.empty());
-    phase=0;bool refused=false;
-    try {display({18},pixels,w,h);}catch(const std::logic_error &){refused=true;}
-    assert(refused && phase==2);
+    ready=true;phase=0;
+    assert(display({17},pixels,w,h) && phase==3);
+    phase=0;
+    assert(!display({18},pixels,w,h) && phase==2 && !w && !h && pixels.empty());
+    device_error=true;phase=0;
+    bool surfaced=false;
+    try {display({17},pixels,w,h);} catch(const std::runtime_error &) {surfaced=true;}
+    assert(surfaced && phase==3);
 }
 """
         unit = self.out / 'native-display-readback.cpp'
