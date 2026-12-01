@@ -158,7 +158,7 @@
       "adapters": [{"path": "tools/instrument_audio_units.py"}],
       "consumers": [{"path": "upstream/runtime/host/window.cpp"}],
       "contracts": ["docs/audio/README.md"],
-      "tests": ["tests/audio/test_audio_cpu.py", "tests/audio/test_audio_direct_output.py", "tests/audio/test_native_music_real_loop_pipeline.py", "tests/audio/test_audio_adx_module.py", "tests/audio/test_audio_codec_boundary.py"]
+      "tests": ["tests/audio/test_native_spu2_contracts.py", "tests/audio/test_audio_cpu.py", "tests/audio/test_audio_direct_output.py", "tests/audio/test_native_music_real_loop_pipeline.py", "tests/audio/test_audio_adx_module.py", "tests/audio/test_audio_codec_boundary.py"]
     },
     {
       "id": "build",
@@ -169,6 +169,16 @@
       "consumers": [],
       "contracts": ["SOURCE-BUILD.md", "docs/build/portable-package.md", "docs/build/windows-runtime-ci.md", "docs/testing/portable-validation.md"],
       "tests": ["tests/test_native_slice_pipeline.py", "tests/run_portable.py", "tests/test_package_port.py", "tests/build_tools/test_source_tree_binding.py", "tests/build_tools/test_build_workspace.py", "tests/test_instrumentation_composition.py", "tests/hal_test_support.py"]
+    },
+    {
+      "id": "navigation",
+      "label": "Инструкции агентов, документация и карта владельцев",
+      "aliases": ["agents", "agent", "navigation", "docs", "documentation", "ownership", "агент", "агенты", "навигация", "документация", "карта", "владельцы"],
+      "owners": [{"path": "tools/locate.py", "symbols": ["changed_paths", "path_routes", "generate_map"]}, {"path": "tools/check_docs.py", "symbols": ["check"]}, {"path": "config/code-owners.json"}],
+      "adapters": [],
+      "consumers": [{"path": "docs/PROJECT_MAP.md"}, {"path": "native/AGENTS.md"}, {"path": "native/hal/AGENTS.md"}, {"path": "upstream/runtime/AGENTS.md"}, {"path": "tools/AGENTS.md"}, {"path": "tests/AGENTS.md"}, {"path": "docs/AGENTS.md"}],
+      "contracts": ["AGENTS.md", "docs/README.md"],
+      "tests": ["tests/test_locate.py", "tests/test_doc_links.py"]
     }
   ]
 }

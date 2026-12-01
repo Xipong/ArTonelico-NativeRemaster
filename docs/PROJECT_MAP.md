@@ -44,6 +44,7 @@ Embedded PLAYER → SDL2 host / clock → EE AOT и нативные игров�
 - [`resources`](#resources) — Архивы, компоненты, ресурсы и загрузка
 - [`audio`](#audio) — Музыка, звук, ADX, loop и SPU2 (живой владелец)
 - [`build`](#build) — Build, SOURCE, PLAYER, hooks, mirrors
+- [`navigation`](#navigation) — Инструкции агентов, документация и карта владельцев
 
 <a id="geometry"></a>
 
@@ -202,7 +203,7 @@ Embedded PLAYER → SDL2 host / clock → EE AOT и нативные игров�
 - **Адаптеры:** [`tools/instrument_audio_units.py`](../tools/instrument_audio_units.py).
 - **Потребители:** [`upstream/runtime/host/window.cpp`](../upstream/runtime/host/window.cpp).
 - **Контракт:** [`docs/audio/README.md`](audio/README.md).
-- **Проверки:** [`tests/audio/test_audio_cpu.py`](../tests/audio/test_audio_cpu.py); [`tests/audio/test_audio_direct_output.py`](../tests/audio/test_audio_direct_output.py); [`tests/audio/test_native_music_real_loop_pipeline.py`](../tests/audio/test_native_music_real_loop_pipeline.py); [`tests/audio/test_audio_adx_module.py`](../tests/audio/test_audio_adx_module.py); [`tests/audio/test_audio_codec_boundary.py`](../tests/audio/test_audio_codec_boundary.py).
+- **Проверки:** [`tests/audio/test_native_spu2_contracts.py`](../tests/audio/test_native_spu2_contracts.py); [`tests/audio/test_audio_cpu.py`](../tests/audio/test_audio_cpu.py); [`tests/audio/test_audio_direct_output.py`](../tests/audio/test_audio_direct_output.py); [`tests/audio/test_native_music_real_loop_pipeline.py`](../tests/audio/test_native_music_real_loop_pipeline.py); [`tests/audio/test_audio_adx_module.py`](../tests/audio/test_audio_adx_module.py); [`tests/audio/test_audio_codec_boundary.py`](../tests/audio/test_audio_codec_boundary.py).
 
 <a id="build"></a>
 
@@ -211,6 +212,15 @@ Embedded PLAYER → SDL2 host / clock → EE AOT и нативные игров�
 - **Владельцы:** [`tools/build_local_translator.py`](../tools/build_local_translator.py); [`tools/build_workspace.py`](../tools/build_workspace.py) :: `TransformCache`; [`tools/build_wgpu_hal.py`](../tools/build_wgpu_hal.py); [`native/hal`](../native/hal); [`upstream/runtime/cmake/hal.cmake`](../upstream/runtime/cmake/hal.cmake); [`native/hal/include/at1/hal.h`](../native/hal/include/at1/hal.h); [`tools/build_windows.py`](../tools/build_windows.py) :: `NATIVE_TRANSFORMS`, `native_profile_sources`, `validate_native_sources`; [`tools/native_sources.py`](../tools/native_sources.py) :: `tracked_mirrors`; [`tools/package_port.py`](../tools/package_port.py); [`tools/ci_windows_runtime.py`](../tools/ci_windows_runtime.py); [`upstream/runtime/CMakeLists.txt`](../upstream/runtime/CMakeLists.txt).
 - **Контракт:** [`SOURCE-BUILD.md`](../SOURCE-BUILD.md); [`docs/build/portable-package.md`](build/portable-package.md); [`docs/build/windows-runtime-ci.md`](build/windows-runtime-ci.md); [`docs/testing/portable-validation.md`](testing/portable-validation.md).
 - **Проверки:** [`tests/test_native_slice_pipeline.py`](../tests/test_native_slice_pipeline.py); [`tests/run_portable.py`](../tests/run_portable.py); [`tests/test_package_port.py`](../tests/test_package_port.py); [`tests/build_tools/test_source_tree_binding.py`](../tests/build_tools/test_source_tree_binding.py); [`tests/build_tools/test_build_workspace.py`](../tests/build_tools/test_build_workspace.py); [`tests/test_instrumentation_composition.py`](../tests/test_instrumentation_composition.py); [`tests/hal_test_support.py`](../tests/hal_test_support.py).
+
+<a id="navigation"></a>
+
+### Инструкции агентов, документация и карта владельцев
+
+- **Владельцы:** [`tools/locate.py`](../tools/locate.py) :: `changed_paths`, `path_routes`, `generate_map`; [`tools/check_docs.py`](../tools/check_docs.py) :: `check`; [`config/code-owners.json`](../config/code-owners.json).
+- **Потребители:** [`docs/PROJECT_MAP.md`](PROJECT_MAP.md); [`native/AGENTS.md`](../native/AGENTS.md); [`native/hal/AGENTS.md`](../native/hal/AGENTS.md); [`upstream/runtime/AGENTS.md`](../upstream/runtime/AGENTS.md); [`tools/AGENTS.md`](../tools/AGENTS.md); [`tests/AGENTS.md`](../tests/AGENTS.md); [`docs/AGENTS.md`](AGENTS.md).
+- **Контракт:** [`AGENTS.md`](../AGENTS.md); [`docs/README.md`](README.md).
+- **Проверки:** [`tests/test_locate.py`](../tests/test_locate.py); [`tests/test_doc_links.py`](../tests/test_doc_links.py).
 
 ## Размещение исходников
 
