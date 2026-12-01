@@ -253,6 +253,9 @@ struct SceneSurfaceRead {
     explicit operator bool() const { return color && integer && depth && depth_owner && depth_resource; }
 };
 SceneSurfaceRead scene_read_surface(std::uint64_t resource);
+// Explicit checkpoint/raw-depth consumer. Encode after pending scene work
+// and before scene_read_surface; submit through the normal queue owner.
+void scene_export_depth(At1HalEncoder,std::uint64_t resource);
 struct SceneSurfaceValue {
     std::uint64_t color_resource{},depth_resource{};
     std::uint32_t width{},height{},logical_w{},logical_h{},scale{},exact_float{},widescreen{};
@@ -319,18 +322,10 @@ bool scene_before(std::uint32_t command);
 // Borrow mutable native party parameters only during synchronous preparation.
 void scene_prepare(std::span<ScenePartyParam> params={});
 
-// Carry only between ordered prefixes of the same logical submission.
-struct WorldFieldDomain {
-    static constexpr unsigned first_tag=2;
-    unsigned next_tag=first_tag;
-    std::uint64_t cleared_bytes{};
-};
-
 // Encode scene work before the specified canonical command; return the open
 // compute pass, if any, so submission keeps both operations in source order.
 At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto,
-                                    At1HalComputePass pass, At1HalBindGroup scene_data,
-                                    WorldFieldDomain *field_domain = nullptr);
+                                    At1HalComputePass pass, At1HalBindGroup scene_data);
 void scene_submitted();
 
 extern bool g_memlog;

@@ -24,6 +24,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -39,6 +40,7 @@ struct Label {
     int preferred{}, minimum{}, align{}, padding{}, width{}, height{};
     unsigned preset{}, layout{};
     ui::Canvas prepared;
+    std::optional<at1_caption_image::Image> source_image;
     std::u32string text;
 };
 // Accessed only on the EE execution thread. Immutable after first opt-in load;
@@ -1091,6 +1093,10 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
             auto &label = labels[i];
             if (!outline_a(label, faces, label.prepared, nullptr, paints[i]))
                 throw std::runtime_error("caption text exceeds authored bounds for sprite " + std::to_string(label.sprite));
+            if (paints[i]==CaptionStyle::save_empty) {
+                label.source_image=at1_caption_image::prepare(label.prepared);
+                label.prepared={};
+            }
             label.text.clear();
         }
         state.faces = std::move(faces); state.labels = std::move(labels); state.profile = b.profile_sha256; state.ready = true;
@@ -1123,7 +1129,7 @@ void prepare_selected_catalog() {
     }
 }
 static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uint32_t sprite,
-                         const screen_source::Draw &draw, ui::Canvas &prepared) {
+                         screen_source::Draw &draw) {
     if (seam != 0x118b58 && seam != 0x116690) return false;
     prepare_catalog(b);
     if (!same(b)) return false;
@@ -1228,9 +1234,10 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
         using GeometrySource=at1::caption_geometry::Source;
         const auto source = command ? GeometrySource::battle_command : name ? GeometrySource::battle_name :
             heading ? GeometrySource::battle_heading : stat>=0 ? GeometrySource::battle_stat : GeometrySource::menu;
-        const int canvas_width = int(row->prepared.width);
+        const int canvas_width=row->source_image ? row->width : int(row->prepared.width);
+        const int canvas_height=row->source_image ? row->height : int(row->prepared.height);
         trace.write(stderr,{source,result,widget,sprite,stat>=0 ? stat : index,
-            canvas_width,int(row->prepared.height),
+            canvas_width,canvas_height,
             source_x,source_y,right,source_y+original_height*16,
             std::int64_t(actual_x0),std::int64_t(draw.vertices[0].y),
             std::int64_t(actual_x1),std::int64_t(draw.vertices[1].y),fx,fy});
@@ -1239,7 +1246,18 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
         geometry(at1::caption_geometry::Result::packet_mismatch);return false;
     }
     const auto rgba = read<std::uint32_t>(0xa7a778);
-    if ((rgba >> 24) > 128) return false;
+    if ((rgba >> 24) > 128 || c.r[31].d[0]!=seam) return false;
+    if (row->source_image) {
+        // The empty-slot sprite inherits the save-list transition's blend and
+        // depth state. Replace only its ink, keeping the ordered source draw.
+        constexpr std::uint64_t save_caption_image=0xca13000000000000ull;
+        require(at1_caption_image::paint(c,*row->source_image,{save_caption_image|sprite,0,0},
+            read<std::uint16_t>(sprite+2),read<std::uint16_t>(sprite+4),draw),
+            "Native save slot caption image could not match the source sprite");
+        geometry(at1::caption_geometry::Result::prepared);
+        ++stats.matched;
+        return true;
+    }
     if (row->prepared.rgba.empty()) {
         geometry(at1::caption_geometry::Result::layout_refused);
         ++stats.layout_refused;
@@ -1262,8 +1280,8 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
     if (!ui::valid(canvas)) return false;
     ++stats.matched;
     // The prepared image remains in this source draw's ordered native slot.
-    if(c.r[31].d[0]!=seam)return false;
-    prepared=std::move(canvas);return true;
+    draw.canvas=std::move(canvas);
+    return true;
 }
 bool draw_source(Cpu &c,const Binding &b,screen_source::Draw &draw) {
     prepare_catalog(b);
@@ -1302,9 +1320,8 @@ bool draw_source(Cpu &c,const Binding &b,screen_source::Draw &draw) {
     Cpu source=c;source.r[29].d[0]=sp+96;source.r[21].d[0]=widget;
     const unsigned seam=read<std::uint32_t>(unsigned(widget)+12)?0x116690:0x118b58;
     source.r[31].d[0]=seam;
-    ui::Canvas prepared;
-    if(!draw_prepared(source,b,seam,unsigned(sprite),draw,prepared))return false;
-    draw.canvas=std::move(prepared);++stats.submitted;
+    if(!draw_prepared(source,b,seam,unsigned(sprite),draw))return false;
+    ++stats.submitted;
     return true;
 }
 bool draw_stretched_source(Cpu &c,const Binding &b,screen_source::Draw &draw) {

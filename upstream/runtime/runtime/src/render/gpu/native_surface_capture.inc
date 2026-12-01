@@ -96,6 +96,23 @@ void surface_state(ps2::state::Stream &state) {
     std::vector<hw::SceneSurfaceValue> values;
     std::vector<hw::SceneSurfaceBinding> bindings;
     flush_all();
+    if (state.saving()) {
+        // Checkpoints explicitly consume integer depth. Ordinary captures
+        // only read color, and never require this derived representation.
+        if (!g_commands.empty() || hw::scene_pending()) submit();
+        post::drain();
+        g_live_submissions.admit();
+        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        if (!encoder) throw std::runtime_error("Cannot begin native surface depth export");
+        for (const auto &binding:hw::scene_surface_bindings())
+            if (binding.color) hw::scene_export_depth(encoder,binding.color);
+        const auto commands=at1HalEncoderFinish(encoder,nullptr);
+        at1HalEncoderRelease(encoder);
+        if (!commands) throw std::runtime_error("Cannot finish native surface depth export");
+        require_live_device();
+        g_live_submissions.submit(commands);
+        at1HalCommandBufferRelease(commands);
+    }
     if(state.saving())for(const auto &binding:hw::scene_surface_bindings()) {
         if(!binding.color)continue;
         const auto surface=hw::scene_read_surface(binding.color);

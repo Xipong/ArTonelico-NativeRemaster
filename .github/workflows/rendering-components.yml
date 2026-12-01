@@ -109,6 +109,7 @@ jobs:
             tests/rendering/geometry/test_world_mesh_cache.py
             tests/rendering/textures/test_native_image_resources.py
             tests/rendering/textures/test_native_texture_cache.py
+            tests/rendering/materials/test_native_pc_material.py
             tests/rendering/textures/test_native_dds_codec.py
           )
           if [[ "$FULL" == true ]]; then
@@ -499,7 +500,7 @@ jobs:
           AT1_TEST_CASE_JOBS: 2
         run: |
           mkdir -p "$RUNNER_TEMP/at1-portrait-dialogue"
-          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-portrait-dialogue" python -B tests/rendering/presentation/run_native_motion_prefix_wgpu.py scene-fork-liveness qhd-portrait-dialogue world-persistent-source world-native-images native-display-surfaces native-surface-feedback world-source-images native-source-sprites native-surface-capture native-surface-capture-2x world-source-import world-motion-resident-pso world-depth-snapshot-reuse world-storage-frontier world-floor-clip fused-world-field-waves camera-phase split-z16s-seed recycled-motion-history recycled-color-scratch resident-materials
+          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-portrait-dialogue" python -B tests/rendering/presentation/run_native_motion_prefix_wgpu.py scene-fork-liveness qhd-portrait-dialogue world-persistent-source world-native-images native-display-surfaces native-surface-feedback world-source-images native-source-sprites native-surface-capture native-surface-capture-2x native-pc-materials native-pc-depth-domain native-pc-transitions native-pc-translation world-floor-clip split-z16s-seed native-depth-owner native-depth-owner-snapshot authored-depth recycled-motion-history recycled-color-scratch resident-materials
       - name: Verify Qmap, HD aliasing and native blit
         if: matrix.group == 'qmap-hd'
         env:
