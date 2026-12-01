@@ -1,0 +1,219 @@
+#include "native_pc_material.hpp"
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+
+namespace pc=ps2::renderer::gpu::hw::pc_material;
+namespace {
+using Raster=std::array<std::uint32_t,40>;
+using Color=std::array<unsigned,4>;
+void require(bool ok,const char *message) {
+    if (!ok) {std::fprintf(stderr,"FAIL %s\n",message);std::abort();}
+}
+Raster material(unsigned equation=0x44,unsigned fail=1,unsigned test=5,unsigned format=1) {
+    Raster result{};
+    result[0]=2048u|8u|64u|512u;
+    result[3]=format;result[6]=0x32;
+    result[7]=(equation<<12)|(2u<<8)|(fail<<4)|test;
+    result[8]=128;result[9]=128;
+    return result;
+}
+struct Pixel {Color color;unsigned depth;};
+
+// CPU model of the hardware boundary, consuming the compiled public draw
+// plan. This deliberately does no GS material decoding. GPU fixtures cover
+// the corresponding shader/pipeline implementation separately.
+Pixel draw(const pc::Material &m,Pixel target,Color source,unsigned depth) {
+    require(m.hardware(),"a destination effect was submitted as hardware material");
+    for (unsigned index=0;index<m.pass_count;++index) {
+        const auto &pass=m.passes[index];
+        const auto covered=pc::passes_alpha(m.alpha,source[3],m.reference);
+        if ((pass.gate==pc::Gate::passed && !covered) ||
+            (pass.gate==pc::Gate::failed && covered)) continue;
+        if ((m.depth==pc::DepthCompare::greater_equal && depth<target.depth) ||
+            (m.depth==pc::DepthCompare::greater && depth<=target.depth)) continue;
+        const auto factor=[&](pc::Factor f) {
+            const auto alpha=std::min(source[3]/128.0,1.0),fixed=std::min(m.fixed/128.0,1.0);
+            switch (f) {
+            case pc::Factor::zero:return 0.;
+            case pc::Factor::one:return 1.;
+            case pc::Factor::source_alpha:return alpha;
+            case pc::Factor::inverse_source_alpha:return 1.-alpha;
+            case pc::Factor::constant:return fixed;
+            case pc::Factor::inverse_constant:return 1.-fixed;
+            }
+            std::abort();
+        };
+        for (unsigned channel=0;channel<4;++channel) if (pass.color_mask&(1u<<channel)) {
+            if (channel==3) target.color[3]=source[3]&255u;
+            else {
+                double rgb=source[channel]/255.;
+                if (m.premultiply) rgb*=m.source_weight ? source[3]/128. : m.fixed/128.;
+                const double a=std::clamp(rgb,0.,1.)*factor(m.source);
+                const double b=target.color[channel]/255.*factor(m.destination);
+                const auto color=m.operation==pc::Operation::add ? a+b :
+                    m.operation==pc::Operation::subtract ? a-b : b-a;
+                target.color[channel]=unsigned(std::lround(std::clamp(color,0.,1.)*255.));
+            }
+        }
+        if (pass.depth_write) target.depth=depth;
+    }
+    return target;
+}
+void expect(Pixel actual,Color color,unsigned depth,const char *message) {
+    require(actual.color==color && actual.depth==depth,message);
+}
+
+void coverage_and_order() {
+    const Pixel initial{{30,80,160,40},4};
+    for (bool dual:{false,true}) {
+        auto setup=material(0x44,1,5,0);
+        auto m=pc::compile(setup.data(),{{0,128,true},dual});
+        expect(draw(m,initial,{200,40,80,64},8),{115,60,120,64},4,
+               "translucent fringe must blend without occluding later geometry");
+        expect(draw(m,initial,{200,40,80,128},8),{200,40,80,128},8,
+               "opaque core must write color and depth together");
+        expect(draw(m,initial,{200,40,80,128},3),initial.color,4,
+               "occluded core must not write either plane");
+
+        auto sequence=draw(m,initial,{200,40,80,64},8);
+        sequence=draw(m,sequence,{60,100,140,128},6);
+        expect(sequence,{60,100,140,128},6,
+               "core/fringe splitting changed authored primitive order");
+        sequence=draw(m,initial,{60,100,140,128},8);
+        sequence=draw(m,sequence,{200,40,80,64},6);
+        expect(sequence,{60,100,140,128},8,"translucency bypassed hardware occlusion");
+
+        setup[7]=(setup[7]&~0x300u)|(3u<<8);
+        m=pc::compile(setup.data(),{{0,128,true},dual});
+        expect(draw(m,initial,{200,40,80,128},8),{200,40,80,128},8,
+               "separate alpha output was lost after a strict depth write");
+        expect(draw(m,initial,{200,40,80,128},4),initial.color,4,
+               "equal depth must reject both RGB and raw alpha under GREATER");
+    }
+    for (unsigned fail=0;fail<4;++fail) {
+        const auto setup=material(0x44,fail,5,0);
+        const auto m=pc::compile(setup.data(),{{0,128,true},true});
+        const auto actual=draw(m,initial,{200,40,80,64},8);
+        if (fail==0) expect(actual,initial.color,4,"cutout failure wrote a target");
+        if (fail==1) expect(actual,{115,60,120,64},4,"FB_ONLY changed depth");
+        if (fail==2) expect(actual,initial.color,8,"depth-only coverage changed color");
+        if (fail==3) expect(actual,{115,60,120,40},4,"RGB_ONLY changed alpha or depth");
+    }
+    std::puts("PASS core/fringe ordering, strict depth and independent raw alpha");
+}
+
+void all_coverage_comparisons() {
+    const Pixel initial{{30,80,160,40},4};
+    for (unsigned comparison=0;comparison<8;++comparison)
+    for (unsigned fail=0;fail<4;++fail)
+    for (unsigned alpha:{0u,63u,64u,65u,128u}) {
+        auto setup=material(0x44,fail,comparison,0);setup[8]=64;
+        const auto unknown=pc::compile(setup.data(),{{0,128,true},false});
+        const auto bounded=pc::compile(setup.data(),{pc::AlphaRange::constant(alpha),false});
+        const auto a=draw(unknown,initial,{200,40,80,alpha},8);
+        const auto b=draw(bounded,initial,{200,40,80,alpha},8);
+        require(a.color==b.color && a.depth==b.depth,"proved opacity bounds changed observable coverage");
+    }
+    auto setup=material(0x44,1,5,0);
+    setup[0]|=32; // Conditional alpha no longer controls a depth write.
+    const auto m=pc::compile(setup.data(),{{0,128,true},false});
+    expect(draw(m,initial,{200,40,80,64},8),{115,60,120,64},4,
+           "read-only depth lost the material's translucent color");
+    std::puts("PASS all alpha comparisons and bound-dependent simplification");
+}
+
+void blend_arithmetic() {
+    const Pixel initial{{30,80,160,40},4};
+    auto setup=material();setup[0]&=~64u;
+    for (unsigned alpha=0;alpha<=128;++alpha) {
+        const auto m=pc::compile(setup.data(),{{0,128,true},true});
+        const auto actual=draw(m,initial,{200,40,80,alpha},8);
+        for (unsigned channel=0;channel<3;++channel) {
+            const unsigned source=Color{200,40,80,alpha}[channel];
+            // Independent signed source-over formula. Hardware rounding is
+            // permitted to choose the adjacent byte, never a new equation.
+            const auto expected=int(initial.color[channel])+int(std::floor(
+                (int(source)-int(initial.color[channel]))*double(alpha)/128.));
+            require(std::abs(int(actual.color[channel])-expected)<=1,"normal opacity exceeded one blend rounding level");
+        }
+        require(actual.color[3]==40,"RGB-only target overwrote destination alpha");
+    }
+    for (unsigned alpha:{0u,64u,128u,192u,255u}) {
+        setup=material(0x48,0,1); // Cs*As + Cd, including source gain above one.
+        auto m=pc::compile(setup.data(),{{0,255,true},false});
+        require(m.hardware(),"additive source gain unnecessarily requires destination sampling");
+        const auto sum=draw(m,initial,{200,40,80,alpha},8);
+        setup=material(0x42,0,1); // Cd - Cs*As.
+        m=pc::compile(setup.data(),{{0,255,true},false});
+        require(m.hardware(),"subtractive source gain unnecessarily requires destination sampling");
+        const auto difference=draw(m,initial,{200,40,80,alpha},8);
+        for (unsigned channel=0;channel<3;++channel) {
+            const double source=Color{200,40,80,alpha}[channel]*double(alpha)/128.;
+            const auto add=unsigned(std::lround(std::clamp(initial.color[channel]+source,0.,255.)));
+            const auto sub=unsigned(std::lround(std::clamp(initial.color[channel]-source,0.,255.)));
+            require(sum.color[channel]==add && difference.color[channel]==sub,
+                    "source gain was clamped before its authored additive/subtractive effect");
+        }
+    }
+    setup=material(0x64,0,1);setup[9]=64; // constant half-opacity
+    expect(draw(pc::compile(setup.data()),initial,{200,40,80,255},8),{115,60,120,40},8,
+           "fixed opacity was mistaken for a source alpha bound");
+    setup=material(0x54,0,1); // Destination-alpha interpolation on an RGB24 target is opaque.
+    expect(draw(pc::compile(setup.data()),initial,{200,40,80,64},8),{200,40,80,40},8,
+           "RGB24's implicit opacity was interpreted as sampled destination alpha");
+    std::puts("PASS source-over rounding, overbright add/subtract and constant opacity");
+}
+
+void effects_are_explicit() {
+    auto setup=material();
+    require(pc::compile(setup.data(),{{0,192,true},true}).effect==pc::Effect::extrapolated_blend,
+            "signed source-over extrapolation was silently clamped");
+    require(pc::compile(setup.data()).effect==pc::Effect::extrapolated_blend,
+            "unknown model alpha was assumed to be ordinary opacity");
+    setup=material(0x54,1,5,0);
+    require(pc::compile(setup.data(),{{0,128,true},true}).effect==pc::Effect::destination_alpha,
+            "destination opacity lost its explicit dependency");
+    setup=material();setup[4]=0x0f;
+    require(pc::compile(setup.data(),{{0,128,true},true}).effect==pc::Effect::channel_bits,
+            "partial channel preservation became a whole-channel mask");
+    setup=material();setup[0]&=~2048u;
+    require(pc::compile(setup.data(),{{0,128,true},true}).effect==pc::Effect::color_wrap,
+            "color wrapping was silently replaced by saturation");
+    setup=material();setup[0]|=128u;
+    require(pc::compile(setup.data(),{{0,128,true},true}).effect==pc::Effect::destination_test,
+            "destination coverage lost its explicit dependency");
+    setup=material(0,0,1,0); // Cancelled A-B does not inspect destination alpha.
+    setup[7]|=1u<<16;
+    expect(draw(pc::compile(setup.data()),{{30,80,160,40},4},{200,40,80,255},8),
+           {200,40,80,255},8,"cancelled factor retained an artificial destination dependency");
+    std::puts("PASS required destination effects remain explicit");
+}
+
+void source_alpha_bounds() {
+    auto s=material();s[0]|=2u|8192u;
+    auto bound=pc::shaded_alpha(s.data(),{0,128,true},{128,128,true},128);
+    require(bound==pc::AlphaRange{0,128,true},"ordinary palette opacity bound");
+    bound=pc::shaded_alpha(s.data(),{0,128,true},{128,128,true},192);
+    require(bound==pc::AlphaRange{0,192,true},"instance fade above one lost its extrapolation");
+    bound=pc::shaded_alpha(s.data(),{0,255,true},{0,255,true},255);
+    require(bound==pc::AlphaRange{0,255,true},"modulate byte clamp was not included");
+    s[7]|=2u<<20;
+    bound=pc::shaded_alpha(s.data(),{0,128,true},{64,128,true},128);
+    require(bound==pc::AlphaRange{64,255,true},"highlight alpha must add before clamping");
+    s[7]=(s[7]&~(3u<<20))|(1u<<20);
+    bound=pc::shaded_alpha(s.data(),{0,128,true},{},255);
+    require(bound==pc::AlphaRange{0,128,true},"decal opacity should not depend on unknown model color");
+    s[7]&=~(3u<<20);
+    require(!pc::shaded_alpha(s.data(),{0,128,true},{},128).known,
+            "model-generated alpha was given a fabricated bound");
+    s[0]&=~8192u;
+    require(pc::shaded_alpha(s.data(),{0,128,true},{128,128,true},192)==pc::AlphaRange::constant(192),
+            "RGB-only texture incorrectly bounded vertex opacity");
+    std::puts("PASS immutable source opacity and instance tint bounds");
+}
+}
+int main() {
+    coverage_and_order();all_coverage_comparisons();blend_arithmetic();
+    effects_are_explicit();source_alpha_bounds();
+}
