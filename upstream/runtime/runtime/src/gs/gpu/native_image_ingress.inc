@@ -10,7 +10,7 @@ void materialize_images(const Range &range,bool revoke) {
         if(!vram_overlaps(entry.range,range) || entry.packed)continue;
         PreOp op;
         const auto &image=*entry.image;
-        const auto offset=arena_append(entry.payload.data(),entry.payload.size());
+        const auto offset=arena_append(image.source_bytes.data(),image.source_bytes.size());
         const std::uint32_t rec[]{entry.bp,entry.bw,image.format,0,0,image.width,0,
             image.width*image.height,offset,0,owned_image::bits_per_sample(image.format)};
         std::copy_n(rec,11,op.rec);
@@ -89,8 +89,7 @@ bool record_native_image(const at1_tim2_transfer::SourceIdentity &source,unsigne
         materialize_images(range,true);
         constexpr std::size_t max_placements=1024;
         if(g_image_placements.size()>=max_placements)materialize_images({0,kMemorySize},true);
-        g_image_placements.push_back({key,std::move(resource),block,stride,range,
-            std::vector<std::uint8_t>(bytes.begin(),bytes.begin()+size),false});
+        g_image_placements.push_back({key,std::move(resource),block,stride,range,false});
         const std::uint32_t rec[]{block,stride,format,0,0,width,0,width*height,0,0,bits};
         stamp_upload(rec);
     }

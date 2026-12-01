@@ -46,6 +46,9 @@ struct Image {
     std::uint64_t id{}, revision{};
     std::uint32_t width{}, height{}, format{};
     std::vector<std::uint32_t> samples;
+    // Canonical source bytes belong to this immutable revision, not to an
+    // address-placement shadow. Padding and unused nibbles are excluded.
+    std::vector<std::uint8_t> source_bytes{};
 };
 
 struct Palette {
@@ -80,13 +83,7 @@ inline bool palette_format(std::uint32_t format) noexcept {
 // A single ordered source owner publishes resources. Only the immutable
 // leases cross to render, interpolation and already recorded consumers.
 class Registry {
-    struct Entry {
-        std::shared_ptr<const Image> image;
-        // Retain meaningful transfer bytes for a cold, exact unchanged check.
-        // DMA padding and the unused high nibble are not image contents.
-        std::vector<std::uint8_t> payload;
-    };
-    std::map<SourceKey, Entry> images_;
+    std::map<SourceKey, std::shared_ptr<const Image>> images_;
     std::unordered_map<std::size_t, std::vector<std::weak_ptr<const Palette>>> palettes_;
     std::uint64_t next_id_{1}, next_revision_{1};
     unsigned palette_insertions_{};
@@ -95,14 +92,13 @@ class Registry {
         if (!next) throw std::overflow_error("Native image identity exhausted");
         return next++;
     }
-    static bool payload_equal(const Entry &entry, Upload upload,
+    static bool payload_equal(const Image &image, Upload upload,
                               std::span<const std::uint8_t> bytes, bool odd_nibble) {
-        const auto &image = *entry.image;
         if (image.width != upload.width || image.height != upload.height || image.format != upload.format ||
-            entry.payload.size() != bytes.size()) return false;
+            image.source_bytes.size() != bytes.size()) return false;
         const auto whole = bytes.size() - unsigned(odd_nibble);
-        return (!whole || !std::memcmp(entry.payload.data(), bytes.data(), whole)) &&
-            (!odd_nibble || entry.payload.back() == (bytes.back() & 15u));
+        return (!whole || !std::memcmp(image.source_bytes.data(), bytes.data(), whole)) &&
+            (!odd_nibble || image.source_bytes.back() == (bytes.back() & 15u));
     }
     void prune_palettes() {
         for (auto it = palettes_.begin(); it != palettes_.end();) {
@@ -118,7 +114,7 @@ public:
     Registry &operator=(const Registry &) = delete;
     std::shared_ptr<const Image> find(SourceKey key) const {
         const auto found = images_.find(key);
-        return found == images_.end() ? nullptr : found->second.image;
+        return found == images_.end() ? nullptr : found->second;
     }
     void release(SourceKey key) { images_.erase(key); }
     void release_object(std::uint64_t object) {
@@ -130,10 +126,8 @@ public:
     }
     std::vector<SavedImage> snapshot() const {
         std::vector<SavedImage> result;result.reserve(images_.size());
-        for(const auto &[key,entry]:images_) {
-            const auto &image=*entry.image;
-            result.push_back({key,{image.width,image.height,image.format},entry.payload});
-        }
+        for(const auto &[key,image]:images_)
+            result.push_back({key,{image->width,image->height,image->format},image->source_bytes});
         return result;
     }
     void restore(std::span<const SavedImage> saved) {
@@ -159,8 +153,8 @@ public:
         bytes = bytes.first(static_cast<std::size_t>(meaningful));
         const bool odd_nibble = bits == 4 && (count & 1u);
         const auto previous = images_.find(key);
-        if (previous != images_.end() && payload_equal(previous->second, upload, bytes, odd_nibble))
-            return previous->second.image;
+        if (previous != images_.end() && payload_equal(*previous->second, upload, bytes, odd_nibble))
+            return previous->second;
 
         auto value = std::make_shared<Image>();
         value->width = upload.width; value->height = upload.height; value->format = upload.format;
@@ -175,11 +169,11 @@ public:
                 value->samples[i] = sample;
             }
         }
-        std::vector<std::uint8_t> payload(bytes.begin(), bytes.end());
-        if (odd_nibble) payload.back() &= 15u;
-        value->id = previous == images_.end() ? take(next_id_) : previous->second.image->id;
+        value->source_bytes.assign(bytes.begin(), bytes.end());
+        if (odd_nibble) value->source_bytes.back() &= 15u;
+        value->id = previous == images_.end() ? take(next_id_) : previous->second->id;
         value->revision = take(next_revision_);
-        images_.insert_or_assign(key, Entry{value, std::move(payload)});
+        images_.insert_or_assign(key, value);
         return value;
     }
 

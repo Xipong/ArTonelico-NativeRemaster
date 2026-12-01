@@ -48,6 +48,10 @@ static void lifetime() {
     const auto reset = owner.upload(source, {2, 1, 0}, payload);
     check(reset->id != reloaded->id && reset->id != old->id, "reset reused a retained identity");
     equals(decode(*old, nullptr, 0, false, 2, 1), {0x01020304u, 0xfcfdfeffu}, "reset modified a retained old frame");
+    check(old->source_bytes == std::vector<std::uint8_t>{4,3,2,1,0xff,0xfe,0xfd,0xfc} &&
+          changed->source_bytes == payload, "retained source bytes changed after retirement and reset");
+    const auto saved=owner.snapshot();
+    check(saved.size()==1 && saved.front().pixels==payload, "checkpoint lost current source bytes");
 }
 
 static void padding() {
@@ -61,6 +65,9 @@ static void padding() {
     payload[2] = 0xf6;
     const auto next = owner.upload(key, {5, 1, 0x14}, payload);
     check(next != first && next->samples.back() == 6 && first->samples.back() == 5, "meaningful final nibble ignored");
+    check(first->source_bytes == std::vector<std::uint8_t>{0x21,0x43,0x05} &&
+          next->source_bytes == std::vector<std::uint8_t>{0x21,0x43,0x06},
+          "source bytes retained padding or lost their immutable revision");
     const auto reshaped = owner.upload(key, {1, 5, 0x14}, payload);
     check(reshaped != next && reshaped->id == next->id && reshaped->revision != next->revision,
           "changed resource shape reused the old version");

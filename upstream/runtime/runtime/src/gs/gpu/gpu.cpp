@@ -995,7 +995,6 @@ struct ImagePlacement {
     std::shared_ptr<const owned_image::Image> image;
     std::uint32_t bp{},bw{};
     Range range;
-    std::vector<std::uint8_t> payload;
     bool packed{};
 };
 owned_image::Registry g_native_images;
@@ -8084,14 +8083,7 @@ void publish_display(const ::at1::display_resources::Turn &turn) {
         throw std::logic_error("invalid authored display resource");
     flush_all();
     restore_display(&turn);
-    // The pinned display constructor's two legacy views are boundary aliases
-    // of these objects. Allocation, retention and sharing use the resource IDs.
-    std::array<hw::SceneSurfaceBinding,2> bindings{};
-    for(unsigned bank=0;bank<2;++bank)
-        bindings[bank]={turn.resources->colors[bank].value,turn.resources->depth.value,
-            bank ? 0u : 140u*32u,10,PSMCT24,280*32,PSMZ16S,
-            turn.resources->spec.width,turn.resources->spec.height};
-    hw::scene_surface_bindings(bindings);
+    const auto bindings=hw::scene_surface_bindings();
     const auto &target=bindings[turn.draw_bank];
     hw::SceneBatch clear{};
     std::array<std::uint32_t,kSetupWords> setup{};
