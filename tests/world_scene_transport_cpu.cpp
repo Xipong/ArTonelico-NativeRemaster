@@ -399,6 +399,42 @@ void consecutive_placements(bool relay) {
     assert(bus::render().empty() && (!relay || bus::ingress().empty()));
 }
 
+void placement_surface_lifetime(bool relay) {
+    for(const bool surface_first : {true,false}) {
+        bus::role()=bus::Role::Emulation;
+        auto camera=std::make_shared<scene_source::Camera>();
+        camera->identity=1;camera->generation=1;camera->sample=8;
+        auto first=std::make_shared<scene_source::WorldDraw>();first->instance=4;
+        auto middle=std::make_shared<scene_source::WorldDraw>();middle->instance=5;
+        auto last=std::make_shared<scene_source::WorldDraw>();last->instance=6;
+        auto surface=std::make_shared<int>(7);
+        const std::weak_ptr<const void> lease=surface;
+        auto material=std::make_shared<scene_source::WorldMaterial>();
+        material->surface_source=7;
+        material->surface_lease=std::move(surface);
+        (surface_first ? first : last)->material=std::move(material);
+        Cpu cpu{};
+        assert(submit_world_placement(cpu,0,first,camera,true));
+        assert(submit_world_placement(cpu,0,middle,camera,true));
+        assert(submit_world_placement(cpu,0,last,camera,true));
+        finish_field_placements();
+        first.reset();middle.reset();last.reset();
+        assert(!lease.expired());
+        if(relay)relay_world();
+        bus::role()=bus::Role::Render;
+        auto &ring=bus::render();
+        bus::Header header{};
+        const std::uint8_t *payload{};
+        assert(ring.peek(header,payload) && header.type==bus::kWorldScene);
+        consume_world_geometry(header,payload);
+        ring.pop(header);
+        assert((observed_placements==std::vector{Placement{4,8},Placement{5,8},Placement{6,8}}));
+        observed_placements.clear();
+        assert(lease.expired());
+        assert(ring.empty());
+    }
+}
+
 void publish_pixels(unsigned id, bool palette=false, bool pure=false) {
     auto pixels=image_pixels(id);
     at1_tim2_transfer::Upload source{{pure ? pure_image_source.object : image_source.object, unsigned(palette), palette ? id%7u : 0u},
@@ -659,6 +695,7 @@ int main() {
     bus::render().start(1u << 20);
     ps2::renderer::backlog(false);
     ps2::renderer::consecutive_placements(false);
+    ps2::renderer::placement_surface_lifetime(false);
     ps2::renderer::image_order(false);
     ps2::renderer::pure_image_order(false);
     ps2::renderer::surface_order(false);
@@ -668,6 +705,7 @@ int main() {
     bus::ingress().start(1u << 20);
     ps2::renderer::backlog(true);
     ps2::renderer::consecutive_placements(true);
+    ps2::renderer::placement_surface_lifetime(true);
     ps2::renderer::image_order(true);
     ps2::renderer::pure_image_order(true);
     ps2::renderer::surface_order(true);

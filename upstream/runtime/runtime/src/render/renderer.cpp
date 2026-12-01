@@ -130,6 +130,11 @@ struct FieldSchedules {
         recent={};next=0;epoch=scene;
     }
     void remember(std::shared_ptr<const Schedule> schedule) noexcept {
+        // Captured and offscreen surfaces belong to their ordered draw.
+        // Keeping them in the roster would extend their GPU lifetime.
+        if (std::ranges::any_of(*schedule,[](const auto &instance) {
+            return instance->material && instance->material->surface_lease;
+        })) return;
         const auto previous=find(schedule->front());
         if(previous!=recent.end()) *previous=std::move(schedule);
         else {
@@ -235,8 +240,10 @@ bool submit_world_geometry(Cpu &,unsigned,const scene_source::WorldDraw &source)
 }
 
 void finish_field_placements() {
-    const auto pending=std::exchange(g_field_placements,{});
-    if(pending.ring)pending.ring->finish_deferred(pending.receipt);
+    auto pending=std::exchange(g_field_placements,{});
+    if (!pending.ring) return;
+    if (pending.writable) g_field_schedules.remember(std::move(pending.writable));
+    pending.ring->finish_deferred(pending.receipt);
 }
 
 #ifdef PS2_GPU
@@ -257,7 +264,6 @@ void extend_field_placements(PendingFieldPlacements &pending,const FieldPlacemen
         else edited->push_back(run.first);
         edited->push_back(instance);
         run.schedule=edited;
-        g_field_schedules.remember(edited);
         pending.writable=std::move(edited);
     } else {
         pending.writable->push_back(instance);
@@ -649,6 +655,7 @@ bool submit_world_material(Cpu &cpu,unsigned,const scene_source::WorldMaterial &
 void retire_world_geometry(std::uint32_t begin,unsigned bytes) {
 #ifdef PS2_GPU
     if (!bytes || !gpu_on()) return;
+    finish_field_placements();
     g_field_schedules.retire(begin,bytes);
     if (queue::active()) queue::post(queue::kWorldRetire,begin,bytes,nullptr,0);
     else gpu::retire_world_geometry(begin,bytes);
