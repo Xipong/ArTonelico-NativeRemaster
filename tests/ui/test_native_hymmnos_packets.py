@@ -8,17 +8,18 @@ import subprocess
 import sys
 
 import pytest
+from retail_test_inputs import private_path
 
 ROOT = Path(__file__).resolve().parents[2]
-PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
 sys.path.insert(0, str(ROOT/'tools'))
 from instrument_text_units import instrument_hymmnos_packets
 
 
 def test_hymmnos_packet_writer(tmp_path):
-    source = PRIVATE/'generated/retail-2f0a3fe2-text-ascii/unit_0006.cpp'
-    elf = Path(os.environ.get('AT1_ELF', ROOT/'game-data/boot.elf'))
-    if not source.is_file() or not elf.is_file():
+    generated = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_WIDE_GENERATED', 'AT1_GENERATED')
+    source = generated/'unit_0006.cpp' if generated else None
+    elf = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
+    if source is None or elf is None or not source.is_file() or not elf.is_file():
         pytest.skip('pinned JP retail AOT/ELF required')
     raw = source.read_bytes()
     assert hashlib.sha256(raw).hexdigest() == '1455e7f249d701dc09bfd907d0c158a4bf6ecf8fbe7746656a4a887282070934'

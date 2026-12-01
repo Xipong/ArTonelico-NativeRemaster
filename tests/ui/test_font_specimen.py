@@ -12,6 +12,7 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
+from retail_test_inputs import private_path
 
 from PIL import Image, ImageDraw
 from fontTools.ttLib import TTFont
@@ -21,7 +22,7 @@ sys.path.insert(0, str(PROJECT / 'tools'))
 import render_font_specimen as specimen
 
 PROFILES = PROJECT / 'assets/fonts/profiles.json'
-PRIVATE = Path('/home/xipong/agent-work-main/builds/ArTonelicoNative/private')
+ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
 
 
 def command(args, success=True):
@@ -108,9 +109,9 @@ class FontSpecimenTests(unittest.TestCase):
                 self.assertFalse(p['verification'][flag])
         self.assertEqual(self.config['legacy_contract']['outline_inside_tile_px'], 0)
 
-    @unittest.skipUnless((PRIVATE / 'retail-files/SLPS_256.04').exists(), 'private Japanese retail not available')
+    @unittest.skipUnless(ELF is not None and ELF.is_file(), 'private Japanese retail not available')
     def test_actual_source_bank_and_punctuation(self):
-        bank = specimen.original_bank(PRIVATE / 'retail-files/SLPS_256.04')
+        bank = specimen.original_bank(ELF)
         for c in specimen.JAPANESE + '　':
             self.assertIn(c, bank)
         self.assertIsNone(bank['　'].getbbox())

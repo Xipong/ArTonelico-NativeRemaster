@@ -12,28 +12,28 @@ import struct
 import sys
 import tempfile
 import unittest
+from retail_test_inputs import private_path
 ROOT=Path(__file__).resolve().parents[1]
-PRIVATE=Path(os.environ.get('AT1_PRIVATE_ROOT','/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
-ELF=Path(os.environ.get('AT1_ELF',PRIVATE/'retail-files/SLPS_256.04'))
+ELF=private_path('retail-files/SLPS_256.04', 'AT1_ELF')
+RPK=private_path('retail-files/RPK.BIN', 'AT1_RPK')
 sys.path.insert(0,str(ROOT/'tools'))
 
 class NameAtlasTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        paths=(ELF,Path(os.environ.get('AT1_RPK',PRIVATE/'retail-files/RPK.BIN')))
-        if not all(path.is_file() for path in paths):
+        if not all(path is not None and path.is_file() for path in (ELF, RPK)):
             raise unittest.SkipTest('actual name atlas gate requires AT1_ELF and AT1_RPK')
         cls.directory=tempfile.TemporaryDirectory(prefix='native-name-atlas-')
         cls.addClassCleanup(cls.directory.cleanup);cls.out=Path(cls.directory.name)
 
     def test_actual_atlas_identities(self):
         import artonelico_resources as resources
-        catalog_path=Path(os.environ.get('AT1_UI_SOURCE_CATALOG',
-                                        PRIVATE/'localization/ru-opening/delivery/basic-ui-ru.source-bound.json'))
-        if not catalog_path.is_file():
+        catalog_path=private_path('localization/ru-opening/delivery/basic-ui-ru.source-bound.json',
+                                  'AT1_UI_SOURCE_CATALOG')
+        if catalog_path is None or not catalog_path.is_file():
             self.skipTest('requires AT1_UI_SOURCE_CATALOG for existing editable speaker names')
         elf=ELF.read_bytes()
-        rpk=Path(os.environ.get('AT1_RPK',PRIVATE/'retail-files/RPK.BIN'))
+        rpk=RPK
         entries=resources.read_elf_index(elf,rpk.stat().st_size)
         fp_entry=next(x for x in entries if x.name=='fpack/chara_name.fp')
         with rpk.open('rb') as f:f.seek(fp_entry.offset);fp=f.read(fp_entry.size)
