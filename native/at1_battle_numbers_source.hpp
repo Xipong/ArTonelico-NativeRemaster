@@ -127,9 +127,7 @@ inline void separate_charge(Cpu &c) noexcept {
     const auto burst=battle+hud::burst_offset;
     // Same visibility checks as 2F5898 -> 2F4FEC, not the displayed value
     // from a previous frame. The origin is stored in the drawable at +40.
-    const auto current=ld32(0x863dd0);
-    constexpr unsigned visible=0x1260e0+28199;
-    if (!ram(current,visible+1) || !ld8(current+visible) || ld32(burst)==~0u) return;
+    if (!hud::burst_visible(burst)) return;
     constexpr int units=src::gs_units;
     const auto gx=c.r[18].sd[0], gy=c.r[17].sd[0];
     if (gx<src::gs_origin_x*units || gx>(src::gs_origin_x+src::width)*units ||
