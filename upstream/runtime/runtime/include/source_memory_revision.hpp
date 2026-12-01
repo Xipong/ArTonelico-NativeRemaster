@@ -24,6 +24,17 @@ struct BoundRange {
     Range span;
     Proof proof;
 };
+// Witnesses are grouped by owner; invalidation must not depend on their
+// declaration order. Evaluate the fast rejection envelope at compile time.
+template<std::size_t N>
+constexpr Range envelope(const BoundRange (&ranges)[N]) noexcept {
+    Range result=ranges[0].span;
+    for(const auto &range:ranges) {
+        if(range.span.begin<result.begin)result.begin=range.span.begin;
+        if(range.span.end>result.end)result.end=range.span.end;
+    }
+    return result;
+}
 inline constexpr BoundRange code_ranges[] = {
     {{0x106320, 0x10694c}, Proof::display_source},
     {{0x10694c, 0x106a0c}, Proof::hse_dma},
@@ -153,12 +164,13 @@ inline void written(unsigned address, unsigned bytes) noexcept {
     if (!bytes) return;
     const std::uint64_t last = std::uint64_t(address) + bytes;
     unsigned touched = 0;
-    if (Range{code_ranges[0].span.begin, code_ranges[std::size(code_ranges)-1].span.end}.overlaps(address, last)) {
+    constexpr auto code_bound=envelope(code_ranges),data_bound=envelope(data_ranges);
+    if (code_bound.overlaps(address, last)) {
         for (const auto &range : code_ranges)
             if (range.span.overlaps(address, last))
                 touched |= 1u << static_cast<unsigned>(range.proof);
     }
-    if (Range{data_ranges[0].span.begin, data_ranges[std::size(data_ranges)-1].span.end}.overlaps(address, last)) {
+    if (data_bound.overlaps(address, last)) {
         for (const auto &range : data_ranges)
             if (range.span.overlaps(address, last))
                 touched |= 1u << static_cast<unsigned>(range.proof);
