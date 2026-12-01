@@ -1,5 +1,6 @@
 #include "at1_dialogue_scene.hpp"
 #include "at1_geometry.hpp"
+#include "at1_scene_source.hpp"
 #include "at1_native_capture_source.hpp"
 #include "at1_backdrop_source.hpp"
 #include "at1_fmv_hooks.hpp"
@@ -1022,9 +1023,9 @@ DisplayPicture display_picture() {
 
 // The no-queue path owns the same source-frame lifecycle as kPresent.
 static void stamp_direct_present();
+static scene_source::Frame g_source_frame;
 static bool g_present_movie = false;
 static ::at1::camera::AspectRatio g_next_scene_aspect = ::at1::camera::classic_aspect;
-static std::int64_t g_present_ee_time_ns = -1;
 bool present() { stamp_direct_present(); return present(display_picture()); }
 
 bool present(const DisplayPicture &picture) {
@@ -1032,7 +1033,7 @@ bool present(const DisplayPicture &picture) {
     if (!gpu::has_surface()) return false;
     if (!picture) { gpu::advance_blank_source(g_next_scene_aspect); return true; }
     const gpu::DisplaySource src{picture.native_color,picture.width,picture.height,g_present_movie};
-    return gpu::present(src, present_pointer_source(), present_aspect(), g_next_scene_aspect, g_present_ee_time_ns);
+    return gpu::present(src, g_source_frame, present_aspect(), g_next_scene_aspect);
 #else
     (void)picture;
     return false;
@@ -1054,8 +1055,16 @@ bool display(const DisplayPicture &picture, std::vector<std::uint32_t> &rgba,
     rgba.clear();width=height=0;return false;
 }
 
-std::atomic<std::uint32_t> g_presented{0};
-std::uint32_t g_posted_presents = 0;
+// Transport credits cover completed sources in the FIFO. The render owner
+// can also hold one source locally while selecting and sealing its image.
+static std::atomic<std::uint32_t> g_received_sources{0};
+static std::uint32_t g_published_sources = 0;
+
+static void receive_source_marker(const queue::Header &h) {
+    queue::render().pop(h);
+    g_received_sources.fetch_add(1, std::memory_order_release);
+    queue::notify(g_received_sources);
+}
 
 void flush_and_wait() {
 #ifdef PS2_GPU
@@ -1071,16 +1080,13 @@ void start_thread() {
     queue::render().start((mb && std::atoi(mb) > 0 ? static_cast<std::size_t>(std::atoi(mb)) : 8u) << 20);
 }
 
-std::uint32_t g_present_frame = 0;
-std::uint64_t g_present_pointer_source = 0;
 int g_present_aspect = -1;
 
 namespace {
 struct QueuedPicture {
-    DisplayPicture source;
-    std::uint32_t timeline;
+    scene_source::Frame source;
+    DisplayPicture scanout;
     ::at1::camera::AspectRatio next_scene_aspect;
-    std::int64_t ee_time_ns;
 };
 // Decompose the conversion so the EE cycle count can never overflow a
 // multiplication by one billion. Unrepresentable time disables motion only.
@@ -1113,8 +1119,8 @@ std::uint32_t reset_source_timeline(std::uint64_t next_frame) {
     return ++g_source_aspect.generation;
 }
 
-std::uint32_t present_frame() { return g_present_frame; }
-std::uint64_t present_pointer_source() { return g_present_pointer_source; }
+std::uint32_t present_frame() { return g_source_frame.token; }
+std::uint64_t present_pointer_source() { return native_pointer_source(g_source_frame.epoch,g_source_frame.token); }
 int present_aspect() { return g_present_aspect; }
 
 static std::uint32_t submit_source_aspect(std::uint64_t frame) {
@@ -1163,9 +1169,7 @@ static std::uint32_t submit_source_aspect(std::uint64_t frame) {
 static void stamp_direct_present() {
     const auto frame = frame_count();
     const auto aspect = submit_source_aspect(frame);
-    g_present_frame = static_cast<std::uint32_t>(frame);
-    g_present_pointer_source = native_pointer_source(g_source_aspect.generation, g_present_frame);
-    g_present_ee_time_ns = -1; // direct capture is not a scheduled motion source
+    g_source_frame = {static_cast<std::uint32_t>(frame),g_source_aspect.generation};
     g_present_aspect = aspect == 1 ? 0 : aspect == 2 ? 1 : -1;
     g_present_movie = at1_widescreen::session().take_movie_packet();
     g_next_scene_aspect = ::at1::camera::latch_aspect();
@@ -1175,15 +1179,17 @@ void post_present() {
     const auto frame = frame_count();
     const auto queued_aspect = submit_source_aspect(frame);
     const auto movie = at1_widescreen::session().take_movie_packet();
-    const QueuedPicture picture{display_picture(), g_source_aspect.generation, ::at1::camera::latch_aspect(), source_time_ns(ps2::now())};
+    const scene_source::Frame source{static_cast<std::uint32_t>(frame),g_source_aspect.generation,source_time_ns(ps2::now())};
+    const QueuedPicture picture{source,display_picture(),::at1::camera::latch_aspect()};
     {
         const tail_trace::Scope enqueue("ee-present-enqueue", frame, queue::ingress_active());
-        queue::post(queue::kPresent, static_cast<std::uint32_t>(frame), queued_aspect | (movie ? 4u : 0u), &picture, sizeof picture);
+        queue::post(queue::kPresent, source.token, queued_aspect | (movie ? 4u : 0u), &picture, sizeof picture);
     }
-    ++g_posted_presents;
-    for (std::uint32_t done = g_presented.load(); g_posted_presents - done > 2; done = g_presented.load()) {
-        tail_trace::Scope span("ee-ack-wait", frame, g_posted_presents-2, done);
-        queue::wait(g_presented, done);
+    ++g_published_sources;
+    for (auto received = g_received_sources.load(std::memory_order_acquire);
+         g_published_sources - received > 2; received = g_received_sources.load(std::memory_order_acquire)) {
+        tail_trace::Scope span("ee-ack-wait", frame, g_published_sources-2, received);
+        queue::wait(g_received_sources, received);
     }
 }
 
@@ -1301,26 +1307,23 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
             break;
         case queue::kPresent: {
             tail_trace::source_frame = h.arg0;
-            const tail_trace::Scope seal("render-seal", h.arg0, g_presented.load(std::memory_order_relaxed)+1);
+            const tail_trace::Scope seal("render-seal", h.arg0, g_received_sources.load(std::memory_order_relaxed)+1);
             QueuedPicture picture;
             {
                 const tail_trace::Scope prepare("render-seal-prepare",h.arg0);
-                motion_ingress::render.seal(h.arg0);
                 std::memcpy(&picture, payload, sizeof picture);
+                receive_source_marker(h);
+                motion_ingress::render.seal(picture.source.token);
+                g_source_frame = picture.source;
                 g_next_scene_aspect = picture.next_scene_aspect;
-                g_present_frame = h.arg0;
-                g_present_pointer_source = native_pointer_source(picture.timeline, h.arg0);
-                g_present_ee_time_ns = picture.ee_time_ns;
                 const auto aspect = h.arg1 & 3u;
                 g_present_aspect = aspect == 1 ? 0 : aspect == 2 ? 1 : -1;
                 g_present_movie = (h.arg1 & 4u) != 0;
-#ifdef PS2_GPU
-            #endif
             }
 #ifdef PS2_GPU
             const auto seal_begin=world_draws>=128 ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 #endif
-            on_present(picture.source);
+            on_present(picture.scanout);
 #ifdef PS2_GPU
             if (world_draws>=128)
                 source_turn.observe_world_seal(h.arg0,world_draws,std::chrono::steady_clock::now()-seal_begin);
@@ -1404,12 +1407,8 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
                 cpu_at_start = 0;
             }
         }
+        if (presented) return Rendered::presented;
         queue::render().pop(h);
-        if (presented) {
-            g_presented.fetch_add(1);
-            queue::notify(g_presented);
-            return Rendered::presented;
-        }
     }
     return Rendered::idle;
 }

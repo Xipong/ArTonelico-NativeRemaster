@@ -154,7 +154,7 @@ void verify_slow_schedule(const ps2::renderer::gpu::DisplaySource &src, std::str
         edge.defer(token);
         edge.time_motion_source(edge.motion_epoch(),token,time(stamp+lead-16ms),16ms);
         const auto count=fake::events().size();
-        check(present(src,ps2::native_pointer_source(7,token),0,{},std::int64_t(token)*16'000'000),"source production unhandled");
+        check(present(src, published_frame(ps2::native_pointer_source(7,token),std::int64_t(token)*16'000'000),0),"source production unhandled");
         post::drain();
         check(g_live_submissions.seal_frame==token && g_live_submissions.seal_produced==time(stamp),"wrong timed indexed seal");
         check(!edge.eligible(token) && fake::events().size()==count,"source handoff consumed a display/pointer ACK");
@@ -350,7 +350,7 @@ void verify_optional_finish(const ps2::renderer::gpu::DisplaySource &src) {
         edge.defer(token);
         constexpr auto nominal=16ms;
         edge.time_motion_source(edge.motion_epoch(),token,stamp+lead-nominal,nominal);
-        check(present(src,ps2::native_pointer_source(7,token),0,{},std::int64_t(token)*16'000'000),"source production unhandled");
+        check(present(src, published_frame(ps2::native_pointer_source(7,token),std::int64_t(token)*16'000'000),0),"source production unhandled");
         post::drain();
         check(edge.release(token),"optional finish affected the EE gate");
     };
@@ -544,7 +544,7 @@ void verify_retained_visibility(const ps2::renderer::gpu::DisplaySource &src, co
     check(g_scheduled_window_visible && !g_scheduled_surface_visible,"unfused backend lost actual visibility");
     g_live_submissions.bind_queue();
     const auto stamp=PresentationClock::now();
-    check(present(src,2001,0),"visible source was not ingested"); post::drain();
+    check(present(src,{2001},0),"visible source was not ingested"); post::drain();
     check(g_picture.repeat_after==stamp+34ms && fake::events().empty(),"visible source lost repeat grace or ACK ownership");
     const auto seals=fake::seal_calls;
     const auto displays=fake::seal_calls;
@@ -570,7 +570,7 @@ void verify_retained_visibility(const ps2::renderer::gpu::DisplaySource &src, co
           fake::seal_calls==seals && fake::seal_calls==displays,
           "idle repeat advanced source fields, rerasterized or minted an ACK");
     set_scheduled_surface_visible(false);
-    check(present(src,2002,0),"hidden source was not ingested"); post::drain();
+    check(present(src,{2002},0),"hidden source was not ingested"); post::drain();
     check(g_picture.repeat_after==PresentationClock::time_point{},"hidden source armed visible idle grace");
     reset_presentation();
     fake::expect_ack(2,2002,false);
@@ -588,7 +588,7 @@ void verify_source_history(const ps2::renderer::gpu::DisplaySource &src) {
     auto field=src;
     const auto ingest=[&](const DisplaySource &source,std::uint64_t frame,bool) {
         const auto displayed=fake::seal_calls;
-        check(present(source,frame,0),"field source was not ingested"); post::drain();
+        check(present(source,published_frame(frame),0),"field source was not ingested"); post::drain();
         check(g_picture.frame==frame && g_picture.blit[4]==0 && fake::seal_calls==displayed+1,
               "native surface seal lost a duplicate, skipped, rewind or progressive source");
     };
@@ -640,7 +640,7 @@ void verify_clocked_originals(const ps2::renderer::gpu::DisplaySource &src) {
     const auto stamp=[&](std::uint64_t frame,PresentationClock::time_point natural) {
         hp::source_edge.defer(frame);
         hp::source_edge.time_motion_source(hp::source_edge.timing_epoch(),frame,natural,period);
-        check(present(src,source(frame),0),"clocked original did not reach native owner");
+        check(present(src,published_frame(source(frame)),0),"clocked original did not reach native owner");
         post::drain();
         check(hp::source_edge.release(frame),"native render consumed the source clock gate");
     };
@@ -731,7 +731,7 @@ void verify_held_transport(const ps2::renderer::gpu::DisplaySource &src,HeldPrep
             check(g_window_pictures.stage(layer),"held-test HUD not staged");
         }
         fake::scene_x=x;
-        check(present(src,source(frame),0,{},std::int64_t(frame-a)*period.count()),
+        check(present(src,published_frame(source(frame),std::int64_t(frame-a)*period.count()),0),
             "transport marker did not reach the native owner");
         post::drain();
         check(fake::events().size()==ack_count,"lookahead minted source ACK");
@@ -1061,7 +1061,7 @@ void verify_held_chain(const ps2::renderer::gpu::DisplaySource &src,unsigned hz,
             layer->gpu=std::move(payload);check(g_window_pictures.stage(layer),"held chain HUD not staged");
         }
         fake::scene_x=frame==b ? 48 : 20;
-        check(present(src,source(frame),0,{},std::int64_t(frame-a)*period.count()),"held chain source not sealed");
+        check(present(src,published_frame(source(frame),std::int64_t(frame-a)*period.count()),0),"held chain source not sealed");
         post::drain();
         if(broken && frame==a+2) {
             if(g_picture.frame==frame)g_picture.held_world_of=0;
@@ -1152,7 +1152,7 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
         edge.defer(frame);
         edge.time_motion_source(edge.motion_epoch(),frame,deadline-16ms,16ms);
         const auto ack_count=fake::events().size();
-        check(present(src,ps2::native_pointer_source(epoch,frame),0,{},authored_ns),"native source was not ingested");
+        check(present(src,published_frame(ps2::native_pointer_source(epoch,frame),authored_ns),0),"native source was not ingested");
         post::drain();
         check(fake::events().size()==ack_count && !edge.eligible(frame),"source encoding minted an ACK or EE credit");
         check(edge.release(frame),"source present consumed simulation ownership");

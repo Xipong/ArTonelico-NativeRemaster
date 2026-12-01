@@ -18,12 +18,13 @@ class NativeSourcePresentation(unittest.TestCase):
     def test_movie_scene_and_frame_ownership(self):
         renderer = (ROOT / "upstream/runtime/runtime/src/render/renderer.cpp").read_text()
         functions = "\n\n".join(production_function(renderer, signature) for signature in (
+            "DisplayPicture display_picture() {",
             "static std::uint32_t submit_source_aspect(std::uint64_t frame)",
             "static void stamp_direct_present() {",
             "void post_present() {",
         ))
         fixture = (ROOT / "tests/rendering/presentation/native_source_presentation.cpp").read_text()
-        source_state = renderer[renderer.index("std::uint32_t g_present_frame = 0;"):
+        source_state = renderer[renderer.index("int g_present_aspect = -1;"):
                                 renderer.index("static std::uint32_t submit_source_aspect(")]
         fixture = fixture.replace("/*PRODUCTION_SOURCE_STATE*/", source_state)
         wide = (ROOT / "native/at1_widescreen.cpp").read_text()

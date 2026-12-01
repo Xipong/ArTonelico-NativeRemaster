@@ -4877,9 +4877,11 @@ namespace {
 void refresh_motion_receipt();
 }
 
-bool present(const DisplaySource &src, std::uint64_t source, int aspect_override,
-             std::optional<::at1::camera::AspectRatio> next_scene_aspect, std::int64_t ee_time_ns) {
-    const auto frame=std::uint64_t(native_pointer_source_frame(source));
+bool present(const DisplaySource &src, scene_source::Frame publication, int aspect_override,
+             std::optional<::at1::camera::AspectRatio> next_scene_aspect) {
+    const auto frame=std::uint64_t(publication.token);
+    const auto source=native_pointer_source(publication.epoch,publication.token);
+    const auto source_epoch=publication.token ? publication.epoch : 0;
     require_live_device();
     if (!g_surface) return false; // headless renderers have no presentation target
     post::drain(); // complete the old blit and surface attempt before reusing its fields
@@ -4897,7 +4899,7 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
         // Only the exact certified native texture can be held across source
         // ingestion. No second queue of mutable GS scratch, or delayed ACK.
         const bool continuous=g_picture.frame && frame>g_picture.frame && frame-g_picture.frame==1 &&
-            native_pointer_source_timeline(source)==native_pointer_source_timeline(g_picture.pointer_source);
+            source_epoch==prior_timeline;
         if (!continuous) retire_delayed_sources("retire-cut");
         const bool motion_pending=g_picture.motion_deadline!=PresentationClock::time_point{} && motion::enabled() &&
             host_presentation::source_edge.motion_deadline(g_picture.frame)==g_picture.motion_deadline;
@@ -4938,7 +4940,7 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
     g_picture.available = true;
     g_picture.frame = frame;
     g_picture.pointer_source = source;
-    if (!same_picture) g_picture.motion_timeline={native_pointer_source_timeline(source),ee_time_ns};
+    if (!same_picture) g_picture.motion_timeline={source_epoch,publication.time_ns};
     g_picture.revision = g_retained_revision.fetch_add(1,std::memory_order_relaxed)+1;
     g_picture.motion_deadline={};
     g_picture.original_timing={};
@@ -5026,7 +5028,7 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
             unsigned(prior_scene_generation==g_scene_texture.texture.generation),unsigned(g_picture.source_viewport_matches),
             unsigned(g_picture.texture_scene),(unsigned long long)g_scene_texture.texture.motion_candidate,
             (unsigned long long)g_picture.held_world_of,(unsigned long long)(hud ? hud->packet.owner_epoch : 0),
-            unsigned(bool(g_picture.window.layers[1])),(long long)motion::ns(g_picture.motion_deadline),(long long)ee_time_ns);
+            unsigned(bool(g_picture.window.layers[1])),(long long)motion::ns(g_picture.motion_deadline),(long long)publication.time_ns);
     }
         if (log.on) log.lap(log.flush);
     const bool original=g_scheduled_presentation && !same_picture && clocked_original(g_picture);

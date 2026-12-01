@@ -19,6 +19,14 @@ using Vector = std::array<float,4>;
 using Matrix = std::array<Vector,4>;
 using Basis = std::array<Vector,3>;
 
+// Published by the EE after the source's ordered world work. Presentation may
+// choose, repeat, or retire images of this source without changing its time.
+struct Frame {
+    std::uint32_t token{};
+    std::uint32_t epoch{};
+    std::int64_t time_ns{-1};
+};
+
 struct Camera {
     std::uint64_t identity{};   // high32: render context (+960 picking); low32: source camera
     std::uint64_t generation{}; // reset, context rebinding or authored cut

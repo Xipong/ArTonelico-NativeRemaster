@@ -7,23 +7,24 @@
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/native_pointer.hpp"
 #include "graphics_sync.hpp"
+#include "render/renderer.hpp"
 #include <atomic>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
 
 namespace ps2 {
-struct { bool widescreen=true; } g_options;
+Options g_options=[] {Options options;options.widescreen=true;return options;}();
 struct PointerSubmission {std::uint64_t frame;bool matches;};
 std::vector<PointerSubmission> pointer_submissions;
 void native_pointer_submitted(std::uint64_t frame,bool matches) {
     pointer_submissions.push_back({frame,matches});
 }
 std::uint64_t current_frame=0, current_cycles=0;
-inline constexpr std::uint64_t kEeClock=294'912'000;
 std::uint64_t now(){return current_cycles;}
 std::uint64_t frame_count(){return current_frame;}
 namespace kernel {
@@ -55,23 +56,27 @@ Patch &session() noexcept {static Patch value;return value;}
 }
 namespace renderer {
 std::optional<::at1::display_resources::Turn> g_native_display_control;
-struct DisplayPicture {std::uint64_t marker;};
-DisplayPicture display_picture(){return {0x123456789abcdef0ull};}
-std::uint32_t g_posted_presents=0;
+std::uint32_t g_published_sources=0;
+scene_source::Frame g_source_frame;
 /*PRODUCTION_SOURCE_STATE*/
 bool g_present_movie=false;
-std::int64_t g_present_ee_time_ns=-1;
 at1::camera::AspectRatio g_next_scene_aspect=at1::camera::classic_aspect;
-std::atomic<std::uint32_t> g_presented{0};
+std::atomic<std::uint32_t> g_received_sources{0};
 namespace queue {
 constexpr unsigned kPresent=7;
 bool active() { return false; }
 bool ingress_active() { return false; }  // controlled immediate publish; tracing must not change ownership
-struct Message {unsigned kind,frame,aspect;DisplayPicture source;std::uint32_t timeline;::at1::camera::AspectRatio next_scene_aspect;std::int64_t ee_time_ns;};
+struct Message {
+    unsigned kind,frame,aspect;
+    DisplayPicture scanout;
+    scene_source::Frame source;
+    ::at1::camera::AspectRatio next_scene_aspect;
+};
 std::vector<Message> messages;
 void post(unsigned kind,unsigned frame,unsigned aspect,const void *bytes,std::size_t size) {
     assert(size==sizeof(QueuedPicture));QueuedPicture picture;std::memcpy(&picture,bytes,size);
-    messages.push_back({kind,frame,aspect,picture.source,picture.timeline,picture.next_scene_aspect,picture.ee_time_ns});g_presented.store(g_posted_presents+1);
+    messages.push_back({kind,frame,aspect,picture.scanout,picture.source,picture.next_scene_aspect});
+    g_received_sources.store(g_published_sources+1);
 }
 void wait(std::atomic<std::uint32_t> &,std::uint32_t){assert(false);}
 }
@@ -144,6 +149,12 @@ int main(int argc,char **argv) {
         assert(ps2::renderer::queue::messages.back().aspect==0);
     } else if(scenario=="source-queue") {
         bind();
+        namespace display=::at1::display_resources;
+        display::Owner owner;
+        owner.initialize(1,1,{640,448,display::ColorFormat::rgb8,display::DepthFormat::unsigned16},
+            {640,448,true,false});
+        const auto first=owner.turn(0,{true,0,0});
+        ps2::renderer::g_native_display_control=first;
         stamp(50,DisplayAspect::native_4_3,0,4);
         constexpr ::at1::camera::AspectRatio deck{1280,800}, odd{1601,991};
         ::at1::camera::request_aspect(deck);
@@ -152,28 +163,33 @@ int main(int argc,char **argv) {
         assert(ps2::renderer::queue::messages.size()==1);
         auto message=ps2::renderer::queue::messages.back();
         assert(message.kind==ps2::renderer::queue::kPresent && message.frame==50 && message.aspect==1);
-        assert(message.source.marker==0x123456789abcdef0ull);
+        assert(message.scanout.native_color==first.present_color().value && message.source.token==50);
         assert(message.next_scene_aspect==deck && ::at1::camera::active_x_scale()==::at1::camera::x_scale(deck));
         ::at1::camera::request_aspect(odd);
         stamp(51,DisplayAspect::hor_plus_16_9,0,0,1);
         ps2::current_cycles+=ps2::kEeClock/60+1; // exact EE timing, not the frame ordinal
+        const auto second=owner.turn(1,{true,0,0});
+        ps2::renderer::g_native_display_control=second;
         ps2::current_frame=51;ps2::renderer::post_present();
         message=ps2::renderer::queue::messages.back();
         assert(message.frame==51 && message.aspect==2 && message.next_scene_aspect==odd);
         assert(ps2::renderer::queue::messages.front().next_scene_aspect==deck);
-        assert(message.timeline==0 && message.ee_time_ns==5'033'333'336);
-        assert(ps2::renderer::queue::messages.front().ee_time_ns==5'016'666'666);
+        assert(message.scanout.native_color==second.present_color().value && message.source.token==51);
+        assert(message.source.epoch==0 && message.source.time_ns==5'033'333'336);
+        assert(ps2::renderer::queue::messages.front().source.time_ns==5'016'666'666);
+        assert(ps2::renderer::queue::messages.front().scanout.native_color==first.present_color().value);
         assert(ps2::renderer::source_time_ns(0)==0 && ps2::renderer::source_time_ns(UINT64_MAX)==-1);
-        assert(ps2::renderer::g_posted_presents==2 && source::seals==2 && source::begins==2);
+        assert(source::seals==2 && source::begins==2);
     } else if(scenario=="direct-present") {
         bind();
         stamp(30,DisplayAspect::native_4_3,0,4);
         source::session().movie_packet();
         ps2::current_frame=30;ps2::renderer::stamp_direct_present();
-        assert(ps2::renderer::g_present_frame==30 && ps2::renderer::g_present_aspect==0 && ps2::renderer::g_present_movie);
+        assert(ps2::renderer::present_frame()==30 && ps2::renderer::g_source_frame.time_ns==-1 &&
+               ps2::renderer::present_aspect()==0 && ps2::renderer::g_present_movie);
         stamp(31,DisplayAspect::hor_plus_16_9,0,0,1);
         ps2::current_frame=31;ps2::renderer::stamp_direct_present();
-        assert(ps2::renderer::g_present_frame==31 && ps2::renderer::g_present_aspect==1 && !ps2::renderer::g_present_movie);
+        assert(ps2::renderer::present_frame()==31 && ps2::renderer::present_aspect()==1 && !ps2::renderer::g_present_movie);
         assert(ps2::renderer::queue::messages.empty());
         assert(source::seals==2 && source::begins==2);
     } else if(scenario=="hardware-events") {
@@ -196,8 +212,7 @@ int main(int argc,char **argv) {
         assert(events::read_privileged(0x1000)==0x551b4000ull);
         // EE interrupt/control activity cannot choose or acknowledge a picture.
         assert(ps2::renderer::queue::messages.empty() && ps2::pointer_submissions.empty());
-        assert(!ps2::kernel::pictures && !ps2::renderer::g_posted_presents &&
-               !ps2::renderer::g_presented && !ps2::renderer::g_present_frame);
+        assert(!ps2::kernel::pictures && !ps2::renderer::present_frame());
     } else if(scenario=="missing-frame") {
         bind();
         stamp(1,DisplayAspect::hor_plus_16_9,0,0,1);submit(1,2,true);
@@ -208,14 +223,14 @@ int main(int argc,char **argv) {
         bind();
         stamp(99,DisplayAspect::native_4_3,0,2);
         ps2::current_frame=99;ps2::renderer::post_present();
-        assert(ps2::renderer::queue::messages.back().timeline==0);
+        assert(ps2::renderer::queue::messages.back().source.epoch==0);
         source::session().movie_packet();
         assert(ps2::renderer::reset_source_timeline(1)==1 && source::opened_frame==1);
         stamp(1,DisplayAspect::hor_plus_16_9); // no prior 4:3 movie in this timeline
         ps2::current_frame=1;ps2::renderer::post_present();
         assert(ps2::renderer::queue::messages.back().aspect==2);
-        assert(ps2::renderer::queue::messages.back().timeline==1);
-        assert(ps2::renderer::queue::messages.front().timeline==0);
+        assert(ps2::renderer::queue::messages.back().source.epoch==1);
+        assert(ps2::renderer::queue::messages.front().source.epoch==0);
         assert(ps2::renderer::reset_source_timeline(1)==2);
         ps2::renderer::stamp_direct_present();
         assert(ps2::renderer::present_pointer_source()==ps2::native_pointer_source(2,1));

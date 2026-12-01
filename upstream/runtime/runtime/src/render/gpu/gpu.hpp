@@ -86,9 +86,9 @@ void advance_blank_source(::at1::camera::AspectRatio next_aspect);
 // Nonzero frame: acknowledge the exact submitted snapshot after native present.
 // aspect_override: -1 uses the host preference, 0 uses the original media
 // chart, 1 selects the source's native world chart.
-// ee_time_ns is stamped on the EE at the exact queued source edge; -1 means absent.
-bool present(const DisplaySource &src, std::uint64_t source = 0, int aspect_override = -1,
-             std::optional<::at1::camera::AspectRatio> next_scene_aspect = {}, std::int64_t ee_time_ns = -1);
+// The EE stamps the publication at the source edge. A time of -1 means absent.
+bool present(const DisplaySource &src, scene_source::Frame publication = {}, int aspect_override = -1,
+             std::optional<::at1::camera::AspectRatio> next_scene_aspect = {});
 // Render owner only. An open deadline can present with the source submission;
 // otherwise ingest and let the independent host deadline pump the retained one.
 void set_scheduled_presentation(bool enabled, void (*wake_render)() = nullptr);

@@ -27,6 +27,10 @@ std::uint32_t g_setup_generation{};
 std::uint64_t g_primitives{};
 std::optional<::at1::display_resources::Turn> g_native_display_control,g_native_display_render;
 ::at1::surface_resources::Lease g_native_surface;
+scene_source::Frame g_source_frame;
+bool g_present_movie{};
+::at1::camera::AspectRatio g_next_scene_aspect=::at1::camera::classic_aspect;
+int present_aspect(){return -1;}
 const char *g_gsseq{};
 bool gpu_on(){return true;}
 void soft_reset(){}
@@ -47,6 +51,7 @@ std::optional<::at1::display_resources::Turn> published,restored;
 scene_source::WorldDraw drawn;
 scene_source::PaletteSource selected;
 DisplaySource scanned{};
+scene_source::Frame presented_source;
 std::vector<unsigned> state_order;
 unsigned registry_state=57;
 void publish_display(const ::at1::display_resources::Turn &turn){published=turn;++publications;}
@@ -63,6 +68,11 @@ void retire_images(std::uint64_t){++retirements;}
 void draw_world_geometry(const State&,const scene_source::WorldDraw &draw){drawn=draw;}
 bool display(const DisplaySource &source,std::vector<std::uint32_t>&,unsigned&,unsigned&) {
     scanned=source;return true;
+}
+bool has_surface(){return true;}
+void advance_blank_source(::at1::camera::AspectRatio){std::abort();}
+bool present(const DisplaySource &source,scene_source::Frame frame,int,std::optional<::at1::camera::AspectRatio>) {
+    scanned=source;presented_source=frame;return true;
 }
 void image_state(state::Stream &stream) {
     if(stream.loading())state_order.push_back(2);
@@ -107,6 +117,13 @@ void display_control() {
     std::vector<unsigned> pixels;unsigned width{},height{};
     assert(ps2::renderer::display(picture,pixels,width,height));
     assert(gpu::scanned.native_color==first.present_color().value && width==640 && height==448);
+    // The queued picture and its EE publication retain their own values
+    // after a later bank has become the source owner's current picture.
+    g_source_frame={43,7,1234567};
+    assert(ps2::renderer::present(picture));
+    assert(gpu::scanned.native_color==first.present_color().value);
+    assert(gpu::presented_source.token==43 && gpu::presented_source.epoch==7 &&
+           gpu::presented_source.time_ns==1234567);
     owner.initialize(0xade9c0,1,spec,scanout);
     const auto replacement=owner.turn(1,{true,0x80445566,0},true);
     update_native_display_control(replacement);
