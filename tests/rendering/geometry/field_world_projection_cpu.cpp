@@ -58,6 +58,12 @@ void material(Cpu &c) {
 bool capture_field(Cpu &,unsigned,const scene_source::WorldDraw &draw) {
     field_draws.push_back(draw);return true;
 }
+std::vector<std::shared_ptr<const scene_source::WorldDraw>> field_placements;
+bool capture_placement(Cpu &,unsigned,const scene_source::WorldPlacement &placement) {
+    field_placements.push_back(placement.instance);
+    field_draws.push_back(placement.sample());
+    return true;
+}
 
 }
 namespace ps2 {void dispatch(Cpu &c,unsigned,unsigned) {material(c);}}
@@ -202,6 +208,7 @@ int main(int argc,char **argv){
     st64(descriptor+32,tex0);st32(0xc26534,11);
     st16(record+340,texture_slot);st8(record+338,0);
     at1_geometry::world_submit.store(capture_field);
+    at1_geometry::world_placement_submit.store(capture_placement);
     const auto publish_floor=[&] {
         auto candidate=floor;set32(candidate.r[22],record);set32(candidate.r[21],0xade9c0);
         // Old cursors are unrelated source bytes. Unequal values must not
@@ -237,6 +244,7 @@ int main(int argc,char **argv){
         set32(direct.r[flow.display_reg],0xade9c0);
         at1_scene_lists::render_field_direct(direct,flow.palette,0,flow);
         const auto first=field_draws.back();
+        const auto first_placement=field_placements.back();
         assert(first.image_source==initial.image_source && first.palette_source.image.bank==8 && first.palette_source.row==29);
         assert(first.prim==(flow.fixed?0x154u:0x55u));
         field_camera::cameras[0].camera.sample++;
@@ -246,6 +254,7 @@ int main(int argc,char **argv){
         const auto &next=field_draws.back();
         assert(next.image_source==first.image_source && next.palette_source==first.palette_source &&
                next.geometry==first.geometry && next.frame!=first.frame);
+        assert(field_placements.back()==first_placement && first_placement->frame!=next.frame);
     }
     assert(field_draws.size()==10);
     field_camera::cameras[0].camera.sample=camera_sample;
@@ -390,6 +399,7 @@ int main(int argc,char **argv){
     catch(const std::runtime_error &) {refused_residency=true;}
     assert(refused_residency && !std::memcmp(&before_retired,&retired,sizeof retired));
     at1_geometry::world_submit.store(nullptr);at1_geometry::world_material.store(nullptr);
+    at1_geometry::world_placement_submit.store(nullptr);
 
     using namespace at1_field_pointer;
     constexpr unsigned stack=0x160000;

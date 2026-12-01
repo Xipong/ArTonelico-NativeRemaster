@@ -176,7 +176,7 @@ inline std::uint64_t texture_policy() {
 inline void texture(screen_source::Draw &draw) {
     at1_surface_source::texture(draw,texture_policy());
 }
-inline void texture(scene_source::WorldDraw &draw,unsigned index,unsigned context) {
+inline std::shared_ptr<const scene_source::WorldMaterial> world_texture_material(unsigned index,unsigned context) {
     std::uint64_t surface,policy;
     std::shared_ptr<const void> lease;
     if(index==4) {
@@ -198,9 +198,13 @@ inline void texture(scene_source::WorldDraw &draw,unsigned index,unsigned contex
         target.texture_value=policy&target.texture_mask;target.replaces_image=true;
         value->surface_source=surface;value->surface_lease=std::move(lease);material=std::move(value);
     }
+    return material;
+}
+inline void texture(scene_source::WorldDraw &draw,unsigned index,unsigned context) {
     // The immutable material owns the surface binding. A separate TEX0/image
     // write would replace it in the renderer; no guest descriptor participates.
-    draw.material=material;draw.tex0.reset();draw.image_source={};draw.palette_source={};draw.mip_sources={};
+    draw.material=world_texture_material(index,context);
+    draw.tex0.reset();draw.image_source={};draw.palette_source={};draw.mip_sources={};
 }
 
 namespace detail {

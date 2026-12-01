@@ -633,21 +633,19 @@ struct ResidentTextures {
         // The GPU buffer owns the resident bytes. Keeping a strong CPU image
         // here would prevent the bounded DDS cache from evicting it, and a
         // larger replacement could never reach this owner's rollover path.
-        std::weak_ptr<const at1::hd::Image> image;
         std::weak_ptr<const void> owner;
         const std::uint32_t *data{};
         std::size_t words{};
-        std::uint64_t generation{}, serial{}, offset{};
+        std::uint64_t serial{}, offset{};
         std::size_t warm_transfer{};
     };
     At1HalBuffer buffer=nullptr;
     std::uint64_t capacity{}, used{};
     bool rollover{};
-    std::unordered_map<std::string,Entry> entries;
-    // Localization aliases share immutable CPU blocks while retaining their
-    // own Image geometry and sampling policy. Index only retained payloads;
-    // a key replacement can leave a stale hint, so validate its owner below.
-    std::unordered_map<const std::uint32_t *,std::string> payload_keys;
+    std::unordered_map<std::uintptr_t,Entry> entries;
+    // Immutable payload aliases can share a GPU range even if they have
+    // different metadata. Validate the original lease before reusing a hint.
+    std::unordered_map<const std::uint32_t *,std::uintptr_t> payload_keys;
     std::vector<ResidentTransfer> transfers;
 
     void clear_entries() {
@@ -660,9 +658,7 @@ struct ResidentTextures {
         if(rollover)clear_entries();
     }
     void admit_payload(std::uint32_t arena_word,const std::shared_ptr<const void> &owner,
-                       std::span<const std::uint32_t> payload,const std::string &key,
-                       std::uint64_t generation,std::uint64_t serial,
-                       const std::shared_ptr<const at1::hd::Image> &image={}) try {
+                       std::span<const std::uint32_t> payload,std::uint64_t serial) try {
         if(!buffer || !owner || payload.empty())return;
         const auto bytes=std::uint64_t(payload.size())*4;
         if(bytes<4096 || bytes>capacity)return; // tiny copies cost more in queue bookkeeping
@@ -673,6 +669,7 @@ struct ResidentTextures {
             // bytes or warm the wrong contents. Keep the full ordinary upload.
             transfers.clear();clear_entries();return;
         }
+        const auto key=reinterpret_cast<std::uintptr_t>(owner.get());
         const auto found=entries.find(key);
         // Shared payloads consume no additional GPU range, but their weak key
         // receipts must stay bounded too (16 MiB / the 4 KiB minimum payload).
@@ -689,12 +686,8 @@ struct ResidentTextures {
         };
         if(found!=entries.end()) {
             const auto &e=found->second;
-            const auto old=e.image.lock();
             const auto old_owner=e.owner.lock();
-            const bool exact=old_owner && e.generation==generation && e.words==payload.size() &&
-                ((old_owner==owner && e.data==payload.data()) || (old && image &&
-                (old->width==image->width && old->height==image->height && old->format==image->format &&
-                 old->art_profile==image->art_profile && old->blocks==image->blocks)));
+            const bool exact=old_owner && e.words==payload.size() && old_owner==owner && e.data==payload.data();
             if(exact) {
                 if(initialized(e))transfers.push_back({at,e.offset,bytes,false});
                 return;
@@ -706,10 +699,10 @@ struct ResidentTextures {
             if(retained!=entries.end()) {
                 const auto &e=retained->second;
                 const auto retained_owner=e.owner.lock();
-                if(retained_owner && e.generation==generation && e.data==payload.data() && e.words==payload.size()) {
+                if(retained_owner && e.data==payload.data() && e.words==payload.size()) {
                     // Copy the lease before replacing a key: each alias still
                     // owns its descriptor, but consumes no additional GPU bytes.
-                    const Entry shared{image,owner,payload.data(),payload.size(),generation,e.serial,e.offset,e.warm_transfer};
+                    const Entry shared{owner,payload.data(),payload.size(),e.serial,e.offset,e.warm_transfer};
                     entries.insert_or_assign(key,shared);
                     if(initialized(shared))transfers.push_back({at,shared.offset,bytes,false});
                     return;
@@ -720,7 +713,7 @@ struct ResidentTextures {
         // Never publish a cache entry unless its cold copy is also scheduled.
         if(transfers.size()==transfers.capacity())
             transfers.reserve(std::max<std::size_t>(16,transfers.capacity()*2));
-        entries.insert_or_assign(key,Entry{image,owner,payload.data(),payload.size(),generation,serial,used,transfers.size()});
+        entries.insert_or_assign(key,Entry{owner,payload.data(),payload.size(),serial,used,transfers.size()});
         transfers.push_back({at,used,bytes,true});
         used+=bytes;
         // This optional index may allocate. Publish it only after the cold
@@ -731,17 +724,11 @@ struct ResidentTextures {
         // The arena still contains this exact payload. Optional residency
         // must not affect draw admission or its replacement precedence.
     }
-    void admit(std::uint32_t arena_word,const std::shared_ptr<const at1::hd::Image> &image,
-               std::uint64_t generation,std::uint64_t serial) try {
-        if(image)admit_payload(arena_word,image,{image->blocks.data(),image->blocks.size()},
-                              "image:"+image->key,generation,serial,image);
-    } catch(const std::bad_alloc &) {}
     template<class T> void admit_immutable(std::uint32_t arena_word,const std::shared_ptr<const T> &owner,
                                           std::span<const std::uint32_t> payload,std::uint64_t serial) try {
         // An address is only a lookup hint. The weak owner, retained data
-        // range and submit generation above must still match on every hit.
-        if(owner)admit_payload(arena_word,owner,payload,
-            "owned:"+std::to_string(reinterpret_cast<std::uintptr_t>(owner.get())),0,serial);
+        // range and submit serial above must still match on every hit.
+        if(owner)admit_payload(arena_word,owner,payload,serial);
     } catch(const std::bad_alloc &) {}
 } g_texture_resident;
 
@@ -958,6 +945,7 @@ struct Batch {
     Shapes &prims = g_shapes;
     std::vector<std::uint32_t> setups;
     std::vector<SpriteImageMaterial> images; // immutable source selection at the draw, one per setup
+    std::vector<std::shared_ptr<const at1::hd::Image>> hd_replacements;
     std::vector<at1::hd::Request> hd; // raw source registers, not clamped setup fields
     std::array<hw::ScenePortrait, hw::kScenePortraitLimit> portraits;
     unsigned portrait_count = 0;
@@ -1147,6 +1135,7 @@ void reset_batch() {
     b.setups.clear();
     b.images.clear();
     b.hd.clear();
+    b.hd_replacements.clear();
     b.battle_caption.clear();
     b.mips.clear();
     b.any_mip = false;
@@ -1181,6 +1170,7 @@ static void record_scene_input(const Batch &b,hw::SceneBatch batch,std::uint32_t
     images.resize(batch.setup_count);
     for(unsigned i=0;i<batch.setup_count && i<b.images.size();++i) images[i]=b.images[i].texture;
     batch.native_images=images;
+    batch.replacement_images=b.hd_replacements;
     static std::vector<std::uint64_t> surfaces;
     surfaces.assign(batch.setup_count,0);
     for(unsigned i=0;i<batch.setup_count && i<b.images.size();++i)
@@ -3215,7 +3205,7 @@ static bool open_backend(std::uint32_t backends, const char *name, const std::st
     limits.maxTextureDimension2D = supported.maxTextureDimension2D;
     At1HalDeviceDescriptor dd = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
     dd.requiredLimits = &limits;
-    At1HalFeatureName features[3];
+    At1HalFeatureName features[4];
     g_timestamps = at1HalAdapterHasFeature(adapter, At1HalFeatureName_TimestampQuery) &&
         at1HalAdapterHasFeature(adapter, At1HalFeatureName_TimestampQueryInsideEncoders);
     if (g_timestamps) {
@@ -3223,6 +3213,8 @@ static bool open_backend(std::uint32_t backends, const char *name, const std::st
         features[dd.requiredFeatureCount++] = At1HalFeatureName_TimestampQueryInsideEncoders;
     }
     if (at1HalAdapterHasFeature(adapter, At1HalFeatureName_DualSourceBlending)) features[dd.requiredFeatureCount++] = At1HalFeatureName_DualSourceBlending;  // exact native scene alpha when the adapter provides it
+    if (at1HalAdapterHasFeature(adapter,At1HalFeatureName_TextureCompressionBC))
+        features[dd.requiredFeatureCount++]=At1HalFeatureName_TextureCompressionBC;
     dd.requiredFeatures = features;
     dd.uncapturedErrorCallbackInfo.callback = on_error;
     dd.deviceLostCallbackInfo = AT1_HAL_DEVICE_LOST_CALLBACK_INFO_INIT;

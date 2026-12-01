@@ -21,12 +21,10 @@ At1HalBindGroupLayout watched_world_layout{};
 At1HalBuffer watched_field_buffer{};
 unsigned field_clear_calls{},field_compute_clears{},world_compute_dispatches{};
 std::uint64_t field_clear_bytes{};
-At1HalBuffer field_parameter_page{},captured_field_page{};
+At1HalBuffer captured_field_page{};
 bool capture_field_page{};
-unsigned field_parameter_copies{},queued_field_metadata{};
-unsigned pose_page_allocations{},queued_pose_writes{};
+unsigned pose_page_allocations{},pose_uploads{};
 unsigned wide_field_uploads{},wide_field_page_starts{},world_direct_resolves{},world_texture_imports{};
-std::uint64_t field_parameter_copy_bytes{};
 }
 
 extern "C" void __real_at1HalEncoderCopyTextureToTexture(At1HalEncoder,const At1HalTexelCopyTextureInfo *,
@@ -96,41 +94,30 @@ extern "C" At1HalBuffer __wrap_at1HalDeviceCreateBuffer(At1HalDevice device,cons
         std::strlen(label.data) : label.length) : std::string_view{};
     world_texture_imports+=measure_world && name=="native decoded texture" &&
         desc->usage==(At1HalBufferUsage_Storage|At1HalBufferUsage_CopySrc);
-    if (measure_world && name=="replay world field metadata") {
-        if (capture_field_page) allocation.usage|=At1HalBufferUsage_CopySrc;
-        field_parameter_page=__real_at1HalDeviceCreateBuffer(device,&allocation);
-        if (capture_field_page && field_parameter_page) {
-            at1HalBufferAddRef(field_parameter_page);
-            captured_field_page=field_parameter_page;
-        }
-        return field_parameter_page;
-    }
-    if (measure_world && name=="replay world uniform") {
-        ++pose_page_allocations;
-        allocation.usage|=At1HalBufferUsage_CopySrc;
-    }
+    if (name=="replay world field metadata") allocation.usage|=At1HalBufferUsage_CopySrc;
+    pose_page_allocations+=measure_world && name=="replay world uniform";
     return __real_at1HalDeviceCreateBuffer(device,&allocation);
 }
 extern "C" void __real_at1HalQueueWriteBuffer(At1HalQueue,At1HalBuffer,std::uint64_t,const void *,std::size_t);
 extern "C" void __wrap_at1HalQueueWriteBuffer(At1HalQueue queue,At1HalBuffer buffer,std::uint64_t offset,
         const void *data,std::size_t bytes) {
-    if (measure_world && bytes==136*sizeof(unsigned)) ++queued_field_metadata;
     if (measure_world && bytes==sizeof(ps2::renderer::gpu::hw::WideWorldFieldMetadata)) {
         ++wide_field_uploads;
         wide_field_page_starts+=offset==0;
     }
-    if (measure_world && bytes==sizeof(ps2::renderer::gpu::hw::live::WorldUniform)) ++queued_pose_writes;
     __real_at1HalQueueWriteBuffer(queue,buffer,offset,data,bytes);
 }
-extern "C" void __real_at1HalEncoderCopyBufferToBuffer(At1HalEncoder,At1HalBuffer,std::uint64_t,
-    At1HalBuffer,std::uint64_t,std::uint64_t);
-extern "C" void __wrap_at1HalEncoderCopyBufferToBuffer(At1HalEncoder encoder,At1HalBuffer from,
-        std::uint64_t src_offset,At1HalBuffer to,std::uint64_t dst_offset,std::uint64_t size) {
-    if (measure_world && to==field_parameter_page) {
-        ++field_parameter_copies;
-        field_parameter_copy_bytes+=size;
+extern "C" At1HalBool __real_at1HalEncoderSealBufferPrefix(At1HalEncoder,At1HalBuffer,std::uint64_t);
+extern "C" At1HalBool __wrap_at1HalEncoderSealBufferPrefix(At1HalEncoder encoder,At1HalBuffer buffer,std::uint64_t bytes) {
+    const auto sealed=__real_at1HalEncoderSealBufferPrefix(encoder,buffer,bytes);
+    pose_uploads+=measure_world && sealed && bytes && (at1HalBufferGetUsage(buffer)&At1HalBufferUsage_Uniform);
+    if (sealed && bytes && capture_field_page && buffer!=captured_field_page &&
+        (at1HalBufferGetUsage(buffer)&At1HalBufferUsage_Storage)) {
+        if (captured_field_page) at1HalBufferRelease(captured_field_page);
+        captured_field_page=buffer;
+        at1HalBufferAddRef(buffer);
     }
-    __real_at1HalEncoderCopyBufferToBuffer(encoder,from,src_offset,to,dst_offset,size);
+    return sealed;
 }
 extern "C" At1HalTexture __real_at1HalDeviceCreateTexture(At1HalDevice,const At1HalTextureDescriptor *);
 extern "C" At1HalTexture __wrap_at1HalDeviceCreateTexture(At1HalDevice d,const At1HalTextureDescriptor *desc) {
@@ -245,21 +232,13 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
     };
     // One immutable decoded indexed material. Its modulate texel leaves
     // authored alpha intact and the retail fog stage still affects RGB.
-    const auto field_texture=std::make_shared<DecodedTexture>();
+    const auto field_texture=make_sampled_texture(g_device,At1HalTextureFormat_RGBA8Unorm,1,1,1);
     const std::array field_texel{0x80808080u};
-    const std::array field_level{0u,1u,1u,0u};
-    field_texture->pixels=gpu::make_buffer(4,At1HalBufferUsage_Storage|At1HalBufferUsage_CopyDst);
-    field_texture->levels=gpu::make_buffer(sizeof field_level,At1HalBufferUsage_Storage|At1HalBufferUsage_CopyDst);
-    at1HalQueueWriteBuffer(g_queue,field_texture->pixels,0,field_texel.data(),sizeof field_texel);
-    at1HalQueueWriteBuffer(g_queue,field_texture->levels,0,field_level.data(),sizeof field_level);
-    auto sprite_texture=std::make_shared<DecodedTexture>();
+    upload_sampled_texture(g_queue,field_texture->texture,0,1,1,field_texel);
+    const auto sprite_texture=make_sampled_texture(g_device,At1HalTextureFormat_RGBA8Unorm,4,2,1);
     const std::array samples{0x00101080u,0x20401080u,0x40804010u,0x80902040u,
                              0x20008090u,0x60001070u,0x80206010u,0x80607080u};
-    const std::array sprite_level{0u,4u,2u,0u};
-    sprite_texture->pixels=gpu::make_buffer(sizeof samples,At1HalBufferUsage_Storage|At1HalBufferUsage_CopyDst);
-    sprite_texture->levels=gpu::make_buffer(sizeof sprite_level,At1HalBufferUsage_Storage|At1HalBufferUsage_CopyDst);
-    at1HalQueueWriteBuffer(g_queue,sprite_texture->pixels,0,samples.data(),sizeof samples);
-    at1HalQueueWriteBuffer(g_queue,sprite_texture->levels,0,sprite_level.data(),sizeof sprite_level);
+    upload_sampled_texture(g_queue,sprite_texture->texture,0,4,2,samples);
     const auto stamp=[&](unsigned id,unsigned depth,unsigned color,unsigned compare,unsigned format,
             bool blend=false,std::optional<unsigned> field_ref=std::nullopt,bool opposite=false,unsigned strips=0,bool sprite=false) {
         auto node=std::make_shared<live::WorldInstance>();
@@ -397,9 +376,6 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         watched_world_layout=g_gpu.world_layout;
         watched_field_buffer=g_gpu.field_samples;
         field_clear_calls=field_compute_clears=0; field_clear_bytes=0;
-        field_parameter_page=nullptr;
-        field_parameter_copies=queued_field_metadata=0;
-        field_parameter_copy_bytes=0;
         measure_world=true;
         const auto used=pieces>1 ? frame.record_ordered(right,time,std::span(encoders.values).first(pieces),*output) :
             unsigned(frame.record_sample(right,time,enc,*output));
@@ -463,7 +439,6 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
             node->mesh=resident_mesh(object);
             node->state=world_uniform(node->source,*g,*node->mesh);
             node->uniform=upload_world_parameters(node->state);
-            need(node->state.floor_info[0]==(clipped ? 2u : 0u),"floor half-plane qualification");
             return node;
         };
         add(polygon(true));
@@ -478,7 +453,56 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         need(actual==expected && actual[inside]!=actual[outside] &&
              actual[inside+plane]==65535u && actual[outside+plane]==65534u,
              "authored floor clipping preserves coverage, RGBA and both Z planes");
-        std::puts("Authored floor clip matches independent geometry and ordered composition.");
+        // Sampling two plane poses should grow a four-corner input into
+        // the independently authored pentagon at the midpoint. Exercise a
+        // wholly outside endpoint too, and revisit the midpoint after it.
+        const auto oblique=[&](float distance,bool reference) {
+            auto node=stamp(712,65535,0x80808080u,1,0x3a);
+            auto &object=node->source.object;
+            auto mesh=std::make_shared<scene_source::WorldGeometry>(*object.geometry);
+            mesh->topology=scene_source::WorldTopology::fan;
+            mesh->count=reference ? 5 : 4;
+            constexpr std::array<scene_source::Vector,4> quad{{
+                {4,4,65535,1},{36,4,65535,1},{36,28,65535,1},{4,28,65535,1}}};
+            constexpr std::array<scene_source::Vector,5> pentagon{{
+                {8,16,65535,1},{20,4,65535,1},{40,4,65535,1},{40,28,65535,1},{8,28,65535,1}}};
+            for(unsigned i=0;i<mesh->count;++i) {
+                auto &vertex=mesh->vertices[i];
+                vertex.local=reference ? pentagon[i] : quad[i];
+                vertex.uv={(vertex.local[0]-(reference ? 8.f : 4.f))/8.f,(vertex.local[1]-4.f)/12.f};
+                vertex.rgba=0x80808080u;
+            }
+            node->texture=node->material->texture=sprite_texture;
+            auto &setup=node->material->setup;
+            setup[0]|=2u|16u|8192u; // TME, FST, TCC
+            setup[15]=2u|(1u<<8); // 4 x 2 distinct texels
+            node->material->buffer=resident_world_material(setup);
+            object.geometry=mesh;
+            if(!reference) {
+                object.model[3][0]=4.f;
+                object.floor_plane_count=1;
+                object.floor_planes[0]={1,1,0,-distance};
+            }
+            node->mesh=resident_mesh(object);
+            node->state=world_uniform(node->source,*g,*node->mesh);
+            node->uniform=upload_world_parameters(node->state);
+            return node;
+        };
+        frame.actions.clear();frame.world_nodes.clear();frame.geometry.reset();
+        add(oblique(-32.f,false));
+        auto next=frame;
+        next.identity=std::make_shared<const unsigned>(0);
+        next.world_nodes.at({1,712})=oblique(80.f,false);
+        const auto middle=run(1,false,&next,{1,2});
+        const auto outside_all=run(1,false,&next,{1,1});
+        need(middle==run(1,false,&next,{1,2}),"sampled floor clipping survives an intervening empty pose");
+        frame.actions.clear();frame.world_nodes.clear();frame.geometry.reset();
+        add(oblique(0.f,true));
+        need(middle==run() && middle[inside]!=middle[inside-8] &&
+             middle[inside+plane]==65535u && std::ranges::all_of(
+                 std::span(outside_all).subspan(plane,plane),[](auto z){return z==65534u;}),
+             "interpolated oblique floor preserves the textured pentagon and emits no rejected fan");
+        std::puts("Authored and interpolated floor clips match independent geometry and ordered composition.");
         return;
     }
     if (snapshot_reuse_fixture) {
@@ -668,6 +692,54 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         const auto later=sample_exact({3,4});
         need(early!=later,"moving exact camera changes real raster samples");
         std::puts("camera phase PASS: 3 draws share 2 exact camera pairs, changed tint and signed-zero controls refuse; whole RGBA/raw/float match at two poses");
+
+        frame.actions.clear();frame.world_nodes.clear();frame.geometry.reset();
+        incoming.world_nodes.clear();
+        incoming.identity=std::make_shared<const unsigned>(0);
+        for (unsigned i=0;i<2;++i) {
+            auto left=stamp(i+20,65535,0x801120f0u+i*0x00134307u,2,0x3a);
+            auto &draw=left->source;
+            auto &source=draw.object;
+            pose(source,1,0,0);
+            if (i) source.space=scene_source::WorldSpace::billboard;
+            draw.setup[0]=512u|2048u|1u; // opaque attachment draw
+            draw.setup[7]=1u<<8;
+            auto material=std::make_shared<WorldMaterial>(*left->material);
+            material->look=classify(draw.setup.data(),true);
+            material->look.sloped_depth=true;
+            material->setup[0]=draw.setup[0];
+            material->setup[7]=draw.setup[7];
+            material->setup[51]=0;
+            material->buffer=resident_buffer(std::span<const unsigned>(material->setup),At1HalBufferUsage_Storage);
+            left->material=std::move(material);
+            left->state=world_uniform(draw,*g,*left->mesh);
+            left->uniform=upload_world_parameters(left->state);
+            auto right=std::make_shared<WorldInstance>(*left);
+            auto &end=right->source.object;
+            pose(end,2,0,0);
+            if (i) end.source.anchor[1]=12.f;
+            else end.model[3][0]=16.f;
+            add(left);
+            incoming.world_nodes.emplace(OrderedSceneFrame::WorldKey{1,i+20},std::move(right));
+        }
+        need(frame.prepare_pair(incoming,owner.values[0]),"prepare retained translation endpoints");
+        const auto gpu_endpoints=frame.world_endpoints;
+        const auto sample_translation=[&](::at1::scene_motion::Sample phase) {
+            frame.world_endpoints=gpu_endpoints;
+            const auto before=pose_uploads;
+            const auto gpu_pose=run(1,false,&incoming,phase);
+            need(pose_uploads==before,"GPU translations use the already retained endpoint parameters");
+            for (auto &endpoint:frame.world_endpoints) endpoint.camera_pair=limit;
+            need(gpu_pose==run(1,false,&incoming,phase),"GPU world and billboard translations match CPU pose pixels");
+            if (phase.offset_ns>0)
+                need(pose_uploads>before,"CPU pose reference uploads the moved instance parameters");
+            return gpu_pose;
+        };
+        const auto at_start=sample_translation({0,1});
+        const auto at_middle=sample_translation({1,2});
+        const auto at_end=sample_translation({1,1});
+        need(at_start!=at_middle && at_middle!=at_end,"retained translations must move the raster");
+        std::puts("GPU translation PASS: world and billboard motion matches all three CPU reference planes with no sample-pose upload");
         return;
     }
     constexpr unsigned spot=6*width+6,plane=width*height;
@@ -706,7 +778,7 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
 
     // The next replay starts with a clear. A Z32 write can leave high bits
     // that the following Z16 compare must ignore even though float Z sees them.
-    frame.actions.clear(); frame.world_nodes.clear(); frame.seed.reset();
+    frame.actions.clear(); frame.world_nodes.clear(); frame.geometry.reset(); frame.seed.reset();
     add(stamp(5,65543,0x80ffffff,1,0x30));
     add(stamp(6,8,0x80706050,2,0x3a));
     const auto mixed=run();
@@ -716,7 +788,7 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
     // The first pair only touches at a scissor edge, so it can share the
     // actual snapshot and render pass. The third primitive blends into the
     // first and must therefore sample a fresh copy of its rectangle.
-    frame.actions.clear(); frame.world_nodes.clear();
+    frame.actions.clear(); frame.world_nodes.clear(); frame.geometry.reset();
     auto left=stamp(7,11,0x80202080,2,0x30,true);
     auto right=stamp(8,20,0x80008020,2,0x30,true);
     auto over=stamp(9,12,0x40804020,2,0x30,true);
@@ -838,8 +910,13 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         const auto bounded=run(3,true);
         setenv("AT1_WORLD_FIELD_WIDE_QA","1",1);
         world_compute_dispatches=0;
+        capture_field_page=true;
         need(bounded==run(3,true),
              "three widened chunks preserve every retained tail color and both depth planes");
+        capture_field_page=false;
+        std::array<unsigned,4> submitted{};
+        need(captured_field_page && read_replay_buffer(captured_field_page,sizeof submitted,submitted.data()),
+             "read widened field metadata after submission");
         setenv("AT1_WORLD_SERIAL_SNAPSHOT_QA","1",1);
         need(bounded==run(3,true),"three widened chunks match every fully serial Z and color plane");
         unsetenv("AT1_WORLD_SERIAL_SNAPSHOT_QA");
@@ -860,8 +937,7 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         std::array<unsigned,4> metadata{};
         need(queue_submits==before && captured_field_page &&
              read_replay_buffer(captured_field_page,sizeof metadata,metadata.data()) &&
-             std::ranges::all_of(metadata,[](auto word) { return word==0; }),
-             "discarding a widened span cannot publish its field metadata");
+             metadata==submitted,"discarding a widened span preserves the prior field metadata");
         at1HalBufferRelease(std::exchange(captured_field_page,nullptr));
         unsetenv("AT1_WORLD_FIELD_WIDE_QA");
     }
@@ -899,14 +975,19 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
     // The overlapping run uses the retail field equation. A wide first
     // write leaves low Z=7. The zero-alpha, zero-AREF shape must update Z,
     // FB_ONLY must keep that Z, and GEQUAL must accept the final tie.
-    frame.actions.clear(); frame.world_nodes.clear();
+    frame.actions.clear(); frame.world_nodes.clear(); frame.geometry.reset();
     add(stamp(10,65543,0x80ffffff,1,0x30));
     add(stamp(11,8,0x00102030,2,0x3a,true,0u));
     add(stamp(12,12,0x3f102030,2,0x3a,true,64u));
     add(stamp(13,9,0x80b03824,2,0x3a,true,64u));
     add(stamp(14,9,0x4154a618,2,0x3a,true,64u));
     add(stamp(15,8,0xc0f0f0f0,2,0x3a,true,64u));
+    capture_field_page=true;
     const auto direct_field=run();
+    capture_field_page=false;
+    std::array<unsigned,4> field_prior{};
+    need(captured_field_page && read_replay_buffer(captured_field_page,sizeof(field_prior),field_prior.data()) &&
+        field_prior[0]!=0,"submitted field copied its shape count");
 
     need(direct_field==run(),
          "warm field bindings reuse all material groups and every pixel");
@@ -922,25 +1003,14 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
 
     const auto discarded=at1HalBeginEncoding(g_device,nullptr);
     capture_field_page=measure_world=true;
-    field_parameter_page=nullptr;
-    field_parameter_copies=queued_field_metadata=0;
     need(frame.record_sample(frame,{1,2},discarded,*output),"record a field replay for cancellation");
     capture_field_page=measure_world=false;
-    need(captured_field_page,
-         "abandoned field replay owns exactly one copy");
     at1HalEncoderRelease(discarded);
     std::array<unsigned,4> metadata{};
-    need(read_replay_buffer(captured_field_page,sizeof(metadata),metadata.data()) &&
-        std::ranges::all_of(metadata,[](auto word) {return word==0;}),
-        "abandoned field replay cannot upload metadata on the next queue submission");
-    at1HalBufferRelease(std::exchange(captured_field_page,nullptr));
-
-    capture_field_page=true;
-    need(direct_field==run(),"field color and depth survive cancellation");
-    capture_field_page=false;
     need(captured_field_page && read_replay_buffer(captured_field_page,sizeof(metadata),metadata.data()) &&
-        std::ranges::any_of(metadata,[](auto word) {return word!=0;}),"submitted field copies the exact shape count and first tag");
+        metadata==field_prior,"abandoned field replay cannot upload metadata on the next queue submission");
     at1HalBufferRelease(std::exchange(captured_field_page,nullptr));
+    need(direct_field==run(),"field color and depth survive cancellation");
     std::cout<<"Resident World field staging: submitted parameters visible, canceled parameters untouched.\n";
     need(direct_field[spot]==0x9a806e1cu && direct_field[spot+plane]==9u &&
          direct_field[spot+2*plane]==std::bit_cast<unsigned>(9.f/16777216.f),
@@ -980,6 +1050,7 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
     // A field-qualified tail below the four-run admission minimum binds
     // its real saved planes on demand through the exact serial path.
     frame.actions.erase(frame.actions.begin()+3,frame.actions.end());
+    frame.geometry.reset();
     const auto fallback=run();
     setenv("AT1_WORLD_SERIAL_SNAPSHOT_QA","1",1);
     need(fallback==run(),"unadmitted field tail lazily binds exact serial snapshots");
@@ -1055,19 +1126,10 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
     const auto reference_a=run(1,false,&moved,{1,4});
     const auto reference_b=run(1,false,&moved,{3,4});
     need(reference_a!=reference_b,"the two poses have distinct rendered values");
-    const auto transient_groups=world_material_groups;
-    setenv("AT1_WORLD_POSE_REUSE_QA","1",1);
-    pose_page_allocations=queued_pose_writes=0;
-    need(run(1,false,&moved,{1,4})==reference_a,
-         "the first sample allocates a bounded pose page and warms the exact material keys");
-    const auto reused_page=live::LV.world_sample_pose_page;
-    const auto copy_page=[&] {
-        std::array<unsigned,52> data{};
-        need(read_replay_buffer(reused_page.get(),sizeof data,data.data()),"read back the first pose slot");
-        return data;
-    };
-    const auto first_slot=copy_page();
+    const auto warm_pose_allocations=pose_page_allocations;
+    need(run(1,false,&moved,{1,4})==reference_a,"warm world pose preserves both depth planes and color");
     const auto abandoned_pose=at1HalBeginEncoding(g_device,nullptr);
+    const auto before_cancel=queue_submits;
     measure_world=true;
     need(frame.record_sample(moved,{1,2},abandoned_pose,*output),"record a distinct pose before abandoning it");
     measure_world=false;
@@ -1075,11 +1137,9 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
     need(abandoned_work,"finish abandoned pose without submit");
     at1HalCommandBufferRelease(abandoned_work);
     at1HalEncoderRelease(abandoned_pose);
-    need(copy_page()==first_slot,"an abandoned pose does not change the shared page");
-    need(run(1,false,&moved,{3,4})==reference_b,
-         "another time sample reuses every warm group with exact packed color and both depth planes");
-    need(copy_page()!=first_slot,"the submitted later pose changed the sample data");
-    unsetenv("AT1_WORLD_POSE_REUSE_QA");
+    need(queue_submits==before_cancel,"abandoning a pose does not submit its uploads");
+    need(run(1,false,&moved,{3,4})==reference_b && pose_page_allocations==warm_pose_allocations,
+         "later world poses match the original draw on existing parameter allocations");
     setenv("AT1_WORLD_SERIAL_SNAPSHOT_QA","1",1);
     need(reference_b==run(1,false,&moved,{3,4}),
          "warm shared pose matches serial raw Z and blend oracle");
@@ -1110,8 +1170,13 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
     for (unsigned z=12;z<=15;++z) add(stamp(100+z,z,0x80909090,2,0x3a,true,64u));
     for (unsigned z=16;z<=19;++z) add_ordinary(z,0x804080c0);
     const auto mixed_waves=run();
-    need(mixed_waves==run(3) && mixed_waves==run(3,true),
-         "three balanced serial and parallel Finish chunks match unsplit RGBA and both depth planes");
+    need(mixed_waves==run(3),"three serial Finish chunks match unsplit RGBA and both depth planes");
+    capture_field_page=true;
+    need(mixed_waves==run(3,true),"parallel Finish chunks match unsplit RGBA and both depth planes");
+    capture_field_page=false;
+    std::array<unsigned,4> mixed_metadata{};
+    need(captured_field_page && read_replay_buffer(captured_field_page,sizeof(mixed_metadata),mixed_metadata.data()),
+         "read ordered field metadata after the parallel submission");
     {
         Encoders abandoned;
         for (auto &encoder:std::span(abandoned.values).first(3))
@@ -1130,8 +1195,7 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         need(queue_submits==before,"discarding a fully finished batch submits no prefix");
         std::array<unsigned,4> words{};
         need(captured_field_page && read_replay_buffer(captured_field_page,sizeof(words),words.data()) &&
-             std::ranges::all_of(words,[](auto word){return word==0;}),
-             "later queue work cannot flush metadata from the canceled pose");
+             words==mixed_metadata,"later queue work cannot flush metadata from the canceled pose");
         at1HalBufferRelease(std::exchange(captured_field_page,nullptr));
     }
     need(frame.geometry->fields[0].batches.size()==1 && frame.geometry->fields[1].batches.size()==1,"retained field arena ownership ends at World");
@@ -1152,20 +1216,9 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
     const auto private_a=run(1,false,&mixed_right,{1,4});
     const auto private_b=run(1,false,&mixed_right,{3,4});
     need(private_a!=private_b,"both dirty World waves evaluate changed authored state");
-    setenv("AT1_WORLD_POSE_REUSE_QA","1",1);
     const auto extra_pose_allocations=pose_page_allocations;
     need(run(3,true,&mixed_right,{1,4})==private_a,
-         "three queue-ordered chunks match the private page oracle on the existing pose page");
-    auto limits=AT1_HAL_LIMITS_INIT;
-    need(at1HalDeviceGetLimits(g_device,&limits)==At1HalStatus_Success,"pose page alignment");
-    const auto alignment=limits.minUniformBufferOffsetAlignment;
-    const auto stride=(sizeof(live::WorldUniform)+alignment-1)/alignment*alignment;
-    const auto read_mixed_page=[&] {
-        std::vector<unsigned> words(8*stride/sizeof(unsigned));
-        need(read_replay_buffer(reused_page.get(),words.size()*sizeof(unsigned),words.data()),"read both World waves' pose slots");
-        return words;
-    };
-    const auto mixed_pose_a=read_mixed_page();
+         "three queue-ordered chunks match the unsplit pose");
     {
         Encoders abandoned;
         const auto encoders=std::span(abandoned.values).first(3);
@@ -1179,11 +1232,8 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         }),"finish all disposable dirty World chunks in parallel");
         need(queue_submits==before,"abandoned dirty chunks never submit a prefix");
     }
-    need(read_mixed_page()==mixed_pose_a,"canceled chunks leave all eight shared pose slots byte-exact");
-    need(run(3,true,&mixed_right,{3,4})==private_b,
-         "warm chunked pose matches independent-page color, raw Z and float Z");
-    need(read_mixed_page()!=mixed_pose_a,"later submitted chunks publish new parameters");
-    unsetenv("AT1_WORLD_POSE_REUSE_QA");
+    need(run(3,true,&mixed_right,{3,4})==private_b && pose_page_allocations==extra_pose_allocations,
+         "warm chunked poses match unsplit color, raw Z and float Z on existing allocations");
     for (unsigned z=20;z<=23;++z) frame.world_nodes.erase({1,100+z});
     frame.actions.resize(frame.actions.size()-4);
     std::cout<<"Chunked World pose: exact RGBA and both depth planes; abandoned batches leave both World waves unchanged.\n";
@@ -1263,7 +1313,7 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
         if (separate_materials) {
             // Start with a real import followed by three independent World
             // materials that resolve to its immutable texture.
-            live::native_texture_decoder.reset();live::native_texture_decoder.init(g_device);
+            live::native_texture_decoder.reset();live::native_texture_decoder.init(g_device,g_queue);
             for (unsigned i=0;i<(palette_change ? 8u : 4u);++i) {
                 const auto slot=i/4;
                 auto node=stamp(4010+i,19+i,0x80808080u-(i%4)*0x00070707u,2,0x3a,true,64u,false,3);
@@ -1404,10 +1454,10 @@ void persistent_world_source_fixture(bool native_images=false) {
         SceneWorldDraw draw;
         draw.replacement=source;draw.replacement_rect={0,0,2,2};draw.replacement_generation=1;
         auto held=resident_world_image(draw);
-        need(held && held->storage && resident_world_image(draw)==held,"held HD image shares GPU storage");
+        need(held && held->texture && resident_world_image(draw)==held,"held HD image shares GPU storage");
         draw.replacement_generation=2;
         auto newer=resident_world_image(draw);
-        need(newer && newer->storage && newer!=held,"changed HD generation imports independently");
+        need(newer && newer->texture==held->texture && newer!=held,"changed chart generation shares the same immutable texture");
         draw.replacement_generation=1;
         need(resident_world_image(draw)==held,"old HD generation stays resident while leased");
         std::weak_ptr<const WorldImage> weak=held;

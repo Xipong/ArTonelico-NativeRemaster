@@ -40,7 +40,7 @@ struct Context {
 };
 bool try_motion_allocation(const std::function<bool()> &allocate);
 
-inline constexpr unsigned kWorldUniformBytes = 352;
+inline constexpr unsigned kWorldUniformBytes = 240;
 inline constexpr unsigned kScenePortraitLimit = at1::hud_source::capacity / 2;
 struct ScenePortrait {
     std::uint32_t primitive; // original shape ordinal, never a compacted index
@@ -104,6 +104,7 @@ struct SceneBatch {
     // Per-setup source color identity, resolved by the source resource owner.
     // Textured materials require either an owned image or a named surface.
     std::span<const std::uint64_t> surface_sources;
+    std::span<const std::shared_ptr<const ::at1::hd::Image>> replacement_images;
 };
 inline constexpr std::uint32_t kSceneStaticTexture = 0x800u; // whole stock texture has no rendered subpixels
 inline constexpr std::uint32_t kSceneStaticSprite = 0x1000u; // authored unit sprite samples are certified host uploads

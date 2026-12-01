@@ -60,8 +60,11 @@ std::uint32_t append(const std::shared_ptr<Image> &value) {
     std::memcpy(g_arena.grow(4),descriptor,sizeof descriptor);
     return at;
 }
-void admit(const std::shared_ptr<Image> &value,std::uint64_t generation=3,std::uint64_t serial=7) {
-    g_texture_resident.admit(append(value),value,generation,serial);
+void admit_at(std::uint32_t at,const std::shared_ptr<Image> &value,std::uint64_t serial=7) {
+    g_texture_resident.admit_immutable<Image>(at,value,{value->blocks.data(),value->blocks.size()},serial);
+}
+void admit(const std::shared_ptr<Image> &value,std::uint64_t serial=7) {
+    admit_at(append(value),value,serial);
 }
 std::uint64_t capture() {
     const auto size=g_arena.size()*4;
@@ -102,7 +105,7 @@ void exercise() {
     capture();
     std::cout<<"Cold aliases: every consumer receives its exact payload and descriptor\n";
     g_texture_resident.finish_submit(); g_arena.clear();
-    admit(c,3,8); capture();
+    admit(c,8); capture();
 
     // Text placement/tint/opacity descriptors change while the same immutable
     // coverage uses this existing residency owner and ordered copy stream.
@@ -126,24 +129,23 @@ void exercise() {
     const auto warm_text=capture();
     std::cout<<"Immutable text upload: cold="<<cold_text<<" warm="<<warm_text<<" coverage="<<payload_bytes<<" bytes\n";
 
-    // Different generation and different immutable bytes must warm separately.
-    reset(); admit(a); admit(b,4); auto different=image("other",1337); admit(different);
+    // A different immutable payload must warm separately.
+    reset(); admit(a); admit(b); auto different=image("other",1337); admit(different);
     capture();
-    // Equal bytes at a different key are not pointer aliases. An exact same-key
-    // receipt can still reuse them without conflating descriptor geometry.
+    // Equal bytes in independently owned values preserve their separate metadata.
     reset(); admit(a);
     auto equal=image("other-equal"); admit(equal);
     auto same=image("original"); admit(same);
     capture();
 
-    // A canonical key replacement invalidates its old pointer hint.
+    // A retired owner cannot supply a pointer-alias receipt.
     reset(); admit(a);
     auto changed=image("original",29); admit(changed); admit(c);
     capture();
     // A future or cleared same-submit warm receipt cannot initialize an alias.
     for (const auto next_serial:{6u,7u}) {
         reset(); admit(a); g_texture_resident.transfers.clear();
-        admit(b,3,next_serial);
+        admit(b,next_serial);
         capture();
     }
     // Complete CPU bytes survive a malformed late overlap, including bytes
@@ -153,10 +155,10 @@ void exercise() {
     const auto end=overlapping+different->blocks.size();
     if (end>g_arena.size()) g_arena.grow(end-g_arena.size());
     std::memcpy(g_arena.data()+overlapping,different->blocks.data(),payload_bytes);
-    g_texture_resident.admit(overlapping,different,3,7);
+    admit_at(overlapping,different);
     capture();
-    reset(); const auto at=append(a); g_texture_resident.admit(at,a,3,7);
-    g_texture_resident.admit(at,a,3,7);
+    reset(); const auto at=append(a); admit_at(at,a);
+    admit_at(at,a);
     capture();
 
     unsigned failures{};
@@ -167,7 +169,7 @@ void exercise() {
         if (shared) admit(a);
         const auto value=shared?b:a; const auto offset=append(value);
         allocation_failed=false; fail_after=nth;
-        g_texture_resident.admit(offset,value,3,7);
+        admit_at(offset,value);
         fail_after=-1;
         capture();
         if (!allocation_failed) break;
@@ -180,12 +182,12 @@ void exercise() {
     for (unsigned first=0;first<5003;first+=7) {
         for (unsigned i=first;i<std::min(first+7,5003u);++i) {
             auto many=alias(a,"churn-alias-"+std::to_string(i));
-            admit(many,3,first+1);
+            admit(many,first+1);
         }
         capture();
         g_texture_resident.finish_submit();g_arena.clear();
     }
-    admit(changed,4,5005);admit(c,4,5005);capture();
+    admit(changed,5005);admit(c,5005);capture();
     std::cout<<"Resident alias readback: "<<captures<<" exact arenas; "<<failures
              <<" allocation failures; generation, stale key, overlap, receipt and alias churn passed\n";
     at1HalBufferRelease(g_texture_resident.buffer); g_texture_resident.buffer=nullptr;

@@ -69,6 +69,7 @@ public:
     explicit BlockPayload(std::vector<std::uint32_t> words)
         : words_(std::make_shared<const std::vector<std::uint32_t>>(std::move(words))) {}
     BlockPayload &operator=(std::vector<std::uint32_t> words) { return *this=BlockPayload(std::move(words)); }
+    std::weak_ptr<const void> storage_identity() const { return words_; }
     auto size() const { return view().size(); }
     auto data() const { return view().data(); }
     auto empty() const { return view().empty(); }

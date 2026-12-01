@@ -189,6 +189,7 @@ ADAPTER_SOURCES = ('native/at1_ui_coordinates.hpp', 'native/at1_widescreen.hpp',
                    'upstream/runtime/runtime/include/at1_encounter_hud_qa.hpp',
                    'upstream/runtime/runtime/include/at1_qmap_atlas.hpp',
                    'upstream/runtime/runtime/include/at1_field_camera.hpp',
+                   'upstream/runtime/runtime/include/at1_model_depth_order.hpp',
                    'upstream/runtime/runtime/include/at1_scene_source.hpp')
 
 INCLUDE = '#include "at1_widescreen.hpp"\n'

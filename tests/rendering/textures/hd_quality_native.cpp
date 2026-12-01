@@ -2,13 +2,12 @@
 // lowered canonical WGSL. Reuse the existing sampler shim, not a second decoder.
 #define main hd_existing_sampling_main
 #include "../../native_hd_sampling_cpu.cpp"
+#include "../../native_hd_fixture.hpp"
 #undef main
 #include <bit>
 #include <fstream>
 #include <iterator>
-// A tiny uploaded-only source exercises the real public lookup/cache/fallback
-// owner. Addressing is deliberately linear here; the existing native-HD suite
-// separately covers the renderer's real swizzler and historical CLUT producer.
+// An immutable source and palette exercise the public replacement owner.
 std::shared_ptr<const at1::hd::Image> consume(const std::vector<std::uint8_t>&bytes,
                                            const std::filesystem::path&root,bool fallback) {
     std::filesystem::create_directories(root);
@@ -18,24 +17,17 @@ std::shared_ptr<const at1::hd::Image> consume(const std::vector<std::uint8_t>&by
         if(!f) throw std::runtime_error("cannot write owned DDS fixture");
     };
     save(root/"1-2-0000001b.dds");
-    at1::hd::Consumer c([](u32 psm,u32 bp,u32,u32 x,u32 y) {
-        return at1::hd::Location{bp*64+y*16+x,psm==27?24u:0u,psm==27?255u:0xffffffffu};
-    });
-    const at1::hd::Request request{256u|(1ull<<14)|(27ull<<20),0,0,1,false};
-    const auto feed=[&]() {
-        const u32 texture[11]={256,1,27,0,0,1,0,1,0,0,8};
-        const std::uint8_t index=0;c.upload(texture,{&index,1});
-        const u32 palette[11]={1024,1,0,0,0,16,0,256,0,0,32};
-        const std::vector<std::uint8_t> colors(1024,128);c.upload(palette,colors);
-        const u32 clut[10]={0,1,1024,0,0,0,1,0,0,0};c.palette_load(clut);
-    };
-    c.configure(root.string());feed();std::string key;c.lookup(request,&key);
+    at1::hd::Consumer c;
+    const auto source=hdtest::source(hdtest::PSMT8H,0,0);
+    c.configure(root.string());
+    std::string key;
+    c.lookup_native(source.request,source.texture,&key);
     if(key.empty()) throw std::runtime_error("coherent fixture failed to produce exact lookup key");
-    save(root/(key+".dds"));c.configure(root.string());feed();
-    auto image=c.lookup(request);
+    save(root/(key+".dds"));c.configure(root.string());
+    auto image=c.lookup_native(source.request,source.texture);
     if(fallback ? bool(image) : !image)
         throw std::runtime_error("public DDS replacement/original-fallback contract failed");
-    const auto repeated=c.lookup(request);
+    const auto repeated=c.lookup_native(source.request,source.texture);
     if(bool(repeated)!=bool(image) || (image &&
        (repeated->width!=image->width || repeated->height!=image->height || repeated->format!=image->format || repeated->blocks!=image->blocks)))
         throw std::runtime_error("repeated DDS lookup changed replacement bytes");
@@ -68,7 +60,7 @@ int main(int argc,char **argv) { try {
         for(u32 mx:{0u,1u}) for(u32 my:{0u,1u}) for(u32 linear:{0u,1u}) for(u32 painted:{0u,1u}) {
             setups[7]=(mx<<24)|(my<<26);
             const auto profile=painted?at1::hd::ArtProfile::painted2d:at1::hd::ArtProfile::original_filter;
-            scene_arena[7]=at1::hd::art_descriptor_format(profile,im.format);
+            setups[59]=at1::hd::art_descriptor_format(profile,im.format);
             for(float v:vs) for(float u:us)
                 std::printf("HD_SAMPLE %u %u %u %u %.9g %.9g %u\n",mx,my,linear,painted,u,v,sample(u,v,linear!=0));
         }

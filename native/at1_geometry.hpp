@@ -26,6 +26,8 @@ namespace ps2::at1_geometry {
 // returning; immutable geometry remains shared across source frames.
 using WorldSubmit=bool (*)(Cpu &,unsigned,const scene_source::WorldDraw &);
 inline std::atomic<WorldSubmit> world_submit{};
+using WorldPlacementSubmit=bool (*)(Cpu &,unsigned,const scene_source::WorldPlacement &);
+inline std::atomic<WorldPlacementSubmit> world_placement_submit{};
 using WorldMaterial=bool (*)(Cpu &,unsigned,const scene_source::WorldMaterial &);
 inline std::atomic<WorldMaterial> world_material{};
 using WorldRetire=void (*)(std::uint32_t,unsigned);
@@ -47,6 +49,7 @@ class WorldResources {
     template<class T> inline static const unsigned char type_id_{};
     struct GeometryView {};
     struct MaterialView {};
+    template<class T> struct Attachment {};
     struct ViewKey {
         const void *type{};
         std::uint64_t context{};
@@ -272,6 +275,23 @@ public:
         }
     }
     std::uint64_t next_revision() noexcept {return ++revision_;}
+    // An attachment belongs to an existing source allocation, without
+    // observing extra bytes or creating another independently retired owner.
+    template<class T>
+    std::pair<std::shared_ptr<const T>,std::uint64_t> get_attachment(std::uint32_t source,std::uint64_t context) {
+        if(epoch_!=world_epoch.load(std::memory_order_acquire))clear();
+        auto *entry=find(ram_address::offset(source));
+        if(!entry)return {};
+        const auto id=key<Attachment<T>>(context);
+        const auto at=entry->position(id);
+        if(at!=entry->views.end() && !(id<at->first))
+            return {std::static_pointer_cast<const T>(at->second->object),entry->lifetime};
+        auto value=std::make_shared<T>();
+        auto view=std::make_unique<View>();
+        view->object=value;
+        entry->views.emplace(at,id,std::move(view));
+        return {std::move(value),entry->lifetime};
+    }
     template<class T> std::shared_ptr<const T> find_object(std::uint32_t source,std::uint64_t context=0) {
         if(epoch_!=world_epoch.load(std::memory_order_acquire))clear();
         const auto *entry=find(ram_address::offset(source));

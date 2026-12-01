@@ -19,6 +19,7 @@ pub(crate) struct Buffer {
     pub map_generation: std::sync::atomic::AtomicU64,
     cpu_owned: Option<AtomicBool>,
     pub mapping: Mutex<commands::Mapping>,
+    pub prefix_staging: Mutex<Option<Arc<commands::PrefixStaging>>>,
 }
 // `state` is protected by device.state; `mapping` retains its separate lock
 // because map completion and CPU unmap also run outside the queue lock.
@@ -249,6 +250,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateBuffer(
                 cpu_owned: (d.mappedAtCreation != 0 || d.usage & (At1HalBufferUsage_MapRead | At1HalBufferUsage_MapWrite) != 0)
                     .then(|| AtomicBool::new(d.mappedAtCreation != 0)),
                 mapping: Mutex::new(mapping),
+                prefix_staging: Mutex::new(None),
             }))
         }
         Err(e) => {
@@ -272,6 +274,10 @@ pub unsafe extern "C" fn at1HalDeviceCreateTexture(
         eprintln!("[at1-hal] {}", "unsupported texture format");
         return ptr::null_mut();
     };
+    if format.is_compressed() && !device.features.contains(wgt::Features::TEXTURE_COMPRESSION_BC) {
+        device.report_error(At1HalErrorType_Validation, "compressed texture feature was not enabled");
+        return ptr::null_mut();
+    }
     let size = wgt::Extent3d {
         width: d.size.width,
         height: d.size.height,

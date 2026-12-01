@@ -31,9 +31,8 @@ at1::hd::Request hd_request(const State &st,std::uint64_t attr) {
 bool hd_same(const at1::hd::Request &a,const at1::hd::Request &b) {
     return a.tex0==b.tex0 && a.texa==b.texa && a.clamp==b.clamp && a.mipmapped==b.mipmapped;
 }
-std::uint64_t g_hd_submit=~0ull, g_hd_generation=0;
+std::uint64_t g_hd_submit=~0ull;
 std::size_t g_hd_submit_bytes=0;
-std::unordered_map<std::string,std::uint32_t> g_hd_payload;
 std::array<std::uint32_t,battle::slots.size()> g_battle_payload;
 std::array<std::uint64_t,battle::slots.size()> g_battle_hits{}, g_battle_misses{};
 
@@ -125,11 +124,8 @@ std::uint32_t plan_hd(std::uint32_t prims) try {
     if (b.hd.size()!=b.setups.size()/kSetupWords ||
         (!b.battle_caption.empty() && b.hd.size()!=b.battle_caption.size())) return ~0u;
     if (g_hd_submit!=g_serial) {
-        g_hd_submit=g_serial; g_hd_submit_bytes=0; g_hd_payload.clear(); g_battle_payload.fill(~0u);
+        g_hd_submit=g_serial; g_hd_submit_bytes=0; g_battle_payload.fill(~0u);
     }
-    // A configure/disable/reconfigure cycle can choose new bytes for the SAME
-    // exact key. Keep prior arena allocations alive but never alias their payload.
-    if (g_hd_generation!=g_hd.generation()) { g_hd_generation=g_hd.generation(); g_hd_payload.clear(); }
     const auto captions = !b.battle_caption.empty() ? std::atomic_load(&battle::materials) : nullptr;
     const bool other_textures = g_hd.enabled() || source_material_trace();
     if (!captions && !other_textures) return ~0u;
@@ -224,16 +220,10 @@ std::uint32_t plan_hd(std::uint32_t prims) try {
         // Fractional tap wrap on the HD grid needs integral source->HD scale.
         // Reject instead of coercing a partial/odd-sized replacement.
         if (im->width<sw || im->height<sh || im->width%sw || im->height%sh) { g_hd.refuse(); continue; }
-        auto found=g_hd_payload.find(im->key);
-        std::uint32_t at;
-        if (found!=g_hd_payload.end()) at=found->second;
-        else {
-            at=material_payload(im->blocks);
-            if (at==~0u) { g_hd.refuse(); continue; }
-            g_hd_payload.emplace(im->key,at);
-            g_texture_resident.admit(at,im,g_hd.generation(),g_serial);
-        }
-        table[i]={at,im->width,im->height,sr.x,sr.y,sw,sh,at1::hd::art_descriptor_format(im->art_profile,im->format)}; any=true;
+        if(b.hd_replacements.empty())b.hd_replacements.resize(setups);
+        b.hd_replacements[i]=im;
+        table[i]={0u,im->width,im->height,sr.x,sr.y,sw,sh,at1::hd::art_descriptor_format(im->art_profile,im->format)};
+        any=true;
         provenance[i] |= 4u;
     }
     std::uint64_t draws=0;
@@ -246,5 +236,6 @@ std::uint32_t plan_hd(std::uint32_t prims) try {
     g_hd.count_draw(draws); // dispatched replacement primitives, not pixel coverage/GPU completion
     return at;
 } catch (const std::bad_alloc &) {
-    g_hd.refuse(); return ~0u; // evidence/replacement allocation is not needed by GS
+    g_batch.hd_replacements.clear();
+    g_hd.refuse();return ~0u;
 }

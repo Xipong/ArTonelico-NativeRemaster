@@ -45,11 +45,12 @@ class HDQuality(unittest.TestCase):
                 raise RuntimeError(f'No shader definition for {start}')
             return match[0]
 
-        names = ('unpack', 'pc_hd_wrap', 'pc_image_word', 'pc_image_length', 'pc_hd_rgb565', 'pc_hd_decode',
-                 'pc_hd_tap', 'pc_hd_texture', 'pc_hd_linear', 'pc_round_sample', 'pc_hd_sample')
+        names = ('unpack', 'pc_hd_wrap', 'pc_hd_tap', 'pc_hd_texture', 'pc_hd_linear',
+                 'pc_round_sample', 'source_texture_has_alpha_test', 'pc_hd_sample')
         text = '\n'.join([definition(r'struct SceneTexture \{') + ';',
                           *(definition(rf'fn {name}\(') for name in names)])
         text = text.replace('vec4f', 'vec4<f32>').replace('vec2i', 'vec2<i32>')
+        text = text.replace('vec2u', 'vec2<u32>').replace('vec2f', 'vec2<f32>')
         text = text.replace('world_bounds.xy', 'vec2<f32>(world_bounds.x, world_bounds.y)')
         text = text.replace('world_bounds.zw', 'vec2<f32>(world_bounds.z, world_bounds.w)')
         text = re.sub(r'(?m)^(\s+)(\w+): ([\w<>]+),$', r'\1\3 \2;', text.replace('vec3<u32>', 'U3'))

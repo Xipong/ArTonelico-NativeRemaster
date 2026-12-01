@@ -41,6 +41,9 @@ texture_formats! {
     At1HalTextureFormat_Depth24PlusStencil8 => Depth24PlusStencil8,
     At1HalTextureFormat_Depth32Float => Depth32Float,
     At1HalTextureFormat_Depth32FloatStencil8 => Depth32FloatStencil8,
+    At1HalTextureFormat_BC1RGBAUnorm => Bc1RgbaUnorm,
+    At1HalTextureFormat_BC2RGBAUnorm => Bc2RgbaUnorm,
+    At1HalTextureFormat_BC3RGBAUnorm => Bc3RgbaUnorm,
 }
 
 pub(crate) fn buffer_uses(usage: u64) -> wgt::BufferUses {

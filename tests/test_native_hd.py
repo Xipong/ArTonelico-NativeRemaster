@@ -50,12 +50,12 @@ class NativeHD(unittest.TestCase):
         result = self.run_binary(self.binary, [self.out/'owned-source'])
         self.assertIn('NATIVE_HD_OWNED_SOURCE PASS', result.stdout)
 
-    def test_production_wgsl_bc_and_fractional_sampling_arithmetic(self):
+    def test_production_wgsl_replacement_addressing(self):
         # Literal mechanical lowering of this bounded snippet, not a WGSL parser
         # or proof of backend acceptance. No hand-copied BC decoder under test.
         text = re.sub(r'//[^\n]*', '', (G/'hwdraw.wgsl').read_text())
-        names = ('unpack', 'pc_hd_wrap', 'pc_image_word', 'pc_image_length', 'pc_hd_rgb565', 'pc_hd_decode', 'pc_hd_tap',
-                 'pc_hd_texture', 'pc_hd_linear', 'pc_round_sample', 'pc_hd_sample')
+        names = ('unpack', 'pc_hd_wrap', 'pc_hd_tap', 'pc_hd_texture', 'pc_hd_linear',
+                 'pc_round_sample', 'source_texture_has_alpha_test', 'pc_hd_sample')
         # Top-level closing braces own their own line in the shipped shader.
         def definition(start):
             found = re.search(rf'^{start}.*?^\}}', text, re.M | re.S)
@@ -66,6 +66,7 @@ class NativeHD(unittest.TestCase):
         definitions += [definition(rf'fn {name}\(') for name in names]
         text = '\n'.join(definitions).replace('vec3<u32>', 'U3')
         text = text.replace('vec4f', 'vec4<f32>').replace('vec2i', 'vec2<i32>')
+        text = text.replace('vec2u', 'vec2<u32>').replace('vec2f', 'vec2<f32>')
         text = text.replace('world_bounds.xy', 'vec2<f32>(world_bounds.x, world_bounds.y)')
         text = text.replace('world_bounds.zw', 'vec2<f32>(world_bounds.z, world_bounds.w)')
         text = re.sub(r'(?m)^(\s+)(\w+): ([\w<>]+),$', r'\1\3 \2;', text)

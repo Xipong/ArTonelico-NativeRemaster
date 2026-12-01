@@ -142,6 +142,7 @@ fn feature(name: u32) -> Option<wgt::Features> {
     Some(match name {
         At1HalFeatureName_Depth32FloatStencil8 => wgt::Features::DEPTH32FLOAT_STENCIL8,
         At1HalFeatureName_TimestampQuery => wgt::Features::TIMESTAMP_QUERY,
+        At1HalFeatureName_TextureCompressionBC => wgt::Features::TEXTURE_COMPRESSION_BC,
         At1HalFeatureName_DualSourceBlending => wgt::Features::DUAL_SOURCE_BLENDING,
         At1HalFeatureName_PrimitiveIndex => wgt::Features::PRIMITIVE_INDEX,
         At1HalFeatureName_TimestampQueryInsideEncoders => {
@@ -405,6 +406,10 @@ pub unsafe extern "C" fn at1HalAdapterHasFeature(h: At1HalAdapter, f: u32) -> At
 pub unsafe extern "C" fn at1HalAdapterGetLimits(h: At1HalAdapter, out: *mut At1HalLimits) -> At1HalStatus {
     fill_limits(&ref_handle::<Adapter, _>(h).capabilities.limits, &mut *out);
     At1HalStatus_Success
+}
+#[no_mangle]
+pub unsafe extern "C" fn at1HalDeviceHasFeature(h: At1HalDevice, f: u32) -> At1HalBool {
+    feature(f).is_some_and(|f| ref_handle::<Device, _>(h).features.contains(f)) as At1HalBool
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1HalDeviceGetLimits(h: At1HalDevice, out: *mut At1HalLimits) -> At1HalStatus {

@@ -103,17 +103,22 @@ void uv_history_reuses_storage() {
     hip::UvHistory history;history.reset(true);
     const auto first=std::make_shared<const hip::UvWords>(8,hip::UvWord{1,2});
     const auto second=std::make_shared<const hip::UvWords>(8,hip::UvWord{3,4});
+    const std::array<std::array<std::uint32_t,4>,2> dynamic{{{19,23,0,0},{29,31,0,0}}};
     const auto update=[&](unsigned frame) {
         history.words(80,frame&1 ? first : second);
         history.words(200,frame&1 ? second : first);
         history.words(1018,first);
+        history.words(600,dynamic.data(),dynamic.size());
+        history.literal(118,{frame,frame+1});
     };
     update(0);update(1);
     allocations=0;count_allocations=true;
     for(unsigned frame=0;frame<1024;++frame)update(frame);
     count_allocations=false;
-    std::printf("HiP UV history: %zu allocations for 4096 warmed interval replacements\n",allocations);
+    std::printf("HiP UV history: %zu allocations for warmed authored and inline writes\n",allocations);
     assert(allocations==0);
+    assert(history.sample(118,1024)->source->literal==(hip::UvWord{1023,1024}));
+    assert(history.sample(601,1024)->source->literal==(hip::UvWord{29,31}));
     assert(history.sample(80,1024)->source->literal==(hip::UvWord{1,2}));
     assert(history.sample(200,1024)->source->literal==(hip::UvWord{3,4}));
     assert(history.sample(0,1024)->source->literal==(hip::UvWord{1,2}));

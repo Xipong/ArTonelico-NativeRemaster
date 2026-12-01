@@ -45,12 +45,13 @@ struct WorldView {
     parameters: vec3f,
     metadata_words: u32,
     floor_info: vec4u,
-    floor_planes: array<vec4f,8>,
+    translation_end: vec4f,
 }
 @group(0) @binding(2) var<uniform> world_view: WorldView;
 struct WorldCamera {
     view: mat4x4f,
     projection: mat4x4f,
+    phase: vec4f,
 }
 @group(1) @binding(2) var<uniform> world_camera: WorldCamera;
 struct ModelParameters {
@@ -72,8 +73,8 @@ struct ModelParameters {
 @group(1) @binding(0) var<storage, read_write> world_uv_result: array<vec4u>;
 @group(1) @binding(1) var<uniform> world_uv_operation: vec4u;
 
-@group(0) @binding(3) var<storage, read> texture_pixels: array<u32>; // immutable decoded native RGBA
-@group(0) @binding(4) var<storage, read> texture_levels: array<vec4u>; // offset,width,height,source level
+@group(0) @binding(4) var decoded_tex: texture_2d<f32>; // immutable decoded native RGBA
+@group(0) @binding(5) var decoded_sampler: sampler;
 @group(0) @binding(6) var src_tex: texture_2d<f32>;  // independent native source image or frozen source snapshot
 @group(0) @binding(7) var dst_tex: texture_2d<f32>;  // immutable destination at this primitive's ordered frontier
 @group(0) @binding(8) var dst_depth: texture_2d<u32>; // exact integer Z at the same frontier
@@ -81,7 +82,7 @@ struct ModelParameters {
 override ALPHA_ONLY: bool = false;  // the draw that writes only the alpha channel (raw alpha), for shapes that blend with their alpha as the factor
 override PABE_PASS: u32 = 0u; // 0 unchanged, 1 alpha bit7 set, 2 clear
 override PC_SCENE_RGBA8: bool = false; // on this pipeline binding 1 is the current submit arena
-override BMODE: u32 = 0u;  // 0 fixed function, 1 rounding offset, 2/3 products, 4 source-over, 5 native integer composition
+override BMODE: u32 = 0u;  // 0 fixed function, 1 rounding offset, 2/3 products, 4 source-over, 5 ordered integer composition, 6 direct attachment
 override BFAC: u32 = 0u;  // the chip's factor C: 0 the shape's alpha, 1 FIX (setup word 9); both count 0x80 as 1.0 and may be larger
 override BINV: bool = false;  // BMODE 1: the card's factor for the colour is one minus the blend factor
 override RND: f32 = 0.0;  // BMODE 1: the exact blend rounding offset, in channel levels
@@ -300,29 +301,42 @@ fn model_vertex(vertex: ModelVertex,model: mat4x4f,p: ModelParameters) -> ModelR
 
 // Unspecified for standalone callers. Production vertex pipelines specialize
 // on the same two flags already known when binding the pose.
-override WORLD_PATH: u32 = 4u;
+override WORLD_PATH: u32 = 5u;
 fn world_has_model() -> bool {
-    if(WORLD_PATH==4u) {return world_model.info.y!=0u;}
+    if(WORLD_PATH==5u) {return world_model.info.y!=0u;}
     return (WORLD_PATH&1u)!=0u;
 }
 fn world_is_particle() -> bool {
-    if(WORLD_PATH==4u) {return (u32(world_view.xy_kind.z)&4u)!=0u;}
+    if(WORLD_PATH==5u) {return (u32(world_view.xy_kind.z)&4u)!=0u;}
     return (WORLD_PATH&2u)!=0u;
+}
+
+fn world_translation(source: vec4f) -> vec4f {
+    let alpha=world_camera.phase.x;
+    let end=world_view.translation_end;
+    if (alpha<=0.0) {return source;}
+    if (alpha>=1.0) {return end;}
+    let position=source.xyz+(end.xyz-source.xyz)*alpha;
+    return vec4f(select(source.xyz,position,source.xyz!=end.xyz),source.w);
 }
 
 fn world_clip(local: vec4f) -> vec4f {
     if(world_is_particle()) {return particle_clip(local);}
     if ((u32(world_view.xy_kind.z)&1u)==0u) {
-        let anchor=model_product(world_camera.view,world_view.billboard[3]);
-        let basis=mat4x4f(world_view.billboard[0],world_view.billboard[1],world_view.billboard[2],anchor);
+        var anchor=world_view.billboard[3];
+        if (WORLD_PATH==4u) {anchor=world_translation(anchor);}
+        let camera_anchor=model_product(world_camera.view,anchor);
+        let basis=mat4x4f(world_view.billboard[0],world_view.billboard[1],world_view.billboard[2],camera_anchor);
         let chart=model_compose(world_camera.projection,basis);
         return model_product(chart,model_product(world_view.model,local));
     }
+    var model=world_view.model;
+    if (WORLD_PATH==4u) {model[3]=world_translation(model[3]);}
     if (world_view.floor_info.y!=0u) {
         // The source floor transforms by model before clipping/projecting.
-        return model_product(model_compose(world_camera.projection,world_camera.view),model_product(world_view.model,local));
+        return model_product(model_compose(world_camera.projection,world_camera.view),model_product(model,local));
     }
-    return model_product(model_compose(world_camera.projection,model_compose(world_camera.view,world_view.model)),local);
+    return model_product(model_compose(world_camera.projection,model_compose(world_camera.view,model)),local);
 }
 
 fn world_source_count() -> u32 {
@@ -530,52 +544,22 @@ fn world_discrete_vertex(corner_index: u32,vertex_index: u32) -> VOut {
     return out;
 }
 
-// Source convex floor clipping. The geometry is immutable: only planes and
-// the pose change. Expanded static indices beyond the surviving fan are
-// degenerate/offscreen. Preserve STQ at every generated intersection.
-struct FloorCorner { position: vec4f, stq: vec4f, }
-fn floor_clip_vertex(vertex_index: u32) -> VOut {
-    var polygon: array<FloorCorner,18>;
-    var next: array<FloorCorner,18>;
-    var n=world_view.floor_info.y;
-    let count=world_source_count();
-    for(var i=0u;i<n;i++) {
-        polygon[i]=FloorCorner(model_product(world_view.model,world_local_vec4(i*4u)),
-                               world_local_vec4(count*12u+i*4u));
-    }
-    for(var plane_index=0u;plane_index<world_view.floor_info.x;plane_index++) {
-        if(n<3u) {break;}
-        let plane=world_view.floor_planes[plane_index];
-        var used=0u;
-        var a=polygon[n-1u];
-        var da=dot(plane.xyz,a.position.xyz)+plane.w;
-        for(var i=0u;i<n;i++) {
-            let b=polygon[i];
-            let db=dot(plane.xyz,b.position.xyz)+plane.w;
-            if((da<0.0)!=(db<0.0)) {
-                let t=clamp(da/(da-db),0.0,1.0);
-                if(used<18u) {
-                    next[used]=FloorCorner(a.position+(b.position-a.position)*t,a.stq+(b.stq-a.stq)*t);
-                    used++;
-                }
-            }
-            if(db>=0.0 && used<18u) {next[used]=b;used++;}
-            a=b;da=db;
-        }
-        polygon=next;n=used;
-    }
+// The host clips the authored polygon once and publishes its surviving fan.
+fn floor_position(index: u32) -> vec4f {
+    return bitcast<vec4f>(world_uv_right[world_view.floor_info.z+index*2u]);
+}
+
+fn floor_vertex(vertex_index: u32) -> VOut {
     var out: VOut;
     let triangle=vertex_index/3u;
-    if(n<3u || triangle+2u>=n) {
-        out.pos=vec4f(-2.0,-2.0,-1.0,1.0);return out;
-    }
     let indices=vec3u(0u,triangle+1u,triangle+2u);
-    let p=polygon[indices[vertex_index%3u]];
+    let corner=vertex_index%3u;
+    let stq=bitcast<vec4f>(world_uv_right[world_view.floor_info.z+indices[corner]*2u+1u]);
     let chart=model_compose(world_camera.projection,world_camera.view);
-    let clip=model_product(chart,p.position);
-    let first=model_product(chart,polygon[0].position);
-    let second=model_product(chart,polygon[triangle+1u].position);
-    let third=model_product(chart,polygon[triangle+2u].position);
+    let first=model_product(chart,floor_position(indices.x));
+    let second=model_product(chart,floor_position(indices.y));
+    let third=model_product(chart,floor_position(indices.z));
+    let clip=select(select(first,second,corner==1u),third,corner==2u);
     // Invalid near-plane vertices must not produce a triangle spanning the
     // target from the offscreen sentinel. Reject the entire unqualified fan triangle.
     if(first.w<=0.0 || second.w<=0.0 || third.w<=0.0) {
@@ -585,9 +569,9 @@ fn floor_clip_vertex(vertex_index: u32) -> VOut {
     var pose: VIn;
     pose.pos=world_xy(clip);pose.z=f32(i32(world_depth(clip))-i32(origin));
     pose.col=vec4f(128.0)*world_view.tint;pose.fog=255.0*world_view.parameters.x;
-    let uv=p.stq.xy*world_view.uv_transform.xy+world_view.uv_transform.zw;
+    let uv=stq.xy*world_view.uv_transform.xy+world_view.uv_transform.zw;
     let q=model_reciprocal(trunc(clip.w));
-    pose.st=vec3f(uv*q,p.stq.z*q);
+    pose.st=vec3f(uv*q,stq.z*q);
     if((setups[0]&F_FST)!=0u) {pose.st=vec3f(uv*16.0,1.0);}
     pose.si=select(0u,MATERIAL_AF,(setups[41u]&1048576u)!=0u);
     out=vertex_in_rect(pose,0.5,world_view.rect.xy);
@@ -596,7 +580,7 @@ fn floor_clip_vertex(vertex_index: u32) -> VOut {
 }
 
 fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32) -> VOut {
-    if(world_view.floor_info.x!=0u) {return floor_clip_vertex(vertex_index);}
+    if(world_view.floor_info.x!=0u) {return floor_vertex(vertex_index);}
     if(world_view.xy_kind.w>=2.0) {return world_discrete_vertex(v.source,vertex_index);}
     let rectangle=world_view.xy_kind.w==1.0;
     let primitive=world_view.metadata_words+(vertex_index/select(3u,6u,rectangle))*6u;
@@ -804,9 +788,8 @@ struct Shaded {
 }
 
 // BEGIN HD SAMPLING
-// Native DDS sampling owns RGBA8/BGRA8 and BC1/2/3 through one immutable
-// eight-word image descriptor. The host validates all payload ranges before
-// the image reaches this material stage.
+// Replacement texels are immutable sampled images. Authored battle captions
+// share the chart and use their submit-local RGBA8 payload.
 fn pc_hd_wrap(p: i32, scale: i32, size: i32, m: u32, mn: u32, mx: u32) -> i32 {
     switch m {
         case 0u { return ((p % (size * scale)) + size * scale) % (size * scale); }
@@ -829,74 +812,11 @@ struct SceneTexture {
     mode: vec2<u32>,
     mn: vec2<u32>,
     mx: vec2<u32>,
-    resident: bool,
+    sampled: bool,
 }
 
-fn pc_image_word(resident: bool,at: u32) -> u32 {
-    if(resident) {return texture_pixels[at];}
-    return scene_arena[at];
-}
-fn pc_image_length(resident: bool) -> u32 {
-    if(resident) {return arrayLength(&texture_pixels);}
-    return arrayLength(&scene_arena);
-}
-
-fn pc_hd_rgb565(v: u32) -> vec3<u32> {
-    let r = (v >> 11u) & 31u;
-    let g = (v >> 5u) & 63u;
-    let b = v & 31u;
-    return vec3<u32>((r << 3u) | (r >> 2u), (g << 2u) | (g >> 4u), (b << 3u) | (b >> 2u));
-}
-fn pc_hd_decode(base: u32, width: u32, fmt: u32, x: u32, y: u32,resident: bool) -> u32 {
-    if (fmt == 4u || fmt == 5u) {
-        let pixel=pc_image_word(resident,base+y*width+x);
-        if(fmt==5u) { return (pixel&0xff00ff00u)|((pixel&255u)<<16u)|((pixel>>16u)&255u); }
-        return pixel;
-    }
-    if (fmt < 1u || fmt > 3u) { return 0u; }
-    let words = select(4u, 2u, fmt == 1u);
-    let at = base + ((y / 4u) * ((width + 3u) / 4u) + x / 4u) * words;
-    if (at > pc_image_length(resident) || words > pc_image_length(resident) - at) { return 0u; }
-    let c = at + select(2u, 0u, fmt == 1u);
-    let a = pc_image_word(resident,c) & 65535u;
-    let b = pc_image_word(resident,c) >> 16u;
-    let p = (y & 3u) * 4u + (x & 3u);
-    let n = (pc_image_word(resident,c + 1u) >> (p * 2u)) & 3u;
-    let ca = pc_hd_rgb565(a);
-    let cb = pc_hd_rgb565(b);
-    var rgb = ca;
-    var alpha = 255u;
-    if (n == 1u) { rgb = cb; }
-    if (n >= 2u) {
-        if (fmt == 1u && a <= b) {
-            rgb = (ca + cb) / 2u;
-            if (n == 3u) { rgb = vec3<u32>(0u); alpha = 0u; }
-        } else {
-            rgb = (ca * select(1u, 2u, n == 2u) + cb * select(2u, 1u, n == 2u)) / 3u;
-        }
-    }
-    if (fmt == 2u) { alpha = ((pc_image_word(resident,at + p / 8u) >> ((p % 8u) * 4u)) & 15u) * 17u; }
-    if (fmt == 3u) {
-        let a0 = pc_image_word(resident,at) & 255u;
-        let a1 = (pc_image_word(resident,at) >> 8u) & 255u;
-        let bit = p * 3u;
-        // Alpha indices start at bit 16; support the tap crossing the 32-bit boundary.
-        var ai = 0u;
-        if (bit < 16u) {
-            ai = pc_image_word(resident,at) >> (16u + bit);
-            if (bit > 13u) { ai = ai | (pc_image_word(resident,at + 1u) << (16u - bit)); }
-        } else { ai = pc_image_word(resident,at + 1u) >> (bit - 16u); }
-        ai = ai & 7u;
-        alpha = a0;
-        if (ai == 1u) { alpha = a1; }
-        if (ai >= 2u) {
-            if (a0 > a1) { alpha = ((8u - ai) * a0 + (ai - 1u) * a1) / 7u; }
-            else if (ai < 6u) { alpha = ((6u - ai) * a0 + (ai - 1u) * a1) / 5u; }
-            else { alpha = select(255u, 0u, ai == 6u); }
-        }
-    }
-    // PCSX2 replacement files already carry raw GS alpha (opaque 0x80 in this pack).
-    return rgb.x | (rgb.y << 8u) | (rgb.z << 16u) | (alpha << 24u);
+fn pc_hd_load(xy: vec2u) -> vec4f {
+    return round(textureLoad(decoded_tex,vec2i(xy),0)*255.0);
 }
 
 fn pc_hd_tap(t: SceneTexture, p: vec2<i32>) -> vec4<f32> {
@@ -904,25 +824,35 @@ fn pc_hd_tap(t: SceneTexture, p: vec2<i32>) -> vec4<f32> {
     let x = pc_hd_wrap(p.x + offset.x, t.scale.x, t.source.x, t.mode.x, t.mn.x, t.mx.x) - offset.x;
     let y = pc_hd_wrap(p.y + offset.y, t.scale.y, t.source.y, t.mode.y, t.mn.y, t.mx.y) - offset.y;
     let xy = vec2<u32>(clamp(vec2<i32>(x,y), vec2<i32>(0), vec2<i32>(t.size) - 1));
-    return unpack(pc_hd_decode(t.at,t.size.x,t.format,xy.x,xy.y,t.resident));
+    if(t.sampled) {return pc_hd_load(xy);}
+    return unpack(scene_arena[t.at+xy.y*t.size.x+xy.x]);
 }
 
 fn pc_hd_texture(b: u32) -> SceneTexture {
-    let h = setups[b + 42u];
-    let resident=(setups[b+41u]&524288u)!=0u;
-    let size = vec2<u32>(pc_image_word(resident,h + 1u), pc_image_word(resident,h + 2u));
-    let origin = vec2<i32>(i32(pc_image_word(resident,h + 3u)), i32(pc_image_word(resident,h + 4u)));
-    let base = vec2<u32>(pc_image_word(resident,h + 5u), pc_image_word(resident,h + 6u));
-    let scale = vec2<i32>(size / base);
-    let exp = vec2<u32>(setups[b + 15u] & 255u, setups[b + 15u] >> 8u);
-    let modes = setups[b + 7u];
-    let mode = vec2<u32>((modes >> 24u) & 3u, (modes >> 26u) & 3u);
-    let bounds = vec2<u32>(setups[b + 18u], setups[b + 19u]);
-    return SceneTexture(pc_image_word(resident,h), pc_image_word(resident,h + 7u) & ~256u, size, vec2<i32>(vec2<u32>(1u) << exp), origin, scale,
-                        mode, bounds & vec2<u32>(65535u), bounds >> vec2<u32>(16u),resident);
+    let h=b+52u;
+    let size=vec2u(setups[h+1u],setups[h+2u]);
+    let origin=vec2i(i32(setups[h+3u]),i32(setups[h+4u]));
+    let base=vec2u(setups[h+5u],setups[h+6u]);
+    let scale=vec2i(size/base);
+    let exp=vec2u(setups[b+15u]&255u,setups[b+15u]>>8u);
+    let modes=setups[b+7u];
+    let mode=vec2u((modes>>24u)&3u,(modes>>26u)&3u);
+    let bounds=vec2u(setups[b+18u],setups[b+19u]);
+    return SceneTexture(setups[h],setups[h+7u],size,vec2i(vec2u(1u)<<exp),origin,scale,
+        mode,bounds&vec2u(65535u),bounds>>vec2u(16u),(setups[b+41u]&524288u)!=0u);
 }
 
-fn pc_hd_linear(t: SceneTexture, p: vec2<f32>) -> vec4<f32> {
+fn pc_hd_direct(t: SceneTexture) -> bool {
+    return t.sampled && all(t.mode<vec2u(2)) && all(t.origin==vec2i(0)) &&
+        all(t.size==vec2u(t.source*t.scale)) && all(textureDimensions(decoded_tex)==t.size);
+}
+
+fn pc_hd_filtered(p: vec2f,size: vec2u) -> vec4f {
+    return textureSampleLevel(decoded_tex,decoded_sampler,p/vec2f(size),0.0)*255.0;
+}
+
+fn pc_hd_linear(t: SceneTexture, p: vec2<f32>, direct: bool) -> vec4<f32> {
+    if(direct) {return pc_hd_filtered(p,t.size);}
     let center = p - vec2<f32>(0.5);
     let a = vec2<i32>(floor(center));
     let f = center - vec2<f32>(a);
@@ -978,10 +908,16 @@ fn pc_material_offset(f: Footprint, i: u32) -> vec2<f32> {
     return clamp((f32(i) - f32(f.count - 1u)*0.5) * f.step, vec2<f32>(-3.5), vec2<f32>(3.5));
 }
 
+fn source_texture_has_alpha_test(b: u32) -> bool {
+    let flags=setups[b];
+    return ((flags&F_ATE)!=0u && (setups[b+7u]&7u)>1u) ||
+           (flags&(F_PABE|F_ABE))==(F_PABE|F_ABE);
+}
+
 fn pc_hd_sample(b: u32, uv: vec2<f32>, linear: bool,world_bounds: vec4f) -> vec4<f32> {
     let t = pc_hd_texture(b);
     let p = (uv - vec2<f32>(t.origin)) * vec2<f32>(t.scale);
-    if (!linear || (pc_image_word(t.resident,setups[b+42u]+7u) & 256u) != 0u) {
+    if (!linear || (t.format&256u)!=0u) {
         var tap = vec2<i32>(floor(p));
         if ((setups[b + 41u] & 4u) != 0u) {
             // Keep subtexel detail inside the guest footprint, then apply
@@ -998,30 +934,44 @@ fn pc_hd_sample(b: u32, uv: vec2<f32>, linear: bool,world_bounds: vec4f) -> vec4
         }
         return pc_hd_tap(t, tap);
     }
-    return pc_round_sample(pc_hd_linear(t, p));
+    return pc_round_sample(pc_hd_linear(t,p,!source_texture_has_alpha_test(b) && pc_hd_direct(t)));
 }
 
 fn pc_hd_material(b: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
     let t = pc_hd_texture(b);
     let scale = vec2<f32>(t.scale);
     let p = (uv - vec2<f32>(t.origin)) * scale;
+    let direct=!source_texture_has_alpha_test(b) && pc_hd_direct(t);
     let footprint = pc_material_footprint(dx * scale, dy * scale);
-    if (footprint.count == 1u) { return pc_round_sample(pc_hd_linear(t, p)); }
+    if (footprint.count == 1u) { return pc_round_sample(pc_hd_linear(t,p,direct)); }
     var sum = vec4<f32>(0.0);
     for (var i = 0u; i < footprint.count; i++) {
-        sum += pc_hd_linear(t, p + pc_material_offset(footprint, i));
+        sum += pc_hd_linear(t,p+pc_material_offset(footprint,i),direct);
     }
     return pc_round_sample(sum / f32(footprint.count));
 }
 // END HD SAMPLING
 
-fn native_decoded_tap(level: u32, xy: vec2i) -> vec4f {
-    let desc=texture_levels[min(level,7u)];
-    let size=vec2i(max(desc.yz,vec2u(1u)));
-    let p=vec2u(clamp(xy,vec2i(0),size-vec2i(1)));
-    return unpack(texture_pixels[desc.x+p.y*desc.y+p.x]);
+fn decoded_tap(xy: vec2i,mip: u32,extent: vec2i) -> vec4f {
+    let p=clamp(xy,vec2i(0),extent-vec2i(1));
+    return round(textureLoad(decoded_tex,p,i32(mip))*255.0);
 }
-fn native_decoded_linear(level: u32,uv: vec2f,size: vec2i,mode: vec2u,mn: vec2u,mx: vec2u) -> vec4f {
+fn native_decoded_tap(level: u32, xy: vec2i) -> vec4f {
+    let mip=min(level,textureNumLevels(decoded_tex)-1u);
+    return decoded_tap(xy,mip,vec2i(textureDimensions(decoded_tex,mip)));
+}
+fn native_decoded_linear(level: u32,uv: vec2f,size: vec2i,mode: vec2u,mn: vec2u,mx: vec2u,exact: bool) -> vec4f {
+    let mip=min(level,textureNumLevels(decoded_tex)-1u);
+    let extent=vec2i(textureDimensions(decoded_tex,mip));
+    let region=mode==vec2u(2);
+    let valid_region=all(select(vec2<bool>(true),select(vec2<bool>(false),mx<vec2u(size),mn<=mx),region));
+    if(!exact && all(mode<vec2u(3)) && valid_region && all(extent==size)) {
+        // A region-clamp axis can use one filtered fetch once both neighbors
+        // are guaranteed to remain inside its authored texel-center range.
+        let position=clamp(uv,select(vec2f(-1e30),vec2f(mn)+0.5,region),
+            select(vec2f(1e30),vec2f(mx)+0.5,region));
+        return textureSampleLevel(decoded_tex,decoded_sampler,position/vec2f(size),f32(mip))*255.0;
+    }
     let center=uv-vec2f(0.5);
     let cell=vec2i(floor(center));
     let f=center-vec2f(cell);
@@ -1029,12 +979,13 @@ fn native_decoded_linear(level: u32,uv: vec2f,size: vec2i,mode: vec2u,mn: vec2u,
     let xb=wrap_coord(cell.x+1,size.x,mode.x,mn.x,mx.x);
     let ya=wrap_coord(cell.y,size.y,mode.y,mn.y,mx.y);
     let yb=wrap_coord(cell.y+1,size.y,mode.y,mn.y,mx.y);
-    let a=native_decoded_tap(level,vec2i(xa,ya));
-    let c=native_decoded_tap(level,vec2i(xa,yb));
-    let top=a+(native_decoded_tap(level,vec2i(xb,ya))-a)*f.x;
-    let bottom=c+(native_decoded_tap(level,vec2i(xb,yb))-c)*f.x;
+    let a=decoded_tap(vec2i(xa,ya),mip,extent);
+    let c=decoded_tap(vec2i(xa,yb),mip,extent);
+    let top=a+(decoded_tap(vec2i(xb,ya),mip,extent)-a)*f.x;
+    let bottom=c+(decoded_tap(vec2i(xb,yb),mip,extent)-c)*f.x;
     return top+(bottom-top)*f.y;
 }
+
 struct NativeMip {
     level: u32,
     fraction: f32,
@@ -1059,14 +1010,14 @@ fn native_mip_pick(b: u32,q: f32,linear: bool) -> NativeMip {
     if(whole>=f32(highest)) { return NativeMip(highest,0.0,minification>=4u); }
     return NativeMip(u32(whole),lod-whole,minification>=4u);
 }
-fn native_mip_sample(level: u32,uv: vec2f,size: vec2i,mode: vec2u,mn: vec2u,mx: vec2u,linear: bool,fixed_uv: bool) -> vec4f {
+fn native_mip_sample(level: u32,uv: vec2f,size: vec2i,mode: vec2u,mn: vec2u,mx: vec2u,linear: bool,fixed_uv: bool,exact: bool) -> vec4f {
     let extent=max(size>>vec2u(level),vec2i(1));
     let lo=mn>>vec2u(level);
     let hi=mx>>vec2u(level);
     // STQ remains normalized after an axis has reached one texel. FST
     // coordinates retain their explicit level divisor on both axes.
     let p=select(uv*vec2f(extent)/vec2f(size),uv/f32(1u<<level),fixed_uv);
-    if(linear) { return pc_round_sample(native_decoded_linear(level,p,extent,mode,lo,hi)); }
+    if(linear) { return pc_round_sample(native_decoded_linear(level,p,extent,mode,lo,hi,exact)); }
     let cell=vec2i(floor(p));
     return native_decoded_tap(level,vec2i(wrap_coord(cell.x,extent.x,mode.x,lo.x,hi.x),wrap_coord(cell.y,extent.y,mode.y,lo.y,hi.y)));
 }
@@ -1318,6 +1269,8 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
             }
         }
         var t: vec4<f32>;
+        // Preserve the material's discrete coverage decision at threshold.
+        let exact_texel_filter=source_texture_has_alpha_test(b);
         let mip=native_mip_pick(b,select(in.st.z,1.0,(flags&F_FST)!=0u),linear);
         if (!PC_SCENE_RGBA8 && setups[b+52u]!=0u && (mip.level!=0u || mip.fraction!=0.0 || (source&4096u)==0u)) {
             let uv=vec2f(u,vv);
@@ -1325,9 +1278,9 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
             let mode=vec2u(mu,mv);
             let mn=vec2u(minu,minv);
             let mx=vec2u(maxu,maxv);
-            t=native_mip_sample(mip.level,uv,size,mode,mn,mx,mip.linear,(flags&F_FST)!=0u);
+            t=native_mip_sample(mip.level,uv,size,mode,mn,mx,mip.linear,(flags&F_FST)!=0u,exact_texel_filter);
             if(mip.fraction>0.0) {
-                let next=native_mip_sample(mip.level+1u,uv,size,mode,mn,mx,mip.linear,(flags&F_FST)!=0u);
+                let next=native_mip_sample(mip.level+1u,uv,size,mode,mn,mx,mip.linear,(flags&F_FST)!=0u,exact_texel_filter);
                 t=pc_round_sample(t+(next-t)*mip.fraction);
             }
         } else if ((source & 4096u) != 0u) {
@@ -1364,20 +1317,19 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
             if ((source & 256u) != 0u) {
                 t = pc_native_effect_sample(tex,uv,size,mode,mn,mx);
             } else {
-                t = pc_round_sample(native_decoded_linear(0u,uv,size,mode,mn,mx));
+                t = pc_round_sample(native_decoded_linear(0u,uv,size,mode,mn,mx,true));
             }
         } else if (PC_SCENE_RGBA8) {
-            let image = setups[b + 42u];
-            let resident=(source&524288u)!=0u;
-            let format=pc_image_word(resident,image+7u);
+            let image=b+52u;
+            let format=setups[image+7u];
             if (format == 0x204u || format == 0x404u) {
-                let size=vec2<u32>(scene_arena[image+1u],scene_arena[image+2u]);
+                let size=vec2u(setups[image+1u],setups[image+2u]);
                 // The film source's authored bias is half a destination
                 // pixel (UV .5 for 1x, .25 for 2x). Hardware already
                 // samples at pixel centres. Title UVs have their own phase.
                 let bias=select(vec2<f32>(0.0),vec2<f32>(size)/vec2<f32>(1280.0,896.0),format==0x404u);
-                t = pc_owned_sample(tex,scene_arena[image],size,vec2<f32>(u,vv)-bias,linear);
-            } else if (material && (pc_image_word(resident,image+7u) & 256u) == 0u) {
+                t = pc_owned_sample(tex,setups[image],size,vec2<f32>(u,vv)-bias,linear);
+            } else if (material && (format&256u)==0u) {
                 t = pc_hd_material(b, vec2<f32>(u,vv), dx, dy);
             } else {
                 t = pc_hd_sample(b,vec2<f32>(u,vv),linear,in.world_uv_bounds);
@@ -1405,11 +1357,11 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
             var footprint = Footprint(1u, vec2<f32>(0.0));
             if (material) { footprint = pc_material_footprint(dx, dy); }
             if (footprint.count == 1u) {
-                t = pc_round_sample(native_decoded_linear(0u, uv, size, mode, mn, mx));
+                t = pc_round_sample(native_decoded_linear(0u, uv, size, mode, mn, mx,exact_texel_filter));
             } else {
                 var sum = vec4<f32>(0.0);
                 for (var i = 0u; i < footprint.count; i++) {
-                    sum += native_decoded_linear(0u, uv + pc_material_offset(footprint, i), size, mode, mn, mx);
+                    sum += native_decoded_linear(0u, uv + pc_material_offset(footprint, i), size, mode, mn, mx,exact_texel_filter);
                 }
                 t = pc_round_sample(sum / f32(footprint.count));
             }
@@ -1522,11 +1474,15 @@ fn shade(in: VOut) -> Shaded {
     // 0: exact ordered destination read; 1: destination-independent
     // integer output; 2: unit attachment blend; 3/4: integer source product
     // for attachment add/reverse subtract. Z remains independent.
-    let native_color_mode=setups[b+51u];
+    let native_color=setups[b+51u];
+    let native_color_mode=native_color&7u;
+    let native_alpha_fail_depth=(native_color&8u)!=0u;
     var previous=vec4u(0u);
-    if (BMODE==5u) {
-        if (native_color_mode==0u) { previous=native_destination(in); }
-        if ((flags&F_DATE)!=0u && (((previous.a&128u)!=0u)!=((flags&F_DATM)!=0u))) { discard; }
+    if (BMODE>=5u) {
+        if (BMODE==5u) {
+            if (native_color_mode==0u) { previous=native_destination(in); }
+            if ((flags&F_DATE)!=0u && (((previous.a&128u)!=0u)!=((flags&F_DATM)!=0u))) { discard; }
+        }
         if (!HARDWARE_Z && (flags&F_ZTE)!=0u) {
             let test=(modes>>8u)&3u;
             if (test==0u) { discard; }
@@ -1596,6 +1552,11 @@ fn shade(in: VOut) -> Shaded {
                 // Return the raw previous RGBA8; do not re-pack it under
                 // the current frame format, apply FBMSK, blend, dither or FBA.
                 return Shaded(vec3f(previous.rgb)/255.0,f32(previous.a)/255.0,0.0,1.0,false);
+            } else if (native_alpha_fail_depth) {
+                // Both outcomes write Z. Zero is neutral for additive and
+                // reverse-subtract blending; zero alpha also keeps RGB
+                // when the material normally replaces the attachment.
+                return Shaded(vec3f(0.0),0.0,0.0,1.0,false);
             } else if (FUSED_AFAIL && (fail == 1u || fail == 3u)) {
                 keep_depth = true;
             } else if (DEPTH_ONLY) {
@@ -1615,7 +1576,7 @@ fn shade(in: VOut) -> Shaded {
     s.keep_depth = keep_depth;
     var levels = vec3<f32>(f32(r & 255), f32(g & 255), f32(bl & 255));
     s.factor = f32(min(a, 128)) / 128.0;
-    if (BMODE == 5u) {
+    if (BMODE >= 5u) {
         let dst=vec3i(previous.rgb);
         let src=vec3i(r,g,bl);
         var rgb=src;
@@ -1625,7 +1586,8 @@ fn shade(in: VOut) -> Shaded {
             // reverse subtract therefore needs ceil of its positive magnitude.
             let bias=select(0,127,native_color_mode==4u);
             rgb=(src*c+vec3i(bias))>>vec3u(7u);
-        } else if (native_color_mode!=2u && (flags&F_ABE)!=0u && ((flags&F_PABE)==0u || (a&128)!=0)) {
+        } else if (BMODE==5u && native_color_mode!=2u && (flags&F_ABE)!=0u &&
+                   ((flags&F_PABE)==0u || (a&128)!=0)) {
             let source_a=native_rgb_operand((modes>>12u)&3u,src,dst);
             let source_b=native_rgb_operand((modes>>14u)&3u,src,dst);
             let source_d=native_rgb_operand((modes>>18u)&3u,src,dst);
@@ -1636,16 +1598,19 @@ fn shade(in: VOut) -> Shaded {
             rgb=(((source_a-source_b)*c)>>vec3u(7u))+source_d;
         }
         let frame_format=setups[b+3u]&15u;
-        if ((flags&F_DTHE)!=0u && (frame_format==2u || frame_format==10u)) {
+        if (BMODE==5u && (flags&F_DTHE)!=0u && (frame_format==2u || frame_format==10u)) {
             rgb+=vec3i(native_dither(in,b));
         }
         if ((flags&F_COLCLAMP)!=0u) { rgb=clamp(rgb,vec3i(0),vec3i(255)); }
         else { rgb=rgb&vec3i(255); }
         let alpha=u32(a&255)|select(0u,128u,(flags&F_FBA)!=0u);
-        let mask=setups[b+4u]|select(0u,0xff000000u,keep_alpha);
-        let output=native_frame_merge(vec4u(vec3u(rgb),alpha),previous,mask,frame_format);
+        var output=vec4u(vec3u(rgb),alpha);
+        if (BMODE==5u) {
+            let mask=setups[b+4u]|select(0u,0xff000000u,keep_alpha);
+            output=native_frame_merge(output,previous,mask,frame_format);
+        }
         s.rgb=vec3f(output.rgb)/255.0;
-        s.alpha=f32(output.a)/255.0;
+        s.alpha=select(f32(output.a)/255.0,1.0,native_alpha_fail_depth && native_color_mode==1u);
         s.awrite=1.0;
         return s;
     } else if (BMODE == 4u) {
@@ -1672,7 +1637,8 @@ fn shade(in: VOut) -> Shaded {
         }
     }
     s.rgb = levels / 255.0;
-    s.alpha = f32((a & 255) | select(0, 128, (flags & F_FBA) != 0u)) / 255.0;  // FBA forces the stored alpha's top bit
+    s.alpha = select(f32((a & 255) | select(0, 128, (flags & F_FBA) != 0u)) / 255.0,1.0,
+        native_alpha_fail_depth); // FBA forces the stored alpha's top bit
     s.awrite = select(1.0, 0.0, keep_alpha);
     return s;
 }

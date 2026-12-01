@@ -133,7 +133,7 @@ void retire_world_geometry(std::uint32_t begin, unsigned bytes) {
 }
 } // namespace gpu
 
-void draw_world(const scene_source::WorldDraw &source, bool raster) {
+void draw_world(scene_source::WorldDraw source, bool raster) {
     assert(source.geometry && source.geometry->revision == source.instance);
     assert(source.material && source.material->revision == source.instance);
     assert(material_id == source.instance);
@@ -149,7 +149,7 @@ void draw_world(const scene_source::WorldDraw &source, bool raster) {
     assert(source.material->palette_source == expected_material_palette);
     assert(source.mip_sources == mip_sources && source.material->mip_sources == mip_sources);
     assert(source.tex0 == texture_address(source.instance));
-    assert(source.source.camera.sample == source.instance);
+    assert(source.source.camera.sample == source.instance && source.frame == source.instance);
     if(require_images) assert(resident_images[0]==source.instance && resident_images[1]==source.instance);
     if(require_pure_images) assert(pure && resident_pure_images[0]==source.instance && resident_pure_images[1]==source.instance);
     record(Operation::draw, source.instance, raster);
@@ -266,6 +266,7 @@ Leases publish(unsigned id, bool pure=false) {
     draw.source.kind = scene_source::qmap_quad;
     draw.source.camera.identity = draw.source.camera.generation = draw.source.camera.sample = 1;
     draw.source.camera.sample = id;
+    draw.frame = id;
 
     Cpu cpu;
     assert(prepare_world_geometry({id, id, mesh}));
@@ -276,7 +277,15 @@ Leases publish(unsigned id, bool pure=false) {
     tail.palette_source=material_palette_source;
     assert(submit_world_material(cpu, 0, tail));
     tail.image_source={};tail.palette_source={};
-    assert(submit_world_geometry(cpu, 0, draw));
+    if (id&1u) {
+        assert(submit_world_geometry(cpu, 0, draw));
+    } else {
+        const auto camera=draw.source.camera;
+        draw.frame=draw.source.camera.sample=1;
+        scene_source::WorldPlacement placement{std::make_shared<const scene_source::WorldDraw>(draw),camera};
+        assert(submit_world_placement(cpu,0,placement));
+        placement.instance.reset();placement.camera={};
+    }
     // The queued source survives reuse of the producer's draw, camera and
     // GS address. The immutable material carries its own source owner too.
     draw.image_source = {};

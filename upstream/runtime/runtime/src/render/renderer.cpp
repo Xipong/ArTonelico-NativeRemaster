@@ -90,7 +90,7 @@ constexpr bool gpu_on() { return false; }
 // The ordinary ordered bus owns these leases until the render thread consumes
 // their marker. Geometry itself remains shared with the persistent scene; a
 // source/visual frame only contributes the instance state and material binding.
-using WorldWork=std::variant<scene_source::WorldDraw,screen_source::Draw,scene_source::WorldMaterial>;
+using WorldWork=std::variant<scene_source::WorldDraw,scene_source::WorldPlacement,screen_source::Draw,scene_source::WorldMaterial>;
 struct ImageUploadWork {
     at1_tim2_transfer::SourceIdentity source;
     std::uint32_t width,height,format;
@@ -119,7 +119,7 @@ using WorldPreparation=std::variant<std::shared_ptr<scene_source::WorldUvValue>,
 authored_scene::transport::WorkStream<512,WorldWork> g_world_draws{queue::notify};
 authored_scene::transport::WorkStream<1024,WorldPreparation> g_world_preparations{queue::notify};
 void apply_world_material(const scene_source::WorldMaterial &);
-void draw_world(const scene_source::WorldDraw &, bool raster=true);
+void draw_world(scene_source::WorldDraw, bool raster=true);
 void draw_screen(const screen_source::Draw &, bool raster=true);
 void apply_native_display(const ::at1::display_resources::Turn &);
 void apply_native_surface(const ::at1::surface_resources::Turn &);
@@ -158,6 +158,23 @@ bool submit_world_geometry(Cpu &,unsigned,const scene_source::WorldDraw &source)
     if (!gpu_on() || !scene_source::valid(source)) return false;
     if (!queue::active()) {
         draw_world(source);
+        return true;
+    }
+    return submit_world_work(g_world_draws,0,WorldWork{source});
+#else
+    (void)source;
+    return false;
+#endif
+}
+
+bool submit_world_placement(Cpu &,unsigned,const scene_source::WorldPlacement &source) {
+#ifdef PS2_GPU
+    // The field owner validates the immutable instance when it changes.
+    // resolve() only supplies a published or certified finite camera.
+    const auto &camera=source.camera;
+    if (!gpu_on() || !source.instance || !camera.identity || !camera.generation || !camera.sample) return false;
+    if (!queue::active()) {
+        draw_world(source.sample());
         return true;
     }
     return submit_world_work(g_world_draws,0,WorldWork{source});
@@ -278,6 +295,7 @@ void consume_world_geometry(const queue::Header &header,const std::uint8_t *payl
 #ifdef PS2_GPU
             const bool raster=work.stamp.layout==stamp.layout;
             if(const auto *world=std::get_if<scene_source::WorldDraw>(&work.group))draw_world(*world,raster);
+            else if(const auto *placement=std::get_if<scene_source::WorldPlacement>(&work.group))draw_world(placement->sample(),raster);
             else if(const auto *screen=std::get_if<screen_source::Draw>(&work.group))draw_screen(*screen,raster);
             else apply_world_material(std::get<scene_source::WorldMaterial>(work.group));
 #else
@@ -706,7 +724,7 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
     }
 }
 
-void draw_world(const scene_source::WorldDraw &draw, bool raster) {
+void draw_world(scene_source::WorldDraw draw, bool raster) {
     if (draw.material) apply_world_material(*draw.material);
     if (draw.material_only) return;
     const auto context=(draw.prim>>9)&1u;
@@ -732,9 +750,8 @@ void draw_world(const scene_source::WorldDraw &draw, bool raster) {
     if(raster) {
         if(!draw.tex0 && binding.palette && !gpu::select_palette(binding.palette))
             throw std::logic_error("inherited native palette source is unavailable");
-        auto selected=draw;
-        selected.image_source=binding.image;selected.palette_source=binding.palette;selected.mip_sources=binding.mips;
-        gpu::draw_world_geometry(g_state,selected);
+        draw.image_source=binding.image;draw.palette_source=binding.palette;draw.mip_sources=binding.mips;
+        gpu::draw_world_geometry(g_state,draw);
     }
 }
 #endif
@@ -819,6 +836,7 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
     if (!gpu::init(gpu::Mode::primary, target ? &surface_target : nullptr))
         throw std::runtime_error("native GPU initialization failed; no alternate renderer is installed");
     at1_geometry::world_submit.store(submit_world_geometry,std::memory_order_release);
+    at1_geometry::world_placement_submit.store(submit_world_placement,std::memory_order_release);
     screen_source::submit.store(submit_screen,std::memory_order_release);
     screen_source::submit_material.store(submit_screen_material,std::memory_order_release);
     at1_geometry::world_material.store(submit_world_material,std::memory_order_release);
