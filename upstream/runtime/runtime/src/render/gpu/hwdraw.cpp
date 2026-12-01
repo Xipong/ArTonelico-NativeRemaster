@@ -8188,7 +8188,7 @@ class SceneRenderPass {
             ++ordered_field_passes;
             commands_.reset(pass_);
             commands_.pipeline(g_gpu.world_field_ordered);
-            commands_.binding(2,ordered_field_targets_);
+            at1HalRenderPassSetBindGroup(pass_,2,ordered_field_targets_,0,nullptr);
         }
         commands_.vertices(0,run.vertices);
         commands_.binding(0,run.material,run.material_offsets.data(),run.material_offsets.size());
