@@ -643,8 +643,8 @@ struct Gpu {
     At1HalBuffer field_results{};
     At1HalBindGroup field_write_group{};
     bool field_direct_attempted{};
-    std::map<std::uint32_t,At1HalRenderPipeline> pipelines;
-    std::array<std::map<std::uint32_t,At1HalRenderPipeline>,5> world_pipelines;
+    std::unordered_map<std::uint32_t,At1HalRenderPipeline> pipelines;
+    std::array<std::unordered_map<std::uint32_t,At1HalRenderPipeline>,5> world_pipelines;
 } g_gpu;
 
 At1HalBuffer make_buffer(Context &c, std::uint64_t size, At1HalBufferUsage usage) {

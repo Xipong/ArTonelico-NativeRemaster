@@ -8,10 +8,37 @@ use crate::*;
 use std::{
     collections::{HashMap, VecDeque},
     ffi::c_void,
+    hash::{BuildHasherDefault, Hasher},
     num::NonZeroU64,
     ops::Range,
     ptr,
 };
+
+#[derive(Default)]
+struct FxHasher(u64);
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ (b as u64)).wrapping_mul(0x517cc1b727220a95);
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ (i as u64)).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.0 = (self.0.rotate_left(5) ^ (i as u64)).wrapping_mul(0x517cc1b727220a95);
+    }
+}
+
+type FastHashMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
 
 fn fail(device: &Device, message: impl std::fmt::Display) {
     device.report_error(At1HalErrorType_Validation, &message.to_string());
@@ -122,8 +149,8 @@ pub(crate) type EncoderPool = Arc<Mutex<Vec<PooledEncoder>>>;
 // cleared at retirement, so the idle pool never retains resources/devices.
 pub(crate) struct PooledEncoder {
     raw: Box<dyn hal::DynCommandEncoder>,
-    buffers: HashMap<usize, BufferUse>,
-    textures: HashMap<(usize, u32, u32), TextureUse>,
+    buffers: FastHashMap<usize, BufferUse>,
+    textures: FastHashMap<(usize, u32, u32), TextureUse>,
     surfaces: Vec<Arc<Texture>>,
     mapped_candidates: Vec<usize>,
     keep: Vec<Keep>,
@@ -134,8 +161,8 @@ struct Recorded {
     pool: EncoderPool,
     encoder: Option<Box<dyn hal::DynCommandEncoder>>,
     command: Option<Box<dyn hal::DynCommandBuffer>>,
-    buffers: HashMap<usize, BufferUse>,
-    textures: HashMap<(usize, u32, u32), TextureUse>,
+    buffers: FastHashMap<usize, BufferUse>,
+    textures: FastHashMap<(usize, u32, u32), TextureUse>,
     surfaces: Vec<Arc<Texture>>,
     mapped_candidates: Vec<usize>,
     keep: Vec<Keep>,
@@ -169,8 +196,8 @@ impl Drop for Recorded {
 struct EncoderState {
     raw: Option<Box<dyn hal::DynCommandEncoder>>,
     pool: EncoderPool,
-    buffers: HashMap<usize, BufferUse>,
-    textures: HashMap<(usize, u32, u32), TextureUse>,
+    buffers: FastHashMap<usize, BufferUse>,
+    textures: FastHashMap<(usize, u32, u32), TextureUse>,
     surfaces: Vec<Arc<Texture>>,
     mapped_candidates: Vec<usize>,
     keep: Vec<Keep>,
@@ -567,8 +594,8 @@ unsafe fn new_state(
                     label,
                     queue: device.queue.as_ref(),
                 })?,
-            buffers: HashMap::new(),
-            textures: HashMap::new(),
+            buffers: FastHashMap::default(),
+            textures: FastHashMap::default(),
             surfaces: Vec::new(),
             mapped_candidates: Vec::new(),
             keep: Vec::new(),
