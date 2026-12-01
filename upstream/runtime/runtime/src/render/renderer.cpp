@@ -328,6 +328,10 @@ bool valid_screen(const screen_source::Draw &draw) {
            !at1::hud_source::valid(texture) || texture.palette || texture.surface ||
            !(texture.image.object&at1_tim2_transfer::kNativeSourceBit) || ((texture.tex0>>20)&63u) ||
            uv[0]>=uv[2] || uv[2]>0x3fff || uv[1]>=uv[3] || uv[3]>0x3fff)return false;
+        if(paint.bounds) {
+            const auto &xy=*paint.bounds;
+            if(xy[0]>=xy[2] || xy[2]>0xffff || xy[1]>=xy[3] || xy[3]>0xffff)return false;
+        }
     }
     for(unsigned i=0;i<draw.count;++i) {
         const auto &v=draw.vertices[i];
@@ -869,6 +873,11 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
         const auto linear=context.tex1&(1u<<5);
         context.tex1=linear|(linear<<1);
         ++g_setup_generation;
+        if (paint.bounds) {
+            const auto &xy=*paint.bounds;
+            vertices[0].x=xy[0];vertices[0].y=xy[1];
+            vertices[1].x=xy[2];vertices[1].y=xy[3];
+        }
         vertices[0].u=paint.uv[0];vertices[0].v=paint.uv[1];
         vertices[1].u=paint.uv[2];vertices[1].v=paint.uv[3];
         emit(vertices.data(),2);
