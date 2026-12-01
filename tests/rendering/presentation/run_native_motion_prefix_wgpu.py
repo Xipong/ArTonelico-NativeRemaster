@@ -44,7 +44,8 @@ def main():
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'), PS2_GPU_BACKEND='vulkan',
                AT1_TEST_SOFTWARE_ADAPTER='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0')
-    for fixture in (sys.argv[1:] or [None]):
+    def run_fixture(fixture):
+        output = []
         args = [binary, fixture] if fixture is not None else [binary]
         selected = env
         if fixture == 'native-surface-capture-2x':
@@ -65,10 +66,15 @@ def main():
                 for kind, count in counts.items():
                     if run.stderr.count(f'[at1-tail] kind={kind} frame=22 a=1 b=8192 ') != count:
                         raise RuntimeError(f'incorrect {kind} attribution for retained color\n{run.stderr}')
-            print(run.stdout, end='', flush=True)
-            for line in run.stderr.splitlines():
-                if '[motion-authored-depth]' in line:
-                    print(line, flush=True)
+            output.append(run.stdout)
+            output.extend(line + '\n' for line in run.stderr.splitlines()
+                          if '[motion-authored-depth]' in line)
+        return ''.join(output)
+
+    workers = min(2, max(1, int(os.environ.get('AT1_TEST_CASE_JOBS', '1'))))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for log in pool.map(run_fixture, sys.argv[1:] or [None]):
+            print(log, end='', flush=True)
 
 
 if __name__ == '__main__':

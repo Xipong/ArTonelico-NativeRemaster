@@ -6,6 +6,7 @@ separate test_shader_startup.py compiles the complete, unmodified gpu.cpp.
 Run through scripts/agent-storage; overrides match test_shader_startup.py.
 """
 from __future__ import annotations
+from concurrent.futures import ThreadPoolExecutor
 
 import os
 from pathlib import Path
@@ -98,7 +99,49 @@ def presentation_scopes(source: str) -> str:
     return source
 
 
-def compile_presentation_fixture(source: str, out: Path, name: str) -> Path:
+def presentation_compile_flags(out: Path):
+    cxx = shlex.split(os.environ.get('CXX', 'g++'))
+    flags = ['-std=c++20', '-O1', '-g', '-ffp-contract=off', '-DPS2_GPU',
+             '-ffunction-sections', '-fdata-sections', '-pthread',
+             '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
+             '-Wno-missing-field-initializers']
+    link = ['-Wl,--gc-sections,--wrap=_ZNSt6chrono3_V212steady_clock3nowEv']
+    if os.environ.get('AT1_GPU_ACK_SANITIZE') == '1':
+        flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer']
+        link += ['-no-pie']
+    includes = ['-I' + str(p) for p in (out, RUNTIME / 'runtime/src/render/gpu',
+                RUNTIME / 'runtime/src', RUNTIME / 'runtime/include', RUNTIME / 'engine/include',
+                PROJECT / 'native', WGPU / 'include')]
+    return [*cxx, *flags, *includes], link
+
+
+def run_presentation_compile(command, *, timeout=180):
+    proc = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+    if proc.returncode:
+        raise RuntimeError('CPU scope harness compilation failed:\n' + proc.stdout + proc.stderr)
+
+
+def compile_presentation_support(out: Path):
+    # The five negative controls mutate only the generated render scope included
+    # by gpu_present_ack_cpu.cpp. Keep the same compile flags and production
+    # support sources, but compile the invariant translation units once.
+    command, _ = presentation_compile_flags(out)
+    sources = (RUNTIME / 'runtime/src/render/gpu/at1_hd_textures.cpp',
+               RUNTIME / 'runtime/src/os.cpp', RUNTIME / 'engine/motion_presenter.cpp',
+               RUNTIME / 'engine/scene_motion.cpp')
+
+    def compile_one(source):
+        obj = out / (source.stem + '.o')
+        run_presentation_compile([*command, '-c', str(source), '-o', str(obj)])
+        return obj
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return list(pool.map(compile_one, sources))
+
+
+def compile_presentation_fixture(source: str, out: Path, name: str, support=None) -> Path:
+    if support is None:
+        support = compile_presentation_support(out)
     generated = out / 'gpu_present_scopes.cpp'
     generated.write_text(source)
     host = (RUNTIME / 'host/window.cpp').read_text()
@@ -106,24 +149,9 @@ def compile_presentation_fixture(source: str, out: Path, name: str) -> Path:
     (out/'gpu_present_window.hpp').write_text(motion+'\n'+scope(host,'void service_gpu_presentation(')+
         '\n'+scope(host,'void service_midpoint_before_native('))
     binary = out / name
-    flags = ['-std=c++20', '-O1', '-g', '-ffp-contract=off', '-DPS2_GPU',
-             '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections,--wrap=_ZNSt6chrono3_V212steady_clock3nowEv',
-             '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
-             '-Wno-missing-field-initializers', '-pthread']
-    if os.environ.get('AT1_GPU_ACK_SANITIZE') == '1':
-        flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
-    cmd = [*shlex.split(os.environ.get('CXX', 'g++')), *flags,
-           '-I' + str(out), '-I' + str(RUNTIME / 'runtime/src/render/gpu'),
-           '-I' + str(RUNTIME / 'runtime/src'), '-I' + str(RUNTIME / 'runtime/include'),
-           '-I' + str(RUNTIME / 'engine/include'), '-I' + str(PROJECT / 'native'),
-           '-I' + str(WGPU / 'include'), str(PROJECT / 'tests/rendering/presentation/gpu_present_ack_cpu.cpp'),
-           str(RUNTIME / 'runtime/src/render/gpu/at1_hd_textures.cpp'),
-           str(RUNTIME / 'runtime/src/os.cpp'), str(RUNTIME / 'engine/motion_presenter.cpp'),
-           str(RUNTIME / 'engine/scene_motion.cpp'),
-           '-o', str(binary)]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
-    if proc.returncode:
-        raise RuntimeError('CPU scope harness compilation failed:\n' + proc.stdout + proc.stderr)
+    command, link = presentation_compile_flags(out)
+    run_presentation_compile([*command, str(PROJECT / 'tests/rendering/presentation/gpu_present_ack_cpu.cpp'),
+                              *map(str, support), *link, '-o', str(binary)])
     return binary
 
 
@@ -147,11 +175,14 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         cls.out = Path(out)
         source = (RUNTIME / 'runtime/src/render/gpu/gpu.cpp').read_text()
         cls.scoped = presentation_scopes(source)
+        cls.support = compile_presentation_support(cls.out)
         cls.binary = cls.compile(cls.scoped, 'gpu-present-ack')
 
     @classmethod
     def compile(cls, source: str, name: str) -> Path:
-        return compile_presentation_fixture(source, cls.out, name)
+        directory = cls.out / name
+        directory.mkdir()
+        return compile_presentation_fixture(source, directory, name, cls.support)
 
     def run_case(self, binary, mode, *args):
         return run_presentation_case(binary, mode, *args)
@@ -338,15 +369,6 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                                      ['terminal source ACK 99 0'])
                     self.assertIn('terminal device loss', proc.stderr)
 
-    def test_completion_using_newer_ee_clock_is_detected(self):
-        capture = 'native_pointer_presented(source,success,source_viewport_matches,side,std::move(geometry));'
-        self.assertIn(capture, self.scoped)
-        mutant = self.compile(self.scoped.replace(capture, capture.replace('(source,', '(frame_count(),'), 1),
-                              'gpu-present-newer-clock')
-        proc = self.run_case(mutant, 1)
-        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertIn('ack frame/status mismatch', proc.stderr)
-
     def test_surface_error_without_callback_never_discards_or_acks_success(self):
         for mode in (0, 1, 2):
             for where in ('surface-error', 'retained-surface-error'):
@@ -366,40 +388,41 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         self.assertIn('host retained complete terminal line', proc.stdout)
         self.assertNotIn('ran live-thread shutdown handlers', proc.stderr)
 
-    def test_lost_queued_source_viewport_is_detected(self):
-        capture = 'j.source_viewport_matches = !view || g_picture.source_viewport_matches;'
-        self.assertEqual(self.scoped.count(capture), 1)
-        mutant = self.compile(self.scoped.replace(capture, 'j.source_viewport_matches = true;', 1),
-                              'gpu-present-lost-viewport')
-        proc = self.run_case(mutant, 1)
-        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertIn('ack viewport mismatch', proc.stderr)
-
-    def test_lost_window_layer_ticket_is_detected(self):
-        capture='j.window_receipts = g_encoded_window_receipts;'
-        self.assertEqual(self.scoped.count(capture),1)
-        mutant=self.compile(self.scoped.replace(capture,'j.window_receipts={};',1),'gpu-present-lost-window-ticket')
-        proc=self.run_case(mutant,1)
-        self.assertEqual(proc.returncode,1,proc.stdout+proc.stderr)
-        self.assertIn('window layer native acknowledgement',proc.stderr)
-
-    def test_reintroduced_late_cap_veto_is_detected(self):
+    def test_scope_negative_controls(self):
+        capture = 'native_pointer_presented(source,success,source_viewport_matches,side,std::move(geometry));'
         present = 'status = at1HalSurfacePresent(g_surface);'
-        self.assertIn(present, self.scoped)
-        mutant = self.compile(self.scoped.replace(
-            present, 'status = host_presentation::begin() ? at1HalSurfacePresent(g_surface) : At1HalStatus_Success;'),
-            'gpu-present-late-cap')
-        proc = self.run_case(mutant, 0)
-        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertIn('acquired image released without present/discard', proc.stderr)
+        variants = (
+            ('newer-clock', capture, capture.replace('(source,', '(frame_count(),'), 1, None,
+             1, 'ack frame/status mismatch'),
+            ('lost-viewport', 'j.source_viewport_matches = !view || g_picture.source_viewport_matches;',
+             'j.source_viewport_matches = true;', 1, 1, 1, 'ack viewport mismatch'),
+            ('lost-window-ticket', 'j.window_receipts = g_encoded_window_receipts;',
+             'j.window_receipts={};', 1, 1, 1, 'window layer native acknowledgement'),
+            ('late-cap', present,
+             'status = host_presentation::begin() ? at1HalSurfacePresent(g_surface) : At1HalStatus_Success;',
+             -1, None, 0, 'acquired image released without present/discard'),
+            ('bypassed-cap', 'if (!begin_source_surface(g_picture,original)) {', 'if (false) {',
+             -1, 1, 0, 'ack frame/status mismatch'),
+        )
+        for name, old, _, _, occurrences, _, _ in variants:
+            self.assertIn(old, self.scoped, name)
+            if occurrences is not None:
+                self.assertEqual(self.scoped.count(old), occurrences, name)
 
-    def test_bypassed_native_presentation_cap_is_detected(self):
-        gate = 'if (!begin_source_surface(g_picture,original)) {'
-        self.assertEqual(self.scoped.count(gate), 1)
-        mutant = self.compile(self.scoped.replace(gate, 'if (false) {'), 'gpu-present-bypassed-cap')
-        proc = self.run_case(mutant, 0)
-        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertIn('ack frame/status mismatch', proc.stderr)
+        def compile_variant(variant):
+            name, old, new, replace_count, _, mode, diagnostic = variant
+            binary = self.compile(self.scoped.replace(old, new, replace_count), 'gpu-present-' + name)
+            return name, binary, mode, diagnostic
+
+        # Each mutant owns its generated headers; only read-only object files
+        # are shared. Keep the receipt checks serial and individually named.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            compiled = list(pool.map(compile_variant, variants))
+        for name, binary, mode, diagnostic in compiled:
+            with self.subTest(mutant=name):
+                proc = self.run_case(binary, mode)
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                self.assertIn(diagnostic, proc.stderr)
 
 
 if __name__ == '__main__':

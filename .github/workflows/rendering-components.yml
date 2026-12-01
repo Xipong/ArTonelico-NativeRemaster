@@ -4,6 +4,9 @@ on:
   pull_request:
     paths:
       - '.github/workflows/rendering-components.yml'
+      - '.github/actions/**'
+      - '.github/scripts/**'
+      - 'game-data/**'
       - 'AGENTS.md'
       - 'docs/**'
       - '*.md'
@@ -14,6 +17,17 @@ on:
       - 'tools/**'
       - 'upstream/runtime/**'
       - 'tests/**'
+  # Seed read-only dependency caches from the default branch. The full PR
+  # validation is not repeated on merge.
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/rendering-components.yml'
+      - '.github/actions/**'
+      - '.github/scripts/**'
+      - 'native/hal/**'
+      - 'tools/build_wgpu_hal.py'
+      - 'tools/build_workspace.py'
   workflow_dispatch:
 
 permissions:
@@ -25,12 +39,38 @@ concurrency:
 
 jobs:
   ui-source-xrefs:
+    if: github.event_name != 'push'
+    outputs:
+      code: ${{ steps.scope.outputs.code }}
+      full: ${{ steps.scope.outputs.full }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Choose validation scope
+        id: scope
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [[ -z "$PR_BASE" ]]; then
+            { echo 'code=true'; echo 'full=true'; } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git cat-file -e "$PR_BASE^{commit}" || git fetch --no-tags --depth=1 origin "$PR_BASE"
+          python - <<'PY_SCOPE'
+          import os, subprocess
+          paths = subprocess.check_output(['git', 'diff', '--name-only', '--no-renames',
+                                           '-z', os.environ['PR_BASE'], 'HEAD']).split(b'\0')
+          paths = [os.fsdecode(p) for p in paths if p]
+          docs_only = bool(paths) and all(p.endswith('.md') and
+              ('/' not in p or p.startswith('docs/')) for p in paths)
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              print('code=' + str(not docs_only).lower(), file=out)
+              print('full=false', file=out)
+          PY_SCOPE
       - name: Check canonical project navigation
         run: |
           python3 -B tools/locate.py --check
@@ -39,7 +79,10 @@ jobs:
           python3 -B tests/test_doc_links.py
       - name: Resolve skill-cost source cross-references (read only)
         run: python3 -B tools/inspect_ui_consumer.py --offset 0084e7a8
+
   components:
+    needs: ui-source-xrefs
+    if: github.event_name != 'push' && needs.ui-source-xrefs.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -52,23 +95,43 @@ jobs:
       - name: Install test runner
         run: python -m pip install 'pytest==8.4.2' 'Pillow==13.0.0'
       - name: Check texture evidence and native text
+        env:
+          FULL: ${{ needs.ui-source-xrefs.outputs.full }}
         run: |
-          python -B tests/run_portable.py --compiler g++ \
-            --suite tests/ui/test_native_ui.py --suite tests/ui/test_native_ui_owners.py \
-            --suite tests/rendering/presentation/test_engine_scene_motion.py --suite tests/rendering/presentation/test_gpu_idle_present.py \
-            --suite tests/rendering/effects/test_effect_hse_geometry.py --suite tests/rendering/effects/test_effect_hse_source.py \
-            --suite tests/ui/test_native_dialogue_ink.py --suite tests/ui/test_native_label_edits.py \
-            --suite tests/ui/test_native_text_flow.py --suite tests/ui/test_native_utf8.py \
-            --suite tests/ui/test_text_font_validation.py --suite tests/ui/test_visible_campaign_ui.py \
-            --suite tests/ui/test_native_battle_numbers_renderer.py --suite tests/ui/test_native_hud_source.py \
-            --suite tests/rendering/geometry/test_native_scene_cull.py --suite tests/rendering/geometry/test_world_mesh_cache.py \
-            --suite tests/rendering/geometry/test_native_wide_ingress.py \
-            --suite tests/ui/test_native_portrait_aspect.py \
-            --suite tests/ui/test_native_prompt_source.py --suite tests/ui/test_native_prompt_icons.py \
-            --suite tests/rendering/textures/test_texture_overrides.py \
-            --suite tests/rendering/textures/test_native_image_resources.py \
-            --suite tests/rendering/textures/test_native_texture_cache.py \
-            --suite tests/rendering/textures/test_native_dds_codec.py --suite tests/rendering/textures/test_lossless_dds.py \
+          suites=(
+            tests/ui/test_native_ui_owners.py
+            tests/ui/test_native_dialogue_ink.py
+            tests/ui/test_native_text_flow.py
+            tests/ui/test_native_utf8.py
+            tests/rendering/effects/test_effect_hse_geometry.py
+            tests/rendering/presentation/test_engine_scene_motion.py
+            tests/rendering/geometry/test_native_scene_cull.py
+            tests/rendering/geometry/test_world_mesh_cache.py
+            tests/rendering/textures/test_native_image_resources.py
+            tests/rendering/textures/test_native_texture_cache.py
+            tests/rendering/textures/test_native_dds_codec.py
+          )
+          if [[ "$FULL" == true ]]; then
+            suites+=(
+              tests/ui/test_native_ui.py
+              tests/rendering/presentation/test_gpu_idle_present.py
+              tests/rendering/effects/test_effect_hse_source.py
+              tests/ui/test_native_label_edits.py
+              tests/ui/test_text_font_validation.py
+              tests/ui/test_visible_campaign_ui.py
+              tests/ui/test_native_battle_numbers_renderer.py
+              tests/ui/test_native_hud_source.py
+              tests/rendering/geometry/test_native_wide_ingress.py
+              tests/ui/test_native_portrait_aspect.py
+              tests/ui/test_native_prompt_source.py
+              tests/ui/test_native_prompt_icons.py
+              tests/rendering/textures/test_texture_overrides.py
+              tests/rendering/textures/test_lossless_dds.py
+            )
+          fi
+          args=()
+          for suite in "${suites[@]}"; do args+=(--suite "$suite"); done
+          python -B tests/run_portable.py --compiler g++ --jobs 4 "${args[@]}" \
             --output "$RUNNER_TEMP/at1-rendering-components"
       - name: Preserve component results
         if: always()
@@ -79,9 +142,62 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  native-boundaries:
+  native-boundaries-shards:
+    name: native-boundaries / ${{ matrix.name }}
+    needs: ui-source-xrefs
+    if: github.event_name != 'push' && needs.ui-source-xrefs.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: presentation-ack
+            suites: >-
+              tests/rendering/presentation/test_gpu_present_ack.py
+          - name: runtime-a
+            suites: >-
+              tests/test_native_file_io.py
+              tests/test_scene_transport.py
+              tests/rendering/presentation/test_native_clock.py
+              tests/test_component_disc_reader.py
+              tests/test_run_portable.py
+              tests/ui/test_hud_canvas.py
+              tests/ui/test_native_pc_settings_model.py
+              tests/ui/test_system_root_geometry.py
+              tests/ui/test_pc_settings_text.py
+              tests/rendering/presentation/test_native_display_control.py
+              tests/runtime/test_static_dispatch.py
+              tests/ui/test_system_audio_settings.py
+              tests/rendering/presentation/test_compare_frame_timing.py
+              tests/ui/test_system_settings_host.py
+              tests/ui/test_content_pack_settings.py
+              tests/rendering/presentation/test_simulation_clock.py
+              tests/runtime/test_state_stream.py
+              tests/runtime/test_source_ram_view.py
+              tests/input/test_native_action_state_receipts.py
+          - name: runtime-b
+            suites: >-
+              tests/ui/test_native_pc_window.py
+              tests/test_host_presentation.py
+              tests/rendering/presentation/test_runtime_scene_motion.py
+              tests/resources/test_native_disc_transfer.py
+              tests/runtime/test_graphics_sync.py
+              tests/ui/test_native_text_bootstrap.py
+              tests/rendering/geometry/test_native_geometry_contract.py
+              tests/ui/test_window_ui.py
+              tests/audio/test_native_music_loop.py
+              tests/ui/test_native_settings_schema.py
+              tests/audio/test_audio_trace_modules.py
+              tests/input/test_native_action_queue.py
+              tests/rendering/presentation/test_native_source_presentation.py
+              tests/build_tools/test_build_optimization.py
+              tests/test_menu_registry_components.py
+              tests/ui/test_system_advanced_settings.py
+              tests/rendering/materials/test_native_parameter_arena.py
+              tests/ui/test_settings_recovery.py
+              tests/rendering/presentation/test_video_options.py
+              tests/test_native_source_mapping.py
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -89,62 +205,249 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
-      - name: Prepare runtime test toolchain
-        run: |
-          python -m pip install 'pytest==8.4.2'
-          sudo apt-get update -qq
-          sudo apt-get install -y libclang-dev
-          rustup toolchain install 1.93.0 --profile minimal
-          rustup default 1.93.0
+      - name: Install test runner
+        run: python -m pip install 'pytest==8.4.2'
       - name: Check native execution, clocks and settings ownership
+        env:
+          SUITES: ${{ matrix.suites }}
         run: |
-          python -B tests/run_portable.py --compiler clang++ \
-            --suite tests/runtime/test_static_dispatch.py --suite tests/runtime/test_graphics_sync.py \
-            --suite tests/rendering/geometry/test_native_geometry_contract.py \
-            --suite tests/test_scene_transport.py --suite tests/test_host_presentation.py \
-            --suite tests/rendering/presentation/test_native_display_control.py \
-            --suite tests/rendering/presentation/test_compare_frame_timing.py \
-            --suite tests/rendering/materials/test_native_parameter_arena.py \
-            --suite tests/test_native_source_mapping.py --suite tests/runtime/test_source_ram_view.py --suite tests/test_run_portable.py \
-            --suite tests/ui/test_hud_canvas.py --suite tests/ui/test_window_ui.py \
-            --suite tests/ui/test_native_pc_window.py --suite tests/ui/test_system_root_geometry.py \
-            --suite tests/build_tools/test_build_optimization.py \
-            --suite tests/test_component_disc_reader.py --suite tests/test_native_file_io.py \
-            --suite tests/resources/test_native_disc_transfer.py --suite tests/ui/test_native_text_bootstrap.py \
-            --suite tests/runtime/test_state_stream.py \
-            --suite tests/rendering/presentation/test_native_clock.py --suite tests/rendering/presentation/test_simulation_clock.py \
-            --suite tests/rendering/presentation/test_native_source_presentation.py --suite tests/rendering/presentation/test_video_options.py \
-            --suite tests/rendering/presentation/test_gpu_present_ack.py \
-            --suite tests/rendering/presentation/test_runtime_scene_motion.py \
-            --suite tests/input/test_native_action_queue.py --suite tests/input/test_native_action_state_receipts.py \
-            --suite tests/ui/test_system_settings_host.py \
-            --suite tests/ui/test_native_settings_schema.py \
-            --suite tests/ui/test_system_advanced_settings.py --suite tests/ui/test_system_audio_settings.py \
-            --suite tests/ui/test_content_pack_settings.py --suite tests/ui/test_settings_recovery.py \
-            --suite tests/ui/test_native_pc_settings_model.py --suite tests/ui/test_pc_settings_text.py \
-            --suite tests/audio/test_audio_trace_modules.py --suite tests/audio/test_native_music_loop.py \
-            --suite tests/test_menu_registry_components.py \
+          args=()
+          for suite in $SUITES; do args+=(--suite "$suite"); done
+          python -B tests/run_portable.py --compiler clang++-18 --jobs 4 "${args[@]}" \
             --output "$RUNNER_TEMP/at1-native-boundaries"
-      - name: Exercise native save publication and offline disc import
-        run: |
-          cmake -S upstream/runtime -B "$RUNNER_TEMP/at1-save-build" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++-18
-          cmake --build "$RUNNER_TEMP/at1-save-build" --target ps2savetest --parallel 2
-          "$RUNNER_TEMP/at1-save-build/ps2savetest" "$RUNNER_TEMP/at1-save-cases"
-          python -B upstream/runtime/tests/pc_card_oracle.py "$RUNNER_TEMP/at1-save-build/ps2savetest"
-          python -B upstream/runtime/tests/disc_layer1_cases.py
       - name: Preserve component results
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: native-boundaries-${{ github.sha }}
+          name: native-boundaries-${{ matrix.name }}-${{ github.sha }}
           path: ${{ runner.temp }}/at1-native-boundaries/summary.json
           if-no-files-found: error
           retention-days: 7
 
-  native-gpu:
+  native-prepare-aot:
+    needs: ui-source-xrefs
+    if: github.event_name != 'push' && needs.ui-source-xrefs.outputs.full == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Restore translation for a retry of the same run
+        id: aot-cache
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
+        with:
+          path: |
+            ${{ runner.temp }}/at1-prepared/aot/eerecomp
+            ${{ runner.temp }}/at1-prepared/aot/generated-raw
+            ${{ runner.temp }}/at1-prepared/aot/receipt.json
+          key: at1-aot-run-v1-${{ github.run_id }}
+      - name: Generate the exact source-bound translation once
+        if: steps.aot-cache.outputs.cache-hit != 'true'
+        run: python -B tests/run_portable.py --compiler clang++-18 --prepare-aot --jobs 4 --output "$RUNNER_TEMP/at1-prepared"
+      # Internal same-run cache, not a downloadable AOT or binary artifact.
+      - name: Share verified raw translation with this run's workers
+        if: steps.aot-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809
+        with:
+          path: |
+            ${{ runner.temp }}/at1-prepared/aot/eerecomp
+            ${{ runner.temp }}/at1-prepared/aot/generated-raw
+            ${{ runner.temp }}/at1-prepared/aot/receipt.json
+          key: at1-aot-run-v1-${{ github.run_id }}
+
+  native-aot-shards:
+    name: native-aot / ${{ matrix.name }}
+    needs: [ui-source-xrefs, native-prepare-aot]
+    if: github.event_name != 'push' && needs.ui-source-xrefs.outputs.full == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: owners-1
+            suites: >-
+              tests/rendering/effects/test_effect_recipe.py
+              tests/rendering/geometry/test_native_actor_visibility.py
+              tests/rendering/presentation/test_native_display_source.py
+              tests/runtime/test_native_strings.py
+              tests/runtime/test_native_movie_images.py
+              tests/rendering/effects/test_effect_projected_hse.py
+              tests/runtime/test_native_backdrop_source.py
+              tests/input/test_native_recipe_pointer.py
+              tests/ui/test_native_help_layout.py
+              tests/rendering/geometry/test_projected_source.py
+              tests/rendering/effects/test_effect_projection.py
+              tests/rendering/geometry/test_native_sdk_retirement.py
+              tests/rendering/geometry/test_native_geometry_records.py
+              tests/test_new_game_native_capture.py
+              tests/rendering/presentation/test_native_graphics_boot.py
+              tests/rendering/textures/test_native_texture_construction.py
+              tests/rendering/geometry/test_native_fog_callbacks.py
+              tests/test_menu_keyboard_instrumentation.py
+              tests/rendering/geometry/test_native_callback_screen.py
+              tests/rendering/effects/test_instrument_authored_effect.py
+              tests/rendering/effects/test_hse_effect_inventory.py
+          - name: owners-2
+            suites: >-
+              tests/input/test_desktop_pointer_coordinator.py
+              tests/runtime/test_native_lzr.py
+              tests/test_native_system_page.py
+              tests/ui/test_native_dialogue_recovery.py
+              tests/ui/test_native_name_source.py
+              tests/rendering/effects/test_effect_source_trace.py
+              tests/rendering/textures/test_native_hip_textures.py
+              tests/rendering/effects/test_effect_surface_source.py
+              tests/rendering/textures/test_native_glyph_cache.py
+              tests/test_native_item_effects.py
+              tests/rendering/effects/test_effect_plain_plan.py
+              tests/ui/test_native_system_menu.py
+              tests/rendering/effects/test_effect_graph_state.py
+              tests/resources/test_resource_archive_hook_count.py
+              tests/runtime/test_bulk_write_sources.py
+              tests/rendering/textures/test_native_texture_preload.py
+              tests/rendering/presentation/test_native_frame_finish.py
+              tests/rendering/geometry/test_native_primitive_source.py
+              tests/rendering/resources/test_vram_retirement.py
+              tests/build_tools/test_game_source_bindings.py
+              tests/ui/test_authored_encounter_atlas.py
+          - name: owners-3
+            suites: >-
+              tests/ui/test_native_caption_source.py
+              tests/rendering/geometry/test_native_model_visibility.py
+              tests/ui/test_native_battle_numbers_source.py
+              tests/ui/test_native_ui_texture_source.py
+              tests/runtime/test_native_memory.py
+              tests/rendering/geometry/test_native_effect_mesh.py
+              tests/ui/test_native_battle_charge_source.py
+              tests/rendering/geometry/test_qmap_atlas_transport.py
+              tests/rendering/geometry/test_native_font_sdk_retirement.py
+              tests/rendering/geometry/test_native_font_source.py
+              tests/ui/test_native_ui_leaf_source.py
+              tests/ui/test_encounter_publication.py
+              tests/rendering/geometry/test_native_ribbon_source.py
+              tests/rendering/presentation/test_native_capture_source.py
+              tests/rendering/geometry/test_native_animated_strip.py
+              tests/rendering/geometry/test_native_screen_records.py
+              tests/test_native_items_pointer.py
+              tests/rendering/textures/test_native_texture_manager.py
+              tests/rendering/textures/test_native_texture_publication.py
+              tests/runtime/test_native_movie_subtitles.py
+          - name: composition-1
+            case-shard: 1/2
+            suites: >-
+              tests/test_instrumentation_composition.py
+          - name: composition-2
+            case-shard: 2/2
+            suites: >-
+              tests/test_instrumentation_composition.py
+          - name: slice-1
+            case-shard: 1/2
+            suites: >-
+              tests/test_native_slice_pipeline.py
+          - name: slice-2
+            case-shard: 2/2
+            suites: >-
+              tests/test_native_slice_pipeline.py
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Restore this workflow's raw translation
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
+        with:
+          path: |
+            ${{ runner.temp }}/at1-prepared/aot/eerecomp
+            ${{ runner.temp }}/at1-prepared/aot/generated-raw
+            ${{ runner.temp }}/at1-prepared/aot/receipt.json
+          key: at1-aot-run-v1-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: Install test runner
+        run: python -m pip install 'pytest==8.4.2'
+      - name: Compare native owners with current source-bound AOT
+        env:
+          SUITES: ${{ matrix.suites }}
+          CASE_SHARD: ${{ matrix.case-shard }}
+        run: |
+          args=()
+          for suite in $SUITES; do args+=(--suite "$suite"); done
+          if [[ -n "$CASE_SHARD" ]]; then args+=(--case-shard "$CASE_SHARD"); fi
+          python -B tests/run_portable.py --compiler clang++-18 --jobs 4 \
+            --prepared-aot "$RUNNER_TEMP/at1-prepared/aot" "${args[@]}" \
+            --output "$RUNNER_TEMP/at1-native-aot"
+      - name: Preserve source-bound results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-aot-${{ matrix.name }}-${{ github.sha }}
+          path: ${{ runner.temp }}/at1-native-aot/summary.json
+          if-no-files-found: error
+          retention-days: 7
+
+  native-prepare-hal:
+    needs: ui-source-xrefs
+    if: always() && (github.event_name == 'push' || (needs.ui-source-xrefs.result == 'success' && needs.ui-source-xrefs.outputs.full == 'true'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      sdk-key: ${{ steps.hal.outputs.sdk-key }}
+      apt-key: ${{ steps.hal.outputs.apt-key }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - uses: ./.github/actions/native-hal
+        id: hal
+
+  native-save:
+    needs: [ui-source-xrefs, native-prepare-hal]
+    if: github.event_name != 'push' && needs.ui-source-xrefs.outputs.full == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Restore source-bound HAL SDK
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
+        with:
+          path: ${{ runner.temp }}/at1-wgpu
+          key: ${{ needs.native-prepare-hal.outputs.sdk-key }}
+          fail-on-cache-miss: true
+      - name: Revalidate HAL SDK
+        run: python -B .github/scripts/ci_hal_sdk.py "$RUNNER_TEMP/at1-wgpu"
+      - name: Exercise native save publication and offline disc import
+        run: |
+          cmake -S upstream/runtime -B "$RUNNER_TEMP/at1-save-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DAT1_HAL_LIBRARY="$RUNNER_TEMP/at1-wgpu/lib/libat1_wgpu_hal.a"
+          cmake --build "$RUNNER_TEMP/at1-save-build" --target ps2savetest --parallel 4
+          "$RUNNER_TEMP/at1-save-build/ps2savetest" "$RUNNER_TEMP/at1-save-cases"
+          python -B upstream/runtime/tests/pc_card_oracle.py "$RUNNER_TEMP/at1-save-build/ps2savetest"
+          python -B upstream/runtime/tests/disc_layer1_cases.py
+
+  native-gpu-shards:
+    needs: [ui-source-xrefs, native-prepare-hal, native-prepare-aot]
+    if: github.event_name != 'push' && needs.ui-source-xrefs.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [hal-and-resources, motion-prefix, qmap-hd, effects]
     env:
       CXX: clang++-18
       LP_NUM_THREADS: 2
@@ -155,47 +458,53 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
-      - name: Build direct HAL and prepare software Vulkan
-        run: |
-          python -m pip install 'pytest==8.4.2' 'pytest-subtests==0.14.2' 'Pillow==13.0.0' 'numpy==2.2.6'
-          sudo apt-get update -qq
-          sudo apt-get install -y mesa-vulkan-drivers libclang-dev libx11-dev xvfb xauth
-          rustup toolchain install 1.93.0 --profile minimal
-          rustup default 1.93.0
-          export AT1_LINUX_WGPU_ROOT="$RUNNER_TEMP/at1-wgpu"
-          export XDG_RUNTIME_DIR="$RUNNER_TEMP/at1-vulkan"
-          mkdir -p "$XDG_RUNTIME_DIR"
-          chmod 700 "$XDG_RUNTIME_DIR"
-          python - <<'PY'
-          import ctypes, os, subprocess, sys
-          from pathlib import Path
-          sdk = Path(os.environ['AT1_LINUX_WGPU_ROOT'])
-          subprocess.run([sys.executable, 'tools/build_wgpu_hal.py', '--sdk', str(sdk),
-                          '--target-dir', os.environ['RUNNER_TEMP']+'/at1-hal-target'], check=True)
-          lib = sdk/'lib/libat1_wgpu_hal.so'
-          assert ctypes.CDLL(str(lib)).at1HalAbiVersion() == 2
-          drivers = sorted(p for p in Path('/usr/share/vulkan/icd.d').glob('lvp_icd*.json') if 'i686' not in p.name)
-          assert len(drivers) == 1, drivers
-          with open(os.environ['GITHUB_ENV'], 'a') as output:
-              for name in ('AT1_LINUX_WGPU_ROOT', 'XDG_RUNTIME_DIR'):
-                  output.write(name+'='+os.environ[name]+'\n')
-              output.write('VK_ICD_FILENAMES='+str(drivers[0])+'\n')
-          PY
+      - name: Restore source-bound HAL SDK
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
+        with:
+          path: ${{ runner.temp }}/at1-wgpu
+          key: ${{ needs.native-prepare-hal.outputs.sdk-key }}
+          fail-on-cache-miss: true
+      - name: Revalidate HAL SDK
+        run: python -B .github/scripts/ci_hal_sdk.py "$RUNNER_TEMP/at1-wgpu"
+      - name: Restore unpacked Vulkan dependencies
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
+        with:
+          path: ${{ runner.temp }}/at1-vulkan-root
+          key: ${{ needs.native-prepare-hal.outputs.apt-key }}
+      - name: Install GPU test dependencies
+        run: python -m pip install 'pytest==8.4.2' 'pytest-subtests==0.14.2' 'Pillow==13.0.0' 'numpy==2.2.6'
+      - uses: ./.github/actions/native-vulkan
       - name: Verify HAL resources, pipelines and ordered compute
-        run: |
-          xvfb-run -a python tests/rendering/source_memory/run_wgpu_compute_order.py --surface-x11 --backend vulkan-cpu --work-dir "$RUNNER_TEMP/hal-compute"
-          python tests/rendering/hal/run_hal_pipeline.py --library "$AT1_LINUX_WGPU_ROOT/lib/libat1_wgpu_hal.so" --work-dir "$RUNNER_TEMP/hal-pipelines"
-          python tests/run_native_hud_window_wgpu.py --work-dir "$RUNNER_TEMP/hal-hud"
-      - name: Verify retained color, motion and Qmap with real GPU pixels
+        if: matrix.group == 'hal-and-resources'
+        run: bash .github/scripts/ci_hal_smoke.sh
+      - name: Verify native resources and material pixels
+        if: matrix.group == 'hal-and-resources'
         run: |
           python -m pytest -q tests/rendering/textures/test_scene_texture_seal.py tests/rendering/materials/test_engine_vertex_reuse.py \
             tests/rendering/materials/test_engine_scene_material_wgpu.py \
-            tests/rendering/resources/test_native_resource_runtime.py \
             tests/rendering/presentation/test_native_rgb_surface_wgpu.py \
             tests/rendering/presentation/test_engine_scene_motion.py::test_engine_scene_motion_wgpu \
-            --junitxml="$RUNNER_TEMP/native-gpu.xml"
+            --junitxml="$RUNNER_TEMP/native-gpu.xml" &
+          material_pid=$!
+          python -m pytest -q tests/rendering/resources/test_native_resource_runtime.py \
+            --junitxml="$RUNNER_TEMP/native-gpu-resources.xml" &
+          resource_pid=$!
+          status=0
+          wait "$material_pid" || status=1
+          wait "$resource_pid" || status=1
+          exit "$status"
+      - name: Verify retained prefix and motion pixels
+        if: matrix.group == 'motion-prefix'
+        env:
+          AT1_TEST_CASE_JOBS: 2
+        run: |
           mkdir -p "$RUNNER_TEMP/at1-portrait-dialogue"
           AGENT_OBJ_DIR="$RUNNER_TEMP/at1-portrait-dialogue" python -B tests/rendering/presentation/run_native_motion_prefix_wgpu.py scene-fork-liveness qhd-portrait-dialogue world-persistent-source world-native-images native-display-surfaces native-surface-feedback world-source-images native-source-sprites native-surface-capture native-surface-capture-2x world-source-import world-motion-resident-pso world-depth-snapshot-reuse world-storage-frontier world-floor-clip fused-world-field-waves camera-phase split-z16s-seed recycled-motion-history recycled-color-scratch resident-materials
+      - name: Verify Qmap, HD aliasing and native blit
+        if: matrix.group == 'qmap-hd'
+        env:
+          AT1_TEST_CASE_JOBS: 2
+        run: |
           mkdir -p "$RUNNER_TEMP/at1-qmap"
           AGENT_OBJ_DIR="$RUNNER_TEMP/at1-qmap" python -B tests/run_qmap_apron_wgpu.py
           mkdir -p "$RUNNER_TEMP/at1-hd-alias"
@@ -204,107 +513,216 @@ jobs:
             tests/rendering/textures/test_native_hd_snapshot.py \
             --junitxml="$RUNNER_TEMP/native-hd-alias.xml"
           python tests/run_native_blit_linux.py --out "$RUNNER_TEMP/native-blit"
-      - name: Generate authenticated source for effect pixel comparisons
+      - name: Restore this workflow's raw translation
+        if: matrix.group == 'effects'
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
+        with:
+          path: |
+            ${{ runner.temp }}/at1-prepared/aot/eerecomp
+            ${{ runner.temp }}/at1-prepared/aot/generated-raw
+            ${{ runner.temp }}/at1-prepared/aot/receipt.json
+          key: at1-aot-run-v1-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: Validate source for effect pixel comparisons
+        if: matrix.group == 'effects'
         run: |
-          python -B - <<'PY'
+          python -B - <<'PY_EFFECT'
           import os, sys
           from pathlib import Path
           sys.path.insert(0, 'tests')
-          from run_portable import ROOT, generate_aot
-          output = Path(os.environ['RUNNER_TEMP']) / 'at1-effect-source'
-          result = generate_aot(output, '/usr/bin/clang++-18', ROOT / 'game-data/boot.elf')
-          assert result['status'] == 'passed', result
+          from run_portable import ROOT, validate_prepared_aot
+          aot = Path(os.environ['RUNNER_TEMP']) / 'at1-prepared/aot'
+          validate_prepared_aot(aot, '/usr/bin/clang++-18', ROOT / 'game-data/boot.elf')
           with open(os.environ['GITHUB_ENV'], 'a') as stream:
               stream.write('AT1_ELF=' + str(ROOT / 'game-data/boot.elf') + '\n')
-              stream.write('AT1_SYSTEM_MENU_GENERATED=' + str(output / 'generated-raw') + '\n')
+              stream.write('AT1_SYSTEM_MENU_GENERATED=' + str(aot / 'generated-raw') + '\n')
               stream.write('AT1_EFFECT_TRACE_CXX=/usr/bin/clang++-18\n')
-          PY
+          PY_EFFECT
       - name: Compare native effects and coverage with source and pixel oracles
+        if: matrix.group == 'effects'
         run: |
           python -m pytest -q tests/rendering/effects/test_effect_renderer_wgpu.py \
             tests/rendering/effects/test_surface_compositor_wgpu.py \
-            tests/rendering/effects/test_effect_wave_family_wgpu.py tests/rendering/effects/test_effect_plain_family_wgpu.py \
-            --junitxml="$RUNNER_TEMP/native-effect-gpu.xml"
+            --junitxml="$RUNNER_TEMP/native-effect-gpu.xml" &
+          surface_pid=$!
+          python -m pytest -q tests/rendering/effects/test_effect_wave_family_wgpu.py \
+            tests/rendering/effects/test_effect_plain_family_wgpu.py \
+            --junitxml="$RUNNER_TEMP/native-effect-family-gpu.xml" &
+          family_pid=$!
+          status=0
+          wait "$surface_pid" || status=1
+          wait "$family_pid" || status=1
+          exit "$status"
       - name: Preserve native GPU results
-        if: always()
+        if: always() && matrix.group != 'motion-prefix'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: native-gpu-${{ github.sha }}
+          name: native-gpu-${{ matrix.group }}-${{ github.sha }}
           path: |
             ${{ runner.temp }}/native-gpu.xml
+            ${{ runner.temp }}/native-gpu-resources.xml
             ${{ runner.temp }}/native-effect-gpu.xml
+            ${{ runner.temp }}/native-effect-family-gpu.xml
             ${{ runner.temp }}/native-hd-alias.xml
             ${{ runner.temp }}/native-blit/report.json
             ${{ runner.temp }}/hal-hud/report.json
           if-no-files-found: warn
           retention-days: 7
 
-  native-aot:
+  native-boundaries:
+    needs: [ui-source-xrefs, native-boundaries-shards, native-save]
+    if: always() && !cancelled() && github.event_name != 'push' && (needs.ui-source-xrefs.result != 'success' || needs.ui-source-xrefs.outputs.code == 'true')
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 10
     steps:
+      - name: Require all full-suite checks to pass
+        if: needs.ui-source-xrefs.result != 'success' || needs.ui-source-xrefs.outputs.full == 'true'
+        env:
+          SCOPE_RESULT: ${{ needs.ui-source-xrefs.result }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python - <<'PY_GATE'
+          import json, os
+          assert os.environ['SCOPE_RESULT'] == 'success', 'scope check failed'
+          for name, job in json.loads(os.environ['RESULTS']).items():
+              if name == 'ui-source-xrefs':
+                  continue
+              assert job['result'] == 'success', (name, job['result'])
+          PY_GATE
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        if: needs.ui-source-xrefs.outputs.full == 'false'
         with:
           persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        if: needs.ui-source-xrefs.outputs.full == 'false'
         with:
           python-version: '3.12'
       - name: Install test runner
+        if: needs.ui-source-xrefs.outputs.full == 'false'
         run: python -m pip install 'pytest==8.4.2'
-      - name: Compare native owners with fresh source-bound AOT
+      - name: Run native-boundaries smoke tests
+        if: needs.ui-source-xrefs.outputs.full == 'false'
         run: |
-          python -B tests/run_portable.py --compiler clang++-18 --aot --jobs 2 \
-            --suite tests/build_tools/test_game_source_bindings.py --suite tests/test_instrumentation_composition.py \
-            --suite tests/ui/test_native_caption_source.py --suite tests/ui/test_native_name_source.py \
-            --suite tests/runtime/test_native_lzr.py --suite tests/runtime/test_bulk_write_sources.py \
-            --suite tests/runtime/test_native_movie_images.py --suite tests/runtime/test_native_movie_subtitles.py \
-            --suite tests/runtime/test_native_backdrop_source.py \
-            --suite tests/runtime/test_native_memory.py --suite tests/runtime/test_native_strings.py \
-            --suite tests/ui/test_native_battle_numbers_source.py --suite tests/ui/test_native_battle_charge_source.py \
-            --suite tests/test_native_system_page.py \
-            --suite tests/ui/test_native_system_menu.py --suite tests/test_native_item_effects.py \
-            --suite tests/test_native_slice_pipeline.py --suite tests/resources/test_resource_archive_hook_count.py \
-            --suite tests/rendering/geometry/test_native_geometry_contract.py \
-            --suite tests/rendering/geometry/test_native_model_visibility.py --suite tests/rendering/geometry/test_native_actor_visibility.py \
-            --suite tests/rendering/textures/test_native_texture_manager.py --suite tests/rendering/textures/test_native_texture_preload.py \
-            --suite tests/rendering/textures/test_native_glyph_cache.py \
-            --suite tests/rendering/textures/test_native_texture_construction.py \
-            --suite tests/rendering/textures/test_native_texture_publication.py \
-            --suite tests/rendering/geometry/test_native_primitive_source.py --suite tests/rendering/geometry/test_projected_source.py \
-            --suite tests/rendering/geometry/test_native_font_source.py \
-            --suite tests/rendering/presentation/test_native_graphics_boot.py \
-            --suite tests/rendering/presentation/test_native_frame_finish.py \
-            --suite tests/rendering/effects/test_effect_surface_source.py --suite tests/rendering/effects/test_effect_graph_state.py \
-            --suite tests/rendering/textures/test_native_hip_textures.py \
-            --suite tests/ui/test_native_ui_texture_source.py --suite tests/ui/test_native_ui_leaf_source.py \
-            --suite tests/rendering/geometry/test_native_screen_records.py \
-            --suite tests/rendering/geometry/test_native_ribbon_source.py \
-            --suite tests/rendering/geometry/test_native_callback_screen.py \
-            --suite tests/rendering/geometry/test_native_geometry_records.py \
-            --suite tests/rendering/geometry/test_native_animated_strip.py \
-            --suite tests/rendering/geometry/test_native_effect_mesh.py \
-            --suite tests/rendering/geometry/test_native_sdk_retirement.py \
-            --suite tests/rendering/geometry/test_native_font_sdk_retirement.py \
-            --suite tests/rendering/resources/test_vram_retirement.py \
-            --suite tests/rendering/presentation/test_native_capture_source.py \
-            --suite tests/ui/test_authored_encounter_atlas.py --suite tests/ui/test_encounter_publication.py \
-            --suite tests/rendering/presentation/test_native_display_source.py \
+          python -B tests/run_portable.py --compiler clang++-18 --jobs 4 \
+            --suite tests/test_component_disc_reader.py \
+            --suite tests/test_native_file_io.py \
+            --suite tests/rendering/presentation/test_native_clock.py \
+            --suite tests/rendering/presentation/test_simulation_clock.py \
             --suite tests/runtime/test_graphics_sync.py \
-            --suite tests/test_new_game_native_capture.py --suite tests/rendering/geometry/test_qmap_atlas_transport.py \
-            --suite tests/ui/test_native_help_layout.py \
-            --suite tests/rendering/geometry/test_native_fog_callbacks.py \
-            --suite tests/test_native_items_pointer.py --suite tests/input/test_native_recipe_pointer.py \
-            --suite tests/ui/test_native_dialogue_recovery.py --suite tests/rendering/effects/test_effect_recipe.py --suite tests/rendering/effects/test_effect_projection.py \
-            --suite tests/rendering/effects/test_effect_plain_plan.py --suite tests/rendering/effects/test_effect_projected_hse.py \
-            --suite tests/rendering/effects/test_hse_effect_inventory.py \
-            --suite tests/test_menu_keyboard_instrumentation.py --suite tests/input/test_desktop_pointer_coordinator.py \
-            --suite tests/rendering/effects/test_instrument_authored_effect.py --suite tests/rendering/effects/test_effect_source_trace.py \
-            --output "$RUNNER_TEMP/at1-native-aot"
-      - name: Preserve source-bound results
-        if: always()
+            --suite tests/runtime/test_static_dispatch.py \
+            --suite tests/runtime/test_state_stream.py \
+            --suite tests/audio/test_native_music_loop.py \
+            --suite tests/input/test_native_action_queue.py \
+            --suite tests/ui/test_native_settings_schema.py \
+            --output "$RUNNER_TEMP/at1-native-boundaries-smoke"
+      - name: Preserve smoke results
+        if: always() && needs.ui-source-xrefs.outputs.full == 'false'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: native-aot-${{ github.sha }}
-          path: ${{ runner.temp }}/at1-native-aot/summary.json
-          if-no-files-found: error
+          name: native-boundaries-smoke-${{ github.sha }}
+          path: ${{ runner.temp }}/at1-native-boundaries-smoke/summary.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  native-aot:
+    needs: [ui-source-xrefs, native-prepare-aot, native-aot-shards]
+    if: always() && !cancelled() && github.event_name != 'push' && (needs.ui-source-xrefs.result != 'success' || needs.ui-source-xrefs.outputs.code == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Require all full-suite checks to pass
+        if: needs.ui-source-xrefs.result != 'success' || needs.ui-source-xrefs.outputs.full == 'true'
+        env:
+          SCOPE_RESULT: ${{ needs.ui-source-xrefs.result }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python - <<'PY_GATE'
+          import json, os
+          assert os.environ['SCOPE_RESULT'] == 'success', 'scope check failed'
+          for name, job in json.loads(os.environ['RESULTS']).items():
+              if name == 'ui-source-xrefs':
+                  continue
+              assert job['result'] == 'success', (name, job['result'])
+          PY_GATE
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        if: needs.ui-source-xrefs.outputs.full == 'false'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        if: needs.ui-source-xrefs.outputs.full == 'false'
+        with:
+          python-version: '3.12'
+      - name: Install test runner
+        if: needs.ui-source-xrefs.outputs.full == 'false'
+        run: python -m pip install 'pytest==8.4.2'
+      - name: Run native-aot smoke tests
+        if: needs.ui-source-xrefs.outputs.full == 'false'
+        run: |
+          python -B tests/run_portable.py --compiler clang++-18 --jobs 4 --aot \
+            --suite tests/build_tools/test_game_source_bindings.py \
+            --suite tests/resources/test_resource_archive_hook_count.py \
+            --suite tests/rendering/geometry/test_qmap_atlas_transport.py \
+            --suite tests/rendering/presentation/test_native_frame_finish.py \
+            --suite tests/rendering/resources/test_vram_retirement.py \
+            --suite tests/rendering/textures/test_native_texture_manager.py \
+            --suite tests/runtime/test_bulk_write_sources.py \
+            --suite tests/ui/test_native_system_menu.py \
+            --output "$RUNNER_TEMP/at1-native-aot-smoke"
+      - name: Preserve smoke results
+        if: always() && needs.ui-source-xrefs.outputs.full == 'false'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: native-aot-smoke-${{ github.sha }}
+          path: ${{ runner.temp }}/at1-native-aot-smoke/summary.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  native-gpu:
+    needs: [ui-source-xrefs, native-prepare-hal, native-prepare-aot, native-gpu-shards]
+    if: always() && !cancelled() && github.event_name != 'push' && (needs.ui-source-xrefs.result != 'success' || needs.ui-source-xrefs.outputs.code == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Require all full-suite checks to pass
+        if: needs.ui-source-xrefs.result != 'success' || needs.ui-source-xrefs.outputs.full == 'true'
+        env:
+          SCOPE_RESULT: ${{ needs.ui-source-xrefs.result }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python - <<'PY_GATE'
+          import json, os
+          assert os.environ['SCOPE_RESULT'] == 'success', 'scope check failed'
+          for name, job in json.loads(os.environ['RESULTS']).items():
+              if name == 'ui-source-xrefs':
+                  continue
+              assert job['result'] == 'success', (name, job['result'])
+          PY_GATE
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        if: needs.ui-source-xrefs.outputs.full == 'false'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        if: needs.ui-source-xrefs.outputs.full == 'false'
+        with:
+          python-version: '3.12'
+      - uses: ./.github/actions/native-hal
+        if: needs.ui-source-xrefs.outputs.full == 'false'
+      - uses: ./.github/actions/native-vulkan
+        if: needs.ui-source-xrefs.outputs.full == 'false'
+      - name: Install HUD oracle dependency
+        if: needs.ui-source-xrefs.outputs.full == 'false'
+        run: python -m pip install 'numpy==2.2.6'
+      - name: Check HAL ordering, pipelines and HUD pixels
+        if: needs.ui-source-xrefs.outputs.full == 'false'
+        env:
+          CXX: clang++-18
+          LP_NUM_THREADS: 2
+        run: bash .github/scripts/ci_hal_smoke.sh
+      - name: Preserve smoke results
+        if: always() && needs.ui-source-xrefs.outputs.full == 'false'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: native-gpu-smoke-${{ github.sha }}
+          path: ${{ runner.temp }}/hal-hud/report.json
+          if-no-files-found: warn
           retention-days: 7

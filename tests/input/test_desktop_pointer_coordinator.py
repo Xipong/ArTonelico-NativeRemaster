@@ -3,6 +3,7 @@ Native renderer/audio endpoints remain explicit fixture boundaries; no game laun
 """
 from __future__ import annotations
 import ast
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import importlib.util
 import os
@@ -100,8 +101,10 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path,d
         with pytest.raises(ValueError): menu_keyboard.transform_unit(name,(out/name).read_text())
     runtime=ROOT/'upstream/runtime'
     inc=['-I'+str(ROOT/'upstream/runtime/host'),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(runtime/'runtime/include'),'-I'+str(runtime/'host')]
-    checked([cxx,'-std=c++20','-fsyntax-only',*inc,'-I'+str(out),
-             *[out/n for n in dict.fromkeys([*pointer.UNIT_SHA256,*dialogue.UNIT_SHA256,*menu_keyboard.UNIT_SHA256])]])
+    checked_units = [out/n for n in dict.fromkeys([*pointer.UNIT_SHA256,*dialogue.UNIT_SHA256,*menu_keyboard.UNIT_SHA256])]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(lambda unit: checked([cxx,'-std=c++20','-fsyntax-only',*inc,'-I'+str(out),unit]),
+                      checked_units))
     old=load('desktop_dialogue_fixture',ROOT/'tests/input/test_native_dialogue_pointer.py')
     craft=load('desktop_menu_fixture',ROOT/'tests/input/test_native_crafting_pointer.py')
     evd=load('desktop_evd_fixture',ROOT/'tests/input/test_native_pointer.py')
@@ -457,9 +460,18 @@ void unit_00B4(Cpu&c,std::uint32_t entry,std::uint32_t){
     image=bytearray(32*1024*1024);image[0x100000:0x100000+9938616]=data[0x1000:0x1000+9938616]
     ramfile=tmp_path/'ram.bin';ramfile.write_bytes(image)
     binary=tmp_path/'coordinator'
-    checked([cxx,'-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-unused-parameter','-pthread',*inc,
-             *[ROOT/'native'/n for n in ['at1_pointer.cpp','at1_pointer_runtime.cpp','at1_crafting_pointer.cpp','at1_dialogue_pointer.cpp','at1_recipe_pointer.cpp','at1_items_pointer.cpp','at1_items_categories.cpp','at1_items_confirmation.cpp','at1_items_target.cpp','at1_shop_pointer.cpp','at1_battle_pointer.cpp','at1_input_prompts.cpp','at1_desktop_pointer.cpp','at1_system_menu.cpp','at1_widescreen.cpp']],
-             cpp,slices,'-o',binary])
+    flags = ['-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-unused-parameter','-pthread',*inc]
+    sources = [*[ROOT/'native'/n for n in ['at1_pointer.cpp','at1_pointer_runtime.cpp','at1_crafting_pointer.cpp','at1_dialogue_pointer.cpp','at1_recipe_pointer.cpp','at1_items_pointer.cpp','at1_items_categories.cpp','at1_items_confirmation.cpp','at1_items_target.cpp','at1_shop_pointer.cpp','at1_battle_pointer.cpp','at1_input_prompts.cpp','at1_desktop_pointer.cpp','at1_system_menu.cpp','at1_widescreen.cpp']],
+               cpp, slices]
+
+    def compile_source(src):
+        obj = tmp_path / (src.stem + '.o')
+        checked([cxx, *flags, '-c', src, '-o', obj])
+        return obj
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        objects = list(pool.map(compile_source, sources))
+    checked([cxx, '-pthread', *objects, '-o', binary])
     assert 'unified desktop coordinator PASS' in checked([binary,ramfile])
     assert 'dialogue side ACK PASS' in checked([binary,ramfile,'dialogue-side'])
     assert 'source field input PASS' in checked([binary,ramfile,'field'])

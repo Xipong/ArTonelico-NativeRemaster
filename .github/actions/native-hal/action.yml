@@ -1,0 +1,63 @@
+name: Prepare the source-bound Linux HAL and Vulkan dependencies
+description: Prepare the source-bound Linux HAL and Vulkan dependencies
+outputs:
+  sdk-key:
+    description: Cache key for the source-bound HAL SDK
+    value: ${{ steps.keys.outputs.sdk }}
+  apt-key:
+    description: Cache key for unpacked Vulkan dependencies
+    value: ${{ steps.keys.outputs.apt }}
+runs:
+  using: composite
+  steps:
+    - name: Resolve image-specific dependency identities
+      id: keys
+      env:
+        HAL_SOURCE: ${{ hashFiles('native/hal/**', 'tools/build_wgpu_hal.py', 'tools/build_workspace.py', '.github/scripts/ci_hal_sdk.py') }}
+      shell: bash
+      run: |
+        echo "sdk=at1-hal-sdk-v2-${ImageOS:-ubuntu24}-${ImageVersion:-unknown}-${RUNNER_ARCH}-rust1.93.0-$HAL_SOURCE" >> "$GITHUB_OUTPUT"
+        echo "apt=at1-vulkan-root-v3-${ImageOS:-ubuntu24}-${ImageVersion:-unknown}-${RUNNER_ARCH}" >> "$GITHUB_OUTPUT"
+    - name: Restore pinned HAL outputs
+      id: sdk-cache
+      uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
+      with:
+        path: ${{ runner.temp }}/at1-wgpu
+        key: ${{ steps.keys.outputs.sdk }}
+    - name: Restore unpacked Vulkan dependencies
+      id: apt-cache
+      uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
+      with:
+        path: ${{ runner.temp }}/at1-vulkan-root
+        key: ${{ steps.keys.outputs.apt }}
+    - name: Download and unpack Vulkan dependencies (once)
+      if: steps.apt-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        mkdir -p "$RUNNER_TEMP/at1-debs/partial"
+        args=(-o "Dir::Cache::archives=$RUNNER_TEMP/at1-debs" --no-install-recommends --download-only -y install mesa-vulkan-drivers libx11-dev xvfb xauth)
+        sudo apt-get "${args[@]}" || { sudo apt-get update -qq; sudo apt-get "${args[@]}"; }
+        mkdir -p "$RUNNER_TEMP/at1-vulkan-root"
+        shopt -s nullglob
+        for package in "$RUNNER_TEMP"/at1-debs/*.deb; do
+          dpkg-deb --extract "$package" "$RUNNER_TEMP/at1-vulkan-root"
+        done
+    - name: Build source-bound direct HAL (once)
+      if: steps.sdk-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        # bindgen needs the shared libclang, not the 29 MB development archive.
+        libclang=$(ldconfig -p | awk '/libclang-18\.so/{if(!p)p=$NF} END{print p}')
+        if [[ -z "$libclang" ]]; then
+          sudo apt-get install -y --no-install-recommends libclang-dev || { sudo apt-get update -qq; sudo apt-get install -y --no-install-recommends libclang-dev; }
+          libclang=$(ldconfig -p | awk '/libclang-18\.so/{if(!p)p=$NF} END{print p}')
+        fi
+        test -f "$libclang"
+        export LIBCLANG_PATH="$libclang"
+        rustup toolchain install 1.93.0 --profile minimal
+        rustup default 1.93.0
+        python -B tools/build_wgpu_hal.py --sdk "$RUNNER_TEMP/at1-wgpu" --target-dir "$RUNNER_TEMP/at1-hal-target"
+        python -B .github/scripts/ci_hal_sdk.py "$RUNNER_TEMP/at1-wgpu" --seal
+    - name: Validate cached or freshly built HAL
+      shell: bash
+      run: python -B .github/scripts/ci_hal_sdk.py "$RUNNER_TEMP/at1-wgpu"
