@@ -89,6 +89,9 @@ override RND: f32 = 0.0;  // BMODE 1: the exact blend rounding offset, in channe
 override DEPTH_ONLY: bool = false;  // the second draw of a shape whose depth write depends on its alpha test: depth only, discards what failed
 override STORAGE_DEPTH: bool = false; // ordered read-only depth for authoritative sprite lists
 override FUSED_AFAIL: bool = false; // one native MRT draw, with previous planes at this primitive's frontier
+// The resident World Field admission proves the stock, decoded MODULATE/RGBA
+// family with an active alpha test and a plain or World sprite chart.
+override WORLD_FIELD_MATERIAL: bool = false;
 override HARDWARE_Z: bool = false; // use the ordered attachment compare instead of sampling a previous R32Uint snapshot
 
 const STRIDE: u32 = 60u;
@@ -962,7 +965,7 @@ fn native_decoded_linear(level: u32,uv: vec2f,size: vec2i,mode: vec2u,mn: vec2u,
     let extent=vec2i(textureDimensions(decoded_tex,mip));
     let region=mode==vec2u(2);
     let valid_region=all(select(vec2<bool>(true),select(vec2<bool>(false),mx<vec2u(size),mn<=mx),region));
-    if(!exact && all(mode<vec2u(3)) && valid_region && all(extent==size)) {
+    if(!WORLD_FIELD_MATERIAL && !exact && all(mode<vec2u(3)) && valid_region && all(extent==size)) {
         // A region-clamp axis can use one filtered fetch once both neighbors
         // are guaranteed to remain inside its authored texel-center range.
         let position=clamp(uv,select(vec2f(-1e30),vec2f(mn)+0.5,region),
@@ -1191,7 +1194,7 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
     // fractional vertex alpha across a GS material's coverage threshold.
     let alpha_bias = select(0.001, 0.0, (in.si & TRUNCATE_TEST_ALPHA) != 0u);
     var a = i32(in.col.w + alpha_bias);
-    if ((flags & F_TME) != 0u) {
+    if (WORLD_FIELD_MATERIAL || (flags & F_TME) != 0u) {
         let tw = setups[b + 15u] & 0xFFu;
         let th = setups[b + 15u] >> 8u;
         var u: f32;
@@ -1217,7 +1220,7 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
         let sh = i32(1u << th);
         let tex = load_tex(b);
         let source = setups[b + 41u];
-        if ((source & 32u) != 0u) {
+        if (!WORLD_FIELD_MATERIAL && (source & 32u) != 0u) {
             // Stock 1:1 sprites such as the title's 640x32 upload strips use
             // half-texel endpoints. Native subpixels past the last GS sample
             // must stay on its texel, not wrap into row zero or an atlas neighbour.
@@ -1230,7 +1233,7 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
         }
         let linear = (flags & F_BILINEAR) != 0u;
         let direct_color = tex.tpsm == 0u || tex.tpsm == 1u || tex.tpsm == 2u || tex.tpsm == 0x0Au;
-        let material = (in.si & MATERIAL_AF) != 0u && (source & ~1048576u) == 0u && linear &&
+        let material = !WORLD_FIELD_MATERIAL && (in.si & MATERIAL_AF) != 0u && (source & ~1048576u) == 0u && linear &&
                        (flags & F_ZTE) != 0u && ((modes >> 8u) & 2u) != 0u && (PC_SCENE_RGBA8 || direct_color);
         var dx = vec2<f32>(0.0);
         var dy = vec2<f32>(0.0);
@@ -1250,9 +1253,10 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
         }
         var t: vec4<f32>;
         // Preserve the material's discrete coverage decision at threshold.
-        let exact_texel_filter=source_texture_has_alpha_test(b);
+        let exact_texel_filter=WORLD_FIELD_MATERIAL || source_texture_has_alpha_test(b);
         let mip=native_mip_pick(b,select(in.st.z,1.0,(flags&F_FST)!=0u),linear);
-        if (!PC_SCENE_RGBA8 && setups[b+52u]!=0u && (mip.level!=0u || mip.fraction!=0.0 || (source&4096u)==0u)) {
+        if ((WORLD_FIELD_MATERIAL || !PC_SCENE_RGBA8) && setups[b+52u]!=0u &&
+            (WORLD_FIELD_MATERIAL || mip.level!=0u || mip.fraction!=0.0 || (source&4096u)==0u)) {
             let uv=vec2f(u,vv);
             let size=vec2i(sw,sh);
             let mode=vec2u(mu,mv);
@@ -1263,9 +1267,9 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
                 let next=native_mip_sample(mip.level+1u,uv,size,mode,mn,mx,mip.linear,(flags&F_FST)!=0u,exact_texel_filter);
                 t=pc_round_sample(t+(next-t)*mip.fraction);
             }
-        } else if ((source & 4096u) != 0u) {
+        } else if (!WORLD_FIELD_MATERIAL && (source & 4096u) != 0u) {
             t=native_surface_sample(tex,b,vec2f(u,vv),vec2i(sw,sh),vec2u(mu,mv),vec2u(minu,minv),vec2u(maxu,maxv),mip.linear);
-        } else if ((source & 8u) != 0u) {
+        } else if (!WORLD_FIELD_MATERIAL && (source & 8u) != 0u) {
             // CPU admission proves point UVs with only an exact translation.
             // The snapshot has the exact target extent: keep its native sample,
             // rather than quantizing through a logical GS texel coordinate.
@@ -1287,7 +1291,7 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
                 let bottom = c01 + (c11-c01)*f.x;
                 t = floor(clamp(top+(bottom-top)*f.y+vec4<f32>(0.5),vec4<f32>(0.0),vec4<f32>(255.0)));
             }
-        } else if ((source & 16u) != 0u) {
+        } else if (!WORLD_FIELD_MATERIAL && (source & 16u) != 0u) {
             let phase = vec2<f32>(bitcast<f32>(setups[b+44u]),bitcast<f32>(setups[b+45u]));
             let uv = vec2<f32>(u,vv)-phase;
             let size = vec2<i32>(sw,sh);
@@ -1299,7 +1303,7 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
             } else {
                 t = pc_round_sample(native_decoded_linear(0u,uv,size,mode,mn,mx,true));
             }
-        } else if (PC_SCENE_RGBA8) {
+        } else if (!WORLD_FIELD_MATERIAL && PC_SCENE_RGBA8) {
             let format=setups[b+59u];
             if (material && (format&256u)==0u) {
                 t = pc_hd_material(b, vec2<f32>(u,vv), dx, dy);
@@ -1308,13 +1312,14 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
             }
         } else if ((flags & F_BILINEAR) == 0u) {
             var xy = vec2<i32>(floor(vec2<f32>(u, vv)));
-            if ((source & 64u) != 0u) {
+            if (!WORLD_FIELD_MATERIAL && (source & 64u) != 0u) {
                 xy = indexed_composite_cell(in.pos.xy, b);
             }
             if ((source & 4u) != 0u) {
                 let bounds = vec2<u32>(setups[b + 42u], setups[b + 43u]);
-                let low=select(vec2i(bounds & vec2u(65535u)),vec2i(in.world_uv_bounds.xy),(source&262144u)!=0u);
-                let high=select(vec2i(bounds >> vec2u(16u)),vec2i(in.world_uv_bounds.zw),(source&262144u)!=0u);
+                let world_bounds=WORLD_FIELD_MATERIAL || (source&262144u)!=0u;
+                let low=select(vec2i(bounds & vec2u(65535u)),vec2i(in.world_uv_bounds.xy),world_bounds);
+                let high=select(vec2i(bounds >> vec2u(16u)),vec2i(in.world_uv_bounds.zw),world_bounds);
                 xy = clamp(xy,low,high);
             }
             let x = u32(wrap_coord(xy.x, sw, mu, minu, maxu));
@@ -1342,8 +1347,8 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
         let tg = i32(t.y);
         let tb = i32(t.z);
         let ta = i32(t.w);
-        let tcc = (flags & F_TCC) != 0u;
-        switch ((modes >> 20u) & 3u) {
+        let tcc = WORLD_FIELD_MATERIAL || (flags & F_TCC) != 0u;
+        switch select((modes >> 20u) & 3u,0u,WORLD_FIELD_MATERIAL) {
             case 0u {
                 r = clamp((tr * r) >> 7u, 0, 255);
                 g = clamp((tg * g) >> 7u, 0, 255);

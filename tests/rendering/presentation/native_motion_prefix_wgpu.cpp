@@ -268,10 +268,12 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
     const auto field_texture=make_sampled_texture(g_device,At1HalTextureFormat_RGBA8Unorm,1,1,1);
     const std::array field_texel{0x80808080u};
     upload_sampled_texture(g_queue,field_texture->texture,0,1,1,field_texel);
-    const auto sprite_texture=make_sampled_texture(g_device,At1HalTextureFormat_RGBA8Unorm,4,2,1);
+    const auto sprite_texture=make_sampled_texture(g_device,At1HalTextureFormat_RGBA8Unorm,4,2,2);
     const std::array samples{0x00101080u,0x20401080u,0x40804010u,0x80902040u,
                              0x20008090u,0x60001070u,0x80206010u,0x80607080u};
+    const std::array mip_samples{0x80e01024u,0x28a02090u};
     upload_sampled_texture(g_queue,sprite_texture->texture,0,4,2,samples);
+    upload_sampled_texture(g_queue,sprite_texture->texture,1,2,1,mip_samples);
     const auto stamp=[&](unsigned id,unsigned depth,unsigned color,unsigned compare,unsigned format,
             bool blend=false,std::optional<unsigned> field_ref=std::nullopt,bool opposite=false,unsigned strips=0,bool sprite=false) {
         auto node=std::make_shared<live::WorldInstance>();
@@ -1245,8 +1247,14 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         return stamp(id,depth,(alpha<<24)|0x00808080u,2,0x3a,true,aref,reversed,0,true);
     };
     auto first_sprite=sprite(800,20,128,0,false);
+    first_sprite->material->setup[0]&=~16384u; // Point filtering with the sprite chart bounds.
+    first_sprite->material->buffer=resident_world_material(first_sprite->material->setup);
     add(first_sprite);
-    add(sprite(801,30,96,64,true));
+    auto mip_sprite=sprite(801,30,96,64,true);
+    // Fixed LOD 1, with linear selection inside the chosen mip.
+    mip_sprite->material->setup[52]=(16u<<16u)|(4u<<5u)|(1u<<1u)|1u;
+    mip_sprite->material->buffer=resident_world_material(mip_sprite->material->setup);
+    add(mip_sprite);
     add(sprite(802,25,64,64,false));
     auto ordinary_sprite=sprite(803,30,112,64,false);
     ordinary_sprite->material->setup[41]=0u;

@@ -844,7 +844,12 @@ At1HalRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_o
         fs.entryPoint=sv(gather ? "fs_field_capture" :
             commit ? (color ? "fs_field_write_color" : "fs_field_write_depth") :
             (color ? "fs_field_color" : "fs_field_depth"));
-        fs.constantCount=0; fs.constants=nullptr;
+        // record_world_instance admits only the material contract of this variant.
+        auto field_material=AT1_HAL_CONSTANT_ENTRY_INIT;
+        field_material.key=sv("WORLD_FIELD_MATERIAL");
+        field_material.value=1.0;
+        fs.constantCount=world_gather ? 1u : 0u;
+        fs.constants=world_gather ? &field_material : nullptr;
         d.layout=world_gather ? g_gpu.world_field_pl : commit ? g_gpu.field_write_pl : g_gpu.field_pl;
         d.vertex.entryPoint=sv(world_gather ? "vs_world_field" : gather ? "vs_field" :
             commit ? "vs_field_write" : "vs_field_resolve");
@@ -6901,8 +6906,8 @@ bool world_field_family(const std::uint32_t *s) {
 }
 
 bool field_capture_material(const Look &look,const std::uint32_t *s) {
-    // Shading flags (texture, coordinates, filtering, texture alpha, fog)
-    // are evaluated by the ordinary shader during gather. The fold is an
+    // The gather evaluates the authored coordinates, filtering, texture
+    // alpha and fog before its ordered color/depth fold. The fold is an
     // explicit CT24 source-over equation with GEQUAL 16-bit Z and
     // GEQUAL/FB_ONLY alpha. The gather stores the per-shape alpha reference.
     constexpr unsigned required=0x0a48u, source_flags=0xe016u;
