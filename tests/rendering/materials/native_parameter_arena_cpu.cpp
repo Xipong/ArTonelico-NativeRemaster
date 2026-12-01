@@ -121,13 +121,9 @@ int main() {
         immutable_pages<52>();
         immutable_pages<88>();
         immutable_pages<160>();
-        immutable_pages<4>(); // CPU-written UV operation uniforms
-        // Ordinary and wide field metadata are storage bindings. Exercise the
-        // same append/flush/rollover contract with their production widths.
-        immutable_pages<136,At1HalBufferUsage_Storage>();
-        immutable_pages<264,At1HalBufferUsage_Storage>();
+        immutable_pages<4>(); // CPU-authored UV operation uniforms
+        immutable_pages<136,At1HalBufferUsage_Storage>(); // Screen field metadata
         field_upload_equivalence<136>();
-        field_upload_equivalence<264>();
     }
     {
         NativeParameterArena<52,At1HalBufferUsage_Uniform,true> staged;

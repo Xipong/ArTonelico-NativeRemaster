@@ -269,6 +269,8 @@ typedef enum At1HalFeatureName {
     At1HalFeatureName_DualSourceBlending = 0x00000011,
     At1HalFeatureName_PrimitiveIndex = 0x00000015,
     At1HalFeatureName_TimestampQueryInsideEncoders = 0x00030024,
+    At1HalFeatureName_IndirectFirstInstance = 0x00030025,
+    At1HalFeatureName_MultiDrawIndirectCount = 0x00030026,
     At1HalFeatureName_Force32 = 0x7FFFFFFF
 } At1HalFeatureName;
 
@@ -1568,6 +1570,12 @@ void at1HalQueueRelease(At1HalQueue queue);
 void at1HalRenderPassDraw(At1HalRenderPass renderPassEncoder, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance);
 /* Apply the pending state and record this draw under the same encoder lease. */
 void at1HalRenderPassDrawWithState(At1HalRenderPass pass, At1HalRenderDrawState const * state, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance);
+/* Trusted GPU-generated non-indexed arguments: four uint32_t words per draw.
+ * All arguments must reference the bound streams. A nonzero firstInstance
+ * requires IndirectFirstInstance. Count draws require MultiDrawIndirectCount.
+ * The encoder retains and transitions both buffers; no CPU readback. */
+void at1HalRenderPassDrawIndirectWithState(At1HalRenderPass pass, At1HalRenderDrawState const * state, At1HalBuffer arguments, uint64_t offset, uint32_t drawCount);
+void at1HalRenderPassDrawIndirectCountWithState(At1HalRenderPass pass, At1HalRenderDrawState const * state, At1HalBuffer arguments, uint64_t offset, At1HalBuffer count, uint64_t countOffset, uint32_t maxDrawCount);
 void at1HalRenderPassEnd(At1HalRenderPass renderPassEncoder);
 void at1HalRenderPassSetBindGroup(At1HalRenderPass renderPassEncoder, uint32_t groupIndex, At1HalBindGroup group, size_t dynamicOffsetCount, uint32_t const * dynamicOffsets);
 void at1HalRenderPassSetBlendConstant(At1HalRenderPass renderPassEncoder, At1HalColor const * color);

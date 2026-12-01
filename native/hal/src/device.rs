@@ -166,6 +166,8 @@ fn feature(name: u32) -> Option<wgt::Features> {
         At1HalFeatureName_TextureCompressionBC => wgt::Features::TEXTURE_COMPRESSION_BC,
         At1HalFeatureName_DualSourceBlending => wgt::Features::DUAL_SOURCE_BLENDING,
         At1HalFeatureName_PrimitiveIndex => wgt::Features::PRIMITIVE_INDEX,
+        At1HalFeatureName_IndirectFirstInstance => wgt::Features::INDIRECT_FIRST_INSTANCE,
+        At1HalFeatureName_MultiDrawIndirectCount => wgt::Features::MULTI_DRAW_INDIRECT_COUNT,
         At1HalFeatureName_TimestampQueryInsideEncoders => {
             wgt::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
         }
@@ -317,6 +319,10 @@ pub unsafe extern "C" fn at1HalOpenDevice(
             _ => err = Some(format!("unsupported required feature {f}")),
         }
     }
+    // Native scene command generation uses these capabilities on hardware
+    // that exposes them. The public C ABI still validates explicit requests.
+    required |= adapter.features & (wgt::Features::INDIRECT_FIRST_INSTANCE |
+        wgt::Features::MULTI_DRAW_INDIRECT_COUNT);
     let timing = queue_timing::requested();
     if timing {
         if adapter.features.contains(queue_timing::FEATURES) {

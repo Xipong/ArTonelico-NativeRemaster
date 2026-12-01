@@ -22,7 +22,7 @@ def world_pso_probe(tmp_path_factory):
     ranges = [
         ("At1HalStringView sv(", "bool scene_overbright_source_over("),
         ("struct Gpu {", "At1HalBuffer make_buffer("),
-        ("At1HalBlendFactor factor_of(", "At1HalBindGroupLayout make_layout("),
+        ("At1HalBlendFactor factor_of(", "At1HalBlendFactor pc_factor("),
         ("static bool warm_pipeline_key(", "static bool init_scene("),
     ]
     (work / "world_pso_warmup_production.inc").write_text(
