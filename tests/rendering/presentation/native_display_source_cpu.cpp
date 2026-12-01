@@ -1,4 +1,5 @@
 #include "at1_display_source.hpp"
+#include "at1_ui_texture_source.hpp"
 #include "ps2/mmi.hpp"
 #include <algorithm>
 #include <array>
@@ -47,13 +48,11 @@ void slow_st8(unsigned at,std::uint8_t value) { slow_st64(at,value); }
 void slow_ld128(unsigned,Reg128&) { throw std::runtime_error("unexpected MMIO vector read"); }
 void slow_st128(unsigned,const Reg128&) { throw std::runtime_error("unexpected MMIO vector write"); }
 }
-namespace proof {
-using namespace ps2;
-constexpr unsigned kMaxDepth=64;
-void set32(Reg128 &reg,unsigned value) { reg.sd[0]=std::int32_t(value); }
+namespace ps2 {
 bool preempt(Cpu&) { throw std::runtime_error("unexpected source preemption"); }
 void breakpoint(Cpu&,unsigned) { throw std::runtime_error("unexpected source arithmetic trap"); }
 }
+namespace proof { using namespace ps2; }
 #include "native_display_source_oracle.inc"
 namespace proof {
 void leaf(Cpu &c,unsigned unit,unsigned entry) {
@@ -217,6 +216,15 @@ void descriptors() {
         check((ld64(descriptor(2)+32)&0x3fffu)==(bank2 ? 27u : 13u)*32u &&
               (ld64(descriptor(3)+32)&0x3fffu)==(bank3 ? 27u : 13u)*32u,
               "original descriptor oracle selected the wrong physical bank");
+        for(const auto index:{2u,3u}) {
+            const auto tex0=ld64(descriptor(index)+32);
+            const auto selected=at1_ui_texture_source::capture(index,tex0);
+            check(selected && selected.surface==resources->colors[index==2 ? bank2 : bank3].value &&
+                  !selected.image && !selected.palette,
+                  "source sprite selected a packed image instead of the authored display surface");
+            check(!at1_ui_texture_source::capture(index,tex0^1u),
+                  "changed descriptor witness borrowed an authored display surface");
+        }
     }
     change_counter_between_descriptors=false;
     const std::array selected{at1_display_source::texture_descriptor(2),at1_display_source::texture_descriptor(3)};

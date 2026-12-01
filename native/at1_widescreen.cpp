@@ -1443,7 +1443,7 @@ void Patch::hud_panel_store(const Cpu &c,std::uint32_t sprite,std::uint32_t addr
     // Calls outside a HUD family still own their material. Publish the exact
     // completed sprite; a later portrait/party owner can replace these lanes
     // with its stronger invocation ticket while retaining the same resource.
-    if (!pg::active && texture.image && address==source_packet+64 && ld64(address)==original) {
+    if (!pg::active && texture && address==source_packet+64 && ld64(address)==original) {
         hp::SpritePacket bytes{};
         const auto offset=source_packet-kScratchpadBase;
         std::memcpy(bytes.data(),scratch_bytes(offset,bytes.size()),bytes.size());

@@ -1,4 +1,5 @@
 #pragma once
+#include "at1_display_source.hpp"
 #include "at1_hud_packets.hpp"
 #include "at1_texture_manager.hpp"
 #include "at1_window_ui.hpp"
@@ -34,6 +35,8 @@ inline ::at1::hud_packets::TextureSource capture(std::uint32_t index,std::uint64
     if (index>(kRamSize-first-stride)/stride || !source_matches(writer)) return {};
     const auto descriptor=first+stride*index;
     if (ld64(descriptor+32)!=tex0) return {};
+    if (index==2 || index==3)
+        return {tex0,{}, {},at1_display_source::texture_descriptor(index).value};
     return {tex0,{descriptor,0,0},at1_texture_manager::palette_source(descriptor,tex0)};
 }
 inline void stage_sprite(const Cpu &c,std::uint32_t packet,std::uint32_t index,Writer writer) noexcept {
@@ -43,7 +46,7 @@ inline void stage_sprite(const Cpu &c,std::uint32_t packet,std::uint32_t index,W
         (packet&15) || packet%hud::bank_bytes>hud::bank_bytes-80 ||
         ld64(packet)!=hud::burst_fill_tag || ld64(packet+8)!=hud::burst_fill_regs || ld64(packet+16)!=0x156) return;
     const auto texture=capture(index,ld64(packet+24),writer);
-    if (!texture.image) return;
+    if (!texture) return;
     const auto offset=packet-kScratchpadBase;
     hud::SpritePacket bytes{};
     std::memcpy(bytes.data(),scratch_bytes(offset,bytes.size()),bytes.size());

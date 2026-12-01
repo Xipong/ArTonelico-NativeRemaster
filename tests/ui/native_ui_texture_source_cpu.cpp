@@ -32,7 +32,8 @@ using namespace ps2;
 namespace hud=at1::hud_packets;
 namespace packets=at1::native_packets;
 using Writer=at1_ui_texture_source::Writer;
-constexpr unsigned index=25,descriptor=0xadeae0+320*index,sprite=0x480000,context=0x150000,stack=0x180000;
+constexpr unsigned sprite=0x480000,context=0x150000,stack=0x180000;
+unsigned index=25,descriptor=0xadeae0+320*index;
 unsigned checks{};
 void check(bool value,const char *why) {++checks;if(!value)throw std::runtime_error(why);}
 std::uint64_t frame() {return 42;}
@@ -65,14 +66,17 @@ void unit_0005(Cpu &c,unsigned entry,unsigned) {
 /* RETAIL_AUTHORS */
 
 std::array<std::uint8_t,0x120f24-0x113e98> source_code{};
+std::array<std::uint8_t,0x10d3b4-0x10d1ec> display_code{};
 std::uint64_t tex0(unsigned relocation=0) {
     return (0x123u+relocation)|(1ull<<14)|(0x13ull<<20)|(5ull<<26)|(5ull<<30)|
         (1ull<<34)|(std::uint64_t(0x700+relocation)<<37)|(1ull<<55)|(2ull<<56)|(1ull<<61);
 }
-Cpu prepare(unsigned variant,unsigned relocation=0,Writer writer=Writer::sprite,unsigned mirror=0) {
+Cpu prepare(unsigned variant,unsigned relocation=0,Writer writer=Writer::sprite,unsigned mirror=0,unsigned selected_index=25) {
     std::memset(g_ram,0,kRamSize);std::memset(g_spr,0xa5,kScratchpadSize);
     std::memcpy(g_ram+0x113e98,source_code.data(),source_code.size());
+    std::memcpy(g_ram+0x10d1ec,display_code.data(),display_code.size());
     source_memory_revision::replace_ram(g_ram);scratch_revision::invalidate();
+    at1_display_source::owner.reset();index=selected_index;descriptor=0xadeae0+320*index;
     hud::reset();hud::enabled=true;hud::frame_provider=frame;
     at1::window_ui::publish_display({1280,720,2560,1440,7});
     st16(sprite,index);st16(sprite+2,3);st16(sprite+4,5);st16(sprite+6,10);st16(sprite+8,12);
@@ -231,6 +235,40 @@ void tiled_case(unsigned variant) {
     c=prepare(variant,0,Writer::tiled);st32(0x1204cc,ld32(0x1204cc)^1);execute(observed_tiled,c);
     check(!seal_tiles(variant).claims.count,"tiled source code mutation retained its cold proof");
 }
+void surface_case(Writer writer,unsigned selected_index,unsigned bank) {
+    const auto i=static_cast<unsigned>(writer);
+    auto c=prepare(2,0,writer,0,selected_index);execute(originals[i],c);const Result control(c);
+    c=prepare(2,0,writer,0,selected_index);
+    // The independently checked display author supplies the selected object.
+    // Here the real sprite author must carry it through its packet and queue.
+    auto &owner=at1_display_source::owner;
+    const auto resources=owner.initialize(0xade9c0,scene_source::world_epoch.load(),{640,448},{640,448,true,false});
+    owner.bind_texture_color(selected_index-2,bank);
+    execute(observers[i],c);control.same(c);
+    const auto issued=seal(2);
+    check(issued.claims.count==2,"surface-only source sprite lost its authored endpoints");
+    const auto selected=issued.claims.vertices[0].texture;
+    check(selected && selected.surface==resources->colors[bank].value && !selected.image && !selected.palette,
+          "sprite acquired image or palette ownership for a selected display surface");
+    packets::Message message{};message.qwc=5;message.hud=issued.claims;
+    packets::TrailerBuffer encoded{};const auto wire=packets::encode_metadata(message,encoded);
+    owner.bind_texture_color(selected_index-2,bank^1u);
+    owner.initialize(0xade9c0,scene_source::world_epoch.load(),{640,448},{640,448,true,false});
+    st64(descriptor+32,tex0(0x100));
+    std::memset(g_spr,0x5a,kScratchpadSize);scratch_revision::invalidate();
+    packets::Message received{};
+    check(packets::decode_metadata(5,wire,received) && hud::accept(received.hud,80),
+          "queued surface material was refused after source reuse");
+    hud::Walker walker(issued.bytes.data(),received.hud);
+    walker.begin_tag(issued.bytes.data(),5,hud::burst_fill_tag,hud::burst_fill_regs);
+    std::uint64_t first{},last{};std::memcpy(&first,issued.bytes.data()+48,8);std::memcpy(&last,issued.bytes.data()+64,8);
+    check(!walker.endpoint(issued.bytes.data()+48,first,true),"surface sprite completed at its first endpoint");
+    const auto pair=walker.endpoint(issued.bytes.data()+64,last,false);
+    check(pair && pair->first.texture==selected && pair->second.texture==selected,
+          "queued sprite selected another surface after descriptor/lifetime reuse");
+    {hud::Scope scope(&*pair);check(hud::active_source && hud::active_source->first.texture.surface==selected.surface,
+                                  "surface-only source did not reach the primitive consumer");}
+}
 void invalidation() {
     for(const auto writer:{Writer::sprite,Writer::stretched,Writer::mirrored,Writer::burst}) {
         const auto i=static_cast<unsigned>(writer),pc=at1_ui_texture_source::sources[i].first+4;
@@ -248,10 +286,14 @@ int main(int argc,char **argv) {
         check(argc==2,"retail ELF path required");std::ifstream input(argv[1],std::ios::binary);
         input.seekg(0x113e98-0xff000);input.read(reinterpret_cast<char*>(source_code.data()),source_code.size());
         check(input.good(),"retail code read failed");
+        input.seekg(0x10d1ec-0xff000);input.read(reinterpret_cast<char*>(display_code.data()),display_code.size());
+        check(input.good(),"display texture author read failed");
         for (const auto writer:{Writer::sprite,Writer::stretched,Writer::mirrored,Writer::burst})
             for (unsigned variant=0;variant<4;++variant) source_case(writer,variant);
         for (unsigned mirror=1;mirror<4;++mirror) source_case(Writer::mirrored,0,mirror);
         for(unsigned variant=0;variant<4;++variant)tiled_case(variant);
+        for(const auto writer:{Writer::sprite,Writer::stretched,Writer::mirrored})
+            for(const auto selected_index:{2u,3u})for(const auto bank:{0u,1u})surface_case(writer,selected_index,bank);
         invalidation();
         std::printf("NATIVE_UI_TEXTURE_SOURCE PASS retail_authors=1147e8,114ccc,11449c,11fdd0,115a28 variants=23 cpu_ram_packet=identical owned_palette=1 checks=%u\n",checks);
         return 0;
