@@ -250,6 +250,99 @@ template<unsigned width,unsigned height>
 void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPassColorAttachment (&colors)[2],
         At1HalRenderPassDepthStencilAttachment &depth,At1HalRenderPassDescriptor &pass,bool import_only);
 
+void native_depth_owner_fixture() {
+    using namespace live;
+    constexpr unsigned width=64,height=4,pixels=width*height;
+    auto target=make_gen(width,height,width,height);
+    auto scratch=make_gen(width,height,width,height);
+    const auto submit=[](At1HalEncoder encoder) {
+        const auto command=at1HalEncoderFinish(encoder,nullptr);
+        need(command,"finish canonical depth fixture");
+        at1HalSubmit(g_queue,1,&command);
+        at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
+    };
+    const auto depth_clear=[](At1HalEncoder encoder,At1HalTextureView view,float value) {
+        auto attachment=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        attachment.view=view;attachment.depthLoadOp=At1HalLoadOp_Clear;
+        attachment.depthStoreOp=At1HalStoreOp_Store;attachment.depthClearValue=value;
+        auto descriptor=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
+        descriptor.depthStencilAttachment=&attachment;
+        const auto pass=at1HalEncoderBeginRenderPass(encoder,&descriptor);
+        need(pass,"clear canonical D32 without integer attachment");
+        at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);
+    };
+    const auto read=[&](At1HalEncoder encoder,SceneDepth &owner,At1HalTextureView floating) {
+        owner.ensure_integer(encoder,width,height,floating);
+        const auto buffer=gpu::make_buffer(pixels*4,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+        auto source=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;source.texture=owner.integer;
+        auto destination=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
+        destination.buffer=buffer;destination.layout={0,width*4,height};
+        const At1HalExtent3D extent{width,height,1};
+        at1HalEncoderCopyTextureToBuffer(encoder,&source,&destination,&extent);
+        submit(encoder);
+        std::array<unsigned,pixels> actual{};
+        need(read_replay_buffer(buffer,sizeof actual,actual.data()),"read demanded integer depth export");
+        at1HalBufferRelease(buffer);
+        return actual;
+    };
+    std::array<unsigned,pixels> color,raw,floating;
+    color.fill(0xff563412u);raw.fill(7u);floating.fill(std::bit_cast<unsigned>(7.f/16777216.f));
+    auto encoder=at1HalBeginEncoding(g_device,nullptr);
+    surface_resampler.restore(g_device,g_queue,encoder,
+        {target->color_view,target->depth_owner->integer_view,target->depth_view},width,height,color,raw,floating);
+    target->depth_owner->native_clear();
+    depth_clear(encoder,target->depth_view,1234.f/16777216.f);
+    target->depth_owner->mark_native_depth_write(0xffffu,true);
+    LOp draw{};draw.picture_layout=77;
+    motion_begin_native(*target,draw);
+    need(motion_snapshot_seed(encoder,*target),"retain native D32 prefix");
+    submit(encoder);
+
+    // Poison the reusable raw backing. A replay whose integer value is
+    // derived from its native seed must not observe this older allocation.
+    raw.fill(0xfedcba98u);floating.fill(std::bit_cast<unsigned>(0xffffffu/16777216.f));
+    encoder=at1HalBeginEncoding(g_device,nullptr);
+    surface_resampler.restore(g_device,g_queue,encoder,
+        {scratch->color_view,scratch->depth_owner->integer_view,scratch->depth_view},width,height,color,raw,floating);
+    const auto output=::at1::wgpu_scene::HeldSceneTarget::retain({77,width,height},77,
+        target->color,target->depth,0xffffffu);
+    need(bool(output) && record_motion_seed(encoder,*target->motion->native->seed,*output,*scratch->depth_owner),
+         "restore canonical native prefix into reused raw storage");
+    const auto restored=read(encoder,*scratch->depth_owner,output->views().depth);
+    need(std::ranges::all_of(restored,[](unsigned value){return value==1234u;}),
+         "canonical D32 prefix reconstructs every integer value independently of stale storage");
+
+    // Outside native <=24-bit domains, unchanged saturated cells retain
+    // their high raw bits. Changed cells must publish the new depth.
+    raw.fill(0xfedcba98u);
+    for(unsigned i=0;i<pixels;++i)
+        floating[i]=std::bit_cast<unsigned>((i&1u ? 9.f : float(0xffffffu))/16777216.f);
+    encoder=at1HalBeginEncoding(g_device,nullptr);
+    surface_resampler.restore(g_device,g_queue,encoder,
+        {target->color_view,target->depth_owner->integer_view,target->depth_view},width,height,color,raw,floating);
+    target->depth_owner->native_clear();
+    target->depth_owner->exact_float_view=true;
+    target->depth_owner->z24_range=target->depth_owner->z16_range=false;
+    target->depth_owner->mark_native_depth_write();
+    const auto mixed=read(encoder,*target->depth_owner,target->depth_view);
+    for(unsigned i=0;i<pixels;++i)
+        need(mixed[i]==(i&1u ? 9u : 0xfedcba98u),"raw export preserves untouched saturated cells only");
+
+    // An intervening authored group cannot erase the history of a changed
+    // high-bit cell by returning its D32 value to the original saturation.
+    encoder=at1HalBeginEncoding(g_device,nullptr);
+    depth_clear(encoder,target->depth_view,11.f/16777216.f);
+    target->depth_owner->mark_native_depth_write();
+    SceneAuthoredDepth next(*target->depth_owner,target->depth_view,width,height,true);
+    next.before(encoder);
+    depth_clear(encoder,target->depth_view,float(0xffffffu)/16777216.f);
+    next.after(encoder);
+    const auto changed=read(encoder,*target->depth_owner,target->depth_view);
+    need(std::ranges::all_of(changed,[](unsigned value){return value==0xffffffu;}),
+         "authored high-bit transition does not resurrect older integer values");
+    std::cout<<"Native D32 owner: retained prefix, poisoned raw reuse, saturated history and explicit integer reads preserve depth.\n";
+}
+
 void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=false,bool snapshot_reuse_fixture=false,
         bool storage_fixture=false,bool shared_import_fixture=false,bool floor_fixture=false,
         bool authored_depth_fixture=false,bool motion_pipeline_fixture=false) {
@@ -2576,6 +2669,11 @@ int main(int argc,char **argv) try {
     }
     if(argc==2 && std::string_view(argv[1])=="authored-depth") {
         hw::world_z16_replay_fixture(false,false,false,false,false,false,true);
+        return 0;
+    }
+    if(argc==2 && (std::string_view(argv[1])=="native-depth-owner" ||
+                  std::string_view(argv[1])=="native-depth-owner-snapshot")) {
+        hw::native_depth_owner_fixture();
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="world-floor-clip") {

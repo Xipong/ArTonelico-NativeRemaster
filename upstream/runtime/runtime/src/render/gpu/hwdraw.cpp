@@ -1403,21 +1403,19 @@ struct SceneDepth {
     bool exact_float_view = false;
     bool z16_range = false; // no raw depth bits above bit 15, independent of the float view
     bool z24_range = false;
-    // Rounding float back to raw would leave every texel unchanged. This
-    // weaker certificate cannot authorize fixed-function exact comparison.
-    bool reconciled_float = false;
     // D32 is authoritative after a native material/effect write. The integer
     // plane is an export for materials that actually consume integer depth,
     // not a second output of every native draw.
     bool integer_pending_ = false;
+    bool integer_derivable_ = false;
     bool integer_pending() const noexcept { return integer_pending_; }
     bool supports_native_compare(std::uint32_t mask) const noexcept {
         return exact_float_view && (z16_range || (mask==0xffffffu && z24_range));
     }
     void mark_native_depth_write(std::uint32_t mask=0xffffffu,bool quantized=false) noexcept {
+        if (!integer_pending_) integer_derivable_=exact_float_view && z24_range;
         integer_pending_=true;
         exact_float_view &= quantized;
-        reconciled_float &= quantized;
         z16_range &= mask<=0xffffu;
         z24_range &= mask<=0xffffffu;
     }
@@ -1426,17 +1424,16 @@ struct SceneDepth {
     void ensure_integer(At1HalEncoder,unsigned width,unsigned height,At1HalTextureView floating=nullptr);
     bool world_attachment_compare(std::uint32_t mask) const noexcept {
         // Z32 can saturate but still orders above a certified Z16 destination.
-        return exact_float_view && (z16_range || (mask==0xffffffu && z24_range));
+        return supports_native_compare(mask);
     }
     void native_write(bool paired,std::uint32_t mask) noexcept {
         exact_float_view &= paired;
-        reconciled_float &= paired;
         z16_range &= mask<=0xffffu;
         z24_range &= mask<=0xffffffu;
     }
     void native_clear() noexcept {
-        exact_float_view=z16_range=z24_range=reconciled_float=true;
-        integer_pending_=false;
+        exact_float_view=z16_range=z24_range=true;
+        integer_pending_=integer_derivable_=false;
     }
     At1HalTexture texture{};
     At1HalTextureView view{};
@@ -1728,13 +1725,14 @@ struct OrderedSceneFrame final : ::at1::wgpu_scene::MotionScene {
         At1HalTexture color{},depth{},exact{};
         bool exact_z16{};
         bool integer_pending{};
+        bool integer_derivable{};
         std::optional<SeedDepthValue> known_depth;
         ~Seed() {
             for (auto t:{color,depth,exact}) if(t) at1HalTextureRelease(t);
         }
         // The caller owns a fresh or uniquely reusable slot. Stage allocations
         // before changing its kind so a refused capture leaves it reusable.
-        bool prepare(At1HalDevice device,At1HalExtent3D extent,std::optional<SeedDepthValue> known) {
+        bool prepare(At1HalDevice device,At1HalExtent3D extent,std::optional<SeedDepthValue> known,bool derive=false) {
             using Texture=std::unique_ptr<std::remove_pointer_t<At1HalTexture>,decltype(&at1HalTextureRelease)>;
             auto desc=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
             desc.size=extent;
@@ -1743,7 +1741,7 @@ struct OrderedSceneFrame final : ::at1::wgpu_scene::MotionScene {
                 desc.format=format;
                 return Texture{missing ? at1HalDeviceCreateTexture(device,&desc) : nullptr,at1HalTextureRelease};
             };
-            const bool copy_exact=!known,copy_depth=!known || !known->float_known;
+            const bool copy_exact=!known && !derive,copy_depth=!known || !known->float_known;
             Texture next_color(nullptr,at1HalTextureRelease),next_exact(nullptr,at1HalTextureRelease),next_depth(nullptr,at1HalTextureRelease);
             if ((!color || (copy_exact && !exact) || (copy_depth && !depth)) &&
                 !try_motion_allocation([&] {
@@ -2105,7 +2103,7 @@ void SceneDepth::ensure_integer(At1HalEncoder encoder,unsigned width,unsigned he
     if (!encoder || !floating || !integer_view || !width || !height)
         throw std::runtime_error("Native integer depth export has no source");
     At1HalTextureView before=nullptr;
-    if (!native_depth_sync.direct_depth_sync()) {
+    if (!integer_derivable_ && !native_depth_sync.direct_depth_sync()) {
         if (!snapshot_view) throw std::runtime_error("Native integer depth export has no snapshot");
         auto source=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT,destination=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
         source.texture=integer;destination.texture=snapshot;
@@ -2113,9 +2111,8 @@ void SceneDepth::ensure_integer(At1HalEncoder encoder,unsigned width,unsigned he
         at1HalEncoderCopyTextureToTexture(encoder,&source,&destination,&extent);
         before=snapshot_view;
     }
-    native_depth_sync.sync_authored_depth(encoder,floating,before,integer_view,width,height);
-    integer_pending_=false;
-    reconciled_float=true;
+    native_depth_sync.sync_authored_depth(encoder,floating,before,integer_view,width,height,integer_derivable_);
+    integer_pending_=integer_derivable_=false;
 }
 
 // Authored effects write the scene's canonical D32 attachment. Export is
@@ -2751,16 +2748,17 @@ bool motion_snapshot_seed(At1HalEncoder enc,Gen &g) {
     const auto known=z.integer_pending() ? std::optional<SeedDepthValue>{} :
         z.seed_depth_prefix.at({g.motion->epoch,g.motion->layout},z.motion_revision);
     const At1HalExtent3D extent{replay.width,replay.height,1};
-    if(!seed->prepare(replay.device,extent,known)) return false;
+    const bool derive=z.integer_pending() && z.integer_derivable_;
+    if(!seed->prepare(replay.device,extent,known,derive)) return false;
     *slot={seed,false,replay.width,replay.height};
     copy_seed_plane(enc,g.color,seed->color,extent);
-    // Keep an unmaterialized export unmaterialized in the replay seed. Its
-    // previous raw values preserve high bits for untouched saturated cells;
-    // only a later integer consumer of this recipe needs a conversion.
+    // A native <=24-bit scene needs only its canonical D32 seed. Keep raw
+    // history only when it carries high bits that cannot be derived from D32.
     if(seed->exact) copy_seed_plane(enc,z.integer,seed->exact,extent);
     if(seed->depth) copy_seed_plane(enc,g.depth,seed->depth,extent,At1HalTextureAspect_DepthOnly);
     seed->exact_z16=(z.exact_float_view && z.z16_range) || (known && known->float_known);
     seed->integer_pending=z.integer_pending();
+    seed->integer_derivable=derive;
     replay.seed=std::move(seed);
     return true;
 }
@@ -3975,7 +3973,7 @@ static bool init_scene(Context &ctx) {
     LV.ctx.startup_canvas_module=nullptr;
     g_gpu.ctx = &LV.ctx;
     g_gpu.pc_dual_source=at1HalDeviceHasFeature(ctx.device,At1HalFeatureName_DualSourceBlending);
-    // Integer Z is a second native color attachment on every material draw.
+    // Integer materials retain their own attachment layout; native materials use D32.
     if (!build_layouts(ctx)) return false;
     if (!native_depth_sync.initialize(ctx.device)) return false;
     const auto *force_snapshot=std::getenv("AT1_AUTHORED_DEPTH_SNAPSHOT_QA");
@@ -3984,6 +3982,7 @@ static bool init_scene(Context &ctx) {
         native_depth_sync.discard_depth_sync(direct_depth);
         return false;
     }
+    if (!native_depth_sync.build_depth_sync(true,true)) return false;
     if (!native_texture_decoder.init(ctx.device,ctx.queue,ctx.discrete_adapter)) return false;
     make_scene_canvas_pipeline(ctx);
     if (!g_gpu.scene_canvas_layout || !g_gpu.scene_canvas) return false;
@@ -9297,12 +9296,14 @@ static bool replay_held_canvas(At1HalEncoder encoder,At1HalTexture color,At1HalT
 }
 
 bool record_motion_seed(At1HalEncoder encoder,const OrderedSceneFrame::Seed &seed,
-        const ::at1::wgpu_scene::HeldSceneTarget &output,const SceneDepth &scratch) {
+        const ::at1::wgpu_scene::HeldSceneTarget &output,SceneDepth &scratch) {
     const auto layout=output.layout();
     const At1HalExtent3D extent{layout.width,layout.height,1};
     copy_seed_plane(encoder,seed.color,output.color(),extent);
     if(seed.exact) copy_seed_plane(encoder,seed.exact,scratch.integer,extent);
     if(seed.depth) copy_seed_plane(encoder,seed.depth,output.depth(),extent,At1HalTextureAspect_DepthOnly);
+    scratch.integer_pending_=seed.integer_pending;
+    scratch.integer_derivable_=seed.integer_derivable;
     if(!seed.known_depth) return true;
 
     // Keep the copied RGBA out of this pass. The Z-only targets are the
@@ -9477,8 +9478,8 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
     const bool seed_z16=!initial || initial->exact_z16;
     auto &replay_depth=*target.depth_owner;
     replay_depth.exact_float_view=replay_depth.z16_range=replay_depth.z24_range=seed_z16;
-    replay_depth.reconciled_float=false;
     replay_depth.integer_pending_=initial && initial->integer_pending;
+    replay_depth.integer_derivable_=initial && initial->integer_derivable;
     const auto after_draw_depth=[&](const Look &look,const std::uint32_t *setup) {
         if (look.zwrite || look.two_pass || look.storage_depth)
             replay_depth.native_write(look.sloped_depth && !look.storage_depth,setup[23]);
@@ -10437,8 +10438,8 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                 {std::uint32_t(op.src->w),std::uint32_t(op.src->h),op.src->x_scale},
                 {op.g->color_view,op.g->depth_owner->integer_view,op.g->depth_view},
                 {std::uint32_t(op.g->w),std::uint32_t(op.g->h),op.g->x_scale});
-            op.g->depth_owner->reconciled_float=false;
             op.g->depth_owner->integer_pending_=op.src->depth_owner->integer_pending();
+            op.g->depth_owner->integer_derivable_=op.src->depth_owner->integer_derivable_;
             op.g->depth_owner->exact_float_view=op.src->depth_owner->exact_float_view;
             op.g->depth_owner->z16_range=op.src->depth_owner->z16_range;
             op.g->depth_owner->z24_range=op.src->depth_owner->z24_range;
@@ -10459,8 +10460,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                 value.width,value.height,value.color,value.integer,value.depth);
             auto &z=*op.g->depth_owner;
             z.exact_float_view=value.exact_float!=0;
-            z.reconciled_float=false;
-            z.integer_pending_=false;
+            z.integer_pending_=z.integer_derivable_=false;
             const auto upper_bound=std::ranges::max(value.integer);
             z.z16_range=upper_bound<=0xffffu;
             z.z24_range=upper_bound<=0xffffffu;

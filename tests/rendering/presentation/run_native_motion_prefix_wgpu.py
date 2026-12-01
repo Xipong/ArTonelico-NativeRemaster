@@ -52,6 +52,8 @@ def main():
             selected = env | {'PS2_SCALE': '2'}
         if fixture == 'scene-fork-liveness':
             selected = env | {'AT1_RENDER_TAIL_TRACE': '22:22'}
+        if fixture == 'native-depth-owner-snapshot':
+            selected = env | {'AT1_AUTHORED_DEPTH_SNAPSHOT_QA': '1'}
         submit_modes = ('0', '1') if fixture == 'resident-materials' else ('0',)
         for submit_mode in submit_modes:
             run = subprocess.run(args, env=selected | {'PS2_GPU_SUBMIT_THREAD': submit_mode},
