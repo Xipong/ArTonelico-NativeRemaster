@@ -2318,9 +2318,13 @@ void wait_until(std::uint64_t target) {
 bool wait_for_original_deadline(bool held_marker, std::uint32_t observed_wake) {
     namespace hp = host_presentation;
     using namespace std::chrono_literals;
-    if ((!hp::source_edge.original_clocked() && !(held_marker && hp::source_edge.motion_hz())) ||
+    const bool held_motion=held_marker && hp::source_edge.motion_hz()!=0;
+    if ((!hp::source_edge.original_clocked() && !held_motion) ||
         ps2::render_wake_ticket()!=observed_wake) return false;
-    const auto deadline=ps2::renderer::gpu::scheduled_source_deadline();
+    namespace gpu = ps2::renderer::gpu;
+    // The protected turn also accounts for the presentation cap, which can
+    // still be closed after the original's motion stamp has passed.
+    const auto deadline=held_motion ? gpu::prepared_original().deadline : gpu::scheduled_source_deadline();
     const auto now=hp::Clock::now();
     const auto remaining=deadline-now;
     // Switch before the short millisecond ring wait can overshoot an exact

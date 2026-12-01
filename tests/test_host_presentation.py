@@ -191,7 +191,7 @@ struct {
 } source_edge;
 }
 namespace hp = host_presentation;
-hp::Clock::time_point deadline{};
+hp::Clock::time_point deadline{}, original_due{};
 namespace ps2 {
 std::uint32_t render_wake_ticket(){return ticket;}
 bool wait_render_deadline(hp::Clock::time_point at,std::uint32_t observed,bool held_marker) {
@@ -203,6 +203,11 @@ namespace renderer::gpu {
 hp::Clock::time_point scheduled_source_deadline() {
     if (wake_during_lookup) ++ticket;
     return deadline;
+}
+struct PreparedOriginal { hp::Clock::time_point deadline; };
+PreparedOriginal prepared_original() {
+    if (wake_during_lookup) ++ticket;
+    return {original_due};
 }
 }
 }
@@ -226,8 +231,15 @@ int main(){
     assert(!wait_for_original_deadline(false,10) && ticket==10);
     hp::source_edge.motion=true;
     wake_during_lookup=false;
+    deadline=hp::Clock::now()-250us; // sample time passed while the previous present held the cap
+    original_due=hp::Clock::now()+1500us;
     assert(!wait_for_original_deadline(false,10)); // an idle wait can still service a motion slot
     assert(wait_for_original_deadline(true,10) && target==101500us && waited_for_marker);
+    wake_during_lookup=true;
+    assert(!wait_for_original_deadline(true,10) && ticket==11);
+    wake_during_lookup=false;
+    original_due={}; // the source already lost its protected turn
+    assert(!wait_for_original_deadline(true,11));
 }
 '''
         unit = self.out / 'clocked_source_wait.cpp'
