@@ -255,5 +255,27 @@ void native_display_resource_pixels() {
         need(std::ranges::all_of(std::span(sampled).subspan(lane*plane,plane),
              [&](unsigned pixel){return pixel==depth;}),"native surface sampling changed shared depth");
     }
-    std::puts("Native display surfaces: both banks, shared exact Z, disabled clears, delayed colors and new lifetimes match original RGBA/raw/float planes.");
+    // An authored caption can move past both edges of the draw bank.
+    auto caption_state=gpu::state(0,PSMCT24,width,height);
+    auto &caption_context=caption_state.ctx[0];
+    caption_context.native_color=resources->colors[1].value;
+    caption_context.native_depth=resources->depth.value;
+    caption_context.native_width=width;caption_context.native_height=height;
+    caption_context.scissor=(2047ull<<16)|(2047ull<<48);
+    caption_context.xyoffset=(1728ull*16)|((1824ull*16)<<32);
+    caption_context.alpha=0x44;caption_context.test=0x30000;
+    caption_context.zbuf=1ull<<32;
+    constexpr unsigned ink=0x80e8b071u;
+    at1::native_ui::Canvas caption{int(width)-2,int(height)-2,4,4,std::vector<unsigned>(16,ink)};
+    caption.source_paint=at1::native_ui::SourcePaint{caption.x*16,caption.y*16,
+        (caption.x+4)*16,(caption.y+4)*16,0,128};
+    caption.rgba[0]=0x8014389au;
+    need(gpu::draw_native_ui(caption_state,caption),"admit source caption crossing the viewport");
+    caption.x+=2;caption.source_paint->x0+=32;caption.source_paint->x1+=32;
+    need(gpu::draw_native_ui(caption_state,caption),"admit a fully clipped source caption");
+    gpu::wait_idle();
+    sampled[plane-2]=sampled[plane-1]=sampled[plane-width-1]=ink&0xffffffu;
+    sampled[plane-width-2]=0x14389au;
+    need(current()==sampled,"clip the source caption with its original pixel origin and preserve depth");
+    std::puts("Native display surfaces: both banks, shared exact Z, disabled clears, delayed colors and clipped captions match original RGBA/raw/float planes.");
 }

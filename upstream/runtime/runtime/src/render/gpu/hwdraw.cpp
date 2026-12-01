@@ -4364,8 +4364,7 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
     const auto physical_w=std::uint32_t(gen->w),physical_h=std::uint32_t(gen->h);
     const bool wide=current ? SC.widescreen : gen->widescreen;
     const float scale=current ? SC.x_scale : gen->x_scale;
-    // The canvas must stay within its explicitly owned logical color extent.
-    if (std::uint32_t(canvas.y)+canvas.height>logical_h) return {};
+    if (!canvas.source_paint && std::uint32_t(canvas.y)+canvas.height>logical_h) return {};
 
     // Include partially covered edge samples, and apply the original scissor
     // using the same center test as the surrounding scene draws.

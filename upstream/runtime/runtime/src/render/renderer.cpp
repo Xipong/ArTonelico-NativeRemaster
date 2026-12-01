@@ -829,8 +829,11 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
     const at1::hud_source::Scope hud(draw.hud ? &*draw.hud : nullptr);
     if(draw.canvas) {
         const char *reason=nullptr;
-        if(!gpu::draw_native_ui(state,*draw.canvas,&reason))
-            throw std::runtime_error(std::string("source screen canvas refused: ")+(reason?reason:"native renderer"));
+        const auto &canvas=*draw.canvas;
+        if(!gpu::draw_native_ui(state,canvas,&reason))
+            throw std::runtime_error(std::string("source screen canvas refused: ")+(reason?reason:"native renderer")+
+                " (x="+std::to_string(canvas.x)+", y="+std::to_string(canvas.y)+
+                ", width="+std::to_string(canvas.width)+", height="+std::to_string(canvas.height)+")");
         ++g_primitives;
         return;
     }
