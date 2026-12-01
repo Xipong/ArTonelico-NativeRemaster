@@ -110,7 +110,7 @@ class NameAtlasTests(unittest.TestCase):
 
         elf=ELF.read_bytes();self.assertEqual(hashlib.sha256(elf).hexdigest(),
             '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15')
-        rpk=Path(os.environ.get('AT1_RPK',PRIVATE/'retail-files/RPK.BIN'))
+        rpk=RPK
         [source]=[asset for asset in textures.inventory(ELF,rpk)
                   if asset['member_name']=='res/TIM/bg/AT_WINDOW1_1.tm2.lzr']
         with rpk.open('rb') as f:
@@ -131,14 +131,14 @@ class NameAtlasTests(unittest.TestCase):
         from collections import Counter
         import artonelico_resources as resources
 
-        manifest_path=Path(os.environ.get('AT1_CAMPAIGN_TEXTURE_MANIFEST',
-            PRIVATE/'localization/ru-campaign/locale/texture-localization.json'))
-        if not manifest_path.is_file():
+        manifest_path=private_path('localization/ru-campaign/locale/texture-localization.json',
+                                   'AT1_CAMPAIGN_TEXTURE_MANIFEST')
+        if manifest_path is None or not manifest_path.is_file():
             self.skipTest('requires the campaign texture manifest for all speaker translations')
         manifest=json.loads(manifest_path.read_text(encoding='utf-8-sig'))
         elf=ELF.read_bytes()
         self.assertEqual(hashlib.sha256(elf).hexdigest(),manifest['elf_sha256'])
-        rpk=Path(os.environ.get('AT1_RPK',PRIVATE/'retail-files/RPK.BIN'))
+        rpk=RPK
         entries=resources.read_elf_index(elf,rpk.stat().st_size)
         root=next(entry for entry in entries if entry.name=='fpack/chara_name.fp')
         with rpk.open('rb') as f:
