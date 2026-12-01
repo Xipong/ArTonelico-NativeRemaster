@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Lossless source-bound FP/TIM2 packages with a generated build manifest.
 
-The default remains the byte-identical legacy font slice. --root-name selects a
+The default remains the byte-identical retail font slice. --root-name selects a
 verified FP container; --include selects members without changing original IDs.
 A non-default package requires --manifest-header and an explicit runtime rebuild.
 AT1RES01 and the guest allocator/lifetime ABI remain unchanged.
@@ -20,23 +20,25 @@ import fnmatch
 # Exact adjacent modules, including for standalone spec import callers.
 import importlib.util as _import_util
 
+
 def _sibling(filename):
     spec = _import_util.spec_from_file_location('_resource_' + filename[:-3], Path(__file__).with_name(filename))
     module = _import_util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
+
 _pak = _sibling('at1_pak.py')
 _iso = _sibling('at1_iso_root.py')
 
 PROFILE = rp.load_profile()
-LEGACY = PROFILE['default_package']
+DEFAULT_PACKAGE = PROFILE['default_package']
 ELF_SHA256 = PROFILE['elf_sha256']
 ELF_SIZE = PROFILE['elf_size']
-PACK_SHA256 = LEGACY['pack_sha256']
-BLOB_SHA256 = LEGACY['blob_sha256']
-ROOT_ORDINAL, ROOT_TABLE_OFFSET = LEGACY['root_ordinal'], LEGACY['root_table_offset']
-ROOT_SECTOR, ROOT_SIZE, INNER_TABLE_OFFSET = LEGACY['root_sector'], LEGACY['root_size'], LEGACY['inner_elf_offset']
+PACK_SHA256 = DEFAULT_PACKAGE['pack_sha256']
+BLOB_SHA256 = DEFAULT_PACKAGE['blob_sha256']
+ROOT_ORDINAL, ROOT_TABLE_OFFSET = DEFAULT_PACKAGE['root_ordinal'], DEFAULT_PACKAGE['root_table_offset']
+ROOT_SECTOR, ROOT_SIZE, INNER_TABLE_OFFSET = DEFAULT_PACKAGE['root_sector'], DEFAULT_PACKAGE['root_size'], DEFAULT_PACKAGE['inner_elf_offset']
 HEADER = struct.Struct('<8s10I32s32s16s')
 ROW = struct.Struct('<64s64s6I32s32s8s')
 MAX_BLOB_SIZE = rp.MAX_PACKAGE_BYTES
@@ -156,18 +158,18 @@ def build(elf, rpk, references, *, root_name=None, includes=(), native_disc=None
             if directory or not rpk_size:
                 raise ValueError('native disc RPK missing or invalid')
 
-        legacy = root_name is None and not includes
-        if legacy:
-            # Preserve original bounded source read and exact default binary binding.
+        default_package = root_name is None and not includes
+        if default_package:
+            # Preserve the bounded source read and exact shipped binary binding.
             root = ar.read_fp_index(data, ROOT_TABLE_OFFSET, 1, rpk_size)[0]
-            if (root.name, root.sector, root.size) != (LEGACY['root_name'], ROOT_SECTOR, ROOT_SIZE):
+            if (root.name, root.sector, root.size) != (DEFAULT_PACKAGE['root_name'], ROOT_SECTOR, ROOT_SIZE):
                 raise ValueError('root FP binding drift')
-            members = ar.read_fp_index(data, INNER_TABLE_OFFSET, LEGACY['asset_count'], ROOT_SIZE)
+            members = ar.read_fp_index(data, INNER_TABLE_OFFSET, DEFAULT_PACKAGE['asset_count'], ROOT_SIZE)
             root_ordinal, table_offset = ROOT_ORDINAL, INNER_TABLE_OFFSET
         else:
             roots = ar.read_elf_index(data, rpk_size)
             chosen = [row for row in registry.fp_tables(data, roots, PROFILE)
-                      if row[1].name == (root_name or LEGACY['root_name'])]
+                      if row[1].name == (root_name or DEFAULT_PACKAGE['root_name'])]
             if len(chosen) != 1:
                 raise ValueError('FP root missing from source-bound descriptors')
             root_ordinal, root, _, table_offset, members = chosen[0]
@@ -186,15 +188,15 @@ def build(elf, rpk, references, *, root_name=None, includes=(), native_disc=None
             if root.offset > rpk_size or root.size > rpk_size - root.offset:
                 raise ValueError('FP extent outside native disc RPK')
             pack = reader.read(rpk_start + root.offset, root.size)
-        if len(pack) != root.size or (legacy and sha(pack) != PACK_SHA256):
+        if len(pack) != root.size or (default_package and sha(pack) != PACK_SHA256):
             raise ValueError('FP bounded source length/SHA-256 drift')
         blob, receipt = encode_package([member for _, member in selected], pack, references,
             root=root, root_ordinal=root_ordinal, table_offset=table_offset,
             member_ordinals=[i for i, _ in selected])
-        if legacy:
+        if default_package:
             if sha(blob) != BLOB_SHA256:
-                raise ValueError('deterministic legacy blob binding drift')
-            receipt['format'] = LEGACY['format']
+                raise ValueError('deterministic default blob binding drift')
+            receipt['format'] = DEFAULT_PACKAGE['format']
         after = source.stat()
         if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
             raise ValueError('RPK changed during bounded read')
