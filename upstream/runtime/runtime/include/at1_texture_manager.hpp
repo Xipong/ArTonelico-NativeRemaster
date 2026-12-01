@@ -207,10 +207,13 @@ inline void retire(Cpu &c,unsigned address) {
     const auto consume=at1_tim2_transfer::retire.load(std::memory_order_acquire);
     if(!consume)throw std::runtime_error("Source texture retirement is not installed");
     const auto object=physical==at1_glyph_cache::descriptor ? at1_glyph_cache::object : physical;
-    at1_tim2_transfer::invalidate(object);
     // The global manager reset preserves independent native owners such as
     // HiP. Its own native glyph cache must be retired explicitly.
-    if(!physical)consume(c,at1_glyph_cache::object);
+    if(!physical) {
+        at1_tim2_transfer::invalidate_descriptors();
+        at1_tim2_transfer::invalidate(at1_glyph_cache::object);
+        consume(c,at1_glyph_cache::object);
+    } else at1_tim2_transfer::invalidate(object);
     consume(c,object);
 }
 } // namespace ps2::at1_texture_manager

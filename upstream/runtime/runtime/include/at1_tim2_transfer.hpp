@@ -110,6 +110,12 @@ inline void invalidate(std::uint64_t object,unsigned part=2) {
         return (!object || source.object==object) && (part>1 || source.part==part);
     });
 }
+// The texture-manager table owns descriptor sources only. A table reset must
+// not revoke independently owned HiP images which the renderer keeps alive.
+// RAM/device replacement still revokes all families through their epochs.
+inline void invalidate_descriptors() {
+    std::erase_if(publications(),[](const auto &source) {return !source.native();});
+}
 // Retire every image/palette bank for an authored descriptor. Zero is the
 // texture-manager table reset. Already recorded consumers retain their leases.
 using Retire=void (*)(Cpu &,std::uint64_t);

@@ -2,6 +2,7 @@
 #include <array>
 #include <cassert>
 #include <cstdio>
+#include <vector>
 
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
@@ -20,6 +21,7 @@ bool accept=true;
 bool reset_in_receiver{};
 unsigned calls{};
 std::array<std::uint8_t,64> copied{};
+std::vector<std::uint64_t> retired;
 bool receive(Cpu&,unsigned,const at1_tim2_transfer::Upload &value) {
     ++calls;
     if(!accept)return false;
@@ -76,7 +78,18 @@ int main() {
     reset_in_receiver=false;
     assert(at1_tim2_transfer::publish(cpu,0,image));
     assert(ld32(descriptor)==0xa5a5a5a5 && ld32(descriptor+4)==0x7ffffff0);
+    const at1_tim2_transfer::Upload native_image{{0xc800000000000001ull,0,0},4,4,0,pixels};
+    const at1_tim2_transfer::Upload glyph_image{{at1_glyph_cache::object,0,0},4,4,0,pixels};
+    assert(at1_tim2_transfer::publish(cpu,0,native_image));
+    assert(at1_tim2_transfer::publish(cpu,0,glyph_image));
+    at1_tim2_transfer::retire.store(+[](Cpu&,std::uint64_t object) {retired.push_back(object);});
+    at1_texture_manager::retire(cpu,0);
+    assert(!at1_texture_manager::image_ready(descriptor));
+    assert(!at1_tim2_transfer::published(glyph_image.source));
+    assert(at1_tim2_transfer::published(native_image.source));
+    assert((retired==std::vector<std::uint64_t>{at1_glyph_cache::object,0}));
     at1_tim2_transfer::invalidate(0);
     assert(!at1_texture_manager::image_ready(descriptor));
+    assert(!at1_tim2_transfer::published(native_image.source));
     std::puts("PASS native source publication: ownership, bank selection, retirement, RAM replacement and renderer reset");
 }
