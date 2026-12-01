@@ -33,6 +33,8 @@
 нужны при работе с исполняемым кандидатом.
 
 Локальные инструкции уточняют область работы:
+[CI](.github/AGENTS.md), [bindings](config/AGENTS.md),
+[поставляемые данные](game-data/AGENTS.md), [локализация](localization/AGENTS.md),
 [native](native/AGENTS.md), [HAL](native/hal/AGENTS.md),
 [runtime](upstream/runtime/AGENTS.md), [инструменты](tools/AGENTS.md),
 [тесты](tests/AGENTS.md), [документация](docs/AGENTS.md).
