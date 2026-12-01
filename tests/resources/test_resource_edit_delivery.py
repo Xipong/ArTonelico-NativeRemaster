@@ -102,8 +102,6 @@ audio.instrument(w/'resource',w/'audio',elf,audio.snapshot(w/'resource',elf))
         case.native_receipt['build_driver']={'path':str(case.project/'tools/build_windows.py'),**port.binding(case.project/'tools/build_windows.py')}
         case.native_receipt['text_hooks']['script']={'path':str(case.project/'tools/instrument_text_units.py'),**port.binding(case.project/'tools/instrument_text_units.py')}
         ep.json_put(case.nb,'build-receipt.json',case.native_receipt)
-        launcher=json.loads((case.lb/'launcher-build.json').read_text());launcher['accepted_elf_sha256']=port.RESOURCE_ELF_SHA
-        ep.json_put(case.lb,'launcher-build.json',launcher)
         yield case,work/'edited'
     finally:
         case.doCleanups()

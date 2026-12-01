@@ -24,15 +24,6 @@ SPEC = importlib.util.spec_from_file_location('package_port', PROJECT / 'tools/p
 port = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(port)
 
-# Retired GS fixtures are retained only to prove archive exclusion.
-GS_ROOT = 'third_party/src/pcsx2gs/'
-GS_RESOURCES = (
-    'resources/README.md', 'resources/fonts/Roboto-Regular.ttf', 'resources/fonts/Roboto-Regular-copyright',
-    'resources/shaders/common/ffx_a.h', 'resources/shaders/common/ffx_cas.h', 'resources/shaders/common/fxaa.fx',
-    *('resources/shaders/dx11/' + n for n in ('cas.hlsl', 'convert.fx', 'imgui.fx', 'interlace.fx', 'merge.fx',
-                                            'msaa_depth_resolve.fx', 'present.fx', 'shadeboost.fx', 'tfx.fx')),
-)
-
 # Fixture staging follows the current producer. Delivery is independently
 # exercised by consumers compiled from the relocated SOURCE payload.
 HD_SOURCES = dict(port.HD_NATIVE_SOURCES)
@@ -103,7 +94,7 @@ class ExportTests(unittest.TestCase):
         if git is None:
             raise FileNotFoundError('package fixtures require Git')
         cls.enterClassContext(mock.patch.dict(os.environ, PATH=str(Path(git).parent) + os.pathsep + os.environ['PATH']))
-        # Build and bind the two Git repositories and the native profile once.
+        # Build and bind the runtime repository and the native profile once.
         # Move them offline: a case must not be able to use a stale receipt path
         # to read or mutate the original generated tree.
         seed = cls()
@@ -123,10 +114,7 @@ class ExportTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.project = self.root / 'project'
         self.runtime = self.root / 'runtime source'
-        self.gs = self.root / 'GS source'
         self.nb = self.root / 'native build'
-        self.gb = self.root / 'GS build'
-        self.lb = self.root / 'launcher build'
         self.mingw = self.root / 'mingw'
         self.sdl = self.root / 'sdl'
         self.notices = self.root / 'wgpu notices'
@@ -139,10 +127,7 @@ class ExportTests(unittest.TestCase):
             # sources, commit, unlink DLLs, and corrupt receipts in place.
             shutil.copytree(template, self.root, dirs_exist_ok=True)
             self.native_receipt = json.loads((self.nb / 'build-receipt.json').read_bytes())
-            self.gs_receipt = json.loads((self.gb / 'build-receipt.json').read_bytes())
-            self.launcher_receipt = json.loads((self.lb / 'launcher-build.json').read_bytes())
             self.runtime_identity = self.native_receipt['runtime_source']
-            self.gs_identity = self.gs_receipt['source_binding']
             generated = self.root / Path(self.native_receipt['generated']).name
             self.native_receipt['generated'] = str(generated)
             for mode, filename in port.build_helper().NATIVE_TRANSFORMS:
@@ -164,24 +149,13 @@ class ExportTests(unittest.TestCase):
             if 'copyright_file' in row:
                 put(self.project, row['copyright_file'], 'invented font notice')
         json_put(self.project, 'assets/fonts/profiles.json', catalog)
-        for root in [self.runtime, self.gs]:
-            root.mkdir()
-            self.git(root, 'init', '-q')
+        self.runtime.mkdir()
+        self.git(self.runtime, 'init', '-q')
         put(self.runtime, 'LICENSE', 'invented runtime license')
         put(self.runtime, 'runtime/src/ipu/NOTICE', 'invented IPU notice')
         put(self.runtime, 'CMakeLists.txt', '# base runtime\n')
-        put(self.gs, 'LICENSE', 'invented GS license')
-        put(self.gs, GS_ROOT + 'pcsx2/COPYING.GPLv3', 'invented GPL license')
-        put(self.gs, GS_ROOT + 'pcsx2-gs/CMakeLists.txt', '# relative sibling build\n')
-        put(self.gs, GS_ROOT + 'pcsx2-gs/include/pcsx2gs_api.h', 'invented API\n')
-        put(self.gs, GS_ROOT + 'pcsx2-gs/compat/Bridge.cpp', 'GSopen(options, GSRendererType::DX11, g_regs, vsync, false);\n')
-        for name in GS_RESOURCES:
-            put(self.gs, GS_ROOT + 'pcsx2-gs/' + name, 'invented resource ' + name)
-            put(self.gb, name, 'invented resource ' + name)
-        put(self.gs, GS_ROOT + 'pcsx2-gs/shadercache/do-not-ship.bin', b'private other-game cache')
-        for root in [self.runtime, self.gs]:
-            self.git(root, 'add', '.')
-            self.git(root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'base')
+        self.git(self.runtime, 'add', '.')
+        self.git(self.runtime, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'base')
         put(self.runtime, 'CMakeLists.txt', '# patched runtime\n')
         for name in port.EMBEDDED_ENTRY_SOURCES:
             put(self.project, name, '// disc.at1layout' if name == 'native/port_launcher.cpp' else '// fixture')
@@ -193,18 +167,12 @@ class ExportTests(unittest.TestCase):
             staged = port.runtime_native_path(name)
             if public != staged:
                 put(self.runtime, staged, 'invented native ' + name)
-        with (self.gs / (GS_ROOT + 'pcsx2-gs/compat/Bridge.cpp')).open('a') as stream:
-            stream.write('// patched portable\n')
         self.runtime_identity = self.bind_source(self.runtime, 'runtime-text-binding')
-        self.gs_identity = self.bind_source(self.gs, 'gs-portable-source-binding')
         put(self.nb, 'ArTonelico.exe', image(['SDL2.dll', 'KERNEL32.dll']))
         put(self.nb, 'SDL2.dll', image(['USER32.dll']))
         put(self.nb, 'libc++.dll', image(['libunwind.dll']))
         put(self.nb, 'libunwind.dll', image(['KERNEL32.dll']))
         put(self.nb, 'libwinpthread-1.dll', image(['api-ms-win-crt-stdio-l1-1-0.dll']))
-        put(self.gb, 'pcsx2gs.dll', image(['d3d11.dll', 'D3DCOMPILER_47.dll'], ['dxcompiler.dll']))
-        put(self.gb, 'pcsx2gs.pdb', 'debug-not-for-export')
-        put(self.lb, 'ArTonelicoLauncher.exe', image(['bcrypt.dll']))
         self.native_receipt = {'status': 'built', 'platform': 'windows-x64',
                                'runtime_revision': self.runtime_identity['revision'], 'runtime_source': self.runtime_identity,
                                'elf_sha256': port.RESOURCE_ELF_SHA, 'build_profile': 'at1-native-pc-v1',
@@ -215,16 +183,6 @@ class ExportTests(unittest.TestCase):
                                'build_driver': {'path': '/historical/build_windows.py', **port.binding(self.project / 'tools/build_windows.py')},
                                'text_hooks': {'script': {'path': '/historical/instrument_text_units.py', **port.binding(self.project / 'tools/instrument_text_units.py')}}}
         json_put(self.nb, 'build-receipt.json', self.native_receipt)
-        self.gs_receipt = {'status': 'built', 'source_revision': self.gs_identity['revision'], 'source_binding': self.gs_identity,
-                           'crt_linkage': 'static', 'api_header_sha256': port.digest(self.gs / (GS_ROOT + 'pcsx2-gs/include/pcsx2gs_api.h')),
-                           'payload': {n: port.binding(self.gb / n) for n in ('pcsx2gs.dll', 'pcsx2gs.pdb', *GS_RESOURCES)}}
-        json_put(self.gb, 'build-receipt.json', self.gs_receipt)
-        self.launcher_receipt = {'artifact': {'name': 'ArTonelicoLauncher.exe', 'machine': 'x64', 'bytes': (self.lb / 'ArTonelicoLauncher.exe').stat().st_size,
-                                             'sha256': port.digest(self.lb / 'ArTonelicoLauncher.exe')},
-                                 'source_files': {n: port.digest(self.project / n) for n in ('native/port_launcher.cpp',
-                                                                                           'config/launcher-defaults.ini')},
-                                 'accepted_boot2': 'SLPS_256.04', 'accepted_elf_sha256': 'a' * 64}
-        json_put(self.lb, 'launcher-build.json', self.launcher_receipt)
         for name in ('LICENSE.TXT', 'x86_64-w64-mingw32/share/mingw32/COPYING.MinGW-w64-runtime.txt',
                      'x86_64-w64-mingw32/share/mingw32/COPYING.winpthreads.txt'):
             put(self.mingw, name, 'invented SDK license')
@@ -476,7 +434,8 @@ class ExportTests(unittest.TestCase):
 
     def test_payload_symlink_rejected(self):
         (self.nb / 'SDL2.dll').unlink()
-        (self.nb / 'SDL2.dll').symlink_to(self.lb / 'ArTonelicoLauncher.exe')
+        outside = put(self.root, 'outside.dll', image(['USER32.dll']))
+        (self.nb / 'SDL2.dll').symlink_to(outside)
         self.refused('symlink input refused')
 
     def test_unknown_runtime_dependency_refused_even_with_updated_payload_hash(self):
