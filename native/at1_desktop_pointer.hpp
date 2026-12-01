@@ -20,6 +20,7 @@
 #include "at1_presentation_exchange.hpp"
 #include "at1_presented_history.hpp"
 #include "at1_hud_source.hpp"
+#include "../upstream/runtime/engine/include/at1/scene_motion.hpp"
 
 namespace desktop_input { struct Surface; }
 
@@ -68,7 +69,7 @@ public:
     // Do NOT call the old choice Runtime submit/present/set_modal_owner path:
     // it now supplies native lifetimes only; this is the single ACK mailbox.
     void on_frame_submitted(std::span<const std::uint8_t> ram, std::uint64_t frame,
-                            bool viewport_matches = true);
+                            bool viewport_matches = true,unsigned playout_ticks = 0);
     // Render AFTER checked actual surface present; success=false for skip/failure.
     bool on_frame_presented(std::uint64_t frame, bool success,
                             bool source_viewport_matches = true, std::uint32_t timeline = 0,
@@ -303,7 +304,11 @@ private:
     unsigned menu_depth_{};
     at1_crafting_pointer::Snapshot collected_{}, presented_{};
     bool collected_valid_{}, presented_valid_{};
-    at1_input::PresentationExchange<Submitted,3> presentation_;
+    // The delayed FIFO, the current source, and the original in flight can
+    // all hold independent receipts. Input admission still needs an ACK.
+    static constexpr unsigned input_receipt_capacity=::at1::scene_motion::retained_source_capacity+2;
+    static constexpr unsigned input_receipt_base=input_receipt_capacity-::at1::scene_motion::max_motion_playout_ticks;
+    at1_input::PresentationExchange<Submitted,input_receipt_capacity> presentation_;
 };
 Coordinator &session();
 } // namespace ps2::at1_desktop_pointer

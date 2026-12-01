@@ -48,6 +48,8 @@ struct SourceTime {
 
 inline constexpr int max_rate_hz = 360;
 inline constexpr unsigned nominal_source_rate_hz = 60;
+inline constexpr unsigned max_motion_playout_ticks=3;
+inline constexpr unsigned retained_source_capacity=max_motion_playout_ticks+1;
 inline constexpr unsigned max_single_source_slots = max_rate_hz / nominal_source_rate_hz - 1;
 // Three nominal transport ticks. Each nanosecond stamp may round 1/60 s up;
 // keep that rational boundary without admitting an additional transport turn.

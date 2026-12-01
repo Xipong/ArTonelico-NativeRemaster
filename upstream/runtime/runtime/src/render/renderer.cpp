@@ -1397,7 +1397,8 @@ static std::uint32_t submit_source_aspect(std::uint64_t frame) {
     // may queue a 4:3 surface while the host normalizes clicks for 16:9.
     const bool pointer_viewport_matches = native_pointer_viewport_matches(
         g_options.widescreen, wide.enabled(), queued_aspect);
-    native_pointer_submitted(frame, pointer_viewport_matches);
+    native_pointer_submitted(frame,pointer_viewport_matches,
+        host_presentation::source_edge.motion_timing(frame).playout_ticks);
     return queued_aspect;
 }
 

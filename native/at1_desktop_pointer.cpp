@@ -1308,7 +1308,8 @@ bool Coordinator::image_fresh(std::uint64_t source) const {
     if(visible_geometry_)return visible_geometry_->identity.source==source &&
         visible_geometry_->identity.epoch==epoch_ && visible_geometry_->identity.owner==std::uint32_t(owner_) &&
         transport_.image_current(visible_geometry_);
-    return frame_-source<=2; // owners without the common native-image contract
+    const auto age=frame_-source;
+    return age<=2 || age-2<=transport_.original_playout_ticks(source);
 }
 bool Coordinator::same_geometry_actions(const Submitted &a,const Submitted &b) {
     if (a.epoch!=b.epoch || a.owner!=b.owner || !a.valid || !b.valid) return false;
@@ -1405,7 +1406,8 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             // Superseded submissions were never displayed. They cannot retire
             // the actual visible image or erase a newer camera/ACK in flight.
             if (!s.success) continue;
-            if (!s.valid || frame_<s.frame || frame_-s.frame>2 || !s.viewport_matches ||
+            const auto playout_ticks=transport_.original_playout_ticks(s.frame);
+            if (!s.valid || frame_<s.frame || frame_-s.frame>2+playout_ticks || !s.viewport_matches ||
                 !field_unblocked(ram) || s.field.frame!=s.frame ||
                 s.field.viewport!=environment_.revision() || s.field.wide!=environment_.wide_layout() ||
                 !field_.matches(s.field,ram)) {
@@ -1413,6 +1415,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
                 field_.revoke_picture();
                 continue;
             }
+            s.field.playout_ticks=playout_ticks;
             field_.remember(s.field);
             desktop_input::Surface field_surface{desktop_input::SurfaceKind::menu,epoch_,s.frame,false,true};
             field_surface.world_pick=true;
@@ -2619,7 +2622,8 @@ std::uint32_t Coordinator::pressed_read(Cpu &c, std::span<const std::uint8_t> ra
     return owner_==Owner::dialogue ? dialogue_.pressed_read(ram,0x13ebcc,c.r[15].w[0]-5584u,
                                                           c.r[4].w[0],frame_,original) : original;
 }
-void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uint64_t frame, bool viewport_matches) {
+void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram,std::uint64_t frame,
+                                     bool viewport_matches,unsigned playout_ticks) {
     // system::vblank increments g_frames BEFORE on_vblank/post_present. Seal
     // the existing collection token FIRST; do not begin/reset the next interval.
     refresh(ram,false);
@@ -2710,7 +2714,8 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
     shop_confirm_collected_valid_=false;quantity_collected_valid_=false;shop_collected_valid_=false;item_target_collected_valid_=item_confirm_collected_valid_=item_tabs_collected_valid_=items_collected_valid_=collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
     save_evidence_.clear_collected();equipment_collected_={};equipment_collected_frame_=0;title_evidence_.clear_collected();extra_evidence_.clear_collected();music_evidence_.clear_collected();movie_evidence_.clear_collected();gallery_evidence_.clear_collected();grathnode_evidence_.clear_collected();reyvateil_collected_={};reyvateil_collected_frame_=0;
     collection_token_=frame+1; dialogue_.begin_frame(collection_token_);
-    if (!presentation_.submit(s)) revoke(); // bounded refusal, never latest-draw fallback
+    const auto limit=input_receipt_base+std::min(playout_ticks,::at1::scene_motion::max_motion_playout_ticks);
+    if (!presentation_.submit(s,limit)) revoke(); // an overrun still retires pending receipts
 }
 bool Coordinator::on_frame_presented(std::uint64_t frame,bool success,bool source_viewport_matches,
                                      std::uint32_t timeline,::at1::dialogue_scene::Receipt side,desktop_input::GeometryReceipt geometry) {
