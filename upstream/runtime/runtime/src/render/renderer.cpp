@@ -1454,9 +1454,12 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
         const auto now = n == 1 ? start : std::chrono::steady_clock::now();
         if (n > 1 && std::chrono::duration<double, std::milli>(now - start).count() >= budget_ms) return Rendered::busy;
 #ifdef PS2_GPU
-        // A completed native draw is atomic, even when it is first in the slice.
-        // Keep it queued while a prepared original takes its presentation turn.
-        if ((h.type == queue::kWorldScene || h.type == queue::kAuthoredScene || h.type == queue::kNativeUi) && host_presentation::source_edge.original_clocked()) {
+        // An atomic native draw can cross the source deadline even when it
+        // is the first item in the slice. Interpolation also has exact originals.
+        if (const bool motion=host_presentation::source_edge.motion_hz()!=0;
+            (h.type == queue::kWorldScene || h.type == queue::kAuthoredScene || h.type == queue::kNativeUi ||
+             (motion && h.type==queue::kPresent)) &&
+            (motion || host_presentation::source_edge.original_clocked())) {
             if (!original_before_work) original_before_work = gpu::prepared_original();
             const auto &original = *original_before_work;
             if (original.token) {

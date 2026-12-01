@@ -2318,7 +2318,8 @@ void wait_until(std::uint64_t target) {
 bool wait_for_original_deadline(bool held_marker, std::uint32_t observed_wake) {
     namespace hp = host_presentation;
     using namespace std::chrono_literals;
-    if (!hp::source_edge.original_clocked() || ps2::render_wake_ticket()!=observed_wake) return false;
+    if ((!hp::source_edge.original_clocked() && !(held_marker && hp::source_edge.motion_hz())) ||
+        ps2::render_wake_ticket()!=observed_wake) return false;
     const auto deadline=ps2::renderer::gpu::scheduled_source_deadline();
     const auto now=hp::Clock::now();
     const auto remaining=deadline-now;

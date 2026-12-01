@@ -5313,10 +5313,15 @@ PreparedOriginal prepared_original() {
         return {};
     const auto &picture = scheduled_picture();
     const auto token = pending_original_token();
-    if (!token || token == g_canonical_worker_source ||
-        native_pointer_source_frame(token) != picture.frame || !clocked_original(picture))
+    if (!token || token == g_canonical_worker_source || native_pointer_source_frame(token) != picture.frame)
         return {};
-    return {token, original_surface_deadline(picture)};
+    if (clocked_original(picture)) return {token, original_surface_deadline(picture)};
+    namespace hp=host_presentation;
+    if (picture.motion_deadline==PresentationClock::time_point{} || !motion::enabled() ||
+        !hp::source_edge.eligible(picture.frame) ||
+        hp::source_edge.motion_deadline(picture.frame)!=picture.motion_deadline ||
+        motion::owns_held_source(picture.frame,PresentationClock::now())) return {};
+    return {token,std::max(picture.motion_deadline,hp::boundary.deadline())};
 }
 
 bool scheduled_picture_available() {
