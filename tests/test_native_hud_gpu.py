@@ -51,7 +51,7 @@ def prepare_dependencies(source_root, tmp_path):
                              'constexpr std::uint32_t kMipWords =',
                              'namespace owned_image=')]
     native.extend(scope(gpu_source, marker) + ';' for marker in
-                  ('struct SpriteImageMaterial {',))
+                  ('struct SpriteImageMaterial {', 'struct PaletteView {'))
     native.extend(next(line for line in gpu_source.splitlines() if line.startswith(prefix))
                   for prefix in ('owned_image::Registry g_native_images;',
                                  'std::map<owned_image::Texture::Key,', 'using PaletteViewKey=',
@@ -63,6 +63,7 @@ def prepare_dependencies(source_root, tmp_path):
                    'std::uint32_t make_setup(', 'std::uint32_t make_mip('))
     native.extend(scope(native_source, marker) for marker in
                   ('PaletteViewKey palette_view_key(', 'owned_image::PalettePatch palette_patch(',
+                   'std::shared_ptr<const owned_image::Palette> native_palette_view(',
                    'owned_image::TextureLease bind_native_image('))
     (tmp_path / 'hud_native_materials.inc').write_text('\n'.join(native))
     # Keep the literal production entry gate, including ordering relative to
