@@ -1814,7 +1814,7 @@ fn fs_world_field_ordered(in: VOut) -> @builtin(frag_depth) f32 {
 }
 
 @fragment
-fn fs_field_color(@builtin(position pos: vec4f) -> NativeOut {
+fn fs_field_color(@builtin(position) pos: vec4f) -> NativeOut {
     let r=field_resolve(pos,true);
     if (!r.color_written) { discard; }
     return NativeOut(vec4f(vec3f(r.rgb)/255.0,0.0),0u);
