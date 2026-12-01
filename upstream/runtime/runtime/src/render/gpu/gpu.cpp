@@ -2686,7 +2686,7 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
     if(const auto requested=std::exchange(motion::request,0)) {
         if(card_work)motion::recipe=hw::take_scene_motion(requested,motion::layout);
         if(motion::recipe)motion_seal=requested;
-        else {++motion::refused;++motion::seal_refused;g_picture.motion_deadline={};}
+        else {++motion::refused;++motion::seal_refused;}
     }
     g_encoded_window_receipts=present_view ? encode_picture(enc,present_view,g_picture,post::g_blit) : WindowReceipts{};
     if (trace)
