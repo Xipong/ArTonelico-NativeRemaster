@@ -1,9 +1,13 @@
 // Real WebGPU prefix copies and the renderer's retained endpoint leases.
 #include "at1_display_resources.hpp"
 #include "at1_native_capture.hpp"
-#define AT1_NATIVE_AFAIL_HELPERS
 #define __wrap_at1HalEncoderBeginRenderPass source_field_begin_pass
+#ifdef AT1_NATIVE_PC_ONLY
+#include "../../native_scene_consumer_wgpu.cpp"
+#else
+#define AT1_NATIVE_AFAIL_HELPERS
 #include "../../native_afail_wgpu.cpp"
+#endif
 #undef __wrap_at1HalEncoderBeginRenderPass
 #include "render/gpu/hwdraw.cpp"
 
@@ -114,11 +118,13 @@ extern "C" void __real_at1HalComputePassDispatchWorkgroups(At1HalComputePass,
 extern "C" void __wrap_at1HalComputePassDispatchWorkgroups(At1HalComputePass pass,
         std::uint32_t x,std::uint32_t y,std::uint32_t z) {
     world_compute_dispatches+=measure_world;
+#ifndef AT1_NATIVE_PC_ONLY
     if (measure_world && pass==measured_clear_pass) {
         ++field_clear_calls;
         ++field_compute_clears;
         field_clear_bytes+=std::uint64_t(x)*ps2::renderer::gpu::hw::world_field_clear_group_bytes;
     }
+#endif
     __real_at1HalComputePassDispatchWorkgroups(pass,x,y,z);
 }
 extern "C" At1HalBuffer __real_at1HalDeviceCreateBuffer(At1HalDevice,const At1HalBufferDescriptor *);
@@ -136,10 +142,12 @@ extern "C" At1HalBuffer __wrap_at1HalDeviceCreateBuffer(At1HalDevice device,cons
 extern "C" void __real_at1HalQueueWriteBuffer(At1HalQueue,At1HalBuffer,std::uint64_t,const void *,std::size_t);
 extern "C" void __wrap_at1HalQueueWriteBuffer(At1HalQueue queue,At1HalBuffer buffer,std::uint64_t offset,
         const void *data,std::size_t bytes) {
+#ifndef AT1_NATIVE_PC_ONLY
     if (measure_world && bytes==sizeof(ps2::renderer::gpu::hw::WideWorldFieldMetadata)) {
         ++wide_field_uploads;
         wide_field_page_starts+=offset==0;
     }
+#endif
     __real_at1HalQueueWriteBuffer(queue,buffer,offset,data,bytes);
 }
 extern "C" At1HalBool __real_at1HalQueueWriteRgba8MipChain(At1HalQueue,At1HalTexture,std::uint32_t,const At1HalRgba8MipData *);
@@ -171,6 +179,7 @@ extern "C" At1HalTexture __wrap_at1HalDeviceCreateTexture(At1HalDevice d,const A
 
 namespace ps2::renderer::gpu::hw {
 namespace {
+#ifndef AT1_NATIVE_PC_ONLY
 // Fixture executor. Production workers must be prewarmed and the single
 // optional slot remains occupied until every worker has dropped its encoder.
 template<class Output,class Finish>
@@ -2622,12 +2631,15 @@ void scene_fork_liveness_fixture() {
 #include "native_source_image_pixels.inc"
 #include "native_source_sprite_pixels.inc"
 #include "native_surface_capture_pixels.inc"
+#endif // AT1_NATIVE_PC_ONLY
 #include "../materials/native_pc_materials_pixels.inc"
 
 } // namespace
 } // namespace ps2::renderer::gpu::hw
 
+#ifndef AT1_NATIVE_PC_ONLY
 #include "../textures/resident_texture_alias_wgpu.cpp"
+#endif
 
 int main(int argc,char **argv) try {
     using namespace ps2::renderer::gpu;
@@ -2645,6 +2657,7 @@ int main(int argc,char **argv) try {
         hw::pc_material_test::benchmark(warmup,samples);
         return 0;
     }
+#ifndef AT1_NATIVE_PC_ONLY
     if (argc == 2 && std::string_view(argv[1]) == "resident-materials") {
         resident_material_pixels();
         return 0;
@@ -2755,4 +2768,7 @@ int main(int argc,char **argv) try {
     hw::native_surface_capture_pixels();
     hw::seed_pool_fixture();
     return 0;
+#else
+    throw std::runtime_error("expected native-pc-materials or native-pc-world-bench");
+#endif
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }

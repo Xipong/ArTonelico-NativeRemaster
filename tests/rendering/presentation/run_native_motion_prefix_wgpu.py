@@ -15,6 +15,7 @@ from wgpu_test_support import G, R, ROOT, painter_sources
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--optimize', action='store_true', help='compile the production renderer with -O2')
+    parser.add_argument('--pc-material-only', action='store_true', help='exclude unrelated fixtures when comparing old production revisions')
     parser.add_argument('--build-only', action='store_true', help='build the fixture binary without running a case')
     parser.add_argument('fixtures', nargs='*')
     args = parser.parse_args()
@@ -31,6 +32,9 @@ def main():
     flags = ['-std=c++20', '-O2' if args.optimize else '-O0', '-UNDEBUG', '-ffp-contract=off', '-DPS2_GPU', '-ffunction-sections',
              '-fdata-sections', '-pthread', *['-I' + str(p) for p in
              (obj, G, R / 'src', R / 'include', ROOT / 'native', ROOT / 'tests', engine / 'include', sdk / 'include')]]
+
+    if args.pc_material_only:
+        flags.append('-DAT1_NATIVE_PC_ONLY')
 
     def compile_one(source):
         target = obj / f'{source.stem}.o'

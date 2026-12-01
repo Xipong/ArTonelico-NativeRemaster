@@ -97,7 +97,7 @@ def main():
         obj = source / 'obj'
         obj.mkdir(mode=0o700)
         build_env = env | {'AGENT_OBJ_DIR': str(obj)}
-        run(['python3', str(source / RUNNER), '--optimize', '--build-only'], cwd=source,
+        run(['python3', str(source / RUNNER), '--optimize', '--pc-material-only', '--build-only'], cwd=source,
             env=build_env, log=source / 'build.log', timeout=600)
         binary = obj / 'native-motion-prefix'
         binaries[revision] = binary
