@@ -14,6 +14,7 @@ struct Layer {
     bool alpha_test=false,zwrite=true;
     std::array<unsigned,4> texels{};
     std::uint64_t image{};
+    bool linear{};
 };
 struct Pixels { std::vector<unsigned> color;std::vector<float> depth; };
 struct Recipe {
@@ -84,11 +85,11 @@ Pixels read(At1HalEncoder encoder,At1HalTexture color,At1HalTexture depth,unsign
     for(unsigned i=0;i<w*h;++i)pixels.depth[i]=std::bit_cast<float>(words[w*h+i]);
     return pixels;
 }
-void initialize(unsigned format,unsigned physical_w=width,unsigned physical_h=height) {
+void initialize(unsigned format,unsigned physical_w=width,unsigned physical_h=height,unsigned depth_format=0x31u) {
     gpu::wait_idle();hw::scene_reset(true);hw::scene_motion_capture(false);
     hw::scene_extent(physical_w,physical_h,width,height);
     auto initial=gpu::state(0,format,width,height);
-    initial.ctx[0].zbuf=1ull<<24; // native 24-bit scene depth, not a wide integer effect
+    initial.ctx[0].zbuf=std::uint64_t(depth_format&15u)<<24; // source-authored depth format
     initialize_fixture_target(initial);
     // Let the surface owner perform its cold initialization before the
     // fixture clears the known background for the measured source recipe.
@@ -103,7 +104,7 @@ void publish(const Layer &layer) {
     if(layer.image)gpu::publish_image({{layer.image,0,0},2,2,PSMCT32,
         {reinterpret_cast<const std::uint8_t *>(layer.texels.data()),sizeof layer.texels}});
 }
-Recipe recipe(Layer layer,unsigned format,unsigned id) {
+Recipe recipe(Layer layer,unsigned format,unsigned id,unsigned depth_format=0x31u) {
     Recipe result;result.layer=layer;result.state=gpu::state(0,format,width,height);
     auto &source=result.source;
     auto mesh=std::make_shared<scene_source::WorldGeometry>();
@@ -124,7 +125,7 @@ Recipe recipe(Layer layer,unsigned format,unsigned id) {
     source.prim=3u|8u|(layer.blend==Blend::replace?0u:64u)|(layer.image?16u:0u);
     result.state.prim=source.prim;
     auto &state=result.state.ctx[0];
-    state.zbuf=(1ull<<24)|(layer.zwrite?0:1ull<<32);
+    state.zbuf=(std::uint64_t(depth_format&15u)<<24)|(layer.zwrite?0:1ull<<32);
     state.test=(1u<<16)|(std::uint64_t(layer.compare)<<17);
     if(layer.alpha_test)state.test|=1u|(5u<<1)|(layer.reference<<4)|(layer.alpha_fail<<12);
     if(layer.blend==Blend::over)state.alpha=0x44u;
@@ -134,7 +135,8 @@ Recipe recipe(Layer layer,unsigned format,unsigned id) {
     if(layer.blend==Blend::difference)state.alpha=0x84u;
     if(layer.image) {
         state.tex0=(1ull<<14)|(1ull<<26)|(1ull<<30)|(1ull<<34);
-        state.clamp=1u|(1u<<2); // nearest, clamp; no atlas edge ambiguity
+        state.clamp=1u|(1u<<2); // clamp; no atlas edge ambiguity
+        if(layer.linear)state.tex1=(1u<<5)|(1u<<6); // same linear mag/min, no mips
         source.image_source={layer.image,0,0};publish(layer);
     }
     return result;
@@ -160,6 +162,19 @@ Pixels render(std::vector<Recipe> &recipes) {
 }
 unsigned shade(const Layer &layer,float x,float y) {
     if(!layer.image)return layer.color;
+    if(layer.linear) {
+        // Independent 2x2 clamp-to-edge bilinear reference in texel centers.
+        const auto u=std::clamp((double(x)-layer.x)*2.0/layer.w-.5,0.0,1.0);
+        const auto v=std::clamp((double(y)-layer.y)*2.0/layer.h-.5,0.0,1.0);
+        unsigned value=0;
+        for(unsigned c=0;c<4;++c) {
+            const auto channel=[&](unsigned i){return double((layer.texels[i]>>(8*c))&255u);};
+            const auto a=std::lerp(channel(0),channel(1),u);
+            const auto b=std::lerp(channel(2),channel(3),u);
+            value|=unsigned(std::lround(std::lerp(a,b,v)))<<(8*c);
+        }
+        return value;
+    }
     const auto u=std::clamp(unsigned((x-layer.x)*2.f/layer.w),0u,1u);
     const auto v=std::clamp(unsigned((y-layer.y)*2.f/layer.h),0u,1u);
     return layer.texels[v*2+u];
@@ -187,6 +202,10 @@ void oracle(const Pixels &actual,std::span<const Layer> layers,unsigned format,c
             const auto source=shade(layer,px,py);
             const bool pass=!layer.alpha_test || (source>>24)>=layer.reference;
             if(pass || layer.alpha_fail==1)expected=compose(expected,source,layer.blend,format);
+            else if(layer.alpha_fail==3) {
+                // RGB_ONLY changes color without modifying stored alpha or Z.
+                expected=(expected&0xff000000u)|(compose(expected,source,layer.blend,format)&0xffffffu);
+            }
             if(layer.zwrite && (pass || layer.alpha_fail==2))z=next;
         }
         const auto at=y*width+x;
@@ -300,12 +319,12 @@ void pixels() {
             run({layer},format,blend==Blend::add?"additive":blend==Blend::reverse?"reverse-subtractive":
                 blend==Blend::reverse_over?"reverse source-over":"difference");++cases;
         }
-        for(unsigned fail:{0u,1u,2u}) {
+        for(unsigned fail:{0u,1u,2u,3u}) {
             Layer leaf;leaf.z=200;leaf.blend=Blend::over;leaf.alpha_test=true;leaf.alpha_fail=fail;
             leaf.image=at1_tim2_transfer::kNativeSourceBit|(0x50434d1000ull+fail);
             leaf.texels={0x802060a0u,0x202060a0u,0x802060a0u,0x202060a0u};
             Layer behind;behind.y=24;behind.h=20;behind.z=150;behind.color=0x806b2517u;
-            run({leaf,behind},format,fail==0?"cutout":fail==1?"FB_ONLY core/fringe":"ZB_ONLY core/fringe");++cases;
+            run({leaf,behind},format,fail==0?"cutout":fail==1?"FB_ONLY core/fringe":fail==2?"ZB_ONLY core/fringe":"RGB_ONLY core/fringe");++cases;
         }
         // Port the zero-alpha depth hazard from the ordered-field experiment.
         // RGB source-over is a no-op, but passing alpha=0 still writes Z.
@@ -331,8 +350,77 @@ void pixels() {
     }
     model_pixels();
     std::cout<<"PC_ROUTE native_material_draws="<<pc_material_draws<<'\n';
-    std::cout<<"PASS PC materials: "<<cases<<" CT24/CT32 source-over/reverse, additive/subtractive/difference, cutout, FB_ONLY/ZB_ONLY, zero-alpha depth, crossing depth and bounded layer accumulation cases.\n";
+    std::cout<<"PASS PC materials: "<<cases<<" CT24/CT32 source-over/reverse, additive/subtractive/difference, cutout, FB_ONLY/ZB_ONLY/RGB_ONLY, zero-alpha depth, crossing depth and bounded layer accumulation cases.\n";
 }
+
+#ifndef AT1_NATIVE_PC_ONLY
+void narrow_depth_pixels() {
+    for(unsigned depth_format:{0x32u,0x3au})for(unsigned format:{PSMCT24,PSMCT32}) {
+        initialize(format,width,height,depth_format);
+        Layer base;base.z=65530;base.color=0x80735231u;
+        Layer transparent=base;transparent.x=16;transparent.w=16;
+        transparent.z=65535;transparent.color=0x00482571u;
+        transparent.blend=Blend::over;transparent.alpha_test=true;transparent.reference=0;
+        Layer behind=base;behind.z=65534;behind.color=0x806b2517u;
+        Layer tied=transparent;tied.compare=3;tied.color=0x80e0a020u;
+        const std::array layers{base,transparent,behind,tied};
+        std::vector<Recipe> recipes;
+        for(unsigned i=0;i<layers.size();++i)
+            recipes.push_back(recipe(layers[i],format,0x5500+i,depth_format));
+        for(auto &item:recipes)queue(item);
+        auto encoder=encode();
+        auto &target=*SC.gen;
+        // A real integer consumer requests export after all native draws;
+        // it must observe the same ordered depth as the D32 attachment.
+        target.depth_owner->ensure_integer(encoder,width,height,target.depth_view);
+        std::array<unsigned,width*height> raw{};
+        const auto buffer=gpu::make_buffer(sizeof raw,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+        auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=target.depth_owner->integer;
+        auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;to.layout={0,width*4,height};
+        const At1HalExtent3D extent{width,height,1};
+        at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
+        oracle(read(encoder,target.color,target.depth),layers,format,"Z16/Z16S native ordered depth and zero alpha");
+        need(read_replay_buffer(buffer,sizeof raw,raw.data()),"read demanded narrow integer depth");
+        at1HalBufferRelease(buffer);
+        for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
+            const bool inside=x>=8 && x<56 && y>=4 && y<44;
+            const auto expected=!inside?0u:x>=16 && x<32?65535u:65534u;
+            need(raw[y*width+x]==expected,"narrow integer export lost zero-alpha occlusion or strict Z ties");
+        }
+    }
+    std::puts("PASS PC Z16/Z16S: CT24/CT32 zero-alpha depth, strict ties and demanded R32 export.");
+}
+
+void filtered_coverage_pixels() {
+    for(unsigned format:{PSMCT24,PSMCT32}) {
+        Layer leaf;leaf.w=32;leaf.z=200;leaf.blend=Blend::over;
+        leaf.alpha_test=true;leaf.alpha_fail=2;leaf.reference=64;
+        leaf.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5600ull;
+        // A one-byte threshold distinguishes neighbors even though their RGB
+        // is the same. Avoid an exact half-texel tie in the raster oracle.
+        leaf.texels={0x3f204080u,0x41204080u,0x3f204080u,0x41204080u};
+        Layer behind;behind.z=150;behind.color=0x806b2517u;
+        run({leaf,behind},format,"point texture alpha coverage");
+        leaf.linear=true;
+        run({leaf,behind},format,"linear texture alpha coverage at byte threshold");
+
+        initialize(format);
+        auto item=recipe(leaf,format,0x5601);
+        // Fixed LOD 1, one declared lower level, linear minification.
+        item.state.ctx[0].tex1=1ull|(1ull<<2)|(1ull<<5)|(4ull<<6)|(16ull<<32);
+        const std::uint32_t mip=0x403861a2u;
+        const auto mip_id=leaf.image+1;
+        gpu::publish_image({{mip_id,0,0},1,1,PSMCT32,
+            {reinterpret_cast<const std::uint8_t *>(&mip),sizeof mip}});
+        item.source.mip_sources[0]={mip_id,0,0};
+        std::vector<Recipe> recipes{item,recipe(behind,format,0x5602)};
+        auto expected=leaf;expected.texels.fill(mip);
+        const std::array layers{expected,behind};
+        oracle(render(recipes),layers,format,"fixed mip LOD uses authored lower-level alpha and color");
+    }
+    std::puts("PASS PC filtering: CT24/CT32 point, linear threshold and fixed mip LOD.");
+}
+#endif
 
 void overbright() {
     // The untextured World tint can exceed a byte before blending:

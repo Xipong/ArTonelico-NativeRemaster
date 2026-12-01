@@ -1394,8 +1394,12 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
             }
         }
         var t: vec4<f32>;
-        // Preserve the material's discrete coverage decision at threshold.
-        let exact_texel_filter=!PC_MATERIAL && source_texture_has_alpha_test(b);
+        // A conditional alpha gate is discrete: texture interpolation must
+        // not cross AREF just because a native UNORM sampler rounds differently.
+        // Leave proven all-pass/all-fail PC draws and RGB-only textures on
+        // hardware filtering; retain exact taps for the actual coverage gate.
+        let exact_texel_filter=source_texture_has_alpha_test(b) &&
+            (!PC_MATERIAL || (PC_COVERAGE!=0u && (flags&F_TCC)!=0u));
         let mip=native_mip_pick(b,select(in.st.z,1.0,(flags&F_FST)!=0u),linear);
         if (!PC_SCENE_RGBA8 && setups[b+52u]!=0u && (mip.level!=0u || mip.fraction!=0.0 || (source&4096u)==0u)) {
             let uv=vec2f(u,vv);

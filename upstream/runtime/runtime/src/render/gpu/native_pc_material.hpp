@@ -58,8 +58,15 @@ constexpr AlphaRange shaded_alpha(const std::uint32_t *raster,AlphaRange texture
     AlphaRange result;
     if (!tint) result=AlphaRange::constant(0);
     else if (vertex.known) {
-        const auto lo=std::uint64_t(vertex.minimum)*tint/128;
-        const auto hi=std::uint64_t(vertex.maximum)*tint/128;
+        auto lo=std::uint64_t(vertex.minimum)*tint/128;
+        auto hi=std::uint64_t(vertex.maximum)*tint/128;
+        // A varying raster channel may round across an integral threshold.
+        // Keep the conservative byte guard from the old opacity proof;
+        // exact flat byte/tint products can still specialize without slack.
+        if (vertex.minimum!=vertex.maximum) {
+            if (lo) --lo;
+            ++hi;
+        }
         if (hi>std::numeric_limits<std::uint32_t>::max()) return {};
         result={unsigned(lo),unsigned(hi),true};
     }

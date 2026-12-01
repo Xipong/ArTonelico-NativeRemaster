@@ -726,7 +726,7 @@ jobs:
           LP_NUM_THREADS: 2
           AT1_TEST_CASE_JOBS: 2
         run: |
-          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-world-indirect" python -B tests/rendering/presentation/run_native_motion_prefix_wgpu.py native-pc-indirect native-pc-translation native-pc-materials native-pc-depth-domain
+          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-world-indirect" python -B tests/rendering/presentation/run_native_motion_prefix_wgpu.py native-pc-indirect native-pc-translation native-pc-materials native-pc-depth-domain native-pc-transitions world-native-images
       - name: Preserve smoke results
         if: always() && needs.ui-source-xrefs.outputs.full == 'false'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

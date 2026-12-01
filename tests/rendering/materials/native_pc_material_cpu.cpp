@@ -267,7 +267,7 @@ void source_alpha_bounds() {
     require(bound==pc::AlphaRange{0,255,true},"modulate byte clamp was not included");
     s[7]|=2u<<20;
     bound=pc::shaded_alpha(s.data(),{0,128,true},{64,128,true},128);
-    require(bound==pc::AlphaRange{64,255,true},"highlight alpha must add before clamping");
+    require(bound==pc::AlphaRange{63,255,true},"highlight alpha must add before clamping and retain raster slack");
     s[7]=(s[7]&~(3u<<20))|(1u<<20);
     bound=pc::shaded_alpha(s.data(),{0,128,true},{},255);
     require(bound==pc::AlphaRange{0,128,true},"decal opacity should not depend on unknown model color");
@@ -278,6 +278,62 @@ void source_alpha_bounds() {
     require(pc::shaded_alpha(s.data(),{0,128,true},{128,128,true},192)==pc::AlphaRange::constant(192),
             "RGB-only texture incorrectly bounded vertex opacity");
     std::puts("PASS immutable source opacity and instance tint bounds");
+}
+
+void exhaustive_alpha_proofs() {
+    // Independent scalar comparisons: no calls to the compiler's predicate
+    // when evaluating the expected decision for each possible byte threshold.
+    const auto compare=[](unsigned mode,unsigned a,unsigned ref) {
+        switch(mode) {
+        case 0:return false;case 1:return true;case 2:return a<ref;
+        case 3:return a<=ref;case 4:return a==ref;case 5:return a>=ref;
+        case 6:return a>ref;default:return a!=ref;
+        }
+    };
+    for(const auto range:{pc::AlphaRange{0,255,true},pc::AlphaRange{128,128,true},
+                         pc::AlphaRange{32,128,true},pc::AlphaRange{127,129,true},
+                         pc::AlphaRange{256,508,true}})
+        for(unsigned mode=0;mode<8;++mode)for(unsigned ref=0;ref<256;++ref) {
+            const auto outcome=pc::coverage(pc::AlphaCompare(mode),ref,range);
+            for(unsigned a=range.minimum;a<=range.maximum;++a)
+                require(outcome==-1 || bool(outcome)==compare(mode,a,ref),
+                        "coverage proof disagrees with a possible shaded alpha");
+        }
+    auto s=material();s[0]|=2u|8192u;
+    // All four TFX modes with flat byte attributes: tint is exactly byte/128.
+    for(unsigned mode=0;mode<4;++mode) {
+        s[7]=(s[7]&~(3u<<20))|(mode<<20);
+        for(unsigned vertex=0;vertex<256;vertex+=17)
+            for(unsigned texel=0;texel<256;texel+=17)
+                for(unsigned tint=0;tint<256;++tint) {
+                    const auto v=vertex*tint/128;
+                    const auto expected=mode==0 ? std::min(v*texel/128,255u) :
+                        mode==2 ? std::min(v+texel,255u) : texel;
+                    require(pc::shaded_alpha(s.data(),pc::AlphaRange::constant(texel),
+                        pc::AlphaRange::constant(vertex),tint)==pc::AlphaRange::constant(expected),
+                        "flat alpha proof differs from scalar TFX shading");
+                }
+        for(unsigned tint=0;tint<256;++tint) {
+            const auto range=pc::shaded_alpha(s.data(),{11,137,true},{31,129,true},tint);
+            for(unsigned step=0;step<=64;++step) {
+                const auto v=unsigned((31.f+98.f*float(step)/64.f)*float(tint)/128.f);
+                const auto texel=unsigned(11.f+126.f*float(64-step)/64.f+.5f);
+                const auto actual=mode==0 ? std::min(v*texel/128,255u) :
+                    mode==2 ? std::min(v+texel,255u) : texel;
+                require(range.known && actual>=range.minimum && actual<=range.maximum,
+                        "varying interpolated alpha escaped its proof");
+            }
+        }
+    }
+    s[0]&=~(2u|8192u);
+    const auto varying=pc::shaded_alpha(s.data(),{},{64,128,true},128);
+    require(varying==pc::AlphaRange{63,129,true},"varying raster lost its conservative threshold guard");
+    require(pc::coverage(pc::AlphaCompare::greater_equal,64,varying)==-1 &&
+            pc::coverage(pc::AlphaCompare::less_equal,128,varying)==-1,
+            "raster endpoint rounding removed a conditional coverage gate");
+    require(pc::shaded_alpha(s.data(),{},pc::AlphaRange::constant(64),128)==pc::AlphaRange::constant(64),
+            "exact flat alpha unnecessarily lost specialization");
+    std::puts("PASS exhaustive scalar TFX and all alpha comparison thresholds");
 }
 
 void model_opacity() {
@@ -331,5 +387,5 @@ void resident_material_proof() {
 int main() {
     resident_material_proof();
     coverage_and_order();all_coverage_comparisons();blend_arithmetic();
-    extended_source_color();effects_are_explicit();source_alpha_bounds();model_opacity();
+    extended_source_color();effects_are_explicit();source_alpha_bounds();exhaustive_alpha_proofs();model_opacity();
 }
