@@ -3936,11 +3936,14 @@ static void scene_reset_work() {
     SC.selection = nullptr;
 }
 
+void reset_persistent_scene_bindings();
+
 void scene_reset(bool source_replaced) {
     scene_dialogue_retire();
     authored_scene::invalidate_layout();
     live::reset_motion_proof();
     if(source_replaced) {
+        reset_persistent_scene_bindings();
         live::source_color_reads.clear();
         live::LV.world_resources.clear();live::LV.world_states.clear();
         live::LV.world_images.clear();live::LV.world_image_cursor={};
@@ -6860,7 +6863,14 @@ struct FieldBatch {
     void reset() {
         metadata.reset(); first=nullptr; direct=false; extra_bounds={};
     }
-    ~FieldBatch() { reset(); if (live_inputs) memlog::del_group(live_inputs); }
+    void clear_all() {
+        reset();
+        groups.reset();
+        if (live_inputs) memlog::del_group(std::exchange(live_inputs, nullptr));
+        input_color = nullptr;
+        input_depth = nullptr;
+    }
+    ~FieldBatch() { clear_all(); }
 };
 
 
@@ -7017,36 +7027,142 @@ struct SceneBindingKey {
     bool operator==(const SceneBindingKey &) const = default;
 };
 
+struct SceneBindingKeyHash {
+    std::size_t operator()(const SceneBindingKey &k) const noexcept {
+        auto mix = [](std::size_t h, std::uintptr_t v) noexcept {
+            h ^= static_cast<std::size_t>(v) + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+            return h;
+        };
+        std::size_t h = static_cast<std::size_t>(k.world);
+        h = mix(h, reinterpret_cast<std::uintptr_t>(k.setup));
+        h = mix(h, reinterpret_cast<std::uintptr_t>(k.arena));
+        h = mix(h, reinterpret_cast<std::uintptr_t>(k.view));
+        h = mix(h, reinterpret_cast<std::uintptr_t>(k.image));
+        h = mix(h, reinterpret_cast<std::uintptr_t>(k.sampler));
+        h = mix(h, reinterpret_cast<std::uintptr_t>(k.source));
+        h = mix(h, reinterpret_cast<std::uintptr_t>(k.destination));
+        h = mix(h, reinterpret_cast<std::uintptr_t>(k.depth));
+        h = mix(h, reinterpret_cast<std::uintptr_t>(k.program));
+        h = mix(h, reinterpret_cast<std::uintptr_t>(k.uv_left));
+        h = mix(h, reinterpret_cast<std::uintptr_t>(k.uv_right));
+        h = mix(h, static_cast<std::uintptr_t>(k.field_meta_size));
+        return h;
+    }
+};
+
 class SceneBindings {
-    struct Entry { SceneBindingKey key{}; At1HalBindGroup group{}; std::uint64_t used{}; };
-    std::array<Entry,8> entries_{};
+    struct Entry {
+        SceneBindingKey key{};
+        At1HalBindGroup group{};
+        std::uint64_t used{};
+        std::uint64_t frame{};
+    };
+    std::vector<Entry> entries_;
+    std::unordered_map<SceneBindingKey, unsigned, SceneBindingKeyHash> index_;
     std::uint64_t serial_{};
+    std::uint64_t frame_{};
+    std::uint64_t render_gen_{};
     unsigned recent_{};
+    bool indexed_{};
 public:
-    SceneBindings() = default;
+    explicit SceneBindings(unsigned capacity = 8)
+        : entries_(std::max(capacity, 1u)), indexed_(capacity > 16) {
+        if (indexed_) index_.reserve(capacity * 2);
+    }
     SceneBindings(const SceneBindings &) = delete;
-    ~SceneBindings() { for (auto &entry:entries_) if (entry.group) memlog::del_group(entry.group); }
+    ~SceneBindings() { clear(); }
+
+    void clear() {
+        for (auto &entry : entries_) {
+            if (entry.group) memlog::del_group(std::exchange(entry.group, nullptr));
+            entry.used = 0;
+            entry.frame = 0;
+        }
+        if (indexed_) index_.clear();
+        recent_ = 0;
+    }
+
+    void begin_frame(std::uint64_t current_render_gen) {
+        if (render_gen_ != current_render_gen) {
+            clear();
+            render_gen_ = current_render_gen;
+        }
+        ++frame_;
+    }
+
+    void sweep(std::uint64_t max_age = 4) {
+        if (frame_ <= max_age) return;
+        const auto cutoff = frame_ - max_age;
+        for (unsigned i = 0; i < entries_.size(); ++i) {
+            auto &entry = entries_[i];
+            if (entry.group && entry.frame < cutoff) {
+                if (indexed_) index_.erase(entry.key);
+                memlog::del_group(std::exchange(entry.group, nullptr));
+                entry.used = 0;
+                entry.frame = 0;
+            }
+        }
+    }
 
     template<class Create>
     At1HalBindGroup get(const SceneBindingKey &key, Create create, bool &hit) {
-        hit=true;
-        const auto use=[&](unsigned i) {
-            recent_=i; entries_[i].used=++serial_; return entries_[i].group;
+        hit = true;
+        const auto use = [&](unsigned i) {
+            recent_ = i;
+            entries_[i].used = ++serial_;
+            entries_[i].frame = frame_;
+            return entries_[i].group;
         };
-        if (const auto &last=entries_[recent_]; last.group && last.key==key) return use(recent_);
-        unsigned victim=0;
-        for (unsigned i=0;i<entries_.size();++i) {
-            const auto &entry=entries_[i];
-            if (entry.group && entry.key==key) return use(i);
-            if (!entry.group || (entries_[victim].group && entry.used<entries_[victim].used)) victim=i;
+        if (const auto &last = entries_[recent_]; last.group && last.key == key) return use(recent_);
+        if (indexed_) {
+            if (const auto it = index_.find(key); it != index_.end()) {
+                return use(it->second);
+            }
+            unsigned victim = 0;
+            for (unsigned i = 0; i < entries_.size(); ++i) {
+                const auto &entry = entries_[i];
+                if (!entry.group) { victim = i; break; }
+                if (entry.used < entries_[victim].used) victim = i;
+            }
+            hit = false;
+            auto &entry = entries_[victim];
+            if (entry.group) {
+                index_.erase(entry.key);
+                memlog::del_group(std::exchange(entry.group, nullptr));
+            }
+            const auto group = create();
+            entry = {key, group, 0, frame_};
+            if (group) index_.emplace(key, victim);
+            return use(victim);
         }
-        hit=false;
-        auto &entry=entries_[victim];
-        if (entry.group) memlog::del_group(std::exchange(entry.group,nullptr));
-        entry={key,create(),0};
+        unsigned victim = 0;
+        for (unsigned i = 0; i < entries_.size(); ++i) {
+            const auto &entry = entries_[i];
+            if (entry.group && entry.key == key) return use(i);
+            if (!entry.group || (entries_[victim].group && entry.used < entries_[victim].used)) victim = i;
+        }
+        hit = false;
+        auto &entry = entries_[victim];
+        if (entry.group) memlog::del_group(std::exchange(entry.group, nullptr));
+        entry = {key, create(), 0, frame_};
         return use(victim);
     }
 };
+
+SceneBindings &persistent_scene_bindings() {
+    static SceneBindings instance(256);
+    return instance;
+}
+
+FieldBatch &persistent_field_batch() {
+    static FieldBatch instance;
+    return instance;
+}
+
+void reset_persistent_scene_bindings() {
+    persistent_scene_bindings().clear();
+    persistent_field_batch().clear_all();
+}
 
 class WorldFieldBinding {
     SceneBindingKey key_{};
@@ -7961,15 +8077,22 @@ class SceneRenderPass {
     WorldAttachments attachments_{};
     std::array<WorldPaint,draw_limit> pending_;
     unsigned pending_count_{};
+    static bool env_copy_union() { static const bool v = os::env("AT1_WORLD_COPY_SEPARATE_QA")!="1"; return v; }
+    static bool env_persist_field_bindings() { static const bool v = os::env("AT1_WORLD_FIELD_UNCACHED_QA")!="1"; return v; }
+    static bool env_pair_strips() { static const bool v = os::env("AT1_WORLD_FIELD_STRIP_PAIR_QA")!="0"; return v; }
+    static bool env_tagged_fields() { static const bool v = os::env("AT1_WORLD_FIELD_CLEAR_QA")!="1"; return v; }
+    static bool env_copy_full_field_clear() { static const bool v = os::env("AT1_WORLD_FIELD_COPY_CLEAR_QA")=="1"; return v; }
+    static bool env_fused_waves() { static const bool v = os::env("AT1_WORLD_FIELD_FUSED_WAVES_QA")!="0"; return v; }
+    static bool env_residual_waves() { static const bool v = os::env("AT1_WORLD_FIELD_RESIDUAL_QA")!="0"; return v; }
     bool batch_=batch_world_snapshots();
-    bool copy_union_=os::env("AT1_WORLD_COPY_SEPARATE_QA")!="1";
-    bool persist_field_bindings_=os::env("AT1_WORLD_FIELD_UNCACHED_QA")!="1";
-    bool pair_strips_=os::env("AT1_WORLD_FIELD_STRIP_PAIR_QA")!="0";
-    bool tagged_fields_=os::env("AT1_WORLD_FIELD_CLEAR_QA")!="1";
-    bool copy_full_field_clear_=os::env("AT1_WORLD_FIELD_COPY_CLEAR_QA")=="1";
+    bool copy_union_=env_copy_union();
+    bool persist_field_bindings_=env_persist_field_bindings();
+    bool pair_strips_=env_pair_strips();
+    bool tagged_fields_=env_tagged_fields();
+    bool copy_full_field_clear_=env_copy_full_field_clear();
     const bool wide_fields_;
-    const bool fused_waves_=!wide_fields_ && os::env("AT1_WORLD_FIELD_FUSED_WAVES_QA")!="0";
-    const bool residual_waves_=fused_waves_ && os::env("AT1_WORLD_FIELD_RESIDUAL_QA")!="0";
+    const bool fused_waves_=!wide_fields_ && env_fused_waves();
+    const bool residual_waves_=fused_waves_ && env_residual_waves();
     unsigned field_limit() const { return wide_fields_ || fused_waves_ ? wide_field_limit : field_batch_max; }
     WorldFieldDomain field_domain_;
     FieldBatch field_;
@@ -9839,8 +9962,10 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
     std::uint64_t snapshot_groups=0, snapshot_triangles=0;
     std::uint64_t field_groups=0,field_shapes=0,field_elided_bytes=0;
     std::uint64_t field_direct_groups=0,field_direct_bytes=0;
-    SceneBindings bindings;
-    FieldBatch field;
+    auto &bindings = persistent_scene_bindings();
+    bindings.begin_frame(LV.render_gen);
+    auto &field = persistent_field_batch();
+    field.reset();
     const auto decode_source=[&](const std::uint32_t *setup) -> std::shared_ptr<DecodedTexture> {
         const auto address=reinterpret_cast<std::uintptr_t>(setup);
         const auto begin=reinterpret_cast<std::uintptr_t>(LV.setups.data());
@@ -10450,9 +10575,6 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                     } else if (slot && *slot) {
                         binding.group=items[*slot-1].group;
                         hit=true;
-                    } else if (texture && texture->bytes>(1ull<<20)) {
-                        binding.group=create();
-                        binding.owned=true;
                     } else {
                         binding.group=bindings.get(key,create,hit);
                         // A later material may evict this cache entry before
@@ -10725,6 +10847,8 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
     if (snapshot_census && upto==~0u) snapshot_census->finish();
     if (field_domain) *field_domain=world_pass.field_domain();
     flush_world_parameters();
+    field.reset();
+    bindings.sweep(4);
     return cp;
 }
 

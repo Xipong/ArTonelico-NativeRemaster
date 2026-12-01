@@ -424,6 +424,7 @@ struct WindowLayer {
         At1HalBindGroup group=nullptr;
         At1HalBuffer surface=nullptr,draws=nullptr,atlas=nullptr;
         std::size_t draw_capacity{},atlas_capacity{};
+        mutable At1HalSubmissionIndex last_submit{};
         ~Payload() {
             if(group)at1HalBindGroupRelease(group);
             if(surface)at1HalBufferRelease(surface);
@@ -434,6 +435,7 @@ struct WindowLayer {
     std::shared_ptr<const Payload> gpu;
 };
 at1::window_ui::Pictures<WindowLayer> g_window_pictures;
+std::vector<std::shared_ptr<WindowLayer::Payload>> g_window_payload_pool;
 At1HalRenderPipeline g_window_pipeline=nullptr;
 At1HalTextureFormat g_window_format=At1HalTextureFormat_Undefined;
 At1HalBindGroupLayout g_window_layout=nullptr;
@@ -3500,6 +3502,7 @@ WindowReceipts encode_window_ui(At1HalRenderPass pass,const WindowPicture &windo
         }
         if(previous_group!=layer.gpu->group)
             at1HalRenderPassSetBindGroup(pass,0,previous_group=layer.gpu->group,0,nullptr);
+        layer.gpu->last_submit=g_live_submissions.last+1;
         at1HalRenderPassDraw(pass,6,draws,0,*instances);
         return true;
     };
@@ -3540,8 +3543,13 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
             layer->packet=std::move(packet);layer->gpu=shown->gpu;
             return g_window_pictures.stage(std::move(layer)) || refuse("window-source-retired");
         }
+        const auto exclusive_payload=[&](const std::shared_ptr<const WindowLayer::Payload> &p) {
+            long expected=1;
+            for (const auto &slot : g_window_payload_pool) if (slot.get()==p.get()) { ++expected; break; }
+            return p.use_count()==expected;
+        };
         if(auto *pending=g_window_pictures.pending_hud(packet);
-           pending && pending->gpu.use_count()==1 && draw_bytes<=pending->gpu->draw_capacity && atlas_bytes<=pending->gpu->atlas_capacity) {
+           pending && exclusive_payload(pending->gpu) && draw_bytes<=pending->gpu->draw_capacity && atlas_bytes<=pending->gpu->atlas_capacity) {
             // The previous payload is a byte/field-identical prefix of this
             // same unpresented frame. Its unused suffix has no GPU readers.
             const auto draws=pending->packet.draws.size(),pixels=pending->packet.atlas.size();
@@ -3555,29 +3563,50 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
             pending->packet=std::move(packet);return true;
         }
         auto layer=std::make_shared<WindowLayer>();layer->packet=std::move(packet);
-        auto payload=std::make_shared<WindowLayer::Payload>();
+        g_live_submissions.collect();
+        std::shared_ptr<WindowLayer::Payload> payload;
+        for (auto &candidate : g_window_payload_pool) {
+            if (candidate.use_count()==1 && candidate->last_submit<=g_live_submissions.completed &&
+                candidate->draw_capacity>=draw_bytes && candidate->atlas_capacity>=atlas_bytes) {
+                payload=candidate;
+                break;
+            }
+        }
+        if (!payload) {
+            payload=std::make_shared<WindowLayer::Payload>();
+            auto &gpu=*payload;
+            const auto capacity=[&](std::size_t bytes,std::size_t floor) {
+                // Window UI validity bounds both requested sizes well below
+                // size_t max. Round up for amortized growth, but never past WGPU.
+                return std::size_t(std::min<std::uint64_t>(std::bit_ceil(std::max(bytes,floor)),limit));
+            };
+            gpu.draw_capacity=capacity(draw_bytes,256);gpu.atlas_capacity=capacity(atlas_bytes,1024);
+            const auto buffer=[&](std::size_t bytes,At1HalBufferUsage usage) {
+                At1HalBufferDescriptor desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT;desc.size=bytes;desc.usage=usage|At1HalBufferUsage_CopyDst;
+                return at1HalDeviceCreateBuffer(g_device,&desc);
+            };
+            gpu.surface=buffer(16,At1HalBufferUsage_Uniform);
+            gpu.draws=buffer(gpu.draw_capacity,At1HalBufferUsage_Storage);
+            gpu.atlas=buffer(gpu.atlas_capacity,At1HalBufferUsage_Storage);
+            if(!gpu.surface || !gpu.draws || !gpu.atlas)return refuse("window-buffer-allocation");
+            At1HalBindGroupEntry entries[3]={AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+            const At1HalBuffer buffers[]{gpu.surface,gpu.draws,gpu.atlas};
+            for(unsigned i=0;i<3;++i){entries[i].binding=i;entries[i].buffer=buffers[i];entries[i].size=AT1_HAL_WHOLE_SIZE;}
+            At1HalBindGroupDescriptor desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;desc.layout=g_window_layout;desc.entryCount=3;desc.entries=entries;
+            gpu.group=at1HalDeviceCreateBindGroup(g_device,&desc);
+            if(!gpu.group)return refuse("window-group-allocation");
+            if (g_window_payload_pool.size()<4) {
+                g_window_payload_pool.push_back(payload);
+            } else {
+                for (auto &slot : g_window_payload_pool) {
+                    if (slot.use_count()==1 && slot->last_submit<=g_live_submissions.completed) {
+                        slot=payload;
+                        break;
+                    }
+                }
+            }
+        }
         auto &gpu=*payload;
-        const auto capacity=[&](std::size_t bytes,std::size_t floor) {
-            if(canvas.layer!=at1::window_ui::Layer::hud)return bytes;
-            // Window UI validity bounds both requested sizes well below
-            // size_t max. Round up for amortized growth, but never past WGPU.
-            return std::size_t(std::min<std::uint64_t>(std::bit_ceil(std::max(bytes,floor)),limit));
-        };
-        gpu.draw_capacity=capacity(draw_bytes,256);gpu.atlas_capacity=capacity(atlas_bytes,1024);
-        const auto buffer=[&](std::size_t bytes,At1HalBufferUsage usage) {
-            At1HalBufferDescriptor desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT;desc.size=bytes;desc.usage=usage|At1HalBufferUsage_CopyDst;
-            return at1HalDeviceCreateBuffer(g_device,&desc);
-        };
-        gpu.surface=buffer(16,At1HalBufferUsage_Uniform);
-        gpu.draws=buffer(gpu.draw_capacity,At1HalBufferUsage_Storage);
-        gpu.atlas=buffer(gpu.atlas_capacity,At1HalBufferUsage_Storage);
-        if(!gpu.surface || !gpu.draws || !gpu.atlas)return refuse("window-buffer-allocation");
-        At1HalBindGroupEntry entries[3]={AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
-        const At1HalBuffer buffers[]{gpu.surface,gpu.draws,gpu.atlas};
-        for(unsigned i=0;i<3;++i){entries[i].binding=i;entries[i].buffer=buffers[i];entries[i].size=AT1_HAL_WHOLE_SIZE;}
-        At1HalBindGroupDescriptor desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;desc.layout=g_window_layout;desc.entryCount=3;desc.entries=entries;
-        gpu.group=at1HalDeviceCreateBindGroup(g_device,&desc);
-        if(!gpu.group)return refuse("window-group-allocation");
         const float surface[]{float(current.drawable_width),float(current.drawable_height),float(canvas.space.width),float(canvas.space.height)};
         at1HalQueueWriteBuffer(g_queue,gpu.surface,0,surface,sizeof surface);
         at1HalQueueWriteBuffer(g_queue,gpu.draws,0,layer->packet.draws.data(),draw_bytes);
@@ -4427,6 +4456,7 @@ bool attach_surface(const SurfaceTarget &target) {
         g_picture.window={};
         for (auto &source:g_delayed_sources) source.picture.window={};
         motion::clear();
+        g_window_payload_pool.clear();
         if (g_window_pipeline) at1HalRenderPipelineRelease(g_window_pipeline);
         if (g_window_layout) at1HalBindGroupLayoutRelease(g_window_layout);
         g_window_pipeline = nullptr;

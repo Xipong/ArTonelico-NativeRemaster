@@ -1,22 +1,38 @@
 #pragma once
 #include <at1/hal.h>
+#include <array>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace ps2::renderer::gpu::hw {
 // Reconcile authored float depth with the exact native integer plane. No
 // source-memory addressing or transfer layout participates in this operation.
 class NativeDepthSync {
+    struct CachedGroup {
+        bool direct{};
+        At1HalTextureView source{}, before{}, target{};
+        At1HalBindGroup group{};
+        std::uint64_t used{};
+    };
     At1HalDevice device_{};
     At1HalBindGroupLayout depth_sync_layout_[2]{};
     At1HalComputePipeline depth_sync_pipeline_[2]{};
+    std::array<CachedGroup, 8> group_cache_{};
+    std::uint64_t group_serial_{};
+    void clear_group_cache() {
+        for (auto &entry : group_cache_) {
+            if (entry.group) at1HalBindGroupRelease(std::exchange(entry.group, nullptr));
+            entry = {};
+        }
+    }
 public:
     NativeDepthSync()=default;
     NativeDepthSync(const NativeDepthSync &)=delete;
     NativeDepthSync &operator=(const NativeDepthSync &)=delete;
     ~NativeDepthSync() {reset();}
-    void reset() {discard_depth_sync(false);discard_depth_sync(true);device_=nullptr;}
+    void reset() {clear_group_cache();discard_depth_sync(false);discard_depth_sync(true);device_=nullptr;}
     bool initialize(At1HalDevice device) {
         if(device_!=device) {reset();device_=device;}
         return device_!=nullptr;
@@ -69,6 +85,7 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
         return depth_sync_pipeline_[direct]!=nullptr;
     }
     void discard_depth_sync(bool direct) {
+        clear_group_cache();
         if(depth_sync_pipeline_[direct]) at1HalComputePipelineRelease(depth_sync_pipeline_[direct]);
         if(depth_sync_layout_[direct]) at1HalBindGroupLayoutRelease(depth_sync_layout_[direct]);
         depth_sync_pipeline_[direct]=nullptr;
@@ -83,18 +100,35 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
                              At1HalTextureView target,std::uint32_t width,std::uint32_t height) {
         const bool direct=!before;
         if(!depth_sync_pipeline_[direct]) throw std::runtime_error("Native authored depth sync unavailable");
-        At1HalBindGroupEntry e[3];for(unsigned i=0;i<3;++i){e[i]=AT1_HAL_BIND_GROUP_ENTRY_INIT;e[i].binding=i;}
-        e[0].textureView=source;e[1].textureView=before;e[2].textureView=target;
-        if(direct) e[1]=e[2];
-        auto gd=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=depth_sync_layout_[direct];gd.entryCount=direct?2:3;gd.entries=e;
-        const auto group=at1HalDeviceCreateBindGroup(device_,&gd);
-        if(!group) throw std::runtime_error("Native authored depth bindings unavailable");
+        At1HalBindGroup group=nullptr;
+        unsigned victim=0;
+        for (unsigned i=0;i<group_cache_.size();++i) {
+            auto &entry=group_cache_[i];
+            if (entry.group && entry.direct==direct && entry.source==source &&
+                entry.before==before && entry.target==target) {
+                entry.used=++group_serial_;
+                group=entry.group;
+                break;
+            }
+            if (!entry.group || (group_cache_[victim].group && entry.used<group_cache_[victim].used)) victim=i;
+        }
+        if (!group) {
+            At1HalBindGroupEntry e[3];for(unsigned i=0;i<3;++i){e[i]=AT1_HAL_BIND_GROUP_ENTRY_INIT;e[i].binding=i;}
+            e[0].textureView=source;e[1].textureView=before;e[2].textureView=target;
+            if(direct) e[1]=e[2];
+            auto gd=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=depth_sync_layout_[direct];gd.entryCount=direct?2:3;gd.entries=e;
+            group=at1HalDeviceCreateBindGroup(device_,&gd);
+            if(!group) throw std::runtime_error("Native authored depth bindings unavailable");
+            auto &slot=group_cache_[victim];
+            if (slot.group) at1HalBindGroupRelease(slot.group);
+            slot={direct,source,before,target,group,++group_serial_};
+        }
         auto desc=AT1_HAL_COMPUTE_PASS_DESCRIPTOR_INIT;desc.label=direct?At1HalStringView{"native authored depth in-place",AT1_HAL_STRLEN}:
                                                                     At1HalStringView{"native authored depth snapshot",AT1_HAL_STRLEN};
         const auto pass=at1HalEncoderBeginComputePass(encoder,&desc);
         at1HalComputePassSetPipeline(pass,depth_sync_pipeline_[direct]);at1HalComputePassSetBindGroup(pass,0,group,0,nullptr);
         at1HalComputePassDispatchWorkgroups(pass,(width+7)/8,(height+7)/8,1);
-        at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);at1HalBindGroupRelease(group);
+        at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);
     }
 };
 }
