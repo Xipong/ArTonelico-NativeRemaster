@@ -6407,7 +6407,7 @@ at1::dialogue_scene::Receipt scene_dialogue_end(const at1::dialogue_scene::Ticke
             canvases[count++]={i,*edit};
         } else return {}; // feedback, DMA, copies or another owner interrupt the group
     }
-    if (!has_draw || !count || snapshot!=LV.ops.size() ||
+    if (!has_draw || (count==0)!=ticket.chrome_only || snapshot!=LV.ops.size() ||
         next_run!=LV.runs.size() || next_vertex!=LV.vertices.size())return {};
 
     if (ticket.portrait && (ticket.portrait.source!=ticket.source ||

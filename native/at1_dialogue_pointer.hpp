@@ -73,8 +73,9 @@ public:
         before_draw(ram, {0x1401e0, c.r[17].w[0], c.r[15].w[0], c.r[29].w[0],
                          static_cast<std::int32_t>(c.r[6].w[0]), static_cast<std::int32_t>(c.r[7].w[0])});
     }
-    template<class Cpu> void after_draw(Cpu &, std::span<const std::uint8_t> ram) {
+    template<class Cpu> void after_draw(Cpu &c, std::span<const std::uint8_t> ram) {
         after_draw(ram, 0x1401ec);
+        ::at1::dialogue_scene::finish_chrome(c.r[29].w[0],c.r[17].w[0]-16,c.r[22].w[0]);
     }
     template<class Cpu> void finish_balloon(Cpu &c, std::uint32_t pc) {
         ::at1::dialogue_scene::leave(c.r[29].w[0],c.r[16].w[0],c.r[17].w[0],pc==0x13e8c0);

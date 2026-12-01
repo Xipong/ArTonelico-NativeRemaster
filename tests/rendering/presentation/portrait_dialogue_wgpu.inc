@@ -142,7 +142,8 @@ void qhd_portrait_dialogue_pixels() {
     constexpr unsigned width = 3200, height = 1800;
     constexpr unsigned pitch = (width * 4u + 255u) & ~255u;
     std::uint64_t invocation = 0;
-    for (const auto &[left,actor] : std::array{std::pair{true,false},std::pair{false,false},std::pair{true,true}}) {
+    for (const auto &[left,actor,fade] : std::array{std::tuple{true,false,false},
+            std::tuple{false,false,false},std::tuple{true,true,false},std::tuple{true,false,true}}) {
         const auto family=left ? hud::Family::portrait_left : hud::Family::portrait_right;
         scene_reset();
         scene_extent(width,height,640,448,true,scale);
@@ -197,6 +198,7 @@ void qhd_portrait_dialogue_pixels() {
         at1::dialogue_scene::Ticket ticket{
             invocation,7,0xc3fb98,scale,{{std::min(body_x-32,tail_x),body_y-24,std::max(body_x+120,tail_x+43),body_y+63},body_x+shift,body_x},
             false,0,0,{invocation,invocation,hud::epoch.load(),left?1u:2u}};
+        ticket.chrome_only=fade;
         if (actor) {
             ticket.portrait={};
             ticket.actor_tip=true;
@@ -234,7 +236,7 @@ void qhd_portrait_dialogue_pixels() {
         Canvas text_body=text_canvas(body_y+6,ink_rgb,false);
         const auto emphasis=ink_canvas(body_x+64,body_y+6,0x40000000u|name_rgb,InkMode::outlined_label,(68u<<8)|43u);
         const char *reason=nullptr;
-        if (!draw_native_ui(text,name,&reason))
+        if (!fade && !draw_native_ui(text,name,&reason))
             throw std::runtime_error(std::string("ordinary native ink: ")+(reason?reason:"unknown"));
 
         auto pal=s;
@@ -271,9 +273,9 @@ void qhd_portrait_dialogue_pixels() {
             gpu::draw(pal,tip.data(),tip.size());
             gpu::emit_all();
         }
-        if (!draw_native_ui(text,text_body,&reason))
+        if (!fade && !draw_native_ui(text,text_body,&reason))
             throw std::runtime_error(std::string("ordinary native body: ")+(reason?reason:"unknown"));
-        if (!draw_native_ui(text,emphasis,&reason))
+        if (!fade && !draw_native_ui(text,emphasis,&reason))
             throw std::runtime_error(std::string("third native ink member: ")+(reason?reason:"unknown"));
         const auto proven=scene_dialogue;
         const auto refusal=[&](const char *reason,const auto &which) {
@@ -327,14 +329,15 @@ void qhd_portrait_dialogue_pixels() {
         const auto ink_over=[&](const Canvas &canvas,unsigned background) {
             return at1::native_ui::blend(at1::native_ui::ink_pixel(canvas,16,16),background)&0xffffffu;
         };
-        need(at(body_x + 20, body_y + 9) == ink_rgb &&
-             at(body_x + 20, body_y - 17) == name_rgb &&
-             at(body_x + 68, body_y + 9) == ink_over(emphasis,body_rgb) &&
+        need(at(body_x + 20, body_y + 9) == (fade ? body_rgb : ink_rgb) &&
+             at(body_x + 20, body_y - 17) == (fade ? base_rgb : name_rgb) &&
+             at(body_x + 68, body_y + 9) == (fade ? body_rgb : ink_over(emphasis,body_rgb)) &&
              at(body_x - 16, body_y - 18) == body_rgb && at(body_x + 90, body_y + 20) == body_rgb &&
              tail_a == (left ? tail_l : tail_r) && tail_b == (left ? tail_r : tail_l),
              "native body, speaker ink, chrome and directional tail follow the authorized placement");
         std::printf("PASS QHD %s dialogue side=%u body_shift=%d tip_shift=%d\n",
-                    actor ? "actor" : "portrait", left ? 1u : 2u, shift, actor ? ticket.tip_dx : shift);
+                    actor ? "actor" : fade ? "portrait fade" : "portrait",
+                    left ? 1u : 2u, shift, actor ? ticket.tip_dx : shift);
     }
 }
 
