@@ -1431,6 +1431,13 @@ struct WorldImage {
     bool exact_alpha{};
     std::shared_ptr<DecodedTexture> texture;
 };
+struct WorldRasterPacket {
+    WorldPath path=WorldPath::none;
+    std::array<At1HalRenderPipeline,4> pipelines{};
+    unsigned writes{};
+    bool blend_constant{};
+};
+
 struct WorldMaterial {
     std::array<std::uint32_t,kHwSetup> setup{};
     Look look;
@@ -1440,6 +1447,10 @@ struct WorldMaterial {
     std::shared_ptr<SceneBindings> bindings;
     std::shared_ptr<WorldFieldBinding> field_binding, sample_field_binding;
     std::shared_ptr<const WorldImage> replacement;
+    // The device pipeline cache owns the handles. Keep separate packets for
+    // the source vertex path and its sampled translation, each with snapshot
+    // and attachment Z. Fused alpha fail has a distinct source packet.
+    mutable std::array<WorldRasterPacket,5> raster_packets{};
 };
 // Material descriptors are immutable GPU resources. Instances still own
 // their decoded texture, palette revision and binding caches independently.
@@ -8604,13 +8615,38 @@ struct WorldPhaseCamera {
     WorldCameraLease binding;
 };
 
-bool world_pipelines_ready(const Look &look,WorldPath path) {
-    const auto cached=[&](const Look &state,bool depth=false,bool alpha=false) {
-        return pipeline_for(state,depth,alpha,nullptr,PipelineUse::Cached,path)!=nullptr;
+const WorldRasterPacket *world_raster_packet(const WorldMaterial &material,const Look &look,
+        WorldPath path,PipelineUse use) {
+    const auto slot=look.fused_afail ? 4u : 2u*unsigned(look.hardware_z)+unsigned(path==WorldPath::translation);
+    auto &cached=material.raster_packets[slot];
+    if (cached.path==path) return &cached;
+
+    WorldRasterPacket packet;
+    packet.path=path;
+    packet.blend_constant=look.blend && (look.src==kConst || look.src==kInvConst || look.dst==kConst || look.dst==kInvConst);
+    unsigned count=0;
+    bool valid=true;
+    const auto prepare=[&](At1HalRenderPipeline pipeline,const Look &mode,bool depth_only,bool alpha_only,unsigned,unsigned) {
+        packet.pipelines[count++]=pipeline;
+        valid &= pipeline!=nullptr;
+        // Match every split pass, regardless of how its fragment test may
+        // discard. This is the write mask used by the snapshot frontier.
+        if (!depth_only && (alpha_only || mode.mask)) packet.writes|=scene_snapshot_batch::color;
+        if (writes_depth(mode,depth_only,alpha_only)) packet.writes|=scene_snapshot_batch::depth;
     };
-    return cached(look) && (!look.two_pass || cached(look,true)) &&
-        (!look.alpha_two || cached(look,false,true)) &&
-        (look.pabe_pass!=1 || cached(pabe_unblended(look)));
+    if (!look.fused_afail && split_draws(look)) {
+        // Only the subpass order matters here. Vertex ranges are supplied
+        // later by the mesh or by the active floor clip.
+        Run shape{};
+        shape.shapes=1;
+        record_split_shapes(shape,look,0,prepare,path,use);
+    } else prepare(pipeline_for(look,false,false,nullptr,use,path),look,false,false,0,0);
+    if (!valid) return nullptr;
+
+    // A speculative sample can miss a cold pipeline. Publish only complete
+    // packets so the next required source draw can still build that variant.
+    cached=packet;
+    return &cached;
 }
 
 bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,SceneBindings &transient_bindings,
@@ -8656,13 +8692,15 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
                    (program.info[1] ? WorldPath::model : WorldPath::field);
     const auto use=replay ? replay->pipeline_use : PipelineUse::Draw;
     auto look=node.material->look;
+    const WorldRasterPacket *raster=nullptr;
     if (look.native_compose && look.ztest && !look.storage_depth && exact_attachment_compare && !force_snapshot_z()) {
         auto attachment=look;
         attachment.hardware_z=true;
         // A certified attachment comparison and the immutable integer
         // snapshot make the same depth decision. Keep the resident split
         // passes when a speculative sample would need a cold specialization.
-        if (use!=PipelineUse::Cached || world_pipelines_ready(attachment,path)) look=attachment;
+        if (use!=PipelineUse::Cached ||
+            (raster=world_raster_packet(*node.material,attachment,path,use))) look=attachment;
     }
     const bool destination=(look.native_compose && !node.material->setup[51]) || look.gs_source_over;
     const bool exact=scene_copy_exact_depth(look) && !look.hardware_z;
@@ -8758,23 +8796,11 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     paint.camera_offset=camera_offset;
     paint.scissor=sc; paint.bounds=bounds;
     paint.copy_color=destination; paint.copy_depth=exact;
-    paint.blend=look.blend && (look.src==kConst || look.src==kInvConst || look.dst==kConst || look.dst==kInvConst);
     paint.blend_constant=look.constant;
     // A source rectangle has one depth/sample owner across both triangles.
     // General strips/fans retain original triangle order for composition.
     const auto step=(destination || exact || split_draws(look)) ? node.mesh->arity : draw_count;
     paint.count=step;
-    unsigned pipeline_count=0;
-    bool valid=true;
-    const auto prepare=[&](At1HalRenderPipeline pipeline,const Look &mode,bool depth_only,bool alpha_only,unsigned,unsigned) {
-        if (!pipeline) valid=false;
-        else paint.pipelines[pipeline_count++]=pipeline;
-        // Use the same attachment write masks as pipeline creation. Include
-        // every split alpha/Z pass, even if coverage may discard its pixels.
-        if (!depth_only && (alpha_only || mode.mask)) paint.writes|=scene_snapshot_batch::color;
-        if (writes_depth(mode,depth_only,alpha_only)) paint.writes|=scene_snapshot_batch::depth;
-    };
-    Run run{};run.look=look;run.vertices=step;run.shapes=1;
     const auto instances=1u+unsigned(state.parameters[2]!=0.f);
     const auto run_count=instances*(draw_count/step);
     world_pass.storage_runs+=look.storage_depth ? run_count : 0;
@@ -8814,16 +8840,16 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         auto mode=look;
         mode.fused_afail=true;
         mode.two_pass=false;
-        if (const auto pipeline=pipeline_for(mode,false,false,nullptr,PipelineUse::Draw,path)) {
-            prepare(pipeline,mode,false,false,0,step);
+        if (const auto *packet=world_raster_packet(*node.material,mode,path,PipelineUse::Draw)) {
+            raster=packet;
             fused=true;
         }
     }
-    if (!fused) {
-        if (split_draws(look)) record_split_shapes(run,look,0,prepare,path,use);
-        else prepare(pipeline_for(look,false,false,nullptr,use,path),look,false,false,0,step);
-    }
-    if (!valid) return false;
+    if (!raster) raster=world_raster_packet(*node.material,look,path,use);
+    if (!raster) return false;
+    paint.pipelines=raster->pipelines;
+    paint.writes=raster->writes;
+    paint.blend=raster->blend_constant;
     if (paint.field && sprite_box) paint.bounds=*sprite_box;
     if (world_pass.strip_census && paint.field) world_pass.strip_census->add(sample.object);
     paint.strip_pair=paint.field && world_pass.pair_field_strip(*node.mesh,state,sample_camera);
@@ -9546,7 +9572,7 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
             const auto *setup=node.material->setup.data();
             const bool attachment_compare=replay_depth.z16_range && replay_depth.world_attachment_compare(setup[23]);
             const bool translation_ready=!match.linear_pose || world_pipeline_use!=PipelineUse::Cached ||
-                world_pipelines_ready(node.material->look,WorldPath::translation);
+                world_raster_packet(*node.material,node.material->look,WorldPath::translation,world_pipeline_use);
             if (match.camera_pair<phase_cameras.size() && translation_ready) {
                 auto &phase=phase_cameras[match.camera_pair];
                 const auto &a=node.source.object,&b=match.right->source.object;
