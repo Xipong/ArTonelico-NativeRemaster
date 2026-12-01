@@ -12,16 +12,50 @@ Layer tinted(Layer layer,unsigned alpha) {
 }
 
 void coverage_motion() {
-    for (unsigned format:{PSMCT24,PSMCT32}) for (unsigned fail:{1u,2u,3u}) {
+    for (unsigned format:{PSMCT24,PSMCT32}) for (unsigned fail:{1u,2u,3u}) for(bool hd:{false,true}) {
         initialize(format);
         Layer leaf;leaf.z=200;leaf.blend=Blend::over;
         leaf.alpha_test=true;leaf.alpha_fail=fail;leaf.reference=60;
         leaf.image=at1_tim2_transfer::kNativeSourceBit|(0x50434d3100ull+fail);
         leaf.texels={0x202060a0u,0x402060a0u,0x202060a0u,0x402060a0u};
         Layer behind;behind.y=24;behind.h=20;behind.z=150;behind.color=0x806b2517u;
-        auto foreground=recipe(leaf,format,0x3101),background_layer=recipe(behind,format,0x3102);
+        // Distinct stock and replacement alpha prove which image the
+        // sampled pose actually uses. A 2x replacement duplicates the
+        // logical texels so the independent point oracle still applies.
+        auto stock=leaf;
+        if(hd)stock.texels.fill(0x80808080u);
+        auto foreground=recipe(stock,format,0x3101),background_layer=recipe(behind,format,0x3102);
+        std::shared_ptr<::at1::hd::Image> image;
+        if(hd) {
+            image=std::make_shared<::at1::hd::Image>();
+            image->width=image->height=4;image->format=4;
+            std::vector<unsigned> texels;
+            for(unsigned y=0;y<4;++y)for(unsigned x=0;x<4;++x)
+                texels.push_back(leaf.texels[(y/2)*2+x/2]);
+            image->blocks=std::move(texels);
+        }
+        const auto queue_foreground=[&]() {
+            if(!image)return queue(foreground);
+            // Use the same typed scene ingress as the production HD lookup.
+            gpu::emit_all();
+            SceneWorldDraw draw;
+            draw.object=foreground.source;
+            const auto &state=foreground.state;
+            const auto &context=state.ctx[0];
+            gpu::make_setup(state,draw.object.prim,draw.setup.data(),&context);
+            gpu::make_mip(state,draw.object.prim,draw.mipmaps.data(),&context);
+            draw.xy_offset={unsigned(context.xyoffset&65535u),unsigned(context.xyoffset>>32)&65535u};
+            draw.color_resource=context.native_color;draw.depth_resource=context.native_depth;
+            draw.width=context.native_width;draw.height=context.native_height;
+            draw.native_image=gpu::bind_native_image(draw.setup.data(),draw.mipmaps.data(),draw.object.image_source);
+            draw.replacement=gpu::hd_replacement(image,0,0,2,2);
+            hw::scene_position(gpu::g_commands.size());hw::scene_world_draw(draw);
+            const auto node=LV.ops.back().world;
+            need(node && bool(node->material->replacement),"retained HD alpha transition admitted the replacement");
+            return node;
+        };
         foreground.source.tint=0xff808080u;
-        const std::array left{queue(foreground),queue(background_layer)};
+        const std::array left{queue_foreground(),queue(background_layer)};
         const std::array left_expected{tinted(leaf,255),behind};
         auto encoded=encode();
         oracle(read(encoded,SC.gen->color,SC.gen->depth),left_expected,format,"all-pass opacity endpoint");
@@ -30,7 +64,7 @@ void coverage_motion() {
         for (auto *item:{&foreground,&background_layer}) {
             item->source.frame=2;item->source.source.camera.sample=2;
         }
-        const std::array right{queue(foreground),queue(background_layer)};
+        const std::array right{queue_foreground(),queue(background_layer)};
         const std::array right_expected{tinted(leaf,64),behind};
         encoded=encode();
         oracle(read(encoded,SC.gen->color,SC.gen->depth),right_expected,format,"all-fail opacity endpoint");
@@ -75,6 +109,6 @@ void coverage_motion() {
                    "cached interior opacity preserves core/fringe color and occlusion");
         }
     }
-    std::puts("PASS PC transition: CT24/CT32 FB_ONLY/ZB_ONLY/RGB_ONLY endpoints and mixed interiors preserve RGBA and occlusion with no optional pipeline creation.");
+    std::puts("PASS PC transition: CT24/CT32 stock and HD FB_ONLY/ZB_ONLY/RGB_ONLY endpoints and mixed interiors preserve RGBA and occlusion with no optional pipeline creation.");
 }
 } // namespace pc_transition_test

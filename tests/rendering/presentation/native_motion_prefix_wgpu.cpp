@@ -253,7 +253,7 @@ void native_depth_owner_fixture() {
     std::cout<<"Native D32 owner: retained prefix, poisoned raw reuse, saturated history and explicit integer reads preserve depth.\n";
 }
 
-void persistent_world_source_fixture(bool native_images=false) {
+void persistent_world_source_fixture(bool native_images=false,unsigned depth_format=0x30u) {
     using namespace live;
     constexpr unsigned width=64,height=32,plane=width*height;
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
@@ -285,7 +285,7 @@ void persistent_world_source_fixture(bool native_images=false) {
     }
     auto state=gpu::state(0,PSMCT32,width,height);
     state.prim=3;
-    state.ctx[0].zbuf=0x80;
+    state.ctx[0].zbuf=0x80|(std::uint64_t(depth_format&15u)<<24);
     state.ctx[0].test=0x50000; // Always Z; no blend, alpha test or texture.
     state.ctx[0].scissor=(std::uint64_t(width-1)<<16)|(std::uint64_t(height-1)<<48);
     initialize_fixture_target(state);
@@ -346,6 +346,7 @@ void persistent_world_source_fixture(bool native_images=false) {
         pass.colorAttachmentCount=2;pass.colorAttachments=colors;pass.depthStencilAttachment=&depth;
         const auto clear=at1HalEncoderBeginRenderPass(encoder,&pass);
         at1HalRenderPassEnd(clear);at1HalRenderPassRelease(clear);
+        if(depth_format==0x32u || depth_format==0x3au)target->depth_owner->native_clear();
         SceneRenderPass world;
         SceneBindings bindings;
         need(record_world_instance(encoder,world,bindings,node,node.source,*target,
@@ -1197,7 +1198,7 @@ int main(int argc,char **argv) try {
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="world-native-images") {
-        hw::persistent_world_source_fixture(true);
+        for(unsigned format:{0x30u,0x32u,0x3au})hw::persistent_world_source_fixture(true,format);
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="native-surface-feedback") {
