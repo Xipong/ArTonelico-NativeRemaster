@@ -529,6 +529,7 @@ namespace ps2 {
     }
 }
 namespace host_presentation {
+    inline constexpr unsigned max_motion_playout_ticks=3;
     struct { void ee_vblank(){steps+='v';} } boundary;
     struct {
         unsigned held=0;
