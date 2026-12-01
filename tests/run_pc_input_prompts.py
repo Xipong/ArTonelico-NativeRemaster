@@ -4,9 +4,10 @@ from pathlib import Path
 import argparse
 import os,sys,json,hashlib,shutil,struct,subprocess,re
 from PIL import Image,ImageDraw
-WS=Path('/home/xipong/agent-work-main')
 P=Path(__file__).resolve().parents[1]
 R=P/'upstream/runtime'
+sys.path.insert(0,str(P/'tools'))
+from windows_toolchain import SDK_ROOT, require_compiler
 def win(p):return subprocess.check_output(['wslpath','-w',str(p.resolve())],text=True).strip()
 def run(args,**kwargs):
     result=subprocess.run(list(map(str,args)),capture_output=True,text=True,timeout=240,**kwargs)
@@ -46,7 +47,7 @@ def main():
             files.append(P/'native'/header)
     receipt['source_hashes']={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
     try:
-        sdk=WS/'toolchains/ps2-native-deps/windows-x64/sdl2';compiler=WS/'toolchains/llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe'
+        sdk=SDK_ROOT/'ps2-native-deps/windows-x64/sdl2';compiler=require_compiler()
         shutil.copytree(P/'assets/cursors',out/'assets/cursors');shutil.copy2(sdk/'bin/SDL2.dll',out/'SDL2.dll')
         env=os.environ.copy();env['TEMP']=env['TMP']=win(Path(os.environ['AGENT_RUN_DIR']))
         env['PS2_FRAME_LOG']=''  # production window.cpp has an opt-in static logger; fixture must never inherit a user path

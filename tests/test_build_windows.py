@@ -1325,13 +1325,16 @@ def fresh_raw_generated(private):
 
 
 def install_actual_pointer_fixture(cache, *, desktop=False, raw=False, recipe=False, ru=False):
-    private = Path(__import__('os').environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
+    configured_private = os.environ.get('AT1_PRIVATE_ROOT')
+    private = Path(configured_private) if configured_private else None
     if raw and os.environ.get('AT1_AOT_RECEIPT'):
         # Reuse authenticated output; this branch does not rerun translation.
         elf = Path(os.environ['AT1_ELF'])
         generated = fresh_raw_generated(private)
         module.ui_profile_validator().load_profile().validate(elf.read_bytes())
     else:
+        if private is None:
+            pytest.skip('requires explicit AT1_PRIVATE_ROOT or the raw AT1_AOT_RECEIPT/AT1_ELF inputs')
         elf = private / 'retail-files/SLPS_256.04'
         generated = private / 'generated/retail-2f0a3fe2-text-ascii'
         if not elf.is_file() or not generated.is_dir():

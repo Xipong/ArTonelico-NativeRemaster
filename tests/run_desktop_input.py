@@ -21,15 +21,22 @@ def winpath(path: Path) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--runtime', type=Path, required=True)
-    parser.add_argument('--sdk-root', type=Path, default=Path('/home/xipong/agent-work-main/toolchains'))
+    parser.add_argument('--sdk-root', type=Path, default=os.environ.get('AT1_SDK_ROOT'),
+                        help='Windows toolchain SDK root (or AT1_SDK_ROOT)')
     args = parser.parse_args()
-    if not os.environ.get('AGENT_OUT_DIR'):
-        parser.error('run through agent-storage')
+    if args.sdk_root is None or not args.sdk_root.is_dir():
+        parser.error('Windows SDK root is unavailable; supply --sdk-root or AT1_SDK_ROOT')
+    for key in ('AGENT_RUN_DIR', 'AGENT_OUT_DIR'):
+        if not os.environ.get(key) or not Path(os.environ[key]).is_dir():
+            parser.error(f'{key} must name an existing isolated working directory')
     out = Path(os.environ['AGENT_OUT_DIR'])
     runtime = args.runtime.resolve(strict=True)
     sdk = args.sdk_root.resolve(strict=True)
     compiler = sdk / 'llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe'
     sdl = sdk / 'ps2-native-deps/windows-x64/sdl2'
+    for path in (compiler, sdl / 'include/SDL2/SDL.h', sdl / 'bin/SDL2.dll'):
+        if not path.is_file():
+            parser.error('missing Windows input fixture dependency: ' + str(path))
     harness = Path(__file__).with_name('desktop_input_win32.cpp').resolve(strict=True)
     exe = out / 'desktop-input.exe'
     report = out / 'desktop-input-native.json'

@@ -5,23 +5,21 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-WORK = Path('/home/xipong/agent-work-main')
 RUNTIME = ROOT / 'upstream/runtime'
 
 
-def win(path):
-    return subprocess.check_output(['wslpath', '-w', str(path.resolve())], text=True).strip()
+sys.path.insert(0, str(ROOT / 'tools'))
+from windows_toolchain import require_compiler, windows_env, winpath as win
 
 
 def main():
     out = Path(os.environ['AGENT_OUT_DIR'])
-    compiler = WORK / 'toolchains/llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe'
+    compiler = require_compiler()
     sdk = ROOT / 'native/hal'
-    env = os.environ.copy()
-    env['TEMP'] = env['TMP'] = win(Path(os.environ['AGENT_RUN_DIR']))
-    env['WSLENV'] = ':'.join([s for s in env.get('WSLENV', '').split(':') if s and s.split('/')[0] not in ('TEMP', 'TMP')] + ['TEMP', 'TMP'])
+    env = windows_env(Path(os.environ['AGENT_RUN_DIR']))
     rows = []
     sources = ('native/at1_system_menu.cpp', 'upstream/runtime/runtime/src/render/renderer.cpp',
                'upstream/runtime/runtime/src/render/gpu/gpu.cpp', 'upstream/runtime/runtime/src/graphics_sync.cpp',
