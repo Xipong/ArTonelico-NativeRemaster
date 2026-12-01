@@ -7729,6 +7729,60 @@ bool world_pc_pipelines(const WorldInstance &node,const pc_material::Material &m
     return true;
 }
 
+// A sampled opacity can cross a coverage threshold even when both source
+// endpoints use only one gate. Prepare the material's possible pass layouts
+// on the source turn; recording an optional image must remain cache-only.
+bool prepare_world_coverage(const WorldInstance &node,const WorldInstance &right) {
+    const auto &owner=*node.material;
+    const auto *setup=owner.setup.data();
+    if (!(setup[0]&64u) || (setup[7]&7u)<=1u) return true;
+    const auto &a=node.source.object,&b=right.source.object;
+    const bool tint_changes=a.tint!=b.tint;
+    const bool program_changes=a.program && b.program && a.program!=b.program;
+    if (!tint_changes && !program_changes) return true;
+
+    const auto texture=owner.replacement ? owner.replacement->texture : node.texture;
+    auto vertex=a.program ? pc_material::AlphaRange::bytes() :
+        pc_material::AlphaRange{node.mesh->alpha_min,node.mesh->alpha_max,true};
+    if (a.floor_plane_count) vertex=pc_material::unite(vertex,pc_material::AlphaRange::constant(128));
+    const auto shade=[&](unsigned tint) {
+        return pc_material::shaded_alpha(setup,texture ? texture->alpha : pc_material::AlphaRange{},vertex,tint);
+    };
+    // Texture functions are monotone in nonnegative vertex opacity. Model
+    // conversion can wrap a byte, so its immutable interval stays [0,255].
+    auto interval=pc_material::unite(shade(a.tint>>24),shade(b.tint>>24));
+    if (!interval.known) interval={0,std::numeric_limits<std::uint32_t>::max(),true};
+    const auto material=[&](pc_material::AlphaRange alpha) {
+        // This is pipeline preparation, not admission. Byte RGB is the
+        // capability domain shared by ordinary material layouts; the sampled
+        // draw still proves its actual RGB/opacity before using any pipeline.
+        return pc_material::compile(setup,{alpha,g_gpu.pc_dual_source,pc_material::RgbRange::bytes});
+    };
+    auto mixed=material(interval);
+    if (mixed.effect==pc_material::Effect::extrapolated_blend) {
+        if (interval.minimum>128) return true;
+        interval.maximum=std::min(interval.maximum,128u);
+        mixed=material(interval);
+    }
+    if (!mixed.hardware()) return true;
+    const bool particle=(unsigned(node.state.xy_kind[2])&4u)!=0;
+    const auto path=particle ? (node.program_state.info[1] ? WorldPath::particle_model : WorldPath::particle) :
+        (node.program_state.info[1] ? WorldPath::model : WorldPath::field);
+    const auto prepare=[&](const pc_material::Material &plan) {
+        if (!plan.hardware()) return true;
+        for (unsigned i=0;i<plan.pass_count;++i)
+            if (!pc_pipeline_for(plan,plan.passes[i],path,bool(owner.replacement),PipelineUse::Draw)) return false;
+        return true;
+    };
+    if (!prepare(mixed) || !prepare(material(pc_material::AlphaRange::constant(interval.minimum))) ||
+        !prepare(material(pc_material::AlphaRange::constant(interval.maximum)))) return false;
+    // EQUAL/NOT_EQUAL can have the same outcome at both interval ends and
+    // the opposite one at the reference. Include that interior outcome too.
+    const auto reference=setup[8]&255u;
+    return reference<=interval.minimum || reference>=interval.maximum ||
+        prepare(material(pc_material::AlphaRange::constant(reference)));
+}
+
 bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,SceneBindings &transient_bindings,
         const WorldInstance &node,
         const SceneWorldDraw &sample,Gen &target,At1HalTexture color,At1HalTextureView color_view,
@@ -8244,6 +8298,7 @@ bool OrderedSceneFrame::prepare_pair(const OrderedSceneFrame &right,At1HalEncode
             if (same_world_motion_chart(a,b))
                 match={next->second.get(),a.model!=b.model,a.tint!=b.tint};
         }
+        if (match.right && !prepare_world_coverage(**world,*match.right)) return false;
         std::optional<scene_source::Vector> translation_end;
         if (match.right && shared_world_pose(**world,*match.right,width,height,logical_w,logical_h,projection,translation_end)) {
             const auto &before=a.source.camera,&after=match.right->source.object.source.camera;
