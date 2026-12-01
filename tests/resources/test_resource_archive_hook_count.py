@@ -54,7 +54,8 @@ def test_rehashed_action_receipt_is_rejected_at_the_archive_boundary(player, mod
     changed = copy.deepcopy(original)
     assert original['hooks']
     if mutation == 'missing-hook':
-        del changed['hooks'][next(iter(changed['hooks']))]
+        pc = '001BE81C' if mode == 'resource' else next(iter(changed['hooks']))
+        del changed['hooks'][pc]
     elif mutation == 'unknown-hook':
         del changed['hooks'][next(iter(changed['hooks']))]
         unknown = next(f'{i:08X}' for i in range(len(original['hooks']) + 1)

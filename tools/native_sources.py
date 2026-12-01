@@ -115,7 +115,7 @@ SLICE_NATIVE_SOURCES = {
     'at1_resource_manifest.hpp', 'at1_event_script.hpp', 'at1_event_script.cpp',
     'at1_resource_identity.hpp', 'at1_resource_provider.hpp', 'at1_resource_package.hpp',
     'at1_resource_package.cpp', 'at1_resource_file.hpp', 'at1_resource_file.cpp', 'at1_event_vm.hpp',
-    'at1_item_effects.hpp', 'at1_scene_registry.hpp', 'at1_scene_capture.hpp',
+    'at1_item_effects.hpp', 'at1_field_progression.hpp', 'at1_scene_registry.hpp', 'at1_scene_capture.hpp',
     'at1_hse_owner_epoch.hpp', 'at1_hse_actor_session.hpp', 'at1_hse_owner_layout.hpp',
     'at1_hse_source_signatures.hpp', 'at1_hse_hook_contexts.hpp', 'at1_hse_register_bridge.hpp',
     'at1_hse_source_calls.hpp', 'at1_hse_owner_hooks.hpp', 'at1_hse_source_adapter.hpp',

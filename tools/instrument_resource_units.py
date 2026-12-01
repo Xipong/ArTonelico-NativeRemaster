@@ -214,6 +214,106 @@ def instrument_scene_fade(source, image=None):
     return '#include "at1_scene_fade.hpp"\n' + source[:at] + hook + source[at:]
 
 
+FIELD_PICKUP_LABEL = 'L_001BE81C:\n'
+FIELD_PICKUP_CALL = '    if (ps2::at1_field_progression::defer_soleil_stone_pickup(c)) return;\n'
+
+
+def field_pickup_owner(files, image):
+    # Source chain: map row -> exact actor descriptor -> exact one-item payload.
+    # Also bind the dispatch slot and the competing automatic and craft owners.
+    words = {
+        0x8422d4: 0x8229f8, 0x8229f8: 0x6409018d, 0x822a1c: 0x7fbef8,
+        0x7fbef8: 0x00010054, 0xa10660: 0x1beb34,
+        0x1be81c: 0x27bdfd50, 0x1bed90: 0x0c0c6ae8,
+        0x1990dc: 0x0c065d2e, 0x199164: 0x0c06c637,
+        0x74f51c: 0x742b28, 0x74f520: 0x742b40,
+        0x74f53c: 0x742bb0, 0x742bb8: 0x7fffff01, 0x742bbc: 391,
+    }
+    owners = [name for name, data in files.items() if name.endswith('.cpp')
+              and FIELD_PICKUP_LABEL.encode() in data]
+    if (any(image.u32(pc) != word for pc, word in words.items()) or len(owners) != 1
+            or files[owners[0]].count(FIELD_PICKUP_LABEL.encode()) != 1
+            or sha(block(files[owners[0]].decode(), 0x1be81c, 0x1be850).encode())
+            != '9f393e239baaccb547dd912c539928f32137ac7392afd9ceb370238e4417025e'):
+        raise ValueError('retail field pickup/event ownership drift')
+    return owners[0]
+
+
+def instrument_field_pickup(data):
+    return b'#include "at1_field_progression.hpp"\n' + data.replace(
+        FIELD_PICKUP_LABEL.encode(), (FIELD_PICKUP_LABEL + FIELD_PICKUP_CALL).encode(), 1)
+
+
+STORY_EVENT_LABEL = 'L_001970B8:\n'
+INSTALL_CONDITION_LABEL = 'L_001963FC:\n'
+
+
+def validate_story_event_order(files, image):
+    # Immediate handoff (974): stock recipe 110/membership checks. Rest row
+    # 59 already rechecks inventory after 973 and excludes completed 974.
+    words = {
+        0x1970b8: 0x27bdffc0, 0x1974ec: 0x24040005,
+        0x3151f4: 0x0c065d38, 0x31523c: 0x0c0c6ae8,
+        0x74c9e8: 0x7fffff02,
+        0x74c9ec: 975, 0x74c9f0: 0x7fffff0f, 0x74c9f4: 2,
+        0x74c9f8: 0x7fffff2a, 0x74c9fc: 110,
+        0x3274a8: 0x860e0012, 0x327630: 0x0c062b13,
+        0x2ed1f8: 0x85c60002,
+        0x196f6c: 0x0c0658ff, 0x196f74: 0x8faf0000,
+        0x196d38: 0x10000049, 0x196d3c: 0x240f0020,
+        0x7532b0: 0x74c2f0, 0x7532e8: 0x74c480,
+    }
+    source = files[EVENT_VM_OWNER].decode()
+    rest_row = bytes.fromhex('0200ffffcf030a000000cd03ce03ffffb9036e00ffff')
+    if (any(image.u32(pc) != word for pc, word in words.items())
+            or image.read(0x735ec2, len(rest_row)) != rest_row
+            or source.count(STORY_EVENT_LABEL) != 1
+            or any(sha(image.read(a, 4 * 0x38)) != digest for a, digest in (
+                (0x74c2f0, 'f6b97f18d833454539ee819e67491679018c5948af52dc06486ee5dd90f42b79'),
+                (0x74c480, '42eaca54d6c716d39104f444c528b7f2cbc5523d3b0378555f60627b1b64d80a')))
+            or source.count(INSTALL_CONDITION_LABEL) != 1
+            or sha(block(source, 0x1963fc, 0x196ef4).encode())
+            != 'afb30a1d3336455ae7d09e81f26771d41716ce4d9adfa838844b67311dd5b822'
+            or source.count('case 432u: goto L_001970B8;') != 1
+            or sha(block(source, 0x1970b8, 0x1971bc).encode())
+            != '47a077c86247bc4e4d445ac4b5f03cb0e5b70eb616c26fc95a0996705cbc27c6'):
+        raise ValueError('retail story event order ownership drift')
+
+
+def instrument_story_event_order(source):
+    for label, fn in ((STORY_EVENT_LABEL, 'defer_story_event'),
+                      (INSTALL_CONDITION_LABEL, 'allow_first_install_condition')):
+        hook = f'    if (ps2::at1_field_progression::{fn}(c)) return;\n'
+        source = source.replace(label, label + hook, 1)
+    return '#include "at1_field_progression.hpp"\n' + source
+
+
+TENBA_RETURN_OWNER = 'unit_0026.cpp'
+TENBA_RETURN_LABEL = 'L_0019B548:\n'
+
+
+def validate_tenba_return(files, image):
+    # The original EVD 81 warp preserves its source cell. Bind the field
+    # interpreter, the stock placement and the authored reverse doorway.
+    spans = (
+        ('unit_0024.cpp', 0x1934b0, 0x193578, '1e2c26e12d5a8f01cfed58727dcbb22ea6dc8e58a8904a2421fe4f32bde0247f'),
+        (TENBA_RETURN_OWNER, 0x19b518, 0x19b5c8, 'b1b2788ab8d3f7d740f58debb0507227e5d626657e20fe6d16fc004b9087f8ba'),
+    )
+    if (image.u32(0xa0a32c + 4*0x92) != 0x1934b0 or image.u32(0x83ad44) != 0x80d610
+            or image.u32(0x80d63c) != 0x7f46d0
+            or image.read(0x7f46d0, 24) != bytes.fromhex('040100000000904100001842000000000400000000000000')
+            or any(sha(block(files[name].decode(), lo, hi).encode()) != pin
+                   for name, lo, hi, pin in spans)
+            or files[TENBA_RETURN_OWNER].count(TENBA_RETURN_LABEL.encode()) != 1):
+        raise ValueError('retail Tenba return placement ownership drift')
+
+
+def instrument_tenba_return(data):
+    marker = TENBA_RETURN_LABEL.encode()
+    return b'#include "at1_field_progression.hpp"\n' + data.replace(
+        marker, marker + b'    ps2::at1_field_progression::repair_tenba_return(c);\n', 1)
+
+
 def validate(files, elf):
     if profiles.load_profile()!=PROFILE:
         raise ValueError('resource profile changed; reload instrumenter')
@@ -223,11 +323,14 @@ def validate(files, elf):
     for pc, word in WORDS.items():
         if image.u32(pc)!=word:
             raise ValueError('resource ELF instruction binding')
-    if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings', b'at1_native_memory', b'at1_item_effects', b'at1_event_vm', b'at1_scene_registry', b'at1_scene_capture', b'at1_hse_owner_hooks', b'at1_hse_dma_hooks', b'at1_model_resource_hooks'))
+    if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings', b'at1_native_memory', b'at1_item_effects', b'at1_event_vm', b'at1_field_progression', b'at1_scene_registry', b'at1_scene_capture', b'at1_hse_owner_hooks', b'at1_hse_dma_hooks', b'at1_model_resource_hooks'))
                               for n,b in files.items() if n.endswith(('.cpp','.hpp'))):
         raise ValueError('already resource-instrumented')
     validate_item_effects(files, image)
     validate_event_vm(files, image)
+    validate_story_event_order(files, image)
+    validate_tenba_return(files, image)
+    field_pickup = field_pickup_owner(files, image)
     event_source = files['unit_0025.cpp'].decode()
     for lo, hi, digest in (
         (0x195d4c, 0x195d74, 'cf760ff391493e21319de72e48611a16a19386eea89f536dd68fc9eb5923c414'),
@@ -332,6 +435,7 @@ def validate(files, elf):
             raise ValueError('duplicate resource label across units')
     return dict(format='at1-resource-aot-input-v1',elf_sha256=resources.ELF_SHA256,
         files={n:sha(b) for n,b in files.items()},loader_sha256=LOADER_SHA256,
+        field_pickup_owner=field_pickup,
         allocator_sha256=ALLOCATOR_SHA256,
         lzr_decoder_sha256=LZR_DECODER_SHA256,lzr_wrapper_sha256=LZR_WRAPPER_SHA256,
         strlen_aot_sha256=STRLEN_AOT_SHA256,strlen_elf_sha256=STRLEN_ELF_SHA256,
@@ -434,11 +538,15 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
         label = f'L_{pc:08X}:\n'
         event_source = event_source.replace(label, label + '    ' + transfer + '\n', 1)
     transformed[event_owner] = ('#include "at1_event_script.hpp"\n' + event_source).encode()
-    transformed[EVENT_VM_OWNER] = instrument_event_vm(transformed[EVENT_VM_OWNER].decode()).encode()
+    transformed[EVENT_VM_OWNER] = instrument_story_event_order(
+        instrument_event_vm(transformed[EVENT_VM_OWNER].decode())).encode()
     for owner in model_resource.SPANS:
         transformed[owner]=model_resource.instrument(transformed[owner].decode(),owner).encode()
     for name in ITEM_EFFECT_HOOKS:
         transformed[name] = instrument_item_effects(transformed[name].decode(), name).encode()
+    transformed[TENBA_RETURN_OWNER] = instrument_tenba_return(transformed[TENBA_RETURN_OWNER])
+    pickup = actual['field_pickup_owner']
+    transformed[pickup] = instrument_field_pickup(transformed[pickup])
     receipt=dict(format='at1-resource-aot-output-v1',input=actual,
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
         adapter_sources=adapter_sources,
@@ -449,6 +557,10 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
                '001DB6E8':'dormant bounded HSE wrapper scope, no live presentation',
                f"{LOADER['loader_start']:08X}":'handled pre-prologue or unchanged original fallthrough',
                f"{LOADER['continuation']:08X}":'actual guest allocator completion -> original epilogue '+f"{LOADER['epilogue']:08X}",
+               '001970B8':'defer the Ocarina handoff and second install until their original predecessors',
+               '0019B548':'use the authored Tenba return only for the blocked EVD 81 landing',
+               '001963FC':'first installation lesson is not displaced by pending follow-up dialogue',
+               '001BE81C':'defer the memorial stone action until its original field event completes',
                '00195D4C':'named PC event file size for the original campaign allocator',
                '00195DA0':'load named PC event and publish native dialogue, choices and command streams',
                '001037F0':'native LZR token engine and serialized partial-run continuations; original diagnostic/epilogue retained',

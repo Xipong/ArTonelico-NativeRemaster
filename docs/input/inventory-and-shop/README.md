@@ -55,3 +55,70 @@ Right-click requests native Cancel only on the current acknowledged phase, witho
 - From the repository root, set `AT1_ELF` and `AT1_SYSTEM_MENU_GENERATED` to the exact private retail ELF and **raw** matching AOT for the Items/Shop CPU fixtures. Wide and combined fixtures also use `AT1_WIDE_GENERATED` (matching text-instrumented input). Example: `PYTHONPATH=tools AT1_SYSTEM_MENU_SANITIZE=1 ASAN_OPTIONS=detect_leaks=0 python tests/test_items_empty_cancel.py`. The crafting-entry and standalone Recipe runners use `AT1_PRIVATE_ROOT` instead. Check the linked runner for its inputs; a private-input skip is not acceptance.
 - For source drift or an incomplete desktop receipt, start with [`instrument_recipe_pointer_units.py`](../../../tools/instrument_recipe_pointer_units.py) and [`build_windows.py::NATIVE_TRANSFORMS`](../../../tools/build_windows.py). Compose desktop Recipe after dialogue/desktop pointer and before menu keyboard, in a fresh output; do not patch generated units or weaken full-unit/ELF checks. Canonical `native/` sources, [ordered source profiles](../../../tools/input_source_profiles.py) and receipt hashes must agree. Shop `.hpp/.cpp` are required by desktop and menu-keyboard **without Recipe**, exactly once in the Recipe profile. Use [desktop-only staged link/closure](../../../tests/input/test_desktop_shop_closure.py) and [receipt profiles](../../../tests/input/test_pointer_receipt_profiles.py) to distinguish missing/mutated sources from gameplay faults.
 - These routes establish native source behavior, CPU/ABI state and bounded packet/ACK handling. They do not establish GPU image quality, completion of a purchase/sale or craft, live campaign reachability, or compatibility with a user's save. Test end-to-end changes on an isolated card and settings with the normal PLAYER.
+
+## Phase 2: Soleil Stone sequence
+
+In the pinned Japanese game, map `0x291` can offer actor 397's single Soleil Stone before the memorial conversation (Event 391). Sharing Core uses the original recipe event gate: recipe `0x6d` selects its branch of Event 392 only after Event 391. The craft menu does not own that prerequisite.
+
+The [field action admission](../../../native/at1_field_progression.hpp) leaves the actor and original spatial conversation trigger in place. It rejects early actions on this exact actor/payload after the flashback (Event 390), before entering the original action frame. Once the original conversation ran, the original pickup and craft code take over. Neither path writes event flags or inventory from the host. This does not repair saves that already spent the stone.
+
+The [source-bound CPU test](../../../tests/test_field_progression.py) uses the real pickup entry for both stock and candidate. It checks admission and repeated deferral, not the complete in-game route.
+
+## Misha: early Ocarina craft
+
+The trading-card recipe can legitimately craft the Sea Breeze Ocarina before the
+level 9 request. Stock craft event 974 checks recipe 110 and Misha's presence,
+but not completion of her conversation (Event 973). The port only filters that
+premature scene at `1970B8`; the original grant at `31523C` still runs. When
+Misha has asked for it, the original rest refresh (`3274A0`) checks for the item
+and marks rest row 59 pending. Its authored late handoff (Event 975) already
+excludes Event 974, so an early item can be handed over without recrafting.
+
+The [source-bound CPU test](../../../tests/test_field_progression.py) runs the
+stock and patched admission handlers and the original rest row evaluator and
+selector. It does not execute the full craft UI, inn scene, or save/reload.
+
+## Installation lessons after both introductions
+
+The first-installation scripts (Aurica 954 or Misha 956) originally rejected
+the other heroine's follow-up introduction (858 or 857). Hearing both before
+resting could leave only the follow-up lesson eligible. The first lesson now
+ignores that one conflicting predicate while the follow-up is still pending.
+The follow-up lesson (860 or 859) waits for the selected first lesson to finish.
+The original inn, party, prerequisites, completion, dialogue and reward owners
+still apply. This also covers a save with both introductions but neither lesson
+played; it does not rewrite a previously played lesson.
+
+The retail-AOT predicate test covers both heroine orders at all four authored
+inn variants, including missing party members and repeated rest eligibility.
+
+## Shurelia's level 5: what the predicates establish
+
+One prerequisite conversation is an authored route, not automatically a
+softlock: EVD 822 is eligible at world node 156 with Don Leon (818), or
+at 162 with Hama (820). EVD 823 at node 165 has distinct one-ring branches
+and a two-ring branch. The CPU test executes these stock predicates. This
+does not establish that the school node remains accessible in PLAYER;
+investigate world-node selection or state on a reproduction before
+rewriting either prerequisite.
+
+## Tenba laboratory: scripted return onto solid terrain
+
+EVD 81 can run in field 261 (`D005_002_11`) with Misha present
+and neither event 373 nor event 252 completed. Unlike the independent Hotaru entrance
+denial in field 3 (`Q03`), this scene explicitly transfers the party. Its
+keep-position command at EVD offset `0x674` loads field 260 (`D005_002_10`)
+and retains Lyner's X/Z. Running the original command and placement against
+the retail loader's decoded grids places samples from the trigger, including
+(13.5, 42.5), on a solid destination cell. The normal reverse doorway from
+261 to 260 lands at (18, 38), which has a flat walkable surface.
+
+After the destination grid loads, the port changes only the placement
+arguments for this exact scripted command, and only if the carried position
+is a single full solid cell and the authored doorway landing is a single
+flat walkable cell. The original transition, event restrictions, dialogue,
+orientation and completion still run. The AOT regression drives the real
+placement entry with the corresponding cell records and checks unrelated
+callers, changed commands and valid carried positions. The full scene has not
+been played in PLAYER; this does not establish that the separate report from
+the start of Phase 3 is the same defect.
