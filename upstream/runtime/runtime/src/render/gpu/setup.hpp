@@ -11,7 +11,7 @@
 // Why the results are the same, bit for bit:
 // - every lane does the same IEEE operations as the scalar code on the same values, in the same order: the conversions, the subtraction of the
 //   offset, the division by 16, the differences, the products, the multiplication by the sign. The build turns off fused multiply-add
-//   (-ffp-contract=off, scripts/cxx.sh), and nothing here is written as a * b + c anyway: each product is a value of its own.
+//   (-ffp-contract=off, tools/build_windows.py), and nothing here is written as a * b + c anyway: each product is a value of its own.
 // - (x2 - x0) * (y1 - y0) is computed as (y1 - y0) * (x2 - x0): one rounding of the same exact product either way.
 // - the smallest and largest corner: std::min / std::max of the scalar code can differ from the vector's only between +0 and -0, and both
 //   give the integer 0 after ceil / floor and the conversion.
@@ -29,7 +29,7 @@
 #include <cstdint>
 #include <cstring>
 
-// No fused multiply-add in either version, whatever the build's -ffp-contract says: the x86 builds pass -ffp-contract=off (scripts/cxx.sh),
+// No fused multiply-add in either version, whatever the build's -ffp-contract says: the x86 builds pass -ffp-contract=off (tools/build_windows.py),
 // but clang's default elsewhere (arm64 macOS) fuses inside one expression, which turned the scalar area into one rounding instead of two
 // there. Now every platform computes the same records.
 #if defined(__clang__)

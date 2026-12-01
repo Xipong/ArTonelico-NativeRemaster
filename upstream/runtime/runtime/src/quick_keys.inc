@@ -70,9 +70,9 @@ double recent_fps(double seconds, double &last_frame_ago) {
 
 // ---- where things go ----
 
-// One folder holds the three kinds of files: states\, reports\ and logs\. Next to the memory card file, since every way of
-// starting a game passes --memcard (the app's Play button, the desktop shortcut, play.py), so a card and its saves stay together
-// and each game has its own. Without a card: in the game folder, else next to the program. --quick-dir names it explicitly.
+// Keep states, reports and logs beside the memory card passed by the embedded
+// player. Diagnostic runs can name --quick-dir explicitly; without a card,
+// use the game folder or the executable directory.
 fs::path base_dir() {
     fs::path base;
     if (!g_options.quick_dir.empty()) base = os::path(g_options.quick_dir);
