@@ -139,7 +139,8 @@ def compile_fixture(elf, output, *, descriptions=False):
 
 
 class HelpGeometryTest(unittest.TestCase):
-    @unittest.skipUnless(ui.ELF.is_file() and (ui.GENERATED.is_dir() or os.environ.get('AT1_GENERATED')),
+    @unittest.skipUnless(ui.ELF is not None and ui.ELF.is_file()
+                         and ((ui.GENERATED is not None and ui.GENERATED.is_dir()) or os.environ.get('AT1_GENERATED')),
                          'verified retail ELF and text-stage or raw AOT required')
     def test_retail_help_draw(self):
         with tempfile.TemporaryDirectory(prefix='help-layout-', dir=os.environ.get('AGENT_OUT_DIR')) as directory:
