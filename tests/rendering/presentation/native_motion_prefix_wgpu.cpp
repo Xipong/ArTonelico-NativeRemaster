@@ -17,6 +17,9 @@ unsigned scene_shadow_allocations{};
 bool measure_seed_init{};
 unsigned seed_init_copies{},seed_init_clears{};
 bool measure_world{};
+bool pc_track_materials{};
+unsigned pc_material_draws{};
+std::unordered_set<At1HalRenderPipeline> pc_material_pipelines;
 unsigned world_color_copies{},world_depth_copies{},world_passes{},world_field_passes{},world_material_groups{};
 unsigned world_raster_draws{},world_pipeline_creates{};
 std::uint64_t world_color_copy_bytes{},world_depth_copy_bytes{};
@@ -63,6 +66,7 @@ extern "C" void __real_at1HalRenderPassDrawWithState(At1HalRenderPass,const At1H
 extern "C" void __wrap_at1HalRenderPassDrawWithState(At1HalRenderPass pass,const At1HalRenderDrawState *state,
         std::uint32_t vertices,std::uint32_t instances,std::uint32_t first,std::uint32_t base_instance) {
     world_raster_draws+=measure_world;
+    pc_material_draws+=pc_track_materials && state && pc_material_pipelines.contains(state->pipeline);
     __real_at1HalRenderPassDrawWithState(pass,state,vertices,instances,first,base_instance);
 }
 extern "C" At1HalRenderPipeline __real_at1HalDeviceCreateRenderPipeline(
@@ -70,7 +74,15 @@ extern "C" At1HalRenderPipeline __real_at1HalDeviceCreateRenderPipeline(
 extern "C" At1HalRenderPipeline __wrap_at1HalDeviceCreateRenderPipeline(At1HalDevice device,
         const At1HalRenderPipelineDescriptor *desc) {
     world_pipeline_creates+=measure_world;
-    return __real_at1HalDeviceCreateRenderPipeline(device,desc);
+    const auto pipeline=__real_at1HalDeviceCreateRenderPipeline(device,desc);
+    if(pipeline && desc && desc->fragment) {
+        const auto &entry=desc->fragment->entryPoint;
+        const auto name=entry.data ? std::string_view(entry.data,entry.length==AT1_HAL_STRLEN ?
+            std::strlen(entry.data) : entry.length) : std::string_view{};
+        if(name.starts_with("fs_pc_"))pc_material_pipelines.insert(pipeline);
+        else pc_material_pipelines.erase(pipeline);
+    }
+    return pipeline;
 }
 extern "C" At1HalBindGroup __real_at1HalDeviceCreateBindGroup(At1HalDevice,const At1HalBindGroupDescriptor *);
 extern "C" At1HalBindGroup __wrap_at1HalDeviceCreateBindGroup(At1HalDevice device,const At1HalBindGroupDescriptor *desc) {
@@ -2610,6 +2622,7 @@ void scene_fork_liveness_fixture() {
 #include "native_source_image_pixels.inc"
 #include "native_source_sprite_pixels.inc"
 #include "native_surface_capture_pixels.inc"
+#include "../materials/native_pc_materials_pixels.inc"
 
 } // namespace
 } // namespace ps2::renderer::gpu::hw
@@ -2619,6 +2632,12 @@ void scene_fork_liveness_fixture() {
 int main(int argc,char **argv) try {
     using namespace ps2::renderer::gpu;
     need(init(Mode::primary) && g_pc_scene,"headless renderer initialization");
+    if (argc == 2 && std::string_view(argv[1]) == "native-pc-materials") {
+        hw::pc_material_test::pixels();
+        hw::pc_material_test::overbright();
+        hw::pc_material_test::texture_motion();
+        return 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "resident-materials") {
         resident_material_pixels();
         return 0;
