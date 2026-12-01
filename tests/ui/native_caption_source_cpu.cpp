@@ -40,10 +40,20 @@ void check(bool value,std::source_location at=std::source_location::current()) {
 std::uint64_t frame(){return 42;}
 std::vector<screen_source::Draw> draws;
 bool capture(Cpu &,const screen_source::Draw &draw){draws.push_back(draw);return true;}
-unsigned result_uploads{}, charge_uploads{}, save_empty_uploads{};
+unsigned result_uploads{}, charge_uploads{}, save_empty_uploads{}, map_uploads{};
 bool capture_caption_image(Cpu &,unsigned context,const at1_tim2_transfer::Upload &image) {
     namespace result=at1::result_captions;
     check(context==0 && image.valid() && image.source.native() && image.format==0);
+    if ((image.source.object>>48)==0xca14) {
+        check(image.width==1024 && (image.height==128 || image.height==256));
+        unsigned ink=0;
+        for(std::size_t i=3;i<image.pixels.size();i+=4) {
+            check(image.pixels[i]<=128);
+            if(image.pixels[i])++ink;
+        }
+        check(ink>0);
+        ++map_uploads;return true;
+    }
     if ((image.source.object>>48)==0xca13) {
         check(image.width==1024 && image.height==128);
         unsigned ink=0;
@@ -259,16 +269,17 @@ int main(int argc,char **argv)try {
         std::array<std::uint64_t,10> words;std::memcpy(words.data(),g_spr,sizeof words);
         std::memcpy(g_ram,before.data(),kRamSize);std::memset(g_spr,0xa5,kScratchpadSize);
         caption_aot::native(c);
-        check(draws.size()==1 && draws[0].canvas);
-        const auto &draw=draws[0];const auto &canvas=*draw.canvas;
+        check(draws.size()==1 && draws[0].paint && !draws[0].canvas);
+        const auto &draw=draws[0];
         const auto row=at1::map_captions::caption(widget,index);
-        check(canvas.x==100+widget.x && canvas.y==100+widget.y && canvas.width==row.width && canvas.height==row.height);
-        check(canvas.source_paint && canvas.source_paint->opacity==95);
+        check((draw.paint->uv==std::array<unsigned,4>{32,32,row.width*64+32,row.height*64+32}));
+        check(draw.vertices[0].rgba==std::uint32_t(words[4]) && draw.vertices[0].rgba>>24==95);
         check(at1_ui_screen::xyz(draw.vertices[0])==words[6] && at1_ui_screen::xyz(draw.vertices[1])==words[8]);
         check(at1_ui_screen::uv(draw.vertices[0])==words[5] && at1_ui_screen::uv(draw.vertices[1])==words[7]);
         check(c.budget==original.budget && c.pc==original.pc);
         check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}));
     }
+    check(map_uploads==3);
     for(const auto path:{ResultPath::names,ResultPath::settled,ResultPath::animated,ResultPath::stretched}) {
         const bool stretched=path==ResultPath::stretched,name=path==ResultPath::names;
         for(unsigned i=0;i<(name?8u:1u);++i) {
