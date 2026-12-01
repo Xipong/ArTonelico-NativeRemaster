@@ -309,7 +309,7 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         draw.setup[7]=(compare<<8)|(blend ? 0x44u<<12 : 0u);
         if (field_ref) {
             draw.setup[0]=0xea5eu;
-            draw.setup[7]=0x05044215u;
+            draw.setup[7]=format==PSMZ16 ? 0x06044215u : 0x05044215u;
             draw.setup[8]=*field_ref;
             draw.setup[14]=0x13u;
             node->texture=sprite ? sprite_texture : field_texture;
@@ -1416,7 +1416,7 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
     };
     enum class Domain { single_call, carried, isolated, wrap, shared_import, palette_import, fb_only };
     const auto source_run=[&](bool wide,bool wrap,bool serial=false,Domain domain=Domain::single_call,
-                              bool exact_float=false) -> SourceResult {
+                              bool exact_float=false,unsigned format=PSMZ16S) -> SourceResult {
         if (wide) setenv("AT1_WORLD_SOURCE_FIELD_WIDE_QA","1",1);
         if (serial) setenv("AT1_WORLD_SERIAL_SNAPSHOT_QA","1",1);
         need(live::LV.ops.empty(),"source fixture begins a fresh tape");
@@ -1446,7 +1446,7 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
             node->material->texture.reset();node->texture.reset();
             node->material->buffer=resident_buffer(std::span<const unsigned>(words),At1HalBufferUsage_Storage);
         };
-        auto a=stamp(4000,19,0x80808080,2,0x3a,true,64u,false,3);
+        auto a=stamp(4000,19,0x80808080,2,format,true,64u,false,3);
         auto b=std::make_shared<live::WorldInstance>(*a);
         bind_indexed_source(a,0);bind_indexed_source(b,1);
         b->source.object.source.anchor[0]=30.f;
@@ -1456,7 +1456,7 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
         const bool separate_materials=palette_change || domain==Domain::shared_import;
         const bool multi_call=domain!=Domain::single_call && domain!=Domain::fb_only && !separate_materials;
         if (domain==Domain::fb_only) {
-            auto failed=stamp(4030,19,0x20808080u,2,0x3a,true,64u);
+            auto failed=stamp(4030,19,0x20808080u,2,format,true,64u);
             bind_indexed_source(failed,0);
             on_tape(failed);
         } else if (separate_materials) {
@@ -1465,7 +1465,7 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
             live::native_texture_decoder.reset();live::native_texture_decoder.init(g_device,g_queue);
             for (unsigned i=0;i<(palette_change ? 8u : 4u);++i) {
                 const auto slot=i/4;
-                auto node=stamp(4010+i,19+i,0x80808080u-(i%4)*0x00070707u,2,0x3a,true,64u,false,3);
+                auto node=stamp(4010+i,19+i,0x80808080u-(i%4)*0x00070707u,2,format,true,64u,false,3);
                 node->material->texture.reset();
                 if (slot) node->source.object.source.anchor[0]=30.f;
                 bind_indexed_source(node,slot);
@@ -1542,30 +1542,37 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
         return result;
     };
     const auto verify_import=[&] {
-        const auto shared=source_run(false,false,false,Domain::shared_import);
-        const auto shared_serial=source_run(false,false,true,Domain::shared_import);
-
-        std::cout<<"Canonical World textures: imports="<<shared.imports<<" field passes="<<shared.passes
-                 <<" resolves="<<shared.dispatches<<" snapshot copies="<<shared.color_copies<<'/'<<shared.depth_copies
-                 <<" serial snapshot copies="<<shared_serial.color_copies<<'/'<<shared_serial.depth_copies<<'\n';
-        constexpr auto shared_pixel=8*width+8;
-        need(shared.pixels==shared_serial.pixels && shared.pixels[shared_pixel]!=shared.pixels[0] &&
-             shared.pixels[width*height+shared_pixel]!=65543u,
-             "shared-import World gather preserves ordered RGBA, raw Z16S and float depth");
-        std::cout<<"Canonical World textures: overlapping material RGBA and both depth planes match serial snapshots.\n";
+        for (const auto format:{PSMZ16,PSMZ16S}) {
+            const auto shared=source_run(false,false,false,Domain::shared_import,false,format);
+            const auto serial=source_run(false,false,true,Domain::shared_import,false,format);
+            constexpr auto pixel=8*width+8;
+            need(shared.pixels==serial.pixels && shared.pixels[pixel]!=shared.pixels[0] &&
+                 shared.pixels[width*height+pixel]!=65543u,
+                 "shared-import World gather preserves ordered RGBA, raw Z and float depth");
+            std::cout<<"Canonical World "<<(format==PSMZ16 ? "Z16" : "Z16S")
+                     <<": exact RGBA/raw/float, gather passes "<<shared.passes
+                     <<", resolve dispatches "<<shared.dispatches
+                     <<", color/depth copies "<<serial.color_copies<<'/'<<serial.depth_copies
+                     <<" -> "<<shared.color_copies<<'/'<<shared.depth_copies<<'\n';
+            need(shared.passes && shared.dispatches && !serial.dispatches &&
+                 shared.color_copies<serial.color_copies && shared.depth_copies<serial.depth_copies,
+                 "native World gather replaces per-draw color and depth snapshots");
+        }
         const auto palette_groups=source_run(false,false,false,Domain::palette_import);
         const auto palette_serial=source_run(false,false,true,Domain::palette_import);
         need(palette_groups.pixels==palette_serial.pixels,
              "an indexed palette miss still closes the previous World group before importing");
     };
-    const auto split_fb=source_run(false,false,true,Domain::fb_only);
-    const auto fused_fb=source_run(false,false,true,Domain::fb_only,true);
-    constexpr auto center=8*width+8,plane=width*height;
-    need(split_fb.draws==2 && fused_fb.draws==1,"FB_ONLY uses one draw on the paired depth route");
-    need(fused_fb.pixels==split_fb.pixels && fused_fb.pixels[center]!=fused_fb.pixels[0] &&
-         fused_fb.pixels[plane+center]==65543u &&
-         fused_fb.pixels[2*plane+center]==std::bit_cast<unsigned>(65543.f/16777216.f),
-         "FB_ONLY modifies RGB and preserves old raw Z32 and paired Float32 Z");
+    for (const auto format:{PSMZ16,PSMZ16S}) {
+        const auto split=source_run(false,false,true,Domain::fb_only,false,format);
+        const auto fused=source_run(false,false,true,Domain::fb_only,true,format);
+        constexpr auto center=8*width+8,plane=width*height;
+        need(split.draws==2 && fused.draws==1,"FB_ONLY uses one draw on the paired depth route");
+        need(fused.pixels==split.pixels && fused.pixels[center]!=fused.pixels[0] &&
+             fused.pixels[plane+center]==65543u &&
+             fused.pixels[2*plane+center]==std::bit_cast<unsigned>(65543.f/16777216.f),
+             "FB_ONLY modifies RGB and preserves old raw Z32 and paired Float32 Z");
+    }
     if (import_only) {
         verify_import();
         return;

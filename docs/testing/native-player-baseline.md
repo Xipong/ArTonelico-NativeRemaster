@@ -244,8 +244,10 @@ and `scene-exact-z-copy` counters exclude all World copies.
 The deferred World census uses the `scene-world-field-` prefix for source
 and `sample-world-field-` for sampled images. Packed columns store saturating
 16-bit counters from the least significant lane up. Copy byte totals are
-unpacked. Fallback counts refer to field-qualified shapes that reached the
-ordered snapshot path.
+unpacked. Eligibility covers CT24 source-over with GEQUAL Z16 or Z16S and
+GEQUAL/FB_ONLY alpha. The two depth layouts use the same 16-bit arithmetic
+after conversion to native attachments. Fallback counts refer to
+field-qualified shapes that reached the ordered snapshot path.
 
 | Event suffix | Field a | Field b |
 |---|---|---|

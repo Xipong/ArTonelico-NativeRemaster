@@ -1739,7 +1739,7 @@ fn fs_field_capture(in: VOut) -> @location(0) vec4f {
     let dsy=dpdyFine(in.st);
     let at=field_address(in.field_index,vec2u(in.pos.xy));
     if (at!=0xffffffffu) {
-        // Gather keeps the source shader and the original Z16S alpha gate.
+        // Gather keeps the source shader and the original alpha reference.
         let b=(in.si & ~VERTEX_SETUP_FLAGS)*STRIDE;
         let c=vec4u(shade_source(in,b,dsx,dsy));
         let packed=c.r|(c.g<<8u)|(c.b<<16u)|(c.a<<24u);

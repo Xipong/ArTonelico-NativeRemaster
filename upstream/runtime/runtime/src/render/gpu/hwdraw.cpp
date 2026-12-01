@@ -6914,20 +6914,26 @@ void scene_prepare(At1HalBuffer scene_arena,std::span<ScenePartyParam> params) {
 }
 
 namespace {
+bool world_field_family(const std::uint32_t *s) {
+    // Surface ownership resolves the different GS layouts before either
+    // format reaches these native R32Uint and Depth32Float attachments.
+    return s[3]==PSMCT24 && (s[6]==PSMZ16 || s[6]==PSMZ16S) && (s[7]&0xf0ffffffu)==0x44215u;
+}
+
 bool field_capture_material(const Look &look,const std::uint32_t *s) {
     // Shading flags (texture, coordinates, filtering, texture alpha, fog)
     // are evaluated by the ordinary shader during gather. The fold is an
-    // explicit CT24 source-over equation with GEQUAL Z16S and GEQUAL/FB_ONLY
-    // alpha; the per-shape reference is recorded in the gather sample.
+    // explicit CT24 source-over equation with GEQUAL 16-bit Z and
+    // GEQUAL/FB_ONLY alpha. The gather stores the per-shape alpha reference.
     constexpr unsigned required=0x0a48u, source_flags=0xe016u;
     return look.native_compose && look.sloped_depth && look.two_pass &&
         !look.scene_rgba8 && (s[0]&~source_flags)==required &&
-        s[3]==1u && s[4]==0u && s[6]==0x3au && (s[7]&0xf0ffffffu)==0x44215u &&
+        s[4]==0u && world_field_family(s) &&
         s[8]<=255u && s[23]==0xffffu;
 }
 
 bool field_capture_material(const Run &run,const std::uint32_t *s) {
-    return run.snapshot_afail==1 && s[41]==0u && field_capture_material(run.look,s);
+    return run.snapshot_afail==1 && s[41]==0u && s[6]==PSMZ16S && field_capture_material(run.look,s);
 }
 
 bool field_capture_enabled() {
@@ -8842,8 +8848,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         // Count authored shapes, even when safely paired in one gather lane.
         if (destination && exact)
             world_pass.field_census->observe_material(setup,node.mesh->arity,unsigned(node.mesh->source->topology),run_count);
-        const bool family=setup[3]==1u && setup[6]==0x3au && (setup[7]&0xf0ffffffu)==0x44215u;
-        if (family) {
+        if (world_field_family(setup)) {
             auto reason=Reason::eligible;
             if (!destination || !exact || look.storage_depth) reason=Reason::planes;
             else if (!field_capture_material(look,setup) || node.material->replacement ||
