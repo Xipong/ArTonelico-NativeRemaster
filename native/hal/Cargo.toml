@@ -18,10 +18,6 @@ raw-window-handle = "0.6"
 parking_lot = "0.12"
 log = "0.4"
 
-[target.'cfg(any(target_os = "linux", target_os = "windows", target_os = "android"))'.dependencies]
-# Already used by wgpu-hal; only for opt-in queries of its selected adapter.
-ash = "0.38"
-
 [build-dependencies]
 bindgen = "0.72"
 

@@ -23,8 +23,6 @@ void native_source_image_pixels() {
     const auto read=[&](std::uint64_t resource) {
         gpu::wait_idle();
         hw::scene_prepare();
-        const auto surface=hw::scene_read_surface(resource);
-        need(surface.color && surface.color.width==width && surface.color.height==height,"native World surface extent");
         Pixels result(plane*3);
         const auto output=gpu::make_buffer(result.size()*sizeof(unsigned),
             At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
@@ -32,6 +30,9 @@ void native_source_image_pixels() {
         if(const auto pass=hw::scene_encode(encoder,~0u,nullptr,nullptr)) {
             at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);
         }
+        hw::scene_export_depth(encoder,resource);
+        const auto surface=hw::scene_read_surface(resource);
+        need(surface.color && surface.color.width==width && surface.color.height==height,"native World surface extent");
         unsigned lane=0;
         for(const auto texture:{surface.color.color,surface.integer,surface.depth}) {
             auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=texture;

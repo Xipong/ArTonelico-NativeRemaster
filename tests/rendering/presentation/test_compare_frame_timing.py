@@ -421,6 +421,57 @@ class CompareFrameTiming(unittest.TestCase):
             compare('incomplete',last=100)
 
 
+class ExactQhdEvidence(unittest.TestCase):
+    def test_exact_target_and_capture_provenance(self):
+        with tempfile.TemporaryDirectory(prefix='qhd-proof-') as folder:
+            path=Path(folder)/'probe.zip'
+            adapter='[gpu] AMD Radeon RX 6800 XT on Vulkan'
+            raster='[video] native PC scene: render 100%, fitted 2560x1440, raster target 2560x1440'
+            run={'adapter': adapter, 'route': {'boot_manifest_sha256': 'a'*64, 'inputs': ['10:1:up'],
+                        'viewport': [2560,1440,100,'1','0'], 'skip_opening': '1'},
+                 'qa_card_seed_sha256': 'b'*64, 'runner_sha256': 'c'*64, 'launcher_sha256': 'c'*64,
+                 'requested_frames': 2000, 'observed_frames': 2000, 'renderer': 'native', 'exit_code': 0,
+                 'speed_limiter': 'enabled', 'hd_disabled': True, 'resource_pack': None,
+                 'language': 'japanese', 'gpu_backend': {'actual':'vulkan'},
+                 'surface_presentation': {'actual_mode':'Immediate','actual_latency_hint':'2'}}
+            text=adapter+'\n'+raster+'\n'
+            settings, reasons=timing.exact_qhd_settings(run,text)
+            self.assertEqual(reasons,[])
+            self.assertTrue(timing.exact_qhd_settings(run,text.replace('100%','125%'))[1])
+            self.assertTrue(timing.exact_qhd_settings(run,text.replace('RX 6800 XT','llvmpipe'))[1])
+            receipt={'settings': {'qhd': settings},'exe_sha256': run['runner_sha256']}
+            witness={'left': 150,'right': 151,'format':'at1-motion-witness-v1',
+                     'stage':'native-scene-before-window-hud','presented': True,
+                     'width':2560,'height':1440,'numerator':1,'denominator':4,
+                     'rgb_sha256': {f'motion-{kind}.ppm': char*64
+                                    for kind,char in zip(('left','middle','right'),'def')}}
+            motion=run|{'motion_witness':witness,'interpolation_hz':{'planned':240},
+                        'presentation_settings':{'requested_motion_hz':240}}
+            def write(report, image=False):
+                with ZipFile(path,'w') as archive:
+                    archive.writestr('public-probe.json',json.dumps(report))
+                    archive.writestr('native.log',text)
+                    if image:
+                        archive.writestr('present_00150.png',
+                            b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR'+
+                            (2560).to_bytes(4,'big')+(1440).to_bytes(4,'big'))
+            write(motion)
+            self.assertEqual(timing.qhd_capture_evidence(path,receipt,[(100,200)],motion=True)['status'],'complete')
+            write(motion|{'runner_sha256':'d'*64,'launcher_sha256':'d'*64})
+            self.assertEqual(timing.qhd_capture_evidence(path,receipt,[(100,200)],motion=True)['status'],'incomplete')
+            write(motion|{'route':run['route']|{'inputs':['different']}})
+            self.assertEqual(timing.qhd_capture_evidence(path,receipt,[(100,200)],motion=True)['status'],'incomplete')
+            write(motion|{'motion_witness':witness|{'right':300}})
+            self.assertEqual(timing.qhd_capture_evidence(path,receipt,[(100,200)],motion=True)['status'],'incomplete')
+            visual=run|{'interpolation_hz':{'planned':0},'presentation_settings':{'requested_motion_hz':0},
+                        'presented_frames':[{'source_frame':150,'size':[2560,1440],
+                                              'source_size':[2560,1440],'file':'present_00150.png'}]}
+            write(visual,True)
+            self.assertEqual(timing.qhd_capture_evidence(path,receipt,[(100,200)],motion=False)['status'],'complete')
+            write(visual)
+            self.assertEqual(timing.qhd_capture_evidence(path,receipt,[(100,200)],motion=False)['status'],'incomplete')
+
+
 class StrictSourceAckRoute(unittest.TestCase):
     def setUp(self):
         folder = self.enterContext(tempfile.TemporaryDirectory(prefix='source-ack-route-'))

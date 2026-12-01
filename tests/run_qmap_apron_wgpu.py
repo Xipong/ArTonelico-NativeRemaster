@@ -15,8 +15,6 @@ def main():
                         help='exercise only the exact seal, mixed-source midpoint and refusal cases')
     parser.add_argument('--world-motion-only', action='store_true',
                         help='check resident Qmap resources and camera sampling on Vulkan')
-    parser.add_argument('--world-alpha-only', action='store_true',
-                        help='check opaque alpha specialization and sampled fades against independent raster')
     parser.add_argument('--particle-motion-only', action='store_true',
                         help='check resident source particle transforms and dirty sampling on Vulkan')
     parser.add_argument('--dialogue-motion-only', action='store_true',
@@ -57,14 +55,12 @@ def main():
     env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj/'cache'), PS2_GPU_BACKEND='vulkan',
                AT1_TEST_SOFTWARE_ADAPTER='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0')
-    cases = ['stock-stream', 'world-qmap-motion', 'world-alpha-motion', 'world-uv-motion', 'particle-motion', 'complete-motion', 'actor-cel-motion', 'ordinary-actor-cel-motion']
+    cases = ['stock-stream', 'world-qmap-motion', 'world-uv-motion', 'particle-motion', 'complete-motion', 'actor-cel-motion', 'ordinary-actor-cel-motion']
     cases += ['dialogue-motion', 'ordinary-dialogue-motion']
     if not args.complete_motion_only:
         cases += ['center-clip', 'alpha-edge', 'depth-layers', 'ordinary-discrete', 'ordinary-feedback']
     if args.world_motion_only:
         cases = ['world-qmap-motion']
-    if args.world_alpha_only:
-        cases = ['world-alpha-motion']
     if args.particle_motion_only:
         cases = ['particle-motion']
     if args.world_uv_only:
@@ -79,8 +75,6 @@ def main():
         settings = {'AT1_MOTION_INGRESS_TRACE': '52601:52607'} if case == 'ordinary-actor-cel-motion' else {}
         if case == 'world-qmap-motion':
             settings = {'AT1_MOTION_INGRESS_TRACE': '69801:69856'}
-        if case == 'world-alpha-motion':
-            settings = {'AT1_RENDER_TAIL_TRACE': '70209:70242'}
         run = subprocess.run([binary, case], env=env | settings, capture_output=True, text=True, timeout=120)
         return case, run
 

@@ -45,7 +45,6 @@ dependencies = [
 name = "at1-wgpu-hal"
 version = "0.1.0"
 dependencies = [
- "ash",
  "bindgen",
  "log",
  "naga",

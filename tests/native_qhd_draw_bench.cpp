@@ -230,7 +230,8 @@ int main(int argc, char **argv) try {
         hw::SceneSurfaceBinding{102,103,PSMCT32,PSMZ32,gs_w,gs_h}});
     for(auto color:{101u,102u}) {
         hw::SceneBatch target{};target.color_resource=color;target.depth_resource=103;
-        target.fbw=10;target.fpsm=PSMCT32;target.zpsm=PSMZ32;target.initialize_surfaces=true;
+        target.width=gs_w;target.height=gs_h;
+        target.color_format=PSMCT32;target.depth_format=PSMZ32;target.initialize_surfaces=true;
         hw::scene_display_target(target);
     }
     for (U i = 0; i < texture_count; ++i) upload(first_texture + 2 * i, textures[i]);

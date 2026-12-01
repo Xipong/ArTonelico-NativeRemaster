@@ -14,7 +14,7 @@
 #include <vector>
 #include "at1_hd_textures.hpp"
 #include "native_image_binding.hpp"
-#include "native_material_alpha.hpp"
+#include "native_pc_material.hpp"
 
 namespace ps2::renderer::gpu::hw {
 
@@ -40,8 +40,11 @@ struct DecodedTexture {
     At1HalTexture texture{};
     At1HalTextureView view{};
     std::shared_ptr<const native_image::Palette> palette;
+    // Immutable sample-domain bound, including all uploaded mip levels.
+    // A material can prove ordinary opacity without rereading the image or
+    // palette on every source or interpolated draw.
+    pc_material::AlphaRange alpha=pc_material::AlphaRange::bytes();
     std::uint64_t bytes{};
-    material_alpha::Range alpha;
     ~DecodedTexture() {
         if(view)at1HalTextureViewRelease(view);
         if(texture)at1HalTextureRelease(texture);
@@ -229,8 +232,8 @@ public:
         }
         std::array<std::vector<std::uint32_t>,7> pixels;
         std::array<At1HalRgba8MipData,7> mips{};
+        pc_material::AlphaRange alpha;
         std::uint64_t bytes=0;
-        material_alpha::Range alpha{255,0};
         for(unsigned i=0;i<source.levels;++i) {
             const auto w=std::max(1u,(source.width+(1u<<i)-1)>>i);
             const auto h=std::max(1u,(source.height+(1u<<i)-1)>>i);
@@ -240,7 +243,8 @@ public:
                 std::uint64_t(source.texa&255u)|(std::uint64_t((source.texa>>8)&255u)<<32),
                 source.aem,w,h,source.palette_format,source.palette_first);
             if(!decoded)throw std::runtime_error("Incomplete native image resource");
-            alpha.include(material_alpha::rgba(*decoded));
+            const auto level_alpha=pc_material::alpha_range(*decoded);
+            alpha=i ? pc_material::unite(alpha,level_alpha) : level_alpha;
             if(w!=physical_w || h!=physical_h) {
                 // Expand from the last row so later destinations cannot
                 // overwrite the original rows that are still needed.
@@ -304,7 +308,11 @@ public:
         auto value=make_sampled_texture(device_,format,width,height,1);
         upload_sampled_texture(queue_,value->texture,0,width,height,words);
         value->bytes=words.size_bytes();
-        if(!compressed || transcode)value->alpha=material_alpha::rgba(words);
+        // Native compressed sampling is bounded by bytes. Uncompressed and
+        // already transcoded replacements can retain their tighter range at
+        // the same one-time upload boundary; BC blocks are never decoded only
+        // to make a material classification less conservative.
+        if (!compressed || transcode) value->alpha=pc_material::alpha_range(words);
         remember(replacements_,key,value);
         return value;
     }

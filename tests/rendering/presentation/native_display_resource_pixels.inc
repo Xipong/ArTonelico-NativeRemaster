@@ -23,7 +23,7 @@ void native_display_resource_pixels() {
         at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
         hw::scene_submitted();
     };
-    const auto read=[&](At1HalTexture color,At1HalTexture raw=nullptr,At1HalTexture depth=nullptr) {
+    const auto read=[&](At1HalTexture color,At1HalTexture raw=nullptr,At1HalTexture depth=nullptr,std::uint64_t resource=0) {
         const unsigned planes=raw ? 3 : 1;
         Pixels result(plane*planes);
         const auto buffer=gpu::make_buffer(result.size()*sizeof(unsigned),
@@ -31,6 +31,10 @@ void native_display_resource_pixels() {
         const auto encoder=at1HalBeginEncoding(g_device,nullptr);
         if(const auto pass=hw::scene_encode(encoder,~0u,nullptr,nullptr)) {
             at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);
+        }
+        if(resource) {
+            hw::scene_export_depth(encoder,resource);
+            raw=hw::scene_read_surface(resource).integer;
         }
         const std::array textures{color,raw,depth};
         for(unsigned i=0;i<planes;++i) {
@@ -50,7 +54,7 @@ void native_display_resource_pixels() {
     const auto current=[&] {
         hw::scene_prepare();
         need(SC.gen && SC.gen->w==int(width) && SC.gen->h==int(height),"display bank extent");
-        return read(SC.gen->color,SC.gen->depth_owner->integer,SC.gen->depth);
+        return read(SC.gen->color,SC.gen->depth_owner->integer,SC.gen->depth,SC.gen->color_resource);
     };
     const auto select=[&](unsigned bank,std::uint64_t resource,unsigned serial) {
         SceneDisplay request{resource,width,height,serial};
@@ -177,7 +181,7 @@ void native_display_resource_pixels() {
     for(unsigned bank=0;bank<2;++bank) {
         const auto surface=hw::scene_read_surface(resources->colors[bank].value);
         need(bool(surface),"native object was invalidated by an unrelated legacy placement");
-        const auto actual=read(surface.color.color,surface.integer,surface.depth);
+        const auto actual=read(surface.color.color,surface.integer,surface.depth,resources->colors[bank].value);
         const std::array wanted{bank ? 0x29a4d3u : 0x6b2517u,0x9abcu,
             std::bit_cast<unsigned>(float(0x9abc)/16777216.f)};
         for(unsigned lane=0;lane<wanted.size();++lane)
