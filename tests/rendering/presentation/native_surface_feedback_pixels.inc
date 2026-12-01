@@ -54,13 +54,13 @@ void native_surface_feedback_pixels() {
             at1HalBufferRelease(buffer);return result;
         };
         struct Sample {unsigned x,y,w,h,u,v;};
-        const auto copy=[&](unsigned source,std::span<const Sample> samples) {
+        const auto copy=[&](std::uint64_t source,std::span<const Sample> samples,unsigned sampler=PSMCT24) {
             chart();
             auto state=gpu::state(blocks[1],PSMCT24,logical_w,logical_h);
             state.prim=0x116;state.texa=0x8000000080ull;
             state.ctx[0].zbuf=(depth_block/32)|(std::uint64_t(PSMZ16S&15u)<<24)|(1ull<<32);
             state.ctx[0].scissor=(std::uint64_t(logical_w-1)<<16)|(std::uint64_t(logical_h-1)<<48);
-            state.ctx[0].tex0=0x70ull|(1ull<<14)|(1ull<<20)|(10ull<<26)|(9ull<<30)|(1ull<<34);
+            state.ctx[0].tex0=0x70ull|(1ull<<14)|(std::uint64_t(sampler)<<20)|(10ull<<26)|(9ull<<30)|(1ull<<34);
             SceneMaterial material{};gpu::make_setup(state,state.prim,material.raster.data());
             std::vector<std::array<unsigned,kPrimWords>> rectangles(samples.size());
             for(unsigned i=0;i<samples.size();++i) {
@@ -74,7 +74,7 @@ void native_surface_feedback_pixels() {
                 }
                 r[11]=255u<<8;r[13]=0x80808080u;r[20]=std::bit_cast<unsigned>(1.f);
             }
-            material.surface=resources->colors[source].value;
+            material.surface=source;
             SceneBatch draw{};
             draw.prims=rectangles.front().data();draw.prim_count=rectangles.size();
             draw.materials={&material,1};draw.width=logical_w;draw.height=logical_h;draw.color_format=PSMCT24;
@@ -93,7 +93,7 @@ void native_surface_feedback_pixels() {
             }
         };
         const std::array patch{Sample{160,80,80,40,80,40}};
-        copy(0,patch);
+        copy(resources->colors[0].value,patch);
         auto wanted=pixels[1];
         // Both horizontal charts have integral physical endpoints here:
         // wide(x) = density * (1.05*x + 112); ordinary(x) = density*x.
@@ -104,13 +104,27 @@ void native_surface_feedback_pixels() {
         check(wanted,"native source sampling lost physical color detail");
         const auto before_feedback=wanted;
         const std::array swap{Sample{160,80,80,40,240,80},Sample{240,80,80,40,160,80}};
-        copy(1,swap);
+        copy(resources->colors[1].value,swap);
         for(unsigned y=top;y<top+rows;++y)for(unsigned x=left;x<left+2*step;++x)
             wanted[y*width+x]=before_feedback[y*width+(x<left+step ? x+step : x)];
         check(wanted,"ordered feedback lost high-density samples from its preceding draw");
         const std::array whole{Sample{0,0,logical_w,logical_h,0,0}};
-        copy(0,whole);
+        copy(resources->colors[0].value,whole);
         check(pixels[0],"whole native copy lost physical samples or widescreen side bands");
+
+        // The battle transition samples an RGBA5551 capture with the
+        // authored CT16S sampler, while the native owner publishes CT16.
+        namespace offscreen=::at1::surface_resources;
+        const auto capture=offscreen::create(0xade201,1,
+            {256,256,display::ColorFormat::rgba5551,display::DepthFormat::unsigned32});
+        constexpr unsigned capture_color=0x00d09028u;
+        gpu::publish_surface({capture,1,{0,0,256,256},{true,0x80000000u|capture_color,0},true});
+        copy(capture->color.value,patch,PSMCT16S);
+        wanted=pixels[0];
+        for(unsigned y=top;y<top+rows;++y)for(unsigned x=left;x<left+step;++x)
+            wanted[y*width+x]=capture_color;
+        check(wanted,"the battle sampler lost the native RGBA5551 capture");
+        offscreen::retire(capture->object);
     }
     std::puts("Native surface feedback: 1x/2x physical detail, wide side bands and ordered feedback match every source sample without packed imports.");
 }

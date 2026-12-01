@@ -3370,7 +3370,13 @@ Gen *scene_native_source(const std::uint32_t *s, bool replacement,std::uint64_t 
     if(!resource || replacement || !(s[0]&2u) || (s[14]!=0 && s[14]!=1 && s[14]!=2 && s[14]!=0x0au &&
        s[14]!=0x30u && s[14]!=0x31u && s[14]!=0x32u && s[14]!=0x3au)) return nullptr;
     const auto matches=[&](std::uint32_t psm,Gen *g) {
-        const bool format=psm==s[14] || ((psm&~1u)==(s[14]&~1u) && (psm&15u)<=1u);
+        const auto texture_psm=s[SceneRasterState::texture_psm];
+        // CT16/CT16S differ in guest storage layout. A named native
+        // attachment already contains decoded RGBA5551 samples.
+        const bool rgba5551=(psm==PSMCT16 || psm==PSMCT16S) &&
+            (texture_psm==PSMCT16 || texture_psm==PSMCT16S);
+        const bool format=psm==texture_psm || rgba5551 ||
+            ((psm&~1u)==(texture_psm&~1u) && (psm&15u)<=1u);
         return g && g->color_view && format &&
             g->color_resource==resource;
     };
@@ -5593,7 +5599,13 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         std::int32_t feedback_offset[2]{};
         std::uint32_t feedback_phase[2]{};
         Gen *native_source=owned_image ? nullptr : scene_native_source(s,!rgba8.empty(),surface_source);
-        if(surface_source && rgba8.empty() && !native_source)return fail("native surface source unavailable");
+        if(surface_source && rgba8.empty() && !native_source) {
+            const auto reason="native surface source unavailable (texture surface="+std::to_string(surface_source)+
+                ", sampler format="+std::to_string(s[SceneRasterState::texture_psm])+
+                ", target surface="+std::to_string(b.color_resource)+
+                ", source frame="+std::to_string(b.input_source)+")";
+            return fail(reason.c_str());
+        }
         const bool charted_source=native_source!=nullptr;
         const bool feedback = charted_source && native_source==SC.gen.get();
         Gen *bank_copy = charted_source && !feedback ? native_source : nullptr;
