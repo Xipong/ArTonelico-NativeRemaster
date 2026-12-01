@@ -1,85 +1,25 @@
-"""Original CT24 upload-strip bounds and the real producer ownership gate."""
+"""Native authored sprite sampling and exact material footprints."""
 from pathlib import Path
 import os
 import subprocess
-from cpp_fixture_support import scope
 
 ROOT = Path(__file__).resolve().parents[1]
-GPU = ROOT / 'upstream/runtime/runtime/src/gs/gpu'
+GPU = ROOT / 'upstream/runtime/runtime/src/render/gpu'
 
 
-def producer_source():
-    gpu = (GPU / 'gpu.cpp').read_text()
-    header = (GPU / 'hwdraw.hpp').read_text()
-    code = '''#include "sprite_texture_bounds.hpp"
+def test_authored_unit_sprite_texel_centers(tmp_path):
+    code = r'''
+#include "sprite_texture_bounds.hpp"
 #include <cassert>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <iostream>
-constexpr unsigned kMemorySize=4u<<20;
-constexpr unsigned PSMCT32=0,PSMCT24=1;
-namespace hw {
-'''
-    code += '\n'.join(line for line in header.splitlines()
-                      if 'kSceneStaticSprite =' in line or 'kSceneStaticTexture =' in line) + '\n}\n'
-    code += scope(gpu, 'struct SceneRgbUploads {') + ' g_scene_rgb_uploads;\n'
-    code += '''struct Range{std::uint64_t lo,hi;};
-std::array<bool,512> g_rendered{};Range source_range{0x300000,0x314000};unsigned footprint[7]{};
-Range pages(unsigned bp,unsigned bw,unsigned psm,unsigned x0,unsigned y0,unsigned x1,unsigned y1){
- const unsigned actual[7]={bp,bw,psm,x0,y0,x1,y1};std::copy_n(actual,7,footprint);return source_range;
-}
-// Controlled address boundary: this test exercises the production material
-// admission against the supplied sampled blocks, not the GS swizzle itself.
-template<class F> void for_cells(const unsigned *,unsigned,unsigned,unsigned,unsigned,F visit){
- for(auto at=source_range.lo;at<source_range.hi;at+=256)visit(unsigned(at>>8));
-}
-'''
-    code += scope(gpu, 'bool rendered(') + '\n'
-    code += scope(gpu, 'bool scene_static_sprite_texture(') + '\n'
-    code += 'bool g_pc_scene;\n' + scope(gpu, 'static void mark_scene_static_material(') + '\n'
-    code += '''void mark(bool scene,const unsigned *setup,unsigned *rec){
-    g_pc_scene=scene;mark_scene_static_material(setup,rec,2);
-}\n'''
-    return code
-
-
-def test_authored_unit_sprite_bounds_and_producer(tmp_path):
-    code = producer_source() + r'''
 int main(){
  unsigned checks=0;const auto ck=[&](bool b){assert(b);++checks;};
  std::array<unsigned,40>s{};std::array<unsigned,28>r{};std::array<unsigned,2>bounds{};
- s[0]=2|16;s[12]=0x3000;s[13]=10;s[14]=1;s[15]=10|(5u<<8);r[1]=1;
+ s[0]=2|16;s[14]=1;s[15]=10|(5u<<8);r[1]=1;
  const auto put=[&](unsigned at,float value){r[at]=std::bit_cast<unsigned>(value);};
  const auto title=[&]{r={};r[1]=1;put(6,640);put(7,32);put(15,8);put(16,8);put(18,10248);put(19,520);};
- const auto certify=[&](bool whole_word){for(auto at=source_range.lo;at<source_range.hi;at+=256)g_scene_rgb_uploads.uploaded_block(at>>8,whole_word);};
  title();ck(native_sprite_sampling::unit_texel_centers(s.data(),r.data(),bounds));
  ck(bounds[0]==(639u<<16)&&bounds[1]==(31u<<16));
- // A cleared legacy rendered bit is not positive upload provenance.
- ck(!rendered(source_range));mark(true,s.data(),r.data());ck(r[1]==1);
- certify(false);
- mark(true,s.data(),r.data());ck(r[1]==(1u|hw::kSceneStaticSprite));
- ck(footprint[0]==0x3000&&footprint[1]==10&&footprint[2]==1&&footprint[3]==0&&footprint[4]==0&&footprint[5]==639&&footprint[6]==31);
- title();mark(false,s.data(),r.data());ck(r[1]==1);
- // CT24 can replace RGB while retained high-lane native samples keep the
- // original rendered flag set. Its separate RGB certificate is sufficient.
- g_rendered.fill(true);mark(true,s.data(),r.data());ck(r[1]==(1u|hw::kSceneStaticSprite));g_rendered.fill(false);title();
- g_scene_rgb_uploads.invalidate(source_range.lo,source_range.hi);mark(true,s.data(),r.data());ck(r[1]==1);certify(false);
- // The generic upscaled flag may come from unused pages in a broad TEX0
- // envelope. It is safe only when this exact footprint proves static.
- title();r[1]|=0x100;mark(true,s.data(),r.data());ck(r[1]==(1u|0x100u|hw::kSceneStaticSprite));
- title();r[1]|=0x100;g_scene_rgb_uploads.reset();mark(true,s.data(),r.data());ck(r[1]==(1u|0x100u));certify(false);title();
- // RGB-only CT24 uploads cannot certify a later CT32 alpha consumer.
- s[14]=PSMCT32;mark(true,s.data(),r.data());ck(r[1]==1);
- certify(true);mark(true,s.data(),r.data());ck(r[1]==(1u|hw::kSceneStaticSprite));s[14]=PSMCT24;title();
- // TBP may start inside a physical page. Require the final straddled block,
- // without requiring unrelated blocks before or after the sampled span.
- source_range={256,8448};g_scene_rgb_uploads.reset();
- for(unsigned block=1;block<32;++block)g_scene_rgb_uploads.uploaded_block(block,false);
- mark(true,s.data(),r.data());ck(r[1]==1);
- g_scene_rgb_uploads.uploaded_block(32,false);mark(true,s.data(),r.data());ck(r[1]==(1u|hw::kSceneStaticSprite));title();
- for(Range invalid:{Range{0,0},Range{0x300000,kMemorySize+1}}){source_range=invalid;mark(true,s.data(),r.data());ck(r[1]==1);}
- source_range={0x300000,0x314000};
  // All integer translations and both geometry/UV directions keep exactly
  // the same original texel footprint. Single-cell sprites are included.
  for(unsigned format:{0u,1u})for(unsigned filter:{0u,16384u})for(unsigned wrap:{0u,1u,2u})
@@ -93,7 +33,7 @@ int main(){
   ck(native_sprite_sampling::unit_texel_centers(s.data(),r.data(),bounds));
   ck(bounds[0]==(unsigned(size-1)<<16)&&bounds[1]==(unsigned(size-1)<<16));
  }
- s={};s[0]=2|16;s[12]=0x3000;s[13]=10;s[14]=1;s[15]=10|(5u<<8);title();
+ s={};s[0]=2|16;s[14]=1;s[15]=10|(5u<<8);title();
  const auto refused=[&]{bounds={0xdeadbeef,0xcafebabe};ck(!native_sprite_sampling::unit_texel_centers(s.data(),r.data(),bounds));ck(bounds[0]==0xdeadbeef&&bounds[1]==0xcafebabe);};
  for(unsigned flag:{0x200u,0x400u}){r[1]|=flag;refused();r[1]&=~flag;}
  for(unsigned kind:{0u,2u,3u}){r[1]=kind;refused();}r[1]=1;

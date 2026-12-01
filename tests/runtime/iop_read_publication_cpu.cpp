@@ -221,7 +221,7 @@ void ee_cache_publication() {
         return resources.get_material(at+64,16,[&] {
             ++source_reads;return std::span<const std::uint8_t>(ps2::g_ram+at+64,16);
         },[](scene::WorldMaterial &value,std::span<const std::uint8_t> bytes) {
-            value.registers={{0,bytes[0]}};return true;
+            value.values.fields=scene::WorldMaterialValues::color;value.values.color_value=bytes[0];return true;
         });
     };
     const auto old_mesh=mesh();const auto old_material=material();
@@ -231,7 +231,7 @@ void ee_cache_publication() {
     };
     ee_completion_check=[&] {
         check(mesh()->vertices[0].local[0]==float(pattern(offset)) &&
-              material()->registers[0].value==pattern(offset+64),
+              material()->values.color_value==pattern(offset+64),
               "original RPC ACK observes both new native scene consumers");
         check(source_reads==4,"each consumer re-reads exactly its published range");
     };
@@ -245,7 +245,7 @@ void ee_cache_publication() {
     check(threw&&!completions&&mesh()==old_mesh&&material()==old_material&&source_reads==2,
           "failed staging has no dirty/ACK side effects");
     fail=false;jobs.at(job.kind)(job);
-    check(completions==1&&old_mesh->vertices[0].local[0]==165.f&&old_material->registers[0].value==0xa5,
+    check(completions==1&&old_mesh->vertices[0].local[0]==165.f&&old_material->values.color_value==0xa5,
           "successful publication preserves queued immutable leases");
     ee_staging_check={};ee_completion_check={};resources.clear();scene::world_write_observer.store(nullptr);
 }

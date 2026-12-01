@@ -10,7 +10,7 @@ constexpr unsigned w = 64, h = 48;
 constexpr unsigned plane_count = 3;
 }
 
-namespace ps2::gs::gpu {
+namespace ps2::renderer::gpu {
 namespace {
 constexpr unsigned near_z = 0x00345678, far_z = 0xa0000123;
 constexpr unsigned leg_x = 14, leg_y = 5;
@@ -147,7 +147,7 @@ void run_afail(const char *output) {
 #ifndef AT1_NATIVE_AFAIL_HELPERS
 int main(int argc, char **argv) try {
     if (argc != 2) throw std::runtime_error("usage: native-afail OUTPUT");
-    ps2::gs::gpu::run_afail(argv[1]);
+    ps2::renderer::gpu::run_afail(argv[1]);
     return 0;
 } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';

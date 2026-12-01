@@ -7,7 +7,7 @@
 
 ## Изображения и палитры
 
-[`native_image_resources.hpp`](../../../upstream/runtime/runtime/src/gs/gpu/native_image_resources.hpp)
+[`native_image_resources.hpp`](../../../upstream/runtime/runtime/src/render/gpu/native_image_resources.hpp)
 владеет неизменяемыми image revisions. Ключ задаётся исходным объектом,
 частью и банком. Публикация содержит формат, логические размеры и точный
 набор линейных пикселей. Заимствованный CPU-буфер копируется до возврата
@@ -38,11 +38,25 @@ TEXA и CLAMP сохраняют формат, alpha expansion и выборку
 запись использует copy-on-write, если старый цвет ещё нужен читателю.
 Depth owner разделяется только по явной DepthId.
 
+`SceneBatch` задаёт ColorId/DepthId, реальную ширину и высоту в пикселях,
+а также форматы цветовых каналов и глубины. Render owner проверяет эти
+размеры по опубликованной поверхности. FBP, FBW, ZBP и диапазоны чтения
+графической памяти отсутствуют в batch, retained bank и layout операции.
+Материал хранит ширину в пикселях; cache key не содержит размещения памяти.
+
+Portrait, fringe, перенос боковых областей и группировка snapshots проверяют
+те же идентификаторы и размеры. Общая глубина определяется одним DepthId;
+ни равенство исходных адресов, ни совпадение форматов не объединяют разные
+поверхности. Native copy читает точный color owner, а последующие записи
+отделяют его версию по обычному порядку команд.
+
 `native_depth_sync.hpp` поддерживает упорядоченные представления integer
 Z и hardware depth. Смена размера переносит обе плоскости и цвет через
 `native_surface_resample.hpp`. RGB24 обновление пишет только RGB;
 альфа и depth сохраняются. Поверхность нельзя впервые использовать
-до инициализации её владельцем.
+до инициализации её владельцем. Выбранный путь синхронизации глубины
+должен создать собственный pipeline; ошибка его создания останавливает
+инициализацию renderer.
 
 ## Очередь и ошибка
 
@@ -77,7 +91,7 @@ checkpoint подтверждается native reader; чтение его за�
 | Surface feedback, capture, shared depth | `tests/rendering/presentation/run_native_motion_prefix_wgpu.py` |
 | Удержанный цвет, resize, снимки Z, blend | `tests/run_scene_texture_seal_wgpu.py` |
 | RGB без изменения alpha/Z | `tests/rendering/presentation/test_native_rgb_surface_wgpu.py` |
-| Очередь, yield и retirement | `tests/test_scene_transport.py`, `tests/test_native_packet_transport.py` |
+| Очередь, yield и retirement | `tests/test_scene_transport.py`, `tests/runtime/test_graphics_sync.py` |
 | Заголовок состояния и rollback timeline | `tests/runtime/test_native_state_layout.py` |
 
 Проверки сравнивают пиксели, глубину, значения и порядок, а не число

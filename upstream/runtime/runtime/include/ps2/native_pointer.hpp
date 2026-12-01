@@ -4,7 +4,7 @@
 
 namespace at1::dialogue_scene { struct Receipt; }
 namespace ps2 {
-// GS queue aspect: 0 inherits the ordinary 4:3 mode, 1 forces 4:3, 2 forces 16:9.
+// native queue aspect: 0 inherits the ordinary 4:3 mode, 1 forces 4:3, 2 forces 16:9.
 // Unknown/missing wide stamps must not bless host-normalized pointer geometry.
 inline constexpr bool native_pointer_viewport_matches(bool requested_wide,
         bool wide_enabled, std::uint32_t queued_aspect) noexcept {
@@ -18,7 +18,7 @@ inline constexpr bool native_pointer_viewport_matches(bool requested_wide,
 // False still seals source keyboard ownership, but cannot authenticate pointer geometry.
 void native_pointer_submitted(std::uint64_t frame, bool viewport_matches);
 // Host-only provenance rides along the retained picture and async completion.
-// Guest frames are already bounded to 32 bits by the GS queue. Zero is an
+// Guest frames are already bounded to 32 bits by the native queue. Zero is an
 // untracked redraw; never map it to a pending source after a timeline change.
 inline constexpr std::uint64_t native_pointer_source(std::uint32_t timeline, std::uint32_t frame) noexcept {
     return frame ? (std::uint64_t(timeline)<<32) | frame : 0;

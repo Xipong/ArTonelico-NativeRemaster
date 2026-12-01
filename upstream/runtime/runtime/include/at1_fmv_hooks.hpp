@@ -8,7 +8,7 @@
 #include <bit>
 #include <stdexcept>
 
-namespace ps2::gs::at1_fmv {
+namespace ps2::renderer::at1_fmv {
 
 // The decoded movie is one immutable image revision. Descriptor 6 belongs to
 // this author; its original columns all retain that same image. All records
@@ -29,9 +29,12 @@ inline void require_native_source() {
         {0x10d288,0x10d3b4,0xaa57f488},
         {0x182cb8,0x182e68,0x6ee711f3},
     };
-    static_assert([=] {for(const auto &code:codes)
-        if(!source_memory_revision::covers_code(proof,code.begin,code.end-code.begin))return false;
-        return true;}());
+    static_assert([=] {
+        for(const auto &code:codes) {
+            if(!source_memory_revision::covers_code(proof,code.begin,code.end-code.begin))return false;
+        }
+        return true;
+    }());
     static source_memory_revision::CachedCheck check;
     if(!check.matches(source_memory_revision::revision(PS2_RAM,proof),[&] {
         for(const auto &code:codes) {
@@ -57,6 +60,7 @@ inline bool span(unsigned address,std::uint64_t bytes) noexcept {
 inline void retire(Cpu &c) {
     const auto consume=at1_tim2_transfer::retire.load(std::memory_order_acquire);
     if(!consume)throw std::runtime_error("Native movie image retirement is unavailable");
+    at1_tim2_transfer::invalidate(image_descriptor);
     consume(c,image_descriptor);
 }
 }
@@ -165,8 +169,7 @@ inline void begin_native(Cpu &c) {
     }
     const at1_tim2_transfer::Upload value{{image_descriptor,0,0},view_width,view_height,0,
         {reinterpret_cast<const std::uint8_t *>(out.pixels.data()),out.pixels.size()*4}};
-    const auto consume=at1_tim2_transfer::submit.load(std::memory_order_acquire);
-    if(!value.valid() || !consume || !consume(c,ld32(loop+16),value))
+    if(!at1_tim2_transfer::publish(c,ld32(loop+16),value))
         throw std::runtime_error("Native movie image publication failed");
     st64(image_descriptor+32,(tex0&~(15ull<<26))|(std::uint64_t(std::bit_width(view_width)-1)<<26));
 }
@@ -207,4 +210,4 @@ inline void end_native(Cpu &c) {
     native::image.frame.pixels.clear();
 }
 
-} // namespace ps2::gs::at1_fmv
+} // namespace ps2::renderer::at1_fmv

@@ -43,7 +43,7 @@ class NativeSourceMapping(unittest.TestCase):
             runtime = root / 'upstream/runtime'
             path = put(root, public, b'canonical bytes\n')
             retired = runtime / MAPPING['native_mirrors'](Path(public).name)[public]
-            shader = put(runtime, 'runtime/src/gs/gpu/hwdraw.wgsl', b'fn example() {}\n')
+            shader = put(runtime, 'runtime/src/render/gpu/hwdraw.wgsl', b'fn example() {}\n')
             self.assertEqual(MAPPING['direct_native_source'](root, runtime, marker, public), path)
             with self.assertRaisesRegex(ValueError, 'absent from runtime CMake'):
                 MAPPING['direct_native_source'](root, runtime, '', public)

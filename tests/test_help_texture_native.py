@@ -57,7 +57,7 @@ class HelpTextureNative(unittest.TestCase):
         assert sha(cls.generated/'unit_0002.cpp') == '14e4a1d45e66ec1df1aef4c3e7e66c874e1c5160f15ec4a9a070a81eac49acc5'
         binding = slices(cls.generated, cls.out/'help_tim_slices.hpp')
         runtime = P/'upstream/runtime'
-        cls.gpu = runtime/'runtime/src/gs/gpu'
+        cls.gpu = runtime/'runtime/src/render/gpu'
         cls.flags = ['-std=c++20', '-O1', '-g', '-ffp-contract=off', '-pthread',
                      '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-Wno-unused-function']
         if os.environ.get('AT1_HD_SANITIZE') == '1':

@@ -11,7 +11,7 @@ void pabe_material_pixels() {
         constexpr U seed=0x59318254u;
         material=base_state;vertices(seed,x,y,2,1,false);
         State state=base_state;
-        state.prim=6u|0x40u;state.prmodecont=state.colclamp=state.pabe=1;
+        state.prim=6u|0x40u;state.colclamp=state.pabe=1;
         auto &context=state.ctx[0];
         context.frame=(10ull<<16)|(std::uint64_t(format)<<24)|(std::uint64_t(mask)<<32);
         context.zbuf=1ull<<32;

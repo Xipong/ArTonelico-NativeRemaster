@@ -31,7 +31,7 @@ RECIPE_DESKTOP_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('recipe_de
 def native_mirrors(*filenames: str) -> dict[str, str]:
     """Former runtime paths for native adapters, including the host settings owner."""
     return {'native/' + name: ('host/' if name == 'at1_player_settings.hpp' else
-            'runtime/src/gs/gpu/' if name == 'at1_native_ui_bridge.hpp' else
+            'runtime/src/render/gpu/' if name == 'at1_native_ui_bridge.hpp' else
             'runtime/' + ('src/' if name.endswith('.cpp') else 'include/')) + name
             for name in filenames}
 
@@ -47,7 +47,7 @@ RU_NATIVE_SOURCES = {
     for name in (
         'at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp', 'at1_text_renderer.hpp',
         'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_help_layout.hpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
-        'at1_input_prompts.hpp', 'at1_input_prompts.cpp', 'at1_deferred_enter.hpp', 'at1_text_layout.hpp',
+        'at1_input_prompts.hpp', 'at1_input_prompts.cpp', 'at1_text_layout.hpp',
     )
 }
 
@@ -64,7 +64,7 @@ SYSTEM_NATIVE_SOURCES['native/at1_native_ui_bridge.hpp'] = 'native/at1_native_ui
 UI_INSTRUMENTATION_SOURCES = {
     'native/' + name: RU_NATIVE_SOURCES['native/' + name]
     for name in ('at1_ui_text.cpp', 'at1_ui_text.hpp', 'at1_input_prompts.cpp', 'at1_input_prompts.hpp',
-                 'at1_deferred_enter.hpp', 'at1_text_layout.hpp', 'at1_help_layout.hpp')
+                 'at1_text_layout.hpp', 'at1_help_layout.hpp')
 }
 UI_INSTRUMENTATION_SOURCES.update({
     name: staged for name, staged in SYSTEM_NATIVE_SOURCES.items() if name != 'native/at1_native_ui_bridge.hpp'
@@ -81,7 +81,7 @@ TEXTURE_LABEL_NATIVE_SOURCES = {
         'at1_texture_labels.hpp', 'at1_texture_labels.cpp', 'at1_ui_coordinates.hpp',
         'at1_ui_layout_data.hpp',
         'at1_battle_names.hpp', 'at1_rodin_pc_font.hpp', 'at1_battle_commands.hpp',
-        'at1_native_packets.hpp', 'at1_hud_packets.hpp', 'at1_texture_packets.hpp', 'at1_presented_geometry.hpp', 'at1_caption_transport.hpp', 'at1_utf8.hpp',
+        'at1_hud_source.hpp', 'at1_presented_geometry.hpp', 'at1_utf8.hpp',
     )
 }
 
@@ -89,12 +89,12 @@ BATTLE_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('battle_module')
 
 
 HD_NATIVE_SOURCES = {
-    'upstream/runtime/runtime/src/gs/gpu/' + name: 'runtime/src/gs/gpu/' + name
+    'upstream/runtime/runtime/src/render/gpu/' + name: 'runtime/src/render/gpu/' + name
     for name in ('at1_hd_textures.hpp', 'at1_hd_textures.cpp', 'at1_hd_gpu.inc',
                  'at1_hd_xxhash.h', 'at1_dds_file.hpp', 'at1_dds.hpp',
                  'pcsx2_replacement_key.hpp', 'replacement_stream.hpp', 'hwdraw.wgsl')
 }
-HD_SAMPLING_SOURCE = 'upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl'
+HD_SAMPLING_SOURCE = 'upstream/runtime/runtime/src/render/gpu/hwdraw.wgsl'
 # World scene/camera producers owned by the runtime, not project adapters.
 SCENE_CAMERA_HEADERS = ('runtime/include/at1_qmap_atlas.hpp',
                         'runtime/include/at1_display_source.hpp',
@@ -102,9 +102,31 @@ SCENE_CAMERA_HEADERS = ('runtime/include/at1_qmap_atlas.hpp',
                         'runtime/include/at1_backdrop_source.hpp',
                         'runtime/include/at1_ui_texture_source.hpp',
                         'runtime/include/at1_glyph_cache.hpp',
-                        'runtime/include/at1_glyph_packets.hpp',
                         'runtime/include/at1_field_camera.hpp',
                         'runtime/include/at1_scene_source.hpp',
+                        'runtime/include/at1_screen_source.hpp',
+                        'runtime/include/at1_ui_screen.hpp',
+                        'runtime/include/at1_ui_leaf_source.hpp',
+                        'runtime/include/at1_projected_source.hpp',
+                        'runtime/include/at1_texture_construction_source.hpp',
+                        'runtime/include/at1_screen_record_source.hpp',
+                        'runtime/include/at1_ribbon_source.hpp',
+                        'runtime/include/at1_callback_screen_source.hpp',
+                        'runtime/include/at1_geometry_record_source.hpp',
+                        'runtime/include/at1_animated_strip_source.hpp',
+                        'runtime/include/at1_mesh_source.hpp',
+                        'runtime/include/at1_surface_source.hpp',
+                        'runtime/include/at1_surface_geometry_source.hpp',
+                        'runtime/include/at1_effect_surface_source.hpp',
+                        'runtime/include/at1_capture_source.hpp',
+                        'runtime/include/at1_effect_graph_state.hpp',
+                        'runtime/include/at1_graphics_boot_source.hpp',
+                        'runtime/include/at1_graphics_sdk_source.hpp',
+                        'runtime/include/at1_frame_finish_source.hpp',
+                        'runtime/include/at1_resource_lifecycle_source.hpp',
+                        'runtime/include/at1_font_source.hpp',
+                        'runtime/include/at1_primitive_source.hpp',
+                        'runtime/include/at1_screen_material_source.hpp',
                         'runtime/include/at1_scene_camera.hpp',
                         'runtime/include/at1_hip_scene.hpp',
                         'runtime/include/at1_hip_textures.hpp')
@@ -122,13 +144,8 @@ SLICE_NATIVE_SOURCES = {
     'at1_resource_manifest.hpp', 'at1_event_script.hpp', 'at1_event_script.cpp',
     'at1_resource_identity.hpp', 'at1_resource_provider.hpp', 'at1_resource_package.hpp',
     'at1_resource_package.cpp', 'at1_resource_file.hpp', 'at1_resource_file.cpp', 'at1_event_vm.hpp',
-    'at1_item_effects.hpp', 'at1_scene_registry.hpp', 'at1_scene_capture.hpp', 'at1_display_resources.hpp', 'at1_native_capture.hpp', 'at1_backdrop_layout.hpp',
-    'at1_hse_owner_epoch.hpp', 'at1_hse_actor_session.hpp', 'at1_hse_owner_layout.hpp',
-    'at1_hse_source_signatures.hpp', 'at1_hse_hook_contexts.hpp', 'at1_hse_register_bridge.hpp',
-    'at1_hse_source_calls.hpp', 'at1_hse_owner_hooks.hpp', 'at1_hse_source_adapter.hpp',
-    'at1_hse_owner_observation.hpp', 'at1_hse_provisional_ranges.hpp', 'at1_hse_dma_hooks.hpp',
-    'at1_model_resource.hpp', 'at1_model_sha256.hpp', 'at1_model_resource_hooks.hpp',
-    'at1_scene_provenance.hpp',
+    'at1_item_effects.hpp', 'at1_scene_registry.hpp', 'at1_scene_capture.hpp', 'at1_display_resources.hpp', 'at1_surface_resources.hpp', 'at1_native_capture.hpp', 'at1_backdrop_layout.hpp',
+    'at1_hse_owner_epoch.hpp', 'at1_model_resource.hpp', 'at1_model_sha256.hpp', 'at1_model_resource_hooks.hpp',
 )}
 
 ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp', 'runtime/include/ps2/native_lossless_game.hpp', 'runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_adx.cpp',
@@ -151,37 +168,36 @@ HOST_SUPPORT_HEADERS = {
                        'native/at1_text_overlay.cpp'),
     'at1_camera_projection.hpp': ('runtime/include/ps2/native_video.hpp', 'native/at1_widescreen.hpp',
                                   'native/at1_ui_coordinates.hpp', 'runtime/include/at1_scene_visibility.hpp',
-                                  'runtime/src/gs/gpu/gpu.hpp', 'runtime/src/gs/gpu/hwdraw.hpp'),
+                                  'runtime/src/render/gpu/gpu.hpp', 'runtime/src/render/gpu/hwdraw.hpp'),
     'at1_ui_layout_data.hpp': ('native/at1_hud_layout.hpp', 'native/at1_window_ui.hpp',
                               'native/at1_battle_commands.hpp', 'native/at1_battle_names.hpp',
                               'native/at1_texture_labels.cpp'),
     'at1_hud_layout.hpp': ('runtime/include/at1_authored_hud.hpp', 'native/at1_hud_canvas.hpp',
-                          'runtime/src/gs/gpu/at1_hud_gpu.inc'),
-    'at1_window_ui.hpp': ('host/desktop_input.hpp', 'runtime/src/gs/gs.cpp', 'runtime/src/gs/gpu/gpu.hpp',
+                          'runtime/src/render/gpu/at1_hud_gpu.inc'),
+    'at1_window_ui.hpp': ('host/desktop_input.hpp', 'runtime/src/render/renderer.cpp', 'runtime/src/render/gpu/gpu.hpp',
                           'native/at1_hud_canvas.hpp'),
     'at1_ui_coordinates.hpp': ('host/desktop_input.hpp', 'native/at1_window_ui.hpp', 'native/at1_native_ui.hpp',
-                               'native/at1_hud_packets.hpp'),
+                               'native/at1_hud_source.hpp'),
     'at1_native_ui.hpp': ('host/desktop_input.hpp', 'native/at1_window_ui.hpp', 'native/at1_text_renderer.hpp'),
     'at1_text_renderer.hpp': ('native/at1_ui_text.cpp', 'native/at1_system_menu.cpp'),
-    'at1_hud_packets.hpp': ('native/at1_native_packets.hpp',),
-    'at1_texture_packets.hpp': ('native/at1_native_packets.hpp',),
-    'at1_encounter_hud_carry.hpp': ('runtime/src/gs/gif.cpp', 'runtime/src/gs/gpu/gpu.cpp'),
-    'at1_hud_canvas.hpp': ('runtime/src/gs/gpu/gpu.cpp',),
-    'at1_ui_canvas.hpp': ('native/at1_hud_canvas.hpp', 'runtime/src/gs/gpu/at1_hud_gpu.inc'),
-    'at1_hud_bridge.hpp': ('runtime/src/gs/gpu/gpu.cpp',),
-    'at1_resource_selection.hpp': ('native/at1_text_bootstrap.cpp', 'runtime/src/gs/gpu/at1_hd_textures.cpp', 'runtime/src/iop/native_lossless_game.cpp'),
+    'at1_hud_source.hpp': ('runtime/include/at1_screen_source.hpp', 'native/at1_hud_canvas.hpp'),
+    'at1_encounter_hud_carry.hpp': ('runtime/src/render/renderer.cpp', 'runtime/src/render/gpu/gpu.cpp'),
+    'at1_hud_canvas.hpp': ('runtime/src/render/gpu/gpu.cpp',),
+    'at1_ui_canvas.hpp': ('native/at1_hud_canvas.hpp', 'runtime/src/render/gpu/at1_hud_gpu.inc'),
+    'at1_hud_bridge.hpp': ('runtime/src/render/gpu/gpu.cpp',),
+    'at1_resource_selection.hpp': ('native/at1_text_bootstrap.cpp', 'runtime/src/render/gpu/at1_hd_textures.cpp', 'runtime/src/iop/native_lossless_game.cpp'),
     'at1_font_profiles.hpp': ('native/at1_text_bootstrap.cpp', 'native/at1_system_menu.cpp', 'host/window.cpp'),
     'at1_input_events.hpp': ('host/input_dispatcher.hpp', 'runtime/include/ps2/system.hpp'),
     'at1_input_lifecycle.hpp': ('host/at1_host_input.hpp',),
     'at1_utf8.hpp': ('host/quickmenu.cpp', 'native/at1_texture_labels.cpp', 'native/at1_text_overlay.cpp', 'native/at1_resource_selection.hpp'),
     'at1_battle_text.hpp': ('native/at1_texture_labels.cpp',),
-    'at1_battle_numbers.hpp': ('runtime/src/gs/gpu/gpu.cpp',),
+    'at1_battle_numbers.hpp': ('runtime/src/render/gpu/gpu.cpp',),
     'at1_named_text.hpp': ('native/at1_battle_text.hpp', 'native/at1_pc_settings_text.hpp', 'native/at1_battle_numbers.hpp'),
     'at1_pc_settings_text.hpp': ('native/at1_pc_settings_model.hpp',
                                  'native/at1_system_menu.cpp', 'host/window.cpp'),
-    'at1_battle_glyphs.hpp': ('native/at1_texture_labels.cpp', 'runtime/src/gs/gpu/gpu.cpp'),
+    'at1_battle_glyphs.hpp': ('native/at1_texture_labels.cpp', 'runtime/src/render/gpu/gpu.cpp'),
     'at1_battle_materials.hpp': ('native/at1_texture_labels.cpp',
-                                 'runtime/src/gs/gpu/gpu.cpp'),
+                                 'runtime/src/render/gpu/gpu.cpp'),
 }
 
 

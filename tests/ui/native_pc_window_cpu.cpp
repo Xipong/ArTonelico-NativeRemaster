@@ -52,13 +52,13 @@ int main() {
             if (wide) {
                 const int left=179+page::read<std::uint16_t>(f.widget(i)+4);
                 assert(r[0]==display_x96(left,wide) && r[2]==display_x96(left+322,wide));
-                const auto fallback=page::read<std::uint16_t>(f.list+(i+1)*48+4);
-                assert(179+fallback==left+10);
+                const auto authored_x=page::read<std::uint16_t>(f.list+(i+1)*48+4);
+                assert(179+authored_x==left+10);
                 const auto q=std::find_if(captured.glyphs.begin(),captured.glyphs.end(),
                     [&](const auto &g){return captured.y+g.y==52+3+page::text_style(i+1,f.binding).y;});
                 assert(q!=captured.glyphs.end());
-                assert(captured.x+q->x>=179+12+fallback);
-                if(i<3)assert(captured.x+q->x==179+12+fallback); // two-column rows
+                assert(captured.x+q->x>=179+12+authored_x);
+                if(i<3)assert(captured.x+q->x==179+12+authored_x); // two-column rows
                 const auto last=std::find_if(captured.glyphs.rbegin(),captured.glyphs.rend(),
                     [&](const auto &g){return g.y==q->y;});
                 assert(last!=captured.glyphs.rend());
@@ -112,8 +112,9 @@ int main() {
         f.update();page::HostRequest request;assert(!page::host_take(request));
     }
 
-    // Source drift and failed font/submission leave the source fallback intact;
-    // a fading glyph canvas is drawn without admitting mouse input.
+    // Unadmitted source/font input stays with its native source author.
+    // An owned canvas submission is mandatory; failure cannot replay a draw.
+    // A fading glyph canvas is drawn without admitting mouse input.
     for(unsigned failure=0;failure<5;++failure) {
         Fixture f(display);
         if(failure==0)f.cpu.r[28].d[0]^=4;
@@ -122,11 +123,18 @@ int main() {
         if(failure==3)font_ok=false;
         if(failure==4)page::write<std::uint8_t>(f.binding.fade,64);
         const std::vector before(ps2::g_ram+f.header,ps2::g_ram+f.header+page::extra_bytes);
-        assert(page::draw_native_list(f.cpu,f.binding)==(failure==4?2:0));
+        bool refused=false;
+        try {
+            assert(page::draw_native_list(f.cpu,f.binding)==(failure==4?2:0));
+        } catch(const std::runtime_error &error) {
+            refused=true;
+            assert(std::string_view(error.what())=="owned native System text submission refused");
+        }
+        assert(refused==(failure==1));
         assert(std::equal(before.begin(),before.end(),ps2::g_ram+f.header));
         ++ps2::pc_frame;page::PointerSnapshot p;assert(!page::pointer_collect(ps2::pc_frame,display.revision,p));
         assert(calls==(failure==1||failure==4?1u:0u));
         if(failure==4)assert(captured.glyph_opacity==64);
     }
-    std::cout<<"System PC page PASS: original chrome, glyph-only composition, GS origin, row/arrow bounds and fallback\n";
+    std::cout<<"System PC page PASS: original chrome, native glyph composition, source origin, row/arrow bounds and mandatory submission\n";
 }

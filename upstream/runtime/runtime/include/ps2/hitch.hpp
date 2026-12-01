@@ -32,53 +32,8 @@ using Clock = std::chrono::steady_clock;
 
 inline double ms_since(Clock::time_point from) { return std::chrono::duration<double, std::milli>(Clock::now() - from).count(); }
 
-// Exclusive render-owner wall time for the current ordinary GIF message.
-// A nested submit isn't charged again to the palette load that invoked it.
-struct GifWork {
-    enum Stage { other, upload, hazards, hd, tiles, scene, clut, drain, fence, submit,
-                 buffer, encode, finish, queue, release, poll, count };
-    inline static constexpr const char *names[count]{"other", "upload", "hazards", "hd", "tiles",
-        "scene", "clut", "drain", "fence", "submit", "buffer", "encode", "finish",
-        "queue", "release", "poll"};
-    inline static thread_local GifWork *active = nullptr;
-    std::array<Clock::duration, count> times{};
-    std::uint64_t tile_shapes = 0, tile_refs = 0, clut_full = 0;
-    std::uint64_t submits = 0, commands = 0, clut_dispatches = 0, clut_loads = 0, arena_bytes = 0;
-    Stage stage = other;
-    Clock::time_point last{};
-
-    void change(Clock::time_point now, Stage next) {
-        times[stage] += now - last;
-        last = now;
-        stage = next;
-    }
-
-    struct Message {
-        GifWork *work;
-        Message(GifWork *w, Clock::time_point from) : work(w) {
-            if (work) { work->last = from; active = work; }
-        }
-        ~Message() {
-            if (work) { work->change(Clock::now(), other); active = nullptr; }
-        }
-        Message(const Message &) = delete;
-        Message &operator=(const Message &) = delete;
-    };
-
-    struct Scope {
-        GifWork *work = active;
-        Stage previous = other;
-        explicit Scope(Stage next) {
-            if (work) { previous = work->stage; work->change(Clock::now(), next); }
-        }
-        ~Scope() { if (work) work->change(Clock::now(), previous); }
-        Scope(const Scope &) = delete;
-        Scope &operator=(const Scope &) = delete;
-    };
-};
-
 // How long the steps of the last hand-over of a picture to the screen took (milliseconds), set by the graphics code, read by the window
-// thread's per-picture table (PS2_HITCH_PICTURES=<file>, see gs/gs.cpp).
+// thread's per-picture table (PS2_HITCH_PICTURES=<file>, see render/renderer.cpp).
 struct PictureTimes {
     double flush = 0, acquire = 0, submit = 0, present = 0;
 };
@@ -105,7 +60,7 @@ inline void enter_present_stage(const char *name) {
     s.name.store(name, std::memory_order_release);
 }
 
-// CPU time (user + kernel) this thread has used, in milliseconds (defined in gs/queue.cpp, which has the Windows header). Windows counts
+// CPU time (user + kernel) this thread has used, in milliseconds (defined in render/queue.cpp, which has the Windows header). Windows counts
 // it in clock ticks of about 15.6 ms, so it only says "the thread was running the whole time" or "it was not" for steps of 50 ms and more.
 double thread_cpu_ms();
 

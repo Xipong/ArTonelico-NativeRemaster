@@ -1,4 +1,5 @@
-#include "at1_glyph_packets.hpp"
+#include "at1_glyph_cache.hpp"
+#include "at1_texture_manager.hpp"
 #include "ps2/generated.hpp"
 #include "native_image_resources.hpp"
 #include <algorithm>
@@ -29,14 +30,14 @@ void call(Cpu&,unsigned,unsigned){std::abort();}
 #include "glyph_cop.inc"
 using namespace ps2;
 namespace cache=ps2::at1_glyph_cache;
-namespace resources=ps2::gs::gpu::hw::native_image;
-namespace material=at1::texture_packets;
+namespace resources=ps2::renderer::gpu::hw::native_image;
 namespace {
 constexpr auto descriptor=cache::descriptor,pixels=cache::pixels;
 constexpr unsigned palettes=0x58de00,stack=0x1f00000,display=0x1800000;
 constexpr unsigned text_object=display+512,glyph_batch=display+1024,record=display+4096,style=display+4608;
 constexpr unsigned returned=0x12345678,paused=0x87654321,gp=0xa7ea70;
 constexpr unsigned image_block=0x2000,palette_block=0x2807;
+constexpr unsigned dead_image=0xdeadbeef,dead_palette=0xbadc0ffe;
 struct Image {
     bool palette;
     unsigned width,height,format;
@@ -70,8 +71,10 @@ void retire(Cpu&,std::uint64_t object) {
 void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
     bool can_pause=true;
     if(unit==0 && entry==156) {
+        assert(!native_execution);
         events.push_back("palette allocate");set32(c.r[2],palette_failed?~0u:palette_block);
     } else if(unit==3 && entry==120) {
+        assert(!native_execution);
         events.push_back("image allocate");const auto value=image_failed?~0u:image_block;
         st32(descriptor,value);set32(c.r[2],value);
     } else if(unit==0xb2 && entry==297) {
@@ -95,6 +98,7 @@ void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
               (unit==0x8f && (entry==132 || entry==253))) {
         assert(!native_execution);++graphics_calls;can_pause=false;set32(c.r[2],0);
     } else if(unit==1 && entry==259) {
+        assert(!native_execution);
         assert(c.r[4].w[0]==display);events.push_back("flush");
         current_bank^=8192;st32(display,kScratchpadBase+current_bank);st32(display+48,0);set32(c.r[2],0);
     } else if(unit==0xc && (entry==125 || entry==132 || entry==146 || entry==153)) {
@@ -143,9 +147,11 @@ void run(Cpu &c,unsigned pc) {
 }
 void seed(bool native,unsigned bank=0) {
     native_execution=native;calls=graphics_calls=0;images.clear();events.clear();retired.clear();registry.clear();
-    material::reset();scratch_revision::invalidate();std::fill_n(g_spr,kScratchpadSize,0xcc);
+    std::fill_n(g_spr,kScratchpadSize,0xcc);
     std::fill_n(PS2_RAM+descriptor,320,0);std::fill_n(PS2_RAM+display,8192,0);
     st32(descriptor,~0u);st32(descriptor+4,~0u);st16(descriptor+82,1);
+    at1_tim2_transfer::invalidate(cache::object);
+    if(native) {st32(descriptor,dead_image);st32(descriptor+4,dead_palette);}
     for(unsigned i=0;i<131072;++i)PS2_RAM[pixels+i]=std::uint8_t(i*17+3);
     for(unsigned i=0;i<64;++i)st32(palettes+i*4,0x80000000u+i*0x010101u);
     current_bank=bank;st32(display,kScratchpadBase+bank);st32(display+48,0);
@@ -160,15 +166,23 @@ void preserved(const Cpu &old,const Cpu &next) {
 }
 void constructors() {
     for(bool failed_image:{false,true}) {
-        image_failed=failed_image;
+        image_failed=false;
         seed(false);const auto old=initialize();const auto expected=images;const auto expected_events=events;
         std::array<std::uint8_t,320> desc;std::memcpy(desc.data(),PS2_RAM+descriptor,320);
+        image_failed=failed_image;
         seed(true);const auto next=initialize();
-        assert(!graphics_calls && images==expected && events==expected_events);preserved(old,next);
-        std::fill(desc.begin()+112,desc.begin()+304,0); // deleted SDK packet storage
-        assert(!std::memcmp(desc.data(),PS2_RAM+descriptor,320));
-        assert(images.size()==(failed_image?1u:2u));
-        if(!failed_image)assert(images.back().bytes.size()==131072);
+        assert(!graphics_calls && images==expected);preserved(old,next);
+        assert(expected_events==std::vector<std::string>({"palette allocate","palette","image allocate","image"}));
+        assert(events==std::vector<std::string>({"palette","image"}));
+        assert(!std::memcmp(desc.data()+8,PS2_RAM+descriptor+8,24));
+        assert(!std::memcmp(desc.data()+40,PS2_RAM+descriptor+40,72));
+        assert(!std::memcmp(desc.data()+304,PS2_RAM+descriptor+304,16));
+        std::uint64_t policy{};std::memcpy(&policy,desc.data()+32,8);
+        assert(ld64(descriptor+32)==(policy&scene_source::material_texture_fields));
+        assert(ld32(descriptor)==dead_image && ld32(descriptor+4)==dead_palette);
+        assert(images.size()==2 && images.back().bytes.size()==131072);
+        assert(at1_tim2_transfer::published({cache::object,0,0}) &&
+               at1_tim2_transfer::published({cache::object,1,0}));
     }
     image_failed=palette_failed=false;
 }
@@ -181,89 +195,22 @@ void update(bool palette,bool dirty,unsigned pause=0) {
         } else PS2_RAM[pixels+131071]^=0x31;
         st8(gp-(palette?31421:31422),dirty);
         auto c=cpu();set32(c.r[4],display);run(c,palette?0x131a0c:0x131990);
-        assert(!ld8(gp-(palette?31421:31422)));return c;
+        assert(!ld8(gp-(palette?31421:31422)));
+        if(native)assert(current_bank==0 && ld32(display)==kScratchpadBase && !ld32(display+48));
+        return c;
     };
     pause_call=0;const auto old=execute(false);const auto expected=images;const auto expected_events=events;
     pause_call=0;const auto next=execute(true);preserved(old,next);
-    assert(!graphics_calls && images==expected && events==expected_events);
-    assert(events==(dirty?std::vector<std::string>{"flush",palette?"palette":"image"}:std::vector<std::string>{}));
+    assert(!graphics_calls && images==expected);
+    assert(expected_events==(dirty?std::vector<std::string>{"flush",palette?"palette":"image"}:std::vector<std::string>{}));
+    assert(events==(dirty?std::vector<std::string>{palette?"palette":"image"}:std::vector<std::string>{}));
     pause_call=0;
 }
 
-struct Draw {
-    std::vector<std::uint8_t> packet;
-    std::vector<Image> updates;
-    std::vector<std::string> order;
-    material::Claims textures;
-    Cpu result;
-};
-Draw draw_text(bool native,unsigned bank,unsigned count,bool overflow,bool caller) {
-    seed(native,bank);initialize();clear_events();
-    st16(text_object+22,24);st16(text_object+24,24);
-    st16(text_object+174,100);st16(text_object+176,100);st32(0xa7a798,0x123456);
-    st32(glyph_batch+2096,count);st16(glyph_batch+60,100);st16(glyph_batch+62,100);
-    for(unsigned i=0;i<4;++i)st32(glyph_batch+i*4,128-i*7);
-    for(unsigned i=0;i<count;++i) {
-        const auto glyph=glyph_batch+64+i*16;
-        st32(glyph,0x6d00+i*384);st32(glyph+4,0x7300+i*16);st32(glyph+8,i*17%210);
-    }
-    st32(display+48,overflow?510:0);
-    auto c=cpu();set32(c.r[4],display);set32(c.r[5],text_object);set32(c.r[6],glyph_batch);
-    if(caller) {
-        st32(text_object,display+800);st8(display+800,'A');st8(display+801,0);
-        st32(text_object+16,0x80402010);st8(gp-31422,1);st8(gp-31421,1);
-        run(c,0x13233c);
-    } else run(c,0x131c2c);
-    const auto bytes=ld32(display)-kScratchpadBase-current_bank;
-    Draw out{{g_spr+current_bank,g_spr+current_bank+bytes},images,events,{},c};
-    material::seal(current_bank,out.packet,out.textures);return out;
-}
-void text() {
-    for(unsigned bank:{0u,8192u})for(unsigned count:{0u,1u,7u,126u})for(bool overflow:{false,true}) {
-        const auto old=draw_text(false,bank,count,overflow,false);
-        const auto next=draw_text(true,bank,count,overflow,false);
-        assert(!graphics_calls && next.packet==old.packet && next.order==old.order);preserved(old.result,next.result);
-        assert(next.textures.count==(count?1u:0u));
-        if(count) {
-            const auto &source=next.textures.bindings[0].source;
-            assert(next.textures.bindings[0].offset==24 && source.image==cache::image_source());
-            assert(source.palette==cache::palette_source(source.tex0));
-        }
-    }
-    const auto old=draw_text(false,0,1,false,true),next=draw_text(true,0,1,false,true);
-    assert(!graphics_calls && old.packet==next.packet && old.updates==next.updates && old.order==next.order);
-    assert(next.textures.count==1 && next.order==std::vector<std::string>({"prepare glyphs","flush","image","flush","palette"}));
-}
-Draw draw_record(bool native,unsigned bank,bool overflow,bool dirty) {
-    seed(native,bank);initialize();clear_events();
-    st32(record+208,0);st32(record+224,style);
-    st32(style+16,64);st32(style+20,80);st32(style+24,96);
-    st32(style+32,std::bit_cast<unsigned>(10000.f));st32(style+40,std::bit_cast<unsigned>(240.f));
-    for(unsigned i=0;i<4;++i) {
-        const std::array<float,4> xyz{1700.f+float(i&1)*24,1800.f+float(i>>1)*24,64.f+float(i)*16,1.f};
-        std::memcpy(PS2_RAM+record+16*i,xyz.data(),16);
-        st32(record+64+i*4,0x80403020);
-        const std::array<float,4> stq{float(i&1)/16,float(i>>1)/16,1,1};
-        std::memcpy(PS2_RAM+record+80+16*i,stq.data(),16);
-    }
-    st32(display+48,overflow?510:0);st8(gp-31422,dirty);st8(gp-31421,dirty);
-    auto c=cpu();set32(c.r[4],display);set32(c.r[5],record);set32(c.r[6],0);c.vu0.vf[19].f[3]=2;run(c,0x12de10);
-    const auto bytes=ld32(display)-kScratchpadBase-current_bank;
-    Draw out{{g_spr+current_bank,g_spr+current_bank+bytes},images,events,{},c};
-    material::seal(current_bank,out.packet,out.textures);return out;
-}
-void records() {
-    for(unsigned bank:{0u,8192u})for(bool overflow:{false,true})for(bool dirty:{false,true}) {
-        const auto old=draw_record(false,bank,overflow,dirty),next=draw_record(true,bank,overflow,dirty);
-        assert(!graphics_calls && next.packet==old.packet && next.updates==old.updates && next.order==old.order);
-        preserved(old.result,next.result);assert(next.packet.size()==224 && next.textures.count==1);
-        const auto &binding=next.textures.bindings[0];assert(binding.offset==16 && binding.source.image==cache::image_source());
-    }
-}
 template<class F> void refuses(F &&f) {bool refused=false;try {f();}catch(const std::runtime_error&){refused=true;}assert(refused);}
 void guards() {
     palette_failed=true;seed(false);initialize();assert(images.front().format==63);
-    seed(true);refuses([&]{initialize();});assert(images.empty() && !graphics_calls);
+    seed(true);initialize();assert(images.size()==2 && images.front().format==0 && !graphics_calls);
     palette_failed=false;
     seed(true);initialize();clear_events();
     for(const auto &source:cache::sources) {
@@ -279,12 +226,7 @@ void guards() {
     refuses([&]{cache::refresh(c,true);});assert(images.empty());st32(descriptor+100,palettes);
     reject_publication=true;refuses([&]{cache::refresh(c,false);});reject_publication=false;
     assert(images.empty());
-    const auto draw=draw_text(true,0,1,false,false);
-    assert(draw.textures.count==1);
-    // The stage becomes unusable after an identical rewrite of its TEX0 lane.
-    cache::stage_text(kScratchpadBase,ld64(kScratchpadBase+24));
-    st64(kScratchpadBase+24,ld64(kScratchpadBase+24));material::Claims changed;
-    material::seal(0,draw.packet,changed);assert(!changed.count);
+
 }
 void lifetime() {
     seed(true);initialize();clear_events();
@@ -322,7 +264,7 @@ int main(int argc,char **argv) {
     else if(mode=="updates")for(bool palette:{false,true})for(bool dirty:{false,true})update(palette,dirty);
     else if(mode=="yield") {for(unsigned pause=1;pause<=8;++pause){pause_call=pause;constructors();}pause_call=0;
         for(bool palette:{false,true})update(palette,true,1);}
-    else if(mode=="text")text();else if(mode=="record")records();else if(mode=="guards")guards();
+    else if(mode=="guards")guards();
     else if(mode=="lifetime")lifetime();else std::abort();
     std::printf("PASS %s: glyph cache source bytes, ordered publication and real draw materials\n",argv[2]);
 }

@@ -50,15 +50,15 @@ def main():
     parser.add_argument('--linux-only', action='store_true', help='skip the Windows translation-unit syntax check')
     args = parser.parse_args()
     out = Path(os.environ['AGENT_OUT_DIR'])
-    gpu = RUNTIME / 'runtime/src/gs/gpu/gpu.cpp'
+    gpu = RUNTIME / 'runtime/src/render/gpu/gpu.cpp'
     selected = presentation_scopes(gpu.read_text())
     inputs = [gpu, RUNTIME / 'host/window.cpp', RUNTIME / 'host/presentation.hpp',
-              RUNTIME / 'runtime/src/gs/gpu/at1_hd_textures.cpp', RUNTIME / 'runtime/src/os.cpp',
+              RUNTIME / 'runtime/src/render/gpu/at1_hd_textures.cpp', RUNTIME / 'runtime/src/os.cpp',
               RUNTIME / 'engine/motion_presenter.cpp', RUNTIME / 'engine/scene_motion.cpp',
               Path(__file__).resolve(), PROJECT / 'tests/rendering/presentation/test_gpu_present_ack.py',
               PROJECT / 'tests/rendering/presentation/gpu_present_ack_cpu.cpp',
               PROJECT / 'tests/rendering/presentation/gpu_present_slow_fixture.hpp']
-    for directory in (RUNTIME / 'runtime/include', RUNTIME / 'runtime/src/gs/gpu',
+    for directory in (RUNTIME / 'runtime/include', RUNTIME / 'runtime/src/render/gpu',
                       RUNTIME / 'engine/include', PROJECT / 'native'):
         inputs.extend(directory.rglob('*.hpp'))
     sources = {path: digest(path) for path in sorted(set(inputs))}

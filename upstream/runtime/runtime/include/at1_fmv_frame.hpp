@@ -8,7 +8,7 @@
 #include <string_view>
 #include <vector>
 
-namespace ps2::gs::at1_fmv {
+namespace ps2::renderer::at1_fmv {
 
 inline constexpr unsigned avan_record = 93;
 inline constexpr unsigned width = 640, height = 448;
@@ -147,4 +147,4 @@ constexpr std::uint32_t physical(std::uint32_t addr) noexcept {
 }
 }
 
-} // namespace ps2::gs::at1_fmv
+} // namespace ps2::renderer::at1_fmv

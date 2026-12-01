@@ -12,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-namespace ps2::gs::at1_fmv::subtitles {
+namespace ps2::renderer::at1_fmv::subtitles {
 
 inline constexpr std::size_t max_pack_size = 16u * 1024u * 1024u;
 inline constexpr unsigned no_picture = 0xffffffffu;
@@ -721,4 +721,4 @@ inline bool apply(const Movie &movie, unsigned record, unsigned picture, unsigne
     return changed;
 } catch (const std::bad_alloc &) { return false; } // allocation precedes pixel edits
 
-} // namespace ps2::gs::at1_fmv::subtitles
+} // namespace ps2::renderer::at1_fmv::subtitles

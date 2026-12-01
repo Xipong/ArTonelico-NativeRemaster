@@ -225,7 +225,7 @@ def stage_name_sources(runtime):
 
 def stage_system_sources(runtime):
     # The GPU bridge is a direct dependency even without a text hook receipt.
-    consumer = runtime / 'runtime/src/gs/gpu/hwdraw.cpp'
+    consumer = runtime / 'runtime/src/render/gpu/hwdraw.cpp'
     if not consumer.exists():
         consumer.parent.mkdir(parents=True, exist_ok=True)
         consumer.write_text('#include "at1_native_ui_bridge.hpp"\n')
@@ -477,7 +477,7 @@ def test_actual_cmake_compile_commands_bind_per_unit_flags_and_target(game_cache
     assert actual == cache['compile']
 
 
-API_MODES = {'fastboot', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'menu_keyboard', 'battle_pointer', 'save_backgrounds'}
+API_MODES = {'fastboot', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'menu_keyboard', 'battle_pointer', 'save_backgrounds', 'screen'}
 
 
 def expected_transform_events():
@@ -500,7 +500,7 @@ def stage_complete_native_runtime(runtime):
                  'runtime/include/ps2/recipe_pointer_setter.hpp', 'runtime/include/ps2/items_target_setter.hpp',
                  'runtime/include/ps2/battle_pointer_setter.hpp', 'runtime/include/ps2/native_video.hpp',
                  'runtime/src/at1_encounter_gauge.cpp', 'runtime/include/at1_inventory_quantity.hpp',
-                 'runtime/src/gs/gpu/hwdraw.wgsl'):
+                 'runtime/src/render/gpu/hwdraw.wgsl'):
         target = runtime / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes((original / name).read_bytes())
@@ -595,7 +595,7 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
                     if mode == 'ui_text':
                         # Model the declared generated-list owners; the GPU
                         # bridge belongs to the renderer's separate source set.
-                        for public in (*module.SYSTEM_NATIVE_SOURCES, 'native/at1_deferred_enter.hpp',
+                        for public in (*module.SYSTEM_NATIVE_SOURCES,
                                        'native/at1_text_layout.hpp', 'native/at1_help_layout.hpp'):
                             if public == 'native/at1_native_ui_bridge.hpp':
                                 continue
@@ -1376,7 +1376,7 @@ def install_actual_pointer_fixture(cache, *, desktop=False, raw=False, recipe=Fa
         # Keep explicit synthetic boundaries already installed by game_cache;
         # supply missing dependencies from the authenticated runtime snapshot.
         origin = ROOT/'upstream/runtime/runtime/include'
-        for name in ('ps2/memory.hpp', 'ps2/mmi.hpp', 'ps2/scratch_revision.hpp',
+        for name in ('ps2/memory.hpp', 'ps2/mmi.hpp',
                      'scene_registry_revision.hpp', 'source_memory_revision.hpp'):
             source = origin/name
             target = cache['runtime']/'runtime/include'/name
@@ -1595,27 +1595,17 @@ def test_portable_raw_reuse_rejects_identity_drift(tmp_path, monkeypatch, mutati
         with pytest.raises(AssertionError):fresh_raw_generated(tmp_path/'unavailable-history')
 
 
-def test_only_current_battle_flush_receipts_are_accepted():
-    hooks = {pc: 'unit_0001.cpp' for pc in
-             ('001069D0', '001068C0', '00106A90', '00106320', '00106A4C', '00106BAC')}
-    hooks.update({'00118B58': 'unit_0006.cpp', '00116690': 'unit_0005.cpp', '00114A04': 'unit_0005.cpp'})
-    current = {'format': 'at1-texture-label-unit-output-v2',
-               'hooks': {**hooks, '00106BF4': 'unit_0001.cpp'}}
+def test_only_current_caption_source_bindings_are_accepted():
+    current = {'format': 'at1-texture-label-unit-output-v3',
+               'source_bindings': {'caption_draw': 'unit_0005.cpp', 'startup': 'unit_0006.cpp'}}
     assert module.valid_texture_label_hooks(current)
-    # The new empty-QWC source frontiers are mandatory too. Reject the prior
-    # eight-hook receipt, an omitted owner, a wrong unit and any extra hook;
-    # matching only a subset would hide drift in a freshly generated build.
-    legacy = {pc: unit for pc, unit in current['hooks'].items()
-              if pc not in ('00106A4C', '00106BAC')}
-    assert not module.valid_texture_label_hooks({**current, 'hooks': legacy})
-    for pc in current['hooks']:
-        missing = dict(current['hooks']); del missing[pc]
-        assert not module.valid_texture_label_hooks({**current, 'hooks': missing})
-        wrong_unit = {**current['hooks'], pc: 'unit_FFFF.cpp'}
-        assert not module.valid_texture_label_hooks({**current, 'hooks': wrong_unit})
+    for key in current['source_bindings']:
+        missing = dict(current['source_bindings']); del missing[key]
+        assert not module.valid_texture_label_hooks({**current, 'source_bindings': missing})
+        wrong_unit = {**current['source_bindings'], key: 'unit_FFFF.cpp'}
+        assert not module.valid_texture_label_hooks({**current, 'source_bindings': wrong_unit})
     assert not module.valid_texture_label_hooks({**current,
-        'hooks': {**current['hooks'], '00106B6C': 'unit_0001.cpp'}})
-    for fmt, flush in [('at1-texture-label-unit-output-v1', '00106B6C'),
-                       ('at1-texture-label-unit-output-v2', '00106B6C'),
-                       ('unknown', '00106BF4')]:
-        assert not module.valid_texture_label_hooks({'format': fmt, 'hooks': {**hooks, flush: 'unit_0001.cpp'}})
+        'source_bindings': {**current['source_bindings'], 'flush': 'unit_0001.cpp'}})
+    assert not module.valid_texture_label_hooks({**current, 'hooks': {'001069D0': 'unit_0001.cpp'}})
+    for fmt in ('at1-texture-label-unit-output-v1', 'at1-texture-label-unit-output-v2', 'unknown'):
+        assert not module.valid_texture_label_hooks({**current, 'format': fmt})

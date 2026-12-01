@@ -56,7 +56,7 @@ void native_surface_feedback_pixels() {
         struct Sample {unsigned x,y,w,h,u,v;};
         const auto copy=[&](unsigned source,std::span<const Sample> samples,bool frozen) {
             chart();
-            auto state=gpu::state(blocks[1],PSMCT24);
+            auto state=gpu::state(blocks[1],PSMCT24,logical_w,logical_h);
             state.prim=0x116;state.texa=0x8000000080ull;
             state.ctx[0].zbuf=(depth_block/32)|(std::uint64_t(PSMZ16S&15u)<<24)|(1ull<<32);
             state.ctx[0].scissor=(std::uint64_t(logical_w-1)<<16)|(std::uint64_t(logical_h-1)<<48);
@@ -77,8 +77,8 @@ void native_surface_feedback_pixels() {
             const std::array source_ids{resources->colors[source].value};
             SceneBatch draw{};
             draw.prims=rectangles.front().data();draw.prim_count=rectangles.size();
-            draw.setups=setup.data();draw.setup_count=1;draw.fbp=blocks[1];draw.fbw=10;draw.fpsm=PSMCT24;
-            draw.zbp=depth_block;draw.zpsm=PSMZ16S;draw.maxx=logical_w-1;draw.maxy=logical_h-1;
+            draw.setups=setup.data();draw.setup_count=1;draw.width=logical_w;draw.height=logical_h;draw.color_format=PSMCT24;
+            draw.depth_format=PSMZ16S;draw.maxx=logical_w-1;draw.maxy=logical_h-1;
             draw.color_resource=resources->colors[1].value;draw.depth_resource=resources->depth.value;
             draw.surface_sources=source_ids;draw.frozen_snapshot=frozen;
             hw::scene_batch(draw,false);

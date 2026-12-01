@@ -3,9 +3,9 @@
 #include "at1/motion_presenter.hpp"
 #include "at1/wgpu_wave.hpp"
 #include "../../../upstream/runtime/host/presentation.hpp"
-#include "../../../upstream/runtime/runtime/src/gs/gpu/scene_motion_output.hpp"
+#include "../../../upstream/runtime/runtime/src/render/gpu/scene_motion_output.hpp"
 #ifdef AT1_MOTION_WITNESS_TEST
-#include "../../../upstream/runtime/runtime/src/gs/gpu/scene_motion_witness.hpp"
+#include "../../../upstream/runtime/runtime/src/render/gpu/scene_motion_witness.hpp"
 #endif
 #include <at1/hal.h>
 
@@ -825,7 +825,7 @@ public:
 void qhd_motion_bank_reuse(At1HalDevice device,At1HalQueue queue) {
     namespace hp=host_presentation;
     using namespace std::chrono;
-    using Output=ps2::gs::gpu::SceneMotionOutput;
+    using Output=ps2::renderer::gpu::SceneMotionOutput;
     constexpr gpu::PoseTarget layout{7,3200,1800};
     constexpr unsigned slots=2*at1::scene_motion::max_rate_hz/at1::scene_motion::nominal_source_rate_hz-1;
     constexpr std::int64_t t0=20'000'000,interval=16'666'667;
@@ -1061,7 +1061,7 @@ void authored_motion_slots(At1HalDevice device,At1HalQueue queue) {
     // Run the actual PLAYER output bank owner, not a second MotionPresenter
     // wrapper in the fixture. Every submission below goes to real WebGPU.
     {
-        ps2::gs::gpu::SceneMotionOutput live(device);
+        ps2::renderer::gpu::SceneMotionOutput live(device);
         const auto publish=[&] {
             assert(live.publish(a,renderer,{1,1,t0,layout,ids,gpu::TargetCoverage::complete},l,opacity));
             assert(live.publish(b,renderer,{2,1,t0+span,layout,ids,gpu::TargetCoverage::complete},r,opacity));
@@ -1119,7 +1119,7 @@ void authored_motion_slots(At1HalDevice device,At1HalQueue queue) {
             const At1HalExtent3D extent{width,height,1};
             at1HalEncoderCopyTextureToTexture(consumer,&from,&to,&extent);
 #ifdef AT1_MOTION_WITNESS_TEST
-            ps2::gs::gpu::SceneMotionWitness witness(i==0 && std::getenv("AT1_TEST_MOTION_WITNESS") ? "1,2" : "");
+            ps2::renderer::gpu::SceneMotionWitness witness(i==0 && std::getenv("AT1_TEST_MOTION_WITNESS") ? "1,2" : "");
             const bool sampled=witness.requested(a.token,b.token);
             const auto sample=live.claimed_sample(slot);
             assert(sample && sample->offset_ns==offsets[i] && sample->span_ns==span);

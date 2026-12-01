@@ -25,11 +25,11 @@ python3 tests/run_portable.py --compiler clang++ --aot --output "$results"
 
 ## Постоянная геометрия и контрольные состояния
 
-Эта команда проверяет ресурсы, время жизни геометрии и продолжение GIF-потока после восстановления состояния v17.
+Эта команда проверяет ресурсы, время жизни геометрии и сохранение EE control/IRQ после восстановления состояния.
 
 ```sh
 python3 tests/run_portable.py --suite tests/rendering/geometry/test_native_geometry_contract.py \
-  --suite tests/test_native_packet_transport.py
+  --suite tests/runtime/test_graphics_sync.py
 ```
 
 Реальный offscreen WGPU/HW readback управляемых фигур и переходов aspect (без игры и swapchain):

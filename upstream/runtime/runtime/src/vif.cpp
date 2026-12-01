@@ -1,8 +1,7 @@
 #include "vif.hpp"
 
 #include "dmac.hpp"
-#include "gs/gif.hpp"
-#include "gs/queue.hpp"
+#include "graphics_sync.hpp"
 #include "hw.hpp"
 #include "vu_micro.hpp"
 
@@ -36,15 +35,12 @@ constexpr std::uint32_t kStatMrk = 0x40u, kStatVis = 0x400u, kStatInt = 0x800u;
 constexpr std::uint32_t kFifoWords[2] = {16u, 32u};
 
 Unit g_units[2];
-Unit g_ingress;
 std::uint64_t g_commands[2][128];
 
-bool on_ingress_thread() { return gs::queue::role() == gs::queue::Role::Ingress; }
-bool shadow(int unit) { return unit == 1 && gs::queue::ingress_active() && !on_ingress_thread(); }
-Unit &state(int unit) { return unit == 1 && on_ingress_thread() ? g_ingress : g_units[unit]; }
+Unit &state(int unit) { return g_units[unit]; }
 
 // The last 8 commands a unit decoded, for the log when a unit loses its place in the stream (a float or a vertex read as a command).
-// Three slots: VIF0, VIF1 and VIF1's copy on the ingress thread. Not part of the save state. Per command the cost is three stores.
+// One history per EE unit. Not part of the save state.
 struct Seen {
     std::uint32_t cmd = 0, words = 0;
     std::uint64_t at = 0;  // the command's place in the stream, counted in words from the last reset
@@ -54,10 +50,8 @@ struct History {
     std::uint32_t head = 0;
     std::uint64_t received = 0, unknown = 0;
 };
-History g_hist[3];
-constexpr const char *kLabel[3] = {"vif0", "vif1", "vif1/ingress"};
-
-int hist_index(int unit) { return unit == 1 && on_ingress_thread() ? 2 : unit; }
+History g_hist[2];
+constexpr const char *kLabel[2] = {"vif0", "vif1"};
 
 const char *command_name(std::uint32_t cmd) {
     const std::uint32_t op = (cmd >> 24) & 0x7Fu;
@@ -89,7 +83,7 @@ const char *command_name(std::uint32_t cmd) {
 // The first unknown command of a unit prints the commands before it and the DMA channel's registers, a few more print short,
 // then only a count: a unit that lost its place reads every following word as a command, thousands of lines.
 void note_unknown(int unit, std::uint32_t cmd) {
-    const int idx = hist_index(unit);
+    const int idx = unit;
     History &h = g_hist[idx];
     const char *who = kLabel[idx];
     const std::uint64_t n = ++h.unknown;
@@ -153,16 +147,8 @@ std::uint32_t unpack_words(std::uint32_t cmd, const Unit &u, std::uint32_t num) 
     return (data * bits + 31) / 32;
 }
 
-// The ingress consumer has its own VIF1 cursor; the EE copy retains
-// synchronous MMIO status and interrupt stalls of the transport.
-struct Ctx {
-    Unit &u;
-    bool ingress_thread;
-    bool dry;
-};
-
-// VIF1 remains the ordered texture/material transport. Geometry is authored
-// by the native scene owners before this boundary; no vector machine exists.
+// VIF1 retains EE control and interrupt semantics only. Geometry and
+// immutable images are owned directly by their native source adapters.
 [[noreturn]] void retired_geometry_command(std::uint32_t command) {
     char message[128];
     std::snprintf(message,sizeof message,
@@ -364,8 +350,7 @@ void unpack_strided_qwords(std::uint8_t *mem, std::uint32_t wrap, std::uint32_t 
     unpack_linear_qwords(mem, wrap, addr, bytes, num);
 }
 
-void unpack(std::uint32_t cmd, const std::uint32_t *data, const Ctx &c) {
-    Unit &u = c.u;
+void unpack(std::uint32_t cmd, const std::uint32_t *data, Unit &u) {
     const std::uint32_t vn = (cmd >> 26) & 3u, vl = (cmd >> 24) & 3u;
     const bool masked = (cmd >> 28) & 1u;
     const bool usn = (cmd >> 14) & 1u;
@@ -451,18 +436,16 @@ std::uint32_t data_words(std::uint32_t cmd, const Unit &u) {
     case 0x20: return 1;
     case 0x30: case 0x31: return 4;
     case 0x4A: return (num ? num : 256u) * 2u;
-    case 0x50: case 0x51: return ((cmd & 0xFFFFu) ? (cmd & 0xFFFFu) : 0x10000u) * 4u;
     default:
         if ((op & 0x60u) == 0x60u) return unpack_words(cmd, u, num ? num : 256u);
         return 0;
     }
 }
 
-void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &c) {
-    Unit &u = c.u;
+void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, Unit &u) {
     const std::uint32_t op = (cmd >> 24) & 0x7Fu, imm = cmd & 0xFFFFu, num = (cmd >> 16) & 0xFFu;
     u.code = cmd;
-    if (!c.ingress_thread) ++g_commands[unit][op];
+    ++g_commands[unit][op];
     switch (op) {
     case 0x00: break;
     case 0x01:
@@ -472,7 +455,7 @@ void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &
     case 0x03: u.base = imm & 0x3FFu; break;
     case 0x04: u.itops = imm & 0x3FFu; break;
     case 0x05: u.mode = imm & 3u; break;
-    case 0x06: gif::set_path3_masked((imm >> 15) & 1u); break;
+    case 0x06: graphics_sync::set_path3_masked((imm >> 15) & 1u); break;
     case 0x07: u.mark = imm; u.stat |= kStatMrk; break;
     case 0x10: case 0x11: case 0x13: break;
     case 0x14: case 0x15:
@@ -531,12 +514,8 @@ void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &
         if (pages) vu::code_changed(pages);
         break;
     }
-    case 0x50: case 0x51:
-        if (c.dry) gif::scan_signals(2, reinterpret_cast<const std::uint8_t *>(data), imm ? imm : 0x10000u);
-        else gif::transfer(2, reinterpret_cast<const std::uint8_t *>(data), imm ? imm : 0x10000u);
-        break;
     default:
-        if ((op & 0x60u) == 0x60u) unpack(cmd, data, c);
+        if ((op & 0x60u) == 0x60u) unpack(cmd, data, u);
         else note_unknown(unit, cmd);
         break;
     }
@@ -547,7 +526,7 @@ void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &
             u.stat |= kStatVis;
             u.stalled = true;
         }
-        if (!c.ingress_thread) hw::intc_raise(4u + static_cast<unsigned>(unit));
+        hw::intc_raise(4u + static_cast<unsigned>(unit));
     }
 }
 
@@ -563,15 +542,14 @@ void decode(int unit, std::uint32_t cmd) {
 
 // `base` is the stream position of words[0], for the history.
 std::size_t run(int unit, const std::uint32_t *words, std::size_t count, std::uint64_t base) {
-    const bool ingress_thread = on_ingress_thread();
-    const bool side = unit == 1 && ingress_thread;  // the ingress thread's own copy of VIF1
-    const Ctx c{side ? g_ingress : g_units[unit], ingress_thread, unit == 1 && gs::queue::ingress_active() && !ingress_thread};
-    Unit &u = c.u;
-    History &h = g_hist[side ? 2 : unit];
+    Unit &u = g_units[unit];
+    History &h = g_hist[unit];
     std::size_t pos = 0;
     while (pos < count && !u.stalled) {
         const std::uint32_t cmd = words[pos];
         const auto op=(cmd>>24)&0x7fu;
+        if (op==0x50 || op==0x51)
+            graphics_sync::retired_transfer(graphics_sync::Port::vif_direct,(cmd&0xffffu) ? cmd&0xffffu : 65536u);
         if (unit == 1 && (op == 0x14 || op == 0x15 || op == 0x17 ||
                 op == 0x4a || (op & 0x60u) == 0x60u))
             retired_geometry_command(cmd);
@@ -582,7 +560,7 @@ std::size_t run(int unit, const std::uint32_t *words, std::size_t count, std::ui
             break;
         }
         h.last[h.head++ & 7u] = {cmd, need, base + pos};
-        execute(unit, cmd, words + start, c);
+        execute(unit, cmd, words + start, u);
         pos = start + need;
     }
     return pos;
@@ -590,7 +568,7 @@ std::size_t run(int unit, const std::uint32_t *words, std::size_t count, std::ui
 
 void process(int unit) {
     Unit &u = state(unit);
-    const std::size_t pos = run(unit, u.pending.data(), u.pending.size(), g_hist[hist_index(unit)].received - u.pending.size());
+    const std::size_t pos = run(unit, u.pending.data(), u.pending.size(), g_hist[unit].received - u.pending.size());
     u.pending.erase(u.pending.begin(), u.pending.begin() + static_cast<std::ptrdiff_t>(pos));
 }
 
@@ -599,14 +577,6 @@ void process(int unit) {
 void reset() {
     for (Unit &u : g_units) u = Unit{};
     for (unsigned i=0;i<2;++i) g_hist[i]=History{};
-    if (gs::queue::ingress_active() && !on_ingress_thread())
-        gs::queue::ingress().post(gs::queue::kIngressReset,0,0,nullptr,0);
-    else reset_ingress();
-}
-
-void reset_ingress() {
-    g_ingress = Unit{};
-    g_hist[2] = History{};
 }
 
 std::uint32_t itop(int unit) { return g_units[unit].itop; }
@@ -618,7 +588,7 @@ void stats() {
             if (g_commands[u][op]) std::fprintf(stderr, " %02X:%llu", op, static_cast<unsigned long long>(g_commands[u][op]));
         std::fprintf(stderr, "\n");
     }
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < 2; ++i)
         if (g_hist[i].unknown) std::fprintf(stderr, "[%s] %llu unknown commands in this run\n", kLabel[i], static_cast<unsigned long long>(g_hist[i].unknown));
 }
 
@@ -626,7 +596,7 @@ void stats() {
 // words, and a command waiting for data (an UNPACK that spans several tags) takes exactly those two.
 static void transfer_local_words(int unit, const std::uint32_t *words, std::uint32_t count) {
     Unit &u = state(unit);
-    History &h = g_hist[hist_index(unit)];
+    History &h = g_hist[unit];
     std::uint64_t base = h.received;
     h.received += count;
     if (!u.pending.empty() && !u.stalled) {
@@ -660,13 +630,7 @@ static void transfer_local_words(int unit, const std::uint32_t *words, std::uint
 }
 
 void transfer_words(int unit, const std::uint32_t *words, std::uint32_t count) {
-    if (shadow(unit)) gs::queue::ingress().post(gs::queue::kVif1, count, 0, words, count * 4);
     transfer_local_words(unit, words, count);
-}
-
-void transfer_queued(std::uint32_t count, const std::uint8_t *data, std::uint32_t bytes) {
-    if (count > bytes / 4) return;
-    transfer_words(1, reinterpret_cast<const std::uint32_t *>(data), count);
 }
 
 void transfer(int unit, const std::uint8_t *data, std::uint32_t qwc) {
@@ -686,9 +650,6 @@ std::uint32_t read(int unit, std::uint32_t reg) {
         // VPS: 2 while a command waits behind a stall, 1 while a command waits for its data.
         const std::uint32_t vps = u.pending.empty() ? 0u : u.stalled ? 2u : 1u;
         std::uint32_t stat = u.stat | vps | (u.dbf ? 0x80u : 0u);
-        // With FDR set the FIFO runs from the GS, and a download keeps it as full as the
-        // game drains it: sceGsExecStoreImage polls FQC before each qword it reads.
-        if (unit == 1 && (u.stat & 0x800000u)) stat |= 16u << 24;
         return stat;
     }
     case 0x20: return u.err;
@@ -712,7 +673,6 @@ std::uint32_t read(int unit, std::uint32_t reg) {
 }
 
 void write(int unit, std::uint32_t reg, std::uint32_t value) {
-    if (shadow(unit)) gs::queue::ingress().post(gs::queue::kVif1Write, reg, value, nullptr, 0);
     Unit &u = state(unit);
     switch (reg) {
     case 0x00:
@@ -743,7 +703,7 @@ void write(int unit, std::uint32_t reg, std::uint32_t value) {
             if (u.stalled) {
                 u.stalled = false;
                 process(unit);
-                if (!stalled(unit) && !on_ingress_thread()) dmac::resume(unit);
+                if (!stalled(unit)) dmac::resume(unit);
             }
         }
         break;
@@ -762,7 +722,7 @@ namespace ps2::vif {
 
 void state(ps2::state::Stream &s) {
     s.tag("vif");
-    for (Unit *u : {&g_units[0], &g_units[1], &g_ingress}) {
+    for (Unit *u : {&g_units[0], &g_units[1]}) {
         s.pod(u->stat);
         s.pod(u->err);
         s.pod(u->mark);
@@ -783,9 +743,7 @@ void state(ps2::state::Stream &s) {
         s.pod(u->stalled);
         s.vec(u->pending);
     }
-    // The EE copy owns MMIO/FIFO status, including interrupt stalls. Restore
-    // the transport consumer from the same authoritative stream position.
-    if (s.loading()) g_ingress = g_units[1];
+
 }
 
 }

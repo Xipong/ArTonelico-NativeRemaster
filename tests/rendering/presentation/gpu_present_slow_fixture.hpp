@@ -1,8 +1,6 @@
 // Included after the fake C ABI. GPU Present, indexed handoff, render-only
 // pacing and MotionPresenter are production code; scene raster and drawable
 // come from controlled APIs here (the WGPU renderer has separate pixel tests).
-#include <map>
-
 namespace fake { std::atomic<std::int64_t> time_ns{}; }
 using TestClock=std::chrono::steady_clock;
 TestClock::time_point real_now() noexcept asm("__real__ZNSt6chrono3_V212steady_clock3nowEv");
@@ -24,7 +22,7 @@ ScenePlayback::SourceTicket ScenePlayback::publish_authored(const EffectRenderer
 bool ScenePlayback::record_authored_sample(const EffectRenderer &,At1HalEncoder,PoseTarget,EffectTarget,
     scene_motion::Sample) const { std::abort(); }
 }
-namespace ps2::gs::gpu::hw {
+namespace ps2::renderer::gpu::hw {
 ::at1::wgpu_scene::EffectRenderer &scene_motion_renderer() noexcept {
     static ::at1::wgpu_scene::EffectRenderer renderer;
     return renderer;
@@ -32,9 +30,8 @@ namespace ps2::gs::gpu::hw {
 }
 
 namespace fake {
-using namespace ps2::gs::gpu;
+using namespace ps2::renderer::gpu;
 namespace scene=at1::wgpu_scene;
-std::map<At1HalTexture,At1HalTextureDescriptor> textures;
 std::uintptr_t next_texture=100;
 bool slow_fixture=false;
 std::vector<double> sampled_alphas;
@@ -89,7 +86,7 @@ bool stage_scene(std::uint64_t source) {
     const auto color=at1HalDeviceCreateTexture(g_device,&desc);
     desc.format=scene::Painter::depth_format;
     const auto depth=at1HalDeviceCreateTexture(g_device,&desc);
-    const auto layout=ps2::gs::authored_scene::layout.load();
+    const auto layout=ps2::renderer::authored_scene::layout.load();
     const auto target=scene::HeldSceneTarget::retain({layout,127,73},source,color,depth,999);
     check(bool(target),"could not seal exact color and depth");
     scene_seal=hw::SceneMotionFrame{source,layout,scene_lifetime,target,{},{},std::make_shared<Quad>(scene_x,scene_lifetime)};
@@ -131,9 +128,9 @@ unsigned SDL_GetWindowFlags(bool) { return 0; }
 namespace ps2 { std::uint32_t picture_frame() { return std::uint32_t(fake::latest_ee_frame); } }
 #include "gpu_present_window.hpp"
 
-void verify_slow_schedule(const ps2::gs::gpu::DisplaySource &src, std::string_view overlap) {
+void verify_slow_schedule(const ps2::renderer::gpu::DisplaySource &src, std::string_view overlap) {
     using namespace std::chrono;
-    using namespace ps2::gs::gpu;
+    using namespace ps2::renderer::gpu;
     using fake::check;
     namespace hp=host_presentation;
     auto &edge=hp::source_edge;
@@ -316,9 +313,9 @@ void verify_slow_schedule(const ps2::gs::gpu::DisplaySource &src, std::string_vi
     std::puts("40/60/80 ms: no late midpoint hold; source ACK, recovery and cut PASS");
 }
 
-void verify_optional_finish(const ps2::gs::gpu::DisplaySource &src) {
+void verify_optional_finish(const ps2::renderer::gpu::DisplaySource &src) {
     using namespace std::chrono;
-    using namespace ps2::gs::gpu;
+    using namespace ps2::renderer::gpu;
     using fake::check;
     namespace hp=host_presentation;
     {
@@ -533,9 +530,9 @@ void verify_optional_finish(const ps2::gs::gpu::DisplaySource &src) {
 }
 
 
-void verify_retained_visibility(const ps2::gs::gpu::DisplaySource &src, const char *backend) {
+void verify_retained_visibility(const ps2::renderer::gpu::DisplaySource &src, const char *backend) {
     using namespace std::chrono;
-    using namespace ps2::gs::gpu;
+    using namespace ps2::renderer::gpu;
     using fake::check;
     namespace hp=host_presentation;
     fake::time_ns=duration_cast<nanoseconds>(20s).count();
@@ -580,15 +577,15 @@ void verify_retained_visibility(const ps2::gs::gpu::DisplaySource &src, const ch
     std::puts("retained visibility: source, retry, redraw and idle grace PASS");
 }
 
-void verify_source_history(const ps2::gs::gpu::DisplaySource &src) {
-    using namespace ps2::gs::gpu;
+void verify_source_history(const ps2::renderer::gpu::DisplaySource &src) {
+    using namespace ps2::renderer::gpu;
     using fake::check;
     host_presentation::set_interpolation_hz(0);
     host_presentation::boundary.configure(0);
     set_scheduled_presentation(true);
     set_scheduled_surface_visible(false);
     g_live_submissions.bind_queue();
-    auto field=src; field.halved=true;
+    auto field=src;
     const auto ingest=[&](const DisplaySource &source,std::uint64_t frame,bool) {
         const auto displayed=fake::seal_calls;
         check(present(source,frame,0),"field source was not ingested"); post::drain();
@@ -617,9 +614,9 @@ void verify_source_history(const ps2::gs::gpu::DisplaySource &src) {
     std::puts("source retention: duplicate, skipped, rewind, progressive and reset PASS");
 }
 
-void verify_clocked_originals(const ps2::gs::gpu::DisplaySource &src) {
+void verify_clocked_originals(const ps2::renderer::gpu::DisplaySource &src) {
     using namespace std::chrono;
-    using namespace ps2::gs::gpu;
+    using namespace ps2::renderer::gpu;
     using fake::check;
     namespace hp=host_presentation;
     constexpr std::uint64_t a=2101,b=2102,c=2103;
@@ -679,9 +676,9 @@ enum class HeldPreparation {
     held_source_pressure, held_source_room, reserve_h, reserve_h_retry,
     reserve_h_overlay, reserve_no_h, reserve_no_b, reserve_native_pressure
 };
-void verify_held_transport(const ps2::gs::gpu::DisplaySource &src,HeldPreparation test=HeldPreparation::ordinary) {
+void verify_held_transport(const ps2::renderer::gpu::DisplaySource &src,HeldPreparation test=HeldPreparation::ordinary) {
     using namespace std::chrono;
-    using namespace ps2::gs::gpu;
+    using namespace ps2::renderer::gpu;
     using fake::check;
     namespace hp=host_presentation;
     namespace ui=at1::window_ui;
@@ -1026,9 +1023,9 @@ void verify_held_transport(const ps2::gs::gpu::DisplaySource &src,HeldPreparatio
     std::puts("held transport: exact HUD, ordered original ACKs and future-pair isolation PASS");
 }
 
-void verify_held_chain(const ps2::gs::gpu::DisplaySource &src,unsigned hz,bool broken,bool prequeue) {
+void verify_held_chain(const ps2::renderer::gpu::DisplaySource &src,unsigned hz,bool broken,bool prequeue) {
     using namespace std::chrono;
-    using namespace ps2::gs::gpu;
+    using namespace ps2::renderer::gpu;
     using fake::check;
     namespace hp=host_presentation;
     namespace ui=at1::window_ui;
@@ -1117,9 +1114,9 @@ void verify_held_chain(const ps2::gs::gpu::DisplaySource &src,unsigned hz,bool b
     std::printf("held chain hz=%u broken=%u prequeue=%u: ordered HUDs, exact B and bounded horizon PASS\n",hz,unsigned(broken),unsigned(prequeue));
 }
 
-void verify_runtime_motion(const ps2::gs::gpu::DisplaySource &src, std::string_view scenario) {
+void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::string_view scenario) {
     using namespace std::chrono;
-    using namespace ps2::gs::gpu;
+    using namespace ps2::renderer::gpu;
     using fake::check;
     namespace hp=host_presentation;
     auto &edge=hp::source_edge;

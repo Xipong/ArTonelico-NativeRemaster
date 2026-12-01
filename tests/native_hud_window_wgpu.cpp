@@ -9,7 +9,7 @@
 #include <iterator>
 
 namespace connected_window {
-using Mode=ps2::gs::gpu::Mode;
+using Mode=ps2::renderer::gpu::Mode;
 Mode g_mode=Mode::primary;
 At1HalDevice g_device=nullptr;
 At1HalQueue g_queue=nullptr;
@@ -59,7 +59,7 @@ void reference(const char *directory) {
         for(unsigned i=0;i<image.pixels.size();++i){if(i)out<<',';out<<image.pixels[i];}
         out<<"]}";
     }
-    out<<"],\"accepted_source_draws\":"<<ps2::gs::gpu::g_hud_accepted
+    out<<"],\"accepted_source_draws\":"<<ps2::renderer::gpu::g_hud_accepted
         <<",\"fallback_source_draws\":"<<boundary::fallbacks<<"}\n";
     fixture::check(bool(out),"cannot write connected source oracle");
 }
@@ -102,15 +102,15 @@ int hud_window_begin(unsigned width,unsigned height,const char *shader_path,cons
             p.first.display=p.second.display=display;return p;
         };
         auto image=owner(582,385,614,424); // exact retail dialogue indicator bounds
-        image.first.family=image.second.family=at1::hud_packets::Family::dialogue_advance;
+        image.first.family=image.second.family=at1::hud_source::Family::dialogue_advance;
         fixture::Pixels texels(32*64);
         for(unsigned y=0;y<39;++y)for(unsigned x=0;x<32;++x)
             texels[y*32+x]=((x==0?0u:x==31?64u:128u)<<24)|(y<<16)|(x<<8)|(70+x+y);
         const auto image_id=ps2::at1_tim2_transfer::kNativeSourceBit|31u;
-        fixture::check(bool(ps2::gs::gpu::g_native_images.upload({image_id,0,0},{32,64,ps2::gs::PSMCT32},
+        fixture::check(bool(ps2::renderer::gpu::g_native_images.upload({image_id,0,0},{32,64,ps2::renderer::PSMCT32},
             {reinterpret_cast<const std::uint8_t *>(texels.data()),texels.size()*sizeof texels[0]})),
             "native dialogue indicator publication refused");
-        auto state=fixture::state();state.ctx[0].tex0=fixture::tex0(ps2::gs::PSMCT32,5,6);
+        auto state=fixture::state();state.ctx[0].tex0=fixture::tex0(ps2::renderer::PSMCT32,5,6);
         image.first.texture=image.second.texture={state.ctx[0].tex0,{image_id,0,0},{}};
         fixture::check(fixture::draw(state,fixture::vertices(image,.5,.5,32.5,39.5),image),
                        "real window stage rejected source-owned image without packed upload");
@@ -133,8 +133,8 @@ int hud_window_begin(unsigned width,unsigned height,const char *shader_path,cons
         connected_window::g_device_lost=true;
         fixture::check(!fixture::draw(fixture::state(false),fixture::vertices(bar),bar),"renderer rejection suppressed the source draw");
         connected_window::g_device_lost=false;
-        fixture::check(boundary::accepted.images.size()==3 && ps2::gs::gpu::g_hud_builder.pending().images.size()==3 &&
-                       boundary::fallbacks==1 && ps2::gs::gpu::g_hud_accepted==3,"renderer rejection damaged prior accepted HUD");
+        fixture::check(boundary::accepted.images.size()==3 && ps2::renderer::gpu::g_hud_builder.pending().images.size()==3 &&
+                       boundary::fallbacks==1 && ps2::renderer::gpu::g_hud_accepted==3,"renderer rejection damaged prior accepted HUD");
         fixture::check(!at1::window_ui::presented(11,41,7,at1::window_ui::Layer::hud),"offscreen admission forged a present receipt");
         reference(directory);return 1;
     }catch(const std::exception &error){failure=error.what();return 0;}

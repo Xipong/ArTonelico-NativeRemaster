@@ -9,7 +9,7 @@ import subprocess
 from cpp_fixture_support import scope
 
 ROOT = Path(__file__).resolve().parents[3]
-GPU = ROOT / 'upstream/runtime/runtime/src/gs/gpu'
+GPU = ROOT / 'upstream/runtime/runtime/src/render/gpu'
 
 
 def vertex_source():

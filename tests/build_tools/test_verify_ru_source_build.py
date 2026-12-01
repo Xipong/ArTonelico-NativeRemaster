@@ -178,6 +178,7 @@ with pathlib.Path('observed.jsonl').open('a') as out:
             '''))
         (source / 'tools/instrument_effect_asset_units.py').write_text('# invented asset dependency\n')
         (source / 'tools/instrument_glyph_cache_units.py').write_text('# invented glyph dependency\n')
+        (source / 'tools/instrument_hse_screen_writers.py').write_text('# invented HSE screen dependency\n')
         native = {'build_profile': 'at1-native-pc-v1', 'elf_sha256': runner.sha(elf),
                   'canonical_native_sources': {'native/at1_native_ui.hpp': 'a' * 64}}
         build.NATIVE_TRANSFORMS = stages

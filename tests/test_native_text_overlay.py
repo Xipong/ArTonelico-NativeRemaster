@@ -156,7 +156,7 @@ int main(int argc,char **argv){try{
     for(unsigned i=0;i<95;++i){const auto pair=translated_ascii_cp932(char32_t(32+i));check(ascii_index(pair)==int(i)&&glyph_index(pair)==int(66+i),"mapping mismatch");}
     check(!translated_ascii_cp932(31)&&!translated_ascii_cp932(127)&&ascii_index(0xf07f)<0&&ascii_index(0xf0a0)<0,"mapping bounds");
     check(translated_glyph_cp932(U'№')==0xf0a1&&translated_glyph_scalar(0xf0a1)==U'№'&&!translated_glyph_scalar(0xf0a2),"exact numero code");
-    // Production planner: virtual punctuation, old fullwidth punctuation and U3000
+    // Production planner: virtual punctuation, authored fullwidth punctuation and U3000
     // coexist. New virtual space alone gets the narrow GDI blank advance.
     constexpr unsigned text=0xc3fbd8;bind_guest();st16(text+22,352);st16(text+24,352);st16(text+28,16);st16(text+174,100);st16(text+176,100);st8(text+30,13);
     if(gdi){auto smoke=plan_layout(target(),text);unsigned width=0;std::cout<<"{\"smoke_advances_fixed\":[";
@@ -167,8 +167,8 @@ int main(int argc,char **argv){try{
     auto plan=plan_layout(mixed,text);check(plan.advances.size()==5,"mixed glyph count");
     check(plan.advances[1]==unsigned(config.metrics[66+int(U'?'-32)].advance*352/24)&&plan.advances[2]==unsigned(config.metrics[66].advance*352/24),"virtual planner metrics");
     check(plan.advances[3]==352&&plan.advances[4]==352,"new mixed target narrowed original fullwidth glyph");
-    auto legacy=mixed;legacy.replacement={0x84,0x50,0x81,0x48,0x81,0x40,0};validate_target(legacy,config.font);check(!legacy.virtual_ascii,"legacy detection");
-    check(plan_layout(legacy,text).advances.back()==unsigned(config.blank.advance*352/24),"old V2 space compatibility");
+    auto bank_only=mixed;bank_only.replacement={0x84,0x50,0x81,0x48,0x81,0x40,0};validate_target(bank_only,config.font);check(!bank_only.virtual_ascii,"source bank glyph identities");
+    check(plan_layout(bank_only,text).advances.back()==unsigned(config.blank.advance*352/24),"source bank space metrics");
     // Small native width: real virtual blank splits words before the second word.
     auto words=mixed;words.replacement={0xf0,0x61,0xf0,0x40,0xf0,0x61,0};validate_target(words,config.font);st8(text+30,1);
     auto wrapped=plan_layout(words,text);check(std::search(wrapped.layout.begin(),wrapped.layout.end(),std::begin("CR"),std::end("CR")-1)!=wrapped.layout.end(),"virtual blank did not word-wrap");st8(text+30,13);
@@ -517,8 +517,8 @@ class NativeOverlayTests(unittest.TestCase):
         with self.assertRaisesRegex(ar.FormatError, 'Unverified new glyphs'):
             ar.binary_targets(self.catalog, compiled)
 
-    def test_no_expansion(self):
-        with self.assertRaisesRegex(ValueError, 'expanded'):
+    def test_retired_package_version_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'package version'):
             self.lowered('Папаа！', version=1)
 
     def test_shorter_target(self):
@@ -615,9 +615,6 @@ class NativeOverlayTests(unittest.TestCase):
             segments = ar.text_segments('親'+tag+'父')
             with self.subTest(tag=tag),self.assertRaisesRegex(ValueError,'control|bank'):
                 comp.lower(segments,segments,self.font)
-        for text in ('Латинa','Папа!'):
-            with self.assertRaises((ValueError,ar.FormatError)):
-                self.lowered(text,version=1)
 
     def test_v2_multiple_resources_and_five_slots(self):
         overlay = copy.deepcopy(self.overlay)
@@ -629,8 +626,6 @@ class NativeOverlayTests(unittest.TestCase):
         path = self.out/'multi.at1ru'
         path.write_bytes(data)
         self.assertIn('five slot immutable generation lifetime PASS',command([self.lexe,'multi',path,self.source.executable,self.source.rpk]).stdout)
-        with self.assertRaisesRegex(ValueError,'V1 admits one dialogue'):
-            comp.compile_package(self.source,self.catalog,overlay,version=1)
 
     def test_large_v4_crosses_old_host_index_bound(self):
         # ABI fixture, not translation. Keep authentic retail row/source bytes
@@ -686,12 +681,6 @@ class NativeOverlayTests(unittest.TestCase):
             comp.lower(source,[{'kind':'text','text':'№'}],self.font|{b'\xf0\xa1'})
         for c in ('親','父','？','！','，','Ａ','０','\u3000'):
             self.assertEqual(comp.lower(source,[{'kind':'text','text':c}],self.font),c.encode('cp932')+b'\0')
-        old = comp.compile_package(self.source,self.catalog,self.overlay,virtual_ascii=False)
-        oldpath = self.out/'legacy-fullwidth.at1ru'
-        oldpath.write_bytes(old)
-        self.assertEqual(old[:8],self.package[:8])
-        self.assertNotEqual(old,self.package)
-        self.assertFalse(any(old[-32-len('Папа, ты здесь? Да!')*2-1:-32].count(pair) for pair in comp.VIRTUAL_PAIRS))
 
     def test_virtual_ascii_native_layout_cache_and_original_bank(self):
         exe = self.out/'virtual-probe'
@@ -883,10 +872,6 @@ class NativeOverlayTests(unittest.TestCase):
         r = command([exe, 'configured', winpath(self.pkgpath), winpath(self.source.executable), winpath(self.source.rpk), *fargs], env=env)
         self.assertIn('contracts PASS; real_gdi=1', r.stdout)
         self.assertIn('five derived buffers/reuse PASS; real_gdi=1',command([exe,'configured-prop',winpath(self.pkgpath),winpath(self.source.executable),winpath(self.source.rpk),*fargs],env=env).stdout)
-        legacy = comp.compile_package(self.source,self.catalog,self.overlay,virtual_ascii=False)
-        legacy_path = self.out/'legacy-fullwidth.at1ru'
-        legacy_path.write_bytes(legacy)
-        self.assertIn('five derived buffers/reuse PASS; real_gdi=1',command([exe,'configured-prop',winpath(legacy_path),winpath(self.source.executable),winpath(self.source.rpk),*fargs],env=env).stdout)
         empty_overlay = copy.deepcopy(self.overlay)
         empty_overlay['targets'] = {}
         empty = comp.compile_package(self.source, self.catalog, empty_overlay)
@@ -899,7 +884,9 @@ class NativeOverlayTests(unittest.TestCase):
         target_len = len(comp.lower(self.row['segments'],self.overlay['targets'][self.id]['segments'],self.font))
         unknown = self.package[:-32-target_len]+b'\xf0\xa1'+self.package[-32-target_len+2:-32]
         unknown += hashlib.sha256(unknown).digest()
-        for tag, blob, elf in [('retired-v1', self.lowered('Папа！',version=1), self.source.executable),
+        retired = b'AT1RU01\0' + self.package[8:-32]
+        retired += hashlib.sha256(retired).digest()
+        for tag, blob, elf in [('retired-v1', retired, self.source.executable),
                                ('checksum', self.package[:-1]+b'X', self.source.executable),
                                ('virtual-unknown', unknown, self.source.executable),
                                ('trailing', self.package+b'\0', self.source.executable),

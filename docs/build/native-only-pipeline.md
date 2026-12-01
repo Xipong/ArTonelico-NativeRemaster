@@ -4,8 +4,8 @@
 
 `at1-native-pc-v1` — один `ArTonelico.exe` со встроенным лаунчером, SDL2 и
 WGPU. Язык, управление, музыка и ресурсы задаются настройками или данными,
-а не отдельными профилями сборки. В поставке нет внешнего GS, software
-presenter, отдельного frontend или browser runtime.
+а не отдельными профилями сборки. В поставке нет GS command processor,
+software presenter, отдельного frontend или browser runtime.
 
 ### От исходников до исполняемого файла
 
@@ -48,17 +48,19 @@ VU1 удалён: его двенадцать семейств HiP исполн�
 `hip_scene`, постоянные `WorldDraw` и нативные vertex shaders.
 Исполнителя микрокода, регистров, code/data RAM, XGKICK и записи программ VU1 нет.
 Старые авторы MPG/MSCAL/MSCNT/UNPACK удалены из игрового AOT.
-VIF1 сохраняет только нужный транспорт материалов, текстур и readback;
-неожиданный вызов удалённой операции завершает выполнение с явной ошибкой.
-Поток graphics ingress упорядочивает этот транспорт и нативную сцену. Изменение памяти и загрузка
-состояния сохраняют штатную инвалидацию привязок.
+VIF1 сохраняет EE controls, MMIO и interrupt stalls. Материалы, изображения,
+геометрия и capture передаются собственными типизированными source adapters.
+`graphics_sync` хранит только наблюдаемые игрой control bits; маска пути не
+влияет на native renderer. Неожиданные DMA2, VIF DIRECT и graphics FIFO данные
+отклоняются до чтения payload. GIF parser, raw packet queue и исполнитель
+регистров отсутствуют. Graphics ingress сохраняет порядок native jobs и
+подтверждает fence после публикации всей предшествующей работы.
 
-Все draw используют нативный WGPU renderer. GIF/DMA/GS остаются исходным
-ABI геометрии, материалов, ресурсов, переноса и readback; packed-memory
-compute обслуживает данные, а не второй rasterizer. Нативный результат
-можно подставить только вместе с его реальными потребителями и побочными
-эффектами. Поддерживаемый допуск, color/depth и fallback определяет
-[графический контракт](../rendering/native-render-ownership.md).
+Все draw используют нативный WGPU renderer с явными владельцами color/depth
+attachments. Неизменяемые images и palettes имеют собственные lifetime и
+версии; capture читает native surface. Результат переносится вместе с реальными
+потребителями и побочными эффектами. Правила color, depth и смешивания описаны
+в [графическом контракте](../rendering/native-render-ownership.md).
 
 IOP/SPU2 продолжают обслуживать исходную логику, микшер, голоса и эффекты.
 Нативная музыка проверяет cue, ADX window/loop и порядок публикации;
@@ -90,7 +92,7 @@ PLAYER загружает только контрольные состояния
 
 - `test_instrumentation_composition.py` — полный порядок transform и точные
   границы source/AOT; частичный профиль не считается готовым PLAYER.
-- `tests/rendering/presentation/test_native_clock_compat.py`, `tests/rendering/presentation/test_simulation_clock.py` — serializer/replay
+- `tests/rendering/presentation/test_native_clock.py`, `tests/rendering/presentation/test_simulation_clock.py` — serializer/replay
   и независимость симуляции от presentation.
 - `ps2savetest` — реальные команды карты, отложенная/атомарная запись,
   резервная копия и восстановление после прерывания. Аварийная остановка

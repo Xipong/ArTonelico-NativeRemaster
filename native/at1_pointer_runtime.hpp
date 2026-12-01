@@ -30,7 +30,7 @@ public:
     // selector, yield or frame. Execute the original AND/branches/result unchanged.
     std::uint32_t selector_pressed(Cpu &, std::span<std::uint8_t> ram, std::uint32_t original);
 
-    // EE: immediately BEFORE posting GS queue::kPresent, using its exact arg0.
+    // EE: immediately BEFORE posting render queue::kPresent, using its exact arg0.
     // Actual runtime frame_count()==frames_run(); reject uint32 wrap/clock drift.
     void on_frame_submitted(std::uint64_t frame);
     // Render owner: AFTER actual surface present; false on acquire/skip/failure.

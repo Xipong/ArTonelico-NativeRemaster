@@ -9,7 +9,7 @@
 #include <iostream>
 #include <vector>
 
-namespace hw=ps2::gs::gpu::hw;
+namespace hw=ps2::renderer::gpu::hw;
 namespace {
 constexpr unsigned width=8,height=4,pitch=256,plane=pitch*height;
 struct Context {

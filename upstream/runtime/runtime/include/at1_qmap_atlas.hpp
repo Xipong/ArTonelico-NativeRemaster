@@ -2,6 +2,7 @@
 
 #include "at1_geometry.hpp"
 #include "at1_texture_manager.hpp"
+#include "at1_capture_source.hpp"
 #include <stdexcept>
 #include "at1_field_camera.hpp"
 #include "at1_scene_epoch.hpp"
@@ -94,14 +95,14 @@ inline std::shared_ptr<const scene_source::WorldGeometry> world_geometry(unsigne
 struct WorldWriter {
     unsigned entry,light_return,callback_alternate,callback_base;
     unsigned fog_callback,fog_alternate,fog_base;
-    unsigned clut,resident,upload,palette,flush,epilogue,restore;
+    unsigned clut,upload,palette,epilogue,restore;
 };
 inline constexpr std::array<WorldWriter,5> world_writers{{
-    {0x15bcb0,0x15c044,0x15c08c,0x15c0c4,0x15c0f0,0x15c134,0x15c168,0x15c1ac,0x15c1dc,0x15c1ec,0x15c238,0x15c258,0x15c324,0x15c328},
-    {0x15c33c,0x15c780,0x15c7c8,0x15c800,0x15c82c,0x15c870,0x15c8a4,0x15c8f0,0x15c920,0x15c930,0x15c97c,0x15c99c,0x15cab8,0x15cabc},
-    {0x15cad0,0,0x15ced0,0x15cf08,0x15cf34,0x15cf7c,0x15cfb0,0x15cff4,0x15d024,0x15d034,0x15d080,0x15d0a0,0x15d16c,0x15d170},
-    {0x15d848,0,0x15dd28,0x15dd60,0x15dd8c,0x15ddd4,0x15de08,0x15de54,0x15de84,0x15de94,0x15dee0,0x15df00,0x15e01c,0x15e020},
-    {0x15d184,0,0x15d594,0x15d5cc,0x15d5f8,0x15d640,0x15d674,0x15d6b8,0x15d6e8,0x15d6f8,0x15d744,0x15d764,0x15d830,0x15d834},
+    {0x15bcb0,0x15c044,0x15c08c,0x15c0c4,0x15c0f0,0x15c134,0x15c168,0x15c1ac,0x15c1ec,0x15c238,0x15c324,0x15c328},
+    {0x15c33c,0x15c780,0x15c7c8,0x15c800,0x15c82c,0x15c870,0x15c8a4,0x15c8f0,0x15c930,0x15c97c,0x15cab8,0x15cabc},
+    {0x15cad0,0,0x15ced0,0x15cf08,0x15cf34,0x15cf7c,0x15cfb0,0x15cff4,0x15d034,0x15d080,0x15d16c,0x15d170},
+    {0x15d848,0,0x15dd28,0x15dd60,0x15dd8c,0x15ddd4,0x15de08,0x15de54,0x15de94,0x15dee0,0x15e01c,0x15e020},
+    {0x15d184,0,0x15d594,0x15d5cc,0x15d5f8,0x15d640,0x15d674,0x15d6b8,0x15d6f8,0x15d744,0x15d830,0x15d834},
 }};
 
 // This owner retains the retail material/CLUT and game lighting calls, with
@@ -130,6 +131,7 @@ inline void render_world(Cpu &c,unsigned pc,unsigned depth) {
         r[14].d[0]=c.lo.d[0];set32(r[15],0xadeae0);
         set32(r[14],r[14].w[0]+r[15].w[0]);return r[14].w[0];
     };
+    const auto surface=[&] {const auto index=std::int16_t(ld16(r[16].w[0]+handle_at));return index>=2 && index<=4;};
     if(pc==flow.entry) {
         set32(r[29],r[29].w[0]-frame);
         const auto sp=r[29].w[0];
@@ -155,9 +157,8 @@ inline void render_world(Cpu &c,unsigned pc,unsigned depth) {
     if(pc==flow.callback_alternate || pc==flow.callback_base)goto apply_fog;
     if(pc==flow.fog_callback || pc==flow.fog_alternate || pc==flow.fog_base)goto material;
     if(pc==flow.clut)goto texture;
-    if(pc==flow.resident || pc==flow.upload)goto palette;
-    if(pc==flow.palette)goto flush;
-    if(pc==flow.flush)goto submit;
+    if(pc==flow.upload)goto palette;
+    if(pc==flow.palette)goto submit;
     if(pc==flow.epilogue)goto epilogue;
     if(pc==flow.restore)goto restore;
     bad_entry(c,pc);return;
@@ -184,17 +185,16 @@ apply_fog: {
         }
     }
 material:
+    if(surface())goto submit;
     if(ld16(table()+16)>=2) {
         r[4].d[0]=r[display_reg].d[0];
         r[5].sd[0]=std::int8_t(ld8(r[16].w[0]+handle_at+2));
         if(!invoke(0x10e194,flow.clut))return;
     }
 texture: {
+        if(surface())goto submit;
         const auto texture=table();
-        if(std::int32_t(ld32(texture))>=0) {
-            r[4].d[0]=ld16(texture);r[5].d[0]=ld16(texture+26);
-            if(!invoke(0x10d954,flow.resident))return;
-        } else {
+        if(!at1_texture_manager::image_ready(texture)) {
             // The retail uploader indexes the texture table by a1, not by
             // the preceding fog channel or CLUT selector left in that register.
             r[4].d[0]=r[display_reg].d[0];
@@ -203,18 +203,12 @@ texture: {
         }
     }
 palette: {
+        if(surface())goto submit;
         const auto texture=table();
-        if(ld16(texture+16) && (std::int32_t(ld32(texture+4))<0 || ld16(texture+304)!=ld16(texture+306))) {
+        if(ld16(texture+16) && (!at1_texture_manager::palette_ready(texture) || ld16(texture+304)!=ld16(texture+306))) {
             r[4].d[0]=r[display_reg].d[0];
             r[5].sd[0]=std::int16_t(ld16(r[16].w[0]+handle_at));
             if(!invoke(0x10cd80,flow.palette))return;
-        }
-    }
-flush: {
-        const auto display=r[display_reg].w[0];
-        if(ld32(display)!=ld32(display+4)) {
-            r[4].d[0]=r[display_reg].d[0];
-            if(!invoke(0x10694c,flow.flush))return;
         }
     }
 submit: {
@@ -253,29 +247,19 @@ submit: {
         const auto ctx=ld8(data+handle_at+3);
         if(ctx>1)throw std::runtime_error("Invalid Qmap material context");
         draw.prim=unsigned((ld64(tag+16*ctx)>>47)&0x7ff);
-        const auto texture=table();
-        if(std::int16_t(ld16(data+handle_at))<0 || !field_camera::span(texture,320))
-            throw std::runtime_error("Invalid Qmap texture descriptor");
-        draw.tex0=ld64(texture+32);
-        draw.image_source=at1_texture_manager::image_source(texture);
-        draw.palette_source=at1_texture_manager::palette_source(texture,*draw.tex0);
+        if(surface())at1_capture_source::texture(draw,ld16(data+handle_at),ctx);
+        else {
+            const auto texture=table();
+            if(std::int16_t(ld16(data+handle_at))<0 || !field_camera::span(texture,320))
+                throw std::runtime_error("Invalid Qmap texture descriptor");
+            draw.tex0=ld64(texture+32);
+            draw.image_source=at1_texture_manager::image_source(texture);
+            draw.palette_source=at1_texture_manager::palette_source(texture,*draw.tex0);
+        }
         const auto consumer=at1_geometry::world_submit.load(std::memory_order_acquire);
         if(!consumer || !consumer(c,r[display_reg].w[0],draw))
             throw std::runtime_error("Qmap native scene submission failed");
-        // The following source family may inherit the last material
-        // attributes. Retire only those attributes, without recreating a
-        // projected vertex or a primitive packet.
-        constexpr unsigned count=rectangle ? 2 : 4;
-        constexpr unsigned final_uv=Kind<2 ? 12*count+4*(count-1) : 10*(count-1);
-        scene_source::MaterialTail tail;
-        tail.mask=scene_source::material_prim|scene_source::material_rgbaq|scene_source::material_uv;
-        tail.prim=draw.prim;
-        tail.rgbaq=std::uint64_t(draw.tint)|(std::uint64_t(0x3f800000u)<<32);
-        tail.uv=std::uint64_t(ld16(data+final_uv)&0x3fffu)|
-                (std::uint64_t(ld16(data+final_uv+2)&0x3fffu)<<16);
-        const auto retire=at1_geometry::world_material.load(std::memory_order_acquire);
-        if(!retire || !retire(c,r[display_reg].w[0],tail))
-            throw std::runtime_error("Qmap material retirement failed");
+
     }
 epilogue:
     r[16].d[0]=ld64(r[29].w[0]+saved);

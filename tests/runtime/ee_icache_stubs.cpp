@@ -17,12 +17,12 @@ std::uint32_t slow_ld32(std::uint32_t) { std::abort(); }
 void slow_st8(std::uint32_t, std::uint8_t) { std::abort(); }
 void slow_st32(std::uint32_t, std::uint32_t) { std::abort(); }
 
-namespace gs {
+namespace renderer {
 void reset() {}
 std::uint64_t read_privileged(std::uint32_t) { std::abort(); }
 void write_privileged(std::uint32_t, std::uint64_t) { std::abort(); }
 }
-namespace gif { void reset() {} }
+namespace graphics_sync { void reset() {} }
 namespace vif { void reset() {} }
 namespace vu { void reset() {} }
 namespace dmac { void reset() {} }

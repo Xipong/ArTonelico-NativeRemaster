@@ -216,7 +216,7 @@ int main() {
             src, exe = Path(temp)/"test.cpp", Path(temp)/"key-test"
             src.write_text(source)
             compile = subprocess.run([shutil.which("c++"), "-std=c++17", "-Wall", "-Wextra", "-Werror",
-                                      "-I", str(ROOT/"upstream/runtime/runtime/src/gs/gpu"), str(src), "-o", str(exe)], capture_output=True, text=True)
+                                      "-I", str(ROOT/"upstream/runtime/runtime/src/render/gpu"), str(src), "-o", str(exe)], capture_output=True, text=True)
             self.assertEqual(compile.returncode, 0, compile.stderr)
             run = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, run.stderr)

@@ -60,11 +60,11 @@ jobs:
             --suite tests/ui/test_native_dialogue_ink.py --suite tests/ui/test_native_label_edits.py \
             --suite tests/ui/test_native_text_flow.py --suite tests/ui/test_native_utf8.py \
             --suite tests/ui/test_text_font_validation.py --suite tests/ui/test_visible_campaign_ui.py \
-            --suite tests/ui/test_native_battle_numbers_renderer.py \
+            --suite tests/ui/test_native_battle_numbers_renderer.py --suite tests/ui/test_native_hud_source.py \
             --suite tests/rendering/geometry/test_native_scene_cull.py \
             --suite tests/rendering/geometry/test_native_wide_ingress.py \
             --suite tests/ui/test_native_portrait_aspect.py \
-            --suite tests/ui/test_native_prompt_canvas.py --suite tests/ui/test_native_prompt_icons.py \
+            --suite tests/ui/test_native_prompt_source.py --suite tests/ui/test_native_prompt_icons.py \
             --suite tests/rendering/textures/test_texture_overrides.py \
             --suite tests/rendering/textures/test_native_image_resources.py \
             --suite tests/rendering/textures/test_native_dds_codec.py --suite tests/rendering/textures/test_lossless_dds.py \
@@ -98,24 +98,26 @@ jobs:
       - name: Check native execution, clocks and settings ownership
         run: |
           python -B tests/run_portable.py --compiler clang++ \
-            --suite tests/runtime/test_static_dispatch.py --suite tests/test_native_packet_transport.py \
+            --suite tests/runtime/test_static_dispatch.py --suite tests/runtime/test_graphics_sync.py \
             --suite tests/rendering/geometry/test_native_geometry_contract.py \
             --suite tests/test_scene_transport.py --suite tests/test_host_presentation.py \
             --suite tests/rendering/presentation/test_native_display_control.py \
             --suite tests/rendering/presentation/test_compare_frame_timing.py \
             --suite tests/rendering/materials/test_native_parameter_arena.py \
             --suite tests/test_native_source_mapping.py --suite tests/test_run_portable.py \
-            --suite tests/ui/test_native_hud_transport.py --suite tests/ui/test_window_ui.py \
+            --suite tests/ui/test_hud_canvas.py --suite tests/ui/test_window_ui.py \
+            --suite tests/ui/test_native_pc_window.py --suite tests/ui/test_system_root_geometry.py \
             --suite tests/build_tools/test_build_optimization.py \
             --suite tests/test_component_disc_reader.py --suite tests/test_native_file_io.py \
             --suite tests/resources/test_native_disc_transfer.py --suite tests/ui/test_native_text_bootstrap.py \
             --suite tests/runtime/test_state_stream.py \
-            --suite tests/rendering/presentation/test_native_clock_compat.py --suite tests/rendering/presentation/test_simulation_clock.py \
+            --suite tests/rendering/presentation/test_native_clock.py --suite tests/rendering/presentation/test_simulation_clock.py \
             --suite tests/rendering/presentation/test_native_source_presentation.py --suite tests/rendering/presentation/test_video_options.py \
             --suite tests/rendering/presentation/test_gpu_present_ack.py \
             --suite tests/rendering/presentation/test_runtime_scene_motion.py \
             --suite tests/input/test_native_action_queue.py --suite tests/input/test_native_action_state_receipts.py \
             --suite tests/ui/test_system_settings_host.py \
+            --suite tests/ui/test_native_settings_schema.py \
             --suite tests/ui/test_system_advanced_settings.py --suite tests/ui/test_system_audio_settings.py \
             --suite tests/ui/test_content_pack_settings.py --suite tests/ui/test_settings_recovery.py \
             --suite tests/ui/test_native_pc_settings_model.py --suite tests/ui/test_pc_settings_text.py \
@@ -253,22 +255,41 @@ jobs:
         run: |
           python -B tests/run_portable.py --compiler clang++-18 --aot --jobs 2 \
             --suite tests/build_tools/test_game_source_bindings.py --suite tests/test_instrumentation_composition.py \
-            --suite tests/ui/test_alternate_caption_flush.py \
-            --suite tests/runtime/test_native_lzr.py --suite tests/rendering/effects/test_hse_native_bulk_revisions.py \
+            --suite tests/ui/test_native_caption_source.py --suite tests/ui/test_native_name_source.py \
+            --suite tests/runtime/test_native_lzr.py --suite tests/runtime/test_bulk_write_sources.py \
             --suite tests/runtime/test_native_movie_images.py --suite tests/runtime/test_native_movie_subtitles.py \
             --suite tests/runtime/test_native_backdrop_source.py \
             --suite tests/runtime/test_native_memory.py --suite tests/runtime/test_native_strings.py \
-            --suite tests/ui/test_native_battle_numbers_source.py --suite tests/test_native_system_page.py \
+            --suite tests/ui/test_native_battle_numbers_source.py --suite tests/ui/test_native_battle_charge_source.py \
+            --suite tests/test_native_system_page.py \
             --suite tests/ui/test_native_system_menu.py --suite tests/test_native_item_effects.py \
             --suite tests/test_native_slice_pipeline.py --suite tests/resources/test_resource_archive_hook_count.py \
             --suite tests/rendering/geometry/test_native_geometry_contract.py \
             --suite tests/rendering/geometry/test_native_model_visibility.py --suite tests/rendering/geometry/test_native_actor_visibility.py \
             --suite tests/rendering/textures/test_native_texture_manager.py --suite tests/rendering/textures/test_native_texture_preload.py \
             --suite tests/rendering/textures/test_native_glyph_cache.py \
+            --suite tests/rendering/textures/test_native_texture_construction.py \
+            --suite tests/rendering/textures/test_native_texture_publication.py \
+            --suite tests/rendering/geometry/test_native_primitive_source.py --suite tests/rendering/geometry/test_projected_source.py \
+            --suite tests/rendering/geometry/test_native_font_source.py \
+            --suite tests/rendering/presentation/test_native_graphics_boot.py \
+            --suite tests/rendering/presentation/test_native_frame_finish.py \
+            --suite tests/rendering/effects/test_effect_surface_source.py --suite tests/rendering/effects/test_effect_graph_state.py \
             --suite tests/rendering/textures/test_native_hip_textures.py \
-            --suite tests/ui/test_native_ui_texture_source.py \
+            --suite tests/ui/test_native_ui_texture_source.py --suite tests/ui/test_native_ui_leaf_source.py \
+            --suite tests/rendering/geometry/test_native_screen_records.py \
+            --suite tests/rendering/geometry/test_native_ribbon_source.py \
+            --suite tests/rendering/geometry/test_native_callback_screen.py \
+            --suite tests/rendering/geometry/test_native_geometry_records.py \
+            --suite tests/rendering/geometry/test_native_animated_strip.py \
+            --suite tests/rendering/geometry/test_native_effect_mesh.py \
+            --suite tests/rendering/geometry/test_native_sdk_retirement.py \
+            --suite tests/rendering/geometry/test_native_font_sdk_retirement.py \
+            --suite tests/rendering/resources/test_vram_retirement.py \
+            --suite tests/rendering/presentation/test_native_capture_source.py \
+            --suite tests/ui/test_authored_encounter_atlas.py --suite tests/ui/test_encounter_publication.py \
             --suite tests/rendering/presentation/test_native_display_source.py \
-            --suite tests/runtime/test_native_vif1_source.py \
+            --suite tests/runtime/test_graphics_sync.py \
             --suite tests/test_new_game_native_capture.py --suite tests/rendering/geometry/test_qmap_atlas_transport.py \
             --suite tests/ui/test_native_help_layout.py \
             --suite tests/rendering/geometry/test_native_fog_callbacks.py \

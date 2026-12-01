@@ -38,7 +38,7 @@ extern "C" void at1HalQueueWriteBuffer(At1HalQueue q,At1HalBuffer buffer,std::ui
     ++writes;
 }
 
-using namespace ps2::gs::gpu::hw;
+using namespace ps2::renderer::gpu::hw;
 template<std::size_t Words> using Values=std::array<std::uint32_t,Words>;
 template<std::size_t Words> Values<Words> value(unsigned index) {
     Values<Words> result;

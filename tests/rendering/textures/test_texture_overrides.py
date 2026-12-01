@@ -13,7 +13,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
-GPU = ROOT / 'upstream/runtime/runtime/src/gs/gpu'
+GPU = ROOT / 'upstream/runtime/runtime/src/render/gpu'
 
 
 class TextureOverrides(unittest.TestCase):

@@ -1,5 +1,5 @@
 // The shared offscreen harness wraps the real per-plane WGPU copy calls.
-namespace ps2::gs::gpu {
+namespace ps2::renderer::gpu {
 namespace {
 void native_z_only_snapshot_order() {
     constexpr unsigned w=2560,h=1440;

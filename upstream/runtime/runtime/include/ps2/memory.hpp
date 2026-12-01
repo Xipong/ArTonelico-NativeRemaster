@@ -1,7 +1,6 @@
 #pragma once
 
 #include "cpu.hpp"
-#include "scratch_revision.hpp"
 #include "scene_registry_revision.hpp"
 
 #include <cstdint>
@@ -18,12 +17,6 @@ extern std::uint8_t g_ram[];
 extern std::uint8_t g_spr[];
 #define PS2_RAM g_ram
 #define PS2_SPR g_spr
-
-// Raw SPR users must acquire the exact byte range before dereferencing it.
-inline std::uint8_t *scratch_bytes(unsigned offset,std::size_t bytes) noexcept {
-    scratch_revision::before_access(offset,bytes);
-    return g_spr+offset;
-}
 
 extern bool g_watch_on;
 extern std::uint32_t g_watch_base, g_watch_end;
@@ -49,11 +42,11 @@ void slow_st64(std::uint32_t a, std::uint64_t v);
 void slow_st128(std::uint32_t a, const Reg128 &v);
 
 template <typename T>
-inline T *fast(std::uint32_t a,unsigned read_bytes=0) {
+inline T *fast(std::uint32_t a) {
     if (a < kRamSize) [[likely]] return reinterpret_cast<T *>(PS2_RAM + a);
     if ((a >> 14) == (kScratchpadBase >> 14)) {
         const auto offset=a & (kScratchpadSize - 1);
-        return reinterpret_cast<T *>(read_bytes ? scratch_bytes(offset,read_bytes) : g_spr+offset);
+        return reinterpret_cast<T *>(g_spr+offset);
     }
     return nullptr;
 }
@@ -88,69 +81,66 @@ inline void fill_ram(std::uint32_t at, int value, std::size_t bytes) {
 template <typename T>
 inline void store_ram(std::uint32_t at, T value) { copy_to_ram(at, &value, sizeof value); }
 
-// All AOT stores update native-command provenance before writing game memory.
-inline void note_scratch_write(std::uint32_t a, unsigned bytes) {
-    if (a < kRamSize) {
-        scene_registry_revision::written_ram(a, bytes);
-    } else if ((a >> 14) == (kScratchpadBase >> 14))
-        scratch_revision::written(a & (kScratchpadSize - 1), bytes);
+// Native source proofs observe RAM writes; scratchpad is ordinary EE memory.
+inline void note_ram_write(std::uint32_t a, unsigned bytes) {
+    if (a < kRamSize) scene_registry_revision::written_ram(a, bytes);
 }
 
 inline std::uint8_t ld8(std::uint32_t a) {
-    if (auto *p = fast<std::uint8_t>(a,1)) return *p;
+    if (auto *p = fast<std::uint8_t>(a)) return *p;
     return slow_ld8(a);
 }
 
 inline std::uint16_t ld16(std::uint32_t a) {
-    if (auto *p = fast<std::uint8_t>(a,2)) return load<std::uint16_t>(p);
+    if (auto *p = fast<std::uint8_t>(a)) return load<std::uint16_t>(p);
     return slow_ld16(a);
 }
 
 inline std::uint32_t ld32(std::uint32_t a) {
-    if (auto *p = fast<std::uint8_t>(a,4)) return load<std::uint32_t>(p);
+    if (auto *p = fast<std::uint8_t>(a)) return load<std::uint32_t>(p);
     return slow_ld32(a);
 }
 
 inline std::uint64_t ld64(std::uint32_t a) {
-    if (auto *p = fast<std::uint8_t>(a,8)) return load<std::uint64_t>(p);
+    if (auto *p = fast<std::uint8_t>(a)) return load<std::uint64_t>(p);
     return slow_ld64(a);
 }
 
 inline void ld128(std::uint32_t a, Reg128 &out) {
-    if (auto *p = fast<std::uint8_t>(a,16)) { std::memcpy(&out, p, 16); return; }
+    if (auto *p = fast<std::uint8_t>(a)) { std::memcpy(&out, p, 16); return; }
     slow_ld128(a, out);
 }
 
 inline void st8(std::uint32_t a, std::uint8_t v) {
-    note_scratch_write(a, 1);
+    note_ram_write(a, 1);
     watched<std::uint8_t>(a, v);
     if (auto *p = fast<std::uint8_t>(a)) { *p = v; return; }
     slow_st8(a, v);
 }
 
 inline void st16(std::uint32_t a, std::uint16_t v) {
-    note_scratch_write(a, 2);
+    note_ram_write(a, 2);
     watched<std::uint16_t>(a, v);
     if (auto *p = fast<std::uint8_t>(a)) { store(p, v); return; }
     slow_st16(a, v);
 }
 
 inline void st32(std::uint32_t a, std::uint32_t v) {
-    note_scratch_write(a, 4);
+    note_ram_write(a, 4);
     watched<std::uint32_t>(a, v);
     if (auto *p = fast<std::uint8_t>(a)) { store(p, v); return; }
     slow_st32(a, v);
 }
 
 inline void st64(std::uint32_t a, std::uint64_t v) {
-    note_scratch_write(a, 8);
+    note_ram_write(a, 8);
     watched<std::uint32_t>(a, static_cast<std::uint32_t>(v));
     if (auto *p = fast<std::uint8_t>(a)) { store(p, v); return; }
     slow_st64(a, v);
 }
 
 inline void st128(std::uint32_t a, const Reg128 &v) {
-    note_scratch_write(a, 16);
+    note_ram_write(a, 16);
     watched<std::uint32_t>(a, v.w[0]);
     if (auto *p = fast<std::uint8_t>(a)) { std::memcpy(p, &v, 16); return; }
     slow_st128(a, v);

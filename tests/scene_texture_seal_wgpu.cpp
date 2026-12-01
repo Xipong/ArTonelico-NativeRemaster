@@ -57,7 +57,7 @@ extern "C" void __wrap_at1HalTextureRelease(At1HalTexture t) {
     __real_at1HalTextureRelease(t);
 }
 
-namespace ps2::gs::gpu {
+namespace ps2::renderer::gpu {
 namespace {
 constexpr unsigned red=0x1734e7, blue=0xe96521, green=0x39d45b;
 void seal_reset() { hw::scene_surface_bindings({});hw::scene_reset(true); }
@@ -147,7 +147,7 @@ void seal_expect(const hw::SceneTexture &image,unsigned expected) {
 #include "native_backdrop_wgpu.inc"
 #include "native_z_snapshot_planes_wgpu.inc"
 #include "native_snapshot_batch_wgpu.inc"
-namespace ps2::gs::gpu {
+namespace ps2::renderer::gpu {
 namespace {
 void shared_depth_allocations() {
     seal_reset();
@@ -440,7 +440,7 @@ int seal_run() {
 }
 int main() {
     try {
-        return ps2::gs::gpu::seal_run();
+        return ps2::renderer::gpu::seal_run();
     }
     catch (const std::exception &e) { std::cerr<<"FAIL "<<e.what()<<'\n'; return 1; }
 }

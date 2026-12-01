@@ -16,7 +16,7 @@ def production_function(text, signature):
 
 class NativeSourcePresentation(unittest.TestCase):
     def test_movie_scene_and_frame_ownership(self):
-        gs = (ROOT / "upstream/runtime/runtime/src/gs/gs.cpp").read_text()
+        gs = (ROOT / "upstream/runtime/runtime/src/render/renderer.cpp").read_text()
         functions = "\n\n".join(production_function(gs, signature) for signature in (
             "static std::uint32_t submit_source_aspect(std::uint64_t frame)",
             "static void stamp_direct_present() {",

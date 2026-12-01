@@ -161,7 +161,7 @@ int main(int argc,char **argv){
 
 
 def test_renderer_refuses_unsupported_preview_before_mutating_swapchain(tmp_path):
-    source = (ROOT / 'upstream/runtime/runtime/src/gs/gpu/gpu.cpp').read_text()
+    source = (ROOT / 'upstream/runtime/runtime/src/render/gpu/gpu.cpp').read_text()
     helpers = source[source.index('constexpr std::array kWindowPresentModes'):source.index('// Physical storage belongs to the configured drawable')]
     transaction = source[source.index('const char *configure_window_video('):source.index('bool has_surface()')]
     code = r'''

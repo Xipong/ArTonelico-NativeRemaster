@@ -336,7 +336,6 @@ void record_start(const fs::path &file, const fs::path &state, CardAt card_at) {
     else g_rec.buffer += "start state " + os::utf8(state.filename()) + " frame " + std::to_string(g_frames) + "\n";
     g_rec.buffer += "recorded " + stamp() + "\n";
     if (g_options.rtc_epoch) g_rec.buffer += "rtc " + std::to_string(g_options.rtc_epoch) + "\n";
-    g_rec.buffer += "pace 1\n";  // v1 wire field: native recordings never use synthetic picture holds
     const char *card_line = "card none\n";
     if (!g_options.memcard_path.empty()) {
         if (card_at == CardAt::state) {
@@ -680,17 +679,17 @@ std::condition_variable g_shot_cv;
 std::vector<std::uint32_t> g_shot;
 std::uint32_t g_shot_w = 0, g_shot_h = 0;
 bool g_shot_done = false, g_shot_ok = false;
-gs::DisplayRegs g_last_regs{};  // the last picture the drawing thread presented
-bool g_have_regs = false;
+renderer::DisplayPicture g_last_picture{};  // the last picture the drawing thread presented
+bool g_have_picture = false;
 
 // Called by the thread that draws, for every picture it presents. It is the one thread that may read the GPU back.
-void on_present(const gs::DisplayRegs &regs) {
-    g_last_regs = regs;
-    g_have_regs = true;
+void on_present(const renderer::DisplayPicture &picture) {
+    g_last_picture = picture;
+    g_have_picture = true;
     if (!g_shot_wanted.load(std::memory_order_relaxed) || !g_shot_wanted.exchange(false)) return;
     std::vector<std::uint32_t> pixels;
     std::uint32_t w = 0, h = 0;
-    const bool ok = gs::display(regs, pixels, w, h);
+    const bool ok = renderer::display(picture, pixels, w, h);
     {
         std::lock_guard<std::mutex> hold(g_shot_lock);
         g_shot.swap(pixels);
@@ -706,10 +705,10 @@ void on_present(const gs::DisplayRegs &regs) {
 // calling thread draws, so it takes the picture itself. `drawing_thread` is the emergency path: the window thread is the drawing
 // thread, and the emulation does not answer.
 bool take_picture(std::vector<std::uint32_t> &pixels, std::uint32_t &w, std::uint32_t &h, bool drawing_thread) {
-    if (drawing_thread) return g_have_regs && gs::display(g_last_regs, pixels, w, h);
-    if (!gs::queue::active()) {
+    if (drawing_thread) return g_have_picture && renderer::display(g_last_picture, pixels, w, h);
+    if (!renderer::queue::active()) {
         g_shot_wanted = false;
-        return gs::display(pixels, w, h);
+        return renderer::display(pixels, w, h);
     }
     std::unique_lock<std::mutex> hold(g_shot_lock);
     if (!g_shot_cv.wait_for(hold, std::chrono::milliseconds(500), [] { return g_shot_done; }) || !g_shot_ok) return false;
@@ -964,7 +963,7 @@ bool replay_begin() {
     quick::Replay &r = quick::g_rep;
     char line[256];
     bool magic = false;
-    unsigned legacy_pace = 1;  // older native recordings may omit this optional wire field
+    bool retired_pacing = false;
     while (std::fgets(line, sizeof line, f)) {
         unsigned long long frame = 0, begin = 0;
         unsigned buttons, a0, a1, a2, a3, l2, r2, conn;
@@ -990,8 +989,9 @@ bool replay_begin() {
             r.end = std::max<std::uint64_t>(r.end, frame);
         } else if (std::sscanf(line, "start state %199s frame %llu", name, &begin) == 2 || std::sscanf(line, "start power-on frame %llu", &begin) == 1) {
             r.began = begin;
-        } else if (std::sscanf(line, "pace %u", &a0) == 1) {
-            legacy_pace = a0;
+        } else if (std::strncmp(line, "pace", 4) == 0 &&
+                   (!line[4] || std::isspace(static_cast<unsigned char>(line[4])))) {
+            retired_pacing = true;
         } else if (std::sscanf(line, "rtc %llu", &begin) == 1) {
             if (!g_options.rtc_epoch) g_options.rtc_epoch = begin;  // the clock the game read when this was recorded (--rtc wins)
         } else if (std::sscanf(line, "check-every %u slices %u", &a0, &a1) == 2 && a0 == quick::kCheckEvery && a1 >= 1 && a1 <= 4096 && kRamSize % a1 == 0) {
@@ -1004,8 +1004,8 @@ bool replay_begin() {
         r.status = 5;
         return false;
     }
-    if (legacy_pace != 1) {
-        std::fprintf(stderr, "[replay] %s requires retired synthetic picture holds (pace %u)\n", g_options.replay_path.c_str(), legacy_pace);
+    if (retired_pacing) {
+        std::fprintf(stderr, "[replay] %s contains retired replay pacing\n", g_options.replay_path.c_str());
         r.status = 5;
         return false;
     }

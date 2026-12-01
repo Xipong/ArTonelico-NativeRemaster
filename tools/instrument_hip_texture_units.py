@@ -12,6 +12,12 @@ import struct
 
 ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 SPANS = (
+    ('unit_0013.cpp', 0x14f1b0, 0x14f1f0,
+     '3bafbe2e5c1dce50d312a59665e9e491406b0232373383ca61b4b46423c886e0',
+     '91e4e38292bfcd198c3bdac5095fcadb0956cfa7e6435cb7f2000379681d81b5'),
+    ('unit_0013.cpp', 0x14f380, 0x14f3c0,
+     'c160e6af050dd15ff7ca9d76d50c94275819581b48b875c6df0fdf22e1963d5f',
+     '77802e7dea25d380aa193c0e11957f8099ac457b3af9225c1aac21c3cadb1e93'),
     ('unit_008B.cpp', 0x32d5b8, 0x32d808,
      '6aaf72f353e830d2371f58de6570047669c6b837b81ad4866bf26cbcc33b7685',
      'b97325d4c864b1da83e82236dc9a6b77caf1752867e33c064e32226bb4de8ac6'),
@@ -92,15 +98,7 @@ def validate(files, data):
 
 
 def prefix(data):
-    lines = ['#include "at1_hip_textures.hpp"', 'namespace {']
-    spans = [(a, b) for _, a, b, _, _ in SPANS] + [(a, b) for a, b, _ in DATA]
-    for i, (first, last) in enumerate(spans):
-        lines.append(f'constexpr std::uint8_t at1_hip_texture_guard_{i}[]={{' +
-                     ','.join(str(byte) for byte in data[first-0xff000:last-0xff000]) + '};')
-    lines.append('constexpr ps2::hip_textures::Guard at1_hip_texture_guards[]={')
-    lines.extend(f'{{0x{first:x}u,at1_hip_texture_guard_{i}}},' for i, (first, _) in enumerate(spans))
-    lines.extend(['};', 'constexpr ps2::hip_textures::Binding at1_hip_texture_binding{at1_hip_texture_guards};', '}'])
-    return '\n'.join(lines)+'\n'
+    return '#include "at1_hip_textures.hpp"\n'
 
 
 def replace(source, first, last, handlers):
@@ -116,16 +114,11 @@ def replace(source, first, last, handlers):
     return source.replace(original, owned, 1)
 
 
-def enqueue(source, resume, reg):
-    pattern = (r'^    \{ c\.r\[31\]\.sd\[0\] = static_cast<std::int32_t>\(0x' + f'{resume:08X}' +
-               r'u\); set32\(c\.r\[4\], ld32\(\(c\.r\['+str(reg)+r'\]\.w\[0\] \+ 8u\)\)\);.*0x0032D230u;.*\}\n')
-    matches = re.findall(pattern, source, re.M)
-    if len(matches) != 1:
-        raise ValueError('HiP texture enqueue caller changed')
-    native = (f'    set32(c.r[4],ld32(c.r[{reg}].w[0]+8));\n'
-              '    ps2::hip_textures::enqueue(c,c.r[4].w[0],at1_hip_texture_binding);\n'
-              f'    set32(c.r[31],0x{resume:x}u);c.pc=0x{resume:x}u;\n')
-    return source.replace(matches[0], native, 1)
+def edit(source, first, last, old, new):
+    original=block(source,first,last)
+    if original.count(old)!=1:
+        raise ValueError('HiP texture plugin ABI changed')
+    return source.replace(original,original.replace(old,new,1),1)
 
 
 def instrument_unit(source, name, data):
@@ -134,35 +127,66 @@ def instrument_unit(source, name, data):
     for owner, first, last, expected, _ in SPANS:
         if owner == name and sha(block(source, first, last).encode()) != expected:
             raise ValueError('HiP texture source body changed before instrumentation')
-    if name == 'unit_008B.cpp':
-        for pc in (0x32d5b8, 0x32d6e0):
-            label = f'L_{pc:08X}:\n'
-            source = source.replace(label, label+'    ps2::hip_textures::flush(c,at1_hip_texture_binding);\n', 1)
+    if name == 'unit_0013.cpp':
+        source=replace(source,0x14f1b0,0x14f1f0,{
+            0x14f1b0:'ps2::hip_textures::require_source();\n'
+                '    set32(c.r[6],c.r[16].w[0]+4);--c.budget;goto L_0014F1F0;',
+        })
+        source=replace(source,0x14f380,0x14f3c0,{
+            0x14f380:'ps2::hip_textures::require_source();\n'
+                '    set32(c.r[4],ld32(c.r[4].w[0]));--c.budget;goto L_0014F3C0;',
+        })
+    elif name == 'unit_008B.cpp':
+        return source
     elif name == 'unit_008D.cpp':
         source = replace(source, 0x3364d0, 0x336d70, {
-            0x3364d0: 'ps2::hip_textures::prepare_embedded(c,at1_hip_texture_binding);return;',
-            0x336c30: 'ps2::hip_textures::embedded_handle(c,at1_hip_texture_binding);return;',
+            0x3364d0: 'ps2::hip_textures::prepare_embedded(c);return;',
         })
-        source = replace(source, 0x336e40, 0x336e88, {
-            0x336e40: 'st32(c.r[17].w[0]+12,0);goto L_00336E88;',
+        source=edit(source,0x336d70,0x336f88,
+            'if (c.r[17].d[0] != 0ull) { set32(c.r[2], ld32((c.r[18].w[0] + 28u)));  goto L_00336E1C; }',
+            'if (c.r[17].d[0] != 0ull) goto L_00336E88;')
+        source=replace(source,0x336e1c,0x336e88,{})
+        source=edit(source,0x336d70,0x336f88,'    c.r[7].d[0] = c.r[16].d[0] + 0ull;\n','')
+        source=replace(source,0x336e9c,0x336ec0,{
+            0x336e9c:'if(c.r[2].d[0]) {c.r[31].d[0]=ld64(c.r[29].w[0]+80);goto L_00336F68;}\n'
+                '    st32(c.r[18].w[0]+24,c.r[17].w[0]);c.budget-=4;goto L_00336F60;',
         })
-        for resume in (0x336ee0, 0x336efc):
-            source = enqueue(source, resume, 17)
+        source=replace(source,0x336ec0,0x336f04,{
+            0x336ec0:'set32(c.r[17],ld32(c.r[18].w[0]+24));c.budget-=3;\n'
+                '    if(!c.r[17].d[0])goto L_00336F10;\n'
+                '    ps2::hip_textures::enqueue(c,c.r[17].w[0]);goto L_00336F60;',
+        })
         source = replace(source, 0x336f20, 0x336f50, {
-            0x336f20: 'ps2::hip_textures::release(c,c.r[17].w[0],at1_hip_texture_binding);\n'
+            0x336f20: 'ps2::hip_textures::release(c,c.r[17].w[0]);\n'
                       '    set32(c.r[16],0x0fffffffu);goto L_00336F50;',
         })
         source = replace(source, 0x336f88, 0x337098, {})
+        source=edit(source,0x336d70,0x336f88,'    st32((c.r[18].w[0] + 28u), 0u);\n','')
     else:
         source = replace(source, 0x33a1e8, 0x33afe8, {
-            0x33ae38: 'ps2::hip_textures::prepare_tim2(c,at1_hip_texture_binding);return;',
+            0x33ae38: 'ps2::hip_textures::prepare_tim2(c);return;',
         })
-        for resume in (0x33b10c, 0x33b130):
-            source = enqueue(source, resume, 16)
+        source=edit(source,0x33afe8,0x33b1f0,
+            'if (c.r[16].d[0] != 0ull) { set32(c.r[2], ld32((c.r[17].w[0] + 28u)));  goto L_0033B0A0; }',
+            'if (c.r[16].d[0] != 0ull) goto L_0033B0C4;')
+        source=replace(source,0x33b0a0,0x33b0c4,{})
+        source=edit(source,0x33afe8,0x33b1f0,'    c.r[7].d[0] = c.r[21].d[0] + 0ull;\n','')
+        source=edit(source,0x33afe8,0x33b1f0,
+            '    { const bool t = 0ull == 0ull; st32((c.r[17].w[0] + 28u), 0u);  if (t) { goto L_0033B198; } }\n',
+            '    goto L_0033B198;\n')
+        source=replace(source,0x33b0ec,0x33b140,{
+            0x33b0ec:'set32(c.r[16],ld32(c.r[17].w[0]+24));c.budget-=3;\n'
+                '    if(!c.r[16].d[0])goto L_0033B14C;\n'
+                '    ps2::hip_textures::enqueue(c,c.r[16].w[0]);goto L_0033B198;',
+        })
+        source=edit(source,0x33afe8,0x33b1f0,
+            'if (c.r[16].d[0] != 0ull) { set32(c.r[2], ld32((c.r[16].w[0] + 16u)));  goto L_0033B15C; }',
+            'if (c.r[16].d[0] != 0ull) goto L_0033B15C;')
         source = replace(source, 0x33b15c, 0x33b178, {
-            0x33b15c: 'ps2::hip_textures::release(c,c.r[16].w[0],at1_hip_texture_binding);goto L_0033B178;',
+            0x33b15c: 'ps2::hip_textures::release(c,c.r[16].w[0]);goto L_0033B178;',
         })
         source = replace(source, 0x33b2f0, 0x33b7a8, {
-            0x33b360: 'ps2::hip_textures::select_picture(c,at1_hip_texture_binding);return;',
+            0x33b360: 'ps2::hip_textures::select_picture(c);return;',
         })
+        source=edit(source,0x33afe8,0x33b1f0,'    st32((c.r[17].w[0] + 28u), 0u);\n','')
     return prefix(data)+source

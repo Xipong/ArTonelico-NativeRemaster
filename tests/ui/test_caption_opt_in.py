@@ -1,4 +1,4 @@
-"""Execute the production draw_packet admission prefix; no game assets required."""
+"""Execute the production draw_source admission prefix; no game assets required."""
 import os
 from pathlib import Path
 import subprocess
@@ -9,13 +9,12 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_caption_opt_in():
     source = (ROOT / 'native/at1_texture_labels.cpp').read_text()
-    start = source.index('bool draw_packet(Cpu &c, const Binding &b) {')
-    end = source.index('    // Downstream', start)
-    prefix = source[start:end].replace('bool draw_packet(Cpu &c, const Binding &b)', 'bool admitted(const Binding &b)')
+    start = source.index('bool draw_source(Cpu &c,const Binding &b,screen_source::Draw &draw) {')
+    end = source.index('    const auto sp=', start)
+    prefix = source[start:end].replace('bool draw_source(Cpu &c,const Binding &b,screen_source::Draw &draw)', 'bool admitted(const Binding &b)')
     catalog_gate = source[source.index('bool same(const Binding &b)'):source.index('bool resident(const Binding &b)')]
     code = '''#include <cstdlib>
 #include <string>
-constexpr bool scratch_packet_contract_verified=true;
 struct Binding { bool shared_title_layout; std::string profile_sha256; };
 struct { bool ready, shared_titles; std::string profile; } state;
 void prepare_catalog(const Binding &){}

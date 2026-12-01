@@ -58,8 +58,7 @@ def test_retail_portrait_panel_source(tmp_path):
                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
 
 
-def test_retail_portrait_panel_packets(tmp_path, monkeypatch):
-    from test_native_packet_transport import production_transport_source
+def test_retail_portrait_panel_draws(tmp_path, monkeypatch):
 
     prepared, generated = os.environ.get('AT1_WIDE_GENERATED'), os.environ.get('AT1_GENERATED')
     elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
@@ -79,9 +78,10 @@ def test_retail_portrait_panel_packets(tmp_path, monkeypatch):
     wide.elf_binding(elf)
     wide.sites(files)
     transformed, _ = wide.composition_transform(files, apply=True)
-    assert wide.composition_original('unit_0005.cpp', transformed['unit_0005.cpp'].decode()).encode() == files['unit_0005.cpp']
+    import instrument_screen_ui_units as native
+    transformed = {name:native.instrument_unit(name,value.decode(),elf.read_bytes()).encode()
+                   if name in native.SPANS else value for name,value in (files | transformed).items()}
     ranges = {
-        '0001': [(0x10694c,0x106a0c)], # the original capacity-triggered bank rotation
         '0004': [(0x1138b4,0x11395c), (0x11399c,0x113ae4), (0x113e98,0x113f54)],
         '0005': [(0x11449c,0x114a90),(0x1163b0,0x116420),(0x116588,0x1167fc)],
         '0006': [(0x118b58,0x118b98),(0x118fe0,0x119088)],
@@ -116,10 +116,8 @@ def test_retail_portrait_panel_packets(tmp_path, monkeypatch):
                                 '    if(c.pc==0x116710u) goto L_00116710;\n'
                                 '    if(c.pc==0x118b58u) return unit_0006(c,43u,depth);\n'
                                 '    ps2::bad("foreign sprite dispatch");')
-            for kind in (0, 3):
-                hook = f'{wide.SESSION}.portrait_packet_store(c, {kind}u);'
-                assert body.count(hook) == 1
-                body = body.replace(hook, f'fixture_writer(c, {kind}u);')
+            body=re.sub(r'ps2::at1_widescreen::session\(\)\.screen_draw\(c,([^\n]*?),([03])u,draw\);',
+                        r'fixture_writer(c,\1,\2u,draw);',body)
         if unit in ('0022', '0033'):
             # Terminate only at the real root's return (or after its loop).
             end = spans[-1][1]
@@ -133,26 +131,13 @@ def test_retail_portrait_panel_packets(tmp_path, monkeypatch):
                    + f'default:ps2::bad("unselected {unit} entry");}}\n' + body
                    + '\nps2::bad("slice fallthrough");\n'
                    + ''.join(f'{label}:ps2::bad("unselected edge {label}");\n' for label in sorted(traps)) + '}\n')
-    (tmp_path/'portrait_packet_aot.inc').write_text(''.join(out))
-    transport = production_transport_source()
-    marker = 'writes.emplace_back(reg,reg==15?0:value);'
-    assert transport.count(marker) == 1
-    transport = transport.replace('void write(unsigned reg,std::uint64_t value){',
-                                  'unsigned portrait_kicks;\nvoid write(unsigned reg,std::uint64_t value){',1)
-    transport = transport.replace(marker, marker + '''
-  if(reg==5 && g_state.count==1 && (g_state.prim&7u)==6u){
-    const auto *p=at1::hud_packets::active_portrait;
-    if(p && (p->second.actual!=value || at1::hud_packets::active))
-        throw std::runtime_error("portrait scope escaped to HUD or wrong kick");
-    ++portrait_kicks;
-  }''', 1)
-    (tmp_path/'native_packet_transport_runtime.hpp').write_text(transport)
-    binary = tmp_path/'portrait-packets'
+    (tmp_path/'portrait_screen_aot.inc').write_text(''.join(out))
+    binary = tmp_path/'portrait-draws'
     subprocess.run([os.environ.get('CXX','g++'), '-std=c++20', '-mavx2', '-O1', '-g', '-DPS2_GPU',
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie', '-Wno-attributes',
                     '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
-                    *['-I'+str(p) for p in (tmp_path, ROOT/'native', RT/'include', RT/'src', RT.parent/'engine/include')],
-                    str(ROOT/'tests/ui/native_portrait_panel_packets.cpp'), str(ROOT/'native/at1_widescreen.cpp'),
+                    *['-I'+str(p) for p in (tmp_path, ROOT/'native', RT/'include', RT/'src', RT.parent/'engine/include',RT.parent/'host')],
+                    str(ROOT/'tests/ui/native_portrait_panel_draws.cpp'), str(ROOT/'native/at1_widescreen.cpp'),str(ROOT/'native/at1_texture_labels.cpp'),str(ROOT/'native/at1_system_menu.cpp'),str(ROOT/'native/at1_text_overlay.cpp'),
                     '-o', str(binary)], check=True, timeout=110)
     subprocess.run([str(binary),str(elf)], check=True, timeout=30,
                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))

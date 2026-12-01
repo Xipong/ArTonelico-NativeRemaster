@@ -11,6 +11,7 @@ spec=importlib.util.spec_from_file_location('probe_portable',TOOLS/'probe_portab
 module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 
 BASE='[ee] halted: frame limit reached\n[ee] stopped after 1200 frames\n[pace] 1077 new pictures; held 0 times (pace: off)\n'
+NATIVE='[window] presenting through the native HAL renderer\n'
 
 
 @pytest.mark.parametrize('stdout,stderr,retried', [
@@ -169,7 +170,7 @@ def test_bundled_probe_requires_layout_not_pak(tmp_path):
 
 
 def test_picture_cadence_disabled_does_not_mean_clock_limiter_disabled():
-    assert module.accepted({'child_exit_code':0,'timed_out':False}, {'ok':True,'launched':True,'child_exit_code':0},BASE+'[window] presenting through WebGPU\n',1200,True,0)
+    assert module.accepted({'child_exit_code':0,'timed_out':False}, {'ok':True,'launched':True,'child_exit_code':0},BASE+NATIVE,1200,True,0)
 
 
 @pytest.mark.parametrize('stats,expected',[
@@ -179,7 +180,7 @@ def test_picture_cadence_disabled_does_not_mean_clock_limiter_disabled():
  ('[window-stats] ee=1200 presents=100 failed=1100 capped=0',False),
 ])
 def test_bundled_native_run_requires_actual_presents_not_only_initial_backend_marker(stats,expected):
-    text=BASE+'[window] presenting through WebGPU\n'+stats+'\n'
+    text=BASE+NATIVE+stats+'\n'
     assert module.accepted({'child_exit_code':0,'timed_out':False},
         {'ok':True,'launched':True,'child_exit_code':0},text,1200,True,0,
         presentation_required=True) is expected
@@ -202,20 +203,18 @@ def test_deadline_stats_do_not_replace_completed_present_statistics():
     assert module.presentation_deadline(base+row.replace('240','241')) is None
     assert module.presentation_deadline(base+row.replace('0.105','1.105')) is None
 
-@pytest.mark.parametrize('backend,expected',[('WebGPU',True),('SDL',False),('standalone PCSX2 GS',False)])
+@pytest.mark.parametrize('backend,expected',[
+    ('the native HAL renderer', True), ('the native WebGPU renderer', False),
+    ('WebGPU', False), ('SDL', False), ('standalone PCSX2 GS', False)])
 def test_native_public_entrypoint_must_execute_native_gpu_owner(backend,expected):
     assert module.accepted({'child_exit_code':0,'timed_out':False}, {'ok':True,'launched':True,'child_exit_code':0},
                           BASE+f'[window] presenting through {backend}\n',1200,True,0) is expected
 
 
-def test_current_native_webgpu_log_marker_is_accepted():
-    assert module.accepted({'child_exit_code':0,'timed_out':False}, {'ok':True,'launched':True,'child_exit_code':0},
-                           BASE+'[window] presenting through the native WebGPU renderer\n',1200,True,0)
-
 @pytest.mark.parametrize('extra', ['[pace] PS2_NO_LIMIT is set: the game runs with no speed limit\n',
  '[ee] halted: missing code\n','[sys] unhandled syscall\n','[at1-text] configured V2\n'])
 def test_production_limits_and_failed_native_execution_are_not_hidden(extra):
-    assert not module.accepted({'child_exit_code':0,'timed_out':False}, {'ok':True,'launched':True,'child_exit_code':0},BASE+extra,1200,True,0)
+    assert not module.accepted({'child_exit_code':0,'timed_out':False}, {'ok':True,'launched':True,'child_exit_code':0},BASE+NATIVE+extra,1200,True,0)
 
 @pytest.mark.parametrize('frames,image,transport,private,public',[
  (1199,True,0,{'child_exit_code':0},{'ok':True,'launched':True,'child_exit_code':0}),
@@ -225,13 +224,13 @@ def test_production_limits_and_failed_native_execution_are_not_hidden(extra):
  (1200,True,0,{'child_exit_code':0},{'ok':False,'launched':False,'child_exit_code':0}),
 ])
 def test_missing_capture_timeout_and_launcher_contracts(frames,image,transport,private,public):
-    assert not module.accepted(private,public,BASE,frames,image,transport)
+    assert not module.accepted(private,public,BASE+NATIVE,frames,image,transport)
 
 @pytest.mark.parametrize('configured,draw,metrics,refusals,expected',[
  (True,3,12,0,True),(False,3,12,0,False),(True,0,12,0,False),
  (True,3,0,0,False),(True,3,12,1,False)])
 def test_ru_public_entrypoint_requires_observed_translated_ui(configured,draw,metrics,refusals,expected):
-    text=BASE+'[window] presenting through WebGPU\n'
+    text=BASE+NATIVE
     if configured:text+='[at1-text] configured source-bound mode=present\n'
     text+=f'[at1-ui] targets=263 unique_seen=2 draw={draw} metrics={metrics} refusals={refusals}\n'
     assert module.accepted({'child_exit_code':0,'timed_out':False},
@@ -241,16 +240,19 @@ def test_ru_public_entrypoint_requires_observed_translated_ui(configured,draw,me
 def test_present_capture_requires_matching_source_token_and_drawable(tmp_path):
     target = tmp_path/'present_00120.ppm'
     rgb = bytes(range(18))
-    data = b'P6\n# native-wgpu-drawable source_frame=120 gs=640x448 viewport=1,0,2,2 blit_flags=0xC0000004\n3 2\n255\n'+rgb
+    data = b'P6\n# native-wgpu-drawable source_frame=120 source=640x448 viewport=1,0,2,2 blit_flags=0xC0000004\n3 2\n255\n'+rgb
     target.write_bytes(data)
     assert module.present_capture_info(target, 120) == {
-        'source_frame':120, 'gs':[640,448], 'viewport':[1,0,2,2], 'size':[3,2], 'blit_flags':'0xc0000004'}
+        'source_frame':120, 'source_size':[640,448], 'viewport':[1,0,2,2], 'size':[3,2], 'blit_flags':'0xc0000004'}
     with pytest.raises(ValueError):
         module.present_capture_info(target, 121)
     target.write_bytes(target.read_bytes().replace(b'viewport=1,0,2,2', b'viewport=2,0,2,2'))
     with pytest.raises(ValueError):
         module.present_capture_info(target, 120)
     target.write_bytes(data.replace(b'0xC0000004', b'0x1C0000004'))
+    with pytest.raises(ValueError, match='invalid native drawable header'):
+        module.present_capture_info(target, 120)
+    target.write_bytes(data.replace(b'source=640x448', b'gs=640x448'))
     with pytest.raises(ValueError, match='invalid native drawable header'):
         module.present_capture_info(target, 120)
 
@@ -314,7 +316,7 @@ def public_probe(tmp_path, monkeypatch):
             assert frame_arg is not None
             stop = frame_arg[1]
             text = (BASE.replace('stopped after 1200 frames', f'stopped after {stop} frames')
-                    +'[window] presenting through the native WebGPU renderer\n'
+                    +NATIVE+
                     '[window-stats] ee=1200 presents=600 failed=600 capped=600\n'
                     '[gpu] presenting with Fifo (the surface offers Fifo, Immediate), frame latency 2\n'
                     f'[disc] {source}/disc.at1layout: 118 installed files, 1847248 compatibility sectors\n')
@@ -342,7 +344,7 @@ def public_probe(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize('bound,ok', [('7980:8020', True), ('7980:8100', False), ('8000:9999', False), (None, True)])
 def test_encounter_diagnostic_in_owned_windows_environment(public_probe, monkeypatch, bound, ok):
-    name = 'AT1_QA_ENCOUNTER_KICKS'
+    name = 'AT1_QA_ENCOUNTER_SOURCE'
     if bound is None:
         monkeypatch.delenv(name, raising=False)
     else:

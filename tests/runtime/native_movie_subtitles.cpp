@@ -4,7 +4,7 @@
 #include <cstdio>
 #include <vector>
 
-namespace subtitles = ps2::gs::at1_fmv::subtitles;
+namespace subtitles = ps2::renderer::at1_fmv::subtitles;
 
 int main() {
     // The movie draw counter can repeat while the decoded stream clock moves.

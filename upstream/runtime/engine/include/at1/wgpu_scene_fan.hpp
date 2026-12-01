@@ -16,7 +16,7 @@ struct Pair {
 
 enum class Use : std::uint8_t {
     native_depth_test, native_color_copy, native_depth_copy, native_seal,
-    packed_color, packed_depth, unresolved,
+    unresolved,
 };
 struct Reader {
     std::uint64_t order{};
@@ -29,8 +29,8 @@ struct Closure {
     std::uint64_t writes{}; // renderer's closure revision at this boundary
     // Complete ordered list of target-dependent operations in this owned
     // generation, including selection at seal; omissions are not a proof.
-    // Packed GS reads/aliases, possible fallback and unresolved writes must
-    // be supplied as such. Only the render owner can construct this list.
+    // Unknown writes invalidate the closure. Only the render owner can
+    // construct this list.
     std::span<const Reader> following;
 };
 

@@ -28,12 +28,12 @@ Start-Process .\ArTonelico.exe -Wait -PassThru -ArgumentList '--no-hd','--user-d
 
 Use the existing source checkout's `tools/summarize_pc_scene_audit.py` with the
 launcher's log, matching range and `--require-complete`. The route audit
-distinguishes native scene from GS compute, not which rendering producer ran.
+records `native` and `source-import` selection with the actual fitted rectangle.
 Check the actual drawable PPM for art, positions and crop. For a HUD producer
-change additionally verify the original family's packet builder no longer ran
-(using that change's owner-specific counter or exact trace). Run the no-change
+change additionally verify its source owner submitted the expected native draw
+(using that owner's receipt or exact trace). Run the no-change
 4:3 control separately. If a requested drawable was never presented, no PPM
-is written; a raw GS snapshot is not a substitute.
+is written.
 
 ### Triage short visual regressions
 
@@ -46,10 +46,10 @@ or locale textures; compare lossless crops at the same pixel coordinates.
 
 | Visible symptom | First evidence to collect |
 | --- | --- |
-| Entire battle map flashes or narrows | Match the fitted rectangle and bank to the presented source. A missing source, an authored flash and a switch to GS are distinct. See [scanout ownership](../rendering/scene/native-scanout-census.md). |
+| Entire battle map flashes or narrows | Match the fitted rectangle and ColorId to the presented source. Distinguish a missing source from an authored flash or wrong selection. See [scanout ownership](../rendering/scene/native-scanout-census.md). |
 | A floor, pipe, character layer or side area alone disappears | Check its authored geometry, material identity, and lifetime in the previous and next source. A full-width PC frame can still lack one layer. For arena layers see [the original writer boundary](../rendering/widescreen/native-scene-side-clip.md). |
 | A splash shows a square, or one texture is unusually blurry | Compare decoded source color **and alpha**, the artist's intended edge, UV/atlas bounds and the effective sampler/blend in the actual draw. Check another consumer of the same material contract before changing it. |
-| A label or speaker name jumps or changes face for a frame | Bind the affected rectangle to its actual title, name or dialogue owner. Count live native draws and old glyphs separately; successful text commit alone doesn't prove the player saw it. See [native UI typography](../ui/typography/native-ui-text-consumer.md). |
+| A label or speaker name jumps or changes face for a frame | Bind the affected rectangle to its actual title, name or dialogue owner. Correlate native draw and text commit with the presented source. See [native UI typography](../ui/typography/native-ui-text-consumer.md). |
 | The encounter HUD blinks, doubles or jumps at battle entry | Match the source ID, window receipt and captured drawable over several adjacent sources. Check the frame and fill as one authored group. See [native window HUD](../rendering/widescreen/native-window-hud.md). |
 | Portraits move to the sides while a dialogue box stays centered | Capture Shurelia and Lyner in `Event/1.evd`, dialogue 49 and 50. Check both sides at 16:9 and 125%, using the same presented source for the portraits, frame, name, ink and tail. See [portrait ownership](../rendering/widescreen/native-portrait-panel.md). |
 | Camera is too close | Identify the exact scene and whether it is free field play or an authored cut. Compare JP framing; change the camera owner before projection, not the final image. Check picking, clipping and the next cut. |
@@ -57,7 +57,7 @@ or locale textures; compare lossless crops at the same pixel coordinates.
 A native migration is done only when the ordinary PLAYER submits the new
 owned draw and the corresponding old raster no longer executes. Keep control
 animation, order and the remaining consumers' data correct; an image with
-`route=pc` does not in itself prove legacy retirement.
+`route=native` does not in itself prove source ownership or complete geometry.
 
 ## Timing in a separate run
 
@@ -239,7 +239,7 @@ and `scene-exact-z-copy` counters exclude all World copies.
 
 An optional startup `AT1_RENDER_WARM_KEYS` comma-separated list of up to
 32 entries isolates a PSO cold miss from ongoing work. Bare decimal or hex
-keys select the GS cache. For World, pair the key with its recorded path,
+keys select the screen cache, also named explicitly with `screen:`. For World, pair the key with its recorded path,
 for example `field:0x30017a03`.
 Keep ordinary cold and warmed traces separate.
 

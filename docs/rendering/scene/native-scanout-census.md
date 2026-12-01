@@ -2,7 +2,7 @@
 
 ## Владение и порядок
 
-`post_present` фиксирует source frame и aspect. `gs::present` передаёт
+`post_present` фиксирует source frame и aspect. `renderer::present` передаёт
 именованный ColorId в `DisplaySource`. `gpu::seal_pc_scene` вызывает
 `hw::scene_picture`, затем удерживает его immutable texture через
 `scene_seal_texture`. Изображение выбирается после предшествующих writers
@@ -13,9 +13,8 @@
 создаёт отдельную version. Alias определяется явной identity ресурса;
 равенство FRAME/TEX0 адресов не даёт прав читать чужой цвет.
 
-`SceneDisplay` содержит ColorId, логические размеры, source frame,
-смещение, field и overlay признаки. Физических баз памяти, pitch,
-признаков прежнего растра и movie-specific target в нём нет.
+`SceneDisplay` содержит ColorId, логические размеры и source frame.
+Дисплей выбирается по явному владельцу цвета.
 
 `encode_picture`, UI, capture и pointer получают тот же source token и
 фактический fitted viewport. `present_again` повторяет blit удержанного

@@ -124,7 +124,7 @@ void Runtime::on_frame_submitted(std::uint64_t frame) {
 }
 bool Runtime::on_frame_presented(std::uint64_t frame, bool success, std::uint32_t timeline) {
     std::lock_guard lock(mutex_);
-    // FIFO GS queue supplies monotonic IDs. A duplicate/out-of-order completion
+    // FIFO native queue supplies monotonic IDs. A duplicate/out-of-order completion
     // cannot resurrect or revoke a newer successful surface.
     if (timeline != timeline_ || frame <= last_presented_) return false;
     last_presented_ = frame;

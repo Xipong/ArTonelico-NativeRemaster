@@ -76,7 +76,7 @@ int main() {
     check(blend(0x80ffffff, 0x12408020) == 0x80ffffff);
     check(blend(0x40000000, 0x12ffffff) == 0x407f7f7f); // negative floor, not / truncation
     check(blend(0x40ffffff, 0x12000000) == 0x407f7f7f);
-    ps2::gs::State state{}; state.prmodecont = 1;
+    ps2::renderer::State state{};
     constexpr std::uint64_t color_resource = 101, depth_resource = 102;
     state.ctx[0].native_color = color_resource;
     state.ctx[0].native_depth = depth_resource;
@@ -84,20 +84,20 @@ int main() {
     state.ctx[0].native_height = 448;
     state.ctx[0].xyoffset = (1728 * 16ull) | ((1824 * 16ull) << 32);
     state.ctx[0].scissor = 639ull << 16 | 319ull << 48;
-    ps2::gs::gpu::native_ui_bridge::Target target;
-    const auto target_values = [](const ps2::gs::gpu::native_ui_bridge::Target &value) {
+    ps2::renderer::gpu::native_ui_bridge::Target target;
+    const auto target_values = [](const ps2::renderer::gpu::native_ui_bridge::Target &value) {
         return std::array<std::uint64_t, 9>{value.color_resource, value.depth_resource,
             value.width, value.height, value.left, value.top, value.right, value.bottom, value.psm};
     };
-    check(ps2::gs::gpu::native_ui_bridge::admit(state, canvas, target));
+    check(ps2::renderer::gpu::native_ui_bridge::admit(state, canvas, target));
     check(target.color_resource == color_resource && target.depth_resource == depth_resource);
     check(target.width == 640 && target.height == 448 && target.left == 0 && target.top == 0 &&
           target.right == 639 && target.bottom == 319);
-    check(target.psm == ps2::gs::PSMCT32);
+    check(target.psm == ps2::renderer::PSMCT32);
     check(target_x(canvas) == 179 && target_width(canvas) == 432);
     state.ctx[0].frame |= 1ull << 24;
-    check(ps2::gs::gpu::native_ui_bridge::admit(state, canvas, target));
-    check(target.psm == ps2::gs::PSMCT24 && target.color_resource == color_resource &&
+    check(ps2::renderer::gpu::native_ui_bridge::admit(state, canvas, target));
+    check(target.psm == ps2::renderer::PSMCT24 && target.color_resource == color_resource &&
           target.depth_resource == depth_resource && target.width == 640 && target.height == 448);
     state.ctx[0].frame &= ~(1ull << 24);
     for (unsigned kind = 0; kind < 13; ++kind) {
@@ -115,10 +115,10 @@ int main() {
         if (kind == 10) bad.ctx[0].native_width = 0;
         if (kind == 11) bad.ctx[0].native_height = 0;
         if (kind == 12) bad.ctx[0].native_height = canvas.y + canvas.height - 1;
-        target = {1, 2, 3, 4, 5, 6, 7, 8, ps2::gs::PSMCT24};
+        target = {1, 2, 3, 4, 5, 6, 7, 8, ps2::renderer::PSMCT24};
         const auto before = target_values(target);
         const char *reason=nullptr;
-        check(!ps2::gs::gpu::native_ui_bridge::admit(bad, picture, target,&reason));
+        check(!ps2::renderer::gpu::native_ui_bridge::admit(bad, picture, target,&reason));
         const char *expected[]={"framebuffer-format","framebuffer-write-mask","scanline-mask","coordinate-origin",
             "missing-native-surface","surface-bounds","opacity-domain","invalid-canvas","empty-scissor",
             "invalid-canvas","missing-native-surface","missing-native-surface","surface-bounds"};
@@ -132,23 +132,21 @@ int main() {
     state.ctx[1].native_color = 201;
     state.ctx[1].native_depth = 202;
     state.prim = 1 << 9;
-    check(ps2::gs::gpu::native_ui_bridge::admit(state, canvas, target));
+    check(ps2::renderer::gpu::native_ui_bridge::admit(state, canvas, target));
     check(target.color_resource == color_resource && target.depth_resource == depth_resource);
     state.ctx[0] = {};
-    check(!ps2::gs::gpu::native_ui_bridge::admit(state, canvas, target));
-    state.ctx[0] = source_context; state.prmodecont = 0; state.prmode = 1 << 9;
-    check(!ps2::gs::gpu::native_ui_bridge::admit(state, canvas, target));
-    state.prmodecont = 1;
+    check(!ps2::renderer::gpu::native_ui_bridge::admit(state, canvas, target));
+    state.ctx[0] = source_context;
     for (unsigned density : {1u, 2u, 4u}) {
         Canvas dense{0, 0, 432, 268, std::vector<std::uint32_t>(432 * 268 * density * density), density};
         check(valid(dense)); // PC page keeps its existing logical area/density
-        check(ps2::gs::gpu::native_ui_bridge::admit(state, dense, target));
+        check(ps2::renderer::gpu::native_ui_bridge::admit(state, dense, target));
         check(at1::text_renderer::paint(quads, 64, dense));
         check(dense.rgba[(6 * density) * (432 * density) + 13 * density] == 0x40ffffff);
         const auto saved = dense.rgba;
         check(!at1::text_renderer::paint(invalid, 64, dense) && dense.rgba == saved);
         dense.rgba.back() = 0x81000000;
-        check(!ps2::gs::gpu::native_ui_bridge::admit(state, dense, target));
+        check(!ps2::renderer::gpu::native_ui_bridge::admit(state, dense, target));
         dense.rgba.back() = 0;
         dense.rgba.pop_back(); check(!valid(dense));
         dense.rgba.push_back(0); dense.rgba.push_back(0); check(!valid(dense));
@@ -158,7 +156,7 @@ int main() {
         const auto pixels = bad.rgba;
         check(!valid(bad));
         check(!at1::text_renderer::paint(quads, 128, bad) && bad.rgba == pixels);
-        check(!ps2::gs::gpu::native_ui_bridge::admit(state, bad, target));
+        check(!ps2::renderer::gpu::native_ui_bridge::admit(state, bad, target));
     }
     for (unsigned axis = 0; axis < 4; ++axis) {
         Canvas bad{0, 0, 1, 1, {0}};
@@ -172,8 +170,8 @@ int main() {
     for (unsigned density : {1u, 2u, 4u}) {
         Canvas full{0,0,640,448,std::vector<std::uint32_t>(640*448*density*density),density};
         full.rgba.back()=0x80ffffff;
-        check(valid(full) && ps2::gs::gpu::native_ui_bridge::admit(state,full,target));
-        const auto rect=ps2::gs::gpu::native_ui_bridge::write_rect(target,full);
+        check(valid(full) && ps2::renderer::gpu::native_ui_bridge::admit(state,full,target));
+        const auto rect=ps2::renderer::gpu::native_ui_bridge::write_rect(target,full);
         check(rect.left==0 && rect.top==0 && rect.right==639 && rect.bottom==447);
         full.rgba.pop_back();check(!valid(full));
     }

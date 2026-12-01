@@ -4,12 +4,12 @@
 #include "at1_native_ui_bridge.hpp"
 #include "at1_battle_glyphs.hpp"
 #include "at1_battle_text.hpp"
-#include "at1_hud_packets.hpp"
+#include "at1_hud_source.hpp"
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
 
-namespace ps2::gs::gpu {
+namespace ps2::renderer::gpu {
 namespace battle_numbers=at1::battle_numbers;
 unsigned commits=0;
 bool accepting=true;
@@ -30,8 +30,8 @@ bool draw_native_ui(const State &s,const at1::native_ui::Canvas &c,const char **
 }
 
 namespace fixture {
-using namespace ps2::gs;
-using namespace ps2::gs::gpu;
+using namespace ps2::renderer;
+using namespace ps2::renderer::gpu;
 namespace n=at1::battle_numbers;
 unsigned checks=0;
 void check(bool ok,const char *why){++checks;if(!ok)throw std::runtime_error(why);}
@@ -84,7 +84,7 @@ n::Draw draw(std::shared_ptr<const at1::resources::SourceCatalog> owner,bool bur
     return result;
 }
 State state() {
-    State s{};s.prmodecont=1;s.colclamp=1;
+    State s{};s.colclamp=1;
     auto &c=s.ctx[0];c.frame=10ull<<16|1ull<<24;c.xyoffset=1728*16ull|(1824*16ull<<32);
     c.native_color=0xbadc001;c.native_depth=0xbadd001;c.native_width=640;c.native_height=448;
     c.scissor=639ull<<16|447ull<<48;c.alpha=0x44;c.zbuf=1ull<<32;c.test=0x30000;
@@ -94,7 +94,7 @@ State state() {
 
 int main() try {
     using namespace fixture;
-    at1::hud_packets::enabled=true;at1::hud_packets::epoch=7;
+    at1::hud_source::enabled=true;at1::hud_source::epoch=7;
     auto catalog=source();auto good=draw(catalog);auto s=state();
     check(battle_numbers_bridge::valid(good),"typed source contract");
     const auto refusal=[&](const n::Draw &d,const State &st) {
@@ -130,8 +130,8 @@ int main() try {
     reject_state([](auto &v){v.ctx[0].native_height=0;});
     reject_state([](auto &v){v.ctx[0].native_width=180;});
     reject_state([](auto &v){v.ctx[0].native_height=53;});
-    at1::hud_packets::Pair pending{};
-    at1::hud_packets::active=&pending;refusal(good,s);at1::hud_packets::active=nullptr;
+    at1::hud_source::Pair pending{};
+    at1::hud_source::active=&pending;refusal(good,s);at1::hud_source::active=nullptr;
     const auto reject_source=[&](auto change) {
         auto invalid=source();change(*invalid);
         auto bad=draw(invalid);refusal(bad,s);
@@ -144,7 +144,7 @@ int main() try {
     accepting=false;refusal(good,s);accepting=true;
     check(draw_battle_numbers(s,good),"valid native HP/MP refused");
     check(owned.x==100 && owned.y==40 && owned.width==81 && owned.height==14,"native HP/MP geometry");
-    check(owned.rgba.size()==81*14 && owned.textured_state && !owned.wide_origin,"owned numeric canvas");
+    check(owned.rgba.size()==81*14 && bool(owned.source_paint) && !owned.wide_origin,"owned numeric canvas");
     check(committed_target.color_resource==s.ctx[0].native_color &&
           committed_target.depth_resource==s.ctx[0].native_depth &&
           committed_target.width==640 && committed_target.height==448,"explicit native surface owner");
@@ -160,10 +160,10 @@ int main() try {
     check(owned.rgba[46]==atlas_pixel(202,58) && owned.rgba[54]==atlas_pixel(237,58) &&
           owned.rgba[63]==atlas_pixel(192,58) && owned.rgba[72]==atlas_pixel(183,71),"maximum digits use owned atlas");
     const auto original_pixels=owned.rgba;
-    check(owned.texture_tail.rgbaq==0xffffffff80808080ull,"opaque numeric RGBAQ sign extension");
+    check(owned.source_paint->opacity==128,"opaque numeric source opacity");
     auto faded=good;
     for(auto &run:faded.runs)run.rgbaq=run.numeric?0x60808080ull:0x3f80000060808080ull;
-    check(draw_battle_numbers(s,faded) && owned.texture_tail.rgbaq==0x60808080ull,"faded numeric RGBAQ upper half");
+    check(draw_battle_numbers(s,faded) && owned.source_paint->opacity==96,"faded numeric source opacity");
     check(std::all_of(owned.rgba.begin(),owned.rgba.end(),[](auto p){return (p>>24)<=96;}),"native fade opacity changed");
     check(owned.rgba[0]==((original_pixels[0]&0xffffffu)|(((original_pixels[0]>>24)*96/128)<<24)),"native fade sample");
     faded.runs[0].rgbaq|=0xffffffff00000000ull;

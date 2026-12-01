@@ -17,10 +17,9 @@ constexpr std::uint64_t texture=0x20059705dd30b740;
 std::uint64_t frame=42;
 std::uint64_t frame_count(){return frame;}
 std::uint32_t observed_cos{};
-unsigned material_calls{},texture_calls{},palette_calls{},flushes{},submissions{},retirements{};
-bool yielding_flush{},advance_palette_request_on_flush{};
+unsigned material_calls{},texture_calls{},palette_calls{},flushes{},submissions{},retirements{},terminal_materials{};
+bool native_case{},yielding_palette{},advance_palette_request{};
 world::WorldDraw submitted;
-world::MaterialTail inherited;
 void raw_particle(Cpu &,unsigned);
 void native_particle(Cpu &,unsigned,unsigned);
 void project_particle(Cpu &);
@@ -35,17 +34,21 @@ void unit_0003(Cpu &c,unsigned entry,unsigned) {
     else if(entry==175 || entry==92)++texture_calls;
     else if(entry==108){++palette_calls;st16(table+306,ld16(table+304));}
     else assert(false);
-    // Opaque original material/texture callback work remains ordered before
-    // the world reference; its bytes are not interpreted by the source owner.
-    const auto writer=context;
-    const auto at=ld32(writer);st64(at,0x123456789abcdef0);st64(at+8,entry);
-    st32(writer,at+16);st32(writer+48,ld32(writer+48)+1);
+    if(!native_case) {
+        // Only the independently executed original writer uses this output.
+        const auto writer=context;
+        const auto at=ld32(writer);st64(at,0x123456789abcdef0);st64(at+8,entry);
+        st32(writer,at+16);st32(writer+48,ld32(writer+48)+1);
+    }
+    if(entry==108 && native_case && yielding_palette) {
+        if(advance_palette_request)st16(table+304,ld16(table+304)+1);
+        yielding_palette=false;c.pc=0x10cd80;return;
+    }
     c.pc=c.r[31].w[0];
 }
 void unit_0001(Cpu &c,unsigned entry,unsigned) {
+    if(native_case)throw std::runtime_error("native particle entered retired packet transport");
     assert(entry==259);++flushes;
-    if(yielding_flush){c.pc=0x10694c;return;}
-    if(advance_palette_request_on_flush)st16(table+304,ld16(table+304)+1);
     st32(context,ld32(context+4));st32(context+48,0);c.pc=c.r[31].w[0];
 }
 void dispatch(Cpu &c,unsigned,unsigned depth){assert(c.pc==0x10694c);unit_0001(c,259,depth);}
@@ -101,7 +104,7 @@ static Cpu draw_cpu() {
 }
 static void reset_writer() {
     std::fill_n(g_spr,kScratchpadSize,0xcd);st32(context,packet);st32(context+4,packet);st32(context+48,0);
-    st32(0xc26520+44,127);material_calls=texture_calls=palette_calls=flushes=submissions=0;
+    st32(0xc26520+44,127);material_calls=texture_calls=palette_calls=flushes=submissions=terminal_materials=0;
 }
 
 int main(int argc,char **argv){try {
@@ -110,7 +113,7 @@ int main(int argc,char **argv){try {
     at1_geometry::world_submit.store(+[](Cpu &,unsigned writer,const world::WorldDraw &draw){
         check(writer==context && ld32(writer)==ld32(writer+4));check(world::valid(draw));submitted=draw;++submissions;return true;
     });
-    at1_geometry::world_material.store(+[](Cpu &,unsigned writer,const world::MaterialTail &tail){check(writer==context);inherited=tail;return true;});
+    at1_geometry::world_material.store(+[](Cpu &,unsigned writer,const world::WorldMaterial &){check(writer==context);++terminal_materials;return true;});
     at1_geometry::world_retire.store(+[](unsigned address,unsigned bytes){check(address==actor && bytes==192);++retirements;});
     st32(metadata,counter);st32(metadata+4,actor);st32(metadata+8,1);st32(metadata+12,0);st32(counter,30);
     st16(actor+8,image);st8(actor+12,3);st16(actor+10,1);st32(actor+4,11);
@@ -120,25 +123,24 @@ int main(int argc,char **argv){try {
     const auto native_draw=[&](bool yield=false) {
         const auto tex0=ld64(table+32);
         const auto palette_count=unsigned(ld16(table+16)!=0),palette_bank=unsigned(ld16(table+304));
-        reset_writer();yielding_flush=yield;auto c=draw_cpu();native_particle(c,128,0);
+        reset_writer();native_case=true;yielding_palette=yield;auto c=draw_cpu();native_particle(c,128,0);
         if(yield) {
-            check(c.pc==0x10694c && submissions==0);
+            check(c.pc==0x10cd80 && submissions==0);
             // The whole native pending owner is dropped by a state load. Guest
             // stack phase + retained simulation position must be sufficient.
             const auto retained=binding::retained_position(actor);
-            world::world_epoch.fetch_add(1);yielding_flush=false;unit_0001(c,259,0);
-            native_particle(c,138,0);check(submitted.source.anchor==retained);
+            world::world_epoch.fetch_add(1);c.pc=c.r[31].w[0];
+            native_particle(c,137,0);check(submitted.source.anchor==retained);
         }
         check(c.pc==0x12f950 && c.r[29].w[0]==stack && c.r[16].w[0]==actor && c.r[17].w[0]==context);
-        check(submissions==1 && material_calls==1 && texture_calls==1 && palette_calls==palette_count && flushes>=1);
-        check(std::all_of(g_spr+48,g_spr+kScratchpadSize,[](auto b){return b==0xcd;}));
-        check(submitted.tex0==tex0 && !(inherited.mask&world::material_tex0) && inherited.prim==submitted.prim);
+        check(submissions==1 && material_calls==1 && texture_calls==1 && palette_calls==palette_count && !flushes && !terminal_materials);
+        check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xcd;}));
+        check((*submitted.tex0&world::material_texture_fields)==(tex0&world::material_texture_fields));
         check(submitted.image_source==(world::ImageSource{table,0,0}));
         const world::PaletteSource palette=palette_count ? world::PaletteSource{
             {table,1,palette_bank},0,256,0,0,world::PaletteSource::Order::index8} : world::PaletteSource{};
         check(submitted.palette_source==palette);
-        check(inherited.rgbaq==(std::uint64_t{fp::kOne}<<32|submitted.tint));
-        check(inherited.uv==((ld32(actor+104)&0x3fffu)|(std::uint64_t(ld32(actor+108)&0x3fffu)<<16)));
+        check(submitted.prim==(submitted.geometry->count==2 ? 0x176u : 0x174u));
         return submitted;
     };
     std::shared_ptr<const world::WorldGeometry> strip,rectangle;
@@ -156,12 +158,20 @@ int main(int argc,char **argv){try {
         source_tick(mode==1,mode==2);
         const auto source_position=binding::retained_position(actor);
         const std::array<unsigned,4> old_center{ld32(actor+176),ld32(actor+180),ld32(actor+184),ld32(actor+188)};
-        reset_writer();observed_cos=fp::kOne;auto raw=draw_cpu();raw_particle(raw,0);
+        reset_writer();native_case=false;observed_cos=fp::kOne;auto raw=draw_cpu();raw_particle(raw,0);
         check(raw.pc==0x12f950 && material_calls==1 && texture_calls==1 && palette_calls==1);
         const auto legacy_cos=observed_cos;
         const unsigned qwc=angle==0 ? 7 : 11;const auto start=ld32(context)-qwc*16;
         check(((ld64(start)>>47)&2047u)==(angle==0 ? 0x176u : 0x174u));
+        std::uint32_t expected_color{};
+        for(unsigned i=0;i<4;++i)expected_color|=(ld32(start+32+4*i)&255u)<<(8*i);
+        const std::array<unsigned,2> first_uv{ld32(start+48),ld32(start+52)};
+        const std::array<unsigned,2> last_uv{ld32(start+(qwc-2)*16),ld32(start+4+(qwc-2)*16)};
         const auto value=native_draw(poses%5==0);
+        check(value.tint==expected_color);
+        check(value.uv_transform[2]==float(first_uv[0])/16.f && value.uv_transform[3]==float(first_uv[1])/16.f);
+        check(value.uv_transform[0]+value.uv_transform[2]==float(last_uv[0])/16.f &&
+              value.uv_transform[1]+value.uv_transform[3]==float(last_uv[1])/16.f);
         check(value.source.anchor==source_position && value.source.anchor[0]!=std::bit_cast<float>(ld32(actor+32)));
         check(std::bit_cast<unsigned>(value.particle.extent_rotation[2])==legacy_cos);
         check((std::array<unsigned,4>{ld32(actor+176),ld32(actor+180),ld32(actor+184),ld32(actor+188)})==old_center);
@@ -172,10 +182,10 @@ int main(int argc,char **argv){try {
         ++poses;
     }
     // Both the completed palette bank and image identity belong to this draw.
-    // A suspended display flush can already request the next bank, while
+    // A completed palette callback can already request the next bank, while
     // relocating TEX0 must not change the source object or an older draw.
-    st16(table+304,2);st16(table+306,1);advance_palette_request_on_flush=true;
-    const auto committed=native_draw(true);advance_palette_request_on_flush=false;
+    st16(table+304,2);st16(table+306,1);advance_palette_request=true;
+    const auto committed=native_draw(true);advance_palette_request=false;
     check(ld16(table+304)==3 && committed.palette_source.image.bank==2);
     st64(table+32,(texture&~(0x3fffull|(0x3fffull<<37)))|0x2340ull|(0x1980ull<<37));
     const auto relocated=native_draw();

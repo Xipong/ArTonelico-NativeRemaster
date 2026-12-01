@@ -66,14 +66,24 @@ inline bool source_matches(const Binding &binding) noexcept {
 // Reserved source descriptors are bound by their authenticated counter
 // author, never reconstructed from a framebuffer or texture address.
 inline bool texture_source_matches() noexcept {
-    constexpr unsigned first=0x10d1ec,bytes=0x1c8,expected=0x76fea735;
     constexpr auto proof=source_memory_revision::Proof::display_texture;
-    static_assert(source_memory_revision::covers_code(proof,first,bytes));
+    constexpr std::array<std::array<unsigned,3>,2> spans{{
+        {0x10d1ec,0x1c8,0x76fea735},{0x109f70,0xf4,0x89eeeb51}}};
+    static_assert([=] {
+        for(const auto &[first,bytes,hash]:spans) {
+            (void)hash;
+            if(!source_memory_revision::covers_code(proof,first,bytes))return false;
+        }
+        return true;
+    }());
     static source_memory_revision::CachedCheck check;
-    return check.matches(source_memory_revision::revision(PS2_RAM,proof),[] {
-        unsigned hash=2166136261u;
-        for(unsigned i=0;i<bytes;++i)hash=(hash^PS2_RAM[first+i])*16777619u;
-        return hash==expected;
+    return check.matches(source_memory_revision::revision(PS2_RAM,proof),[=] {
+        for(const auto &[first,bytes,expected]:spans) {
+            unsigned hash=2166136261u;
+            for(unsigned i=0;i<bytes;++i)hash=(hash^PS2_RAM[first+i])*16777619u;
+            if(hash!=expected)return false;
+        }
+        return true;
     });
 }
 inline model::SurfaceId texture_descriptor(unsigned index) noexcept {
@@ -82,6 +92,17 @@ inline model::SurfaceId texture_descriptor(unsigned index) noexcept {
        resources->epoch!=scene_source::world_epoch.load(std::memory_order_acquire) ||
        !texture_source_matches())return {};
     return owner.texture_color(index-2);
+}
+inline std::uint64_t texture_policy() {
+    const auto &resources=owner.current();
+    if(!texture_source_matches() || !resources ||
+       resources->epoch!=scene_source::world_epoch.load(std::memory_order_acquire) ||
+       resources->spec!=model::SurfaceSpec{640,448,model::ColorFormat::rgb8,model::DepthFormat::unsigned16})
+        throw std::runtime_error("Native display texture policy has no source owner");
+    // 10D238 supplies format 1 and 640x448 to 10D288. Its source sizing
+    // helper takes ceil(log2) for both axes: TW=10, TH=9, TCC=1, TFX=0.
+    // Address, buffer width and obsolete CLD bits do not cross this boundary.
+    return (1ull<<20)|(10ull<<26)|(9ull<<30)|(1ull<<34);
 }
 inline void bind_texture_descriptor(const Cpu &c) {
     const auto &resources=owner.current();

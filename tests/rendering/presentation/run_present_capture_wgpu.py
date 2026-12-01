@@ -25,7 +25,7 @@ def main():
     args = parser.parse_args()
     obj, out = (Path(os.environ[key]) for key in ('AGENT_OBJ_DIR', 'AGENT_OUT_DIR'))
     binary, fixture = obj / 'present-capture.exe', Path(__file__).with_name('present_capture_wgpu.cpp')
-    renderer = RUNTIME / 'src/gs/gpu'
+    renderer = RUNTIME / 'src/render/gpu'
     shader = renderer / 'blit.wgsl'
     private_launch = ROOT / 'tools/windows_private_launch.ps1'
     files = [renderer / name for name in ('gpu.cpp', 'present_capture.hpp', 'blit.wgsl')]
@@ -74,7 +74,7 @@ def main():
         path = run / 'present_00042.ppm'
         vp_width = height * 4 // 3
         vp_x = (width - vp_width) // 2
-        header = (f'P6\n# native-wgpu-drawable source_frame=42 gs=2560x1792 viewport={vp_x},0,{vp_width},{height} blit_flags=0x0\n'
+        header = (f'P6\n# native-wgpu-drawable source_frame=42 source=2560x1792 viewport={vp_x},0,{vp_width},{height} blit_flags=0x0\n'
                   f'{width} {height}\n255\n').encode()
         body = path.read_bytes()
         assert body.startswith(header)

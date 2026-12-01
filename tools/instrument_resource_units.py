@@ -17,8 +17,6 @@ import re
 import shutil
 import build_native_resources as resources
 import resource_profile as profiles
-import instrument_hse_owner_units as hse_owner
-import instrument_hse_dma_units as hse_dma
 import instrument_model_resource_units as model_resource
 import instrument_display_units as display_source
 import instrument_hip_texture_units as hip_textures
@@ -202,18 +200,21 @@ def instrument_scene_fade(source, image=None):
         raise ValueError('retail full-screen fade writer or flush continuation drift')
     if image is not None and image.read(0x58ddf0,16) != bytes.fromhex('018000000040233051f5ffffffffffff'):
         raise ValueError('retail full-screen fade source template drift')
-    # Attach provenance to the authored four QWs before the stock bank flush.
+    # Keep the source fade math and material setters. Resource owners already
+    # publish into the ordered native scene; no scratch cursor or drain remains.
+    start = source.index('    set32(c.r[15], ld32((c.r[16].w[0] + 48u)));',
+                         source.index('L_00131110:'))
     tail = '    c.r[4].d[0] = c.r[16].d[0] + 0ull;\n    set32(c.r[5], 0u + 1u);'
-    at = source.index(tail, source.index('L_00131180:'))
-    hook = (
-        '    if (ps2::gs::scene_fade::enabled()) {\n'
-        '        const auto addr=c.r[15].w[0]-ps2::gs::scene_fade::bytes;\n'
-        '        const auto sp=c.r[29].w[0];\n'
-        '        const bool new_game=sp<=kRamSize-112 && ld64(sp+72)==0x13120c && ld64(sp+96)==0x2cdd40;\n'
-        '        if (!new_game && addr>=kScratchpadBase && addr<=kScratchpadBase+kScratchpadSize-ps2::gs::scene_fade::bytes)\n'
-        '            ps2::gs::scene_fade::authored(addr, {PS2_SPR+(addr-kScratchpadBase),ps2::gs::scene_fade::bytes});\n'
-        '    }\n')
-    return '#include "at1_scene_fade.hpp"\n' + source[:at] + hook + source[at:]
+    end = source.index(tail, source.index('L_00131180:'))
+    replacement = (
+        '    c.budget -= 23;\n'
+        '    goto L_00131180;\n'
+        'L_00131158:\nL_00131164:\n'
+        '    throw std::runtime_error("Retired fade transport continuation");\n'
+        'L_00131180:\n'
+        '    ps2::screen_fade::publish(c);\n')
+    return '#include "at1_scene_fade.hpp"\n' + source[:start] + replacement + source[end:]
+
 
 
 def validate(files, elf):
@@ -225,7 +226,7 @@ def validate(files, elf):
     for pc, word in WORDS.items():
         if image.u32(pc)!=word:
             raise ValueError('resource ELF instruction binding')
-    if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings', b'at1_native_memory', b'at1_item_effects', b'at1_event_vm', b'at1_scene_registry', b'at1_scene_capture', b'at1_hse_owner_hooks', b'at1_hse_dma_hooks', b'at1_model_resource_hooks'))
+    if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings', b'at1_native_memory', b'at1_item_effects', b'at1_event_vm', b'at1_scene_registry', b'at1_scene_capture', b'at1_model_resource_hooks'))
                               for n,b in files.items() if n.endswith(('.cpp','.hpp'))):
         raise ValueError('already resource-instrumented')
     validate_item_effects(files, image)
@@ -258,21 +259,6 @@ def validate(files, elf):
     for owner,lo,hi,aot_hash,elf_hash in SPRITE_SPANS:
         instrument_sprite_capture(files[owner].decode(),owner)
         if sha(image.read(lo,hi-lo))!=elf_hash:raise ValueError('sprite complete ELF drift')
-    for owner,(lo,hi,_,elf_hash) in hse_owner.SPANS.items():
-        hse_owner.instrument(files[owner].decode(),owner)
-        if sha(image.read(lo,hi-lo))!=elf_hash:raise ValueError('HSE owner complete ELF drift')
-        for pc in (lo,hi):
-            if sum(data.count(f'L_{pc:08X}:\n'.encode()) for name,data in files.items() if name.endswith('.cpp'))!=1:
-                raise ValueError('duplicate HSE owner source label')
-    for owner in hse_dma.OWNERS:
-        original=files[owner].decode()
-        composed=hse_owner.instrument(original,owner) if owner in hse_owner.SPANS else original
-        hse_dma.instrument(composed,owner)
-    for owner,(lo,hi,_,elf_hash) in hse_dma.SPANS.items():
-        if sha(image.read(lo,hi-lo))!=elf_hash:raise ValueError('HSE DMA complete ELF drift')
-        for pc in (lo,hi):
-            if sum(data.count(f'L_{pc:08X}:\n'.encode()) for name,data in files.items() if name.endswith('.cpp'))!=1:
-                raise ValueError('duplicate HSE DMA source label')
     for owner, spans in model_resource.SPANS.items():
         model_resource.validate(files[owner].decode(), owner)
         for lo, hi, _, digest in spans:
@@ -346,8 +332,6 @@ def validate(files, elf):
         field_camera={f'{lo:08X}': {'aot_sha256':aot, 'elf_sha256':code}
                       for _,lo,_,aot,code in FIELD_CAMERA_SPANS},
         qmap_atlas={f'{lo:08X}': {'aot_sha256':aot, 'elf_sha256':code} for lo, _, _, aot, code in QMAP_SPANS},
-        hse_owner={f'{v[0]:08X}': {'aot_sha256':v[2], 'elf_sha256':v[3]} for v in hse_owner.SPANS.values()},
-        hse_dma={f'{v[0]:08X}': {'aot_sha256':v[2], 'elf_sha256':v[3]} for v in hse_dma.SPANS.values()},
         display_source={f'{lo:08X}': {'aot_sha256':aot, 'elf_sha256':code}
                         for _,lo,_,aot,code in display_source.SPANS},
         hip_textures={f'{lo:08X}': {'aot_sha256':aot, 'elf_sha256':code}
@@ -437,10 +421,6 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
         transformed[owner]=hip_textures.instrument_unit(transformed[owner].decode(),owner,resources.bound_elf(elf)).encode()
     for owner,*_ in SPRITE_SPANS:
         transformed[owner]=instrument_sprite_capture(files[owner].decode(),owner).encode()
-    for owner in hse_owner.SPANS:
-        transformed[owner]=hse_owner.instrument(transformed[owner].decode(),owner).encode()
-    for owner in hse_dma.OWNERS:
-        transformed[owner]=hse_dma.instrument(transformed[owner].decode(),owner).encode()
     event_owner = 'unit_0025.cpp'
     event_source = transformed[event_owner].decode()
     for pc, transfer in ((0x195d4c, 'if (ps2::at1_event::size(c)) return;'),
@@ -457,10 +437,7 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
         adapter_sources=adapter_sources,
         files={n:sha(b) for n,b in transformed.items()},
-        hooks={**{f'{pc:08X}':'dormant model lifetime '+call+'; no DMA/render/input admission' for rows in model_resource.SITES.values() for pc,call in rows.items()}, '0010694C':'dormant source-kind PATH3 normal DMA scope, no route change',
-               '00126790':'bounded provisional simple-sprite append range',
-               '00125C00':'dormant HSE reset epoch invalidation/completion, no scene admission',
-               '001DB6E8':'dormant bounded HSE wrapper scope, no live presentation',
+        hooks={**{f'{pc:08X}':'dormant model lifetime '+call+'; no DMA/render/input admission' for rows in model_resource.SITES.values() for pc,call in rows.items()},
                f"{LOADER['loader_start']:08X}":'handled pre-prologue or unchanged original fallthrough',
                f"{LOADER['continuation']:08X}":'actual guest allocator completion -> original epilogue '+f"{LOADER['epilogue']:08X}",
                '00195D4C':'named PC event file size for the original campaign allocator',
@@ -468,12 +445,11 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
                '001037F0':'native LZR token engine and serialized partial-run continuations; original diagnostic/epilogue retained',
                '0033EF60':'source-owned color/depth surfaces and explicit draw/present bank; complete display MMIO and GIF publisher retired',
                **{f'{pc:08X}':'native live scene actor registry query; original lifecycle and resumed loops retained' for pc in SCENE_QUERIES},
-               '00127F08':'opt-in actor packed sprite producer ownership begin; no guest mutation',
-               '00128728':'opt-in owned sprite packet/transform evidence; not GPU identity',
+               '00128728':'source actor part completion and serialized submission advance',
                '00127ABC':'serialized source actor phase initialization before the original prologue',
                '00127CA4':'source-owned actor geometry and pose before projection',
                '00127EE0':'ordered resident actor submission after original material callbacks',
-               '00127EFC':'serialized actor submission continuation after material flush',
+               '00127EFC':'serialized actor submission continuation after material publication',
                '0015C000':'native Qmap sprite continuation owner; no projected scratch or packet geometry',
                **{pc:'persistent Qmap local geometry and GPU projection with original material continuations'
                   for pc in ('0015C33C','0015CAD0','0015D184','0015D848')},
@@ -482,8 +458,8 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
                **{f'{pc:08X}':'source-owned field camera publication/cut; original simulation and view stores retained'
                   for pc,_,_ in FIELD_CAMERA_HOOKS},
                '00342308':'exact battle camera world pose publication after original look-at constructor',
-               '001B248C':'opt-in immutable scene evidence begin; unchanged guest draw',
-               '001B24B0':'opt-in immutable scene evidence end; no replay/interpolation',
+               '001B248C':'opt-in source actor and camera observation begin',
+               '001B24B0':'opt-in source actor and camera observation completion',
                **{f'{pc:08X}': 'native Event VM '+name for pc, _, _, name, _, _ in EVENT_VM_BODIES},
                **{f'{pc:08X}': 'native campaign item effects: '+call for pc, _, call in ITEM_EFFECT_HOOKS.values()},
                **{f'{pc:08X}':'native memset owner, including tails and serialized '+name+' continuation'
@@ -492,7 +468,7 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
                   for pc, (_, name) in STRLEN_CONTINUATIONS.items()}},
         allocator={'pc':f"{LOADER['allocator_start']:08X}",'unit':allocator_unit,
                    'entry':LOADER['allocator_entry'],'continuation':f"{LOADER['continuation']:08X}"},
-        scope='manifest-bound logical TIM2, complete native LZR token execution, live scene actor queries, item effect state, event stream preparation and native strlen/memset loops; original allocation, preemption checkpoints, GS and raw .lzr ownership retained')
+        scope='manifest-bound logical TIM2, complete native LZR token execution, source-owned display and HiP image resources, live actor geometry and scene queries, item effect state, event stream preparation and native strlen/memset loops; original CPU allocation, preemption checkpoints and raw .lzr ownership retained')
     if profiles.adapter_sources(project, runtime)!=adapter_sources:
         raise ValueError('resource manifest/source changed while binding')
     if files!=read_inputs(folder):

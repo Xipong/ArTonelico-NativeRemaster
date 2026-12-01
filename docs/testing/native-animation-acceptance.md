@@ -43,7 +43,7 @@ sync when `+72` is nonzero. It does not justify blindly multiplying animation
 updates by the desktop refresh rate. The test covers target values 0–3 and
 seven elapsed timer values around the 262 boundary.
 
-The normal GS-sync route (`106c68 -> 33dc68 -> 343570`) clears INTC status bit 2,
+The original retail synchronization reference (`106c68 -> 33dc68 -> 343570`) clears INTC status bit 2,
 waits for it, then clears it again. Runtime `hw.cpp::vblank_start` raises interrupt
 2. The source polling test checks that a missing event suspends at `3435b0`,
 then only a supplied event allows return with the stack restored. Interrupt
@@ -52,63 +52,27 @@ The movie-active alternative through `3a02f8` and the full viewer loop remain
 outside this fixture. Presentation cannot replace these source synchronization
 conditions; the fixture does not change live interpolation or timing.
 
-## Independent same-cel packet reference
+## Native draw ownership
 
-`test_native_animation_packets.py` checks one deliberately narrow reference:
-B01_01INI cel 0, original `126328..126f18` draw statements, 13 original 112-byte
-sprite packets. It validates subject0 slots 2662–2666 at ELF VA `574c88` against
-the corresponding image-name rows before using those IDs. File/texture state
-services are explicit boundaries; rotation and packet flush are refused.
+The timing and polling checks above use original CPU statements as a bounded
+reference. Current production graphics synchronization is exercised by
+[`test_graphics_sync.py`](../../tests/runtime/test_graphics_sync.py); native
+presentation preserves the source timing boundary without a graphics packet
+executor.
 
-Two isolated original draws at X=320 and X=322 produce owned packet copies.
-The research-only midpoint accepts identical non-XY bytes and bounded XY
-changes. Its output equals, byte for byte, a third original draw at X=321.
-The test checks that original cel/timer remain zero, clearing scratch RAM does
-not alter the owned result, and changed UV/state/count/teleport is refused
-without replacing the last result. This demonstrates a same-cel translation
-case, not a generally safe interpolator. The reusable helper below remains unconnected to production presentation. Cel identity, actor generation, camera continuity,
-texture residency and frame ACK ownership still need separate live proofs.
+The former same-cel packet fixture and packet-set reconstruction have been
+removed. Current geometry acceptance uses the original source records and the
+native draw they publish:
 
-## Reference sampler (not enabled in game)
+- [`test_hse_screen_source.py`](../../tests/rendering/effects/test_hse_screen_source.py)
+  compares source HSE geometry, tint and ordering with native screen commands.
+- [`test_effect_hse_source.py`](../../tests/rendering/effects/test_effect_hse_source.py)
+  checks effect owners and source CPU continuations.
+- [`test_native_animated_strip.py`](../../tests/rendering/geometry/test_native_animated_strip.py)
+  checks animated strip vertices, resource selection and source callbacks.
 
-`tests/rendering/effects/at1_owned_hse_translation.hpp` implements the bounded standalone
-source-time sampler used by these independent fixture comparisons. It accepts only the witnessed source producer,
-subject/animation/cel 0 and 13 original sprite records, including exact GIF
-layout tags. It owns at most two 1456-byte packet sets. Identity requires explicit
-actor, resource and camera generations; source ticks must be consecutive,
-presentation receipts increasing, and source timestamps strictly increasing
-within 100 ms. These values must eventually be supplied by verified producers.
-The isolated fixture supplies them explicitly; it does not prove live producers.
-
-The original non-XY bytes must match exactly, and each XY delta is bounded to
-four pixels. All corners of all 13 records must share one rigid dx/dy;
-shear, scale and per-sprite drift are refused. Identity/state/time discontinuities reset the pair to a fresh
-baseline; malformed input clears it. Sampling outside the bracket refuses,
-never extrapolates, and leaves the caller's result untouched, including on
-allocation failure. Sampling uses integer source timestamps, not a monitor-Hz
-multiplier. The actual packet fixture checks the source midpoint and sampling
-at 60/75/120/144/165/240 presentation rates without invoking actor updates.
-
-No production capture, presentation loop, setting or GPU dispatch calls this
-helper. Source ownership, live resource lifetime/ACK and full camera snapshots
-remain mandatory integration gates. A numeric generation supplied by a caller
-is a contract, not independent evidence. Until those gates are wired and checked,
-the normal game presentation remains solely responsible for the visible frame.
-
-## Original actor reset and binding boundary
-
-The packet fixture runs original `125c00..125e80` initialization and binding
-statements instead of manually setting alpha, scales and texture slots. The
-architectural VU VF0 constant is initialized explicitly. Descriptor lookup is
-an isolated boundary returning the already parsed real HSE descriptor; slot IDs
-are read by the original binding code from the pinned ELF. It checks all 32
-slots, the five real image IDs and refusal slots, default channels/scales and
-original animation reset fields.
-
-A fixture-local generation callback advances only after the original initializer
-returns to its saved caller. Reinitializing the same actor address then binding
-the same subject is explicitly tested: the owned pair refuses the changed
-lifetime, even though the subsequent cel and resource identity match. This is
-source lifecycle evidence, not an installed runtime hook or proof of all other
-creation/destruction paths. Production texture/state services and packet flush
-remain outside the fixture; 13 primitive records are not a complete GS stream.
+Queued draws retain immutable resources and explicit vertex/material values.
+Presentation interpolation consumes those native snapshots; it must not change
+the source animation timer or rerun a source producer. Actual scene continuity,
+physical presentation pacing and pixel acceptance still require the matching
+PLAYER route and displayed source captures.

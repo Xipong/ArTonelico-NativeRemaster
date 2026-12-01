@@ -80,7 +80,7 @@ class RuPresentationTests(unittest.TestCase):
         cls.slices=native_slices(cls.transformed,cls.elf,cls.out/'generated_text_slices.hpp',instrumented=True)
         balloon_slices(cls.transformed,cls.out/'generated_balloon_slices.hpp')
 
-    def test_compiler_domain_source_and_legacy_preservation(self):
+    def test_compiler_domain_and_source_glyph_preservation(self):
         font=comp.font_pairs(self.elf.read_bytes())
         src=[{'kind':'text','text':'親父…'}]
         for text in ('…Что это… Что здесь происходит?!','Да… нет','… …','Шурелия'):
@@ -90,7 +90,6 @@ class RuPresentationTests(unittest.TestCase):
             self.assertEqual(target,before)
             self.assertEqual(raw.count(b'\xf0\xa0'),text.count('…'))
             self.assertEqual(comp.layout(raw,13,3)['glyphs'],len(text))
-        self.assertEqual(comp.lower(src,[{'kind':'text','text':'…'}],font,3,virtual_ascii=False),b'\x81\x63\0')
         self.assertEqual(comp.lower(src,[{'kind':'text','text':'…'}],font,3,western_ellipsis=False),b'\x81\x63\0')
         for ch in ('親','父','？','！','Ａ','０','\u3000','―'):
             self.assertEqual(comp.lower(src,[{'kind':'text','text':ch}],font,3),ch.encode('cp932')+b'\0')

@@ -16,7 +16,7 @@ At1HalDevice device = reinterpret_cast<At1HalDevice>(3);
 At1HalSurface surface = reinterpret_cast<At1HalSurface>(4);
 At1HalTexture blit_dummy = reinterpret_cast<At1HalTexture>(30);
 At1HalTextureView blit_dummy_view = reinterpret_cast<At1HalTextureView>(31);
-ps2::gs::gpu::SurfaceTarget target{ps2::gs::gpu::SurfaceTarget::X11, reinterpret_cast<void *>(5), 6, nullptr, 1920, 1080};
+ps2::renderer::gpu::SurfaceTarget target{ps2::renderer::gpu::SurfaceTarget::X11, reinterpret_cast<void *>(5), 6, nullptr, 1920, 1080};
 std::uint32_t incompatible_mask = 0, empty_caps_mask = 0;
 int surfaces_created = 0, surfaces_released = 0, caps_queried = 0, caps_freed = 0, devices_requested = 0;
 bool expect_surface = false, live_surface = false, caps_validated = false;
@@ -75,7 +75,7 @@ void check_module(At1HalDevice d, At1HalShaderModule module) {
     check(d==device && module_refs[module]>0,"pipeline compilation used an unavailable device or shader module");
 }
 void reset() {
-    using namespace ps2::gs::gpu;
+    using namespace ps2::renderer::gpu;
     g_instance = nullptr; g_adapter = nullptr; g_device = nullptr; g_surface = nullptr;
     g_surface_target = {};
     g_blit = nullptr; g_mode = Mode::off;
@@ -117,7 +117,7 @@ namespace at1::wgpu_scene {
 ScenePlayback::~ScenePlayback() = default;
 void MotionPresenter::reset() noexcept { std::abort(); } // no presenter can be live during this test
 }
-namespace ps2::gs::gpu::hw {
+namespace ps2::renderer::gpu::hw {
 bool scene_init(Context &ctx) {
     fake::check(ctx.canvas_shader==kNativeCanvasShader,"scene startup did not receive native canvas program");
     fake::check_module(ctx.device,ctx.startup_canvas_module);
@@ -131,7 +131,7 @@ bool scene_init(Context &ctx) {
 }
 bool authored_scene_init(At1HalDevice device,At1HalQueue queue) {
     fake::check(device==fake::device && queue,"material startup has no usable device or queue");
-    fake::check(!ps2::gs::authored_scene::wide_geometry_owner.load(),
+    fake::check(!ps2::renderer::authored_scene::wide_geometry_owner.load(),
                 "renderer admission published before required material setup completed");
     ++fake::authored_starts;
     return fake::authored_available=fake::init_failure!="authored-material";
@@ -146,8 +146,11 @@ bool scene_unclipped_visible(const std::uint32_t *, const std::uint32_t *, int, 
     return false;
 }
 void scene_audit_wide_refusal(WideRefusal, const char *, std::uint64_t, std::uint32_t,
-                              const std::array<std::uint32_t,5> &) { fake::check(false,"unexpected wide audit in shader startup"); }
+                              const SceneSurfaceBinding &) { fake::check(false,"unexpected wide audit in shader startup"); }
 void scene_surface_bindings(const std::array<SceneSurfaceBinding,2> &) {}
+void scene_surface_binding(const SceneSurfaceBinding &) {}
+void scene_surface_owner(std::uint64_t,std::weak_ptr<const void>) {}
+std::vector<SceneSurfaceBinding> scene_surface_bindings() {return {};}
 void scene_reset(bool) { std::abort(); }
 void scene_motion_capture(bool enabled) noexcept { if (enabled) std::abort(); }
 }
@@ -374,7 +377,7 @@ float at1HalQueueGetTimestampPeriod(At1HalQueue) { return 1.0f; }
 }
 
 int main(int argc, char **argv) {
-    using namespace ps2::gs::gpu;
+    using namespace ps2::renderer::gpu;
     using fake::check;
     try {
         fake::reset();
@@ -473,7 +476,7 @@ int main(int argc, char **argv) {
                 check(ready == expected_ready, "production initialization failure did not reach its caller");
                 check((g_mode == Mode::primary) == ready && (g_current_mode == Mode::primary) == ready,
                       "partial renderer was published as ready");
-                check(ps2::gs::authored_scene::wide_geometry_owner.load() == ready,
+                check(ps2::renderer::authored_scene::wide_geometry_owner.load() == ready,
                       "renderer admission callbacks did not follow startup readiness");
                 if (fake::init_failure == "unavailable")
                     check(fake::locale_prepares>0, "adapter refusal did not join the localization preload");

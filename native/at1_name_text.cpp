@@ -1,6 +1,6 @@
 #include "at1_name_text.hpp"
 #include "at1_native_ui.hpp"
-#include "at1_text_heap.hpp"
+#include "source_memory_revision.hpp"
 #include "at1_ui_text.hpp"
 #include "ps2/memory.hpp"
 #include <algorithm>
@@ -26,10 +26,8 @@ constexpr std::uint32_t names[][2]={{1,0x9b1ca0},{2,0x9b1cb0},{3,0x9b1cb8},
 // crops, not C-string-table order or a global font CLUT. Bit15 is TIM STP.
 constexpr std::uint16_t fills[]={0x1918,0x5138,0x592e,0x2a26,0x09f8,
     0x2a26,0x592e,0x5138,0x65a6,0x39ce,0x09f8};
-constexpr int offsets[][2]={{-1,-1},{0,-1},{1,-1},{-1,0},{1,0},
-    {-1,1},{0,1},{1,1},{0,0}};
 std::uint8_t tint(unsigned row,unsigned channel) {
-    // Native GS MODULATE uses 128 as unity; round the selected RGB555 channel.
+    // The source material uses 128 as unity; round the selected RGB555 channel.
     return std::uint8_t((((fills[row]>>(channel*5))&31)*128+15)/31);
 }
 // Actual producer, list caller, type-dispatch, type15 constructor, text consumer.
@@ -43,15 +41,10 @@ constexpr std::uint32_t words[][2] = {
     {0x13233c,0x27bdf790}, {0x131440,0x27bdffe0},
     {0x968110,0x118b58}, {0x96814c,0x117164},
 };
-struct Name {std::uint32_t id{},source{},blob_offset{};int center_offset16{};Bytes original,image,target;std::u32string text;};
-struct Draw {
-    std::uint32_t entry_sp,slot,shadow,context,x,y;
-    unsigned row,pass{};std::uint8_t alpha;
-};
+struct Name {std::uint32_t id{},source{};Bytes original,image,target;std::u32string text;};
 struct State {
     bool attempted{},configured{};at1_text::Mode mode=at1_text::Mode::observe_only;
-    std::uint32_t pool_offset{},reported_native{};Bytes descriptor;std::vector<Name> rows;
-    std::vector<Draw> draws;
+    std::uint32_t reported_native{};std::vector<Name> rows;
 } state;
 Counters stats;
 void require(bool yes,const char *why) {if(!yes)throw std::runtime_error(why);}
@@ -85,35 +78,17 @@ char32_t scalar(std::uint16_t pair) {
     for(auto c:{char32_t(0x401),char32_t(0x451)})if(at1_text::russian_cp932(c)==pair)return c;
     return 0;
 }
-void reserve() {
-    std::string why;require(at1_text::reserve_external_text_blob(state.descriptor,state.pool_offset,why),why.c_str());
-}
 bool resident() {
-    for(const auto &w:words)if(ld32(w[0])!=w[1])return false;
-    return ld32(0x58efe0)==panel;
-}
-struct NameInk {
-    int left=::at1::native_ui::speaker_box_width,right=0;
-    bool append(const at1_text::Tile &tile,int pen) {
-        // The 24px tile starts one row above the header. Keep that baseline
-        // and room for the one-pixel outline, including descenders.
-        for(int y=0;y<24;++y)for(int x=0;x<24;++x)
-            if((tile[y*12+x/2]>>((x%2)*4))&15) {
-                if(y<2)return false;
-                left=std::min(left,pen+x);right=std::max(right,pen+x+1);
-            }
+    namespace revision=source_memory_revision;
+    static revision::CachedCheck proof;
+    const bool immutable=proof.matches(revision::revision(g_ram,revision::Proof::speaker_name),[]{
+        for(const auto &w:words)if(ld32(w[0])!=w[1])return false;
+        for(const auto &row:state.rows)
+            if(!equal(row.source,row.original) || !equal(sprite+(row.id-1)*20,row.image))return false;
         return true;
-    }
-    std::optional<int> center16() const {
-        namespace src=::at1::ui_coordinates::source;
-        constexpr int width=::at1::native_ui::speaker_box_width;
-        if(left>=right)return {};
-        const auto offset=src::dock_group({(left-1)*16,0,(right+1)*16,1},
-                                         {0,0,width*16,1},src::AxisDock{::at1::ui_coordinates::Edge::center});
-        if(!offset)return {};
-        return offset->dx16;
-    }
-};
+    });
+    return immutable && ld32(0x58efe0)==panel;
+}
 }
 bool configure(const std::filesystem::path &package,std::span<const std::uint8_t> elf,
                at1_text::Mode mode,const at1_text::NativeFontConfig &font,std::string &error) {
@@ -131,7 +106,12 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
             for(unsigned i=0;i<128 && off+i<elf.size();++i){row.original.push_back(elf[off+i]);if(!elf[off+i])break;}
             require(row.original.size()>1 && row.original.back()==0,"name original C-string bounds");
             auto so=elf_offset(elf,sprite+(row.id-1)*20,20);
-            row.image.assign(elf.begin()+so,elf.begin()+so+20);state.rows.push_back(std::move(row));
+            row.image.assign(elf.begin()+so,elf.begin()+so+20);
+            namespace rev=source_memory_revision;
+            require(rev::covers_data(rev::Proof::speaker_name,row.source,row.original.size()) &&
+                    rev::covers_data(rev::Proof::speaker_name,sprite+(row.id-1)*20,row.image.size()),
+                    "name immutable source invalidation coverage");
+            state.rows.push_back(std::move(row));
         }
         unsigned found=0;
         for (auto &row:state.rows) {
@@ -143,49 +123,24 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
             }
         }
         // Names are an optional consumer of a valid UI package. A custom UI
-        // subset or the retained fixed-grid mode must not become a boot error.
+        // subset or fixed-grid mode does not request this outline compositor.
         // UI still authenticates the complete package; matched name identities
         // above keep their exact source/flags/duplicate guards.
         if(!found || (mode==at1_text::Mode::present && !font.proportional)) {
             state.mode=mode;return true;
         }
         for(auto &row:state.rows) {
-        if(row.target==row.original)row.target.clear();
-        if(row.target.empty())continue;
-        require(row.target.size()>1 && row.target.back()==0 && row.target.size()%2==1,"name ordinary target bounds");
-        int pen=0;NameInk ink;
-        for(std::size_t i=0;i+1<row.target.size();i+=2) {
-            const auto c=scalar(std::uint16_t(row.target[i]*256+row.target[i+1]));require(c!=0,"name target must contain only translated ordinary glyphs");
-            row.text.push_back(c);
-            if(mode==at1_text::Mode::present) {
-                at1_text::Tile tile;at1_text::NativeGlyphMetrics m;std::string why;
-                require(font.proportional,"name presentation requires the shared proportional UI font");
-                require(at1_text::rasterize_translated_glyph(c,font,tile,why,&m),why.c_str());
-                require(m.advance>0 && m.advance<=24 && m.ink_right>=0 && m.ink_right<=24,"name font metrics");
-                require(ink.append(tile,pen),"name outline would leave original 116x24 header");
-                pen+=m.advance;
+            if(row.target==row.original)row.target.clear();
+            if(row.target.empty())continue;
+            require(row.target.size()>1 && row.target.back()==0 && row.target.size()%2==1,"name ordinary target bounds");
+            for(std::size_t i=0;i+1<row.target.size();i+=2) {
+                const auto c=scalar(std::uint16_t(row.target[i]*256+row.target[i+1]));require(c!=0,"name target must contain only translated ordinary glyphs");
+                row.text.push_back(c);
             }
-        }
-        if(mode==at1_text::Mode::present) {
-            const auto offset=ink.center16();
-            require(pen<=::at1::native_ui::speaker_box_width && offset.has_value(),
-                    "outlined name does not fit original 116x24 header");
-            row.center_offset16=*offset;
-        }
-        // Immutable shadow, not a mutation of record 2 or the original ELF. Its
-        // source pointer deliberately remains native; UI owns substitution and
-        // proportional advances in the native type15 stack-local text object.
-        auto po=elf_offset(elf,record,48);row.blob_offset=std::uint32_t(state.descriptor.size());
-        state.descriptor.insert(state.descriptor.end(),elf.begin()+po,elf.begin()+po+48);
-        auto put=[&](unsigned p,std::uint32_t v){for(unsigned i=0;i<4;++i)state.descriptor[row.blob_offset+p+i]=std::uint8_t(v>>(8*i));};
-        // Fill at (0,6), one pixel above the old unoutlined (0,7), keeps real
-        // GDI descenders plus outline inside the native name box. First pass
-        // is (-1,-1). +28 stays zero: no native global colour/cache mutation.
-        put(4,0x0005ffff);put(8,0);put(12,15);put(16,255);put(20,24);put(24,row.source);put(28,0);
         }
         state.mode=mode;
         state.configured=std::any_of(state.rows.begin(),state.rows.end(),[](const auto &row){return !row.target.empty();});
-        if(state.configured && mode==at1_text::Mode::present)reserve();return true;
+        return true;
     } catch(const std::exception &e) {error=e.what();state.configured=false;return false;}
 }
 bool configure(const std::filesystem::path &package,const std::filesystem::path &elf,
@@ -213,8 +168,7 @@ Selection select(const Cpu &c) {
     const auto &row=*selected;
     if(row.target.empty())return {}; // no name translation in this UI subset
     const auto x=static_cast<std::int16_t>(ld16(record+4));const auto width=ld32(panel+16);
-    if(!equal(row.source,row.original) || !equal(sprite+(row.id-1)*20,row.image) ||
-       width<137 || width>640 || (x!=21 && x!=int(width)-137)) return {};
+    if(width<137 || width>640 || (x!=21 && x!=int(width)-137)) return {};
     return {&row,s,x};
 }
 }
@@ -222,21 +176,13 @@ Selection select(const Cpu &c) {
 int draw_high(Cpu &c) {
     namespace ui = ::at1::native_ui;
     namespace coords = ::at1::ui_coordinates::source;
-    constexpr unsigned entry=0x116588, caller=0x1163f4;
-    const bool resumed=c.r[31].d[0]==entry;
-    if(resumed) {
-        // The 1163b0 list owns these saved arguments across the original
-        // packet flush, even if the EE scheduler yielded inside 10694c.
-        c.r[4].d[0]=c.r[19].d[0];c.r[5].d[0]=c.r[16].d[0];
-        c.r[6].d[0]=c.r[18].d[0];c.r[7].d[0]=c.r[17].d[0];c.r[31].d[0]=caller;
-    }
-    const auto submit=ui::submitter.load();
-    if(state.mode!=at1_text::Mode::present || !submit || !at1_ui_text::label_font_ready()) return 0;
+    constexpr unsigned caller=0x1163f4;
+    if(state.mode!=at1_text::Mode::present) return 0;
     const auto selection=select(c);
     const auto *row=selection.name;
     if(!row || c.r[28].w[0]!=0xa7ea70 || g_watch_on) return 0;
     const auto ctx=c.r[4].w[0];
-    if((ctx&15) || !span(ctx,104) || ld32(ctx+48)>=512 || static_cast<std::int32_t>(ld32(ctx+100))<0 ||
+    if((ctx&15) || !span(ctx,104) || static_cast<std::int32_t>(ld32(ctx+100))<0 ||
        c.r[4].d[0]!=c.r[19].d[0] || c.r[5].d[0]!=c.r[16].d[0] ||
        c.r[6].d[0]!=c.r[18].d[0] || c.r[7].d[0]!=c.r[17].d[0]) return 0;
     const auto opacity=ld8(0xc265dc);
@@ -244,16 +190,17 @@ int draw_high(Cpu &c) {
     const auto x=std::int64_t(c.r[6].w[0])+(selection.x-coords::gs_origin_x)*16;
     const auto y=std::int64_t(c.r[7].w[0])-coords::gs_origin_y*16;
     if(x<0 || x>=coords::width*16 || y<0 || y>=coords::height*16 || opacity>128) return 0;
-    if(ld32(ctx+48)) return resumed ? 0 : 1;
+    const auto submit=ui::submitter.load();
+    require(submit && at1_ui_text::label_font_ready(),"owned native speaker renderer is unavailable");
     const auto index=unsigned(row-state.rows.data());
     std::uint32_t rgb=0;
     for(unsigned ch=0;ch<3;++ch) rgb|=std::min(255u,(unsigned(tint(index,ch))*255+64)/128)<<(8*ch);
     ui::Canvas scratch;
     const auto *canvas=at1_ui_text::prepare_speaker_name(row->id,row->text,int(x),int(y),rgb,opacity,scratch);
-    if(!canvas) return 0;
+    require(canvas,"owned native speaker layout refused");
     const auto density=canvas->raster_scale;
     const auto ink_x=canvas->x,ink_y=canvas->y;
-    if(!submit(*canvas)) return 0;
+    require(submit(*canvas),"owned native speaker submission refused");
     ++stats.matched;++stats.native_draws;
     const auto bit=1u<<index;
     if(!(state.reported_native&bit)) {
@@ -265,74 +212,7 @@ int draw_high(Cpu &c) {
     return 2;
 }
 
-bool observe(Cpu &c,std::uint32_t pc) {
-    if(!state.configured || pc!=0x116588 || c.r[5].w[0]!=record)return false;
-    const auto [selected,s,x]=select(c);
-    if(!selected) {++stats.refusals;return false;}
-    const auto &row=*selected;
-    const auto sp=c.r[29].w[0];
-    ++stats.matched;if(state.mode!=at1_text::Mode::present)return false;
-    const auto pointer=at1_text::external_text_address(state.pool_offset,state.descriptor.size());
-    if(!pointer || !equal(pointer,state.descriptor) || sp<2224 ||
-       state.draws.size()>=16 || std::any_of(state.draws.begin(),state.draws.end(),
-           [=](const auto &d){return d.entry_sp==sp;})) {++stats.refusals;return false;}
-    const auto x16=c.r[6].w[0]+std::uint32_t(x*16+row.center_offset16);
-    state.draws.push_back({sp,s,pointer+row.blob_offset,c.r[4].w[0],
-        x16,c.r[7].w[0]+6*16,unsigned(selected-state.rows.data()),0,ld8(0xc265dc)});
-    c.r[5].sd[0]=pointer+row.blob_offset;
-    // Keep the header and its left/right slot; center only this record's ink.
-    c.r[6].sd[0]=static_cast<std::int32_t>(x16);
-    ++stats.redirected;return false;
-}
-bool next_pass(Cpu &c) {
-    // This is NOT a generic glyph/renderer hook. Only the authenticated native
-    // 116588 frame admitted above can own this edge after a completed 13233c.
-    // All ordinary UI/body calls (even the same source string) are identity.
-    const auto sp=c.r[29].w[0];
-    auto it=std::find_if(state.draws.begin(),state.draws.end(),
-        [=](const auto &d){return std::uint64_t(sp)+2224==d.entry_sp;});
-    if(it==state.draws.end())return false;
-    const auto &d=*it;const auto &row=state.rows[d.row];const auto o=sp+464;
-    // Mid-scope corruption cannot safely be 'recovered' by drawing more layers.
-    // Like UI's scoped-buffer guard it is fatal BEFORE further guest writes.
-    require(state.mode==at1_text::Mode::present && span(sp,2224+64) && resident() &&
-        c.r[31].w[0]==0x117640 && ld32(sp+2216)==0x1163f4 &&
-        ld32(d.entry_sp+32)==0x11907c && ld32(d.entry_sp+48)==0x1401ec &&
-        ld32(d.entry_sp+8)==d.slot+16 && c.r[21].w[0]==d.shadow &&
-        c.r[23].w[0]==d.context && ld16(d.slot)!=0xffff &&
-        ld8(d.slot+18)==0 && ld16(d.slot+28)==100 && ld16(d.slot+42)==row.id &&
-        ld32(record+8)==row.id-1 && equal(row.source,row.original) &&
-        equal(sprite+(row.id-1)*20,row.image) &&
-        at1_text::external_text_address(state.pool_offset,state.descriptor.size())==d.shadow-row.blob_offset &&
-        equal(d.shadow-row.blob_offset,state.descriptor) &&
-        ld32(o)==row.source && ld16(o+22)==384 && ld16(o+24)==384 &&
-        ld16(o+174)==100 && ld16(o+176)==100 && ld8(o+30)==255 && ld8(o+19)==d.alpha &&
-        ld32(o+8)==d.x+std::uint32_t(offsets[d.pass][0]*16) &&
-        ld32(o+12)==d.y+std::uint32_t(offsets[d.pass][1]*16),
-        "name outline owner/object/source drift; terminate session");
-    for(unsigned channel=0;channel<3;++channel)
-        require(ld8(o+16+channel)==(d.pass==8?tint(d.row,channel):128),
-            "name outline local colour drift; terminate session");
-    ++stats.layers;
-    if(d.pass==8) {
-        // Restore stack-local style; original native continuation/epilogue owns
-        // destruction. No global colour/cache/palette or persistent guest state.
-        for(unsigned channel=0;channel<3;++channel)st8(o+16+channel,128);
-        state.draws.erase(it);++stats.outlined;return false;
-    }
-    ++it->pass;
-    st32(o+8,d.x+std::uint32_t(offsets[d.pass][0]*16));
-    st32(o+12,d.y+std::uint32_t(offsets[d.pass][1]*16));
-    for(unsigned channel=0;channel<3;++channel)st8(o+16+channel,d.pass==8?tint(d.row,channel):128);
-    // Re-enter the exact existing native jal and its UI substitution/metrics,
-    // cache preload/upload, GS packet builder and budget accounting. All eight
-    // complete white strings precede the complete coloured fill (no glyph halo
-    // overwrites a previous glyph's fill). The instrumenter owns the local goto.
-    c.r[4].d[0]=c.r[23].d[0];c.r[5].sd[0]=o;return true;
-}
 Counters counters(){return stats;}
-void report(){std::fprintf(stderr,"[at1-name] matched=%llu redirected=%llu refused=%llu outlined=%llu layers=%llu native=%llu scope=name-ids-1-10,49-style-0\n",
-    static_cast<unsigned long long>(stats.matched),static_cast<unsigned long long>(stats.redirected),static_cast<unsigned long long>(stats.refusals),
-    static_cast<unsigned long long>(stats.outlined),static_cast<unsigned long long>(stats.layers),
-    static_cast<unsigned long long>(stats.native_draws));}
+void report(){std::fprintf(stderr,"[at1-name] matched=%llu native=%llu scope=name-ids-1-10,49-style-0\n",
+    static_cast<unsigned long long>(stats.matched),static_cast<unsigned long long>(stats.native_draws));}
 }

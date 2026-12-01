@@ -1299,7 +1299,7 @@ void on_vblank_start() {
     }
     if (!g_vsync_flag) return;
     st32(g_vsync_flag, 1);
-    if (g_vsync_data) st64(g_vsync_data, hw::gs_csr());
+    if (g_vsync_data) st64(g_vsync_data, hw::graphics_status());
     g_vsync_flag = g_vsync_data = 0;
 }
 
@@ -1313,13 +1313,13 @@ void pace_report() {
     const DisplayChanges &n = g_picture_count;
     if (!n.refreshes) return;
     if (!n.pictures) {
-        std::fprintf(stderr, "[pace] the shown buffer (DISPFB) never changed in %llu refreshes: the game copies its pictures into one buffer "
-                             "(or showed none), so this count cannot tell how often it shows a new one (pace: off)\n",
+        std::fprintf(stderr, "[pace] no new display image was selected in %llu refreshes; "
+                             "this counter does not measure changes within one selected image\n",
                      static_cast<unsigned long long>(n.refreshes));
         return;
     }
     std::fprintf(stderr, "[pace] %llu new pictures in %llu refreshes (one every %.2f); gaps of 1 refresh %llu, 2 %llu, 3 %llu, 4 or more %llu; "
-                         "held 0 times (pace: off)\n",
+                         "source display changes only\n",
                  static_cast<unsigned long long>(n.pictures), static_cast<unsigned long long>(n.refreshes),
                  static_cast<double>(n.refreshes) / static_cast<double>(n.pictures), static_cast<unsigned long long>(n.gaps[0]),
                  static_cast<unsigned long long>(n.gaps[1]), static_cast<unsigned long long>(n.gaps[2]), static_cast<unsigned long long>(n.gaps[3]));
@@ -1372,7 +1372,7 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
         std::fprintf(stderr, "[sys] f%llu %s(0x%02X) %08X %08X %08X %08X from 0x%08X ra 0x%08X thread %d\n",
                      static_cast<unsigned long long>(frame_count()), syscall_name(n), n, arg(c, 0), arg(c, 1), arg(c, 2), arg(c, 3), pc, c.r[31].w[0], g_current);
     switch (n) {
-    case 0x02: hw::gs_set_crt(arg(c, 0), arg(c, 1), arg(c, 2)); ret(c, 0); break;
+    case 0x02: hw::set_video_mode(arg(c, 0), arg(c, 1), arg(c, 2)); ret(c, 0); break;
     case 0x04: halt("Exit"); break;
     case 0x06: case 0x07: halt("program asked to run another executable"); break;
     case 0x10: add_handler(c, g_intc_handlers); break;
@@ -1623,8 +1623,8 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
     // SetTLBEntry: ps2sdk's exit code writes all 48 entries back. The memory map is fixed here, so the entry is accepted and dropped.
     case 0x56: ret(c, 0); break;
     case 0x5B: case 0x6B: ret(c, 0); break;
-    case 0x70: ret(c, static_cast<std::int64_t>(hw::gs_imr())); break;
-    case 0x71: { const std::uint64_t old = hw::gs_imr(); hw::gs_set_imr(arg(c, 0)); ret(c, static_cast<std::int64_t>(old)); break; }
+    case 0x70: ret(c, static_cast<std::int64_t>(hw::graphics_interrupt_mask())); break;
+    case 0x71: { const std::uint64_t old = hw::graphics_interrupt_mask(); hw::set_graphics_interrupt_mask(arg(c, 0)); ret(c, static_cast<std::int64_t>(old)); break; }
     case 0x73: g_vsync_flag = arg(c, 0); g_vsync_data = arg(c, 1); ret(c, 0); break;
     case 0x74:
         if (arg(c, 0) < 0x100u) st32(kSyscallTable + arg(c, 0) * 4u, arg(c, 1));

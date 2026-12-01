@@ -89,7 +89,7 @@ def install(test, port, project, put, json_put):
     put(test.runtime, 'runtime/src/system.cpp', '// invented source inventory boundary\n')
     put(test.runtime, 'CMakeLists.txt', '# complete synthetic native source inventory\n' +
         '\n'.join(sorted({n for n in (*(path for public, path in mappings.items() if public != path), *build.ADX_SOURCES)
-                          if n.endswith('.cpp') or n == 'runtime/src/gs/gpu/hwdraw.wgsl'}
+                          if n.endswith('.cpp') or n == 'runtime/src/render/gpu/hwdraw.wgsl'}
                          | {build._NATIVE_SOURCES.direct_cmake_source(public) for public in direct})) + '\n')
     test.native_receipt['canonical_native_sources'] = {name: port.digest(test.project / name) for name in (*mappings, *direct)}
     test.native_receipt['entrypoint_source_files'] = {name: port.digest(test.project / name) for name in port.EMBEDDED_ENTRY_SOURCES}
@@ -162,18 +162,30 @@ def install(test, port, project, put, json_put):
                       'elf_sha256': port.RESOURCE_ELF_SHA, 'units': units}
             hooks['asset_instrumenter'] = port.binding(test.project / 'tools/instrument_effect_asset_units.py')
             hooks['glyph_instrumenter'] = port.binding(test.project / 'tools/instrument_glyph_cache_units.py')
+            hooks['hse_screen_instrumenter'] = port.binding(test.project / 'tools/instrument_hse_screen_writers.py')
             hooks['binding'] = {'path': authored_binding, **port.binding(json_put(test.root, authored_binding, record))}
+        elif mode == 'screen':
+            import importlib.util
+            spec = importlib.util.spec_from_file_location('_fixture_screen', project/'tools/instrument_screen_units.py')
+            screen = importlib.util.module_from_spec(spec)
+            search = sys.path[:]
+            try:
+                sys.path.insert(0,str(project/'tools'));spec.loader.exec_module(screen)
+            finally:
+                sys.path[:] = search
+            for name in screen.MODULES:
+                data = (project/name).read_bytes()
+                put(test.project,name,data)
+                if name.startswith('upstream/runtime/'):
+                    put(test.runtime,name.removeprefix('upstream/runtime/'),data)
+            record.update(format='at1-screen-unit-output-v1',module_sources=screen.module_sources(test.project))
         elif mode == 'texture_label':
             modules = {**build.TEXTURE_LABEL_NATIVE_SOURCES,
                        'native/at1_native_ui.hpp': 'native/at1_native_ui.hpp'}
-            record.update(format='at1-texture-label-unit-output-v2',
+            record.update(format='at1-texture-label-unit-output-v3',
                           profile_sha256=label_sources[build.TEXTURE_LABEL_PROFILE]['sha256'],
                           module_sources={n: canonical[n] for n in modules},
-                          hooks={'00118B58': 'unit_0006.cpp', '00116690': 'unit_0005.cpp',
-                                 '00114A04': 'unit_0005.cpp', '001069D0': 'unit_0001.cpp',
-                                 '001068C0': 'unit_0001.cpp', '00106A90': 'unit_0001.cpp',
-                                 '00106BF4': 'unit_0001.cpp', '00106320': 'unit_0001.cpp',
-                                 '00106A4C': 'unit_0001.cpp', '00106BAC': 'unit_0001.cpp'})
+                          source_bindings={'caption_draw': 'unit_0005.cpp', 'startup': 'unit_0006.cpp'})
             record['input']['profile_sha256'] = record['profile_sha256']
             hooks.update(source_files=label_sources, staged_module_sources={mirror: canonical[n] for n, mirror in modules.items()})
         receipt = json_put(generated, filename, record)

@@ -1,22 +1,22 @@
-#include "gs/gs.hpp"
+#include "render/renderer.hpp"
 #include "ps2/native_pointer.hpp"
-#include "at1_hud_packets.hpp"
+#include "at1_hud_source.hpp"
 #include <stdexcept>
 namespace ps2 {std::uint64_t now(){throw std::runtime_error("unexpected scheduler");}std::uint64_t frame_count(){return 0;}std::uint64_t scheduled_at(int){throw std::runtime_error("unexpected scheduler");}void schedule(int,std::uint64_t,std::function<void()>){throw std::runtime_error("unexpected scheduler");}}
 namespace ps2::hw {void intc_raise(unsigned){throw std::runtime_error("unexpected interrupt");}}
-namespace ps2::gs::queue {bool active(){return false;}}
+namespace ps2::renderer::queue {bool active(){return false;}}
 #ifndef AT1_NATIVE_WGPU_WITH_GS
-namespace ps2::gs {std::uint64_t input_source_frame() noexcept {return 1;}}
-namespace ps2::gs {
-at1::hud_packets::TextureSource source_texture(unsigned) {return {};}
+namespace ps2::renderer {std::uint64_t input_source_frame() noexcept {return 1;}}
+namespace ps2::renderer {
+at1::hud_source::TextureSource source_texture(unsigned) {return {};}
 std::array<scene_source::ImageSource,6> source_texture_mips(unsigned) {return {};}
 }
 #endif
 namespace ps2 {Options g_options;}
-#include "gs/queue.hpp"
+#include "render/queue.hpp"
 #include "ps2/crash.hpp"
 #include "at1_native_ui.hpp"
-namespace ps2::gs::queue {
+namespace ps2::renderer::queue {
 void Ring::publish(){throw std::runtime_error("unexpected queue publish");}
 bool ingress_active(){return false;}
 Role& role(){throw std::runtime_error("unexpected queue role");}
@@ -26,7 +26,6 @@ void wait(std::atomic<unsigned>&,unsigned){throw std::runtime_error("unexpected 
 void notify(std::atomic<unsigned>&){throw std::runtime_error("unexpected queue notify");}
 }
 #ifndef AT1_NATIVE_WGPU_WITH_GIF
-namespace ps2::gif {bool native_ui_render_ready(){throw std::runtime_error("unexpected native UI");}bool native_packet_render_ready(){throw std::runtime_error("unexpected native packet");}bool native_ui_transfer_ready(){throw std::runtime_error("unexpected native UI transfer");}}
 #endif
 namespace ps2::at1_system_menu {bool rasterize_pc_glyph(char32_t,at1::native_ui::Glyph&){throw std::runtime_error("unexpected native glyph");}}
 namespace ps2 {void native_pointer_presented(std::uint64_t token,bool){if(token)throw std::runtime_error("unexpected live present token");}}

@@ -126,7 +126,7 @@ ACTOR_SCENE_HOOKS = {
     0x127abc: '    ps2::at1_scene_capture::actor_scene::begin(c);\n',
     0x127ca4: '    if (ps2::at1_scene_capture::actor_scene::prepare(c)) goto L_00127E40;\n',
     0x127ee0: ('    if (ps2::at1_scene_capture::actor_scene::active(c)) {\n'
-                '        if (!ps2::at1_scene_capture::actor_scene::flush(c, depth)) return;\n'
+                '        ps2::at1_scene_capture::actor_scene::submit(c);\n'
                 '        [[clang::musttail]] return unit_000A(c, 26u, depth);\n'
                 '    }\n'),
     0x127efc: ('    if (ps2::at1_scene_capture::actor_scene::active(c)) {\n'
@@ -159,20 +159,21 @@ def instrument_sprite_capture(source,owner):
         import instrument_widescreen_units as wide
         original = wide.visibility_original(original, owner)
     if sha(sprite_block(original,row[1],row[2]).encode())!=row[3]:raise ValueError('sprite complete AOT drift')
-    pc,call=(0x127f08,'sprite_begin') if owner=='unit_0009.cpp' else (0x128728,'sprite_end')
-    label=f'L_{pc:08X}:\n'
-    if source.count(label)!=1:raise ValueError('sprite hook seam drift')
     if owner == 'unit_0009.cpp':
         for pc,hook in ACTOR_SCENE_HOOKS.items():
             anchor=f'L_{pc:08X}:\n'
             if source.count(anchor)!=1:raise ValueError('actor world source seam drift')
             source=source.replace(anchor,anchor+hook,1)
-    return '#include "at1_scene_capture.hpp"\n'+source.replace(label,label+f'    ps2::at1_scene_capture::{call}(c);\n',1)
+    else:
+        anchor='L_00128728:\n'
+        if source.count(anchor)!=1:raise ValueError('actor part completion seam drift')
+        source=source.replace(anchor,anchor+'    ps2::at1_scene_capture::actor_scene::finish_part(c);\n',1)
+    return '#include "at1_scene_capture.hpp"\n'+source
 
 
 def inverse_sprite_capture(source):
     source=source.removeprefix('#include "at1_scene_capture.hpp"\n')
-    for call in ('sprite_begin','sprite_end'):source=source.replace(f'    ps2::at1_scene_capture::{call}(c);\n','',1)
+    source=source.replace('    ps2::at1_scene_capture::actor_scene::finish_part(c);\n','',1)
     for pc,hook in ACTOR_SCENE_HOOKS.items():
         anchor=f'L_{pc:08X}:\n'
         source=source.replace(anchor+hook,anchor,1)

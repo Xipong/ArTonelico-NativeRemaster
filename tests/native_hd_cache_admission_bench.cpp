@@ -43,8 +43,8 @@ void churn(const Path &root) {
     const auto dummy=root/"1-00000000.dds";
     make(dummy,4,1);
     Consumer c(resident_groups*payload_bytes);
-    ps2::gs::gpu::hw::native_image::Registry registry;
-    ps2::gs::gpu::hw::native_image::Texture texture;
+    ps2::renderer::gpu::hw::native_image::Registry registry;
+    ps2::renderer::gpu::hw::native_image::Texture texture;
     texture.width=texture.height=4;
     c.configure(root.string());
     std::array<std::uint8_t,64> bytes{};
@@ -98,8 +98,8 @@ int main(int argc, char **argv) {
         const Path root = std::filesystem::absolute(argv[2]); require(std::filesystem::create_directory(root));
         const auto dummy = root / "1-00000000.dds"; make(dummy, 4, 1);
         Consumer consumer(budget ? 8u << 20 : 16u << 20);
-        ps2::gs::gpu::hw::native_image::Registry registry;
-        ps2::gs::gpu::hw::native_image::Texture texture;
+        ps2::renderer::gpu::hw::native_image::Registry registry;
+        ps2::renderer::gpu::hw::native_image::Texture texture;
         texture.width=texture.height=4;
         std::array<std::uint8_t, 64> bytes{};
         Request request{256u | (1ull << 14) | (2ull << 26) | (2ull << 30), 0, 0, false};

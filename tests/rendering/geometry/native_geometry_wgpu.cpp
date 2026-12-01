@@ -4,13 +4,13 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
-namespace ps2::gs {
-std::array<at1::hud_packets::TextureSource,2> fixture_materials;
-at1::hud_packets::TextureSource source_texture(unsigned context) {return fixture_materials.at(context);}
+namespace ps2::renderer {
+std::array<at1::hud_source::TextureSource,2> fixture_materials;
+at1::hud_source::TextureSource source_texture(unsigned context) {return fixture_materials.at(context);}
 std::array<scene_source::ImageSource,6> source_texture_mips(unsigned) {return {};}
 std::uint64_t input_source_frame() noexcept {return 1;}
 }
-namespace ps2::gs::gpu {namespace {
+namespace ps2::renderer::gpu {namespace {
 using U=std::uint32_t;
 std::uint64_t color_owner=0x701001u,depth_owner=0x702001u;
 void need(bool value,const char *reason){if(!value)throw std::runtime_error(reason);}
@@ -26,7 +26,7 @@ std::vector<U> color_pixels(unsigned row_pitch) {
     return output;
 }
 State target(unsigned width=640,unsigned height=448) {
-    State s{};s.prmodecont=1;s.colclamp=1;s.prim=6;
+    State s{};s.colclamp=1;s.prim=6;
     auto &c=s.ctx[0];c.frame=(0x1180u/32)|(10ull<<16);c.zbuf=(0x2000u/32)|(1ull<<32);
     c.native_color=color_owner;c.native_depth=depth_owner;c.native_width=width;c.native_height=height;
     c.xyoffset=(1728ull*16)|((1824ull*16)<<32);
@@ -39,8 +39,8 @@ void publish_target(const State &s) {
     hw::scene_surface_bindings({hw::SceneSurfaceBinding{c.native_color,c.native_depth,
         psm,zpsm,c.native_width,c.native_height},{}});
     hw::SceneBatch setup{};
-    setup.fbp=unsigned(c.frame&511u)*32u;setup.fbw=unsigned(c.frame>>16)&63u;
-    setup.fpsm=psm;setup.zbp=unsigned(c.zbuf&511u)*32u;setup.zpsm=zpsm;
+    setup.width=c.native_width;setup.height=c.native_height;
+    setup.color_format=psm;setup.depth_format=zpsm;
     setup.color_resource=c.native_color;setup.depth_resource=c.native_depth;setup.initialize_surfaces=true;
     hw::scene_display_target(setup);
 }
@@ -225,7 +225,6 @@ int run(const char *folder) {
     auto info=AT1_HAL_ADAPTER_INFO_INIT;need(at1HalAdapterGetInfo(g_adapter,&info)==At1HalStatus_Success,"adapter identity");
     std::cout<<"adapter="<<std::string(info.device.data,info.device.length)<<" backend="<<int(info.backendType)<<'\n';at1HalAdapterInfoFreeMembers(info);
     need(g_pc_scene,"production native HW init");
-    at1_scene_capture::configure(true);
     const ::at1::camera::AspectRatio aspects[]={{4,3},{16,10},{16,9},{21,9},{4,3}};
     unsigned index=0;
     for(const auto aspect:aspects) {
@@ -275,9 +274,8 @@ int run(const char *folder) {
     }
     indexed_atlas_kicks();
     world_z32_compare_ceiling();
-    const auto report=std::string(folder)+"/native-stages.json";auto *f=std::fopen(report.c_str(),"wb");need(f&&at1_scene_capture::write_report(f),"stage audit output");std::fclose(f);
     return 0;
 }
 }}
-int main(int argc,char **argv)try {return argc==2?ps2::gs::gpu::run(argv[1]):2;}
+int main(int argc,char **argv)try {return argc==2?ps2::renderer::gpu::run(argv[1]):2;}
 catch(const std::exception &e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}

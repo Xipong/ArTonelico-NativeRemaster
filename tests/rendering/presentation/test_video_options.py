@@ -1,4 +1,4 @@
-"""CPU geometry and GPU storage bounds; no separate video configuration CLI."""
+"""Native viewport sizing, raster percentages and initial window options."""
 import os
 from pathlib import Path
 import shlex
@@ -8,7 +8,6 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
-MIB = 1 << 20
 
 
 class NativeContract(unittest.TestCase):
@@ -34,18 +33,10 @@ class NativeContract(unittest.TestCase):
     def native(self, *args):
         return subprocess.run([str(self.binary), *map(str, args)], text=True, capture_output=True)
 
-    def test_native_bounded_resource_and_percent_contracts(self):
+    def test_native_percent_contracts(self):
         result = self.native()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('contracts PASS', result.stdout)
-        for storage, buffer, expected in [(0, 0, 0), (128 * MIB, 1024 * MIB, 4),
-                (256 * MIB, 1024 * MIB, 5), (288 * MIB, 288 * MIB, 6),
-                (288 * MIB - 1, 1024 * MIB, 5), (288 * MIB, 288 * MIB - 1, 5),
-                (2**64 - 1, 2**64 - 1, 6)]:
-            with self.subTest(storage=storage, buffer=buffer):
-                result = self.native('bounds', storage, buffer)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(int(result.stdout), expected)
 
     def test_drawable_shape_without_resolution_presets(self):
         for width, height in ((960, 720), (1280, 800), (1600, 1000), (1280, 720), (1680, 720), (1601, 991), (3440, 1440)):

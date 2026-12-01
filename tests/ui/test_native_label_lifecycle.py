@@ -52,13 +52,11 @@ std::uint32_t physical(std::uint32_t a){return a&0x1fffffffu;}
 void copy_to_ram(unsigned at,const void *data,std::size_t n){++writes;std::memcpy(g_ram+at,data,n);}
 void fill_ram(unsigned at,int value,std::size_t n){++writes;std::memset(g_ram+at,value,n);}
 void watch_span(unsigned,unsigned,const char*){}
-namespace scratch_revision { void invalidate(){++resets;} void written(unsigned,unsigned){++writes;} }
 namespace at1_scene_capture { void retire_for_guest_reset(bool = true){++resets;} }
-namespace at1::native_packets { void reset(){++resets;} }
 void reset_native_input(){++resets;}
 void invalidate_window_instances() {}
 void retire_native_timeline(bool) {++mutations;}
-namespace gs { unsigned reset_source_timeline(unsigned) { return 0; } }
+namespace renderer { unsigned reset_source_timeline(unsigned) { return 0; } }
 struct { std::string disc_path; } g_options;
 namespace disc {
 bool mounted = false;

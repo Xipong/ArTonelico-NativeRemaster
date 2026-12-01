@@ -2,21 +2,11 @@
 
 #include "kernel.hpp"
 
-#include "gs/gif.hpp"
-#include "gs/gs.hpp"
+#include "graphics_sync.hpp"
 #include "ipu/ipu.hpp"
 #include "hw.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
-#include "at1_caption_transport.hpp"
-#include "at1_deferred_enter.hpp"
-#include "at1_scene_provenance.hpp"
-#include "at1_scene_capture.hpp"
-#include "at1_hse_dma_hooks.hpp"
-#include "at1_q38_source.hpp"
-#include "at1_scene_fade.hpp"
-#include "gs/queue.hpp"
-#include <optional>
 #include "vif.hpp"
 #include "vu_micro.hpp"
 
@@ -40,48 +30,6 @@ struct Channel {
 
 Channel g_ch[10];
 
-// Installed by the existing pinned 0x126790/0x126ea0 HSE source hooks.
-struct HseAppend { unsigned stack{}, cursor{}, part{}, actor{}, display{}; };
-HseAppend hse_append;
-at1::deferred_enter::HseSource *begin_hse_sprite(const Cpu &cpu) noexcept {
-    hse_append={};
-    const auto s=at1_hse_register_bridge::append(cpu);
-    constexpr unsigned descriptors=0xadeae0, stride=320;
-    const auto texture=cpu.r[22].w[0];
-    if (!s.stack_pointer || (s.stack_pointer&15u) || s.stack_pointer>kRamSize-144 ||
-        !s.display || (s.display&3u) || s.display>kRamSize-4 ||
-        texture>(kRamSize-descriptors-stride)/stride ||
-        s.cursor<kScratchpadBase || s.cursor>kScratchpadBase+kScratchpadSize-at1::hse_sprite::bytes ||
-        (s.cursor&15u) || at1::hse_sprite::word<unsigned>(g_ram+s.display)!=s.cursor) return nullptr;
-    hse_append={s.stack_pointer,s.cursor,cpu.r[19].w[0],s.actor,s.display};
-    const unsigned offset=s.cursor-kScratchpadBase;
-    const unsigned bank=offset/at1::deferred_enter::bank_bytes;
-    if (g_watch_on || at1_hse_dma_hooks::active ||
-        at1_scene_capture::enabled.load(std::memory_order_relaxed) ||
-        at1_scene_provenance::enabled.load(std::memory_order_relaxed) ||
-        at1::native_packets::overlaps_pending(offset,at1::hse_sprite::bytes) ||
-        (at1::native_packets::hse_banks.load(std::memory_order_acquire)&(1u<<bank)) ||
-        q38_source::pending.receipt.invocation || gs::scene_fade::pending[bank]) return nullptr;
-    using at1::hse_sprite::word;
-    const auto depth=word<unsigned>(g_ram+s.stack_pointer+32);
-    const auto fog=word<unsigned>(g_ram+s.stack_pointer+40);
-    constexpr unsigned tag_address=0x00a70000u+28144u;
-    const unsigned tex_address=descriptors+texture*stride+32u;
-    if (word<std::uint64_t>(g_ram+tag_address)!=at1::hse_sprite::tag ||
-        word<std::uint64_t>(g_ram+tex_address)!=at1::hse_sprite::tex0 ||
-        ((depth>>4)&0xffffffu)!=0xffffffu || ((fog>>4)&255u)!=255u || (fog&0x8000u)) return nullptr;
-    return at1::deferred_enter::reserve_hse(offset);
-}
-void complete_hse_sprite(const Cpu &cpu) noexcept {
-    if (!hse_append.stack) return;
-    const auto source=std::exchange(hse_append,{});
-    if (at1_hse_dma_hooks::source_writer) return;
-    if (cpu.r[29].w[0]!=source.stack || cpu.r[18].w[0]!=source.actor || cpu.r[19].w[0]!=source.part ||
-        at1::hse_sprite::word<unsigned>(g_ram+source.display)!=source.cursor+at1::hse_sprite::bytes) return;
-    const auto offset=source.cursor-kScratchpadBase;
-    at1::native_packets::stage_hse(offset,{scratch_bytes(offset,at1::hse_sprite::bytes),at1::hse_sprite::bytes});
-}
-constexpr at1_hse_dma_hooks::SpriteSource hse_sprite_source{begin_hse_sprite,complete_hse_sprite};
 std::uint32_t g_ctrl = 0, g_pcr = 0, g_sqwc = 0, g_rbsr = 0, g_rbor = 0, g_stadr = 0, g_enable = 0;
 
 constexpr std::uint32_t kBase[10] = {0x10008000u, 0x10009000u, 0x1000A000u, 0x1000B000u, 0x1000B400u,
@@ -121,14 +69,13 @@ std::uint8_t *vu_window(std::uint32_t address, bool write) {
 }
 
 const std::uint8_t *source(std::uint32_t address,unsigned bytes=0) {
-    if (address & 0x80000000u) return scratch_bytes(address & (kScratchpadSize - 1),bytes);
+    if (address & 0x80000000u) return g_spr+(address & (kScratchpadSize - 1));
     if (const std::uint8_t *vu = vu_window(address, false)) [[unlikely]] return vu;
     return g_ram + (address & (kRamSize - 16));
 }
 
 std::uint8_t *target(std::uint32_t address,unsigned bytes=16) {
     if (address & 0x80000000u) {
-        if (bytes) scratch_revision::written(address & (kScratchpadSize - 1),bytes);
         return g_spr + (address & (kScratchpadSize - 1));
     }
     if (std::uint8_t *vu = vu_window(address, bytes!=0)) [[unlikely]] return vu;
@@ -138,57 +85,10 @@ std::uint8_t *target(std::uint32_t address,unsigned bytes=16) {
 
 void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
     if (!qwc) return;
+    if (ch==2) { graphics_sync::retired_transfer(graphics_sync::Port::dma,qwc); return; }
     static std::vector<std::uint8_t> buffer;
     const std::size_t bytes = static_cast<std::size_t>(qwc) * 16;
     const std::size_t room = (address & 0x80000000u) ? kScratchpadSize - (address & (kScratchpadSize - 1)) : kRamSize - (address & (kRamSize - 16));
-    if (ch==2 && (g_ch[2].chcr&0xffffu)==0x101u && !g_watch_on &&
-        !at1_scene_capture::enabled.load(std::memory_order_relaxed) &&
-        !at1_scene_provenance::enabled.load(std::memory_order_relaxed) && !at1_hse_dma_hooks::active) {
-        const auto offset=address&(kScratchpadSize-1);
-        using namespace at1::deferred_enter;
-        const auto batch=complete_bank(address,bytes);
-        if (batch && !(at1::native_packets::hse_banks.load(std::memory_order_acquire)&(1u<<(offset/bank_bytes))) &&
-            !q38_source::pending.receipt.invocation && !gs::scene_fade::pending[offset/bank_bytes]) {
-            if (!at1::native_packets::has_staged(offset)) {
-                std::array<Operation,2> operations;
-                for (unsigned i=0;i<batch.count;++i) {
-                    const auto &lease=*batch.leases[i];
-                    operations[i]={lease.offset-offset,lease.bytes(),lease.draw()};
-                }
-                if (gif::transfer_deferred({g_spr+offset,bytes},std::span(operations).first(batch.count))) {
-                    for (auto *lease:batch.spans()) {
-                        lease->detached=true;
-                        hse_published+=std::holds_alternative<HseSource>(lease->source);
-                    }
-                    return;
-                }
-            } else if (std::ranges::all_of(batch.spans(),[](const auto *lease) {
-                return std::holds_alternative<HseSource>(lease->source);
-            }) && gif::sparse_hse_ready()) {
-                at1::native_packets::Message native;
-                native.hse_count=batch.count;
-                for (unsigned i=0;i<batch.count;++i) {
-                    const auto &lease=*batch.leases[i];
-                    native.hse[i]=at1::native_packets::compact_hse(lease.offset-offset,
-                        std::get<HseSource>(lease.source).sprite());
-                }
-                const auto holes=std::span(native.hse).first(native.hse_count);
-                const auto packet=std::span<const std::uint8_t>(g_spr+offset,bytes);
-                if (at1::native_packets::valid_hse_spans(qwc,holes) &&
-                    at1::native_packets::tag_boundaries(packet,holes) &&
-                    at1::native_packets::seal(offset,packet,native)) {
-                    for (unsigned i=0;i<native.claim_count;++i)
-                        if (load<std::uint64_t>(native.packet.data()+native.claims[i].offset+8)==at1::native_packets::caption_regs)
-                            at1::native_packets::sealed_count.fetch_add(1,std::memory_order_relaxed);
-                    for (auto *lease:batch.spans()) lease->detached=true;
-                    gif::transfer_sparse_hse(native);
-                    hse_published+=batch.count;
-                    return;
-                }
-            }
-        }
-    }
-    if (address & 0x80000000u) scratch_revision::before_access(address & (kScratchpadSize - 1),bytes);
     const std::uint8_t *data = source(address);
     if (bytes > room || ch == 9 || ((address & 0x80000000u) == 0 && (address & 0x7FFF0000u) == 0x11000000u)) {  // a VU memory is small: copy by quadword
         buffer.resize(bytes);
@@ -200,57 +100,9 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
     case 1:
         vif::transfer(1, data, qwc);
         break;
-    case 2: {
-        const auto deliver_gif = [&](const std::uint8_t *data, std::span<const at1_scene_capture::hse_gif::Claim> hse = {}) {
-            const bool normal=(g_ch[2].chcr&0xdu)==1u;
-            const auto fringe=q38_source::take(address,{data,bytes},normal);
-            const auto fade=gs::scene_fade::take(address,{data,bytes},normal);
-            // Observe only value-owned ranges in the pinned HSE flush scope. This
-            // does not change the ordinary GIF route or confer scene permission.
-            if(at1_hse_dma_hooks::active) at1_hse_dma_hooks::observe_dma(address,{data,bytes},(g_ch[2].chcr&0xdu)==1u,false);
-            std::optional<at1_scene_provenance::Message> scene;
-            if(at1_scene_provenance::enabled.load(std::memory_order_relaxed)){
-                scene.emplace();
-                if(!at1_scene_provenance::observe_dma(address,std::span<const std::uint8_t>(data,std::size_t(qwc)*16),false,&*scene))scene.reset();
-            }
-            if (qwc && qwc<=512 && (address==0x80000000u || address==0x80002000u)) {
-                // Seal makes its own bank terminal, even when no claim matches.
-                const auto offset=address & 0x3fffu;
-                if (at1::native_packets::has_staged(offset)) {
-                    at1::native_packets::Message message;
-                    if (at1::native_packets::seal(offset, {data,bytes}, message)) {
-                        unsigned captions=0;
-                        for(unsigned i=0;i<message.claim_count;++i)
-                            captions+=load<std::uint64_t>(message.packet.data()+message.claims[i].offset+8)==at1::native_packets::caption_regs;
-                        if(captions)at1::native_packets::sealed_count.fetch_add(captions,std::memory_order_relaxed);
-                        at1::native_packets::finish_hse_bank(offset,normal ? &message : nullptr);
-                        gif::transfer_native(message);
-                        return;
-                    }
-                }
-                at1::native_packets::finish_hse_bank(offset,nullptr);
-            } else if (address & 0x80000000u) {
-                at1::native_packets::discard_dma_range(address & (kScratchpadSize - 1), bytes);
-            }
-            if (scene) gif::transfer_scene(*scene);
-            else if (!hse.empty()) gif::transfer_hse(data,qwc,hse);
-            else if (fringe.invocation) gif::transfer_q38(data,qwc,fringe);
-            else if (fade) gif::transfer_fade(data,qwc,*fade);
-            else {
-                gif::transfer(3, data, qwc);
-            }
-        };
-        if (at1_scene_capture::enabled.load(std::memory_order_relaxed) && at1_scene_capture::frame_number)
-            at1_scene_capture::battle_hse.transfer(address, {data,bytes}, (g_ch[2].chcr&0xdu)==1u,
-                false, at1_scene_capture::frame_number(), deliver_gif);
-        else
-            deliver_gif(data);
-        break;
-    }
     case 9:
         for (std::uint32_t i = 0; i < qwc; ++i) {
             const auto offset=(g_ch[9].sadr+i*16)&(kScratchpadSize-1);
-            scratch_revision::written(offset,16);
             std::memcpy(g_spr+offset,data+i*16,16);
         }
         g_ch[9].sadr = (g_ch[9].sadr + qwc * 16) & (kScratchpadSize - 1);
@@ -285,9 +137,6 @@ void finish(int ch) {
     static const bool trace = std::getenv("PS2_TRACE_DMA") != nullptr;
     if (trace && ch <= 4) std::fprintf(stderr, "[dma] ch%d done chcr 0x%08X tadr 0x%08X madr 0x%08X\n", ch, c.chcr, c.tadr, c.madr);
     c.chcr &= ~0x100u;
-    if (ch == 1) {
-        gif::vif1_idle(); // Complete deferred work before the DMA interrupt.
-    }
     hw::dmac_raise(static_cast<unsigned>(ch));
     if (ch == 8 && g_mfifo_waiting && (g_ch[1].chcr & 0x100u) && !g_ch[1].paused) {
         g_mfifo_waiting = false;
@@ -299,7 +148,7 @@ void spr_to_ram(Channel &c, std::uint32_t qwc) {
     const bool wrap = mfifo_vif1();
     for (std::uint32_t i = 0; i < qwc; ++i) {
         const std::uint32_t at = wrap ? ring(c.madr + i * 16) : c.madr + i * 16;
-        const auto *data=scratch_bytes((c.sadr + i * 16) & (kScratchpadSize - 1),16);
+        const auto *data=g_spr+((c.sadr + i * 16) & (kScratchpadSize - 1));
         std::memcpy(target(at),data,16);
         watch_span(at, 16, "dma:spr_to_ram");
     }
@@ -322,7 +171,7 @@ void run_from_spr_chain() {
     }
     for (int guard = 0; !end && guard < 1'000'000; ++guard) {
         std::uint64_t tag;
-        std::memcpy(&tag,scratch_bytes(c.sadr & (kScratchpadSize - 1),8),8);
+        std::memcpy(&tag,g_spr + (c.sadr & (kScratchpadSize - 1)),8);
         c.sadr = (c.sadr + 16) & (kScratchpadSize - 1);
         c.chcr = (c.chcr & 0xFFFFu) | (static_cast<std::uint32_t>(tag >> 16) << 16);
         const std::uint32_t qwc = static_cast<std::uint32_t>(tag) & 0xFFFFu;
@@ -438,7 +287,6 @@ void run_chain(int ch) {
         } else if (tte && ch == 9) {
             // toSPR with the tag transfer enabled copies the whole 16-byte tag into the scratchpad ahead of its data (the game
             // reads its list at SADR+16). The tag goes to the SPR address the transfer is at, which then moves on by one quadword.
-            scratch_revision::written(c.sadr & (kScratchpadSize - 1),16);
             std::memcpy(g_spr + (c.sadr & (kScratchpadSize - 1)), tagp, 16);
             c.sadr = (c.sadr + 16) & (kScratchpadSize - 1);
         }
@@ -477,7 +325,6 @@ void run_chain(int ch) {
             c.tadr = ring(c.tadr);
         }
         c.madr = data;
-        if (ch == 2 && g_starts[2] <= 2) std::fprintf(stderr, "[dma] gif tag id %u qwc %u addr 0x%08X data 0x%08X\n", id, qwc, addr_full, data);
         static const bool trace_tags = std::getenv("PS2_TRACE_DMA1") != nullptr;
         if (trace_tags && ch == 1) std::fprintf(stderr, "[dma] ch1 tag at 0x%08X id %u qwc %u irq %d addr 0x%08X next 0x%08X\n", tag_at, id, qwc, irq ? 1 : 0, addr_full, c.tadr);
         if (trace_tags && ch == 1 && qwc <= 12 && std::getenv("PS2_TRACE_DMA1")[0] == '2')  // PS2_TRACE_DMA1=2: the words of short packets too
@@ -616,12 +463,6 @@ std::size_t ipu_push_many(const std::uint8_t *qwords, std::size_t count) {
 }
 
 void reset() {
-    at1::deferred_enter::invalidate_splices();
-    at1_hse_dma_hooks::sprite_source=&hse_sprite_source;
-    hse_append={};
-    scratch_revision::invalidate();
-    at1_scene_capture::retire_for_guest_reset();
-    at1::native_packets::discard_pending();
     for (Channel &c : g_ch) c = Channel{};
     g_ctrl = g_pcr = g_sqwc = g_rbsr = g_rbor = g_stadr = g_enable = 0;
     g_start_pending = 0;
@@ -629,13 +470,6 @@ void reset() {
 }
 
 void stats() {
-    namespace deferred=at1::deferred_enter;
-    if (deferred::hse_authored) {
-        std::fprintf(stderr,"[native-hse-source] authored=%llu published=%llu materialized_spr_bytes=%llu\n",
-                     static_cast<unsigned long long>(deferred::hse_authored),
-                     static_cast<unsigned long long>(deferred::hse_published),
-                     static_cast<unsigned long long>(deferred::hse_materialized));
-    }
     std::fprintf(stderr, "[dma] starts:");
     for (int ch = 0; ch < 10; ++ch) std::fprintf(stderr, " ch%d=%llu", ch, static_cast<unsigned long long>(g_starts[ch]));
     std::fprintf(stderr, "\n");

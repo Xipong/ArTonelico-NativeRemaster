@@ -1,10 +1,10 @@
 #pragma once
-#include "gs/gs.hpp"
+#include "render/renderer.hpp"
 #include "at1_native_ui.hpp"
 #include "at1_battle_numbers.hpp"
 #include "at1_battle_materials.hpp"
 
-namespace ps2::gs::gpu::native_ui_bridge {
+namespace ps2::renderer::gpu::native_ui_bridge {
 struct Target {
     std::uint64_t color_resource{}, depth_resource{};
     std::uint32_t width{}, height{}, left{}, top{}, right{}, bottom{};
@@ -31,11 +31,10 @@ inline bool admit(const State &state, const at1::native_ui::Canvas &canvas, Targ
     const auto refuse = [&](const char *why) { if (reason) *reason = why; return false; };
     if (!at1::native_ui::valid(canvas)) return refuse("invalid-canvas");
     if (state.scanmsk) return refuse("scanline-mask");
-    if (!(state.prmodecont & 1)) return refuse("prmode-override");
     // Original 131c2c packet explicitly writes PRIM=0x156 (CTXT=0), pinned
     // by the UI producer. Never select a target from the previous draw's PRIM.
     const auto &c = state.ctx[0];
-    if ((canvas.sprite_state || canvas.textured_state) && ((c.alpha & 255u) != 0x44u || state.pabe || c.fba ||
+    if ((canvas.source_paint) && ((c.alpha & 255u) != 0x44u || state.pabe || c.fba ||
         (c.test & 0x4000u) || ((c.test & 1u) && ((c.test >> 1) & 7u) != 1u) ||
         !(c.zbuf & (1ull << 32)) ||
         ((c.test & (1u << 16)) && ((c.test >> 17) & 3u) != 1u))) return refuse("source-blend-depth-state");
@@ -58,7 +57,7 @@ inline bool admit(const State &state, const at1::native_ui::Canvas &canvas, Targ
 }
 }
 
-namespace ps2::gs::gpu::battle_numbers_bridge {
+namespace ps2::renderer::gpu::battle_numbers_bridge {
 // Validate the owned source contract, never reconstructed GS primitives. No
 // pointer reaches guest memory and all arithmetic is bounded before Row's
 // layout helpers or glyph accessors are used.

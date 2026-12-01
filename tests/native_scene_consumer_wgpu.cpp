@@ -1,6 +1,6 @@
 // Native scene fixtures: source-owned color/depth and immutable image values.
-#include "gs/gpu/gpu.cpp"
-#include "gs/gpu/bounded_readback.hpp"
+#include "render/gpu/gpu.cpp"
+#include "render/gpu/bounded_readback.hpp"
 #include "at1/effect_author.hpp"
 #include <iostream>
 #include <stdexcept>
@@ -14,7 +14,7 @@ extern "C" At1HalSubmissionIndex __real_at1HalSubmit(At1HalQueue,std::size_t,con
 extern "C" At1HalSubmissionIndex __wrap_at1HalSubmit(At1HalQueue queue,std::size_t size,const At1HalCommandBuffer *commands) {
     ++queue_submits;return __real_at1HalSubmit(queue,size,commands);
 }
-namespace ps2::gs::gpu {
+namespace ps2::renderer::gpu {
 namespace {
 constexpr unsigned width=64,height=48,pw=157,ph=117,pitch=768,bg=0x302010;
 constexpr std::uint64_t fixture_color=0xf1c001u,fixture_depth=0xf1d001u;
@@ -43,7 +43,7 @@ bool read_replay_buffer(At1HalBuffer source,std::uint64_t bytes,void *out) {
 using Sprite=std::array<Vertex,2>;
 struct Quad {double x,y,w,h,u{},v{},du{},dv{};};
 State state(unsigned fbp,unsigned fsm,unsigned logical_width=width,unsigned logical_height=height) {
-    State s{};s.prmodecont=s.colclamp=1;s.prim=6;
+    State s{};s.colclamp=1;s.prim=6;
     auto &c=s.ctx[0];c.frame=(fbp/32)|(1ull<<16)|(std::uint64_t(fsm)<<24);
     c.scissor=(std::uint64_t(logical_width-1)<<16)|(std::uint64_t(logical_height-1)<<48);c.zbuf=1ull<<32;
     c.native_color=fixture_color;c.native_depth=fixture_depth;
@@ -61,14 +61,15 @@ Sprite make_sprite(const Quad &q,unsigned color) {
 }
 void initialize_fixture_target(const State &state) {
     const auto &c=state.ctx[(state.prim>>9)&1u];
-    const auto fbp=unsigned(c.frame&0x1ffu)*32u,fbw=unsigned(c.frame>>16)&63u,psm=unsigned(c.frame>>24)&63u;
-    const auto zbp=unsigned(c.zbuf&0x1ffu)*32u,zpsm=0x30u|(unsigned(c.zbuf>>24)&15u);
+    const auto psm=unsigned(c.frame>>24)&63u;
+    const auto zpsm=0x30u|(unsigned(c.zbuf>>24)&15u);
     std::array<hw::SceneSurfaceBinding,2> bindings{hw::SceneSurfaceBinding{c.native_color,c.native_depth,
         psm,zpsm,c.native_width,c.native_height},{}};
     for(const auto &prior:hw::scene_surface_bindings())
         if(prior.color && prior.color!=c.native_color && hw::scene_read_color(prior.color))bindings[1]=prior;
     hw::scene_surface_bindings(bindings);
-    hw::SceneBatch target{};target.fbp=fbp;target.fbw=fbw;target.fpsm=psm;target.zbp=zbp;target.zpsm=zpsm;
+    hw::SceneBatch target{};target.width=c.native_width;target.height=c.native_height;
+    target.color_format=psm;target.depth_format=zpsm;
     target.color_resource=c.native_color;target.depth_resource=c.native_depth;target.initialize_surfaces=true;
     hw::scene_display_target(target);
 }
@@ -323,4 +324,4 @@ int authored_capacity(unsigned limit) {
 
 
 } // namespace
-} // namespace ps2::gs::gpu
+} // namespace ps2::renderer::gpu

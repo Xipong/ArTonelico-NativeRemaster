@@ -40,9 +40,6 @@ def original(block):
     for lane in (72,88):
         store=f'    st64((c.r[12].w[0] + {lane}u), c.r[14].d[0]);\n'
         block=block.replace(store+'    (void)ps2::at1_widescreen::session().text_xyz(c.r[14].d[0]);\n',store)
-    for pc,seam in ((0x12d08c,'colored_primitive'),(0x12d134,'primitive_drawn')):
-        label=f'\nL_{pc:08X}:\n'
-        block=block.replace(label+f'    ps2::at1_battle_pointer::notify(c, ps2::at1_battle_pointer::Seam::{seam});\n',label)
     return block
 
 
@@ -72,24 +69,32 @@ def instrument_unit(name,text,elf):
         if sha256(original(body(text,lo,hi)).encode('ascii')).hexdigest()!=pin:
             raise ValueError(f'glyph complete source AOT body drift: {lo:#x}')
     if name=='unit_000C.cpp':
+        for pc,palette in ((0x131748,True),(0x1317f0,False)):
+            label=f'L_{pc:08X}:\n'
+            text=exact(text,label,label+
+                f'    ps2::at1_glyph_cache::begin(c, {str(palette).lower()});\n')
+        prefix=body(text,0x131748,0x131778)
+        call=next(line for line in prefix.splitlines(True) if '0x00101414u' in line)
+        text=exact(text,prefix,exact(prefix,call,''))
         old=body(text,0x131778,0x1317d0)
         new=('\nL_00131778:\n'
-            '    st32((c.r[16].w[0] + 4u), c.r[2].w[0]);\n'
             '    st16((c.r[16].w[0] + 10u), static_cast<std::uint16_t>(0u));\n'
             '    c.budget -= 2;\n'
             '    ps2::at1_glyph_cache::construct(c, true);\n'
             '    goto L_001317D0;\n')
         text=exact(text,old,new+retired(old,{0x131778}))
-        old=body(text,0x1318c0,0x131978)
-        prefix,tail=old.split('    set32(c.r[16], c.r[17].w[0] + 112u);\n')
-        new=(prefix+'    c.budget -= 22;\n'
+        prefix=body(text,0x131878,0x131898)
+        call=next(line for line in prefix.splitlines(True) if '0x0010CF40u' in line)
+        text=exact(text,prefix,exact(prefix,call,''))
+        old=body(text,0x131898,0x131978)
+        new=('\nL_00131898:\n    c.budget -= 22;\n'
             '    ps2::at1_glyph_cache::construct(c, false);\n'
             '    st32((c.r[17].w[0] + 96u), c.r[18].w[0]);\n'
-            '    goto L_00131978;\n'+retired(tail,set()))
+            '    goto L_00131978;\n'+retired(old,{0x131898}))
         text=exact(text,old,new)
-        for lo,hi,flush,resume,done,palette in (
-            (0x131990,0x131a0c,0x1319b0,0x1319b8,0x1319f8,False),
-            (0x131a0c,0x131a8c,0x131a38,0x131a40,0x131a74,True),
+        for lo,hi,flush,done,palette in (
+            (0x131990,0x131a0c,0x1319b0,0x1319f8,False),
+            (0x131a0c,0x131a8c,0x131a38,0x131a74,True),
         ):
             block=body(text,lo,hi)
             texflush=('    c.budget -= 2;\n'
@@ -98,18 +103,9 @@ def instrument_unit(name,text,elf):
                 'else { c.pc = 0x0010DE48u; return; } '
                 f'if (c.pc != 0x{flush:08X}u) [[unlikely]] return; }}\n')
             changed=exact(block,texflush,'')
-            tail=body(changed,resume,done)
-            replacement=(f'\nL_{resume:08X}:\n'
+            tail=body(changed,flush,done)
+            replacement=(f'\nL_{flush:08X}:\n'
                 f'    ps2::at1_glyph_cache::refresh(c, {str(palette).lower()});\n'
-                f'    goto L_{done:08X};\n'+retired(tail,{resume}))
+                f'    goto L_{done:08X};\n'+retired(tail,{flush}))
             text=exact(text,block,exact(changed,tail,replacement))
-        store='    st64((c.r[8].w[0] + 24u), c.r[15].d[0]);\n'
-        block=body(text,0x131c2c,0x131f14)
-        text=exact(text,block,exact(block,store,store+
-            '    ps2::at1_glyph_cache::stage_text(c.r[8].w[0], c.r[15].d[0]);\n'))
-    else:
-        store='    st64((c.r[13].w[0] + 16u), c.r[15].d[0]);\n'
-        block=body(text,0x12cd90,0x12d158)
-        text=exact(text,block,exact(block,store,store+
-            '    ps2::at1_glyph_cache::stage_record(c.r[13].w[0], c.r[19].w[0], c.r[15].d[0]);\n'))
-    return '#include "at1_glyph_packets.hpp"\n'+text
+    return '#include "at1_glyph_cache.hpp"\n'+text

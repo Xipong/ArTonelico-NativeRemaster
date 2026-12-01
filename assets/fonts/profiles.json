@@ -97,21 +97,12 @@
       }
     }
   ],
-  "presentation_mapping_proposal": {
-    "status": "legacy_fullwidth_specimen_and_compatibility_mapping_not_default_v2",
-    "current_v2_ascii": "Printable ASCII maps to private strict-CP932 PUA and uses bundled GDI tiles/metrics; --legacy-fullwidth-ascii reproduces the old mapping below",
+  "presentation_encoding": {
+    "status": "native_private_cp932_glyphs",
+    "ascii": "Printable ASCII maps to private strict-CP932 PUA and uses bundled GDI tiles/metrics.",
     "canonical_unicode_overlay_must_remain_unchanged": true,
     "source_bank0_fontlist_checked": true,
-    "single_byte_ascii_must_not_reach_legacy_text_parser": true,
-    "map": {
-      " ": "　", ".": "．", ",": "，", "!": "！", "?": "？", ":": "：", ";": "；",
-      "-": "―", "–": "―", "—": "―", "…": "…",
-      "«": "“", "»": "”", "„": "“", "“": "“", "”": "”",
-      "(": "（", ")": "）", "[": "［", "]": "］", "/": "／",
-      "0": "０", "1": "１", "2": "２", "3": "３", "4": "４",
-      "5": "５", "6": "６", "7": "７", "8": "８", "9": "９"
-    },
-    "lossy_forms": "Guillemets become original-bank curly quotes; hyphen/en/em dash share U+2015. This is a restricted presentation option, not editorial normalization.",
+    "single_byte_ascii_must_not_reach_source_text_parser": true,
     "space_limit": "Current virtual ASCII space uses real GDI advance. U+3000 outside selected translation retains native width; NBSP/thin-space semantics are not implemented.",
     "newline_limit": "Workbook line breaks become typed U2028, then checked native CR. Authored literal ASCII CR becomes safe glyphs, not a control."
   },

@@ -55,7 +55,7 @@ def include_flags(project: Path) -> list[str]:
     runtime = project / "upstream/runtime"
     return ["-I" + str(path) for path in (
         project / "native", project / "src", runtime / "runtime/include",
-        runtime / "runtime/src", runtime / "runtime/src/gs/gpu",
+        runtime / "runtime/src", runtime / "runtime/src/render/gpu",
         runtime / "host", runtime / "engine", runtime / "engine/include",
         runtime / "recomp/include",
     )]

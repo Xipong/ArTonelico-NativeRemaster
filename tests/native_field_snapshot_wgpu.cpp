@@ -4,7 +4,7 @@
 #include "native_afail_wgpu.cpp"
 #include "ps2/at1_tail_trace.hpp"
 
-namespace ps2::gs::gpu {
+namespace ps2::renderer::gpu {
 namespace {
 constexpr unsigned n=24, initial_raw_z=64, atlas_index=0x8b,atlas_color=0x808e471fu;
 constexpr float grid_z=initial_raw_z/16777216.f;
@@ -162,6 +162,6 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
 
 int main(int argc,char **argv) try {
     if (argc!=4) throw std::runtime_error("usage: native-field OUTPUT serial|snapshot|direct textured|sparse|varied");
-    ps2::gs::gpu::run_field(argv[1],argv[2],std::string_view(argv[3])=="sparse",std::string_view(argv[3])=="varied");
+    ps2::renderer::gpu::run_field(argv[1],argv[2],std::string_view(argv[3])=="sparse",std::string_view(argv[3])=="varied");
     return 0;
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }

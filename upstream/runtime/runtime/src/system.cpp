@@ -1,15 +1,14 @@
 #include "at1_geometry.hpp"
 #include "at1_display_source.hpp"
 #include "at1_scene_capture.hpp"
-#include "at1_effect_graph_cut.hpp"
+#include "at1_effect_graph_state.hpp"
 #include "at1_hip_scene.hpp"
 #include "dmac.hpp"
-#include "gs/gif.hpp"
-#include "at1_native_packets.hpp"
+#include "graphics_sync.hpp"
 #include "vif.hpp"
 #include "vu_micro.hpp"
-#include "gs/gs.hpp"
-#include "gs/queue.hpp"
+#include "render/renderer.hpp"
+#include "render/queue.hpp"
 #include "hw.hpp"
 #include "iop/iop.hpp"
 #include "iop/sif.hpp"
@@ -119,7 +118,7 @@ void frame_check();
 bool vblank_tick();
 void service();
 void finish();
-void on_present(const gs::DisplayRegs &regs);
+void on_present(const renderer::DisplayPicture &picture);
 std::string card_note(const std::filesystem::path &state_file);
 }
 
@@ -188,7 +187,7 @@ std::uint64_t frame_cycles() { return kEeClock / (g_options.pal ? 50u : 60u); }
 void dump_frame() {
     std::vector<std::uint32_t> rgba;
     std::uint32_t w = 0, h = 0;
-    if (!gs::display(rgba, w, h)) return;
+    if (!renderer::display(rgba, w, h)) return;
     char name[32];
     std::snprintf(name, sizeof name, "/frame_%05llu.ppm", static_cast<unsigned long long>(g_frames));
     std::FILE *f = os::open(g_options.frames_dir + name, "wb");
@@ -315,10 +314,10 @@ void time_frames() {
     static const std::uint64_t count = std::strchr(spec, ',') ? std::strtoull(std::strchr(spec, ',') + 1, nullptr, 10) : 500;
     static std::chrono::steady_clock::time_point start;
     if (g_frames == from) {
-        gs::flush_and_wait();
+        renderer::flush_and_wait();
         start = std::chrono::steady_clock::now();
     } else if (g_frames == from + count) {
-        gs::flush_and_wait();
+        renderer::flush_and_wait();
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         std::fprintf(stderr, "[time] frames %llu-%llu: %.2f ms per frame\n", static_cast<unsigned long long>(from), static_cast<unsigned long long>(from + count), ms / static_cast<double>(count));
     }
@@ -480,7 +479,7 @@ void vblank() {
     track_words();
     if (g_options.on_vblank) g_options.on_vblank();
     iop::sio2::flush_cards();
-    if (g_options.trace_iop_modules && g_frames % 25 == 0) std::fprintf(stderr, "[frame] %llu prims %llu\n", static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(gs::primitives_drawn()));
+    if (g_options.trace_iop_modules && g_frames % 25 == 0) std::fprintf(stderr, "[frame] %llu prims %llu\n", static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(renderer::primitives_drawn()));
     if (!g_options.frames_dir.empty() && frame_capture_requested(g_frames)) dump_frame();
     hw::vblank_start();
     iop::vblank(true);
@@ -560,15 +559,6 @@ bool preempt(Cpu &c) {
     refill(c);
     const bool machine_boundary = g_halted || g_state_request || g_state_operation.load(std::memory_order_relaxed);
     const bool unwind = machine_boundary || kernel::must_unwind();
-    if (unwind) {
-        // Interrupts and rescheduling do not retire a completed scratch packet.
-        // DMA still verifies every byte and lane revision before claiming it.
-        // Only complete, authenticated captions and portrait parts outlive
-        // an ordinary kernel yield; keep other HUD and HSE lifetimes intact.
-        if (machine_boundary) at1::native_packets::discard_pending();
-        else at1::hud_packets::on_kernel_yield();
-        if (at1_scene_capture::enabled.load(std::memory_order_relaxed)) at1_scene_capture::retire_battle_hse();
-    }
     return unwind;
 }
 
@@ -596,7 +586,7 @@ std::uint32_t video_options() { return g_video_options.load(std::memory_order_re
 namespace {
 
 constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
-constexpr std::uint32_t kStateVersion = 24;
+constexpr std::uint32_t kStateVersion = 25;
 
 enum class TimelineOperation { state, elf, boot };
 
@@ -644,11 +634,11 @@ std::function<void()> event_action(int id, std::uint64_t at) {
 std::atomic<std::uint32_t> g_ingress_fence{0};
 
 void sync_ingress_thread() {
-    if (!gs::queue::ingress_active()) return;
+    if (!renderer::queue::ingress_active()) return;
     const std::uint32_t seen = g_ingress_fence.load();
     const tail_trace::Scope wait("ee-ingress-fence",g_frames,seen);
-    gs::queue::ingress().post(gs::queue::kIngressFence, 0, 0, nullptr, 0);
-    while (g_ingress_fence.load() == seen) gs::queue::wait(g_ingress_fence, seen);
+    renderer::queue::ingress().post(renderer::queue::kIngressFence, 0, 0, nullptr, 0);
+    while (g_ingress_fence.load() == seen) renderer::queue::wait(g_ingress_fence, seen);
 }
 
 void machine_state_prefix(state::Stream &s, bool restore) {
@@ -693,15 +683,13 @@ void retire_native_timeline(bool replacing_elf) {
 void machine_state(state::Stream &s) {
     if (const auto *error = timeline_admission_error(TimelineOperation::state)) throw std::runtime_error(error);
     machine_state_prefix(s, true);
-    scratch_revision::invalidate();
     at1_scene_capture::retire_for_guest_reset(s.loading());
-    at1::native_packets::reset();
     if (s.loading()) {
         reset_native_input();
         // A successful restore or a rollback after partial mutation both need
         // a new host generation. Keep the already verified boot ELF, not the
         // previous owners, and never use restored guest time to identify an ACK.
-        at1_desktop_pointer::session().reset_timeline(gs::reset_source_timeline(0));
+        at1_desktop_pointer::session().reset_timeline(renderer::reset_source_timeline(0));
         at1_fastboot::session().cancel(); // passive alias never survives a state load
     }
     // A hot load replaces instruction RAM without the guest executing a cache
@@ -711,8 +699,6 @@ void machine_state(state::Stream &s) {
     if (s.loading()) invalidate_window_instances();
     s.pod(g_cpu);
     s.bytes(g_ram, kRamSize);
-    if (s.loading()) scratch_revision::before_overwrite(0,kScratchpadSize);
-    else scratch_revision::before_access(0,kScratchpadSize);
     s.bytes(g_spr, kScratchpadSize);
     s.pod(g_base);
     s.pod(g_given);
@@ -736,10 +722,15 @@ void machine_state(state::Stream &s) {
     at1_display_source::state(s);
     hip_textures::source_state(s);
     ipu::state(s);
-    gs::state(s);
-    gif::state(s);
+    renderer::state(s);
+    graphics_sync::state(s);
     iop::state(s);
     sif::state(s);
+    auto effect=s.saving() ? at1_effect_graph_cut::snapshot(g_cpu) : at1_effect_graph_cut::Snapshot{};
+    s.tag("effect-continuation");
+    s.pod(effect.active);s.pod(effect.root_sp);s.pod(effect.owner);s.pod(effect.caller);s.pod(effect.guest);
+    s.pod(effect.next_pc);s.pod(effect.next_sp);s.pod(effect.next_ra);s.pod(effect.route);s.pod(effect.return_pc);
+    if(s.loading())at1_effect_graph_cut::restore(effect,g_cpu);
     s.tag("end");
 }
 
@@ -853,9 +844,7 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
         segments.push_back({at, offset, filesz, memsz, scratch});
     }
     reset_native_input();
-    scratch_revision::invalidate();
     at1_scene_capture::retire_for_guest_reset();
-    at1::native_packets::reset();
     at1_desktop_pointer::session().cancel();
     if (at1_fastboot::session().phase() != at1_fastboot::Phase::disabled)
         at1_fastboot::session().cancel();
@@ -871,10 +860,8 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
             const auto [at, offset, filesz, memsz, scratch] = segment;
             if (scratch) {
                 if (copy) {
-                    scratch_revision::written(at,filesz);
                     std::memcpy(g_spr + at, data.data() + offset, filesz);
                 } else if (memsz > filesz) {
-                    scratch_revision::written(at+filesz,memsz-filesz);
                     std::memset(g_spr + at + filesz, 0, memsz - filesz);
                 }
                 continue;
@@ -1074,9 +1061,6 @@ int run() {
             }
             quick::service();
         }
-        // Some syscall/interrupt returns mark an unwind without preempt().
-        if ((c.pc & kUnwind) && at1_scene_capture::enabled.load(std::memory_order_relaxed))
-            at1_scene_capture::retire_battle_hse();
         c.pc &= ~kUnwind;
         run_due_events();
         kernel::service(c);
@@ -1124,13 +1108,12 @@ int run() {
             std::fclose(f);
         }
     }
-    gs::stats();
+    renderer::stats();
     kernel::pace_report();
     ipu::stats();
     if (const std::string path = os::env("PS2_DUMP_AUDIO"); !path.empty()) iop::spu2::dump_audio(path.c_str());
     if (std::getenv("PS2_TRACE_SPU2")) iop::spu2::dump_voices();
     dmac::stats();
-    gif::stats();
     vif::stats();
     if (const std::uint64_t skipped = hw::spin_skipped_cycles())
         std::fprintf(stderr, "[spin] %llu cycles of waiting loops skipped (%.1f %% of the time since this run started)\n", static_cast<unsigned long long>(skipped),
@@ -1140,26 +1123,26 @@ int run() {
     return 0;
 }
 
-bool display_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return gs::display(rgba, width, height); }
-bool attach_window(const WindowTarget &t) { return gs::attach_window(static_cast<int>(t.kind), t.display, t.window, t.surface, t.width, t.height); }
-void resize_window(std::uint32_t width, std::uint32_t height) { gs::resize_window(width, height); }
+bool display_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return renderer::display(rgba, width, height); }
+bool attach_window(const WindowTarget &t) { return renderer::attach_window(static_cast<int>(t.kind), t.display, t.window, t.surface, t.width, t.height); }
+void resize_window(std::uint32_t width, std::uint32_t height) { renderer::resize_window(width, height); }
 const char *configure_window_video(std::uint32_t width, std::uint32_t height,
                                    int render_percent, int present_mode, int frame_latency) {
-    return gs::configure_window_video(width, height, render_percent, present_mode, frame_latency);
+    return renderer::configure_window_video(width, height, render_percent, present_mode, frame_latency);
 }
-bool present_frame() { return gs::present(); }
-void init_graphics() { gs::init(); }
-void start_render_thread() { gs::start_thread(); }
-void start_ingress_thread() { gs::queue::ingress().start(32u << 20); }
+bool present_frame() { return renderer::present(); }
+void init_graphics() { renderer::init(); }
+void start_render_thread() { renderer::start_thread(); }
+void start_ingress_thread() { renderer::queue::ingress().start(32u << 20); }
 
 void drain_ingress_thread() {
-    if (gs::queue::role() != gs::queue::Role::Emulation || !gs::queue::ingress_active()) return;
+    if (renderer::queue::role() != renderer::queue::Role::Emulation || !renderer::queue::ingress_active()) return;
     // An empty input ring can still have the ingress worker's final output batch unpublished.
     // An explicitly requested native tail capture needs an acknowledged fence
     // even when the input ring already looks empty.
     static const bool native_tail = !os::env("PS2_NATIVE_SNAPSHOT").empty() ||
                                     !os::env("PS2_PRESENT_CAPTURE_FRAMES").empty();
-    if (!native_tail && gs::queue::ingress().empty()) return;
+    if (!native_tail && renderer::queue::ingress().empty()) return;
     sync_ingress_thread();
 }
 
@@ -1168,21 +1151,20 @@ std::atomic<double> g_ingress_idle_ms{0.0};
 double ingress_thread_idle_ms() { return g_ingress_idle_ms.load(); }
 
 void run_ingress_thread() {
-    gs::queue::role() = gs::queue::Role::Ingress;
-    gs::queue::Ring &in = gs::queue::ingress();
+    renderer::queue::role() = renderer::queue::Role::Ingress;
+    renderer::queue::Ring &in = renderer::queue::ingress();
     crash::enter_thread(crash::Thread::Ingress);
     thread_tune(Who::Ingress);
     // AT1_INGRESS_SPIN=<microseconds>: look for new work this long before going to sleep (a sleep and a wake-up cost a system call each)
     static const long spin_us = std::atol(os::env("AT1_INGRESS_SPIN").c_str());
-    // This worker preserves the order of native scene jobs and texture/material
-    // transport. Its PATH2/3 batches are published together when the batch reaches Ring::kBatchBytes or this thread runs out of work, every other message
-    // (present, download, state, reset, ...) at once with what came before it. The order of the messages stays as it was.
-    gs::queue::Ring &out = gs::queue::render();
+    // This worker relays owned native jobs in source order. A presentation,
+    // state, reset or fence publishes every preceding job immediately.
+    renderer::queue::Ring &out = renderer::queue::render();
     static const int batch = [] { const std::string v = os::env("PS2_HANDOVER_BATCH"); return v.empty() ? 2 : std::atoi(v.c_str()); }();
     const bool trace_ingress = tail_trace::range().first != 0;
     std::uint64_t last_present = 0;
     for (;;) {
-        gs::queue::Header h;
+        renderer::queue::Header h;
         const std::uint8_t *payload = nullptr;
         core_sample(Who::Ingress);
         crash::test_poll(crash::Thread::Ingress);
@@ -1190,79 +1172,32 @@ void run_ingress_thread() {
         while (in.peek(h, payload)) {
             // Keep the scope through the flush, not merely the copy into the
             // ingress worker's unpublished output batch. The render ring becomes visible
-            // only once this present and its preceding GIF data are published.
-            const tail_trace::Scope handoff("ingress-present-publish", h.type == gs::queue::kPresent ? h.arg0 : 0);
-            if (h.type == gs::queue::kPresent) last_present = h.arg0;
+            // only once this present and its preceding native jobs are published.
+            const tail_trace::Scope handoff("ingress-present-publish", h.type == renderer::queue::kPresent ? h.arg0 : 0);
+            if (h.type == renderer::queue::kPresent) last_present = h.arg0;
             // Queue commands have no source identity. Like the render message
             // trace, tag them with the next expected marker, not a display ID.
             const auto next_marker = last_present + 1;
-            const bool instrument = trace_ingress && last_present && tail_trace::includes(next_marker) &&
-                (h.type == gs::queue::kVif1 || h.type == gs::queue::kVif1Write ||
-                 h.type == gs::queue::kPath3Idle || h.type == gs::queue::kIngressFence);
+            const bool instrument = trace_ingress && last_present && tail_trace::includes(next_marker);
             const auto work_begin = instrument ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
             switch (h.type) {
-            case gs::queue::kVif1: vif::transfer_queued(h.arg0, payload, h.bytes); break;
-            case gs::queue::kVif1Write: vif::write(1, h.arg0, h.arg1); break;
-            case gs::queue::kGif: gif::transfer_queued(static_cast<int>(h.arg0), payload, h.arg1, h.bytes); break;
-            case gs::queue::kGifScene: {
-                if(h.bytes==sizeof(at1_scene_provenance::Message)){at1_scene_provenance::Message m;std::memcpy(&m,payload,sizeof m);gif::transfer_scene(m);}
-                break;
-            }
-            case gs::queue::kGifNative: {
-                gif::transfer_native_queued(payload,h.arg1,h.bytes,h.arg0==at1::native_packets::kCompactPath3); break;
-            }
-            case gs::queue::kPath3Idle: gif::vif1_idle(); break;
-            case gs::queue::kAuthoredScene:
-                // Forward even when blocked, so the render owner can retire
-                // its lease. A held PATH3 stream must never be overtaken.
-                out.post(gs::queue::kAuthoredScene, h.arg0 || !gif::native_ui_transfer_ready(), h.arg1, payload, h.bytes);
-                break;
-            case gs::queue::kWorldScene:
-                // Immutable resources and source-only UV preparation do not
-                // depend on a pending packet. Draws and display clears
-                // both require the completed material boundary.
-                out.post(gs::queue::kWorldScene,h.arg0 || ((h.arg1==0 || h.arg1==5 || h.arg1==6) && !gif::native_ui_transfer_ready()),h.arg1,payload,h.bytes);
-                break;
-            case gs::queue::kWorldMaterial:
-                // Relay only. No VIF, VU or GIF geometry work belongs to an
-                // already-authored world object; preserve prior material order.
-                out.post(static_cast<gs::queue::Type>(h.type),h.arg0 || !gif::native_ui_transfer_ready(),h.arg1,payload,h.bytes);
-                break;
-            case gs::queue::kNativeCapture:
-                out.post(gs::queue::kNativeCapture,h.arg0 || !gif::native_ui_transfer_ready(),h.arg1,payload,h.bytes);
-                break;
-            case gs::queue::kWorldRetire:
-                out.post(gs::queue::kWorldRetire,h.arg0,h.arg1,payload,h.bytes);
-                break;
-            case gs::queue::kNativeUi:
-            case gs::queue::kNativeDialogue:
-                // PATH3 can still be held behind VIF's mask although its EE
-                // DMA completed. Never let native UI overtake that pending GIF.
-                out.post(static_cast<gs::queue::Type>(h.type), h.arg0 || !gif::native_ui_transfer_ready(), h.arg1, payload, h.bytes);
-                break;
-            case gs::queue::kGifReset:
-                gif::drop_held();
-                gs::queue::render().post(gs::queue::kGifReset, h.arg0, h.arg1, payload, h.bytes);
-                break;
-            case gs::queue::kIngressReset: {
-                vif::reset_ingress();
-                break;
-            }
-            case gs::queue::kIngressFence:
+            case renderer::queue::kIngressFence:
                 out.flush(); // Publish every prior output BEFORE acknowledging the fence.
                 g_ingress_fence.fetch_add(1);
-                gs::queue::notify(g_ingress_fence);
+                renderer::queue::notify(g_ingress_fence);
                 break;
-            default: gs::queue::render().post(static_cast<gs::queue::Type>(h.type), h.arg0, h.arg1, payload, h.bytes); break;
+            default: renderer::queue::render().post(static_cast<renderer::queue::Type>(h.type), h.arg0, h.arg1, payload, h.bytes); break;
             }
             if (instrument) {
                 const auto end=tail_trace::Clock::now();
-                if (h.type == gs::queue::kIngressFence || end-work_begin >= std::chrono::microseconds(100))
+                if (h.type == renderer::queue::kIngressFence || end-work_begin >= std::chrono::microseconds(100))
                     tail_trace::event("ingress-message",next_marker,h.type,h.bytes,work_begin,end);
             }
             in.pop(h);
-            if (batch == 1 || (h.type != gs::queue::kVif1 && h.type != gs::queue::kVif1Write &&
-                h.type != gs::queue::kGif && h.type != gs::queue::kPath3Idle)) {
+            const bool boundary=h.type==renderer::queue::kPresent || h.type==renderer::queue::kVblank ||
+                h.type==renderer::queue::kState || h.type==renderer::queue::kReset ||
+                h.type==renderer::queue::kSoftReset || h.type==renderer::queue::kIngressFence;
+            if (batch == 1 || boundary) {
                 out.flush();
                 if (batch) out.hold();
             }
@@ -1282,8 +1217,8 @@ void run_ingress_thread() {
         g_ingress_idle_ms.store(g_ingress_idle_ms.load() + std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
     }
 }
-void post_present() { gs::post_present(); }
-std::uint32_t picture_frame() { return gs::present_frame(); }
+void post_present() { renderer::post_present(); }
+std::uint32_t picture_frame() { return renderer::present_frame(); }
 
 Rendered render_pending(bool surface, const std::function<void(const std::uint32_t *, std::uint32_t, std::uint32_t)> &copy,
                         const std::function<void()> &before_present, double budget_ms) {
@@ -1296,39 +1231,39 @@ Rendered render_pending(bool surface, const std::function<void(const std::uint32
     }
     core_sample(Who::Render);
     crash::test_poll(crash::Thread::Gpu);
-    return gs::render_pending([&](const gs::DisplayRegs &regs) {
+    return renderer::render_pending([&](const renderer::DisplayPicture &picture) {
         const auto source=tail_trace::source_frame;
         {
-            const tail_trace::Scope capture("gs-seal-capture",source);
-            quick::on_present(regs); // F9 reads the picture on the GPU owner.
+            const tail_trace::Scope capture("render-seal-capture",source);
+            quick::on_present(picture); // F9 reads the picture on the GPU owner.
         }
         if (before_present) {
-            const tail_trace::Scope prepare("gs-seal-before-present",source);
+            const tail_trace::Scope prepare("render-seal-before-present",source);
             before_present();
         }
         if (surface) {
-            const tail_trace::Scope present("gs-seal-present",source);
-            gs::present(regs);
+            const tail_trace::Scope present("render-seal-present",source);
+            renderer::present(picture);
             if (!copy) return;
         }
-        const tail_trace::Scope finish("gs-seal-copy",copy ? source : 0);
+        const tail_trace::Scope finish("render-seal-copy",copy ? source : 0);
         std::uint32_t width = 0, height = 0;
-        const bool copied = copy && gs::display(regs, frame, width, height);
+        const bool copied = copy && renderer::display(picture, frame, width, height);
         if (copied) copy(frame.data(), width, height);
         else if (!surface && copy) {
-            if (const auto source = gs::present_pointer_source()) native_pointer_presented(source, false);
+            if (const auto source = renderer::present_pointer_source()) native_pointer_presented(source, false);
         }
     }, budget_ms);
 }
 
-void wait_render_work(int timeout_ms) { gs::queue::render().wait_for_work(timeout_ms); }
-std::uint32_t render_wake_ticket() { return gs::queue::render().wake_ticket(); }
-void wait_render_work(int timeout_ms, std::uint32_t observed_wake) { gs::queue::render().wait_for_work(timeout_ms, observed_wake); }
+void wait_render_work(int timeout_ms) { renderer::queue::render().wait_for_work(timeout_ms); }
+std::uint32_t render_wake_ticket() { return renderer::queue::render().wake_ticket(); }
+void wait_render_work(int timeout_ms, std::uint32_t observed_wake) { renderer::queue::render().wait_for_work(timeout_ms, observed_wake); }
 bool wait_render_deadline(std::chrono::steady_clock::time_point deadline,
                           std::uint32_t observed_wake, bool held_marker) {
-    return gs::queue::render().wait_for_deadline(deadline,observed_wake,held_marker);
+    return renderer::queue::render().wait_for_deadline(deadline,observed_wake,held_marker);
 }
-void wake_render_thread() { gs::queue::render().wake(); }
+void wake_render_thread() { renderer::queue::render().wake(); }
 
 bool parse_press(const std::string &spec, Press &press) {
     static const char *const kNames[16] = {"select", "l3", "r3", "start", "up", "right", "down", "left",
@@ -1390,10 +1325,10 @@ bool parse_axis(const std::string &spec, AxisPress &press) {
     return press.frame || press.frames;
 }
 
-double gpu_busy_ms() { return gs::gpu_busy_ms(); }
+double gpu_busy_ms() { return renderer::gpu_busy_ms(); }
 
 std::uint64_t frames_run() { return g_frames; }
-std::uint64_t primitives_drawn() { return gs::primitives_drawn(); }
+std::uint64_t primitives_drawn() { return renderer::primitives_drawn(); }
 // All button producers use the same ordered timeline. Analog/connection values
 // remain frame-latched alongside it; native consumers can inspect both edges.
 void submit_native_input(at1::input::Event event) {

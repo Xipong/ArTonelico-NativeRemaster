@@ -19,7 +19,7 @@ def run_case(tmp_path, case):
         '-I' + str(ROOT / 'upstream/runtime/engine/include'),
         str(Path(__file__).with_name('vu0_runtime_cpu.cpp')),
         str(RUNTIME / 'src/vu_micro.cpp'), str(RUNTIME / 'src/vif.cpp'),
-        str(RUNTIME / 'src/gs/queue.cpp'), '-o', str(binary),
+        str(RUNTIME / 'src/graphics_sync.cpp'), '-o', str(binary),
     ], check=True, timeout=120)
     result = subprocess.run([str(binary), case], capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr

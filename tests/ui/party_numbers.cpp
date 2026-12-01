@@ -1,6 +1,6 @@
 #include "at1_widescreen.hpp"
 #include "at1_battle_numbers.hpp"
-#include "at1_hud_packets.hpp"
+#include "at1_hud_source.hpp"
 #include "ps2/generated.hpp"
 #include <algorithm>
 #include <cstring>

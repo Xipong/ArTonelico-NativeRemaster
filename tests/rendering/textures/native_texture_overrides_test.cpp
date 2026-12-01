@@ -115,7 +115,7 @@ void save(const Path &p,const Bytes &bytes) {
     f.write(reinterpret_cast<const char *>(bytes.data()),std::streamsize(bytes.size()));
     check(bool(f),"could not write isolated texture fixture");
 }
-namespace owned=ps2::gs::gpu::hw::native_image;
+namespace owned=ps2::renderer::gpu::hw::native_image;
 struct Source {
     Bytes bytes=Bytes(64);
     Request request{256u|(1ull<<14)|(2ull<<26)|(2ull<<30),0,0,false};
@@ -200,7 +200,7 @@ void precedence(const Path &root) {
     c.configure(pack.string());verify(c,f.a,0x41,OverrideLayer::user_hd);
 }
 void native_owned(const Path &root) {
-    namespace owned=ps2::gs::gpu::hw::native_image;
+    namespace owned=ps2::renderer::gpu::hw::native_image;
     Fixture f(root); Consumer c; owned::Registry registry;
     const auto publish=[&](owned::Registry &owner,const Source &source) {
         owned::Texture texture;
@@ -299,7 +299,7 @@ void native_owned(const Path &root) {
     check(weak.expired(),"native HD memo retained a retired source image");
 }
 void native_snapshots(const Path &root) {
-    namespace owned=ps2::gs::gpu::hw::native_image;
+    namespace owned=ps2::renderer::gpu::hw::native_image;
     Fixture f(root);owned::Registry registry;
     Consumer raw;
     owned::Texture texture;texture.width=texture.height=4;

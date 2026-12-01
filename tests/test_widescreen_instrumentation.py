@@ -132,8 +132,7 @@ def put_sources(folder):
         '    vu::div(c.vu0, c.vu0.vf[0].w[3], c.vu0.vf[5].w[3]);\n    c.budget -= 1;\n'
         'L_0015BE58:\n    c.legacy += 1;\nL_0015BF84:\n    c.legacy += 1;\n'
         '    [[clang::musttail]] return unit_0017(c, 1u, depth);\n')
-    (folder / 'unit_0017.cpp').write_text('#include "units.hpp"\n' + ''.join(
-        f'L_{pc:08X}:\n' for pc, _ in wide.Q38_STEPS['unit_0017.cpp']))
+    (folder / 'unit_0017.cpp').write_text('#include "units.hpp"\n')
     (folder / 'unit_0018.cpp').write_text('#include "units.hpp"\n' + ''.join(
         f'case {entry}u: goto L_{pc:08X};\n' for entry, pc in (
             (64, 0x161000), (65, 0x161040), (73, 0x1613c0), (74, 0x161400),
@@ -563,7 +562,7 @@ def test_actual_private_transformed_slices_use_session_and_preserve_text_guards(
     assert binding['files']['unit_0028.cpp'] == 'abb3d488bd063d72309291d8f13f09873ae90608afe2aa00d7a0e539df4c12c4'
     result = wide.instrument(source, output, elf, binding)
     guards = []
-    q38 = wide.q38_transform({name: (source/name).read_bytes() for name in wide.Q38_STEPS})[0]
+    q38 = wide.q38_transform({name: (source/name).read_bytes() for name in wide.QMAP_UNITS})[0]
     text_guard = re.compile(rb'if \(ps2::at1_text::observe\(c, 0x[0-9A-F]+u\)\) return;')
     for name in binding['files']:
         before, after = (source / name).read_bytes(), (output / name).read_bytes()
@@ -578,7 +577,7 @@ def test_actual_private_transformed_slices_use_session_and_preserve_text_guards(
             assert after == wide.scene_clip_transform({n: (source/n).read_bytes() for n in wide.SCENE_CLIP_UNITS})[0]
         elif name == 'unit_0017.cpp':
             assert wide.q38_sprite_original(after.decode()).encode() == before
-        elif name in wide.Q38_STEPS:
+        elif name in wide.QMAP_UNITS:
             # Field corners, projection/clip and list traversal now belong to
             # native authors. The complete bound replacement is required;
             # removing observer calls no longer reconstructs these units.

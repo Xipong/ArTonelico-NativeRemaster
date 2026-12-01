@@ -20,9 +20,9 @@ def load_tool(name):
 builder, exporter, tree = map(load_tool, ('build_windows', 'package_port', 'source_tree_binding'))
 
 RUNTIME = ROOT / 'upstream/runtime'
-HD = 'upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp'
+HD = 'upstream/runtime/runtime/src/render/gpu/at1_hd_textures.cpp'
 HD_RUNTIME_SOURCE = builder.HD_NATIVE_SOURCES[HD]
-SHADER = 'runtime/src/gs/gpu/hwdraw.wgsl'
+SHADER = 'runtime/src/render/gpu/hwdraw.wgsl'
 
 @pytest.fixture(scope='module')
 def source_identity():

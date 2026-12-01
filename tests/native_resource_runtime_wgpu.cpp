@@ -1,6 +1,6 @@
-// Actual GS material writer, GIF consumer and native GPU pixel outcomes.
-#include "gs/gpu/gpu.cpp"
-#include "gs/gif.hpp"
+// Actual source material owner, completed screen draws and native GPU pixels.
+#include "render/gpu/gpu.cpp"
+#include "rendering/resources/retail_screen_draw_wire.hpp"
 #include <array>
 #include <cstdio>
 #include <fstream>
@@ -8,8 +8,8 @@
 #include <string_view>
 
 namespace {
-using namespace ps2::gs;
-using namespace ps2::gs::gpu;
+using namespace ps2::renderer;
+using namespace ps2::renderer::gpu;
 using U=std::uint32_t;
 namespace source=ps2::scene_source;
 namespace resources=at1::display_resources;
@@ -56,15 +56,15 @@ void reset() {
         {width,height,true,false});
     publish_display(owner.turn(0,{true,sentinel,0},true));
     publish_display(owner.turn(1,{true,sentinel,0},true));
-    material={};material.prmodecont=material.colclamp=1;material.texa=0x8000000080ull;
+    material={};material.colclamp=1;material.texa=0x8000000080ull;
     for(auto &c:material.ctx) {
         c.native_color=surfaces->colors[1].value;c.native_depth=surfaces->depth.value;
         c.native_width=width;c.native_height=height;
-        c.frame=10ull<<16;c.zbuf=280u|(10ull<<24)|(1ull<<32);
+        c.frame=0;c.zbuf=(10ull<<24)|(1ull<<32);
         c.scissor=(std::uint64_t(width-1)<<16)|(std::uint64_t(height-1)<<48);
         c.clamp=1u|(1u<<2);
     }
-    ps2::gs::g_state=material;ps2::gif::render_reset();
+    ps2::renderer::g_state=material;
     vertices(sentinel,0,0,width,height,false);
 }
 std::uint64_t tex0(U format,U tw=3,U th=2,U csa=0,U cpsm=0) {
@@ -76,7 +76,7 @@ std::uint64_t tex0(U format,U tw=3,U th=2,U csa=0,U cpsm=0) {
 void image(source::ImageSource id,U format,U x,U y=0,std::uint64_t alpha=0x8000000080ull,
            source::PaletteSource palette={},U csa=0,U cpsm=0) {
     material.ctx[0].tex0=tex0(format,3,2,csa,cpsm);material.texa=alpha;
-    ps2::gs::write_source_texture(6,{material.ctx[0].tex0,id,palette});
+    ps2::renderer::select_source_texture(0,{material.ctx[0].tex0,id,palette});
     vertices(0x80808080u,x,y,8,4,true);
 }
 std::vector<U> pixels(unsigned bank=1) {
@@ -106,6 +106,51 @@ void rectangle(std::span<const U> actual,std::span<const U> expected,U x,U y=0,U
 }
 #include "rendering/materials/native_pabe_pixels.inc"
 
+void offscreen_surface() {
+    reset();
+    namespace target=at1::surface_resources;
+    auto lease=target::create(0x179ba8,1,{32,16,resources::ColorFormat::rgba5551,
+        resources::DepthFormat::unsigned32});
+    const target::Turn turn{lease,3,{0,0,32,16},{true,0,0},true,false};
+    ps2::renderer::render_surface(turn);
+    need(ps2::renderer::g_state.ctx[0].native_color==lease->color.value,"offscreen source lost its target");
+    ps2::screen_source::Draw fill;
+    fill.count=2;fill.material.contexts[0].fields=source::WorldMaterialContext::test;
+    fill.material.contexts[0].test_value=0x30000;
+    constexpr U color=0x80785028u;
+    for(auto &v:fill.vertices){v.rgba=color;v.q=1.f;}
+    fill.vertices[0].x=(2048-16)*16;fill.vertices[0].y=(2048-8)*16;
+    fill.vertices[1].x=(2048+16)*16;fill.vertices[1].y=(2048+8)*16;
+    ps2::renderer::render_screen(fill);
+    flush();wait_idle();
+    auto read=hw::scene_read_color(lease->color.value);
+    need(read && read.logical_w==32 && read.logical_h==16 && read.x_scale==1.f,"offscreen extent or camera chart changed");
+    std::vector<U> before;
+    need(read_native_surface_pixels(read.color,read.width,read.height,At1HalTextureAspect_All,before),"offscreen pixel read");
+    for(auto pixel:before)equal(pixel,color,"offscreen RGB5551 source raster");
+    // The following shape samples the explicit offscreen ID into the display.
+    ps2::renderer::g_state=material;
+    ps2::screen_source::Draw composite;
+    composite.count=2;composite.textured=true;composite.surface_lease=lease;
+    composite.texture={tex0(PSMCT16,5,4),{},{},lease->color.value};
+    for(auto &v:composite.vertices){v.rgba=0x80808080u;v.q=1.f;}
+    composite.vertices[0].x=16*16;composite.vertices[0].y=24*16;
+    composite.vertices[1].x=48*16;composite.vertices[1].y=40*16;
+    composite.vertices[1].u=32*16;composite.vertices[1].v=16*16;
+    ps2::renderer::render_screen(composite);
+    auto got=pixels();
+    rectangle(got,std::vector<U>(32*16,color),16,24,32,16);
+    equal(got[23*width+16],sentinel,"offscreen composition touched an unrelated display pixel");
+    ps2::state::Writer saved;surface_state(saved);
+    restore_display(nullptr);
+    ps2::state::Reader input(saved.out.data(),saved.out.size());surface_state(input);
+    flush();wait_idle();
+    read=hw::scene_read_color(lease->color.value);
+    std::vector<U> restored;
+    need(read && read_native_surface_pixels(read.color,read.width,read.height,At1HalTextureAspect_All,restored),"restored offscreen pixels unavailable");
+    need(restored==before,"offscreen state changed color samples");
+}
+
 void formats() {
     for(U format:{PSMCT32,PSMCT24,PSMCT16,PSMCT16S})for(bool aem:{false,true}) {
         reset();const auto alpha=0xbe00000031ull|(aem?0x8000u:0u);
@@ -125,17 +170,24 @@ void palettes() {
         publish({object,1,0},PSMCT32,four?8:16,four?2:16,first);
         source::PaletteSource palette{{object,1,0},0,count,0,0,
             four?source::PaletteSource::Order::index4:source::PaletteSource::Order::index8};
-        need(select_palette(palette),"first palette unavailable");image({object,0,0},format,0);
+        need(select_palette(palette),"first palette unavailable");image({object,0,0},format,0,0,0x8000000080ull,palette);
         publish({object,1,0},PSMCT32,four?8:16,four?2:16,second);
-        need(select_palette(palette),"second palette unavailable");image({object,0,0},format,8);
-        // Changing a partial bank preserves other inherited palette entries.
-        auto partial=colors(16,0x80412657u);publish({object,1,1},PSMCT32,8,2,partial);
-        palette={{object,1,1},48,16,0,0,source::PaletteSource::Order::index4};
-        need(select_palette(palette),"partial palette unavailable");image({object,0,0},format,16);
+        need(select_palette(palette),"second palette unavailable");image({object,0,0},format,8,0,0x8000000080ull,palette);
+        // A different bank is an explicit palette resource. Four-bit draws
+        // select their exact sixteen-entry window; eight-bit draws need 256.
+        const auto third=colors(count,0x80412657u);
+        publish({object,1,1},PSMCT32,four?8:16,four?2:16,third);
+        palette={{object,1,1},four?48u:0u,count,0,0,
+            four?source::PaletteSource::Order::index4:source::PaletteSource::Order::index8};
+        need(select_palette(palette),"explicit palette bank unavailable");
+        image({object,0,0},format,16,0,0x8000000080ull,palette,four?3:0);
+        // Missing explicit palette selection cannot inherit another draw's bank.
+        bool rejected=false;try{image({object,0,0},format,24);}catch(const std::logic_error &){rejected=true;}
+        need(rejected,"indexed draw inherited an unrelated palette");
         const auto got=pixels();
         for(U trial=0;trial<3;++trial){std::vector<U> expected;
             for(U index:indices){const auto stored=four?index:(index&~24u)|((index&8u)<<1)|((index&16u)>>1);
-                expected.push_back(trial==0?first[stored]:trial==2 && index>=48 && index<64?partial[index-48]:second[stored]);}
+                expected.push_back(trial==0?first[stored]:trial==1?second[stored]:third[stored]);}
             rectangle(got,expected,trial*8);
         }
     }
@@ -154,7 +206,7 @@ void surface_materials() {
     publish_display(owner.turn(1,{true,inks[1],0},false));
     material.ctx[0].tex0=tex0(PSMCT24,10,9);material.ctx[0].clamp=1u|(1u<<2);
     const auto issue=[&](unsigned bank,unsigned x){
-        ps2::gs::write_source_texture(6,{material.ctx[0].tex0,{},{},surfaces->colors[bank].value});
+        ps2::renderer::select_source_texture(0,{material.ctx[0].tex0,{},{},surfaces->colors[bank].value});
         vertices(0x80808080u,x,0,16,16,true);
     };
     issue(0,32);issue(1,64);issue(0,96);
@@ -196,30 +248,16 @@ void required_owner() {
         refused=false;try{image({object,0,0},PSMCT32,0);}catch(const std::logic_error &){refused=true;}
         need(refused,"incomplete owner silently used another image");
     }
-    refused=false;try{ps2::gs::write(0x50,0);}catch(const std::logic_error &){refused=true;}
-    need(refused,"retired graphics memory transport still accepted");
     const auto got=pixels();for(auto v:got)equal(v,sentinel,"refused draw changed pixels");
 }
 
-struct RetailQuad {
-    U qwc{};
-    std::vector<std::uint8_t> wire;
-    at1::native_packets::Message message() const {
-        at1::native_packets::Message result;
-        need(at1::native_packets::decode(qwc,wire,result) && at1::native_packets::valid_message(result),
-             "retail quad transport framing changed");
-        need(result.textures.count==1,"retail quad material is missing");
-        return result;
-    }
-};
 struct QuadPoint {double x{},y{};};
 struct PlacedQuad {std::array<QuadPoint,4> points;U color{};};
-std::uint64_t place_quad(const RetailQuad &quad,U x,U y,PlacedQuad &placed) {
-    const auto packet=quad.message().packet;
+std::uint64_t place_quad(const ps2::screen_source::Draw &quad,U x,U y,PlacedQuad &placed) {
+    need(quad.count==4,"retail quad corner count changed");
     U min_x=65535,min_y=65535;
     for(U i=0;i<4;++i) {
-        U xy[2];std::memcpy(xy,packet.data()+64+32*i,8);
-        xy[0]&=65535;xy[1]&=65535;
+        const U xy[]{quad.vertices[i].x,quad.vertices[i].y};
         min_x=std::min(min_x,xy[0]);min_y=std::min(min_y,xy[1]);
         placed.points[i]={double(xy[0]),double(xy[1])};
     }
@@ -251,30 +289,33 @@ void check_quad_halves(std::span<const U> actual,const PlacedQuad &quad) {
     }
 }
 void source_quads(const char *path) {
-    std::ifstream input(path,std::ios::binary);U count{};input.read(reinterpret_cast<char*>(&count),4);
-    need(count==8,"expected eight original source quad packets");std::vector<RetailQuad> quads(count);
-    for(auto &quad:quads){U h[2]{};input.read(reinterpret_cast<char*>(h),8);
-        need(h[0]==11 && h[1]>=176 && h[1]<4096,"retail quad envelope invalid");
-        quad.qwc=h[0];quad.wire.resize(h[1]);input.read(reinterpret_cast<char*>(quad.wire.data()),h[1]);
-        need(input.good(),"truncated retail quad fixture");}
+    std::ifstream input(path,std::ios::binary);retail_screen_wire::FileHeader header{};
+    input.read(reinterpret_cast<char*>(&header),sizeof header);
+    need(header.version==1 && header.count==8,"expected eight native source quads");
+    std::vector<ps2::screen_source::Draw> quads;
+    for(U i=0;i<header.count;++i) {
+        retail_screen_wire::Record record{};
+        input.read(reinterpret_cast<char*>(&record),sizeof record);
+        need(input.good(),"truncated retail source fixture");
+        quads.push_back(retail_screen_wire::decode(record));
+    }
     constexpr std::array inks{0x80672b19u,0x8017a63du,0x80ca53b8u,0x80319ac7u};
     for(U group=0;group<4;++group){
-        reset();ps2::gs::g_state=material;
-        ps2::gs::write(0x1a,1);ps2::gs::write(0x46,1);ps2::gs::write(8,5);
-        const auto first=quads[group*2].message(),other=quads[group*2+1].message();
-        const auto &a=first.textures.bindings[0].source,&b=other.textures.bindings[0].source;
+        reset();ps2::renderer::g_state=material;
+        ps2::renderer::g_state.colclamp=1;ps2::renderer::g_state.ctx[0].clamp=5;
+        const auto &a=quads[group*2].texture,&b=quads[group*2+1].texture;
         need(a.tex0==b.tex0 && a.image!=b.image,"retail source owners did not share sampler bits");
         const U format=U(a.tex0>>20)&63;const bool indexed=format==PSMT8;
-        const auto update=[&](const at1::hud_packets::TextureSource &src,U version){
+        const auto update=[&](const at1::hud_source::TextureSource &src,U version){
             publish(src.image,format,32,32,std::vector<U>(1024,indexed?version+1:inks[version]));
             if(indexed){std::vector<U> palette(256,0x80e103f7u);palette[version+1]=inks[version];
                 publish(src.palette.image,PSMCT32,16,16,palette);}
         };
         std::array<PlacedQuad,3> placed;
         for(U draw=0;draw<3;++draw){const auto &quad=quads[group*2+(draw==1)];
-            const auto message=quad.message();update(message.textures.bindings[0].source,draw);
-            placed[draw].color=inks[draw];ps2::gs::write(0x18,place_quad(quad,2+18*draw,2,placed[draw]));
-            ps2::gif::render_native(message);
+            update(quad.texture,draw);
+            placed[draw].color=inks[draw];ps2::renderer::g_state.ctx[0].xyoffset=place_quad(quad,2+18*draw,2,placed[draw]);
+            ++g_setup_generation;ps2::renderer::render_screen(quad);
         }
         update(a,3);const auto got=pixels();for(const auto &quad:placed)check_quad_halves(got,quad);
     }
@@ -284,7 +325,7 @@ int main(int argc,char **argv) {
     try {
         need(argc>=2,"missing test case");need(init(Mode::primary),"headless native GPU initialization failed");
         const std::string_view name=argv[1];
-        if(name=="formats")formats();else if(name=="palettes")palettes();
+        if(name=="offscreen")offscreen_surface();else if(name=="formats")formats();else if(name=="palettes")palettes();
         else if(name=="lifetime")lifetime();else if(name=="surfaces")surface_materials();
         else if(name=="pabe")pabe_material_pixels();
         else if(name=="checkpoint")checkpoint();else if(name=="required-owner")required_owner();

@@ -3,7 +3,7 @@
 #include <iostream>
 #include <string_view>
 
-using namespace ps2::gs::gpu::hw::native_image;
+using namespace ps2::renderer::gpu::hw::native_image;
 
 static void check(bool result, const char *why) {
     if (!result) { std::cerr << why << '\n'; std::exit(1); }

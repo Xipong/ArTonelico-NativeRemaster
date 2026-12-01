@@ -1,5 +1,7 @@
 #include "at1_fmv_hooks.hpp"
 #include "at1_ui_texture_source.hpp"
+#include "at1_ui_screen.hpp"
+#include "at1_widescreen.hpp"
 #include "ps2/generated.hpp"
 #include "native_image_resources.hpp"
 #include <array>
@@ -13,6 +15,7 @@ namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 bool g_watch_on{};unsigned g_watch_base{},g_watch_end{};
 bool preempt(Cpu&){return false;}
+std::uint64_t frame_count(){return 1;}
 void watch_hit(unsigned,unsigned,const char*){std::abort();}
 std::uint8_t *aliased(unsigned address) {
     assert((address>>28)==2 && (address&0xfffffff)<kRamSize);
@@ -30,9 +33,8 @@ void dispatch(Cpu&,unsigned,unsigned){std::abort();}
 void call(Cpu&,unsigned,unsigned){std::abort();}
 }
 using namespace ps2;
-namespace movie=ps2::gs::at1_fmv;
-namespace resources=ps2::gs::gpu::hw::native_image;
-namespace materials=at1::texture_packets;
+namespace movie=ps2::renderer::at1_fmv;
+namespace resources=ps2::renderer::gpu::hw::native_image;
 namespace {
 constexpr unsigned gp=0xa7ea70,loop=0x1e10000,object=loop+208,decoded=0x1400000;
 constexpr unsigned display=0xade9c0,chain=0x1600000,descriptor=movie::image_descriptor;
@@ -46,6 +48,7 @@ std::vector<std::shared_ptr<const resources::Image>> retained;
 std::vector<std::vector<std::uint8_t>> rows;
 using Packet=std::array<std::uint8_t,112>;
 std::vector<Packet> packets;
+std::vector<screen_source::Draw> draws;
 std::vector<std::uint8_t> current;
 std::vector<std::uint64_t> retirements;
 void callee(Cpu&,unsigned,unsigned,unsigned);
@@ -67,29 +70,25 @@ bool publish(Cpu&,unsigned owner,const at1_tim2_transfer::Upload &value) {
     return true;
 }
 void retire(Cpu&,std::uint64_t id) {assert(id==descriptor);registry.release_object(id);retirements.push_back(id);}
+bool draw(Cpu &,const screen_source::Draw &value) {
+    assert(native_execution && value.texture.image.object==descriptor && !value.texture.palette);
+    assert(ld32(display)==kScratchpadBase && !ld32(display+48));
+    const auto image=registry.find({descriptor,0,0});
+    assert(image==retained.back() && value.count==2);
+    assert((1u<<unsigned(value.texture.tex0>>26&15u))==image->width &&
+           (1u<<unsigned(value.texture.tex0>>30&15u))==image->height);
+    const auto column=value.vertices[0].u/256;
+    assert(column<source_width/16);
+    current.resize(std::size_t(upload_height)*64);
+    for(unsigned y=0;y<upload_height;++y)
+        std::memcpy(current.data()+y*64,image->samples.data()+y*image->width+column*16,64);
+    rows.push_back(current);draws.push_back(value);return true;
+}
 void flush(Cpu &c) {
-    assert(c.r[4].w[0]==display);
+    assert(!native_execution && c.r[4].w[0]==display);
     const auto qwords=ld32(display+48);
     if(qwords) {
-        assert(qwords==7);
-        if(native_execution) {
-            materials::Claims claims;
-            const auto bytes=std::span<const std::uint8_t>(g_spr+bank,112);
-            materials::seal(bank,bytes,claims);
-            assert(claims.count==1 && claims.bindings[0].offset==32 &&
-                   claims.bindings[0].source.image.object==descriptor);
-            const auto image=registry.find({descriptor,0,0});
-            assert(image==retained.back());
-            const auto tex0=load<std::uint64_t>(bytes.data()+32);
-            assert((1u<<unsigned(tex0>>26&15u))==image->width &&
-                   (1u<<unsigned(tex0>>30&15u))==image->height);
-            const auto column=load<std::uint32_t>(bytes.data()+48)/256;
-            assert(column<source_width/16);
-            current.resize(std::size_t(upload_height)*64);
-            for(unsigned y=0;y<upload_height;++y)
-                std::memcpy(current.data()+y*64,image->samples.data()+y*image->width+column*16,64);
-        }
-        assert(current.size()==std::size_t(upload_height)*64);
+        assert(qwords==7 && current.size()==std::size_t(upload_height)*64);
         packets.emplace_back();std::copy_n(g_spr+bank,112,packets.back().begin());
         rows.push_back(current);++flushes;
     }
@@ -127,7 +126,10 @@ void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
         (native_execution?native_movie:retail_movie)(c,entry==129?0x14d078:0x14d230,depth);return;
     }
     if(unit==4 && entry==119) {
-        (native_execution?native_sprite:retail_sprite)(c,0x111844,depth);return;
+        (native_execution?native_sprite:retail_sprite)(c,0x111844,depth);
+        // Suspend at the completed source callback, after its immutable draw.
+        if(native_execution && pause_enabled && draws.size()==2) {pause_enabled=false;c.pc=paused;}
+        return;
     }
     if(unit==0x90 && entry>=207 && entry<=222) {
         assert(!native_execution);++graphics_calls;retail_builder(c,builder_pc(entry),depth);return;
@@ -162,7 +164,7 @@ void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
 void seed(bool native,unsigned width,unsigned height,bool alternate=false,unsigned record=0) {
     native_execution=native;source_width=width;source_height=height;upload_height=alternate?height/2:height;
     source_record=record;lifecycle_execution=false;bank=0;graphics_calls=pubs=flushes=0;rows.clear();retained.clear();retirements.clear();
-    packets.clear();registry.clear();materials::reset();scratch_revision::invalidate();movie::native::image={};
+    packets.clear();draws.clear();registry.clear();movie::native::image={};
     std::fill_n(PS2_RAM+loop,8192,0);std::fill_n(PS2_RAM+descriptor,320,0);
     std::fill_n(PS2_RAM+display,64,0);std::fill_n(g_spr,kScratchpadSize,0xcc);
     st32(display,kScratchpadBase);st16(0xade9f6,448);st32(gp-28688,width);st32(gp-28684,height);
@@ -195,24 +197,29 @@ Cpu execute() {
     }
     assert(c.pc==returned && c.r[29].w[0]==loop+160 && c.r[30].w[0]==0x13400000);
     for(unsigned i=16;i<=23;++i)assert(c.r[i].w[0]==0x12340000u+i);
+    if(native_execution)assert(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto x){return x==0xcc;}));
     return c;
 }
-void compare_packets(std::vector<Packet> expected) {
-    assert(expected.size()==source_width/16 && packets.size()==expected.size());
+void compare_draws(const std::vector<Packet> &expected) {
+    assert(expected.size()==source_width/16 && draws.size()==expected.size() && packets.empty());
     for(unsigned column=0;column<expected.size();++column) {
-        auto &packet=expected[column];
-        for(unsigned at:{48u,80u}) {
-            auto uv=load<std::uint32_t>(packet.data()+at)+column*256;
-            std::memcpy(packet.data()+at,&uv,4);
-        }
+        const auto &packet=expected[column];const auto &actual=draws[column];
         const auto tex0=(load<std::uint64_t>(packet.data()+32)&~((15ull<<26)|0x3fffull))|
             (std::uint64_t(std::bit_width(retained.back()->width)-1)<<26);
-        std::memcpy(packet.data()+32,&tex0,8);
+        assert(actual.texture.tex0==tex0 && actual.topology==scene_source::WorldTopology::rectangle);
+        assert(actual.textured && actual.blend && actual.fixed_uv && !actual.smooth && !actual.fog && !actual.antialias);
+        unsigned rgba=0;
+        for(unsigned lane=0;lane<4;++lane)rgba|=(load<unsigned>(packet.data()+16+4*lane)&255)<<(8*lane);
+        for(unsigned v=0;v<2;++v) {
+            const auto &vertex=actual.vertices[v];const auto uv=48+32*v,xyz=uv+16;
+            assert(vertex.x==(load<unsigned>(packet.data()+xyz)&65535) &&
+                   vertex.y==(load<unsigned>(packet.data()+xyz+4)&65535) &&
+                   vertex.z==load<unsigned>(packet.data()+xyz+8) &&
+                   vertex.u==((load<unsigned>(packet.data()+uv)+column*256)&16383) &&
+                   vertex.v==(load<unsigned>(packet.data()+uv+4)&16383) &&
+                   vertex.rgba==rgba && vertex.q==1.f);
+        }
     }
-    // The full original RGBA, XY/Z, V and subtexel phases survive. Only the
-    // source-authored U origin and complete image width have changed; the
-    // retired GS allocation address is zero in the native material.
-    assert(packets==expected);
 }
 void ordinary(bool alternate=false) {
     for(unsigned width:{16u,160u,320u,640u})for(unsigned height:{224u,448u}) {
@@ -222,7 +229,7 @@ void ordinary(bool alternate=false) {
         seed(true,width,height,alternate);execute();
         assert(rows==reference && pubs==1 && !graphics_calls);
         assert(registry.find({descriptor,0,0})==retained[0]);
-        compare_packets(expected);
+        compare_draws(expected);
     }
 }
 void lifetime() {
@@ -248,7 +255,7 @@ void geometry() {
         for(unsigned lane=0;lane<4;++lane)st32(object+388+lane*4,lane==3?64:lane+1);
     };
     seed(false,320,224);change();execute();const auto expected=packets;const auto reference=rows;
-    seed(true,320,224);change();execute();compare_packets(expected);assert(rows==reference);
+    seed(true,320,224);change();execute();compare_draws(expected);assert(rows==reference);
 }
 void lifecycle() {
     for(unsigned width:{160u,320u,640u})for(bool audio:{false,true})for(bool alternate:{false,true}) {
@@ -296,7 +303,7 @@ void guards() {
     assert(refused && rows.empty());st8(0x94b538,ld8(0x94b538)^1);
 }
 }
-namespace ps2::gs::at1_fmv {
+namespace ps2::renderer::at1_fmv {
 void decorate_native_frame(Frame &frame) {
     if(decorate) {assert(frame.record==35);frame.pixels[5+7*640]^=0x00ffffff;}
 }
@@ -305,7 +312,7 @@ int main(int argc,char **argv) {
     assert(argc==3);std::ifstream input(argv[1],std::ios::binary);
     input.seekg(0x1000);input.read(reinterpret_cast<char *>(PS2_RAM+0x100000),9938616);
     assert(input);source_memory_revision::replace_ram(PS2_RAM);
-    at1_tim2_transfer::submit.store(publish);at1_tim2_transfer::retire.store(retire);
+    at1_tim2_transfer::submit.store(publish);at1_tim2_transfer::retire.store(retire);screen_source::submit.store(draw);
     const std::string test=argv[2];
     if(test=="lifecycle")lifecycle();
     else if(test=="ordinary")ordinary();

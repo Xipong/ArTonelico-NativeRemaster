@@ -91,11 +91,7 @@ Q38_UNIT_PINS = {
     'unit_0017.cpp': 'a45c3b39d4a3aef0d102bc0c763441f6d98a65f914a0147b7521bb05b469c599',
     'unit_0018.cpp': 'f2ccf6590ec6eee1fbdaeafbf409add7e93518990d2cc64007bc2558c4bc5def',
 }
-Q38_STEPS = {
-    'unit_0018.cpp': (),
-    'unit_0016.cpp': (),
-    'unit_0017.cpp': (),
-}
+QMAP_UNITS = tuple(Q38_UNIT_PINS)
 # Exact result of the unmodified fastboot helper on the pinned model unit.
 FASTBOOT_0013_SHA256 = '959f371e560fb8feb4b1bbd700c65dcc567cef3686c0b1ce259551d5ac5467bb'
 SESSION = 'ps2::at1_widescreen::session()'
@@ -185,13 +181,12 @@ GAUGE_PREPARED_SOURCE = (
 GAUGE_FINISH_SOURCE = f'    {SESSION}.finish_prepared_encounter(c);\n'
 ADAPTER_SOURCES = ('native/at1_ui_coordinates.hpp', 'native/at1_widescreen.hpp', 'native/at1_widescreen.cpp',
                    'native/at1_ui_layout_data.hpp', 'native/at1_hud_layout.hpp', 'native/at1_scene_lists.hpp',
-                   'native/at1_hud_packets.hpp', 'native/at1_texture_packets.hpp', 'native/at1_window_ui.hpp', 'native/at1_native_ui.hpp',
+                   'native/at1_hud_source.hpp',  'native/at1_window_ui.hpp', 'native/at1_native_ui.hpp',
                    'upstream/runtime/runtime/include/at1_ui_texture_source.hpp',
                    'upstream/runtime/runtime/include/at1_battle_hud.hpp',
                    'upstream/runtime/runtime/include/at1_encounter_gauge.hpp', 'upstream/runtime/runtime/src/at1_encounter_gauge.cpp',
                    'upstream/runtime/runtime/include/at1_authored_hud.hpp', 'upstream/runtime/runtime/include/at1_encounter_hud.hpp', 'upstream/runtime/runtime/include/at1_encounter_hud_assets.hpp',
                    'upstream/runtime/runtime/include/at1_encounter_hud_qa.hpp',
-                   'upstream/runtime/runtime/include/at1_q38_source.hpp',
                    'upstream/runtime/runtime/include/at1_qmap_atlas.hpp',
                    'upstream/runtime/runtime/include/at1_field_camera.hpp',
                    'upstream/runtime/runtime/include/at1_scene_source.hpp')
@@ -402,24 +397,14 @@ def battle_burst_original(current):
     return raw
 
 
-def q38_step_call(step):
-    return f'    {SESSION}.observe_q38(c, ps2::at1_widescreen::Patch::Q38Step::{step});\n'
-
-
 def q38_sprite_original(source):
-    """Authentication only: recover the exact 0017 predecessor of Q38 observations."""
+    """Authenticate the exact source predecessor of the native Qmap transform."""
     owner = 'unit_0017.cpp'
     if sha(source.encode()) == Q38_UNIT_PINS[owner]:
         return source
     if not source.startswith(INCLUDE):
         raise ValueError('Q38 sprite include drift')
     original = source[len(INCLUDE):]
-    for pc, step in Q38_STEPS[owner]:
-        label = f'L_{pc:08X}:\n'
-        expected = label + q38_step_call(step)
-        if original.count(expected) != 1 or original.count(q38_step_call(step)) != 1:
-            raise ValueError('Q38 sprite observation drift: ' + label)
-        original = original.replace(expected, label, 1)
     if sha(original.encode()) != Q38_UNIT_PINS[owner]:
         raise ValueError('Q38 sprite complete AOT drift')
     return original
@@ -428,7 +413,7 @@ def q38_sprite_original(source):
 def q38_transform(files):
     """Bind native field/source owners; all Qmap projection belongs to the GPU."""
     transformed, hooks = {}, {}
-    for owner, steps in Q38_STEPS.items():
+    for owner in QMAP_UNITS:
         if owner not in files or sha(files[owner]) != Q38_UNIT_PINS[owner]:
             raise ValueError('pinned Q38 AOT unit drift: ' + owner)
         source = files[owner].decode()

@@ -1,10 +1,6 @@
 #pragma once
 #include "at1_dialogue_scene.hpp"
 #include <algorithm>
-#include "ps2/scratch_revision.hpp"
-#include <array>
-#include <cstring>
-#include <span>
 
 namespace at1::dialogue_scene::actor_anchor {
 struct Invocation {
@@ -82,93 +78,51 @@ inline std::optional<Plan> take_plan(StockAnchor anchor,Canonical original,float
     return Plan{rigid,tip,body_dx,tip_dx};
 }
 
-// Normal list traversal owns this source span. Same material, UV and even
-// identical packet bytes from another record do not authenticate provenance.
+// The native source writer supplies the current list owner and completed tip
+// bounds. Matching artwork or coordinates from another record cannot borrow it.
 inline constexpr std::uint32_t actor_tip_record=0x4177b0+7*48;
 inline constexpr std::uint32_t actor_tip_resource=0x410d54;
-inline constexpr std::size_t packed_bytes=5*16;
-struct RecordCursor {
-    std::uint32_t list_stack{}, context{}, record{}, resource{}, base{}, cursor{}, pending{};
-    std::uint32_t wrapper_return{}, draw_return{};
-    std::uint16_t image{}, palette{}, kind{};
+struct RecordOwner {
+    std::uint32_t list_stack{},context{},record{},resource{};
+    std::uint32_t wrapper_return{},draw_return{};
+    std::uint16_t image{},palette{},kind{};
 };
-struct Proof {
-    Invocation invocation;
-    Plan placement;
-    std::uint32_t base{}, byte_offset{};
-    std::array<std::uint8_t,packed_bytes> packet{};
-};
-
+struct TipBounds {std::uint32_t x0{},y0{},x1{},y1{};}; // source 12.4 positions
 class SourceInvocation {
     Invocation id_{};
     std::optional<StockAnchor> anchor_;
     std::optional<Plan> plan_;
     std::optional<Rect> original_tip_;
-    std::optional<RecordCursor> pending_;
-    std::optional<Proof> proof_;
-    bool seen_tip_{};
-
-    bool owns(Invocation id) const { return id_ && id_==id; }
-    bool record_owner(RecordCursor r) const {
+    bool owns(Invocation id) const {return id_ && id_==id;}
+    bool record_owner(RecordOwner r) const {
         return r.list_stack<=UINT32_MAX-64 && r.list_stack+64==id_.draw_stack && r.context==id_.context &&
             r.wrapper_return==0x11907c && r.draw_return==0x1401ec &&
             r.record==actor_tip_record && r.resource==actor_tip_resource && !r.image && !r.palette && !r.kind;
     }
 public:
-    void revoke() { *this={}; }
-    void begin(Invocation id) { revoke(); if(id)id_=id; }
-
-    bool observe_stock(Invocation id,StockAnchor value) {
-        if (!owns(id))return false;
-        if (anchor_ || plan_ || !stock_matches(value)) {revoke();return false;}
-        anchor_=value;
-        return true;
+    void revoke(){*this={};}
+    void begin(Invocation id){revoke();if(id)id_=id;}
+    bool observe_stock(Invocation id,StockAnchor value){
+        if(!owns(id))return false;
+        if(anchor_ || plan_ || !stock_matches(value)){revoke();return false;}
+        anchor_=value;return true;
     }
-    std::optional<Plan> prepare(Invocation id,Canonical original,float scale) {
-        if (!owns(id))return {};
+    std::optional<Plan> prepare(Invocation id,Canonical original,float scale){
+        if(!owns(id))return {};
         const auto anchor=std::exchange(anchor_,{});
-        if (!anchor || !(plan_=take_plan(*anchor,original,scale))) {revoke();return {};}
-        original_tip_=original.tip;
-        return plan_;
+        if(!anchor || !(plan_=take_plan(*anchor,original,scale))){revoke();return {};}
+        original_tip_=original.tip;return plan_;
     }
-    void before_record(Invocation id,RecordCursor r) {
-        if (!owns(id) || !plan_ || r.record!=actor_tip_record)return;
-        if (seen_tip_ || !record_owner(r) || !r.base || (r.base&15u) || r.pending>=507 ||
-            std::uint64_t(r.cursor)!=std::uint64_t(r.base)+16u*r.pending) {revoke();return;}
-        seen_tip_=true;
-        pending_=r;
-    }
-    bool after_record(Invocation id,RecordCursor r,std::span<const std::uint8_t> ram,
-                      std::uint32_t mapped_base=0) {
-        if (!owns(id) || !plan_ || r.record!=actor_tip_record)return false;
-        const auto first=std::exchange(pending_,{});
-        if (!first || !record_owner(r) || r.base!=first->base ||
-            std::uint64_t(r.cursor)!=std::uint64_t(first->cursor)+packed_bytes ||
-            r.pending!=first->pending+5 || first->cursor<mapped_base || r.cursor-mapped_base>ram.size()) {revoke();return false;}
-
-        ps2::scratch_revision::before_access(ram.data(),first->cursor-mapped_base,packed_bytes);
-        const auto packet=ram.subspan(first->cursor-mapped_base,packed_bytes);
-        const auto read=[&](unsigned at,unsigned size) {
-            std::uint64_t value=0;
-            for (unsigned i=0;i<size;++i)value|=std::uint64_t(packet[at+i])<<(8*i);
-            return value;
-        };
+    std::optional<Plan> complete(Invocation id,RecordOwner owner,TipBounds bounds){
+        if(!owns(id) || !plan_ || owner.record!=actor_tip_record)return {};
         const auto tip=*original_tip_;
-        if (read(0,8)!=0x8400000000008001ull || read(8,8)!=0x00000000f5353160ull || read(16,8)!=342 ||
-            read(48,2)!=unsigned((tip.left+1728)*16) || read(50,2)!=unsigned((tip.top+1824)*16) ||
-            read(64,2)!=unsigned((tip.right+1728)*16) || read(66,2)!=unsigned((tip.bottom+1824)*16)) {
-            revoke();
-            return false;
-        }
-        proof_={id,*plan_,first->base,first->cursor-first->base,{}};
-        std::copy(packet.begin(),packet.end(),proof_->packet.begin());
-        return true;
-    }
-    std::optional<Proof> take(Invocation id) {
-        if (!owns(id))return {};
-        auto value=proof_;
+        const auto plan=*plan_;
+        const bool current_owner=record_owner(owner);
         revoke();
-        return value;
+        if(!current_owner || bounds.x0!=unsigned((tip.left+1728)*16) ||
+           bounds.y0!=unsigned((tip.top+1824)*16) || bounds.x1!=unsigned((tip.right+1728)*16) ||
+           bounds.y1!=unsigned((tip.bottom+1824)*16))return {};
+        return plan;
     }
 };
 } // namespace at1::dialogue_scene::actor_anchor

@@ -109,7 +109,7 @@ int main() {
 
     def test_native_display_readback_refusal_clears_capture(self):
         from cpp_source import scope
-        gpu = (ROOT / 'upstream/runtime/runtime/src/gs/gpu/gpu.cpp').read_text()
+        gpu = (ROOT / 'upstream/runtime/runtime/src/render/gpu/gpu.cpp').read_text()
         display = scope(gpu, 'bool display(const DisplaySource &src,')
         fixture = r"""
 #include <cassert>
@@ -188,7 +188,7 @@ bool wait_render_deadline(hp::Clock::time_point at,std::uint32_t observed,bool h
     target=at.time_since_epoch();waited_for_marker=held_marker;
     return precise_supported;
 }
-namespace gs::gpu {
+namespace renderer::gpu {
 hp::Clock::time_point scheduled_source_deadline() {
     if (wake_during_lookup) ++ticket;
     return deadline;
@@ -238,7 +238,7 @@ bool available=true, novel=true;
 bool trace_slow=false,trace_prior=false;
 std::unique_ptr<int> present_trace;
 std::string steps;
-namespace ps2::gs::gpu {
+namespace ps2::renderer::gpu {
 bool scheduled_picture_available(){return available;}
 bool scheduled_picture_needs_present(){return novel;}
 }
@@ -278,7 +278,7 @@ int main(){
         cpp = r'''
 #include "presentation.hpp"
 #include "ps2/at1_tail_trace.hpp"
-#include "gs/gpu/gpu.hpp"
+#include "render/gpu/gpu.hpp"
 #include <cassert>
 #include <chrono>
 namespace hp = host_presentation;
@@ -293,7 +293,7 @@ unsigned calls = 0, interior_attempts = 0;
 std::uint32_t marker = 11;
 namespace ps2 {
 std::uint32_t picture_frame(){return marker;}
-namespace gs::gpu {
+namespace renderer::gpu {
 void suspend_presentation(){assert(false);}
 bool scheduled_picture_available(){return available;}
 bool scheduled_picture_needs_present(){return needs_present;}
@@ -344,7 +344,7 @@ int main(){
     std::fputs("[finished work]\n",stderr);
     trace.finish(stderr);
 
-    namespace gpu=ps2::gs::gpu;
+    namespace gpu=ps2::renderer::gpu;
     hp::boundary.configure(0);
     hp::source_edge.configure_motion(240);
     const auto epoch=hp::source_edge.motion_epoch();
@@ -408,17 +408,17 @@ int main(){
     def test_future_marker_gives_unseen_predecessor_one_legal_turn(self):
         from cpp_source import scope
         runtime = ROOT/'upstream/runtime'
-        gs = (runtime/'runtime/src/gs/gs.cpp').read_text()
-        gpu = (runtime/'runtime/src/gs/gpu/gpu.cpp').read_text()
+        gs = (runtime/'runtime/src/render/renderer.cpp').read_text()
+        gpu = (runtime/'runtime/src/render/gpu/gpu.cpp').read_text()
         host = (runtime/'host/window.cpp').read_text()
         loop = gs.split('    for (std::uint32_t n = 1; queue::render().peek',1)[1]
         ingress = '    for (std::uint32_t n = 1; queue::render().peek' + loop.split('        bool presented = false;',1)[0]
         egress = '        queue::render().pop(h);\n        if (presented) {' + loop.split(
             '        queue::render().pop(h);\n        if (presented) {',1)[1].split('\n}',1)[0] + '\n}'
         shim = r'''
-namespace ps2::gs {
+namespace ps2::renderer {
 Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn, double budget_ms=8.0) {
-    [[maybe_unused]] std::optional<gpu::PreparedOriginal> original_before_gif;
+    [[maybe_unused]] std::optional<gpu::PreparedOriginal> original_before_work;
     queue::Header h{};
     const std::uint8_t *payload=nullptr;
     const auto start=::now;
@@ -428,7 +428,7 @@ Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn, double budget
         ::now+=queue::render().message_cost;
         if (presented) gpu::seal(h.arg0);
 '''
-        gpu_owner = 'namespace ps2::gs::gpu {\n' + '\n'.join(scope(gpu, name) for name in (
+        gpu_owner = 'namespace ps2::renderer::gpu {\n' + '\n'.join(scope(gpu, name) for name in (
             'bool clocked_original(', 'PresentationClock::time_point original_surface_deadline(',
             'bool pending_source_precedes(', 'PreparedOriginal prepared_original(')) + '\n}\n'
         host_owner = motion_slice(host) + '\n' + scope(host,'void service_gpu_presentation(').replace(
@@ -628,7 +628,7 @@ int main(){
 #include "ps2/os.hpp"
 #include <cassert>
 namespace ps2 {
-namespace gs::queue {
+namespace renderer::queue {
 enum class Role { Emulation,Ingress,Render };
 Role current=Role::Emulation;
 bool active=true;
@@ -646,11 +646,11 @@ int main(int argc,char **argv){
     ps2::os::set_env("PS2_NATIVE_SNAPSHOT",mode==2?"raw.ppm":"");
     ps2::os::set_env("PS2_PRESENT_CAPTURE_FRAMES",mode==1?"42":"");
     ps2::drain_ingress_thread();assert(ps2::fences==(mode?1:0));
-    ps2::gs::queue::input.input_empty=false;
+    ps2::renderer::queue::input.input_empty=false;
     ps2::drain_ingress_thread();assert(ps2::fences==(mode?2:1));
-    ps2::gs::queue::active=false;
+    ps2::renderer::queue::active=false;
     ps2::drain_ingress_thread();assert(ps2::fences==(mode?2:1));
-    ps2::gs::queue::active=true;ps2::gs::queue::current=ps2::gs::queue::Role::Render;
+    ps2::renderer::queue::active=true;ps2::renderer::queue::current=ps2::renderer::queue::Role::Render;
     ps2::drain_ingress_thread();assert(ps2::fences==(mode?2:1));
 }
 '''

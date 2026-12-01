@@ -12,7 +12,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = 'upstream/runtime/runtime/src/gs/gpu/'
+SOURCE = 'upstream/runtime/runtime/src/render/gpu/'
 FILES = tuple(SOURCE + name for name in (
     'at1_hd_textures.cpp', 'at1_hd_textures.hpp', 'at1_hd_xxhash.h', 'at1_dds.hpp', 'at1_dds_file.hpp',
     'replacement_stream.hpp', 'pcsx2_replacement_key.hpp', 'native_image_binding.hpp', 'native_image_resources.hpp'))

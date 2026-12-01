@@ -5,7 +5,7 @@
 #define __wrap_at1HalEncoderBeginRenderPass source_field_begin_pass
 #include "../../native_afail_wgpu.cpp"
 #undef __wrap_at1HalEncoderBeginRenderPass
-#include "gs/gpu/hwdraw.cpp"
+#include "render/gpu/hwdraw.cpp"
 
 namespace {
 bool measure_seed{};
@@ -79,17 +79,17 @@ extern "C" void __real_at1HalComputePassDispatchWorkgroups(At1HalComputePass,
 extern "C" void __wrap_at1HalComputePassDispatchWorkgroups(At1HalComputePass pass,
         std::uint32_t x,std::uint32_t y,std::uint32_t z) {
     world_compute_dispatches+=measure_world;
-    if (measure_world && x==ps2::gs::gpu::hw::world_field_clear_workgroups && y==1 && z==1) {
+    if (measure_world && x==ps2::renderer::gpu::hw::world_field_clear_workgroups && y==1 && z==1) {
         ++field_clear_calls;
         ++field_compute_clears;
-        field_clear_bytes+=ps2::gs::gpu::hw::field_sample_bytes;
+        field_clear_bytes+=ps2::renderer::gpu::hw::field_sample_bytes;
     }
     __real_at1HalComputePassDispatchWorkgroups(pass,x,y,z);
 }
 extern "C" At1HalBuffer __real_at1HalDeviceCreateBuffer(At1HalDevice,const At1HalBufferDescriptor *);
 extern "C" At1HalBuffer __wrap_at1HalDeviceCreateBuffer(At1HalDevice device,const At1HalBufferDescriptor *desc) {
     auto allocation=*desc;
-    if (desc->size==ps2::gs::gpu::hw::field_sample_bytes &&
+    if (desc->size==ps2::renderer::gpu::hw::field_sample_bytes &&
         desc->usage==(At1HalBufferUsage_Storage|At1HalBufferUsage_CopyDst)) allocation.usage|=At1HalBufferUsage_CopySrc;
     const auto &label=desc->label;
     const auto name=label.data ? std::string_view(label.data,label.length==AT1_HAL_STRLEN ?
@@ -115,11 +115,11 @@ extern "C" void __real_at1HalQueueWriteBuffer(At1HalQueue,At1HalBuffer,std::uint
 extern "C" void __wrap_at1HalQueueWriteBuffer(At1HalQueue queue,At1HalBuffer buffer,std::uint64_t offset,
         const void *data,std::size_t bytes) {
     if (measure_world && bytes==136*sizeof(unsigned)) ++queued_field_metadata;
-    if (measure_world && bytes==sizeof(ps2::gs::gpu::hw::WideWorldFieldMetadata)) {
+    if (measure_world && bytes==sizeof(ps2::renderer::gpu::hw::WideWorldFieldMetadata)) {
         ++wide_field_uploads;
         wide_field_page_starts+=offset==0;
     }
-    if (measure_world && bytes==sizeof(ps2::gs::gpu::hw::live::WorldUniform)) ++queued_pose_writes;
+    if (measure_world && bytes==sizeof(ps2::renderer::gpu::hw::live::WorldUniform)) ++queued_pose_writes;
     __real_at1HalQueueWriteBuffer(queue,buffer,offset,data,bytes);
 }
 extern "C" void __real_at1HalEncoderCopyBufferToBuffer(At1HalEncoder,At1HalBuffer,std::uint64_t,
@@ -140,7 +140,7 @@ extern "C" At1HalTexture __wrap_at1HalDeviceCreateTexture(At1HalDevice d,const A
     return __real_at1HalDeviceCreateTexture(d,desc);
 }
 
-namespace ps2::gs::gpu::hw {
+namespace ps2::renderer::gpu::hw {
 namespace {
 // Fixture executor. Production workers must be prewarmed and the single
 // optional slot remains occupied until every worker has dropped its encoder.
@@ -2120,10 +2120,10 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
 #include "native_surface_capture_pixels.inc"
 
 } // namespace
-} // namespace ps2::gs::gpu::hw
+} // namespace ps2::renderer::gpu::hw
 
 int main(int argc,char **argv) try {
-    using namespace ps2::gs::gpu;
+    using namespace ps2::renderer::gpu;
     need(init(Mode::primary) && g_pc_scene,"headless renderer initialization");
     if(argc==2 && std::string_view(argv[1])=="native-cold-states") return cold_states();
     if(argc==2 && std::string_view(argv[1])=="authored-batch") return authored_batch();

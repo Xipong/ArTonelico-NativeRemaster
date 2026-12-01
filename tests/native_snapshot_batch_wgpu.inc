@@ -1,4 +1,4 @@
-namespace ps2::gs::gpu {
+namespace ps2::renderer::gpu {
 namespace {
 void native_snapshot_batch_order() {
     constexpr unsigned w=2560,h=1440;

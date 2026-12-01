@@ -129,10 +129,7 @@ The numeric glyph set covers digits, ASCII spaces, and the slash for stats or
 the percent sign for Burst. An alternate line that needs an unavailable
 glyph or exceeds the available width uses the default format. Japanese
 keeps its default numeric format when the edited Russian table is absent.
-Unsupported values or formats, overlapping fields, changed font/sprite records,
-unready texture or palette state, uninitialized libc state, and unverified draw
-state use original rendering. A group is handed off before its packets exist,
-so fragmentation into GS draw batches is no longer an admission condition.
+Unsupported values or formats, overlapping fields and changed font records remain with their corresponding native font/image producer before group admission. An admitted number group owns one explicit native draw with immutable image/palette resources and source paint.
 
 The original retail battle font contains two sizes. Party stat digits advance
 9 pixels and use the small slash; Burst digits advance 19 pixels and use the
@@ -140,18 +137,9 @@ larger percent glyph. Stock palette colors, baseline, and field alignment come
 from the corresponding font and draw list. The native text run keeps neighboring
 atlas artwork out of the number coverage. In widescreen, the Burst percentage
 uses the verified live party aperture when the team is visible; its canonical
-source geometry and register retirement remain unchanged.
+source geometry and material ordering remain unchanged.
 
-`tests/ui/test_native_battle_numbers_source.py` executes the pinned retail list,
-widget, font, LRU, ALPHA, sign, numeric writer, and flush bodies against the native
-producer. It compares typed runs with actual original packets, all live RAM
-outside the bypassed child scratch frames and the intentionally replaced packet
-cursor fields, callee state, both scratchpad banks, prior chrome, renderer refusal,
-and depth/yield/state restoration. Libc decimal conversion and hardware DMA are
-controlled endpoints. The existing list budget and preemption boundary remains;
-the removed formatter loops are not charged an invented cycle estimate. These
-CPU and renderer fixtures do not establish gameplay timing, Windows PLAYER
-acceptance, or a visual comparison with the Japanese original.
+`tests/ui/test_native_battle_numbers_source.py` compares the pinned retail list, widget, numeric formatting and glyph geometry with the direct native producer. The raw retail output supplies the oracle; production publication uses typed runs, immutable image/palette resources and explicit paint. Checks cover CPU state outside replaced output storage, source ordering, palette selection, depth, preemption and state restoration. Decimal conversion is a controlled boundary. The source list budget remains with its owner; removed formatting loops do not acquire an invented cycle estimate. These CPU and renderer fixtures do not establish gameplay timing or Windows PLAYER visual acceptance.
 
 For a private diagnostic run, `PS2_AT1_BATTLE_NUMBERS_TRACE` can name a
 comma-separated list of captured render frames. `1` enables a bounded first

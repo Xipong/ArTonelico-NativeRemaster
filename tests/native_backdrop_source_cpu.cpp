@@ -13,7 +13,7 @@ namespace source=ps2::at1_backdrop_source;
 namespace layout=at1::backdrop;
 static constexpr unsigned base=0x200000,sp=0x1e00000,globals=0xc3ee20,kMaxDepth=32;
 static std::uint64_t digest=1469598103934665603ull;
-static unsigned publications,draws,flushes,yields,original_transfers;
+static unsigned publications,draws,flushes,barriers,yields,original_transfers;
 static bool yield_requested,mutate_source;
 static void check(bool b,const char *reason) {if(!b)throw std::runtime_error(reason);}
 static void bytes(std::span<const std::uint8_t> v) {for(auto b:v)digest=(digest^b)*1099511628211ull;}
@@ -82,15 +82,25 @@ void unit_000D(Cpu &,unsigned,unsigned);
 void unit_000C(Cpu &,unsigned,unsigned);
 void unit_0003(Cpu &c,unsigned entry,unsigned) {
     check(entry==199 || entry==203 || entry==245 || entry==249,"unexpected material state leaf");
-    event(entry);for(unsigned n=4;n<8;++n)word(c.r[n].w[0]);c.pc=c.r[31].w[0];
+    if(entry==199){check(!PATCHED,"native backdrop called retired texture barrier");++barriers;}
+    else {
+        // The source wrappers consume 4/5, 4/5/6 or 4/5/6/7; caller-save
+        // registers left by removed synchronization are not material inputs.
+        event(entry);const auto last=entry==245?6u:entry==249?7u:8u;
+        for(unsigned n=4;n<last;++n)word(c.r[n].w[0]);
+    }
+    c.pc=c.r[31].w[0];
 }
 void unit_0004(Cpu &c,unsigned entry,unsigned) {
     check(entry==119 && c.r[4].w[0]==layout::display,"unexpected sprite author");
-    event(4);bytes({PS2_RAM+c.r[5].w[0],96});++draws;c.pc=c.r[31].w[0];
+    event(4);bytes({PS2_RAM+c.r[5].w[0],96});++draws;
+    if(draws==4){yield_requested=true;c.budget=-1;}
+    c.pc=c.r[31].w[0];
 }
 void unit_0001(Cpu &c,unsigned entry,unsigned) {
+    check(!PATCHED,"native backdrop called retired packet drain");
     check(entry==259 && c.r[4].w[0]==layout::display,"unexpected packet flush");
-    event(5);++flushes;if(flushes==4){yield_requested=true;c.budget=-1;}
+    ++flushes;
     c.pc=c.r[31].w[0];
 }
 void unit_008F(Cpu &c,unsigned entry,unsigned) {check(entry==132,"unexpected SDK leaf");c.r[2].d[0]=0;c.pc=c.r[31].w[0];}
@@ -111,13 +121,10 @@ int main(int argc,char **argv) try {
     st32(globals+16,tint?0x71352bu:0x808080u);st32(globals+20,tint?11u:0u);st32(globals+24,tint?7u:0u);
     gen::initialize_descriptors(tint!=0);
     Cpu builder{};builder.r[29].w[0]=sp;builder.r[31].w[0]=0xf00000;builder.budget=1'000'000;
-    if(native) {
-        const std::vector<std::uint8_t> untouched(g_ram+base,g_ram+base+layout::current_offset);
-        builder.r[29].w[0]-=16;st64(sp-16,0x1234);st64(sp-8,0xf00000);
-        gen::native_constructor_tail(builder);
-        check(std::equal(untouched.begin(),untouched.end(),g_ram+base),"retired chain constructor still wrote packets");
-    } else gen::unit_000C(builder,331,0);
-    check(builder.pc==0xf00000 && builder.r[29].w[0]==sp,"retail constructor continuation");
+    if(!native) {
+        gen::unit_000C(builder,331,0);
+        check(builder.pc==0xf00000 && builder.r[29].w[0]==sp,"retail constructor continuation");
+    }
     for(bool old:{false,true})for(unsigned y=0;y<layout::height;++y)for(unsigned x=0;x<layout::width;++x)for(unsigned ch=0;ch<3;++ch) {
         const auto tile=(y/16)*40+x/16,pixel=(y%16)*16+x%16;
         g_ram[base+(old?layout::old_offset:layout::current_offset)+tile*768+pixel*3+ch]=std::uint8_t(value(old,x,y,ch));
@@ -144,8 +151,9 @@ int main(int argc,char **argv) try {
     check(c.r[29].w[0]==sp && c.r[31].w[0]==0xf00000,"caller stack/return changed");
     for(unsigned n=16;n<=23;++n)check(c.r[n].d[0]==before.r[n].d[0],"callee-saved register changed");
     const auto expected=alpha==128 && !tint?1u:alpha==128?14u:28u;
-    check(publications==expected && draws==(expected==1?0u:expected) && flushes==draws,"source operation order/count");
+    check(publications==expected && draws==(expected==1?0u:expected) &&
+          flushes==(native?0u:draws) && barriers==(native?0u:draws),"source operation order/count");
     check(original_transfers==(native?0u:expected),"native source still called retired IMAGE SDK");
-    event(6);bytes({g_ram+globals,32+14*96});word(flushes);word(yields);
+    event(6);bytes({g_ram+globals,32+14*96});word(yields);
     std::printf("PASS backdrop outputs=%u draws=%u hash=%016llx\n",publications,draws,static_cast<unsigned long long>(digest));
 } catch(const std::exception &e) {std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}

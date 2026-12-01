@@ -30,9 +30,8 @@ enum Event {
     kEventTimer3,
     kEventDma0,
     kEventIop = kEventDma0 + 10,
-    kEventGsFinish,
     kEventCount,
-    // Keep existing device and kernel-alarm IDs stable in saved states.
+    // The IPU event has a distinct scheduler identity.
     kEventIpuDecode = -1
 };
 
@@ -45,10 +44,10 @@ std::uint32_t dmac_pending();
 void dmac_ack(unsigned channel);
 void dmac_raise(unsigned channel);
 bool dmac_set_mask(unsigned channel, bool enabled);
-std::uint64_t gs_imr();
-std::uint64_t gs_csr();
-void gs_set_imr(std::uint64_t value);
-void gs_set_crt(std::uint32_t interlace, std::uint32_t mode, std::uint32_t field);
+std::uint64_t graphics_interrupt_mask();
+std::uint64_t graphics_status();
+void set_graphics_interrupt_mask(std::uint64_t value);
+void set_video_mode(std::uint32_t interlace, std::uint32_t mode, std::uint32_t field);
 // The video mode of the last SetGsCrt call (0 when it was never called): 2 NTSC, 3 PAL, 0x50 480p, 0x51 1080i, 0x52 720p, VGA modes
 // above. Safe to read from the window and render threads.
 std::uint32_t crt_mode();

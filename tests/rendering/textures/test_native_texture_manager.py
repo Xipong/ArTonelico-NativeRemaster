@@ -18,10 +18,12 @@ def test_native_texture_manager(tmp_path):
         pytest.skip('requires exact retail ELF and raw AOT')
     sys.path.insert(0,str(ROOT/'tools'))
     import instrument_effect_asset_units as effects
+    import instrument_texture_lifecycle_units as lifecycle
     effects.authenticate_elf(elf.read_bytes())
     units={u:(raw/f'unit_{u}.cpp').read_text() for u in ('0002','0003','008F')}
     native=effects.instrument_tim2_manager(units['0003'])
     life={u:effects.instrument_tim2_lifetimes(units[u],f'unit_{u}.cpp') for u in ('0002','0003')}
+    life={u:lifecycle.instrument_unit(f'unit_{u}.cpp',text,elf.read_bytes()) for u,text in life.items()}
     # Pin failures belong to the cold transform, not every image publication.
     with pytest.raises(ValueError,match='complete body drift'):
         effects.instrument_tim2_manager(units['0003'].replace('c.r[13].d[0] << 32;', 'c.r[13].d[0] << 31;',1))
@@ -40,6 +42,7 @@ def test_native_texture_manager(tmp_path):
     oracle+=wrap('native_manager',native,0x10CBD4,0x10CF40)
     oracle+=wrap('retail_residency',units['0003'],0x10C808,0x10C8A0)
     oracle+=wrap('retail_setup',units['008F'],0x33E018,0x33E200)
+    oracle+=wrap('native_retire',life['0003'],0x10C8D4,0x10C9E4)
     for name,u,lo,hi in [('reinitialize','0002',0x10A7C8,0x10A804),
                          ('release','0003',0x10D0B0,0x10D148),
                          ('reset','0003',0x10C5D8,0x10C638)]:

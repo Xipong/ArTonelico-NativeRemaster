@@ -22,7 +22,7 @@
 #include <string>
 #include <vector>
 
-namespace ps2::gs {
+namespace ps2::renderer {
 State g_state{}; // Deliberately different from the State passed to each draw.
 #include "hud_source_materials.inc"
 }
@@ -34,7 +34,7 @@ at1::window_ui::Canvas accepted;
 // The CPU replay leaves it null and controls only admission/failure results.
 bool (*native_submit)(const at1::window_ui::Canvas &)=nullptr;
 }
-namespace ps2::gs::gpu {
+namespace ps2::renderer::gpu {
 namespace {
 at1::hd::Consumer g_hd,g_battle_probe;
 namespace battle=at1::battle_materials;
@@ -69,11 +69,11 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **) {
 }
 
 namespace fixture {
-using namespace ps2::gs;
-using namespace ps2::gs::gpu;
+using namespace ps2::renderer;
+using namespace ps2::renderer::gpu;
 namespace ui=at1::window_ui;
 namespace coordinates=at1::ui_coordinates;
-namespace provenance=at1::hud_packets;
+namespace provenance=at1::hud_source;
 namespace battle=at1::battle_materials;
 using Pair=provenance::Pair;
 using Pixels=std::vector<std::uint32_t>;
@@ -122,7 +122,7 @@ std::uint64_t tex0(unsigned psm=PSMCT32,unsigned tw=3,unsigned th=2,unsigned bp=
         (std::uint64_t(tw)<<26)|(std::uint64_t(th)<<30)|(1ull<<34)|(std::uint64_t(cbp)<<37);
 }
 State state(bool textured=true) {
-    State s{};s.prim=textured?0x156:0x46;s.prmodecont=1;s.colclamp=1;s.texa=0x8000000080ull;
+    State s{};s.prim=textured?0x156:0x46;s.colclamp=1;s.texa=0x8000000080ull;
     auto &c=s.ctx[0];c.tex0=tex0();c.xyoffset=1728*16ull|(1824*16ull<<32);
     c.frame=(10ull<<16)|(1ull<<24);c.alpha=0x44;c.zbuf=1ull<<32;c.scissor=scissor();
     c.native_color=1;c.native_depth=2;c.native_width=640;c.native_height=448;
@@ -139,9 +139,9 @@ void reset() {
     g_battle_probe.bind_sources(nullptr);g_battle_probe.reset();
     g_hd.configure("");g_hd.bind_sources(nullptr);g_hd.reset();
     g_native_images.clear();g_image_bindings.clear();
-    g_palette_views.clear();g_image_palette.reset();
+    g_palette_views.clear();
     provenance::enabled=true;provenance::epoch=7;ui::publish_display(display);
-    ps2::gs::g_state={};ps2::gs::g_state.ctx[0].scissor=scissor(0,0,1,1);
+    ps2::renderer::g_state={};ps2::renderer::g_state.ctx[0].scissor=scissor(0,0,1,1);
 }
 unsigned bits(unsigned psm) {
     return psm==PSMT8?8:psm==PSMT4?4:psm==PSMCT24?24:psm==PSMCT16?16:32;
@@ -320,13 +320,13 @@ void gate_refusals() {
         auto changed=s;changed.prim=mode;refuses(changed,v,p,"unsupported primitive state admitted");
     }
     const std::vector<std::function<void(State &)>> changes={
-        [](State &a){a.prmodecont=0;},[](State &a){a.scanmsk=1;},[](State &a){a.pabe=1;},
+[](State &a){a.scanmsk=1;},[](State &a){a.pabe=1;},
         [](State &a){a.colclamp=0;},[](State &a){a.ctx[0].alpha=0;},[](State &a){a.ctx[0].fba=1;},
         [](State &a){a.ctx[0].test=0x4000;},[](State &a){a.ctx[0].test=1;},
         [](State &a){a.ctx[0].test=1|(2u<<1);},[](State &a){a.ctx[0].test=1u<<16;},
         [](State &a){a.ctx[0].test=(1u<<16)|(2u<<17);},[](State &a){a.ctx[0].zbuf=0;},
         [](State &a){a.ctx[0].frame|=1ull<<32;},[](State &a){a.ctx[0].frame=10ull<<16|2ull<<24;},
-        [](State &a){a.ctx[0].frame=0;},[](State &a){a.ctx[0].frame=511ull|10ull<<16;},
+        [](State &a){a.ctx[0].native_color=0;},[](State &a){a.ctx[0].native_width=0;},
         [](State &a){a.ctx[0].xyoffset^=1;},[](State &a){a.ctx[0].scissor=scissor(12,20,3,40);},
         [](State &a){a.ctx[0].scissor=scissor(0,0,10,10);},
         [](State &a){a.ctx[0].tex0|=2ull<<35;},[](State &a){a.ctx[0].tex1=4u|(2u<<6);},
@@ -492,10 +492,11 @@ void localized_material() {
 at1::native_ui::Canvas dense(const Pair &p) {
     at1::native_ui::Canvas c;c.x=455;c.y=100;c.width=48;c.height=18;c.raster_scale=4;
     c.rgba=Pixels(c.width*c.height*16,0x40553311);c.rgba.front()=0x00112233;
-    c.textured_state=true;c.texture_tail.tex0=tex0(PSMT8,8,7);c.texture_tail.rgbaq=0x40808080;
-    c.texture_tail.xyz0=p.first.actual;c.texture_tail.xyz1=p.second.actual;
-    c.texture_tail.uv0=(54*16+8)|(std::uint64_t(22*16+8)<<16);
-    c.texture_tail.uv1=(118*16+8)|(std::uint64_t(40*16+8)<<16);
+    const auto xy=[](std::uint64_t value) {
+        return std::array{int(value&65535u)-1728*16,int((value>>16)&65535u)-1824*16};
+    };
+    const auto from=xy(p.first.actual),to=xy(p.second.actual);
+    c.source_paint=at1::native_ui::SourcePaint{from[0],from[1],to[0],to[1],unsigned(p.first.actual>>32),64};
     return c;
 }
 void dense_caption() {
@@ -515,7 +516,7 @@ void dense_caption() {
     near(last().source_uv->right,100,"caption clip stretched dense source right");
     near(last().source_uv->bottom,40,"caption clip stretched dense source bottom");
     const auto count=boundary::accepted.images.size();const char *why=nullptr;
-    c.texture_tail.xyz0++;check(!caption(s,c,p,&why) && why,"caption tail did not bind exact original owner");c=dense(p);
+    c.source_paint->x0++;check(!caption(s,c,p,&why) && why,"caption paint did not bind exact original owner");c=dense(p);
     c.rgba[3]=0xff112233;check(!caption(s,c,p,&why),"dense GS alpha overflow admitted");c=dense(p);
     c.rgba.pop_back();check(!caption(s,c,p,&why),"short dense material admitted");c=dense(p);
     auto coverage=std::make_shared<at1::native_ui::Ink>();
@@ -626,7 +627,7 @@ void offscreen_layout_consumers() {
               "offscreen owned rows could not be encoded as a normal nonempty layer");
         const auto count=boundary::accepted.images.size();
         c.rgba[3]=0xff112233;check(!caption(s,c,label),"invisible caption bypassed source alpha validation");
-        c=dense(label);c.texture_tail.xyz0++;
+        c=dense(label);c.source_paint->x0++;
         check(!caption(s,c,label),"invisible caption bypassed exact owner validation");
         upload_original(Pixels(32,0xff112233));
         check(!draw(s,vertices(p),p),"invisible artwork bypassed original texture alpha validation");

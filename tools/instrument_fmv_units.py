@@ -44,10 +44,15 @@ def _slots(text):
     # Decoder/audio allocation and callbacks keep their original ordering.
     # Only the no-longer-consumed per-column IMAGE buffers and their matching
     # frees disappear; all object completion fields still run at CDD8.
+    # Every preceding draw is already queued with its immutable resources;
+    # the begin/column drains have no CPU, decoder or audio side effects.
+    for lo,hi in ((0x14d458,0x14d460),(0x14d554,0x14d55c)):
+        old=_body(text,lo,hi)
+        text=text.replace(old,f'\nL_{lo:08X}:\n    c.budget -= 2;\n    goto L_{hi:08X};\n'+_retired(old,(lo,)),1)
     old=_body(text,0x14cd44,0x14cdd8)
     cut=old.index('    c.r[18].d[0] = 0ull + 0ull;')
     prefix=old[:cut].replace('L_0014CD44:\n',
-        'L_0014CD44:\n    ps2::gs::at1_fmv::require_native_source();\n',1)
+        'L_0014CD44:\n    ps2::renderer::at1_fmv::require_native_source();\n',1)
     text=text.replace(old,prefix+'    c.budget -= 8;\n    goto L_0014CDD8;\n'+_retired(old[cut:]),1)
     old=_body(text,0x14cf78,0x14cfc8)
     cut=old.index('    set32(c.r[15], ld32((c.r[17].w[0] + 212u)));')
@@ -63,7 +68,7 @@ def _slots(text):
     text=text.replace(old,'\nL_0014D460:\n    goto L_0014D480;\n'+_retired(old,(0x14d460,)),1)
     old=_body(text,0x14d480,0x14d4b0)
     text=text.replace(old,'\nL_0014D480:\n'
-        '    ps2::gs::at1_fmv::initialize_native_descriptor(c);\n'
+        '    ps2::renderer::at1_fmv::initialize_native_descriptor(c);\n'
         '    goto L_0014D4B0;\n'+_retired(old,(0x14d480,)),1)
     old=_body(text,0x14d598,0x14d5a0)
     text=text.replace(old,'\nL_0014D598:\n'
@@ -74,7 +79,7 @@ def _slots(text):
     for pc,hook in ((0x14d4b0,'begin_native'),(0x14d548,'bind_native_column'),(0x14d598,'end_native')):
         anchor=f'\nL_{pc:08X}:\n'
         if text.count(anchor)!=1:raise ValueError(f'FMV source slot drift: {pc:08X}')
-        text=text.replace(anchor,anchor+f'    ps2::gs::at1_fmv::{hook}(c);\n',1)
+        text=text.replace(anchor,anchor+f'    ps2::renderer::at1_fmv::{hook}(c);\n',1)
     return text
 
 

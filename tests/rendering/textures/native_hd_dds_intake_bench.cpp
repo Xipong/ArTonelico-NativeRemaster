@@ -70,8 +70,8 @@ int main(int argc,char **argv) {
             throw std::runtime_error("fresh directory and 1..8192 side required");
         save(root/"1-00000000.dds",4);
         at1::hd::Consumer consumer;
-        ps2::gs::gpu::hw::native_image::Registry registry;
-        ps2::gs::gpu::hw::native_image::Texture texture;
+        ps2::renderer::gpu::hw::native_image::Registry registry;
+        ps2::renderer::gpu::hw::native_image::Texture texture;
         texture.width=texture.height=4;
         Bytes source(64);
         for (unsigned i=0;i<source.size();++i) source[i]=std::uint8_t(i+17);

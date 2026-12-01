@@ -53,11 +53,13 @@ record также больше не требует предварительно 
 ## Порядок чтения данных
 
 Исходный `32F710` создаёт REF на payload, поэтому данные могли измениться между
-инициализацией, callback mode 3 и SDK flush. Нативный owner сохраняет typed
-pending request и читает payload на входе в `32D5B8` / `32D6E0`, в прежней точке
-отправки. Receiver синхронно копирует samples в собственный queue payload.
-Перед native World draw тот же frontier обрабатывается и при пустом старом
-SDK queue; ожидание DMA для чисто нативной публикации не выполняется.
+инициализацией, callback mode 3 и отправкой изображения. Нативный owner
+сохраняет typed pending request и читает payload через
+`hip_textures::flush(Cpu&)` в тех же исходных границах. Пять вызовов в
+`at1_scene_lists.hpp` и `hip_scene::submission` обращаются к нему напрямую.
+Receiver синхронно копирует samples в собственный queue payload, прежде чем
+туда поступят следующие World draw. SDK queue, packet cursor и его
+продолжения start/wait удалены вместе с графическим allocator.
 
 Если callback mode 4 завершает время жизни до flush, его уже ожидающие данные
 сохраняются до освобождения исходного asset. Последующий flush публикует эти
@@ -91,8 +93,8 @@ CSM2 и переинтерпретация palette storage требуют соб
 
 ## Сохранение и восстановление
 
-`hip_textures::source_state` входит в production machine state перед GS
-renderer state. В версии 19 сохраняются активные asset lifetimes, material
+`hip_textures::source_state` входит в production machine state перед
+состоянием renderer. Сохраняются активные asset lifetimes, material
 bindings, mip sources, ordered pending requests и уже удержанные payloads
 завершившихся lifetimes. Renderer отдельно восстанавливает immutable images.
 RAM replacement не требует повторной инициализации модели. Только замена ELF
@@ -111,6 +113,11 @@ selectors. Oracle читает их настоящие REF rectangles и payload
 mips и исходная фильтрация, ветви palette layout, поздняя мутация payload,
 one-shot mode, material inheritance, повторное использование source allocation,
 retirement до flush, сохранение pending requests и invalidation source proofs.
+Проверка настоящего `hip_scene::submission` подтверждает публикацию ожидающих
+изображений перед draw, сохранение ABI и отсутствие обращения к прежнему SDK
+даже при ненулевых старых полях RAM. Проверка модели восстанавливает источник
+в новой эпохе, сравнивает геометрию и параметры следующего draw и проверяет
+новое время жизни ресурса.
 Отдельный [runtime state test](../../../tests/runtime/test_native_state_layout.py)
 исполняет настоящий production state writer/restore.
 

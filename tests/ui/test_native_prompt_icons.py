@@ -1,4 +1,4 @@
-"""Original-source icon draw leaf -> GIF packets -> original 20x22 pixels."""
+"""Original-source icon draw leaf -> native rectangles -> original 20x22 pixels."""
 import hashlib
 import os
 from pathlib import Path
@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class NativePromptIcons(unittest.TestCase):
-    def test_original_packet_icons(self):
+    def test_original_source_icons(self):
         source = os.environ.get("AT1_PROMPT_ELF") or os.environ.get("AT1_ELF")
         if not source:
             self.skipTest("requires the original retail ELF (portable --aot or AT1_PROMPT_ELF)")

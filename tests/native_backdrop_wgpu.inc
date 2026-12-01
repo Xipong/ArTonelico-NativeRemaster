@@ -1,5 +1,5 @@
 // Included by scene_texture_seal_wgpu.cpp after the shared headless helpers.
-namespace ps2::gs::gpu {
+namespace ps2::renderer::gpu {
 namespace {
 void native_backdrop_no_copies() {
     constexpr unsigned w=2560,h=1440;

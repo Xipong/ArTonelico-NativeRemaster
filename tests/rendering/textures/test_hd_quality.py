@@ -17,7 +17,7 @@ from PIL import Image
 import numpy as np
 
 P = Path(__file__).resolve().parents[3]
-GPU = P / 'upstream/runtime/runtime/src/gs/gpu'
+GPU = P / 'upstream/runtime/runtime/src/render/gpu'
 
 
 def dds(width, height, fourcc, blocks):

@@ -103,14 +103,13 @@ void native_display_resource_pixels() {
             need(false,"native display turn differs from rendered original RGBA/raw/float Z");
         }
         if(counter==4) {
-            SceneBatch moved{};
-            moved.fbp=32;moved.fbw=1;moved.fpsm=PSMCT32;
-            moved.zbp=64;moved.zpsm=PSMZ32;
-            moved.maxy=7;
-            moved.color_resource=turn.draw_color().value;
-            moved.depth_resource=turn.resources->depth.value;
-            hw::scene_display_target(moved);
-            need(current()==expected[counter],"native target relocation changed its extent, color or depth");
+            SceneBatch selected{};
+            selected.width=width;selected.height=height;
+            selected.color_format=PSMCT24;selected.depth_format=PSMZ16S;
+            selected.color_resource=turn.draw_color().value;
+            selected.depth_resource=turn.resources->depth.value;
+            hw::scene_display_target(selected);
+            need(current()==expected[counter],"reselecting a native target changed its color or depth");
         }
         if((counter==5 || counter==6) && held[bank])
             need(hw::scene_attachment().generation!=held[bank].generation,
@@ -130,10 +129,8 @@ void native_display_resource_pixels() {
     for(unsigned old=0;old<held.size();++old)
         need(read(held[old].color)==held_pixels[old],"reinitialization destroyed a delayed display picture");
 
-    // Two objects with the same historical placement remain independent.
-    // This is an ordinary native draw/scanout sequence, with a retained old
-    // color and one shared depth object. The packed image is deliberately not
-    // an authority for either resource.
+    // Independent color identities retain their contents and immutable
+    // versions while sharing one explicitly published depth resource.
     reset();
     display::Owner independent;
     const auto resources=independent.initialize(0xade100,1,spec,scanout);
@@ -144,7 +141,7 @@ void native_display_resource_pixels() {
     hw::scene_surface_bindings(bindings);
     const auto native_clear=[&](unsigned bank,unsigned rgba,unsigned z,bool initialize) {
         std::array<unsigned,kSetupWords> setup{};
-        auto state=gpu::state(0,PSMCT24);
+        auto state=gpu::state(0,PSMCT24,width,height);
         state.ctx[0].zbuf=(depth_block/32)|(std::uint64_t(PSMZ16S&15u)<<24);
         state.ctx[0].test=0x30000;
         state.ctx[0].scissor=(std::uint64_t(width-1)<<16)|(std::uint64_t(height-1)<<48);
@@ -156,7 +153,7 @@ void native_display_resource_pixels() {
         rectangle[20]=std::bit_cast<unsigned>(1.f);rectangle[24]=z;
         SceneBatch draw{};
         draw.prims=rectangle.data();draw.prim_count=1;draw.setups=setup.data();draw.setup_count=1;
-        draw.fbw=10;draw.fpsm=PSMCT24;draw.zbp=depth_block;draw.zpsm=PSMZ16S;
+        draw.width=width;draw.height=height;draw.color_format=PSMCT24;draw.depth_format=PSMZ16S;
         draw.zte=draw.zwrite=true;draw.maxx=width-1;draw.maxy=height-1;
         draw.color_resource=resources->colors[bank].value;draw.depth_resource=resources->depth.value;
         draw.initialize_surfaces=initialize;
@@ -187,7 +184,7 @@ void native_display_resource_pixels() {
     const auto copy=[&](unsigned destination,unsigned source,std::span<const Sample> samples,bool frozen) {
         hw::scene_extent(width,height,width,height);
         std::array<unsigned,kSetupWords> setup{};
-        auto state=gpu::state(0,PSMCT24);
+        auto state=gpu::state(0,PSMCT24,width,height);
         state.prim=0x116;state.texa=0x8000000080ull;
         state.ctx[0].frame=10ull<<16 | std::uint64_t(PSMCT24)<<24;
         state.ctx[0].zbuf=(depth_block/32)|(std::uint64_t(PSMZ16S&15u)<<24)|(1ull<<32);
@@ -211,8 +208,8 @@ void native_display_resource_pixels() {
         const std::array source_ids{resources->colors[source].value};
         SceneBatch draw{};
         draw.prims=rectangles.front().data();draw.prim_count=rectangles.size();
-        draw.setups=setup.data();draw.setup_count=1;draw.fbw=10;draw.fpsm=PSMCT24;
-        draw.zbp=depth_block;draw.zpsm=PSMZ16S;draw.maxx=width-1;draw.maxy=height-1;
+        draw.setups=setup.data();draw.setup_count=1;draw.width=width;draw.height=height;draw.color_format=PSMCT24;
+        draw.depth_format=PSMZ16S;draw.maxx=width-1;draw.maxy=height-1;
         draw.color_resource=resources->colors[destination].value;draw.depth_resource=resources->depth.value;
         draw.surface_sources=source_ids;draw.frozen_snapshot=frozen;
         hw::scene_batch(draw,false);

@@ -1,4 +1,3 @@
-#include "at1_caption_transport.hpp"
 #include "at1_texture_labels.hpp"
 #include "at1_battle_commands.hpp"
 #include "at1_battle_glyphs.hpp"
@@ -46,11 +45,6 @@ struct State { bool attempted{}, ready{}, shared_titles{}; std::vector<Face> fac
 Counters stats;
 struct Font { ui::Raster raster{}; unsigned em{}; } caption_font;
 bool span(std::uint32_t a, std::size_t n) { return a >= 0x100000 && n <= kRamSize && a <= kRamSize - n; }
-bool packet_pointer(std::uint32_t a) {
-    // Original 10694c owns SPR DMA semantics. This predicate never dereferences
-    // packet pointers through PS2_RAM, including 70000000/70002000.
-    return span(a, 0) || (a >= kScratchpadBase && a - kScratchpadBase < kScratchpadSize);
-}
 template<class T> T read(std::uint32_t a) { return ps2::load<T>(PS2_RAM + a); }
 void require(bool b, const char *why) { if (!b) throw std::runtime_error(why); }
 std::u32string utf8(std::span<const std::uint8_t> b) {
@@ -600,28 +594,23 @@ int battle_stat_source(std::uint32_t widget,std::uint32_t sp,std::uint32_t seam)
     return index;
 }
 
-bool caption_texels(std::uint32_t sprite,const ui::TextureTail &tail,
+bool caption_texels(std::uint32_t sprite,const screen_source::Draw &draw,
                     std::uint16_t texture,unsigned x,unsigned y,unsigned width,unsigned height) {
     const std::array<std::uint16_t,10> descriptor{
         texture, std::uint16_t(x), std::uint16_t(y), std::uint16_t(x+width-1),
         std::uint16_t(y+height-1), std::uint16_t(width), std::uint16_t(height), 0, 0, 0};
     for (unsigned i=0; i<descriptor.size(); ++i)
         if (read<std::uint16_t>(sprite+i*2)!=descriptor[i]) return false;
-    const auto uv = [](unsigned u,unsigned v) {
-        return std::uint64_t(u*16+8) | (std::uint64_t(v*16+8)<<16);
-    };
-    return tail.uv0==uv(x,y) && tail.uv1==uv(x+width,y+height);
+    return draw.vertices[0].u==x*16+8 && draw.vertices[0].v==y*16+8 &&
+        draw.vertices[1].u==(x+width)*16+8 && draw.vertices[1].v==(y+height)*16+8;
 }
 
-// Caption ownership is tied to the unchanged source packet. The native HUD
-// compositor applies display layout after the packet and caption are admitted.
-bool source_packet_bounds(const ui::TextureTail &tail,std::int64_t x,std::int64_t y,
-                          int width,int height) noexcept {
+// Native HUD layout uses the same completed source geometry as its caption.
+bool source_bounds(const screen_source::Draw &draw,std::int64_t x,std::int64_t y,
+                   int width,int height) noexcept {
     if(width<=0 || height<=0 || x<0 || y<0 || x>65535 || y>65535)return false;
-    return (tail.xyz0&65535u)==std::uint64_t(x) &&
-        (tail.xyz1&65535u)==std::uint64_t(x+std::int64_t(width)*16) &&
-        ((tail.xyz0>>16)&65535u)==std::uint64_t(y) &&
-        ((tail.xyz1>>16)&65535u)==std::uint64_t(y+std::int64_t(height)*16);
+    return draw.vertices[0].x==x && draw.vertices[1].x==x+std::int64_t(width)*16 &&
+        draw.vertices[0].y==y && draw.vertices[1].y==y+std::int64_t(height)*16;
 }
 
 struct Positioned { ui::Glyph glyph; int x{}, y{}, line{}; };
@@ -798,10 +787,6 @@ bool install_font(ui::Raster raster, unsigned source_em) {
     if (state.attempted || caption_font.raster || !raster || source_em < 8 || source_em > 32) return false;
     caption_font = {raster, source_em}; return true;
 }
-int draw(Cpu &, const Binding &, std::uint32_t) {
-    // Historical high-level hooks remain inert, including old generated AOT.
-    return 0;
-}
 static void prepare_catalog(const Binding &b) {
     if (!state.attempted) {
         const auto path = os::env("PS2_AT1_NATIVE_LABELS"); std::string error;
@@ -814,27 +799,27 @@ void prepare_selected_catalog() {
     prepare_catalog(*startup_binding);
     if (state.ready) prepare_battle_captions();
 }
-static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
-                         const ui::TextureTail &tail, ui::Canvas *prepared = nullptr) {
-    if (seam != 0x118b58 && seam != 0x116690) return 0;
+static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
+                         const screen_source::Draw &draw, ui::Canvas &prepared) {
+    if (seam != 0x118b58 && seam != 0x116690) return false;
     prepare_catalog(b);
-    if (!same(b) || !ui::submitter.load() || (state.faces.empty() && !caption_font.raster) ||
-        g_watch_on || (!prepared && c.budget < 0)) return 0;
+    if (!same(b) || (state.faces.empty() && !caption_font.raster) ||
+        g_watch_on) return false;
     prepare_battle_captions();
     const auto widget = c.r[21].w[0], context = c.r[23].w[0], sp = c.r[29].w[0];
-    // Keep the original GIF sprite when its native texture material is owned
-    // by the compatibility and PC-scene rasterizers.
+    // The source material owner can already provide the translated texture.
+    // Preparing a second caption would duplicate that authored label.
     if (material::active && material::battle_resource_served &&
         std::atomic_load(&material::sources) &&
         (widget==0x4a39a8 || widget==0x4a2da8 || widget==0x4a2f58 ||
          widget==battle_heading_widget || widget==0x4a2dd8 || widget==0x4a2f88 || widget==0x4a30a8) &&
-        std::atomic_load(&material::materials)) return 0;
+        std::atomic_load(&material::materials)) return false;
     const bool command=battle_command_source(widget,sp,seam);
     const bool name=battle_name_source(widget,sp,seam);
     const bool heading=battle_heading_source(widget,sp,seam);
     const int stat=battle_stat_source(widget,sp,seam);
     const bool supplementary=command || name || heading || stat>=0;
-    if (prepared && !supplementary && !shared_titles(b)) return 0;
+    if (!supplementary && !shared_titles(b)) return false;
     const auto active_table=command ? 0x49de30u : name ? 0x49d970u : heading ? battle_heading_sprite :
                             stat==0 ? 0x49da10u : stat==1 ? 0x49da24u : table;
     // The original 2224-byte 116588 frame is still alive; kind0 has decoded its
@@ -842,33 +827,32 @@ static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
     if (c.r[28].d[0] != b.global_pointer || c.r[21].d[0] != widget || c.r[23].d[0] != context || c.r[29].d[0] != sp ||
         (sp & 15) || !span(sp, 2224) || (widget & 3) || !span(widget, 48) ||
         (context & 15) || !span(context, 104) || read<std::int32_t>(context + 100) < 0 ||
-        read<std::uint32_t>(context + 48) >= 512 || read<std::uint32_t>(context + 64) > 1 ||
-        !packet_pointer(read<std::uint32_t>(context)) || !packet_pointer(read<std::uint32_t>(context + 4)) || read<std::uint32_t>(widget) != active_table ||
+        read<std::uint32_t>(widget) != active_table ||
         read<std::uint16_t>(widget + 10) != 0 || read<std::uint32_t>(widget + 12) != (seam == 0x116690 ? 1u : 0u) ||
-        read<std::uint32_t>(0x56e288) != 0x3f800000 || read<std::uint32_t>(0x56e28c) != 0x3f800000) return 0;
+        read<std::uint32_t>(0x56e288) != 0x3f800000 || read<std::uint32_t>(0x56e28c) != 0x3f800000) return false;
     const auto index = read<std::int16_t>(widget + 8);
     const int last = command ? 9 : name ? 7 : heading || stat>=0 ? 0 : 19;
-    if (index<0 || index>last) return 0;
+    if (index<0 || index>last) return false;
     const auto sprite = active_table + unsigned(index) * 20;
-    if (heading && !caption_texels(sprite,tail,786,38,63,83,40)) return 0;
-    if (stat>=0 && !caption_texels(sprite,tail,785,stat==0 ? 192 : 218,85,stat==0 ? 26 : 28,14)) return 0;
+    if (heading && !caption_texels(sprite,draw,786,38,63,83,40)) return false;
+    if (stat>=0 && !caption_texels(sprite,draw,785,stat==0 ? 192 : 218,85,stat==0 ? 26 : 28,14)) return false;
     const Label *row=nullptr;
     const Source *source=nullptr;
     if(supplementary) {
-        if(!resident(b))return 0;
+        if(!resident(b))return false;
         row=command ? &battle.commands[unsigned(index)] : name ? &battle.names[unsigned(index)] :
             heading ? &battle.headings : &battle.stats[unsigned(stat)];
     } else {
         const auto found=std::find_if(state.labels.begin(),state.labels.end(),[&](const auto &l){return l.sprite==sprite;});
-        if(found==state.labels.end())return 0;
+        if(found==state.labels.end())return false;
         row=&*found;
         const auto original=std::find_if(b.sources.begin(),b.sources.end(),[&](const auto &v){return v.sprite==sprite;});
         if(original==b.sources.end() || !std::equal(original->bytes.begin(),original->bytes.end(),PS2_RAM+sprite) || !resident(b)) {
-            ++stats.refused;return 0;
+            ++stats.refused;return false;
         }
         source=&*original;
     }
-    if (prepared && !supplementary && row->layout!=1) return 0; // shared-title owner only
+    if (!supplementary && row->layout!=1) return false; // shared-title owner only
     if (row->layout) {
         // The ONLY widened route: exact shared title, its real list/wrapper/
         // owning parent frame, including the 11e3d4 update wrapper (32 bytes).
@@ -877,29 +861,28 @@ static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
             c.r[22].d[0]!=1728*16 || c.r[30].d[0]!=1824*16 || !span(sp,2344) ||
             read<std::uint64_t>(sp+2216)!=0x1163f4 || read<std::uint64_t>(sp+2256)!=0x11907c ||
             read<std::uint64_t>(sp+2272)!=0x11e4e8 || read<std::uint64_t>(sp+2304)!=0x11e430 ||
-            read<std::uint64_t>(sp+2336)!=0x2bfb88) return 0;
+            read<std::uint64_t>(sp+2336)!=0x2bfb88) return false;
         const auto owner=read<std::uint64_t>(sp+2224);
         if (owner<0x100064 || owner>kRamSize-200 || !span(unsigned(owner)-100,300) ||
             read<std::uint64_t>(sp+2288)!=owner || read<std::uint64_t>(sp+2320)!=owner ||
             read<std::uint32_t>(unsigned(owner))!=widget ||
             read<std::uint32_t>(unsigned(owner)-100)!=0x418170 || read<std::uint32_t>(unsigned(owner)+100)!=0x426c90 ||
             read<std::uint32_t>(unsigned(owner)+8)!=0 || read<std::uint32_t>(unsigned(owner)+96)!=1 ||
-            read<std::uint32_t>(unsigned(owner)+108)!=(20u<<16|209u)) return 0;
+            read<std::uint32_t>(unsigned(owner)+108)!=(20u<<16|209u)) return false;
     }
-    if (c.r[22].d[0] > 65535 || c.r[30].d[0] > 65535) return 0;
+    if (c.r[22].d[0] > 65535 || c.r[30].d[0] > 65535) return false;
     const auto fx = c.r[22].sd[0] + (std::int64_t(read<std::int16_t>(widget + 4)) - (seam == 0x116690 ? (row->layout ? row->width : ps2::load<std::int16_t>(source->bytes.data()+10)) / 2 : 0)) * 16;
     const auto fy = c.r[30].sd[0] + std::int64_t(read<std::int16_t>(widget + 6)) * 16;
-    if (fx % 16 || fy % 16 || fx < 1728 * 16 || fy < 1824 * 16 || fx > 3775 * 16 || fy > 3871 * 16) return 0;
-    // Require the original packet bounds. Native display geometry never
-    // changes the guest endpoints or the source-size caption bitmap.
+    if (fx % 16 || fy % 16 || fx < 1728 * 16 || fy < 1824 * 16 || fx > 3775 * 16 || fy > 3871 * 16) return false;
+    // Match the completed author bounds before preparing the replacement.
     const auto original_width=read<std::int16_t>(sprite+10);
     const auto original_height=read<std::int16_t>(sprite+12);
-    const auto packet_x=c.r[22].sd[0]+(std::int64_t(read<std::int16_t>(widget+4))-
+    const auto source_x=c.r[22].sd[0]+(std::int64_t(read<std::int16_t>(widget+4))-
         (seam==0x116690 ? original_width/2 : 0))*16;
-    const auto packet_y=c.r[30].sd[0]+std::int64_t(read<std::int16_t>(widget+6))*16;
-    const auto actual_x0 = tail.xyz0&0xffff;
-    const auto actual_x1 = tail.xyz1&0xffff;
-    const auto right = packet_x + original_width*16;
+    const auto source_y=c.r[30].sd[0]+std::int64_t(read<std::int16_t>(widget+6))*16;
+    const auto actual_x0 = draw.vertices[0].x;
+    const auto actual_x1 = draw.vertices[1].x;
+    const auto right = source_x + original_width*16;
     static const bool geometry_trace=os::env("PS2_AT1_TEXT_GEOMETRY_TRACE")=="1";
     static at1::caption_geometry::Trace trace;
     const auto geometry=[&](at1::caption_geometry::Result result) {
@@ -910,20 +893,20 @@ static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
         const int canvas_width = row->preset ? int(row->prepared.width) : row->width;
         trace.write(stderr,{source,result,widget,sprite,stat>=0 ? stat : index,
             canvas_width,row->preset?int(row->prepared.height):row->height,
-            packet_x,packet_y,right,packet_y+original_height*16,
-            std::int64_t(actual_x0),std::int64_t((tail.xyz0>>16)&0xffff),
-            std::int64_t(actual_x1),std::int64_t((tail.xyz1>>16)&0xffff),fx,fy});
+            source_x,source_y,right,source_y+original_height*16,
+            std::int64_t(actual_x0),std::int64_t(draw.vertices[0].y),
+            std::int64_t(actual_x1),std::int64_t(draw.vertices[1].y),fx,fy});
     };
-    if(!source_packet_bounds(tail,packet_x,packet_y,original_width,original_height)) {
-        geometry(at1::caption_geometry::Result::packet_mismatch);return 0;
+    if(!source_bounds(draw,source_x,source_y,original_width,original_height)) {
+        geometry(at1::caption_geometry::Result::packet_mismatch);return false;
     }
     const auto rgba = read<std::uint32_t>(0xa7a778);
-    if ((rgba >> 24) > 128) return 0;
+    if ((rgba >> 24) > 128) return false;
     ui::Canvas canvas; canvas.x = int(fx / 16 - 1728); canvas.y = int(fy / 16 - 1824);
     if (row->preset) {
-        if (row->prepared.rgba.empty()) { geometry(at1::caption_geometry::Result::layout_refused); ++stats.layout_refused; return 0; }
+        if (row->prepared.rgba.empty()) { geometry(at1::caption_geometry::Result::layout_refused); ++stats.layout_refused; return false; }
         const auto x=canvas.x,y=canvas.y; canvas=row->prepared; canvas.x=x; canvas.y=y;
-    } else if (!layout(*row, caption_font.raster, caption_font.em, canvas)) { geometry(at1::caption_geometry::Result::layout_refused); ++stats.layout_refused; return 0; }
+    } else if (!layout(*row, caption_font.raster, caption_font.em, canvas)) { geometry(at1::caption_geometry::Result::layout_refused); ++stats.layout_refused; return false; }
     geometry(at1::caption_geometry::Result::prepared);
     for (auto &pixel : canvas.rgba) {
         const auto a = (pixel >> 24) * (rgba >> 24) / 128;
@@ -932,67 +915,46 @@ static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
             tinted |= std::min(255u, (pixel >> s & 255) * (rgba >> s & 255) / 128) << s;
         pixel = tinted;
     }
-    canvas.textured_state = true;
-    canvas.texture_tail = tail;
-    if (!ui::valid(canvas)) return 0;
+    const auto &a=draw.vertices[0],&z=draw.vertices[1];
+    canvas.source_paint=ui::SourcePaint{int(a.x)-1728*16,int(a.y)-1824*16,
+        int(z.x)-1728*16,int(z.y)-1824*16,a.z,a.rgba>>24};
+    if (!ui::valid(canvas)) return false;
     ++stats.matched;
-    // Canvas preparation retains no guest pointers. The scratchpad transport
-    // owns revision checks and discards pending preparation at yield/reset.
-    if (c.r[31].d[0] != seam) return 0;
-    if (prepared) { *prepared=std::move(canvas); return 2; }
-    const auto submit = ui::submitter.load();
-    if (submit && submit(canvas)) { ++stats.submitted; return 2; }
-    ++stats.refused; return 0;
+    // The prepared image remains in this source draw's ordered native slot.
+    if(c.r[31].d[0]!=seam)return false;
+    prepared=std::move(canvas);return true;
 }
-bool draw_packet(Cpu &c, const Binding &b) {
-    if (!scratch_packet_contract_verified) return false;
-    // The explicit authenticated package also owns the PC-page font. Load it
-    // before caption admission so System does not depend on entering a battle.
+bool draw_source(Cpu &c,const Binding &b,screen_source::Draw &draw) {
     prepare_catalog(b);
     static const bool requested = os::env("PS2_AT1_NATIVE_BATTLE_NAMES")=="1" ||
                                   os::env("PS2_AT1_NATIVE_BATTLE_COMMANDS")=="1" ||
                                   os::env("PS2_AT1_NATIVE_BATTLE_HEADINGS")=="1" ||
                                   os::env("PS2_AT1_NATIVE_BATTLE_STATS")=="1";
-    if (!requested && !shared_titles(b)) return false;
-    // Downstream of the actual 1147e8 resource owners, natural capacity flush
-    // and complete 80-byte packet construction. The retail block charges its
-    // budget after the last write, so it can already be negative here. This
-    // hook only stages metadata; leave the budget and the next yield intact.
+    if(!requested && !shared_titles(b))return false;
     const auto sp=c.r[29].d[0],context=c.r[16].d[0],sprite=c.r[17].d[0];
     if(g_watch_on || sp>kRamSize-2440 || (sp&15) || !span(unsigned(sp),2440) ||
        context!=c.r[23].d[0] || context>kRamSize-104 || (context&15) || !span(unsigned(context),104) ||
        sprite>kRamSize-20 || !span(unsigned(sprite),20) ||
        read<std::uint64_t>(unsigned(sp)+48)!=0x114a70 || read<std::uint64_t>(unsigned(sp)+80)!=0x118b90 ||
-       read<std::uint32_t>(unsigned(context)+48)<5 || read<std::uint32_t>(unsigned(context)+48)>512)return false;
-    const auto base=read<std::uint32_t>(unsigned(context)+4),end=read<std::uint32_t>(unsigned(context));
-    // Only original scratchpad banks have complete write-generation tracking.
-    // Keep RAM, aliases and other packet owners on compatibility. The selected
-    // packet is the final producer output within the current accumulated bank.
-    const auto used=read<std::uint32_t>(unsigned(context)+48);
-    if((base!=kScratchpadBase && base!=kScratchpadBase+8192) || end!=base+used*16 ||
-       c.r[13].d[0]!=end-80)return false;
-    const auto packet_offset=end-80-kScratchpadBase;
-    const auto *packet=scratch_bytes(packet_offset,80);
-    const auto word=[&](unsigned offset){return ps2::load<std::uint64_t>(packet+offset);};
-    if(word(0)!=0x8400000000008001ull || word(8)!=0xf5353160ull || word(16)!=0x156)return false;
+       draw.count!=2 || !draw.texture || !draw.textured || !draw.fixed_uv || !draw.blend)return false;
     const auto widget=read<std::uint64_t>(unsigned(sp)+40);
     if(widget>kRamSize-48 || !span(unsigned(widget),48) ||
        read<std::uint16_t>(unsigned(widget)+10) || read<std::uint32_t>(unsigned(widget)+12)>1 ||
        read<std::int16_t>(unsigned(sprite)+16) || read<std::int16_t>(unsigned(sprite)+18))return false;
     const int index=read<std::int16_t>(unsigned(widget)+8);
     if(index<0 || std::uint64_t(read<std::uint32_t>(unsigned(widget)))+unsigned(index)*20!=sprite)return false;
-    ui::TextureTail tail{word(24),word(32),word(40),word(56),word(48),word(64)};
-    if((tail.tex0>>61)>1u || tail.rgbaq!=read<std::uint64_t>(0xa7a778))return false;
+    const auto &a=draw.vertices[0],&z=draw.vertices[1];
+    const auto color=std::uint64_t(a.rgba)|(std::uint64_t(std::bit_cast<std::uint32_t>(a.q))<<32);
+    if(color!=read<std::uint64_t>(0xa7a778) || a.rgba!=z.rgba || a.z!=z.z ||
+       a.q!=z.q || a.u>16383 || a.v>16383 || z.u>16383 || z.v>16383 ||
+       (draw.texture.tex0>>61)>1 || draw.topology!=scene_source::WorldTopology::rectangle)return false;
     Cpu source=c;source.r[29].d[0]=sp+96;source.r[21].d[0]=widget;
-    const unsigned seam=read<std::uint32_t>(unsigned(widget)+12) ? 0x116690 : 0x118b58;
+    const unsigned seam=read<std::uint32_t>(unsigned(widget)+12)?0x116690:0x118b58;
     source.r[31].d[0]=seam;
     ui::Canvas prepared;
-    if(draw_prepared(source,b,seam,tail,&prepared)!=2)return false;
-    if (at1::native_packets::stage(packet_offset,std::span<const std::uint8_t,80>(packet,80),std::move(prepared)))
-        at1::native_packets::staged_count.fetch_add(1,std::memory_order_relaxed);
-    // Preparation is NOT a draw. Original count/pointer/bank/DMA always run;
-    // only the actual immutable DMA message may later own these pixels.
-    return false;
+    if(!draw_prepared(source,b,seam,draw,prepared))return false;
+    draw.canvas=std::move(prepared);++stats.submitted;
+    return true;
 }
 Counters counters() { return stats; }
 }

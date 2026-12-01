@@ -1,6 +1,6 @@
 #pragma once
 
-#include "at1_hud_packets.hpp"
+#include "at1_hud_source.hpp"
 
 #include "at1_named_text.hpp"
 #include "at1_resource_identity.hpp"
@@ -103,9 +103,10 @@ struct Draw {
     unsigned asset{};
     std::array<Run,3> runs{}; // current, slash, maximum; or percent, value
     unsigned run_count{};
+    hud_source::TextureSource texture{};
     std::uint64_t frame{}, epoch{};
     bool wide{};
-    hud_packets::ScenePartyTicket party{};
+    hud_source::ScenePartyTicket party{};
     unsigned party_ordinal{};
 };
 using Submit = bool (*)(const Draw &);

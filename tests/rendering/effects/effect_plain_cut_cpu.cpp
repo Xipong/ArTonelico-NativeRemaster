@@ -79,14 +79,13 @@ int main() {
             st64(offset,owner+8);unchanged(c);st64(offset,owner);
             c.r[31].d[0]=0x179d54;unchanged(c);make_leaf(c);
             c.r[31].d[0]=0x17be5c;unchanged(c);make_leaf(c);
-            const auto layout=gs::authored_scene::layout.load();
-            gs::authored_scene::invalidate_layout();unchanged(c);
-            gs::authored_scene::layout.store(layout);
+            const auto layout=renderer::authored_scene::layout.load();
+            renderer::authored_scene::invalidate_layout();unchanged(c);
+            renderer::authored_scene::layout.store(layout);
 
             // The same resumed ownership retires clear/HSE kicks, preserving
             // register headers and side effects for the following producer.
-            c.r[29].d[0]=wrapper-96;c.r[31].d[0]=0x17b324;
-            st64(wrapper-96+88,middle ? 0x179b38 : 0x17ad00);
+            c.r[29].d[0]=wrapper;c.r[31].d[0]=middle ? 0x179b38 : 0x17ad00;
             assert(cut::clear_owned(c));
             c.r[29].d[0]=wrapper-144;
             st64(wrapper-144+120,middle ? 0x179bc4 : 0x17ad90);

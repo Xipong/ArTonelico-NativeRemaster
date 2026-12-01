@@ -44,18 +44,23 @@ def native_record(stages, labels=False, runtime=R):
             'raw_inputs': build.game_inputs(stages[prior],R),
             'receipt': build.file_binding(stages['audio']/build.SLICE_RECEIPTS[mode])}
     if labels:
-        native['generated'] = str(stages['texture_label'])
+        native['generated'] = str(stages['screen'])
         native['build_profile'] = 'at1-native-pc-v1'
         authored = build.authored_instrumenter()
-        final = stages['texture_label']
+        final = stages['screen']
         binding = final/'authored_effect-hooks-binding.json'
         native['authored_effect_hooks'] = {
             'script': build.file_binding(build.hook_script('authored_effect')),
             'asset_instrumenter': build.file_binding(build.hook_script('effect_asset')),
             'glyph_instrumenter': build.file_binding(build.hook_script('glyph_cache')),
+            'hse_screen_instrumenter': build.file_binding(ROOT/'tools/instrument_hse_screen_writers.py'),
             'raw_inputs': build.game_inputs(stages['audio'], R),
             'receipt': build.file_binding(final/authored.RESULT),
             'binding': {'path': str(binding), **build.file_binding(binding)}}
+        native['screen_hooks'] = {
+            'script': build.file_binding(ROOT/'tools/instrument_screen_units.py'),
+            'receipt': build.file_binding(final/'at1-screen-instrumentation.json'),
+            'raw_inputs': build.game_inputs(stages['texture_label'],R)}
         native['canonical_native_sources'].update({n: build.digest(ROOT/n) for n in
             (*build.TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp')})
         native.update({key+'_hooks': {} for key in ('text', 'ui_text', 'name_text')})
@@ -77,8 +82,8 @@ SLICE_MEMBERS = ('native/at1_native_music.hpp', 'native/at1_audio_contract.hpp',
                  'native/at1_native_memory.cpp', 'native/at1_native_memory.hpp',
                  'native/at1_native_resources.hpp', 'native/at1_resource_file.hpp',
                  'native/at1_resource_package.hpp', 'native/at1_resource_provider.hpp',
-                 'native/at1_scene_registry.hpp', 'native/at1_hse_actor_session.hpp',
-                 'native/at1_hse_provisional_ranges.hpp', 'native/at1_hse_source_adapter.hpp')
+                 'native/at1_scene_registry.hpp', 'native/at1_hse_owner_epoch.hpp',
+                 'native/at1_display_resources.hpp', 'native/at1_surface_resources.hpp')
 
 
 @pytest.mark.parametrize('failure,member', [
@@ -244,7 +249,7 @@ def export_baseline(composed):
         # Keep the complete mandatory profile. Every producer must bind the
         # same real final tree, not synthetic predecessors beside real slices.
         native=test.native_receipt
-        final=stages['texture_label']
+        final=stages['screen']
         native.update(generated=str(final),elf_sha256=port.RESOURCE_ELF_SHA,
                       resource_manifest=build.resource_manifest_binding(test.project))
         prior=stages['raw']
@@ -325,7 +330,8 @@ def test_player_optional_native_resource_and_receipt_mutants(export_fixture):
     ep.json_put(test.nb,'build-receipt.json',test.native_receipt)
     with zipfile.ZipFile(target) as z:
         original={n:z.read(n) for n in z.namelist()}
-    for change in ('missing','tampered','provenance','resource-hooks','display-hooks','texture-label-hooks'):
+    for change in ('missing','tampered','provenance','resource-hooks','display-hooks',
+                   'texture-label-caption-source','texture-label-startup-source'):
         contents=original.copy()
         m=json.loads(contents['package-manifest.json'])
         if change=='missing':
@@ -333,13 +339,14 @@ def test_player_optional_native_resource_and_receipt_mutants(export_fixture):
         elif change=='tampered':
             contents['game-data/fonts.at1res']+=b'x'
         elif change=='provenance':del m['provenance']['native_resources']
-        elif change=='texture-label-hooks':
-            # A rehashed prior eight-hook receipt must still fail the semantic
-            # gate: the two authenticated empty-QWC frontiers are mandatory.
+        elif change.startswith('texture-label-'):
+            # Rehash the missing source owner throughout the archive so the
+            # current source-binding contract must reject the receipt itself.
             member='diagnostics/build/'+build.TEXTURE_LABEL_RECEIPT
             receipt=json.loads(contents[member])
             assert build.valid_texture_label_hooks(receipt)
-            for pc in ('00106A4C','00106BAC'):del receipt['hooks'][pc]
+            owner='caption_draw' if change=='texture-label-caption-source' else 'startup'
+            del receipt['source_bindings'][owner]
             contents[member]=json.dumps(receipt).encode()
             binding={'size':len(contents[member]),'sha256':port.hashlib.sha256(contents[member]).hexdigest()}
             m['files'][member]=binding
@@ -365,6 +372,7 @@ def test_player_optional_native_resource_and_receipt_mutants(export_fixture):
             for n,b in contents.items():z.writestr(n,b)
         reason = {'resource-hooks':'^native slice archive transform receipt mismatch: resource$',
                   'display-hooks':'^native slice archive transform receipt mismatch: resource$',
-                  'texture-label-hooks':'^texture-label archive transform/profile/chain mismatch$'}.get(
+                  'texture-label-caption-source':'^texture-label archive transform/profile/chain mismatch$',
+                  'texture-label-startup-source':'^texture-label archive transform/profile/chain mismatch$'}.get(
                       change,'resource|game-data|content hash')
         with pytest.raises(ValueError,match=reason):port.verify_archive(bad)

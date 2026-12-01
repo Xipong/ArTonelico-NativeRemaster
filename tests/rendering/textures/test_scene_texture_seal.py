@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[3]
 
 def test_exact_snapshot_coverage(tmp_path):
     binary = tmp_path / 'snapshot-coverage'
-    gpu = ROOT / 'upstream/runtime/runtime/src/gs/gpu'
+    gpu = ROOT / 'upstream/runtime/runtime/src/render/gpu'
     subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-Wall', '-Wextra', '-Werror',
                     '-I' + str(gpu), ROOT / 'tests/rendering/textures/native_snapshot_batch_cpu.cpp', '-o', binary],
                    check=True, timeout=45)

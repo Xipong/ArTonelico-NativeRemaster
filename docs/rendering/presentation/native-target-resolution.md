@@ -50,8 +50,8 @@ PLAYER выбирает цель по drawable, fitted viewport и Render scale.
 проверки — в [контракте видео](native-movie-streaming.md).
 
 UI использует именованный target и source-owned atlas либо native canvas.
-Принятый native packet не возвращается в исходный GIF при ошибке
-потребителя. Фоны меню и Новая игра публикуют исходные CT24-полосы или
+Потребитель принимает типизированный draw и обязательного владельца его
+ресурсов. Фоны меню и Новая игра публикуют исходные CT24-полосы или
 RGB24 в native target; специального whole-title compositor нет.
 
 <a id="audit-source-routing-over-a-windows-gameplay-window"></a>
@@ -64,8 +64,10 @@ python tools/summarize_pc_scene_audit.py user-data/logs/launcher-PID-TICK.log --
 
 Подставьте фактические user-data, PID и TICK. Диапазон примера —
 историческое окно открытия, не универсальный таймкод. Анализатор должен
-происходить из той же SOURCE ревизии. `fitted=WIDTHxHEIGHT+X,Y` задаёт
-фактическую область показа; одного размера промежуточной цели недостаточно.
+происходить из той же SOURCE ревизии. Текущие записи используют `route=native`
+или `route=source-import`; отчёт сохраняет их как `native`, `source_import`
+и группы причин `source_imports`. Обязательное `fitted=WIDTHxHEIGHT+X,Y`
+задаёт фактическую область показа; одного размера промежуточной цели недостаточно.
 Для действительно широкого QHD/125% окна доступно требование
 `--require-native-wide '3200x1800->2560x1440+0,0'`.
 

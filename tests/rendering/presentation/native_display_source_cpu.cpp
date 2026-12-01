@@ -1,5 +1,6 @@
 #include "at1_display_source.hpp"
 #include "at1_ui_texture_source.hpp"
+#include "at1_capture_source.hpp"
 #include "ps2/mmi.hpp"
 #include <algorithm>
 #include <array>
@@ -218,12 +219,24 @@ void descriptors() {
               "original descriptor oracle selected the wrong physical bank");
         for(const auto index:{2u,3u}) {
             const auto tex0=ld64(descriptor(index)+32);
+            check(at1_display_source::texture_policy()==(tex0&scene_source::material_texture_fields),
+                  "native display policy differs from the original sizing and descriptor author");
             const auto selected=at1_ui_texture_source::capture(index,tex0);
             check(selected && selected.surface==resources->colors[index==2 ? bank2 : bank3].value &&
                   !selected.image && !selected.palette,
                   "source sprite selected a packed image instead of the authored display surface");
             check(!at1_ui_texture_source::capture(index,tex0^1u),
                   "changed descriptor witness borrowed an authored display surface");
+            for(unsigned context:{0u,1u}) {
+                scene_source::WorldDraw world;world.tex0=~0ull;world.image_source={13,0,0};
+                at1_capture_source::texture(world,index,context);
+                const auto &material=world.material;
+                check(material && material->surface_source==selected.surface &&
+                      material->surface_lease==at1_display_source::owner.current() &&
+                      material->values.contexts[context].texture_value==(tex0&scene_source::material_texture_fields) &&
+                      !world.tex0 && !world.image_source && !world.palette_source,
+                      "world display alias lost its original policy or exact native bank");
+            }
         }
     }
     change_counter_between_descriptors=false;
@@ -239,6 +252,10 @@ void descriptors() {
     check(!at1_display_source::texture_descriptor(2),"changed surface source code reused a cached proof");
     st32(0x10d21c,word);
     check(at1_display_source::texture_descriptor(2)==selected[0],"repaired surface source remained invalid");
+    const auto sizing=ld32(0x109f70);st32(0x109f70,sizing^1u);
+    check(!at1_display_source::texture_descriptor(2),"changed source sizing reused a cached display policy");
+    st32(0x109f70,sizing);
+    check(at1_display_source::texture_descriptor(2)==selected[0],"restored sizing source remained invalid");
     auto foreign=at1_display_source::snapshot();foreign.texture_colors[0]={~0ull};
     bool refused=false;try {at1_display_source::restore(foreign);}catch(const std::invalid_argument&){refused=true;}
     check(refused,"loaded surface material accepted another resource lifetime");

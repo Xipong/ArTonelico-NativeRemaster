@@ -1,5 +1,5 @@
 // Native image sampling followed by independent signed source-over arithmetic.
-namespace ps2::gs::gpu {
+namespace ps2::renderer::gpu {
 namespace {
 void native_source_over_materials() {
     constexpr std::uint64_t image_id=at1_tim2_transfer::kNativeSourceBit|0xf41001u;
@@ -47,8 +47,8 @@ void native_source_over_materials() {
                     float(p[4]),float(p[5]),float(p[6]),float(p[7])},(scenario.alpha<<24)|0x808080u);
             }
             hw::SceneBatch batch{};batch.prims=prim.data();batch.prim_count=mode<0?3:2;
-            batch.setups=setup.data();batch.setup_count=2;batch.fbw=10;batch.fpsm=setup[3];
-            batch.zbp=setup[5];batch.zpsm=setup[6];batch.maxx=639;batch.maxy=447;
+            batch.setups=setup.data();batch.setup_count=2;batch.width=640;batch.height=448;batch.color_format=setup[3];
+            batch.depth_format=setup[6];batch.maxx=639;batch.maxy=447;
             batch.color_resource=fixture_color;batch.depth_resource=fixture_depth;batch.native_images=images;
             hw::scene_batch(batch,false);
             need(hw::scene_picture({fixture_color,640,448,8000},true).width==scenario.w,"select source-over native color");
@@ -78,7 +78,7 @@ void native_destination_materials() {
     for(bool wide:{false,true}) {
         const unsigned w=wide?1365:640,h=wide?767:448;
         seal_reset();hw::scene_extent(w,h,logical_w,logical_h,wide);
-        auto state=ps2::gs::gpu::state(0,PSMCT32,logical_w,logical_h);
+        auto state=ps2::renderer::gpu::state(0,PSMCT32,logical_w,logical_h);
         state.ctx[0].frame=10ull<<16;initialize_fixture_target(state);
         std::array<unsigned,200> setups{};make_setup(state,6,setups.data());
         for(unsigned i=1;i<5;++i)std::copy_n(setups.data(),40,setups.data()+40*i);
@@ -100,7 +100,7 @@ void native_destination_materials() {
         sprite(2,270,190,110,80,0x2045a7dbu);sprite(3,270,190,110,80,0xff112233u);
         sprite(4,300,210,40,40,0x80808080u);
         hw::SceneBatch batch{};batch.prims=prim.data();batch.prim_count=5;
-        batch.setups=setups.data();batch.setup_count=5;batch.fbw=10;batch.fpsm=0;batch.maxx=639;batch.maxy=447;
+        batch.setups=setups.data();batch.setup_count=5;batch.width=640;batch.height=448;batch.color_format=0;batch.depth_format=setups[6];batch.maxx=639;batch.maxy=447;
         batch.color_resource=fixture_color;batch.depth_resource=fixture_depth;
         hw::scene_batch(batch,false);
         need(hw::scene_picture({fixture_color,logical_w,logical_h,8001},true).width==w,"select destination material color");

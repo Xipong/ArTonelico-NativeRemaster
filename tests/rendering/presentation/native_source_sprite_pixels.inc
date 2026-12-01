@@ -2,7 +2,7 @@
 // generic scene recorder. The same TEX0 may select independent resources.
 void native_source_sprite_pixels() {
     namespace display=::at1::display_resources;
-    namespace packets=::at1::hud_packets;
+    namespace packets=::at1::hud_source;
     constexpr unsigned width=640,height=448,texture_size=16;
     constexpr std::uint64_t image_a=at1_tim2_transfer::kNativeSourceBit|0x31001u;
     constexpr std::uint64_t image_b=at1_tim2_transfer::kNativeSourceBit|0x31002u;
@@ -58,7 +58,7 @@ void native_source_sprite_pixels() {
                     {reinterpret_cast<const std::uint8_t *>(entries.data()),sizeof entries}});
             }
         };
-        ++::ps2::gs::g_setup_generation;
+        ++::ps2::renderer::g_setup_generation;
         const auto draw=[&](unsigned ordinal,std::uint64_t object,unsigned bank) {
             const double size=transform==3?32:16;
             auto vertices=gpu::make_sprite({double(1728+ordinal*32),1824,size,size,

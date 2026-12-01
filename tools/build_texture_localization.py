@@ -367,7 +367,7 @@ def build_format_variants(source_dir, inventory_path, witness_path, base_deliver
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     project = Path(__file__).resolve().parents[1]
     helper = project/'tools/texture_localization_variants_cpu.cpp'
-    gpu = runtime_dir/'runtime/src/gs/gpu'
+    gpu = runtime_dir/'runtime/src/render/gpu'
     includes = (gpu, project/'native', project/'tests')
     binary = obj/'texture-format-keys'
     cmd = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1',

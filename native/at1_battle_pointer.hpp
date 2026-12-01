@@ -55,14 +55,12 @@ struct Snapshot {
 bool same_identity_surface(const Snapshot &, const Snapshot &);
 struct IconCall { std::uint32_t pc{}, ring{}, item{}, stack{}, return_pc{}; }; // PRE 2ba288
 struct PrimitiveDraw {
-    std::uint32_t pc{}, stack{}, primitive{}, return_pc{}, vertex{}, packet_xyz{};
-}; // completed 1120b8 return at 12d134, or final colored packet vertex at 12d08c
+    std::uint32_t stack{}, primitive{};
+    std::array<std::array<std::uint32_t,2>,4> vertices{};
+}; // completed native 12CD90 quad, after source publication succeeds
 struct LabelDraw { std::uint32_t pc{}, ring{}, stack{}, return_pc{}, list{}; }; // PRE 2ba510
 struct BodyEnter { std::uint32_t pc{}, actor{}, stack{}; }; // 1d573c / 1db800
 struct BodyDraw { std::uint32_t stack{}, sprite{}, part{}; }; // 128728
-// Read-only emitted sprite storage for packet diagnostics.
-std::span<const std::uint8_t> sprite_packet_memory(std::span<const std::uint8_t> ram,
-    std::span<const std::uint8_t> scratch, std::uint32_t address, unsigned bytes);
 struct Update { std::uint32_t pc{}, ring{}, stack{}; }; // PRE 2b9df4 r16=W / 1e2704 a0=T
 struct Read {
     std::uint32_t pc{}, selector{}, stack{}, return_pc{};
@@ -82,8 +80,7 @@ public:
     void reset();
     bool begin_draw(std::span<const std::uint8_t>, Binding, std::uint64_t frame, Viewport);
     bool icon_enter(std::span<const std::uint8_t>, IconCall);
-    bool primitive_draw(std::span<const std::uint8_t>, PrimitiveDraw,
-                        std::span<const std::uint8_t> scratch = {});
+    bool primitive_draw(std::span<const std::uint8_t>, const PrimitiveDraw &);
     bool label_draw(std::span<const std::uint8_t>, LabelDraw);
     bool body_enter(std::span<const std::uint8_t>, BodyEnter);
     bool body_projected(std::span<const std::uint8_t>, const Cpu &);
@@ -117,11 +114,10 @@ private:
 // Optional direct AOT seams; callbacks installed by parent EE coordinator.
 // Null hooks preserve original CPU/register/budget behavior byte for byte.
 enum class Seam { command_enter, command_ready, command_return, draw_begin,
-                  draw_end, icon_enter, primitive_drawn, label_drawn, before_selector,
+                  draw_end, icon_enter, label_drawn, before_selector,
                   target_enter, target_return, target_ready, target_draw_begin,
                   target_draw_end, body_enter, body_renderer, body_drawn,
-                  before_target_selector, actor_reset, before_ring_navigation,
-                  hse_reserve_a, hse_reserve_b, hse_thunk_return, colored_primitive };
+                  before_target_selector, actor_reset, before_ring_navigation };
 struct Hooks {
     void (*observe)(Cpu &, Seam){};
     std::uint32_t (*pressed)(Cpu &, std::uint32_t){};
@@ -131,9 +127,14 @@ struct Hooks {
     std::uint32_t (*navigation)(Cpu &, std::uint32_t, bool down){};
     std::uint32_t (*ring_navigation)(Cpu &, std::uint32_t, std::uint32_t pc){};
     void (*body_projected)(const Cpu &){};
+    void (*primitive_drawn)(const PrimitiveDraw &){};
 };
 // Installed with the other EE callbacks before the runtime starts.
 inline void (*body_projection_observer)(const Cpu &){};
+inline void (*primitive_draw_observer)(const PrimitiveDraw &){};
+inline void observe_primitive_draw(const PrimitiveDraw &draw) {
+    if(primitive_draw_observer)primitive_draw_observer(draw);
+}
 inline void observe_body_projection(const Cpu &cpu) {
     if (body_projection_observer) body_projection_observer(cpu);
 }

@@ -108,19 +108,10 @@ class FontSpecimenTests(unittest.TestCase):
                 self.assertFalse(p['verification'][flag])
         self.assertEqual(self.config['legacy_contract']['outline_inside_tile_px'], 0)
 
-    def test_punctuation_mapping_matches_documented_proposal(self):
-        mapping = self.config['presentation_mapping_proposal']['map']
-        self.assertEqual(mapping, specimen.LEGACY_MAP)
-        self.assertTrue(self.config['presentation_mapping_proposal']['canonical_unicode_overlay_must_remain_unchanged'])
-        for target in mapping.values():
-            raw = target.encode('cp932', errors='strict')
-            self.assertEqual(len(raw), 2)
-            self.assertEqual(raw.decode('cp932'), target)
-
     @unittest.skipUnless((PRIVATE / 'retail-files/SLPS_256.04').exists(), 'private Japanese retail not available')
     def test_actual_source_bank_and_punctuation(self):
         bank = specimen.original_bank(PRIVATE / 'retail-files/SLPS_256.04')
-        for c in self.config['presentation_mapping_proposal']['map'].values():
+        for c in specimen.JAPANESE + '　':
             self.assertIn(c, bank)
         self.assertIsNone(bank['　'].getbbox())
         self.assertFalse(set(specimen.RUSSIAN) & set(bank))

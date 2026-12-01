@@ -56,14 +56,14 @@ def glyph_cache(tmp_path_factory):
     result=subprocess.run([*shlex.split(os.environ.get('CXX','clang++')),
         '-std=c++20','-O1','-g','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
         '-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'native'),
-        '-I'+str(ROOT/'upstream/runtime/runtime/src/gs/gpu'),'-I'+str(out),
+        '-I'+str(ROOT/'upstream/runtime/runtime/src/render/gpu'),'-I'+str(out),
         str(Path(__file__).with_name('native_glyph_cache_cpu.cpp')),'-o',str(binary)],
         capture_output=True,text=True,timeout=120)
     assert result.returncode==0,result.stdout+result.stderr
     return binary,elf
 
 
-@pytest.mark.parametrize('case',['constructors','updates','yield','text','record','guards','lifetime'])
+@pytest.mark.parametrize('case',['constructors','updates','yield','guards','lifetime'])
 def test_native_glyph_source(glyph_cache,case):
     binary,elf=glyph_cache
     result=subprocess.run([binary,elf,case],capture_output=True,text=True,timeout=45,

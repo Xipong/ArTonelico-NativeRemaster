@@ -8,7 +8,7 @@
 
 namespace desktop_input {
 enum class SurfaceKind { none, dialogue, menu };
-enum class PointerSpace { source_scene, native_canvas, source_classic };
+enum class PointerSpace { source_scene, native_canvas };
 enum class PointerAction { activate, cancel, increment, decrement, position };
 struct DragRegion {
     std::uint32_t target{};

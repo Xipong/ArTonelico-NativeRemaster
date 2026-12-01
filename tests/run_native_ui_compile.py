@@ -23,8 +23,8 @@ def main():
     env['TEMP'] = env['TMP'] = win(Path(os.environ['AGENT_RUN_DIR']))
     env['WSLENV'] = ':'.join([s for s in env.get('WSLENV', '').split(':') if s and s.split('/')[0] not in ('TEMP', 'TMP')] + ['TEMP', 'TMP'])
     rows = []
-    sources = ('native/at1_system_menu.cpp', 'upstream/runtime/runtime/src/gs/gs.cpp',
-               'upstream/runtime/runtime/src/gs/gpu/gpu.cpp', 'upstream/runtime/runtime/src/gs/gif.cpp',
+    sources = ('native/at1_system_menu.cpp', 'upstream/runtime/runtime/src/render/renderer.cpp',
+               'upstream/runtime/runtime/src/render/gpu/gpu.cpp', 'upstream/runtime/runtime/src/graphics_sync.cpp',
                'upstream/runtime/runtime/src/system.cpp')
     for source in sources:
         command = [str(compiler), '-std=c++20', '-DPS2_GPU', '-fsyntax-only',

@@ -1,6 +1,6 @@
 // Offscreen component only: include the production TU to access its device and
 // the attachment/seal seam without adding a benchmark API to the runtime.
-#include "gs/gpu/gpu.cpp"
+#include "render/gpu/gpu.cpp"
 
 #include <array>
 #include <charconv>
@@ -10,18 +10,18 @@
 #include <string_view>
 #include <vector>
 
-namespace ps2::gs {
+namespace ps2::renderer {
 std::uint32_t g_setup_generation{};
-at1::hud_packets::TextureSource benchmark_texture;
+at1::hud_source::TextureSource benchmark_texture;
 std::uint64_t input_source_frame() noexcept { return frame_count()+1; }
-at1::hud_packets::TextureSource source_texture(unsigned) {return benchmark_texture;}
+at1::hud_source::TextureSource source_texture(unsigned) {return benchmark_texture;}
 std::array<scene_source::ImageSource,6> source_texture_mips(unsigned) {return {};}
 }
 
 namespace {
 using namespace ps2;
-using namespace ps2::gs;
-using namespace ps2::gs::gpu;
+using namespace ps2::renderer;
+using namespace ps2::renderer::gpu;
 using U = std::uint32_t;
 using Clock = std::chrono::steady_clock;
 constexpr U qhd_w = 2560, qhd_h = 1440, gs_w = 640, gs_h = 448;
@@ -36,7 +36,7 @@ void primitive(U kind, const std::array<std::array<int, 2>, N> &positions, U col
                U texture = 0, std::int64_t z = -1, bool blend = false) {
     State state{};
     state.prim = kind | (texture ? 0x110u : 0) | (blend ? 0x40u : 0);
-    state.prmodecont = state.colclamp = 1;
+    state.colclamp = 1;
     auto &c = state.ctx[0];
     c.frame = 10ull << 16;
     c.native_color=101;c.native_depth=103;c.native_width=gs_w;c.native_height=gs_h;

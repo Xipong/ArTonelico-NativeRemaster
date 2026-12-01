@@ -9,6 +9,8 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 import instrument_widescreen_units as wide
+import instrument_screen_ui_units as native
+import instrument_texture_residency_units as residency
 
 
 def run_retail_source_fixture(wide_stage, tmp_path, quad_output=None):
@@ -19,6 +21,10 @@ def run_retail_source_fixture(wide_stage, tmp_path, quad_output=None):
     original = files['unit_0005.cpp'].decode()
     observed = transformed['unit_0005.cpp'].decode()
     assert wide.composition_original('unit_0005.cpp', observed) == original
+    transformed = {name:native.instrument_unit(name,value.decode(),elf.read_bytes()).encode()
+                   if name in native.SPANS else value for name,value in (files | transformed).items()}
+    transformed = {name:residency.instrument_unit(name,value.decode(),elf.read_bytes()).encode()
+                   if name in native.SPANS else value for name,value in transformed.items()}
 
     def author(name, text, first, last, prefix=''):
         body = prefix + text[text.index(f'L_{first:08X}:\n'):text.index(f'L_{last:08X}:\n')]
@@ -35,16 +41,18 @@ def run_retail_source_fixture(wide_stage, tmp_path, quad_output=None):
         authors.append(author(role+'_sprite',unit,0x1147e8,0x114a28))
         authors.append(author(role+'_stretched',unit,0x114ccc,0x114f44))
         authors.append(author(role+'_burst',unit,0x115a28,0x115cbc))
-        prefix=files['unit_0004.cpp'].decode()
+        unit4=contents.get('unit_0004.cpp',files['unit_0004.cpp']).decode()
+        authors.append(author(role+'_record',unit4,0x111844,0x1119f0))
+        prefix=contents.get('unit_0004.cpp',files['unit_0004.cpp']).decode()
         prefix=prefix[prefix.index('L_00113E98:\n'):prefix.index('L_00113F54:\n')]
         prefix=prefix.replace('[[clang::musttail]] return unit_0005(c, 19u, depth);','goto L_00114720;')
         prefix=prefix.replace('[[clang::musttail]] return unit_0005(c, 13u, depth);','goto L_0011449C;')
         prefix+='L_00113F54:\ncheck(false,"unexpected rotated/scaled author branch");return;\n'
         authors.append(author(role+'_mirrored',unit,0x11449c,0x114764,prefix))
-        prefix=files['unit_0004.cpp'].decode()
+        prefix=contents.get('unit_0004.cpp',files['unit_0004.cpp']).decode()
         prefix=prefix[prefix.index('L_00113E98:\n'):prefix.rindex('\n}\n\n}')]
         for entry,pc in ((19,0x114720),(13,0x11449c),(3,0x114010),(2,0x114004)):
-            prefix=prefix.replace(f'[[clang::musttail]] return unit_0005(c, {entry}u, depth);',f'goto L_{pc:08X};')
+            prefix=re.sub(r'\[\[clang::musttail\]\] return unit_0005\(c,\s*'+str(entry)+r'u,\s*depth\);',f'goto L_{pc:08X};',prefix)
         authors.append(author(role+'_quad',unit,0x114000,0x114764,prefix))
         unit8=contents.get('unit_0008.cpp',files['unit_0008.cpp']).decode()
         entries=dict(re.findall(r'^    case (\d+)u: goto (L_[0-9A-F]+);$',unit8,re.M))
@@ -60,11 +68,16 @@ def run_retail_source_fixture(wide_stage, tmp_path, quad_output=None):
     source.write_text(fixture.replace('/* RETAIL_AUTHORS */', ''.join(authors)))
     binary = tmp_path / 'native-ui-texture-source'
     result = subprocess.run([
-        *shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+        *shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O0', '-g', '-ffp-contract=off', '-Wall', '-Wextra', '-Werror',
         '-Wno-misleading-indentation', '-Wno-unused-label', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
         '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer', '-no-pie', '-pthread',
         '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
-        str(source), str(ROOT / 'native/at1_widescreen.cpp'), '-o', str(binary),
+        '-I' + str(ROOT / 'tests/rendering/resources'), '-I' + str(ROOT / 'upstream/runtime/host'),
+        '-I' + str(ROOT / 'tests'),
+        str(source), str(ROOT / 'native/at1_widescreen.cpp'),
+        str(ROOT / 'native/at1_texture_labels.cpp'), str(ROOT / 'native/at1_system_menu.cpp'),
+        str(ROOT / 'native/at1_text_overlay.cpp'),
+        '-o', str(binary),
     ], text=True, capture_output=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
     result = subprocess.run([str(binary), str(elf), *([str(quad_output)] if quad_output else [])],

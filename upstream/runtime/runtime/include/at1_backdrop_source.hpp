@@ -25,16 +25,24 @@ inline std::atomic<SurfaceSubmit> surface_submit{};
 
 inline void require_source() {
     constexpr auto proof=source_memory_revision::Proof::backdrop_source;
-    static_assert(source_memory_revision::covers_code(proof,0x134590,0x340));
-    static_assert(source_memory_revision::covers_code(proof,0x133bf8,0x29c));
+    struct Span {unsigned first,bytes,hash;};
+    static constexpr Span spans[]{
+        {0x109f70,0xf4,0x89eeeb51},
+        {0x133b5c,0x4e4,0x1a1d13e7}, {0x13427c,0x104,0x7693cc7b},
+        {0x134590,0x340,0x6cfad859}, {0x134c34,0xfc,0xade2e3f3},
+        {0x13520c,0x268,0x947f08b1},
+    };
+    static_assert([] {for (const auto s:spans)
+        if(!source_memory_revision::covers_code(proof,s.first,s.bytes))return false;
+        return true;}());
     static source_memory_revision::CachedCheck check;
     if(!check.matches(source_memory_revision::revision(PS2_RAM,proof),[] {
-        unsigned hash=2166136261u;
-        for(unsigned i=0;i<0x340;++i)hash=(hash^PS2_RAM[0x134590+i])*16777619u;
-        if(hash!=0x6cfad859u)return false;
-        hash=2166136261u;
-        for(unsigned i=0;i<0x29c;++i)hash=(hash^PS2_RAM[0x133bf8+i])*16777619u;
-        return hash==0x101b0adbu;
+        for(const auto s:spans) {
+            unsigned hash=2166136261u;
+            for(unsigned i=0;i<s.bytes;++i)hash=(hash^PS2_RAM[s.first+i])*16777619u;
+            if(hash!=s.hash)return false;
+        }
+        return true;
     }))throw std::runtime_error("Native backdrop source changed");
 }
 inline unsigned pixels(unsigned offset,unsigned bytes) {
@@ -42,6 +50,60 @@ inline unsigned pixels(unsigned offset,unsigned bytes) {
     if(!base || (base&15u) || std::uint64_t(base)+offset+bytes>kRamSize)
         throw std::runtime_error("Native backdrop image exceeds source RAM");
     return base+offset;
+}
+
+// Descriptor 1 is an image owner. Its source format, extent and sampling
+// policy remain CPU values; no graphics allocation or IMAGE envelope exists.
+// The fourteen mutable sprite records retain the original arithmetic exactly.
+inline void initialize(Cpu &c) {
+    require_source();
+    constexpr unsigned state=0xc3ee20,records=state+32;
+    constexpr std::uint64_t policy=(1ull<<20)|(10ull<<26)|(5ull<<30)|(1ull<<34)|(1ull<<61);
+    st16(descriptor+8,1);st16(descriptor+10,0);st16(descriptor+16,0);
+    st16(descriptor+18,10);st16(descriptor+20,5);
+    st16(descriptor+22,width);st16(descriptor+24,band_height);
+    st64(descriptor+32,policy);
+    for(unsigned offset=84;offset<=100;offset+=4)st32(descriptor+offset,0);
+    const auto x=ld32(state+20),y=ld32(state+24);
+    for(unsigned band=0;band<height/band_height;++band) {
+        const auto record=records+band*96;
+        for(unsigned i=0;i<4;++i)st32(record+i*4,128);
+        st32(record+16,8);st32(record+20,8);st32(record+24,0);st32(record+28,0);
+        st32(record+32,(x+1728u)<<4);st32(record+36,(y+band*32u+1824u)<<4);
+        st32(record+40,0);st32(record+44,0);
+        st32(record+48,10248);st32(record+52,520);st32(record+56,0);st32(record+60,0);
+        st32(record+64,(x+2368u)<<4);st32(record+68,(y+band*32u+1856u)<<4);
+        st32(record+72,0);st32(record+76,0);st32(record+80,1);
+    }
+    c.budget-=22+(height/band_height)*32+5;c.pc=c.r[31].w[0];
+}
+
+inline void release(Cpu &c) {
+    require_source();
+    const auto consume=at1_tim2_transfer::retire.load(std::memory_order_acquire);
+    if(!consume)throw std::runtime_error("Native backdrop retirement is not installed");
+    at1_tim2_transfer::invalidate(descriptor);
+    consume(c,descriptor);
+}
+
+// 134304 packs all decoded macroblocks in place. Forward compaction is safe:
+// each RGB destination precedes its RGBA source, including tile boundaries.
+// The source's CPU image allocation and optional artwork edit precede this.
+inline void pack_rgb(Cpu &c) {
+    require_source();
+    constexpr unsigned count=width*height;
+    const auto address=pixels(current_offset,count*4);
+    if(ram_address::offset(c.r[4].w[0])!=address)
+        throw std::runtime_error("Native backdrop decoded image owner changed");
+    note_ram_write(address,count*3);
+    for(unsigned i=0;i<count;++i) {
+        const auto *from=PS2_RAM+address+i*4;
+        auto *to=PS2_RAM+address+i*3;
+        const auto r=from[0],g=from[1],b=from[2];
+        to[0]=r;to[1]=g;to[2]=b;
+    }
+    // Charge the original 13427C pixel packer; removed transport has no work.
+    c.budget-=(width*height/(tile*tile))*(64*29+5);c.pc=c.r[31].w[0];
 }
 inline std::vector<std::uint8_t> linear_image(unsigned address,unsigned rows,unsigned stride) {
     std::vector<std::uint8_t> result(std::size_t(stride)*rows*3);
@@ -75,8 +137,7 @@ inline void publish_band(Cpu &c,unsigned band,bool old) {
         throw std::runtime_error("Native backdrop material extent changed");
     const auto image=linear_image(address,band_height,view_width);
     const at1_tim2_transfer::Upload value{{descriptor,0,0},view_width,band_height,1,image};
-    const auto submit=at1_tim2_transfer::submit.load(std::memory_order_acquire);
-    if(!value.valid() || !submit || !submit(c,display,value))
+    if(!at1_tim2_transfer::publish(c,display,value))
         throw std::runtime_error("Native backdrop image publication failed");
     c.r[2].d[0]=0;
 }

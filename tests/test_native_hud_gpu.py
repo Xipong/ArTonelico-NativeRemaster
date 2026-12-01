@@ -32,13 +32,13 @@ def scope(source, marker):
 def prepare_dependencies(source_root, tmp_path):
     """Keep adapter/material scopes identical for CPU and connected GPU gates."""
     runtime = source_root / 'upstream/runtime/runtime'
-    gpu = runtime / 'src/gs/gpu'
-    gs_source = (runtime / 'src/gs/gs.cpp').read_text()
+    gpu = runtime / 'src/render/gpu'
+    gs_source = (runtime / 'src/render/renderer.cpp').read_text()
     gpu_source = (gpu / 'gpu.cpp').read_text()
     hd_source = (gpu / 'at1_hd_gpu.inc').read_text()
     bindings_source = scope(gs_source, 'struct WorldMaterialBinding {') + ';\n'
     bindings_source += '\nstd::array<WorldMaterialBinding,2> g_world_material_bindings{};\n'
-    bindings_source += scope(gs_source, 'at1::hud_packets::TextureSource source_texture(') + '\n'
+    bindings_source += scope(gs_source, 'at1::hud_source::TextureSource source_texture(') + '\n'
     bindings_source += scope(gs_source, 'std::array<scene_source::ImageSource,6> source_texture_mips(')
     (tmp_path / 'hud_source_materials.inc').write_text(bindings_source)
     bindings = [scope(hd_source, 'void hd_bind_sources() {'),
@@ -55,8 +55,7 @@ def prepare_dependencies(source_root, tmp_path):
     native.extend(next(line for line in gpu_source.splitlines() if line.startswith(prefix))
                   for prefix in ('owned_image::Registry g_native_images;',
                                  'std::map<owned_image::Texture::Key,', 'using PaletteViewKey=',
-                                 'std::map<PaletteViewKey,',
-                                 'std::shared_ptr<const owned_image::Palette> g_image_palette;'))
+                                 'std::map<PaletteViewKey,'))
     native.append(re.search(r'owned_image::TextureLease bind_native_image\([^;]+;', gpu_source).group())
     native.extend(scope(gpu_source, marker) for marker in
                   ('std::uint32_t z_max(', 'static std::uint32_t scissor_pair(',

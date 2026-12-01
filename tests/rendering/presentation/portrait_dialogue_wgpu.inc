@@ -1,7 +1,7 @@
 // The late T4HL tail and both text canvases move with their native portrait.
 void qhd_portrait_dialogue_pixels() {
     using namespace live;
-    namespace hud=at1::hud_packets;
+    namespace hud=at1::hud_source;
     constexpr unsigned tex_rgba=0x40d05010u, base_rgb=0x003c2814u, mix_rgb=0x00863c12u;
     const auto make_sprite=[](unsigned *r,float x,float y,float w,float h,unsigned rgba) {
         r[1]=1; r[4]=std::bit_cast<unsigned>(x);r[5]=std::bit_cast<unsigned>(y);
@@ -67,7 +67,7 @@ void qhd_portrait_dialogue_pixels() {
         }
         SceneBatch b{};
         b.prims=prim.data();b.prim_count=3;b.setups=setup.data();b.setup_count=2;
-        b.fbw=10;b.fpsm=1;b.zbp=0x118u*32;b.zpsm=0x3a;b.maxx=639;b.maxy=447;
+        b.width=640;b.height=448;b.color_format=1;b.depth_format=0x3a;b.maxx=639;b.maxy=447;
         b.portraits=parts;b.portrait_ordinals_valid=true;
         b.color_resource=fixture_color;b.depth_resource=fixture_depth;b.native_images=images;
         scene_position(0);
@@ -88,7 +88,6 @@ void qhd_portrait_dialogue_pixels() {
         scene_batch(chrome,false);
         dispatch_linear(kSceneDraw,1,0); // position of the ordinary native chrome
         State text=s;
-        text.prmodecont=1;
         text.ctx[0].xyoffset=std::uint64_t(1728*16)|(std::uint64_t(1824*16)<<32);
         using Canvas=at1::native_ui::Canvas;
         const auto ink_canvas=[&](int x,int y,unsigned rgba,at1::native_ui::InkMode mode,unsigned coverage) {
@@ -152,11 +151,11 @@ void qhd_portrait_dialogue_pixels() {
              "same-source portrait authorizes dialogue with a late frozen tail");
         const auto selected=scene_picture({fixture_color,640,448,invocation},true,true);
         need(selected.width==width,"selected portrait source");
-        const auto buffer=ps2::gs::gpu::make_buffer(std::uint64_t(pitch)*height,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
+        const auto buffer=ps2::renderer::gpu::make_buffer(std::uint64_t(pitch)*height,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
         need(bool(scene_seal_texture()),"seal selected portrait texture");
         const auto painted = scene_dialogue_selected();
         need(painted.shown_at(invocation) && painted.dx == shift, "exact source bank receipt");
-        ps2::gs::gpu::submit();
+        ps2::renderer::gpu::submit();
         const auto encoder=at1HalBeginEncoding(g_device,nullptr);
         copy_scene_color(encoder,buffer,pitch);
         const auto command=at1HalEncoderFinish(encoder,nullptr);
@@ -196,7 +195,7 @@ void qhd_portrait_dialogue_pixels() {
 void retained_pointer_geometry_pixels() {
     using namespace live;
     namespace pg=at1::presented_geometry;
-    namespace hud=at1::hud_packets;
+    namespace hud=at1::hud_source;
     constexpr unsigned width=960,height=540,fill=0x00865432u;
     constexpr std::uint64_t frame=501;
     const auto scale=at1::camera::x_scale({16,9});
@@ -223,13 +222,13 @@ void retained_pointer_geometry_pixels() {
     SceneBatch batch{};
     batch.prims=prim.data();batch.prim_count=2;batch.setups=setup.data();batch.setup_count=1;
     batch.color_resource=fixture_color;batch.depth_resource=fixture_depth;
-    batch.fbw=10;batch.fpsm=1;batch.zbp=0x118u*32;batch.zpsm=0x3a;batch.maxx=639;batch.maxy=447;
+    batch.width=640;batch.height=448;batch.color_format=1;batch.depth_format=0x3a;batch.maxx=639;batch.maxy=447;
     const auto select=[&](std::uint64_t source) {
         need(scene_picture({fixture_color,640,448,source},true,true).width==width,
              "pointer source selects a native color");
         auto sealed=scene_seal_texture(nullptr,nullptr);
         need(bool(sealed),"pointer source has an immutable texture lease");
-        ps2::gs::gpu::submit();
+        ps2::renderer::gpu::submit();
         return sealed;
     };
     const auto draw=[&](std::uint64_t source,unsigned declared_parts=1) {
@@ -255,7 +254,7 @@ void retained_pointer_geometry_pixels() {
     const auto pixel=[&](const SceneTexture &sealed) {
         const auto x=unsigned(at1::camera::project_x(200,640,scale)*width/640);
         const auto y=136u*height/448;
-        const auto read=ps2::gs::gpu::make_buffer(256,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+        const auto read=ps2::renderer::gpu::make_buffer(256,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
         const auto encoder=at1HalBeginEncoding(g_device,nullptr);
         auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=sealed.color;from.origin={x,y,0};
         auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=read;to.layout.bytesPerRow=256;to.layout.rowsPerImage=1;

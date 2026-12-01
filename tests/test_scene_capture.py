@@ -34,37 +34,6 @@ def test_scene_capture_real_wrapper(tmp_path):
         output += 'namespace '+name+' {using namespace ps2; void run(Cpu &c){switch(c.pc){'
         output += ''.join(f'case 0x{pc:x}:goto L_{pc:08X};' for pc in (0x1b248c,0x1b24a0,0x1b24a8,0x1b24b0))
         output += 'default:throw std::runtime_error("bad capture continuation");}\n'+body+'}}\n'
-    units={}
-    for owner,lo,hi,aot_hash,elf_hash in hooks.SPRITE_SPANS:
-        text=(Path(generated)/owner).read_text()
-        assert hashlib.sha256(hooks.sprite_block(text,lo,hi).encode()).hexdigest()==aot_hash
-        assert hashlib.sha256(image.read(lo,hi-lo)).hexdigest()==elf_hash
-        changed=hooks.instrument_sprite_capture(text,owner)
-        assert hooks.inverse_sprite_capture(changed)==text
-        with pytest.raises(ValueError):hooks.instrument_sprite_capture(changed,owner)
-        with pytest.raises(ValueError):hooks.instrument_sprite_capture(text.replace(f'L_{lo:08X}:\n',f'L_{lo:08X}:\n    c.budget -= 1;\n'),owner)
-        units[owner]=(text,changed)
-    # Run the real wrapper allocation and both saved-return stores. The
-    # packet fixture begins at the authenticated writer seam, not the entry.
-    first=units['unit_0009.cpp'][0]
-    wrapper=hooks.block(first,0x127a88,0x127abc)
-    lines=wrapper.splitlines()
-    branch=next(line for line in lines if '0x00127AB0u' in line)
-    link=branch[branch.index('c.r[31].sd[0] = '):branch.index(';')+1]
-    projected=first.split('L_00127ABC:\n',1)[1].split('    st32((c.r[29].w[0] + 340u)',1)[0]
-    output+='void field_sprite_stack(ps2::Cpu &c) {using namespace ps2;\n'+'\n'.join(lines[1:3])+link+projected+'}\n'
-    for index,name in enumerate(('original_sprite','observed_sprite')):
-        first=units['unit_0009.cpp'][index]
-        body=first[first.index('L_00127F08:\n'):]
-        suffix='    [[clang::musttail]] return unit_000A(c, 1u, depth);\n}\n\n}\n'
-        assert body.endswith(suffix)
-        body=body[:-len(suffix)]+'    goto L_00128000;\n'
-        body+=hooks.block(units['unit_000A.cpp'][index],0x128000,0x128080)
-        body+=hooks.block(units['unit_000A.cpp'][index],0x128724,0x128728)
-        body+='L_00128728:\n'
-        if index:body+='    ps2::at1_scene_capture::sprite_end(c);\n'
-        body+='    return;\n'
-        output+='namespace '+name+' {using namespace ps2; void run(Cpu &c){'+body+'}}\n'
     (tmp_path/'scene_capture_aot.inc').write_text(output)
     binary=tmp_path/'capture'
     runtime=Path(os.environ.get('AT1_TEST_RUNTIME',ROOT/'upstream/runtime/runtime/include'))
@@ -73,22 +42,9 @@ def test_scene_capture_real_wrapper(tmp_path):
                     '-I'+str(ROOT/'native'),'-I'+str(runtime),'-I'+str(ROOT/'upstream/runtime/engine/include'),'-I'+str(tmp_path),str(ROOT/'tests/scene_capture_cpu.cpp'),'-o',str(binary)],check=True)
     report=tmp_path/'observation.json'
     subprocess.run([str(binary),str(elf),str(report)],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
-    sprite_report=json.loads(Path(str(report)+'.sprites').read_text())
-    assert sprite_report['dma_provenance']['sealed']==1
-    assert not sprite_report['dma_provenance']['gif_identity_proven']
-    assert sprite_report['dma_provenance']['receipts'][0]['offset']==256
-    assert sprite_report['sprite_packet_count']==1 and not sprite_report['sprite_gpu_identity_proven']
-    packet=sprite_report['sprite_packets'][0]
-    assert len(packet['packet'])==224 and len(packet['transform'])==128
-    assert len(packet['view_projection'])==256 and len(packet['model_basis'])==96
-    assert len(packet['projected_origin'])==32
-    assert len(packet['local_vertices'])==64 and len(packet['projected_vertices'])==64
-    assert packet['scratch_offset']==8192+256 and packet['component_index']==3
     data=json.loads(report.read_text())
     assert data['available'] and len(data['actors'])==30
-    assert not data['replay_enabled'] and not data['interpolation_enabled']
-    assert 'slot0-draw' in data['missing'] and 'background-draw' in data['missing']
-    assert data['fallback']=='original-raster'
+    assert data['format']=='at1-native-scene-observation-v2'
     assert len(data['context_before'])==1184*2
     assert data['origin_source_address']==0xa0ff98
     assert len(data['origin_before'])==32 and len(data['origin_after'])==32

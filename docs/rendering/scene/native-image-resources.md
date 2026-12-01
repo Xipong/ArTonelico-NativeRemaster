@@ -10,6 +10,7 @@
 | Источник | Нативная граница | Публикация |
 |---|---|---|
 | Texture Manager | `at1_texture_manager.hpp` | Source object, part и bank, изображения и палитры |
+| TIM constructors | `at1_texture_construction_source.hpp` | CPU conversion и публикация готовых image/palette samples |
 | TIM2 preload | `at1_tim2_transfer.hpp` | Полное линейное изображение и точная палитра |
 | HiP | `at1_hip_textures.hpp` | Материалы и банки исходного Shape |
 | Qmap | `at1_qmap_atlas.hpp` | Исходный атлас и границы ячейки |
@@ -41,6 +42,46 @@ Consumer принимает собственную копию данных до 
 Оставшийся CPU resource lifecycle сохраняет исходные selectors,
 callbacks, результаты и continuation. Он не предоставляет альтернативный
 renderer или источник пикселей.
+
+HiP сохраняет реальные CPU chunk lookup и выделение малого plugin handle.
+Конфигурация общего пула видеопамяти и зависевший от неё one-shot mode удалены
+вместе с полями старых списков. Callback загрузки ставит нативного владельца
+в очередь один раз до фактического flush. Подписка на страницы CPU payload
+возникает при подготовке; уведомления обычных EE stores и native RAM writes
+меняют их revision. Flush копирует только изменённые или ещё не опубликованные
+samples. Запись между callback и flush входит в эту публикацию. Замена RAM
+или GPU снимает готовность, а retire освобождает все image/palette keys этого
+владельца. Это состояние не восстанавливает прежнее физическое размещение.
+
+Конструкторы сохраняют выделение CPU-буферов, копирование и преобразование
+цветов. Eager owner публикует завершённое изображение; deferred owner оставляет
+его следующему реальному потребителю. Поля прежнего размещения `+0/+4`, их
+распределитель и адресные биты sampler policy больше не участвуют. Повторный
+конструктор сбрасывает готовность именно изменяемой части ресурса до первого
+CPU callback. Готовность возникает только после успешной нативной публикации.
+
+Перекрашивание FONT01 сохраняет признак ранее опубликованной палитры по
+committed bank `+306`, затем снимает готовность и преобразует CPU samples.
+Requested bank `+304` не подменяет этот выбор. После замены RAM кэш готовности
+пуст; следующий потребитель публикует восстановленные samples. Уже принятые
+draw продолжают удерживать прежние immutable leases.
+## Готовность исходного изображения
+
+`at1_texture_manager::image_ready` и `palette_ready` проверяют подтверждённую
+публикацию исходного descriptor, части и запрошенного банка. Готовность
+появляется только после принятого `at1_tim2_transfer::publish`. Retire,
+изменение исходных пикселей и замена RAM снимают готовность; следующий
+потребитель публикует необходимые данные заново. Поля descriptor `+0/+4`
+не участвуют в этом решении. Поля `+304/+306` сохраняют игровой выбор
+запрошенной и опубликованной палитры.
+
+`instrument_texture_residency_units.py` аутентифицирует все 74 исходных
+вызова `10D954`, заменяет оставшиеся условия авторов на native readiness
+и удаляет семейство `10D804..10DD30` целиком. Конечный census запрещает
+вызовы его entry и continuation из любого скомпонованного модуля.
+Нативные battle numbers также не ведут таблицу страниц или счётчик LRU.
+Дескрипторы `2/3/4` выбирают собственную display/capture SurfaceId и не
+проходят через публикацию обычного изображения.
 
 ## Материал
 
@@ -76,7 +117,7 @@ Capture получает RGB из именованной GPU-поверхнос�
 
 ## Состояние и удалённые пути
 
-State v24 сохраняет owned image records, палитры и нативные surface values.
+State v25 сохраняет owned image records, палитры и нативные surface values.
 Новый registry восстанавливается из ключей и содержимого, без размещения
 в GS. Полный контракт — [время жизни ресурсов](native-resource-lifetimes.md).
 
@@ -91,7 +132,7 @@ State v24 сохраняет owned image records, палитры и нативн
 - Source AOT suites проверяют bytes, selectors, очередь, side effects,
   yield/resume, retire и изменение исходного кода.
 - `tests/rendering/resources/test_native_resource_runtime.py` исполняет
-  настоящий GS material owner, GIF consumer и GPU renderer. Проверяются
+  настоящие native material/image owners и GPU renderer. Проверяются
   CT32/24/16/16S, indexed palettes, partial inheritance, immutable versions,
   SurfaceId feedback/capture, checkpoint, отказы и PABE/FIX/DATE при 1×/2×.
 - Тот же runtime fixture получает данные настоящего retail quad writer;
@@ -100,6 +141,11 @@ State v24 сохраняет owned image records, палитры и нативн
   locality/precedence, budgets, GPU residency и ошибки allocation.
 - Native scene fixtures отдельно проверяют shared Z, resize, retained
   colors, dialogue/portrait и материал на QHD.
+- Source geometry fixtures сверяют ordinary image/palette callbacks при
+  намеренно противоречивых старых placement fields; отдельные случаи
+  проверяют display/capture aliases и отказы старых residency continuation.
+  SDK fixture исполняет все удалённые entry семейства и проверяет, что
+  ни один не меняет CPU или запускает прежний механизм размещения.
 
 Компонентный readback не подтверждает игровой маршрут или время кадра
 Windows PLAYER. Для этого используется одна собранная версия и одинаковый ввод.

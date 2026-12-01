@@ -12,13 +12,13 @@ from cpp_source import scope
 
 ROOT = Path(__file__).resolve().parents[3]
 RUNTIME = ROOT / 'upstream/runtime'
-GPU = RUNTIME / 'runtime/src/gs/gpu'
+GPU = RUNTIME / 'runtime/src/render/gpu'
 
 
 class Bounds(unittest.TestCase):
     def test_payload(self):
         source = scope((GPU / 'hwdraw.cpp').read_text(), 'bool scene_replacement_payload(')
-        code = '#include "hwdraw.hpp"\n#include <cassert>\nusing namespace ps2::gs::gpu::hw;\n' + source
+        code = '#include "hwdraw.hpp"\n#include <cassert>\nusing namespace ps2::renderer::gpu::hw;\n' + source
         code += r'''
 int main() {
     unsigned h[8] = {3,5,7,0,0,5,7,1};

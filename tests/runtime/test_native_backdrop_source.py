@@ -11,6 +11,7 @@ import pytest
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
 import instrument_menu_keyboard_units as menu
+import instrument_screen_backdrop_units as backdrop
 import inspect_title_strip_sources as retail
 
 
@@ -19,8 +20,9 @@ def test_retail_backdrop_source(raw_aot,tmp_path):
     raw={n:(raw_aot/f'unit_{n}.cpp').read_text() for n in ('000C','000D')}
     menu.original_unit('unit_000D.cpp',raw['000D'])
     assert hashlib.sha256(raw['000C'].encode()).hexdigest()=='0cdb320001361f4c284a4b169fb4998122697429742410763670cd10bacae09f'
-    def body(unit,spans,extra=''):
-        text=raw[unit];chunks=[text[text.index(f'\nL_{a:08X}:\n'):text.index(f'\nL_{b:08X}:\n')] for a,b in spans]
+    def body(unit,spans,extra='',text=None):
+        text=raw[unit] if text is None else text
+        chunks=[text[text.index(f'L_{a:08X}:\n'):text.index(f'L_{b:08X}:\n')] for a,b in spans]
         code='\nthrow std::runtime_error("source fell through");\n'.join(chunks)
         labels=set(re.findall(r'^L_([0-9A-F]+):',code,re.M))
         cases=[m[0] for m in re.finditer(r'^    case \d+u: goto L_([0-9A-F]+);$',text,re.M) if m[1] in labels]
@@ -28,11 +30,12 @@ def test_retail_backdrop_source(raw_aot,tmp_path):
     constructors=body('000C',[(0x133d20,0x133e94)])
     baseline=body('000D',[(0x134590,0x1348d0),(0x134d30,0x1351ac)],'case 131u:transfer(c);return;')
     retired={f'unit_{n}.cpp':v.encode() for n,v in raw.items()}
-    retired['unit_000D.cpp']=menu.bind_backdrop_sources(raw['000D']).encode()
+    retired['unit_000D.cpp']=menu.bind_backdrop_sources(menu.transform_unit('unit_000D.cpp',raw['000D'])).encode()
     menu.retire_backdrop_transfers(retired)
-    tail_source=retired['unit_000C.cpp'].decode()
-    tail_source=tail_source[tail_source.index('L_00133C40:\n'):tail_source.index('L_00133C58:\n')]
-    constructor_tail='void native_constructor_tail(Cpu &c){'+tail_source+'}\n'
+    for name in retired:
+        retired[name]=backdrop.instrument_unit(name,retired[name].decode(),elf.read_bytes()).encode()
+    native_paint=body('000D',[(0x134590,0x1348d0)],text=retired['unit_000D.cpp'].decode())
+    native_paint=re.sub(r'^    ps2::at1_desktop_pointer::session\(\)\.menu_keyboard_observe\([^\n]+\n','',native_paint,flags=re.M)
 
     resume=[]
     for label in ('001346D4','00134838'):
@@ -51,9 +54,9 @@ def test_retail_backdrop_source(raw_aot,tmp_path):
     desc+='}\n'
     bins=[]
     for native in (False,True):
-        implementation=menu.bind_backdrop_sources(baseline) if native else baseline
+        implementation=native_paint if native else baseline
         implementation=implementation.replace('#include "at1_backdrop_source.hpp"\n','')
-        (tmp_path/'retail_backdrop.inc').write_text(desc+constructors+implementation+tail+constructor_tail)
+        (tmp_path/'retail_backdrop.inc').write_text(desc+constructors+implementation+tail)
         binary=tmp_path/('native' if native else 'original')
         r=subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O1','-fsanitize=address,undefined',
             '-fno-sanitize-recover=all','-fno-omit-frame-pointer','-no-pie',f'-DPATCHED={int(native)}',
@@ -68,3 +71,48 @@ def test_retail_backdrop_source(raw_aot,tmp_path):
         assert runs[0].stdout==runs[1].stdout,'\n'.join(r.stdout for r in runs)
     drift=subprocess.run([str(bins[1]),str(elf),'64','1','1','drift'],env=env,capture_output=True,text=True,timeout=10)
     assert drift.returncode==0 and 'PASS drift' in drift.stdout,drift.stdout+drift.stderr
+
+
+def test_retail_backdrop_owner_and_rgb_pack(raw_aot,tmp_path):
+    import instrument_screen_ui_units as ui
+    elf=Path(os.environ['AT1_ELF']);data=elf.read_bytes()
+    raw={n:(raw_aot/f'unit_{n}.cpp').read_text() for n in ('0002','0004','000C','000D')}
+    observed={f'unit_{n}.cpp':v.encode() for n,v in raw.items()}
+    observed['unit_000D.cpp']=menu.bind_backdrop_sources(menu.transform_unit('unit_000D.cpp',raw['000D'])).encode()
+    menu.retire_backdrop_transfers(observed)
+    observed['unit_0004.cpp']=ui.instrument_unit('unit_0004.cpp',raw['0004'],data).encode()
+    for name in observed:
+        observed[name]=backdrop.instrument_unit(name,observed[name].decode(),data).encode()
+
+    def author(unit,text,spans,extra=''):
+        chunks=[]
+        for first,last in spans:
+            a=text.index(f'L_{first:08X}:\n')
+            b=text.index(f'L_{last:08X}:\n') if last else text.index('\n}',a)
+            chunks.append(text[a:b])
+        code='\nthrow std::runtime_error("owner fell through");\n'.join(chunks)
+        labels=set(re.findall(r'^L_([0-9A-F]+):',code,re.M))
+        cases=''.join(m[0] for m in re.finditer(r'^    case \d+u: goto L_([0-9A-F]+);$',text,re.M) if m[1] in labels)
+        return f'void unit_{unit}(Cpu &c,unsigned entry,unsigned depth){{switch(entry){{{cases}{extra}default:check(false,"foreign owner entry");}}\n{code}\n}}\n'
+
+    code=[]
+    for role,contents in [('original',raw),('native',{n:observed[f'unit_{n}.cpp'].decode() for n in raw})]:
+        code.append(f'namespace {role} {{\nvoid unit_000C(Cpu &,unsigned,unsigned);void unit_000D(Cpu &,unsigned,unsigned);\n')
+        code.append(author('0002',raw['0002'],[(0x109f70,0x10a064)]))
+        code.append(author('000C',contents['000C'],[(0x133b5c,0x133cc8),(0x133e94,None)],
+            'case 331u:legacy_chain(c);return;'))
+        code.append(author('000D',contents['000D'],[(0x134000,0x134040),(0x13427c,0x134380),
+            (0x134cd0,0x134d30),(0x13520c,0x135474)]))
+        if role=='native':code.append(author('0004',contents['0004'],[(0x111844,0x1119f0)]))
+        code.append('}\n')
+    (tmp_path/'backdrop_owner_authors.inc').write_text(''.join(code))
+    binary=tmp_path/'backdrop-owner'
+    result=subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O1','-ffp-contract=off',
+        '-fsanitize=address,undefined','-fno-sanitize-recover=all','-fno-omit-frame-pointer','-no-pie',
+        '-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(tmp_path),
+        str(ROOT/'tests/native_backdrop_owner_cpu.cpp'),'-o',str(binary)],capture_output=True,text=True,timeout=90)
+    assert result.returncode==0,result.stdout+result.stderr
+    result=subprocess.run([str(binary),str(elf)],capture_output=True,text=True,timeout=45,
+        env=os.environ|{'ASAN_OPTIONS':'detect_leaks=0'})
+    assert result.returncode==0,result.stdout+result.stderr
+    print(result.stdout.strip())

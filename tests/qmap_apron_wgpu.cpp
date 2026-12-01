@@ -46,7 +46,7 @@ extern "C" void __wrap_at1HalQueueWriteBuffer(At1HalQueue queue,At1HalBuffer buf
     if(kind==ParameterPage::immediate || kind==ParameterPage::world || kind==ParameterPage::model || kind==ParameterPage::camera) {
         ++native_parameter_queue_writes;native_parameter_queue_bytes+=bytes;
     }
-    if(kind==ParameterPage::world || (kind==ParameterPage::immediate && bytes==ps2::gs::gpu::hw::kWorldUniformBytes)) {
+    if(kind==ParameterPage::world || (kind==ParameterPage::immediate && bytes==ps2::renderer::gpu::hw::kWorldUniformBytes)) {
         ++world_parameter_writes;world_parameter_bytes+=bytes;
     }
     if(kind==ParameterPage::camera || (kind==ParameterPage::immediate && bytes==128))
@@ -87,13 +87,13 @@ extern "C" At1HalTexture __wrap_at1HalDeviceCreateTexture(At1HalDevice dev,const
     return __real_at1HalDeviceCreateTexture(dev,d);
 }
 
-namespace ps2::gs {
-namespace { at1::hud_packets::TextureSource fixture_source; }
+namespace ps2::renderer {
+namespace { at1::hud_source::TextureSource fixture_source; }
 std::uint64_t input_source_frame() noexcept { return 1; }
-at1::hud_packets::TextureSource source_texture(unsigned) { return fixture_source; }
+at1::hud_source::TextureSource source_texture(unsigned) { return fixture_source; }
 std::array<scene_source::ImageSource,6> source_texture_mips(unsigned) { return {}; }
 }
-namespace ps2::gs::gpu {
+namespace ps2::renderer::gpu {
 namespace {
 constexpr unsigned bg_rgb=0x603040, front_rgb=0x2797d7, tail_rgb=0x7d3282;
 constexpr std::uint64_t field_tex0=0x20058a0621b11000ull;
@@ -107,7 +107,7 @@ void reset_apron_scene(bool preserve_buffers=false) {
 }
 State apron_state(std::uint64_t owner=color_a) {
     State s{};
-    s.prim=6; s.prmodecont=s.colclamp=1; s.texa=0x8000008080ull;
+    s.prim=6; s.colclamp=1; s.texa=0x8000008080ull;
     auto &c=s.ctx[0];
     c.xyoffset=0x720000006c00ull; c.scissor=0x1bf0000027f0000ull;
     c.frame=0x10a0000u; c.zbuf=0xa000118u;
@@ -260,10 +260,10 @@ void wide_clear_scanout() {
          "partial first writer dropped the untouched imported color");
 
     reset(); draw(color_a,front_rgb);
-    auto outside=source(color_a,2); outside.dbx=1; --outside.width;
+    auto outside=source(color_a,2);--outside.width;
     need(!hw::scene_picture(outside,true).width,"cropped source selected a whole native image");
-    auto overlay=source(color_a,3); overlay.overlay=true;
-    need(!hw::scene_picture(overlay,true).width,"overlay source selected a single native image");
+    auto unowned=source(0xfeed000000000001ull,3);
+    need(!hw::scene_picture(unowned,true).width,"unowned source selected another native image");
     read(color_a,4,front_rgb);
 
     reset(); draw(color_a,tail_rgb); draw(color_b,bg_rgb);
@@ -312,7 +312,7 @@ void wide_clear_scanout() {
         const auto pixel=y*(pitch/4)+x;
         need(((copied[pixel]^prior[pixel])&0xffffffu)==0,"identity CT24 bank copy distorted a native texel");
     }
-    std::cout<<"Wide clear: partial import and retained upload pixels; cropped/overlay selection refused; wide edges exact\n";
+    std::cout<<"Wide clear: partial import and retained upload pixels; wrong extent/unknown owner refused; wide edges exact\n";
 }
 
 void retained_bank_writes() {
@@ -1400,8 +1400,8 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
                 hw::SceneBatch batch{};
                 batch.prims=triangles.data();batch.prim_count=triangles.size()/kPrimWords;
                 batch.setups=setup.data();batch.setup_count=1;
-                batch.fbp=setup[1];batch.fbw=setup[2];batch.fpsm=setup[3];
-                batch.zbp=setup[5];batch.zpsm=setup[6];batch.zte=batch.zwrite=true;
+                batch.width=c.native_width;batch.height=c.native_height;batch.color_format=setup[3];
+                batch.depth_format=setup[6];batch.zte=batch.zwrite=true;
                 batch.maxy=h-1;batch.frame=token;batch.mipmaps=mips;
                 const std::array images{bind_native_image(setup.data(),mips.data(),source_image)};
                 batch.native_images=images;batch.color_resource=c.native_color;batch.depth_resource=c.native_depth;
@@ -2061,6 +2061,6 @@ int field_regression(std::string_view test) {
 }
 
 int main(int argc,char **argv) try {
-    return ps2::gs::gpu::field_regression(argc==2 ? std::string_view(argv[1]) : "depth-layers");
+    return ps2::renderer::gpu::field_regression(argc==2 ? std::string_view(argv[1]) : "depth-layers");
 }
 catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }

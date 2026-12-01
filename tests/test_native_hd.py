@@ -9,7 +9,7 @@ import unittest
 
 P = Path(__file__).resolve().parents[1]
 R = Path(os.environ.get('AT1_RUNTIME_ROOT', P / 'upstream/runtime'))
-G = R / 'runtime/src/gs/gpu'
+G = R / 'runtime/src/render/gpu'
 
 class NativeHD(unittest.TestCase):
     @classmethod

@@ -1,4 +1,5 @@
 #pragma once
+#include "at1_screen_source.hpp"
 
 #include <array>
 #include <cstdint>
@@ -174,7 +175,7 @@ struct PageBinding {
                   init_continuation, init_caller, update_continuation, update_caller,
                   prepare_continuation, selector_offset, selected_offset,
                   rows_offset, flags_offset, input, widgets, widget_bytes;
-    std::uint32_t native_list_resume{}, native_list_caller{}, fade{};
+    std::uint32_t native_list_caller{}, fade{};
     std::array<std::uint8_t, 48> text_widget;
     std::array<std::uint32_t,6> root_label_indices{};
     std::array<std::uint8_t,288> root_label_widgets{};
@@ -215,14 +216,12 @@ struct PointerSnapshot {
     std::array<RootTarget,20> original{};
     std::array<std::array<int,4>,7> bounds{}; // screen edges in pointer_units per pixel
     std::array<std::array<int,4>,2> arrows{}; // shown wide child decrement/increment
-    std::array<std::array<int,4>,7> source_bounds{}; // authored child plates for a classic ACK
-    std::array<std::array<int,4>,2> source_arrows{};
     unsigned arrow_row = ::at1::pc_settings::row_count;
     std::array<std::array<std::uint8_t,61>,7> text{};
 };
 bool pointer_live();
 bool pointer_collect(std::uint64_t frame, std::uint64_t viewport, PointerSnapshot &);
-bool pointer_present(const PointerSnapshot &, std::uint64_t surface, bool source_classic = false);
+bool pointer_present(const PointerSnapshot &, std::uint64_t surface);
 void pointer_revoke();
 void navigation_revoke(); // EE owner loss/reset, unlike an ordinary consumed click
 void reset_pointer_timeline(); // EE: retire staged geometry, adjustments and navigation, not host settings
@@ -235,12 +234,12 @@ bool prepare_page(Cpu &, const Binding &, const PageBinding &);
 void decorate_page(Cpu &, const PageBinding &); // after real preparation
 void release_page(Cpu &, const PageBinding &); // after original stack restoration
 // Actual list consumer, after the original owner animation and pixel->fixed
-// transform. 1 asks the AOT edge to flush the guest DMA buffer and resume this
-// same real label; 2 commits a native replacement; 0 keeps the original list.
+// transform. Two completes the native text suffix; zero leaves a foreign list.
+// A renderer refusal after ownership is fatal.
 int draw_native_list(Cpu &, const PageBinding &);
-void observe_root_sprite(Cpu &, const PageBinding &);
-void observe_root_arrow(Cpu &, const PageBinding &);
-void observe_root_meter(Cpu &, const PageBinding &);
+void observe_root_sprite(Cpu &,const PageBinding &,const screen_source::Draw &);
+void observe_root_arrow(Cpu &,const PageBinding &,const screen_source::Draw &);
+void observe_root_meter(Cpu &,const PageBinding &,const screen_source::Draw &);
 std::uint32_t mouse_level(Cpu &,const PageBinding &,std::uint32_t,unsigned);
 // Complete authenticated Rodin atlas when available; otherwise the bundled
 // Windows GDI family. Never substitute an individual missing character.

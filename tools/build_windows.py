@@ -147,8 +147,7 @@ TEXTURE_LABEL_TOOLS = ('tools/instrument_texture_label_units.py', 'tools/build_n
 COMPOSITION_IMPORTS = {
     'instrument_fmv_units': ('instrument_widescreen_units',),
     'instrument_scene_units': ('instrument_battle_pointer_units', 'instrument_widescreen_units'),
-    'instrument_texture_label_units': ('instrument_ui_text_units', 'instrument_name_text_units', 'instrument_widescreen_units', 'instrument_hse_dma_units'),
-    'instrument_hse_dma_units': ('instrument_hse_owner_units',),
+    'instrument_texture_label_units': ('instrument_ui_text_units', 'instrument_name_text_units', 'instrument_widescreen_units'),
     'instrument_name_text_units': ('compile_native_text_overlay', 'compile_native_ui_text', 'instrument_text_units',
                                  'instrument_recipe_pointer_units', 'instrument_widescreen_units', 'instrument_ui_text_units'),
     'instrument_ui_text_units': ('compile_native_text_overlay', 'instrument_text_units', 'game_source_bindings',
@@ -172,7 +171,6 @@ TEXTURE_LABEL_DEPENDENCIES = (
     'tools/instrument_pointer_units.py', 'tools/instrument_dialogue_pointer_units.py',
     'tools/instrument_widescreen_units.py', 'tools/instrument_battle_pointer_units.py',
     'tools/instrument_fastboot_units.py', 'tools/input_source_profiles.py',
-    'tools/instrument_hse_dma_units.py', 'tools/instrument_hse_owner_units.py',
 )
 
 
@@ -279,7 +277,7 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
     labels = labels or _NATIVE_SOURCES.direct_cmake_source('native/at1_texture_labels.cpp') in cmake_source
     system_source = runtime / 'runtime/src/system.cpp'
     labels = labels or (system_source.is_file() and 'at1_texture_labels' in system_source.read_text())
-    bridge_consumer = runtime / 'runtime/src/gs/gpu/hwdraw.cpp'
+    bridge_consumer = runtime / 'runtime/src/render/gpu/hwdraw.cpp'
     system = (ui_text_hooks or labels or _NATIVE_SOURCES.direct_cmake_source('native/at1_system_menu.cpp') in cmake_source
               or (bridge_consumer.is_file() and includes_native_header(bridge_consumer.read_bytes(), 'at1_native_ui_bridge.hpp'))
               or any((runtime / name).exists() or (runtime / name).is_symlink()
@@ -350,7 +348,7 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
                 raise ValueError('native game-data consumer missing: ' + name)
 
     if hd and any(name not in cmake_source for name in
-                  ('runtime/src/gs/gpu/at1_hd_textures.cpp', 'runtime/src/gs/gpu/hwdraw.wgsl')):
+                  ('runtime/src/render/gpu/at1_hd_textures.cpp', 'runtime/src/render/gpu/hwdraw.wgsl')):
         raise ValueError('native HD source absent from runtime CMake consumer')
     return result
 
@@ -513,6 +511,8 @@ def qualify_authored_transition(generated: Path, native: dict, previous: dict, p
             raise ValueError('authored effect asset instrumenter binding drift')
         if hooks.get('glyph_instrumenter') != file_binding(project / 'tools/instrument_glyph_cache_units.py'):
             raise ValueError('authored glyph instrumenter binding drift')
+        if hooks.get('hse_screen_instrumenter') != file_binding(project / 'tools/instrument_hse_screen_writers.py'):
+            raise ValueError('authored HSE screen instrumenter binding drift')
     raw = hooks.get('raw_inputs', {}).get('generated_files', {})
     if {n:b.get('sha256') for n,b in raw.items()} != {n:h for n,h in previous.items() if Path(n).suffix in CPP_SUFFIXES}:
         raise ValueError('authored effect predecessor inventory drift')
@@ -599,6 +599,7 @@ def validate_slice_receipts(generated: Path, runtime: Path, native: dict, projec
         if record['input']['files'] != previous:
             raise ValueError('native slice transform chain drift: texture_label')
         previous = {**record['files'], TEXTURE_LABEL_RECEIPT: digest(path)}
+    previous = qualify_screen_transition(generated,native,previous,project)
     expected = dict(previous)
     for key, hooks in native.items():
         if key.endswith('_hooks') and isinstance(hooks, dict) and 'binding' in hooks:
@@ -640,12 +641,48 @@ def texture_label_source_files(project: Path) -> dict:
 
 
 def valid_texture_label_hooks(record):
-    return record.get('format') == 'at1-texture-label-unit-output-v2' and record.get('hooks') == {
-        '00118B58': 'unit_0006.cpp', '00116690': 'unit_0005.cpp', '00114A04': 'unit_0005.cpp',
-        '001069D0': 'unit_0001.cpp', '001068C0': 'unit_0001.cpp', '00106A90': 'unit_0001.cpp',
-        '00106BF4': 'unit_0001.cpp', '00106320': 'unit_0001.cpp',
-        '00106A4C': 'unit_0001.cpp', '00106BAC': 'unit_0001.cpp',
+    return record.get('format') == 'at1-texture-label-unit-output-v3' and 'hooks' not in record and record.get('source_bindings') == {
+        'caption_draw': 'unit_0005.cpp', 'startup': 'unit_0006.cpp',
     }
+
+
+def qualify_screen_transition(generated: Path, native: dict, previous: dict, project: Path) -> dict:
+    """Authenticate the final source-value transition over the full prior tree."""
+    filename = 'at1-screen-instrumentation.json'
+    path = generated / filename
+    hooks = native.get('screen_hooks')
+    if hooks is None:
+        if native.get('build_profile') == 'at1-native-pc-v1':
+            raise ValueError('native screen source stage is mandatory for the native PC profile')
+        if path.exists() or path.is_symlink():
+            raise ValueError('native screen receipt without producer metadata')
+        return previous
+    script = project / 'tools/instrument_screen_units.py'
+    if not isinstance(hooks, dict) or not path.is_file() or path.is_symlink():
+        raise ValueError('native screen producer missing or invalid')
+    same_binding({k:v for k,v in hooks.get('script',{}).items() if k!='path'}, file_binding(script),
+                 'native screen instrumenter')
+    same_binding({k:v for k,v in hooks.get('receipt',{}).items() if k!='path'}, file_binding(path),
+                 'native screen receipt')
+    spec = importlib.util.spec_from_file_location('_at1_screen_sources', script)
+    helper = importlib.util.module_from_spec(spec)
+    search = sys.path[:]
+    try:
+        sys.path.insert(0,str(script.parent));spec.loader.exec_module(helper)
+    finally:
+        sys.path[:] = search
+    record = json.loads(path.read_text())
+    inputs, outputs = record.get('input',{}).get('files'), record.get('files')
+    if (record.get('format')!='at1-screen-unit-output-v1' or
+            record.get('instrumenter_sha256')!=digest(script) or
+            record.get('input',{}).get('elf_sha256')!=native.get('elf_sha256') or
+            record.get('module_sources')!=helper.module_sources(project) or
+            inputs!=previous or not isinstance(outputs,dict) or set(outputs)!=set(inputs)):
+        raise ValueError('native screen source/ELF/transition binding drift')
+    raw = hooks.get('raw_inputs',{}).get('generated_files',{})
+    if {n:b.get('sha256') for n,b in raw.items()} != {n:h for n,h in inputs.items() if Path(n).suffix in CPP_SUFFIXES}:
+        raise ValueError('native screen raw input receipt drift')
+    return {**outputs,filename:digest(path)}
 
 
 def validate_texture_label_receipt(generated: Path, runtime: Path, native: dict,
@@ -695,7 +732,8 @@ def validate_texture_label_receipt(generated: Path, runtime: Path, native: dict,
     raw = hooks.get('raw_inputs', {}).get('generated_files', {})
     if {n: b.get('sha256') for n, b in raw.items()} != {n: h for n, h in inputs.items() if Path(n).suffix in CPP_SUFFIXES}:
         raise ValueError('texture-label raw input receipt drift')
-    expected_files = {**outputs, TEXTURE_LABEL_RECEIPT: digest(path)}
+    expected_files = qualify_screen_transition(generated,native,
+        {**outputs,TEXTURE_LABEL_RECEIPT:digest(path)},project)
     for key, owner in native.items():
         if key.endswith('_hooks') and isinstance(owner, dict) and 'binding' in owner:
             sidecar = generated / Path(owner['binding']['path']).name
@@ -1243,7 +1281,7 @@ def patch_game_archive(admitted: dict, objects: dict, delta: Path, staged: Path,
 # stage owns generated/, so no partially instrumented executable is produced.
 FMV_PRODUCER_HEADERS = ('runtime/include/at1_fmv_hooks.hpp', 'runtime/include/at1_fmv_frame.hpp')
 NATIVE_API_TRANSFORMS = frozenset(('fastboot', 'pointer', 'dialogue_pointer', 'recipe_pointer',
-                                   'menu_keyboard', 'battle_pointer', 'save_backgrounds'))
+                                   'menu_keyboard', 'battle_pointer', 'save_backgrounds', 'screen'))
 NATIVE_TRANSFORMS = (
     ('text', 'at1-text-instrumentation.json'),
     ('fastboot', 'fastboot-hooks-receipt.json'),
@@ -1264,6 +1302,7 @@ NATIVE_TRANSFORMS = (
     ('audio', 'at1-audio-instrumentation.json'),
     ('authored_effect', 'at1-authored-effect-instrumentation.json'),
     ('texture_label', 'at1-texture-label-instrumentation.json'),
+    ('screen', 'at1-screen-instrumentation.json'),
 )
 
 
@@ -1359,7 +1398,7 @@ def main() -> int:
     entrypoint_files = (
         'native/port_launcher.cpp', 'native/at1_battle_text.hpp',
         'native/at1_player_settings.hpp', 'native/at1_resource_selection.hpp', 'native/at1_utf8.hpp', 'native/at1_named_text.hpp',
-        'upstream/runtime/runtime/src/gs/gpu/at1_dds.hpp', 'upstream/runtime/runtime/src/gs/gpu/at1_dds_file.hpp',
+        'upstream/runtime/runtime/src/render/gpu/at1_dds.hpp', 'upstream/runtime/runtime/src/render/gpu/at1_dds_file.hpp',
     )
     receipt['entrypoint'] = {'format': 'at1-embedded-windows-v1', 'public': 'ArTonelico.exe'}
     receipt['entrypoint_source_files'] = {name: digest(project / name) for name in entrypoint_files}
@@ -1395,6 +1434,7 @@ def main() -> int:
         if mode == 'authored_effect':
             receipt[mode + '_hooks']['asset_instrumenter'] = file_binding(hook_script('effect_asset'))
             receipt[mode + '_hooks']['glyph_instrumenter'] = file_binding(hook_script('glyph_cache'))
+            receipt[mode + '_hooks']['hse_screen_instrumenter'] = file_binding(driver.parent / 'instrument_hse_screen_writers.py')
     if any(n in canonical_sources for n in SLICE_NATIVE_SOURCES):
         receipt['resource_manifest'] = resource_manifest_binding()
     if args.game_cache_patch is not None:

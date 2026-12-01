@@ -6,6 +6,7 @@
 #include <span>
 #include <string>
 
+namespace ps2::screen_source {struct Draw;}
 namespace ps2::at1_text {
 using Tile = std::array<std::uint8_t, 24 * 12>; // low nibble = left pixel
 // Configure once BEFORE cold boot on the EE thread; no hot toggle/savestates.
@@ -35,8 +36,8 @@ void report();
 // False ALWAYS falls through; true ONLY completes glyph leaf before prologue.
 // Fatal checked-heap errors throw and MUST terminate the emulation session.
 bool observe(Cpu &cpu, std::uint32_t guest_pc);
-// 1401E0 may issue one original buffered GIF prefix flush before chrome.
-bool take_dialogue_prefix(const Cpu &cpu);
+// The authenticated native sprite writer publishes the actor tip by value.
+void observe_screen(const Cpu &,screen_source::Draw &);
 Counters counters();
 struct NativeGlyphMetrics { int advance{}, ink_right{}; };
 // Shared exact private-font path; Russian, printable ASCII, ellipsis and №,

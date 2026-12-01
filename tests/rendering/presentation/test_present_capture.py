@@ -30,7 +30,7 @@ class PresentCapture(unittest.TestCase):
         # Keep the live scheduled capture check from the retired packed
         # presentation fixture on the current GPU owner. Substitute only
         # the clock, worker handoff and capture request tracker.
-        gpu=(ROOT/'upstream/runtime/runtime/src/gs/gpu/gpu.cpp').read_text()
+        gpu=(ROOT/'upstream/runtime/runtime/src/render/gpu/gpu.cpp').read_text()
         owner=gpu[gpu.index('bool capture_source_pending() {'):gpu.index('\nnamespace {\nvoid retained_blit_words',gpu.index('bool capture_source_pending() {'))]
         fixture=r'''
 #include <atomic>

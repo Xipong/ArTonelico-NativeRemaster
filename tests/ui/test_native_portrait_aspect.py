@@ -10,7 +10,7 @@ RUNTIME = ROOT / 'upstream/runtime/runtime'
 
 
 def test_portrait_aspect_and_atomic_commit(tmp_path):
-    hw = (RUNTIME / 'src/gs/gpu/hwdraw.cpp').read_text()
+    hw = (RUNTIME / 'src/render/gpu/hwdraw.cpp').read_text()
     parts = hw[hw.index('constexpr std::size_t kNoPortraitField'):hw.index('namespace party_coords')]
     functions = '\n'.join(re.search(p, hw, re.M | re.S)[0] for p in (
         r'^bool scene_portrait_commit\(.*?^\}',
@@ -19,7 +19,7 @@ def test_portrait_aspect_and_atomic_commit(tmp_path):
         r'^bool scene_sprite_destination\(.*?^\}',
     ))
     source = r'''
-#include "at1_hud_packets.hpp"
+#include "at1_hud_source.hpp"
 #include "at1_dialogue_scene.hpp"
 #include "at1_window_ui.hpp"
 #include <bit>
@@ -55,7 +55,7 @@ struct Run {
     std::size_t first_vertex, vertices;
     struct { bool gs_source_over=false; } look{};
 };
-constexpr std::size_t kScenePortraitLimit=at1::hud_packets::capacity/2, kHwSetup=60;
+constexpr std::size_t kScenePortraitLimit=at1::hud_source::capacity/2, kHwSetup=60;
 struct Scene {
     std::size_t cursor=0;
     std::vector<V> vertices;
@@ -71,7 +71,7 @@ void scene_portrait_discard(PortraitDiscard) {
 }
 bool scene_portrait_retained(const PortraitGroup &) { return false; }
 ''' + functions + r'''
-using F=at1::hud_packets::Family;
+using F=at1::hud_source::Family;
 using at1::camera::project_x;
 
 void exercise(float scale,F side,float expected) {
@@ -105,7 +105,7 @@ void exercise(float scale,F side,float expected) {
     }
     const auto display=at1::ui_coordinates::DisplayMetrics{1601,901,1601,901,1};
     at1::window_ui::current_display=display;
-    at1::hud_packets::enabled=true;
+    at1::hud_source::enabled=true;
     for(bool complete:{false,true}) for(bool demand:{false,true}) {
         LV={};
         LV.vertices.resize(12);
@@ -118,7 +118,7 @@ void exercise(float scale,F side,float expected) {
         group.source={};
         group.source.family=side;
         group.source.display=display;
-        group.source.epoch=at1::hud_packets::epoch;
+        group.source.epoch=at1::hud_source::epoch;
         group.source.reserved=4;
         group.source.frame=511;
         group.source.portrait={4,0,1};

@@ -59,7 +59,6 @@ def presentation_scopes(source: str) -> str:
     const auto motion_seal = std::exchange(motion::request,0);
     if (motion_seal) motion::recipe=fake::take_scene(motion_seal,motion::layout);
     const std::uint64_t resident_skipped = 0; // no resident texture work encoded
-    const std::uint64_t hse_submission = 0; // no raster owner in this stand-in
 
     const EncodeFrontierTrace *trace = nullptr; // no encoder-frontier instrumentation in this stand-in
     const std::uint64_t trace_frame = 0;
@@ -74,8 +73,6 @@ def presentation_scopes(source: str) -> str:
     }
 }'''
     source = source.replace(submit, standin, 1)
-    source = source.replace(scope(source, 'void hse_submitted('),
-                            'void hse_submitted(std::uint64_t serial) { if(serial) std::abort(); }', 1)
 
     for marker, body in [
         ('void flush_all() {', '{}'),
@@ -117,11 +114,11 @@ def compile_presentation_fixture(source: str, out: Path, name: str) -> Path:
     if os.environ.get('AT1_GPU_ACK_SANITIZE') == '1':
         flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
     cmd = [*shlex.split(os.environ.get('CXX', 'g++')), *flags,
-           '-I' + str(out), '-I' + str(RUNTIME / 'runtime/src/gs/gpu'),
+           '-I' + str(out), '-I' + str(RUNTIME / 'runtime/src/render/gpu'),
            '-I' + str(RUNTIME / 'runtime/src'), '-I' + str(RUNTIME / 'runtime/include'),
            '-I' + str(RUNTIME / 'engine/include'), '-I' + str(PROJECT / 'native'),
            '-I' + str(WGPU / 'include'), str(PROJECT / 'tests/rendering/presentation/gpu_present_ack_cpu.cpp'),
-           str(RUNTIME / 'runtime/src/gs/gpu/at1_hd_textures.cpp'),
+           str(RUNTIME / 'runtime/src/render/gpu/at1_hd_textures.cpp'),
            str(RUNTIME / 'runtime/src/os.cpp'), str(RUNTIME / 'engine/motion_presenter.cpp'),
            str(RUNTIME / 'engine/scene_motion.cpp'),
            '-o', str(binary)]
@@ -149,7 +146,7 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         if not out:
             raise RuntimeError('Run through scripts/agent-storage: AGENT_OUT_DIR required')
         cls.out = Path(out)
-        source = (RUNTIME / 'runtime/src/gs/gpu/gpu.cpp').read_text()
+        source = (RUNTIME / 'runtime/src/render/gpu/gpu.cpp').read_text()
         cls.scoped = presentation_scopes(source)
         cls.binary = cls.compile(cls.scoped, 'gpu-present-ack')
 

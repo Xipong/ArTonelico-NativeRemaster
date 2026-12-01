@@ -18,12 +18,12 @@ void slow_st32(std::uint32_t, std::uint32_t) { std::abort(); }
 void dispatch(Cpu&, std::uint32_t, std::uint32_t) { std::abort(); }
 void invalidate_window_instances() { std::abort(); }
 bool has_code(std::uint32_t) { return false; }
-namespace gs {
+namespace renderer {
 void reset() {}
 std::uint64_t read_privileged(std::uint32_t) { std::abort(); }
 void write_privileged(std::uint32_t, std::uint64_t) { std::abort(); }
 }
-namespace gif { void reset() {} }
+namespace graphics_sync { void reset() {} }
 namespace vif { void reset() {} }
 namespace vu { void reset() {} }
 namespace dmac { void reset() {} }

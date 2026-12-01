@@ -1,9 +1,9 @@
 // Exact native draw/arena/parameter dispatch; scene admission and flush are recording boundaries.
-#include "gs/gpu/gpu.hpp"
+#include "render/gpu/gpu.hpp"
 #include "at1_native_ui_bridge.hpp"
-#include "gs/gpu/hwdraw.hpp"
-#include "at1_hud_packets.hpp"
-#include "gs/gpu/at1_hd_textures.hpp"
+#include "render/gpu/hwdraw.hpp"
+#include "at1_hud_source.hpp"
+#include "render/gpu/at1_hd_textures.hpp"
 #include "../native_ui_samples.hpp"
 #include <array>
 #include <cstring>
@@ -12,7 +12,7 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
-namespace ps2::gs::gpu {
+namespace ps2::renderer::gpu {
 struct DenseEffectTarget; // outside the extracted slice; Command only carries an empty shared_ptr here
 #include "native_ui_submit_types.inc"
 Mode g_mode = Mode::primary;
@@ -51,12 +51,12 @@ bool resident_ink_stream(const at1::native_ui::Canvas &c,std::vector<std::uint32
 #include "native_ui_submit_functions.inc"
 }
 int main() {
-    using namespace ps2::gs;
-    using namespace ps2::gs::gpu;
+    using namespace ps2::renderer;
+    using namespace ps2::renderer::gpu;
     unsigned checks = 0;
     const auto check = [&](bool ok) { ++checks; if (!ok) throw std::runtime_error("native submission " + std::to_string(checks)); };
     try {
-        State state{}; state.prmodecont = 1;
+        State state{};
         state.ctx[0].frame = 2ull << 16;
         state.ctx[0].native_color=101;state.ctx[0].native_depth=102;
         state.ctx[0].native_width=640;state.ctx[0].native_height=512;

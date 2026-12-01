@@ -1,9 +1,9 @@
 #define PS2_GPU 1
 #include "at1_display_resources.hpp"
+#include "at1_surface_source.hpp"
 #include "at1_tim2_transfer.hpp"
-#include "gs/gpu/gpu.hpp"
-#include "gs/clut_comparators.hpp"
-#include "gs/queue.hpp"
+#include "render/gpu/gpu.hpp"
+#include "render/queue.hpp"
 #include "ps2/state.hpp"
 #include <algorithm>
 #include <array>
@@ -20,23 +20,15 @@ std::uint64_t frame_count(){return 1;}
 namespace kernel {unsigned pictures{};void pace_picture(){++pictures;}}
 namespace hw {unsigned selected_crt_mode=2;unsigned crt_mode(){return selected_crt_mode;}void intc_raise(unsigned){}}
 namespace at1_scene_capture {void reset_battle_hse(){}}
-namespace q38_source {void invalidate(){}}
 }
-namespace ps2::gs {
+namespace ps2::renderer {
 State g_state{};
 std::uint32_t g_setup_generation{};
-std::uint64_t g_pmode{},g_smode1{},g_smode2{},g_srfsh{},g_synch1{},g_synch2{},g_syncv{};
-std::uint64_t g_dispfb[2]{},g_display[2]{},g_extbuf{},g_extdata{},g_extwrite{},g_bgcolor{};
-std::uint64_t g_csr{},g_imr{},g_busdir{},g_siglblid{},g_primitives{},g_writes[128]{};
-std::uint32_t g_finish_pending{},g_finish_queued{};
-std::optional<::at1::display_resources::Turn> g_native_display_control;
-ClutComparators g_clut_comparators;
-bool g_odd_field{};
+std::uint64_t g_primitives{};
+std::optional<::at1::display_resources::Turn> g_native_display_control,g_native_display_render;
+::at1::surface_resources::Lease g_native_surface;
 const char *g_gsseq{};
 bool gpu_on(){return true;}
-bool trace_display(){return false;}
-bool trace_finish(){return false;}
-void raise(unsigned){}
 void soft_reset(){}
 void flush_and_wait(){}
 void vertex(unsigned,unsigned,unsigned,std::uint8_t,bool){std::abort();}
@@ -58,6 +50,8 @@ DisplaySource scanned{};
 std::vector<unsigned> state_order;
 unsigned registry_state=57;
 void publish_display(const ::at1::display_resources::Turn &turn){published=turn;++publications;}
+std::optional<::at1::surface_resources::Turn> surface;
+void publish_surface(const ::at1::surface_resources::Turn &turn){surface=turn;}
 void restore_display(const ::at1::display_resources::Turn *turn) {
     state_order.push_back(3);if(turn)restored=*turn;else restored.reset();
 }
@@ -80,7 +74,7 @@ void image_state(state::Stream &stream) {
 
 namespace {
 using namespace ps2;
-using namespace ps2::gs;
+using namespace ps2::renderer;
 namespace display=::at1::display_resources;
 constexpr display::SurfaceSpec spec{640,448,display::ColorFormat::rgb8,display::DepthFormat::unsigned16};
 constexpr display::Scanout scanout{640,448,true,false};
@@ -91,86 +85,99 @@ constexpr scene_source::PaletteSource palette_b{{image_b.object,1,1},0,256,0,0,
     scene_source::PaletteSource::Order::index8};
 constexpr std::uint64_t tex0=(0x14ull<<20)|(0x220ull<<37)|(2ull<<61);
 
-void display_lines() {
-    // The production register decoder owns visible line counts independently
-    // of native surface capture. Progressive modes retain their full height;
-    // TV modes apply the source's standard and vertical placement.
-    constexpr struct {unsigned mode,smode2,dy,dh,lines;} cases[]{
-        {0x50,0,35,479,480}, {0x50,0,0,479,480},
-        {0x51,3,40,1079,1080}, {0x52,0,24,719,720},
-        {2,0,35,479,214}, {0,0,35,479,214},
-        {2,3,50,447,448}, {3,3,72,511,512},
-    };
-    for(const auto &test:cases) {
-        hw::selected_crt_mode=test.mode;g_options.pal=test.mode==3;
-        const auto display=(std::uint64_t(test.dy)<<12)|(std::uint64_t(test.dh)<<44);
-        assert(display_height(display,test.smode2)==test.lines);
-    }
-    hw::selected_crt_mode=2;g_options.pal=false;
-}
-
 void display_control() {
     g_options.pal=false;
     display::Owner owner;owner.initialize(0xade9c0,1,spec,scanout);
     const auto first=owner.turn(0,{true,0x80112233,0},true);
     assert(valid_native_display(first));
-    g_dispfb[0]=0x12345678;g_display[0]=0x98765432;
     g_state.ctx[0].tex0=37;g_state.ctx[1].alpha=43;g_state.fogcol=53;
     update_native_display_control(first);
-    const auto picture=display_regs();
+    const auto picture=display_picture();
     assert(picture.native_color==first.present_color().value && kernel::pictures==1);
-    assert(picture.dispfb[0]==0x12345678 && picture.display[0]==0x98765432);
+    assert(picture.width==640 && picture.height==448);
     update_native_display_control(first);assert(kernel::pictures==1);
     apply_native_display(first);
     assert(gpu::publications==1 && gpu::published->resources==first.resources);
-    assert(g_state.ctx[0].frame==(140ull|(10ull<<16)|(1ull<<24)));
-    assert(g_state.ctx[1].frame==g_state.ctx[0].frame && g_state.ctx[1].zbuf==(280ull|(10ull<<24)));
-    assert(g_state.ctx[0].xyoffset==0x0000720000006c00ull && g_state.ctx[1].xyoffset==g_state.ctx[0].xyoffset);
-    assert(g_state.ctx[0].test==0x30000 && g_state.ctx[1].test==0x50000);
     assert(g_state.ctx[0].tex0==37 && g_state.ctx[1].alpha==43 && g_state.fogcol==53);
-    assert(g_state.rgbaq==((0x3f800000ull<<32)|0x80112233) && g_state.q==1.f);
-    assert(display_regs().native_color==picture.native_color && kernel::pictures==1);
+    assert(gpu::published->clear.rgba==0x80112233);
+    assert(display_picture().native_color==picture.native_color && kernel::pictures==1);
     const auto second=owner.turn(1,{false,0,0});
     update_native_display_control(second);apply_native_display(second);
     assert(kernel::pictures==2 && second.clear.rgba==first.clear.rgba);
     std::vector<unsigned> pixels;unsigned width{},height{};
-    assert(ps2::gs::display(picture,pixels,width,height));
+    assert(ps2::renderer::display(picture,pixels,width,height));
     assert(gpu::scanned.native_color==first.present_color().value && width==640 && height==448);
     owner.initialize(0xade9c0,1,spec,scanout);
     const auto replacement=owner.turn(1,{true,0x80445566,0},true);
     update_native_display_control(replacement);
-    assert(kernel::pictures==2 && display_regs().native_color!=second.present_color().value);
+    assert(kernel::pictures==2 && display_picture().native_color!=second.present_color().value);
     assert(picture.native_color==first.present_color().value);
-    write_privileged(0x12000090,g_dispfb[1]);
-    assert(!display_regs().native_color && kernel::pictures==2);
+    const DisplayPicture absent{};
+    assert(!ps2::renderer::display(absent,pixels,width,height) && pixels.empty() && !width && !height);
     auto invalid=first;invalid.present_bank=invalid.draw_bank;assert(!valid_native_display(invalid));
 }
 
+void offscreen() {
+    namespace surface=::at1::surface_resources;
+    auto lease=surface::create(0x173820,scene_source::world_epoch.load(),
+        {128,64,display::ColorFormat::rgba5551,display::DepthFormat::unsigned32});
+    const surface::Turn turn{lease,3,{0,0,128,64},{true,0,0},true,false};
+    const auto pictures=kernel::pictures,publications=gpu::publications;
+    apply_native_surface(turn);
+    assert(g_state.ctx[0].native_color==lease->color.value && g_state.ctx[1].native_width==128);
+    assert(g_state.ctx[0].native_height==64 && g_state.ctx[0].frame==(2ull<<24));
+    assert(g_state.ctx[0].zbuf==(1ull<<32) && gpu::surface->resources==lease);
+    assert(kernel::pictures==pictures && gpu::publications==publications);
+    at1_surface_source::select_texture(lease);
+    scene_source::WorldMaterial material;
+    at1_surface_source::material(material,(2ull<<20)|(7ull<<26)|(6ull<<30));
+    apply_world_material(material);
+    assert(g_world_material_bindings[0].surface==lease->color.value &&
+        g_world_material_bindings[0].surface_lease==lease && !g_world_material_bindings[0].image);
+    surface::Turn restore;restore.restore_display=true;
+    apply_native_surface(restore);
+    assert(g_state.ctx[0].native_color==g_native_display_render->draw_color().value &&
+        g_state.ctx[0].native_width==640 && g_state.ctx[0].native_height==448);
+    assert(kernel::pictures==pictures && gpu::publications==publications);
+    at1_surface_source::clear();
+}
+
 void materials() {
-    g_world_material_bindings={};gpu::source_palettes=0;g_clut_comparators={};
-    scene_source::MaterialTail tail;
-    tail.mask=scene_source::material_prim|scene_source::material_tex0;
-    tail.prim=0x156;tail.tex0=tex0;tail.image_source=image_a;tail.palette_source=palette_a;
-    apply_world_tail(tail);
-    assert(gpu::source_palettes==1 && g_clut_comparators.cbp[0]==0x220);
+    g_world_material_bindings={};gpu::source_palettes=0;
+    scene_source::WorldMaterial tail;
+    auto &source=tail.values.contexts[0];
+    source.fields=scene_source::WorldMaterialContext::texture;
+    source.texture_value=tex0&scene_source::material_texture_fields;
+    source.texture_mask=scene_source::material_texture_fields;source.replaces_image=true;
+    tail.image_source=image_a;tail.palette_source=palette_a;
+    apply_world_material(tail);
+    assert(gpu::source_palettes==1);
     scene_source::WorldDraw draw;draw.prim=0x156;draw_world(draw,true);
     assert(gpu::drawn.image_source==image_a && gpu::drawn.palette_source==palette_a);
     scene_source::WorldMaterial material;
-    material.registers={{7,tex0}};material.image_source=image_b;material.palette_source=palette_b;
+    material.values.contexts[1].fields=scene_source::WorldMaterialContext::texture;
+    material.values.contexts[1].texture_value=tex0&scene_source::material_texture_fields;
+    material.values.contexts[1].texture_mask=scene_source::material_texture_fields;
+    material.values.contexts[1].replaces_image=true;material.image_source=image_b;material.palette_source=palette_b;
     apply_world_material(material);
     draw_world(draw,true);assert(gpu::drawn.image_source==image_a);
     draw.prim|=0x200;draw_world(draw,true);
     assert(gpu::drawn.image_source==image_b && gpu::drawn.palette_source==palette_b);
     const auto publications=gpu::source_palettes;
-    write(0x17,tex0^(0x10ull<<37));draw_world(draw,true);
+    scene_source::WorldMaterial change;
+    auto &changed=change.values.contexts[1];
+    changed.fields=scene_source::WorldMaterialContext::texture;changed.texture_mask=scene_source::material_texture_fields;
+    changed.texture_value=tex0^(0x10ull<<37);
+    apply_world_material(change);draw_world(draw,true);
     assert(gpu::drawn.image_source==image_b && !gpu::drawn.palette_source);
-    assert(gpu::source_palettes==publications && g_clut_comparators.cbp[0]==0x230);
-    write(0x17,(tex0&~(63ull<<20))|(0x13ull<<20));draw_world(draw,true);
+    assert(gpu::source_palettes==publications);
+    changed.texture_value=(tex0&~(63ull<<20))|(0x13ull<<20);
+    apply_world_material(change);draw_world(draw,true);
     assert(!gpu::drawn.image_source && !gpu::drawn.palette_source);
     apply_world_material(material);retire_image_binding(image_b.object);
     assert(!g_world_material_bindings[1].image && g_world_material_bindings[0].image==image_a);
     gpu::allow_palette=false;bool rejected=false;
-    try {apply_world_tail(tail);}catch(const std::logic_error&){rejected=true;}
+    try {apply_world_material(tail);}catch(const std::logic_error&){rejected=true;}
     assert(rejected);gpu::allow_palette=true;
     retire_image_binding(0);assert(!g_world_material_bindings[0].image && !g_world_material_bindings[1].image);
 
@@ -182,7 +189,7 @@ void materials() {
     material.image_source=native;material.mip_sources=mips;
     apply_world_material(material);retire_image_binding(0);draw_world(draw,true);
     assert(gpu::drawn.image_source==native && gpu::drawn.mip_sources==mips);
-    scene_source::WorldMaterial mip_write;mip_write.registers={{0x35,0}};
+    scene_source::WorldMaterial mip_write;mip_write.values.contexts[1].fields=scene_source::WorldMaterialContext::first_mips;
     apply_world_material(mip_write);draw_world(draw,true);
     for(unsigned i=0;i<3;++i)assert(!gpu::drawn.mip_sources[i]);
     for(unsigned i=3;i<6;++i)assert(gpu::drawn.mip_sources[i]==mips[i]);
@@ -194,11 +201,11 @@ void saved_state() {
     display::Owner owner;owner.initialize(0xade9c0,41,spec,scanout);
     auto turn=owner.turn(1,{true,0x80817263,0});
     update_native_display_control(turn);apply_native_display(turn);
-    g_world_material_bindings[0]={image_a,palette_a};g_state.ctx[0].tex0=tex0;
+    g_world_material_bindings[0]={image_a,palette_a,{},{},{}};g_state.ctx[0].tex0=tex0;
     const scene_source::ImageSource mip{0xc800000000000201ull,0,0};
     g_world_material_bindings[0].mips[2]=mip;
     gpu::registry_state=57;
-    const auto prior=display_regs();const auto raster=g_state;const auto publications=gpu::publications;
+    const auto prior=display_picture();const auto raster=g_state;const auto publications=gpu::publications;
     state::Writer output;render_state(output);
     g_native_display_control.reset();g_world_material_bindings={};g_state={};
     gpu::registry_state=99;gpu::state_order.clear();scene_source::world_epoch.store(42);
@@ -206,11 +213,11 @@ void saved_state() {
     assert((gpu::state_order==std::vector<unsigned>{2,3,4}));
     assert(gpu::publications==publications && gpu::restored && gpu::registry_state==57);
     assert(gpu::restored->resources->epoch==42 && gpu::restored->present_color()==turn.present_color());
-    assert(display_regs().native_color==prior.native_color);
+    assert(display_picture().native_color==prior.native_color);
     assert(!std::memcmp(&g_state,&raster,sizeof raster));
     assert(g_world_material_bindings[0].image==image_a && g_world_material_bindings[0].palette==palette_a);
     assert(g_world_material_bindings[0].mips[2]==mip);
-    write_privileged(0x12000000,g_pmode);assert(!g_native_display_control);
+    reset_source_surfaces();assert(!g_native_display_control);
     state::Writer inactive;render_state(inactive);
     update_native_display_control(turn);gpu::state_order.clear();
     state::Reader without_display(inactive.out.data(),inactive.out.size());render_state(without_display);
@@ -218,6 +225,6 @@ void saved_state() {
 }
 }
 int main() {
-    display_lines();display_control();materials();saved_state();
-    std::puts("native display: source video modes, immutable scanout IDs, EE pacing, material inheritance, source invalidation and native resource restore passed");
+    display_control();offscreen();materials();saved_state();
+    std::puts("native display: immutable scanout IDs, EE pacing, material inheritance, source-only selection and native resource restore passed");
 }

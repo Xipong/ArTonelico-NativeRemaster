@@ -1,5 +1,5 @@
 // Execute production startup and material lookup with controlled driver failures.
-#include "gs/gpu/hwdraw.hpp"
+#include "render/gpu/hwdraw.hpp"
 #include <at1/hal.h>
 #include <algorithm>
 #include <atomic>
@@ -24,7 +24,7 @@ constexpr std::uint64_t source_frame=0;
 bool includes(std::uint64_t) { return false; }
 void event(const char *,std::uint64_t,std::uint64_t,std::uint64_t,Clock::time_point,Clock::time_point) {}
 }
-namespace ps2::gs::gpu::hw {
+namespace ps2::renderer::gpu::hw {
 namespace memlog {
 At1HalRenderPipeline new_rpipe(At1HalDevice device,const At1HalRenderPipelineDescriptor *desc) {
     return at1HalDeviceCreateRenderPipeline(device,desc);
@@ -37,7 +37,7 @@ constexpr float g_round=.496f;
 }
 }
 namespace {
-using namespace ps2::gs::gpu::hw;
+using namespace ps2::renderer::gpu::hw;
 template<class T,unsigned Id=0> T token() { static int value;return reinterpret_cast<T>(&value); }
 const auto device=token<At1HalDevice>();
 std::mutex driver;

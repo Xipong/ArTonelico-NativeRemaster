@@ -20,11 +20,12 @@ def movie_source(tmp_path_factory):
     sys.path.insert(0,str(ROOT/'tools'))
     import instrument_fmv_units as fmv
     import instrument_glyph_cache_units as glyph
+    import instrument_screen_ui_units as screen
     from instrument_effect_asset_units import body
     units={n:(aot/f'unit_{n}.cpp').read_text() for n in ('0013','0004','0090','0002','0003','0020')}
     data=elf.read_bytes()
     native=fmv.transform_unit(units['0013'].encode(),data).decode()
-    sprite=glyph.instrument_unit('unit_0004.cpp',units['0004'],data)
+    sprite=screen.instrument_unit('unit_0004.cpp',glyph.instrument_unit('unit_0004.cpp',units['0004'],data),data)
     for pc in (0x14cc18,0x14cd70,0x14cf84,0x14d078,0x14d230,0x14d3d0):
         changed=units['0013'].replace(f'L_{pc:08X}:\n',f'L_{pc:08X}:\n    c.budget++;\n',1)
         with pytest.raises(ValueError):
@@ -58,10 +59,10 @@ def movie_source(tmp_path_factory):
     (out/'movie_source.inc').write_text(oracle)
     binary=out/'movie-source'
     result=subprocess.run([*shlex.split(os.environ.get('CXX','clang++')),
-        '-std=c++20','-O1','-g','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
+        '-std=c++20','-O1','-g','-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
         '-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'native'),
-        '-I'+str(ROOT/'upstream/runtime/runtime/src/gs/gpu'),'-I'+str(out),
-        str(Path(__file__).with_name('native_movie_images.cpp')),'-o',str(binary)],
+        '-I'+str(ROOT/'upstream/runtime/runtime/src/render/gpu'),'-I'+str(out),
+        str(Path(__file__).with_name('native_movie_images.cpp')),str(ROOT/'native/at1_widescreen.cpp'),'-o',str(binary)],
         capture_output=True,text=True,timeout=120)
     assert result.returncode==0,result.stdout+result.stderr
     return binary,elf

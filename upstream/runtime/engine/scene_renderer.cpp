@@ -1,6 +1,6 @@
 #include "at1/scene_renderer.hpp"
 #include "at1/material_pipeline.hpp"
-#include "at1/hse_pose_2d.hpp"
+#include "at1/hse_source.hpp"
 #include "at1/texture_resource_manager.hpp"
 #include "../runtime/include/ps2/fpu.hpp"
 
@@ -450,7 +450,7 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
                     (instance->uv16[2]-instance->uv16[0])/4096.f,(instance->uv16[3]-instance->uv16[1])/4096.f};
                 state.tint=draw->material.tint;
                 const auto alpha=static_cast<std::uint8_t>(std::lround(state.tint[3]*128.f));
-                state.tint[3]=hse_pose_2d::part_alpha(alpha,part.flags)/128.f;
+                state.tint[3]=hse_source::part_alpha(alpha,part.flags)/128.f;
                 state.chart={float(clip.x16),float(clip.y16),float(8*clip.width),float(8*clip.height)};
                 state.params={dest.x_scale,0,*z,instance->quantize ? 1.f : 0.f};
                 const auto slot=static_cast<std::uint32_t>(plan.sprites.size());

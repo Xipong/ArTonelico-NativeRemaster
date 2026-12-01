@@ -26,7 +26,7 @@ extern "C" void __wrap_at1HalRenderPassDraw(At1HalRenderPass pass,std::uint32_t 
     __real_at1HalRenderPassDraw(pass,n,instances,first,instance);
 }
 
-namespace ps2::gs::gpu {
+namespace ps2::renderer::gpu {
 namespace {
 void native_draw_join_order() {
     constexpr unsigned draw_w=3200,draw_h=1800, count=32;

@@ -22,7 +22,7 @@ int main(int argc,char **argv) {
     for(int xsign:{-1,1})for(double du:{-32.0,-5.0,5.0,32.0})
     for(int ysign:{-1,1})for(int vsign:{-1,1}) {
         const double x0=100+fraction,x1=x0+xsign*extent,y0=100.25,y1=y0+ysign*7.5;
-        at1::hud_packets::Pair pair;
+        at1::hud_source::Pair pair;
         pair.first.original=xyz(x0,y0);pair.second.original=xyz(x1,y1);
         for(auto *vertex:{&pair.first,&pair.second}) {
             vertex->owner=1;vertex->epoch=1;vertex->frame=1;vertex->display=display;

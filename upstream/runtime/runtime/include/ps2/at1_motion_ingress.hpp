@@ -1,5 +1,5 @@
 #pragma once
-// Opt-in writer/ordered GIF census, independent of live replay validity.
+// Opt-in source writer/ordered queue census, independent of live replay validity.
 #include <array>
 #include <charconv>
 #include <cstdint>
@@ -42,7 +42,7 @@ static_assert(names.size()==std::size_t(Family::count) && steps.size()==std::siz
 // Single thread per owner, including the inline (single-threaded) renderer.
 // Both owners advance on the same queued VBlank, not on the EE's latest
 // frame as seen from a different thread. seal is the actual queued token
-// when it occurred in this GS tick; it is not derived from the tick number.
+// when it occurred in this source tick; it is not derived from the tick number.
 class Census {
     std::array<std::array<unsigned,steps.size()>,names.size()> counters_{};
     std::uint64_t tick_{}, seal_{};
@@ -74,5 +74,5 @@ public:
         tick_=selection.includes(next) ? next : 0;
     }
 };
-inline Census ee, gs;
+inline Census ee, render;
 } // namespace ps2::motion_ingress

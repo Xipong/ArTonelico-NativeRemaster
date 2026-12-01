@@ -287,7 +287,7 @@ std::uint64_t g_ee_dma_done = 0;
 // Most Wanted, issues 96 and 101); masking such an address into main RAM read zeros, took the call for the IOP reset transfer
 // (destination 0) and dropped the command.
 std::uint8_t *ee_ptr(std::uint32_t a,std::size_t bytes) {
-    if ((a >> 14) == (kScratchpadBase >> 14)) return scratch_bytes(a & (kScratchpadSize - 1),bytes);
+    if ((a >> 14) == (kScratchpadBase >> 14)) return g_spr + (a & (kScratchpadSize - 1));
     return g_ram + (a & (kRamSize - 1));
 }
 

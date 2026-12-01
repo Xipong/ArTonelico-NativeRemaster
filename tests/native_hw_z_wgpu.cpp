@@ -2,7 +2,7 @@
 #define AT1_NATIVE_AFAIL_HELPERS
 #include "native_afail_wgpu.cpp"
 
-namespace ps2::gs::gpu {
+namespace ps2::renderer::gpu {
 namespace {
 constexpr unsigned base=0xfffffcu;
 constexpr float off_grid=std::bit_cast<float>(0x3e000001u);
@@ -199,7 +199,7 @@ void run_z(const char *output,bool control,bool z16,bool authored_snapshot) {
 
 int main(int argc,char **argv) try {
     if (argc!=5) throw std::runtime_error("usage: native-hw-z OUTPUT snapshot|attachment 32|16s snapshot|in-place");
-    ps2::gs::gpu::run_z(argv[1],std::string_view(argv[2])=="snapshot",std::string_view(argv[3])=="16s",
+    ps2::renderer::gpu::run_z(argv[1],std::string_view(argv[2])=="snapshot",std::string_view(argv[3])=="16s",
                         std::string_view(argv[4])=="snapshot");
     return 0;
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }

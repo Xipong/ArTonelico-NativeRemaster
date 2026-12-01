@@ -8,7 +8,7 @@
 namespace ps2::at1_glyph_cache {
 inline constexpr unsigned descriptor=0xadeae0,pixels=0xc2ee20;
 // The singleton font cache has its own source identity. Its descriptor retains
-// CPU allocation bookkeeping, but never names a native image or palette.
+// CPU image dimensions and payload pointers, never a physical placement.
 inline constexpr std::uint64_t object=0xc900000000000001ull;
 enum class Author : unsigned { upload, text, record };
 struct Source {unsigned first,bytes,hash;source_memory_revision::Proof proof;};
@@ -59,26 +59,29 @@ inline at1_tim2_transfer::Upload image(bool palette,unsigned address=0) {
 }
 inline void publish(Cpu &c,unsigned display,bool palette,unsigned address) {
     const auto value=image(palette,address);
-    const auto consume=at1_tim2_transfer::submit.load(std::memory_order_acquire);
-    if(!consume || !consume(c,display,value))
+    if(!at1_tim2_transfer::publish(c,display,value))
         throw std::runtime_error("Native glyph publication failed");
     c.r[2].d[0]=0;
 }
-// Preserve the original allocator results and descriptor stores. A failed
-// image allocation keeps its payload pointer but has no initial publication.
+inline void begin(const Cpu &c,bool palette) {
+    require_source();
+    if(ram_address::offset(c.r[5].w[0])!=descriptor)
+        throw std::runtime_error("Native glyph constructor descriptor changed");
+    at1_tim2_transfer::invalidate(object,unsigned(palette));
+}
+// The source bytes already exist in CPU memory. Construction publishes them
+// directly and records only format, extent and sampling policy.
 inline void construct(Cpu &c,bool palette) {
     require_source();
     if(ram_address::offset(c.r[palette?16:17].w[0])!=descriptor)
         throw std::runtime_error("Native glyph constructor descriptor changed");
-    // The source palette author has no failed-allocation branch: a negative
-    // result sign-extends into its SDK format field. It owns no valid image.
-    if(palette && std::int32_t(ld32(descriptor+4))<0)
-        throw std::runtime_error("Native glyph palette allocation failed");
-    if(!palette && std::int32_t(ld32(descriptor))<0) {c.r[2].d[0]=6;return;}
+    if(!palette)st64(descriptor+32,(std::uint64_t(ld16(descriptor+8))<<20)|
+        (std::uint64_t(ld16(descriptor+18))<<26)|(std::uint64_t(ld16(descriptor+20))<<30)|
+        (1ull<<34)|(std::uint64_t(ld16(descriptor+10))<<51));
     publish(c,0,palette,c.r[18].w[0]);
 }
-// The original 10694C call and its continuation precede this publication.
-// It drains readers of the old revision even if the display call yields.
+// Every queued reader owns its immutable image revision. The source refresh
+// publishes the next revision directly in the same native work order.
 inline void refresh(Cpu &c,bool palette) {
     require_source();
     if(palette && ram_address::offset(c.r[17].w[0])!=descriptor)

@@ -14,7 +14,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 RUNTIME = Path('upstream/runtime')
-GPU = RUNTIME / 'runtime/src/gs/gpu'
+GPU = RUNTIME / 'runtime/src/render/gpu'
 SHADERS = {
     'kNativeCanvasShader': 'native_canvas.wgsl',
     'kHwShader': 'hwdraw.wgsl',
@@ -33,7 +33,7 @@ def native_runtime(tmp_path_factory):
     obj = tmp_path_factory.mktemp('native-resource-runtime')
     bound = obj / 'bound'
     test_dir = Path('tests')
-    inputs = [test_dir / 'native_resource_runtime_wgpu.cpp', test_dir / 'native_wgpu_boundaries.cpp', test_dir / 'rendering/materials/native_pabe_pixels.inc']
+    inputs = [test_dir / 'native_resource_runtime_wgpu.cpp', test_dir / 'native_wgpu_boundaries.cpp', test_dir / 'rendering/materials/native_pabe_pixels.inc', test_dir / 'rendering/resources/retail_screen_draw_wire.hpp']
     for directory in (RUNTIME / 'runtime/src', RUNTIME / 'runtime/include', RUNTIME / 'engine', RUNTIME / 'host', Path('native')):
         inputs.extend(p.relative_to(ROOT) for p in (ROOT / directory).rglob('*')
                       if p.suffix in ('.cpp', '.h', '.hpp', '.inc', '.wgsl') and p.is_file())
@@ -47,18 +47,18 @@ def native_runtime(tmp_path_factory):
     print('native runtime source SHA256:', *(f'{name}={hashlib.sha256(snapshot[GPU / name]).hexdigest()}'
           for name in key_sources), flush=True)
 
-    # Compile the actual renderer, GS material owner and GIF consumer together.
+    # Compile the actual renderer and native source material owner together.
     # Only unrelated host/EE scheduling and window boundaries are supplied here.
     shaders = obj / 'shaders.cpp'
     shaders.write_text('\n'.join(f'extern const char {symbol}[]=R"AT1({snapshot[GPU / name].decode()})AT1";'
                                  for symbol, name in SHADERS.items()))
     bounds = obj / 'boundaries.cpp'
-    # gs.cpp below owns the source frame; do not also supply the renderer-only stub.
-    bounds.write_text('#define AT1_NATIVE_WGPU_WITH_GS\n#define AT1_NATIVE_WGPU_WITH_GIF\n' + snapshot[test_dir / 'native_wgpu_boundaries.cpp'].decode()
+    # renderer.cpp below owns the source frame; do not also supply the renderer-only stub.
+    bounds.write_text('#define AT1_NATIVE_WGPU_WITH_GS\n' + snapshot[test_dir / 'native_wgpu_boundaries.cpp'].decode()
                       + '\nnamespace ps2 { unsigned video_options(){return 0;} namespace hitch { double thread_cpu_ms(){return 0;} } }\n')
     engine = bound / RUNTIME / 'engine'
     runtime = bound / RUNTIME / 'runtime'
-    sources = [bound / inputs[0], bounds, shaders, runtime / 'src/gs/gs.cpp', runtime / 'src/gs/gif.cpp',
+    sources = [bound / inputs[0], bounds, shaders, runtime / 'src/render/renderer.cpp', runtime / 'src/graphics_sync.cpp',
                *(bound / GPU / f'{name}.cpp' for name in ('hwdraw', 'at1_hd_textures', 'authored_painter')),
                *(engine / f'{name}.cpp' for name in ('wgpu_scene', 'material_pipeline', 'texture_resource_manager',
                                                      'wgpu_effect', 'scene_renderer', 'hse_geometry', 'scene_motion', 'wgpu_scene_playback', 'motion_presenter'))]
@@ -80,7 +80,7 @@ def native_runtime(tmp_path_factory):
 
 
 @pytest.mark.parametrize('scale', (1, 2))
-@pytest.mark.parametrize('case', ('formats', 'palettes', 'lifetime', 'surfaces', 'checkpoint', 'required-owner', 'pabe'))
+@pytest.mark.parametrize('case', ('formats', 'palettes', 'lifetime', 'surfaces', 'checkpoint', 'required-owner', 'pabe', 'offscreen'))
 def test_native_resource_pixels(native_runtime, tmp_path, scale, case):
     runtime = tmp_path / 'runtime'
     runtime.mkdir(mode=0o700)
@@ -95,15 +95,15 @@ def test_native_resource_pixels(native_runtime, tmp_path, scale, case):
 
 def test_retail_quad_source_material_pixels(native_runtime, wide_stage, tmp_path):
     from ui.test_native_ui_texture_source import run_retail_source_fixture
-    packet = tmp_path / 'retail-quads.bin'
-    run_retail_source_fixture(wide_stage, tmp_path, packet)
+    source_draws = tmp_path / 'retail-quads.bin'
+    run_retail_source_fixture(wide_stage, tmp_path, source_draws)
     runtime = tmp_path / 'runtime'
     runtime.mkdir(mode=0o700)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
     env.update(PS2_GPU_BACKEND='vulkan', AT1_TEST_SOFTWARE_ADAPTER='1', PS2_SCALE='1',
                PS2_GPU_SUBMIT_THREAD='0', PS2_TILE_THREAD='0', XDG_RUNTIME_DIR=str(runtime),
                XDG_CACHE_HOME=str(tmp_path / 'cache'))
-    result = subprocess.run([native_runtime, 'retail-quads', packet], env=env,
+    result = subprocess.run([native_runtime, 'retail-quads', source_draws], env=env,
                             capture_output=True, text=True, timeout=120)
     log = result.stdout + result.stderr
     assert result.returncode == 0 and 'PASS retail-quads' in log and 'Validation Error' not in log, log

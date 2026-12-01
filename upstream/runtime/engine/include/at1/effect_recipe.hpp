@@ -17,7 +17,7 @@ namespace at1::effect_recipe {
 // (a1 selects the band axis), not dispatcher setup/teardown, guest scheduling or permission to
 // skip the call. It reads no live memory and emits no packets.
 namespace model = effect_author;
-constexpr unsigned mode17_slots = 8; // four eight-word arrays in the callee frame
+constexpr unsigned wave_slots = 8; // four eight-word arrays in the callee frame
 
 struct SourceMaterial {
     std::array<std::uint8_t,4> rgba{};
@@ -54,11 +54,9 @@ struct WaveInput {
     std::int8_t count{};
     std::uint64_t flags{};
     std::uint8_t blend{};
-    std::array<Layer,mode17_slots> layers{};
+    std::array<Layer,wave_slots> layers{};
     std::uint32_t mode{17}, subtype{};
 };
-using HorizontalWaveInput = WaveInput;
-using Mode17Input = WaveInput;
 
 namespace detail {
 namespace fp = ps2::fp;
@@ -93,7 +91,7 @@ inline std::optional<WaveInput> read_wave(std::span<const std::uint8_t> effect_b
     in.mode=le<std::uint32_t>(effect_bytes,20);
     in.subtype=le<std::uint32_t>(effect_bytes,24);
     in.count=le<std::int8_t>(effect_bytes,44);
-    if (bounded_layers && in.count>static_cast<int>(mode17_slots)) return {};
+    if (bounded_layers && in.count>static_cast<int>(wave_slots)) return {};
     in.flags=le<std::uint64_t>(effect_bytes,256);
     in.blend=le<std::uint8_t>(effect_bytes,40);
     auto &a=in.actor;
@@ -130,25 +128,12 @@ inline std::optional<WaveInput> read_wave(std::span<const std::uint8_t> effect_b
     return detail::read_wave(effect_bytes,actor_bytes,mode);
 }
 
-inline std::optional<HorizontalWaveInput> read_horizontal_wave(std::span<const std::uint8_t> effect_bytes,
-                                                               std::span<const std::uint8_t> actor_bytes) noexcept {
-    auto input=read_wave(effect_bytes,actor_bytes);
-    return input && horizontal_wave_mode(input->mode,input->subtype) ? input : std::nullopt;
-}
-
-// Retain the established single-mode entry for existing diagnostics.
-inline std::optional<Mode17Input> read_mode17(std::span<const std::uint8_t> effect_bytes,
-                                           std::span<const std::uint8_t> actor_bytes) noexcept {
-    return detail::read_wave(effect_bytes,actor_bytes,17);
-}
-
 struct LayerWave {
     Actor actor;
     std::int32_t phase{}, amplitude{};
     static constexpr std::int32_t half_period=32;
     effect_wave::Axis axis{effect_wave::Axis::horizontal_bands};
 };
-using HorizontalWave = LayerWave;
 struct Generation {
     std::optional<Actor> paint; // present iff this call clears its own surface
     std::vector<LayerWave> waves; // same surface, in holder order
@@ -164,8 +149,6 @@ struct WaveRecipe {
     // The dispatcher has separate 0x17f128/0x17f28c packet/state calls.
     bool dispatcher_bracket{};
 };
-using HorizontalWaveRecipe = WaveRecipe;
-using Mode17Recipe = WaveRecipe;
 
 // scene_output is the caller's byte gp-26616; the normal 0x1db8e0 route
 // sets it before dispatch. It gates the middle consumer, not wrapper strips.
@@ -173,7 +156,7 @@ inline std::optional<WaveRecipe> plan_wave(const WaveInput &in, bool scene_outpu
     using detail::bit;
     const auto route=wave_route(in.mode,in.subtype);
     if (route==WaveRoute::none || !bit(in.flags,8) ||
-        in.count>static_cast<int>(mode17_slots)) return {};
+        in.count>static_cast<int>(wave_slots)) return {};
     WaveRecipe out;
     const auto axis=route==WaveRoute::vertical ? effect_wave::Axis::vertical_bands : effect_wave::Axis::horizontal_bands;
     out.layout=bit(in.flags,9) ? WaveRecipe::SurfaceLayout::half_scale : WaveRecipe::SurfaceLayout::full;
@@ -221,14 +204,6 @@ inline std::optional<WaveRecipe> plan_wave(const WaveInput &in, bool scene_outpu
     }
     if (!wrapper(out.trailing,true)) return {};
     return out;
-}
-
-inline std::optional<HorizontalWaveRecipe> plan_horizontal_wave(const HorizontalWaveInput &in, bool scene_output) {
-    return horizontal_wave_mode(in.mode,in.subtype) ? plan_wave(in,scene_output) : std::nullopt;
-}
-
-inline std::optional<Mode17Recipe> plan_mode17(const Mode17Input &in, bool scene_output) {
-    return in.mode==17 ? plan_horizontal_wave(in,scene_output) : std::nullopt;
 }
 
 struct Source {

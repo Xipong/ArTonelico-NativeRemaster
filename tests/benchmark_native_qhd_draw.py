@@ -23,7 +23,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT.parents[1] / 'toolchains'
 RUNTIME = Path('upstream/runtime')
-GPU = RUNTIME / 'runtime/src/gs/gpu'
+GPU = RUNTIME / 'runtime/src/render/gpu'
 SOURCE_DIRS = (RUNTIME / 'runtime/src', RUNTIME / 'runtime/include', RUNTIME / 'engine',
                RUNTIME / 'host', Path('native'))
 SHADERS = {'kNativeCanvasShader': 'native_canvas.wgsl', 'kHwShader': 'hwdraw.wgsl',

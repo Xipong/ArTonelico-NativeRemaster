@@ -25,7 +25,7 @@ namespace os {
 std::string env(const char *){return {};}
 std::FILE *open(const std::string &,const char *){std::abort();}
 }
-namespace gs {
+namespace renderer {
 std::uint64_t primitives_drawn(){return 0;}
 }
 namespace crash {enum class Thread {Game};void test_poll(Thread){} }

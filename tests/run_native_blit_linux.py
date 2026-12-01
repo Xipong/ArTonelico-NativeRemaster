@@ -141,7 +141,7 @@ def main():
     args = parser.parse_args()
     args.out = args.out.resolve()
     args.out.mkdir(parents=True, exist_ok=True)
-    shader = (ROOT / 'upstream/runtime/runtime/src/gs/gpu/blit.wgsl').read_text()
+    shader = (ROOT / 'upstream/runtime/runtime/src/render/gpu/blit.wgsl').read_text()
     start = shader.index('    if (all(footprint >=')
     end = shader.index('    let n = vec2<i32>', start)
     render = HalBlit(args.out, shader, shader[:start] + shader[end:])

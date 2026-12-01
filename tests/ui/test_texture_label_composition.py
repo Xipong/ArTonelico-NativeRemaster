@@ -14,7 +14,6 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import instrument_texture_label_units as labels
 import instrument_name_text_units as names
 import instrument_widescreen_units as wide
-from caption_fixture_source import native_packet_predecessor
 
 
 @pytest.fixture(scope='module')
@@ -34,26 +33,15 @@ def predecessor():
     return sources, profile, elf.read_bytes()
 
 
-def test_composed_packet_admits_current_inputs_and_refuses_reinstrumentation(predecessor):
+def test_composed_caption_binding_authenticates_current_sources(predecessor):
     sources, profile, elf = predecessor
-    source = sources['unit_0005.cpp']
-    raw = labels.name_list_original(source, elf)
+    raw = labels.name_list_original(sources['unit_0005.cpp'], elf)
     assert labels.sha(raw.encode()) in names.REVIEWED_UNITS
     labels.validate_aot(sources, profile, elf)
-    transformed = labels.instrument_packet(source, elf)
+    already = dict(sources)
+    already[labels.UNIT] = '#include "at1_texture_labels.hpp"\n' + already[labels.UNIT]
     with pytest.raises(ValueError):
-        labels.instrument_packet(transformed, elf)
-    # The current wide/UI leaf API remains compatible, while production adds
-    # the complete ELF-bound name/desktop authentication above.
-    assert labels.instrument_packet(source) == transformed
-
-
-def test_standalone_packet_refuses_reinstrumentation(predecessor):
-    sources, _, elf = predecessor
-    source = native_packet_predecessor(labels.name_list_original(sources['unit_0005.cpp'], elf))
-    transformed = labels.instrument_packet(source)
-    with pytest.raises(ValueError):
-        labels.instrument_packet(transformed)
+        labels.validate_aot(already, profile, elf)
 
 
 @pytest.mark.parametrize('change', ('missing-ui', 'duplicate-ui', 'moved-ui',
@@ -92,56 +80,3 @@ def test_changed_actual_packet_or_owner_is_refused(predecessor, change):
     assert changed != source
     with pytest.raises(ValueError):
         labels.validate_aot(dict(sources, **{'unit_0005.cpp': changed}), profile, elf)
-    with pytest.raises(ValueError):
-        labels.instrument_packet(changed, elf)
-
-
-def test_composed_flush_refuses_reinstrumentation(predecessor):
-    sources, profile, elf = predecessor
-    source = sources['unit_0001.cpp']
-    if 'at1_hse_dma_hooks' not in source:
-        pytest.skip('resource/audio predecessor with the actual HSE DMA producer required')
-    raw = labels.flush_validation_source(source)
-    labels.validate_aot(sources, profile, elf)
-    for before in (raw, source):
-        transformed = labels.instrument_flush(before)
-        with pytest.raises(ValueError):
-            labels.instrument_flush(transformed)
-
-
-@pytest.mark.parametrize('change', ('missing-start', 'duplicate-start', 'moved-start',
-                                  'missing-complete', 'duplicate-complete', 'moved-complete', 'body'))
-def test_changed_actual_hse_flush_is_refused(predecessor, change):
-    sources, profile, elf = predecessor
-    source = sources['unit_0001.cpp']
-    if 'at1_hse_dma_hooks' not in source:
-        pytest.skip('resource/audio predecessor with the actual HSE DMA producer required')
-    start = '    ps2::at1_hse_dma_hooks::flush_begin(c);\n'
-    complete = 'ps2::at1_hse_dma_hooks::flush_complete(c); '
-    assert source.count(start) == source.count(complete) == 1
-    if change == 'missing-start':
-        changed = source.replace(start, '', 1)
-    elif change == 'duplicate-start':
-        changed = source.replace(start, start * 2, 1)
-    elif change == 'moved-start':
-        changed = source.replace('L_0010694C:\n' + start, 'L_0010694C:\n', 1)
-        changed = changed.replace('L_001069D0:\n', 'L_001069D0:\n' + start, 1)
-        assert changed.count(start) == 1
-    elif change == 'missing-complete':
-        changed = source.replace(complete, '', 1)
-    elif change == 'duplicate-complete':
-        changed = source.replace(complete, complete * 2, 1)
-    elif change == 'moved-complete':
-        # Removal recovers the same raw bytes; only exact producer replay can
-        # reject moving completion ahead of the original stack restoration.
-        line = next(line for line in source.splitlines() if complete in line)
-        moved = line.replace(complete, '', 1).replace('set32(c.r[29]', complete + 'set32(c.r[29]', 1)
-        changed = source.replace(line, moved, 1)
-        assert changed.replace(complete, '', 1) == source.replace(complete, '', 1)
-    else:
-        changed = source.replace('L_0010694C:\n', 'L_0010694C:\n    c.budget -= 1;\n', 1)
-    assert changed != source
-    with pytest.raises(ValueError):
-        labels.validate_aot(dict(sources, **{'unit_0001.cpp': changed}), profile, elf)
-    with pytest.raises(ValueError):
-        labels.instrument_flush(changed)

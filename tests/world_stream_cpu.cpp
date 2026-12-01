@@ -8,7 +8,7 @@
 
 namespace {
 namespace transport = at1::scene_transport;
-namespace bus = ps2::gs::queue;
+namespace bus = ps2::renderer::queue;
 using transport::Delivery;
 using transport::Publish;
 using transport::Stamp;

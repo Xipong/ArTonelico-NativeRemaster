@@ -71,17 +71,12 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
             plan(source,elf,profile=PRODUCTION)
         path.write_bytes(clean)
 
-    # Match the HSE lifetime hooks enabled in the real Windows translator.
+    # Compose the native actor owner and its completed source observations.
     dispatch.write_bytes(original)
     hse=source/'unit_0009.cpp'
     body=hse.read_bytes()
-    for label,hook in ((b'00126790',b'append_begin'),(b'00126ABC',b'reject_rotated'),
-                       (b'00126EA0',b'append_complete')):
-        marker=b'\nL_'+label+b':\n'
-        assert body.count(marker)==1
-        body=body.replace(marker,marker+b'    ps2::at1_hse_dma_hooks::'+hook+b'(c);\n',1)
-    marker=b'\nL_00127F08:\n'
-    body=body.replace(marker,marker+b'    ps2::at1_scene_capture::sprite_begin(c);\n',1)
+    marker=b'\nL_00127ABC:\n'
+    body=body.replace(marker,marker+b'    ps2::at1_scene_capture::actor_scene::begin(c);\n',1)
     plain_condition=b'const bool t = c.r[2].d[0] != 0ull;'
 
     def visibility_condition(pc):
@@ -98,9 +93,7 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     body=add_visibility(body,0x127e40)
     projected=source/'unit_000A.cpp'
     projected_body=projected.read_bytes()
-    for label,hook in ((b'0012820C',b'ps2::at1_battle_pointer::notify(c, ps2::at1_battle_pointer::Seam::hse_reserve_a);'),
-                       (b'001285C0',b'ps2::at1_battle_pointer::notify(c, ps2::at1_battle_pointer::Seam::hse_reserve_b);'),
-                       (b'00128728',b'ps2::at1_scene_capture::sprite_end(c);\n    ps2::at1_battle_pointer::notify(c, ps2::at1_battle_pointer::Seam::body_drawn);')):
+    for label,hook in ((b'00128728',b'ps2::at1_scene_capture::actor_scene::finish_part(c);\n    ps2::at1_battle_pointer::notify(c, ps2::at1_battle_pointer::Seam::body_drawn);'),):
         marker=b'\nL_'+label+b':\n'
         assert projected_body.count(marker)==1
         projected_body=projected_body.replace(marker,marker+b'    '+hook+b'\n',1)
@@ -127,11 +120,11 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     with pytest.raises(ValueError,match='projected-HSE AOT body drift'):
         plan(source,elf)
     projected.write_bytes(projected_body)
-    projected.write_bytes(projected_body.replace(b'Seam::hse_reserve_b',b'Seam::hse_reserve_a',1))
+    projected.write_bytes(projected_body.replace(b'Seam::body_drawn',b'Seam::actor_reset',1))
     with pytest.raises(ValueError,match='projected-HSE AOT body drift'):
         plan(source,elf)
     projected.write_bytes(projected_body)
-    hse.write_bytes(body.replace(b'::reject_rotated(c)',b'::append_begin(c)',1))
+    hse.write_bytes(body.replace(b'::actor_scene::begin(c)',b'::actor_scene::submit(c)',1))
     with pytest.raises(ValueError,match='AOT body drift'):
         plan(source,elf)
 

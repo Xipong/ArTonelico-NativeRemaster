@@ -6,7 +6,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 R = ROOT / 'upstream/runtime/runtime'
-G = R / 'src/gs/gpu'
+G = R / 'src/render/gpu'
 
 WORK = Path('/home/xipong/agent-work-main')
 WGPU = Path(os.environ.get('AT1_WGPU_ROOT', WORK / 'toolchains/ps2-native-deps/windows-x64/at1-wgpu-hal'))
@@ -37,7 +37,7 @@ def function(source, signature):
 def painter_sources(obj):
     bounds = obj/'boundaries.cpp'
     existing = (ROOT/'tests/native_wgpu_boundaries.cpp').read_text()
-    bounds.write_text(existing + 'namespace ps2::gs {std::uint32_t g_setup_generation=0;}\nnamespace ps2 { unsigned video_options(){return 0;} namespace hitch { double thread_cpu_ms(){return 0;} } }\n')
+    bounds.write_text(existing + 'namespace ps2::renderer {std::uint32_t g_setup_generation=0;}\nnamespace ps2 { unsigned video_options(){return 0;} namespace hitch { double thread_cpu_ms(){return 0;} } }\n')
     shaders = obj/'shaders.cpp'
     symbols = [('kHwShader','hwdraw.wgsl'), ('kNativeCanvasShader','native_canvas.wgsl'),
                ('kBlitShader','blit.wgsl'), ('kWindowUiShader','window_ui.wgsl')]
