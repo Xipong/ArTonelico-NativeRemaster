@@ -3,6 +3,7 @@
 #include "at1/effect_trig.hpp"
 #include "scene_bank_copy.hpp"
 #include "scene_snapshot_batch.hpp"
+#include "field_clear_high_water.hpp"
 #include "native_depth_sync.hpp"
 #include "native_parameter_arena.hpp"
 #include "native_texture_cache.hpp"
@@ -7975,6 +7976,8 @@ class SceneRenderPass {
     unsigned field_limit() const { return wide_fields_ || fused_waves_ ? wide_field_limit : field_batch_max; }
     static constexpr unsigned first_world_tag=2;
     unsigned next_field_tag_=first_world_tag;
+    field_clear::HighWater field_cleared_;
+    At1HalEncoder field_cleared_encoder_{};
     FieldBatch field_;
     SceneBindings field_inputs_;
     scene_snapshot_batch::AttachmentSnapshot<At1HalEncoder,At1HalTexture> color_snapshot_,exact_snapshot_;
@@ -8242,14 +8245,37 @@ class SceneRenderPass {
             AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT};
         auto depth=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
         const auto meta_offset=field_.metadata.offset;
-        if (!tagged_fields_ || tag==first_world_tag) {
-            // All addresses must be cleared on encoder entry or tag wrap:
-            // a later batch may expose lanes beyond the previous high water.
-            const auto bytes=tagged_fields_ ? field_sample_bytes : admitted_pixels*8;
-            const bool compute=tagged_fields_ && !copy_full_field_clear_ && record_world_field_clear(encoder_);
-            if (!compute) at1HalEncoderClearBuffer(encoder_,g_gpu.field_samples,0,bytes);
+        // Gather packs its samples densely from lane zero, so this group only
+        // reads back the prefix its own shapes admitted. Clearing the growth of
+        // that prefix once per encoder therefore retires every stale lane of an
+        // earlier tag; a smaller later group needs nothing, because its lanes
+        // are either already zero or carry a tag the resolve rejects. The QA
+        // options below keep whole-arena initialization for comparison.
+        // A different encoder never inherits another encoder's cleared prefix.
+        if (encoder_!=field_cleared_encoder_) {
+            field_cleared_.restart();
+            field_cleared_encoder_=encoder_;
+        }
+        if (tagged_fields_ && !copy_full_field_clear_) {
+            if (const auto clear=field_cleared_.admit(admitted_pixels*8)) {
+                at1HalEncoderClearBuffer(encoder_,g_gpu.field_samples,clear.offset,clear.bytes);
+                ++field_clear_calls;
+                field_clear_bytes+=clear.bytes;
+            }
+        } else if (tagged_fields_) {
+            // Previously zeroed lanes may still hold a wrapped tag, so the
+            // whole-arena option clears every address a later batch can expose.
+            const bool compute=record_world_field_clear(encoder_);
+            if (!compute) at1HalEncoderClearBuffer(encoder_,g_gpu.field_samples,0,field_sample_bytes);
             ++field_clear_calls;
             field_compute_clears+=compute;
+            field_clear_bytes+=field_sample_bytes;
+        } else {
+            // Untagged sampling writes tag 1 everywhere, so every address of
+            // this group must be zero on entry.
+            const auto bytes=admitted_pixels*8;
+            at1HalEncoderClearBuffer(encoder_,g_gpu.field_samples,0,bytes);
+            ++field_clear_calls;
             field_clear_bytes+=bytes;
         }
         if (tagged_fields_) next_field_tag_=tag+1;

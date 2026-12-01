@@ -65,6 +65,7 @@ jobs:
             --suite tests/rendering/geometry/test_native_wide_ingress.py \
             --suite tests/ui/test_native_portrait_aspect.py \
             --suite tests/ui/test_native_prompt_source.py --suite tests/ui/test_native_prompt_icons.py \
+            --suite tests/rendering/materials/test_field_clear_high_water.py \
             --suite tests/rendering/textures/test_texture_overrides.py \
             --suite tests/rendering/textures/test_native_image_resources.py \
             --suite tests/rendering/textures/test_native_texture_cache.py \
