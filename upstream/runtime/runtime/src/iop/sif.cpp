@@ -428,14 +428,7 @@ void call(const std::uint8_t *packet) {
     Call c;
     std::memcpy(&c, packet, sizeof c);
     const auto guest = g_guest_servers.find(c.server_data);
-    // A client that bound before this build (a state of version 4 to 6) holds sid ^ kServerXor as its endpoint, also for a server of an
-    // IOP module, and its data went to kRpcRecvAddr (g_data_addr). Such a call is still answered the old way instead of being dropped.
-    const Server *legacy = nullptr;
     if (guest == g_guest_servers.end()) {
-        const auto old = g_servers.find(c.server_data ^ kServerXor);
-        if (old != g_servers.end() && !old->second.hle) legacy = &old->second;
-    }
-    if (guest == g_guest_servers.end() && !legacy) {
         const std::uint32_t sid = c.server_data ^ kServerXor;
         const auto it = g_servers.find(sid);
         if (it == g_servers.end() || !it->second.hle) {
@@ -455,14 +448,10 @@ void call(const std::uint8_t *packet) {
         }
         return;
     }
-    const Server &s = legacy ? *legacy : guest->second;
+    const Server &s = guest->second;
     ++g_ee_calls[s.sid];
     Request request{c, c.send_size, {}};
-    if (s.buf && legacy) {
-        const std::uint32_t size = (c.send_size + 15u) & ~15u;
-        const std::uint32_t from = g_data_addr & (kRamSize - 1);
-        request.data.assign(g_ram + from, g_ram + from + std::min(size, kRamSize - from));
-    } else if (s.buf) {
+    if (s.buf) {
         if (c.send_size > std::numeric_limits<std::uint32_t>::max() - 15u) {
             std::fprintf(stderr, "[sif] reject RPC fn %u: send size 0x%08X overflows alignment\n", c.rpc_number, c.send_size);
             return;
@@ -716,16 +705,13 @@ void def(const char *library, std::uint32_t index, const char *name, std::functi
 // Hands a request to its server: the data into the server's buffer, then the server's function is called with `ret` as its return address.
 void start_request(iop::Cpu &c, iop::kernel::Thread &t, const Request &request, std::uint32_t ret) {
     const std::uint32_t server = request.call.server_data;
-    const Server *found = nullptr;
-    if (const auto endpoint = g_guest_servers.find(server); endpoint != g_guest_servers.end()) found = &endpoint->second;
-    // A call queued in a state of version 4 to 6 has sid ^ kServerXor as its endpoint (see call()).
-    else if (const auto old = g_servers.find(server ^ kServerXor); old != g_servers.end() && !old->second.hle) found = &old->second;
-    if (!found) {
+    const auto endpoint = g_guest_servers.find(server);
+    if (endpoint == g_guest_servers.end()) {
         std::fprintf(stderr, "[sif] queued call %u lost endpoint 0x%08X\n", request.call.rpc_number, server);
         reply_call(request.call);
         return;
     }
-    const Server &s = *found;
+    const Server &s = endpoint->second;
     if (s.buf && !request.data.empty()) {
         iop::watch_copy("RPC data", s.buf, 0, static_cast<std::uint32_t>(request.data.size()), 0);
         std::memcpy(iop::ram_ptr(s.buf), request.data.data(), request.data.size());
