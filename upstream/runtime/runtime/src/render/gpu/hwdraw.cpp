@@ -8337,12 +8337,6 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
             for(paint.first=0;paint.first<draw_count;paint.first+=paint.count)
                 if(!world_pass.record(encoder,attachments,paint))return false;
         if(paint.writes&scene_snapshot_batch::depth)depth.mark_native_depth_write(depth_mask,true);
-        // Prepare the shared GPU-translation variant on the source turn.
-        // Optional interpolation only consumes cached pipelines.
-        if(use==PipelineUse::Draw && path==WorldPath::field) {
-            std::array<At1HalRenderPipeline,4> translation;
-            if(!world_pc_pipelines(node,pc,WorldPath::translation,PipelineUse::Draw,translation))return false;
-        }
         return true;
     }
     // A source rectangle has one depth/sample owner across both triangles.
@@ -8674,9 +8668,18 @@ bool OrderedSceneFrame::prepare_pair(const OrderedSceneFrame &right,At1HalEncode
                 pairs[camera_count++]={before,after};
             }
             if (match.camera_pair<camera_pair_limit && translation_end) {
-                WorldUniform endpoints=(*world)->state;
-                endpoints.translation_end=*translation_end;
-                match.linear_pose=upload_world_parameters(endpoints);
+                // shared_world_pose proved the current native material and
+                // actual linear displacement. Only this pair needs a PSO
+                // for GPU translation. The interior still uses cache-only.
+                const auto &node=**world;
+                std::array<At1HalRenderPipeline,4> translation;
+                if (world_pc_pipelines(node,node.material->pc,WorldPath::translation,PipelineUse::Draw,translation)) {
+                    WorldUniform endpoints=node.state;
+                    endpoints.translation_end=*translation_end;
+                    match.linear_pose=upload_world_parameters(endpoints);
+                }
+                // Failed optional preparation must not hold the left pose.
+                if (!match.linear_pose) match.camera_pair=camera_pair_limit;
             }
         }
         endpoints.push_back(std::move(match));
