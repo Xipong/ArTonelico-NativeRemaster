@@ -49,7 +49,7 @@ int main() {
     page::PageBinding b{};
     b.owner_bytes = 1600; b.wrapper_return_offset = 24; b.wrapper_caller = 0x1230;
     b.global_pointer = 0x30000; b.native_list_caller = 0x4560;
-    b.native_list_resume = 0x7890; b.fade = 0x31000;
+    b.fade = 0x31000;
     b.pc_origin_x = 179;
     const unsigned h = owner + b.owner_bytes, list = h + page::child_text_offset;
     page::write(h, page::magic); page::write(h + 4, owner);
@@ -82,14 +82,15 @@ int main() {
     page::create_child(h,b);page::decorate_child_chrome(h,b,host,0,false);
     const auto before_wide=c;
     const std::vector<std::uint8_t> widgets(ps2::g_ram+list,ps2::g_ram+list+10*48);
-    check(page::draw_native_list(c,b)==1 && submissions==0);
+    check(page::draw_native_list(c,b)==2 && submissions==1);
     check(!std::memcmp(&c,&before_wide,sizeof c));
     check(std::equal(widgets.begin(),widgets.end(),ps2::g_ram+list));
-    c.r[31].d[0]=b.native_list_resume;c.r[4].d[0]=0xbad;
     accept=false;
-    check(page::draw_native_list(c,b)==0 && submissions==1 && c.r[4].d[0]==context);
+    bool refused=false;
+    try{(void)page::draw_native_list(c,b);}catch(const std::runtime_error &){refused=true;}
+    check(refused && submissions==2 && !std::memcmp(&c,&before_wide,sizeof c));
     accept=true;
-    check(page::draw_native_list(c,b)==2 && submissions==2);
+    check(page::draw_native_list(c,b)==2 && submissions==3);
     check(ui::target_x(captured)==179 && ui::target_width(captured)==432);
     check(captured.x==179 && captured.width==432);
     const auto wide=captured;
@@ -114,8 +115,6 @@ int main() {
     submissions=0;
     c=before_wide;host.widescreen=false;page::host_publish(host);
     page::decorate_child_chrome(h,b,host,0,false);
-    check(page::draw_native_list(c, b) == 1 && submissions == 0); // real flush still required
-    c.r[31].d[0] = b.native_list_resume;
     check(page::draw_native_list(c, b) == 2 && submissions == 1);
     check(ui::valid(captured) && captured.x == 179 && captured.y == 56);
     check(captured.width == 432 && captured.height == 268 && captured.raster_scale == 2);
@@ -153,7 +152,9 @@ int main() {
     check(at1::text_renderer::paint(q, 128, old));
     check(std::none_of(old.rgba.begin(), old.rgba.end(), [](auto p) { return p >> 24; }));
     accept = false; c.r[4].d[0] = 0xbad;
-    check(page::draw_native_list(c, b) == 0 && c.r[4].d[0] == context);
+    refused=false;const auto before_refusal=c;
+    try{(void)page::draw_native_list(c,b);}catch(const std::runtime_error &){refused=true;}
+    check(refused && !std::memcmp(&c,&before_refusal,sizeof c));
     page::write<std::uint8_t>(b.fade, 0); accept = true;
     check(page::draw_native_list(c, b) == 2);
     rasterize_capture();

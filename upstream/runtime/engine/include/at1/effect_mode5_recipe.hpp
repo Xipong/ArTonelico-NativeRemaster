@@ -30,17 +30,17 @@ struct Mode5Generation {
 };
 struct Mode5Recipe {
     Mode5Generation leading, trailing;
-    Mode17Recipe::SurfaceLayout layout{};
+    WaveRecipe::SurfaceLayout layout{};
     std::optional<std::uint8_t> publish_middle_alpha;
     bool dispatcher_bracket{};
 };
 
 inline std::optional<Mode5Recipe> plan_mode5(const Mode5Input &in, bool /*scene_output*/) {
     using detail::bit;
-    if (!bit(in.flags,8) || in.count>static_cast<int>(mode17_slots)) return {};
+    if (!bit(in.flags,8) || in.count>static_cast<int>(wave_slots)) return {};
     Mode5Recipe out;
     const bool half=bit(in.flags,9), waves=!bit(in.flags,12) && in.count>0;
-    out.layout=half ? Mode17Recipe::SurfaceLayout::half_scale : Mode17Recipe::SurfaceLayout::full;
+    out.layout=half ? WaveRecipe::SurfaceLayout::half_scale : WaveRecipe::SurfaceLayout::full;
     out.dispatcher_bracket=bit(in.flags,14);
     const auto paint=[&](Actor a) {
         a.x=320; a.y=half ? 224 : 320;

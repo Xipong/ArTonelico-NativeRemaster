@@ -43,12 +43,10 @@ def scope(source: str, marker: str) -> str:
 
 
 def presentation_scopes(source: str) -> str:
-    submit = scope(source, 'void submit(At1HalTextureView present_view, std::uint64_t present_frame, ReadbackCopy readback) {')
+    submit = scope(source, 'void submit(At1HalTextureView present_view, std::uint64_t present_frame) {')
     handover = scope(submit, 'if (async) {')
-    standin = '''void submit(At1HalTextureView present_view, std::uint64_t present_frame, ReadbackCopy readback) {
+    standin = '''void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
     (void)present_frame;
-    const rb::Token profile{};
-    if (readback.source) throw std::runtime_error("unexpected readback in presentation-only fixture");
     post::drain();
     g_live_submissions.admit();
     const bool async = post::enabled() && (!present_view || post::g_present_texture);
@@ -61,7 +59,6 @@ def presentation_scopes(source: str) -> str:
     const auto motion_seal = std::exchange(motion::request,0);
     if (motion_seal) motion::recipe=fake::take_scene(motion_seal,motion::layout);
     const std::uint64_t resident_skipped = 0; // no resident texture work encoded
-    const std::uint64_t hse_submission = 0; // no raster owner in this stand-in
 
     const EncodeFrontierTrace *trace = nullptr; // no encoder-frontier instrumentation in this stand-in
     const std::uint64_t trace_frame = 0;
@@ -76,25 +73,26 @@ def presentation_scopes(source: str) -> str:
     }
 }'''
     source = source.replace(submit, standin, 1)
-    source = source.replace(scope(source, 'void hse_submitted('),
-                            'void hse_submitted(std::uint64_t serial) { if(serial) std::abort(); }', 1)
 
     for marker, body in [
         ('void flush_all() {', '{}'),
         ('bool seal_pc_scene(', '''{
-            (void)src; (void)rect; (void)blit; (void)source_frame; (void)non_movie_source; (void)target_wide; (void)classic_stamp; (void)next_scene_aspect;
-            // Scene resources are consumed only by the recording bodies omitted here.
-            (void)g_scene_group; (void)g_scene_pixels; (void)g_scene_capacity;
+            (void)src; (void)rect; (void)blit; (void)source_frame; (void)non_movie_source; (void)target_wide; (void)next_scene_aspect;
+            ++fake::seal_calls;
+            if(fake::scene_wide) {
+                target_wide=*fake::scene_wide;
+                if(!target_wide){rect=original_output_rect();blit[5]=rect.width;blit[6]=rect.height;}
+            }
             if (fake::stage_scene(source_frame)) return true;
+            g_picture.texture_scene=true;
+            g_scene_texture.group=reinterpret_cast<At1HalBindGroup>(89);
             if (fake::native_texture_without_motion) {
                 g_picture.texture_scene=true; // exact texture seal, no candidate token
                 g_scene_texture.texture.encounter_field=fake::encounter_field;
                 return true;
             }
-            return fake::scene_promoted;
+            return true;
         }'''),
-        ('std::uint32_t display_params(const DisplaySource &src, std::uint32_t scratch_at) {', '{ (void)src; (void)scratch_at; return 0; }'),
-        ('void push_display(const DisplaySource &src, std::uint32_t param) {', '{ (void)src; (void)param; ++fake::display_calls; }'),
     ]:
         original = scope(source, marker)
         source = source.replace(original, original[:original.index('{')] + body, 1)
@@ -115,12 +113,12 @@ def compile_presentation_fixture(source: str, out: Path, name: str) -> Path:
              '-Wno-missing-field-initializers', '-pthread']
     if os.environ.get('AT1_GPU_ACK_SANITIZE') == '1':
         flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
-    cmd = [*shlex.split(os.environ.get('CXX', 'clang++')), *flags,
-           '-I' + str(out), '-I' + str(RUNTIME / 'runtime/src/gs/gpu'),
+    cmd = [*shlex.split(os.environ.get('CXX', 'g++')), *flags,
+           '-I' + str(out), '-I' + str(RUNTIME / 'runtime/src/render/gpu'),
            '-I' + str(RUNTIME / 'runtime/src'), '-I' + str(RUNTIME / 'runtime/include'),
            '-I' + str(RUNTIME / 'engine/include'), '-I' + str(PROJECT / 'native'),
            '-I' + str(WGPU / 'include'), str(PROJECT / 'tests/rendering/presentation/gpu_present_ack_cpu.cpp'),
-           str(RUNTIME / 'runtime/src/gs/gpu/at1_hd_textures.cpp'),
+           str(RUNTIME / 'runtime/src/render/gpu/at1_hd_textures.cpp'),
            str(RUNTIME / 'runtime/src/os.cpp'), str(RUNTIME / 'engine/motion_presenter.cpp'),
            str(RUNTIME / 'engine/scene_motion.cpp'),
            '-o', str(binary)]
@@ -148,7 +146,7 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         if not out:
             raise RuntimeError('Run through scripts/agent-storage: AGENT_OUT_DIR required')
         cls.out = Path(out)
-        source = (RUNTIME / 'runtime/src/gs/gpu/gpu.cpp').read_text()
+        source = (RUNTIME / 'runtime/src/render/gpu/gpu.cpp').read_text()
         cls.scoped = presentation_scopes(source)
         cls.binary = cls.compile(cls.scoped, 'gpu-present-ack')
 
@@ -297,12 +295,12 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn('retained visibility: source, retry, redraw and idle grace PASS', proc.stdout)
 
-    def test_field_history_requires_adjacent_actual_fields(self):
+    def test_source_retention_handles_duplicate_skipped_and_rewound_frames(self):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):
-                proc = self.run_case(self.binary, mode, 'field-history')
+                proc = self.run_case(self.binary, mode, 'source-history')
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertIn('field history: duplicate, skipped, rewind, progressive and reset PASS', proc.stdout)
+                self.assertIn('source retention: duplicate, skipped, rewind, progressive and reset PASS', proc.stdout)
 
     def test_parallel_finish_retires_one_complete_ordered_ticket(self):
         result = run_presentation_case(self.binary, 0, 'parallel-finish')

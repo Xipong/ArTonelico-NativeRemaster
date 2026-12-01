@@ -1,85 +1,64 @@
-// Actual typed GPU admission, swizzle tables and material shadow. Only the
-// final Canvas commit is recorded; shader readback has a separate WGPU gate.
+// Actual typed admission and composition from the command's owned atlas.
+// Record the final Canvas commit; shader readback has a separate WGPU gate.
 #include "gpu.hpp"
 #include "at1_native_ui_bridge.hpp"
 #include "at1_battle_glyphs.hpp"
 #include "at1_battle_text.hpp"
-#include "at1_hd_textures.hpp"
-#include "at1_hud_packets.hpp"
+#include "at1_hud_source.hpp"
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
 
-namespace ps2::gs {
-State g_state{};
-#include "hud_gs_tables.inc"
-}
-namespace ps2::gs::gpu {
-std::vector<std::uint32_t> g_swizzle;
-#include "hud_address_helpers.inc"
-at1::hd::Consumer g_battle_probe(hd_locate);
+namespace ps2::renderer::gpu {
 namespace battle_numbers=at1::battle_numbers;
 unsigned commits=0;
 bool accepting=true;
 at1::native_ui::Canvas owned;
 State committed_state{};
+native_ui_bridge::Target committed_target{};
 std::uint64_t frame_count(){return 41;}
 bool trace_number(std::uint64_t){return false;}
 const at1::battle_text::Formats &battle_number_formats(){static const at1::battle_text::Formats f{};return f;}
-unsigned g_clut_slot=1;
-struct {bool active=false;}g_image;
-struct {
-    std::vector<unsigned> prims;
-    unsigned fbp=0,fbw=10,fpsm=PSMCT24,zbp=0,zpsm=PSMZ32;
-    int minx=0,miny=0,maxx=639,maxy=447;
-    bool zwrite=false;
-}g_batch;
 #include "number_helpers.inc"
 bool draw_native_ui(const State &s,const at1::native_ui::Canvas &c,const char **reason) {
     native_ui_bridge::Target target;
     if(!accepting){if(reason)*reason="controlled-commit-refusal";return false;}
     if(!native_ui_bridge::admit(s,c,target,reason))return false;
-    ++commits;owned=c;committed_state=s;return true;
+    ++commits;owned=c;committed_state=s;committed_target=target;return true;
 }
 #include "number_consumer.inc"
 }
 
 namespace fixture {
-using namespace ps2::gs;
-using namespace ps2::gs::gpu;
+using namespace ps2::renderer;
+using namespace ps2::renderer::gpu;
 namespace n=at1::battle_numbers;
 unsigned checks=0;
 void check(bool ok,const char *why){++checks;if(!ok)throw std::runtime_error(why);}
-constexpr unsigned bp=8192,cbp=12288;
 std::uint64_t texture(unsigned psm=PSMT8,unsigned cld=1) {
-    return bp|(4ull<<14)|(std::uint64_t(psm)<<20)|(8ull<<26)|(7ull<<30)|(1ull<<34)|
-        (std::uint64_t(cbp)<<37)|(std::uint64_t(cld)<<61);
+    return (4ull<<14)|(std::uint64_t(psm)<<20)|(8ull<<26)|(7ull<<30)|(1ull<<34)|
+        (std::uint64_t(cld)<<61);
 }
-std::shared_ptr<at1::resources::SourceCatalog> source() {
+std::uint32_t palette_color(unsigned index,unsigned revision=0) {
+    return 0x323232u|((1+(index*13+revision*29)%128)<<24);
+}
+std::uint32_t atlas_pixel(unsigned x,unsigned y,unsigned revision=0) {
+    const unsigned i=((y*256+x)*17+y*7)&255u;
+    return palette_color((i&~24u)|((i&8u)<<1)|((i&16u)>>1),revision);
+}
+std::shared_ptr<at1::resources::SourceCatalog> source(unsigned revision=0) {
     std::vector<std::uint8_t> tim2(64+256*128+1024);
     const auto put=[&](unsigned at,std::uint64_t word,unsigned bytes){for(unsigned i=0;i<bytes;++i)tim2[at+i]=std::uint8_t(word>>(8*i));};
     std::memcpy(tim2.data(),"TIM2",4);tim2[4]=4;put(6,1,2);
     put(16,tim2.size()-16,4);put(20,1024,4);put(24,256*128,4);put(28,48,2);put(30,256,2);
     tim2[33]=1;tim2[34]=3;tim2[35]=5;put(36,256,2);put(38,128,2);put(40,texture(),8);
     for(unsigned i=0;i<256*128;++i)tim2[64+i]=std::uint8_t(i*17+i/256*7);
-    for(unsigned i=0;i<256;++i)put(64+256*128+i*4,0x80323232,4);
+    for(unsigned i=0;i<256;++i)put(64+256*128+i*4,palette_color(i,revision),4);
     auto result=std::make_shared<at1::resources::SourceCatalog>();
     at1::resources::SourceAsset asset;
     asset.asset_id="typed-number-fixture";asset.container="fpack/battle.fp";
     asset.original_name="res/TIM/battle/AT_BATTLE.tm2.lzr";asset.tim2=std::move(tim2);
     result->assets.push_back(std::move(asset));return result;
-}
-void upload(unsigned psm,unsigned block,unsigned width,unsigned height,std::span<const std::uint8_t> bytes) {
-    const auto bpp=psm==PSMCT32?32u:8u;
-    const std::uint32_t record[11]{block,psm==PSMCT32?1u:4u,psm,0,0,width,0,width*height,0,0,bpp};
-    g_battle_probe.upload(record,bytes);
-}
-void bind_source(const std::shared_ptr<const at1::resources::SourceCatalog> &owner,unsigned psm=PSMT8) {
-    g_battle_probe.bind_sources(owner);g_battle_probe.reset();
-    const auto atlas=at1::battle_glyphs::find_atlas(*owner);check(bool(atlas),"fixture atlas");
-    upload(psm,bp,256,128,atlas->indices);upload(PSMCT32,cbp,16,16,atlas->palette);
-    const std::uint32_t record[10]{0,1,cbp,PSMCT32,0,0,1,1,0,0};
-    g_battle_probe.palette_load(record);
 }
 n::Sprite sprite(n::Glyph g,int x,int y) {
     const auto uv=[](unsigned u,unsigned v){return std::uint64_t(u*16+8)|(std::uint64_t(v*16+8)<<16);};
@@ -105,8 +84,9 @@ n::Draw draw(std::shared_ptr<const at1::resources::SourceCatalog> owner,bool bur
     return result;
 }
 State state() {
-    State s{};s.prmodecont=1;s.colclamp=1;
+    State s{};s.colclamp=1;
     auto &c=s.ctx[0];c.frame=10ull<<16|1ull<<24;c.xyoffset=1728*16ull|(1824*16ull<<32);
+    c.native_color=0xbadc001;c.native_depth=0xbadd001;c.native_width=640;c.native_height=448;
     c.scissor=639ull<<16|447ull<<48;c.alpha=0x44;c.zbuf=1ull<<32;c.test=0x30000;
     return s;
 }
@@ -114,19 +94,18 @@ State state() {
 
 int main() try {
     using namespace fixture;
-    build_tables();swizzle_tables(g_swizzle);
-    at1::hud_packets::enabled=true;at1::hud_packets::epoch=7;
-    auto catalog=source();bind_source(catalog);auto good=draw(catalog);auto s=state();
+    at1::hud_source::enabled=true;at1::hud_source::epoch=7;
+    auto catalog=source();auto good=draw(catalog);auto s=state();
     check(battle_numbers_bridge::valid(good),"typed source contract");
     const auto refusal=[&](const n::Draw &d,const State &st) {
         const auto calls=commits;
-        const auto probe=g_battle_probe.palette_observation();
+        const auto pixels=owned.rgba;
         const auto before=st;
         const char *why=nullptr;
         check(!draw_battle_numbers(st,d,&why),"invalid native draw accepted");
         check(why!=nullptr,"refusal without reason");
         check(commits==calls,"refusal committed canvas");
-        check(probe==g_battle_probe.palette_observation(),"refusal changed source or palette");
+        check(pixels==owned.rgba,"refusal changed accepted canvas");
         check(!std::memcmp(&before,&st,sizeof st),"refusal changed GS state");
     };
     const auto reject_draw=[&](auto change){auto bad=good;change(bad);refusal(bad,s);};
@@ -146,24 +125,47 @@ int main() try {
     reject_state([](auto &v){v.dthe=1;});reject_state([](auto &v){v.colclamp=0;});
     reject_state([](auto &v){v.ctx[0].clamp=1;});reject_state([](auto &v){v.ctx[0].tex1=0x20;});
     reject_state([](auto &v){v.ctx[0].frame^=1ull<<24;});reject_state([](auto &v){v.ctx[0].zbuf=0;});
-    g_image.active=true;refusal(good,s);g_image.active=false;
-    g_batch.prims={1};g_batch.fbp=bp;g_batch.fbw=4;g_batch.maxx=255;g_batch.maxy=127;
-    refusal(good,s);
-    g_batch.fbp=0;g_batch.zbp=bp;g_batch.zwrite=true;
-    refusal(good,s);g_batch.prims.clear();g_batch.zwrite=false;
-    auto alias=s;alias.ctx[0].frame|=cbp/32-11;
-    refusal(good,alias); // the native canvas would overwrite its future CLUT
-    alias=s;alias.ctx[0].frame|=bp/32-11;
-    refusal(good,alias); // the native canvas would overwrite later run indices
+    reject_state([](auto &v){v.ctx[0].native_color=0;});
+    reject_state([](auto &v){v.ctx[0].native_width=0;});
+    reject_state([](auto &v){v.ctx[0].native_height=0;});
+    reject_state([](auto &v){v.ctx[0].native_width=180;});
+    reject_state([](auto &v){v.ctx[0].native_height=53;});
+    at1::hud_source::Pair pending{};
+    at1::hud_source::active=&pending;refusal(good,s);at1::hud_source::active=nullptr;
+    const auto reject_source=[&](auto change) {
+        auto invalid=source();change(*invalid);
+        auto bad=draw(invalid);refusal(bad,s);
+    };
+    reject_source([](auto &v){v.assets[0].asset_id.clear();});
+    reject_source([](auto &v){v.assets[0].container="another-package";});
+    reject_source([](auto &v){v.assets[0].tim2.resize(63);});
+    reject_source([](auto &v){v.assets[0].tim2.back()=129;});
+    reject_source([](auto &v){v.assets.push_back(v.assets[0]);});
     accepting=false;refusal(good,s);accepting=true;
     check(draw_battle_numbers(s,good),"valid native HP/MP refused");
     check(owned.x==100 && owned.y==40 && owned.width==81 && owned.height==14,"native HP/MP geometry");
-    check(owned.rgba.size()==81*14 && owned.textured_state && !owned.wide_origin,"owned numeric canvas");
-    check(owned.texture_tail.rgbaq==0xffffffff80808080ull,"opaque numeric RGBAQ sign extension");
+    check(owned.rgba.size()==81*14 && bool(owned.source_paint) && !owned.wide_origin,"owned numeric canvas");
+    check(committed_target.color_resource==s.ctx[0].native_color &&
+          committed_target.depth_resource==s.ctx[0].native_depth &&
+          committed_target.width==640 && committed_target.height==448,"explicit native surface owner");
+    // Independent atlas coordinates for 1926/2617, including the empty cell,
+    // slash's last scanline and its one-cell overlap with the maximum.
+    check(owned.rgba[0]==atlas_pixel(192,58) && owned.rgba[10]==atlas_pixel(202,71) &&
+          owned.rgba[19]==atlas_pixel(202,58) && owned.rgba[28]==atlas_pixel(238,58),"current digits use owned atlas");
+    check(owned.rgba[36]==0 && owned.rgba[13*81]==0 &&
+          owned.rgba[13*81+37]==atlas_pixel(210,84),"stat padding and slash baseline");
+    const auto slash_alpha=atlas_pixel(218,71)>>24, maximum_alpha=atlas_pixel(201,58)>>24;
+    const auto overlap_alpha=slash_alpha+maximum_alpha-(slash_alpha*maximum_alpha+64)/128;
+    check(owned.rgba[45]==(0x323232u|(overlap_alpha<<24)),"slash and maximum coverage overlap");
+    check(owned.rgba[46]==atlas_pixel(202,58) && owned.rgba[54]==atlas_pixel(237,58) &&
+          owned.rgba[63]==atlas_pixel(192,58) && owned.rgba[72]==atlas_pixel(183,71),"maximum digits use owned atlas");
+    const auto original_pixels=owned.rgba;
+    check(owned.source_paint->opacity==128,"opaque numeric source opacity");
     auto faded=good;
     for(auto &run:faded.runs)run.rgbaq=run.numeric?0x60808080ull:0x3f80000060808080ull;
-    check(draw_battle_numbers(s,faded) && owned.texture_tail.rgbaq==0x60808080ull,"faded numeric RGBAQ upper half");
+    check(draw_battle_numbers(s,faded) && owned.source_paint->opacity==96,"faded numeric source opacity");
     check(std::all_of(owned.rgba.begin(),owned.rgba.end(),[](auto p){return (p>>24)<=96;}),"native fade opacity changed");
+    check(owned.rgba[0]==((original_pixels[0]&0xffffffu)|(((original_pixels[0]>>24)*96/128)<<24)),"native fade sample");
     faded.runs[0].rgbaq|=0xffffffff00000000ull;
     refusal(faded,s);
     auto malformed=owned;malformed.wide_origin=std::array{0,0};malformed.width=0x80000000u;
@@ -173,28 +175,28 @@ int main() try {
     auto burst=draw(catalog,true);refusal(burst,different_alpha);
     check(draw_battle_numbers(s,burst),"valid Burst refused");
     check(owned.x==485 && owned.y==156 && owned.wide_origin==std::optional(std::array{531,151}),"canonical/native origin separation");
+    check(owned.width==98 && owned.height==22 && owned.rgba[0]==atlas_pixel(38,0) &&
+          owned.rgba[19]==atlas_pixel(95,0) && owned.rgba[76]==0 &&
+          owned.rgba[77]==atlas_pixel(190,0),"Burst digits and percentage use owned atlas");
     ++burst.row.placement.epoch;
     check(draw_battle_numbers(s,burst) && !owned.wide_origin,"stale placement moved native scene");
     burst=draw(catalog,true);burst.wide=false;
     check(draw_battle_numbers(s,burst) && !owned.wide_origin,"classic source moved wide scene");
-    // CLD=1 compares the prospective palette, not the currently latched copy.
-    const auto atlas=*at1::battle_glyphs::find_atlas(*catalog);
-    auto changed=std::vector<std::uint8_t>(atlas.palette.begin(),atlas.palette.end());changed[0]^=1;
-    upload(PSMCT32,cbp,16,16,changed);refusal(good,s);
-    auto latched=good;for(auto &r:latched.runs)r.tex0&=~(7ull<<61);
-    check(draw_battle_numbers(s,latched),"CLD=0 ignored its latched palette");
-    upload(PSMCT32,cbp,16,16,atlas.palette);
-    auto indices=std::vector<std::uint8_t>(atlas.indices.begin(),atlas.indices.end());indices.back()^=1;
-    upload(PSMT8,bp,256,128,indices);refusal(good,s);
-    upload(PSMT8,bp,256,128,atlas.indices);
-    const auto last=hd_locate(PSMT8,bp,4,255,127);
-    g_battle_probe.invalidate(last.word*4,last.word*4+4);refusal(good,s);
-    bind_source(catalog,PSMT8H);auto high=draw(catalog,false,PSMT8H);
+    auto replacement=source(1);auto revised=draw(replacement);
+    check(draw_battle_numbers(s,revised) && owned.rgba!=original_pixels &&
+          owned.rgba[0]==atlas_pixel(192,58,1),"new command owns its changed palette");
+    const auto accepted=owned;
+    check(draw_battle_numbers(s,good) && owned.rgba==original_pixels,"original command retains its palette");
+    check(accepted.rgba[0]==atlas_pixel(192,58,1),"accepted canvas changed with later owner");
+    auto retained=good;for(auto &r:retained.runs)r.tex0&=~(7ull<<61);
+    check(draw_battle_numbers(s,retained) && owned.rgba==original_pixels,"source control bits changed owned pixels");
+    auto high=draw(catalog,false,PSMT8H);
     check(draw_battle_numbers(s,high),"T8H typed source refused");
+    check(owned.rgba==original_pixels,"typed T8H changed owned atlas pixels");
     const auto pixels=owned.rgba;
     std::weak_ptr<const at1::resources::SourceCatalog> lifetime=catalog;
-    g_battle_probe.bind_sources(nullptr);high.owner.reset();good.owner.reset();
-    latched.owner.reset();burst.owner.reset();faded.owner.reset();catalog.reset();
+    high.owner.reset();good.owner.reset();
+    retained.owner.reset();burst.owner.reset();faded.owner.reset();catalog.reset();
     check(lifetime.expired() && owned.rgba==pixels,"accepted canvas retained borrowed source bytes");
     std::cout<<"{\"checks\":"<<checks<<",\"game_launched\":false}\n";
     return 0;

@@ -4,7 +4,7 @@ import os, subprocess
 
 def test_production_rt_trace_budget(tmp_path):
     root=Path(__file__).resolve().parents[3]
-    gpu=(root/'upstream/runtime/runtime/src/gs/gpu/gpu.cpp').read_text()
+    gpu=(root/'upstream/runtime/runtime/src/render/gpu/gpu.cpp').read_text()
     start=gpu.index('namespace rt_trace {')
     end=gpu.index('// end rt_trace',start)
     src=tmp_path/'test.cpp'

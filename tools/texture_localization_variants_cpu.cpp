@@ -1,14 +1,10 @@
 // Authoring-only witness: original TIM2 indices/CLUT -> production native key.
-// Includes the existing CPU CAPI harness; never linked into the game.
-#define main upload_fixture_main
-#include "gpu_upload_batch_cpu.cpp"
-#undef main
-#include "at1_hd_textures.hpp"
+// Publishes immutable source resources; never linked into the game.
+#include "native_hd_fixture.hpp"
 #include <fstream>
 #include <iostream>
 int main(int argc, char **argv) {
-    using namespace fake;
-    using namespace ps2::gs::gpu;
+    using namespace hdtest;
     try {
         check(argc == 4 || (argc == 5 && std::string(argv[4]) == "--locale"),
               "TIM2, target PSM (hex), texture directory [--locale] required");
@@ -32,25 +28,19 @@ int main(int argc, char **argv) {
         const unsigned psm=std::stoul(argv[2], &end, 16);
         check(end == std::string(argv[2]).size() && (eight ? (psm == PSMT8 || psm == PSMT8H) :
               (psm == PSMT4 || psm == PSMT4HL || psm == PSMT4HH)), "target must preserve source indexed family");
-        // Only AFTER validating the original header, change the storage format.
-        // Feed identical packed source indices to the native writer, not a hash
-        // alias or a renamed key suffix. A zero header TBW leaves placement
-        // to the loader, just like TBP/CBP. Give our private full-level upload
-        // a pitch that covers all columns; use it on both write and read.
-        const unsigned bp=256, cbp=4096;
-        const unsigned header_bw=(tex0 >> 14) & 63;
-        const unsigned bw=header_bw ? header_bw : (w+63)/64;
-        tex0=(tex0 & ~((1ull << 26)-1) & ~(16383ull << 37)) | bp |
-             (std::uint64_t(bw) << 14) | (std::uint64_t(psm) << 20) | (std::uint64_t(cbp) << 37);
-        fake::init();
-        g_hd.configure("", argv[3]);
-        std::vector<std::uint8_t> raw(b.begin()+16+hs, b.begin()+16+hs+ims);
-        std::vector<std::uint8_t> pal(b.begin()+16+hs+ims, b.end());
-        feed(state(psm, bp, bw, 0, 0, w, h), raw, true);
-        feed(state(PSMCT32, cbp, 1, 0, 0, eight ? 16 : 8, eight ? 16 : 2), pal, true);
-        load_clut(tex0, 0); finish();
-        at1::hd::Request req; req.tex0=tex0; req.texa=0x8000000080ull; req.clamp=0; req.slot=g_clut_slot;
-        std::string key; auto im=g_hd.lookup(req, &key);
+        // Validate the source header before choosing an equivalent indexed
+        // sample representation. No physical placement participates in it.
+        tex0=(tex0&~(63ull<<20))|(std::uint64_t(psm)<<20);
+        at1::hd::Consumer consumer;owned::Registry registry;consumer.configure("",argv[3]);
+        const Bytes raw(b.begin()+16+hs,b.begin()+16+hs+ims);
+        const Bytes pal(b.begin()+16+hs+ims,b.end());
+        at1::hd::Request req{tex0,0x8000000080ull,0,false};
+        auto texture=image(registry,req,raw);
+        const auto palette_source=registry.upload({1,1,0},{eight?16u:8u,eight?16u:2u,PSMCT32},pal);
+        check(bool(palette_source),"TIM2 palette publication failed");
+        texture.palette=registry.load_palette({},*palette_source,{0,colors,0,0,
+            eight?owned::PaletteOrder::csm1_8:owned::PaletteOrder::csm1_4});
+        std::string key; auto im=consumer.lookup_native(req,texture,&key);
         check(!key.empty(), "actual native source key is empty");
         std::cout << "SOURCE_UPLOAD_KEY " << key << " indexed_match=" << bool(im) << " source=" << w << 'x' << h << '\n';
         if (locale) {

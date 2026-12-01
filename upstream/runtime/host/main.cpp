@@ -26,7 +26,7 @@
 // Private diagnostic close; no AOT/public header dependency.
 namespace ps2::at1_desktop_pointer {void finish_diagnostics();}
 #ifdef PS2_GPU
-namespace ps2::gs::at1_fmv {void prepare_subtitle_source() noexcept;}
+namespace ps2::renderer::at1_fmv {void prepare_subtitle_source() noexcept;}
 #endif
 
 #include "big_stack_thread.hpp"
@@ -764,7 +764,7 @@ static int run_game(int argc, char **argv) {
     boot_mark("mount-ready");
 #ifdef PS2_GPU
     // Verify optional subtitle sources against the held mount before the first EE dispatch.
-    ps2::gs::at1_fmv::prepare_subtitle_source();
+    ps2::renderer::at1_fmv::prepare_subtitle_source();
 #endif
     // The image can be on another drive, and a portable runner need not be in the build tree. --game-dir names the folder
     // port.sh made independently of both paths. Otherwise keep looking around the ELF, then beside the image, as before.
@@ -1013,8 +1013,7 @@ static int run_game(int argc, char **argv) {
             [](ps2::Cpu &c, ps2::at1_battle_pointer::Seam seam) {
                 if (seam==ps2::at1_battle_pointer::Seam::actor_reset)
                     ps2::at1_scene_capture::battle_body::retire(c.r[4].w[0]);
-                if (!ps2::at1_scene_capture::dispatch_battle_hse(c, seam))
-                    ps2::at1_desktop_pointer::session().battle_observe(c, seam, {ps2::g_ram, ps2::kRamSize});
+                ps2::at1_desktop_pointer::session().battle_observe(c, seam, {ps2::g_ram, ps2::kRamSize});
             },
             [](ps2::Cpu &c, std::uint32_t original) {
                 return ps2::at1_desktop_pointer::session().selector_pressed(c, {ps2::g_ram, ps2::kRamSize}, original);
@@ -1031,6 +1030,9 @@ static int run_game(int argc, char **argv) {
             },
             [](const ps2::Cpu &c) {
                 ps2::at1_desktop_pointer::session().battle_body_projected(c,{ps2::g_ram,ps2::kRamSize});
+            },
+            [](const ps2::at1_battle_pointer::PrimitiveDraw &draw) {
+                ps2::at1_desktop_pointer::session().battle_primitive_draw(draw,{ps2::g_ram,ps2::kRamSize});
             }
         });
         std::fprintf(stderr, "[at1-pointer] source-bound desktop coordinator enabled; Attack and single living enemy target click supported; other targets use keyboard/controller\n");

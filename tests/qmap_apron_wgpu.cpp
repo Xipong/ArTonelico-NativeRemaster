@@ -1,8 +1,5 @@
 // Ordinary GPU command owner and WGPU recorder: real field strips, color/depth and source ownership.
-#define main ct16_fixture_main
-#include "native_ct16_consumer_wgpu.cpp"
-#undef main
-#include "gs/gpu/native_texture_cache.hpp"
+#include "native_scene_consumer_wgpu.cpp"
 #include "at1_scene_capture.hpp"
 #include "at1_scene_camera.hpp"
 #include <string_view>
@@ -10,13 +7,8 @@
 #include <chrono>
 
 
-// Count actual distinct native texture handles and nominal texel storage, not
-// draw activations or Bridge entries that can share one depth texture.
+// Observe native mesh/material residency and parameter traffic through the real HAL.
 namespace {
-struct LiveTexture { std::uint64_t bytes; unsigned refs; };
-std::unordered_map<At1HalTexture,LiveTexture> live_textures;
-std::uint64_t live_texture_bytes{};
-bool record_textures{};
 bool refuse_held_canvas{};
 std::uint64_t world_mesh_allocations{},world_mesh_bytes{},world_material_allocations{};
 std::uint64_t world_texture_allocations{};
@@ -54,7 +46,7 @@ extern "C" void __wrap_at1HalQueueWriteBuffer(At1HalQueue queue,At1HalBuffer buf
     if(kind==ParameterPage::immediate || kind==ParameterPage::world || kind==ParameterPage::model || kind==ParameterPage::camera) {
         ++native_parameter_queue_writes;native_parameter_queue_bytes+=bytes;
     }
-    if(kind==ParameterPage::world || (kind==ParameterPage::immediate && bytes==ps2::gs::gpu::hw::kWorldUniformBytes)) {
+    if(kind==ParameterPage::world || (kind==ParameterPage::immediate && bytes==ps2::renderer::gpu::hw::kWorldUniformBytes)) {
         ++world_parameter_writes;world_parameter_bytes+=bytes;
     }
     if(kind==ParameterPage::camera || (kind==ParameterPage::immediate && bytes==128))
@@ -85,8 +77,6 @@ extern "C" At1HalComputePass __wrap_at1HalEncoderBeginComputePass(At1HalEncoder 
     return __real_at1HalEncoderBeginComputePass(encoder,descriptor);
 }
 extern "C" At1HalTexture __real_at1HalDeviceCreateTexture(At1HalDevice,const At1HalTextureDescriptor *);
-extern "C" void __real_at1HalTextureAddRef(At1HalTexture);
-extern "C" void __real_at1HalTextureRelease(At1HalTexture);
 extern "C" At1HalTexture __wrap_at1HalDeviceCreateTexture(At1HalDevice dev,const At1HalTextureDescriptor *d) {
     if (refuse_held_canvas && d->label.data &&
         std::string_view(d->label.data,d->label.length==AT1_HAL_STRLEN ? std::strlen(d->label.data) : d->label.length)
@@ -94,41 +84,46 @@ extern "C" At1HalTexture __wrap_at1HalDeviceCreateTexture(At1HalDevice dev,const
         refuse_held_canvas=false;
         return nullptr;
     }
-    const auto t=__real_at1HalDeviceCreateTexture(dev,d);
-    if(record_textures && t && d->mipLevelCount==1 && d->sampleCount==1 &&
-       (d->format==At1HalTextureFormat_RGBA8Unorm || d->format==At1HalTextureFormat_R32Uint ||
-        d->format==At1HalTextureFormat_Depth32Float)) {
-        const auto bytes=std::uint64_t(d->size.width)*d->size.height*d->size.depthOrArrayLayers*4;
-        live_textures.emplace(t,LiveTexture{bytes,1});live_texture_bytes+=bytes;
-    }
-    return t;
-}
-extern "C" void __wrap_at1HalTextureAddRef(At1HalTexture t) {
-    if(record_textures) if(auto it=live_textures.find(t);it!=live_textures.end()) ++it->second.refs;
-    __real_at1HalTextureAddRef(t);
-}
-extern "C" void __wrap_at1HalTextureRelease(At1HalTexture t) {
-    if(record_textures) if(auto it=live_textures.find(t);it!=live_textures.end() && !--it->second.refs) {
-        live_texture_bytes-=it->second.bytes;live_textures.erase(it);
-    }
-    __real_at1HalTextureRelease(t);
+    return __real_at1HalDeviceCreateTexture(dev,d);
 }
 
-namespace ps2::gs::gpu {
-namespace hw::live { extern native_memory::Bridge native_memory_bridge; }
+namespace ps2::renderer {
+namespace { at1::hud_source::TextureSource fixture_source; }
+std::uint64_t input_source_frame() noexcept { return 1; }
+at1::hud_source::TextureSource source_texture(unsigned) { return fixture_source; }
+std::array<scene_source::ImageSource,6> source_texture_mips(unsigned) { return {}; }
+}
+namespace ps2::renderer::gpu {
 namespace {
-constexpr unsigned texbp=0x1000, palbp=0x2c50, bg_rgb=0x603040, front_rgb=0x2797d7, tail_rgb=0x7d3282;
+constexpr unsigned bg_rgb=0x603040, front_rgb=0x2797d7, tail_rgb=0x7d3282;
 constexpr std::uint64_t field_tex0=0x20058a0621b11000ull;
 
-State apron_state(unsigned bank) {
+constexpr std::uint64_t color_a=fixture_color,color_b=fixture_color+1;
+void reset_apron_scene(bool preserve_buffers=false) {
+    // Each scenario owns its resources. Retire that publication before dropping
+    // its generations, so an extent change cannot restore an unowned surface.
+    hw::scene_surface_bindings({});
+    hw::scene_reset(preserve_buffers);
+}
+State apron_state(std::uint64_t owner=color_a) {
     State s{};
-    s.prim=6; s.prmodecont=s.colclamp=1; s.texa=0x8000008080ull;
+    s.prim=6; s.colclamp=1; s.texa=0x8000008080ull;
     auto &c=s.ctx[0];
     c.xyoffset=0x720000006c00ull; c.scissor=0x1bf0000027f0000ull;
-    c.frame=0x10a0000u|bank; c.zbuf=0xa000118u;
+    c.frame=0x10a0000u; c.zbuf=0xa000118u;
+    c.native_color=owner;c.native_depth=fixture_depth;c.native_width=640;c.native_height=448;
     // The test draws use the same material setup as the ordinary writer.
     c.tex0=0x20058a8621b11400ull; c.tex1=0x60; c.clamp=5; c.alpha=0x8000000044ull; c.test=0x5140b;
     return s;
+}
+void apron_draw(const State &s,const Vertex *vertices,int count,
+                scene_source::ImageSource image={},scene_source::PaletteSource palette={},
+                std::uint64_t surface=0) {
+    initialize_fixture_target(s);
+    fixture_source={s.ctx[(s.prim>>9)&1u].tex0,image,palette,surface};
+    ++g_setup_generation;
+    draw(s,vertices,count);
+    fixture_source={};
 }
 void apron_solid(State s,unsigned x,unsigned y,unsigned w,unsigned h,unsigned z,unsigned rgb,bool clear=false) {
     auto &c=s.ctx[0]; c.test=clear?0x30000:0x50000;
@@ -137,15 +132,35 @@ void apron_solid(State s,unsigned x,unsigned y,unsigned w,unsigned h,unsigned z,
         auto &p=v[i]; p.x=27648+16*(x+i*w); p.y=29184+16*(y+i*h); p.z=z;
         p.r=rgb; p.g=rgb>>8; p.b=rgb>>16; p.a=128;
     }
-    ++g_setup_generation;
-    draw(s,v,2);
+    apron_draw(s,v,2);
 }
-void apron_upload(unsigned bp,unsigned width,unsigned psm,unsigned w,unsigned h,const void *data,std::size_t bytes) {
-    State s{};
-    s.bitbltbuf=(std::uint64_t(bp)<<32)|(std::uint64_t(width)<<48)|(std::uint64_t(psm)<<56);
-    s.trxreg=w|(std::uint64_t(h)<<32);
-    image_begin(s);
-    image_data(static_cast<const std::uint8_t *>(data),bytes);
+scene_source::ImageSource apron_image(unsigned width,unsigned height,unsigned format,
+                                    const void *data,std::size_t bytes,
+                                    std::uint64_t object=0,unsigned part=0) {
+    static std::uint64_t next_owner=0x100000;
+    if(!object)object=at1_tim2_transfer::kNativeSourceBit|++next_owner;
+    at1_tim2_transfer::Upload value{{object,part,0},width,height,format,
+        {static_cast<const std::uint8_t *>(data),bytes}};
+    publish_image(value);
+    return {object,part,0};
+}
+scene_source::PaletteSource apron_palette_source(const std::array<unsigned,256> &colors) {
+    return {apron_image(16,16,PSMCT32,colors.data(),sizeof colors,0,1),0,256,0,0,
+            scene_source::PaletteSource::Order::index8};
+}
+void seal_scene_pixels(At1HalBuffer output,unsigned row_pitch) {
+    const auto source=hw::scene_seal_texture();
+    need(bool(source),"seal source-owned scene texture");
+    submit();
+    const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+    auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=source.color;
+    auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;
+    to.layout.bytesPerRow=row_pitch;to.layout.rowsPerImage=source.height;
+    const At1HalExtent3D size{source.width,source.height,1};
+    at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
+    const auto commands=at1HalEncoderFinish(encoder,nullptr);
+    at1HalSubmit(g_queue,1,&commands);
+    at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
 }
 std::array<unsigned,256> apron_palette(unsigned high,unsigned low) {
     std::array<unsigned,256> colors;
@@ -207,27 +222,27 @@ struct ApronDepthProbe {
 
 void wide_clear_scanout() {
     constexpr unsigned w=1281,h=721,pitch=(w*4+255)&~255u;
-    const auto source=[](unsigned bp,unsigned token,bool movie=false) {
-        return hw::SceneDisplay{bp,10,1,0,0,640,448,0,false,false,token,movie};
+    const auto source=[](std::uint64_t owner,unsigned token) {
+        return hw::SceneDisplay{owner,640,448,token};
     };
     const auto reset=[] {
-        hw::scene_reset(); hw::scene_extent(w,h,640,448,true);
+        reset_apron_scene(); hw::scene_extent(w,h,640,448,true);
     };
-    const auto draw=[](unsigned bank,unsigned pixel,unsigned columns=640) {
+    const auto draw=[](std::uint64_t bank,unsigned pixel,unsigned columns=640) {
         apron_solid(apron_state(bank),0,0,columns,448,0,pixel,true); flush_all();
     };
-    const auto capture=[&](unsigned bp,unsigned token) {
+    const auto capture=[&](std::uint64_t bp,unsigned token) {
         const auto scene=hw::scene_picture(source(bp,token),true,true);
         need(scene.width==w && scene.height==h && scene.audit_bank,"wide source not published");
         auto buffer=make_buffer(std::uint64_t(pitch)*h,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
         hw::scene_position(static_cast<unsigned>(g_commands.size()));
-        hw::scene_seal(buffer,pitch); submit();
+        seal_scene_pixels(buffer,pitch);
         std::vector<unsigned> pixels(std::size_t(pitch/4)*h);
         need(read_replay_buffer(buffer,pixels.size()*4,pixels.data()),"native clear readback");
         at1HalBufferRelease(buffer);
         return pixels;
     };
-    const auto read=[&](unsigned bp,unsigned token,unsigned pixel) {
+    const auto read=[&](std::uint64_t bp,unsigned token,unsigned pixel) {
         const auto pixels=capture(bp,token);
         for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x)
             need((pixels[y*pitch/4+x]&0xffffffu)==pixel,"wide clear used stale color or missed an outer column");
@@ -237,46 +252,48 @@ void wide_clear_scanout() {
     };
     std::vector<std::uint8_t> seed(640*448*3);
     for (unsigned i=0;i<seed.size();++i) seed[i]=bg_rgb>>((i%3)*8);
-    reset(); apron_upload(0,10,PSMCT24,640,448,seed.data(),seed.size()); flush_all(); submit();
-    draw(0,front_rgb,608);
-    const auto partial=capture(0,1);
+    reset(); initialize_fixture_target(apron_state(color_a));
+    upload_surface_rgb24(color_a,640,448,seed); flush_all(); submit();
+    draw(color_a,front_rgb,608);
+    const auto partial=capture(color_a,1);
     need((partial[at(120,90)]&0xffffffu)==front_rgb && (partial[at(624,90)]&0xffffffu)==bg_rgb,
          "partial first writer dropped the untouched imported color");
 
-    reset(); draw(0,front_rgb);
-    auto outside=source(0,2); outside.dbx=1; --outside.width;
+    reset(); draw(color_a,front_rgb);
+    auto outside=source(color_a,2);--outside.width;
     need(!hw::scene_picture(outside,true).width,"cropped source selected a whole native image");
-    auto overlay=source(0,3); overlay.overlay=true;
-    need(!hw::scene_picture(overlay,true).width,"overlay source selected a single native image");
-    read(0,4,front_rgb);
+    auto unowned=source(0xfeed000000000001ull,3);
+    need(!hw::scene_picture(unowned,true).width,"unowned source selected another native image");
+    read(color_a,4,front_rgb);
 
-    reset(); draw(0,tail_rgb); draw(0x8c,bg_rgb);
-    // A real GS packet to the retained bank writes neither RGB nor Z.
+    reset(); draw(color_a,tail_rgb); draw(color_b,bg_rgb);
+    // An authored no-op on the retained bank writes neither RGB nor Z.
     // It must not revoke A while B owns the working color/depth pair.
-    auto noop=apron_state(0);
+    auto noop=apron_state(color_a);
     noop.ctx[0].frame|=0xffffffull<<32;
     noop.ctx[0].zbuf|=1ull<<32;
     apron_solid(noop,0,0,640,448,0,front_rgb);
     flush_all();
-    read(0,5,tail_rgb); // retained A remains the exact color owner
+    read(color_a,5,tail_rgb); // retained A remains the exact color owner
     hw::scene_extent(w,h,640,448,true);
-    read(0x1180,6,bg_rgb); // bank B was built before the scanout handed off
+    read(color_b,6,bg_rgb); // bank B was built before the scanout handed off
     hw::scene_extent(w,h,640,448,true);
-    std::array<std::uint8_t,3*16*16> edit;
-    for (unsigned i=0;i<edit.size();++i) edit[i]=front_rgb>>((i%3)*8);
-    apron_upload(0,10,PSMCT24,16,16,edit.data(),edit.size()); flush_all();
-    const auto imported=capture(0,7);
+    std::vector<std::uint8_t> edit(640*448*3);
+    for(unsigned y=0;y<448;++y)for(unsigned x=0;x<640;++x)for(unsigned c=0;c<3;++c)
+        edit[(y*640+x)*3+c]=(x<16 && y<16 ? front_rgb : tail_rgb)>>(8*c);
+    upload_surface_rgb24(color_a,640,448,edit); flush_all();
+    const auto imported=capture(color_a,7);
     need((imported[at(8,8)]&0xffffffu)==front_rgb && (imported[at(32,8)]&0xffffffu)==tail_rgb,
-         "physical CT24 upload did not update the retained native bank exactly");
+         "source RGB image did not update the retained native bank exactly");
     // Encounter entry copies the previous CT24 bank before drawing its two
     // textured triangles. Compare physical pixels across the whole wide image.
-    reset(); draw(0,bg_rgb);
-    apron_solid(apron_state(0),unsigned(-90),64,60,80,200,front_rgb);
-    apron_solid(apron_state(0),176,128,8,120,200,tail_rgb);
+    reset(); draw(color_a,bg_rgb);
+    apron_solid(apron_state(color_a),unsigned(-90),64,60,80,200,front_rgb);
+    apron_solid(apron_state(color_a),176,128,8,120,200,tail_rgb);
     flush_all();
-    const auto prior=capture(0,8);
-    draw(0x8c,tail_rgb);
-    auto copy=apron_state(0x8c);
+    const auto prior=capture(color_a,8);
+    draw(color_b,tail_rgb);
+    auto copy=apron_state(color_b);
     copy.prim=6|16|256;
     auto &ctx=copy.ctx[0];
     ctx.test=0x30000;ctx.zbuf|=1ull<<32;
@@ -289,50 +306,50 @@ void wide_clear_scanout() {
         v.u=8+640*16*i;v.v=8+448*16*i;
         v.r=v.g=v.b=v.a=128;
     }
-    ++g_setup_generation;ps2::gs::gpu::draw(copy,corners,2);flush_all();
-    const auto copied=capture(0x1180,9);
+    apron_draw(copy,corners,2,{},{},color_a);flush_all();
+    const auto copied=capture(color_b,9);
     for(unsigned y=0;y<h;++y) for(unsigned x=0;x<w;++x) {
         const auto pixel=y*(pitch/4)+x;
         need(((copied[pixel]^prior[pixel])&0xffffffu)==0,"identity CT24 bank copy distorted a native texel");
     }
-    std::cout<<"Wide clear: partial import and retained upload pixels; cropped/overlay selection refused; wide edges exact\n";
+    std::cout<<"Wide clear: partial import and retained upload pixels; wrong extent/unknown owner refused; wide edges exact\n";
 }
 
 void retained_bank_writes() {
     constexpr unsigned w=1280,h=720;
-    const auto seed=[](unsigned bank,unsigned rgb,unsigned z) {
+    const auto seed=[](std::uint64_t bank,unsigned rgb,unsigned z) {
         apron_solid(apron_state(bank),0,0,640,448,z,rgb,true);
         flush_all();
     };
-    const auto draw_edge=[](unsigned bank,int x,unsigned z,unsigned rgb) {
+    const auto draw_edge=[](std::uint64_t bank,int x,unsigned z,unsigned rgb) {
         auto s=apron_state(bank); s.ctx[0].test=0x50000;
         Vertex v[2]{};
         for(unsigned i=0;i<2;++i) {
             v[i].x=27648+16*(x+int(i)*48); v[i].y=29184+16*(64+i*64);
             v[i].z=z; v[i].r=rgb; v[i].g=rgb>>8; v[i].b=rgb>>16; v[i].a=128;
         }
-        ++g_setup_generation; draw(s,v,2); flush_all();
+        apron_draw(s,v,2); flush_all();
     };
     for(bool submit_between:{false,true}) {
-        hw::scene_reset(); hw::scene_extent(w,h,640,448,true);
-        seed(0,bg_rgb,0);
+        reset_apron_scene(); hw::scene_extent(w,h,640,448,true);
+        seed(color_a,bg_rgb,0);
         const auto a=hw::scene_attachment();
-        seed(0x8c,front_rgb,1500); // same physical Z address, different RGB
+        seed(color_b,front_rgb,1500); // shared native depth owner, different RGB
         const auto b=hw::scene_attachment();
         if(submit_between) submit();
         // Return to A without another clear. The first draw is entirely
         // outside GS scissor and must see B's Z, not A's old zero.
-        draw_edge(0,-100,1000,tail_rgb);
-        draw_edge(0,-70,2000,tail_rgb);
-        draw_edge(0,64,2000,tail_rgb);
+        draw_edge(color_a,-100,1000,tail_rgb);
+        draw_edge(color_a,-70,2000,tail_rgb);
+        draw_edge(color_a,64,2000,tail_rgb);
         // B is still a valid RGB bank. Resume it and compare with the
         // depth written by A, then select A and B in normal source order.
-        draw_edge(0x8c,-70,1800,tail_rgb);
-        auto select=[&](unsigned bp,unsigned token) {
-            const auto pic=hw::scene_picture({bp,10,1,0,0,640,448,0,false,false,token,false,true,true},true,true);
+        draw_edge(color_b,-70,1800,tail_rgb);
+        auto select=[&](std::uint64_t bp,unsigned token) {
+            const auto pic=hw::scene_picture({bp,640,448,token},true,true);
             need(pic.width==w && pic.height==h,"resumed bank is not a complete native source");
             const auto buffer=make_buffer(std::uint64_t(w)*h*4,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-            hw::scene_position(static_cast<unsigned>(g_commands.size())); hw::scene_seal(buffer,w*4);
+            hw::scene_position(static_cast<unsigned>(g_commands.size())); seal_scene_pixels(buffer,w*4);
             submit();
             std::vector<unsigned> pixels(w*h);
             need(read_replay_buffer(buffer,pixels.size()*4,pixels.data()),"resumed bank readback");
@@ -340,7 +357,7 @@ void retained_bank_writes() {
             hw::scene_extent(w,h,640,448,true);
             return pixels;
         };
-        const auto aa=select(0,43420),bb=select(0x1180,43421);
+        const auto aa=select(color_a,43420),bb=select(color_b,43421);
         const auto row=unsigned(96.f*h/448.f)*w;
         const auto edge=row+80, middle=row+280, rejected=row+22;
         need((aa[rejected]&0xffffffu)==bg_rgb,"A read stale depth instead of B's clear");
@@ -353,33 +370,26 @@ void retained_bank_writes() {
 
 void depth_reseed_keeps_rgb() {
     constexpr unsigned w=1280,h=720;
-    const auto target=apron_state(0);
-    for(bool authored_depth:{false,true}) {
-        hw::scene_reset();hw::scene_extent(w,h,640,448,true);
+    const auto target=apron_state(color_a);
+    {
+        reset_apron_scene();hw::scene_extent(w,h,640,448,true);
         apron_solid(target,0,0,640,448,0,bg_rgb,true);
         apron_solid(target,16,16,32,32,1000,front_rgb);
         flush_all();
         const auto before=hw::scene_attachment();
         need(before.generation,"depth reseed needs an initial full clear");
-        if(authored_depth) {
-            auto masked=target;
-            masked.ctx[0].frame|=0xffffffull<<32;
-            apron_solid(masked,0,0,640,448,1500,tail_rgb,true);
-        } else {
-            // Exercise the actual native import, not a made-up page update
-            // with no uploaded source values.
-            std::vector<std::uint16_t> z(640*448,1500);
-            apron_upload(0x2300,10,PSMZ16S,640,448,z.data(),z.size()*sizeof(z[0]));
-        }
+        auto masked=target;
+        masked.ctx[0].frame|=0xffffffull<<32;
+        apron_solid(masked,0,0,640,448,1500,tail_rgb,true);
         flush_all();
         apron_solid(target,64,64,32,32,1000,tail_rgb); // rejects
         apron_solid(target,128,64,32,32,2000,tail_rgb); // passes
         flush_all();
         const auto attachment=hw::scene_attachment();
-        const auto pic=hw::scene_picture({0,10,1,0,0,640,448,0,false,false,43422,false,true,true},true,true);
+        const auto pic=hw::scene_picture({color_a,640,448,43422},true,true);
         need(pic.width==w && pic.height==h,"depth-only write dropped valid RGB");
         const auto output=make_buffer(std::uint64_t(w)*h*4,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-        hw::scene_position(static_cast<unsigned>(g_commands.size()));hw::scene_seal(output,w*4);submit();
+        hw::scene_position(static_cast<unsigned>(g_commands.size()));seal_scene_pixels(output,w*4);
         std::vector<unsigned> color(w*h);
         need(read_replay_buffer(output,color.size()*4,color.data()),"depth reseed color readback");
         at1HalBufferRelease(output);
@@ -387,121 +397,79 @@ void depth_reseed_keeps_rgb() {
         need((color[at(32,32)]&0xffffffu)==front_rgb,"depth-only seed changed previous RGB");
         need((color[at(80,80)]&0xffffffu)==bg_rgb,"depth test read unowned or stale Z");
         need((color[at(144,80)]&0xffffffu)==tail_rgb,"later color draw did not read reseeded depth");
-        if(authored_depth) {
+        {
             ApronDepthProbe probe;
             const auto depth=probe.read(attachment.depth,w,h);
             need(depth[10]==std::bit_cast<unsigned>(1500.f/16777216.f) &&
                  depth[w-11]==depth[10],"depth-only seed did not initialize both side apertures");
         }
     }
-    std::cout<<"Depth-only native draws and source DMA preserve RGB and update exact Z/Near-Far occlusion\n";
+    std::cout<<"Depth-only native draws preserve RGB and update exact Z/Near-Far occlusion\n";
 }
 
 void center_clip_regression() {
     constexpr unsigned w=1281,h=721,pitch=(w*4+255)&~255u,token=43402;
-    const auto live=apron_state(0);
-    const auto draw=[&](bool unrepresentable,bool empty,bool width_clipped,
-                        bool mipmapped=false,bool both_clipped=false,bool bad_table=false,
-                        unsigned no_write=0) -> std::vector<unsigned> {
-        hw::scene_reset();hw::scene_extent(w,h,640,448,true);
+    const auto live=apron_state(color_a);
+    const auto run=[&](bool partial,unsigned clip,unsigned dead=0) {
+        reset_apron_scene();hw::scene_extent(w,h,640,448,true);
         apron_solid(live,0,0,640,448,0,bg_rgb,true);
         apron_solid(live,20,20,10,10,200,front_rgb);
-        flush_all();submit();
-        // Use the actual GS geometry/setup producer; override precisely the
-        // rendering state under test before the ordinary PC batch admission.
-        std::array<std::uint32_t,2*kPrimWords> prims;
-        std::array<std::uint32_t,2*kSetupWords> setups;
-        const auto capture=[&](unsigned index) {
-            const auto &batch=g_batch;
-            need(batch.prims.size()==kPrimWords && batch.setups.size()==kSetupWords,"center fixture setup");
-            std::copy_n(batch.prims.data(),kPrimWords,prims.begin()+index*kPrimWords);
-            std::copy_n(batch.setups.data(),kSetupWords,setups.begin()+index*kSetupWords);
-            prims[index*kPrimWords]=index;
-        };
         apron_solid(live,100,100,30,30,1800,tail_rgb);
-        capture(0);
-        reset_batch();
-        apron_solid(live,200,160,80,80,1800,tail_rgb);
-        capture(1);
-        const auto &b=g_batch;
-        auto *candidate=setups.data()+kSetupWords;
-        if (unrepresentable) candidate[4]=2; // preserve a red bit set in tail_rgb but clear in bg_rgb
-        if (empty) candidate[width_clipped?10:11]=(1023u<<16)|900u;
-        if (both_clipped) setups[11]=(1023u<<16)|900u;
-        const auto mask_no_write=[](std::uint32_t *s,unsigned kind) {
-            if (kind==1) { s[0]|=64u; s[7]&=~0x37u; } // ATST NEVER + KEEP, even with unsupported FBMSK
-            if (kind==2) { s[0]|=512u; s[7]&=~0x300u; } // ZTST NEVER
-            if (kind==3) { s[4]=0xffffffu; s[0]|=32u; } // all RGB bits masked and ZMSK
-            if (kind==4) { s[0]|=64u; s[7]=(s[7]&~0x37u)|0x10u; s[4]=0xffffffu; } // NEVER + FB_ONLY + masked RGB
-            if (kind==5) { s[0]|=64u|32u; s[7]=(s[7]&~0x37u)|0x20u; } // NEVER + ZB_ONLY + ZMSK
-            if (kind==6) { s[0]|=64u; s[7]=(s[7]&~0x37u)|0x30u; s[4]=0xffffffu; } // NEVER + RGB_ONLY + masked RGB
-        };
-        if (no_write) {
-            mask_no_write(candidate,no_write);
-            if (mipmapped || bad_table) mask_no_write(setups.data(),no_write);
+        auto candidate=live;
+        auto &c=candidate.ctx[0];c.test=0x50000;
+        if(partial)c.frame|=2ull<<32;
+        if(clip==1)c.scissor=(c.scissor&0xffffffffull)|(900ull<<32)|(1023ull<<48);
+        if(clip==2)c.scissor=(c.scissor&0xffffffff00000000ull)|900ull|(1023ull<<16);
+        if(dead==1)c.test=0x50001; // alpha NEVER, KEEP
+        if(dead==2)c.test=0x10000; // depth NEVER
+        if(dead==3){c.frame|=0xffffffull<<32;c.zbuf|=1ull<<32;}
+        if(dead==4){c.test=0x51001;c.frame|=0xffffffull<<32;} // alpha NEVER, masked FB_ONLY
+        if(dead==5){c.test=0x52001;c.zbuf|=1ull<<32;} // alpha NEVER, masked ZB_ONLY
+        if(dead==6){c.test=0x53001;c.frame|=0xffffffull<<32;} // alpha NEVER, masked RGB_ONLY
+        Vertex vertices[2]{};
+        for(unsigned i=0;i<2;++i){
+            auto &v=vertices[i];v.x=27648+16*(200+i*80);v.y=29184+16*(160+i*80);
+            v.z=1800;v.r=tail_rgb&255u;v.g=(tail_rgb>>8)&255u;v.b=tail_rgb>>16;v.a=128;
         }
-        hw::scene_position(static_cast<unsigned>(g_commands.size()));
-        const bool malformed_writer=bad_table && !no_write;
-        bool rejected=false;
-        try {
-            hw::scene_batch({prims.data(),2,setups.data(),2,b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm,b.zte,b.zwrite,
-                             100,100,b.maxx,b.maxy,nullptr,0,1,false,{},true},mipmapped,bad_table?0u:~0u);
-        } catch (const std::runtime_error &error) {
-            if (!malformed_writer || std::string_view(error.what()).find("replacement table bounds")==std::string_view::npos) throw;
-            rejected=true;
-        }
-        reset_batch(); // this consumer fixture does not also execute the packed GS commands
-        need(rejected==malformed_writer,"malformed active replacement was not refused");
+        apron_draw(candidate,vertices,2);flush_all();
         const auto attachment=hw::scene_attachment();
-        const auto picture=hw::scene_picture({0,10,1,0,0,640,448,0,false,false,token,false,true,true},true,true);
-        if (rejected) {
-            need(!picture.width,"malformed replacement published a scene");
-            return {};
-        }
+        const auto picture=hw::scene_picture({color_a,640,448,token},true,true);
         need(picture.width==w&&picture.height==h,"invisible draw revoked a valid native source");
         const auto output=make_buffer(std::uint64_t(pitch)*h,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
         hw::scene_position(static_cast<unsigned>(g_commands.size()));
-        hw::scene_seal(output,pitch);submit();
+        seal_scene_pixels(output,pitch);
         std::vector<unsigned> color(std::size_t(pitch/4)*h);
         need(read_replay_buffer(output,color.size()*4,color.data()),"center native scene readback");
-        const auto x=unsigned((0.75f*115.f+80.f)*w/640.f),y=unsigned(115.f*h/448.f);
-        need((color[y*pitch/4+x]&0xffffffu)==(both_clipped || (no_write && (mipmapped || bad_table))?bg_rgb:tail_rgb),"preceding draw coverage changed");
-        const auto probe_x=unsigned((0.75f*235.f+80.f)*w/640.f),probe_y=unsigned(195.f*h/448.f);
+        const auto x=unsigned((.75f*115.f+80.f)*w/640.f),y=unsigned(115.f*h/448.f);
+        need((color[y*pitch/4+x]&0xffffffu)==tail_rgb,"preceding draw coverage changed");
+        const auto px=unsigned((.75f*235.f+80.f)*w/640.f),py=unsigned(195.f*h/448.f);
         const auto written=(tail_rgb&~2u)|(bg_rgb&2u);
-        need((color[probe_y*pitch/4+probe_x]&0xffffffu)==(empty || no_write ? bg_rgb : unrepresentable ? written : tail_rgb),
-             "candidate draw did not apply exact partial mask, clipping or attachment test");
+        need((color[py*pitch/4+px]&0xffffffu)==(clip || dead ? bg_rgb : partial ? written : tail_rgb),
+             "candidate did not apply exact partial mask, clipping or attachment test");
         at1HalBufferRelease(output);
         ApronDepthProbe probe;
         const auto depth=probe.read(attachment.depth,w,h);
         color.insert(color.end(),depth.begin(),depth.end());
         return color;
     };
-    const auto control=draw(false,true,false);
-    need(draw(true,true,false)==control,"vertically empty source changed native color/depth");
-    need(draw(true,true,true)==control,"horizontally empty source changed native color/depth");
-    draw(true,false,false);
-    const auto no_draw=draw(false,true,false,false,true);
-    need(draw(false,true,false,true,true)==no_draw,"invisible mipmapped batch revoked native scene");
-    draw(false,false,false,true);
-    draw(false,true,false,false,true,true); // invalid replacement metadata on active writers must fail closed
-    draw(false,false,false,false,false,true);
-    for (unsigned rule=1; rule<=6; ++rule) {
-        need(draw(true,false,false,false,false,false,rule)==control,"provably dead writer changed native color/depth");
-        need(draw(false,false,false,true,false,false,rule)==no_draw,"no-op mip batch fell back to GS");
-        need(draw(false,false,false,false,false,true,rule)==no_draw,"no-op invalid table fell back to GS");
-    }
-    std::cout<<"Central native scene: exact partial mask, clipped and dead writers; malformed active descriptors refused\n";
+    const auto control=run(false,1);
+    need(run(true,1)==control,"vertically clipped source changed native color/depth");
+    need(run(true,2)==control,"horizontally clipped source changed native color/depth");
+    run(true,0);
+    for(unsigned rule=1;rule<=6;++rule)
+        need(run(true,0,rule)==control,"dead source writer changed native color/depth");
+    std::cout<<"Central native scene: exact partial mask, clipped and six dead source writers preserve color/depth\n";
 }
 
 void triangle_alpha_edge() {
     constexpr unsigned w=1280,h=720,pitch=w*4;
-    constexpr unsigned x=1119,y=144,gs_x=639,gs_y=89;
-    const auto live=apron_state(0);
+    constexpr unsigned x=1119,y=144;
+    const auto live=apron_state(color_a);
     const auto run = [&](unsigned low,unsigned high,unsigned threshold) {
-        hw::scene_reset(); hw::scene_extent(w,h,640,448,true);
+        reset_apron_scene(); hw::scene_extent(w,h,640,448,true);
         std::array<unsigned,16> tex;
         tex.fill(0x80000000|front_rgb);
-        apron_upload(0x3a00,1,0,4,4,tex.data(),sizeof(tex));
+        const auto image=apron_image(4,4,PSMCT32,tex.data(),sizeof(tex));
         apron_solid(live,0,0,640,448,0,bg_rgb,true);
         flush_all();submit();
         auto state=live;
@@ -517,13 +485,13 @@ void triangle_alpha_edge() {
             v[i].r=v[i].g=v[i].b=128;
             v[i].a=i?high:low;
         }
-        ++g_setup_generation; draw(state,v,3); flush_all();
+        apron_draw(state,v,3,image); flush_all();
         const auto attachment=hw::scene_attachment();
-        const auto picture=hw::scene_picture({0,10,1,0,0,640,448,0,false,false,43411,false,true,true},true,true);
+        const auto picture=hw::scene_picture({color_a,640,448,43411},true,true);
         need(picture.width==w&&picture.height==h,"alpha triangle failed to reach the native scene");
         const auto output=make_buffer(std::uint64_t(pitch)*h,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
         hw::scene_position(static_cast<unsigned>(g_commands.size()));
-        hw::scene_seal(output,pitch); submit();
+        seal_scene_pixels(output,pitch);
         std::vector<unsigned> color(w*h);
         need(read_replay_buffer(output,color.size()*4,color.data()),"alpha scene readback");
         at1HalBufferRelease(output);
@@ -531,37 +499,28 @@ void triangle_alpha_edge() {
         auto depth=probe.read(attachment.depth,w,h);
         // Both sample positions are strictly below the exact right vertex
         // alpha of 64. The last PC column is inside the old 0.001 bias.
-        unsigned cf[5],zf[5];
-        fmt_words(1,0,10,cf);
-        fmt_words(0x3a,0x118*32,10,zf);
-        std::vector<unsigned> vram(kMemorySize/4);
-        need(read_back(g_vram,vram.size()*4,vram.data()),"canonical cutout readback");
-        const auto pc0=color[y*w+x]&0xffffffu, pz0=depth[y*w+x];
-        const auto pc1=color[y*w+x-1]&0xffffffu, pz1=depth[y*w+x-1];
-        const auto g0=vram[word_at(cf,gs_x,gs_y)]&0xffffffu;
-        const auto half = g_swizzle[zf[2]+(gs_y&63u)*64u+(gs_x&63u)] & 2u;
-        const auto gz0=(vram[word_at(zf,gs_x,gs_y)]>>(8u*half))&0xffffu;
-        return std::array<unsigned,6>{pc0,pz0,pc1,pz1,g0,gz0};
+        return std::array<unsigned,4>{color[y*w+x]&0xffffffu,depth[y*w+x],
+            color[y*w+x-1]&0xffffffu,depth[y*w+x-1]};
     };
     const auto at = run(64,64,64);
     const auto below = run(63,63,64);
     const auto edge = run(63,64,64);
     need(at[0]==front_rgb && at[2]==front_rgb && at[1]!=below[1] && at[3]!=below[3] &&
-         below[0]==bg_rgb && below[2]==bg_rgb && at[4]==front_rgb && at[5]==1800 &&
-         below[4]==bg_rgb && below[5]==0, "alpha threshold controls");
+         below[0]==bg_rgb && below[2]==bg_rgb &&
+         at[1]==std::bit_cast<unsigned>(1800.f/16777216.f) && below[1]==0, "alpha threshold controls");
     need(run(65,65,64)==at && run(64,65,64)==at,
          "alpha at or above the threshold must preserve color and depth writes");
     need(edge==below,"fragment alpha just below the threshold must not change color or depth");
-    std::cout<<"Central cutout: GS and PC agree on color and depth around the alpha threshold\n";
+    std::cout<<"Central cutout: native color and depth obey the exact alpha threshold\n";
 }
 
 // Render the same source strips inside 4:3 and outside both clip planes.
-// Non-convex strips take this ordinary triangle writer, which loads the CLUT
+// Non-convex strips take this ordinary triangle writer with an owned palette
 // and blends each triangle in order, including two that cover the same pixels.
 void projected_field_strips() {
     constexpr unsigned w=1280,h=720;
-    auto state=apron_state(0);
-    hw::scene_reset();
+    auto state=apron_state(color_a);
+    reset_apron_scene();
     hw::scene_extent(w,h,640,448,true);
     apron_solid(state,0,0,640,448,0,bg_rgb,true);
     flush_all();
@@ -571,9 +530,8 @@ void projected_field_strips() {
     std::vector<std::uint8_t> indices(256*256);
     for (unsigned i=0;i<indices.size();++i) indices[i]=(i&1) ? 27 : 141;
     const auto palette=apron_palette(0x60755028u,0x608be52cu);
-    apron_upload(texbp,4,PSMT8H,256,256,indices.data(),indices.size());
-    apron_upload(palbp,1,PSMCT32,16,16,palette.data(),sizeof palette);
-    load_clut(state.ctx[0].tex0,0);
+    const auto image=apron_image(256,256,PSMT8H,indices.data(),indices.size());
+    const auto palette_source=apron_palette_source(palette);
     const std::array<std::array<int,4>,4> xs{{{8,32,8,0},{8,32,8,32},{8,32,20,32},{8,32,8,8}}};
     const std::array<std::array<int,4>,4> ys{{{0,0,24,40},{0,0,24,0},{0,0,0,24},{0,0,24,0}}};
     for (int origin : {-64,-16,128,256,624,688}) {
@@ -590,16 +548,16 @@ void projected_field_strips() {
                 v.f=255;
             }
             ++g_setup_generation;
-            draw(state,strip.data(),3);
-            draw(state,strip.data()+1,3);
+            apron_draw(state,strip.data(),3,image,palette_source);
+            apron_draw(state,strip.data()+1,3,image,palette_source);
         }
     }
     flush_all();
     const auto attachment=hw::scene_attachment();
-    const auto picture=hw::scene_picture({0,10,1,0,0,640,448,0,false,false,43412,false,true,true},true,true);
+    const auto picture=hw::scene_picture({color_a,640,448,43412},true,true);
     need(picture.width==w && picture.height==h,"ordinary side triangles lost the field");
     const auto output=make_buffer(std::uint64_t(w)*h*4,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
-    hw::scene_position(static_cast<unsigned>(g_commands.size()));hw::scene_seal(output,w*4);submit();
+    hw::scene_position(static_cast<unsigned>(g_commands.size()));seal_scene_pixels(output,w*4);
     std::vector<unsigned> color(w*h);
     need(read_replay_buffer(output,color.size()*4,color.data()),"ordinary field strip color");
     at1HalBufferRelease(output);
@@ -626,14 +584,14 @@ void projected_field_strips() {
 // when its original primitive moves outside the classic scissor.
 void static_material_at_native_edge() {
     constexpr unsigned w=1280,h=720;
-    hw::scene_reset(); hw::scene_extent(w,h,640,448,true);
-    auto s=apron_state(0);
+    reset_apron_scene(); hw::scene_extent(w,h,640,448,true);
+    auto s=apron_state(color_a);
     apron_solid(s,0,0,640,448,0,bg_rgb,true);
     flush_all();
     std::array<unsigned,128*64> tex{};
     for (unsigned y=0;y<64;++y) for (unsigned x=0;x<128;++x)
         tex[y*128+x]=0x80000000u|((x^y)&1u ? 0xe0c020u : 0x1040d0u);
-    apron_upload(0x3a00,2,PSMCT32,128,64,tex.data(),sizeof tex);
+    const auto image=apron_image(128,64,PSMCT32,tex.data(),sizeof tex);
     s.prim=3|16|256;
     auto &c=s.ctx[0];
     c.tex0=0x3a00|(2ull<<14)|(7ull<<26)|(6ull<<30)|(1ull<<34);
@@ -646,17 +604,14 @@ void static_material_at_native_edge() {
             v[i].z=1800; v[i].r=v[i].g=v[i].b=v[i].a=128; v[i].f=255;
             v[i].u=8+(i==1?120*16:0); v[i].v=8+(i==2?4*16:0);
         }
-        ++g_setup_generation; draw(s,v,3);
-        if(origin==128)
-            need(g_batch.prims.size()==kPrimWords && (g_batch.prims[1]&hw::kSceneStaticTexture),
-                 "central material must be certified by the production producer");
+        apron_draw(s,v,3,image);
     }
     flush_all();
     const auto attachment=hw::scene_attachment();
-    const auto pic=hw::scene_picture({0,10,1,0,0,640,448,0,false,false,43413,false,true,true},true,true);
+    const auto pic=hw::scene_picture({color_a,640,448,43413},true,true);
     need(pic.width==w && pic.height==h,"static material edge lost native attachment");
     const auto output=make_buffer(std::uint64_t(w)*h*4,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-    hw::scene_position(static_cast<unsigned>(g_commands.size())); hw::scene_seal(output,w*4); submit();
+    hw::scene_position(static_cast<unsigned>(g_commands.size())); seal_scene_pixels(output,w*4);
     std::vector<unsigned> color(w*h);
     need(read_replay_buffer(output,color.size()*4,color.data()),"static material RGB");
     at1HalBufferRelease(output);
@@ -682,9 +637,9 @@ void static_material_at_native_edge() {
 // Probe well inside the triangle, away from coverage and rounding boundaries.
 void triangle_depth_layers() {
     constexpr unsigned w=1280,h=720;
-    const auto state=apron_state(0);
+    const auto state=apron_state(color_a);
     for (bool descending : {false,true}) for (bool strict : {true,false}) {
-        hw::scene_reset(); hw::scene_extent(w,h,640,448,true);
+        reset_apron_scene(); hw::scene_extent(w,h,640,448,true);
         apron_solid(state,0,0,640,448,0,bg_rgb,true);
         apron_solid(state,64,64,320,160,1800,front_rgb);
         auto tri=state;
@@ -697,40 +652,36 @@ void triangle_depth_layers() {
             v[i].z=1800+unsigned(descending ? i==0 : i!=0);
             v[i].r=tail_rgb&255; v[i].g=(tail_rgb>>8)&255; v[i].b=tail_rgb>>16; v[i].a=128;
         }
-        ++g_setup_generation; draw(tri,v,3); flush_all();
+        apron_draw(tri,v,3); flush_all();
         const auto attachment=hw::scene_attachment();
-        const auto picture=hw::scene_picture({0,10,1,0,0,640,448,0,false,false,43411,false,true,true},true,true);
+        const auto picture=hw::scene_picture({color_a,640,448,43411},true,true);
         need(picture.width==w && picture.height==h,"depth layers missing native scene");
         const auto output=make_buffer(std::uint64_t(w)*h*4,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
         hw::scene_position(static_cast<unsigned>(g_commands.size()));
-        hw::scene_seal(output,w*4); submit();
-        std::vector<unsigned> color(w*h),vram(kMemorySize/4);
+        seal_scene_pixels(output,w*4);
+        std::vector<unsigned> color(w*h);
         need(read_replay_buffer(output,color.size()*4,color.data()),"depth layers color readback");
         at1HalBufferRelease(output);
-        need(read_back(g_vram,vram.size()*4,vram.data()),"depth layers canonical readback");
         ApronDepthProbe probe;
         const auto depth=probe.read(attachment.depth,w,h);
-        unsigned fmt[5]; fmt_words(1,0,10,fmt);
         const unsigned expected=strict ? front_rgb : tail_rgb;
-        need((vram[word_at(fmt,160,96)]&0xffffffu)==expected,"canonical integer Z comparison");
         // The 4:3 viewport covers physical x=[160,1120) on this 16:9 target.
         const unsigned pixel=(96*h/448)*w+160+160*960/640;
         need((color[pixel]&0xffffffu)==expected,"fractional native Z changed overlapping layer order");
         need(depth[pixel]==std::bit_cast<unsigned>(1800.f/16777216.f),"fractional native Z stored in scene");
     }
-    std::cout<<"Overlapping layers: native and canonical integer Z agree on both slopes, GEQUAL and GREATER\n";
+    std::cout<<"Overlapping layers: exact integer Z on both slopes, GEQUAL and GREATER\n";
 }
 
-std::vector<unsigned> ordinary_scene_pixels(unsigned w,unsigned h,unsigned format,unsigned frame) {
+std::vector<unsigned> ordinary_scene_pixels(unsigned w,unsigned h,unsigned frame) {
     flush_all();
-    const auto picture=hw::scene_picture({0,10,format,0,0,640,448,0,false,false,frame,false,true,true},true,true);
+    const auto picture=hw::scene_picture({color_a,640,448,frame},true,true);
     need(picture.width==w && picture.height==h,"ordinary test scene did not publish");
     const auto pitch=(w*4+255u)&~255u;
     const auto bytes=std::uint64_t(pitch)*h;
     const auto buffer=make_buffer(bytes,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
     hw::scene_position(static_cast<unsigned>(g_commands.size()));
-    hw::scene_seal(buffer,pitch);
-    submit();
+    seal_scene_pixels(buffer,pitch);
     std::vector<unsigned> padded(bytes/4),pixels(std::size_t(w)*h);
     need(read_replay_buffer(buffer,bytes,padded.data()),"ordinary scene readback");
     at1HalBufferRelease(buffer);
@@ -745,8 +696,8 @@ void ordinary_discrete_and_scanmask() {
     constexpr double sprite_x=252.3125,sprite_y=160.375,sprite_w=27.5,sprite_h=19.25;
     const auto texel=[](int x,int y) { return unsigned(11+13*x)|unsigned((19+11*y)<<8)|0x00490000u; };
     for (const auto &[w,h]:{std::array{2560u,1440u},std::array{2557u,1439u}}) {
-        hw::scene_reset(); hw::scene_extent(w,h,logical_w,logical_h);
-        auto s=apron_state(0);
+        reset_apron_scene(); hw::scene_extent(w,h,logical_w,logical_h);
+        auto s=apron_state(color_a);
         apron_solid(s,0,0,logical_w,logical_h,0,bg,true);
         auto make_vertex=[](int x,int y,unsigned rgb) {
             Vertex v{};
@@ -759,7 +710,7 @@ void ordinary_discrete_and_scanmask() {
             shape.prim=1|8; // LINE and IIP
             shape.ctx[0].test=0;
             const std::array vertices{make_vertex(x,y,start),make_vertex(x1,y1,end)};
-            ++g_setup_generation; draw(shape,vertices.data(),vertices.size());
+            apron_draw(shape,vertices.data(),vertices.size());
         };
         line(100,70,132,70,0x00406020,0x00e080a0);
         line(211,141,179,109,diagonal,diagonal);
@@ -767,15 +718,15 @@ void ordinary_discrete_and_scanmask() {
         dot.prim=0;dot.ctx[0].test=0;
         for (int x:{300,639,640}) {
             const auto vertex=make_vertex(x,200,point);
-            ++g_setup_generation;draw(dot,&vertex,1);
+            apron_draw(dot,&vertex,1);
         }
         // GS SCANMSK=2/3 discards even/odd logical rows respectively.
         s.scanmsk=2; apron_solid(s,410,110,38,14,1,odd);
         s.scanmsk=3; apron_solid(s,410,110,38,14,1,even);
         std::array<unsigned,16*16> texture{};
         for (int y=0;y<16;++y) for (int x=0;x<16;++x) texture[y*16+x]=0x80000000u|texel(x,y);
-        apron_upload(0x3000,1,PSMCT32,16,16,texture.data(),sizeof texture);
-        auto textured=apron_state(0);
+        const auto image=apron_image(16,16,PSMCT32,texture.data(),sizeof texture);
+        auto textured=apron_state(color_a);
         textured.prim=6|16|256;
         auto &material=textured.ctx[0];
         material.test=0;material.tex1=0;
@@ -786,8 +737,8 @@ void ordinary_discrete_and_scanmask() {
             v.x=27648+unsigned(16*(sprite_x+i*sprite_w));v.y=29184+unsigned(16*(sprite_y+i*sprite_h));
             v.u=v.v=i*16*16;v.r=v.g=v.b=v.a=128;v.q=1;
         }
-        ++g_setup_generation;draw(textured,vertices.data(),vertices.size());
-        const auto actual=ordinary_scene_pixels(w,h,PSMCT24,43501);
+        apron_draw(textured,vertices.data(),vertices.size(),image);
+        const auto actual=ordinary_scene_pixels(w,h,43501);
         unsigned subcell_edges=0;
         for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
             const auto gx=(2*x+1)*logical_w/(2*w), gy=(2*y+1)*logical_h/(2*h);
@@ -842,11 +793,11 @@ void ordinary_feedback_pixels() {
     unsigned frame=43601;
     for (const auto &[w,h]:{std::array{2560u,1440u},std::array{2557u,1439u}}) {
         for (unsigned format:{PSMCT24,PSMCT32}) {
-            hw::scene_reset(); hw::scene_extent(w,h,logical_w,logical_h);
-            auto seed=apron_state(0);
+            reset_apron_scene(); hw::scene_extent(w,h,logical_w,logical_h);
+            auto seed=apron_state(color_a);
             seed.ctx[0].frame=(10u<<16)|(format<<24);
             apron_solid(seed,0,0,logical_w,logical_h,0,0x00251b11,true);
-            auto expected=ordinary_scene_pixels(w,h,format,frame++);
+            auto expected=ordinary_scene_pixels(w,h,frame++);
 
             auto feedback=seed;
             feedback.prim=6|16|256;  // fixed-UV textured sprite, GS MODULATE
@@ -866,7 +817,7 @@ void ordinary_feedback_pixels() {
                     v.r=v.g=v.b=64;v.a=128;v.q=1;
                 }
                 ++g_setup_generation;
-                draw(feedback,vertices.data(),vertices.size());
+                apron_draw(feedback,vertices.data(),vertices.size(),{},{},color_a);
                 flush_all();
             };
 
@@ -886,12 +837,12 @@ void ordinary_feedback_pixels() {
                     throw std::runtime_error("framebuffer feedback changed the ordered image");
                 }
             };
-            check("identity strips",ordinary_scene_pixels(w,h,format,frame++));
+            check("identity strips",ordinary_scene_pixels(w,h,frame++));
 
             apron_solid(seed,96,60,112,139,1,0x008f7395);
             apron_solid(seed,185,129,219,91,1,0x00d247a3);
             apron_solid(seed,409,214,111,98,1,0x003bbf7f);
-            expected=ordinary_scene_pixels(w,h,format,frame++);
+            expected=ordinary_scene_pixels(w,h,frame++);
             for (const auto &rect:samples) {
                 paint(rect,int(rect.h)*16);
                 const auto source=expected;
@@ -928,103 +879,11 @@ void ordinary_feedback_pixels() {
                     expected[at]=half(rgba);
                 }
             }
-            check("translated point and bilinear snapshots",ordinary_scene_pixels(w,h,format,frame++));
+            check("translated point and bilinear snapshots",ordinary_scene_pixels(w,h,frame++));
             std::cout<<"Ordinary exact framebuffer feedback "<<w<<'x'<<h<<" CT"
                      <<(format==PSMCT24 ? 24 : 32)<<": identity strips, translated point and bilinear pixels\n";
         }
     }
-}
-
-void retained_target_pressure() {
-    constexpr unsigned w=1280,h=720;
-    constexpr auto mib=1ull<<20;
-    const auto stat=[] {
-        At1HalResourceCounts counts{};
-        at1HalGetResourceCounts(g_device,&counts);
-        return counts.textures;
-    };
-    record_textures=true;
-    hw::scene_reset(); hw::scene_extent(w,h,640,448,true);
-    for (const auto &[bp,base,edge]:{std::array{0u,bg_rgb,front_rgb},std::array{0x1180u,front_rgb,tail_rgb}}) {
-        apron_solid(apron_state(bp/32),0,0,640,448,0,base,true);
-        apron_solid(apron_state(bp/32),unsigned(-100),64,48,64,100,edge);
-        flush_all();
-        if(!bp) {
-            const auto front=hw::scene_picture({0,10,1,0,0,640,448,0,false,false,1,false,true,true},true,true);
-            need(front.width==w && front.height==h,"pressure fixture never published the front bank");
-        }
-        submit();
-    }
-    const auto baseline_handles=stat();
-    need(!live_textures.empty() && baseline_handles>=live_textures.size(),
-        "HAL texture count includes the live retained targets");
-    std::vector<std::uint32_t> tables;
-    swizzle_tables(tables);
-    hw::TextureDecoder decoder;
-    need(decoder.init(g_device,g_vram,g_tables,g_clut,g_scale,tables),"pressure alias decoder");
-    const auto check_alias=[&](unsigned bp,unsigned bw,unsigned pixel) {
-        // The latest scratch target wrote CT24 after a CT32 upload. Read it
-        // through the shared texture decoder as CT32 after the overlay folded.
-        const auto enc=at1HalBeginEncoding(g_device,nullptr);
-        std::array<unsigned,60> setup{};
-        setup[12]=bp*32;setup[13]=bw;setup[14]=PSMCT32;
-        fmt_words(PSMCT32,setup[12],setup[13],setup.data()+25);
-        const auto texture=decoder.decode(enc,setup.data(),hw::texture_import::epoch,hw::live::native_memory_bridge.sources());
-        need(bool(texture),"pressure alias decode");
-        const auto commands=at1HalEncoderFinish(enc,nullptr);
-        at1HalSubmit(g_queue,1,&commands);
-        at1HalCommandBufferRelease(commands);at1HalEncoderRelease(enc);
-        unsigned got{};
-        if(!read_back(texture->pixels,4,&got) || got!=pixel) {
-            std::fprintf(stderr,"pressure alias FBP %u: %#010x expected %#010x\n",bp,got,pixel);
-            throw std::runtime_error("pressure export lost CT24 RGB or CT32 alpha");
-        }
-    };
-    check_alias(0,10,bg_rgb);
-    std::uint64_t peak{};
-    std::size_t max_handles=baseline_handles;
-    unsigned folds{};
-    // Overlapping ordinary targets are neither wide nor displayable. Their
-    // invalid draw proofs must not retain all three depth planes forever.
-    for(unsigned i=0;i<200;++i) {
-        const auto bp=355+i%65,bw=9-i/65;
-        const unsigned alpha=0x6d000000, color=0x130000|i;
-        apron_upload(bp*32,bw,PSMCT32,1,1,&alpha,sizeof alpha);
-        auto s=apron_state(0);s.ctx[0].frame=bp|(bw<<16)|(1u<<24);
-        s.ctx[0].zbuf=(1ull<<32)|(0xaull<<24)|bp;  // independent, masked Z16S in the scratch range
-        s.ctx[0].scissor=(299ull<<48)|(std::uint64_t(bw*64-1)<<16);
-        apron_solid(s,0,0,4,4,1,color,true);
-        flush_all(); submit();
-        at1HalDevicePoll(g_device,true,nullptr);
-        const auto bytes=live_texture_bytes;
-        peak=std::max(peak,bytes);max_handles=std::max(max_handles,stat());
-        if(hw::live::native_memory_bridge.empty()) {
-            ++folds;
-            check_alias(bp,bw,alpha|color);  // last dirty draw at the fold
-            check_alias(0,10,bg_rgb);        // older source, disjoint from the churn
-        }
-        if(peak>256*mib || max_handles>baseline_handles+180) {
-            std::cerr<<"ordinary target pressure: "<<peak<<" texel bytes, "<<max_handles<<" live WGPU textures after "<<i+1<<" submissions\n";
-            throw std::runtime_error("ordinary invalid targets retain unbounded native attachments");
-        }
-    }
-    if(folds<2) {
-        std::cerr<<"pressure folds="<<folds<<" peak="<<peak<<" live handles="<<max_handles<<'\n';
-        throw std::runtime_error("ordinary target churn did not exercise two ordered pressure folds");
-    }
-    for(const auto &[bp,edge]:{std::array{0u,front_rgb},std::array{0x1180u,tail_rgb}}) {
-        const auto picture=hw::scene_picture({bp,10,1,0,0,640,448,0,false,false,bp+2,false,true,true},true,true);
-        need(picture.width==w && picture.height==h,"pressure evicted a display bank");
-        const auto buf=make_buffer(std::uint64_t(w)*h*4,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
-        hw::scene_position(static_cast<unsigned>(g_commands.size()));hw::scene_seal(buf,w*4);submit();
-        std::vector<unsigned> color(w*h);
-        need(read_replay_buffer(buf,color.size()*4,color.data()),"pressure display readback");
-        at1HalBufferRelease(buf);
-        need((color[(96*h/448)*w+40]&0xffffffu)==edge,"pressure lost exact nonreconstructible Hor+ pixels");
-    }
-    std::cout<<"Ordinary target pressure: "<<folds<<" ordered folds, peak "<<peak<<" unique native texel bytes; "
-             <<max_handles<<" live WGPU textures, CT32 alias and both Hor+ banks exact\n";
-    record_textures=false;
 }
 
 void complete_motion_regression() {
@@ -1033,7 +892,7 @@ void complete_motion_regression() {
     constexpr unsigned w=64,h=48;
     constexpr std::uint64_t first=52401;
     constexpr unsigned clear_rgba=0x80603040u;
-    hw::scene_reset(); hw::scene_extent(w,h,w,h);
+    reset_apron_scene(); hw::scene_extent(w,h,w,h);
     hw::scene_motion_capture(true);
     const auto layout=authored_scene::layout.load();
     auto gs=state(0,PSMCT32);
@@ -1069,7 +928,7 @@ void complete_motion_regression() {
         if (flush) submit();
     };
     const auto seal=[&](std::uint64_t token,bool expect,bool movie=false,bool maybe=false) {
-        const auto scene=hw::scene_picture({0,1,PSMCT32,0,0,w,h,0,false,false,token},!movie,true);
+        const auto scene=hw::scene_picture({fixture_color,w,h,token},!movie,true);
         need(scene.width==w && scene.height==h,"production display lost mixed-source scene");
         auto canonical=hw::scene_seal_texture();
         need(bool(canonical),"canonical texture seal failed");
@@ -1302,7 +1161,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         if(model_program==4) {geometry->guard_count=2;geometry->guard_previous={Vector{1500,0,0,1},Vector{0,0,0,1}};}
         if(model_program==1)geometry->vertices[3].local={-15,-8,0,1};
     }
-    hw::scene_reset(); hw::scene_extent(w,h,w,h,true,x_scale);
+    reset_apron_scene(); hw::scene_extent(w,h,w,h,true,x_scale);
     const std::array<unsigned,4> texels{0x80487c1fu,0x80675492u,0x80309f52u,0x80f04b82u};
     std::shared_ptr<::at1::hd::Image> image;
     if(replacement) {
@@ -1310,20 +1169,20 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         image->width=image->height=2;image->format=4;
         image->blocks=std::vector<unsigned>(texels.begin(),texels.end());
     }
-    apron_upload(tbp,1,PSMCT32,2,2,texels.data(),sizeof texels);
+    const auto source_image=apron_image(2,2,PSMCT32,texels.data(),sizeof texels);
     flush_all(); submit();
     hw::scene_motion_capture(true);
     const auto layout=authored_scene::layout.load();
     const auto frame=[&](std::uint64_t token,const Qmap &q,bool claimed,double time=0) {
         hw::scene_motion_audit(token);
-        auto ground=state(0,PSMCT24);
+        auto ground=state(0,PSMCT24,w,h);
         ground.ctx[0].frame=std::uint64_t(w/64)<<16|std::uint64_t(PSMCT24)<<24;
         ground.ctx[0].scissor=(std::uint64_t(w-1)<<16)|(std::uint64_t(h-1)<<48);
         ground.ctx[0].zbuf=0x0a000080u;
         ground.ctx[0].test=0x30000;
         auto bg=make_sprite({0,0,double(w),h},0x80603040u);
         bg[0].z=bg[1].z=900;
-        auto back=ground; back.ctx[0].frame|=0x8cu;
+        auto back=ground;back.ctx[0].native_color=color_b;
         queue_state(back,bg,0); submit();
         queue_state(ground,bg,0); submit();
         auto field=ground;
@@ -1491,7 +1350,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
             WorldDraw object;
             object.resource=object.instance=first;
             object.lifetime=first;object.frame=token;object.geometry=geometry;
-            object.source=q;object.tex0=c.tex0;object.prim=field.prim;
+            object.source=q;object.tex0=c.tex0;object.prim=field.prim;object.image_source=source_image;
             if(particle) {object.space=WorldSpace::particle;object.particle=particle_state;object.model=model;}
             if(program) {object.program=program;object.space=WorldSpace::world;object.model=model;}
             if(world_fan) {
@@ -1505,18 +1364,21 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
                 native.object=object;
                 make_setup(field,field.prim,native.setup.data());make_mip(field,field.prim,native.mipmaps.data());
                 native.xy_offset={unsigned(c.xyoffset&65535u),unsigned((c.xyoffset>>32)&65535u)};
+                native.color_resource=c.native_color;native.depth_resource=c.native_depth;
+                native.width=c.native_width;native.height=c.native_height;
+                native.native_image=bind_native_image(native.setup.data(),native.mipmaps.data(),source_image);
                 native.replacement=image;native.replacement_rect={0,0,2,2};native.replacement_generation=1;
-                note_clut_setup(native.setup.data());hw::scene_position(g_commands.size());hw::scene_world_draw(native);
+                hw::scene_position(g_commands.size());hw::scene_world_draw(native);
             } else for(unsigned i=0;i<instances;++i) {
                 object.instance=first+i;
                 if(affine)object.tint=tint_for(i);
                 draw_world_geometry(field,object);
             }
         } else if(particle==1) {
-            const std::array diagonal{v[0],v[3]};draw(field,diagonal.data(),2);
+            const std::array diagonal{v[0],v[3]};apron_draw(field,diagonal.data(),2,source_image);
         } else if(discrete) {
-            if(discrete==1)for(unsigned i=model_program==4 ? 2 : 0;i<4;++i)draw(field,v.data()+i,1);
-            else for(unsigned i=0;i<3;i+=discrete==2 ? 2 : 1)draw(field,v.data()+i,2);
+            if(discrete==1)for(unsigned i=model_program==4 ? 2 : 0;i<4;++i)apron_draw(field,v.data()+i,1,source_image);
+            else for(unsigned i=0;i<3;i+=discrete==2 ? 2 : 1)apron_draw(field,v.data()+i,2,source_image);
         } else if(panorama) {
             std::array fan{v[0],v[1],v[3],v[2]};
             for(auto &corner:fan){corner.r=118;corner.g=111;corner.b=126;corner.a=87;}
@@ -1539,11 +1401,12 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
                 hw::SceneBatch batch{};
                 batch.prims=triangles.data();batch.prim_count=triangles.size()/kPrimWords;
                 batch.setups=setup.data();batch.setup_count=1;
-                batch.fbp=setup[1];batch.fbw=setup[2];batch.fpsm=setup[3];
-                batch.zbp=setup[5];batch.zpsm=setup[6];batch.zte=batch.zwrite=true;
+                batch.width=c.native_width;batch.height=c.native_height;batch.color_format=setup[3];
+                batch.depth_format=setup[6];batch.zte=batch.zwrite=true;
                 batch.maxy=h-1;batch.frame=token;batch.mipmaps=mips;
-                note_clut_setup(setup.data());hw::scene_position(g_commands.size());
-                hw::scene_batch(batch,false,~0u,{});
+                const std::array images{bind_native_image(setup.data(),mips.data(),source_image)};
+                batch.native_images=images;batch.color_resource=c.native_color;batch.depth_resource=c.native_depth;
+                hw::scene_position(g_commands.size());hw::scene_batch(batch,false,~0u,{});
             };
             render_fan();
             const auto edge=v[0].x,right=v[1].x,origin=unsigned(c.xyoffset&65535u);
@@ -1555,7 +1418,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         } else if(world_fan) {
             for(const auto indices:{std::array{0u,1u,3u},std::array{0u,3u,2u}}) {
                 const std::array triangle{v[indices[0]],v[indices[1]],v[indices[2]]};
-                draw(field,triangle.data(),3);
+                apron_draw(field,triangle.data(),3,source_image);
             }
         } else for(unsigned instance=0;instance<instances;++instance) {
             auto vertices=v;
@@ -1565,7 +1428,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
                     v.r*=bool(tint&0x80u);v.g*=bool(tint&0x8000u);v.b*=bool(tint&0x800000u);
                 }
             }
-            for(unsigned i=0;i<(model_program==1 ? 1u : 2u);++i) draw(field,vertices.data()+i,3);
+            for(unsigned i=0;i<(model_program==1 ? 1u : 2u);++i) apron_draw(field,vertices.data()+i,3,source_image);
         }
         flush_all(); submit();
         // The intermediate must still obey this later, nearer writer.
@@ -1577,7 +1440,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         flush_all(); submit();
         hw::scene_motion_audit(token);
         const auto depth_view=hw::scene_attachment().depth;
-        const auto picture=hw::scene_picture({0,w/64,PSMCT24,0,0,w,h,0,false,false,token,false,true,true},true,true);
+        const auto picture=hw::scene_picture({fixture_color,w,h,token},true,true);
         if (picture.width!=w || picture.height!=h) {
             std::cerr<<"Qmap picture "<<token<<" "<<picture.reason<<" "<<picture.width<<'x'<<picture.height<<" detail";
             for (auto d:picture.detail) std::cerr<<' '<<std::hex<<d;
@@ -1620,7 +1483,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     const auto uploaded_camera=world_camera_writes,uploaded_object=world_parameter_writes;
     if (verify_held_source) {
         hw::scene_motion_audit(first+1);
-        const auto picture=hw::scene_picture({0,w/64,PSMCT24,0,0,w,h,0,false,false,first+1,false,true,true},true,true);
+        const auto picture=hw::scene_picture({fixture_color,w,h,first+1},true,true);
         auto held=hw::scene_seal_texture();
         need(picture.width==w && bool(held) && !held.motion_candidate,
              "world hold did not publish the retained source");
@@ -1773,7 +1636,7 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
     constexpr unsigned w=64,h=48,tbp=0x3000,cbp=0x2d00;
     constexpr unsigned bg=0x80362412,left_ink=0x802080d0,right_ink=0x80e06010,front=0x80784a12;
     constexpr std::uint64_t part=a::actor_namespace,life=41;
-    hw::scene_reset(); hw::scene_extent(w,h,w,h);
+    reset_apron_scene(); hw::scene_extent(w,h,w,h);
     hw::scene_motion_capture(true);
     const auto layout=authored_scene::layout.load();
     const auto fpsm=ordinary ? PSMCT24 : PSMCT32;
@@ -1795,13 +1658,14 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
     }
     std::array<unsigned,256> palette{};
     palette[1]=left_ink;palette[2]=right_ink;
-    apron_upload(cbp,1,PSMCT32,16,16,palette.data(),sizeof palette);
-    load_clut(material.ctx[0].tex0,0);
+    const auto palette_source=apron_palette_source(palette);
+    constexpr auto cel_owner=at1_tim2_transfer::kNativeSourceBit|0x50000;
+    scene_source::ImageSource cel;
     const auto upload_cel=[&](unsigned ink) {
         std::array<std::uint8_t,64> indices{};
         for (unsigned y=0;y<8;++y) for (unsigned x=0;x<8;++x)
             if (ink==1 ? x!=2 : y!=2) indices[y*8+x]=std::uint8_t(ink);
-        apron_upload(tbp,1,PSMT8,8,8,indices.data(),indices.size());
+        cel=apron_image(8,8,PSMT8,indices.data(),indices.size(),cel_owner);
         flush_all();submit();
     };
     const auto read_color=[&](At1HalTexture texture) {
@@ -1852,6 +1716,7 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
             scene_source::WorldDraw object;
             object.resource=part;object.instance=name;object.lifetime=lifetime;object.frame=token;
             object.geometry=a::mesh(true);object.tex0=material.ctx[0].tex0;object.prim=0x156;
+            object.image_source=cel;object.palette_source=palette_source;
             object.source.version=scene_source::qmap_version;object.source.kind=scene_source::qmap_rectangle;
             object.source.local[0]=object.geometry->vertices[0].local;
             object.source.local[1]=object.geometry->vertices[1].local;
@@ -1877,7 +1742,7 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
                 corner.z=900;corner.r=corner.g=corner.b=corner.a=128;
                 corner.u=uv+i*64;corner.v=8+i*64;corner.q=1;corner.f=255;
             }
-            draw(material,stock.data(),int(stock.size()));
+            apron_draw(material,stock.data(),int(stock.size()),cel,palette_source);
         }
         if (dialogue) {
             if (reveal) draw_dialogue(reveal);
@@ -1887,7 +1752,7 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
         flush_all();submit();
         if (dialogue && !name)
             reference_depth=depth_probe->read(hw::scene_attachment().depth,w,h);
-        hw::scene_picture({0,1,fpsm,0,0,w,h,0,false,false,token,false,true,true},true,true);
+        hw::scene_picture({fixture_color,w,h,token},true,true);
         const auto seal=hw::scene_seal_texture();
         need(bool(seal),"actor native color seal");submit();
         auto motion=hw::take_scene_motion(token,layout);
@@ -1957,8 +1822,8 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
         hw::scene_motion_capture(false);
         hw::scene_motion_capture(true); // no compatible ink lease for the forced failed allocation
         refuse_held_canvas=true;
-        const auto [refused,fallback]=frame(52620,18.25f,1,part,life,6,8,1,true);
-        need(!refuse_held_canvas && !refused && fallback==left_rgb,
+        const auto [refused,canonical]=frame(52620,18.25f,1,part,life,6,8,1,true);
+        need(!refuse_held_canvas && !refused && canonical==left_rgb,
              "optional capture failure changed the required native canvas");
         at1HalTextureRelease(depth);at1HalTextureRelease(color);
         hw::scene_motion_capture(false);
@@ -1988,7 +1853,7 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
     const auto depth=at1HalDeviceCreateTexture(g_device,&td);
     const auto target=s::HeldSceneTarget::retain(left->target->layout(),UINT64_MAX,out,depth,0xffffff,left->target->views().x_scale);
     need(bool(target),"actor midpoint target");
-    upload_cel(0); // live VRAM must not supply either retained image
+    upload_cel(0); // the new source publication cannot replace either retained cel
     const auto enc=at1HalBeginEncoding(g_device,nullptr);
     need(left->scene->record_to(*right->scene,{1,2},enc,*target),"actor-only midpoint encode");
     const auto commands=at1HalEncoderFinish(enc,nullptr);
@@ -2101,7 +1966,7 @@ void world_pass_join_regression(unsigned draws=34,unsigned w=3200,unsigned h=180
     alternate.ctx[0].frame|=std::uint64_t(255)<<32; // a distinct, live red-channel write mask
     struct Result { std::vector<unsigned> rgba,depth; unsigned passes{}; std::uint64_t writes{},bytes{},materials{}; };
     const auto run=[&](bool separate) {
-        hw::scene_reset(true);
+        reset_apron_scene(true);
         hw::scene_extent(w,h,width,height,true);
         queue_state(ground,make_sprite({0,0,width,height},background),0);submit();
         Result result;
@@ -2124,10 +1989,10 @@ void world_pass_join_regression(unsigned draws=34,unsigned w=3200,unsigned h=180
         result.materials=world_material_allocations-materials;
         const auto depth=hw::scene_attachment().depth;
         need(depth!=nullptr,"joined world fixture has no authoritative depth");
-        const auto pic=hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,object.frame},true);
+        const auto pic=hw::scene_picture({fixture_color,width,height,object.frame},true);
         need(pic.width==w && pic.height==h,"joined world fixture lost its QHD target");
         auto buffer=make_buffer(std::uint64_t(w)*h*4,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-        hw::scene_position(static_cast<unsigned>(g_commands.size()));hw::scene_seal(buffer,w*4);submit();
+        hw::scene_position(static_cast<unsigned>(g_commands.size()));seal_scene_pixels(buffer,w*4);
         result.rgba.resize(w*h);
         need(read_replay_buffer(buffer,result.rgba.size()*4,result.rgba.data()),"joined world color readback");
         at1HalBufferRelease(buffer);
@@ -2148,7 +2013,7 @@ void world_pass_join_regression(unsigned draws=34,unsigned w=3200,unsigned h=180
 }
 
 int field_regression(std::string_view test) {
-    build_tables(); need(init(Mode::primary)&&g_scale==1,"offscreen GPU");
+    need(init(Mode::primary)&&g_scale==1,"offscreen GPU");
     need(at1HalAbiVersion()==2,"direct HAL implementation");
     need(g_pc_scene,"production headless scene pipelines");
     if (test=="depth-layers") { triangle_depth_layers(); projected_field_strips(); static_material_at_native_edge(); return 0; }
@@ -2156,7 +2021,6 @@ int field_regression(std::string_view test) {
     if (test=="center-clip") { center_clip_regression(); wide_clear_scanout(); retained_bank_writes(); depth_reseed_keeps_rgb(); return 0; }
     if (test=="ordinary-discrete") { ordinary_discrete_and_scanmask(); return 0; }
     if (test=="ordinary-feedback") { ordinary_feedback_pixels(); return 0; }
-    if (test=="target-pressure") { retained_target_pressure(); return 0; }
     if (test=="stock-stream" || test=="stock-stream-reference") {
         const bool reference=test=="stock-stream-reference";
         world_pass_join_regression(545,640,448,reference);
@@ -2198,6 +2062,6 @@ int field_regression(std::string_view test) {
 }
 
 int main(int argc,char **argv) try {
-    return ps2::gs::gpu::field_regression(argc==2 ? std::string_view(argv[1]) : "depth-layers");
+    return ps2::renderer::gpu::field_regression(argc==2 ? std::string_view(argv[1]) : "depth-layers");
 }
 catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }

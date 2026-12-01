@@ -145,32 +145,25 @@ void prepare_cache(const ui::Target &t,unsigned derived_pair=0) {
 }
 #include "native_input_prompt_checks.hpp"
 
-void draw_dialogue_tail(unsigned cap,bool hidden,bool queued,bool yields) {
+void draw_dialogue_tail(unsigned cap,bool hidden) {
     using namespace menu_draw_fixture;
     constexpr unsigned slot=0xc3fb98,text=slot+64,stack=0x1800000;
     Cpu c;
     st8(slot+19,hidden);st8(text+31,cap);
-    st32(packet_context,packets);st32(packet_context+48,queued?4:0);
+    st32(packet_context,packets);st32(packet_context+48,0);
     baseline(c);c.r[16].d[0]=slot;c.r[17].d[0]=packet_context;
     st32(stack+32,dialogue_origin_x);st32(stack+36,dialogue_origin_y);st64(stack+48,0);st64(stack+56,0);
     st64(stack+64,0x13e9c0); // Actual five-slot draw loop return.
-    yield_flush=yields;
     c.pc=0x13e864;c.budget=dialogue_budget;
     const auto run=[&] {
         for(unsigned turns=0;turns<10000;++turns) {
             c.pc&=~kUnwind;
             ps2::dispatch(c,0,0);
-            if(c.pc==0x13e9c0 || c.pc==0x106980)return;
+            if(c.pc==0x13e9c0)return;
         }
         throw std::runtime_error("dialogue did not resume within its execution budget");
     };
     run();
-    if(yields) {
-        check(c.pc==0x106980,"native dialogue failed to yield its queued chrome flush");
-        check(ld32(packet_context)==packets,"guest glyphs ran before flush resumed");
-        c.pc=0x1324e0;run(); // DMA resumes at its original caller return.
-    }
-    yield_flush=false;
     check(c.pc==0x13e9c0 && c.r[29].w[0]==stack+80,"dialogue outer ABI drift");
 }
 
@@ -204,7 +197,7 @@ void native_dialogue_transitions() {
     ui::Target control;
     control.target.assign(std::begin(first),std::end(first));control.ordinary={0,8,10};
     prepare_cache(control);native::install(nullptr,nullptr);
-    record_dialogue_packets=true;draw(3,false,false,false);
+    record_dialogue_packets=true;draw(3,false);
     check(dialogue_packets.size()==2 && ld32(packet_context)>packets,"original dialogue did not emit both glyph batches");
     const auto old_color=ld32(dialogue_packets[1]+32);
     const auto rgb=[](unsigned v){return std::min(255u,(v*255u+64u)/128u);};
@@ -214,7 +207,7 @@ void native_dialogue_transitions() {
     dialogue_packets.clear();
     prepare_cache(control);native::install(submit,nullptr);ui::label_font=ui::bundled_label_glyph;
     const auto unprepared_draws=draws;
-    draw(3,false,false,false);
+    draw(3,false);
     check(dialogue_packets.size()==2 && ld32(packet_context)>packets && draws==unprepared_draws,
           "unprepared label face intercepted the original dialogue batch");
     dialogue_packets.clear();
@@ -228,7 +221,7 @@ void native_dialogue_transitions() {
     ui::label_font=incomplete_dialogue_font;dialogue_font_refusal=1;
     for(const auto cap:{1u,2u}) {
         prepare_cache(missing_control);rasterized.clear();
-        draw(cap,false,false,false);
+        draw(cap,false);
         check(dialogue_packets.size()==cap && ld32(packet_context)>packets && draws==unprepared_draws &&
               rasterized==U"ア慟","missing trailing glyph did not preserve the whole original dialogue");
         dialogue_packets.clear();
@@ -241,14 +234,14 @@ void native_dialogue_transitions() {
     std::fill_n(g_ram+0xc2ead0,210*4,0);
     native::install(submit,nullptr);ui::label_font=raster;
     const auto prior=draws;
-    rasterized.clear();draw(0,false,false,false);
+    rasterized.clear();draw(0,false);
     check(draws==prior && rasterized==U"アイウ","zero-reveal tick emitted ink or omitted font admission");
     rasterized.clear();
-    draw(1,false,false,false);
+    draw(1,false);
     check(draws==prior+1 && rasterized==U"アイウア" && ld32(packet_context)==packets,
           "first reveal did not exclusively submit the native glyph");
     const auto partial=presented;
-    rasterized.clear();draw(3,false,true,true);
+    rasterized.clear();draw(3,false);
     check(draws==prior+2 && rasterized==U"アイウアイウ" && ld32(packet_context)==packets &&
           presented.y==partial.y && presented.height>partial.height+20,
           "full reveal did not preserve line breaks or bypass guest packet writer");
@@ -259,17 +252,17 @@ void native_dialogue_transitions() {
     check(journal_xy(journal)==first_xy && journal_xy(journal+10)==second_xy,
           "native glyph journal did not preserve original fixed16 positions");
     const auto old=presented;
-    rasterized.clear();draw(3,true,false,false);
+    rasterized.clear();draw(3,true);
     check(draws==prior+2 && rasterized.empty(),"native layer leaked on original hide edge");
     std::copy(std::begin(next),std::end(next),g_ram+source); // Same slot/address, next line.
-    draw(1,false,false,false);
+    draw(1,false);
     check(draws==prior+3 && rasterized==U"エエ" && presented.height==partial.height &&
           old.height!=presented.height && ld32(packet_context)==packets,
           "next line reused retained glyphs from the retired slot");
     st64(0xadeb00,texture);st32(0x58de80,original_font);
     control.target.assign(std::begin(next),std::end(next));control.ordinary={0};prepare_cache(control);
     accept=false;
-    const bool rejected=rejected_native_dialogue([&]{draw(1,false,false,false);});
+    const bool rejected=rejected_native_dialogue([&]{draw(1,false);});
     accept=true;
     check(rejected && draws==prior+4 && ld32(packet_context)==packets && dialogue_packets.empty(),
           "admitted native refusal must terminate without original glyph packets");
@@ -324,7 +317,7 @@ void native_dialogue_recovery() {
     ui::Target control;
     control.target.assign(std::begin(bytes),std::end(bytes));control.ordinary={0,8,16};
     struct Result { Bytes packets,text; std::uint32_t count; bool rejected{}; };
-    const auto draw=[&](bool candidate,bool font_refusal,bool queued,bool yields,unsigned fade,bool measuring) {
+    const auto draw=[&](bool candidate,bool font_refusal,unsigned fade,bool measuring) {
         std::fill_n(g_ram+slot,480,0);
         st16(slot,1);st16(slot+28,80);st32(text,source);
         st8(text+4,16);st8(text+5,fade);st8(text+16,128);st8(text+17,128);st8(text+18,128);
@@ -340,15 +333,14 @@ void native_dialogue_recovery() {
         native_refusal_observed=false;before_refusal_preempts=after_refusal_preempts=0;
         accept=false;refused_glyph=font_refusal?U'イ':0;
         const unsigned expected=candidate && !font_refusal && !measuring;
-        // An unavailable outline refuses the whole line before any native
-        // flush. The original writer keeps preceding chrome in its batch.
+        // An unavailable outline declines the whole line before publication.
+        // The independent retail writer remains the source/art oracle.
         const bool rejected=rejected_native_dialogue([&]{
-            draw_dialogue_tail(3,false,queued,yields && expected);
+            draw_dialogue_tail(3,false);
         });
         check(rejected==bool(expected) && draws==before+expected,
               "mandatory dialogue did not reject exactly once");
-        check(flushes==old_flushes+unsigned(expected && queued),
-              "dialogue flushed chrome twice");
+        check(flushes==old_flushes,"native dialogue entered a retired graphics flush");
         check(!rejected || ld32(packet_context)==packets,
               "mandatory rejection entered the original glyph writer");
         if(!rejected)check(ui::state.scopes.empty(),"normal return left a translated scope active");
@@ -359,9 +351,9 @@ void native_dialogue_recovery() {
         return Result{{g_ram+packets,g_ram+ld32(packet_context)},
                       {g_ram+text,g_ram+text+180},ld32(packet_context+48),rejected};
     };
-    for(unsigned fade:{0u,1u,2u}) for(bool queued:{false,true}) for(bool missing:{false,true}) {
-        const auto original=draw(false,false,queued && missing,false,fade,false);
-        const auto fallback=draw(true,missing,queued,queued,fade,false);
+    for(unsigned fade:{0u,1u,2u}) for(bool missing:{false,true}) {
+        const auto original=draw(false,false,fade,false);
+        const auto fallback=draw(true,missing,fade,false);
         if(missing) {
             check(!fallback.rejected && !original.packets.empty() && fallback.packets==original.packets,
                   "pre-admission missing outline changed original glyph packets");
@@ -372,8 +364,8 @@ void native_dialogue_recovery() {
     }
     dialogue_budget=64;
     for(bool missing:{false,true}) {
-        const auto original=draw(false,false,missing,false,1,false);
-        const auto fallback=draw(true,missing,true,true,1,false);
+        const auto original=draw(false,false,1,false);
+        const auto fallback=draw(true,missing,1,false);
         if(missing)check(!fallback.rejected && fallback.packets==original.packets &&
                          fallback.text==original.text && fallback.count==original.count,
                          "budget resumption changed pre-admission refusal");
@@ -383,18 +375,18 @@ void native_dialogue_recovery() {
     dialogue_budget=5000000;
     // CR can also populate unmeasured row arrays. Keep that writer stock; its
     // resulting arrays and glyph packets must still match without a native try.
-    const auto measuring=draw(false,false,false,false,1,true);
-    const auto guarded=draw(true,false,false,false,1,true);
+    const auto measuring=draw(false,false,1,true);
+    const auto guarded=draw(true,false,1,true);
     check(guarded.text==measuring.text && guarded.packets==measuring.packets,
           "unmeasured dialogue replay repeated its row mutations");
     st8(0xa76fc0,0);refused_glyph=0;accept=true;
     native::install(submit,nullptr);ui::label_font=raster;
     const auto before=draws;
-    draw_dialogue_tail(3,false,false,false);
+    draw_dialogue_tail(3,false);
     check(draws==before+1 && ld32(packet_context)==packets,
           "refused draw disabled the next native body or retained guest glyphs");
     native::install(nullptr,nullptr);ui::label_font=ui::bundled_label_glyph;
-    std::cout<<"DIALOGUE_RECOVERY preadmission_packet_parity=PASS mandatory_refusal=PASS fade_once=PASS missing_font=PASS queued_chrome_resume=PASS render_receipt=PASS budget_resume=PASS metric_writer=PASS next_draw=PASS\n";
+    std::cout<<"DIALOGUE_RECOVERY preadmission_packet_parity=PASS mandatory_refusal=PASS fade_once=PASS missing_font=PASS no_graphics_flush=PASS render_receipt=PASS budget_resume=PASS metric_writer=PASS next_draw=PASS\n";
 }
 
 
@@ -480,7 +472,7 @@ void edited_dialogue_recovery(const Bytes &elf,const char *package,const char *e
     });
     ::at1::camera::publish_x_scale(0.75f);
     struct Result { Bytes packets,object; unsigned count; bool rejected{}; };
-    const auto draw=[&](bool candidate,bool refusal,int x,int y,bool queued,bool yields) {
+    const auto draw=[&](bool candidate,bool refusal,int x,int y) {
         std::copy(saved.begin(),saved.end(),g_ram+text);
         prepare_cache(cached);rasterized.clear();
         native::install(candidate?submit:nullptr,nullptr);ui::label_font=raster;
@@ -489,7 +481,7 @@ void edited_dialogue_recovery(const Bytes &elf,const char *package,const char *e
         edges.clear();
         side::begin(slot,stack,packet_context,{{8,8,444,300},-150,8});
         const bool rejected=rejected_native_dialogue([&]{
-            draw_dialogue_tail(unsigned(layout.offsets.size()),false,queued,yields);
+            draw_dialogue_tail(unsigned(layout.offsets.size()),false);
         });
         check(rejected==refusal,"mandatory edited dialogue rejection mismatch");
         if(rejected) {
@@ -518,14 +510,14 @@ void edited_dialogue_recovery(const Bytes &elf,const char *package,const char *e
                       {g_ram+text,g_ram+text+180},ld32(packet_context+48)};
     };
     for(auto xy:{std::pair{111,40},std::pair{-12,-9},std::pair{620,430},std::pair{700,500}}) {
-        const auto original=draw(false,false,xy.first,xy.second,false,false);
-        const auto native_draw=draw(true,false,xy.first,xy.second,false,false);
+        const auto original=draw(false,false,xy.first,xy.second);
+        const auto native_draw=draw(true,false,xy.first,xy.second);
         check(native_draw.object==original.object,"edited native draw changed typewriter/fade progression");
         // The fully clipped native row intentionally emits no canvas; its
         // source writer must not reappear at the original anchor.
         if(xy.first>=640)continue;
         if(capture_path)captured_canvases.push_back(presented);
-        const auto fallback=draw(true,true,xy.first,xy.second,true,true);
+        const auto fallback=draw(true,true,xy.first,xy.second);
         check(fallback.rejected && fallback.packets.empty(),
               "edited mandatory dialogue refusal entered the original writer");
     }
@@ -1154,15 +1146,15 @@ int main(int argc,char **argv) {try {
         const auto prior=draws;
         native::install(submit,nullptr);ui::label_font=raster;
         std::fill_n(g_ram+0xc2ead0,210*4,0);rasterized.clear();
-        draw_dialogue_tail(255,false,false,false);
+        draw_dialogue_tail(255,false);
         check(draws==prior+1 && ld32(packet_context)==packets && ld32(copy_object)==popup_pointer &&
               ui::state.scopes.empty() && rasterized.find_first_of(U"абвгдежзийклмнопрстуфхцчшщъыьэюя")!=std::u32string::npos,
               "owned Russian dialogue failed to use the native decoded layout/close its scope");
         native::install(nullptr,nullptr);prepare_cache(popup);
-        draw_dialogue_tail(255,false,false,false);
+        draw_dialogue_tail(255,false);
         const auto scopes_before=ui::stats.draws;
         native::install(submit,nullptr);prepare_cache(popup);accept=false;
-        const bool rejected=rejected_native_dialogue([&]{draw_dialogue_tail(255,false,true,true);});
+        const bool rejected=rejected_native_dialogue([&]{draw_dialogue_tail(255,false);});
         accept=true;
         check(rejected && draws==prior+2 && ui::stats.draws==scopes_before+1 &&
               ld32(copy_object)==popup_pointer && ld32(packet_context)==packets,

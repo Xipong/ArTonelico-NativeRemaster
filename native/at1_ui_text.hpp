@@ -15,7 +15,7 @@ inline constexpr unsigned package_max_row_bytes=4096;
 inline constexpr std::size_t package_max_bytes=32u<<20;
 
 // Initialize the label face on the EE owner before entering the game loop.
-// A missing bundled face leaves the original text renderer in place.
+// Admitted native label owners require this face; renderer failure is fatal.
 void prepare_label_font();
 // Cold bootstrap supplies the same selected face used by the text adapter.
 void set_dialogue_font(const at1_text::NativeFontConfig &font);
@@ -30,9 +30,8 @@ const ::at1::native_ui::Canvas *prepare_speaker_name(unsigned id, std::u32string
 // Exact plain C-strings and CP932 character identities recovered from the ELF.
 struct MenuLabel { std::uint32_t source; std::array<std::uint16_t, 8> pairs; };
 struct MenuCodepoint { std::uint16_t pair; char32_t scalar; };
-// 0: run the original draw (arguments and RA restored after a native flush);
-// 1: flush with this PC as RA; 2: accepted native draw or intentional hide,
-// resume the type-15/16 caller without drawing a guest glyph.
+// Zero leaves a foreign source owner. Two completes the owned native Canvas
+// or intentional hide, returning to the type-15/16 caller. No extra flush.
 int draw_menu_label(Cpu &, std::span<const MenuLabel> main, std::span<const MenuLabel> system,
                     std::span<const MenuLabel> items_names, std::span<const MenuCodepoint> pairs);
 // Configure once AFTER story/core configure and BEFORE cold boot. Present mode

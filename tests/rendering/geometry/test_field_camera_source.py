@@ -24,7 +24,8 @@ def test_field_world_projection_consumer(tmp_path):
                '-I', str(ROOT / 'native'), '-I', str(ROOT / 'upstream/runtime/runtime/include'),
                str(ROOT / 'tests/rendering/geometry/field_world_projection_cpu.cpp'), '-o', str(target)]
     subprocess.run(command, check=True, timeout=90)
-    subprocess.run([target], check=True, timeout=30)
+    elf = os.environ.get('AT1_ELF')
+    subprocess.run([target, *([elf] if elf else [])], check=True, timeout=30)
 
 
 def test_floor_camera_rejects_changed_source_register_loads():

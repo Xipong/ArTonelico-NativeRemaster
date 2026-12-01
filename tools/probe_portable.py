@@ -207,17 +207,17 @@ def retain_frame_timing(source: Path, saved: Path, frames: int, generated: list[
 def present_capture_info(path: Path, frame: int) -> dict:
     with path.open('rb') as source:
         magic, metadata, dimensions, depth = (source.readline(256).rstrip(b'\n') for _ in range(4))
-        fields = re.fullmatch(rb'# native-wgpu-drawable source_frame=(\d+) gs=(\d+)x(\d+) viewport=(\d+),(\d+),(\d+),(\d+) blit_flags=0x([0-9a-fA-F]{1,8})', metadata)
+        fields = re.fullmatch(rb'# native-wgpu-drawable source_frame=(\d+) source=(\d+)x(\d+) viewport=(\d+),(\d+),(\d+),(\d+) blit_flags=0x([0-9a-fA-F]{1,8})', metadata)
         extent = re.fullmatch(rb'(\d+) (\d+)', dimensions)
         if magic != b'P6' or not fields or not extent or depth != b'255':
             raise ValueError(f'invalid native drawable header: {path.name}')
-        token, gs_w, gs_h, x, y, w, h = map(int, fields.groups()[:-1])
+        token, source_w, source_h, x, y, w, h = map(int, fields.groups()[:-1])
         flags = int(fields.group(8), 16)
         width, height = map(int, extent.groups())
-        if (token != frame or min(w, h, width, height, gs_w, gs_h) < 1 or
+        if (token != frame or min(w, h, width, height, source_w, source_h) < 1 or
             x+w > width or y+h > height or path.stat().st_size-source.tell() != width*height*3):
             raise ValueError(f'mismatched source token, viewport or pixel extent: {path.name}')
-    return {'source_frame': token, 'gs': [gs_w, gs_h], 'viewport': [x, y, w, h],
+    return {'source_frame': token, 'source_size': [source_w, source_h], 'viewport': [x, y, w, h],
             'size': [width, height], 'blit_flags': f'0x{flags:08x}'}
 
 
@@ -272,9 +272,9 @@ def native_failure_lines(text: str, *, include_notices: bool = True) -> list[str
 def accepted(private: dict, public: dict, text: str, frames: int, snapshot_present: bool, transport_code: int, language: str = 'japanese', presentation_required: bool = False) -> bool:
     stopped = re.findall(r'\[ee\] stopped after ([0-9]+) frames', text)
     bad_halts = [line for line in text.splitlines() if '[ee] halted:' in line and 'frame limit reached' not in line]
-    # '[pace] ... (pace: off)' is optional picture-repeat/cadence processing,
-    # NOT the 60Hz clock limiter. no_limit() logs the following exact marker on
-    # its first executed frame when speed limiting is disabled.
+    # Source display-change diagnostics are independent of the 60Hz clock
+    # limiter. no_limit() logs the following exact marker on its first
+    # executed frame when speed limiting is disabled.
     configured='[at1-text] configured' in text
     ui=[dict((k,int(v)) for k,v in re.findall(r'([a-z_]+)=([0-9]+)(?= |$)',line)) for line in text.splitlines() if '[at1-ui]' in line and 'targets=' in line]
     language_ok=(not configured) if language=='japanese' else (language=='ru-opening' and configured and bool(ui) and ui[-1].get('draw',0)>0 and ui[-1].get('metrics',0)>0 and ui[-1].get('refusals',-1)==0)
@@ -282,8 +282,7 @@ def accepted(private: dict, public: dict, text: str, frames: int, snapshot_prese
     presentation_ok=(not presentation_required or
         bool(stats and stats.get('presents',0)>=min(10,max(1,frames//120)) and
              stats.get('failed',0)-stats.get('capped',0)<=stats.get('presents',0)))
-    native_gpu = any(f'[window] presenting through {renderer}' in text for renderer in
-                     ('the native HAL renderer', 'the native WebGPU renderer', 'WebGPU'))
+    native_gpu = '[window] presenting through the native HAL renderer' in text
     return bool(language_ok and presentation_ok and transport_code == 0 and private.get('child_exit_code') == 0 and not private.get('timed_out')
                 and public.get('launched') is True and public.get('ok') is True
                 and public.get('child_exit_code') == 0 and stopped and int(stopped[-1]) == frames
@@ -373,14 +372,14 @@ def parse_args():
     max_frames, max_timeout = (60000,1050) if a.route else (14400,600)
     if not os.environ.get('AGENT_RUN_DIR') or not 1 <= a.frames <= max_frames or not 1 <= a.timeout <= max_timeout:
         p.error(f'use agent-storage; bounded frames 1..{max_frames} and timeout 1..{max_timeout}')
-    a.encounter_kicks = os.environ.get('AT1_QA_ENCOUNTER_KICKS')
-    if a.encounter_kicks is not None:
-        bounds = re.fullmatch(r'([0-9]{1,20}):([0-9]{1,20})', a.encounter_kicks)
+    a.encounter_source = os.environ.get('AT1_QA_ENCOUNTER_SOURCE')
+    if a.encounter_source is not None:
+        bounds = re.fullmatch(r'([0-9]{1,20}):([0-9]{1,20})', a.encounter_source)
         if not bounds:
-            p.error('AT1_QA_ENCOUNTER_KICKS expects FIRST:LAST')
+            p.error('AT1_QA_ENCOUNTER_SOURCE expects FIRST:LAST')
         first, last = map(int, bounds.groups())
         if not 1 <= first <= last <= a.frames or last-first >= 120:
-            p.error('AT1_QA_ENCOUNTER_KICKS must cover 1..120 source frames within --frames')
+            p.error('AT1_QA_ENCOUNTER_SOURCE must cover 1..120 source frames within --frames')
     if a.resource_pack and (a.no_hd or not a.resource_pack.is_file()):
         p.error('--resource-pack requires an existing manifest and owns the HD choice')
     if a.require_nemo_arrival and not a.resource_pack:
@@ -528,8 +527,8 @@ def main() -> int:
                               'SDL_VIDEODRIVER': 'intentional-inherited-bad-driver'}}
     # The Windows worker sets this explicitly, and the embedded launcher
     # preserves it. Keep the actual payload in the receipt; no WSLENV needed.
-    if a.encounter_kicks is not None:
-        config['environment']['AT1_QA_ENCOUNTER_KICKS'] = a.encounter_kicks
+    if a.encounter_source is not None:
+        config['environment']['AT1_QA_ENCOUNTER_SOURCE'] = a.encounter_source
     if a.qa_rgb24_pair_audit:
         config['environment']['AT1_RGB24_PAIR_AUDIT'] = '1'
     if a.pipeline_timing:

@@ -4,7 +4,7 @@ import subprocess, tempfile, unittest, os
 ROOT=Path(__file__).resolve().parents[3]
 class Admission(unittest.TestCase):
  def test_classifier(self):
-  src=(ROOT/'upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp').read_text()
+  src=(ROOT/'upstream/runtime/runtime/src/render/gpu/hwdraw.cpp').read_text()
   code='#include <algorithm>\n#include <cstdint>\n#include <cassert>\n#include <cstdio>\nfloat g_round=.496f;\n'
   code+=src[src.index('enum Factor {'):src.index('struct Rect {',src.index('enum Factor {'))]+ '\n'
   code+='''int main(){unsigned n=0;unsigned s[48]{};s[3]=1;s[6]=0x31;

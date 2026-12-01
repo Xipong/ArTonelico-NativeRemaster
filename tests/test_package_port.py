@@ -169,7 +169,6 @@ class ExportTests(unittest.TestCase):
             self.git(root, 'init', '-q')
         put(self.runtime, 'LICENSE', 'invented runtime license')
         put(self.runtime, 'runtime/src/ipu/NOTICE', 'invented IPU notice')
-        put(self.runtime, 'runtime/src/gs/pcsx2gs_api.h', 'invented API\n')
         put(self.runtime, 'CMakeLists.txt', '# base runtime\n')
         put(self.gs, 'LICENSE', 'invented GS license')
         put(self.gs, GS_ROOT + 'pcsx2/COPYING.GPLv3', 'invented GPL license')
@@ -511,7 +510,7 @@ class ExportTests(unittest.TestCase):
     def test_complete_slice_profile_refuses_source_or_receipt_downgrade(self):
         # The former dependency selector was test-only. Exercise the actual
         # SOURCE/PLAYER admission, including self-consistently removed hints.
-        owners = {'at1_audio_codec.hpp': 'audio', 'at1_hse_source_adapter.hpp': 'resource',
+        owners = {'at1_audio_codec.hpp': 'audio', 'at1_surface_resources.hpp': 'resource',
                   'at1_resource_package.cpp': 'resource', 'at1_resource_file.hpp': 'resource',
                   'at1_resource_file.cpp': 'resource', 'at1_resource_provider.hpp': 'resource'}
         for source in (False, True):
@@ -545,6 +544,16 @@ class ExportTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '^complete current source-tree inventory required$'):
                 port.verify_archive(replacement)
             self.destination.unlink()
+
+    def test_source_requires_final_screen_producer_dependencies(self):
+        self.call(source=True)
+        for member in ('tools/instrument_screen_font_units.py',
+                       'upstream/runtime/runtime/include/at1_texture_manager.hpp',
+                       'upstream/runtime/runtime/include/at1_surface_geometry_source.hpp'):
+            with self.subTest(member=member):
+                replacement = self.rewrite_archive({member: None})
+                with self.assertRaisesRegex(ValueError, 'required archive inventory missing|archive complete runtime source inventory mismatch'):
+                    port.verify_archive(replacement)
 
     def test_source_only_excludes_original_game_code_workbook_overlay_and_sdk(self):
         for name in ['private/game.iso', 'generated/unit_0000.cpp', 'native/smoke.at1ovl',
@@ -783,7 +792,7 @@ class ExportTests(unittest.TestCase):
             fragment = archive.read(HD_SAMPLING)
             self.assertEqual(fragment, (PROJECT / HD_SAMPLING).read_bytes())
             self.assertEqual(canonical[HD_SAMPLING], hashlib.sha256(fragment).hexdigest())
-            header = archive.read('upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h')
+            header = archive.read('upstream/runtime/runtime/src/render/gpu/at1_hd_xxhash.h')
             notice = archive.read(HD_NOTICE)
             self.assertEqual(notice, header[:header.index(b'*/') + 2] + b'\n')
             for required in (b'Copyright (C)', b'Yann Collet', b'BSD 2-Clause License',
@@ -828,7 +837,7 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(port.verify_archive(self.destination)['provenance']['native_hd'], self.hd_stamp())
         mutations = (
             ('missing', lambda p: p.pop('native_hd')),
-            ('incomplete inventory', lambda p: p['native_hd']['source_files'].pop('upstream/runtime/runtime/src/gs/gpu/pcsx2_replacement_key.hpp')),
+            ('incomplete inventory', lambda p: p['native_hd']['source_files'].pop('upstream/runtime/runtime/src/render/gpu/pcsx2_replacement_key.hpp')),
             ('wrong backend', lambda p: p['native_hd'].update(backend='pcsx2')),
             ('wrong environment', lambda p: p['native_hd'].update(environment='PS2_TEXTURES')),
             ('stale hash', lambda p: p['native_hd']['source_files'].update({HD_SAMPLING: '0' * 64})),
@@ -845,9 +854,9 @@ class ExportTests(unittest.TestCase):
         self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
         fragment = (self.project / HD_SAMPLING).read_bytes()
         cases = (
-            ('upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp', b'// rehashed changed canonical stream\n',
+            ('upstream/runtime/runtime/src/render/gpu/replacement_stream.hpp', b'// rehashed changed canonical stream\n',
              'archive complete runtime source binding mismatch'),
-            ('upstream/runtime/' + HD_SOURCES['upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp'], b'// rehashed changed staged textures\n',
+            ('upstream/runtime/' + HD_SOURCES['upstream/runtime/runtime/src/render/gpu/at1_hd_textures.cpp'], b'// rehashed changed staged textures\n',
              'archive complete runtime source binding mismatch'),
             (HD_SAMPLING, fragment + b'\n// rehashed changed canonical sampler\n',
              'archive complete runtime source binding mismatch'),
@@ -878,10 +887,10 @@ class ExportTests(unittest.TestCase):
         self.hd_sources()
         self.assertEqual(self.call('--check')['status'], 'checked-only')
         cases = (
-            (self.project, 'upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp', None, 'missing regular input'),
-            (self.project, 'upstream/runtime/runtime/src/gs/gpu/pcsx2_replacement_key.hpp', b'// changed key\n', 'canonical native/runtime source mismatch'),
-            (self.runtime, HD_SOURCES['upstream/runtime/runtime/src/gs/gpu/at1_hd_gpu.inc'], None, 'missing regular input'),
-            (self.runtime, HD_SOURCES['upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp'], b'// changed staged module\n', 'canonical native/runtime source mismatch'),
+            (self.project, 'upstream/runtime/runtime/src/render/gpu/replacement_stream.hpp', None, 'missing regular input'),
+            (self.project, 'upstream/runtime/runtime/src/render/gpu/pcsx2_replacement_key.hpp', b'// changed key\n', 'canonical native/runtime source mismatch'),
+            (self.runtime, HD_SOURCES['upstream/runtime/runtime/src/render/gpu/at1_hd_gpu.inc'], None, 'missing regular input'),
+            (self.runtime, HD_SOURCES['upstream/runtime/runtime/src/render/gpu/at1_hd_textures.cpp'], b'// changed staged module\n', 'canonical native/runtime source mismatch'),
             (self.project, HD_SAMPLING, None, 'missing regular input'),
         )
         for root, name, replacement, error in cases:
@@ -902,7 +911,7 @@ class ExportTests(unittest.TestCase):
     def test_native_hd_binding_omission_refused_and_committed_source_retained(self):
         self.hd_sources()
         self.assertEqual(self.call('--check')['status'], 'checked-only')
-        staged = HD_SOURCES['upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp']
+        staged = HD_SOURCES['upstream/runtime/runtime/src/render/gpu/replacement_stream.hpp']
         cfg_path = self.project / 'config/runtime-text-binding.json'
         original = cfg_path.read_bytes()
         cfg = json.loads(original)
@@ -922,7 +931,7 @@ class ExportTests(unittest.TestCase):
         stamp = self.hd_stamp()
         mutations = (
             ('missing', lambda r: r.pop('native_hd')),
-            ('incomplete inventory', lambda r: r['native_hd']['source_files'].pop('upstream/runtime/runtime/src/gs/gpu/pcsx2_replacement_key.hpp')),
+            ('incomplete inventory', lambda r: r['native_hd']['source_files'].pop('upstream/runtime/runtime/src/render/gpu/pcsx2_replacement_key.hpp')),
             ('wrong backend', lambda r: r['native_hd'].update(backend='pcsx2')),
             ('wrong environment', lambda r: r['native_hd'].update(environment='PS2_TEXTURES')),
         )
@@ -935,7 +944,7 @@ class ExportTests(unittest.TestCase):
         # An honest new matching source pair + refreshed runtime identity does
         # not bless an old HD stamp. Refreshing that stamp is the passing control.
         self.native_receipt['native_hd'] = stamp
-        public = 'upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp'
+        public = 'upstream/runtime/runtime/src/render/gpu/at1_hd_textures.cpp'
         data = (self.project / public).read_bytes() + b'\n// new reviewed HD source\n'
         put(self.project, public, data)
         put(self.runtime, HD_SOURCES[public], data)
@@ -968,7 +977,7 @@ class ExportTests(unittest.TestCase):
     def test_native_hd_missing_xxhash_notice_refused_even_with_matching_mirrors_and_stamp(self):
         self.hd_sources()
         self.assertEqual(self.call('--check')['status'], 'checked-only')
-        public = 'upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h'
+        public = 'upstream/runtime/runtime/src/render/gpu/at1_hd_xxhash.h'
         data = b'/* xxHash copyright, but missing the BSD license */\n'
         put(self.project, public, data)
         put(self.runtime, HD_SOURCES[public], data)
@@ -1380,7 +1389,7 @@ class ExportTests(unittest.TestCase):
                 lambda m: m['provenance']['native_pipeline']['ui_text'].update(receipt=m['files'][member]))
 
         drifted = {**record, 'module_sources': {**record['module_sources'],
-                                                'native/at1_deferred_enter.hpp': '0' * 64}}
+                                                'native/at1_input_prompts.hpp': '0' * 64}}
         with self.assertRaisesRegex(ValueError, 'UI instrumentation module source binding mismatch'):
             port.verify_archive(rebind(drifted))
         record.pop('system_widgets')

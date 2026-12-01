@@ -1,4 +1,4 @@
-"""Source candidates and exact upload/latched-CLUT content evidence.
+"""Source candidates and immutable image/palette content evidence.
 No claim of original GIF producer execution, pointer lineage or native 2D pixels.
 Optional AT1_SOURCE_PAK verifies the original FP/LZR bytes read-only via block CRCs.
 """
@@ -14,6 +14,7 @@ import shlex
 import struct
 import subprocess
 import unittest
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -52,9 +53,14 @@ def source_fixture(out, formats=((0x14, 4, 16, 4), (0x13, 5, 256, 8), (0, 3, 0, 
 
 
 class ResourceProvenance(unittest.TestCase):
-    def test_direct_color_source_replacements_without_gs_key(self):
+    def setUp(self):
+        owned = tempfile.TemporaryDirectory(prefix='native-resource-', dir=os.environ.get('AGENT_OUT_DIR'))
+        self.addCleanup(owned.cleanup)
+        self.out = Path(owned.name)
+
+    def test_direct_color_source_replacements_without_filename_key(self):
         # One narrow implementation-sprint check, not the retail/full campaign.
-        out = Path(os.environ['AGENT_OUT_DIR'])
+        out = self.out
         blob, receipt = source_fixture(out, formats=((2, 1, 0, 16), (10, 1, 0, 16),
                                                     (1, 2, 0, 24), (0, 3, 0, 32)))
         (out / 'direct-color.at1res').write_bytes(blob)
@@ -67,29 +73,29 @@ class ResourceProvenance(unittest.TestCase):
             'struct SourceCase { const char *file; PackageBinding binding; std::vector<std::string> ids; };\n'
             'static const SourceCase source_cases[] = {{"direct-color.at1res",{' + cpp + '},{}}};\n')
         runtime = ROOT / 'upstream/runtime/runtime'
-        gpu = runtime / 'src/gs/gpu'
+        gpu = runtime / 'src/render/gpu'
         flags = ['-std=c++20', '-O1', '-DPS2_GPU', '-ffp-contract=off', '-pthread',
                  '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-Wall', '-Wextra',
                  '-Werror', '-Wno-unused-function', '-Wno-missing-field-initializers']
         includes = [out, gpu, runtime / 'src', runtime / 'include', runtime.parent / 'engine/include',
                     ROOT / 'native', ROOT / 'src', ROOT / 'tests', ROOT / 'native/hal/include']
         binary = out / 'direct-color-source'
-        built = subprocess.run([*shlex.split(os.environ.get('CXX', 'clang++')), *flags,
+        built = subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), *flags,
                                 *('-I' + str(p) for p in includes),
                                 str(ROOT / 'tests/resources/resource_provenance_cpu.cpp'),
                                 str(gpu / 'at1_hd_textures.cpp'), str(ROOT / 'native/at1_native_resources.cpp'), str(ROOT / 'native/at1_resource_package.cpp'), str(ROOT / 'native/at1_resource_file.cpp'),
                                 '-o', str(binary)], capture_output=True, text=True, timeout=180)
         self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
         env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
-        env.update(PS2_GPU_SUBMIT_THREAD='0', PS2_AT1_SOURCE_TRACE='1')
+        env['PS2_AT1_SOURCE_TRACE'] = '0'
         run = subprocess.run([str(binary), str(out), 'unused-font', '--direct-color'], env=env,
                              capture_output=True, text=True, timeout=30)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertIn('DIRECT_COLOR_SOURCE PASS', run.stdout)
         print(run.stdout.strip())
 
-    def test_source_package_upload_clut_and_actual_draw_planner(self):
-        out = Path(os.environ['AGENT_OUT_DIR'])
+    def test_source_package_image_palette_and_replacement_selection(self):
+        out = self.out
         blob, receipt = source_fixture(out)
         (out / 'arbitrary.at1res').write_bytes(blob)
         defaults = profile.load_profile()['default_package']
@@ -110,7 +116,7 @@ class ResourceProvenance(unittest.TestCase):
             'struct SourceCase { const char *file; PackageBinding binding; std::vector<std::string> ids; };\n'
             'static const SourceCase source_cases[] = {\n' + ',\n'.join(cases) + '\n};\n')
         runtime = ROOT / 'upstream/runtime/runtime'
-        gpu = runtime / 'src/gs/gpu'
+        gpu = runtime / 'src/render/gpu'
         flags = ['-std=c++20', '-O1', '-g', '-DPS2_GPU', '-ffp-contract=off', '-pthread',
                  '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-Wall', '-Wextra',
                  '-Werror', '-Wno-unused-function', '-Wno-missing-field-initializers']
@@ -119,24 +125,22 @@ class ResourceProvenance(unittest.TestCase):
         includes = [out, gpu, runtime / 'src', runtime / 'include', runtime.parent / 'engine/include',
                     ROOT / 'native', ROOT / 'src', ROOT / 'tests', ROOT / 'native/hal/include']
         binary = out / 'source-provenance'
-        cmd = [*shlex.split(os.environ.get('CXX', 'clang++')), *flags,
+        cmd = [*shlex.split(os.environ.get('CXX', 'g++')), *flags,
                *('-I' + str(p) for p in includes), str(ROOT / 'tests/resources/resource_provenance_cpu.cpp'),
                str(gpu / 'at1_hd_textures.cpp'), str(ROOT / 'native/at1_native_resources.cpp'), str(ROOT / 'native/at1_resource_package.cpp'), str(ROOT / 'native/at1_resource_file.cpp'), '-o', str(binary)]
         built = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
         self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
         env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
-        env['PS2_GPU_SUBMIT_THREAD'] = '0'
-        env['PS2_AT1_SOURCE_TRACE'] = '1'
+        env['PS2_AT1_SOURCE_TRACE'] = '0'
         run = subprocess.run([str(binary), str(out), str(font)], env=env, capture_output=True, text=True, timeout=90)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertIn('RESOURCE_PROVENANCE PASS', run.stdout)
-        self.assertIn('evidence=unique-package-content asset=at1:', run.stderr)
         print(run.stdout.strip())
         env['PS2_AT1_SOURCE_TRACE'] = '0'
         automatic = subprocess.run([str(binary), str(out), str(font), '--source-keys'], env=env,
                                    capture_output=True, text=True, timeout=90)
         self.assertEqual(automatic.returncode, 0, automatic.stdout + automatic.stderr)
-        self.assertIn('SOURCE_AUTOMATIC PASS', automatic.stdout)
+        self.assertIn('SOURCE_PUBLICATION PASS', automatic.stdout)
         print(automatic.stdout.strip())
         profile.validate_manifest(ROOT)
         from native_header_delivery import check_resource_header

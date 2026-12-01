@@ -13,7 +13,7 @@ namespace coords=at1::ui_coordinates;
 namespace authored=at1::authored_hud;
 namespace layout=at1::hud_layout;
 namespace hud=at1::hud_canvas;
-namespace packets=at1::hud_packets;
+namespace packets=at1::hud_source;
 namespace ui=at1::window_ui;
 using at1::ui_layout::Anchor;
 using at1::ui_layout::Placement;

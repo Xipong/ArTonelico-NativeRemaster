@@ -3,6 +3,7 @@
 // prefetch), not physical storage I/O. The before snapshot's own read is
 // subtracted. RSS is measured externally for the whole fresh process.
 #include "at1_hd_textures.hpp"
+#include "native_image_binding.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -41,17 +42,18 @@ void churn(const Path &root) {
     require(std::filesystem::create_directory(root));
     const auto dummy=root/"1-00000000.dds";
     make(dummy,4,1);
-    Consumer c([](auto,auto bp,auto,auto x,auto y){return Location{bp*64+y*16+x,0,~0u};},
-        resident_groups*payload_bytes);
+    Consumer c(resident_groups*payload_bytes);
+    ps2::renderer::gpu::hw::native_image::Registry registry;
+    ps2::renderer::gpu::hw::native_image::Texture texture;
+    texture.width=texture.height=4;
     c.configure(root.string());
-    const std::uint32_t rec[11]={256,1,0,0,0,4,0,16,0,0,32};
     std::array<std::uint8_t,64> bytes{};
-    const Request req{256u|(1ull<<14)|(2ull<<26)|(2ull<<30),0,0,0,false};
-    const auto upload=[&](unsigned i){bytes[0]=i;c.upload(rec,bytes);};
+    const Request req{256u|(1ull<<14)|(2ull<<26)|(2ull<<30),0,0,false};
+    const auto upload=[&](unsigned i){bytes[0]=i;texture.images[0]=registry.upload({1,0,0},{4,4,0},bytes);};
     for(unsigned i=0;i<textures;++i) {
         upload(i);
         std::string key;
-        c.lookup(req,&key);
+        c.lookup_native(req,texture,&key);
         require(!key.empty());
         const auto p=root/(key+".dds");
         require(!std::filesystem::exists(p));
@@ -64,23 +66,23 @@ void churn(const Path &root) {
     }
     std::filesystem::remove(dummy);
     c.configure(root.string());
-    upload(0);auto first=c.lookup(req);
-    upload(2);auto alias=c.lookup(req);
+    upload(0);auto first=c.lookup_native(req,texture);
+    upload(2);auto alias=c.lookup_native(req,texture);
     require(first && alias && std::ranges::equal(first->blocks,alias->blocks) && c.stats().cachebytes<=resident_groups*payload_bytes);
     first.reset();alias.reset();
-    upload(1);auto pin=c.lookup(req);require(pin && pin->blocks[0]==1);
+    upload(1);auto pin=c.lookup_native(req,texture);require(pin && pin->blocks[0]==1);
     const auto t0=std::chrono::steady_clock::now();
     for(unsigned r=0;r<rounds;++r) {
         for(unsigned i=3;i<textures;++i) {
             upload(i);
-            auto image=c.lookup(req);
+            auto image=c.lookup_native(req,texture);
             require(image && image->blocks[0]==i && c.stats().cachebytes<=resident_groups*payload_bytes);
         }
-        upload(1);const auto kept=c.lookup(req);require(kept && kept->blocks[0]==1 && pin->blocks[0]==1);
+        upload(1);const auto kept=c.lookup_native(req,texture);require(kept && kept->blocks[0]==1 && pin->blocks[0]==1);
     }
     const auto ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
-    upload(0);auto reloaded=c.lookup(req);
-    upload(2);auto alias_reload=c.lookup(req);
+    upload(0);auto reloaded=c.lookup_native(req,texture);
+    upload(2);auto alias_reload=c.lookup_native(req,texture);
     require(reloaded && alias_reload && std::ranges::equal(reloaded->blocks,alias_reload->blocks));
     require(c.stats().cachebytes<=resident_groups*payload_bytes);
     std::printf("DDS turnover: %llu loads, %llu evictions, %zu bytes, %.3f ms\n",
@@ -95,25 +97,26 @@ int main(int argc, char **argv) {
         require(budget || pinned);
         const Path root = std::filesystem::absolute(argv[2]); require(std::filesystem::create_directory(root));
         const auto dummy = root / "1-00000000.dds"; make(dummy, 4, 1);
-        Consumer consumer([](auto, auto bp, auto, auto x, auto y) { return Location{bp * 64 + y * 16 + x, 0, ~0u}; },
-                          budget ? 8u << 20 : 16u << 20);
-        const std::uint32_t rec[11] = {256, 1, 0, 0, 0, 4, 0, 16, 0, 0, 32};
+        Consumer consumer(budget ? 8u << 20 : 16u << 20);
+        ps2::renderer::gpu::hw::native_image::Registry registry;
+        ps2::renderer::gpu::hw::native_image::Texture texture;
+        texture.width=texture.height=4;
         std::array<std::uint8_t, 64> bytes{};
-        Request request{256u | (1ull << 14) | (2ull << 26) | (2ull << 30), 0, 0, 0, false};
-        consumer.configure(root.string()); consumer.upload(rec, bytes);
-        std::string key; consumer.lookup(request, &key); require(!key.empty());
+        Request request{256u | (1ull << 14) | (2ull << 26) | (2ull << 30), 0, 0, false};
+        consumer.configure(root.string()); texture.images[0]=registry.upload({1,0,0},{4,4,0},bytes);
+        std::string key; consumer.lookup_native(request,texture, &key); require(!key.empty());
         std::string small_key;
         if (pinned) {
-            bytes[0] = 1; consumer.upload(rec, bytes); consumer.lookup(request, &small_key);
+            bytes[0] = 1; texture.images[0]=registry.upload({1,0,0},{4,4,0},bytes); consumer.lookup_native(request,texture, &small_key);
             require(!small_key.empty() && small_key != key);
         }
         std::filesystem::remove(dummy); make(root / (key + ".dds"), 4096, 13);
         if (pinned) make(root / (small_key + ".dds"), 4, 1);
         consumer.configure(root.string());
         std::shared_ptr<const Image> owner;
-        if (pinned) { consumer.upload(rec, bytes); owner = consumer.lookup(request); require(bool(owner)); bytes[0] = 0; }
-        consumer.upload(rec, bytes);
-        const auto before = io_snapshot(); const auto image = consumer.lookup(request); const auto after = io_snapshot();
+        if (pinned) { texture.images[0]=registry.upload({1,0,0},{4,4,0},bytes); owner = consumer.lookup_native(request,texture); require(bool(owner)); bytes[0] = 0; }
+        texture.images[0]=registry.upload({1,0,0},{4,4,0},bytes);
+        const auto before = io_snapshot(); const auto image = consumer.lookup_native(request,texture); const auto after = io_snapshot();
         const auto &stats = consumer.stats();
         require(!image && stats.bad_dds == 0);
         require(stats.cachebytes <= (budget ? 8u << 20 : 16u << 20));

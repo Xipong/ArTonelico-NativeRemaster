@@ -1,5 +1,5 @@
 """Source-bound retail TIM producer + actual native HD consumer, CPU only.
-Run via agent-storage; no game/build/staging. Proprietary slices stay temporary.
+The original TIM asset and unmodified AOT unit are supplied explicitly.
 """
 import hashlib
 import json
@@ -9,12 +9,8 @@ import re
 import shlex
 import subprocess
 import unittest
-import test_native_hd as hd
 
 P = Path(__file__).resolve().parents[1]
-W = Path('/home/xipong/agent-work-main')
-B = W/'builds/ArTonelicoNative/private'
-R = B/'runtime-desktop-v2'
 ELF_SHA = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 TIM_SHA = '7972a68bd1b2261bfbe8f68bc8f96502ebe8d2c394b2eac0e0e2a0f5c45122b1'
 
@@ -47,121 +43,51 @@ def slices(generated, output):
 class HelpTextureNative(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.out = Path(os.environ['AGENT_OUT_DIR'])
-        obj = Path(os.environ['AGENT_OBJ_DIR'])
-        receipt_path = Path(os.environ.get('AT1_NATIVE_BUILD_RECEIPT',
-            B/'native-windows/retail-2f0a3fe2-native-remaster-v16m/build-receipt.json'))
-        receipt = json.loads(receipt_path.read_text())
-        cls.generated = Path(receipt['generated'])
-        cls.elf = Path(receipt['elf'])
-        cls.tim = B/'localization/ru-opening/texture-localization/tim-inventory/sources/r0554-mroot.tim'
+        required = ('AT1_ELF', 'AT1_AOT_RAW', 'AT1_HELP_TIM')
+        if any(not os.environ.get(name) for name in required):
+            raise unittest.SkipTest('retail TIM source proof requires AT1_ELF, AT1_AOT_RAW and AT1_HELP_TIM')
+        import tempfile
+        cls.temporary = tempfile.TemporaryDirectory(prefix='help-native-')
+        cls.addClassCleanup(cls.temporary.cleanup)
+        cls.out = Path(cls.temporary.name)
+        cls.generated = Path(os.environ['AT1_AOT_RAW'])
+        cls.elf = Path(os.environ['AT1_ELF'])
+        cls.tim = Path(os.environ['AT1_HELP_TIM'])
         assert sha(cls.elf) == ELF_SHA and sha(cls.tim) == TIM_SHA
         assert sha(cls.generated/'unit_0002.cpp') == '14e4a1d45e66ec1df1aef4c3e7e66c874e1c5160f15ec4a9a070a81eac49acc5'
-        binding = slices(cls.generated, obj/'help_tim_slices.hpp')
-        # Small lexical include overlay: links to unchanged runtime dependencies,
-        # canonical HD files only. No copied source tree or live R writes.
-        overlay = obj/'overlay'
-        gpu = overlay/'runtime/src/gs/gpu'
-        gpu.mkdir(parents=True)
-        for p in (R/'runtime/src/gs/gpu').iterdir():
-            if p.is_file(): (gpu/p.name).symlink_to(p)
-        for name in ('at1_hd_textures.cpp', 'at1_hd_textures.hpp', 'at1_hd_xxhash.h',
-                     'at1_hd_gpu.inc', 'replacement_stream.hpp'):
-            (gpu/name).unlink(missing_ok=True)
-            (gpu/name).symlink_to(P/'upstream/runtime/runtime/src/gs/gpu'/name)
-        for p in (R/'runtime/src/gs').iterdir():
-            if p.is_file(): (gpu.parent/p.name).symlink_to(p)
-        for p in (R/'runtime/src').glob('*.hpp'):
-            (gpu.parent.parent/p.name).symlink_to(p)
-        (overlay/'host').symlink_to(R/'host', target_is_directory=True)
-        (obj/'help_hd_helpers.hpp').write_text((P/'tests/native_hd_cpu.cpp').read_text().replace('int main(', 'int existing_hd_main('))
-        cls.flags = ['-std=c++20','-O1','-g','-DPS2_GPU','-ffp-contract=off','-pthread',
-                     '-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-Wall','-Wextra','-Werror',
-                     '-Wno-unused-function','-Wno-unused-label','-Wno-missing-field-initializers']
+        binding = slices(cls.generated, cls.out/'help_tim_slices.hpp')
+        runtime = P/'upstream/runtime'
+        cls.gpu = runtime/'runtime/src/render/gpu'
+        cls.flags = ['-std=c++20', '-O1', '-g', '-ffp-contract=off', '-pthread',
+                     '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-Wno-unused-function']
         if os.environ.get('AT1_HD_SANITIZE') == '1':
-            cls.flags += ['-fsanitize=address,undefined','-fno-omit-frame-pointer','-no-pie']
-        cls.includes = ['-I'+str(p) for p in (obj,cls.out,gpu,overlay/'runtime/src',R/'runtime/src',R/'runtime/include',
-                          cls.generated,P/'native',P/'src',P/'tests',P/'native/hal/include')]
-        cls.gpu = gpu
-        cls.binary = cls.compile(P/'tests/help_texture_native_cpu.cpp','help-native')
-        cls.old = cls.compile(P/'tests/native_hd_cpu.cpp','existing-hd')
-        cls.binding = dict(elf_sha256=ELF_SHA,tim_sha256=TIM_SHA,generated=str(cls.generated),
-            generated_unit_sha256=sha(cls.generated/'unit_0002.cpp'),original_spans=binding,
-            canonical_sources={str(p.relative_to(P)):sha(p) for p in [P/'upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp',P/'upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.hpp',
-                P/'upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp',P/'upstream/runtime/runtime/src/gs/gpu/at1_hd_gpu.inc',P/'upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl',
-                Path(__file__),P/'tests/help_texture_native_cpu.cpp']},runtime='CPU fake CAPI, not game/GPU')
-
+            cls.flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
+        cls.includes = ['-I' + str(path) for path in (cls.out, cls.gpu, runtime/'runtime/src',
+                        runtime/'runtime/include', runtime/'engine/include', cls.generated, P/'native', P/'tests')]
+        cls.binary = cls.compile(P/'tests/help_texture_native_cpu.cpp', 'help-native')
+        cls.binding = dict(elf_sha256=ELF_SHA, tim_sha256=TIM_SHA, generated=str(cls.generated),
+                           generated_unit_sha256=sha(cls.generated/'unit_0002.cpp'), original_spans=binding,
+                           runtime='native source ownership and retail converter CPU fixture')
 
     @classmethod
-    def compile(cls, source, name, implementation=None):
+    def compile(cls, source, name):
         binary = cls.out/name
-        cmd = [*shlex.split(os.environ.get('CXX','clang++')),*cls.flags,*cls.includes,str(source),
-               str(implementation or cls.gpu/'at1_hd_textures.cpp'),'-o',str(binary)]
-        p = subprocess.run(cmd,capture_output=True,text=True,timeout=240)
-        if p.returncode: raise RuntimeError(p.stdout+p.stderr)
+        result = subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), *cls.flags, *cls.includes,
+                                 str(source), str(cls.gpu/'at1_hd_textures.cpp'), '-o', str(binary)],
+                                capture_output=True, text=True, timeout=240)
+        if result.returncode:
+            raise RuntimeError(result.stdout + result.stderr)
         return binary
 
-    def run_fixture(self, binary, args, env=None):
-        child = {k:v for k,v in os.environ.items() if not k.startswith('PS2_')}
-        if env: child.update(env)
-        p = subprocess.run([str(binary),*map(str,args)],env=child,capture_output=True,text=True,timeout=120)
-        self.assertEqual(p.returncode,0,p.stdout+p.stderr)
-        return p
+    def test_original_help_tim_to_native_pixels_palette_and_localized_dds(self):
+        child = {key: value for key, value in os.environ.items() if not key.startswith('PS2_')}
+        result = subprocess.run([str(self.binary), str(self.elf), str(self.tim), str(self.out/'help')],
+                                env=child, capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('HELP_TEXTURE_NATIVE PASS', result.stdout)
+        (self.out/'help-native-source-receipt.json').write_text(
+            json.dumps({**self.binding, 'result': result.stdout}, indent=2) + '\n')
+        print(result.stdout.strip())
 
-    def test_original_help_tim_and_truecolor_producer_to_exact_key_and_planner(self):
-        p = self.run_fixture(self.binary,[self.elf,self.tim,self.out/'help'])
-        self.assertIn('HELP_TEXTURE_NATIVE PASS',p.stdout)
-        (self.out/'help-native-source-receipt.json').write_text(json.dumps({**self.binding,'result':p.stdout},indent=2)+'\n')
-        print(p.stdout.strip())
-
-    def test_original_indexed_keys_coherence_clut_arena_regressions(self):
-        for mode in (0,1,2):
-            p = self.run_fixture(self.old,[self.out/f'old-{mode}'],{'PS2_GPU_SUBMIT_THREAD':str(mode)})
-            self.assertIn('NATIVE_HD_CPU PASS',p.stdout)
-        print('existing indexed/hash-abort/history/planner/LRU/BC: PASS modes=0,1,2')
-
-    @unittest.skipUnless(os.environ.get('AT1_HD_BASELINE_RED') == '1','optional immutable V16j red control')
-    def test_v16j_truecolor_gap_red_control(self):
-        source = os.environ.get('AT1_HD_BASELINE_SOURCE')
-        if not source:
-            self.skipTest('RED control requires explicit immutable AT1_HD_BASELINE_SOURCE, not mutable runtime mirror')
-        old = Path(source).resolve(strict=True)
-        self.assertEqual(sha(old),'6b1f20c50d41538375b2c78b2b0ed56384234a62f908b84792771f3e54bc1f80')
-        binary = self.compile(P/'tests/help_texture_native_cpu.cpp','help-v16j-red',old)
-        p = subprocess.run([str(binary),str(self.elf),str(self.tim),str(self.out/'red')],capture_output=True,text=True,timeout=120)
-        self.assertEqual(p.returncode,1,p.stdout+p.stderr)
-        self.assertIn('HELP_INDEXED_KEY 7a3c5b93298b9b3d-24391f87fedbe778-00002213',p.stdout)
-        self.assertIn('CT32 truecolor lookup missing or wrong byte stream',p.stderr)
-        (self.out/'help-v16j-red.json').write_text(json.dumps({'source_sha256':sha(old),'exit':p.returncode,
-            'stdout':p.stdout,'stderr':p.stderr[-3000:]},indent=2)+'\n')
-        print('immutable V16j red control: indexed help key accepted; CT32 refused as expected')
-
-    def test_existing_shader_and_no_pack_upload_present(self):
-        # Reuse affected tests without invoking their full-tree staging helper.
-        backend = hd.NativeHD()
-        backend.out, backend.compile = self.out, self.compile
-        backend.test_production_wgsl_bc_and_fractional_sampling_arithmetic()
-        backend.test_unchanged_no_pack_upload_copy_readback_and_presentation()
-
-    def test_frozen_15_source_keys_stay_exact(self):
-        q = B/'localization/ru-opening/texture-localization/work-next'
-        witness = json.loads((q/'source-key-witness.json').read_text())
-        catalog = json.loads((q/'coverage-inventory.json').read_text())
-        by_id = {r['id']:r for r in catalog['entries'] if 'id' in r}
-        source = q/'source-upload-key-cpu.cpp'
-        self.assertEqual(sha(source),witness['pipeline_sha256']['fixture'])
-        binary = self.compile(source,'frozen-source-keys')
-        matches = []
-        for row in witness['rows']:
-            asset = by_id[row['id']]
-            path = q.parent/asset['source_directory']/asset['source_tm2']
-            self.assertEqual(sha(path),row['source_sha256'])
-            result = self.run_fixture(binary,[path,q/'delivery/textures','--locale'])
-            self.assertIn('SOURCE_UPLOAD_KEY '+row['key']+' indexed_match=1',result.stdout)
-            self.assertIn('LOCALE_NO_HD_READBACK PASS',result.stdout)
-            matches.append({'id':row['id'],'key':row['key']})
-        self.assertEqual(len(matches),15)
-        (self.out/'frozen-15-native-keys.json').write_text(json.dumps(matches,indent=2)+'\n')
-        print('frozen pack exact source keys: PASS 15/15, locale-only DDS load/readback')
-
-if __name__ == '__main__': unittest.main()
+if __name__ == '__main__':
+    unittest.main()

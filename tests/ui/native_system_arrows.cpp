@@ -83,7 +83,7 @@ int main(int argc,char **argv){try{
         page::write<std::uint64_t>(0xa80000-22664,alpha?0x80808080:0x00808080);
         ps2::Cpu c{};c.budget=100000;c.r[16].d[0]=root;c.r[19].d[0]=context;c.r[29].d[0]=stack;
         c.r[28].d[0]=b.global_pointer;c.r[18].sd[0]=(1728+179+shift)*16;c.r[17].sd[0]=(1824+52)*16;
-        c.r[31].d[0]=b.native_list_resume;
+
         page::write(context,ps2::kScratchpadBase);page::write(context+4,ps2::kScratchpadBase+0x2000);
         page::write(context+48,0u);page::write(context+100,0u);
         check(page::draw_native_list(c,b)==0);

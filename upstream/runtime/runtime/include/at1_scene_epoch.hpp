@@ -3,7 +3,7 @@
 #include <atomic>
 #include <cstdint>
 
-namespace ps2::gs::authored_scene {
+namespace ps2::renderer::authored_scene {
 // Render-owner reset/resize revokes tickets admitted to the preceding layout.
 inline std::atomic<std::uint64_t> layout{1};
 // Published by the primary renderer after native scene initialization.

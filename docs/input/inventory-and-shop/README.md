@@ -39,7 +39,7 @@ For mapping/setter issues use [recipe source](../../../tests/input/test_native_r
 
 ## Shop
 
-The world/NPC stage `2E4BD4` calls `2DD488` (return `2E4BFC`), not the inventory menu. `Coordinator::menu_keyboard_observe` authenticates the source object, saved parent callback and all 17 registered stage pairs. Draw `2DBBA8`–`2DBD68` must complete. `shop_observe`, `shop_quantity_observe` and the [Shop bridges](../../../native/at1_shop_pointer.cpp) then select the phase-specific surface. Recheck Shop ID, mapping, focus, price/quantity where applicable, and each phase's own presented ACK. All listed phases support their existing keyboard navigation in wide/aspect fallback. Shop mouse input uses the common selected-color geometry receipt in classic and wide modes, with a separate immutable action map for each list, quantity panel or confirmation popup.
+The world/NPC stage `2E4BD4` calls `2DD488` (return `2E4BFC`), not the inventory menu. `Coordinator::menu_keyboard_observe` authenticates the source object, saved parent callback and all 17 registered stage pairs. Draw `2DBBA8`–`2DBD68` must complete. `shop_observe`, `shop_quantity_observe` and the [Shop bridges](../../../native/at1_shop_pointer.cpp) then select the phase-specific surface. Recheck Shop ID, mapping, focus, price/quantity where applicable, and each phase's own presented ACK. All listed phases preserve their source keyboard navigation in wide layouts and during a temporary viewport mismatch. Shop mouse input uses the common selected-color geometry receipt in classic and wide modes, with a separate immutable action map for each list, quantity panel or confirmation popup.
 
 | Phase | Pointer route | Original result / nearest test |
 |---|---|---|

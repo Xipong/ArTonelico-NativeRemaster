@@ -13,7 +13,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
-GPU = ROOT / 'upstream/runtime/runtime/src/gs/gpu'
+GPU = ROOT / 'upstream/runtime/runtime/src/render/gpu'
 
 
 class TextureOverrides(unittest.TestCase):
@@ -47,6 +47,12 @@ class TextureOverrides(unittest.TestCase):
 
     def test_all_source_layer_combinations_and_lazy_lookup(self):
         self.run_case('precedence')
+
+    def test_native_image_ownership_preserves_layer_selection_and_old_revisions(self):
+        self.run_case('native-owned')
+
+    def test_native_snapshots_own_pixels_palette_and_dds_crop(self):
+        self.run_case('native-snapshots')
 
     def test_user_hd_streaming_preserves_draws_priorities_and_frame_publication(self):
         self.run_case('background')
@@ -85,7 +91,7 @@ class TextureOverrides(unittest.TestCase):
         self.run_case('descriptors')
 
     def test_incompatible_filenames_preserve_original_pixels_and_diagnostic_keys(self):
-        self.run_case('compatibility-filter')
+        self.run_case('filename-filter')
 
     def test_streamed_dds_preserves_base_payload_and_rejects_invalid_mip_extents(self):
         self.run_case('dds-stream')

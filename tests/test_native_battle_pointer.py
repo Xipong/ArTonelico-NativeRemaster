@@ -12,10 +12,11 @@ import unittest
 PROJECT = Path(__file__).resolve().parents[1]
 RUNTIME = PROJECT / 'upstream/runtime'
 PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT','/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
-GENERATED = PRIVATE/'generated/retail-2f0a3fe2-text-ascii'
+GENERATED = Path(os.environ.get('AT1_WIDE_GENERATED',os.environ.get('AT1_GENERATED',PRIVATE/'generated/retail-2f0a3fe2-text-ascii')))
 
 HARNESS = r'''
 #include "at1_battle_pointer.hpp"
+#include "at1_primitive_source.hpp"
 #include "ps2/generated.hpp"
 #include <algorithm>
 #include <cstring>
@@ -53,6 +54,7 @@ void setter_native(Cpu&,unsigned,unsigned);void build_native(Cpu&,unsigned,unsig
 void ring_native(Cpu&,unsigned,unsigned);void input_native(Cpu&,unsigned,unsigned);
 void accepted_native(Cpu&,unsigned,unsigned);void mapping_native(Cpu&,unsigned,unsigned);
 void phase_native(Cpu&,unsigned,unsigned);void project_native(Cpu&,unsigned,unsigned);
+void screen_writer(Cpu&,unsigned,unsigned);
 void label_native(Cpu&,unsigned,unsigned);void attack_native(Cpu&,unsigned,unsigned);
 void target_stage_native(Cpu&,unsigned,unsigned);void animation_native(Cpu&,unsigned,unsigned);void animation_done_native(Cpu&,unsigned,unsigned);
 int native_stage=-1,draw_x=-1,draw_y=-1;bool click_pending=false;
@@ -78,7 +80,7 @@ void draw() {
  st32(T+64,0x12de68);st32(T+104,0x12ddec);st32(T+128,0x2ba488);
  float coords[4][2]={{280,160},{340,160},{280,220},{340,220}};
  for(int i=0;i<4;++i){float v[4]={coords[i][0],coords[i][1],1024,1};std::memcpy(g_ram+ICON+i*16,v,16);}
- st32(ICON+224,0);
+ st32(ICON+224,0);st32(ICON+208,8);st64(0xadeae0+320*8+32,0);st16(0xadeae0+320*8+16,0);
  Cpu c{};c.budget=100000;c.r[16].w[0]=ICON;c.r[18].w[0]=0x200;c.r[29].w[0]=T;
  for(int i=0;i<4;++i){c.vu0.vf[16+i]={};c.vu0.vf[16+i].f[i]=1;}
  c.vu0.vf[0].f[3]=1;
@@ -98,8 +100,8 @@ void setter(bp::Action action,Cpu *original=nullptr){
  if(original){const auto budget=c.budget;*original=saved;original->budget=budget;}
  check(ld16(W+1068)==unsigned(action.ordinal)&&ld32(W+1464)==ld32(W+1468),"original focus + native rebuild settled");
 }
+void primitive_drawn(const bp::PrimitiveDraw &draw){check(bridge.primitive_draw(ram(),draw),"accepted native primitive capture");}
 void observe(Cpu &c,bp::Seam seam){
- if(seam==bp::Seam::primitive_drawn){check(bridge.primitive_draw(ram(),{0x12d134,c.r[29].w[0],c.r[16].w[0],c.r[31].w[0]}),"actual transformed primitive capture");return;}
  if(seam==bp::Seam::label_drawn){check(bridge.label_draw(ram(),{0x2ba510,c.r[17].w[0],c.r[29].w[0],c.r[31].w[0],c.r[16].w[0]}),"actual completed label capture");return;}
  if(seam==bp::Seam::before_selector&&click_pending){
   click_pending=false;bp::Update u{0x2b9df4,c.r[16].w[0],c.r[29].w[0]};
@@ -111,7 +113,8 @@ void accept(){Cpu c{};c.budget=1000000;c.r[4].w[0]=B;c.r[29].w[0]=SP+48;c.r[31].
 int main(int argc,char **argv){try{
  check(argc==2,"ELF path");std::ifstream f(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(f)),{});
  check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
- bp::set_hooks({observe,pressed});
+ screen_source::submit.store(+[](Cpu&,const screen_source::Draw &){return true;});
+ bp::set_hooks({observe,pressed,nullptr,nullptr,nullptr,nullptr,nullptr,primitive_drawn});
  fixture();draw();update();auto bytes=std::vector<std::uint8_t>(g_ram,g_ram+kRamSize);
  auto pulsed=snapshot;pulsed.frame=11;pulsed.icons[0].strip[0].x+=1;
  check(bp::same_identity_surface(snapshot,pulsed)&&snapshot.icons!=pulsed.icons,"icon pulse needs immutable presented-frame lookup, not epoch churn");
@@ -161,10 +164,10 @@ int main(int argc,char **argv){try{
  fixture();draw();
  constexpr unsigned ICON=SP-640,T=ICON-144;
  check(bridge.begin_draw(ram(),live,11,{0,0,640,448,7})&&bridge.icon_enter(ram(),{0x2ba288,W,W+1120,SP,0x2ba814}),"cull witness setup");
- check(!bridge.primitive_draw(ram(),{0x12d134,T,ICON,0x12de68,4}),"native cull/partial XYZ rejected");bp::Snapshot missing{};
+ check(!bridge.primitive_draw(ram(),{T,ICON,{}}),"native cull/partial XYZ rejected");bp::Snapshot missing{};
  check(!bridge.finish_draw(ram(),live,missing)&&!missing.frame,"no previous draw fallback");
  check(bridge.begin_draw(ram(),live,11,{0,0,640,448,7})&&bridge.icon_enter(ram(),{0x2ba288,W,W+1120,SP,0x2ba814}),"colored adapter gate setup");
- st32(0xc26aa0,W+1488);check(!bridge.primitive_draw(ram(),{0x12d134,T,ICON,0x12de68,4}),"colored cull counter cannot certify a draw");st32(0xc26aa0,0);
+ st32(0xc26aa0,W+1488);check(!bridge.primitive_draw(ram(),{T,ICON,{}}),"absent source vertices cannot certify a draw");st32(0xc26aa0,0);
  fixture(0);draw();check(snapshot.label_valid,"visible Attack label captured separately from sword");
  check(activate(event(bp::EventKind::primary_down,snapshot.label.left+1,snapshot.label.top+1)).kind==bp::ActionKind::confirm,"actual label click bound");
  bp::set_hooks({});c={};c.pc=123;c.budget=42;bp::notify(c,bp::Seam::before_selector);check(bp::scoped_read(c,17)==17&&c.pc==123&&c.budget==42,"default-inert hooks");
@@ -184,6 +187,12 @@ def wrap(name, body, endpoint=''):
     return f'void {name}(Cpu &c,unsigned entry,unsigned depth){{\n{body}{endpoint}throw std::runtime_error("removed native fallthrough {name}");\n{traps}}}\n'
 
 
+def native_writer(generated,elf,name):
+    sys.path.insert(0,str(PROJECT/'tools'))
+    import instrument_screen_primitive_units as native
+    return native.instrument_unit(name,(Path(generated)/name).read_text(),Path(elf).read_bytes())
+
+
 class BattleTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -193,7 +202,7 @@ class BattleTests(unittest.TestCase):
         if not cls.cxx: raise unittest.SkipTest('existing C++20 compiler unavailable')
         sys.path.insert(0,str(PROJECT/'tools'))
         import instrument_battle_pointer_units as instrumenter
-        cls.ins=instrumenter;cls.elf=PRIVATE/'retail-files/SLPS_256.04'
+        cls.ins=instrumenter;cls.elf=Path(os.environ.get('AT1_ELF',PRIVATE/'retail-files/SLPS_256.04'))
 
     def test_transformed_native_chain(self):
         if not self.elf.exists() or not GENERATED.exists():
@@ -202,6 +211,7 @@ class BattleTests(unittest.TestCase):
         src={n:(GENERATED/n).read_text() for n in self.ins.UNIT_SHA256}
         transformed={n:self.ins.transform_unit(n,t) for n,t in src.items()}
         u7,u6e,ub,u34=[transformed[n] for n in ['unit_0007.cpp','unit_006E.cpp','unit_000B.cpp','unit_0034.cpp']]
+        u4=native_writer(GENERATED,self.elf,'unit_0004.cpp')
         u37=(GENERATED/'unit_0037.cpp').read_text();data=self.elf.read_bytes()
         u0f=(GENERATED/'unit_000F.cpp').read_text()
         self.assertEqual(hashlib.sha256(u0f.encode()).hexdigest(),'1906c1a609a5072574c26a225e2b30d93f13a4026809f4ebe65bd25c52229e85')
@@ -234,7 +244,9 @@ void unit_0034(Cpu &c,unsigned e,unsigned d){
  if(e==153){target_stage_native(c,0,d);return;}
  throw std::runtime_error("unexpected battle endpoint");}
 void unit_0039(Cpu &c,unsigned e,unsigned){if(e!=430)throw std::runtime_error("counter guard boundary");set32(c.r[2],0);c.pc=c.r[31].w[0];}
-void unit_0004(Cpu &c,unsigned e,unsigned){if(e!=151)throw std::runtime_error("projected GS submission boundary");c.pc=c.r[31].w[0];}
+void unit_0004(Cpu &c,unsigned e,unsigned d){if(e!=151)throw std::runtime_error("projected source entry");screen_writer(c,0,d);}
+void unit_0001(Cpu&,unsigned,unsigned){throw std::runtime_error("retired graphics transport");}
+void unit_0003(Cpu &c,unsigned e,unsigned){if(e!=92&&e!=175&&e!=205&&e!=209&&e!=108)throw std::runtime_error("source material dependency");c.pc=c.r[31].w[0];}
 void unit_0006(Cpu &c,unsigned e,unsigned){if(e!=77)throw std::runtime_error("label renderer boundary");check(c.r[5].w[0]==0x4a3978,"real frame template");draw_x=c.r[6].sw[0];draw_y=c.r[7].sw[0];c.pc=c.r[31].w[0];}
 void unit_0021(Cpu &c,unsigned e,unsigned){if(e!=14)throw std::runtime_error("weapon attack resource boundary");set32(c.r[2],99);c.pc=c.r[31].w[0];}
 void unit_0020(Cpu &c,unsigned e,unsigned){if(e!=302&&e!=304)throw std::runtime_error("attack descriptor boundary");set32(c.r[2],5);c.pc=c.r[31].w[0];}
@@ -252,12 +264,13 @@ void unit_0037(Cpu &c,unsigned e,unsigned){if(e!=180)throw std::runtime_error("s
                 wrap('accepted_native',part(u34,0x1d06c8,0x1d0810))+
                 wrap('mapping_native',part(u6e,0x2baa44,0x2baa74))+
                 wrap('project_native',part(ub,0x12d0ac,0x12d158))+
+                wrap('screen_writer',part(u4,0x1120b8,0x1122a8))+
                 wrap('label_native',part(u6e,0x2ba4bc,0x2ba528))+
                 wrap('attack_native',attack,'c.pc=0x1dffac;return;\n')+
                 wrap('target_stage_native',part(u34,0x1d12a4,0x1d12e4)))
         harness=self.out/'battle-private.cpp';harness.write_text(HARNESS+headers+bodies)
         binary=self.out/'battle-private'
-        self.run_checked([self.cxx,'-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-unused-parameter',
+        self.run_checked([self.cxx,'-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-unused-parameter','-Wno-misleading-indentation','-Wno-attributes',
             '-I'+str(PROJECT/'native'),'-I'+str(RUNTIME/'runtime/include'),
             PROJECT/'native/at1_battle_pointer.cpp',harness,'-o',binary])
         print(self.run_checked([binary,self.elf]),end='')

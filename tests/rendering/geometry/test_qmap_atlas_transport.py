@@ -31,7 +31,7 @@ def test_persistent_qmap_sources(tmp_path):
     with pytest.raises(ValueError,match='Qmap atlas AOT/ELF drift'):
         scene.instrument_qmap_atlas(old.replace('c.budget -= 68;\nL_0015CAB8:',
                                                 'c.budget -= 69;\nL_0015CAB8:',1),image)
-    files={name:(raw/name).read_bytes() for name in set(wide.Q38_STEPS)|set(wide.SCENE_CLIP_UNITS)}
+    files={name:(raw/name).read_bytes() for name in set(wide.QMAP_UNITS)|set(wide.SCENE_CLIP_UNITS)}
     qmap,_=wide.q38_transform(files)
     assert 'render_world<0>' in qmap['unit_0016.cpp'].decode()
     fields,_=wide.scene_clip_transform(files)

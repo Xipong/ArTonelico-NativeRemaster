@@ -1,25 +1,23 @@
 // The shared offscreen harness wraps the real per-plane WGPU copy calls.
-namespace ps2::gs::gpu {
+namespace ps2::renderer::gpu {
 namespace {
 void native_z_only_snapshot_order() {
-    constexpr unsigned w=2560,h=1440,zbp=0x80u*32,depth_bytes=2u*8192;
-    constexpr unsigned count=96, tex_a=0x2000u, tex_b=0x2100u;
+    constexpr unsigned w=2560,h=1440;
+    constexpr unsigned count=96;
     constexpr unsigned sources[]{0x983c2840u,0xc0d86529u};
     constexpr unsigned bg=0x712f1b0d, date_bg=0xf21f2719, base=0xa0000123u;
     struct Result {
         std::vector<unsigned> rgba;
-        std::array<unsigned,depth_bytes/4> depth;
+        std::vector<unsigned> depth;
         std::array<unsigned,2> copies;
         std::array<std::uint64_t,2> bytes;
     };
     const auto run=[&](bool control) {
-        hw::scene_reset(true);
+        seal_reset();
         hw::scene_extent(w,h,width,height);
-        at1HalQueueWriteBuffer(g_queue,g_vram,tex_a*256,&sources[0],4);
-        at1HalQueueWriteBuffer(g_queue,g_vram,tex_b*256,&sources[1],4);
-        hw::source_memory_written();
+        const std::array images{seal_texture_source(0xf40300u,sources[0]),seal_texture_source(0xf40301u,sources[1])};
         auto seed=state(0,PSMCT32);
-        seed.ctx[0].zbuf=0x80u; // separate packed Z32, not the hardware float approximation
+        seed.ctx[0].zbuf=0x80u; // separate native Z32, not the hardware float approximation
         seed.ctx[0].test=0x30000;
         const auto stamp=[&](Quad shape,unsigned rgba) {
             auto v=make_sprite(shape,rgba);
@@ -36,19 +34,13 @@ void native_z_only_snapshot_order() {
         text.dthe=control; // CT32 ignores DIMX; this refuses only the optimization's proof
         unsigned position=0; // isolate plane skipping from adjacent snapshot batching
         const auto emit=[&](State s,unsigned x,unsigned y,unsigned z,unsigned bank) {
-            s.ctx[0].tex0=(bank?tex_b:tex_a)|(1ull<<14)|(1ull<<34)|(1ull<<35); // CT32 1x1, DECAL RGBA
+            s.ctx[0].tex0=(1ull<<14)|(1ull<<34)|(1ull<<35); // CT32 1x1, DECAL RGBA
             std::array<Vertex,3> v{};
             for (unsigned i=0;i<v.size();++i) {
                 v[i].x=16*(x+(i==1?5:0));v[i].y=16*(y+(i==2?4:0));
                 v[i].u=v[i].v=8;v[i].z=z;v[i].q=1.0f;
             }
-            ++g_setup_generation;
-            draw(s,v.data(),v.size());
-            auto &b=g_batch;
-            hw::scene_position(++position);
-            hw::scene_batch({b.prims.data(),unsigned(b.prims.size()/kPrimWords),b.setups.data(),unsigned(b.setups.size()/kSetupWords),b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm,b.zte,b.zwrite,
-                b.minx,b.miny,b.maxx,b.maxy,nullptr,0,1},false);
-            reset_batch();
+            queue_vertices(s,v,++position,images[bank]);
         };
         for (unsigned i=0;i<count;++i) {
             const auto cell=i==1 ? 0 : i;
@@ -88,7 +80,7 @@ void native_z_only_snapshot_order() {
         emit(source_only,48,2,base+1,1);
 
         hw::scene_position(position+1);
-        need(hw::scene_picture({0,1,PSMCT32,0,0,width,height,0,false,false,651},true).width==w,
+        need(hw::scene_picture({fixture_color,width,height,651},true).width==w,
              "ordered triangles must reach the QHD attachment");
         const auto image=hw::scene_seal_texture();
         need(bool(image),"ordered triangles failed to seal");
@@ -99,7 +91,7 @@ void native_z_only_snapshot_order() {
         count_seal_work=true;
         if(auto pass=hw::scene_encode(encoder,~0u,nullptr,nullptr)){at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
         count_seal_work=false;
-        hw::export_dirty_surfaces(encoder);
+
         const auto commands=at1HalEncoderFinish(encoder,nullptr);
         at1HalSubmit(g_queue,1,&commands);
         at1HalCommandBufferRelease(commands);
@@ -107,7 +99,7 @@ void native_z_only_snapshot_order() {
         hw::scene_submitted();
         Result result;
         result.rgba=seal_read(image);
-        need(read_back(g_vram,depth_bytes,result.depth.data(),zbp*256),"ordered triangle Z32 readback");
+        result.depth=seal_depth_read();
 
         // A new Z-only draw must not detach the still-published color or
         // copy its destination RGBA, even when exact Z32 needs a snapshot.
@@ -115,7 +107,7 @@ void native_z_only_snapshot_order() {
         depth_only.ctx[0].frame|=0xffffffffull<<32;
         emit(depth_only,56,2,base+2,0);
         hw::scene_position(position+1);
-        need(hw::scene_picture({0,1,PSMCT32,0,0,width,height,0,false,false,653},true).width==w,
+        need(hw::scene_picture({fixture_color,width,height,653},true).width==w,
              "depth-only writer retains the selected color");
         const auto later=hw::scene_seal_texture();
         need(later && later.color==image.color,"depth-only write must not detach published color");
@@ -126,14 +118,14 @@ void native_z_only_snapshot_order() {
         if(auto pass=hw::scene_encode(depth_encoder,~0u,nullptr,nullptr)){at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
         count_seal_work=false;
         need(seal_copy_planes[0]==color_copies,"depth-only write must not snapshot destination RGBA");
-        hw::export_dirty_surfaces(depth_encoder);
+
         const auto depth_commands=at1HalEncoderFinish(depth_encoder,nullptr);
         at1HalSubmit(g_queue,1,&depth_commands);
         at1HalCommandBufferRelease(depth_commands);at1HalEncoderRelease(depth_encoder);
         hw::scene_submitted();
         need(seal_read(later)==result.rgba && seal_read(image)==result.rgba,"depth-only write changed a published pixel");
-        need(read_back(g_vram,depth_bytes,result.depth.data(),zbp*256) &&
-             result.depth[g_offz32[3][57]/4]==base+2,"masked draw must still write exact Z");
+        result.depth=seal_depth_read();
+        need(result.depth[seal_sample(57,3,w,h)]==base+2,"masked draw must still write exact Z");
         for (unsigned i=0;i<2;++i) {
             result.copies[i]=seal_copy_planes[i]-before_copies[i];
             result.bytes[i]=seal_copy_plane_bytes[i]-before_bytes[i];
@@ -141,11 +133,11 @@ void native_z_only_snapshot_order() {
         return result;
     };
     const auto joined=run(false), reference=run(true);
-    need(joined.rgba==reference.rgba && joined.depth==reference.depth,"Z-only snapshots changed RGBA or packed Z32");
+    need(joined.rgba==reference.rgba && joined.depth==reference.depth,"Z-only snapshots changed RGBA or native Z32");
     const auto rgb=[&](unsigned x,unsigned y) {
         return joined.rgba[(2*y+1)*h/(2*height)*w+(2*x+1)*w/(2*width)];
     };
-    const auto z=[&](unsigned x,unsigned y) {return joined.depth[((y/32)*8192+g_offz32[y%32][x])/4];};
+    const auto z=[&](unsigned x,unsigned y) {return joined.depth[seal_sample(x,y,w,h)];};
     need(rgb(3,12)==sources[0] && z(3,12)==base+1 && rgb(13,12)==bg && z(13,12)==base,
          "exact Z oracle missed a newly written depth or the one-ULP rejection");
     need(rgb(3,3)==(bg&0xff000000u)+(sources[0]&0xffffffu) && rgb(13,3)==sources[1] && rgb(25,3)==0x984d2f2d,
@@ -158,23 +150,22 @@ void native_z_only_snapshot_order() {
          "partial-bit merge or native whole-byte source-only blend lost destination lanes");
     std::cout<<"PASS QHD exact-Z snapshots: RGB calls "<<reference.copies[0]<<" -> "<<joined.copies[0]
              <<", Z calls "<<joined.copies[1]<<", "<<reference.bytes[0]-joined.bytes[0]
-             <<" RGB bytes skipped, exact RGBA and packed Z32\n";
+             <<" RGB bytes skipped, exact RGBA and native Z32\n";
 }
 
 void native_compose_without_snapshot_order() {
-    constexpr unsigned w=3200,h=1800,count=96,zbp=0x80u*32,depth_bytes=2u*8192;
-    constexpr unsigned source=0x2000u,texel=0x983c2840u,bg=0x712f1b0du,base=0xa0000123u;
+    constexpr unsigned w=3200,h=1800,count=96;
+    constexpr unsigned texel=0x983c2840u,bg=0x712f1b0du,base=0xa0000123u;
     struct Result {
         std::vector<unsigned> rgba;
-        std::array<unsigned,depth_bytes/4> depth;
+        std::vector<unsigned> depth;
         unsigned passes{};
         std::array<unsigned,2> copies{};
     };
     const auto run=[&](bool serial) {
-        hw::scene_reset(true);
+        seal_reset();
         hw::scene_extent(w,h,width,height);
-        at1HalQueueWriteBuffer(g_queue,g_vram,source*256,&texel,4);
-        hw::source_memory_written();
+        const auto texture=seal_texture_source(0xf40400u,texel);
         auto seed=state(0,PSMCT32);
         seed.ctx[0].zbuf=0x80u;
         seed.ctx[0].test=0x30000;
@@ -186,7 +177,7 @@ void native_compose_without_snapshot_order() {
         auto s=state(0,PSMCT24);
         s.prim=0x113;
         s.ctx[0].zbuf=0x80u; // exact Z32 forces native composition even with ALWAYS
-        s.ctx[0].tex0=source|(1ull<<14)|(1ull<<34)|(1ull<<35);
+        s.ctx[0].tex0=(1ull<<14)|(1ull<<34)|(1ull<<35);
         for (unsigned i=0;i<count;++i) {
             // FB_ONLY alternates passing and failing alpha thresholds. The
             // color still overwrites; failed alpha must leave exact Z intact.
@@ -198,16 +189,10 @@ void native_compose_without_snapshot_order() {
                 v[j].y=16*(2+cell/12*5+(j==2 ? 4:0));
                 v[j].u=v[j].v=8;v[j].z=base+i+1;v[j].q=1;
             }
-            ++g_setup_generation;
-            draw(s,v.data(),v.size());
-            auto &b=g_batch;
-            hw::scene_position(serial ? i+1 : 1);
-            hw::scene_batch({b.prims.data(),unsigned(b.prims.size()/kPrimWords),b.setups.data(),unsigned(b.setups.size()/kSetupWords),b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm,
-                b.zte,b.zwrite,b.minx,b.miny,b.maxx,b.maxy,nullptr,0,1},false);
-            reset_batch();
+            queue_vertices(s,v,serial?i+1:1,texture);
         }
         hw::scene_position(count+1);
-        need(hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,652},true).width==w,
+        need(hw::scene_picture({fixture_color,width,height,652},true).width==w,
              "native ALWAYS triangles must retain the 3200x1800 attachment");
         const auto image=hw::scene_seal_texture();
         need(bool(image),"native ALWAYS triangles failed to seal");
@@ -218,7 +203,7 @@ void native_compose_without_snapshot_order() {
         count_seal_work=true;
         if(auto pass=hw::scene_encode(encoder,~0u,nullptr,nullptr)){at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
         count_seal_work=false;
-        hw::export_dirty_surfaces(encoder);
+
         const auto commands=at1HalEncoderFinish(encoder,nullptr);
         at1HalSubmit(g_queue,1,&commands);
         at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
@@ -227,7 +212,7 @@ void native_compose_without_snapshot_order() {
         result.passes=render_passes-before_passes;
         for (unsigned i=0;i<2;++i) result.copies[i]=seal_copy_planes[i]-before_copies[i];
         result.rgba=seal_read(image);
-        need(read_back(g_vram,depth_bytes,result.depth.data(),zbp*256),"native ALWAYS packed Z readback");
+        result.depth=seal_depth_read();
         return result;
     };
     const auto batched=run(false),reference=run(true);
@@ -235,10 +220,10 @@ void native_compose_without_snapshot_order() {
          "coalescing destination-independent composition changed RGBA or exact Z32");
     const auto pixel=batched.rgba[(2*3+1)*h/(2*height)*w+(2*3+1)*w/(2*width)];
     need(pixel==((bg&0xff000000u)|(texel&0xffffffu)) &&
-         batched.depth[g_offz32[3][3]/4]==base+1,
+         batched.depth[seal_sample(3,3,w,h)]==base+1,
          "CT24 alpha preservation or FB_ONLY exact-depth ordering was lost");
     std::cout<<"PASS 3200x1800 destination-independent native composition: "<<reference.passes
-             <<" -> "<<batched.passes<<" render passes, exact RGBA and packed Z32\n";
+             <<" -> "<<batched.passes<<" render passes, exact RGBA and native Z32\n";
 }
 }
 }

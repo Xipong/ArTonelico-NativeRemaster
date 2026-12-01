@@ -546,23 +546,23 @@ inline MotionWindow motion_window(int hz, Clock::time_point first, Clock::time_p
     return motion_window(hz,first,next,shown,now,consumed,std::span(&held_deadline,1));
 }
 
-// Presentation turns leave the next GS item in the ring. An expired
-// marker turn or an attempted GIF handoff must let the queue progress.
+// Presentation turns leave the next native work item in the ring. An expired
+// marker or an attempted handoff must let the queue progress.
 class SourceTurn {
 public:
-    enum class GifTurn { proceed, wait, present };
+    enum class WorkTurn { proceed, wait, present };
 
-    GifTurn before_gif(std::uint64_t token, Clock::time_point deadline,
+    WorkTurn before_work(std::uint64_t token, Clock::time_point deadline,
                        Clock::time_point now, bool producer_waiting) {
-        if (!token || token == gif_turn_) return GifTurn::proceed;
+        if (!token || token == work_turn_) return WorkTurn::proceed;
         if (now >= deadline) {
-            // A refused admission must leave the GIF queue able to progress.
-            gif_turn_ = token;
-            return GifTurn::present;
+            // A refused admission must leave the native queue able to progress.
+            work_turn_ = token;
+            return WorkTurn::present;
         }
         if (!producer_waiting && deadline - now <= std::chrono::milliseconds(2))
-            return GifTurn::wait;
-        return GifTurn::proceed;
+            return WorkTurn::wait;
+        return WorkTurn::proceed;
     }
 
     void observe_world_seal(std::uint64_t source,std::size_t draws,Clock::duration wall) {
@@ -606,7 +606,7 @@ public:
 private:
     static constexpr auto retry_grace=std::chrono::microseconds(250);
     std::uint64_t source_{}, timing_epoch_{};
-    std::uint64_t gif_turn_{};
+    std::uint64_t work_turn_{};
     Clock::time_point deadline_{};
     struct WorldSeal {
         std::uint64_t source{}, epoch{};

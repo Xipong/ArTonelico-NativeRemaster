@@ -36,8 +36,8 @@ class SourceTreeBindingTests(unittest.TestCase):
         (self.root / 'src/main.cpp').write_text('int main() { return 0; }\n')
         (self.repo / '.gitignore').write_text('*.o\nignored/\n')
         (self.repo / 'README.md').write_text('parent project\n')
-        (self.repo / 'upstream/gs').mkdir()
-        (self.repo / 'upstream/gs/CMakeLists.txt').write_text('project(test-gs)\n')
+        (self.repo / 'upstream/other').mkdir()
+        (self.repo / 'upstream/other/CMakeLists.txt').write_text('project(test-other)\n')
         self.git('add', '.')
         self.git('commit', '-qm', 'base source')
 
@@ -64,7 +64,7 @@ class SourceTreeBindingTests(unittest.TestCase):
         before = binding.capture(self.root)
         (self.repo / 'README.md').write_text('unrelated dirty parent\n')
         (self.repo / 'untracked.txt').write_text('unrelated untracked parent\n')
-        (self.repo / 'upstream/gs/CMakeLists.txt').write_text('unrelated GS edit\n')
+        (self.repo / 'upstream/other/CMakeLists.txt').write_text('unrelated component edit\n')
         self.git('add', 'README.md')
         self.assertEqual(binding.capture(self.root), before)
         self.assertEqual(binding.validate(self.root, before)['modified_files'], {})
@@ -127,7 +127,7 @@ class SourceTreeBindingTests(unittest.TestCase):
     def test_revision_and_root_prefix_drift_are_refused(self):
         snapshot = binding.capture(self.root)
         with self.assertRaisesRegex(ValueError, 'root prefix drift'):
-            binding.validate(self.repo / 'upstream/gs', snapshot)
+            binding.validate(self.repo / 'upstream/other', snapshot)
         (self.repo / 'README.md').write_text('new parent revision\n')
         self.git('add', 'README.md')
         self.git('commit', '-qm', 'parent-only commit')

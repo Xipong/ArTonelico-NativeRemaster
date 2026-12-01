@@ -2,7 +2,8 @@
 // Later subsystems and unrelated cold-boot policies are controlled boundaries.
 // No game boot, AOT, graphics, device, input, original saves, or package writes.
 #include "at1_native_resources.hpp"
-#include "gs/clut_comparators.hpp"
+#include "at1_display_source.hpp"
+#include "at1_hip_textures.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
 #include <atomic>
@@ -44,7 +45,6 @@ void reset_native_input() { ++input_resets; }
 // Capture and packet lifetimes need no renderer here. The dispatch invalidation
 // is observable: a load must discard any matched code window before replacing RAM.
 namespace at1_scene_capture { void retire_for_guest_reset(bool) {} }
-namespace at1::native_packets { void reset() {} }
 unsigned window_invalidations = 0;
 void invalidate_window_instances() { ++window_invalidations; }
 // Controlled dependencies of the verbatim native_labels_cold_boot helper.
@@ -61,19 +61,23 @@ std::string env(const char *name) {
     return labels_environment;
 }
 }
-namespace gs {
-namespace external { bool selected() { return false; } }
+namespace renderer {
 std::uint32_t timeline{};
 std::uint32_t reset_source_timeline(std::uint64_t) { return ++timeline; }
-ClutComparators comparators;
 std::uint32_t palette{};
-void state(state::Stream &s) { s.pod(palette); comparators.state(s); }
+std::uint64_t image{};
+void state(state::Stream &s) {
+    if (s.loading() && at1_display_source::owner.current())
+        check(at1_display_source::owner.current()->epoch==scene_source::world_epoch.load(),
+              "display source must restore before graphics state");
+    s.pod(palette);s.pod(image);
+}
 }
 #define BOUNDARY(N) namespace N { void state(state::Stream &) {} }
 BOUNDARY(kernel) BOUNDARY(hw) BOUNDARY(dmac) BOUNDARY(vu)
 BOUNDARY(vif)
 namespace hip_scene { void source_state(state::Stream &) {} }
-BOUNDARY(ipu) BOUNDARY(gif) BOUNDARY(iop) BOUNDARY(sif)
+BOUNDARY(ipu) BOUNDARY(graphics_sync) BOUNDARY(iop) BOUNDARY(sif)
 void sync_ingress_thread() {}
 struct Event { int id; std::uint64_t at; std::function<void()> action; };
 std::vector<Event> g_events;
@@ -84,7 +88,15 @@ std::int64_t g_given=-12345;
 bool g_resumed{};
 bool boot_started{};
 unsigned restore_invalidations{};
-namespace at1_effect_graph_cut { void cancel() { ++restore_invalidations; } }
+namespace at1_effect_graph_cut {
+struct Snapshot {
+    bool active{};std::uint32_t root_sp{},owner{};std::uint64_t caller{};std::int32_t guest{-1};
+    std::uint32_t next_pc{},next_sp{};std::uint64_t next_ra{};std::uint32_t route{},return_pc{};
+};
+void cancel() {++restore_invalidations;}
+Snapshot snapshot(const Cpu&) {return {};}
+void restore(const Snapshot &value,Cpu&) {check(!value.active,"unexpected effect in layout fixture");}
+}
 namespace hip_scene { void reset_source(bool) { ++restore_invalidations; } }
 namespace at1_geometry {
 struct Resources { void clear() { ++restore_invalidations; } } world_resources;
@@ -129,8 +141,12 @@ int main(int argc,char **argv) { try {
         return 0;
     }
     if (mode=="timeline") {
-        auto select = [](std::uint32_t cld, std::uint32_t cbp, std::uint32_t palette) {
-            if (gs::comparators.load(cld,cbp)) gs::palette=palette;
+        namespace display=::at1::display_resources;
+        auto &display_owner=at1_display_source::owner;
+        const display::SurfaceSpec display_spec{640,448,display::ColorFormat::rgb8,display::DepthFormat::unsigned16};
+        const display::Scanout scanout{640,448,true,false};
+        auto select = [](std::uint64_t image,std::uint32_t palette) {
+            renderer::image=image;renderer::palette=palette;
         };
         auto load = [](const auto &bytes) {
             bool started = false;
@@ -141,30 +157,42 @@ int main(int argc,char **argv) { try {
             check(restore_invalidations==invalidations+8 && scene_source::world_epoch==epoch+1,
                   "admitted restore must retire each owner once");
         };
-        g_frames=10;select(2,11,0x1111);select(3,21,0x2211);
+        g_frames=10;select(11,0x2211);
+        const auto past_display=display_owner.initialize(0xade9c0,scene_source::world_epoch.load(),display_spec,scanout);
+        display_owner.turn(0,{true,0x80332211,0});
         Capture past;machine_state(past);
-        g_frames=99;select(4,12,0x1212);select(5,22,0x2222);
+        g_frames=99;select(22,0x2222);
+        const auto future_display=display_owner.initialize(0xade9c0,scene_source::world_epoch.load(),display_spec,scanout);
+        display_owner.turn(99,{true,0x80665544,0});
         Capture future;machine_state(future);
+        const auto check_display=[&](const display::Lease &expected,std::uint32_t color) {
+            const auto &actual=display_owner.current();
+            check(actual && actual->colors==expected->colors && actual->depth==expected->depth &&
+                  actual->lifetime==expected->lifetime && actual->epoch==scene_source::world_epoch.load() &&
+                  at1_display_source::snapshot().last_clear.rgba==color,
+                  "display resources or persistent clear changed on timeline restore");
+        };
         // The first restore reuses old guest time but does not serialize host generation.
         auto &pointer=at1_desktop_pointer::session();
         load(past.out);
-        check(g_frames==10 && gs::palette==0x2211 && pointer.timeline==1,"rewind");
-        select(4,11,0xbad);select(5,21,0xbad);
-        check(gs::palette==0x2211,"CLD4/5 equal comparator changed the restored palette");
-        select(4,12,0x3333);check(gs::palette==0x3333,"future CBP0 suppressed needed CLD4");
-        select(5,22,0x4444);check(gs::palette==0x4444,"future CBP1 suppressed needed CLD5");
-        // Same sequencing as quick F8: a tail short read mutates EE/GS, then
+        check(g_frames==10 && renderer::palette==0x2211 && pointer.timeline==1,"rewind");
+        check_display(past_display,0x80332211);
+        check(renderer::image==11,"restored source image ownership");
+        select(33,0x3333);check(renderer::image==33 && renderer::palette==0x3333,"new explicit source selection");
+        // Same sequencing as quick F8: a tail short read mutates source state, then
         // backup import must create a second timeline and restore both banks.
         load(future.out);
+        check_display(future_display,0x80665544);
         auto partial=past.out;
         partial.erase(partial.end()-10, partial.end()-8); // preserve the valid envelope
         bool started = false;
         check(!load_state_data(partial.data(), partial.size(), started) && started &&
               g_frames==10 && pointer.timeline==3,"partial restore did not retire pointer epoch");
+        check_display(past_display,0x80332211);
         load(future.out);
-        check(g_frames==99 && pointer.timeline==4 && gs::palette==0x2222,"rollback");
-        select(4,12,0xbad);select(5,22,0xbad);
-        check(gs::palette==0x2222,"rollback did not restore both comparators");
+        check(g_frames==99 && pointer.timeline==4 && renderer::palette==0x2222,"rollback");
+        check_display(future_display,0x80665544);
+        check(renderer::image==22 && renderer::palette==0x2222,"rollback did not restore source ownership");
         load(future.out);
         check(pointer.timeline==5 && input_resets==5,"repeated load must not reuse host generation");
         const auto invalidations = restore_invalidations;
@@ -177,7 +205,7 @@ int main(int argc,char **argv) { try {
             check(!load_state_data(bytes.data(), bytes.size(), started) && !started, "refused checkpoint began restore");
             check(restore_invalidations==invalidations && window_invalidations==windows &&
                   scene_source::world_epoch==epoch && pointer.timeline==5 && input_resets==5 &&
-                  g_frames==99 && gs::palette==0x2222 && g_resumed==resumed &&
+                  g_frames==99 && renderer::palette==0x2222 && g_resumed==resumed &&
                   at1_fastboot::session().active==active,"refused checkpoint touched live owners");
         };
         // Every cold-boot guard must reject before timeline retirement, even
@@ -206,7 +234,7 @@ int main(int argc,char **argv) { try {
         }
         auto invalid=past.out;
         at1_fastboot::session().active=true;
-        for (std::uint32_t version : {4u, 10u, 12u, 14u, 15u, 16u, 18u}) {
+        for (std::uint32_t version : {4u, 10u, 12u, 14u, 15u, kStateVersion-1, kStateVersion+1}) {
             std::memcpy(invalid.data()+8, &version, sizeof version);
             refuse(invalid);
         }
@@ -217,7 +245,13 @@ int main(int argc,char **argv) { try {
         refuse(invalid);
         invalid.resize(12);
         refuse(invalid);
-        std::cout<<"state timeline, CLD4/5 and recovery PASS\n";
+        check_display(future_display,0x80665544);
+        const auto held_display=display_owner.current();
+        retire_native_timeline(true);
+        check(!display_owner.current() && held_display->colors==future_display->colors &&
+              past_display->colors!=future_display->colors,
+              "ELF retirement changed a retained display or kept its active owner");
+        std::cout<<"native resource timeline and recovery PASS\n";
         return 0;
     }
     if (mode=="cold-boot-policy") {

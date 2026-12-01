@@ -104,7 +104,7 @@ inline std::optional<PlainRecipe> plan_plain(const PlainInput &in,bool /*scene_o
 inline std::optional<LayeredRecipe> plan_layered(const LayeredInput &in,bool /*scene_output*/) {
     using detail::bit;
     if (!layered_mode(in.mode,in.subtype) || !bit(in.flags,8) ||
-        in.count>static_cast<int>(mode17_slots)) return {};
+        in.count>static_cast<int>(wave_slots)) return {};
     LayeredRecipe out;
     const bool half=bit(in.flags,9);
     out.layout=half ? WaveRecipe::SurfaceLayout::half_scale : WaveRecipe::SurfaceLayout::full;

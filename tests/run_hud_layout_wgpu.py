@@ -20,7 +20,7 @@ import subprocess
 from run_window_ui_wgpu import BACKENDS, PROBE_SOURCES, reference, WindowReadback
 
 ROOT=Path(__file__).resolve().parents[1]
-SHADER=ROOT/'upstream/runtime/runtime/src/gs/gpu/window_ui.wgsl'
+SHADER=ROOT/'upstream/runtime/runtime/src/render/gpu/window_ui.wgsl'
 
 
 def fitted_reference(canvas,width,height,fit):

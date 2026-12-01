@@ -1,5 +1,6 @@
-// Production source-bound draw leaf, original ELF identity, decoded GIF pixels.
+// Production source-bound draw leaf, original ELF identity, native rectangle pixels.
 #include "../../native/at1_input_prompts.cpp"
+#include "../native_prompt_draw_capture.hpp"
 #include <fstream>
 #include <iostream>
 #include <set>
@@ -36,7 +37,9 @@ int main(int argc,char **argv) { try {
     check(at!=source.original.end());std::set<std::vector<unsigned char>> unique;
     std::ofstream preview;if(argc==3){preview.open(argv[2],std::ios::binary);preview<<"P5\n20 "<<22*icons.size()<<"\n255\n";}
     ip::accepted_input(ip::Device::keyboard_mouse);
+    screen_source::submit.store(native_prompt_capture::receive);
     for(const auto &icon:icons){
+        native_prompt_capture::spans.clear();
         check(ip::drawable(icon));ip::publish_bindings({icon,ip::Label{ip::Mark::keycap,"ESC"}});
         st32(object,source.pointer);Cpu c{};c.r[28].w[0]=0xa7ea70;c.r[29].w[0]=stack;c.r[5].w[0]=object;
         ip::observe(c,0x13233c,source.pointer);
@@ -46,13 +49,11 @@ int main(int argc,char **argv) { try {
         st32(queue,packet);st32(queue+4,packet);st32(queue+48,0);
         const auto replacements=ip::counters().replacements;
         check(ip::observe(c,0x133400)&&c.pc==0x13342c&&ip::counters().replacements==replacements+1);
-        check(ip::counters().staged_draws==0);
-        const auto count=ld64(packet)&0x7fff;check(count>0&&count<200&&ld64(packet+8)==0x5510);
+        const auto &spans=native_prompt_capture::spans;check(!spans.empty()&&spans.size()<200);
         std::vector<unsigned char> pixels(20*22);
-        for(unsigned r=0;r<count;++r){auto base=packet+16+r*32;check(ld64(base)==0x146);
-            const auto first=ld64(base+16),last=ld64(base+24);
-            const int x0=((int(first&0xffff)-1728*16)+15)/16,y0=((int((first>>16)&0xffff)-1824*16)+15)/16;
-            const int x1=((int(last&0xffff)-1728*16)+15)/16,y1=((int((last>>16)&0xffff)-1824*16)+15)/16;
+        for(const auto &span:spans){
+            const int x0=((int(span[0])-1728*16)+15)/16,y0=((int(span[1])-1824*16)+15)/16;
+            const int x1=((int(span[4])-1728*16)+15)/16,y1=((int(span[5])-1824*16)+15)/16;
             check(x0>=0&&y0>=0&&x1<=20&&y1<=22);
             for(int y=y0;y<y1;++y)for(int x=x0;x<x1;++x)pixels[y*20+x]=255;
         }
@@ -62,5 +63,5 @@ int main(int argc,char **argv) { try {
     }
     check(!ip::drawable({ip::Mark::keycap,"UNKNOWN KEY"}));
     check(ip::label(ip::Snapshot{0,ip::Device::unknown_pad,{}},0).mark==ip::Mark::none);
-    std::cout<<"PASS native icons="<<icons.size()<<" original-source GIF packet pixels unique; unsafe direct path disabled; NOT live gameplay\n";
+    std::cout<<"PASS native icons="<<icons.size()<<" source-owned native rectangle pixels unique; NOT live gameplay\n";
 }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

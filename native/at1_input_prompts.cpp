@@ -1,6 +1,5 @@
 #include "at1_input_prompts.hpp"
-#include "at1_native_packets.hpp"
-#include "at1_deferred_enter.hpp"
+#include "at1_screen_source.hpp"
 #include "ps2/memory.hpp"
 #include <algorithm>
 #include <mutex>
@@ -102,8 +101,6 @@ struct Scope {
     unsigned certified_actions{};
 };
 std::vector<Scope> scopes;
-struct Pending { Cpu cpu{}; std::uint32_t context{}; };
-std::vector<Pending> pending;
 // 3x5 bitmap alphabet; exact labels only, no missing-glyph substitution.
 std::uint16_t glyph(char c) {
     constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-+./ ";
@@ -195,42 +192,6 @@ Bitmap raster(const Label &l) {
         text(l.text,(32-width)/2,(22-5*scale)/2,scale);
     }
     return b;
-}
-using Rect=::at1::deferred_enter::Rect;
-std::vector<Rect> rectangles(const Label &l) {
-    auto b=raster(l);std::vector<Rect> result;
-    for(int y=0;y<22;++y)for(int x=0;x<raster_width;){if(!b[y][x]){++x;continue;}int start=x;while(x<raster_width&&b[y][x])++x;result.push_back({start,y,x,y+1});}
-    return result;
-}
-// The current untextured GS sprite path covers ceil(start)..ceil(end)-1
-// logical pixels at every upscale. Build those same disjoint white runs, not
-// a resampled 32x22 icon or a guessed host-screen overlay.
-bool native_canvas(std::span<const Rect> rects, int x, int y, int w, int h,
-                   unsigned alpha, unsigned depth, at1::native_ui::Canvas &out) {
-    constexpr int ox=1728*16, oy=1824*16;
-    // Zero-alpha original sprites still write CT32 alpha; the generic canvas
-    // treats them as no-ops. Keep the packet path for that case explicitly.
-    if (rects.empty() || rects.size()>352 || !alpha || alpha>128 || w<=0 || h<=0 || w>4096 || h>4096 || x<ox || y<oy) return false;
-    const auto ceil16=[](std::int64_t n){return (n+15)/16;};
-    const auto left=ceil16(std::int64_t(x)-ox),top=ceil16(std::int64_t(y)-oy);
-    const auto right=ceil16(std::int64_t(x)-ox+w),bottom=ceil16(std::int64_t(y)-oy+h);
-    if (right>2048 || bottom>2048 || right<=left || bottom<=top) return false;
-    at1::native_ui::Canvas canvas{int(left),int(top),unsigned(right-left),unsigned(bottom-top),
-        std::vector<std::uint32_t>((right-left)*(bottom-top))};
-    canvas.sprite_state=true;
-    const auto &last=rects.back();
-    canvas.sprite_tail={unsigned(x-ox+last.x0*w/raster_width),unsigned(y-oy+last.y0*h/22),
-        unsigned(x-ox+last.x1*w/raster_width),unsigned(y-oy+last.y1*h/22),depth,unsigned(rects.size()),alpha};
-    if (!at1::native_ui::valid(canvas)) return false;
-    for (const auto &q:rects) {
-        const auto x0=ceil16(std::int64_t(x)-ox+q.x0*w/raster_width)-left;
-        const auto x1=ceil16(std::int64_t(x)-ox+q.x1*w/raster_width)-left;
-        const auto y0=ceil16(std::int64_t(y)-oy+q.y0*h/22)-top;
-        const auto y1=ceil16(std::int64_t(y)-oy+q.y1*h/22)-top;
-        for(auto yy=y0;yy<y1;++yy) for(auto xx=x0;xx<x1;++xx)
-            canvas.rgba[std::size_t(yy)*canvas.width+xx]=0xffffffu|(alpha<<24);
-    }
-    out=std::move(canvas); return true;
 }
 bool common_binding() {
     return ld32(0x132af0)==0x27bdf780 && ld32(0x13233c)==0x27bdf790 &&
@@ -331,11 +292,6 @@ bool observe(Cpu &c,std::uint32_t pc,SourceIdentity identity) {
     if(pc==0x132af0||pc==0x13233c){begin(c,pc,identity);return false;}
     if(pc==0x132e34||pc==0x1324fc){end(c,pc);return false;}
     if(pc!=0x133400)return false;
-    for(std::size_t i=pending.size();i-->0;)if(c.r[29].w[0]==pending[i].cpu.r[29].w[0] && c.r[22].w[0]==pending[i].context) {
-        require(ld32(pending[i].context+48)==0 && ld32(pending[i].context)==ld32(pending[i].context+4),
-            "native prompt flush continuation drift");
-        auto budget=c.budget;c=pending[i].cpu;c.budget=budget;pending.erase(pending.begin()+i);break;
-    }
     auto it=std::find_if(scopes.rbegin(),scopes.rend(),[&](auto &s){return s.frame==2160 && s.object==c.r[20].w[0] && s.sp==c.r[29].w[0]+2160+336;});
     if(it==scopes.rend())return false;
     const auto context=c.r[17].w[0],object=c.r[20].w[0];
@@ -348,59 +304,26 @@ bool observe(Cpu &c,std::uint32_t pc,SourceIdentity identity) {
     if(it->source ? !binding(*it->source) :
         (!(it->certified_actions&(1u<<id)) || !certified_binding(it->certified_pointer,it->certified_original)))return false;
     auto legend=label(it->mode,id);if(!drawable(legend)){++stats.refused;return false;}
-    auto rects=rectangles(legend);
-    // One REGLIST packet with explicit PRIM/RGBAQ/XYZ2/XYZ2 per span.
-    // PRE is ignored for REGLIST; never inherit a previous textured primitive.
-    const auto qwords=1u+unsigned(rects.size()*2),queue=c.r[22].w[0];
-    if(!span(queue,64)||!qwords||qwords>=512)return false;
-    auto packet=ld32(queue),used=ld32(queue+48);
+    const auto ink=raster(legend);
     const int x=ld32(context+16),y=c.r[19].w[0],w=c.r[21].w[0],h=c.r[18].w[0];
-    if(w<=0||h<=0||w>4096||h>4096||used>=512)return false;
-    const auto bytes=qwords*16, offset=packet-kScratchpadBase;
-    const auto bank_start=ld32(queue+4);
-    const bool scratch=offset<kScratchpadSize && !(offset&15) &&
-        bank_start==kScratchpadBase+(offset/at1::native_packets::kBankBytes)*at1::native_packets::kBankBytes &&
-        packet-bank_start==used*16;
-    if(!scratch && !span(packet,bytes))return false;
-    if(used+qwords>=512){
-        // Use the game's REAL packet-flush owner, not an unbounded host buffer.
-        // Preserve caller-saved registers across this extra native call. The
-        // normal AOT dispatch/scheduler resumes this same leaf afterwards.
-        require(pending.size()<32,"native prompt pending flush capacity");
-        pending.push_back({c,queue});c.r[4].w[0]=queue;c.r[31].w[0]=pc;c.pc=0x10694c;++stats.flushes;return true;
-    }
-    if(scratch && bytes>at1::native_packets::kBankBytes-offset%at1::native_packets::kBankBytes)return false;
+    require(w>0 && h>0 && w<=4096 && h<=4096,"Native prompt source dimensions changed");
     const auto depth=ld32(0xa7a798);
-    // Every authenticated prompt uses the same authored raster contract.
-    // Geometry admission retains exact coverage and terminal source registers.
-    if (scratch && !g_watch_on && ::at1::native_ui::packet_consumer::consume.load()) try {
-        if (::at1::deferred_enter::reserve(offset,{x,y,w,h,depth,unsigned(c.r[2].d[0]>>24)&255,rects})) {
-            st32(queue,packet+qwords*16);st32(queue+48,used+qwords);++stats.replacements;++stats.staged_draws;
-            c.pc=0x13342c;return true;
-        }
-    } catch (const std::bad_alloc &) {} // no logical bytes reserved on failure
-    const auto xy=[&](int xx,int yy){return std::uint64_t(std::uint16_t(xx))|
-        (std::uint64_t(std::uint16_t(yy))<<16)|(std::uint64_t(depth)<<32);};
-    const auto alpha=c.r[2].d[0]&0xff000000ull;
-    st64(packet,rects.size()|(1ull<<15)|(1ull<<58)|(4ull<<60));
-    st64(packet+8,0x5510); // REGLIST PRIM, RGBAQ, XYZ2, XYZ2
-    auto at=packet+16;
-    for(const auto &r:rects){
-        st64(at,0x146);
-        st64(at+8,alpha|0x00ffffffu);
-        st64(at+16,xy(x+r.x0*w/raster_width,y+r.y0*h/22));
-        st64(at+24,xy(x+r.x1*w/raster_width,y+r.y1*h/22));
-        at+=32;
+    const auto color=(c.r[2].w[0]&0xff000000u)|0xffffffu;
+    const auto consume=screen_source::submit.load(std::memory_order_acquire);
+    require(consume,"Native prompt consumer is not installed");
+    screen_source::Draw draw;
+    draw.count=2;draw.blend=true;draw.frame=::at1::hud_source::source_frame();
+    draw.material.fields=scene_source::WorldMaterialValues::primitive|scene_source::WorldMaterialValues::color;
+    draw.material.primitive_value=0x146;draw.material.color_value=color;
+    for(int row=0;row<22;++row)for(int column=0;column<raster_width;) {
+        if(!ink[row][column]){++column;continue;}
+        const auto first=column;
+        while(column<raster_width && ink[row][column])++column;
+        draw.vertices[0]={std::uint16_t(x+first*w/raster_width),std::uint16_t(y+row*h/22),depth,color};
+        draw.vertices[1]={std::uint16_t(x+column*w/raster_width),std::uint16_t(y+(row+1)*h/22),depth,color};
+        require(consume(c,draw),"Native prompt draw publication failed");++stats.draws;
     }
-    // Keep the exact packet and guest continuation. Only a sealed scratch DMA
-    // can replace its rasterization, at the original PATH3 tag in draw order.
-    if(scratch && at1::native_ui::packet_consumer::consume.load()) try {
-        at1::native_ui::Canvas canvas;
-        if(native_canvas(rects,x,y,w,h,unsigned(alpha>>24),depth,canvas) &&
-           at1::native_packets::stage(offset,{scratch_bytes(offset,bytes),bytes},std::move(canvas)))
-            ++stats.staged_draws;
-    } catch(const std::bad_alloc &) {} // GS still receives the exact emitted packet
-    st32(queue,packet+qwords*16);st32(queue+48,used+qwords);++stats.replacements;
+    ++stats.replacements;
     // Continue ORIGINAL gap, count52, consumed-length, color restore and state
     // restoration. Width/height and count48 are never replaced with text metrics.
     c.pc=0x13342c;return true;

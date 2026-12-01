@@ -40,7 +40,6 @@ bool raster(char32_t scalar,ui::Glyph &glyph) {
 }
 bool submit(const ui::Canvas &canvas) {
     assert(ui::valid(canvas)&&canvas.glyph_mode&&!canvas.glyphs.empty()&&canvas.rgba.empty());
-    assert(!canvas.sprite_state&&!canvas.textured_state);
     ++calls;captured=canvas;return accept;
 }
 bool unexpected_window_canvas(const window_ui::Canvas &) {
@@ -63,7 +62,7 @@ struct Fixture {
         accept=font_ok=true;calls=0;captured={};
         binding.owner_bytes=1600;binding.wrapper_return_offset=24;binding.wrapper_caller=0x1230;
         binding.global_pointer=0x30000;binding.native_list_caller=0x4560;
-        binding.native_list_resume=0x7890;binding.fade=0x31000;binding.pc_origin_x=179;
+        binding.fade=0x31000;binding.pc_origin_x=179;
         binding.selected_offset=1100;binding.input=0x32000;
         binding.update_caller=0xabcd;binding.update_continuation=0xdef0;
         // Distinct source-type descriptors for the retail widget routes. The
@@ -98,7 +97,7 @@ struct Fixture {
         for(unsigned i=0;i<captions.rows.size();++i) page::string(header,i+1,captions.rows[i]);
         page::string(header,page::help_index,captions.note);
         cpu.budget=1000;cpu.r[16].d[0]=list;cpu.r[19].d[0]=context;cpu.r[29].d[0]=sp;
-        cpu.r[28].d[0]=binding.global_pointer;cpu.r[31].d[0]=binding.native_list_resume;
+        cpu.r[28].d[0]=binding.global_pointer;
         cpu.r[18].sd[0]=(1728+179)*16;cpu.r[17].sd[0]=(1824+52)*16;
         ui::install(submit,raster);window_ui::install(unexpected_window_canvas);
         publish(metrics);

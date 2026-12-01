@@ -3,6 +3,7 @@
 #include "at1_scene_lists.hpp"
 #include <cassert>
 #include <cstdio>
+#include <fstream>
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 bool g_watch_on{};
@@ -10,7 +11,8 @@ std::uint32_t g_watch_base{},g_watch_end{};
 void watch_hit(unsigned,unsigned,const char *) {std::abort();}
 bool floor_yield{};
 bool preempt(Cpu &) {return std::exchange(floor_yield,false);}
-void bad_entry(Cpu &,unsigned) {std::abort();}
+void bad_entry(Cpu &,unsigned) {throw std::runtime_error("unexpected native continuation");}
+void dispatch(Cpu &,unsigned,unsigned);
 std::uint8_t slow_ld8(unsigned){std::abort();}
 std::uint16_t slow_ld16(unsigned){std::abort();}
 std::uint32_t slow_ld32(unsigned){std::abort();}
@@ -23,7 +25,90 @@ void slow_st64(unsigned,std::uint64_t){std::abort();}
 void slow_st128(unsigned,const Reg128 &){std::abort();}
 }
 using namespace ps2;
-int main(){
+namespace {
+std::vector<scene_source::WorldDraw> field_draws;
+std::vector<unsigned> material_calls;
+bool ordinary_resources{};
+unsigned suspend_callback{};
+void publish(unsigned descriptor,bool palette,unsigned bank=0) {
+    static constexpr std::array<std::uint8_t,16> pixels{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
+    Cpu cpu{};
+    const at1_tim2_transfer::Upload value{{descriptor,unsigned(palette),palette?bank:0},
+        4,palette?1u:4u,palette?0u:0x13u,pixels};
+    assert(at1_tim2_transfer::publish(cpu,0xade9c0,value));
+}
+void material(Cpu &c) {
+    assert(ordinary_resources && c.r[4].w[0]==0xade9c0);
+    const auto target=c.pc;
+    material_calls.push_back(target);
+    if(target==0x10e194) {
+        st32(0xc26534,c.r[5].w[0]);set32(c.r[5],0xc265d0);
+    } else {
+        assert(c.r[5].w[0]==19);
+        constexpr unsigned descriptor=0xadeae0+320*19;
+        if(target==0x10cbd4)publish(descriptor,false);
+        else {
+            assert(target==0x10cd80);
+            publish(descriptor,true,ld16(descriptor+304));
+            st16(descriptor+306,ld16(descriptor+304));
+        }
+    }
+    c.pc=material_calls.size()==suspend_callback?0xfeed0000u:c.r[31].w[0];
+}
+bool capture_field(Cpu &,unsigned,const scene_source::WorldDraw &draw) {
+    field_draws.push_back(draw);return true;
+}
+
+}
+namespace ps2 {void dispatch(Cpu &c,unsigned,unsigned) {material(c);}}
+int main(int argc,char **argv){
+    // Synthetic policy records keep the public fixture independent of private
+    // assets. With AT1_ELF, compare every byte against the actual retail data.
+    std::vector<std::uint8_t> elf;
+    if(argc==2) {
+        std::ifstream input(argv[1],std::ios::binary);
+        assert(input.good());elf.assign(std::istreambuf_iterator<char>(input),{});
+        assert(elf.size()>52);
+    }
+    using namespace at1_scene_lists::detail;
+    for(unsigned i=0;i<field_policy_addresses.size();++i) {
+        const auto address=field_policy_addresses[i];
+        const auto &policy=i<2?field_strip_policy:field_fan_policy;
+        if(!elf.empty()) {
+            bool found=false;
+            const auto offset=load<unsigned>(elf.data()+28);
+            const auto stride=load<std::uint16_t>(elf.data()+42);
+            const auto count=load<std::uint16_t>(elf.data()+44);
+            for(unsigned n=0;n<count;++n) {
+                const auto *header=elf.data()+offset+n*stride;
+                const auto source=load<unsigned>(header+4),base=load<unsigned>(header+8),bytes=load<unsigned>(header+16);
+                if(load<unsigned>(header)==1 && address>=base && std::uint64_t(address)+32<=std::uint64_t(base)+bytes) {
+                    assert(std::uint64_t(source)+address-base+32<=elf.size());
+                    assert(!std::memcmp(elf.data()+source+address-base,policy.data(),32));found=true;break;
+                }
+            }
+            assert(found);
+        }
+        std::memcpy(g_ram+address,policy.data(),32);
+    }
+    if(!elf.empty())for(const auto span: {std::array{0x10d1ecu,0x1c8u},std::array{0x109f70u,0xf4u}}) {
+        const auto first=span[0],bytes=span[1],offset=first-0xff000;
+        assert(offset<=elf.size() && bytes<=elf.size()-offset);
+        std::memcpy(g_ram+first,elf.data()+offset,bytes);
+    }
+    source_memory_revision::replace_ram(g_ram);
+    for(unsigned context=0;context<2;++context) {
+        assert(field_primitive(true,context)==(0x154u|(context<<9)));
+        assert(field_primitive(false,context)==(0x55u|(context<<9)));
+    }
+    for(auto at:field_policy_addresses) {
+        const auto original=ld64(at);st64(at,original^1);
+        bool refused=false;try{(void)field_primitive(false,0);}catch(const std::runtime_error&){refused=true;}
+        assert(refused);st64(at,original);assert(field_primitive(false,0)==0x55);
+    }
+    g_watch_on=true;bool refused=false;
+    try{(void)field_primitive(true,0);}catch(const std::runtime_error&){refused=true;}
+    assert(refused);g_watch_on=false;assert(field_primitive(true,0)==0x154);
     constexpr unsigned address=0x130000, source=0x140000, slot=0x150000;
     const scene_source::Matrix I{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     const scene_source::Matrix P{{{2,0,0,0},{0,3,0,0},{2048,2048,0,1},{0,0,4096,0}}};
@@ -106,6 +191,205 @@ int main(){
            triangle.geometry->vertices[1].local==corners[1] &&
            triangle.geometry->vertices[2].local==corners[2] &&
            triangle.geometry->vertices[3].local[0]==0.f);
+
+    // The complete floor/direct submission boundaries retain the authored
+    // texture-manager descriptor and completed palette selection, even when
+    // the same GS upload destinations and the requested bank change later.
+    constexpr unsigned texture_slot=19,descriptor=0xadeae0+320*texture_slot;
+    constexpr std::uint64_t tex0=0x211u|(2ull<<14)|(0x13ull<<20)|(5ull<<26)|(5ull<<30)|
+        (0x1234ull<<37)|(2ull<<51)|(1ull<<55)|(3ull<<56);
+    st16(descriptor+16,2);st16(descriptor+304,9);st16(descriptor+306,3);
+    st64(descriptor+32,tex0);st32(0xc26534,11);
+    st16(record+340,texture_slot);st8(record+338,0);
+    at1_geometry::world_submit.store(capture_field);
+    const auto publish_floor=[&] {
+        auto candidate=floor;set32(candidate.r[22],record);set32(candidate.r[21],0xade9c0);
+        // Old cursors are unrelated source bytes. Unequal values must not
+        // dispatch a flush or change the explicit native publication.
+        st32(0xade9c0,0xdead0000);st32(0xade9c4,0xbeef0000);
+        at1_scene_lists::render_field_polygon(candidate,0x157bc0,0);
+    };
+    publish_floor();
+    assert(field_draws.size()==1 && field_draws.back().geometry==triangle.geometry);
+    const auto initial=field_draws.back();
+    assert((initial.image_source==scene_source::ImageSource{descriptor,0,0}));
+    assert((initial.palette_source.image==scene_source::ImageSource{descriptor,1,3}));
+    assert(initial.palette_source.row==11 && initial.palette_source.first==48 && initial.palette_source.count==256);
+    assert(initial.palette_source.order==scene_source::PaletteSource::Order::linear && *initial.tex0==tex0);
+    const auto moved_tex0=tex0^(0x1a5u|(0x61ull<<37));
+    st64(descriptor+32,moved_tex0);st16(descriptor+304,99);st16(descriptor+306,8);st32(0xc26534,29);
+    publish_floor();
+    assert(field_draws.back().image_source==initial.image_source && field_draws.back().geometry==initial.geometry);
+    assert(field_draws.back().palette_source.image.bank==8 && field_draws.back().palette_source.row==29);
+    assert(initial.palette_source.image.bank==3 && initial.palette_source.row==11 && *initial.tex0==tex0);
+
+    constexpr unsigned strip_record=0x174000,direct_frame=0x190000;
+    std::memcpy(PS2_RAM+strip_record+80,corners.data(),64);
+    for(unsigned i=0;i<4;++i) {
+        st32(strip_record+16+16*i,i*16);st32(strip_record+20+16*i,i*32);st32(strip_record+4*i,128);
+    }
+    st16(strip_record+144,texture_slot);st8(strip_record+147,0);
+    const auto camera_sample=field_camera::cameras[0].camera.sample;
+    for(const auto flow:{at1_scene_lists::decor_fan,at1_scene_lists::backdrop_fan,
+                        at1_scene_lists::decor_strip,at1_scene_lists::backdrop_strip}) {
+        Cpu direct{};set32(direct.r[29],direct_frame);st32(direct_frame,address);st32(direct_frame+4,0);
+        set32(direct.r[flow.data_reg],flow.fixed ? strip_record : record);
+        set32(direct.r[flow.display_reg],0xade9c0);
+        at1_scene_lists::render_field_direct(direct,flow.palette,0,flow);
+        const auto first=field_draws.back();
+        assert(first.image_source==initial.image_source && first.palette_source.image.bank==8 && first.palette_source.row==29);
+        assert(first.prim==(flow.fixed?0x154u:0x55u));
+        field_camera::cameras[0].camera.sample++;
+        set32(direct.r[29],direct_frame);set32(direct.r[flow.data_reg],flow.fixed ? strip_record : record);
+        set32(direct.r[flow.display_reg],0xade9c0);
+        at1_scene_lists::render_field_direct(direct,flow.palette,0,flow);
+        const auto &next=field_draws.back();
+        assert(next.image_source==first.image_source && next.palette_source==first.palette_source &&
+               next.geometry==first.geometry && next.frame!=first.frame);
+    }
+    assert(field_draws.size()==10);
+    field_camera::cameras[0].camera.sample=camera_sample;
+
+    // Every ordinary field author uses successful native publications. Poison
+    // both retired placement words in either direction and suspend each real
+    // material callback: the bank commit and image owner remain unchanged.
+    constexpr unsigned ready_stack=0x1d0000,ready_return=0x12345678;
+    st32(address,0xade9c0);ordinary_resources=true;
+    auto ready_basis=floor;set32(ready_basis.r[16],address+16);set32(ready_basis.r[18],address);
+    field_camera::load_floor_basis(ready_basis);
+    at1_tim2_transfer::submit.store(+[](Cpu&,unsigned,const at1_tim2_transfer::Upload &value){return value.valid();});
+    const std::array flows{at1_scene_lists::decor_fan,at1_scene_lists::backdrop_fan,
+                          at1_scene_lists::decor_strip,at1_scene_lists::backdrop_strip};
+    for(unsigned author=0;author<5;++author)for(bool image_ready:{false,true})
+    for(bool palette_ready:{false,true})for(bool changed_bank:{false,true})
+    for(unsigned retired_word:{0u,0xffffffffu}) {
+        const auto expected_callbacks=1+unsigned(!image_ready)+unsigned(!palette_ready || changed_bank);
+        for(unsigned suspend=0;suspend<=expected_callbacks;++suspend) {
+            st32(descriptor,retired_word);st32(descriptor+4,retired_word);
+            st16(descriptor+16,2);st16(descriptor+304,1);st16(descriptor+306,changed_bank?2:1);
+            st16(record+340,texture_slot);st16(strip_record+144,texture_slot);
+            st8(record+337,7);st8(strip_record+146,7);
+            st8(record+338,0);st8(strip_record+147,0);
+            at1_tim2_transfer::invalidate(descriptor);
+            if(image_ready)publish(descriptor,false);
+            if(palette_ready)publish(descriptor,true,1);
+            material_calls.clear();suspend_callback=suspend;
+            Cpu candidate{};set32(candidate.r[29],ready_stack);set32(candidate.r[31],ready_return);
+            set32(candidate.r[4],address);set32(candidate.r[5],author && flows[author-1].fixed?strip_record:record);
+            const auto render=[&](unsigned pc) {
+                if(author)at1_scene_lists::render_field_direct(candidate,pc,0,flows[author-1]);
+                else at1_scene_lists::render_field_polygon(candidate,pc,0);
+            };
+            const auto before=field_draws.size();render(author?flows[author-1].entry:0x157960);
+            if(candidate.pc==0xfeed0000u) {
+                assert(field_draws.size()==before);suspend_callback=0;render(candidate.r[31].w[0]);
+            }
+            assert(candidate.pc==ready_return && candidate.r[29].w[0]==ready_stack && field_draws.size()==before+1);
+            assert(material_calls.size()==expected_callbacks && material_calls.front()==0x10e194);
+            assert(std::ranges::count(material_calls,0x10cbd4u)==!image_ready);
+            assert(std::ranges::count(material_calls,0x10cd80u)==(!palette_ready || changed_bank));
+            assert(at1_texture_manager::image_ready(descriptor) && at1_texture_manager::palette_ready(descriptor));
+            assert(ld16(descriptor+306)==1 && field_draws.back().palette_source.image.bank==1);
+            assert(field_draws.back().palette_source.row==7 && field_draws.back().image_source==initial.image_source);
+            assert(ld32(descriptor)==retired_word && ld32(descriptor+4)==retired_word);
+        }
+    }
+    field_draws.resize(10);ordinary_resources=false;suspend_callback=0;
+
+    // The full entry paths must select a captured surface before consulting
+    // any ordinary image descriptor. dispatch() rejects every ordinary resource
+    // callback; the deliberately poisoned slot cannot provide an image.
+    namespace resources=::at1::surface_resources;
+    namespace display_resources=::at1::display_resources;
+    constexpr std::uint64_t capture_object=(std::uint64_t{0x182cb8}<<32)|0x1880000;
+    constexpr unsigned entry_stack=0x1d0000,return_pc=0x12345678;
+    std::memset(PS2_RAM+0xadeae0+320*4,0xff,320);st32(address,0xade9c0);
+    st16(record+340,4);st16(strip_record+144,4);
+    auto basis=floor;set32(basis.r[16],address+16);set32(basis.r[18],address);
+    field_camera::load_floor_basis(basis);
+    for(unsigned width:{256u,512u})for(unsigned context:{0u,1u}) {
+        const auto lease=resources::create(capture_object,scene_source::world_epoch.load(),
+            {width,256,display_resources::ColorFormat::rgba5551,display_resources::DepthFormat::unsigned32});
+        at1_surface_source::select_texture(lease);
+        st8(record+338,context);st8(strip_record+147,context);
+        const auto check_capture=[&](const Cpu &cpu) {
+            assert(cpu.pc==return_pc && cpu.r[29].w[0]==entry_stack);
+            const auto &draw=field_draws.back();assert(scene_source::valid(draw));
+            assert(draw.material && draw.material->surface_source==lease->color.value &&
+                   draw.material->surface_lease==lease && !draw.tex0 && !draw.image_source && !draw.palette_source);
+            const auto policy=(10ull<<20)|(std::uint64_t(width==256?8:9)<<26)|(8ull<<30)|(1ull<<34);
+            assert(draw.material->values.contexts[context].texture_value==policy &&
+                   draw.material->values.contexts[context].replaces_image &&
+                   !draw.material->values.contexts[context^1].fields);
+        };
+        Cpu polygon{};set32(polygon.r[29],entry_stack);set32(polygon.r[31],return_pc);
+        set32(polygon.r[4],address);set32(polygon.r[5],record);
+        at1_scene_lists::render_field_polygon(polygon,0x157960,0);check_capture(polygon);
+        const auto material=field_draws.back().material;
+        for(const auto flow:{at1_scene_lists::decor_fan,at1_scene_lists::backdrop_fan,
+                            at1_scene_lists::decor_strip,at1_scene_lists::backdrop_strip}) {
+            Cpu direct{};set32(direct.r[29],entry_stack);set32(direct.r[31],return_pc);
+            set32(direct.r[4],address);set32(direct.r[5],flow.fixed?strip_record:record);
+            at1_scene_lists::render_field_direct(direct,flow.entry,0,flow);check_capture(direct);
+            assert(field_draws.back().material==material);
+        }
+    }
+    assert(field_draws.size()==30);
+    if(!elf.empty()) {
+        const auto display=at1_display_source::owner.initialize(0xade9c0,scene_source::world_epoch.load(),
+            {640,448,display_resources::ColorFormat::rgb8,display_resources::DepthFormat::unsigned16},
+            {640,448,true,false});
+        const auto capture=at1_surface_source::snapshot();
+        for(unsigned counter:{0u,1u})for(unsigned index:{2u,3u})for(unsigned context:{0u,1u}) {
+            at1_display_source::owner.bind_texture_color(0,counter^1u);
+            at1_display_source::owner.bind_texture_color(1,counter);
+            std::memset(PS2_RAM+0xadeae0+320*index,0xff,320);
+            st16(record+340,index);st16(strip_record+144,index);
+            st8(record+338,context);st8(strip_record+147,context);
+            const auto check_display=[&](const Cpu &cpu) {
+                assert(cpu.pc==return_pc && cpu.r[29].w[0]==entry_stack);
+                const auto &draw=field_draws.back();assert(scene_source::valid(draw));
+                assert(draw.material && draw.material->surface_source==display->colors[counter^(index==2)].value &&
+                       draw.material->surface_lease==display && !draw.tex0 && !draw.image_source && !draw.palette_source);
+                assert(draw.material->values.contexts[context].texture_value==((1ull<<20)|(10ull<<26)|(9ull<<30)|(1ull<<34)));
+                assert(at1_surface_source::snapshot().surface==capture.surface);
+            };
+            Cpu polygon{};set32(polygon.r[29],entry_stack);set32(polygon.r[31],return_pc);
+            set32(polygon.r[4],address);set32(polygon.r[5],record);
+            at1_scene_lists::render_field_polygon(polygon,0x157960,0);check_display(polygon);
+            for(const auto flow:{at1_scene_lists::decor_fan,at1_scene_lists::backdrop_fan,
+                                at1_scene_lists::decor_strip,at1_scene_lists::backdrop_strip}) {
+                Cpu direct{};set32(direct.r[29],entry_stack);set32(direct.r[31],return_pc);
+                set32(direct.r[4],address);set32(direct.r[5],flow.fixed?strip_record:record);
+                at1_scene_lists::render_field_direct(direct,flow.entry,0,flow);check_display(direct);
+            }
+        }
+        assert(field_draws.size()==70);
+    }
+    const auto completed=field_draws.size();
+    at1_surface_source::clear();
+    st16(record+340,4);st16(strip_record+144,4);
+    Cpu missing{};set32(missing.r[29],entry_stack);set32(missing.r[31],return_pc);
+    set32(missing.r[4],address);set32(missing.r[5],record);
+    bool missing_owner=false;
+    try {at1_scene_lists::render_field_direct(missing,at1_scene_lists::decor_fan.entry,0,at1_scene_lists::decor_fan);}
+    catch(const std::runtime_error &) {missing_owner=true;}
+    assert(missing_owner && field_draws.size()==completed);
+    for(const auto &[flow,pc]:std::array{
+            std::pair{at1_scene_lists::decor_fan,0x157450u},
+            std::pair{at1_scene_lists::backdrop_fan,0x15779cu},
+            std::pair{at1_scene_lists::decor_strip,0x155f70u},
+            std::pair{at1_scene_lists::backdrop_strip,0x156294u}}) {
+        Cpu retired{};const auto before=retired;bool refused=false;
+        try {at1_scene_lists::render_field_direct(retired,pc,0,flow);}
+        catch(const std::runtime_error &) {refused=true;}
+        assert(refused && !std::memcmp(&before,&retired,sizeof retired));
+    }
+    Cpu retired{};const auto before_retired=retired;bool refused_residency=false;
+    try {at1_scene_lists::render_field_polygon(retired,0x157b60,0);}
+    catch(const std::runtime_error &) {refused_residency=true;}
+    assert(refused_residency && !std::memcmp(&before_retired,&retired,sizeof retired));
+    at1_geometry::world_submit.store(nullptr);at1_geometry::world_material.store(nullptr);
 
     using namespace at1_field_pointer;
     constexpr unsigned stack=0x160000;

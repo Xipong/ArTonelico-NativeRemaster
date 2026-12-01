@@ -4,24 +4,54 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
-namespace ps2::gs {void build_tables();extern std::uint32_t g_offz32[32][64];}
-namespace ps2::gs::gpu {namespace {
-using U=std::uint32_t;
-void need(bool value,const char *reason){if(!value)throw std::runtime_error(reason);}
-std::vector<U> read_pixels(At1HalBuffer from,std::uint64_t bytes) {
-    auto status=At1HalMapAsyncStatus_Aborted;
-    auto cb=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;cb.userdata1=&status;
-    cb.callback=[](At1HalMapAsyncStatus s,At1HalStringView,void *p){*static_cast<At1HalMapAsyncStatus*>(p)=s;};
-    at1HalBufferMapAsync(from,At1HalMapMode_Read,0,bytes,cb);at1HalDevicePoll(g_device,true,nullptr);
-    need(status==At1HalMapAsyncStatus_Success,"native readback mapping");
-    const auto *p=static_cast<const U*>(at1HalBufferGetConstMappedRange(from,0,bytes));need(p,"native readback bytes");
-    std::vector<U> out(p,p+bytes/4);at1HalBufferUnmap(from);return out;
+namespace ps2::renderer {
+std::array<at1::hud_source::TextureSource,2> fixture_materials;
+at1::hud_source::TextureSource source_texture(unsigned context) {return fixture_materials.at(context);}
+std::array<scene_source::ImageSource,6> source_texture_mips(unsigned) {return {};}
+std::uint64_t input_source_frame() noexcept {return 1;}
 }
-State target() {
-    State s{};s.prmodecont=1;s.colclamp=1;s.prim=6;
+namespace ps2::renderer::gpu {namespace {
+using U=std::uint32_t;
+std::uint64_t color_owner=0x701001u,depth_owner=0x702001u;
+void need(bool value,const char *reason){if(!value)throw std::runtime_error(reason);}
+std::vector<U> color_pixels(unsigned row_pitch) {
+    flush();wait_idle();
+    const auto source=hw::scene_read_color(color_owner);
+    need(bool(source),"native color owner");
+    std::vector<U> linear;
+    need(read_native_surface_pixels(source.color,source.width,source.height,At1HalTextureAspect_All,linear),"native color readback");
+    std::vector<U> output(std::size_t(row_pitch/4)*source.height);
+    for(unsigned row=0;row<source.height;++row)
+        std::copy_n(linear.data()+std::size_t(row)*source.width,source.width,output.data()+std::size_t(row)*(row_pitch/4));
+    return output;
+}
+State target(unsigned width=640,unsigned height=448) {
+    State s{};s.colclamp=1;s.prim=6;
     auto &c=s.ctx[0];c.frame=(0x1180u/32)|(10ull<<16);c.zbuf=(0x2000u/32)|(1ull<<32);
-    c.xyoffset=(1728ull*16)|((1824ull*16)<<32);c.scissor=(639ull<<16)|(447ull<<48);
+    c.native_color=color_owner;c.native_depth=depth_owner;c.native_width=width;c.native_height=height;
+    c.xyoffset=(1728ull*16)|((1824ull*16)<<32);
+    c.scissor=(std::uint64_t(width-1)<<16)|(std::uint64_t(height-1)<<48);
     return s;
+}
+void publish_target(const State &s) {
+    const auto &c=s.ctx[0];
+    const auto psm=unsigned(c.frame>>24)&63u,zpsm=0x30u|(unsigned(c.zbuf>>24)&15u);
+    hw::scene_surface_bindings({hw::SceneSurfaceBinding{c.native_color,c.native_depth,
+        psm,zpsm,c.native_width,c.native_height},{}});
+    hw::SceneBatch setup{};
+    setup.width=c.native_width;setup.height=c.native_height;
+    setup.color_format=psm;setup.depth_format=zpsm;
+    setup.color_resource=c.native_color;setup.depth_resource=c.native_depth;setup.initialize_surfaces=true;
+    hw::scene_display_target(setup);
+}
+std::vector<U> exact_depth() {
+    wait_idle();
+    const auto surface=hw::scene_read_surface(color_owner);
+    need(bool(surface),"native depth owner");
+    std::vector<U> pixels;
+    need(read_native_surface_pixels(surface.integer,surface.color.width,surface.color.height,
+        At1HalTextureAspect_All,pixels),"native exact depth readback");
+    return pixels;
 }
 void stock_clear(const State &s,unsigned width,unsigned height) {
     std::array<Vertex,2> corners{};
@@ -60,28 +90,29 @@ void indexed_atlas_kicks() {
     constexpr U z=0x5500;
     native_scene_extent(width,height,width,height,false);
     ::at1::camera::publish_x_scale(1.f);
-    const auto upload=[](unsigned bp,unsigned psm,unsigned w,unsigned h,const void *data,std::size_t bytes) {
-        State image{};
-        image.bitbltbuf=std::uint64_t(bp)<<32 | 1ull<<48 | std::uint64_t(psm)<<56;
-        image.trxreg=w | std::uint64_t(h)<<32;
-        image_begin(image);image_data(static_cast<const std::uint8_t *>(data),bytes);
+    const auto upload=[](scene_source::ImageSource source,unsigned psm,unsigned w,unsigned h,const void *data,std::size_t bytes) {
+        publish_image({{source.object,source.part,source.bank},w,h,psm,
+            {static_cast<const std::uint8_t *>(data),bytes}});
     };
+    constexpr scene_source::ImageSource image_source{0x600000u,0,0};
     std::array<std::uint8_t,64> texels{};
     for(unsigned i=0;i<64;++i)texels[i]=(i%8==1 || i%8==2);
-    upload(texture,PSMT8,8,8,texels.data(),sizeof texels);
+    upload(image_source,PSMT8,8,8,texels.data(),sizeof texels);
     for(unsigned palette:{palette_a,palette_b}) {
         std::array<U,256> colors{};colors[0]=0x80ff0000;colors[1]=palette==palette_a?0x800000ff:0x8000ff00;
-        upload(palette,PSMCT32,16,16,colors.data(),sizeof colors);
+        upload({0x600100u,1,unsigned(palette==palette_b)},PSMCT32,16,16,colors.data(),sizeof colors);
     }
     auto s=target();s.ctx[0].frame=10ull<<16;s.ctx[0].zbuf=depth/32u;
-    stock_clear(s,width,height);
+    publish_target(s);stock_clear(s,width,height);
     for(unsigned version=0;version<2;++version) {
         const unsigned ctx=version;if(ctx)s.ctx[ctx]=s.ctx[0];
         auto &c=s.ctx[ctx];
         c.tex0=texture|(1ull<<14)|(std::uint64_t(PSMT8)<<20)|(3ull<<26)|(3ull<<30)|
             (1ull<<34)|(std::uint64_t(version?palette_b:palette_a)<<37);
         c.tex1=(1u<<5)|(1u<<6);c.alpha=0x44u;c.test=0x30000u;
-        load_clut(c.tex0,0);
+        scene_source::PaletteSource palette{{0x600100u,1,version},0,256,0,0,scene_source::PaletteSource::Order::index8};
+        fixture_materials[ctx]={c.tex0,image_source,palette};
+        need(select_palette(palette),"owned source palette selection");
         for(unsigned kind=0;kind<3;++kind)for(bool resident:{false,true}) {
             const bool rectangle=kind==2,apron=kind==0;
             const unsigned x=(kind==0?32:kind==1?96:176)+unsigned(resident)*32,y=24+version*20;
@@ -93,6 +124,7 @@ void indexed_atlas_kicks() {
             scene_source::WorldDraw object;
             object.resource=object.instance=0x10000+version*0x1000+kind*0x100+unsigned(resident);
             object.lifetime=73;object.frame=1;object.geometry=mesh;object.tex0=c.tex0;object.prim=unsigned(s.prim);
+            object.image_source=image_source;object.palette_source=palette;
             if(apron)object.atlas_cell=std::array{1,1,2,2};
             object.source.version=scene_source::qmap_version;
             object.source.kind=rectangle?scene_source::qmap_rectangle:scene_source::qmap_quad;
@@ -125,12 +157,10 @@ void indexed_atlas_kicks() {
         }
     }
     flush_all();
-    const auto picture=hw::scene_picture({0,10,0,0,0,width,height,0,false,false});
+    const auto picture=hw::scene_picture({color_owner,width,height,1});
     need(picture.width==width && picture.height==height,"world scene target");
     constexpr auto pitch=width*4;
-    auto raw=make_buffer(std::uint64_t(pitch)*height,At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst);
-    hw::scene_position(static_cast<U>(g_commands.size()));hw::scene_seal(raw,pitch);submit();
-    const auto pixels=read_pixels(raw,std::uint64_t(pitch)*height);at1HalBufferRelease(raw);
+    const auto pixels=color_pixels(pitch);
     for(unsigned version=0;version<2;++version) {
         for(unsigned y=0;y<8;++y)for(unsigned x=0;x<8;++x)for(unsigned left:{32u,96u,176u}) {
             const auto at=(24+version*20+y)*width+x+left;
@@ -140,16 +170,12 @@ void indexed_atlas_kicks() {
         need((pixels[center]&0xffffff)==(version?0xfe00u:0xfeu),"world palette or neighboring atlas cell sampled");
         need(pixels[center-7]!=pixels[center-7+64],"arbitrary UV was incorrectly atlas-clamped");
     }
-    auto encoder=at1HalBeginEncoding(g_device,nullptr);hw::export_dirty_surfaces(encoder);
-    auto commands=at1HalEncoderFinish(encoder,nullptr);at1HalSubmit(g_queue,1,&commands);
-    at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
-    std::vector<U> memory,clut;U scale=0;read_state(memory,scale,clut);need(scale==1,"world exact depth density");
+    const auto depths=exact_depth();
     for(unsigned version=0;version<2;++version)for(unsigned x:{36u,68u,100u,132u,180u,212u}) {
         const unsigned y=28+version*20;
-        const auto offset=depth*256+(x/64+y/32*10)*8192+g_offz32[y%32][x%64];
-        need(memory[offset/4]==z+version,"resident world exact depth changed");
+        need(depths[y*width+x]==z+version,"resident world exact depth changed");
     }
-    std::cout<<"PASS resident world material: source camera, arbitrary/cell UV, rectangle alpha, both contexts, live CLUT, exact depth\n";
+    std::cout<<"PASS resident world material: source camera, arbitrary/cell UV, rectangle alpha, both contexts, immutable palettes, exact depth\n";
 }
 void world_z32_compare_ceiling() {
     constexpr unsigned width=64,height=32,color_bp=0x3b00,depth_bp=0x3c00;
@@ -160,18 +186,21 @@ void world_z32_compare_ceiling() {
     std::array<U,width*height> z{};
     for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x)
         z[y*width+x]=x<width/2 ? near_z : far_z;
-    State image{};
-    image.bitbltbuf=(std::uint64_t(depth_bp)<<32)|(1ull<<48)|(0x30ull<<56);
-    image.trxreg=width|(std::uint64_t(height)<<32);
-    image_begin(image);
-    image_data(reinterpret_cast<const std::uint8_t *>(z.data()),sizeof z);
-
-    auto state=target();
+    ++color_owner;++depth_owner;
+    auto state=target(width,height);
     auto &layout=state.ctx[0];
     layout.frame=color_bp/32u|(1ull<<16)|(1ull<<24); // CT24
     layout.zbuf=depth_bp/32u; // Z32, writable
     layout.scissor=(std::uint64_t(width-1)<<16)|(std::uint64_t(height-1)<<48);
     layout.test=0x50000u; // GEQUAL Z, no alpha test
+    publish_target(state);
+    hw::SceneSurfaceValue seed;
+    seed.color_resource=color_owner;seed.depth_resource=depth_owner;
+    seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=1;
+    seed.color.assign(width*height,0x80000000u);seed.integer.assign(z.begin(),z.end());
+    seed.depth.resize(z.size());
+    for(std::size_t i=0;i<z.size();++i)seed.depth[i]=std::bit_cast<U>(float(std::min(z[i],0xffffffu))/16777216.f);
+    hw::scene_restore_surface_values({std::move(seed)});
     auto object=world_shape(0x900001,scene_source::WorldTopology::rectangle,
         {{4,4},{60,28}},0x80000000u|rgb);
     auto mesh=std::make_shared<scene_source::WorldGeometry>(*object.geometry);
@@ -179,31 +208,23 @@ void world_z32_compare_ceiling() {
     object.geometry=mesh;
     draw_world_geometry(state,object);
     flush_all();
-    const auto picture=hw::scene_picture({color_bp,1,1,0,0,width,height,0,false,false});
+    const auto picture=hw::scene_picture({color_owner,width,height,1});
     need(picture.width==width && picture.height==height,"native Z32 target extent");
-    const auto read=make_buffer(width*height*4,At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst);
-    hw::scene_position(static_cast<U>(g_commands.size()));hw::scene_seal(read,width*4);submit();
-    const auto rgba=read_pixels(read,width*height*4);
-    at1HalBufferRelease(read);
+    const auto rgba=color_pixels(width*4);
     constexpr unsigned row=16,left=12,right=48;
     need((rgba[row*width+right]&0xffffffu)==rgb,"World Z32 control passes against a smaller integer");
     need((rgba[row*width+left]&0xffffffu)==0,"World Z32 GEQUAL rejects a larger raw value even at the float ceiling");
 
-    auto encoder=at1HalBeginEncoding(g_device,nullptr);hw::export_dirty_surfaces(encoder);
-    const auto work=at1HalEncoderFinish(encoder,nullptr);at1HalSubmit(g_queue,1,&work);
-    at1HalCommandBufferRelease(work);at1HalEncoderRelease(encoder);
-    std::vector<U> memory,clut;U scale=0;read_state(memory,scale,clut);
-    const auto raw_at=[&](unsigned column){return memory[(depth_bp*256+g_offz32[row][column])/4];};
-    need(scale==1 && raw_at(left)==near_z && raw_at(right)==source_z,"World Z32 GEQUAL preserves or writes the exact raw value");
-    std::cout<<"PASS canonical World Z32 GEQUAL around the Depth32Float ceiling\n";
+    const auto depth_values=exact_depth();
+    const auto raw_at=[&](unsigned column){return depth_values[row*width+column];};
+    need(raw_at(left)==near_z && raw_at(right)==source_z,"World Z32 GEQUAL preserves or writes the exact raw value");
+    std::cout<<"PASS native World Z32 GEQUAL around the Depth32Float ceiling\n";
 }
 int run(const char *folder) {
-    build_tables();g_options.widescreen=true;need(init(Mode::primary),"headless WGPU init");
+    g_options.widescreen=true;need(init(Mode::primary),"headless WGPU init");
     auto info=AT1_HAL_ADAPTER_INFO_INIT;need(at1HalAdapterGetInfo(g_adapter,&info)==At1HalStatus_Success,"adapter identity");
     std::cout<<"adapter="<<std::string(info.device.data,info.device.length)<<" backend="<<int(info.backendType)<<'\n';at1HalAdapterInfoFreeMembers(info);
-    hw::Context context{g_device,g_queue,g_vram,g_tables,g_clut,g_layout,g_scale,kSourceMemoryShader};
-    need(g_pc_scene=hw::scene_init(context),"native HW init");
-    at1_scene_capture::configure(true);
+    need(g_pc_scene,"production native HW init");
     const ::at1::camera::AspectRatio aspects[]={{4,3},{16,10},{16,9},{21,9},{4,3}};
     unsigned index=0;
     for(const auto aspect:aspects) {
@@ -212,7 +233,7 @@ int run(const char *folder) {
         native_scene_extent(width,height,640,448,true,{},false,aspect);
         ::at1::camera::publish_x_scale(scale);
         auto s=target();
-        stock_clear(s,640,448);
+        publish_target(s);stock_clear(s,640,448);
         constexpr U colors[]={0x800000ff,0x8000ff00,0x80ff0000,0x8000ffff,0x80ff00ff,0x80ffff00,0x80ffffff,0x808080ff};
         unsigned id=0x20000+index*0x100;
         const auto rectangle=[&](float left,float top,float right,float bottom,U rgba) {
@@ -227,13 +248,10 @@ int run(const char *folder) {
         draw_world_geometry(s,world_shape(id++,scene_source::WorldTopology::triangles,
             {{-2500,440},{2500,440},{320,421}},0x800000ff));
         flush_all();
-        const auto picture=hw::scene_picture({0x1180,10,0,0,0,640,448,0,false,false});
+        const auto picture=hw::scene_picture({color_owner,640,448,1});
         need(picture.width==width&&picture.height==height,"native source reaches the current target");
         const U pitch=(width*4+255)&~255u;
-        const auto bytes=std::uint64_t(pitch)*height;
-        auto raw=make_buffer(bytes,At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst);
-        hw::scene_position(static_cast<U>(g_commands.size()));hw::scene_seal(raw,pitch);submit();
-        auto pixels=read_pixels(raw,bytes);at1HalBufferRelease(raw);
+        const auto pixels=color_pixels(pitch);
         for(unsigned i=0;i<8;++i){
             const U x=width/2,y=U((32.5+50*i)*height/448);
             need((pixels[std::size_t(y)*(pitch/4)+x]&0xffffff)==(colors[i]&0xffffff),"resident world draw missing from pixels");
@@ -256,9 +274,8 @@ int run(const char *folder) {
     }
     indexed_atlas_kicks();
     world_z32_compare_ceiling();
-    const auto report=std::string(folder)+"/native-stages.json";auto *f=std::fopen(report.c_str(),"wb");need(f&&at1_scene_capture::write_report(f),"stage audit output");std::fclose(f);
     return 0;
 }
 }}
-int main(int argc,char **argv)try {return argc==2?ps2::gs::gpu::run(argv[1]):2;}
+int main(int argc,char **argv)try {return argc==2?ps2::renderer::gpu::run(argv[1]):2;}
 catch(const std::exception &e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}

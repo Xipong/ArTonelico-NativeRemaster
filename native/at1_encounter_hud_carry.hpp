@@ -4,14 +4,10 @@
 
 namespace at1::encounter_hud_carry {
 // Render-owner evidence from the original wrapper's authenticated XYZ3
-// replacements. GS FRAME is in pages; DISPFB and native target use blocks.
+// replacements. Retirement names the surface selected by the source owner.
 struct Target {
-    std::uint32_t bp{}, bw{}, psm{};
+    std::uint64_t color_resource{};
     bool operator==(const Target &) const = default;
-    static constexpr Target frame(std::uint64_t word) noexcept {
-        return {std::uint32_t(word & 0x1ffu) * 32u, std::uint32_t((word>>16)&0x3fu),
-                std::uint32_t((word>>24)&0x3fu)};
-    }
 };
 
 struct Retirement {
@@ -23,7 +19,7 @@ struct Retirement {
 
     void observe(std::uint64_t source, std::uint64_t generation, std::uint32_t caller,
                  ui_coordinates::DisplayMetrics metrics,unsigned part,Target bank) noexcept {
-        if (!source || !generation || !caller || !bank.bw ||
+        if (!source || !generation || !caller || !bank.color_resource ||
             part<1 || part>3 || !ui_coordinates::valid(metrics)) return;
         if (generation==epoch && source<frame) return;
         if (source!=frame || generation!=epoch) *this={source,generation,caller,metrics,bank,0};
@@ -74,7 +70,7 @@ inline Lease issue(const Source &source,const Retirement &r,const window_ui::Pac
     // authenticated HUD epoch distinguish this lease from an empty one.
     if (!source.frame || !source.field_visible || !source.field ||
         source.frame!=r.frame || source.display!=r.display ||
-        source.scanout.bp==r.target.bp || source.scanout.bw!=r.target.bw || source.scanout.psm!=r.target.psm ||
+        !source.scanout.color_resource || !r.target.color_resource || source.scanout==r.target ||
         !r.authentic(packet,source.epoch)) return {};
     return {source,r.target};
 }

@@ -1,0 +1,174 @@
+// Capture consumes the published native color bank directly. Pixel patterns
+// distinguish sample zero from a source-texel center at higher density.
+void native_surface_capture_pixels() {
+    namespace display=::at1::display_resources;
+    using namespace live;
+    constexpr unsigned logical_w=640,logical_h=448;
+    const auto sample=[](unsigned x,unsigned y,unsigned bank) {
+        return ((x*13u+bank*37u)&255u)|(((y*17u+bank*61u)&255u)<<8)|
+            (((x/256u+y/256u+bank*89u+31u)&255u)<<16);
+    };
+    const auto bytes=[](unsigned word) {
+        return std::array<std::uint8_t,3>{std::uint8_t(word),std::uint8_t(word>>8),std::uint8_t(word>>16)};
+    };
+    const auto read_sample=[&](At1HalTexture texture,unsigned x,unsigned y,bool depth=false) {
+        const auto output=gpu::make_buffer(256,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=texture;from.origin={x,y,0};
+        if(depth)from.aspect=At1HalTextureAspect_DepthOnly;
+        auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;to.layout={0,256,1};
+        const At1HalExtent3D extent{1,1,1};at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
+        const auto command=at1HalEncoderFinish(encoder,nullptr);
+        need(command && at1HalSubmit(g_queue,1,&command),"submit held capture color read");
+        at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
+        unsigned word{};need(read_replay_buffer(output,sizeof word,&word),"read held capture color");
+        at1HalBufferRelease(output);return word;
+    };
+    for(bool wide:{false,true}) {
+        gpu::wait_idle();gpu::restore_display(nullptr);
+        hw::scene_reset(true);hw::scene_motion_capture(false);
+        const unsigned width=(wide?896u:640u)*g_scale,height=448u*g_scale;
+        hw::scene_extent(width,height,logical_w,logical_h,wide,wide?.75f:1.f);
+        display::Owner owner;
+        const auto resources=owner.initialize(0xade000,1,
+            {logical_w,logical_h,display::ColorFormat::rgb8,display::DepthFormat::unsigned16},
+            {logical_w,logical_h,true,false});
+        for(unsigned bank=0;bank<2;++bank) {
+            gpu::publish_display(owner.turn(bank,{true,0x80000000u,0},true));gpu::wait_idle();
+            need(SC.gen && SC.gen->w==int(width) && SC.gen->h==int(height),"capture source physical extent");
+            // Fixture input: a complete native color producer has just marked
+            // the surface dirty. Give its physical samples distinct values.
+            std::vector<unsigned> pixels(std::size_t(width)*height);
+            for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)pixels[y*width+x]=sample(x,y,bank);
+            auto destination=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;destination.texture=SC.gen->color;
+            auto layout=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;layout.bytesPerRow=width*4;layout.rowsPerImage=height;
+            const At1HalExtent3D extent{width,height,1};
+            at1HalQueueWriteTexture(g_queue,&destination,pixels.data(),pixels.size()*4,&layout,&extent);
+        }
+        unsigned captures=0;
+        const auto capture=[&](unsigned bank,unsigned x,unsigned y) {
+            std::array<std::uint8_t,768> output{};
+            const auto current=owner.current();
+            const bool accepted=gpu::capture_tile({current,current->colors[bank],x,y},output);
+            need(accepted,"capture native color tile");
+            ++captures;
+            return output;
+        };
+        const auto check_pattern=[&](unsigned bank,unsigned x,unsigned y) {
+            const auto result=capture(bank,x,y);
+            for(unsigned j=0;j<16;++j)for(unsigned i=0;i<16;++i) {
+                // Exact rational form of the source sample-zero position.
+                const unsigned sx=wide ? (42u*g_scale*(x+i)+21u+4480u*g_scale)/40u : g_scale*(x+i);
+                const unsigned sy=g_scale*(y+j);
+                const auto expected=bytes(sample(sx,sy,bank));
+                if(!std::equal(expected.begin(),expected.end(),result.begin()+(j*16+i)*3)) {
+                    std::cerr<<"capture scale "<<g_scale<<" wide "<<wide<<" bank "<<bank
+                        <<" source ("<<x+i<<','<<y+j<<") physical ("<<sx<<','<<sy<<")\n";
+                    need(false,"native capture changed source sample-zero position");
+                }
+            }
+        };
+        check_pattern(0,16,32);check_pattern(1,320,224);
+        check_pattern(0,624,432);check_pattern(1,0,0);
+        const auto held=hw::scene_read_color(resources->colors[0].value);
+        need(bool(held),"retain native capture color lease");
+        constexpr unsigned held_x=17,held_y=23;
+        const auto old=sample(held_x,held_y,0);
+        const auto check_solid=[&](unsigned bank,unsigned color,unsigned x=16,unsigned y=32) {
+            const auto result=capture(bank,x,y);
+            const auto expected=bytes(color);
+            for(unsigned i=0;i<256;++i)
+                need(std::equal(expected.begin(),expected.end(),result.begin()+i*3),
+                     "native capture lost current bank pixels");
+        };
+        gpu::publish_display(owner.turn(2,{true,0x80315273u,0x1234u}));
+        check_solid(0,0x315273u);
+        need(read_sample(held.color,held_x,held_y)==old,"later writer changed a held capture lease");
+        check_pattern(1,48,80);
+        gpu::publish_display(owner.turn(4,{true,0x806b2517u,0x5678u}));
+        check_solid(0,0x6b2517u,320,224);
+        gpu::publish_display(owner.turn(5,{true,0x8029a4d3u,0x9abcu}));
+        check_solid(1,0x29a4d3u,624,432);
+
+        // Independent native depth inputs: preserve float depth itself rather
+        // than reconstructing it from the exact integer plane on resize/load.
+        std::vector<unsigned> raw_depth(std::size_t(width)*height,0x9abcu);
+        auto raw_destination=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;raw_destination.texture=SC.gen->depth_owner->integer;
+        auto raw_layout=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;raw_layout.bytesPerRow=width*4;raw_layout.rowsPerImage=height;
+        const At1HalExtent3D raw_extent{width,height,1};
+        at1HalQueueWriteTexture(g_queue,&raw_destination,raw_depth.data(),raw_depth.size()*4,&raw_layout,&raw_extent);
+        const auto depth_encoder=at1HalBeginEncoding(g_device,nullptr);
+        auto depth_attachment=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        depth_attachment.view=SC.gen->depth_view;depth_attachment.depthLoadOp=At1HalLoadOp_Clear;
+        depth_attachment.depthStoreOp=At1HalStoreOp_Store;depth_attachment.depthClearValue=.375f;
+        auto depth_descriptor=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;depth_descriptor.depthStencilAttachment=&depth_attachment;
+        const auto depth_pass=at1HalEncoderBeginRenderPass(depth_encoder,&depth_descriptor);
+        at1HalRenderPassEnd(depth_pass);at1HalRenderPassRelease(depth_pass);
+        const auto depth_command=at1HalEncoderFinish(depth_encoder,nullptr);
+        need(depth_command && at1HalSubmit(g_queue,1,&depth_command),"seed independent native float depth");
+        at1HalCommandBufferRelease(depth_command);at1HalEncoderRelease(depth_encoder);
+
+        // A resize preserves both published banks even before either has a
+        // new writer. Capture must not recreate one on demand from stale RAM.
+        const auto check_depth=[&](unsigned expected_raw=0x9abcu,float expected_float=.375f,bool exterior=true) {
+            for(unsigned bank=0;bank<2;++bank) {
+                const auto surface=hw::scene_read_surface(resources->colors[bank].value);
+                need(bool(surface) && surface.depth_resource==resources->depth.value,
+                     "resize or restore replaced shared source depth identity");
+                // Native snapshots own complete attachments, including the
+                // exterior of the authored viewport in a wide presentation.
+                for(const auto point:{std::pair{0u,0u},std::pair{surface.color.width/4,surface.color.height/4},
+                                     std::pair{surface.color.width/2,surface.color.height/2}}) {
+                    if(!exterior && point==std::pair{0u,0u})continue;
+                    const auto raw=read_sample(surface.integer,point.first,point.second);
+                    const auto depth=read_sample(surface.depth,point.first,point.second,true);
+                    if(raw!=expected_raw || depth!=std::bit_cast<unsigned>(expected_float))
+                        std::cerr<<"capture depth after "<<captures<<" reads, scale "<<g_scale<<" wide "<<wide
+                            <<" bank "<<bank<<" sample ("<<point.first<<','<<point.second<<") raw 0x"<<std::hex<<raw
+                            <<" float 0x"<<depth<<std::dec<<'\n';
+                    need(raw==expected_raw,"native surface resize or restore lost shared exact depth");
+                    need(depth==std::bit_cast<unsigned>(expected_float),
+                         "native surface resize or restore lost fixed-function depth");
+                }
+            }
+        };
+        gpu::wait_idle();check_depth();
+        hw::scene_extent(width+64u*g_scale,height+32u*g_scale,logical_w,logical_h,wide,wide?.75f:1.f);
+        check_solid(0,0x6b2517u);check_solid(1,0x29a4d3u);
+        check_depth();
+        need(read_sample(held.color,held_x,held_y)==old,"resize destroyed an older native color lease");
+
+        std::array<unsigned,2> saved_corners{};
+        for(unsigned bank=0;bank<2;++bank) {
+            const auto color=hw::scene_read_color(resources->colors[bank].value);
+            saved_corners[bank]=read_sample(color.color,0,0);
+        }
+        ps2::state::Writer saved;gpu::surface_state(saved);
+        const auto saved_owner=owner.snapshot();
+        const auto saved_turn=owner.turn(6,{false,0,0});
+        gpu::publish_display(owner.turn(6,{true,0x80eeddccu,0}));
+        gpu::publish_display(owner.turn(7,{true,0x80775533u,0}));
+        const unsigned restored_width=width+128u*g_scale,restored_height=height+64u*g_scale;
+        hw::scene_extent(restored_width,restored_height,logical_w,logical_h,wide,wide?.75f:1.f);
+        // Discard the current display owner. The saved native values restore
+        // both colors and both independent depth representations.
+        gpu::wait_idle();gpu::restore_display(nullptr);
+        owner.restore(saved_owner,2);
+        auto restored_turn=saved_turn;restored_turn.resources=owner.current();
+        gpu::restore_display(&restored_turn);
+        ps2::state::Reader restore(saved.out.data(),saved.out.size());gpu::surface_state(restore);
+        check_solid(0,0x6b2517u);check_solid(1,0x29a4d3u);
+        check_depth();
+        for(unsigned bank=0;bank<2;++bank) {
+            const auto color=hw::scene_read_color(resources->colors[bank].value);
+            need(color.width==restored_width && color.height==restored_height,
+                 "native state restored an obsolete drawable extent");
+            need(read_sample(color.color,0,0)==saved_corners[bank],"native state lost color outside the wide source viewport");
+        }
+        need(read_sample(held.color,held_x,held_y)==old,"state restore changed a held native color lease");
+        gpu::publish_display(owner.turn(8,{true,0x80abc987u,0x2468u}));
+        check_solid(0,0xabc987u);check_solid(1,0x29a4d3u);
+        check_depth(0x2468u,float(0x2468u)/16777216.f,false);
+    }
+    std::cout<<"Native surface capture at "<<g_scale<<"x: both banks, sample zero, wide chart, interleaved writes, held leases, resize and restore preserve RGB without packed readback.\n";
+}

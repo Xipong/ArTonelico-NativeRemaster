@@ -1,16 +1,16 @@
-// The vector set-up of a triangle (runtime/src/gs/gpu/setup.hpp, prim_setup::triangle) against the scalar arithmetic draw() used before
+// The vector set-up of a triangle (runtime/src/render/gpu/setup.hpp, prim_setup::triangle) against the scalar arithmetic draw() used before
 // (prim_setup::triangle_scalar): every word of the shape record, the box and "has no area" must be the same, bit for bit.
 // Random corners over the whole 16-bit range, small triangles near pixel edges, shared x or y (the edge rule's ties), no area, the
 // offset and scissor at their ends, every scale, flat and smooth shading, STQ and UV, and corners at or above 2^31 (the scalar fallback).
 // No game needed: ninja ps2drawsetuptest && ./ps2drawsetuptest
-#include "gs/gpu/setup.hpp"
+#include "render/gpu/setup.hpp"
 
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 
-using ps2::gs::Vertex;
-namespace ps = ps2::gs::gpu::prim_setup;
+using ps2::renderer::Vertex;
+namespace ps = ps2::renderer::gpu::prim_setup;
 
 namespace {
 std::uint64_t g_seed = 0x243F6A8885A308D3ull;

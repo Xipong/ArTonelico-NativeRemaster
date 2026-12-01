@@ -2,7 +2,8 @@
 
 #include "ps2/memory.hpp"
 #include "at1_battle_numbers.hpp"
-#include "at1_hud_packets.hpp"
+#include "at1_hud_source.hpp"
+#include "at1_screen_source.hpp"
 #include "at1_ui_coordinates.hpp"
 #include "at1_window_ui.hpp"
 #include "ps2/cpu.hpp"
@@ -145,7 +146,7 @@ inline bool burst_list(std::uint32_t sp, std::uint32_t descriptor) noexcept {
 inline constexpr unsigned party_offset=0xca170, burst_offset=0xdd1d4, charge_offset=0xddcf0;
 
 namespace detail {
-namespace packets = ::at1::hud_packets;
+namespace packets = ::at1::hud_source;
 // Nine frame pieces, name, then label/number/trough and the type-42
 // stripes of each stat. Reserve distinct slots for the live and edge passes.
 inline constexpr unsigned hp_bar_first=13, mp_label=17, mp_number=18, mp_trough=19, mp_bar_first=20;
@@ -195,29 +196,20 @@ inline bool parent(const BurstFills &p,const Cpu &c) noexcept {
     return current(p,c) && c.r[29].d[0]==p.sp && c.r[23].d[0]==p.battle &&
         c.r[22].d[0]==p.context && ld64(p.sp+184)==p.parent_return;
 }
-inline void packet(BurstFills &p,packets::Family family,std::uint64_t addr,std::uint64_t context) noexcept {
-    const auto size=packets::packet_size(family);
-    if (p.next>=packets::party_capacity || context!=p.context || addr<kScratchpadBase ||
-        addr>kScratchpadBase+kScratchpadSize-size || (addr&15)) {p={}; return;}
-    const auto offset=unsigned(addr)-kScratchpadBase;
-    const bool bar=family==packets::Family::party_bar;
-    if (offset%packets::bank_bytes>packets::bank_bytes-size || ld32(p.context)!=addr+size ||
-        ld32(p.context+4)!=addr-(offset%packets::bank_bytes) ||
-        ld64(addr)!=(bar?packets::party_bar_tag:packets::burst_fill_tag) ||
-        ld64(addr+8)!=(bar?packets::party_bar_regs:packets::burst_fill_regs) || ld64(addr+16)!=(bar?0x46:0x156)) {
-        p={}; return;
-    }
-    packets::SpritePacket bytes{};
-    std::memcpy(bytes.data(),scratch_bytes(offset,size),size);
-    auto stamp=scratch_revision::snapshot80(offset);
-    if (bar) stamp.offset=offset;
+inline void screen(BurstFills &p,packets::Family family,std::uint64_t context,
+                   screen_source::Draw &draw) noexcept {
+    if(p.next>=packets::party_capacity || context!=p.context || draw.count!=2) {p={};return;}
     packets::Vertex v{};
-    v.owner=p.sp; v.family=family; v.reserved=p.next++;
-    v.frame=p.frame; v.epoch=p.epoch; v.display=p.display; v.scene_invocation=p.invocation;
-    for (unsigned xy : {packets::first_xyz(family),packets::last_xyz(family)}) {
-        v.offset=offset+xy; v.actual=v.original=load<std::uint64_t>(bytes.data()+xy);
-        if (!packets::stage(v,stamp,&bytes)) {p={}; return;}
-    }
+    v.owner=p.sp;v.family=family;v.reserved=p.next++;
+    v.frame=p.frame;v.epoch=p.epoch;v.display=p.display;v.scene_invocation=p.invocation;
+    v.texture=draw.texture;
+    const auto position=[](const screen_source::Vertex &v) {
+        return std::uint64_t(v.x)|(std::uint64_t(v.y)<<16)|(std::uint64_t(v.z)<<32);
+    };
+    v.original=v.actual=position(draw.vertices[0]);
+    packets::Pair pair{v,v};
+    pair.second.original=pair.second.actual=position(draw.vertices[1]);
+    draw.hud=pair;
 }
 inline bool burst_row(const BurstFills &p,unsigned list,unsigned d) noexcept {
     return stack(list,112+192) && p.sp==list+112 && ld64(p.sp+184)==p.parent_return &&
@@ -235,7 +227,7 @@ inline void end_burst_fills(const Cpu &c) noexcept {
 // non-yielding tail that wrote the complete REGLIST. The sprite address
 // alone is never authority: the retail descriptor and every list caller
 // must lead back to the recorded battle draw invocation.
-inline void record_burst_fill(const Cpu &c) noexcept {
+inline void record_burst_fill(const Cpu &c,screen_source::Draw &draw) noexcept {
     using namespace detail;
     auto &p=burst_fills;
     constexpr unsigned list_depth=2304, parent_depth=list_depth+112;
@@ -247,7 +239,7 @@ inline void record_burst_fill(const Cpu &c) noexcept {
     const auto list=sp+list_depth;
     const auto d=burst_sign-4*48+48*p.next;
     if (ld64(sp+2224)!=d || ld64(sp+40)!=d || !burst_row(p,list,d) || c.r[16].d[0]!=ld32(d)) return;
-    packet(p,packets::Family::party_burst_fill,c.r[11].d[0],c.r[17].d[0]);
+    screen(p,packets::Family::party_burst_fill,c.r[17].d[0],draw);
 }
 
 inline void begin_party_cards(const Cpu &c) noexcept {
@@ -299,20 +291,19 @@ inline void accept_card_member(BurstFills &p,unsigned slot,unsigned bit) noexcep
 inline unsigned row_index(unsigned d) {return (d-(d>=hp_mp_list?hp_mp_list:hp_list))/48;}
 }
 
-inline void record_party_sprite(const Cpu &c,bool stretch) noexcept {
+inline void record_party_sprite(const Cpu &c,bool stretch,screen_source::Draw &draw) noexcept {
     using namespace detail;
     auto &p=burst_fills;
     if (!current(p,c)) return;
     const auto sp=c.r[29].w[0], sprite=c.r[17].w[0];
     if (c.r[29].d[0]!=sp || !stack(sp,2704)) return;
-    const auto addr=c.r[stretch?12:13].d[0];
     const auto d=ld32(sp+40);
     const auto ra=ld64(sp+80);
     if (p.phase==1 && !stretch && ld64(sp+48)==0x114a70 && ra==0x118b90 &&
         (d==burst_sign-96 || d==burst_sign-48) && ld64(sp+2312)==0x1163f4 &&
         burst_row(p,sp+2320,d)) {
         if (p.next!=2+(d-(burst_sign-96))/48 || c.r[17].d[0]!=ld32(d)) {p={};return;}
-        packet(p,packets::Family::party_burst_frame,addr,c.r[16].d[0]);
+        screen(p,packets::Family::party_burst_frame,c.r[16].d[0],draw);
         return;
     }
     if (p.phase!=3 || !panel(sp,sprite)) return;
@@ -335,11 +326,11 @@ inline void record_party_sprite(const Cpu &c,bool stretch) noexcept {
     }
     if (!card_member(p,*slot,bit)) {p={};return;}
     accept_card_member(p,*slot,bit);
-    packet(p,packets::Family::party_card,addr,c.r[16].d[0]);
+    screen(p,packets::Family::party_card,c.r[16].d[0],draw);
 }
 
 inline bool bar(std::uint32_t sp) noexcept;
-inline void record_party_bar(const Cpu &c) noexcept {
+inline void record_party_bar(const Cpu &c,screen_source::Draw &draw) noexcept {
     using namespace detail;
     auto &p=burst_fills;
     const auto sp=c.r[29].w[0];
@@ -363,7 +354,7 @@ inline void record_party_bar(const Cpu &c) noexcept {
     const auto bit=first+(edge?2u:0u)+unsigned(stripe);
     if (!card_member(p,*slot,bit)) {p={};return;}
     accept_card_member(p,*slot,bit);
-    packet(p,packets::Family::party_bar,c.r[13].d[0]-32,c.r[16].d[0]);
+    screen(p,packets::Family::party_bar,c.r[16].d[0],draw);
 }
 
 struct TypedPartyPart {

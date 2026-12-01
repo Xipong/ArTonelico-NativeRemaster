@@ -20,11 +20,11 @@ void request_iop_sync() { unexpected_boundary(); }
 namespace crash { std::atomic<std::uint64_t> g_last_syscall{}; }
 namespace hw {
 std::uint64_t g_slow_seq{};
-void gs_set_crt(std::uint32_t, std::uint32_t, std::uint32_t) { unexpected_boundary(); }
+void set_video_mode(std::uint32_t, std::uint32_t, std::uint32_t) { unexpected_boundary(); }
 bool intc_set_mask(unsigned, bool) { unexpected_boundary(); }
 bool dmac_set_mask(unsigned, bool) { unexpected_boundary(); }
-std::uint64_t gs_imr() { unexpected_boundary(); }
-void gs_set_imr(std::uint64_t) { unexpected_boundary(); }
+std::uint64_t graphics_interrupt_mask() { unexpected_boundary(); }
+void set_graphics_interrupt_mask(std::uint64_t) { unexpected_boundary(); }
 }
 namespace sif {
 int dma_stat(std::uint32_t) { unexpected_boundary(); }

@@ -23,6 +23,11 @@ using namespace ps2;
 namespace labels=ps2::at1_ui_text;
 namespace ui=at1::native_ui;
 void check(bool ok,const char *message){if(!ok)throw std::runtime_error(message);}
+template<class F> void owned_failure(F &&draw,const char *message) {
+    bool refused=false;
+    try { draw(); } catch(const std::exception &) { refused=true; }
+    check(refused,message);
+}
 unsigned submitted{};
 ui::Canvas captured;
 std::u32string drawn;
@@ -73,9 +78,14 @@ int main() {try {
         const auto before=submitted;drawn.clear();
         Cpu c{};c.r[4].d[0]=ctx;c.r[5].d[0]=o;c.r[21].d[0]=w;c.r[23].d[0]=ctx;
         c.r[28].d[0]=0xa7ea70;c.r[29].d[0]=sp;c.r[31].d[0]=foreign?0x117644:0x117640;
-        const auto status=labels::draw_menu_label(c,menu,{},{},codec);
-        check(status==(foreign||reject_submit?0:2) && submitted==before+!foreign,
-              "field draw must use exactly one synchronous receipt or fall through to AOT");
+        const auto initial=c;
+        if(reject_submit) {
+            owned_failure([&]{labels::draw_menu_label(c,menu,{},{},codec);},
+                          "owned field draw silently accepted renderer refusal");
+            check(std::memcmp(&c,&initial,sizeof c)==0,"refused field draw changed CPU state");
+        } else check(labels::draw_menu_label(c,menu,{},{},codec)==(foreign?0:2),
+                     "field draw accepted a foreign source or lost native completion");
+        check(submitted==before+!foreign,"field draw submitted more than once");
         check(ld32(ctx)==0x1740000 && !ld32(ctx+48) && ld32(o)==source &&
               ld32(w+24)==source && ld16(source)==0x4081,"guest glyph packets or source rewritten");
         if(!foreign)check(captured.raster_scale==4 && captured.y==54 &&
@@ -88,23 +98,22 @@ int main() {try {
     reject_submit=true;
     run();check(drawn==U"А試A","renderer refusal retried the edit");
     reject_submit=false;
-    // A real edited file is already loaded. Neither a font/canvas allocation
-    // refusal nor the synchronous submitter throwing may skip stock AOT.
-    // Exercise both the initial draw and the return from its chrome flush,
-    // whose original arguments were clobbered by that call.
-    for(bool resumed:{false,true}) for(bool font_failure:{false,true}) {
-        Cpu c{};c.r[4].d[0]=resumed?0:ctx;c.r[5].d[0]=resumed?0:o;
+    // Once the native owner accepts this source, allocation or publication
+    // failure stops the draw without resuming a removed packet producer.
+    for(bool font_failure:{false,true}) {
+        Cpu c{};c.r[4].d[0]=ctx;c.r[5].d[0]=o;
         c.r[21].d[0]=w;c.r[23].d[0]=ctx;c.r[28].d[0]=0xa7ea70;c.r[29].d[0]=sp;
-        c.r[31].d[0]=resumed?0x13233c:0x117640;
+        c.r[31].d[0]=0x117640;
+        const auto initial=c;
         const auto before=submitted;
         allocation_font=font_failure;allocation_submit=!font_failure;
-        const auto status=labels::draw_menu_label(c,menu,{},{},codec);
+        owned_failure([&]{labels::draw_menu_label(c,menu,{},{},codec);},
+                      "owned field draw accepted an allocation failure");
         allocation_font=allocation_submit=false;
-        check(status==0 && submitted==before+!font_failure && c.r[4].d[0]==ctx &&
-              c.r[5].d[0]==o && c.r[31].d[0]==0x117640 &&
+        check(submitted==before+!font_failure && std::memcmp(&c,&initial,sizeof c)==0 &&
               ld32(ctx)==0x1740000 && !ld32(ctx+48) && ld32(o)==source &&
               ld32(w+24)==source && ld16(source)==0x4081,
-              "allocation-refused edited label did not restore the original draw ABI");
+              "allocation-refused edited label changed its source CPU or memory");
     }
     run();check(drawn==U"А試A","allocation refusal discarded the next edited label");
     {
@@ -125,8 +134,9 @@ int main() {try {
         c.r[28].d[0]=0xa7ea70;c.r[29].d[0]=sp;c.r[31].d[0]=0x117640;
         const auto before=submitted;
         labels::label_font=labels::bundled_label_glyph;
-        check(labels::draw_menu_label(c,menu,{},{},codec)==0 && submitted==before && c.r[31].d[0]==0x117640,
-              "unprepared font suppressed the original menu draw");
+        owned_failure([&]{labels::draw_menu_label(c,menu,{},{},codec);},
+                      "owned field draw accepted an unavailable font");
+        check(submitted==before && c.r[31].d[0]==0x117640,"unavailable font changed the native draw continuation");
         labels::label_font=glyph;
     }
     {
@@ -229,13 +239,15 @@ int main() {try {
         st32(o,source);st8(o+4,16);st16(o+22,288);st16(o+24,288);
         st16(o+174,100);st16(o+176,100);
         st32(o+8,(1728+63)*16);st32(o+12,(1824+19)*16);
-        const auto inventory=[&](int expected,bool resumed=false) {
-            Cpu c{};c.r[4].d[0]=resumed?0:ctx;c.r[5].d[0]=resumed?0:o;c.r[21].d[0]=name;c.r[23].d[0]=ctx;
-            c.r[28].d[0]=0xa7ea70;c.r[29].d[0]=sp;c.r[31].d[0]=resumed?0x13233c:0x117640;
+        const auto inventory=[&](int expected) {
+            Cpu c{};c.r[4].d[0]=ctx;c.r[5].d[0]=o;c.r[21].d[0]=name;c.r[23].d[0]=ctx;
+            c.r[28].d[0]=0xa7ea70;c.r[29].d[0]=sp;c.r[31].d[0]=0x117640;
+            const auto initial=c;
             drawn.clear();
-            check(labels::draw_menu_label(c,{},{},{},codec)==expected,"inventory lane returned wrong outcome");
-            if(expected==0)check(c.r[31].d[0]==0x117640 && c.r[4].d[0]==ctx && c.r[5].d[0]==o,
-                                 "inventory lane lost guest fallback entry registers");
+            if(expected<0) owned_failure([&]{labels::draw_menu_label(c,{},{},{},codec);},
+                                         "owned inventory draw accepted a refused paint");
+            else check(labels::draw_menu_label(c,{},{},{},codec)==expected,"inventory lane returned wrong outcome");
+            if(expected<=0)check(std::memcmp(&c,&initial,sizeof c)==0,"unowned or refused inventory draw changed CPU state");
             check(ld32(ctx)==0x1740000 && ld32(o)==source && ld32(command+4)==source,
                   "inventory name altered guest packet position or command");
         };
@@ -247,11 +259,11 @@ int main() {try {
         };
         {
             st32(ctx+48,12);
-            inventory(1);check(submitted==before,"inventory ran ahead of queued chrome");
-            st32(ctx+48,0); // original flush completion is controlled by this fixture
-            inventory(2,true);check(submitted==before+1 && drawn==U"試","inventory did not submit exactly one original name");
+            inventory(2);check(submitted==before+1 && drawn==U"試" && ld32(ctx+48)==12,
+                               "native inventory name depended on the retired packet cursor");
+            st32(ctx+48,0);
             reject_submit=true;
-            inventory(0,true);check(submitted==before+2,"inventory redrew after renderer refused");
+            inventory(-1);check(submitted==before+2,"inventory redrew after renderer refused");
             reject_submit=false;
             st64(sp+2400,0x2c4978);
             inventory(0);check(submitted==before+2,"foreign owner accepted");
@@ -296,7 +308,7 @@ int main() {try {
             inventory(0);check(submitted==before+2 && drawn.empty(),"truncated active command arena reached paint");
             st64(sp+2232,list);st64(sp+2368,owner);
             st16(quantity+4,90);
-            inventory(0);check(submitted==before+2,"name crossed the stock quantity ink boundary");
+            inventory(-1);check(submitted==before+2,"name crossed the stock quantity ink boundary");
             st16(quantity+4,250);
         }
         st64(sp+2216,0x1163f4);

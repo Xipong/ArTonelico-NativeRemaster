@@ -13,17 +13,17 @@ namespace {
 thread_local int fail_after=-1;
 thread_local bool allocation_failed{};
 }
-void *operator new(std::size_t size) {
+[[gnu::noinline]] void *operator new(std::size_t size) {
     if (fail_after==0) { fail_after=-1; allocation_failed=true; throw std::bad_alloc(); }
     if (fail_after>0) --fail_after;
     if (auto p=std::malloc(size?size:1)) return p;
     throw std::bad_alloc();
 }
-void *operator new[](std::size_t n) { return ::operator new(n); }
-void operator delete(void *p) noexcept { std::free(p); }
-void operator delete[](void *p) noexcept { std::free(p); }
-void operator delete(void *p,std::size_t) noexcept { std::free(p); }
-void operator delete[](void *p,std::size_t) noexcept { std::free(p); }
+[[gnu::noinline]] void *operator new[](std::size_t n) { return ::operator new(n); }
+[[gnu::noinline]] void operator delete(void *p) noexcept { std::free(p); }
+[[gnu::noinline]] void operator delete[](void *p) noexcept { std::free(p); }
+[[gnu::noinline]] void operator delete(void *p,std::size_t) noexcept { std::free(p); }
+[[gnu::noinline]] void operator delete[](void *p,std::size_t) noexcept { std::free(p); }
 
 namespace {
 #include "resident_texture_production.hpp"

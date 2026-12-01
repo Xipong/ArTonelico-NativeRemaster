@@ -41,7 +41,7 @@ void init_watch() {
 }
 
 void watch_hit(std::uint32_t a, std::uint32_t v, const char *via) {
-    const std::uint8_t *at = (a < kRamSize) ? g_ram + a : ((a >> 14) == (kScratchpadBase >> 14) ? scratch_bytes(a & (kScratchpadSize - 1),4) : nullptr);
+    const std::uint8_t *at = (a < kRamSize) ? g_ram + a : ((a >> 14) == (kScratchpadBase >> 14) ? g_spr + (a & (kScratchpadSize - 1)) : nullptr);
     std::uint32_t was = 0;
     if (at) std::memcpy(&was, at, 4);
     std::fprintf(stderr, "[watch] frame %llu: write %08X = %08X (was %08X) via %s, pc 0x%08X ra 0x%08X\n",
@@ -136,7 +136,6 @@ template <typename T>
 T read_slow(std::uint32_t a) {
     const Target t = resolve(a);
     if (t.host) {
-        if (t.region==Region::Scratchpad) scratch_revision::before_access(t.address & (kScratchpadSize-1),sizeof(T));
         T v;
         std::memcpy(&v, t.host, sizeof v);
         return v;
@@ -160,8 +159,6 @@ void write_slow(std::uint32_t a, T v) {
             const std::uint32_t base = t.address & (kRamSize - 1);
             if (base >= g_watch_base && base < g_watch_end) watch_hit(base, static_cast<std::uint32_t>(v), "store-slow");
         }
-        if (t.region == Region::Scratchpad)
-            scratch_revision::written(t.address & (kScratchpadSize - 1), sizeof v);
         std::memcpy(t.host, &v, sizeof v);
         if (t.region == Region::Vu && (t.address & 0x4000u) == 0) vu::code_changed();
         return;
@@ -276,7 +273,6 @@ void slow_ld128(std::uint32_t a, Reg128 &out) {
     }
     const Target t = resolve(a);
     if (t.host) {
-        if (t.region==Region::Scratchpad) scratch_revision::before_access(t.address & (kScratchpadSize-1),16);
         std::memcpy(&out, t.host, 16);
     }
     else if (t.region == Region::Io) hw::read128(t.address, out);
@@ -303,8 +299,6 @@ void slow_st128(std::uint32_t a, const Reg128 &v) {
     }
     const Target t = resolve(a);
     if (t.host) {
-        if (t.region == Region::Scratchpad)
-            scratch_revision::written(t.address & (kScratchpadSize - 1), 16);
         std::memcpy(t.host, &v, 16);
     }
     else if (t.region == Region::Io) hw::write128(t.address, v);

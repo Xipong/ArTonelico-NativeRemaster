@@ -3,8 +3,9 @@
 #include "at1_battle_glyphs.hpp"
 #include "at1_battle_hud.hpp"
 #include "at1_battle_numbers.hpp"
-#include "at1_hud_packets.hpp"
+#include "at1_hud_source.hpp"
 #include "at1_widescreen.hpp"
+#include "at1_texture_manager.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/memory.hpp"
 #include <cstring>
@@ -17,7 +18,6 @@ namespace detail {
 inline constexpr std::uint32_t texture = 0xadeae0+785*320;
 inline constexpr std::uint32_t font = 0x40c030, alphabet = 0x40bee0;
 inline constexpr std::uint32_t rgba = 0xa7a778, fade = 0xc265dc;
-inline constexpr std::uint32_t lru_clock = 0xa7a75c, lru = 0xc26120;
 
 constexpr bool ram(std::uint32_t p, unsigned n) noexcept {
     return p>=0x100000 && p<=kRamSize-n;
@@ -157,8 +157,8 @@ inline void separate_charge(Cpu &c) noexcept {
     };
     protect({row.current.x,row.current.y,row.end_x(),row.current.y+int(row.height())*units});
     if (native.frame && native.battle==battle && native.caller_sp==sp+112 &&
-        native.frame==::at1::hud_packets::source_frame() &&
-        native.epoch==::at1::hud_packets::epoch.load(std::memory_order_acquire)) protect(native.bounds);
+        native.frame==::at1::hud_source::source_frame() &&
+        native.epoch==::at1::hud_source::epoch.load(std::memory_order_acquire)) protect(native.bounds);
     if (!overlaps) return;
     constexpr auto end=::at1::ui_coordinates::Edge::end;
     constexpr auto gap=::at1::ui_layout::battle_party.burst_gap16;
@@ -199,7 +199,7 @@ inline numbers::Sprite sprite(numbers::Glyph g,int x,int y) noexcept {
 }
 struct Plan {
     numbers::Draw draw;
-    unsigned context{}, descriptors{}, atlas{}, pages_begin{}, pages_count{};
+    unsigned descriptors{}, atlas{};
 };
 
 inline std::optional<Plan> prepare(const Cpu &c) {
@@ -207,12 +207,6 @@ inline std::optional<Plan> prepare(const Cpu &c) {
     if (g_watch_on || c.budget<0 || c.r[28].d[0]!=0xa7ea70 || c.r[29].d[0]!=sp ||
         c.r[16].d[0]!=d || c.r[19].d[0]!=context || !ram(context,104) || (context&15) ||
         std::int32_t(ld32(context+100))<0) return {};
-    const auto base=ld32(context+4), used=ld32(context+48);
-    const auto bank=ld32(context+64);
-    if ((base!=kScratchpadBase && base!=kScratchpadBase+8192) || used>=512 ||
-        ld32(context)!=base+16*used || bank>1 || base!=kScratchpadBase+bank*8192 ||
-        ld32(0xa76bd8)!=kScratchpadBase || ld32(0xa76bdc)!=kScratchpadBase+8192 ||
-        ld32(0xa76be0)!=0x80000000 || ld32(0xa76be4)!=0x80002000) return {};
     bool burst=at1_battle_hud::burst_list(sp,d) && d==0x4a2c28+4*48;
     if (!burst) {
         if (!at1_battle_hud::detail::owns_list(sp,d,20)) return {};
@@ -231,8 +225,8 @@ inline std::optional<Plan> prepare(const Cpu &c) {
     if (x%16 || y%16 || x<1728*16 || y<1824*16 || x>2368*16 || y>2272*16) return {};
     Plan plan;
     auto &draw=plan.draw;
-    draw.frame=::at1::hud_packets::source_frame();
-    draw.epoch=::at1::hud_packets::epoch.load(std::memory_order_acquire);
+    draw.frame=::at1::hud_source::source_frame();
+    draw.epoch=::at1::hud_source::epoch.load(std::memory_order_acquire);
     if (!draw.frame || !draw.epoch) return {};
     draw.wide=at1_widescreen::session().native_ui_active();
     draw.owner=std::atomic_load(&::at1::battle_materials::sources);
@@ -243,23 +237,18 @@ inline std::optional<Plan> prepare(const Cpu &c) {
     if (draw.asset==draw.owner->assets.size()) return {};
 
     // The list's exact sprite descriptors select texture-manager record 785.
-    // Its named resident asset and versioned CLUT must already be available;
-    // an upload, palette animation, or replacement goes through the original
-    // owner once. The graphics owner separately verifies the actual indexed
-    // source and latched CLUT, using this explicit immutable resource owner.
+    // Its named image and versioned palette must already be published. A
+    // replacement or palette animation passes through its native image owner.
     constexpr auto name=::at1::battle_materials::sheets[0].path;
     if (std::memcmp(PS2_RAM+texture+40,name.data(),name.size()) || ld8(texture+40+name.size()) ||
-        std::int32_t(ld32(texture))<0 || ld16(texture+16)>1 ||
-        (ld16(texture+16) && (std::int32_t(ld32(texture+4))<0 || ld16(texture+304)!=ld16(texture+306)))) return {};
-    const auto tex0=ld64(texture+32);
+        !at1_texture_manager::image_ready(texture) || ld16(texture+16)>1 ||
+        (ld16(texture+16) && (!at1_texture_manager::palette_ready(texture) || ld16(texture+304)!=ld16(texture+306)))) return {};
+    const auto tex0=ld64(texture+32)&scene_source::material_texture_fields;
     const auto psm=unsigned(tex0>>20)&63u;
     if ((psm!=0x13 && psm!=0x1b) || ((tex0>>26)&15)!=8 || ((tex0>>30)&15)!=7 ||
-        ((tex0>>34)&7)!=1 || ((tex0>>51)&1023) || (tex0>>61)>1 ||
-        (tex0&16383u)!=(ld32(texture)&16383u)) return {};
-    const unsigned page=ld16(texture)>>5, pages=(unsigned(ld16(texture+26))+31)/32;
-    if (!pages || page>=512 || pages>512-page) return {};
-    plan.context=context; plan.descriptors=burst?2:3;
-    plan.atlas=burst?0x49d6d8:0x49da60; plan.pages_begin=page; plan.pages_count=pages;
+        ((tex0>>34)&7)!=1 || ((tex0>>51)&1023)) return {};
+    plan.descriptors=burst?2:3;
+    plan.atlas=burst?0x49d6d8:0x49da60;
     const auto field=[&](std::uint32_t at) -> std::optional<numbers::Field> {
         if (!descriptor(at,true)) return {};
         const auto n=numbers::format(std::int32_t(ld32(at+16)));
@@ -281,9 +270,10 @@ inline std::optional<Plan> prepare(const Cpu &c) {
     const auto sign=d+(burst?0:48);
     if (!descriptor(sign,false) || int(x)-1728*16+half(sign+4)*16!=row->delimiter_x() ||
         int(y)-1824*16+half(sign+6)*16!=row->current.y) return {};
-    if (burst && draw.wide && ::at1::hud_packets::enabled.load(std::memory_order_acquire))
+    if (burst && draw.wide && ::at1::hud_source::enabled.load(std::memory_order_acquire))
         if (const auto party=at1_battle_hud::burst_list_party_anchor(sp))
             row->placement={*party,draw.frame,draw.epoch};
+    draw.texture={tex0,at1_texture_manager::image_source(texture),at1_texture_manager::palette_source(texture,tex0)};
     draw.row=*row;
     draw.run_count=plan.descriptors;
     unsigned common_rgba=0;
@@ -307,15 +297,6 @@ inline std::optional<Plan> prepare(const Cpu &c) {
 }
 
 inline void commit(const Plan &p) noexcept {
-    // 10D954/10D908 stamp each resident run once, in original list order.
-    // No allocation/upload path was admitted. Native ink owns the packets;
-    // the now-empty source bank remains available to the next descriptor.
-    auto tick=ld32(lru_clock);
-    for (unsigned run=0;run<p.descriptors;++run) {
-        for (unsigned i=0;i<p.pages_count;++i) st16(lru+2*(p.pages_begin+i),std::uint16_t(tick));
-        tick+=p.pages_count;
-    }
-    st32(lru_clock,tick);
     // Final type20's font selection/scale/color and ALPHA helper mirrors.
     // The font alphabet has no A/a, so 112AFC leaves its lookup fields intact.
     const auto color=std::uint32_t(p.draw.runs[p.draw.run_count-1].rgbaq);
@@ -328,26 +309,22 @@ inline void commit(const Plan &p) noexcept {
 }
 } // namespace detail
 
-// 0: original descriptors once; 1: ordinary 10694C flush/resume; 2/3: the
-// acknowledged complete group. All preparation is repeatable from live RAM.
+// Zero leaves a foreign descriptor group. Two or three completes the owned
+// native group in its ordered list slot.
 inline unsigned draw_list(Cpu &c) {
     if (c.r[16].d[0]==detail::charge_list) {
         detail::separate_charge(c);
         return 0; // both original widgets still run in their original order
     }
     if (c.r[16].d[0]==at1_battle_hud::burst_sign) detail::docked_burst={};
-    const auto submit=numbers::submitter.load(std::memory_order_acquire);
-    if (!submit) return 0;
     auto plan=detail::prepare(c);
     if (!plan) return 0;
-    if (ld32(plan->context+48)) return 1;
+    const auto submit=numbers::submitter.load(std::memory_order_acquire);
+    if (!submit) throw std::runtime_error("owned native battle numbers renderer is unavailable");
     const auto party=at1_battle_hud::party_number(c);
     plan->draw.party=party.ticket;
     plan->draw.party_ordinal=party.ordinal;
-    // Only an explicit refusal may replay the original. The renderer catches
-    // allocation failure during preparation; exceptions after it starts its
-    // commit must propagate, never draw this group a second time.
-    if (!submit(plan->draw)) return 0;
+    if (!submit(plan->draw)) throw std::runtime_error("owned native battle numbers submission refused");
     at1_battle_hud::accept_party_number(c,party);
     detail::remember_docked_burst(c,plan->draw);
     detail::commit(*plan);

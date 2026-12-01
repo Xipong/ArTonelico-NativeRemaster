@@ -8,7 +8,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[3]
-HW = ROOT / "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp"
+HW = ROOT / "upstream/runtime/runtime/src/render/gpu/hwdraw.cpp"
 
 CHECKS = r"""
 #include <array>

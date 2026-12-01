@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[3]
-GPU = ROOT / 'upstream/runtime/runtime/src/gs/gpu/gpu.cpp'
+GPU = ROOT / 'upstream/runtime/runtime/src/render/gpu/gpu.cpp'
 
 
 def test_idle_repeat_does_not_wait_or_take_canonical_credit(tmp_path):

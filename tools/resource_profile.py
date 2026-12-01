@@ -23,8 +23,8 @@ BUILD_INPUTS = (
     'native/at1_resource_manifest.hpp', 'tools/build_native_resources.py',
     'native/at1_resource_identity.hpp', 'native/at1_resource_provider.hpp', 'native/at1_resource_package.hpp', 'native/at1_resource_package.cpp', 'native/at1_resource_file.hpp', 'native/at1_resource_file.cpp',
     'tools/artonelico_resources.py', 'tools/at1_lzr.py', 'tools/asset_registry.py', 'tools/at1_tim2.py',
-    'tools/resource_profile.py', 'tools/game_source_bindings.py', 'tools/instrument_hse_owner_units.py', 'tools/instrument_hse_dma_units.py', 'tools/instrument_model_resource_units.py',
-    'tools/instrument_scene_units.py',
+    'tools/resource_profile.py', 'tools/game_source_bindings.py', 'tools/instrument_model_resource_units.py',
+    'tools/instrument_scene_units.py', 'tools/instrument_display_units.py', 'tools/instrument_hip_texture_units.py', 'tools/instrument_native_capture_units.py',
     'tools/instrument_battle_pointer_units.py', 'tools/instrument_fastboot_units.py', 'tools/input_source_profiles.py',
     'config/native-resource-profile.json',
 )
@@ -37,6 +37,10 @@ DISC_INPUTS = ('tools/at1_pak.py', 'tools/at1_iso_root.py')
 
 EDIT_INPUTS = ('tools/edit_native_resources.py', 'tools/asset_filesystem.py')
 RESOURCE_WORLD_ADAPTERS = ('upstream/runtime/runtime/include/at1_scene_source.hpp',
+                           'upstream/runtime/runtime/include/at1_display_source.hpp',
+                           'upstream/runtime/runtime/include/at1_native_capture_source.hpp',
+                           'upstream/runtime/runtime/include/at1_ui_texture_source.hpp',
+                           'upstream/runtime/runtime/include/at1_hip_textures.hpp',
                            'upstream/runtime/runtime/include/at1_hip_scene.hpp',
                            'upstream/runtime/runtime/include/at1_scene_fade.hpp')
 
@@ -398,11 +402,9 @@ def adapter_sources(project, runtime=None):
                  'native/at1_native_lzr.hpp', 'native/at1_native_lzr.cpp',
                  'native/at1_native_strings.hpp', 'native/at1_native_strings.cpp',
                  'native/at1_native_memory.hpp', 'native/at1_native_memory.cpp',
-                 'native/at1_item_effects.hpp', 'native/at1_event_vm.hpp',
-                 'native/at1_scene_registry.hpp', 'native/at1_scene_capture.hpp', 'native/at1_scene_provenance.hpp',
-                 'native/at1_hse_owner_epoch.hpp', 'native/at1_hse_actor_session.hpp', 'native/at1_hse_owner_layout.hpp', 'native/at1_hse_source_signatures.hpp', 'native/at1_hse_hook_contexts.hpp', 'native/at1_hse_register_bridge.hpp', 'native/at1_hse_source_calls.hpp', 'native/at1_hse_owner_hooks.hpp', 'native/at1_hse_source_adapter.hpp', 'native/at1_hse_owner_observation.hpp',
-                 'native/at1_hse_provisional_ranges.hpp', 'native/at1_hse_dma_hooks.hpp',
-                 'native/at1_model_resource.hpp', 'native/at1_model_sha256.hpp', 'native/at1_model_resource_hooks.hpp'):
+                 'native/at1_item_effects.hpp', 'native/at1_event_vm.hpp', 'native/at1_display_resources.hpp', 'native/at1_native_capture.hpp',
+                 'native/at1_scene_registry.hpp', 'native/at1_scene_capture.hpp', 'native/at1_surface_resources.hpp',
+                 'native/at1_hse_owner_epoch.hpp', 'native/at1_model_resource.hpp', 'native/at1_model_sha256.hpp', 'native/at1_model_resource_hooks.hpp'):
         sources[name] = ar.digest((project / name).read_bytes())
     for name in RESOURCE_WORLD_ADAPTERS:
         sources[name] = ar.digest((runtime / name.removeprefix('upstream/runtime/')).read_bytes())

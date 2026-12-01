@@ -1110,6 +1110,21 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
             } else {
                 Vec::new()
             };
+            // A colorless Vulkan pipeline still needs an explicit disabled
+            // blend target. An empty target list loses later MRT write masks
+            // after a depth-only draw on llvmpipe. A trailing unused attachment
+            // is compatible with an absent reference (Vulkan render-pass
+            // compatibility); it binds no image and writes no color.
+            // Normalize only the backend descriptor. Public target counts and
+            // the DX12/Metal attachment descriptions remain unchanged.
+            let disabled_color = [None];
+            let backend_targets = if targets.is_empty()
+                && device.adapter.info.backend == wgt::Backend::Vulkan
+            {
+                &disabled_color[..]
+            } else {
+                &targets[..]
+            };
             let depth_stencil = if let Some(depth) = desc.depthStencil.as_ref() {
                 Some(convert::depth_stencil(depth).ok_or("unsupported depth/stencil format")?)
             } else {
@@ -1144,7 +1159,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                         constants: &fragment_constants,
                         zero_initialize_workgroup_memory: true,
                     }),
-                    color_targets: &targets,
+                    color_targets: backend_targets,
                     multiview_mask: None,
                     cache: None,
                 })

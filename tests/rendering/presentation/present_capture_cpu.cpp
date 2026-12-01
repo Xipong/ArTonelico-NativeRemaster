@@ -1,7 +1,7 @@
 // Exercise the real capture owner with controlled texture/readback boundaries.
 // No GPU, window, game or user profile is opened.
-#include "gs/gpu/present_capture.hpp"
-#include "gs/gpu/scene_motion_witness.hpp"
+#include "render/gpu/present_capture.hpp"
+#include "render/gpu/scene_motion_witness.hpp"
 #include <cassert>
 #include <fstream>
 #include <iostream>
@@ -56,7 +56,7 @@ void at1HalBufferRelease(At1HalBuffer buffer) {
 
 int main(int argc,char **argv) {
     assert(argc==2);
-    namespace pc=ps2::gs::gpu::present_capture;
+    namespace pc=ps2::renderer::gpu::present_capture;
     namespace fs=std::filesystem;
     const fs::path output=argv[1];
     assert(ps2::os::set_env("PS2_PRESENT_CAPTURE_DIR",output.string()));
@@ -81,7 +81,7 @@ int main(int argc,char **argv) {
     assert(!capture.pending()&&!capture.requested(42)&&capture.requested(43));
     std::ifstream file(output/"present_00042.ppm",std::ios::binary);
     const std::string bytes{std::istreambuf_iterator<char>(file),{}};
-    assert(bytes.find("source_frame=42 gs=640x448 viewport=0,0,2,1")!=std::string::npos);
+    assert(bytes.find("source_frame=42 source=640x448 viewport=0,0,2,1")!=std::string::npos);
     const std::string expected{"\x0a\x14\x1e\x28\x32\x3c",6};
     assert(bytes.ends_with(expected)); // real BGRA->RGB conversion, row padding omitted
     capture.discard_before(44);
@@ -107,7 +107,7 @@ int main(int argc,char **argv) {
     capture.observe_source(40);
     assert(!capture.armed()); // another timeline cannot satisfy the old request
     fs::current_path(output);
-    using ps2::gs::gpu::SceneMotionWitness;
+    using ps2::renderer::gpu::SceneMotionWitness;
     fake::Texture middle=fake::texture, right=fake::texture;
     middle.pixels[0]=31; right.pixels[0]=32;
     const std::array<At1HalTexture,3> source{texture,reinterpret_cast<At1HalTexture>(&middle),reinterpret_cast<At1HalTexture>(&right)};

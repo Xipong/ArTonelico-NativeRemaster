@@ -31,7 +31,7 @@ def test_battle_number_font_revisions(tmp_path):
 
 def sources(folder):
     return {f'unit_{n}.cpp': (folder / f'unit_{n}.cpp').read_text()
-            for n in {n for n, *_ in ui.BATTLE_NUMBER_AOT}}
+            for n in {n for n, *_ in ui.BATTLE_NUMBER_AOT}|{'0001'}}
 
 
 def test_battle_number_guards(raw_aot):
@@ -126,7 +126,8 @@ def test_native_battle_number_source(raw_aot, tmp_path):
     cpp.write_text(source)
     flags = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie'] if os.environ.get('AT1_SYSTEM_MENU_SANITIZE') == '1' else []
     subprocess.run([*shlex.split(os.environ.get('CXX', 'clang++')), '-std=c++20', '-mavx2', '-O1', '-g',
-                    *flags, '-I' + str(ROOT / 'upstream/runtime/runtime/src/gs/gpu'),
+                    *flags, '-I' + str(ROOT / 'upstream/runtime/runtime/src/render/gpu'),
+                    '-I' + str(ROOT / 'tests'),
                     '-I' + str(ROOT / 'upstream/runtime/runtime/src'),
                     '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
                     str(cpp), str(ROOT / 'native/at1_widescreen.cpp'), '-o', str(binary)], check=True)

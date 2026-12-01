@@ -1,6 +1,6 @@
 // Real installed component paths and subtitle admission; no renderer or guest.
 #include "game_data_boot.hpp"
-#include "gs/at1_fmv_subtitle_source.hpp"
+#include "render/at1_fmv_subtitle_source.hpp"
 #include <array>
 #include <cassert>
 #include <filesystem>
@@ -13,7 +13,7 @@
 
 namespace fs = std::filesystem;
 namespace disc = ps2::disc;
-using namespace ps2::gs::at1_fmv;
+using namespace ps2::renderer::at1_fmv;
 
 #ifndef _WIN32
 struct Read { ino_t inode; std::size_t size; off_t offset; };

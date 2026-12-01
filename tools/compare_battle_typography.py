@@ -37,7 +37,7 @@ def decode_linear_indexed(data):
     for i in range(width*height):
         if eight:
             index=data[image_start+i]
-            # Same CSM1 CT32 mapping as gs.cpp::load_clut and the native HD
+            # Same CSM1 CT32 mapping as renderer.cpp::load_clut and the native HD
             # source matcher: the file stores a 16x16 CLUT, not index order.
             stored=(index&~0x18)|((index&8)<<1)|((index&16)>>1)
         else:

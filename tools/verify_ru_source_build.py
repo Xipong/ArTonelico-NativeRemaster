@@ -230,6 +230,8 @@ def instrument_sources(build, source, runtime, raw, elf, obj, out, native, *, co
             shutil.copyfileobj(src, dst)
         if mode == 'authored_effect':
             hooks['asset_instrumenter'] = bound(source / 'tools/instrument_effect_asset_units.py')
+            hooks['glyph_instrumenter'] = bound(source / 'tools/instrument_glyph_cache_units.py')
+            hooks['hse_screen_instrumenter'] = bound(source / 'tools/instrument_hse_screen_writers.py')
         if mode == 'ui_text':
             hooks['source_profile'] = build.ui_source_profile(source)
         if mode == 'texture_label':

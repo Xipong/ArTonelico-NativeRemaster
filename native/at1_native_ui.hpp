@@ -1,6 +1,6 @@
 #pragma once
-// Owned native UI assets and geometry, with optional source-bound compatibility
-// retirement words (never guest pointers). Refuse BEFORE committing any work.
+// Owned native UI assets and geometry. Source replacements carry explicit
+// paint bounds, depth and opacity; the renderer never replays source commands.
 #include "at1_ui_coordinates.hpp"
 #include <algorithm>
 #include <array>
@@ -17,21 +17,6 @@
 #include <vector>
 
 namespace at1::native_ui {
-// GIF-consumer callback. Host-side tokens are carried outside guest packets;
-// source-bound scratchpad ownership is implemented in at1_native_packets.hpp.
-// A successful callback owns raster + exact GS retirement; a refusal MUST NOT
-// mutate GS or GPU state. The GIF owner retains tag accounting and Path state.
-// Install only before EE/render startup; implementations must synchronize claims
-// and invalidation, which may arrive from either execution owner.
-namespace packet_consumer {
-using Consume = bool (*)(std::uint64_t, std::span<const std::uint8_t>);
-using Invalidate = void (*)();
-inline std::atomic<Consume> consume{nullptr};
-inline std::atomic<Invalidate> invalidate_claims{nullptr};
-inline void invalidate() {
-    if (const auto fn = invalidate_claims.load()) fn();
-}
-}
 using HighGlyph = std::array<std::uint8_t, 96 * 48>;
 struct Glyph {
     std::array<std::uint8_t, 24 * 12> alpha4{}; // low nibble = left pixel
@@ -55,14 +40,11 @@ inline bool valid_quad(const Quad &q, unsigned width, unsigned height) {
     return q.size==14 && q.x>=0 && q.y>=0 && q.fraction24<24 &&
         right24(q)<=std::int64_t(width)*24 && q.y<=int(height)-14;
 }
-struct SpriteTail {
-    // Last source span in logical fixed16 coordinates, not a guest address or
-    // encoded GS register. The renderer owns compatibility state retirement.
-    unsigned x0{}, y0{}, x1{}, y1{}, depth{}, spans{}, opacity{};
-};
-struct TextureTail {
-    // Exact source REGLIST payload, owned values, no guest addresses.
-    std::uint64_t tex0{}, rgbaq{}, uv0{}, uv1{}, xyz0{}, xyz1{};
+struct SourcePaint {
+    // Logical source 12.4 positions, without the retail projection origin.
+    int x0{},y0{},x1{},y1{};
+    unsigned depth{},opacity{};
+    bool operator==(const SourcePaint &) const = default;
 };
 // Immutable coverage at the ordinary four-sample text density. Placement,
 // colour and authored opacity belong to a draw, not to these retained bytes.
@@ -100,19 +82,16 @@ struct Canvas {
     // Straight RGB; alpha uses the explicit 0..128 UI opacity domain.
     // Row-major dense pixels: (width*raster_scale) x (height*raster_scale).
     std::vector<std::uint32_t> rgba;
-    // Geometry remains logical source pixels. Append to preserve old aggregates.
+    // Geometry remains in logical source pixels.
     unsigned raster_scale = 1;
     // Optional native glyph commands. No full-page CPU raster is allocated.
-    // Dense caption producers keep the original ABI and leave these empty.
+    // Dense caption producers leave these empty.
     std::vector<Quad> glyphs{};
     unsigned glyph_opacity = 128;
     bool glyph_mode = false;
-    // Source-bound untextured sprite consumers require matching inherited GS
-    // blend/depth state; standalone PC-page consumers leave this false.
-    bool sprite_state = false;
-    SpriteTail sprite_tail{};
-    bool textured_state = false;
-    TextureTail texture_tail{};
+    // A replacement keeps the source paint bounds for owner matching and
+    // admission under the source blend/depth material.
+    std::optional<SourcePaint> source_paint{};
     // An authored native presentation may place a complete row elsewhere in
     // the wide PC scene. Canonical framebuffer writes keep x/y, and ordinary
     // canvases leave this empty. The scene owner still checks its viewport and
@@ -145,7 +124,7 @@ inline bool valid_glyphs(const Canvas &c) {
 }
 inline bool valid_outline(const Canvas &c) {
     if(!c.ink || !c.ink_layers.empty() || c.ink_rgb>0xffffffu || !c.rgba.empty() || !c.glyphs.empty() || c.glyph_mode ||
-       c.sprite_state || c.textured_state || c.raster_scale!=4 ||
+       c.source_paint || c.raster_scale!=4 ||
        c.ink_opacity>128 || c.ink->glyphs.empty() || c.ink->glyphs.size()>540 ||
        unsigned(c.ink->mode)>unsigned(OutlineMode::speaker))return false;
     for(const auto &g:c.ink->glyphs)
@@ -155,24 +134,11 @@ inline bool valid_outline(const Canvas &c) {
             return false;
     return true;
 }
-inline bool valid_sprite_tail(const Canvas &c) {
-    if (!c.sprite_state) return true;
-    const auto &t=c.sprite_tail;
-    return !c.glyph_mode && t.spans && t.spans<=352 && t.opacity && t.opacity<=128 &&
-        t.x0<=t.x1 && t.y0<=t.y1 && t.x1<=2048*16 && t.y1<=2048*16;
-}
-inline bool valid_texture_tail(const Canvas &c) {
-    if (!c.textured_state) return true;
-    const auto &t = c.texture_tail;
-    const auto alpha = unsigned(t.rgbaq >> 24) & 255u;
-    constexpr std::uint64_t uv_mask = 0x3fff3fffull;
-    const unsigned x0 = unsigned(t.xyz0) & 65535u, y0 = unsigned(t.xyz0 >> 16) & 65535u;
-    const unsigned x1 = unsigned(t.xyz1) & 65535u, y1 = unsigned(t.xyz1 >> 16) & 65535u;
-    return !c.sprite_state && !c.glyph_mode && (t.tex0 >> 61) <= 1u && alpha && alpha <= 128 &&
-        !(t.uv0 & ~uv_mask) && !(t.uv1 & ~uv_mask) &&
-        x0 >= 1728*16 && y0 >= 1824*16 && x0 < x1 && y0 < y1 &&
-        x1 <= (1728+2048)*16 && y1 <= (1824+2048)*16 &&
-        (t.xyz0 >> 32) == (t.xyz1 >> 32);
+inline bool valid_source_paint(const Canvas &c) {
+    if(!c.source_paint)return true;
+    const auto &p=*c.source_paint;
+    return !c.glyph_mode && p.opacity && p.opacity<=128 &&
+        p.x0>=0 && p.y0>=0 && p.x0<p.x1 && p.y0<p.y1 && p.x1<=2048*16 && p.y1<=2048*16;
 }
 inline int target_x(const Canvas &c) { return c.x; }
 inline unsigned target_width(const Canvas &c) { return c.width; }
@@ -197,7 +163,7 @@ inline bool valid(const Canvas &c) {
     const bool placement=!c.wide_origin || (c.width<=max_canvas_width && c.height<=max_canvas_height &&
         (*c.wide_origin)[0]>=0 && (*c.wide_origin)[1]>=0 &&
         (*c.wide_origin)[0]<=640-int(c.width) && (*c.wide_origin)[1]<=448-int(c.height));
-    return placement && valid_sprite_tail(c) && valid_texture_tail(c) && (c.raster_scale == 1 || c.raster_scale == 2 || c.raster_scale == 4) &&
+    return placement && valid_source_paint(c) && (c.raster_scale == 1 || c.raster_scale == 2 || c.raster_scale == 4) &&
         c.width && c.width <= max_canvas_width && c.height && c.height <= max_canvas_height &&
         c.x >= 0 && c.y >= 0 && c.x <= 2048 - int(c.width) && c.y <= 2048 - int(c.height) &&
         (c.ink ? valid_outline(c) : c.glyph_mode ? valid_glyphs(c) : !c.ink_layers.empty() ? valid_ink(c) :
@@ -596,7 +562,7 @@ inline bool direct_high_coverage(const Canvas &c) {
     }
     return true;
 }
-// CPU oracle for the compatibility framebuffer bridge's signed /128 rule.
+// CPU oracle for the native source blend material's signed /128 rule.
 inline std::uint32_t blend(std::uint32_t source, std::uint32_t destination) {
     const int a = int(source >> 24);
     if (!a) return destination;

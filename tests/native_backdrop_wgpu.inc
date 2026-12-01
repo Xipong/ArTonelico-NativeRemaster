@@ -1,27 +1,27 @@
 // Included by scene_texture_seal_wgpu.cpp after the shared headless helpers.
-namespace ps2::gs::gpu {
+namespace ps2::renderer::gpu {
 namespace {
 void native_backdrop_no_copies() {
-    constexpr unsigned w=2560,h=1440,zbp=0x80u*32, depth_bytes=2u*8192;
+    constexpr unsigned w=2560,h=1440;
     constexpr unsigned old_rgba=0x51302010, backdrop_rgba=0xbeb17029, high_rgba=0x9947a37c;
     constexpr unsigned old_z=0x41234567, base_z=0xab000123;
     enum Case { proof, same_with_ignored_fst, clipped, rejected };
     struct Result {
         std::vector<unsigned> held,new_color;
-        std::array<unsigned,depth_bytes/4> depth;
+        std::vector<unsigned> depth;
         unsigned copies{};
         std::uint64_t bytes{};
     };
     const auto run=[&](Case mode) {
-        hw::scene_reset(true);
+        seal_reset();
         hw::scene_extent(w,h,width,height,true);
         auto solid=state(0,PSMCT32);
         solid.ctx[0].zbuf=0x80u; // Z32, independent of color; full 32-bit writes
         solid.ctx[0].test=0x30000; // ZTE + ALWAYS
-        const auto emit=[&](const State &s,Quad q,unsigned rgba,unsigned z,unsigned at) {
+        const auto emit=[&](const State &s,Quad q,unsigned rgba,unsigned z,unsigned at,std::uint64_t surface=0) {
             auto v=make_sprite(q,rgba);
             for (auto &p:v) {p.a=rgba>>24;p.z=z;}
-            queue_state(s,v,at);
+            queue_state(s,v,at,{},surface);
         };
         // Setup uses the source origin so both wide apertures are represented
         // by real vertices, not inferred from the benchmark's dimensions.
@@ -35,7 +35,7 @@ void native_backdrop_no_copies() {
         emit(marker,over(4,20,3,3),0x36910944,0,0);
         const auto select=[&](unsigned at) {
             hw::scene_position(at);
-            need(hw::scene_picture({0,1,PSMCT32,0,0,width,height,0,false,false,500+at},true).width==w,
+            need(hw::scene_picture({fixture_color,width,height,500+at},true).width==w,
                  "backdrop test did not select a QHD source");
             auto image=hw::scene_seal_texture();
             need(bool(image),"backdrop test did not seal a QHD source");
@@ -61,13 +61,13 @@ void native_backdrop_no_copies() {
             hw::scene_position(1);
             bool refused=false;
             try {
-                hw::scene_batch({primitives.data(),2,b.setups.data(),1,b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm,b.zte,b.zwrite,
-                    b.minx,b.miny,b.maxx,b.maxy,nullptr,0,1},false);
+                auto batch=scene_input(b,primitives.data(),2);
+                hw::scene_position(1);record_scene_input(b,batch,~0u);
             } catch (const std::runtime_error &e) {
                 refused=std::string_view(e.what()).find("invalid discrete primitive")!=std::string_view::npos;
             }
             reset_batch();
-            need(refused && !hw::scene_picture({0,1,PSMCT32,0,0,width,height,0,false,false,501},true).width,
+            need(refused && !hw::scene_picture({fixture_color,width,height,501},true).width,
                  "failed mixed batch must not publish a new scene");
             const auto before=seal_texture_copies;
             const auto bytes=seal_texture_copy_bytes;
@@ -88,7 +88,7 @@ void native_backdrop_no_copies() {
         auto feedback=marker;
         feedback.prim=0x116;
         feedback.ctx[0].tex0=(1ull<<14)|(1ull<<34)|(1ull<<35); // current CT32 bank, DECAL/TCC
-        emit(feedback,{50+128,25,7,7,0.5,0.5,0,0},0,0,3);
+        emit(feedback,{50+128,25,7,7,0.5,0.5,0,0},0,0,3,fixture_color);
         const auto selected=select(4);
         hw::scene_prepare(nullptr);
         auto enc=at1HalBeginEncoding(g_device,nullptr);
@@ -101,7 +101,7 @@ void native_backdrop_no_copies() {
         out.copies=seal_texture_copies-begin_copies;
         out.bytes=seal_texture_copy_bytes-begin_bytes;
         if(auto pass=hw::scene_encode(enc,~0u,nullptr,nullptr)){at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
-        hw::export_dirty_surfaces(enc);
+
         const auto commands=at1HalEncoderFinish(enc,nullptr);
         at1HalSubmit(g_queue,1,&commands);
         at1HalCommandBufferRelease(commands);
@@ -109,13 +109,13 @@ void native_backdrop_no_copies() {
         hw::scene_submitted();
         out.held=seal_read(pinned);
         out.new_color=seal_read(selected);
-        need(read_back(g_vram,depth_bytes,out.depth.data(),zbp*256),"backdrop exact-Z readback");
+        out.depth=seal_depth_read();
         return out;
     };
     const auto optimized=run(proof), control=run(same_with_ignored_fst), partial=run(clipped), rollback=run(rejected);
     need(rollback.held==control.held,"refused mixed batch changed the held image");
     need(optimized.held==control.held && optimized.new_color==control.new_color && optimized.depth==control.depth,
-         "backdrop optimization changed retained RGBA, output RGBA/feedback or packed Z32");
+         "backdrop optimization changed retained RGBA, output RGBA/feedback or native Z32");
     const auto pixel=[](const auto &data,unsigned x,unsigned y) {return data[y*w+x];};
     for (const auto [x,y]: {std::pair{0u,0u},std::pair{w-1,h-1},std::pair{w/2,h/2}}) {
         need(pixel(optimized.held,x,y)==old_rgba && pixel(optimized.new_color,x,y)==backdrop_rgba,
@@ -130,7 +130,7 @@ void native_backdrop_no_copies() {
          pixel(partial.new_color,0,0)==old_rgba && pixel(partial.new_color,w-1,h-1)==old_rgba,
          "exact depth, feedback, or partial-scissor control did not observe the expected version");
     const auto exact=[&](const Result &r,unsigned sx,unsigned sy) {
-        return r.depth[((sy/32)*8192+g_offz32[sy%32][sx])/4];
+        return r.depth[seal_sample(sx,sy,w,h,.75f)];
     };
     need(exact(optimized,24,21)==base_z && exact(optimized,36,21)==base_z+1 && exact(partial,0,0)==old_z,
          "Z32 oracle did not observe exact writes and preserved samples");

@@ -31,7 +31,7 @@ def test_actual_label_producer_refusals(composed, failure):
     # deliberately corrupted receipt reaches the label-specific refusal.
     runtime = delivered_sources()/'upstream/runtime'
     native = native_record(stages, labels=True, runtime=runtime)
-    final = stages['texture_label']
+    final = stages['screen']
     accepted = build.validate_texture_label_receipt(final, runtime, native)
     assert accepted['source_files'][build.TEXTURE_LABEL_PROFILE] == build.file_binding(ROOT/build.TEXTURE_LABEL_PROFILE)
     if failure == 'missing-producer': del native['texture_label_hooks']
@@ -48,7 +48,7 @@ def test_actual_label_producer_refusals(composed, failure):
 @pytest.mark.parametrize('member', [
     'native/at1_texture_labels.hpp', 'native/at1_texture_labels.cpp',
     'native/at1_battle_names.hpp', 'native/at1_battle_commands.hpp', 'native/at1_rodin_pc_font.hpp',
-    'native/at1_caption_transport.hpp', 'native/at1_native_packets.hpp',
+    
     *build.TEXTURE_LABEL_TOOLS,
 ])
 def test_source_roster_and_rehashed_missing_member_refused(source_export, member):
@@ -57,7 +57,7 @@ def test_source_roster_and_rehashed_missing_member_refused(source_export, member
     with zipfile.ZipFile(test.destination) as archive:
         assert port.TEXTURE_LABEL_PACKAGE not in archive.namelist()
         for header in ('at1_battle_names.hpp','at1_battle_commands.hpp','at1_rodin_pc_font.hpp',
-                       'at1_texture_labels.hpp','at1_caption_transport.hpp','at1_native_packets.hpp'):
+                       'at1_texture_labels.hpp'):
             assert 'native/'+header in archive.namelist()
         manifest = json.loads(archive.read('package-manifest.json'))
         assert 'texture_label_hooks' not in manifest['provenance']  # staging is not enabled AOT

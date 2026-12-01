@@ -1,12 +1,13 @@
 #pragma once
 
 #include "ps2/cpu.hpp"
-#include "ps2/scratch_revision.hpp"
 #include "source_memory_revision.hpp"
 #include "at1_ui_coordinates.hpp"
 #include "at1_scene_visibility.hpp"
 #include "at1_encounter_gauge.hpp"
 #include "at1_window_ui.hpp"
+#include "at1_hud_source.hpp"
+#include "at1_screen_source.hpp"
 #include <cstdint>
 #include <array>
 #include <cmath>
@@ -87,8 +88,6 @@ struct FramePresentation {
 
 class Patch {
 public:
-    enum class Q38Step { Begin, Item, W, Gate, Exit, End };
-    void observe_q38(const Cpu &, Q38Step) noexcept; // original writer remains read-only to this hook
     // EE owner only: AFTER load_elf, BEFORE boot/guest execution. Verifies the
     // complete ELF hash and original RAM witnesses without changing guest data.
     // Default is disabled; no hot toggle, state restore or warm ELF reload.
@@ -102,7 +101,7 @@ public:
     std::uint64_t observation_3d_hits() const noexcept { return hits_3d_; }
     std::uint64_t observation_2d_hits() const noexcept { return hits_2d_; }
 
-    std::uint64_t native_encounter_packet_tails() const noexcept {return native_encounter_packet_tails_;}
+    std::uint64_t native_encounter_draws() const noexcept {return native_encounter_draws_;}
 
     // Read-only markers at the original projection consumers. All source
     // instructions run unchanged; the marker owns no guest camera or matrix.
@@ -135,7 +134,6 @@ public:
     // Complete category producer observation with the original stores retained.
     std::uint64_t category_panel_xyz(const Cpu &, std::uint32_t sprite, std::uint64_t xyz) noexcept;
     std::uint64_t category_arrow_xyz(const Cpu &, std::uint64_t xyz) noexcept;
-    void category_arrow_quad(const Cpu &) noexcept;
     // Actual category highlight endpoints, consumed once by each source row.
     void begin_category_capture() noexcept;
     bool consume_category_row(std::uint32_t x, std::uint32_t y,
@@ -166,22 +164,22 @@ public:
     void bind_prepared_encounter(const Cpu &,const at1_encounter_gauge::PreparedDraw *,bool synchronous) noexcept;
     // End of the synchronous list call, while all of its tail stores are
     // still unsubmitted; a yielded or incomplete invocation cannot commit.
-    void finish_prepared_encounter(const Cpu &) noexcept;
+    void finish_prepared_encounter(Cpu &);
     // Exact type-0 AT_ENCOUNT leaf. Material setup, queue reservation and any
     // yield already happened on the retail route; a refusal writes nothing.
-    bool emit_encounter_packet_tail(Cpu &) noexcept;
+    void submit_screen(Cpu &,screen_source::Draw &);
     // Native layout for one prepared type-0 record; original call stays put.
     bool prepare_encounter_tint(Cpu &) noexcept;
     std::uint64_t native_encounter_tints() const noexcept {return native_encounter_tints_;}
     bool prepare_encounter_type0(Cpu &) noexcept;
     std::uint64_t native_encounter_type0_layouts() const noexcept {return native_encounter_type0_layouts_;}
-    void hud_panel_store(const Cpu&,std::uint32_t sprite,std::uint32_t address,std::uint64_t original) noexcept;
+    void screen_draw(const Cpu &,std::uint32_t sprite,unsigned kind,screen_source::Draw &) noexcept;
     // Original 1251C0 entry / 125604 return, shared by both ordinary roots.
     void begin_portrait(const Cpu&) noexcept;
-    void portrait_packet_store(const Cpu&, unsigned kind) noexcept;
+    void portrait_draw(const Cpu&, unsigned kind,screen_source::Draw &) noexcept;
     void finish_portrait(const Cpu&) noexcept;
-    void hud_number_store(const Cpu&,std::uint32_t address,std::uint64_t original) noexcept;
-    void hud_bar_store(const Cpu&,std::uint32_t address,std::uint64_t original) noexcept;
+    void hud_number_draw(const Cpu &,screen_source::Draw &) noexcept;
+    void hud_bar_draw(const Cpu &,screen_source::Draw &) noexcept;
     std::uint64_t list_number_xyz(const Cpu &, std::uint64_t xyz) noexcept;
     std::uint64_t text_xyz(std::uint64_t xyz) noexcept;
 
@@ -216,13 +214,10 @@ private:
         ::at1::ui_coordinates::DisplayMetrics display{};
         std::uint32_t owner{}, caller{}, slot{}, portrait{}, stone{};
         unsigned side{}, portraits{}, stones{}, next{};
-        scratch_revision::Snapshot last_packet{};
-        std::uint64_t last_first{}, last_second{};
     };
     PortraitInput portrait_input_{};
-    bool observe_portrait_part(const Cpu &, unsigned kind, unsigned base) noexcept;
-    static bool stage_portrait(const PortraitInput &, unsigned ordinal, scratch_revision::Snapshot,
-                               std::uint64_t first, std::uint64_t second) noexcept;
+    bool observe_portrait_part(const Cpu &,unsigned kind,unsigned base,screen_source::Draw &) noexcept;
+    static void portrait_pair(const PortraitInput &,unsigned ordinal,screen_source::Draw &) noexcept;
     struct EncounterInput {
         at1_encounter_gauge::PreparedDraw draw{};
         std::uint32_t caller_stack{};
@@ -231,15 +226,15 @@ private:
     EncounterInput encounter_input_{};
     struct EncounterWindow {
         ::at1::window_ui::Canvas canvas;
-        std::array<scratch_revision::Snapshot,3> packets{};
+        std::array<screen_source::Draw,3> draws{};
         const Cpu *cpu{};
-        std::uint32_t context{}, first{}, used{};
+        std::uint32_t context{};
         unsigned count{};
     };
     EncounterWindow encounter_window_{};
     bool encounter_native_bound_{};
     bool encounter_movie() const noexcept { return enabled_ ? frame_movies_ != 0 : movie_observed_; }
-    std::uint64_t native_encounter_packet_tails_{}, native_encounter_type0_layouts_{};
+    std::uint64_t native_encounter_draws_{}, native_encounter_type0_layouts_{};
     std::uint64_t native_encounter_tints_{};
     const at1_encounter_gauge::PreparedSprite *encounter_type0_source(const Cpu &) const noexcept;
     bool prepared_encounter_pair(std::uint32_t stack,std::uint32_t sprite,
@@ -258,7 +253,7 @@ private:
     std::array<std::uint8_t,0x1158> actor_code_{};
     bool actor_code_matches() noexcept;
     source_memory_revision::CachedCheck actor_code_match_, portrait_code_match_,
-        encounter_tint_match_, encounter_layout_match_, encounter_packet_match_;
+        encounter_tint_match_, encounter_layout_match_;
     bool enabled_{};
     bool movie_observed_{};
     std::uint64_t hits_3d_{}, hits_2d_{};

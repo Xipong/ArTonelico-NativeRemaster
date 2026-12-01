@@ -12,7 +12,7 @@ python3 tests/run_portable.py --compiler clang++ --aot --output "$results"
 
 ## Маршруты по области проверки
 
-- `tests/rendering/{geometry,materials,textures,source_memory,presentation,effects}/` — геометрия, материалы, текстуры, исходная видеопамять, показ и эффекты.
+- `tests/rendering/{geometry,materials,textures,resources,source_memory,presentation,effects}/` — геометрия, материалы, текстуры, владение ресурсами, исходный транспорт, показ и эффекты.
 - `tests/{ui,input,audio,resources,runtime,build_tools}/` — UI, ввод, звук, загрузка данных, исполнение и инструменты сборки.
 - Общие harnesses, внешние runtime/retail entrypoints и межсистемные проверки могут оставаться в `tests/`. Исходники фикстур обычно лежат рядом с владельцем; `tests/fixtures/` и `tests/vendor/` не входят в discovery.
 
@@ -25,11 +25,11 @@ python3 tests/run_portable.py --compiler clang++ --aot --output "$results"
 
 ## Постоянная геометрия и контрольные состояния
 
-Эта команда проверяет ресурсы, время жизни геометрии и продолжение GIF-потока после восстановления состояния v17.
+Эта команда проверяет ресурсы, время жизни геометрии и сохранение EE control/IRQ после восстановления состояния.
 
 ```sh
 python3 tests/run_portable.py --suite tests/rendering/geometry/test_native_geometry_contract.py \
-  --suite tests/test_native_packet_transport.py
+  --suite tests/runtime/test_graphics_sync.py
 ```
 
 Реальный offscreen WGPU/HW readback управляемых фигур и переходов aspect (без игры и swapchain):
@@ -71,13 +71,13 @@ python3 tests/run_portable.py --suite tests/rendering/presentation/test_gpu_pres
 В Git checkout `.github/workflows/rendering-components.yml` запускает на pull request
 независимые от игровых данных модули. В SOURCE workflow не поставляется; локально
 доступны те же модули, в том числе:
-согласованность CPU-копий VRAM и очереди GPU, общий UI canvas, диалоговый
+неизменяемые изображения, палитры и порядок очереди, общий UI canvas, диалоговый
 журнал и растеризацию, правки названий, перенос строк, UTF-8 и видимость исходных объектов. Для этой
 выборки достаточно Python 3.12, `pytest` и GCC с C++20. Повторить локально:
 
 ```sh
 python3 -B tests/run_portable.py --compiler g++ \
-  --suite tests/rendering/source_memory/test_gpu_upload_batch.py --suite tests/ui/test_native_ui.py \
+  --suite tests/rendering/textures/test_native_image_resources.py --suite tests/ui/test_native_ui.py \
   --suite tests/ui/test_native_dialogue_ink.py --suite tests/ui/test_native_label_edits.py \
   --suite tests/ui/test_native_text_flow.py --suite tests/ui/test_native_utf8.py \
   --suite tests/ui/test_native_battle_numbers_renderer.py \

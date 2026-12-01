@@ -149,6 +149,6 @@ def test_source_vs_original_writer(tmp_path):
     exe=tmp_path/'particle'
     subprocess.run([os.getenv('AT1_EFFECT_TRACE_CXX','clang++'),'-std=c++20','-O1','-UNDEBUG','-ffp-contract=off',
         '-fsanitize=address,undefined','-fno-sanitize-recover=all','-I',RUNTIME,'-I',ENGINE/'include',
-        '-I',ROOT/'native','-I',ROOT/'tests','-I',RUNTIME.parent/'src',source,RUNTIME.parent/'src/gs/battle_particle_ingress.cpp',
+        '-I',ROOT/'native','-I',ROOT/'tests','-I',RUNTIME.parent/'src',source,RUNTIME.parent/'src/render/battle_particle_ingress.cpp',
         '-o',exe],check=True,timeout=120)
     subprocess.run([exe,elf],check=True,timeout=30)

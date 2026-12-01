@@ -10,7 +10,7 @@ def test_bounded_gpu_readback(tmp_path):
 #include <vector>
 #include <array>
 #include <cstring>
-int main(){using ps2::gs::bounded_readback::copy;
+int main(){using ps2::renderer::bounded_readback::copy;
  constexpr unsigned staging=4u<<20;
  std::vector<unsigned char> src(3*staging+12),dst(src.size()+16,0xa5);
  for(unsigned i=0;i<src.size();++i)src[i]=i*17u;
@@ -37,5 +37,5 @@ int main(){using ps2::gs::bounded_readback::copy;
 }
 '''
     cpp=tmp_path/'test.cpp';cpp.write_text(source);exe=tmp_path/'test'
-    subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'upstream/runtime/runtime/src/gs/gpu'),str(cpp),'-o',str(exe)],check=True)
+    subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'upstream/runtime/runtime/src/render/gpu'),str(cpp),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})

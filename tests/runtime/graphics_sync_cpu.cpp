@@ -1,0 +1,211 @@
+#include "dmac.hpp"
+#include "graphics_sync.hpp"
+#include "hw.hpp"
+#include "vif.hpp"
+#include "ps2/memory.hpp"
+#include "ps2/state.hpp"
+#include "ps2/system.hpp"
+
+#include <array>
+#include <cassert>
+#include <cstdio>
+#include <stdexcept>
+#include <string_view>
+#include <vector>
+
+namespace ps2 {
+[[noreturn]] void unexpected() { throw std::runtime_error("unexpected device work"); }
+alignas(64) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
+alignas(64) std::uint8_t g_vu0_code[4096]{},g_vu0_mem[4096]{};
+Cpu g_cpu{};
+Options g_options{};
+bool g_watch_on;
+std::uint32_t g_watch_base,g_watch_end;
+void watch_hit(unsigned,unsigned,const char *) { unexpected(); }
+void watch_span(unsigned,unsigned,const char *) { if(g_watch_on)unexpected(); }
+std::uint32_t slow_ld32(unsigned) { unexpected(); }
+std::uint64_t slow_ld64(unsigned) { unexpected(); }
+void slow_st32(unsigned,unsigned) { unexpected(); }
+void slow_st64(unsigned,std::uint64_t) { unexpected(); }
+std::uint64_t now() { return 0; }
+std::uint64_t hblank_cycles() { return 100; }
+std::uint64_t scheduled_at(int) { return UINT64_MAX; }
+void schedule(int,std::uint64_t,std::function<void()>) { unexpected(); }
+namespace ipu {
+void reset() {}
+void dma_started(int) { unexpected(); }
+unsigned read32(unsigned) { unexpected(); }
+void write32(unsigned,unsigned) { unexpected(); }
+void write_fifo(const std::uint8_t *) { unexpected(); }
+void read_fifo(std::uint8_t *) { unexpected(); }
+}
+namespace kernel {
+bool in_handler() { return false; }
+bool interruptible() { return true; }
+int current_thread() { return 0; }
+void wake_idle() {}
+}
+namespace vu {
+void code_changed() {}
+void code_changed(unsigned) { unexpected(); }
+unsigned tpc() { unexpected(); }
+void run(unsigned) { unexpected(); }
+}
+namespace renderer {
+void reset() {}
+unsigned surface_resets{};
+void reset_source_surfaces() {++surface_resets;}
+}
+namespace sif {
+unsigned get_reg(unsigned) { unexpected(); }
+void set_reg(unsigned,unsigned) { unexpected(); }
+}
+}
+
+namespace {
+using namespace ps2;
+constexpr unsigned dma1=0x10009000,dma2=0x1000a000;
+constexpr unsigned control=0x10003000,status=control+0x20;
+
+template<class Work> void refuses(Work work,std::string_view origin) {
+    bool rejected=false;
+    try { work(); }
+    catch(const std::exception &error) {
+        rejected=std::string_view(error.what()).find(origin)!=std::string_view::npos;
+    }
+    assert(rejected);
+}
+
+void graphics_ports() {
+    hw::reset();
+    hw::write32(control+0x10,1);
+    const unsigned mask=0x06008000;
+    vif::transfer_words(1,&mask,1);
+    assert(hw::read32(status)==3);
+    state::Writer checkpoint;
+    graphics_sync::state(checkpoint);
+    hw::write32(control,1);
+    assert(hw::read32(status)==0);
+    state::Reader restore(checkpoint.out.data(),checkpoint.out.size());
+    graphics_sync::state(restore);
+    assert(hw::read32(status)==3);
+    for(auto port:{graphics_sync::Port::dma,graphics_sync::Port::vif_direct,graphics_sync::Port::fifo})
+        graphics_sync::retired_transfer(port,0);
+
+    // A header alone must fail. There is no payload buffer to fill, no
+    // signal-only decoder and no masked transfer that can be held for later.
+    for(unsigned command:{0x50000000u,0x50000001u,0x5100ffffu}) {
+        vif::reset();
+        refuses([&]{vif::transfer_words(1,&command,1);},"VIF DIRECT");
+        assert(hw::read32(status)==3 && vif::read(1,0x30)==0);
+    }
+    Reg128 raw{};raw.d[0]=0x1000000000008001ull;raw.d[1]=0xeeeeeeeeeeeeeeeeull;
+    refuses([&]{hw::write128(0x10006000,raw);},"EE graphics FIFO");
+
+    // An invalid VU1 source would throw another error if DMA tried to read
+    // the retired payload. Rejection must occur before source dereference.
+    dmac::write(dma2+0x10,0x11008000);
+    dmac::write(dma2+0x20,1);
+    refuses([&]{dmac::write(dma2,0x101);},"DMA2");
+    assert(!(hw::read32(0x1000e010)&4u));
+    dmac::reset();
+    dmac::write(dma2+0x20,0);
+    dmac::write(dma2,0x101);
+    assert(!(dmac::read(dma2)&0x100u) && (hw::read32(0x1000e010)&4u));
+    refuses([&]{hw::read128(0x10005000,raw);},"unowned graphics FIFO read");
+}
+
+void video_interrupts() {
+    hw::reset();renderer::surface_resets=0;
+    hw::write64(0x12001010,0);
+    const auto initial=hw::read64(0x12001000);
+    graphics_sync::vblank();
+    const auto raised=hw::read64(0x12001000);
+    assert((raised&8u) && ((initial^raised)&0x2000u) && (hw::read32(0x1000f000)&1u));
+    state::Writer checkpoint;graphics_sync::state(checkpoint);
+    hw::write64(0x12001000,8);assert(!(hw::read64(0x12001000)&8u));
+    graphics_sync::vblank();
+    state::Reader restore(checkpoint.out.data(),checkpoint.out.size());graphics_sync::state(restore);
+    assert(hw::read64(0x12001000)==raised);
+    hw::write64(0x12001000,0x200);assert(renderer::surface_resets==1);
+    assert((hw::read64(0x12001000)&~0x2000ull)==0x551b4000ull);
+}
+
+void ee_control() {
+    hw::reset();
+    constexpr unsigned source=0x4000;
+    const std::array<unsigned,4> commands{0x06008000,0x80000000,0x07004321,0x06000000};
+    std::memcpy(g_ram+source,commands.data(),sizeof commands);
+    // D_ENABLE holds the start and permits the guest to finish programming
+    // its source. The VIF IRQ then holds MARK until explicit acknowledgement.
+    dmac::enable_write(0x10000);
+    dmac::write(dma1+0x10,0x11008000);
+    dmac::write(dma1+0x20,1);
+    dmac::write(dma1,0x101);
+    assert(hw::read32(status)==0 && !(hw::read32(0x1000e010)&2u));
+    dmac::write(dma1+0x10,source);
+    dmac::enable_write(0);
+    assert(hw::read32(status)==2 && vif::read(1,0x30)==0);
+    assert(vif::read(1,0)&0x400u);
+    assert((hw::read32(0x1000f000)&(1u<<5)) && (hw::read32(0x1000e010)&2u));
+    state::Writer checkpoint;
+    graphics_sync::state(checkpoint);vif::state(checkpoint);
+    vif::write(1,0x10,8);
+    assert(vif::read(1,0x30)==0x4321 && hw::read32(status)==0);
+    vif::reset();graphics_sync::reset();
+    state::Reader restore(checkpoint.out.data(),checkpoint.out.size());
+    graphics_sync::state(restore);vif::state(restore);
+    assert(hw::read32(status)==2 && vif::read(1,0x30)==0 && (vif::read(1,0)&0x400u));
+    vif::write(1,0x10,8);
+    assert(vif::read(1,0x30)==0x4321 && hw::read32(status)==0);
+
+    // A chained TTE transfer carries only EE control words. Its END event
+    // and MARK are still visible without a renderer or a worker queue.
+    hw::reset();
+    const std::array<unsigned,8> chain{0x70000001,0,0x06008000,0x07001111,
+                                    0x06000000,0x87002222,0,0};
+    std::memcpy(g_ram+source,chain.data(),sizeof chain);
+    dmac::write(dma1+0x30,source);
+    dmac::write(dma1,0x145);
+    assert(vif::read(1,0x30)==0x2222 && hw::read32(status)==0);
+    assert((hw::read32(0x1000f000)&(1u<<5)) && (hw::read32(0x1000e010)&2u));
+    assert(!(dmac::read(dma1)&0x100u));
+}
+
+std::vector<std::pair<unsigned,unsigned>> writes;
+void observe_write(unsigned address,unsigned bytes) {
+    for(unsigned i=0;i<bytes;++i)assert(g_ram[address+i]==0);
+    writes.emplace_back(address,bytes);
+}
+void owned_source_writes() {
+    hw::reset();
+    constexpr unsigned target=scene_registry_revision::base;
+    constexpr unsigned page=target>>ram_write_pages::shift;
+    scene_registry_revision::configure(true);
+    scene_registry_revision::watch_world_page(page,true);
+    scene_source::world_write_observer=&observe_write;
+    const auto previous=scene_registry_revision::snapshot(0);
+    const auto proof=ram_revision::stamp(target,32,true);
+    for(unsigned i=0;i<16;++i) { g_spr[kScratchpadSize-16+i]=std::uint8_t(17+i);g_spr[i]=std::uint8_t(33+i); }
+    std::memset(g_ram+target,0,32);
+    dmac::write(0x1000d010,target);dmac::write(0x1000d020,2);
+    dmac::write(0x1000d080,kScratchpadSize-16);dmac::write(0x1000d000,0x100);
+    for(unsigned i=0;i<32;++i)assert(g_ram[target+i]==17+i);
+    assert((writes==std::vector<std::pair<unsigned,unsigned>>{{target,16},{target+16,16}}));
+    assert(scene_registry_revision::snapshot(0)!=previous);
+    assert(ram_revision::stamp(target,32,false)>proof);
+    assert(hw::read32(0x1000e010)&(1u<<8));
+    scene_source::world_write_observer=nullptr;
+    scene_registry_revision::watch_world_page(page,false);
+    scene_registry_revision::configure(false);
+    dmac::write(0x1000d410,target);dmac::write(0x1000d420,2);
+    dmac::write(0x1000d480,0x100);dmac::write(0x1000d400,0x101);
+    assert(!std::memcmp(g_spr+0x100,g_ram+target,32));
+    assert(hw::read32(0x1000e010)&(1u<<9));
+}
+}
+
+int main() {
+    graphics_ports();video_interrupts();ee_control();owned_source_writes();
+    std::puts("graphics boundary: raw rejection, EE controls/IRQ/checkpoint and owned source writes PASS");
+}

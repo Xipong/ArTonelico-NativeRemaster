@@ -16,7 +16,7 @@ At1HalDevice device = reinterpret_cast<At1HalDevice>(3);
 At1HalSurface surface = reinterpret_cast<At1HalSurface>(4);
 At1HalTexture blit_dummy = reinterpret_cast<At1HalTexture>(30);
 At1HalTextureView blit_dummy_view = reinterpret_cast<At1HalTextureView>(31);
-ps2::gs::gpu::SurfaceTarget target{ps2::gs::gpu::SurfaceTarget::X11, reinterpret_cast<void *>(5), 6, nullptr, 1920, 1080};
+ps2::renderer::gpu::SurfaceTarget target{ps2::renderer::gpu::SurfaceTarget::X11, reinterpret_cast<void *>(5), 6, nullptr, 1920, 1080};
 std::uint32_t incompatible_mask = 0, empty_caps_mask = 0;
 int surfaces_created = 0, surfaces_released = 0, caps_queried = 0, caps_freed = 0, devices_requested = 0;
 bool expect_surface = false, live_surface = false, caps_validated = false;
@@ -34,12 +34,12 @@ std::mutex shader_mutex;
 std::condition_variable shader_ready;
 int shader_in_flight = 0;
 bool hold_shaders = false, allow_shader_finish = true, fault_injected = false;
-struct Pipeline { bool rgb24{}, released{}; };
+struct Pipeline { bool released{}; };
 // The fake driver outlives application static owners, just as the loaded
 // graphics library does; their destructors still release through this API.
 auto &pipelines=*new std::deque<Pipeline>;
-auto live_pipelines(bool rgb24 = false) {
-    return std::ranges::count_if(pipelines, [&](const auto &p) { return p.rgb24 == rgb24 && !p.released; });
+auto live_pipelines() {
+    return std::ranges::count_if(pipelines, [&](const auto &p) { return !p.released; });
 }
 void release_pipeline(void *handle) {
     std::lock_guard lock(shader_mutex);
@@ -56,7 +56,7 @@ int texture_configs = 0, locale_prepares = 0;
 std::atomic<bool> compiling{false};
 int authored_starts = 0, authored_resets = 0;
 bool authored_available=false;
-At1HalShaderModule rgb24_module = reinterpret_cast<At1HalShaderModule>(14);
+At1HalDeviceLostCallbackInfo lost_callback=AT1_HAL_DEVICE_LOST_CALLBACK_INFO_INIT;
 std::vector<std::uint64_t> buffer_sizes;
 std::vector<bool> buffer_live;
 std::uint32_t scene_grid = 0;
@@ -75,11 +75,10 @@ void check_module(At1HalDevice d, At1HalShaderModule module) {
     check(d==device && module_refs[module]>0,"pipeline compilation used an unavailable device or shader module");
 }
 void reset() {
-    using namespace ps2::gs::gpu;
+    using namespace ps2::renderer::gpu;
     g_instance = nullptr; g_adapter = nullptr; g_device = nullptr; g_surface = nullptr;
     g_surface_target = {};
     g_blit = nullptr; g_mode = Mode::off;
-    g_blit_dummy = nullptr; g_blit_dummy_view = nullptr;
     incompatible_mask = empty_caps_mask = 0;
     surfaces_created = surfaces_released = caps_queried = caps_freed = devices_requested = 0;
     expect_surface = live_surface = caps_validated = false;
@@ -89,7 +88,7 @@ void reset() {
     software_vulkan = software_all = false; timestamp = dual = true;
     init_failure.clear(); buffers_created = 0;
     shader_in_flight=0;hold_shaders=false;allow_shader_finish=true;fault_injected=false;
-    pipelines.clear();module_refs.clear();g_native_clut_pipeline=nullptr;
+    pipelines.clear();module_refs.clear();g_device_lost=false;
     texture_configs = locale_prepares = 0;
     compiling = false;
     setenv("PS2_AT1_TEXTURE_LOCALE_ROOT", "test-locale", 1);
@@ -97,7 +96,7 @@ void reset() {
     buffer_sizes.clear();buffer_live.clear();scene_grid = 0; scene_target = {};
     instances_created=adapters_created=devices_created=0;
     instances_released = adapters_released = devices_released = infos_freed = 0;
-    unsetenv("PS2_GPU_BACKEND"); unsetenv("PS2_GPU_FALLBACK"); unsetenv("PS2_GPU_LOW_POWER");
+    unsetenv("PS2_GPU_BACKEND"); unsetenv("AT1_TEST_SOFTWARE_ADAPTER"); unsetenv("PS2_GPU_LOW_POWER");
     unsetenv("PS2_PRESENT_MODE"); unsetenv("PS2_FRAME_LATENCY");
     unsetenv("PS2_RENDER_PERCENT"); unsetenv("PS2_SCALE");
     unsetenv("AT1_FAKE_DXC");
@@ -112,29 +111,27 @@ void native_pointer_presented(std::uint64_t frame, bool success, bool viewport, 
 }
 }
 const char kBlitShader[] = "fake blit WGSL";
-const char kSourceMemoryShader[] = "fake source-memory WGSL";
+const char kNativeCanvasShader[] = "fake native canvas WGSL";
 const char kWindowUiShader[] = "fake window UI WGSL";
-namespace ps2::gs {
-void swizzle_tables(std::vector<std::uint32_t> &out) { out.assign(8, 0); }
-std::uint32_t address32(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) { std::abort(); }
-}
-
-namespace ps2::gs::gpu::stat {
-void init() {}
-}
 namespace at1::wgpu_scene {
 ScenePlayback::~ScenePlayback() = default;
 void MotionPresenter::reset() noexcept { std::abort(); } // no presenter can be live during this test
 }
-namespace ps2::gs::gpu::hw {
+namespace ps2::renderer::gpu::hw {
 bool scene_init(Context &ctx) {
-    fake::check(!ctx.startup_swizzle.empty(),"native decoder did not receive the existing address tables");
-    if (ctx.startup_source_module) fake::check_module(ctx.device,ctx.startup_source_module);
-    fake::scene_grid = ctx.scale; return true;
+    fake::check(ctx.canvas_shader==kNativeCanvasShader,"scene startup did not receive native canvas program");
+    fake::check_module(ctx.device,ctx.startup_canvas_module);
+    auto descriptor=AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+    descriptor.compute.module=ctx.startup_canvas_module;
+    descriptor.compute.entryPoint={"canvas",AT1_HAL_STRLEN};
+    const auto pipeline=at1HalDeviceCreateComputePipeline(ctx.device,&descriptor);
+    if (!pipeline) return false;
+    at1HalComputePipelineRelease(pipeline);
+    fake::scene_grid=ctx.scale;return true;
 }
 bool authored_scene_init(At1HalDevice device,At1HalQueue queue) {
     fake::check(device==fake::device && queue,"material startup has no usable device or queue");
-    fake::check(!ps2::gs::authored_scene::wide_geometry_owner.load(),
+    fake::check(!ps2::renderer::authored_scene::wide_geometry_owner.load(),
                 "renderer admission published before required material setup completed");
     ++fake::authored_starts;
     return fake::authored_available=fake::init_failure!="authored-material";
@@ -149,22 +146,22 @@ bool scene_unclipped_visible(const std::uint32_t *, const std::uint32_t *, int, 
     return false;
 }
 void scene_audit_wide_refusal(WideRefusal, const char *, std::uint64_t, std::uint32_t,
-                              const std::array<std::uint32_t,5> &) { fake::check(false,"unexpected wide audit in shader startup"); }
-// No scene draw occurs in the startup fixture. Its scene-memory boundary is
-// empty; the real page-key callback can query it after registration.
-void source_memory_written() {}
-bool dirty_surfaces_touch(const std::bitset<512> &) { return false; }
+                              const SceneSurfaceBinding &) { fake::check(false,"unexpected wide audit in shader startup"); }
+void scene_surface_bindings(const std::array<SceneSurfaceBinding,2> &) {}
+void scene_surface_binding(const SceneSurfaceBinding &) {}
+void scene_surface_owner(std::uint64_t,std::weak_ptr<const void>) {}
+std::vector<SceneSurfaceBinding> scene_surface_bindings() {return {};}
 void scene_reset(bool) { std::abort(); }
 void scene_motion_capture(bool enabled) noexcept { if (enabled) std::abort(); }
 }
 namespace at1::hd {
 // No decoder or worker is started by this startup fixture.
 class Consumer::Worker {};
-Consumer::Consumer(Locate locate) : Consumer(std::move(locate), default_budget, 0) {}
-Consumer::Consumer(Locate locate, std::size_t budget, std::size_t cap)
-    : locate_(std::move(locate)), budget_(budget), locale_cap_(cap) {}
+Consumer::Consumer() : Consumer(default_budget, 0) {}
+Consumer::Consumer(std::size_t budget, std::size_t cap)
+    : budget_(budget), locale_cap_(cap) {}
 Consumer::~Consumer() = default;
-void Consumer::enable_original_tracking(bool) {}
+void Consumer::reset() {}
 void Consumer::configure(const std::string &, const std::string &, const std::string &, UserHdLoading) {
     if (fake::init_failure == "hd") throw std::runtime_error("injected texture configuration error");
     ++fake::texture_configs;
@@ -222,7 +219,7 @@ void at1HalSurfaceRelease(At1HalSurface s) {
 }
 At1HalAdapter at1HalSelectAdapter(At1HalContext, const At1HalAdapterOptions *o) {
     using namespace fake;
-    check(o->forceFallbackAdapter == (!expect_surface && std::getenv("PS2_GPU_FALLBACK") != nullptr), "fallback selector changed");
+    check(o->forceFallbackAdapter == (!expect_surface && std::getenv("AT1_TEST_SOFTWARE_ADAPTER") != nullptr), "fallback selector changed");
     check(o->powerPreference == (std::getenv("PS2_GPU_LOW_POWER") ? At1HalPowerPreference_LowPower : At1HalPowerPreference_HighPerformance), "power selector changed");
     check(o->compatibleSurface == (expect_surface ? surface : nullptr), "adapter did not select against actual surface/headless changed");
     check(!expect_surface || live_surface, "adapter selection preceded surface creation");
@@ -244,7 +241,7 @@ At1HalStatus at1HalAdapterGetLimits(At1HalAdapter, At1HalLimits *l) {
     fake::limits(l); return fake::fail_stage == 4 ? At1HalStatus_Error : At1HalStatus_Success;
 }
 At1HalBool at1HalAdapterHasFeature(At1HalAdapter, At1HalFeatureName f) {
-    return f == At1HalFeatureName_TimestampQuery ? fake::timestamp : f == At1HalFeatureName_DualSourceBlending ? fake::dual : false;
+    return (f == At1HalFeatureName_TimestampQuery || f == At1HalFeatureName_TimestampQueryInsideEncoders) ? fake::timestamp : f == At1HalFeatureName_DualSourceBlending ? fake::dual : false;
 }
 At1HalDevice at1HalOpenDevice(At1HalAdapter, const At1HalDeviceDescriptor *d) {
     using namespace fake;
@@ -262,6 +259,8 @@ At1HalDevice at1HalOpenDevice(At1HalAdapter, const At1HalDeviceDescriptor *d) {
     }
     for(std::size_t n=0;n<d->requiredFeatureCount;++n)
         check(at1HalAdapterHasFeature(adapter,d->requiredFeatures[n]),"requested an unsupported device feature");
+    lost_callback=d->deviceLostCallbackInfo;
+    check(lost_callback.callback!=nullptr,"device has no loss callback");
     const auto &uncaptured = d->uncapturedErrorCallbackInfo;
     check(uncaptured.callback!=nullptr,"device has no uncaptured error handler");
     if (init_failure == "uncaptured-error")
@@ -299,8 +298,7 @@ void at1HalSurfaceConfigure(At1HalSurface s, const At1HalSurfaceConfiguration *c
 At1HalShaderModule at1HalCompileShader(At1HalDevice, const At1HalShaderModuleDescriptor *d) {
     if(fake::init_failure=="module")return nullptr;
     auto result=reinterpret_cast<At1HalShaderModule>(10);
-    if (fake::text(d->code).find("fn pair_fragment(") != std::string_view::npos)
-        result = fake::rgb24_module;
+    fake::check(d->code.data && d->code.length,"shader input missing");
     std::lock_guard lock(fake::shader_mutex);++fake::module_refs[result];return result;
 }
 At1HalShaderModule at1HalCompileTrustedShader(At1HalDevice device, const At1HalShaderModuleDescriptor *d, At1HalShaderRuntimeChecks) {
@@ -311,9 +309,7 @@ At1HalPipelineLayout at1HalDeviceCreatePipelineLayout(At1HalDevice, const At1Hal
 At1HalRenderPipeline at1HalDeviceCreateRenderPipeline(At1HalDevice device, const At1HalRenderPipelineDescriptor *d) {
     std::lock_guard lock(fake::shader_mutex);
     fake::check_module(device,d->vertex.module);
-    const bool pair=d->vertex.module==fake::rgb24_module;
-    if (pair && fake::init_failure == "pair-pipeline") return nullptr;
-    fake::pipelines.push_back({pair,false});
+    fake::pipelines.push_back({false});
     return reinterpret_cast<At1HalRenderPipeline>(&fake::pipelines.back());
 }
 void at1HalRenderPipelineRelease(At1HalRenderPipeline p) { fake::release_pipeline(p); }
@@ -354,15 +350,14 @@ At1HalComputePipeline at1HalDeviceCreateComputePipeline(At1HalDevice device, con
     using namespace fake;
     std::unique_lock lock(shader_mutex);
     check_module(device,d->compute.module);
-    const bool pair=d->compute.module==rgb24_module;
     ++shader_in_flight;compiling=true;shader_ready.notify_all();
     if(hold_shaders)shader_ready.wait(lock,[]{return allow_shader_finish;});
     --shader_in_flight;
-    if(!pair && !fault_injected) {
+    if(!fault_injected) {
         fault_injected=true;
-        if(init_failure=="source-null")return nullptr;
+        if(init_failure=="canvas-null")return nullptr;
     }
-    pipelines.push_back({pair,false});
+    pipelines.push_back({false});
     return reinterpret_cast<At1HalComputePipeline>(&pipelines.back());
 }
 void at1HalShaderModuleRelease(At1HalShaderModule module) {
@@ -382,12 +377,26 @@ float at1HalQueueGetTimestampPeriod(At1HalQueue) { return 1.0f; }
 }
 
 int main(int argc, char **argv) {
-    using namespace ps2::gs::gpu;
+    using namespace ps2::renderer::gpu;
     using fake::check;
     try {
         fake::reset();
         if (argc == 2) {
             const std::string which = argv[1];
+            if (which=="device-loss" || which=="device-loss-configure") {
+                check(select_backend(true),"device loss fixture failed to open backend");
+                const auto notify=[&](At1HalDeviceLostReason reason) {
+                    fake::lost_callback.callback(&fake::device,reason,{"injected device loss",AT1_HAL_STRLEN},fake::lost_callback.userdata1);
+                };
+                notify(At1HalDeviceLostReason_CallbackCancelled);
+                notify(At1HalDeviceLostReason_FailedCreation);
+                check(!g_device_lost.load(),"creation cancellation retired a live device");
+                std::thread driver([&] {notify(At1HalDeviceLostReason_Unknown);});driver.join();
+                check(g_device_lost.load(),"driver callback lost terminal flag");
+                if (which=="device-loss-configure") configure_surface();
+                else require_live_device();
+                throw std::runtime_error("terminal device loss returned to caller");
+            }
             if (which.starts_with("density-")) {
                 const bool windowed = !which.starts_with("density-headless-");
                 const bool invalid = which == "density-headless-invalid";
@@ -401,7 +410,11 @@ int main(int argc, char **argv) {
                 setenv("PS2_RENDER_PERCENT", hi ? "125" : "100", 1);
                 if (windowed || grid > 1 || invalid)
                     setenv("PS2_SCALE", windowed ? "6" : invalid ? "7" : "4", 1);
-                const bool ready = init(Mode::primary, windowed ? &fake::target : nullptr);
+                bool ready=false;
+                try {ready=init(Mode::primary,windowed?&fake::target:nullptr);}
+                catch (const std::runtime_error &error) {
+                    check(invalid && std::string_view(error.what())=="invalid native sample density","unexpected density failure");
+                }
                 if (invalid) {
                     check(!ready && fake::buffer_sizes.empty(), "invalid headless grid reached resource allocation");
                     return 0;
@@ -413,17 +426,10 @@ int main(int argc, char **argv) {
                     const auto expected = !wide ? std::array{2398u, 1799u} :
                                           hi ? std::array{3197u, 1799u} : std::array{2557u, 1439u};
                     check(fake::scene_target == expected && fake::scene_grid == grid,
-                          "native draw target did not receive fitted density on the canonical GS grid");
-                    DisplaySource src{};
-                    src.width = 640;
-                    src.height = 448;
-                    const auto fallback = ps2::native_video::fit(2557, 1439, false);
-                    report_raster(src, fallback);
-                    src.halved = true;
-                    report_raster(src, fallback);
+                          "native draw target did not receive fitted density on the native sample density");
                 } else {
                     check(fake::scene_grid == grid && fake::scene_target == std::array{800u, 450u},
-                          "headless native scene extent changed with the compatibility grid");
+                          "headless native scene extent changed with the native sample density");
                 }
                 return 0;
             }
@@ -449,7 +455,7 @@ int main(int argc, char **argv) {
                 std::string failure;
                 // A held driver callback must keep startup pending, whether
                 // the owner compiles serially or uses any number of workers.
-                const bool delayed=fake::init_failure=="success" || fake::init_failure=="source-null";
+                const bool delayed=fake::init_failure=="success" || fake::init_failure=="canvas-null";
                 fake::hold_shaders=delayed;fake::allow_shader_finish=!delayed;
                 auto startup=std::async(std::launch::async,[&] {
                     try { ready=init(Mode::primary,&fake::target); }
@@ -465,13 +471,12 @@ int main(int argc, char **argv) {
                 }
                 startup.get();
                 const bool caught = !failure.empty();
-                const bool pair_refused = fake::init_failure == "pair-pipeline";
                 const bool expected_ready = fake::init_failure == "success" || dxc ||
-                                            fake::init_failure == "allowed-scene-boundary" || pair_refused;
+                                            fake::init_failure == "allowed-scene-boundary";
                 check(ready == expected_ready, "production initialization failure did not reach its caller");
                 check((g_mode == Mode::primary) == ready && (g_current_mode == Mode::primary) == ready,
                       "partial renderer was published as ready");
-                check(ps2::gs::authored_scene::wide_geometry_owner.load() == ready,
+                check(ps2::renderer::authored_scene::wide_geometry_owner.load() == ready,
                       "renderer admission callbacks did not follow startup readiness");
                 if (fake::init_failure == "unavailable")
                     check(fake::locale_prepares>0, "adapter refusal did not join the localization preload");
@@ -482,17 +487,13 @@ int main(int argc, char **argv) {
                     if (dxc)
                         check(g_dx12_compiler && std::string_view(g_dx12_compiler) == "DXC", "fixture did not select DXC");
                     check(fake::authored_available,"ready renderer published without usable materials");
-                    check(bool(upload_authored_rgb24_scratch) &&
-                          g_ordered_rgb24.painter.pair_pipelines_ready(g_device)==!pair_refused,
-                          "RGB24 admission did not follow optional shader success or refusal");
-                    if(pair_refused)check(fake::live_pipelines(true)==0,"optional shader refusal retained unusable pipelines");
                 } else if (fake::init_failure == "authored-material") {
                     check(caught && failure=="native scene material pipeline initialization failed" &&
                           !fake::authored_available &&
                           fake::scene_target==std::array{0u,0u}, "failed authored pipeline escaped startup cleanup");
                 } else {
-                    if(fake::init_failure.starts_with("source-")) {
-                        check(caught && failure=="Required source conversion shader compilation failed" && fake::shader_in_flight==0,
+                    if(fake::init_failure=="canvas-null") {
+                        check(caught && failure=="native PC scene initialization failed" && fake::shader_in_flight==0,
                               "shader failure bypassed the caller or left compilation unfinished");
                         check(fake::live_pipelines()==0 && std::ranges::all_of(fake::module_refs,[](auto &entry){return entry.second==0;}),
                               "failed startup retained a partial pipeline or shader module");
@@ -532,7 +533,7 @@ int main(int argc, char **argv) {
                 check(!g_surface && !g_blit && !fake::live_surface, "failed native attach left a presenter");
             } else if (which == "software-only") {
                 setenv("PS2_GPU_BACKEND", "vulkan", 1);
-                setenv("PS2_GPU_FALLBACK", "1", 1);
+                setenv("AT1_TEST_SOFTWARE_ADAPTER", "1", 1);
                 fake::software_all = true;
                 fake::expect_surface = true;
                 returned = !select_backend(true, &fake::target);
@@ -568,7 +569,7 @@ int main(int argc, char **argv) {
         check(fake::attempts == std::vector<std::uint32_t>{At1HalInstanceBackend_Vulkan, At1HalInstanceBackend_DX12} && std::strcmp(g_dx12_compiler, "FXC") == 0, "fallback routing/compiler");
         check(fake::instances_created-fake::instances_released==int(g_instance!=nullptr),"failed backend retained an instance");
         fake::reset(); fake::software_vulkan = true; fake::expect_surface = true;
-        setenv("PS2_GPU_FALLBACK", "1", 1);
+        setenv("AT1_TEST_SOFTWARE_ADAPTER", "1", 1);
         check(select_backend(true, &fake::target) && fake::attempts.size() == 2 && g_dx12_compiler &&
               fake::device_attempts == std::vector<std::uint32_t>{At1HalInstanceBackend_DX12},
               "Auto must skip CPU Vulkan and select hardware DX12");
@@ -584,7 +585,7 @@ int main(int argc, char **argv) {
         fake::reset(); fake::software_all = true;
         setenv("PS2_GPU_BACKEND", "VULKAN", 1); setenv("PS2_GPU_LOW_POWER", "1", 1);
         check(!select_backend(true) && !g_device, "headless CPU adapter was selected implicitly");
-        setenv("PS2_GPU_FALLBACK", "1", 1);
+        setenv("AT1_TEST_SOFTWARE_ADAPTER", "1", 1);
         check(select_backend(true) && fake::attempts.size() == 2 && !g_surface, "headless Vulkan CPU opt-in");
         g_mode = Mode::primary;
         check(!attach_surface(fake::target) && !fake::surfaces_created && !g_blit,

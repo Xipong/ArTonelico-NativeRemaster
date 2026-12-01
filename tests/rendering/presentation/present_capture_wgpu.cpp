@@ -3,7 +3,7 @@
 #define NOMINMAX
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
-#include "gs/gpu/present_capture.hpp"
+#include "render/gpu/present_capture.hpp"
 #include "ps2/native_video.hpp"
 #include <atomic>
 #include <fstream>
@@ -11,7 +11,7 @@
 #include <stdexcept>
 
 namespace {
-using ps2::gs::gpu::present_capture::Capture;
+using ps2::renderer::gpu::present_capture::Capture;
 using U = std::uint32_t;
 std::atomic<unsigned> errors{0};
 void require(bool ok, const char *what) { if (!ok) throw std::runtime_error(what); }

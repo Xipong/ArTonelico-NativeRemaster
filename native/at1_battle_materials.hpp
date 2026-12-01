@@ -84,7 +84,7 @@ struct Materials {
         const auto &c = rows[slot];
         const auto &s = slots[slot];
         return c.width == s.width && c.height == s.height && native_ui::valid(c) &&
-            !c.glyph_mode && !c.sprite_state && !c.textured_state ? &c : nullptr;
+            !c.glyph_mode && !c.source_paint ? &c : nullptr;
     }
 };
 // Each process may opt in at cold boot. Resource delivery arms the graphics

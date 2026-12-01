@@ -88,8 +88,8 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 #include "content_pack_selection.hpp"
 #endif
 #ifdef PS2_GPU
-#include "../runtime/src/gs/gpu/gpu.hpp"  // retained presentation/deadline owner
-#include "../runtime/src/gs/gpu/overlay.hpp"  // the quick menu's panel in the WebGPU present pass
+#include "../runtime/src/render/gpu/gpu.hpp"  // retained presentation/deadline owner
+#include "../runtime/src/render/gpu/overlay.hpp"  // the quick menu's panel in the WebGPU present pass
 #endif
 
 namespace {
@@ -939,7 +939,7 @@ void cycle_look(int step = 1) {
 // --- the quick menu ---
 
 // Window/render-owner transaction. This never changes the guest projection,
-// compatibility GS grid, EE/SPU clocks, game RAM or pointer presentation ACKs.
+// source pixel chart, EE/SPU clocks, game RAM or pointer presentation ACKs.
 bool set_player_video(const host_settings::Video &target,std::string &error) {
     if(!g_window){error="no game window";return false;}
     try{(void)at1_player_settings::video_patch(target);}catch(const std::exception &e){error=e.what();return false;}
@@ -1438,7 +1438,7 @@ void menu_paint(bool show_again = true) {
     g_overlay_on = g_menu.is_open() || !g_note_text.empty();
     if (!g_overlay_on) {
 #ifdef PS2_GPU
-        if (g_gpu_present) ps2::gs::gpu::set_overlay(nullptr, 0, 0, 0, 0);
+        if (g_gpu_present) ps2::renderer::gpu::set_overlay(nullptr, 0, 0, 0, 0);
 #endif
         return;
     }
@@ -1464,10 +1464,10 @@ void menu_paint(bool show_again = true) {
 #ifdef PS2_GPU
     if (g_gpu_present) {
         if (!p.width || !p.height || p.rgba.empty()) {
-            ps2::gs::gpu::set_overlay(nullptr,0,0,0,0);
+            ps2::renderer::gpu::set_overlay(nullptr,0,0,0,0);
             return;
         }
-        ps2::gs::gpu::set_overlay(p.rgba.data(), static_cast<std::uint32_t>(p.width), static_cast<std::uint32_t>(p.height), static_cast<std::uint32_t>(p.x),
+        ps2::renderer::gpu::set_overlay(p.rgba.data(), static_cast<std::uint32_t>(p.width), static_cast<std::uint32_t>(p.height), static_cast<std::uint32_t>(p.x),
                                   static_cast<std::uint32_t>(p.y));
         return;
     }
@@ -1479,7 +1479,7 @@ void menu_show_again() {
 #ifdef PS2_GPU
     if (g_gpu_present) {
         if (g_scheduled_gpu) return;
-        g_menu_redraw = !ps2::gs::gpu::present_overlay_change();
+        g_menu_redraw = !ps2::renderer::gpu::present_overlay_change();
         return;
     }
 #endif
@@ -1495,7 +1495,7 @@ struct WindowMotion {
 WindowMotion g_window_motion;
 
 struct MotionWork {
-    ps2::gs::gpu::ScheduledMotionSlot slot{};
+    ps2::renderer::gpu::ScheduledMotionSlot slot{};
     host_presentation::Clock::time_point wake{};
     bool owns_interval{};
     bool adaptive{};
@@ -1505,7 +1505,7 @@ MotionWork next_motion_work(host_presentation::Clock::time_point now) {
     namespace hp = host_presentation;
     const int hz = hp::source_edge.motion_hz();
     if (!hz) { g_window_motion = {}; return {}; }
-    const auto pair = ps2::gs::gpu::scheduled_motion_pair();
+    const auto pair = ps2::renderer::gpu::scheduled_motion_pair();
     const bool adaptive=pair.midpoint!=hp::Clock::time_point{};
     if (!pair.before || !pair.after ||
         hp::source_edge.motion_deadline(pair.before) != pair.before_deadline ||
@@ -1539,13 +1539,13 @@ void service_gpu_presentation([[maybe_unused]] bool allow_repeat = true, [[maybe
             trace->decision(marker,pre,result,allow_repeat,begin,deadline);
         };
         if (!g_window || (SDL_GetWindowFlags(g_window)&(SDL_WINDOW_MINIMIZED|SDL_WINDOW_HIDDEN))) {
-            ps2::gs::gpu::suspend_presentation(); // no ACK resurrection when restored
+            ps2::renderer::gpu::suspend_presentation(); // no ACK resurrection when restored
             observe(WindowDecision::hidden);
             return;
         }
-        using ps2::gs::gpu::PictureAdmission;
-        const auto attempt = [&](bool repeat, const ps2::gs::gpu::ScheduledMotionSlot *slot = nullptr) {
-            const auto admission = ps2::gs::gpu::present_scheduled_picture(repeat,g_menu_redraw,slot);
+        using ps2::renderer::gpu::PictureAdmission;
+        const auto attempt = [&](bool repeat, const ps2::renderer::gpu::ScheduledMotionSlot *slot = nullptr) {
+            const auto admission = ps2::renderer::gpu::present_scheduled_picture(repeat,g_menu_redraw,slot);
             switch (admission) {
             case PictureAdmission::no_work: observe(WindowDecision::no_work); break;
             case PictureAdmission::deferred: observe(WindowDecision::deferred); break;
@@ -1558,12 +1558,12 @@ void service_gpu_presentation([[maybe_unused]] bool allow_repeat = true, [[maybe
             }
             return admission;
         };
-        const bool available = ps2::gs::gpu::scheduled_picture_available();
-        if (available && (g_menu_redraw || ps2::gs::gpu::scheduled_picture_needs_present())) {
+        const bool available = ps2::renderer::gpu::scheduled_picture_available();
+        if (available && (g_menu_redraw || ps2::renderer::gpu::scheduled_picture_needs_present())) {
             // A prepared original owns first refusal on its source clock.
             // Other pictures still wait for the ordinary surface cap.
             const auto original_due=host_presentation::source_edge.original_clocked()
-                ? ps2::gs::gpu::scheduled_source_deadline() : host_presentation::Clock::time_point{};
+                ? ps2::renderer::gpu::scheduled_source_deadline() : host_presentation::Clock::time_point{};
             const bool ready=original_due==host_presentation::Clock::time_point{}
                 ? host_presentation::boundary.ready() : host_presentation::Clock::now() >= original_due;
             if (ready) attempt(false);
@@ -1575,7 +1575,7 @@ void service_gpu_presentation([[maybe_unused]] bool allow_repeat = true, [[maybe
         // spare capacity and the endpoint deadline before doing any work.
         if (!g_menu_redraw && ((!pre && allow_repeat) || (!available && host_presentation::source_edge.motion_hz()))) {
             const auto now = host_presentation::Clock::now();
-            const auto next_source = ps2::gs::gpu::scheduled_source_deadline();
+            const auto next_source = ps2::renderer::gpu::scheduled_source_deadline();
             if (next_source != host_presentation::Clock::time_point{} && now >= next_source) {
                 observe(WindowDecision::deferred);
                 return; // source is due but still owns an unresolved gate / handoff
@@ -1597,7 +1597,7 @@ void service_gpu_presentation([[maybe_unused]] bool allow_repeat = true, [[maybe
             }
         }
         if (!available) observe(WindowDecision::unavailable);
-        else if (!allow_repeat || !ps2::gs::gpu::scheduled_repeat_due()) observe(WindowDecision::no_work);
+        else if (!allow_repeat || !ps2::renderer::gpu::scheduled_repeat_due()) observe(WindowDecision::no_work);
         else if (!host_presentation::boundary.ready()) observe(WindowDecision::capped);
         else attempt(true);
     }
@@ -1616,14 +1616,14 @@ void service_midpoint_before_native(ps2::tail_trace::WindowPresentTrace *trace) 
     if (work.adaptive) {
         if (now>=work.wake) service_gpu_presentation(false,trace,true);
     } else {
-        ps2::gs::gpu::prepare_nominal_motion(work.slot);
+        ps2::renderer::gpu::prepare_nominal_motion(work.slot);
     }
 }
 #endif
 
 bool capture_holds_source() {
 #ifdef PS2_GPU
-    return g_scheduled_gpu && ps2::gs::gpu::capture_source_pending();
+    return g_scheduled_gpu && ps2::renderer::gpu::capture_source_pending();
 #else
     return false;
 #endif
@@ -1640,17 +1640,17 @@ int presentation_wait_timeout() {
             return int(std::clamp(std::chrono::duration_cast<std::chrono::milliseconds>(target - now).count(),
                                   std::chrono::milliseconds::rep{0}, std::chrono::milliseconds::rep{4}));
         };
-        const auto available = ps2::gs::gpu::scheduled_picture_available();
-        if (available && (g_menu_redraw || ps2::gs::gpu::scheduled_picture_needs_present())) {
+        const auto available = ps2::renderer::gpu::scheduled_picture_available();
+        if (available && (g_menu_redraw || ps2::renderer::gpu::scheduled_picture_needs_present())) {
             const auto original_due=hp::source_edge.original_clocked()
-                ? ps2::gs::gpu::scheduled_source_deadline() : hp::Clock::time_point{};
+                ? ps2::renderer::gpu::scheduled_source_deadline() : hp::Clock::time_point{};
             return original_due==hp::Clock::time_point{} ? hp::boundary.wait_timeout_ms(4,now) : slice(original_due);
         }
         const auto motion = next_motion_work(now);
-        const auto next_source = ps2::gs::gpu::scheduled_source_deadline();
+        const auto next_source = ps2::renderer::gpu::scheduled_source_deadline();
         const auto timeout = next_source > now ? slice(next_source) : 4;
         if (motion.owns_interval) return std::min(timeout,slice(motion.wake));
-        if (next_source == hp::Clock::time_point{} && available && ps2::gs::gpu::scheduled_repeat_due())
+        if (next_source == hp::Clock::time_point{} && available && ps2::renderer::gpu::scheduled_repeat_due())
             return hp::boundary.wait_timeout_ms(timeout,now);
         return timeout;
     }
@@ -2318,7 +2318,7 @@ bool wait_for_original_deadline(bool held_marker, std::uint32_t observed_wake) {
     namespace hp = host_presentation;
     using namespace std::chrono_literals;
     if (!hp::source_edge.original_clocked() || ps2::render_wake_ticket()!=observed_wake) return false;
-    const auto deadline=ps2::gs::gpu::scheduled_source_deadline();
+    const auto deadline=ps2::renderer::gpu::scheduled_source_deadline();
     const auto now=hp::Clock::now();
     const auto remaining=deadline-now;
     // Switch before the short millisecond ring wait can overshoot an exact
@@ -3346,7 +3346,7 @@ int run_window(const std::function<int()> &emulate) {
     const bool threads = !std::getenv("PS2_ONE_THREAD") && !std::getenv("PS2_TIME") && ps2::g_options.frames_dir.empty();
 #ifdef PS2_GPU
     g_scheduled_gpu = threads;
-    ps2::gs::gpu::set_scheduled_presentation(g_scheduled_gpu,ps2::wake_render_thread);
+    ps2::renderer::gpu::set_scheduled_presentation(g_scheduled_gpu,ps2::wake_render_thread);
 #endif
     std::fprintf(stderr, "[present] scheduling=%s; repeats are native presents, not new game pictures\n",
                  g_scheduled_gpu ? "independent WebGPU deadline" : "source-bound capture");
@@ -3478,25 +3478,25 @@ int run_window(const std::function<int()> &emulate) {
             const auto requested_motion=host_presentation::interpolation_hz();
             const auto hz=host_presentation::boundary.effective_motion_rate(requested_motion);
             const bool timing = motion_session && visible && !g_menu.is_open() && !g_overlay_on &&
-                                !g_menu_redraw && ps2::gs::gpu::has_surface();
+                                !g_menu_redraw && ps2::renderer::gpu::has_surface();
             const auto source_hz=host_simulation::Clock::source_hz(ps2::g_options.pal);
             const bool clock_originals=timing && prepare_source_early && !requested_motion &&
                 g_live_video.fps==int(source_hz);
             host_presentation::source_edge.configure_motion(timing ? hz : 0,clock_originals ? 0 : motion_playout_ticks,clock_originals);
             if (!clock_originals) host_presentation::boundary.clear_original_admission();
-            ps2::gs::gpu::set_scheduled_surface_visible(visible);
+            ps2::renderer::gpu::set_scheduled_surface_visible(visible);
         }
         // Once this source's simulation edge is open, try the already
         // prepared picture before starting a potentially long next GS item.
         // A requested motion rate does not make an intermediate pose ready.
         if (g_scheduled_gpu && !drain_diagnostic_sources && !g_menu_redraw &&
-            ps2::gs::gpu::scheduled_picture_available() &&
-            ps2::gs::gpu::scheduled_picture_needs_present())
+            ps2::renderer::gpu::scheduled_picture_available() &&
+            ps2::renderer::gpu::scheduled_picture_needs_present())
             service_gpu_presentation(false,trace_slow || trace_prior ? present_trace.get() : nullptr,true);
-        if (g_scheduled_gpu && (g_menu_redraw || (ps2::gs::gpu::scheduled_picture_available() &&
-                                                  ps2::gs::gpu::scheduled_picture_needs_present()))) {
+        if (g_scheduled_gpu && (g_menu_redraw || (ps2::renderer::gpu::scheduled_picture_available() &&
+                                                  ps2::renderer::gpu::scheduled_picture_needs_present()))) {
             const auto original_due=host_presentation::source_edge.original_clocked()
-                ? ps2::gs::gpu::scheduled_source_deadline() : host_presentation::Clock::time_point{};
+                ? ps2::renderer::gpu::scheduled_source_deadline() : host_presentation::Clock::time_point{};
             budget=original_due==host_presentation::Clock::time_point{}
                 ? host_presentation::boundary.work_budget_ms(8.0)
                 : std::clamp(std::chrono::duration<double,std::milli>(original_due-host_presentation::Clock::now()).count(),
@@ -3506,7 +3506,7 @@ int run_window(const std::function<int()> &emulate) {
             service_midpoint_before_native(trace_slow || trace_prior ? present_trace.get() : nullptr);
             const auto now = host_presentation::Clock::now();
             const auto work = next_motion_work(now);
-            const auto source = ps2::gs::gpu::scheduled_source_deadline();
+            const auto source = ps2::renderer::gpu::scheduled_source_deadline();
             if (source != host_presentation::Clock::time_point{})
                 budget = std::clamp(std::chrono::duration<double,std::milli>(source-now).count(),0.25,budget);
             // Bound the queue slice by the next sealed pose. Ordinary frames
@@ -3584,8 +3584,8 @@ int run_window(const std::function<int()> &emulate) {
         }
     }
 #ifdef PS2_GPU
-    if (g_scheduled_gpu) ps2::gs::gpu::set_scheduled_presentation(false); // drain before stats/SDL teardown
-    ps2::gs::gpu::finish_motion_output();
+    if (g_scheduled_gpu) ps2::renderer::gpu::set_scheduled_presentation(false); // drain before stats/SDL teardown
+    ps2::renderer::gpu::finish_motion_output();
 #endif
     if (!write_closing_native_snapshot() && result == 0) result = 1;
 

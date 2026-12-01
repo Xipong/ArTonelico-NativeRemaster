@@ -178,13 +178,13 @@ static void cpu_test() {
     Snapshot input;
     auto res=resources();
     auto src=source(res);
-    auto read=[&]{return recipe::read_mode17(input.effect,input.actor);};
+    auto read=[&]{return recipe::read_wave(input.effect,input.actor);};
     auto in=read();
     assert(in && in->count==3 && in->actor.image_slots[0]==11);
     using Blend = model::Material::Blend;
     const auto high=recipe::SourceMaterial{{255,64,0,255},3,255}.resolve();
     assert(high && (*high==model::Material{{255/128.f,0.5f,0,1},Blend::additive}));
-    auto plan=recipe::plan_mode17(*in,true);
+    auto plan=recipe::plan_wave(*in,true);
     assert(plan && plan->leading.paint && plan->middle.paint && plan->trailing.paint);
     assert(!plan->reset_first_wave && plan->publish_middle_alpha==83);
     const auto &a=plan->leading.waves[0];
@@ -197,7 +197,7 @@ static void cpu_test() {
     assert(plan->trailing.waves[0].actor.material.rgba[3]==40);
     auto group=recipe::Compiler::compile(*in,src);
     assert(group && group->surfaces.size()==4 && group->passes.size()==10 && group->images.size()==1);
-    for (const auto [start,n]: {std::pair{0u,1u},std::pair{4u,2u},std::pair{7u,3u}}) {
+    for (const auto &[start,n]: {std::pair{0u,1u},std::pair{4u,2u},std::pair{7u,3u}}) {
         assert(std::get<model::Clear>(group->passes[start]).target==n);
         const auto &p=std::get<model::HseDraw>(group->passes[start+1]);
         assert(p.target==n && p.pose->duration==10 && p.transform.origin.y16==2144*16);
@@ -224,16 +224,16 @@ static void cpu_test() {
     assert(!recipe::Compiler::compile(*in,src));
     put(input.effect,256,std::uint64_t{0x7500}); // bit 13 forces 128; bit 12 suppresses wrappers
     put(input.effect,44,std::int8_t{0});
-    in=read(); plan=recipe::plan_mode17(*in,true);
+    in=read(); plan=recipe::plan_wave(*in,true);
     assert(plan->reset_first_wave && plan->dispatcher_bracket && plan->publish_middle_alpha==128);
     assert(!plan->leading.paint && !plan->trailing.paint && plan->middle.waves[0].phase==0 && plan->middle.waves[0].amplitude==0);
     put(input.effect,44,std::int8_t{-1});
-    in=read(); plan=recipe::plan_mode17(*in,true);
+    in=read(); plan=recipe::plan_wave(*in,true);
     assert(!plan->reset_first_wave && plan->middle.waves[0].phase==17 && plan->middle.waves[0].amplitude==7);
-    plan=recipe::plan_mode17(*in,false);
+    plan=recipe::plan_wave(*in,false);
     assert(plan->middle.paint && plan->middle.waves.empty());
     put(input.actor,119,std::uint8_t{0}); put(input.effect,256,std::uint64_t{0x500});
-    in=read(); plan=recipe::plan_mode17(*in,true);
+    in=read(); plan=recipe::plan_wave(*in,true);
     assert(plan->publish_middle_alpha && *plan->publish_middle_alpha==0 && !plan->middle.paint);
     put(input.effect,44,std::int8_t{9}); assert(!read());
     put(input.effect,44,std::int8_t{8}); assert(read());
@@ -251,16 +251,12 @@ static void family_test() {
         const bool vertical=mode==4 || mode==19 || mode==20;
         const auto state=recipe::read_wave(input.effect,input.actor);
         assert(bool(state)==(horizontal || vertical));
-        assert(bool(recipe::read_horizontal_wave(input.effect,input.actor))==horizontal);
-        assert(bool(recipe::read_mode17(input.effect,input.actor))==(mode==17));
         if (!state) continue;
         assert(state->mode==mode && state->subtype==subtype);
         const auto plan=recipe::plan_wave(*state,true);
         const auto group=recipe::Compiler::compile(*state,src);
         assert(plan && group && group->passes.size()==10);
         assert(plan->leading.waves[0].axis==(vertical ? at1::effect_wave::Axis::vertical_bands : at1::effect_wave::Axis::horizontal_bands));
-        assert(bool(recipe::plan_horizontal_wave(*state,true))==horizontal);
-        assert(bool(recipe::plan_mode17(*state,true))==(mode==17));
         const auto draw=expanded_surface(std::get<model::SurfaceDraw>(group->passes[2]));
         assert(draw.sprites.size()==(vertical ? 128u : 32u));
         assert(draw.sprites[0].vertices[1].u16==(vertical ? 24 : 4104));
@@ -374,7 +370,6 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
             assert(bound.value && bound.value->input.mode==mode && bound.value->input.subtype==subtype);
             assert(std::memcmp(g_ram+owner,input.effect.data(),input.effect.size())==0);
             assert(std::memcmp(g_ram+actor,input.actor.data(),input.actor.size())==0);
-            if (mode!=17) assert(binding::bind_mode17(bind_cpu,{src.scene,src.scissor},session).refusal==binding::Refusal::mode17);
             auto wrong_axis=bind_cpu; wrong_axis.r[5].d[0]^=1;
             assert(binding::bind_wave(wrong_axis,{src.scene,src.scissor},session).refusal==binding::Refusal::call);
             compiled=std::move(bound.value->group);

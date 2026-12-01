@@ -3,8 +3,7 @@
 #include "hw.hpp"
 #include "vif.hpp"
 #include "vu_micro.hpp"
-#include "gs/gif.hpp"
-#include "gs/queue.hpp"
+#include "graphics_sync.hpp"
 #include "ps2/system.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
@@ -37,22 +36,6 @@ void intc_raise(unsigned irq) {
 namespace dmac {
 std::uint32_t read(std::uint32_t) { return 0; }
 void resume(int) {}
-}
-namespace gif {
-std::vector<std::uint8_t> delivered;
-std::vector<bool> masks;
-void set_path3_masked(bool value) { masks.push_back(value); }
-void transfer(int path, const std::uint8_t *bytes, std::uint32_t qwc) {
-    if (path != 2) throw std::runtime_error("unexpected GIF path");
-    delivered.insert(delivered.end(), bytes, bytes + 16 * qwc);
-}
-void scan_signals(int, const std::uint8_t *, std::uint32_t) {
-    throw std::runtime_error("unexpected scan-only transfer");
-}
-void transfer_native_capture(const std::uint8_t *, std::uint32_t,
-        const gs::at1_new_game_transition::ReadbackSlice &) {
-    throw std::runtime_error("unexpected screenshot transfer");
-}
 }
 }
 
@@ -252,25 +235,25 @@ void unpack_results() {
     }
 }
 
-void ingress() {
-    fresh(); gif::delivered.clear(); gif::masks.clear(); hw::interrupts = 0;
-    const std::array<unsigned, 8> stream{0x06008000, 0x50000001, 0x11111111,
-        0x22222222, 0x33333333, 0x44444444, 0x06000000, 0x87001234};
-    vif::transfer_words(1, stream.data(), 4);
-    vif::transfer_words(1, stream.data() + 4, unsigned(stream.size()) - 4);
-    check(gif::masks == std::vector<bool>{true, false}, "native ingress mask order");
-    check(gif::delivered.size() == 16 && !std::memcmp(gif::delivered.data(), stream.data() + 2, 16),
-          "native ingress changed DIRECT bytes");
-    check(vif::read(1, 0x30) == 0x1234 && hw::interrupts == 1, "native ingress lost MARK interrupt");
+void control() {
+    fresh(); graphics_sync::reset(); hw::interrupts = 0;
+    const std::array<unsigned, 4> stream{0x06008000, 0x87001234, 0x06000000, 0x07005678};
+    vif::transfer_words(1, stream.data(), 2);
+    check(graphics_sync::read(0x20)==2 && vif::read(1,0x30)==0x1234 && hw::interrupts==1,
+          "VIF1 lost EE mask or MARK interrupt");
+    vif::transfer_words(1, stream.data()+2, 2);
+    check(graphics_sync::read(0x20)==0 && vif::read(1,0x30)==0x5678,
+          "VIF1 controls did not remain in source order");
     for (unsigned command : {0x14000000u, 0x15000000u, 0x17000000u, 0x4a010000u,
-                             0x6c010000u, 0x7c010000u}) {
+                             0x6c010000u, 0x7c010000u, 0x50000000u, 0x51000001u}) {
         vif::reset();
-        const auto before = gif::delivered; const auto regs = vu::regs(); bool refused = false;
+        const auto regs = vu::regs(); bool refused = false;
         try { vif::transfer_words(1, &command, 1); }
         catch (const std::runtime_error &) { refused = true; }
-        check(refused && gif::delivered == before, "retired geometry command was consumed");
+        check(refused, "retired graphics command was consumed");
         check(!std::memcmp(&regs, &vu::regs(), sizeof regs), "retired graphics command executed on VU0");
     }
+
 }
 }
 
@@ -281,7 +264,7 @@ int main(int argc, char **argv) {
         else if (scenario == "branch") branches();
         else if (scenario == "replacement") replacement();
         else if (scenario == "unpack") unpack_results();
-        else if (scenario == "ingress") ingress();
+        else if (scenario == "control") control();
         else throw std::runtime_error("unknown scenario");
         std::cout << scenario << " PASS\n";
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }

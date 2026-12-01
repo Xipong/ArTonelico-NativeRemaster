@@ -2,18 +2,36 @@
 
 #include "ps2/cpu.hpp"
 #include "ps2/memory.hpp"
+#include "source_memory_revision.hpp"
 #include <array>
+#include <atomic>
 #include <cstring>
+#include <span>
+#include <unordered_set>
 
 namespace ps2::at1_tim2_transfer {
 
-enum class Source { deferred, texture_manager };
+inline constexpr std::uint64_t kNativeSourceBit=std::uint64_t{1}<<63;
 
-// One IMAGE tag owns at most 0x7fff quadwords. Its actual byte count is
-// checked against the active setup again at the transfer and render owners.
-inline bool valid_payload(unsigned bytes) {
-    return bytes && !(bytes&15u) && bytes<=0x7fffu*16;
-}
+// The authenticated descriptor is the source object's handle, independent of
+// render-side texture placement. A descriptor can be reused by the game:
+// this identifies the owner, never certifies unchanged bytes or their lifetime.
+// The render owner must retain the queued payload and publish a new immutable
+// image revision whenever its contents change.
+struct SourceIdentity {
+    std::uint64_t object{};
+    std::uint32_t part{}, bank{}; // image=0, palette=1; selected palette bank
+    bool operator==(const SourceIdentity &) const = default;
+    bool native() const { return (object&kNativeSourceBit)!=0; }
+    bool valid() const {
+        if (!object) return !part && !bank;
+        const bool owner=native() ? (object&~kNativeSourceBit)!=0 :
+            !(object&15u) && object<=kRamSize-320u;
+        return owner && part<=1u && bank<=0xffffu && (part || !bank);
+    }
+    explicit operator bool() const { return object != 0; }
+};
+
 inline unsigned transfer_bits(unsigned format) {
     switch (format) {
     case 0x00: return 32; // CT32
@@ -25,81 +43,76 @@ inline unsigned transfer_bits(unsigned format) {
     }
 }
 
-// Two normal STRs from the deferred retail TIM2 upload SDK. Keep each
-// completion and the incomplete PATH3 IMAGE visible at its original time.
-struct Setup {
-    std::uint64_t buf{}, rect{};
-    unsigned qwc{}, reserved{};
+// A source upload is an image value, not a graphics command. The receiver
+// copies pixels before returning; a guest pointer cannot retain a revision.
+struct Upload {
+    SourceIdentity source{};
+    std::uint32_t width{},height{},format{};
+    std::span<const std::uint8_t> pixels;
     bool valid() const {
-        if (reserved || (buf & ~0x3f3f3fff00000000ull) || (rect & ~0xfff00000fffull) ||
-            !valid_payload(qwc*16) || qwc>0x7fffu) return false;
-        const auto width=unsigned(rect&0xfffu),height=unsigned((rect>>32)&0xfffu);
-        const auto pitch=unsigned((buf>>48)&0x3fu)*64;
-        const auto bits=transfer_bits(unsigned(buf>>56));
-        return width && height && bits && pitch>=width &&
-            (std::uint64_t(width)*height*bits+127)/128==qwc;
-    }
-    auto wire() const {
-        const auto q=[](std::uint64_t lo,std::uint64_t hi) { Reg128 v{}; v.d[0]=lo; v.d[1]=hi; return v; };
-        return std::array{q(0x1000000000000004ull,0xe),q(buf,0x50),q(0,0x51),
-                          q(rect,0x52),q(0,0x53),q((2ull<<58)|0x8000u|qwc,0)};
+        const auto bits=transfer_bits(format);
+        const auto bytes=(std::uint64_t(width)*height*bits+7u)/8u;
+        return source && source.valid() && width && height && width<=4095 && height<=4095 &&
+            bits &&
+            bytes==pixels.size() && (!source.part || format==0 || format==1 || format==2 || format==0x0a);
     }
 };
-static_assert(sizeof(Setup)==24);
+using Submit=bool (*)(Cpu &,unsigned,const Upload &);
+inline std::atomic<Submit> submit{};
 
-struct Owner {
-    Setup setup;
-    unsigned descriptor_packet{}, pixels{};
-    bool header_sent{};
-};
-inline thread_local Owner *active;
-
-class Scope {
-    Owner owner_{};
-    bool armed_{};
-public:
-    Scope(const Cpu &c,bool palette,Source source=Source::deferred) {
-        if (active) return;
-        const auto ram=[](unsigned address) {return ram_address::offset(address);};
-        const auto in_ram=[](unsigned at,unsigned bytes) {
-            return at && !(at&15u) && bytes<=kRamSize && at<=kRamSize-bytes;
-        };
-        const auto desc=ram(c.r[16].w[0]),header=ram(c.r[4].w[0]),pixels=ram(c.r[5].w[0]);
-        const bool manager=source==Source::texture_manager;
-        if (!in_ram(desc,320) || header!=desc+(palette ? 208u : 112u) || ld16(desc+82)!=1) return;
-        const auto count=unsigned(ld64(header+80)&0x7fffu);
-        const Setup setup{ld64(header+16),ld64(header+48),count};
-        const auto format=ld16(desc+(palette ? 10u : 8u));
-        if (!setup.valid() || setup.buf>>56!=format || !in_ram(pixels,count*16)) return;
-        if (!palette && (unsigned(setup.rect&0xfffu)!=ld16(desc+22) ||
-                         unsigned((setup.rect>>32)&0xfffu)!=ld16(desc+24))) return;
-        // CLUT uploads carry color samples, not indexed image samples.
-        if (palette && format!=0 && format!=1 && format!=2 && format!=0x0a) return;
-        std::uint64_t expected_pixels=ram(ld32(desc+(palette ? 100u : 96u)));
-        if (manager) {
-            constexpr unsigned descriptors=0xadeae0,stride=320;
-            const auto texture=c.r[palette ? 18 : 17].w[0];
-            if (texture>(kRamSize-descriptors-stride)/stride || desc!=descriptors+texture*stride ||
-                c.r[31].w[0]!=(palette ? 0x10cf14u : 0x10cd58u) ||
-                ld32(desc+(palette ? 4u : 0u))!=((setup.buf>>32)&0x3fff)) return;
-            // The authenticated manager delay slot has already applied its
-            // selected CLUT bank stride to a1. Preserve that exact selection.
-            if (palette) {
-                const auto bank_bytes=c.r[14].w[0];
-                if (bank_bytes<count*16 || (bank_bytes&15u)) return;
-                expected_pixels+=std::uint64_t(ld16(desc+304))*bank_bytes;
-            }
-        }
-        if (expected_pixels!=pixels) return;
-        const auto expected=setup.wire();
-        if (std::memcmp(PS2_RAM+header,expected.data(),sizeof expected)) return;
-        owner_={setup,header,pixels};
-        active=&owner_;
-        armed_=true;
+struct SourceHash {
+    std::size_t operator()(const SourceIdentity &source) const noexcept {
+        auto value=source.object ^ (std::uint64_t(source.part)<<32) ^ source.bank;
+        value^=value>>30;value*=0xbf58476d1ce4e5b9ull;
+        value^=value>>27;value*=0x94d049bb133111ebull;
+        return std::size_t(value^(value>>31));
     }
-    ~Scope() { if (armed_) active=nullptr; }
-    Scope(const Scope &)=delete;
-    Scope &operator=(const Scope &)=delete;
 };
-
+inline std::atomic<std::uint64_t> publication_epoch{1};
+// GPU initialization can revoke all resources on another thread. Only the
+// epoch crosses that boundary; the producer remains the sole cache writer.
+inline void reset_publications() noexcept {
+    auto epoch=publication_epoch.load(std::memory_order_relaxed);
+    while(epoch && !publication_epoch.compare_exchange_weak(epoch,epoch+1,
+        std::memory_order_release,std::memory_order_relaxed)) {}
 }
+// This producer cache records successful native publications, never physical
+// placement. Reads allocate nothing and do not examine the source pixels.
+// RAM replacement discards the cache, so the next real consumer republishes
+// its restored source. Previously queued consumers retain immutable payloads.
+inline auto &publications() {
+    static std::unordered_set<SourceIdentity,SourceHash> values;
+    static const void *ram{};
+    static std::uint64_t generation{},renderer_epoch{};
+    const auto epoch=publication_epoch.load(std::memory_order_acquire);
+    if(ram!=PS2_RAM || generation!=source_memory_revision::ram_generation || renderer_epoch!=epoch) {
+        values.clear();ram=PS2_RAM;generation=source_memory_revision::ram_generation;
+        renderer_epoch=epoch;
+    }
+    return values;
+}
+inline bool published(SourceIdentity source) {
+    return source_memory_revision::ram_generation && publication_epoch.load(std::memory_order_acquire) &&
+        publications().contains(source);
+}
+inline bool publish(Cpu &c,unsigned display,const Upload &value) {
+    const auto consume=submit.load(std::memory_order_acquire);
+    const auto epoch=publication_epoch.load(std::memory_order_acquire);
+    if(!value.valid() || !consume || !consume(c,display,value))return false;
+    auto &values=publications();
+    if(source_memory_revision::ram_generation && epoch && epoch==publication_epoch.load(std::memory_order_acquire))
+        values.insert(value.source);
+    return true;
+}
+inline void invalidate(std::uint64_t object,unsigned part=2) {
+    auto &values=publications();
+    std::erase_if(values,[=](const auto &source) {
+        return (!object || source.object==object) && (part>1 || source.part==part);
+    });
+}
+// Retire every image/palette bank for an authored descriptor. Zero is the
+// texture-manager table reset. Already recorded consumers retain their leases.
+using Retire=void (*)(Cpu &,std::uint64_t);
+inline std::atomic<Retire> retire{};
+
+} // namespace ps2::at1_tim2_transfer

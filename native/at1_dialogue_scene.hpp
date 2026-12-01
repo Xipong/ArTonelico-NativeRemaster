@@ -76,10 +76,8 @@ struct Receipt {
 };
 enum class Edge : std::uint32_t { begin, finish, cancel };
 using Source = std::uint64_t (*)();
-using PrefixReady = bool (*)();
 using Enqueue = bool (*)(Edge, const Ticket &);
 inline std::atomic<Source> source_now{};
-inline std::atomic<PrefixReady> prefix_ready{};
 inline std::atomic<Enqueue> enqueue{};
 namespace producer {
 struct Scope {
@@ -96,7 +94,7 @@ struct PortraitWriter {
 inline thread_local std::array<PortraitWriter,2> portraits;
 }
 
-// EE thread. Both markers travel by value on the original GIF command lane.
+// EE thread. Both markers travel by value on the ordered native render queue.
 inline void begin(std::uint32_t slot, std::uint32_t stack, std::uint32_t context, Placement placement,
                   bool actor_tip=false,int body_dx=0,int tip_dx=0,PortraitLink portrait={}) {
     const auto source=source_now.load(std::memory_order_acquire);

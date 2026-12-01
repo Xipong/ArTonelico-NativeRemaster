@@ -1,0 +1,36 @@
+"""Retail encounter atlas identity and indexed color decoding."""
+import os
+from pathlib import Path
+import struct
+import sys
+import pytest
+ROOT=Path(__file__).resolve().parents[2]
+sys.path.insert(0,str(ROOT/'tools'))
+from instrument_widescreen_units import elf_binding
+from artonelico_resources import read_elf_index, read_fp_index, decompress_lzr
+from compare_battle_typography import decode_linear_indexed
+
+
+def test_retail_encounter_atlas_binding():
+    private=Path(os.environ.get('AT1_PRIVATE_ROOT') or ROOT.parents[1]/'builds/ArTonelicoNative/private')
+    elf=Path(os.environ.get('AT1_ELF') or private/'game-data/retail-2f0a3fe2-components/boot.elf')
+    rpk=elf.parent/'assets/RPK.BIN'
+    if not elf.is_file() or not rpk.is_file():
+        pytest.skip('requires authenticated retail AT1_ELF and adjacent assets/RPK.BIN')
+    elf_binding(elf)
+    retail=elf.read_bytes()
+    # Independent source lookup through original indexes, not our C++ loader
+    # offset, a texture handle, or matching the dimensions of another atlas.
+    roots = read_elf_index(retail, rpk.stat().st_size)
+    root, = [r for r in roots if r.name=='fpack/map.fp']
+    member = read_fp_index(retail, 0x3febd0-0xff000, 8, root.size)[3]
+    assert member.name=='res/TIM/map/AT_ENCOUNT.tm2.lzr'
+    assert struct.unpack_from('<III',retail,0x40f284-0xff000)==(24,0x636301,0x94b7c8)
+    assert retail[0x94b7c8-0xff000:].startswith(member.name.removesuffix('.lzr').encode()+b'\0')
+    with rpk.open('rb') as source:
+        source.seek(root.offset+member.offset)
+        mat = decompress_lzr(source.read(member.size),maximum_size=33856)
+    rgba,w,h = decode_linear_indexed(mat)
+    assert (w,h)==(256,128)
+    assert len(rgba)==w*h*4
+    assert any(rgba[3::4]), 'retail encounter atlas is entirely transparent'

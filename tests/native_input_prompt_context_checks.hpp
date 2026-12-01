@@ -45,17 +45,17 @@ void native_input_prompt_context_checks(Cpu &c) {
         };
         auto draw=[&](unsigned id){
             prepare(id);c.r[4].d[0]=packet_context;c.r[5].d[0]=context;c.r[6].d[0]=object_address;c.r[7].d[0]=consumed;c.r[8].d[0]=0;
+            native_prompt_capture::spans.clear();
             auto before=ip::counters().replacements;call_native(c,0x133128);
             if(ip::counters().replacements!=before+1)throw std::runtime_error(std::string("additional certified prompt kept old sprite: ")+row.name+" id="+std::to_string(id)+" layouts="+std::to_string(ip::counters().layouts)+" refused="+std::to_string(ip::counters().refused)+" advance="+std::to_string(ld32(context+16))+" consumed="+std::to_string(ld32(consumed))+" packet="+std::to_string(ld32(packet_context)-packets)+" token="+std::to_string(ld32(context+36)));
             check(ld32(context+16)==336 && ld32(context+48)==7 && ld32(context+52)==2 && ld32(consumed)==4,"additional prompt extent/count/consume drift");
             check(ld64(0xa7a778)==0x1234567887654321ull,"prompt native color restoration drift");
-            auto bytes=ld32(packet_context)-packets;check(bytes>16 && bytes<8192,"context packet bound");
-            auto tag=ld64(packets);check(((tag>>58)&3)==1 && (tag>>60)==4 && ld64(packets+8)==0x5510 && ld64(packets+16)==0x146,"context packet not original native REGLIST seam");
-            for(unsigned i=0;i<(tag&0x7fff);++i){
-                check(ld64(packets+24+32*i)==0x80ffffffull,"context alpha changed");
-                check((ld64(packets+32+32*i)>>32)==0x11223344 && (ld64(packets+40+32*i)>>32)==0x11223344,"context Z changed");
+            check(!native_prompt_capture::spans.empty(),"context native rectangles missing");
+            for(const auto &span:native_prompt_capture::spans){
+                check(span[3]==0x80ffffffu && span[7]==0x80ffffffu,"context alpha changed");
+                check(span[2]==0x11223344 && span[6]==0x11223344,"context Z changed");
             }
-            return std::vector<unsigned char>(g_ram+packets,g_ram+packets+bytes);
+            return native_prompt_capture::spans;
         };
         auto leaf=[&](unsigned id){
             prepare(id);c.r[17].w[0]=context;c.r[20].w[0]=object_address;c.r[23].w[0]=ld32(0x58dfc8+id*4);c.r[22].w[0]=packet_context;
@@ -106,11 +106,10 @@ void native_input_prompt_context_checks(Cpu &c) {
             st8(row.source,byte);st32(row.producer,word);
         }
         st32(object_address,row.source);
-        // A full queue still uses the original bounded native flush continuation.
+        // A source draw remains ordered even with an exhausted guest bank.
         begin();leaf(ids.front());st32(packet_context+48,511);
-        check(ip::observe(c,0x133400) && c.pc==0x10694c,"new context bypassed real packet flush");
-        st32(packet_context+48,0);st32(packet_context,packets+8192);st32(packet_context+4,packets+8192);c.r[2].d[0]=0;
-        check(ip::observe(c,0x133400) && c.pc==0x13342c && ld32(packet_context)>packets+8192,"new context flush continuation did not restore registers");
+        native_prompt_capture::spans.clear();
+        check(ip::observe(c,0x133400) && c.pc==0x13342c && !native_prompt_capture::spans.empty(),"new context native publication missing");
         c.r[29].w[0]+=336;end();
         check(std::equal(geometry.begin(),geometry.end(),g_ram+object_address+48) && std::equal(original.begin(),original.end(),g_ram+row.source),"new context altered native geometry/source");
         // Only the two newly admitted help/settings sources are in the approved
@@ -125,6 +124,6 @@ void native_input_prompt_context_checks(Cpu &c) {
             draw_pointer=target->pointer;draw_bytes=target->target;draw(1);end();ui::observe(c,0x1324fc);
             check(ld32(object_address)==row.source,"additional translated source not restored");ui::state.mode=Mode::observe_only;
         }
-        std::cout<<"PROMPT_CONTEXT "<<row.name<<" native_measure_draw=PASS supported_actions="<<ids.size()<<" keyboard_remap_PS_Xbox=PASS unknown_refusals=PASS native_selection_fallback=PASS controlled_flush=PASS translated_scope="<<(target!=ui::state.targets.end()?"PASS":"not_in_catalog")<<"\n";
+        std::cout<<"PROMPT_CONTEXT "<<row.name<<" native_measure_draw=PASS supported_actions="<<ids.size()<<" keyboard_remap_PS_Xbox=PASS unknown_refusals=PASS native_selection_identity=PASS ordered_draw=PASS translated_scope="<<(target!=ui::state.targets.end()?"PASS":"not_in_catalog")<<"\n";
     }
 }

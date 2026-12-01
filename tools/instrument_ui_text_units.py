@@ -432,23 +432,13 @@ def system_widget_prefix(binding):
 
 
 
-MENU_DRAW = '''    { const int native = ps2::at1_ui_text::draw_menu_label(c, at1_main_labels, at1_system_labels, at1_item_names, at1_label_pairs);
-      if (native == 2) return;
-      if (native == 1) {
-        c.r[4].d[0] = c.r[23].d[0];
-        c.r[31].d[0] = 0x0013233Cu;
-        if (depth < kMaxDepth) unit_0001(c, 259u, depth + 1u);
-        else { c.pc = 0x0010694Cu; return; }
-        if (c.pc != 0x0013233Cu) [[unlikely]] return;
-        goto L_0013233C;
-      }
-    }
+MENU_DRAW = '''    if (ps2::at1_ui_text::draw_menu_label(c, at1_main_labels, at1_system_labels, at1_item_names, at1_label_pairs) == 2) return;
 '''
 
 DIALOGUE_DECLARATIONS = '''namespace ps2::at1_ui_text {
 bool begin_dialogue(Cpu &, std::span<const MenuCodepoint>);
 bool dialogue_glyph(Cpu &);
-int finish_dialogue(Cpu &, bool, std::span<const MenuCodepoint>);
+int finish_dialogue(Cpu &, std::span<const MenuCodepoint>);
 }
 '''
 DIALOGUE_EDITS = {
@@ -458,23 +448,8 @@ DIALOGUE_EDITS = {
         ('    c.budget -= 7;\n',
          '    if (ps2::at1_ui_text::begin_dialogue(c, at1_label_pairs)) goto L_001323A8;\n'),
     'L_00131F64:\n': ('L_00131F64:\n', '    if (ps2::at1_ui_text::dialogue_glyph(c)) return;\n'),
-    'L_001324D4:\n': ('L_001324D4:\n', '''    { const int native = ps2::at1_ui_text::finish_dialogue(c, false, at1_label_pairs);
-      if (native == 2) goto L_001324FC;
-      if (native == 1) {
-        c.r[4].d[0] = c.r[17].d[0];
-        c.r[31].d[0] = 0x001324E0u;
-        if (depth < kMaxDepth) unit_0001(c, 259u, depth + 1u);
-        else { c.pc = 0x0010694Cu; return; }
-        if (c.pc != 0x001324E0u) [[unlikely]] return;
-        goto L_001324E0;
-      }
-    }
-'''),
-    'L_001324E0:\n': ('L_001324E0:\n',
-        '''    { const int native = ps2::at1_ui_text::finish_dialogue(c, true, at1_label_pairs);
-      if (native == 2) goto L_001324FC;
-    }
-'''),
+    'L_001324D4:\n': ('L_001324D4:\n',
+        '    if (ps2::at1_ui_text::finish_dialogue(c, at1_label_pairs) == 2) goto L_001324FC;\n'),
 }
 DIALOGUE_AOT = (
     ('000C', 0x131f64, 0x13233c, '6d875af2df94b0fc2a88905e245a3196ad7c8dd8a068719b0baa8d007be8484f'),
@@ -498,13 +473,10 @@ def validate_dialogue_draw(sources, image):
         if observed != digest and (lo != 0x13e7bc or observed != DIALOGUE_DESKTOP_AOT_SHA):
             raise ValueError(f'native dialogue owner AOT drift at {lo:08X}')
     source = sources['unit_000C.cpp']
-    table = re.search(r'const std::uint16_t entries_000C\[4096\] = \{(.*?)\n\};', source, re.S)
-    values = [int(value) for value in re.findall(r'\d+', table.group(1))] if table else []
-    if (len(values) != 4096 or values[(0x1324e0-0x130000)//4] != 193 or
-            source.count('case 193u: goto L_001324E0;') != 1 or
-            any(image.u32(site) != (0x0c000000 | target >> 2)
-                for site, target in ((0x13e8b8, 0x13233c), (0x13e9b8, 0x13e7bc)))):
-        raise ValueError('native dialogue caller/flush continuation drift')
+    if any(image.u32(site) != (0x0c000000 | target >> 2)
+           for site,target in ((0x13e8b8,0x13233c),(0x13e9b8,0x13e7bc))):
+        raise ValueError('native dialogue caller drift')
+
 
 
 def instrument_dialogue_draw(source):
@@ -707,7 +679,7 @@ def validate_menu_draw(source):
     table = re.search(r'const std::uint16_t entries_000C\[4096\] = \{(.*?)\n\};', source, re.S)
     values = [int(value) for value in re.findall(r'\d+', table.group(1))] if table else []
     if len(values)!=4096 or values[(0x13233c-0x130000)//4]!=182 or source.count('case 182u: goto L_0013233C;')!=1:
-        raise ValueError('native menu flush/resume dispatch drift')
+        raise ValueError('native menu entry dispatch drift')
 
 
 def inverse_menu_draw(source, prefix):
@@ -720,7 +692,7 @@ PAGE_BODY_NAMES = frozenset((
     'system_initializer', 'system_update', 'system_draw', 'system_wrapper',
     'selector_initializer', 'selector_reset', 'selector_dimensions', 'selector_cells',
     'selector_update', 'selector_runtime', 'widget_runtime', 'widget_attach', 'text_widget_constructor', 'text_widget_case',
-    'widget_list_draw', 'packet_flush', 'widget_pixel_wrapper', 'glyph_packet',
+    'widget_list_draw', 'widget_pixel_wrapper', 'glyph_packet',
 ))
 
 
@@ -813,7 +785,6 @@ def system_page_binding(profile, image):
         'rows_offset': info['selector_offset'] + row_offset,
         'flags_offset': info['selector_offset'] + flags_offset,
         'input': input_address, 'widgets': widgets['widgets'], 'widget_bytes': widgets['widget_bytes'],
-        'native_list_resume': int(spans['widget_list_draw']['begin'], 16) + 13 * 4,
         'native_list_caller': int(spans['widget_pixel_wrapper']['begin'], 16) + 7 * 4,
         'fade': (operand('text_widget_constructor', 21, 15, 0, 15) << 16) +
                 operand('text_widget_constructor', 22, 36, 15, 15, True),
@@ -878,10 +849,18 @@ def page_selector_original(source):
 
 
 def page_glyph_original(source):
-    """Recover the exact pinned pre-wide unit, preserving wide output untouched."""
+    """Authenticate the exact predecessor while recovering its wide glyph body."""
     import instrument_widescreen_units as wide
 
     name = 'unit_000C.cpp'
+    # The mandatory menu stage retires the unrelated backdrop IMAGE author in
+    # this same unit. Pin that complete predecessor too; neither arbitrary
+    # includes nor changes outside the glyph body may bypass authentication.
+    backdrop_include = '#include "at1_backdrop_source.hpp"\n'
+    expected = wide.COMPOSITION_UNITS[name]
+    if source.startswith(backdrop_include):
+        source = source[len(backdrop_include):]
+        expected = '1c29cbdc3e9abfe2804f52cbe6a96d3f9034f3d9d711d5fccfbb59bd656e90cb'
     try:
         source = wide.floor_camera_original(source, name)
     except ValueError as error:
@@ -909,7 +888,7 @@ def page_glyph_original(source):
         if raw.count(new) != 1:
             raise ValueError(f'System glyph wide fallback seam drift {pc:08X}')
         raw = raw.replace(new, old, 1)
-    if sha(raw.encode()) != wide.COMPOSITION_UNITS[name]:
+    if sha(raw.encode()) != expected:
         raise ValueError('System glyph complete predecessor unit drift')
     return raw
 
@@ -928,16 +907,15 @@ def validate_page_aot(profile, sources):
     source=sources.get('unit_0008.cpp','');begin='L_00120CEC:\n';end='L_00120F24:\n'
     if source.count(begin)!=1 or source.count(end)!=1 or sha(source[source.index(begin):source.index(end)].encode())!='5f0e675a1f0d95ce149cbeb023b3aed96c5d9222102ea6764d134fde17c0ca10':
         raise ValueError('System meter source boundary drift 0008:120cec')
-    # Native flush/resume uses existing direct AOT entries. A body pin alone
-    # does not authenticate the separate generated dispatch table.
-    for unit, pc, entry in (('0001', 0x10694c, 259), ('0005', 0x1163e4, 137)):
+    # Authenticate the real list entry independently of its source body.
+    for unit, pc, entry in (('0005', 0x1163e4, 137),):
         source = sources.get(f'unit_{unit}.cpp', '')
         marker = f'case {entry}u: goto L_{pc:08X};'
         table = re.search(r'const std::uint16_t entries_' + unit + r'\[4096\] = \{(.*?)\n\};', source, re.S)
         values = [int(value) for value in re.findall(r'\d+', table.group(1))] if table else []
         base = 0x100000 + int(unit, 16) * 0x4000
         if source.count(marker) != 1 or len(values) != 4096 or values[(pc - base) // 4] != entry:
-            raise ValueError('System native UI flush/resume AOT dispatch drift')
+            raise ValueError('System native UI list AOT dispatch drift')
     spans = {s['name']: s for s in profile.menu_evidence['source_spans']}
     originals = {}
     for name, pin in profile.menu_evidence['system_menu']['pc_page']['bodies'].items():
@@ -1018,26 +996,10 @@ def instrument_page(source, profile):
     return page_mouse_reads(source.replace(original, original.replace('c.pc = t;', release + 'c.pc = t;'), 1))
 
 
-ACTOR_TEXT_INCLUDE='#include "at1_text_overlay.hpp"\n'
-ACTOR_LIST_BEGIN='    ps2::at1_text::observe(c, 0x001163E4u);\n'
-ACTOR_LIST_END='    ps2::at1_text::observe(c, 0x001163F4u);\n'
-
-
 def native_list_insertion():
-    # Existing real label is a resumable generated entry; keep the original
-    # saved caller and epilogue. No synthetic PC-only redirection or host overlay.
-    return ACTOR_LIST_BEGIN + '''    c.r[4].d[0] = c.r[19].d[0]; // 1163E4 argument, including a restored native flush
-    { const int native = ps2::at1_system_menu::draw_native_list(c, at1_system_page_binding);
-      if (native == 2) goto L_00116404;
-      if (native == 1) {
-        c.r[4].d[0] = c.r[19].d[0];
-        c.r[31].sd[0] = static_cast<std::int32_t>(0x001163E4u);
-        if (depth < kMaxDepth) unit_0001(c, 259u, depth + 1u);
-        else { c.pc = 0x0010694Cu; return; }
-        if (c.pc != 0x001163E4u) [[unlikely]] return;
-        goto L_001163E4;
-      }
-    }
+    # The ordered native UI queue occupies this list slot directly.
+    return '''    if (ps2::at1_system_menu::draw_native_list(c, at1_system_page_binding) == 2)
+        goto L_00116404;
 ''' + battle_number_list_insertion()
 
 
@@ -1045,10 +1007,8 @@ BATTLE_NUMBER_INCLUDE = '#include "at1_battle_numbers_source.hpp"\n'
 
 # Native HP/MP/Burst replaces whole list groups before any formatter or GIF
 # packet is authored. Pin the live callers and every bypassed state-writing
-# helper, including the existing flush/return boundary, to that contract.
+# helper and the existing return boundary to that contract.
 BATTLE_NUMBER_AOT = (
-    ('0001', 0x10694c, 0x106a0c, '05ed51bdc2c573ae2f01b4d99d0262984b61fde7269e15463cc82df4512761be'),
-    ('0003', 0x10d908, 0x10d980, '58e2d605f08407940fd839b182f3bc7863dd4ffcc5e4dc47296976190d9a863d'),
     ('0003', 0x10e6b8, 0x10e79c, '9a5eded765be97928f5e943edfc47b747e82aa820e166686977e58c4d8625288'),
     ('0003', 0x10ecdc, 0x10ed04, '8d41ab5ce309031b069a9e27307d19ecbb29a12cffca6b9767fac0d5bc7c029d'),
     ('0004', 0x112afc, 0x112b9c, 'af6a706c442fcc22f2b06d1aa58f75748595c3d848ad7061da9597b767661c82'),
@@ -1112,13 +1072,13 @@ def validate_battle_numbers(sources, image):
     for address, size, digest in BATTLE_NUMBER_DATA:
         if sha(image.read(address, size)) != digest:
             raise ValueError(f'battle number source data drift {address:08X}')
-    for unit, pc, entry in (('0001', 0x10694c, 259), ('0005', 0x1163e4, 137)):
+    for unit, pc, entry in (('0005', 0x1163e4, 137),):
         source = original[f'unit_{unit}.cpp']
         table = re.search(r'const std::uint16_t entries_' + unit + r'\[4096\] = \{(.*?)\n\};', source, re.S)
         values = [int(value) for value in re.findall(r'\d+', table.group(1))] if table else []
         if (len(values) != 4096 or values[(pc & 0x3fff) >> 2] != entry or
                 source.count(f'case {entry}u: goto L_{pc:08X};') != 1):
-            raise ValueError('battle number flush/list resume dispatch drift')
+            raise ValueError('battle number list entry dispatch drift')
 
 
 def battle_number_list_insertion():
@@ -1126,14 +1086,6 @@ def battle_number_list_insertion():
       if (native >= 2) {
         set32(c.r[16], c.r[16].w[0] + (native-1)*48u);
         goto L_001163F4;
-      }
-      if (native == 1) {
-        c.r[4].d[0] = c.r[19].d[0];
-        c.r[31].sd[0] = static_cast<std::int32_t>(0x001163E4u);
-        if (depth < kMaxDepth) unit_0001(c, 259u, depth + 1u);
-        else { c.pc = 0x0010694Cu; return; }
-        if (c.pc != 0x001163E4u) [[unlikely]] return;
-        goto L_001163E4;
       }
     }
 '''
@@ -1161,14 +1113,14 @@ def native_list_original(source):
         raw=raw.replace(HELP_INCLUDE,'',1).replace(HELP_LABEL+HELP_MEASURE,HELP_LABEL,1)
     if raw.count('#include "units.hpp"\n'+BATTLE_NUMBER_INCLUDE)!=1:
         raise ValueError('battle number native-list include drift')
-    include = '#include "units.hpp"\n'+BATTLE_NUMBER_INCLUDE+ACTOR_TEXT_INCLUDE
+    include = '#include "units.hpp"\n'+BATTLE_NUMBER_INCLUDE
     if raw.count(include)!=1:
         raise ValueError('dialogue actor list include drift')
     raw=raw.replace(include,'#include "units.hpp"\n',1)
     for label,insertion in (('L_00114A04:',root_sprite_insertion()),
                             ('L_001147C8:',root_arrow_insertion()),
                             ('L_00114F18:',root_meter_insertion()),
-                            ('L_001163E4:',native_list_insertion()),('L_001163F4:',ACTOR_LIST_END)):
+                            ('L_001163E4:',native_list_insertion())):
         wrapped=label+'\n'+insertion
         if raw.count(wrapped)!=1: raise ValueError('native-list inverse seam drift')
         raw=raw.replace(wrapped,label+'\n',1)
@@ -1181,12 +1133,8 @@ def instrument_native_list(source, *, help_layout=True):
     import instrument_widescreen_units as wide
     if source.count('#include "units.hpp"\n')!=1 or BATTLE_NUMBER_INCLUDE in source:
         raise ValueError('battle number native-list include boundary drift')
-    source=source.replace('#include "units.hpp"\n','#include "units.hpp"\n'+BATTLE_NUMBER_INCLUDE+ACTOR_TEXT_INCLUDE,1)
+    source=source.replace('#include "units.hpp"\n','#include "units.hpp"\n'+BATTLE_NUMBER_INCLUDE,1)
     label = 'L_001163E4:\n'
-    actor_return='L_001163F4:\n    set32(c.r[16], c.r[16].w[0] + 48u);\n'
-    if source.count(actor_return)!=1:
-        raise ValueError('dialogue actor list return drift')
-    source=source.replace(actor_return,actor_return.replace('    set32',ACTOR_LIST_END+'    set32',1),1)
     if source.count(label) != 1:
         raise ValueError('System native UI list seam drift')
     begin,end='L_001147E8:\n','L_00114A28:\n'
@@ -1205,7 +1153,8 @@ def instrument_native_list(source, *, help_layout=True):
             old=f'    st64((c.r[13].w[0] + {offset}u), c.r[14].d[0]);\n'
             wrapped=wide.observed_store(old, 'ps2::at1_widescreen::session().panel_xyz(c.r[17].w[0], c.r[14].d[0])')
             scoped=wrapped.replace('panel_xyz(c.r[17]', 'panel_xyz(c, c.r[17]')
-            stamped=wide.hud_value_store(old,'party_panel_xyz(c, c.r[17].w[0], c.r[14].d[0])',13,offset)
+            stamped=wide.hud_value_store(old,'party_panel_xyz(c, c.r[17].w[0], c.r[14].d[0])',13,offset,
+                                         pc=0x1149ac if offset==48 else 0x114a00)
             # The wide producer may attach a party receipt after the final XYZ.
             # Invert the exact attached pair for authentication, not for output.
             if offset==64:
@@ -1229,7 +1178,8 @@ def instrument_native_list(source, *, help_layout=True):
             old=f'    st64((c.r[12].w[0] + {offset}u), c.r[14].d[0]);\n'
             wrapped=wide.observed_store(old, 'ps2::at1_widescreen::session().panel_xyz(c.r[17].w[0], c.r[14].d[0])')
             scoped=wrapped.replace('panel_xyz(c.r[17]', 'panel_xyz(c, c.r[17]')
-            stamped=wide.hud_value_store(old,'party_panel_xyz(c, c.r[17].w[0], c.r[14].d[0])',12,offset)
+            stamped=wide.hud_value_store(old,'party_panel_xyz(c, c.r[17].w[0], c.r[14].d[0])',12,offset,
+                                         pc=0x114e98 if offset==48 else 0x114f14)
             if offset==64:
                 body=body.replace(stamped+wide.BATTLE_SPRITE_STORES[0x114f14],stamped,1)
             if sum(body.count(v) for v in (wrapped,scoped,stamped))!=1:raise ValueError('System meter wide producer drift')
@@ -1398,29 +1348,6 @@ def instrument(folder, output, elf, binding, *, profile=None):
                 raise ValueError('dialogue anchor source drift')
             actor=actor.replace(label,label+f'    ps2::at1_text::observe(c, 0x{pc:08X}u);\n',1)
         transformed[actor_unit]=actor.encode()
-    # The actor prefix uses the original resumable 1401E0 entry, followed
-    # immediately by the original pointer-before-draw observer.
-    prefix_unit='unit_0010.cpp'
-    prefix_source=transformed[prefix_unit].decode()
-    head=('L_001401E0:\n'
-          '    if (ps2::at1_text::observe(c, 0x001401E0u)) return;\n')
-    if 'ps2::at1_desktop_pointer::session().finish_balloon' in actor:
-        table=re.search(r'const std::uint16_t entries_0010\[4096\] = \{(.*?)\n\};',prefix_source,re.S)
-        entries=[int(v) for v in re.findall(r'\d+',table.group(1))] if table else []
-        if (prefix_source.count(head+'    ps2::at1_desktop_pointer::session().before_draw(')!=1 or
-                len(entries)!=4096 or entries[(0x1401e0&0x3fff)>>2]!=34 or
-                prefix_source.count('case 34u: goto L_001401E0;')!=1 or image.u32(0x1401e0)!=0x02c0202d):
-            raise ValueError('native dialogue prefix entry/return drift')
-        prefix="""    if (ps2::at1_text::take_dialogue_prefix(c)) {
-        c.r[4].d[0] = c.r[22].d[0];
-        c.r[31].d[0] = 0x001401E0u;
-        if (depth < kMaxDepth) unit_0001(c, 259u, depth + 1u);
-        else { c.pc = 0x0010694Cu; return; }
-        if (c.pc != 0x001401E0u) [[unlikely]] return;
-        goto L_001401E0;
-    }
-"""
-        transformed[prefix_unit]=prefix_source.replace(head,head+prefix,1).encode()
     project = Path(__file__).resolve().parents[1]
     receipt = {'format': 'at1-ui-unit-output-v1', 'input': binding,
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
@@ -1432,7 +1359,7 @@ def instrument(folder, output, elf, binding, *, profile=None):
                'text_layout': {'unit': 'unit_000C.cpp', 'entry': '00132D70',
                                'continuation': '00132E24', 'aot_sha256': LAYOUT_AOT_SHA},
                'battle_numbers': {'unit': 'unit_0005.cpp', 'entry': '001163E4',
-                                  'continuation': '001163F4', 'flush': '0010694C',
+                                  'continuation': '001163F4',
                                   'bodies': {f'{u}:{lo:08X}-{hi:08X}': digest
                                              for u, lo, hi, digest in BATTLE_NUMBER_AOT},
                                   'data': {f'{lo:08X}+{size}': digest
@@ -1440,7 +1367,7 @@ def instrument(folder, output, elf, binding, *, profile=None):
                'menu_text': {'binding_sha256': sha(menu_prefix.encode()), 'unit': 'unit_000C.cpp',
                              'entry': '0013233C', 'return': '00117640'},
                'dialogue_text': {'unit': 'unit_000C.cpp', 'entry': '0013233C',
-                                 'return': '0013E8C0', 'flush_resume': '001324E0',
+                                 'return': '0013E8C0',
                                  'bodies': {f'{u}:{lo:08X}-{hi:08X}': digest
                                             for u, lo, hi, digest in DIALOGUE_AOT}},
                'recipe_message': {'unit': recipe_unit, 'capture': '00314514', 'retire': '00314544',

@@ -1034,27 +1034,19 @@ RootTarget root_display_target(RootTarget source, bool wide, float x_scale=::at1
     source.bounds64={x(r[0]),4*r[1],x(r[2]),4*r[3]};
     return source;
 }
-void capture_root_packet(const PageBinding &,unsigned slot,std::uint32_t packet,RootTarget target) {
-    const std::uint8_t *bytes=nullptr;
-    if(read<std::uint32_t>(root_draw.context)!=packet+80)return;
-    if(span(packet,80))bytes=PS2_RAM+packet;
-    else if(packet>=kScratchpadBase && packet-kScratchpadBase<=kScratchpadSize-80)bytes=scratch_bytes(packet-kScratchpadBase,80);
-    if(!bytes)return;
-    const auto word=[&](unsigned off){return ps2::load<std::uint64_t>(bytes+off);};
-    // Exact original sprite packet, not cached widget dimensions or a guessed
-    // selection rectangle. Alpha must be fully visible. These are unchanged
-    // source coordinates; meter admission and insets happen before display mapping.
-    if(word(0)!=0x8400000000008001ull || word(8)!=0xf5353160ull || word(16)!=342 ||
-       ((word(32)>>24)&255)!=128 || !word(24))return;
-    const auto a=word(48),z=word(64);
-    const int x0=int(a&65535)-1728*16,y0=int((a>>16)&65535)-1824*16;
-    const int x1=int(z&65535)-1728*16,y1=int((z>>16)&65535)-1824*16;
+void capture_root_source(unsigned slot,const screen_source::Draw &draw,RootTarget target) {
+    if(draw.count!=2 || draw.topology!=scene_source::WorldTopology::rectangle ||
+       !draw.textured || !draw.blend || !draw.fixed_uv || !draw.texture ||
+       (draw.vertices[0].rgba>>24)!=128)return;
+    const auto &a=draw.vertices[0],&z=draw.vertices[1];
+    const int x0=int(a.x)-1728*16,y0=int(a.y)-1824*16;
+    const int x1=int(z.x)-1728*16,y1=int(z.y)-1824*16;
     if(x0<0 || y0<0 || x1<=x0 || y1<=y0 || x1>640*16 || y1>448*16)return;
-    target.shown=true;target.bounds16={x0,y0,x1,y1};target.tex0=word(24);
-    root_draw.snapshot.original[unsigned(slot)]=target;root_draw.slot=-1;
+    target.shown=true;target.bounds16={x0,y0,x1,y1};target.tex0=draw.texture.tex0;
+    root_draw.snapshot.original[slot]=target;root_draw.slot=-1;
 }
 }
-void observe_root_sprite(Cpu &c,const PageBinding &b) {
+void observe_root_sprite(Cpu &c,const PageBinding &b,const screen_source::Draw &draw) {
     const auto slot=root_draw.slot;const auto &p=root_draw.snapshot;
     if(slot<0 || slot>=18 || !p.owner || p.frame!=ps2::frame_count()+1 || g_watch_on ||
        c.r[29].d[0]+2320!=root_draw.stack || c.r[16].d[0]!=root_draw.context ||
@@ -1064,23 +1056,23 @@ void observe_root_sprite(Cpu &c,const PageBinding &b) {
     RootTarget target;if(!root_source(p.header,b,unsigned(slot),target))return;
     const auto sprite=read<std::uint32_t>(root_draw.widget);
     if(c.r[17].d[0]!=sprite || !read<std::uint16_t>(sprite+10) || !read<std::uint16_t>(sprite+12))return;
-    if(c.r[13].d[0]!=c.r[13].w[0])return;
-    capture_root_packet(b,unsigned(slot),c.r[13].w[0],target);
+    capture_root_source(unsigned(slot),draw,target);
 }
-void observe_root_arrow(Cpu &c,const PageBinding &b) {
+void observe_root_arrow(Cpu &c,const PageBinding &b,const screen_source::Draw &draw) {
     const auto slot=root_draw.slot;const auto &p=root_draw.snapshot;
     if(slot<6 || slot>=18 || !(slot&1) || !p.owner || p.frame!=ps2::frame_count()+1 || g_watch_on ||
-       c.r[29].d[0]+2256!=root_draw.stack || c.r[28].d[0]!=b.global_pointer ||
+       c.r[29].d[0]+2400!=root_draw.stack || c.r[28].d[0]!=b.global_pointer ||
        header(p.owner,b)!=p.header || read<std::uint32_t>(p.header+12)!=1 ||
        read<std::uint32_t>(p.owner)!=p.header+root_offset || !span(root_draw.context,104) ||
-       read<std::int32_t>(root_draw.context+100)<0 || c.r[31].d[0]!=0x1147c8 ||
-       !span(c.r[29].w[0],32) || read<std::uint64_t>(c.r[29].w[0]+16)!=0x1167ec)return;
+       read<std::int32_t>(root_draw.context+100)<0 || !span(c.r[29].w[0],176) ||
+       read<std::uint64_t>(c.r[29].w[0]+88)!=0x11477c || read<std::uint64_t>(c.r[29].w[0]+128)!=0x1147c8 ||
+       read<std::uint64_t>(c.r[29].w[0]+160)!=0x1167ec)return;
     RootTarget target;if(!root_source(p.header,b,unsigned(slot),target))return;
-    if(c.r[16].d[0]!=read<std::uint32_t>(root_draw.widget) || c.r[13].d[0]!=c.r[13].w[0])return;
-    capture_root_packet(b,unsigned(slot),c.r[13].w[0],target);
+    if(read<std::uint64_t>(c.r[29].w[0]+16)!=read<std::uint32_t>(root_draw.widget))return;
+    capture_root_source(unsigned(slot),draw,target);
 }
 
-void observe_root_meter(Cpu &c,const PageBinding &b) {
+void observe_root_meter(Cpu &c,const PageBinding &b,const screen_source::Draw &draw) {
     const auto slot=root_draw.slot;const auto &p=root_draw.snapshot;
     // Only the central emitted packet from the actual nine-slice background.
     // The other eight slices, arbitrary scaled sprites and fill widths are not
@@ -1093,8 +1085,8 @@ void observe_root_meter(Cpu &c,const PageBinding &b) {
        read<std::uint64_t>(c.r[29].w[0]+328)!=0x11715c ||
        !span(root_draw.context,104) || read<std::int32_t>(root_draw.context+100)<0)return;
     RootTarget target;if(!root_source(p.header,b,unsigned(slot),target))return;
-    if(c.r[17].d[0]!=read<std::uint32_t>(root_draw.widget)+80 || c.r[12].d[0]!=c.r[12].w[0])return;
-    capture_root_packet(b,unsigned(slot),c.r[12].w[0],target);
+    if(c.r[17].d[0]!=read<std::uint32_t>(root_draw.widget)+80)return;
+    capture_root_source(unsigned(slot),draw,target);
     auto &out=root_draw.snapshot.original[slot];if(!out.shown)return;
     const auto *layout=b.root_meter_layout.data()+4*(slot-18);
     // Admit only the fully open source size; animated scale is intentionally
@@ -1127,13 +1119,6 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         const auto trace_owner = list >= list_offset + b.owner_bytes ? list - list_offset - b.owner_bytes : 0;
         const auto trace_h = trace_owner ? header(trace_owner, b) : 0;
         if(trace_h && pointer_draw.owner==trace_owner) pointer_pending_draw=false;
-        // Our extra original DMA flush is a real call and clobbers a0. On a
-        // refused post-flush draw, restore the argument that 1163e4 originally
-        // received. The durable RA and original saved caller authenticate it.
-        if (trace_h && c.r[31].d[0] == b.native_list_resume &&
-            c.r[29].d[0] == sp && !(sp & 15u) && span(sp, 48) &&
-            read<std::uint64_t>(sp + 32) == b.native_list_caller)
-            c.r[4].d[0] = c.r[19].d[0];
         if (!trace || (seen & (1u << reason))) return 0;
         if (trace_h && read<std::uint32_t>(trace_h + 12) == 2 &&
             read<std::uint32_t>(trace_owner) == trace_h+child_offset) {
@@ -1143,31 +1128,21 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
                 (unsigned long long)c.r[28].d[0], (unsigned long long)c.r[16].d[0],
                 (unsigned long long)c.r[29].d[0], (unsigned long long)c.r[19].d[0],
                 (long long)c.r[18].sd[0], (long long)c.r[17].sd[0], (unsigned long long)c.r[31].d[0]);
-            if (span(context, 104)) std::fprintf(stderr, " buffers=%08x,%08x count=%u suppress=%d",
-                read<std::uint32_t>(context), read<std::uint32_t>(context + 4),
-                read<std::uint32_t>(context + 48), read<std::int32_t>(context + 100));
+            if (span(context, 104)) std::fprintf(stderr, " suppress=%d",read<std::int32_t>(context+100));
             std::fprintf(stderr, "\n");
         }
         return 0;
     };
-    if (!ui::available() || g_watch_on || c.budget < 0 || !b.native_list_resume || !b.native_list_caller ||
+    if (g_watch_on || c.budget < 0 || !b.native_list_caller ||
         c.r[28].d[0] != b.global_pointer || c.r[16].d[0] != c.r[16].w[0]) return refuse(0);
-    // The context itself is ordinary RAM, but the retail 1068c0/1069d0
-    // producer selects packet buffers 70000000/70002000 from gp-32408.
-    // They are EE scratchpad, not MMIO or RAM aliases. Keep the real 10694c
-    // flush (including its SPR DMA source flag); never dereference them as RAM.
-    const auto packet_pointer = [](std::uint32_t address) {
-        return span(address, 0) ||
-            (address >= kScratchpadBase && address - kScratchpadBase < kScratchpadSize);
-    };
     if (c.r[19].d[0] != context || (context & 15u) || !span(context, 104) ||
-        read<std::int32_t>(context + 100) < 0 || read<std::uint32_t>(context + 48) >= 512 ||
-        !packet_pointer(read<std::uint32_t>(context)) || !packet_pointer(read<std::uint32_t>(context + 4))) return refuse(1);
+        read<std::int32_t>(context + 100) < 0) return refuse(1);
     if (list < list_offset + b.owner_bytes || c.r[29].d[0] != sp || (sp & 15u) || !span(sp, 48) ||
         read<std::uint64_t>(sp + 32) != b.native_list_caller) return refuse(2);
     const auto owner = list - list_offset - b.owner_bytes, h = header(owner, b);
     if (!h || read<std::uint32_t>(h + 12) != (is_root?1u:2u) || read<std::uint32_t>(owner) != h+(is_root?root_offset:child_offset) ||
         read<std::uint64_t>(h + 16) != view().epoch || !span(b.fade, 1)) return refuse(3);
+    if (!ui::available()) throw std::runtime_error("owned native System renderer is unavailable");
     const auto fx = c.r[18].sd[0], fy = c.r[17].sd[0];
     if (fx % 16 || fy % 16 || fx < 1728 * 16 || fy < 1824 * 16 ||
         fx > (1728 + 1616) * 16 || fy > (1824 + 1780) * 16) return refuse(4);
@@ -1254,7 +1229,6 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
             if (wide_child) {
                 const auto plate=child_plate(i-1,true);
                 box=plate_box(plate,origin_x,origin_y,true,x_scale);
-                pointer.source_bounds[i-1]=plate_box(plate,origin_x,origin_y,false,x_scale);
             }
             else {
                 const auto left=canvas.x*24+ui::origin24(quads[first]);
@@ -1272,7 +1246,6 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
             if (child_chrome_at(h,arrow_slot,left,true) && child_chrome_at(h,arrow_slot+1,right,true)) {
                 pointer.arrow_row=selected;
                 pointer.arrows={plate_box(left,origin_x,origin_y,true,x_scale),plate_box(right,origin_x,origin_y,true,x_scale)};
-                pointer.source_arrows={plate_box(left,origin_x,origin_y,false,x_scale),plate_box(right,origin_x,origin_y,false,x_scale)};
             }
         }
     }
@@ -1285,16 +1258,15 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     // Keep original source coordinates in both canonical writes and native
     // submission. The native scene alone applies the display aspect.
     if (!ui::valid(canvas)) return refuse(10);
-    // Caller-saved RA is a durable continuation marker. The real list saved its
-    // original caller before this hook; no native pending pointer survives yield.
-    if (c.r[31].d[0] != b.native_list_resume) return 1;
     const auto submit = ui::submitter.load();
-    if (!submit || !submit(canvas)) { pointer_pending_draw=false;return refuse(11); }
+    if (!submit || !submit(canvas)) {
+        pointer_pending_draw=false;
+        throw std::runtime_error("owned native System text submission refused");
+    }
     const bool same=pointer_draw.controls==pointer.controls && pointer_draw.packs==pointer.packs && pointer_draw.packs_available==pointer.packs_available && pointer_draw.controls_page==pointer.controls_page && pointer_draw.key_capture==pointer.key_capture && pointer_draw.advanced==pointer.advanced && pointer_draw.audio_levels==pointer.audio_levels && pointer_draw.audio==pointer.audio && pointer_draw.walls_available==pointer.walls_available && pointer_draw.soundtrack_available==pointer.soundtrack_available &&
         pointer_draw.root==pointer.root && pointer_draw.owner==pointer.owner && pointer_draw.epoch==pointer.epoch &&
         pointer_draw.viewport==pointer.viewport && pointer_draw.wide==pointer.wide &&
         pointer_draw.bounds==pointer.bounds && pointer_draw.arrows==pointer.arrows && pointer_draw.arrow_row==pointer.arrow_row &&
-        pointer_draw.source_bounds==pointer.source_bounds && pointer_draw.source_arrows==pointer.source_arrows &&
         pointer_draw.text==pointer.text && pointer_draw.original==pointer.original;
     if (!same) {
         if (pointer_serial==UINT64_MAX) { pointer_reset();return 2; }
@@ -1395,16 +1367,9 @@ bool pointer_collect(std::uint64_t frame,std::uint64_t viewport,PointerSnapshot 
     const bool valid=pointer_pending_draw && pointer_draw.frame==frame && pointer_draw.viewport==viewport && pointer_matches(pointer_draw);
     pointer_pending_draw=false;if(valid)out=pointer_draw;return valid;
 }
-bool pointer_present(const PointerSnapshot &p,std::uint64_t surface,bool source_classic) {
-    if(!surface || !pointer_matches(p) || (source_classic && (!p.wide || p.root)))return false;
+bool pointer_present(const PointerSnapshot &p,std::uint64_t surface) {
+    if(!surface || !pointer_matches(p))return false;
     pointer_shown=p;pointer_surface=surface;
-    if(source_classic) {
-        // A classic fallback painted the unchanged authored child geometry.
-        // Select the captured source edges; arbitrary projected fixed96
-        // edges need not have an exact inverse and the live chart may differ.
-        pointer_shown.bounds=p.source_bounds;
-        pointer_shown.arrows=p.source_arrows;
-    }
     navigation_owner={p.owner,p.header,p.root?1u:2u,p.epoch,p.viewport,p.wide,p.advanced,p.audio,p.audio_levels,p.controls,p.packs,p.packs_available,p.controls_page,p.key_capture};
     navigation_renew(p.owner,p.header,pointer_binding,true);return true;
 }

@@ -138,7 +138,7 @@ struct Scope {
 };
 
 // Render owner only. Defer host samples until exit so logging cannot delay a
-// wake, deadline, or native submit. The key is a GS present marker, not an ACK.
+// wake, deadline, or native submit. The key is a source present marker, not an ACK.
 enum class WindowDecision : unsigned { hidden, unavailable, no_work, capped, rejected, submitted, deferred, pending };
 class WindowPresentTrace {
     struct Sample {

@@ -4,30 +4,9 @@
 #include "native_afail_wgpu.cpp"
 #include "ps2/at1_tail_trace.hpp"
 
-namespace { unsigned color_copies{}, depth_copies{}, direct_passes{};
-std::uint64_t color_pixels{},depth_pixels{}; }
-extern "C" void __real_at1HalEncoderCopyTextureToTexture(At1HalEncoder,const At1HalTexelCopyTextureInfo *,
-    const At1HalTexelCopyTextureInfo *,const At1HalExtent3D *);
-extern "C" void __wrap_at1HalEncoderCopyTextureToTexture(At1HalEncoder e,const At1HalTexelCopyTextureInfo *a,
-    const At1HalTexelCopyTextureInfo *b,const At1HalExtent3D *n) {
-    const auto pixels=std::uint64_t(n->width)*n->height;
-    if (a->texture==planes[0]) { ++color_copies; color_pixels+=pixels; }
-    if (a->texture==planes[1]) { ++depth_copies; depth_pixels+=pixels; }
-    __real_at1HalEncoderCopyTextureToTexture(e,a,b,n);
-}
-extern "C" At1HalComputePass __real_at1HalEncoderBeginComputePass(At1HalEncoder,const At1HalComputePassDescriptor *);
-extern "C" At1HalComputePass __wrap_at1HalEncoderBeginComputePass(At1HalEncoder e,const At1HalComputePassDescriptor *d) {
-    if (d && d->label.data) {
-        const auto label=d->label.length==AT1_HAL_STRLEN ? std::string_view(d->label.data) :
-            std::string_view(d->label.data,d->label.length);
-        if (label=="native field direct resolve") ++direct_passes;
-    }
-    return __real_at1HalEncoderBeginComputePass(e,d);
-}
-
-namespace ps2::gs::gpu {
+namespace ps2::renderer::gpu {
 namespace {
-constexpr unsigned n=24, initial_raw_z=64, atlas_index=0x8b;
+constexpr unsigned n=24, initial_raw_z=64, atlas_index=0x8b,atlas_color=0x808e471fu;
 constexpr float grid_z=initial_raw_z/16777216.f;
 constexpr float authored_z=std::bit_cast<float>(std::bit_cast<unsigned>(grid_z)+1);
 struct Ink { unsigned r,g,b,a,z; };
@@ -36,35 +15,12 @@ Ink ink(unsigned i) {
     return {128,i%2 ? 78u : 128u,i%2 ? 120u : 64u,alpha[i%8],(i%5==3 ? 58u : 64u+i%4)};
 }
 
-void push(State &s,std::array<Vertex,3> &v,unsigned at,bool descriptor) {
-    ++g_setup_generation;
-    draw(s,v.data(),v.size());
-    auto &b=g_batch;
-    need(b.prims.size()==kPrimWords && b.setups.size()==kSetupWords,"expected one field triangle");
-    if (descriptor) need(b.setups[0]==0xea5e && (b.setups[7]==0x05044215u || b.setups[7]==0x06044215u) &&
-        b.setups[3]==1 && b.setups[6]==0x3a && b.setups[4]==0 && b.setups[8]==64 && b.setups[23]==0xffff,
-        "fixture diverged from observed 8504 descriptor");
-    hw::scene_position(at);
-    hw::scene_batch({b.prims.data(),1,b.setups.data(),1,b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm,
-        b.zte,b.zwrite,b.minx,b.miny,b.maxx,b.maxy,nullptr,0,1},false);
-    reset_batch();
-}
-
-void run_field(const char *output,std::string_view route,bool depth_alias,bool sparse,bool varied) {
-    build_tables();
+void run_field(const char *output,std::string_view route,bool sparse,bool varied) {
     need(init(Mode::primary) && g_scale==1 && g_pc_scene,"headless field initialization");
     hw::scene_extent(w,h,w,h);
-    constexpr unsigned page_bytes=8192;
-    std::array<unsigned,2*page_bytes/4> rgba{};
-    std::array<unsigned,kClutEntries> palette{};
-    for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x)
-        rgba[address32(0,1,x,y)/4]=background(x,y);
-    palette[atlas_index]=0x808e471fu;
-    at1HalQueueWriteBuffer(g_queue,g_clut,std::uint64_t(g_clut_slot)*sizeof(palette),palette.data(),sizeof(palette));
-    at1HalQueueWriteBuffer(g_queue,g_vram,0,rgba.data(),sizeof(rgba));
-    hw::source_memory_written();
+    seed_native_planes(PSMCT24,PSMZ16S,[](unsigned){return initial_raw_z;});
     auto state0=state(0,PSMCT24);
-    state0.ctx[0].zbuf=0x0a000000u | z_page;
+    state0.ctx[0].zbuf=0x0a000000u;
     state0.ctx[0].test=0x30000u;
     state0.prim=3;
     std::array<Vertex,3> seed{};
@@ -72,9 +28,7 @@ void run_field(const char *output,std::string_view route,bool depth_alias,bool s
     seed[1].x=56*16; seed[1].y=32*16;
     seed[2].x=48*16; seed[2].y=36*16;
     for (auto &p:seed) {p.z=initial_raw_z;p.q=1;p.a=128;}
-    capture_targets=true;
-    push(state0,seed,0,false);
-    capture_targets=false;
+    queue_vertices(state0,seed,0);
     const auto target=hw::scene_attachment();
     need(target.generation && target.depth,"field target opened");
     hw::scene_position(1);
@@ -94,11 +48,22 @@ void run_field(const char *output,std::string_view route,bool depth_alias,bool s
     draw_state.texa=1u<<15;
     draw_state.fogcol=0x005f9182u;
     auto &c=draw_state.ctx[0];
-    c.tex0=(depth_alias ? z_page*32u : 0u) | (1ull<<14) | (std::uint64_t(PSMT8H)<<20) |
+    c.tex0=(1ull<<14) | (std::uint64_t(PSMT8H)<<20) |
         (1ull<<26) | (1ull<<30) | (1ull<<34);
     c.tex1=1u<<5;
     c.alpha=0x44u | (128ull<<32);
     c.test=0x50000u | (1u<<12) | (64u<<4) | (5u<<1) | 1u;
+    constexpr std::uint64_t image_id=at1_tim2_transfer::kNativeSourceBit|0xf51001u;
+    constexpr std::uint64_t palette_id=at1_tim2_transfer::kNativeSourceBit|0xf51002u;
+    const std::array<std::uint8_t,4> indices{atlas_index,atlas_index,atlas_index,atlas_index};
+    std::array<std::uint32_t,256> entries{};entries[atlas_index]=atlas_color;
+    publish_image({{image_id,0,0},2,2,PSMT8H,indices});
+    publish_image({{palette_id,0,0},256,1,PSMCT32,
+        {reinterpret_cast<const std::uint8_t *>(entries.data()),sizeof entries}});
+    const scene_source::PaletteSource palette{{palette_id,0,0},0,256,0,0,scene_source::PaletteSource::Order::linear};
+    std::array<unsigned,kSetupWords> setup{};make_setup(draw_state,draw_state.prim,setup.data());
+    const auto image=bind_native_image(setup.data(),nullptr,{image_id,0,0},palette);
+    need(bool(image),"field owns indexed image and palette");
     const auto aref=[varied](unsigned i) {
         constexpr unsigned refs[]{0,64,255,96,128,170,0,255};
         return varied ? refs[i%8] : 64u;
@@ -120,7 +85,7 @@ void run_field(const char *output,std::string_view route,bool depth_alias,bool s
             }
             // Distinct timeline frontiers produce the independent serial
             // control. Co-located frontiers can combine exact shared edges.
-            push(draw_state,v,route=="serial" ? i+2 : 2,false);
+            queue_vertices(draw_state,v,route=="serial" ? i+2 : 2);
         }
     } else for (unsigned i=0;i<n;++i) {
         c.clamp=i&1 ? 6 : 5;
@@ -135,35 +100,26 @@ void run_field(const char *output,std::string_view route,bool depth_alias,bool s
             v[j].z=s.z+(j==1 ? 16 : 0); v[j].u=v[j].v=8; v[j].q=1;
             v[j].r=s.r; v[j].g=s.g; v[j].b=s.b; v[j].a=s.a; v[j].f=255;
         }
-        push(draw_state,v,2,!varied);
+        queue_vertices(draw_state,v,2,textured(i)?image:owned_image::TextureLease{});
     }
     hw::scene_prepare(nullptr);
     ps2::tail_trace::source_frame=1;
     auto enc=at1HalBeginEncoding(g_device,nullptr);
     need(!hw::scene_encode(enc,1,nullptr,nullptr),"unexpected seed compute pass");
-    color_copies=depth_copies=draw_calls=render_passes=0;
-    color_pixels=depth_pixels=0;
     need(!hw::scene_encode(enc,~0u,nullptr,nullptr),"unexpected field compute pass");
     constexpr std::size_t bytes=w*h*sizeof(unsigned);
-    auto buf=make_buffer(bytes*planes.size(),At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
-    for (unsigned i=0;i<planes.size();++i) {
-        auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; from.texture=planes[i];
-        if (i==2) from.aspect=At1HalTextureAspect_DepthOnly;
-        auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT; to.buffer=buf; to.layout={bytes*i,w*4,h};
-        const At1HalExtent3D size{w,h,1};
-        at1HalEncoderCopyTextureToBuffer(enc,&from,&to,&size);
-    }
+    auto buf=make_buffer(bytes*plane_count,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
+    copy_native_planes(enc,buf);
     const auto commands=at1HalEncoderFinish(enc,nullptr);
     at1HalSubmit(g_queue,1,&commands); hw::scene_submitted();
     at1HalCommandBufferRelease(commands); at1HalEncoderRelease(enc);
     std::array<unsigned,3*w*h> actual{};
     need(read_replay_buffer(buf,sizeof actual,actual.data()),"field three-plane readback");
     at1HalBufferRelease(buf);
-    for (auto tex:planes) at1HalTextureRelease(tex);
     if (sparse) {
         need(actual[5*w+5]!=background(5,5) && actual[5*w+45]!=background(45,5) &&
              actual[5*w+33]==background(33,5),"sparse draw coverage");
-    } else if (!depth_alias) {
+    } else {
         for (auto x:{2u,8u,17u}) {
             constexpr unsigned y=5;
             unsigned color=background(x,y),z=initial_raw_z;
@@ -178,7 +134,7 @@ void run_field(const char *output,std::string_view route,bool depth_alias,bool s
                 const unsigned mul[]{s.r,s.g,s.b};
                 for (unsigned c=0;c<3;++c) {
                     const auto shift=c*8;
-                    const int texel=(palette[atlas_index]>>shift)&255u;
+                    const int texel=(atlas_color>>shift)&255u;
                     const int src=textured(i) ? (((texel*int(mul[c]))>>7)*255)>>8 : int(mul[c]);
                     const int dst=(color>>shift)&255u;
                     const auto out=std::clamp(dst+(((src-dst)*int(s.a))>>7),0,255);
@@ -197,16 +153,15 @@ void run_field(const char *output,std::string_view route,bool depth_alias,bool s
     std::ofstream file(output,std::ios::binary);
     file.write(reinterpret_cast<const char *>(actual.data()),sizeof actual); file.close();
     need(bool(file),"field A/B output");
-    std::cout<<"PASS field "<<(sparse ? "sparse disjoint snapshot frontier" :
-                               depth_alias ? "Z16S dependency fallback" : varied ? "variable AREF and source shading" : "CT24 high-byte alias")<<": RGB="<<color_copies<<" Z="<<depth_copies
-             <<" render="<<render_passes<<" draws="<<draw_calls<<" direct-compute="<<direct_passes<<'\n';
+    std::cout<<"PASS native field "<<(sparse ? "sparse disjoint snapshot frontier" :
+        varied ? "variable AREF and source shading" : "owned indexed source")
+        <<": RGBA8, R32Uint and Depth32Float output; route="<<route<<'\n';
 }
 }
 }
 
 int main(int argc,char **argv) try {
-    if (argc!=4) throw std::runtime_error("usage: native-field OUTPUT serial|snapshot|direct rgb-alias|depth-alias|sparse|varied");
-    ps2::gs::gpu::run_field(argv[1],argv[2],std::string_view(argv[3])=="depth-alias",
-                            std::string_view(argv[3])=="sparse",std::string_view(argv[3])=="varied");
+    if (argc!=4) throw std::runtime_error("usage: native-field OUTPUT serial|snapshot|direct textured|sparse|varied");
+    ps2::renderer::gpu::run_field(argv[1],argv[2],std::string_view(argv[3])=="sparse",std::string_view(argv[3])=="varied");
     return 0;
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }

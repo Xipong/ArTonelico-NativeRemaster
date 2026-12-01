@@ -1,5 +1,6 @@
 """Fresh exact-retail composition and a bounded CPU event-readiness witness."""
 from __future__ import annotations
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import importlib
 import json
@@ -80,7 +81,7 @@ def composed():
                for mode, _ in build.NATIVE_TRANSFORMS}
     stems = ('at1_text', 'at1_ui_text', 'at1_system_menu', 'at1_name_text', 'at1_input_prompts', 'at1_story_controls',
              'at1_texture_labels', 'at1_font', 'at1_fastboot', 'at1_widescreen', 'at1_pointer', 'at1_crafting_pointer',
-             'at1_dialogue_pointer', 'at1_deferred_enter', 'at1_desktop_pointer', 'at1_recipe_pointer', 'at1_battle_pointer', 'at1_native_')
+             'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer', 'at1_battle_pointer', 'at1_native_')
     bound = [Path(module.__file__) for module in modules.values()] + [
         p for p in (ROOT/'native').glob('*') if p.name.startswith(stems)]
     before = {str(p.relative_to(ROOT)): sha(p) for p in bound if p.is_file()}
@@ -292,44 +293,40 @@ def test_composed_event_readiness_reaches_guest_continuations(composed, tmp_path
     print(result.stdout, end='')
 
 
-def composed_action_slice(source, name, begin, end):
-    """Compile the complete retained AOT blocks; every foreign edge traps."""
-    body = source[source.index(f'L_{begin:08X}:\n'):source.index(f'L_{end:08X}:\n')]
-    labels = set(re.findall(r'^L_([0-9A-F]{8}):', body, re.M))
-    dispatch = ''.join(f'case 0x{pc}u: goto L_{pc};' for pc in sorted(labels))
-    targets = set(re.findall(r'goto L_([0-9A-F]{8});', body)) - labels
-    traps = ''.join(f'L_{pc}: throw std::runtime_error("omitted action branch {pc}");\n'
-                    for pc in sorted(targets))
-    return (f'void {name}(Cpu &c,unsigned pc,unsigned depth=0){{switch(pc){{' + dispatch +
-            'default:throw std::runtime_error("omitted action entry");}\n' + body +
-            f'c.pc=0x{end:08X}u;return;\n' + traps + '}\n')
+def test_final_composition_uses_native_source_publications(composed):
+    _, receipts, stages, report = composed
+    from instrument_screen_units import module_sources
+    final=stages['screen']
+    assert receipts['screen']['module_sources']==module_sources(ROOT)
+    screen=(final/'unit_0005.cpp').read_text()
+    writer=screen[screen.index('L_001147E8:'):screen.index('L_00114A28:')]
+    assert 'submit_screen(c,draw)' in writer
+    assert 'at1_texture_labels::draw_source(c,at1_texture_label_binding,draw)' in writer
+    assert '10694C' not in writer and 'st64((c.r[13]' not in writer
+    report['native_publication_stage']={'status':'PASS','receipt':receipts['screen']['format']}
 
 
-def test_final_composition_delivers_draws_and_finishes_flushes(composed, tmp_path):
+def test_complete_final_screen_units_compile_against_native_runtime(composed):
     _, _, stages, report = composed
-    code = []
-    for version, root in (('original', stages['raw']), ('current', stages['texture_label'])):
-        for unit, name, begin, end in (('0001', 'flush', 0x10694c, 0x106a0c),
-                                        ('0010', 'dialogue', 0x1401e0, 0x1401ec)):
-            code.append(composed_action_slice((root/f'unit_{unit}.cpp').read_text(),
-                                              f'{version}_{name}', begin, end))
-    source = tmp_path/'composed-actions.cpp'
-    source.write_text((ROOT/'tests/composed_callback_actions.cpp').read_text().replace(
-        '// COMPOSED_ACTION_BODIES', '\n'.join(code)))
-    binary = tmp_path/'composed-actions'
-    subprocess.run([*shlex.split(os.environ.get('CXX', 'clang++')), '-std=c++20', '-O1',
-                    '-Wall', '-Wextra', '-Werror', '-Wno-unused-label',
-                    '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-                    '-I'+str(ROOT/'upstream/runtime/runtime/include'), str(source), '-o', str(binary)],
-                   check=True, timeout=90)
-    result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30,
-                            env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})
-    assert result.returncode == 0, result.stdout + result.stderr
-    report['composed_actions'] = {'scope': ('final production AOT; actual guest instructions and continuations; '
-                                           'controlled native draw, HSE lifetime and SDK boundaries'),
-                                  'result': result.stdout.strip()}
-    report['status'] = 'PASS'
-    print(result.stdout, end='')
+    final = stages['screen']
+    units = sorted(final.glob('unit_*.cpp'))
+    assert len(units) == 177, 'complete retail translation must retain all registered units'
+    assert {path.name for path in units} == {path.name for path in stages['raw'].glob('unit_*.cpp')}
+    command = [*shlex.split(os.environ.get('CXX', 'clang++')), '-std=c++20', '-mavx2',
+               '-ffp-contract=off', '-Wno-attributes', '-fsyntax-only',
+               '-I'+str(ROOT/'native'), '-I'+str(ROOT/'upstream/runtime/runtime/include'),
+               '-I'+str(ROOT/'upstream/runtime/engine/include'), '-I'+str(final)]
+
+    def compile_unit(path):
+        result = subprocess.run([*command, str(path)], capture_output=True, text=True, timeout=120)
+        return path.name, result.returncode, result.stdout+result.stderr
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(compile_unit, units))
+    failures = {name: output for name, code, output in results if code}
+    report['final_screen_cpp'] = {'status': 'FAIL' if failures else 'PASS',
+                                  'units': len(units), 'command': command, 'failures': failures}
+    assert not failures, json.dumps(failures, indent=2)
 
 
 def test_fmv_stage_authenticates_and_preserves_the_complete_production_unit(composed):
@@ -344,20 +341,17 @@ def test_fmv_stage_authenticates_and_preserves_the_complete_production_unit(comp
     assert receipts['fmv']['input']['elf']['sha256'] == report['elf_sha256']
     assert (stages['texture_label']/fmv.RECEIPT_NAME).read_bytes() == (stages['fmv']/fmv.RECEIPT_NAME).read_bytes()
 
-    # Undo only the three authenticated labels and the bounded DMA call scope. The
-    # complete predecessor (including fastboot, model visibility and the legacy
-    # movie_packet observer at the original GIF submission) must be unchanged.
-    stripped = fmv_source.removeprefix('#include "at1_fmv_hooks.hpp"\n')
-    for pc, hook, word in (('0014D514', 'arm', '0C04D46B'), ('0014D554', 'ready', '0C041A53'),
-                           ('0014D598', 'finish', '0C060B84')):
-        assert receipts['fmv']['input']['elf']['words'][pc] == word
-        label = f'L_{pc}:\n'
-        call = f'    ps2::gs::at1_fmv::{hook}(c);\n'
-        stripped = stripped.replace(label + call, label, 1)
-    leaf = 'unit_000D(c, 131u, depth + 1u);'
-    scoped = '{ ps2::gs::at1_fmv::RollDmaScope source(c); ' + leaf + ' }'
-    assert stripped.replace(scoped, leaf, 1) == prior
-    assert model.inverse(final, unit) == fmv_source
+    # The replacement's runtime behavior is exercised against the original
+    # author by test_native_movie_images. Here the delivery boundary binds the
+    # actual transformed candidate and preserves later source composition.
+    for pc,(_,word) in fmv.SITES.items():
+        assert receipts['fmv']['input']['elf']['words'][f'{pc:08X}'] == f'{word:08X}'
+    # Resource composition also owns the HiP plugin setup in this unit. Replay
+    # that complete authenticated source transform before comparing the FMV
+    # predecessor; model inversion must preserve the native HiP owner.
+    hip = modules['resource'].hip_textures
+    expected = hip.instrument_unit(fmv_source, unit, Path(report['elf']).read_bytes())
+    assert model.inverse(final, unit) == expected
     from native_header_delivery import check_resource_header
     for name in ('at1_fmv_hooks.hpp', 'at1_fmv_frame.hpp', 'at1_fmv_subtitles.hpp'):
         check_resource_header(name)
@@ -553,7 +547,7 @@ def test_scene_sprite_preserves_the_authenticated_battle_observer(composed):
     observer = '    ps2::at1_battle_pointer::notify(c, ps2::at1_battle_pointer::Seam::body_drawn);\n'
     for bad in (predecessor.replace(observer, '', 1),
                 predecessor.replace(observer, observer+observer, 1),
-                predecessor.replace(observer, observer.replace('body_drawn', 'primitive_drawn'), 1),
+                predecessor.replace(observer, observer.replace('body_drawn', 'actor_reset'), 1),
                 predecessor+'// foreign battle predecessor edit\n',
                 predecessor.replace(battle.INCLUDE, '', 1)):
         assert bad != predecessor
@@ -572,11 +566,16 @@ def test_page_glyph_pins_authenticate_wide_predecessor_without_rewriting_output(
     sources = {path.name: path.read_text() for path in stages['raw'].glob('unit_*.cpp')}
     name = 'unit_000C.cpp'
     predecessor = (stages['fastboot']/name).read_text()
+    native_backdrop = {unit: (stages['fastboot']/unit).read_bytes()
+                       for unit in (name, 'unit_000D.cpp')}
+    modules['menu_keyboard'].retire_backdrop_transfers(native_backdrop)
+    backdrop_include = '#include "at1_backdrop_source.hpp"\n'
+    native_predecessor = native_backdrop[name].decode().removeprefix(backdrop_include)
     for stage in ('raw', 'text', 'fastboot', 'widescreen', 'recipe_pointer', 'battle_pointer'):
         source = (stages[stage]/name).read_text()
         ui.validate_page_aot(profile, {**sources, name: source})
         if stage in ('widescreen', 'recipe_pointer', 'battle_pointer'):
-            assert ui.page_glyph_original(source) == predecessor
+            assert ui.page_glyph_original(source) == (native_predecessor if stage == 'battle_pointer' else predecessor)
     wide_source = (stages['battle_pointer']/name).read_text()
     seam = 'text_xyz(c.r[14].d[0])'
     text_pc = next(pc for pc, owner in receipts['text']['hooks'].items() if owner == name)
@@ -588,7 +587,9 @@ def test_page_glyph_pins_authenticate_wide_predecessor_without_rewriting_output(
             wide_source.replace(wide.INCLUDE, '', 1),
             wide_source.replace(wide.FLOOR_CAMERA_CALL, wide.FLOOR_CAMERA_CALL * 2, 1),
             wide_source.replace(wide.FLOOR_CAMERA_INCLUDE, '', 1),
-            wide.floor_camera_original(wide_source, name)):
+            backdrop_include + wide.floor_camera_original(wide_source.removeprefix(backdrop_include), name),
+            wide_source.replace('at1_backdrop_source::require_source();', 'at1_backdrop_source::require_source(); /* foreign edit */', 1),
+            wide_source.replace('retired IMAGE transfer continuation', 'foreign retired continuation', 1)):
         assert bad != wide_source
         with pytest.raises(ValueError, match='System glyph'):
             ui.page_glyph_original(bad)
@@ -617,14 +618,14 @@ def test_name_stage_authenticates_ui_list_and_complete_predecessor(composed, tmp
     names.instrument(source, destination, elf, binding)
     assert (destination/unit.name).read_bytes() == (stages['name_text']/unit.name).read_bytes()
     assert unit.read_text() == original
-    resume = receipts['ui_text']['system_page']['binding']['native_list_resume']
-    field = f'.native_list_resume = {resume}u'
-    branch = 'if (native == 2) goto L_00116404;'
+    caller = receipts['ui_text']['system_page']['binding']['native_list_caller']
+    field = f'.native_list_caller = {caller}u'
+    branch = 'goto L_00116404;'
     observer = next(line+'\n' for line in original.splitlines() if '.recipe_observe(' in line)
     target = next(line+'\n' for line in original.splitlines() if '.items_target_observe(' in line)
     for index, bad in enumerate((
-            original.replace(field, f'.native_list_resume = {resume + 4}u', 1),
-            original.replace(branch, 'if (native == 2) goto L_00116408;', 1),
+            original.replace(field, f'.native_list_caller = {caller + 4}u', 1),
+            original.replace(branch, 'goto L_00116408;', 1),
             original.replace(observer, '', 1),
             original.replace(target, '', 1),
             original.replace(target, target+target, 1),

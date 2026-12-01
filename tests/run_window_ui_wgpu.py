@@ -19,7 +19,7 @@ import sys
 
 from hal_test_support import HEADERS, ROOT, library_path
 
-SHADER=ROOT/'upstream/runtime/runtime/src/gs/gpu/window_ui.wgsl'
+SHADER=ROOT/'upstream/runtime/runtime/src/render/gpu/window_ui.wgsl'
 PROBE_SOURCES = [ROOT/'tests/window_ui_hal.cpp', ROOT/'tests/hal_offscreen.hpp',
                  HEADERS/'at1/hal.h']
 BACKENDS = {'vulkan': 'Vulkan', 'vulkan-cpu': 'Vulkan', 'dx12': 'D3D12', 'metal': 'Metal'}

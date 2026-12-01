@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import sys
 import unittest
 
@@ -101,7 +102,9 @@ class PromptTests(unittest.TestCase):
             self.assertEqual(raw[-1],0);self.assertNotIn(0,raw[:-1])
             source_rows.append(dict(va=f'{va:08x}',file_offset=f'{off:08x}',nul_bytes=size,sha256=digest,
                                     controls=re.findall(r'IM\d\d',raw[:-1].decode('cp932')),producer=f'{producer:08x}'))
-        payload,_=shared.comp.compile_package(elf,shared.comp.load_json(shared.CATALOG))
+        # Exercise the shipped source-bound package; its compilation has a
+        # separate compiler gate and needs no private authoring workbook here.
+        payload=shared.CANONICAL_UI.read_bytes()
         package=out/'ui.at1ui';package.write_bytes(payload)
         staged=out/'staged';shared.ins.instrument(shared.GENERATED,staged,shared.ELF,shared.ins.snapshot(shared.GENERATED,shared.ELF))
         slices=out/'prompt-slices.cpp';slice_hashes=add_producer_witnesses(staged,slices)
@@ -111,7 +114,7 @@ class PromptTests(unittest.TestCase):
         hashes={p:hashlib.sha256((project/p).read_bytes()).hexdigest() for p in modules}
         exe=out/'prompt-cpu'
         heap=['-DUI_TEST_CORE_HAS_SHARED_HEAP'] if 'bool reserve_external_text_blob(' in (project/'native/at1_text_overlay.cpp').read_text() else []
-        args=['clang++','-std=c++20','-O1','-w','-ffunction-sections','-fdata-sections',*heap,'-DAT1_PROMPT_SOURCE_WITNESS',
+        args=[*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-w','-ffunction-sections','-fdata-sections',*heap,'-DAT1_PROMPT_SOURCE_WITNESS',
               '-I',project/'native','-I',shared.RUNTIME,'-I',staged,project/'tests/native_input_prompts_test.cpp',
               project/'native/at1_font_raster.cpp',project/'native/at1_name_text.cpp',project/'native/at1_story_controls.cpp',
               project/'native/at1_input_prompts.cpp',slices,'-Wl,--gc-sections','-o',exe]
@@ -139,7 +142,7 @@ class PromptTests(unittest.TestCase):
         receipt=dict(format='at1-prompt-context-evidence-v1',sources=source_rows,module_sha256=hashes,
                      native_slices=slice_hashes,producer_witnesses=len(PRODUCERS),contexts=len(SOURCES),passed=True,
                      old_six_context_control=dict(returncode=p.returncode,expected_error=p.stderr.strip()),
-                     limits='CPU-only controlled RAM/font/cache/flush completion; no game/GPU/visible input')
+                     limits='CPU-only controlled RAM/font/cache and native screen sink; no game/GPU/visible input')
         (out/'source-receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
         print(result.stdout)
 

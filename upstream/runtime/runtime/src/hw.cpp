@@ -1,8 +1,9 @@
+#include <stdexcept>
 #include "hw.hpp"
 
 #include "dmac.hpp"
-#include "gs/gif.hpp"
-#include "gs/gs.hpp"
+#include "graphics_sync.hpp"
+#include "render/renderer.hpp"
 #include "iop/sif.hpp"
 #include "ipu/ipu.hpp"
 #include "vif.hpp"
@@ -120,8 +121,8 @@ bool is_timer(std::uint32_t a) { return a >= 0x10000000u && a < 0x10002000u && (
 
 void reset() {
     g_intc_stat = g_intc_mask = g_intc_latched = g_dmac_stat = 0;
-    gs::reset();
-    gif::reset();
+    renderer::reset();
+    graphics_sync::reset();
     vif::reset();
     vu::code_changed();
     dmac::reset();
@@ -133,7 +134,8 @@ void reset() {
 
 void vblank_start() {
     intc_raise(2);
-    gs::vblank(true);
+    graphics_sync::vblank();
+    renderer::vblank(true);
     schedule(kEventVblankEnd, now() + hblank_cycles() * 22u, [] { intc_raise(3); });
 }
 
@@ -170,22 +172,20 @@ bool dmac_set_mask(unsigned channel, bool enabled) {
     return was != enabled;
 }
 
-std::uint64_t gs_imr() { return gs::read_privileged(0x12001010u); }
-std::uint64_t gs_csr() { return gs::read_privileged(0x12001000u); }
-void gs_set_imr(std::uint64_t value) { gs::write_privileged(0x12001010u, value); }
+static void write_graphics_control(std::uint32_t address,std::uint64_t value) {
+    if(graphics_sync::write_privileged(address,value))renderer::reset_source_surfaces();
+}
+std::uint64_t graphics_interrupt_mask() { return graphics_sync::read_privileged(0x12001010u); }
+std::uint64_t graphics_status() { return graphics_sync::read_privileged(0x12001000u); }
+void set_graphics_interrupt_mask(std::uint64_t value) { write_graphics_control(0x12001010u, value); }
 
 std::uint32_t crt_mode() { return __atomic_load_n(&g_crt[1], __ATOMIC_RELAXED); }
 
-void gs_set_crt(std::uint32_t interlace, std::uint32_t mode, std::uint32_t field) {
+void set_video_mode(std::uint32_t interlace, std::uint32_t mode, std::uint32_t field) {
     g_crt[0] = interlace;
     __atomic_store_n(&g_crt[1], mode, __ATOMIC_RELAXED); // the window or render thread reads it (crt_mode)
     g_crt[2] = field;
-    std::fprintf(stderr, "[gs] SetGsCrt interlace %u mode 0x%X field %u\n", interlace, mode, field);
-    // The BIOS call programs the video output: SMODE2 gets INT (bit 0, interlace) and FFMD (bit 1, 1 = frame mode: both fields read the
-    // same lines, so a 224 line buffer fills a 448 line picture), and the game cannot read it back (the GS registers are write-only).
-    // Games made with Sony's libgraph write SMODE2 themselves with the same value after the call (checked in Devil May Cry, Gran Turismo 4,
-    // Resident Evil 4 and Silent Hill 2); Zone of the Enders does not, it relies on the call, and showed two buffers stacked without this.
-    gs::write_privileged(0x12000020u, (interlace & 1u) | ((field & 1u) << 1));
+    std::fprintf(stderr,"[video] mode 0x%X interlace %u field %u\n",mode,interlace,field);
     if (!g_options.rate_forced) g_options.pal = mode == 3u;
 }
 
@@ -286,9 +286,9 @@ std::uint32_t read32(std::uint32_t a) {
     if (a == kIntcStat) return read_intc_stat();
     if (a == kIntcMask) return g_intc_mask;
     if (a == kDmacStat) return g_dmac_stat;
-    if (a >= 0x12000000u && a < 0x12002000u) return static_cast<std::uint32_t>(gs::read_privileged(a & ~7u) >> ((a & 4u) * 8));
+    if (a >= 0x12000000u && a < 0x12002000u) return static_cast<std::uint32_t>(graphics_sync::read_privileged(a & ~7u) >> ((a & 4u) * 8));
     if (dmac::owns(a)) return dmac::read(a);
-    if (a >= 0x10003000u && a < 0x10003800u) return gif::read(a);
+    if (a >= 0x10003000u && a < 0x10003800u) return graphics_sync::read(a);
     if (a >= 0x10003800u && a < 0x10003C00u) return vif::read(0, a & 0x3FFu);
     if (a >= 0x10003C00u && a < 0x10004000u) return vif::read(1, a & 0x3FFu);
     if (a >= 0x10002000u && a < 0x10002040u) return ipu::read32(a);
@@ -319,12 +319,12 @@ void write32(std::uint32_t a, std::uint32_t v) {
         return;
     }
     if (a >= 0x12000000u && a < 0x12002000u) {
-        if (!(a & 4u)) gs::write_privileged(a, v);
+        if (!(a & 4u)) write_graphics_control(a, v);
         return;
     }
     if (dmac::owns(a)) { dmac::write(a, v); return; }
     if (a == 0x1000F590u) dmac::enable_write(v);  // D_ENABLEW: stored below, read back through 0x1000F520
-    if (a >= 0x10003000u && a < 0x10003800u) { gif::write(a, v); return; }
+    if (a >= 0x10003000u && a < 0x10003800u) { graphics_sync::write(a, v); return; }
     if (a >= 0x10003800u && a < 0x10003C00u) { vif::write(0, a & 0x3FFu, v); return; }
     if (a >= 0x10003C00u && a < 0x10004000u) { vif::write(1, a & 0x3FFu, v); return; }
     if ((a >= 0x10002000u && a < 0x10002040u) || (a >= 0x10007010u && a < 0x10007020u)) { ipu::write32(a, v); return; }
@@ -351,13 +351,13 @@ void write32(std::uint32_t a, std::uint32_t v) {
 }
 
 std::uint64_t read64(std::uint32_t a) {
-    if (a >= 0x12000000u && a < 0x12002000u) return gs::read_privileged(a);
+    if (a >= 0x12000000u && a < 0x12002000u) return graphics_sync::read_privileged(a);
     return read32(a) | (static_cast<std::uint64_t>(read32(a + 4)) << 32);
 }
 
 void write64(std::uint32_t a, std::uint64_t v) {
     if (a >= 0x12000000u && a < 0x12002000u) {
-        gs::write_privileged(a, v);
+        write_graphics_control(a, v);
         return;
     }
     write32(a, static_cast<std::uint32_t>(v));
@@ -367,8 +367,7 @@ void write64(std::uint32_t a, std::uint64_t v) {
 void read128(std::uint32_t a, Reg128 &out) {
     std::memset(&out, 0, sizeof out);
     if (a >= 0x10005000u && a < 0x10006000u) {
-        gs::read_image(reinterpret_cast<std::uint8_t *>(&out), 1);
-        return;
+        throw std::logic_error("unowned graphics FIFO read reached native runtime");
     }
     if (a >= 0x10007000u && a < 0x10007010u) {
         ipu::read_fifo(reinterpret_cast<std::uint8_t *>(&out));
@@ -381,7 +380,7 @@ void write128(std::uint32_t a, const Reg128 &v) {
     const auto *bytes = reinterpret_cast<const std::uint8_t *>(&v);
     if (a >= 0x10004000u && a < 0x10005000u) { vif::transfer(0, bytes, 1); return; }
     if (a >= 0x10005000u && a < 0x10006000u) { vif::transfer(1, bytes, 1); return; }
-    if (a >= 0x10006000u && a < 0x10007000u) { gif::transfer(3, bytes, 1); return; }
+    if (a >= 0x10006000u && a < 0x10007000u) { graphics_sync::retired_transfer(graphics_sync::Port::fifo,1); return; }
     if (a >= 0x10007010u && a < 0x10007020u) { ipu::write_fifo(bytes); return; }
     report("write128", a, v.d[0]);
 }
@@ -393,7 +392,6 @@ namespace ps2::hw {
 std::function<void()> event_action(int id, std::uint64_t at) {
     if (id == kEventVblankEnd) return [] { intc_raise(3); };
     if (id == kEventIpuDecode) return ipu::decode_event;
-    if (id == kEventGsFinish) return gs::raise_finish;
     if (id >= kEventTimer0 && id <= kEventTimer3) return [n = id - kEventTimer0, at] { timer_event(n, at); };
     return [] {};
 }

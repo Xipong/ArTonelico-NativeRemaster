@@ -24,7 +24,7 @@ def test_native_geometry_contract(tmp_path):
                     '-fno-sanitize-recover=all', '-I' + str(native.parent),
                     '-I' + str(tmp_path),
                     '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
-                    '-I' + str(ROOT / 'upstream/runtime/runtime/src/gs/gpu'),
+                    '-I' + str(ROOT / 'upstream/runtime/runtime/src/render/gpu'),
                     str(Path(__file__).with_name('native_geometry_contract_cpu.cpp')),
                     '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)

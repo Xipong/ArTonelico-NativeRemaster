@@ -17,7 +17,7 @@
 #include <utility>
 #include <vector>
 
-namespace ps2::gs { struct State; }
+namespace ps2::renderer { struct State; }
 namespace ps2 { struct Cpu; }
 namespace ps2::at1_geometry {
 // Source-owned world resources use the same ordered renderer owner without
@@ -26,7 +26,7 @@ namespace ps2::at1_geometry {
 // returning; immutable geometry remains shared across source frames.
 using WorldSubmit=bool (*)(Cpu &,unsigned,const scene_source::WorldDraw &);
 inline std::atomic<WorldSubmit> world_submit{};
-using WorldMaterial=bool (*)(Cpu &,unsigned,const scene_source::MaterialTail &);
+using WorldMaterial=bool (*)(Cpu &,unsigned,const scene_source::WorldMaterial &);
 inline std::atomic<WorldMaterial> world_material{};
 using WorldRetire=void (*)(std::uint32_t,unsigned);
 inline std::atomic<WorldRetire> world_retire{};
@@ -318,13 +318,20 @@ public:
             }
             view.mark_clean();
         }
-        if(!parent || parent->registers.empty())return view.material;
+        if(!parent || (parent->values.empty() && !parent->image_source && !parent->palette_source))return view.material;
         for(const auto &[key,value]:view.material_variants)
             if(!key.owner_before(parent) && !parent.owner_before(key))return value;
         std::erase_if(view.material_variants,[](const auto &variant){return variant.first.expired();});
         auto merged=std::make_shared<scene_source::WorldMaterial>();
-        merged->registers=parent->registers;
-        merged->registers.insert(merged->registers.end(),view.material->registers.begin(),view.material->registers.end());
+        merged->values=parent->values;
+        merged->values.overlay(view.material->values);
+        const bool replaces_image=view.material->values.replaces_image();
+        merged->image_source=view.material->image_source ? view.material->image_source :
+            replaces_image ? scene_source::ImageSource{} : parent->image_source;
+        merged->palette_source=view.material->palette_source ? view.material->palette_source :
+            replaces_image ? scene_source::PaletteSource{} : parent->palette_source;
+        merged->mip_sources=(view.material->image_source || replaces_image) ?
+            view.material->mip_sources : parent->mip_sources;
         merged->revision=++revision_;
         view.material_variants.emplace_back(parent,merged);
         return merged;

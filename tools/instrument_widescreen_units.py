@@ -91,11 +91,7 @@ Q38_UNIT_PINS = {
     'unit_0017.cpp': 'a45c3b39d4a3aef0d102bc0c763441f6d98a65f914a0147b7521bb05b469c599',
     'unit_0018.cpp': 'f2ccf6590ec6eee1fbdaeafbf409add7e93518990d2cc64007bc2558c4bc5def',
 }
-Q38_STEPS = {
-    'unit_0018.cpp': (),
-    'unit_0016.cpp': (),
-    'unit_0017.cpp': (),
-}
+QMAP_UNITS = tuple(Q38_UNIT_PINS)
 # Exact result of the unmodified fastboot helper on the pinned model unit.
 FASTBOOT_0013_SHA256 = '959f371e560fb8feb4b1bbd700c65dcc567cef3686c0b1ce259551d5ac5467bb'
 SESSION = 'ps2::at1_widescreen::session()'
@@ -185,12 +181,12 @@ GAUGE_PREPARED_SOURCE = (
 GAUGE_FINISH_SOURCE = f'    {SESSION}.finish_prepared_encounter(c);\n'
 ADAPTER_SOURCES = ('native/at1_ui_coordinates.hpp', 'native/at1_widescreen.hpp', 'native/at1_widescreen.cpp',
                    'native/at1_ui_layout_data.hpp', 'native/at1_hud_layout.hpp', 'native/at1_scene_lists.hpp',
-                   'native/at1_hud_packets.hpp', 'native/at1_window_ui.hpp', 'native/at1_native_ui.hpp',
+                   'native/at1_hud_source.hpp',  'native/at1_window_ui.hpp', 'native/at1_native_ui.hpp',
+                   'upstream/runtime/runtime/include/at1_ui_texture_source.hpp',
                    'upstream/runtime/runtime/include/at1_battle_hud.hpp',
                    'upstream/runtime/runtime/include/at1_encounter_gauge.hpp', 'upstream/runtime/runtime/src/at1_encounter_gauge.cpp',
                    'upstream/runtime/runtime/include/at1_authored_hud.hpp', 'upstream/runtime/runtime/include/at1_encounter_hud.hpp', 'upstream/runtime/runtime/include/at1_encounter_hud_assets.hpp',
                    'upstream/runtime/runtime/include/at1_encounter_hud_qa.hpp',
-                   'upstream/runtime/runtime/include/at1_q38_source.hpp',
                    'upstream/runtime/runtime/include/at1_qmap_atlas.hpp',
                    'upstream/runtime/runtime/include/at1_field_camera.hpp',
                    'upstream/runtime/runtime/include/at1_scene_source.hpp')
@@ -401,24 +397,14 @@ def battle_burst_original(current):
     return raw
 
 
-def q38_step_call(step):
-    return f'    {SESSION}.observe_q38(c, ps2::at1_widescreen::Patch::Q38Step::{step});\n'
-
-
 def q38_sprite_original(source):
-    """Authentication only: recover the exact 0017 predecessor of Q38 observations."""
+    """Authenticate the exact source predecessor of the native Qmap transform."""
     owner = 'unit_0017.cpp'
     if sha(source.encode()) == Q38_UNIT_PINS[owner]:
         return source
     if not source.startswith(INCLUDE):
         raise ValueError('Q38 sprite include drift')
     original = source[len(INCLUDE):]
-    for pc, step in Q38_STEPS[owner]:
-        label = f'L_{pc:08X}:\n'
-        expected = label + q38_step_call(step)
-        if original.count(expected) != 1 or original.count(q38_step_call(step)) != 1:
-            raise ValueError('Q38 sprite observation drift: ' + label)
-        original = original.replace(expected, label, 1)
     if sha(original.encode()) != Q38_UNIT_PINS[owner]:
         raise ValueError('Q38 sprite complete AOT drift')
     return original
@@ -427,7 +413,7 @@ def q38_sprite_original(source):
 def q38_transform(files):
     """Bind native field/source owners; all Qmap projection belongs to the GPU."""
     transformed, hooks = {}, {}
-    for owner, steps in Q38_STEPS.items():
+    for owner in QMAP_UNITS:
         if owner not in files or sha(files[owner]) != Q38_UNIT_PINS[owner]:
             raise ValueError('pinned Q38 AOT unit drift: ' + owner)
         source = files[owner].decode()
@@ -644,6 +630,13 @@ def observed_store(store, expression):
 
 def category_arrow_stage(source, inverse=False):
     """Observe exact final stores without changing any packet fields."""
+    start,end=source.index('L_00114010:\n'),source.index('L_0011449C:\n')
+    old='    st64((c.r[13].w[0] + 16u), c.r[15].d[0]);\n'
+    new=old+f'    {SESSION}.quad_texture_store(c);\n'
+    before,after=(new,old) if inverse else (old,new)
+    body=source[start:end]
+    if body.count(before)!=1: raise ValueError('type 3 source material seam drift')
+    source=source[:start]+body.replace(before,after,1)+source[end:]
     start,end=source.index('L_0011449C:\n'),source.index('L_00114720:\n')
     body=source[start:end]
     for offset in (48,64):
@@ -664,7 +657,7 @@ def portrait_stage(source, inverse=False):
     # Apply last, reverse first; the exact pre-existing arrows and HUD
     # observers keep their own source-preserving contracts.
     for kind, lo, hi, after in (
-        (0, '001147E8', '00114A28', f'    {SESSION}.hud_panel_store(c, c.r[17].w[0], (c.r[13].w[0] + 64u), c.r[14].d[0]);\n'),
+        (0, '001147E8', '00114A28', f'    {SESSION}.hud_panel_store(c, c.r[17].w[0], (c.r[13].w[0] + 64u), c.r[14].d[0], c.r[18].w[0]);\n'),
         (3, '0011449C', '00114720', observed_store('    st64((c.r[13].w[0] + 64u), c.r[15].d[0]);\n',
                                                  f'{SESSION}.category_arrow_xyz(c, c.r[15].d[0])')),
     ):
@@ -683,12 +676,18 @@ def portrait_validation_source(source):
     return portrait_stage(source, inverse=True) if '.portrait_packet_store(' in source else source
 
 
-def hud_value_store(old, expression, base, offset, value='c.r[14].d[0]'):
+def hud_value_store(old, expression, base, offset, value='c.r[14].d[0]', *, pc=0):
     """Preserve source bytes, then observe layout and stamp the stored endpoint."""
     new = observed_store(old, SESSION+'.'+expression)
     if expression.startswith('party_panel_xyz(c, '):
         sprite = expression[len('party_panel_xyz(c, '):expression.rfind(', ')]
-        new += f'    {SESSION}.hud_panel_store(c, {sprite}, (c.r[{base}].w[0] + {offset}u), {value});\n'
+        texture = (', c.r[18].w[0]' if pc in (0x1149ac, 0x114a00) else
+                   ', c.r[21].w[0], 1u' if pc in (0x114e98, 0x114f14) else
+                   ', c.r[18].w[0], 6u' if pc in (0x115c58, 0x115c8c) else
+                   ', ~0u, 3u' if pc in (0x120590,0x1205c0) else
+                   ', ~0u, 4u' if pc in (0x1209c8,0x1209d0) else
+                   ', ~0u, 5u' if pc in (0x120c90,0x120c98) else '')
+        new += f'    {SESSION}.hud_panel_store(c, {sprite}, (c.r[{base}].w[0] + {offset}u), {value}{texture});\n'
     elif expression.startswith('party_number_xyz(c, '):
         new += f'    {SESSION}.hud_number_store(c, (c.r[{base}].w[0] + {offset}u), {value});\n'
     return new
@@ -756,7 +755,7 @@ def composition_original(name, source):
     for pc, unit, lo, hi, base, offset, expression in VALUE_SITES:
         if name != f'unit_{unit}.cpp': continue
         old=f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
-        wrapped=hud_value_store(old,expression,base,offset)
+        wrapped=hud_value_store(old,expression,base,offset,pc=pc)
         if burst:
             wrapped+=BATTLE_SPRITE_STORES.get(pc,'')
         if raw.count(wrapped)!=1: raise ValueError('wide inverse seam drift')
@@ -896,7 +895,7 @@ def composition_transform(files, apply):
         a, b = text.index(start), text.index(end)
         body = text[a:b]
         old = f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
-        new = hud_value_store(old,expression,base,offset)
+        new = hud_value_store(old,expression,base,offset,pc=pc)
         new += BATTLE_SPRITE_STORES.get(pc,'')
         if body.count(old) != 1:
             raise ValueError(f'composition XYZ store drift {pc:08X}')
@@ -915,7 +914,7 @@ def composition_transform(files, apply):
         name = 'unit_0008.cpp'
         old = f'    st64((c.r[15].w[0] + {offset}u), c.r[{src}].d[0]);\n'
         expression = f'party_panel_xyz(c, ld32(ld32((c.r[29].w[0] + 36u))), c.r[{src}].d[0])'
-        new = hud_value_store(old,expression,15,offset,f'c.r[{src}].d[0]')
+        new = hud_value_store(old,expression,15,offset,f'c.r[{src}].d[0]',pc=pc)
         text = texts[name]
         a, b = text.index('L_00120C80:\n'), text.index('L_00120CB0:\n')
         body = text[a:b]
@@ -944,10 +943,10 @@ def composition_transform(files, apply):
         hooks[f'{pc:08X}'] = {'unit': name, 'kind': 'scoped battle HUD XYZ',
                               'statement_sha256': sha(old.encode())}
         if apply:
-            new = hud_value_store(old,f'party_panel_xyz(c, 0x49d7c8u, {value})',base,offset,value)
+            new = hud_value_store(old,f'party_panel_xyz(c, 0x49d7c8u, {value})',base,offset,value,pc=pc)
             if delay_store is not None:
                 observed = hud_value_store(delay_store+'\n',
-                    f'party_panel_xyz(c, 0x49d7c8u, {value})',base,offset,value)
+                    f'party_panel_xyz(c, 0x49d7c8u, {value})',base,offset,value,pc=pc)
                 new = old.replace(delay_store, observed.rstrip('\n'), 1)
             texts[name] = text[:a] + body.replace(old, new, 1) + text[b:]
     for pc, src in FALLBACK_SITES:

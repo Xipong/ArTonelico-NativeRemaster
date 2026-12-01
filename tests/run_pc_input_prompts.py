@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""NO GAME: Win32/SDL native input/cursor -> original AOT menu/prompt packets."""
+"""NO GAME: Win32/SDL native input/cursor -> original AOT menu/prompt source draws."""
 from pathlib import Path
 import argparse
 import os,sys,json,hashlib,shutil,struct,subprocess,re
@@ -17,15 +17,11 @@ def preview(folder):
     names=['enter','ps-cross','ps-circle','xbox-a','xbox-b','custom-q']
     out=Image.new('RGB',(600,160),'#192331');d=ImageDraw.Draw(out)
     for i,name in enumerate(names):
-        data=(folder/(name+'.gif-packet')).read_bytes();words=struct.unpack('<'+'Q'*(len(data)//8),data)
-        loops=words[0]&0x7fff
-        assert (words[0]>>58)&3==1 and words[1]==0x5510
+        data=(folder/(name+'.screen-spans')).read_bytes()
         d.text((i*100+6,12),name,fill='white')
-        for n in range(loops):
-            prim,color,xy0,xy1=words[2+4*n:6+4*n]
-            assert prim==0x146
-            x0=(xy0&0xffff)/16;y0=((xy0>>16)&0xffff)/16
-            x1=(xy1&0xffff)/16;y1=((xy1>>16)&0xffff)/16
+        for x0,y0,z0,color0,x1,y1,z1,color1 in struct.iter_unpack('<8I',data):
+            assert z0==z1 and color0==color1
+            x0/=16;y0/=16;x1/=16;y1/=16
             d.rectangle((i*100+10+x0*4,35+y0*4,i*100+10+x1*4-1,35+y1*4-1),fill='white')
     out.save(folder.parent/'prompt-preview.png')
 
@@ -33,7 +29,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--presentation-only',action='store_true',help='rerun changed host boundary/parser without repeating unchanged cursor/AOT lanes')
     options=parser.parse_args()
-    out=Path(os.environ['AGENT_OUT_DIR']);packets=out/'prompt-packets';packets.mkdir()
+    out=Path(os.environ['AGENT_OUT_DIR']);packets=out/'prompt-spans';packets.mkdir()
     receipt={'scope':'NO GAME SDL private desktop + real AOT slices, NOT actual GS/game acceptance','status':'started'}
     if options.presentation_only:receipt['scope']='NO GAME presentation boundary/parser and complete window syntax only; cursor/AOT not rerun'
     files=[R/'host/window.cpp',R/'host/presentation.hpp',R/'host/desktop_input.hpp',R/'host/desktop_pointer.hpp',
@@ -88,7 +84,7 @@ def main():
         run([compiler,*flags,'-DPS2_GPU','-fsyntax-only',win(R/'host/window.cpp')],env=env)
         receipt['window_gpu_syntax']='passed'
         if not options.presentation_only:
-            env=os.environ.copy();env['AT1_INPUT_MASKS']=str(out/'consequence-masks.bin');env['AT1_PROMPT_PACKETS']=str(packets)
+            env=os.environ.copy();env['AT1_INPUT_MASKS']=str(out/'consequence-masks.bin');env['AT1_PROMPT_SPANS']=str(packets)
             result=run([sys.executable,'-m','unittest','discover','-s','tests','-p','test_native_ui_text.py','-v'],cwd=P,env=env)
             (out/'aot-result.txt').write_text(result.stdout+result.stderr);receipt['aot']='passed'
             preview(packets)

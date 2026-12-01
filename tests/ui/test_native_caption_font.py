@@ -1,4 +1,8 @@
-"""Production recipe -> dense glyph catalog -> original AOT seam -> CPU pixels."""
+"""Production recipe -> dense glyph catalog -> native caption values -> pixels.
+
+Retail AOT execution is verified separately by test_native_caption_source.
+The parent frame here is an explicit source-owner fixture.
+"""
 from __future__ import annotations
 
 import sys
@@ -20,7 +24,38 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
 import build_native_labels as labels
 import instrument_texture_label_units as hook
-from test_native_texture_labels import write_consumers
+
+
+def caption_consumer(elf,out):
+    p,digest=labels.profile()
+    (out/'caption_source_binding.hpp').write_text(hook.prefix(elf.read_bytes(),p,digest))
+    binary=out/'caption-test'
+    command=[*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-g','-Wall','-Wextra','-Werror',
+        '-fsanitize=address,undefined','-fno-sanitize-recover=all','-fno-omit-frame-pointer','-no-pie',
+        '-I'+str(out),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),
+        str(ROOT/'tests/ui/native_caption_font_test.cpp'),str(ROOT/'native/at1_texture_labels.cpp'),'-o',str(binary)]
+    subprocess.run(command,check=True,timeout=90)
+    return binary,command
+
+
+def test_dense_caption_native_consumer_with_synthetic_font(tmp_path):
+    import pytest
+    elf=Path(os.environ.get('AT1_ELF',ROOT/'game-data/boot.elf'))
+    if not elf.is_file():pytest.skip('requires authenticated source ELF; synthetic font is explicit')
+    sys.path.insert(0,str(Path(__file__).parent))
+    from test_native_caption_source import synthetic_catalog
+    p,digest=labels.profile();catalog=tmp_path/'synthetic.at1labels'
+    synthetic_catalog(catalog,p,digest)
+    raw=bytearray(catalog.read_bytes()[:-4]);struct.pack_into('<I',raw,72,3)
+    text='Справка'.encode();sprite=int(p['labels'][-1]['sprite'],16)
+    raw+=struct.pack('<III6iI',1,1,sprite,24,24,0,0,154,32,len(text))+text
+    raw+=struct.pack('<I',zlib.crc32(raw));catalog.write_bytes(raw)
+    binary,_=caption_consumer(elf,tmp_path)
+    env=os.environ|{'PS2_AT1_NATIVE_LABELS':str(catalog),'ASAN_OPTIONS':'detect_leaks=0:halt_on_error=1'}
+    for mode in ('enabled','all'):
+        subprocess.run([str(binary),str(elf),mode],env=env,check=True,timeout=30)
+    broken=tmp_path/'trailing.at1labels';broken.write_bytes(raw+b'!')
+    subprocess.run([str(binary),str(elf),'disabled'],env=env|{'PS2_AT1_NATIVE_LABELS':str(broken)},check=True,timeout=30)
 
 
 class CaptionFontTests(unittest.TestCase):
@@ -64,28 +99,12 @@ class CaptionFontTests(unittest.TestCase):
                 labels.outline_a_fields(dict(r,**patch),source,{})
 
     def test_actual_font_producer_runtime_and_visual(self):
-        required=('AT1_LABEL_GENERATED','AT1_LABEL_SOURCE_DIR','AT1_LABEL_RECIPES','AT1_LABEL_RPK','AT1_LABEL_FONT')
+        required=('AT1_LABEL_SOURCE_DIR','AT1_LABEL_RECIPES','AT1_LABEL_RPK','AT1_LABEL_FONT')
         if not all(os.environ.get(n) for n in required): self.skipTest('exact private sources/font required')
-        generated,source_dir,recipes,rpk,font=(Path(os.environ[n]) for n in required)
+        source_dir,recipes,rpk,font=(Path(os.environ[n]) for n in required)
         elf=Path(os.environ.get('AT1_ELF',ROOT/'game-data/boot.elf'))
         p,digest=labels.profile()
         baseline=labels.load(recipes)
-        before=hook.snapshot(generated,elf)
-        sources={f'unit_{u}.cpp':(generated/f'unit_{u}.cpp').read_text() for u in ('0005','0006')}
-        hook.validate_complete_consumers(sources,elf.read_bytes())
-        for unit in sources:
-            with self.assertRaises(ValueError):
-                hook.validate_complete_consumers(dict(sources,**{unit:sources[unit]+'// foreign body\n'}),elf.read_bytes())
-        # A changed canonical UI insertion is admitted only after exact inverse
-        # to the reviewed predecessor and forward reapplication. Stale r3 fails.
-        import instrument_ui_text_units as ui
-        original_insertion=ui.native_list_insertion()
-        repaired=original_insertion+'    c.r[4].d[0] = c.r[19].d[0];\n'
-        with mock.patch.object(ui,'native_list_insertion',return_value=repaired):
-            with self.assertRaises(ValueError): hook.validate_complete_consumers(sources,elf.read_bytes())
-            current=dict(sources)
-            current['unit_0005.cpp']=current['unit_0005.cpp'].replace(original_insertion,repaired,1)
-            hook.validate_complete_consumers(current,elf.read_bytes())
         with tempfile.TemporaryDirectory() as directory:
             out=Path(directory)
             edited=copy.deepcopy(baseline)
@@ -129,16 +148,7 @@ class CaptionFontTests(unittest.TestCase):
             for row in approved['rows']:
                 for placement in row['layout']['placements']:
                     self.assertEqual(hashes[placement['char']],placement['glyph_raster_sha256'])
-            hook.instrument(generated,out/'aot',elf,before)
-            write_consumers(out/'aot',out,elf,p,digest)
-            binary=out/'caption-test'
-            compile_cmd=[*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-g','-Wall','-Wextra','-Werror',
-                '-Wno-unused-label','-Wno-attributes','-fsanitize=address,undefined','-fno-sanitize-recover=all',
-                '-fno-omit-frame-pointer','-no-pie','-I'+str(out),'-I'+str(ROOT/'native'),
-                '-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'tests/ui/native_caption_font_test.cpp'),
-                str(ROOT/'native/at1_texture_labels.cpp'),'-o',str(binary)]
-            build=subprocess.run(compile_cmd,text=True,capture_output=True,timeout=90)
-            self.assertEqual(build.returncode,0,build.stdout+build.stderr)
+            binary,compile_cmd=caption_consumer(elf,out)
             cases=[]
             captures=out/'captures'; captures.mkdir()
             def execute(mode,path,capture=False):
@@ -183,12 +193,11 @@ class CaptionFontTests(unittest.TestCase):
             for name,data in bads.items():
                 bad=out/(name+'.at1labels'); bad.write_bytes(data); execute('disabled',bad)
             with self.assertRaises(ValueError): labels.font_asset(elf,{24})
-            self.assertEqual(hook.inventory(generated),before['files'])
             destination=Path(os.environ.get('AGENT_OUT_DIR',out))
             proof=self.visual(captures,report,destination)
             receipt=dict(status='passed',catalog=report,cases=cases,producer_command=cmd,compile_command=compile_cmd,
                 glyph_hashes_equal_accepted_study=True,visual=proof,game_launched=False,
-                controlled_boundaries=['SDK submit','final original sprite raster','source-certified parent frame fixture','native canvas sink'],
+                controlled_boundaries=['source-certified parent frame fixture','completed native sprite values','native canvas sink'],
                 sources={str(p.relative_to(ROOT)):labels.sha(p.read_bytes()) for p in
                     [ROOT/'native/at1_texture_labels.cpp',ROOT/'native/at1_texture_labels.hpp',ROOT/'native/at1_native_ui.hpp',
                      ROOT/'tools/build_native_labels.py',ROOT/'tools/instrument_texture_label_units.py',

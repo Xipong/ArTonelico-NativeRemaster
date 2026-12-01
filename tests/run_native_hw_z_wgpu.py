@@ -33,29 +33,27 @@ def main():
     with ThreadPoolExecutor(3) as pool:
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'native-hw-z'
-    wraps = ('at1HalEncoderBeginRenderPass', 'at1HalRenderPassDraw', 'at1HalSubmit', 'at1HalDeviceCreateTexture', 'at1HalEncoderCopyTextureToTexture')
-    if field:
-        wraps += ('at1HalEncoderBeginComputePass',)
+    wraps = ('at1HalEncoderBeginRenderPass', 'at1HalSubmit')
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap=' + name for name in wraps],
                     '-pthread', library, '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'), PS2_GPU_BACKEND='vulkan',
-               PS2_GPU_FALLBACK='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0', PS2_DECODE_CACHE='0')
+               AT1_TEST_SOFTWARE_ADAPTER='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0', PS2_DECODE_CACHE='0')
     if field:
-        for alias in ('rgb-alias', 'depth-alias', 'varied'):
+        for material in ('textured', 'varied'):
             results = []
             for route in ('serial', 'snapshot', 'direct'):
-                image = out / f'{alias}-{route}'
+                image = out / f'{material}-{route}'
                 settings = {'AT1_FIELD_SNAPSHOT_SERIAL_QA': '1'} if route == 'serial' else {}
                 if route == 'snapshot':
                     settings['AT1_FIELD_SNAPSHOT_RESOLVE_QA'] = '1'
-                result = subprocess.run([binary, image, route, alias], env=env | settings,
+                result = subprocess.run([binary, image, route, material], env=env | settings,
                                         capture_output=True, text=True, timeout=120)
                 if result.returncode or 'Validation Error' in result.stderr or 'on Vulkan' not in result.stdout + result.stderr:
-                    raise RuntimeError(f'{alias} {route} exit {result.returncode}\n{result.stdout}{result.stderr}')
+                    raise RuntimeError(f'{material} {route} exit {result.returncode}\n{result.stdout}{result.stderr}')
                 print(result.stdout, end='', flush=True)
                 results.append(image.read_bytes())
-            assert all(result == results[0] for result in results[1:]), f'{alias}: RGBA8/R32Uint/Depth32Float must match bitwise'
+            assert all(result == results[0] for result in results[1:]), f'{material}: RGBA8/R32Uint/Depth32Float must match bitwise'
         sparse = []
         for route in ('serial', 'snapshot'):
             image = out / f'sparse-{route}'

@@ -8,10 +8,9 @@ import json
 import pytest
 from test_package_port import port, rebind_archive_runtime
 
-NAME = 'at1_hse_source_adapter.hpp'
+NAME = 'at1_hse_owner_epoch.hpp'
 PUBLIC = 'native/' + NAME
 STAGED = 'runtime/include/' + NAME
-OWNER = 'native/at1_hse_owner_hooks.hpp'
 RECEIPT = 'diagnostics/build/' + port.SLICE_RECEIPTS['resource']
 
 # Actual transforms and exporter, with the existing explicit synthetic PE/native

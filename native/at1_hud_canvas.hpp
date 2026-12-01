@@ -1,7 +1,7 @@
 #pragma once
 // Authenticated original HUD sprites -> owned modern window primitives.
 // Source GS material/scissor admission remains the graphics owner's job.
-#include "at1_hud_packets.hpp"
+#include "at1_hud_source.hpp"
 #include "at1_ui_canvas.hpp"
 #include "at1_hud_layout.hpp"
 #include <algorithm>
@@ -14,7 +14,7 @@
 namespace at1::hud_canvas {
 using ui_coordinates::CanvasSpace;
 using ui_coordinates::RectD;
-using hud_packets::Pair;
+using hud_source::Pair;
 using window_ui::ImageQuad;
 using Submit=window_ui::Submit;
 
@@ -36,9 +36,9 @@ inline bool rectangle(RectD r) {return finite(r) && r.left<r.right && r.top<r.bo
 inline bool metadata(const Pair &p,const CanvasSpace &space) {
     const auto &a=p.first;const auto &b=p.second;
     return ui_coordinates::valid(space) && a.owner && a.frame && a.epoch &&
-        !a.reserved && !b.reserved && hud_packets::same_owner(a,b) && a.display==space.display &&
-        (a.family==hud_packets::Family::party || a.family==hud_packets::Family::encounter ||
-         a.family==hud_packets::Family::dialogue_advance) &&
+        !a.reserved && !b.reserved && hud_source::same_owner(a,b) && a.display==space.display &&
+        (a.family==hud_source::Family::party || a.family==hud_source::Family::encounter ||
+         a.family==hud_source::Family::dialogue_advance) &&
         (a.original>>32)==(b.original>>32);
 }
 
@@ -77,12 +77,12 @@ struct Mapping {
     RectD fraction; // location on the original oriented source pair, for UVs
     bool aperture_clip=false;
 };
-inline bool placement_owned(hud_packets::Family family) noexcept {
-    return family==hud_packets::Family::encounter || family==hud_packets::Family::dialogue_advance;
+inline bool placement_owned(hud_source::Family family) noexcept {
+    return family==hud_source::Family::encounter || family==hud_source::Family::dialogue_advance;
 }
-inline ui_layout::Placement placement(hud_packets::Family family) noexcept {
-    if(family==hud_packets::Family::encounter)return ui_layout::field_encounter;
-    if(family==hud_packets::Family::dialogue_advance)return ui_layout::dialogue_advance;
+inline ui_layout::Placement placement(hud_source::Family family) noexcept {
+    if(family==hud_source::Family::encounter)return ui_layout::field_encounter;
+    if(family==hud_source::Family::dialogue_advance)return ui_layout::dialogue_advance;
     return hud_layout::original_right;
 }
 inline bool geometry(const Pair &p,const CanvasSpace &space,Mapping &out,std::optional<RectD> source_clip={}) {
@@ -218,11 +218,11 @@ inline bool solid(const Pair &p,const CanvasSpace &space,std::uint32_t rgba,Imag
 // Composition, retention and rollback belong exclusively to that owner.
 template<class Image> requires std::is_same_v<std::remove_cvref_t<Image>,ImageQuad>
 inline bool append(ui_canvas::Hud &canvas,const Pair &p,const CanvasSpace &space,Image &&image,Submit submit) {
-    return metadata(p,space) && hud_packets::current(p) &&
+    return metadata(p,space) && hud_source::current(p) &&
         canvas.append({space,p.first.frame,p.first.epoch},std::forward<Image>(image),submit);
 }
 inline bool prepend_authored(ui_canvas::Hud &canvas,const window_ui::Canvas &base,Submit submit) {
-    return base.owner_epoch==hud_packets::epoch.load(std::memory_order_acquire) &&
+    return base.owner_epoch==hud_source::epoch.load(std::memory_order_acquire) &&
         canvas.prepend_authored(base,submit);
 }
 } // namespace at1::hud_canvas

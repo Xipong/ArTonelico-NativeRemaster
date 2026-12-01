@@ -8,23 +8,6 @@
 
 namespace ps2::at1_battle_pointer {
 namespace {
-std::span<const std::uint8_t> packet_memory(std::span<const std::uint8_t> ram,
-        std::span<const std::uint8_t> scratch, std::uint32_t p, unsigned n) {
-    const auto end=std::uint64_t(p)+n;
-    if(p && end<=kRamSize && end<=ram.size())return ram.subspan(p,n);
-    if(p>=kScratchpadBase){const auto off=std::uint64_t(p)-kScratchpadBase;
-        if(off<=kScratchpadSize && n<=kScratchpadSize-off && off+n<=scratch.size()) {
-            scratch_revision::before_access(scratch.data(),static_cast<unsigned>(off),n);
-            return scratch.subspan(static_cast<std::size_t>(off),n);
-        }}
-    return {};
-}
-}
-std::span<const std::uint8_t> sprite_packet_memory(std::span<const std::uint8_t> ram,
-        std::span<const std::uint8_t> scratch, std::uint32_t p, unsigned n) {
-    return n==112 || n==176 ? packet_memory(ram,scratch,p,n) : std::span<const std::uint8_t>{};
-}
-namespace {
 using Ram = std::span<const std::uint8_t>;
 bool range(Ram r, std::uint64_t a, unsigned n) { return a && a+n<=r.size() && a+n<=32u*1024u*1024u; }
 std::uint32_t u32(Ram r, std::uint32_t a) {
@@ -178,26 +161,15 @@ bool Bridge::icon_enter(Ram r, IconCall d) {
         u32(r,d.item+16)!=staged_.sources[ordinal] || r[d.item+24]!=staged_.flags[ordinal]) return false;
     icon_ordinal_=ordinal; icon_stack_=d.stack-640; return true;
 }
-bool Bridge::primitive_draw(Ram r, PrimitiveDraw d, Ram scratch) {
+bool Bridge::primitive_draw(Ram r, const PrimitiveDraw &d) {
     if (!drawing_ || !icon_stack_ || std::uint64_t(d.stack)+144!=icon_stack_ ||
         d.primitive!=icon_stack_ || !range(r,d.stack,784) ||
         u32(r,d.stack+64)!=0x12de68 || u32(r,d.stack+104)!=0x12ddec ||
         u32(r,d.stack+128)!=0x2ba488) return false;
-    const bool colored=u32(r,0xc26aa0)!=0 || u32(r,d.primitive+224)!=0;
-    if (colored) {
-        // The fourth XYZ of the inline writer has already been copied. Its
-        // remaining instructions store fog and finish without another call.
-        if (d.pc!=0x12d08c || d.vertex!=3 || d.packet_xyz<208 || (d.packet_xyz&15)) return false;
-        const auto packet=packet_memory(r,scratch,d.packet_xyz-208,224);
-        if (packet.empty()) return false;
-        for (unsigned i=0;i<4;++i)
-            if (!std::equal(packet.begin()+64+48*i,packet.begin()+72+48*i,
-                            r.begin()+d.primitive+144+16*i)) return false;
-    } else if (d.pc!=0x12d134 || d.return_pc!=0x12d134) return false; // real 1120b8 return, not cull
     Quad q{};
     for (int i=0;i<4;++i) {
-        q.strip[i]={s32(r,d.primitive+144+16*i)/16.0-1728,
-                    s32(r,d.primitive+148+16*i)/16.0-1824};
+        q.strip[i]={double(d.vertices[i][0])/16.0-1728,
+                    double(d.vertices[i][1])/16.0-1824};
         if (q.strip[i].x<0 || q.strip[i].x>640 || q.strip[i].y<0 || q.strip[i].y>448) return false;
     }
     if (!triangle(q.strip[0],q.strip[0],q.strip[1],q.strip[2]) ||
@@ -406,7 +378,7 @@ std::uint32_t Bridge::pressed_read(Ram r, Binding live, Read d, Environment env,
     return navigation?(ordinal==-3?0x10u:0x40u):(cancelling?0x4000u:0x2000u);
 }
 std::uint32_t scoped_ring_read(Cpu&c,std::uint32_t original,std::uint32_t pc){return hooks.ring_navigation?hooks.ring_navigation(c,original,pc):original;}
-void set_hooks(Hooks h) { hooks=h;body_projection_observer=h.body_projected; }
+void set_hooks(Hooks h) { hooks=h;body_projection_observer=h.body_projected;primitive_draw_observer=h.primitive_drawn; }
 bool focus_target(Cpu &c, std::uint32_t continuation, std::uint32_t target, int id) {
     return hooks.target_focus && hooks.target_focus(c,continuation,target,id);
 }

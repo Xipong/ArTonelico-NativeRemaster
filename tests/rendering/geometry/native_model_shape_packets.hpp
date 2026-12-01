@@ -18,16 +18,6 @@ unsigned source_phase{};
 bool collecting_source{};
 std::vector<scene_source::WorldDraw> resident_draws;
 std::vector<scene_source::WorldMeshResource> prepared_meshes;
-std::vector<scene_source::MaterialTail> resident_tails;
-unsigned resident_uploads{},resident_waits{};
-bool yield_upload{};
-void resident_sdk(Cpu &c,unsigned slot,unsigned) {
-    if(slot==111){++resident_uploads;st32(0xa83740,0);}
-    else if(slot==123)++resident_waits;
-    else throw std::runtime_error("persistent model called a retired graphics SDK owner");
-    c.r[2].d[0]=0;c.pc=c.r[31].w[0];
-    if(yield_upload && slot==111){yield_upload=false;c.pc|=kUnwind;}
-}
 }
 
 namespace ps2 {
@@ -66,7 +56,7 @@ void shape_call(Cpu &c, unsigned address) {
     c.r[2].d[0]=0; c.pc=c.r[31].w[0];
 }
 void resident_call(Cpu &c,unsigned address) {
-    if(address==0x337da0)return hip_scene::submission<resident_sdk>(c,hip_scene::DrawEntry::begin,0);
+    if(address==0x337da0)return hip_scene::submission(c);
     throw std::runtime_error("unexpected persistent model game callback");
 }
 }
@@ -156,8 +146,6 @@ std::vector<unsigned> model_source(unsigned kind,const std::vector<unsigned> &co
     store(g_ram+micro_state+40,program_table+4);store(g_ram+program_table+4,0u);
     store(g_ram+micro_state+44,common_source);store(g_ram+micro_state+52,1u);
     store(g_ram+program_table,hip_scene::programs[0]);
-    constexpr unsigned holder=0x1c03000,context=0x1c03100;
-    store(g_ram+0x8be684,holder);store(g_ram+holder+8,context);store(g_ram+context+56,std::uint64_t(8));
     auto cursor=authored_section+48+(coefficients?64u:0u);std::vector<unsigned> descriptors;
     for(unsigned m=0;m<counts.size();++m) {
         const auto count=counts[m];descriptors.push_back(cursor);
@@ -224,7 +212,6 @@ void compare_batches(unsigned kind,const std::vector<unsigned> &counts) {
     for(unsigned i=0;i<100;++i)check(hip_scene::prepare_part(shape_state,0)==prepared,"unchanged model read its vertex resource again");
 }
 bool collect_resident(Cpu&,unsigned,const scene_source::WorldDraw &draw) {resident_draws.push_back(draw);return true;}
-bool collect_tail(Cpu&,unsigned,const scene_source::MaterialTail &tail) {resident_tails.push_back(tail);return true;}
 bool collect_uv(Cpu&,unsigned,const std::shared_ptr<scene_source::WorldUvValue>&) {return true;}
 bool resolve_uv_contract(std::span<const std::shared_ptr<scene_source::WorldUvValue>> values,
         std::span<std::array<std::uint32_t,2>> result) {
@@ -321,11 +308,11 @@ void resident_models() {
               "load preparation used a raw source lease or different draw identity");
     }
     const auto load_meshes=prepared_meshes.size();
-    at1_geometry::world_submit.store(collect_resident);at1_geometry::world_material.store(collect_tail);
+    at1_geometry::world_submit.store(collect_resident);
     at1_geometry::world_uv_prepare.store(collect_uv);at1_geometry::world_uv_resolve.store(resolve_uv_contract);
     hip_scene::bind_micro(micro_state);
-    resident_draws.clear();resident_tails.clear();resident_uploads=resident_waits=0;
-    store(g_ram+0xa83740,0u);
+    resident_draws.clear();
+    store(g_ram+0xa83740,0xdeadbeefu);
     Cpu c{};c.budget=10000000;c.r[29].w[0]=sp;c.r[31].w[0]=0x14f410;
     c.r[4].w[0]=shape_node;c.r[5].w[0]=3;resident_callback::run(c);
     check(c.pc==0x14f410&&c.r[29].w[0]==sp&&c.r[2].w[0]==0,"persistent Shape callback ABI");
@@ -335,12 +322,10 @@ void resident_models() {
     for(const auto &draw:resident_draws)
         check(draw.program==resident_draws[0].program,
               "one source instance republished identical parameters for each mesh");
-    check(!resident_uploads&&!resident_waits,"unchanged model invoked the legacy graphics queue");
-    check(resident_tails.back().mask==(scene_source::material_prim|scene_source::material_prmode|scene_source::material_prmodecont),"exact source terminal material fields");
-    check(resident_tails.back().prim==4&&resident_tails.back().prmode==8&&resident_tails.back().prmodecont==1,"source PRIM/PRMODE bracket");
+    check(ld32(0xa83740)==0xdeadbeefu,"native model changed the retired graphics cursor");
     const auto original_material=resident_draws[0].material;
-    check(original_material&&original_material->registers.size()==1&&original_material->registers[0].reg==6,"authored material decoded at load");
-    st32(authored_section+48,bits(.375f));st64(0x1c04010,0x23456);
+    check(original_material&&original_material->values.contexts[0].replaces_image,"authored material decoded at load");
+    st32(authored_section+48,bits(.375f));st64(0x1c04010,0x40023456);
     check(hip_scene::prepare_part(shape_state,0)==original,"animated coefficients rebuilt source geometry");
     const auto old_model=resident_draws[0].model,old_camera=resident_draws[0].program->camera;
     st32(0x1b10000+16+48,bits(8));st32(common_source+48,bits(12));
@@ -348,19 +333,35 @@ void resident_models() {
     check(resident_draws[0].geometry==first&&resident_draws[0].model!=old_model&&resident_draws[0].program->camera!=old_camera,"camera and pose rebuilt immutable geometry");
     check(prepared_meshes.size()==load_meshes,"camera, pose or material republished GPU geometry");
     check(resident_draws[0].program->coefficients[0][0]==.375f&&resident_draws[0].material!=original_material&&
-          resident_draws[0].material->registers[0].value==0x23456,"dirty material and coefficient parameters");
-    // A real queued resource transfer keeps the original start/wait order.
-    // The source state carries the binding through a host epoch change,
-    // while the original Shape parameter bytes remain untouched.
+          resident_draws[0].material->values.contexts[0].texture_value==0x40000000,"dirty material and coefficient parameters");
+    // Native publication completes at the source boundary. A checkpoint
+    // retains the model binding for the next draw after a host epoch change;
+    // neither the original Shape parameters nor an old SDK cursor are used
+    // as a hidden graphics continuation.
     resident_draws.clear();c={};c.budget=10000000;c.r[29].w[0]=sp;c.r[31].w[0]=0x14f410;c.r[4].w[0]=shape_state;
-    store(g_ram+0xa83740,1u);yield_upload=true;
-    hip_scene::submission<resident_sdk>(c,hip_scene::DrawEntry::begin,0);
-    check(c.pc==(0x337dc4|kUnwind)&&resident_draws.empty()&&resident_uploads==1,"source upload continuation");
+    const std::vector<std::uint8_t> parameters(g_ram+shape_state,g_ram+shape_state+64);
+    hip_scene::submission(c);
+    check(c.pc==0x14f410&&c.r[29].w[0]==sp&&!resident_draws.empty(),"native source publication did not complete");
+    const auto saved_draws=resident_draws;
     state::Writer snapshot;hip_scene::source_state(snapshot);
     scene_source::world_epoch.fetch_add(1);hip_scene::reset_source(false);
     state::Reader resume(snapshot.out.data(),snapshot.out.size());hip_scene::source_state(resume);
-    hip_scene::submission<resident_sdk>(c,hip_scene::DrawEntry::uploads_started,0);
-    check(c.pc==0x14f410&&c.r[29].w[0]==sp&&resident_waits==1&&!resident_draws.empty(),"persistent source resume after state load");
+    resident_draws.clear();c.r[4].w[0]=shape_state;hip_scene::submission(c);
+    check(c.pc==0x14f410&&c.r[29].w[0]==sp&&resident_draws.size()==saved_draws.size(),"persistent source draw after state load");
+    for(unsigned i=0;i<resident_draws.size();++i) {
+        const auto &current=*resident_draws[i].geometry,&saved=*saved_draws[i].geometry;
+        check(current.count==saved.count&&current.topology==saved.topology&&
+              current.vertices==saved.vertices&&current.guard_count==saved.guard_count&&
+              current.guard_previous==saved.guard_previous&&
+              resident_draws[i].lifetime!=saved_draws[i].lifetime,
+              "checkpoint changed model geometry");
+        check(resident_draws[i].model==saved_draws[i].model&&
+              resident_draws[i].program->camera==saved_draws[i].program->camera&&
+              resident_draws[i].program->coefficients==saved_draws[i].program->coefficients,
+              "checkpoint changed model parameters");
+    }
+    check(!std::memcmp(parameters.data(),g_ram+shape_state,parameters.size())&&ld32(0xa83740)==0xdeadbeefu,
+          "native checkpoint manufactured guest graphics state");
     const auto before=hip_scene::prepare_part(shape_state,0);const auto immutable=before->meshes[0].geometry;
     // A vertex edit changes only dependent immutable batches; old frames keep
     // their strong lease and do not observe mutable guest storage.
@@ -381,13 +382,12 @@ void resident_models() {
     // An empty source section still owns its material; it has no vertices
     // or primitive tail to reconstruct just to preserve that state change.
     (void)model_source(4,{},true);hip_scene::bind_micro(micro_state);
-    resident_draws.clear();resident_tails.clear();
+    resident_draws.clear();
     c={};c.budget=10000000;c.r[29].w[0]=sp;c.r[31].w[0]=0x14f410;
     c.r[4].w[0]=shape_node;c.r[5].w[0]=3;resident_callback::run(c);
     check(resident_draws.size()==1&&resident_draws[0].material_only&&
           !resident_draws[0].geometry&&!resident_draws[0].program&&
           scene_source::valid(resident_draws[0]),"empty section lost its source material");
-    check(resident_tails.back().mask==scene_source::material_prmodecont,"empty section invented a primitive tail");
     retained_parameters();
     at1_geometry::world_submit.store(nullptr);at1_geometry::world_material.store(nullptr);
     at1_geometry::world_uv_prepare.store(nullptr);at1_geometry::world_uv_resolve.store(nullptr);

@@ -37,8 +37,8 @@ class CaptionCPU(unittest.TestCase):
         subprocess.run([*CXX, *WARNINGS, '-fsyntax-only', *INCLUDES,
                         str(ROOT / 'native/at1_texture_labels.cpp')], check=True, timeout=90)
 
-    def test_caption_rejects_legacy_wide_packet_endpoints(self):
-        self.run_case('bounds', 'PASS raw caption endpoint gate rejects legacy wide packets')
+    def test_caption_matches_completed_source_coordinates(self):
+        self.run_case('bounds', 'PASS completed caption source coordinates are exact')
         self.assertFalse((ROOT / 'upstream/runtime/runtime/src/at1_texture_labels.cpp').exists())
 
 

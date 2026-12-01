@@ -9,7 +9,7 @@
 #include <iterator>
 
 namespace connected_window {
-using Mode=ps2::gs::gpu::Mode;
+using Mode=ps2::renderer::gpu::Mode;
 Mode g_mode=Mode::primary;
 At1HalDevice g_device=nullptr;
 At1HalQueue g_queue=nullptr;
@@ -59,7 +59,7 @@ void reference(const char *directory) {
         for(unsigned i=0;i<image.pixels.size();++i){if(i)out<<',';out<<image.pixels[i];}
         out<<"]}";
     }
-    out<<"],\"accepted_source_draws\":"<<ps2::gs::gpu::g_hud_accepted
+    out<<"],\"accepted_source_draws\":"<<ps2::renderer::gpu::g_hud_accepted
         <<",\"fallback_source_draws\":"<<boundary::fallbacks<<"}\n";
     fixture::check(bool(out),"cannot write connected source oracle");
 }
@@ -70,7 +70,6 @@ const char *hud_window_adapter(){return adapter_name.c_str();}
 int hud_window_begin(unsigned width,unsigned height,const char *shader_path,const char *directory) {
     try {
         fixture::begin("connected direct HAL window admission");fixture::reset();
-        ps2::gs::build_tables();ps2::gs::swizzle_tables(ps2::gs::gpu::g_swizzle);
         instance=at1HalCreateContext(nullptr);
         fixture::check(instance,"HAL instance unavailable");
         auto options=AT1_HAL_ADAPTER_OPTIONS_INIT;
@@ -103,14 +102,18 @@ int hud_window_begin(unsigned width,unsigned height,const char *shader_path,cons
             p.first.display=p.second.display=display;return p;
         };
         auto image=owner(582,385,614,424); // exact retail dialogue indicator bounds
-        image.first.family=image.second.family=at1::hud_packets::Family::dialogue_advance;
-        fixture::Pixels texels(32*39);
+        image.first.family=image.second.family=at1::hud_source::Family::dialogue_advance;
+        fixture::Pixels texels(32*64);
         for(unsigned y=0;y<39;++y)for(unsigned x=0;x<32;++x)
             texels[y*32+x]=((x==0?0u:x==31?64u:128u)<<24)|(y<<16)|(x<<8)|(70+x+y);
-        fixture::upload(ps2::gs::gpu::g_hd,ps2::gs::PSMCT32,256,1,32,texels);
-        auto state=fixture::state();state.ctx[0].tex0=fixture::tex0(ps2::gs::PSMCT32,5,6);
+        const auto image_id=ps2::at1_tim2_transfer::kNativeSourceBit|31u;
+        fixture::check(bool(ps2::renderer::gpu::g_native_images.upload({image_id,0,0},{32,64,ps2::renderer::PSMCT32},
+            {reinterpret_cast<const std::uint8_t *>(texels.data()),texels.size()*sizeof texels[0]})),
+            "native dialogue indicator publication refused");
+        auto state=fixture::state();state.ctx[0].tex0=fixture::tex0(ps2::renderer::PSMCT32,5,6);
+        image.first.texture=image.second.texture={state.ctx[0].tex0,{image_id,0,0},{}};
         fixture::check(fixture::draw(state,fixture::vertices(image,.5,.5,32.5,39.5),image),
-                       "real window stage rejected original uploaded image");
+                       "real window stage rejected source-owned image without packed upload");
         const auto bar=owner(500.25,110.25,564.25,116.25);
         fixture::check(fixture::draw(fixture::state(false),fixture::vertices(bar,.5,.5,8.5,4.5,0x401234e7),bar),
                        "real window stage rejected source bar");
@@ -130,8 +133,8 @@ int hud_window_begin(unsigned width,unsigned height,const char *shader_path,cons
         connected_window::g_device_lost=true;
         fixture::check(!fixture::draw(fixture::state(false),fixture::vertices(bar),bar),"renderer rejection suppressed the source draw");
         connected_window::g_device_lost=false;
-        fixture::check(boundary::accepted.images.size()==3 && ps2::gs::gpu::g_hud_builder.pending().images.size()==3 &&
-                       boundary::fallbacks==1 && ps2::gs::gpu::g_hud_accepted==3,"renderer rejection damaged prior accepted HUD");
+        fixture::check(boundary::accepted.images.size()==3 && ps2::renderer::gpu::g_hud_builder.pending().images.size()==3 &&
+                       boundary::fallbacks==1 && ps2::renderer::gpu::g_hud_accepted==3,"renderer rejection damaged prior accepted HUD");
         fixture::check(!at1::window_ui::presented(11,41,7,at1::window_ui::Layer::hud),"offscreen admission forged a present receipt");
         reference(directory);return 1;
     }catch(const std::exception &error){failure=error.what();return 0;}

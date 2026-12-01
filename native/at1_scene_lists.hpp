@@ -3,12 +3,14 @@
 #include "at1_scene_visibility.hpp"
 #include "at1_field_camera.hpp"
 #include "at1_geometry.hpp"
+#include "at1_texture_manager.hpp"
+#include "at1_hip_textures.hpp"
+#include "at1_capture_source.hpp"
 #include "at1_camera_projection.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_battle_pointer.hpp"
 #include "ps2/at1_motion_ingress.hpp"
 #include "ps2/generated.hpp"
-#include "ps2/scratch_revision.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -156,11 +158,6 @@ inline void material(Cpu &c,unsigned object) {
         c.budget-=2;
     }
 }
-inline void packet_args(Cpu &c) {
-    set32(c.r[4],ld32(0xade9a0));
-    c.r[5].d[0]=c.r[6].d[0]=0;
-}
-inline void zero_args(Cpu &c) { c.r[4].d[0]=c.r[5].d[0]=0; }
 inline void camera_args(Cpu &c,bool background) {
     c.f[12]=ld32(0xa7ec00);
     c.f[13]=ld32(0xa7ec04);
@@ -420,16 +417,9 @@ inline void render_models(Cpu &c,unsigned pc,unsigned depth) {
         c.r[30].d[0]=0; set32(c.r[22],detail::display); set32(c.r[20],~0u);
         c.budget-=20;
         c.r[19].d[0]=0; c.budget-=2;
-        if(ld32(detail::display+48)) {
-            set32(c.r[4],detail::display);
-            if(!detail::invoke(c,0x10694c,0x14fe74,depth)) return;
-            pc=0x14fe74;
-        } else {
-            if(!detail::invoke(c,0x32d808,0x14fe84,depth)) return;
-            pc=0x14fe84;
-        }
-        continue;
-    case 0x14fe74: c.r[19].d[0]=0; c.budget-=2; [[fallthrough]];
+        // Native materials and draws already share the ordered queue.
+        // The removed command cursor and DMA poll have no source owner.
+        pc=0x14fe84;continue;
     case 0x14fe84:
         c.r[16].d[0]=0; c.budget-=2;
         if(c.r[18].sd[0]<=0) { pc=0x14ff28; continue; }
@@ -467,22 +457,12 @@ inline void render_models(Cpu &c,unsigned pc,unsigned depth) {
         if(!detail::invoke(c,0x10ec9c,0x14ff38,depth)) return;
         pc=0x14ff38; continue;
     case 0x14ff38:
-        set32(c.r[4],detail::display); c.budget-=2;
-        if(!detail::invoke(c,0x10694c,0x14ff40,depth)) return;
-        pc=0x14ff40; continue;
-    case 0x14ff40:
-        detail::packet_args(c); c.budget-=5;
-        if(!detail::invoke(c,0x33fa78,0x14ff54,depth)) return;
-        pc=0x14ff54; continue;
-    case 0x14ff54:
-        detail::zero_args(c); c.budget-=3;
-        if(!detail::invoke(c,0x33dd00,0x14ff60,depth)) return;
-        pc=0x14ff60; continue;
+        c.budget-=10;pc=0x14ff60;continue;
     case 0x14ff60:
         c.budget-=5;
         if(std::bit_cast<std::int32_t>(ld32(0xadea24))>=-1) {
             c.budget-=2;
-            if(!detail::invoke(c,0x32d5b8,0x14ff7c,depth)) return;
+            hip_textures::flush(c);
         }
         pc=0x14ff7c; continue;
     case 0x14ff7c:
@@ -490,17 +470,7 @@ inline void render_models(Cpu &c,unsigned pc,unsigned depth) {
         if(!detail::invoke(c,0x10ec9c,0x14ff88,depth)) return;
         pc=0x14ff88; continue;
     case 0x14ff88:
-        set32(c.r[4],detail::display); c.budget-=2;
-        if(!detail::invoke(c,0x10694c,0x14ff90,depth)) return;
-        pc=0x14ff90; continue;
-    case 0x14ff90:
-        detail::packet_args(c); c.budget-=5;
-        if(!detail::invoke(c,0x33fa78,0x14ffa4,depth)) return;
-        pc=0x14ffa4; continue;
-    case 0x14ffa4:
-        detail::zero_args(c); c.budget-=3;
-        if(!detail::invoke(c,0x33dd00,0x14ffb0,depth)) return;
-        pc=0x14ffb0; continue;
+        c.budget-=10;pc=0x14ffb0;continue;
     case 0x14ffb0:
         detail::camera_args(c,false); c.budget-=9;
         if(!detail::invoke(c,0x12c888,0x14ffd4,depth)) return;
@@ -524,18 +494,12 @@ inline void render_models(Cpu &c,unsigned pc,unsigned depth) {
         }
         [[fallthrough]];
     case 0x150030:
-        detail::packet_args(c); c.budget-=5;
-        if(!detail::invoke(c,0x33fa78,0x150044,depth)) return;
-        pc=0x150044; continue;
-    case 0x150044:
-        detail::zero_args(c); c.budget-=3;
-        if(!detail::invoke(c,0x33dd00,0x150050,depth)) return;
-        pc=0x150050; continue;
+        c.budget-=8;pc=0x150050;continue;
     case 0x150050:
         c.budget-=5;
         if(std::bit_cast<std::int32_t>(ld32(0xadea24))>=-1) {
             c.budget-=2;
-            if(!detail::invoke(c,0x32d5b8,0x15006c,depth)) return;
+            hip_textures::flush(c);
         }
         pc=0x15006c; continue;
     case 0x15006c:
@@ -691,7 +655,6 @@ inline void sort_models(Cpu &c,unsigned pc,unsigned depth) {
                     detail::material(c,c.r[17].w[0]); c.budget-=2;
                     if(!c.r[21].d[0]) {
                         set32(c.r[21],1); c.budget-=2;
-                        if(!detail::invoke(c,0x32d808,start,depth)) return;
                     }
                     pc=start; break;
                 }
@@ -718,7 +681,7 @@ inline void sort_models(Cpu &c,unsigned pc,unsigned depth) {
         c.budget-=2;
         if(c.r[21].d[0]) {
             c.budget-=2;
-            if(!detail::invoke(c,0x32d5b8,0x150428,depth)) return;
+            hip_textures::flush(c);
         }
         pc=0x150428; continue;
     case 0x150428:
@@ -731,20 +694,10 @@ inline void sort_models(Cpu &c,unsigned pc,unsigned depth) {
         if(!detail::invoke(c,0x10e8f8,0x1504ac,depth)) return;
         pc=0x1504ac; continue;
     case 0x1504ac:
-        set32(c.r[4],detail::display); c.budget-=4;
-        if(!detail::invoke(c,0x10694c,0x1504bc,depth)) return;
-        pc=0x1504bc; continue;
-    case 0x1504bc:
-        detail::packet_args(c); c.budget-=5;
-        if(!detail::invoke(c,0x33fa78,0x1504d0,depth)) return;
-        pc=0x1504d0; continue;
-    case 0x1504d0:
-        detail::zero_args(c); c.budget-=3;
-        if(!detail::invoke(c,0x33dd00,0x1504dc,depth)) return;
-        pc=0x1504dc; continue;
+        c.budget-=12;pc=0x1504dc;continue;
     case 0x1504dc:
         c.budget-=2;
-        if(!detail::invoke(c,0x32d5b8,0x1504e4,depth)) return;
+        hip_textures::flush(c);
         pc=0x1504e4; continue;
     case 0x1504e4:
         c.r[16].d[0]=c.r[29].d[0]; c.r[21].d[0]=0; set32(c.r[19],4); c.budget-=4;
@@ -760,20 +713,10 @@ inline void sort_models(Cpu &c,unsigned pc,unsigned depth) {
         if(!detail::invoke(c,0x10e8f8,0x150578,depth)) return;
         pc=0x150578; continue;
     case 0x150578:
-        set32(c.r[4],detail::display); c.budget-=2;
-        if(!detail::invoke(c,0x10694c,0x150580,depth)) return;
-        pc=0x150580; continue;
-    case 0x150580:
-        detail::packet_args(c); c.budget-=5;
-        if(!detail::invoke(c,0x33fa78,0x150594,depth)) return;
-        pc=0x150594; continue;
-    case 0x150594:
-        detail::zero_args(c); c.budget-=3;
-        if(!detail::invoke(c,0x33dd00,0x1505a0,depth)) return;
-        pc=0x1505a0; continue;
+        c.budget-=10;pc=0x1505a0;continue;
     case 0x1505a0:
         c.budget-=2;
-        if(!detail::invoke(c,0x32d5b8,0x1505a8,depth)) return;
+        hip_textures::flush(c);
         pc=0x1505a8; continue;
     case 0x1505a8:
         c.r[4].d[0]=c.r[23].d[0]; c.budget-=2;
@@ -1149,6 +1092,35 @@ namespace detail {
 inline unsigned field_texture(Cpu &c,unsigned slot) {
     mmi::mult(c,0,slot,320);return 0xadeae0u+c.lo.w[0];
 }
+// These immutable source tables establish the authored strip/fan policy.
+// They are checked cold and after a real write, never decoded as commands.
+// Each draw owns its topology, sampling policy and context explicitly.
+inline constexpr std::array<std::uint64_t,4> field_strip_policy{
+    0xa0aa400000008001ull,0x5353535361ull,
+    0xa1aa400000008001ull,0x5353535371ull};
+inline constexpr std::array<std::uint64_t,4> field_fan_policy{
+    0x102ac00000000001ull,0xfffffffffffffff6ull,
+    0x112ac00000000001ull,0xfffffffffffffff7ull};
+inline constexpr std::array<unsigned,5> field_policy_addresses{
+    0x9928b0,0x9928d0,0x9929c0,0x9929e0,0x992a00};
+inline unsigned field_primitive(bool fixed,unsigned context) {
+    constexpr auto proof=source_memory_revision::Proof::field_material;
+    static_assert([] {
+        for(auto address:field_policy_addresses) {
+            if(!source_memory_revision::covers_data(proof,address,32))return false;
+        }
+        return true;
+    }());
+    static source_memory_revision::CachedCheck check;
+    if(context>1 || g_watch_on || !check.matches(source_memory_revision::revision(PS2_RAM,proof),[] {
+        for(unsigned i=0;i<field_policy_addresses.size();++i) {
+            const auto &policy=i<2?field_strip_policy:field_fan_policy;
+            if(std::memcmp(PS2_RAM+field_policy_addresses[i],policy.data(),32))return false;
+        }
+        return true;
+    }))throw std::runtime_error("Native field material source changed");
+    return (fixed?0x154u:0x55u)|(context<<9);
+}
 } // namespace detail
 
 // The sole retail caller is now the resident floor owner. Retain its
@@ -1177,14 +1149,14 @@ inline std::shared_ptr<const scene_source::WorldGeometry> fixed_field_geometry(u
 }
 
 struct FieldDirect {
-    unsigned entry,clut,texture,untextured,palette,flush,finish,restore;
-    unsigned frame,data_reg,display_reg,tag;
+    unsigned entry,clut,untextured,palette,flush,finish,restore;
+    unsigned frame,data_reg,display_reg;
     bool fixed,background;
 };
-inline constexpr FieldDirect decor_fan{0x157394,0x157420,0x157450,0x157460,0x1574ac,0x1574f8,0x1575fc,0x1575fc,224,18,16,0x9929c0,false,false};
-inline constexpr FieldDirect backdrop_fan{0x157614,0x15776c,0x15779c,0x1577ac,0x1577f8,0x157844,0x157948,0x15794c,224,16,17,0x9929e0,false,true};
-inline constexpr FieldDirect decor_strip{0x155eb8,0x155f40,0x155f70,0x155f80,0x155fcc,0x155fec,0x156108,0x156108,128,17,16,0x9928b0,true,false};
-inline constexpr FieldDirect backdrop_strip{0x15611c,0x156264,0x156294,0x1562a4,0x1562f0,0x156310,0x15642c,0x156430,128,17,16,0x9928d0,true,true};
+inline constexpr FieldDirect decor_fan{0x157394,0x157420,0x157460,0x1574ac,0x1574f8,0x1575fc,0x1575fc,224,18,16,false,false};
+inline constexpr FieldDirect backdrop_fan{0x157614,0x15776c,0x1577ac,0x1577f8,0x157844,0x157948,0x15794c,224,16,17,false,true};
+inline constexpr FieldDirect decor_strip{0x155eb8,0x155f40,0x155f80,0x155fcc,0x155fec,0x156108,0x156108,128,17,16,true,false};
+inline constexpr FieldDirect backdrop_strip{0x15611c,0x156264,0x1562a4,0x1562f0,0x156310,0x15642c,0x156430,128,17,16,true,true};
 
 inline void render_field_direct(Cpu &c,unsigned pc,unsigned depth,FieldDirect flow) {
     auto &r=c.r;
@@ -1196,6 +1168,7 @@ inline void render_field_direct(Cpu &c,unsigned pc,unsigned depth,FieldDirect fl
         r[5].sd[0]=std::int16_t(ld16(r[flow.data_reg].w[0]+handle_at));
         return detail::field_texture(c,r[5].w[0]);
     };
+    const auto surface=[&] {const auto index=std::int16_t(ld16(r[flow.data_reg].w[0]+handle_at));return index>=2 && index<=4;};
     if(pc==flow.entry) {
         set32(r[29],r[29].w[0]-flow.frame);
         const auto sp=r[29].w[0];
@@ -1216,40 +1189,33 @@ inline void render_field_direct(Cpu &c,unsigned pc,unsigned depth,FieldDirect fl
         c.budget-=10;goto material;
     }
     if(pc==flow.clut)goto texture;
-    if(pc==flow.texture || pc==flow.untextured)goto palette;
-    if(pc==flow.palette)goto flush;
+    if(pc==flow.untextured)goto palette;
+    if(pc==flow.palette)goto submit;
     if(pc==flow.flush)goto submit;
     if(pc==flow.finish)goto finish;
     if(pc==flow.restore)goto restore;
     bad_entry(c,pc);return;
 material:
+    if(surface())goto submit;
     if(ld16(table()+16)>=2) {
         r[4].d[0]=r[flow.display_reg].d[0];
         r[5].sd[0]=std::int8_t(ld8(r[flow.data_reg].w[0]+palette_at));
         if(!detail::invoke(c,0x10e194,flow.clut,depth))return;
     }
 texture: {
+        if(surface())goto submit;
         const auto resource=table();
-        if(std::int32_t(ld32(resource))>=0) {
-            r[4].d[0]=ld16(resource);r[5].d[0]=ld16(resource+26);
-            if(!detail::invoke(c,0x10d954,flow.texture,depth))return;
-        } else {
+        if(!at1_texture_manager::image_ready(resource)) {
             r[4].d[0]=r[flow.display_reg].d[0];
             if(!detail::invoke(c,0x10cbd4,flow.untextured,depth))return;
         }
     }
 palette: {
+        if(surface())goto submit;
         const auto resource=table();
-        if(ld16(resource+16) && (std::int32_t(ld32(resource+4))<0 || ld16(resource+304)!=ld16(resource+306))) {
+        if(ld16(resource+16) && (!at1_texture_manager::palette_ready(resource) || ld16(resource+304)!=ld16(resource+306))) {
             r[4].d[0]=r[flow.display_reg].d[0];
             if(!detail::invoke(c,0x10cd80,flow.palette,depth))return;
-        }
-    }
-flush: {
-        const auto display=r[flow.display_reg].w[0];
-        if(ld32(display)!=ld32(display+4)) {
-            r[4].d[0]=r[flow.display_reg].d[0];
-            if(!detail::invoke(c,0x10694c,flow.flush,depth))return;
         }
     }
 submit: {
@@ -1276,22 +1242,20 @@ submit: {
         for(unsigned i=0;i<4;++i)draw.tint|=(ld32(record+4*i)&255u)<<(8*i);
         const auto ctx=ld8(record+context_at);
         if(ctx>1)throw std::runtime_error("Invalid environment material context");
-        draw.tex0=ld64(table()+32);
-        draw.prim=unsigned((ld64(flow.tag+16*ctx)>>47)&0x7ff);
+        if(surface())at1_capture_source::texture(draw,ld16(record+handle_at),ctx);
+        else {
+            const auto texture=table();
+            if(std::int16_t(ld16(record+handle_at))<0 || !field_camera::span(texture,320))
+                throw std::runtime_error("Invalid environment texture descriptor");
+            draw.tex0=ld64(texture+32);
+            draw.image_source=at1_texture_manager::image_source(static_cast<unsigned>(texture));
+            draw.palette_source=at1_texture_manager::palette_source(texture,*draw.tex0);
+        }
+        draw.prim=detail::field_primitive(flow.fixed,ctx);
         const auto consumer=at1_geometry::world_submit.load(std::memory_order_acquire);
         if(!consumer || !consumer(c,r[flow.display_reg].w[0],draw))
             throw std::runtime_error("Environment native scene submission failed");
-        if(flow.fixed) {
-            scene_source::MaterialTail tail;
-            tail.mask=scene_source::material_prim|scene_source::material_rgbaq|scene_source::material_uv;
-            tail.prim=draw.prim;
-            tail.rgbaq=std::uint64_t(draw.tint)|(std::uint64_t(0x3f800000u)<<32);
-            tail.uv=std::uint64_t(ld32(record+64)&0x3fffu)|
-                    (std::uint64_t(ld32(record+68)&0x3fffu)<<16);
-            const auto retire=at1_geometry::world_material.load(std::memory_order_acquire);
-            if(!retire || !retire(c,r[flow.display_reg].w[0],tail))
-                throw std::runtime_error("Environment material retirement failed");
-        }
+
     }
 finish:
     r[16].d[0]=ld64(r[29].w[0]+saved);
@@ -1327,6 +1291,7 @@ inline void render_field_polygon(Cpu &c,unsigned pc,unsigned depth) {
     }
     case 0x157afc: {
         const auto slot=static_cast<std::int16_t>(ld16(c.r[22].w[0]+340));
+        if(slot>=2 && slot<=4) {pc=0x157c00;continue;}
         const auto texture=detail::field_texture(c,slot);c.r[5].sd[0]=slot;c.budget-=10;
         if(ld16(texture+16)<2) {pc=0x157b34;continue;}
         c.r[5].sd[0]=static_cast<std::int8_t>(ld8(c.r[22].w[0]+337));c.r[4].d[0]=c.r[21].d[0];c.budget-=3;
@@ -1336,22 +1301,22 @@ inline void render_field_polygon(Cpu &c,unsigned pc,unsigned depth) {
     case 0x157b30:
         c.r[5].sd[0]=static_cast<std::int16_t>(ld16(c.r[22].w[0]+340));c.budget-=1;pc=0x157b34;continue;
     case 0x157b34: {
+        const auto slot=std::int16_t(ld16(c.r[22].w[0]+340));
+        if(slot>=2 && slot<=4) {pc=0x157c00;continue;}
         const auto texture=detail::field_texture(c,c.r[5].w[0]);c.r[4].d[0]=c.r[21].d[0];c.budget-=8;
-        if(std::int32_t(ld32(texture))<0) {pc=0x157b68;continue;}
-        set32(c.r[4],ld16(texture));set32(c.r[5],ld16(texture+26));c.budget-=3;
-        if(!detail::invoke(c,0x10d954,0x157b60,depth)) return;
-        pc=0x157b60;continue;
+        if(!at1_texture_manager::image_ready(texture)) {pc=0x157b68;continue;}
+        pc=0x157b74;continue;
     }
-    case 0x157b60: c.r[4].d[0]=c.r[21].d[0];c.budget-=2;pc=0x157b74;continue;
     case 0x157b68:
         c.budget-=2;if(!detail::invoke(c,0x10cbd4,0x157b70,depth)) return;pc=0x157b70;continue;
     case 0x157b70: c.r[4].d[0]=c.r[21].d[0];c.budget-=1;pc=0x157b74;continue;
     case 0x157b74: {
         c.r[5].sd[0]=static_cast<std::int16_t>(ld16(c.r[22].w[0]+340));
+        if(c.r[5].sd[0]>=2 && c.r[5].sd[0]<=4) {pc=0x157c00;continue;}
         const auto texture=detail::field_texture(c,c.r[5].w[0]);set32(c.r[13],texture);
         c.r[15].d[0]=c.r[20].d[0]|32768u;c.budget-=9;
         if(!ld16(texture+16)) {pc=0x157bc0;continue;}
-        c.budget-=3;if(std::int32_t(ld32(texture+4))<0) {pc=0x157bb4;continue;}
+        c.budget-=3;if(!at1_texture_manager::palette_ready(texture)) {pc=0x157bb4;continue;}
         c.budget-=4;if(ld16(texture+304)==ld16(texture+306)) {pc=0x157bc0;continue;}
         pc=0x157bb4;continue;
     }
@@ -1359,23 +1324,23 @@ inline void render_field_polygon(Cpu &c,unsigned pc,unsigned depth) {
         c.budget-=2;if(!detail::invoke(c,0x10cd80,0x157bbc,depth)) return;pc=0x157bbc;continue;
     case 0x157bbc: c.r[15].d[0]=c.r[20].d[0]|32768u;c.budget-=1;pc=0x157bc0;continue;
     case 0x157bc0:
-        // Only flush actual pending resource/setup writes. Once these are
-        // unchanged the following source frames enqueue a resource reference
-        // and pose directly, without a bank reservation or geometry upload.
-        c.r[4].d[0]=c.r[21].d[0];
-        if(ld32(c.r[21].w[0])!=ld32(c.r[21].w[0]+4)) {
-            if(!detail::invoke(c,0x10694c,0x157c00,depth))return;
-        }
         pc=0x157c00;continue;
     case 0x157c00: {
         const auto record=c.r[22].w[0];
         auto draw=detail::floor_draw(c,record);
         const auto slot=static_cast<std::int16_t>(ld16(record+340));
-        const auto texture=detail::field_texture(c,slot);
         const auto context=ld8(record+338);
         if(context>1)throw std::runtime_error("Native floor has invalid material context");
-        draw.tex0=ld64(texture+32);
-        draw.prim=unsigned((ld64(0x992a00+16*context)>>47)&0x7ffu);
+        if(slot>=2 && slot<=4)at1_capture_source::texture(draw,unsigned(slot),context);
+        else {
+            const auto texture=detail::field_texture(c,slot);
+            if(slot<0 || !field_camera::span(texture,320))
+                throw std::runtime_error("Invalid floor texture descriptor");
+            draw.tex0=ld64(texture+32);
+            draw.image_source=at1_texture_manager::image_source(static_cast<unsigned>(texture));
+            draw.palette_source=at1_texture_manager::palette_source(texture,*draw.tex0);
+        }
+        draw.prim=detail::field_primitive(false,context);
         const auto submit=at1_geometry::world_submit.load(std::memory_order_acquire);
         if(!submit || !submit(c,c.r[21].w[0],draw))
             throw std::runtime_error("Native floor world resource publication failed");

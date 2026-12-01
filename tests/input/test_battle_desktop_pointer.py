@@ -72,11 +72,9 @@ void target_commit_native(Cpu&,unsigned,unsigned);void target_accept_native(Cpu&
 bool refuse_sword_producer=false;
 void (*after_observe)(Cpu&,bp::Seam)=nullptr;
 void colored_project_native(Cpu&,unsigned,unsigned);
+void primitive_drawn(const bp::PrimitiveDraw &draw){if(!refuse_sword_producer)co.battle_primitive_draw(draw,ram());}
+std::vector<screen_source::Draw> source_draws;
 void observe(Cpu &c,bp::Seam seam){
- if(refuse_sword_producer&&seam==bp::Seam::primitive_drawn){
-  Cpu proxy=c;proxy.r[31].w[0]=0x12de68;proxy.r[13].w[0]=4; // final-vertex cull
-  co.battle_observe(proxy,seam,ram());return;
- }
  co.battle_observe(c,seam,ram());
  if(after_observe)after_observe(c,seam);
 }
@@ -113,7 +111,7 @@ void render_sword(int offset=0,bool finish=true,int ordinal=0,int origin_move=0,
  st32(T+64,0x12de68);st32(T+104,0x12ddec);st32(T+128,0x2ba488);
  float coords[4][2]={{280,160},{340,160},{280,220},{340,220}};
  for(int i=0;i<4;++i){float v[4]={coords[i][0]+offset,coords[i][1],1024,1};std::memcpy(g_ram+ICON+i*16,v,16);}
- st32(ICON+208,0);st32(ICON+224,0);
+ st32(ICON+208,8);st32(ICON+224,0);st64(0xadeae0+320*8+32,0);st16(0xadeae0+320*8+16,0);source_draws.clear();
  constexpr unsigned PACKET=0x500c00;
  st32(0x200,PACKET);st32(0x200+48,0);
  st32(0xadeae0,0);st32(0xadeaf0,0); // stable material boundary, no packet flush
@@ -125,17 +123,16 @@ void render_sword(int offset=0,bool finish=true,int ordinal=0,int origin_move=0,
   colored_project_native(c,0,0);st32(0xc26aa0,0);
  }else project_native(c,0,0);
  check(c.pc==0x12de68,"original projection continuation");
- check(ld32(0x200)==PACKET+224&&(colored||(ld64(PACKET)==0xd02a400000008001ull&&ld64(PACKET+8)==0x5125125125126ull)),
-       "original sword GIF tag and complete strip");
- for(int i=0;i<4;++i)
-  check(ld32(PACKET+64+48*i)==ld32(ICON+144+16*i)&&ld32(PACKET+68+48*i)==ld32(ICON+148+16*i),
-        "original packet contains the exact four hit-test vertices");
+ check(source_draws.size()==1 && source_draws[0].count==4,"native sword source draw");
+ for(unsigned i=0;i<4;++i)
+  check(source_draws[0].vertices[i].x==ld32(ICON+144+16*i) && source_draws[0].vertices[i].y==ld32(ICON+148+16*i),
+        "accepted source quad contains exact hit-test vertices");
  bp::notify(c,bp::Seam::draw_end); // deliberately NOT a collection seal
  if(finish){c={};c.budget=100000;c.r[4].w[0]=0x200;c.r[5].w[0]=W;c.r[29].w[0]=SP;c.r[31].w[0]=0x1cf1d0;label_native(c,0,0);}
 }
 std::uint64_t post_picture(bool source_matches=true){
  ++tick;co.on_frame_submitted(ram(),tick,source_matches);
- co.frame_boundary(ram()); // native_pointer_submitted() before GS posts kPresent
+ co.frame_boundary(ram()); // native_pointer_submitted() before the renderer posts kPresent
  return tick;
 }
 bool present_result(std::uint64_t picture,bool success,bool viewport_matches=true){
@@ -299,7 +296,8 @@ void target_kernel_proof(const std::vector<char>&elf){
 int main(int argc,char **argv){try{
  check(argc==2||argc==3,"ELF and optional source fault");std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
  check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
- bp::set_hooks({observe,pressed,kernel::set_battle_target_pointer_focus});check(co.bind_cold_boot(bp::retail_sha256),"actual SHA binding");
+ screen_source::submit.store(+[](Cpu&,const screen_source::Draw &draw){source_draws.push_back(draw);return true;});
+ bp::set_hooks({observe,pressed,kernel::set_battle_target_pointer_focus,nullptr,nullptr,nullptr,nullptr,primitive_drawn});check(co.bind_cold_boot(bp::retail_sha256),"actual SHA binding");
 #ifdef AT1_BATTLE_SDL_HOST
  sdl_battle_host();co.cancel();return 0;
 #endif
@@ -310,14 +308,13 @@ int main(int argc,char **argv){try{
    {bp::Seam::command_enter,0x1d04c8},{bp::Seam::command_ready,0x1d0698},
    {bp::Seam::command_return,0x1d07f0},{bp::Seam::draw_begin,0x2ba528},
    {bp::Seam::draw_end,0x2ba8b8},{bp::Seam::icon_enter,0x2ba288},
-   {bp::Seam::primitive_drawn,0x12d134},{bp::Seam::label_drawn,0x2ba510},
+   {bp::Seam::label_drawn,0x2ba510},
    {bp::Seam::before_selector,0x2b9df4},{bp::Seam::target_enter,0x1d12e4},
    {bp::Seam::target_return,0x1d15c8},{bp::Seam::target_ready,0x1d149c},
    {bp::Seam::target_draw_begin,0x1ced54},{bp::Seam::target_draw_end,0x1cf648},
    {bp::Seam::body_enter,0x1d573c},{bp::Seam::body_renderer,0x1db800},
    {bp::Seam::body_drawn,0x128728},{bp::Seam::before_target_selector,0x1e2704},
    {bp::Seam::actor_reset,0x1d5104},{bp::Seam::before_ring_navigation,0x2b9da8},
-   {bp::Seam::colored_primitive,0x12d08c},
   };
   const auto index=std::stoul(argv[2]);check(index<std::size(cases),"source case");
   birth();present();click();
@@ -455,15 +452,13 @@ int main(int argc,char **argv){try{
  check(target_setters==target_before+1&&ld16(TARGET+88)==202&&ld16(TARGET+104)==1,
        "wide exact historical image did not commit the clicked original target");
  transport.publish_environment({true,true,true,7,1280,720,2560,1440});
- const auto fallback=[&](int x,int y){
-   return transport.click_window(tick,x,y,{0,0,1280,720},7,false,{320,0,1920,1440});
- };
- target_birth();target_present(160,true);check(click_wide(430).generation!=0,"wide target before fallback");
+ target_birth();target_present(160,true);check(click_wide(430).generation!=0,"wide target before viewport mismatch");
  target_present(160,true,false);target_before=target_setters;target_accept();
- check(target_setters==target_before&&ld16(TARGET+104)==0,"fallback retained a queued wide target");
- check(fallback(100,225).generation==0,"black bar accepted fallback coordinates");
- check(fallback(895,225).generation!=0,"proved fallback target was not published");
- target_accept();check(target_setters==target_before+1&&ld16(TARGET+88)==202,"classic-fit fallback missed live target");
+ check(target_setters==target_before&&ld16(TARGET+104)==0,"viewport mismatch retained a queued wide target");
+ check(click_wide(430).generation==0,"viewport mismatch admitted target coordinates");
+ check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"viewport mismatch revoked source keyboard");
+ target_present(160,true);check(click_wide(430).generation!=0,"fresh native target was not published");
+ target_accept();check(target_setters==target_before+1&&ld16(TARGET+88)==202,"fresh native ACK missed live target");
  transport.publish_environment({true,true,false,7});
  // Wide sword: current label is not Attack (ID3 selected). Exact original
  // uncolored strip at source x=[410,470] becomes display x=[387.5,432.5].
@@ -502,12 +497,15 @@ int main(int argc,char **argv){try{
  render_sword(130,true,0);submit();sword_wide(400);
  before=dispatch_count;accept();check(dispatch_count==before+1&&ld16(A+598)==3,"command-only list required an Attack entry");
  transport.publish_environment({true,true,true,7,1280,720,2560,1440});
- birth();render_sword(130);submit(true,false);
- check(fallback(820,305).generation!=0,"classic-fit fallback command was not published");
- render_sword(130);submit();before=dispatch_count;accept();
- check(dispatch_count==before,"wide restore replayed queued classic-fit command");
- render_sword(130);submit(true,false);fallback(820,305);accept();
- check(dispatch_count==before+1&&ld16(A+598)==0,"classic-fit fallback missed original command");
+ birth();render_sword(130);submit();
+ check(sword_wide(400).generation!=0,"wide command before viewport mismatch");
+ render_sword(130);submit(true,false);before=dispatch_count;accept();
+ check(dispatch_count==before,"viewport mismatch retained a queued wide command");
+ check(sword_wide(400).generation==0,"viewport mismatch admitted command coordinates");
+ check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"viewport mismatch revoked command keyboard");
+ render_sword(130);submit();
+ check(sword_wide(400).generation!=0,"fresh native command was not published");
+ accept();check(dispatch_count==before+1&&ld16(A+598)==0,"fresh native ACK missed original command");
  transport.publish_environment({true,true,false,7});
  // Transport's legacy event freshness stays separate from clicked image token.
  transport.publish({desktop_input::SurfaceKind::menu,999,tick-1,false,false});transport.click(tick,1,2,false);
@@ -623,6 +621,8 @@ def run_battle_desktop(tmp_path, sdl=None, source_faults=False):
     u0f = (GENERATED/'unit_000F.cpp').read_text()
     assert hashlib.sha256(u0f.encode()).hexdigest() == '1906c1a609a5072574c26a225e2b30d93f13a4026809f4ebe65bd25c52229e85'
     assert hashlib.sha256(u37.encode()).hexdigest() == 'c38d595c157d2da945a30fccd6aa1144b95d3313b3d2f19e318032c1be9e837d'
+    u4=fixture.native_writer(GENERATED,ELF,'unit_0004.cpp')
+    ub=fixture.native_writer(GENERATED,ELF,'unit_000B.cpp')
     part, wrap = fixture.part, fixture.wrap
     attack = part(u37, 0x1dfd28, 0x1dfdc0)+part(u37, 0x1dffa4, 0x1dffac)
     attack, count = re.subn(r'\{ const std::uint32_t t = c\.r\[15\]\.w\[0\];  c\.pc = t; if \(t - .*?return dispatch\(c, 0u, depth\); \}',
@@ -640,20 +640,6 @@ def run_battle_desktop(tmp_path, sdl=None, source_faults=False):
  if(e==165){identity_native(c,0,d);return;}if(e==166){sincos_native(c,0,d);return;}if(e==173){rotate_native(c,0,d);return;}
  throw std::runtime_error("unselected matrix dependency");}
 '''+headers[hi:]
-    # Execute the original sword packet producer, not merely its projection
-    # plus a scripted GS callback. Exact full unit pinned; renderer is external.
-    unit4 = (GENERATED/'unit_0004.cpp').read_text()
-    assert hashlib.sha256(unit4.encode()).hexdigest() == 'a599c27afd01a5eabc99716e2e11cf49e3d927c10f35266489c8acfcec498909'
-    bodies += wrap('sword_packet_native', part(unit4, 0x1120b8, 0x1122a8))
-    headers += r'''
-void unit_0001(Cpu&,unsigned,unsigned){throw std::runtime_error("unexpected sword packet flush");}
-void unit_0003(Cpu &c,unsigned e,unsigned){
- if(e!=92&&e!=175&&e!=205)throw std::runtime_error("unexpected sword GS state");
- c.pc=c.r[31].w[0];
-}
-'''
-    headers = headers.replace('if(e!=151)throw std::runtime_error("projected GS submission boundary");c.pc=c.r[31].w[0];',
-                              'if(e!=151)throw std::runtime_error("unselected GS continuation");sword_packet_native(c,0,0);')
     # Pin the complete newly exercised matrix unit; original selector already
     # authenticated by transform_unit. Do not trust a tiny callback substring.
     matrix = (GENERATED/'unit_0090.cpp').read_text()
@@ -680,19 +666,21 @@ void unit_0003(Cpu &c,unsigned e,unsigned){
     definitions = definitions.replace('click_pending=false;', '')
     decls = fixture.HARNESS[fixture.HARNESS.index('void setter_native'):fixture.HARNESS.index('int native_stage=')]
     decls += '\nvoid target_setter_native(Cpu&,unsigned,unsigned);void target_input_native(Cpu&,unsigned,unsigned);void target_query_native(Cpu&,unsigned,unsigned);void target_commit_native(Cpu&,unsigned,unsigned);void target_accept_native(Cpu&,unsigned,unsigned);\n'
-    decls += '\nvoid sword_packet_native(Cpu&,unsigned,unsigned);\n'
     decls += '\nvoid init_native(Cpu&,unsigned,unsigned);void dimensions_native(Cpu&,unsigned,unsigned);void clear_native(Cpu&,unsigned,unsigned);\nvoid identity_native(Cpu&,unsigned,unsigned);void sincos_native(Cpu&,unsigned,unsigned);void rotate_native(Cpu&,unsigned,unsigned);\n'
     source = tmp_path/'battle-desktop.cpp'
-    sdl_headers = ('#include "at1_host_input.hpp"\n#include "input_dispatcher.hpp"\n' if sdl else '')
+    sdl_headers = ('#include "at1_host_input.hpp"\n#include "input_dispatcher.hpp"\n#include "presentation.hpp"\n' if sdl else '')
     harness = HARNESS.replace('/* SDL BATTLE HOST */', sdl_host_fixture()) if sdl else HARNESS
-    source.write_text(sdl_headers+'#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+prefix+
+    source.write_text(sdl_headers+'#include "at1_primitive_source.hpp"\n#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+prefix+
                       '\nnamespace ps2{'+extras+'}\nusing namespace ps2;namespace bp=ps2::at1_battle_pointer;\nvoid check(bool b,const char*m){if(!b)throw std::runtime_error(m);}\n'+
                       constants+decls+'\nint native_stage=-1,draw_x=-1,draw_y=-1;\nauto ram(){return std::span<const std::uint8_t>(g_ram,kRamSize);}\n'+definitions+headers+bodies+harness)
     binary = tmp_path/'battle-desktop'
     inc = ['-I'+str(ROOT/'native'), '-I'+str(RUNTIME/'runtime/include'), '-I'+str(RUNTIME/'host')]
     flags, libs = sdl if sdl else ([], [])
     sdl_sources = [RUNTIME/'host/keymap.cpp'] if sdl else []
-    checked([cxx, '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-Wno-unused-parameter',
+    # GCC diagnoses Clang's AOT tail attribute and the fixture's byte snapshot
+    # of Cpu; Clang does not recognize GCC's class-memaccess warning name.
+    gnu_flags=[] if 'clang' in Path(cxx).name else ['-Wno-attributes','-Wno-class-memaccess']
+    checked([cxx, '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-Wno-unused-parameter','-Wno-misleading-indentation',*gnu_flags,
              '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', '-pthread', *inc, *flags,
              *(['-DAT1_BATTLE_SDL_HOST'] if sdl else []),
              '-DAT1_KERNEL_CPP="'+str(RUNTIME/'runtime/src/kernel.cpp')+'"', source,
@@ -700,7 +688,7 @@ void unit_0003(Cpu &c,unsigned e,unsigned){
                                                  'at1_dialogue_pointer','at1_recipe_pointer', 'at1_items_pointer','at1_items_categories','at1_items_confirmation','at1_items_target','at1_shop_pointer','at1_battle_pointer','at1_input_prompts','at1_desktop_pointer','at1_system_menu','at1_widescreen')],
              *sdl_sources, *libs, '-Wl,--gc-sections', '-o', binary])
     if source_faults:
-        for case in range(21):
+        for case in range(19):
             checked([binary, ELF, case])
         return 'source notification rejection PASS'
     return checked([binary, ELF])

@@ -45,11 +45,12 @@ def main():
     (work / 'hud_window_types.inc').write_text(types)
     (work / 'hud_window_functions.inc').write_text('\n'.join(functions))
     shader = gpu / 'window_ui.wgsl'
-    paths = [gpu / 'at1_hud_gpu.inc', gpu / 'at1_hd_textures.cpp', gpu / 'at1_hd_textures.hpp',
+    paths = [gpu / 'gpu.cpp', gpu / 'at1_hud_gpu.inc', gpu / 'at1_hd_textures.cpp', gpu / 'at1_hd_textures.hpp',
+             gpu / 'native_image_ingress.inc', gpu / 'native_image_resources.hpp', gpu / 'native_image_binding.hpp',
              source / 'native/at1_hud_bridge.hpp', source / 'native/at1_hud_canvas.hpp',
              source / 'native/at1_ui_canvas.hpp', source / 'native/at1_window_ui.hpp',
              shader, ROOT / 'tests/native_hud_gpu_cpu.cpp',
-             ROOT / 'tests/native_hud_window_wgpu.cpp', Path(__file__)]
+             ROOT / 'tests/native_hud_window_wgpu.cpp', ROOT / 'tests/test_native_hud_gpu.py', Path(__file__)]
     hashes = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
     library = work / 'native-hud-window.so'
     includes = [work, source / 'native/hal/include', gpu, source / 'native',

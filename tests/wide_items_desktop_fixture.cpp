@@ -143,7 +143,7 @@ int main(int argc,char **argv){try{
  birth_items();present_items();st16(R,1);co.frame_boundary(ram());check(co.owner()==dp::Owner::none,"hidden parent owns input");
  st16(R,0);co.frame_boundary(ram());present_items();click_items();auto before=dispatch_count;run_mapping();
  check(dispatch_count==before+1&&run_input()==1,"returned Items cannot reacquire source ownership");
- // Source-bound keyboard admission survives wide/aspect fallback; pointer
+ // Source-bound keyboard admission survives viewport mismatch; pointer
  // never borrows that permission for unproved screen coordinates.
  transport.publish_environment({true,true,true,2});birth_items();present_items(true,false);
  check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"Items wide source keyboard lease missing");

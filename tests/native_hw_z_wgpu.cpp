@@ -2,18 +2,7 @@
 #define AT1_NATIVE_AFAIL_HELPERS
 #include "native_afail_wgpu.cpp"
 
-namespace { unsigned rgb_copies{}, z_copies{}; }
-namespace ps2::gs { extern std::uint32_t g_offz16s[64][64]; }
-extern "C" void __real_at1HalEncoderCopyTextureToTexture(At1HalEncoder,const At1HalTexelCopyTextureInfo *,
-    const At1HalTexelCopyTextureInfo *,const At1HalExtent3D *);
-extern "C" void __wrap_at1HalEncoderCopyTextureToTexture(At1HalEncoder e,const At1HalTexelCopyTextureInfo *a,
-    const At1HalTexelCopyTextureInfo *b,const At1HalExtent3D *n) {
-    rgb_copies+=a->texture==planes[0];
-    z_copies+=a->texture==planes[1];
-    __real_at1HalEncoderCopyTextureToTexture(e,a,b,n);
-}
-
-namespace ps2::gs::gpu {
+namespace ps2::renderer::gpu {
 namespace {
 constexpr unsigned base=0xfffffcu;
 constexpr float off_grid=std::bit_cast<float>(0x3e000001u);
@@ -59,7 +48,7 @@ void record(const Draw &s,unsigned at,bool z16) {
     gs.prim=3;
     auto &c=gs.ctx[0];
     c.frame |= std::uint64_t(s.mask)<<32;
-    c.zbuf=z_page | (z16 ? 0x0a000000ull : 0ull) | (std::uint64_t(s.zmask)<<32);
+    c.zbuf=(z16 ? 0x0a000000ull : 0ull) | (std::uint64_t(s.zmask)<<32);
     c.test=s.greater ? 0x70000u : 0x50000u;
     if (s.afail) c.test|=(s.afail<<12) | (64u<<4) | (5u<<1) | 1u;
     if (s.blend) { gs.prim|=64u; c.alpha=0x64u | (64ull<<32); } // (Cs-Cd)*64/128+Cd
@@ -70,14 +59,7 @@ void record(const Draw &s,unsigned at,bool z16) {
         v[i].z=s.z+unsigned(s.slope && i==1); v[i].q=1;
         v[i].r=s.color; v[i].g=s.color>>8; v[i].b=s.color>>16; v[i].a=s.color>>24;
     }
-    ++g_setup_generation;
-    draw(gs,v.data(),v.size());
-    auto &b=g_batch;
-    hw::scene_position(at);
-    hw::scene_batch({b.prims.data(),unsigned(b.prims.size()/kPrimWords),
-        b.setups.data(),unsigned(b.setups.size()/kSetupWords),b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm,
-        b.zte,b.zwrite,b.minx,b.miny,b.maxx,b.maxy,nullptr,0,1},false);
-    reset_batch();
+    queue_vertices(gs,v,at);
 }
 
 struct ScopedDepthWrite {
@@ -116,30 +98,18 @@ std::shared_ptr<ScopedDepthWrite> authored_write(At1HalTextureView depth) {
 }
 
 void run_z(const char *output,bool control,bool z16,bool authored_snapshot) {
-    build_tables();
     need(init(Mode::primary) && g_scale==1 && g_pc_scene,"production headless scene initialization");
     hw::scene_extent(w,h,w,h);
-    constexpr unsigned page=8192;
-    std::array<unsigned,2*page/4> rgba{},z{};
     const auto sequence=z16 ? std::span<const Draw>(z16_draws) : std::span<const Draw>(draws);
     const auto authored_at=sequence.size()-2;
     const auto initial=[z16](unsigned y) { return z16 ? (y<24 ? base16 : 0xffffu) : (y<24 ? base : far_z); };
-    for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
-        rgba[address32(0,1,x,y)/4]=background(x,y);
-        if (z16) z[g_offz16s[y][x]/4]|=initial(y)<<(8*(g_offz16s[y][x]%4));
-        else z[((y/32)*page+g_offz32[y%32][x])/4]=initial(y);
-    }
-    at1HalQueueWriteBuffer(g_queue,g_vram,0,rgba.data(),sizeof rgba);
-    at1HalQueueWriteBuffer(g_queue,g_vram,z_page*page,z.data(),sizeof z);
-    hw::source_memory_written();
-    capture_targets=true;
+    seed_native_planes(PSMCT24,z16?PSMZ16S:PSMZ32,initial);
     record(sequence[0],0,z16);
-    capture_targets=false;
     const auto attachment=hw::scene_attachment();
     for (unsigned i=1;i<sequence.size();++i) {
         if (i==authored_at) {
             // A real opaque author writes an off-grid float. The production
-            // bridge rounds integer Z but does not rewrite that float.
+            // synchronization rounds integer Z but does not rewrite that float.
             hw::scene_position(i);
             const auto owner=authored_write(attachment.depth);
             need(hw::scene_append(attachment.generation,owner,+[](At1HalEncoder enc,std::span<const void *const> work) noexcept {
@@ -160,16 +130,9 @@ void run_z(const char *output,bool control,bool z16,bool authored_snapshot) {
     hw::scene_prepare(nullptr);
     auto enc=at1HalBeginEncoding(g_device,nullptr);
     constexpr std::size_t bytes=w*h*sizeof(unsigned);
-    auto buf=make_buffer(2*bytes*planes.size(),At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
+    auto buf=make_buffer(2*bytes*plane_count,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
     const auto snapshot=[&](unsigned checkpoint) {
-        for (unsigned i=0;i<planes.size();++i) {
-            auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; from.texture=planes[i];
-            if (i==2) from.aspect=At1HalTextureAspect_DepthOnly;
-            auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
-            to.buffer=buf; to.layout={bytes*(checkpoint*planes.size()+i),w*4,h};
-            const At1HalExtent3D size{w,h,1};
-            at1HalEncoderCopyTextureToBuffer(enc,&from,&to,&size);
-        }
+        copy_native_planes(enc,buf,bytes*checkpoint*plane_count);
     };
     for (unsigned i=0;i<sequence.size();++i) {
         if (i==authored_at) snapshot(0);
@@ -185,7 +148,9 @@ void run_z(const char *output,bool control,bool z16,bool authored_snapshot) {
     std::array<unsigned,2*3*w*h> actual{};
     need(read_replay_buffer(buf,sizeof actual,actual.data()),"three attachment readback");
     at1HalBufferRelease(buf);
-    for (auto tex:planes) at1HalTextureRelease(tex);
+    std::ofstream file(output,std::ios::binary);
+    file.write(reinterpret_cast<const char *>(actual.data()),sizeof actual); file.close();
+    need(bool(file),"write bitwise A/B evidence");
 
     const auto sample_depth=[](unsigned depth) { return float(std::min(depth,0xffffffu))/16777216.f; };
     for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
@@ -193,8 +158,8 @@ void run_z(const char *output,bool control,bool z16,bool authored_snapshot) {
         float fdepth=sample_depth(depth);
         const auto check=[&](unsigned checkpoint) {
             const std::array expected{color,depth,std::bit_cast<unsigned>(fdepth)};
-            for (unsigned p=0;p<planes.size();++p) {
-                const auto value=actual[(checkpoint*planes.size()+p)*w*h+y*w+x];
+            for (unsigned p=0;p<plane_count;++p) {
+                const auto value=actual[(checkpoint*plane_count+p)*w*h+y*w+x];
                 if (value==expected[p]) continue;
                 std::cerr<<x<<','<<y<<" checkpoint "<<checkpoint<<" plane "<<p<<" actual="<<std::hex<<value
                          <<" expected="<<expected[p]<<'\n';
@@ -225,11 +190,7 @@ void run_z(const char *output,bool control,bool z16,bool authored_snapshot) {
         }
         check(1);
     }
-    std::ofstream file(output,std::ios::binary);
-    file.write(reinterpret_cast<const char *>(actual.data()),sizeof actual); file.close();
-    need(bool(file),"write bitwise A/B evidence");
-    std::cout<<"PASS CT24/"<<(z16 ? "Z16S" : "Z32")<<" physical copies: RGBA="<<rgb_copies<<" Z="<<z_copies
-             <<"; depth comparison="<<(control ? "snapshot" : "attachment")
+    std::cout<<"PASS native CT24/"<<(z16 ? "Z16S" : "Z32")<<"; depth comparison="<<(control ? "snapshot" : "attachment")
              <<"; authored sync="<<(authored_snapshot ? "snapshot" : "in-place")
              <<"; 3072 exact samples/plane at each of two checkpoints\n";
 }
@@ -238,7 +199,7 @@ void run_z(const char *output,bool control,bool z16,bool authored_snapshot) {
 
 int main(int argc,char **argv) try {
     if (argc!=5) throw std::runtime_error("usage: native-hw-z OUTPUT snapshot|attachment 32|16s snapshot|in-place");
-    ps2::gs::gpu::run_z(argv[1],std::string_view(argv[2])=="snapshot",std::string_view(argv[3])=="16s",
+    ps2::renderer::gpu::run_z(argv[1],std::string_view(argv[2])=="snapshot",std::string_view(argv[3])=="16s",
                         std::string_view(argv[4])=="snapshot");
     return 0;
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }

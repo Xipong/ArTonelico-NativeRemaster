@@ -32,20 +32,39 @@ def scope(source, marker):
 def prepare_dependencies(source_root, tmp_path):
     """Keep adapter/material scopes identical for CPU and connected GPU gates."""
     runtime = source_root / 'upstream/runtime/runtime'
-    gpu = runtime / 'src/gs/gpu'
-    gs_source = (runtime / 'src/gs/gs.cpp').read_text()
+    gpu = runtime / 'src/render/gpu'
+    gs_source = (runtime / 'src/render/renderer.cpp').read_text()
     gpu_source = (gpu / 'gpu.cpp').read_text()
     hd_source = (gpu / 'at1_hd_gpu.inc').read_text()
-    tables = gs_source[gs_source.index('std::uint32_t g_off32['):
-                       gs_source.index('std::uint32_t wrap(')]
-    tables += '\n' + scope(gs_source, 'void swizzle_tables(')
-    (tmp_path / 'hud_gs_tables.inc').write_text(tables)
-    helpers = [scope(gpu_source, 'void fmt_words(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uint32_t *out) {'),
-               scope(hd_source, 'at1::hd::Location hd_locate(')]
-    (tmp_path / 'hud_address_helpers.inc').write_text('\n'.join(helpers))
+    bindings_source = scope(gs_source, 'struct WorldMaterialBinding {') + ';\n'
+    bindings_source += '\nstd::array<WorldMaterialBinding,2> g_world_material_bindings{};\n'
+    bindings_source += scope(gs_source, 'at1::hud_source::TextureSource source_texture(') + '\n'
+    bindings_source += scope(gs_source, 'std::array<scene_source::ImageSource,6> source_texture_mips(')
+    (tmp_path / 'hud_source_materials.inc').write_text(bindings_source)
     bindings = [scope(hd_source, 'void hd_bind_sources() {'),
                 scope(hd_source, 'at1::hd::Request hd_request(')]
     (tmp_path / 'hud_material_bindings.inc').write_text('\n'.join(bindings))
+    # Resolve artwork through the shipping immutable image and palette binder.
+    native_source = (gpu / 'native_image_ingress.inc').read_text()
+    native = [next(line for line in gpu_source.splitlines() if line.startswith(prefix))
+              for prefix in ('constexpr std::uint32_t kSetupWords =',
+                             'constexpr std::uint32_t kMipWords =',
+                             'namespace owned_image=')]
+    native.extend(scope(gpu_source, marker) + ';' for marker in
+                  ('struct SpriteImageMaterial {',))
+    native.extend(next(line for line in gpu_source.splitlines() if line.startswith(prefix))
+                  for prefix in ('owned_image::Registry g_native_images;',
+                                 'std::map<owned_image::Texture::Key,', 'using PaletteViewKey=',
+                                 'std::map<PaletteViewKey,'))
+    native.append(re.search(r'owned_image::TextureLease bind_native_image\([^;]+;', gpu_source).group())
+    native.extend(scope(gpu_source, marker) for marker in
+                  ('std::uint32_t z_max(', 'static std::uint32_t scissor_pair(',
+                   'std::uint32_t mip_top_of(const std::uint32_t *mip) {',
+                   'std::uint32_t make_setup(', 'std::uint32_t make_mip('))
+    native.extend(scope(native_source, marker) for marker in
+                  ('PaletteViewKey palette_view_key(', 'owned_image::PalettePatch palette_patch(',
+                   'owned_image::TextureLease bind_native_image('))
+    (tmp_path / 'hud_native_materials.inc').write_text('\n'.join(native))
     # Keep the literal production entry gate, including ordering relative to
     # native_ui_bridge. The unrelated game-buffer raster tail is out of scope.
     admission = scope(gpu_source, 'bool draw_native_ui(const State &state,')

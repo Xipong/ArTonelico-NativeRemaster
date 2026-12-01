@@ -194,6 +194,86 @@ void stencil_output(bool default_reference=false){
     std::puts(default_reference?"PASS stencil reference resets to zero for each render pass":"PASS stencil replacement/test, scissor, color write mask and retained attachment lifetime");
 }
 
+// A colorless depth draw must not change the write masks of the next MRT.
+// This crosses real backend pipeline state with independent RGBA8/R32Uint
+// attachments; the masked integer output deliberately differs from its seed.
+void integer_mask_after_depth(bool authored) {
+    auto module_desc=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+    module_desc.code=text(R"WGSL(
+@vertex fn vertex(@builtin(vertex_index) i:u32) -> @builtin(position) vec4f {
+    let p=array<vec2f,3>(vec2f(-1.,-1.),vec2f(3.,-1.),vec2f(-1.,3.));
+    return vec4f(p[i],0.,1.);
+}
+struct Result { @location(0) color:vec4f, @location(1) integer:u32, @builtin(frag_depth) depth:f32 }
+@fragment fn color() -> Result { return Result(vec4f(1.,0.,0.,1.),0x1234abcdu,.5); }
+@fragment fn depth() -> @builtin(frag_depth) f32 { return bitcast<f32>(0x3e000001u); }
+)WGSL");
+    auto module=at1HalCompileShader(device,&module_desc);assert(module);
+    At1HalColorTargetState targets[]{AT1_HAL_COLOR_TARGET_STATE_INIT,AT1_HAL_COLOR_TARGET_STATE_INIT};
+    targets[0].format=At1HalTextureFormat_RGBA8Unorm;
+    targets[1].format=At1HalTextureFormat_R32Uint;targets[1].writeMask=At1HalColorWriteMask_None;
+    auto fragment=AT1_HAL_FRAGMENT_STATE_INIT;fragment.module=module;fragment.entryPoint=text("color");
+    fragment.targetCount=2;fragment.targets=targets;
+    auto z=AT1_HAL_DEPTH_STENCIL_STATE_INIT;z.format=At1HalTextureFormat_Depth32Float;
+    z.depthCompare=At1HalCompareFunction_Always;z.depthWriteEnabled=At1HalOptionalBool_False;
+    auto pipeline_desc=AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    pipeline_desc.vertex.module=module;pipeline_desc.vertex.entryPoint=text("vertex");
+    pipeline_desc.fragment=&fragment;pipeline_desc.depthStencil=&z;
+    auto color_pipeline=at1HalDeviceCreateRenderPipeline(device,&pipeline_desc);assert(color_pipeline);
+    fragment.entryPoint=text("depth");fragment.targetCount=0;fragment.targets=nullptr;
+    z.depthWriteEnabled=At1HalOptionalBool_True;
+    auto depth_pipeline=at1HalDeviceCreateRenderPipeline(device,&pipeline_desc);assert(depth_pipeline);
+    at1HalShaderModuleRelease(module);
+
+    constexpr auto usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc|At1HalTextureUsage_CopyDst;
+    auto color=texture(At1HalTextureFormat_RGBA8Unorm,usage);
+    auto integer=texture(At1HalTextureFormat_R32Uint,usage);
+    auto depth=texture(At1HalTextureFormat_Depth32Float,usage);
+    auto color_view=at1HalTextureCreateView(color,nullptr),integer_view=at1HalTextureCreateView(integer,nullptr);
+    auto depth_view=at1HalTextureCreateView(depth,nullptr);assert(color_view&&integer_view&&depth_view);
+    std::array<unsigned,width*height> raw;raw.fill(0x200000u);
+    auto destination=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;destination.texture=integer;
+    auto rows=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;rows.bytesPerRow=width*4;rows.rowsPerImage=height;
+    const At1HalExtent3D extent{width,height,1};
+    at1HalQueueWriteTexture(queue,&destination,raw.data(),sizeof(raw),&rows,&extent);
+
+    auto encoder=at1HalBeginEncoding(device,nullptr);
+    At1HalRenderPassColorAttachment colors[]{AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+    colors[0].view=color_view;colors[1].view=integer_view;
+    for(auto &attachment:colors){attachment.loadOp=At1HalLoadOp_Load;attachment.storeOp=At1HalStoreOp_Store;}
+    auto depth_attachment=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;depth_attachment.view=depth_view;
+    depth_attachment.depthLoadOp=At1HalLoadOp_Clear;depth_attachment.depthStoreOp=At1HalStoreOp_Store;
+    depth_attachment.depthClearValue=.125f;
+    auto desc=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;desc.colorAttachmentCount=2;desc.colorAttachments=colors;
+    desc.depthStencilAttachment=&depth_attachment;
+    auto pass=at1HalEncoderBeginRenderPass(encoder,&desc);assert(pass);
+    at1HalRenderPassSetScissorRect(pass,0,0,width/2,height);
+    at1HalRenderPassSetPipeline(pass,color_pipeline);at1HalRenderPassDraw(pass,3,1,0,0);
+    at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);
+    depth_attachment.depthLoadOp=At1HalLoadOp_Load;
+    if(authored){
+        desc.colorAttachmentCount=0;desc.colorAttachments=nullptr;
+        pass=at1HalEncoderBeginRenderPass(encoder,&desc);assert(pass);
+        at1HalRenderPassSetPipeline(pass,depth_pipeline);at1HalRenderPassDraw(pass,3,1,0,0);
+        at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);
+    }
+    desc.colorAttachmentCount=2;desc.colorAttachments=colors;
+    pass=at1HalEncoderBeginRenderPass(encoder,&desc);assert(pass);
+    at1HalRenderPassSetScissorRect(pass,width/2,0,width/2,height);
+    at1HalRenderPassSetPipeline(pass,color_pipeline);at1HalRenderPassDraw(pass,3,1,0,0);
+    at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);
+    at1HalTextureViewRelease(color_view);at1HalTextureViewRelease(integer_view);at1HalTextureViewRelease(depth_view);
+    at1HalRenderPipelineRelease(color_pipeline);at1HalRenderPipelineRelease(depth_pipeline);
+    const auto word=[](const Pixel &pixel){unsigned value;std::memcpy(&value,pixel.data(),4);return value;};
+    for(auto pixel:readback(encoder,integer))assert(word(pixel)==0x200000u);
+    const Pixel red{255,0,0,255};
+    for(auto pixel:readback(at1HalBeginEncoding(device,nullptr),color))assert(pixel==red);
+    for(auto pixel:readback(at1HalBeginEncoding(device,nullptr),depth))
+        assert(word(pixel)==(authored?0x3e000001u:0x3e000000u));
+    std::printf("PASS 32 exact RGBA8/R32Uint/Depth32Float samples; masked MRT after %s\n",
+                authored?"colorless authored depth":"ordinary color");
+}
+
 void submit(At1HalEncoder encoder) {
     auto commands = at1HalEncoderFinish(encoder, nullptr);
     assert(commands);
@@ -410,6 +490,7 @@ int main(int argc, char **argv){
     device = at1HalOpenDevice(adapter,&desc);assert(device);queue=at1HalDeviceGetQueue(device);assert(queue);
     color_output(false);if(dual)color_output(true);else std::puts("SKIP dual-source blend: adapter lacks feature");
     stencil_output();blend_default();stencil_output(true);override_output();
+    integer_mask_after_depth(false);integer_mask_after_depth(true);
     discard_output(false);discard_output(true);aliased_attachments();unused_attachment_binding();
     at1HalDevicePoll(device,true,nullptr);assert(!errors);
     at1HalQueueRelease(queue);at1HalDeviceRelease(device);at1HalAdapterRelease(adapter);at1HalContextRelease(instance);

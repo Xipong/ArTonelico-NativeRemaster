@@ -29,11 +29,19 @@ constexpr unsigned slot=0x1830000,descriptor=0x1840000,row=0x1850000,data=0x1860
 constexpr unsigned returned=0x12345678,callback=0x1230000;
 std::vector<std::array<unsigned,4>> calls;
 std::vector<scene_source::WorldDraw> draws;
-std::vector<scene_source::MaterialTail> tails;
 unsigned callback_count{},yield_at{},active_kind{};
-bool oracle{};
+bool oracle{},capture_mode{};
 void check(bool value,const char *what) {if(!value)throw std::runtime_error(what);}
+void publish(unsigned texture,bool palette,unsigned selected=0) {
+    static constexpr std::array<std::uint8_t,16> pixels{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
+    Cpu cpu{};
+    const at1_tim2_transfer::Upload value{{texture,unsigned(palette),palette?selected:0},
+        4,palette?1u:4u,palette?0u:0x13u,pixels};
+    check(at1_tim2_transfer::publish(cpu,display,value),"source image publication");
+}
 void material(Cpu &c,unsigned target) {
+    if(capture_mode && (target==0x10e194 || target==0x10d954 || target==0x10cbd4 || target==0x10cd80))
+        throw std::runtime_error("captured Qmap invoked image descriptor callbacks");
     std::array<unsigned,4> observed{target};
     switch(target) {
     case 0x19de6c: case 0x19df70:
@@ -48,11 +56,22 @@ void material(Cpu &c,unsigned target) {
         st8(c.r[4].w[0]+3,197);break;
     case 0x10e02c:
         observed[1]=c.r[5].w[0];observed[2]=c.r[6].w[0];observed[3]=c.r[7].w[0];break;
-    case 0x10e194: case 0x10d954: case 0x10cd80: case 0x10cbd4:
-        observed[1]=c.r[4].w[0];observed[2]=c.r[5].w[0];break;
+    case 0x10e194:
+        observed[1]=c.r[4].w[0];observed[2]=c.r[5].w[0];
+        st32(0xc26534,c.r[5].w[0]);break;
+    case 0x10cd80: {
+        observed[1]=c.r[4].w[0];observed[2]=c.r[5].w[0];
+        const auto texture=0xadeae0+320*c.r[5].w[0];
+        if(!oracle)publish(texture,true,ld16(texture+304));
+        st16(texture+306,ld16(texture+304));break;
+    }
+    case 0x10d954:
+        check(oracle,"native Qmap retained VRAM LRU bookkeeping");c.pc=c.r[31].w[0];return;
+    case 0x10cbd4:
+        observed[1]=c.r[4].w[0];observed[2]=c.r[5].w[0];
+        if(!oracle)publish(0xadeae0+320*c.r[5].w[0],false);break;
     case 0x10694c:
-        // The resident owner flushes pending material bytes before the typed
-        // queue boundary; it never reserves or appends a vertex packet.
+        check(oracle,"native QMAP retained a retired graphics drain");
         check(c.r[4].w[0]==display,"flush display");
         st32(display,bank);st32(display+48,0);c.pc=c.r[31].w[0];return;
     default:throw std::runtime_error("unexpected material target "+std::to_string(target));
@@ -65,13 +84,10 @@ void material(Cpu &c,unsigned target) {
 }
 bool submitted(Cpu&,unsigned owner,const scene_source::WorldDraw &draw) {
     check(owner==display,"submission display");check(scene_source::valid(draw),"valid native source");
-    check(ld32(display)==ld32(display+4),"material flush precedes source");
+    check(ld32(display)==bank+16 && ld32(display+48)==1,"native QMAP changed a retired graphics cursor");
     draws.push_back(draw);return true;
 }
-bool material_retired(Cpu&,unsigned owner,const scene_source::MaterialTail &tail) {
-    check(owner==display && draws.size()==tails.size()+1,"ordered source material tail");
-    tails.push_back(tail);return true;
-}
+
 }
 namespace ps2 {
 void dispatch(Cpu &c,unsigned,unsigned){material(c,c.pc);}
@@ -93,6 +109,7 @@ static void test_callee(Cpu &c,unsigned unit,unsigned entry) {
 
 static Cpu seed(unsigned kind,bool fog_callback=true) {
     active_kind=kind;
+    capture_mode=false;
     constexpr std::array<unsigned,5> handle{32,64,20,40,20},flags{36,68,30,50,24},fog{37,69,31,51,44};
     constexpr unsigned texture=0xadeae0+320*7;
     std::fill(PS2_RAM+data,PS2_RAM+data+128,0);
@@ -131,11 +148,13 @@ static Cpu seed(unsigned kind,bool fog_callback=true) {
     if(kind==4)st8(data+25,91);
     st32(texture,5);st32(texture+4,0x80000000u);st16(texture+16,2);st16(texture+26,9);
     st16(texture+304,1);st16(texture+306,2);st64(texture+32,0x2005800621312fc0ull);
+    at1_tim2_transfer::submit.store(+[](Cpu&,unsigned,const at1_tim2_transfer::Upload &value){return value.valid();});
+    at1_tim2_transfer::invalidate(texture);publish(texture,false);
     st32(0x58eba8,fog_callback ? callback : 0);
     Cpu c{};set32(c.r[29],stack);set32(c.r[31],returned);set32(c.r[4],context);set32(c.r[5],data);set32(c.r[16],slot);
     c.vu0.vf[0].w[3]=std::bit_cast<unsigned>(1.f);
     std::memcpy(c.vu0.vf+20,projection.data(),64);c.budget=1000000;
-    calls.clear();draws.clear();tails.clear();callback_count=0;return c;
+    calls.clear();draws.clear();callback_count=0;return c;
 }
 template<unsigned Kind> static void native(Cpu &cpu) {
     at1_qmap_atlas::render_world<Kind>(cpu,at1_qmap_atlas::world_writers[Kind].entry,0);
@@ -145,7 +164,6 @@ template<unsigned Kind> static void native(Cpu &cpu) {
     }
     check(cpu.pc==returned && cpu.r[29].w[0]==stack,"original continuation ABI");
     check(draws.size()==1,"single native publication");
-    check(tails.size()==1,"single material retirement");
 }
 template<unsigned Kind> static void exercise() {
     constexpr bool rectangle=Kind==0 || Kind==2 || Kind==4;
@@ -169,13 +187,13 @@ template<unsigned Kind> static void exercise() {
     check(std::memcmp(&untouched,&cpu.vu0,sizeof untouched)==0,"native geometry does no VU work");
     check(calls==expected_calls,"original ordered material and fog side effects");
     const auto first=draws.front();check(first.geometry->count==count,"source vertex count");
+    check(first.image_source==scene_source::ImageSource{0xadeae0+320*7,0,0},"source image owner matches the texture-manager descriptor");
+    check(first.palette_source.image==scene_source::ImageSource{0xadeae0+320*7,1,1} &&
+          first.palette_source.count==256 && first.palette_source.first==0 &&
+          first.palette_source.order==scene_source::PaletteSource::Order::index8,
+          "Qmap material owns its completed palette bank and index layout");
     check(first.tint==expected_tint && first.fog==float(expected_fog),"source tint and fog");
-    const auto &tail=tails.front();
-    const auto final_uv=std::uint64_t(std::int32_t(expected_uv.back()[0]*16.f)&0x3fff)|
-                       (std::uint64_t(std::int32_t(expected_uv.back()[1]*16.f)&0x3fff)<<16);
-    check(first.tex0==ld64(0xadeae0+320*7+32) && tail.prim==first.prim && tail.uv==final_uv &&
-          tail.rgbaq==(std::uint64_t(expected_tint)|(std::uint64_t(0x3f800000u)<<32)) &&
-          !(tail.mask&(scene_source::material_fog|scene_source::material_tex0)),"TEX0 belongs to the draw, not its inherited tail");
+    check(first.tex0==ld64(0xadeae0+320*7+32),"draw owns the selected texture policy");
     for(unsigned i=0;i<count;++i) {
         check(first.geometry->vertices[i].local==local[i],"retail local geometry");
         check(first.geometry->vertices[i].uv==expected_uv[i],"retail source UV");
@@ -192,6 +210,7 @@ template<unsigned Kind> static void exercise() {
         auto setup=[&] {
             auto value=seed(Kind);
             st32(texture,0xffffffffu);st16(texture+16,clut_count);
+            at1_tim2_transfer::invalidate(texture,0);
             return value;
         };
         auto retail=setup();oracle=true;retail_qmap<Kind>(retail);
@@ -204,11 +223,51 @@ template<unsigned Kind> static void exercise() {
         cpu=setup();yield_at=unsigned(upload-upload_calls.begin()+1);native<Kind>(cpu);
         check(calls==upload_calls,"resuming the uploader does not submit it twice");
     }
+    // Publication ownership, not the removed physical placement words, decides
+    // whether the source image is ready. A previously published palette bank
+    // still requires its owner callback when the requested selector changes.
+    for(bool image_ready:{false,true})for(bool palette_ready:{false,true})
+    for(bool changed_bank:{false,true})for(unsigned retired_word:{0u,0xffffffffu}) {
+        constexpr unsigned texture=0xadeae0+320*7;
+        cpu=seed(Kind);oracle=false;yield_at=0;
+        st32(texture,retired_word);st32(texture+4,retired_word);
+        st16(texture+306,changed_bank?2:1);
+        at1_tim2_transfer::invalidate(texture);
+        if(image_ready)publish(texture,false);
+        if(palette_ready)publish(texture,true,1);
+        auto again=cpu;native<Kind>(cpu);
+        const auto count=[&](unsigned target){return std::ranges::count_if(calls,[=](const auto &call){return call[0]==target;});};
+        check(count(0x10cbd4)==!image_ready && count(0x10cd80)==(!palette_ready || changed_bank),
+              "native Qmap source readiness and palette commit order");
+        check(at1_texture_manager::image_ready(texture) && at1_texture_manager::palette_ready(texture) &&
+              ld16(texture+306)==1 && draws.front().palette_source.image.bank==1,
+              "Qmap consumes the completed native image and palette");
+        check(ld32(texture)==retired_word && ld32(texture+4)==retired_word,
+              "Qmap leaves retired placement words unused");
+        calls.clear();draws.clear();callback_count=0;native<Kind>(again);
+        check(!count(0x10cbd4) && !count(0x10cd80),"ready Qmap resources are reused without publication");
+    }
     // Camera, instance color and lighting changes cannot rebuild geometry.
     cpu=seed(Kind);st32(context+80+48,std::bit_cast<unsigned>(6.f));
     st32(0xc265d0,77);native<Kind>(cpu);
     check(draws.front().geometry==first.geometry,"camera/tint update preserves mesh");
+    check(draws.front().image_source==first.image_source,"camera/tint update preserves source image owner");
     check(draws.front().tint!=first.tint,"instance tint dirty update");
+    cpu=seed(Kind);st64(0xadeae0+320*7+32,*first.tex0^0x155u);native<Kind>(cpu);
+    check(draws.front().image_source==first.image_source && draws.front().tex0!=first.tex0,
+          "texture relocation keeps the authored image owner");
+    constexpr unsigned texture=0xadeae0+320*7;
+    cpu=seed(Kind);
+    const auto linear_tex0=(*first.tex0&~((63ull<<20)|(15ull<<51)|(31ull<<56)))|
+        (0x14ull<<20)|(2ull<<51)|(1ull<<55)|(3ull<<56);
+    st64(texture+32,linear_tex0);st16(texture+16,8);st16(texture+304,4);native<Kind>(cpu);
+    const auto selected=draws.front().palette_source;
+    check(selected.image==scene_source::ImageSource{texture,1,4} && selected.count==16 && selected.first==48 &&
+          selected.row==3 && !selected.column && selected.order==scene_source::PaletteSource::Order::linear,
+          "Qmap carries its authored CSM2 row and newly committed bank");
+    st16(texture+306,7);st32(0xc26534,6);
+    check(selected.image.bank==4 && selected.row==3 && first.palette_source.image.bank==1,
+          "retained Qmap palette selection does not consult the next source latch");
     check(first.atlas_cell==std::array{8,12,40,44},"type-50 material owns its atlas cell");
     cpu=seed(Kind);st32(descriptor+12,51);native<Kind>(cpu);
     check(draws.front().geometry==first.geometry && !draws.front().atlas_cell,
@@ -235,13 +294,90 @@ template<unsigned Kind> static void exercise() {
     const auto life=changed.lifetime;
     st32(data-4,136u|1u);at1_geometry::world_allocation_freed(data,std::span<const std::uint8_t>(PS2_RAM,kRamSize));
     cpu=seed(Kind);native<Kind>(cpu);check(draws.front().lifetime!=life,"allocation reuse owns a new lifetime");
+
+    // Slot 4 is an explicitly selected color surface. Poison every old
+    // descriptor field and reject its resource callbacks; geometry, game
+    // lighting and fog still come from the same five real source owners.
+    namespace resources=::at1::surface_resources;
+    namespace display_resources=::at1::display_resources;
+    constexpr unsigned handle=std::array{32u,64u,20u,40u,20u}[Kind];
+    constexpr std::uint64_t object=(std::uint64_t{0x182cb8}<<32)|0x1880000;
+    auto capture_seed=[&](unsigned context) {
+        auto value=seed(Kind);capture_mode=true;oracle=false;yield_at=0;
+        st16(data+handle,4);st8(data+handle+3,context);
+        std::memset(PS2_RAM+0xadeae0+320*4,0xff,320);return value;
+    };
+    std::shared_ptr<const scene_source::WorldMaterial> held;
+    for(unsigned width:{256u,512u})for(unsigned context:{0u,1u}) {
+        const auto lease=resources::create(object,scene_source::world_epoch.load(),
+            {width,256,display_resources::ColorFormat::rgba5551,display_resources::DepthFormat::unsigned32});
+        at1_surface_source::select_texture(lease);cpu=capture_seed(context);native<Kind>(cpu);
+        const auto draw=draws.front();held=draw.material;
+        const auto expected=(10ull<<20)|(std::uint64_t(width==256?8:9)<<26)|(8ull<<30)|(1ull<<34);
+        check(held && held->surface_source==lease->color.value && held->surface_lease==lease &&
+              !draw.tex0 && !draw.image_source && !draw.palette_source,
+              "captured Qmap lost its explicit native surface owner");
+        check(held->values.contexts[context].texture_value==expected &&
+              held->values.contexts[context].replaces_image &&
+              !held->values.contexts[context^1].fields,
+              "captured Qmap used stale descriptor policy or wrong context");
+        for(unsigned i=0;i<count;++i)
+            check(draw.geometry->vertices[i].local==local[i] && draw.geometry->vertices[i].uv==expected_uv[i],
+                  "captured Qmap changed authored geometry");
+        check(draw.tint==expected_tint && draw.fog==float(expected_fog),"captured Qmap changed lighting or fog");
+        const auto ordered=calls;
+        cpu=capture_seed(context);yield_at=1;native<Kind>(cpu);
+        check(calls==ordered && draws.front().material==held,
+              "captured Qmap callback resume changed material ownership or order");
+    }
+    const auto surface=at1_surface_source::snapshot();const auto owners=resources::snapshot();
+    const auto old_lease=held->surface_lease;
+    cpu=capture_seed(1);yield_at=1;
+    at1_qmap_atlas::render_world<Kind>(cpu,at1_qmap_atlas::world_writers[Kind].entry,0);
+    check(cpu.pc==0xfeed0000u && draws.empty(),"capture checkpoint missed the game callback");
+    const auto continuation=cpu.r[31].w[0];yield_at=0;
+    scene_source::world_epoch.fetch_add(1);
+    resources::restore(owners,scene_source::world_epoch.load());at1_surface_source::restore(surface);
+    at1_qmap_atlas::render_world<Kind>(cpu,continuation,0);
+    check(cpu.pc==returned && cpu.r[29].w[0]==stack && draws.size()==1 &&
+          draws.front().material->surface_source==surface.surface &&
+          draws.front().material->surface_lease!=old_lease,
+          "captured Qmap checkpoint failed to bind the restored native owner");
+    check(held->surface_lease==old_lease,"restoring capture rewrote an already submitted material");
+    at1_surface_source::clear();cpu=capture_seed(1);bool refused=false;
+    try {native<Kind>(cpu);} catch(const std::runtime_error &) {refused=true;}
+    check(refused && draws.empty(),"captured Qmap guessed a surface from poisoned descriptor bytes");
+    cpu=seed(Kind);const auto before_lru=cpu;bool retired_lru=false;
+    try {at1_qmap_atlas::render_world<Kind>(cpu,std::array{0x15c1dcu,0x15c920u,0x15d024u,0x15de84u,0x15d6e8u}[Kind],0);}
+    catch(const std::runtime_error &) {retired_lru=true;}
+    check(retired_lru && draws.empty() && !std::memcmp(&before_lru,&cpu,sizeof cpu),
+          "retired Qmap residency continuation still executes");
+    const auto display_owner=at1_display_source::owner.initialize(display,scene_source::world_epoch.load(),
+        {640,448,display_resources::ColorFormat::rgb8,display_resources::DepthFormat::unsigned16},
+        {640,448,true,false});
+    at1_surface_source::select_texture(resources::owners.at(object));
+    const auto offscreen=at1_surface_source::snapshot();
+    for(unsigned counter:{0u,1u})for(unsigned index:{2u,3u})for(unsigned context:{0u,1u}) {
+        at1_display_source::owner.bind_texture_color(0,counter^1u);
+        at1_display_source::owner.bind_texture_color(1,counter);
+        cpu=capture_seed(context);st16(data+handle,index);
+        std::memset(PS2_RAM+0xadeae0+320*index,0xff,320);native<Kind>(cpu);
+        const auto &draw=draws.front();const auto &material=draw.material;
+        check(material && material->surface_source==display_owner->colors[counter^(index==2)].value &&
+              material->surface_lease==display_owner && !draw.tex0 && !draw.image_source && !draw.palette_source,
+              "Qmap display alias did not retain the selected native bank");
+        check(material->values.contexts[context].texture_value==((1ull<<20)|(10ull<<26)|(9ull<<30)|(1ull<<34)),
+              "Qmap display alias changed the source sampling policy");
+        check(at1_surface_source::snapshot().surface==offscreen.surface,
+              "display bank sampling replaced the independently selected capture owner");
+    }
+    capture_mode=false;
 }
 int main(int argc,char **argv) {try {
     check(argc==2,"retail ELF argument");std::ifstream file(argv[1],std::ios::binary);
     file.seekg(0x1000);file.read(reinterpret_cast<char *>(PS2_RAM+0x100000),9938616);check(bool(file),"retail constants");
     at1_geometry::world_submit.store(submitted);
-    at1_geometry::world_material.store(material_retired);
     exercise<0>();exercise<1>();exercise<2>();exercise<3>();exercise<4>();
-    std::puts("persistent Qmap: all five source formats, original callbacks, yields, camera reuse, dirty geometry and allocation lifetimes passed");
+    std::puts("persistent Qmap: five source formats, callbacks, checkpoints, 20 capture policies, 40 display aliases, camera reuse, dirty geometry and allocation lifetimes passed");
     return 0;
 } catch(const std::exception &e) {std::fprintf(stderr,"%s\n",e.what());return 1;}}

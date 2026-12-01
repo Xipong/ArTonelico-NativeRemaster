@@ -8,7 +8,7 @@ import subprocess
 from hal_test_support import HEADERS, ROOT, library_path
 
 
-SHADER = ROOT / 'upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl'
+SHADER = ROOT / 'upstream/runtime/runtime/src/render/gpu/hwdraw.wgsl'
 BACKENDS = ('vulkan', 'vulkan-cpu', 'dx12', 'metal')
 
 

@@ -1,12 +1,12 @@
+#include "at1_art_trace.hpp"
 #include "at1_desktop_pointer.hpp"
 #include "at1_camera_projection.hpp"
 #include "at1_source_ui.hpp"
 #include "at1_source_menu_registry.hpp"
-#include "at1_art_trace.hpp"
 #include "at1_title_source.hpp"
 #include "at1_source_ram_view.hpp"
 #include "at1_widescreen.hpp"
-#include "at1_hud_packets.hpp"
+#include "at1_hud_source.hpp"
 #include "at1_field_camera.hpp"
 #include "desktop_pointer.hpp"
 #include "ps2/cpu.hpp"
@@ -1295,7 +1295,7 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
         next==Owner::items || next==Owner::items_confirmation || next==Owner::items_target ||
         next==Owner::recipe || next==Owner::dialogue;
     if (geometry) ::at1::presented_geometry::begin({collection_token_,epoch_,environment_.revision(),0,std::uint32_t(next)},
-        ::at1::hud_packets::epoch.load(std::memory_order_acquire));
+        ::at1::hud_source::epoch.load(std::memory_order_acquire));
     else ::at1::presented_geometry::cancel();
 }
 void Coordinator::publish_surface(desktop_input::Surface surface) {
@@ -1423,21 +1423,11 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             revoke_presented();
             continue;
         }
-        // A proved wide System source can be presented at the classic 4:3
-        // fit if the GPU rejects the native scene. Only the GPU's completed
-        // picture changes the fit; an unproved submitted viewport cannot.
-        const bool classic_pc=owner_==Owner::pc_page && !s.pc.root && s.pc.wide &&
-            s.pc_submitted_viewport_matches && !s.viewport_matches;
-        // An exact wide battle source sealed, then the renderer presented
-        // the same packet geometry at the classic fit. Unproved submissions
-        // (movie, mixed, missing) cannot use this completion fallback.
-        const bool classic_battle=owner_==Owner::battle && environment_.wide_layout() &&
-            s.battle_submitted_viewport_matches && !s.viewport_matches;
         // Source keyboard ownership does not depend on a coordinate transform.
-        // Source pointer admission does: movie/mixed fallback may use another aspect.
+        // A mismatched viewport revokes pointer actions until a matching ACK.
         if (!s.viewport_matches && owner_!=Owner::pc_page && owner_!=Owner::main_menu && owner_!=Owner::choice &&
             owner_!=Owner::items_target && owner_!=Owner::items_confirmation && owner_!=Owner::recipe && owner_!=Owner::items && owner_!=Owner::battle && owner_!=Owner::save_slots && owner_!=Owner::title && owner_!=Owner::title_extra && owner_!=Owner::music_hall && owner_!=Owner::movie_theater && owner_!=Owner::gallery && owner_!=Owner::grathnode && owner_!=Owner::reyvateil && native_menu_spec(owner_)==nullptr) { revoke(); continue; }
-        if (!s.viewport_matches && !classic_pc && !classic_battle) {
+        if (!s.viewport_matches) {
             main_cancel_pending_=false;main_cancel_image_={};
             transport_.clear();menu_.cancel();recipe_.cancel_actions();items_.cancel_actions();items_pending_=false;battle_.cancel();
             recipe_pending_=battle_pending_=false;
@@ -1479,12 +1469,11 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             if(pc_presented_generation_!=s.pc.generation) {
                 if(!serial(menu_surface_))return;
             }
-            if(!at1_system_menu::pointer_present(s.pc,menu_surface_,classic_pc)){revoke();continue;}
+            if(!at1_system_menu::pointer_present(s.pc,menu_surface_)){revoke();continue;}
             pc_presented_generation_=s.pc.generation;
-            if (!s.viewport_matches && !classic_pc) { transport_.clear(); continue; }
+            if (!s.viewport_matches) { at1_system_menu::pointer_revoke();transport_.clear();continue; }
             desktop_input::Surface surface{desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,!s.pc.root,
                 !s.pc.root || std::any_of(s.pc.original.begin(),s.pc.original.end(),[](const auto &t){return t.shown;})};
-            if (classic_pc) surface.space=desktop_input::PointerSpace::source_classic;
             if(s.pc.root)for(unsigned i=0;i<2;++i)if(s.pc.original[18+i].shown) {
                 const auto &r=s.pc.original[18+i].bounds64;
                 surface.drag_owner=epoch_;
@@ -1516,9 +1505,8 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
         } else if (owner_==Owner::battle) {
             if (!(s.battle.binding==battle_identity_) || consumed_battle_==s.battle.binding.generation) continue;
-            const bool pointer=s.viewport_matches || classic_battle;
+            const bool pointer=s.viewport_matches;
             auto image=s.battle;
-            if (classic_battle) image.viewport=::at1::ui_coordinates::source::normalized_viewport(false,image.viewport.revision);
             if (!pointer || !battle_presented_valid_ || !at1_battle_pointer::same_identity_surface(battle_presented_,image)) {
                 transport_.clear(); battle_.cancel(); battle_pending_=false;
                 battle_acked_.clear();
@@ -1529,8 +1517,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             if (pointer) {
                 battle_acked_.remember(image);
                 desktop_input::Surface surface{desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,
-                    target&&!classic_battle,!classic_battle&&(target||!environment_.wide_layout())};
-                if (classic_battle) surface.space=desktop_input::PointerSpace::source_classic;
+                    target,target||!environment_.wide_layout()};
                 publish_surface(surface);
             }
             else transport_.clear(); // source ACK admits keys, never guessed wide hits
@@ -1751,6 +1738,11 @@ void Coordinator::battle_body_projected(const Cpu &cpu, std::span<const std::uin
         battle_.body_projected(ram,cpu);
 }
 
+void Coordinator::battle_primitive_draw(const at1_battle_pointer::PrimitiveDraw &draw, std::span<const std::uint8_t> ram) {
+    if(enabled_ && owner_==Owner::battle && battle_identity_.stage==at1_battle_pointer::Stage::command)
+        battle_.primitive_draw(ram,draw);
+}
+
 void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::span<const std::uint8_t> ram) {
     namespace bp=at1_battle_pointer;
     using bp::Seam;
@@ -1758,22 +1750,14 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::spa
     constexpr std::uint32_t sites[][2]={
         {0x1d04c8,0x27bdffa0},{0x1d0698,0xdfb00010},{0x1d07f0,0x0260102d},
         {0x2ba528,0x27bdff90},{0x2ba8b8,0xdfb10028},{0x2ba288,0x27bdfd80},
-        {0x12d134,0xdfb00010},{0x2ba510,0xdfb00000},{0x2b9df4,0x0c047a0c},
+        {0x2ba510,0xdfb00000},{0x2b9df4,0x0c047a0c},
         {0x1d12e4,0x27bdffd0},{0x1d15c8,0xdfb00000},
         {0x1d149c,0xdfb00000},{0x1ced54,0x27bdff40},{0x1cf648,0xdfb00070},
         {0x1d573c,0x27bdffa0},{0x1db800,0x27bdffe0},{0x128728,0x25ce0001},
         {0x1e2704,0x27bdfff0},{0x1d5104,0x27bdfff0},{0x2b9da8,0xde0f0430},
-        // HSE diagnostics are handled separately, not pointer sites.
-        {},{},{},{0x12d08c,0x000e7900}};
+        };
     const auto index=static_cast<unsigned>(seam), sp=c.r[29].w[0];
-    if (seam==Seam::hse_reserve_a || seam==Seam::hse_reserve_b || seam==Seam::hse_thunk_return) return;
-    if (seam==Seam::colored_primitive && (c.r[10].w[0]!=3 || owner_!=Owner::battle ||
-                                         battle_identity_.stage!=bp::Stage::command)) return;
     if (index>=std::size(sites) || u32(ram,sites[index][0])!=sites[index][1]) { cancel(); return; }
-    if (seam==Seam::body_drawn) {
-        static const bool trace_art=std::getenv("PS2_AT1_ART_TRACE")!=nullptr;
-        if(trace_art)at1_art_trace::write(c,ram,ps2::frame_count(),{PS2_SPR,kScratchpadSize});
-    }
     if (seam==Seam::command_enter) {
         revoke(); owner_=Owner::none; serial(epoch_);
         battle_identity_={}; battle_setup_sp_=battle_setup_owner_=0;
@@ -1852,8 +1836,6 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::spa
     // primitives only add evidence to that draw; input and submission recheck RAM.
     switch(seam) {
     case Seam::icon_enter:
-    case Seam::primitive_drawn:
-    case Seam::colored_primitive:
     case Seam::label_drawn:
     case Seam::draw_end:
     case Seam::target_draw_end:
@@ -1888,9 +1870,6 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::spa
         else battle_.reset();
     } else if (seam==Seam::icon_enter) {
         battle_.icon_enter(ram,{0x2ba288,c.r[5].w[0],c.r[6].w[0],sp,c.r[31].w[0]});
-    } else if (seam==Seam::primitive_drawn || seam==Seam::colored_primitive) {
-        battle_.primitive_draw(ram,{sites[index][0],sp,c.r[16].w[0],c.r[31].w[0],c.r[10].w[0],c.r[11].w[0]},
-                               {PS2_SPR,kScratchpadSize});
     } else if (seam==Seam::label_drawn && b.stage==bp::Stage::command && c.r[17].w[0]==w && u32(ram,sp+24)==0x1cf1d0) {
         battle_.label_draw(ram,{0x2ba510,c.r[17].w[0],sp,c.r[31].w[0],c.r[16].w[0]});
         // Seal after the label. A refused label does not erase drawn icons.
@@ -2654,7 +2633,6 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
         s.field=field_.collected(ram,frame);
         s.valid=viewport_matches&&s.field.frame==frame&&field_unblocked(ram);
     } else if(owner_==Owner::pc_page) {
-        s.pc_submitted_viewport_matches=viewport_matches;
         s.valid=at1_system_menu::pointer_collect(frame,environment_.revision(),s.pc);
     } else if(owner_==Owner::music_hall) {
         s.valid=music_evidence_.token()==frame && music_evidence_.collected().object && music_evidence_.collected()==music_binding(ram);
@@ -2696,7 +2674,6 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
         s.valid=collected_valid_ && collected_.frame==frame && consumed_menu_!=collected_.binding.generation;
         if (s.valid) s.menu=collected_;
     } else if (owner_==Owner::battle) {
-        s.battle_submitted_viewport_matches=viewport_matches;
         s.valid=battle_collected_valid_ && battle_collected_.frame==frame && consumed_battle_!=battle_collected_.binding.generation;
         if (s.valid) s.battle=battle_collected_;
     } else if(owner_==Owner::items_target) {

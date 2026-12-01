@@ -1,7 +1,9 @@
 // Included by the existing real-AOT UI harness after its shared RAM helpers.
+#include "native_prompt_draw_capture.hpp"
 #include "native_input_prompt_context_checks.hpp"
 void native_input_prompt_checks(Cpu &c) {
     namespace ip=ps2::at1_input_prompts;
+    const auto previous_consumer=screen_source::submit.exchange(native_prompt_capture::receive);
     auto saved_mode=ui::state.mode;ui::state.mode=Mode::observe_only;
     std::array<ip::Label,2> keys{{{ip::Mark::keycap,"ENTER"},{ip::Mark::keycap,"ESC"}}};
     ip::publish_bindings(keys);ip::accepted_input(ip::Device::keyboard_mouse);
@@ -22,12 +24,12 @@ void native_input_prompt_checks(Cpu &c) {
         st32(context+48,7);st32(context+52,2);st16(object_address+26,16);st16(object_address+28,8);
         st32(packet_context,packets);st32(packet_context+4,packets);st32(packet_context+48,0);st32(context+2096,0);st32(0xc265dc,128);
         c.r[4].w[0]=packet_context;c.r[5].w[0]=context;c.r[6].w[0]=object_address;c.r[7].w[0]=consumed;c.r[8].w[0]=0;
+        native_prompt_capture::spans.clear();
         const auto before=ip::counters().replacements;call_native(c,0x133128);
         check(ip::counters().replacements==before+1,"native prompt stayed old sprite");
         check(ld32(context+16)==336 && ld32(context+48)==7 && ld32(context+52)==2 && ld32(consumed)==4,"prompt native advance/count/consume changed");
-        const auto bytes=ld32(packet_context)-packets;check(bytes>16 && bytes<8192,"prompt packet size");
-        auto tag0=ld64(packets);check(((tag0>>58)&3)==1 && (tag0>>60)==4 && ld64(packets+8)==0x5510 && ld64(packets+16)==0x146,"not native untextured sprite REGLIST");
-        return std::vector<unsigned char>(g_ram+packets,g_ram+packets+bytes);
+        check(!native_prompt_capture::spans.empty(),"prompt native rectangles missing");
+        return native_prompt_capture::spans;
     };
     begin_layout();auto enter=draw(0);
     ip::accepted_input(ip::Device::playstation);auto frozen=draw(0);
@@ -64,22 +66,22 @@ void native_input_prompt_checks(Cpu &c) {
         baseline(c);c.r[4].w[0]=menu;call_native(c,0x11e830);
         check(c.r[2].w[0]==(mask==8192?1u:2u),"actual native menu confirm/cancel consequence reversed");
     }
-    // Capacity routes to the original flush owner; completion/state is a
-    // controlled boundary here, not a claim of actual GS queue submission.
+    // Source work has no scratch-bank capacity or graphics continuation.
     fresh(c,source);ip::accepted_input(ip::Device::keyboard_mouse);begin_layout();
     const char tag[]="IM00";auto tok=std::search(g_ram+source,g_ram+source+71,tag,tag+4);
     st32(context+36,unsigned(tok-g_ram));st32(context+16,0);st32(packet_context,packets);st32(packet_context+48,511);
     c.r[17].w[0]=context;c.r[20].w[0]=object_address;c.r[23].w[0]=0x413430;c.r[22].w[0]=packet_context;
-    c.r[29].w[0]-=336; // authentic control-dispatcher frame inside the draw frame
+    c.r[29].w[0]-=336;
     c.r[19].w[0]=0;c.r[21].w[0]=320;c.r[18].w[0]=352;c.r[2].d[0]=0x80000000;
-    check(ip::observe(c,0x133400) && c.pc==0x10694c && ld32(packet_context)==packets,"prompt queue capacity bypass");
-    st32(packet_context+48,0);st32(packet_context,packets+8192);st32(packet_context+4,packets+8192);c.r[2].d[0]=0;
-    check(ip::observe(c,0x133400) && c.pc==0x13342c && ld32(packet_context)>packets+8192,"native flush continuation/register restoration");c.r[29].w[0]+=336;end_layout();
-    if(const char *folder=std::getenv("AT1_PROMPT_PACKETS")){
-        const std::pair<const char*,const std::vector<unsigned char>*> rows[]={{"enter",&enter},{"ps-cross",&cross},{"ps-circle",&circle},{"xbox-a",&a},{"xbox-b",&b},{"custom-q",&q}};
-        for(auto [name,bytes]:rows){std::ofstream f(std::filesystem::path(folder)/(std::string(name)+".gif-packet"),std::ios::binary);f.write(reinterpret_cast<const char*>(bytes->data()),bytes->size());}
+    native_prompt_capture::spans.clear();
+    check(ip::observe(c,0x133400) && c.pc==0x13342c && !native_prompt_capture::spans.empty(),"prompt native publication missing");
+    c.r[29].w[0]+=336;end_layout();
+    if(const char *folder=std::getenv("AT1_PROMPT_SPANS")){
+        const std::pair<const char*,const std::vector<native_prompt_capture::Span>*> rows[]={{"enter",&enter},{"ps-cross",&cross},{"ps-circle",&circle},{"xbox-a",&a},{"xbox-b",&b},{"custom-q",&q}};
+        for(auto [name,bytes]:rows){std::ofstream f(std::filesystem::path(folder)/(std::string(name)+".screen-spans"),std::ios::binary);f.write(reinterpret_cast<const char*>(bytes->data()),bytes->size()*sizeof(native_prompt_capture::Span));}
     }
     native_input_prompt_context_checks(c);
     ui::state.mode=saved_mode;
-    std::cout<<"INPUT_PROMPTS JP_actual_source=00a368e0 IM00_IM01_native_draw=PASS layout_frozen=PASS dynamic_PS_Xbox_custom=PASS native_menu_consequence_masks="<<masks.size()<<" flush_continuation_controlled=PASS; NOT actual GS/game visual acceptance\n";
+    screen_source::submit.store(previous_consumer);
+    std::cout<<"INPUT_PROMPTS JP_actual_source=00a368e0 IM00_IM01_native_draw=PASS layout_frozen=PASS dynamic_PS_Xbox_custom=PASS native_menu_consequence_masks="<<masks.size()<<" ordered_native_draw=PASS; NOT live gameplay visual acceptance\n";
 }
