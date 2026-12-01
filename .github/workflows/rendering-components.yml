@@ -195,7 +195,7 @@ jobs:
             tests/rendering/presentation/test_engine_scene_motion.py::test_engine_scene_motion_wgpu \
             --junitxml="$RUNNER_TEMP/native-gpu.xml"
           mkdir -p "$RUNNER_TEMP/at1-portrait-dialogue"
-          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-portrait-dialogue" python -B tests/rendering/presentation/run_native_motion_prefix_wgpu.py qhd-portrait-dialogue world-persistent-source world-native-images native-display-surfaces native-surface-feedback world-source-images native-source-sprites native-surface-capture native-surface-capture-2x world-depth-snapshot-reuse world-storage-frontier world-floor-clip fused-world-field-waves camera-phase split-z16s-seed recycled-motion-history recycled-color-scratch resident-materials
+          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-portrait-dialogue" python -B tests/rendering/presentation/run_native_motion_prefix_wgpu.py scene-fork-liveness qhd-portrait-dialogue world-persistent-source world-native-images native-display-surfaces native-surface-feedback world-source-images native-source-sprites native-surface-capture native-surface-capture-2x world-source-import world-motion-resident-pso world-depth-snapshot-reuse world-storage-frontier world-floor-clip fused-world-field-waves camera-phase split-z16s-seed recycled-motion-history recycled-color-scratch resident-materials
           mkdir -p "$RUNNER_TEMP/at1-qmap"
           AGENT_OBJ_DIR="$RUNNER_TEMP/at1-qmap" python -B tests/run_qmap_apron_wgpu.py
           mkdir -p "$RUNNER_TEMP/at1-hd-alias"

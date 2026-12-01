@@ -1711,7 +1711,7 @@ fn fs_field_capture(in: VOut) -> @location(0) vec4f {
     let dsy=dpdyFine(in.st);
     let at=field_address(in.field_index,vec2u(in.pos.xy));
     if (at!=0xffffffffu) {
-        // Gather keeps the source shader and the original Z16S alpha gate.
+        // Gather keeps the source shader and the original alpha reference.
         let b=(in.si & ~VERTEX_SETUP_FLAGS)*STRIDE;
         let c=vec4u(shade_source(in,b,dsx,dsy));
         let packed=c.r|(c.g<<8u)|(c.b<<16u)|(c.a<<24u);
@@ -1755,7 +1755,7 @@ fn field_resolve(pos: vec4f, color_work: bool) -> FieldResolved {
         let z=s.y&0xffffu;
         if (((s.y>>16u)&255u)!=tag || z<out.z) { continue; }
         let alpha=i32(s.x>>24u);
-        if (color_work) {
+        if (color_work && alpha!=0) {
             out.rgb=field_blend(out.rgb,s.x);
             out.color_written=true;
         }
@@ -1851,11 +1851,14 @@ fn cs_field_resolve(@builtin(global_invocation_id) id: vec3u) {
         }
         let source_z=s.y&0xffffu;
         if (source_z<z) { continue; }
-        if (!color_written) {
-            color_written=true;
-            rgb=vec3i(round(textureLoad(field_live_color,vec2i(at),0).rgb*255.0));
+        if (alpha!=0u) {
+            if (!color_written) {
+                color_written=true;
+                rgb=vec3i(round(textureLoad(field_live_color,vec2i(at),0).rgb*255.0));
+            }
+            rgb=field_blend(rgb,s.x);
         }
-        rgb=field_blend(rgb,s.x);
+        // Zero alpha at reference zero still owns its passing depth write.
         if (alpha>=aref) { z=source_z; depth_written=true; }
     }
     let c=vec3u(rgb);

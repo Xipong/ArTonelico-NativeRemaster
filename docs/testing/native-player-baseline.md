@@ -215,6 +215,7 @@ Keep the old 300-distinct-stream page-streaming test as a distinct guard.
 
 `AT1_RENDER_TAIL_TRACE=FIRST:LAST` supports at most 256 source frames;
 compare only matched ranges and leave dropped source IDs visible.
+The trace records EE World lease waits of 50 microseconds or longer.
 
 | Event | Field a | Field b |
 |---|---|---|
@@ -225,6 +226,9 @@ compare only matched ranges and leave dropped source IDs visible.
 | `scene-pipeline-miss` | exact PSO key | success |
 | `scene-pipeline-validation` | same key | blocking poll count |
 | `scene-fork-copy` | copies preserving leased color | bytes |
+| `scene-fork-{target-rebind,world-color,world-motion-depth,raster-color,raster-auxiliary,raster-motion-depth,canvas,rgb24,authored}` | actual color forks by the operation that requested the new generation | bytes |
+| `scene-fork-dead-color` | color forks skipped before a complete RGBA overwrite in the same encode | bytes avoided |
+| `scene-fork-before-*` | actual color forks by the first reader, snapshot, unproven writer or encode boundary that kept the copy | bytes |
 | `scene-masked-import-copy` | ordered partial import copies | bytes |
 | `scene-masked-import-z` | partial hardware depth refreshes | scissored pixels before per-word mask |
 | `scene-alias-reclaim` | retained alias bytes | dirty planes (zero means no GPU export) |
@@ -235,6 +239,23 @@ compare only matched ranges and leave dropped source IDs visible.
 The bounded source trace also reports `[world-frontier]` with the actual World
 color copies and same-plane dependency cuts. The `scene-destination-copy`
 and `scene-exact-z-copy` counters exclude all World copies.
+
+The deferred World census uses the `scene-world-field-` prefix for source
+and `sample-world-field-` for sampled images. Packed columns store saturating
+16-bit counters from the least significant lane up. Copy byte totals are
+unpacked. Eligibility covers CT24 source-over with GEQUAL Z16 or Z16S and
+GEQUAL/FB_ONLY alpha. The two depth layouts use the same 16-bit arithmetic
+after conversion to native attachments. Fallback counts refer to
+field-qualified shapes that reached the ordered snapshot path.
+
+| Event suffix | Field a | Field b |
+|---|---|---|
+| `eligibility` | plane, material, chart, geometry refusals | extent and unavailable refusals, eligible shapes, gathered lanes |
+| `waves` | groups, short inputs, sparse inputs, scratch stops | resource refusals, fallback runs, fallback copies, fused FB_ONLY runs |
+| `cuts` | external, direct draw, target, material boundaries | lookahead limit, overlap |
+| `copy-bytes` | color bytes | raw depth bytes |
+| `fallback-bytes` | color and raw depth bytes in field fallback | unused |
+| `material` | majority candidate flags and modes, 32 bits each | chart, color format, depth format, arity, topology in 32/8/8/8/8-bit lanes |
 
 An optional startup `AT1_RENDER_WARM_KEYS` comma-separated list of up to
 32 entries isolates a PSO cold miss from ongoing work. Bare decimal or hex

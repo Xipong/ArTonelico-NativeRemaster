@@ -37,7 +37,8 @@ def main():
     wraps = ('at1HalEncoderBeginRenderPass', 'at1HalSubmit', 'at1HalDeviceCreateTexture', 'at1HalEncoderCopyTextureToTexture',
              'at1HalDeviceCreateBindGroup', 'at1HalEncoderClearBuffer', 'at1HalDeviceCreateBuffer',
              'at1HalQueueWriteBuffer', 'at1HalQueueWriteRgba8MipChain', 'at1HalEncoderSealBufferPrefix',
-             'at1HalComputePassDispatchWorkgroups', 'at1HalEncoderBeginComputePass')
+             'at1HalComputePassDispatchWorkgroups', 'at1HalEncoderBeginComputePass', 'at1HalRenderPassDrawWithState',
+             'at1HalDeviceCreateRenderPipeline')
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap=' + name for name in wraps],
                     '-pthread', library, '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
@@ -45,7 +46,11 @@ def main():
                AT1_TEST_SOFTWARE_ADAPTER='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0')
     for fixture in (sys.argv[1:] or [None]):
         args = [binary, fixture] if fixture is not None else [binary]
-        selected = env | {'PS2_SCALE': '2'} if fixture == 'native-surface-capture-2x' else env
+        selected = env
+        if fixture == 'native-surface-capture-2x':
+            selected = env | {'PS2_SCALE': '2'}
+        if fixture == 'scene-fork-liveness':
+            selected = env | {'AT1_RENDER_TAIL_TRACE': '22:22'}
         submit_modes = ('0', '1') if fixture == 'resident-materials' else ('0',)
         for submit_mode in submit_modes:
             run = subprocess.run(args, env=selected | {'PS2_GPU_SUBMIT_THREAD': submit_mode},
@@ -53,6 +58,13 @@ def main():
             if run.returncode or 'Validation Error' in run.stderr or 'on Vulkan' not in run.stdout + run.stderr:
                 raise RuntimeError(f'prefix ({fixture or "all"}, submit={submit_mode}) '
                                    f'exit {run.returncode}\n{run.stdout}{run.stderr}')
+            if fixture == 'scene-fork-liveness':
+                counts = {'scene-fork-copy': 5, 'scene-fork-dead-color': 4, 'scene-fork-authored': 2,
+                          'scene-fork-before-encode-boundary': 2, 'scene-fork-rgb24': 2,
+                          'scene-fork-raster-motion-depth': 1}
+                for kind, count in counts.items():
+                    if run.stderr.count(f'[at1-tail] kind={kind} frame=22 a=1 b=8192 ') != count:
+                        raise RuntimeError(f'incorrect {kind} attribution for retained color\n{run.stderr}')
             print(run.stdout, end='', flush=True)
             for line in run.stderr.splitlines():
                 if '[motion-authored-depth]' in line:
