@@ -1653,6 +1653,19 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
     }
     if (import_only) {
         verify_import();
+        if (at1HalDeviceHasOrderedFragmentInterlock(g_device)) {
+            need(prepare_world_field_ordered(),"prepare ordered native World source");
+            for (const auto format:{PSMZ16,PSMZ16S}) {
+                const auto serial=source_run(false,false,true,Domain::paired_import,false,format);
+                world_interlock_passes=0;
+                const auto ordered=source_run(false,false,false,Domain::paired_import,false,format);
+                need(ordered.pixels==serial.pixels && ordered.imports==serial.imports,
+                     "ordered World source preserves both palettes and all three planes");
+                need(world_interlock_passes && !ordered.dispatches,
+                     "source fixture must select interlock without a World gather/resolve");
+            }
+            std::cout<<"Canonical World source interlock matches RGBA, raw Z, and float Z for Z16 and Z16S.\n";
+        }
         return;
     }
     const auto prior=source_run(false,false);
