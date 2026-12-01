@@ -33,6 +33,7 @@ void floor_clips() {
     initialize(PSMCT32);
     Layer layer;layer.x=4;layer.y=4;layer.w=48;layer.h=24;layer.z=400;
     auto source=recipe(layer,PSMCT32,0x5101);
+    source.source.tint=layer.color; // floor color belongs to the source instance
     const auto fan=[&](Recipe &item) {
         auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
         mesh->count=4;mesh->topology=scene_source::WorldTopology::fan;
@@ -40,7 +41,7 @@ void floor_clips() {
         for(unsigned i=0;i<corners.size();++i) {
             const auto [u,v]=corners[i];auto &vertex=mesh->vertices[i];
             vertex.local={item.layer.x+u*item.layer.w,item.layer.y+v*item.layer.h,item.layer.z,1};
-            vertex.uv={u,v};
+            vertex.uv={u,v};vertex.rgba=0x80808080u;
         }
         item.source.geometry=std::move(mesh);
     };
