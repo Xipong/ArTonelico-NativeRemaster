@@ -1,9 +1,4 @@
-"""Retail author -> native caption values, with an explicit synthetic font fixture.
-
-The fixture checks source ownership, resource accounting, ordering, tint and
-immutable prepared pixels. It does not claim production font pixel fidelity.
-AT1_CAPTION_CATALOG additionally exercises the same path with an actual catalog.
-"""
+"""Retail author -> native caption values using a minimal outline catalog."""
 from pathlib import Path
 import os
 import shlex
@@ -18,19 +13,14 @@ import instrument_screen_ui_units as native
 import instrument_texture_label_units as labels
 
 
-def synthetic_catalog(path, profile, digest):
-    # Header uses the production catalog schema; masks deliberately come from
-    # this deterministic CPU fixture, not from the unavailable Rodin asset.
-    from build_native_labels import FONT_SHA, SCALARS
-    out=bytearray(struct.pack('<8s32s32sI',b'AT1LBL2\0',bytes.fromhex(profile['elf_sha256']),bytes.fromhex(digest),2))
-    out+=struct.pack('<32sII',bytes.fromhex(FONT_SHA),4,1)+struct.pack('<IiiI',24,72,8,len(SCALARS))
-    for i,cp in enumerate(SCALARS):
-        width,height=(0,0) if cp==32 else (20,48)
-        ink=bytes(240 if ((x//3+y//7+i)%5) else 64 for y in range(height) for x in range(width))
-        out+=struct.pack('<IiiiIII',cp,0,-48,24*64,width,height,len(ink))+ink
+def minimal_catalog(path, profile, digest):
+    from build_native_labels import FONT_FILE, HEADER, MAGIC
+    font = FONT_FILE.read_bytes()
+    out = bytearray(HEADER.pack(MAGIC, bytes.fromhex(profile['elf_sha256']), bytes.fromhex(digest),
+                                2, len(font)) + font)
     row=profile['labels'][0];width,height=row['size']
     text='Тест'.encode()
-    out+=struct.pack('<III6iI',1,0,int(row['sprite'],16),24,24,0,0,width,height,len(text))+text
+    out+=struct.pack('<III6iI',1,0,int(row['sprite'],16),16,16,0,0,width,height,len(text))+text
     title='Система'.encode()
     out+=struct.pack('<III6iI',1,1,0x411ce0,24,24,0,0,154,32,len(title))+title
     out+=struct.pack('<I',zlib.crc32(out))
@@ -53,8 +43,9 @@ def caption_fixture(tmp_path_factory):
     header+='void unit_0001(Cpu &,unsigned,unsigned){throw std::runtime_error("native work must preserve ordered slots without a flush");}\n'
     for name,value in [('retail',source),('native',translated)]:
         header+='void '+name+'(Cpu &c){unsigned depth=0;\n'+block(value,0x1147e8,0x114a28)+'}\n'
+        header+='void '+name+'_stretched(Cpu &c){unsigned depth=0;\n'+block(value,0x114ccc,0x114f44)+'}\n'
     header+='}\n';(tmp/'caption_source_aot.inc').write_text(header)
-    catalog=tmp/'synthetic-font.at1labels';synthetic_catalog(catalog,profile,digest)
+    catalog=tmp/'minimal-font.at1labels';minimal_catalog(catalog,profile,digest)
     binary=tmp/'caption-source'
     command=[*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-g','-ffp-contract=off',
         '-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-Wno-unused-label',
@@ -71,7 +62,7 @@ def caption_fixture(tmp_path_factory):
     return binary,elf,catalog,env
 
 
-def test_native_caption_source_synthetic_font(caption_fixture):
+def test_native_caption_source_minimal_catalog(caption_fixture):
     binary,elf,catalog,env=caption_fixture
     subprocess.run([str(binary),str(elf),str(catalog)],env=env,check=True,timeout=60)
 

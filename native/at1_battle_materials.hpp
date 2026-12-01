@@ -60,23 +60,6 @@ inline bool owns(unsigned slot, const resources::SourceAsset &asset) {
            asset.original_name.ends_with(".lzr");
 }
 
-// This is NOT a retail source proof. It describes only an already admitted
-// localization-layer replacement of the complete shipped AT_RING_MOJI
-// atlas. Use it to select the prepared native command *instead of* that
-// selected DDS, never to admit a new original asset or a foreign sprite.
-// The three exact image+CLUT keys are the T4/T4HL/T4HH manifest rows.
-inline bool localized_command_slot(unsigned slot,std::string_view selected_key,
-                                   unsigned source_width,unsigned source_height) {
-    if(slot>=names || source_width!=128 || source_height!=256)return false;
-    constexpr std::string_view keys[]{
-        "dac1a02e5ffabe03-4514c7b761160214-000021d4",
-        "3de99bceacf70448-4514c7b761160214-000021e4",
-        "3de99bceacf70448-4514c7b761160214-000021ec",
-    };
-    for(auto key:keys)if(selected_key==key)return true;
-    return false;
-}
-
 struct Materials {
     std::array<native_ui::Canvas, slots.size()> rows;
     const native_ui::Canvas *find(unsigned slot) const {

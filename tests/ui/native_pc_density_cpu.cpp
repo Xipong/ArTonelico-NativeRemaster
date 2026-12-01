@@ -2,6 +2,10 @@
 // Actual native PC-page producer, with controlled admitted RAM/font/sink.
 // No generated AOT, GDI, game or GPU is exercised by this component fixture.
 #include "../../native/at1_system_menu.cpp"
+#define STB_TRUETYPE_IMPLEMENTATION
+#include "at1_caption_outline.hpp"
+#include "at1_pc_caption_font.hpp"
+#include <fstream>
 #include <iostream>
 
 #include "at1_input_prompts.hpp"
@@ -37,8 +41,32 @@ bool raster(char32_t scalar, at1::native_ui::Glyph &glyph) {
 bool submit(at1::native_ui::Canvas canvas) {
     ++submissions; captured = canvas; return accept;
 }
+std::map<char32_t, at1::native_ui::Glyph> pc_face;
+bool real_raster(char32_t scalar, at1::native_ui::Glyph &out) {
+    const auto found = pc_face.find(scalar);
+    if (found == pc_face.end()) return false;
+    out = found->second;
+    return true;
 }
-int main() {
+void load_pc_face(const char *path) {
+    std::ifstream input(path, std::ios::binary);
+    const std::vector<std::uint8_t> data((std::istreambuf_iterator<char>(input)), {});
+    const at1::caption_outline::Font font(data);
+    for (unsigned i = 0; i < at1::caption_outline::glyph_count; ++i) {
+        const auto scalar = at1::caption_outline::scalar(i);
+        const auto dense = font.rasterize(scalar, at1::pc_caption_font::source_em);
+        at1::native_ui::Glyph glyph;
+        check(at1::pc_caption_font::convert(dense, glyph));
+        check(glyph.high && glyph.advance > 0 && glyph.advance <= 24);
+        const auto has_ink = [](const auto &tile) {
+            return std::any_of(tile.begin(), tile.end(), [](auto alpha) { return alpha != 0; });
+        };
+        check(has_ink(glyph.alpha4) == (scalar != U' ') && has_ink(*glyph.high) == (scalar != U' '));
+        check(pc_face.emplace(scalar, std::move(glyph)).second);
+    }
+}
+}
+int main(int argc, char **argv) {
   try {
     namespace page = ps2::at1_system_menu;
     namespace ui = at1::native_ui;
@@ -200,7 +228,72 @@ int main() {
     check(page::draw_pc_help(U"AAAA BBBB",16,60,113,raster,aligned));
     check(aligned.size()==8 && aligned.front().y==60 && aligned.back().y==74);
     check(ui::origin24(aligned.front())==ui::origin24(aligned[4]));
-    std::cout << "{\"checks\":" << checks << ",\"atlas_bytes\":" << atlas_words.size()*4 << ",\"glyph_count\":" << glyph_count << ",\"logical_width\":432,\"logical_height\":268,\"density\":2,\"game_launched\":false}\n";
+    unsigned pc_pages = 0;
+    if (argc == 3) {
+        load_pc_face(argv[1]);
+        ui::pc_caption_rasterizer.store(real_raster);
+        ui::install(submit, page::rasterize_pc_glyph);
+        std::ifstream settings_file(argv[2], std::ios::binary);
+        const std::string settings_text((std::istreambuf_iterator<char>(settings_file)), {});
+        const auto catalog = at1::pc_settings_text::Catalog::parse(settings_text, at1::pc_settings::text_fields);
+        check(catalog && !catalog->empty());
+        std::vector<page::HostView> views;
+        host.width = 3840;
+        host.height = 2160;
+        host.fullscreen = true;
+        host.fps = 240;
+        host.language_managed = host.russian_available = host.language_pending = host.next_russian = true;
+        views.push_back(host);
+        host.advanced = true;
+        host.interpolation_hz = 240;
+        host.render_percent = 200;
+        host.cursor = 200;
+        views.push_back(host);
+        host.audio = true;
+        host.aspect_pending = host.next_widescreen = true;
+        views.push_back(host);
+        host.advanced = false;
+        host.audio_output_default = false;
+        std::snprintf(host.audio_output_name.data(), host.audio_output_name.size(), "USB Wide Surround Headphones");
+        views.push_back(host);
+        host.audio_levels = true;
+        host.audio_buffer = 2048;
+        host.soundtrack_available = host.soundtrack_pending = true;
+        views.push_back(host);
+        host.audio_levels = host.audio = false;
+        host.packs = host.walls_available = host.packs_available = host.walls_pending = true;
+        views.push_back(host);
+        host.packs = false;
+        host.controls = true;
+        host.controls_page = 3;
+        const char *bindings[] = {"Cross: Keypad Enter", "Circle: Left Ctrl", "Square: Backspace",
+                                  "Triangle: Keyboard Illumination Toggle"};
+        for (unsigned i = 0; i < host.key_rows.size(); ++i)
+            std::snprintf(host.key_rows[i].data(), host.key_rows[i].size(), "%s", bindings[i]);
+        views.push_back(host);
+        for (bool editable : {false, true}) {
+            if (editable) page::host_set_pc_settings_text(*catalog, nullptr);
+            for (auto settings : views) for (bool is_wide : {false, true}) for (unsigned selected = 0; selected < 7; ++selected) {
+                settings.widescreen = is_wide;
+                page::host_publish(settings);
+                page::decorate_child_chrome(h, b, settings, selected, false);
+                const auto model = at1::pc_settings::build(settings, selected);
+                page::string(h, 0, "PC SETTINGS");
+                for (unsigned row = 0; row < 7; ++row) page::string(h, row + 1, model.rows[row].c_str());
+                page::string(h, 8, model.note.c_str());
+                if (page::draw_native_list(c, b) != 2 || !ui::valid(captured) || !ui::high_glyphs(captured)) {
+                    std::cerr << "Days One PC page " << pc_pages << ", selected " << selected
+                              << ", wide " << is_wide << ", editable " << editable
+                              << ", note " << model.note << '\n';
+                    for (const auto &row : model.rows) std::cerr << row << '\n';
+                    check(false);
+                }
+                check(std::all_of(captured.glyphs.begin(), captured.glyphs.end(), [](const auto &quad) { return quad.size == 14; }));
+                ++pc_pages;
+            }
+        }
+    }
+    std::cout << "{\"checks\":" << checks << ",\"atlas_bytes\":" << atlas_words.size()*4 << ",\"glyph_count\":" << glyph_count << ",\"logical_width\":432,\"logical_height\":268,\"density\":2,\"real_pc_pages\":" << pc_pages << ",\"game_launched\":false}\n";
   } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }
 

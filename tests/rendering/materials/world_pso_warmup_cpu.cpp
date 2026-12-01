@@ -88,7 +88,6 @@ int main(int argc,char **argv) {
     assert(argc==2);
     const std::string_view mode=argv[1];
     Context context{};context.device=device;
-    context.localized_title_rgba8=mode=="localized";
     g_gpu.ctx=&context;
     g_gpu.render_module=token<At1HalShaderModule>();
     g_gpu.render_pl=token<At1HalPipelineLayout>();

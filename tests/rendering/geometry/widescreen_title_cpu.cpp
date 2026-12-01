@@ -1,4 +1,5 @@
 #include "at1_widescreen.hpp"
+#include "at1_title_captions.hpp"
 #include "ps2/memory.hpp"
 #include <algorithm>
 #include <cstring>
@@ -51,6 +52,55 @@ constexpr unsigned SP=0x1e00000, OBJECT=0x1600000, Q=0x1700000, BUFFER=0x1800000
 constexpr unsigned RETURN=0x11111110;
 constexpr unsigned PACKET=80, X0=48, X1=64, BIAS=1728*16;
 Bytes retail;
+bool probe_title{},foreign_probe{};
+std::array<unsigned,9> sampled{},uploaded{};
+namespace title_ink=at1_title_captions;
+bool test_outline(char32_t scalar,title_ink::ui::LabelGlyph &out) {
+    static const auto glyph=[] {
+        auto tile=std::make_shared<title_ink::ui::HighGlyph>();
+        for(unsigned y=16;y<72;++y)for(unsigned x=5;x<27;++x)(*tile)[y*48+x]=0xff;
+        return tile;
+    }();
+    out={glyph,scalar==U' '?title_ink::ui::HighInkBounds{}:title_ink::ui::HighInkBounds{10,16,54,72},59,72};
+    return true;
+}
+unsigned native_index(std::uint64_t object) {
+    const auto index=object-0xca00000000000001ull;
+    check(index<title_ink::captions.size(),"unowned title image slot");
+    return unsigned(index);
+}
+bool upload_title(Cpu &,unsigned context,const at1_tim2_transfer::Upload &image) {
+    check(context==0 && image.valid() && image.source.native() && image.format==0,"invalid title resource");
+    ++uploaded[native_index(image.source.object)];
+    bool opaque=false,soft=false;unsigned max_red=0;
+    for(size_t n=0;n<image.pixels.size();n+=4) {
+        const auto alpha=image.pixels[n+3];
+        check(alpha<=128,"title alpha is not GS straight alpha");
+        opaque|=alpha==128;soft|=alpha>0 && alpha<128;
+        max_red=std::max(max_red,unsigned(image.pixels[n]));
+    }
+    check(opaque && soft,"title outline lost its fill or its halo");
+    check((max_red>230)==title_ink::captions[native_index(image.source.object)].luminous,"title highlight is not distinct");
+    return true;
+}
+bool submit_title(Cpu &c,const screen_source::Draw &draw) {
+    const auto packet=c.r[13].w[0],sprite=c.r[17].w[0];
+    const auto xyz=[](const screen_source::Vertex &v) {
+        return std::uint64_t(v.x)|(std::uint64_t(v.y)<<16)|(std::uint64_t(v.z)<<32);
+    };
+    check(draw.vertices[0].rgba==ld32(packet+32) && draw.vertices[1].rgba==ld32(packet+32) &&
+          xyz(draw.vertices[0])==ld64(packet+48) && xyz(draw.vertices[1])==ld64(packet+64) &&
+          draw.material.uv_value==ld64(packet+56),"title source paint changed animation geometry or color");
+    const bool caption=sprite>=title_ink::first_sprite && sprite<title_ink::first_sprite+9*title_ink::sprite_stride;
+    check(bool(draw.paint)==(title_ink::enabled() && caption && !foreign_probe),"title art or caption received the wrong ink");
+    if(draw.paint) {
+        const auto id=native_index(draw.paint->texture.image.object);
+        check(id==(sprite-title_ink::first_sprite)/title_ink::sprite_stride && uploaded[id],
+              "title image draw submitted ahead of its resource");
+        ++sampled[id];
+    }
+    return true;
+}
 Cpu cpu(unsigned a0=Q,unsigned a1=OBJECT) {
     Cpu c{};
     c.budget=1000000; c.r[29].w[0]=SP; c.r[31].w[0]=RETURN;
@@ -108,9 +158,9 @@ Picture title(int selected,unsigned availability,bool child) {
     }
     return capture(c);
 }
-Picture unrelated_title_template() {
+Picture unrelated_title_template(unsigned list=0x42d710) {
     restore();
-    auto c=cpu(Q,0x42d710); c.r[6].w[0]=55; c.r[7].w[0]=21;
+    auto c=cpu(Q,list); c.r[6].w[0]=55; c.r[7].w[0]=21;
     unit_0006(c,77,0); // same template, no title caller
     return capture(c);
 }
@@ -139,6 +189,21 @@ void verify_composition(const Bytes& base,const Bytes& fixed,unsigned expected) 
 }
 }
 
+void observe_title_paint(Cpu &c) {
+    if(!probe_title)return;
+    const auto packet=c.r[13].w[0];
+    screen_source::Draw draw;
+    draw.textured=true;draw.blend=true;draw.count=2;
+    draw.texture={ld64(packet+24),{0x10000,0,0},{},0};
+    for(unsigned i=0;i<2;++i) {
+        const auto xy=ld64(packet+48+16*i),uv=ld64(packet+40+16*i),rgbaq=ld64(packet+32);
+        draw.vertices[i]={unsigned(xy&0xffff),unsigned(xy>>16&0xffff),unsigned(xy>>32),unsigned(rgbaq),
+            unsigned(uv&0x3fff),unsigned(uv>>16&0x3fff),0,0,std::bit_cast<float>(std::uint32_t(rgbaq>>32))};
+    }
+    session().screen_draw(c,c.r[17].w[0],0,draw);
+    session().submit_screen(c,draw);
+}
+
 int main(int argc,char** argv) { try {
     check(argc==2,"ELF required");
     std::ifstream in(argv[1],std::ios::binary);
@@ -161,7 +226,9 @@ int main(int argc,char** argv) { try {
         verify_composition(base.packets,fixed.packets,count);
         equal_state(base,fixed);
         auto stamp=patch.finish_frame(frame);
-        check(stamp.aspect==DisplayAspect::hor_plus_16_9&&stamp.ui_vertices==2*count,"title frame coverage");
+        if(stamp.aspect!=DisplayAspect::hor_plus_16_9 || stamp.ui_vertices!=2*count)
+            throw std::runtime_error("title frame coverage: row "+std::to_string(row)+
+                ", child "+std::to_string(child)+", vertices "+std::to_string(stamp.ui_vertices)+"/"+std::to_string(2*count));
     };
     verify(-1,0,false,14);
     verify(-1,0,true,14);
@@ -187,6 +254,27 @@ int main(int argc,char** argv) { try {
     patch.movie_packet();
     check(patch.finish_frame(frame).aspect==DisplayAspect::unsupported_mixed,"late movie must not authenticate wide title");
     verify(-1,0,false,14); // no movie/foreign state carried into the next title draw
-    std::cout << "PASS: title press-start/child backdrop/all 12 selector variants; actual packet widths, seams, ABI and movie gate\n";
+    probe_title=true;
+    at1_tim2_transfer::submit.store(upload_title);
+    screen_source::submit.store(submit_title);
+    title_ink::raster=test_outline;
+    check(unsetenv("PS2_AT1_NATIVE_LABELS")==0,"clear optional caption selection");
+    equal_state(title(-1,0,false),inactive);
+    check(setenv("PS2_AT1_NATIVE_LABELS","fixture.at1labels",1)==0,"select native captions");
+    check(title(-1,0,false).packets==inactive.packets,"Press Start changed source packets");
+    title(-1,0,true);
+    for(unsigned row=0;row<4;++row) {
+        title(int(row),3,false);
+        title(int(row),3,true);
+    }
+    foreign_probe=true;
+    unrelated_title_template(0x42d830); // exact Press Start record without the title widget/root stack
+    foreign_probe=false;
+    for(unsigned index=0;index<sampled.size();++index)
+        check(sampled[index]>=2 && uploaded[index]==1,"native title slot not shared by the root and child");
+    at1_tim2_transfer::reset_publications();
+    title(-1,0,true);
+    check(uploaded[0]==2,"title resource unavailable after renderer reset");
+    std::cout << "PASS: title source packets, root/child and 12 selector variants, nine ordered native captions, art exclusion and reset\n";
     return 0;
 } catch(const std::exception& e) { std::cerr<<e.what()<<'\n'; return 1; } }

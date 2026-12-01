@@ -139,9 +139,9 @@ int main(){
 
     def test_name_typography_edit_changes_rendered_pixels(self):
         default=self.rendered_names()
-        layout.set_values(self.root, 'battle.names', ['font_px=13'])
-        self.assertNotEqual(self.rendered_names(),default)
         layout.set_values(self.root, 'battle.names', ['font_px=14'])
+        self.assertNotEqual(self.rendered_names(),default)
+        layout.set_values(self.root, 'battle.names', ['font_px=13'])
         self.assertEqual(self.rendered_names(),default)
 
     def test_preview_records_aspect_and_authored_geometry(self):

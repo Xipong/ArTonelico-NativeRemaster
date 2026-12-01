@@ -15,21 +15,6 @@ int main() {
     assert(bm::requested("catalog","","1","","",""));
     assert(bm::requested("catalog","","","","1",""));
     assert(bm::requested("catalog","","","","","1"));
-    constexpr std::string_view locale_keys[]{
-        "dac1a02e5ffabe03-4514c7b761160214-000021d4",
-        "3de99bceacf70448-4514c7b761160214-000021e4",
-        "3de99bceacf70448-4514c7b761160214-000021ec"
-    };
-    for(auto key:locale_keys) {
-        for(unsigned i=0;i<10;++i)assert(bm::localized_command_slot(i,key,128,256));
-        assert(!bm::localized_command_slot(bm::names,key,128,256));
-        assert(!bm::localized_command_slot(bm::no_caption,key,128,256));
-        assert(!bm::localized_command_slot(0,key,64,256));
-        assert(!bm::localized_command_slot(0,key,128,128));
-    }
-    assert(!bm::localized_command_slot(0,"asset-fake",128,256));
-    assert(!bm::localized_command_slot(0,"dac1a02e5ffabe03-0000000000000000-000021d4",128,256));
-
     bm::Materials jpn, russian;
     for (unsigned i = 0; i < bm::slots.size(); ++i) {
         const auto &rect = bm::slots[i];
@@ -48,6 +33,8 @@ int main() {
         const auto high_tex0 = (tex0 & ~(std::uint64_t{63}<<20)) |
             (std::uint64_t(sheet.psm==0x13 ? 0x1b : 0x24)<<20);
         assert(bm::caption(high_tex0, u0,v0,u1,v1) == i);
+        const auto high_high_tex0 = (tex0 & ~(std::uint64_t{63}<<20)) | (std::uint64_t{0x2c}<<20);
+        assert(bm::caption(high_high_tex0,u0,v0,u1,v1) == (sheet.psm==0x14 ? i : bm::no_caption));
 
         resources::SourceAsset asset{};
         asset.asset_id = "fixture";

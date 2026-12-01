@@ -80,7 +80,9 @@ TEXTURE_LABEL_NATIVE_SOURCES = {
     for name in (
         'at1_texture_labels.hpp', 'at1_texture_labels.cpp', 'at1_ui_coordinates.hpp',
         'at1_ui_layout_data.hpp',
-        'at1_battle_names.hpp', 'at1_rodin_pc_font.hpp', 'at1_battle_commands.hpp',
+        'at1_battle_names.hpp', 'at1_pc_caption_font.hpp', 'at1_battle_commands.hpp', 'at1_map_captions.hpp',
+        'at1_caption_image.hpp', 'at1_result_captions.hpp', 'at1_enemy_name_captions.hpp',
+        'at1_caption_outline.hpp', 'stb_truetype.h', 'at1_sha256.hpp',
         'at1_hud_source.hpp', 'at1_presented_geometry.hpp', 'at1_utf8.hpp',
     )
 }
@@ -166,7 +168,7 @@ GAME_DATA_NATIVE_SOURCES = {
 
 HOST_SUPPORT_HEADERS = {
     'at1_sha256.hpp': ('native/at1_model_sha256.hpp',
-                       'native/at1_text_overlay.cpp'),
+                       'native/at1_text_overlay.cpp', 'native/at1_caption_outline.hpp'),
     'at1_camera_projection.hpp': ('runtime/include/ps2/native_video.hpp', 'native/at1_widescreen.hpp',
                                   'native/at1_ui_coordinates.hpp', 'runtime/include/at1_scene_visibility.hpp',
                                   'runtime/src/render/gpu/gpu.hpp', 'runtime/src/render/gpu/hwdraw.hpp'),

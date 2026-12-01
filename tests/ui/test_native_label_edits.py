@@ -17,7 +17,7 @@ class NativeLabelEditsCPU(unittest.TestCase):
             subprocess.run([
                 os.environ.get("CXX", "g++"), "-std=c++20", "-O1",
                 "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
-                "-I", runtime / "include", ROOT / "tests/ui/native_label_edits_cpu.cpp",
+                "-I", ROOT / "native", "-I", runtime / "include", ROOT / "tests/ui/native_label_edits_cpu.cpp",
                 "-o", exe,
             ], check=True)
             with tempfile.TemporaryDirectory() as profile:

@@ -54,7 +54,8 @@ public:
 // allocating a pixel buffer. The painter below has no role/anchor decisions.
 inline bool layout_label(std::u32string_view text, native_ui::LabelRole role, int x16, int y16,
                          ui_coordinates::source::Rect clip, native_ui::LabelRaster raster,
-                         native_ui::LabelLayout &out, int fixed_cell16=0, bool transparent=false) {
+                         native_ui::LabelLayout &out, int fixed_cell16=0, bool transparent=false,
+                         bool *speaker_width_exceeded=nullptr) {
     namespace source = ui_coordinates::source;
     constexpr int unit=native_ui::label_font_units;
     auto style=label_style(role);
@@ -86,12 +87,27 @@ inline bool layout_label(std::u32string_view text, native_ui::LabelRole role, in
     }
     if (!count) { out={};return true; }
     const int requested=x16*(unit/16);
-    const int anchor=style.centered
+    int anchor=style.centered
         ? int(ui_coordinates::dock_offset(min_x,max_x,requested,requested,ui_coordinates::Edge::center))
         : requested;
+    if(role==native_ui::LabelRole::speaker_name && !fixed_cell16) {
+        // The unscaled name and its one-pixel outline must fit the authored
+        // box. Nudge a fractional origin only as far as the ring requires.
+        const int left=(clip.left+1)*unit-min_x, right=(clip.right-1)*unit-max_x;
+        if(left>right) {
+            if(speaker_width_exceeded)*speaker_width_exceeded=true;
+            return false;
+        }
+        anchor=std::clamp(anchor,left,right);
+        const int top=(clip.top+1)*unit-min_y, bottom=(clip.bottom-1)*unit-max_y;
+        if(top>bottom)return false;
+        const int shift=std::clamp(0,top,bottom);
+        min_y+=shift;max_y+=shift;
+        for(unsigned i=0;i<count;++i)next.glyphs[i].y+=shift;
+    }
     min_x+=anchor;max_x+=anchor;
     if (min_x<clip.left*unit || max_x>clip.right*unit || min_y<clip.top*unit || max_y>clip.bottom*unit)
-        return false; // No per-label scaling or partially drawn text.
+        return false;
     const int x=min_x/unit,y=min_y/unit;
     const auto width=unsigned(source::ceil_div(max_x,unit)-x), height=unsigned(source::ceil_div(max_y,unit)-y);
     if (!width || !height || width>native_ui::max_canvas_width || height>native_ui::max_canvas_height) return false;
@@ -112,11 +128,11 @@ inline std::shared_ptr<const native_ui::HighGlyph> owned_outline(const native_ui
 }
 inline bool make_label_ink(std::u32string_view text,native_ui::LabelRole role,int x16,int y16,
     ui_coordinates::source::Rect clip,std::uint32_t rgb,native_ui::LabelRaster raster,
-    native_ui::Canvas &out,int fixed_cell16,bool immutable) {
+    native_ui::Canvas &out,int fixed_cell16,bool immutable,bool *speaker_width_exceeded=nullptr) {
     namespace ui=native_ui;
     namespace source=ui_coordinates::source;
     ui::LabelLayout layout;
-    if(rgb>0xffffff || !layout_label(text,role,x16,y16,clip,raster,layout,fixed_cell16))return false;
+    if(rgb>0xffffff || !layout_label(text,role,x16,y16,clip,raster,layout,fixed_cell16,false,speaker_width_exceeded))return false;
     if(!layout.count){out={};return true;}
     auto b=layout.bounds;
     const bool speaker=role==ui::LabelRole::speaker_name;

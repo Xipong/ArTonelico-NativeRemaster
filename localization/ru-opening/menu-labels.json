@@ -1,0 +1,862 @@
+{
+  "format": "at1-texture-authoring-recipes-v1",
+  "assets": [
+    {
+      "id": "r2269-m6",
+      "style": "menu",
+      "native_preset": "menu-gradient",
+      "text_regions": [
+        {
+          "ja": "オリカ",
+          "ru": "Орика",
+          "rect": [
+            29,
+            24,
+            63,
+            24
+          ],
+          "native_layout": "original",
+          "font_size": 21,
+          "minimum_font_size": 13,
+          "align": "left",
+          "padding": 0,
+          "render": "- Орика"
+        },
+        {
+          "ja": "ミシャ",
+          "ru": "Миша",
+          "rect": [
+            121,
+            24,
+            64,
+            24
+          ],
+          "native_layout": "original",
+          "font_size": 21,
+          "minimum_font_size": 13,
+          "align": "left",
+          "padding": 0,
+          "render": "- Миша"
+        },
+        {
+          "ja": "シュレリア",
+          "ru": "Шурелия",
+          "rect": [
+            29,
+            48,
+            91,
+            24
+          ],
+          "native_layout": "original",
+          "font_size": 21,
+          "minimum_font_size": 13,
+          "align": "left",
+          "padding": 0,
+          "render": "- Шурелия"
+        },
+        {
+          "ja": "グラスメルク合成中",
+          "ru": "Грасмелк: идёт синтез",
+          "rect": [
+            0,
+            103,
+            196,
+            25
+          ],
+          "native_layout": "original",
+          "font_size": 21,
+          "minimum_font_size": 14,
+          "align": "left",
+          "padding": 0
+        },
+        {
+          "ja": "メインメニュー",
+          "ru": "Главное меню",
+          "rect": [
+            0,
+            0,
+            142,
+            24
+          ],
+          "native_layout": "shared-title-left",
+          "font_size": 24,
+          "minimum_font_size": 16,
+          "align": "center",
+          "padding": 0
+        },
+        {
+          "ja": "インストール",
+          "ru": "Установка",
+          "rect": [
+            0,
+            72,
+            120,
+            25
+          ],
+          "native_layout": "shared-title-left",
+          "font_size": 24,
+          "minimum_font_size": 16,
+          "align": "center",
+          "padding": 0
+        },
+        {
+          "ja": "アイテム",
+          "ru": "Предметы",
+          "rect": [
+            120,
+            48,
+            93,
+            24
+          ],
+          "native_layout": "shared-title-left",
+          "font_size": 24,
+          "minimum_font_size": 16,
+          "align": "center",
+          "padding": 0
+        },
+        {
+          "ja": "グラスメルク",
+          "ru": "Грасмелк",
+          "rect": [
+            0,
+            103,
+            125,
+            25
+          ],
+          "native_layout": "original",
+          "font_size": 21,
+          "minimum_font_size": 14,
+          "align": "left",
+          "padding": 0
+        },
+        {
+          "ja": "再結晶化",
+          "ru": "Перекристаллизация",
+          "rect": [
+            120,
+            72,
+            93,
+            25
+          ],
+          "native_layout": "shared-title-left",
+          "font_size": 24,
+          "minimum_font_size": 16,
+          "align": "center",
+          "padding": 0
+        }
+      ]
+    },
+    {
+      "id": "r2269-m7",
+      "style": "menu",
+      "native_preset": "menu-gradient",
+      "text_regions": [
+        {
+          "ja": "再結晶化後",
+          "ru": "После перекристаллизации",
+          "rect": [
+            0,
+            0,
+            106,
+            23
+          ],
+          "native_layout": "original",
+          "font_size": 19,
+          "minimum_font_size": 10,
+          "align": "left",
+          "padding": 0,
+          "render": "После перекрист."
+        },
+        {
+          "ja": "行き先",
+          "ru": "Назначение",
+          "rect": [
+            0,
+            23,
+            60,
+            23
+          ],
+          "native_layout": "original",
+          "font_size": 18,
+          "minimum_font_size": 12,
+          "align": "left",
+          "padding": 0,
+          "render": "Куда"
+        },
+        {
+          "ja": "報酬",
+          "ru": "Награда",
+          "rect": [
+            60,
+            23,
+            68,
+            23
+          ],
+          "native_layout": "original",
+          "font_size": 18,
+          "minimum_font_size": 8,
+          "align": "left",
+          "padding": 0
+        },
+        {
+          "ja": "アイテム",
+          "ru": "Предметы",
+          "rect": [
+            164,
+            0,
+            76,
+            24
+          ],
+          "native_layout": "original",
+          "font_size": 21,
+          "minimum_font_size": 14,
+          "align": "left",
+          "padding": 0,
+          "render": "- Предметы"
+        },
+        {
+          "ja": "モンスター",
+          "ru": "Монстры",
+          "rect": [
+            164,
+            26,
+            92,
+            25
+          ],
+          "native_layout": "original",
+          "font_size": 21,
+          "minimum_font_size": 14,
+          "align": "left",
+          "padding": 0,
+          "render": "- Монстры"
+        },
+        {
+          "ja": "人物",
+          "ru": "Персонажи",
+          "rect": [
+            164,
+            51,
+            74,
+            25
+          ],
+          "native_layout": "original",
+          "font_size": 21,
+          "minimum_font_size": 14,
+          "align": "left",
+          "padding": 0,
+          "render": "- Персонажи"
+        },
+        {
+          "ja": "ひみつ",
+          "ru": "Секреты",
+          "rect": [
+            164,
+            76,
+            62,
+            24
+          ],
+          "native_layout": "original",
+          "font_size": 21,
+          "minimum_font_size": 14,
+          "align": "left",
+          "padding": 0,
+          "render": "- Секреты"
+        },
+        {
+          "ja": "セーブ",
+          "ru": "Сохранить",
+          "rect": [
+            0,
+            69,
+            65,
+            25
+          ],
+          "native_layout": "shared-title-left",
+          "font_size": 24,
+          "minimum_font_size": 16,
+          "align": "center",
+          "padding": 0
+        },
+        {
+          "ja": "ロード",
+          "ru": "Загрузка",
+          "rect": [
+            66,
+            44,
+            60,
+            25
+          ],
+          "native_layout": "original",
+          "font_size": 19,
+          "minimum_font_size": 10,
+          "align": "left",
+          "padding": 0
+        },
+        {
+          "ja": "カードコレクション",
+          "ru": "Коллекция карточек",
+          "rect": [
+            0,
+            103,
+            156,
+            25
+          ],
+          "native_layout": "shared-title-left",
+          "font_size": 24,
+          "minimum_font_size": 16,
+          "align": "center",
+          "padding": 0
+        },
+        {
+          "ja": "隊列",
+          "ru": "Построение",
+          "rect": [
+            65,
+            69,
+            55,
+            25
+          ],
+          "native_layout": "shared-title-left",
+          "font_size": 24,
+          "minimum_font_size": 16,
+          "align": "center",
+          "padding": 0
+        },
+        {
+          "ja": "システム",
+          "ru": "Система",
+          "rect": [
+            172,
+            103,
+            84,
+            25
+          ],
+          "native_layout": "shared-title-left",
+          "font_size": 24,
+          "minimum_font_size": 16,
+          "align": "center",
+          "padding": 0
+        }
+      ]
+    },
+    {
+      "id": "r2269-m0",
+      "style": "menu",
+      "native_preset": "menu-gradient",
+      "text_regions": [
+        {
+          "ja": "クリティカル",
+          "ru": "Крит. удар",
+          "rect": [
+            0,
+            15,
+            70,
+            16
+          ],
+          "font_size": 14,
+          "minimum_font_size": 10,
+          "align": "left",
+          "padding": 0
+        },
+        {
+          "ja": "バーストスピード",
+          "ru": "Скорость накопл.",
+          "rect": [
+            0,
+            47,
+            117,
+            16
+          ],
+          "font_size": 14,
+          "minimum_font_size": 10,
+          "align": "left",
+          "padding": 0
+        }
+      ]
+    },
+    {
+      "id": "r2269-m8",
+      "style": "menu",
+      "native_preset": "menu-gradient",
+      "text_regions": [
+        {
+          "ja": "装備",
+          "ru": "Снаряжение",
+          "rect": [
+            0,
+            0,
+            48,
+            25
+          ],
+          "native_layout": "shared-title-left",
+          "font_size": 24,
+          "minimum_font_size": 16,
+          "align": "center",
+          "padding": 0
+        },
+        {
+          "ja": "詩魔法",
+          "ru": "Песенная магия",
+          "rect": [
+            48,
+            0,
+            68,
+            25
+          ],
+          "native_layout": "shared-title-left",
+          "font_size": 24,
+          "minimum_font_size": 16,
+          "align": "center",
+          "padding": 0
+        },
+        {
+          "ja": "ヘルプ",
+          "ru": "Справка",
+          "rect": [
+            0,
+            46,
+            69,
+            25
+          ],
+          "native_layout": "shared-title-left",
+          "font_size": 24,
+          "minimum_font_size": 16,
+          "align": "center",
+          "padding": 0
+        }
+      ]
+    },
+    {
+      "id": "r2406-m0",
+      "style": "menu",
+      "native_preset": "menu-gradient",
+      "text_regions": [
+        {
+          "ja": "文字表示",
+          "ru": "Показ текста",
+          "rect": [
+            0,
+            0,
+            77,
+            25
+          ],
+          "font_size": 19,
+          "minimum_font_size": 11,
+          "align": "left",
+          "padding": 0
+        },
+        {
+          "ja": "振動",
+          "ru": "Вибрация",
+          "rect": [
+            0,
+            25,
+            41,
+            25
+          ],
+          "font_size": 19,
+          "minimum_font_size": 11,
+          "align": "left",
+          "padding": 0,
+          "render": "Вибро"
+        },
+        {
+          "ja": "音声",
+          "ru": "Голос",
+          "rect": [
+            0,
+            51,
+            41,
+            24
+          ],
+          "font_size": 19,
+          "minimum_font_size": 11,
+          "align": "left",
+          "padding": 0
+        },
+        {
+          "ja": "効果音",
+          "ru": "Эффекты",
+          "rect": [
+            0,
+            100,
+            59,
+            25
+          ],
+          "font_size": 19,
+          "minimum_font_size": 11,
+          "align": "left",
+          "padding": 0
+        },
+        {
+          "ja": "サウンド",
+          "ru": "Звук",
+          "rect": [
+            41,
+            25,
+            71,
+            25
+          ],
+          "font_size": 14,
+          "minimum_font_size": 11,
+          "align": "left",
+          "padding": 0
+        }
+      ]
+    },
+    {
+      "id": "r2403-m0",
+      "style": "menu",
+      "native_preset": "menu-gradient",
+      "text_regions": [
+        {
+          "ja": "NO DATA",
+          "ru": "Нет данных",
+          "rect": [
+            73,
+            66,
+            163,
+            16
+          ],
+          "font_size": 18,
+          "minimum_font_size": 14,
+          "align": "center",
+          "padding": 0
+        }
+      ]
+    },
+    {
+      "id": "r2269-m11",
+      "style": "menu",
+      "text_regions": [
+        {
+          "ja": "ライナー・バルセルト",
+          "ru": "Лайнер Барсерт",
+          "rect": [
+            0,
+            0,
+            158,
+            21
+          ],
+          "native_preset": "menu-gradient",
+          "font_size": 18,
+          "minimum_font_size": 12,
+          "padding": 0,
+          "align": "center"
+        },
+        {
+          "ja": "オリカ・ネストミール",
+          "ru": "Орика Нестмиль",
+          "rect": [
+            0,
+            21,
+            156,
+            21
+          ],
+          "native_preset": "menu-gradient",
+          "font_size": 18,
+          "minimum_font_size": 12,
+          "padding": 0,
+          "align": "center"
+        },
+        {
+          "ja": "ミシャ・アルトセルク・リューン",
+          "ru": "Миша Альтсельк Рюн",
+          "rect": [
+            0,
+            42,
+            227,
+            21
+          ],
+          "native_preset": "menu-gradient",
+          "font_size": 18,
+          "minimum_font_size": 12,
+          "padding": 0,
+          "align": "center"
+        },
+        {
+          "ja": "ジャック・ハミルトン",
+          "ru": "Джек Гамильтон",
+          "rect": [
+            0,
+            63,
+            157,
+            21
+          ],
+          "native_preset": "menu-gradient",
+          "font_size": 18,
+          "minimum_font_size": 12,
+          "padding": 0,
+          "align": "center"
+        },
+        {
+          "ja": "クルシェ・エレンディア",
+          "ru": "Круше Элендия",
+          "rect": [
+            0,
+            84,
+            172,
+            21
+          ],
+          "native_preset": "menu-gradient",
+          "font_size": 18,
+          "minimum_font_size": 12,
+          "padding": 0,
+          "align": "center"
+        },
+        {
+          "ja": "ラードルフ・シュナイゼン",
+          "ru": "Радольф Шнайцен",
+          "rect": [
+            0,
+            105,
+            188,
+            21
+          ],
+          "native_preset": "menu-gradient",
+          "font_size": 18,
+          "minimum_font_size": 12,
+          "padding": 0,
+          "align": "center"
+        },
+        {
+          "ja": "アヤタネ・ミチタカ",
+          "ru": "Аятанэ Мититака",
+          "rect": [
+            0,
+            126,
+            144,
+            21
+          ],
+          "native_preset": "menu-gradient",
+          "font_size": 18,
+          "minimum_font_size": 12,
+          "padding": 0,
+          "align": "center"
+        },
+        {
+          "ja": "シュレリア",
+          "ru": "Шурелия",
+          "rect": [
+            175,
+            0,
+            81,
+            21
+          ],
+          "native_preset": "menu-gradient",
+          "font_size": 18,
+          "minimum_font_size": 12,
+          "padding": 0,
+          "align": "center"
+        },
+        {
+          "ja": "Parameter",
+          "ru": "Параметры",
+          "rect": [
+            0,
+            147,
+            117,
+            18
+          ],
+          "native_preset": "menu-gradient",
+          "font_size": 18,
+          "minimum_font_size": 12,
+          "padding": 0,
+          "align": "center"
+        },
+        {
+          "ja": "Equip",
+          "ru": "Экип.",
+          "rect": [
+            194,
+            105,
+            62,
+            21
+          ],
+          "native_preset": "menu-gradient",
+          "font_size": 18,
+          "minimum_font_size": 12,
+          "padding": 0,
+          "align": "center"
+        },
+        {
+          "ja": "Profile",
+          "ru": "Профиль",
+          "rect": [
+            185,
+            84,
+            71,
+            21
+          ],
+          "native_preset": "menu-gradient",
+          "font_size": 18,
+          "minimum_font_size": 12,
+          "padding": 0,
+          "align": "center"
+        },
+        {
+          "ja": "武器のパワード",
+          "ru": "Усиление оружия",
+          "rect": [
+            0,
+            165,
+            135,
+            20
+          ],
+          "native_preset": "menu-gradient",
+          "font_size": 18,
+          "minimum_font_size": 12,
+          "padding": 0,
+          "align": "center"
+        },
+        {
+          "ja": "防具のパワード",
+          "ru": "Усиление брони",
+          "rect": [
+            0,
+            185,
+            135,
+            20
+          ],
+          "native_preset": "menu-gradient",
+          "font_size": 18,
+          "minimum_font_size": 12,
+          "padding": 0,
+          "align": "center"
+        },
+        {
+          "ja": "アクセサリのパワード",
+          "ru": "Усиление аксессуаров",
+          "rect": [
+            0,
+            205,
+            156,
+            20
+          ],
+          "native_preset": "menu-gradient",
+          "font_size": 18,
+          "minimum_font_size": 12,
+          "padding": 0,
+          "align": "center"
+        }
+      ]
+    },
+    {
+      "id": "r2269-m13",
+      "style": "menu",
+      "text_regions": [
+        {
+          "ja": "戦闘参加",
+          "ru": "В строю",
+          "rect": [
+            0,
+            0,
+            86,
+            26
+          ],
+          "native_preset": "menu-gradient",
+          "font_size": 21,
+          "minimum_font_size": 17,
+          "padding": 0,
+          "align": "center"
+        },
+        {
+          "ja": "控え",
+          "ru": "Резерв",
+          "rect": [
+            87,
+            0,
+            85,
+            26
+          ],
+          "native_preset": "menu-gradient",
+          "font_size": 21,
+          "minimum_font_size": 17,
+          "padding": 0,
+          "align": "center"
+        }
+      ]
+    },
+    {
+      "id": "r2553-m12",
+      "style": "menu",
+      "text_regions": [
+        {
+          "ja": "材料",
+          "ru": "Сырьё",
+          "rect": [
+            0,
+            86,
+            38,
+            21
+          ],
+          "native_preset": "menu-gradient",
+          "font_size": 13,
+          "minimum_font_size": 13,
+          "padding": 0,
+          "align": "center"
+        },
+        {
+          "ja": "使用",
+          "ru": "Запасы",
+          "rect": [
+            0,
+            107,
+            38,
+            21
+          ],
+          "native_preset": "menu-gradient",
+          "font_size": 13,
+          "minimum_font_size": 13,
+          "padding": 0,
+          "align": "center"
+        },
+        {
+          "ja": "装備",
+          "ru": "Экип.",
+          "rect": [
+            38,
+            107,
+            38,
+            21
+          ],
+          "native_preset": "menu-gradient",
+          "font_size": 13,
+          "minimum_font_size": 13,
+          "padding": 0,
+          "align": "center"
+        },
+        {
+          "ja": "イベント",
+          "ru": "Сюжет",
+          "rect": [
+            38,
+            86,
+            43,
+            21
+          ],
+          "native_preset": "menu-gradient",
+          "font_size": 13,
+          "minimum_font_size": 13,
+          "padding": 0,
+          "align": "center"
+        },
+        {
+          "ja": "グラスノ",
+          "ru": "Грасно",
+          "rect": [
+            80,
+            107,
+            48,
+            21
+          ],
+          "native_preset": "menu-gradient",
+          "font_size": 13,
+          "minimum_font_size": 13,
+          "padding": 0,
+          "align": "center"
+        }
+      ]
+    }
+  ]
+}

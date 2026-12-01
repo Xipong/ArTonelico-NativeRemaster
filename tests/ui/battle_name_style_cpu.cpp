@@ -4,6 +4,10 @@
 #include <random>
 #include <iostream>
 
+// The em13 profile uses 13 source microcells per axis and 48 per output pair.
+constexpr int source_units=13, destination_units=48;
+constexpr unsigned cell_area=destination_units*destination_units;
+
 namespace baseline {
 struct Glyph {int y=-16;unsigned width=16,height=16;std::vector<std::uint8_t> alpha=std::vector<std::uint8_t>(256,255);};
 void run(){
@@ -39,19 +43,21 @@ void run() {
     std::mt19937 rng(6324); unsigned cases=0;
     for(int bw : {1,2,12,13,14,23,24,25,47,48,49,115,127})
     for(int bh : {1,2,12,13,14,23,24,25,47,48,49,63}) {
-        const int cols=(bw*7+23)/24,rows=(bh*7+23)/24;
+        const int cols=(bw*source_units+destination_units-1)/destination_units;
+        const int rows=(bh*source_units+destination_units-1)/destination_units;
         std::vector<std::uint8_t> src(bw*bh),transpose(bw*bh);
         std::vector<unsigned> sums(cols*rows);
         for(int y=0;y<bh;++y)for(int x=0;x<bw;++x) {
             const auto a=std::uint8_t(rng());src[y*bw+x]=a;transpose[x*bh+y]=a;
             // Independent source-driven exact area oracle: splat each source
-            // pixel's 7x7 microcells onto fixed 24x24 half-logical-pixel cells.
-            for(int iy=y*7;iy<(y+1)*7;++iy)
-            for(int ix=x*7;ix<(x+1)*7;++ix)sums[(iy/24)*cols+ix/24]+=a;
+            // pixel's microcells onto fixed half-logical-pixel cells.
+            for(int iy=y*source_units;iy<(y+1)*source_units;++iy)
+            for(int ix=x*source_units;ix<(x+1)*source_units;++ix)
+                sums[(iy/destination_units)*cols+ix/destination_units]+=a;
         }
         for(int y=0;y<2*rows;++y)for(int x=0;x<2*cols;++x) {
             const auto a=at1::battle_names::detail::sample(src,bw,bh,x,y);
-            assert(a==(sums[(y/2)*cols+x/2]+288)/576);
+            assert(a==(sums[(y/2)*cols+x/2]+cell_area/2)/cell_area);
             assert(a==at1::battle_names::detail::sample(transpose,bh,bw,y,x));
         }
         ++cases;
@@ -81,7 +87,8 @@ void palette_tests(){
   assert(out.width==64&&out.height==18&&out.raster_scale==4&&at1::native_ui::valid(out));
   // The upright body stays centered inside its neutral rim.
   const int bw=int(at1::battle_names::names[i].size())*17-1;
-  const int sw=2*((bw*7+23)/24),sh=2*((16*7+23)/24);
+  const int sw=2*((bw*source_units+destination_units-1)/destination_units);
+  const int sh=2*((16*source_units+destination_units-1)/destination_units);
   const int x=(256-sw)/2,y=(72-sh)/2;
   assert(out.rgba[(y+3)*256+x+3]==0x80ffffffu);
   assert(out.rgba[(y-7)*256+x+3]==0x80323232u);
@@ -101,7 +108,7 @@ void palette_tests(){
  glyph.width=384;glyph.height=384;glyph.alpha.assign(384*384,255);
  assert(!at1::battle_names::render(0,lookup,before));
  assert(before.width==42&&before.rgba==std::vector<std::uint32_t>{123});
- std::cout<<"PASS source-neutral battle palette, 7/4 rim, centered em14 body, eight names, bounds/atomic fallback\n";
+ std::cout<<"PASS source-neutral battle palette, 7/4 rim, centered em13 body, eight names, bounds/atomic fallback\n";
 }
 
 
@@ -113,11 +120,13 @@ void run(){
  // partial terminal cells. Output replica pairs must be identical, not dither.
  std::mt19937 rng(7);
  for(int run=0;run<100;++run){int w=1+rng()%80,h=1+rng()%70;std::vector<std::uint8_t> b(w*h);for(auto &a:b)a=rng()%256;
-  for(int y=0;y<2*((h*7+23)/24);y+=2)for(int x=0;x<2*((w*7+23)/24);x+=2){
+  const int cols=(w*source_units+destination_units-1)/destination_units;
+  const int rows=(h*source_units+destination_units-1)/destination_units;
+  for(int y=0;y<2*rows;y+=2)for(int x=0;x<2*cols;x+=2){
    unsigned sum=0;for(int yy=0;yy<h;++yy)for(int xx=0;xx<w;++xx){
-    int wx=std::max(0,std::min((x/2+1)*24,(xx+1)*7)-std::max(x/2*24,xx*7));
-    int wy=std::max(0,std::min((y/2+1)*24,(yy+1)*7)-std::max(y/2*24,yy*7));sum+=wx*wy*b[yy*w+xx];}
-   auto expected=(sum+288)/576;for(int dy=0;dy<2;++dy)for(int dx=0;dx<2;++dx)assert(detail::sample(b,w,h,x+dx,y+dy)==expected);
+    int wx=std::max(0,std::min((x/2+1)*destination_units,(xx+1)*source_units)-std::max(x/2*destination_units,xx*source_units));
+    int wy=std::max(0,std::min((y/2+1)*destination_units,(yy+1)*source_units)-std::max(y/2*destination_units,yy*source_units));sum+=wx*wy*b[yy*w+xx];}
+   auto expected=(sum+cell_area/2)/cell_area;for(int dy=0;dy<2;++dy)for(int dx=0;dx<2;++dx)assert(detail::sample(b,w,h,x+dx,y+dy)==expected);
   }
  }
  Glyph g;auto lookup=[&](char32_t)->const Glyph*{return &g;};

@@ -48,19 +48,19 @@ const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 const MAX_FILE = 8 * 1024 * 1024;
 function consumerFor(asset, region, target = 'texture') {
   const preset = own(region,'native_preset') ? region.native_preset : asset.native_preset;
-  if (preset === 'rodin-outline-a') return 'rodin';
+  if (preset === 'menu-gradient') return 'gradient';
   if (target === 'native' && preset !== undefined) throw Error('Неизвестный native_preset: ' + String(preset));
   return target;
 }
 function nativeContext(asset, region, mode) {
   if (mode === 'texture') return;
   if (asset.style !== 'menu') throw Error('Native labels принимает style: menu; прочие стили собираются в DDS.');
-  const allowed = new Set(['ja','rect','ui_form_note',...ALLOWED,...(mode === 'rodin' ? ['native_preset','native_layout'] : [])]);
+  const allowed = new Set(['ja','rect','ui_form_note',...ALLOWED,...(mode === 'gradient' ? ['native_preset','native_layout'] : [])]);
   const unknown = Object.keys(region).filter(k => !allowed.has(k));
   if (unknown.length) throw Error('Native labels не поддерживает поля области: ' + unknown.join(', ') + '. Они сохранены в JSON.');
   const layout = own(region,'native_layout') ? region.native_layout : asset.native_layout;
-  if (mode === 'rodin' && layout !== undefined && !['original','shared-title-left'].includes(layout)) throw Error('Неизвестный native_layout: ' + String(layout));
-  if (mode !== 'rodin' && layout !== undefined) throw Error('native_layout требует native_preset: rodin-outline-a и сборку с --font.');
+  if (mode === 'gradient' && layout !== undefined && !['original','shared-title-left'].includes(layout)) throw Error('Неизвестный native_layout: ' + String(layout));
+  if (mode !== 'gradient' && layout !== undefined) throw Error('native_layout требует native_preset: menu-gradient и сборку с --font.');
 }
 function parseTree(text) {
   if (typeof text !== 'string' || text.length > MAX_FILE) throw Error('JSON должен быть текстом размером не более 8 МиБ.');
@@ -154,8 +154,8 @@ function validateFields(fields, rect, mode = 'texture') {
   if (own(fields, 'render')) validateText(fields.render, 'render');
   for (const key of ['font_size','minimum_font_size']) if (own(fields, key)) numeric(fields[key], key, 1, Number.MAX_SAFE_INTEGER);
   if (own(fields, 'stroke_width')) numeric(fields.stroke_width, 'stroke_width', 0, Number.MAX_SAFE_INTEGER);
-  const preferred = fields.font_size ?? (mode === 'rodin' ? 24 : 18), minimum = fields.minimum_font_size ?? (mode === 'rodin' ? 24 : 8);
-  if (minimum > preferred) throw Error('minimum_font_size не может быть больше font_size (без полей: ' + (mode === 'rodin' ? '24 и 24' : '8 и 18') + ').');
+  const preferred = fields.font_size ?? (mode === 'gradient' ? 24 : 18), minimum = fields.minimum_font_size ?? (mode === 'gradient' ? 24 : 8);
+  if (minimum > preferred) throw Error('minimum_font_size не может быть больше font_size (без полей: ' + (mode === 'gradient' ? '24 и 24' : '8 и 18') + ').');
   if (own(fields, 'padding')) {
     numeric(fields.padding, 'padding', 0, Number.MAX_SAFE_INTEGER, true);
     if (mode === 'texture' && 2 * fields.padding >= Math.min(rect[2], rect[3])) throw Error('padding: отступы должны оставлять положительную ширину и высоту.');
@@ -168,17 +168,17 @@ function validateFields(fields, rect, mode = 'texture') {
   }
   if (mode !== 'texture') {
     numeric(preferred,'native font_size',8,32,true); numeric(minimum,'native minimum_font_size',8,preferred,true);
-    numeric(fields.padding ?? (mode === 'rodin' ? 0 : 1),'native padding',0,16,true);
-    if (mode === 'rodin') {
-      if (FIXED_EFFECTS.some(k => own(fields,k))) throw Error('rodin-outline-a задаёт эффекты и интервал: удалите stroke_width, fill_rgba, outline_rgba и letter_spacing.');
+    numeric(fields.padding ?? (mode === 'gradient' ? 0 : 1),'native padding',0,16,true);
+    if (mode === 'gradient') {
+      if (FIXED_EFFECTS.some(k => own(fields,k))) throw Error('menu-gradient задаёт эффекты и интервал: удалите stroke_width, fill_rgba, outline_rgba и letter_spacing.');
     } else {
       numeric(fields.stroke_width ?? 1,'native stroke_width',0,3);
       if (!Number.isInteger((fields.stroke_width ?? 1)*2)) throw Error('native stroke_width: шаг 0.5 px.');
       numeric(fields.letter_spacing ?? 0,'native letter_spacing',-4,16,true);
     }
     const text = fields.render ?? fields.ru, lines = text.split('\n');
-    if (text.length > 120 || !/^[\x20-\x7eА-Яа-яЁё\n]+$/.test(text) || lines.some(line => !line.length) || lines.length > (mode === 'rodin' ? 1 : 4))
-      throw Error('Native labels: render (или ru) — до 120 символов ASCII/кириллицы, ' + (mode === 'rodin' ? 'одна непустая строка.' : 'до 4 непустых строк.'));
+    if (text.length > 120 || !/^[\x20-\x7eА-Яа-яЁё\n]+$/.test(text) || lines.some(line => !line.length) || lines.length > (mode === 'gradient' ? 1 : 4))
+      throw Error('Native labels: render (или ru) — до 120 символов ASCII/кириллицы, ' + (mode === 'gradient' ? 'одна непустая строка.' : 'до 4 непустых строк.'));
   }
 }
 function same(a, b) {
@@ -274,7 +274,7 @@ function atlasLayout(recipe, index, image = null) {
     if (width < extent[0] || height < extent[1]) throw Error('Области recipe выходят за изображение при выбранном масштабе. Проверьте атлас и масштаб.');
   }
   const [x,y,w,h] = selected.node.value.rect, fields = recipe.fields(index), mode = recipe.consumer(index);
-  const padding = fields.padding ?? (mode === 'rodin' ? 0 : 1);
+  const padding = fields.padding ?? (mode === 'gradient' ? 0 : 1);
   const inner = 2*padding < Math.min(w,h) ? [x+padding,y+padding,w-2*padding,h-2*padding] : null;
   return {width,height,knownExtent:!!image,regions,inner,align:fields.align ?? 'left',padding};
 }
@@ -336,15 +336,15 @@ function controls(key) { return key.endsWith('_rgba') ? [0,1,2,3].map(i => $(key
 function syncEnabled() {
   const mode = recipe?.consumer(selected) ?? 'texture';
   for (const key of OPTIONAL) {
-    const locked = mode === 'rodin' && FIXED_EFFECTS.includes(key);
+    const locked = mode === 'gradient' && FIXED_EFFECTS.includes(key);
     $('use-'+key).disabled=locked;
     controls(key).forEach(c => { c.disabled=locked || !$('use-'+key).checked; });
     if (key !== 'render') {
       const def=defs.find(d=>d.key===key); let hint=def.hint;
-      if (locked) hint='Задаётся preset rodin-outline-a; это поле не записывается.';
+      if (locked) hint='Задаётся preset menu-gradient; это поле не записывается.';
       else if (mode !== 'texture') {
-        if (key==='font_size' || key==='minimum_font_size') hint='Native: целый кегль 8…32 px; default '+(mode==='rodin'?'24':key==='font_size'?'18':'8')+'.';
-        if (key==='padding') hint='Native: целые 0…16 px; default '+(mode==='rodin'?'0':'1')+'. Вмещение проверяет сборщик.';
+        if (key==='font_size' || key==='minimum_font_size') hint='Native: целый кегль 8…32 px; default '+(mode==='gradient'?'24':key==='font_size'?'18':'8')+'.';
+        if (key==='padding') hint='Native: целые 0…16 px; default '+(mode==='gradient'?'0':'1')+'. Вмещение проверяет сборщик.';
         if (key==='stroke_width') hint='Native: 0…3 px с шагом 0.5.';
         if (key==='letter_spacing') hint='Native: целые −4…16 px.';
       }
@@ -473,7 +473,7 @@ function renderForm() {
   draftError=''; for(const c of $('form').querySelectorAll('[aria-invalid]')) c.removeAttribute('aria-invalid');
   $('consumer').value=recipe.target;
   const mode=recipe.consumer(selected);
-  $('consumer-info').textContent=mode==='rodin'?'Preset rodin-outline-a выбран в JSON: ограничения Native действуют автоматически. Кегли по умолчанию 24/24; эффекты и межбуквенный интервал задаёт preset.':mode==='native'?'Проверяются поля native labels: целые кегли 8…32, ограниченные эффекты и ASCII/кириллица. Source bindings и наличие шрифта проверит сборщик.':'Параметры DDS допускают дробные кегли и эффекты. Для передачи build_native_labels.py выберите Native; style menu сам по себе не определяет потребителя.';
+  $('consumer-info').textContent=mode==='gradient'?'Preset menu-gradient выбран в JSON: ограничения Native действуют автоматически. Кегли по умолчанию 24/24; эффекты и межбуквенный интервал задаёт preset.':mode==='native'?'Проверяются поля native labels: целые кегли 8…32, ограниченные эффекты и ASCII/кириллица. Source bindings и наличие шрифта проверит сборщик.':'Параметры DDS допускают дробные кегли и эффекты. Для передачи build_native_labels.py выберите Native; style menu сам по себе не определяет потребителя.';
   syncEnabled(); error(''); updateStatus();renderAtlas();
 }
 function readForm() {
@@ -493,7 +493,7 @@ function changed(event) {
     if (event.target.checked) {
       if (key==='render' && !$('render').value) $('render').value=$('ru').value;
       const def=defs.find(d=>d.key===key);
-      if (def && def.kind!=='rgba' && !$(key).value) $(key).value=recipe.consumer(selected)==='rodin'&&['font_size','minimum_font_size','padding'].includes(key)?key==='padding'?'0':'24':def.suggest;
+      if (def && def.kind!=='rgba' && !$(key).value) $(key).value=recipe.consumer(selected)==='gradient'&&['font_size','minimum_font_size','padding'].includes(key)?key==='padding'?'0':'24':def.suggest;
       // Style-derived colors are deliberately not guessed. Enter every channel.
     }
     syncEnabled();

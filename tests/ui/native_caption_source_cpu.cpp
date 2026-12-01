@@ -5,6 +5,9 @@
 #include "at1_text_overlay.hpp"
 #include "at1_ui_screen.hpp"
 #include "at1_texture_labels.hpp"
+#include "at1_map_captions.hpp"
+#include "at1_result_captions.hpp"
+#include "at1_tim2_transfer.hpp"
 #include "ps2/generated.hpp"
 #include <array>
 #include <cstdio>
@@ -37,6 +40,34 @@ void check(bool value,std::source_location at=std::source_location::current()) {
 std::uint64_t frame(){return 42;}
 std::vector<screen_source::Draw> draws;
 bool capture(Cpu &,const screen_source::Draw &draw){draws.push_back(draw);return true;}
+unsigned result_uploads{}, charge_uploads{};
+bool capture_result(Cpu &,unsigned context,const at1_tim2_transfer::Upload &image) {
+    namespace result=at1::result_captions;
+    check(context==0 && image.valid() && image.source.native() && image.format==0);
+    if ((image.source.object>>48)==0xca12) {
+        const auto row=image.source.object&0xffff;
+        check(row>=1 && row<=3);
+        const std::array<std::array<unsigned,3>,3> edges{{{220,0,133},{106,0,148},{123,10,5}}};
+        unsigned matched=0;
+        for (std::size_t i=0;i<image.pixels.size();i+=4) {
+            const auto *color=image.pixels.data()+i;
+            check(color[3]<=128);
+            if (color[3] && color[0]==edges[row-1][0] && color[1]==edges[row-1][1] && color[2]==edges[row-1][2]) ++matched;
+        }
+        check(matched>0);++charge_uploads;return true;
+    }
+    const bool green=image.source.object==result::native_image+result::name_slots.size()+1;
+    unsigned ink=0;
+    for(unsigned i=0;i<image.pixels.size();i+=4) {
+        const auto *color=image.pixels.data()+i;
+        if(!color[3])continue;
+        check(color[3]<=128 && color[0]==(green?52:255) && color[1]==(green?229:255) && color[2]==(green?180:255));
+        ++ink;
+    }
+    check(ink>0);
+    ++result_uploads;
+    return true;
+}
 constexpr unsigned outer=0x1800000,context=0x1700000;
 Cpu prepare(unsigned widget,unsigned index,unsigned alpha,unsigned bad=0) {
     const bool command=widget==0x4a39a8,heading=widget==0x4a3a38;
@@ -63,14 +94,72 @@ Cpu prepare(unsigned widget,unsigned index,unsigned alpha,unsigned bad=0) {
     if(bad==3)++c.r[6].d[0];
     std::memset(g_spr,0xa5,kScratchpadSize);draws.clear();return c;
 }
+
+Cpu prepare_map(const at1::map_captions::Widget &widget,unsigned index) {
+    auto c=prepare(widget.address,index,95);
+    constexpr unsigned owner=0x1600100;
+    st32(owner,widget.list);st16(owner+8,100);st16(owner+10,100);
+    st64(outer+2224,owner);st64(outer+2272,0x11e4e8);st64(outer+2288,owner);
+    st64(outer+2304,0x11e430);st64(outer+2320,unsigned(widget.loop_index));
+    st64(outer+2336,widget.caller);
+    const auto row=at1::map_captions::caption(widget,index);
+    const auto descriptor=0xadeae0+row.texture*320;
+    st64(descriptor+32,0x2000050000000000ull|(std::uint64_t(row.exponent)<<26)|(std::uint64_t(row.exponent)<<30));
+    return c;
+}
+
+enum class ResultPath { names, settled, animated, stretched };
+Cpu prepare_result(ResultPath path,unsigned index,bool foreign=false) {
+    namespace result=at1::result_captions;
+    const bool names=path==ResultPath::names,stretched=path==ResultPath::stretched;
+    const auto &w=names?result::names:result::recovery;
+    auto c=prepare(w.widget,index,95);
+    const auto texture=0xadeae0+w.texture*320;
+    st64(texture+32,0x2000050000000000ull|(std::uint64_t(w.tw)<<26)|(std::uint64_t(w.th)<<30));
+    constexpr unsigned owner=0x1600100, item=13;
+    st32(w.widget+12,0);
+    const unsigned x=1728+100,y=1824+100;
+    if(names) {
+        st16(owner+0x3ee0,2);st16(owner+0x108,std::uint16_t(index));
+        st32(owner+0xd4,x*16);st32(owner+0xd8,y*16);
+        st64(outer+2256,foreign?0x322ef4:0x322ef8);st64(outer+2240,owner);st64(outer+2248,1);
+    } else if(path==ResultPath::settled) {
+        st16(owner+4,25);st16(owner+6,10);st64(owner+0x38+item*0x6e0,1ull<<33);
+        st64(outer+2240,owner);st64(outer+2248,item);st64(outer+2256,0x11907c);
+        st64(outer+2272,0x324950);
+        c.r[6].d[0]=(1728+25+228+278)*16;c.r[7].d[0]=(1824+10+38+26)*16;
+    } else {
+        const unsigned effect=owner+0x30+item*0x6e0;
+        st32(w.widget+12,39);
+        st32(effect,w.widget);st64(effect+8,0);st8(effect+4,3);st8(effect+13,foreign?0x38:0x39);
+        st64(outer+2216,0x180aac);st64(outer+2264,effect);st64(outer+2312,stretched?0x180050:0x180434);
+        st64(outer+2400,owner);st64(outer+2408,item);st64(outer+2456,0x3249b4);
+        if(stretched) {
+            st64(outer-16,0x118c4c);c.r[31].d[0]=0x115980;
+            c.r[8].d[0]=122*16;c.r[9].d[0]=45*16;
+        }
+    }
+    return c;
+}
+
+Cpu prepare_charge(unsigned widget,unsigned caller,unsigned scale) {
+    auto c=prepare(widget,0,95);
+    constexpr unsigned texture=0xadeae0+815*320;
+    st64(texture+32,0x2000050000000000ull|(8ull<<26)|(8ull<<30));
+    st64(outer-16,0x118880);st64(outer+2272,caller);c.r[31].d[0]=0x115928;
+    const auto sprite=ld32(widget);
+    c.r[8].d[0]=ld16(sprite+10)*scale;c.r[9].d[0]=ld16(sprite+12)*scale;
+    return c;
+}
 }
 int main(int argc,char **argv)try {
     check(argc==3);std::ifstream input(argv[1],std::ios::binary);
     std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
     std::memcpy(g_ram+0x100000,elf.data()+4096,elf.size()-4096);
     source_memory_revision::replace_ram(g_ram);std::string error;
-    check(at1_texture_labels::load_catalog(argv[2],at1_texture_label_binding,error));
-    at1::hud_source::frame_provider=frame;screen_source::submit=capture;
+    if (!at1_texture_labels::load_catalog(argv[2],at1_texture_label_binding,error))
+        throw std::runtime_error(error);
+    at1::hud_source::frame_provider=frame;screen_source::submit=capture;at1_tim2_transfer::submit=capture_result;
     std::vector<std::uint8_t> before(kRamSize),expected(kRamSize);
     std::vector<at1::native_ui::Canvas> canvases;
     for(const unsigned widget:{0x4a39a8u,0x4a2da8u,0x4a2f58u,0x4a3a38u,0x4a2dd8u,0x4a2f88u,0x4a30a8u}) {
@@ -123,6 +212,79 @@ int main(int argc,char **argv)try {
         check(c.budget==original.budget && (c.budget<0)==tight);
         check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}));
     }
+    for(unsigned i=0;i<at1::map_captions::widgets.size();++i) {
+        ++cases;
+        const auto &widget=at1::map_captions::widgets[i];
+        const auto index=i==0?27u:i==5?2u:24u;
+        auto c=prepare_map(widget,index);
+        std::memcpy(before.data(),g_ram,kRamSize);auto original=c;caption_aot::retail(original);
+        std::array<std::uint64_t,10> words;std::memcpy(words.data(),g_spr,sizeof words);
+        std::memcpy(g_ram,before.data(),kRamSize);std::memset(g_spr,0xa5,kScratchpadSize);
+        caption_aot::native(c);
+        check(draws.size()==1 && draws[0].canvas);
+        const auto &draw=draws[0];const auto &canvas=*draw.canvas;
+        const auto row=at1::map_captions::caption(widget,index);
+        check(canvas.x==100+widget.x && canvas.y==100+widget.y && canvas.width==row.width && canvas.height==row.height);
+        check(canvas.source_paint && canvas.source_paint->opacity==95);
+        check(at1_ui_screen::xyz(draw.vertices[0])==words[6] && at1_ui_screen::xyz(draw.vertices[1])==words[8]);
+        check(at1_ui_screen::uv(draw.vertices[0])==words[5] && at1_ui_screen::uv(draw.vertices[1])==words[7]);
+        check(c.budget==original.budget && c.pc==original.pc);
+        check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}));
+    }
+    for(const auto path:{ResultPath::names,ResultPath::settled,ResultPath::animated,ResultPath::stretched}) {
+        const bool stretched=path==ResultPath::stretched,name=path==ResultPath::names;
+        for(unsigned i=0;i<(name?8u:1u);++i) {
+            ++cases;
+            auto c=prepare_result(path,i);
+            std::memcpy(before.data(),g_ram,kRamSize);auto original=c;
+            (stretched?caption_aot::retail_stretched:caption_aot::retail)(original);
+            std::array<std::uint64_t,10> words;std::memcpy(words.data(),g_spr,sizeof words);
+            std::memcpy(g_ram,before.data(),kRamSize);std::memset(g_spr,0xa5,kScratchpadSize);
+            (stretched?caption_aot::native_stretched:caption_aot::native)(c);
+            check(draws.size()==1 && draws[0].paint && !draws[0].canvas);
+            const auto &draw=draws[0];
+            check(at1_ui_screen::xyz(draw.vertices[0])==words[6] && at1_ui_screen::xyz(draw.vertices[1])==words[8]);
+            check(at1_ui_screen::uv(draw.vertices[0])==words[5] && at1_ui_screen::uv(draw.vertices[1])==words[7]);
+            check(draw.vertices[0].rgba==std::uint32_t(words[4]) && c.budget==original.budget && c.pc==original.pc);
+            const auto slot=name?at1::result_captions::name_slots[i]:at1::result_captions::recovery_slot;
+            const std::array<unsigned,4> expected_uv{32,32,slot.width*64+(stretched?0u:32u),
+                                                         slot.height*64+(stretched?0u:32u)};
+            check(draw.paint->uv==expected_uv);
+            check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}));
+        }
+    }
+    check(result_uploads==9);
+    auto foreign_name=prepare_result(ResultPath::names,0,true);caption_aot::native(foreign_name);
+    check(draws.size()==1 && !draws[0].paint);
+    auto foreign_animation=prepare_result(ResultPath::stretched,0,true);caption_aot::native_stretched(foreign_animation);
+    check(draws.size()==1 && !draws[0].paint);
+    const unsigned owner_call=ld32(0x322ef0);
+    st32(0x322ef0,owner_call^1u);
+    auto changed_call=prepare_result(ResultPath::names,0);caption_aot::native(changed_call);
+    check(draws.size()==1 && !draws[0].paint);
+    st32(0x322ef0,owner_call);
+    auto restored_call=prepare_result(ResultPath::names,0);caption_aot::native(restored_call);
+    check(draws.size()==1 && draws[0].paint && result_uploads==9);
+    constexpr std::array charge_owners{
+        std::pair{0x4a7f98u,0x307a28u},std::pair{0x4a7ff8u,0x307a40u},std::pair{0x4a80e8u,0x307b28u}
+    };
+    for (const auto &[widget,caller]:charge_owners) for (const unsigned scale:{16u,22u}) {
+        auto c=prepare_charge(widget,caller,scale);
+        std::memcpy(before.data(),g_ram,kRamSize);auto original=c;caption_aot::retail_stretched(original);
+        std::array<std::uint64_t,10> words;std::memcpy(words.data(),g_spr,sizeof words);
+        std::memcpy(g_ram,before.data(),kRamSize);std::memset(g_spr,0xa5,kScratchpadSize);
+        caption_aot::native_stretched(c);
+        check(draws.size()==1 && draws[0].paint && !draws[0].canvas);
+        const auto &draw=draws[0];
+        check(at1_ui_screen::xyz(draw.vertices[0])==words[6] && at1_ui_screen::xyz(draw.vertices[1])==words[8]);
+        check(at1_ui_screen::uv(draw.vertices[0])==words[5] && at1_ui_screen::uv(draw.vertices[1])==words[7]);
+        check(draw.vertices[0].rgba==std::uint32_t(words[4]) && c.budget==original.budget && c.pc==original.pc);
+        check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}));
+        ++cases;
+    }
+    check(charge_uploads==3);
+    auto wrong_charge=prepare_charge(0x4a80e8,0x307a28,16);caption_aot::native_stretched(wrong_charge);
+    check(draws.size()==1 && !draws[0].paint);
     for(unsigned bad:{1u,2u,3u}) {
         ++cases;auto c=prepare(0x4a39a8,0,128,bad);caption_aot::native(c);
         check(draws.size()==1 && !draws[0].canvas);

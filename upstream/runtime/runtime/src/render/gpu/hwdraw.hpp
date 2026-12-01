@@ -32,7 +32,6 @@ struct Context {
     std::uint32_t scale;
     const char *canvas_shader;
     bool parallel_material_startup = false; // opt in only on the known Vulkan C-ABI path
-    bool localized_title_rgba8 = false;
     void (*drain_pending_submit)() = nullptr; // synchronous callers have no worker to drain
     bool discrete_adapter = false;
     bool (*motion_allocation_idle)() = nullptr; // no concurrent optional Finish during device-global scopes

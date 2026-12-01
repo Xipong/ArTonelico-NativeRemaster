@@ -212,7 +212,7 @@ class TextureLabelEditor(unittest.TestCase):
         self.assertIn('style: menu',result['message'])
 
     def test_native_preset_inheritance_owns_effects_and_defaults(self):
-        doc=fixture();asset=doc['assets'][0];asset['style']='menu';asset['native_preset']='rodin-outline-a'
+        doc=fixture();asset=doc['assets'][0];asset['style']='menu';asset['native_preset']='menu-gradient'
         region=asset['text_regions'][0];region.pop('future');region.pop('font_size');region.pop('minimum_font_size')
         asset['text_regions']=asset['text_regions'][:1]
         result=self.js('''const r=new Core.Recipe(input.text),before=r.exportText();
@@ -222,16 +222,16 @@ class TextureLabelEditor(unittest.TestCase):
             const unchanged=r.exportText()===before;
             r.setFields(0,Object.assign(r.fields(0),{font_size:22,minimum_font_size:18,padding:0}));
             return {mode:r.consumer(0),rejected,unchanged,fields:r.fields(0),output:r.exportText()};''',json.dumps(doc,ensure_ascii=False))
-        self.assertEqual(result['mode'],'rodin')
+        self.assertEqual(result['mode'],'gradient')
         self.assertTrue(all(result['rejected']))
         self.assertTrue(result['unchanged'])
-        self.assertEqual(json.loads(result['output'])['assets'][0]['native_preset'],'rodin-outline-a')
+        self.assertEqual(json.loads(result['output'])['assets'][0]['native_preset'],'menu-gradient')
         for field in ('stroke_width','fill_rgba','outline_rgba','letter_spacing'):
             self.assertNotIn(field,result['fields'])
         # A region can override the asset preset; integer token semantics
         # must match Python even if JS represents 24.0 and 24 identically.
-        region['native_preset']='rodin-outline-a';asset['native_preset']='unknown-parent'
-        self.assertEqual(self.js('return new Core.Recipe(input.text).consumer(0);',json.dumps(doc)), 'rodin')
+        region['native_preset']='menu-gradient';asset['native_preset']='unknown-parent'
+        self.assertEqual(self.js('return new Core.Recipe(input.text).consumer(0);',json.dumps(doc)), 'gradient')
         region['font_size']=24.0
         self.assertTrue(self.js('try{new Core.Recipe(input.text);return false;}catch(e){return true;}',json.dumps(doc)))
 
@@ -246,9 +246,9 @@ class TextureLabelEditor(unittest.TestCase):
             (None,{}),(None,{'font_size':18.0}),(None,{'stroke_width':.5,'letter_spacing':-4}),
             (None,{'stroke_width':.25}),(None,{'render':'a\nb\nc\nd'}),
             (None,{'render':'a\nb\nc\nd\ne'}),(None,{'future_field':1}),
-            ('rodin-outline-a',{}),('rodin-outline-a',{'font_size':22}),
-            ('rodin-outline-a',{'font_size':22,'minimum_font_size':18}),
-            ('rodin-outline-a',{'letter_spacing':0}),('rodin-outline-a',{'native_layout':'shared-title-left'}),
+            ('menu-gradient',{}),('menu-gradient',{'font_size':22}),
+            ('menu-gradient',{'font_size':22,'minimum_font_size':18}),
+            ('menu-gradient',{'letter_spacing':0}),('menu-gradient',{'native_layout':'shared-title-left'}),
         ]:
             region=dict(ja='攻撃',ru='Атака',rect=[0,0,90,28],**updates)
             asset=dict(id='caption',style='menu',text_regions=[region])
@@ -262,6 +262,24 @@ class TextureLabelEditor(unittest.TestCase):
                 expected.append(False)
         actual=self.js('return input.texts.map(text=>{try{new Core.Recipe(text,"native");return true;}catch(e){return false;}});',texts=texts)
         self.assertEqual(actual,expected)
+
+    def test_russian_menu_recipe_opens_in_native_mode_and_roundtrips_an_edit(self):
+        text = (PROJECT / 'localization/ru-opening/menu-labels.json').read_text(encoding='utf-8')
+        result = self.js('''const recipe = new Core.Recipe(input.text, 'native');
+            const modes = recipe.regions.map((_, index) => recipe.consumer(index));
+            const unchanged = recipe.exportText() === input.text;
+            const fields = recipe.fields(0);
+            fields.render = 'Орика';
+            recipe.setFields(0, fields);
+            const output = recipe.exportText();
+            const reloaded = new Core.Recipe(output, 'native');
+            return {modes, unchanged, output, reloaded: reloaded.fields(0).render};''', text)
+        expected = json.loads(text)
+        self.assertEqual(result['modes'], ['gradient'] * sum(len(asset['text_regions']) for asset in expected['assets']))
+        self.assertTrue(result['unchanged'])
+        self.assertEqual(result['reloaded'], 'Орика')
+        expected['assets'][0]['text_regions'][0]['render'] = 'Орика'
+        self.assertEqual(json.loads(result['output']), expected)
 
     @unittest.skipUnless(os.environ.get('AT1_TEXTURE_EDITOR_RECIPE'), 'set the private real-recipe path')
     def test_production_recipe_roundtrip_preserves_all_other_data(self):
@@ -388,7 +406,7 @@ class TextureLabelEditor(unittest.TestCase):
             page.locator('#atlas-grid').select_option('8')
             page.locator('#atlas-title').scroll_into_view_if_needed()
             page.screenshot(path=str(owned/'texture-atlas-editor.png'))
-            native=fixture();a=native['assets'][0];a['style']='menu';a['native_preset']='rodin-outline-a'
+            native=fixture();a=native['assets'][0];a['style']='menu';a['native_preset']='menu-gradient'
             a['text_regions'][0].pop('future')
             for region in a['text_regions']:region.update(font_size=24,minimum_font_size=24)
             page.once('dialog',lambda dialog:dialog.accept())
@@ -396,7 +414,7 @@ class TextureLabelEditor(unittest.TestCase):
             page.wait_for_function("document.getElementById('status').textContent.startsWith('native.json')")
             for key in ('stroke_width','fill_rgba','outline_rgba','letter_spacing'):
                 self.assertTrue(page.locator('#use-'+key).is_disabled())
-            self.assertIn('Preset rodin-outline-a',page.locator('#consumer-info').inner_text())
+            self.assertIn('Preset menu-gradient',page.locator('#consumer-info').inner_text())
             page.locator('#font_size').fill('24.5');self.assertTrue(page.locator('#export').is_disabled())
             page.locator('#font_size').fill('24');self.assertFalse(page.locator('#export').is_disabled())
             self.assertEqual(page.locator('#atlas image').count(),0)

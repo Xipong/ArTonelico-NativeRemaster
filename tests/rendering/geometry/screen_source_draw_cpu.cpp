@@ -22,25 +22,32 @@ bool submit_world_work(std::vector<WorldWork> &out,unsigned kind,WorldWork &&val
     assert(kind==0);out.push_back(std::move(value));return true;
 }
 void load_world_palette(std::uint64_t,const scene_source::PaletteSource &) {}
+scene_source::ImageSource current_image(unsigned context);
 namespace gpu {
 struct Rendered {
     State material;
     std::vector<Vertex> vertices;
     bool canvas{};
+    scene_source::ImageSource image;
 };
 std::vector<Rendered> rendered;
 scene_source::PaletteSource palette;
 bool allow_canvas=true;
+bool fail_draw=false;
 bool select_palette(const scene_source::PaletteSource &source){palette=source;return true;}
 void draw(const State &material,const Vertex *vertices,int count) {
-    rendered.push_back({material,{vertices,vertices+count},false});
+    if(fail_draw)throw std::runtime_error("test refusal");
+    rendered.push_back({material,{vertices,vertices+count},false,current_image((material.prim>>9)&1)});
 }
 bool draw_native_ui(const State &material,const at1::native_ui::Canvas &,const char **reason) {
     if(!allow_canvas){if(reason)*reason="missing native target";return false;}
-    rendered.push_back({material,{},true});return true;
+    rendered.push_back({material,{},true,{}});return true;
 }
 }
 #include "screen_source_draw.inc"
+scene_source::ImageSource current_image(unsigned context) {
+    return g_world_material_bindings[context].image;
+}
 }
 
 int main() {
@@ -71,6 +78,33 @@ int main() {
     assert(first.vertices[1].x==1760*16 && first.vertices[1].r==0x55 && first.vertices[1].a==128);
     assert(gpu::palette==draw.texture.palette);
     assert(g_world_material_bindings[1].image==draw.texture.image);
+
+    // The title caption reads a different image with the source rectangle,
+    // including the Press Start blend and original persistent material.
+    auto caption=draw;
+    caption.material.contexts[1].blend_value=0x48;
+    caption.paint=screen_source::ImagePaint{{0x110000000ull,{0xca00000000000001ull,0,0},{},0},
+        {8,8,1032,520}};
+    assert(valid_screen(caption));
+    draw_screen(caption,true);
+    auto image=gpu::rendered.back();
+    assert(image.material.ctx[1].tex0==caption.paint->texture.tex0);
+    assert(image.material.ctx[1].alpha==0x48 && image.material.ctx[1].test==first.material.ctx[1].test);
+    assert(image.vertices[0].u==8 && image.vertices[0].v==8 &&
+           image.vertices[1].u==1032 && image.vertices[1].v==520);
+    assert(image.vertices[1].x==first.vertices[1].x && image.vertices[1].y==first.vertices[1].y &&
+           image.vertices[1].z==first.vertices[1].z && image.vertices[1].a==first.vertices[1].a);
+    assert(image.image==caption.paint->texture.image && g_state.ctx[1].tex0==draw.texture.tex0);
+    assert(g_world_material_bindings[1].image==draw.texture.image);
+    gpu::fail_draw=true;
+    bool paint_refused=false;
+    try {draw_screen(caption,true);}catch(const std::runtime_error &){paint_refused=true;}
+    gpu::fail_draw=false;
+    assert(paint_refused && g_world_material_bindings[1].image==draw.texture.image &&
+           g_state.ctx[1].tex0==draw.texture.tex0);
+    caption.paint->uv[2]=0x4000;
+    assert(!valid_screen(caption));
+    gpu::rendered.pop_back();
 
     // Both triangles retain the author's corner order and independent UV/color.
     draw.topology=scene_source::WorldTopology::fan;draw.count=4;

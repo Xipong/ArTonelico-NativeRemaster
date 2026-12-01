@@ -5,7 +5,7 @@
 ## Запуск из сохранения
 
 Для этого прогона нужны встроенный Windows-лаунчер, установленные компоненты
-игры и `localization/ru-opening/nemo.at1pack` **из checkout**. Этот манифест
+игры и отдельная копия комплекта `localization/ru-opening` **из checkout**. Манифест `nemo.at1pack`
 не входит в штатные архивы SOURCE/PLAYER. `Start-RU-QA.cmd` — локальная
 QA-обёртка, которой нет в репозитории; ниже она не нужна. Пакет обёртки
 должен совпадать с комплектом из checkout, включая `basic-ui.at1ui` (264
@@ -22,14 +22,18 @@ QA-обёртка, которой нет в репозитории; ниже о�
    ```sh
    QA="$(python3 -B tools/stage_nemo_qa_checkpoint.py --archive "$AT1_QA_CARD_ARCHIVE")" || exit 1
    printf 'QA user-data: %s\n' "$(wslpath -w "$QA")"
+   cp -a localization/ru-opening "$AGENT_OUT_DIR/nemo-pack"
+   python3 tools/build_native_labels.py --recipes localization/ru-opening/menu-labels.json \
+     --elf "$AT1_QA_ELF" --rpk "$AT1_QA_RPK" --output "$AGENT_OUT_DIR/nemo-pack/menu.at1labels"
+   printf 'QA resource pack: %s\n' "$(wslpath -w "$AGENT_OUT_DIR/nemo-pack/nemo.at1pack")"
    ```
 
-   Скрипт сверяет SHA-256 `opening.at1ru` и архивной карты, создаёт только новый `nemo-user-data/card.ps2` и печатает каталог. Не закрывать этот `agent-storage` до завершения игры и сохранения нужного лога/кадра. Карта взята из обычного сохранения `at-v14-save-slot01-9caa9bd3d3e14bf898dbcbf184e2ed22/kept/out/card-evidence.zip` (путь относительно `logs/agent-runs`).
+   `AT1_QA_ELF` и `AT1_QA_RPK` указывают на файлы оригинального японского диска. Скрипт подготовки карты сверяет SHA-256 `opening.at1ru` и архивной карты, создаёт новый `nemo-user-data/card.ps2` и печатает каталог. Не закрывать `agent-storage` до завершения игры и сохранения нужного лога/кадра. Карта взята из обычного сохранения `at-v14-save-slot01-9caa9bd3d3e14bf898dbcbf184e2ed22/kept/out/card-evidence.zip` (путь относительно `logs/agent-runs`).
 2. В PowerShell использовать **новый совместимый** embedded `ArTonelico.exe` с логом `nemo-arrival`, не исполняемый файл из истории карты. `$qa` — ровно напечатанный UNC-путь; `$player` — текущий подтверждённый EXE. Сначала выполнить `--dry-run` и проверить `ok:true`, `launched:false`, `user_data`, `boot_elf`, `disc_layout` и `environment.PS2_AT1_TEXT_PACKAGE` (должен указывать на `opening.at1ru` рядом с переданным `nemo.at1pack`); затем повторить ту же команду без `--dry-run`:
 
    ```powershell
-   # $r — Windows-путь к checkout, $data — к установленным компонентам игры.
-   & $player --config "$r\config\launcher-defaults.ini" --user-data $qa --game-data $data --resource-pack "$r\localization\ru-opening\nemo.at1pack" --skip-opening 0 --dry-run
+   # $r — Windows-путь к checkout, $data — к компонентам игры, $pack — напечатанный путь манифеста.
+   & $player --config "$r\config\launcher-defaults.ini" --user-data $qa --game-data $data --resource-pack $pack --skip-opening 0 --dry-run
    ```
 
    Не сочетать манифест с `--language`/`--no-hd`: источники выбирает сам манифест. Для ручного участка не задавать `--frames` или `--press`.
@@ -42,7 +46,7 @@ QA-обёртка, которой нет в репозитории; ниже о�
    ```
 
 Для ограниченного прогона `tools/probe_portable.py --resource-pack
-<player>/localization/ru-opening/nemo.at1pack --require-nemo-arrival` использует
+<qa-pack>/nemo.at1pack --require-nemo-arrival` использует
 тот же лаунчер, записывает SHA манифеста и выбранный путь к тексту и требует
 ровно эту публикацию. `--qa-card-evidence` берёт архивную карту, а не сохранения
 игрока. Загрузка слота в Виоле или штатная остановка на лимите кадров — не

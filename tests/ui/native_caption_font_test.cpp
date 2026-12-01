@@ -5,6 +5,7 @@
 #include "ps2/mmi.hpp"
 #include "ps2/os.hpp"
 #include "at1_texture_labels.hpp"
+#include "at1_map_captions.hpp"
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -26,14 +27,17 @@ namespace {
 using namespace ps2;
 constexpr unsigned context=0x1600000, stack=0x1f00000, owner=0x1500064;
 unsigned original=0, submitted=0, index=19;
+bool ordinary=false;
 
 std::uint32_t tint=0x80808080;
 at1::native_ui::Canvas last;
 void check(bool ok,const char *message) { if (!ok) throw std::runtime_error(message); }
 bool sink(at1::native_ui::Canvas canvas) {
     check(at1::native_ui::valid(canvas),"dense canvas bounds");
-    check(canvas.raster_scale==4 && canvas.rgba.size()==154*32*16,"not real dense glyph output");
-    check(canvas.x==53 && canvas.y==19 && canvas.width==154 && canvas.height==32,"title parent geometry");
+    const unsigned width=ordinary ? 92 : 154, height=ordinary ? 24 : 32;
+    check(canvas.raster_scale==4 && canvas.rgba.size()==width*height*16,"not real dense glyph output");
+    check(canvas.x==(ordinary ? 130 : 53) && canvas.y==19 &&
+          canvas.width==width && canvas.height==height,"caption source geometry");
     check(ld32(context+48)==123,"native caption changed unrelated source state");
     for (auto p:canvas.rgba) check((p>>24)<=128,"raw opacity exceeded128");
     last=canvas;
@@ -49,9 +53,11 @@ bool sink(at1::native_ui::Canvas canvas) {
 void run(unsigned selected,const std::string &variant={}) {
     index=selected;
     unsigned widget=0x419760;
-    if (variant=="copy") { widget=0x1510000; std::memcpy(g_ram+widget,g_ram+0x419760,48); }
+    if (variant=="copy" || ordinary) { widget=0x1510000; std::memcpy(g_ram+widget,g_ram+0x419760,48); }
+    if (ordinary) st32(widget,0x411a98);
     st16(widget+8,std::uint16_t(selected));
-    st32(widget+12,variant=="kind0" ? 0 : 1);
+    const bool type0=variant=="kind0" || ordinary;
+    st32(widget+12,type0 ? 0 : 1);
     st32(owner-100,0x418170); st32(owner,widget); st32(owner+8,0); st32(owner+96,1);
     st32(owner+100,0x426c90); st32(owner+108,(20u<<16)|209u);
     st64(stack,owner); st64(stack+32,0x11907c); st64(stack+48,0x11e4e8);
@@ -73,10 +79,11 @@ void run(unsigned selected,const std::string &variant={}) {
     screen_source::Draw draw;draw.count=2;draw.textured=draw.blend=true;
     draw.texture.image={0xadeae0u+unsigned(ld16(sprite))*320u,0,0};
     const auto width=ld16(sprite+10),height=ld16(sprite+12);
-    const auto x=(1728+130-(variant=="kind0"?0:width/2))*16u,y=(1824+19)*16u;
+    const auto x=(1728+130-(type0?0:width/2))*16u,y=(1824+19)*16u;
     draw.vertices[0]={x,y,1,tint,unsigned(ld16(sprite+2))*16u+8u,unsigned(ld16(sprite+4))*16u+8u};
     draw.vertices[1]={x+width*16u,y+height*16u,1,tint,unsigned(ld16(sprite+6)+1)*16u+8u,unsigned(ld16(sprite+8)+1)*16u+8u};
     if (variant=="secondary") st32(owner+108,(20u<<16)|208u);
+    if (variant=="texels") ++draw.vertices[0].u;
     if (variant=="source") g_ram[0x411d94]^=1;
     if (variant=="resident") g_ram[0x2bfb44]^=1;
     const auto table=std::vector<std::uint8_t>(g_ram+0x411c18,g_ram+0x411c18+400);
@@ -91,6 +98,255 @@ void run(unsigned selected,const std::string &variant={}) {
     if (variant=="resident") g_ram[0x2bfb44]^=1;
     st32(widget+12,1);
 }
+
+void config_save_captions(bool enabled) {
+    constexpr unsigned sp=stack-2320;
+    constexpr unsigned bgm=0x42cf60;
+    constexpr unsigned widgets[]{0x42cb70,0x42ccc0,0x42ce10,bgm,0x42d110,0x42d2c0,0x42b2b0,0x42b880};
+    st32(0x56e288,0x3f800000);
+    st32(0x56e28c,0x3f800000);
+    st64(0xa7a778,0x3f80000080808080ull);
+    st64(sp+48,0x114a70);
+    st64(sp+80,0x118b90);
+    unsigned translated=0;
+    for (const auto widget:widgets) {
+        const auto sprite=ld32(widget);
+        const unsigned width=ld16(sprite+10), height=ld16(sprite+12), texture=ld16(sprite);
+        const unsigned x=ld16(widget+4), y=ld16(widget+6), u=ld16(sprite+2), v=ld16(sprite+4);
+        check((texture==107 || texture==18) && ld32(widget+8)==0 && ld32(widget+12)==0,
+              "retail config/save widget drift");
+        st64(sp+40,widget);
+        Cpu c{};
+        c.r[16].d[0]=context; c.r[17].d[0]=sprite; c.r[18].d[0]=texture; c.r[23].d[0]=context;
+        c.r[22].d[0]=1728*16; c.r[30].d[0]=1824*16;
+        c.r[28].d[0]=at1_texture_label_binding.global_pointer; c.r[29].d[0]=sp;
+        screen_source::Draw draw;
+        draw.count=2; draw.textured=draw.blend=true; draw.texture.image={0xadeae0u+texture*320u,0,0};
+        const unsigned fx=(1728+x)*16, fy=(1824+y)*16;
+        draw.vertices[0]={fx,fy,1,0x80808080u,u*16+8,v*16+8};
+        draw.vertices[1]={fx+width*16,fy+height*16,1,0x80808080u,(u+width)*16+8,(v+height)*16+8};
+        const auto before=c;
+        auto caption=draw;
+        const bool expected=enabled && widget!=bgm;
+        check(at1_texture_labels::draw_source(c,at1_texture_label_binding,caption)==expected,"config/save admission");
+        check(!std::memcmp(&before,&c,sizeof c),"config/save changed CPU state");
+        if (!expected) {
+            check(!caption.canvas,"original config/save sprite changed");
+            continue;
+        }
+        ++translated;
+        check(caption.canvas && caption.canvas->source_paint && at1::native_ui::valid(*caption.canvas),
+              "invalid config/save canvas");
+        const auto &canvas=*caption.canvas;
+        check(canvas.width==width && canvas.height==height && canvas.raster_scale==4 &&
+              canvas.x==int(x) && canvas.y==int(y),"config/save changed authored geometry");
+        const auto has=[&](auto rgba){return std::find(canvas.rgba.begin(),canvas.rgba.end(),rgba)!=canvas.rgba.end();};
+        if (texture==107) {
+            check(has(0x806b4241u) && has(0x80ffffffu),"System option slate ink or white outline missing");
+        } else {
+            check(has(0x7af0f0f0u) && std::all_of(canvas.rgba.begin(),canvas.rgba.end(),[](auto p){
+                return !p || ((p&0xffffffu)==0xf0f0f0u && (p>>24)<=122);
+            }),"save slot lost its soft white single-layer ink");
+        }
+        const auto destination=os::env("AT1_CAPTION_CAPTURE_DIR");
+        if (!destination.empty()) {
+            std::ofstream file(os::path(destination)/(std::to_string(sprite)+".rgba"),std::ios::binary);
+            file.write(reinterpret_cast<const char*>(canvas.rgba.data()),std::streamsize(canvas.rgba.size()*4));
+            check(bool(file),"config/save capture write");
+        }
+        auto wrong_atlas=draw;
+        wrong_atlas.texture.image.object+=320;
+        check(!at1_texture_labels::draw_source(c,at1_texture_label_binding,wrong_atlas) && !wrong_atlas.canvas,
+              "foreign config/save atlas admitted");
+        auto wrong_uv=draw;
+        ++wrong_uv.vertices[1].u;
+        check(!at1_texture_labels::draw_source(c,at1_texture_label_binding,wrong_uv) && !wrong_uv.canvas,
+              "foreign config/save UV admitted");
+    }
+    check(translated==(enabled ? 7u : 0u) && at1_texture_labels::counters().submitted==translated,
+          "config/save caption count");
+    submitted=translated;
+    original=std::size(widgets)-translated;
+}
+
+void status_captions(bool enabled) {
+    constexpr unsigned sp=stack-2320;
+    constexpr unsigned texture=67, image=0xadeae0+texture*320;
+    constexpr unsigned copied_widget=0x1510000;
+    st32(0x56e288,0x3f800000); st32(0x56e28c,0x3f800000);
+    st64(0xa7a778,0x3f80000080808080ull);
+    st64(sp+48,0x114a70); st64(sp+80,0x118b90);
+    for (const unsigned widget:{0x41a540u,0x4235a0u,0x424140u,0x423a20u}) {
+        const auto sprite=ld32(widget);
+        const unsigned width=ld16(sprite+10), height=ld16(sprite+12);
+        const unsigned x=ld16(widget+4), y=ld16(widget+6);
+        check(ld16(sprite)==texture && ld32(widget+8)==0 && ld32(widget+12)==0,"retail status widget drift");
+        Cpu c{};
+        c.r[16].d[0]=context; c.r[17].d[0]=sprite; c.r[18].d[0]=texture;
+        c.r[22].d[0]=1728*16; c.r[30].d[0]=1824*16;
+        c.r[23].d[0]=context; c.r[28].d[0]=at1_texture_label_binding.global_pointer; c.r[29].d[0]=sp;
+        const auto source_x=(1728+x)*16, source_y=(1824+y)*16;
+        screen_source::Draw draw;
+        draw.count=2; draw.textured=draw.blend=true; draw.texture.image={image,0,0};
+        draw.vertices[0]={source_x,source_y,1,0x80808080u,unsigned(ld16(sprite+2))*16+8,unsigned(ld16(sprite+4))*16+8};
+        draw.vertices[1]={source_x+width*16,source_y+height*16,1,0x80808080u,
+                          unsigned(ld16(sprite+6))*16+24,unsigned(ld16(sprite+8))*16+24};
+        const auto before=c;
+        st64(sp+40,widget);
+        auto caption=draw;
+        check(at1_texture_labels::draw_source(c,at1_texture_label_binding,caption)==enabled,"status caption admission");
+        check(!std::memcmp(&before,&c,sizeof c),"status caption changed CPU state");
+        if (!enabled) {
+            check(!caption.canvas,"unselected status catalog drew translated text");
+            continue;
+        }
+        check(caption.canvas && caption.canvas->source_paint && at1::native_ui::valid(*caption.canvas),"status caption canvas");
+        const auto &canvas=*caption.canvas;
+        check(canvas.width==width && canvas.height==height && canvas.raster_scale==4 &&
+              canvas.x==int(x) && canvas.y==int(y),"status caption changed authored geometry");
+        check(std::find(canvas.rgba.begin(),canvas.rgba.end(),0x80ffffffu)!=canvas.rgba.end() &&
+              std::find(canvas.rgba.begin(),canvas.rgba.end(),0x80323232u)!=canvas.rgba.end(),"status ink or outline missing");
+        std::memcpy(g_ram+copied_widget,g_ram+widget,48);
+        st64(sp+40,copied_widget);
+        auto copy=draw;
+        check(!at1_texture_labels::draw_source(c,at1_texture_label_binding,copy) && !copy.canvas,"copied status widget");
+        st64(sp+40,widget);
+        auto wrong_atlas=draw;
+        wrong_atlas.texture.image.object+=320;
+        check(!at1_texture_labels::draw_source(c,at1_texture_label_binding,wrong_atlas) && !wrong_atlas.canvas,"foreign status atlas");
+        auto wrong_uv=draw;
+        ++wrong_uv.vertices[1].u;
+        check(!at1_texture_labels::draw_source(c,at1_texture_label_binding,wrong_uv) && !wrong_uv.canvas,"foreign status UV");
+    }
+    check(at1_texture_labels::counters().submitted==(enabled ? 4u : 0u),"status caption count");
+}
+
+std::optional<at1::native_ui::Canvas> map_caption(const at1::map_captions::Widget &widget,
+        unsigned index,int x,int y,unsigned color,std::string_view variant={},bool enabled=true) {
+    namespace map=at1::map_captions;
+    constexpr unsigned sp=stack-2448;
+    const auto row=map::caption(widget,index);
+    st16(widget.address+8,std::uint16_t(index));
+    st32(owner,widget.list);
+    st16(owner+8,std::uint16_t(x-widget.x));
+    st16(owner+10,std::uint16_t(y-widget.y));
+    st64(sp+40,widget.address);st64(sp+48,0x114a70);st64(sp+80,0x118b90);
+    st64(sp+2312,0x1163f4);st64(sp+2320,owner);st64(sp+2352,0x11907c);
+    st64(sp+2368,0x11e4e8);st64(sp+2384,owner);st64(sp+2400,0x11e430);
+    st64(sp+2416,unsigned(widget.loop_index));st64(sp+2432,widget.caller);
+    st64(0xa7a778,std::uint64_t(color)|(std::uint64_t(0x3f800000)<<32));
+    Cpu c{};
+    c.r[16].d[0]=context;c.r[17].d[0]=row.sprite;c.r[18].d[0]=row.texture;
+    c.r[23].d[0]=context;c.r[28].d[0]=at1_texture_label_binding.global_pointer;c.r[29].d[0]=sp;
+    screen_source::Draw draw;draw.count=2;draw.textured=draw.blend=true;draw.texture.image={1,0,0};
+    draw.texture.tex0=(std::uint64_t(row.exponent)<<26)|(std::uint64_t(row.exponent)<<30);
+    const unsigned fx=(1728+x)*16, fy=(1824+y)*16;
+    draw.vertices[0]={fx,fy,1,color,row.u*16+8,row.v*16+8};
+    draw.vertices[1]={fx+row.width*16,fy+row.height*16,1,color,(row.u+row.width)*16+8,(row.v+row.height)*16+8};
+    if(variant=="caller") st64(sp+2432,widget.caller+4);
+    if(variant=="other-list") st32(owner,widget.list+48);
+    if(variant=="scroll") st16(owner+8,std::uint16_t(x-widget.x+1));
+    if(variant=="uv") ++draw.vertices[0].u;
+    if(variant=="scale") draw.texture.tex0^=1u<<26;
+    if(variant=="texture") ++c.r[18].d[0];
+    if(variant=="loop") ++ps2::g_ram[sp+2416];
+    const auto before=c;
+    const bool native=at1_texture_labels::draw_source(c,at1_texture_label_binding,draw);
+    check(native==(enabled && variant.empty()),"map source ownership");
+    check(!std::memcmp(&before,&c,sizeof c),"map caption changed source continuation");
+    if(!native) return {};
+    if(!color || x+int(row.width)<=0) {
+        check(draw.material_only && !draw.canvas,"invisible map caption produced a draw");
+    } else {
+        check(draw.canvas && at1::native_ui::valid(*draw.canvas) && draw.canvas->raster_scale==4,
+              "invalid native map pixels");
+        check(draw.canvas->x==std::max(0,x) && draw.canvas->y==std::max(0,y) &&
+              draw.canvas->width==row.width+x-std::max(0,x) &&
+              draw.canvas->height==row.height+y-std::max(0,y),"map source position changed");
+        check(std::any_of(draw.canvas->rgba.begin(),draw.canvas->rgba.end(),[](auto p){return p>>24;}),
+              "map caption has empty ink");
+    }
+    return std::move(draw.canvas);
+}
+
+void map_captions(bool enabled) {
+    namespace map=at1::map_captions;
+    constexpr auto normal=map::widgets[0], selected=map::widgets[1], town=map::widgets.back();
+    constexpr unsigned neutral=0x80808080u;
+    if(!enabled) {map_caption(normal,0,8,8,neutral,{},false);return;}
+    const auto before=at1_texture_labels::counters();
+    for(unsigned i=0;i<map::world_names.size();++i) {
+        map_caption(normal,i,8,8,neutral);
+        map_caption(map::widgets[1+i%4],i,8,8,neutral);
+    }
+    for(unsigned i=0;i<map::town_names.size();++i) map_caption(town,i,8,8,neutral);
+    for(const auto variant:{"caller","other-list","scroll","uv","scale","texture","loop"})
+        map_caption(selected,0,8,8,neutral,variant);
+    const auto opaque=map_caption(selected,24,8,8,neutral);
+    const auto half=map_caption(selected,24,8,8,0x40808080);
+    const auto clipped=map_caption(selected,24,-15,-2,neutral);
+    check(opaque->rgba.size()==half->rgba.size(),"map fade changed canvas size");
+    for(std::size_t i=0;i<opaque->rgba.size();++i)
+        check((opaque->rgba[i]>>24)/2==(half->rgba[i]>>24),"map source fade ignored");
+    for(unsigned y=0;y<clipped->height*4;++y)
+        check(std::equal(clipped->rgba.begin()+std::size_t(y)*clipped->width*4,
+                         clipped->rgba.begin()+std::size_t(y+1)*clipped->width*4,
+                         opaque->rgba.begin()+std::size_t(y+8)*opaque->width*4+60),"map clip resampled ink");
+    map_caption(selected,24,-128,-2,neutral);
+    map_caption(selected,24,8,8,0);
+    check(at1_texture_labels::counters().submitted-before.submitted==66,"map submissions duplicated or missing");
+}
+
+void extra_captions(bool enabled) {
+    struct Group { unsigned widget, rows, texture; };
+    constexpr Group groups[]{
+        {0x419850,8,66}, {0x41a030,1,66}, {0x419f70,1,66}, {0x41b4d0,1,66}, {0x41e920,3,66},
+        {0x42c270,1,71}, {0x42c300,1,71},
+        {0x421320,1,30}, {0x421410,1,30}, {0x421500,1,30}, {0x4215f0,1,30}, {0x421860,1,30},
+    };
+    constexpr unsigned sp=stack-2320;
+    constexpr unsigned rgba=0x80808080u;
+    st32(0x56e288,0x3f800000);st32(0x56e28c,0x3f800000);
+    st64(0xa7a778,0x3f80000080808080ull);
+    st64(sp+48,0x114a70);st64(sp+80,0x118b90);
+    unsigned matched=0;
+    for (const auto [widget,rows,texture]:groups) for (unsigned i=0;i<rows;++i) {
+        const auto sprite=ld32(widget)+i*20;
+        const unsigned width=ld16(sprite+10), height=ld16(sprite+12), u=ld16(sprite+2), v=ld16(sprite+4);
+        check(ld16(sprite)==texture && ld16(widget+10)==0,"extra retail owner template");
+        st16(widget+8,std::uint16_t(i));st64(sp+40,widget);
+        const bool centered=ld32(widget+12)==1;
+        const int x=80+std::int16_t(ld16(widget+4))-(centered ? int(width)/2 : 0);
+        const int y=20+std::int16_t(ld16(widget+6));
+        Cpu c{};
+        c.r[16].d[0]=context;c.r[17].d[0]=sprite;c.r[18].d[0]=texture;c.r[23].d[0]=context;
+        c.r[22].d[0]=(1728+80)*16;c.r[30].d[0]=(1824+20)*16;
+        c.r[28].d[0]=at1_texture_label_binding.global_pointer;c.r[29].d[0]=sp;
+        screen_source::Draw draw;
+        draw.count=2;draw.textured=draw.blend=true;draw.texture.image={0xadeae0u+texture*320u,0,0};
+        const unsigned fx=(1728+x)*16, fy=(1824+y)*16;
+        draw.vertices[0]={fx,fy,1,rgba,u*16+8,v*16+8};
+        draw.vertices[1]={fx+width*16,fy+height*16,1,rgba,(u+width)*16+8,(v+height)*16+8};
+        const auto before=c;
+        auto native=draw;
+        check(at1_texture_labels::draw_source(c,at1_texture_label_binding,native)==enabled,"extra caption admission");
+        check(!std::memcmp(&before,&c,sizeof c),"extra caption changed CPU state");
+        if (!enabled) continue;
+        ++matched;
+        check(native.canvas && at1::native_ui::valid(*native.canvas) && native.canvas->x==x && native.canvas->y==y &&
+              native.canvas->width==width && native.canvas->height==height,"extra caption source geometry");
+        const unsigned color=texture==66 ? 0xf3dcd4 : texture==71 ? 0x987d7c : 0xffffff;
+        check(std::any_of(native.canvas->rgba.begin(),native.canvas->rgba.end(),[color](unsigned value){
+            return (value&0xffffff)==color && (value>>24)==128;
+        }),"extra caption source palette");
+        auto foreign=draw;
+        foreign.texture.image.object+=320;
+        check(!at1_texture_labels::draw_source(c,at1_texture_label_binding,foreign) && !foreign.canvas,"foreign extra atlas");
+        ++draw.vertices[1].v;
+        check(!at1_texture_labels::draw_source(c,at1_texture_label_binding,draw) && !draw.canvas,"foreign extra UV");
+    }
+    check(matched==(enabled ? 21u : 0u),"missing extra caption fixtures");
+}
 }
 int main(int argc,char **argv) {
     try {
@@ -99,7 +355,25 @@ int main(int argc,char **argv) {
         check(elf.size()>4096,"ELF missing"); std::memcpy(ps2::g_ram+0x100000,elf.data()+4096,elf.size()-4096);
         at1::native_ui::install(sink,nullptr); // no GDI/System/font callback at all
         const std::string mode=argv[2];
-        if (mode=="all") {
+        if (mode=="map" || mode=="map-disabled") {
+            map_captions(mode=="map");
+            std::cout<<'{';
+        } else if (mode=="config-save" || mode=="config-save-disabled") {
+            config_save_captions(mode=="config-save");
+            std::cout<<'{';
+        } else if (mode=="extra" || mode=="extra-disabled") {
+            extra_captions(mode=="extra");
+            std::cout<<'{';
+        } else if (mode=="status" || mode=="status-disabled") {
+            status_captions(mode=="status");
+            std::cout<<'{';
+        } else if (mode=="ordinary") {
+            ordinary=true;
+            run(2);
+            run(2,"texels");
+            check(submitted==1 && original==1,"ordinary caption accepted changed source texels");
+            std::cout<<'{';
+        } else if (mode=="all") {
             constexpr unsigned ids[]={0,1,2,4,6,8,9,10,11,12,19};
             std::cout<<"{\"rows\":[";
             bool comma=false;
@@ -116,7 +390,6 @@ int main(int argc,char **argv) {
             const auto prepared=ps2::at1_texture_labels::counters().prepared;
             if (enabled) {
                 check(ps2::at1_texture_labels::state_requires_cold_boot(),"missing cold guard");
-                check(!ps2::at1_texture_labels::install_font(nullptr,24),"post-boot font install");
                 run(19);
                 check(submitted==2 && original==0,"repeated native source values");
                 const auto opaque=last.rgba; tint=0x40808080; run(19); tint=0x80808080;

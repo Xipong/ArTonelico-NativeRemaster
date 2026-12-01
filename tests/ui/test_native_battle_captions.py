@@ -12,17 +12,27 @@ import sys
 import tempfile
 import unittest
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0,str(ROOT/'tools'))
+import instrument_texture_label_units as instrument
+
 
 class BattleCaptions(unittest.TestCase):
-    def build(self, name, binary, runtime=False):
+    def build(self, name, binary, includes=()):
         command=shlex.split(os.environ.get('CXX','c++'))+['-std=c++20','-O1','-g','-Wall','-Wextra','-Werror',
             '-I'+str(ROOT/'native')]
-        if runtime: command+=['-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/engine/include')]
+        command.extend('-I'+str(directory) for directory in includes)
         if os.environ.get('AT1_SANITIZE')=='1':
             command+=['-fsanitize=address,undefined','-fno-sanitize-recover=all']
         command+=[str(ROOT/'tests'/name),'-o',str(binary)]
         result=subprocess.run(command,capture_output=True,text=True,timeout=120)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
+    def build_consumer(self, binary, elf):
+        profile,digest=instrument.profile()
+        (binary.parent/'battle_caption_binding.hpp').write_text(instrument.prefix(Path(elf).read_bytes(),profile,digest))
+        self.build('native_battle_caption_consumer.cpp',binary,
+                   (binary.parent,ROOT/'upstream/runtime/runtime/include'))
+        return profile,digest
 
     def test_preparation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -41,29 +51,23 @@ class BattleCaptions(unittest.TestCase):
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             self.assertIn('PASS native battle caption source:',result.stdout)
 
-    def test_source_admission_synthetic_font(self):
+    def test_source_admission_minimal_catalog(self):
         elf=Path(os.environ.get('AT1_ELF',ROOT/'game-data/boot.elf'))
         if not elf.is_file(): self.skipTest('AT1_ELF required for authenticated native caption source')
-        self.assertEqual(hashlib.sha256(elf.read_bytes()).hexdigest(),'2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15')
-        sys.path.insert(0,str(ROOT/'tools'))
         sys.path.insert(0,str(ROOT/'tests/ui'))
-        import instrument_texture_label_units as labels
-        from test_native_caption_source import synthetic_catalog
+        from test_native_caption_source import minimal_catalog
         with tempfile.TemporaryDirectory() as tmp:
-            catalog=Path(tmp)/'synthetic-font.at1labels'
-            profile,digest=labels.profile();synthetic_catalog(catalog,profile,digest)
-            binary=Path(tmp)/'battle-source';self.build('native_battle_caption_consumer.cpp',binary,True)
-            # Geometry, admission and paint use actual retail source records;
-            # these controlled masks do not establish production font pixels.
+            binary=Path(tmp)/'battle-source'
+            profile,digest=self.build_consumer(binary,elf)
+            catalog=Path(tmp)/'minimal-outline.at1labels'
+            minimal_catalog(catalog,profile,digest)
             self.source_modes(binary,elf,catalog)
 
     def test_production_draw(self):
         elf=os.environ.get('AT1_ELF');catalog=os.environ.get('AT1_LABEL_CATALOG')
         if not elf or not catalog: self.skipTest('AT1_ELF + AT1_LABEL_CATALOG required for retail consumer fixture')
-        self.assertEqual(hashlib.sha256(Path(elf).read_bytes()).hexdigest(),'2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15')
-        self.assertEqual(hashlib.sha256(Path(catalog).read_bytes()).hexdigest(),'1b725ef76ea9856e6f3287dceb01d8b4f5259a30bed60e53a539bd1b06f23e22')
         with tempfile.TemporaryDirectory() as tmp:
-            binary=Path(tmp)/'battle-consumer';self.build('native_battle_caption_consumer.cpp',binary,True)
+            binary=Path(tmp)/'battle-consumer';self.build_consumer(binary,elf)
             self.source_modes(binary,elf,catalog)
 
     def test_authenticated_materials(self):
@@ -72,7 +76,7 @@ class BattleCaptions(unittest.TestCase):
             self.skipTest('AT1_ELF + AT1_LABEL_CATALOG required for real battle materials')
         with tempfile.TemporaryDirectory() as tmp:
             binary=Path(tmp)/'battle-materials'
-            self.build('native_battle_caption_consumer.cpp',binary,True)
+            self.build_consumer(binary,elf)
             env=dict(os.environ)
             for family in ('NAMES','COMMANDS','HEADINGS','STATS'):
                 env[f'PS2_AT1_NATIVE_BATTLE_{family}']='1'
@@ -80,10 +84,11 @@ class BattleCaptions(unittest.TestCase):
             self.assertEqual(blank.strip(),'0')
             table=ROOT/'localization/ru-opening/battle.at1text'
             env['PS2_AT1_BATTLE_TEXT']=str(table)
+            env.pop('PS2_AT1_TEXTURE_LOCALE_ROOT',None)
+            heading=subprocess.check_output([str(binary),elf,catalog,'source-heading'],env=env,text=True)
+            self.assertIn('PASS native battle heading source without loose resources',heading)
             retail_rpk=os.environ.get('AT1_BATTLE_RPK')
             if retail_rpk:
-                import sys
-                sys.path.insert(0,str(ROOT/'tools'))
                 from artonelico_resources import decompress_lzr
                 with Path(retail_rpk).open('rb') as f:
                     f.seek(1256851456)
@@ -95,6 +100,8 @@ class BattleCaptions(unittest.TestCase):
                 env['AT1_TEST_STOCK_BATTLE_TIM2']=str(atlas)
             default=subprocess.check_output([str(binary),elf,catalog,'material-ru'],env=env,text=True).splitlines()
             self.assertEqual(len(default),21)
+            self.assertTrue(all(row.isdecimal() for row in default[:19]),
+                            'all translated battle captions must prepare with no texture locale')
             self.assertEqual(default[19:], ['original','original'])
             if retail_rpk:
                 stock_edit = Path(tmp)/'original-glyph-edit.at1text'
@@ -115,39 +122,6 @@ class BattleCaptions(unittest.TestCase):
             modified=subprocess.check_output([str(binary),elf,catalog,'material-ru'],env=env,text=True).splitlines()
             self.assertEqual(len(modified),21)
             self.assertEqual([i for i,pair in enumerate(zip(default, modified)) if pair[0]!=pair[1]],[0,10,17,19,20])
-
-            # Resource packs point at `locale`, not its `textures` child.
-            # Exact names alone must not suppress the native defaults.
-            locale=Path(tmp)/'locale'
-            textures=locale/'textures'
-            textures.mkdir(parents=True)
-            keys=('e5ed0e7dc6babf77-ca017aa60ebcf47d-00001e13.dds',
-                  'de1fc09421e7b499-ca017aa60ebcf47d-00001e1b.dds')
-            env['PS2_AT1_TEXTURE_LOCALE_ROOT']=str(locale)
-            env['PS2_AT1_BATTLE_TEXT']=str(table)
-            def run_material():
-                return subprocess.check_output([str(binary),elf,catalog,'material-ru'],env=env,text=True).splitlines()
-            for key in keys:
-                (textures/key).write_bytes(bytes(524416))
-            self.assertEqual(run_material(),default)
-
-            real_locale=os.environ.get('AT1_BATTLE_LOCALE_ROOT')
-            if not real_locale:
-                return
-            payloads=[(Path(real_locale)/'textures'/key).read_bytes() for key in keys]
-            for payload in payloads:
-                self.assertEqual(hashlib.sha256(payload).hexdigest(),
-                                 'c69bdf6798dbf11148bb13d9c11d1be275b30bb6285fce773f75c46db4389160')
-            (textures/keys[0]).write_bytes(payloads[0])
-            self.assertEqual(run_material(),default)  # T8H still forged
-            (textures/keys[1]).write_bytes(payloads[1])
-            self.assertEqual(run_material(),default[:10]+['original']*8+default[18:])
-            env['PS2_AT1_BATTLE_TEXT']=str(edited)
-            self.assertEqual(run_material(),modified[:11]+['original']*6+modified[17:])
-            env['PS2_AT1_TEXTURE_LOCALE_ROOT']=str(textures)  # legacy layout
-            self.assertEqual(run_material(),modified[:11]+['original']*6+modified[17:])
-            no_native=subprocess.check_output([str(binary),elf,catalog,'material-jpn'],env=env,text=True)
-            self.assertEqual(no_native.strip(),'0')
 
     def test_installed_editable_table(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -92,7 +92,7 @@ class NativeTextBootstrapTests(unittest.TestCase):
         self.cases('inert')
 
     def test_ui_and_names_use_installed_rpk_and_loaded_elf(self):
-        self.cases('ui', 'ui-source-ignored')
+        self.cases('ui', 'ui-campaign', 'ui-source-ignored')
 
     def test_ui_and_names_share_observe_mode_and_font(self):
         self.cases('ui-observe', 'ui-font-override')

@@ -204,9 +204,351 @@
       "decoded_sha256": "3c12e7556a2b448853caa7c7a6de69d40383b8ccb7ddba2d4d649fe293be9dbb",
       "registry": "0040f44c",
       "registry_bytes": "3e0000000163630040bc9400"
+    },
+    {
+      "id": "r2269-m0",
+      "root_ordinal": 2269,
+      "member_ordinal": 0,
+      "root_name": "fpack/status.fp",
+      "member_name": "res/TIM/status/AT_MOJI.tm2.lzr",
+      "offset": 1239201792,
+      "size": 3957,
+      "extent_sha256": "b0fb81a4a056c8fb86ab169bee106d4af77e9e27e69ae7f4d46a089b2fa1aa1b",
+      "decoded_sha256": "52d0a134aa890562acb08a1266760569ab165c069b9ec3d98d9c9d98a8ecad25",
+      "registry": "0040f488",
+      "registry_bytes": "4300000001636300e0bc9400"
+    },
+    {
+      "id": "r2406-m0",
+      "root_ordinal": 2406,
+      "member_ordinal": 0,
+      "root_name": "fpack/config.fp",
+      "member_name": "res/TIM/config/AT_CONFIG_MOJI.tm2.lzr",
+      "offset": 1266833408,
+      "size": 3496,
+      "extent_sha256": "36d633aed483cf6c4d0228cf2987ef4b2412bc47d968044a6b0ae0c3caa9b7fb",
+      "decoded_sha256": "ab3bcacc6e838511dac57f8ad62f8a73dcb5a0a05599b56d597065ff68a1a23a",
+      "registry": "0040f668",
+      "registry_bytes": "6b0000000163630060c29400"
+    },
+    {
+      "id": "r2403-m0",
+      "root_ordinal": 2403,
+      "member_ordinal": 0,
+      "root_name": "fpack/save.fp",
+      "member_name": "res/TIM/save/AT_SAVE.tm2.lzr",
+      "offset": 1266626560,
+      "size": 10482,
+      "extent_sha256": "97e301fc69ebfedec6fd8020ec28c2e5a5a90baef0fa76f1bae553f2c507404d",
+      "decoded_sha256": "4efbb5630751646d8e6a6eda8aa31c846abd09c7112f633c1f57b0654c466b76",
+      "registry": "0040f23c",
+      "registry_bytes": "120000000163630008b79400"
+    },
+    {
+      "id": "r2269-m11",
+      "root_ordinal": 2269,
+      "member_ordinal": 11,
+      "root_name": "fpack/status.fp",
+      "member_name": "res/TIM/status/STATUS_MOJI.tm2.lzr",
+      "offset": 1239320576,
+      "size": 13463,
+      "extent_sha256": "9e1878af81d492399ad445d03c9d8a1138859f91596309f5852333259e392461",
+      "decoded_sha256": "00afa086b8dc6bb6c073f441c96343a788a1bd1d407597c92407eecaacde2bf2",
+      "registry": "0040f47c",
+      "registry_bytes": "4200000001636300c0bc9400"
+    },
+    {
+      "id": "r2269-m13",
+      "root_ordinal": 2269,
+      "member_ordinal": 13,
+      "root_name": "fpack/status.fp",
+      "member_name": "res/TIM/status/TAIRETU2.tm2.lzr",
+      "offset": 1239343104,
+      "size": 6790,
+      "extent_sha256": "307e532a5bb1dd21717a93772cd6356f309b438fe444e9709b40b744edb60066",
+      "decoded_sha256": "0cae6dbf818afb7a2c8a2bc085ba6a567729c866dfef58e29446ce8ada594ccb",
+      "registry": "0040f4b8",
+      "registry_bytes": "470000000163630060bd9400"
+    },
+    {
+      "id": "r2553-m12",
+      "root_ordinal": 2553,
+      "member_ordinal": 12,
+      "root_name": "fpack/shop.fp",
+      "member_name": "res/TIM/shop/CATEGORYICON.tm2.lzr",
+      "offset": 1310699520,
+      "size": 6468,
+      "extent_sha256": "a1f72f3d338cbf691ca171b03973bbac4d6834f8f17501e7687bc03b71eac250",
+      "decoded_sha256": "cac3cb1eaaf37af4e80d888dea7ff36fd0c71c089235500388149fc70765ef6b",
+      "registry": "0040f2cc",
+      "registry_bytes": "1e0000000163630088b89400"
     }
   ],
   "labels": [
+    {
+      "asset_id": "r2269-m6",
+      "ja": "オリカ",
+      "rect": [
+        29,
+        24,
+        63,
+        24
+      ],
+      "table": "00411a98",
+      "index": 2,
+      "sprite": "00411ac0",
+      "sprite_bytes": "3c00000018005b002f005c001800000000000000",
+      "size": [
+        92,
+        24
+      ],
+      "uv": [
+        0,
+        24,
+        91,
+        47
+      ]
+    },
+    {
+      "asset_id": "r2269-m6",
+      "ja": "ミシャ",
+      "rect": [
+        121,
+        24,
+        64,
+        24
+      ],
+      "table": "00411a98",
+      "index": 3,
+      "sprite": "00411ad4",
+      "sprite_bytes": "3c005c001800b6002f005b001800000000000000",
+      "size": [
+        91,
+        24
+      ],
+      "uv": [
+        92,
+        24,
+        182,
+        47
+      ]
+    },
+    {
+      "asset_id": "r2269-m6",
+      "ja": "シュレリア",
+      "rect": [
+        29,
+        48,
+        91,
+        24
+      ],
+      "table": "00411a98",
+      "index": 4,
+      "sprite": "00411ae8",
+      "sprite_bytes": "3c00000030007f00470080001800000000000000",
+      "size": [
+        128,
+        24
+      ],
+      "uv": [
+        0,
+        48,
+        127,
+        71
+      ]
+    },
+    {
+      "asset_id": "r2269-m6",
+      "ja": "グラスメルク合成中",
+      "rect": [
+        0,
+        103,
+        196,
+        25
+      ],
+      "table": "00411a98",
+      "index": 5,
+      "sprite": "00411afc",
+      "sprite_bytes": "3c0000006700c1007f00c2001900000000000000",
+      "size": [
+        194,
+        25
+      ],
+      "uv": [
+        0,
+        103,
+        193,
+        127
+      ]
+    },
+    {
+      "asset_id": "r2269-m7",
+      "ja": "再結晶化後",
+      "rect": [
+        0,
+        0,
+        106,
+        23
+      ],
+      "table": "00411a98",
+      "index": 6,
+      "sprite": "00411b10",
+      "sprite_bytes": "3d00000000006100150062001600000000000000",
+      "size": [
+        98,
+        22
+      ],
+      "uv": [
+        0,
+        0,
+        97,
+        21
+      ]
+    },
+    {
+      "asset_id": "r2269-m7",
+      "ja": "行き先",
+      "rect": [
+        0,
+        23,
+        60,
+        23
+      ],
+      "table": "00411a98",
+      "index": 7,
+      "sprite": "00411b24",
+      "sprite_bytes": "3d000000160039002b003a001600000000000000",
+      "size": [
+        58,
+        22
+      ],
+      "uv": [
+        0,
+        22,
+        57,
+        43
+      ]
+    },
+    {
+      "asset_id": "r2269-m7",
+      "ja": "報酬",
+      "rect": [
+        60,
+        23,
+        68,
+        23
+      ],
+      "table": "00411a98",
+      "index": 8,
+      "sprite": "00411b38",
+      "sprite_bytes": "3d003a00160067002b002e001600000000000000",
+      "size": [
+        46,
+        22
+      ],
+      "uv": [
+        58,
+        22,
+        103,
+        43
+      ]
+    },
+    {
+      "asset_id": "r2269-m7",
+      "ja": "アイテム",
+      "rect": [
+        164,
+        0,
+        76,
+        24
+      ],
+      "table": "00411a98",
+      "index": 9,
+      "sprite": "00411b4c",
+      "sprite_bytes": "3d0090000000ff00180070001900000000000000",
+      "size": [
+        112,
+        25
+      ],
+      "uv": [
+        144,
+        0,
+        255,
+        24
+      ]
+    },
+    {
+      "asset_id": "r2269-m7",
+      "ja": "モンスター",
+      "rect": [
+        164,
+        26,
+        92,
+        25
+      ],
+      "table": "00411a98",
+      "index": 10,
+      "sprite": "00411b60",
+      "sprite_bytes": "3d0090001900ff00310070001900000000000000",
+      "size": [
+        112,
+        25
+      ],
+      "uv": [
+        144,
+        25,
+        255,
+        49
+      ]
+    },
+    {
+      "asset_id": "r2269-m7",
+      "ja": "人物",
+      "rect": [
+        164,
+        51,
+        74,
+        25
+      ],
+      "table": "00411a98",
+      "index": 11,
+      "sprite": "00411b74",
+      "sprite_bytes": "3d0090003200ff004a0070001900000000000000",
+      "size": [
+        112,
+        25
+      ],
+      "uv": [
+        144,
+        50,
+        255,
+        74
+      ]
+    },
+    {
+      "asset_id": "r2269-m7",
+      "ja": "ひみつ",
+      "rect": [
+        164,
+        76,
+        62,
+        24
+      ],
+      "table": "00411a98",
+      "index": 12,
+      "sprite": "00411b88",
+      "sprite_bytes": "3d0090004b00ff00630070001900000000000000",
+      "size": [
+        112,
+        25
+      ],
+      "uv": [
+        144,
+        75,
+        255,
+        99
+      ]
+    },
     {
       "asset_id": "r2269-m6",
       "ja": "メインメニュー",
@@ -281,6 +623,30 @@
     },
     {
       "asset_id": "r2269-m6",
+      "ja": "グラスメルク",
+      "rect": [
+        0,
+        103,
+        125,
+        25
+      ],
+      "table": "00411c18",
+      "index": 3,
+      "sprite": "00411c54",
+      "sprite_bytes": "3c00000067007c007f007d001900000000000000",
+      "size": [
+        125,
+        25
+      ],
+      "uv": [
+        0,
+        103,
+        124,
+        127
+      ]
+    },
+    {
+      "asset_id": "r2269-m6",
       "ja": "再結晶化",
       "rect": [
         120,
@@ -325,6 +691,30 @@
         69,
         65,
         93
+      ]
+    },
+    {
+      "asset_id": "r2269-m7",
+      "ja": "ロード",
+      "rect": [
+        66,
+        44,
+        60,
+        25
+      ],
+      "table": "00411c18",
+      "index": 7,
+      "sprite": "00411ca4",
+      "sprite_bytes": "3d0042002c007d0044003c001900000000000000",
+      "size": [
+        60,
+        25
+      ],
+      "uv": [
+        66,
+        44,
+        125,
+        68
       ]
     },
     {
@@ -400,6 +790,56 @@
       ]
     },
     {
+      "asset_id": "r2269-m0",
+      "ja": "クリティカル",
+      "rect": [
+        0,
+        15,
+        70,
+        16
+      ],
+      "table": "00411e0c",
+      "index": 0,
+      "sprite": "00411e0c",
+      "sprite_bytes": "430000000f0042001e0043001000000000000000",
+      "size": [
+        67,
+        16
+      ],
+      "uv": [
+        0,
+        15,
+        66,
+        30
+      ],
+      "paint": "status-neutral"
+    },
+    {
+      "asset_id": "r2269-m0",
+      "ja": "バーストスピード",
+      "rect": [
+        0,
+        47,
+        117,
+        16
+      ],
+      "table": "00411e84",
+      "index": 0,
+      "sprite": "00411e84",
+      "sprite_bytes": "430000002f0074003f0075001100000000000000",
+      "size": [
+        117,
+        17
+      ],
+      "uv": [
+        0,
+        47,
+        116,
+        63
+      ],
+      "paint": "status-neutral"
+    },
+    {
       "asset_id": "r2269-m8",
       "ja": "装備",
       "rect": [
@@ -470,9 +910,684 @@
         67,
         70
       ]
+    },
+    {
+      "asset_id": "r2406-m0",
+      "ja": "文字表示",
+      "rect": [
+        0,
+        0,
+        77,
+        25
+      ],
+      "table": "004159e0",
+      "index": 0,
+      "sprite": "004159e0",
+      "sprite_bytes": "6b00000000004c0018004d001900000000000000",
+      "size": [
+        77,
+        25
+      ],
+      "uv": [
+        0,
+        0,
+        76,
+        24
+      ],
+      "paint": "system-option"
+    },
+    {
+      "asset_id": "r2406-m0",
+      "ja": "振動",
+      "rect": [
+        0,
+        25,
+        41,
+        25
+      ],
+      "table": "004159f4",
+      "index": 0,
+      "sprite": "004159f4",
+      "sprite_bytes": "6b00000019002800310029001900000000000000",
+      "size": [
+        41,
+        25
+      ],
+      "uv": [
+        0,
+        25,
+        40,
+        49
+      ],
+      "paint": "system-option"
+    },
+    {
+      "asset_id": "r2406-m0",
+      "ja": "音声",
+      "rect": [
+        0,
+        51,
+        41,
+        24
+      ],
+      "table": "00415a08",
+      "index": 0,
+      "sprite": "00415a08",
+      "sprite_bytes": "6b000000330028004a0029001800000000000000",
+      "size": [
+        41,
+        24
+      ],
+      "uv": [
+        0,
+        51,
+        40,
+        74
+      ],
+      "paint": "system-option"
+    },
+    {
+      "asset_id": "r2406-m0",
+      "ja": "効果音",
+      "rect": [
+        0,
+        100,
+        59,
+        25
+      ],
+      "table": "00415a30",
+      "index": 0,
+      "sprite": "00415a30",
+      "sprite_bytes": "6b00000064003a007c003b001900000000000000",
+      "size": [
+        59,
+        25
+      ],
+      "uv": [
+        0,
+        100,
+        58,
+        124
+      ],
+      "paint": "system-option"
+    },
+    {
+      "asset_id": "r2406-m0",
+      "ja": "サウンド",
+      "rect": [
+        41,
+        25,
+        71,
+        25
+      ],
+      "table": "00415a44",
+      "index": 0,
+      "sprite": "00415a44",
+      "sprite_bytes": "6b00290019006f00310047001900000000000000",
+      "size": [
+        71,
+        25
+      ],
+      "uv": [
+        41,
+        25,
+        111,
+        49
+      ],
+      "paint": "system-option"
+    },
+    {
+      "asset_id": "r2403-m0",
+      "ja": "NO DATA",
+      "rect": [
+        73,
+        66,
+        163,
+        16
+      ],
+      "table": "004157d0",
+      "index": 0,
+      "sprite": "004157d0",
+      "sprite_bytes": "120049004200eb005100a3001000000000000000",
+      "size": [
+        163,
+        16
+      ],
+      "uv": [
+        73,
+        66,
+        235,
+        81
+      ],
+      "paint": "save-empty"
+    },
+    {
+      "asset_id": "r2269-m11",
+      "ja": "ライナー・バルセルト",
+      "rect": [
+        0,
+        0,
+        158,
+        21
+      ],
+      "table": "00411ee8",
+      "index": 0,
+      "sprite": "00411ee8",
+      "sprite_bytes": "4200000000009d0014009e001500000000000000",
+      "size": [
+        158,
+        21
+      ],
+      "uv": [
+        0,
+        0,
+        157,
+        20
+      ],
+      "paint": "status-gradient"
+    },
+    {
+      "asset_id": "r2269-m11",
+      "ja": "オリカ・ネストミール",
+      "rect": [
+        0,
+        21,
+        156,
+        21
+      ],
+      "table": "00411ee8",
+      "index": 1,
+      "sprite": "00411efc",
+      "sprite_bytes": "4200000015009b0029009c001500000000000000",
+      "size": [
+        156,
+        21
+      ],
+      "uv": [
+        0,
+        21,
+        155,
+        41
+      ],
+      "paint": "status-gradient"
+    },
+    {
+      "asset_id": "r2269-m11",
+      "ja": "ミシャ・アルトセルク・リューン",
+      "rect": [
+        0,
+        42,
+        227,
+        21
+      ],
+      "table": "00411ee8",
+      "index": 2,
+      "sprite": "00411f10",
+      "sprite_bytes": "420000002a00e2003e00e3001500000000000000",
+      "size": [
+        227,
+        21
+      ],
+      "uv": [
+        0,
+        42,
+        226,
+        62
+      ],
+      "paint": "status-gradient"
+    },
+    {
+      "asset_id": "r2269-m11",
+      "ja": "ジャック・ハミルトン",
+      "rect": [
+        0,
+        63,
+        157,
+        21
+      ],
+      "table": "00411ee8",
+      "index": 3,
+      "sprite": "00411f24",
+      "sprite_bytes": "420000003f009c0053009d001500000000000000",
+      "size": [
+        157,
+        21
+      ],
+      "uv": [
+        0,
+        63,
+        156,
+        83
+      ],
+      "paint": "status-gradient"
+    },
+    {
+      "asset_id": "r2269-m11",
+      "ja": "クルシェ・エレンディア",
+      "rect": [
+        0,
+        84,
+        172,
+        21
+      ],
+      "table": "00411ee8",
+      "index": 4,
+      "sprite": "00411f38",
+      "sprite_bytes": "420000005400ab006800ac001500000000000000",
+      "size": [
+        172,
+        21
+      ],
+      "uv": [
+        0,
+        84,
+        171,
+        104
+      ],
+      "paint": "status-gradient"
+    },
+    {
+      "asset_id": "r2269-m11",
+      "ja": "ラードルフ・シュナイゼン",
+      "rect": [
+        0,
+        105,
+        188,
+        21
+      ],
+      "table": "00411ee8",
+      "index": 5,
+      "sprite": "00411f4c",
+      "sprite_bytes": "420000006900bb007d00bc001500000000000000",
+      "size": [
+        188,
+        21
+      ],
+      "uv": [
+        0,
+        105,
+        187,
+        125
+      ],
+      "paint": "status-gradient"
+    },
+    {
+      "asset_id": "r2269-m11",
+      "ja": "アヤタネ・ミチタカ",
+      "rect": [
+        0,
+        126,
+        144,
+        21
+      ],
+      "table": "00411ee8",
+      "index": 6,
+      "sprite": "00411f60",
+      "sprite_bytes": "420000007e008f00920090001500000000000000",
+      "size": [
+        144,
+        21
+      ],
+      "uv": [
+        0,
+        126,
+        143,
+        146
+      ],
+      "paint": "status-gradient"
+    },
+    {
+      "asset_id": "r2269-m11",
+      "ja": "シュレリア",
+      "rect": [
+        175,
+        0,
+        81,
+        21
+      ],
+      "table": "00411ee8",
+      "index": 7,
+      "sprite": "00411f74",
+      "sprite_bytes": "4200af000000ff00140051001500000000000000",
+      "size": [
+        81,
+        21
+      ],
+      "uv": [
+        175,
+        0,
+        255,
+        20
+      ],
+      "paint": "status-gradient"
+    },
+    {
+      "asset_id": "r2269-m11",
+      "ja": "Parameter",
+      "rect": [
+        0,
+        147,
+        117,
+        18
+      ],
+      "table": "00411f88",
+      "index": 0,
+      "sprite": "00411f88",
+      "sprite_bytes": "4200000093007400a40075001200000000000000",
+      "size": [
+        117,
+        18
+      ],
+      "uv": [
+        0,
+        147,
+        116,
+        164
+      ],
+      "paint": "status-gradient"
+    },
+    {
+      "asset_id": "r2269-m11",
+      "ja": "Equip",
+      "rect": [
+        194,
+        105,
+        62,
+        21
+      ],
+      "table": "00411f9c",
+      "index": 0,
+      "sprite": "00411f9c",
+      "sprite_bytes": "4200c2006900ff007d003e001500000000000000",
+      "size": [
+        62,
+        21
+      ],
+      "uv": [
+        194,
+        105,
+        255,
+        125
+      ],
+      "paint": "status-gradient"
+    },
+    {
+      "asset_id": "r2269-m11",
+      "ja": "Profile",
+      "rect": [
+        185,
+        84,
+        71,
+        21
+      ],
+      "table": "00411fb0",
+      "index": 0,
+      "sprite": "00411fb0",
+      "sprite_bytes": "4200b9005400ff00680047001500000000000000",
+      "size": [
+        71,
+        21
+      ],
+      "uv": [
+        185,
+        84,
+        255,
+        104
+      ],
+      "paint": "status-gradient"
+    },
+    {
+      "asset_id": "r2269-m11",
+      "ja": "武器のパワード",
+      "rect": [
+        0,
+        165,
+        135,
+        20
+      ],
+      "table": "00412014",
+      "index": 0,
+      "sprite": "00412014",
+      "sprite_bytes": "42000000a5008600b80087001400000000000000",
+      "size": [
+        135,
+        20
+      ],
+      "uv": [
+        0,
+        165,
+        134,
+        184
+      ],
+      "paint": "status-gradient"
+    },
+    {
+      "asset_id": "r2269-m11",
+      "ja": "防具のパワード",
+      "rect": [
+        0,
+        185,
+        135,
+        20
+      ],
+      "table": "00412014",
+      "index": 1,
+      "sprite": "00412028",
+      "sprite_bytes": "42000000b9008600cc0087001400000000000000",
+      "size": [
+        135,
+        20
+      ],
+      "uv": [
+        0,
+        185,
+        134,
+        204
+      ],
+      "paint": "status-gradient"
+    },
+    {
+      "asset_id": "r2269-m11",
+      "ja": "アクセサリのパワード",
+      "rect": [
+        0,
+        205,
+        156,
+        20
+      ],
+      "table": "00412014",
+      "index": 2,
+      "sprite": "0041203c",
+      "sprite_bytes": "42000000cd009b00e0009c001400000000000000",
+      "size": [
+        156,
+        20
+      ],
+      "uv": [
+        0,
+        205,
+        155,
+        224
+      ],
+      "paint": "status-gradient"
+    },
+    {
+      "asset_id": "r2269-m13",
+      "ja": "戦闘参加",
+      "rect": [
+        0,
+        0,
+        86,
+        26
+      ],
+      "table": "0041598c",
+      "index": 0,
+      "sprite": "0041598c",
+      "sprite_bytes": "4700000000005500190056001a00000000000000",
+      "size": [
+        86,
+        26
+      ],
+      "uv": [
+        0,
+        0,
+        85,
+        25
+      ],
+      "paint": "formation"
+    },
+    {
+      "asset_id": "r2269-m13",
+      "ja": "控え",
+      "rect": [
+        87,
+        0,
+        85,
+        26
+      ],
+      "table": "004159a0",
+      "index": 0,
+      "sprite": "004159a0",
+      "sprite_bytes": "470057000000ab00190055001a00000000000000",
+      "size": [
+        85,
+        26
+      ],
+      "uv": [
+        87,
+        0,
+        171,
+        25
+      ],
+      "paint": "formation"
+    },
+    {
+      "asset_id": "r2553-m12",
+      "ja": "材料",
+      "rect": [
+        0,
+        86,
+        38,
+        21
+      ],
+      "table": "00412db4",
+      "index": 0,
+      "sprite": "00412db4",
+      "sprite_bytes": "1e000000560025006a0026001500000000000000",
+      "size": [
+        38,
+        21
+      ],
+      "uv": [
+        0,
+        86,
+        37,
+        106
+      ],
+      "paint": "shop-category"
+    },
+    {
+      "asset_id": "r2553-m12",
+      "ja": "使用",
+      "rect": [
+        0,
+        107,
+        38,
+        21
+      ],
+      "table": "00412dc8",
+      "index": 0,
+      "sprite": "00412dc8",
+      "sprite_bytes": "1e0000006b0025007f0026001500000000000000",
+      "size": [
+        38,
+        21
+      ],
+      "uv": [
+        0,
+        107,
+        37,
+        127
+      ],
+      "paint": "shop-category"
+    },
+    {
+      "asset_id": "r2553-m12",
+      "ja": "装備",
+      "rect": [
+        38,
+        107,
+        38,
+        21
+      ],
+      "table": "00412ddc",
+      "index": 0,
+      "sprite": "00412ddc",
+      "sprite_bytes": "1e0026006b004b007f0026001500000000000000",
+      "size": [
+        38,
+        21
+      ],
+      "uv": [
+        38,
+        107,
+        75,
+        127
+      ],
+      "paint": "shop-category"
+    },
+    {
+      "asset_id": "r2553-m12",
+      "ja": "イベント",
+      "rect": [
+        38,
+        86,
+        43,
+        21
+      ],
+      "table": "00412df0",
+      "index": 0,
+      "sprite": "00412df0",
+      "sprite_bytes": "1e002600560050006a002b001500000000000000",
+      "size": [
+        43,
+        21
+      ],
+      "uv": [
+        38,
+        86,
+        80,
+        106
+      ],
+      "paint": "shop-category"
+    },
+    {
+      "asset_id": "r2553-m12",
+      "ja": "グラスノ",
+      "rect": [
+        80,
+        107,
+        48,
+        21
+      ],
+      "table": "00412d50",
+      "index": 0,
+      "sprite": "00412d50",
+      "sprite_bytes": "1e0050006b007f007f0030001500000000000000",
+      "size": [
+        48,
+        21
+      ],
+      "uv": [
+        80,
+        107,
+        127,
+        127
+      ],
+      "paint": "shop-category"
     }
   ],
-  "scope": "11 complete original menu heading sprites only. No partial labels, English decoration, help illustration, chronology or GS upload-key claim.",
+  "scope": "Localized captions bound to complete retail sprite records and source-specific paint roles.",
   "global_pointer": "00a7ea70",
   "shared_title_layout": {
     "id": 1,

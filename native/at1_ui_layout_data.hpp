@@ -13,8 +13,7 @@ inline constexpr int battle_source_em = 24;
 struct Commands { int font_px; double margin_px, baseline_px; };
 inline constexpr Commands battle_commands{17, 0.5, 16.5};
 struct Names { int font_px; double tracking_px, space_px, rim_px; int outline_gray; };
-inline constexpr Names battle_names{14, 0.25, 5.0, 1.75, 50};
-inline constexpr bool default_battle_names = true;
+inline constexpr Names battle_names{13, 0.25, 5.0, 1.75, 50};
 struct Headings { int top_width, top_height, bottom_width, bottom_height, bottom_x, bottom_y; };
 inline constexpr Headings battle_headings{83, 20, 68, 20, 0, 20};
 } // namespace at1::ui_layout

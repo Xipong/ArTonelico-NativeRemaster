@@ -15,6 +15,8 @@
 | `AT_BATTLE` | 8 имён персонажей и подписи HP/MP | `battle.name.*`, `stat.hp`, `stat.mp` |
 | `AT_BATTLE2` | «Рейватель» и «Команды» | `heading.reyvateil`, `heading.commands` |
 
+Русские имена врагов (`ENEMYNAME1–5`) и восемь имён партии на экране победы используют тот же каталог шрифта. Родной указатель A–D следует за концом имени врага. Подпись восстановления и три заголовка заряда `CON_MOJI4` сохраняют исходное масштабирование, окраску и порядок отрисовки. Проценты и цифры эффекта принадлежат исходному атласу.
+
 Для отдельной копии таблицы можно указать путь при запуске.
 
 ```powershell
@@ -32,7 +34,7 @@
 
 Отдельные изображения рамок, иконок, шкал и цифр продолжают рисоваться по исходным игровым правилам. Сопоставление проверяет реальный источник, владельца и геометрию пакета отрисовки.
 
-## Source-bound admission and fallback
+## Исходные виджеты и атласы
 
 The normal catalog/font validation and source guards still apply. Supplementary
 routes additionally require the exact original widget, all immutable widget
@@ -42,11 +44,10 @@ table `49d970`; commands use widget `4a39a8`, table `49de30`. A copied widget, o
 caller, changed geometry/table, or unsupported index stays on the original draw.
 In particular, the name owner's special index **10** is not replaced.
 
-The original frame remains untouched: it is a horizontal three-slice with fixed
-29px height, not a nine-slice. No RAM edits or state surviving an original DMA
-yield are introduced. The existing flush/resume handshake and current per-frame
-position/tint/opacity are retained. Failed submission returns to the original
-sprite rather than dropping the caption.
+The original frame is a horizontal three-slice with a fixed 29px height.
+Each accepted caption uses the current position, tint and opacity from the
+completed original draw and enters the same ordered screen queue. A submission
+failure is reported as a native rendering error.
 
 ## Validation scope
 
@@ -57,10 +58,10 @@ source-bound retail bytes, a simulated CPU/stack and a submit boundary. These
 assets are not distributed by the tests. Set `AT1_SANITIZE=1` on a supporting
 compiler to enable ASan and UBSan.
 
-The consumer fixture covers all 26 widget/row combinations, independent flags,
-flush/resume, rejected submission, changed sources/stack/widget, invalid index,
-watch mode, exhausted budget, alpha bounds, and no guest RAM/CPU mutations.
-This is not live battle, full AOT execution, GPU, or game-save acceptance.
+The consumer fixture covers all 26 command/name widget combinations, independent
+flags, modified source records and call stacks, invalid index, watch mode,
+exhausted CPU budget, alpha bounds, and guest RAM and CPU invariance. The heading
+test covers the original song-panel widget when the loose resource pack is absent.
 
 ## Native battle sprite materials
 
@@ -78,18 +79,20 @@ tint, alpha tests, blending, and draw order. Other sprites continue to read
 their original image and palette. Missing or unverified source evidence leaves
 the original sprite in place.
 
-The mode needs the loose retail battle resources already supplied by the
-component-data PLAYER. It uses the bundled Unicode caption face and the
-existing `battle.at1text` file. It needs no replacement image files or optional
-HD pack. Japanese uses the regular original sprite path.
+The component-data PLAYER with `Russian.at1pack` selects the bundled Unicode
+caption face and `battle.at1text`. With the loose retail battle resources served,
+the renderer matches the original source slots, including the default party
+names. A component-data PLAYER without those resources renders the captions at
+the original widget boundary. Japanese uses the original sprites.
 
 The asset-backed test in `tests/ui/test_native_battle_captions.py` exercises the
-material dimensions and alpha, the original-language path, and the effect of
-editing two UTF-8 rows. For a rendering acceptance run, capture the actual
-displayed first ring and party HUD. A `prepared` line from the renderer means
-it submitted a candidate material. Compare the displayed region to verify
-that the renderer preserved the sprite placement and drew the edited word.
-Set `PS2_AT1_BATTLE_MATERIAL_TRACE=1` for this diagnostic run.
+material dimensions and alpha, the original-language path, and UTF-8 edits.
+With the same retail assets, `tests/test_native_hud_gpu.py` checks the native
+window HUD selection across indexed formats. For rendering acceptance,
+capture the displayed first command ring and the full and collapsed party
+HUD. `PS2_AT1_BATTLE_MATERIAL_TRACE=1` reports the first admitted source for each
+scene caption. `PS2_AT1_TEXT_GEOMETRY_TRACE=1` reports captions prepared at the
+original widget boundary.
 
 ## Live battle numbers
 

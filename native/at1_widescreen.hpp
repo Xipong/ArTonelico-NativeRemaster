@@ -173,7 +173,7 @@ public:
     std::uint64_t native_encounter_tints() const noexcept {return native_encounter_tints_;}
     bool prepare_encounter_type0(Cpu &) noexcept;
     std::uint64_t native_encounter_type0_layouts() const noexcept {return native_encounter_type0_layouts_;}
-    void screen_draw(const Cpu &,std::uint32_t sprite,unsigned kind,screen_source::Draw &) noexcept;
+    void screen_draw(Cpu &,std::uint32_t sprite,unsigned kind,screen_source::Draw &);
     // Original 1251C0 entry / 125604 return, shared by both ordinary roots.
     void begin_portrait(const Cpu&) noexcept;
     void portrait_draw(const Cpu&, unsigned kind,screen_source::Draw &) noexcept;

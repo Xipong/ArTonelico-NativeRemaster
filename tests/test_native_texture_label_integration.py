@@ -1,8 +1,9 @@
 """Native-label build/export provenance; actual AOT, invented Windows PE boundary."""
+import hashlib
 import json
-import shutil
-import sys
+import struct
 import zipfile
+import zlib
 
 import pytest
 
@@ -14,8 +15,20 @@ from test_native_only_package import arguments, edit_archive
 from test_native_slice_pipeline import composed, export_baseline, export_fixture, native_record, ROOT, R
 
 build, port = bw.module, ep.port
+V3_CATALOG_ENVELOPE = b'AT1LBL3\0'+bytes(76)
 
 
+def caption_catalog(project):
+    profile = (project/build.TEXTURE_LABEL_PROFILE).read_bytes()
+    binding = json.loads(profile)
+    source = binding['labels'][0]
+    font = (project/'localization/ru-opening/typeface/DaysOne-Regular.ttf').read_bytes()
+    text = 'Тест'.encode()
+    preamble = struct.pack('<8s32s32sII', b'AT1LBL3\0', bytes.fromhex(binding['elf_sha256']),
+                           hashlib.sha256(profile).digest(), 1, len(font))
+    row = struct.pack('<III6iI', 1, 0, int(source['sprite'], 16), 19, 19, 0, 0, *source['size'], len(text))
+    payload = preamble+font+row+text
+    return payload+struct.pack('<I', zlib.crc32(payload))
 
 
 @pytest.fixture
@@ -47,8 +60,8 @@ def test_actual_label_producer_refusals(composed, failure):
 
 @pytest.mark.parametrize('member', [
     'native/at1_texture_labels.hpp', 'native/at1_texture_labels.cpp',
-    'native/at1_battle_names.hpp', 'native/at1_battle_commands.hpp', 'native/at1_rodin_pc_font.hpp',
-    
+    'native/at1_battle_names.hpp', 'native/at1_battle_commands.hpp', 'native/at1_pc_caption_font.hpp',
+    'native/stb_truetype.h',
     *build.TEXTURE_LABEL_TOOLS,
 ])
 def test_source_roster_and_rehashed_missing_member_refused(source_export, member):
@@ -56,7 +69,7 @@ def test_source_roster_and_rehashed_missing_member_refused(source_export, member
     port.export(source_args(test))
     with zipfile.ZipFile(test.destination) as archive:
         assert port.TEXTURE_LABEL_PACKAGE not in archive.namelist()
-        for header in ('at1_battle_names.hpp','at1_battle_commands.hpp','at1_rodin_pc_font.hpp',
+        for header in ('at1_battle_names.hpp','at1_battle_commands.hpp','at1_pc_caption_font.hpp',
                        'at1_texture_labels.hpp'):
             assert 'native/'+header in archive.namelist()
         manifest = json.loads(archive.read('package-manifest.json'))
@@ -79,16 +92,25 @@ def test_player_labels_are_optional_in_native_export(label_export, catalog):
     test = label_export
     a = arguments(test)
     for (key, *_), path in zip(port.RU_PACKAGES, test.ru_inputs): setattr(a, key, path)
-    # Packaging treats this opaque fixture as bytes; compiler/runtime semantic
-    # admission is tested by the caption owner, not certified by this exporter.
-    if catalog: a.native_labels_package = ep.put(test.root, 'label input/menu.at1labels', b'AT1LBL2\0'+bytes(72))
+    payload = caption_catalog(test.project) if catalog else b''
+    if catalog: a.native_labels_package = ep.put(test.root, 'label input/menu.at1labels', payload)
     result = port.export(a)
     assert result['membership_crc_sha256_verified']
     with zipfile.ZipFile(test.destination) as archive:
         manifest = json.loads(archive.read('package-manifest.json'))
         assert (port.TEXTURE_LABEL_PACKAGE in manifest['files']) is catalog
+        assert (port.TEXTURE_LABEL_PLAYER_LICENSE in manifest['files']) is catalog
         assert 'texture_label_hooks' in manifest['provenance']
         assert ('native_labels_package' in manifest['provenance']) is catalog
+        notice = archive.read(port.CAPTION_RASTERIZER_NOTICE)
+        header = (test.project/port.CAPTION_RASTERIZER_HEADER).read_bytes()
+        assert notice == port.caption_rasterizer_notice(header)
+        assert manifest['provenance']['caption_rasterizer_notice'] == {
+            'source_sha256': manifest['provenance']['canonical_native_sources'][port.CAPTION_RASTERIZER_HEADER],
+            'file': manifest['files'][port.CAPTION_RASTERIZER_NOTICE]}
+        if catalog:
+            assert archive.read(port.TEXTURE_LABEL_PACKAGE) == payload
+            assert manifest['provenance']['native_labels_package']['format'] == 'at1-native-label-package-v3'
     mutations = [('producer', lambda m: m['provenance'].pop('texture_label_hooks')),
                  ('predecessor', lambda m: m['provenance'].pop('name_text_hooks')),
                  ('sources', lambda m: m['provenance'].pop('texture_label_source_files')),
@@ -98,48 +120,83 @@ def test_player_labels_are_optional_in_native_export(label_export, catalog):
             port.verify_archive(edit_archive(test, edit_manifest=mutate))
     receipt = 'diagnostics/build/'+build.TEXTURE_LABEL_RECEIPT
     with pytest.raises(ValueError): port.verify_archive(edit_archive(test, {receipt: None}))
+    with pytest.raises(ValueError, match='stb_truetype license archive source/payload inventory mismatch'):
+        port.verify_archive(edit_archive(test, {port.CAPTION_RASTERIZER_NOTICE: None}))
+
+    def rebind_rasterizer_file(manifest):
+        manifest['provenance']['caption_rasterizer_notice']['file'] = manifest['files'][port.CAPTION_RASTERIZER_NOTICE]
+
+    with pytest.raises(ValueError, match='stb_truetype license archive source/payload inventory mismatch'):
+        port.verify_archive(edit_archive(test, {port.CAPTION_RASTERIZER_NOTICE: notice+b'\n'}, rebind_rasterizer_file))
     if catalog:
-        for mutation in ('missing', 'tampered', 'dropped-provenance', 'wrong-producer'):
+        for mutation in ('missing', 'tampered', 'missing-license', 'dropped-provenance', 'wrong-producer'):
             changes, mutate = {}, None
             if mutation == 'missing': changes[port.TEXTURE_LABEL_PACKAGE] = None
-            elif mutation == 'tampered': changes[port.TEXTURE_LABEL_PACKAGE] = b'AT1LBL2\0'+bytes(73)
+            elif mutation == 'tampered': changes[port.TEXTURE_LABEL_PACKAGE] = payload+b'\0'
+            elif mutation == 'missing-license': changes[port.TEXTURE_LABEL_PLAYER_LICENSE] = None
             elif mutation == 'dropped-provenance': mutate = lambda m: m['provenance'].pop('native_labels_package')
             else: mutate = lambda m: m['provenance']['native_labels_package']['producer'].update(sha256='0'*64)
             with pytest.raises(ValueError, match='native labels|inventory'):
                 port.verify_archive(edit_archive(test, changes, mutate))
 
+        def rebind_catalog_file(manifest):
+            manifest['provenance']['native_labels_package']['file'] = manifest['files'][port.TEXTURE_LABEL_PACKAGE]
 
-@pytest.mark.parametrize('failure', ['missing', 'directory', 'symlink', 'magic', 'short', 'oversize'])
+        for content, rejection in (
+            (b'AT1LBL1\0'+V3_CATALOG_ENVELOPE[8:], 'magic mismatch'),
+            (b'AT1LBL2\0'+V3_CATALOG_ENVELOPE[8:], 'magic mismatch'),
+            (V3_CATALOG_ENVELOPE[:-1], 'size bound'),
+            (b'AT1LBL3\0'+bytes((512 << 10)-7), 'size bound'),
+        ):
+            with pytest.raises(ValueError, match='native labels package '+rejection):
+                port.verify_archive(edit_archive(test, {port.TEXTURE_LABEL_PACKAGE: content}, rebind_catalog_file))
+
+        def use_legacy_receipt(manifest):
+            manifest['provenance']['native_labels_package']['format'] = 'at1-native-label-package-v1'
+
+        with pytest.raises(ValueError, match='native labels package archive source/payload inventory mismatch'):
+            port.verify_archive(edit_archive(test, edit_manifest=use_legacy_receipt))
+
+
+@pytest.mark.parametrize('failure', ['missing', 'directory', 'symlink', 'magic', 'v1', 'v2', 'short', 'oversize'])
 def test_compiled_catalog_file_boundary(tmp_path, failure):
     path = tmp_path/'menu.at1labels'
-    path.write_bytes(b'AT1LBL2\0'+bytes(72))
+    path.write_bytes(V3_CATALOG_ENVELOPE)
     assert port.native_labels_package(path) == path
     if failure == 'missing': path.unlink()
     elif failure == 'directory': path.unlink(); path.mkdir()
     elif failure == 'symlink':
         source = tmp_path/'real.at1labels'
         path.rename(source); path.symlink_to(source)
-    elif failure == 'magic': path.write_bytes(b'FOREIGN\0'+bytes(68))
-    elif failure == 'short': path.write_bytes(b'AT1LBL2\0')
-    else: path.write_bytes(b'AT1LBL2\0'+bytes(16 << 20))
+    elif failure == 'magic': path.write_bytes(b'FOREIGN\0'+V3_CATALOG_ENVELOPE[8:])
+    elif failure == 'v1': path.write_bytes(b'AT1LBL1\0'+V3_CATALOG_ENVELOPE[8:])
+    elif failure == 'v2': path.write_bytes(b'AT1LBL2\0'+V3_CATALOG_ENVELOPE[8:])
+    elif failure == 'short': path.write_bytes(V3_CATALOG_ENVELOPE[:-1])
+    else: path.write_bytes(b'AT1LBL3\0'+bytes((512 << 10)-7))
     with pytest.raises(ValueError, match='native labels package'):
         port.native_labels_package(path)
 
 
-def test_embedded_v2_atlas_does_not_inherit_v1_size_limit(tmp_path):
+def test_v3_catalog_accepts_inclusive_size_ceiling(tmp_path):
     path = tmp_path/'menu.at1labels'
-    body = bytes(64 << 10)
-    path.write_bytes(b'AT1LBL2\0'+body)
+    path.write_bytes(b'AT1LBL3\0'+bytes((512 << 10)-8))
     assert port.native_labels_package(path) == path
-    path.write_bytes(b'AT1LBL1\0'+body)
-    with pytest.raises(ValueError, match='size bound'): port.native_labels_package(path)
+
+
+def test_caption_rasterizer_projects_pinned_upstream_license():
+    header = (ROOT/port.CAPTION_RASTERIZER_HEADER).read_bytes().replace(b'\r\n', b'\n')
+    notice = port.caption_rasterizer_notice(header)
+    assert b'ALTERNATIVE A - MIT License' in notice and b'ALTERNATIVE B - Public Domain' in notice
+    assert port.caption_rasterizer_notice(header.replace(b'\n', b'\r\n')) == notice
+    with pytest.raises(ValueError, match='stb_truetype license content mismatch'):
+        port.caption_rasterizer_notice(header.replace(b'Copyright (c) 2017 Sean Barrett', b'Copyright erased'))
 
 
 @pytest.mark.parametrize('player,ru', [(False, False), (True, False), (True, True)])
 def test_optional_catalog_requires_ru_and_enabled_producer(label_export, player, ru):
     test = label_export
     a = arguments(test, player)
-    a.native_labels_package = ep.put(test.root, 'menu.at1labels', b'AT1LBL1\0'+bytes(68))
+    a.native_labels_package = ep.put(test.root, 'menu.at1labels', V3_CATALOG_ENVELOPE)
     if ru:
         for (key, *_), path in zip(port.RU_PACKAGES, test.ru_inputs): setattr(a, key, path)
     if player and ru:

@@ -48,7 +48,7 @@ def world_pso_probe(tmp_path_factory):
     return binary
 
 
-@pytest.mark.parametrize("mode", ("serial", "batch", "batch-retry", "serial-retry", "batch-qa", "localized"))
+@pytest.mark.parametrize("mode", ("serial", "batch", "batch-retry", "serial-retry", "batch-qa"))
 def test_world_pipeline_startup(world_pso_probe, mode):
     env = dict(os.environ)
     env.pop("AT1_RENDER_WARM_KEYS", None)

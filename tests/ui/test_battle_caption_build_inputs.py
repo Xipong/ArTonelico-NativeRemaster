@@ -37,7 +37,7 @@ class CaptionBuildInputs(unittest.TestCase):
             cmake.write_text(cmake_text)
             b.__file__=str(project/'tools/build_windows.py')
             accepted=b.validate_native_sources(runtime,texture_label_hooks=True)
-            for header in ('at1_battle_names.hpp','at1_battle_commands.hpp','at1_rodin_pc_font.hpp',
+            for header in ('at1_battle_names.hpp','at1_battle_commands.hpp','at1_pc_caption_font.hpp',
                            'at1_texture_labels.hpp'):
                 public='native/'+header
                 self.assertIn(public,accepted)

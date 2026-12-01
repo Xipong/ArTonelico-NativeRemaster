@@ -16,8 +16,11 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -145,7 +148,9 @@ void reset() {
     ps2::renderer::g_state={};ps2::renderer::g_state.ctx[0].scissor=scissor(0,0,1,1);
 }
 unsigned bits(unsigned psm) {
-    return psm==PSMT8?8:psm==PSMT4?4:psm==PSMCT24?24:psm==PSMCT16?16:32;
+    return psm==PSMT8 || psm==PSMT8H ? 8 :
+        psm==PSMT4 || psm==PSMT4HL || psm==PSMT4HH ? 4 :
+        psm==PSMCT24 ? 24 : psm==PSMCT16 ? 16 : 32;
 }
 constexpr auto image_object=ps2::at1_tim2_transfer::kNativeSourceBit|1u;
 ps2::scene_source::PaletteSource palette_source;
@@ -490,6 +495,71 @@ void localized_material() {
           "duplicate package retained unique proof");
     check(draw(s,v,p) && last().width==64,"ambiguous source selected localized slot");
 }
+void retail_battle_formats(const std::filesystem::path &loose) {
+    begin("original battle atlases across live indexed formats");
+    const auto sources=std::make_shared<at1::resources::SourceCatalog>();
+    for (const auto &sheet:battle::sheets) {
+        std::ifstream source(loose/battle::container/sheet.path,std::ios::binary);
+        check(bool(source),"missing exported retail battle TIM2");
+        Bytes bytes((std::istreambuf_iterator<char>(source)),{});
+        check(bytes.size()>=64 && std::memcmp(bytes.data(),"TIM2",4)==0 && !bytes[5] &&
+              bytes[28]==48 && !bytes[29],"unrecognized retail battle TIM2 envelope");
+        at1::resources::SourceAsset asset;
+        asset.asset_id="at1:"+std::string(sheet.path);
+        asset.container=battle::container;
+        asset.original_name=std::string(sheet.path)+".lzr";
+        asset.tim2=std::move(bytes);
+        sources->assets.push_back(std::move(asset));
+    }
+
+    constexpr std::uint32_t native_color=0x40b15238;
+    constexpr std::uint32_t presented_color=0x80b15238;
+    for (unsigned sheet_index=0;sheet_index<battle::sheets.size();++sheet_index) {
+        const auto &sheet=battle::sheets[sheet_index];
+        const auto &bytes=sources->assets[sheet_index].tim2;
+        const unsigned width=1u<<sheet.width_bits, height=1u<<sheet.height_bits;
+        const unsigned bpp=bits(sheet.psm), palette_count=1u<<bpp;
+        const unsigned image_bytes=width*height*bpp/8;
+        check(bytes.size()==64+image_bytes+palette_count*4,"retail battle image/palette extent");
+        Pixels indices(width*height),palette(palette_count);
+        for (unsigned i=0;i<indices.size();++i)
+            indices[i]=bpp==8 ? bytes[64+i] : (bytes[64+i/2]>>((i&1)*4))&15u;
+        for (unsigned i=0;i<palette.size();++i) {
+            const auto stored=bpp==8 ? (i&~24u)|((i&8u)<<1)|((i&16u)>>1) : i;
+            const auto p=64+image_bytes+stored*4;
+            for (unsigned c=0;c<4;++c) palette[i]|=std::uint32_t(bytes[p+c])<<(8*c);
+        }
+        for (const auto psm: {unsigned(PSMT4),unsigned(PSMT4HL),unsigned(PSMT4HH),
+                              unsigned(PSMT8),unsigned(PSMT8H)}) {
+            if (bits(psm)!=bpp) continue;
+            reset();
+            battle::active=true;
+            battle::battle_resource_served=true;
+            std::atomic_store(&battle::sources,std::shared_ptr<const at1::resources::SourceCatalog>(sources));
+            const auto materials=std::make_shared<battle::Materials>();
+            for (unsigned i=0;i<battle::stats;++i) {
+                const auto &slot=battle::slots[i];
+                if (unsigned(slot.atlas)!=sheet_index) continue;
+                auto &row=materials->rows[i];
+                row.width=slot.width;row.height=slot.height;row.raster_scale=4;
+                row.rgba=Pixels(row.width*row.height*16,native_color);
+            }
+            std::atomic_store(&battle::materials,std::shared_ptr<const battle::Materials>(materials));
+            publish(psm,width,indices);
+            publish(PSMCT32,palette_count,palette,true);
+            auto s=state();s.ctx[0].tex0=tex0(psm,sheet.width_bits,sheet.height_bits);
+            for (unsigned i=0;i<battle::stats;++i) {
+                const auto &slot=battle::slots[i];
+                if (unsigned(slot.atlas)!=sheet_index) continue;
+                const auto p=pair(500,100,500+slot.width,100+slot.height,455,455+slot.width);
+                const auto v=vertices(p,slot.x+.5,slot.y+.5,slot.x+slot.width+.5,slot.y+slot.height+.5);
+                check(draw(s,v,p),"authenticated retail caption draw refused");
+                check(last().width==slot.width*4 && last().height==slot.height*4 &&
+                      last().pixels.front()==presented_color,"retail caption did not select native text");
+            }
+        }
+    }
+}
 at1::native_ui::Canvas dense(const Pair &p) {
     at1::native_ui::Canvas c;c.x=455;c.y=100;c.width=48;c.height=18;c.raster_scale=4;
     c.rgba=Pixels(c.width*c.height*16,0x40553311);c.rgba.front()=0x00112233;
@@ -641,6 +711,11 @@ void offscreen_layout_consumers() {
 }
 int main(int argc,char **argv) {
     try {
+        if(argc==3 && std::string_view(argv[1])=="retail-battle-formats") {
+            fixture::retail_battle_formats(argv[2]);
+            std::cout<<"NATIVE_HUD_RETAIL_BATTLE PASS checks="<<fixture::checks<<"\n";
+            return 0;
+        }
         if(argc==2 && std::string_view(argv[1])=="edited-layout") {
             fixture::edited_layout_consumers();
             std::cout<<"NATIVE_HUD_EDITED_LAYOUT PASS checks="<<fixture::checks

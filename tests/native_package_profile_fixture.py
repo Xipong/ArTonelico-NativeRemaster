@@ -53,6 +53,9 @@ def install(test, port, project, put, json_put):
     # These are public source dependencies, never an imported game or binary.
     for source in (project / 'tools').glob('*.py'):
         put(test.project, 'tools/' + source.name, source.read_bytes())
+    for name in build.TEXTURE_LABEL_TOOLS:
+        if name.startswith('localization/'):
+            put(test.project, name, (project / name).read_bytes())
     # The current SOURCE tool inventory includes the campaign compiler. Give
     # its real schema validator compact invented inputs, not the full campaign
     # catalogs copied into every exporter case. These rows certify no retail.

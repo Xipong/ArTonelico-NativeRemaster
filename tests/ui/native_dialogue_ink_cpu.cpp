@@ -384,7 +384,7 @@ int main(int argc,char **argv) { try {
         speaker::state.mode=at1_text::Mode::present;
         auto &row=speaker::state.rows.emplace_back();
         row.id=1;row.source=0x9b1ca0;row.text=name;
-        row.original={0x83,0x41,0};row.image.resize(20);row.target={0x84,0x46,0};
+        row.fill=speaker::fills[0];row.original={0x83,0x41,0};row.image.resize(20);
         std::copy(row.original.begin(),row.original.end(),g_ram+row.source);
         for(const auto &word:speaker::words) st32(word[0],word[1]);
         st32(0x58efe0,speaker::panel);

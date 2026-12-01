@@ -18,10 +18,8 @@ bool battle_material_trace() {
 void hd_bind_sources() {
     // No extra shadow/scan for ordinary no-pack or GS-key-only configurations.
     g_hd.bind_sources(source_material_trace() || g_hd.source_keys()?std::atomic_load(&at1::resources::source_catalog):nullptr);
-    if (battle::battle_resource_served) {
+    if (battle::battle_resource_served)
         g_battle_probe.bind_sources(std::atomic_load(&battle::sources));
-
-    }
 }
 at1::hd::Request hd_request(const State &st,std::uint64_t attr) {
     const auto &c=st.ctx[(attr>>9)&1u];
@@ -166,17 +164,6 @@ void plan_hd(std::uint32_t prims) try {
         const auto sr=ps2::renderer::gpu::replacement::source_region(r.tex0,r.clamp);
         const auto sw=sr.width?sr.width:1u<<((r.tex0>>26)&15u), sh=sr.height?sr.height:1u<<((r.tex0>>30)&15u);
         if (!native) continue;
-        const auto use_caption=[&](const char *evidence) {
-            const auto &rect=battle::slots[slot];
-            material.replacement=hd_replacement(battle_caption_image(captions,slot,*canvas),
-                rect.x,rect.y,rect.width,rect.height);
-            if(battle_material_trace() && ++g_battle_hits[slot]==1)
-                std::fprintf(stderr,"[at1-battle-material] prepared slot=%u frame=%llu evidence=%s tex0=%016llx\n",
-                    slot,static_cast<unsigned long long>(frame_count()),evidence,
-                    static_cast<unsigned long long>(r.tex0));
-            return true;
-        };
-        bool locale_command=false;
         if(canvas) {
             // Match the complete original base image even if the draw uses
             // restricted CLAMP. Original wrapping/filtering stays in the draw.
@@ -185,16 +172,18 @@ void plan_hd(std::uint32_t prims) try {
             const auto source=g_battle_probe.source_match_native(source_request,*native);
             if(source.status==at1::hd::SourceMatch::Status::unique_package_content &&
                battle::owns(slot,*source.asset)) {
-                if(use_caption(source.asset->original_name.c_str()))continue;
-            } else {
-                // Only when there is no contrary catalog evidence; this does
-                // not promote a compatibility hash to a retail asset proof.
-                locale_command=source.status==at1::hd::SourceMatch::Status::unresolved &&
-                               slot<battle::names && !sr.x && !sr.y && sw==128 && sh==256;
-                if(battle_material_trace() && ++g_battle_misses[slot]==1)
-                    std::fprintf(stderr,"[at1-battle-material] unresolved slot=%u frame=%llu tex0=%016llx\n",
-                        slot,static_cast<unsigned long long>(frame_count()),static_cast<unsigned long long>(r.tex0));
+                const auto &rect=battle::slots[slot];
+                material.replacement=hd_replacement(battle_caption_image(captions,slot,*canvas),
+                    rect.x,rect.y,rect.width,rect.height);
+                if(battle_material_trace() && ++g_battle_hits[slot]==1)
+                    std::fprintf(stderr,"[at1-battle-material] prepared slot=%u frame=%llu evidence=%s tex0=%016llx\n",
+                        slot,static_cast<unsigned long long>(frame_count()),source.asset->original_name.c_str(),
+                        static_cast<unsigned long long>(r.tex0));
+                continue;
             }
+            if(battle_material_trace() && ++g_battle_misses[slot]==1)
+                std::fprintf(stderr,"[at1-battle-material] unresolved slot=%u frame=%llu tex0=%016llx\n",
+                    slot,static_cast<unsigned long long>(frame_count()),static_cast<unsigned long long>(r.tex0));
         }
         if (!other_textures) continue;
         at1::hd::SourceMatch source;
@@ -210,13 +199,6 @@ void plan_hd(std::uint32_t prims) try {
             }
         } else if (source.status==at1::hd::SourceMatch::Status::ambiguous) provenance[i]=2;
         if (!im) continue;
-        // The normal consumer has now admitted the exact locale replacement.
-        // Reuse the same native command pixels as the catalog-backed route,
-        // not the historical per-word fitted letters from that DDS.
-        if(locale_command && im->source.layer==at1::hd::OverrideLayer::localization &&
-           im->width==512 && im->height==1024 &&
-           battle::localized_command_slot(slot,im->source.key,sw,sh) &&
-           use_caption("selected-localization-atlas"))continue;
         // Fractional tap wrap on the HD grid needs integral source->HD scale.
         // Reject instead of coercing a partial/odd-sized replacement.
         if (im->width<sw || im->height<sh || im->width%sw || im->height%sh) { g_hd.refuse(); continue; }

@@ -65,14 +65,18 @@
 | `opening.at1ru` | Event/0..60; SHA-256 `9228a1c25d1b9adcf929d88595ecbedb386e7f5ffb2a7a5f4d1c0985e6d166b7`. Компиляция принятого overlay на точном retail даёт те же байты (`native-v15`/`native-v16e`). |
 | `opening.at1text` | Редактируемая копия для этого точного `opening.at1ru`, с ручными правками `Event/1:dialogue/67` и `/83` по японскому оригиналу. Базовый бинарный пакет не меняется. |
 | `basic-ui.at1ui` | SHA-256 `0c63d4fcd3976a06fdccbe827e4576c78cf15e863c00c03312b3d9c03b26ab8c`; 264 source-bound ELF-записи: 263 строки из книги UI, подпись «Рейватель», пробелы в подсказке настроек. |
-| `textures/` | Отдельные bitmap-надписи пакета `work-live/delivery`, не перекрывающий EVD-перевод. Native-каталог заголовков `menu.at1labels` и зависимый от него `battle.at1text` не входят в эту узкую проверку; они остаются отдельными дополнениями. |
+| `menu.at1labels` | Каталог `AT1LBL3` с нативными подписями и встроенным TTF Days One. Соберите его из `menu-labels.json` с оригинальным японским ELF/RPK. Поместите файл рядом с манифестом в отдельной копии комплекта. [Сборка каталога](../docs/localization/native-texture-labels.md#compile-and-use) |
+| `battle.at1text` | Редактируемые боевые подписи, использующие нативные глифы из каталога. |
+
+Подписи в этом комплекте выводит нативный каталог. Пять вариантов `A7_RESULT2/3` исключены после сверки загрузчиков и реестров текстур японского релиза.
 
 Из папки совместимого PLAYER со свежим `ArTonelico.exe` (`--resource-pack` должен присутствовать в `--help`), PowerShell:
 
 ```powershell
-$repo = '\\wsl.localhost\Ubuntu-24.04\home\xipong\agent-work-main\projects\ArTonelico-NativeRemaster'
+$repo = 'C:\path\to\checkout'
+$pack = 'C:\path\to\isolated-pack\nemo.at1pack'
 $qa = Join-Path $env:TEMP ('at1-nemo-' + [Guid]::NewGuid())
-.\ArTonelico.exe --config "$repo\config\launcher-defaults.ini" --user-data $qa --resource-pack "$repo\localization\ru-opening\nemo.at1pack" --dry-run
+.\ArTonelico.exe --config "$repo\config\launcher-defaults.ini" --user-data $qa --resource-pack $pack --dry-run
 ```
 
 `--dry-run` проверяет план, не запускает игру. Для отдельного штатного японского контроля вместо `--resource-pack ...` передайте `--language japanese`. С манифестом `--language` не нужен, а `--no-hd` и отдельные флаги выбора текста конфликтуют: манифест сам выбирает источники, отсутствующие слоты используют оригинал. Архивный `native-v3`, `ru-smoke-not-translation` и авторские файлы не являются вторыми активными источниками.

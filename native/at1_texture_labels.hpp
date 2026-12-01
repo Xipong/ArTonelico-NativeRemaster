@@ -8,9 +8,15 @@
 #include <string>
 
 namespace ps2::at1_texture_labels {
+enum class CaptionStyle : std::uint8_t {
+    menu, status_gradient, status_neutral, system_option, save_empty, formation, shop_category,
+    command, heading, stat, map_place, map_selected, map_town, result_name, result_recovery, enemy_name,
+    charge_harmony, charge_boost, charge_level,
+};
 struct Source {
     std::uint32_t sprite;
     std::array<std::uint8_t, 20> bytes;
+    CaptionStyle paint = CaptionStyle::menu;
 };
 struct Guard { std::uint32_t address; std::span<const std::uint8_t> bytes; };
 // Generated only from the pinned actual ELF/profile, never supplied by a label
@@ -34,10 +40,10 @@ bool state_requires_cold_boot();
 // adoption of the System page's provisional M PLUS provider. Absent => sprite.
 // V1 glyph tiles are the shared 24px alpha4 contract; source_em is their actual em.
 // V2 owns its embedded dense ASCII/RU provider and does NOT need this callback.
-bool install_font(at1::native_ui::Raster, unsigned source_em);
 // Completed native sprite values at the authenticated source writer. The
 // prepared replacement occupies this draw's ordered renderer slot.
 bool draw_source(Cpu &,const Binding &,screen_source::Draw &);
+bool draw_stretched_source(Cpu &,const Binding &,screen_source::Draw &);
 struct Counters { std::uint64_t loaded{}, matched{}, submitted{}, refused{}, layout_refused{}, font_glyphs{}, prepared{}; };
 Counters counters();
 }
