@@ -442,7 +442,7 @@ class ExactQhdEvidence(unittest.TestCase):
             receipt={'settings': {'qhd': settings},'exe_sha256': run['runner_sha256']}
             witness={'left': 150,'right': 151,'format':'at1-motion-witness-v1',
                      'stage':'native-scene-before-window-hud','presented': True,
-                     'width':2560,'height':1440,
+                     'width':2560,'height':1440,'numerator':1,'denominator':4,
                      'rgb_sha256': {f'motion-{kind}.ppm': char*64
                                     for kind,char in zip(('left','middle','right'),'def')}}
             motion=run|{'motion_witness':witness,'interpolation_hz':{'planned':240},
@@ -452,7 +452,9 @@ class ExactQhdEvidence(unittest.TestCase):
                     archive.writestr('public-probe.json',json.dumps(report))
                     archive.writestr('native.log',text)
                     if image:
-                        archive.writestr('present_00150.png',b'test capture')
+                        archive.writestr('present_00150.png',
+                            b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR'+
+                            (2560).to_bytes(4,'big')+(1440).to_bytes(4,'big'))
             write(motion)
             self.assertEqual(timing.qhd_capture_evidence(path,receipt,[(100,200)],motion=True)['status'],'complete')
             write(motion|{'runner_sha256':'d'*64,'launcher_sha256':'d'*64})

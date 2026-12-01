@@ -628,15 +628,10 @@ def main() -> int:
                     if line.startswith('[gpu] ') and (' on Vulkan' in line or ' on Direct3D 12' in line)), None)
     pipeline_timing = None
     if a.pipeline_timing:
-        pipeline_timing = {
+        pipeline_timing = route | {
             'mode': a.pipeline_timing,
-            'boot_manifest_sha256': hashlib.sha256((source / 'manifest.json').read_bytes()).hexdigest(),
-            'inputs': a.press,
-            'viewport': [a.width, a.height, a.render_percent, a.widescreen, a.fullscreen],
             'pacing': [a.fps_limit, a.interpolation_hz, a.frame_latency],
-            'skip_opening': a.skip_opening,
-            'adapter': next((line for line in text.splitlines()
-                             if line.startswith('[gpu] ') and (' on Vulkan' in line or ' on Direct3D 12' in line)), None),
+            'adapter': adapter,
         }
     report = {'scope': 'public entry -> cold boot -> private HWND -> paced frame; '
                        + ('normal audio (output muted)' if a.real_audio else 'dummy audio'),
