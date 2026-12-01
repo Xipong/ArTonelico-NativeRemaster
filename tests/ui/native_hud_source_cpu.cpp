@@ -204,6 +204,39 @@ void pointer_group_source() {
     check(!pg::find(42) && *std::static_pointer_cast<const int>(held->actions)==1234);
     hud::reset();check(!pg::find(48) && held->identity.source==42);check(!hud::current(*draw.hud));pg::cancel();
 }
+void party_with_hidden_burst() {
+    namespace party=ps2::at1_battle_hud;
+    constexpr unsigned battle=0x1000000,context=0x120000,owner=context+0x1000;
+    constexpr unsigned list=listsp+2224,parent=list+160,group=battle+party::party_offset;
+    for (const bool visible:{false,true}) {
+        begin(true);
+        const auto first=frame_piece(hp,4,true);
+        st64(parent+184,0x1ce8a8);
+        st32(battle,owner);st32(owner,context);st32(0x863dd0,battle);
+        st32(battle+party::burst_offset,0); // created, but optionally hidden
+        st8(battle+0x1260e0+28199,visible);
+        st64(group+448,0x10000);
+        for(unsigned i=0;i<4;++i) {
+            st16(group+64+96*i+56,i ? 0xffffu : 0u);
+            st32(group+64+96*i+80,0);
+        }
+        st64(list,group+64);st64(list+64,0);st64(list+128,context);st64(list+136,battle);
+        auto c=registers(parent);
+        c.r[16].d[0]=battle+party::burst_offset;
+        c.r[22].d[0]=context;c.r[23].d[0]=battle;c.r[30].d[0]=owner;
+        party::begin_burst_fills(c);
+        party::end_burst_fills(c);
+        party::begin_party_cards(c);
+
+        c=first.cpu;c.r[16].d[0]=context;c.r[17].d[0]=first.sprite;
+        auto draw=draw_values();
+        party::record_party_sprite(c,true,draw);
+        // A hidden Burst owns no draws. A visible Burst lacking its five
+        // authored pieces may not authorize the subsequent party card.
+        check(bool(draw.hud)==!visible);
+        if(draw.hud)check(hud::current(*draw.hud) && draw.hud->first.family==hud::Family::party_card);
+    }
+}
 void native_resource_identity() {
     auto texture=draw_values().texture;check(hud::valid(texture));
     texture.palette.image={at1_tim2_transfer::kNativeSourceBit|8,1,3};texture.palette.count=16;
@@ -276,7 +309,7 @@ int main() try {
     }
     begin();auto s=panel(hp,2);hud::enabled=false;reject(s);
     begin();s=panel(hp,2);window_ui::publish_display({});reject(s);
-    pointer_group_source();native_resource_identity();
+    pointer_group_source();native_resource_identity();party_with_hidden_burst();
     std::cout<<"NATIVE_HUD_SOURCE PASS primitives="<<primitives<<" owner_refusals="<<rejections<<" checks="<<checks
         <<" source_values=immutable pointer_roster=complete CPU_RAM=unchanged\n";
 } catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}
