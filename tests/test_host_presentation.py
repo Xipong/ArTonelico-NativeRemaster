@@ -451,8 +451,9 @@ Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn, double budget
         queue = (runtime/'runtime/src/render/queue.hpp').read_text()
         (self.out/'source_queue_types.hpp').write_text(scope(queue, 'enum Type :') + ';\n')
         compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
-        old_ingress, removed = re.subn(r'#ifdef PS2_GPU\n.*?\n#endif\n', '', ingress, flags=re.S)
-        self.assertEqual(removed,1)  # original peek → dispatch path, no presentation guard
+        # The negative control dispatches immediately after the time budget
+        # check, without giving a prepared source its presentation turn.
+        old_ingress = ingress[:ingress.index('        if ((h.type == queue::kWorldScene ||')]
         for guarded, batched_budget, protect_native_work, expected in (
             (False,False,False,1),(True,False,True,0),(True,True,True,2),(True,False,False,3)
         ):
