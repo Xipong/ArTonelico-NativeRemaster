@@ -34,6 +34,18 @@ class RepositoryHygiene(unittest.TestCase):
                 audit.check(root),
             )
 
+    def test_no_git_inventory_checks_build_docs_but_ignores_root_outputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            clean_tree(root)
+            for name in ('docs/build/source-bindings.md',
+                         'build/.github/workflows/temporary.yml',
+                         'out/.github/workflows/temporary.yml'):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('fixture\n', encoding='utf-8')
+            self.assertEqual(audit.check(root), ['retired path returned: docs/build/source-bindings.md'])
+
     def test_root_notes_and_nested_workflows_are_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

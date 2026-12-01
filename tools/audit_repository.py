@@ -85,13 +85,14 @@ def repository_files(root: Path) -> set[str]:
     # Contributor SOURCE has no Git metadata. It contains only the exported
     # source tree, but still ignore accidental local caches if this function is
     # used on another extracted copy.
-    ignored = {'.git', '.cache', '__pycache__', 'build', 'out'}
+    ignored = {'.git', '.cache', '__pycache__'}
     result = set()
     for path in root.rglob('*'):
         if not path.is_file():
             continue
         rel = path.relative_to(root)
-        if ignored.intersection(rel.parts):
+        # Build outputs live at the root; docs/build is maintained source.
+        if ignored.intersection(rel.parts) or rel.parts[0] in {'build', 'out'}:
             continue
         result.add(rel.as_posix())
     return result
