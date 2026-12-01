@@ -10,12 +10,15 @@
 namespace {
 bool measure_seed{};
 unsigned seed_allocations{},seed_copies{};
+At1HalTexture watched_fork_source{};
+unsigned watched_fork_copies{};
 bool measure_scene_shadow{};
 unsigned scene_shadow_allocations{};
 bool measure_seed_init{};
 unsigned seed_init_copies{},seed_init_clears{};
 bool measure_world{};
 unsigned world_color_copies{},world_depth_copies{},world_passes{},world_field_passes{},world_material_groups{};
+unsigned world_raster_draws{};
 std::uint64_t world_color_copy_bytes{},world_depth_copy_bytes{};
 At1HalBindGroupLayout watched_world_layout{};
 At1HalBuffer watched_field_buffer{};
@@ -33,6 +36,8 @@ extern "C" void __wrap_at1HalEncoderCopyTextureToTexture(At1HalEncoder e,const A
     const At1HalTexelCopyTextureInfo *b,const At1HalExtent3D *n) {
     seed_copies+=measure_seed && at1HalTextureGetUsage(b->texture)==(At1HalTextureUsage_CopySrc|At1HalTextureUsage_CopyDst);
     seed_init_copies+=measure_seed_init;
+    watched_fork_copies+=watched_fork_source && a->texture==watched_fork_source &&
+        (at1HalTextureGetUsage(b->texture)&At1HalTextureUsage_RenderAttachment);
     if (measure_world && at1HalTextureGetUsage(b->texture)==(At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst)) {
         const auto format=at1HalTextureGetFormat(b->texture);
         const auto bytes=std::uint64_t(n->width)*n->height*4;
@@ -52,6 +57,13 @@ extern "C" At1HalRenderPass __wrap_at1HalEncoderBeginRenderPass(At1HalEncoder en
     if (measure_seed_init && desc && desc->colorAttachmentCount==1 &&
         desc->colorAttachments[0].loadOp==At1HalLoadOp_Clear) ++seed_init_clears;
     return source_field_begin_pass(encoder,desc);
+}
+extern "C" void __real_at1HalRenderPassDrawWithState(At1HalRenderPass,const At1HalRenderDrawState *,
+        std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t);
+extern "C" void __wrap_at1HalRenderPassDrawWithState(At1HalRenderPass pass,const At1HalRenderDrawState *state,
+        std::uint32_t vertices,std::uint32_t instances,std::uint32_t first,std::uint32_t base_instance) {
+    world_raster_draws+=measure_world;
+    __real_at1HalRenderPassDrawWithState(pass,state,vertices,instances,first,base_instance);
 }
 extern "C" At1HalBindGroup __real_at1HalDeviceCreateBindGroup(At1HalDevice,const At1HalBindGroupDescriptor *);
 extern "C" At1HalBindGroup __wrap_at1HalDeviceCreateBindGroup(At1HalDevice device,const At1HalBindGroupDescriptor *desc) {
@@ -586,8 +598,31 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         need(after_write[spot]==0x9a778899u && after_write[spot+plane]==65536u &&
             after_write[spot+2*plane]==std::bit_cast<unsigned>(65536.f/16777216.f),
             "depth writer invalidates the snapshot before the next reader");
+        frame.actions.clear();frame.world_nodes.clear();frame.geometry.reset();
+        add(reader(7,65534,0x80665544u)); // Populate the old depth snapshot on the left.
+        auto nearer=stamp(8,65536,0x80778899u,1,0x30);
+        nearer->scissor={0,0,16,height};
+        add(nearer);
+        auto projected=reader(9,65535,0x80abcdefu);
+        auto local=std::make_shared<scene_source::WorldGeometry>(*projected->source.object.geometry);
+        // Authored homogeneous coordinates cover X=10..16. An AABB made
+        // with W=1 would copy X=17..35 and leave old Z under the triangle.
+        local->vertices[0].local={20.f,4.f,131070.f,2.f};
+        local->vertices[1].local={32.f,4.f,131070.f,2.f};
+        local->vertices[2].local={20.f,28.f,131070.f,2.f};
+        projected->source.object.geometry=std::move(local);
+        projected->mesh=resident_mesh(projected->source.object);
+        projected->state=world_uniform(projected->source,*g,*projected->mesh);
+        projected->uniform=upload_world_parameters(projected->state);
+        projected->scissor={0,0,width,height};
+        add(projected);
+        const auto homogeneous=run();
+        constexpr auto covered=4*width+11;
+        need(homogeneous[covered]==0x9a778899u && homogeneous[covered+plane]==65536u &&
+            homogeneous[covered+2*plane]==std::bit_cast<unsigned>(65536.f/16777216.f),
+            "homogeneous World snapshot uses new raw Z at the actual projected pixel");
         std::cout<<"World depth snapshots: disjoint writers, overlapping readers and "
-                    "post-write readers preserve expected color/raw/float pixels.\n";
+                    "homogeneous vertices preserve expected color/raw/float pixels.\n";
         return;
     }
     if (storage_fixture) {
@@ -1138,7 +1173,10 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
     add(first_sprite);
     add(sprite(801,30,96,64,true));
     add(sprite(802,25,64,64,false));
-    add(sprite(803,30,112,64,false));
+    auto ordinary_sprite=sprite(803,30,112,64,false);
+    ordinary_sprite->material->setup[41]=0u;
+    ordinary_sprite->material->buffer=resident_world_material(ordinary_sprite->material->setup);
+    add(ordinary_sprite);
     auto rect_state=first_sprite->state;
     auto rect_camera=first_sprite->source.object.source.camera;
     const auto qualified=[&]{
@@ -1317,12 +1355,13 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
     }
     struct SourceResult {
         std::array<unsigned,width*height*3> pixels{};
-        unsigned passes{},dispatches{},color_copies{},depth_copies{},uploads{},pages{};
+        unsigned passes{},draws{},dispatches{},color_copies{},depth_copies{},uploads{},pages{};
         unsigned clears{},compute_clears{},imports{};
         std::uint64_t clear_bytes{};
     };
-    enum class Domain { single_call, carried, isolated, wrap, shared_import, palette_import };
-    const auto source_run=[&](bool wide,bool wrap,bool serial=false,Domain domain=Domain::single_call) -> SourceResult {
+    enum class Domain { single_call, carried, isolated, wrap, shared_import, palette_import, fb_only };
+    const auto source_run=[&](bool wide,bool wrap,bool serial=false,Domain domain=Domain::single_call,
+                              bool exact_float=false) -> SourceResult {
         if (wide) setenv("AT1_WORLD_SOURCE_FIELD_WIDE_QA","1",1);
         if (serial) setenv("AT1_WORLD_SERIAL_SNAPSHOT_QA","1",1);
         need(live::LV.ops.empty(),"source fixture begins a fresh tape");
@@ -1333,6 +1372,7 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
         colors[1].clearValue.r=65543;
         depth.view=target->depth_view;
         depth.depthClearValue=65543.f/16777216.f;
+        target->depth_owner->exact_float_view=exact_float;
         auto initialize=at1HalEncoderBeginRenderPass(init,&pass);
         at1HalRenderPassEnd(initialize);at1HalRenderPassRelease(initialize);
         submit(init);
@@ -1359,8 +1399,12 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
         b->uniform=upload_world_parameters(b->state);
         const bool palette_change=domain==Domain::palette_import;
         const bool separate_materials=palette_change || domain==Domain::shared_import;
-        const bool multi_call=domain!=Domain::single_call && !separate_materials;
-        if (separate_materials) {
+        const bool multi_call=domain!=Domain::single_call && domain!=Domain::fb_only && !separate_materials;
+        if (domain==Domain::fb_only) {
+            auto failed=stamp(4030,19,0x20808080u,2,0x3a,true,64u);
+            bind_indexed_source(failed,0);
+            on_tape(failed);
+        } else if (separate_materials) {
             // Start with a real import followed by three independent World
             // materials that resolve to its immutable texture.
             live::native_texture_decoder.reset();live::native_texture_decoder.init(g_device,g_queue);
@@ -1395,6 +1439,7 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
         field_clear_bytes=0;
         watched_field_buffer=g_gpu.field_samples;
         unsigned world_field_tag=0;
+        world_raster_draws=0;
         measure_world=true;
         if (multi_call) {
             need(!hw::scene_encode(enc,1,nullptr,nullptr,&world_field_tag),
@@ -1413,7 +1458,7 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
         need(!hw::scene_encode(enc,~0u,nullptr,nullptr,&world_field_tag),"canonical World source closes all passes");
         measure_world=false;
         SourceResult result;
-        result.passes=world_field_passes; result.dispatches=world_direct_resolves;
+        result.passes=world_field_passes; result.draws=world_raster_draws; result.dispatches=world_direct_resolves;
         result.color_copies=world_color_copies; result.depth_copies=world_depth_copies;
         result.uploads=wide_field_uploads;result.pages=wide_field_page_starts;
         result.imports=world_texture_imports;
@@ -1458,6 +1503,14 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
         need(palette_groups.pixels==palette_serial.pixels,
              "an indexed palette miss still closes the previous World group before importing");
     };
+    const auto split_fb=source_run(false,false,true,Domain::fb_only);
+    const auto fused_fb=source_run(false,false,true,Domain::fb_only,true);
+    constexpr auto center=8*width+8,plane=width*height;
+    need(split_fb.draws==2 && fused_fb.draws==1,"FB_ONLY uses one draw on the paired depth route");
+    need(fused_fb.pixels==split_fb.pixels && fused_fb.pixels[center]!=fused_fb.pixels[0] &&
+         fused_fb.pixels[plane+center]==65543u &&
+         fused_fb.pixels[2*plane+center]==std::bit_cast<unsigned>(65543.f/16777216.f),
+         "FB_ONLY modifies RGB and preserves old raw Z32 and paired Float32 Z");
     if (import_only) {
         verify_import();
         return;
@@ -2212,6 +2265,137 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
     hw::scene_motion_capture(false);
 }
 
+void scene_fork_liveness_fixture() {
+    enum class Case { opaque, rebound, prefix, rgb24, depth };
+    constexpr unsigned width=64,height=32,plane=width*height;
+    constexpr unsigned old_color=0x9a32170du,next_color=0x3e456789u,old_z=123,rect_z=234,world_z=345;
+    constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    const auto finish=[](At1HalEncoder encoder) {
+        const auto command=at1HalEncoderFinish(encoder,nullptr);
+        need(command && at1HalSubmit(g_queue,1,&command),"submit fork fixture");
+        at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
+        scene_submitted();
+    };
+    const auto encode=[](At1HalEncoder encoder,unsigned upto=~0u) {
+        if(auto pass=scene_encode(encoder,upto,nullptr,nullptr)) {
+            at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);
+        }
+    };
+    const auto select=[](unsigned picture) {
+        need(scene_picture({fixture_color,width,height,picture},true).width==width,"select fork source");
+        auto picture_texture=scene_seal_texture();
+        need(bool(picture_texture),"retain fork source");
+        return picture_texture;
+    };
+    const auto emit=[](const State &state,const Quad &quad,unsigned color,unsigned z,unsigned at) {
+        auto sprite=make_sprite(quad,color);
+        for(auto &vertex:sprite) {vertex.a=color>>24;vertex.z=z;}
+        scene_position(at);queue_state(state,sprite,at);
+    };
+    for(bool capture:{false,true}) for(const auto mode:{Case::opaque,Case::rebound,Case::prefix,Case::rgb24,Case::depth}) {
+        scene_reset(true);
+        scene_surface_bindings({});
+        scene_extent(width,height,width,height);
+        scene_motion_capture(capture);
+        auto seed=gpu::state(0,PSMCT32,width,height);
+        seed.ctx[0].zbuf=0x80u;seed.ctx[0].test=0x30000u;
+        emit(seed,{0,0,width,height},old_color,old_z,0);
+        const auto held=select(21);
+        scene_prepare(nullptr);
+        const auto initial=at1HalBeginEncoding(g_device,nullptr);
+        encode(initial);finish(initial);
+        scene_extent(width,height,width,height);
+        scene_position(1);
+
+        auto next=seed;
+        next.ctx[0].zbuf|=1ull<<32;next.ctx[0].test=0;
+        if(mode==Case::rebound)next.ctx[0].native_depth+=32;
+        if(mode==Case::prefix)
+            need(bool(scene_attachment_for_color(fixture_color).color),"open a distinct preserving prefix");
+        if(mode==Case::rgb24) {
+            auto image=std::make_shared<at1::hd::Image>();
+            image->width=width;image->height=height;image->format=4;
+            image->blocks=std::vector<std::uint32_t>(plane,next_color&0xffffffu);
+            scene_surface_rgb24(fixture_color,width,height,std::move(image));
+        } else if(mode==Case::depth) {
+            auto depth=seed;
+            depth.ctx[0].frame|=0xffffffffull<<32;
+            emit(depth,{4,4,8,8},next_color,rect_z,1);
+            auto world_geometry=std::make_shared<scene_source::WorldGeometry>();
+            world_geometry->revision=1;world_geometry->count=3;
+            world_geometry->topology=scene_source::WorldTopology::triangles;
+            world_geometry->vertices[0].local={24,4,world_z,1};
+            world_geometry->vertices[1].local={42,4,world_z,1};
+            world_geometry->vertices[2].local={24,16,world_z,1};
+            scene_source::WorldDraw world;
+            world.lifetime=1;world.resource=2;world.instance=3;world.frame=22;
+            world.prim=3;world.geometry=std::move(world_geometry);world.space=scene_source::WorldSpace::world;
+            world.source.version=scene_source::qmap_version;world.source.kind=scene_source::qmap_quad;
+            auto &camera=world.source.camera;
+            camera.identity=camera.generation=camera.sample=1;
+            camera.view=camera.projection=identity;
+            std::array<unsigned,kSetupWords> setup{};
+            make_setup(depth,3,setup.data());
+            SceneWorldDraw draw;
+            draw.object=std::move(world);draw.setup=setup;
+            draw.color_resource=fixture_color;draw.depth_resource=fixture_depth;
+            draw.width=width;draw.height=height;
+            scene_world_draw(draw);
+        } else {
+            emit(next,{0,0,width,height},next_color,0,mode==Case::prefix ? 2 : 1);
+        }
+        const auto selected=select(22);
+        const auto current=scene_read_surface(fixture_color);
+        need(bool(current) && (selected.color==held.color)==(mode==Case::depth && !capture),
+             "a depth-only source detaches color only for a disjoint motion endpoint");
+        scene_prepare(nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto output=gpu::make_buffer(5*plane*4,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+        const auto copy=[&](At1HalTexture texture,unsigned slot,bool depth=false) {
+            auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=texture;
+            if(depth)src.aspect=At1HalTextureAspect_DepthOnly;
+            auto dst=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=output;
+            dst.layout={slot*plane*4ull,width*4,height};
+            const At1HalExtent3D size{width,height,1};
+            at1HalEncoderCopyTextureToBuffer(encoder,&src,&dst,&size);
+        };
+        watched_fork_source=held.color;watched_fork_copies=0;
+        const auto previous_trace=std::exchange(tail_trace::source_frame,22);
+        if(mode==Case::prefix) {
+            encode(encoder,1);
+            copy(selected.color,4);
+        }
+        encode(encoder);
+        tail_trace::source_frame=previous_trace;
+        watched_fork_source=nullptr;
+        need(watched_fork_copies==unsigned(mode==Case::prefix || mode==Case::rgb24 || (mode==Case::depth && capture)),
+             "only observable old-color forks should copy");
+        copy(held.color,0);copy(selected.color,1);copy(current.integer,2);copy(current.depth,3,true);
+        finish(encoder);
+        std::array<unsigned,5*plane> pixels{};
+        need(read_replay_buffer(output,sizeof pixels,pixels.data()),"read held and overwritten images and exact depth");
+        at1HalBufferRelease(output);
+        const auto check=[&](unsigned slot,unsigned expected) {
+            need(std::ranges::all_of(std::span(pixels).subspan(slot*plane,plane),
+                 [&](unsigned word){return word==expected;}),"scene fork corrupted a complete plane");
+        };
+        check(0,old_color);
+        check(1,mode==Case::depth ? old_color : mode==Case::rgb24 ?
+            (old_color&0xff000000u)|(next_color&0xffffffu) : next_color);
+        if(mode==Case::prefix)check(4,old_color);
+        if(mode==Case::depth) {
+            for(const auto [point,z]:std::array{std::pair{0u,old_z},std::pair{6*width+6,rect_z},std::pair{6*width+26,world_z}})
+                need(pixels[2*plane+point]==z && pixels[3*plane+point]==std::bit_cast<unsigned>(float(z)/16777216.f),
+                     "depth-only raster and World retain exact depth after a held present");
+        } else {
+            const auto z=mode==Case::rebound ? 0u : old_z;
+            check(2,z);check(3,std::bit_cast<unsigned>(float(z)/16777216.f));
+        }
+    }
+    scene_motion_capture(false);
+    std::puts("PASS SceneFork: dead RGBA forks removed; prefix readers, RGB24 alpha, disjoint motion color, old presents, and both depth planes preserved");
+}
+
 #include "portrait_dialogue_wgpu.inc"
 #include "native_display_resource_pixels.inc"
 #include "native_surface_feedback_pixels.inc"
@@ -2234,6 +2418,10 @@ int main(int argc,char **argv) try {
     }
     if (argc == 2 && std::string_view(argv[1]) == "retained-pointer-geometry") {
         hw::retained_pointer_geometry_pixels();
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="scene-fork-liveness") {
+        hw::scene_fork_liveness_fixture();
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="world-persistent-source") {

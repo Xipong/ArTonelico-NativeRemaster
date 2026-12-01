@@ -219,7 +219,10 @@ bool submit_world_work(authored_scene::transport::WorkStream<Capacity,Work> &str
             throw std::runtime_error("persistent scene publication failed");
         // Required scene work has backpressure, never an optional-work drop.
         // Publish before waiting: the consumer must be able to retire a lease.
-        const tail_trace::Scope stall("ee-world-lease-wait", frame_count(),kind);
+        // Short retries can fill the entire shared journal before the
+        // selected source window is over. Keep the actual wait intervals.
+        const tail_trace::Scope stall("ee-world-lease-wait", frame_count(),kind,0,
+                                      std::chrono::microseconds(50));
         queue::outbox().flush();
         stream.wait_for_space(queue::wait);
     }

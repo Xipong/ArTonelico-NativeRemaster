@@ -131,10 +131,17 @@ struct Scope {
     const char *name;
     std::uint64_t frame, a, b;
     Clock::time_point begin;
-    Scope(const char *kind,std::uint64_t frame_,std::uint64_t a_=0,std::uint64_t b_=0)
-        : name(kind),frame(frame_),a(a_),b(b_),begin(frame_ && includes(frame_) ? Clock::now() : Clock::time_point{}) {}
+    std::chrono::nanoseconds minimum;
+    Scope(const char *kind,std::uint64_t frame_,std::uint64_t a_=0,std::uint64_t b_=0,
+          std::chrono::nanoseconds minimum_={})
+        : name(kind),frame(frame_),a(a_),b(b_),
+          begin(frame_ && includes(frame_) ? Clock::now() : Clock::time_point{}),minimum(minimum_) {}
     Scope(const Scope &)=delete;
-    ~Scope() { if (begin != Clock::time_point{}) event(name,frame,a,b,begin,Clock::now()); }
+    ~Scope() {
+        if (begin == Clock::time_point{}) return;
+        const auto end=Clock::now();
+        if (end-begin>=minimum) event(name,frame,a,b,begin,end);
+    }
 };
 
 // Render owner only. Defer host samples until exit so logging cannot delay a

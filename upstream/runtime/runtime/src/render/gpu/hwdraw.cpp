@@ -1761,11 +1761,17 @@ void pointer_color_revoke(Gen &g) {
     g.pointer_geometry.reset();g.pointer_roster={};g.pointer_write_frame=0;g.dialogue_paint={};
 }
 
+enum class SceneForkReason : std::uint8_t { target_rebind, world_color, world_motion_depth,
+    raster_color, raster_auxiliary, raster_motion_depth, canvas, rgb24, authored, count };
+
 struct LOp {
     enum Kind { Draw, World, WorldUv, Copy, SourceCopy, TextureFreeze, SceneSeal, SceneFork, SurfaceResize, SurfaceRestore, SceneCanvas, Authored, Absorbed, SurfaceRgb24 } kind = Draw;
     std::uint32_t after = 0;
     Gen *g = nullptr, *src = nullptr;
     SurfaceLayout surface_layout{};
+    SceneForkReason fork_reason{};
+    bool full_color_overwrite = false;
+    bool initialize_replaced_color = false;
     std::uint64_t picture{}, picture_layout{}; // only SceneSeal, before scene_extent
     std::uint64_t motion_epoch{};
     std::optional<std::array<std::uint8_t,4>> motion_clear; // full RGBA + Z=0 overwrite
@@ -1791,6 +1797,49 @@ struct LOp {
     std::shared_ptr<const SceneSurfaceValue> surface;
     std::shared_ptr<const ::at1::hd::Image> rgb24;
 };
+
+struct SceneForkReplacement {
+    LOp *initialize{};
+    const LOp *barrier{};
+};
+
+// Inspect only operations this encode call can execute. A seal, new source
+// copy, sampled draw, or unrecognized operation keeps the preserving copy.
+// An empty depth clear may lead the replacement; initialize its color Load
+// without changing either the depth clear or the source motion recipe.
+SceneForkReplacement fork_replacement(std::span<LOp> suffix,std::uint32_t upto,const Gen &destination) {
+    LOp *first_draw=nullptr;
+    // Every later fork is a barrier, so these walks cover disjoint suffixes.
+    for (auto &op:suffix) {
+        if (op.after>upto) return {nullptr,&op};
+        if (op.kind==LOp::Absorbed || op.kind==LOp::WorldUv) continue;
+        if (op.kind!=LOp::Draw || op.g!=&destination || op.src || op.destination_snapshot || op.storage_depth)
+            return {nullptr,&op};
+        if (op.clear || op.clear_color ||
+            (op.full_color_overwrite && (!op.motion_marked || op.motion_seed || op.motion_clear)))
+            return {first_draw ? first_draw : &op,nullptr};
+        if (!op.clear_depth || op.run_count || op.surface_layout.color || op.motion_marked)
+            return {nullptr,&op};
+        if (!first_draw) first_draw=&op;
+    }
+    return {};
+}
+
+enum class SceneForkBarrier : unsigned { encode_end, encode_boundary, color_reader, snapshot, raster_rgb24,
+    raster, world, other, count };
+
+SceneForkBarrier scene_fork_barrier(const LOp *op,std::uint32_t upto,const Gen &destination) {
+    using Barrier=SceneForkBarrier;
+    if (!op) return Barrier::encode_end;
+    if (op->after>upto) return Barrier::encode_boundary;
+    if (op->kind==LOp::SceneSeal || op->kind==LOp::SourceCopy || op->src==&destination)
+        return Barrier::color_reader;
+    if (op->destination_snapshot || op->kind==LOp::Copy) return Barrier::snapshot;
+    if (op->kind==LOp::Draw && op->g==&destination)
+        return op->surface_layout.color_format==1 ? Barrier::raster_rgb24 : Barrier::raster;
+    if (op->kind==LOp::World && op->g==&destination) return Barrier::world;
+    return Barrier::other;
+}
 
 // The public source plane survives an encode call. Only a later whole
 // overwrite on this same physical owner within the call can kill a write
@@ -2988,20 +3037,16 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
     return g;
 }
 
-// A present owns color, not the working depth plane. Preserve color only when
-// a later writer needs its previous contents; a complete opening clear needs
-// no copy. Recorded operations retain the old Gen and their original views.
-Gen *writable_scene(Gen *old, bool discard_color = false) try {
-    if (!old || old->sealed_color.expired()) {
-        if (old && discard_color) {old->dialogue_paint={};pointer_color_revoke(*old);}
-        return old;
-    }
+// A leased present owns color. Recorded operations retain the old Gen and
+// its exact views, while the new generation shares the working depth plane.
+Gen *writable_scene(Gen *old, SceneForkReason reason) try {
+    if (!old || old->sealed_color.expired()) return old;
     std::unique_ptr<Gen> *owner = SC.gen.get() == old ? &SC.gen : nullptr;
     if (!owner) for (auto *bank : retained_scenes())
         if (bank->gen.get() == old) { owner = &bank->gen; break; }
     if (!owner) return nullptr;
     LV.retired.reserve(LV.retired.size()+1);
-    if (!discard_color) LV.ops.reserve(LV.ops.size()+1);
+    LV.ops.reserve(LV.ops.size()+1);
     auto next = make_gen(old->w,old->h,old->logical_w,old->logical_h,false,true);
     if (!next || !next->color || !next->color_view || !next->view_buf) return nullptr;
     // Source presentation never samples depth. Sharing this still-working
@@ -3014,19 +3059,17 @@ Gen *writable_scene(Gen *old, bool discard_color = false) try {
     next->surface_layout = old->surface_layout;
     next->color_resource = old->color_resource;
     auto *result = next.get();
-    if (!discard_color) {
-        next->encounter_field=old->encounter_field;
-        next->pointer_roster=old->pointer_roster;
-        next->pointer_write_frame=old->pointer_write_frame;
-        // A preserving fork can serve only a depth writer. Its copied color
-        // keeps the immutable input payload even after the source ring moves on.
-        if (old->pointer_geometry) try {
-            auto geometry=std::make_shared<desktop_input::PresentedGeometry>(*old->pointer_geometry);
-            geometry->image=next->id;
-            next->pointer_geometry=std::move(geometry);
-        } catch (const std::bad_alloc &) {} // optional input cannot refuse a canonical draw
-        push_op(LOp::SceneFork,result).src = old;
-    }
+    next->encounter_field=old->encounter_field;
+    next->pointer_roster=old->pointer_roster;
+    next->pointer_write_frame=old->pointer_write_frame;
+    if (old->pointer_geometry) try {
+        auto geometry=std::make_shared<desktop_input::PresentedGeometry>(*old->pointer_geometry);
+        geometry->image=next->id;
+        next->pointer_geometry=std::move(geometry);
+    } catch (const std::bad_alloc &) {} // optional input cannot refuse a canonical draw
+    auto &fork=push_op(LOp::SceneFork,result);
+    fork.src=old;
+    fork.fork_reason=reason;
     LV.retired.push_back(std::move(*owner));
     *owner = std::move(next);
     return result;
@@ -4115,7 +4158,7 @@ namespace {
 namespace live {
 LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std::uint32_t width,
                       std::uint32_t height,std::uint32_t reserve_width=0) {
-    auto *target = writable_scene(&original);
+    auto *target = writable_scene(&original,SceneForkReason::canvas);
     if (!target) return nullptr;
     auto &g = *target;
     auto &ctx = LV.ctx;
@@ -4425,13 +4468,13 @@ static SceneWrites scene_batch_writes(const SceneBatch &b) noexcept {
     return result;
 }
 
-static bool scene_full_ct32_backdrop(const live::Gen &g, const std::uint32_t *r, const std::uint32_t *s) {
+static bool scene_full_ct32_opaque_rect(const live::Gen &g, const std::uint32_t *r, const std::uint32_t *s) {
     using namespace live;
-    // Only the first ordinary solid sprite: every RGBA lane is written, no
-    // alpha discard/scan mask, and Z32 ALWAYS reads neither destination plane.
-    if (r[1]!=1u || s[0]!=(512u|2048u) || (s[7]&((3u<<28)|(3u<<8)))!=(1u<<8) ||
+    constexpr unsigned allowed=32u|512u|2048u; // depth mask/test, color clamp
+    const auto test=s[7];
+    if (r[1]!=1u || (s[0]&~allowed) || (test&(3u<<28)) ||
+        ((s[0]&512u) && ((test>>8)&3u)!=1u) ||
         s[2]!=SC.logical_w || s[3]!=0u || SC.color_format!=0u || s[4] ||
-        s[6]!=0x30u || SC.depth_format!=0x30u || !SC.depth || !g.depth_owner ||
         !SC.width || !SC.height || !SC.logical_w || !SC.logical_h || !scene_full_x_scissor(s[10]) ||
         (s[11]&65535u) || (s[11]>>16)<SC.logical_h-1) return false;
     // Same f32 endpoints as scene_shape_vertices. This exact full-surface
@@ -4446,9 +4489,16 @@ static bool scene_full_ct32_backdrop(const live::Gen &g, const std::uint32_t *r,
     // created by make_gen/make_depth. Recycling matches physical/logical
     // dimensions and scale; shared Z is moved from a matching generation.
     return g.scale==1 && g.w==int(SC.width) && g.h==int(SC.height) &&
-        g.logical_w==SC.logical_w && g.logical_h==SC.logical_h && g.color && g.color_view &&
-        g.depth && g.depth_view && g.depth==g.depth_owner->texture && g.depth_view==g.depth_owner->view &&
-        g.depth_owner->integer && g.depth_owner->integer_view;
+        g.logical_w==SC.logical_w && g.logical_h==SC.logical_h && g.color && g.color_view;
+}
+
+static bool scene_full_ct32_backdrop(const live::Gen &g,const std::uint32_t *r,const std::uint32_t *s) {
+    using namespace live;
+    // Z32 ALWAYS can also omit the destination snapshot and seed exact Z.
+    return s[0]==(512u|2048u) && s[6]==0x30u && SC.depth_format==0x30u && SC.depth &&
+        g.depth_owner && g.depth && g.depth_view && g.depth==g.depth_owner->texture &&
+        g.depth_view==g.depth_owner->view && g.depth_owner->integer && g.depth_owner->integer_view &&
+        scene_full_ct32_opaque_rect(g,r,s);
 }
 
 static bool scene_color_fork_compatible(const live::Gen *g,std::uint32_t logical_w,
@@ -4579,7 +4629,11 @@ static void scene_bind_target(const SceneBatch &b) {
         const bool resized=prior && prior->logical_w==logical_w && prior->logical_h==logical_h &&
             prior->depth_owner && prior->depth_owner->resource==depth_resource;
         if(resized)push_op(LOp::SurfaceResize,SC.gen.get()).src=resize->second;
-        else if(color_source)push_op(LOp::SceneFork,SC.gen.get()).src=color_source;
+        else if(color_source) {
+            auto &fork=push_op(LOp::SceneFork,SC.gen.get());
+            fork.src=color_source;
+            fork.fork_reason=SceneForkReason::target_rebind;
+        }
         if(!resized && (!color_source || !shared_depth)) {
             if(b.initialize_surfaces) {
                 auto &initialize=push_op(LOp::Draw,SC.gen.get());
@@ -5199,7 +5253,10 @@ void scene_world_draw(const SceneWorldDraw &draw) {
     target.maxy=int(setup[11]>>16); target.frame=object.frame;
     target.color_resource=draw.color_resource;target.depth_resource=draw.depth_resource;
     scene_bind_target(target);
-    if ((access.color || LV.motion_capture) && !writable_scene(SC.gen.get()))
+    // A depth-only motion recipe can become a new source endpoint.
+    // MotionPresenter requires that endpoint to own a disjoint color too.
+    const auto fork_reason=access.color ? SceneForkReason::world_color : SceneForkReason::world_motion_depth;
+    if ((access.color || LV.motion_capture) && !writable_scene(SC.gen.get(),fork_reason))
         throw std::runtime_error("World target lease allocation failed");
     SC.gen->surface_layout.color=access.color; SC.gen->surface_layout.depth=access.depth;
     invalidate_surface_versions(access.color,access.depth);
@@ -5436,9 +5493,11 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     // Stage an ordinary preserving fork first: intake can still roll back
     // the entire batch, including the solid draw, on any subsequent refusal.
     const auto fork_at=LV.ops.size();
-    const bool color_fork=effects.color || LV.motion_capture || b.wide_only ||
-        b.frozen_snapshot || !b.pointer_parts.empty();
-    if(color_fork && !writable_scene(SC.gen.get())) {refuse("sealed color allocation");return;}
+    const bool auxiliary_fork=b.wide_only || b.frozen_snapshot || !b.pointer_parts.empty();
+    const bool color_fork=effects.color || LV.motion_capture || auxiliary_fork;
+    const auto fork_reason=effects.color ? SceneForkReason::raster_color :
+        auxiliary_fork ? SceneForkReason::raster_auxiliary : SceneForkReason::raster_motion_depth;
+    if(color_fork && !writable_scene(SC.gen.get(),fork_reason)) {refuse("sealed color allocation");return;}
     if (effects.color) pointer_color_write(*SC.gen,b.input_source);
     const bool detach_backdrop=backdrop && LV.ops.size()!=fork_at;
     SC.gen->surface_layout.color=effects.color;
@@ -5461,7 +5520,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         refuse(why);
     };
     std::size_t pending = r0;
-    bool pending_backdrop = false;
+    bool pending_backdrop = false, pending_color_overwrite=false;
     std::size_t backdrop_at=~std::size_t(0);
     const auto emit = [&](bool snapshot, Gen *bank = nullptr) {
         if (pending == LV.runs.size()) return;
@@ -5474,6 +5533,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             });
         o.clear = opened;
         o.backdrop = pending_backdrop;
+        o.full_color_overwrite=pending_color_overwrite;
         // Only the one actual constant-color draw with proven full RGBA
         // coverage and Z=0 can stand for a native attachment clear. Never
         // reinterpret positions, materials or arbitrary GIF/GS primitives.
@@ -5492,7 +5552,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
 
         o.run_first = static_cast<std::uint32_t>(pending);
         o.run_count = static_cast<std::uint32_t>(LV.runs.size() - pending);
-        pending = LV.runs.size(); opened = false; pending_backdrop = false;
+        pending = LV.runs.size(); opened = false; pending_backdrop = pending_color_overwrite = false;
     };
     std::uint32_t rgba8_draws = 0;
     bool color_initialized = !opened;
@@ -6024,6 +6084,14 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             }
         }
         pending_backdrop |= backdrop_draw;
+        if (LV.runs.size()==pending+1 && run.shapes==1) {
+            // The first actual raster in this op must cover RGBA without
+            // sampling either old color view. Later runs may use its output.
+            pending_color_overwrite=ordinary && !b.frozen_snapshot && !b.wide_only &&
+                !snapshot && !bank_copy && full_surface && !l.storage_depth && !l.ztest && l.mask==15u &&
+                !split_draws(l) && !sc[0] && !sc[1] && sc[2]==SC.width && sc[3]==SC.height &&
+                LV.vertices.size()==vertex_begin+6 && scene_full_ct32_opaque_rect(*SC.gen,r,s);
+        }
         const bool motion_seed=LV.motion_capture && !backdrop_draw && full_surface && primitive_kind==1 &&
             !feedback && !bank_copy && !l.storage_depth &&
             (s[3]==0u || s[3]==1u) && !s[4] && s[6]==SC.depth_format && SC.depth &&
@@ -6465,7 +6533,7 @@ void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
        image->blocks.size()!=std::uint64_t(width)*height)
         throw std::invalid_argument("Native RGB upload requires the complete owned surface");
     LV.ops.reserve(LV.ops.size()+2);
-    generation=writable_scene(generation);
+    generation=writable_scene(generation,SceneForkReason::rgb24);
     if(!generation)throw std::runtime_error("Cannot preserve native RGB surface lease");
     auto &op=push_op(LOp::SurfaceRgb24,generation);
     op.rgb24=std::move(image);
@@ -6591,7 +6659,7 @@ SceneAttachment scene_attachment() {
     using namespace live;
     if (!SC.on || !SC.valid || !SC.gen || !SC.depth || SC.selection ||
         !SC.gen->color_view || !SC.gen->depth_view || LV.prepared || LV.cursor) return {};
-    if (!writable_scene(SC.gen.get())) return {};
+    if (!writable_scene(SC.gen.get(),SceneForkReason::authored)) return {};
     return {SC.gen->color_view, SC.gen->depth_view, SC.gen->id,
             SC.width, SC.height, SC.logical_w, SC.logical_h, SC.x_scale};
 }
@@ -6837,7 +6905,7 @@ void scene_prepare(At1HalBuffer scene_arena,std::span<ScenePartyParam> params) {
 }
 
 namespace {
-bool field_capture_material(const Look &look,const std::uint32_t *s,unsigned source_chart=0) {
+bool field_capture_material(const Look &look,const std::uint32_t *s) {
     // Shading flags (texture, coordinates, filtering, texture alpha, fog)
     // are evaluated by the ordinary shader during gather. The fold is an
     // explicit CT24 source-over equation with GEQUAL Z16S and GEQUAL/FB_ONLY
@@ -6846,11 +6914,11 @@ bool field_capture_material(const Look &look,const std::uint32_t *s,unsigned sou
     return look.native_compose && look.sloped_depth && look.two_pass &&
         !look.scene_rgba8 && (s[0]&~source_flags)==required &&
         s[3]==1u && s[4]==0u && s[6]==0x3au && (s[7]&0xf0ffffffu)==0x44215u &&
-        s[8]<=255u && s[23]==0xffffu && s[41]==source_chart;
+        s[8]<=255u && s[23]==0xffffu;
 }
 
 bool field_capture_material(const Run &run,const std::uint32_t *s) {
-    return run.snapshot_afail==1 && field_capture_material(run.look,s);
+    return run.snapshot_afail==1 && s[41]==0u && field_capture_material(run.look,s);
 }
 
 bool field_capture_enabled() {
@@ -7744,6 +7812,62 @@ struct WorldMaterialCensus {
     }
 };
 
+struct WorldFieldCensus {
+    enum class Reject { planes, material, chart, geometry, extent, unavailable, eligible, count };
+    enum class Cut { external, direct, target, material, limit, overlap, count };
+    std::array<unsigned,static_cast<unsigned>(Reject::count)> runs{};
+    std::array<unsigned,static_cast<unsigned>(Cut::count)> cuts{};
+    unsigned short_inputs{},sparse_inputs{},scratch_stops{},resource_refusals{};
+    unsigned fallback_runs{},fallback_copies{},single_pass{};
+    std::uint64_t color_bytes{},depth_bytes{},fallback_bytes{};
+    std::array<std::uint64_t,2> ordered_material{};
+    unsigned material_balance{};
+    void observe_material(const std::uint32_t *setup,unsigned arity,unsigned topology,unsigned shapes) {
+        const std::array key{
+            std::uint64_t(setup[0])|(std::uint64_t(setup[7])<<32),
+            std::uint64_t(setup[41])|(std::uint64_t(setup[3]&255u)<<32)|(std::uint64_t(setup[6]&255u)<<40)|
+                (std::uint64_t(arity)<<48)|(std::uint64_t(topology)<<56)};
+        // A weighted majority candidate identifies a dominant ordered
+        // material even when none match the field family's narrow proof.
+        if (key==ordered_material) material_balance+=shapes;
+        else if (shapes>material_balance) {
+            ordered_material=key;
+            material_balance=shapes-material_balance;
+        } else material_balance-=shapes;
+    }
+    void add(Reject reason,unsigned shapes) { runs[static_cast<unsigned>(reason)]+=shapes; }
+    void cut(Cut reason) { ++cuts[static_cast<unsigned>(reason)]; }
+    void copy(bool raw_depth,bool fallback,std::uint64_t bytes) {
+        (raw_depth ? depth_bytes : color_bytes)+=bytes;
+        if (fallback) { ++fallback_copies; fallback_bytes+=bytes; }
+    }
+    void trace(bool sampled,std::uint64_t frame,unsigned groups,unsigned gathered,
+               tail_trace::Clock::time_point begin,tail_trace::Clock::time_point end) const {
+        // Four saturating 16-bit counters per field keep each frontier
+        // report small in the bounded shutdown journal.
+        const auto pack=[](unsigned x,unsigned y,unsigned z=0,unsigned w=0) {
+            const auto lane=[](unsigned v) { return std::uint64_t(std::min(v,0xffffu)); };
+            return lane(x)|(lane(y)<<16)|(lane(z)<<32)|(lane(w)<<48);
+        };
+        struct Count { const char *source,*sample; std::uint64_t first,second; };
+        const Count values[]{
+            {"scene-world-field-eligibility","sample-world-field-eligibility",
+                pack(runs[0],runs[1],runs[2],runs[3]),pack(runs[4],runs[5],runs[6],gathered)},
+            {"scene-world-field-waves","sample-world-field-waves",
+                pack(groups,short_inputs,sparse_inputs,scratch_stops),
+                pack(resource_refusals,fallback_runs,fallback_copies,single_pass)},
+            {"scene-world-field-cuts","sample-world-field-cuts",
+                pack(cuts[0],cuts[1],cuts[2],cuts[3]),pack(cuts[4],cuts[5])},
+            {"scene-world-field-copy-bytes","sample-world-field-copy-bytes",color_bytes,depth_bytes},
+            {"scene-world-field-fallback-bytes","sample-world-field-fallback-bytes",fallback_bytes,0},
+            {"scene-world-field-material","sample-world-field-material",ordered_material[0],ordered_material[1]},
+        };
+        for (const auto &value:values)
+            if (value.first || value.second)
+                tail_trace::event(sampled ? value.sample : value.source,frame,value.first,value.second,begin,end);
+    }
+};
+
 // One selected canonical frame, with the same field eligibility as the
 // renderer. Keep a raw representative for each distinct descriptor shape.
 struct WorldStripCensus {
@@ -8005,6 +8129,7 @@ class SceneRenderPass {
                 at1HalEncoderCopyTextureToTexture(enc,&from,&to,&extent);
                 copied=true;
                 ++(raw_depth ? depth_copies : color_copies);
+                if (field_census) field_census->copy(raw_depth,runs.front().field,box.area()*4);
                 snapshot.record(enc,source,destination,box);
             },copy_union_ ? padding_pixels : 0);
             if (copied) at1HalEncoderPrepareSampledView(enc,raw_depth ? target.depth_snapshot_view : target.shadow_view);
@@ -8044,7 +8169,11 @@ class SceneRenderPass {
             ++tested_frontiers;
             if (std::ranges::any_of(runs.first(i),[&](const WorldPaint &prior) {
                 return runs[i].snapshot_after(prior);
-            })) { ++overlap_frontiers; return i; }
+            })) {
+                ++overlap_frontiers;
+                if (field_census) field_census->cut(WorldFieldCensus::Cut::overlap);
+                return i;
+            }
         }
         return static_cast<unsigned>(runs.size());
     }
@@ -8069,8 +8198,12 @@ class SceneRenderPass {
     template<unsigned Capacity>
     unsigned resolve_field(std::span<const WorldPaint> runs) try {
         constexpr auto sampled=At1HalTextureUsage_TextureBinding;
+        const auto refuse_resources=[&] {
+            if (field_census) ++field_census->resource_refusals;
+            return 0u;
+        };
         if (!(at1HalTextureGetUsage(attachments_.color)&sampled) ||
-            !(at1HalTextureGetUsage(attachments_.exact)&sampled)) return 0;
+            !(at1HalTextureGetUsage(attachments_.exact)&sampled)) return refuse_resources();
         struct Wave {
             scene_snapshot_batch::Rect bounds{};
             std::uint64_t samples{};
@@ -8105,7 +8238,12 @@ class SceneRenderPass {
         const auto first=plan(first_runs,0,0);
         field_area_stops+=first.fitting<first_runs.size();
         field_density_stops+=first.count<first.fitting;
-        if (!first.count || !field_.bind_live(attachments_.color_view,attachments_.exact_view)) return 0;
+        if (field_census) {
+            field_census->scratch_stops+=first.fitting<first_runs.size();
+            field_census->sparse_inputs+=!first.count && first.fitting>=4;
+        }
+        if (!first.count) return 0;
+        if (!field_.bind_live(attachments_.color_view,attachments_.exact_view)) return refuse_resources();
         Wave second;
         const unsigned second_minimum=residual_waves_ ? 1u : 4u;
         if (fused_waves_ && runs.size()>=first.count+second_minimum) {
@@ -8139,7 +8277,7 @@ class SceneRenderPass {
         metadata[13]=extra.x; metadata[14]=extra.y; metadata[15]=extra.w;
         // Each replay metadata slice is uploaded before its first read.
         field_.metadata=replay_ ? replay_->field(metadata) : field_.groups.bind(metadata);
-        if (!field_.metadata) return 0;
+        if (!field_.metadata) return refuse_resources();
         const auto release=[](FieldBatch *field) { field->reset(); };
         const std::unique_ptr<FieldBatch,decltype(release)> leased(&field_,release);
         const bool dynamic=g_gpu.field_dynamic_meta;
@@ -8190,7 +8328,7 @@ class SceneRenderPass {
                 }
                 binding_audit.field_inputs.record(hit);
             }
-            if (!bindings.groups[i]) return 0;
+            if (!bindings.groups[i]) return refuse_resources();
         }
         field_.bounds=admitted;
         field_.extra_bounds=extra;
@@ -8240,7 +8378,13 @@ class SceneRenderPass {
         }
         field_sample_pixels+=admitted_pixels;
         return count;
-    } catch (const std::bad_alloc &) { return 0; } catch (const std::runtime_error &) { return 0; }
+    } catch (const std::bad_alloc &) {
+        if (field_census) ++field_census->resource_refusals;
+        return 0;
+    } catch (const std::runtime_error &) {
+        if (field_census) ++field_census->resource_refusals;
+        return 0;
+    }
 
     unsigned submit_prefix(std::span<const WorldPaint> runs) {
         const bool field=runs.front().field;
@@ -8252,6 +8396,10 @@ class SceneRenderPass {
         }
         if (field && fused_waves_) runs=runs.first(std::min<std::size_t>(runs.size(),field_batch_max));
         const unsigned count=field ? disjoint_prefix(runs) : static_cast<unsigned>(runs.size());
+        if (field && field_census) {
+            field_census->short_inputs+=runs.size()<4;
+            field_census->fallback_runs+=count;
+        }
         return snapshot(runs.first(count)) ? count : 0;
     }
     bool flush() {
@@ -8275,6 +8423,7 @@ public:
     std::array<unsigned,4> field_strip_proofs{};
     std::uint64_t field_sample_pixels{},field_clear_bytes{},field_strip_saved_pixels{};
     WorldMaterialCensus *census{};
+    WorldFieldCensus *field_census{};
     WorldStripCensus *strip_census{};
     WorldBindingTelemetry binding_audit;
     bool can_resolve_field() const {return batch_ && g_gpu.world_field_gather;}
@@ -8308,6 +8457,7 @@ public:
     SceneRenderPass(const SceneRenderPass &) = delete;
     ~SceneRenderPass() { end_pass(); release_prefix(pending_count_); }
     bool close() {
+        if (pending_count_ && field_census) field_census->cut(WorldFieldCensus::Cut::external);
         const auto ok=flush();
         // Resource restore, non-World draw, encoder split, or any other external
         // user of the attachments is outside this recorder's proof.
@@ -8340,7 +8490,10 @@ public:
         // Unsnapped draws can trail a snapshot frontier in order, but must
         // never slip into the field gather (which has no such draw mode).
         if (!run.snapshot_reads() && (!pending_count_ || pending_[0].field)) {
-            if (pending_count_ && !flush()) return false;
+            if (pending_count_) {
+                if (field_census) field_census->cut(WorldFieldCensus::Cut::direct);
+                if (!flush()) return false;
+            }
             if (!begin_world(encoder,target)) return false;
             return paint(run);
         }
@@ -8352,9 +8505,18 @@ public:
             end_pass();
             return ok;
         }
-        if (pending_count_ && (encoder_!=encoder || attachments_!=target ||
-            pending_[0].field!=run.field || (!run.field && pending_count_==draw_limit)) && !flush()) return false;
+        if (pending_count_) {
+            const bool new_target=encoder_!=encoder || attachments_!=target;
+            const bool new_material=pending_[0].field!=run.field;
+            const bool full=!run.field && pending_count_==draw_limit;
+            if (new_target || new_material || full) {
+                if (field_census) field_census->cut(new_target ? WorldFieldCensus::Cut::target :
+                    new_material ? WorldFieldCensus::Cut::material : WorldFieldCensus::Cut::limit);
+                if (!flush()) return false;
+            }
+        }
         if (run.field && pending_count_==field_limit()) {
+            if (field_census) field_census->cut(WorldFieldCensus::Cut::limit);
             // Only the full lookahead is a limit here. Keep any unsubmitted
             // suffix for the next compatible draw on this exact target.
             const auto count=submit_prefix(std::span(pending_).first(pending_count_));
@@ -8367,6 +8529,7 @@ public:
                 return run.snapshot_after(prior);
             })) {
                 ++overlap_frontiers;
+                if (field_census) field_census->cut(WorldFieldCensus::Cut::overlap);
                 if (!flush()) return false;
             }
         }
@@ -8450,8 +8613,10 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     };
     scene_snapshot_batch::Rect bounds{sc[0],sc[1],sc[2],sc[3]};
     const bool clipped=state.floor_info[0]!=0;
-    if ((destination || exact) && !state.parameters[2] && !program.info[1] && state.xy_kind[3]<2.f &&
-        (!clipped || node.mesh->unit_w))
+    // AABB projection uses (x,y,z,1). A homogeneous mesh may rasterize
+    // outside that box, so use its full scissor for snapshot reads and writes.
+    if ((destination || exact) && !state.parameters[2] && !program.info[1] &&
+        state.xy_kind[3]<2.f && node.mesh->unit_w)
         bounds=particle ? particle_sample_bounds(bounds,pose()) : world_sample_bounds(node,state,sample_camera);
     if (!bounds.area()) return true;
     const NativeBufferSlice *floor_corners=nullptr;
@@ -8551,9 +8716,6 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     const auto path=linear_pose ? WorldPath::translation :
         particle ? (program.info[1] ? WorldPath::particle_model : WorldPath::particle) :
                    (program.info[1] ? WorldPath::model : WorldPath::field);
-    if (split_draws(look)) record_split_shapes(run,look,0,prepare,path);
-    else prepare(pipeline_for(look,false,false,nullptr,PipelineUse::Draw,path),look,false,false,0,step);
-    if (!valid) return false;
     const auto instances=1u+unsigned(state.parameters[2]!=0.f);
     const auto run_count=instances*(draw_count/step);
     world_pass.storage_runs+=look.storage_depth ? run_count : 0;
@@ -8568,15 +8730,38 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         (node.mesh->byte_fog && sample.object.fog>=0.f && sample.object.fog<=255.f);
     constexpr unsigned sprite_chart=4u|262144u;
     const bool sprite=node.mesh->source->topology==scene_source::WorldTopology::rectangle;
+    // Both the ordinary texture chart and the sprite's independently
+    // clipped UV bounds are evaluated by the same fragment source shader.
+    const bool field_chart=setup[41]==0u || (sprite && setup[41]==sprite_chart);
     const bool field_material=!clipped && destination && exact && !look.storage_depth && instances==1 &&
         !program.info[1] && !(unsigned(state.xy_kind[2])&4u) &&
         !node.material->replacement && node.texture && (setup[0]&modulated_rgba)==modulated_rgba && byte_fog &&
-        field_capture_material(look,setup,sprite ? sprite_chart : 0u);
+        field_chart && field_capture_material(look,setup);
     const auto sprite_box=field_material && sprite ?
         world_sprite_field_bounds(*node.mesh,state,sample_camera,sc) : std::nullopt;
     const bool eligible_field=field_material && (node.mesh->arity==3 || sprite_box.has_value()) &&
         (sprite_box ? sprite_box->area() : bounds.area())<=field_sample_bytes/8;
     paint.field=eligible_field && world_pass.can_resolve_field();
+    // A single triangle can keep its previous integer Z on FB_ONLY failure.
+    // Re-emitting matching float Z is valid only on a certified live plane.
+    // Defer this specialization to material/geometry already using serial
+    // snapshots so a successful field gather cannot pay a cold PSO miss.
+    bool fused=false;
+    if (!paint.field && !replay && destination && exact && node.mesh->arity==3 &&
+        z.exact_float_view && field_capture_material(look,setup) && !force_split_afail()) {
+        auto mode=look;
+        mode.fused_afail=true;
+        mode.two_pass=false;
+        if (const auto pipeline=pipeline_for(mode,false,false,nullptr,PipelineUse::Draw,path)) {
+            prepare(pipeline,mode,false,false,0,step);
+            fused=true;
+        }
+    }
+    if (!fused) {
+        if (split_draws(look)) record_split_shapes(run,look,0,prepare,path);
+        else prepare(pipeline_for(look,false,false,nullptr,PipelineUse::Draw,path),look,false,false,0,step);
+    }
+    if (!valid) return false;
     if (paint.field && sprite_box) paint.bounds=*sprite_box;
     if (world_pass.strip_census && paint.field) world_pass.strip_census->add(sample.object);
     paint.strip_pair=paint.field && world_pass.pair_field_strip(*node.mesh,state,sample_camera);
@@ -8624,6 +8809,26 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     const std::unique_ptr<std::remove_pointer_t<At1HalBindGroup>,decltype(&at1HalBindGroupRelease)>
         material_lease(paint.material,at1HalBindGroupRelease);
     if (world_pass.census) world_pass.census->add(node,run_count,eligible_field);
+    if (world_pass.field_census) {
+        using Reason=WorldFieldCensus::Reject;
+        // Count authored shapes, even when safely paired in one gather lane.
+        if (destination && exact)
+            world_pass.field_census->observe_material(setup,node.mesh->arity,unsigned(node.mesh->source->topology),run_count);
+        const bool family=setup[3]==1u && setup[6]==0x3au && (setup[7]&0xf0ffffffu)==0x44215u;
+        if (family) {
+            auto reason=Reason::eligible;
+            if (!destination || !exact || look.storage_depth) reason=Reason::planes;
+            else if (!field_capture_material(look,setup) || node.material->replacement ||
+                !node.texture || (setup[0]&modulated_rgba)!=modulated_rgba || !byte_fog) reason=Reason::material;
+            else if (!field_chart) reason=Reason::chart;
+            else if (clipped || instances!=1 || program.info[1] || particle ||
+                (node.mesh->arity!=3 && !sprite_box)) reason=Reason::geometry;
+            else if (!eligible_field) reason=Reason::extent;
+            else if (!paint.field) reason=Reason::unavailable;
+            world_pass.field_census->add(reason,run_count);
+            if (fused) world_pass.field_census->single_pass+=run_count;
+        }
+    }
     for (paint.instance=0;paint.instance<instances;++paint.instance)
     for (paint.first=0;paint.first<draw_count;paint.first+=paint.count)
         if (!world_pass.record(encoder,attachments,paint)) return false;
@@ -9120,6 +9325,8 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
     WorldMaterialCensus world_census;
     const bool census=(trace || right->trace) && !world_census_traced;
     SceneRenderPass world_pass(census ? &world_census : nullptr,&uploads);
+    std::optional<WorldFieldCensus> field_census;
+    if (tail_trace::includes(picture)) world_pass.field_census=&field_census.emplace();
     const auto start_vertices=[&](At1HalRenderPass p) {
         commands.reset(p);
         commands.vertices(0,vb);
@@ -9507,6 +9714,8 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
         world_pass.binding_audit.trace("sample",picture);
         world_pass.trace_field_strips("sample",picture);
     }
+    if (field_census && world_pass.draw_count)
+        field_census->trace(true,picture,world_pass.field_groups,world_pass.field_runs,begin,tail_trace::Clock::now());
     flush_world_parameters();
     return true;
 } catch (const std::exception &error) {
@@ -9686,10 +9895,23 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
     const bool trace_copies = tail_trace::includes(trace_frame);
     std::optional<SceneEncodeTime> timings;
     auto *const scene_time=trace_copies ? &timings.emplace() : nullptr;
+    std::optional<WorldFieldCensus> field_census;
+    if (trace_copies) world_pass.field_census=&field_census.emplace();
     world_pass.strip_census=WorldStripCensus::for_frame(trace_frame);
     auto *snapshot_census=trace_copies ? SnapshotCensus::for_frame(trace_frame) : nullptr;
     const auto trace_start = trace_copies ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     std::uint64_t copy_count[6]{}, copy_bytes[6]{};
+    constexpr const char *fork_event_names[]{"scene-fork-target-rebind","scene-fork-world-color","scene-fork-world-motion-depth",
+        "scene-fork-raster-color","scene-fork-raster-auxiliary","scene-fork-raster-motion-depth","scene-fork-canvas",
+        "scene-fork-rgb24","scene-fork-authored","scene-fork-dead-color"};
+    constexpr auto dead_color_event=static_cast<unsigned>(SceneForkReason::count);
+    static_assert(std::size(fork_event_names)==dead_color_event+1);
+    std::array<std::uint64_t,std::size(fork_event_names)> fork_calls{},fork_bytes{};
+    constexpr const char *fork_barrier_names[]{"scene-fork-before-encode-end","scene-fork-before-encode-boundary",
+        "scene-fork-before-reader","scene-fork-before-snapshot","scene-fork-before-raster-rgb24",
+        "scene-fork-before-raster","scene-fork-before-world","scene-fork-before-other"};
+    static_assert(std::size(fork_barrier_names)==static_cast<unsigned>(SceneForkBarrier::count));
+    std::array<std::uint64_t,std::size(fork_barrier_names)> fork_barriers{},fork_barrier_bytes{};
     constexpr const char *depth_event_names[]{"scene-authored-depth-sync","scene-authored-depth-paired",
                                               "scene-authored-depth-dead"};
     std::array<std::uint64_t,std::size(depth_event_names)> depth_calls{},depth_pixels{};
@@ -10130,6 +10352,20 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
         }
         case LOp::SceneFork: {
             close();
+            const auto [initialize,barrier]=fork_replacement(std::span(LV.ops).subspan(LV.cursor),upto,*op.g);
+            const auto pixels=std::uint64_t(op.g->w)*op.g->h;
+            if (trace_copies) {
+                const auto reason=initialize ? dead_color_event : static_cast<unsigned>(op.fork_reason);
+                ++fork_calls[reason];fork_bytes[reason]+=pixels*4;
+                if (!initialize) {
+                    const auto stop=static_cast<unsigned>(scene_fork_barrier(barrier,upto,*op.g));
+                    ++fork_barriers[stop];fork_barrier_bytes[stop]+=pixels*4;
+                }
+            }
+            if (initialize) {
+                initialize->initialize_replaced_color=true;
+                break;
+            }
             auto from = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
             auto to = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
             from.texture = op.src->color;
@@ -10138,7 +10374,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             at1HalEncoderCopyTextureToTexture(enc,&from,&to,&size);
             if (trace_copies) {
                 ++copy_count[5];
-                copy_bytes[5] += std::uint64_t(size.width) * size.height * 4;
+                copy_bytes[5] += pixels*4;
             }
             break;
         }
@@ -10206,7 +10442,8 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                 while (op_count<ordered.size() && LV.cursor<LV.ops.size()) {
                     const auto &next=LV.ops[LV.cursor];
                     if (next.kind!=LOp::Draw || next.after!=op.after || next.g!=op.g ||
-                        next.clear || next.clear_color || next.clear_depth || next.motion_seed || next.motion_reset_color || next.motion_reset_z ||
+                        next.clear || next.clear_color || next.clear_depth || next.initialize_replaced_color ||
+                        next.motion_seed || next.motion_reset_color || next.motion_reset_z ||
                         !ordinary(next) || next.storage_depth!=op.storage_depth ||
                         !same_planes(next.surface_layout,op.surface_layout) || run_count>=max_group_ops || next.run_count>max_group_ops-run_count)
                         break;
@@ -10346,7 +10583,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                 attachment.loadOp = op.clear ? At1HalLoadOp_Clear : At1HalLoadOp_Load;
                 attachment.storeOp = At1HalStoreOp_Store;
             }
-            if (op.clear_color) colors[0].loadOp=At1HalLoadOp_Clear; // exact Z still loads normally
+            if (op.clear_color || op.initialize_replaced_color) colors[0].loadOp=At1HalLoadOp_Clear;
             if (op.clear_depth) colors[1].loadOp=At1HalLoadOp_Clear;
             At1HalRenderPassDepthStencilAttachment depth = AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
             depth.view = g.depth_view;
@@ -10546,11 +10783,17 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
     // and ends any pass still open at the end of the source command stream.
     if (trace_copies) {
         const auto end=tail_trace::Clock::now();
+        if (world_pass.draw_count)
+            field_census->trace(false,trace_frame,world_pass.field_groups,world_pass.field_runs,trace_start,end);
         scene_time->report(trace_frame);
         constexpr const char *names[]{"scene-source-copy","scene-destination-copy","scene-exact-z-copy",
                                       "scene-masked-import-copy","scene-authored-z-copy","scene-fork-copy"};
         for (unsigned i=0;i<std::size(names);++i)
             if (copy_count[i]) tail_trace::event(names[i],trace_frame,copy_count[i],copy_bytes[i],trace_start,end);
+        for (unsigned i=0;i<fork_calls.size();++i)
+            if (fork_calls[i]) tail_trace::event(fork_event_names[i],trace_frame,fork_calls[i],fork_bytes[i],trace_start,end);
+        for (unsigned i=0;i<fork_barriers.size();++i)
+            if (fork_barriers[i]) tail_trace::event(fork_barrier_names[i],trace_frame,fork_barriers[i],fork_barrier_bytes[i],trace_start,end);
         for (unsigned i=0;i<depth_calls.size();++i)
             if (depth_calls[i]) tail_trace::event(depth_event_names[i],trace_frame,depth_calls[i],depth_pixels[i],trace_start,end);
         if (render_passes)
