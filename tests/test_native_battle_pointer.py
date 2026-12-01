@@ -8,11 +8,11 @@ import shutil
 import subprocess
 import sys
 import unittest
+from retail_test_inputs import private_path
 
 PROJECT = Path(__file__).resolve().parents[1]
 RUNTIME = PROJECT / 'upstream/runtime'
-PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT','/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
-GENERATED = Path(os.environ.get('AT1_WIDE_GENERATED',os.environ.get('AT1_GENERATED',PRIVATE/'generated/retail-2f0a3fe2-text-ascii')))
+GENERATED = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_WIDE_GENERATED', 'AT1_GENERATED')
 
 HARNESS = r'''
 #include "at1_battle_pointer.hpp"
@@ -196,10 +196,10 @@ class BattleTests(unittest.TestCase):
         if not cls.cxx: raise unittest.SkipTest('existing C++20 compiler unavailable')
         sys.path.insert(0,str(PROJECT/'tools'))
         import instrument_battle_pointer_units as instrumenter
-        cls.ins=instrumenter;cls.elf=Path(os.environ.get('AT1_ELF',PRIVATE/'retail-files/SLPS_256.04'))
+        cls.ins=instrumenter;cls.elf=private_path('retail-files/SLPS_256.04', 'AT1_ELF')
 
     def test_transformed_native_chain(self):
-        if not self.elf.exists() or not GENERATED.exists():
+        if self.elf is None or GENERATED is None or not self.elf.is_file() or not GENERATED.is_dir():
             self.skipTest('private exact retail unavailable: NOT game/native PASS')
         self.ins.elf_binding(self.elf)
         src={n:(GENERATED/n).read_text() for n in self.ins.UNIT_SHA256}
@@ -270,7 +270,8 @@ void unit_0037(Cpu &c,unsigned e,unsigned){if(e!=180)throw std::runtime_error("s
         print(self.run_checked([binary,self.elf]),end='')
 
     def test_instrumentation(self):
-        if not self.elf.exists() or not GENERATED.exists():self.skipTest('private exact retail unavailable')
+        if self.elf is None or GENERATED is None or not self.elf.is_file() or not GENERATED.is_dir():
+            self.skipTest('private exact retail unavailable')
         for name in self.ins.UNIT_SHA256:
             for folder in [GENERATED]:
                 raw=(folder/name).read_text();text=self.ins.transform_unit(name,raw)

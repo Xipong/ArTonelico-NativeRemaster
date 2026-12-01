@@ -12,14 +12,14 @@ import struct
 import subprocess
 import sys
 import unittest
+from retail_test_inputs import private_path
 
 PROJECT = Path(__file__).resolve().parents[2]
 RUNTIME = PROJECT/'upstream/runtime'
 sys.path.insert(0, str(PROJECT/'tools'))
 import instrument_dialogue_pointer_units as hooks
-PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
-GENERATED = PRIVATE/'generated/retail-2f0a3fe2-text-ascii'
-ELF = PRIVATE/'retail-files/SLPS_256.04'
+GENERATED = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_WIDE_GENERATED', 'AT1_GENERATED')
+ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
 
 HARNESS = r'''
 #include "at1_dialogue_pointer.hpp"
@@ -365,7 +365,7 @@ class DialogueTests(unittest.TestCase):
             raise RuntimeError('run through agent-storage; AGENT_OUT_DIR required')
         cls.out=Path(os.environ['AGENT_OUT_DIR'])
         cls.cxx=os.environ.get('CXX') or shutil.which('clang++') or shutil.which('g++')
-        if not cls.cxx or not ELF.is_file() or not GENERATED.is_dir():
+        if not cls.cxx or ELF is None or GENERATED is None or not ELF.is_file() or not GENERATED.is_dir():
             raise unittest.SkipTest('private exact-retail ELF/AOT or existing C++20 compiler unavailable')
         cls.data=ELF.read_bytes()
         if hashlib.sha256(cls.data).hexdigest()!=hooks.ELF_SHA256:
