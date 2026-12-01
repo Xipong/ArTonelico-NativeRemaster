@@ -17,13 +17,13 @@ import tempfile
 import unittest
 
 PROJECT = Path(__file__).resolve().parents[2]
-WORKSPACE = next((parent for parent in PROJECT.parents if (parent / 'scripts/agent-python').is_file()),
-                 PROJECT.parents[1])
-PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', WORKSPACE / 'builds/ArTonelicoNative/private'))
-ELF = Path(os.environ.get('AT1_ELF', PRIVATE / 'retail-files/SLPS_256.04'))
-RAW = Path(os.environ['AT1_RAW_GENERATED']) if 'AT1_RAW_GENERATED' in os.environ else None
-GENERATED = Path(os.environ['AT1_GENERATED']) if 'AT1_GENERATED' in os.environ else None
-LEGACY_RAW = PRIVATE / 'generated/retail-2f0a3fe2-text-ascii'
+sys.path.insert(0, str(PROJECT / 'tests'))
+from retail_test_inputs import private_path
+
+ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
+RAW = Path(os.environ['AT1_RAW_GENERATED']).expanduser() if os.environ.get('AT1_RAW_GENERATED') else None
+GENERATED = Path(os.environ['AT1_GENERATED']).expanduser() if os.environ.get('AT1_GENERATED') else None
+RETAIL_RAW = private_path('generated/retail-2f0a3fe2-text-ascii')
 ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 
 SPANS = {
@@ -46,7 +46,7 @@ SPANS = {
 def caption_inputs(instrument):
     owner = GENERATED / instrument.ATTACK_CAPTION_UNIT if GENERATED else None
     composed = GENERATED if owner and owner.is_file() and instrument.ATTACK_CAPTION_HOOK in owner.read_text() else None
-    raw = RAW or (GENERATED if not composed else None) or LEGACY_RAW
+    raw = RAW or (GENERATED if not composed else None) or RETAIL_RAW
     return composed, raw
 
 
@@ -119,12 +119,12 @@ class AttackCaption(unittest.TestCase):
         sys.path.insert(0, tools)
         self.addCleanup(sys.path.remove, tools)
 
-    @unittest.skipUnless(ELF.is_file(), 'requires retail ELF and raw AOT fixture')
+    @unittest.skipUnless(ELF is not None and ELF.is_file(), 'requires retail ELF and raw AOT fixture')
     def test_changed_original_caption_producers_are_refused(self):
         instrument = importlib.import_module('instrument_ui_text_units')
         _, raw = caption_inputs(instrument)
-        owner = raw / instrument.ATTACK_CAPTION_UNIT
-        if not owner.is_file():
+        owner = raw / instrument.ATTACK_CAPTION_UNIT if raw else None
+        if owner is None or not owner.is_file():
             self.skipTest('requires raw AOT fixture')
         image = instrument.active_profile().validate(ELF.read_bytes())
         stock = owner.read_text()
@@ -137,14 +137,15 @@ class AttackCaption(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'AOT|duplicate'):
                 instrument.instrument_attack_caption(drift, image)
 
-    @unittest.skipUnless(shutil.which('clang++') and ELF.is_file() and GENERATED,
+    @unittest.skipUnless(shutil.which('clang++') and ELF is not None and ELF.is_file() and GENERATED,
                          'requires clang++, retail ELF and raw or post-UI AT1_GENERATED')
     def test_retail_caption_producer_and_consumer(self):
         assert GENERATED is not None
         instrument = importlib.import_module('instrument_ui_text_units')
         composed, raw = caption_inputs(instrument)
         self.assertEqual(hashlib.sha256(ELF.read_bytes()).hexdigest(), ELF_SHA256)
-        self.assertTrue((raw/'units.hpp').is_file(), 'missing raw AOT consumer inputs')
+        if raw is None or not (raw/'units.hpp').is_file():
+            self.skipTest('requires raw AOT consumer inputs')
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
             if composed is None:
