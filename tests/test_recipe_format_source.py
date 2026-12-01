@@ -219,7 +219,7 @@ def main():
     pieces.append('}\n')
     selected_names = {}
     selected_rows = []
-    for src in recipe.parent.glob('ui-items-*.json'):
+    for src in RECIPE.parent.glob('ui-items-*.json'):
         for row in json.loads(src.read_text())['records']:
             a = int(row['offset_hex'], 16) + 0xff000
             if a in (0x9bde70, 0x9be878, 0x9bfb40):
