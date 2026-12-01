@@ -53,6 +53,14 @@ void depth_domain() {
     verify(read(encoder,target.color,target.depth),"source canonical depth");
 
     auto next=frame;next.picture=2;next.identity=std::make_shared<const unsigned>(0);
+    // Move the occluded object through the real source receiver. This is a
+    // genuine interior pose even though its visible result stays behind the
+    // fractional prefix; merely changing picture IDs would be stationary.
+    recipes[0].source.frame=2;recipes[0].source.model[3][0]=4;
+    const auto moved=queue(recipes[0]);
+    const OrderedSceneFrame::WorldKey moved_key{recipes[0].source.lifetime,recipes[0].source.instance};
+    next.world_nodes.at(moved_key)=moved;next.actions[0]=moved;
+    submit(encode(false));
     auto output_storage=make_gen(width,height,width,height);
     const auto output=::at1::wgpu_scene::HeldSceneTarget::retain({0x504344,width,height},0x504344,
         output_storage->color,output_storage->depth,0xffffffu);

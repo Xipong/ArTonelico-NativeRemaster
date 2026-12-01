@@ -62,6 +62,7 @@ void clear(At1HalEncoder encoder,live::Gen &target,unsigned color=background) {
     auto pass=at1HalEncoderBeginRenderPass(encoder,&desc);
     need(pass,"clear PC material target");
     at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);
+    target.depth_owner->native_clear();
 }
 Pixels read(At1HalEncoder encoder,At1HalTexture color,At1HalTexture depth,unsigned w=width,unsigned h=height) {
     const auto bytes=std::uint64_t(w)*h*4;
