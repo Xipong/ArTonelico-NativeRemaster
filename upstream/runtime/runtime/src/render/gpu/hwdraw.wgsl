@@ -655,13 +655,6 @@ fn vs_world(v: WorldIndex,@builtin(instance_index) instance: u32,@builtin(vertex
 }
 
 @vertex
-fn vs_world_field(v: WorldIndex,@builtin(instance_index) shape: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
-    var out=world_vertex_output(v,0u,vertex_index);
-    out.field_index=shape;
-    return out;
-}
-
-@vertex
 fn vs_field(v: VIn, @builtin(instance_index) shape: u32) -> VOut {
     var o=vertex(v,0.5);
     o.field_index=shape;
@@ -1733,23 +1726,9 @@ fn fs_depth(raw: VOut) -> DepthOut {
 
 // One disjoint segment per *primitive*, allowing its samples to be captured
 // with the normal raster coverage/interpolation without fragment ordering or
-// atomics. A tag in the second word owns presence for this batch.
+// atomics. A validity bit in the cleared second word owns presence.
 @group(1) @binding(0) var<storage,read> field_meta: array<vec4u>;
 @group(1) @binding(1) var<storage,read_write> field_samples: array<vec2u>;
-
-// The same arena as field_samples, written as pairs of samples. A new
-// tagged encoder or a wrapped tag must invalidate all lanes.
-@group(0) @binding(12) var<storage,read_write> field_clear_blocks: array<vec4u>;
-
-@compute @workgroup_size(128)
-fn cs_world_field_clear(@builtin(global_invocation_id) id: vec3u) {
-    if (id.x<arrayLength(&field_clear_blocks)) { field_clear_blocks[id.x]=vec4u(0u); }
-}
-
-fn field_tag() -> u32 {
-    // Ordinary field metadata leaves this header word clear.
-    return max(field_meta[0].y,1u);
-}
 
 fn field_address(shape: u32, at: vec2u) -> u32 {
     let r=field_meta[2u+2u*shape];
@@ -1768,8 +1747,8 @@ fn fs_field_capture(in: VOut) -> @location(0) vec4f {
         let b=(in.si & ~VERTEX_SETUP_FLAGS)*STRIDE;
         let c=vec4u(shade_source(in,b,dsx,dsy));
         let packed=c.r|(c.g<<8u)|(c.b<<16u)|(c.a<<24u);
-        // 16-bit Z, 8-bit validity tag, 8-bit AREF.
-        let depth_and_gate=source_depth(in)|(field_tag()<<16u)|((setups[b+8u]&255u)<<24u);
+        // 16-bit Z, validity bit, 8-bit AREF.
+        let depth_and_gate=source_depth(in)|65536u|((setups[b+8u]&255u)<<24u);
         field_samples[at]=vec2u(packed,depth_and_gate);
     }
     return vec4f(0.0); // color write mask is zero
@@ -1800,13 +1779,12 @@ fn field_resolve(pos: vec4f, color_work: bool) -> FieldResolved {
     var out: FieldResolved;
     out.z=textureLoad(dst_depth,p,0).r&0xffffu;
     if (color_work) { out.rgb=vec3i(round(textureLoad(dst_tex,p,0).rgb*255.0)); }
-    let tag=field_tag();
     for (var i=0u; i<field_meta[0].x; i++) {
         let addr=field_address(i,vec2u(p));
         if (addr==0xffffffffu) { continue; }
         let s=field_samples[addr];
         let z=s.y&0xffffu;
-        if (((s.y>>16u)&255u)!=tag || z<out.z) { continue; }
+        if ((s.y&65536u)==0u || z<out.z) { continue; }
         let alpha=i32(s.x>>24u);
         if (color_work && alpha!=0) {
             out.rgb=field_blend(out.rgb,s.x);
@@ -1839,65 +1817,25 @@ fn fs_field_depth(@builtin(position) pos: vec4f) -> DepthOut {
 @group(0) @binding(10) var field_live_depth: texture_2d<u32>;
 @group(0) @binding(11) var<storage,read_write> field_results: array<vec2u>;
 
-fn field_extra_bounds() -> vec4u {
-    return vec4u(field_meta[3].yzw,field_meta[0].z);
-}
-
-fn field_result_index(at: vec2u,zone: u32) -> u32 {
-    let first=field_meta[1];
-    if (zone==0u) {
-        let p=at-first.xy;
-        if (any(p>=first.zw)) { return 0xffffffffu; }
-        return p.y*first.z+p.x;
-    }
-    let extra=field_extra_bounds();
-    let p=at-extra.xy;
-    // An overlap is already folded by the first zone. Its invocation
-    // reads every slot, including geometry gathered for the second.
-    if (any(p>=extra.zw) || all(at-first.xy<first.zw)) { return 0xffffffffu; }
-    return first.z*first.w+p.y*extra.z+p.x;
-}
-
 @compute @workgroup_size(8,8)
 fn cs_field_resolve(@builtin(global_invocation_id) id: vec3u) {
-    let first=field_meta[1];
-    var bounds=first;
-    var base=0u;
-    if (id.z!=0u) {
-        bounds=field_extra_bounds();
-        base=first.z*first.w;
-    }
+    let bounds=field_meta[1];
     if (any(id.xy>=bounds.zw)) { return; }
     let at=bounds.xy+id.xy;
-    if (id.z!=0u && all(at-first.xy<first.zw)) { return; }
-    let result_index=base+id.y*bounds.z+id.x;
+    let result_index=id.y*bounds.z+id.x;
     var rgb=vec3i(0);
     var z=0u;
     var loaded_z=false;
     var color_written=false;
     var depth_written=false;
-    let tag=field_tag();
-    let split=field_meta[0].w;
-    var first_shape=0u;
-    var last_shape=field_meta[0].x;
-    if (split!=0u) {
-        if (id.z!=0u) {
-            first_shape=split;
-        } else {
-            let second=field_extra_bounds();
-            // At a shared pixel fold every shape in original order. In
-            // the exclusive parts, the other wave has no source sample.
-            if (any(at-second.xy>=second.zw)) { last_shape=split; }
-        }
-    }
-    for (var i=first_shape; i<last_shape; i++) {
+    for (var i=0u;i<field_meta[0].x;i++) {
         let addr=field_address(i,at);
         if (addr==0xffffffffu) { continue; }
         let s=field_samples[addr];
         let alpha=s.x>>24u;
         let aref=(s.y>>24u);
         // Zero changes no RGB, but passes the alpha gate at AREF=0.
-        if (((s.y>>16u)&255u)!=tag || (alpha==0u && aref!=0u)) { continue; }
+        if ((s.y&65536u)==0u || (alpha==0u && aref!=0u)) { continue; }
         if (!loaded_z) {
             loaded_z=true;
             z=textureLoad(field_live_depth,vec2i(at),0).r&0xffffu;
@@ -1919,33 +1857,29 @@ fn cs_field_resolve(@builtin(global_invocation_id) id: vec3u) {
     field_results[result_index]=vec2u(packed,select(0u,z|0x10000u,depth_written));
 }
 
-struct FieldCommit {
-    @builtin(position) position: vec4f,
-    @location(0) @interpolate(flat) zone: u32,
-}
-
 @vertex
-fn vs_field_write(@builtin(vertex_index) i: u32,@builtin(instance_index) zone: u32) -> FieldCommit {
-    return FieldCommit(field_fullscreen_vertex(i),zone);
+fn vs_field_write(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    return field_fullscreen_vertex(i);
 }
 
-fn field_result(in: FieldCommit) -> vec2u {
-    let result_index=field_result_index(vec2u(in.position.xy),in.zone);
-    if (result_index==0xffffffffu) { return vec2u(0u); }
-    return field_results[result_index];
+fn field_result(pos: vec4f) -> vec2u {
+    let bounds=field_meta[1];
+    let p=vec2u(pos.xy)-bounds.xy;
+    if (any(p>=bounds.zw)) { return vec2u(0u); }
+    return field_results[p.y*bounds.z+p.x];
 }
 
 @fragment
-fn fs_field_write_color(in: FieldCommit) -> NativeOut {
-    let packed=field_result(in).x;
+fn fs_field_write_color(@builtin(position) pos: vec4f) -> NativeOut {
+    let packed=field_result(pos).x;
     if ((packed&0x1000000u)==0u) { discard; }
     let rgb=vec3u(packed,packed>>8u,packed>>16u)&vec3u(255u);
     return NativeOut(vec4f(vec3f(rgb)/255.0,0.0),0u);
 }
 
 @fragment
-fn fs_field_write_depth(in: FieldCommit) -> DepthOut {
-    let packed=field_result(in).y;
+fn fs_field_write_depth(@builtin(position) pos: vec4f) -> DepthOut {
+    let packed=field_result(pos).y;
     if (packed==0u) { discard; }
     let z=packed&0xffffu;
     return DepthOut(vec4f(0.0),z,sample_depth(z));

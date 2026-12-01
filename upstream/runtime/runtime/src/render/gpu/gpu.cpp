@@ -2576,7 +2576,6 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
     const auto source = tail_trace::source_frame;
     if (EncodeFrontierTrace::admit(source)) frontier.emplace(source,g_serial);
     auto *const trace = frontier ? &*frontier : nullptr;
-    hw::WorldFieldDomain field_domain;
     if (!post_blit) write_blit();  // first, as present() did before
     if (!post_writes) {
         upload_data();
@@ -2613,7 +2612,7 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
     const auto scene_begin=trace ? EncodeFrontierTrace::Clock::now() : EncodeFrontierTrace::Clock::time_point{};
     if(measure)at1HalEncoderWriteTimestamp(enc,g_queries,0);
     if(card_work) {
-        auto pass=hw::scene_encode(enc,~0u,nullptr,g_group,&field_domain);
+        auto pass=hw::scene_encode(enc,~0u,nullptr,g_group);
         if(pass) {at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
     }
     if(measure) {
