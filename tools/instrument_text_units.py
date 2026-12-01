@@ -114,25 +114,20 @@ def instrument(folder, output, elf, binding):
     files = {n: (folder/n).read_bytes() for n in binding['files']}
     if {n: sha(data) for n, data in files.items()} != binding['files']:
         raise ValueError('generated input changed during bound copy')
+    texts = {name: data.decode('utf-8') for name, data in files.items() if name.endswith('.cpp')}
+    if any('at1_text::observe' in text or 'at1_text_overlay.hpp' in text for text in texts.values()):
+        raise ValueError('input already instrumented')
     targets = {}
     for pc, (first, _) in HOOKS.items():
         label = f'L_{pc:08X}:'
-        hits = []
-        for name, data in files.items():
-            if not name.endswith('.cpp'):
-                continue
-            text = data.decode('utf-8', errors='strict')
-            if 'at1_text::observe' in text or 'at1_text_overlay.hpp' in text:
-                raise ValueError('input already instrumented')
-            matches = list(re.finditer(r'^'+re.escape(label)+r'\n', text, re.M))
-            hits.extend((name, m) for m in matches)
+        hits = [(name, match) for name, text in texts.items() if label in text
+                for match in re.finditer(r'^' + re.escape(label) + r'\n', text, re.M)]
         if len(hits) != 1:
             raise ValueError('missing/duplicate hook label: '+label)
         name, m = hits[0]
         if not re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', name):
             raise ValueError('unknown hook label owner: '+name)
-        text = files[name].decode('utf-8')
-        after = text[m.end():]
+        after = texts[name][m.end():]
         # Optional original void probe stays after our guard; never considered a skip.
         after = re.sub(r'^    probe\(c, 0x'+f'{pc:08X}'+r'u\);\n', '', after, count=1)
         if not after.startswith('    '+first+'\n'):

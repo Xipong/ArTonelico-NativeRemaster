@@ -316,7 +316,7 @@ def sites(files):
 
     def region(owner, start, end):
         for label in (start, end):
-            hits = [(n, m) for n, text in texts.items()
+            hits = [(n, m) for n, text in texts.items() if label in text
                     for m in re.finditer(r'^' + re.escape(label) + r':\n', text, re.M)]
             if len(hits) != 1:
                 raise ValueError('missing/duplicate hook label: ' + label)

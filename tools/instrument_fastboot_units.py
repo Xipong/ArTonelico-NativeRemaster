@@ -114,7 +114,7 @@ def sites(files):
         raise ValueError('input already fastboot-instrumented')
 
     def label_at(label, owner):
-        hits = [(n, m.end()) for n, text in texts.items()
+        hits = [(n, m.end()) for n, text in texts.items() if label in text
                 for m in re.finditer(r'^' + re.escape(label) + r':\n', text, re.M)]
         if len(hits) != 1:
             raise ValueError('missing/duplicate hook label: ' + label)
@@ -135,7 +135,8 @@ def sites(files):
     body = texts[OWNER][begin:end]
     if end < begin or re.search(r'^L_[0-9A-F]+:', body, re.M):
         raise ValueError('unknown Start basic-block boundaries')
-    if re.search(r'^L_0014CF00:', '\n'.join(texts.values()), re.M):
+    if any('L_0014CF00:' in text and re.search(r'^L_0014CF00:', text, re.M)
+           for text in texts.values()):
         raise ValueError('Start branch must remain inline, not a separate label')
     if body.count(ANDI + BRANCH) != 1 or sum(t.count(ANDI + BRANCH) for t in texts.values()) != 1:
         raise ValueError('unknown/duplicate inline ANDI/branch/delay/budget witness')
