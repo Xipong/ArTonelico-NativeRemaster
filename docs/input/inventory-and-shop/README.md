@@ -101,3 +101,24 @@ and a two-ring branch. The CPU test executes these stock predicates. This
 does not establish that the school node remains accessible in PLAYER;
 investigate world-node selection or state on a reproduction before
 rewriting either prerequisite.
+
+## Tenba laboratory: scripted return onto solid terrain
+
+EVD 81 can run in field 261 (`D005_002_11`) with Misha present
+and neither event 373 nor event 252 completed. Unlike the independent Hotaru entrance
+denial in field 3 (`Q03`), this scene explicitly transfers the party. Its
+keep-position command at EVD offset `0x674` loads field 260 (`D005_002_10`)
+and retains Lyner's X/Z. Running the original command and placement against
+the retail loader's decoded grids places samples from the trigger, including
+(13.5, 42.5), on a solid destination cell. The normal reverse doorway from
+261 to 260 lands at (18, 38), which has a flat walkable surface.
+
+After the destination grid loads, the port changes only the placement
+arguments for this exact scripted command, and only if the carried position
+is a single full solid cell and the authored doorway landing is a single
+flat walkable cell. The original transition, event restrictions, dialogue,
+orientation and completion still run. The AOT regression drives the real
+placement entry with the corresponding cell records and checks unrelated
+callers, changed commands and valid carried positions. The full scene has not
+been played in PLAYER; this does not establish that the separate report from
+the start of Phase 3 is the same defect.

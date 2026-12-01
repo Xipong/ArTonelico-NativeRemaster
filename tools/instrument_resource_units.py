@@ -288,6 +288,32 @@ def instrument_story_event_order(source):
     return '#include "at1_field_progression.hpp"\n' + source
 
 
+TENBA_RETURN_OWNER = 'unit_0026.cpp'
+TENBA_RETURN_LABEL = 'L_0019B548:\n'
+
+
+def validate_tenba_return(files, image):
+    # The original EVD 81 warp preserves its source cell. Bind the field
+    # interpreter, the stock placement and the authored reverse doorway.
+    spans = (
+        ('unit_0024.cpp', 0x1934b0, 0x193578, '1e2c26e12d5a8f01cfed58727dcbb22ea6dc8e58a8904a2421fe4f32bde0247f'),
+        (TENBA_RETURN_OWNER, 0x19b518, 0x19b5c8, 'b1b2788ab8d3f7d740f58debb0507227e5d626657e20fe6d16fc004b9087f8ba'),
+    )
+    if (image.u32(0xa0a32c + 4*0x92) != 0x1934b0 or image.u32(0x83ad44) != 0x80d610
+            or image.u32(0x80d63c) != 0x7f46d0
+            or image.read(0x7f46d0, 24) != bytes.fromhex('040100000000904100001842000000000400000000000000')
+            or any(sha(block(files[name].decode(), lo, hi).encode()) != pin
+                   for name, lo, hi, pin in spans)
+            or files[TENBA_RETURN_OWNER].count(TENBA_RETURN_LABEL.encode()) != 1):
+        raise ValueError('retail Tenba return placement ownership drift')
+
+
+def instrument_tenba_return(data):
+    marker = TENBA_RETURN_LABEL.encode()
+    return b'#include "at1_field_progression.hpp"\n' + data.replace(
+        marker, marker + b'    ps2::at1_field_progression::repair_tenba_return(c);\n', 1)
+
+
 def validate(files, elf):
     if profiles.load_profile()!=PROFILE:
         raise ValueError('resource profile changed; reload instrumenter')
@@ -303,6 +329,7 @@ def validate(files, elf):
     validate_item_effects(files, image)
     validate_event_vm(files, image)
     validate_story_event_order(files, image)
+    validate_tenba_return(files, image)
     field_pickup = field_pickup_owner(files, image)
     event_source = files['unit_0025.cpp'].decode()
     for lo, hi, digest in (
@@ -517,6 +544,7 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
         transformed[owner]=model_resource.instrument(transformed[owner].decode(),owner).encode()
     for name in ITEM_EFFECT_HOOKS:
         transformed[name] = instrument_item_effects(transformed[name].decode(), name).encode()
+    transformed[TENBA_RETURN_OWNER] = instrument_tenba_return(transformed[TENBA_RETURN_OWNER])
     pickup = actual['field_pickup_owner']
     transformed[pickup] = instrument_field_pickup(transformed[pickup])
     receipt=dict(format='at1-resource-aot-output-v1',input=actual,
@@ -530,6 +558,7 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
                f"{LOADER['loader_start']:08X}":'handled pre-prologue or unchanged original fallthrough',
                f"{LOADER['continuation']:08X}":'actual guest allocator completion -> original epilogue '+f"{LOADER['epilogue']:08X}",
                '001970B8':'defer the Ocarina handoff and second install until their original predecessors',
+               '0019B548':'use the authored Tenba return only for the blocked EVD 81 landing',
                '001963FC':'first installation lesson is not displaced by pending follow-up dialogue',
                '001BE81C':'defer the memorial stone action until its original field event completes',
                '00195D4C':'named PC event file size for the original campaign allocator',

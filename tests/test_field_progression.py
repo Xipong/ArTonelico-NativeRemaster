@@ -250,3 +250,90 @@ int main(int argc, char **argv) {
                     '-mavx2', '-I'+str(ROOT/'native'), '-I'+str(ROOT/'upstream/runtime/runtime/include'),
                     str(source), '-o', str(binary)], check=True, timeout=60)
     subprocess.run([str(binary), str(elf)], check=True, timeout=10)
+
+
+def test_tenba_scripted_return_keeps_only_valid_landing(raw_aot, tmp_path):
+    import re
+    sys.path.insert(0, str(ROOT / 'tools'))
+    import instrument_resource_units as hooks
+    from game_source_bindings import ElfImage
+
+    elf = Path(os.environ['AT1_ELF'])
+    files = {path.name: path.read_bytes() for path in raw_aot.glob('unit_*.cpp')}
+    hooks.validate_tenba_return(files, ElfImage(elf.read_bytes()))
+    prefix = (ROOT / 'tests/items_pointer_fixture.cpp').read_text().split('constexpr unsigned R=')[0]
+    cpp = '#include "at1_field_progression.hpp"\n' + prefix + r"""
+constexpr unsigned grid = 0xd088a0, cells = 0x1900000, records = 0x1910000;
+unsigned destination, wrong_map;
+std::array<float, 3> placed;
+void load_map(Cpu& c, unsigned) {
+    destination = c.r[5].w[0]; // Host I/O boundary: install completed destination grid.
+    st16(grid, wrong_map ? wrong_map : destination);
+    c.pc = 0x19b548;
+}
+void place_actor(Cpu& c, unsigned) {
+    check(c.r[4].w[0] == 0xd0ad50, "original player actor");
+    placed = {std::bit_cast<float>(c.f[12]), std::bit_cast<float>(c.f[13]), std::bit_cast<float>(c.f[14])};
+    c.pc = 0x19b584;
+}
+void camera(Cpu& c, unsigned) { c.pc = 0x19b5b0; }
+void reset_actor(Cpu&, unsigned) { throw std::runtime_error("unexpected actor reset"); }
+"""
+    targets = {0x19e920: 'load_map', 0x1b6d94: 'place_actor', 0x19a28c: 'camera',
+               0x1af234: 'reset_actor'}
+    source = files[hooks.TENBA_RETURN_OWNER]
+    for name, code in (('retail', source), ('candidate', hooks.instrument_tenba_return(source))):
+        body = hooks.block(code.decode(), 0x19b518, 0x19b5c8)
+        body, replacements = re.subn(
+            r'unit_[0-9A-F]+\(c, \d+u, depth \+ 1u\)(?=; else \{ c.pc = 0x([0-9A-F]+)u)',
+            lambda m: f'{targets[int(m[1], 16)]}(c, depth + 1u)', body)
+        assert replacements == 4
+        cpp += f'void {name}(Cpu& c, unsigned depth) {{\n' + body + '}\n'
+
+    cpp += r"""
+int main(int argc, char **argv) {
+    check(argc == 2, "ELF path");
+    std::ifstream file(argv[1],std::ios::binary);
+    std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
+    check(elf.size()==9974324, "ELF size");
+    std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
+    constexpr unsigned stream=0x1100000, index=277, stack=0x1800000;
+    constexpr unsigned evd_words[]={0x7ffff0b3,8,0x7ffff0a7,0x7ffff092,260,0x7ffff084,185,385,0};
+    for (unsigned i=0;i<9;++i) st32(stream+4*(index-3+i),evd_words[i]);
+    // The exact cell geometry decoded by the retail loader for a witness
+    // inside the EVD 81 trigger and the regular doorway return.
+    st8(grid+2,48); st8(grid+3,64); st32(grid+12,cells);
+    constexpr unsigned bad=cells+8*(42*48+13), good=cells+8*(38*48+18);
+    st8(bad,1); st32(bad+4,records); st8(records,64);
+    st8(good,1); st32(good+4,records+3);
+    const auto attempt=[&](auto fn,unsigned caller=0x193570) {
+        Cpu c{}; c.r[29].w[0]=stack;c.r[31].w[0]=caller;c.r[19].w[0]=stream;
+        c.r[20].w[0]=index;c.r[4].w[0]=260;c.budget=1000;
+        c.f[12]=std::bit_cast<unsigned>(13.5f); c.f[13]=std::bit_cast<unsigned>(42.5f);
+        c.f[14]=std::bit_cast<unsigned>(0.f);
+        fn(c,0);
+        check(destination==260 && c.pc==caller && c.r[29].w[0]==stack,"unchanged map and return");
+        return placed;
+    };
+    const std::array<float,3> carried{13.5f,42.5f,0}, saved{18.f,38.f,0};
+    check(attempt(retail)==carried,"stock blindly carries blocked cell coordinates");
+    check(attempt(candidate)==saved,"candidate uses the original reverse-doorway coordinates");
+    check(attempt(candidate,0x19349c)==carried,"the other warp caller is not this EVD");
+    st32(stream+4*index,0x7ffff093);
+    check(attempt(candidate)==carried,"other commands are not repaired");
+    st32(stream+4*index,0x7ffff092);
+    wrong_map=261;
+    check(attempt(candidate)==carried,"do not act on a non-destination grid");
+    wrong_map=0;
+    st8(good,2);
+    check(attempt(candidate)==carried,"do not use an ambiguous return cell");
+    st8(good,1); st8(records,0);
+    check(attempt(candidate)==carried,"valid carried positions remain unchanged");
+}
+"""
+    source, binary = tmp_path / 'tenba.cpp', tmp_path / 'tenba'
+    source.write_text(cpp)
+    subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O2', '-Wno-attributes',
+                    '-mavx2', '-I'+str(ROOT/'native'), '-I'+str(ROOT/'upstream/runtime/runtime/include'),
+                    str(source), '-o', str(binary)], check=True, timeout=60)
+    subprocess.run([str(binary), str(elf)], check=True, timeout=10)

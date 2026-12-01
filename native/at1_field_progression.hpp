@@ -2,6 +2,8 @@
 
 #include "ps2/generated.hpp"
 
+#include <bit>
+
 namespace ps2::at1_field_progression {
 
 inline bool event_completed(unsigned event) {
@@ -66,6 +68,51 @@ inline bool allow_first_install_condition(Cpu &cpu) {
     cpu.r[2].d[0] = 4;       // Continue after the original two-word clause.
     cpu.pc = cpu.r[31].w[0];
     return true;
+}
+
+// EVD 81 uses a keep-position warp from the lab room to a different
+// collision grid. Validate after the destination grid has been installed but
+// before the original placement. Use the same room-to-room return as the
+// authored exit, only when carrying coordinates would land on a solid cell.
+inline void repair_tenba_return(Cpu &cpu) {
+    constexpr unsigned grid = 0xd088a0, exit = 0x7f46d0, map = 260;
+    const auto stack = cpu.r[29].d[0];
+    const auto stream = cpu.r[19].d[0];
+    constexpr unsigned command_index = 277;
+    constexpr unsigned signature[] = {
+        0x7ffff0b3, 8, 0x7ffff0a7, 0x7ffff092, map, 0x7ffff084, 185, 385, 0,
+    };
+    constexpr unsigned start = 4 * (command_index - 3);
+    if (stack < 0x100000 || stack > kRamSize - 32 || stack % 8 ||
+        ld64(static_cast<unsigned>(stack)) != 0x193570 ||
+        cpu.r[20].d[0] != command_index || stream < 0x100000 || stream % 4 ||
+        stream > kRamSize - start - sizeof(signature) || ld16(grid) != map || ld32(exit) != map)
+        return;
+    for (unsigned i = 0; i < sizeof(signature) / sizeof(*signature); ++i)
+        if (ld32(static_cast<unsigned>(stream) + start + 4*i) != signature[i]) return;
+
+    const unsigned width = ld8(grid + 2), depth = ld8(grid + 3);
+    const auto cells = ld32(grid + 12);
+    if (!width || !depth || cells < 0x100000 || cells % 4 || cells > kRamSize - 8 * width * depth)
+        return;
+    // Refuse ambiguous layers, ramps and partial cells. Both the stranded
+    // positions and the authored landing are full, single-layer cells.
+    const auto flat_cell = [=](float x, float z, unsigned category, bool at_ground) {
+        if (!(x >= 0 && x < width && z >= 0 && z < depth)) return false;
+        const auto cell = cells + 8 * (static_cast<unsigned>(z) * width + static_cast<unsigned>(x));
+        if (ld8(cell) != 1) return false;
+        const auto rec = ld32(cell + 4);
+        return rec >= 0x100000 && rec <= kRamSize - 3 && ld8(rec) == (category << 5) &&
+               (!at_ground || ld8(rec + 2) == 0);
+    };
+    const auto x = std::bit_cast<float>(cpu.f[20]), z = std::bit_cast<float>(cpu.f[21]);
+    const auto return_x = ld32(exit + 4), return_z = ld32(exit + 8);
+    if (flat_cell(x, z, 2, false) &&
+        flat_cell(std::bit_cast<float>(return_x), std::bit_cast<float>(return_z), 0, true)) {
+        cpu.f[20] = return_x;
+        cpu.f[21] = return_z;
+        cpu.f[22] = ld32(exit + 12);
+    }
 }
 
 } // namespace ps2::at1_field_progression
