@@ -1036,7 +1036,8 @@ At1HalBindGroupLayout make_layout(Context &c, std::initializer_list<At1HalBindGr
 constexpr unsigned field_batch_max=16;
 constexpr std::uint64_t field_sample_bytes=32u<<20;
 using FieldMetadata=std::array<std::uint32_t,8+8*field_batch_max>;
-NativeParameterArena<std::tuple_size_v<FieldMetadata>,At1HalBufferUsage_Storage> field_params;
+// The surviving Screen field resolver reads immutable CPU metadata.
+NativeParameterArena<std::tuple_size_v<FieldMetadata>,At1HalBufferUsage_Storage,true> field_params;
 
 struct FieldMetadataBinding {
     At1HalBindGroup group{};
@@ -1506,11 +1507,14 @@ constexpr auto floor_polygon_words=sizeof(FloorPolygon)/sizeof(std::uint32_t);
 using FloorPolygonWords=std::array<std::uint32_t,floor_polygon_words>;
 NativeParameterArena<floor_polygon_words,At1HalBufferUsage_Storage,true> world_floor_polygons{"world clipped floor corners"};
 SceneBuffer world_floor_indices;
+// Only the operation words are immutable CPU data. UV values can be
+// produced by compute and must not be overwritten by a deferred upload.
+NativeParameterArena<4,At1HalBufferUsage_Uniform,true> world_uv_operations;
 void flush_world_parameters() {
     world_parameters.flush();world_models.flush();world_cameras.flush();world_floor_polygons.flush();
+    world_uv_operations.flush();
 }
 std::array<NativeParameterArena<4,At1HalBufferUsage_Storage|At1HalBufferUsage_CopySrc>,2> world_uv_values;
-NativeParameterArena<4,At1HalBufferUsage_Uniform> world_uv_operations;
 struct WorldParameters {
     NativeBufferSlice slice;
     SceneBuffer owner;
@@ -9156,6 +9160,7 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
             world_pass.indirect_dispatches,unsigned(g_gpu.world_indirect_count));
         world_pass.binding_audit.trace("sample",picture);
     }
+    field_params.flush();
     flush_world_parameters();
     return true;
 } catch (const std::exception &error) {
@@ -10236,6 +10241,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
 
     }
     if (snapshot_census && upto==~0u) snapshot_census->finish();
+    field_params.flush();
     flush_world_parameters();
     return cp;
 }
