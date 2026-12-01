@@ -3209,6 +3209,90 @@ pub unsafe extern "C" fn at1HalQueueWriteTexture(
     }
 }
 
+// This full-chain operation avoids reacquiring queue ownership and reserving
+// a staging range for every mip. Validate before recording any queue work.
+#[no_mangle]
+pub unsafe extern "C" fn at1HalQueueWriteRgba8MipChain(
+    q: At1HalQueue,
+    t: At1HalTexture,
+    mip_count: u32,
+    mips: *const At1HalRgba8MipData,
+) -> At1HalBool {
+    let device = ref_handle::<Device, _>(q);
+    let texture = clone_handle::<Texture, _>(t);
+    if texture.is_surface()
+        || !std::ptr::eq(device, texture.device.as_ref())
+        || texture.format != wgt::TextureFormat::Rgba8Unorm
+        || texture.layers() != 1
+        || texture.sample_count != 1
+        || texture.usage & At1HalTextureUsage_CopyDst == 0
+        || mip_count == 0
+        || mip_count != texture.mip_count
+        || mips.is_null()
+    {
+        fail(device, "Expected an owned, single-layer RGBA8 texture and its complete mip chain");
+        return false as At1HalBool;
+    }
+    let inputs = slice(mips, mip_count as usize);
+    let mut regions = Vec::with_capacity(inputs.len());
+    let mut total: u64 = 0;
+    for (mip, input) in inputs.iter().enumerate() {
+        let width = (texture.size.width >> mip).max(1);
+        let height = (texture.size.height >> mip).max(1);
+        let words = u64::from(width) * u64::from(height);
+        if input.pixels.is_null() || input.wordCount as u64 != words {
+            fail(device, "Invalid RGBA8 mip span");
+            return false as At1HalBool;
+        }
+        let pitch = (width * 4).next_multiple_of(256);
+        let mip_offset = total.next_multiple_of(512);
+        total = mip_offset + u64::from(pitch) * u64::from(height);
+        regions.push(hal::BufferTextureCopy {
+            buffer_layout: wgt::TexelCopyBufferLayout {
+                offset: mip_offset,
+                bytes_per_row: Some(pitch),
+                rows_per_image: Some(height),
+            },
+            texture_base: hal::TextureCopyBase {
+                mip_level: mip as u32,
+                array_layer: 0,
+                origin: wgt::Origin3d::ZERO,
+                aspect: hal::FormatAspects::COLOR,
+            },
+            size: hal::CopyExtent { width, height, depth: 1 },
+        });
+    }
+    let result = (|| {
+        let mut queue = device.state.lock();
+        let (state, page, offset) = queue.stage(device, total, 512)?;
+        for (input, region) in inputs.iter().zip(&mut regions) {
+            region.buffer_layout.offset += offset;
+            let source = input.pixels.cast::<u8>();
+            let target = page.mapping.ptr.as_ptr().add(region.buffer_layout.offset as usize);
+            let row = region.size.width as usize * 4;
+            let pitch = region.buffer_layout.bytes_per_row.unwrap() as usize;
+            let height = region.size.height as usize;
+            if row == pitch {
+                ptr::copy_nonoverlapping(source, target, row * height);
+            } else {
+                for y in 0..height {
+                    ptr::copy_nonoverlapping(source.add(y * row), target.add(y * pitch), row);
+                }
+            }
+        }
+        state.use_texture_overwrite(&texture, all_range(&texture), wgt::TextureUses::COPY_DST, true);
+        state.raw.as_mut().unwrap().copy_buffer_to_texture(page.raw.as_ref(), texture.raw(), &regions);
+        Ok(())
+    })();
+    match result {
+        Ok(()) => true as At1HalBool,
+        Err(error) => {
+            backend_error(device, error);
+            false as At1HalBool
+        }
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn at1HalQueueOnSubmittedWorkDone(
     q: At1HalQueue,
