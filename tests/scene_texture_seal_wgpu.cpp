@@ -74,7 +74,8 @@ std::vector<unsigned> seal_depth_read(std::uint64_t resource=fixture_color) {
     const auto row=(source.color.width*4+255u)&~255u,bytes=row*source.color.height;
     auto output=make_buffer(bytes,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
     const auto encoder=at1HalBeginEncoding(g_device,nullptr);
-    auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=source.integer;
+    hw::scene_export_depth(encoder,resource);
+    auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=hw::scene_read_surface(resource).integer;
     auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;to.layout={0,row,source.color.height};
     const At1HalExtent3D size{source.color.width,source.color.height,1};
     at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
@@ -217,13 +218,12 @@ void dense_scene_order() {
             at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
         };
         auto encoder=at1HalBeginEncoding(g_device,nullptr);
-        hw::WorldFieldDomain field_domain;
         if(multiple_frontiers) {
-            need(!hw::scene_encode(encoder,0,nullptr,nullptr,&field_domain),
+            need(!hw::scene_encode(encoder,0,nullptr,nullptr),
                  "first ordered frontier left a compute pass open");
-            need(!hw::scene_encode(encoder,1,nullptr,nullptr,&field_domain),
+            need(!hw::scene_encode(encoder,1,nullptr,nullptr),
                  "second ordered frontier left a compute pass open");
-            need(!hw::scene_encode(encoder,~0u,nullptr,nullptr,&field_domain),"final frontier left a compute pass open");
+            need(!hw::scene_encode(encoder,~0u,nullptr,nullptr),"final frontier left a compute pass open");
         } else {
             need(!hw::scene_encode(encoder,~0u,nullptr,nullptr),"reference scene left a compute pass open");
         }
