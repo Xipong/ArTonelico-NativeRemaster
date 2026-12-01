@@ -203,7 +203,7 @@ def test_local_copy_preserves_color_depth_and_packed_source_pixels(native_runtim
                                  'exact-blend-clipped', 'exact-blend-depth', 'pabe-materials',
                                  'native-image-formats', 'native-image-palettes',
                                  'native-image-lifetime', 'native-image-materialization', 'native-image-identity',
-                                 'native-surface-material'))
+                                 'native-surface-material','native-unclipped-images'))
 def test_public_source_memory(native_runtime, tmp_path, scale, case):
     runtime = tmp_path / 'runtime'
     runtime.mkdir(mode=0o700)

@@ -6794,7 +6794,8 @@ static unsigned scene_battle_caption(const at1::hd::Request &request,
 // but never dispatches a GS raster or marks canonical VRAM as written.
 static bool draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache &cache,
                            std::uint32_t (&record)[kPrimWords],const hse::RasterKey *hse_key,
-                           const std::uint32_t *s,const Vertex *vertices,int vertex_count) {
+                           const std::uint32_t *s,const Vertex *vertices,int vertex_count,
+                           const SpriteImageMaterial &source_image) {
     if (!g_pc_scene) return false;
     const char *refusal = nullptr;
     if (!hw::scene_unclipped_visible(s,record,0,&refusal)) {
@@ -6813,7 +6814,8 @@ static bool draw_native_unclipped(const State &st, std::uint64_t attr, const Set
         (!b.scene_only.empty() || wave_batch(b,count,~0u))) {
         const auto si=b.prims[0];
         const auto *base=b.setups.data()+si*kSetupWords;
-        if (same_strip_material(s,base) && record[24]<=s[23] &&
+        const bool same_image=si<b.images.size() ? b.images[si]==source_image : source_image==SpriteImageMaterial{};
+        if (same_image && same_strip_material(s,base) && record[24]<=s[23] &&
             wave_strip_fits(record,wave_strip_axis(record),1u<<(s[15]&255u),1u<<(s[15]>>8))) {
             auto &entry=b.scene_only.emplace_back();
             entry.before=count;
@@ -6834,6 +6836,7 @@ static bool draw_native_unclipped(const State &st, std::uint64_t attr, const Set
     // are planner metadata only; native vertex/scissor selection uses raw XY.
     b.minx=b.miny=0; b.maxx=int(b.fbw*64u)-1; b.maxy=native_video::kAt1RasterHeight-1;
     b.setups.assign(s,s+kSetupWords);
+    b.images.assign(1,source_image);
     b.mips.assign(cache.mip,cache.mip+kMipWords); b.any_mip=cache.mip[0]!=0;
     if (hd_material_tracking()) {
         const auto request=hd_request(st,attr);
@@ -6841,7 +6844,7 @@ static bool draw_native_unclipped(const State &st, std::uint64_t attr, const Set
         if (battle::active)
             b.battle_caption.push_back(scene_battle_caption(request,s,vertices,vertex_count,unsigned(st.prim&7u)));
     }
-    mark_scene_static_material(s,record,vertex_count);
+    mark_scene_static_material(s,record,vertex_count,bool(source_image.texture));
     record[0]=0; record[2]=0; record[3]=std::uint32_t(b.maxx)|(std::uint32_t(b.maxy)<<16);
     b.prims.append(record,kPrimWords);
 
@@ -7014,7 +7017,7 @@ static bool draw_impl(const State &st, const Vertex *v, int count) {
     maxx = std::min(maxx, 2047);
     maxy = std::min(maxy, 2047);
     if (minx > maxx || miny > maxy) {
-        const bool admitted=draw_native_unclipped(st,attr,cache,rec,hse_key,setup,v,count);
+        const bool admitted=draw_native_unclipped(st,attr,cache,rec,hse_key,setup,v,count,source_image);
         hse::raster_decline(hse_key,hse::RasterStage::culled);
         return admitted;
     }

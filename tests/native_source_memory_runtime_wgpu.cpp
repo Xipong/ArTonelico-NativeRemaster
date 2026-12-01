@@ -897,26 +897,37 @@ void invalid_replacement_table() {
 void upload(U address, U color, U width);
 
 void side_after_offscreen(bool wide, bool textured=false, unsigned client_w=0, unsigned client_h=0,
-                          std::optional<::at1::camera::AspectRatio> aspect={}) {
+                          std::optional<::at1::camera::AspectRatio> aspect={},bool authored=false) {
     constexpr U display_w=640, display_h=448, other_page=420;
     constexpr U background=0xff180c04, marker_l=0xff887f19, marker_r=0xff427ce1;
     constexpr U tex_left=421, tex_right=422;
+    constexpr std::uint64_t left_source=0xd700000000000001ull,right_source=left_source+1;
+    const auto uploads=g_dispatches[kUpload];
     const auto fitted=ps2::native_video::fit(client_w,client_h,aspect.value_or(
         wide ? ::at1::camera::wide_aspect : ::at1::camera::classic_aspect));
     const U physical_w=client_w ? fitted.width : display_w;
     const U physical_h=client_h ? fitted.height : wide ? 360 : 480;
     native_scene_extent(physical_w,physical_h,display_w,display_h,wide,{},false,aspect);
-    if (textured) {
+    if (authored) {
+        for(const auto &[source,color]:{std::pair{left_source,marker_l},std::pair{right_source,marker_r}}) {
+            const std::array<U,2> pixels{color,color};
+            // Both named resources deliberately share the old GS address.
+            // They are source-only images and never enter its placement map.
+            publish_image({{source,0,0},2,1,PSMCT32,tex_left*32u,64,
+                {reinterpret_cast<const std::uint8_t*>(pixels.data()),sizeof(pixels)},false});
+        }
+    } else if (textured) {
         upload(tex_left*page,marker_l,2);
         upload(tex_right*page,marker_r,2);
     }
-    const auto primitive=[](U fbp,U bw,U width,U height,U kind,U rgba,auto points,U texture=0) {
+    const auto primitive=[](U fbp,U bw,U width,U height,U kind,U rgba,auto points,U texture=0,std::uint64_t source=0) {
         State s{};
         s.prim=kind | (texture ? 0x110u : 0u); // TME | FST
         s.prmodecont=s.colclamp=1;
         auto &c=s.ctx[0];
         if (texture) c.tex0=texture*32u | (1ull<<14) | (1ull<<26) |
             (1ull<<34) | (1ull<<35); // CT32, 2x1, RGBA DECAL
+        if(source)ps2::gs::write_source_texture(6,{c.tex0,{source,0,0},{},0});
         c.frame=fbp | (std::uint64_t(bw)<<16);
         c.zbuf=1ull<<32;
         constexpr int origin_x=1728, origin_y=1824;
@@ -944,8 +955,8 @@ void side_after_offscreen(bool wide, bool textured=false, unsigned client_w=0, u
     // These custom markers are outside the old 16:9 aperture. For the
     // 0.625 chart the probes map to source X near -160 and 800, respectively.
     const int left=aspect ? -180 : -96, right=aspect ? 790 : 704;
-    primitive(0,10,640,448,3,textured?0xffffffffu:marker_l,std::array{std::array{left,40},std::array{left+32,40},std::array{left,72}},textured?tex_left:0);
-    primitive(0,10,640,448,6,textured?0xffffffffu:marker_r,std::array{std::array{right,40},std::array{right+32,72}},textured?tex_right:0);
+    primitive(0,10,640,448,3,textured?0xffffffffu:marker_l,std::array{std::array{left,40},std::array{left+32,40},std::array{left,72}},textured?tex_left:0,authored?left_source:0);
+    primitive(0,10,640,448,6,textured?0xffffffffu:marker_r,std::array{std::array{right,40},std::array{right+32,72}},textured?(authored?tex_left:tex_right):0,authored?right_source:0);
     flush();
     const auto picture=hw::scene_picture({0,10,PSMCT32,0,0,640,448,0,false,false});
     need(picture.width==physical_w && picture.height==physical_h,"display owner unavailable");
@@ -978,6 +989,7 @@ void side_after_offscreen(bool wide, bool textured=false, unsigned client_w=0, u
     check(256,wide?marker_r:background,"right sprite after offscreen target");
     check(512,background,"center must not change");
     at1HalBufferRelease(result);
+    if(authored)need(g_dispatches[kUpload]==uploads,"off-scissor native materials used a packed image upload");
 }
 
 void upload(U address, U color, U width = 2) {
@@ -2220,6 +2232,7 @@ int main(int argc, char **argv) {
         else if (name == "wide-after-offscreen") side_after_offscreen(true);
         else if (name == "classic-after-offscreen") side_after_offscreen(false);
         else if (name == "wide-textured-after-offscreen") side_after_offscreen(true,true);
+        else if (name == "native-unclipped-images") side_after_offscreen(true,true,0,0,{},true);
         else if (name == "classic-textured-after-offscreen") side_after_offscreen(false,true);
         else if (name == "fitted-16x10-after-offscreen") side_after_offscreen(true,true,768,480);
         else if (name == "wide-qhd-after-offscreen") side_after_offscreen(true,true,2560,1440);
