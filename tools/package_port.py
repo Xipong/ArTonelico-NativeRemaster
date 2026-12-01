@@ -930,9 +930,8 @@ def add_project_sources(payload: Payload, project: Path, *, exclude=()):
         notice = (re.match(r'^(?:licen[cs]e|copying|copyright|notices?)(?:[.-]|$)', path.name, re.IGNORECASE) is not None
                   and not non_source_member(name))
         if len(parts) == 1:
-            # These archive-specific documents are generated below. A source
-            # checkout may itself have come from an earlier SOURCE export.
-            if path.name.casefold() in {'source-build.md', 'notices.md'}:
+            # Distribution notices describe this archive and are generated below.
+            if path.name.casefold() == 'notices.md':
                 continue
             selected = path.suffix == '.md' or notice
         else:
@@ -1553,19 +1552,10 @@ def prepare(args):
         for name in provenance.get('texture_label_source_files', {}):
             if name.startswith('localization/'):
                 payload.file(args.project, name)
+        # Keep the maintained commands and anchors verbatim in a relocated SOURCE.
+        payload.file(args.project, 'SOURCE-BUILD.md')
         add_project_sources(payload, args.project, exclude={'config/gs-portable-source-binding.json', 'config/gs-external-source-binding.json'})
         add_source_tree(payload, args.runtime_source, runtime, 'upstream/runtime')
-        # The docs provide a direct CMake recipe for these patched trees: no .git,
-        # absolute build workspace or network source checkout is needed to compile.
-        payload.add('SOURCE-BUILD.md', ('# Standalone source build\n\nSee [Сборка из архива](docs/build/portable-package.md#сборка-из-архива).\n'
-                                       + 'Patched sources: upstream/runtime.\n' +
-                                       'No game C++, ELF, ISO, libps2game.a, .at1ru/.at1ui/.at1labels, retail asset catalog or workbook is included.\n'
-                                       'Import your own matching retail ISO or legacy AT1PAK01 offline with tools/build_component_data.py.\n'
-                                       'Regenerate game code privately from the matching boot.elf. The runtime uses only imported component data.\n'
-                                       'RU authoring requires your own disc and a separately supplied translation kit; see localization/RU_OPENING.md.\n'
-                                       '\n## Прямой HAL\n\n'
-                                       'For the Linux HAL test SDK, see the [portable validation instructions]'
-                                       '(docs/testing/portable-validation.md#постоянная-геометрия-и-контрольные-состояния).\n').encode())
         dependencies = {'compile_time_only': ['Clang/llvm-mingw', 'CMake', 'Ninja',
                                                'Python 3.10+', 'SDL2 2.32.10 devel', 'Rust 1.93+, libclang, direct wgpu-hal (Cargo.lock)'],
                         'original_game': 'matching boot.elf for code regeneration; import component data offline for runtime use',

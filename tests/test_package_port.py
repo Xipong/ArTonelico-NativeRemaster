@@ -138,6 +138,7 @@ class ExportTests(unittest.TestCase):
         self.project.mkdir()
         for name in port.READER_FILES:
             put(self.project, name, 'reader\n')
+        put(self.project, 'SOURCE-BUILD.md', (PROJECT / 'SOURCE-BUILD.md').read_bytes())
         put(self.project, 'config/launcher-defaults.ini', '[launcher]\ntextures=\nlanguage=japanese\ntext_package=\nui_text_package=\nprofile=desktop-fhd\nuser_data=user-data\n')
         for name in ['tools/package_port.py', 'tools/build_windows.py', 'tools/instrument_text_units.py',
                      'native/port_launcher.cpp']:
@@ -539,7 +540,7 @@ class ExportTests(unittest.TestCase):
                 if public != staged:
                     self.assertIn('upstream/runtime/' + staged, names)
             self.assertIn('localization/RU_OPENING.md', names)
-            self.assertIn(b'separately supplied translation kit', archive.read('SOURCE-BUILD.md'))
+            self.assertEqual(archive.read('SOURCE-BUILD.md'), (self.project / 'SOURCE-BUILD.md').read_bytes())
             self.assertFalse(any(n.startswith('upstream/gs/') for n in names))
             self.assertNotIn('localization/workbook.json', names)
             self.assertFalse(any(Path(n).suffix in port.FORBIDDEN_SUFFIXES for n in names))
