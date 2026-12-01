@@ -27,6 +27,28 @@ SDK и проверенные notices сохраняются отдельным 
 
 Это сборка runtime и проверка запуска интерфейса командной строки. Полный игровой каталог не включается; GPU/gameplay-приёмка в CI не выполняется. Готовый artifact нельзя считать полноценным PLAYER без данных и последующей упаковки.
 
+## Рабочие каталоги
+
+Из корня checkout подготовьте отдельный каталог для конкретного запуска.
+Windows builder и часть диагностических fixtures используют три явных
+переменных окружения; внешние `agent-storage` и `agent-python` не входят
+в репозиторий и не нужны для этой подготовки:
+
+```sh
+AT1_WORK=/absolute/new-at1-work
+mkdir "$AT1_WORK" "$AT1_WORK/run" "$AT1_WORK/obj" "$AT1_WORK/out"
+export AGENT_RUN_DIR="$AT1_WORK/run"
+export AGENT_OBJ_DIR="$AT1_WORK/obj"
+export AGENT_OUT_DIR="$AT1_WORK/out"
+```
+
+Выберите новое имя вне checkout; родитель каталога должен существовать.
+`run` содержит изолированные временные данные, `obj` — промежуточную
+компиляцию, `out` — результаты этого запуска. SDK и постоянный build cache
+храните отдельно. Параллельные задачи получают разные каталоги. Для
+`tests/run_portable.py` достаточно `--output`: runner сам создаёт окружение
+каждого модуля.
+
 ## Существующее окружение Windows/WSL
 
 `tools/build_windows.py` использует Linux translator и Windows llvm-mingw/CMake/Ninja через WSL interop. Передайте пути явно:
@@ -41,7 +63,7 @@ python3 tools/build_windows.py \
   --sdk-root /absolute/toolchains
 ```
 
-Драйвер ожидает новые рабочие каталоги `AGENT_RUN_DIR`, `AGENT_OUT_DIR`, `AGENT_OBJ_DIR`, подготовленные используемым storage runner. `--generated` и `--destination` не должны содержать предыдущую сборку. **Объекты компиляции при этом сохраняются автоматически** в `SDK_ROOT/at1-build-cache`, вне временных каталогов агента. Следующий запуск той же команды с новыми выходными путями использует этот кэш. Схема SDK и закреплённые версии проверяются в драйвере: llvm-mingw, Windows CMake/Ninja и SDL2. Графическая библиотека собирается из `native/hal` через Cargo с закреплённым `Cargo.lock`; нужны Rust 1.93+, Windows GNU target и libclang. Это не команда для обычного Linux-компилятора без Windows interop.
+Драйвер использует [подготовленные рабочие каталоги](#рабочие-каталоги). `--generated` и `--destination` не должны содержать предыдущую сборку. **Объекты компиляции при этом сохраняются автоматически** в `SDK_ROOT/at1-build-cache`, вне временных каталогов агента. Следующий запуск той же команды с новыми выходными путями использует этот кэш. Схема SDK и закреплённые версии проверяются в драйвере: llvm-mingw, Windows CMake/Ninja и SDL2. Графическая библиотека собирается из `native/hal` через Cargo с закреплённым `Cargo.lock`; нужны Rust 1.93+, Windows GNU target и libclang. Это не команда для обычного Linux-компилятора без Windows interop.
 
 ## Прямой HAL
 
@@ -107,7 +129,7 @@ Windows HAL использует единый `at1-hal-target/shared-v1` в SDK-
 Управление скоростью и кэшем:
 
 - Без `--jobs` используется доступное число CPU с ограничением по памяти. Явный `--jobs N` имеет приоритет; также поддержан `CMAKE_BUILD_PARALLEL_LEVEL`. Если старый скрипт передаёт `--jobs 2`, уберите этот аргумент для автоматического выбора.
-- `--cache-dir /absolute/persistent-cache` задаёт другое постоянное место. Не помещайте его внутрь `AGENT_*`, generated или destination: storage runner удаляет временные каталоги. Для компиляции с Windows-диска можно выбрать, например, `--cache-dir /mnt/c/at1-build-cache`; это переносит compiler workspace с WSL UNC-пути на NTFS. Путь WSL builder должен быть без пробелов и shell-метасимволов, как и его существующие build-пути.
+- `--cache-dir /absolute/persistent-cache` задаёт другое постоянное место. Не помещайте его внутрь `AGENT_*`, generated или destination: эти каталоги относятся к одному запуску. Для компиляции с Windows-диска можно выбрать, например, `--cache-dir /mnt/c/at1-build-cache`; это переносит compiler workspace с WSL UNC-пути на NTFS. Путь WSL builder должен быть без пробелов и shell-метасимволов, как и его существующие build-пути.
 - `--no-build-cache` отключает постоянный Ninja workspace и повторное использование перевода ELF и использует свежий каталог `AGENT_OBJ_DIR`. Явно переданные архивные `--game-cache` / `--game-cache-patch` по-прежнему имеют собственный смысл.
 - Кэш можно удалить, когда сборки остановлены: следующий запуск автоматически создаст его заново. Для обновления исходников очищать его не нужно.
 

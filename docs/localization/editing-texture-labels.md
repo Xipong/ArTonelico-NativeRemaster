@@ -8,7 +8,7 @@
 
 ## Открыть → загрузить → изменить → скачать
 
-1. Откройте `tools/texture_label_editor.html` обычным браузером через «Открыть файл» (`Ctrl+O`) или двойным щелчком. Сервер, Node, Python, установка пакетов и интернет для самого редактора не нужны. В WSL можно скопировать **только HTML** в удобную Windows-папку или открыть его через `\\wsl.localhost\<ваш-дистрибутив>\home\xipong\agent-work-main\projects\ArTonelico-NativeRemaster\tools\texture_label_editor.html`. Ничего не нужно запускать на игровом рабочем столе.
+1. Откройте `tools/texture_label_editor.html` обычным браузером через «Открыть файл» (`Ctrl+O`) или двойным щелчком. Сервер, Node, Python, установка пакетов и интернет для самого редактора не нужны. В WSL можно скопировать **только HTML** в удобную Windows-папку или открыть текущий checkout через `\\wsl.localhost\<дистрибутив>\<путь-к-checkout>\tools\texture_label_editor.html`. Ничего не нужно запускать на игровом рабочем столе.
 2. Нажмите **«Открыть JSON»** и выберите собственный `recipes.json`, а не `delivery/texture-localization.json`. Поддерживается существующая структура `assets[] → text_regions[]`; если есть `format`, он должен быть `at1-texture-authoring-recipes-v1`. Нужен UTF-8 без BOM, максимум 8 МиБ.
 3. Найдите строку по русскому тексту, японскому оригиналу, короткой форме, ID, source_subdir или авторскому примечанию. Область выбирается в списке или на карте атласа; одинаковые переводы в разных областях остаются разными записями. Справа видны неизменяемые JA, ID, rect, стиль и масштаб, а также исходные дополнительные поля.
 4. Измените **ru** — полный перевод. Для сокращённой надписи включите **render** и задайте короткую форму; без render сборщик использует ru. Настройте нужные параметры оформления. Ввод применяется в память автоматически, если вся форма корректна. Кнопка **«Отменить правки этой области»** возвращает её к загруженному файлу, не трогая другие области.
@@ -71,52 +71,38 @@ RU/render допускают LF (Enter), но не TAB, CR, C0/C1, направ�
 
 ## Сборка отдельного кандидата (без игры)
 
-См. также [контекст texture-localization](../../localization/texture-localization.md). Принятые `work-next`, `work-live` и их `delivery` не использовать как output и не переписывать. Нужны собственные source catalog/TIM2, source-key witness и выбранный авторский шрифт; редактор не поставляет оригинальные assets и не придумывает ключи.
+Нужны собственные source catalog/TIM2, source-key witness и выбранный
+авторский шрифт. Редактор не поставляет оригинальные assets и не придумывает
+ключи. Подготовьте [рабочие каталоги](../../SOURCE-BUILD.md#рабочие-каталоги),
+затем из корня checkout:
 
-Пример для существующей приватной authoring-базы сопровождающего:
-
-```bash
-W=/home/xipong/agent-work-main
-P="$W/projects/ArTonelico-NativeRemaster"
-Q="$W/builds/ArTonelicoNative/private/localization/ru-opening/texture-localization"
-BASE="$Q/work-next"
-EDITED="/полный/путь/к/recipes-edited.json"  # файл, скачанный браузером
-OUT="$Q/edited-labels-candidate"           # выберите НОВОЕ имя
-
-test -f "$EDITED" && test ! -e "$OUT" && \
-"$W/scripts/agent-storage" run --task at1-label-build -- \
-  env -u PYTHONPATH "$W/scripts/agent-python" \
-  "$P/tools/build_texture_localization.py" \
-  --source-dir "$Q" --recipes "$EDITED" \
-  --key-witness "$BASE/source-key-witness.json" \
-  --font "$BASE/Bahnschrift-Condensed700.ttf" --output "$OUT"
+```sh
+AT1_LABEL_SOURCE=/absolute/source-catalog
+AT1_LABEL_BASE=/absolute/accepted-authoring
+AT1_LABEL_EDITED=/absolute/recipes-edited.json
+AT1_LABEL_OUT=/absolute/new-edited-labels
+python tools/build_texture_localization.py \
+  --source-dir "$AT1_LABEL_SOURCE" --recipes "$AT1_LABEL_EDITED" \
+  --key-witness "$AT1_LABEL_BASE/source-key-witness.json" \
+  --font /absolute/authored-font.ttf --output "$AT1_LABEL_OUT"
 ```
 
-Этот `OUT` — намеренно сохраняемый отдельный authoring-кандидат, не disposable compiler directory. Сборка создаёт masters/proofs, `validation.json` и чистый `delivery/`. Смотрите fitting и CPU-проекции; ошибки не лечатся снижением минимума до нечитаемого шрифта или изменением rect/UV. В упаковщик передаётся только `OUT/delivery`, не весь authoring root. Повторная генерация indexed format variants и игровая проверка keys/реального draw-state — отдельные существующие этапы. JSON-редактор не обновляет runtime manifest автоматически и не включает локализацию в игру.
+Этот `AT1_LABEL_OUT` — намеренно сохраняемый отдельный authoring-кандидат, не disposable compiler directory. Сборка создаёт masters/proofs, `validation.json` и чистый `delivery/`. Смотрите fitting и CPU-проекции; ошибки не лечатся снижением минимума до нечитаемого шрифта или изменением rect/UV. В упаковщик передаётся только `AT1_LABEL_OUT/delivery`, не весь authoring root. Повторная генерация indexed format variants и игровая проверка keys/реального draw-state — отдельные существующие этапы. JSON-редактор не обновляет runtime manifest автоматически и не включает локализацию в игру.
 
 ## Узкая проверка редактора
 
 Node нужен только тестам чистой JS-логики. Реальный приватный рецепт и изолированный Chromium/Playwright — opt-in; браузер пользователя не подключается и не закрывается. Никакие зависимости тестами не устанавливаются. Если нужен уже установленный Chromium вместо кеша Playwright, задайте `AT1_TEXTURE_EDITOR_CHROMIUM=/полный/путь/к/бинарнику`.
 
-```bash
-# Только относящиеся к редактору тесты; не весь test suite проекта.
-"$W/scripts/agent-storage" run --task b -- \
-  env -u PYTHONPATH \
-  AT1_TEXTURE_EDITOR_RECIPE="$BASE/recipes.json" \
-  "$W/scripts/agent-python" -m unittest discover \
-  -s "$P/tests/ui" -p test_texture_label_editor.py -v
+```sh
+# Чистая JS-логика и синтетические данные.
+python -m unittest discover -s tests/ui -p test_texture_label_editor.py -v
 
-# Полный узкий handoff: File API → edit → download → reload → реальный builder.
-# Требуются уже установленный Playwright и его Chromium; новые пакеты не нужны.
-"$W/scripts/agent-storage" run --task b \
-  --keep out/texture-label-editor.png \
-  --keep out/editor-build/validation.json -- \
-  env -u PYTHONPATH \
-  AT1_TEXTURE_EDITOR_BROWSER=1 AT1_TEXTURE_EDITOR_BUILD=1 \
-  AT1_TEXTURE_EDITOR_RECIPE="$BASE/recipes.json" \
-  AT1_TEXTURE_EDITOR_SOURCE="$Q" \
-  "$W/scripts/agent-python" -m unittest discover \
-  -s "$P/tests/ui" -p test_texture_label_editor.py -v
+# Необязательный File API → edit → download → reload → builder.
+# Нужны подготовленные AGENT_* каталоги, Playwright и его Chromium.
+AT1_TEXTURE_EDITOR_BROWSER=1 AT1_TEXTURE_EDITOR_BUILD=1 \
+AT1_TEXTURE_EDITOR_RECIPE="$AT1_LABEL_BASE/recipes.json" \
+AT1_TEXTURE_EDITOR_SOURCE="$AT1_LABEL_SOURCE" \
+python -m unittest discover -s tests/ui -p test_texture_label_editor.py -v
 ```
 
-Проверяются отсутствие неявных defaults, rollback ошибочных правок, неизменность bindings/unknown tokens, explicit optional removal, все typography-поля, опасные числовые/текстовые значения, Native/Rodin ограничения, масштаб атласа, полузакрытые границы выбора и сохранение source rect. Browser smoke проверяет File API, выбор области кликом/клавиатурой, загрузку изображения, сетку, скачивание и буквальный вывод HTML-подобного текста. Опциональная сборка использует скачанный браузером recipe и удаляет DDS/masters вместе с owned test run; сохраняются только выбранные компактные доказательства. Это CPU/file authoring evidence, не game/GPU acceptance.
+Проверяются отсутствие неявных defaults, rollback ошибочных правок, неизменность bindings/unknown tokens, explicit optional removal, все typography-поля, опасные числовые/текстовые значения, Native/Rodin ограничения, масштаб атласа, полузакрытые границы выбора и сохранение source rect. Browser smoke проверяет File API, выбор области кликом/клавиатурой, загрузку изображения, сетку, скачивание и буквальный вывод HTML-подобного текста. Опциональная сборка использует скачанный браузером recipe и удаляет DDS/masters вместе с owned test run; результаты находятся в выбранном `AGENT_OUT_DIR`. Это CPU/file authoring evidence, не game/GPU acceptance.

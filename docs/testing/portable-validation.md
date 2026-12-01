@@ -8,7 +8,7 @@ python3 tests/run_portable.py --compiler clang++ --suite tests/input/test_pointe
 python3 tests/run_portable.py --compiler clang++ --aot --output "$results"
 ```
 
-`$results` — **новый** каталог; без `--output` runner создаст временный. `--suite` можно повторять. Используй путь модуля от корня репозитория; сокращённое имя файла допустимо, только если оно однозначно среди всех найденных suites. Нужны Python 3.12+, Git, CMake, Make, Clang с C++20 (`std::format` для использующих его тестов), `pytest Pillow numpy fonttools openpyxl`. В общем workspace используй существующий `scripts/agent-python` и `agent-storage run`; передай `--keep out/portable/summary.json`, а `--output "$AGENT_OUT_DIR/portable"` раскрывай **внутри** дочерней команды.
+`$results` — **новый** каталог; без `--output` runner создаст временный. `--suite` можно повторять. Используй путь модуля от корня репозитория; сокращённое имя файла допустимо, только если оно однозначно среди всех найденных suites. Нужны Python 3.12+, Git, CMake, Make, Clang с C++20 (`std::format` для использующих его тестов), `pytest Pillow numpy fonttools openpyxl`. Используй Python выбранного окружения. Внешние workspace-обёртки не требуются; runner создаёт изолированные каталоги сам. Для прямого запуска отдельных fixtures см. [рабочие каталоги](../../SOURCE-BUILD.md#рабочие-каталоги).
 
 ## Маршруты по области проверки
 
