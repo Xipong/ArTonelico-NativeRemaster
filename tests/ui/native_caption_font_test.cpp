@@ -113,7 +113,23 @@ void run(unsigned selected,const std::string &variant={}) {
     const auto table=std::vector<std::uint8_t>(g_ram+0x411c18,g_ram+0x411c18+400);
     const auto before=c;
     if(at1_texture_labels::draw_source(c,at1_texture_label_binding,draw)) {
-        check(draw.canvas.has_value(),"caption lost prepared native canvas");sink(*draw.canvas);
+        if (ordinary) {
+            check(draw.canvas.has_value(),"caption lost prepared native canvas");
+            sink(*draw.canvas);
+        } else {
+            check(draw.paint && !draw.canvas,"title did not retain authored sprite state");
+            check(draw.paint->bounds==std::array<unsigned,4>{(1728+53)*16,(1824+19)*16,
+                  (1728+207)*16,(1824+51)*16},"title rectangle overlaps the secondary label");
+            check(draw.paint->uv==std::array<unsigned,4>{0,0,154*64,32*64},"title ink mapping");
+            check(draw.vertices[0].rgba==tint && draw.vertices[1].rgba==tint,"title changed source tint or opacity");
+            const auto &image=caption_images.at(draw.paint->texture.image.object);
+            at1::native_ui::Canvas ink{53,19,154,32,{},4};
+            for (unsigned y=0;y<ink.height*4;++y) {
+                const auto row=image.pixels.begin()+y*image.width;
+                ink.rgba.insert(ink.rgba.end(),row,row+ink.width*4);
+            }
+            sink(std::move(ink));
+        }
     } else ++original;
     check(!std::memcmp(&before,&c,sizeof c),"native caption changed source continuation");
     check(std::equal(table.begin(),table.end(),g_ram+0x411c18),"sprite table mutated");
@@ -416,8 +432,7 @@ int main(int argc,char **argv) {
                 run(19);
                 check(submitted==2 && original==0,"repeated native source values");
                 const auto opaque=last.rgba; tint=0x40808080; run(19); tint=0x80808080;
-                check(last.rgba.size()==opaque.size(),"dense fade size");
-                for (std::size_t i=0;i<opaque.size();++i) check((last.rgba[i]>>24)==(opaque[i]>>24)/2,"dense fade alpha");
+                check(last.rgba==opaque && caption_images.size()==1,"fading title repainted its immutable image");
                 unsigned expected=0;
                 for (const auto &v:{"copy","kind0","caller","wrapper","owner","secondary","source","resident"}) {
                     run(19,v); ++expected; check(original==expected && submitted==3,"foreign parent/source replaced");
