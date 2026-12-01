@@ -1365,6 +1365,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
                 make_setup(field,field.prim,native.setup.data());make_mip(field,field.prim,native.mipmaps.data());
                 native.xy_offset={unsigned(c.xyoffset&65535u),unsigned((c.xyoffset>>32)&65535u)};
                 native.color_resource=c.native_color;native.depth_resource=c.native_depth;
+                native.width=c.native_width;native.height=c.native_height;
                 native.native_image=bind_native_image(native.setup.data(),native.mipmaps.data(),source_image);
                 native.replacement=image;native.replacement_rect={0,0,2,2};native.replacement_generation=1;
                 hw::scene_position(g_commands.size());hw::scene_world_draw(native);

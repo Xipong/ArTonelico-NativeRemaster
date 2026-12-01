@@ -72,7 +72,7 @@ Cpu seed(unsigned kind,unsigned variant,int fog,int color,bool empty,bool negati
  source_memory_revision::replace_ram(g_ram);draws.clear();calls.clear();screen_source::submit=submit;
  st32(context,kScratchpadBase+(variant==3?507*16:0));st32(context+48,variant==3?507:0);
  old_cursor=ld32(context);old_count=ld32(context+48);
- st16(sprite,index);st16(sprite+2,negative?unsigned(-7):3);st16(sprite+4,negative?unsigned(-11):5);
+ st16(sprite,index);st16(sprite+2,std::uint16_t(negative?-7:3));st16(sprite+4,std::uint16_t(negative?-11:5));
  st16(sprite+6,10);st16(sprite+8,12);st16(sprite+10,empty?0:8);st16(sprite+12,9);
  st32(descriptor,variant==1?~0u:0x240);st32(descriptor+4,variant==1?~0u:0x270);
  st16(descriptor+16,variant==2?0:variant==1?4:1);st16(descriptor+26,7);st16(descriptor+304,1);st16(descriptor+306,1);

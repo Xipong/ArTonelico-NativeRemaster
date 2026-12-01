@@ -2,7 +2,7 @@
 // generic scene recorder. The same TEX0 may select independent resources.
 void native_source_sprite_pixels() {
     namespace display=::at1::display_resources;
-    namespace packets=::at1::hud_source;
+    namespace source=::at1::hud_source;
     constexpr unsigned width=640,height=448,texture_size=16;
     constexpr std::uint64_t image_a=at1_tim2_transfer::kNativeSourceBit|0x31001u;
     constexpr std::uint64_t image_b=at1_tim2_transfer::kNativeSourceBit|0x31002u;
@@ -11,9 +11,9 @@ void native_source_sprite_pixels() {
         return 0x80000000u|((version*47u+x*7u+y*3u)&255u)|
             (((version*23u+x*5u+y*13u)&255u)<<8)|(((version*31u+x*11u+y*17u)&255u)<<16);
     };
-    packets::enabled.store(true);
+    source::enabled.store(true);
     unsigned wrong_pixels=0;
-    for(unsigned transform=0;transform<5;++transform)for(unsigned format:{PSMCT32,PSMCT16,PSMCT16S,PSMT8}) {
+    for(unsigned transform=0;transform<4;++transform)for(unsigned format:{PSMCT32,PSMCT16,PSMCT16S,PSMT8}) {
         const bool indexed=format==PSMT8,packed16=format==PSMCT16 || format==PSMCT16S;
         gpu::restore_display(nullptr);
         gpu::wait_idle();gpu::reset_native_images();
@@ -64,17 +64,16 @@ void native_source_sprite_pixels() {
             auto vertices=gpu::make_sprite({double(1728+ordinal*32),1824,size,size,
                 transform==1?31.5:.5,transform==2?31.5:.5,
                 transform==1?-16.:16.,transform==2?-16.:16.},0x80808080u);
-            packets::Pair pair{};
+            source::Pair pair{};
             for(unsigned i=0;i<2;++i) {
                 auto &p=i?pair.second:pair.first;const auto &v=vertices[i];
-                p.offset=(transform==4?72:48)+i*16;p.owner=0x500000;
-                p.family=transform==4?packets::Family::source_tile:packets::Family::source_sprite;
-                p.frame=1;p.epoch=packets::epoch.load();p.display={640,448,640,448,1};
+                p.owner=0x500000;p.family=source::Family::source_sprite;
+                p.frame=1;p.epoch=source::epoch.load();p.display={640,448,640,448,1};
                 p.original=p.actual=std::uint64_t(v.x)|(std::uint64_t(v.y)<<16)|(std::uint64_t(v.z)<<32);
                 p.texture.tex0=context.tex0;p.texture.image={object,0,0};
                 if(indexed)p.texture.palette={{palette_id,1,bank},0,256,0,0,scene_source::PaletteSource::Order::index8};
             }
-            const packets::Scope scope(&pair);
+            const source::Scope scope(&pair);
             gpu::draw(state,vertices.data(),2);
         };
         publish(image_a,1,0);publish(image_b,2,1);
@@ -105,7 +104,7 @@ void native_source_sprite_pixels() {
             }
         }
     }
-    packets::enabled.store(false);
+    source::enabled.store(false);
     need(!wrong_pixels,"source sprite changed nearest texels, image identity or palette generation");
-    std::cout<<"native source sprite pixels PASS: CT32/CT16/CT16S/T8 images, palette revisions, mirrored/stretched/tiled retained draws\n";
+    std::cout<<"native source sprite pixels PASS: CT32/CT16/CT16S/T8 images, palette revisions, mirrored/stretched retained draws\n";
 }

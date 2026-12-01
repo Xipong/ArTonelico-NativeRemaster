@@ -286,7 +286,7 @@ std::uint64_t g_ee_dma_done = 0;
 // names. A game may keep the transfer list of a sceSifSetDma, or the packet it sends, in the scratchpad (NASCAR 06, Need for Speed:
 // Most Wanted, issues 96 and 101); masking such an address into main RAM read zeros, took the call for the IOP reset transfer
 // (destination 0) and dropped the command.
-std::uint8_t *ee_ptr(std::uint32_t a,std::size_t bytes) {
+std::uint8_t *ee_ptr(std::uint32_t a) {
     if ((a >> 14) == (kScratchpadBase >> 14)) return g_spr + (a & (kScratchpadSize - 1));
     return g_ram + (a & (kRamSize - 1));
 }
@@ -294,7 +294,7 @@ std::uint8_t *ee_ptr(std::uint32_t a,std::size_t bytes) {
 template <typename T>
 T ee_read(std::uint32_t a) {
     T v;
-    std::memcpy(&v, ee_ptr(a,sizeof v), sizeof v);
+    std::memcpy(&v, ee_ptr(a), sizeof v);
     return v;
 }
 
@@ -501,8 +501,7 @@ void other_data(const std::uint8_t *packet) {
 }
 
 void command(std::uint32_t src, std::uint32_t size) {
-    const auto debug_words=g_options.trace_iop_modules ? 56u : 0u;
-    const std::uint8_t *packet = ee_ptr(src,std::max(size,debug_words));
+    const std::uint8_t *packet = ee_ptr(src);
     const auto *h = reinterpret_cast<const Header *>(packet);
     if (g_options.trace_iop_modules) {
         std::uint32_t words[14];
@@ -673,12 +672,12 @@ std::uint32_t smflag() {
 // that work today (docs/iop-reboot-empty.md).
 void reboot(std::uint32_t src) {
     constexpr std::uint32_t kCmdReset = 0x80000003u;
-    const std::uint8_t *packet = ee_ptr(src,24);
+    const std::uint8_t *packet = ee_ptr(src);
     std::uint32_t cid, args_size, mode;
     std::memcpy(&cid, packet + 8, 4);
     std::memcpy(&args_size, packet + 16, 4);
     std::memcpy(&mode, packet + 20, 4);
-    const auto text=ee_ptr(src+24,std::min<std::uint32_t>(args_size,80));
+    const auto text=ee_ptr(src+24);
     const std::string path(reinterpret_cast<const char *>(text), strnlen(reinterpret_cast<const char *>(text),std::min<std::uint32_t>(args_size,80)));
     std::fprintf(stderr, "[sif] IOP reboot requested with \"%s\"\n", path.c_str());
     if (path.find("IOPRP") != std::string::npos) g_fileio_async = true;
@@ -1559,7 +1558,7 @@ std::uint32_t set_dma(std::uint32_t transfers, std::uint32_t count) {
             }
             // A source in the scratchpad ends with its 16 KiB, not with main RAM
             if (src_in_spr) moved = std::min<std::uint32_t>(moved, kScratchpadSize - (src_address & (kScratchpadSize - 1)));
-            std::memcpy(iop::ram_ptr(dst), ee_ptr(src_address,moved), moved);
+            std::memcpy(iop::ram_ptr(dst), ee_ptr(src_address), moved);
             release_iop_rpc_packet(dst);
         }
     }

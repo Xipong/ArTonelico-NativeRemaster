@@ -96,6 +96,7 @@ void unit_0005(Cpu &c,unsigned entry,unsigned) {
 std::array<std::uint8_t,0x120f24-0x111844> source_code{};
 std::array<std::uint8_t,16> record_tag{};
 std::array<std::uint8_t,0x10d3b4-0x10d1ec> display_code{};
+std::array<std::uint8_t,0x10a064-0x109f70> display_sampler_code{};
 std::array<std::uint8_t,24> quad_constants{};
 std::uint64_t tex0(unsigned relocation=0) {
     return (0x123u+relocation)|(1ull<<14)|(0x13ull<<20)|(5ull<<26)|(5ull<<30)|
@@ -106,6 +107,7 @@ Cpu prepare(unsigned variant,unsigned relocation=0,Writer writer=Writer::sprite,
     std::memcpy(g_ram+0x111844,source_code.data(),source_code.size());
     std::memcpy(g_ram+0x94b530,record_tag.data(),record_tag.size());
     std::memcpy(g_ram+0x10d1ec,display_code.data(),display_code.size());
+    std::memcpy(g_ram+0x109f70,display_sampler_code.data(),display_sampler_code.size());
     std::memcpy(g_ram+0x968090,quad_constants.data(),quad_constants.size());
     source_memory_revision::replace_ram(g_ram);
     at1_display_source::owner.reset();index=selected_index;descriptor=0xadeae0+320*index;
@@ -401,6 +403,8 @@ int main(int argc,char **argv) {
         check(input.good(),"retail source code read failed");
         input.seekg(0x10d1ec-0xff000);input.read(reinterpret_cast<char*>(display_code.data()),display_code.size());
         check(input.good(),"display texture author read failed");
+        input.seekg(0x109f70-0xff000);input.read(reinterpret_cast<char*>(display_sampler_code.data()),display_sampler_code.size());
+        check(input.good(),"display sampler author read failed");
         input.seekg(0x968090-0xff000);input.read(reinterpret_cast<char*>(quad_constants.data()),quad_constants.size());
         check(input.good(),"quad source tag and projection constants read failed");
         input.seekg(0x94b530-0xff000);input.read(reinterpret_cast<char*>(record_tag.data()),record_tag.size());
@@ -416,5 +420,5 @@ int main(int argc,char **argv) {
         captured_cases();invalidation();if(argc==3)export_quads(argv[2]);
         std::printf("NATIVE_UI_TEXTURE_SOURCE PASS retail_authors=111844,1147e8,114ccc,113e98,11449c,11fdd0,115a28 cases=%u native_geometry=identical retired_packet_writes=0 checks=%u\n",cases,checks);
         return 0;
-    } catch (const std::exception &error) {std::fprintf(stderr,"NATIVE_UI_TEXTURE_SOURCE FAIL %s\n",error.what());return 1;}
+    } catch (const std::exception &error) {std::fprintf(stderr,"NATIVE_UI_TEXTURE_SOURCE FAIL case=%u %s\n",cases,error.what());return 1;}
 }

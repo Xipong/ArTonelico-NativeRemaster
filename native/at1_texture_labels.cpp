@@ -100,7 +100,7 @@ void prepare_pc_font() {
         ui::pc_caption_rasterizer.store(pc_glyph,std::memory_order_release);
         std::fprintf(stderr,"[at1-native-ui] PC font: authenticated Rodin catalog; complete ASCII/Russian 96px atlas\n");
     } catch(const std::bad_alloc &) {
-        std::fprintf(stderr,"[at1-native-ui] PC high atlas unavailable; complete platform-font fallback retained\n");
+        std::fprintf(stderr,"[at1-native-ui] PC high atlas unavailable; using complete platform font\n");
     }
 }
 // This is the caption provider, not the System/GDI alpha4 callback. Font assets
@@ -767,7 +767,7 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
             if (v2) {
                 require(l.text.find(U'\n')==std::u32string::npos,"caption preset line grammar");
                 for (int em=l.minimum;em<=l.preferred;++em) require(std::any_of(faces.begin(),faces.end(),[&](const auto &f){return f.em==unsigned(em);}),"caption face missing");
-                outline_a(l,faces,l.prepared); // overflow is an explicit per-draw original fallback
+                outline_a(l,faces,l.prepared); // An oversized caption leaves its authored native sprite unchanged.
             }
             labels.push_back(std::move(l));
         }
@@ -778,7 +778,7 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
         stats.loaded = state.labels.size();
         stats.font_glyphs = state.faces.size()*161;
         stats.prepared = std::count_if(state.labels.begin(),state.labels.end(),[](const auto &l){return !l.prepared.rgba.empty();});
-        std::fprintf(stderr, "[at1-labels] loaded=%zu; explicit PS2_AT1_NATIVE_LABELS; original fallback retained\n", state.labels.size());
+        std::fprintf(stderr, "[at1-labels] loaded=%zu; explicit PS2_AT1_NATIVE_LABELS; native source sprites own unchanged labels\n", state.labels.size());
         return true;
     } catch (const std::exception &e) { error = e.what(); return false; }
 }
@@ -791,7 +791,7 @@ static void prepare_catalog(const Binding &b) {
     if (!state.attempted) {
         const auto path = os::env("PS2_AT1_NATIVE_LABELS"); std::string error;
         if (!load_catalog(os::path(path), b, error))
-            std::fprintf(stderr, "[at1-labels] %s; original sprites retained\n", error.c_str());
+            std::fprintf(stderr, "[at1-labels] %s; native source sprites retained\n", error.c_str());
     }
 }
 void prepare_selected_catalog() {

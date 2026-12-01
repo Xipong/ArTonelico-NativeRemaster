@@ -1,4 +1,4 @@
-// Replay the A trace's ordering at the exact GS loop/GPU gate/host pump.
+// Replay the A trace's ordering at the exact native loop/GPU gate/host pump.
 // The clock, ring I/O and GPU retained picture state are controlled here.
 #include "presentation.hpp"
 #include "ps2/at1_tail_trace.hpp"
@@ -21,7 +21,7 @@ namespace ps2 {
 Options g_options;
 namespace renderer {
 namespace queue {
-constexpr unsigned kGif=1,kPresent=6;
+#include "source_queue_types.hpp"
 struct Header { unsigned type,arg0; };
 struct Ring {
     std::deque<Header> pending;
@@ -142,7 +142,7 @@ struct Fixture {
 int main(){
     {
         Fixture f;
-        q::ring.pending.push_front({q::kGif,0});
+        q::ring.pending.push_front({q::kWorldScene,0});
         now+=1ms; // f11 arrives ~0.167 ms before the lawful slot; its edge is still held
         if(f.render()!=Rendered::busy || gpu::g_pending_present_frame!=10) {
             std::cerr<<"source 10 replaced before its first legal present slot\n";
@@ -153,7 +153,7 @@ int main(){
         service_gpu_presentation(false);
         assert(shown.empty()); // capped, no early ACK
         now=hp::boundary.deadline();
-        service_gpu_presentation(false); // normal host turn before another GS item
+        service_gpu_presentation(false); // normal host turn before another native item
         assert(shown==Frames{10});
         assert(f.render()==Rendered::presented && q::ring.wakes==2);
         service_gpu_presentation(false);
@@ -166,9 +166,9 @@ int main(){
     {
         Fixture f;
         now-=2ms;  // No ordinary source turn is due.
-        q::ring.pending.push_front({q::kGif,0});
+        q::ring.pending.push_front({q::kWorldScene,0});
         gpu::midpoint_drawable=true; // the owner has a finished, drawable midpoint
-        assert(f.render()==Rendered::busy && q::ring.pending.front().type==q::kGif);
+        assert(f.render()==Rendered::busy && q::ring.pending.front().type==q::kWorldScene);
         assert(q::ring.pops==1 && renderer::g_presented==1);
         assert(f.render()==Rendered::presented && q::ring.pending.empty());
     }
@@ -181,7 +181,7 @@ int main(){
     }
     for (int cap : {30,60,240}) {
         Fixture f(cap);
-        if(cap==60) now=hp::boundary.deadline()-100us; // equal rate, even a near slot does not stall GS
+        if(cap==60) now=hp::boundary.deadline()-100us; // equal rate, even a near slot does not stall the renderer
         if(cap==240) now-=1ms; // more than 2 ms to a legal slot
         assert(f.render()==Rendered::presented && retired==Frames{10});
     }
@@ -334,7 +334,7 @@ int main(){
         Fixture f;
         q::ring.pending.clear();
         q::ring.message_cost=cost;
-        for (unsigned i=0;i<7;++i) q::ring.pending.push_back({q::kGif,i});
+        for (unsigned i=0;i<7;++i) q::ring.pending.push_back({q::kWorldScene,i});
         const auto begin=now;
         if (renderer::render_turn(f.source_turn,.25)!=Rendered::busy ||
             q::ring.pending.size()!=6 || now-begin!=cost) {
@@ -356,7 +356,7 @@ int main(){
         Fixture f;
         q::ring.pending.clear();
         q::ring.message_cost=100us;
-        for (unsigned i=0;i<7;++i) q::ring.pending.push_back({q::kGif,i});
+        for (unsigned i=0;i<7;++i) q::ring.pending.push_back({q::kWorldScene,i});
         const auto begin=now;
         assert(renderer::render_turn(f.source_turn,.25)==Rendered::busy);
         assert(now-begin==300us && q::ring.pending.size()==4);
@@ -364,7 +364,7 @@ int main(){
     {
         Fixture f;
         assert(hp::source_edge.release(11)); // the old source-turn rule can no longer hold it
-        q::ring.pending.push_front({q::kGif,0});
+        q::ring.pending.push_front({q::kWorldScene,0});
         gpu::canonical_worker_wait=true;
         assert(f.render()==Rendered::busy && q::ring.pops==2 && q::ring.wakes==1);
         assert(q::ring.pending.size()==1 && q::ring.pending.front().arg0==11);
@@ -374,18 +374,18 @@ int main(){
         service_gpu_presentation(false);
         assert(shown==Frames{10} && f.render()==Rendered::presented && q::ring.pending.empty());
     }
-    {
+    for (const auto kind : {q::kWorldScene,q::kAuthoredScene,q::kNativeUi}) {
         Fixture f(60);
         const auto due=hp::boundary.deadline();
         now=due-292us;
         f.stamp_predecessor(due-10ms,16666666ns);
-        q::ring.pending.push_front({q::kGif,0});
+        q::ring.pending.push_front({kind,0});
         q::ring.message_cost=31ms;
 
-        // A whole next GIF can take 31 ms, even as the first item of a short slice.
+        // A completed native draw can take 31 ms, even as the first item of a short slice.
         if (renderer::render_turn(f.source_turn,.292)!=Rendered::source_turn || now!=due-292us ||
-            q::ring.pending.front().type!=q::kGif) {
-            std::cerr<<"next GIF crossed the prepared original's presentation deadline\n";
+            q::ring.pending.front().type!=kind) {
+            std::cerr<<"next native draw crossed the prepared original's presentation deadline\n";
             return 3;
         }
         service_gpu_presentation(false);
@@ -393,7 +393,7 @@ int main(){
 
         now=due;
         assert(renderer::render_turn(f.source_turn,.292)==Rendered::busy);
-        assert(now==due && q::ring.pending.front().type==q::kGif);
+        assert(now==due && q::ring.pending.front().type==kind);
         service_gpu_presentation(false);
         assert(shown==Frames{10} && retired.empty());
 
@@ -401,30 +401,30 @@ int main(){
         assert(now==due+31ms && q::ring.pending.front().arg0==11);
         assert(shown==Frames{10} && retired.empty());
     }
-    for (bool pressure : {false,true}) {
+    for (const auto kind : {q::kWorldScene,q::kAuthoredScene,q::kNativeUi}) for (bool pressure : {false,true}) {
         Fixture f(60);
         const auto due=hp::boundary.deadline();
         now=due;
         f.stamp_predecessor(due-10ms,16666666ns);
-        q::ring.pending.push_front({q::kGif,0});
+        q::ring.pending.push_front({kind,0});
         q::ring.message_cost=31ms;
         q::ring.pressure=pressure;
         gpu::allow_submit=false;
 
         assert(renderer::render_turn(f.source_turn,.292)==Rendered::busy);
-        assert(now==due && q::ring.pending.front().type==q::kGif);
+        assert(now==due && q::ring.pending.front().type==kind);
         service_gpu_presentation(false);
         assert(shown.empty());
         assert(renderer::render_turn(f.source_turn,.292)==Rendered::busy);
         assert(now==due+31ms && q::ring.pending.front().arg0==11);
         assert(shown.empty() && retired.empty());
     }
-    {
+    for (const auto kind : {q::kWorldScene,q::kAuthoredScene,q::kNativeUi}) {
         Fixture f(60);
         const auto due=hp::boundary.deadline();
         now=due-292us;
         f.stamp_predecessor(due-10ms,16666666ns);
-        q::ring.pending.push_front({q::kGif,0});
+        q::ring.pending.push_front({kind,0});
         q::ring.message_cost=31ms;
         q::ring.pressure=true;
 

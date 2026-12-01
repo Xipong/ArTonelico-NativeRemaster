@@ -92,11 +92,6 @@ void native_source_image_pixels() {
             (std::uint64_t(format)<<20)|(6ull<<26)|(5ull<<30)|(1ull<<34)|(1ull<<35)|
             (std::uint64_t(0x3ffeu)<<37);
         context.clamp=1u|(1u<<2);
-        for(unsigned level=1;level<colors.size();++level) {
-            const auto descriptor=std::uint64_t(0x3fffu-level)|
-                (std::uint64_t(indexed?2u:1u)<<14);
-            (level<=3 ? context.miptbp1 : context.miptbp2)|=descriptor<<(((level-1)%3)*20);
-        }
         auto geometry=std::make_shared<scene_source::WorldGeometry>();
         geometry->revision=1;geometry->count=3;geometry->topology=scene_source::WorldTopology::triangles;
         for(unsigned i=0;i<3;++i) {
@@ -140,9 +135,11 @@ void native_source_image_pixels() {
         draw(32,2,colors[2]);
         if(indexed) {
             {
-                // Inherited palette values must survive independently of
-                // their source image. Save, mutate, then restore the
-                // native image and palette values.
+                // Inheritance belongs to the source material. The native
+                // image snapshot restores its palette resource, while the
+                // immutable owner retains the exact bank selection.
+                auto material=std::make_shared<scene_source::WorldMaterial>();
+                material->palette_source=source.palette_source;
                 need(gpu::select_palette(source.palette_source),"native inherited palette selection failed");
                 ps2::state::Writer inherited;
                 gpu::image_state(inherited);
@@ -153,6 +150,12 @@ void native_source_image_pixels() {
                 ps2::state::Reader restore(inherited.out.data(),inherited.out.size());
                 gpu::image_state(restore);
                 source.palette_source={};
+                need(gpu::select_palette(material->palette_source),"restored native palette is unavailable");
+                bool refused=false;
+                try { gpu::draw_world_geometry(state,source); }
+                catch(const std::logic_error &) { refused=true; }
+                need(refused,"palette cache supplied an unowned inherited palette");
+                source.material=std::move(material);
             }
             draw(32,2,colors[2]);
         }

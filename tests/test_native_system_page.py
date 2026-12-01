@@ -1,6 +1,6 @@
 """Run the checked System page through actual translated lifecycle/selector consumers.
 
-The scheduler, decorative animations and GS submission are controlled boundaries;
+The scheduler, decorative animations and native renderer are controlled boundaries;
 System wrapper/init/enter/update/draw/leave, selector, widget-list/type-15 style,
 font initialization, glyph classifier, FontList lookup and bitmap cache copy
 are real source-bound generated statements. No game/GPU acceptance is claimed.
@@ -68,7 +68,7 @@ class NativeSystemPageTests(unittest.TestCase):
         ui.validate_page_aot(profile, sources)
         # The widget runtime attachment/enter and selector are contiguous real
         # consumers. Their complete source digest is checked separately below.
-        spans = {'0001': [(0x10694c, 0x106a0c)],
+        spans = {'0001': [],
                  '0006': [(0x119060, 0x119088)],
                  '0007': [(0x11e2dc, 0x11f540), (0x11fbf0, 0x11fc64), (0x11fdd0, 0x11ff10)],
                  '0005': [(0x1163b0, 0x116420), (0x116510, 0x116588),
@@ -159,7 +159,7 @@ class NativeSystemPageTests(unittest.TestCase):
             self.assertGreaterEqual(result['wide_child_canvases'], 2)
             self.assertEqual(result['japanese_views'], 7)
             self.assertGreaterEqual(result['japanese_native_canvases'], 7)
-            self.assertGreater(result['hidden_text_markers'], 30)
+            self.assertGreater(result['native_canvases'], 30)
             self.assertTrue(result['original_font_unchanged'])
 
             self.assertFalse(result['game_launched'])

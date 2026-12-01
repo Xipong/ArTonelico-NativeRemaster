@@ -21,7 +21,7 @@ def main():
         *(R.parent/'engine'/name for name in ('wgpu_scene.cpp','material_pipeline.cpp','texture_resource_manager.cpp','wgpu_effect.cpp','scene_renderer.cpp','hse_geometry.cpp'))]
     # This fixture supplies explicit material sources for both GS contexts.
     boundaries=obj/'boundaries.cpp'
-    boundaries.write_text('#define AT1_NATIVE_WGPU_WITH_GS\n'+boundaries.read_text())
+    boundaries.write_text('#define AT1_NATIVE_WGPU_WITH_RENDERER\n'+boundaries.read_text())
     cxx=shlex.split(os.getenv('CXX','clang++'))
     flags=['-std=c++20','-O1','-ffp-contract=off','-DPS2_GPU','-ffunction-sections','-fdata-sections','-pthread',
         *('-I'+str(q) for q in (obj,G,R/'src',R/'include',R.parent/'engine/include',ROOT/'native',HEADERS))]

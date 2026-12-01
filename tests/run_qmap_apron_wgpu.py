@@ -24,7 +24,7 @@ def main():
     parser.add_argument('--stock-stream-only', action='store_true',
                         help='check a 545-draw ordered stock stream, page uploads and exact RGBA/depth')
     parser.add_argument('--ordinary-pixels-only', action='store_true',
-                        help='check pixels of ordinary GS primitives and framebuffer feedback')
+                        help='check pixels of native primitives and framebuffer feedback')
     args = parser.parse_args()
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     sdk = Path(os.environ.get('AT1_LINUX_WGPU_ROOT', str(
@@ -35,7 +35,7 @@ def main():
                *(engine / name for name in ('wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp',
                    'wgpu_effect.cpp', 'scene_renderer.cpp', 'hse_geometry.cpp'))]
     cxx = os.environ.get('CXX', 'clang++')
-    flags = ['-std=c++20', '-O1', '-ffp-contract=off', '-DPS2_GPU', '-DAT1_NATIVE_WGPU_WITH_GS', '-ffunction-sections', '-fdata-sections', '-pthread',
+    flags = ['-std=c++20', '-O1', '-ffp-contract=off', '-DPS2_GPU', '-DAT1_NATIVE_WGPU_WITH_RENDERER', '-ffunction-sections', '-fdata-sections', '-pthread',
              *['-I' + str(p) for p in (obj, G, R/'src', R/'include', ROOT/'native', engine/'include', sdk/'include')]]
 
     def compile_one(src):

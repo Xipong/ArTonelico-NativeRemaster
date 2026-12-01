@@ -60,7 +60,7 @@ void qhd_portrait_dialogue_pixels() {
         std::array<ScenePortrait,2> parts{};
         for (unsigned j=0;j<parts.size();++j) {
             hud::Vertex v{};
-            v.offset=48;v.owner=1;v.family=family;v.reserved=4;
+            v.owner=1;v.family=family;v.reserved=4;
             v.frame=invocation;v.epoch=hud::epoch.load();v.display=display;
             v.portrait={invocation,static_cast<std::uint16_t>(j),1};
             parts[j]={j+1,v};

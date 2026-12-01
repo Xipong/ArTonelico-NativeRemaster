@@ -1,4 +1,4 @@
-// The GS ownership functions are inserted from production by the Python runner.
+// The native presentation functions are inserted from production by the Python runner.
 // Source stamps and the queue endpoint are controlled; no patched camera or
 // retail executable is needed to exercise the actual presentation lifecycle.
 #include "at1_widescreen.hpp"
@@ -6,6 +6,7 @@
 #include "at1_display_resources.hpp"
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/native_pointer.hpp"
+#include "graphics_sync.hpp"
 #include <atomic>
 #include <cassert>
 #include <cstdio>
@@ -33,14 +34,13 @@ namespace hw {
 std::vector<unsigned> interrupts;
 void intc_raise(unsigned n){interrupts.push_back(n);}
 }
-namespace at1_scene_capture {void reset_battle_hse(){}}
 namespace at1_widescreen {
 FramePresentation observed{};
 std::uint64_t requested_seal{},opened_frame{};
 unsigned seals{},begins{};
 bool accept_begin=true;
 // Controlled producer boundary. The real Patch public interface, including
-// its frame-owned stamp, is used by the unmodified GS function below.
+// its frame-owned stamp, is used by the unmodified render owner below.
 bool Patch::bind_cold_boot(std::span<const std::uint8_t>,std::string &error) {
     error.clear();enabled_=true;return true;
 }
@@ -63,13 +63,8 @@ bool g_present_movie=false;
 std::int64_t g_present_ee_time_ns=-1;
 at1::camera::AspectRatio g_next_scene_aspect=at1::camera::classic_aspect;
 std::atomic<std::uint32_t> g_presented{0};
-std::uint64_t g_csr{},g_imr{},g_busdir{},g_siglblid{};
-unsigned g_finish_pending{},g_finish_queued{},soft_resets{};
-bool trace_finish(){return false;}
-void raise(unsigned mask){g_csr|=mask;}
-void soft_reset(){++soft_resets;}
 namespace queue {
-constexpr unsigned kPresent=7, kSoftReset=8;
+constexpr unsigned kPresent=7;
 bool active() { return false; }
 bool ingress_active() { return false; }  // controlled immediate publish; tracing must not change ownership
 struct Message {unsigned kind,frame,aspect;DisplayPicture source;std::uint32_t timeline;::at1::camera::AspectRatio next_scene_aspect;std::int64_t ee_time_ns;};
@@ -181,24 +176,28 @@ int main(int argc,char **argv) {
         assert(ps2::renderer::g_present_frame==31 && ps2::renderer::g_present_aspect==1 && !ps2::renderer::g_present_movie);
         assert(ps2::renderer::queue::messages.empty());
         assert(source::seals==2 && source::begins==2);
-    } else if(scenario=="register-writes") {
-        using namespace ps2::renderer;
-        // Ordinary SDK acknowledgements are not a reset or a renderer event.
-        g_csr=0x13;g_finish_pending=1;
-        write_privileged(0x1000,2);
-        assert(g_csr==0x13 && g_finish_pending==0 && soft_resets==0);
-        write_privileged(0x1000,0x12);
-        assert(g_csr==1 && soft_resets==0);
-        write_privileged(0x1010,0x100);
-        assert(g_imr==0x100 && ps2::hw::interrupts.empty());
-        write_privileged(0x1010,0x200);
-        assert(g_imr==0x200 && ps2::hw::interrupts==std::vector<unsigned>{0});
-        write_privileged(0x1080,0x1234567887654321ull);
-        assert(g_siglblid==0x1234567887654321ull);
-        write_privileged(0x0070,7);write_privileged(0x0070,7);
-        assert(ps2::kernel::pictures==0); // MMIO does not select a native picture
-        write_privileged(0x1000,0x200);
-        assert(g_csr==0x551B4000ull && soft_resets==1);
+    } else if(scenario=="hardware-events") {
+        namespace events=ps2::graphics_sync;
+        events::reset();
+        events::vblank();
+        assert(events::read_privileged(0x1000)&8u);
+        assert(!events::write_privileged(0x1000,2));
+        assert(events::read_privileged(0x1000)&8u);
+        assert(!events::write_privileged(0x1000,8));
+        assert(!(events::read_privileged(0x1000)&8u));
+        assert(!events::write_privileged(0x1010,0x7f00));
+        events::vblank();
+        assert(ps2::hw::interrupts.empty());
+        assert(!events::write_privileged(0x1010,0x7700));
+        assert(events::read_privileged(0x1010)==0x7700 &&
+               ps2::hw::interrupts==std::vector<unsigned>{0});
+        assert(!events::write_privileged(0x0070,7));
+        assert(events::write_privileged(0x1000,0x200));
+        assert(events::read_privileged(0x1000)==0x551b4000ull);
+        // EE interrupt/control activity cannot choose or acknowledge a picture.
+        assert(ps2::renderer::queue::messages.empty() && ps2::pointer_submissions.empty());
+        assert(!ps2::kernel::pictures && !ps2::renderer::g_posted_presents &&
+               !ps2::renderer::g_presented && !ps2::renderer::g_present_frame);
     } else if(scenario=="missing-frame") {
         bind();
         stamp(1,DisplayAspect::hor_plus_16_9,0,0,1);submit(1,2,true);

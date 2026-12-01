@@ -198,7 +198,7 @@ def main():
     bench = PROGRAM.read_bytes()
     boundary = (ROOT / 'tests/native_wgpu_boundaries.cpp').read_bytes()
     assert boundary.count(b'frame_count(){return 0;}') == 1
-    boundary = (b'#define AT1_NATIVE_WGPU_WITH_GS\n#include <cstdint>\nextern std::uint64_t benchmark_source_id;\n' +
+    boundary = (b'#define AT1_NATIVE_WGPU_WITH_RENDERER\n#include <cstdint>\nextern std::uint64_t benchmark_source_id;\n' +
                 boundary.replace(b'frame_count(){return 0;}', b'frame_count(){return benchmark_source_id;}') +
                 b'\nnamespace ps2 { unsigned video_options(){return 0;} namespace hitch { double thread_cpu_ms(){return 0;} } }\n')
     report: dict[str, Any] = dict(revisions=revisions, platform=args.platform, backend=args.backend, settings=SETTINGS,
