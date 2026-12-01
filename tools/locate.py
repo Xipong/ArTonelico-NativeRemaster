@@ -63,7 +63,8 @@ def path_routes(root, domains, value):
         matches = [
             (role, path) for role, path in entries
             if target == path.rstrip("/") or path.startswith(target + "/")
-            or (path.endswith("/") and target.startswith(path))
+            or ((path.endswith("/") or (root / path).is_dir())
+                and target.startswith(path.rstrip("/") + "/"))
         ]
         if matches:
             yield domain, matches

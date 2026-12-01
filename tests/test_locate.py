@@ -58,6 +58,7 @@ class NavigatorTests(unittest.TestCase):
             ("./tests/ui", "portraits", "tests"),
             (ROOT / "docs/rendering/widescreen/native-window-hud.md", "ui", "contracts"),
             ("upstream/runtime/recomp/main.cpp", "runtime", "owners"),
+            ("native/hal/Cargo.toml", "build", "owners"),
         ]
         for path, expected_domain, expected_role in patterns:
             with self.subTest(path=path):
