@@ -1,3 +1,115 @@
+// A party panel with both hardware and destination-dependent blends and
+// replacement ink must follow one dock without blending against its old position.
+void battle_party_pixels() {
+    namespace hud=at1::hud_source;
+    namespace coord=at1::ui_coordinates::source;
+    constexpr unsigned logical_w=640,logical_h=448;
+    constexpr unsigned background=0x00201808u, panel=0x00406080u;
+    constexpr unsigned tint=0x00786450u, bar=0x00102030u, ink=0x0020b0d0u;
+    const auto compose=[](unsigned first,unsigned second,bool halve){
+        unsigned rgb=0;
+        for(unsigned shift:{0u,8u,16u}) {
+            const unsigned a=(first>>shift)&255u,b=(second>>shift)&255u;
+            rgb|=(halve ? (a+b)/2 : std::min(a+b,255u))<<shift;
+        }
+        return rgb;
+    };
+    unsigned frame=80;
+    for(const auto &[size,aspect,dx]:std::array{
+            std::tuple{std::array{1280u,720u},at1::camera::AspectRatio{16,9},106},
+            std::tuple{std::array{1152u,720u},at1::camera::AspectRatio{16,10},64},
+            std::tuple{std::array{960u,720u},at1::camera::AspectRatio{4,3},0}}) {
+        const auto [width,height]=size;
+        const auto scale=at1::camera::x_scale(aspect);
+        constexpr auto x_offset=coord::gs_origin_x*coord::gs_units;
+        constexpr auto y_offset=coord::gs_origin_y*coord::gs_units;
+        const at1::ui_coordinates::DisplayMetrics display{int(width),int(height),int(width),int(height),++frame};
+        at1::window_ui::publish_display(display);
+        hud::enabled.store(true,std::memory_order_release);
+        scene_reset();
+        scene_extent(width,height,logical_w,logical_h,dx!=0,scale);
+        auto s=state(0,PSMCT24,logical_w,logical_h);
+        s.ctx[0].xyoffset=std::uint64_t(x_offset)|(std::uint64_t(y_offset)<<32);
+        initialize_fixture_target(s);
+        const hud::ScenePartyTicket ticket{frame,frame,hud::epoch.load(),display};
+        unsigned ordinal=0;
+        const auto proof=[&](const Sprite &vertices,hud::Family family) {
+            hud::Pair owner;
+            for(unsigned i=0;i<vertices.size();++i) {
+                const auto &v=vertices[i];
+                auto &p=i ? owner.second : owner.first;
+                p.owner=1;p.family=family;p.frame=ticket.frame;p.epoch=ticket.epoch;p.display=ticket.display;
+                p.scene_invocation=ticket.invocation;p.reserved=ordinal;
+                p.original=p.actual=std::uint64_t(v.x)|(std::uint64_t(v.y)<<16)|(std::uint64_t(v.z)<<32);
+            }
+            return owner;
+        };
+        const auto source_vertices=[&](const Quad &q,unsigned rgb,unsigned alpha) {
+            auto vertices=make_sprite(q,rgb);
+            for(auto &v:vertices) {v.x+=x_offset;v.y+=y_offset;v.a=alpha;}
+            return vertices;
+        };
+        const auto rect=[&](const Quad &q,unsigned rgb,unsigned alpha,std::uint64_t blend,bool member) {
+            auto paint=s;
+            if(blend) {paint.prim|=0x40;paint.ctx[0].alpha=blend;}
+            const auto v=source_vertices(q,rgb,alpha);
+            const auto owner=proof(v,hud::Family::party_card);
+            const hud::Scope scope(member ? &owner : nullptr);
+            ++g_setup_generation;
+            gpu::draw(paint,v.data(),v.size());
+            if(member)++ordinal;
+        };
+        need(hud::begin_party(ticket),"battle party source registration");
+        rect({0,0,640,448},background,128,0,false);
+        // Keep the entire footprint inside the original chart, with the
+        // overlay reading the frame in its top half and the world below.
+        rect({510,90,116,40},panel,128,0,true);
+        rect({515,116,106,38},tint,64,0x44,true);
+        rect({521,133,92,7},bar,128,0x8000000068ull,true);
+        {
+            constexpr Quad bounds{528,97,32,12};
+            const auto v=source_vertices(bounds,ink,128);
+            const auto owner=proof(v,hud::Family::party_card);
+            const hud::Scope scope(&owner);
+            at1::native_ui::Canvas canvas{528,97,32,12,std::vector<unsigned>(32*12,0x80000000u|ink),1};
+            canvas.source_paint=at1::native_ui::SourcePaint{528*16,97*16,560*16,109*16,0,128,true};
+            auto paint=s;
+            paint.ctx[0].alpha=0x44;
+            const char *why=nullptr;
+            need(draw_native_ui(paint,canvas,&why),why ? why : "battle party caption canvas");
+            ++ordinal;
+        }
+        gpu::flush_all();
+        hud::publish_party(ticket,ordinal);
+        scene_party_finish_source(frame,dx!=0);
+        const auto picture=scene_picture({fixture_color,logical_w,logical_h,frame},true,true);
+        need(picture.width==width && bool(scene_seal_texture()),"battle party picture was not sealed");
+        gpu::submit();
+        const auto pitch=(width*4+255u)&~255u;
+        const auto buffer=gpu::make_buffer(std::uint64_t(pitch)*height,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        copy_scene_color(encoder,buffer,pitch);
+        const auto commands=at1HalEncoderFinish(encoder,nullptr);
+        need(commands && at1HalSubmit(g_queue,1,&commands),"copy battle party color");
+        at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
+        std::vector<unsigned> pixels(pitch/4*height);
+        need(read_replay_buffer(buffer,std::uint64_t(pitch)*height,pixels.data()),"battle party color readback");
+        at1HalBufferRelease(buffer);
+        const auto at=[&](int x,int y) {
+            const auto px=unsigned(at1::camera::project_x(x,logical_w,scale)*width/logical_w);
+            return pixels[(pitch/4)*(y*height/logical_h)+px]&0xffffffu;
+        };
+        need(at(570+dx,102)==panel && at(534+dx,102)==ink,
+             "battle party panel and translated name share one right dock");
+        need(at(560+dx,124)==compose(tint,panel,true) &&
+             at(560+dx,136)==compose(compose(tint,background,true),bar,false),
+             "battle party translucency and additive HP use the ordered color at the dock");
+        if(dx) need(at(519,102)==background && at(519,142)==background,
+                    "battle party leaves no old frame or source-over pixels");
+        std::printf("PASS battle party %u:%u dock, localized ink, and ordered blends\n",aspect.width,aspect.height);
+    }
+}
+
 // Native dialogue uses a portrait link or an exact actor-tip draw to relocate its artwork.
 void qhd_portrait_dialogue_pixels() {
     using namespace live;

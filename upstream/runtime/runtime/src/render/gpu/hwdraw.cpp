@@ -4423,11 +4423,29 @@ At1HalBindGroup retain_motion_canvas(const LOp &op,bool spare) noexcept try {
 
 SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::native_ui::Canvas &canvas,
                          std::uint32_t param_offset,At1HalBuffer ink_atlas) {
-    const auto *p=at1::hud_source::active_party_canvas;
-    if (!p) return scene_canvas(target,canvas,param_offset,nullptr,ink_atlas);
-    const auto &t=p->ticket;
-    const ScenePartyPart part{{t.invocation,t.frame,t.epoch,t.display},p->ordinal,p->card};
-    return scene_canvas(target,canvas,param_offset,&part,ink_atlas);
+    namespace hud=at1::hud_source;
+    if (const auto *p=hud::active_party_canvas) {
+        const auto &t=p->ticket;
+        const ScenePartyPart part{{t.invocation,t.frame,t.epoch,t.display},p->ordinal,p->card};
+        return scene_canvas(target,canvas,param_offset,&part,ink_atlas);
+    }
+    // A translated label can replace its source rectangle with a canvas.
+    // It still occupies the original ordered slot in the battle party.
+    if (const auto *p=hud::active_scene_party; p && canvas.source_paint && hud::current(*p)) {
+        const auto &paint=*canvas.source_paint;
+        const auto matches=[&](std::uint64_t xyz,int x,int y) {
+            return int(xyz&65535u)==x+live::party_coords::gs_origin_x*live::party_coords::gs_units &&
+                int((xyz>>16)&65535u)==y+live::party_coords::gs_origin_y*live::party_coords::gs_units &&
+                xyz>>32==paint.depth;
+        };
+        if (matches(p->first.actual,paint.x0,paint.y0) && matches(p->second.actual,paint.x1,paint.y1)) {
+            const auto &v=p->first;
+            const ScenePartyPart part{{v.scene_invocation,v.frame,v.epoch,v.display},v.reserved,
+                hud::scene_party_card(v.family)};
+            return scene_canvas(target,canvas,param_offset,&part,ink_atlas);
+        }
+    }
+    return scene_canvas(target,canvas,param_offset,nullptr,ink_atlas);
 }
 
 SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::native_ui::Canvas &canvas,
@@ -6090,8 +6108,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             for (unsigned k = 0; k < shifted.x.size(); ++k) shifted.x[k] = LV.vertices[vertex_begin+k].x + dx;
             portraits.admit(shifted);
         }
-        if (part && !l.native_compose && !(s[0]&8u) && !portrait && !feedback && !bank_copy && !full_surface &&
-            (r[1]&255u)==1 && !b.wide_only && !l.zwrite &&
+        if (part && !portrait && !feedback && !bank_copy && !full_surface &&
+            (r[1]&255u)==1 && !b.wide_only && !l.zwrite && !l.storage_depth &&
             scene_full_x_scissor(s[10]) && LV.vertices.size()-vertex_begin==6) {
             const auto fixed = [](float a) -> std::optional<int> {
                 const auto q=a*party_coords::gs_units;
@@ -6103,7 +6121,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             if (l && t && end_x && end_y && *l<*end_x && *t<*end_y) {
                 PartyPiece piece{{*l,*t,*end_x,*end_y},LV.ops.size(),LV.runs.size()-1,vertex_begin};
                 if (point_cells) piece.phase=std::size_t(si)*kHwSetup+47;
-                if (snapshot) piece.copy=LV.ops.size()-1;
+                if (copy_destination) piece.copy=LV.ops.size()-1;
                 party.admit(piece);
             }
         }
@@ -6809,7 +6827,8 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
             if(!moved || moved->width>at1HalTextureGetWidth(op.canvas_scratch))return;
             edits[i]=*moved;
         } else {
-            if (!owns(op,LOp::Draw) || op.destination_snapshot || (op.src && op.src!=op.g) ||
+            if (!owns(op,LOp::Draw) || op.src ||
+                (op.destination_snapshot && member.copy==no_party_field) ||
                 member.run<op.run_first || member.run-op.run_first>=op.run_count || member.run>=LV.runs.size() ||
                 member.vertex<last_vertex || member.vertex+6>LV.vertices.size()) return;
             const auto &run=LV.runs[member.run];
@@ -6821,8 +6840,12 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
                 for (unsigned k=0;k<6;++k) if (std::size_t(LV.vertices[member.vertex+k].si)*kHwSetup+47!=member.phase) return;
             }
             if (member.copy!=no_party_field) {
-                if (member.copy<LV.cursor || member.copy+1!=member.op ||
-                    !owns(LV.ops[member.copy],LOp::Copy) || op.src!=op.g) return;
+                // Destination-dependent labels and bars read only their
+                // immediately preceding same-surface snapshot. Move the
+                // snapshot with the sprite so the blend sees its new pixels.
+                if (member.copy<LV.cursor || member.copy+1!=member.op || op.run_count!=1 ||
+                    !owns(LV.ops[member.copy],LOp::Copy) ||
+                    LV.ops[member.copy].after!=op.after) return;
                 const auto moved=placement.snapshot(project(std::floor(r.left/double(u))),
                     project(std::ceil(r.left/double(u))+(r.right-r.left)/double(u)));
                 if(!moved)return;
