@@ -18,7 +18,7 @@ bool measure_seed_init{};
 unsigned seed_init_copies{},seed_init_clears{};
 bool measure_world{};
 unsigned world_color_copies{},world_depth_copies{},world_passes{},world_field_passes{},world_material_groups{};
-unsigned world_raster_draws{};
+unsigned world_raster_draws{},world_pipeline_creates{};
 std::uint64_t world_color_copy_bytes{},world_depth_copy_bytes{};
 At1HalBindGroupLayout watched_world_layout{};
 At1HalBuffer watched_field_buffer{};
@@ -64,6 +64,13 @@ extern "C" void __wrap_at1HalRenderPassDrawWithState(At1HalRenderPass pass,const
         std::uint32_t vertices,std::uint32_t instances,std::uint32_t first,std::uint32_t base_instance) {
     world_raster_draws+=measure_world;
     __real_at1HalRenderPassDrawWithState(pass,state,vertices,instances,first,base_instance);
+}
+extern "C" At1HalRenderPipeline __real_at1HalDeviceCreateRenderPipeline(
+    At1HalDevice,const At1HalRenderPipelineDescriptor *);
+extern "C" At1HalRenderPipeline __wrap_at1HalDeviceCreateRenderPipeline(At1HalDevice device,
+        const At1HalRenderPipelineDescriptor *desc) {
+    world_pipeline_creates+=measure_world;
+    return __real_at1HalDeviceCreateRenderPipeline(device,desc);
 }
 extern "C" At1HalBindGroup __real_at1HalDeviceCreateBindGroup(At1HalDevice,const At1HalBindGroupDescriptor *);
 extern "C" At1HalBindGroup __wrap_at1HalDeviceCreateBindGroup(At1HalDevice device,const At1HalBindGroupDescriptor *desc) {
@@ -232,7 +239,7 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
 
 void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=false,bool snapshot_reuse_fixture=false,
         bool storage_fixture=false,bool shared_import_fixture=false,bool floor_fixture=false,
-        bool authored_depth_fixture=false) {
+        bool authored_depth_fixture=false,bool motion_pipeline_fixture=false) {
     constexpr unsigned width=64,height=32;
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     auto g=live::make_gen(width,height,width,height);
@@ -377,7 +384,7 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         ~SealedCommands() { for (auto command:values) if (command) at1HalCommandBufferRelease(command); }
     };
     const auto run=[&](unsigned pieces=1,bool concurrent=false,
-            const OrderedSceneFrame *other=nullptr,::at1::scene_motion::Sample time={1,2}) {
+            const OrderedSceneFrame *other=nullptr,::at1::scene_motion::Sample time={1,2},bool window_motion=false) {
         Encoders encoders;
         for (auto &encoder:std::span(encoders.values).first(pieces))
             encoder=at1HalBeginEncoding(g_device,nullptr);
@@ -386,11 +393,13 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         need(frame.prepare_pair(right,enc),"prepare world depth replay");
         world_color_copies=world_depth_copies=world_passes=world_field_passes=world_material_groups=0;
         world_color_copy_bytes=world_depth_copy_bytes=0;
+        world_pipeline_creates=0;
         watched_world_layout=g_gpu.world_layout;
         watched_field_buffer=g_gpu.field_samples;
         field_clear_calls=field_compute_clears=0; field_clear_bytes=0;
         measure_world=true;
-        const auto used=pieces>1 ? frame.record_ordered(right,time,std::span(encoders.values).first(pieces),*output) :
+        const auto used=pieces>1 || window_motion ?
+            frame.record_ordered(right,time,std::span(encoders.values).first(pieces),*output) :
             unsigned(frame.record_sample(right,time,enc,*output));
         need(used>0 && used<=pieces,"recorded work exceeds available encoders or lost the frame");
         measure_world=false;
@@ -426,6 +435,52 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         at1HalBufferRelease(read);
         return pixels;
     };
+    if (motion_pipeline_fixture) {
+        constexpr unsigned witness=8*width+8, plane=width*height;
+        const auto window_sample=[&] { return run(1,false,nullptr,{1,2},true); };
+        add(stamp(730,65535,0x80685432u,2,0x3a,true,1u));
+        const auto warm=window_sample();
+        need(!world_pipeline_creates && !world_depth_copies && warm[witness+plane]==65535u,
+             "window replay uses startup FB_ONLY Z16S pipelines and keeps the passing depth");
+        frame.actions.clear();frame.world_nodes.clear();frame.geometry.reset();
+
+        // Strict greater compares the same inputs here and requires an
+        // unprofiled pair of split pipeline states.
+        auto node=stamp(731,65535,0x80685432u,2,0x3a,true,1u);
+        auto &material=*node->material;
+        material.setup[7]=(material.setup[7]&~(3u<<8))|(3u<<8);
+        material.look=classify(material.setup.data(),true);
+        material.look.sloped_depth=true;
+        material.buffer=resident_buffer(std::span<const unsigned>(material.setup),At1HalBufferUsage_Storage);
+        add(node);
+
+        const auto cold=at1HalBeginEncoding(g_device,nullptr);
+        need(frame.prepare_pair(frame,cold),"prepare the cold World pair");
+        const auto before=queue_submits;
+        measure_world=true;world_pipeline_creates=0;
+        const auto used=frame.record_ordered(frame,{1,2},std::span(&cold,1),*output);
+        measure_world=false;
+        at1HalEncoderRelease(cold);
+        need(!used && !world_pipeline_creates && queue_submits==before,
+             "window replay refuses an unprepared World PSO without blocking on the driver or submitting");
+
+        // The same material can still compile on the mandatory source.
+        auto source=at1HalBeginEncoding(g_device,nullptr);
+        live::SceneBindings source_bindings;
+        live::SceneRenderPass source_pass;
+        need(live::record_world_instance(source,source_pass,source_bindings,*node,node->source,*g,
+                                         g->color,g->color_view,g->depth_view,false) && source_pass.close(),
+             "canonical World draw prepares the exact snapshot shaders");
+        submit(source);
+        const auto snapshot=window_sample();
+        need(!world_pipeline_creates && world_depth_copies && snapshot==warm,
+             "window replay stays available through the resident exact snapshot and preserves all pixel planes");
+        const auto attachment=run();
+        need(world_pipeline_creates && !world_depth_copies && attachment==snapshot,
+             "explicit offscreen replay can prepare the equivalent attachment specialization");
+        std::cout<<"World window samples use resident PSOs and preserve exact color and depth.\n";
+        return;
+    }
     if (authored_depth_fixture) {
         namespace author=::at1::effect_author;
         constexpr unsigned plane=width*height,inside=4*width+10,outside=4*width+6,terminal_only=4*width+42;
@@ -2459,6 +2514,10 @@ int main(int argc,char **argv) try {
     }
     if(argc==2 && std::string_view(argv[1])=="world-floor-clip") {
         hw::world_z16_replay_fixture(false,false,false,false,false,true);
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="world-motion-resident-pso") {
+        hw::world_z16_replay_fixture(false,false,false,false,false,false,false,true);
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="world-depth-snapshot-reuse") {

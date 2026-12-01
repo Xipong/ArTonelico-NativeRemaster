@@ -683,7 +683,7 @@ struct PipelineSite {
     std::uint32_t command, primitive, setup;
     std::uint64_t color_resource;
 };
-enum class PipelineUse { Draw, Startup, StartupBatch };
+enum class PipelineUse { Draw, Startup, StartupBatch, Cached };
 
 // Cold native scene PSOs only, not the canonical startup shaders. Follow the
 // launcher-supported hitch log unless the direct runtime override is set.
@@ -882,6 +882,7 @@ At1HalRenderPipeline pipeline_for(const Look &l, bool depth_only, bool alpha_onl
     const auto key = pipe_key(l, depth_only, alpha_only);
     auto &pipelines = pipeline_cache(path);
     if (const auto it = pipelines.find(key); it != pipelines.end()) return it->second;
+    if (use==PipelineUse::Cached) return nullptr;
     const auto pipeline = build_pipeline(l, depth_only, alpha_only, key, site, use, FieldPipeline::none, path);
     // An optional startup failure must not foreclose the normal draw attempt.
     if (pipeline || use == PipelineUse::Draw) pipelines.emplace(key, pipeline);
@@ -1663,7 +1664,7 @@ struct OrderedSceneFrame final : ::at1::wgpu_scene::MotionScene {
     bool record_to(const MotionScene &,::at1::scene_motion::Sample,At1HalEncoder,
         const ::at1::wgpu_scene::HeldSceneTarget &) const override;
     // Closed-interval evaluation also verifies the exact retained sources.
-    // Presentation continues to call record_to with strict interior samples.
+    // Window presentation records only strict interior samples in record_ordered.
     unsigned record_ordered(const MotionScene &,::at1::scene_motion::Sample,
         std::span<const At1HalEncoder>,const ::at1::wgpu_scene::HeldSceneTarget &) const override;
     struct ChunkProof {
@@ -1671,7 +1672,8 @@ struct OrderedSceneFrame final : ::at1::wgpu_scene::MotionScene {
         unsigned used{};
     };
     bool record_sample(const MotionScene &,::at1::scene_motion::Sample,At1HalEncoder,
-        const ::at1::wgpu_scene::HeldSceneTarget &,ChunkProof *chunks=nullptr) const;
+        const ::at1::wgpu_scene::HeldSceneTarget &,ChunkProof *chunks=nullptr,
+        PipelineUse world_pipeline_use=PipelineUse::Draw) const;
 };
 
 struct SceneShadow {
@@ -3687,7 +3689,7 @@ static void prepare_scene_pipelines(bool parallel) {
     };
     enum class Source { Stock, Rgba8, SnapshotRgba8, LocalizedTitleRgba8 };
     enum class Depth : std::uint32_t { Always = 1, GreaterEqual = 2 };
-    enum class WriteZ { Masked, Always, AlphaFailDepthOnly };
+    enum class WriteZ { Masked, Always, AlphaFailDepthOnly, AlphaFailFrameOnly };
     enum class DepthPlane { Flat, Sloped };
     struct Material {
         Blend blend; Source source; Depth depth;
@@ -3695,6 +3697,7 @@ static void prepare_scene_pipelines(bool parallel) {
         DepthPlane plane = DepthPlane::Flat;
         WorldPath path = WorldPath::none;
         bool attachment_blend = false;
+        bool attachment_z = false;
     };
     static constexpr Material profile[] = {
         {Blend::SourceOver, Source::Stock, Depth::Always},
@@ -3716,6 +3719,10 @@ static void prepare_scene_pipelines(bool parallel) {
         {Blend::SourceOver, Source::Stock, Depth::GreaterEqual, WriteZ::AlphaFailDepthOnly, DepthPlane::Sloped},
         // Viola's first World draw needs both the color and depth passes.
         {Blend::SourceOver, Source::Stock, Depth::GreaterEqual, WriteZ::AlphaFailDepthOnly, DepthPlane::Sloped, WorldPath::field},
+        // Viola motion replay first uses the Z16S attachment comparison for
+        // both halves of CT24 source-over with GEQUAL alpha and FB_ONLY.
+        {.blend=Blend::SourceOver,.source=Source::Stock,.depth=Depth::GreaterEqual,
+         .write=WriteZ::AlphaFailFrameOnly,.plane=DepthPlane::Sloped,.path=WorldPath::field,.attachment_z=true},
     };
     struct Job { Look look; bool depth_only, alpha_only; WorldPath path; std::uint32_t key; };
     constexpr std::size_t profile_capacity=std::size(profile)*3+32;
@@ -3739,17 +3746,19 @@ static void prepare_scene_pipelines(bool parallel) {
         setup[0] = 512u | 2048u; // ZTE, COLCLAMP
         if (m.blend != Blend::Opaque) setup[0] |= 8u; // ABE
         if (m.write == WriteZ::Masked) setup[0] |= 32u; // ZMSK
-        setup[3] = 1; setup[6] = 0x31;       // CT24 / Z24
+        setup[3] = 1; setup[6] = m.attachment_z ? 0x3au : 0x31u; // CT24 / Z16S or Z24
         setup[7] = (static_cast<std::uint32_t>(m.blend) << 12) | (static_cast<std::uint32_t>(m.depth) << 8);
-        if (m.write == WriteZ::AlphaFailDepthOnly) {
+        if (m.write==WriteZ::AlphaFailDepthOnly || m.write==WriteZ::AlphaFailFrameOnly) {
             setup[0] |= 64u; // ATE
-            setup[7] |= (2u << 4) | 5u; // AFAIL=ZB_ONLY, representative GEQUAL alpha test
+            const unsigned failure=m.write==WriteZ::AlphaFailFrameOnly ? 1u : 2u;
+            setup[7] |= (failure << 4) | 5u; // GEQUAL alpha test
         }
         setup[9] = 64; // representative FIX; the real value is a per-draw input
         auto look = classify(setup, true);
         if (!look.ok || look.skip) continue;
         look.scene_rgba8 = m.source != Source::Stock;
         look.sloped_depth = m.plane == DepthPlane::Sloped;
+        look.hardware_z = m.attachment_z;
         if (m.attachment_blend) {
             if (native_attachment_blend(setup, look)) add(look, m.path, false);
             continue;
@@ -7440,12 +7449,13 @@ bool OrderedSceneFrame::moves_to(const MotionScene &other) const noexcept try {
 // One raster contract for ordinary sources and sampled poses. Variants
 // resolve once per run; alpha/PABE/Z finish in authored order per shape.
 template<class Draw>
-void record_split_shapes(const Run &run,const Look &look,std::uint32_t at,Draw &&draw,WorldPath path=WorldPath::none) {
+void record_split_shapes(const Run &run,const Look &look,std::uint32_t at,Draw &&draw,
+                         WorldPath path=WorldPath::none,PipelineUse use=PipelineUse::Draw) {
     if (!run.shapes) return;
     const bool fixed=run.counts.empty();
     const auto stride=fixed ? run.vertices/run.shapes : 0;
     const auto pipeline=[&](const Look &state,bool z,bool a) {
-        return pipeline_for(state,z,a,nullptr,PipelineUse::Draw,path);
+        return pipeline_for(state,z,a,nullptr,use,path);
     };
     const auto alpha=look.alpha_two ? pipeline(look,false,true) : nullptr;
     const auto color=pipeline(look,false,false);
@@ -8020,11 +8030,13 @@ struct ReplayWorldUploads {
     ReplayParameterSlab poses,fields;
     SceneBindings materials;
     const OrderedSceneFrame::Geometry &geometry;
+    PipelineUse pipeline_use;
 
-    ReplayWorldUploads(At1HalDevice device,At1HalEncoder encoder,const OrderedSceneFrame::Geometry &plan)
+    ReplayWorldUploads(At1HalDevice device,At1HalEncoder encoder,const OrderedSceneFrame::Geometry &plan,
+                       PipelineUse use)
         : poses(device,encoder,At1HalBufferUsage_Uniform,2ull<<20,"replay world uniform"),
           fields(device,encoder,At1HalBufferUsage_Storage,512ull<<10,"replay world field metadata"),
-          geometry(plan) {}
+          geometry(plan),pipeline_use(use) {}
 
     bool start_poses() {
         return poses.start(geometry.world_actions,{sizeof(WorldUniform),sizeof(WorldModelUniform)},LV.world_sample_pose_pages);
@@ -8561,6 +8573,15 @@ struct WorldPhaseCamera {
     WorldCameraLease binding;
 };
 
+bool world_pipelines_ready(const Look &look,WorldPath path) {
+    const auto cached=[&](const Look &state,bool depth=false,bool alpha=false) {
+        return pipeline_for(state,depth,alpha,nullptr,PipelineUse::Cached,path)!=nullptr;
+    };
+    return cached(look) && (!look.two_pass || cached(look,true)) &&
+        (!look.alpha_two || cached(look,false,true)) &&
+        (look.pabe_pass!=1 || cached(pabe_unblended(look)));
+}
+
 bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,SceneBindings &transient_bindings,
         const WorldInstance &node,
         const SceneWorldDraw &sample,Gen &target,At1HalTexture color,At1HalTextureView color_view,
@@ -8598,13 +8619,23 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
             node.program_state=program;node.program_uniform=upload_world_model(program);
         }
     }
+    const bool particle=(unsigned(state.xy_kind[2])&4u)!=0;
+    const auto path=linear_pose ? WorldPath::translation :
+        particle ? (program.info[1] ? WorldPath::particle_model : WorldPath::particle) :
+                   (program.info[1] ? WorldPath::model : WorldPath::field);
+    const auto use=replay ? replay->pipeline_use : PipelineUse::Draw;
     auto look=node.material->look;
-    if (look.native_compose && look.ztest && !look.storage_depth && exact_attachment_compare && !force_snapshot_z())
-        look.hardware_z=true;
+    if (look.native_compose && look.ztest && !look.storage_depth && exact_attachment_compare && !force_snapshot_z()) {
+        auto attachment=look;
+        attachment.hardware_z=true;
+        // A certified attachment comparison and the immutable integer
+        // snapshot make the same depth decision. Keep the resident split
+        // passes when a speculative sample would need a cold specialization.
+        if (use!=PipelineUse::Cached || world_pipelines_ready(attachment,path)) look=attachment;
+    }
     const bool destination=(look.native_compose && !node.material->setup[51]) || look.gs_source_over;
     const bool exact=scene_copy_exact_depth(look) && !look.hardware_z;
     const auto &sc=node.scissor;
-    const bool particle=(unsigned(state.xy_kind[2])&4u)!=0;
     std::optional<WorldUniform> packed_particle;
     const auto pose=[&]() -> const WorldUniform & {
         if (!particle) return state;
@@ -8713,9 +8744,6 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         if (writes_depth(mode,depth_only,alpha_only)) paint.writes|=scene_snapshot_batch::depth;
     };
     Run run{};run.look=look;run.vertices=step;run.shapes=1;
-    const auto path=linear_pose ? WorldPath::translation :
-        particle ? (program.info[1] ? WorldPath::particle_model : WorldPath::particle) :
-                   (program.info[1] ? WorldPath::model : WorldPath::field);
     const auto instances=1u+unsigned(state.parameters[2]!=0.f);
     const auto run_count=instances*(draw_count/step);
     world_pass.storage_runs+=look.storage_depth ? run_count : 0;
@@ -8758,8 +8786,8 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         }
     }
     if (!fused) {
-        if (split_draws(look)) record_split_shapes(run,look,0,prepare,path);
-        else prepare(pipeline_for(look,false,false,nullptr,PipelineUse::Draw,path),look,false,false,0,step);
+        if (split_draws(look)) record_split_shapes(run,look,0,prepare,path,use);
+        else prepare(pipeline_for(look,false,false,nullptr,use,path),look,false,false,0,step);
     }
     if (!valid) return false;
     if (paint.field && sprite_box) paint.bounds=*sprite_box;
@@ -9202,12 +9230,15 @@ unsigned OrderedSceneFrame::record_ordered(const MotionScene &other,::at1::scene
         std::span<const At1HalEncoder> encoders,const ::at1::wgpu_scene::HeldSceneTarget &output) const {
     if (sample.offset_ns<=0 || sample.offset_ns>=sample.span_ns || encoders.empty()) return 0;
     ChunkProof chunks{encoders.subspan(1)};
-    return record_sample(other,sample,encoders.front(),output,encoders.size()>1 ? &chunks : nullptr) ?
+    // The window's optional sample may only use resident World PSOs. A
+    // synchronous driver compile here would spend the source's turn too.
+    return record_sample(other,sample,encoders.front(),output,encoders.size()>1 ? &chunks : nullptr,PipelineUse::Cached) ?
         chunks.used+1 : 0;
 }
 
 bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_motion::Sample sample,
-        At1HalEncoder encoder,const ::at1::wgpu_scene::HeldSceneTarget &output,ChunkProof *chunks) const try {
+        At1HalEncoder encoder,const ::at1::wgpu_scene::HeldSceneTarget &output,ChunkProof *chunks,
+        PipelineUse world_pipeline_use) const try {
     const auto *right=dynamic_cast<const OrderedSceneFrame *>(&other);
     if (!right || !encoder || !(sample.span_ns>0 && sample.offset_ns>=0 && sample.offset_ns<=sample.span_ns) || device!=LV.ctx.device ||
         output.layout().width!=width || output.layout().height!=height || output.views().x_scale!=projection) return false;
@@ -9229,7 +9260,7 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
     }
     const auto &plan=geometry->plan;
     const auto total_work=geometry->total_work;
-    ReplayWorldUploads uploads(device,encoder,*geometry);
+    ReplayWorldUploads uploads(device,encoder,*geometry,world_pipeline_use);
     const auto sampled=std::span(geometry->bounds);
     const auto &waves=geometry->fields;
     const auto &initial=seed;
@@ -9490,7 +9521,9 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
             const auto &match=world_endpoints[world_index++];
             const auto *setup=node.material->setup.data();
             const bool attachment_compare=replay_depth.z16_range && replay_depth.world_attachment_compare(setup[23]);
-            if (match.camera_pair<phase_cameras.size()) {
+            const bool translation_ready=!match.linear_pose || world_pipeline_use!=PipelineUse::Cached ||
+                world_pipelines_ready(node.material->look,WorldPath::translation);
+            if (match.camera_pair<phase_cameras.size() && translation_ready) {
                 auto &phase=phase_cameras[match.camera_pair];
                 const auto &a=node.source.object,&b=match.right->source.object;
                 const auto fog=std::lerp(a.fog,b.fog,float(alpha));
