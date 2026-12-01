@@ -618,6 +618,14 @@ def main() -> int:
         evidence_error = '; '.join(filter(None, (evidence_error, 'normal audio device not observed')))
     with launcher.open('rb') as binary:
         executable_sha = hashlib.file_digest(binary, 'sha256').hexdigest()
+    route = {
+        'boot_manifest_sha256': hashlib.sha256((source / 'manifest.json').read_bytes()).hexdigest(),
+        'inputs': a.press,
+        'viewport': [a.width, a.height, a.render_percent, a.widescreen, a.fullscreen],
+        'skip_opening': a.skip_opening,
+    }
+    adapter = next((line for line in text.splitlines()
+                    if line.startswith('[gpu] ') and (' on Vulkan' in line or ' on Direct3D 12' in line)), None)
     pipeline_timing = None
     if a.pipeline_timing:
         pipeline_timing = {
@@ -637,6 +645,7 @@ def main() -> int:
               'boot_source': {'kind': 'game-data', 'path': str(source),
                               'inside_player': source.is_relative_to(root), 'explicit_override': a.game_data is not None},
               'renderer': 'native', 'language': expected_language,
+              'route': route, 'adapter': adapter,
               'gpu_backend': {'requested': requested_backend, 'actual': actual_backend},
               'resource_pack': {'path': str(a.resource_pack.resolve()),
                                 'sha256': hashlib.sha256(a.resource_pack.read_bytes()).hexdigest(),
