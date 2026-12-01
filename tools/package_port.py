@@ -130,6 +130,7 @@ RESOURCE_CURRENT_HOOK_PCS = frozenset({
     '0010694C', '00126790', '00125C00', '001DB6E8',
     '0014EFE4', '0014F0D4', '0014F4A0', '0014FDA8', '002DBAF0',
     '002DBB60', '002DBB7C', '002DD488', '002DD6C0', '001003C0',
+    '001963FC', '001970B8', '001BE81C',
 })
 
 
@@ -1577,7 +1578,8 @@ def archive_slice_adapters(mode, source_pins, tools, resource_inputs):
                    'at1_audio_loop.inc', 'at1_audio_adx.inc')
         runtime_sources, inputs = (), ()
     elif mode == 'resource':
-        modules = (*SLICE_OPTIONAL_FILES, 'at1_scene_registry.hpp', 'at1_scene_capture.hpp',
+        modules = (*SLICE_OPTIONAL_FILES, 'at1_field_progression.hpp',
+                   'at1_scene_registry.hpp', 'at1_scene_capture.hpp',
                    'at1_scene_provenance.hpp', 'at1_hse_owner_epoch.hpp', 'at1_hse_actor_session.hpp',
                    'at1_hse_owner_layout.hpp', 'at1_hse_source_signatures.hpp', 'at1_hse_hook_contexts.hpp',
                    'at1_hse_register_bridge.hpp', 'at1_hse_source_calls.hpp', 'at1_hse_owner_hooks.hpp',
