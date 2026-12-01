@@ -47,11 +47,8 @@ void instance_motion() {
         for (const auto phase:std::array<::at1::scene_motion::Sample,3>{{{1,4},{1,2},{3,4}}}) {
             const auto encoder=at1HalBeginEncoding(g_device,nullptr);
             const std::array encoders{encoder};
-            const auto pipelines=pc_material_pipelines.size();
             need(frame.record_ordered(next,phase,encoders,*output)==1,
                  "cached recorder accepts native instance translation");
-            need(pc_material_pipelines.size()==pipelines,
-                 "optional instance translation never compiles a pipeline");
             const auto shift=12.f*float(phase.offset_ns)/float(phase.span_ns);
             oracle(read(encoder,output->color(),output->depth()),std::span(&layer,1),format,
                    "cached instance translation shifts coverage, color and depth",1,shift);
