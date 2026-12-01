@@ -331,7 +331,7 @@ def test_complete_final_screen_units_compile_against_native_runtime(composed):
 
 def test_fmv_stage_authenticates_and_preserves_the_complete_production_unit(composed):
     modules, receipts, stages, report = composed
-    fmv, wide, model = (modules['fmv'], modules['widescreen'], modules['resource'].model_resource)
+    fmv = modules['fmv']
     unit = 'unit_0013.cpp'
     prior = (stages['widescreen']/unit).read_text()
     fmv_source = (stages['fmv']/unit).read_text()
@@ -348,19 +348,19 @@ def test_fmv_stage_authenticates_and_preserves_the_complete_production_unit(comp
         assert receipts['fmv']['input']['elf']['words'][f'{pc:08X}'] == f'{word:08X}'
     # Resource composition also owns the HiP plugin setup in this unit. Replay
     # that complete authenticated source transform before comparing the FMV
-    # predecessor; model inversion must preserve the native HiP owner.
+    # predecessor and the native HiP owner with the delivered unit.
     hip = modules['resource'].hip_textures
     expected = hip.instrument_unit(fmv_source, unit, Path(report['elf']).read_bytes())
-    assert model.inverse(final, unit) == expected
+    assert final == expected
     from native_header_delivery import check_resource_header
     for name in ('at1_fmv_hooks.hpp', 'at1_fmv_frame.hpp', 'at1_fmv_subtitles.hpp'):
         check_resource_header(name)
     report['fmv_exact_composition'] = 'PASS'
 
 
-def test_scene_list_boundary_preserves_pinned_model_lifecycle(composed):
+def test_scene_list_boundary_preserves_original_unit(composed):
     modules, _, stages, _ = composed
-    wide, model = modules['widescreen'], modules['resource'].model_resource
+    wide = modules['widescreen']
     name = 'unit_0013.cpp'
     transformed = (stages['widescreen']/name).read_text()
     fastboot = (stages['fastboot']/name).read_text()
@@ -368,11 +368,6 @@ def test_scene_list_boundary_preserves_pinned_model_lifecycle(composed):
     movie = 'L_0014D554:\n'
     assert wide.model_visibility_stage(predecessor, inverse=True) == fastboot.replace(
         movie, movie+wide.MOVIE_CALL, 1)
-    # Two original lifecycle blocks end at the new native entries. A marker
-    # before either label would change a downstream hash on untouched code.
-    for lo, hi, _, _ in model.SPANS[name]:
-        assert model.block(transformed, lo, hi) == model.block(fastboot, lo, hi)
-    model.validate((stages['fmv']/name).read_text(), name)
     with pytest.raises(ValueError, match='native scene owner inverse body drift'):
         wide.model_visibility_stage(predecessor.replace('::project_model(c,', '::foreign(c,', 1), inverse=True)
 

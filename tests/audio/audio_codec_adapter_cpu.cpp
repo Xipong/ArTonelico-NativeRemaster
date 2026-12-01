@@ -9,7 +9,7 @@
 #include <iostream>
 #include <random>
 #include <vector>
-namespace ps2 { alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};bool g_watch_on=false; }
+namespace ps2 { alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{}; }
 namespace baseline {using namespace ps2;
 #include "audio_codec_adapter_reference.inc"
 }
@@ -72,7 +72,7 @@ int main(){
   if(!stereo){c.r[13].d[0]=input;c.r[6].d[0]=left;c.r[18].d[0]=seed;c.r[30].sd[0]=-256;c.r[23].d[0]=0xa70000;for(unsigned r:{5u,14u,16u,17u,21u,22u})c.r[r].sd[0]=std::int16_t(random());std::uint16_t h;std::memcpy(&h,g_ram+input,2);c.r[3].d[0]=h;c.budget=808;}
   else {c.r[15].d[0]=input;c.r[25].d[0]=left;c.r[8].d[0]=right;c.r[29].d[0]=stack;for(unsigned r:{10u,13u,14u,16u,18u,19u})c.r[r].sd[0]=std::int16_t(random());put(stack+112,std::uint32_t(seed));put(stack+12,std::int32_t(std::int16_t(random())));put(stack+16,std::int32_t(std::int16_t(random())));c.budget=1636;}
   if(i==90)c.budget=0;
-  if(i==91)g_watch_on=true;
+  if(i==91)c.budget=-1;
   if(i==92)g_ram[input]|=0x80;
   if(i==93){if(stereo)c.r[25].d[0]=input;else c.r[6].d[0]=input;}
   unsigned damaged=0;std::uint8_t saved=0;
@@ -91,7 +91,7 @@ int main(){
   if(i<90){assert(a);}
   if(!a){assert(!std::memcmp(&original,&c,sizeof c));assert(!std::memcmp(before.data(),g_ram,kRamSize));}
   if(damaged)copy_to_ram(damaged,&saved,1);
-  g_watch_on=false;++cases;
+  ++cases;
  }
  std::cout<<"production adapter differential "<<cases<<" full CPU/RAM cases\n";
  std::cout<<"ADX proofs: warm reuse, code/table drift, overlapping writes and RAM replacement\n";

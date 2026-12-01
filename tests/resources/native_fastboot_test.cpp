@@ -13,9 +13,6 @@
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{};
 alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
-bool g_watch_on = false;
-std::uint32_t g_watch_base = 0, g_watch_end = 0;
-void watch_hit(std::uint32_t, std::uint32_t, const char *) { throw std::runtime_error("unexpected watched write"); }
 std::uint8_t slow_ld8(std::uint32_t) { throw std::runtime_error("slow ld8"); }
 std::uint16_t slow_ld16(std::uint32_t) { throw std::runtime_error("slow ld16"); }
 std::uint32_t slow_ld32(std::uint32_t) { throw std::runtime_error("slow ld32"); }

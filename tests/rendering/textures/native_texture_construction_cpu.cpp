@@ -33,8 +33,6 @@ void callee(Cpu&,unsigned,unsigned,unsigned);
 }
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on{};unsigned g_watch_base{},g_watch_end{};
-void watch_hit(unsigned,unsigned,const char*) {throw std::runtime_error("constructor wrote retired envelope");}
 std::uint64_t slow_ld64(unsigned) {throw std::runtime_error("unexpected texture MMIO read");}
 std::uint32_t slow_ld32(unsigned a) {return slow_ld64(a);}
 std::uint16_t slow_ld16(unsigned a) {return slow_ld64(a);}
@@ -117,7 +115,7 @@ void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
 }
 struct Case {unsigned entry,format,width,height,banks;bool color,loaded;};
 Cpu seed(const Case &test,bool native_execution,unsigned pause=0) {
-    g_watch_on=false;images.clear();calls.clear();graphics_calls=call_count=0;pause_call=pause;
+    images.clear();calls.clear();graphics_calls=call_count=0;pause_call=pause;
     next_alloc=heap;native_mode=native_execution;resident=test.loaded;accept=true;case_entry=test.entry;
     at1_tim2_transfer::invalidate(descriptor);
     std::memset(PS2_RAM+descriptor,0,320);std::memset(PS2_RAM+descriptor+112,0xa5,192);
@@ -146,7 +144,6 @@ Cpu seed(const Case &test,bool native_execution,unsigned pause=0) {
     }
     if(native_execution) {st32(descriptor,dead_image);st32(descriptor+4,dead_palette);}
     c.budget=1000000;
-    if(native_execution){g_watch_base=descriptor+112;g_watch_end=descriptor+304;g_watch_on=true;}
     return c;
 }
 void run(Cpu &c,unsigned pc,bool native_execution) {(native_execution?native:raw)(c,pc,0);}

@@ -27,9 +27,6 @@ namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{};
 alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
 Options g_options{};
-bool g_watch_on = false;
-std::uint32_t g_watch_base = 0, g_watch_end = 0;
-void watch_hit(std::uint32_t, std::uint32_t, const char *) { throw std::runtime_error("watch"); }
 void halt(const std::string &why) { throw std::runtime_error(why); }
 bool preempt(Cpu &) { throw std::runtime_error("unexpected preemption"); }
 #define LOAD(n, t) t slow_ld##n(std::uint32_t) { throw std::runtime_error("unexpected MMIO read"); }
@@ -141,11 +138,12 @@ void scenario(unsigned id, unsigned label, bool guest_link) {
 
     c = caller();
     set32(c.r[30], descriptor);
-    // Watch mode refuses the native leaf without altering the original AOT
-    // instructions; the inactive watch range cannot trip on these writes.
-    g_watch_on = guest_link;
+    // A changed source witness cannot enter the native leaf. Exercise the
+    // retained source continuation, then restore the authenticated image.
+    const auto source_word = ld32(0x195040);
+    if (guest_link) st32(0x195040, source_word ^ 1);
     call(c, 0x1960f8, 0);
-    g_watch_on = false;
+    if (guest_link) st32(0x195040, source_word);
     check(c.pc == 0x196104 && c.r[2].d[0] == 3 && c.budget == 10000 - 3 - 392 &&
           guest_vm_paths == guest_before + unsigned(guest_link),
           "the actual guest caller did not resume after label indexing");

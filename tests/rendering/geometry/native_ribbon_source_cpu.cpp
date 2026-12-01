@@ -22,8 +22,6 @@ void callee(Cpu&,unsigned,unsigned,unsigned);
 }
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on{};unsigned g_watch_base{},g_watch_end{};
-void watch_hit(unsigned,unsigned,const char*) {throw std::runtime_error("native ribbon touched retired output");}
 std::uint64_t slow_ld64(unsigned) {throw std::runtime_error("unexpected ribbon MMIO read");}
 std::uint32_t slow_ld32(unsigned a) {return slow_ld64(a);}
 std::uint16_t slow_ld16(unsigned a) {return slow_ld64(a);}
@@ -78,7 +76,7 @@ void callee(Cpu &c,unsigned unit,unsigned entry,unsigned) {
 void putf(unsigned at,float value){st32(at,std::bit_cast<unsigned>(value));}
 void identity(unsigned at) {for(unsigned i=0;i<16;++i)putf(at+4*i,i%5==0?1.f:0.f);}
 Cpu seed(unsigned variation,bool native_execution,unsigned resource=0) {
-    g_watch_on=false;calls.clear();draws.clear();accept=true;suspend_at=0;random_state=0x12345678;flushes=0;yield_all=false;
+    calls.clear();draws.clear();accept=true;suspend_at=0;random_state=0x12345678;flushes=0;yield_all=false;
     native_mode=native_execution;
     std::memset(PS2_RAM+object,0,8192);std::memset(PS2_RAM+context,0,2048);
     std::memset(PS2_RAM+output,0xa5,0x20000);std::memset(PS2_RAM+stack-4096,0x6a,4096);
@@ -118,7 +116,6 @@ Cpu seed(unsigned variation,bool native_execution,unsigned resource=0) {
     c.vu0.vf[0].w[3]=std::bit_cast<unsigned>(1.f);
     c.r[4].d[0]=context;c.r[5].d[0]=object;c.r[29].d[0]=stack;c.r[31].d[0]=returned;c.budget=100000000;
     screen_source::submit.store(publish);
-    if(native_execution){g_watch_base=output;g_watch_end=output+0x20000;g_watch_on=true;}
     return c;
 }
 std::vector<screen_source::Draw> emitted() {

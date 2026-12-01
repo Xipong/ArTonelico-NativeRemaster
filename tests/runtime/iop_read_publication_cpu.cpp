@@ -105,7 +105,6 @@ std::vector<std::uint8_t> saved(bool fsv) {
 namespace ps2 {
 alignas(64) std::uint8_t g_ram[kRamSize];
 std::uint64_t rtc_seconds() { return 0; }
-void watch_span(std::uint32_t, std::uint32_t, const char *) {}
 }
 namespace ps2::disc {
 // The controlled installed reader publishes only after the entire read.

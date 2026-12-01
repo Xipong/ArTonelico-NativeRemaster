@@ -42,7 +42,7 @@ inline void restore(Cpu &cpu, unsigned first, unsigned last, unsigned link, unsi
 inline bool healing_range(Cpu &cpu) {
     const auto definition = cpu.r[2].d[0];
     const auto output = cpu.r[16].d[0];
-    if (g_watch_on || cpu.budget < 22 || !detail::stack_frame(cpu, 16) ||
+    if (cpu.budget < 22 || !detail::stack_frame(cpu, 16) ||
         definition < 0x100000 || definition > kRamSize - 16 || (definition & 1) ||
         output < detail::stack_floor || output > kRamSize - 8 || (output & 3) ||
         (output < definition + 16 && definition < output + 8) ||
@@ -87,7 +87,7 @@ inline bool apply_vital_delta(Cpu &cpu, unsigned depth) {
     const auto actor = cpu.r[18].d[0];
     const auto vital = cpu.r[17].d[0];
     const auto actor_record = detail::actors + actor * detail::actor_stride;
-    if (g_watch_on || depth >= kMaxDepth - 1 ||
+    if (depth >= kMaxDepth - 1 ||
         actor >= 197 || vital > 1 || cpu.r[2].d[0] != actor_record ||
         !detail::stack_frame(cpu, 64, 16) ||
         !detail::code_at(0x184ff4, 0x2e2f0028u) ||
@@ -138,7 +138,7 @@ inline bool apply_vital_delta(Cpu &cpu, unsigned depth) {
 inline bool consume_inventory_delta(Cpu &cpu) {
     const auto item = cpu.r[17].d[0];
     const auto delta = cpu.r[19].sd[0];
-    if (g_watch_on || delta > 0 || item >= detail::item_count ||
+    if (delta > 0 || item >= detail::item_count ||
         !detail::stack_frame(cpu, 48) || !detail::code_at(0x31abe0, 0x1a60000eu))
         return false;
 

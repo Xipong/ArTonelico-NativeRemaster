@@ -24,8 +24,6 @@ void parse_direct();
 }
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on{};unsigned g_watch_base{},g_watch_end{};
-void watch_hit(unsigned,unsigned,const char*) {throw std::runtime_error("native strip touched retired output");}
 std::uint64_t slow_ld64(unsigned) {throw std::runtime_error("unexpected strip MMIO read");}
 std::uint32_t slow_ld32(unsigned a) {return slow_ld64(a);}
 std::uint16_t slow_ld16(unsigned a) {return slow_ld64(a);}
@@ -69,7 +67,7 @@ void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
 void putf(unsigned at,float value) {st32(at,std::bit_cast<unsigned>(value));}
 void identity(unsigned at) {for(unsigned i=0;i<16;++i)putf(at+4*i,i%5==0?1.f:0.f);}
 Cpu seed(unsigned count,unsigned variation,unsigned retained_mode,bool native_execution,unsigned resource=0) {
-    g_watch_on=false;native_mode=native_execution;calls.clear();draws.clear();retail_draws.clear();
+    native_mode=native_execution;calls.clear();draws.clear();retail_draws.clear();
     accept=true;pause_at=yield_count=flushes=0;yield_all=false;active_count=count;active_variation=variation;active_kind=retained_mode;
     std::memset(PS2_RAM+state,0,0x10000);std::memset(PS2_RAM+objects,0,384*96);
     std::memset(PS2_RAM+instance,0,512);std::memset(PS2_RAM+settings,0,512);
@@ -107,7 +105,6 @@ Cpu seed(unsigned count,unsigned variation,unsigned retained_mode,bool native_ex
     Cpu c{};for(unsigned i=1;i<32;++i){c.r[i].d[0]=0x1234000000000000ull+i;c.r[i].d[1]=0x5678000000000000ull+i;}
     set32(c.r[4],env);set32(c.r[5],order);set32(c.r[6],state);set32(c.r[29],stack);set32(c.r[31],returned);
     c.vu0.vf[0].w[3]=0x3f800000;c.budget=10000000;
-    if(native_execution){g_watch_base=output;g_watch_end=output+0x20000;g_watch_on=true;}
     return c;
 }
 void invoke(Cpu &c,unsigned pc) {

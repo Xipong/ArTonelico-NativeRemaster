@@ -1744,8 +1744,7 @@ bool begin_dialogue(Cpu &c,std::span<const MenuCodepoint> pairs) {
     if(!span(frame,dialogue_frame)) return false;
     st32(frame+dialogue_mark,0);
     if(!dialogue_owner(frame,text) || c.r[28].w[0]!=0xa7ea70 || !ui::submitter.load() ||
-       !span(ctx,104) || (ctx&15) || g_watch_on ||
-       static_cast<std::int32_t>(ld32(ctx+100))<0 || ld8(text+4)!=16 ||
+       !span(ctx,104) || (ctx&15) || static_cast<std::int32_t>(ld32(ctx+100))<0 || ld8(text+4)!=16 ||
        !ld16(text+22) || ld16(text+22)>512 || !ld16(text+24) || ld16(text+24)>512 ||
        ld16(text+174)!=100 || ld16(text+176)!=100) return false;
     // The unmeasured CR path can publish row metrics into the text object.
@@ -1854,8 +1853,7 @@ int draw_inventory_name(Cpu &c,std::span<const MenuCodepoint> pairs,
     // zero tracking and unscaled square cells, as built by 0x117164.
     const auto cell16=ld16(object+22);
     if((ctx&15u) || !span(ctx,104) ||
-       static_cast<std::int32_t>(ld32(ctx+100))<0 || g_watch_on ||
-       ld8(object+4)!=16 || ld16(object+20) || cell16!=18*16 || ld16(object+24)!=cell16 ||
+       static_cast<std::int32_t>(ld32(ctx+100))<0 || ld8(object+4)!=16 || ld16(object+20) || cell16!=18*16 || ld16(object+24)!=cell16 ||
        ld16(object+26) || ld16(object+28) || ld16(object+174)!=100 || ld16(object+176)!=100 ||
        ld8(object+31)!=255 || !ld8(object+19))
         return refuse("draw-context");
@@ -1961,8 +1959,7 @@ int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuL
         }
         const unsigned actor=ld16(card+112),source=ld32(w+24);
         if(actor>=items_names.size() || ld32(0x6f2028+actor*4)!=source || items_names[actor].source!=source ||
-           ld32(object)!=source || !context_ok || g_watch_on ||
-           static_cast<std::int32_t>(ld32(ctx+100))<0) return 0;
+           ld32(object)!=source || !context_ok || static_cast<std::int32_t>(ld32(ctx+100))<0) return 0;
         const auto x=ld32(card+52), y=ld32(card+56);
         if(x<1728*16 || x>(1728+640-192)*16 || y<1824*16 || y>(1824+448-94)*16 ||
            ld32(object+8)!=x+17*16 || ld32(object+12)!=y+9*16 ||
@@ -1988,7 +1985,7 @@ int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuL
     const auto label=std::find_if(labels.begin(),labels.end(),[=](const auto &v){return v.source==source;});
     if(label==labels.end() || ld32(object)!=source ||
        (c.r[5].d[0]!=object || c.r[4].d[0]!=ctx)) return 0;
-    if(!context_ok || static_cast<std::int32_t>(ld32(ctx+100))<0 || g_watch_on) return 0;
+    if(!context_ok || static_cast<std::int32_t>(ld32(ctx+100))<0) return 0;
     require(ui::submitter.load() && label_font_ready(),"owned native menu renderer is unavailable");
     const auto row=std::size_t(label-labels.begin());
     const auto edit=field ? (row<label_edits.field.size() ? std::u32string_view(label_edits.field[row])
@@ -2004,7 +2001,7 @@ void size_attack_caption(Cpu &c) {
     // Feed just the replacement width into its original anchor/plate/text
     // setup; no guest pointers, template bytes or animation state are edited here.
     const auto sp=c.r[29].w[0], owner=c.r[17].w[0], source=c.r[20].w[0];
-    if(!state.configured || state.mode!=at1_text::Mode::present || g_watch_on || c.r[28].d[0]!=0xa7ea70 ||
+    if(!state.configured || state.mode!=at1_text::Mode::present || c.r[28].d[0]!=0xa7ea70 ||
        !span(sp,48) || !span(owner,128) || c.r[31].d[0]!=0x2b987c || ld64(sp+40)!=0x2b9930 ||
        ld32(0x2b988c)!=0x00109843 || ld32(0x2b9928)!=0x0c0ae614 || !binding())return;
     const auto row=find_source(source);

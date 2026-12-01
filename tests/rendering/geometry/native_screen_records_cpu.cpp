@@ -24,8 +24,6 @@ void callee(Cpu&,unsigned,unsigned,unsigned);
 }
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on{};unsigned g_watch_base{},g_watch_end{};
-void watch_hit(unsigned,unsigned,const char*) {throw std::runtime_error("native source touched retired output");}
 std::uint64_t slow_ld64(unsigned) {throw std::runtime_error("unexpected screen source MMIO read");}
 std::uint32_t slow_ld32(unsigned a) {return slow_ld64(a);}
 std::uint16_t slow_ld16(unsigned a) {return slow_ld64(a);}
@@ -55,7 +53,7 @@ void callee(Cpu &c,unsigned unit,unsigned entry,unsigned) {
     c.pc=std::exchange(suspend_once,false)?pc:c.r[31].w[0];
 }
 Cpu seed(unsigned owner,unsigned variation,bool native_execution) {
-    g_watch_on=false;calls.clear();draws.clear();accept=true;suspend_once=preempt_once=false;native_mode=native_execution;
+    calls.clear();draws.clear();accept=true;suspend_once=preempt_once=false;native_mode=native_execution;
     std::memset(PS2_RAM+record,0,8192);std::memset(PS2_RAM+output,0xa5,8192);std::memset(PS2_RAM+env,0x91,64);
     st32(env,output);st32(env+4,output);st32(env+48,0);
     for(unsigned i=0;i<4;++i)st32(record+4*i,(31+17*i+variation)&255);
@@ -93,7 +91,6 @@ Cpu seed(unsigned owner,unsigned variation,bool native_execution) {
     Cpu c{};for(unsigned i=1;i<32;++i){c.r[i].d[0]=0x1234000000000000ull+i;c.r[i].d[1]=0x5678000000000000ull+i;}
     c.r[4].d[0]=env;c.r[5].d[0]=record;c.r[6].d[0]=selected;c.r[29].d[0]=stack;c.r[31].d[0]=returned;c.budget=1000000;
     screen_source::submit.store(publish);
-    if(native_execution){g_watch_base=output;g_watch_end=output+8192;g_watch_on=true;}
     return c;
 }
 void run(Cpu &c,unsigned pc,bool native_execution) {

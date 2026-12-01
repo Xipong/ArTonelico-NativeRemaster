@@ -1,5 +1,4 @@
 #include "kernel.hpp"
-#include "at1_bulk_write_epoch.hpp"
 #include "read_publication.hpp"
 #include "sif.hpp"
 
@@ -75,7 +74,6 @@ void read_to_ee(const Job &job) {
     const std::uint32_t at = job.c & (ps2::kRamSize - 1);
     const auto bytes = static_cast<std::size_t>(job.b) * disc::kSector;
     const auto admitted = std::min<std::size_t>(bytes, ps2::kRamSize - at);
-    const ps2::at1_bulk_write_epoch::Write mutation(admitted != 0);
     const auto publish = [at, admitted](std::size_t offset, const std::uint8_t *data, std::size_t n) {
         if (offset < admitted) copy_to_ram(at + static_cast<std::uint32_t>(offset), data, std::min(n, admitted - offset));
     };
@@ -84,7 +82,6 @@ void read_to_ee(const Job &job) {
     if (auto data=await_disc_read(job)) publish(0,data.get(),bytes);
     else if (bytes && !disc::read_native_movie(job.a, job.b, publish))
         disc::read_native_bytes(std::uint64_t{job.a} * disc::kSector, bytes, publish);
-    ps2::watch_span(at, static_cast<std::uint32_t>(admitted), "cdvd:read");
 }
 
 void schedule_read(const Job &job) {

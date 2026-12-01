@@ -1,7 +1,7 @@
 #include "../native/at1_texture_labels.cpp"
 #include <cassert>
 #include <iostream>
-namespace ps2 { alignas(16) std::uint8_t g_ram[kRamSize]{};bool g_watch_on=false; }
+namespace ps2 { alignas(16) std::uint8_t g_ram[kRamSize]{}; }
 using Canvas=at1::native_ui::Canvas;
 std::vector<std::uint8_t> read(const char *p){std::ifstream f(p,std::ios::binary);return {(std::istreambuf_iterator<char>(f)),{}};}
 static void run_baseline(int argc,char**argv){

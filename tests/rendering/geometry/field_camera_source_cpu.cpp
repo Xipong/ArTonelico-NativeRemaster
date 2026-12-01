@@ -17,9 +17,6 @@
 
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on{};
-std::uint32_t g_watch_base{},g_watch_end{};
-void watch_hit(unsigned,unsigned,const char *) {std::abort();}
 bool preempt(Cpu &) {std::abort();}
 std::uint8_t slow_ld8(unsigned){std::abort();}
 std::uint16_t slow_ld16(unsigned){std::abort();}
@@ -241,9 +238,6 @@ void publication_lifetime() {
     write(context+144,projection);
     check(!field_camera::find(context),"unpublished projection write reused stale matrix");
     write(context+144,current.projection);
-    g_watch_on=true;
-    check(!field_camera::find(context),"watched memory exposed a camera binding");
-    g_watch_on=false;
     const auto before=field_camera::publication_serial;
     field_camera::publish(value.cpu,context+1,source,world);
     field_camera::publish(value.cpu,context,kRamSize-16,world);

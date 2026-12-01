@@ -3,14 +3,13 @@
 #include <iostream>
 namespace ps2 {
 std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on=false;std::uint32_t g_watch_base{},g_watch_end{};
+
 std::uint64_t frame_count(){return 10;}
 std::uint64_t frames_run(){return 10;}
 std::uint8_t slow_ld8(std::uint32_t){std::abort();}
 std::uint16_t slow_ld16(std::uint32_t){std::abort();}
 std::uint32_t slow_ld32(std::uint32_t){std::abort();}
 std::uint64_t slow_ld64(std::uint32_t){std::abort();}
-void watch_hit(std::uint32_t,std::uint32_t,const char*){std::abort();}
 void slow_st8(std::uint32_t,std::uint8_t){std::abort();}
 void slow_st16(std::uint32_t,std::uint16_t){std::abort();}
 void slow_st32(std::uint32_t,std::uint32_t){std::abort();}

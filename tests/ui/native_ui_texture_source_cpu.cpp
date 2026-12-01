@@ -22,8 +22,6 @@
 namespace ps2 {
 std::uint64_t frame_count() {return 41;}
 alignas(64) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on{};std::uint32_t g_watch_base{},g_watch_end{};
-void watch_hit(std::uint32_t,std::uint32_t,const char*) {throw std::runtime_error("unexpected watch");}
 void breakpoint(Cpu&,unsigned) {throw std::runtime_error("unexpected source division breakpoint");}
 bool preempt(Cpu&) {throw std::runtime_error("unexpected source timeslice");}
 #define LOAD(N,T) T slow_ld##N(std::uint32_t) {throw std::runtime_error("unexpected slow load");}

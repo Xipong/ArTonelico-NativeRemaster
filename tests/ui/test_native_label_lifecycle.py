@@ -13,7 +13,6 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 
-
 class NativeLabelLifecycle(unittest.TestCase):
     def test_production_pre_mutation_guards(self):
         cxx = shutil.which('g++')
@@ -51,7 +50,6 @@ std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 std::uint32_t physical(std::uint32_t a){return a&0x1fffffffu;}
 void copy_to_ram(unsigned at,const void *data,std::size_t n){++writes;std::memcpy(g_ram+at,data,n);}
 void fill_ram(unsigned at,int value,std::size_t n){++writes;std::memset(g_ram+at,value,n);}
-void watch_span(unsigned,unsigned,const char*){}
 namespace at1_scene_capture { void retire_for_guest_reset(bool = true){++resets;} }
 void reset_native_input(){++resets;}
 void invalidate_window_instances() {}
@@ -197,7 +195,6 @@ int main() {
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('pre-mutation lifecycle checks passed', result.stdout)
             print(result.stdout.strip())
-
 
 if __name__ == '__main__':
     unittest.main()

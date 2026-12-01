@@ -22,8 +22,6 @@ unsigned descriptor() {return at1_texture_manager::descriptors+320*image_index;}
 }
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on{};unsigned g_watch_base{},g_watch_end{};
-void watch_hit(unsigned,unsigned,const char*) {throw std::runtime_error("effect generated retired graphics output");}
 std::uint64_t slow_ld64(unsigned) {throw std::runtime_error("effect attempted raw MMIO read");}
 std::uint32_t slow_ld32(unsigned a) {return slow_ld64(a);}
 std::uint16_t slow_ld16(unsigned a) {return slow_ld64(a);}
@@ -86,7 +84,7 @@ void run(Cpu &c,unsigned family) {
     check(c.pc==returned,"effect continuation loop did not finish");
 }
 void setup(bool native,unsigned variation=0,bool palette=false) {
-    native_mode=native;draws.clear();calls.clear();accept=true;callback_return=0;g_watch_on=false;
+    native_mode=native;draws.clear();calls.clear();accept=true;callback_return=0;
     yield_each=suspend_each=round_trip=false;
     std::memset(g_ram+owner,0,0x80000);std::memset(g_ram+stack-16000,0,16000);
     std::memset(g_ram+output,0xa5,0x20000);std::memset(g_spr,0xb6,sizeof(g_spr));
@@ -97,7 +95,6 @@ void setup(bool native,unsigned variation=0,bool palette=false) {
     st64(d+32,0x123u|(1ull<<14)|((palette?0x13ull:0ull)<<20)|(8ull<<26)|(8ull<<30)|(1ull<<34));
     if(native && image_index-2u>=3u)native_image_fixture::seed(d);
     screen_source::submit.store(publish);
-    if(native){g_watch_base=output;g_watch_end=output+0x20000;g_watch_on=true;}
 }
 Cpu registers(unsigned frame,unsigned saved) {
     Cpu c{};
@@ -176,14 +173,14 @@ void grid_cases() {
     for(auto size:std::array<std::pair<unsigned,unsigned>,5>{{{2,2},{5,3},{3,5},{1,4},{4,1}}})for(unsigned v=0;v<8;++v)for(bool indexed:{false,true}) {
         auto raw=grid_setup(false,size.first,size.second,v,indexed);run(raw,0);
         auto expected=grid_expected(ld32(env));auto old_calls=calls;
-        auto c=grid_setup(true,size.first,size.second,v,indexed);run(c,0);g_watch_on=false;
+        auto c=grid_setup(true,size.first,size.second,v,indexed);run(c,0);
         same(expected);check(calls==native_image_fixture::source_calls(old_calls),"grid callback order changed");
         check(c.r[29].w[0]==stack,"grid return stack changed");
         for(const auto &d:draws)check(d.fog && d.smooth && d.blend && !d.fixed_uv && d.texture.image==scene_source::ImageSource{descriptor(),0,0},"grid style/image owner");
         unchanged_output();++samples;
     }
     auto raw=grid_setup(false,4,3,7,true);run(raw,0);auto expected=grid_expected(ld32(env));auto old_calls=calls;
-    auto c=grid_setup(true,4,3,7,true);yield_each=suspend_each=round_trip=true;run(c,0);g_watch_on=false;
+    auto c=grid_setup(true,4,3,7,true);yield_each=suspend_each=round_trip=true;run(c,0);
     same(expected);
     // Restoring RAM discards producer readiness. Additional immutable source
     // publications are permitted; all non-image callbacks preserve order.
@@ -227,13 +224,13 @@ void polygon_cases() {
     for(unsigned v=0;v<8;++v) {
         auto raw=polygon_setup(false,v);run(raw,1);auto expected=polygon_expected(ld32(0xade9c0));auto old_calls=calls;
         const auto vu=raw.vu0;
-        auto c=polygon_setup(true,v);run(c,1);g_watch_on=false;
+        auto c=polygon_setup(true,v);run(c,1);
         same(expected);check(calls==native_image_fixture::source_calls(old_calls),"polygon resource callback order changed");
         check(c.r[29].w[0]==stack,"polygon source frame changed");
         check(!std::memcmp(&c.vu0,&vu,sizeof(vu)),"polygon VU side effects changed");unchanged_output();++samples;
     }
     auto raw=polygon_setup(false,3);run(raw,1);auto expected=polygon_expected(ld32(0xade9c0));auto old_calls=calls;
-    auto c=polygon_setup(true,3);yield_each=suspend_each=round_trip=true;run(c,1);g_watch_on=false;
+    auto c=polygon_setup(true,3);yield_each=suspend_each=round_trip=true;run(c,1);
     same(expected);
     auto old_nonimage=native_image_fixture::source_calls(old_calls),new_nonimage=calls;
     const auto image_call=[](const auto &call){return call.pc==0x10cbd4 || call.pc==0x10cd80;};
@@ -242,7 +239,7 @@ void polygon_cases() {
     // The alternate source branch owns retained sortable geometry records.
     raw=polygon_setup(false,0,true);run(raw,1);old_calls=calls;
     std::array<unsigned char,416> before{};std::memcpy(before.data(),g_ram+records+0x1000,before.size());
-    c=polygon_setup(true,0,true);run(c,1);g_watch_on=false;
+    c=polygon_setup(true,0,true);run(c,1);
     check(draws.empty() && calls==native_image_fixture::source_calls(old_calls),"retained geometry published early");
     check(!std::memcmp(before.data(),g_ram+records+0x1000,before.size()),"retained source geometry changed");unchanged_output();++samples;
 }
@@ -271,12 +268,12 @@ std::vector<Triangle> sorted_expected(unsigned end) {
 void sorted_cases() {
     for(unsigned v=0;v<16;++v) {
         auto raw=sorted_setup(false,v);run(raw,2);auto expected=sorted_expected(ld32(env));const auto budget=raw.budget;
-        auto c=sorted_setup(true,v);run(c,2);g_watch_on=false;
+        auto c=sorted_setup(true,v);run(c,2);
         same(expected);check(c.budget==budget,"sorted triangle nominal source cost changed");
         check(ld16(owner+0x100+24)==v+1 && c.r[29].w[0]==stack,"sorted effect tick/return changed");unchanged_output();++samples;
     }
     auto raw=sorted_setup(false,7);run(raw,2);auto expected=sorted_expected(ld32(env));
-    auto c=sorted_setup(true,7);yield_each=round_trip=true;run(c,2);g_watch_on=false;
+    auto c=sorted_setup(true,7);yield_each=round_trip=true;run(c,2);
     same(expected);unchanged_output();++samples;
 }
 void capture_cases() {
@@ -307,12 +304,12 @@ void capture_cases() {
         for(auto size:std::array<std::pair<unsigned,unsigned>,2>{{{4,3},{3,4}}}) {
             auto raw=grid_setup(false,size.first,size.second,0,true,index);run(raw,0);
             auto expected=grid_expected(ld32(env));
-            auto c=grid_setup(true,size.first,size.second,0,true,index);select();run(c,0);g_watch_on=false;
+            auto c=grid_setup(true,size.first,size.second,0,true,index);select();run(c,0);
             same(expected);validate();unchanged_output();++samples;
         }
         auto raw=polygon_setup(false,0,false,index);run(raw,1);
         auto expected=polygon_expected(ld32(0xade9c0));
-        auto c=polygon_setup(true,0,false,index);select();run(c,1);g_watch_on=false;
+        auto c=polygon_setup(true,0,false,index);select();run(c,1);
         same(expected);validate();unchanged_output();++samples;
     }
 }
@@ -323,7 +320,7 @@ void guards() {
     c=polygon_setup(true,0);run(c,1);check(!draws.empty(),"code repair did not invalidate source proof");
     c=sorted_setup(true,0);const auto tag=ld64(0xa23d80);st64(0xa23d80,tag^64);rejects([&]{run(c,2);});st64(0xa23d80,tag);
     c=sorted_setup(true,0);run(c,2);check(draws.size()==3,"tag repair did not invalidate source proof");
-    c.pc=0x1df920;rejects([&]{invoke(c,2);});g_watch_on=false;++samples;
+    c.pc=0x1df920;rejects([&]{invoke(c,2);});++samples;
 }
 }
 int main(int argc,char **argv) {

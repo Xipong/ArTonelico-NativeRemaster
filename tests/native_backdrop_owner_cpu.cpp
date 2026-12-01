@@ -83,9 +83,8 @@ Observer &session() {static Observer observer;return observer;}
 }
 namespace ps2 {
 alignas(64) std::uint8_t g_ram[kRamSize],g_spr[kScratchpadSize];
-bool g_watch_on{};std::uint32_t g_watch_base{},g_watch_end{};
+
 std::uint64_t frame_count() {return 1;}
-void watch_hit(std::uint32_t,std::uint32_t,const char *) {throw std::runtime_error("unexpected watch");}
 bool preempt(Cpu &) {throw std::runtime_error("unexpected source yield");}
 void dispatch(Cpu &,unsigned,unsigned) {throw std::runtime_error("unexpected source dispatch");}
 void breakpoint(Cpu &,unsigned) {throw std::runtime_error("source arithmetic trap");}

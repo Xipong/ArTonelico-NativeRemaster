@@ -3,7 +3,6 @@
 #include "at1_native_resources.hpp"
 #include "at1_native_lzr.hpp"
 #include "at1_native_strings.hpp"
-#include "at1_model_resource_hooks.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/state.hpp"
 #include "units.hpp"
@@ -19,8 +18,6 @@ void check(bool b,const char *what){if(!b)throw std::runtime_error(what);}
 namespace ps2 {
 Cpu g_cpu{};
 std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on=false;std::uint32_t g_watch_base{},g_watch_end{};
-void watch_hit(std::uint32_t,std::uint32_t,const char*){throw std::runtime_error("watch");}
 #define SLOW(T,N) T slow_ld##N(std::uint32_t){throw std::runtime_error("slow memory read");} void slow_st##N(std::uint32_t,T){throw std::runtime_error("slow memory write");}
 SLOW(std::uint8_t,8) SLOW(std::uint16_t,16) SLOW(std::uint32_t,32) SLOW(std::uint64_t,64)
 void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error("slow128");}

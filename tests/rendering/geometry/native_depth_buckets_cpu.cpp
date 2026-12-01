@@ -10,8 +10,6 @@ using namespace ps2;
 constexpr unsigned bytes=32768, continuation=0x150110, base=0x1e00000;
 bool suspend=true;
 unsigned pauses{};
-std::array<unsigned,2> watches{};
-unsigned watch_count{};
 void require(bool ok,const char *why) { if(!ok) throw std::runtime_error(why); }
 void inspect(unsigned addr,unsigned initialized) {
     const auto *p=g_ram+addr;
@@ -30,9 +28,6 @@ Cpu start(unsigned addr,int budget) {
 
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-bool g_watch_on=false;
-std::uint32_t g_watch_base{},g_watch_end{};
-void watch_hit(unsigned addr,unsigned,const char*) { watches.at(watch_count++)=addr; }
 void slow_st32(unsigned,std::uint32_t) { throw std::runtime_error("unexpected address"); }
 bool preempt(Cpu &cpu) {
     ++pauses;
@@ -68,14 +63,6 @@ int main() try {
     require(init_depth_buckets(cpu),"refilled budget did not resume");
     require(pauses==1 && cpu.budget==40000-8*(4095-9)-5,"slow path changed budget");
     inspect(base+1,4096);
-    cpu=start(base,40000);
-    ps2::g_watch_on=true;
-    ps2::g_watch_base=base+8*3000; ps2::g_watch_end=ps2::g_watch_base+8;
-    require(init_depth_buckets(cpu),"watched path did not complete");
-    require(watch_count==2 && watches[0]==ps2::g_watch_base && watches[1]==ps2::g_watch_base+4,
-            "watched stores coalesced");
-    inspect(base,4096);
-    ps2::g_watch_on=false;
     // Same-value/byte coverage is still reported to the scene registry.
     cpu=start(ps2::scene_registry_revision::base-8,40000);
     ps2::scene_registry_revision::configure(true);
@@ -84,6 +71,6 @@ int main() try {
     for(unsigned i=0;i<ps2::scene_registry_revision::slots;++i)
         require(ps2::scene_registry_revision::snapshot(i).revision==prior.revision+1,
                 "bulk initialization changed registry numbering");
-    std::puts("Native sort workspace: 4096 exact links; budget, resume, watch and registry PASS");
+    std::puts("Native sort workspace: 4096 exact links; budget, resume and registry PASS");
     return 0;
 } catch(const std::exception &error) { std::fprintf(stderr,"%s\n",error.what()); return 1; }

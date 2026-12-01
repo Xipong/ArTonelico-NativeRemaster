@@ -13,10 +13,9 @@
 
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on{};unsigned g_watch_base{},g_watch_end{};
+
 bool preempt(Cpu&){return false;}
 std::uint64_t frame_count(){return 1;}
-void watch_hit(unsigned,unsigned,const char*){std::abort();}
 std::uint8_t *aliased(unsigned address) {
     assert((address>>28)==2 && (address&0xfffffff)<kRamSize);
     return PS2_RAM+(address&0xfffffff);

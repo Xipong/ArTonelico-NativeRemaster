@@ -175,10 +175,6 @@ int main(int argc, char **argv) try {
     const auto native_before = vital_hits;
     compare(entry(1, 2, 5), retail::original_184fc4, native::original_184fc4, "other stat");
     check(vital_hits == native_before, "other stat retains original behavior");
-    g_watch_on = true;
-    compare(entry(1, 0, 5), retail::original_184fc4, native::original_184fc4, "watched vitality");
-    g_watch_on = false;
-    check(vital_hits == native_before, "watch mode retains original writes");
     const auto code = ld32(0x184ff4u);
     st32(0x184ff4u, 0);
     compare(entry(1, 0, 5), retail::original_184fc4, native::original_184fc4, "unrecognized entry");
@@ -238,10 +234,6 @@ int main(int argc, char **argv) try {
     st32(0x31abe0u, 0);
     refuses_unchanged(inventory, consume, "inventory code identity");
     st32(0x31abe0u, inventory_code);
-    g_watch_on = true;
-    refuses_unchanged(vital, apply, "watched vital preserves intermediate writes");
-    refuses_unchanged(inventory, consume, "watched inventory preserves intermediate writes");
-    g_watch_on = false;
     refuses_unchanged(entry(1, 0, 5), at1_item_effects::healing_range, "out-of-range item effect pointer");
 
     std::cout << "Bounded-budget native hits: vitality " << bounded_vital_hits << '/' << bounded_vital_cases

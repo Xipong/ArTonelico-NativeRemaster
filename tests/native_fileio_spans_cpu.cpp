@@ -1,6 +1,6 @@
 #include "disc_fixture.hpp"
 // Execute the exact registered FILEIO dispatcher in both packet layouts with
-// production io/disc/Layout. Scheduler, EE memory and watch notifications are fixtures.
+// production io/disc/Layout. Scheduler and EE memory are fixtures.
 #include "iop/sif.cpp"
 #include "ps2/os.hpp"
 
@@ -11,11 +11,9 @@
 #include <new>
 
 namespace fixture {
-unsigned checks = 0, watched = 0;
+unsigned checks = 0;
 bool measuring = false;
 std::size_t largest = 0;
-struct Watch { std::uint32_t at, size; const char *what; };
-std::array<Watch, 8> watches{};
 void check(bool value, const char *why) { ++checks; if (!value) throw std::runtime_error(why); }
 }
 void *operator new(std::size_t size) {
@@ -33,10 +31,6 @@ alignas(64) std::uint8_t g_ram[kRamSize];
 alignas(64) std::uint8_t g_spr[kScratchpadSize];
 Options g_options;
 std::uint64_t now() { return 10000; }
-void watch_span(std::uint32_t at, std::uint32_t n, const char *what) {
-    fixture::check(fixture::watched < fixture::watches.size(), "bounded notifications");
-    fixture::watches[fixture::watched++] = {at, n, what};
-}
 namespace hw { void dmac_raise(unsigned) {} }
 namespace iop {
 void bad_span(const char *, std::uint32_t, std::uint64_t, const char *) {}
@@ -108,20 +102,15 @@ void run(const std::string &layout, const std::string &mode, const char *path, c
         check(threw, "native failure reaches dispatcher");
         if (asynchronous) set(before, ret, 1); // pre-read acknowledgment was already part of this protocol
         check(std::equal(before.begin(), before.end(), ps2::g_ram), "failure publishes no payload or completed reply");
-        check(!fixture::watched && ps2::sif::g_outgoing.empty(), "failed transfer has no notifications or completion packet");
+        check(ps2::sif::g_outgoing.empty(), "failed transfer has no completion packet");
         check(io::seek(opened, 0, 1) == position, "failed read retains fd position");
         disc_fixture::repair_payload(ps2::os::path(path), source); invoke();
     } else check(!threw, "successful FILEIO read");
     check(std::equal(expected.begin(), expected.end(), ps2::g_ram), "exact payload, reply, alias and untouched memory bytes");
     check(io::seek(opened, 0, 1) == position + (result > 0 ? result : 0), "fd position advances exactly once");
-    const unsigned data_events = result > 0 ? 1u : 0u;
-    check(fixture::watched == data_events + (asynchronous ? 2u : 0u), "original notification count");
-    if (data_events) check(fixture::watches[0].at == destination && fixture::watches[0].size == static_cast<std::uint32_t>(result) &&
-                           std::string_view(fixture::watches[0].what) == "sif:file_read", "one correct data watch before reply");
     if (asynchronous) {
         check(ps2::sif::g_outgoing.size() == 1 && ps2::sif::g_outgoing.front().size() == 16, "one original completion packet");
         check(word(ps2::sif::g_outgoing.front(), 8) == 0x80000011u, "original completion command");
-        check(fixture::watches[data_events].at == reply && fixture::watches[data_events + 1].at == reply + 16, "header then body watch order");
     } else check(ps2::sif::g_outgoing.empty(), "synchronous reply sends no async packet");
     if (mode == "native") check(fixture::largest == requested, "component transfer stages one exact request");
     check(io::close(opened) == 0, "close fd");

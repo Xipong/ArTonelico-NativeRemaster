@@ -14,12 +14,10 @@ namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{};
 alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
 Options g_options;
-bool g_watch_on = false;
-std::uint32_t g_watch_base = 0, g_watch_end = 0;
+
 unsigned halts = 0;
 std::string halted_reason;
 void halt(const std::string &reason) { ++halts; halted_reason = reason; }
-void watch_hit(std::uint32_t, std::uint32_t, const char *) { assert(false); }
 std::uint32_t slow_ld32(std::uint32_t) { assert(false); return 0; }
 void slow_st32(std::uint32_t, std::uint32_t) { assert(false); }
 bool has_code(std::uint32_t);

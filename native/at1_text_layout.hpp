@@ -10,9 +10,9 @@
 namespace ps2::at1_text_layout {
 inline bool reduce(Cpu &c) {
     const auto object = c.r[16].d[0], last = c.r[10].d[0];
-    // Fresh entry only. Resumed iterations, watched memory, executable storage,
+    // Fresh entry only. Resumed iterations, executable storage,
     // aliases and non-retail scale/divisor contracts keep the original path.
-    if (g_watch_on || c.budget < 0 || c.r[12].d[0] != 0 || last >= 20 ||
+    if (c.budget < 0 || c.r[12].d[0] != 0 || last >= 20 ||
         object < 0x3e6d30 || object > kRamSize-174 || (object & 1) ||
         c.r[8].d[0] > 65535 || c.r[11].d[0] != 100) return false;
     constexpr std::array<std::uint32_t,45> code{

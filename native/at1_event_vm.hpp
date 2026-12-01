@@ -16,7 +16,7 @@ struct Stream {
 inline Stream primary_stream(const Cpu &cpu, unsigned destination_offset, unsigned destination_size) {
     const auto descriptor = cpu.r[4].d[0];
     const auto stream = cpu.r[5].d[0];
-    if (g_watch_on || ((descriptor | stream) & 3) ||
+    if (((descriptor | stream) & 3) ||
         descriptor < 0x100000 || descriptor > kRamSize - destination_offset - destination_size ||
         stream < 0x100004 || stream > kRamSize - 4 || ld32(static_cast<unsigned>(descriptor) + 8) != stream)
         return {};

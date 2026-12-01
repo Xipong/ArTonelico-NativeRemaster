@@ -30,9 +30,6 @@ HARNESS = r'''
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{};
 alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
-bool g_watch_on=false;
-std::uint32_t g_watch_base=0,g_watch_end=0;
-void watch_hit(std::uint32_t,std::uint32_t,const char*) {throw std::runtime_error("watch");}
 std::uint8_t slow_ld8(std::uint32_t) {throw std::runtime_error("slow ld8");}
 std::uint16_t slow_ld16(std::uint32_t) {throw std::runtime_error("slow ld16");}
 std::uint32_t slow_ld32(std::uint32_t) {throw std::runtime_error("slow ld32");}
@@ -212,13 +209,11 @@ int main() {try {
 } catch(const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}}
 '''
 
-
 def checked(args):
     p = subprocess.run(list(map(str, args)), capture_output=True, text=True, timeout=120)
     if p.returncode:
         raise AssertionError(f'exit={p.returncode}\n{p.stdout}\n{p.stderr}')
     return p.stdout
-
 
 class CraftingPointerTests(unittest.TestCase):
     @classmethod
@@ -338,7 +333,6 @@ void unit_0025(Cpu &c,std::uint32_t entry,std::uint32_t) {
         +wrap('native_entry',part(menu,0x2bf40c,0x2bf414),'c.pc=0x2bf414;return;\n'))
         self.compile_run('crafting-pointer-native', ['-DAT1_NATIVE','-Wno-unused-label','-Wno-unused-parameter',
                          '-I'+str(RUNTIME/'runtime/include'),source])
-
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

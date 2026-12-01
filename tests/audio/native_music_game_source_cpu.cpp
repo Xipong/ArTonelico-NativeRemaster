@@ -5,7 +5,7 @@
 #include <cstring>
 #include <iostream>
 #include <vector>
-namespace ps2 { bool g_watch_on=false; alignas(16) std::uint8_t g_ram[kRamSize]{}; std::uint8_t g_spr[kScratchpadSize]{}; }
+namespace ps2 {  alignas(16) std::uint8_t g_ram[kRamSize]{}; std::uint8_t g_spr[kScratchpadSize]{}; }
 using namespace ps2;using namespace ps2::at1_native_music;
 constexpr uint32_t H=0x1000,T=0x2000,D=0x3000,J=0x4000,SP=0x5000,HEAD=0x6000,L=0x8000,R=0xa000,INPUT=0xc000;
 void w(uint32_t p,uint32_t v){std::memcpy(g_ram+p,&v,4);}void be(uint32_t p,uint32_t v){for(int i=0;i<4;++i)g_ram[p+i]=v>>(24-i*8);}

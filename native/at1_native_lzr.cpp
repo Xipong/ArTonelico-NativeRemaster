@@ -40,7 +40,7 @@ unsigned cycles(unsigned mode, unsigned phase, unsigned count) noexcept {
 bool decode_tokens(Cpu &c) noexcept {
     // No host state survives a call. A quick-save or thread switch contains
     // exactly the same original descriptor, cursors and registers as AOT.
-    if (g_watch_on || c.budget < 0 || c.r[31].d[0] != 0x103a80u) return false;
+    if (c.budget < 0 || c.r[31].d[0] != 0x103a80u) return false;
     const auto stack = c.r[29].w[0], descriptor = c.r[4].w[0];
     const auto source = c.r[16].w[0], out_size = c.r[17].w[0];
     if (!ram(stack, 80) || (stack & 15) || descriptor != stack + 16 ||
@@ -233,7 +233,7 @@ bool fill_run(Cpu &c, bool already_stored) {
         if (!c.r[15].d[0]) return false;
         c.budget -= 2;
         // The fill's delay slot writes ahead of its saved continuation. Never
-        // replay this store on a FillStored resume (watches/MMIO observe it).
+        // replay this store on a FillStored resume (MMIO observes it).
         st8(c.r[11].w[0], static_cast<std::uint8_t>(c.r[14].w[0]));
         if (suspend(c, Continuation::FillStored)) return true;
     }

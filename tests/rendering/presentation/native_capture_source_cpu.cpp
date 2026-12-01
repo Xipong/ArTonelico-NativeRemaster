@@ -8,8 +8,6 @@
 #include <vector>
 namespace ps2 {
 alignas(64) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on{};unsigned g_watch_base{},g_watch_end{};
-void watch_hit(unsigned,unsigned,const char*){throw std::runtime_error("unexpected watch");}
 void breakpoint(Cpu&,unsigned){throw std::runtime_error("unexpected breakpoint");}
 bool should_yield{};unsigned yields{};
 bool preempt(Cpu&){if(should_yield){should_yield=false;++yields;return true;}return false;}

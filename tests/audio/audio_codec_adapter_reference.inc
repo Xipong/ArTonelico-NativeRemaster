@@ -6,7 +6,7 @@ bool decode_adx_pair(Cpu &c) {
     constexpr std::uint32_t code[]{0x91a30000u, 0x25ad0001u, 0x020e1018u, 0x00a0702du, 0x72252018u, 0x00031e00u, 0x00032f03u, 0x00031e03u, 0x00af2818u, 0x020ec018u, 0x00822021u, 0x3062000fu, 0x00042303u, 0x00021080u, 0x00852021u, 0x004b6021u, 0x00891021u, 0x28838000u, 0x0102102bu, 0x0324282au, 0x10400004u, 0x38630000u, 0x0325200bu, 0x24028000u, 0x0043200bu, 0x0080282du, 0x8d830000u, 0x02251018u, 0xa4c50000u, 0x006f2018u, 0x00a0702du, 0x24c60002u, 0x00581021u, 0x00021303u, 0x00442021u, 0x00891821u, 0x28828000u, 0x0103182bu, 0x0324282au, 0x10600004u, 0x384c0000u, 0x0325200bu, 0x24028000u, 0x004c200bu};
     constexpr std::int32_t nibble_table[]{0,1,2,3,4,5,6,7,-8,-7,-6,-5,-4,-3,-2,-1};
     const auto input=c.r[13].d[0], output=c.r[6].d[0];
-    if (g_watch_on || input>=kRamSize || output<0x3e6d30 ||
+    if (input>=kRamSize || output<0x3e6d30 ||
         output>kRamSize-4 || (output&1) ||
         (output<0xa73708 && output+4>0xa736c8) ||
         c.r[11].d[0]!=0xa736c8 || c.r[8].d[0]!=65535 ||
@@ -70,7 +70,7 @@ bool decode_adx_stereo_pair(Cpu &c) {
         return p>=0x3e6d30 && p<=kRamSize-4 && !(p&1) &&
             !(p<0xa73708 && p+4>0xa736c8);
     };
-    if (g_watch_on || input>kRamSize-19 || !destination(left) || !destination(right) ||
+    if (input>kRamSize-19 || !destination(left) || !destination(right) ||
         c.r[21].d[0]!=65535 || c.r[22].d[0]!=32768 || c.r[24].d[0]!=32767 ||
         c.budget < -2147483556 ||
         std::memcmp(PS2_RAM+0x3c04e8,code,sizeof code) ||
@@ -199,7 +199,7 @@ bool decode_adx_mono_block(Cpu &c) {
     const auto overlaps=[](std::uint64_t a,unsigned an,std::uint64_t b,unsigned bn) {
         return a<b+bn && b<a+an;
     };
-    if (g_watch_on || c.budget<808 || input>kRamSize-18 || (input&1) ||
+    if (c.budget<808 || input>kRamSize-18 || (input&1) ||
         !mutable_ram(output,64) || !mutable_ram(seed_address,2) ||
         overlaps(input,18,output,64) || overlaps(input,18,seed_address,2) ||
         overlaps(output,64,seed_address,2) ||
@@ -263,7 +263,7 @@ bool decode_adx_stereo_block(Cpu &c) {
     const auto overlaps=[](std::uint64_t a,unsigned an,std::uint64_t b,unsigned bn) {
         return a<b+bn && b<a+an;
     };
-    if (g_watch_on || c.budget<1636 || input>kRamSize-36 || (input&1) ||
+    if (c.budget<1636 || input>kRamSize-36 || (input&1) ||
         stack>kRamSize-116 || (stack&3) ||
         !mutable_ram(left,64) || !mutable_ram(right,64) ||
         overlaps(input,36,left,64) || overlaps(input,36,right,64) ||

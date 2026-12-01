@@ -6,8 +6,7 @@
 
 namespace ps2 {
 std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-bool g_watch_on = false;
-std::uint32_t g_watch_base = 0, g_watch_end = 0;
+
 std::uint64_t frame_count() { return 10; }
 }
 namespace page = ps2::at1_system_menu;
@@ -102,15 +101,15 @@ int main() try {
     }
     // Original source-width admission happens before the display width shrinks
     // to 75 pixels. Animated draws, hidden alpha and stale source stay closed.
-    for(unsigned fault=0;fault<6;++fault) {
+    for(unsigned fault=0;fault<5;++fault) {
         auto c=prepare(b);
         auto value=draw({3201,1603,4801,1763},fault==1?127:128);
         if(fault==0)value=draw({3201,1603,4785,1763});
         if(fault==2)ps2::g_ram[sprite+179]^=1;
         if(fault==3)value.texture={};
         if(fault==4)page::root_draw.snapshot.frame=10;
-        if(fault==5)ps2::g_watch_on=true;
-        observe(c,b,value); ps2::g_watch_on=false;
+
+        observe(c,b,value);
         check(!page::root_draw.snapshot.original[18].shown);
         check(!page::root_display_target(page::root_draw.snapshot.original[18],true).shown);
     }

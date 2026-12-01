@@ -19,8 +19,6 @@ bool publish(Cpu&,const screen_source::Draw &draw) {if(!accept)return false;draw
 }
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on{};unsigned g_watch_base{},g_watch_end{};
-void watch_hit(unsigned,unsigned,const char*) {throw std::runtime_error("native source touched retired output");}
 std::uint64_t slow_ld64(unsigned) {throw std::runtime_error("unexpected source MMIO read");}
 std::uint32_t slow_ld32(unsigned a) {return slow_ld64(a);}
 std::uint16_t slow_ld16(unsigned a) {return slow_ld64(a);}
@@ -69,7 +67,7 @@ unsigned input_offset(unsigned owner) {
     throw std::runtime_error("source owner");
 }
 void setup(unsigned owner,unsigned variation=0,bool outside=false) {
-    draws.clear();calls.clear();accept=true;suspend_once=false;preempt_once=false;g_watch_on=false;
+    draws.clear();calls.clear();accept=true;suspend_once=false;preempt_once=false;
     std::memset(g_ram+record,0,512);std::memset(g_ram+env,0xa5,128);std::memset(g_ram+output,0xa5,2048);
     st32(object,env);st32(env,output);st32(env+4,output);st32(env+48,0);
     st32(descriptor,0x80000000u);st32(descriptor+4,0);st16(descriptor+16,0);
@@ -161,8 +159,8 @@ void shapes() {
         const auto has_draw=ld32(env)!=output;screen_source::Draw expected;if(has_draw)expected=emitted(owner);
         const auto expected_calls=native_image_fixture::source_calls(calls);
         setup(owner,variation,outside);auto c=registers();const auto before=c;
-        st32(env+48,511);g_watch_base=output;g_watch_end=output+2048;g_watch_on=true;
-        invoke(c,owner,true);g_watch_on=false;
+        st32(env+48,511);
+        invoke(c,owner,true);
         check(c.pc==returned && c.r[29].d[0]==stack,"projected source did not return through its ABI");
         for(unsigned reg=16;reg<=23;++reg)check(!std::memcmp(&before.r[reg],&c.r[reg],sizeof(Reg128)),"callee-saved projected register changed");
         check(calls==expected_calls,"source residency callback order changed");

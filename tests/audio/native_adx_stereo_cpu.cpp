@@ -10,10 +10,9 @@
 #include <vector>
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-bool g_watch_on=false; std::uint32_t g_watch_base=0,g_watch_end=0;
+
 unsigned polls=0,native_pairs=0;
 bool preempt(Cpu&){++polls;return true;}
-void watch_hit(unsigned,unsigned,const char*){throw std::runtime_error("unexpected watch");}
 std::uint8_t slow_ld8(unsigned){throw std::runtime_error("unexpected device byte");}
 std::uint32_t slow_ld32(unsigned){throw std::runtime_error("unexpected device word");}
 void slow_st16(unsigned,std::uint16_t){throw std::runtime_error("unexpected device store");}
@@ -56,7 +55,7 @@ int main(int argc,char**argv) try {
  for(unsigned i=0;i<512;++i){auto c=state();g_ram[input]=random();g_ram[input+18]=random();run(c,false);}
  for(int budget:{-100,-1,0,1,80,83,86,92,10000})for(unsigned pairs:{1u,2u,16u}){auto c=state();c.budget=budget;c.r[30].sd[0]=int(pairs*2)-2;for(unsigned i=0;i<34;++i)g_ram[input+i]=random();run(c,true);}
  auto refuse=[&](Cpu c){auto saved=c;std::memcpy(before.data(),g_ram,kRamSize);check(!pair(c));check(!std::memcmp(&saved,&c,sizeof c));check(!std::memcmp(before.data(),g_ram,kRamSize));};
- auto c=state();g_watch_on=true;refuse(c);g_watch_on=false;
+ auto c=state();
  for(unsigned r:{10u,13u,14u,16u,18u,19u}){auto d=c;d.r[r].sd[0]=32768;refuse(d);}
  for(unsigned r:{8u,25u})for(auto dest:{std::uint64_t(left+1),std::uint64_t(0x3c04e8),std::uint64_t(0xa736c8),std::uint64_t(kRamSize-2),std::uint64_t(0x70000000),std::uint64_t(left+(1ull<<32))}){auto d=c;d.r[r].d[0]=dest;refuse(d);}
  for(unsigned r:{21u,22u,24u}){auto d=c;++d.r[r].d[0];refuse(d);}

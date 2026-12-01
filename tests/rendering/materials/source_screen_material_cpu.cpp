@@ -26,8 +26,6 @@ bool draw(Cpu &,const screen_source::Draw &value) {
 }
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on{};unsigned g_watch_base{},g_watch_end{};
-void watch_hit(unsigned,unsigned,const char*) {throw std::runtime_error("native source still wrote transport memory");}
 std::uint64_t slow_ld64(unsigned) {throw std::runtime_error("unexpected material MMIO read");}
 std::uint32_t slow_ld32(unsigned a) {return slow_ld64(a);}
 std::uint16_t slow_ld16(unsigned a) {return slow_ld64(a);}
@@ -59,7 +57,7 @@ Cpu registers() {
     return c;
 }
 void setup(unsigned depth=2) {
-    g_watch_on=false;accept=true;materials.clear();draws.clear();order.clear();
+    accept=true;materials.clear();draws.clear();order.clear();
     std::memset(g_ram+object,0x5a,0x100);std::memset(g_ram+packet,0x5a,256);std::memset(g_ram+stack-256,0xa7,256);
     std::memset(g_ram+cache,0xcd,144);
     st32(object,packet);st32(object+4,packet);st32(object+48,0);
@@ -94,8 +92,8 @@ Result differential(unsigned pc,Cpu input) {
     std::memcpy(g_ram+cache,before_cache.data(),before_cache.size());
     std::memcpy(g_ram+stack-256,before_stack.data(),before_stack.size());
     materials.clear();draws.clear();order.clear();
-    g_watch_base=object;g_watch_end=packet+256;g_watch_on=true;native_mode=true;
-    auto actual=input;oracle::native(actual,pc);g_watch_on=false;
+    native_mode=true;
+    auto actual=input;oracle::native(actual,pc);
     check(std::memcmp(g_ram+object,before_object.data(),before_object.size())==0,"native source changed output object");
     check(std::memcmp(g_ram+packet,before_packet.data(),before_packet.size())==0,"native source generated a packet");
     check(std::memcmp(g_ram+cache,expected.cache.data(),expected.cache.size())==0,"native source changed cached game material");

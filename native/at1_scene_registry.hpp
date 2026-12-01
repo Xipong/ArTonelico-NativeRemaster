@@ -6,7 +6,7 @@
 
 namespace ps2::at1_scene_registry {
 inline bool query(Cpu &c, unsigned key_offset) {
-    if (g_watch_on || c.budget < 0 || (key_offset != 8 && key_offset != 186)) return false;
+    if (c.budget < 0 || (key_offset != 8 && key_offset != 186)) return false;
     constexpr std::array<std::uint32_t,18> id_code{
         0x0000702du,0x3c0f00d1u,0x25ed1e20u,0x000e7880u,0x01ed7821u,0x8de20000u,
         0x50400005u,0x25ce0001u,0x844f0008u,0x11e40006u,0x00000000u,0x25ce0001u,

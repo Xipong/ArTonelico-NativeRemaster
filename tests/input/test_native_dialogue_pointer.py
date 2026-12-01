@@ -39,8 +39,6 @@ using namespace ps2::at1_dialogue_pointer;
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{};
 alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
-bool g_watch_on=false;std::uint32_t g_watch_base=0,g_watch_end=0;
-void watch_hit(std::uint32_t,std::uint32_t,const char*){throw std::runtime_error("watch");}
 std::uint8_t slow_ld8(std::uint32_t){throw std::runtime_error("ld8");}
 std::uint16_t slow_ld16(std::uint32_t){throw std::runtime_error("ld16");}
 std::uint32_t slow_ld32(std::uint32_t a){throw std::runtime_error("ld32 "+std::to_string(a));}
@@ -345,24 +343,20 @@ int main(int argc,char **argv){try{
 }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
 '''
 
-
 def checked(args):
     p = subprocess.run(list(map(str,args)), text=True, capture_output=True, timeout=120)
     if p.returncode:
         raise AssertionError(f'exit={p.returncode}\n{p.stdout}\n{p.stderr}')
     return p.stdout
 
-
 def part(text, lo, hi):
     return text[text.index(f'L_{lo:08X}:'):text.index(f'L_{hi:08X}:')]
-
 
 def wrap(name, body):
     labels = set(re.findall(r'^(L_[0-9A-F]+):',body,re.M))
     missing = set(re.findall(r'goto (L_[0-9A-F]+);',body))-labels
     traps = ''.join(f'{label}:throw std::runtime_error("unselected edge {label}");\n' for label in sorted(missing))
     return f'void {name}(Cpu &c,std::uint32_t entry,std::uint32_t depth){{\n{body}\nreturn;\n{traps}}}\n'
-
 
 class DialogueTests(unittest.TestCase):
     @classmethod
@@ -515,7 +509,6 @@ bool observe(Cpu &,std::uint32_t pc){
                  '-I'+str(RUNTIME/'host'),'-I'+str(RUNTIME/'runtime/include'),
                  PROJECT/'native/at1_dialogue_pointer.cpp',harness,slices,'-o',binary])
         print(checked([binary,image]),end='')
-
 
 if __name__=='__main__':
     unittest.main(verbosity=2)

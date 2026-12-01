@@ -3,7 +3,7 @@
 #include "ps2/memory.hpp"
 #include <cassert>
 #include <iostream>
-namespace ps2 {bool g_watch_on=false;alignas(16) std::uint8_t g_ram[kRamSize]{};std::uint8_t g_spr[kScratchpadSize]{};}
+namespace ps2 {alignas(16) std::uint8_t g_ram[kRamSize]{};std::uint8_t g_spr[kScratchpadSize]{};}
 bool untouched_provider(void*,const ps2::at1_native_music::ReplacementRequest&){assert(false);return false;}
 int main(int argc,char**argv){assert(argc==2||argc==3);using namespace ps2::at1_native_music;
  assert(configure_replacement(retail_sha256,untouched_provider));

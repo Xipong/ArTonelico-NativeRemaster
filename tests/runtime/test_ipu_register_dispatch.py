@@ -36,8 +36,6 @@ void write32(std::uint32_t a,std::uint32_t v){events.push_back({2,a,v});}
 }
 constexpr std::uint32_t kRamSize=32u<<20;
 std::uint8_t g_ram[kRamSize];
-bool g_watch_on; std::uint32_t g_watch_base=0, g_watch_end=kRamSize;
-void watch_hit(std::uint32_t a,std::uint32_t v,const char*){events.push_back({4,a,v});}
 std::uint32_t physical(std::uint32_t a){return a&0x1fffffffu;}
 template<class T> T load(const void* p){auto a=static_cast<const std::uint8_t*>(p)-g_ram;events.push_back({5,std::uint64_t(a),sizeof(T)});return static_cast<T>(a^0x12345678);}
 template<class T> void store(void* p,T v){events.push_back({6,std::uint64_t(static_cast<std::uint8_t*>(p)-g_ram),std::uint64_t(v)});}
@@ -66,8 +64,6 @@ void old_store(std::uint32_t a,std::uint64_t v,unsigned size) {
  auto p=physical(a);
  if(auto host=ram_mirror(p)){
    ++hw::g_slow_seq;
-   auto base=p&(kRamSize-1);
-   if(g_watch_on&&base>=g_watch_base&&base<g_watch_end)watch_hit(base,std::uint32_t(v),"store-slow");
    if(size==4)store(host,std::uint32_t(v));else store(host,v);return;
  }
  if(p-kIpuBase<(size==8?0x38u:0x40u)){
@@ -81,9 +77,9 @@ int main(){
  for(unsigned offset=0x1ff0;offset<0x2050;++offset)
    for(auto mirror:{0x10000000u,0x90000000u,0xB0000000u})addresses.push_back(mirror+offset);
  unsigned checks=0;
- for(auto a:addresses)for(auto size:{4u,8u})for(bool watch:{false,true})for(bool writing:{false,true}){
+ for(auto a:addresses)for(auto size:{4u,8u})for(bool writing:{false,true}){
    constexpr std::uint64_t value=0x1234567887654321;
-   g_watch_on=watch;events.clear();hw::g_slow_seq=17;
+   events.clear();hw::g_slow_seq=17;
    auto expected=writing?(old_store(a,value,size),0ull):old_load(a,size);
    auto trace=events;auto seq=hw::g_slow_seq;
    events.clear();hw::g_slow_seq=17;

@@ -293,8 +293,18 @@ public:
         }
         auto value=std::make_shared<T>();
         const auto previous=std::static_pointer_cast<const T>(view.object);
-        if constexpr(requires {decode(*value,input,previous);}) {
-            if(!decode(*value,input,previous))return {};
+        // A native parent may own several decoded children. Its one source
+        // snapshot and dirty interval certify their unchanged subranges;
+        // children do not need independent RAM subscriptions or mirrors.
+        const auto unchanged=[&](std::size_t offset,std::size_t size) {
+            if(offset>input.size() || size>input.size()-offset ||
+               offset>view.source.size() || size>view.source.size()-offset)return false;
+            const auto first=std::max(offset,std::size_t(view.dirty_first));
+            const auto last=std::min(offset+size,std::size_t(view.dirty_last));
+            return first>=last || !std::memcmp(input.data()+first,view.source.data()+first,last-first);
+        };
+        if constexpr(requires {decode(*value,input,previous,unchanged);}) {
+            if(!decode(*value,input,previous,unchanged))return {};
         } else if(!decode(*value,input))return {};
         view.source.assign(input.begin(),input.end());view.object=value;view.mark_clean();
         return value;

@@ -1,6 +1,6 @@
 #include "disc_fixture.hpp"
 // Execute the production LOADFILE body, ELF parser and disc/container readers.
-// Only guest RAM and its diagnostic watch hook are fixtures; no IOP scheduler,
+// Only guest RAM is supplied by the fixture; no IOP scheduler,
 // game, GPU or host device is exercised here.
 #include "iop/sif.cpp"
 #include "ps2/os.hpp"
@@ -10,8 +10,6 @@
 
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{};
-unsigned watched_spans = 0;
-void watch_span(std::uint32_t, std::uint32_t, const char *) { ++watched_spans; }
 }
 
 namespace {
@@ -31,7 +29,6 @@ void prepare(const char *path, const char *part) {
     std::memset(ps2::g_ram + args, 0, 512);
     std::strcpy(reinterpret_cast<char *>(ps2::g_ram + args + 8), path);
     std::strcpy(reinterpret_cast<char *>(ps2::g_ram + args + 260), part);
-    ps2::watched_spans = 0;
 }
 std::uint32_t word(std::uint32_t at) {
     std::uint32_t value;
@@ -55,11 +52,12 @@ int main(int argc, char **argv) try {
     prepare("cdrom0:\\RPK.BIN;1", "all");
     const auto before = ps2::cost::g_disc_bytes;
     if (mode == "load-truncated") {
+        const std::vector<std::uint8_t> original(ps2::g_ram, ps2::g_ram + ps2::kRamSize);
         bool threw = false;
         try { ps2::sif::load_ee_elf(args, result, 16); } catch (const std::runtime_error &) { threw = true; }
         check(threw, "native read failure propagates");
+        check(std::equal(original.begin(), original.end(), ps2::g_ram), "failed read changes no guest RAM");
         untouched(result, 16); untouched(segment, expected.size()); untouched(section, 64);
-        check(ps2::watched_spans == 0, "failed read publishes neither ELF nor reply");
         check(!std::strcmp(reinterpret_cast<const char *>(ps2::g_ram + args + 8), "cdrom0:\\RPK.BIN;1"), "failed load preserves request path");
         check(!std::strcmp(reinterpret_cast<const char *>(ps2::g_ram + args + 260), "all"), "failed load preserves requested section");
     } else {
@@ -67,7 +65,6 @@ int main(int argc, char **argv) try {
         check(word(result) == segment + 16 && word(result + 4) == 0 && word(result + 12) == 0, "LOADFILE entry/gp/error ABI");
         check(std::equal(expected.begin() + 512, expected.end(), ps2::g_ram + segment), "entire segment copied from exact file bytes");
         untouched(segment - 1, 1); untouched(segment + expected.size() - 512, 1024); untouched(section, 64);
-        check(ps2::watched_spans == 2, "one segment and reply publication");
         const auto requested = ps2::cost::g_disc_bytes - before;
         check(requested == expected.size(), "actual LOADFILE exact byte count");
         prepare("cdrom0:\\RPK.BIN;1", ".slice"); call();

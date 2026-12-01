@@ -16,8 +16,6 @@ void callee(Cpu &c,unsigned,unsigned){check(!native_mode,"native caller retained
 }
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on{};unsigned g_watch_base{},g_watch_end{};
-void watch_hit(unsigned,unsigned,const char*){throw std::runtime_error("native caller touched the old VRAM pool");}
 std::uint64_t slow_ld64(unsigned){throw std::runtime_error("unexpected resource MMIO read");}
 std::uint32_t slow_ld32(unsigned a){return slow_ld64(a);}
 std::uint16_t slow_ld16(unsigned a){return slow_ld64(a);}
@@ -34,7 +32,7 @@ namespace {
 Cpu seed(bool current) {
     native_mode=current;calls=0;std::memset(PS2_RAM+stack-512,0xa5,512);
     std::memset(PS2_SPR,0xb7,kScratchpadSize);
-    g_watch_on=true;g_watch_base=0x8be350;g_watch_end=0x8be380;
+
     Cpu c{};for(unsigned i=1;i<32;++i){c.r[i].d[0]=0x1234000000000000ull+i;c.r[i].d[1]=0x5678000000000000ull+i;}
     c.r[29].d[0]=stack;c.r[31].d[0]=returned;c.budget=1000000;return c;
 }
@@ -42,7 +40,8 @@ void caller_case() {
     for(const auto &item:callers) {
         auto old=seed(false);item.raw(old);check(calls==1,"raw source caller changed");
         std::array<unsigned char,512> frame;std::memcpy(frame.data(),PS2_RAM+stack-512,512);
-        auto now=seed(true);item.native(now);
+        auto now=seed(true);const std::vector<std::uint8_t> pool(PS2_RAM+0x8be350,PS2_RAM+0x8be380);item.native(now);
+        check(std::equal(pool.begin(),pool.end(),PS2_RAM+0x8be350),"native caller changed retired allocator storage");
         check(calls==0 && now.pc==item.last && old.pc==item.last,"native continuation changed");
         check(now.budget==old.budget+2,"retired call still consumes CPU budget");
         for(unsigned i=0;i<32;++i)if(i!=4 && i!=31)check(!std::memcmp(&now.r[i],&old.r[i],sizeof(Reg128)),"real source register changed");
@@ -52,7 +51,15 @@ void caller_case() {
     }
 }
 template<class F> void rejects(F call){bool rejected{};try{call();}catch(const std::runtime_error&){rejected=true;}check(rejected,"retired source was accepted");}
-void retired_case(){for(const auto &item:retired){auto c=seed(true);rejects([&]{item.run(c,item.pc);});++cases;}}
+void retired_case(){
+    for(const auto &item:retired){
+        auto c=seed(true);
+        const std::vector<std::uint8_t> pool(PS2_RAM+0x8be350,PS2_RAM+0x8be380);
+        rejects([&]{item.run(c,item.pc);});
+        check(std::equal(pool.begin(),pool.end(),PS2_RAM+0x8be350),"retired entry changed allocator storage");
+        ++cases;
+    }
+}
 void guards_case(){
     for(const auto &item:callers){
         auto c=seed(true);item.native(c);

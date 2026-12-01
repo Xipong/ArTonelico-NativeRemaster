@@ -24,8 +24,6 @@ std::vector<std::pair<unsigned,unsigned>> calls;
 }
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on{};unsigned g_watch_base{},g_watch_end{};
-void watch_hit(unsigned,unsigned,const char*) { throw std::runtime_error("unexpected memory watch"); }
 std::uint64_t slow_ld64(unsigned at) {
     if (at==0x12001000) return 3ull<<16;
     if (at==0x1000a000) return 0;

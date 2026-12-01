@@ -28,8 +28,6 @@ bool display_turn(const ::at1::display_resources::Turn &turn) {turns.push_back(t
 }
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on{};unsigned g_watch_base{},g_watch_end{};
-void watch_hit(unsigned,unsigned,const char*) {throw std::runtime_error("source touched retired graphics memory");}
 std::uint64_t slow_ld64(unsigned at) {
     if(at==0x12001000)return (3u<<16)|(1u<<13);
     return hardware[at];

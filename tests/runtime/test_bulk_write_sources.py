@@ -19,7 +19,6 @@ def test_sources(tmp_path):
                         extract(sif,'void other_data('),
                         extract(sif,'int fileio_read_to_ee(')))
     cpp=tmp_path/'test.cpp';cpp.write_text(r'''
-#include "at1_bulk_write_epoch.hpp"
 #include "source_memory_revision.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/memory.hpp"
@@ -36,20 +35,17 @@ def test_sources(tmp_path):
 namespace ps2 {
 std::uint8_t g_ram[kRamSize]{};
 std::uint8_t g_spr[kScratchpadSize]{};
-bool g_watch_on=false;std::uint32_t g_watch_base{},g_watch_end{};
-void watch_hit(std::uint32_t,std::uint32_t,const char*){}
 namespace hw {std::uint64_t g_slow_seq{};}
 constexpr unsigned kIpuBase=0x10002000u;
 void ipu_store32(std::uint32_t,std::uint32_t){throw std::runtime_error("unexpected IPU write");}
 void ipu_store64(std::uint32_t,std::uint64_t){throw std::runtime_error("unexpected IPU write");}
 unsigned nonram_stores{};
 template<typename T>void write_slow(std::uint32_t,T){++nonram_stores;}
-void watch_span(unsigned,unsigned,const char*){}
 struct Job { unsigned kind,a,b,c; };
 std::unique_ptr<std::uint8_t[]> await_disc_read(const Job&) { return {}; }
 namespace iop {constexpr unsigned kRamSize=2u<<20;std::uint8_t ram[kRamSize]{};unsigned phys(unsigned p){return p&0x1fffffff;}std::uint8_t*ram_ptr(unsigned p){return ram+(phys(p)&(kRamSize-1));}void bad_span(const char*,unsigned,std::uint64_t,const char*){}}
 namespace disc {
-bool movie_mounted = false, observing = false;
+bool movie_mounted = false;
 bool fail_read=false;
 std::uint8_t payload=0x5a;
 std::function<void()> staging_check;
@@ -58,7 +54,6 @@ std::uint64_t requested_offset = 0;
 std::size_t requested_bytes = 0;
 
 void publish(std::uint64_t offset, std::size_t bytes, const ByteSink &sink) {
-    if (observing) assert(!at1_bulk_write_epoch::snapshot());
     requested_offset = offset;
     requested_bytes = bytes;
     const std::vector<std::uint8_t> data(bytes, payload);
@@ -137,10 +132,9 @@ void cached_consumers() {
     auto current=load();const auto retained=current;
     value(current,0);assert(reads==3);
     disc::staging_check=[&] {const auto before=reads;assert(load()==current && reads==before);};
-    // The real CDVDFSV publisher, with diagnostic tracking disabled, invalidates
-    // all three production cache consumers only when staged bytes are copied.
-    at1_bulk_write_epoch::configure_at_quiescent_boundary(false);
-    disc::observing=false;disc::movie_mounted=false;disc::payload=0x5a;
+    // The real CDVDFSV publisher invalidates all three production cache
+    // consumers only when staged bytes are copied.
+    disc::movie_mounted=false;disc::payload=0x5a;
     read_to_ee(Job{0,3,1,0x30012000});
     current=load();value(current,0x5a);value(retained,0);assert(reads==6);
     const auto equal=current;read_to_ee(Job{0,3,1,at});
@@ -181,37 +175,22 @@ void cached_consumers() {
     disc::staging_check={};resources.clear();source::world_write_observer.store(nullptr);
 }
 }
-int main(){using namespace ps2;using namespace at1_bulk_write_epoch;
- // No configure call means genuinely dormant default path.
- const auto start = detail::epoch.load();
- read_to_ee(Job{0,0,1,0x1000});
- assert(detail::epoch == start && detail::writers == 0);
+int main(){using namespace ps2;
  for (bool movie : {false, true}) {
-     for (bool enabled : {false, true}) {
-         configure_at_quiescent_boundary(enabled);
-         disc::movie_mounted = movie;
-         disc::observing = enabled;
-         disc::movie_reads = disc::installed_reads = 0;
-         std::memset(g_ram + 0x1000, 0, 4097);
-         const auto old = snapshot();
-         read_to_ee(Job{0,3,2,0x80001000});
-         assert(disc::movie_reads == unsigned(movie));
-         assert(disc::installed_reads == unsigned(!movie));
-         assert(disc::requested_offset == 3 * disc::kSector && disc::requested_bytes == 4096);
-         assert(g_ram[0x1000 + 4096] == 0);
-         for (unsigned i = 0; i < 4096; ++i) assert(g_ram[0x1000 + i] == 0x5a);
-         if (enabled) assert(old && !unchanged(old) && snapshot());
-         else assert(snapshot() == 0);
-     }
+     disc::movie_mounted = movie;
+     disc::movie_reads = disc::installed_reads = 0;
+     std::memset(g_ram + 0x1000, 0, 4097);
+     read_to_ee(Job{0,3,2,0x80001000});
+     assert(disc::movie_reads == unsigned(movie));
+     assert(disc::installed_reads == unsigned(!movie));
+     assert(disc::requested_offset == 3 * disc::kSector && disc::requested_bytes == 4096);
+     assert(g_ram[0x1000 + 4096] == 0);
+     for (unsigned i = 0; i < 4096; ++i) assert(g_ram[0x1000 + i] == 0x5a);
  }
- configure_at_quiescent_boundary(true);
- disc::observing = true;
  read_to_ee(Job{0,0,1,kRamSize-31});
  for (unsigned i = 0; i < 31; ++i) assert(g_ram[kRamSize - 31 + i] == 0x5a);
- auto old = snapshot();
  const auto reads = disc::movie_reads + disc::installed_reads;
  read_to_ee(Job{0,0,0,0x1000});
- assert(unchanged(old));
  assert(disc::movie_reads + disc::installed_reads == reads);
  source_memory_revision::replace_ram(g_ram);
  constexpr unsigned code_address=0x114914;
@@ -228,10 +207,14 @@ int main(){using namespace ps2;using namespace at1_bulk_write_epoch;
  assert(g_ram[code_address]==0x5a && revision()==code+1);
  prove();
  assert(comparisons==2);
- // SIF retains clipping, exact copied bytes and reply data with observer off/on.
+ // SIF retains clipping, exact copied bytes and reply data.
  std::array<std::uint8_t,48> packet{};auto word=[&](unsigned at,unsigned value){std::memcpy(packet.data()+at,&value,4);};word(16,1);word(20,2);word(24,3);word(28,4);word(32,iop::kRamSize-32);word(36,kRamSize-16);word(40,64);std::memset(iop::ram+iop::kRamSize-32,0x77,32);
- for(bool enabled:{false,true}){configure_at_quiescent_boundary(enabled);old=snapshot();sends=0;other_data(packet.data());assert(sends==1);for(unsigned i=0;i<16;++i)assert(g_ram[kRamSize-16+i]==0x77);for(unsigned i=0;i<4;++i)assert(sent.values[i]==i+1);assert(sent.values[4]==0x8000000c);if(enabled)assert(!unchanged(old)&&snapshot());}
- configure_at_quiescent_boundary(true);old=snapshot();word(40,0);other_data(packet.data());assert(unchanged(old));
+ sends=0;other_data(packet.data());assert(sends==1);
+ for(unsigned i=0;i<16;++i)assert(g_ram[kRamSize-16+i]==0x77);
+ for(unsigned i=0;i<4;++i)assert(sent.values[i]==i+1);
+ assert(sent.values[4]==0x8000000c);
+ word(40,0);other_data(packet.data());assert(sends==2);
+ for(unsigned i=0;i<16;++i)assert(g_ram[kRamSize-16+i]==0x77);
  word(36,0x80000000u|code_address);word(40,1);other_data(packet.data());
  assert(g_ram[code_address]==0x77 && revision()==code+2);
  prove();

@@ -15,7 +15,7 @@ def test_unbound_caption_calls_preserve_native_source():
 #include <iostream>
 #include <vector>
 namespace ps2 { unsigned char g_ram[kRamSize]{}; unsigned char g_spr[kScratchpadSize]{};
-bool g_watch_on=false;unsigned g_watch_base=0,g_watch_end=0;
+
 std::uint16_t slow_ld16(std::uint32_t){std::abort();}
 std::uint32_t slow_ld32(std::uint32_t){std::abort();}
 std::uint64_t slow_ld64(std::uint32_t){std::abort();}

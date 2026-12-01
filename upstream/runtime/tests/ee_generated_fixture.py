@@ -7,7 +7,6 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 
-
 def compile_program(out: Path, program: str, name: str = 'observed') -> Path:
     compiler = shlex.split(os.environ.get('CXX') or shutil.which('clang++') or '')
     if not compiler:
@@ -22,13 +21,11 @@ def compile_program(out: Path, program: str, name: str = 'observed') -> Path:
     assert result.returncode == 0, result.stdout + result.stderr
     return exe
 
-
 def execute(out: Path, program: str, name: str = 'observed') -> str:
     result = subprocess.run([str(compile_program(out, program, name))],
                             capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
     return result.stdout
-
 
 BOUNDARIES = r'''
 #include "units.hpp"
@@ -79,9 +76,6 @@ void memory_event(std::uint32_t at) {
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{};
 alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
-bool g_watch_on{};std::uint32_t g_watch_base{},g_watch_end{};
-void watch_hit(std::uint32_t,std::uint32_t,const char*){}
-void watch_span(std::uint32_t,std::uint32_t,const char*){}
 void register_units(const UnitInfo *units,std::uint32_t count) {
     fixture::units.insert(fixture::units.end(),units,units+count);
 }

@@ -13,7 +13,7 @@ enum class Continuation : unsigned {
 enum class Result { Complete, Diagnostic, Suspended };
 
 // Own every token and inner-loop continuation. Memory operations retain the
-// existing watch/MMIO routing; the original caller owns allocation, prologue,
+// existing MMIO routing; the original caller owns allocation, prologue,
 // error reporting and epilogue. Suspended already publishes pc | kUnwind.
 Result decode(Cpu &c, Continuation from);
 

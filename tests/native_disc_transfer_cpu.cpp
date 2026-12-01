@@ -21,7 +21,7 @@
 namespace fixture {
 namespace iop = ps2::iop;
 namespace k = iop::kernel;
-unsigned checks = 0, completions = 0, watches = 0;
+unsigned checks = 0, completions = 0;
 std::uint64_t stores = 0;
 bool ee = false;
 std::atomic<bool> measuring{false};
@@ -60,11 +60,6 @@ void *operator new[](std::size_t size) { return ::operator new(size); }
 namespace ps2 {
 alignas(64) std::uint8_t g_ram[kRamSize];
 std::uint64_t rtc_seconds() { return 0; }
-void watch_span(std::uint32_t at, std::uint32_t n, const char *) {
-    fixture::check(at == (fixture::destination & (kRamSize - 1)) &&
-                   n == std::min<std::size_t>(fixture::requested, kRamSize - at), "original EE watch span");
-    fixture::completed(); ++fixture::watches;
-}
 }
 namespace ps2::iop {
 alignas(64) std::uint8_t g_ram[kRamSize];
@@ -166,7 +161,7 @@ void run(const std::string &consumer, const std::string &mode, const std::filesy
     measuring = false;
     if (failing) {
         check(threw, "backing failure propagated");
-        check(!completions && !watches && !stores, "failure does not complete or publish watches/stores");
+        check(!completions && !stores, "failure does not complete or write memory");
         check(std::equal(before.begin(), before.end(), memory()), "late source failure leaves all guest RAM untouched");
         if (consumer == "ioman") check(iop::io::seek(descriptor, 0, 1) == 0, "failed native transfer retains fd position");
         // Restore the data, then retry the same operation. A failed named
@@ -178,7 +173,6 @@ void run(const std::string &consumer, const std::string &mode, const std::filesy
     check(std::equal(expected.begin(), expected.end(), memory()), "all bytes and untouched RAM match original route");
     if (consumer == "ioman") check(iop::io::seek(descriptor, 0, 1) == requested, "fd advances exactly once");
     check(completions == ((consumer == "fsv" || consumer == "ee") ? 1u : 0u), "original completion count");
-    check(watches == (ee ? 1u : 0u), "original EE watch notification count");
     if (mode == "native") check(largest == requested, "component transfer stages one exact request");
     if (mode == "watched") check(stores == requested && largest >= requested, "watched IOP spans retain original staging/byte dispatch");
     std::cout << "{\"case\":\"" << consumer << '-' << mode << "\",\"checks\":" << checks

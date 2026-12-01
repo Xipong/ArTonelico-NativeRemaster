@@ -68,7 +68,7 @@ def test_player_refuses_trimmed_scene_hooks_after_rehashing_full_chain(export_ca
             record = json.loads(archive.read(member))
             if filename == receipts[0]:
                 # Remove the native scene owner while retaining the other hooks.
-                assert record['hooks'].pop('0014EFE4')
+                assert record['hooks'].pop('00127CA4')
             for previous, value in bindings.items():
                 for files in (record['input']['files'], record['files']):
                     if previous in files:

@@ -116,7 +116,7 @@ inline std::optional<src::Rect> charge_bounds(int x,int y) noexcept {
 
 inline void separate_charge(Cpu &c) noexcept {
     namespace hud = ps2::at1_battle_hud;
-    if (!at1_widescreen::session().native_ui_active() || g_watch_on) return;
+    if (!at1_widescreen::session().native_ui_active()) return;
     const auto sp=c.r[29].w[0], battle=c.r[23].w[0];
     if (c.r[29].d[0]!=sp || c.r[23].d[0]!=battle || !hud::detail::stack(sp,104) ||
         !ram(battle,hud::charge_offset+33) || ld64(sp+32)!=0x11907c || ld64(sp+48)!=0x307a58 ||
@@ -204,7 +204,7 @@ struct Plan {
 
 inline std::optional<Plan> prepare(const Cpu &c) {
     const auto sp=c.r[29].w[0], d=c.r[16].w[0], context=c.r[19].w[0];
-    if (g_watch_on || c.budget<0 || c.r[28].d[0]!=0xa7ea70 || c.r[29].d[0]!=sp ||
+    if (c.budget<0 || c.r[28].d[0]!=0xa7ea70 || c.r[29].d[0]!=sp ||
         c.r[16].d[0]!=d || c.r[19].d[0]!=context || !ram(context,104) || (context&15) ||
         std::int32_t(ld32(context+100))<0) return {};
     bool burst=at1_battle_hud::burst_list(sp,d) && d==0x4a2c28+4*48;

@@ -10,10 +10,9 @@
 #include <vector>
 namespace ps2 {
 std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on=false;std::uint32_t g_watch_base=0,g_watch_end=0;
+
 unsigned polls=0,native_chunks=0;
 bool preempt(Cpu&){++polls;return true;}
-void watch_hit(unsigned,unsigned,const char*){throw std::runtime_error("unexpected watch");}
 std::uint16_t slow_ld16(unsigned){throw std::runtime_error("unexpected device short");}
 std::uint32_t slow_ld32(unsigned){throw std::runtime_error("unexpected device word read");}
 void slow_st8(unsigned,std::uint8_t){throw std::runtime_error("unexpected device byte");}
@@ -86,9 +85,9 @@ int main(int argc,char**argv){try{
   check(at1_scene_registry::query(c,8));check(c.r[2].d[0]==base+first*512);store(g_ram+table+first*4,0u);
  }
  // All failure modes leave every CPU byte, budget and RAM byte intact.
- for(unsigned fault=0;fault<9;++fault){std::fill_n(g_ram+table,120,0);store(g_ram+table,base);store(g_ram+base+8,std::int16_t(5));
+ for(unsigned fault=1;fault<9;++fault){std::fill_n(g_ram+table,120,0);store(g_ram+table,base);store(g_ram+base+8,std::int16_t(5));
   auto c=last_initial;c.r[4].d[0]=5;c.budget=1000;unsigned offset=8;auto code=g_ram[entry];
-  if(fault==0)g_watch_on=true;
+
   if(fault==1)c.budget=0;
   if(fault==2)offset=9;
   if(fault==3)store(g_ram+table,0x80000000u|base);
@@ -97,7 +96,7 @@ int main(int argc,char**argv){try{
   if(fault==6)store(g_ram+table,0x70000000u);
   if(fault==7)g_ram[entry]^=1;
   if(fault==8)store(g_ram+table,2u);
-  auto saved=c;std::memcpy(before.data(),g_ram,kRamSize);check(!at1_scene_registry::query(c,offset));check(!std::memcmp(&c,&saved,sizeof c));check(!std::memcmp(before.data(),g_ram,kRamSize));g_watch_on=false;g_ram[entry]=code;
+  auto saved=c;std::memcpy(before.data(),g_ram,kRamSize);check(!at1_scene_registry::query(c,offset));check(!std::memcmp(&c,&saved,sizeof c));check(!std::memcmp(before.data(),g_ram,kRamSize));g_ram[entry]=code;
  }
  std::cout<<"{\"checks\":"<<checks<<",\"cases\":"<<cases<<",\"native_queries\":"<<native_chunks<<",\"game_launched\":false}\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

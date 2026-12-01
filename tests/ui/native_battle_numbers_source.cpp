@@ -16,9 +16,6 @@
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{};
 alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
-bool g_watch_on=false;
-std::uint32_t g_watch_base=0,g_watch_end=0;
-void watch_hit(std::uint32_t,std::uint32_t,const char*) {throw std::runtime_error("watch");}
 #define LOAD(N,T) T slow_ld##N(std::uint32_t) {throw std::runtime_error("unexpected IO load");}
 LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
 #define STORE(N,T) void slow_st##N(std::uint32_t,T) {throw std::runtime_error("unexpected IO store");}
@@ -159,7 +156,7 @@ void make_owner() {
 Cpu seed(Scenario s) {
     scenario=s;std::memcpy(g_ram,baseline.data(),baseline.size());std::memset(g_spr,0x3c,sizeof(g_spr));
     source_memory_revision::replace_ram(g_ram);
-    g_watch_on=false;fixture_native=false;accept_native=true;throw_native=false;yield_dma=false;mutate_flush=false;want_preempt=false;ready_captured=false;
+    fixture_native=false;accept_native=true;throw_native=false;yield_dma=false;mutate_flush=false;want_preempt=false;ready_captured=false;
     stock_widgets=formatter_calls=native_calls=sibling_calls=preempt_calls=0;
     packet_stream.clear();events.clear();captured={};
     std::atomic_store(&at1::battle_materials::sources,owner);
@@ -299,7 +296,7 @@ Cpu list_entry(Scenario s) {
 void refusal_guards() {
     using Change=void(*)(Cpu&);
     const Change changes[]={
-        +[](Cpu&){g_watch_on=true;},+[](Cpu&c){c.budget=-1;},+[](Cpu&c){c.r[28].d[0]=0;},
+        +[](Cpu&c){c.budget=-1;},+[](Cpu&c){c.r[28].d[0]=0;},
         +[](Cpu&c){st64(c.r[29].w[0]+32,0);},+[](Cpu&){st32(0x4a2f28+14*48,1);},
         +[](Cpu&){st32(0x56e288,0x3f000000);},+[](Cpu&){st16(0x49da60+14,1);},
         +[](Cpu&){st32(scenario.first()+24,0x9680d8);},+[](Cpu&){st32(scenario.first()+16,unsigned(-1));},

@@ -9,8 +9,6 @@
 #include <vector>
 namespace ps2 {
 alignas(64) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on{};unsigned g_watch_base{},g_watch_end{};
-void watch_hit(unsigned,unsigned,const char*){throw std::runtime_error("unexpected watch");}
 void breakpoint(Cpu&,unsigned){throw std::runtime_error("unexpected breakpoint");}
 bool preempt(Cpu&){throw std::runtime_error("unexpected internal preemption");}
 #define LOAD(N,T) T slow_ld##N(unsigned){throw std::runtime_error("unexpected slow load");}

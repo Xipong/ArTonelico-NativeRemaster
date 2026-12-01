@@ -106,7 +106,7 @@ SLICE_OPTIONAL_GROUPS = (
 )
 SLICE_OPTIONAL_FILES = {name for group in SLICE_OPTIONAL_GROUPS for name in group}
 SLICE_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.SLICE_NATIVE_SOURCES)
-SLICE_TOOLS = ('tools/instrument_display_units.py', 'tools/instrument_hip_texture_units.py', 'tools/instrument_native_capture_units.py', 'tools/instrument_model_resource_units.py', 'tools/instrument_resource_units.py', 'tools/instrument_audio_units.py', 'tools/instrument_effect_asset_units.py', 'tools/instrument_glyph_cache_units.py', 'tools/build_native_resources.py',
+SLICE_TOOLS = ('tools/instrument_display_units.py', 'tools/instrument_hip_texture_units.py', 'tools/instrument_native_capture_units.py', 'tools/instrument_resource_units.py', 'tools/instrument_audio_units.py', 'tools/instrument_effect_asset_units.py', 'tools/instrument_glyph_cache_units.py', 'tools/build_native_resources.py',
                'tools/build_windows.py', 'tools/verify_ru_source_build.py', 'tools/instrument_fastboot_units.py',
                'tools/instrument_text_units.py', 'tools/artonelico_resources.py',
                'tools/resource_profile.py', 'tools/asset_registry.py', 'tools/game_source_bindings.py',
@@ -128,8 +128,6 @@ RESOURCE_CURRENT_HOOK_PCS = frozenset({
     '00127ABC', '00127CA4', '00127EE0', '00127EFC', '00128728', '001B248C', '001B24B0',
     '003D5B7C', '003D5BB8', '003D5BDC', '003D5C18',
     '003D7064', '003D70DC', '003D7158', '003D7178', '003DBF5C',
-    '0014EFE4', '0014F0D4', '0014F4A0', '0014FDA8', '002DBAF0',
-    '002DBB60', '002DBB7C', '002DD488', '002DD6C0', '001003C0',
     '0033EF60',
 })
 
@@ -1585,8 +1583,8 @@ def archive_slice_adapters(mode, source_pins, tools, resource_inputs):
     elif mode == 'resource':
         modules = (*SLICE_OPTIONAL_FILES, 'at1_scene_registry.hpp', 'at1_scene_capture.hpp',
                    'at1_display_resources.hpp', 'at1_native_capture.hpp',
-                   'at1_surface_resources.hpp', 'at1_hse_owner_epoch.hpp', 'at1_model_resource.hpp',
-                   'at1_model_sha256.hpp', 'at1_model_resource_hooks.hpp',
+                   'at1_surface_resources.hpp', 'at1_hse_owner_epoch.hpp',
+                   'at1_model_sha256.hpp',
                    *(stem + ext for stem in ('at1_native_resources', 'at1_native_lzr',
                                              'at1_native_strings', 'at1_native_memory')
                      for ext in ('.hpp', '.cpp')))

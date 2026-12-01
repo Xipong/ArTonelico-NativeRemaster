@@ -8,9 +8,6 @@
 
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-bool g_watch_on=false;
-std::uint32_t g_watch_base=0, g_watch_end=0;
-void watch_hit(std::uint32_t,std::uint32_t,const char*) { std::abort(); }
 #define TRAP_LOAD(W) std::uint##W##_t slow_ld##W(std::uint32_t) { std::abort(); }
 #define TRAP_STORE(W) void slow_st##W(std::uint32_t,std::uint##W##_t) { std::abort(); }
 TRAP_LOAD(8) TRAP_LOAD(16) TRAP_LOAD(32) TRAP_LOAD(64)

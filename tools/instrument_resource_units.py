@@ -17,7 +17,6 @@ import re
 import shutil
 import build_native_resources as resources
 import resource_profile as profiles
-import instrument_model_resource_units as model_resource
 import instrument_display_units as display_source
 import instrument_hip_texture_units as hip_textures
 from instrument_fastboot_units import plain_path, read_inputs, load_binding, sha
@@ -226,7 +225,7 @@ def validate(files, elf):
     for pc, word in WORDS.items():
         if image.u32(pc)!=word:
             raise ValueError('resource ELF instruction binding')
-    if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings', b'at1_native_memory', b'at1_item_effects', b'at1_event_vm', b'at1_scene_registry', b'at1_scene_capture', b'at1_model_resource_hooks'))
+    if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings', b'at1_native_memory', b'at1_item_effects', b'at1_event_vm', b'at1_scene_registry', b'at1_scene_capture'))
                               for n,b in files.items() if n.endswith(('.cpp','.hpp'))):
         raise ValueError('already resource-instrumented')
     validate_item_effects(files, image)
@@ -259,14 +258,6 @@ def validate(files, elf):
     for owner,lo,hi,aot_hash,elf_hash in SPRITE_SPANS:
         instrument_sprite_capture(files[owner].decode(),owner)
         if sha(image.read(lo,hi-lo))!=elf_hash:raise ValueError('sprite complete ELF drift')
-    for owner, spans in model_resource.SPANS.items():
-        model_resource.validate(files[owner].decode(), owner)
-        for lo, hi, _, digest in spans:
-            if sha(image.read(lo, hi-lo)) != digest:
-                raise ValueError('model lifecycle complete ELF drift')
-        for pc in model_resource.SITES[owner]:
-            if sum(data.count(f'L_{pc:08X}:\n'.encode()) for name,data in files.items() if name.endswith('.cpp')) != 1:
-                raise ValueError('duplicate model lifecycle label')
     scene = files[SCENE_OWNER].decode('utf-8')
     instrument_scene_registry(scene)  # Exact complete bodies and entry dispatch.
     for pc, (end, _, _, _, elf_hash) in SCENE_QUERIES.items():
@@ -429,16 +420,13 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
         event_source = event_source.replace(label, label + '    ' + transfer + '\n', 1)
     transformed[event_owner] = ('#include "at1_event_script.hpp"\n' + event_source).encode()
     transformed[EVENT_VM_OWNER] = instrument_event_vm(transformed[EVENT_VM_OWNER].decode()).encode()
-    for owner in model_resource.SPANS:
-        transformed[owner]=model_resource.instrument(transformed[owner].decode(),owner).encode()
     for name in ITEM_EFFECT_HOOKS:
         transformed[name] = instrument_item_effects(transformed[name].decode(), name).encode()
     receipt=dict(format='at1-resource-aot-output-v1',input=actual,
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
         adapter_sources=adapter_sources,
         files={n:sha(b) for n,b in transformed.items()},
-        hooks={**{f'{pc:08X}':'dormant model lifetime '+call+'; no DMA/render/input admission' for rows in model_resource.SITES.values() for pc,call in rows.items()},
-               f"{LOADER['loader_start']:08X}":'handled pre-prologue or unchanged original fallthrough',
+        hooks={f"{LOADER['loader_start']:08X}":'handled pre-prologue or unchanged original fallthrough',
                f"{LOADER['continuation']:08X}":'actual guest allocator completion -> original epilogue '+f"{LOADER['epilogue']:08X}",
                '00195D4C':'named PC event file size for the original campaign allocator',
                '00195DA0':'load named PC event and publish native dialogue, choices and command streams',

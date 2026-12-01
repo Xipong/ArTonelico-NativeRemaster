@@ -14,7 +14,7 @@
 #include "at1_native_music.hpp"
 #include "ps2/native_lossless_game.hpp"
 #include <span>
-namespace ps2 {bool g_watch_on=false;alignas(16) std::uint8_t g_ram[32*1024*1024]{};std::uint8_t g_spr[16384]{};}
+namespace ps2 {alignas(16) std::uint8_t g_ram[32*1024*1024]{};std::uint8_t g_spr[16384]{};}
 namespace proof {using namespace ps2;
 std::span<unsigned char> ram(ps2::g_ram,32*1024*1024);
 void set32(Reg128&r,std::uint32_t x){r.sd[0]=static_cast<std::int32_t>(x);}
@@ -34,7 +34,6 @@ void sdl(Reg128&r,unsigned a){unsigned n=(7-(a&7))*8;st64(a&~7u,(r.d[0]>>n)|(ld6
 void sdr(Reg128&r,unsigned a){unsigned n=(a&7)*8;st64(a&~7u,(r.d[0]<<n)|(ld64(a&~7u)&mask(n)));}
 
 }
-
 
 namespace gen {using namespace proof;constexpr unsigned kMaxDepth=192,kUnwind=1;
 unsigned T=0x10000,Buf=0x20000,Ack=Buf+2112;constexpr unsigned Record=0x8f2750;bool bridge_phase=false;unsigned bridge_serialized=0,bridge_responses=0;
@@ -163,7 +162,6 @@ int main(int argc,char**argv){using namespace proof;using namespace gen;assert(a
  auto c=cpu();set32(c.r[4],QT);if(skip_publication)c.pc=c.r[31].w[0];else publish(c,0);assert(c.pc==0xdeadbeef&&c.r[29].w[0]==0x1f00000);assert(ld32(QT+52)==(job+1)*256&&ld32(QT+48)==(job+1)*288);assert(ld32(D+4)==0&&ld32(D+140)==0&&ld32(J+12)==0);}
  assert(ld32(compressed+12)==0&&ld32(compressed+16)==4096);for(auto q:sources)assert(ld32(q+12)==4096&&ld32(q+16)==12288);
  unsigned channel=0;for(auto&i:queues){auto buffer=native.allocateBuffer(4096);assert(buffer);buffers[channel]=buffer;auto descriptors=native.allocateBuffer(256);assert(descriptors);i=rpc(0x422,{1,descriptors,256},1);assert(i);queue_id=i;Src=sources[channel];Data=bases[channel];producer_dma=0;
-
 
  // Exact ELF-vtable metadata, original constructor and operations; no synthetic ring.
  st32(0x8f7ba0+24,0x3bb368);st32(0x8f7ba0+28,0x3bb690);st32(0x8f7ba0+32,0x3bb518);

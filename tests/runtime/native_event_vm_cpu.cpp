@@ -12,9 +12,6 @@
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{};
 alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
-bool g_watch_on = false;
-std::uint32_t g_watch_base = 0, g_watch_end = 0;
-void watch_hit(std::uint32_t, std::uint32_t, const char *) { throw std::runtime_error("watch"); }
 std::uint32_t slow_ld32(std::uint32_t) { throw std::runtime_error("unexpected event MMIO read"); }
 void slow_st8(std::uint32_t, std::uint8_t) { throw std::runtime_error("unexpected event MMIO byte write"); }
 void slow_st16(std::uint32_t, std::uint16_t) { throw std::runtime_error("unexpected event MMIO halfword write"); }
@@ -189,12 +186,6 @@ void edge_cases() {
     st32(cpu.r[4].w[0] + 8, raw + 4);
     check(!compare(cpu, as_bytes.size(), vm::link_labels, retail_link_labels, native_link_labels),
           "label output overlapping the input stream must preserve the program");
-
-    cpu = setup(as_bytes, 4);
-    g_watch_on = true;
-    const bool watched = compare(cpu, as_bytes.size(), vm::link_labels, retail_link_labels, native_link_labels);
-    g_watch_on = false;
-    check(!watched, "watchpoint must keep the guest routine authoritative");
 
     const std::array bad_label{3u, label, 50u, end};
     const auto bad_bytes = std::span(reinterpret_cast<const std::uint8_t *>(bad_label.data()), sizeof(bad_label));

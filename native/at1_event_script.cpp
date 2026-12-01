@@ -24,7 +24,7 @@ struct Range {
 
 bool size(Cpu &c) {
     const auto id = c.r[4].d[0];
-    if (g_watch_on || id >= 976) return false;
+    if (id >= 976) return false;
     const auto bytes = disc::named_resource("Event/" + std::to_string(id) + ".evd", max_file, nullptr);
     if (!bytes) return false;
     c.r[2].d[0] = bytes;
@@ -34,7 +34,7 @@ bool size(Cpu &c) {
 
 bool load(Cpu &c) {
     const Range frame{c.r[29].w[0],304}, descriptor{c.r[18].w[0],818};
-    if (g_watch_on || !frame.valid() || !descriptor.valid() || descriptor.overlaps(frame) ||
+    if (!frame.valid() || !descriptor.valid() || descriptor.overlaps(frame) ||
         ((frame.start | descriptor.start | c.r[16].w[0]) & 3)) return false;
     // The original formatter has completed and both caller-owned destinations
     // are live. Only canonical paths from the mounted resource roster can open.
@@ -100,8 +100,7 @@ bool link_labels(Cpu &cpu) {
     constexpr unsigned label_bytes = event::label_slots * 4;
     constexpr unsigned width_bytes = event::opcode_width_entries * 4;
     static_assert(widths + width_bytes <= kRamSize);
-    if (cpu.budget < event::minimum_label_budget || g_watch_on ||
-        ld32(0x195040) != 0x0000102du)
+    if (cpu.budget < event::minimum_label_budget || ld32(0x195040) != 0x0000102du)
         return false;
     const auto stream = detail::primary_stream(cpu, label_offset, label_bytes);
     if (!stream.count)

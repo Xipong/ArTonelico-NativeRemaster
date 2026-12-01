@@ -9,9 +9,6 @@
 namespace ps2 {
 alignas(64) std::uint8_t g_ram[kRamSize]{};
 alignas(64) std::uint8_t g_spr[16384]{};
-bool g_watch_on = false;
-std::uint32_t g_watch_base = 0, g_watch_end = 0;
-void watch_hit(std::uint32_t, unsigned, const char*) { std::abort(); }
 std::uint8_t slow_ld8(std::uint32_t) { std::abort(); }
 std::uint32_t slow_ld32(std::uint32_t) { std::abort(); }
 void slow_st8(std::uint32_t, std::uint8_t) { std::abort(); }
