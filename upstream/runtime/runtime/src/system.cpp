@@ -1326,6 +1326,9 @@ extern "C" {
 void *__stdcall GetModuleHandleW(const wchar_t *);
 void *__stdcall GetProcAddress(void *, const char *);
 void *__stdcall GetCurrentThread();
+unsigned long __stdcall TlsAlloc();
+void *__stdcall TlsGetValue(unsigned long);
+int __stdcall TlsSetValue(unsigned long, void *);
 int __cdecl _close(int);
 }
 #endif
@@ -1350,7 +1353,14 @@ constexpr ThreadInfo kThreads[] = {
 };
 static_assert(sizeof kThreads / sizeof kThreads[0] == static_cast<std::size_t>(Thread::Count));
 
+#ifdef _WIN32
+// A fault can arrive before Windows has installed the thread's static PE TLS.
+// A Win32 TLS slot also supports that thread and returns null until we name it.
+constexpr unsigned long kNoThreadNameSlot = 0xffffffffUL;
+const unsigned long kThreadNameSlot = TlsAlloc();
+#else
 thread_local const char *t_name = nullptr;
+#endif
 void (*g_hook)() = nullptr;
 
 enum class Kind { access, read, stack, divide, illegal, abort, thrown, param };
@@ -1399,12 +1409,18 @@ std::atomic<std::uint64_t> g_last_syscall{0};
 
 void set_thread_hook(void (*hook)()) { g_hook = hook; }
 
-const char *thread_name() { return t_name; }
+const char *thread_name() {
+#ifdef _WIN32
+    return kThreadNameSlot == kNoThreadNameSlot ? nullptr : static_cast<const char *>(TlsGetValue(kThreadNameSlot));
+#else
+    return t_name;
+#endif
+}
 
 void enter_thread(Thread thread) {
     const ThreadInfo &info = kThreads[static_cast<std::size_t>(thread)];
-    t_name = info.report;
 #ifdef _WIN32
+    if (kThreadNameSlot != kNoThreadNameSlot) TlsSetValue(kThreadNameSlot, const_cast<char *>(info.report));
     // SetThreadDescription (Windows 10 1607 on) names the thread for debuggers and profilers; looked up so older systems still start
     using SetDescription = long(__stdcall *)(void *, const wchar_t *);
     if (void *kernel = GetModuleHandleW(L"kernel32.dll"))
@@ -1415,10 +1431,13 @@ void enter_thread(Thread thread) {
             wide[i] = 0;
             set(GetCurrentThread(), wide);
         }
-#elif defined(__linux__)
+#else
+    t_name = info.report;
+#if defined(__linux__)
     pthread_setname_np(pthread_self(), info.system);
 #elif defined(__APPLE__)
     pthread_setname_np(info.system);  // macOS names only the calling thread
+#endif
 #endif
     if (g_hook) g_hook();
 }

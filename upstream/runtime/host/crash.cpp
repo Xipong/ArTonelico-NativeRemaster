@@ -758,6 +758,7 @@ void write_report(const char *head, bool stack) {
 void report_failed() {
     Line l;
     l.put("[crash] the crash report itself failed; what it had found:").end();
+    if (s.what[0]) l.put("[crash] original failure: ").put(s.what).end();
     for (int i = 0; i < s.count; ++i) {
         l.put("[crash]   ").put(s.frames[i].module).put("+0x").hex(s.frames[i].offset).end();
     }
@@ -805,21 +806,24 @@ void run(const char *head) {
 }
 
 bool enter() {
-    if (InterlockedExchange(&s.running, 1) != 0) {
-        if (s.reporter == GetCurrentThreadId()) report_failed();
+    const DWORD thread = GetCurrentThreadId();
+    const auto caller = static_cast<LONG>(thread);
+    const LONG owner = InterlockedCompareExchange(&s.running, caller, 0);
+    if (owner != 0) {
+        if (owner == caller || s.reporter == thread) report_failed();
         else if (s.done) WaitForSingleObject(s.done, 15000);
         return false;
     }
-    s.tid = GetCurrentThreadId();
+    s.tid = thread;
     return true;
 }
 
 LONG WINAPI on_exception(EXCEPTION_POINTERS *info) {
     if (!enter()) return EXCEPTION_CONTINUE_SEARCH;
-    begin(nullptr);
-    describe(info->ExceptionRecord);
-    s.stopped = info->ExceptionRecord->ExceptionCode == 0xE06D7363 || info->ExceptionRecord->ExceptionCode == 0x20474343;  // thrown, not faulted
     s.context = *info->ContextRecord;
+    describe(info->ExceptionRecord);
+    begin(nullptr);
+    s.stopped = info->ExceptionRecord->ExceptionCode == 0xE06D7363 || info->ExceptionRecord->ExceptionCode == 0x20474343;  // thrown, not faulted
     s.skip = 0;
     run(s.stopped ? "the program stopped: " : "the program crashed: ");
     return EXCEPTION_CONTINUE_SEARCH;

@@ -348,6 +348,11 @@ target_link_libraries(ps2queuestresstest PRIVATE ps2runtime)
 if(WIN32)
     target_link_libraries(ps2queuestresstest PRIVATE synchronization)
 endif()
+# Windows crash reporting can re-enter while the original exception is being described: ninja ps2windowscrashreporttest
+if(WIN32)
+    add_executable(ps2windowscrashreporttest EXCLUDE_FROM_ALL tests/windows_crash_report.cpp host/crash.cpp)
+    target_include_directories(ps2windowscrashreporttest PRIVATE host runtime/include)
+endif()
 # the triangle set-up of the drawing thread (vectors, runtime/src/render/gpu/setup.hpp) against the scalar arithmetic, bit for bit,
 # no game needed: ninja ps2drawsetuptest
 add_executable(ps2drawsetuptest EXCLUDE_FROM_ALL tests/draw_setup.cpp)
