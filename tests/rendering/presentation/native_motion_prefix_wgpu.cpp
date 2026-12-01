@@ -825,7 +825,7 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
         const auto lease=std::make_shared<int>();
         g.sealed_color=lease;
         const auto op=begin_prefix(encoder,g,token,layout);
-        live::seal_motion(encoder,op,true);
+        live::seal_motion(encoder,op);
         auto frame=hw::take_scene_motion(token,layout);
         need(frame && frame->scene && frame->target,"real sealed native endpoint");
         return std::move(*frame);
@@ -840,11 +840,7 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
         auto abandoned=make_gen(w,h,w,h), retained=make_gen(w,h,w,h);
         const auto encoder=at1HalBeginEncoding(g_device,nullptr);
         begin_prefix(encoder,*abandoned,17,51);
-        motion_track_depth(*abandoned);
         auto &history=*abandoned->motion;
-        need(bool(history.depth_claim),"abandoned prefix owns a depth claim");
-        history.depth_claim->frozen=motion_copy_depth(encoder,*abandoned);
-        need(bool(history.depth_claim->frozen),"abandoned exact frozen depth");
         const auto sealed=capture(encoder,*retained,18,52); // move the seed pool to the next chart
 
         constexpr unsigned plane_bytes=words*sizeof(unsigned);
@@ -922,7 +918,7 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
         // This capture has not reached scene_submitted: even without a CPU
         // lease its encoder may still need this storage. All slots are busy.
         const auto refused=begin_prefix(enc,*a,21,53,false);
-        live::seal_motion(enc,refused,true);
+        live::seal_motion(enc,refused);
         need(!hw::take_scene_motion(21,53),"pending and leased seeds refuse another capture");
         submit(enc);
         std::array<unsigned,64*8*3> pixels{};

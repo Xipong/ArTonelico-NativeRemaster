@@ -1333,20 +1333,10 @@ std::optional<SeedDepthValue> full_z16s_seed(std::span<const Vtx> vertices,
     // fragment entry writes min(origin, mask) / 2^24 explicitly.
     return SeedDepthValue{raw,fragment_z || !origin};
 }
-using MotionDepthTexture=std::shared_ptr<std::remove_pointer_t<At1HalTexture>>;
-struct MotionDepthClaim {
-    std::uint64_t epoch{},revision{};
-    MotionDepthTexture frozen;
-    unsigned slot{};
-};
 struct SceneDepth {
     std::uint64_t resource{};
     // The same physical Z plane can be shared by several color banks.
     std::uint64_t motion_revision{};
-    // The active and deferred color banks may all share this physical Z.
-    // A claim lives with its recipe, not the Gen's mutable attachment view.
-    std::array<std::weak_ptr<MotionDepthClaim>,8> motion_claims;
-    unsigned motion_live_claims{}; // slots at the live revision, expired entries are harmless
     MotionPrefixStamp motion_clean_z; // proved overwrite, before any marked writer
     SeedDepthPrefix seed_depth_prefix;
     // Set only by a complete paired import/clear. Reconciliation from an
@@ -1779,7 +1769,6 @@ struct Gen {
         ::at1::effect_author::Group group;
         std::vector<::at1::wgpu_scene::AuthoredPart> parts;
         std::unique_ptr<OrderedSceneFrame> native;
-        std::shared_ptr<MotionDepthClaim> depth_claim;
         std::uint64_t epoch{},layout{},depth_revision{};
         std::size_t bytes{};
     };
@@ -2019,17 +2008,6 @@ struct SceneWork {
         std::array<Slot,3> slots;
         At1HalDevice device{};
     } motion_seeds;
-    struct MotionDepthPool {
-        struct Slot {
-            MotionDepthTexture storage;
-            bool handed_off{};
-            std::uint32_t width{},height{};
-            bool reusable() const noexcept { return handed_off && storage.use_count()==1; }
-            std::uint64_t bytes() const noexcept { return storage ? std::uint64_t(width)*height*4 : 0; }
-        };
-        std::array<Slot,6> slots;
-        At1HalDevice device{};
-    } motion_depths;
     struct MotionCanvases {
         struct Slot {
             std::shared_ptr<HeldCanvasInk> ink;
@@ -2552,103 +2530,19 @@ bool motion_write(const LOp &op,bool depth) noexcept {
         g.motion_refusal=g.motion->epoch!=op.motion_epoch ? "motion-epoch-changed" : "shared-depth-intervening-write";
         g.motion.reset();
     }
-    if (depth && revision<UINT64_MAX) { ++revision; owner.motion_live_claims=0; }
+    if (depth && revision<UINT64_MAX) ++revision;
     if (revision==UINT64_MAX) {
         g.motion_refusal="motion-depth-revision-exhausted";
         g.motion.reset();
         return false;
     }
-    if (g.motion) {
-        g.motion->depth_revision=revision;
-        if (auto &claim=g.motion->depth_claim) {
-            if (claim->revision!=revision) {
-                claim->revision=revision;
-                claim->frozen.reset();
-            }
-            owner.motion_live_claims|=1u<<claim->slot;
-        }
-    }
+    if (g.motion) g.motion->depth_revision=revision;
     return true;
 }
 
 bool motion_has_parts(const Gen::MotionHistory &h) noexcept {
     return !h.parts.empty() || (h.native && h.native->has_parts());
 }
-
-void motion_track_depth(Gen &g) noexcept try {
-    if (!g.depth_owner || !g.motion || g.motion->depth_claim || !motion_has_parts(*g.motion)) return;
-    auto &h=*g.motion;
-    auto &z=*g.depth_owner;
-    if (h.epoch!=LV.motion_epoch || h.depth_revision!=z.motion_revision) return;
-    for (unsigned i=0;i<z.motion_claims.size();++i) if (z.motion_claims[i].expired()) {
-        h.depth_claim=std::make_shared<MotionDepthClaim>(MotionDepthClaim{h.epoch,h.depth_revision,{},i});
-        z.motion_claims[i]=h.depth_claim;
-        z.motion_live_claims|=1u<<i;
-        return;
-    }
-} catch (const std::bad_alloc &) {} // a later seal must still have the live revision
-
-MotionDepthTexture motion_copy_depth(At1HalEncoder encoder,const Gen &g) {
-    constexpr std::uint64_t depth_budget=32u<<20;
-    if (!g.depth || g.w<=0 || g.h<=0 || std::uint64_t(g.w)*g.h>depth_budget/4) return {};
-    auto td=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
-    td.format=At1HalTextureFormat_Depth32Float;
-    td.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopyDst|At1HalTextureUsage_TextureBinding;
-    td.size={static_cast<std::uint32_t>(g.w),static_cast<std::uint32_t>(g.h),1};
-    auto &pool=LV.motion_depths;
-    if (pool.device!=LV.ctx.device) { pool={}; pool.device=LV.ctx.device; }
-    SceneWork::MotionDepthPool::Slot *slot=nullptr;
-    for (auto &candidate:pool.slots) {
-        if (candidate.reusable() && candidate.width==td.size.width && candidate.height==td.size.height) {
-            slot=&candidate; break;
-        }
-    }
-    if (!slot) {
-        std::uint64_t live_bytes=0;
-        for (auto &candidate:pool.slots) {
-            if (candidate.reusable()) candidate={};
-            live_bytes+=candidate.bytes();
-            if (!slot && !candidate.storage) slot=&candidate;
-        }
-        constexpr std::uint64_t pool_limit=128ull<<20;
-        if (!slot || live_bytes+std::uint64_t(td.size.width)*td.size.height*4>pool_limit) return {};
-        MotionDepthTexture fresh;
-        if (!try_motion_allocation([&] {
-            const auto texture=at1HalDeviceCreateTexture(LV.ctx.device,&td);
-            if (texture) fresh=MotionDepthTexture(texture,at1HalTextureRelease);
-            return bool(fresh);
-        })) return {};
-        *slot={std::move(fresh),false,td.size.width,td.size.height};
-    }
-    slot->handed_off=false;
-    const auto result=slot->storage;
-    auto source=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT, destination=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
-    source.texture=g.depth; destination.texture=result.get();
-    source.aspect=destination.aspect=At1HalTextureAspect_DepthOnly;
-    at1HalEncoderCopyTextureToTexture(encoder,&source,&destination,&td.size);
-    return result;
-}
-
-// Encode before the first foreign physical write, never from the resulting
-// depth at delayed scanout. Each endpoint owns a private float depth lease
-// (MotionPresenter requires disjoint endpoints even at the same revision).
-// Replay reconstructs exact integer Z from its seed and ordered writes.
-template<class BeforeCopy=decltype([] {})>
-void motion_before_z_write(At1HalEncoder enc,const LOp &op,bool spare,BeforeCopy before_copy={}) noexcept try {
-    if (!spare || !LV.motion_capture || op.motion_epoch!=LV.motion_epoch || !op.g || !op.g->depth_owner) return;
-    auto &g=*op.g;
-    auto &z=*g.depth_owner;
-    const auto *writing=g.motion ? g.motion->depth_claim.get() : nullptr;
-    const auto foreign=z.motion_live_claims&~(writing ? 1u<<writing->slot : 0u);
-    for (auto bits=foreign;bits;bits&=bits-1) {
-        const auto claim=z.motion_claims[std::countr_zero(bits)].lock();
-        if (!claim || claim->epoch!=op.motion_epoch ||
-            claim->revision!=z.motion_revision || claim->frozen) continue;
-        before_copy();
-        claim->frozen=motion_copy_depth(enc,g);
-        if (!claim->frozen) return;
-    }
-} catch (const std::bad_alloc &) {} // the old revision will then refuse at seal
 
 void motion_begin(Gen &g,const ::at1::effect_author::ClipTransform &clip,
         const ::at1::effect_author::Clear &clear,std::uint64_t layout) {
@@ -2804,7 +2698,7 @@ bool maybe_motion_draw(const Gen &gen,const LOp &seal) noexcept {
     return (op.kind==LOp::Draw || op.kind==LOp::Authored || op.kind==LOp::World) && op.motion_marked;
 }
 
-void seal_motion(At1HalEncoder encoder,const LOp &op,bool spare_copy) noexcept try {
+void seal_motion(At1HalEncoder encoder,const LOp &op) noexcept try {
     namespace scene=::at1::wgpu_scene;
     LV.sealed_motion.reset();
     const auto previous_native=std::exchange(LV.previous_native_motion,{}).lock();
@@ -2819,17 +2713,14 @@ void seal_motion(At1HalEncoder encoder,const LOp &op,bool spare_copy) noexcept t
     const auto reseeded=std::exchange(g.motion_reseeded,0u);
     const auto no_history=std::exchange(g.motion_no_history,0u);
     const auto prefix=std::exchange(g.motion_prefix_audit,{});
-    const auto *claim=history ? history->depth_claim.get() : nullptr;
-    const bool frozen=claim && claim->frozen && claim->epoch==op.motion_epoch && claim->revision==history->depth_revision;
-    const bool current=history && g.depth_owner && history->depth_revision==g.depth_owner->motion_revision;
     const auto audit=[&](const char *result) {
         if (op.picture && LV.motion_audit==op.picture) {
-            std::fprintf(stderr,"[motion-seal] frame=%llu result=%s world_nodes=%zu effects=%zu actions=%zu overwritten=%u seed=%u skipped_without_tape=%u depth_frozen=%u\n",
+            std::fprintf(stderr,"[motion-seal] frame=%llu result=%s world_nodes=%zu effects=%zu actions=%zu overwritten=%u seed=%u skipped_without_tape=%u\n",
                 static_cast<unsigned long long>(op.picture),result,
                 history && history->native ? history->native->world_nodes.size() : 0,
                 history && history->native ? history->native->authored_nodes.size() : 0,
                 history && history->native ? history->native->actions.size() : 0,reseeded,
-                unsigned(history && history->native && bool(history->native->seed)),no_history,unsigned(frozen));
+                unsigned(history && history->native && bool(history->native->seed)),no_history);
             if (prefix.frontier || prefix.full_solid || prefix.host_import || prefix.other_import)
                 std::fprintf(stderr,"[motion-prefix] frame=%llu first=%u color=%llu/%x depth=%llu/%x clean_color=%u clean_z=%u prior_alpha_from_mover=%u prior_tape=%u spare=%u reset_color=%u reset_z=%u import_h2l=%u import_other=%u full_solid=%u solid_alpha=%02x solid_flags=%x solid_modes=%x frontier=%s prior=%s seal=%s\n",
                     static_cast<unsigned long long>(op.picture),prefix.command,static_cast<unsigned long long>(prefix.color_resource),prefix.color_format,
@@ -2855,33 +2746,26 @@ void seal_motion(At1HalEncoder encoder,const LOp &op,bool spare_copy) noexcept t
         audit("held-world");
         return;
     }
-    if (!op.picture || !op.picture_layout || (!spare_copy && !frozen) ||
-        !g.depth_owner || !g.depth || !history || !motion_has_parts(*history) ||
-        op.motion_epoch!=LV.motion_epoch || history->epoch!=LV.motion_epoch || history->layout!=op.picture_layout ||
-        (!current && !frozen)) {
-        audit(!spare_copy && !frozen ? "queue-budget" : !op.motion_epoch ? "depth-or-non-gameplay" :
+    if (!op.picture || !op.picture_layout || !g.depth_owner || !g.depth || !history || !motion_has_parts(*history) ||
+        op.motion_epoch!=LV.motion_epoch || history->epoch!=LV.motion_epoch || history->layout!=op.picture_layout) {
+        audit(!op.motion_epoch ? "depth-or-non-gameplay" :
             !history ? g.motion_refusal : !g.depth_owner ? "unowned-motion-depth" :
             history->epoch!=LV.motion_epoch || op.motion_epoch!=LV.motion_epoch || history->layout!=op.picture_layout ? "stale-motion-layout" :
-            !current && !frozen ? "shared-depth-before-seal" :
             g.motion_refusal);
         return;
     }
     if (!color) { audit("unowned-motion-color"); return; }
-    // If the depth revision is still live, freeze it now as before. A moved
-    // revision can only use the exact lease recorded at its own frontier.
-    const auto depth=frozen ? claim->frozen : motion_copy_depth(encoder,g);
-    if (!depth) { audit("depth-copy-budget"); return; }
-    const auto target=scene::HeldSceneTarget::retain({op.picture_layout,std::uint32_t(g.w),std::uint32_t(g.h)},
-        g.id,g.color,depth.get(),0xffffffu,g.x_scale);
+    // A foreign write may replace canonical depth before this bank is
+    // selected. The tape owns its starting Z and every write of its own.
+    // motion_write already rejects reuse after a foreign depth dependency.
+    const auto target=scene::HeldSceneTarget::retain_source(
+        {op.picture_layout,std::uint32_t(g.w),std::uint32_t(g.h)},g.id,g.color,0xffffffu,g.x_scale);
     if (!target) { audit("target-retention"); return; }
-    // Make the public target lease own the existing color COW token too.
-    // Either canonical presentation or motion can outlive the other.
     struct Owner {
         std::shared_ptr<const void> color;
-        MotionDepthTexture depth; // keep the pool slot leased as long as the view
         scene::HeldSceneTarget::Lease target;
     };
-    auto owned=std::make_shared<const Owner>(Owner{color,depth,target});
+    auto owned=std::make_shared<const Owner>(Owner{color,target});
     const bool continuous=previous && op.picture>previous && same_chart &&
         (held ? op.picture-previous<=::at1::scene_motion::max_held_sources+1 && held==op.picture-1 &&
                 bool(previous_native) && bool(history->native)
@@ -9561,7 +9445,6 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                 (depth.write==SceneAuthoredDepth::Write::none &&
                  world_pass.has_pass(enc,op.g->color_view,owner.integer_view,op.g->depth_view)));
             if (!share) close_world();
-            if (authored_depth) motion_before_z_write(enc,op,true,close_world);
             if (LV.motion_capture && op.motion_marked) motion_prefix_before_draw(enc,op,true,close_world);
             check_world();
             depth.before(enc);
@@ -9580,7 +9463,6 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                 const auto &active=LV.ops[i];
                 record_motion_authored(active,LV.authored[active.param]);
             }
-            if (LV.motion_capture) motion_track_depth(*op.g);
             break;
         }
         case LOp::SourceCopy:
@@ -9900,7 +9782,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
         }
         case LOp::SceneSeal: {
             close();
-            if (LV.motion_capture) seal_motion(enc,op,true);
+            if (LV.motion_capture) seal_motion(enc,op);
             break;
         }
         case LOp::World: {
@@ -9915,7 +9797,6 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                 throw std::runtime_error("World material has no owned image");
             }
             if (LV.motion_capture) {
-                if (op.surface_layout.depth) motion_before_z_write(enc,op,true,close_world);
                 motion_prefix_before_draw(enc,op,true,close_world);
                 check_world();
             }
@@ -9932,7 +9813,6 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                     frame.world_nodes[{node.source.object.lifetime,node.source.object.instance}]=op.world;
                     g.motion->parts.clear();
                 }
-                motion_track_depth(g);
             }
             break;
         }
@@ -10090,9 +9970,6 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                     if (trace_copies) { binding_hits+=hit; binding_creates+=!hit; }
                 }
             }
-            if (LV.motion_capture && std::any_of(ordered.begin(),ordered.begin()+op_count,[](const LOp *write) {
-                return write->surface_layout.depth || write->clear;
-            })) motion_before_z_write(enc,op,true);
             if (op.motion_marked) motion_prefix_before_draw(enc,op,true);
             if (!(op.clear || op.clear_depth) && g.depth_owner->integer_pending() &&
                 std::any_of(items,items+run_count,[](const DrawItem &item) {
@@ -10286,7 +10163,6 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                         }
                     } catch (const std::bad_alloc &) { g.motion.reset(); }
                 }
-                motion_track_depth(g);
             }
             break;
         }
@@ -10364,7 +10240,6 @@ void scene_submitted() {
     // tape is still leased. Once the pool is sole owner, a later overwrite
     // is therefore ordered after all earlier GPU uses, without a GPU wait.
     for (auto &slot:LV.motion_seeds.slots) if (slot.storage) slot.handed_off=true;
-    for (auto &slot:LV.motion_depths.slots) if (slot.storage) slot.handed_off=true;
     for (auto &slot:LV.motion_canvases.slots) if (slot.ink) slot.handed_off=true;
     LV.prepared = false;
     scene_portrait_discard(PortraitDiscard::All);
