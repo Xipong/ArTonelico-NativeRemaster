@@ -54,9 +54,11 @@ struct Colors{@location(0) @blend_src(0) color:vec4f,@location(0) @blend_src(1) 
     d.code = text(source);
     auto result=at1HalCompileShader(device,&d);assert(result);return result;
 }
-At1HalRenderPipeline pipeline(At1HalShaderModule module,bool dual,int stencil_mode=0,bool constant_blend=false,bool specialize=false){
+At1HalRenderPipeline pipeline(At1HalShaderModule module,bool dual,int stencil_mode=0,bool constant_blend=false,bool specialize=false,unsigned vertex_slot=0){
     auto attribute=AT1_HAL_VERTEX_ATTRIBUTE_INIT;attribute.format=At1HalVertexFormat_Float32x2;
-    auto vertices=AT1_HAL_VERTEX_BUFFER_LAYOUT_INIT;vertices.arrayStride=2*sizeof(float);vertices.attributeCount=1;vertices.attributes=&attribute;
+    std::array<At1HalVertexBufferLayout,2> vertices{AT1_HAL_VERTEX_BUFFER_LAYOUT_INIT,AT1_HAL_VERTEX_BUFFER_LAYOUT_INIT};
+    assert(vertex_slot<vertices.size());
+    vertices[vertex_slot].arrayStride=2*sizeof(float);vertices[vertex_slot].attributeCount=1;vertices[vertex_slot].attributes=&attribute;
     auto target=AT1_HAL_COLOR_TARGET_STATE_INIT;target.format=At1HalTextureFormat_RGBA8Unorm;
     auto blend=AT1_HAL_BLEND_STATE_INIT;
     if(dual){blend.color.srcFactor=At1HalBlendFactor_Src1;blend.color.dstFactor=At1HalBlendFactor_OneMinusSrc1;target.blend=&blend;}
@@ -68,7 +70,7 @@ At1HalRenderPipeline pipeline(At1HalShaderModule module,bool dual,int stencil_mo
     depth.stencilFront.passOp=stencil_mode==1?At1HalStencilOperation_Replace:At1HalStencilOperation_Keep;depth.stencilBack=depth.stencilFront;
     depth.stencilReadMask=depth.stencilWriteMask=0xff;
     auto desc=AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
-    desc.vertex.module=module;desc.vertex.entryPoint=text("vs");desc.vertex.bufferCount=1;desc.vertex.buffers=&vertices;desc.fragment=&fragment;
+    desc.vertex.module=module;desc.vertex.entryPoint=text("vs");desc.vertex.bufferCount=vertex_slot+1;desc.vertex.buffers=vertices.data();desc.fragment=&fragment;
     const At1HalConstantEntry vertex_constant{text("vertex_scale"),1.0};
     const At1HalConstantEntry fragment_constants[]{{text("9"),1.0},{text("alpha"),1.0}};
     if(specialize){desc.vertex.constantCount=1;desc.vertex.constants=&vertex_constant;fragment.constantCount=2;fragment.constants=fragment_constants;}
@@ -167,8 +169,8 @@ At1HalBuffer vertices(){
     constexpr std::array<float,12> values{0,0,0,0,0,0,-1,-1,3,-1,-1,3};
     return buffer(sizeof(values),At1HalBufferUsage_Vertex,values.data());
 }
-void color_output(bool dual){
-    auto module=shader(dual);auto render=pipeline(module,dual);at1HalShaderModuleRelease(module);
+void color_output(bool dual,unsigned vertex_slot=0){
+    auto module=shader(dual);auto render=pipeline(module,dual,0,false,false,vertex_slot);at1HalShaderModuleRelease(module);
     auto group=binding(render,{1,0,0,1});auto vertex=vertices();
     auto target=texture(At1HalTextureFormat_RGBA8Unorm,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
     auto view=at1HalTextureCreateView(target,nullptr);assert(view);
@@ -177,14 +179,16 @@ void color_output(bool dual){
     auto desc=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;desc.colorAttachmentCount=1;desc.colorAttachments=&color;
     auto pass=at1HalEncoderBeginRenderPass(encoder,&desc);assert(pass);
     at1HalRenderPassSetPipeline(pass,render);at1HalRenderPassSetBindGroup(pass,0,group,0,nullptr);
-    at1HalRenderPassSetVertexBuffer(pass,0,vertex,0,AT1_HAL_WHOLE_SIZE);at1HalRenderPassDraw(pass,3,1,3,5);
+    // Slot 1 leaves slot 0 entirely unbound: an unused layout must not collapse
+    // the authored slot numbers or require a dummy GPU buffer.
+    at1HalRenderPassSetVertexBuffer(pass,vertex_slot,vertex,0,AT1_HAL_WHOLE_SIZE);at1HalRenderPassDraw(pass,3,1,3,5);
     at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);
     // Commands retain every referenced object after public handles disappear.
     at1HalRenderPipelineRelease(render);at1HalBindGroupRelease(group);at1HalBufferRelease(vertex);at1HalTextureViewRelease(view);
     auto pixels=readback(encoder,target);
     const Pixel expected=dual?Pixel{64,0,191,255}:Pixel{255,0,0,255};
-    for(auto pixel:pixels)if(pixel!=expected){std::fprintf(stderr,"color dual=%u: %u %u %u %u\n",dual,pixel[0],pixel[1],pixel[2],pixel[3]);std::abort();}
-    std::printf("PASS sparse auto layout + mapped vertex/uniform + firstVertex/firstInstance + early release%s\n",dual?" + dual-source blend":"");
+    for(auto pixel:pixels)if(pixel!=expected){std::fprintf(stderr,"color dual=%u vertex_slot=%u: %u %u %u %u\n",dual,vertex_slot,pixel[0],pixel[1],pixel[2],pixel[3]);std::abort();}
+    std::printf("PASS sparse auto layout + mapped vertex/uniform + firstVertex/firstInstance + early release%s (vertex slot %u)\n",dual?" + dual-source blend":"",vertex_slot);
 }
 void blend_default(){
     auto module=shader(false);auto render=pipeline(module,false,0,true);at1HalShaderModuleRelease(module);
@@ -554,7 +558,7 @@ int main(int argc, char **argv){
     if(dual){desc.requiredFeatureCount=1;desc.requiredFeatures=&feature;}
     desc.uncapturedErrorCallbackInfo.callback=[](const At1HalDevice*,At1HalErrorType,At1HalStringView message,void*){++errors;std::fprintf(stderr,"HAL error: %.*s\n",int(message.length),message.data);};
     device = at1HalOpenDevice(adapter,&desc);assert(device);queue=at1HalDeviceGetQueue(device);assert(queue);
-    color_output(false);if(dual)color_output(true);else std::puts("SKIP dual-source blend: adapter lacks feature");
+    color_output(false);color_output(false,1);if(dual)color_output(true);else std::puts("SKIP dual-source blend: adapter lacks feature");
     stencil_output();blend_default();stencil_output(true);override_output();
     integer_mask_after_depth(false);integer_mask_after_depth(true);
     discard_output(false);discard_output(true);aliased_attachments();unused_attachment_binding();whole_mip_chain();
