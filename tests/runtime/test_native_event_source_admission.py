@@ -5,15 +5,18 @@ from pathlib import Path
 import shlex
 import struct
 import subprocess
+import sys
 
 import pytest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', ROOT.parents[1] / 'builds/ArTonelicoNative/private'))
+sys.path.insert(0, str(ROOT / 'tests'))
+from retail_test_inputs import private_path
+
 STORY = ROOT / 'localization/ru-opening/opening.at1ru'
-ELF = PRIVATE / 'retail-files/SLPS_256.04'
-RPK = PRIVATE / 'retail-files/RPK.BIN'
+ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
+RPK = private_path('retail-files/RPK.BIN', 'AT1_RPK')
 HEADER = struct.Struct('<8s32s32s32sI')
 ROW = struct.Struct('<6I32s32s')
 
@@ -83,7 +86,8 @@ def check_admission(exe, tmp):
     reject(data, key, 'duplicate target identity')
 
 
-@pytest.mark.skipif(not (ELF.is_file() and RPK.is_file()), reason='private retail ELF/RPK unavailable')
+@pytest.mark.skipif(ELF is None or RPK is None or not (ELF.is_file() and RPK.is_file()),
+                    reason='requires retail AT1_ELF/AT1_RPK or AT1_PRIVATE_ROOT')
 def test_opening_event_source_admission(tmp_path):
     native = ROOT / 'native'
     exe = tmp_path / 'contracts'

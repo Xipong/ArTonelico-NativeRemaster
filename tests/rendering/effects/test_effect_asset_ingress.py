@@ -6,8 +6,11 @@ import re
 import shlex
 import struct
 import subprocess
+import sys
 
 import pytest
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from retail_test_inputs import private_path
 from rendering.effects.test_effect_hse_source import ASSETS, ROOT, ar, fp_tables, load_profile
 from test_native_battle_pointer import wrap
 
@@ -15,9 +18,10 @@ from instrument_effect_asset_units import SITES, authenticate_elf, body, instrum
 
 
 def test_retail_tim_loader_ingress(tmp_path):
-    private = Path(os.getenv('AT1_PRIVATE_ROOT') or ROOT.parents[1] / 'builds/ArTonelicoNative/private')
-    data = Path(os.getenv('AT1_EFFECT_DATA') or private/'game-data/retail-2f0a3fe2-components')
-    aot = Path(os.getenv('AT1_GENERATED') or private/'generated/retail-2f0a3fe2-text-ascii')
+    data = private_path('game-data/retail-2f0a3fe2-components', 'AT1_EFFECT_DATA')
+    aot = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_GENERATED')
+    if data is None or aot is None:
+        pytest.skip('requires AT1_EFFECT_DATA and AT1_GENERATED, or AT1_PRIVATE_ROOT')
     rpk = data/'assets/RPK.BIN'
     if not all(path.is_file() for path in (data/'boot.elf',rpk,*(aot/name for name in (*SITES,'unit_0027.cpp')))):
         pytest.skip('exact retail RPK/ELF and original generated AOT unavailable')
