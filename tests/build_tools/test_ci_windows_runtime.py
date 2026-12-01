@@ -175,7 +175,7 @@ class CIWorkspaceIntegration(unittest.TestCase):
                         # its configure action. Stale staging now changes the
                         # delivered bytes, rather than merely a call counter.
                         generated=configured[build]
-                        content=(generated/'unit.cpp').read_text() if generated else 'translator'
+                        content=(generated/'unit.cpp').read_text() if generated else 'translator:'+game_text[0]
                         write(build/(target+'.exe'),content)
                 elif args[0].endswith('eerecomp.exe'):
                     write(Path(args[args.index('--out')+1])/'unit.cpp',game_text[0])
@@ -207,6 +207,9 @@ class CIWorkspaceIntegration(unittest.TestCase):
                     self.assertEqual(players,['int game;\n','int game;\n','int changed_game;\n'])
                     self.assertFalse(results[0]['build_cache']['workspace_reused'])
                     self.assertTrue(results[1]['build_cache']['workspace_reused'])
+                    self.assertEqual([r['build_cache']['translation']['mode'] for r in results],
+                                     ['miss','hit','miss'])
+                    self.assertEqual(sum(args[0].endswith('eerecomp.exe') for args in commands),2)
                     self.assertEqual(results[1]['build_cache']['runtime_sources']['copied'],0)
                     self.assertEqual(results[1]['build_cache']['native_sources']['copied'],0)
                     self.assertEqual(results[1]['build_cache']['generated_sources']['copied'],0)

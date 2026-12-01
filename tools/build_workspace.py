@@ -221,3 +221,100 @@ class Workspace:
             # Closing releases either OS lock, including when compilation failed.
             self._lock.close()
             self._lock = None
+
+
+
+def _file_sha256(path: Path) -> str:
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def _raw_inventory(root: Path) -> dict[str, str]:
+    """The EE translator emits a flat directory of source files."""
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError('invalid raw translation directory: ' + str(root))
+    result = {}
+    for path in sorted(root.iterdir()):
+        if path.is_symlink() or not path.is_file():
+            raise ValueError('unexpected raw translation member: ' + str(path))
+        result[path.name] = _file_sha256(path)
+    return result
+
+
+def translate_raw(translator: Path, elf: Path, entries: Path, flags: Iterable[str],
+                  output: Path, run, *, cache: Path | None = None) -> dict:
+    """Reuse only exact, verified EE translation; always run native transforms.
+
+    The caller holds its persistent workspace lock. Keep one raw snapshot per
+    workspace, not a new full source tree per commit. Copy into the fresh run
+    so an instrumenter cannot mutate another build's inputs.
+    """
+    flags = list(flags)
+    command = [str(translator), str(elf), '--entries', str(entries), *flags,
+               '--out', str(output)]
+    if cache is None:
+        run(command)
+        return {'mode': 'disabled'}
+
+    initial = _raw_inventory(output) if output.exists() else {}
+
+    def identity():
+        return {
+            'format': 'at1-raw-ee-translation-v1',
+            'translator': _file_sha256(translator),
+            'elf': _file_sha256(elf),
+            'entries': _file_sha256(entries),
+            'flags': flags,
+            'initial_files': initial,
+            # Both codegen switches are semantic inputs, not compile flags.
+            'environment': {name: os.environ.get(name) for name in (
+                'PS2_VU0_HELPERS', 'PS2_EE_COUNTDOWN', 'LD_LIBRARY_PATH',
+                'LD_PRELOAD')},
+        }
+
+    inputs = identity()
+    cache.mkdir(parents=True, exist_ok=True)
+    stored = cache / 'generated'
+    manifest = cache / 'receipt.json'
+    try:
+        record = json.loads(manifest.read_text(encoding='utf-8'))
+        valid = (isinstance(record, dict) and record.get('inputs') == inputs
+                 and isinstance(record.get('files'), dict)
+                 and any(name.endswith('.cpp') for name in record['files'])
+                 and _raw_inventory(stored) == record['files'])
+    except (OSError, ValueError, KeyError, TypeError):
+        valid = False
+    if valid:
+        sync_tree(stored, output, names=record['files'])
+        if _raw_inventory(output) != record['files'] or identity() != inputs:
+            raise RuntimeError('raw translation inputs changed during cache restore')
+        return {'mode': 'hit'}
+
+    # Invalidate the previous receipt before replacing its snapshot. A failed
+    # translation or interrupted copy can never advertise a completed entry.
+    manifest.unlink(missing_ok=True)
+    run(command)
+    files = _raw_inventory(output)
+    if not any(name.endswith('.cpp') for name in files):
+        raise RuntimeError('EE translator produced no C++ sources')
+    if identity() != inputs:
+        raise RuntimeError('raw translation inputs changed during generation')
+    if stored.is_symlink():
+        stored.unlink()
+    sync_tree(output, stored, names=files)
+    if _raw_inventory(stored) != files or identity() != inputs:
+        raise RuntimeError('raw translation inputs changed during cache publication')
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=cache,
+                                     prefix='.raw-', delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            json.dump({'inputs': inputs, 'files': files}, stream, sort_keys=True)
+        except BaseException:
+            stream.close()
+            temporary.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(temporary, manifest)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return {'mode': 'miss'}

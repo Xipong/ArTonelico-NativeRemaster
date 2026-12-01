@@ -182,3 +182,101 @@ target_link_libraries(player PRIVATE game runtime)
     assert output == '52'
     (tmp_path / 'timings.json').write_text(json.dumps(timings, indent=2) + '\n')
     print('incremental compiler fixture:', json.dumps(timings, sort_keys=True))
+
+
+
+@pytest.mark.parametrize('change', ['translator', 'elf', 'entries', 'flags', 'environment', 'corruption', 'none'])
+def test_raw_translation_reuses_exact_inputs_and_rejects_drift(tmp_path, monkeypatch, change):
+    translator, elf, entries = (tmp_path / name for name in ('eerecomp', 'elf', 'entries'))
+    for path in (translator, elf, entries):
+        path.write_text(path.name)
+    monkeypatch.delenv('PS2_EE_COUNTDOWN', raising=False)
+    calls = []
+    flags = []
+    cache = tmp_path / 'cache'
+
+    def run(command):
+        calls.append(command)
+        output = Path(command[command.index('--out') + 1])
+        output.mkdir(exist_ok=True)
+        (output / 'unit.cpp').write_text('|'.join(
+            [translator.read_text(), elf.read_text(), entries.read_text(), *flags,
+             os.environ.get('PS2_EE_COUNTDOWN', '')]))
+
+    def build(number):
+        output = tmp_path / f'run-{number}'
+        result = workspace.translate_raw(translator, elf, entries, flags, output, run, cache=cache)
+        return result['mode'], (output / 'unit.cpp').read_text()
+
+    first, original = build(1)
+    assert first == 'miss'
+    # Mutating/removing a previous run cannot alter the retained source.
+    (tmp_path / 'run-1/unit.cpp').write_text('private edit')
+    shutil.rmtree(tmp_path / 'run-1')
+    if change in ('translator', 'elf', 'entries'):
+        (tmp_path / {'translator': 'eerecomp', 'elf': 'elf', 'entries': 'entries'}[change]).write_text('changed')
+    elif change == 'flags':
+        flags.append('--changed')
+    elif change == 'environment':
+        monkeypatch.setenv('PS2_EE_COUNTDOWN', '0')
+    elif change == 'corruption':
+        (cache / 'generated/unit.cpp').write_text('damaged')
+    mode, content = build(2)
+    assert mode == ('hit' if change == 'none' else 'miss')
+    assert len(calls) == (1 if change == 'none' else 2)
+    assert (content == original) == (change in ('none', 'corruption'))
+
+
+def test_raw_translation_failure_cannot_publish_partial_cache(tmp_path):
+    translator, elf, entries = (tmp_path / name for name in ('eerecomp', 'elf', 'entries'))
+    for path in (translator, elf, entries):
+        path.write_text('input')
+    cache = tmp_path / 'cache'
+
+    def fail(command):
+        output = Path(command[command.index('--out') + 1])
+        output.mkdir()
+        (output / 'unit.cpp').write_text('partial')
+        raise RuntimeError('translation failed')
+
+    with pytest.raises(RuntimeError, match='translation failed'):
+        workspace.translate_raw(translator, elf, entries, [], tmp_path / 'raw', fail, cache=cache)
+    assert not (cache / 'receipt.json').exists()
+
+
+def test_hal_shared_crate_preserves_dependency_identity_and_updates_changed_bytes(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location('build_hal_fixture', ROOT / 'tools/build_wgpu_hal.py')
+    hal = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hal)
+    first, second = tmp_path / 'checkout1', tmp_path / 'checkout2'
+    crate = first / 'native/hal'
+    (crate / 'include/at1').mkdir(parents=True)
+    (crate / 'Cargo.toml').write_text('manifest')
+    (crate / 'Cargo.lock').write_text('lock')
+    header = crate / 'include/at1/hal.h'
+    header.write_text('first')
+    shutil.copytree(first, second)
+    target = hal.shared_cache_dir(tmp_path / 'cache')
+    observed = []
+
+    def cargo(command, **kwargs):
+        manifest = Path(command[command.index('--manifest-path') + 1])
+        source = manifest.parent / 'include/at1/hal.h'
+        observed.append((manifest, source.stat().st_mtime_ns, source.read_text()))
+        archive = target / 'release/libat1_wgpu_hal.a'
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        archive.write_text(source.read_text())
+
+    monkeypatch.setattr(hal.subprocess, 'run', cargo)
+    old = hal.build(project=first, target_dir=target)
+    same = hal.build(project=second, target_dir=target)
+    assert same == old
+    assert observed[0] == observed[1]
+    shutil.rmtree(first)
+    changed = second / 'native/hal/include/at1/hal.h'
+    changed.write_text('other')
+    os.utime(changed, ns=(1, 1))
+    new = hal.build(project=second, target_dir=target)
+    assert observed[2][0] == observed[0][0]
+    assert observed[2][1] > observed[0][1]
+    assert new != old and new.read_text() == 'other' and old.read_text() == 'first'
