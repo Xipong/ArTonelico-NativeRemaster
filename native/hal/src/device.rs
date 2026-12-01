@@ -5,6 +5,7 @@ use std::ptr;
 
 pub(crate) struct Instance {
     pub backends: Vec<(wgt::Backend, Box<dyn hal::DynInstance>)>,
+    gpu_profile: bool,
 }
 pub(crate) struct Adapter {
     pub instance: Arc<Instance>,
@@ -166,6 +167,8 @@ fn feature(name: u32) -> Option<wgt::Features> {
         At1HalFeatureName_TextureCompressionBC => wgt::Features::TEXTURE_COMPRESSION_BC,
         At1HalFeatureName_DualSourceBlending => wgt::Features::DUAL_SOURCE_BLENDING,
         At1HalFeatureName_PrimitiveIndex => wgt::Features::PRIMITIVE_INDEX,
+        At1HalFeatureName_IndirectFirstInstance => wgt::Features::INDIRECT_FIRST_INSTANCE,
+        At1HalFeatureName_MultiDrawIndirectCount => wgt::Features::MULTI_DRAW_INDIRECT_COUNT,
         At1HalFeatureName_TimestampQueryInsideEncoders => {
             wgt::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
         }
@@ -177,6 +180,7 @@ pub unsafe extern "C" fn at1HalCreateContext(desc: *const At1HalContextDescripto
     let default = At1HalContextDescriptor::default();
     let desc = desc.as_ref().unwrap_or(&default);
     let mask = desc.backends;
+    let gpu_profile = std::env::var_os("AT1_HAL_GPU_PROFILE").is_some_and(|value| value == "1");
     let mut flags = wgt::InstanceFlags::empty();
     for (requested, flag) in [
         (At1HalInstanceFlag_Debug, wgt::InstanceFlags::DEBUG),
@@ -204,32 +208,34 @@ pub unsafe extern "C" fn at1HalCreateContext(desc: *const At1HalContextDescripto
     if std::env::var_os("AT1_HAL_VALIDATION").is_some() {
         flags |= wgt::InstanceFlags::VALIDATION;
     }
-    let descriptor = hal::InstanceDescriptor {
+    let descriptor = |profile_vulkan: bool| hal::InstanceDescriptor {
         name: "Ar tonelico direct HAL",
-        flags,
+        // Vulkan DEBUG emits pass labels for captures. Do not request it on
+        // D3D12, where the same flag also changes shader optimization.
+        flags: if profile_vulkan { flags | wgt::InstanceFlags::DEBUG } else { flags },
         memory_budget_thresholds: Default::default(),
-        backend_options: options,
+        backend_options: options.clone(),
         telemetry: None,
         display: None,
     };
     let mut backends: Vec<(wgt::Backend, Box<dyn hal::DynInstance>)> = Vec::new();
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "android"))]
     if mask == 0 || mask & At1HalInstanceBackend_Vulkan != 0 {
-        match <hal::vulkan::Instance as hal::Instance>::init(&descriptor) {
+        match <hal::vulkan::Instance as hal::Instance>::init(&descriptor(gpu_profile)) {
             Ok(raw) => backends.push((wgt::Backend::Vulkan, Box::new(raw))),
             Err(e) => eprintln!("[at1-hal] Vulkan instance: {e}"),
         }
     }
     #[cfg(windows)]
     if mask == 0 || mask & At1HalInstanceBackend_DX12 != 0 {
-        match <hal::dx12::Instance as hal::Instance>::init(&descriptor) {
+        match <hal::dx12::Instance as hal::Instance>::init(&descriptor(false)) {
             Ok(raw) => backends.push((wgt::Backend::Dx12, Box::new(raw))),
             Err(e) => eprintln!("[at1-hal] DX12 instance: {e}"),
         }
     }
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     if mask == 0 || mask & At1HalInstanceBackend_Metal != 0 {
-        match <hal::metal::Instance as hal::Instance>::init(&descriptor) {
+        match <hal::metal::Instance as hal::Instance>::init(&descriptor(false)) {
             Ok(raw) => backends.push((wgt::Backend::Metal, Box::new(raw))),
             Err(e) => eprintln!("[at1-hal] Metal instance: {e}"),
         }
@@ -237,7 +243,7 @@ pub unsafe extern "C" fn at1HalCreateContext(desc: *const At1HalContextDescripto
     if backends.is_empty() {
         return ptr::null_mut();
     }
-    arc_handle(Arc::new(Instance { backends }))
+    arc_handle(Arc::new(Instance { backends, gpu_profile }))
 }
 
 unsafe fn adapters(
@@ -299,7 +305,15 @@ pub unsafe extern "C" fn at1HalSelectAdapter(
             _ => 3,
         }
     });
-    candidates.into_iter().next().map_or(ptr::null_mut(), arc_handle)
+    candidates.into_iter().next().map_or(ptr::null_mut(), |adapter| {
+        if adapter.instance.gpu_profile {
+            eprintln!(
+                "[at1-gpu-profile] adapter={:?} backend={:?} driver={:?} driver_info={:?}",
+                adapter.info.name, adapter.info.backend, adapter.info.driver, adapter.info.driver_info,
+            );
+        }
+        arc_handle(adapter)
+    })
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1HalOpenDevice(
@@ -317,6 +331,10 @@ pub unsafe extern "C" fn at1HalOpenDevice(
             _ => err = Some(format!("unsupported required feature {f}")),
         }
     }
+    // Native scene command generation uses these capabilities on hardware
+    // that exposes them. The public C ABI still validates explicit requests.
+    required |= adapter.features & (wgt::Features::INDIRECT_FIRST_INSTANCE |
+        wgt::Features::MULTI_DRAW_INDIRECT_COUNT);
     let timing = queue_timing::requested();
     if timing {
         if adapter.features.contains(queue_timing::FEATURES) {

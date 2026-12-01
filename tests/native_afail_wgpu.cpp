@@ -32,6 +32,7 @@ void seed_native_planes(unsigned color_format,unsigned depth_format,Depth depth)
 }
 
 void copy_native_planes(At1HalEncoder encoder,At1HalBuffer output,std::uint64_t offset=0) {
+    hw::scene_export_depth(encoder,fixture_color);
     const auto surface=hw::scene_read_surface(fixture_color);
     need(bool(surface) && surface.color.width==w && surface.color.height==h,"read named native color and depth owner");
     const std::array textures{surface.color.color,surface.integer,surface.depth};

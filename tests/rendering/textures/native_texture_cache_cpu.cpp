@@ -198,6 +198,68 @@ void oversized(bool replacement) {
     require(f.decoder.cache_usage().bytes==allocated_bytes,
             "expired oversized storage leaves the live memory accounting");
 }
+
+void alpha_bounds() {
+    Fixture f;
+    auto texture=f.native(1,2,2,0x40112233u);
+    const std::uint32_t mip=0xc0445566u;
+    texture.levels=2;
+    texture.images[1]=f.images.upload({2},{1,1,0},
+        {reinterpret_cast<const std::uint8_t*>(&mip),sizeof mip});
+    const auto retained=f.decoder.acquire(texture);
+    require(retained->alpha==hw::pc_material::AlphaRange{64,192,true},
+            "opacity bound must include a brighter authored mip");
+    const auto before=uploads;
+    require(f.decoder.acquire(texture)==retained && uploads==before,
+            "unchanged opacity proof must retain the existing texture upload");
+
+    const std::uint32_t changed_mip=0x80445566u;
+    texture.images[1]=f.images.upload({2},{1,1,0},
+        {reinterpret_cast<const std::uint8_t*>(&changed_mip),sizeof changed_mip});
+    const auto changed=f.decoder.acquire(texture);
+    require(changed->alpha==hw::pc_material::AlphaRange{64,128,true},
+            "new mip contents must publish a new opacity proof");
+    require(retained->alpha==hw::pc_material::AlphaRange{64,192,true},
+            "retained interpolation input lost its original opacity proof");
+
+    const std::array<std::uint8_t,4> indices{0,1,0,1};
+    source::Texture indexed;
+    indexed.width=indexed.height=2;
+    indexed.images[0]=f.images.upload({3},{2,2,0x13},indices);
+    std::array<std::uint32_t,512> palette{};
+    std::bitset<512> valid;valid.set(0);valid.set(1);
+    palette[0]=0x00445566u;palette[1]=0x80445566u;
+    indexed.palette=f.images.intern_palette(palette,valid);
+    const auto old_palette=f.decoder.acquire(indexed);
+    require(old_palette->alpha==hw::pc_material::AlphaRange{0,128,true},
+            "indexed opacity must use its selected immutable palette");
+    palette[1]=0xe0445566u;
+    indexed.palette=f.images.intern_palette(palette,valid);
+    const auto new_palette=f.decoder.acquire(indexed);
+    require(new_palette->alpha==hw::pc_material::AlphaRange{0,224,true} &&
+            old_palette->alpha==hw::pc_material::AlphaRange{0,128,true},
+            "palette replacement must not rewrite a retained opacity domain");
+
+    // The alpha proof belongs to decoded CT16 pixels, not to the storage
+    // format or a prior lease with the same source tile and different TEXA/AEM.
+    source::Texture rgb5;
+    rgb5.width=rgb5.height=2;
+    const std::array<std::uint8_t,8> texels{0,0,1,0,0,128,255,255};
+    rgb5.images[0]=f.images.upload({4},{2,2,2},texels);
+    rgb5.texa=64u|(192u<<8);
+    const auto texa=f.decoder.acquire(rgb5);
+    require(texa->alpha==hw::pc_material::AlphaRange{64,192,true},
+            "CT16 opacity proof uses both expanded TEXA values");
+    rgb5.aem=true;
+    const auto aem=f.decoder.acquire(rgb5);
+    require(aem!=texa && aem->alpha==hw::pc_material::AlphaRange{0,192,true} &&
+            texa->alpha==hw::pc_material::AlphaRange{64,192,true},
+            "AEM black transparency changes only the new sampled lease");
+
+    const auto hd=f.replacement(2,2,0x60445566u);
+    require(f.decoder.acquire_replacement(hd,false)->alpha==hw::pc_material::AlphaRange::constant(96),
+            "uncompressed replacement opacity should be proved with its upload");
+}
 }
 
 int main(int argc,char **argv) {
@@ -207,6 +269,7 @@ int main(int argc,char **argv) {
     else if(test=="replacement-leases")replacement_leases();
     else if(test=="oversized-native")oversized(false);
     else if(test=="oversized-replacement")oversized(true);
+    else if(test=="alpha-bounds")alpha_bounds();
     else return 2;
     require(allocated_textures==0 && allocated_bytes==0,"all decoded storage is released at shutdown");
     std::printf("PASS %s\n",argv[1]);

@@ -709,27 +709,21 @@ bool map_source_code() {
     return std::all_of(calls.begin(),calls.end(),[](auto p){return read<unsigned>(p.first)==p.second;});
 }
 
-struct MapCanvases {
-    std::array<ui::Canvas,map_label::world_names.size()> normal, selected;
-    std::array<ui::Canvas,map_label::town_names.size()> town;
-};
-
-const MapCanvases &prepare_map_canvases() {
-    static const auto canvases=[] {
-        MapCanvases result;
-        const auto paint=[](auto &rows,const auto &w,CaptionStyle style) {
-            for(unsigned i=0;i<rows.size();++i) {
-                const auto row=map_label::caption(w,i);
-                require(paint_battle_label(row.name,int(row.width),int(row.height),style,rows[i]),
-                        "native map caption does not fit its source slot");
-            }
-        };
-        paint(result.normal,map_label::widgets[0],CaptionStyle::map_place);
-        paint(result.selected,map_label::widgets[1],CaptionStyle::map_selected);
-        paint(result.town,map_label::widgets.back(),CaptionStyle::map_town);
-        return result;
-    }();
-    return canvases;
+const at1_caption_image::Image &map_image(const map_label::Widget &widget,
+                                          unsigned index,const map_label::Caption &row) {
+    static std::array<at1_caption_image::Image,map_label::world_names.size()> normal,selected;
+    static std::array<at1_caption_image::Image,map_label::town_names.size()> town;
+    const auto style=widget.style==map_label::Style::town ? CaptionStyle::map_town :
+        widget.style==map_label::Style::selected ? CaptionStyle::map_selected : CaptionStyle::map_place;
+    auto &image=style==CaptionStyle::map_town ? town[index] :
+        style==CaptionStyle::map_selected ? selected[index] : normal[index];
+    if (!image.width) {
+        ui::Canvas ink;
+        require(paint_battle_label(row.name,int(row.width),int(row.height),style,ink),
+                "native map caption does not fit its source slot");
+        image=at1_caption_image::prepare(ink);
+    }
+    return image;
 }
 
 bool draw_map_caption(Cpu &c,const Binding &b,const map_label::Widget &w,
@@ -755,35 +749,17 @@ bool draw_map_caption(Cpu &c,const Binding &b,const map_label::Widget &w,
     const int y=read<std::int16_t>(unsigned(owner)+10)+w.y;
     if(!source_bounds(draw,(coord::gs_origin_x+x)*16,(coord::gs_origin_y+y)*16,
                       int(row.width),int(row.height))) return false;
-    const auto tint=draw.vertices[0].rgba;
-    const auto opacity=tint>>24;
-    if(opacity>128) return false;
-    const int left=std::max(0,x), right=std::min(coord::width,x+int(row.width));
-    const int top=std::max(0,y), bottom=std::min(coord::height,y+int(row.height));
-    if(!opacity || right<=left || bottom<=top) {
+    const auto opacity=draw.vertices[0].rgba>>24;
+    if (opacity>128) return false;
+    if (!opacity || x+int(row.width)<=0 || y+int(row.height)<=0 ||
+        x>=coord::width || y>=coord::height) {
         draw.material_only=true;
     } else {
-        const auto &all=prepare_map_canvases();
-        const auto &ink=w.style==map_label::Style::town ? all.town[index] :
-                         w.style==map_label::Style::selected ? all.selected[index] : all.normal[index];
-        ui::Canvas out;
-        out.x=left;out.y=top;out.width=unsigned(right-left);out.height=unsigned(bottom-top);
-        out.raster_scale=ink.raster_scale;
-        const auto scale=out.raster_scale, stride=ink.width*scale, width=out.width*scale;
-        const auto ox=unsigned(left-x)*scale, oy=unsigned(top-y)*scale;
-        out.rgba.resize(std::size_t(width)*out.height*scale);
-        for(unsigned j=0;j<out.height*scale;++j)
-            std::copy_n(ink.rgba.begin()+std::size_t(oy+j)*stride+ox,width,
-                        out.rgba.begin()+std::size_t(j)*width);
-        if(tint!=0x80808080u) for(auto &pixel:out.rgba) {
-            auto next=(((pixel>>24)*opacity)/128)<<24;
-            for(unsigned shift=0;shift<24;shift+=8)
-                next|=std::min(255u,((pixel>>shift)&255)*((tint>>shift)&255)/128)<<shift;
-            pixel=next;
-        }
-        out.source_paint=ui::SourcePaint{left*16,top*16,right*16,bottom*16,draw.vertices[0].z,opacity,true};
-        require(ui::valid(out),"invalid native map caption canvas");
-        draw.canvas=std::move(out);
+        constexpr std::uint64_t map_caption_image=0xca14000000000000ull;
+        // The native sprite owns scissoring, tint and transition state.
+        require(at1_caption_image::paint(c,map_image(w,index,row),
+            {map_caption_image|sprite,0,0},row.u,row.v,draw),
+            "Native map caption image could not match the source sprite");
     }
     ++stats.matched;++stats.submitted;
     return true;
@@ -1093,7 +1069,7 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
             auto &label = labels[i];
             if (!outline_a(label, faces, label.prepared, nullptr, paints[i]))
                 throw std::runtime_error("caption text exceeds authored bounds for sprite " + std::to_string(label.sprite));
-            if (paints[i]==CaptionStyle::save_empty) {
+            if (paints[i]==CaptionStyle::save_empty || paints[i]==CaptionStyle::system_option) {
                 label.source_image=at1_caption_image::prepare(label.prepared);
                 label.prepared={};
             }
@@ -1123,7 +1099,6 @@ void prepare_selected_catalog() {
     if (state.ready) {
         prepare_battle_captions();
         if(!state.faces.empty()) {
-            (void)prepare_map_canvases();
             (void)result_images();
         }
     }
@@ -1248,12 +1223,12 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
     const auto rgba = read<std::uint32_t>(0xa7a778);
     if ((rgba >> 24) > 128 || c.r[31].d[0]!=seam) return false;
     if (row->source_image) {
-        // The empty-slot sprite inherits the save-list transition's blend and
-        // depth state. Replace only its ink, keeping the ordered source draw.
-        constexpr std::uint64_t save_caption_image=0xca13000000000000ull;
-        require(at1_caption_image::paint(c,*row->source_image,{save_caption_image|sprite,0,0},
+        // Save and System option sprites inherit the current blend and
+        // depth state. Replace only their ink in the ordered source draw.
+        constexpr std::uint64_t option_caption_image=0xca13000000000000ull;
+        require(at1_caption_image::paint(c,*row->source_image,{option_caption_image|sprite,0,0},
             read<std::uint16_t>(sprite+2),read<std::uint16_t>(sprite+4),draw),
-            "Native save slot caption image could not match the source sprite");
+            "Native menu caption image could not match the source sprite");
         geometry(at1::caption_geometry::Result::prepared);
         ++stats.matched;
         return true;
