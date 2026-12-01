@@ -56,7 +56,7 @@ inline bool canvas(const at1_encounter_gauge::PreparedDraw &draw, hud::State sta
 inline bool prepare(const at1_encounter_gauge::PreparedDraw &draw,const Atlas &atlas,
                     const ::at1::ui_coordinates::CanvasSpace &space,
                     std::uint64_t frame,std::uint64_t epoch,win::Canvas &out) noexcept {
-    if(g_watch_on || ld32(0xa7a798u))return false;
+    if(ld32(0xa7a798u))return false;
     const auto alpha=std::bit_cast<std::int32_t>(ld32(0xc265dcu));
     if(alpha<0 || alpha>128)return false;
     return canvas(draw,{ld32(0xa7a778u),alpha},atlas,space,frame,epoch,out);

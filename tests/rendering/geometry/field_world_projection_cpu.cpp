@@ -6,9 +6,6 @@
 #include <fstream>
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on{};
-std::uint32_t g_watch_base{},g_watch_end{};
-void watch_hit(unsigned,unsigned,const char *) {std::abort();}
 bool floor_yield{};
 bool preempt(Cpu &) {return std::exchange(floor_yield,false);}
 void bad_entry(Cpu &,unsigned) {throw std::runtime_error("unexpected native continuation");}
@@ -106,9 +103,6 @@ int main(int argc,char **argv){
         bool refused=false;try{(void)field_primitive(false,0);}catch(const std::runtime_error&){refused=true;}
         assert(refused);st64(at,original);assert(field_primitive(false,0)==0x55);
     }
-    g_watch_on=true;bool refused=false;
-    try{(void)field_primitive(true,0);}catch(const std::runtime_error&){refused=true;}
-    assert(refused);g_watch_on=false;assert(field_primitive(true,0)==0x154);
     constexpr unsigned address=0x130000, source=0x140000, slot=0x150000;
     const scene_source::Matrix I{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     const scene_source::Matrix P{{{2,0,0,0},{0,3,0,0},{2048,2048,0,1},{0,0,4096,0}}};
@@ -127,7 +121,7 @@ int main(int argc,char **argv){
 
     // Both retail callers execute the same pinned VF16..VF23 load block.
     // Check every CPU bit, including nonmatching argument layouts, ordinary
-    // watch mode, scratch memory, and a publication with a stale +960.
+    // scratch memory and a publication with a stale +960.
     const auto compare_floor=[&](unsigned chart,unsigned model) {
         Cpu body{},candidate{};
         set32(body.r[16],model);set32(body.r[18],chart);
@@ -144,7 +138,7 @@ int main(int argc,char **argv){
     compare_floor(address,address+16);
     compare_floor(address,address+144);
     compare_floor(address+1,address+17);
-    g_watch_on=true;compare_floor(address,address+16);g_watch_on=false;
+    compare_floor(address,address+16);
     compare_floor(kScratchpadBase,kScratchpadBase+16);
     st32(address+960,0x80000000u);
     compare_floor(address,address+16);
@@ -410,7 +404,6 @@ int main(int argc,char **argv){
     assert(!field_camera::world_matrix(address));
     at1_qmap_atlas::prepare_field_world_camera(c);
     assert(field_camera::world_matrix(address)==cam);
-    g_watch_on=true;assert(!field_camera::world_matrix(address));g_watch_on=false;
     field_camera::cut(source);assert(!field_camera::world_matrix(address));
     puts("typed world matrix matches original composer; per-object basis, stale sample, watcher and cut guards pass");
 }

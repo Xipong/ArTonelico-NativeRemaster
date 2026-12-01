@@ -59,8 +59,8 @@ bool prepare(Cpu &c, const Binding &binding) {
     const auto &layout = binding.layout;
     const auto owner = c.r[4].w[0];
     // The original function can yield inside its six-row loop. Do not steal
-    // that scheduling boundary, or bypass a debugger's watched stores.
-    if (g_watch_on || c.budget < 0 || !binding.instruction_budget ||
+    // that scheduling boundary.
+    if (c.budget < 0 || !binding.instruction_budget ||
         c.r[4].d[0] != owner || (owner & 15u) ||
         c.r[31].d[0] != binding.continuation ||
         c.r[28].d[0] != binding.global_pointer ||
@@ -586,7 +586,7 @@ void host_reset() {
 void reserve_page(Cpu &c, const PageBinding &b) {
     const auto sp = c.r[29].w[0];
     const auto state = view();
-    if (!state.view.available || !help_layout_valid(b) || g_watch_on || c.r[29].d[0] != sp ||
+    if (!state.view.available || !help_layout_valid(b) || c.r[29].d[0] != sp ||
         (c.r[31].d[0] != b.wrapper_caller && (c.r[31].d[0]!=b.title_wrapper_caller || !title_options_origin(sp,b))) || c.r[28].d[0] != b.global_pointer ||
         sp < b.owner_bytes + extra_bytes || sp - b.owner_bytes - extra_bytes < b.stack_floor ||
         (sp & 15u) ||
@@ -631,8 +631,7 @@ void navigation_renew(std::uint32_t owner,std::uint32_t h,const PageBinding &b,b
        state.epoch!=n.epoch || !state.view.available || state.view.widescreen!=n.wide ||
        (n.phase==2&&(state.view.advanced!=n.advanced||state.view.audio_levels!=n.audio_levels||state.view.audio!=n.audio||state.view.controls!=n.controls||state.view.packs!=n.packs||state.view.packs_available!=n.packs_available||state.view.controls_page!=n.controls_page||state.view.key_capture!=n.key_capture)) ||
        read<std::uint32_t>(h+12)!=n.phase || read<std::uint32_t>(owner)!=h+(n.phase==1?root_offset:child_offset) ||
-       read<std::uint64_t>(h+24) || ps2::frame_count()!=ps2::frames_run() || g_watch_on ||
-       !env.published || !env.focused || env.viewport_revision!=n.viewport || env.widescreen!=n.wide) {
+       read<std::uint64_t>(h+24) || ps2::frame_count()!=ps2::frames_run() || !env.published || !env.focused || env.viewport_revision!=n.viewport || env.widescreen!=n.wide) {
         navigation_reset();return;
     }
     desktop_input::keyboard_navigation().publish(ps2::frame_count(),n.viewport);
@@ -643,7 +642,7 @@ std::uint32_t mouse_pressed(Cpu &c,const PageBinding &b,std::uint32_t original,s
     const auto p=mouse_adjustment;
     const auto env=desktop_input::pointer_bridge().environment();
     if(!p.mask)return original;
-    if(original || g_watch_on || !env.published || !env.focused ||
+    if(original || !env.published || !env.focused ||
        env.viewport_revision!=p.viewport || env.widescreen!=p.wide ||
        (tested_mask!=32 && tested_mask!=128) ||
        c.r[16].d[0]!=p.owner || c.r[29].d[0]+32!=p.owner ||
@@ -665,7 +664,7 @@ std::uint32_t mouse_level(Cpu &c,const PageBinding &b,std::uint32_t original,uns
     if(p.level<0)return original;
     const auto env=desktop_input::pointer_bridge().environment();RootTarget now;
     if(p.level>100 || p.row<3 || p.row>4 || setting!=(p.row==3?4u:3u) ||
-       g_watch_on || !env.published || !env.focused || env.viewport_revision!=p.viewport ||
+       !env.published || !env.focused || env.viewport_revision!=p.viewport ||
        env.widescreen!=p.wide || c.r[13].d[0]!=b.settings || c.r[16].d[0]!=p.owner ||
        c.r[29].d[0]+32!=p.owner || c.r[28].d[0]!=b.global_pointer ||
        read<std::uint64_t>(p.owner-16)!=b.update_caller || header(p.owner,b)!=p.header ||
@@ -1048,8 +1047,7 @@ void capture_root_source(unsigned slot,const screen_source::Draw &draw,RootTarge
 }
 void observe_root_sprite(Cpu &c,const PageBinding &b,const screen_source::Draw &draw) {
     const auto slot=root_draw.slot;const auto &p=root_draw.snapshot;
-    if(slot<0 || slot>=18 || !p.owner || p.frame!=ps2::frame_count()+1 || g_watch_on ||
-       c.r[29].d[0]+2320!=root_draw.stack || c.r[16].d[0]!=root_draw.context ||
+    if(slot<0 || slot>=18 || !p.owner || p.frame!=ps2::frame_count()+1 || c.r[29].d[0]+2320!=root_draw.stack || c.r[16].d[0]!=root_draw.context ||
        c.r[28].d[0]!=b.global_pointer || header(p.owner,b)!=p.header ||
        read<std::uint32_t>(p.header+12)!=1 || read<std::uint32_t>(p.owner)!=p.header+root_offset ||
        !span(root_draw.context,104) || read<std::int32_t>(root_draw.context+100)<0)return;
@@ -1060,8 +1058,7 @@ void observe_root_sprite(Cpu &c,const PageBinding &b,const screen_source::Draw &
 }
 void observe_root_arrow(Cpu &c,const PageBinding &b,const screen_source::Draw &draw) {
     const auto slot=root_draw.slot;const auto &p=root_draw.snapshot;
-    if(slot<6 || slot>=18 || !(slot&1) || !p.owner || p.frame!=ps2::frame_count()+1 || g_watch_on ||
-       c.r[29].d[0]+2400!=root_draw.stack || c.r[28].d[0]!=b.global_pointer ||
+    if(slot<6 || slot>=18 || !(slot&1) || !p.owner || p.frame!=ps2::frame_count()+1 || c.r[29].d[0]+2400!=root_draw.stack || c.r[28].d[0]!=b.global_pointer ||
        header(p.owner,b)!=p.header || read<std::uint32_t>(p.header+12)!=1 ||
        read<std::uint32_t>(p.owner)!=p.header+root_offset || !span(root_draw.context,104) ||
        read<std::int32_t>(root_draw.context+100)<0 || !span(c.r[29].w[0],176) ||
@@ -1077,8 +1074,7 @@ void observe_root_meter(Cpu &c,const PageBinding &b,const screen_source::Draw &d
     // Only the central emitted packet from the actual nine-slice background.
     // The other eight slices, arbitrary scaled sprites and fill widths are not
     // a whole-volume range. Authenticate the full source descriptor family.
-    if(slot<18 || slot>=20 || !p.owner || p.frame!=ps2::frame_count()+1 || g_watch_on ||
-       c.r[29].d[0]+2560!=root_draw.stack || c.r[16].d[0]!=root_draw.context ||
+    if(slot<18 || slot>=20 || !p.owner || p.frame!=ps2::frame_count()+1 || c.r[29].d[0]+2560!=root_draw.stack || c.r[16].d[0]!=root_draw.context ||
        c.r[28].d[0]!=b.global_pointer || header(p.owner,b)!=p.header ||
        read<std::uint32_t>(p.header+12)!=1 || read<std::uint32_t>(p.owner)!=p.header+root_offset ||
        !span(c.r[29].w[0],336) || read<std::uint64_t>(c.r[29].w[0]+96)!=0x120d88 ||
@@ -1123,8 +1119,8 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         if (trace_h && read<std::uint32_t>(trace_h + 12) == 2 &&
             read<std::uint32_t>(trace_owner) == trace_h+child_offset) {
             seen |= 1u << reason;
-            std::fprintf(stderr, "[at1-native-ui] child refusal=%u available=%d watch=%d budget=%d gp=%llx list=%llx sp=%llx context=%llx xy=%lld,%lld ra=%llx",
-                reason, int(ui::available()), int(g_watch_on), int(c.budget),
+            std::fprintf(stderr, "[at1-native-ui] child refusal=%u available=%d budget=%d gp=%llx list=%llx sp=%llx context=%llx xy=%lld,%lld ra=%llx",
+                reason, int(ui::available()), int(c.budget),
                 (unsigned long long)c.r[28].d[0], (unsigned long long)c.r[16].d[0],
                 (unsigned long long)c.r[29].d[0], (unsigned long long)c.r[19].d[0],
                 (long long)c.r[18].sd[0], (long long)c.r[17].sd[0], (unsigned long long)c.r[31].d[0]);
@@ -1133,7 +1129,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         }
         return 0;
     };
-    if (g_watch_on || c.budget < 0 || !b.native_list_caller ||
+    if (c.budget < 0 || !b.native_list_caller ||
         c.r[28].d[0] != b.global_pointer || c.r[16].d[0] != c.r[16].w[0]) return refuse(0);
     if (c.r[19].d[0] != context || (context & 15u) || !span(context, 104) ||
         read<std::int32_t>(context + 100) < 0) return refuse(1);
@@ -1294,7 +1290,7 @@ bool pointer_live() {
 }
 namespace {
 bool pointer_matches(const PointerSnapshot &p) {
-    if (g_watch_on || !pointer_live() || p.generation!=pointer_draw.generation ||
+    if (!pointer_live() || p.generation!=pointer_draw.generation ||
         p.viewport!=pointer_draw.viewport || read<std::uint64_t>(p.header+24) ||
         !span(pointer_binding.fade,1) || read<std::uint8_t>(pointer_binding.fade)!=128) return false;
     for(unsigned i=0;i<(p.root?1u:7u);++i)if(!std::equal(p.text[i].begin(),p.text[i].end(),

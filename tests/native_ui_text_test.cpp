@@ -27,8 +27,6 @@ int dialogue_origin_x=111,dialogue_origin_y=188;
 bool native_refusal_observed=false;
 namespace ps2 {
 std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on=false;std::uint32_t g_watch_base{},g_watch_end{};
-void watch_hit(std::uint32_t,std::uint32_t,const char*){throw std::runtime_error("unexpected memory watch");}
 std::uint8_t slow_ld8(std::uint32_t){throw std::runtime_error("unexpected MMIO ld8");}
 std::uint16_t slow_ld16(std::uint32_t){throw std::runtime_error("unexpected MMIO ld16");}
 std::uint32_t slow_ld32(std::uint32_t){throw std::runtime_error("unexpected MMIO ld32");}
@@ -388,7 +386,6 @@ void native_dialogue_recovery() {
     native::install(nullptr,nullptr);ui::label_font=ui::bundled_label_glyph;
     std::cout<<"DIALOGUE_RECOVERY preadmission_packet_parity=PASS mandatory_refusal=PASS fade_once=PASS missing_font=PASS no_graphics_flush=PASS render_receipt=PASS budget_resume=PASS metric_writer=PASS next_draw=PASS\n";
 }
-
 
 // Full editable-story pipeline, sharing only the controlled mounted EVD/font
 // boundaries with the existing fixture. The file parser, immutable publication,

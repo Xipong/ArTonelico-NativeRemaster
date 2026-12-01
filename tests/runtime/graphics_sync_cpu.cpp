@@ -19,10 +19,6 @@ alignas(64) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 alignas(64) std::uint8_t g_vu0_code[4096]{},g_vu0_mem[4096]{};
 Cpu g_cpu{};
 Options g_options{};
-bool g_watch_on;
-std::uint32_t g_watch_base,g_watch_end;
-void watch_hit(unsigned,unsigned,const char *) { unexpected(); }
-void watch_span(unsigned,unsigned,const char *) { if(g_watch_on)unexpected(); }
 std::uint32_t slow_ld32(unsigned) { unexpected(); }
 std::uint64_t slow_ld64(unsigned) { unexpected(); }
 void slow_st32(unsigned,unsigned) { unexpected(); }

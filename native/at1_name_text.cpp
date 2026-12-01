@@ -180,7 +180,7 @@ int draw_high(Cpu &c) {
     if(state.mode!=at1_text::Mode::present) return 0;
     const auto selection=select(c);
     const auto *row=selection.name;
-    if(!row || c.r[28].w[0]!=0xa7ea70 || g_watch_on) return 0;
+    if(!row || c.r[28].w[0]!=0xa7ea70) return 0;
     const auto ctx=c.r[4].w[0];
     if((ctx&15) || !span(ctx,104) || static_cast<std::int32_t>(ld32(ctx+100))<0 ||
        c.r[4].d[0]!=c.r[19].d[0] || c.r[5].d[0]!=c.r[16].d[0] ||

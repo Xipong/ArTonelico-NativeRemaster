@@ -8,12 +8,10 @@
 #include <random>
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize],g_spr[kScratchpadSize];
-bool g_watch_on;
-std::uint32_t g_watch_base,g_watch_end;
+
 unsigned calls;
 bool stops;
 bool preempt(Cpu&) { ++calls; return stops; }
-void watch_hit(std::uint32_t,std::uint32_t,const char*) {}
 std::uint32_t slow_ld32(std::uint32_t){__builtin_trap();}
 void slow_ld128(std::uint32_t,Reg128&){__builtin_trap();}
 void slow_st128(std::uint32_t,const Reg128&){__builtin_trap();}

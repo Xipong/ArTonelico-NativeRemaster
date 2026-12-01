@@ -9,9 +9,6 @@
 
 namespace ps2 {
 std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-bool g_watch_on = false;
-std::uint32_t g_watch_base = 0, g_watch_end = 0;
-void watch_hit(std::uint32_t, std::uint32_t, const char *) { std::abort(); }
 bool preempt(Cpu &) { std::abort(); }
 void breakpoint(Cpu &, std::uint32_t) { std::abort(); }
 #define LOAD(N,T) T slow_ld##N(std::uint32_t) { std::abort(); }

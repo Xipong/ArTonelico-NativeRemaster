@@ -5,7 +5,6 @@
 // header formatting is not part of this decoder's -Werror contract.
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmisleading-indentation"
-#include "at1_model_resource_hooks.hpp"
 #include "at1_geometry.hpp"
 #pragma GCC diagnostic pop
 #include "ps2/memory.hpp"
@@ -24,7 +23,7 @@
 
 using namespace ps2;
 static void require(bool ok, const std::string &what) { if (!ok) throw std::runtime_error(what); }
-struct Calls { unsigned allocations{}, frees{}, preempts{}, watches{}, diagnostics{}; };
+struct Calls { unsigned allocations{}, frees{}, preempts{}, diagnostics{}; };
 static Calls calls;
 static std::uint64_t native_tokens{}, native_bytes{}, checkpoints{}, cases{}, guard_cases{};
 static std::string context;
@@ -67,11 +66,7 @@ template<class T> static void mapped_write(unsigned address, T value) {
 namespace ps2 {
 Cpu g_cpu{};
 std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-bool g_watch_on = false;
-std::uint32_t g_watch_base{}, g_watch_end{};
-void watch_hit(std::uint32_t address, std::uint32_t value, const char *) {
-    ++calls.watches; observe('W',address,value);
-}
+
 #define SLOW(T,N) T slow_ld##N(std::uint32_t address){return mapped_read<T>(address);} \
     void slow_st##N(std::uint32_t address,T value){mapped_write(address,value);}
 SLOW(std::uint8_t,8) SLOW(std::uint16_t,16) SLOW(std::uint32_t,32) SLOW(std::uint64_t,64)
@@ -210,7 +205,7 @@ static Calls paired(Cpu &c, unsigned stop = kReturn, unsigned depth = 0) {
         }
         require(!std::memcmp(&calls, &original_calls, sizeof calls), context + " boundary calls changed");
         total.allocations += calls.allocations; total.frees += calls.frees;
-        total.preempts += calls.preempts; total.watches += calls.watches;
+        total.preempts += calls.preempts;
         total.diagnostics += calls.diagnostics;
         checkpoints += calls.preempts;
         if (c.pc == stop) break;
@@ -241,7 +236,7 @@ static void compare_wrapper(const Stream &stream, int budget, unsigned depth) {
 }
 static void guards() {
     Stream stream; stream.run(10); stream.reference(1, 4);
-    for (unsigned test = 0; test < 28; ++test) {
+    for (unsigned test = 1; test < 28; ++test) {
         auto c = leaf(stream, 100000, true);
         const auto update_header = [&](unsigned field, unsigned value) {
             st32(kSource + field, value);
@@ -250,7 +245,6 @@ static void guards() {
             if (field == 12) c.r[18].d[0] = value;
         };
         switch (test) {
-        case 0: g_watch_on = true; break;
         case 1: c.r[31].d[0] = 0x103a84; break;
         case 2: ++c.r[29].d[0]; break;
         case 3: c.r[29].d[0] = kRamSize - 16; break;
@@ -283,7 +277,7 @@ static void guards() {
         require(!at1_native_lzr::decode_tokens(c), "guard accepted " + std::to_string(test));
         equal_cpu(before, c);
         require(!std::memcmp(before_ram.data(), g_ram, kRamSize), "guard partially published " + std::to_string(test));
-        g_watch_on = false; ++guard_cases;
+        ++guard_cases;
     }
 }
 
@@ -293,7 +287,7 @@ static void routed(Cpu &c, unsigned depth=0) {
 }
 
 static void general_engine() {
-    // Every flag phase and token kind must work with ordered watch delivery,
+    // Every flag phase and token kind must preserve exact output and callbacks,
     // including a yield in the middle of the final token's copy/fill run.
     for (unsigned phase=0;phase<4;++phase) for (unsigned kind=0;kind<4;++kind) {
         Stream stream; stream.run(16);
@@ -305,19 +299,19 @@ static void general_engine() {
         stream.literal(0x29);
         for (int budget:{0,20000}) {
             auto c=leaf(stream,budget);
-            g_watch_on=true;g_watch_base=kDestination;g_watch_end=kDestination+stream.expected.size();
-            context="watched phase="+std::to_string(phase)+" kind="+std::to_string(kind);
-            routed(c);g_watch_on=false;
+
+            context="phase="+std::to_string(phase)+" kind="+std::to_string(kind);
+            routed(c);
         }
     }
 
-    for(bool watched:{false,true}) {
+    {
         Stream stream;stream.run(31);stream.fill(31);stream.reference(3,15);stream.literal(0x51);
         auto c=leaf(stream,0);
         yield_at_preempt=false;event_write_address=kSource+18;
-        g_watch_on=watched;g_watch_base=kDestination;g_watch_end=kDestination+stream.expected.size();
+
         context="due-event mutation and refill without unwind";routed(c);
-        g_watch_on=false;yield_at_preempt=true;event_write_address=0;
+        yield_at_preempt=true;event_write_address=0;
     }
 
     Stream stream; stream.run(16,0x41);stream.fill(7,0x96);stream.reference(3,7);stream.literal(0x5a);
@@ -330,8 +324,8 @@ static void general_engine() {
         st32(kFrame,kScratchpadBase+0x800);
         st32(kFrame+8,kScratchpadBase+0x110);
         st32(kFrame+16,kScratchpadBase+0x110+(stream.modes.size()+3)/4);
-        g_watch_on=true;g_watch_base=kScratchpadBase+0x800;g_watch_end=g_watch_base+stream.expected.size();
-        context="scratchpad source/output and watches";routed(c);g_watch_on=false;
+
+        context="scratchpad source/output";routed(c);
         require(std::equal(stream.expected.begin(),stream.expected.end(),g_spr+0x800),"scratchpad independent output");
     }
     // Mapped handlers represent observable I/O. Compare the complete ordered
@@ -510,11 +504,6 @@ int main(int argc, char **argv) { try {
         context = "zero-output=" + std::to_string(phase);
         compare_leaf(zero, 1000000); compare_wrapper(zero, 20000, kMaxDepth);
     }
-    Stream watched; watched.run(255); watched.fill(255); watched.reference(1, 15);
-    g_watch_on = true; g_watch_base = kDestination; g_watch_end = kDestination + watched.expected.size();
-    const auto tokens_before_watch = native_tokens;
-    context = "watched native token engine"; compare_leaf(watched, 20000);
-    require(native_tokens > tokens_before_watch, "watched native execution"); g_watch_on = false;
     context = "transactional guards"; guards();
     general_engine();
     std::cout << "{\"cases\":" << cases << ",\"guard_cases\":" << guard_cases

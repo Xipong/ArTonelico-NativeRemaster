@@ -9,10 +9,6 @@
 namespace ps2 {
 alignas(64) std::uint8_t g_ram[kRamSize]{};
 alignas(64) std::uint8_t g_spr[16384]{};
-bool g_watch_on = false;
-std::uint32_t g_watch_base = 0, g_watch_end = 0;
-void watch_hit(std::uint32_t, unsigned, const char*) { std::abort(); }
-void watch_span(std::uint32_t, std::uint32_t, const char*) { if (g_watch_on) std::abort(); }
 // This ELF fixture uses physical RAM only; address translation is not replaced
 // with a guessed alias map or exercised by the dispatch-cache observer.
 std::uint32_t physical(std::uint32_t a) { if (a >= kRamSize) std::abort(); return a; }

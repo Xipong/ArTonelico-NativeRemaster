@@ -67,7 +67,7 @@ inline void project_actor(Cpu &c,ActorProjectionEntry entry) {
             st128(dst&~15u,vf.vf[6]);
 
             // Keep the real EE reads: the source ABI checks the scratch
-            // address as supplied, including unaligned and watched callers.
+            // address as supplied, including unaligned callers.
             set32(r[15],ld32(dst+12));
             c.budget-=19;
             if(r[15].sd[0]<0) return reject();
@@ -520,14 +520,14 @@ inline void render_models(Cpu &c,unsigned pc,unsigned depth) {
 
 namespace detail {
 // Sort-list workspace is guest-visible across callbacks. Batch only the
-// prefix that cannot reach a preemption callback. The watched/slow path and
+// prefix that cannot reach a preemption callback. The slow path and
 // the first over-budget iteration retain the individual writes.
 inline bool init_depth_buckets(Cpu &c) {
     constexpr unsigned linked=4095;
     const auto base=c.r[29].w[0];
     while(c.r[13].w[0]<linked) {
         const auto index=c.r[13].w[0];
-        if(!g_watch_on && !(base&3u) && base<=kRamSize-32768 && c.budget>=16) {
+        if(!(base&3u) && base<=kRamSize-32768 && c.budget>=16) {
             const auto end=index+std::min(linked-index,unsigned(c.budget)/8);
             const auto first=base+8*index;
             scene_registry_revision::written_ram(first,8*(end-index));
@@ -1112,7 +1112,7 @@ inline unsigned field_primitive(bool fixed,unsigned context) {
         return true;
     }());
     static source_memory_revision::CachedCheck check;
-    if(context>1 || g_watch_on || !check.matches(source_memory_revision::revision(PS2_RAM,proof),[] {
+    if(context>1 || !check.matches(source_memory_revision::revision(PS2_RAM,proof),[] {
         for(unsigned i=0;i<field_policy_addresses.size();++i) {
             const auto &policy=i<2?field_strip_policy:field_fan_policy;
             if(std::memcmp(PS2_RAM+field_policy_addresses[i],policy.data(),32))return false;

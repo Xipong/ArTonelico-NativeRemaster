@@ -805,7 +805,7 @@ void Patch::begin_portrait(const Cpu &c) noexcept {
     const auto side=c.r[5].d[0];
     if (side!=1 && side!=2)return;
     ::at1::dialogue_scene::producer::portraits[side-1]={};
-    if (!compose_ui() || g_watch_on || !hud::enabled.load(std::memory_order_acquire)) return;
+    if (!compose_ui() || !hud::enabled.load(std::memory_order_acquire)) return;
     const auto sp=c.r[29].w[0]; // before 1251C0's 96-byte frame allocation
     if (c.r[31].d[0]!=0x125604 || c.r[6].d[0] ||
         sp<96 || !stack_fits(sp-96,136)) return;
@@ -853,7 +853,7 @@ bool Patch::observe_portrait_part(const Cpu &c,unsigned kind,unsigned base,scree
     auto &p=portrait_input_;
     const auto sp=c.r[29].w[0];
     const auto total=p.portraits+p.stones;
-    if (g_watch_on || !hud::enabled.load(std::memory_order_acquire) ||
+    if (!hud::enabled.load(std::memory_order_acquire) ||
         p.epoch!=hud::epoch.load(std::memory_order_acquire) || p.next>=total) return false;
     if (kind==0 ? ld64(sp+48)!=0x114a70 || ld64(sp+80)!=0x118b90 ||
                    ld32(0x1149ac)!=0xfdae0030 || ld32(0x114a00)!=0xfdae0040 :
@@ -888,7 +888,7 @@ void Patch::finish_portrait(const Cpu &c) noexcept {
     namespace hud=::at1::hud_source;
     const auto &p=portrait_input_;
     if (!p.invocation || p.cpu!=&c || c.r[29].w[0]!=p.owner+96) return;
-    if (!g_watch_on && p.next==p.portraits+p.stones && c.r[31].d[0]==0x125604 &&
+    if (p.next==p.portraits+p.stones && c.r[31].d[0]==0x125604 &&
         ld32(0x125604)==0xdfbf0000 && ld64(p.owner+96)==p.caller &&
         p.epoch==hud::epoch.load(std::memory_order_acquire) &&
         !ld32(p.portrait+48*p.portraits) && !ld32(p.stone+48*p.stones)) {
@@ -966,7 +966,7 @@ void Patch::finish_prepared_encounter(Cpu &c) {
        c.r[29].w[0]!=input.caller_stack || c.r[31].d[0]!=at1_encounter_gauge::kDrawReturn ||
        pending.count!=input.draw.count || input.frame!=hud::source_frame() ||
        input.epoch!=hud::epoch.load(std::memory_order_acquire) ||
-       !hud::enabled.load(std::memory_order_acquire) || g_watch_on || encounter_movie() ||
+       !hud::enabled.load(std::memory_order_acquire) || encounter_movie() ||
        pending.canvas.space.display!=win::display())
         throw std::runtime_error("Native encounter source invocation changed");
     pending.canvas.encounter_base_draws=pending.count;
@@ -1020,7 +1020,7 @@ const at1_encounter_gauge::PreparedSprite *Patch::encounter_type0_source(const C
     using namespace at1_encounter_gauge;
     const auto &input=encounter_input_;
     const auto sp=c.r[29].w[0], desc=c.r[21].w[0];
-    if(!encounter_native_bound_ || encounter_movie() || g_watch_on || !input.frame || input.frame!=hud::source_frame() ||
+    if(!encounter_native_bound_ || encounter_movie() || !input.frame || input.frame!=hud::source_frame() ||
        input.epoch!=hud::epoch.load(std::memory_order_acquire) || !stack_fits(sp,2288) ||
        (input.draw.count!=2 && input.draw.count!=3) ||
        input.caller_stack!=sp+2288 || ld64(sp+2216)!=0x1163f4 ||

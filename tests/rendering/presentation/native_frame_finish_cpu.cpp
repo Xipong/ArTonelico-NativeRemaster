@@ -20,8 +20,6 @@ void callee(Cpu&,unsigned,unsigned,unsigned);
 }
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on{};unsigned g_watch_base{},g_watch_end{};
-void watch_hit(unsigned,unsigned,const char*) {throw std::runtime_error("frame finish touched retired output");}
 std::uint32_t slow_ld32(unsigned at) {check(at==0x10000000,"unexpected frame MMIO read");return timer;}
 std::uint64_t slow_ld64(unsigned) {throw std::runtime_error("unexpected frame 64-bit MMIO read");}
 std::uint16_t slow_ld16(unsigned) {throw std::runtime_error("unexpected frame 16-bit MMIO read");}
@@ -63,7 +61,7 @@ void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
     c.pc=calls.size()==suspend_at?suspended:c.r[31].w[0];
 }
 Cpu seed(bool current,unsigned elapsed,unsigned target,unsigned pending,unsigned sleep) {
-    g_watch_on=false;native_mode=current;timer=elapsed;sleep_mode=sleep;suspend_at=0;
+    native_mode=current;timer=elapsed;sleep_mode=sleep;suspend_at=0;
     yield_loop=false;preemptions=0;snapshots=0;calls.clear();
     std::memset(PS2_RAM+display,0xa5,128);std::memset(PS2_RAM+output,0xb7,1024);
     std::memset(PS2_RAM+game,0,16);std::memset(PS2_SPR,0xd3,kScratchpadSize);
@@ -74,7 +72,6 @@ Cpu seed(bool current,unsigned elapsed,unsigned target,unsigned pending,unsigned
     st32(0xade670+816,0x520000);
     Cpu c{};for(unsigned i=1;i<32;++i){c.r[i].d[0]=0x1234000000000000ull+i;c.r[i].d[1]=0x5678000000000000ull+i;}
     c.r[4].d[0]=display;c.r[28].d[0]=gp;c.r[29].d[0]=stack;c.r[31].d[0]=returned;c.budget=1000000;
-    if(current){g_watch_base=output;g_watch_end=output+1024;g_watch_on=true;}
     return c;
 }
 void checkpoint(Cpu &c) {

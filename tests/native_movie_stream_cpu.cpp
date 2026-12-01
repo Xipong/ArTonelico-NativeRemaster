@@ -37,7 +37,7 @@ std::vector<k::Job> jobs;
 std::map<std::uint32_t, k::JobHandler> handlers;
 std::map<std::uint32_t, ps2::sif::HleServer> servers;
 std::vector<std::uint8_t> expected;
-unsigned watches = 0, completions = 0, target = 0;
+unsigned completions = 0, target = 0;
 unsigned fail_at_read = 0;
 std::uint64_t due_at = 0;
 constexpr std::uint8_t untouched = 0xa5;
@@ -59,11 +59,6 @@ extern "C" std::size_t __wrap__ZN3ps23at14data6Layout4readEmPvm(ps2::at1::data::
 namespace ps2 {
 alignas(64) std::uint8_t g_ram[kRamSize];
 std::uint64_t rtc_seconds() { return 0; }
-void watch_span(std::uint32_t at, std::uint32_t n, const char *) {
-    assert(at == target && n == expected.size());
-    assert(std::equal(expected.begin(), expected.end(), g_ram + target));
-    ++watches;
-}
 }
 namespace ps2::iop {
 alignas(64) std::uint8_t g_ram[kRamSize];
@@ -85,7 +80,7 @@ void register_job(std::uint32_t type, JobHandler handler) { handlers.emplace(typ
 namespace ps2::sif {
 void register_hle_server(std::uint32_t id, HleServer server) { servers.emplace(id, std::move(server)); }
 void complete_call(std::uint32_t id) {
-    assert(id == read_rpc && watches == 1);
+    assert(id == read_rpc);
     assert(std::equal(expected.begin(), expected.end(), ps2::g_ram + target));
     ++completions;
 }
@@ -159,7 +154,7 @@ int main(int argc, char **argv) {
         const auto unchanged = [](auto a, auto b) {
             return std::all_of(ps2::g_ram + a, ps2::g_ram + b, [](auto byte) { return byte == untouched; });
         };
-        completions = watches = 0;
+        completions = 0;
         packet(args_at, sector); packet(args_at + 4, count); packet(args_at + 8, destination); packet(args_at + 12, 0x421);
         packet(ret_at, 0xdeadbeef);
         assert(!servers.at(read_rpc)(1, args_at, 16, ret_at, 4));
@@ -189,9 +184,9 @@ int main(int argc, char **argv) {
         assert(physical == wanted && logical == compat);
         physical.clear(); logical.clear();
         assert(jobs.empty());
-        if (failure) assert(!watches && !completions && unchanged(target - 16, after));
+        if (failure) assert(!completions && unchanged(target - 16, after));
         else {
-            assert(watches == 1 && completions == 1);
+            assert(completions == 1);
             assert(unchanged(target - 16, target) && unchanged(target + expected.size(), after));
         }
     }

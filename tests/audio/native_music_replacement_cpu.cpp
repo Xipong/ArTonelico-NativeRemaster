@@ -4,7 +4,7 @@
 #include <cstring>
 #include <iostream>
 #include <vector>
-namespace ps2 { bool g_watch_on=false; alignas(16) std::uint8_t g_ram[kRamSize]{}; std::uint8_t g_spr[kScratchpadSize]{}; }
+namespace ps2 {  alignas(16) std::uint8_t g_ram[kRamSize]{}; std::uint8_t g_spr[kScratchpadSize]{}; }
 using namespace ps2;using namespace ps2::at1_native_music;
 constexpr uint32_t H=0x1000,T=0x2000,D=0x3000,J=0x4000,SP=0x5000,HEAD=0x6000,L=0x8000,R=0xa000,INPUT=0xc000;
 void w(uint32_t p,uint32_t v){std::memcpy(g_ram+p,&v,4);}void be(uint32_t p,uint32_t v){for(int i=0;i<4;++i)g_ram[p+i]=v>>(24-i*8);}
@@ -125,13 +125,13 @@ int main(){Context ctx;auto c=setup(ctx);const auto before=c;
  // Actual original completion advances counters; next block is distinct.
  w(D+136,1031);w(T+64,32);w(D+112,32);w(D+104,32);w(J+32,L+64);w(J+36,R+64);
  replacement_observe(c,0x399688);assert(replacement_stats().frames==64);
- for(int mode=0;mode<8;++mode){ctx={};c=setup(ctx);
+ for(int mode=0;mode<7;++mode){ctx={};c=setup(ctx);
   if(mode==0)ctx.fail=true;if(mode==1)ctx.throwing=true;
   if(mode==2)w(J+36,L);if(mode==3)w(D+136,1000);
   if(mode==4)w(D+128,0x1234);if(mode==5)invalidate_replacement_bindings();
   if(mode==6){c.r[4].w[0]=H;c.r[31].w[0]=0;replacement_observe(c,0x3a7968);}
-  if(mode==7)g_watch_on=true;
-  replacement_observe(c,0x399688);g_watch_on=false;assert(replacement_stats().frames==0);
+
+  replacement_observe(c,0x399688);assert(replacement_stats().frames==0);
   for(unsigned i=0;i<64;++i)assert(g_ram[L+i]==0&&g_ram[R+i]==0);
  }
  for(auto config: {std::pair{32u,3u},std::pair{36u,4u}}){ctx={};c=setup(ctx,config.first,config.second);replacement_observe(c,0x399688);assert(replacement_stats().frames==32);}

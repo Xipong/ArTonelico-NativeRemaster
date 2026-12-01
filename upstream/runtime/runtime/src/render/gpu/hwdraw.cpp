@@ -4895,11 +4895,6 @@ void scene_world_prepare(const scene_source::WorldMeshResource &source) {
     resource.mesh=resident_mesh(object);
 }
 
-void scene_world_retire(std::uint64_t lifetime) {
-    std::erase_if(live::LV.world_resources,[=](const auto &entry) { return entry.first.lifetime==lifetime; });
-    std::erase_if(live::LV.world_states,[=](const auto &entry) { return entry.first.first==lifetime; });
-}
-
 void scene_world_retire_range(std::uint32_t begin,std::uint32_t bytes) {
     const auto end=std::uint64_t(begin)+bytes;
     std::erase_if(live::LV.world_resources,[=](const auto &entry) {

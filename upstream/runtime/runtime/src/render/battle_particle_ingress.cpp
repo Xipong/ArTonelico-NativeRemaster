@@ -164,7 +164,6 @@ Lifetime &prepared(Cpu &c) {
 }
 
 void spawn(const Cpu &cpu) {
-    if(g_watch_on)return;
     current_lifetimes();const auto slot=binding::spawning_slot(cpu);
     if(!slot)throw std::runtime_error("Particle birth source ABI changed");
     retire(slot->record);(void)lifetime(*slot);
@@ -172,7 +171,6 @@ void spawn(const Cpu &cpu) {
     st32(slot->record+172,0);
 }
 void advance(const Cpu &cpu) {
-    if(g_watch_on)return;
     const auto slot=binding::updating_slot(cpu);
     if(!slot)throw std::runtime_error("Particle update source ABI changed");
     auto &life=lifetime(*slot);life.age=cpu.r[15].w[0];

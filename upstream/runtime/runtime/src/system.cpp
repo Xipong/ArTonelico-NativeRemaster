@@ -868,7 +868,6 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
             }
             if (copy) {
                 copy_to_ram(at, data.data() + offset, filesz);
-                watch_span(at, filesz, "boot:load_exec");
             } else if (memsz > filesz) {
                 fill_ram(at + filesz, 0, memsz - filesz);
             }
@@ -907,7 +906,6 @@ void boot(std::uint32_t entry, const std::vector<std::string> &args) {
     retire_native_timeline(true);
     boot_started = true;
     at1_native_resources::session().reset();
-    init_watch();
     hw::reset();
     kernel::reset();
 

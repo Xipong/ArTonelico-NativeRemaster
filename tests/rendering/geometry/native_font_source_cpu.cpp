@@ -10,10 +10,9 @@
 
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on{};unsigned g_watch_base{},g_watch_end{};
+
 bool preempt(Cpu &){throw std::runtime_error("unexpected font preemption");}
 void breakpoint(Cpu&,unsigned){throw std::runtime_error("unexpected font breakpoint");}
-void watch_hit(unsigned,unsigned,const char*){throw std::runtime_error("unexpected font watch");}
 #define LOAD(N,T) T slow_ld##N(unsigned){throw std::runtime_error("font load outside RAM");}
 LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
 #define STORE(N,T) void slow_st##N(unsigned,T){throw std::runtime_error("font store outside RAM");}

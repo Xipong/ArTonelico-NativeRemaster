@@ -296,7 +296,7 @@ void resident_models() {
               "load preparation lost its render resource");
         prepared_meshes.push_back(mesh);return true;
     });
-    const auto descriptors=model_source(4,{129,49},true);
+    const auto descriptors=model_source(4,{129,49,49},true);
     const auto original=hip_scene::prepare_part(shape_state,0);
     const auto first=original->meshes[0].geometry;
     check(prepared_meshes.size()==original->meshes.size(),"load preparation did not publish every raster mesh exactly once");
@@ -304,7 +304,7 @@ void resident_models() {
         const auto &mesh=original->meshes[i];const auto &prepared=prepared_meshes[i];
         check(prepared.geometry==mesh.geometry&&
               prepared.resource==((std::uint64_t(0x80000000u|mesh.batch)<<32)|mesh.address)&&
-              prepared.lifetime==at1_geometry::world_resources.lifetime(mesh.address),
+              prepared.lifetime!=0,
               "load preparation used a raw source lease or different draw identity");
     }
     const auto load_meshes=prepared_meshes.size();
@@ -317,8 +317,12 @@ void resident_models() {
     c.r[4].w[0]=shape_node;c.r[5].w[0]=3;resident_callback::run(c);
     check(c.pc==0x14f410&&c.r[29].w[0]==sp&&c.r[2].w[0]==0,"persistent Shape callback ABI");
     check(resident_draws.size()==original->meshes.size()&&resident_draws[0].geometry==first,"persistent Shape source geometry");
-    for(unsigned i=0;i<resident_draws.size();++i)
+    for(unsigned i=0;i<resident_draws.size();++i) {
         check(std::uint32_t(resident_draws[i].instance)==i+1,"source mesh placements share an instance identity");
+        check(resident_draws[i].resource==prepared_meshes[i].resource &&
+              resident_draws[i].lifetime==prepared_meshes[i].lifetime,
+              "native draw did not retain the prepared resource lifetime");
+    }
     for(const auto &draw:resident_draws)
         check(draw.program==resident_draws[0].program,
               "one source instance republished identical parameters for each mesh");
@@ -375,10 +379,53 @@ void resident_models() {
         replacements+=changed->meshes[i].geometry!=before->meshes[i].geometry;
     check(prepared_meshes.size()==before_updates+replacements,"dirty preparation republished unchanged GPU meshes");
     check(immutable->vertices[0].local[0]==source_x,"source edit mutated an in-flight frame");
-    const auto lifetime=at1_geometry::world_resources.lifetime(descriptors[0]);
+    // Two separated stores enclose a clean authored mesh inside the parent's
+    // dirty interval. Its native value must remain reusable without a second
+    // RAM watch or a full-child source snapshot.
+    const auto last_x=hip_scene::read<float>(descriptors.back()+16);
+    st32(descriptors.front()+16,bits(source_x+4));
+    st32(descriptors.back()+16,bits(last_x+3));
+    const auto separated=hip_scene::prepare_part(shape_state,0);
+    for(unsigned i=0;i<separated->meshes.size();++i)
+        if(separated->meshes[i].address==descriptors[1])
+            check(separated->meshes[i].geometry==changed->meshes[i].geometry,
+                  "separated parent writes rebuilt an unchanged native child");
+    const auto last_begin=std::find_if(separated->meshes.begin(),separated->meshes.end(),
+        [&](const auto &mesh){return mesh.address==descriptors.back();});
+    check(last_begin!=separated->meshes.end() &&
+          separated->meshes.front().geometry->vertices.front().local[0]==source_x+4 &&
+          last_begin->geometry->vertices.front().local[0]==last_x+3,
+          "parent-owned geometry lost a separated source update");
+    // The source header belongs to the same parent proof as the streams.
+    // Changing topology and shrinking the final source cannot reuse a child
+    // whose old decoded layout happened to have the same starting address.
+    st32(descriptors.back()+8,3);
+    st32(descriptors.back()+4,16*3);
+    st32(descriptors.back()+12,3);
+    st32(authored_part+4,(descriptors.back()+16+64*3-authored_part-16)/4);
+    const auto resized=hip_scene::prepare_part(shape_state,0);
+    check(resized->meshes.back().geometry && resized->meshes.back().geometry->count==3 &&
+          resized->meshes.back().geometry->topology==scene_source::WorldTopology::triangles &&
+          last_begin->geometry->topology==scene_source::WorldTopology::strip,
+          "parent-owned geometry reused a stale topology or count");
+    // A malformed source cannot claim children outside its owned extent.
+    // Such bytes would otherwise escape subsequent parent invalidation.
+    const auto complete_words=ld32(authored_part+4);
+    st32(authored_part+4,complete_words-16);
+    bool rejected_extent=false;
+    try {(void)hip_scene::prepare_part(shape_state,0);}
+    catch(const std::runtime_error &) {rejected_extent=true;}
+    check(rejected_extent,"native part accepted an unowned child payload");
+    st32(authored_part+4,complete_words);
+    check(hip_scene::prepare_part(shape_state,0)->meshes.back().geometry->count==3,
+          "restored part extent did not recover its owned geometry");
+    const auto lifetime=prepared_meshes.back().lifetime;
+    const auto prepared_before_reload=prepared_meshes.size();
     at1_geometry::world_resources.release(authored_shape,0x30000);
     const auto reloaded=hip_scene::prepare_part(shape_state,0);
-    check(reloaded!=changed&&at1_geometry::world_resources.lifetime(descriptors[0])!=lifetime,"allocation reuse retained model identity");
+    check(reloaded!=resized && prepared_meshes.size()>prepared_before_reload &&
+          prepared_meshes[prepared_before_reload].lifetime!=lifetime,
+          "allocation reuse retained model identity");
     // An empty source section still owns its material; it has no vertices
     // or primitive tail to reconstruct just to preserve that state change.
     (void)model_source(4,{},true);hip_scene::bind_micro(micro_state);

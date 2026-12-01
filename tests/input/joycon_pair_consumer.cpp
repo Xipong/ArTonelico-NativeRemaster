@@ -12,8 +12,6 @@ bool native_input_replaying(){return false;}
 void submit_native_input(at1::input::Event event){input.submit(event);}
 void revoke_native_input(at1::input::Source source,int port){input.revoke(source,unsigned(port));}
 std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on=false;std::uint32_t g_watch_base{},g_watch_end{};
-void watch_hit(std::uint32_t,std::uint32_t,const char*){throw std::runtime_error("watch");}
 std::uint8_t slow_ld8(std::uint32_t){throw std::runtime_error("slow");}
 std::uint32_t slow_ld32(std::uint32_t){throw std::runtime_error("slow");}
 void slow_st8(std::uint32_t,std::uint8_t){throw std::runtime_error("slow");}

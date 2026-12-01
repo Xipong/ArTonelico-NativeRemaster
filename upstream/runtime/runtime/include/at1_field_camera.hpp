@@ -164,7 +164,7 @@ inline bool source_view(const Cpu &cpu,const scene_source::Camera &camera) noexc
 }
 
 inline void publish(const Cpu &cpu,unsigned context,unsigned source,unsigned world,bool cut=false) noexcept {
-    if(g_watch_on || (context&15u) || (source&15u) || (world&15u) ||
+    if((context&15u) || (source&15u) || (world&15u) ||
        !span(context,1184) || !span(source,264) || !span(world,64) || !current_epoch())return;
     const auto overlaps=[](unsigned a,unsigned n,unsigned b,unsigned m){return a<b+m && b<a+n;};
     if(overlaps(context,1184,source,264) || overlaps(context,1184,world,64) || overlaps(source,264,world,64))return;
@@ -196,7 +196,7 @@ inline void publish(const Cpu &cpu,unsigned context,unsigned source,unsigned wor
 }
 
 inline const scene_source::Camera *find(unsigned context) noexcept {
-    if(g_watch_on || !current_epoch() || generation_serial==UINT32_MAX ||
+    if(!current_epoch() || generation_serial==UINT32_MAX ||
        publication_serial==UINT64_MAX || !span(context,208))return nullptr;
     for(const auto &p:cameras) if(p.context==context && p.camera.generation &&
         !std::memcmp(p.camera.view.data(),PS2_RAM+context+80,sizeof p.camera.view) &&
@@ -209,7 +209,7 @@ inline const scene_source::Camera *find(unsigned context) noexcept {
 // below, without extracting a pose from a projected matrix.
 inline const scene_source::Camera *find_matrices(const scene_source::Matrix &view,
                                                 const scene_source::Matrix &projection) noexcept {
-    if(g_watch_on || !current_epoch())return nullptr;
+    if(!current_epoch())return nullptr;
     for(const auto &entry:cameras)if(entry.camera.generation &&
         !std::memcmp(entry.camera.view.data(),view.data(),sizeof view) &&
         !std::memcmp(entry.camera.projection.data(),projection.data(),sizeof projection))
@@ -224,7 +224,7 @@ inline const scene_source::Camera *find_matrices(const scene_source::Matrix &vie
 inline void publish_look_at(const Cpu &cpu) noexcept {
     constexpr unsigned context=0xc26870,source=context+400;
     const auto sp=cpu.r[29].w[0];
-    if(g_watch_on || !span(sp,176) || cpu.r[20].w[0]!=context+64 ||
+    if(!span(sp,176) || cpu.r[20].w[0]!=context+64 ||
        ld64(sp+160)!=0x12c9dcu || !current_epoch())return;
     scene_source::Camera value;
     value.identity=(std::uint64_t(context)<<32)|source;
@@ -256,7 +256,7 @@ inline void publish_look_at(const Cpu &cpu) noexcept {
 // never infer an intermediate camera pose from a projected object or matrix.
 inline const scene_source::Camera *hold_matrices(unsigned context,const scene_source::Matrix &view,
                                                const scene_source::Matrix &projection) noexcept {
-    if(g_watch_on || !context || !current_epoch() || generation_serial==UINT32_MAX ||
+    if(!context || !current_epoch() || generation_serial==UINT32_MAX ||
        publication_serial==UINT64_MAX || !scene_source::finite(view) || !scene_source::finite(projection))return nullptr;
     for(auto &entry:cameras)if(entry.context==context && !entry.source && entry.camera.generation &&
         !std::memcmp(entry.camera.view.data(),view.data(),sizeof view) &&

@@ -10,10 +10,9 @@
 #include <vector>
 namespace ps2 {
 std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on=false;std::uint32_t g_watch_base=0,g_watch_end=0;
+
 unsigned polls=0,native_chunks=0;
 bool preempt(Cpu&){++polls;return true;}
-void watch_hit(unsigned,unsigned,const char*){throw std::runtime_error("unexpected watch");}
 std::uint16_t slow_ld16(unsigned){throw std::runtime_error("unexpected device read");}
 void slow_st16(unsigned,std::uint16_t){throw std::runtime_error("unexpected device write");}
 void breakpoint(Cpu&,unsigned){throw std::runtime_error("unexpected breakpoint");}
@@ -64,9 +63,9 @@ int main(int argc,char**argv){try{
  run(kRamSize-174,20,10000,0);run(0x3e6d30,20,10000,0);
  check(native_chunks>100);
  // Failure is observationally inert, including budget, upper lanes and RAM.
- for(unsigned fault=0;fault<12;++fault){auto c=last_initial;c.r[16].d[0]=0x1a00000;c.budget=10000;
+ for(unsigned fault=1;fault<12;++fault){auto c=last_initial;c.r[16].d[0]=0x1a00000;c.budget=10000;
   c.r[9].d[0]=ld16(0x1a00000+26);auto code=g_ram[0x132d70];
-  if(fault==0)g_watch_on=true;
+
   if(fault==1)c.budget=0;
   if(fault==2)c.r[16].d[0]=0x132d70;
   if(fault==3)c.r[16].d[0]|=0x100000000ull;
@@ -79,7 +78,7 @@ int main(int argc,char**argv){try{
   if(fault==10)c.r[8].d[0]=65536;
   if(fault==11)c.r[9].d[0]^=1;
   auto saved=c;std::memcpy(before.data(),g_ram,kRamSize);check(!at1_text_layout::reduce(c));
-  check(!std::memcmp(&c,&saved,sizeof c));check(!std::memcmp(before.data(),g_ram,kRamSize));g_watch_on=false;g_ram[0x132d70]=code;
+  check(!std::memcmp(&c,&saved,sizeof c));check(!std::memcmp(before.data(),g_ram,kRamSize));g_ram[0x132d70]=code;
  }
  std::cout<<"{\"checks\":"<<checks<<",\"cases\":"<<cases<<",\"native_reductions\":"<<native_chunks<<",\"game_launched\":false}\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

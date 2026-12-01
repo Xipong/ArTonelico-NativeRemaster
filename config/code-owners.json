@@ -64,11 +64,11 @@
       "id": "models",
       "label": "Модели, HiP, skinning, анимация и lifetime",
       "aliases": ["models", "model", "hip", "vu1", "skinning", "animation", "actor", "model resource", "модель", "модели", "анимация", "персонаж", "скелет"],
-      "owners": [{"path": "upstream/runtime/runtime/include/at1_graphics_sdk_source.hpp", "symbols": ["require_source"]}, {"path": "native/at1_scene_lists.hpp", "symbols": ["render_models", "project_model"]}, {"path": "upstream/runtime/runtime/include/at1_hip_scene.hpp", "symbols": ["prepare_part", "model_state", "submission", "UvHistory"]}, {"path": "native/at1_model_resource.hpp"}, {"path": "native/at1_geometry.hpp", "symbols": ["WorldResources"]}],
-      "adapters": [{"path": "tools/instrument_graphics_sdk_units.py", "symbols": ["instrument_unit", "validate_final"]}, {"path": "tools/instrument_widescreen_units.py"}, {"path": "tools/instrument_model_resource_units.py"}, {"path": "tools/instrument_authored_effect_units.py", "symbols": ["hip_source_unit"]}],
+      "owners": [{"path": "upstream/runtime/runtime/include/at1_graphics_sdk_source.hpp", "symbols": ["require_source"]}, {"path": "native/at1_scene_lists.hpp", "symbols": ["render_models", "project_model"]}, {"path": "upstream/runtime/runtime/include/at1_hip_scene.hpp", "symbols": ["Part", "prepare_part", "model_state", "submission", "UvHistory"]}, {"path": "native/at1_geometry.hpp", "symbols": ["WorldResources"]}],
+      "adapters": [{"path": "tools/instrument_graphics_sdk_units.py", "symbols": ["instrument_unit", "validate_final"]}, {"path": "tools/instrument_widescreen_units.py"}, {"path": "tools/instrument_authored_effect_units.py", "symbols": ["hip_source_unit"]}],
       "consumers": [{"path": "upstream/runtime/runtime/src/render/renderer.cpp"}, {"path": "upstream/runtime/runtime/src/render/gpu/gpu.cpp", "symbols": ["draw_world_geometry"]}, {"path": "upstream/runtime/runtime/src/render/gpu/hwdraw.cpp", "symbols": ["scene_world_draw"]}, {"path": "upstream/runtime/runtime/src/render/gpu/hwdraw.wgsl"}],
       "contracts": ["docs/rendering/scene/model-resource-lifetime.md", "docs/rendering/native-render-ownership.md", "docs/rendering/textures/native-hip-textures.md"],
-      "tests": ["tests/rendering/geometry/test_native_sdk_retirement.py", "tests/rendering/textures/test_native_hip_textures.py", "tests/rendering/geometry/test_native_model_visibility.py", "tests/rendering/geometry/test_model_resource.py", "tests/rendering/geometry/test_model_resource_hooks.py", "tests/rendering/geometry/test_model_resource_instrumentation.py", "tests/rendering/geometry/test_model_aux_lifetime.py", "tests/rendering/geometry/test_native_geometry_contract.py", "tests/run_qmap_apron_wgpu.py"]
+      "tests": ["tests/rendering/geometry/test_native_sdk_retirement.py", "tests/rendering/textures/test_native_hip_textures.py", "tests/rendering/geometry/test_native_model_visibility.py", "tests/rendering/geometry/test_model_aux_lifetime.py", "tests/rendering/geometry/test_native_geometry_contract.py", "tests/run_qmap_apron_wgpu.py"]
     },
     {
       "id": "hse",
@@ -138,7 +138,7 @@
       "adapters": [{"path": "tools/build_windows.py", "symbols": ["NATIVE_TRANSFORMS"]}, {"path": "tools/instrument_retired_graphics_units.py", "symbols": ["instrument_unit", "validate_final"]}],
       "consumers": [{"path": "upstream/runtime/host/main.cpp"}],
       "contracts": ["docs/build/native-only-pipeline.md", "docs/runtime/native-iop-memory.md"],
-      "tests": ["tests/rendering/geometry/test_native_font_sdk_retirement.py", "tests/runtime/test_graphics_sync.py", "tests/runtime/test_vu_code_page_dirty.py", "tests/runtime/test_vu_q_branch_index.py", "tests/runtime/test_vu_branch_history.py", "tests/runtime/test_static_dispatch.py", "tests/runtime/test_native_state_layout.py", "tests/test_instrumentation_composition.py", "tests/runtime/test_bulk_write_sources.py", "tests/runtime/test_iop_read_publication.py", "tests/ui/test_native_label_lifecycle.py", "tests/runtime/test_ee_hotload.py"]
+      "tests": ["tests/rendering/geometry/test_native_font_sdk_retirement.py", "tests/runtime/test_graphics_sync.py", "tests/runtime/test_vu_code_page_dirty.py", "tests/runtime/test_vu_q_branch_index.py", "tests/runtime/test_vu_branch_history.py", "tests/runtime/test_static_dispatch.py", "tests/runtime/test_native_state_layout.py", "tests/test_instrumentation_composition.py", "tests/runtime/test_bulk_write_sources.py", "tests/runtime/test_native_memory.py", "tests/runtime/test_native_strings.py", "tests/runtime/test_native_lzr.py", "tests/runtime/test_iop_read_publication.py", "tests/ui/test_native_label_lifecycle.py", "tests/runtime/test_ee_hotload.py"]
     },
     {
       "id": "resources",

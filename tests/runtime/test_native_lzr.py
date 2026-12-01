@@ -107,7 +107,6 @@ def test_real_lzr_aot_cpu_ram_allocation_and_continuations(tmp_path):
     sources = {name: hooks.sha((ROOT / name).read_bytes()) for name in (
         'native/at1_native_lzr.hpp', 'native/at1_native_lzr.cpp',
         'native/at1_native_strings.hpp', 'native/at1_native_strings.cpp',
-        'native/at1_model_resource_hooks.hpp', 'native/at1_model_resource.hpp',
         'native/at1_model_sha256.hpp', 'native/at1_sha256.hpp',
         'native/at1_geometry.hpp',
         'upstream/runtime/runtime/include/at1_scene_source.hpp',

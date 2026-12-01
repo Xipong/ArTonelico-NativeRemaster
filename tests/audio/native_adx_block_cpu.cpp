@@ -10,10 +10,9 @@
 #include <vector>
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-bool g_watch_on=false; std::uint32_t g_watch_base=0,g_watch_end=0;
+
 unsigned polls=0,native_pairs=0;
 bool preempt(Cpu&){++polls;return true;}
-void watch_hit(unsigned,unsigned,const char*){throw std::runtime_error("unexpected watch");}
 std::uint8_t slow_ld8(unsigned){throw std::runtime_error("unexpected device byte");}
 std::uint16_t slow_ld16(unsigned){throw std::runtime_error("unexpected device halfword");}
 std::uint32_t slow_ld32(unsigned){throw std::runtime_error("unexpected device word");}
@@ -54,7 +53,7 @@ int main(int argc,char**argv) try {
  // Terminal marker takes the original branch without advancing seed/history.
  for(unsigned header:{0x8000u,0xffffu}){auto c=state();g_ram[input]=header>>8;g_ram[input+1]=header;c.r[3].d[0]=ld16(input);run(c);}
  auto refuse=[&](Cpu c){auto saved=c;std::memcpy(before.data(),g_ram,kRamSize);check(!pair(c));check(!std::memcmp(&saved,&c,sizeof c));check(!std::memcmp(before.data(),g_ram,kRamSize));};
- auto c=state();g_watch_on=true;refuse(c);g_watch_on=false;
+ auto c=state();
  for(unsigned r:{5u,14u,16u,17u,21u,22u}){auto d=c;d.r[r].sd[0]=32768;refuse(d);}
  for(unsigned r:{6u,18u})for(auto dest:{std::uint64_t(output+1),std::uint64_t(0x3bfe58),std::uint64_t(0xa736c8),std::uint64_t(kRamSize),std::uint64_t(0x70000000),std::uint64_t(output+(1ull<<32)),std::uint64_t(input)}){auto d=c;d.r[r].d[0]=dest;refuse(d);}
  {auto d=c;d.r[6].d[0]=seed;refuse(d);d=c;d.r[13].d[0]=kRamSize-16;refuse(d);d=c;d.r[3].d[0]^=1;refuse(d);d=c;d.budget=807;refuse(d);}

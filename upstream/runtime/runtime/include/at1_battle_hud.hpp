@@ -173,7 +173,7 @@ inline thread_local std::uint64_t burst_sequence;
 inline void begin_burst_fills(const Cpu &c) noexcept {
     using namespace detail;
     burst_fills={};
-    if (g_watch_on || !packets::enabled.load(std::memory_order_acquire) || burst_sequence==UINT64_MAX) return;
+    if (!packets::enabled.load(std::memory_order_acquire) || burst_sequence==UINT64_MAX) return;
     const auto display=::at1::window_ui::display();
     if (!::at1::ui_coordinates::valid(display) || display.drawable_width*3<=display.drawable_height*4) return;
     const auto sp=c.r[29].w[0], battle=c.r[23].w[0], context=c.r[22].w[0], owner=c.r[30].w[0];
@@ -189,7 +189,7 @@ inline void begin_burst_fills(const Cpu &c) noexcept {
 }
 namespace detail {
 inline bool current(const BurstFills &p,const Cpu &c) noexcept {
-    return p.cpu==&c && !g_watch_on && packets::enabled.load(std::memory_order_acquire) &&
+    return p.cpu==&c && packets::enabled.load(std::memory_order_acquire) &&
         p.frame==packets::source_frame() && p.epoch==packets::epoch.load(std::memory_order_acquire);
 }
 inline bool parent(const BurstFills &p,const Cpu &c) noexcept {

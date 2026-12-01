@@ -15,10 +15,9 @@
 
 namespace ps2 {
 alignas(64) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on{};std::uint32_t g_watch_base{},g_watch_end{};
+
 std::uint64_t frame_count(){return 14823;}
 [[noreturn]] void bad(const char *s){throw std::runtime_error(s);}
-void watch_hit(std::uint32_t,std::uint32_t,const char*){bad("watch");}
 #define LOAD(N,T) T slow_ld##N(std::uint32_t){bad("slow load");}
 #define STORE(N,T) void slow_st##N(std::uint32_t,T){bad("slow store");}
 LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)

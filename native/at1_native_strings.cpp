@@ -17,7 +17,7 @@ constexpr unsigned word_words[]{0xdca20000,0x00021827,0x0046102f,0x00431024,0x00
 constexpr unsigned vector_words[]{0x78a20000,0x70021ce9,0x70481248,0x70431489,0x70492489,0x70861ba9,0x00641825,0x5060fff8,0x24a50010};
 constexpr unsigned vector_cost = 9;
 unsigned skip_nonzero(Cpu &c,unsigned stride) {
-    if(g_watch_on || c.budget<7 || (stride!=1 && stride!=8 && stride!=16))return 0;
+    if(c.budget<7 || (stride!=1 && stride!=8 && stride!=16))return 0;
     const auto pointer=c.r[stride==1?4:5].d[0];
     if(!pointer || pointer>=kRamSize || (pointer&(stride-1)))return 0;
     if(stride==1 && !instructions(0x3d7178,byte_words,7))return 0;

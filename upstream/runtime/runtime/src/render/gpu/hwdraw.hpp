@@ -173,7 +173,6 @@ bool scene_world_uv_resolve(std::span<const std::shared_ptr<scene_source::WorldU
                            std::span<std::array<std::uint32_t,2>>);
 // Release the owner's meshes/materials at the actual location/resource unload.
 // In-flight source and sampled frames retain their immutable GPU allocations.
-void scene_world_retire(std::uint64_t lifetime);
 void scene_world_retire_range(std::uint32_t begin,std::uint32_t bytes);
 
 // Output clip in physical samples and the logical viewport that maps to them.

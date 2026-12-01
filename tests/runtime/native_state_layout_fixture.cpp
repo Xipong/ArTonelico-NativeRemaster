@@ -19,8 +19,6 @@ static void check(bool ok, const char *why) { if (!ok) throw std::runtime_error(
 namespace ps2 {
 Cpu g_cpu{};
 std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-bool g_watch_on=false; std::uint32_t g_watch_base{}, g_watch_end{};
-void watch_hit(std::uint32_t,std::uint32_t,const char*) { throw std::runtime_error("unexpected watch"); }
 std::uint8_t slow_ld8(std::uint32_t) { throw std::runtime_error("unexpected slow byte read"); }
 void slow_st8(std::uint32_t,std::uint8_t) { throw std::runtime_error("unexpected slow byte write"); }
 std::uint64_t slow_ld64(std::uint32_t) { throw std::runtime_error("unexpected slow doubleword read"); }

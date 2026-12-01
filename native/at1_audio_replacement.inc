@@ -75,7 +75,7 @@ ReplacementBinding *strict_adx_owner(const Cpu &c) {
     const auto seed=get(static_cast<std::uint32_t>(sp)+112);
     for(auto &b:replacement_bindings) {
         if(b.stage!=BindStage::Bound || seed!=b.j+52)continue;
-        if(g_watch_on || !ownership(b,false) || get(b.j+12)!=2 || get(b.j+20)!=2 ||
+        if(!ownership(b,false) || get(b.j+12)!=2 || get(b.j+20)!=2 ||
            !normal_stereo(b.d,b.looping))reject(b);
         return &b;
     }
@@ -117,14 +117,6 @@ void invalidate_replacement_bindings(){
 ReplacementStats replacement_stats(){return replacement_counters;}
 void replacement_observe(const Cpu &c,std::uint32_t pc) {
     if(!replacement_provider&&!original_cue_witness.enabled)return;
-    // Preserve original instrumented memory writes while a debugger watch is active.
-    if(g_watch_on){
-        const bool active=std::any_of(replacement_bindings.begin(),replacement_bindings.end(),
-            [](const auto &b){return b.stage!=BindStage::Empty;});
-        invalidate_replacement_bindings();
-        if(active&&original_cue_witness.require_native_adx)unsupported_selected_adx("selected native ADX cue cannot continue under a memory watch");
-        return;
-    }
     if(pc==0x3aa378) {
         const auto h=c.r[4].w[0];
         ReplacementBinding *slot=nullptr;

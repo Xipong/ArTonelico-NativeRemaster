@@ -68,7 +68,7 @@ std::uint8_t *vu_window(std::uint32_t address, bool write) {
     }
 }
 
-const std::uint8_t *source(std::uint32_t address,unsigned bytes=0) {
+const std::uint8_t *source(std::uint32_t address) {
     if (address & 0x80000000u) return g_spr+(address & (kScratchpadSize - 1));
     if (const std::uint8_t *vu = vu_window(address, false)) [[unlikely]] return vu;
     return g_ram + (address & (kRamSize - 16));
@@ -150,7 +150,6 @@ void spr_to_ram(Channel &c, std::uint32_t qwc) {
         const std::uint32_t at = wrap ? ring(c.madr + i * 16) : c.madr + i * 16;
         const auto *data=g_spr+((c.sadr + i * 16) & (kScratchpadSize - 1));
         std::memcpy(target(at),data,16);
-        watch_span(at, 16, "dma:spr_to_ram");
     }
     c.sadr = (c.sadr + qwc * 16) & (kScratchpadSize - 1);
 }
@@ -267,8 +266,7 @@ void run_chain(int ch) {
             g_mfifo_waiting = true;
             return;
         }
-        const auto tag_bytes=tte && (ch==0 || ch==1 || ch==9) ? 16u : 8u;
-        const std::uint8_t *tagp = source(c.tadr,tag_bytes);
+        const std::uint8_t *tagp = source(c.tadr);
         std::uint64_t tag;
         std::memcpy(&tag, tagp, 8);
         c.chcr = (c.chcr & 0xFFFFu) | (static_cast<std::uint32_t>(tag >> 16) << 16);
@@ -433,7 +431,6 @@ bool ipu_push(const std::uint8_t *qword) {
     Channel &c = g_ch[3];
     if (!(c.chcr & 0x100u) || !c.qwc) return false;
     std::memcpy(target(c.madr), qword, 16);
-    if (g_watch_on) watch_span(c.madr, 16, "dma:ipu_push");
     c.madr += 16;
     if (!--c.qwc) finish(3);
     return true;
@@ -448,7 +445,7 @@ std::size_t ipu_push_many(const std::uint8_t *qwords, std::size_t count) {
     while (done < count) {
         if (!(c.chcr & 0x100u) || !c.qwc) break;
         const std::size_t n = std::min<std::size_t>(count - done, c.qwc);
-        if (!g_watch_on && static_cast<std::uint64_t>(c.madr) + n * 16 <= kRamSize) {
+        if (static_cast<std::uint64_t>(c.madr) + n * 16 <= kRamSize) {
             copy_to_ram(c.madr & (kRamSize - 16),qwords+done*16,n*16);
             c.madr += static_cast<std::uint32_t>(n * 16);
             c.qwc -= static_cast<std::uint32_t>(n);

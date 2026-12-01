@@ -5,7 +5,7 @@
 #include <sstream>
 #include <iostream>
 #include <vector>
-namespace ps2 {bool g_watch_on=false;alignas(16) std::uint8_t g_ram[kRamSize]{};std::uint8_t g_spr[kScratchpadSize]{};}
+namespace ps2 {alignas(16) std::uint8_t g_ram[kRamSize]{};std::uint8_t g_spr[kScratchpadSize]{};}
 using namespace ps2;using namespace ps2::at1_native_music;
 void w(uint32_t p,uint32_t v){std::memcpy(g_ram+p,&v,4);}
 void start(Cpu&c,uint32_t h=0x1000){w(h+4,h+0x100);w(h+0x104,h+0x200);w(h+0x208,h+0x400);w(h+0x200+124,h+0x100);g_ram[h+1]=1;

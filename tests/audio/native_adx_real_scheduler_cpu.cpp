@@ -10,10 +10,9 @@
 #include <vector>
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-bool g_watch_on=false; std::uint32_t g_watch_base=0,g_watch_end=0;
+
 unsigned polls=0,mono_blocks=0,stereo_blocks=0;
 bool preempt(Cpu&){++polls;return true;}
-void watch_hit(unsigned,unsigned,const char*){throw std::runtime_error("unexpected watch");}
 std::uint8_t slow_ld8(unsigned){throw std::runtime_error("unexpected device byte");}
 std::uint16_t slow_ld16(unsigned){throw std::runtime_error("unexpected device halfword");}
 std::uint32_t slow_ld32(unsigned){throw std::runtime_error("unexpected device word");}

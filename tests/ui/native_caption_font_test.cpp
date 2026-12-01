@@ -12,9 +12,6 @@
 #include <vector>
 namespace ps2 {
 std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-bool g_watch_on = false;
-std::uint32_t g_watch_base{}, g_watch_end{};
-void watch_hit(std::uint32_t, std::uint32_t, const char *) { throw std::runtime_error("watch"); }
 std::uint8_t slow_ld8(std::uint32_t) { throw std::runtime_error("MMIO"); }
 std::uint16_t slow_ld16(std::uint32_t) { throw std::runtime_error("MMIO"); }
 std::uint32_t slow_ld32(std::uint32_t) { throw std::runtime_error("MMIO"); }
@@ -130,8 +127,7 @@ int main(int argc,char **argv) {
                     run(19,v); ++expected; check(original==expected && submitted==3,"foreign parent/source replaced");
                 }
                 run(13); ++expected;
-                ps2::g_watch_on=true; run(19); ps2::g_watch_on=false; ++expected;
-                check(original==expected && submitted==3,"unknown/watch caption ownership");
+                check(original==expected && submitted==3,"unknown caption ownership");
                 check(prepared>0 && ps2::at1_texture_labels::counters().prepared==prepared,"draw rerasterized immutable effects");
                 check(ps2::at1_texture_labels::counters().font_glyphs>=161,"embedded provider missing");
             } else check(!ps2::at1_texture_labels::state_requires_cold_boot() || mode=="overflow","corrupt cold state");

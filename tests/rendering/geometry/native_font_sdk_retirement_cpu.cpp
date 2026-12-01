@@ -26,8 +26,6 @@ std::vector<Event> events;
 
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on{};unsigned g_watch_base{},g_watch_end{};
-void watch_hit(unsigned,unsigned,const char*){throw std::runtime_error("retired entry wrote source memory");}
 bool preempt(Cpu&){++preemptions;return true;}
 #define LOAD(N,T) T slow_ld##N(unsigned){throw std::runtime_error("unexpected device read");}
 LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
@@ -129,7 +127,7 @@ void thread_case(unsigned count,unsigned flags,bool end_in_work,bool pauses,bool
 
 void reject_sdk_entries() {
     Cpu c=seed(true,0,0,false,false,false);const Cpu before=c;
-    g_watch_on=true;g_watch_base=0;g_watch_end=kRamSize;
+    const std::vector<std::uint8_t> ram(g_ram,g_ram+kRamSize);
     for(const auto &[owner,pc]:extracted::retired) {
         bool rejected{};
         try {owner(c,pc,0);}
@@ -139,8 +137,9 @@ void reject_sdk_entries() {
         check(rejected,"retired SDK entry executed");
         check(!std::memcmp(&c,&before,sizeof(c)),"retired SDK entry changed the CPU");
         check(events.empty() && background.empty(),"retired SDK entry dispatched work");
+        check(std::equal(ram.begin(),ram.end(),g_ram),"retired SDK entry changed RAM");
     }
-    g_watch_on=false;
+
 }
 }
 

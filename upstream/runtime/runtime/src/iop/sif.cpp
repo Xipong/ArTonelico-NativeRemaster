@@ -4,7 +4,6 @@
 #include "iop.hpp"
 #include "io.hpp"
 #include "kernel.hpp"
-#include "at1_bulk_write_epoch.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
@@ -493,9 +492,7 @@ void other_data(const std::uint8_t *packet) {
     std::memcpy(&dst, packet + 36, 4);
     std::memcpy(&size, packet + 40, 4);
     size = fit_copy("SIF other data", dst, src, size);
-    const at1_bulk_write_epoch::Write mutation(size != 0);
     copy_to_ram((dst & (kRamSize - 1)), iop::ram_ptr(src), size);
-    watch_span(dst, size, "sif:other_data");
     Rend r = make_rend(*reinterpret_cast<const Header *>(packet), record, paddr, rpc, receive, 0x8000000Cu);
     send(&r, sizeof r);
 }
@@ -765,7 +762,6 @@ void finish_request(iop::Cpu &c, iop::kernel::Thread &t) {
     if (call.recv && result && call.recv_size) {
         const std::uint32_t n = fit_copy("SIF RPC reply", call.recv, result, (std::uint64_t{call.recv_size} + 3u) & ~std::uint64_t{3});
         copy_to_ram((call.recv & (kRamSize - 1)), iop::ram_ptr(result), n);
-        watch_span(call.recv, n, "sif:rpc_finish");
     }
     reply_call(call);
 }
@@ -851,7 +847,6 @@ void install_iop_side() {
             }
             const std::uint32_t n = fit_copy("sceSifSetDma", dst, src, size);
             copy_to_ram((dst & (kRamSize - 1)), iop::ram_ptr(src), n);
-            watch_span(dst, n, "sif:iop_dma");
             if (attr & kSifDmaIntO) {
                 // The data is in EE memory now (as before); the EE's channel 5 interrupt follows in order behind the command packets
                 // already on their way, when the EE's channel runs (pump).
@@ -895,7 +890,6 @@ void install_iop_side() {
         if (extra) {
             const std::uint32_t n = fit_copy("sceSifSendCmd data", dst, src, extra);
             copy_to_ram((dst & (kRamSize - 1)), iop::ram_ptr(src), n);
-            watch_span(dst, n, "sif:send_cmd");
         }
         std::vector<std::uint8_t> bytes(size);
         std::memcpy(bytes.data(), iop::ram_ptr(packet), size);
@@ -947,7 +941,6 @@ void install_iop_side() {
                              words[0], words[1], words[2], words[3]);
             }
             copy_to_ram(ee_destination, iop::ram_ptr(send_ptr), send_size);
-            watch_span(destination, send_size, "sif:iop_rpc_send");
         }
         std::uint32_t record_id = 0;
         const std::uint32_t packet_addr = begin_iop_rpc_packet(client, !rmode && recv_size ? recv : 0, record_id);
@@ -1106,9 +1099,7 @@ void fileio_reply(std::uint32_t args, std::uint32_t command, const std::vector<s
     if (g_fileio_result) {
         const std::uint32_t header[4] = {ee_read<std::uint32_t>(args), command, ee_read<std::uint32_t>(args + 4), ee_read<std::uint32_t>(args + 8)};
         copy_to_ram((g_fileio_result & (kRamSize - 1)), header, 16);
-        watch_span(g_fileio_result, 16, "sif:fileio_hdr");
         copy_to_ram((g_fileio_result & (kRamSize - 1)) + 16, body.data(), body.size() * 4);
-        watch_span(g_fileio_result + 16, static_cast<std::uint32_t>(body.size() * 4), "sif:fileio_body");
     }
     const std::uint32_t packet[4] = {16, 0, 0x80000011u, 0};
     send(packet, 16);
@@ -1127,7 +1118,6 @@ int fileio_read_to_ee(int fd, std::uint32_t dst, std::uint32_t size) {
         n = iop::io::read(fd, buffer.data(), size);
         if (n > 0) copy_to_ram(at, buffer.data(), static_cast<std::size_t>(n));
     }
-    if (n > 0) watch_span(dst, static_cast<std::uint32_t>(n), "sif:file_read");
     return n;
 }
 
@@ -1139,7 +1129,6 @@ bool fileio_async(std::uint32_t method, std::uint32_t args, std::uint32_t, std::
     case 255:
         g_fileio_result = word(0);
         copy_to_ram(ret, g_loadfile_version, 4);
-        watch_span(ret, 4, "sif:loadfile_version");
         return true;
     case 0: {
         const std::int32_t fd = iop::io::open(text(20), word(12));
@@ -1301,7 +1290,6 @@ bool load_ee_elf(std::uint32_t args, std::uint32_t ret, std::uint32_t ret_size) 
         const auto first = std::min(n, kRamSize - at);
         copy_to_ram(at, answer, first);
         if (first < n) copy_to_ram(0, reinterpret_cast<const std::uint8_t *>(answer) + first, n - first);
-        watch_span(ret, n, "sif:loadfile_elf");
         return true;
     };
 
@@ -1359,7 +1347,6 @@ bool load_ee_elf(std::uint32_t args, std::uint32_t ret, std::uint32_t ret_size) 
     std::uint32_t bytes = 0;
     for (const Copy &c : copies) {
         copy_to_ram(c.to, file.data() + c.from, c.size);
-        watch_span(c.to, c.size, "sif:loadfile_elf");
         bytes += c.size;
     }
     answer[0] = u32(0x18);
@@ -1452,7 +1439,6 @@ void install_servers() {
         }
         if (method == 0xFF) {
             copy_to_ram(ret, g_loadfile_version, 4);
-        watch_span(ret, 4, "sif:loadfile_version");
             return true;
         }
         std::fprintf(stderr, "[loadfile] method %u\n", method);
@@ -1620,7 +1606,6 @@ void pump() {
     const std::uint32_t n = static_cast<std::uint32_t>(std::min<std::size_t>(packet.size(), kRamSize - at));
     if (n < packet.size()) iop::bad_span("SIF packet to EE", at, packet.size(), "cut at the end of EE memory");
     copy_to_ram(at, packet.data(), n);
-    watch_span(at, n, "sif:pump");
     g_processed = false;
     hw::dmac_raise(5);
 }

@@ -94,7 +94,7 @@ def test_private_loose_resources_actual_aot(tmp_path):
     exe = compile_consumer(tmp_path, ROOT/'native', generated)
 
     # Stage an independent expected file for each case so editing the install
-    # witness cannot change the expected bytes. Fallback uses original AOT LZR.
+    # witness cannot change the expected bytes. Packed resources use the native decoder.
     def prepare_case(package, logical):
         fp = tmp_path/Path(package['root_name']).name
         with rpk.open('rb') as stream:

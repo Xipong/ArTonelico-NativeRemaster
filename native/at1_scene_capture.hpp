@@ -240,7 +240,7 @@ inline bool parameters(const Parameters &in,scene_source::WorldDraw &draw) noexc
 
 inline bool prepare(Cpu &c) {
     pending={};
-    if(!frame_number || g_watch_on || enabled.load(std::memory_order_relaxed) ||
+    if(!frame_number || enabled.load(std::memory_order_relaxed) ||
        !at1_geometry::world_submit.load(std::memory_order_acquire) || c.r[30].w[0]!=context)return false;
     const auto sp=c.r[29].w[0],actor=c.r[20].w[0]-64u,part=c.r[19].w[0];
     if(!field_sprite_caller(sp) || !range(actor,kActorBytes) || part<0x100000u ||
@@ -303,13 +303,13 @@ inline bool prepare(Cpu &c) {
 // lives with its continuation in guest RAM, so a state saved in a yielding
 // texture upload or flush can restore the immutable source without host maps.
 inline void begin(const Cpu &c) {
-    if(!g_watch_on && !enabled.load(std::memory_order_relaxed) &&
+    if(!enabled.load(std::memory_order_relaxed) &&
        at1_geometry::world_submit.load(std::memory_order_acquire) && range(c.r[29].w[0]-352u,352))
         st64(c.r[29].w[0]-352u+216u,0);
 }
 inline bool active(const Cpu &c) noexcept {
     const auto stack=c.r[29].w[0];
-    return !g_watch_on && !enabled.load(std::memory_order_relaxed) && c.r[30].w[0]==context &&
+    return !enabled.load(std::memory_order_relaxed) && c.r[30].w[0]==context &&
         field_sprite_caller(stack) && load<std::uint64_t>(PS2_RAM+stack+216)==(pending_cookie|c.r[20].w[0]);
 }
 inline void restore(Cpu &c) {
@@ -383,7 +383,7 @@ inline std::uint64_t cookie(const Cpu &cpu,Shape shape) {
     return phase|(std::uint64_t(shape)<<30)|cpu.r[19].w[0];
 }
 inline bool prepare(Cpu &cpu,Shape shape) {
-    if(!frame_number || g_watch_on || !at1_geometry::world_submit.load(std::memory_order_acquire))return false;
+    if(!frame_number || !at1_geometry::world_submit.load(std::memory_order_acquire))return false;
     const auto actor=owner(cpu);
     if(!actor) return false;
     const auto sp=cpu.r[29].w[0],sprite=cpu.r[20].w[0],part=cpu.r[19].w[0],context=cpu.r[30].w[0];
@@ -442,7 +442,7 @@ inline bool submit(Cpu &cpu) {
     const auto emit=at1_geometry::world_submit.load(std::memory_order_acquire);
     const auto image=cpu.r[18].w[0];
     const auto descriptor=std::uint64_t(0xadeae0)+std::uint64_t(image)*320;
-    if(g_watch_on || !actor || !emit || !frame_number ||
+    if(!actor || !emit || !frame_number ||
        ordinal>=actor_scene::max_parts || descriptor>kRamSize-320u ||
        !range(context,kContextBytes) || !field_camera::span(part,28))return false;
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
@@ -512,7 +512,7 @@ inline void begin(const Cpu &c) {
     if(!enabled.load(std::memory_order_relaxed))return;
     if(active){++stats.interrupted;active=false;}
     ++stats.begun;
-    if(g_watch_on || !range(c.r[29].w[0]-16u,16) || !source_matches()) {++stats.rejected;return;}
+    if(!range(c.r[29].w[0]-16u,16) || !source_matches()) {++stats.rejected;return;}
     pending={};pending.transaction=stats.begun;
     pending.source_frame=frame_number?frame_number():0;
     pending_epoch=observation_epoch;
@@ -554,7 +554,7 @@ inline bool latest_pair(Pair &out) {
 inline void end(const Cpu &c) {
     if(!enabled.load(std::memory_order_relaxed)||!active)return;
     active=false;
-    if(g_watch_on || observation_epoch!=pending_epoch || c.r[29].w[0]!=pending_sp-16u ||
+    if(observation_epoch!=pending_epoch || c.r[29].w[0]!=pending_sp-16u ||
        load<std::uint32_t>(PS2_RAM+c.r[29].w[0]+8)!=pending_ra || !source_matches() ||
        (frame_number && frame_number()!=pending.source_frame)) {++stats.rejected;return;}
     pending.table_unchanged=true;pending.actor_positions_restored=true;

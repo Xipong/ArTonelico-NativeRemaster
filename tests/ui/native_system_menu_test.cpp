@@ -15,11 +15,9 @@
 
 namespace ps2 {
 std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-bool g_watch_on = false;
-std::uint32_t g_watch_base{}, g_watch_end{};
+
 bool allow_preemption = false;
 unsigned preemptions = 0;
-void watch_hit(std::uint32_t, std::uint32_t, const char *) { throw std::runtime_error("watch bypass"); }
 bool preempt(Cpu &) {
     if (!allow_preemption) throw std::runtime_error("unexpected reference preemption");
     ++preemptions;
@@ -209,7 +207,6 @@ int main(int argc, char **argv) {
         st16(owner + b.selected_offset, 6);
         c = fresh(); c.budget = int(b.instruction_budget) - 2; refusal(c, "no-selection low budget admitted");
         st16(owner + b.selected_offset, 5);
-        g_watch_on = true; refusal(fresh(), "memory watch bypassed"); g_watch_on = false;
         c = fresh(); ++c.r[31].d[0]; refusal(c, "unknown caller admitted");
         c = fresh(); ++c.r[28].d[0]; refusal(c, "unknown global pointer admitted");
         c = fresh(); --c.r[29].d[0]; refusal(c, "wrong owner lifetime admitted");

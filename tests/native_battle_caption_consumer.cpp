@@ -6,7 +6,7 @@
 #include <iostream>
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on=false;
+
 std::uint16_t slow_ld16(unsigned){throw std::runtime_error("unexpected caption source read16");}
 std::uint32_t slow_ld32(unsigned){throw std::runtime_error("unexpected caption source read32");}
 std::uint64_t slow_ld64(unsigned){throw std::runtime_error("unexpected caption source read64");}
@@ -158,7 +158,6 @@ int main(int argc,char**argv){
    rejected([&](auto &){++ps2::g_ram[sp+2272];});--ps2::g_ram[sp+2272];
    const auto table=command?0x49de30:0x49d970;
    rejected([&](auto &){++ps2::g_ram[table];});--ps2::g_ram[table];
-   rejected([&](auto &){ps2::g_watch_on=true;});ps2::g_watch_on=false;
    // The author has completed this command before the next CPU timeslice.
    auto completed=source_draw(widget,0);c.budget=-1;
    assert(draw_source(c,binding,completed) && completed.canvas);c.budget=100000;

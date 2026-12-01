@@ -1560,7 +1560,7 @@ void persistent_world_source_fixture(bool native_images=false) {
             gpu::image_state(saved_images);
             const auto saved_source=source;
             gpu::retire_images(source.image_source.object);
-            hw::scene_world_retire(source.lifetime);
+            hw::scene_world_retire_range(std::uint32_t(source.resource),1);
             for(unsigned prior=0;prior<held.size();++prior)
                 need(replayed(*held[prior])==expected[prior],
                      "retired World pose lost its original image, palette, raw Z or float Z");
@@ -1646,7 +1646,8 @@ void persistent_world_source_fixture(bool native_images=false) {
         endpoint_pixels[frame%endpoints.size()]=current;
     }
     hw::scene_motion_capture(false);
-    hw::scene_world_retire(source.lifetime);
+    hw::scene_world_retire_range(77,1);
+    hw::scene_world_retire_range(177,2);
     const auto old=replayed(*held);
     need(old[left]==first[left] && old[left+plane]==first[left+plane] &&
          old[left+2*plane]==first[left+2*plane] && old[right]==0,

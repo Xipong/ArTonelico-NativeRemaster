@@ -64,8 +64,6 @@ static void transfer(Cpu &c) {
 }
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize],g_spr[kScratchpadSize];
-bool g_watch_on;std::uint32_t g_watch_base,g_watch_end;
-void watch_hit(std::uint32_t,std::uint32_t,const char *) {std::abort();}
 bool preempt(Cpu &c) {c.budget=1'000'000;if(yield_requested){yield_requested=false;++yields;return true;}return false;}
 void dispatch(Cpu &,std::uint32_t,std::uint32_t) {throw std::runtime_error("unexpected dispatch");}
 std::uint8_t slow_ld8(std::uint32_t) {throw std::runtime_error("foreign byte read");}

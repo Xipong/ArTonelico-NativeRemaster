@@ -7,8 +7,6 @@
 #include <vector>
 namespace ps2 {
 std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on=false;std::uint32_t g_watch_base=0,g_watch_end=0;
-void watch_hit(unsigned,unsigned,const char*){throw std::runtime_error("unexpected watch");}
 std::uint8_t slow_ld8(unsigned){throw std::runtime_error("unexpected slow read");}
 void slow_ld128(unsigned,Reg128&){throw std::runtime_error("unexpected slow read");}
 void slow_st32(unsigned,std::uint32_t){throw std::runtime_error("unexpected slow write");}
@@ -67,9 +65,9 @@ int main(int argc,char **argv){try{
  // Disabled path changes no observation or game bytes.
  capture::configure(false);Cpu c{};c.r[29].w[0]=stack;c.r[31].w[0]=0xdead0000;capture::begin(c);check(capture::stats.begun==0);
  // Refuse watched RAM, unsupported pointers, duplicate identities and code drift.
- for(unsigned fault=0;fault<4;++fault){std::memcpy(g_ram,initial.data(),kRamSize);capture::configure(true,frame_number);
-  if(fault==0)g_watch_on=true;if(fault==1)store(g_ram+0xd11e20,0x70000000u);if(fault==2)store(g_ram+0xd11e24,actor);if(fault==3)g_ram[0x1b248c]^=1;
-  auto cpu=c;std::memcpy(expected.data(),g_ram,kRamSize);capture::begin(c);check(capture::stats.rejected==1);check(!std::memcmp(&c,&cpu,sizeof c));check(!std::memcmp(expected.data(),g_ram,kRamSize));g_watch_on=false;
+ for(unsigned fault=1;fault<4;++fault){std::memcpy(g_ram,initial.data(),kRamSize);capture::configure(true,frame_number);
+  if(fault==1)store(g_ram+0xd11e20,0x70000000u);if(fault==2)store(g_ram+0xd11e24,actor);if(fault==3)g_ram[0x1b248c]^=1;
+  auto cpu=c;std::memcpy(expected.data(),g_ram,kRamSize);capture::begin(c);check(capture::stats.rejected==1);check(!std::memcmp(&c,&cpu,sizeof c));check(!std::memcmp(expected.data(),g_ram,kRamSize));
  }
  std::memcpy(g_ram,initial.data(),kRamSize);capture::configure(true,frame_number);capture::begin(c);capture::begin(c);check(capture::stats.interrupted==1);
  c.r[29].w[0]-=16;store(g_ram+c.r[29].w[0]+8,0xdead0000u);++source_frame;capture::end(c);check(capture::stats.rejected==1);--source_frame;

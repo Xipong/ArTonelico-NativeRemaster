@@ -803,8 +803,7 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
                          const screen_source::Draw &draw, ui::Canvas &prepared) {
     if (seam != 0x118b58 && seam != 0x116690) return false;
     prepare_catalog(b);
-    if (!same(b) || (state.faces.empty() && !caption_font.raster) ||
-        g_watch_on) return false;
+    if (!same(b) || (state.faces.empty() && !caption_font.raster)) return false;
     prepare_battle_captions();
     const auto widget = c.r[21].w[0], context = c.r[23].w[0], sp = c.r[29].w[0];
     // The source material owner can already provide the translated texture.
@@ -932,7 +931,7 @@ bool draw_source(Cpu &c,const Binding &b,screen_source::Draw &draw) {
                                   os::env("PS2_AT1_NATIVE_BATTLE_STATS")=="1";
     if(!requested && !shared_titles(b))return false;
     const auto sp=c.r[29].d[0],context=c.r[16].d[0],sprite=c.r[17].d[0];
-    if(g_watch_on || sp>kRamSize-2440 || (sp&15) || !span(unsigned(sp),2440) ||
+    if(sp>kRamSize-2440 || (sp&15) || !span(unsigned(sp),2440) ||
        context!=c.r[23].d[0] || context>kRamSize-104 || (context&15) || !span(unsigned(context),104) ||
        sprite>kRamSize-20 || !span(unsigned(sprite),20) ||
        read<std::uint64_t>(unsigned(sp)+48)!=0x114a70 || read<std::uint64_t>(unsigned(sp)+80)!=0x118b90 ||

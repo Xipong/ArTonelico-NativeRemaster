@@ -27,8 +27,6 @@ HARNESS = r'''
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{};
 alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
-bool g_watch_on=false;std::uint32_t g_watch_base=0,g_watch_end=0;
-void watch_hit(std::uint32_t,std::uint32_t,const char*) {throw std::runtime_error("watch");}
 #define LOAD(N,T) T slow_ld##N(std::uint32_t) {throw std::runtime_error("IO load");}
 LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
 #define STORE(N,T) void slow_st##N(std::uint32_t,T) {throw std::runtime_error("IO store");}
@@ -175,10 +173,8 @@ int main(int argc,char **argv){try{
  return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
 '''
 
-
 def part(text, lo, hi):
     return text[text.index(f'L_{lo:08X}:'):text.index(f'L_{hi:08X}:')]
-
 
 def wrap(name, body, endpoint=''):
     labels=set(re.findall(r'^(L_[0-9A-F]+):',body+endpoint,re.M))
@@ -186,12 +182,10 @@ def wrap(name, body, endpoint=''):
     traps=''.join(f'{label}:throw std::runtime_error("unselected native edge {label}");\n' for label in sorted(missing))
     return f'void {name}(Cpu &c,unsigned entry,unsigned depth){{\n{body}{endpoint}throw std::runtime_error("removed native fallthrough {name}");\n{traps}}}\n'
 
-
 def native_writer(generated,elf,name):
     sys.path.insert(0,str(PROJECT/'tools'))
     import instrument_screen_primitive_units as native
     return native.instrument_unit(name,(Path(generated)/name).read_text(),Path(elf).read_bytes())
-
 
 class BattleTests(unittest.TestCase):
     @classmethod

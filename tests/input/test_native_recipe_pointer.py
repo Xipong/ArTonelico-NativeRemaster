@@ -29,8 +29,6 @@ HARNESS = r'''
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{};
 alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
-bool g_watch_on=false;std::uint32_t g_watch_base=0,g_watch_end=0;
-void watch_hit(std::uint32_t,std::uint32_t,const char*) {throw std::runtime_error("watch");}
 #define LOAD(N,T) T slow_ld##N(std::uint32_t) {throw std::runtime_error("unexpected IO load");}
 LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
 #define STORE(N,T) void slow_st##N(std::uint32_t,T) {throw std::runtime_error("unexpected IO store");}
@@ -194,17 +192,14 @@ int main(int argc,char **argv) {try {
 } catch(const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}}
 '''
 
-
 def part(text, lo, hi):
     return text[text.index(f'L_{lo:08X}:'):text.index(f'L_{hi:08X}:')]
-
 
 def wrap(name, body, endpoint=''):
     labels = set(re.findall(r'^(L_[0-9A-F]+):', body+endpoint, re.M))
     missing = set(re.findall(r'goto (L_[0-9A-F]+);', body))-labels
     traps = ''.join(f'{l}:throw std::runtime_error("unselected native edge {l}");\n' for l in sorted(missing))
     return f'void {name}(Cpu &c,unsigned entry,unsigned depth){{\n{body}{endpoint}{traps}}}\n'
-
 
 def dynamic(body, targets):
     # Replace the AOT unit-wide tail dispatcher by an exact, bounded equivalent.
@@ -214,7 +209,6 @@ def dynamic(body, targets):
     if n != 1:
         raise AssertionError('expected one original bounded indirect dispatch')
     return result
-
 
 class RecipeTests(unittest.TestCase):
     @classmethod
@@ -359,7 +353,6 @@ void unit_000F(Cpu &c,unsigned e,unsigned) {if(e!=124) throw std::runtime_error(
         if p.returncode:
             raise AssertionError(f'exit={p.returncode}\n{p.stdout}\n{p.stderr}')
         return p.stdout
-
 
 if __name__=='__main__':
     unittest.main(verbosity=2)

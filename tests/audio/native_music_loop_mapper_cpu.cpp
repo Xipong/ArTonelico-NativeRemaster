@@ -3,7 +3,7 @@
 #include <cassert>
 #include <algorithm>
 #include <iostream>
-namespace ps2 {bool g_watch_on=false;alignas(16) std::uint8_t g_ram[kRamSize]{};std::uint8_t g_spr[kScratchpadSize]{};}
+namespace ps2 {alignas(16) std::uint8_t g_ram[kRamSize]{};std::uint8_t g_spr[kScratchpadSize]{};}
 using namespace ps2::at1_native_music;
 LoopCapture header(){LoopCapture e{};e.generation=1;e.member=17;e.h=0x1000;e.t=0x2000;e.d=0x3000;e.j=0x4000;
  e.pc=0x3a1608;e.header_bytes=64;e.header_version=3;e.header_hash=42;

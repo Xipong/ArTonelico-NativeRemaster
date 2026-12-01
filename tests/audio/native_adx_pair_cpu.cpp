@@ -10,10 +10,9 @@
 #include <vector>
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-bool g_watch_on=false; std::uint32_t g_watch_base=0,g_watch_end=0;
+
 unsigned polls=0,native_pairs=0;
 bool preempt(Cpu&){++polls;return true;}
-void watch_hit(unsigned,unsigned,const char*){throw std::runtime_error("unexpected watch");}
 std::uint8_t slow_ld8(unsigned){throw std::runtime_error("unexpected device byte");}
 std::uint32_t slow_ld32(unsigned){throw std::runtime_error("unexpected device word");}
 void slow_st16(unsigned,std::uint16_t){throw std::runtime_error("unexpected device store");}
@@ -44,10 +43,10 @@ int main(int argc,char**argv) try {
  // register halves, both multiplier pipelines and all untouched guest RAM.
  for(unsigned byte=0;byte<256;++byte)for(unsigned mode=0;mode<5;++mode){auto c=state();g_ram[input]=byte;if(mode==0)c.r[15].d[0]=1;if(mode==1){c.r[15].d[0]=32768;for(unsigned r:{5,14,16,17})c.r[r].sd[0]=-32768;}if(mode==2){c.r[16].sd[0]=-3667;c.r[17].sd[0]=7334;}run(c,false);}
  for(int budget:{-100,-1,0,1,38,43,44,49,1000})for(unsigned pairs:{1u,2u,16u}){auto c=state();c.budget=budget;c.r[7].sd[0]=int(pairs*2)-2;for(unsigned i=0;i<16;++i)g_ram[input+i]=random();run(c,true);}
- // Transactional fallbacks, including self-modifying code/table, watchpoints,
+ // Transactional fallbacks, including self-modifying code/table,
  // noncanonical/misaligned/code destinations and coefficient/scale contracts.
  auto refuse=[&](Cpu c){auto saved=c;std::memcpy(before.data(),g_ram,kRamSize);check(!pair(c));check(!std::memcmp(&saved,&c,sizeof c));check(!std::memcmp(before.data(),g_ram,kRamSize));};
- auto c=state();g_watch_on=true;refuse(c);g_watch_on=false;
+ auto c=state();
  for(unsigned r:{5u,14u,16u,17u}){auto d=c;d.r[r].sd[0]=32768;refuse(d);}
  for(auto dest:{std::uint64_t(output+1),std::uint64_t(0x3bfeb8),std::uint64_t(0xa736c8),std::uint64_t(kRamSize-2),std::uint64_t(0x70000000),std::uint64_t(output+(1ull<<32))}){auto d=c;d.r[6].d[0]=dest;refuse(d);}
  for(unsigned r:{8u,9u,11u,25u}){auto d=c;++d.r[r].d[0];refuse(d);}

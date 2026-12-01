@@ -12,8 +12,7 @@
 
 namespace ps2 {
 std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-bool g_watch_on = false;
-std::uint32_t g_watch_base = 0, g_watch_end = 0;
+
 unsigned polls = 0, native_entries = 0, continue_polls = 0;
 struct Read {
     unsigned address, bytes;
@@ -134,17 +133,16 @@ int main(int argc, char **argv) { try {
     // The old accelerator refused these paths. They now complete in the same
     // native owner, preserving slow-read order and scheduler continuation.
     for (const auto base : {0x1a00000ull, 0x81a00000ull, 0x70000000ull, 0x101a00000ull})
-        for (bool watch : {false,true}) for (unsigned offset : {0u,1u,8u})
+        for (unsigned offset : {0u,1u,8u})
             for (unsigned length : {0u,17u,257u}) {
-                ++routed_cases; g_watch_on = watch;
+                ++routed_cases;
                 run(base+offset, length, -1, 2);
             }
-    g_watch_on = false;
 
     // Re-enter every serialized loop directly with deliberately noncanonical
     // register contents. The native owner must not assume an earlier prologue.
     for (const auto pc : {0x3d70dcu, 0x3d7158u, 0x3d7178u})
-        for (unsigned fault = 0; fault < 6; ++fault) for (auto budget : {-1,0,8,9,64}) {
+        for (unsigned fault = 0; fault < 5; ++fault) for (auto budget : {-1,0,8,9,64}) {
             ++cases; ++resumed_cases;
             constexpr unsigned pointer = 0x1a00000;
             std::fill_n(g_ram+pointer, 128, 0xff); g_ram[pointer+64] = 0;
@@ -161,12 +159,12 @@ int main(int argc, char **argv) { try {
             if (fault == 2) { original.r[0].d[1] = random(); original.r[8].d[0] ^= random(); }
             if (fault == 3) { original.r[6].d[0] ^= random(); original.r[9].d[1] ^= random(); }
             if (fault == 4) original.r[pointer_reg].d[0] += 1;
-            g_watch_on = fault == 5;
+
             Cpu native = original;
             compare_turn(original, native, 2);
         }
-    g_watch_on = false;
-    check(native_entries >= cases && resumed_cases == 90 && routed_cases == 72);
+
+    check(native_entries >= cases && resumed_cases == 75 && routed_cases == 36);
     std::cout << "{\"checks\":" << checks << ",\"cases\":" << cases
               << ",\"native_entries\":" << native_entries << ",\"routed_cases\":" << routed_cases
               << ",\"serialized_continuations_equal\":true,\"ordered_reads_equal\":true,\"game_launched\":false}\n";

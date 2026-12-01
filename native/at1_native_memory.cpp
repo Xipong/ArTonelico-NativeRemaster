@@ -6,7 +6,7 @@
 #include <cstring>
 namespace ps2::at1_native_memory {
 unsigned fill_blocks(Cpu &c) {
-    if(g_watch_on || c.budget<7)return 0;
+    if(c.budget<7)return 0;
     const auto pointer=c.r[7].d[0],remaining=c.r[6].d[0];
     // Keep code/low-memory destinations on the routed store path. The upper
     // boundary includes the pinned retail text/init/fini/VU-code sections.
@@ -41,7 +41,7 @@ bool fill_vector_loop(Cpu &c) {
         fill_blocks(c);
         // Both stores belong to this iteration. In particular the second
         // store precedes the budget charge and the branch's pointer advance;
-        // memory watches or a mapped destination can observe that ordering.
+        // a mapped destination can observe that ordering.
         st128(c.r[7].w[0] & ~15u, c.r[8]);
         c.r[6].sd[0] = static_cast<std::int32_t>(c.r[6].w[0] - 32u);
         c.r[7].sd[0] = static_cast<std::int32_t>(c.r[7].w[0] + 16u);

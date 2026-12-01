@@ -24,8 +24,6 @@ void callee(Cpu&,unsigned,unsigned,unsigned);
 }
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on{};unsigned g_watch_base{},g_watch_end{};
-void watch_hit(unsigned,unsigned,const char*) {throw std::runtime_error("native geometry wrote output transport");}
 std::uint64_t slow_ld64(unsigned) {throw std::runtime_error("unexpected geometry MMIO read");}
 std::uint32_t slow_ld32(unsigned a) {return slow_ld64(a);}
 std::uint16_t slow_ld16(unsigned a) {return slow_ld64(a);}
@@ -59,7 +57,7 @@ void run(Cpu &c,unsigned pc,bool native_execution) {
     else (native_execution?native000D:raw000D)(c,pc,0);
 }
 Cpu seed(unsigned owner,unsigned variation,bool native_execution) {
-    g_watch_on=false;native_mode=native_execution;calls.clear();draws.clear();materials.clear();
+    native_mode=native_execution;calls.clear();draws.clear();materials.clear();
     call_count=pause_call=0;accept=true;
     std::memset(PS2_RAM+display,0,0x4000);std::memset(PS2_RAM+packet,0xa5,0x1000);
     std::memset(PS2_RAM+descriptor,0,320);
@@ -83,7 +81,6 @@ Cpu seed(unsigned owner,unsigned variation,bool native_execution) {
     Cpu c{};for(unsigned i=1;i<32;++i){c.r[i].d[0]=0x1234567800000000ull+i;c.r[i].d[1]=0x8765432100000000ull+i;}
     c.r[4].d[0]=display;c.r[5].d[0]=record;c.r[29].d[0]=stack;c.r[31].d[0]=returned;c.budget=1000000;
     screen_source::submit.store(draw);screen_source::submit_material.store(material);
-    if(native_execution){g_watch_base=display;g_watch_end=display+64;g_watch_on=true;}
     return c;
 }
 screen_source::Draw reference() {
@@ -142,7 +139,7 @@ void geometry_case() {
     unsigned count{};
     for(auto owner:{0x135e0cu,0x135fccu,0x1361bcu,0x136290u})for(unsigned variation=0;variation<16;++variation) {
         auto old=seed(owner,variation,false);run(old,owner,false);const auto expected=reference();const auto saved=native_image_fixture::source_calls(calls);
-        auto next=seed(owner,variation,true);run(next,owner,true);g_watch_on=false;
+        auto next=seed(owner,variation,true);run(next,owner,true);
         compare(expected,variation);check(saved==calls,"native geometry changed resource order");preserved(old,next);++count;
     }
     std::printf("%u actual projected triangle/fan cases\n",count);
@@ -153,7 +150,7 @@ void resources_case() {
             st32(descriptor,resident?0x2800:~0u);st16(descriptor+16,palette?2:0);st32(descriptor+4,~0u);
             st16(descriptor+304,1);st16(descriptor+306,0);st64(descriptor+32,0x13ull<<20);return c;};
         auto old=prepare(false);run(old,owner,false);const auto expected=reference();const auto saved=native_image_fixture::source_calls(calls);
-        auto next=prepare(true);run(next,owner,true);g_watch_on=false;
+        auto next=prepare(true);run(next,owner,true);
         compare(expected,0);check(saved==calls && draws.size()==1,"source resource dependencies changed");
         check(draws[0].texture.image.object==descriptor,"source image was inferred from a sampler address");
         if(palette)check(draws[0].texture.palette.image.object==descriptor && draws[0].texture.palette.image.bank==1,
@@ -176,7 +173,7 @@ void suspend_case() {
         for(unsigned at=1;at<=saved_calls.size();++at) {
             auto c=seed(owner,0,true);st32(descriptor,~0u);st16(descriptor+16,2);st32(descriptor+4,~0u);pause_call=at;
             run(c,owner,true);check(c.pc==paused && draws.empty(),"source resource did not suspend before publication");
-            run(c,c.r[31].w[0],true);g_watch_on=false;
+            run(c,c.r[31].w[0],true);
             check(c.pc==returned && calls==saved_calls && draws.size()==saved_draws.size(),"source resource resume changed");
             for(unsigned i=0;i<draws[0].count;++i)check(same_vertex(draws[0].vertices[i],saved_draws[0].vertices[i]),"suspended geometry changed");
         }
@@ -187,7 +184,7 @@ void material_case() {
         auto old=seed(0,0,false);old.r[4].d[0]=object;old.r[5].d[0]=context;st64(object+680+56*context,value);
         run(old,0x154d84,false);const auto expected=ld64(packet+16),address=ld64(packet+24);
         auto next=seed(0,0,true);next.r[4].d[0]=object;next.r[5].d[0]=context;st64(object+680+56*context,value);
-        run(next,0x154d84,true);g_watch_on=false;
+        run(next,0x154d84,true);
         check(address==0x47+context && materials.size()==1 && draws.empty(),"source test material context changed");
         const auto &actual=materials[0].values.contexts[context];
         check(actual.fields==scene_source::WorldMaterialContext::test && actual.test_value==expected,"source alpha/depth policy changed");
@@ -195,7 +192,7 @@ void material_case() {
     }
     for(auto owner:{0x135d78u,0x135de8u}) {
         auto c=seed(0,0,true);st32(0x58ebb8,0x2345678);st32(0x58eba8,0xaabbccdd);
-        run(c,owner,true);g_watch_on=false;
+        run(c,owner,true);
         check(ld32(0x58eba8)==(owner==0x135d78?0x2345678u:0u),"source palette converter selection changed");
         check(c.pc==returned && materials.empty() && draws.empty(),"CPU selector published graphics work");
     }

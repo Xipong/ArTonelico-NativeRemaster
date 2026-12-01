@@ -22,9 +22,6 @@ namespace ps2 {
 std::uint64_t frame_count(){return 10;}
 std::uint64_t frames_run(){return 10;}
 std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-bool g_watch_on = false;
-std::uint32_t g_watch_base{}, g_watch_end{};
-void watch_hit(std::uint32_t, std::uint32_t, const char *) { throw std::runtime_error("watched access"); }
 bool allow_preemption = false;
 unsigned preemptions = 0;
 bool preempt(Cpu &) {
@@ -472,7 +469,7 @@ int main(int argc, char **argv) {
         check(control.r[2].sw[0] == 0 && ps2::ld32(0x017f0000) == 2, "native CR control witness drift");
         // Every reserve refusal is atomic over the full Cpu and all EE RAM.
         menu::host_publish(host_view());
-        for (unsigned kind = 0; kind < 5; ++kind) {
+        for (unsigned kind = 0; kind < 4; ++kind) {
             ps2::Cpu c{};
             c.r[29].sd[0] = 0x01800000; c.r[28].sd[0] = b.global_pointer;
             c.r[31].sd[0] = b.wrapper_caller;
@@ -480,13 +477,13 @@ int main(int argc, char **argv) {
             if (kind == 1) ++c.r[31].d[0];
             if (kind == 2) ++c.r[29].d[0];
             if (kind == 3) c.r[29].sd[0] = b.stack_floor;
-            if (kind == 4) ps2::g_watch_on = true;
+
             const auto before = c;
             const std::vector<std::uint8_t> ram(ps2::g_ram, ps2::g_ram + ps2::kRamSize);
             menu::reserve_page(c, b);
             check(!std::memcmp(&before, &c, sizeof c), "reserve refusal mutated Cpu");
             check(std::equal(ram.begin(), ram.end(), ps2::g_ram), "reserve refusal mutated RAM");
-            ps2::g_watch_on = false;
+
         }
         // A title call site alone never grants the additional PC page.
         for(unsigned offset:{16u,64u,80u,88u,104u,108u,512u,1112u,2452u,2454u,2458u,2464u,1428u,2484u,2488u,2528u}) {
@@ -658,5 +655,4 @@ int main(int argc, char **argv) {
                   << ",\"reserve_refusals\":21,\"title_options_lifecycle\":true,\"reset_cases\":1,\"actual_preemptions\":" << ps2::preemptions << "}\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }
-
 

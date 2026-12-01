@@ -53,6 +53,8 @@ inline unsigned next_section(unsigned section) {
     for(unsigned i=0,n=read<std::uint32_t>(section+4);i<n;++i)at=next_record(at);
     return at;
 }
+// Pure decode into the owning Part. This value has no independent RAM lease;
+// only the final prepared meshes are published as versioned GPU resources.
 inline std::shared_ptr<const scene_source::WorldGeometry> geometry(unsigned descriptor) {
     descriptor=physical(descriptor);
     const auto count=read<std::uint32_t>(descriptor+12);
@@ -61,28 +63,23 @@ inline std::shared_ptr<const scene_source::WorldGeometry> geometry(unsigned desc
     const auto bytes=16u+64u*count;
     if(read<std::uint32_t>(descriptor+4)!=16u*count)
         throw std::runtime_error("HiP planar geometry extent disagrees with its descriptor");
-    source(descriptor,bytes);
-    auto result=at1_geometry::world_resources.get_object<scene_source::WorldGeometry>(descriptor,bytes,
-        [=]{return source(descriptor,bytes);},
-        [=](scene_source::WorldGeometry &mesh,std::span<const std::uint8_t> input) {
-            std::uint32_t flags;std::memcpy(&flags,input.data()+8,4);
-            mesh.count=count;mesh.topology=scene_source::WorldTopology(flags&7u);
-            mesh.revision=at1_geometry::world_resources.next_revision();
-            mesh.vertices.resize(count);
-            for(unsigned i=0;i<count;++i) {
-                auto &vertex=mesh.vertices[i];
-                const auto position=input.data()+16+16*i;
-                std::memcpy(vertex.local.data(),position,16);
-                std::memcpy(vertex.normal.data(),position+16*count,16);
-                std::memcpy(vertex.uv.data(),position+32*count,8);
-                std::memcpy(&vertex.q,position+32*count+8,4);
-                std::memcpy(&vertex.uv_w,position+32*count+12,4);
-                std::memcpy(vertex.extra.data(),position+48*count,16);
-                vertex.rgba=0x80808080u;
-            }
-            return true;
-        });
-    if(!result)throw std::runtime_error("HiP authored vertex resource is invalid");
+    const auto input=source(descriptor,bytes);
+    auto result=std::make_shared<scene_source::WorldGeometry>();
+    auto &mesh=*result;
+    std::uint32_t flags;std::memcpy(&flags,input.data()+8,4);
+    mesh.count=count;mesh.topology=scene_source::WorldTopology(flags&7u);
+    mesh.vertices.resize(count);
+    for(unsigned i=0;i<count;++i) {
+        auto &vertex=mesh.vertices[i];
+        const auto position=input.data()+16+16*i;
+        std::memcpy(vertex.local.data(),position,16);
+        std::memcpy(vertex.normal.data(),position+16*count,16);
+        std::memcpy(vertex.uv.data(),position+32*count,8);
+        std::memcpy(&vertex.q,position+32*count+8,4);
+        std::memcpy(&vertex.uv_w,position+32*count+12,4);
+        std::memcpy(vertex.extra.data(),position+48*count,16);
+        vertex.rgba=0x80808080u;
+    }
     return result;
 }
 
@@ -244,7 +241,14 @@ struct Mesh {
     std::shared_ptr<const scene_source::WorldGeometry> source_geometry;
     std::shared_ptr<const UvWords> input;
 };
-struct Part {std::vector<Mesh> meshes;std::array<unsigned,4> coefficient_sources{};};
+struct Part {
+    std::vector<Mesh> meshes;
+    std::array<unsigned,4> coefficient_sources{};
+    // The part is the source allocation owner. Authored children retain only
+    // native values; the parent alone observes RAM and owns its source bytes.
+    std::vector<std::pair<unsigned,std::shared_ptr<const scene_source::WorldGeometry>>> authored;
+    std::uint64_t lifetime{};
+};
 inline unsigned render_attributes() {
     return graphics_boot_source::model_attributes();
 }
@@ -275,7 +279,13 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
     const auto bytes=next_record(part)-part;
     const auto result=at1_geometry::world_resources.get_object<Part>(part,bytes,
         [=]{return source(part,bytes);},
-        [=](Part &out,std::span<const std::uint8_t>,const std::shared_ptr<const Part> &previous) {
+        [=](Part &out,std::span<const std::uint8_t> input,const std::shared_ptr<const Part> &previous,
+            const auto &unchanged) {
+            out.lifetime=at1_geometry::world_resources.lifetime(part);
+            const auto owns=[&](unsigned at,std::uint64_t size) {
+                if(at<part || at-part>input.size() || size>input.size()-(at-part))
+                    throw std::runtime_error("HiP geometry escapes its part source");
+            };
             std::array<float,5> prefix{1,0,0,0,0};
             std::array<scene_source::Vector,2> guard_previous{};
             unsigned guard_count=0;
@@ -284,6 +294,9 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
             auto input_words=std::make_shared<UvWords>();
             auto section=advance(part,16);
             for(unsigned group=0,groups=read<std::uint32_t>(part+12);group<groups;++group) {
+                owns(section,48);
+                const auto section_geometry=first_mesh(section);
+                owns(section,section_geometry-section);
                 const auto coefficient_count=read<std::uint32_t>(section+28);
                 // Coefficient values and texture selectors are instance
                 // material data. Their animation must not prepare unchanged
@@ -295,13 +308,23 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                 const auto coefficients=coefficient_count ?
                     advance(section,16ull*(3ull+(read<std::uint32_t>(section+32)&0x7fffu))) : 0u;
                 if(coefficient_count>4)throw std::runtime_error("HiP section coefficients exceed source Common slots");
-                if(coefficients)source(coefficients,16u*coefficient_count);
+                if(coefficients)owns(coefficients,16u*coefficient_count);
                 for(unsigned i=0;i<coefficient_count;++i)out.coefficient_sources[i]=coefficients+16*i;
                 const auto first_section_mesh=out.meshes.size();
                 unsigned input=capacity,output=250;
-                auto descriptor=first_mesh(section);
+                auto descriptor=section_geometry;
                 for(unsigned m=0,meshes=read<std::uint32_t>(section+4);m<meshes;++m) {
-                    const auto authored=geometry(descriptor);
+                    owns(descriptor,16);
+                    owns(descriptor,16ull+64ull*read<std::uint32_t>(descriptor+12));
+                    std::shared_ptr<const scene_source::WorldGeometry> authored;
+                    if(previous) {
+                        const auto found=std::lower_bound(previous->authored.begin(),previous->authored.end(),descriptor,
+                            [](const auto &entry,unsigned address){return entry.first<address;});
+                        if(found!=previous->authored.end() && found->first==descriptor &&
+                           unchanged(descriptor-part,16+64*found->second->count))authored=found->second;
+                    }
+                    if(!authored)authored=geometry(descriptor);
+                    out.authored.emplace_back(descriptor,authored);
                     ranges.emplace_back(descriptor,16+64*authored->count);
                     const auto flags=read<std::uint32_t>(descriptor+8),kind=flags&7u;
                     constexpr unsigned grouping[]={4,4,3,3,4,4,1};
@@ -390,7 +413,7 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                             const auto prepare=at1_geometry::world_mesh_prepare.load(std::memory_order_acquire);
                             const scene_source::WorldMeshResource resource{
                                 (std::uint64_t(0x80000000u|item.batch)<<32)|descriptor,
-                                at1_geometry::world_resources.lifetime(descriptor),item.geometry};
+                                out.lifetime,item.geometry};
                             if(prepare && !prepare(resource))throw std::runtime_error("HiP resident mesh preparation failed");
                         }
                         item.source_geometry=std::move(source_lease);
@@ -857,8 +880,7 @@ inline void draw(Cpu &c,unsigned state) {
             scene_source::WorldDraw item;
             item.resource=(std::uint64_t(0x80000000u|mesh.batch)<<32)|mesh.address;
             item.instance=(std::uint64_t(record)<<32)|++instance;
-            const auto resource=mesh.geometry ? mesh.address : pointer(advance(pointer(state+56),4ull*unsigned(selected)));
-            item.lifetime=at1_geometry::world_resources.lifetime(resource);
+            item.lifetime=part->lifetime;
             item.frame=camera.sample;
             if(mesh.section_first)item.material=mesh_material(state,mesh);
             const auto primitive=(mesh.flags&7u)|mesh.attributes|common_attributes;
