@@ -757,6 +757,9 @@ void split_z16s_seed_fixture() {
     auto unknown=capture(1,{});
     const auto endpoint=capture(2,SeedDepthValue{517,true});
     const auto unused=capture(3,SeedDepthValue{109,false});
+    std::vector<Captured> future;
+    for (unsigned i=1;i<host_presentation::retained_source_capacity;++i)
+        future.push_back(capture(10+i,SeedDepthValue{std::uint16_t(200+i),true}));
     const auto before_overflow=seed_allocations;
     const auto overflow=capture(4,SeedDepthValue{63,true},true,false);
     need(!overflow.seed && seed_allocations==before_overflow,
@@ -765,6 +768,7 @@ void split_z16s_seed_fixture() {
     // This endpoint had no reader before the pool filled. Its first reader
     // still sees the original raw and independently copied float Z.
     replay(unused);
+    replay(future.back());
     unknown.seed.reset();
     auto pair=capture(5,SeedDepthValue{0,true});
 
