@@ -1,11 +1,11 @@
 # Ar tonelico native runtime
 
-This directory contains the runtime and recompilers used by **Ar tonelico Native Remaster**. The maintained game target is the single embedded native PC player; the generic disc-to-game GUI, browser player, and their build entrypoints have been retired.
+This directory contains the runtime and recompilers used by **Ar tonelico Native Remaster**. These are maintained first-party sources: edit the host, engine, runtime and recompilers here. The supported game target is the single embedded native PC player.
 
 - [Build the current native player](../../SOURCE-BUILD.md)
 - [Native pipeline and remaining engine boundaries](../../docs/build/native-only-pipeline.md)
 - [SOURCE and PLAYER packages](../../docs/build/portable-package.md)
-- [Player settings and controls](../../README-launcher.md)
+- [Player settings and controls](../../docs/player/README.md)
 
 The standalone `at1_engine`, translator, and runtime regression targets remain available for development. Building one of these targets does not produce a complete PLAYER. Use the root build instructions for the complete mandatory native profile.
 
@@ -13,4 +13,4 @@ The standalone `at1_engine`, translator, and runtime regression targets remain a
 
 The runtime was derived from [ps2-native-recomp](https://github.com/exoteric33/ps2-native-recomp), which builds on [ps2-web-recomp](https://github.com/snuri00/ps2-web-recomp) by Samir Nuri. Its [MIT license](LICENSE) and the repository [third-party notices](../../NOTICES.md) are retained.
 
-Documents under `docs/` describe the imported upstream revision and are historical references, not supported Ar tonelico build or launch procedures. The current project guides linked above take precedence.
+Current subsystem contracts and developer instructions live in the repository [documentation catalog](../../docs/README.md). Imported project history remains in Git; it is not a second set of build instructions.

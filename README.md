@@ -1,14 +1,21 @@
 # Ar tonelico Native Remaster
 
-Нативная Windows x64-сборка **Ar tonelico: Melody of Elemia** на основе японской retail-версии `SLPS-25604`.
-
-Текущая ветка поддерживает один профиль: **`ArTonelico.exe` со встроенным запуском, SDL2 и собственным WGPU-рендерером**. Все готовые native-преобразования включаются при каждой сборке. Настройки находятся в игровом окне: **Options → PC Settings** на титульном экране и **System → PC Settings** во время игры.
+Нативная Windows x64-версия **Ar tonelico: Melody of Elemia** на основе
+японской retail-версии `SLPS-25604`. Единственный игровой executable —
+**`ArTonelico.exe`**, со встроенной проверкой запуска, SDL2 и WGPU.
 
 ## Запуск
 
-Распакуйте целую папку PLAYER и откройте `ArTonelico.exe`. Рядом необходим полный каталог `game-data/`: `boot.elf`, `disc.at1layout` и перечисленные в индексе компоненты. ISO и `disc.at1pak` служат входами [одноразового импорта](docs/content/resources/component-data-format.md); при игре читаются установленные файлы.
+Распакуйте целую папку PLAYER и откройте `ArTonelico.exe`. Рядом нужен полный
+`game-data/`: `boot.elf`, `disc.at1layout` и перечисленные в индексе компоненты.
+ISO и `disc.at1pak` — входы [одноразового импорта](docs/content/resources/component-data-format.md).
+Во время игры читаются установленные файлы.
 
-По умолчанию выбран японский язык. `--language ru-opening` подключает установленные пакеты русского пролога и базового интерфейса. Это частичный перевод. HD-арт и музыкальный пак необязательны. Русские надписи DDS подключаются отдельно от HD-арта. В обычной установке ключ `--no-hd` использует исходный арт на один запуск, не отключая русские надписи и не переписывая настройки.
+Настройки находятся в **Options → PC Settings** на титульном экране и
+**System → PC Settings** в игре. Японский язык выбран по умолчанию;
+`--language ru-opening` включает установленную частичную русскую локализацию.
+HD-арт и музыкальный пак необязательны. Русские надписи подключаются отдельно
+от пользовательского HD-пака.
 
 ```powershell
 .\ArTonelico.exe
@@ -16,28 +23,48 @@
 .\ArTonelico.exe --profile desktop-qhd --render-percent 100
 ```
 
-[Руководство игрока](docs/player/README.md) описывает настройки, папки данных, необязательные пакеты и диагностику.
+[Руководство игрока](docs/player/README.md) · [Установка под Proton](docs/player/steam-deck.md)
 
-## Как устроен порт
+## Работа с репозиторием
 
-`ArTonelico.exe` исполняет статически перекомпилированную логику японской игры, нативные игровые операции и один WGPU-рендерер. EE и поддержанные VU-программы компилируются до запуска, а для оставшихся VU-программ используется интерпретатор. Компилятора во время игры нет. Частота показа не меняет темп симуляции. Поддержанные слои сцены и UI рисуются в разрешении окна; остальные используют GS-операции того же рендерера. [16:9](docs/rendering/widescreen/native-widescreen.md) расширяет геометрию там, где это поддерживает сцена, а не растягивает изображение.
+| Задача | Начальная точка |
+|---|---|
+| Найти владельца, адаптер и ближайший тест | [AGENTS.md](AGENTS.md), `python tools/locate.py QUERY` |
+| Понять текущие подсистемы | [Карта кода](docs/PROJECT_MAP.md) и [контракт исполнения](docs/build/native-only-pipeline.md) |
+| Собрать Windows PLAYER | [SOURCE-BUILD.md](SOURCE-BUILD.md) |
+| Проверить компонент, AOT или изображение | [Маршруты проверки](docs/testing/portable-validation.md) |
+| Подготовить SOURCE или PLAYER | [Упаковка](docs/build/portable-package.md) |
+| Изменить текст, HUD, арт или звук | [Каталог документации](docs/README.md) |
 
-Для работы с кодом начни с [AGENTS.md](AGENTS.md) и [карты владельцев](docs/PROJECT_MAP.md). Порядок обязательных преобразований задаёт `NATIVE_TRANSFORMS` в `tools/build_windows.py`. [Сборка Windows](SOURCE-BUILD.md) · [Упаковка SOURCE/PLAYER](docs/build/portable-package.md).
+## Архитектура
+
+Игровая логика исполняется подготовленными EE AOT-модулями и нативными
+операциями. VU0 сохраняет AOT и интерпретатор для вычислений игровой логики;
+HiP-геометрия и анимация используют постоянные ресурсы сцены и GPU-шейдеры.
+Компиляции EE/VU во время игры нет.
+
+Source adapters передают типизированные World/Screen draws, изображения,
+материалы и поверхности одному нативному WGPU renderer. Обычные World-материалы
+используют аппаратные blending/depth и GPU-generated indirect draw lists
+на поддерживающих их устройствах. Эффекты с реальным чтением destination
+сохраняют явные упорядоченные зависимости. Исходные и промежуточные кадры
+удерживают одни ресурсы; частота показа не меняет темп симуляции.
+[Графическое владение](docs/rendering/native-render-ownership.md) описывает
+границы и оставшийся исходный ABI.
 
 ## Исходники и данные
 
-`native/`, `tools/`, `tests/` и `upstream/runtime/` содержат код, инструменты и проверки. В полном Git checkout также есть небольшие игровые и локализационные ресурсы; их перечень приведён там в `game-data/README.md`. Полного каталога игровых компонентов, внешнего HD-пака и пользовательских сохранений в Git нет.
+`native/` содержит адаптеры игры и native HAL; `upstream/runtime/` —
+поддерживаемые runtime, host, engine и AOT-инструменты. Несмотря на имя
+каталога, это рабочие исходники проекта. `tools/`, `tests/` и `config/`
+содержат инструменты, проверки и канонические профили.
 
-Для работы без игры используйте [contributor SOURCE](docs/build/portable-package.md#contributor-source-без-игры), а не GitHub Source code (ZIP/tar.gz) и не полный Git checkout: в них остаются исторические игровые файлы. Contributor SOURCE содержит порт, инструменты, тесты и редактируемые исходники, но не retail ELF, сгенерированный игровой C++ и готовые игровые/переводные паки. Предыдущие релизы относятся к своим commit/tag; их результаты не являются проверкой этой ветки.
+Полный Git checkout включает небольшие игровые и локализационные ресурсы
+из [перечня game-data](game-data/README.md). Полного набора компонентов,
+внешнего HD-пака и пользовательских сохранений в Git нет. Для передачи
+исходников без игры используйте [contributor SOURCE](docs/build/portable-package.md#contributor-source-без-игры):
+он исключает retail ELF, generated game C++ и готовые игровые/переводные паки.
+GitHub Source code ZIP/tar.gz повторяет состав Git checkout.
 
-## Разработка и авторские материалы
-
-- [Карта проекта: владельцы кода, сборка и проверки](docs/PROJECT_MAP.md)
-- [Повторяемые проверки компонентов](docs/testing/portable-validation.md)
-- [Редактирование диалогов](localization/EDITABLE_DIALOGUE.md) и [раскладки HUD](docs/ui/ui-authoring.md)
-- [HD-арты](docs/content/textures/hd-art-authoring.md)
-- [Музыкальные паки](docs/audio/authoring/music-pack-source-authoring.md)
-- [Нативные заголовки](docs/localization/native-texture-labels.md) и [боевые подписи](docs/localization/native-battle-captions.md)
-- [Направление проекта](PROJECT_DIRECTION.md), [история изменений](CHANGELOG.md)
-
-Исторические отчёты сохраняют результаты своих ревизий. Актуальные команды сборки и поставки приведены в руководствах выше.
+[Направление проекта](PROJECT_DIRECTION.md) · [Условия релиза](docs/RELEASE_SCOPE.md) ·
+[Лицензии и происхождение](NOTICES.md)
