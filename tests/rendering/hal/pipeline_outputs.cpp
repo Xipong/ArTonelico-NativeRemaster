@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <span>
 
 extern "C" std::uint32_t at1HalAbiVersion();
 namespace {
@@ -99,6 +100,66 @@ std::array<Pixel,width*height> readback(At1HalEncoder encoder,At1HalTexture targ
     std::array<Pixel,width*height> pixels{};
     for(unsigned y=0;y<height;++y)std::memcpy(pixels.data()+y*width,data+y*pitch,width*4);
     at1HalBufferUnmap(read);at1HalBufferRelease(read);return pixels;
+}
+void whole_mip_chain(){
+    auto desc=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+    desc.size={9,5,1};
+    desc.mipLevelCount=3;
+    desc.format=At1HalTextureFormat_RGBA8Unorm;
+    desc.usage=At1HalTextureUsage_CopyDst|At1HalTextureUsage_CopySrc;
+    const auto target=at1HalDeviceCreateTexture(device,&desc);assert(target);
+
+    std::array<std::uint32_t,45> base{};
+    std::array<std::uint32_t,8> middle{};
+    std::array<std::uint32_t,2> small{};
+    const std::array<std::span<std::uint32_t>,3> spans{base,middle,small};
+    std::array<At1HalRgba8MipData,3> mips{};
+    for(unsigned level=0;level<mips.size();++level) {
+        const auto words=spans[level];
+        for(unsigned i=0;i<words.size();++i)words[i]=0xfe000000u|(level<<16)|(41u*i+3u);
+        mips[level]={words.data(),words.size()};
+    }
+    // A prior queued write ensures the chain also works at a nonzero arena offset.
+    auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=target;
+    const auto layout=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+    const At1HalExtent3D first{9,5,1};
+    std::array<std::uint32_t,45> wrong{};
+    at1HalQueueWriteTexture(queue,&src,wrong.data(),sizeof(wrong),&layout,&first);
+    assert(at1HalQueueWriteRgba8MipChain(queue,target,static_cast<std::uint32_t>(mips.size()),mips.data()));
+
+    const auto encoder=at1HalBeginEncoding(device,nullptr);assert(encoder);
+    constexpr std::size_t stride=2048, bytes=stride*3;
+    const auto read=buffer(bytes,At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst);
+    auto dst=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=read;
+    for(unsigned level=0;level<mips.size();++level) {
+        const At1HalExtent3D size{9u>>level,5u>>level,1};
+        src.mipLevel=level;
+        dst.layout={stride*level,pitch,size.height};
+        at1HalEncoderCopyTextureToBuffer(encoder,&src,&dst,&size);
+    }
+    const auto commands=at1HalEncoderFinish(encoder,nullptr);assert(commands);
+    at1HalEncoderRelease(encoder);
+    at1HalTextureRelease(target);
+    assert(at1HalSubmit(queue,1,&commands)!=0);
+    at1HalCommandBufferRelease(commands);
+    int mapped{};
+    auto callback=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;callback.userdata1=&mapped;
+    callback.callback=[](At1HalMapAsyncStatus s,At1HalStringView,void *out){
+        *static_cast<int *>(out)=s==At1HalMapAsyncStatus_Success?1:-1;
+    };
+    at1HalBufferMapAsync(read,At1HalMapMode_Read,0,bytes,callback);
+    while(!mapped)at1HalDevicePoll(device,true,nullptr);
+    assert(mapped==1);
+    const auto *pixels=static_cast<const std::uint8_t *>(at1HalBufferGetConstMappedRange(read,0,bytes));
+    assert(pixels);
+    for(unsigned level=0;level<mips.size();++level) {
+        const auto w=9u>>level,h=5u>>level;
+        for(unsigned y=0;y<h;++y)
+            assert(std::memcmp(pixels+stride*level+pitch*y,spans[level].data()+w*y,4*w)==0);
+    }
+    at1HalBufferUnmap(read);
+    at1HalBufferRelease(read);
+    std::puts("PASS queued full mip chain preserves each mip and write order");
 }
 At1HalBuffer vertices(){
     // firstVertex=3 skips deliberately degenerate vertices. No COPY_DST usage:
@@ -496,7 +557,7 @@ int main(int argc, char **argv){
     color_output(false);if(dual)color_output(true);else std::puts("SKIP dual-source blend: adapter lacks feature");
     stencil_output();blend_default();stencil_output(true);override_output();
     integer_mask_after_depth(false);integer_mask_after_depth(true);
-    discard_output(false);discard_output(true);aliased_attachments();unused_attachment_binding();
+    discard_output(false);discard_output(true);aliased_attachments();unused_attachment_binding();whole_mip_chain();
     at1HalDevicePoll(device,true,nullptr);assert(!errors);
     at1HalQueueRelease(queue);at1HalDeviceRelease(device);at1HalAdapterRelease(adapter);at1HalContextRelease(instance);
 }
