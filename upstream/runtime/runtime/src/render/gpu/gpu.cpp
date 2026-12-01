@@ -424,7 +424,6 @@ struct WindowLayer {
         At1HalBindGroup group=nullptr;
         At1HalBuffer surface=nullptr,draws=nullptr,atlas=nullptr;
         std::size_t draw_capacity{},atlas_capacity{};
-        mutable At1HalSubmissionIndex last_submit{};
         ~Payload() {
             if(group)at1HalBindGroupRelease(group);
             if(surface)at1HalBufferRelease(surface);
@@ -433,9 +432,63 @@ struct WindowLayer {
         }
     };
     std::shared_ptr<const Payload> gpu;
+
+    // The render owner records readers; the post owner may submit them.
+    // Only the real successful submission index can retire a recorded slot.
+    // HAL command lists retain the resources, not the C++ Payload wrapper.
+    class Pool {
+        struct Slot {
+            std::shared_ptr<Payload> payload;
+            At1HalSubmissionIndex last_submit{};
+            bool recorded{};
+        };
+        std::array<Slot,4> slots_{};
+        std::mutex mutex_;
+        static bool reusable(const Slot &slot,At1HalSubmissionIndex completed) {
+            return slot.payload && slot.payload.use_count()==1 && !slot.recorded &&
+                   slot.last_submit<=completed;
+        }
+    public:
+        std::shared_ptr<Payload> acquire(std::size_t draws,std::size_t atlas,At1HalSubmissionIndex completed) {
+            std::lock_guard lock(mutex_);
+            for(auto &slot:slots_)
+                if(reusable(slot,completed) && slot.payload->draw_capacity>=draws &&
+                   slot.payload->atlas_capacity>=atlas) return slot.payload;
+            return {};
+        }
+        void remember(const std::shared_ptr<Payload> &payload,At1HalSubmissionIndex completed) {
+            // Animated HUDs benefit from a small warm pool. Do not retain
+            // multi-megabyte transient atlases indefinitely (32 MiB total).
+            constexpr std::size_t limit=8u<<20;
+            if(payload->draw_capacity>limit || payload->atlas_capacity>limit-payload->draw_capacity) return;
+            std::lock_guard lock(mutex_);
+            for(auto &slot:slots_) if(!slot.payload) {slot={payload};return;}
+            for(auto &slot:slots_) if(reusable(slot,completed)) {slot={payload};return;}
+        }
+        bool exclusive(const std::shared_ptr<const Payload> &payload) {
+            std::lock_guard lock(mutex_);
+            for(const auto &slot:slots_) if(slot.payload.get()==payload.get())
+                return !slot.recorded && payload.use_count()==2;
+            return payload.use_count()==1;
+        }
+        void record(const Payload *payload) {
+            std::lock_guard lock(mutex_);
+            for(auto &slot:slots_) if(slot.payload.get()==payload) {slot.recorded=true;return;}
+        }
+        void submitted(At1HalSubmissionIndex fence) {
+            std::lock_guard lock(mutex_);
+            for(auto &slot:slots_) if(slot.recorded) {
+                slot.last_submit=fence;slot.recorded=false;
+            }
+        }
+        void clear() {
+            std::lock_guard lock(mutex_);
+            slots_={};
+        }
+    };
 };
 at1::window_ui::Pictures<WindowLayer> g_window_pictures;
-std::vector<std::shared_ptr<WindowLayer::Payload>> g_window_payload_pool;
+WindowLayer::Pool g_window_payload_pool;
 At1HalRenderPipeline g_window_pipeline=nullptr;
 At1HalTextureFormat g_window_format=At1HalTextureFormat_Undefined;
 At1HalBindGroupLayout g_window_layout=nullptr;
@@ -1216,6 +1269,7 @@ struct LiveSubmissions {
     std::atomic<std::uint64_t> waits{0}, partial_retirements{0};
 
     void bind_queue() {
+        g_window_payload_pool.clear();
         ++epoch;
         size=next=0;
         last=completed=seal_index=seal_frame=0;
@@ -1293,6 +1347,7 @@ struct LiveSubmissions {
             exit_failed_presentation();
         }
         last=fence;
+        g_window_payload_pool.submitted(fence);
         if (motion_seal) { seal_frame=motion_seal; seal_index=fence; seal_produced=host_presentation::Clock::now(); }
         fences[next] = fence;
         next = (next + 1) % max_limit;
@@ -3502,7 +3557,7 @@ WindowReceipts encode_window_ui(At1HalRenderPass pass,const WindowPicture &windo
         }
         if(previous_group!=layer.gpu->group)
             at1HalRenderPassSetBindGroup(pass,0,previous_group=layer.gpu->group,0,nullptr);
-        layer.gpu->last_submit=g_live_submissions.last+1;
+        g_window_payload_pool.record(layer.gpu.get());
         at1HalRenderPassDraw(pass,6,draws,0,*instances);
         return true;
     };
@@ -3543,13 +3598,8 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
             layer->packet=std::move(packet);layer->gpu=shown->gpu;
             return g_window_pictures.stage(std::move(layer)) || refuse("window-source-retired");
         }
-        const auto exclusive_payload=[&](const std::shared_ptr<const WindowLayer::Payload> &p) {
-            long expected=1;
-            for (const auto &slot : g_window_payload_pool) if (slot.get()==p.get()) { ++expected; break; }
-            return p.use_count()==expected;
-        };
         if(auto *pending=g_window_pictures.pending_hud(packet);
-           pending && exclusive_payload(pending->gpu) && draw_bytes<=pending->gpu->draw_capacity && atlas_bytes<=pending->gpu->atlas_capacity) {
+           pending && g_window_payload_pool.exclusive(pending->gpu) && draw_bytes<=pending->gpu->draw_capacity && atlas_bytes<=pending->gpu->atlas_capacity) {
             // The previous payload is a byte/field-identical prefix of this
             // same unpresented frame. Its unused suffix has no GPU readers.
             const auto draws=pending->packet.draws.size(),pixels=pending->packet.atlas.size();
@@ -3563,19 +3613,16 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
             pending->packet=std::move(packet);return true;
         }
         auto layer=std::make_shared<WindowLayer>();layer->packet=std::move(packet);
-        g_live_submissions.collect();
-        std::shared_ptr<WindowLayer::Payload> payload;
-        for (auto &candidate : g_window_payload_pool) {
-            if (candidate.use_count()==1 && candidate->last_submit<=g_live_submissions.completed &&
-                candidate->draw_capacity>=draw_bytes && candidate->atlas_capacity>=atlas_bytes) {
-                payload=candidate;
-                break;
-            }
-        }
+        const bool pooled=canvas.layer==at1::window_ui::Layer::hud;
+        // Read HAL's completed prefix directly. Staging may overlap a post
+        // handoff and must not mutate the LiveSubmissions owner's counters.
+        const auto completed=pooled ? at1HalDeviceGetCompletedSubmissionIndex(g_device) : 0;
+        auto payload=pooled ? g_window_payload_pool.acquire(draw_bytes,atlas_bytes,completed) : nullptr;
         if (!payload) {
             payload=std::make_shared<WindowLayer::Payload>();
             auto &gpu=*payload;
             const auto capacity=[&](std::size_t bytes,std::size_t floor) {
+                if(!pooled)return bytes;
                 // Window UI validity bounds both requested sizes well below
                 // size_t max. Round up for amortized growth, but never past WGPU.
                 return std::size_t(std::min<std::uint64_t>(std::bit_ceil(std::max(bytes,floor)),limit));
@@ -3595,16 +3642,7 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
             At1HalBindGroupDescriptor desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;desc.layout=g_window_layout;desc.entryCount=3;desc.entries=entries;
             gpu.group=at1HalDeviceCreateBindGroup(g_device,&desc);
             if(!gpu.group)return refuse("window-group-allocation");
-            if (g_window_payload_pool.size()<4) {
-                g_window_payload_pool.push_back(payload);
-            } else {
-                for (auto &slot : g_window_payload_pool) {
-                    if (slot.use_count()==1 && slot->last_submit<=g_live_submissions.completed) {
-                        slot=payload;
-                        break;
-                    }
-                }
-            }
+            if(pooled)g_window_payload_pool.remember(payload,completed);
         }
         auto &gpu=*payload;
         const float surface[]{float(current.drawable_width),float(current.drawable_height),float(canvas.space.width),float(canvas.space.height)};
@@ -5159,6 +5197,7 @@ void reset_presentation() {
     g_picture = {};
     retire_scene_texture();
     g_window_pictures.reset();
+    g_window_payload_pool.clear();
     g_hud_builder.reset();
     if (g_pc_scene) hw::scene_reset();
     post::g_blit_pending = false;

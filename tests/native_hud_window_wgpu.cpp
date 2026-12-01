@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iterator>
+#include <mutex>
 
 namespace connected_window {
 using Mode=ps2::renderer::gpu::Mode;
@@ -25,6 +26,7 @@ const char *kWindowUiShader=nullptr;
 struct {bool on{};} g_overlay;
 #include "hud_window_types.inc"
 at1::window_ui::Pictures<WindowLayer> g_window_pictures;
+WindowLayer::Pool g_window_payload_pool;
 At1HalRenderPipeline g_window_pipeline=nullptr;
 At1HalBindGroupLayout g_window_layout=nullptr;
 #include "hud_window_functions.inc"
@@ -202,7 +204,9 @@ std::uint64_t hud_window_render(std::uint64_t frame,int x,int y,int w,int h,
         auto commands=own<at1HalCommandBufferRelease>(at1HalEncoderFinish(encoder.get(),nullptr));
         fixture::check(bool(commands),"finish HUD frame");
         auto recorded=commands.get();
-        at1HalSubmit(g_queue,1,&recorded);
+        const auto fence=at1HalSubmit(g_queue,1,&recorded);
+        fixture::check(fence!=0,"submit HUD frame");
+        g_window_payload_pool.submitted(fence);
         auto mapped=At1HalMapAsyncStatus_Force32;
         auto callback=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
         callback.userdata1=&mapped;
@@ -222,6 +226,7 @@ std::uint64_t hud_window_render(std::uint64_t frame,int x,int y,int w,int h,
 void hud_window_end() {
     boundary::native_submit=nullptr;
     connected_window::g_window_pictures.reset();
+    connected_window::g_window_payload_pool.clear();
     if(connected_window::g_window_pipeline)at1HalRenderPipelineRelease(connected_window::g_window_pipeline);
     if(connected_window::g_window_layout)at1HalBindGroupLayoutRelease(connected_window::g_window_layout);
     connected_window::g_window_pipeline=nullptr;connected_window::g_window_layout=nullptr;
