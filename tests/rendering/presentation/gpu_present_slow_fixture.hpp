@@ -69,7 +69,7 @@ private:
     unsigned x_,lifetime_,work_;
 };
 std::optional<hw::SceneMotionFrame> scene_seal;
-std::uint64_t held_transport{},held_transport_last{};
+std::uint64_t held_transport{},held_transport_last{},no_motion_source{};
 bool stage_scene(std::uint64_t source) {
     if (!slow_fixture) return false;
     const auto last_held=held_transport_last ? held_transport_last : held_transport;
@@ -89,12 +89,15 @@ bool stage_scene(std::uint64_t source) {
     const auto layout=ps2::renderer::authored_scene::layout.load();
     const auto target=scene::HeldSceneTarget::retain({layout,127,73},source,color,depth,999);
     check(bool(target),"could not seal exact color and depth");
-    scene_seal=hw::SceneMotionFrame{source,layout,scene_lifetime,target,{},{},std::make_shared<Quad>(scene_x,scene_lifetime)};
-    if (last_held && source==last_held+1) scene_seal->held_world_source=last_held;
+    const bool has_pose=source!=no_motion_source;
+    if (has_pose) {
+        scene_seal=hw::SceneMotionFrame{source,layout,scene_lifetime,target,{},{},std::make_shared<Quad>(scene_x,scene_lifetime)};
+        if (last_held && source==last_held+1) scene_seal->held_world_source=last_held;
+    }
     retire_scene_texture();
     g_scene_texture.texture.color=color;
     g_scene_texture.texture.generation=source;
-    g_scene_texture.texture.motion_candidate=source;
+    g_scene_texture.texture.motion_candidate=has_pose ? source : 0;
     g_scene_texture.group=reinterpret_cast<At1HalBindGroup>(81);
     g_picture.texture_scene=true;
     return true;
@@ -127,6 +130,46 @@ constexpr unsigned SDL_WINDOW_MINIMIZED=1, SDL_WINDOW_HIDDEN=2;
 unsigned SDL_GetWindowFlags(bool) { return 0; }
 namespace ps2 { std::uint32_t picture_frame() { return std::uint32_t(fake::latest_ee_frame); } }
 #include "gpu_present_window.hpp"
+
+void verify_uncaptured_source(const ps2::renderer::gpu::DisplaySource &src) {
+    using namespace std::chrono;
+    using namespace ps2::renderer::gpu;
+    using fake::check;
+    namespace hp=host_presentation;
+    constexpr std::uint64_t first=100;
+    constexpr auto origin=10s;
+    constexpr auto period=16'666'666ns;
+    hp::set_interpolation_hz(240);
+    hp::boundary.configure(240);
+    auto &edge=hp::source_edge;
+    edge.configure_motion(240,3);
+    const auto epoch=edge.motion_epoch();
+    g_live_submissions.bind_queue();
+    at1::window_ui::publish_display({1280,720,1280,720,1});
+    set_scheduled_presentation(true);
+    set_scheduled_surface_visible(true);
+    fake::slow_fixture=true;
+    fake::no_motion_source=first+1;
+
+    for (unsigned i=0;i<3;++i) {
+        const auto token=first+i;
+        fake::time_ns=duration_cast<nanoseconds>(origin+i*period).count();
+        edge.time_motion_source(epoch,token,PresentationClock::now(),period);
+        fake::scene_x=20*i;
+        check(present(src,published_frame(token,(i*period).count())),"native source rejected");
+        post::drain();
+        service_gpu_presentation(false);
+        check(fake::events().empty(),"first source deadline was bypassed");
+    }
+    for (unsigned i=0;i<3;++i) {
+        fake::time_ns=duration_cast<nanoseconds>(origin+(3+i)*period).count();
+        service_gpu_presentation(false);
+        post::drain();
+        fake::expect_ack(i+1,first+i,true);
+    }
+    check(fake::midpoint_draws==0,"uncertified source invented a pose");
+    std::puts("uncaptured world source: three paced original ACKs PASS");
+}
 
 void verify_slow_schedule(const ps2::renderer::gpu::DisplaySource &src, std::string_view overlap) {
     using namespace std::chrono;

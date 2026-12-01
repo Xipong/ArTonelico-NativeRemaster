@@ -3371,7 +3371,8 @@ int run_window(const std::function<int()> &emulate) {
     // Unpaced, device-clock and exact diagnostic paths never defer a source.
     const bool align_source_clock = g_scheduled_gpu && !drain_diagnostic_sources && !no_limit() && !audio_paced();
     const bool motion_session = align_source_clock && ps2::os::env("PS2_SCENE_CAPTURE").empty();
-    [[maybe_unused]] const unsigned motion_playout_ticks = ps2::os::env("AT1_MOTION_TWO_TICKS_QA")=="1" ? 2 : 3;
+    [[maybe_unused]] const unsigned motion_playout_ticks = ps2::os::env("AT1_MOTION_TWO_TICKS_QA")=="1"
+        ? 2 : host_presentation::max_motion_playout_ticks;
 #ifdef _WIN32
     const bool prepare_source_early = align_source_clock;
 #else

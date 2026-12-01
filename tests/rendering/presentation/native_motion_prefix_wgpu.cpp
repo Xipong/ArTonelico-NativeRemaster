@@ -883,10 +883,6 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
         std::cout<<"recycled motion history covered "<<4*plane_bytes
                  <<" logical bytes; all old and independently sealed RGBA/raw/float Z pixels exact\n";
     }
-    if (recycled_motion_only) {
-        hw::scene_motion_capture(false);
-        return;
-    }
     {
         auto a=live::make_gen(64,8,64,8), b=live::make_gen(64,8,64,8), c=live::make_gen(64,8,64,8);
         auto enc=at1HalBeginEncoding(g_device,nullptr);
@@ -912,14 +908,19 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
         submit(enc);
         left.reset();
         enc=at1HalBeginEncoding(g_device,nullptr);
-        std::optional fourth=capture(enc,*a,20,53);
+        // Fill the transport lookahead alongside the two visible endpoints.
+        std::vector<SceneMotionFrame> queued;
+        unsigned next=20;
+        for (unsigned i=3;i<host_presentation::retained_source_capacity+2;++i)
+            queued.push_back(capture(enc,*a,next++,53));
+        std::optional pending=capture(enc,*a,next++,53);
 
-        fourth.reset();
+        pending.reset();
         // This capture has not reached scene_submitted: even without a CPU
-        // lease its encoder may still need this storage. All slots are busy.
-        const auto refused=begin_prefix(enc,*a,21,53,false);
+        // lease its encoder may still need this storage.
+        const auto refused=begin_prefix(enc,*a,next,53,false);
         live::seal_motion(enc,refused);
-        need(!hw::take_scene_motion(21,53),"pending and leased seeds refuse another capture");
+        need(!hw::take_scene_motion(next++,53),"pending and leased seeds refuse another capture");
         submit(enc);
         std::array<unsigned,64*8*3> pixels{};
         need(read_replay_buffer(read,sizeof pixels,pixels.data()),"read exact old prefix");
@@ -927,9 +928,15 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
              "old RGBA, integer Z and float Z remain exact across reuse");
         at1HalBufferRelease(read);
         third.reset();
+        queued.clear();
         enc=at1HalBeginEncoding(g_device,nullptr);
-        capture(enc,*c,22,54);
+        capture(enc,*c,next,54);
         submit(enc);
+    }
+
+    if (recycled_motion_only) {
+        hw::scene_motion_capture(false);
+        return;
     }
 
     std::array<std::unique_ptr<live::Gen>,3> banks;

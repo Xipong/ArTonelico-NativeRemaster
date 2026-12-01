@@ -119,7 +119,7 @@ struct RetainedPicture {
     std::uint32_t blit[8] = {};
     WindowPicture window;
 } g_picture;
-constexpr std::size_t delayed_source_capacity=4;
+constexpr auto delayed_source_capacity=host_presentation::retained_source_capacity;
 bool g_scheduled_presentation = false;
 bool g_scheduled_window_visible = false;
 bool g_scheduled_surface_visible = false;
@@ -4765,18 +4765,20 @@ bool present(const DisplaySource &src, scene_source::Frame publication, int aspe
     const bool same_picture = g_scheduled_presentation && g_picture.available && source && g_picture.pointer_source == source;
     const auto prior_picture=g_picture.frame;
     const auto prior_timeline=native_pointer_source_timeline(g_picture.pointer_source);
+    const auto prior_motion_deadline=g_picture.motion_deadline;
+    const auto prior_aspect=g_picture.aspect;
+    const bool continuous=prior_picture && frame>prior_picture && frame-prior_picture==1 && source_epoch==prior_timeline;
+    const bool motion_cut=src.movie_observed && motion::enabled();
     const auto prior_scene_color=g_scene_texture.texture.color;
     const auto prior_scene_generation=g_scene_texture.texture.generation;
     if (!same_picture) {
         // The scheduled queue barrier normally completes a requested capture
         // first. Direct/non-scheduled callers may still supersede a source.
         g_present_capture.discard(g_picture.capture_frame, "source replaced before capture");
-        // Only the exact certified native texture can be held across source
-        // ingestion. No second queue of mutable GS scratch, or delayed ACK.
-        const bool continuous=g_picture.frame && frame>g_picture.frame && frame-g_picture.frame==1 &&
-            source_epoch==prior_timeline;
-        if (!continuous) retire_delayed_sources("retire-cut");
-        const bool motion_pending=g_picture.motion_deadline!=PresentationClock::time_point{} && motion::enabled() &&
+        // The FIFO owns only immutable color leases. Movie scanout and a
+        // changed source epoch cut the existing presentation interval.
+        if (!continuous || motion_cut) retire_delayed_sources("retire-cut");
+        const bool motion_pending=!motion_cut && g_picture.motion_deadline!=PresentationClock::time_point{} && motion::enabled() &&
             host_presentation::source_edge.motion_deadline(g_picture.frame)==g_picture.motion_deadline;
         if (continuous && g_scene_texture.group && g_pending_present_source.load() &&
             (motion_pending || clocked_original(g_picture))) {
@@ -4871,25 +4873,33 @@ bool present(const DisplaySource &src, scene_source::Frame publication, int aspe
         g_picture.source_viewport_matches && !g_present_capture.armed() && !g_overlay.on) {
         g_picture.original_timing=host_presentation::source_edge.original_timing(frame);
     }
+    const auto motion_deadline=motion::enabled() ? host_presentation::source_edge.motion_deadline(frame)
+                                                : PresentationClock::time_point{};
     if (!same_picture && frame && g_picture.texture_scene && !src.movie_observed &&
-        g_picture.motion_timeline.time_ns>=0 && g_picture.source_viewport_matches && motion::enabled() &&
-        host_presentation::source_edge.motion_deadline(frame)!=PresentationClock::time_point{} &&
+        g_picture.motion_timeline.time_ns>=0 && g_picture.source_viewport_matches &&
+        motion_deadline!=PresentationClock::time_point{} &&
         motion_window_endpoint(g_picture,at1::window_ui::display())) {
         // The renderer proves only the scene below the window HUD. The
         // window owner separately admits the sample-held layer per pair.
         ++motion::offered;
         if (g_scene_texture.texture.motion_candidate==frame) {
-            g_picture.motion_deadline=host_presentation::source_edge.motion_deadline(frame);
+            g_picture.motion_deadline=motion_deadline;
             motion::request=frame;
             motion::layout=ps2::renderer::authored_scene::layout.load(std::memory_order_acquire);
         } else {
             ++motion::no_candidate;
-            if (prior_picture && frame>prior_picture && frame-prior_picture==1 && prior_timeline==g_picture.motion_timeline.epoch &&
-                prior_scene_color && prior_scene_color==g_scene_texture.texture.color &&
+            if (continuous && prior_scene_color && prior_scene_color==g_scene_texture.texture.color &&
                 prior_scene_generation==g_scene_texture.texture.generation) {
-                g_picture.motion_deadline=host_presentation::source_edge.motion_deadline(frame);
+                g_picture.motion_deadline=motion_deadline;
                 g_picture.held_world_of=prior_picture;
                 g_picture.held_world_color=prior_scene_color;
+            } else if (continuous && prior_aspect==g_picture.aspect &&
+                       prior_motion_deadline!=PresentationClock::time_point{} &&
+                       prior_motion_deadline==host_presentation::source_edge.motion_deadline(prior_picture)) {
+                // A failed prefix capture still has exact new color. Keep its
+                // original in the same playout FIFO as the previous frame.
+                // Only an actual seal or held-world proof may offer a pose.
+                g_picture.motion_deadline=motion_deadline;
             }
         }
     }

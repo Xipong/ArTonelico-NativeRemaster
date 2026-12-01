@@ -1677,9 +1677,17 @@ struct OrderedSceneFrame final : ::at1::wgpu_scene::MotionScene {
         ~Seed() {
             for (auto t:{color,depth,exact}) if(t) at1HalTextureRelease(t);
         }
+        struct PlanePlan {
+            std::optional<SeedDepthValue> known;
+            bool derive{};
+            bool exact() const { return !known && !derive; }
+            bool depth() const { return !known || !known->float_known; }
+            unsigned pixel_bytes() const { return 4*(1u+exact()+depth()); }
+        };
+        unsigned pixel_bytes() const { return 4*(bool(color)+bool(exact)+bool(depth)); }
         // The caller owns a fresh or uniquely reusable slot. Stage allocations
         // before changing its kind so a refused capture leaves it reusable.
-        bool prepare(At1HalDevice device,At1HalExtent3D extent,std::optional<SeedDepthValue> known,bool derive=false) {
+        bool prepare(At1HalDevice device,At1HalExtent3D extent,PlanePlan plan) {
             using Texture=std::unique_ptr<std::remove_pointer_t<At1HalTexture>,decltype(&at1HalTextureRelease)>;
             auto desc=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
             desc.size=extent;
@@ -1688,7 +1696,7 @@ struct OrderedSceneFrame final : ::at1::wgpu_scene::MotionScene {
                 desc.format=format;
                 return Texture{missing ? at1HalDeviceCreateTexture(device,&desc) : nullptr,at1HalTextureRelease};
             };
-            const bool copy_exact=!known && !derive,copy_depth=!known || !known->float_known;
+            const bool copy_exact=plan.exact(),copy_depth=plan.depth();
             Texture next_color(nullptr,at1HalTextureRelease),next_exact(nullptr,at1HalTextureRelease),next_depth(nullptr,at1HalTextureRelease);
             if ((!color || (copy_exact && !exact) || (copy_depth && !depth)) &&
                 !try_motion_allocation([&] {
@@ -1703,7 +1711,7 @@ struct OrderedSceneFrame final : ::at1::wgpu_scene::MotionScene {
             if(next_depth) depth=next_depth.release();
             if(!copy_exact && exact) at1HalTextureRelease(std::exchange(exact,nullptr));
             if(!copy_depth && depth) at1HalTextureRelease(std::exchange(depth,nullptr));
-            known_depth=known;
+            known_depth=plan.known;
             return true;
         }
     };
@@ -2003,9 +2011,11 @@ struct SceneWork {
             bool handed_off{};
             std::uint32_t width{},height{};
             bool reusable() const noexcept { return handed_off && storage.use_count()==1; }
-            std::uint64_t bytes() const noexcept { return storage ? std::uint64_t(width)*height*12 : 0; }
+            std::uint64_t bytes() const noexcept { return storage ? std::uint64_t(width)*height*storage->pixel_bytes() : 0; }
         };
-        std::array<Slot,3> slots;
+        // Queued originals and the current pair can all lease their prefix.
+        // Peak storage stays bounded by the actual resident planes below.
+        std::array<Slot,host_presentation::retained_source_capacity+2> slots;
         At1HalDevice device{};
     } motion_seeds;
     struct MotionCanvases {
@@ -2579,34 +2589,42 @@ void copy_seed_plane(At1HalEncoder enc,At1HalTexture src,At1HalTexture dst,At1Ha
 
 bool motion_snapshot_seed(At1HalEncoder enc,Gen &g) {
     auto &replay=*g.motion->native;
-    constexpr std::uint64_t seed_limit=96ull<<20;
-    const auto pixels=std::uint64_t(replay.width)*replay.height;
-    if (!pixels || pixels>seed_limit/12) return false;
-    auto &pool=LV.motion_seeds;
-    if (pool.device!=replay.device) { pool={}; pool.device=replay.device; }
-    constexpr auto pool_limit=224ull<<20;
-    SceneWork::MotionSeeds::Slot *slot=nullptr;
-    for (auto &candidate:pool.slots) {
-        if (candidate.reusable() && candidate.width==replay.width && candidate.height==replay.height) {
-            slot=&candidate; break;
-        }
-    }
-    if (!slot) {
-        std::uint64_t live_bytes=0;
-        for (auto &candidate:pool.slots) {
-            if (candidate.reusable()) candidate={};
-            live_bytes+=candidate.bytes();
-            if (!slot && !candidate.storage) slot=&candidate;
-        }
-        if (!slot || live_bytes+pixels*12>pool_limit) return false;
-    }
-    auto seed=slot->storage ? slot->storage : std::make_shared<OrderedSceneFrame::Seed>();
     const auto &z=*g.depth_owner;
     const auto known=z.integer_pending() ? std::optional<SeedDepthValue>{} :
         z.seed_depth_prefix.at({g.motion->epoch,g.motion->layout},z.motion_revision);
-    const At1HalExtent3D extent{replay.width,replay.height,1};
     const bool derive=z.integer_pending() && z.integer_derivable_;
-    if(!seed->prepare(replay.device,extent,known,derive)) return false;
+    const OrderedSceneFrame::Seed::PlanePlan plan{known,derive};
+    constexpr std::uint64_t seed_limit=96ull<<20,pool_limit=224ull<<20;
+    const auto pixels=std::uint64_t(replay.width)*replay.height;
+    if (!pixels || pixels>seed_limit/plan.pixel_bytes()) return false;
+    const auto bytes=pixels*plan.pixel_bytes();
+
+    auto &pool=LV.motion_seeds;
+    if (pool.device!=replay.device) { pool={}; pool.device=replay.device; }
+    SceneWork::MotionSeeds::Slot *slot=nullptr,*empty=nullptr,*retirable=nullptr;
+    std::uint64_t live_bytes=0;
+    for (auto &candidate:pool.slots) {
+        live_bytes+=candidate.bytes();
+        if (!candidate.storage && !empty) empty=&candidate;
+        if (!candidate.reusable()) continue;
+        if (candidate.width==replay.width && candidate.height==replay.height) {
+            if (!slot) slot=&candidate;
+        } else if (!retirable) retirable=&candidate;
+    }
+    if (!slot) slot=empty ? empty : retirable;
+    if (!slot) return false;
+    const auto fits=[&] { return live_bytes-slot->bytes()+bytes<=pool_limit; };
+    for (auto &candidate:pool.slots) {
+        if (fits()) break;
+        if (&candidate==slot || !candidate.reusable()) continue;
+        live_bytes-=candidate.bytes();
+        candidate={};
+    }
+    if (!fits()) return false;
+    if (slot==retirable) *slot={};
+    auto seed=slot->storage ? slot->storage : std::make_shared<OrderedSceneFrame::Seed>();
+    const At1HalExtent3D extent{replay.width,replay.height,1};
+    if (!seed->prepare(replay.device,extent,plan)) return false;
     *slot={seed,false,replay.width,replay.height};
     copy_seed_plane(enc,g.color,seed->color,extent);
     // A native <=24-bit scene needs only its canonical D32 seed. Keep raw

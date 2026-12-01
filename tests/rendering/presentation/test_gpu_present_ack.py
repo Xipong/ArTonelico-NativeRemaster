@@ -295,6 +295,11 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                 self.assertIn('reserved exact H: ordinary B and exact accounting PASS',proc.stdout)
 
     def test_motion_without_typed_author_preserves_source_ack_and_deadline(self):
+        for mode in (0, 2):
+            with self.subTest(submit_thread=mode):
+                proc = self.run_case(self.binary, mode, 'uncaptured-source')
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn('uncaptured world source: three paced original ACKs PASS', proc.stdout)
         for scenario in ('motion-no-candidate', 'clocked-fused'):
             with self.subTest(scenario=scenario):
                 proc = self.run_case(self.binary, 2, scenario)

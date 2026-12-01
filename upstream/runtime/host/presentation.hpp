@@ -318,6 +318,9 @@ inline bool begin() { return boundary.begin(); }
 // One simulation producer may give the renderer an exact future source to
 // prepare. This gate controls acquisition only: preparation and retirement
 // remain owned by the render thread, and this never counts an ACK.
+inline constexpr unsigned max_motion_playout_ticks=3;
+inline constexpr unsigned retained_source_capacity=max_motion_playout_ticks+1;
+
 class SourceEdge {
 public:
     struct MotionTiming {
@@ -337,7 +340,7 @@ public:
     // changing when simulation ticks or publishes any source.
     void configure_motion(int hz,unsigned playout_ticks=1,bool clock_originals=false) {
         const bool motion=hz>0 && hz<=::at1::scene_motion::max_rate_hz;
-        const auto delay=std::clamp(playout_ticks,motion ? 1u : 0u,3u)<<16;
+        const auto delay=std::clamp(playout_ticks,motion ? 1u : 0u,max_motion_playout_ticks)<<16;
         const unsigned config=motion ? unsigned(hz)|delay : clock_originals ? original_clock|delay : 0u;
         if (motion_config_.load(std::memory_order_relaxed)==config) return;
         std::lock_guard lock(motion_mutex_);
