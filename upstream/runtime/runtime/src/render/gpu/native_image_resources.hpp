@@ -142,6 +142,14 @@ public:
     }
 
     std::shared_ptr<const Image> upload(SourceKey key, Upload upload, std::span<const std::uint8_t> bytes) {
+        return upload_ordered(key,upload,bytes,[] {});
+    }
+
+    // Recorded draws must keep the previous revision. A byte-identical
+    // publication needs no ordering barrier because it creates no new value.
+    template<class BeforeChange>
+    std::shared_ptr<const Image> upload_ordered(SourceKey key, Upload upload,
+                                               std::span<const std::uint8_t> bytes, BeforeChange before_change) {
         const auto bits = bits_per_sample(upload.format);
         const auto count = std::uint64_t(upload.width) * upload.height;
         const auto max_samples = std::vector<std::uint32_t>{}.max_size();
@@ -156,6 +164,7 @@ public:
         if (previous != images_.end() && payload_equal(*previous->second, upload, bytes, odd_nibble))
             return previous->second;
 
+        before_change();
         auto value = std::make_shared<Image>();
         value->width = upload.width; value->height = upload.height; value->format = upload.format;
         value->samples.resize(static_cast<std::size_t>(count));

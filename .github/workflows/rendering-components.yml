@@ -104,7 +104,7 @@ jobs:
             --suite tests/rendering/presentation/test_native_display_control.py \
             --suite tests/rendering/presentation/test_compare_frame_timing.py \
             --suite tests/rendering/materials/test_native_parameter_arena.py \
-            --suite tests/test_native_source_mapping.py --suite tests/test_run_portable.py \
+            --suite tests/test_native_source_mapping.py --suite tests/runtime/test_source_ram_view.py --suite tests/test_run_portable.py \
             --suite tests/ui/test_hud_canvas.py --suite tests/ui/test_window_ui.py \
             --suite tests/ui/test_native_pc_window.py --suite tests/ui/test_system_root_geometry.py \
             --suite tests/build_tools/test_build_optimization.py \

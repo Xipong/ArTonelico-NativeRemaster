@@ -4199,10 +4199,9 @@ void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
 
 void publish_image(const at1_tim2_transfer::Upload &source) {
     if(!source.valid())throw std::logic_error("invalid authored image resource");
-    flush_all();
     if(!g_pc_scene || source.width>2048 || source.height>2048 ||
-       !g_native_images.upload({source.source.object,source.source.part,source.source.bank},
-                              {source.width,source.height,source.format},source.pixels))
+       !g_native_images.upload_ordered({source.source.object,source.source.part,source.source.bank},
+                              {source.width,source.height,source.format},source.pixels,flush_all))
         throw std::runtime_error("Cannot publish native image resource");
     if(++g_image_publications==64) {
         std::erase_if(g_image_bindings,[](const auto &entry){return entry.second.expired();});
