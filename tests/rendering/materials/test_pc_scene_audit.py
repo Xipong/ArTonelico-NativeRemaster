@@ -192,5 +192,77 @@ int main() {
             subprocess.run([str(exe)], check=True)
 
 
+    def test_source_binding_cache_tracks_leases_and_generation(self):
+        gpu = ROOT / "upstream/runtime/runtime/src/render/gpu"
+        source = (gpu / "hwdraw.cpp").read_text()
+        # Exercise the production fixed-set cache with fake HAL group handles.
+        # Nothing here duplicates its hit, victim or retirement policy.
+        code = """
+#include <at1/hal.h>
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <memory>
+#include <stdexcept>
+struct At1HalBindGroupImpl {};
+struct DecodedTexture {};
+unsigned creates=0,releases=0;
+namespace memlog {
+void del_group(At1HalBindGroup group) { ++releases;delete group; }
+}
+"""
+        for symbol in ("struct SceneBindingKey {", "struct SceneBindingKeyHash {",
+                       "class SourceSceneBindings {"):
+            code += scope(source, symbol) + ";\n"
+        code += """
+int main() {
+    SourceSceneBindings cache;
+    cache.begin_source(1);
+    auto owner=std::make_shared<DecodedTexture>();
+    std::weak_ptr<DecodedTexture> lease=owner;
+    SceneBindingKey key{};
+    key.image=reinterpret_cast<At1HalTextureView>(16);
+    bool hit=false;
+    const auto create=[] { ++creates;return new At1HalBindGroupImpl; };
+    const auto group=cache.get(key,owner,create,hit);
+    assert(group && !hit && creates==1);
+    owner.reset();
+    assert(!lease.expired()); // decoder accounting still sees the live lease
+    cache.begin_source(1);
+    assert(cache.get(key,lease.lock(),create,hit)==group && hit && creates==1);
+    auto missing=key;
+    missing.image=reinterpret_cast<At1HalTextureView>(32);
+    assert(!cache.get(missing,{},[]()->At1HalBindGroup{return nullptr;},hit) && !hit);
+    bool failed=false;
+    try {
+        cache.get(missing,{},[]()->At1HalBindGroup{throw std::runtime_error("bind");},hit);
+    } catch (const std::runtime_error &) {failed=true;}
+    assert(failed && releases==0 && cache.get(key,lease.lock(),create,hit)==group && hit);
+    cache.begin_source(2);
+    assert(lease.expired() && releases==1);
+    assert(cache.get(key,{},create,hit) && !hit && creates==2);
+    cache.clear();
+    assert(releases==2);
+    cache.clear();
+    assert(releases==2);
+    // More keys than the entire fixed cache cannot cause unbounded retention.
+    for(unsigned i=1;i<=200;++i) {
+        key.image=reinterpret_cast<At1HalTextureView>(std::uintptr_t(i)*16);
+        assert(cache.get(key,{},create,hit));
+    }
+    assert(creates-releases<=32);
+    cache.clear();
+    assert(creates==releases);
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            src, exe = Path(tmp) / "bindings.cpp", Path(tmp) / "bindings"
+            src.write_text(code)
+            subprocess.run([os.getenv("CXX", "g++"), "-std=c++20", "-Wall", "-Wextra",
+                            "-Werror", "-I", str(ROOT / "native/hal/include"),
+                            "-o", str(exe), str(src)], check=True)
+            subprocess.run([str(exe)], check=True)
+
+
 if __name__ == "__main__":
     unittest.main()
