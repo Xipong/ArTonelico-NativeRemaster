@@ -35,6 +35,7 @@ Windows builder и часть диагностических fixtures испол
 в репозиторий и не нужны для этой подготовки:
 
 ```sh
+set -e
 AT1_WORK=/absolute/new-at1-work
 mkdir "$AT1_WORK" "$AT1_WORK/run" "$AT1_WORK/obj" "$AT1_WORK/out"
 export AGENT_RUN_DIR="$AT1_WORK/run"

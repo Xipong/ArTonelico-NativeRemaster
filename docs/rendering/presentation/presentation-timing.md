@@ -142,6 +142,7 @@ python -B tools/probe_portable.py --route --root "$PLAYER" --game-data "$GAME_DA
 Из корня checkout задайте абсолютные `BEFORE`, `AFTER`, `GAME_DATA`, `JAPANESE_PACK`. Создайте каталог `RESULTS` вне Git. Пример сохраняет все четыре архива одного повторения на Vulkan. Повторите для DX12, чередуя порядок baseline/candidate между повторениями.
 
 ```bash
+set -e
 backend=vulkan
 for mode in cpu gpu; do
   for side in before after; do
