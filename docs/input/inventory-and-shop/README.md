@@ -91,3 +91,13 @@ played; it does not rewrite a previously played lesson.
 
 The retail-AOT predicate test covers both heroine orders at all four authored
 inn variants, including missing party members and repeated rest eligibility.
+
+## Shurelia's level 5: what the predicates establish
+
+One prerequisite conversation is an authored route, not automatically a
+softlock: EVD 822 is eligible at world node 156 with Don Leon (818), or
+at 162 with Hama (820). EVD 823 at node 165 has distinct one-ring branches
+and a two-ring branch. The CPU test executes these stock predicates. This
+does not establish that the school node remains accessible in PLAYER;
+investigate world-node selection or state on a reproduction before
+rewriting either prerequisite.

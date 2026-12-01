@@ -222,6 +222,26 @@ int main(int argc, char **argv) {
         check(event(candidate,first,32,19)==0,"do not admit the lesson at non-inn locations");
         flag(intro,false); flag(second_intro,false);
     }
+
+    // Level 5 deliberately contains separate one-ring and two-ring routes.
+    // Keep both legitimate one-ring branches when touching event admission.
+    flag(817,true);
+    check(event(candidate,822,27,156)==0 && event(candidate,822,27,162)==0,
+          "school scene requires at least one conversation");
+    for (bool spoke_to_hama : {false,true}) {
+        const auto report=spoke_to_hama ? 820u : 818u;
+        const auto school=spoke_to_hama ? 162u : 156u;
+        flag(report,true);
+        check(event(candidate,822,27,school)==1,"one conversation permits school");
+        flag(822,true);
+        check(event(candidate,823,27,165)==1 &&
+              ld16(0xa7a7cc)==(spoke_to_hama ? 1 : 2),
+              "chapel uses authored one-ring branch");
+        flag(822,false); flag(report,false);
+    }
+    flag(818,true); flag(820,true); flag(822,true);
+    check(event(candidate,823,27,165)==1 && ld16(0xa7a7cc)==0,
+          "chapel retains the separate two-ring branch");
 }
 """
     source, binary = tmp_path / 'ocarina.cpp', tmp_path / 'ocarina'
