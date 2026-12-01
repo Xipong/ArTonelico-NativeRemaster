@@ -20,21 +20,24 @@ sys.path.insert(0,str(ROOT/'tools'))
 class NameAtlasTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        paths=(ELF,Path(os.environ.get('AT1_RPK',PRIVATE/'retail-files/RPK.BIN')),
-               Path(os.environ.get('AT1_UI_SOURCE_CATALOG',PRIVATE/'localization/ru-opening/delivery/basic-ui-ru.source-bound.json')))
+        paths=(ELF,Path(os.environ.get('AT1_RPK',PRIVATE/'retail-files/RPK.BIN')))
         if not all(path.is_file() for path in paths):
-            raise unittest.SkipTest('actual name atlas gate requires AT1_ELF, AT1_RPK and AT1_UI_SOURCE_CATALOG')
+            raise unittest.SkipTest('actual name atlas gate requires AT1_ELF and AT1_RPK')
         cls.directory=tempfile.TemporaryDirectory(prefix='native-name-atlas-')
         cls.addClassCleanup(cls.directory.cleanup);cls.out=Path(cls.directory.name)
 
     def test_actual_atlas_identities(self):
         import artonelico_resources as resources
+        catalog_path=Path(os.environ.get('AT1_UI_SOURCE_CATALOG',
+                                        PRIVATE/'localization/ru-opening/delivery/basic-ui-ru.source-bound.json'))
+        if not catalog_path.is_file():
+            self.skipTest('requires AT1_UI_SOURCE_CATALOG for existing editable speaker names')
         elf=ELF.read_bytes()
         rpk=Path(os.environ.get('AT1_RPK',PRIVATE/'retail-files/RPK.BIN'))
         entries=resources.read_elf_index(elf,rpk.stat().st_size)
         fp_entry=next(x for x in entries if x.name=='fpack/chara_name.fp')
         with rpk.open('rb') as f:f.seek(fp_entry.offset);fp=f.read(fp_entry.size)
-        catalog=json.loads(Path(os.environ.get('AT1_UI_SOURCE_CATALOG',PRIVATE/'localization/ru-opening/delivery/basic-ui-ru.source-bound.json')).read_text())
+        catalog=json.loads(catalog_path.read_text())
         approved={int(r['offset_hex'],16):r for r in catalog['records']}
         def cstr(va):
             off=va-0xff000
@@ -99,6 +102,69 @@ class NameAtlasTests(unittest.TestCase):
                            'outline_rgb':[255,255,255],'fill_rgb555':fill,
                            'fill_rgb':[((fill>>s)&31)*255//31 for s in (0,5,10)]}
         (self.out/'atlas-identities.json').write_text(json.dumps(actual,ensure_ascii=False,indent=2))
+
+    def test_campaign_name_rectangles(self):
+        from collections import Counter
+        import artonelico_resources as resources
+
+        manifest_path=Path(os.environ.get('AT1_CAMPAIGN_TEXTURE_MANIFEST',
+            PRIVATE/'localization/ru-campaign/locale/texture-localization.json'))
+        if not manifest_path.is_file():
+            self.skipTest('requires the campaign texture manifest for all speaker translations')
+        manifest=json.loads(manifest_path.read_text(encoding='utf-8-sig'))
+        elf=ELF.read_bytes()
+        self.assertEqual(hashlib.sha256(elf).hexdigest(),manifest['elf_sha256'])
+        rpk=Path(os.environ.get('AT1_RPK',PRIVATE/'retail-files/RPK.BIN'))
+        entries=resources.read_elf_index(elf,rpk.stat().st_size)
+        root=next(entry for entry in entries if entry.name=='fpack/chara_name.fp')
+        with rpk.open('rb') as f:
+            f.seek(root.offset); fp=f.read(root.size)
+            used=Counter()
+            for entry in entries:
+                if not re.fullmatch(r'Event/\d+\.evd',entry.name):continue
+                f.seek(entry.offset)
+                used.update(record.metadata[1] for record in resources.parse_evd(f.read(entry.size)).records
+                            if record.kind=='dialogue')
+
+        sprites={}
+        for ident in range(1,166):
+            texture,x,y,right,bottom,w,h,kind,dx,dy=struct.unpack_from('<10H',elf,0x310f80+(ident-1)*20)
+            self.assertEqual((right+1,bottom+1,w,h,kind,dx,dy),(x+w,y+h,116,24,0,0,0))
+            descriptor=(texture,x,y,w,h)
+            self.assertNotIn(descriptor,sprites)
+            sprites[descriptor]=ident
+
+        expected={}
+        atlas=[texture for texture in manifest['textures'] if
+               texture['source']['root_name']==root.name]
+        assets={texture['source']['member_name']:texture for texture in atlas}
+        self.assertEqual(len(assets),9)
+        for texture,member in enumerate(resources.read_fp_index(elf,0x3fe080-0xff000,9,len(fp)),72):
+            asset=assets[member.name]
+            extent=fp[member.offset:member.offset+member.size]
+            self.assertEqual(hashlib.sha256(extent).hexdigest(),asset['source']['extent_sha256'])
+            tim=resources.decompress_lzr(extent)
+            self.assertEqual(hashlib.sha256(tim).hexdigest(),asset['source']['decoded_sha256'])
+            self.assertEqual(struct.unpack_from('<2I',tim),(16,8))
+            palette=struct.unpack_from('<16H',tim,20)
+            at=8+struct.unpack_from('<I',tim,8)[0]
+            width=4*struct.unpack_from('<H',tim,at+8)[0]
+            for region in asset['text_regions']:
+                x,y,w,h=region['rect']
+                ident=sprites.pop((texture,x,y,w,h))
+                hist=Counter((tim[at+12+(yy*width+xx)//2]>>(4*(xx%2)))&15
+                             for yy in range(y,y+h) for xx in range(x,x+w))
+                fill=max((count,palette[index]&0x7fff) for index,count in hist.items()
+                         if index and palette[index]&0x7fff!=0x7fff)[1]
+                expected[ident]=(fill,region['ru'])
+        self.assertEqual(set(sprites.values()),{21,60,121})
+        self.assertEqual(len(expected),162)
+        self.assertEqual(sum(bool(used[ident]) for ident in expected),130)
+        self.assertEqual(sum(used[ident] for ident in expected),20264)
+        actual={int(ident):(int(fill,16),text) for ident,fill,text in re.findall(
+            r'\{(\d+),(0x[0-9a-f]+),U"([^"\n]+)"\}',
+            (ROOT/'native/at1_name_text.cpp').read_text(encoding='utf-8'))}
+        self.assertEqual(actual,{ident:row for ident,row in expected.items() if ident>10 and ident!=49})
 
 
 if __name__=='__main__':unittest.main()

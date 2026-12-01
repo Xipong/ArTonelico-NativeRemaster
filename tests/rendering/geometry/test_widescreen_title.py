@@ -76,13 +76,31 @@ def test_title_packets(tmp_path):
                                        'bool preempt(', 'void breakpoint('))
     code = ('#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n#include "ps2/fpu.hpp"\n#include "ps2/memory.hpp"\n'
             '#include "ps2/mmi.hpp"\n#include <stdexcept>\nusing namespace ps2;\n'
-            'namespace ps2 {\n' + helpers + '\n}\n')
+            'void observe_title_paint(Cpu &);\nnamespace ps2 {\n' + helpers + '\n}\n')
     code += ''.join(f'void unit_{u}(Cpu&, unsigned, unsigned);\n'
                     for u in ('0001', '0003', '0004', '0005', '0006', '0007', '000D', '000E', '000F', '0074'))
     code += wrap('0004', [(0x1138b4, 0x113900)])
+    def observe_completed_sprite(body):
+        body = dispatch_type_zero(body)
+        # Keep the instrumented XY observations. The retail comparison still
+        # executes the packet author and omits the retired transport hooks.
+        body, retired_stores = re.subn(r'^    ps2::at1_widescreen::session\(\)\.hud_panel_store\([^\n]*\n',
+                                      '', body, flags=re.M)
+        assert retired_stores == 2
+        for retired in (
+            '    if (ps2::at1_widescreen::session().emit_encounter_packet_tail(c)) goto L_00114A04;\n',
+            '    ps2::at1_widescreen::session().portrait_packet_store(c, 0u);\n',
+            '    ps2::at1_battle_hud::record_party_sprite(c,false);\n',
+        ):
+            assert body.count(retired) == 1
+            body = body.replace(retired, '')
+        edge = 'L_00114A04:\n'
+        assert body.count(edge) == 1
+        return body.replace(edge, edge + '    observe_title_paint(c);\n')
+
     code += wrap('0005', [(0x1147e8, 0x114a90), (0x1163b0, 0x116420), (0x1164b8, 0x116510),
                           (0x116588, 0x116690)],
-                 transform=dispatch_type_zero)
+                 transform=observe_completed_sprite)
     code += wrap('0006', [(0x118b58, 0x118b98), (0x118fe4, 0x119088)], 'if(entry==1000)goto L_00118B58;')
     code += wrap('0007', [(0x11e34c, 0x11e3ac), (0x11e3d4, 0x11e504), (0x11f31c, 0x11f540)])
     code += wrap('0074', [(0x2d3464, 0x2d35ac), (0x2d36f4, 0x2d379c), (0x2d3a48, 0x2d3bec)])

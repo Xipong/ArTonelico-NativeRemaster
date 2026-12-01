@@ -12,6 +12,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -96,3 +97,15 @@ def test_production_hud_admission_and_materials(tmp_path):
     assert 'NATIVE_HUD_GPU PASS' in result.stdout
     print(result.stdout.strip())
     print('production_hud_sha256=' + hashlib.sha256((gpu / 'at1_hud_gpu.inc').read_bytes()).hexdigest())
+    if retail_rpk := os.environ.get('AT1_BATTLE_RPK'):
+        elf = Path(os.environ.get('AT1_ELF', source_root / 'game-data/boot.elf'))
+        loose = tmp_path / 'loose-battle'
+        exported = subprocess.run([sys.executable, str(source_root/'tools/export_loose_resources.py'),
+            '--elf', str(elf), '--rpk', retail_rpk, '--output', str(loose)],
+            text=True, capture_output=True, timeout=60)
+        assert exported.returncode == 0, exported.stdout + exported.stderr
+        retail = subprocess.run([str(binary),'retail-battle-formats',str(loose)], env=env,
+                                text=True, capture_output=True, timeout=90)
+        assert retail.returncode == 0, retail.stdout + retail.stderr
+        assert 'NATIVE_HUD_RETAIL_BATTLE PASS' in retail.stdout
+        print(retail.stdout.strip())

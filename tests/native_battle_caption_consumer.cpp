@@ -20,11 +20,24 @@ int main(int argc,char**argv){
  assert(elf.size()==9974324 && catalog.size()>116);
  std::memcpy(ps2::g_ram+0x100000,elf.data()+4096,elf.size()-4096);
  using namespace ps2::at1_texture_labels;
- std::array<Source,20> sources{};for(unsigned i=0;i<20;++i){sources[i].sprite=0x411c18+i*20;std::memcpy(sources[i].bytes.data(),ps2::g_ram+sources[i].sprite,20);}
+ std::array<Source,33> sources{};
+ for (unsigned i=0;i<31;++i) {
+  auto &source=sources[i];
+  source.sprite=i<11 ? 0x411ac0+i*20 : 0x411c18+(i-11)*20;
+  std::memcpy(source.bytes.data(),ps2::g_ram+source.sprite,source.bytes.size());
+ }
+ sources[31].sprite=0x411e0c;
+ sources[32].sprite=0x411e84;
+ for (auto &source:std::span(sources).last(2))
+  std::memcpy(source.bytes.data(),ps2::g_ram+source.sprite,source.bytes.size());
  std::array<std::uint8_t,4> guard{};std::memcpy(guard.data(),ps2::g_ram+0x116588,4);
  const std::array<Guard,1> guards{{{0x116588,guard}}};Binding binding{};binding.global_pointer=0x123456;binding.sources=sources;binding.guards=guards;binding.shared_title_layout=true;
  std::copy_n(catalog.begin()+8,32,binding.elf_sha256.begin());std::copy_n(catalog.begin()+40,32,binding.profile_sha256.begin());
- std::string error;assert(load_catalog(argv[2],binding,error));
+ std::string error;
+ if (!load_catalog(argv[2],binding,error)) {
+  std::cerr << error << '\n';
+  return 1;
+ }
  const unsigned sp=0x1800000,ctx=0x1700000;ps2::Cpu c{};c.budget=100000;
  c.r[28].d[0]=binding.global_pointer;c.r[23].d[0]=ctx;c.r[29].d[0]=sp;c.r[22].d[0]=1828*16;c.r[30].d[0]=1924*16;
  put(0x56e288,0x3f800000u);put(0x56e28c,0x3f800000u);put(0xa7a778,std::uint64_t(0x3f80000080808080ull));
@@ -116,6 +129,22 @@ int main(int argc,char**argv){
   z.x+=word(10)*16;z.y+=word(12)*16;z.u=word(6)*16+24;z.v=word(8)*16+24;
   return draw;
  };
+ // The component PLAYER can enable its material planner without serving
+ // a loose retail battle.fp. The original widget seam then owns the text.
+ at1::battle_materials::active=true;
+ if (mode=="source-heading") {
+  put(sp+2272,std::uint64_t(0x1e6eb0));
+  auto draw=source_draw(0x4a3a38,0);
+  assert(draw_source(c,binding,draw) && draw.canvas);
+  assert(draw.canvas->width==83 && draw.canvas->height==40);
+  assert(draw.canvas->raster_scale==4 && at1::native_ui::valid(*draw.canvas));
+  assert(draw.canvas->source_paint && draw.canvas->source_paint->opacity==128);
+  auto invalid=source_draw(0x4a3a38,0);
+  put(sp+2272,std::uint64_t(0x1e6eac));
+  assert(!draw_source(c,binding,invalid) && !invalid.canvas);
+  std::cout << "PASS native battle heading source without loose resources\n";
+  return 0;
+ }
  for(const auto widget:{0x4a39a8u,0x4a2da8u,0x4a2f58u}) {
   const bool command=widget==0x4a39a8;const unsigned n=command?10:8;
   const bool enabled=mode=="enabled" || mode==(command?"commands":"names");

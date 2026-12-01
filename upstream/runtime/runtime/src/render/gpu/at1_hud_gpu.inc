@@ -69,20 +69,17 @@ bool draw_original_hud(const State &state,const Vertex *vertices,int count) {
             const auto slot=battle::caption(request.tex0,vertices[0].u,vertices[0].v,vertices[1].u,vertices[1].v);
             const auto *caption=captions?captions->find(slot):nullptr;
             const at1::hud_canvas::Material material{draw.rgba,draw.tfx,draw.tcc};
-            bool prepared=false,locale_command=false;
-            const auto use_caption=[&] {
-                const auto &r=battle::slots[slot];
-                const at1::hud_canvas::TextureView texture{caption->rgba,caption->width*caption->raster_scale,
-                    caption->height*caption->raster_scale,{double(r.x),double(r.y),double(r.x+r.width),double(r.y+r.height)}};
-                return at1::hud_canvas::image(pair,draw.space,texture,uv,material,image,draw.source_clip);
-            };
+            bool prepared=false;
             if(caption) {
                 auto source_request=request;source_request.clamp=0;
                 const auto source=g_battle_probe.source_match_native(source_request,*source_image.texture);
                 if(source.status==at1::hd::SourceMatch::Status::unique_package_content && battle::owns(slot,*source.asset)) {
-                    prepared=use_caption();
+                    const auto &r=battle::slots[slot];
+                    const at1::hud_canvas::TextureView texture{caption->rgba,caption->width*caption->raster_scale,
+                        caption->height*caption->raster_scale,{double(r.x),double(r.y),double(r.x+r.width),double(r.y+r.height)}};
+                    prepared=at1::hud_canvas::image(pair,draw.space,texture,uv,material,image,draw.source_clip);
                     if(!prepared)return refused();
-                } else locale_command=source.status==at1::hd::SourceMatch::Status::unresolved && slot<battle::names;
+                }
             }
             if(!prepared) {
                 const auto left=std::floor(std::min(uv.left,uv.right));
@@ -93,18 +90,10 @@ bool draw_original_hud(const State &state,const Vertex *vertices,int count) {
                 const at1::hd::TextureRect required{unsigned(left),unsigned(top),unsigned(right-left),unsigned(bottom-top)};
                 const auto snapshot=g_hd.snapshot_native(request,*source_image.texture,required);
                 if(!snapshot)return refused();
-                if(locale_command && snapshot->source.layer==at1::hd::OverrideLayer::localization &&
-                   battle::localized_command_slot(slot,snapshot->source.key,snapshot->source_width,snapshot->source_height)) {
-                    // The snapshot has already checked the actual source
-                    // texels and selected replacement. Share the caption
-                    // pixels with the native scene material.
-                    if(!use_caption())return refused();
-                } else {
-                    const auto &r=snapshot->source_rect;
-                    const at1::hud_canvas::TextureView texture{snapshot->pixels,snapshot->width,snapshot->height,
-                        {double(r.x),double(r.y),double(r.x+r.width),double(r.y+r.height)}};
-                    if(!at1::hud_canvas::image(pair,draw.space,texture,uv,material,image,draw.source_clip))return refused();
-                }
+                const auto &r=snapshot->source_rect;
+                const at1::hud_canvas::TextureView texture{snapshot->pixels,snapshot->width,snapshot->height,
+                    {double(r.x),double(r.y),double(r.x+r.width),double(r.y+r.height)}};
+                if(!at1::hud_canvas::image(pair,draw.space,texture,uv,material,image,draw.source_clip))return refused();
             }
         }
         // Allocation/admission succeeds before the caller suppresses its GS

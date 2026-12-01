@@ -6,8 +6,8 @@
 #include "at1_battle_names.hpp"
 #include "at1_battle_text.hpp"
 #include "at1_caption_geometry.hpp"
-#include "at1_model_sha256.hpp"
-#include "at1_rodin_pc_font.hpp"
+#include "at1_map_captions.hpp"
+#include "at1_pc_caption_font.hpp"
 #include "at1_ui_layout_data.hpp"
 #include "at1_utf8.hpp"
 #include "ps2/memory.hpp"
@@ -26,7 +26,7 @@ namespace ps2::at1_texture_labels {
 namespace {
 namespace ui = at1::native_ui;
 namespace material = ::at1::battle_materials;
-constexpr std::uint32_t table = 0x411c18;
+namespace map_label = ::at1::map_captions;
 struct Label {
     std::uint32_t sprite{}, fill{}, outline{};
     int preferred{}, minimum{}, stroke{}, align{}, padding{}, spacing{}, width{}, height{};
@@ -68,7 +68,8 @@ bool resident(const Binding &b) {
         if (!span(g.address, g.bytes.size()) || !std::equal(g.bytes.begin(), g.bytes.end(), PS2_RAM + g.address)) return false;
     return !b.guards.empty();
 }
-constexpr std::array<std::uint8_t, 32> rodin_sha{9,135,197,121,68,181,5,231,188,98,181,30,252,33,2,148,42,172,185,236,115,90,66,118,232,101,114,168,200,190,90,199};
+constexpr std::array<std::uint8_t, 32> caption_font_sha{0x7b,0x5a,0x0e,0x6d,0x88,0x69,0x6e,0x43,0xe9,0x5f,0x63,0x20,0x61,0x39,0x08,0xe5,0x3d,0x36,0xad,0x85,0x4b,0x4a,0x18,0xe4,0xa1,0xb8,0xd1,0xc1,0x9f,0xdb,0xf1,0xfe};
+constexpr int menu_min_ink_width_percent = 70;
 constexpr unsigned scalar(unsigned index) {
     return index < 95 ? index + 32 : index == 95 ? 0x401 : index < 160 ? 0x410 + index - 96 : 0x451;
 }
@@ -90,15 +91,16 @@ bool pc_glyph(char32_t scalar, ui::Glyph &out) {
     out=pc_font[unsigned(index)]; return true;
 }
 void prepare_pc_font() {
-    const auto face=std::find_if(state.faces.begin(),state.faces.end(),[](const auto &f){return f.em==24;});
+    const auto face=std::find_if(state.faces.begin(),state.faces.end(),
+        [](const auto &f){return f.em==at1::pc_caption_font::source_em;});
     if(face==state.faces.end() || face->glyphs.size()!=161) return;
     try {
         std::array<ui::Glyph,161> next;
         for(unsigned i=0;i<161;++i)
-            if(!at1::rodin_pc_font::convert_high(face->glyphs[i],next[i])) return;
+            if(!at1::pc_caption_font::convert(face->glyphs[i],next[i])) return;
         pc_font=std::move(next);
         ui::pc_caption_rasterizer.store(pc_glyph,std::memory_order_release);
-        std::fprintf(stderr,"[at1-native-ui] PC font: authenticated Rodin catalog; complete ASCII/Russian 96px atlas\n");
+        std::fprintf(stderr,"[at1-native-ui] PC font: authenticated em19 caption catalog; complete ASCII/Russian 96px atlas\n");
     } catch(const std::bad_alloc &) {
         std::fprintf(stderr,"[at1-native-ui] PC high atlas unavailable; using complete platform font\n");
     }
@@ -144,10 +146,24 @@ std::uint32_t over(std::uint32_t dst, std::array<int,3> rgb, unsigned a) {
     for (unsigned c=0; c<3; ++c) out |= ((unsigned(rgb[c])*a+(dst>>(c*8)&255)*remainder+alpha/2)/alpha) << (c*8);
     return out;
 }
-enum class CaptionStyle { menu, command, heading, stat };
+enum class CaptionStyle { menu, command, heading, stat, map_place, map_selected, map_town };
+constexpr std::uint32_t critical_status_sprite=0x411e0c, burst_speed_status_sprite=0x411e84;
+bool status_caption_sprite(std::uint32_t sprite) {
+    return sprite==critical_status_sprite || sprite==burst_speed_status_sprite;
+}
+bool status_caption_widget(std::uint32_t widget,std::uint32_t sprite) {
+    return sprite==critical_status_sprite ? widget==0x41a540 || widget==0x4235a0 || widget==0x424140 :
+                                            widget==0x423a20;
+}
+bool is_map_style(CaptionStyle style) {
+    return style == CaptionStyle::map_place || style == CaptionStyle::map_selected || style == CaptionStyle::map_town;
+}
 bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canvas,
                int *baseline=nullptr, CaptionStyle style=CaptionStyle::menu) {
     if(baseline) *baseline=-1;
+    // The short status rows have room for the text and its neutral rim.
+    const bool status=status_caption_sprite(l.sprite);
+    const int inset=status ? 9 : 16;
     for (int em=l.preferred; em>=l.minimum; --em) {
         const auto face=std::find_if(faces.begin(),faces.end(),[&](const auto &f){return f.em==unsigned(em);});
         if (face==faces.end()) return false;
@@ -155,7 +171,6 @@ bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canva
         std::vector<Placed> placed;
         int left=100000,right=-1,top=100000,bottom=-1;
         int pen25=400; // exact /25 dense-pixel units: space=.28em
-        const double shear = style == CaptionStyle::menu ? .20 : 0.0;
         const int tracking = style == CaptionStyle::command ? 3 : 8;
         for (auto c:l.text) {
             const auto g=glyph(*face,c); if (!g || c==U'\n') return false;
@@ -168,41 +183,47 @@ bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canva
             if (pen25>8192*25) return false;
         }
         if (placed.empty()) return false;
-        const int source_width=right-left,bh=bottom-top,extra=int(std::ceil(bh*shear));
+        const int source_width=right-left,bh=bottom-top;
+        const int cw=l.width*4,ch=l.height*4;
         constexpr auto command_percent=at1::battle_commands::ink_width_percent;
-        const int bw=style==CaptionStyle::command ? (source_width*int(command_percent)+99)/100 : source_width;
-        const int w=bw+extra+32,h=bh+32, cw=l.width*4,ch=l.height*4;
+        int bw=source_width;
+        if (style==CaptionStyle::command) {
+            bw=(source_width*int(command_percent)+99)/100;
+        } else if (style==CaptionStyle::menu || status) {
+            bw=std::min(source_width,cw-2*inset-8*l.padding);
+            if (100*bw<menu_min_ink_width_percent*source_width) continue;
+        }
+        const int w=bw+2*inset,h=bh+2*inset;
         if (w+8*l.padding>cw || h+8*l.padding>ch) continue;
         Mask body(std::size_t(source_width)*bh),ink(std::size_t(w)*h);
         for (const auto &p:placed) for (unsigned y=0;y<p.g->height;++y) for (unsigned x=0;x<p.g->width;++x) {
             auto &a=body[std::size_t(p.g->y-top+int(y))*source_width+p.x-left+x];
             a=std::max(a,p.g->alpha[std::size_t(y)*p.g->width+x]);
         }
-        // Only menu titles use the original run-global italic effect. The
-        // source battle labels have upright contours.
-        const auto sample=[&](int x,int y){return double(body[std::size_t(y)*source_width+std::clamp(x,0,source_width-1)]);};
-        for (int y=0;y<bh;++y) for (int x=0;x<bw+extra;++x) {
-            if(style==CaptionStyle::command) {
-                // Area coverage at one fixed aspect ratio; the final
-                // fractional sample sees transparent ink.
-                constexpr double step=100.0/command_percent;
-                const double x0=x*step,x1=(x+1)*step;
-                double a=0;
-                for(int sx=int(x0);sx<int(std::ceil(x1)) && sx<source_width;++sx)
-                    a+=sample(sx,y)*(std::min(x1,double(sx+1))-std::max(x0,double(sx)));
-                ink[std::size_t(y+16)*w+x+16]=std::uint8_t(std::clamp(std::lround(a/step),0l,255l));
+        // Fit one complete upright run before drawing the original rim.
+        // Battle commands retain their fixed width ratio and shared baseline.
+        const double step=style==CaptionStyle::command ? 100.0/command_percent : double(source_width)/bw;
+        for (int y=0;y<bh;++y) {
+            const auto body_row=body.begin()+std::size_t(y)*source_width;
+            const auto ink_row=ink.begin()+std::size_t(y+inset)*w+inset;
+            if (step==1.0) {
+                std::copy_n(body_row,bw,ink_row);
                 continue;
             }
-            const double sx=x+shear*(y+.5)-extra;
-            if (sx<-.5 || sx>=bw-.5) continue;
-            const int ix=int(std::floor(sx)); const double f=sx-ix;
-            const double a=sample(ix-1,y),b=sample(ix,y),c=sample(ix+1,y),d=sample(ix+2,y);
-            const double value=b+.5*f*(c-a+f*(2*a-5*b+4*c-d+f*(3*(b-c)+d-a)));
-            ink[std::size_t(y+16)*w+x+16]=std::uint8_t(std::clamp(std::lround(value),0l,255l));
+            for (int x=0;x<bw;++x) {
+                const double x0=x*step,x1=(x+1)*step;
+                double a=0;
+                for(int sx=int(x0);sx<int(std::ceil(x1)) && sx<source_width;++sx) {
+                    a+=body_row[sx]*(std::min(x1,double(sx+1))-std::max(x0,double(sx)));
+                }
+                ink_row[x]=std::uint8_t(std::clamp(std::lround(a/step),0l,255l));
+            }
         }
         // Apply a thinner circular rim after condensing the ink; keep
         // the common vertical bearing and original command palette.
-        const int radius = style == CaptionStyle::command ? at1::battle_commands::outline_dense : style == CaptionStyle::stat ? 8 : 4;
+        const int radius = style == CaptionStyle::command ? at1::battle_commands::outline_dense :
+            style == CaptionStyle::map_town ? 10 : style == CaptionStyle::stat ? 8 :
+            style == CaptionStyle::map_selected ? 6 : 4;
         const auto rim=dilate(ink,w,h,radius);
         const auto dark=style == CaptionStyle::menu ? dilate(ink,w,h,5) : Mask{};
         const auto shade=style == CaptionStyle::menu || style == CaptionStyle::heading ? shadow(rim,w,h) : Mask{};
@@ -226,19 +247,32 @@ bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canva
             } else if (style == CaptionStyle::stat) {
                 pixel=over(0,{50,50,50},rim[i]);
                 pixel=over(pixel,{255,255,255},ink[i]);
+            } else if (style == CaptionStyle::map_place) {
+                pixel=over(0,{74,34,182},rim[i]);
+                pixel=over(pixel,{255,255,255},ink[i]);
+            } else if (style == CaptionStyle::map_selected || style == CaptionStyle::map_town) {
+                const bool town=style==CaptionStyle::map_town;
+                const int span=std::max(1,bh-1), top_weight=std::clamp(bh-1-(y-16),0,span);
+                const std::array<int,3> top_color=town ? std::array{78,74,156} : std::array{197,193,237};
+                const std::array<int,3> bottom_color=town ? std::array{12,8,74} : std::array{175,178,249};
+                std::array<int,3> fill{};
+                for (unsigned c=0;c<3;++c)
+                    fill[c]=(top_color[c]*top_weight+bottom_color[c]*(span-top_weight))/span;
+                pixel=over(0,town ? std::array{255,255,255} : std::array{1,1,1},rim[i]);
+                pixel=over(pixel,fill,ink[i]);
             } else {
-            pixel=over(0,{2,6,14},(unsigned(shade[i])*64+127)/255);
-            pixel=over(pixel,{33,46,89},(unsigned(dark[i])*64+127)/255);
-            pixel=over(pixel,{212,219,242},rim[i]);
-            const double t=std::clamp(double(y-16)/std::max(1,bh-1),0.,1.);
-            pixel=over(pixel,{int(std::nearbyint(106*(1-t)+48*t)),int(std::nearbyint(119*(1-t)+62*t)),int(std::nearbyint(145*(1-t)+102*t))},ink[i]);
+                pixel=over(0,{2,6,14},(unsigned(shade[i])*64+127)/255);
+                pixel=over(pixel,{33,46,89},(unsigned(dark[i])*64+127)/255);
+                pixel=over(pixel,{212,219,242},rim[i]);
+                const double t=std::clamp(double(y-16)/std::max(1,bh-1),0.,1.);
+                pixel=over(pixel,{int(std::nearbyint(106*(1-t)+48*t)),int(std::nearbyint(119*(1-t)+62*t)),int(std::nearbyint(145*(1-t)+102*t))},ink[i]);
             }
             // Exactly once, after layered alpha composition: straight RGB and
             // native GS alpha0..128. No /128 blend on a 0..255 opacity.
             pixel=(pixel&0xffffffu)|((((pixel>>24)*128+127)/255)<<24);
             canvas.rgba[std::size_t(y+oy)*cw+x+ox]=pixel;
         }
-        if(baseline) *baseline=oy+16-top;
+        if(baseline) *baseline=oy+inset-top;
         return true;
     }
     return false;
@@ -258,7 +292,8 @@ bool paint_battle_label(std::u32string_view text, int width, int height, Caption
     label.text = text;
     label.width = width;
     label.height = height;
-    label.align = style == CaptionStyle::stat ? 1 : 0;
+    const bool centered=style == CaptionStyle::stat || is_map_style(style);
+    label.align = centered ? 1 : 0;
     for (auto face = state.faces.rbegin(); face != state.faces.rend(); ++face) {
         if (face->em > 24) continue;
         label.preferred = label.minimum = int(face->em);
@@ -283,11 +318,12 @@ bool paint_battle_label(std::u32string_view text, int width, int height, Caption
     }
     if (right<=left || bottom<=top) return false;
     const int cw=width*4,ch=height*4;
-    const double ratio = std::min(double(cw-8)/(right-left), double(ch-8)/(bottom-top));
+    const double fit=std::min(double(cw-8)/(right-left),double(ch-8)/(bottom-top));
+    const double ratio=is_map_style(style) ? std::min(1.0,fit) : fit;
     if (ratio<0.28 || ratio>1.0) return false;
     const int w=std::min(cw-8,int(std::ceil((right-left)*ratio)));
     const int h=std::min(ch-8,int(std::ceil((bottom-top)*ratio)));
-    const int ox=style==CaptionStyle::stat ? (cw-w)/2 : 4, oy=(ch-h)/2;
+    const int ox=centered ? (cw-w)/2 : 4, oy=(ch-h)/2;
     const double step = 1.0/ratio;
     canvas = {0,0,unsigned(width),unsigned(height),{},4};
     canvas.rgba.assign(std::size_t(cw)*ch,0);
@@ -334,45 +370,10 @@ bool paint_battle_headings(std::u32string_view reyvateil, std::u32string_view co
                     canvas.rgba.data()+(profile.bottom_y*scale+y)*width*scale+profile.bottom_x*scale);
     return true;
 }
-bool baked_battle_names_installed() {
-    const auto root = os::env("PS2_AT1_TEXTURE_LOCALE_ROOT");
-    if (root.empty()) return false;
-    const auto locale = os::path(root);
-    // Both keys in the Russian texture-localization manifest point to the
-    // same atlas bytes. The resource pack selects `locale`, whereas legacy
-    // installs select `textures` itself. Neither a name-only match nor a
-    // partial pair reserves the native rows. This is not a draw admission:
-    // the texture consumer still verifies the actual indexed image and CLUT.
-    constexpr std::array keys{
-        "e5ed0e7dc6babf77-ca017aa60ebcf47d-00001e13.dds",
-        "de1fc09421e7b499-ca017aa60ebcf47d-00001e1b.dds",
-    };
-    constexpr auto bytes = 524416;
-    constexpr ::at1::model_resource::detail::Hash expected{
-        0xc6,0x9b,0xdf,0x67,0x98,0xdb,0xf1,0x11,0x48,0xbb,0x13,0xd9,0xc1,0x1d,0x1b,0xe2,
-        0x75,0xb3,0x0b,0xb6,0x28,0x5f,0xce,0x77,0x3f,0x75,0xc4,0x6d,0xb4,0x38,0x91,0x60,
-    };
-    const auto has_pair = [&](const auto &dir) {
-        std::vector<std::uint8_t> data;
-        for (const auto key : keys) {
-            const auto file = dir/key;
-            std::error_code ec;
-            if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(file,ec))) return false;
-            std::ifstream f(file,std::ios::binary|std::ios::ate);
-            if (!f || f.tellg()!=bytes) return false;
-            data.resize(bytes);
-            f.seekg(0);
-            if (!f.read(reinterpret_cast<char *>(data.data()),bytes) || f.peek()!=std::char_traits<char>::eof() ||
-                ::at1::model_resource::detail::sha256(data)!=expected) return false;
-        }
-        return true;
-    };
-    return has_pair(locale/"textures") || has_pair(locale);
-}
 // Build the complete command family before publishing any of it. A too-wide
 // edit reuses its canonical word at the SAME profile; the other edited rows
 // remain effective. If the canonical face/profile cannot render all ten,
-// leave the whole family unprepared instead of mixing native and baked rows.
+// report a preparation error for the complete family.
 bool prepare_command_family(const at1::battle_text::Table &words,std::array<Label,10> &out) {
     std::array<Label,10> next;
     const auto render_word=[](std::u32string_view text,ui::Canvas &result) {
@@ -442,11 +443,7 @@ void prepare_battle_captions() {
         std::array<std::u32string_view,std::size(at1::battle_names::names)> names;
         for(unsigned i=0;i<names.size();++i)
             names[i]=at1::battle_text::text_or(battle_words.names[i],at1::battle_names::names[i]);
-        const bool baked_defaults=baked_battle_names_installed();
         for(unsigned i=0;i<names.size();++i) {
-            // Preserve baked lettering for the default text/style. An explicit
-            // typography edit must take effect even when the word is unchanged.
-            if(baked_defaults && at1::ui_layout::default_battle_names && names[i]==at1::battle_names::names[i]) continue;
             auto &row=battle.names[i];
             if(!at1::battle_names::render(i,names,[&](char32_t c){return glyph(*face,c);},row.prepared))
                 warn_fit(at1::battle_text::name_ids[i]);
@@ -613,6 +610,95 @@ bool source_bounds(const screen_source::Draw &draw,std::int64_t x,std::int64_t y
         draw.vertices[0].y==y && draw.vertices[1].y==y+std::int64_t(height)*16;
 }
 
+bool map_source_code() {
+    constexpr std::array<std::pair<unsigned,unsigned>,8> calls{{
+        {0x2cfa14,0x0c0478f5}, {0x2d24a8,0x0c0478f5}, {0x11e428,0x0c047911},
+        {0x11e4e0,0x0c046418}, {0x119074,0x0c0458ec}, {0x1163ec,0x0c045962},
+        {0x118b88,0x0c04528a}, {0x114a68,0x0c0451fa}
+    }};
+    return std::all_of(calls.begin(),calls.end(),[](auto p){return read<unsigned>(p.first)==p.second;});
+}
+
+struct MapCanvases {
+    std::array<ui::Canvas,map_label::world_names.size()> normal, selected;
+    std::array<ui::Canvas,map_label::town_names.size()> town;
+};
+
+const MapCanvases &prepare_map_canvases() {
+    static const auto canvases=[] {
+        MapCanvases result;
+        const auto paint=[](auto &rows,const auto &w,CaptionStyle style) {
+            for(unsigned i=0;i<rows.size();++i) {
+                const auto row=map_label::caption(w,i);
+                require(paint_battle_label(row.name,int(row.width),int(row.height),style,rows[i]),
+                        "native map caption does not fit its source slot");
+            }
+        };
+        paint(result.normal,map_label::widgets[0],CaptionStyle::map_place);
+        paint(result.selected,map_label::widgets[1],CaptionStyle::map_selected);
+        paint(result.town,map_label::widgets.back(),CaptionStyle::map_town);
+        return result;
+    }();
+    return canvases;
+}
+
+bool draw_map_caption(Cpu &c,const Binding &b,const map_label::Widget &w,
+                      unsigned index,unsigned sprite,unsigned sp,screen_source::Draw &draw) {
+    if(!same(b) || state.faces.empty() || c.r[28].d[0]!=b.global_pointer) return false;
+    const auto row=map_label::caption(w,index);
+    if(row.name.empty() || sprite!=row.sprite || c.r[18].d[0]!=row.texture ||
+       ((draw.texture.tex0>>26)&15)!=row.exponent || ((draw.texture.tex0>>30)&15)!=row.exponent ||
+       read<std::int16_t>(w.address+4)!=w.x || read<std::int16_t>(w.address+6)!=w.y ||
+       read<unsigned>(w.address+12)!=0 || read<std::uint64_t>(sp+2312)!=0x1163f4 ||
+       read<std::uint64_t>(sp+2352)!=0x11907c || read<std::uint64_t>(sp+2368)!=0x11e4e8 ||
+       read<std::uint64_t>(sp+2400)!=0x11e430 || read<std::uint64_t>(sp+2432)!=w.caller ||
+       (w.loop_index>=0 && read<std::uint64_t>(sp+2416)!=unsigned(w.loop_index))) return false;
+    const auto owner=read<std::uint64_t>(sp+2320);
+    if(owner>kRamSize-12 || !span(unsigned(owner),12) || (owner&3) ||
+       read<std::uint64_t>(sp+2384)!=owner || read<unsigned>(unsigned(owner))!=w.list ||
+       !caption_texels(sprite,draw,std::uint16_t(row.texture),row.u,row.v,row.width,row.height)) return false;
+    static const bool verified=map_source_code();
+    if(!verified || !resident(b)) return false;
+
+    namespace coord=at1::ui_coordinates::source;
+    const int x=read<std::int16_t>(unsigned(owner)+8)+w.x;
+    const int y=read<std::int16_t>(unsigned(owner)+10)+w.y;
+    if(!source_bounds(draw,(coord::gs_origin_x+x)*16,(coord::gs_origin_y+y)*16,
+                      int(row.width),int(row.height))) return false;
+    const auto tint=draw.vertices[0].rgba;
+    const auto opacity=tint>>24;
+    if(opacity>128) return false;
+    const int left=std::max(0,x), right=std::min(coord::width,x+int(row.width));
+    const int top=std::max(0,y), bottom=std::min(coord::height,y+int(row.height));
+    if(!opacity || right<=left || bottom<=top) {
+        draw.material_only=true;
+    } else {
+        const auto &all=prepare_map_canvases();
+        const auto &ink=w.style==map_label::Style::town ? all.town[index] :
+                         w.style==map_label::Style::selected ? all.selected[index] : all.normal[index];
+        ui::Canvas out;
+        out.x=left;out.y=top;out.width=unsigned(right-left);out.height=unsigned(bottom-top);
+        out.raster_scale=ink.raster_scale;
+        const auto scale=out.raster_scale, stride=ink.width*scale, width=out.width*scale;
+        const auto ox=unsigned(left-x)*scale, oy=unsigned(top-y)*scale;
+        out.rgba.resize(std::size_t(width)*out.height*scale);
+        for(unsigned j=0;j<out.height*scale;++j)
+            std::copy_n(ink.rgba.begin()+std::size_t(oy+j)*stride+ox,width,
+                        out.rgba.begin()+std::size_t(j)*width);
+        if(tint!=0x80808080u) for(auto &pixel:out.rgba) {
+            auto next=(((pixel>>24)*opacity)/128)<<24;
+            for(unsigned shift=0;shift<24;shift+=8)
+                next|=std::min(255u,((pixel>>shift)&255)*((tint>>shift)&255)/128)<<shift;
+            pixel=next;
+        }
+        out.source_paint=ui::SourcePaint{left*16,top*16,right*16,bottom*16,draw.vertices[0].z,opacity};
+        require(ui::valid(out),"invalid native map caption canvas");
+        draw.canvas=std::move(out);
+    }
+    ++stats.matched;++stats.submitted;
+    return true;
+}
+
 struct Positioned { ui::Glyph glyph; int x{}, y{}, line{}; };
 // Fit metrics/actual alpha ink at a uniform font size. Never stretch a translated
 // bitmap to match the old UV or silently clip overflow. Same private native font
@@ -725,7 +811,7 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
         const auto count = word(); require(count && count <= b.sources.size() && count <= 64, "native label row count");
         std::vector<Face> faces;
         if (v2) {
-            require(at<=bytes.size() && bytes.size()-at>=32 && std::equal(rodin_sha.begin(),rodin_sha.end(),bytes.begin()+at), "caption font identity"); at+=32;
+            require(at<=bytes.size() && bytes.size()-at>=32 && std::equal(caption_font_sha.begin(),caption_font_sha.end(),bytes.begin()+at), "caption font identity"); at+=32;
             require(word()==4,"caption raster scale");
             const unsigned nf=word(); require(nf>=1 && nf<=25,"caption face count");
             for (unsigned fi=0;fi<nf;++fi) {
@@ -767,7 +853,8 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
             if (v2) {
                 require(l.text.find(U'\n')==std::u32string::npos,"caption preset line grammar");
                 for (int em=l.minimum;em<=l.preferred;++em) require(std::any_of(faces.begin(),faces.end(),[&](const auto &f){return f.em==unsigned(em);}),"caption face missing");
-                outline_a(l,faces,l.prepared); // An oversized caption leaves its authored native sprite unchanged.
+                const auto style=status_caption_sprite(l.sprite) ? CaptionStyle::stat : CaptionStyle::menu;
+                outline_a(l,faces,l.prepared,nullptr,style);
             }
             labels.push_back(std::move(l));
         }
@@ -797,9 +884,12 @@ static void prepare_catalog(const Binding &b) {
 void prepare_selected_catalog() {
     if (!startup_binding) return;
     prepare_catalog(*startup_binding);
-    if (state.ready) prepare_battle_captions();
+    if (state.ready) {
+        prepare_battle_captions();
+        if(!state.faces.empty()) (void)prepare_map_canvases();
+    }
 }
-static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
+static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uint32_t sprite,
                          const screen_source::Draw &draw, ui::Canvas &prepared) {
     if (seam != 0x118b58 && seam != 0x116690) return false;
     prepare_catalog(b);
@@ -819,25 +909,28 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
     const bool heading=battle_heading_source(widget,sp,seam);
     const int stat=battle_stat_source(widget,sp,seam);
     const bool supplementary=command || name || heading || stat>=0;
-    if (!supplementary && !shared_titles(b)) return false;
+    const auto widget_table=read<std::uint32_t>(widget);
     const auto active_table=command ? 0x49de30u : name ? 0x49d970u : heading ? battle_heading_sprite :
-                            stat==0 ? 0x49da10u : stat==1 ? 0x49da24u : table;
+                            stat==0 ? 0x49da10u : stat==1 ? 0x49da24u : widget_table;
     // The original 2224-byte 116588 frame is still alive; kind0 has decoded its
     // current animation/origin/tint. Saved RA belongs to the original list.
     if (c.r[28].d[0] != b.global_pointer || c.r[21].d[0] != widget || c.r[23].d[0] != context || c.r[29].d[0] != sp ||
         (sp & 15) || !span(sp, 2224) || (widget & 3) || !span(widget, 48) ||
         (context & 15) || !span(context, 104) || read<std::int32_t>(context + 100) < 0 ||
-        read<std::uint32_t>(widget) != active_table ||
+        widget_table != active_table ||
         read<std::uint16_t>(widget + 10) != 0 || read<std::uint32_t>(widget + 12) != (seam == 0x116690 ? 1u : 0u) ||
         read<std::uint32_t>(0x56e288) != 0x3f800000 || read<std::uint32_t>(0x56e28c) != 0x3f800000) return false;
     const auto index = read<std::int16_t>(widget + 8);
-    const int last = command ? 9 : name ? 7 : heading || stat>=0 ? 0 : 19;
-    if (index<0 || index>last) return false;
-    const auto sprite = active_table + unsigned(index) * 20;
+    const int last = command ? 9 : name ? 7 : 0;
+    if (index<0 || (supplementary && index>last) ||
+        std::uint64_t(active_table)+unsigned(index)*20!=sprite) return false;
+    constexpr scene_source::ImageSource status_atlas{0xadeae0u+67u*320u,0,0};
+    if (status_caption_sprite(sprite) && (seam!=0x118b58 || index!=0 ||
+        !status_caption_widget(widget,sprite) || c.r[18].d[0]!=67 || draw.texture.image!=status_atlas))
+        return false;
     if (heading && !caption_texels(sprite,draw,786,38,63,83,40)) return false;
     if (stat>=0 && !caption_texels(sprite,draw,785,stat==0 ? 192 : 218,85,stat==0 ? 26 : 28,14)) return false;
     const Label *row=nullptr;
-    const Source *source=nullptr;
     if(supplementary) {
         if(!resident(b))return false;
         row=command ? &battle.commands[unsigned(index)] : name ? &battle.names[unsigned(index)] :
@@ -850,14 +943,18 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
         if(original==b.sources.end() || !std::equal(original->bytes.begin(),original->bytes.end(),PS2_RAM+sprite) || !resident(b)) {
             ++stats.refused;return false;
         }
-        source=&*original;
+        const auto texture=ps2::load<std::uint16_t>(original->bytes.data());
+        const auto x=ps2::load<std::uint16_t>(original->bytes.data()+2);
+        const auto y=ps2::load<std::uint16_t>(original->bytes.data()+4);
+        const auto width=ps2::load<std::uint16_t>(original->bytes.data()+10);
+        const auto height=ps2::load<std::uint16_t>(original->bytes.data()+12);
+        if (!caption_texels(sprite,draw,texture,x,y,width,height)) return false;
     }
-    if (!supplementary && row->layout!=1) return false; // shared-title owner only
     if (row->layout) {
         // The ONLY widened route: exact shared title, its real list/wrapper/
         // owning parent frame, including the 11e3d4 update wrapper (32 bytes).
         // A copied widget or the same atlas ID cannot opt in.
-        if (!b.shared_title_layout || seam!=0x116690 || widget!=0x419760 || read<std::int16_t>(widget+4)!=130 || read<std::int16_t>(widget+6)!=19 ||
+        if (!shared_titles(b) || seam!=0x116690 || widget!=0x419760 || read<std::int16_t>(widget+4)!=130 || read<std::int16_t>(widget+6)!=19 ||
             c.r[22].d[0]!=1728*16 || c.r[30].d[0]!=1824*16 || !span(sp,2344) ||
             read<std::uint64_t>(sp+2216)!=0x1163f4 || read<std::uint64_t>(sp+2256)!=0x11907c ||
             read<std::uint64_t>(sp+2272)!=0x11e4e8 || read<std::uint64_t>(sp+2304)!=0x11e430 ||
@@ -871,12 +968,13 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
             read<std::uint32_t>(unsigned(owner)+108)!=(20u<<16|209u)) return false;
     }
     if (c.r[22].d[0] > 65535 || c.r[30].d[0] > 65535) return false;
-    const auto fx = c.r[22].sd[0] + (std::int64_t(read<std::int16_t>(widget + 4)) - (seam == 0x116690 ? (row->layout ? row->width : ps2::load<std::int16_t>(source->bytes.data()+10)) / 2 : 0)) * 16;
+    const auto original_width=read<std::int16_t>(sprite+10);
+    const auto original_height=read<std::int16_t>(sprite+12);
+    const auto fx = c.r[22].sd[0] + (std::int64_t(read<std::int16_t>(widget + 4)) -
+        (seam == 0x116690 ? (row->layout ? row->width : original_width)/2 : 0))*16;
     const auto fy = c.r[30].sd[0] + std::int64_t(read<std::int16_t>(widget + 6)) * 16;
     if (fx % 16 || fy % 16 || fx < 1728 * 16 || fy < 1824 * 16 || fx > 3775 * 16 || fy > 3871 * 16) return false;
     // Match the completed author bounds before preparing the replacement.
-    const auto original_width=read<std::int16_t>(sprite+10);
-    const auto original_height=read<std::int16_t>(sprite+12);
     const auto source_x=c.r[22].sd[0]+(std::int64_t(read<std::int16_t>(widget+4))-
         (seam==0x116690 ? original_width/2 : 0))*16;
     const auto source_y=c.r[30].sd[0]+std::int64_t(read<std::int16_t>(widget+6))*16;
@@ -930,7 +1028,7 @@ bool draw_source(Cpu &c,const Binding &b,screen_source::Draw &draw) {
                                   os::env("PS2_AT1_NATIVE_BATTLE_COMMANDS")=="1" ||
                                   os::env("PS2_AT1_NATIVE_BATTLE_HEADINGS")=="1" ||
                                   os::env("PS2_AT1_NATIVE_BATTLE_STATS")=="1";
-    if(!requested && !shared_titles(b))return false;
+    if(!requested && !same(b))return false;
     const auto sp=c.r[29].d[0],context=c.r[16].d[0],sprite=c.r[17].d[0];
     if(g_watch_on || sp>kRamSize-2440 || (sp&15) || !span(unsigned(sp),2440) ||
        context!=c.r[23].d[0] || context>kRamSize-104 || (context&15) || !span(unsigned(context),104) ||
@@ -948,11 +1046,13 @@ bool draw_source(Cpu &c,const Binding &b,screen_source::Draw &draw) {
     if(color!=read<std::uint64_t>(0xa7a778) || a.rgba!=z.rgba || a.z!=z.z ||
        a.q!=z.q || a.u>16383 || a.v>16383 || z.u>16383 || z.v>16383 ||
        (draw.texture.tex0>>61)>1 || draw.topology!=scene_source::WorldTopology::rectangle)return false;
+    if(const auto *map_widget=map_label::widget(unsigned(widget)))
+        return draw_map_caption(c,b,*map_widget,unsigned(index),unsigned(sprite),unsigned(sp),draw);
     Cpu source=c;source.r[29].d[0]=sp+96;source.r[21].d[0]=widget;
     const unsigned seam=read<std::uint32_t>(unsigned(widget)+12)?0x116690:0x118b58;
     source.r[31].d[0]=seam;
     ui::Canvas prepared;
-    if(!draw_prepared(source,b,seam,draw,prepared))return false;
+    if(!draw_prepared(source,b,seam,unsigned(sprite),draw,prepared))return false;
     draw.canvas=std::move(prepared);++stats.submitted;
     return true;
 }

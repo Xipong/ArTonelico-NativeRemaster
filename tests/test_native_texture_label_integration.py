@@ -47,7 +47,7 @@ def test_actual_label_producer_refusals(composed, failure):
 
 @pytest.mark.parametrize('member', [
     'native/at1_texture_labels.hpp', 'native/at1_texture_labels.cpp',
-    'native/at1_battle_names.hpp', 'native/at1_battle_commands.hpp', 'native/at1_rodin_pc_font.hpp',
+    'native/at1_battle_names.hpp', 'native/at1_battle_commands.hpp', 'native/at1_pc_caption_font.hpp',
     
     *build.TEXTURE_LABEL_TOOLS,
 ])
@@ -56,7 +56,7 @@ def test_source_roster_and_rehashed_missing_member_refused(source_export, member
     port.export(source_args(test))
     with zipfile.ZipFile(test.destination) as archive:
         assert port.TEXTURE_LABEL_PACKAGE not in archive.namelist()
-        for header in ('at1_battle_names.hpp','at1_battle_commands.hpp','at1_rodin_pc_font.hpp',
+        for header in ('at1_battle_names.hpp','at1_battle_commands.hpp','at1_pc_caption_font.hpp',
                        'at1_texture_labels.hpp'):
             assert 'native/'+header in archive.namelist()
         manifest = json.loads(archive.read('package-manifest.json'))
@@ -87,6 +87,7 @@ def test_player_labels_are_optional_in_native_export(label_export, catalog):
     with zipfile.ZipFile(test.destination) as archive:
         manifest = json.loads(archive.read('package-manifest.json'))
         assert (port.TEXTURE_LABEL_PACKAGE in manifest['files']) is catalog
+        assert (port.TEXTURE_LABEL_PLAYER_LICENSE in manifest['files']) is catalog
         assert 'texture_label_hooks' in manifest['provenance']
         assert ('native_labels_package' in manifest['provenance']) is catalog
     mutations = [('producer', lambda m: m['provenance'].pop('texture_label_hooks')),
@@ -99,10 +100,11 @@ def test_player_labels_are_optional_in_native_export(label_export, catalog):
     receipt = 'diagnostics/build/'+build.TEXTURE_LABEL_RECEIPT
     with pytest.raises(ValueError): port.verify_archive(edit_archive(test, {receipt: None}))
     if catalog:
-        for mutation in ('missing', 'tampered', 'dropped-provenance', 'wrong-producer'):
+        for mutation in ('missing', 'tampered', 'missing-license', 'dropped-provenance', 'wrong-producer'):
             changes, mutate = {}, None
             if mutation == 'missing': changes[port.TEXTURE_LABEL_PACKAGE] = None
             elif mutation == 'tampered': changes[port.TEXTURE_LABEL_PACKAGE] = b'AT1LBL2\0'+bytes(73)
+            elif mutation == 'missing-license': changes[port.TEXTURE_LABEL_PLAYER_LICENSE] = None
             elif mutation == 'dropped-provenance': mutate = lambda m: m['provenance'].pop('native_labels_package')
             else: mutate = lambda m: m['provenance']['native_labels_package']['producer'].update(sha256='0'*64)
             with pytest.raises(ValueError, match='native labels|inventory'):

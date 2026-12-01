@@ -67,6 +67,7 @@ MODULES=(
  'upstream/runtime/runtime/include/at1_battle_hud.hpp','native/at1_widescreen.hpp','native/at1_widescreen.cpp',
  'native/at1_text_overlay.hpp','native/at1_text_overlay.cpp','native/at1_dialogue_anchor_intent.hpp',
  'native/at1_system_menu.hpp','native/at1_system_menu.cpp','native/at1_texture_labels.hpp','native/at1_texture_labels.cpp',
+ 'native/at1_map_captions.hpp',
 )
 
 def module_sources(project):

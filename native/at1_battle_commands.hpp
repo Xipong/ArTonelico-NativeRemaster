@@ -16,7 +16,7 @@ namespace at1::battle_commands {
 inline constexpr unsigned ink_width_percent=82;
 inline constexpr int outline_dense=7;
 inline constexpr std::u32string_view captions[]{U"Атака",U"Навык",U"Защита",U"Предмет",U"Петь",U"Сменить",U"Исполнить",U"Отход",U"Отмена",U"Ждать"};
-// Render supplies verified Rodin em24/4x glyphs with the command profile. Reduce
+// Render supplies verified Days One em24/4x glyphs with the command profile. Reduce
 // the complete upright styled image uniformly using the authored command size.
 // No mutable guest widget, panel size, anchor, texture UV or battle state edit.
 template<class Render>

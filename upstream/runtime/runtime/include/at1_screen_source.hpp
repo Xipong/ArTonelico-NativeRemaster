@@ -18,6 +18,12 @@ struct Vertex {
     float s{},t{},q=1.f;
     std::uint8_t fog{};
 };
+// An owned replacement for the sampled image of a fixed-UV rectangle.
+// Persistent source material registers remain those of the original draw.
+struct ImagePaint {
+    ::at1::hud_source::TextureSource texture;
+    std::array<unsigned,4> uv{}; // left, top, right, bottom in GS 12.4 units
+};
 struct Draw {
     scene_source::WorldTopology topology=scene_source::WorldTopology::rectangle;
     unsigned context{};
@@ -30,6 +36,7 @@ struct Draw {
     std::shared_ptr<const void> surface_lease;
     std::optional<::at1::hud_source::Pair> hud;
     std::optional<::at1::native_ui::Canvas> canvas;
+    std::optional<ImagePaint> paint;
     std::uint64_t frame{};
 };
 // Shares the renderer's world-work queue. A successful call owns a copy of

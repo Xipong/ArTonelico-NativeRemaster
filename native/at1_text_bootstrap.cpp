@@ -87,7 +87,8 @@ bool configure_from_environment(std::span<const std::uint8_t> boot_elf, std::str
         if (!ui_package.empty()) {
             if (!at1_ui_text::configure(ui_package, boot_elf, mode, font, error)) return false;
             // Names extend the same immutable UI pool before any guest allocation.
-            if (!at1_name_text::configure(ui_package, boot_elf, mode, font, error)) return false;
+            const bool campaign_names = !os::env("PS2_AT1_NATIVE_LABELS").empty();
+            if (!at1_name_text::configure(ui_package, boot_elf, mode, font, error, campaign_names)) return false;
         }
 #ifdef _WIN32
         if (!cold_font.finish(error)) return false;

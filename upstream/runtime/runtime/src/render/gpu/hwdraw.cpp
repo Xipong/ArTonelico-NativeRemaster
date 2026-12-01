@@ -3464,7 +3464,7 @@ static void prepare_scene_pipelines(bool parallel) {
     enum class Blend : std::uint32_t {
         Opaque, SourceOver = 0x44, AddSource = 0x48, AddFix = 0x68, ReverseSource = 0x42, ReverseFix = 0x62,
     };
-    enum class Source { Stock, Rgba8, SnapshotRgba8, LocalizedTitleRgba8 };
+    enum class Source { Stock, Rgba8, SnapshotRgba8 };
     enum class Depth : std::uint32_t { Always = 1, GreaterEqual = 2 };
     enum class WriteZ { Masked, Always, AlphaFailDepthOnly };
     enum class DepthPlane { Flat, Sloped };
@@ -3479,7 +3479,7 @@ static void prepare_scene_pipelines(bool parallel) {
         {Blend::SourceOver, Source::Stock, Depth::Always},
         {Blend::SourceOver, Source::Rgba8, Depth::Always},
         {Blend::SourceOver, Source::SnapshotRgba8, Depth::Always},
-        {Blend::AddSource, Source::Stock, Depth::Always},
+        {Blend::AddSource, Source::Stock, Depth::Always}, // includes the native Press Start image
         {.blend=Blend::AddSource, .source=Source::Stock, .depth=Depth::Always, .attachment_blend=true}, // boot logo
         {Blend::AddFix, Source::Stock, Depth::GreaterEqual},      // EE 30529
         {Blend::ReverseSource, Source::Stock, Depth::GreaterEqual}, // DX12 admit 24502
@@ -3489,7 +3489,6 @@ static void prepare_scene_pipelines(bool parallel) {
         {Blend::SourceOver, Source::Rgba8, Depth::Always, WriteZ::Always}, // native canvas on CT24 before OP01
         {Blend::SourceOver, Source::Stock, Depth::GreaterEqual, WriteZ::AlphaFailDepthOnly},
         {Blend::ReverseFix, Source::Stock, Depth::GreaterEqual}, // FIX subtractive material; live DX12 cold miss
-        {Blend::AddSource, Source::LocalizedTitleRgba8, Depth::Always}, // first localized title sprite
         // First sloped CT24 draws at the campaign transitions (DX12).
         {Blend::SourceOver, Source::Stock, Depth::Always, WriteZ::Masked, DepthPlane::Sloped},
         {Blend::SourceOver, Source::Stock, Depth::GreaterEqual, WriteZ::AlphaFailDepthOnly, DepthPlane::Sloped},
@@ -3513,7 +3512,6 @@ static void prepare_scene_pipelines(bool parallel) {
                      pipeline_path_names[static_cast<unsigned>(job.path)], job.key, ready ? "ready" : "failed");
     };
     for (const auto &m : profile) {
-        if (m.source == Source::LocalizedTitleRgba8 && !g_gpu.ctx->localized_title_rgba8) continue;
         std::uint32_t setup[40]{};
         setup[0] = 512u | 2048u; // ZTE, COLCLAMP
         if (m.blend != Blend::Opaque) setup[0] |= 8u; // ABE

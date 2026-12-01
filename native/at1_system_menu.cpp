@@ -1159,9 +1159,8 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     const bool japanese = capture_view.view.japanese;
     const auto original_raster = japanese ? rasterize_japanese_pc_glyph : ui::rasterizer.load();
     ui::Glyph probe;
-    // Localization replaces strings, not the typeface. Use the same prepared
-    // Rodin (or complete Windows PC face) for the whole page. Only if that
-    // provider is absent may the optional ASCII bitmap take the whole page.
+    // Keep one prepared typeface for the whole page. The optional ASCII bitmap
+    // applies to the whole page when a complete PC provider is unavailable.
     const bool bitmap = !japanese && language && !original_raster(U' ',probe);
     const auto page_raster = bitmap ? language->bitmap : original_raster;
 

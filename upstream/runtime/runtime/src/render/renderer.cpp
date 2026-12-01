@@ -180,6 +180,15 @@ bool valid_screen(const screen_source::Draw &draw) {
     default:return false;
     }
     if(draw.textured && !at1::hud_source::valid(draw.texture))return false;
+    if(draw.paint) {
+        const auto &paint=*draw.paint;
+        const auto &texture=paint.texture;
+        const auto &uv=paint.uv;
+        if(!draw.textured || !draw.fixed_uv || draw.topology!=T::rectangle || draw.canvas ||
+           !at1::hud_source::valid(texture) || texture.palette || texture.surface ||
+           !(texture.image.object&at1_tim2_transfer::kNativeSourceBit) || ((texture.tex0>>20)&63u) ||
+           uv[0]>=uv[2] || uv[2]>0x3fff || uv[1]>=uv[3] || uv[3]>0x3fff)return false;
+    }
     for(unsigned i=0;i<draw.count;++i) {
         const auto &v=draw.vertices[i];
         if(!std::isfinite(v.s) || !std::isfinite(v.t) || !std::isfinite(v.q))return false;
@@ -682,6 +691,33 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
         gpu::draw(state,v,int(count));
         ++g_primitives;
     };
+    if(draw.paint) {
+        const auto &paint=*draw.paint;
+        auto &context=state.ctx[draw.context];
+        auto &source_tex0=g_state.ctx[draw.context].tex0;
+        auto &binding=g_world_material_bindings[draw.context];
+        struct RestorePaint {
+            std::uint64_t &tex0;
+            std::uint64_t original_tex0;
+            WorldMaterialBinding &binding;
+            WorldMaterialBinding original_binding;
+            ~RestorePaint() {
+                tex0=original_tex0;
+                binding=std::move(original_binding);
+                ++g_setup_generation;
+            }
+        } restore{source_tex0,source_tex0,binding,binding};
+        context.tex0=source_tex0=paint.texture.tex0;
+        binding={paint.texture.image,{},{},0,{}};
+        context.clamp=5; // clamp to the authored level-zero image
+        const auto linear=context.tex1&(1u<<5);
+        context.tex1=linear|(linear<<1);
+        ++g_setup_generation;
+        vertices[0].u=paint.uv[0];vertices[0].v=paint.uv[1];
+        vertices[1].u=paint.uv[2];vertices[1].v=paint.uv[3];
+        emit(vertices.data(),2);
+        return;
+    }
     using T=scene_source::WorldTopology;
     switch(draw.topology) {
     case T::points:

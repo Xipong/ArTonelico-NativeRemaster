@@ -4,15 +4,15 @@
 namespace ps2::at1_name_text {
 // Optional cold-boot stage after core and UI configure.
 // The SAME package must already be accepted by at1_ui_text in the SAME present
-// mode/font. Only authenticated ordinary style-0 header image IDs 1..10,49
-// with a translated row use the common 96px outline compositor. Japanese,
-// absent rows and foreign records keep their authored image.
+// mode/font. Authenticated style-0 speaker headers that fit at 24px use the
+// common 96px outline compositor. The campaign catalog adds retail atlas
+// identities to names supplied by the UI package.
 bool configure(const std::filesystem::path &ui_package,
                std::span<const std::uint8_t> actual_elf,
                at1_text::Mode mode, const at1_text::NativeFontConfig &font,
-               std::string &error);
+               std::string &error, bool campaign = false);
 bool configure(const std::filesystem::path &ui_package, const std::filesystem::path &actual_elf,
-               at1_text::Mode mode, const at1_text::NativeFontConfig &font, std::string &error);
+               at1_text::Mode mode, const at1_text::NativeFontConfig &font, std::string &error, bool campaign = false);
 bool state_requires_cold_boot();
 // Direct pre-prologue source seam 116588. Zero leaves a foreign/authored image
 // with its own native producer. Two completes one owned Canvas or a hidden name.

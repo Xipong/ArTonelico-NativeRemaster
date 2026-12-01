@@ -3435,12 +3435,7 @@ bool init(Mode m, const SurfaceTarget *target) {
     ensure_capacity();
 
     if (window_scene) {
-        // Press Start's retail M6 atlas has a distinct RGBA8 additive PSO
-        // with the localization pack. Use its exact indexed source only to
-        // plan startup; draw admission still verifies live texels and CLUT.
-        const auto *title_locale=g_hd.override_source("6a18a63fd2d34991-4d389934a77c9229-00001e24");
-        const bool localized_title=title_locale && title_locale->layer==at1::hd::OverrideLayer::localization;
-        hw::Context hc{g_device, g_queue, g_layout, g_scale, kNativeCanvasShader, vulkan, localized_title, post::drain, g_discrete_adapter,
+        hw::Context hc{g_device, g_queue, g_layout, g_scale, kNativeCanvasShader, vulkan, post::drain, g_discrete_adapter,
             [] { return motion::optional_finish.idle(); }};
         // The canvas uses the checked native canvas shader. A trusted
         // transfer module must never silently relax canvas runtime checks.
@@ -4005,8 +4000,6 @@ static bool draw_impl(const State &st, const Vertex *v, int count) {
     const std::size_t setups = b.setups.size() / kSetupWords;
     const bool track_texture = hd_material_tracking();
     const auto request = track_texture ? hd_request(st, attr) : at1::hd::Request{};
-    // A selected, exact locale DDS can also consume the native command
-    // material when the optional loose retail source catalog is unavailable.
     const bool track_battle = battle::active && track_texture;
     // A newly served battle resource can arm this observer while a prior
     // unrelated draw is still queued. Existing setups have no typed material.

@@ -80,7 +80,7 @@ TEXTURE_LABEL_NATIVE_SOURCES = {
     for name in (
         'at1_texture_labels.hpp', 'at1_texture_labels.cpp', 'at1_ui_coordinates.hpp',
         'at1_ui_layout_data.hpp',
-        'at1_battle_names.hpp', 'at1_rodin_pc_font.hpp', 'at1_battle_commands.hpp',
+        'at1_battle_names.hpp', 'at1_pc_caption_font.hpp', 'at1_battle_commands.hpp', 'at1_map_captions.hpp',
         'at1_hud_source.hpp', 'at1_presented_geometry.hpp', 'at1_utf8.hpp',
     )
 }

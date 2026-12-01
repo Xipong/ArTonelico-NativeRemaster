@@ -23,7 +23,6 @@ PROFILE = 'config/ui-layout.json'
 HEADERS = ('native/at1_ui_layout_data.hpp',)
 MAX_BYTES = 32 * 1024
 # Identity of the existing baked name rendering, not another editable profile.
-BAKED_NAMES = dict(font_px=14, tracking_px=0.25, space_px=5, rim_px=1.75, outline_gray=50)
 PLACEMENT = dict(anchor=('left', 'center', 'right'), offset_x=('number', -1920, 1920),
                  offset_y=('number', -1080, 1080))
 FIELDS = {
@@ -155,8 +154,6 @@ def render_header(doc: dict) -> str:
     lines.append(f'inline constexpr Names battle_names{{{value["font_px"]}, '
         f'{float(value["tracking_px"])!r}, {float(value["space_px"])!r}, '
         f'{float(value["rim_px"])!r}, {value["outline_gray"]}}};')
-    lines.append('inline constexpr bool default_battle_names = ' +
-                 ('true' if value == BAKED_NAMES else 'false') + ';')
     lines.append('struct Headings { int top_width, top_height, bottom_width, bottom_height, bottom_x, bottom_y; };')
     value = doc['typography']['battle.headings']
     lines.append('inline constexpr Headings battle_headings{' +

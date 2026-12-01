@@ -142,11 +142,22 @@ def instrument(folder, output, elf, binding):
     src=consumer(src)
     transformed=dict(files);transformed['unit_0005.cpp']=src.encode()
     project=Path(__file__).resolve().parents[1]
+    # Keep the optional campaign IDs and their fill colors in the same order
+    # as the native table. The translated Unicode is part of the module hash.
+    name_source=(project/'native/at1_name_text.cpp').read_text(encoding='utf-8')
+    campaign=re.search(r'constexpr CampaignName campaign_names\[\]=\{(.*?)\};',name_source,re.S)
+    if not campaign:
+        raise ValueError('missing campaign speaker table')
+    campaign_rows=[(int(ident),int(fill,16)) for ident,fill in
+                   re.findall(r'\{(\d+),(0x[0-9a-f]+),U"',campaign[1])]
     receipt={'format':'at1-name-unit-output-v1','input':binding,
              'instrumenter_sha256':sha(Path(__file__).read_bytes()),
              'module_sources':{n:sha((project/n).read_bytes()) for n in ('native/at1_name_text.cpp','native/at1_name_text.hpp')},
              'hooks':{'00116588':'unit_0005.cpp'},'native_name_ids':[*range(1,11),49],
-             'outline':{'radius_pixels':1,'native_canvas_density':4,'fill_rgb555':[0x1918,0x5138,0x592e,0x2a26,0x09f8,0x2a26,0x592e,0x5138,0x65a6,0x39ce,0x09f8]},
+             'campaign_name_candidate_ids':[ident for ident,_ in campaign_rows],
+             'campaign_fill_rgb555':[fill for _,fill in campaign_rows],
+             'outline':{'radius_pixels':1,'native_canvas_density':4,'speaker_em_px':24,'speaker_max_ink_width_px':114,
+                        'fill_rgb555':[0x1918,0x5138,0x592e,0x2a26,0x09f8,0x2a26,0x592e,0x5138,0x65a6,0x39ce,0x09f8]},
              'files':{n:sha(b) for n,b in transformed.items()}}
     output.parent.mkdir(parents=True,exist_ok=True);output.mkdir()
     try:

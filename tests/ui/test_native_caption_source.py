@@ -20,7 +20,7 @@ import instrument_texture_label_units as labels
 
 def synthetic_catalog(path, profile, digest):
     # Header uses the production catalog schema; masks deliberately come from
-    # this deterministic CPU fixture, not from the unavailable Rodin asset.
+    # this deterministic CPU fixture. A companion test uses the real font.
     from build_native_labels import FONT_SHA, SCALARS
     out=bytearray(struct.pack('<8s32s32sI',b'AT1LBL2\0',bytes.fromhex(profile['elf_sha256']),bytes.fromhex(digest),2))
     out+=struct.pack('<32sII',bytes.fromhex(FONT_SHA),4,1)+struct.pack('<IiiI',24,72,8,len(SCALARS))

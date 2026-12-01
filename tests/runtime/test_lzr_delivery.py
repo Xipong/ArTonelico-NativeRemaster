@@ -49,7 +49,8 @@ class DeliveryTests(unittest.TestCase):
     def test_actual_source_player_validator_requires_complete_dependencies(self):
         b=builder();sha='a'*64
         scope={'build_helper':lambda:b,'verified_source_files':lambda r:r,'TEXTURE_LABEL_NATIVE_FILES':(),
-               'TEXTURE_LABEL_PACKAGE':'native-labels.bin','SHA':re.compile('[0-9a-f]{64}'),'fail':fail,'json':json}
+               'TEXTURE_LABEL_PACKAGE':'native-labels.bin','TEXTURE_LABEL_PLAYER_LICENSE':'licenses/Days-One-OFL.txt',
+               'SHA':re.compile('[0-9a-f]{64}'),'fail':fail,'json':json}
         verify=functions('package_port.py',('verify_texture_labels',),scope)['verify_texture_labels']
         for kind in ('source','player'):
             for current in (False,True):

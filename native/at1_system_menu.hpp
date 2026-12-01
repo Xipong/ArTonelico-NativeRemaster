@@ -241,7 +241,7 @@ void observe_root_sprite(Cpu &,const PageBinding &,const screen_source::Draw &);
 void observe_root_arrow(Cpu &,const PageBinding &,const screen_source::Draw &);
 void observe_root_meter(Cpu &,const PageBinding &,const screen_source::Draw &);
 std::uint32_t mouse_level(Cpu &,const PageBinding &,std::uint32_t,unsigned);
-// Complete authenticated Rodin atlas when available; otherwise the bundled
-// Windows GDI family. Never substitute an individual missing character.
+// Select one complete glyph provider per page: the authenticated caption atlas
+// or the bundled Windows GDI family.
 bool rasterize_pc_glyph(char32_t, ::at1::native_ui::Glyph &);
 }

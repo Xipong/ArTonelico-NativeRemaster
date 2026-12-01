@@ -96,7 +96,15 @@ def test_native_ui_owned_dense_submission():
 
 def test_native_pc_page_dense_glyph_producer():
     """Actual PC-page C++ producer; admitted RAM/font/sink, not game/GDI."""
+    sys.path.insert(0, str(ROOT / 'tools'))
+    try:
+        from build_native_labels import font_asset
+    finally:
+        sys.path.pop(0)
     output = Path(os.environ['AGENT_OBJ_DIR']) / 'native-pc-density'
+    font = ROOT / 'localization/ru-opening/typeface/DaysOne-Regular.ttf'
+    font_blob = output.with_suffix('.face')
+    font_blob.write_bytes(font_asset(font, {19})[0])
     command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1', '-g',
                '-Wall', '-Wextra', '-Werror', '-ffunction-sections', '-fdata-sections',
                '-Wl,--gc-sections', '-pthread', '-I' + str(ROOT / 'native'), '-I' + str(RUNTIME / 'host'),
@@ -106,10 +114,12 @@ def test_native_pc_page_dense_glyph_producer():
         command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie']
     build = subprocess.run(command, text=True, capture_output=True, timeout=90)
     assert build.returncode == 0, build.stdout + build.stderr
-    run = subprocess.run([str(output)], text=True, capture_output=True, timeout=30)
+    run = subprocess.run([str(output), str(font_blob), str(ROOT / 'localization/pc-settings.lang')],
+                         text=True, capture_output=True, timeout=30)
     assert run.returncode == 0, run.stdout + run.stderr
     result = json.loads(run.stdout)
     assert result['density'] == 2 and result['logical_width'] == 432 and result['logical_height'] == 268
+    assert result['real_pc_pages'] == 196
     Path(os.environ['AGENT_OUT_DIR'], 'native-pc-density.json').write_text(json.dumps(result) + '\n')
 
 

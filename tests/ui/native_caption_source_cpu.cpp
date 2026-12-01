@@ -5,6 +5,7 @@
 #include "at1_text_overlay.hpp"
 #include "at1_ui_screen.hpp"
 #include "at1_texture_labels.hpp"
+#include "at1_map_captions.hpp"
 #include "ps2/generated.hpp"
 #include <array>
 #include <cstdio>
@@ -64,6 +65,19 @@ Cpu prepare(unsigned widget,unsigned index,unsigned alpha,unsigned bad=0) {
     if(bad==3)++c.r[6].d[0];
     std::memset(g_spr,0xa5,kScratchpadSize);draws.clear();return c;
 }
+
+Cpu prepare_map(const at1::map_captions::Widget &widget,unsigned index) {
+    auto c=prepare(widget.address,index,95);
+    constexpr unsigned owner=0x1600100;
+    st32(owner,widget.list);st16(owner+8,100);st16(owner+10,100);
+    st64(outer+2224,owner);st64(outer+2272,0x11e4e8);st64(outer+2288,owner);
+    st64(outer+2304,0x11e430);st64(outer+2320,unsigned(widget.loop_index));
+    st64(outer+2336,widget.caller);
+    const auto row=at1::map_captions::caption(widget,index);
+    const auto descriptor=0xadeae0+row.texture*320;
+    st64(descriptor+32,0x2000050000000000ull|(std::uint64_t(row.exponent)<<26)|(std::uint64_t(row.exponent)<<30));
+    return c;
+}
 }
 int main(int argc,char **argv)try {
     check(argc==3);std::ifstream input(argv[1],std::ios::binary);
@@ -122,6 +136,25 @@ int main(int argc,char **argv)try {
         check(canvas.source_paint && canvas.source_paint->x0==88*16 && canvas.source_paint->x1==172*16);
         check(at1_ui_screen::xyz(draws[0].vertices[0])==words[6] && at1_ui_screen::xyz(draws[0].vertices[1])==words[8]);
         check(c.budget==original.budget && (c.budget<0)==tight);
+        check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}));
+    }
+    for(unsigned i=0;i<at1::map_captions::widgets.size();++i) {
+        ++cases;
+        const auto &widget=at1::map_captions::widgets[i];
+        const auto index=i==0?27u:i==5?2u:24u;
+        auto c=prepare_map(widget,index);
+        std::memcpy(before.data(),g_ram,kRamSize);auto original=c;caption_aot::retail(original);
+        std::array<std::uint64_t,10> words;std::memcpy(words.data(),g_spr,sizeof words);
+        std::memcpy(g_ram,before.data(),kRamSize);std::memset(g_spr,0xa5,kScratchpadSize);
+        caption_aot::native(c);
+        check(draws.size()==1 && draws[0].canvas);
+        const auto &draw=draws[0];const auto &canvas=*draw.canvas;
+        const auto row=at1::map_captions::caption(widget,index);
+        check(canvas.x==100+widget.x && canvas.y==100+widget.y && canvas.width==row.width && canvas.height==row.height);
+        check(canvas.source_paint && canvas.source_paint->opacity==95);
+        check(at1_ui_screen::xyz(draw.vertices[0])==words[6] && at1_ui_screen::xyz(draw.vertices[1])==words[8]);
+        check(at1_ui_screen::uv(draw.vertices[0])==words[5] && at1_ui_screen::uv(draw.vertices[1])==words[7]);
+        check(c.budget==original.budget && c.pc==original.pc);
         check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}));
     }
     for(unsigned bad:{1u,2u,3u}) {

@@ -141,7 +141,10 @@ TEXTURE_LABEL_RECEIPT = 'at1-texture-label-instrumentation.json'
 TEXTURE_LABEL_PROFILE = 'config/game-bindings/slps-25604-texture-labels.json'
 TEXTURE_LABEL_TOOLS = ('tools/instrument_texture_label_units.py', 'tools/build_native_labels.py',
                        'tools/instrument_text_units.py', 'tools/artonelico_resources.py',
-                       'tools/extract_texture_localization.py', TEXTURE_LABEL_PROFILE)
+                       'tools/extract_texture_localization.py', TEXTURE_LABEL_PROFILE,
+                       'localization/ru-opening/menu-labels.json',
+                       'localization/ru-opening/typeface/DaysOne-Regular.ttf',
+                       'localization/ru-opening/typeface/OFL.txt')
 # Known composition helpers only. Read the bundled consumer bytes: historical
 # self-contained producers must not acquire today's lazy-import dependencies.
 COMPOSITION_IMPORTS = {

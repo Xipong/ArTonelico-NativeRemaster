@@ -18,8 +18,8 @@ inline std::uint8_t sample(const std::vector<std::uint8_t> &body,int bw,int bh,i
                            int numerator=scale_num) {
     // Integrate the exact outline at half-logical-pixel resolution. This is
     // source coverage, not a threshold/quantization of already rendered RGB.
-    // Dense destination pairs share one footprint (24/7 source samples at
-    // the default em14); authored sizes retain the same isotropic coverage.
+    // Dense destination pairs share one footprint, with 48/13 source samples
+    // per axis at the default em13.
     constexpr int footprint=2*scale_den;
     const int x0=(x/2)*footprint,x1=x0+footprint,y0=(y/2)*footprint,y1=y0+footprint;
     unsigned sum=0;
@@ -32,7 +32,7 @@ inline std::uint8_t sample(const std::vector<std::uint8_t> &body,int bw,int bh,i
     return std::uint8_t((sum+footprint*footprint/2)/(footprint*footprint));
 }
 }
-// lookup must return an exact Rodin em24/4x glyph with y,width,height,alpha.
+// lookup returns a glyph from the verified em24/4x caption face.
 // Caller owns font provenance and ELF/source guards. False means ORIGINAL draw.
 template<class Lookup>
 bool render(unsigned index, std::span<const std::u32string_view, std::size(names)> captions,
@@ -67,9 +67,8 @@ bool render(unsigned index, std::span<const std::u32string_view, std::size(names
             body[std::size_t(int(y)+g->y-top)*bw+pen+x]=g->alpha[std::size_t(y)*g->width+x];
         pen+=int(g->width)+tracking;
     }
-    // The default em14 profile is retained; coverage is authored on a
-    // half-logical-pixel lattice. Each pair of dense destination samples
-    // covers exactly 24/7 source samples on both axes, with no thresholding.
+    // Coverage uses a half-logical-pixel lattice. Adjacent pairs of dense
+    // destination samples integrate the same source footprint.
     // Original AT_BATTLE uses white ink and neutral RGB50 outlines. A 7/4
     // logical-pixel default rim approximates its weight without resizing glyphs.
     // Symmetric padding cancels against centering: body pixels/baseline stay put.

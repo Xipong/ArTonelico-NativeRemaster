@@ -61,7 +61,7 @@ class BattleCaptions(unittest.TestCase):
         elf=os.environ.get('AT1_ELF');catalog=os.environ.get('AT1_LABEL_CATALOG')
         if not elf or not catalog: self.skipTest('AT1_ELF + AT1_LABEL_CATALOG required for retail consumer fixture')
         self.assertEqual(hashlib.sha256(Path(elf).read_bytes()).hexdigest(),'2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15')
-        self.assertEqual(hashlib.sha256(Path(catalog).read_bytes()).hexdigest(),'1b725ef76ea9856e6f3287dceb01d8b4f5259a30bed60e53a539bd1b06f23e22')
+        self.assertEqual(hashlib.sha256(Path(catalog).read_bytes()).hexdigest(),'9343fcac3b6c71203aaac2f9ac0d45a1f823097d3e6440c0fbd0ce99c5e47976')
         with tempfile.TemporaryDirectory() as tmp:
             binary=Path(tmp)/'battle-consumer';self.build('native_battle_caption_consumer.cpp',binary,True)
             self.source_modes(binary,elf,catalog)
@@ -80,9 +80,11 @@ class BattleCaptions(unittest.TestCase):
             self.assertEqual(blank.strip(),'0')
             table=ROOT/'localization/ru-opening/battle.at1text'
             env['PS2_AT1_BATTLE_TEXT']=str(table)
+            env.pop('PS2_AT1_TEXTURE_LOCALE_ROOT',None)
+            heading=subprocess.check_output([str(binary),elf,catalog,'source-heading'],env=env,text=True)
+            self.assertIn('PASS native battle heading source without loose resources',heading)
             retail_rpk=os.environ.get('AT1_BATTLE_RPK')
             if retail_rpk:
-                import sys
                 sys.path.insert(0,str(ROOT/'tools'))
                 from artonelico_resources import decompress_lzr
                 with Path(retail_rpk).open('rb') as f:
@@ -95,6 +97,8 @@ class BattleCaptions(unittest.TestCase):
                 env['AT1_TEST_STOCK_BATTLE_TIM2']=str(atlas)
             default=subprocess.check_output([str(binary),elf,catalog,'material-ru'],env=env,text=True).splitlines()
             self.assertEqual(len(default),21)
+            self.assertTrue(all(row.isdecimal() for row in default[:19]),
+                            'all translated battle captions must prepare with no texture locale')
             self.assertEqual(default[19:], ['original','original'])
             if retail_rpk:
                 stock_edit = Path(tmp)/'original-glyph-edit.at1text'
@@ -115,39 +119,6 @@ class BattleCaptions(unittest.TestCase):
             modified=subprocess.check_output([str(binary),elf,catalog,'material-ru'],env=env,text=True).splitlines()
             self.assertEqual(len(modified),21)
             self.assertEqual([i for i,pair in enumerate(zip(default, modified)) if pair[0]!=pair[1]],[0,10,17,19,20])
-
-            # Resource packs point at `locale`, not its `textures` child.
-            # Exact names alone must not suppress the native defaults.
-            locale=Path(tmp)/'locale'
-            textures=locale/'textures'
-            textures.mkdir(parents=True)
-            keys=('e5ed0e7dc6babf77-ca017aa60ebcf47d-00001e13.dds',
-                  'de1fc09421e7b499-ca017aa60ebcf47d-00001e1b.dds')
-            env['PS2_AT1_TEXTURE_LOCALE_ROOT']=str(locale)
-            env['PS2_AT1_BATTLE_TEXT']=str(table)
-            def run_material():
-                return subprocess.check_output([str(binary),elf,catalog,'material-ru'],env=env,text=True).splitlines()
-            for key in keys:
-                (textures/key).write_bytes(bytes(524416))
-            self.assertEqual(run_material(),default)
-
-            real_locale=os.environ.get('AT1_BATTLE_LOCALE_ROOT')
-            if not real_locale:
-                return
-            payloads=[(Path(real_locale)/'textures'/key).read_bytes() for key in keys]
-            for payload in payloads:
-                self.assertEqual(hashlib.sha256(payload).hexdigest(),
-                                 'c69bdf6798dbf11148bb13d9c11d1be275b30bb6285fce773f75c46db4389160')
-            (textures/keys[0]).write_bytes(payloads[0])
-            self.assertEqual(run_material(),default)  # T8H still forged
-            (textures/keys[1]).write_bytes(payloads[1])
-            self.assertEqual(run_material(),default[:10]+['original']*8+default[18:])
-            env['PS2_AT1_BATTLE_TEXT']=str(edited)
-            self.assertEqual(run_material(),modified[:11]+['original']*6+modified[17:])
-            env['PS2_AT1_TEXTURE_LOCALE_ROOT']=str(textures)  # legacy layout
-            self.assertEqual(run_material(),modified[:11]+['original']*6+modified[17:])
-            no_native=subprocess.check_output([str(binary),elf,catalog,'material-jpn'],env=env,text=True)
-            self.assertEqual(no_native.strip(),'0')
 
     def test_installed_editable_table(self):
         with tempfile.TemporaryDirectory() as tmp:

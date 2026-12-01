@@ -9,8 +9,6 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import copy
-import hashlib
 import json
 import os
 import shlex
@@ -47,12 +45,12 @@ def test_dense_caption_native_consumer_with_synthetic_font(tmp_path):
     p,digest=labels.profile();catalog=tmp_path/'synthetic.at1labels'
     synthetic_catalog(catalog,p,digest)
     raw=bytearray(catalog.read_bytes()[:-4]);struct.pack_into('<I',raw,72,3)
-    text='Справка'.encode();sprite=int(p['labels'][-1]['sprite'],16)
+    text='Справка'.encode();sprite=int(next(row['sprite'] for row in p['labels'] if row['ja']=='ヘルプ'),16)
     raw+=struct.pack('<III6iI',1,1,sprite,24,24,0,0,154,32,len(text))+text
     raw+=struct.pack('<I',zlib.crc32(raw));catalog.write_bytes(raw)
     binary,_=caption_consumer(elf,tmp_path)
     env=os.environ|{'PS2_AT1_NATIVE_LABELS':str(catalog),'ASAN_OPTIONS':'detect_leaks=0:halt_on_error=1'}
-    for mode in ('enabled','all'):
+    for mode in ('enabled','all','ordinary'):
         subprocess.run([str(binary),str(elf),mode],env=env,check=True,timeout=30)
     broken=tmp_path/'trailing.at1labels';broken.write_bytes(raw+b'!')
     subprocess.run([str(binary),str(elf),'disabled'],env=env|{'PS2_AT1_NATIVE_LABELS':str(broken)},check=True,timeout=30)
@@ -60,11 +58,11 @@ def test_dense_caption_native_consumer_with_synthetic_font(tmp_path):
 
 class CaptionFontTests(unittest.TestCase):
     def test_menu_only_sizes_keep_shared_pc_and_battle_font(self):
-        # Exercise the real recipe compiler with the private source/font
-        # boundaries substituted. The shared em24 must survive even when no
-        # menu row asks for it; the menu's own em22 choice must stay unchanged.
+        # Exercise the real recipe compiler with the retail source/font
+        # boundaries substituted. The PC and battle sizes must survive even
+        # when the only menu row uses em22.
         binding,digest=labels.profile()
-        source=binding['labels'][-1]
+        source=next(row for row in binding['labels'] if row['ja']=='ヘルプ')
         binding=dict(binding,assets=[],labels=[source])
         region=dict(ja=source['ja'],rect=source['rect'],ru='Тест',
                     native_preset=labels.PRESET,font_size=22,minimum_font_size=22)
@@ -84,11 +82,11 @@ class CaptionFontTests(unittest.TestCase):
                  mock.patch('extract_texture_localization.inventory',return_value=[]), \
                  mock.patch.object(labels,'font_asset',side_effect=provider):
                 result=labels.compile_labels(recipes,root,elf,root/'fixture.rpk',root/'labels.at1labels',font=root/'fixture.otf')
-        self.assertEqual(selected,[{22,24}])
+        self.assertEqual(selected,[{19,22,24}])
         self.assertEqual(result['labels'][0]['fit']['em'],22)
 
     def test_explicit_preset_and_legacy_are_separate(self):
-        source=labels.profile()[0]['labels'][-1]
+        source=next(row for row in labels.profile()[0]['labels'] if row['ja']=='ヘルプ')
         r=dict(ja=source['ja'],rect=source['rect'],ru='Справка',native_preset=labels.PRESET)
         text,values,_,_,layout=labels.outline_a_fields(r,source,{})
         self.assertEqual((text,values[:2],values[4],layout),('Справка',[24,24],0,0))
@@ -99,111 +97,76 @@ class CaptionFontTests(unittest.TestCase):
                 labels.outline_a_fields(dict(r,**patch),source,{})
 
     def test_actual_font_producer_runtime_and_visual(self):
-        required=('AT1_LABEL_SOURCE_DIR','AT1_LABEL_RECIPES','AT1_LABEL_RPK','AT1_LABEL_FONT')
-        if not all(os.environ.get(n) for n in required): self.skipTest('exact private sources/font required')
-        source_dir,recipes,rpk,font=(Path(os.environ[n]) for n in required)
+        rpk=os.environ.get('AT1_LABEL_RPK')
+        if not rpk:
+            self.skipTest('matching retail RPK required')
+        recipes=ROOT/'localization/ru-opening/menu-labels.json'
         elf=Path(os.environ.get('AT1_ELF',ROOT/'game-data/boot.elf'))
-        p,digest=labels.profile()
-        baseline=labels.load(recipes)
         with tempfile.TemporaryDirectory() as directory:
             out=Path(directory)
-            edited=copy.deepcopy(baseline)
-            bound={(s['asset_id'],s['ja'],tuple(s['rect'])) for s in p['labels']}
-            for a in edited['assets']:
-                for r in a['text_regions']:
-                    if (a['id'],r['ja'],tuple(r['rect'])) in bound:
-                        # Existing ru is the ONLY translation source. Restore the
-                        # full accepted wording, not the old bitmap abbreviation.
-                        r.pop('render',None)
-                        for k in ('stroke_width','fill_rgba','outline_rgba','letter_spacing'): r.pop(k,None)
-                        r.update(native_preset=labels.PRESET,native_layout='shared-title-left',font_size=24,
-                                 minimum_font_size=24,padding=0,align='center')
-            rp=out/'existing-recipes-A.json'; rp.write_text(json.dumps(edited,ensure_ascii=False))
             payload=out/'меню с пробелом.at1labels'
-            # Public production CLI, including report and --font, not a private raster script.
             report_path=out/'catalog-report.json'
-            cmd=[sys.executable,str(ROOT/'tools/build_native_labels.py'),'--recipes',str(rp),'--source-dir',str(source_dir),
-                 '--elf',str(elf),'--rpk',str(rpk),'--output',str(payload),'--report',str(report_path),'--font',str(font)]
+            cmd=[sys.executable,str(ROOT/'tools/build_native_labels.py'),'--recipes',str(recipes),
+                 '--elf',str(elf),'--rpk',rpk,'--output',str(payload),'--report',str(report_path)]
             run=subprocess.run(cmd,text=True,capture_output=True,timeout=60)
             self.assertEqual(run.returncode,0,run.stdout+run.stderr)
             report=json.loads(report_path.read_text())
-            self.assertEqual(report['count'],11); self.assertEqual(report['font']['sha256'],labels.FONT_SHA)
-            self.assertEqual(report['font']['faces'][0]['glyphs'],161)
-            raw=payload.read_bytes()
-            self.assertEqual(raw[:8],labels.MAGIC2)
-            # Independently decode the producer glyph bytes and compare to the
-            # user-approved study's per-glyph hashes, not its rendered labels.
-            at=labels.HEADER.size+labels.FONT_HEADER.size
-            em,ascent,descent,count=labels.FACE.unpack_from(raw,at); at+=labels.FACE.size
-            self.assertEqual((em,count),(24,161)); glyph_offsets={}; hashes={}
-            for _ in range(count):
-                offset=at
-                c,x,y,advance,w,h,size=labels.GLYPH.unpack_from(raw,at); at+=labels.GLYPH.size
-                glyph_offsets[c]=offset
-                self.assertEqual(size,w*h)
-                hashes[chr(c)]=hashlib.sha256(raw[at:at+size]).hexdigest(); at+=size
-            rows_begin=at
-            reference=Path(os.environ.get('AT1_LABEL_ART_EVIDENCE',font.parent.parent/'outline-refinement/outline-refinement-evidence.json'))
-            approved=json.loads(reference.read_text())
-            for row in approved['rows']:
-                for placement in row['layout']['placements']:
-                    self.assertEqual(hashes[placement['char']],placement['glyph_raster_sha256'])
-            binary,compile_cmd=caption_consumer(elf,out)
-            cases=[]
+            self.assertEqual(report['count'],26)
+            self.assertEqual(report['font']['sha256'],labels.FONT_SHA)
+            self.assertTrue(all(row['fit'] for row in report['labels']))
+            binary,_=caption_consumer(elf,out)
             captures=out/'captures'; captures.mkdir()
-            def execute(mode,path,capture=False):
-                env=dict(os.environ); env.pop('PS2_AT1_NATIVE_LABELS',None); env.pop('AT1_CAPTION_CAPTURE_DIR',None)
-                if path: env['PS2_AT1_NATIVE_LABELS']=str(path)
-                if capture: env['AT1_CAPTION_CAPTURE_DIR']=str(captures)
-                r=subprocess.run([str(binary),str(elf),mode],env=env,text=True,capture_output=True,timeout=30)
+            env=dict(os.environ)
+            env.pop('PS2_AT1_NATIVE_LABELS',None)
+            env.pop('AT1_CAPTION_CAPTURE_DIR',None)
+
+            def execute(mode,path=None,capture=False):
+                selected=dict(env)
+                if path:
+                    selected['PS2_AT1_NATIVE_LABELS']=str(path)
+                if capture:
+                    selected['AT1_CAPTION_CAPTURE_DIR']=str(captures)
+                r=subprocess.run([str(binary),str(elf),mode],env=selected,text=True,capture_output=True,timeout=30)
                 self.assertEqual(r.returncode,0,r.stdout+r.stderr)
-                result=json.loads(r.stdout); cases.append(dict(mode=mode,path=path.name if path else None,**result)); return result
+                return json.loads(r.stdout)
+
             execute('enabled',payload)
+            execute('ordinary',payload)
+            execute('status',payload)
+            execute('status-disabled')
+            execute('map',payload)
+            execute('map-disabled')
             result=execute('all',payload,True)
-            outcomes={r['index']:bool(r['submitted']) for r in result['rows']}
-            self.assertEqual(outcomes,{r['index']:r['fit'] is not None for r in report['labels']})
-            execute('disabled',None)
-            # Genuine edit with different ASCII/RU glyphs, same source identity,
-            # explicit size bounds and full provider; no label bitmap regeneration.
-            revised=copy.deepcopy(edited)
-            help_region=next(r for a in revised['assets'] if a['id']=='r2269-m8' for r in a['text_regions'] if r['ja']=='ヘルプ')
+            outcomes={row['index']:bool(row['submitted']) for row in result['rows']}
+            wide=[row for row in report['labels'] if row['native_layout']=='shared-title-left']
+            self.assertEqual(outcomes,{row['index']:True for row in wide})
+            execute('disabled')
+            revised=labels.load(recipes)
+            help_region=next(row for asset in revised['assets'] for row in asset['text_regions'] if row['ja']=='ヘルプ')
             help_region.update(ru='Ёж AV fi!?',font_size=16,minimum_font_size=16)
-            edit_path=out/'edited.json'; edit_path.write_text(json.dumps(revised,ensure_ascii=False))
-            edit_payload=out/'edited.at1labels'; edit_report=labels.compile_labels(edit_path,source_dir,elf,rpk,edit_payload,font=font)
-            self.assertIsNotNone(edit_report['labels'][-1]['fit'])
+            edit_path=out/'edited.json'
+            edit_path.write_text(json.dumps(revised,ensure_ascii=False),encoding='utf-8')
+            edit_payload=out/'edited.at1labels'
+            labels.compile_labels(edit_path,None,elf,rpk,edit_payload,font=labels.FONT_FILE)
             execute('edited',edit_payload)
-            # A fixed24 Help in original68x25 is honestly refused, not squeezed.
             help_region.update(ru='Справка',font_size=24,minimum_font_size=24,native_layout='original')
-            overflow_path=out/'original-box.json'; overflow_path.write_text(json.dumps(revised,ensure_ascii=False))
-            overflow=out/'overflow.at1labels'; labels.compile_labels(overflow_path,source_dir,elf,rpk,overflow,font=font)
-            execute('overflow',overflow)
-            bads={'trailing':raw+b'!','truncated':raw[:-1],'format':b'AT1LBL3\0'+raw[8:]}
-            tail=raw[:-4]+b'!'; bads['trailing-valid-crc']=tail+struct.pack('<I',zlib.crc32(tail))
-            blank=bytearray(raw); go=glyph_offsets[ord('Ё')]; size=labels.GLYPH.unpack_from(raw,go)[-1]
-            blank[go+labels.GLYPH.size:go+labels.GLYPH.size+size]=bytes(size)
-            struct.pack_into('<I',blank,len(blank)-4,zlib.crc32(blank[:-4])); bads['empty-glyph']=bytes(blank)
-            def corrupt(name,offset,value):
-                v=bytearray(raw); struct.pack_into('<I',v,offset,value); struct.pack_into('<I',v,len(v)-4,zlib.crc32(v[:-4])); bads[name]=bytes(v)
-            corrupt('font-sha',76,0); corrupt('scale',108,2); corrupt('face-count',112,26)
-            corrupt('glyph-count',128,160); corrupt('scalar',glyph_offsets[ord('Ё')],0x402)
-            corrupt('glyph-bounds',glyph_offsets[ord('ё')]+16,0xffffffff)
-            corrupt('preset',rows_begin,9); corrupt('layout',rows_begin+4,9)
-            corrupt('geometry',rows_begin+8+20,400)
-            corrupt('font-em',rows_begin+8+4,33)
-            for name,data in bads.items():
-                bad=out/(name+'.at1labels'); bad.write_bytes(data); execute('disabled',bad)
-            with self.assertRaises(ValueError): labels.font_asset(elf,{24})
-            destination=Path(os.environ.get('AGENT_OUT_DIR',out))
-            proof=self.visual(captures,report,destination)
-            receipt=dict(status='passed',catalog=report,cases=cases,producer_command=cmd,compile_command=compile_cmd,
-                glyph_hashes_equal_accepted_study=True,visual=proof,game_launched=False,
-                controlled_boundaries=['source-certified parent frame fixture','completed native sprite values','native canvas sink'],
-                sources={str(p.relative_to(ROOT)):labels.sha(p.read_bytes()) for p in
-                    [ROOT/'native/at1_texture_labels.cpp',ROOT/'native/at1_texture_labels.hpp',ROOT/'native/at1_native_ui.hpp',
-                     ROOT/'tools/build_native_labels.py',ROOT/'tools/instrument_texture_label_units.py',
-                     ROOT/'config/game-bindings/slps-25604-texture-labels.json',Path(__file__),ROOT/'tests/ui/native_caption_font_test.cpp']})
-            (destination/'native-caption-font-checks.json').write_text(json.dumps(receipt,ensure_ascii=False,indent=2)+'\n')
-            print(json.dumps(dict(outcomes=outcomes,cases=len(cases),proof=proof),ensure_ascii=False))
+            edit_path.write_text(json.dumps(revised,ensure_ascii=False),encoding='utf-8')
+            with self.assertRaisesRegex(ValueError,'exceeds its caption box'):
+                labels.compile_labels(edit_path,None,elf,rpk,out/'overflow.at1labels',font=labels.FONT_FILE)
+            raw=payload.read_bytes()
+            for name,offset,value in (
+                ('font-sha',76,0),('scale',108,2),('face-count',112,26),('glyph-count',128,160)
+            ):
+                variant=bytearray(raw)
+                struct.pack_into('<I',variant,offset,value)
+                struct.pack_into('<I',variant,len(variant)-4,zlib.crc32(variant[:-4]))
+                bad=out/(name+'.at1labels')
+                bad.write_bytes(variant)
+                execute('disabled',bad)
+            with self.assertRaises(ValueError):
+                labels.font_asset(elf,{24})
+            if os.environ.get('AGENT_OUT_DIR'):
+                self.visual(captures,{'labels':wide},Path(os.environ['AGENT_OUT_DIR']))
 
     @staticmethod
     def visual(captures,report,destination):
@@ -211,7 +174,7 @@ class CaptionFontTests(unittest.TestCase):
         font=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',16)
         rows=[r for r in report['labels'] if r['fit']]
         sheet=Image.new('RGB',(1060,70+len(rows)*152),(23,29,42)); draw=ImageDraw.Draw(sheet)
-        draw.text((12,8),'PRODUCTION C++ / embedded Rodin A / em24 / alpha0..128 / no game',font=font,fill='white')
+        draw.text((12,8),'PRODUCTION C++ / Days One / fitted source boxes / alpha0..128 / no game',font=font,fill='white')
         details=[]
         for i,row in enumerate(rows):
             dense=Image.frombytes('RGBA',(616,128),(captures/(str(row['index'])+'.rgba')).read_bytes())

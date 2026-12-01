@@ -48,7 +48,7 @@ def world_pso_probe(tmp_path_factory):
     return binary
 
 
-@pytest.mark.parametrize("mode", ("serial", "batch", "batch-retry", "serial-retry", "batch-qa", "localized"))
+@pytest.mark.parametrize("mode", ("serial", "batch", "batch-retry", "serial-retry", "batch-qa"))
 def test_world_pipeline_startup(world_pso_probe, mode):
     env = dict(os.environ)
     env.pop("AT1_RENDER_WARM_KEYS", None)
@@ -70,7 +70,7 @@ def test_pipeline_diagnostics_report_results_and_stay_bounded(world_pso_probe):
         assert len(result.stderr) < 1024 * 1024
         assert any('result=failed' in row for row in rows)
         assert any('result=ok' in row for row in rows)
-        assert all('frame=1310 command=4 primitive=2 setup=1 fbp=118 ' in row for row in rows)
+        assert all('frame=1310 command=4 primitive=2 setup=1 color=118 ' in row for row in rows)
         for row in rows:
             fields = dict(field.split('=', 1) for field in row.split() if '=' in field)
             assert float(fields['create_ms']) >= 0

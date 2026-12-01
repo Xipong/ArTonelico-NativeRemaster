@@ -94,6 +94,8 @@ NAME_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.NAME_NATIVE_SOURCES)
 TEXTURE_LABEL_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.TEXTURE_LABEL_NATIVE_SOURCES,
                                              excluding=('at1_hud_source.hpp',))
 TEXTURE_LABEL_PACKAGE = 'localization/ru-opening/menu.at1labels'
+TEXTURE_LABEL_FONT_LICENSE = 'localization/ru-opening/typeface/OFL.txt'
+TEXTURE_LABEL_PLAYER_LICENSE = 'licenses/Days-One-OFL.txt'
 # Match the compiler/runtime: v2 adds a dense glyph atlas and trailing CRC.
 NATIVE_LABEL_BOUNDS = {b'AT1LBL1\0': (76, 64 << 10), b'AT1LBL2\0': (80, 16 << 20)}
 BATTLE_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.BATTLE_NATIVE_SOURCES)
@@ -1500,6 +1502,7 @@ def prepare(args):
                 fail('native labels package requires texture_label_hooks producer')
             path = native_labels_package(args.native_labels_package)
             payload.add(TEXTURE_LABEL_PACKAGE, path)
+            payload.file(args.project, TEXTURE_LABEL_FONT_LICENSE, TEXTURE_LABEL_PLAYER_LICENSE)
             provenance['native_labels_package'] = {
                 'format': 'at1-native-label-package-v1', 'file': payload.inventory[TEXTURE_LABEL_PACKAGE],
                 'producer': labels['source_files']['tools/build_native_labels.py']}
@@ -1525,6 +1528,9 @@ def prepare(args):
                 lambda n: (args.project / n).exists() or (args.project / n).is_symlink(),
                 lambda n: contained(args.project, n).read_bytes()):
             payload.file(args.project, name)
+        for name in provenance.get('texture_label_source_files', {}):
+            if name.startswith('localization/'):
+                payload.file(args.project, name)
         add_project_sources(payload, args.project, exclude={'config/gs-portable-source-binding.json', 'config/gs-external-source-binding.json'})
         add_source_tree(payload, args.runtime_source, runtime, 'upstream/runtime')
         # The docs provide a direct CMake recipe for these patched trees: no .git,
@@ -1556,8 +1562,9 @@ def prepare(args):
         'Runtime: exoteric33/ps2-native-recomp; IPU attribution in licenses/runtime.\n'
         + 'Rendering uses the native PC renderer.\n'
         + 'Bundled dialogue fonts: SIL OFL 1.1, original license/notices at assets/fonts.\n'
-        'A separately supplied native-label glyph atlas retains its own source-font attribution; it does not inherit the dialogue-font license.\n'
-        'PLAYER additionally includes SDL2, LLVM/MinGW notices and wgpu licenses/dependency notices under licenses/.\n'
+        + ('Days One caption font: SIL OFL 1.1, attribution at licenses/Days-One-OFL.txt.\n'
+           if 'native_labels_package' in provenance else '')
+        + 'PLAYER additionally includes SDL2, LLVM/MinGW notices and wgpu licenses/dependency notices under licenses/.\n'
         'Windows system libraries and GPU drivers are OS prerequisites, not compiler/WSL dependencies.\n'
         'Distribute PLAYER together with its matching SOURCE archive; licenses do not grant rights to original game data.\n'
     ).encode())
@@ -1729,7 +1736,7 @@ def verify_texture_labels(archive, manifest, names, required, previous=None):
         (cmake in names and b'${AT1_NATIVE_SOURCE_DIR}/at1_texture_labels.cpp' in archive.read(cmake)) or
         ('upstream/runtime/runtime/src/system.cpp' in names and
          b'at1_texture_labels' in archive.read('upstream/runtime/runtime/src/system.cpp')))
-    active = source_ref or hooks is not None or asset is not None or member in names or TEXTURE_LABEL_PACKAGE in names or any(
+    active = source_ref or hooks is not None or asset is not None or bool({member, TEXTURE_LABEL_PACKAGE, TEXTURE_LABEL_PLAYER_LICENSE} & names) or any(
         'native/' + n in canonical or runtime_native_path(n) in bound or 'native/' + n in names
         or 'upstream/runtime/' + runtime_native_path(n) in names for n in TEXTURE_LABEL_NATIVE_FILES
         if n not in builder.HOST_SUPPORT_HEADERS)
@@ -1761,7 +1768,7 @@ def verify_texture_labels(archive, manifest, names, required, previous=None):
             for n in ((name,) if name == mirror else (name, 'upstream/runtime/' + mirror)):
                 if n in names and manifest['files'][n]['sha256'] != expected[name]:
                     fail('texture-label SOURCE canonical binding mismatch: ' + n)
-        if hooks is not None or asset is not None or member in names or TEXTURE_LABEL_PACKAGE in names:
+        if hooks is not None or asset is not None or {member, TEXTURE_LABEL_PACKAGE, TEXTURE_LABEL_PLAYER_LICENSE} & names:
             fail('texture-label runtime payload/producer is PLAYER-only')
         return
     if hooks is not None or member in names:
@@ -1787,15 +1794,16 @@ def verify_texture_labels(archive, manifest, names, required, previous=None):
                     or not isinstance(inputs, dict) or not inputs or not isinstance(outputs, dict)
                     or set(inputs) != set(outputs) or (previous is not None and inputs != previous)):
                 fail('texture-label archive transform/profile/chain mismatch')
-    if asset is not None or TEXTURE_LABEL_PACKAGE in names:
+    if asset is not None or TEXTURE_LABEL_PACKAGE in names or TEXTURE_LABEL_PLAYER_LICENSE in names:
         ru_names = {name for _, name, *_ in RU_PACKAGES}
         if (not isinstance(asset, dict) or set(asset) != {'format', 'file', 'producer'}
                 or asset.get('format') != 'at1-native-label-package-v1' or hooks is None
                 or asset.get('file') != manifest['files'].get(TEXTURE_LABEL_PACKAGE)
+                or manifest['files'].get(TEXTURE_LABEL_PLAYER_LICENSE) != sources[TEXTURE_LABEL_FONT_LICENSE]
                 or asset.get('producer') != sources['tools/build_native_labels.py'] or not ru_names <= names
                 or provenance.get('ru_player_packages') != {n: manifest['files'][n] for n in ru_names}):
             fail('native labels package archive source/payload inventory mismatch')
-        required.add(TEXTURE_LABEL_PACKAGE)
+        required.update((TEXTURE_LABEL_PACKAGE, TEXTURE_LABEL_PLAYER_LICENSE))
         if TEXTURE_LABEL_PACKAGE in names:
             with archive.open(TEXTURE_LABEL_PACKAGE) as stream:
                 check_native_labels_prefix(stream.read(8), archive.getinfo(TEXTURE_LABEL_PACKAGE).file_size)
@@ -2192,6 +2200,8 @@ def verify_archive(path: Path) -> dict:
                     required.update(('tools/native_sources.py', 'tools/input_source_profiles.py'))
             canonical = manifest['provenance'].get('canonical_native_sources', {})
             authored_catalogs = {PC_SETTINGS_TEXT_SAMPLE} if PC_SETTINGS_TEXT_HEADER in canonical else set()
+            if 'texture_label_source_files' in manifest['provenance']:
+                authored_catalogs.update(n for n in build_helper().texture_label_tools() if n.startswith('localization/'))
             campaign = campaign_source_files(names.__contains__, archive.read)
             if campaign:
                 authored_catalogs.update(CAMPAIGN_TARGETS)

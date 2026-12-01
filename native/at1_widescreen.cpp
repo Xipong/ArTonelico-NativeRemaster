@@ -9,6 +9,7 @@
 #include "at1_hud_source.hpp"
 #include "at1_ui_texture_source.hpp"
 #include "at1_ui_screen.hpp"
+#include "at1_title_captions.hpp"
 #include "at1_dialogue_scene.hpp"
 #include "at1_window_ui.hpp"
 #include "ps2/memory.hpp"
@@ -1110,7 +1111,7 @@ void Patch::submit_screen(Cpu &c,screen_source::Draw &draw) {
     at1_ui_screen::publish(c,draw);
 }
 
-void Patch::screen_draw(const Cpu &c,std::uint32_t sprite,unsigned kind,screen_source::Draw &draw) noexcept {
+void Patch::screen_draw(Cpu &c,std::uint32_t sprite,unsigned kind,screen_source::Draw &draw) {
     namespace hp=::at1::hud_source;
     namespace pg=::at1::presented_geometry;
     if(kind==4) {
@@ -1119,6 +1120,14 @@ void Patch::screen_draw(const Cpu &c,std::uint32_t sprite,unsigned kind,screen_s
         return;
     }
     if(draw.count!=2)return;
+    namespace title=at1_title_captions;
+    if(kind==0 && sprite>=title::first_sprite &&
+       sprite<title::first_sprite+title::captions.size()*title::sprite_stride &&
+       (sprite-title::first_sprite)%title::sprite_stride==0 && title::enabled()) {
+        const auto sp=c.r[29].w[0];
+        if(title_sprite(sp,type0_descriptor(sp),sprite))
+            title::paint(c,(sprite-title::first_sprite)/title::sprite_stride,draw);
+    }
     for(const auto &v:std::span{draw.vertices}.first(2)) {
         if(kind==3)(void)category_arrow_xyz(c,at1_ui_screen::xyz(v));
         else if(kind!=7)(void)party_panel_xyz(c,sprite,at1_ui_screen::xyz(v));

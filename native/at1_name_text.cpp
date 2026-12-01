@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <fstream>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 namespace ps2::at1_name_text {
@@ -26,9 +27,165 @@ constexpr std::uint32_t names[][2]={{1,0x9b1ca0},{2,0x9b1cb0},{3,0x9b1cb8},
 // crops, not C-string-table order or a global font CLUT. Bit15 is TIM STP.
 constexpr std::uint16_t fills[]={0x1918,0x5138,0x592e,0x2a26,0x09f8,
     0x2a26,0x592e,0x5138,0x65a6,0x39ce,0x09f8};
-std::uint8_t tint(unsigned row,unsigned channel) {
+struct CampaignName {std::uint32_t id;std::uint16_t fill;std::u32string_view text;};
+// Japanese retail sprite IDs, bound to the localized atlas rectangles. The
+// eleven binary UI package rows above remain supplied by their editable pool.
+constexpr CampaignName campaign_names[]={
+    {11,0x592e,U"Рилура"},
+    {12,0x65a6,U"Спика"},
+    {13,0x1918,U"Мэймэй"},
+    {14,0x39ce,U"Хорай: погружения"},
+    {15,0x39ce,U"Курай: погружения"},
+    {16,0x39ce,U"Борд"},
+    {17,0x592e,U"Аяно"},
+    {18,0x39ce,U"Флаут"},
+    {19,0x65a6,U"Тастиэра"},
+    {20,0x592e,U"Отец Фальс"},
+    {22,0x39ce,U"Искатель приключений"},
+    {23,0x1918,U"Девочка"},
+    {24,0x39ce,U"Старик"},
+    {25,0x39ce,U"Старик"},
+    {26,0x39ce,U"Зритель"},
+    {27,0x39ce,U"Стражник"},
+    {28,0x39ce,U"Стражник A"},
+    {29,0x39ce,U"Стражник B"},
+    {30,0x39ce,U"Стражник C"},
+    {31,0x39ce,U"Рыцарь церкви A"},
+    {32,0x09f8,U"Рыцарь церкви B"},
+    {33,0x39ce,U"Рыцарь церкви C"},
+    {34,0x09f8,U"Горничная"},
+    {35,0x09f8,U"Чудовище"},
+    {36,0x39ce,U"Девушка"},
+    {37,0x39ce,U"Девушка"},
+    {38,0x09f8,U"Девушка"},
+    {39,0x09f8,U"Девушка"},
+    {40,0x09f8,U"Нарл"},
+    {41,0x09f8,U"Женщина"},
+    {42,0x09f8,U"Женщина"},
+    {43,0x09f8,U"Дяденька"},
+    {44,0x09f8,U"Дяденька"},
+    {45,0x09f8,U"Мужчина"},
+    {46,0x09f8,U"Рыцарь Элемии A"},
+    {47,0x09f8,U"Рыцарь Элемии B"},
+    {48,0x09f8,U"Профессор Почома"},
+    {50,0x09f8,U"Сообщение"},
+    {51,0x09f8,U"Командир Тэнпы"},
+    {52,0x2a26,U"Воин теру"},
+    {53,0x09f8,U"Донсукэ"},
+    {54,0x5138,U"Хама"},
+    {55,0x2a26,U"???"},
+    {56,0x09f8,U"Авиамеханик A"},
+    {57,0x39ce,U"Тень Мир"},
+    {58,0x1918,U"Рейзард"},
+    {59,0x1918,U"Гарцберн"},
+    {61,0x1918,U"Горожанин"},
+    {62,0x1918,U"Старик"},
+    {63,0x1918,U"Старушка"},
+    {64,0x1918,U"Женщина"},
+    {65,0x1918,U"Мужчина"},
+    {66,0x1918,U"Парень"},
+    {67,0x1918,U"Девушка"},
+    {68,0x1918,U"Рыцарь"},
+    {69,0x1918,U"Рыцарь Элемии"},
+    {70,0x1918,U"Кайэль"},
+    {71,0x1918,U"Жрица теру"},
+    {72,0x1918,U"Администратор"},
+    {73,0x1918,U"Дитя Света"},
+    {74,0x39ce,U"Мир"},
+    {75,0x65a6,U"Канадэ"},
+    {76,0x65a6,U"Оружейник Платины"},
+    {77,0x65a6,U"Лавка Платины"},
+    {78,0x65a6,U"Кристаллы Платины"},
+    {79,0x65a6,U"Трактир Платины"},
+    {80,0x65a6,U"Курай: погружения"},
+    {81,0x65a6,U"Лавка Немо"},
+    {82,0x1918,U"Оружейник Немо"},
+    {83,0x65a6,U"Синрай: погружения"},
+    {84,0x65a6,U"Трактир Немо"},
+    {85,0x2a26,U"Лавка Светлячков"},
+    {86,0x2a26,U"Трактир Светлячков"},
+    {87,0x2a26,U"Погружения у Светлячков"},
+    {88,0x65a6,U"Мастер карт"},
+    {89,0x65a6,U"Авиамеханик B"},
+    {90,0x5138,U"Маленькая Миша"},
+    {91,0x65a6,U"Лавка Карулу"},
+    {92,0x65a6,U"Трактир Карулу"},
+    {93,0x5138,U"Трактирщик Им-Фэны"},
+    {94,0x5138,U"Магазин магии Им-Фэны"},
+    {95,0x5138,U"Сувениры Платины"},
+    {96,0x2a26,U"Лавка у причала"},
+    {97,0x5138,U"Мелочи у теру"},
+    {98,0x5138,U"Огненный шар"},
+    {99,0x5138,U"Прэймеа"},
+    {100,0x5138,U"Кролик с часами"},
+    {101,0x5138,U"Огненный страж"},
+    {102,0x5138,U"Страж ветра"},
+    {103,0x5138,U"Тепло жизни"},
+    {104,0x5138,U"Обновление жизни"},
+    {105,0x5138,U"???"},
+    {106,0x5138,U"Кот-пылесос"},
+    {107,0x65a6,U"Ундина"},
+    {108,0x5138,U"Живительный душ"},
+    {109,0x5138,U"Криникл"},
+    {110,0x592e,U"Сильф"},
+    {111,0x592e,U"Дракон"},
+    {112,0x592e,U"Владыка мира теней"},
+    {113,0x592e,U"Маленькая Орика"},
+    {114,0x592e,U"Оружейник"},
+    {115,0x592e,U"Крайс"},
+    {116,0x592e,U"Ингрид"},
+    {117,0x592e,U"Тилия"},
+    {118,0x592e,U"Орика-ангел"},
+    {119,0x592e,U"Орика-демон"},
+    {120,0x592e,U"Рэй"},
+    {122,0x592e,U"Официантка"},
+    {123,0x592e,U"Орика"},
+    {124,0x592e,U"Священник"},
+    {125,0x592e,U"Учитель"},
+    {126,0x592e,U"Хозяин лавки"},
+    {127,0x592e,U"Виола"},
+    {128,0x592e,U"Маюса"},
+    {129,0x592e,U"Миша-ниндзя"},
+    {130,0x592e,U"Миша в ципао"},
+    {131,0x592e,U"Торговец с ярмарки"},
+    {132,0x592e,U"Лайнер"},
+    {133,0x592e,U"Рэйра"},
+    {134,0x592e,U"Старшая сестра"},
+    {135,0x592e,U"Мама"},
+    {136,0x592e,U"Тануки"},
+    {137,0x592e,U"Хана"},
+    {138,0x592e,U"Эликсир блаженства"},
+    {139,0x592e,U"Эликсир"},
+    {140,0x2a26,U"Эликсир Персикового рая"},
+    {141,0x592e,U"Миша в доспехах"},
+    {142,0x592e,U"Мехакролик с часами"},
+    {143,0x592e,U"Сюратэн"},
+    {144,0x592e,U"Отец"},
+    {145,0x592e,U"Дух льда"},
+    {146,0x2a26,U"Ледяная защита"},
+    {147,0x2a26,U"Загадка"},
+    {148,0x2a26,U"Защита ветра"},
+    {149,0x2a26,U"Якуан"},
+    {150,0x2a26,U"Защита от молний"},
+    {151,0x2a26,U"Риситэн"},
+    {152,0x2a26,U"Идатэн"},
+    {153,0x2a26,U"Бог смерти"},
+    {154,0x5138,U"Айзель"},
+    {155,0x65a6,U"Дуглас"},
+    {156,0x65a6,U"Лувен"},
+    {157,0x65a6,U"Юрика"},
+    {158,0x39ce,U"Кошка"},
+    {159,0x2a26,U"Юноша"},
+    {160,0x39ce,U"Чужеземец"},
+    {161,0x39ce,U"Мальчик"},
+    {162,0x39ce,U"Корова"},
+    {163,0x39ce,U"Курица"},
+    {164,0x39ce,U"Староста"},
+    {165,0x39ce,U"Вирус"},
+};
+std::uint8_t tint(std::uint16_t fill,unsigned channel) {
     // The source material uses 128 as unity; round the selected RGB555 channel.
-    return std::uint8_t((((fills[row]>>(channel*5))&31)*128+15)/31);
+    return std::uint8_t((((fill>>(channel*5))&31)*128+15)/31);
 }
 // Actual producer, list caller, type-dispatch, type15 constructor, text consumer.
 constexpr std::uint32_t words[][2] = {
@@ -41,10 +198,16 @@ constexpr std::uint32_t words[][2] = {
     {0x13233c,0x27bdf790}, {0x131440,0x27bdffe0},
     {0x968110,0x118b58}, {0x96814c,0x117164},
 };
-struct Name {std::uint32_t id{},source{};Bytes original,image,target;std::u32string text;};
+struct Name {
+    std::uint32_t id{},source{};
+    std::uint16_t fill{};
+    mutable bool reported{};
+    Bytes original,image;
+    std::u32string text;
+};
 struct State {
     bool attempted{},configured{};at1_text::Mode mode=at1_text::Mode::observe_only;
-    std::uint32_t reported_native{};std::vector<Name> rows;
+    std::vector<Name> rows;
 } state;
 Counters stats;
 void require(bool yes,const char *why) {if(!yes)throw std::runtime_error(why);}
@@ -84,14 +247,14 @@ bool resident() {
     const bool immutable=proof.matches(revision::revision(g_ram,revision::Proof::speaker_name),[]{
         for(const auto &w:words)if(ld32(w[0])!=w[1])return false;
         for(const auto &row:state.rows)
-            if(!equal(row.source,row.original) || !equal(sprite+(row.id-1)*20,row.image))return false;
+            if((row.source && !equal(row.source,row.original)) || !equal(sprite+(row.id-1)*20,row.image))return false;
         return true;
     });
     return immutable && ld32(0x58efe0)==panel;
 }
 }
 bool configure(const std::filesystem::path &package,std::span<const std::uint8_t> elf,
-               at1_text::Mode mode,const at1_text::NativeFontConfig &font,std::string &error) {
+               at1_text::Mode mode,const at1_text::NativeFontConfig &font,std::string &error,bool campaign) {
     error.clear();if(state.attempted){error="name configure is process-once/cold-boot";return false;}
     state.attempted=true;
     try {
@@ -100,52 +263,46 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
         require(at1_text::supports_elf(elf),"actual name ELF hash drift");
         require(at1_ui_text::cold_name_source(package,mode,font),"configure the same UI package before names");
         for(const auto &w:words)require(word(elf,elf_offset(elf,w[0],4))==w[1],"name source instruction/data drift");
-        for(const auto &n:names) {
-            Name row;row.id=n[0];row.source=n[1];
-            auto off=elf_offset(elf,row.source,1);
-            for(unsigned i=0;i<128 && off+i<elf.size();++i){row.original.push_back(elf[off+i]);if(!elf[off+i])break;}
-            require(row.original.size()>1 && row.original.back()==0,"name original C-string bounds");
-            auto so=elf_offset(elf,sprite+(row.id-1)*20,20);
+        const auto append=[&](Name row) {
+            const auto va=sprite+(row.id-1)*20;
+            auto so=elf_offset(elf,va,20);
             row.image.assign(elf.begin()+so,elf.begin()+so+20);
             namespace rev=source_memory_revision;
-            require(rev::covers_data(rev::Proof::speaker_name,row.source,row.original.size()) &&
-                    rev::covers_data(rev::Proof::speaker_name,sprite+(row.id-1)*20,row.image.size()),
+            require((!row.source || rev::covers_data(rev::Proof::speaker_name,row.source,row.original.size())) &&
+                    rev::covers_data(rev::Proof::speaker_name,va,row.image.size()),
                     "name immutable source invalidation coverage");
             state.rows.push_back(std::move(row));
-        }
-        unsigned found=0;
-        for (auto &row:state.rows) {
-            if (const auto admitted=at1_ui_text::cold_name_row(row.source)) {
-                require(admitted->format==0 && std::ranges::equal(row.original,admitted->original),
-                        "name source row identity");
-                row.target.assign(admitted->target.begin(),admitted->target.end());
-                ++found;
-            }
-        }
-        // Names are an optional consumer of a valid UI package. A custom UI
-        // subset or fixed-grid mode does not request this outline compositor.
-        // UI still authenticates the complete package; matched name identities
-        // above keep their exact source/flags/duplicate guards.
-        if(!found || (mode==at1_text::Mode::present && !font.proportional)) {
-            state.mode=mode;return true;
-        }
-        for(auto &row:state.rows) {
-            if(row.target==row.original)row.target.clear();
-            if(row.target.empty())continue;
-            require(row.target.size()>1 && row.target.back()==0 && row.target.size()%2==1,"name ordinary target bounds");
-            for(std::size_t i=0;i+1<row.target.size();i+=2) {
-                const auto c=scalar(std::uint16_t(row.target[i]*256+row.target[i+1]));require(c!=0,"name target must contain only translated ordinary glyphs");
+        };
+        state.mode=mode;
+        if(mode==at1_text::Mode::present && !font.proportional)return true;
+        for(unsigned i=0;i<std::size(names);++i) {
+            Name row;row.id=names[i][0];row.source=names[i][1];row.fill=fills[i];
+            const auto admitted=at1_ui_text::cold_name_row(row.source);
+            if(!admitted)continue;
+            auto off=elf_offset(elf,row.source,1);
+            for(unsigned j=0;j<128 && off+j<elf.size();++j){row.original.push_back(elf[off+j]);if(!elf[off+j])break;}
+            require(row.original.size()>1 && row.original.back()==0,"name original C-string bounds");
+            require(admitted->format==0 && std::ranges::equal(row.original,admitted->original),"name source row identity");
+            const auto target=admitted->target;
+            if(std::ranges::equal(row.original,target))continue;
+            require(target.size()>1 && target.back()==0 && target.size()%2==1,"name ordinary target bounds");
+            for(std::size_t j=0;j+1<target.size();j+=2) {
+                const auto c=scalar(std::uint16_t(target[j]*256+target[j+1]));require(c!=0,"name target must contain only translated ordinary glyphs");
                 row.text.push_back(c);
             }
+            append(std::move(row));
         }
-        state.mode=mode;
-        state.configured=std::any_of(state.rows.begin(),state.rows.end(),[](const auto &row){return !row.target.empty();});
+        if(campaign)for(const auto &name:campaign_names) {
+            Name row;row.id=name.id;row.fill=name.fill;row.text=name.text;
+            append(std::move(row));
+        }
+        state.configured=!state.rows.empty();
         return true;
     } catch(const std::exception &e) {error=e.what();state.configured=false;return false;}
 }
 bool configure(const std::filesystem::path &package,const std::filesystem::path &elf,
-               at1_text::Mode mode,const at1_text::NativeFontConfig &font,std::string &error) {
-    try {auto bytes=read(elf);return configure(package,bytes,mode,font,error);}
+               at1_text::Mode mode,const at1_text::NativeFontConfig &font,std::string &error,bool campaign) {
+    try {auto bytes=read(elf);return configure(package,bytes,mode,font,error,campaign);}
     catch(const std::exception &e){error=e.what();return false;}
 }
 bool state_requires_cold_boot() {return state.configured;}
@@ -166,7 +323,6 @@ Selection select(const Cpu &c) {
     const auto selected=std::find_if(state.rows.begin(),state.rows.end(),[=](const auto &r){return r.id==id;});
     if(selected==state.rows.end() || ld32(record+8)!=id-1u) return {};
     const auto &row=*selected;
-    if(row.target.empty())return {}; // no name translation in this UI subset
     const auto x=static_cast<std::int16_t>(ld16(record+4));const auto width=ld32(panel+16);
     if(width<137 || width>640 || (x!=21 && x!=int(width)-137)) return {};
     return {&row,s,x};
@@ -190,21 +346,30 @@ int draw_high(Cpu &c) {
     const auto x=std::int64_t(c.r[6].w[0])+(selection.x-coords::gs_origin_x)*16;
     const auto y=std::int64_t(c.r[7].w[0])-coords::gs_origin_y*16;
     if(x<0 || x>=coords::width*16 || y<0 || y>=coords::height*16 || opacity>128) return 0;
-    const auto submit=ui::submitter.load();
-    require(submit && at1_ui_text::label_font_ready(),"owned native speaker renderer is unavailable");
-    const auto index=unsigned(row-state.rows.data());
+    require(at1_ui_text::label_font_ready(),"native speaker font is unavailable");
     std::uint32_t rgb=0;
-    for(unsigned ch=0;ch<3;++ch) rgb|=std::min(255u,(unsigned(tint(index,ch))*255+64)/128)<<(8*ch);
+    for(unsigned ch=0;ch<3;++ch) rgb|=std::min(255u,(unsigned(tint(row->fill,ch))*255+64)/128)<<(8*ch);
     ui::Canvas scratch;
-    const auto *canvas=at1_ui_text::prepare_speaker_name(row->id,row->text,int(x),int(y),rgb,opacity,scratch);
+    bool width_exceeded=false;
+    const auto *canvas=at1_ui_text::prepare_speaker_name(row->id,row->text,int(x),int(y),rgb,opacity,scratch,&width_exceeded);
+    if(width_exceeded) {
+        // This name still belongs to the source atlas. The fixed-size native
+        // label is admitted only when the exact glyphs fit the authored box.
+        if(!row->reported) {
+            row->reported=true;
+            std::fprintf(stderr,"[at1-name] speaker id=%u requires wider slot at 24px\n",row->id);
+        }
+        return 0;
+    }
     require(canvas,"owned native speaker layout refused");
+    const auto submit=ui::submitter.load();
+    require(bool(submit),"owned native speaker renderer is unavailable");
     const auto density=canvas->raster_scale;
     const auto ink_x=canvas->x,ink_y=canvas->y;
     require(submit(*canvas),"owned native speaker submission refused");
     ++stats.matched;++stats.native_draws;
-    const auto bit=1u<<index;
-    if(!(state.reported_native&bit)) {
-        state.reported_native|=bit;
+    if(!row->reported) {
+        row->reported=true;
         std::fprintf(stderr,"[at1-name] native speaker id=%u density=%u at=%d,%d\n",
                      row->id,density,ink_x,ink_y);
     }
@@ -213,6 +378,6 @@ int draw_high(Cpu &c) {
 }
 
 Counters counters(){return stats;}
-void report(){std::fprintf(stderr,"[at1-name] matched=%llu native=%llu scope=name-ids-1-10,49-style-0\n",
-    static_cast<unsigned long long>(stats.matched),static_cast<unsigned long long>(stats.native_draws));}
+void report(){std::fprintf(stderr,"[at1-name] matched=%llu native=%llu candidate-style-0-ids=%zu\n",
+    static_cast<unsigned long long>(stats.matched),static_cast<unsigned long long>(stats.native_draws),state.rows.size());}
 }

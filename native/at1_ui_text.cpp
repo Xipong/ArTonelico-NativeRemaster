@@ -3,6 +3,7 @@
 #include "at1_help_layout.hpp"
 #include "at1_native_ui.hpp"
 #include "at1_text_renderer.hpp"
+#include "at1_title_captions.hpp"
 #include "at1_story_controls.hpp"
 #include "at1_text_flow.hpp"
 #include "at1_utf8.hpp"
@@ -1572,7 +1573,7 @@ thread_local std::list<PreparedLabel> prepared_labels;
 
 const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int x,int y,
                                 coordinates::Rect clip,std::uint32_t color,unsigned opacity,
-                                ui::Canvas &scratch,int cell=0) {
+                                ui::Canvas &scratch,int cell=0,bool *speaker_width_exceeded=nullptr) {
     if(color>0xffffffu || !opacity || opacity>128)return nullptr;
     const bool reusable=label_font==bundled_label_glyph && label_renderer.ready();
     const int origin_x=int(coordinates::floor_div(x,16)),origin_y=int(coordinates::floor_div(y,16));
@@ -1596,7 +1597,7 @@ const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int 
             return visible()?&scratch:nullptr;
         }
     }
-    if(!::at1::text_renderer::make_label_ink(text,role,x,y,clip,color,label_font,scratch,cell,reusable) ||
+    if(!::at1::text_renderer::make_label_ink(text,role,x,y,clip,color,label_font,scratch,cell,reusable,speaker_width_exceeded) ||
        !visible())return nullptr;
     scratch.ink_opacity=opacity;
     if(reusable) {
@@ -1668,6 +1669,7 @@ void prepare_label_font() {
     for(auto &proof:dialogue_cache.sources)proof.size=0;
     prepared_labels.clear();
     load_label_edits();
+    at1_title_captions::raster=label_font;
     label_renderer.reset();
     dialogue_renderer.reset();
 #ifdef _WIN32
@@ -1721,20 +1723,21 @@ bool label_font_ready() {
 }
 
 const ui::Canvas *prepare_speaker_name(unsigned id,std::u32string_view translated,int x16,int y16,
-                                       std::uint32_t rgb,unsigned opacity,ui::Canvas &scratch) {
+                                       std::uint32_t rgb,unsigned opacity,ui::Canvas &scratch,bool *width_exceeded) {
     constexpr int width=ui::speaker_box_width;
+    if(width_exceeded)*width_exceeded=false;
     if(!label_font_ready() || x16<0 || x16>(coordinates::width-width)*16 ||
        y16<0 || y16>(coordinates::height-31)*16 || !opacity || opacity>128) return nullptr;
     const auto left=int(coordinates::floor_div(x16,16));
     const auto top=int(coordinates::floor_div(y16,16));
     const coordinates::Rect clip{left,top+7,left+width,top+31};
-    const auto paint=[&](std::u32string_view value) {
-        return prepare_label(value,ui::LabelRole::speaker_name,x16+width*8,y16+6*16,clip,rgb,opacity,scratch);
+    const auto paint=[&](std::u32string_view value,bool *out=nullptr) {
+        return prepare_label(value,ui::LabelRole::speaker_name,x16+width*8,y16+6*16,clip,rgb,opacity,scratch,0,out);
     };
     const auto at=speaker_edit_index(id);
     if(at<label_edits.speaker.size() && !label_edits.speaker[at].empty())
         if(const auto *prepared=paint(label_edits.speaker[at])) return prepared;
-    return paint(translated);
+    return paint(translated,width_exceeded);
 }
 
 // Journal lives in the original 2048-byte text scratch span. It has the same

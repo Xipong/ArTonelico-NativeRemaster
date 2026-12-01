@@ -136,7 +136,7 @@ def instrument(folder, output, elf, binding, binding_path=PROFILE):
     root = Path(__file__).resolve().parents[1]
     receipt = {'format': 'at1-texture-label-unit-output-v3', 'input': current,
         'instrumenter_sha256': sha(Path(__file__).read_bytes()), 'profile_sha256': digest,
-        'module_sources': {n: sha((root / n).read_bytes()) for n in ('native/at1_texture_labels.cpp','native/at1_texture_labels.hpp','native/at1_native_ui.hpp','native/at1_ui_coordinates.hpp','native/at1_ui_layout_data.hpp','native/at1_hud_source.hpp','native/at1_presented_geometry.hpp','native/at1_battle_names.hpp','native/at1_battle_commands.hpp','native/at1_rodin_pc_font.hpp','native/at1_utf8.hpp')},
+        'module_sources': {n: sha((root / n).read_bytes()) for n in ('native/at1_texture_labels.cpp','native/at1_texture_labels.hpp','native/at1_native_ui.hpp','native/at1_ui_coordinates.hpp','native/at1_ui_layout_data.hpp','native/at1_hud_source.hpp','native/at1_presented_geometry.hpp','native/at1_battle_names.hpp','native/at1_battle_commands.hpp','native/at1_map_captions.hpp','native/at1_pc_caption_font.hpp','native/at1_utf8.hpp')},
         'source_bindings': {'caption_draw': 'unit_0005.cpp', 'startup': 'unit_0006.cpp'}, 'source_sprites': [s['sprite'] for s in p['labels']],
         'files': {n: sha(b) for n,b in files.items()}}
     output.parent.mkdir(parents=True, exist_ok=True); output.mkdir()

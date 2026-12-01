@@ -512,6 +512,7 @@ enum class LabelRole { menu_item, setting_value, actor_name, inventory_translati
 struct LabelStyle { int cell, baseline; bool centered; };
 inline constexpr int speaker_box_width=116;
 inline constexpr unsigned label_glyph_limit(LabelRole role) {
+    if(role==LabelRole::speaker_name)return 24u;
     return role==LabelRole::inventory_translation?48u:21u;
 }
 inline constexpr LabelStyle label_style(LabelRole role) {
