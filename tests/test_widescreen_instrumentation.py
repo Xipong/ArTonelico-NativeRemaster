@@ -67,7 +67,8 @@ def put_sources(folder):
                 lines.append('    st64((c.r[19].w[0] + 88u), c.r[17].d[0]);\n')
             text += f'L_{lo:08X}:\n' + ''.join(lines) + f'L_{hi:08X}:\n'
         if unit == '0005':
-            text += ('L_00114490:\nL_0011449C:\n'
+            text += ('L_00114010:\n    st64((c.r[13].w[0] + 16u), c.r[15].d[0]);\n'
+                     'L_00114490:\nL_0011449C:\n'
                      '    st64((c.r[13].w[0] + 48u), c.r[15].d[0]);\n'
                      '    st64((c.r[13].w[0] + 64u), c.r[15].d[0]);\nL_00114720:\nL_00114914:\n' + wide.GAUGE_TINT_LABEL)
         if unit == '0006':
@@ -131,8 +132,7 @@ def put_sources(folder):
         '    vu::div(c.vu0, c.vu0.vf[0].w[3], c.vu0.vf[5].w[3]);\n    c.budget -= 1;\n'
         'L_0015BE58:\n    c.legacy += 1;\nL_0015BF84:\n    c.legacy += 1;\n'
         '    [[clang::musttail]] return unit_0017(c, 1u, depth);\n')
-    (folder / 'unit_0017.cpp').write_text('#include "units.hpp"\n' + ''.join(
-        f'L_{pc:08X}:\n' for pc, _ in wide.Q38_STEPS['unit_0017.cpp']))
+    (folder / 'unit_0017.cpp').write_text('#include "units.hpp"\n')
     (folder / 'unit_0018.cpp').write_text('#include "units.hpp"\n' + ''.join(
         f'case {entry}u: goto L_{pc:08X};\n' for entry, pc in (
             (64, 0x161000), (65, 0x161040), (73, 0x1613c0), (74, 0x161400),
@@ -290,7 +290,9 @@ struct Observer {
         ++observations;
         return value ^ 0x1234u; // The host result must not replace source bytes.
     }
-    void hud_panel_store(Cpu &,std::uint32_t owner,std::uint32_t address,std::uint64_t value) {
+    void hud_panel_store(Cpu &,std::uint32_t owner,std::uint32_t address,std::uint64_t value,
+                         unsigned index,unsigned writer) {
+        assert(index==~0u && writer==3u);
         assert(owner==0x49d7c8 && address==(stamps ? 0x158u : 0x148u));
         assert(packet[stamps]==value);
         ++stamps;
@@ -371,13 +373,14 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
             restored = wide.party_bar_stage(restored, inverse=True)
         if owner == 'unit_0005.cpp':
             restored = wide.portrait_stage(restored, inverse=True)
+            restored = wide.category_arrow_stage(restored, inverse=True)
             for hook in wide.BATTLE_SPRITE_STORES.values():
                 restored = restored.replace(hook, '', 1)
         if owner == 'unit_0013.cpp':
             restored = wide.model_visibility_stage(restored, inverse=True)
         if owner == 'unit_0008.cpp':
             delay_observation = ('\n    (void)ps2::at1_widescreen::session().party_panel_xyz(c, 0x49d7c8u, c.r[14].d[0]);\n'
-                                 '    ps2::at1_widescreen::session().hud_panel_store(c, 0x49d7c8u, (c.r[13].w[0] + 88u), c.r[14].d[0]);')
+                                 '    ps2::at1_widescreen::session().hud_panel_store(c, 0x49d7c8u, (c.r[13].w[0] + 88u), c.r[14].d[0], ~0u, 3u);')
             restored = restored.replace(delay_observation, '', 1)
         restored = re.sub(r'^    \(void\)ps2::at1_widescreen::session\(\)\.[^\n]+;\n', '', restored, flags=re.M)
         restored = re.sub(r'^    ps2::at1_widescreen::session\(\)\.hud_(?:panel|number|bar)_store\([^\n]+;\n', '', restored, flags=re.M)
@@ -559,7 +562,7 @@ def test_actual_private_transformed_slices_use_session_and_preserve_text_guards(
     assert binding['files']['unit_0028.cpp'] == 'abb3d488bd063d72309291d8f13f09873ae90608afe2aa00d7a0e539df4c12c4'
     result = wide.instrument(source, output, elf, binding)
     guards = []
-    q38 = wide.q38_transform({name: (source/name).read_bytes() for name in wide.Q38_STEPS})[0]
+    q38 = wide.q38_transform({name: (source/name).read_bytes() for name in wide.QMAP_UNITS})[0]
     text_guard = re.compile(rb'if \(ps2::at1_text::observe\(c, 0x[0-9A-F]+u\)\) return;')
     for name in binding['files']:
         before, after = (source / name).read_bytes(), (output / name).read_bytes()
@@ -574,7 +577,7 @@ def test_actual_private_transformed_slices_use_session_and_preserve_text_guards(
             assert after == wide.scene_clip_transform({n: (source/n).read_bytes() for n in wide.SCENE_CLIP_UNITS})[0]
         elif name == 'unit_0017.cpp':
             assert wide.q38_sprite_original(after.decode()).encode() == before
-        elif name in wide.Q38_STEPS:
+        elif name in wide.QMAP_UNITS:
             # Field corners, projection/clip and list traversal now belong to
             # native authors. The complete bound replacement is required;
             # removing observer calls no longer reconstructs these units.

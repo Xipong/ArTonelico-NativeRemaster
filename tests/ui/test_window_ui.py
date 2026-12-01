@@ -23,7 +23,7 @@ def test_window_ui_cpu(tmp_path):
 def test_window_hud_incremental_uploads(tmp_path):
     from rendering.presentation.test_gpu_present_ack import scope
 
-    gpu = ROOT / 'upstream/runtime/runtime/src/gs/gpu/gpu.cpp'
+    gpu = ROOT / 'upstream/runtime/runtime/src/render/gpu/gpu.cpp'
     source = gpu.read_text()
     (tmp_path / 'window_hud_upload_types.inc').write_text(scope(source, 'struct WindowLayer {') + ';\n')
     (tmp_path / 'window_hud_upload_functions.inc').write_text(scope(source, 'bool draw_window_ui(const at1::window_ui::Canvas &canvas,'))

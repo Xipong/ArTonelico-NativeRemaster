@@ -47,13 +47,7 @@ int main(int argc,char**argv){
  for(auto n:{"9","-1","","10000000000000000000","1.5","auto"}){bool bad=false;try{presentation_environment(Settings{{"frame_latency",n}});}catch(...){bad=true;}assert(bad);}
  std::map<std::wstring,std::wstring> wide{{L"present_mode",L"mailbox"},{L"frame_latency",L"2"}};
  assert(presentation_environment(wide).at(L"PS2_PRESENT_MODE")==L"mailbox");
- // Only valid retired metadata can be read, never re-exported as a setting.
- const auto old=parse("[launcher]\nscale=4\nrenderer=pcsx2\nrender_percent=125\n");
- assert(old.at("scale")=="4" && old.at("renderer")=="pcsx2");
- const auto retired=native_video_settings(old);
- assert(retired.at("render_percent")=="125" && !retired.count("renderer") && !retired.count("scale"));
- assert(native_video_settings(parse("[launcher]\nscale=1\n")).empty());
- for(auto setting:{"scale=7","renderer=1","iso=1"}){bool bad=false;try{parse(std::string("[launcher]\n")+setting+"\n");}catch(...){bad=true;}assert(bad);}
+ for(auto setting:{"scale=1","scale=4","scale=7","renderer=native","renderer=pcsx2","renderer=1","iso=1"}){bool bad=false;try{parse(std::string("[launcher]\nrender_percent=125\n")+setting+"\n");}catch(...){bad=true;}assert(bad);}
  assert(video_patch(Video{}).at("render_percent")=="100");
  const fs::path path=argv[1];Settings saved{{"present_mode","fifo"},{"frame_latency","2"},{"fps_limit","60"},{"no_limit","0"}};
  atomic_ini(path,saved);auto current=read_player(path);Video v;v.fps=170;

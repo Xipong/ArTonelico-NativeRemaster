@@ -57,8 +57,10 @@ void model_call(Cpu &c, unsigned address) {
     case 0x1511f0: ++auxiliary; break;
     case 0x100388: c.r[2].w[0]=0x1900000; break;
     case 0x1003c0: break;
-    case 0x32d808: case 0x32d5b8: case 0x10e8f8: case 0x10694c:
-    case 0x33fa78: case 0x33dd00: case 0x10e6b8: ++materials; break;
+    case 0x32d5b8: case 0x32d808: case 0x10694c: case 0x33fa78: case 0x33dd00:
+        if(native_projector)throw std::runtime_error("native model called retired graphics transport");
+        break;
+    case 0x10e8f8: case 0x10e6b8: ++materials; break;
     default: throw std::runtime_error("unexpected model boundary");
     }
     c.pc=c.r[31].w[0];
@@ -239,6 +241,8 @@ void long_mixed_model_sections() {
     store(g_ram+authored_part+4,(cursor-authored_part-16)/4);
     store(g_ram+authored_part+12,sections);
     store(g_ram+shape_packet_ids,0u);
+    Cpu prepare{};prepare.r[4].w[0]=shape_state;prepare.r[31].w[0]=0x337d68;
+    hip_scene::author_part(prepare);
     const auto prepared=hip_scene::prepare_part(shape_state,0);
 
     source_batches_seen.clear();source_phase=0;collecting_source=false;
@@ -294,11 +298,11 @@ void long_mixed_model_sections() {
     source_words(16,common_source,52);
     word(8,{1,0x20000000});word(9,{0,0x30000000});
     st32(program_table,hip_scene::programs[8]);hip_scene::bind_micro(micro_state);
-    at1_geometry::world_submit.store(collect_resident);at1_geometry::world_material.store(collect_tail);
+    at1_geometry::world_submit.store(collect_resident);
     at1_geometry::world_uv_prepare.store(+[](Cpu&,unsigned,const std::shared_ptr<scene_source::WorldUvValue> &value) {
         return value&&value->source;
     });
-    resident_draws.clear();resident_tails.clear();
+    resident_draws.clear();
     hip_scene::draw(c,shape_state);
     check(resident_draws.size()==source_batches_seen.size(),"long bank8 source draw extent");
     std::array<bool,4> consumed{};
@@ -313,7 +317,9 @@ void long_mixed_model_sections() {
                 const auto &batch=source_batches_seen[j];
                 const auto flags=ld32(batch.descriptor+8),count=ld32(batch.descriptor+12);
                 word(input++,{batch.count|(batch.flush?0x8000u:0u),flags&7u});
-                word(input++,{8,0});
+                // Retail boot enables both IIP and TME; each descriptor
+                // independently retains its authored texturing flag.
+                word(input++,{8u|(flags&16u),0});
                 for(const auto index:batch.indices)for(unsigned stream=0;stream<4;++stream) {
                     const auto address=batch.descriptor+16+16*(stream*count+index);
                     word(input++,{ld32(address),ld32(address+4)});
@@ -337,7 +343,8 @@ void long_mixed_model_sections() {
             check(value==resident_draws[m-1].program->uv,"same source batch resampled its UV offset");
         const auto out=base+202+output_offset;
         word(out,{1,0x20000000});word(out+1,{ld32(original.descriptor+8)&7u,0});
-        word(out+2,{8,0});word(out+3,{original.count|(original.flush?0x8000u:0u),0x30000000});
+        word(out+2,{8u|(ld32(original.descriptor+8)&16u),0});
+        word(out+3,{original.count|(original.flush?0x8000u:0u),0x30000000});
         constexpr UvKind kinds[]{UvKind::stq,UvKind::color,UvKind::position};
         for(unsigned i=0;i<original.count;++i)for(unsigned component=0;component<3;++component)
             expected[(out+4+3*i+component)&1023u]={kinds[component],{},m,i};

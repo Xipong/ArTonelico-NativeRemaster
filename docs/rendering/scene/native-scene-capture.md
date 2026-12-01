@@ -32,38 +32,25 @@ sprite или floor не доказывает состав всего кадра
 - [`instrument_scene_units.py`](../../../tools/instrument_scene_units.py) проверяет целые ELF/AOT bodies. [`at1_scene_capture.hpp`](../../../native/at1_scene_capture.hpp) на границах `0x1b248c`/`0x1b24b0` копирует записи 30×432 байта и контекст 1184 байта. `0x1af380` рисует только 1..29; slot 0 в таблице — не его draw. `0x1afcf0`/`0x1b0fc0` остаются исходными. `0x1b2458 → 0x1af328` обновляет игру отдельно: не вызывайте его или draw повторно с таймера GPU.
 - Преобразование в `0x1b5034`: временное `position +96` плюс `shake +400`, затем global origin `0x00a0ff98..0x00a0ffa7`. Контекст `0xd01850`: матрица `+80` даёт колонку `+384` матрицы `+336`, умножение через `+144` даёт `+208`; builder учитывает actor scale `+204/+208`. `origin_unchanged`, восстановление position и неизменный адрес сами по себе не доказывают семантику камеры или поколение актёра.
 
-## Диагностические receipts исходных команд
+## Нативные публикации и результат показа
 
-Для оставшихся packet paths capture различает исходную запись, подтверждённую
-передачу, сборку GIF/GS и завершение GPU. Эти наблюдения не являются путём
-публикации постоянной геометрии. Claim привязан к source transaction, эпохе и
-точному span; даже повторная запись тех же байтов отзывает его. CPU-команда
-не означает исполнения на GPU. `queue_completion_proven` не означает
-`present_proven`.
-
-<a id="battle-hse-separate-ordered-dma-observation"></a>
-### Отдельное наблюдение боевых HSE-пакетов
-
-При штатной публикации четырёхвершинных частей боевого актёра через
-[постоянную сцену](../hse/ordered-pose-handoff.md) этот отчёт о пакетах не
-создаётся. Для исходных записей 176-байтный claim боевого HSE отделён от
-112-байтного sprite claim. Для
-`dma` недостаточно начального адреса банка: нужны точные байты, source
-frame и ревизии. Совпадение на DMA ещё не подтверждает настоящий GIF tag и
-GS kick. Для `PRE PRIM=0x154` ADC может подавить оба XYZ2 kicks, тогда
-пустой `kicks` допустим. [Проверка GIF](../../../tests/rendering/effects/test_battle_hse_gif.py)
-наблюдает этот контракт, а не результат показа.
+Capture наблюдает исходные объекты и упорядоченные нативные публикации.
+Геометрия, материал, изображение, frame и epoch принадлежат конкретной
+публикации. Запись CPU сама по себе не подтверждает завершение GPU или
+показ окна. Для проверки результата нужны readback и подтверждение
+`SurfacePresent`, описанные ниже. Снятые GIF/DMA claims и наблюдатели
+пакетных записей в этот путь не входят.
 
 <a id="opt-in-window-repeat"></a>
 ## Захват действительно поданной промежуточной позы
 
-`--scene-capture` наблюдает исходные записи, а не включает интерполяцию. Для проверки production-motion запускайте [`tools/probe_portable.py`](../../../tools/probe_portable.py) на изолированной карте с `--interpolation-hz 240 --qa-motion-witness FIRST,LAST` (от 2 до 4096 кадров в пределах `--frames`), **без** `--frame-timing` или `--present-frame`. [`scene_motion_witness.hpp`](../../../upstream/runtime/runtime/src/gs/gpu/scene_motion_witness.hpp) сохраняет три RGB PPM до оконного HUD, без ресайза, и JSON: идентификаторы двух исходников, дробь позы и статус HUD. Комплект появляется только после успешного `SurfacePresent`. Это показ приложения, не наблюдение физического выхода. Средний кадр проверяйте отдельно от концов: движение, освобождённая область, окклюзия и отсутствие двоения. Кадры приватны; обычный пакет прогона их не включает.
+`--scene-capture` наблюдает исходные записи, а не включает интерполяцию. Для проверки production-motion запускайте [`tools/probe_portable.py`](../../../tools/probe_portable.py) на изолированной карте с `--interpolation-hz 240 --qa-motion-witness FIRST,LAST` (от 2 до 4096 кадров в пределах `--frames`), **без** `--frame-timing` или `--present-frame`. [`scene_motion_witness.hpp`](../../../upstream/runtime/runtime/src/render/gpu/scene_motion_witness.hpp) сохраняет три RGB PPM до оконного HUD, без ресайза, и JSON: идентификаторы двух исходников, дробь позы и статус HUD. Комплект появляется только после успешного `SurfacePresent`. Это показ приложения, не наблюдение физического выхода. Средний кадр проверяйте отдельно от концов: движение, освобождённая область, окклюзия и отсутствие двоения. Кадры приватны; обычный пакет прогона их не включает.
 
 Для связи с источником используйте узкое окно `AT1_MOTION_INGRESS_TRACE=FIRST:LAST`. Наблюдавшаяся публикация отдельных узлов не доказывает полный состав кадра. Если один из концов не удержан, материал или порядок не доказаны либо срок уже вышел, сохраняется исходный путь. [Тайминг и владелец показа](../presentation/presentation-timing.md#ordered-model-motion-admission).
 
 ```sh
 AT1_GENERATED=/path/to/raw AT1_ELF=/path/to/boot.elf python -m pytest -q tests/rendering/geometry/test_native_scene_registry.py tests/test_scene_capture.py
-python -m pytest -q tests/test_scene_provenance.py tests/test_scene_queue.py tests/test_scene_gpu_provenance.py
+python -m pytest -q tests/test_scene_transport.py tests/rendering/presentation/test_gpu_present_ack.py
 # Отдельно с закреплённым AT1_LINUX_WGPU_ROOT внутри agent-storage:
 python -B tests/run_qmap_apron_wgpu.py --world-motion-only
 ```

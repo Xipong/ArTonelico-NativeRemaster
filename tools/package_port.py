@@ -10,6 +10,7 @@ private inputs are explicit CLI arguments, never inferred from sibling projects.
 from __future__ import annotations
 
 import argparse
+import ast
 import configparser
 import errno
 from functools import cache
@@ -50,7 +51,7 @@ EMBEDDED_PLAYER_ENTRY = {'format': 'at1-embedded-windows-v1', 'public': 'ArTonel
 EMBEDDED_ENTRY_SOURCES = {
     'native/port_launcher.cpp', 'native/at1_battle_text.hpp',
     'native/at1_player_settings.hpp', 'native/at1_resource_selection.hpp', 'native/at1_utf8.hpp', 'native/at1_named_text.hpp',
-    'upstream/runtime/runtime/src/gs/gpu/at1_dds.hpp', 'upstream/runtime/runtime/src/gs/gpu/at1_dds_file.hpp',
+    'upstream/runtime/runtime/src/render/gpu/at1_dds.hpp', 'upstream/runtime/runtime/src/render/gpu/at1_dds_file.hpp',
 }
 CURSOR_FILES = tuple('assets/cursors/at1-crystal-' + str(size) + '.rgba' for size in (32, 48, 64))
 COMPONENT_LAYOUT = 'disc.at1layout'
@@ -91,7 +92,7 @@ SYSTEM_NATIVE_FILES = (*SYSTEM_UI_FILES, 'at1_native_ui_bridge.hpp')
 NAME_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.NAME_NATIVE_SOURCES)
 # The HUD packet owner is bound by the complete runtime, not the label receipt.
 TEXTURE_LABEL_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.TEXTURE_LABEL_NATIVE_SOURCES,
-                                             excluding=('at1_hud_packets.hpp',))
+                                             excluding=('at1_hud_source.hpp',))
 TEXTURE_LABEL_PACKAGE = 'localization/ru-opening/menu.at1labels'
 # Match the compiler/runtime: v2 adds a dense glyph atlas and trailing CRC.
 NATIVE_LABEL_BOUNDS = {b'AT1LBL1\0': (76, 64 << 10), b'AT1LBL2\0': (80, 16 << 20)}
@@ -105,7 +106,7 @@ SLICE_OPTIONAL_GROUPS = (
 )
 SLICE_OPTIONAL_FILES = {name for group in SLICE_OPTIONAL_GROUPS for name in group}
 SLICE_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.SLICE_NATIVE_SOURCES)
-SLICE_TOOLS = ('tools/instrument_display_units.py', 'tools/instrument_hip_texture_units.py', 'tools/instrument_native_capture_units.py', 'tools/instrument_model_resource_units.py', 'tools/instrument_hse_owner_units.py', 'tools/instrument_hse_dma_units.py', 'tools/instrument_resource_units.py', 'tools/instrument_audio_units.py', 'tools/instrument_effect_asset_units.py', 'tools/build_native_resources.py',
+SLICE_TOOLS = ('tools/instrument_display_units.py', 'tools/instrument_hip_texture_units.py', 'tools/instrument_native_capture_units.py', 'tools/instrument_model_resource_units.py', 'tools/instrument_resource_units.py', 'tools/instrument_audio_units.py', 'tools/instrument_effect_asset_units.py', 'tools/instrument_glyph_cache_units.py', 'tools/build_native_resources.py',
                'tools/build_windows.py', 'tools/verify_ru_source_build.py', 'tools/instrument_fastboot_units.py',
                'tools/instrument_text_units.py', 'tools/artonelico_resources.py',
                'tools/resource_profile.py', 'tools/asset_registry.py', 'tools/game_source_bindings.py',
@@ -124,12 +125,12 @@ ADX_SOURCES = _NATIVE_SOURCES.ADX_SOURCES
 SLICE_RECEIPTS = {'resource': 'at1-resource-instrumentation.json', 'audio': 'at1-audio-instrumentation.json'}
 RESOURCE_CURRENT_HOOK_PCS = frozenset({
     '00102298', '0010243C', '001037F0', '001AF104', '001AF14C',
-    '00127ABC', '00127CA4', '00127EE0', '00127EFC', '00127F08', '00128728', '001B248C', '001B24B0',
+    '00127ABC', '00127CA4', '00127EE0', '00127EFC', '00128728', '001B248C', '001B24B0',
     '003D5B7C', '003D5BB8', '003D5BDC', '003D5C18',
     '003D7064', '003D70DC', '003D7158', '003D7178', '003DBF5C',
-    '0010694C', '00126790', '00125C00', '001DB6E8',
     '0014EFE4', '0014F0D4', '0014F4A0', '0014FDA8', '002DBAF0',
     '002DBB60', '002DBB7C', '002DD488', '002DD6C0', '001003C0',
+    '0033EF60',
 })
 
 
@@ -755,6 +756,11 @@ def validate_native_sources(args, runtime: dict) -> dict:
     for name in ('tools/native_sources.py', *source_tools, *COMPONENT_TOOLS,
                  *('tools/instrument_' + mode + '_units.py' for mode, _ in builder.NATIVE_TRANSFORMS)):
         contained(args.project, name)
+    for name in screen_source_paths(args.project):
+        if name.startswith('upstream/runtime/'):
+            contained(args.runtime_source, name.removeprefix('upstream/runtime/'))
+        else:
+            contained(args.project, name)
     if HD_NATIVE_SOURCES[HD_SAMPLING_SOURCE] not in cmake:
         fail('native source absent from runtime CMake consumer: ' + HD_SAMPLING_SOURCE)
     return result
@@ -929,8 +935,8 @@ def add_project_sources(payload: Payload, project: Path, *, exclude=()):
 def add_notices(payload: Payload, args):
     payload.file(args.runtime_source, 'LICENSE', 'licenses/runtime/LICENSE')
     payload.file(args.runtime_source, 'runtime/src/ipu/NOTICE', 'licenses/runtime/ipu-NOTICE')
-    if (args.runtime_source / 'runtime/src/gs/gpu/at1_hd_xxhash.h').is_file():
-        header = contained(args.runtime_source, 'runtime/src/gs/gpu/at1_hd_xxhash.h').read_bytes()
+    if (args.runtime_source / 'runtime/src/render/gpu/at1_hd_xxhash.h').is_file():
+        header = contained(args.runtime_source, 'runtime/src/render/gpu/at1_hd_xxhash.h').read_bytes()
         end = header.find(b'*/')
         if not header.startswith(b'/*') or end < 0 or b'BSD 2-Clause License' not in header[:end]:
             fail('missing xxHash BSD notice')
@@ -1579,11 +1585,7 @@ def archive_slice_adapters(mode, source_pins, tools, resource_inputs):
     elif mode == 'resource':
         modules = (*SLICE_OPTIONAL_FILES, 'at1_scene_registry.hpp', 'at1_scene_capture.hpp',
                    'at1_display_resources.hpp', 'at1_native_capture.hpp',
-                   'at1_scene_provenance.hpp', 'at1_hse_owner_epoch.hpp', 'at1_hse_actor_session.hpp',
-                   'at1_hse_owner_layout.hpp', 'at1_hse_source_signatures.hpp', 'at1_hse_hook_contexts.hpp',
-                   'at1_hse_register_bridge.hpp', 'at1_hse_source_calls.hpp', 'at1_hse_owner_hooks.hpp',
-                   'at1_hse_source_adapter.hpp', 'at1_hse_owner_observation.hpp',
-                   'at1_hse_provisional_ranges.hpp', 'at1_hse_dma_hooks.hpp', 'at1_model_resource.hpp',
+                   'at1_surface_resources.hpp', 'at1_hse_owner_epoch.hpp', 'at1_model_resource.hpp',
                    'at1_model_sha256.hpp', 'at1_model_resource_hooks.hpp',
                    *(stem + ext for stem in ('at1_native_resources', 'at1_native_lzr',
                                              'at1_native_strings', 'at1_native_memory')
@@ -1595,6 +1597,22 @@ def archive_slice_adapters(mode, source_pins, tools, resource_inputs):
     paths = (*('native/' + name for name in modules), *runtime_sources, *inputs)
     return {name: source_pins[name] if name.startswith(('native/', 'upstream/runtime/'))
             else tools[name]['sha256'] for name in paths}
+
+
+def screen_source_paths(project=PROJECT):
+    """Read the final producer's literal inventory without executing its imports."""
+    script = contained(project, 'tools/instrument_screen_units.py')
+    definitions = [node.value for node in ast.parse(script.read_text()).body
+                   if isinstance(node, ast.Assign)
+                   and any(isinstance(target, ast.Name) and target.id == 'MODULES' for target in node.targets)]
+    if len(definitions) != 1:
+        fail('native screen source inventory missing')
+    paths = ast.literal_eval(definitions[0])
+    if not isinstance(paths, tuple) or not paths or any(
+            not isinstance(name, str) or not name.startswith(('tools/', 'native/', 'upstream/runtime/'))
+            or '..' in PurePosixPath(name).parts for name in paths):
+        fail('native screen source inventory invalid')
+    return paths
 
 
 def verify_native_profile(archive, manifest, names, required):
@@ -1669,6 +1687,7 @@ def verify_native_profile(archive, manifest, names, required):
                 for public, name in mappings.items() if public != name and name.endswith('.cpp')):
             fail('archive native CMake consumer missing')
         required.update('tools/instrument_' + mode + '_units.py' for mode, _ in builder.NATIVE_TRANSFORMS)
+        required.update(screen_source_paths())
         return
     stages = provenance.get('native_pipeline')
     if not isinstance(stages, dict) or set(stages) != {mode for mode, _ in builder.NATIVE_TRANSFORMS}:
@@ -1947,7 +1966,7 @@ def verify_archive(path: Path) -> dict:
             fail('retired game_data archive launcher override; use launcher --game-data DIR')
         if manifest.get('native_only') is not True:
             fail('retired mixed-renderer archive; expected the native PC package')
-        if any(name.startswith(('gs/', 'upstream/gs/', 'licenses/gs/')) for name in names):
+        if any(name.startswith(('gs/', 'upstream/gs/', 'licenses/gs/')) for name in folded):
             fail('native-only archive contains external GS payload')
         if ('gs_source' in provenance or 'gs_binding' in provenance or
                 'gs' in provenance.get('producer_receipts', {})):
@@ -1979,7 +1998,7 @@ def verify_archive(path: Path) -> dict:
                     or not isinstance(startup_sources, dict) or not EMBEDDED_ENTRY_SOURCES <= set(startup_sources)
                     or any(not isinstance(sha, str) or not SHA.fullmatch(sha) for sha in startup_sources.values())
                     or any(startup_sources.get('upstream/runtime/' + name) != bound.get(name)
-                           for name in ('runtime/src/gs/gpu/at1_dds.hpp', 'runtime/src/gs/gpu/at1_dds_file.hpp'))
+                           for name in ('runtime/src/render/gpu/at1_dds.hpp', 'runtime/src/render/gpu/at1_dds_file.hpp'))
                     or {name for name in names if Path(name).suffix.casefold() == '.exe'} != {'ArTonelico.exe'}):
                 fail('embedded Windows startup archive inventory mismatch')
         component_extents, source_sha, split_components = {}, None, {}
@@ -2374,7 +2393,7 @@ def verify_archive(path: Path) -> dict:
             required.add(notice)
             if manifest['kind'] == 'source':
                 required |= hd_public | {'upstream/runtime/' + n for n in HD_NATIVE_SOURCES.values()}
-                shader = 'upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl'
+                shader = 'upstream/runtime/runtime/src/render/gpu/hwdraw.wgsl'
                 required.add(shader)
                 for public, staged in HD_NATIVE_SOURCES.items():
                     for member in (public, 'upstream/runtime/' + staged):
@@ -2382,9 +2401,9 @@ def verify_archive(path: Path) -> dict:
                             fail('archive native HD source binding mismatch: ' + member)
                 cmake = 'upstream/runtime/CMakeLists.txt'
                 if cmake in names and any(path not in archive.read(cmake) for path in
-                        (b'runtime/src/gs/gpu/at1_hd_textures.cpp', b'runtime/src/gs/gpu/hwdraw.wgsl')):
+                        (b'runtime/src/render/gpu/at1_hd_textures.cpp', b'runtime/src/render/gpu/hwdraw.wgsl')):
                     fail('archive native HD CMake consumer missing')
-                header = 'upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h'
+                header = 'upstream/runtime/runtime/src/render/gpu/at1_hd_xxhash.h'
                 if notice in names and header in names:
                     data = archive.read(header)
                     end = data.find(b'*/')

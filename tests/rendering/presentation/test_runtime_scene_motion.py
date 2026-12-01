@@ -12,7 +12,7 @@ import test_gpu_present_ack as presentation
 @pytest.fixture(scope='module')
 def runtime_motion(tmp_path_factory):
     out = tmp_path_factory.mktemp('runtime-motion')
-    source = (presentation.RUNTIME / 'runtime/src/gs/gpu/gpu.cpp').read_text()
+    source = (presentation.RUNTIME / 'runtime/src/render/gpu/gpu.cpp').read_text()
     scoped = presentation.presentation_scopes(source)
     return presentation.compile_presentation_fixture(scoped, out, 'runtime-motion')
 

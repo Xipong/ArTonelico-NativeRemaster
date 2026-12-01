@@ -1,7 +1,10 @@
 #define PS2_GPU 1
 #include "at1_scene_source.hpp"
+#include "at1_screen_source.hpp"
 #include "at1_tim2_transfer.hpp"
+#include "at1_backdrop_source.hpp"
 #include "at1_display_resources.hpp"
+#include "at1_surface_resources.hpp"
 #include "at1_native_capture.hpp"
 #include "authored_scene.hpp"
 #include "ps2/at1_tail_trace.hpp"
@@ -17,18 +20,12 @@
 #include <variant>
 
 namespace ps2 {
-namespace gif {
-bool path3_ready = true;
-bool authored_path3_boundary() { return path3_ready; }
-bool native_ui_transfer_ready() { return path3_ready; }
-}
-
-namespace gs {
+namespace renderer {
 namespace {
 namespace bus = queue;
 namespace display = ::at1::display_resources;
 
-enum class Operation { prepare, uv, material, draw, retire, present, image, palette, image_retire, display, pure_image, pure_palette, pure_image_retire, capture };
+enum class Operation { prepare, uv, material, draw, retire, present, image, palette, image_retire, display, pure_image, pure_palette, pure_image_retire, capture, surface };
 struct Observation {
     Operation operation;
     unsigned id;
@@ -45,6 +42,8 @@ std::optional<display::Turn> display_control;
 unsigned display_control_updates{};
 display::DisplayResources capture_resources;
 unsigned capture_mode{},capture_x{},capture_y{},capture_bank{};
+std::uint64_t surface_target{};
+std::vector<std::uint8_t> surface_pixels;
 constexpr scene_source::ImageSource image_source{0xadeae0+320*7,0,0};
 constexpr scene_source::ImageSource material_image_source{0xadeae0+320*9,0,0};
 constexpr scene_source::ImageSource pure_image_source{at1_tim2_transfer::kNativeSourceBit|0x10001u,0,0};
@@ -96,19 +95,23 @@ bool capture_tile(const display::CaptureTile &source,std::span<std::uint8_t,768>
 }
 void publish_image(const at1_tim2_transfer::Upload &source) {
     assert(source.valid() && source.width==4 && source.height==2 && source.format==0);
-    assert(source.source.object==(source.placement ? image_source.object : pure_image_source.object) && source.source.part<=1);
+    const bool direct=source.source.object==pure_image_source.object;
+    assert((direct || source.source.object==image_source.object) && source.source.part<=1);
     const auto part=source.source.part;
-    if(source.placement) assert(source.pitch==64 && source.block==0x200u+part*16u);
-    else assert(source.pitch==0 && source.block==0xdeadbeefu);
     unsigned id;
     std::memcpy(&id, source.pixels.data(), sizeof id);
     const auto expected=image_pixels(id);
     assert(source.pixels.size()==expected.size() &&
            std::equal(source.pixels.begin(), source.pixels.end(), expected.begin()));
     assert(source.source.bank==(part ? id%7u : 0u));
-    (source.placement ? resident_images : resident_pure_images)[part]=id;
-    record(source.placement ? (part ? Operation::palette : Operation::image) :
-        (part ? Operation::pure_palette : Operation::pure_image), id);
+    (direct ? resident_pure_images : resident_images)[part]=id;
+    record(direct ? (part ? Operation::pure_palette : Operation::pure_image) :
+        (part ? Operation::palette : Operation::image), id);
+}
+void upload_surface_rgb24(std::uint64_t target,unsigned width,unsigned height,std::span<const std::uint8_t> pixels) {
+    assert(target==surface_target && width==640 && height==448);
+    assert(std::ranges::equal(pixels,surface_pixels));
+    record(Operation::surface,1);
 }
 void retire_images(std::uint64_t object) {
     assert(!object || object==image_source.object || object==pure_image_source.object);
@@ -152,8 +155,9 @@ void draw_world(const scene_source::WorldDraw &source, bool raster) {
     record(Operation::draw, source.instance, raster);
 }
 
-[[maybe_unused]] void apply_world_material(const scene_source::WorldMaterial &) {}
+void draw_screen(const screen_source::Draw &,bool) {std::abort();}
 
+void apply_native_surface(const ::at1::surface_resources::Turn &) {std::abort();}
 void apply_native_display(const display::Turn &turn) {
     assert(turn.resources && turn.serial>=1 && turn.serial<=6);
     const unsigned ordinal=unsigned(turn.serial)-1;
@@ -179,26 +183,24 @@ void update_native_display_control(const display::Turn &turn) {
 
 void retire_image_binding(std::uint64_t object) {gpu::retire_images(object);}
 
-void apply_world_tail(const scene_source::MaterialTail &tail) {
-    assert(tail.mask == scene_source::material_fog);
+void apply_world_material(const scene_source::WorldMaterial &tail) {
+    assert(tail.values.fields == scene_source::WorldMaterialValues::fog_color);
     assert(tail.image_source == material_image_source);
     assert(tail.palette_source == material_palette_source);
-    material_id = tail.fog;
+    material_id = tail.values.fog_color_value;
     record(Operation::material, material_id);
 }
 
 /* WORLD_OWNER */
 
-void relay_world(bool stale_capture=false) {
+void relay_world() {
     bus::role() = bus::Role::Ingress;
     auto &in = bus::ingress();
     auto &out = bus::render();
     bus::Header h;
     const std::uint8_t *payload;
     while (in.peek(h, payload)) {
-        if(stale_capture && h.type==bus::kNativeCapture)gif::path3_ready=false;
         switch (h.type) {
-        /* INGRESS_WORLD */
         default:
             out.post(static_cast<bus::Type>(h.type), h.arg0, h.arg1, payload, h.bytes);
             break;
@@ -206,7 +208,6 @@ void relay_world(bool stale_capture=false) {
         in.pop(h);
     }
     out.flush();
-    if(stale_capture)gif::path3_ready=true;
 }
 
 void consume(Operation operation, unsigned id, bool raster = false, bool stale = false) {
@@ -269,7 +270,8 @@ Leases publish(unsigned id, bool pure=false) {
     Cpu cpu;
     assert(prepare_world_geometry({id, id, mesh}));
     assert(prepare_world_uv(cpu, 0, uv));
-    scene_source::MaterialTail tail{.mask = scene_source::material_fog, .fog = id};
+    scene_source::WorldMaterial tail;
+    tail.values.fields=scene_source::WorldMaterialValues::fog_color;tail.values.fog_color_value=id;
     tail.image_source=material_image_source;
     tail.palette_source=material_palette_source;
     assert(submit_world_material(cpu, 0, tail));
@@ -292,16 +294,16 @@ void expect_group(unsigned id, const Leases &leases, bool raster = true, bool st
     assert(!leases.mesh.expired());
     consume(Operation::uv, id);
     assert(leases.uv.expired());
-    consume(Operation::material, id);
+    consume(Operation::material, id, false, stale);
     consume(Operation::draw, id, raster, stale);
     assert(leases.mesh.expired() && leases.material.expired());
     consume(Operation::retire, id);
 }
 
 void backlog(bool relay) {
-    // Before the renderer can consume anything, queue 384 draws and 768
+    // Before the renderer can consume anything, queue 192 draws, 192 materials and 384
     // resource/UV preparations on the same ordered bus.
-    constexpr unsigned count = 384;
+    constexpr unsigned count = 192;
     std::array<Leases, count> leases;
     for (unsigned i = 1; i <= count; ++i) {
         leases[i - 1] = publish(i);
@@ -310,7 +312,7 @@ void backlog(bool relay) {
     std::thread relay_owner;
     if (relay) {
         assert(bus::render().empty());
-        relay_owner = std::thread(relay_world,false);
+        relay_owner = std::thread(relay_world);
     }
     for (unsigned i = 1; i <= count; ++i) {
         expect_group(i, leases[i - 1]);
@@ -326,13 +328,13 @@ void backlog(bool relay) {
 void publish_pixels(unsigned id, bool palette=false, bool pure=false) {
     auto pixels=image_pixels(id);
     at1_tim2_transfer::Upload source{{pure ? pure_image_source.object : image_source.object, unsigned(palette), palette ? id%7u : 0u},
-        4,2,0,pure ? 0xdeadbeefu : 0x200u+unsigned(palette)*16u,pure ? 0u : 64u,pixels,!pure};
+        4,2,0,pixels};
     Cpu cpu{};
     assert(submit_source_image(cpu,0,source));
     // The guest reuses its RAM and descriptor before the render thread sees
     // the marker. It must still receive the value published at this turn.
     pixels.fill(0xec);
-    source.source={};source.width=source.height=source.block=0;source.placement=!source.placement;
+    source.source={};source.width=source.height=0;
 }
 
 void image_order(bool relay) {
@@ -356,10 +358,9 @@ void image_order(bool relay) {
     }
     require_images=false;
 
-    // Resource values have no dependency on a held GIF packet or a scene
+    // Immutable resource values have no dependency on a scene
     // epoch: reset and retirement retain their order on the ordinary bus.
     bus::role()=bus::Role::Emulation;
-    gif::path3_ready=false;
     publish_pixels(19);
     publish_pixels(19,true);
     scene_source::world_epoch.fetch_add(1);
@@ -368,7 +369,6 @@ void image_order(bool relay) {
     consume(Operation::image,19);
     consume(Operation::palette,19);
     consume(Operation::image_retire,0);
-    gif::path3_ready=true;
     assert(bus::render().empty() && (!relay || bus::ingress().empty()));
 }
 
@@ -395,10 +395,36 @@ void pure_image_order(bool relay) {
     assert(bus::render().empty() && (!relay || bus::ingress().empty()));
 }
 
+void surface_order(bool relay) {
+    bus::role()=bus::Role::Emulation;
+    display::Owner owner;
+    display_resources[0]=*owner.initialize(0xade000,scene_source::world_epoch.load(),
+        {640,448,display::ColorFormat::rgb8,display::DepthFormat::unsigned16},{640,448,true,false});
+    std::weak_ptr<const display::DisplayResources> lifetime=owner.current();
+    assert(submit_native_display(owner.turn(0,{true,0x80123400u,0},true)));
+    surface_target=owner.current()->colors[1].value;
+    surface_pixels.resize(640*448*3);
+    for(unsigned i=0;i<surface_pixels.size();++i)surface_pixels[i]=std::uint8_t(i*71+29);
+    auto mutable_pixels=surface_pixels;
+    at1_backdrop_source::SurfaceImage source{owner.current(),owner.current()->colors[1],640,448,mutable_pixels};
+    Cpu cpu{};
+    assert(submit_surface_image(cpu,source));
+    publish_pixels(31);
+    std::fill(mutable_pixels.begin(),mutable_pixels.end(),0xec);
+    source.resources.reset();source.width=source.height=0;owner.reset();
+    if(relay)relay_world();
+    consume(Operation::display,0);display_control.reset();
+    assert(!lifetime.expired());
+    consume(Operation::surface,1);
+    assert(lifetime.expired());
+    consume(Operation::image,31);
+    assert(bus::render().empty() && (!relay || bus::ingress().empty()));
+}
+
 void capture_order(bool relay) {
     constexpr display::SurfaceSpec spec{640,448,display::ColorFormat::rgb8,display::DepthFormat::unsigned16};
     constexpr display::Scanout scanout{640,448,true,false};
-    for(unsigned failure=0;failure<(relay?4u:3u);++failure) {
+    for(unsigned failure=0;failure<3u;++failure) {
         display::Owner owner;
         display_resources[0]=capture_resources=*owner.initialize(0xade000,1,spec,scanout);
         std::weak_ptr<const display::DisplayResources> lifetime=owner.current();
@@ -420,7 +446,7 @@ void capture_order(bool relay) {
         auto &incoming=relay?bus::ingress():bus::render();
         bus::Header header;const std::uint8_t *payload;
         while(!incoming.peek(header,payload))incoming.wait_for_work(10);
-        if(relay)relay_world(failure==3);
+        if(relay)relay_world();
         consume(Operation::display,0);expect_group(19,leases);
         // The published capture marker proves the source has been copied.
         // Revoke every producer-owned reference before consuming the request.
@@ -441,7 +467,7 @@ void capture_order(bool relay) {
     display::Owner owner;owner.initialize(0xade000,1,spec,scanout);
     const display::CaptureTile source{owner.current(),owner.current()->colors[0],0,0};
     std::array<std::uint8_t,768> result{};Cpu cpu{};
-    gif::path3_ready=false;assert(!capture_native_color(cpu,source,result));gif::path3_ready=true;
+    auto invalid=source;invalid.x=640;assert(!capture_native_color(cpu,invalid,result));
     assert(bus::render().empty() && (!relay || bus::ingress().empty()));
 }
 
@@ -495,25 +521,7 @@ void display_order(bool relay) {
     const auto turn=owner.turn(0,{true,0x80000000u,0},true);
     auto invalid=turn;invalid.draw_bank=1;
     assert(!submit_native_display(invalid));
-    gif::path3_ready=false;
-    assert(!submit_native_display(turn));
-    gif::path3_ready=true;
     assert(display_control_updates==controls+count);
-    if(relay) {
-        assert(submit_native_display(turn));
-        gif::path3_ready=false;
-        relay_world();
-        bus::role()=bus::Role::Render;
-        bus::Header header;const std::uint8_t *payload;
-        assert(bus::render().peek(header,payload));
-        bool rejected=false;
-        try {consume_world_geometry(header,payload);}
-        catch(const std::logic_error &) {rejected=true;}
-        assert(rejected && !observed);
-        bus::render().pop(header);
-        display_control.reset();
-        gif::path3_ready=true;
-    }
     assert(bus::render().empty() && (!relay || bus::ingress().empty()));
 }
 
@@ -570,24 +578,26 @@ void resize_and_world_change() {
     assert(bus::render().empty());
 }
 } // namespace
-} // namespace gs
+} // namespace renderer
 } // namespace ps2
 
 int main() {
-    namespace bus = ps2::gs::queue;
+    namespace bus = ps2::renderer::queue;
     bus::render().start(1u << 20);
-    ps2::gs::backlog(false);
-    ps2::gs::image_order(false);
-    ps2::gs::pure_image_order(false);
-    ps2::gs::capture_order(false);
-    ps2::gs::display_order(false);
-    ps2::gs::image_backpressure(false);
+    ps2::renderer::backlog(false);
+    ps2::renderer::image_order(false);
+    ps2::renderer::pure_image_order(false);
+    ps2::renderer::surface_order(false);
+    ps2::renderer::capture_order(false);
+    ps2::renderer::display_order(false);
+    ps2::renderer::image_backpressure(false);
     bus::ingress().start(1u << 20);
-    ps2::gs::backlog(true);
-    ps2::gs::image_order(true);
-    ps2::gs::pure_image_order(true);
-    ps2::gs::capture_order(true);
-    ps2::gs::display_order(true);
-    ps2::gs::image_backpressure(true);
-    ps2::gs::resize_and_world_change();
+    ps2::renderer::backlog(true);
+    ps2::renderer::image_order(true);
+    ps2::renderer::pure_image_order(true);
+    ps2::renderer::surface_order(true);
+    ps2::renderer::capture_order(true);
+    ps2::renderer::display_order(true);
+    ps2::renderer::image_backpressure(true);
+    ps2::renderer::resize_and_world_change();
 }

@@ -1,7 +1,7 @@
 #pragma once
 
-// Opt-in bounded source-frame evidence. This observes existing GS writes; it
-// does not select the native route or affect frame/presentation scheduling.
+// Opt-in bounded evidence of completed native source groups. This does not
+// affect ownership, drawing or frame/presentation scheduling.
 #include <charconv>
 #include <cstdint>
 #include <cstdio>
@@ -27,7 +27,7 @@ struct Range {
 };
 inline bool armed(std::uint64_t frame) noexcept {
     static const auto range=[] {
-        const auto *value=std::getenv("AT1_QA_ENCOUNTER_KICKS");
+        const auto *value=std::getenv("AT1_QA_ENCOUNTER_SOURCE");
         const auto r=value ? Range::parse(value) : Range{};
         if(r.first)
             std::fprintf(stderr,"[native-hud-encounter] armed=%llu:%llu\n",
@@ -46,15 +46,9 @@ inline void refused(std::uint64_t frame,unsigned owner,const char *stage,const c
     std::fprintf(stderr,"[native-hud-encounter] frame=%llu owner=%08x stage=%s refusal=%s observed=%u expected=%u\n",
                  static_cast<unsigned long long>(frame),owner,stage,reason,observed,expected);
 }
-inline void admitted(std::uint64_t frame,std::uint64_t epoch,unsigned owner,unsigned count,unsigned marked) noexcept {
-    std::fprintf(stderr,"[native-hud-encounter] frame=%llu epoch=%llu owner=%08x submitted=1 expected_kicks=%u marked=%u\n",
-                 static_cast<unsigned long long>(frame),static_cast<unsigned long long>(epoch),owner,count,marked);
-}
-inline void retired(std::uint64_t frame,std::uint64_t epoch,unsigned owner,unsigned part,
-                    std::uint64_t target) noexcept {
+inline void admitted(std::uint64_t frame,std::uint64_t epoch,unsigned owner,unsigned count) noexcept {
     if(!armed(frame))return;
-    std::fprintf(stderr,"[native-hud-encounter] frame=%llu epoch=%llu owner=%08x part=%u retired_kicks=1 gs_frame=%llx\n",
-                 static_cast<unsigned long long>(frame),static_cast<unsigned long long>(epoch),owner,part,
-                 static_cast<unsigned long long>(target));
+    std::fprintf(stderr,"[native-hud-encounter] frame=%llu epoch=%llu owner=%08x submitted=1 primitives=%u\n",
+                 static_cast<unsigned long long>(frame),static_cast<unsigned long long>(epoch),owner,count);
 }
 } // namespace at1::encounter_hud_qa

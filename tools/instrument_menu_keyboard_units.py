@@ -131,152 +131,54 @@ def transform_unit(name, text):
     return text if text.startswith(INCLUDE) else INCLUDE+text
 
 
-def bind_title_backdrop(source):
-    """Called only after the complete original 000D unit was authenticated.
-
-    Keep the first iteration's original upload/author/submit calls. The
-    render owner decides on their exact ordered GIF bytes before the backedge;
-    refusal replays them untouched and the original loop continues.
-    """
-    ns = 'ps2::gs::at1_title_backdrop'
-    anchors = ('001346DC', '00134840')
-    for label, index, transition in zip(anchors, (19, 16), ('true', 'false')):
-        anchor = f'L_{label}:\n'
-        if source.count(anchor) != 1:
-            raise ValueError('missing native title loop head')
-        # The prologue has latched the packet owner in s2 on both paths.
-        source = source.replace(anchor, anchor +
-            f'    if (!c.r[{index}].w[0]) {ns}::arm(c, c.r[18].w[0], {transition});\n', 1)
-
-    direct = 'L_001345B4:\n'
-    if source.count(direct) != 1:
-        raise ValueError('missing neutral title transfer continuation')
-    source = source.replace(direct, direct +
-        f'    {ns}::arm(c, c.r[16].w[0], false, true);\n', 1)
-    direct_end = 'L_001345D8:\n'
-    if source.count(direct_end) != 1:
-        raise ValueError('missing neutral title transfer end')
-    source = source.replace(direct_end, direct_end + f'    {ns}::finish(c);\n', 1)
-    for label in ('001346D4', '00134838'):
-        pattern = r'(if \(c\.r\[15\]\.d\[0\] != 0ull)(\) \{[^\n]+goto L_' + label + r'; \})'
-        source, n = re.subn(pattern, rf'\1 && !{ns}::finish(c)\2', source)
-        if n != 1:
-            raise ValueError('missing native title backedge')
-    anchor = 'L_001348A4:\n'
-    if source.count(anchor) != 1:
-        raise ValueError('missing native title epilogue')
-    return ('#include "at1_title_backdrop.hpp"\n' +
-            source.replace(anchor, anchor + f'    {ns}::end(c);\n', 1))
+def bind_backdrop_sources(source):
+    """The authenticated shared author publishes native images at its original calls."""
+    ns = 'ps2::at1_backdrop_source'
+    for pc, call in ((0x1345d8, 'publish_surface(c)'),
+                     (0x1346f4, 'publish_band(c,c.r[19].w[0],true)'),
+                     (0x134754, 'publish_band(c,c.r[19].w[0],false)'),
+                     (0x134854, 'publish_band(c,c.r[16].w[0],false)')):
+        pattern = (rf'(c\.r\[31\]\.sd\[0\] = static_cast<std::int32_t>\(0x{pc:08X}u\); [^;]+;  )'
+                   rf'if \(depth < kMaxDepth\) unit_000D\(c, 131u, depth \+ 1u\); '
+                   rf'else \{{ c\.pc = 0x001351ACu; return; \}}')
+        source, count = re.subn(pattern, lambda m: m[1]+f'{ns}::{call}; c.pc=0x{pc:08X}u;', source)
+        if count != 1:
+            raise ValueError(f'native backdrop source call drift at {pc:#x}')
+    return '#include "at1_backdrop_source.hpp"\n'+source
 
 
-def bind_whole_backdrop(source):
-    """Observe the complete shared 1345E8 single-layer strip branch, never skip it."""
-    ns = 'ps2::gs::at1_title_backdrop'
-    head, epilogue = 'L_00134840:\n', 'L_001348A4:\n'
-    start, stop = 'L_00134838:\n', epilogue
-    if any(source.count(anchor) != 1 for anchor in (start, head, stop)):
-        raise ValueError('missing/duplicate CT24 backdrop producer seam')
-    i, j = source.index(start), source.index(stop)
-    body = source[i:j]
-    body = body.replace(head, head + f'    if (!c.r[16].w[0]) {ns}::arm_strips(c, c.r[18].w[0]);\n', 1)
-    upload = ('c.r[31].sd[0] = static_cast<std::int32_t>(0x00134854u); set32(c.r[4], c.r[4].w[0] + c.r[19].w[0]);  '
-              'if (depth < kMaxDepth) unit_000D(c, 131u, depth + 1u);')
-    if body.count(upload) != 1:
-        raise ValueError('CT24 SDK upload call drift')
-    body = body.replace(upload, upload.replace('unit_000D(c, 131u, depth + 1u);',
-        f'{{ {ns}::StripDmaScope source(c, c.r[4].w[0], c.r[16].w[0]); unit_000D(c, 131u, depth + 1u); }}'), 1)
-    for pc in (0x134840, 0x134854, 0x13485c, 0x134888, 0x134890):
-        guard = f'if (c.pc != 0x{pc:08X}u) [[unlikely]] return;'
-        if body.count(guard) != 1:
-            raise ValueError('missing CT24 backdrop exit')
-        body = body.replace(guard, guard.replace('return;', f'{{ {ns}::end_strips(c, false); return; }}'), 1)
-    safe_point = 'if (c.budget < 0 && preempt(c)) {'
-    if body.count(safe_point) != 1:
-        raise ValueError('missing CT24 backdrop preemption point')
-    body = body.replace(safe_point, safe_point + f' {ns}::end_strips(c, false);', 1)
-    return source[:i] + body + epilogue + f'    {ns}::end_strips(c, true);\n' + source[j+len(epilogue):]
+def retire_backdrop_transfers(files):
+    """All users now publish images; remove their unused IMAGE chain authors."""
+    def region(text, first, last):
+        return text[text.index(f'L_{first:08X}:\n'):text.index(f'L_{last:08X}:\n')]
 
+    constructor = files['unit_000C.cpp'].decode()
+    bound = region(constructor, 0x133bf8, 0x133e94)
+    if sha(bound.encode()) != '0017f2054d9c6e0b8865af66ec42e05ad40540cc38bac76963cb9519538510de':
+        raise ValueError('native backdrop constructor source drift')
+    caller = ('    { c.r[31].sd[0] = static_cast<std::int32_t>(0x00133C48u);  '
+              'if (depth < kMaxDepth) unit_000C(c, 331u, depth + 1u); '
+              'else { c.pc = 0x00133D20u; return; } if (c.pc != 0x00133C48u) [[unlikely]] return; }\n')
+    if constructor.count(caller) != 1:
+        raise ValueError('native backdrop constructor caller drift')
+    constructor = constructor.replace(caller,
+        '    ps2::at1_backdrop_source::require_source();\n'
+        '    c.r[31].sd[0]=0x00133C48; c.pc=0x00133C48;\n', 1)
 
-def bind_new_game_pair(source):
-    """After complete unit auth; observe only the two-layer producer's lifetime."""
-    ns = 'ps2::gs::at1_new_game_transition'
-    loop, head, tail = 'L_001346D4:\n', 'L_001346DC:\n', 'L_001347B4:\n'
-    if any(source.count(seam) != 1 for seam in (loop, head, tail)):
-        raise ValueError('missing/duplicate two-layer New Game seam')
-    i, j = source.index(loop), source.index(tail)
-    if not i < source.index(head) < j:
-        raise ValueError('two-layer New Game seam order drift')
-    body = source[i:j]
-    cancel = f'{ns}::observe_pair(c, {ns}::PairSeam::cancel);'
-    # A wrong continuation includes AOT depth exits and nested callee
-    # unwinds. A successful ordinary budget refill is not a cancellation.
-    body, depth = re.subn(r'(else \{ c\.pc = 0x[0-9A-F]{8}u; )return;', r'\1'+cancel+' return;', body)
-    body, returns = re.subn(r'(if \(c\.pc != 0x[0-9A-F]{8}u\) \[\[unlikely\]\] )return;', r'\1{ '+cancel+' return; }', body)
-    old_unwind = 'if (c.pc != 0x00134724u) [[unlikely]] { ' + cancel
-    if body.count(old_unwind) != 1:
-        raise ValueError('missing first old-band author unwind')
-    body = body.replace(old_unwind, old_unwind.replace('PairSeam::cancel', 'PairSeam::first_author_unwind'), 1)
-    safe_point = 'if (c.budget < 0 && preempt(c)) { c.pc = 0x001346D4u | kUnwind;'
-    if depth != 11 or returns != 11 or body.count(safe_point) != 1:
-        raise ValueError('two-layer New Game unwind drift')
-    body = body.replace(safe_point, safe_point + ' ' + cancel, 1)
-    body = body.replace(head, head + f'    if (!c.r[19].w[0]) {ns}::observe_pair(c, {ns}::PairSeam::begin);\n', 1)
-    # The ordinary returns from 111844 are also real dispatch entries:
-    # 10D928 can yield before the first draw packet exists. Observe only
-    # after packet authoring, before the unmodified 10694C scratch send.
-    for pc, layer in ((0x134724, 'old'), (0x134788, 'current')):
-        seam = f'L_{pc:08X}:\n'
-        if body.count(seam) != 1 or not re.search(rf'^    case \d+u: goto L_{pc:08X};$', source, re.M):
-            raise ValueError('missing two-layer New Game packet continuation')
-        body = body.replace(seam, seam + f'    {ns}::observe_pair_packet(c, {ns}::PairLayer::{layer});\n', 1)
-    # Match the two real chain calls after the original delay-slot operand
-    # has produced a concrete A0. A depth unwind must not arm a transfer.
-    for pc, layer in ((0x1346f4, 'old'), (0x134754, 'current')):
-        call = 'if (depth < kMaxDepth) unit_000D(c, 131u, depth + 1u);'
-        anchor = rf'(c\.r\[31\]\.sd\[0\] = static_cast<std::int32_t>\(0x{pc:08X}u\); [^;]+;  ){re.escape(call)}'
-        body, n = re.subn(anchor, lambda m: m[1] + 'if (depth < kMaxDepth) { '
-                          f'{ns}::observe_pair_image(c, {ns}::PairLayer::{layer}); '
-                          'unit_000D(c, 131u, depth + 1u); }', body)
-        if n != 1:
-            raise ValueError('missing/duplicate two-layer New Game IMAGE chain call')
-    return (source[:i] + body +
-            tail + f'    {ns}::observe_pair(c, {ns}::PairSeam::returned);\n' + source[j+len(tail):])
+    def retire(text, first, last):
+        old = region(text, first, last)
+        # Dispatch tables still name source PCs. A stale continuation is an
+        # explicit error, never a second implementation or a successful no-op.
+        labels = re.findall(r'^L_[0-9A-F]+:\n', old, re.M)
+        replacement = ''.join(labels) + '    throw std::runtime_error("retired IMAGE transfer continuation");\n'
+        return text.replace(old, replacement, 1)
 
-
-def bind_old_band_dma(source):
-    # Authenticated SDK normal-mode GIF send. Notify immediately before STR;
-    # no guest code or scheduler checkpoint can insert a second sender here.
-    tail = ('    c.r[2].d[0] = c.r[2].d[0] | 257ull;\n'
-            '    c.r[18].d[0] = ld64((c.r[29].w[0] + 32u));\n'
-            '    st32((c.r[16].w[0]), c.r[2].w[0]);\n')
-    a, b = source.index('L_0033F884:\n'), source.index('L_0033F8B8:\n')
-    body = source[a:b]
-    if body.count(tail) != 1:
-        raise ValueError('missing/duplicate first-band GIF STR seam')
-    body = body.replace(tail, tail.replace('    st32', '    ps2::gs::at1_new_game_transition::old_band_dma_start(c);\n    st32'), 1)
-    return source[:a] + body + source[b:]
-
-
-def bind_new_game_transition(name, source):
-    # The complete SDK pin also authenticates the separate old-band GIF seam.
-    # The 134420 capture author itself is replaced by native surface reads.
-    if name == 'unit_008F.cpp':
-        if sha(source.encode()) != '52d759c7dbeb77d99a95ad003109abb681addca819c889e8a5f6b2cea12a9c53':
-            raise ValueError('New Game capture setup source drift')
-        return source
-
-    # After the full-unit pins. The original calls and separate fade at
-    # 2CDD38 keep their authored order and continuation.
-    if name == 'unit_000D.cpp':
-        source = bind_new_game_pair(source)
-    sites = {'unit_0073.cpp': ((0x2cdcf8, 'freeze'), (0x2cdd60, 'end')),
-             'unit_000D.cpp': ((0x1345b4, 'arm'), (0x1345d8, 'finish'))}
-    for pc, action in sites[name]:
-        anchor = f'L_{pc:08X}:\n'
-        if source.count(anchor) != 1:
-            raise ValueError('missing/duplicate New Game transition seam')
-        source = source.replace(anchor, anchor + f'    ps2::gs::at1_new_game_transition::{action}(c);\n', 1)
-    return '#include "at1_new_game_transition.hpp"\n' + source
+    constructor = retire(constructor, 0x133d20, 0x133e94)
+    files['unit_000C.cpp'] = ('#include "at1_backdrop_source.hpp"\n'+constructor).encode()
+    transfers = files['unit_000D.cpp'].decode()
+    if sha(region(transfers, 0x134d30, 0x13520c).encode()) != 'f191063891f27f87ac362a30e56b3b1755a97a23f8b1ce810759831936dbc256':
+        raise ValueError('native IMAGE helpers source drift')
+    files['unit_000D.cpp'] = retire(transfers, 0x134d30, 0x13520c).encode()
 
 
 def instrument(folder, output, elf):
@@ -295,13 +197,10 @@ def instrument(folder, output, elf):
     result = dict(files)
     for name in UNIT_SHA256:
         result[name] = transform_unit(name, files[name].decode()).encode()
-    result['unit_000D.cpp'] = bind_whole_backdrop(bind_title_backdrop(result['unit_000D.cpp'].decode())).encode()
-    for name in ('unit_0073.cpp', 'unit_000D.cpp', 'unit_008F.cpp'):
-        result[name] = bind_new_game_transition(name, result[name].decode()).encode()
+    result['unit_000D.cpp'] = bind_backdrop_sources(result['unit_000D.cpp'].decode()).encode()
+    retire_backdrop_transfers(result)
     from instrument_native_capture_units import instrument_unit as native_capture
     result['unit_000D.cpp'] = native_capture(result['unit_000D.cpp'].decode(), data).encode()
-    # The SDK source pin above covers the separate, disjoint normal-mode GIF STR.
-    result['unit_008F.cpp'] = bind_old_band_dma(result['unit_008F.cpp'].decode()).encode()
     project=Path(__file__).resolve().parents[1]
     from instrument_pointer_units import DESKTOP_SOURCES
     receipt = {'adapter_sources': {n: sha((project/n).read_bytes()) for n in DESKTOP_SOURCES}, 'format': 'at1-menu-keyboard-v1', 'elf_sha256': ELF_SHA256,

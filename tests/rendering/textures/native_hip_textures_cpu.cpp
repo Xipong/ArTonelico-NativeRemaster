@@ -31,6 +31,11 @@ namespace proof {
 using namespace ps2;
 bool native_mode{};
 unsigned heap{},plain_chunk{},packet_chunk{},attachment_chunk{},sdk_graphics{},allocations{},frees{};
+unsigned suspend_callback{},callback_count{};
+std::vector<std::array<unsigned,4>> cpu_calls;
+void complete(Cpu &c,unsigned pc) {
+    c.pc=native_mode && ++callback_count==suspend_callback?0xfeed0000u:pc;
+}
 struct Chunk { unsigned source{},bytes{};std::vector<std::uint8_t> inlined; };
 std::vector<Chunk> building;
 std::map<unsigned,std::vector<Chunk>> lists;
@@ -40,7 +45,7 @@ struct Image { scene_source::ImageSource id;unsigned width{},height{},format{};s
 std::vector<Image> published;
 std::vector<std::uint64_t> retired;
 bool submit(Cpu &,unsigned,const at1_tim2_transfer::Upload &value) {
-    check(value.valid() && !value.placement && value.source.native(),"source publication still requires graphics placement");
+    check(value.valid() && value.source.native(),"invalid native HiP source publication");
     published.push_back({{value.source.object,value.source.part,value.source.bank},value.width,value.height,value.format,
                          {value.pixels.begin(),value.pixels.end()}});return true;
 }
@@ -79,13 +84,19 @@ void unit_008B(Cpu &c,unsigned entry,unsigned) {
         ++sdk_graphics;const auto at=alloc(16);st32(at+4,6720u*64);st32(at+8,(16384u-6720u)*64);set32(c.r[2],at);break;
     }
     case 333:++sdk_graphics;c.r[2].d[0]=0;break;
-    case 111:case 117:
-        check(native_mode,"oracle flush is executed by its independent transfer reader");
-        extracted::native_unit_008B(c,pc_unit_008B(entry));return;
+    case 111:case 117:case 123:
+        throw std::runtime_error("native source called the retired SDK queue");
     default:throw std::runtime_error("unexpected SDK oracle entry "+std::to_string(entry));
     }
-    c.pc=return_pc;
+    complete(c,return_pc);
 }
+void unit_008A(Cpu &c,unsigned entry,unsigned) {
+    check(entry==409 || entry==415,"unexpected HiP loader callback");
+    cpu_calls.push_back({entry==409?0x32bd50u:0x32be00u,c.r[4].w[0],c.r[5].w[0],entry==409?c.r[6].w[0]:0});
+    if(entry==409)st32(c.r[6].w[0],0x1190100);
+    c.r[2].d[0]=0;complete(c,c.r[31].w[0]);
+}
+void unit_0013(Cpu &,unsigned,unsigned) {throw std::runtime_error("unexpected HiP source diagnostic");}
 void unit_008C(Cpu &c,unsigned entry,unsigned) {
     check(entry==90 || entry==96,"unexpected source storage-sizing entry");
     // Controlled obsolete placement allocation. No test result uses this
@@ -103,7 +114,7 @@ void unit_008E(Cpu &c,unsigned entry,unsigned) {
         const auto uid=c.r[5].d[0];
         const auto at=uid==0x0100000100020101ull ? plain_chunk :
             uid==0x0100000200020101ull ? packet_chunk : uid==0x0100000100090101ull ? attachment_chunk : 0;
-        check(at!=0,"unexpected source chunk lookup");set32(c.r[2],at);c.pc=c.r[31].w[0];return;
+        check(at!=0,"unexpected source chunk lookup");set32(c.r[2],at);complete(c,c.r[31].w[0]);return;
     }
     (native_mode ? extracted::native_unit_008E : extracted::oracle_unit_008E)(c,pc_unit_008E(entry));
 }
@@ -157,17 +168,24 @@ std::vector<std::uint8_t> pristine;
 void runtime_reset() {
     proof::heap=0x1200000;proof::building.clear();proof::lists.clear();proof::submitted.clear();proof::published.clear();proof::retired.clear();
     proof::sdk_graphics=proof::allocations=proof::frees=proof::next_list=proof::cursor=0;
+    proof::suspend_callback=proof::callback_count=0;proof::cpu_calls.clear();
     hip_textures::reset();at1_geometry::world_resources.clear();source_memory_revision::replace_ram(PS2_RAM);
     at1_tim2_transfer::submit.store(proof::submit);at1_tim2_transfer::retire.store(proof::retire);
 }
 void restore_pristine() { std::memcpy(PS2_RAM,pristine.data(),pristine.size());runtime_reset(); }
-Cpu callback(bool native,bool tim2,unsigned mode) {
+Cpu callback(bool native,bool tim2,unsigned mode,unsigned suspend=0) {
     proof::native_mode=native;Cpu c{};c.budget=10000000;
+    proof::suspend_callback=suspend;proof::callback_count=0;
     for (unsigned i=0;i<32;++i) {c.r[i].d[0]=0x123400000ull+i*0x123;c.r[i].d[1]=0x987600000ull+i;}
     c.r[0]={};set32(c.r[29],0x1f00000);set32(c.r[31],0x100088);set32(c.r[4],object);set32(c.r[5],mode);
     const auto before=c;
-    (native ? tim2 ? extracted::native_unit_008E : extracted::native_unit_008D :
-              tim2 ? extracted::oracle_unit_008E : extracted::oracle_unit_008D)(c,tim2 ? 0x33afe8 : 0x336d70);
+    const auto run=native ? tim2 ? extracted::native_unit_008E : extracted::native_unit_008D :
+                           tim2 ? extracted::oracle_unit_008E : extracted::oracle_unit_008D;
+    run(c,tim2 ? 0x33afe8 : 0x336d70);
+    if(c.pc==0xfeed0000u) {
+        check(native && suspend && proof::callback_count==suspend,"wrong source callback suspension");
+        proof::suspend_callback=0;run(c,c.r[31].w[0]);
+    } else check(!native || !suspend,"native source skipped its CPU callback");
     check(c.pc==0x100088 && c.r[2].d[0]==0 && c.r[29].d[0]==before.r[29].d[0],"HiP callback return ABI changed");
     for (unsigned i=16;i<=23;++i)check(c.r[i].d[0]==before.r[i].d[0] && c.r[i].d[1]==before.r[i].d[1],"HiP callback changed a saved register");
     check(c.r[30].d[0]==before.r[30].d[0],"HiP callback changed FP");
@@ -175,7 +193,7 @@ Cpu callback(bool native,bool tim2,unsigned mode) {
 }
 void native_flush() {
     Cpu c{};c.budget=1000000;set32(c.r[29],0x1e00000);set32(c.r[31],0x100088);proof::native_mode=true;
-    extracted::native_unit_008B(c,0x32d5b8);check(c.pc==0x100088,"native source flush did not return");
+    hip_textures::flush(c);
 }
 std::uint64_t tex0(unsigned format,unsigned width,unsigned height,unsigned cpsm=0) {
     return (std::uint64_t(format)<<20)|(std::uint64_t(std::bit_width(width-1))<<26)|
@@ -276,10 +294,9 @@ void compare_one(bool tim2,unsigned levels) {
     check(material && material->image_source==proof::published[0].id,"HiP material is not bound to its native image owner");
     for (unsigned i=1;i<levels;++i)check(material->mip_sources[i-1]==proof::published[i].id,"HiP material lost a native mip source");
     constexpr auto address_bits=0xfffffull|(0x3fffull<<37)|(7ull<<61);
-    for (const auto &field:material->registers) {
-        if (field.reg==6)check((field.value&~address_bits)==(expected_tex0&~address_bits),"native source sampler changed");
-        if (field.reg==20)check(field.value==expected_tex1,"native source mip filtering changed");
-    }
+    const auto &sampler=material->values.contexts[0];
+    check(sampler.texture_value==(expected_tex0&~address_bits),"native source sampler changed");
+    check(sampler.filter_value==expected_tex1,"native source mip filtering changed");
     if (proof::published.size()>levels) {
         check(material->palette_source.image==proof::published[levels].id,"HiP material lost its independent palette owner");
         const auto first=hip_textures::four_bit(proof::published[0].format) ? unsigned((expected_tex0>>56)&15u)*16u : 0u;
@@ -349,10 +366,64 @@ void ordering_case() {
     Cpu c{};set32(c.r[4],object);set32(c.r[5],0);set32(c.r[6],1);set32(c.r[31],0x100088);
     extracted::native_unit_008E(c,0x33b360);callback(true,true,3);native_flush();
     check(proof::published[4].id==first && proof::published[4].pixels[0]==103,"TIM2 picture update lost its owned lifetime or new payload");
-    setup_embedded(0,0,false,true);callback(true,false,1);callback(true,false,3);callback(true,false,3);native_flush();
-    check(proof::published.size()==1 && ld32(ld32(object+24)+4)==1,"embedded one-shot policy changed");
-    setup_tim2(3,0,1,true);callback(true,true,1);callback(true,true,3);callback(true,true,3);native_flush();
-    check(proof::published.size()==1 && ld32(ld32(object+24)+4)==1,"TIM2 one-shot policy changed");
+    for(bool tim2:{false,true}) {
+        if(tim2)setup_tim2(3,0,1,true);else setup_embedded(0,0,false,true);
+        // The removed pool config and plugin list/placement slots are now
+        // unrelated memory. Neither initialization nor a draw may dereference
+        // them, even if they point outside RAM.
+        st32(object+28,0xdeadbeef);callback(true,tim2,1);
+        const auto handle=ld32(object+24),pixel=tim2?file+16+48:records+48;
+        for(unsigned offset=0;offset<(tim2?20u:16u);offset+=4)st32(handle+offset,0xdeadbeef);
+        callback(true,tim2,3);callback(true,tim2,3);native_flush();
+        check(proof::published.size()==1,"repeated source callbacks duplicated an unchanged image");
+        callback(true,tim2,3);native_flush();
+        check(proof::published.size()==1,"clean source pixels were copied and published again");
+        callback(true,tim2,3);st8(pixel,0xc3);native_flush();
+        check(proof::published.size()==2 && proof::published.back().pixels[0]==0xc3,
+              "a write between source callback and flush was lost");
+        const std::uint8_t changed=0x6a;copy_to_ram(pixel+17,&changed,1);
+        callback(true,tim2,3);native_flush();
+        check(proof::published.size()==3 && proof::published.back().pixels[17]==changed,
+              "native RAM publication did not invalidate source image readiness");
+        st32(0x1a00000,13);callback(true,tim2,3);native_flush();
+        check(proof::published.size()==3,"unrelated RAM write invalidated an owned image");
+        at1_tim2_transfer::reset_publications();callback(true,tim2,3);native_flush();
+        check(proof::published.size()==4,"GPU replacement retained a stale source publication");
+        source_memory_revision::replace_ram(PS2_RAM);callback(true,tim2,3);native_flush();
+        check(proof::published.size()==5,"RAM replacement retained a stale source publication");
+        check(ld32(object+28)==0xdeadbeef,"native owner rewrote removed pool config");
+        callback(true,tim2,4);native_flush();
+        check(!at1_tim2_transfer::published({proof::published.front().id.object,0,0}),
+              "retired native HiP image retained readiness");
+    }
+}
+void submission_case() {
+    // Execute the production Shape handoff with real pending source images.
+    // Poison the retired queue cursor: it has no authority over native work.
+    setup_tim2(3,0);callback(true,true,1);callback(true,true,3);
+    constexpr unsigned state=0x1b00000,hierarchy=state+128,common=state+1024;
+    constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    std::memset(PS2_RAM+state,0,2048);st32(state+12,hierarchy);
+    std::memcpy(PS2_RAM+common,&identity,64);std::memcpy(PS2_RAM+common+64,&identity,64);
+    hip_scene::binding_epoch();hip_scene::binding.common=common;hip_scene::binding.program=hip_scene::programs[0];
+    st32(0xa83740,0xdeadbeef);
+    Cpu c{};c.budget=1000000;set32(c.r[4],state);set32(c.r[29],0x1e00000);set32(c.r[31],0x100088);
+    for(unsigned reg=16;reg<=20;++reg)c.r[reg].d[0]=0x132400000ull+reg;
+    const auto before=c;
+    at1_geometry::world_submit.store(nullptr);
+    bool reached_draw=false;
+    try {hip_scene::submission(c);} catch(const std::runtime_error &error) {
+        reached_draw=std::string(error.what())=="HiP persistent scene consumer is unavailable";
+    }
+    check(reached_draw && proof::published.size()==1,
+          "native image publication did not precede the Shape draw boundary");
+    callback(true,true,3);c=before;
+    at1_geometry::world_submit.store(+[](Cpu &,unsigned,const scene_source::WorldDraw &) {return true;});
+    hip_scene::submission(c);
+    check(proof::published.size()==1 && c.pc==before.r[31].w[0] && c.r[29].d[0]==before.r[29].d[0],
+          "native Shape handoff republished unchanged images or lost its return ABI");
+    for(unsigned reg=16;reg<=20;++reg)check(c.r[reg].d[0]==before.r[reg].d[0],"Shape handoff changed a saved register");
+    check(ld32(0xa83740)==0xdeadbeef && proof::sdk_graphics==0,"Shape handoff retained a graphics queue dependency");
 }
 void lifetime_case() {
     setup_embedded(0,0);callback(true,false,1);callback(true,false,3);native_flush();
@@ -387,12 +458,54 @@ void restore_case() {
     callback(true,true,4);native_flush();proof::heap=0x1200000;callback(true,true,1);
     check(hip_scene::material(packets+16)->image_source.object>future,"restored source identity allocator reused a future lifetime");
 }
+void producers_case() {
+    constexpr unsigned model=0x1198000,shape=0x1199000,other=0x119a000,gp=0x1d00000,stack=0x1f00000,returned=0x100088;
+    for(bool initialize:{false,true})for(bool image:{false,true})for(unsigned pool:{0u,0xdeadbeefu})
+    for(int configuration_mode:{-1,2}) {
+        const auto seed=[&](bool native) {
+            std::memset(PS2_RAM+model,0,0x3000);
+            st32(model,shape);st32(model+4,other);st32(model+8,image?object:0);st32(model+76,shape+256);
+            st32(model+32,0xc0ffee);st32(model+36,0xbadf00d);st32(model+44,unsigned(configuration_mode));
+            st32(object+28,0xfeedface);st32(gp-28640,pool);proof::cpu_calls.clear();proof::callback_count=0;
+            proof::native_mode=native;proof::suspend_callback=native?1:0;
+            Cpu c{};set32(c.r[29],stack);set32(c.r[31],returned);set32(c.r[16],model);
+            set32(c.r[4],model);set32(c.r[28],native?0x10000000:gp);c.budget=100000;
+            return c;
+        };
+        auto reference=seed(false);
+        extracted::oracle_unit_0013(reference,initialize?0x14f1b0:0x14f364);
+        const auto expected=proof::cpu_calls;
+        const auto expected_output=ld32(model+4),expected_shape_config=ld32(other+28);
+        auto candidate=seed(true);
+        extracted::native_unit_0013(candidate,initialize?0x14f1b0:0x14f364);
+        check(candidate.pc==0xfeed0000u && proof::callback_count==1,"HiP producer skipped its real CPU callback");
+        proof::suspend_callback=0;extracted::native_unit_0013(candidate,candidate.r[31].w[0]);
+        check(candidate.pc==reference.pc && candidate.r[29].w[0]==stack && proof::cpu_calls==expected,
+              "HiP config removal changed chunk lookup or plugin execution order");
+        check(ld32(model+4)==expected_output && ld32(other+28)==expected_shape_config,
+              "HiP config removal changed the unrelated Shape configuration");
+        check(ld32(model+32)==0xc0ffee && ld32(model+36)==0xbadf00d && ld32(object+28)==0xfeedface,
+              "HiP producer retained physical pool configuration writes");
+    }
+}
+void continuations_case() {
+    for(bool tim2:{false,true})for(unsigned suspend=1;suspend<=3;++suspend) {
+        if(tim2)setup_tim2(3,0);else setup_embedded(0,0);
+        callback(true,tim2,1,suspend);
+        check(proof::allocations==1 && hip_textures::assets.size()==1,"resumed HiP init duplicated its CPU allocation");
+        callback(true,tim2,3);native_flush();
+        check(proof::published.size()==1 && proof::sdk_graphics==0,"resumed HiP init lost native ownership");
+        callback(true,tim2,4,1);native_flush();
+        check(proof::frees==1 && hip_textures::assets.empty() && proof::retired.size()==1,
+              "resumed HiP release changed its CPU free or native retirement");
+    }
+}
 template<class F> void rejects(F call) { bool rejected=false;try {call();} catch (const std::runtime_error &) {rejected=true;}check(rejected,"unowned source variant was silently admitted"); }
 void guards_case() {
     setup_tim2(3,0);callback(true,true,1);
-    for (const auto at:{0x33a654u,0x336ed8u,0x32f710u,0xa634c0u,0x592cd8u}) {
+    for (const auto at:{0x14f1b0u,0x14f380u,0x33a654u,0x336ed8u,0x32f710u,0xa634c0u,0x592cd8u}) {
         const auto original=ld8(at);st8(at,original^1);rejects([&]{callback(true,true,3);});st8(at,original);
-        check(hip_textures::source_matches(at1_hip_texture_binding),"restored source guard remained invalid");
+        check(hip_textures::source_matches(),"restored source guard remained invalid");
     }
     callback(true,true,3);native_flush();check(proof::published.size()==1,"source guard recovery did not restore publication");
 }
@@ -403,7 +516,7 @@ void invalid_case() {
     check(hip_textures::assets.empty(),"overflowing source image acquired a lifetime");
     setup_tim2(3,0);st16(file+16+20,1);st16(file+16+22,1);rejects([&]{callback(true,true,1);});
     setup_tim2(4,0x43);callback(true,true,1);callback(true,true,3);native_flush();
-    namespace images=ps2::gs::gpu::hw::native_image;
+    namespace images=ps2::renderer::gpu::hw::native_image;
     images::Registry owner;
     const auto &image=proof::published[0],&palette=proof::published[1];
     const auto pixels=owner.upload({image.id.object},{image.width,image.height,image.format},image.pixels);
@@ -422,7 +535,9 @@ int main(int argc,char **argv) {
         source_memory_revision::replace_ram(PS2_RAM);
         const std::string name=argv[2];
         if (name=="embedded") embedded_case();else if (name=="tim2") tim2_case();else if (name=="ordering") ordering_case();
+        else if (name=="submission") submission_case();
         else if (name=="lifetime") lifetime_case();else if (name=="restore") restore_case();else if (name=="guards") guards_case();
+        else if (name=="producers") producers_case();else if (name=="continuations") continuations_case();
         else if (name=="invalid") invalid_case();else throw std::runtime_error("unknown source fixture");
         std::cout<<"PASS "<<name<<'\n';return 0;
     } catch (const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}

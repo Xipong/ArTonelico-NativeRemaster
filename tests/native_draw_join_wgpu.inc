@@ -26,32 +26,27 @@ extern "C" void __wrap_at1HalRenderPassDraw(At1HalRenderPass pass,std::uint32_t 
     __real_at1HalRenderPassDraw(pass,n,instances,first,instance);
 }
 
-namespace ps2::gs { extern std::uint32_t g_offz32[32][64]; }
-namespace ps2::gs::gpu {
+namespace ps2::renderer::gpu {
 namespace {
 void native_draw_join_order() {
     constexpr unsigned draw_w=3200,draw_h=1800, count=32;
-    constexpr unsigned zbp=0x80u*32, tex_a=0x2000u, tex_b=0x2100u;
     constexpr unsigned colors[]{0x8026d162,0x80ec5d27};
-    constexpr auto depth_bytes=2u*8192;
     struct Result {
         std::vector<unsigned> pixels;
-        std::array<unsigned,depth_bytes/4> depth;
+        std::vector<unsigned> depth;
         DrawCallCensus dense,mixed;
     };
     const auto run=[&](bool control) {
-        hw::scene_reset(true);
+        seal_reset();
         hw::scene_extent(draw_w,draw_h,width,height);
-        at1HalQueueWriteBuffer(g_queue,g_vram,tex_a*256,&colors[0],4);
-        at1HalQueueWriteBuffer(g_queue,g_vram,tex_b*256,&colors[1],4);
-        hw::source_memory_written();
+        const std::array images{seal_texture_source(0xf40200u,colors[0]),seal_texture_source(0xf40201u,colors[1])};
         auto seed=state(0,PSMCT24);
         seed.ctx[0].zbuf=0x01000080u; // Z24 writes to a disjoint packed plane
         seed.ctx[0].test=0x30000; // unconditional
-        const auto emit=[&](const State &s,Quad q,unsigned rgb,unsigned a,unsigned z,unsigned at) {
+        const auto emit=[&](State s,Quad q,unsigned rgb,unsigned a,unsigned z,unsigned at,owned_image::TextureLease image={}) {
             auto v=make_sprite(q,rgb);
             for (auto &p:v) { p.a=a; p.z=z; }
-            queue_state(s,v,at);
+            queue_state(s,v,at,std::move(image));
         };
         emit(seed,{0,0,width,height},0x473625,128,10,0);
         seal_submit();
@@ -72,14 +67,13 @@ void native_draw_join_order() {
         auto dec=seed;
         dec.ctx[0].zbuf|=1ull<<32;
         dec.prim=0x116;
-        dec.ctx[0].tex0=tex_a|(1ull<<14)|(1ull<<34)|(1ull<<35); // CT32 1x1 DECAL, one binding
-        emit(dec,{32,0,7,12},0,128,0,2);
-        emit(dec,{32,12,7,12},0,128,0,2);
-        dec.ctx[0].tex0=(dec.ctx[0].tex0&~0x3fffull)|tex_b; // different texture, same pipeline
-        emit(dec,{39,0,9,12},0,128,0,2);
-        emit(dec,{39,12,9,12},0,128,0,2);
+        dec.ctx[0].tex0=(1ull<<14)|(1ull<<34)|(1ull<<35); // CT32 1x1 DECAL, one binding
+        emit(dec,{32,0,7,12},0,128,0,2,images[0]);
+        emit(dec,{32,12,7,12},0,128,0,2,images[0]);
+        emit(dec,{39,0,9,12},0,128,0,2,images[1]);
+        emit(dec,{39,12,9,12},0,128,0,2,images[1]);
         dec.ctx[0].scissor|=52u; // same texture, distinguish the per-run scissor
-        emit(dec,{48,0,16,24},0,128,0,2);
+        emit(dec,{48,0,16,24},0,128,0,2,images[1]);
 
         // The split alpha-fail draws must retain their per-sprite gates.
         auto split=depth;
@@ -92,7 +86,7 @@ void native_draw_join_order() {
         emit(probe,{0,30,24,12},0xf8241e,128,125,4);
 
         hw::scene_position(5);
-        need(hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,301},true,true).width==draw_w,
+        need(hw::scene_picture({fixture_color,width,height,301},true,true).width==draw_w,
              "joined replay did not select the QHD/125% target");
         const auto image=hw::scene_seal_texture();
         need(bool(image),"joined replay did not seal color");
@@ -105,26 +99,25 @@ void native_draw_join_order() {
         draw_call_census=&out.mixed;
         if(auto pass=hw::scene_encode(enc,~0u,nullptr,nullptr)){at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
         draw_call_census=nullptr;
-        hw::export_dirty_surfaces(enc);
+
         const auto commands=at1HalEncoderFinish(enc,nullptr);
         at1HalSubmit(g_queue,1,&commands);
         at1HalCommandBufferRelease(commands);
         at1HalEncoderRelease(enc);
         hw::scene_submitted();
         out.pixels=seal_read(image);
-        need(read_back(g_vram,depth_bytes,out.depth.data(),zbp*256),"packed exact-Z replay readback");
+        out.depth=seal_depth_read();
         return out;
     };
     const auto joined=run(false), control=run(true);
     need(joined.pixels==control.pixels,"joining changed QHD RGBA bytes");
-    need(joined.depth==control.depth,"joining changed the packed exact-Z plane");
+    need(joined.depth==control.depth,"joining changed the native exact-Z plane");
     const auto rgb=[&](unsigned x,unsigned y) {
         const auto px=(2*x+1)*draw_w/(2*width), py=(2*y+1)*draw_h/(2*height);
         return joined.pixels[py*((draw_w+63)&~63u)+px]&0xffffffu;
     };
     const auto z=[&](unsigned x,unsigned y) {
-        // Independent GS address-table oracle: two pages at FBW 1.
-        return joined.depth[((y/32)*8192+g_offz32[y%32][x])/4]&0xffffffu;
+        return joined.depth[seal_sample(x,y,draw_w,draw_h)]&0xffffffu;
     };
     need(z(3,3)==40 && z(5,3)==41 && z(9,33)==200 && z(16,33)==150 && z(22,33)==10,
          "depth oracle did not distinguish overlap, split gate and unchanged samples");
@@ -134,7 +127,7 @@ void native_draw_join_order() {
          "color oracle did not distinguish material, scissor and depth state");
     std::cout<<"PASS ordered QHD draw join: dense calls "<<control.dense.physical_calls<<" -> "<<joined.dense.physical_calls
              <<", mixed calls "<<control.mixed.physical_calls<<" -> "<<joined.mixed.physical_calls
-             <<", exact RGBA and packed Z\n";
+             <<", exact RGBA and native Z\n";
 }
 }
 }

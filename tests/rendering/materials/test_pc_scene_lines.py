@@ -9,7 +9,7 @@ ROOT=Path(__file__).resolve().parents[3]
 
 
 def test_discrete_lines_points(tmp_path):
-    hw=(ROOT/'upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp').read_text()
+    hw=(ROOT/'upstream/runtime/runtime/src/render/gpu/hwdraw.cpp').read_text()
     declarations=re.search(r'^constexpr std::uint32_t kPrimWords =[^\n]+',hw,re.M).group()
     code='''#include <algorithm>
 #include <array>

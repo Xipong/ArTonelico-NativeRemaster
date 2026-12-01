@@ -1,115 +1,54 @@
-"""Native HD CPU/fake-CAPI acceptance. No GPU/window/game or original pack writes.
-Run via scripts/agent-storage run --task at-hd -- scripts/agent-python -m unittest discover -s .../tests -p test_native_hd.py -v
-Set AT1_HD_ISOLATE_CANONICAL=1 to test canonical HD sources in an owned runtime
-source snapshot before the parent stages them; this does not certify live staging.
-"""
+"""Owned HD sources, immutable palette history and production shader sampling."""
 from pathlib import Path
 import os
-import shlex
 import re
+import shlex
 import subprocess
-import shutil
+import tempfile
 import unittest
 
 P = Path(__file__).resolve().parents[1]
-W = Path('/home/xipong/agent-work-main')
 R = Path(os.environ.get('AT1_RUNTIME_ROOT', P / 'upstream/runtime'))
-G = R / 'runtime/src/gs/gpu'
-WGPU = Path(os.environ.get('AT1_WGPU_ROOT', P / 'native/hal'))
+G = R / 'runtime/src/render/gpu'
 
 class NativeHD(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        global R, G
-        cls.out = Path(os.environ['AGENT_OUT_DIR'])
-        if os.environ.get('AT1_HD_ISOLATE_CANONICAL') == '1':
-            # CPU-only source overlay, never stage into the parent's live runtime.
-            # This verifies the canonical candidate, NOT its production adoption.
-            isolated = Path(os.environ['AGENT_OBJ_DIR']) / 'hd-runtime'
-            for part in ('runtime/src', 'runtime/include'):
-                shutil.copytree(R/part, isolated/part)
-            shutil.copyfile(R/'CMakeLists.txt', isolated/'CMakeLists.txt')
-            # gpu.cpp's native presentation boundary is a relative host include.
-            (isolated/'host').mkdir()
-            shutil.copyfile(R/'host/presentation.hpp', isolated/'host/presentation.hpp')
-            R = isolated
-            G = R/'runtime/src/gs/gpu'
-            for name in ('at1_dds.hpp', 'at1_dds_file.hpp', 'at1_hd_xxhash.h',
-                         'at1_hd_textures.cpp', 'at1_hd_textures.hpp', 'at1_hd_gpu.inc',
-                         'replacement_stream.hpp', 'pcsx2_replacement_key.hpp', 'hwdraw.wgsl'):
-                shutil.copyfile(P/'upstream/runtime/runtime/src/gs/gpu'/name, G/name)
-        cls.flags = ['-std=c++20', '-O1', '-g', '-DPS2_GPU', '-DAT1_FIXTURE_REAL_QUEUE', '-ffp-contract=off', '-pthread',
-                     '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-Wall', '-Wextra',
-                     '-Werror', '-Wno-unused-function', '-Wno-missing-field-initializers']
+        cls.temporary = tempfile.TemporaryDirectory(prefix='native-hd-')
+        cls.out = Path(os.environ.get('AGENT_OUT_DIR', cls.temporary.name))
+        cls.out.mkdir(parents=True, exist_ok=True)
+        cls.flags = ['-std=c++20', '-O1', '-g', '-ffp-contract=off', '-pthread',
+                     '-Wall', '-Wextra', '-Werror']
         if os.environ.get('AT1_HD_SANITIZE') == '1':
             cls.flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
-        cls.includes = ['-I'+str(p) for p in (cls.out, G, R/'runtime/src', R/'runtime/include', R/'engine/include', P/'native', P/'src', P/'tests', WGPU/'include')]
-        cls.binary = cls.compile(P/'tests/native_hd_cpu.cpp', 'native-hd')
+        cls.includes = ['-I' + str(p) for p in (cls.out, G, P/'native', P/'tests')]
+        cls.binary = cls.compile(P/'tests/native_hd_owned_source_cpu.cpp', 'hd-owned-source')
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temporary.cleanup()
 
     @classmethod
     def compile(cls, fixture, name):
         binary = cls.out/name
-        cmd = [*shlex.split(os.environ.get('CXX', 'clang++')), *cls.flags, *cls.includes,
-               str(fixture), str(G/'at1_hd_textures.cpp'),
-               str(R/'runtime/src/gs/queue.cpp'), '-o', str(binary)]
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
-        if p.returncode:
-            raise RuntimeError(p.stdout+p.stderr)
+        result = subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), *cls.flags, *cls.includes,
+                                 str(fixture), str(G/'at1_hd_textures.cpp'), '-o', str(binary)],
+                                capture_output=True, text=True, timeout=180)
+        if result.returncode:
+            raise RuntimeError(result.stdout + result.stderr)
         return binary
 
-    def run_binary(self, binary, args=(), mode=0, code=0):
-        env = {k:v for k,v in os.environ.items() if not k.startswith('PS2_')}
-        env['PS2_GPU_SUBMIT_THREAD'] = str(mode)
-        proc = subprocess.run([str(binary), *map(str,args)], env=env, capture_output=True, text=True, timeout=90)
-        self.assertEqual(proc.returncode, code, proc.stdout+proc.stderr)
-        print(proc.stdout.strip())
-        return proc
+    def run_binary(self, binary, args=(), code=0):
+        env = {key: value for key, value in os.environ.items() if not key.startswith('PS2_')}
+        result = subprocess.run([str(binary), *map(str, args)], env=env,
+                                capture_output=True, text=True, timeout=90)
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        print(result.stdout.strip())
+        return result
 
-    def test_real_native_source_palette_key_dds_and_arena_consumer(self):
-        for mode in (0,1,2):
-            with self.subTest(mode=mode):
-                p = self.run_binary(self.binary, [self.out/f'fixture-{mode}'], mode)
-                self.assertIn('NATIVE_HD_CPU PASS', p.stdout)
-                self.assertIn('native HD planner: PASS (background=1,', p.stdout)
-
-    def test_resident_dds_reuse_across_submits(self):
-        for mode in (0,1,2):
-            with self.subTest(mode=mode):
-                p = self.run_binary(self.binary, ['--resident', self.out/f'resident-{mode}'], mode)
-                self.assertIn('NATIVE_HD_RESIDENT PASS', p.stdout)
-
-    def test_gpu_residency_does_not_pin_cpu_cache_or_reuse_expired_identity(self):
-        for mode in (0,1,2):
-            with self.subTest(mode=mode):
-                p = self.run_binary(self.binary, ['--resident-pressure', self.out/f'resident-pressure-{mode}'], mode)
-                self.assertIn('NATIVE_HD_RESIDENT_PRESSURE PASS', p.stdout)
-
-    def test_source_lifetime_hash_cache(self):
-        binary = self.compile(P/'tests/native_hd_source_cache_cpu.cpp', 'hd-source-cache')
-        p = self.run_binary(binary, [self.out/'source-cache'])
-        self.assertIn('NATIVE_HD_SOURCE_CACHE PASS', p.stdout)
-
-    def test_native_owned_images_and_palettes_preserve_compatible_keys_without_shadow(self):
-        binary = self.compile(P/'tests/native_hd_owned_source_cpu.cpp', 'hd-owned-source')
-        p = self.run_binary(binary, [self.out/'owned-source'])
-        self.assertIn('NATIVE_HD_OWNED_SOURCE PASS', p.stdout)
-
-    def test_bitplane_hazard_and_write_coherence(self):
-        binary = self.compile(P/'tests/native_hd_bitplanes_cpu.cpp', 'hd-bitplanes')
-        for phase in ('planner', 'writes', 'masks'):
-            with self.subTest(phase=phase):
-                p = self.run_binary(binary, [phase, self.out/('bitplanes-'+phase)])
-                self.assertIn('NATIVE_HD_BITPLANES PASS', p.stdout)
-
-    def test_invalidation_partial_wrap_copy_reset_and_endpoint_bounds(self):
-        p = self.run_binary(self.binary, ['--invalidation', self.out/'invalidation'])
-        self.assertIn('native HD invalidation: PASS (5 formats', p.stdout)
-
-    def test_unchanged_no_pack_upload_copy_readback_and_presentation(self):
-        binary = self.compile(P/'tests/gpu_upload_batch_cpu.cpp', 'hd-no-pack-regression')
-        for case in ('bulk','ring','hazards','ordering','aspect'):
-            for mode in ((0,1,2) if case in ('bulk','ordering','aspect') else (0,)):
-                self.run_binary(binary,[case],mode)
+    def test_owned_sources_keep_frozen_dds_names_and_palette_history(self):
+        result = self.run_binary(self.binary, [self.out/'owned-source'])
+        self.assertIn('NATIVE_HD_OWNED_SOURCE PASS', result.stdout)
 
     def test_production_wgsl_bc_and_fractional_sampling_arithmetic(self):
         # Literal mechanical lowering of this bounded snippet, not a WGSL parser
@@ -142,18 +81,6 @@ class NativeHD(unittest.TestCase):
         binary = self.compile(P/'tests/native_hd_sampling_cpu.cpp', 'hd-sampling')
         p = self.run_binary(binary)
         self.assertIn('NATIVE_HD_SAMPLING_CPU PASS', p.stdout)
-
-    def test_device_loss_callback_and_terminal_owner_guards(self):
-        binary = self.compile(P/'tests/native_hd_device_lost_cpu.cpp', 'hd-device-loss')
-        for op in ('submit','configure','present','redraw','worker','threaded'):
-            p = self.run_binary(binary,[op],mode=1 if op=='threaded' else 0,code=1)
-            self.assertIn('device lost reason=',p.stderr)
-            self.assertIn('terminal device loss: refusing further native GPU work',p.stderr)
-
-    @unittest.skipUnless(os.environ.get('AT1_HD_READONLY_PACK'), 'set AT1_HD_READONLY_PACK for supplied pack read-only intake')
-    def test_readonly_supplied_pack_normalization_and_one_real_dds(self):
-        p = self.run_binary(self.binary,['--readonly-pack',os.environ['AT1_HD_READONLY_PACK']])
-        self.assertIn('NATIVE_HD_READONLY_PACK PASS indexed=4807',p.stdout)
 
 
 if __name__ == '__main__':

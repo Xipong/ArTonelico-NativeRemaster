@@ -1,8 +1,6 @@
 // No game data: an UNPACK while CYCLE is 0 (the state after power-on, before any STCYCL, or STCYCL 0) takes all its data, so the
 // commands behind it are still read as commands; with CL 0 and WL above 0 (Tekken 5) it takes none. Build and run: ninja ps2viftest && build/<dir>/ps2viftest
-#include "gs/gif.hpp"
-#include "gs/gs.hpp"
-#include "gs/queue.hpp"
+#include "graphics_sync.hpp"
 #include "hw.hpp"
 #include "vif.hpp"
 
@@ -10,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+#include <stdexcept>
 
 namespace {
 int failed = 0;
@@ -126,79 +125,23 @@ void run(int unit) {
     in_step(unit, "normal write CL 4 WL 4", 0x0404, true, 8, 8);
 }
 
-void direct_transfer_setup() {
-    using namespace ps2;
-    namespace queue = gs::queue;
-    constexpr std::uint64_t buf = (1ull << 24) | (10ull << 16) | (140u * 32u);
-    constexpr std::uint64_t pos = 32u | (48ull << 16);
-    constexpr std::uint64_t extent = 16u | (16ull << 32);
-    constexpr std::uint64_t wire[]{
-        0x0600800000000000ull, 0x5000000613000000ull,
-        0x1000000000008005ull, 0xe,
-        buf, 0x50, pos, 0x51, extent, 0x52, 0, 0x61, 1, 0x53,
-    };
-    std::uint32_t packet[7 * 4];
-    static_assert(sizeof packet == sizeof wire);
-    std::memcpy(packet, wire, sizeof wire);
-    const auto *const bytes = reinterpret_cast<const std::uint8_t *>(packet);
-
-    // The small ingress ring retains ordinary VIF DIRECT bytes. The native
-    // capture author bypasses this compatibility transport entirely.
-    queue::ingress().start(512);
-    queue::render().start(1024);
-    const auto drain_ingress = [] {
-        queue::role() = queue::Role::Ingress;
-        queue::Header h;
-        const std::uint8_t *payload;
-        while (queue::ingress().peek(h, payload)) {
-            if (h.type == queue::kIngressReset) vif::reset_ingress();
-            else if (h.type == queue::kVif1) vif::transfer_queued(h.arg0, payload, h.bytes);
-            else check(false, "unexpected message while delivering StoreImage to ingress", 1);
-            queue::ingress().pop(h);
-        }
-    };
-    constexpr std::uint32_t partial_direct = 0x50000008;
-    const auto check_pending_direct = [] {
-        check(vif::read(1, 0x80) == partial_direct && (vif::read(1, 0) & 3u) == 1,
-              "the preceding DIRECT still owns the setup words on this VIF1 owner", 1);
-    };
-    vif::reset();
-    vif::transfer_words(1, &partial_direct, 1);
-    vif::transfer(1, bytes, 7);
-    check_pending_direct();
-    drain_ingress();
-    check_pending_direct();
-    check(queue::render().empty() && scheduled_at(hw::kEventGsFinish) == UINT64_MAX,
-          "an incomplete DIRECT does not issue GIF data or FINISH", 1);
-
-    queue::role() = queue::Role::Emulation;
-    vif::reset();
-    vif::transfer(1, bytes, 7);
-    check((gif::read(0x20) & 2u) != 0 && vif::read(1, 0x80) == 0x50000006,
-          "the EE observes PATH3 masked and DIRECT retired", 1);
-    check(scheduled_at(hw::kEventGsFinish) != UINT64_MAX,
-          "StoreImage schedules its EE FINISH event", 1);
-    drain_ingress();
-    check(vif::read(1, 0x80) == 0x50000006 && (vif::read(1, 0) & 3u) == 0,
-          "ingress VIF1 retires DIRECT without pending words", 1);
-
-    queue::role() = queue::Role::Render;
-    queue::Header h;
-    const std::uint8_t *payload;
-    if (queue::render().peek(h, payload)) {
-        gif::render_queued(h.arg0, payload, h.arg1, h.bytes);
-        queue::render().pop(h);
+void graphics_boundary() {
+    ps2::vif::reset(); ps2::graphics_sync::reset();
+    feed(1,{0x06008000u,0x0700a55au});
+    check(ps2::graphics_sync::read(0x10003020u)==2 && ps2::vif::read(1,0x30)==0xa55au,
+          "EE mask and MARK controls remain observable",1);
+    for (const auto command:{0x50000000u,0x50000001u,0x5100ffffu}) {
+        bool rejected=false;
+        try { ps2::vif::transfer_words(1,&command,1); }
+        catch (const std::runtime_error &) { rejected=true; }
+        check(rejected,"raw graphics transport must reject before any payload arrives",1);
     }
-    check(gs::g_state.bitbltbuf == buf && gs::g_state.trxpos == pos &&
-          gs::g_state.trxreg == extent && gs::g_state.trxdir == 1,
-          "the ordered renderer sees the StoreImage source bank, tile and direction", 1);
-    queue::role() = queue::Role::Emulation;
 }
 }  // namespace
 
 int main() {
     run(0);
-    direct_transfer_setup();
+    graphics_boundary();
     if (failed) { std::fprintf(stderr, "%d checks failed\n", failed); return 1; }
     std::puts("vif cycle: all checks passed");
     return 0;

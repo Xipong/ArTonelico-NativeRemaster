@@ -5,7 +5,8 @@
 #include "at1_text_flow.hpp"
 #include "at1_dialogue_scene.hpp"
 #include "at1_dialogue_anchor_intent.hpp"
-#include "at1_hud_packets.hpp"
+#include "at1_screen_source.hpp"
+#include "at1_hud_source.hpp"
 #include "at1_font_raster.hpp"
 #include "at1_ui_text.hpp"
 #include "at1_name_text.hpp"
@@ -545,70 +546,16 @@ bool metric_advance(Cpu &c,std::uint32_t pc) {
 }
 namespace anchor=::at1::dialogue_scene::actor_anchor;
 namespace dialogue=::at1::dialogue_scene;
-namespace hud=::at1::hud_packets;
+namespace hud=::at1::hud_source;
 thread_local anchor::Invocation balloon_draw;
 thread_local anchor::SourceInvocation actor_source;
 thread_local std::uint64_t actor_serial{};
-
-constexpr unsigned balloon_draw_entry=0x1401e0;
-struct DialoguePrefix {
-    anchor::Invocation owner;
-    dialogue::Placement placement;
-    std::optional<anchor::Plan> actor;
-    dialogue::PortraitLink portrait;
-    float scale;
-    unsigned bank;
-    // Only registers live into the real 119060 call, plus the previous return
-    // link. The original flush retains ABI-preserved r17/r19/r22/sp.
-    Reg128 x, y, descriptor, return_address;
-    bool awaiting{};
-};
-thread_local std::optional<DialoguePrefix> dialogue_prefix;
-
-bool prefix_context(const Cpu &c,unsigned context,unsigned bank,unsigned reserved) {
-    constexpr unsigned scratch=0x70000000,dma_scratch=0x80000000;
-    if(c.r[28].w[0]!=0xa7ea70 || !span(context,104) || (context&15u) || bank>=2 || reserved>=512 ||
-       ld32(context+64)!=bank || ld32(context+48)!=reserved || std::int32_t(ld32(context+100))<0)return false;
-    const auto gp=c.r[28].w[0],offset=bank*hud::bank_bytes,base=scratch+offset;
-    if (ld32(gp-32408+4*bank)!=base || ld32(gp-32400+4*bank)!=dma_scratch+offset ||
-        ld32(context+4)!=base)return false;
-    // The guest reserves capacity in +48 before writing packets. 10694C
-    // derives DMA QWC from the aligned cursor and base, then clears the reserve.
-    const auto cursor=ld32(context);
-    if (!reserved)return cursor==base;
-    return cursor>base && (cursor-base)%16==0 && cursor-base<=16*reserved;
-}
-bool prefix_ready() {
-    const auto ready=dialogue::prefix_ready.load(std::memory_order_acquire);
-    return ready && ready();
-}
-bool prefix_owner(const Cpu &c,const anchor::Invocation &owner) {
-    return c.r[29].w[0]==owner.draw_stack && c.r[17].w[0]==owner.slot+16 && c.r[22].w[0]==owner.context;
-}
 
 bool balloon_current() {
     if (!balloon_draw || balloon_draw.timeline!=hud::epoch.load(std::memory_order_acquire))return false;
     const auto source=dialogue::source_now.load(std::memory_order_acquire);
     const auto index=(balloon_draw.slot-0xc3fb98)/480;
     return source && source()==balloon_draw.source && slots[index].generation==balloon_draw.generation;
-}
-bool resume_dialogue_prefix(Cpu &c) {
-    if (!dialogue_prefix || !dialogue_prefix->awaiting || c.r[31].w[0]!=balloon_draw_entry ||
-        !prefix_owner(c,dialogue_prefix->owner))return false;
-    const auto saved=*std::exchange(dialogue_prefix,{});
-    c.r[6]=saved.x;c.r[7]=saved.y;c.r[15]=saved.descriptor;c.r[31]=saved.return_address;
-    // The guest draw must always resume, including after a source cut or an
-    // intervening invocation. Only the exact, completed prefix opens a scene
-    // group. 10694C has already sent its original bytes on the old bank.
-    const auto &owner=saved.owner;
-    const bool same_portrait=!saved.portrait ||
-        dialogue::producer::portraits[saved.portrait.side-1].link==saved.portrait;
-    if (same_portrait && balloon_current() && balloon_draw==owner &&
-        ::at1::camera::active_x_scale()==saved.scale && prefix_ready() && prefix_context(c,owner.context,saved.bank^1u,0)) {
-        dialogue::begin(owner.slot,owner.draw_stack+128,owner.context,saved.placement,bool(saved.actor),
-            saved.actor ? saved.actor->body_dx : 0,saved.actor ? saved.actor->tip_dx : 0,saved.portrait);
-    }
-    return true;
 }
 void observe_actor_anchor(const Cpu &c,unsigned pc) {
     if (pc==0x13f9e4) {
@@ -638,29 +585,8 @@ void observe_actor_anchor(const Cpu &c,unsigned pc) {
         }
         return;
     }
-    if(c.r[16].w[0]!=anchor::actor_tip_record || sp+64!=balloon_draw.draw_stack || !span(sp,56))return;
-    const auto &scope=dialogue::producer::open;
-    if(!scope.ticket.actor_tip || scope.ticket.slot!=balloon_draw.slot || scope.ticket.source!=balloon_draw.source)return;
-    const auto ctx=c.r[19].w[0],record=c.r[16].w[0];
-    if(ctx!=balloon_draw.context || !span(ctx,52))return;
-    const anchor::RecordCursor cursor{sp,ctx,record,ld32(record),ld32(ctx+4),ld32(ctx),ld32(ctx+48),
-                                      ld32(sp+32),ld32(sp+48),ld16(record+8),ld16(record+10),ld16(record+12)};
-    constexpr std::uint32_t scratch=0x70000000;
-    if (cursor.base!=scratch && cursor.base!=scratch+hud::bank_bytes)return;
-    if(pc==0x1163e4) {actor_source.before_record(balloon_draw,cursor);return;}
-    if(!actor_source.after_record(balloon_draw,cursor,{PS2_SPR,kScratchpadSize},scratch))return;
-    const auto proof=actor_source.take(balloon_draw);
-    if(!proof)return;
-    const auto offset=proof->base-scratch+proof->byte_offset;
-    const auto packet=ps2::scratch_revision::snapshot80(offset);
-    for (const unsigned i:{48u,64u}) {
-        std::uint64_t value{};
-        std::memcpy(&value,proof->packet.data()+i,sizeof value);
-        const hud::Vertex v{offset+i,balloon_draw.slot,hud::Family::dialogue_actor_tip,0,
-            value,value,balloon_draw.source,balloon_draw.timeline,{},{},scope.ticket.serial};
-        if(!hud::stage(v,packet,&proof->packet))return;
-    }
 }
+
 dialogue::PortraitLink linked_portrait(std::uint32_t state,const anchor::Invocation &owner) {
     const auto mode=ld8(state);
     if (mode>1 || ld8(state+24)!=mode+5 || ld32(0x124bdc)!=0x27bdffe0 ||
@@ -681,7 +607,6 @@ dialogue::PortraitLink linked_portrait(std::uint32_t state,const anchor::Invocat
 // name minimum-height and tail placement, BEFORE list draw/pointer capture.
 // Move the complete native composition, never a text-only overlay or viewport.
 bool fit_dialogue_balloon(Cpu &c) {
-    if (resume_dialogue_prefix(c))return false;
     if(config.mode!=Mode::present||!config.proportional)return false;
     const auto state=c.r[17].w[0],sp=c.r[29].w[0];
     if(state<0xc3fba8||state>=0xc40508||(state-0xc3fba8)%480)return false;
@@ -748,10 +673,9 @@ bool fit_dialogue_balloon(Cpu &c) {
     st32(origin+4,std::uint32_t(std::int64_t(std::int32_t(ld32(origin+4)))+dy));
     const auto context=c.r[22].w[0];
     const auto caller=sp+128;
-    // A side group starts after preceding raw GIF, never around it.
+    // Every preceding native submission already occupies its ordered slot.
     if (span(caller,80) && ld32(caller+64)==0x13e9c0 && !(context&15u) &&
         span(context,104) && std::int32_t(ld32(context+100))>=0) {
-        const auto pending=ld32(context+48);
         const auto scale=::at1::camera::active_x_scale();
         const auto baseline_x=std::int32_t(c.r[6].w[0]),baseline_y=std::int32_t(c.r[7].w[0]);
         std::optional<anchor::Plan> plan;
@@ -778,15 +702,8 @@ bool fit_dialogue_balloon(Cpu &c) {
             placement.original_x=baseline_x+dx;
             if (!dx || placement.shift(scale)!=dx) {portrait={};placement.original_x=x;}
         }
-        if (!pending) {
-            dialogue::begin(slot,caller,context,placement,bool(plan),plan ? plan->body_dx : 0,plan ? plan->tip_dx : 0,
-                portrait);
-        } else if ((plan || portrait) && !dialogue_prefix && prefix_ready()) {
-            const auto bank=ld32(context+64);
-            if (prefix_context(c,context,bank,pending))
-                dialogue_prefix=DialoguePrefix{balloon_draw,placement,plan,portrait,scale,bank,
-                                               c.r[6],c.r[7],c.r[15],c.r[31]};
-        }
+        dialogue::begin(slot,caller,context,placement,bool(plan),plan ? plan->body_dx : 0,plan ? plan->tip_dx : 0,
+            portrait);
     }
     return false;
 }
@@ -1087,10 +1004,29 @@ void report(){
             current?ld16(t+48):0,current?ld16(t+170):0,current?ld16(t+172):0,s.layout.size());}
 }
 
-bool take_dialogue_prefix(const Cpu &c) {
-    if (!dialogue_prefix || dialogue_prefix->awaiting || !prefix_owner(c,dialogue_prefix->owner))return false;
-    dialogue_prefix->awaiting=true;
-    return true;
+void observe_screen(const Cpu &c,screen_source::Draw &draw) {
+    if(config.targets.empty() || !balloon_current() || c.r[17].w[0]!=anchor::actor_tip_resource)return;
+    const auto &scope=dialogue::producer::open;
+    if(!scope.ticket.actor_tip || scope.ticket.slot!=balloon_draw.slot || scope.ticket.source!=balloon_draw.source)return;
+    const auto sp=c.r[29].w[0],list_stack=sp+2320u;
+    if(sp>kRamSize-2384 || list_stack+64!=balloon_draw.draw_stack || c.r[16].w[0]!=balloon_draw.context ||
+       ld64(sp+48)!=0x114a70 || ld64(sp+80)!=0x118b90 || ld64(sp+2312)!=0x1163f4 ||
+       ld32(sp+2240)!=anchor::actor_tip_record || ld32(sp+40)!=anchor::actor_tip_record)return;
+    if(draw.count!=2 || draw.topology!=scene_source::WorldTopology::rectangle ||
+       !draw.textured || !draw.blend || !draw.fixed_uv || !draw.texture){actor_source.revoke();return;}
+    const auto record=anchor::actor_tip_record;
+    const anchor::RecordOwner owner{list_stack,c.r[16].w[0],record,ld32(record),
+        ld32(list_stack+32),ld32(list_stack+48),ld16(record+8),ld16(record+10),ld16(record+12)};
+    const auto &a=draw.vertices[0],&b=draw.vertices[1];
+    if(!actor_source.complete(balloon_draw,owner,{a.x,a.y,b.x,b.y}))return;
+    hud::Vertex first{};
+    first.owner=balloon_draw.slot;first.family=hud::Family::dialogue_actor_tip;
+    first.frame=balloon_draw.source;first.epoch=balloon_draw.timeline;first.scene_invocation=scope.ticket.serial;
+    first.texture=draw.texture;
+    first.original=first.actual=std::uint64_t(a.x)|(std::uint64_t(a.y)<<16)|(std::uint64_t(a.z)<<32);
+    hud::Pair pair{first,first};
+    pair.second.original=pair.second.actual=std::uint64_t(b.x)|(std::uint64_t(b.y)<<16)|(std::uint64_t(b.z)<<32);
+    draw.hud=pair;
 }
 bool observe(Cpu &c,std::uint32_t pc) {
     if(pc==0x13f2e8){const auto slot=c.r[17].w[0];
@@ -1098,7 +1034,7 @@ bool observe(Cpu &c,std::uint32_t pc) {
     if(at1_ui_text::observe(c,pc))return true;
     if(config.targets.empty())return false;
     if(pc==0x1401e0)return fit_dialogue_balloon(c);
-    if(pc==0x13f9e4 || pc==0x13fcc0 || pc==0x1163e4 || pc==0x1163f4) {
+    if(pc==0x13f9e4 || pc==0x13fcc0) {
         observe_actor_anchor(c,pc);
         return false;
     }

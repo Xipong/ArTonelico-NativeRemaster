@@ -1,12 +1,9 @@
 // Real scene recorder and production final blit. No retail or window needed.
-#define main ct16_fixture_main
-#include "native_ct16_consumer_wgpu.cpp"
-#undef main
+#include "native_scene_consumer_wgpu.cpp"
 
 namespace {
 bool count_seal_work{}, fail_color_allocation{}, fail_fork_allocation{};
 unsigned seal_buffer_copies{}, seal_texture_copies{}, seal_color_allocations{}, seal_depth_allocations{};
-unsigned packed_export_passes{};
 constexpr unsigned preview_base_w=320, preview_base_h=180;
 std::vector<At1HalTexture> preview_old_planes;
 std::array<bool,4> preview_released{};
@@ -14,12 +11,6 @@ bool observe_preview_allocations{};
 std::uint64_t seal_buffer_bytes{}, seal_texture_copy_bytes{};
 std::array<unsigned,2> seal_copy_planes{}; // RGBA8, exact R32Uint Z
 std::array<std::uint64_t,2> seal_copy_plane_bytes{};
-}
-extern "C" At1HalComputePass __real_at1HalEncoderBeginComputePass(At1HalEncoder,const At1HalComputePassDescriptor *);
-extern "C" At1HalComputePass __wrap_at1HalEncoderBeginComputePass(At1HalEncoder e,const At1HalComputePassDescriptor *d) {
-    if (d && d->label.data && d->label.length==27 &&
-        std::string_view(d->label.data,d->label.length)=="native packed memory export") ++packed_export_passes;
-    return __real_at1HalEncoderBeginComputePass(e,d);
 }
 extern "C" void __real_at1HalEncoderCopyTextureToBuffer(At1HalEncoder,const At1HalTexelCopyTextureInfo *,const At1HalTexelCopyBufferInfo *,const At1HalExtent3D *);
 extern "C" void __wrap_at1HalEncoderCopyTextureToBuffer(At1HalEncoder e,const At1HalTexelCopyTextureInfo *a,const At1HalTexelCopyBufferInfo *b,const At1HalExtent3D *n) {
@@ -66,11 +57,43 @@ extern "C" void __wrap_at1HalTextureRelease(At1HalTexture t) {
     __real_at1HalTextureRelease(t);
 }
 
-namespace ps2::gs::gpu {
+namespace ps2::renderer::gpu {
 namespace {
 constexpr unsigned red=0x1734e7, blue=0xe96521, green=0x39d45b;
+void seal_reset() { hw::scene_surface_bindings({});hw::scene_reset(true); }
+owned_image::TextureLease seal_texture_source(std::uint64_t object,unsigned rgba) {
+    object|=at1_tim2_transfer::kNativeSourceBit;
+    gpu::publish_image({{object,0,0},1,1,PSMCT32,
+        {reinterpret_cast<const std::uint8_t *>(&rgba),sizeof rgba}});
+    auto s=state(0,PSMCT32);s.ctx[0].tex0=(1ull<<14)|(1ull<<34)|(1ull<<35);
+    std::array<unsigned,kSetupWords> setup{};make_setup(s,0x116,setup.data());
+    return bind_native_image(setup.data(),nullptr,{object,0,0});
+}
+std::vector<unsigned> seal_depth_read(std::uint64_t resource=fixture_color) {
+    const auto source=hw::scene_read_surface(resource);need(bool(source),"read native exact depth");
+    const auto row=(source.color.width*4+255u)&~255u,bytes=row*source.color.height;
+    auto output=make_buffer(bytes,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+    const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+    auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=source.integer;
+    auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;to.layout={0,row,source.color.height};
+    const At1HalExtent3D size{source.color.width,source.color.height,1};
+    at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
+    const auto command=at1HalEncoderFinish(encoder,nullptr);
+    need(command && at1HalSubmit(g_queue,1,&command),"copy native exact depth");
+    at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
+    std::vector<unsigned> padded(bytes/4),result(std::size_t(size.width)*size.height);
+    need(read_replay_buffer(output,bytes,padded.data()),"read native exact depth");
+    at1HalBufferRelease(output);
+    for(unsigned y=0;y<size.height;++y)std::copy_n(padded.data()+y*row/4,size.width,result.data()+y*size.width);
+    return result;
+}
+unsigned seal_sample(unsigned x,unsigned y,unsigned w,unsigned h,float projection=1.f) {
+    const auto px=unsigned(at1::camera::project_x(x+.5f,width,projection)*w/width);
+    const auto py=(2*y+1)*h/(2*height);
+    return py*w+px;
+}
 void seal_solid(unsigned x,unsigned y,unsigned w,unsigned h,unsigned z,unsigned color,bool clear=false,unsigned bank=0) {
-    auto s=state(bank,PSMCT24);
+    auto s=state(0,PSMCT24);s.ctx[0].native_color=fixture_color+bank;
     s.ctx[0].zbuf=0x01000180; // separate Z24 plane, writes enabled
     s.ctx[0].test=clear?0x30000:0x50000;
     auto vertices=make_sprite({double(x),double(y),double(w),double(h),0,0,0,0},color);
@@ -79,7 +102,7 @@ void seal_solid(unsigned x,unsigned y,unsigned w,unsigned h,unsigned z,unsigned 
     if (clear) seal_solid(0,0,1,1,z,color,false,bank);
 }
 hw::SceneTexture seal_selected(unsigned frame) {
-    const auto pic=hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,frame},true,true);
+    const auto pic=hw::scene_picture({fixture_color,width,height,frame},true,true);
     need(pic.width==pw && pic.height==ph,"complete source selection");
     auto result=hw::scene_seal_texture();
     need(bool(result),"immutable native seal");
@@ -119,15 +142,15 @@ void seal_expect(const hw::SceneTexture &image,unsigned expected) {
 }
 }
 }
+#include "native_source_over_materials_wgpu.inc"
 #include "native_draw_join_wgpu.inc"
 #include "native_backdrop_wgpu.inc"
 #include "native_z_snapshot_planes_wgpu.inc"
 #include "native_snapshot_batch_wgpu.inc"
-#include "native_packed_export_wgpu.inc"
-namespace ps2::gs::gpu {
+namespace ps2::renderer::gpu {
 namespace {
 void shared_depth_allocations() {
-    hw::scene_reset();
+    seal_reset();
     // Choose a fresh extent so a prior standalone depth allocation cannot
     // enter from the recycling pool and hide a redundant allocation.
     hw::scene_extent(pw+43,ph+47,width,height);
@@ -135,10 +158,10 @@ void shared_depth_allocations() {
 
     seal_color_allocations=seal_depth_allocations=0;
     count_seal_work=true;
-    seal_solid(0,0,width,height,0,blue,true,0x80);
+    seal_solid(0,0,width,height,0,blue,true,1);
     count_seal_work=false;
     seal_submit();
-    const auto selected=hw::scene_picture({0x80,1,PSMCT24,0,0,width,height,0,false,false,300},true);
+    const auto selected=hw::scene_picture({fixture_color+1,width,height,300},true);
     need(selected.width==pw+43 && selected.height==ph+47,"shared-depth bank did not seal");
     const auto image=hw::scene_seal_texture();
     need(bool(image),"shared-depth bank produced no image");
@@ -147,13 +170,13 @@ void shared_depth_allocations() {
     std::cout<<"PASS distinct color banks preserve selected pixels\n";
 }
 void scale_preview_retires_attachments() {
-    hw::scene_reset(true);
+    seal_reset();
     hw::scene_extent(preview_base_w,preview_base_h,width,height);
     observe_preview_allocations=true;
     seal_solid(0,0,width,height,0,red,true);
     observe_preview_allocations=false;
     need(!preview_old_planes.empty(),"preview fixture could not observe any prior attachments");
-    need(hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,301},true).width==preview_base_w,
+    need(hw::scene_picture({fixture_color,width,height,301},true).width==preview_base_w,
          "preview did not select the old picture");
     const auto held=hw::scene_seal_texture();
     need(bool(held),"preview could not seal the old picture");
@@ -163,7 +186,7 @@ void scale_preview_retires_attachments() {
     preview_old_planes.clear();
     seal_expect(held,red);
     seal_solid(0,0,width,height,0,blue,true);
-    const auto next=hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,302},true);
+    const auto next=hw::scene_picture({fixture_color,width,height,302},true);
     need(next.width==preview_base_w*5/4 && next.height==preview_base_h*5/4,"preview did not render the new extent");
     const auto image=hw::scene_seal_texture();
     need(bool(image),"preview did not seal the new picture");
@@ -174,7 +197,7 @@ void scale_preview_retires_attachments() {
 void dense_scene_order() {
     constexpr unsigned draws=583;
     const auto run=[&](bool multiple_frontiers) {
-        hw::scene_reset();hw::scene_extent(pw,ph,width,height);
+        seal_reset();hw::scene_extent(pw,ph,width,height);
         auto s=state(0,PSMCT24);
         s.ctx[0].zbuf=0x01000180;
         s.ctx[0].test=0x30000;
@@ -217,18 +240,15 @@ void dense_scene_order() {
     std::cout<<"PASS 583 ordered draws preserve color and depth across scene frontiers\n";
 }
 void cached_texture_pixels() {
-    hw::scene_reset();hw::scene_extent(pw,ph,width,height);
-    constexpr unsigned count=100,tbp=0x2000,texel=0x8039d45b;
-    // This source is disjoint from color and depth. All draws need the same
-    // immutable import, but each still contributes ordered draw work.
-    at1HalQueueWriteBuffer(g_queue,g_vram,tbp*256,&texel,sizeof texel);
-    hw::source_memory_written();
+    seal_reset();hw::scene_extent(pw,ph,width,height);
+    constexpr unsigned count=100,texel=0x8039d45b;
+    const auto image=seal_texture_source(0xf40100u,texel);
     seal_solid(0,0,width,height,0,red,true);
     auto s=state(0,PSMCT24);
     s.prim=0x116;
-    s.ctx[0].tex0=tbp|(1ull<<14)|(1ull<<34)|(1ull<<35); // 1x1 CT32, DECAL
+    s.ctx[0].tex0=(1ull<<14)|(1ull<<34)|(1ull<<35); // 1x1 CT32, DECAL
     for (unsigned i=0;i<count;++i)
-        queue_state(s,make_sprite({double(i%10*2),double(i/10*2),2,2},0),i+1);
+        queue_state(s,make_sprite({double(i%10*2),double(i/10*2),2,2},0),i+1,image);
     const auto output=seal_selected(211);
     hw::scene_prepare(nullptr);
     const auto finish=[](At1HalEncoder enc) {
@@ -248,7 +268,7 @@ void cached_texture_pixels() {
     std::cout<<"PASS 100 ordered textured draws preserve their texture pixels\n";
 }
 int seal_run() {
-    build_tables(); need(init(Mode::primary)&&g_scale==1,"headless initialization");
+    need(init(Mode::primary)&&g_scale==1,"headless initialization");
     need(g_pc_scene,"production headless scene initialization");
     hw::scene_extent(pw,ph,width,height);
     seal_solid(0,0,width,height,0,red,true);
@@ -258,9 +278,9 @@ int seal_run() {
 
     // A destination can refuse after the source has already been selected.
     // It must not pin the selected bank or cause a later writer to detach.
-    hw::scene_reset(); hw::scene_extent(pw,ph,width,height);
+    seal_reset(); hw::scene_extent(pw,ph,width,height);
     seal_solid(0,0,width,height,0,red,true);
-    const auto preview=hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,1},true,true);
+    const auto preview=hw::scene_picture({fixture_color,width,height,1},true,true);
     unsigned destination_attempts=0;
     const auto refused_destination=hw::scene_seal_texture([](At1HalTextureView view,void *count) {
         need(view!=nullptr,"destination did not receive the selected view");
@@ -269,22 +289,14 @@ int seal_run() {
     }, &destination_attempts);
     need(!refused_destination && destination_attempts==1 && preview.audit_bank,
          "refused destination must leave a reversible source selection");
-    // Submit the ordinary packed fallback, then continue in the same bank.
-    auto packed=make_buffer(std::uint64_t(pitch)*ph,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-    count_seal_work=true;
-    hw::scene_seal(packed,pitch);
+    // A refused consumer leaves the native working color available to the
+    // next producer. Its partial write must preserve the untouched half.
     seal_solid(0,0,width/2,height,200,blue);
-    auto continued=seal_selected(2);
-    seal_submit(); count_seal_work=false;
-    std::vector<unsigned> packed_pixels(std::size_t(pitch/4)*ph);
-    need(read_replay_buffer(packed,packed_pixels.size()*sizeof(unsigned),packed_pixels.data()),"packed fallback readback");
-    at1HalBufferRelease(packed);
-    for (unsigned y=0;y<ph;++y) for (unsigned x=0;x<pw;++x)
-        need((packed_pixels[y*pitch/4+x]&0xffffffu)==red,"packed fallback lost the pre-write color");
+    auto continued=seal_selected(2);seal_submit();
     const auto retained=seal_read(continued);
-    for (unsigned y=0;y<ph;++y) for (unsigned x=0;x<pw;++x)
-        need((retained[y*pitch/4+x]&0xffffffu)==(x<pw/2?blue:red),"packed fallback disturbed the next source");
-    hw::scene_reset(); hw::scene_extent(pw,ph,width,height);
+    for(unsigned y=0;y<ph;++y)for(unsigned x=0;x<pw;++x)
+        need((retained[y*pitch/4+x]&0xffffffu)==(x<pw/2?blue:red),"refused destination disturbed the next source");
+    seal_reset(); hw::scene_extent(pw,ph,width,height);
     seal_buffer_copies=seal_texture_copies=seal_color_allocations=0;
     seal_solid(0,0,width,height,0,red,true);
     first=seal_selected(1); seal_submit();
@@ -311,12 +323,12 @@ int seal_run() {
     seal_solid(0,0,width,height,0,green,true); seal_submit();
     seal_expect(first,red);
     first={}; second={}; third={};
-    hw::scene_reset(); hw::scene_extent(pw,ph,width,height);
+    seal_reset(); hw::scene_extent(pw,ph,width,height);
     seal_buffer_copies=seal_texture_copies=seal_color_allocations=0;
     hw::SceneTexture latest;
     count_seal_work=true;
     for (unsigned i=0;i<120;++i) {
-        hw::scene_reset();
+        seal_reset();
         seal_solid(0,0,width,height,0,i&1?blue:red,true);
         latest=seal_selected(10+i); seal_submit();
     }
@@ -325,7 +337,7 @@ int seal_run() {
     const auto warm_allocations=seal_color_allocations;
 
     // First and next source can both remain unsubmitted during recording.
-    hw::scene_reset();
+    seal_reset();
     seal_solid(0,0,width,height,0,red,true);
     auto queued=seal_selected(200);
     seal_solid(0,0,width,height,0,green,true);
@@ -335,7 +347,7 @@ int seal_run() {
 
     // Refusing a new allocation must preserve the held source and must not
     // pass a null texture into WGPU's view creation. A later clear recovers.
-    hw::scene_extent(pw+29,ph+23,width,height);
+    seal_reset();hw::scene_extent(pw+29,ph+23,width,height);
     count_seal_work=fail_color_allocation=true;
     bool allocation_refused=false;
     try { seal_solid(0,0,width,height,0,red,true); }
@@ -346,10 +358,10 @@ int seal_run() {
     }
     count_seal_work=false;
     need(!fail_color_allocation && allocation_refused,"allocation fault was not refused");
-    const auto refused=hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,202},true);
+    const auto refused=hw::scene_picture({fixture_color,width,height,202},true);
     need(!refused.width && !hw::scene_seal_texture(),"failed allocation published a source");
     seal_submit(); seal_expect(latest,blue);
-    hw::scene_extent(pw,ph,width,height);
+    seal_reset();hw::scene_extent(pw,ph,width,height);
     seal_solid(0,0,width,height,0,red,true);
     auto recovered=seal_selected(203); seal_submit(); seal_expect(recovered,red);
 
@@ -357,7 +369,7 @@ int seal_run() {
     // Use an extent with no recyclable color and fail only the next create.
     hw::scene_extent(pw+37,ph+41,width,height);
     seal_solid(0,0,width,height,0,red,true);
-    const auto pinned=hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,204},true);
+    const auto pinned=hw::scene_picture({fixture_color,width,height,204},true);
     need(pinned.width==pw+37,"fresh extent for fork fault");
     const auto held_fork=hw::scene_seal_texture();
     need(bool(held_fork),"pinned color for fork fault");
@@ -370,32 +382,29 @@ int seal_run() {
         reset_batch();
         fork_refused=true;
     }
-    need(!fail_fork_allocation && fork_refused && !hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,205},true).width,
+    need(!fail_fork_allocation && fork_refused && !hw::scene_picture({fixture_color,width,height,205},true).width,
          "failed native fork published a scene");
     seal_submit(); seal_expect(held_fork,red);
 
-    // A source-memory CT24 upload detaches a held color before importing
-    // its changed lanes. It must update the live retained bank without
-    // modifying either the immutable seal or the disjoint working bank.
-    hw::scene_reset(); hw::scene_extent(pw,ph,width,height,true);
+    // The full RGB producer detaches a held color and preserves alpha/depth.
+    // It changes only the named resource while a second bank stays intact.
+    seal_reset(); hw::scene_extent(pw,ph,width,height,true);
     seal_solid(0,0,width,height,0,red,true);
     const auto held=seal_selected(206);
     hw::scene_extent(pw,ph,width,height,true);
-    seal_solid(0,0,width,height,0,blue,true,0x80);
+    seal_solid(0,0,width,height,0,blue,true,1);
     seal_submit();
-    need(hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,207},true).width==pw,
-         "deferred bank is eligible before CT24 edit");
-    State transfer{};
-    transfer.bitbltbuf=std::uint64_t(1)<<48 | std::uint64_t(PSMCT24)<<56;
-    transfer.trxreg=width/2 | std::uint64_t(height)<<32;
-    std::vector<std::uint8_t> rgb(width/2*height*3);
-    for (unsigned i=0;i<rgb.size();++i) rgb[i]=green>>((i%3)*8);
-    image_begin(transfer);
-    image_data(rgb.data(),rgb.size());
-    flush_all(); submit();
+    need(hw::scene_picture({fixture_color,width,height,207},true).width==pw,
+         "deferred bank is eligible before native RGB edit");
+    std::vector<std::uint8_t> rgb(width*height*3);
+    for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
+        const auto color=x<width/2?green:red;
+        for(unsigned lane=0;lane<3;++lane)rgb[(y*width+x)*3+lane]=std::uint8_t(color>>(lane*8));
+    }
+    gpu::upload_surface_rgb24(fixture_color,width,height,rgb);gpu::wait_idle();
     const auto edited=seal_selected(208);
-    const auto untouched=hw::scene_picture({0x80,1,PSMCT24,0,0,width,height,0,false,false,209},true);
-    need(untouched.width==pw,"disjoint bank not available after CT24 edit");
+    const auto untouched=hw::scene_picture({fixture_color+1,width,height,209},true);
+    need(untouched.width==pw,"disjoint bank not available after native RGB edit");
     const auto other=hw::scene_seal_texture();
     seal_submit();
     seal_expect(held,red);
@@ -408,15 +417,14 @@ int seal_run() {
         const auto got=edited_pixels[y*pitch/4+x]&0xffffffu;
         if (got!=expected) {
             std::cerr<<"retained CT24 at "<<x<<','<<y<<" got 0x"<<std::hex<<got<<" wanted 0x"<<expected<<'\n';
-            need(false,"retained CT24 import lost modified or untouched pixels");
+            need(false,"retained native RGB update lost modified or untouched pixels");
         }
     }
     seal_expect(other,blue);
-    unsigned packed_rgb{};
-    need(read_replay_buffer(g_vram,sizeof packed_rgb,&packed_rgb) && (packed_rgb&0xffffffu)==green,
-         "native import lost the source-memory CT24 upload");
     std::cout<<"PASS immutable native color: partial writes, depth, resize, delayed capture; 120 clears / "
-             <<warm_allocations<<" color allocations; queued sources, refused destination, allocation refusal and ordered CT24 import\n";
+             <<warm_allocations<<" color allocations; queued sources, refused destination, allocation refusal and ordered native RGB update\n";
+    native_source_over_materials();
+    native_destination_materials();
     dense_scene_order();
     cached_texture_pixels();
     native_draw_join_order();
@@ -430,16 +438,9 @@ int seal_run() {
 }
 }
 }
-int main(int argc,char **argv) {
+int main() {
     try {
-        if (argc==2 && (std::string_view(argv[1])=="--packed-export" || std::string_view(argv[1])=="--bench-packed-export")) {
-            using namespace ps2::gs;
-            using namespace ps2::gs::gpu;
-            build_tables(); need(init(Mode::primary) && g_scale==1 && g_pc_scene,"headless native init");
-            native_packed_export_order(std::string_view(argv[1])=="--bench-packed-export");
-            return 0;
-        }
-        return ps2::gs::gpu::seal_run();
+        return ps2::renderer::gpu::seal_run();
     }
     catch (const std::exception &e) { std::cerr<<"FAIL "<<e.what()<<'\n'; return 1; }
 }

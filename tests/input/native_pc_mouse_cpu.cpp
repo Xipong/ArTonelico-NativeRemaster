@@ -51,7 +51,7 @@ int main() {
     page::PageBinding b{};
     b.owner_bytes = 1600; b.wrapper_return_offset = 24; b.wrapper_caller = 0x1230;
     b.global_pointer = 0x30000; b.native_list_caller = 0x4560;
-    b.native_list_resume = 0x7890; b.fade = 0x31000;
+    b.fade = 0x31000;
     b.pc_origin_x=179;
     constexpr unsigned arrow_art=0x33000;
     ps2::store(b.pc_chrome.data()+3*48,arrow_art);
@@ -82,7 +82,7 @@ int main() {
     auto &co=ps2::at1_desktop_pointer::session();
     check(co.bind_cold_boot("2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15"));
     co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
-    ui::install(submit,raster);c.r[31].d[0]=b.native_list_resume;
+    ui::install(submit,raster);
     auto draw=[&]{check(page::draw_native_list(c,b)==2);};
     const auto edits=at1::pc_settings_text::Catalog::parse(
         "AT1-PC-SETTINGS-LANG 1\nsettings.title = Lab options\n",
@@ -307,8 +307,10 @@ int main() {
         transport.publish_environment({true,true,false,2});
         update();check(!page::host_take(request));
     }
-    // Accepted draw failure goes to original widgets, never a clickable new image.
-    accept=false;check(page::draw_native_list(c,b)==0);accept=true;seal();
+    // An owned render failure terminates the draw and cannot publish a new hit surface.
+    accept=false;bool refused=false;
+    try{(void)page::draw_native_list(c,b);}catch(const std::runtime_error &){refused=true;}
+    check(refused);accept=true;seal();
     check(!transport.click(ps2::pc_frame,20000,20000,false).owned);
     // The wide page uses the actual visible plates for hit areas, including
     // padding outside the glyph quads; classic remains glyph-only.
@@ -389,7 +391,7 @@ int main() {
         c.r[31].d[0]=b.native_list_caller;
         const auto before=submissions;
         check(page::draw_native_list(c,b)==1 && submissions==before); // real flush required
-        c.r[31].d[0]=b.native_list_resume;draw();seal();
+        draw();seal();
         check(page::pointer_shown.root && captured.glyphs.size()==14);
         check(page::pointer_shown.bounds[0][0]==24*(wide?320+3*(179+20):4*(179+20)));
         // Root right-click is deliberately not advertised as Back.

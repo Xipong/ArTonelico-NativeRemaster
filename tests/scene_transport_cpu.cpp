@@ -6,10 +6,8 @@
 #include <cstring>
 #include <thread>
 
-namespace ps2::gif { bool native_ui_transfer_ready() { return false; } }
-
 namespace {
-namespace bus = ps2::gs::queue;
+namespace bus = ps2::renderer::queue;
 namespace transport = at1::scene_transport;
 namespace effect = at1::effect_author;
 using transport::Delivery;
@@ -21,7 +19,7 @@ using transport::WorkPool;
 
 constexpr Stamp first{51, 9};
 // Test-only opcodes on isolated real Rings; the production dispatcher is not used.
-constexpr auto native_marker = bus::kGifNative;
+constexpr auto native_marker = bus::kAuthoredScene;
 
 effect::Group group(unsigned id) {
     effect::Group value;
@@ -122,7 +120,7 @@ void source_material_survives_resize() {
     assert(active_palette==17 && rasters==0);
     assert(pool.consume(inheriting,resized,visit,source)==Delivery::delivered);
     assert(rasters==1);
-    // A blocked PATH3 relay or replaced game state cannot write a palette.
+    // A revoked source or replaced game state cannot write a palette.
     assert(pool.consume(post(resized,99),{},visit,source)==Delivery::stale);
     assert(pool.consume(post(resized,99),{resized.scene+1,resized.layout},visit,source)==Delivery::stale);
     assert(active_palette==17 && rasters==1);
@@ -161,7 +159,7 @@ void bus_capacity() {
     assert(!ring.try_post(native_marker, 0, 0, oversized, sizeof oversized));
     ring.hold();
     // Seven 16-byte headers: the next message needs a wrap and 32 bytes.
-    for (unsigned i = 0; i < 7; ++i) assert(ring.try_post(bus::kGif, i, 0, nullptr, 0));
+    for (unsigned i = 0; i < 7; ++i) assert(ring.try_post(bus::kWorldScene, i, 0, nullptr, 0));
     auto packet = group(8);
     const auto *image = indexed(packet.images[0]).get();
     const auto post = [&](Ticket t) noexcept {
@@ -174,7 +172,7 @@ void bus_capacity() {
     assert(!ring.peek(h, bytes)); // the refused post did not release a held batch
     ring.flush();
     for (unsigned i = 0; i < 7; ++i) {
-        assert(ring.peek(h, bytes) && h.type == bus::kGif && h.arg0 == i);
+        assert(ring.peek(h, bytes) && h.type == bus::kWorldScene && h.arg0 == i);
         ring.pop(h);
         if (i == 0) assert(pool.try_publish(first, std::move(packet), post) == Publish::bus_refused);
         if (i == 1) assert(pool.try_publish(first, std::move(packet), post) == Publish::queued);
@@ -230,7 +228,7 @@ void bus_order(bool via_relay) {
                 ++current.scene;
                 render.pop(h);
             }
-            receive(bus::kGif, i);
+            receive(bus::kWorldScene, i);
             render.pop(h);
             receive(native_marker, i);
             assert(h.bytes == sizeof(Ticket));
@@ -249,7 +247,7 @@ void bus_order(bool via_relay) {
     Stamp source = first;
     for (unsigned i = 1; i <= count; ++i) {
         if (i == count / 2) out.post(bus::kReset, i, 0, nullptr, 0);
-        out.post(bus::kGif, i, 0, nullptr, 0);
+        out.post(bus::kWorldScene, i, 0, nullptr, 0);
         auto packet = group(i);
         const auto post = [&](Ticket t) noexcept {
             return out.try_post(native_marker, i, 0, &t, sizeof t);
@@ -269,13 +267,15 @@ void bus_order(bool via_relay) {
 }
 
 void cutover_admission() {
-    namespace live = ps2::gs::authored_scene;
+    namespace live = ps2::renderer::authored_scene;
     auto &render=bus::render();
     auto &ingress=bus::ingress();
     render.start(4096);
     const auto stamp=live::source_stamp(551);
+    bus::role()=bus::Role::Render;
     auto refused=group(9);
     assert(!live::stage_for_cutover(stamp,std::move(refused)) && !refused.passes.empty() && render.empty());
+    bus::role()=bus::Role::Emulation;
     ingress.start(4096);
     std::thread relay([&] {
         bus::role()=bus::Role::Ingress;

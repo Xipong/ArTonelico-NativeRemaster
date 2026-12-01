@@ -32,7 +32,6 @@ struct BlitProbe {
     Owned<At1HalDevice, at1HalDeviceRelease> device;
     Owned<At1HalQueue, at1HalQueueRelease> queue;
     std::array<Owned<At1HalRenderPipeline, at1HalRenderPipelineRelease>, 2> pipelines;
-    Owned<At1HalTexture, at1HalTextureRelease> placeholder;
     std::string name;
 
     explicit BlitProbe(const char *shader, const char *prior) {
@@ -57,7 +56,6 @@ struct BlitProbe {
         require(bool(device), "device does not support the source buffer size");
         queue.reset(at1HalDeviceGetQueue(device.get()));
         require(bool(queue), "no queue");
-        placeholder = texture({1, 1, 1}, At1HalTextureUsage_TextureBinding);
 
         const std::array shaders{shader, prior};
         for (std::size_t i = 0; i < shaders.size(); ++i) {
@@ -114,37 +112,25 @@ struct BlitProbe {
     void render(const void *fields, const std::uint32_t (&params)[8], bool prior,
                 const std::uint32_t *scissor, std::uint8_t *out) {
         const auto sw = params[0], sh = params[1];
-        const auto blend = params[4], w = params[5], h = params[6], flags = params[7];
+        const auto w=params[5],h=params[6];
         const std::size_t field_bytes = std::size_t(sw) * sh * 4;
         const At1HalExtent3D size{w, h, 1};
-        auto source = buffer(field_bytes * 2, At1HalBufferUsage_Storage, fields);
         auto params_gpu = buffer(sizeof params, At1HalBufferUsage_Uniform, params);
         const auto pipeline = pipelines[prior].get();
         Owned<At1HalBindGroupLayout, at1HalBindGroupLayoutRelease> layout(
             at1HalRenderPipelineGetBindGroupLayout(pipeline, 0));
         require(bool(layout), "blit bind group layout");
-        const bool native = (flags & 0x20000000u) != 0;
-        Owned<At1HalTexture, at1HalTextureRelease> uploaded;
-        if (native) {
-            require(!blend, "native scene test uses one field");
-            const At1HalExtent3D source_size{sw, sh, 1};
-            uploaded = texture(source_size, At1HalTextureUsage_CopyDst | At1HalTextureUsage_TextureBinding);
-            auto destination = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
-            destination.texture = uploaded.get();
-            const At1HalTexelCopyBufferLayout rows{0, sw * 4, sh};
-            at1HalQueueWriteTexture(queue.get(), &destination, fields, field_bytes, &rows, &source_size);
-        }
-        Owned<At1HalTextureView, at1HalTextureViewRelease> source_view(
-            at1HalTextureCreateView(native ? uploaded.get() : placeholder.get(), nullptr));
-        require(bool(source_view), "blit input view");
-        std::array<At1HalBindGroupEntry, 3> entries;
-        for (std::uint32_t i = 0; i < entries.size(); ++i) {
-            entries[i] = AT1_HAL_BIND_GROUP_ENTRY_INIT;
-            entries[i].binding = i;
-        }
-        entries[0].buffer = source.get();
-        entries[1].buffer = params_gpu.get();
-        entries[2].textureView = source_view.get();
+        const At1HalExtent3D source_size{sw,sh,1};
+        auto uploaded=texture(source_size,At1HalTextureUsage_CopyDst|At1HalTextureUsage_TextureBinding);
+        auto destination=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
+        destination.texture=uploaded.get();
+        const At1HalTexelCopyBufferLayout rows{0,sw*4,sh};
+        at1HalQueueWriteTexture(queue.get(),&destination,fields,field_bytes,&rows,&source_size);
+        Owned<At1HalTextureView,at1HalTextureViewRelease> source_view(at1HalTextureCreateView(uploaded.get(),nullptr));
+        require(bool(source_view),"blit input view");
+        std::array<At1HalBindGroupEntry,2> entries{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+        entries[0].binding=1;entries[0].buffer=params_gpu.get();
+        entries[1].binding=2;entries[1].textureView=source_view.get();
         auto group_desc = AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
         group_desc.layout = layout.get();
         group_desc.entryCount = entries.size();

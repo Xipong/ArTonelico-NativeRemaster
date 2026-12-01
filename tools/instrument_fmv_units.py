@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Bind the retail 1x ENDING20 producer on the exact fastboot+widescreen unit."""
+"""Replace the retail movie upload author with owned native image publications."""
 import argparse
 from hashlib import sha256
 import json
+import re
 from pathlib import Path
 import shutil
 from struct import unpack_from
@@ -15,27 +16,71 @@ ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 ELF_SIZE = 9974324
 INCLUDE = '#include "at1_fmv_hooks.hpp"\n'
 RECEIPT_NAME = 'at1-fmv-instrumentation.json'
-# Before first original IMAGE submission; after first actual sprite authoring;
-# after final DMA and GIF-path synchronization, before original cleanup.
-SITES = {0x14D514: ('arm', 0x0C04D46B), 0x14D554: ('ready', 0x0C041A53),
-         0x14D598: ('finish', 0x0C060B84)}
+# These are source-owner boundaries, independent of the movie table/record.
+SITES = {0x14CD44: ('require_native_source', 0xAF8F8FEC),
+         0x14D480: ('initialize_native_descriptor', 0x03C0202D),
+         0x14D4B0: ('begin_native', 0x0000882D),
+         0x14D548: ('bind_native_column', 0x0280202D),
+         0x14D598: ('end_native', 0x0C060B84)}
+
+
+def _body(text,begin,end):
+    first,last=f'\nL_{begin:08X}:\n',f'\nL_{end:08X}:\n'
+    if text.count(first)!=1 or text.count(last)!=1:
+        raise ValueError('FMV source body drift')
+    return text[text.index(first):text.index(last)]
+
+
+def _retired(block,keep=()):
+    labels=re.findall(r'^L_([0-9A-F]{8}):$',block,re.M)
+    retired=''.join(f'\nL_{pc}:\n' for pc in labels if int(pc,16) not in keep)
+    return retired+'    throw std::runtime_error("Retired movie graphics continuation");\n' if retired else ''
 
 
 def _slots(text):
-    for pc, (hook, _) in SITES.items():
-        anchor = f'\nL_{pc:08X}:\n'
-        if text.count(anchor) != 1:
-            raise ValueError(f'FMV source slot drift: {pc:08X}')
-        text = text.replace(anchor, anchor + f'    ps2::gs::at1_fmv::{hook}(c);\n', 1)
-    call = '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x0014D51Cu);'
-    begin = text.index(call)
-    end = text.index('\n', begin)
-    instruction = text[begin:end]
-    leaf = 'unit_000D(c, 131u, depth + 1u);'
-    if instruction.count(leaf) != 1:
-        raise ValueError('FMV CT32 SDK call drift')
-    instruction = instruction.replace(leaf, '{ ps2::gs::at1_fmv::RollDmaScope source(c); ' + leaf + ' }')
-    return text[:begin] + instruction + text[end:]
+    # The complete predecessor is authenticated before this function. Delete
+    # the original IMAGE chain generator and the entire per-column transfer
+    # block. Keep source geometry, CPU bookkeeping and the ordered sprite send.
+    # Decoder/audio allocation and callbacks keep their original ordering.
+    # Only the no-longer-consumed per-column IMAGE buffers and their matching
+    # frees disappear; all object completion fields still run at CDD8.
+    # Every preceding draw is already queued with its immutable resources;
+    # the begin/column drains have no CPU, decoder or audio side effects.
+    for lo,hi in ((0x14d458,0x14d460),(0x14d554,0x14d55c)):
+        old=_body(text,lo,hi)
+        text=text.replace(old,f'\nL_{lo:08X}:\n    c.budget -= 2;\n    goto L_{hi:08X};\n'+_retired(old,(lo,)),1)
+    old=_body(text,0x14cd44,0x14cdd8)
+    cut=old.index('    c.r[18].d[0] = 0ull + 0ull;')
+    prefix=old[:cut].replace('L_0014CD44:\n',
+        'L_0014CD44:\n    ps2::renderer::at1_fmv::require_native_source();\n',1)
+    text=text.replace(old,prefix+'    c.budget -= 8;\n    goto L_0014CDD8;\n'+_retired(old[cut:]),1)
+    old=_body(text,0x14cf78,0x14cfc8)
+    cut=old.index('    set32(c.r[15], ld32((c.r[17].w[0] + 212u)));')
+    text=text.replace(old,'\nL_0014CF78:\n'
+        '    st32((c.r[28].w[0] - 28692u), 0u);\n'
+        '    c.budget -= 1;\n'+old[cut:]+'    goto L_0014CFC8;\n'+_retired(old[:cut],(0x14cf78,)),1)
+    old=_body(text,0x14d078,0x14d230)
+    text=text.replace(old,_retired(old),1)
+    old=_body(text,0x14d4c4,0x14d524)
+    text=text.replace(old,'\nL_0014D4C4:\n'
+        '    goto L_0014D524;\n'+_retired(old,(0x14d4c4,)),1)
+    old=_body(text,0x14d460,0x14d480)
+    text=text.replace(old,'\nL_0014D460:\n    goto L_0014D480;\n'+_retired(old,(0x14d460,)),1)
+    old=_body(text,0x14d480,0x14d4b0)
+    text=text.replace(old,'\nL_0014D480:\n'
+        '    ps2::renderer::at1_fmv::initialize_native_descriptor(c);\n'
+        '    goto L_0014D4B0;\n'+_retired(old,(0x14d480,)),1)
+    old=_body(text,0x14d598,0x14d5a0)
+    text=text.replace(old,'\nL_0014D598:\n'
+        '    goto L_0014D5A0;\n'+_retired(old,(0x14d598,)),1)
+    old=_body(text,0x14d560,0x14d598)
+    cut=old.index('    c.r[15].sd[0] = static_cast<std::int32_t>(0x00AE0000u);')
+    text=text.replace(old,old[:cut]+'    goto L_0014D598;\n'+_retired(old[cut:]),1)
+    for pc,hook in ((0x14d4b0,'begin_native'),(0x14d548,'bind_native_column'),(0x14d598,'end_native')):
+        anchor=f'\nL_{pc:08X}:\n'
+        if text.count(anchor)!=1:raise ValueError(f'FMV source slot drift: {pc:08X}')
+        text=text.replace(anchor,anchor+f'    ps2::renderer::at1_fmv::{hook}(c);\n',1)
+    return text
 
 
 def elf_binding(elf):

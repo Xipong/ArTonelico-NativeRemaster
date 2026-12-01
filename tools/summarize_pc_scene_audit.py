@@ -9,26 +9,16 @@ import sys
 
 PREFIX = "[at1-scene-audit] "
 RECORD = re.compile(
-    r"frame=(?P<frame>[1-9][0-9]*) route=(?P<route>native|source-import|pc|gs) "
+    r"frame=(?P<frame>[1-9][0-9]*) route=(?P<route>native|source-import) "
     r"raster=(?P<raster>[0-9]+x[0-9]+) viewport=(?P<viewport>[0-9]+x[0-9]+) "
-    r"(?:fitted=(?P<fitted>[0-9]+x[0-9]+\+[0-9]+,[0-9]+) )?"
+    r"fitted=(?P<fitted>[0-9]+x[0-9]+\+[0-9]+,[0-9]+) "
     r"wide_source=(?P<wide>[01]) detail=(?P<detail>[0-9a-f]+(?:,[0-9a-f]+){5}) "
     r"reason=(?P<reason>[^\r\n]+)"
 )
-BANK_PREFIX = "[at1-scene-bank] "
-BANK_RECORD = re.compile(
-    r"frame=(?P<frame>[1-9][0-9]*) "
-    r"owner=(?P<owner>source-import|gs|texture|packed|fmv-hold|classic-hold|fmv|classic-copy) "
-    r"fbp=(?P<fbp>[0-9a-f]+) fbw=(?P<fbw>[0-9]+) psm=(?P<psm>[0-9a-f]+) "
-    r"candidate=(?P<candidate>[0-9]+) triangles=(?P<triangles>[0-9]+) "
-    r"rgba8=(?P<rgba8>[0-9]+) sprites=(?P<sprites>[0-9]+) canvases=(?P<canvases>[0-9]+)"
-)
 CAPTURE_PREFIX = "[present-capture] "
-CAPTURE_SAVED = re.compile(r"frame ([1-9][0-9]*): saved \(([0-9]+x[0-9]+) drawable, [0-9]+x[0-9]+ GS\)")
+CAPTURE_SAVED = re.compile(r"frame ([1-9][0-9]*): saved \(([0-9]+x[0-9]+) drawable, [0-9]+x[0-9]+ source\)")
 LIMIT = 4096
 U64_MAX = (1 << 64) - 1
-NATIVE_SCANOUT = frozenset(('pc', 'native'))
-IMPORT_OR_LEGACY = frozenset(('source-import', 'gs'))
 
 
 def interval(value):
@@ -54,7 +44,7 @@ def missing_intervals(first, last, frames):
 
 def summarize(lines, expected, native_wide=None):
     first, last = expected
-    frames, banks, captures = {}, {}, {}
+    frames, captures = {}, {}
     for number, line in enumerate(lines, 1):
         if CAPTURE_PREFIX in line:
             m = CAPTURE_SAVED.fullmatch(line.split(CAPTURE_PREFIX, 1)[1].strip())
@@ -65,107 +55,75 @@ def summarize(lines, expected, native_wide=None):
                         raise ValueError(f"duplicate saved drawable for frame {frame}; give the log from one run")
                     captures[frame] = m[2]
             continue
-        if PREFIX in line:
-            prefix, pattern, records, kind = PREFIX, RECORD, frames, "audit"
-        elif BANK_PREFIX in line:
-            prefix, pattern, records, kind = BANK_PREFIX, BANK_RECORD, banks, "bank"
-        else:
+        if PREFIX not in line:
             continue
-        m = pattern.fullmatch(line.split(prefix, 1)[1].strip())
+        m = RECORD.fullmatch(line.split(PREFIX, 1)[1].strip())
         if not m:
-            raise ValueError(f"malformed {kind} record at line {number}")
+            raise ValueError(f"malformed audit record at line {number}")
         data = m.groupdict()
         frame = int(data.pop("frame"))
         if not first <= frame <= last:
             continue
-        if frame in records:
-            raise ValueError(f"duplicate {kind} frame {frame}; give the log from one run")
-        records[frame] = data
+        if frame in frames:
+            raise ValueError(f"duplicate audit frame {frame}; give the log from one run")
+        frames[frame] = data
 
     # The scene route proves selection, not presentation. Keep both even if
-    # a queued source was superseded, and don't infer that a missing log means GS.
-    for frame, bank in banks.items():
-        route = frames.get(frame)
-        if route:
-            selected, owner = route["route"], bank["owner"]
-            if (selected in IMPORT_OR_LEGACY or owner in IMPORT_OR_LEGACY) and selected != owner:
-                raise ValueError(f"scene route and bank owner disagree at frame {frame}")
-        for key in ("fbw", "candidate", "triangles", "rgba8", "sprites", "canvases"):
-            bank[key] = int(bank[key])
+    # a queued source was superseded. A missing record leaves selection unproven.
     routes = Counter(data["route"] for data in frames.values())
     reason_groups = {}
     for frame, data in sorted(frames.items()):
-        if data["route"] not in IMPORT_OR_LEGACY:
+        if data["route"] != "source-import":
             continue
         # A non-wide source is not proof of FMV: it can also be 4:3 or unknown.
-        group = reason_groups.setdefault((data["route"], data["wide"], data["reason"]), {"count": 0, "examples": []})
+        group = reason_groups.setdefault((data["wide"], data["reason"]), {"count": 0, "examples": []})
         group["count"] += 1
         if len(group["examples"]) < 3:
-            example = {"frame": frame, "detail": data["detail"]}
-            if data["fitted"]:
-                example["fitted"] = data["fitted"]
-            group["examples"].append(example)
+            group["examples"].append({"frame": frame, "detail": data["detail"], "fitted": data["fitted"]})
     # A single refused wide source can be visible even when 99% of the scene
-    # uses PC rendering. Only bracket a run with consecutive, known wide PC
+    # uses native rendering. Only bracket a run with consecutive, known wide native
     # sources. Missing refreshes, intentional 4:3 and movies are not evidence.
     wide_refusals = []
     head = None
     for frame in range(first, last + 1):
         cur = frames.get(frame)
-        if cur and cur["wide"] == "1" and cur["route"] in IMPORT_OR_LEGACY:
+        if cur and cur["wide"] == "1" and cur["route"] == "source-import":
             if head is None:
                 head = frame
             continue
         if head is not None:
             prev = frames.get(head - 1)
             if (prev and cur and prev["wide"] == cur["wide"] == "1" and
-                prev["route"] in NATIVE_SCANOUT and cur["route"] in NATIVE_SCANOUT):
+                prev["route"] == cur["route"] == "native"):
                 wide_refusals.append({"first": head, "last": frame - 1,
                                       "reasons": sorted({frames[n]["reason"] for n in range(head, frame)})})
             head = None
     report = {
         "expected": [first, last], "recorded": len(frames),
-        "pc": routes["pc"], "gs": routes["gs"],
         "native": routes["native"], "source_import": routes["source-import"],
-        "pc_rasters": dict(sorted(Counter(f'{d["raster"]}->{d["viewport"]}'
-                                         for d in frames.values() if d["route"] in NATIVE_SCANOUT).items())),
+        "native_rasters": dict(sorted(Counter(f'{d["raster"]}->{d["viewport"]}'
+                                             for d in frames.values() if d["route"] == "native").items())),
         "fitted_rects": {route: dict(sorted(Counter(d["fitted"] for d in frames.values()
-                                                   if d["route"] == route and d["fitted"]).items()))
-                         for route in dict.fromkeys(("pc", "gs", *sorted(routes)))},
+                                                   if d["route"] == route).items()))
+                         for route in ("native", "source-import")},
         "missing": missing_intervals(first, last, frames),
         "wide_route_interruptions": {"count": len(wide_refusals),
                                      "single_frame": sum(x["first"] == x["last"] for x in wide_refusals),
                                      "examples": wide_refusals[:24]},
-        "fallbacks": [
-            {"wide_source": wide == "1", "reason": reason, **group}
-            for (route, wide, reason), group in sorted(reason_groups.items(), key=lambda item: (-item[1]["count"], item[0]))
-            if route == "gs"
-        ],
         "source_imports": [
             {"wide_source": wide == "1", "reason": reason, **group}
-            for (route, wide, reason), group in sorted(reason_groups.items(), key=lambda item: (-item[1]["count"], item[0]))
-            if route == "source-import"
+            for (wide, reason), group in sorted(reason_groups.items(), key=lambda item: (-item[1]["count"], item[0]))
         ],
     }
-    if banks:
-        report["bank_audit"] = {
-            "recorded": len(banks),
-            "owners": dict(sorted(Counter(d["owner"] for d in banks.values()).items())),
-            "missing": missing_intervals(first, last, banks),
-        }
-        for group in (*report["fallbacks"], *report["source_imports"]):
-            for example in group["examples"]:
-                if example["frame"] in banks:
-                    example["bank"] = banks[example["frame"]]
     if captures:
         report["saved_drawables"] = [
-            {"frame": frame, "drawable": drawable, "selection": frames.get(frame), "bank": banks.get(frame)}
+            {"frame": frame, "drawable": drawable, "selection": frames.get(frame)}
             for frame, drawable in sorted(captures.items())
         ]
     if native_wide is not None:
         raster, fitted = native_wide
         refused = [frame for frame, data in frames.items()
-                   if data['route'] not in NATIVE_SCANOUT or data['wide'] != '1'
+                   if data['route'] != 'native' or data['wide'] != '1'
                    or data['raster'] != raster or data['fitted'] != fitted]
         report['native_wide_check'] = {
             'raster': raster, 'fitted': fitted, 'mismatching': len(refused),
@@ -188,7 +146,7 @@ def main(argv=None):
     p.add_argument("--frames", required=True, help="same inclusive FIRST,LAST as the runtime")
     p.add_argument("--require-complete", action="store_true")
     p.add_argument("--require-native-wide", metavar='WxH->WxH+X,Y',
-                   help="require a complete wide PC scene with exact raster and actual fitted rect for every selected source")
+                   help="require a complete wide native scene with exact raster and actual fitted rect for every selected source")
     args = p.parse_args(argv)
     try:
         expected = interval(args.frames)

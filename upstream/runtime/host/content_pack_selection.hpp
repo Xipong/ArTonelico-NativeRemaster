@@ -1,7 +1,7 @@
 #pragma once
 #include "at1_player_settings.hpp"
 #include "ps2/native_lossless_game.hpp"
-#include "../runtime/src/gs/gpu/at1_hd_textures.hpp"
+#include "../runtime/src/render/gpu/at1_hd_textures.hpp"
 
 #include <algorithm>
 #include <filesystem>

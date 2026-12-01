@@ -1,6 +1,7 @@
 // Production Consumer cold DDS intake. Tracks requested C++ allocation bytes,
 // not RSS, allocator overhead or GPU memory. No game performance claim.
 #include "at1_hd_textures.hpp"
+#include "native_image_binding.hpp"
 #include <algorithm>
 #include <bit>
 #include <chrono>
@@ -68,24 +69,26 @@ int main(int argc,char **argv) {
         if (!side || side>8192 || !std::filesystem::create_directory(root))
             throw std::runtime_error("fresh directory and 1..8192 side required");
         save(root/"1-00000000.dds",4);
-        at1::hd::Consumer consumer([](auto,auto bp,auto,auto x,auto y) {
-            return at1::hd::Location{bp*64+y*16+x,0,~0u};
-        });
-        const std::uint32_t rec[11]={256,1,0,0,0,4,0,16,0,0,32};
+        at1::hd::Consumer consumer;
+        ps2::renderer::gpu::hw::native_image::Registry registry;
+        ps2::renderer::gpu::hw::native_image::Texture texture;
+        texture.width=texture.height=4;
         Bytes source(64);
         for (unsigned i=0;i<source.size();++i) source[i]=std::uint8_t(i+17);
-        const at1::hd::Request request{256u|(1ull<<14)|(2ull<<26)|(2ull<<30),0x1280000011ull,0,1,false};
-        consumer.configure(root.string());consumer.upload(rec,source);
-        std::string key;consumer.lookup(request,&key);
+        const at1::hd::Request request{256u|(1ull<<14)|(2ull<<26)|(2ull<<30),0x1280000011ull,0,false};
+        consumer.configure(root.string());
+        texture.images[0]=registry.upload({1,0,0},{4,4,0},source);
+        std::string key;consumer.lookup_native(request,texture,&key);
         if (key.empty()) throw std::runtime_error("missing coherent DDS benchmark key");
         const auto file_bytes=save(root/(key+".dds"),unsigned(side));
-        consumer.configure(root.string());consumer.upload(rec,source);
+        consumer.configure(root.string());
+        texture.images[0]=registry.upload({1,0,0},{4,4,0},source);
         // The fixture was just written, so this measures cold Consumer intake
-        // with a warm OS file cache. Setup/VRAM shadow allocations are excluded.
+        // with a warm OS file cache. Source publication allocations are excluded.
         allocations=0;allocated_bytes=0;live_bytes=0;peak_bytes=0;largest=0;
         measuring=true;
         const auto started=std::chrono::steady_clock::now();
-        const auto image=consumer.lookup(request);
+        const auto image=consumer.lookup_native(request,texture);
         const auto elapsed=std::chrono::steady_clock::now()-started;
         measuring=false;
         const auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();

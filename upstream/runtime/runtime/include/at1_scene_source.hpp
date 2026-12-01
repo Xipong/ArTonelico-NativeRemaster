@@ -134,12 +134,75 @@ struct WorldMeshResource {
     std::uint64_t resource{},lifetime{};
     std::shared_ptr<const WorldGeometry> geometry;
 };
-struct WorldMaterialRegister {
-    std::uint32_t reg{};
-    std::uint64_t value{};
-    bool operator==(const WorldMaterialRegister &) const = default;
+// Cold asset decoding resolves a fixed material value set. Queue consumers
+// receive no command/register list and never replay source asset operations.
+struct WorldMaterialContext {
+    enum Field : std::uint32_t {
+        texture=1u, clamp=2u, filter=4u, origin=8u, scissor=16u, blend=32u,
+        test=64u, force_alpha=128u, color_policy=256u, depth_policy=512u,
+        first_mips=1024u, second_mips=2048u,
+    };
+    std::uint32_t fields{};
+    // Texture words contain format/extent/sampling policy only. The mask
+    // composes the source's full selection and palette-only edits at load.
+    std::uint64_t texture_value{},texture_mask{};
+    bool replaces_image{};
+    std::uint64_t clamp_value{},filter_value{},origin_value{},scissor_value{},blend_value{},
+        test_value{},force_alpha_value{},color_value{},depth_value{};
+    void overlay(const WorldMaterialContext &next) noexcept {
+        if(next.fields&texture) {
+            texture_value=(texture_value&~next.texture_mask)|(next.texture_value&next.texture_mask);
+            texture_mask|=next.texture_mask;
+            replaces_image|=next.replaces_image;
+        }
+        if(next.fields&clamp)clamp_value=next.clamp_value;
+        if(next.fields&filter)filter_value=next.filter_value;
+        if(next.fields&origin)origin_value=next.origin_value;
+        if(next.fields&scissor)scissor_value=next.scissor_value;
+        if(next.fields&blend)blend_value=next.blend_value;
+        if(next.fields&test)test_value=next.test_value;
+        if(next.fields&force_alpha)force_alpha_value=next.force_alpha_value;
+        if(next.fields&color_policy)color_value=next.color_value;
+        if(next.fields&depth_policy)depth_value=next.depth_value;
+        fields|=next.fields;
+    }
 };
-// Authored image owner, independent of its current GS upload destination.
+struct WorldMaterialValues {
+    enum Field : std::uint32_t {
+        primitive=1u, color=2u, st=4u, uv=8u, fog=16u, mode=32u,
+        mode_source=64u, palette_window=128u, scan_mask=256u,
+        texture_alpha=512u, fog_color=1024u, dither_matrix=2048u,
+        dither=4096u, color_clamp=8192u, alpha_blend=16384u,
+    };
+    std::uint32_t fields{};
+    std::uint64_t primitive_value{},color_value{},st_value{},uv_value{},fog_value{},mode_value{},
+        mode_source_value{},palette_window_value{},scan_mask_value{},texture_alpha_value{},
+        fog_color_value{},dither_matrix_value{},dither_value{},color_clamp_value{},alpha_blend_value{};
+    std::array<WorldMaterialContext,2> contexts{};
+    bool empty() const noexcept {return !fields && !contexts[0].fields && !contexts[1].fields;}
+    bool replaces_image() const noexcept {return contexts[0].replaces_image || contexts[1].replaces_image;}
+    void overlay(const WorldMaterialValues &next) noexcept {
+        if(next.fields&primitive)primitive_value=next.primitive_value;
+        if(next.fields&color)color_value=next.color_value;
+        if(next.fields&st)st_value=next.st_value;
+        if(next.fields&uv)uv_value=next.uv_value;
+        if(next.fields&fog)fog_value=next.fog_value;
+        if(next.fields&mode)mode_value=next.mode_value;
+        if(next.fields&mode_source)mode_source_value=next.mode_source_value;
+        if(next.fields&palette_window)palette_window_value=next.palette_window_value;
+        if(next.fields&scan_mask)scan_mask_value=next.scan_mask_value;
+        if(next.fields&texture_alpha)texture_alpha_value=next.texture_alpha_value;
+        if(next.fields&fog_color)fog_color_value=next.fog_color_value;
+        if(next.fields&dither_matrix)dither_matrix_value=next.dither_matrix_value;
+        if(next.fields&dither)dither_value=next.dither_value;
+        if(next.fields&color_clamp)color_clamp_value=next.color_clamp_value;
+        if(next.fields&alpha_blend)alpha_blend_value=next.alpha_blend_value;
+        for(unsigned i=0;i<contexts.size();++i)contexts[i].overlay(next.contexts[i]);
+        fields|=next.fields;
+    }
+};
+inline constexpr std::uint64_t material_texture_fields=~(0xfffffull|(0x3fffull<<37)|(7ull<<61));
+// Authored image owner, independent of render-side texture placement.
 // This handle selects the immutable upload revision at the ordered render
 // boundary; it never certifies that a reused source allocation is unchanged.
 // Zero means the source author has not supplied an image owner.
@@ -162,7 +225,9 @@ struct PaletteSource {
 };
 struct WorldMaterial {
     std::uint64_t revision{};
-    std::vector<WorldMaterialRegister> registers;
+    std::uint64_t surface_source{};
+    std::shared_ptr<const void> surface_lease;
+    WorldMaterialValues values;
     ImageSource image_source{};
     PaletteSource palette_source{};
     std::array<ImageSource,6> mip_sources{};
@@ -217,24 +282,6 @@ struct WorldParticleState {
     Matrix camera_transform{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     bool operator==(const WorldParticleState &) const = default;
 };
-// Material registers inherited by an ordered source primitive's successor.
-// The completed primitive owns no assembler vertices; no XYZ state crosses
-// this seam. Each bit names a source-authored value, never a decoded packet.
-enum MaterialField : std::uint32_t {
-    material_prim=1u, material_tex0=2u, material_rgbaq=4u,
-    material_uv=8u, material_st=16u, material_fog=32u,
-    material_prmode=64u, material_prmodecont=128u, material_test=256u,
-};
-struct MaterialTail {
-    std::uint32_t mask{},prim{};
-    std::uint64_t tex0{},rgbaq{},uv{},st{};
-    std::uint32_t fog{};
-    std::uint32_t prmode{},prmodecont{};
-    std::uint64_t test{};
-    ImageSource image_source{};
-    PaletteSource palette_source{};
-};
-
 inline constexpr unsigned floor_clip_capacity=8;
 inline constexpr unsigned floor_corner_capacity=10;
 struct WorldDraw {

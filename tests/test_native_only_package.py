@@ -91,14 +91,20 @@ def test_contradictory_native_request_refuses_before_publication(fixture, key, v
     assert not fixture.destination.exists()
 
 
-@pytest.mark.parametrize('alteration', ['flag-type', 'gs-payload', 'gs-provenance', 'renderer', 'missing-runtime', 'downgrade'])
+@pytest.mark.parametrize('name', ['gs/foreign.dll', 'upstream/gs/foreign.cpp', 'licenses/gs/LICENSE', 'GS/foreign.dll'])
+def test_retired_external_graphics_members_are_rejected_after_rehash(fixture, name):
+    port.export(arguments(fixture))
+    data = old.image() if name.endswith('.dll') else b'retired external graphics fixture'
+    with pytest.raises(ValueError, match='native-only archive contains external GS payload'):
+        port.verify_archive(edit_archive(fixture, {name: data}))
+
+
+@pytest.mark.parametrize('alteration', ['flag-type', 'gs-provenance', 'renderer', 'missing-runtime', 'downgrade'])
 def test_native_archive_is_not_an_escape_from_dependency_or_provenance_checks(fixture, alteration):
     port.export(arguments(fixture))
     changes, mutate = {}, None
     if alteration == 'flag-type':
         mutate = lambda m: m.update(native_only='true')
-    elif alteration == 'gs-payload':
-        changes['gs/foreign.dll'] = old.image()
     elif alteration == 'gs-provenance':
         mutate = lambda m: m['provenance'].update(gs_source={})
     elif alteration == 'renderer':

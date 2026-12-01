@@ -148,7 +148,7 @@ void cases() {
     h.state.suppress(); check(h.sample() == 0, "menu_open_discards_prior_pending_tap");
     h.reset();
     std::vector<std::string> problems;
-    keymap::parse("circle = Q\ncross = Enter\nsquare = none\nmouse_stick = right\n", h.config, problems);
+    keymap::parse("circle = Q\ncross = Enter\nsquare = none\n", h.config, problems);
     h.key(SDL_SCANCODE_RETURN, true); check(problems.empty() && h.sample() == cross, "explicit_keys_ini_remap_overrides_desktop_profile");
     h.reset(); h.config = keymap::defaults();
     h.key(SDL_SCANCODE_RETURN, true); ++h.frame;

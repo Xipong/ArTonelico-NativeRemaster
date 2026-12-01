@@ -124,7 +124,7 @@ void cached_consumers() {
             });
         image.material=resources.get_material(at+64,16,[&]{return bytes(at+64);},
             [](source::WorldMaterial &material,std::span<const std::uint8_t> input) {
-                material.registers={{0,input[0]}};return true;
+                material.values.fields=source::WorldMaterialValues::color;material.values.color_value=input[0];return true;
             });
         image.table=resources.get_object<std::array<std::uint8_t,16>>(at+128,16,[&]{return bytes(at+128);},
             [](auto &table,std::span<const std::uint8_t> input) {std::copy(input.begin(),input.end(),table.begin());return true;});
@@ -132,7 +132,7 @@ void cached_consumers() {
     };
     const auto value=[](const Image &image,unsigned byte) {
         assert(image.mesh->vertices[0].local[0]==float(byte));
-        assert(image.material->registers[0].value==byte && (*image.table)[0]==byte);
+        assert(image.material->values.color_value==byte && (*image.table)[0]==byte);
     };
     auto current=load();const auto retained=current;
     value(current,0);assert(reads==3);

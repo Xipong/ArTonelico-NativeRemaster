@@ -18,14 +18,6 @@ from fontTools.ttLib import TTFont
 RUSSIAN = ''.join(chr(c) for c in range(0x410, 0x450)) + 'Ёё'
 JAPANESE = '親父ー！！ライナーだめだ、開かない。完全に封鎖されてる。'
 PUNCTUATION = ' .,!?…:;—–-«»„“”()[]/0123456789'
-# Presentation-only proposal; never rewrites the author's Unicode overlay.
-LEGACY_MAP = {
-    ' ': '\u3000', '.': '．', ',': '，', '!': '！', '?': '？', ':': '：', ';': '；',
-    '-': '―', '–': '―', '—': '―', '…': '…',
-    '«': '“', '»': '”', '„': '“', '“': '“', '”': '”',
-    '(': '（', ')': '）', '[': '［', ']': '］', '/': '／',
-    **{str(i): chr(0xff10 + i) for i in range(10)},
-}
 BG = (19, 22, 34)
 INK = (246, 244, 235)
 GOLD = (217, 185, 124)
@@ -91,16 +83,6 @@ def source_line(bank, text):
     return image
 
 
-def legacy_line(font, text, bank, baseline=20):
-    """Candidate Russian + original punctuation; layout remains fixed-24."""
-    image = Image.new('L', (24 * len(text), 24))
-    for i, char in enumerate(text):
-        mapped = LEGACY_MAP.get(char, char)
-        tile = glyph_tile(font, char, baseline)[0] if char in RUSSIAN else bank[mapped]
-        image.paste(tile, (24 * i, 0))
-    return image
-
-
 def font_report(path: Path, em: int, baseline: int, weight: int | None = None):
     sfnt = TTFont(path)
     cmap = sfnt.getBestCmap()
@@ -163,9 +145,9 @@ def deck_view(screenshot, font, name, baseline, bank, annotation_font):
     draw.text((76, 66), '1280x800 STATIC COMPOSITE / NOT A GAME CAPTURE / 24px FIXED ADVANCE', font=ImageFont.load_default(), fill=INK)
     # Opaque proposal panel. Original dialogue at left stays untouched for reference.
     draw.rounded_rectangle((380, 420, 1225, 743), radius=12, fill=(19, 21, 34), outline=(121, 143, 163), width=3)
-    draw.text((405, 438), 'RU candidate + original punctuation / fixed-24 -> uniform 1.75x', font=ImageFont.load_default(), fill=GOLD)
+    draw.text((405, 438), 'RU candidate + native punctuation / fixed-24 -> uniform 1.75x', font=ImageFont.load_default(), fill=GOLD)
     for row, text in enumerate(['Папа! Ты слышишь?', 'Дверь заперта.', 'Ёж, йод — всё тут.']):
-        mask = legacy_line(font, text, bank, baseline)
+        mask = line(font, text, baseline)
         size = (round(mask.width * 1.75), round(mask.height * 1.75))
         # Uniform scale: no width squeezing or proportional advances.
         mask = mask.resize(size, Image.Resampling.NEAREST)

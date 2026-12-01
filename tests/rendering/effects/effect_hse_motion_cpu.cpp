@@ -31,10 +31,6 @@ static binding::detail::HseMotionActors session;
 namespace ps2::at1_authored_effect_ingress {
 void hse_motion(const Cpu &c,HseMotionEvent event) noexcept { session.observe(c,event); }
 }
-namespace ps2::at1_hse_owner_hooks {
-inline void reset_begin(const Cpu &) noexcept {}
-inline void reset_complete(const Cpu &) noexcept {}
-}
 
 static unsigned setup_steps;
 static void unit_001F(Cpu &c,unsigned entry,unsigned) {

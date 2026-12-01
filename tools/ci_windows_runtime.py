@@ -130,7 +130,7 @@ def prepare_notices(root, output, prepare):
 
 def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings, cache, optimization=None):
     helpers=build_helpers()
-    from build_windows import bootstrap_entries,retail_aot_args,apply_api_transform,NATIVE_TRANSFORMS,font_profile_tools,build_optimization_tools
+    from build_windows import bootstrap_entries,retail_aot_args,apply_api_transform,NATIVE_TRANSFORMS,NATIVE_API_TRANSFORMS,font_profile_tools,build_optimization_tools
     from native_sources import direct_native_source
     from source_tree_binding import capture
     optimization=optimization or build_optimization_tools().Optimization()
@@ -201,7 +201,7 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
                 json.dump(result,stream,indent=2);stream.write('\n')
         current=nxt
     for stage, receipt_name in NATIVE_TRANSFORMS:
-        if stage in ('fastboot','dialogue_pointer','pointer','recipe_pointer','menu_keyboard','battle_pointer','save_backgrounds'):
+        if stage in NATIVE_API_TRANSFORMS:
             api(stage, receipt_name, **({'desktop_modal':True} if stage in ('pointer','recipe_pointer') else {}))
         else:
             bound(stage)

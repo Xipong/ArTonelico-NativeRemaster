@@ -18,7 +18,7 @@ def main():
     args = parser.parse_args()
     work = args.work_dir.resolve()
     work.mkdir(parents=True, exist_ok=True)
-    shader = ROOT/'upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl'
+    shader = ROOT/'upstream/runtime/runtime/src/render/gpu/hwdraw.wgsl'
     fixture = ROOT/'tests/title_strip_sampling_hal.cpp'
     paths = [shader, fixture, ROOT/'tests/hal_offscreen.hpp', HEADERS/'at1/hal.h', Path(__file__)]
 

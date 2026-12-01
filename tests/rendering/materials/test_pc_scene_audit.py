@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import unittest
 
-from test_pc_scene_sprite_owner import scope
+from cpp_fixture_support import scope
 
 ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location("scene_audit", ROOT / "tools/summarize_pc_scene_audit.py")
@@ -17,50 +17,49 @@ AUDIT = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(AUDIT)
 
 
-def line(n, route="pc", reason="current", wide=1):
+def line(n, route="native", reason="current", wide=1, fitted="2560x1440+0,0"):
     return (f"[at1-scene-audit] frame={n} route={route} raster=2560x1440 viewport=2560x1440 "
-            f"wide_source={wide} detail=0,1,0,0,0,0 reason={reason}\n")
+            f"fitted={fitted} wide_source={wide} detail=0,1,0,0,0,0 reason={reason}\n")
 
 
 class SceneAuditTest(unittest.TestCase):
     def test_counts_ranges_and_grouping(self):
-        partial = AUDIT.summarize([line(2), line(7, "gs", "render-target feedback", 0),
-                                   line(4, "gs", "mipmaps"), line(3, "gs", "mipmaps"),
+        partial = AUDIT.summarize([line(2), line(7, "source-import", "movie upload", 0),
+                                   line(4, "source-import", "missing image"), line(3, "source-import", "missing image"),
                                    line(9), "[pc-scene] candidate only"], (1, 8))
         self.assertEqual(partial["recorded"], 4)
-        self.assertEqual(partial["pc"], 1)
-        self.assertEqual(partial["gs"], 3)
+        self.assertEqual(partial["native"], 1)
+        self.assertEqual(partial["source_import"], 3)
         self.assertEqual(partial["missing"], [[1, 1], [5, 6], [8, 8]])
-        self.assertEqual(partial["fallbacks"][0]["reason"], "mipmaps")
-        self.assertFalse(partial["fallbacks"][1]["wide_source"])
-        self.assertEqual(partial["pc_rasters"], {"2560x1440->2560x1440": 1})
-        self.assertEqual(partial["fitted_rects"], {"pc": {}, "gs": {}})
+        self.assertEqual(partial["source_imports"][0]["reason"], "missing image")
+        self.assertFalse(partial["source_imports"][1]["wide_source"])
+        self.assertEqual(partial["native_rasters"], {"2560x1440->2560x1440": 1})
+        self.assertEqual(partial["fitted_rects"], {"native": {"2560x1440+0,0": 1}, "source-import": {"2560x1440+0,0": 3}})
 
     def test_fitted_rect_is_not_the_candidate_viewport(self):
-        frames = [line(1).replace('wide_source=', 'fitted=2558x1439+0,0 wide_source='),
-                  line(2, 'gs', 'no full clear').replace('wide_source=', 'fitted=1918x1439+320,0 wide_source='),
-                  line(3, 'gs', 'no full clear')]
+        frames = [line(1, fitted='2558x1439+0,0'),
+                  line(2, 'source-import', 'no full clear', fitted='1918x1439+320,0'),
+                  line(3, 'source-import', 'no full clear')]
         audit = AUDIT.summarize(frames, (1, 3))
-        self.assertEqual(audit["fitted_rects"], {"pc": {"2558x1439+0,0": 1}, "gs": {"1918x1439+320,0": 1}})
-        self.assertEqual(audit["fallbacks"][0]["examples"], [
+        self.assertEqual(audit["fitted_rects"], {"native": {"2558x1439+0,0": 1}, "source-import": {"1918x1439+320,0": 1, "2560x1440+0,0": 1}})
+        self.assertEqual(audit["source_imports"][0]["examples"], [
             {"frame": 2, "detail": "0,1,0,0,0,0", "fitted": "1918x1439+320,0"},
-            {"frame": 3, "detail": "0,1,0,0,0,0"}])
+            {"frame": 3, "detail": "0,1,0,0,0,0", "fitted": "2560x1440+0,0"}])
         with self.assertRaises(ValueError):
             AUDIT.summarize([frames[1].replace('+320,0', '+320')], (2, 2))
 
     def test_strict_native_window_detects_actual_drawable_route_and_extent(self):
         def actual(n):
-            return line(n).replace('raster=2560x1440', 'raster=3198x1799').replace(
-                'viewport=2560x1440 ', 'viewport=2558x1439 fitted=2558x1439+0,0 ')
+            return line(n, fitted='2558x1439+0,0').replace('raster=2560x1440', 'raster=3198x1799').replace(
+                'viewport=2560x1440 ', 'viewport=2558x1439 ')
 
         corrections = {
             'good': (actual(1) + actual(2), 0),
             'missing': (actual(1), 1),
-            'gs even if the reported size matches': (actual(1) + actual(2).replace('route=pc', 'route=gs'), 1),
+            'import even if the reported size matches': (actual(1) + actual(2).replace('route=native', 'route=source-import'), 1),
             'stretched original': (actual(1) + actual(2).replace('fitted=2558x1439+0,0', 'fitted=1918x1439+320,0'), 1),
             'wrong native raster': (actual(1) + actual(2).replace('raster=3198x1799', 'raster=2558x1439'), 1),
-            'no actual fitted evidence': (actual(1) + actual(2).replace('fitted=2558x1439+0,0 ', ''), 1),
-            'intentional classic outside the selected window': (actual(1) + actual(2) + line(3, 'gs', 'movie', 0), 0),
+            'intentional classic outside the selected window': (actual(1) + actual(2) + line(3, 'source-import', 'movie', 0), 0),
         }
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / 'scene.log'
@@ -70,42 +69,33 @@ class SceneAuditTest(unittest.TestCase):
                     self.assertEqual(AUDIT.main([str(log), '--frames', '1,2',
                                                 '--require-native-wide', '3198x1799->2558x1439+0,0']), status)
 
-    def test_join_bank_to_presented_source_not_nearest_audit_line(self):
-        def bank(n, owner, candidate):
-            return (f"[at1-scene-bank] frame={n} owner={owner} fbp=1180 fbw=10 psm=01 "
-                    f"candidate={candidate} triangles=90 rgba8=7 sprites=40 canvases=1")
-
-        lines = [line(3), bank(3, "texture", 9), line(1), bank(1, "packed", 8),
+    def test_join_presented_source_not_nearest_audit_line(self):
+        lines = [line(3), line(1),
                  "[present-capture] frame 2: native present rejected; nothing saved",
-                 line(2, "gs", "allocation refused"), bank(2, "gs", 8),
-                 "[present-capture] frame 1: saved (2560x1440 drawable, 2560x1440 GS)",
-                 "[present-capture] frame 4: saved (2560x1440 drawable, 640x448 GS)",
-                 "[present-capture] frame 5: saved (2560x1440 drawable, 640x448 GS)"]
+                 line(2, "source-import", "allocation refused"),
+                 "[present-capture] frame 1: saved (2560x1440 drawable, 2560x1440 source)",
+                 "[present-capture] frame 4: saved (2560x1440 drawable, 640x448 source)",
+                 "[present-capture] frame 5: saved (2560x1440 drawable, 640x448 source)"]
         report = AUDIT.summarize(lines, (1, 4))
-        self.assertEqual(report["bank_audit"], {"recorded": 3, "owners": {"gs": 1, "packed": 1, "texture": 1},
-                                               "missing": [[4, 4]]})
-        self.assertEqual(report["fallbacks"][0]["examples"][0]["bank"]["candidate"], 8)
         found, uncorrelated = report["saved_drawables"]
-        self.assertEqual((found["frame"], found["drawable"], found["selection"]["route"], found["bank"]["owner"]),
-                         (1, "2560x1440", "pc", "packed"))
-        self.assertEqual(found["bank"]["fbp"], "1180")
-        self.assertEqual(uncorrelated, {"frame": 4, "drawable": "2560x1440", "selection": None, "bank": None})
-        for extra in (bank(1, "packed", 8), lines[-3], "[at1-scene-bank] not a record"):
+        self.assertEqual((found["frame"], found["drawable"], found["selection"]["route"]),
+                         (1, "2560x1440", "native"))
+        self.assertEqual(uncorrelated, {"frame": 4, "drawable": "2560x1440", "selection": None})
+        for extra in (line(1), lines[-3]):
             with self.assertRaises(ValueError):
                 AUDIT.summarize(lines + [extra], (1, 4))
-        with self.assertRaisesRegex(ValueError, "disagree"):
-            AUDIT.summarize([line(1), bank(1, "gs", 9)], (1, 1))
 
     def test_native_draw_and_source_memory_import_are_separate_routes(self):
-        import_bank = ("[at1-scene-bank] frame=2 owner=source-import fbp=0 fbw=10 psm=01 "
-                       "candidate=0 triangles=0 rgba8=0 sprites=0 canvases=0")
-        trace = [line(1, 'native'), line(2, 'source-import', 'movie upload', wide=0), import_bank]
+        trace = [line(1, 'native'), line(2, 'source-import', 'movie upload', wide=0)]
         report = AUDIT.summarize(trace, (1, 2))
-        self.assertEqual((report['native'], report['source_import'], report['gs']), (1, 1, 0))
-        self.assertEqual(report['fallbacks'], [])
-        self.assertEqual(report['source_imports'][0]['examples'][0]['bank']['owner'], 'source-import')
-        with self.assertRaisesRegex(ValueError, 'disagree'):
-            AUDIT.summarize([line(2, 'native'), import_bank], (2, 2))
+        self.assertEqual((report['native'], report['source_import']), (1, 1))
+        self.assertEqual(report['source_imports'], [{'wide_source': False, 'reason': 'movie upload', 'count': 1,
+            'examples': [{'frame': 2, 'detail': '0,1,0,0,0,0', 'fitted': '2560x1440+0,0'}]}])
+
+    def test_retired_routes_and_missing_fitted_evidence_are_rejected(self):
+        for record in (line(1, 'pc'), line(1, 'gs'), line(1).replace('fitted=2560x1440+0,0 ', '')):
+            with self.assertRaisesRegex(ValueError, 'malformed audit record'):
+                AUDIT.summarize([record], (1, 1))
 
     def test_invalid_duplicate_utf16(self):
         with self.assertRaises(ValueError):
@@ -116,27 +106,27 @@ class SceneAuditTest(unittest.TestCase):
             log = Path(tmp) / "out.log"
             log.write_text(line(2), encoding="utf-16")
             with AUDIT.open_log(log) as reader:
-                self.assertEqual(AUDIT.summarize(reader, (2, 2))["pc"], 1)
+                self.assertEqual(AUDIT.summarize(reader, (2, 2))["native"], 1)
         self.assertEqual(AUDIT.interval("25000,25500"), (25000, 25500))
         for value in ("0,1", "2,1", "1,4097", "1,2junk", "1,18446744073709551616"):
             with self.assertRaises(ValueError):
                 AUDIT.interval(value)
 
-    def test_only_bracketed_wide_fallbacks_count_as_interruptions(self):
-        frames = [line(1), line(2, 'gs', 'alias'), line(3),
-                  line(4, 'gs', 'missing owner'), line(5, 'gs', 'alias'), line(6),
-                  line(7, 'gs', 'movie', wide=0), line(8),
-                  line(9, 'gs', 'missing owner'), line(11), line(12, 'gs', 'alias')]
+    def test_only_bracketed_wide_imports_count_as_interruptions(self):
+        frames = [line(1), line(2, 'source-import', 'missing image'), line(3),
+                  line(4, 'source-import', 'missing owner'), line(5, 'source-import', 'missing image'), line(6),
+                  line(7, 'source-import', 'movie', wide=0), line(8),
+                  line(9, 'source-import', 'missing owner'), line(11), line(12, 'source-import', 'missing image')]
         audit = AUDIT.summarize(frames, (1, 12))
         self.assertEqual(audit['missing'], [[10, 10]])
         self.assertEqual(audit['wide_route_interruptions'], {
             'count': 2, 'single_frame': 1,
-            'examples': [{'first': 2, 'last': 2, 'reasons': ['alias']},
-                         {'first': 4, 'last': 5, 'reasons': ['alias', 'missing owner']}]})
+            'examples': [{'first': 2, 'last': 2, 'reasons': ['missing image']},
+                         {'first': 4, 'last': 5, 'reasons': ['missing image', 'missing owner']}]})
 
     def test_production_log_reports_fitted_output_on_both_routes(self):
         runtime = ROOT / 'upstream/runtime/runtime'
-        source = (runtime / 'src/gs/gpu/gpu.cpp').read_text()
+        source = (runtime / 'src/render/gpu/gpu.cpp').read_text()
         code = '#include <cstdint>\n#include <cstdio>\n#include "ps2/native_video.hpp"\n'
         code += 'namespace native_video=ps2::native_video;\nunsigned g_surface_width=2559, g_surface_height=1439;\n'
         for signature in ('static native_video::Rect original_output_rect()', 'static void audit_scene('):
@@ -158,11 +148,11 @@ int main() {
                             '-o', str(exe), str(src)], check=True)
             proc = subprocess.run([str(exe)], check=True, capture_output=True, text=True)
         summary = AUDIT.summarize(proc.stderr.splitlines(), (1, 2))
-        self.assertEqual(summary['fitted_rects'], {'pc': {}, 'gs': {}, 'native': {'2558x1439+0,0': 1},
+        self.assertEqual(summary['fitted_rects'], {'native': {'2558x1439+0,0': 1},
                                                    'source-import': {'1918x1439+320,0': 1}})
 
     def test_production_window_guard(self):
-        path = ROOT / "upstream/runtime/runtime/src/gs/gpu/gpu.cpp"
+        path = ROOT / "upstream/runtime/runtime/src/render/gpu/gpu.cpp"
         launcher = (ROOT / "native/port_launcher.cpp").read_text()
         code = ("#include <charconv>\n#include <cstdint>\n#include <string_view>\n"
                 "#include <cassert>\n#include <string>\n#include <stdexcept>\n"

@@ -61,7 +61,7 @@ def preload(tmp_path_factory):
     return binary,elf
 
 
-@pytest.mark.parametrize('case',['payloads','allocation','residency','yield','guards','normalize'])
+@pytest.mark.parametrize('case',['payloads','readiness','order','guards','normalize'])
 def test_native_preload_matches_source(preload,case):
     binary,elf=preload
     result=subprocess.run([binary,elf,case],capture_output=True,text=True,timeout=45)

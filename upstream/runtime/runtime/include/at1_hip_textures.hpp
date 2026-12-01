@@ -50,24 +50,43 @@ inline unsigned sample_bytes(unsigned width,unsigned height,unsigned format) {
 inline bool indexed(unsigned format) { return format==0x13 || format==0x14 || format==0x1b || format==0x24 || format==0x2c; }
 inline bool four_bit(unsigned format) { return format==0x14 || format==0x24 || format==0x2c; }
 
-struct Guard { unsigned address{};std::span<const std::uint8_t> bytes; };
-struct Binding { std::span<const Guard> guards; };
-inline bool source_matches(const Binding &binding) {
+inline bool source_matches() {
+    constexpr auto proof=source_memory_revision::Proof::hip_textures;
+    struct Span {unsigned first,last,hash;};
+    static constexpr Span spans[]{
+        {0x14f1b0,0x14f1f0,0x422ff37f},
+        {0x14f380,0x14f3c0,0x3727d455},
+        {0x32d5b8,0x32d808,0x2e1a9126},
+        {0x32f710,0x32fa58,0x1efc6a89},
+        {0x336480,0x337098,0x6125380a},
+        {0x33a060,0x33b1f0,0x594b01cc},
+        {0x33b238,0x33b7a8,0x2c8ae130},
+        {0x33b9f8,0x33bba0,0xbb0a2d61},
+        {0x592cd0,0x592cf0,0xbcab5600},
+        {0xa62f40,0xa62f50,0xd6c7bac6},
+        {0xa63030,0xa63050,0x78f7b07a},
+        {0xa634b0,0xa634d4,0xac203f51},
+        {0xa636b0,0xa638ac,0x2cb0ff2d},
+    };
+    static_assert([] {
+        for(const auto span:spans) {
+            if(!source_memory_revision::covers_code(proof,span.first,span.last-span.first) &&
+               !source_memory_revision::covers_data(proof,span.first,span.last-span.first))return false;
+        }
+        return true;
+    }());
     static source_memory_revision::CachedCheck check;
-    static const Guard *previous{};
-    if (previous!=binding.guards.data()) { check={};previous=binding.guards.data(); }
-    return check.matches(source_memory_revision::revision(PS2_RAM,source_memory_revision::Proof::hip_textures),[&] {
-        if (binding.guards.empty()) return false;
-        for (const auto &g:binding.guards)
-            if (g.bytes.empty() || g.bytes.size()>kRamSize ||
-                (!source_memory_revision::covers_code(source_memory_revision::Proof::hip_textures,g.address,g.bytes.size()) &&
-                 !source_memory_revision::covers_data(source_memory_revision::Proof::hip_textures,g.address,g.bytes.size())) ||
-                std::memcmp(PS2_RAM+g.address,g.bytes.data(),g.bytes.size())) return false;
+    return check.matches(source_memory_revision::revision(PS2_RAM,proof),[] {
+        for(const auto span:spans) {
+            unsigned hash=2166136261u;
+            for(unsigned at=span.first;at<span.last;++at)hash=(hash^PS2_RAM[at])*16777619u;
+            if(hash!=span.hash)return false;
+        }
         return true;
     });
 }
-inline void require_source(const Binding &binding) {
-    if (!source_matches(binding)) unsupported("HiP texture source author changed");
+inline void require_source() {
+    if(!source_matches())unsupported("HiP texture source author changed");
 }
 
 struct Samples {
@@ -76,6 +95,10 @@ struct Samples {
     // Palette authors normalize their own source layout into logical entries.
     // These are sample indices in an asset, not addresses in graphics memory.
     std::vector<unsigned> entries;
+    // A successful publication is reusable until an actual RAM write touches
+    // its source pages. This cache is not serialized: restore/GPU reset also
+    // revokes the shared publication readiness independently of these stamps.
+    std::uint64_t published_revision{};
 };
 struct Material {
     std::uint64_t revision{},tex0_mask{},tex0_value{},tex1_mask{},tex1_value{};
@@ -95,7 +118,7 @@ struct Asset {
     unsigned object{},handle{},chunk{};
     std::uint64_t lifetime{};
     Family family{};
-    bool retired{};
+    bool retired{},queued{};
     std::vector<Record> records;
 };
 struct MaterialOwner { std::uint64_t lifetime{};Material material; };
@@ -115,7 +138,6 @@ struct Pending {
     std::vector<Captured> frozen;
 };
 inline std::vector<Pending> pending;
-inline bool has_pending() noexcept { return !pending.empty(); }
 
 inline const Material *material(unsigned source) {
     const auto found=materials.find(ram_address::offset(source));
@@ -124,15 +146,20 @@ inline const Material *material(unsigned source) {
 inline void apply(const Material &binding,scene_source::WorldMaterial &out) {
     bool tex0=false,tex1=!binding.tex1_mask;
     out.image_source=binding.image;out.palette_source=binding.palette;out.mip_sources=binding.mips;
-    for (auto &field:out.registers) {
-        if (field.reg==6 || field.reg==7) {
-            field.value=(field.value&~binding.tex0_mask)|binding.tex0_value;tex0=true;
+    using Context=scene_source::WorldMaterialContext;
+    for (auto &context:out.values.contexts) {
+        if (context.replaces_image) {
+            const auto mask=binding.tex0_mask&scene_source::material_texture_fields;
+            auto &value=context.texture_value;
+            value=(value&~mask)|(binding.tex0_value&scene_source::material_texture_fields);
+            context.texture_mask|=mask;tex0=true;
             if (out.palette_source) {
-                if ((field.value>>55)&1u) unsupported("HiP material changed to an unowned palette layout");
-                out.palette_source.first=four_bit(unsigned((field.value>>20)&63u)) ? unsigned((field.value>>56)&15u)*16u : 0u;
+                if ((value>>55)&1u) unsupported("HiP material changed to an unowned palette layout");
+                out.palette_source.first=four_bit(unsigned((value>>20)&63u)) ? unsigned((value>>56)&15u)*16u : 0u;
             }
-        } else if (field.reg==20 || field.reg==21) {
-            field.value=(field.value&~binding.tex1_mask)|binding.tex1_value;tex1=true;
+        }
+        if (context.fields&Context::filter) {
+            context.filter_value=(context.filter_value&~binding.tex1_mask)|binding.tex1_value;tex1=true;
         }
     }
     if (!tex0 || !tex1) unsupported("HiP texture material no longer contains its authored sampler");
@@ -166,7 +193,7 @@ inline Samples image(unsigned source,unsigned width,unsigned height,unsigned for
                      unsigned available,std::uint64_t id) {
     Samples result{{id,0,0},address(source),width,height,format,sample_bytes(width,height,format),{}};
     if ((source&15u) || result.bytes>available) unsupported("HiP source upload does not cover its aligned image");
-    address(source,available);return result;
+    address(source,available);ram_revision::stamp(source,result.bytes,true);return result;
 }
 
 // A source palette can contain fewer colors than its index format addresses.
@@ -211,8 +238,8 @@ inline void install(std::shared_ptr<Asset> value) {
     assets.emplace(value->handle,std::move(value));
 }
 
-inline void prepare_embedded(Cpu &c,const Binding &binding) {
-    require_source(binding);
+inline void prepare_embedded(Cpu &c) {
+    require_source();
     auto value=std::make_shared<Asset>();
     value->object=address(c.r[18].w[0],32);value->handle=address(c.r[4].w[0],16);
     value->chunk=address(c.r[5].w[0],16);value->lifetime=identity();value->family=Family::embedded;
@@ -258,9 +285,6 @@ inline void prepare_embedded(Cpu &c,const Binding &binding) {
         value->records.push_back(std::move(record));cursor=end;
     }
     install(value);
-    // The small source plugin state remains a caller-owned allocation. The
-    // old transfer-array/list/allocation fields have no graphics executor.
-    st32(value->handle,0);st32(value->handle+12,0);
     c.r[2].d[0]=0;c.pc=c.r[31].w[0];
 }
 
@@ -344,8 +368,8 @@ inline Record tim2_record(unsigned source,unsigned material,unsigned pic) {
     if (levels>4) (void)field(material,54);
     return record;
 }
-inline void prepare_tim2(Cpu &c,const Binding &binding) {
-    require_source(binding);
+inline void prepare_tim2(Cpu &c) {
+    require_source();
     auto value=std::make_shared<Asset>();
     value->object=address(c.r[17].w[0],32);value->handle=address(c.r[4].w[0],20);
     value->chunk=address(c.r[5].w[0],16);value->lifetime=identity();value->family=Family::tim2;
@@ -358,12 +382,11 @@ inline void prepare_tim2(Cpu &c,const Binding &binding) {
                                              picture(read<std::uint32_t>(source+4),0)));
     }
     install(value);
-    st32(value->handle,0);st32(value->handle+8,value->handle);st32(value->handle+16,0);
     c.r[2].d[0]=0;c.pc=c.r[31].w[0];
 }
 
-inline void select_picture(Cpu &c,const Binding &binding) {
-    require_source(binding);
+inline void select_picture(Cpu &c) {
+    require_source();
     const auto object=address(c.r[4].w[0],32),handle=read<std::uint32_t>(object+24);
     const auto found=assets.find(ram_address::offset(handle));
     if (found==assets.end() || found->second->family!=Family::tim2 || found->second->object!=object ||
@@ -387,20 +410,17 @@ inline void select_picture(Cpu &c,const Binding &binding) {
     previous=std::move(next);c.r[2].d[0]=0;c.pc=c.r[31].w[0];
 }
 
-inline void embedded_handle(Cpu &c,const Binding &binding) {
-    require_source(binding);
-    const auto handle=address(c.r[4].w[0],16);
-    if (!assets.contains(handle)) unsupported("HiP embedded texture list has no native owner");
-    c.r[2].sd[0]=std::int32_t(handle);c.pc=c.r[31].w[0];
-}
-inline void enqueue(Cpu &c,unsigned handle,const Binding &binding) {
-    require_source(binding);
+inline void enqueue(Cpu &c,unsigned handle) {
+    require_source();
     const auto found=assets.find(ram_address::offset(handle));
     if (found==assets.end() || found->second->retired) unsupported("HiP texture submission has no active lifetime");
-    pending.push_back({found->second,false,{}});c.r[2].d[0]=0;
+    if(!found->second->queued) {
+        pending.push_back({found->second,false,{}});found->second->queued=true;
+    }
+    c.r[2].d[0]=0;
 }
-inline void release(Cpu &c,unsigned handle,const Binding &binding) {
-    require_source(binding);
+inline void release(Cpu &c,unsigned handle) {
+    require_source();
     const auto found=assets.find(ram_address::offset(handle));
     if (found==assets.end()) unsupported("HiP texture retirement has no active lifetime");
     const auto value=found->second;
@@ -433,22 +453,28 @@ inline Captured capture(const Samples &source) {
     }
     return result;
 }
-inline void flush(Cpu &c,const Binding &binding) {
+inline void flush(Cpu &c) {
     if (pending.empty()) return;
-    require_source(binding);
-    struct Operation { Captured image;std::uint64_t retired{}; };
+    require_source();
+    struct Operation { Captured image;std::uint64_t retired{};Samples *source{};std::uint64_t revision{}; };
     std::vector<Operation> operations;
+    const auto prepare=[&](Samples &source) {
+        const auto revision=ram_revision::stamp(source.source,source.bytes,true);
+        if(revision && source.published_revision==revision &&
+           at1_tim2_transfer::published({source.id.object,source.id.part,source.id.bank}))return;
+        operations.push_back({capture(source),0,&source,revision});
+    };
     for (const auto &request:pending) {
         if (!request.frozen.empty()) {
             for (const auto &image:request.frozen) operations.push_back({image,0});
             continue;
         }
-        for (const auto &record:request.asset->records) {
-            for (const auto &level:record.levels) {
+        for (auto &record:request.asset->records) {
+            for (auto &level:record.levels) {
                 if (request.retire) operations.push_back({{},level.id.object});
-                else operations.push_back({capture(level),0});
+                else prepare(level);
             }
-            if (!request.retire && record.palette.id) operations.push_back({capture(record.palette),0});
+            if (!request.retire && record.palette.id) prepare(record.palette);
         }
     }
     const auto submit=at1_tim2_transfer::submit.load(std::memory_order_acquire);
@@ -457,18 +483,20 @@ inline void flush(Cpu &c,const Binding &binding) {
         if (op.retired) { if (!retire) unsupported("HiP native image retirement consumer is not installed"); }
         else {
             const auto &v=op.image;
-            const at1_tim2_transfer::Upload upload{{v.id.object,v.id.part,v.id.bank},v.width,v.height,v.format,0,0,v.pixels,false};
+            const at1_tim2_transfer::Upload upload{{v.id.object,v.id.part,v.id.bank},v.width,v.height,v.format,v.pixels};
             if (!submit || !upload.valid()) unsupported("HiP native image publication has no valid consumer");
         }
     }
     for (const auto &op:operations) {
-        if (op.retired) retire(c,op.retired);
+        if (op.retired) {at1_tim2_transfer::invalidate(op.retired);retire(c,op.retired);}
         else {
             const auto &v=op.image;
-            if (!submit(c,0,{{v.id.object,v.id.part,v.id.bank},v.width,v.height,v.format,0,0,v.pixels,false}))
+            if (!at1_tim2_transfer::publish(c,0,{{v.id.object,v.id.part,v.id.bank},v.width,v.height,v.format,v.pixels}))
                 unsupported("HiP native image publication was not accepted");
+            if(op.source)op.source->published_revision=op.revision;
         }
     }
+    for(const auto &request:pending)request.asset->queued=false;
     pending.clear();
 }
 inline void reset() { assets.clear();materials.clear();pending.clear(); }
@@ -509,6 +537,7 @@ inline void source_state(state::Stream &s) {
         for (auto &entry:v.entries) s.pod(entry);
         if (v.id) {
             address(v.source,v.bytes);
+            if(s.loading())ram_revision::stamp(v.source,v.bytes,true);
             if (v.bytes!=sample_bytes(v.width,v.height,v.format) ||
                 (v.id.part ? v.entries.empty() : !v.entries.empty())) unsupported("invalid HiP image source layout in state");
             for (const auto entry:v.entries)
@@ -591,6 +620,7 @@ inline void source_state(state::Stream &s) {
         for (auto &a:saved)
             if (!a->retired && !restored.emplace(a->handle,a).second) unsupported("duplicate active HiP source lifetime in state");
         assets.swap(restored);materials.swap(restored_materials);pending.swap(restored_pending);
+        for(const auto &request:pending)if(!request.retire)request.asset->queued=true;
         serial=restored_serial;
     }
 }

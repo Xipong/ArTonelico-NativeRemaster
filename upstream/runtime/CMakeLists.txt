@@ -95,14 +95,11 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_pc_settings_text.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_texture_labels.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_texture_labels.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_native_packets.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_caption_transport.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_battle_names.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_battle_commands.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_rodin_pc_font.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_input_prompts.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_input_prompts.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_deferred_enter.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_input_events.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_input_lifecycle.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_utf8.hpp"
@@ -124,10 +121,9 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_hud_canvas.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_hud_bridge.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_ui_canvas.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_hud_packets.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_hud_source.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_fmv_subtitles.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_scene_capture.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_scene_provenance.hpp"
         runtime/src/at1_encounter_gauge.cpp
         "${AT1_NATIVE_SOURCE_DIR}/at1_fastboot.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_fastboot.hpp"
@@ -144,6 +140,8 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_item_effects.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_scene_registry.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_display_resources.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_surface_resources.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_backdrop_layout.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_native_capture.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_resource_package.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_resource_identity.hpp"
@@ -165,17 +163,6 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_audio_trace.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_audio_loop_contract.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_hse_owner_epoch.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_hse_actor_session.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_hse_owner_layout.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_hse_source_signatures.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_hse_hook_contexts.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_hse_register_bridge.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_hse_source_calls.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_hse_owner_observation.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_hse_provisional_ranges.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_hse_owner_hooks.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_hse_source_adapter.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_hse_dma_hooks.hpp"
         runtime/src/iop/native_lossless_music.cpp
         runtime/src/iop/native_lossless_game.cpp
         "${AT1_NATIVE_SOURCE_DIR}/at1_pointer.cpp"
@@ -235,11 +222,11 @@ else()
         runtime/src/vu_micro.cpp
         runtime/src/ipu/idct.cpp
         runtime/src/ipu/ipu.cpp
-        runtime/src/gs/gs.cpp
-        runtime/src/gs/authored_effect_ingress.cpp
-        runtime/src/gs/battle_particle_ingress.cpp
-        runtime/src/gs/gif.cpp
-        runtime/src/gs/queue.cpp
+        runtime/src/render/renderer.cpp
+        runtime/src/render/authored_effect_ingress.cpp
+        runtime/src/render/battle_particle_ingress.cpp
+        runtime/src/graphics_sync.cpp
+        runtime/src/render/queue.cpp
         runtime/src/iop/cpu.cpp
         runtime/src/iop/kernel.cpp
         runtime/src/iop/libs.cpp
@@ -283,7 +270,7 @@ add_executable(ps2thbasetest EXCLUDE_FROM_ALL tests/iop_thbase.cpp)
 target_include_directories(ps2thbasetest PRIVATE runtime/src)
 target_link_libraries(ps2thbasetest PRIVATE ps2runtime)
 if(WIN32)
-    target_link_libraries(ps2thbasetest PRIVATE synchronization)  # the GS queue's WaitOnAddress, which the wgpu line above adds only with wgpu
+    target_link_libraries(ps2thbasetest PRIVATE synchronization)  # the native queue's WaitOnAddress, which the wgpu line above adds only with wgpu
 endif()
 # the emulation thread's big stack (host/big_stack_thread.hpp), no game and no runtime needed: ninja ps2bigstacktest
 add_executable(ps2bigstacktest EXCLUDE_FROM_ALL tests/big_stack.cpp)
@@ -300,37 +287,30 @@ endif()
 # which graphics chips get the draw program without wgpu's run-time checks by default (no game, no graphics): ninja ps2trustedtest
 add_executable(ps2trustedtest EXCLUDE_FROM_ALL tests/trusted_shader.cpp)
 target_include_directories(ps2trustedtest PRIVATE runtime/src)
-# the lines of the picture each video mode shows (480p must not be cut like a TV picture): ninja ps2displaylinestest
-add_executable(ps2displaylinestest EXCLUDE_FROM_ALL tests/display_lines.cpp)
-target_include_directories(ps2displaylinestest PRIVATE runtime/src)
-target_link_libraries(ps2displaylinestest PRIVATE ps2runtime)
-if(WIN32)
-    target_link_libraries(ps2displaylinestest PRIVATE synchronization)
-endif()
 
 include(cmake/hal.cmake)
 
-set(PS2_SOURCE_MEMORY_WGSL "${CMAKE_BINARY_DIR}/source_memory_wgsl.cpp")
-add_custom_command(OUTPUT "${PS2_SOURCE_MEMORY_WGSL}"
-    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/source_memory.wgsl -DOUT=${PS2_SOURCE_MEMORY_WGSL} -DNAME=kSourceMemoryShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
-    DEPENDS runtime/src/gs/gpu/source_memory.wgsl cmake/embed.cmake)
+set(PS2_NATIVE_CANVAS_WGSL "${CMAKE_BINARY_DIR}/native_canvas_wgsl.cpp")
+add_custom_command(OUTPUT "${PS2_NATIVE_CANVAS_WGSL}"
+    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/render/gpu/native_canvas.wgsl -DOUT=${PS2_NATIVE_CANVAS_WGSL} -DNAME=kNativeCanvasShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
+    DEPENDS runtime/src/render/gpu/native_canvas.wgsl cmake/embed.cmake)
 set(PS2_BLIT_WGSL "${CMAKE_BINARY_DIR}/blit_wgsl.cpp")
 add_custom_command(OUTPUT "${PS2_BLIT_WGSL}"
-    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/blit.wgsl -DOUT=${PS2_BLIT_WGSL} -DNAME=kBlitShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
-    DEPENDS runtime/src/gs/gpu/blit.wgsl cmake/embed.cmake)
+    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/render/gpu/blit.wgsl -DOUT=${PS2_BLIT_WGSL} -DNAME=kBlitShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
+    DEPENDS runtime/src/render/gpu/blit.wgsl cmake/embed.cmake)
 set(PS2_WINDOW_UI_WGSL "${CMAKE_BINARY_DIR}/window_ui_wgsl.cpp")
 add_custom_command(OUTPUT "${PS2_WINDOW_UI_WGSL}"
-    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/window_ui.wgsl -DOUT=${PS2_WINDOW_UI_WGSL} -DNAME=kWindowUiShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
-    DEPENDS runtime/src/gs/gpu/window_ui.wgsl cmake/embed.cmake)
+    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/render/gpu/window_ui.wgsl -DOUT=${PS2_WINDOW_UI_WGSL} -DNAME=kWindowUiShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
+    DEPENDS runtime/src/render/gpu/window_ui.wgsl cmake/embed.cmake)
 # Native hardware drawing and target caches used by the desktop renderer.
-set(PS2_HW_SOURCES runtime/src/gs/gpu/hwdraw.cpp runtime/src/gs/gpu/hwstat.cpp)
+set(PS2_HW_SOURCES runtime/src/render/gpu/hwdraw.cpp)
 set(PS2_HW_WGSL "${CMAKE_BINARY_DIR}/hw_wgsl.cpp")
 add_custom_command(OUTPUT "${PS2_HW_WGSL}"
-    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/hwdraw.wgsl -DOUT=${PS2_HW_WGSL} -DNAME=kHwShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
-    DEPENDS runtime/src/gs/gpu/hwdraw.wgsl cmake/embed.cmake)
+    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/render/gpu/hwdraw.wgsl -DOUT=${PS2_HW_WGSL} -DNAME=kHwShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
+    DEPENDS runtime/src/render/gpu/hwdraw.wgsl cmake/embed.cmake)
 list(APPEND PS2_HW_SOURCES "${PS2_HW_WGSL}" engine/wgpu_scene_playback.cpp engine/motion_presenter.cpp)
 if(NOT PS2_PREBUILT)
-    target_sources(ps2runtime PRIVATE engine/wgpu_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp engine/scene_renderer.cpp engine/wgpu_effect.cpp runtime/src/gs/gpu/authored_painter.cpp runtime/src/gs/gpu/at1_hd_textures.cpp runtime/src/gs/gpu/gpu.cpp "${PS2_SOURCE_MEMORY_WGSL}" "${PS2_BLIT_WGSL}" "${PS2_WINDOW_UI_WGSL}" ${PS2_HW_SOURCES})
+    target_sources(ps2runtime PRIVATE engine/wgpu_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp engine/scene_renderer.cpp engine/wgpu_effect.cpp runtime/src/render/gpu/authored_painter.cpp runtime/src/render/gpu/at1_hd_textures.cpp runtime/src/render/gpu/gpu.cpp "${PS2_NATIVE_CANVAS_WGSL}" "${PS2_BLIT_WGSL}" "${PS2_WINDOW_UI_WGSL}" ${PS2_HW_SOURCES})
 endif()
 target_compile_definitions(ps2runtime ${PS2_API} PS2_GPU)
 target_link_libraries(ps2runtime ${PS2_API} at1_wgpu_hal)
@@ -343,7 +323,7 @@ add_executable(ps2sifcmdtest EXCLUDE_FROM_ALL tests/sif_cmd_intr.cpp)
 target_include_directories(ps2sifcmdtest PRIVATE runtime/src)
 target_link_libraries(ps2sifcmdtest PRIVATE ps2runtime)
 if(WIN32)
-    target_link_libraries(ps2sifcmdtest PRIVATE synchronization)  # the GS queue's WaitOnAddress, which the wgpu line above adds only with wgpu
+    target_link_libraries(ps2sifcmdtest PRIVATE synchronization)  # the native queue's WaitOnAddress, which the wgpu line above adds only with wgpu
 endif()
 # the four-lane VU0 macro helpers the recompiler calls against the one-lane ones, and the flag liveness that goes with
 # them (headers and the decoder only, no game needed): ninja ps2vu0inlinetest && ./ps2vu0inlinetest [rounds]
@@ -356,17 +336,14 @@ target_link_libraries(ps2vuregtest PRIVATE ps2runtime)
 if(WIN32)
     target_link_libraries(ps2vuregtest PRIVATE synchronization)
 endif()
-# the GS message ring between two threads (wrap, full ring, held batches, sleeps and wake-ups), no game needed: ninja ps2queuestresstest
-add_executable(ps2queuestresstest EXCLUDE_FROM_ALL tests/gs_queue_stress.cpp)
+# the native message ring between two threads (wrap, full ring, held batches, sleeps and wake-ups), no game needed: ninja ps2queuestresstest
+add_executable(ps2queuestresstest EXCLUDE_FROM_ALL tests/render_queue_stress.cpp)
 target_include_directories(ps2queuestresstest PRIVATE runtime/src)
 target_link_libraries(ps2queuestresstest PRIVATE ps2runtime)
 if(WIN32)
     target_link_libraries(ps2queuestresstest PRIVATE synchronization)
 endif()
-# the decode cache's blocks (runtime/src/gs/gpu/gpu.cpp, for_cells) against the drawing program's address tables, no game needed: ninja ps2decodecachetest
-add_executable(ps2decodecachetest EXCLUDE_FROM_ALL tests/decode_cache.cpp)
-target_link_libraries(ps2decodecachetest PRIVATE ps2runtime)
-# the triangle set-up of the drawing thread (vectors, runtime/src/gs/gpu/setup.hpp) against the scalar arithmetic, bit for bit,
+# the triangle set-up of the drawing thread (vectors, runtime/src/render/gpu/setup.hpp) against the scalar arithmetic, bit for bit,
 # no game needed: ninja ps2drawsetuptest
 add_executable(ps2drawsetuptest EXCLUDE_FROM_ALL tests/draw_setup.cpp)
 target_include_directories(ps2drawsetuptest PRIVATE runtime/include runtime/src)

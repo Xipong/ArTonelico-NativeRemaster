@@ -24,14 +24,15 @@ def extract(raw, elf, out):
     sources = {name: (raw/name).read_text() for name in module.OWNERS}
     module.validate(sources, data)
     scopes = {
-        'unit_008B.cpp': ((0x32d5b8, 0x32d808),),
+        'unit_0013.cpp': ((0x14f1b0, 0x14f200), (0x14f364, 0x14f3f8)),
         'unit_008D.cpp': ((0x336480, 0x337098),),
         'unit_008E.cpp': ((0x33a060, 0x33b1f0), (0x33b238, 0x33b7a8), (0x33ba20, 0x33bb50), (0x33bb78, 0x33bba0)),
     }
     bodies = {}
     for name, spans in scopes.items():
         for variant, source in [('oracle', sources[name]), ('native', module.instrument_unit(sources[name], name, data))]:
-            bodies[variant, name] = '\n'.join(module.block(source, lo, hi) for lo, hi in spans)
+            bodies[variant, name] = '\n'.join(module.block(source, lo, hi)+
+                ('L_0014F200:\n    c.pc=0x14f200;return;\n' if hi==0x14f200 else '') for lo, hi in spans)
     calls = sorted(set(re.findall(r'\b(unit_[0-9A-F]{4})\(c,', '\n'.join(bodies.values()))))
     lines = [module.prefix(data), 'namespace proof {']
     lines += [f'void {name}(ps2::Cpu&,unsigned,unsigned);' for name in calls]
@@ -68,7 +69,7 @@ def hip_source(tmp_path_factory):
                '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-Wno-attributes',
                '-I'+str(directory), '-I'+str(ROOT/'native'),
                '-I'+str(ROOT/'upstream/runtime/runtime/include'),
-               '-I'+str(ROOT/'upstream/runtime/runtime/src/gs/gpu'),
+               '-I'+str(ROOT/'upstream/runtime/runtime/src/render/gpu'),
                str(Path(__file__).with_name('native_hip_textures_cpu.cpp')), '-o', str(binary)]
     if os.environ.get('AT1_UI_SANITIZE') == '1':
         command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie']
@@ -76,7 +77,8 @@ def hip_source(tmp_path_factory):
     return binary, elf
 
 
-@pytest.mark.parametrize('case', ['embedded', 'tim2', 'ordering', 'lifetime', 'restore', 'guards', 'invalid'])
+@pytest.mark.parametrize('case', ['embedded', 'tim2', 'ordering', 'submission', 'lifetime', 'restore',
+                                 'producers', 'continuations', 'guards', 'invalid'])
 def test_source_hip_texture_result(hip_source, case):
     binary, elf = hip_source
     result = subprocess.run([binary, elf, case], capture_output=True, text=True, timeout=45)

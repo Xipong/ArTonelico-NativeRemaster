@@ -240,10 +240,6 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
         std::string name_with_underscore;
         for (char c : trim(line.substr(0, eq))) name_with_underscore += c == ' ' || c == '-' ? '_' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         const std::string value = trim(line.substr(eq + 1));
-        // Retired compatibility settings remain readable for existing keys.ini.
-        // Preserve them on unrelated writes; they no longer affect input.
-        if (name == "mousestick" || name == "mousespeed" ||
-            name == "mouseinvert" || name == "mousedeadzone" || name == "pace") continue;
         if (name == "look") {
             const std::string v = squash(value);
             int found = -1;

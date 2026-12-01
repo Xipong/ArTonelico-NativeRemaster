@@ -18,8 +18,6 @@ import json
 import os
 import re
 import shutil
-import shlex
-import subprocess
 import struct
 import tempfile
 import unittest
@@ -288,18 +286,9 @@ class RetailInstrumentationTests(unittest.TestCase):
         receipt = ui.instrument(self.folder, output, RETAIL_ELF, snapshot)
         self.assertEqual(receipt['source_profile']['sha256'], self.profile.profile_sha256)
         owners = {p.name: p.read_text() for p in output.glob('unit_*.cpp')}
-        # Compile the emitted units against the real API. Runtime draw,
-        # decline and yield/resume effects are exercised by the native UI and
-        # final production-composition fixtures, independent of hook spelling.
-        changed = [name for name,digest in receipt['files'].items()
-                   if name.endswith('.cpp') and digest != snapshot['files'][name]]
-        self.assertTrue(changed)
-        compiler=shlex.split(os.environ.get('CXX','clang++'))
-        for name in changed:
-            result=subprocess.run([*compiler,'-std=c++20','-fsyntax-only','-w',
-                '-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),
-                '-I'+str(output),str(output/name)],capture_output=True,text=True,timeout=90)
-            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        # This intermediate stage binds UI ownership. The mandatory final
+        # screen stage supplies each observer's completed native Draw; the
+        # composition suite compiles that complete output against the real API.
         inverse = ui.inverse_text_layout(owners['unit_000C.cpp'])
         inverse = ui.inverse_menu_draw(inverse, ui.menu_draw_prefix(self.profile, self.image, receipt['system_widgets']['binding']))
         inverse = inverse.replace('#include "at1_input_prompts.hpp"\n', '', 1)
@@ -324,15 +313,24 @@ class RetailInstrumentationTests(unittest.TestCase):
             ui.instrument(self.folder, self.path / 'bad-output', RETAIL_ELF, bad)
         self.assertFalse((self.path / 'bad-output').exists())
 
-    def test_native_list_flush_and_resume_dispatch_drift_is_refused(self):
+    def test_native_list_dispatch_drift_is_refused(self):
         sources = {p.name: p.read_text() for p in self.folder.glob('unit_*.cpp')}
-        for unit, entry, pc in (('0001', 259, 0x10694c), ('0005', 137, 0x1163e4)):
-            with self.subTest(unit=unit):
-                name = f'unit_{unit}.cpp'
-                case = f'case {entry}u: goto L_{pc:08X};'
-                tampered = sources[name].replace(case, f'case {entry + 1}u: goto L_{pc:08X};',1)
-                self.assertNotEqual(tampered,sources[name])
-                with self.assertRaisesRegex(ValueError, 'flush/resume AOT dispatch drift'):
+        name, entry, pc = 'unit_0005.cpp', 137, 0x1163e4
+        source = sources[name]
+        case = f'case {entry}u: goto L_{pc:08X};'
+        table = re.search(r'const std::uint16_t entries_0005\[4096\] = \{(.*?)\n\};', source, re.S)
+        self.assertIsNotNone(table)
+        slot = list(re.finditer(r'\d+', table.group(1)))[(pc - 0x114000) // 4]
+        self.assertEqual(int(slot.group()), entry)
+        begin, end = table.start(1) + slot.start(), table.start(1) + slot.end()
+        mutations = {
+            'switch': source.replace(case, f'case {entry + 1}u: goto L_{pc:08X};', 1),
+            'entry_table': source[:begin] + str(entry + 1) + source[end:],
+        }
+        for kind, tampered in mutations.items():
+            with self.subTest(kind=kind):
+                self.assertNotEqual(tampered, source)
+                with self.assertRaisesRegex(ValueError, 'native UI list AOT dispatch drift'):
                     ui.validate_page_aot(self.profile, {**sources, name: tampered})
 
     def assert_instrument_refused(self, reason=None):

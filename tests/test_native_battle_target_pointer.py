@@ -14,8 +14,8 @@ import unittest
 P = Path(__file__).resolve().parents[1]
 RUNTIME = P / 'upstream/runtime'
 PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
-G = PRIVATE/'generated/retail-2f0a3fe2-text-ascii'
-ELF = PRIVATE/'retail-files/SLPS_256.04'
+G = Path(os.environ.get('AT1_WIDE_GENERATED',os.environ.get('AT1_GENERATED',PRIVATE/'generated/retail-2f0a3fe2-text-ascii')))
+ELF = Path(os.environ.get('AT1_ELF',PRIVATE/'retail-files/SLPS_256.04'))
 sys.path.insert(0, str(P/'tools'))
 import instrument_battle_pointer_units as ins
 
@@ -31,7 +31,7 @@ void list_build(Cpu&,unsigned,unsigned);void eligible(Cpu&,unsigned,unsigned);
 void iterate(Cpu&,unsigned,unsigned);void actor_index(Cpu&,unsigned,unsigned);void actor_lookup(Cpu&,unsigned,unsigned);
 void committed_iterator(Cpu&,unsigned,unsigned);
 struct AttackReceipt {};
-bool target_click=false, poison_body_packet=false;unsigned body_captures=0;
+bool target_click=false;unsigned body_captures=0;
 void float_at(unsigned p,float v){st32(p,std::bit_cast<unsigned>(v));}
 void identity(unsigned p){for(unsigned i=0;i<16;++i)float_at(p+i*4,i%5==0?1.f:0.f);}
 void call_target(Cpu &c,void(*fn)(Cpu&,unsigned,unsigned),unsigned a0,unsigned a1=0){
@@ -52,13 +52,13 @@ void target_fixture(){
 void render_target(unsigned actor=E2,bool capture=true,unsigned output=0x620000,bool rectangle=false){
  check(bridge.begin_draw(ram(),live,10,{0,0,640,448,7}),"target draw state");
  // One admitted native multipart sprite descriptor. Original sprite arithmetic,
- // native projection, packet allocation/copy and actual body consumer all execute.
+ // native projection, source publication and actual body consumer all execute.
  std::memset(g_ram+0x500000,0,0x600);
  const unsigned d=actor+28080;
  float_at(actor+12,1);float_at(actor+16,1);float_at(actor+20,1);float_at(actor+24,1);
  st64(actor+28064+184,1ull<<48);st8(actor+28064+135,1);
  st32(d+8,0x500000);st8(d+119,128);st8(d+131,1);st16(d+124,0);st16(d+126,0);
- st16(d+52,0);st32(0xadeae0,0xffffffffu);st16(0xadeaf0,0);
+ st16(d+52,8);st32(0xadeae0+320*8,0xffffffffu);st16(0xadeae0+320*8+16,0);st64(0xadeae0+320*8+32,0);
  st32(0x500004,0x500100);st32(0x50000c,0x500200);st32(0x500010,0x500300);
  st16(0x500100,0);st16(0x500106,128);st16(0x500108,128);st8(0x500200,1);st32(0x500300,0x500400);
  st16(0x50040c,64);st16(0x50040e,96);st16(0x500418,4096);st16(0x50041a,4096);
@@ -86,7 +86,6 @@ void target_observe(Cpu &c,bp::Seam seam){
  if(seam==bp::Seam::body_enter){bridge.body_enter(ram(),{0x1d573c,c.r[5].w[0],c.r[29].w[0]});return;}
  if(seam==bp::Seam::body_renderer){bridge.body_enter(ram(),{0x1db800,c.r[5].w[0],c.r[29].w[0]});return;}
  if(seam==bp::Seam::body_drawn){
-  if(poison_body_packet){st32(c.r[12].w[0]+44,0);st32(c.r[16].w[0],0);}
   if(bridge.body_draw(ram(),{c.r[29].w[0],c.r[20].w[0],c.r[19].w[0]}))++body_captures;
   return;
  }
@@ -111,13 +110,14 @@ void target_evaluate(unsigned pad=0){
 int main(int argc,char**argv){try{
  check(argc==2,"ELF");std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
  check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
+ screen_source::submit.store(+[](Cpu&,const screen_source::Draw &){return true;});
  bp::set_hooks({target_observe,target_pressed,nullptr,nullptr,nullptr,nullptr,
-                [](const Cpu &body){bridge.body_projected(ram(),body);}});
+                [](const Cpu &body){bridge.body_projected(ram(),body);},primitive_drawn});
  // Reuse prior Attack producer and ORIGINAL consumer, then actual target list,
  // body projection, original target setter, operand, and target command commit.
  fixture();draw();click_pending=true;accept();check(ld16(A+598)==0,"Attack original consumer");
  Cpu c{};c.budget=1000000;c.r[4].w[0]=A;c.r[29].w[0]=SP;c.r[31].w[0]=0x77777770;attack_native(c,0,0);check(native_stage==6,"Attack native target request");
- target_fixture();poison_body_packet=true;render_target();poison_body_packet=false;target_click=true;target_evaluate();
+ target_fixture();render_target();target_click=true;target_evaluate();
  check(ld16(T)==1&&ld16(T+2)==0&&ld16(T+104)==1&&ld16(T+88)==202,"original target confirm committed clicked enemy, not old201");
  call_target(c,committed_iterator,T,0x500500);check(c.r[2].w[0]==E2&&ld32(0x500500)==1,"original execution target iterator consumes exact committed enemy");
  // Execute the original normal-Attack dispatch and consumer until its native
@@ -126,7 +126,7 @@ int main(int argc,char**argv){try{
  try{call_target(c,execute_attack,B);}catch(const AttackReceipt&){receipt=true;}
  check(receipt&&ld16(A+600)==99&&ld16(A+604)==0&&ld16(T+88)==202,
        "original normal Attack consumer receipt (resource99, actor77, target202)");
- target_fixture();poison_body_packet=true;render_target(E2,true,0x620000,true);poison_body_packet=false;
+ target_fixture();render_target(E2,true,0x620000,true);
  target_click=true;target_evaluate();
  check(ld16(T+88)==202&&ld16(T+104)==1,"native two-corner hit drives the original selector without packet evidence");
  target_fixture();render_target();target_evaluate(0x2000);check(ld16(T+88)==201,"native keyboard/controller retains its own target");
@@ -160,23 +160,10 @@ int main(int argc,char**argv){try{
  c={};c.budget=1000;focus_target(c,action);
  check(bridge.pressed_read(ram(),live,{0x1e2710,T,SP-64,0x1d14fc},env,0)==0,"foreign target selector caller refused");
  target_fixture();render_target();render_target(E2,false);
- // The real original actor/sprite producer supports EE scratchpad packets too.
- // RAM-only admission must not lose an otherwise certified target surface.
+ // The retired queue address cannot influence source geometry or picking.
  target_fixture();render_target(E2,true,kScratchpadBase+0x100);
- target_fixture();render_target(E2,true,kScratchpadBase+kScratchpadSize-176);
- target_fixture();render_target(E2,true,kRamSize-176);
- for(unsigned n:{112u,176u}){
-  check(bp::sprite_packet_memory(ram(),{g_spr,kScratchpadSize},kRamSize-n,n).data()==g_ram+kRamSize-n,"exact RAM end admitted");
-  check(bp::sprite_packet_memory(ram(),{g_spr,kScratchpadSize},kScratchpadBase+kScratchpadSize-n,n).data()==g_spr+kScratchpadSize-n,"exact SPR end admitted");
-  check(bp::sprite_packet_memory(ram(),{g_spr,kScratchpadSize},kScratchpadBase+kScratchpadSize-n+1,n).empty(),"SPR crossing refused");
-  check(bp::sprite_packet_memory(ram(),{g_spr,kScratchpadSize},kRamSize-n+1,n).empty(),"RAM crossing refused");
-  check(bp::sprite_packet_memory(ram(),{},kScratchpadBase,n).empty(),"missing SPR refused");
-  check(bp::sprite_packet_memory(ram(),{g_spr,n-1},kScratchpadBase,n).empty(),"short SPR refused");
-  for(unsigned p:{0u,0x1f800000u,0x80000000u,0xfffffff0u})
-   check(bp::sprite_packet_memory(ram(),{g_spr,kScratchpadSize},p,n).empty(),"unknown/zero/wrapping domain refused");
- }
- check(bp::sprite_packet_memory(ram(),{g_spr,kScratchpadSize},0x620000,128).empty(),"unknown packet shape refused");
- std::cout<<"original Attack -> native body geometry -> native target setter/confirm/commit -> original normal-Attack command receipt PASS; RAM/SPR producer and packet boundaries PASS\n";return 0;
+ target_fixture();render_target(E2,true,0xfffffff0);
+ std::cout<<"original Attack -> native body geometry -> native target setter/confirm/commit -> original normal-Attack command receipt PASS; source geometry independent of retired output storage PASS\n";return 0;
  }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
 '''
 
@@ -189,6 +176,7 @@ def build_source():
     values = {n.targets[0].id: n.value for n in method.body if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)}
     source = {n: ins.transform_unit(n, (G/n).read_text()) for n in ins.UNIT_SHA256}
     u7,u6e,ub,u34 = [source[n] for n in ['unit_0007.cpp','unit_006E.cpp','unit_000B.cpp','unit_0034.cpp']]
+    u4=f.native_writer(G,ELF,'unit_0004.cpp')
     u37 = (G/'unit_0037.cpp').read_text(); u0f = (G/'unit_000F.cpp').read_text()
     assert hashlib.sha256(u37.encode()).hexdigest() == 'c38d595c157d2da945a30fccd6aa1144b95d3313b3d2f19e318032c1be9e837d'
     assert hashlib.sha256(u0f.encode()).hexdigest() == '1906c1a609a5072574c26a225e2b30d93f13a4026809f4ebe65bd25c52229e85'
@@ -199,6 +187,7 @@ def build_source():
     assert count == 1
     bodies = eval(compile(ast.Expression(values['bodies']), '<command bodies>', 'eval'), {}, locals())
     headers = ast.literal_eval(values['headers'])
+    headers = headers.replace('if(e!=92&&e!=175&&e!=205&&e!=209&&e!=108)', 'if(e!=92&&e!=175&&e!=205&&e!=209&&e!=108&&e!=231&&e!=249&&e!=227&&e!=225)')
     headers = re.sub(r'void unit_0038\([^\n]+\n', '', headers)
     headers = headers.replace('if(e==337){', 'if(e==433){iterate(c,0,d);return;}if(e==425){actor_index(c,0,d);return;}if(e==429){actor_lookup(c,0,d);return;}if(e==337){')
     headers = headers.replace('void unit_0034(Cpu &c,unsigned e,unsigned d)', 'void unit_0034(Cpu &c,unsigned e,unsigned d)')
@@ -225,8 +214,6 @@ void unit_000A(Cpu &c,unsigned e,unsigned){
  if(e!=54)throw std::runtime_error("unselected projection dependency");
  at1_scene_lists::project_actor(c,at1_scene_lists::ActorProjectionEntry::begin);
 }
-void unit_0003(Cpu &c,unsigned e,unsigned){if(e!=231&&e!=92&&e!=209&&e!=249&&e!=175&&e!=227&&e!=225)throw std::runtime_error("unselected GS state boundary");c.pc=c.r[31].w[0];}
-void unit_0001(Cpu&,unsigned,unsigned){throw std::runtime_error("unexpected packet flush");}
 void unit_003B(Cpu&,unsigned,unsigned){throw std::runtime_error("unselected attachment");}
 void unit_001F(Cpu&,unsigned,unsigned){throw std::runtime_error("unsupported alternate body renderer");}
 void unit_0081(Cpu &c,unsigned e,unsigned){if(e==100){set32(c.r[2],0);c.pc=c.r[31].w[0];return;}throw std::runtime_error("unselected texture override");}
@@ -237,9 +224,12 @@ void unit_00B5(Cpu&,unsigned,unsigned){throw std::runtime_error("unselected coun
 void unit_003C(Cpu &c,unsigned e,unsigned d){if(e==501){attack_consumer(c,0,d);return;}if(e==506){attack_receipt(c,0,d);return;}throw std::runtime_error("unselected attack consumer");}
 '''
     # Existing unit0039 sound/counter boundary is sufficient until execution fixtures extend it.
-    u38=source['unit_0038.cpp']; ua=source['unit_000A.cpp']; u35=source['unit_0035.cpp']; u36=source['unit_0036.cpp']
+    u38=source['unit_0038.cpp']; u35=source['unit_0035.cpp']; u36=source['unit_0036.cpp']
+    import instrument_screen_primitive_units as primitive
+    ua=primitive.instrument_unit('unit_000A.cpp',source['unit_000A.cpp'],ELF.read_bytes())
     u9=(G/'unit_0009.cpp').read_text()
     assert hashlib.sha256(u9.encode()).hexdigest() == '558487100037d16ad62720edff311d2019a7a3d303c5327199f9893178f27818'
+    u9=primitive.instrument_unit('unit_0009.cpp',u9,ELF.read_bytes())
     def join_units(body):
         # Exact cross-unit tail entries are replaced by intra-slice gotos. Every
         # unselected tail and missing label traps, including omitted fallthroughs.
@@ -287,7 +277,7 @@ class TargetTests(unittest.TestCase):
         cxx=os.environ.get('CXX') or shutil.which('clang++')
         if not cxx:self.skipTest('existing Clang unavailable')
         source=out/'target-private.cpp';source.write_text(build_source());binary=out/'target-private'
-        for cmd in [[cxx,'-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-unused-parameter',
+        for cmd in [[cxx,'-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-unused-parameter','-Wno-misleading-indentation','-Wno-attributes',
                      '-I'+str(P/'native'),'-I'+str(RUNTIME/'runtime/include'),'-I'+str(RUNTIME/'engine/include'),P/'native/at1_battle_pointer.cpp',source,'-o',binary],
                     [binary,ELF]]:
             result=subprocess.run(list(map(str,cmd)),capture_output=True,text=True,timeout=120)

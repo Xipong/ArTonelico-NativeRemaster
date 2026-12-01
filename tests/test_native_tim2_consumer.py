@@ -79,7 +79,7 @@ def run_consumer(exe,*args):
 def test_source_index_keeps_exact_content_and_latched_palette(tmp_path):
     import shlex
     runtime = ROOT / 'upstream/runtime/runtime'
-    gpu = runtime / 'src/gs/gpu'
+    gpu = runtime / 'src/render/gpu'
     exe = tmp_path / 'native-tim2-source-index'
     compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or 'c++')
     subprocess.run([*compiler, '-std=c++20', '-O1', '-I'+str(gpu),

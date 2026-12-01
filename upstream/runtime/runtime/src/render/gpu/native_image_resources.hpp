@@ -1,0 +1,274 @@
+#pragma once
+
+// Source-owned images and immutable palette values. The transfer adapter
+// resolves placement and aliases before publishing these resources: neither
+// their identity nor their samples depend on an address in graphics memory.
+#include <algorithm>
+#include <array>
+#include <bitset>
+#include <compare>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <functional>
+#include <limits>
+#include <map>
+#include <memory>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace ps2::renderer::gpu::hw::native_image {
+
+struct SourceKey {
+    std::uint64_t object{};
+    std::uint32_t part{}, bank{};
+    auto operator<=>(const SourceKey &) const = default;
+};
+
+struct Upload {
+    std::uint32_t width{}, height{}, format{};
+    bool operator==(const Upload &) const = default;
+};
+struct SavedImage {
+    SourceKey source;
+    Upload layout;
+    std::vector<std::uint8_t> pixels;
+};
+
+// Sample values are linear, row-major and unexpanded. An indexed image owns
+// indices independently of the palette selected by any particular material.
+// IDs identify a source lifetime; revisions identify immutable contents.
+struct Image {
+    std::uint64_t id{}, revision{};
+    std::uint32_t width{}, height{}, format{};
+    std::vector<std::uint32_t> samples;
+    // Canonical source bytes belong to this immutable revision, not to an
+    // address-placement shadow. Padding and unused nibbles are excluded.
+    std::vector<std::uint8_t> source_bytes{};
+};
+
+struct Palette {
+    std::uint64_t id{}, revision{};
+    std::array<std::uint32_t, 512> entries{};
+    std::bitset<512> valid;
+};
+
+// A patch is expressed in source-image coordinates. Linear rows also cover
+// CSM2 after its source origin has been resolved at the transfer boundary.
+enum class PaletteOrder { linear, csm1_4, csm1_8 };
+struct PalettePatch {
+    std::uint32_t first{}, count{}, source_x{}, source_y{};
+    PaletteOrder order{PaletteOrder::linear};
+};
+
+inline unsigned bits_per_sample(std::uint32_t format) noexcept {
+    switch (format) {
+    case 0x00: case 0x30: return 32;
+    case 0x01: case 0x31: return 24;
+    case 0x02: case 0x0a: case 0x32: case 0x3a: return 16;
+    case 0x13: case 0x1b: return 8;
+    case 0x14: case 0x24: case 0x2c: return 4;
+    default: return 0;
+    }
+}
+
+inline bool palette_format(std::uint32_t format) noexcept {
+    return format == 0 || format == 1 || format == 2 || format == 0x0a;
+}
+
+// A single ordered source owner publishes resources. Only the immutable
+// leases cross to render, interpolation and already recorded consumers.
+class Registry {
+    std::map<SourceKey, std::shared_ptr<const Image>> images_;
+    std::unordered_map<std::size_t, std::vector<std::weak_ptr<const Palette>>> palettes_;
+    std::uint64_t next_id_{1}, next_revision_{1};
+    unsigned palette_insertions_{};
+
+    static std::uint64_t take(std::uint64_t &next) {
+        if (!next) throw std::overflow_error("Native image identity exhausted");
+        return next++;
+    }
+    static bool payload_equal(const Image &image, Upload upload,
+                              std::span<const std::uint8_t> bytes, bool odd_nibble) {
+        if (image.width != upload.width || image.height != upload.height || image.format != upload.format ||
+            image.source_bytes.size() != bytes.size()) return false;
+        const auto whole = bytes.size() - unsigned(odd_nibble);
+        return (!whole || !std::memcmp(image.source_bytes.data(), bytes.data(), whole)) &&
+            (!odd_nibble || image.source_bytes.back() == (bytes.back() & 15u));
+    }
+    void prune_palettes() {
+        for (auto it = palettes_.begin(); it != palettes_.end();) {
+            std::erase_if(it->second, [](const auto &value) { return value.expired(); });
+            if (it->second.empty()) it = palettes_.erase(it);
+            else ++it;
+        }
+    }
+
+public:
+    Registry() = default;
+    Registry(const Registry &) = delete;
+    Registry &operator=(const Registry &) = delete;
+    std::shared_ptr<const Image> find(SourceKey key) const {
+        const auto found = images_.find(key);
+        return found == images_.end() ? nullptr : found->second;
+    }
+    void release(SourceKey key) { images_.erase(key); }
+    void release_object(std::uint64_t object) {
+        if(!object)images_.clear();
+        else std::erase_if(images_,[&](const auto &entry){return entry.first.object==object;});
+    }
+    template<class Predicate> void release_if(Predicate matches) {
+        std::erase_if(images_,[&](const auto &entry){return matches(entry.first);});
+    }
+    std::vector<SavedImage> snapshot() const {
+        std::vector<SavedImage> result;result.reserve(images_.size());
+        for(const auto &[key,image]:images_)
+            result.push_back({key,{image->width,image->height,image->format},image->source_bytes});
+        return result;
+    }
+    void restore(std::span<const SavedImage> saved) {
+        clear();
+        for(const auto &image:saved)
+            if(!upload(image.source,image.layout,image.pixels))
+                throw std::invalid_argument("invalid saved native image");
+    }
+    void clear() {
+        images_.clear(); palettes_.clear(); palette_insertions_ = 0;
+        // Retained consumers can outlive a reset; never reuse their IDs.
+    }
+
+    std::shared_ptr<const Image> upload(SourceKey key, Upload upload, std::span<const std::uint8_t> bytes) {
+        const auto bits = bits_per_sample(upload.format);
+        const auto count = std::uint64_t(upload.width) * upload.height;
+        const auto max_samples = std::vector<std::uint32_t>{}.max_size();
+        if (!bits || !count || count > max_samples) { release(key); return {}; }
+        // Divide before multiplying: even a rejected oversized descriptor
+        // must not wrap its byte requirement into a small accepted payload.
+        const auto meaningful = (count / 8u) * bits + ((count % 8u) * bits + 7u) / 8u;
+        if (meaningful > bytes.size()) { release(key); return {}; }
+        bytes = bytes.first(static_cast<std::size_t>(meaningful));
+        const bool odd_nibble = bits == 4 && (count & 1u);
+        const auto previous = images_.find(key);
+        if (previous != images_.end() && payload_equal(*previous->second, upload, bytes, odd_nibble))
+            return previous->second;
+
+        auto value = std::make_shared<Image>();
+        value->width = upload.width; value->height = upload.height; value->format = upload.format;
+        value->samples.resize(static_cast<std::size_t>(count));
+        for (std::size_t i = 0; i < value->samples.size(); ++i) {
+            if (bits == 4) {
+                value->samples[i] = (bytes[i / 2] >> ((i & 1u) * 4)) & 15u;
+            } else {
+                std::uint32_t sample = 0;
+                for (unsigned byte = 0; byte < bits / 8; ++byte)
+                    sample |= std::uint32_t(bytes[i * (bits / 8) + byte]) << (byte * 8);
+                value->samples[i] = sample;
+            }
+        }
+        value->source_bytes.assign(bytes.begin(), bytes.end());
+        if (odd_nibble) value->source_bytes.back() &= 15u;
+        value->id = previous == images_.end() ? take(next_id_) : previous->second->id;
+        value->revision = take(next_revision_);
+        images_.insert_or_assign(key, value);
+        return value;
+    }
+
+    std::shared_ptr<const Palette> intern_palette(const std::array<std::uint32_t, 512> &entries,
+                                                const std::bitset<512> &valid) {
+        // Undefined entries are not observable contents. A later partial
+        // patch carries their invalidity, never an arbitrary previous value.
+        auto canonical = entries;
+        std::size_t hash = std::hash<std::bitset<512>>{}(valid);
+        for (std::size_t i = 0; i < canonical.size(); ++i) {
+            if (!valid[i]) canonical[i] = 0;
+            hash ^= std::size_t(canonical[i]) + std::size_t(0x9e3779b9u) + (hash << 6) + (hash >> 2);
+        }
+        if (auto found = palettes_.find(hash); found != palettes_.end()) {
+            for (auto it = found->second.begin(); it != found->second.end();) {
+                if (auto value = it->lock()) {
+                    if (value->valid == valid && value->entries == canonical) return value;
+                    ++it;
+                } else it = found->second.erase(it);
+            }
+        }
+        // Bound dead interning entries even when an animated palette never
+        // repeats. Live immutable palettes remain owned by their consumers.
+        if (++palette_insertions_ == 64) { prune_palettes(); palette_insertions_ = 0; }
+        auto value = std::make_shared<Palette>();
+        value->entries = std::move(canonical); value->valid = valid;
+        value->id = take(next_id_); value->revision = take(next_revision_);
+        palettes_[hash].emplace_back(value);
+        return value;
+    }
+
+    std::shared_ptr<const Palette> load_palette(const std::shared_ptr<const Palette> &parent,
+                                              const Image &source, PalettePatch patch) {
+        const auto count = std::uint64_t(source.width) * source.height;
+        if (!palette_format(source.format) || !source.width || !source.height || count != source.samples.size() ||
+            patch.first >= 512 || !patch.count || patch.count > 512 ||
+            (patch.order == PaletteOrder::csm1_4 && patch.count != 16) ||
+            (patch.order == PaletteOrder::csm1_8 && patch.count != 256) ||
+            (patch.order != PaletteOrder::linear && patch.order != PaletteOrder::csm1_4 && patch.order != PaletteOrder::csm1_8))
+            return {};
+        std::array<std::uint32_t, 512> entries{};
+        std::bitset<512> valid;
+        if (parent) { entries = parent->entries; valid = parent->valid; }
+        for (unsigned k = 0; k < patch.count; ++k) {
+            std::uint64_t x = patch.source_x, y = patch.source_y;
+            if (patch.order == PaletteOrder::linear) x += k;
+            else if (patch.order == PaletteOrder::csm1_4) { x += k & 7u; y += k >> 3u; }
+            else {
+                const auto j = (k & ~0x18u) | ((k & 8u) << 1u) | ((k & 16u) >> 1u);
+                x += j & 15u; y += j >> 4u;
+            }
+            if (x >= source.width || y >= source.height) return {};
+            const auto destination = (patch.first + k) & 511u;
+            entries[destination] = source.samples[static_cast<std::size_t>(y * source.width + x)];
+            valid.set(destination);
+        }
+        return intern_palette(entries, valid);
+    }
+};
+
+// Return the exact, fully covered top-left image extent. Texture wrapping,
+// mip selection, aliases and placement have already been resolved by the
+// material owner. TEXA uses its original register layout, not packed TA0/TA1.
+inline std::optional<std::vector<std::uint32_t>> decode(const Image &image, const Palette *palette,
+        std::uint64_t texa, bool aem, std::uint32_t width, std::uint32_t height,
+        std::uint32_t palette_storage_format = 0, std::uint32_t palette_first = 0) {
+    if (!width || !height || width > image.width || height > image.height || !bits_per_sample(image.format) ||
+        std::uint64_t(image.width) * image.height != image.samples.size()) return {};
+    const auto psm = image.format;
+    const bool four = psm == 0x14 || psm == 0x24 || psm == 0x2c;
+    const bool indexed = four || psm == 0x13 || psm == 0x1b;
+    if (indexed && (!palette || !palette_format(palette_storage_format) ||
+                    palette_first > 512u - (four ? 16u : 256u))) return {};
+    const auto alpha0 = std::uint32_t(texa) & 255u;
+    const auto alpha1 = std::uint32_t(texa >> 32) & 255u;
+    const auto expand16 = [&](std::uint32_t value) {
+        const auto alpha = (value & 0x8000u) ? alpha1 : aem && !(value & 0x7fffu) ? 0u : alpha0;
+        return ((value & 31u) << 3u) | (((value >> 5u) & 31u) << 11u) |
+            (((value >> 10u) & 31u) << 19u) | (alpha << 24u);
+    };
+    std::vector<std::uint32_t> result(std::size_t(width) * height);
+    for (unsigned y = 0; y < height; ++y) for (unsigned x = 0; x < width; ++x) {
+        auto value = image.samples[std::size_t(y) * image.width + x];
+        if (indexed) {
+            const auto entry = palette_first + (value & (four ? 15u : 255u));
+            if (!palette->valid[entry]) return {};
+            value = palette->entries[entry];
+            if (palette_storage_format == 2 || palette_storage_format == 0x0a) value = expand16(value);
+        } else if (psm == 1 || psm == 0x31) {
+            value &= 0xffffffu;
+            value |= (aem && !value ? 0u : alpha0) << 24u;
+        } else if (psm == 2 || psm == 0x0a || psm == 0x32 || psm == 0x3a) value = expand16(value);
+        result[std::size_t(y) * width + x] = value;
+    }
+    return result;
+}
+
+} // namespace ps2::renderer::gpu::hw::native_image

@@ -8,14 +8,18 @@ from ui_native_ownership import assert_exported_native_sources
 
 ROOT = Path(__file__).resolve().parents[2]
 
-def test_unbound_caption_calls_preserve_original_fallback():
+def test_unbound_caption_calls_preserve_native_source():
     source = r'''
 #include "at1_texture_labels.hpp"
 #include <cstring>
 #include <iostream>
 #include <vector>
 namespace ps2 { unsigned char g_ram[kRamSize]{}; unsigned char g_spr[kScratchpadSize]{};
-bool g_watch_on=false;unsigned g_watch_base=0,g_watch_end=0; }
+bool g_watch_on=false;unsigned g_watch_base=0,g_watch_end=0;
+std::uint16_t slow_ld16(std::uint32_t){std::abort();}
+std::uint32_t slow_ld32(std::uint32_t){std::abort();}
+std::uint64_t slow_ld64(std::uint32_t){std::abort();}
+}
 unsigned submits=0;
 bool submit(const at1::native_ui::Canvas&){++submits;return true;}
 int main(){
@@ -23,12 +27,13 @@ int main(){
  at1::native_ui::install(submit,nullptr);Binding binding{};Cpu c{};
  std::fill_n(reinterpret_cast<unsigned char*>(&c),sizeof c,0xff);std::memset(g_ram,0xa5,kRamSize);
  const Cpu saved=c;std::vector<unsigned char> before(g_ram,g_ram+kRamSize);
- for(unsigned pc:{0x118b58u,0x116690u,0u})for(int budget:{-1,0,100000}){
+ for(int budget:{-1,0,100000}){
   c=saved;c.budget=budget;const Cpu original=c;
-  if(draw(c,binding,pc)!=0 || std::memcmp(&c,&original,sizeof c) ||
+  screen_source::Draw draw;draw.count=2;
+  if(draw_source(c,binding,draw) || draw.canvas || std::memcmp(&c,&original,sizeof c) ||
      std::memcmp(g_ram,before.data(),kRamSize) || submits)return 1;
  }
- std::cout<<"PASS 9 unbound caption calls: original fallback, zero submit/CPU/RAM changes\n";
+ std::cout<<"PASS unbound caption calls: source retained, zero submit/CPU/RAM changes\n";
 }
 '''
     source = '#include "ps2/memory.hpp"\n' + source

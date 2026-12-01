@@ -57,7 +57,7 @@ struct Cell { char32_t scalar; unsigned x, advance; };
 // advance, outline palette and baseline are never inferred or changed.
 inline bool reconstruct_coverage(native_ui::Canvas &canvas) {
     if (!native_ui::valid(canvas) || canvas.raster_scale != 1 ||
-        canvas.glyph_mode || canvas.sprite_state || canvas.textured_state ||
+        canvas.glyph_mode || canvas.source_paint ||
         canvas.width > 160 || canvas.height > 40) return false;
     for (auto p : canvas.rgba) if ((p >> 24) > 128) return false;
     const int width = int(canvas.width), height = int(canvas.height);
@@ -97,7 +97,7 @@ inline bool reconstruct_coverage(native_ui::Canvas &canvas) {
 // this reconstructs matching diagonal runs and leaves isolated stems alone.
 inline bool reconstruct_original(native_ui::Canvas &canvas) {
     if (!native_ui::valid(canvas) || canvas.raster_scale != 1 ||
-        canvas.glyph_mode || canvas.sprite_state || canvas.textured_state ||
+        canvas.glyph_mode || canvas.source_paint ||
         canvas.width > 160 || canvas.height > 40) return false;
     auto conservative=canvas;
     if (!reconstruct_coverage(conservative)) return false;

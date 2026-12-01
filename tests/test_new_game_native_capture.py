@@ -52,7 +52,7 @@ def test_retail_aot_native_surface_capture(raw_dir, tmp_path):
     assert menu.sha(all_units['008F'].encode()) == '52d759c7dbeb77d99a95ad003109abb681addca819c889e8a5f6b2cea12a9c53'
     assert menu.sha(all_units['0024'].encode()) == 'c7acfe2f57b3e97e305aac15b1fa7e17bd2880e81c068264f8cdbcdda51aa5d7'
     assert menu.sha(all_units['006F'].encode()) == '5e76b8bcfd347ef916f0d7d109cac5f134508285d05dc43959caa5068d33d58e'
-    elf = (ROOT / 'game-data/boot.elf').read_bytes()
+    elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf')).read_bytes()
     assert menu.sha(elf) == menu.ELF_SHA256
     assert int.from_bytes(elf[0xa63f64-0xff000:0xa63f68-0xff000], 'little') == 0x33e594
 

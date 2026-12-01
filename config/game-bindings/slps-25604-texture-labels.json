@@ -42,12 +42,6 @@
       "sha256": "0467e4e7cafb6ce1869054f6aca2958661026d358da8d1615734c0606e07e952"
     },
     {
-      "name": "packet_flush",
-      "begin": "0010694c",
-      "size": 192,
-      "sha256": "5b815340e28a08c19911a54ca1764f09dd744fe34bf678959354ab10ff4b37fe"
-    },
-    {
       "name": "kind1_center",
       "begin": "00116690",
       "size": 64,
@@ -147,7 +141,7 @@
       "unit": "0005",
       "begin": "00116588",
       "end": "00116690",
-      "sha256": "e465051133e8140ad6bfba650c03f7fc84356243f82090f3323852b7ac295494"
+      "sha256": "c56cb6f5905a266890b5eae7345d4c83ba6dbcf70de6f84e2f234eff62fabfa3"
     },
     {
       "name": "sprite_wrapper",
@@ -161,14 +155,7 @@
       "unit": "0005",
       "begin": "001147e8",
       "end": "00114a28",
-      "sha256": "1df2930d27dea03904d84656ae2de88a3a51adc32f9f6ccece6c31406ef61e4d"
-    },
-    {
-      "name": "packet_flush",
-      "unit": "0001",
-      "begin": "0010694c",
-      "end": "00106a0c",
-      "sha256": "05ed51bdc2c573ae2f01b4d99d0262984b61fde7269e15463cc82df4512761be"
+      "sha256": "a5692f1b0b809a0dd764889fb0e979dc41e356ff51f6926f4d03c2d531fd7912"
     },
     {
       "name": "kind1_center",

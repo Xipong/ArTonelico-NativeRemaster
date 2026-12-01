@@ -106,7 +106,7 @@ inline void record(unsigned WriterCounts::*counter) noexcept {
     const auto owner_bytes=p.route==Route::plain ? 0u : p.route==Route::layered ? 1376u :
         p.route==Route::mode5 ? 3248u : 1456u;
     if ((!synchronous() && !resume_dispatch) || p.cpu!=&c || !sp || (sp&15) || std::uint64_t(sp)+child_bytes+128+owner_bytes!=p.root_sp ||
-        p.layout!=gs::authored_scene::layout.load(std::memory_order_acquire)) return false;
+        p.layout!=renderer::authored_scene::layout.load(std::memory_order_acquire)) return false;
     const auto wrap=sp+child_bytes, owner=wrap+128;
     const auto continuation_pc=saved_at(wrap,104);
     if (p.route==Route::plain) return middle && continuation_pc==p.return_pc &&
@@ -154,7 +154,7 @@ inline void after_dispatch(const Cpu &c,int guest,bool handler) noexcept {
 // resumed calls. It may never replace a live receipt with a nested one.
 [[nodiscard]] inline bool can_begin(const Cpu &c, Author author=Author::wave) noexcept {
     auto &p=detail::continuation;
-    if (p.cpu && p.layout!=gs::authored_scene::layout.load(std::memory_order_acquire)) p={};
+    if (p.cpu && p.layout!=renderer::authored_scene::layout.load(std::memory_order_acquire)) p={};
     const auto caller=detail::saved(c,8);
     return !p.cpu && (caller==0x1db8e8 || caller==0x130448) && detail::eligible_route(c,author)!=detail::Route::none;
 }
@@ -179,7 +179,7 @@ public:
         detail::writers={};
         if (detail::synchronous() && retain_across_yield && can_begin(c,author)) {
             detail::continuation={&c,c.r[29].w[0],c.r[16].w[0],detail::saved(c,8),
-                gs::authored_scene::layout.load(std::memory_order_acquire),std::exchange(detail::admitted_guest,-1)};
+                renderer::authored_scene::layout.load(std::memory_order_acquire),std::exchange(detail::admitted_guest,-1)};
             detail::continuation.frame=std::exchange(detail::admitted_frame,0);
             detail::continuation.route=detail::armed;
             detail::continuation.return_pc=c.r[31].w[0];
@@ -191,41 +191,15 @@ public:
     Scoped &operator=(const Scoped &)=delete;
 };
 
-// The effect clear's first tag configures the original scratch allocation.
-// Retain that material setup and its real flush, then let the native surface
-// attachment perform the clear. No geometry tag or XYZ assembler state is made.
-inline constexpr std::uint64_t clear_phase=0x53434c5200000000ull;
-[[nodiscard]] inline bool clear_active(const Cpu &c) noexcept {
-    const auto sp=c.r[29].w[0];
-    return sp && !(sp&15) && sp<=kRamSize-96 &&
-        ld64(sp+48)==(clear_phase|c.r[17].w[0]);
-}
+// These predicates describe an already submitted authored graph. Its private
+// attachments never enter the global source surface table.
 [[nodiscard]] inline bool clear_owned(const Cpu &c) noexcept {
-    const auto caller=detail::saved(c,88);
-    return (caller==0x17ad00 || caller==0x179b38) && detail::resuming(c,96,caller==0x179b38);
+    const auto caller=c.r[31].w[0];
+    return (caller==0x17ad00 || caller==0x179b38) && detail::resuming(c,0,caller==0x179b38);
 }
-[[nodiscard]] inline bool clear_finish(Cpu &c,unsigned depth) {
-    const auto retire=at1_geometry::world_material.load(std::memory_order_acquire);
-    const auto sp=c.r[29].w[0],writer=c.r[17].w[0];
-    if(!clear_active(c)) {
-        if(!retire || !clear_owned(c))return false;
-        const auto start=c.r[16].w[0];
-        if(!writer || writer>kRamSize-52 || !start)throw std::runtime_error("Resident clear source allocation is invalid");
-        st64(start+16,(ld64(start+16)&~std::uint64_t{511})|((c.r[18].d[0]>>5)&511));
-        st32(writer,ld32(writer)+128); // first source tag only
-        st64(sp+48,clear_phase|writer);
-        set32(c.r[4],writer);set32(c.r[31],0x17b2c8);c.pc=0x10694c;
-        if(depth<kMaxDepth)dispatch(c,0,depth+1);
-        if(c.pc!=0x17b2c8)return true;
-    }
-    scene_source::MaterialTail tail;
-    tail.mask=scene_source::material_prim|scene_source::material_rgbaq|scene_source::material_test;
-    tail.prim=6;tail.rgbaq=std::uint64_t{0x3f800000}<<32;tail.test=0x30000;
-    if(!retire || !retire(c,writer,tail))throw std::runtime_error("Resident clear material retirement failed");
-    st64(sp+48,0);
-    c.r[16].d[0]=ld64(sp+64);c.r[17].d[0]=ld64(sp+72);c.r[18].d[0]=ld64(sp+80);c.r[31].d[0]=ld64(sp+88);
-    set32(c.r[29],sp+96);c.pc=c.r[31].w[0];detail::record(&detail::WriterCounts::clears);
-    return true;
+[[nodiscard]] inline bool restore_owned(const Cpu &c) noexcept {
+    const auto caller=c.r[31].w[0];
+    return (caller==0x17ad98 || caller==0x179bcc) && detail::resuming(c,0,caller==0x179bcc);
 }
 
 // The admitted HSE leaf retains only resource callbacks and material state.
@@ -265,40 +239,21 @@ inline void hse_complete(Cpu &c) {
     const auto descriptor=std::uint64_t{0xadeae0}+std::uint64_t{320}*image;
     if(image>32767 || descriptor>kRamSize-320u)
         throw std::runtime_error("Resident HSE material descriptor is invalid");
-    const auto flags=ld32(part+20),square=ld32(part+8)>>28;
-    const auto width=square ? square*8 : ld16(part+12),height=square ? square*8 : ld16(part+14);
     const auto angle=(int(ld16(part+16))+static_cast<std::int16_t>(ld16(actor+132)))%4096;
     const bool rotated=angle!=0 && angle!=4095;
-    const auto actor_flags=ld32(actor+148);
-    const bool flip_x=bool(flags&1)!=(!rotated && bool(actor_flags&2));
-    const bool flip_y=bool(flags&2)!=(!rotated && bool(actor_flags&4));
-    const auto endpoint=[](unsigned first,unsigned extent,bool flip) {
-        return flip ? (first ? first*16-1 : 0) : ((first+extent)*16+unsigned(first+extent<256));
-    };
-    const auto u=endpoint(ld16(part),width,flip_x),v=endpoint(ld16(part+2),height,flip_y);
-    scene_source::MaterialTail tail;
-    tail.mask=scene_source::material_prim|scene_source::material_tex0|scene_source::material_rgbaq|scene_source::material_uv;
-    tail.prim=static_cast<unsigned>((ld64(rotated ? 0xa76df8 : 0xa76df0)>>47)&0x7ffu);
-    tail.tex0=ld64(static_cast<unsigned>(descriptor+32));
-    tail.image_source={descriptor,0,0};
-    tail.palette_source=at1_texture_manager::palette_source(static_cast<unsigned>(descriptor),tail.tex0);
-    const auto alpha=(unsigned(ld8(actor+119))*(128-((flags&1023)>>3)))/128;
-    tail.rgbaq=(ld32(actor+116)&0xffffffu)|(alpha<<24)|(std::uint64_t{0x3f800000}<<32);
-    tail.uv=(u&0x3fffu)|(std::uint64_t(v&0x3fffu)<<16);
-    const auto retire=at1_geometry::world_material.load(std::memory_order_acquire);
-    if(!retire || !retire(c,c.r[16].w[0],tail))throw std::runtime_error("Resident HSE material retirement failed");
+    const auto context_index=unsigned((ld64(rotated ? 0xa76df8 : 0xa76df0)>>56)&1u);
+    scene_source::WorldMaterial material;
+    auto &policy=material.values.contexts[context_index];
+    policy.fields=scene_source::WorldMaterialContext::texture;
+    policy.texture_mask=scene_source::material_texture_fields;
+    policy.texture_value=ld64(static_cast<unsigned>(descriptor+32))&policy.texture_mask;
+    policy.replaces_image=true;
+    material.image_source=at1_texture_manager::image_source(static_cast<unsigned>(descriptor));
+    material.palette_source=at1_texture_manager::palette_source(static_cast<unsigned>(descriptor),policy.texture_value);
+    const auto publish=at1_geometry::world_material.load(std::memory_order_acquire);
+    if(!publish || !publish(c,c.r[16].w[0],material))throw std::runtime_error("Resident hse material publication failed");
     st32(c.r[29].w[0]+44,0);
     detail::record(&detail::WriterCounts::hse_tags);
-}
-[[nodiscard]] inline bool hse_flush(Cpu &c,unsigned depth) {
-    if(!hse_active(c))throw std::runtime_error("Resident HSE flush lost its source phase");
-    const auto writer=c.r[16].w[0];
-    if(ld32(writer)!=ld32(writer+4)) {
-        c.r[4].d[0]=c.r[16].d[0];set32(c.r[31],0x126784u);c.pc=0x10694cu;
-        if(depth<kMaxDepth)dispatch(c,0,depth+1);
-        if(c.pc!=0x126784u)return false;
-    }
-    hse_complete(c);return true;
 }
 
 // Direct HSE shares the same persistent unit mesh, with a raw world camera.
@@ -340,46 +295,26 @@ inline void projected_hse_complete(Cpu &c) {
     const auto descriptor=std::uint64_t{0xadeae0}+std::uint64_t{320}*image;
     if(image>32767 || descriptor>kRamSize-320u || context>kRamSize-1160)
         throw std::runtime_error("Resident projected HSE material descriptor is invalid");
-    const auto flags=ld32(part+20),square=ld32(part+8)>>28;
-    const auto width=square ? square*8 : ld16(part+12),height=square ? square*8 : ld16(part+14);
     const auto angle=(int(ld16(part+16))+static_cast<std::int16_t>(ld16(actor+132)))%4096;
     const bool rotated=angle!=0 && angle!=4095;
-    const auto actor_flags=ld32(actor+148);
-    const bool flip_x=bool(flags&1)!=(!rotated && bool(actor_flags&2));
-    const bool flip_y=bool(flags&2)!=(!rotated && bool(actor_flags&4));
-    const auto u=(ld16(part)+(flip_x ? 256 : width))*16u;
-    const auto v=(ld16(part+2)+(flip_y ? 256 : height))*16u;
-    scene_source::MaterialTail tail;
-    tail.mask=scene_source::material_prim|scene_source::material_tex0|scene_source::material_rgbaq|scene_source::material_uv;
-    tail.prim=static_cast<unsigned>((ld64(!rotated && ld32(context+1156) ? 0xa76e28 : 0xa76e30)>>47)&0x7ffu);
-    tail.tex0=ld64(static_cast<unsigned>(descriptor+32));
-    tail.image_source={descriptor,0,0};
-    tail.palette_source=at1_texture_manager::palette_source(static_cast<unsigned>(descriptor),tail.tex0);
-    const auto alpha=(unsigned(ld8(actor+119))*(128-((flags&1023)>>3)))/128;
-    tail.rgbaq=(ld32(actor+116)&0xffffffu)|(alpha<<24)|(std::uint64_t{0x3f800000}<<32);
-    tail.uv=(u&0x3fffu)|(std::uint64_t(v&0x3fffu)<<16);
-    const auto retire=at1_geometry::world_material.load(std::memory_order_acquire);
-    if(!retire || !retire(c,c.r[16].w[0],tail))throw std::runtime_error("Resident projected HSE material retirement failed");
+    const auto context_index=unsigned((ld64(!rotated && ld32(context+1156) ? 0xa76e28 : 0xa76e30)>>56)&1u);
+    scene_source::WorldMaterial material;
+    auto &policy=material.values.contexts[context_index];
+    policy.fields=scene_source::WorldMaterialContext::texture;
+    policy.texture_mask=scene_source::material_texture_fields;
+    policy.texture_value=ld64(static_cast<unsigned>(descriptor+32))&policy.texture_mask;
+    policy.replaces_image=true;
+    material.image_source=at1_texture_manager::image_source(static_cast<unsigned>(descriptor));
+    material.palette_source=at1_texture_manager::palette_source(static_cast<unsigned>(descriptor),policy.texture_value);
+    const auto publish=at1_geometry::world_material.load(std::memory_order_acquire);
+    if(!publish || !publish(c,c.r[16].w[0],material))throw std::runtime_error("Resident projected_hse material publication failed");
     st64(c.r[29].w[0]+216,0);
     set32(c.r[14],ld32(c.r[29].w[0]+208));
     detail::record(&detail::WriterCounts::hse_tags);
 }
-[[nodiscard]] inline bool projected_hse_flush(Cpu &c,unsigned depth) {
-    if(!projected_hse_active(c))throw std::runtime_error("Resident projected HSE flush lost its source phase");
-    const auto writer=c.r[16].w[0];
-    if(ld32(writer)!=ld32(writer+4)) {
-        c.r[4].d[0]=c.r[16].d[0];set32(c.r[31],0x127efcu);c.pc=0x10694cu;
-        if(depth<kMaxDepth)dispatch(c,0,depth+1);
-        if(c.pc!=0x127efcu)return false;
-    }
-    projected_hse_complete(c);return true;
-}
 
-// The four surface leaves contain only corner/sine/projector and packet
-// work. Their callers still execute all resource, texture, blend and scene
-// state callbacks. A source-owned continuation retires the final material
-// after those callbacks without entering any geometry writer.
-inline constexpr std::uint64_t surface_phase=0x5355524600000000ull;
+// The four source leaves can be elided only when the complete authored
+// graph has already rendered them. Other routes use native surface geometry.
 [[nodiscard]] inline bool surface_owned(const Cpu &c,unsigned kind) noexcept {
     const auto route=detail::synchronous() ? detail::armed : detail::continuation.route;
     const auto caller=c.r[31].w[0];
@@ -391,53 +326,6 @@ inline constexpr std::uint64_t surface_phase=0x5355524600000000ull;
         if(route!=detail::Route::vertical && route!=detail::Route::mode5)return false;
     } else if(route!=detail::Route::horizontal)return false;
     return (caller==middle || caller==outer) && detail::resuming(c,0,caller==middle);
-}
-[[nodiscard]] inline bool surface(Cpu &c,unsigned kind,unsigned depth) {
-    const auto retire=at1_geometry::world_material.load(std::memory_order_acquire);
-    auto sp=c.r[29].w[0];
-    const auto pc=kind==0 ? 0x17b454u : kind==1 ? 0x17b6ccu : kind==2 ? 0x17bb2cu : 0x17bf44u;
-    const bool resumed=sp && !(sp&15) && sp<=kRamSize-64 && ld64(sp+32)==(surface_phase|pc);
-    if(!resumed) {
-        if(!retire || !surface_owned(c,kind))return false;
-        const auto actor=c.r[5].w[0],writer=ld32(0xd01850);
-        if(!actor || actor>kRamSize-160 || !(ld32(actor+148)&32) || !writer || writer>kRamSize-52 || sp<64 || sp>kRamSize)
-            throw std::runtime_error("Resident surface source allocation is invalid");
-        std::uint32_t u=4104,v=4104,count=1;
-        if(kind>=2) {
-            std::uint32_t fcr{};
-            const auto scale=ld32(actor+(kind==2 ? 140 : 144));
-            const auto width=fp::cvt_w_s(fp::ee::mul(fcr,fp::cvt_s_w(256),scale));
-            const auto n=std::bit_cast<std::int32_t>(width);
-            count=n>0 ? static_cast<unsigned>(n)*(ld8(c.r[28].w[0]-26615)==1 ? 2u : 1u) : 0;
-            if(count>8192)throw std::runtime_error("Resident wave strip interval changed after publication");
-            if(count) {
-                const auto terminal=(count-1)*256/count*16+24;
-                if(kind==2)u=terminal;else v=terminal;
-            }
-        }
-        bool rotated=false;
-        if(kind==1)rotated=std::bit_cast<std::int32_t>(c.r[7].w[0]+360u)%360!=0;
-        const auto prim=static_cast<unsigned>((ld64(rotated ? 0x992a60 : 0x992a50)>>47)&0x7ffu);
-        const auto return_pc=c.r[31].d[0],tex0=c.r[6].d[0];
-        sp-=64;set32(c.r[29],sp);
-        st64(sp,return_pc);st32(sp+8,writer);st32(sp+12,prim);st64(sp+16,tex0);
-        st64(sp+24,std::uint64_t{ld32(actor+116)}|(std::uint64_t{0x3f800000}<<32));
-        st64(sp+32,surface_phase|pc);st64(sp+40,(u&0x3fffu)|(std::uint64_t{v&0x3fffu}<<16));
-        st32(sp+48,count);
-        if(ld32(writer)!=ld32(writer+4)) {
-            set32(c.r[4],writer);set32(c.r[31],pc);c.pc=0x10694cu;
-            if(depth<kMaxDepth)dispatch(c,0,depth+1);
-            if(c.pc!=pc)return true;
-        }
-    }
-    scene_source::MaterialTail tail;
-    tail.mask=scene_source::material_prim|scene_source::material_tex0|scene_source::material_rgbaq|scene_source::material_uv;
-    tail.prim=ld32(sp+12);tail.tex0=ld64(sp+16);tail.rgbaq=ld64(sp+24);tail.uv=ld64(sp+40);
-    if(ld32(sp+48) && (!retire || !retire(c,ld32(sp+8),tail)))
-        throw std::runtime_error("Resident surface material retirement failed");
-    c.pc=static_cast<std::uint32_t>(ld64(sp));c.r[31].d[0]=ld64(sp);st64(sp+32,0);set32(c.r[29],sp+64);
-    detail::record(&detail::WriterCounts::surface_instances);
-    return true;
 }
 
 } // namespace ps2::at1_effect_graph_cut

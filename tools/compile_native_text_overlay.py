@@ -23,13 +23,12 @@ RUSSIAN = ''.join(chr(i) for i in range(0x410, 0x450)) + 'Ёё'
 MAGIC = b'AT1RU02\0'
 V3_MAGIC = b'AT1RU03\0'
 V4_MAGIC = b'AT1RU04\0'
-V1_MAGIC = b'AT1RU01\0'
 # Source table 0x58ddb0, ELF-bound; native helper compares the NEXT two bytes.
 KINSOKU = {bytes.fromhex(x) for x in ('8141','8142','8166','8168','816a','816c','816e','8170','8172','8174','8176','8178','817a','8148','8149')}
 SAFE_CONTROLS = (b'CR', b'CLBK', b'CLRE', b'CLGR', b'CLBL', b'CLNR', b'CLR1', b'CLG1', b'CLP1')
 ASCII_SPECIAL = {' ': '\u3000', '\"': '”', "'": '’', '-': '―', '–': '―', '—': '―', '«': '“', '»': '”', '„': '“'}
-# Additive V2 glyph domain, previously rejected by every V2 loader. Never put
-# single-byte text into the native command parser or replace original glyphs.
+# Native glyph domain. Never put single-byte text into the source command
+# parser or replace original glyph identities.
 VIRTUAL_ASCII = {chr(0x20+i): chr(0xe000+i).encode('cp932', errors='strict') for i in range(95)}
 assert all(len(pair) == 2 and pair.decode('cp932', errors='strict') == chr(0xe000+i)
            for i, pair in enumerate(VIRTUAL_ASCII.values()))
@@ -102,7 +101,7 @@ def story_control(raw, offset=0, version=2):
     CS30 is NOT SC30: classifier 132fec returns ordinary/-1 twice, consumed2
     each time. Admit only this exact inherited run; never general ASCII text.
     """
-    if version not in (1, 2, 3) or not 0 <= offset < len(raw):
+    if version not in (2, 3) or not 0 <= offset < len(raw):
         raise ValueError('unsupported geometry/control before native measurement')
     for token in SAFE_CONTROLS:
         if raw.startswith(token, offset):
@@ -128,7 +127,7 @@ def layout(raw, columns, version=2, *, d=352, scale_x=100):
     next kinsoku pair; CR advances even when trailing. V3 adds only the verified
     story controls. Actual runtime D/scale/extent must still be rechecked.
     """
-    if (version not in (1, 2, 3) or not 1 <= columns <= 255
+    if (version not in (2, 3) or not 1 <= columns <= 255
             or not 1 <= d <= 65535 or not 1 <= scale_x <= 65535
             or not raw or raw[-1] != 0 or b'\0' in raw[:-1]):
         raise ValueError('native layout/NUL contract')
@@ -205,9 +204,9 @@ def exact_keys(obj, keys, label):
         raise ValueError('invalid schema: ' + label)
 
 
-def lower(source_segments, target_segments, font_pairs, version=2, *, virtual_ascii=True, western_ellipsis=True,
+def lower(source_segments, target_segments, font_pairs, version=2, *, western_ellipsis=True,
           choice_source=b''):
-    if version not in (1, 2, 3):
+    if version not in (2, 3):
         raise ValueError('package version')
     validate_virtual_font_domain(font_pairs)
     literal = choice_literal(choice_source) if version == 3 else b''
@@ -215,14 +214,11 @@ def lower(source_segments, target_segments, font_pairs, version=2, *, virtual_as
     # Do not move a protected control boundary relative to typed text segments.
     if [s['kind'] for s in cleaned] != [s['kind'] for s in source_segments]:
         raise ValueError('protected segment boundary changed')
-    source_chars = {c for s in source_segments if s['kind'] == 'text' for c in s['text']}
     parts = []
     for seg in cleaned:
         if seg['kind'] == 'opaque_ascii':
             raw = bytes.fromhex(seg['hex'])
             if literal and raw == literal:
-                if not virtual_ascii:
-                    raise ValueError('protected choice literal requires virtual glyphs')
                 parts.append(choice_literal_wire(literal))
                 continue
             # Preserve only the observed protected inline Hymmnos spans; do
@@ -232,22 +228,19 @@ def lower(source_segments, target_segments, font_pairs, version=2, *, virtual_as
             parts.append(raw)
         else:
             for ch in seg['text']:
-                if version >= 2 and ch == '\u2028':
+                if ch == '\u2028':
                     parts.append(b'CR')
                     continue
-                if version >= 2 and virtual_ascii and ch in VIRTUAL_PUNCTUATION and (ch != '…' or western_ellipsis):
+                if ch in VIRTUAL_PUNCTUATION and (ch != '…' or western_ellipsis):
                     parts.append(VIRTUAL_PUNCTUATION[ch])
                     continue
-                if version >= 2 and virtual_ascii and ch in VIRTUAL_ASCII:
+                if ch in VIRTUAL_ASCII:
                     parts.append(VIRTUAL_ASCII[ch])
                     continue
                 # Reserved PUA is a wire code, not supported authored Unicode.
                 if 0xe000 <= ord(ch) < 0xe000+97:
                     raise ValueError('reserved virtual ASCII scalar in authored text')
-                if version >= 2:
-                    ch = ASCII_SPECIAL.get(ch, chr(ord(ch)+0xfee0) if not virtual_ascii and 32 <= ord(ch) <= 126 else ch)
-                if version == 1 and ch not in RUSSIAN and ch not in source_chars:
-                    raise ValueError('unsupported Unicode scalar: U+%04X' % ord(ch))
+                ch = ASCII_SPECIAL.get(ch, ch)
                 pair = ch.encode('cp932', errors='strict')
                 if len(pair) != 2 or pair.decode('cp932', errors='strict') != ch:
                     raise ValueError('not a strict roundtrip two-byte CP932 scalar')
@@ -255,8 +248,7 @@ def lower(source_segments, target_segments, font_pairs, version=2, *, virtual_as
                     raise ValueError('source character absent from bound main FontList')
                 parts.append(pair)
     raw = b''.join(parts) + b'\0'
-    if version >= 2:
-        layout(raw, 13, version)  # narrowest standard slot; actual T+30 rechecked before publication
+    layout(raw, 13, version)  # narrowest standard slot; actual T+30 rechecked before publication
     choice_edit_bounds(raw, literal)
     return raw
 
@@ -270,8 +262,8 @@ def font_pairs(elf):
     return pairs
 
 
-def compile_package(source, catalog, overlay, version=2, *, virtual_ascii=True, events=None):
-    if version not in (1, 2, 3, 4):
+def compile_package(source, catalog, overlay, version=2, *, events=None):
+    if version not in (2, 3, 4):
         raise ValueError("package version")
     compact = version == 4
     if source.binding != BINDING or catalog.get('binding') != BINDING:
@@ -295,9 +287,9 @@ def compile_package(source, catalog, overlay, version=2, *, virtual_ascii=True, 
             raise ValueError('no translated rows for requested event(s): ' + ', '.join(sorted(missing)))
     if compact and len(targets) > MAX_V4_TARGETS:
         raise ValueError(f'V4 packages admit up to {MAX_V4_TARGETS} targets')
-    if not compact and len(targets) > (1 if version == 1 else 4096):
-        raise ValueError('V1 admits one dialogue; V2/V3 packages admit up to 4096 targets')
-    out = bytearray((V1_MAGIC, MAGIC, V3_MAGIC, V4_MAGIC)[version - 1])
+    if not compact and len(targets) > 4096:
+        raise ValueError('V2/V3 packages admit up to 4096 targets')
+    out = bytearray((MAGIC, V3_MAGIC, V4_MAGIC)[version - 2])
     for k in ('elf_sha256', 'rpk_sha256', 'index_sha256'):
         out += bytes.fromhex(BINDING[k])
     count_offset = len(out)
@@ -325,7 +317,7 @@ def compile_package(source, catalog, overlay, version=2, *, virtual_ascii=True, 
             ordinal = int(m[3]); expected_kind = 'dialogue'
             if ordinal > 0x7fffffff: raise ValueError('dialogue ordinal bound')
         else:
-            if version < 3: raise ValueError('V1/V2 dialogue packages do not admit choices; choices require package V3')
+            if version < 3: raise ValueError('V2 dialogue packages do not admit choices; choices require package V3')
             group, option = int(m[4]), int(m[5])
             if group >= 20 or option >= 9: raise ValueError('native choice group/option bound')
             ordinal = 0x80000000 | (group << 16) | option
@@ -374,11 +366,9 @@ def compile_package(source, catalog, overlay, version=2, *, virtual_ascii=True, 
             if pairs is None:
                 pairs = font_pairs(source.executable.read_bytes())
             target_raw = lower(row['segments'], target['segments'], pairs, min(version, 3),
-                               virtual_ascii=virtual_ascii, choice_source=choice_source)
+                               choice_source=choice_source)
         except (ValueError, UnicodeError) as exc:
             raise ValueError(key + ': ' + str(exc)) from exc
-        if version == 1 and len(target_raw) > len(record.raw):
-            raise ValueError('expanded target refused: %d > %d' % (len(target_raw), len(record.raw)))
         if len(target_raw) > 4096:
             raise ValueError('target length bound exceeded')
         source_hash = bytes.fromhex(resources.digest(record.raw))
@@ -410,9 +400,8 @@ def compile_package(source, catalog, overlay, version=2, *, virtual_ascii=True, 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--version', type=int, choices=(1, 2, 3, 4), default=2,
-                   help='V1 archival; V2 dialogue; V3 adds choices; V4 adds a shared source EVD table')
-    p.add_argument('--legacy-fullwidth-ascii', action='store_true', help='V2 compatibility output for older loaders; default uses collision-free private ASCII glyphs')
+    p.add_argument('--version', type=int, choices=(2, 3, 4), default=2,
+                   help='V2 dialogue; V3 adds choices; V4 adds a shared source EVD table')
     sources = p.add_mutually_exclusive_group(required=True)
     sources.add_argument('--source', type=Path, help='Read-only extracted disc root')
     sources.add_argument('--installed-game-data', type=Path,
@@ -429,7 +418,7 @@ def main():
     source = (resources.InstalledSource(a.installed_game_data) if a.installed_game_data
               else resources.Source(a.source))
     blob = compile_package(source, load_json(a.catalog), load_json(a.overlay), a.version,
-                           virtual_ascii=not a.legacy_fullwidth_ascii, events=a.event)
+                           events=a.event)
     a.output.parent.mkdir(parents=True, exist_ok=True)
     with a.output.open('xb') as f:
         f.write(blob)

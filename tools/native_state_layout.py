@@ -1,7 +1,7 @@
 """Machine-state layout preflight and isolated QA copies, NOT native load validation.
 
 Source contract: runtime/src/system.cpp::machine_state, ps2/state.hpp and
-ps2/cpu.hpp; v12+ prefix: native/at1_native_resources.cpp::Session::state.
+ps2/cpu.hpp; native resource prefix: native/at1_native_resources.cpp::Session::state.
 The pinned nine-font metadata below comes from the exact kBlobSha256 package.
 No tag search, unknown-version fallback, package IO, or source-state mutation.
 The native reader still owns package readiness and all later subsystem checks.
@@ -13,7 +13,7 @@ from pathlib import Path
 import struct
 from typing import BinaryIO, NamedTuple
 
-CURRENT_STATE_VERSION = 20
+CURRENT_STATE_VERSION = 25
 RAM_SIZE = 32 * 1024 * 1024
 SCRATCHPAD_SIZE = 16384
 CPU_SIZE = 1456
@@ -103,10 +103,9 @@ def read_layout(stream: BinaryIO) -> Layout:
     if header[:8] != b'PS2STATE':
         raise ValueError('not production PS2STATE')
     version = struct.unpack_from('<I', header, 8)[0]
-    # Archived versions are inspectable through this metadata reader only.
-    if not 11 <= version <= CURRENT_STATE_VERSION:
-        raise ValueError(f'checkpoint metadata requires a version from 11 to {CURRENT_STATE_VERSION}')
-    active, pending = _resource_prefix(stream) if version >= 12 else (False, 0)
+    if version != CURRENT_STATE_VERSION:
+        raise ValueError(f'checkpoint requires native state version {CURRENT_STATE_VERSION}')
+    active, pending = _resource_prefix(stream)
     if _exact(stream, 8) != b'ee\0\0\0\0\0\0':
         raise ValueError('production state section mismatch at ee')
     cpu_offset = stream.tell()
@@ -138,8 +137,6 @@ def prepare_qa_resume(state: Path, source_card: Path, run: Path, stop_frame: int
         raise ValueError('explicit distinct QA state and nonempty QA card required')
     with state.open('rb') as f:
         layout = read_layout(f)
-    if layout.version != CURRENT_STATE_VERSION:
-        raise ValueError(f'v{layout.version} is inspection-only; QA resume requires v{CURRENT_STATE_VERSION}')
     loaded_frame = layout.frame
     if stop_frame <= loaded_frame:
         raise ValueError('absolute --frames must exceed checkpoint frame')

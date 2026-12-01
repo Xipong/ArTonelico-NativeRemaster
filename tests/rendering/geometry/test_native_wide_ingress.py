@@ -3,15 +3,18 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
+from cpp_source import scope
 
 
 def test_side_geometry_survives_a_narrow_working_target(tmp_path):
     runtime = Path(__file__).resolve().parents[3] / "upstream/runtime/runtime"
-    draw = (runtime / "src/gs/gpu/hwdraw.cpp").read_text()
+    draw = (runtime / "src/render/gpu/hwdraw.cpp").read_text()
     chart = draw[draw.index("struct SceneOutput {"):draw.index("} scene_output;") + len("} scene_output;")]
     project = draw[draw.index("float scene_project_x("):draw.index("std::uint32_t scene_projected_edge(")]
     scissor = draw[draw.index("bool scene_full_x_scissor("):draw.index("// Feedback is a copy")]
-    admit = draw[draw.index("bool scene_unclipped_visible("):draw.index("static std::array<std::uint32_t,5> fringe_target_of(")]
+    admit = scope(draw,"bool scene_unclipped_visible(")
     source = tmp_path / "wide-ingress.cpp"
     source.write_text(r'''
 #include "at1_camera_projection.hpp"
@@ -23,7 +26,7 @@ def test_side_geometry_survives_a_narrow_working_target(tmp_path):
 #include <cstdint>
 #include <string_view>
 
-namespace ps2::gs::gpu::hw {
+namespace ps2::renderer::gpu::hw {
 namespace live {
 struct WorkingTarget {
     std::uint32_t width,height,logical_w,logical_h;
@@ -41,7 +44,7 @@ void witness() {
     scene_output={2560,1440,640,448,true,.75f};
     SC={2560,1440,640,448,true,.75f};
     std::uint32_t s[40]{}, triangle[28]{}, sprite[28]{};
-    s[2]=10; s[3]=1; s[10]=639u<<16; s[11]=447u<<16;
+    s[2]=640; s[3]=1; s[10]=639u<<16; s[11]=447u<<16;
     triangle[4]=bits(-96); triangle[6]=bits(-64); triangle[8]=bits(-96);
     triangle[5]=bits(42); triangle[7]=bits(45); triangle[9]=bits(70);
     sprite[1]=1; sprite[4]=bits(704); sprite[5]=bits(42);
@@ -78,9 +81,9 @@ void witness() {
     s[11]=72u | (447u<<16);
     rejected(sprite,"outside native aperture");
     s[11]=447u<<16;
-    s[2]=4;
+    s[2]=256;
     rejected(sprite,"target layout");
-    s[2]=10;
+    s[2]=640;
     s[3]=2;
     rejected(sprite,"target layout");
     s[3]=1;
@@ -92,7 +95,7 @@ void witness() {
     rejected(sprite,"no wide extent");
 }
 }
-int main() { ps2::gs::gpu::hw::witness(); }
+int main() { ps2::renderer::gpu::hw::witness(); }
 ''')
     binary = tmp_path / "wide-ingress"
     subprocess.run([

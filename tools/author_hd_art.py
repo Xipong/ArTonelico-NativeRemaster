@@ -244,7 +244,7 @@ def build(args):
 
     base = {"format": "at1-hd-art-v1", "source": provenance,
             "original_size": list(source.size), "key": key["lookup_name"],
-            "gs_source_size": [key["source_width"], key["source_height"]]}
+            "source_size": [key["source_width"], key["source_height"]]}
     if args.action == "export":
         output.mkdir()
         source.convert("RGB").save(output / "source-rgb.png")
@@ -300,7 +300,7 @@ def generate_witness(args):
     _, metadata = decode_tm2(data)
     psm = (int(metadata["tex0"], 16) >> 20) & 63
     runtime = PROJECT / "upstream/runtime/runtime"
-    gpu = runtime / "src/gs/gpu"
+    gpu = runtime / "src/render/gpu"
     helper = PROJECT / "tools/texture_localization_variants_cpu.cpp"
     flags = ["-std=c++20", "-O1", "-DPS2_GPU", "-ffp-contract=off", "-pthread",
              "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",

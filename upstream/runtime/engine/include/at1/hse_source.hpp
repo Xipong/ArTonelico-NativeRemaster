@@ -8,6 +8,11 @@
 
 namespace at1::hse_source {
 
+// Authored per-part fade, shared by every native HSE draw.
+constexpr std::uint8_t part_alpha(std::uint8_t alpha,std::uint32_t part_flags) noexcept {
+    return static_cast<std::uint8_t>(unsigned(alpha)*(128-((part_flags&1023)>>3))/128);
+}
+
 // Source coordinates, before actor scale, camera projection and render setup.
 // Keep the exact asset byte origin for each part. Image IDs come from the
 // original actor slot table, not the animation ordinal or a VRAM address.

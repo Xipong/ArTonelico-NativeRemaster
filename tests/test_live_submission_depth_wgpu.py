@@ -18,7 +18,7 @@ def test_live_submission_depths(tmp_path):
     tests = Path(__file__).resolve().parent
     root = tests.parent
     runtime = Path(os.environ.get('AT1_RUNTIME_ROOT', root / 'upstream/runtime'))
-    source = (runtime / 'runtime/src/gs/gpu/gpu.cpp').read_text()
+    source = (runtime / 'runtime/src/render/gpu/gpu.cpp').read_text()
     policy = scope(source, 'struct LiveSubmissions {')
     (tmp_path / 'live_submission_policy.hpp').write_text(policy + ' g_live_submissions;\n')
     runtime_dir = tmp_path / 'runtime'

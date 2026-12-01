@@ -1,5 +1,5 @@
-// Execute the shipping HUD adapter, exact GS state gate, address tables and
-// material Consumer. Flush retirement and Canvas submission are controlled;
+// Execute the shipping HUD adapter, exact state gate and immutable material
+// Consumer. Flush retirement and Canvas submission are controlled;
 // this is not a WGPU raster, presentation or live-game visual test.
 #include "gpu.hpp"
 #include "at1_hud_bridge.hpp"
@@ -22,9 +22,9 @@
 #include <string>
 #include <vector>
 
-namespace ps2::gs {
+namespace ps2::renderer {
 State g_state{}; // Deliberately different from the State passed to each draw.
-#include "hud_gs_tables.inc"
+#include "hud_source_materials.inc"
 }
 namespace boundary {
 bool accepting=true, invalidate_on_flush=false;
@@ -34,17 +34,15 @@ at1::window_ui::Canvas accepted;
 // The CPU replay leaves it null and controls only admission/failure results.
 bool (*native_submit)(const at1::window_ui::Canvas &)=nullptr;
 }
-namespace ps2::gs::gpu {
+namespace ps2::renderer::gpu {
 namespace {
-std::vector<std::uint32_t> g_swizzle;
-#include "hud_address_helpers.inc"
-at1::hd::Consumer g_hd(hd_locate),g_battle_probe(hd_locate);
+at1::hd::Consumer g_hd,g_battle_probe;
 namespace battle=at1::battle_materials;
 namespace battle_numbers=at1::battle_numbers;
 Mode g_mode=Mode::primary;
 void *g_device=reinterpret_cast<void *>(1),*g_surface=reinterpret_cast<void *>(2);
 bool g_pc_scene=true;
-std::uint32_t g_clut_slot=1;
+
 bool source_material_trace(){return false;}
 bool battle_material_trace(){return false;}
 std::uint64_t frame_count(){return 1;}
@@ -53,8 +51,7 @@ std::uint64_t frame_count(){return 1;}
 void flush_all() {
     ++boundary::flushes;
     if(boundary::invalidate_on_flush) {
-        g_hd.invalidate(0,4u<<20);
-        g_battle_probe.invalidate(0,4u<<20);
+        g_native_images.release_object(ps2::at1_tim2_transfer::kNativeSourceBit|1u);
         boundary::invalidate_on_flush=false;
     }
 }
@@ -72,11 +69,11 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **) {
 }
 
 namespace fixture {
-using namespace ps2::gs;
-using namespace ps2::gs::gpu;
+using namespace ps2::renderer;
+using namespace ps2::renderer::gpu;
 namespace ui=at1::window_ui;
 namespace coordinates=at1::ui_coordinates;
-namespace provenance=at1::hud_packets;
+namespace provenance=at1::hud_source;
 namespace battle=at1::battle_materials;
 using Pair=provenance::Pair;
 using Pixels=std::vector<std::uint32_t>;
@@ -125,9 +122,10 @@ std::uint64_t tex0(unsigned psm=PSMCT32,unsigned tw=3,unsigned th=2,unsigned bp=
         (std::uint64_t(tw)<<26)|(std::uint64_t(th)<<30)|(1ull<<34)|(std::uint64_t(cbp)<<37);
 }
 State state(bool textured=true) {
-    State s{};s.prim=textured?0x156:0x46;s.prmodecont=1;s.colclamp=1;s.texa=0x8000000080ull;
+    State s{};s.prim=textured?0x156:0x46;s.colclamp=1;s.texa=0x8000000080ull;
     auto &c=s.ctx[0];c.tex0=tex0();c.xyoffset=1728*16ull|(1824*16ull<<32);
     c.frame=(10ull<<16)|(1ull<<24);c.alpha=0x44;c.zbuf=1ull<<32;c.scissor=scissor();
+    c.native_color=1;c.native_depth=2;c.native_width=640;c.native_height=448;
     return s;
 }
 void reset() {
@@ -135,28 +133,30 @@ void reset() {
     boundary::accepted={};boundary::accepting=true;boundary::invalidate_on_flush=false;
     boundary::submits=boundary::flushes=boundary::fallbacks=boundary::source_captions=0;
     g_mode=Mode::primary;g_device=reinterpret_cast<void *>(1);g_surface=reinterpret_cast<void *>(2);g_pc_scene=true;
-    g_clut_slot=1;
     battle::active=false;battle::battle_resource_served=false;
     std::atomic_store(&battle::materials,std::shared_ptr<const battle::Materials>{});
     std::atomic_store(&battle::sources,std::shared_ptr<const at1::resources::SourceCatalog>{});
     g_battle_probe.bind_sources(nullptr);g_battle_probe.reset();
-    g_hd.configure("");g_hd.bind_sources(nullptr);g_hd.enable_original_tracking(true);g_hd.reset();
-    g_native_images.clear();g_image_placements.clear();g_image_bindings.clear();
-    g_palette_views.clear();g_image_palette.reset();
+    g_hd.configure("");g_hd.bind_sources(nullptr);g_hd.reset();
+    g_native_images.clear();g_image_bindings.clear();
+    g_palette_views.clear();
     provenance::enabled=true;provenance::epoch=7;ui::publish_display(display);
-    ps2::gs::g_state={};ps2::gs::g_state.ctx[0].scissor=scissor(0,0,1,1);
+    ps2::renderer::g_state={};ps2::renderer::g_state.ctx[0].scissor=scissor(0,0,1,1);
 }
 unsigned bits(unsigned psm) {
     return psm==PSMT8?8:psm==PSMT4?4:psm==PSMCT24?24:psm==PSMCT16?16:32;
 }
-void upload(at1::hd::Consumer &consumer,unsigned psm,unsigned bp,unsigned bw,unsigned width,const Pixels &pixels,
-            unsigned x=0,unsigned y=0) {
+constexpr auto image_object=ps2::at1_tim2_transfer::kNativeSourceBit|1u;
+ps2::scene_source::PaletteSource palette_source;
+void publish(unsigned psm,unsigned width,const Pixels &pixels,bool palette=false) {
     const unsigned bpp=bits(psm);
     Bytes bytes((pixels.size()*bpp+7)/8);
     for(std::size_t i=0;i<pixels.size();++i)for(unsigned bit=0;bit<bpp;++bit)
         bytes[(i*bpp+bit)/8]|=std::uint8_t(((pixels[i]>>bit)&1u)<<((i*bpp+bit)%8));
-    const std::uint32_t record[11]={bp,bw,psm,x,y,width,0,unsigned(pixels.size()),0,0,bpp};
-    consumer.upload(record,bytes);
+    check(bool(g_native_images.upload({image_object,palette?1u:0u,0},
+        {palette?unsigned(pixels.size()):width,palette?1u:unsigned(pixels.size()/width),psm},bytes)),"source image publication failed");
+    if(palette)palette_source={{image_object,1,0},0,unsigned(pixels.size()),0,0,
+        ps2::scene_source::PaletteSource::Order::linear};
 }
 Pixels source_pixels() {
     Pixels pixels(32);
@@ -164,9 +164,15 @@ Pixels source_pixels() {
         pixels[y*8+x]=((x==0?0u:x==7?64u:128u)<<24)|(y<<16)|(x<<8)|(x+16*y);
     return pixels;
 }
-void upload_original(const Pixels &pixels=source_pixels()) {upload(g_hd,PSMCT32,256,1,8,pixels);}
+void upload_original(const Pixels &pixels=source_pixels()) {publish(PSMCT32,8,pixels);}
 bool draw(const State &s,const std::array<Vertex,2> &v,const Pair &p) {
-    provenance::Scope owner(&p);
+    auto owned=p;
+    if((s.prim&16u) && !owned.first.texture && g_native_images.find({image_object,0,0})) {
+        const auto format=unsigned(s.ctx[0].tex0>>20)&63;
+        const bool indexed=format==PSMT8 || format==PSMT8H || format==PSMT4 || format==PSMT4HL || format==PSMT4HH;
+        owned.first.texture=owned.second.texture={s.ctx[0].tex0,{image_object,0,0},indexed?palette_source:ps2::scene_source::PaletteSource{}};
+    }
+    provenance::Scope owner(&owned);
     const bool result=draw_original_hud(s,v.data(),int(v.size()));
     if(!result)++boundary::fallbacks;
     return result;
@@ -200,8 +206,8 @@ void original_material() {
     const auto retained=boundary::accepted;
     upload_original(Pixels(32,0x80112233));g_hd.reset();
     check(retained.images[0].pixels==image.pixels,"accepted image aliases texture shadow");
-    check(!draw(s,v,p),"state reset reused unknown material");
-    check(boundary::accepted.images.size()==1,"failed material removed accepted layer");
+    check(draw(s,v,p) && last().pixels[0]==0xff112233,"native publication/reset lost current image");
+    check(retained.images.size()==1,"later publication changed retained layer count");
 
     begin("source TCC TFX material semantics");reset();upload_original(Pixels(32,0x40603020));
     auto tinted=vertices(p,.5,.5,8.5,4.5,0x40408040);
@@ -276,9 +282,11 @@ void atomicity() {
     g_hud_builder.reset();check(g_hud_builder.pending().images.empty(),"builder reset retained frame");
     check(boundary::accepted.images.size()==1,"builder reset wrongly owns compositor lifecycle");
 
-    begin("queued GS writes invalidate before snapshot");reset();upload_original();boundary::invalidate_on_flush=true;
-    check(!draw(state(),v,p),"GPU-written source trusted stale upload bytes");
-    check(boundary::flushes==1 && boundary::submits==0,"snapshot preceded queued writer retirement");
+    begin("source retirement refuses a new use while retaining earlier window images");reset();upload_original();
+    check(draw(state(),v,p),"initial owned image refused");const auto retained=boundary::accepted;
+    g_native_images.release_object(image_object);
+    check(!draw(state(),v,p),"retired source provided a new material");
+    check(boundary::accepted.images.size()==retained.images.size() && last().pixels==retained.images.back().pixels,"retirement changed an already accepted layer");
 }
 void encounter_fallback() {
     begin("encounter preserves original raster on refusal");reset();
@@ -312,13 +320,13 @@ void gate_refusals() {
         auto changed=s;changed.prim=mode;refuses(changed,v,p,"unsupported primitive state admitted");
     }
     const std::vector<std::function<void(State &)>> changes={
-        [](State &a){a.prmodecont=0;},[](State &a){a.scanmsk=1;},[](State &a){a.pabe=1;},
+[](State &a){a.scanmsk=1;},[](State &a){a.pabe=1;},
         [](State &a){a.colclamp=0;},[](State &a){a.ctx[0].alpha=0;},[](State &a){a.ctx[0].fba=1;},
         [](State &a){a.ctx[0].test=0x4000;},[](State &a){a.ctx[0].test=1;},
         [](State &a){a.ctx[0].test=1|(2u<<1);},[](State &a){a.ctx[0].test=1u<<16;},
         [](State &a){a.ctx[0].test=(1u<<16)|(2u<<17);},[](State &a){a.ctx[0].zbuf=0;},
         [](State &a){a.ctx[0].frame|=1ull<<32;},[](State &a){a.ctx[0].frame=10ull<<16|2ull<<24;},
-        [](State &a){a.ctx[0].frame=0;},[](State &a){a.ctx[0].frame=511ull|10ull<<16;},
+        [](State &a){a.ctx[0].native_color=0;},[](State &a){a.ctx[0].native_width=0;},
         [](State &a){a.ctx[0].xyoffset^=1;},[](State &a){a.ctx[0].scissor=scissor(12,20,3,40);},
         [](State &a){a.ctx[0].scissor=scissor(0,0,10,10);},
         [](State &a){a.ctx[0].tex0|=2ull<<35;},[](State &a){a.ctx[0].tex1=4u|(2u<<6);},
@@ -373,7 +381,7 @@ void clipping() {
     begin("mirrored UV signed source slope");reset();upload_original();p=pair();
     check(draw(state(),vertices(p,7.5,3.5,-.5,-.5),p)==false,"negative fixed UV unexpectedly encoded");
     // A mirror inside a larger owned image stays within legal GS unsigned UV.
-    Pixels larger(64,0x80123456);upload(g_hd,PSMCT32,256,1,16,larger);s=state();s.ctx[0].tex0=tex0(PSMCT32,4,2);
+    Pixels larger(64,0x80123456);publish(PSMCT32,16,larger);s=state();s.ctx[0].tex0=tex0(PSMCT32,4,2);
     check(draw(s,vertices(p,11.5,.5,3.5,4.5),p),"legal mirrored source refused");
     check(last().source_uv==coordinates::RectD{8,0,0,4},"mirrored endpoints lost orientation");
 }
@@ -395,34 +403,25 @@ void modern_anchors() {
 }
 void atlas_region() {
     for(unsigned psm:{unsigned(PSMCT32),unsigned(PSMT8)}) {
-        begin("only the used original atlas region needs known source bytes");reset();
-        const auto p=pair(500,100,564,118,455,503);
-        const auto v=vertices(p,54.5,22.5,118.5,40.5);
+        begin("immutable atlas subregion retains its source origin");reset();
+        const auto p=pair(500,100,564,118,455,503);const auto v=vertices(p,54.5,22.5,118.5,40.5);
         auto s=state();s.ctx[0].tex0=tex0(psm,8,7);
-        Pixels values(64*18,0x80123456);
+        Pixels values(256*128,0x80123456);
         if(psm==PSMT8) {
-            for(unsigned i=0;i<values.size();++i)values[i]=i&1;
-            // The remaining254 entries are unknown. Palette load is real;
-            // the region only uses the two explicitly uploaded entries.
-            upload(g_hd,PSMCT32,1024,1,2,{0x80123456,0x40112233});
-            const std::uint32_t record[10]={0,1,1024,PSMCT32,0,0,1,1,0,0};
-            g_hd.palette_load(record);
+            for(unsigned y=0;y<128;++y)for(unsigned x=0;x<256;++x)values[y*256+x]=x&1;
+            Pixels palette(256,0);palette[0]=0x80123456;palette[1]=0x40112233;
+            publish(PSMCT32,16,palette,true);
         }
-        upload(g_hd,psm,256,4,64,values,54,22);
-        check(!g_hd.snapshot(hd_request(s,s.prim)),"fixture accidentally made the entire atlas known");
-        check(draw(s,v,p),"unknown unused atlas area blocked a valid original HUD slot");
+        publish(psm,256,values);check(draw(s,v,p),"complete native atlas refused");
         check(last().width==64 && last().height==18 && last().pixels[0]==0xff123456,
-              "regional material lost original source origin or texel");
-        if(psm==PSMT8)check(last().pixels[1]==0x80112233,"used latched CLUT entry changed");
-        const auto outside=hd_locate(psm,256,4,0,0);
-        g_hd.invalidate(std::uint64_t(outside.word)*4,std::uint64_t(outside.word+1)*4);
-        check(draw(s,v,p),"unused unknown source word revoked the owned region");
-        const auto count=boundary::accepted.images.size();
-        const auto inside=hd_locate(psm,256,4,55,23);
-        g_hd.invalidate(std::uint64_t(inside.word)*4,std::uint64_t(inside.word+1)*4);
-        check(!draw(s,v,p),"used unknown source texel reached the native layer");
-        check(boundary::accepted.images.size()==count && last().pixels[0]==0xff123456,
-              "failed region append mutated the earlier owned material");
+              "regional material lost source origin or texel");
+        if(psm==PSMT8)check(last().pixels[1]==0x80112233,"indexed region changed palette");
+        const auto retained=boundary::accepted;
+        values[23*256+55]=psm==PSMT8?0:0x80778899;publish(psm,256,values);
+        check(draw(s,v,p),"new atlas revision refused");
+        check(retained.images[0].pixels[65]!=(last().pixels[65]),"atlas revision failed to update only the new consumer");
+        g_native_images.release_object(image_object);const auto count=boundary::accepted.images.size();
+        check(!draw(s,v,p) && boundary::accepted.images.size()==count,"retired atlas changed accepted layers");
     }
 }
 
@@ -449,13 +448,8 @@ SourceSheet sheet() {
 void bind_sheet(const SourceSheet &source) {
     battle::active=true;battle::battle_resource_served=true;
     std::atomic_store(&battle::sources,std::shared_ptr<const at1::resources::SourceCatalog>(source.catalog));
-    hd_bind_sources();check(g_battle_probe.tracking(),"real source binding did not arm before upload");
-    Pixels storage(256);for(unsigned i=0;i<256;++i)storage[(i&~24u)|((i&8u)<<1)|((i&16u)>>1)]=source.palette[i];
-    const std::uint32_t record[10]={0,1,1024,PSMCT32,0,0,1,1,0,0};
-    for(auto *consumer:{&g_hd,&g_battle_probe}) {
-        upload(*consumer,PSMT8,256,4,256,source.indices);
-        upload(*consumer,PSMCT32,1024,1,16,storage);consumer->palette_load(record);
-    }
+    hd_bind_sources();
+    publish(PSMT8,256,source.indices);publish(PSMCT32,16,source.palette,true);
 }
 std::shared_ptr<battle::Materials> localized() {
     auto material=std::make_shared<battle::Materials>();auto &row=material->rows[battle::names];
@@ -467,7 +461,9 @@ void localized_material() {
     begin("authenticated translated battle material and latched CLUT");reset();const auto source=sheet();bind_sheet(source);
     auto s=state();s.ctx[0].tex0=source.texture;
     const auto p=pair(500,100,564,118,455,503);const auto v=vertices(p,54.5,22.5,118.5,40.5);
-    const auto proof=g_battle_probe.source_match(hd_request(s,s.prim));
+    std::uint32_t proof_setup[kSetupWords]{},proof_mip[kMipWords]{};make_setup(s,s.prim,proof_setup);make_mip(s,s.prim,proof_mip);
+    const auto owned=bind_native_image(proof_setup,proof_mip,{image_object,0,0},palette_source);
+    const auto proof=g_battle_probe.source_match_native(hd_request(s,s.prim),*owned);
     check(proof.status==at1::hd::SourceMatch::Status::unique_package_content && proof.asset &&
           battle::owns(battle::names,*proof.asset),"synthetic TIM2 has no exact production source match");
     const auto rows=localized();std::atomic_store(&battle::materials,std::shared_ptr<const battle::Materials>(rows));
@@ -487,16 +483,20 @@ void localized_material() {
     check(last().width==64 && last().height==18 && last().pixels[1]!=0x80665544,"same-size unowned source selected Russian caption");
     auto ambiguous=sheet();ambiguous.catalog->assets.push_back(ambiguous.catalog->assets.front());
     ambiguous.catalog->assets.back().asset_id="at1:duplicate";bind_sheet(ambiguous);
-    check(g_battle_probe.source_match(hd_request(s,s.prim)).status==at1::hd::SourceMatch::Status::ambiguous,"duplicate package did not invalidate unique proof");
+    std::uint32_t setup[kSetupWords]{},mip[kMipWords]{};make_setup(s,s.prim,setup);make_mip(s,s.prim,mip);
+    const auto texture=bind_native_image(setup,mip,{image_object,0,0},palette_source);
+    check(g_battle_probe.source_match_native(hd_request(s,s.prim),*texture).status==at1::hd::SourceMatch::Status::ambiguous,
+          "duplicate package retained unique proof");
     check(draw(s,v,p) && last().width==64,"ambiguous source selected localized slot");
 }
 at1::native_ui::Canvas dense(const Pair &p) {
     at1::native_ui::Canvas c;c.x=455;c.y=100;c.width=48;c.height=18;c.raster_scale=4;
     c.rgba=Pixels(c.width*c.height*16,0x40553311);c.rgba.front()=0x00112233;
-    c.textured_state=true;c.texture_tail.tex0=tex0(PSMT8,8,7);c.texture_tail.rgbaq=0x40808080;
-    c.texture_tail.xyz0=p.first.actual;c.texture_tail.xyz1=p.second.actual;
-    c.texture_tail.uv0=(54*16+8)|(std::uint64_t(22*16+8)<<16);
-    c.texture_tail.uv1=(118*16+8)|(std::uint64_t(40*16+8)<<16);
+    const auto xy=[](std::uint64_t value) {
+        return std::array{int(value&65535u)-1728*16,int((value>>16)&65535u)-1824*16};
+    };
+    const auto from=xy(p.first.actual),to=xy(p.second.actual);
+    c.source_paint=at1::native_ui::SourcePaint{from[0],from[1],to[0],to[1],unsigned(p.first.actual>>32),64};
     return c;
 }
 void dense_caption() {
@@ -516,7 +516,7 @@ void dense_caption() {
     near(last().source_uv->right,100,"caption clip stretched dense source right");
     near(last().source_uv->bottom,40,"caption clip stretched dense source bottom");
     const auto count=boundary::accepted.images.size();const char *why=nullptr;
-    c.texture_tail.xyz0++;check(!caption(s,c,p,&why) && why,"caption tail did not bind exact original owner");c=dense(p);
+    c.source_paint->x0++;check(!caption(s,c,p,&why) && why,"caption paint did not bind exact original owner");c=dense(p);
     c.rgba[3]=0xff112233;check(!caption(s,c,p,&why),"dense GS alpha overflow admitted");c=dense(p);
     c.rgba.pop_back();check(!caption(s,c,p,&why),"short dense material admitted");c=dense(p);
     auto coverage=std::make_shared<at1::native_ui::Ink>();
@@ -627,7 +627,7 @@ void offscreen_layout_consumers() {
               "offscreen owned rows could not be encoded as a normal nonempty layer");
         const auto count=boundary::accepted.images.size();
         c.rgba[3]=0xff112233;check(!caption(s,c,label),"invisible caption bypassed source alpha validation");
-        c=dense(label);c.texture_tail.xyz0++;
+        c=dense(label);c.source_paint->x0++;
         check(!caption(s,c,label),"invisible caption bypassed exact owner validation");
         upload_original(Pixels(32,0xff112233));
         check(!draw(s,vertices(p),p),"invisible artwork bypassed original texture alpha validation");
@@ -640,7 +640,6 @@ void offscreen_layout_consumers() {
 }
 int main(int argc,char **argv) {
     try {
-        ps2::gs::build_tables();ps2::gs::swizzle_tables(ps2::gs::gpu::g_swizzle);
         if(argc==2 && std::string_view(argv[1])=="edited-layout") {
             fixture::edited_layout_consumers();
             std::cout<<"NATIVE_HUD_EDITED_LAYOUT PASS checks="<<fixture::checks
@@ -657,8 +656,8 @@ int main(int argc,char **argv) {
         fixture::party_status_shared_owner();fixture::original_material();fixture::native_image_material();fixture::atomicity();fixture::encounter_fallback();fixture::gate_refusals();fixture::clipping();fixture::modern_anchors();fixture::atlas_region();
         fixture::localized_material();fixture::dense_caption();
         std::cout<<"NATIVE_HUD_GPU PASS checks="<<fixture::checks<<" scenarios="<<fixture::scenarios
-            <<" actual_adapter=1 real_consumer=1 gs_tables=1 controlled_flush=1 controlled_canvas_submit=1"
+            <<" actual_adapter=1 real_consumer=1 immutable_source=1 controlled_flush=1 controlled_canvas_submit=1"
             <<" gpu_raster=NOT_TESTED live_game=NOT_OBSERVED\n";
         return 0;
-    }catch(const std::exception &e){std::cerr<<"NATIVE_HUD_GPU FAIL "<<e.what()<<'\n';return 1;}
+    }catch(const std::exception &e){std::cerr<<"NATIVE_HUD_GPU FAIL "<<fixture::scenario<<": "<<e.what()<<'\n';return 1;}
 }

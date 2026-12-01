@@ -42,7 +42,7 @@ def test_contract_rejects_unknown_roles():
 @pytest.mark.parametrize('role,predecessor,changed_helper', [
     ('ui_text','battle_pointer','instrument_battle_pointer_units.py'),
     ('name_text','ui_text','instrument_ui_text_units.py'),
-    ('texture_label','audio','instrument_hse_dma_units.py'),
+    ('texture_label','audio','instrument_widescreen_units.py'),
 ])
 def test_actual_snapshot_apply_rejects_changed_sources_and_preserves_aot(tmp_path, role, predecessor, changed_helper):
     import os

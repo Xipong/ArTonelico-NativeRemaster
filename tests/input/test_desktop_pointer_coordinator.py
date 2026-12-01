@@ -109,32 +109,13 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path,d
     tree=ast.parse((ROOT/'tests/input/test_native_dialogue_pointer.py').read_text())
     method=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=='test_actual_transformed_native_and_host_contract')
     source=next(n.value.value for n in method.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='source' for t in n.targets))
-    source=source.replace('#include "at1_dialogue_pointer.hpp"','#include "at1_desktop_pointer.hpp"')
+    source=source.replace('#include "at1_dialogue_pointer.hpp"',
+        '#include "at1_desktop_pointer.hpp"\n#include "at1_backdrop_source.hpp"')
     # The prerequisite text transform is present in the pinned AOT. Text
     # replacement is an explicit fixture boundary, not the subject of this
     # coordinator test; allow only its one exercised draw-site observer.
     source=source.replace('using namespace ps2;', 'using namespace ps2;\nnamespace ps2::at1_text { bool observe(Cpu&,std::uint32_t pc){if(pc!=0x1401e0)throw std::runtime_error("unexpected text observer");return false;} }', 1)
-    # Shared GS leaves also carry title hooks. Run their real source guard:
-    # a menu is not the title owner. With no title lease, finish/end are idle.
     source+='''
-#include "at1_title_backdrop.hpp"
-#include "at1_new_game_transition.hpp" // real inline observers with no renderer attached
-namespace ps2::gs::at1_title_backdrop {
-bool arm(Cpu &c,std::uint32_t packet,bool transition,bool direct){
-    SourceCheck result;
-    from_source({PS2_RAM,kRamSize},c.r[29].w[0],packet,transition,direct,&result);
-    if(result!=SourceCheck::unrelated)throw std::runtime_error("pointer fixture reached the title owner");
-    return false;
-}
-bool finish(const Cpu&){return false;}
-void end(const Cpu&){}
-// No GPU queue is attached to this input fixture. Strip arming is inert at
-// the real renderer's admission boundary; the gallery packets still execute.
-void arm_strips(Cpu&,std::uint32_t){}
-void end_strips(const Cpu&,bool){}
-StripDmaScope::StripDmaScope(const Cpu&,unsigned,unsigned){}
-StripDmaScope::~StripDmaScope(){if(armed_)std::abort();}
-}
 namespace ps2 { void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error("unexpected vector MMIO");} }
 '''
     # Shared selector must execute the real transformed function, not the old
@@ -313,7 +294,26 @@ namespace ps2 { void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error(
     source=source.replace('void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){', 'void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){if(gallery_capture&&e==106&&c.r[31].w[0]==0x2d73b4){c.pc=c.r[31].w[0];return;}')
     source=source.replace('void unit_0071(Cpu&c,std::uint32_t e,std::uint32_t d){', 'void unit_0071(Cpu&c,std::uint32_t e,std::uint32_t d){if(gallery_capture&&e==213&&c.r[31].w[0]==0x2d73c0){c.pc=c.r[31].w[0];return;}')
     source=source.replace('void unit_0010(Cpu &c,std::uint32_t e,std::uint32_t d){', 'void unit_0010(Cpu &c,std::uint32_t e,std::uint32_t d){if(gallery_capture&&e==239&&c.r[31].w[0]==0x2d73cc){c.pc=c.r[31].w[0];return;}')
-    source+='void gallery_image(Cpu&,std::uint32_t,std::uint32_t);void gallery_image_wrapper(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_000D(Cpu&c,std::uint32_t e,std::uint32_t d){if(!gallery_capture)throw std::runtime_error("unexpected Gallery renderer");if(e==91){gallery_image_wrapper(c,0,d);return;}if(e==47){if(gallery_skip_image){c.pc=c.r[31].w[0];return;}gallery_image(c,0,d);return;}if(e==131){c.pc=c.r[31].w[0];return;}if(e==43){++gallery_image_packets;c.pc=c.r[31].w[0];return;}throw std::runtime_error("unselected Gallery image path");}\n'
+    # Resource loading and GPU upload are controlled endpoints. Execute the
+    # real native band author with a decoded source allocation and material.
+    source+='''
+void gallery_native_image() {
+    namespace backdrop=::at1::backdrop;
+    constexpr unsigned storage=0x1900000;
+    st32(0x58e058,storage);
+    std::memset(PS2_RAM+storage+backdrop::current_offset,0x27,backdrop::rgb_bytes);
+    std::memset(PS2_RAM+storage+backdrop::old_offset,0x63,backdrop::rgb_bytes);
+    st64(backdrop::descriptor+32,(1ull<<20)|(10ull<<26)|(5ull<<30));
+    at1_tim2_transfer::submit.store(+[](Cpu&,unsigned display,const at1_tim2_transfer::Upload &image) {
+        if(!gallery_capture || display!=backdrop::display || !image.valid() ||
+           image.source!=at1_tim2_transfer::SourceIdentity{backdrop::descriptor,0,0} ||
+           image.width!=1024 || image.height!=backdrop::band_height || image.format!=1)
+            throw std::runtime_error("unexpected Gallery native image publication");
+        return true;
+    });
+}
+'''
+    source+='void gallery_image(Cpu&,std::uint32_t,std::uint32_t);void gallery_image_wrapper(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_000D(Cpu&c,std::uint32_t e,std::uint32_t d){if(!gallery_capture)throw std::runtime_error("unexpected Gallery renderer");if(e==91){gallery_image_wrapper(c,0,d);return;}if(e==47){if(gallery_skip_image){c.pc=c.r[31].w[0];return;}gallery_native_image();gallery_image(c,0,d);return;}if(e==43){++gallery_image_packets;c.pc=c.r[31].w[0];return;}throw std::runtime_error("unselected Gallery image path");}\n'
     source+='void unit_0001(Cpu&c,std::uint32_t e,std::uint32_t){if(!gallery_capture||e!=259)throw std::runtime_error("unselected Gallery context flush");c.pc=c.r[31].w[0];}\nvoid unit_008F(Cpu&c,std::uint32_t e,std::uint32_t){if(!gallery_capture||e!=132)throw std::runtime_error("unselected Gallery slow image path");c.pc=c.r[31].w[0];}\nvoid unit_0090(Cpu&c,std::uint32_t e,std::uint32_t){if(!gallery_capture||e!=314)throw std::runtime_error("unselected Gallery slow image state");c.pc=c.r[31].w[0];}\n'
     source+=wrap('gallery_map_native',part(extra.decode(),0x2d7128,0x2d7250))
     source+=wrap('gallery_update_native',part(extra.decode(),0x2d7424,0x2d75f4))

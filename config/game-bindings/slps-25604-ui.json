@@ -86,7 +86,6 @@
     },
     "source_spans": [
       {"name": "glyph_packet", "unit": "000C", "begin": "0x00131c2c", "end": "0x00131f14"},
-      {"name": "packet_flush", "unit": "0001", "begin": "0x0010694c", "end": "0x00106a0c"},
       {"name": "widget_pixel_wrapper", "unit": "0006", "begin": "0x00119060", "end": "0x00119088"},
       {
         "name": "main_menu_label_producer",
@@ -367,10 +366,6 @@
           "glyph_packet": {
             "source_sha256": "ccc0b207028494184c80d29c90a004c1743480456ad6afe18a150fa1bb24c462",
             "aot_sha256": "06d4ed293f97e339f4421bff93fa315f59ac7f491e90e072677a1ab7363d4646"
-          },
-          "packet_flush": {
-            "source_sha256": "5b815340e28a08c19911a54ca1764f09dd744fe34bf678959354ab10ff4b37fe",
-            "aot_sha256": "05ed51bdc2c573ae2f01b4d99d0262984b61fde7269e15463cc82df4512761be"
           },
           "widget_pixel_wrapper": {
             "source_sha256": "26f952f39589b8a5adbbf19f8d94e6e9c42fc42026ecbe677a2cceb3a18b0af9",

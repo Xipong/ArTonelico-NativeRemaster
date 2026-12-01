@@ -1629,9 +1629,8 @@ bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std
     const auto paint=[&](std::u32string_view value) {
         return prepare_label(value,role,int(x-ox),int(y-oy),clip,color,opacity,canvas);
     };
-    // A rejected edit gets a chance with the stock native text; an actual
-    // renderer refusal must go straight to the original AOT, not retry ink.
-    // A bus enqueue ACK is not sufficient to suppress that fallback.
+    // An invalid text edit uses the configured native label. Submission is
+    // attempted once; its caller treats an owned renderer refusal as fatal.
     if (!edit.empty() && edit.size()<=ld8(o+30))
         if (const auto *prepared=paint(edit)) return submit(*prepared);
     const auto i=find_source(label.source);
@@ -1653,9 +1652,8 @@ bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std
     const auto *prepared=paint({decoded.data(),text.size()/2});
     return prepared && submit(*prepared);
 } catch(const std::bad_alloc &) {
-    // No source draw is retired before the synchronous receipt. Preserve that
-    // same fallback when the font, canvas or render owner cannot allocate;
-    // the caller also restores arguments after an already flushed chrome batch.
+    // The owner turns this refusal into a fatal draw error; it never replays
+    // the label through another renderer.
     return false;
 }
 }
@@ -1746,7 +1744,7 @@ bool begin_dialogue(Cpu &c,std::span<const MenuCodepoint> pairs) {
     if(!span(frame,dialogue_frame)) return false;
     st32(frame+dialogue_mark,0);
     if(!dialogue_owner(frame,text) || c.r[28].w[0]!=0xa7ea70 || !ui::submitter.load() ||
-       !span(ctx,104) || (ctx&15) || ld32(ctx+48)>=512 || g_watch_on ||
+       !span(ctx,104) || (ctx&15) || g_watch_on ||
        static_cast<std::int32_t>(ld32(ctx+100))<0 || ld8(text+4)!=16 ||
        !ld16(text+22) || ld16(text+22)>512 || !ld16(text+24) || ld16(text+24)>512 ||
        ld16(text+174)!=100 || ld16(text+176)!=100) return false;
@@ -1790,17 +1788,16 @@ bool dialogue_glyph(Cpu &c) {
     st32(frame+dialogue_count,count+1);
     c.pc=c.r[31].w[0];return true;
 }
-int finish_dialogue(Cpu &c,bool after_flush,std::span<const MenuCodepoint> pairs) {
+int finish_dialogue(Cpu &c,std::span<const MenuCodepoint> pairs) {
     const auto frame=c.r[29].w[0],text=c.r[16].w[0],ctx=c.r[17].w[0];
     if(!dialogue_owner(frame,text) || ld32(frame+dialogue_mark)!=dialogue_signature) return 0;
     const auto count=ld32(frame+dialogue_count);
     require(count<=max_dialogue_glyphs && ld32(frame+2096)==0,"admitted dialogue journal drift");
-    if(count && !after_flush && ld32(ctx+48)) return 1;
     st32(frame+dialogue_mark,0);
     bool native_canvas=false;
     // The admitted journal has already retired the original glyph batch.
     // One writer owns it. Never replay a second writer after publication.
-    require(!count || (!ld32(ctx+48) && paint_dialogue(frame,text,pairs,native_canvas)),
+    require(!count || paint_dialogue(frame,text,pairs,native_canvas),
             "admitted native dialogue ink refused; terminate session");
     if (native_canvas) ::at1::dialogue_scene::admit_body(text-64,frame+dialogue_frame,ctx);
     return 2;
@@ -1808,27 +1805,17 @@ int finish_dialogue(Cpu &c,bool after_flush,std::span<const MenuCodepoint> pairs
 
 constexpr unsigned menu_draw_caller=0x117640;
 
-int original_menu_draw(Cpu &c,unsigned ctx,unsigned object,bool resumed) {
-    if (resumed) {
-        // The original flush clobbers the entry arguments and RA. Rejoin the
-        // original prologue at this PC, restoring the type-15/16 call ABI.
-        c.r[4].d[0]=ctx;c.r[5].d[0]=object;c.r[31].d[0]=menu_draw_caller;
-    }
-    return 0;
-}
-
 // Plain field Items row names. The same type-15 leaf is used by other lists;
 // only accept the ranged draw from this item menu and its live row command.
 int draw_inventory_name(Cpu &c,std::span<const MenuCodepoint> pairs,
-                        unsigned sp,unsigned w,unsigned ctx,bool resumed) {
+                        unsigned sp,unsigned w,unsigned ctx) {
     constexpr unsigned caller=menu_draw_caller, object_offset=464;
     const auto object=sp+object_offset;
-    const auto fallback=[&]() {return original_menu_draw(c,ctx,object,resumed);};
     if(!span(sp,2408) || ld16(w+12)!=15 || ld32(w)!=0xc265b0 ||
-       ld32(w+16) || ld32(w+20) || (!resumed && (c.r[4].d[0]!=ctx || c.r[5].d[0]!=object)) ||
+       ld32(w+16) || ld32(w+20) || (c.r[4].d[0]!=ctx || c.r[5].d[0]!=object) ||
        (ld64(sp+2280)!=0x142658 && ld64(sp+2280)!=0x1426b8) ||
        ld64(sp+2352)!=0x14278c || ld64(sp+2384)!=0x31ae04 || ld64(sp+2400)!=0x2c497c)
-        return fallback();
+        return 0;
     // 31BF00 passes the mode-3 layout to 142CA8/142D70. The command
     // arena ends at the next parent member, the row-to-item map at +20416.
     constexpr unsigned base=0x4207b0, visible=10, first_slot=6, slots_per_row=4, widget_size=48;
@@ -1836,8 +1823,8 @@ int draw_inventory_name(Cpu &c,std::span<const MenuCodepoint> pairs,
     constexpr unsigned row_bytes=commands_per_row*8, row_capacity=(20416-2304)/row_bytes;
     const auto list=ld64(sp+2232),owner=ld64(sp+2368);
     if(owner>=kRamSize || list>=kRamSize || !span(std::uint32_t(list),commands_offset) || list!=owner+2704)
-        return fallback();
-    if(ld16(list-12)!=3) return fallback(); // mode 4 has another numeric field
+        return 0;
+    if(ld16(list-12)!=3) return 0; // mode 4 has another numeric field
     const auto source=ld32(w+24);
     const auto refuse=[&](const char *why) {
         static bool reported=false;
@@ -1845,7 +1832,7 @@ int draw_inventory_name(Cpu &c,std::span<const MenuCodepoint> pairs,
             reported=true;
             std::fprintf(stderr,"[at1-ui] native Items name refused: source=%08x reason=%s\n",source,why);
         }
-        return fallback();
+        return 0;
     };
     if(ld8(0xa76fb2) || ld8(0xa76fb3)) return refuse("retail-font-reload");
     constexpr unsigned first=base+first_slot*widget_size, widget_row_bytes=slots_per_row*widget_size;
@@ -1866,7 +1853,7 @@ int draw_inventory_name(Cpu &c,std::span<const MenuCodepoint> pairs,
     // tracking +26) * (+174)/100. Plain mode-3 names have a 100% run,
     // zero tracking and unscaled square cells, as built by 0x117164.
     const auto cell16=ld16(object+22);
-    if((ctx&15u) || !span(ctx,104) || ld32(ctx+48)>=512 ||
+    if((ctx&15u) || !span(ctx,104) ||
        static_cast<std::int32_t>(ld32(ctx+100))<0 || g_watch_on ||
        ld8(object+4)!=16 || ld16(object+20) || cell16!=18*16 || ld16(object+24)!=cell16 ||
        ld16(object+26) || ld16(object+28) || ld16(object+174)!=100 || ld16(object+176)!=100 ||
@@ -1902,7 +1889,7 @@ int draw_inventory_name(Cpu &c,std::span<const MenuCodepoint> pairs,
     if(x<ox || x>=ox+coordinates::width*16 || y<oy || y>=oy+coordinates::height*16)
         return refuse("name-position");
     const auto submit=ui::submitter.load();
-    if(!submit || !label_font_ready()) return refuse("renderer-or-font-unavailable");
+    require(submit && label_font_ready(),"owned native Items renderer is unavailable");
     // Leave enough room for the adjacent right-aligned stock quantity. Use
     // original logical coordinates; no label scaling or partial clipping.
     const int left=int(x-ox)/16, top=int(y-oy)/16;
@@ -1925,10 +1912,8 @@ int draw_inventory_name(Cpu &c,std::span<const MenuCodepoint> pairs,
     const auto color=rgb(ld8(object+16))|(rgb(ld8(object+17))<<8)|(rgb(ld8(object+18))<<16);
     const auto *prepared=prepare_label({text.data(),n},localized?ru_role:stock_role,int(x-ox),int(y-oy),
                                       {left,top,right,bottom},color,ld8(object+19),canvas,localized?0:cell16);
-    if(!prepared)return refuse("name-ink-or-fit");
-    if(!resumed && ld32(ctx+48)) return 1; // original queued chrome must precede the name
-    if(ld32(ctx+48)) return refuse("chrome-not-flushed");
-    if(!submit(*prepared)) return refuse("renderer-refused");
+    require(prepared,"owned native Items layout refused");
+    require(submit(*prepared),"owned native Items submission refused");
     static bool reported=false;
     if(!reported) {
         reported=true;
@@ -1940,31 +1925,28 @@ int draw_inventory_name(Cpu &c,std::span<const MenuCodepoint> pairs,
 
 int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuLabel> system,
                     std::span<const MenuLabel> items_names,std::span<const MenuCodepoint> pairs) {
-    constexpr unsigned draw=0x13233c, caller=menu_draw_caller, widget_frame=2224, list_frame=48, pixel_frame=16;
-    const bool resumed=c.r[31].d[0]==draw;
-    if(!resumed && c.r[31].d[0]!=caller) return 0;
+    constexpr unsigned caller=menu_draw_caller, widget_frame=2224, list_frame=48, pixel_frame=16;
+    if(c.r[31].d[0]!=caller) return 0;
     const auto sp=c.r[29].w[0], w=c.r[21].w[0], ctx=c.r[23].w[0];
-    const auto foreign=[&]() {require(!resumed,"native menu flush lost source frame");return 0;};
     if(c.r[28].d[0]!=0xa7ea70 || c.r[29].d[0]!=sp || c.r[21].d[0]!=w || c.r[23].d[0]!=ctx ||
-       !span(sp,widget_frame+list_frame+pixel_frame+72) || !span(w,48)) return foreign();
+       !span(sp,widget_frame+list_frame+pixel_frame+72) || !span(w,48)) return 0;
     const auto widget_return=ld64(sp+2216);
-    if(widget_return==0x116480) return draw_inventory_name(c,pairs,sp,w,ctx,resumed);
-    if(widget_return!=0x1163f4) return foreign();
-    const bool context_ok=!(ctx&15u) && span(ctx,104) && ld32(ctx+48)<512;
+    if(widget_return==0x116480) return draw_inventory_name(c,pairs,sp,w,ctx);
+    if(widget_return!=0x1163f4) return 0;
+    const bool context_ok=!(ctx&15u) && span(ctx,104);
     if(ld64(sp+2256)==0x2c09b8) {
         // The field menu's party grid and the Items target grid share the same
         // mode-0 card producer. Keep the distinct owners above the grid frame.
         // Each frame saves its caller's r17: list -> card -> grid -> context.
         const auto object=sp+464;
-        const auto fallback=[&]() {return original_menu_draw(c,ctx,object,resumed);};
-        if(!span(sp,2528) || ld64(sp+2464)!=0x2c18f4) return fallback();
+        if(!span(sp,2528) || ld64(sp+2464)!=0x2c18f4) return 0;
         const auto card=ld64(sp+2232), grid=ld64(sp+2408);
         if(grid>=kRamSize || !span(std::uint32_t(grid),42900) || (grid&15) ||
            card<grid+16 || card>=grid+16+8*5360 || (card-grid-16)%5360 ||
            w!=card+308 || !ld8(card+13) || ld16(card+104)!=0 || ld16(w+12)!=15 ||
            ld32(card+212)!=0x411020 || ld32(card+228)!=192 || ld32(card+232)!=94 ||
            ld32(w+4)!=0x00090011 || ld32(w+16) || ld32(w+20) ||
-           (!resumed && (c.r[5].d[0]!=object || c.r[4].d[0]!=ctx))) return fallback();
+           (c.r[5].d[0]!=object || c.r[4].d[0]!=ctx)) return 0;
         const auto grid_return=ld64(sp+2520);
         if(grid_return==0x2bf694) {
             // 0x2bf4ec stores its 44848-byte field owner at its own SP, using
@@ -1973,50 +1955,47 @@ int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuL
             const auto count=ld16(grid+42896);
             if(!span(field,44848) || grid!=field+1584 || ld64(sp+2496)!=field ||
                ctx!=0xade9c0 || ld64(sp+2488)!=ctx || count>8 || card>=grid+16+count*5360)
-                return fallback();
+                return 0;
         } else if(grid_return!=0x2c22d4 || !span(sp,2552) || ld64(sp+2544)!=0x327d34) {
-            return fallback();
+            return 0;
         }
         const unsigned actor=ld16(card+112),source=ld32(w+24);
         if(actor>=items_names.size() || ld32(0x6f2028+actor*4)!=source || items_names[actor].source!=source ||
            ld32(object)!=source || !context_ok || g_watch_on ||
-           static_cast<std::int32_t>(ld32(ctx+100))<0) return fallback();
+           static_cast<std::int32_t>(ld32(ctx+100))<0) return 0;
         const auto x=ld32(card+52), y=ld32(card+56);
         if(x<1728*16 || x>(1728+640-192)*16 || y<1824*16 || y>(1824+448-94)*16 ||
            ld32(object+8)!=x+17*16 || ld32(object+12)!=y+9*16 ||
            ld8(object+4)!=16 || ld16(object+22)!=18*16 || ld16(object+24)!=18*16 ||
-           !ld8(object+19)) return fallback();
-        if(!ui::submitter.load() || !label_font_ready()) return fallback();
-        if(!resumed && ld32(ctx+48)) return 1;
+           !ld8(object+19)) return 0;
+        require(ui::submitter.load() && label_font_ready(),"owned native actor label renderer is unavailable");
         const int left=int(x/16)-1728,top=int(y/16)-1824;
-        if(ld32(ctx+48) || !menu_canvas(items_names[actor],pairs,object,ui::LabelRole::actor_name,
+        require(menu_canvas(items_names[actor],pairs,object,ui::LabelRole::actor_name,
                                        {left,top,left+192,top+94}, actor<label_edits.actor.size()
-                                           ? std::u32string_view(label_edits.actor[actor]) : std::u32string_view{}))
-            return fallback();
+                                           ? std::u32string_view(label_edits.actor[actor]) : std::u32string_view{}),
+                "owned native actor label draw refused");
         c.r[31].d[0]=caller;c.pc=caller;return 2;
     }
-    if(ld64(sp+widget_frame+32)!=0x11907c) return foreign();
+    if(ld64(sp+widget_frame+32)!=0x11907c) return 0;
     const auto outer=ld64(sp+widget_frame+list_frame);
     const bool field=outer==0x2bedf4 && ld16(w+12)==15;
     const bool base_system=outer==0x11e4e8 && ld16(w+12)==16 &&
         ld64(sp+widget_frame+list_frame+pixel_frame+16)==0x11e430 &&
         ld64(sp+widget_frame+list_frame+pixel_frame+32+16)==0x2cda90;
-    if(!field && !base_system) return foreign();
+    if(!field && !base_system) return 0;
     const auto labels=field?main:system;
     const auto object=sp+(field?464:656), source=ld32(w+24);
     const auto label=std::find_if(labels.begin(),labels.end(),[=](const auto &v){return v.source==source;});
     if(label==labels.end() || ld32(object)!=source ||
-       (!resumed && (c.r[5].d[0]!=object || c.r[4].d[0]!=ctx))) return foreign();
-    const auto fallback=[&]() {return original_menu_draw(c,ctx,object,resumed);};
-    if(!context_ok || static_cast<std::int32_t>(ld32(ctx+100))<0 || g_watch_on ||
-       !ui::submitter.load() || !label_font_ready()) return fallback();
-    if(!resumed && ld32(ctx+48)) return 1;
+       (c.r[5].d[0]!=object || c.r[4].d[0]!=ctx)) return 0;
+    if(!context_ok || static_cast<std::int32_t>(ld32(ctx+100))<0 || g_watch_on) return 0;
+    require(ui::submitter.load() && label_font_ready(),"owned native menu renderer is unavailable");
     const auto row=std::size_t(label-labels.begin());
     const auto edit=field ? (row<label_edits.field.size() ? std::u32string_view(label_edits.field[row])
                                                          : std::u32string_view{}) : system_label_edit(source);
-    if(ld32(ctx+48) || !menu_canvas(*label,pairs,object,field?ui::LabelRole::menu_item:ui::LabelRole::setting_value,
-                                   {0,0,coordinates::width,coordinates::height},edit))
-        return fallback();
+    require(menu_canvas(*label,pairs,object,field?ui::LabelRole::menu_item:ui::LabelRole::setting_value,
+                                   {0,0,coordinates::width,coordinates::height},edit),
+            "owned native menu draw refused");
     c.r[31].d[0]=caller;c.pc=caller;return 2;
 }
 

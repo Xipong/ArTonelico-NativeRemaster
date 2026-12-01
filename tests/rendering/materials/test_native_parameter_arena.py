@@ -12,7 +12,7 @@ def test_immutable_parameter_pages(tmp_path):
     subprocess.run([
         *shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O2',
         '-Wall', '-Wextra', '-Werror',
-        '-I' + str(ROOT / 'upstream/runtime/runtime/src/gs/gpu'),
+        '-I' + str(ROOT / 'upstream/runtime/runtime/src/render/gpu'),
         '-I' + str(ROOT / 'native/hal/include'),
         str(Path(__file__).with_name('native_parameter_arena_cpu.cpp')),
         '-o', str(binary),

@@ -98,12 +98,12 @@ int main(int argc,char **argv) {
     std::memcpy(g_ram+context+208,c.vu0.vf+20,64);
     constexpr model::Scissor inherited{31,19,610,411};
     Observed observation{{{1728*16,1824*16,640,448},inherited},{},0};
-    author::ScopedCapture hook({.context=&observation,.before_mode17=[](void *p,const Cpu &cpu) noexcept {
+    author::ScopedCapture hook({.context=&observation,.before_wave=[](void *p,const Cpu &cpu) noexcept {
         auto &o=*static_cast<Observed *>(p);
         ++o.calls;
         assert(cpu.r[31].w[0]!=0x17f24c); // JAL has not executed, even its link is not written
         assert(read<std::uint32_t>(effect+88)==40 && read<std::uint8_t>(effect+256)==0x80);
-        o.result=binding::bind_mode17(cpu,o.clip,assets::session());
+        o.result=binding::bind_wave(cpu,o.clip,assets::session());
     }});
     call_site(c,kMaxDepth);
     assert(c.pc==0x17e5f0 && c.r[31].w[0]==0x17f24c && c.budget==996);
@@ -147,7 +147,7 @@ int main(int argc,char **argv) {
     for (unsigned i=0;i<4;++i) for (unsigned j=0;j<4;++j)
         assert(std::bit_cast<std::uint32_t>(bound.projection[i][j])==read<std::uint32_t>(context+208+i*16+j*4));
 
-    const auto bind=[&](const Cpu &cpu) {return binding::bind_mode17(cpu,observation.clip,session);};
+    const auto bind=[&](const Cpu &cpu) {return binding::bind_wave(cpu,observation.clip,session);};
     using enum binding::Refusal;
     auto foreign=c;
     foreign.r[5].d[0]=2;

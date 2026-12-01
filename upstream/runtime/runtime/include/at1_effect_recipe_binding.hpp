@@ -2,8 +2,7 @@
 
 #include "../../engine/include/at1/effect_recipe_compiler.hpp"
 #include "at1_authored_effect_ingress.hpp"
-#include "at1_hse_actor_session.hpp"
-#include "at1_hse_source_calls.hpp"
+#include "at1_hse_owner_epoch.hpp"
 #include "at1_native_effect_assets.hpp"
 #include "at1_scene_source.hpp"
 #include "at1_geometry.hpp"
@@ -28,7 +27,7 @@ struct SceneClip {
 
 enum class Refusal {
     none, call, actor, wave, scene, surface_layout, projection, hse_owner,
-    hse_payload, image, recipe, allocation, mode5, plain, layered, opacity, horizontal_wave=wave, mode17=wave
+    hse_payload, image, recipe, allocation, mode5, plain, layered, opacity
 };
 
 template<class Input> struct BoundInput {
@@ -101,14 +100,13 @@ class HseMotionActors {
         std::uint16_t resource{};
         friend bool operator==(const Binding &,const Binding &)=default;
     };
-    struct NoDrawReceipt { ::at1::hse_owner_epoch::Ticket actor{}; std::uint64_t draw_sequence{}; };
-    ::at1::hse_actor_session::Session<NoDrawReceipt,count> lifetime_;
+    ::at1::hse_owner_epoch::Ledger<count> lifetime_;
     std::array<Binding,count> active_{};
     struct Instance { Binding binding;std::uint64_t generation{}; };
     std::unordered_map<std::uint32_t,Instance> instances_;
     std::uint64_t machine_{},next_instance_{};
 
-    void clear() noexcept { lifetime_.clear_ownership(); active_={};instances_.clear(); }
+    void clear() noexcept { lifetime_.clear(); active_={};instances_.clear(); }
     void retire(unsigned i) noexcept {
         if(active_[i].effect)instances_.erase(active_[i].effect);
         lifetime_.retire(i+1);active_[i]={};
@@ -166,8 +164,7 @@ public:
             return;
         case Event::pool_reset: clear(); return;
         case Event::actor_reset: {
-            if (arg>=kRamSize || !::at1::hse_source_calls::reset_entry({PS2_RAM,kRamSize},
-                {c.r[4].w[0],c.r[29].w[0],c.r[31].d[0]})) return;
+            if (!arg || (arg&15u) || arg>=kRamSize || 160u>kRamSize-arg) return;
             for (unsigned i=0;i<count;++i) if (active_[i].actor==arg) retire(i);
             std::erase_if(instances_,[&](const auto &entry){return entry.second.binding.actor==arg;});
             return;
@@ -506,20 +503,6 @@ template<Author Kind> inline auto bind_author(const Cpu &c, SceneClip scene, con
 inline Result bind_wave(const Cpu &c, SceneClip scene, const assets::Session &session,
                         detail::HseMotionActors *motion=nullptr) noexcept {
     return detail::bind_author<detail::Author::wave>(c,scene,session,motion);
-}
-
-inline Result bind_horizontal_wave(const Cpu &c, SceneClip scene, const assets::Session &session) noexcept {
-    const auto effect=std::uint64_t(c.r[4].w[0]);
-    if (!recipe::horizontal_wave_mode(detail::read<std::uint32_t>(effect+20),detail::read<std::uint32_t>(effect+24)))
-        return {{},Refusal::horizontal_wave};
-    return bind_wave(c,std::move(scene),session);
-}
-
-// Compatibility for the existing single-mode diagnostic consumer.
-inline Result bind_mode17(const Cpu &c, SceneClip scene, const assets::Session &session) noexcept {
-    if (detail::read<std::uint32_t>(std::uint64_t(c.r[4].w[0])+20)!=17)
-        return {{},Refusal::mode17};
-    return bind_horizontal_wave(c,std::move(scene),session);
 }
 
 inline Mode5Result bind_mode5(const Cpu &c, SceneClip scene, const assets::Session &session,

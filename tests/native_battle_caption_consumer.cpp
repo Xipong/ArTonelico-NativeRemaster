@@ -1,5 +1,5 @@
-// Retired direct draw() seam must stay inert with an authenticated ELF/catalog.
-// Active production packets are tested by native_scratch_caption_cpu.cpp.
+// Caption admission and typography use completed native source values.
+// The separate caption source oracle validates their original retail writer.
 #include "../native/at1_texture_labels.cpp"
 #include <cassert>
 #include <cstring>
@@ -7,14 +7,11 @@
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 bool g_watch_on=false;
-std::uint16_t slow_ld16(unsigned){throw std::runtime_error("unexpected retired draw read16");}
-std::uint32_t slow_ld32(unsigned){throw std::runtime_error("unexpected retired draw read32");}
-std::uint64_t slow_ld64(unsigned){throw std::runtime_error("unexpected retired draw read64");}
+std::uint16_t slow_ld16(unsigned){throw std::runtime_error("unexpected caption source read16");}
+std::uint32_t slow_ld32(unsigned){throw std::runtime_error("unexpected caption source read32");}
+std::uint64_t slow_ld64(unsigned){throw std::runtime_error("unexpected caption source read64");}
 }
 namespace {
-at1::native_ui::Canvas submitted;
-bool refuse=false;
-bool submit(const at1::native_ui::Canvas &c){submitted=c;return !refuse;}
 std::vector<std::uint8_t> file(const char*p){std::ifstream f(p,std::ios::binary);return {(std::istreambuf_iterator<char>(f)),{}};}
 template<class T> void put(unsigned a,T v){ps2::store(ps2::g_ram+a,v);}
 }
@@ -28,10 +25,9 @@ int main(int argc,char**argv){
  const std::array<Guard,1> guards{{{0x116588,guard}}};Binding binding{};binding.global_pointer=0x123456;binding.sources=sources;binding.guards=guards;binding.shared_title_layout=true;
  std::copy_n(catalog.begin()+8,32,binding.elf_sha256.begin());std::copy_n(catalog.begin()+40,32,binding.profile_sha256.begin());
  std::string error;assert(load_catalog(argv[2],binding,error));
- at1::native_ui::install(submit,nullptr);
  const unsigned sp=0x1800000,ctx=0x1700000;ps2::Cpu c{};c.budget=100000;
  c.r[28].d[0]=binding.global_pointer;c.r[23].d[0]=ctx;c.r[29].d[0]=sp;c.r[22].d[0]=1828*16;c.r[30].d[0]=1924*16;
- put(ctx,std::uint32_t(0x1600000));put(ctx+4,std::uint32_t(0x1600000));put(0x56e288,0x3f800000u);put(0x56e28c,0x3f800000u);put(0xa7a778,0x80808080u);
+ put(0x56e288,0x3f800000u);put(0x56e28c,0x3f800000u);put(0xa7a778,std::uint64_t(0x3f80000080808080ull));
  put(sp+2216,std::uint64_t(0x1163f4));put(sp+2256,std::uint64_t(0x11907c));
  const std::string mode=argv[3];
  if (mode.starts_with("material-")) {
@@ -101,30 +97,74 @@ int main(int argc,char**argv){
   return 0;
  }
  unsigned count=0;
- for(const auto widget:{0x4a39a8u,0x4a2da8u,0x4a2f58u}){
+ std::memset(ps2::g_spr,0xa5,ps2::kScratchpadSize);
+ const auto source_draw=[&](unsigned widget,unsigned index,unsigned alpha=128) {
+  put(widget+8,std::uint16_t(index));
+  const auto table=ps2::load<std::uint32_t>(ps2::g_ram+widget),sprite=table+index*20;
+  const auto word=[&](unsigned offset){return ps2::load<std::uint16_t>(ps2::g_ram+sprite+offset);};
+  c.r[16].d[0]=ctx;c.r[17].d[0]=sprite;c.r[29].d[0]=sp-96;c.r[21].d[0]=widget;
+  put(sp-56,std::uint64_t(widget));put(sp-48,std::uint64_t(0x114a70));put(sp-16,std::uint64_t(0x118b90));
+  put(0xa7a778,std::uint64_t(0x3f80000000808080ull)|(std::uint64_t(alpha)<<24));
+  ps2::screen_source::Draw draw;draw.count=2;draw.textured=true;draw.blend=true;
+  draw.texture.tex0=0x2000050000000000ull;
+  draw.texture.image={0xadeae0+unsigned(word(0))*320,0,0};
+  const auto x=std::int64_t(c.r[22].d[0])+std::int16_t(ps2::load<std::uint16_t>(ps2::g_ram+widget+4))*16;
+  const auto y=std::int64_t(c.r[30].d[0])+std::int16_t(ps2::load<std::uint16_t>(ps2::g_ram+widget+6))*16;
+  auto &a=draw.vertices[0];auto &z=draw.vertices[1];
+  a.x=unsigned(x);a.y=unsigned(y);a.z=0x1234;a.rgba=0x808080|(alpha<<24);
+  a.u=word(2)*16+8;a.v=word(4)*16+8;z=a;
+  z.x+=word(10)*16;z.y+=word(12)*16;z.u=word(6)*16+24;z.v=word(8)*16+24;
+  return draw;
+ };
+ for(const auto widget:{0x4a39a8u,0x4a2da8u,0x4a2f58u}) {
   const bool command=widget==0x4a39a8;const unsigned n=command?10:8;
-  const bool enabled=draw_contract_verified && (mode=="enabled" || mode==(command?"commands":"names"));
-  c.r[21].d[0]=widget;put(sp+2272,std::uint64_t(command?0x2ba510:0x2b8d70));put(sp+(command?2312:2296),std::uint64_t(command?0x1cf1d0:0x2b9264));
-  for(unsigned i=0;i<n;++i){
-   put(widget+8,std::uint16_t(i));c.r[31].d[0]=0;
+  const bool enabled=mode=="enabled" || mode==(command?"commands":"names");
+  put(sp+2272,std::uint64_t(command?0x2ba510:0x2b8d70));
+  put(sp+(command?2312:2296),std::uint64_t(command?0x1cf1d0:0x2b9264));
+  for(unsigned i=0;i<n;++i) {
+   auto draw=source_draw(widget,i);
+   const auto texture=draw.texture;const auto vertices=draw.vertices;
    const std::vector<std::uint8_t> before(ps2::g_ram,ps2::g_ram+ps2::kRamSize);const auto cpu=c;
-   assert(draw(c,binding,0x118b58)==(enabled?1:0));assert(std::memcmp(ps2::g_ram,before.data(),before.size())==0);assert(std::memcmp(&c,&cpu,sizeof c)==0);
-   c.r[31].d[0]=0x118b58;const auto resumed=c;assert(draw(c,binding,0x118b58)==(enabled?2:0));assert(std::memcmp(ps2::g_ram,before.data(),before.size())==0);assert(std::memcmp(&c,&resumed,sizeof c)==0);
-   if(enabled){assert(submitted.width==(command?91u:64u) && submitted.height==(command?23u:18u));assert(submitted.raster_scale==4);for(auto pixel:submitted.rgba)assert((pixel>>24)<=128);++count;}
+   assert(draw_source(c,binding,draw)==enabled);
+   assert(std::memcmp(ps2::g_ram,before.data(),before.size())==0 && std::memcmp(&c,&cpu,sizeof c)==0);
+   assert(std::memcmp(draw.vertices.data(),vertices.data(),sizeof vertices)==0 && draw.texture==texture);
+   assert(draw.canvas.has_value()==enabled);
+   if(enabled) {
+    const auto &canvas=*draw.canvas;
+    assert(canvas.width==(command?91u:64u) && canvas.height==(command?23u:18u));
+    assert(canvas.raster_scale==4 && at1::native_ui::valid(canvas) && canvas.source_paint);
+    assert(canvas.source_paint->depth==0x1234 && canvas.source_paint->opacity==128);
+    for(auto pixel:canvas.rgba)assert((pixel>>24)<=128);
+    auto half=source_draw(widget,i,64);assert(draw_source(c,binding,half) && half.canvas);
+    assert(half.canvas->source_paint->opacity==64 && half.canvas->rgba.size()==canvas.rgba.size());
+    for(unsigned pixel=0;pixel<canvas.rgba.size();++pixel) {
+     assert((half.canvas->rgba[pixel]&0xffffff)==(canvas.rgba[pixel]&0xffffff));
+     assert((half.canvas->rgba[pixel]>>24)==(canvas.rgba[pixel]>>24)/2);
+    }
+    ++count;
+   }
   }
-  if(enabled){
-   put(widget+8,std::uint16_t(n));assert(draw(c,binding,0x118b58)==0);put(widget+8,std::uint16_t(10));assert(draw(c,binding,0x118b58)==0);put(widget+8,std::uint16_t(0));
-   assert(draw(c,binding,0x116690)==0);
-   ++c.r[28].d[0];assert(draw(c,binding,0x118b58)==0);--c.r[28].d[0];
-   at1::native_ui::install(nullptr,nullptr);assert(draw(c,binding,0x118b58)==0);at1::native_ui::install(submit,nullptr);
-   put(0xa7a778,0x40808080u);assert(draw(c,binding,0x118b58)==2);for(auto pixel:submitted.rgba)assert((pixel>>24)<=64);put(0xa7a778,0x80808080u);
-   refuse=true;assert(draw(c,binding,0x118b58)==0);refuse=false;
-   ++ps2::g_ram[widget+4];assert(draw(c,binding,0x118b58)==0);--ps2::g_ram[widget+4];
-   ++ps2::g_ram[sp+2272];assert(draw(c,binding,0x118b58)==0);--ps2::g_ram[sp+2272];
-   const auto table=command?0x49de30:0x49d970;++ps2::g_ram[table];assert(draw(c,binding,0x118b58)==0);--ps2::g_ram[table];
-   ps2::g_watch_on=true;assert(draw(c,binding,0x118b58)==0);ps2::g_watch_on=false;
-   c.budget=-1;assert(draw(c,binding,0x118b58)==0);c.budget=100000;
+  if(enabled) {
+   const auto rejected=[&](auto mutate) {
+    auto draw=source_draw(widget,0);mutate(draw);
+    assert(!draw_source(c,binding,draw) && !draw.canvas);
+   };
+   rejected([&](auto &){put(widget+8,std::uint16_t(n));});
+   rejected([&](auto &){++c.r[28].d[0];});--c.r[28].d[0];
+   rejected([&](auto &draw){draw.texture={};});
+   rejected([&](auto &draw){++draw.vertices[1].x;});
+   rejected([&](auto &draw){draw.vertices[0].rgba^=1;});
+   rejected([&](auto &){++ps2::g_ram[widget+4];});--ps2::g_ram[widget+4];
+   rejected([&](auto &){++ps2::g_ram[sp+2272];});--ps2::g_ram[sp+2272];
+   const auto table=command?0x49de30:0x49d970;
+   rejected([&](auto &){++ps2::g_ram[table];});--ps2::g_ram[table];
+   rejected([&](auto &){ps2::g_watch_on=true;});ps2::g_watch_on=false;
+   // The author has completed this command before the next CPU timeslice.
+   auto completed=source_draw(widget,0);c.budget=-1;
+   assert(draw_source(c,binding,completed) && completed.canvas);c.budget=100000;
   }
  }
- assert(count==(draw_contract_verified ? (mode=="enabled"?26u:mode=="commands"?10u:mode=="names"?16u:0u) : 0u));std::cout<<"PASS production battle caption draw: "<<count<<" accepted rows, original fallback and no RAM writes\n";
+ assert(std::all_of(ps2::g_spr,ps2::g_spr+ps2::kScratchpadSize,[](auto b){return b==0xa5;}));
+ assert(count==(mode=="enabled"?26u:mode=="commands"?10u:mode=="names"?16u:0u));
+ std::cout<<"PASS native battle caption source: "<<count<<" admitted rows; explicit paint, immutable pixels, no RAM/scratch writes\n";
 }

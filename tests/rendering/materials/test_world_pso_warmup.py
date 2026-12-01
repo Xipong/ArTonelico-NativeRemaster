@@ -16,7 +16,7 @@ def world_pso_probe(tmp_path_factory):
     work = tmp_path_factory.mktemp("world-psos")
     binary = work / "world-pso-warmup"
     runtime = ROOT / "upstream/runtime"
-    source = (runtime / "runtime/src/gs/gpu/hwdraw.cpp").read_text()
+    source = (runtime / "runtime/src/render/gpu/hwdraw.cpp").read_text()
     # Keep the production classification, descriptors, lookup and startup logic
     # together. The rest of the renderer owns GPU work outside this fixture.
     ranges = [

@@ -2,7 +2,8 @@
 // boundary; projection, rejection and all three packet writers are original.
 #include "at1_widescreen.hpp"
 #include "at1_scene_capture.hpp"
-#include "at1_effect_graph_cut.hpp"
+#include "at1_effect_surface_source.hpp"
+#include "at1_hse_screen.hpp"
 #include "ps2/generated.hpp"
 #include "at1/effect_hse_projected.hpp"
 #include <array>
@@ -29,23 +30,18 @@ void slow_st32(unsigned, std::uint32_t) { throw std::runtime_error("slow write32
 void slow_st64(unsigned, std::uint64_t) { throw std::runtime_error("slow write64"); }
 void slow_st128(unsigned, const Reg128&) { throw std::runtime_error("slow write128"); }
 bool preempt(Cpu&) { throw std::runtime_error("preempt"); }
-unsigned material_calls{},flush_calls{};
-bool pause_flush{};
+unsigned material_calls{};
+bool pause_material{};
 std::vector<unsigned> boundaries;
 std::vector<scene_source::WorldDraw> world_draws;
-std::vector<scene_source::MaterialTail> material_tails;
-bool world_material(Cpu &,unsigned,const scene_source::MaterialTail &tail) {
+std::vector<scene_source::WorldMaterial> material_tails;
+bool world_material(Cpu &,unsigned,const scene_source::WorldMaterial &tail) {
     boundaries.push_back(0x10000000u);material_tails.push_back(tail);return true;
 }
 std::vector<std::pair<unsigned,unsigned>> retired_actors;
 void world_retire(unsigned address,unsigned bytes) { retired_actors.emplace_back(address,bytes); }
-void dispatch(Cpu &c,std::uint32_t,std::uint32_t) {
-    if(c.pc!=0x10694c)throw std::runtime_error("unexpected world material flush");
-    if(pause_flush){pause_flush=false;c.pc|=kUnwind;return;}
-    ++flush_calls;boundaries.push_back(0x10694c);
-    const auto display=c.r[4].w[0];
-    st32(display,ld32(display+4));st32(display+48,0);
-    c.pc=c.r[31].w[0];
+void dispatch(Cpu &,std::uint32_t,std::uint32_t) {
+    throw std::runtime_error("native source entered retired packet transport");
 }
 bool world_submit(Cpu &,unsigned,const scene_source::WorldDraw &draw) {
     boundaries.push_back(0x127ee0);world_draws.push_back(draw);return true;
@@ -57,6 +53,9 @@ void material_call(Cpu &c, unsigned address) {
     if(address==0x10e194)st32(0xc26534,c.r[5].w[0]);
     if(address==0x33d6e0)
         for(unsigned i=0;i<8;++i) { st64(c.r[4].w[0]+16*i,0x1000000000000000ull+i);st64(c.r[4].w[0]+16*i+8,0x4c+i); }
+    if(address==0x10d954 && pause_material) {
+        pause_material=false;c.pc=address|kUnwind;return;
+    }
     c.pc = c.r[31].w[0];
 }
 }
@@ -150,17 +149,12 @@ void verify_effect_sources() {
         st16(0xadeae0+320*slot+304,2);st16(0xadeae0+320*slot+306,2);st32(0xc26534,7);
         st64(0xadeae0+320*slot+32,0x2000000400000000ull|(0x14ull<<20)|(2ull<<51)|(1ull<<55)|(3ull<<56));
         st32(writer,scratch);st32(writer+4,scratch);st32(writer+48,0);st32(context,writer);st32(context+1156,1);
-        boundaries.clear();material_tails.clear();material_calls=flush_calls=0;
+        boundaries.clear();material_tails.clear();material_calls=0;
     };
     setup();Cpu original{};original.pc=0x126328;original.budget=1000000;
     set32(original.r[4],object);set32(original.r[29],sp);set32(original.r[31],0xdeadbeef);
     original_hse::run(original);check(original.pc==0xdeadbeef,"original HSE source returned");
-    scene_source::MaterialTail expected;
-    expected.mask=scene_source::material_prim|scene_source::material_tex0|scene_source::material_rgbaq|scene_source::material_uv;
-    expected.prim=(ld64(scratch)>>47)&0x7ffu;expected.tex0=ld64(scratch+16);
-    expected.rgbaq=(ld32(scratch+32)&255u)|((ld32(scratch+36)&255u)<<8)|
-        ((ld32(scratch+40)&255u)<<16)|((ld32(scratch+44)&255u)<<24)|(std::uint64_t{0x3f800000}<<32);
-    expected.uv=(ld32(scratch+80)&0x3fffu)|(std::uint64_t(ld32(scratch+84)&0x3fffu)<<16);
+    const auto expected_policy=ld64(scratch+16)&scene_source::material_texture_fields;
     for(bool projected:{false,true})for(bool yielding:{false,true}) {
         setup();const auto root=projected ? sp+560 : sp+128;
         st32(owner+8,object);st32(owner+20,0);st32(owner+24,0);st32(owner+36,0);st64(owner+256,0x500);
@@ -178,31 +172,34 @@ void verify_effect_sources() {
                 set32(c.r[20],object);set32(c.r[19],component);set32(c.r[30],context);
                 st64(sp+296,0x127a58);st64(sp+352+72,0x179a80);st32(sp+208,0);
             }
-            std::fill(g_spr,g_spr+1024,0xa5);st32(writer,scratch+16);pause_flush=yielding;
+            std::fill(g_spr,g_spr+1024,0xa5);st32(writer,scratch+16);pause_material=yielding;
             c.pc=projected ? 0x127ca4 : 0x126328;
             if(projected)resident_effect::run(c);else resident_hse::run(c);
             if(yielding) {
-                check(c.pc==(0x10694cu|kUnwind) && material_tails.empty(),"HSE must wait for material flush");
+                check(c.pc==(0x10d954u|kUnwind) && material_tails.empty(),"HSE must wait for its source image");
                 st8(object+130,9); // The earlier source selector write is already complete.
                 cut::cancel(); // saved guest phase, no host continuation after load
-                c.pc=0x10694c;dispatch(c,0,0);
+                c.pc=c.r[31].w[0];
                 if(projected)resident_effect::run(c);else resident_hse::run(c);
             }
-            check(material_tails.size()==1 && flush_calls==1,"HSE publishes only after resource flush");
+            check(material_tails.size()==1,"HSE publishes one material after its source image is ready");
             const auto &tail=material_tails.front();
-            check(tail.mask==expected.mask && tail.tex0==expected.tex0 && tail.rgbaq==expected.rgbaq,
-                  "HSE final inherited material changed");
+            const auto &policy=tail.values.contexts[0];
+            check(policy.fields==scene_source::WorldMaterialContext::texture &&
+                  policy.texture_mask==scene_source::material_texture_fields &&
+                  policy.texture_value==expected_policy && policy.replaces_image,
+                  "HSE inherited texture policy changed");
             check(tail.image_source==scene_source::ImageSource{0xadeae0+320*slot,0,0},
                   "HSE material must retain its manager-owned source resource");
             check(tail.palette_source.image==scene_source::ImageSource{0xadeae0+320*slot,1,2} &&
                   tail.palette_source.row==7 && tail.palette_source.first==48 && tail.palette_source.count==16 &&
                   tail.palette_source.order==scene_source::PaletteSource::Order::linear,
                   "HSE material captures the completed source palette selection across a yield");
-            check(tail.prim==(projected ? 0x156u : expected.prim),"HSE original primitive mode changed");
-            const auto uv=projected ? std::uint64_t((11+32)*16)|std::uint64_t((17+48)*16)<<16 : expected.uv;
-            check(tail.uv==uv,"HSE exact final UV changed");
             check(std::all_of(g_spr,g_spr+1024,[](auto byte){return byte==0xa5;}),"HSE generated a replaced vertex packet");
-            check(boundaries.back()==0x10000000u,"HSE typed material state must follow flush");
+            check(boundaries.back()==0x10000000u &&
+                  std::find(boundaries.begin(),boundaries.end(),0x10d954)!=boundaries.end(),
+                  "HSE typed material state must follow image readiness");
+            check(ld32(writer)==scratch+16 && !ld32(writer+48),"HSE must not access the retired writer");
         }
         at1_geometry::world_material.store(nullptr);cut::cancel();
     }
@@ -223,10 +220,10 @@ void verify_surface_sources() {
         st16(gp-26614,256);st16(gp-26612,256);st8(gp-26615,half);
         set32(c.r[16],owner);set32(c.r[4],wave ? owner : object);set32(c.r[5],wave ? kind==3 : 1);
         set32(c.r[29],root);set32(c.r[31],wave ? 0x17f24c : 0x17f190);set32(c.r[28],gp);c.budget=100000;
-        boundaries.clear();material_tails.clear();material_calls=flush_calls=0;
+        boundaries.clear();material_tails.clear();material_calls=0;
         cut::cancel();cut::stage_guest(1);at1_geometry::world_material.store(world_material);
     };
-    for(unsigned kind=0;kind<4;++kind)for(bool half:{false,true})for(bool yielding:{false,true}) {
+    for(unsigned kind=0;kind<4;++kind)for(bool half:{false,true}) {
         Cpu c{};prepare(c,kind,half);
         cut::Scoped native(c,true,true,kind<2 ? cut::Author::plain : cut::Author::wave);
         check(cut::pending(),"resident surface must own source author");
@@ -236,47 +233,35 @@ void verify_surface_sources() {
         const auto entry=kind==0 ? 0x17b454 : kind==1 ? 0x17b6cc : kind==2 ? 0x17bb2c : 0x17bf44;
         set32(c.r[29],sp);set32(c.r[5],object);c.r[6].d[0]=0x2000000400200000ull;
         set32(c.r[7],kind==1 ? 19 : 0);set32(c.r[31],caller);c.pc=entry;
-        const auto vu=c.vu0;
-        std::fill(g_spr,g_spr+kScratchpadSize,0xa5);pause_flush=yielding;
-        resident_surface::run(c);
-        if(yielding) {
-            check(c.pc==(0x10694cu|kUnwind) && material_tails.empty(),"surface must wait for ordered resource flush");
-            cut::cancel();c.pc=0x10694c;dispatch(c,0,0);resident_surface::run(c);
-        }
-        check(c.pc==unsigned(caller) && c.r[29].w[0]==sp,"surface continuation must restore its original stack and return");
-        check(flush_calls==1 && material_tails.size()==1,"surface must retire material once after flush");
-        const auto &tail=material_tails.front();
-        check(tail.prim==((ld64(kind==1 ? 0x992a60 : 0x992a50)>>47)&0x7ffu),"surface primitive changed");
-        const auto terminal=(half ? 511u : 255u)*256/(half ? 512u : 256u)*16+24;
-        const auto u=kind==2 ? terminal : 4104u,v=kind==3 ? terminal : 4104u;
-        check(tail.tex0==0x2000000400200000ull && tail.rgbaq==0x3f80000053627f11ull &&
-              tail.uv==(std::uint64_t(u)|(std::uint64_t(v)<<16)),"surface final inherited material changed");
-        check(!std::memcmp(&vu,&c.vu0,sizeof vu),"surface evaluated the retired VU projector");
-        check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}),"surface emitted retired vertices");
-        check(boundaries==std::vector<unsigned>{0x10694c,0x10000000},"surface material state bypassed the original flush");
+        const auto vu=c.vu0;const auto selected=at1_surface_source::snapshot();
+        std::fill(g_spr,g_spr+kScratchpadSize,0xa5);resident_surface::run(c);
+        check(c.pc==unsigned(caller) && c.r[29].w[0]==sp,"private graph must preserve caller continuation");
+        check(material_tails.empty(),"private graph must not publish a nonexistent public texture");
+        check(!std::memcmp(&vu,&c.vu0,sizeof vu),"private graph repeated its source projector");
+        check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}),"private graph emitted retired output");
+        check(at1_surface_source::snapshot().surface==selected.surface,"private graph changed public texture selection");
         cut::cancel();
     }
-    for(bool yielding:{false,true}) {
+    {
         Cpu c{};prepare(c,0,false);st32(writer,scratch);st32(writer+48,0);
         cut::Scoped native(c,true,true,cut::Author::plain);
         st64(sp+32,owner);st64(sp+104,0x17f190);
         set32(c.r[29],sp);set32(c.r[4],writer);set32(c.r[5],0x1234);set32(c.r[31],0x179b38);c.pc=0x17b1dc;
         const auto saved16=c.r[16].d[0],saved17=c.r[17].d[0],saved18=c.r[18].d[0];
-        std::fill(g_spr,g_spr+kScratchpadSize,0xa5);pause_flush=yielding;resident_clear::run(c);
-        if(yielding) {
-            check(c.pc==(0x10694cu|kUnwind) && material_tails.empty(),"clear must await its original setup flush");
-            cut::cancel();c.pc=0x10694c;dispatch(c,0,0);resident_clear::run(c);
-        }
+        std::fill(g_spr,g_spr+kScratchpadSize,0xa5);resident_clear::run(c);
         check(c.pc==0x179b38 && c.r[29].w[0]==sp && c.r[16].d[0]==saved16 && c.r[17].d[0]==saved17 && c.r[18].d[0]==saved18,
               "clear must preserve source callee state");
-        check(material_calls==1 && flush_calls==1 && material_tails.size()==1,"clear setup and flush must execute once");
-        check(ld64(scratch+16)==(0x1000000000000000ull|((0x1234>>5)&511)),"clear changed scratch FRAME routing");
-        check(std::all_of(g_spr+256+144,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}),"clear emitted a removed geometry tag");
-        const auto &tail=material_tails.front();
-        check(tail.prim==6 && tail.rgbaq==0x3f80000000000000ull && tail.test==0x30000 &&
-              tail.mask==(scene_source::material_prim|scene_source::material_rgbaq|scene_source::material_test),
-              "clear final inherited state changed");
-        check(boundaries==std::vector<unsigned>{0x33d6e0,0x10694c,0x10000000},"clear setup order changed");
+        check(!material_calls && material_tails.size()==1,"private clear must publish only inherited policy");
+        check(ld32(writer)==scratch && !ld32(writer+48),"private clear modified retired writer state");
+        check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}),"private clear emitted old setup output");
+        const auto &policy=material_tails.front().values.contexts[0];
+        const auto &values=material_tails.front().values;
+        check(policy.test_value==0x30000 && policy.fields==scene_source::WorldMaterialContext::test,
+              "private clear inherited test changed");
+        check(values.fields==(scene_source::WorldMaterialValues::color_clamp|scene_source::WorldMaterialValues::dither) &&
+                  values.color_clamp_value==1 && values.dither_value==1,
+              "private clear inherited global policy changed");
+        check(boundaries==std::vector<unsigned>{0x10000000},"private clear dispatched an old graphics helper");
         cut::cancel();
     }
     at1_geometry::world_material.store(nullptr);
@@ -284,6 +269,9 @@ void verify_surface_sources() {
 
 void verify_motion() {
     namespace scene=at1_scene_capture::actor_scene;
+    // Slot zero belongs to the singleton glyph cache; this actor owns a
+    // normal texture-manager image and its independently uploaded palette.
+    constexpr unsigned image_slot=23,image_descriptor=0xadeae0+320*image_slot;
     at1_scene_capture::configure(false,motion_number);
     at1_geometry::world_submit.store(world_submit);at1_geometry::world_retire.store(world_retire);
     std::memcpy(g_ram,initial.data(),kRamSize);
@@ -297,6 +285,7 @@ void verify_motion() {
     store(g_ram+context,command);store(g_ram+context+1156,1u);
     std::memset(g_ram+actor+64,0,160);
     store(g_ram+actor+64+8,0x1c00000u);
+    st16(actor+64+52,image_slot);
     store(g_ram+actor+64+116,0x80808080u);
     store(g_ram+actor+64+140,bits(1));store(g_ram+actor+64+144,bits(1));
     std::memset(g_ram+component,0,28);
@@ -304,8 +293,8 @@ void verify_motion() {
     store(g_ram+component+4,std::int16_t(128));store(g_ram+component+6,std::int16_t(128));
     store(g_ram+component+12,std::uint16_t(32));store(g_ram+component+14,std::uint16_t(48));
     store(g_ram+component+24,std::int16_t(4096));store(g_ram+component+26,std::int16_t(4096));
-    std::memset(g_ram+0xadeae0,0,320);store(g_ram+0xadeae0+32,0x20157c85ddb09d00ull);
-    st16(0xadeae0+16,4);st16(0xadeae0+304,2);st16(0xadeae0+306,2);
+    std::memset(g_ram+image_descriptor,0,320);store(g_ram+image_descriptor+32,0x20157c85ddb09d00ull);
+    st16(image_descriptor+16,4);st16(image_descriptor+304,2);st16(image_descriptor+306,2);
     scene_source::Camera camera;
     camera.identity=1;camera.generation=1;camera.sample=1;
     camera.view={{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
@@ -318,27 +307,27 @@ void verify_motion() {
     const auto source_bytes=std::vector<std::uint8_t>(g_ram+sp+64,g_ram+sp+192);
     const auto scratch_bytes=std::vector<std::uint8_t>(g_spr,g_spr+kScratchpadSize);
     auto run=[&](float x,bool yielding=false,bool restored=false) {
-        ++motion_frame;world_draws.clear();boundaries.clear();material_calls=flush_calls=0;
+        ++motion_frame;world_draws.clear();boundaries.clear();material_calls=0;
         const scene_source::Vector anchor{x,96,100,1};std::memcpy(g_ram+context+64,anchor.data(),16);
-        // One real pending resource/setup command; the world source must
-        // finish its ordinary material callback and flush before publication.
+        // Old cursor values cannot affect native publication. Resource
+        // readiness, including a real callback yield, still orders the draw.
         store(g_ram+command,scratch+16);store(g_ram+command+4,scratch);store(g_ram+command+48,1u);
         Cpu c{};c.pc=0x127ca4;c.budget=10000;c.r[29].w[0]=sp;c.r[30].w[0]=context;
         c.r[20].w[0]=actor+64;c.r[19].w[0]=component;
-        pause_flush=yielding;motion_actor::run(c);
+        pause_material=yielding;motion_actor::run(c);
         if(yielding) {
-            check(world_draws.empty() && (c.pc&kUnwind),"a yielded flush must not publish out of order");
+            check(world_draws.empty() && c.pc==(0x10d954u|kUnwind),"a yielded image callback must not publish out of order");
             if(restored) {
                 scene_source::world_epoch.fetch_add(1);
                 at1_scene_capture::retire_for_guest_reset();
                 check(scene::active(c) && !scene::pending.stack,"saved guest phase must survive host scene reset");
             }
-            c.pc=0x10694c;dispatch(c,0,0);motion_actor::run(c);
+            c.pc=c.r[31].w[0];motion_actor::run(c);
         }
-        check(material_calls==1 && flush_calls==1,"world actor retains original material call and one pending flush");
-        check(boundaries==std::vector<unsigned>({0x10d954,0x10694c,0x127ee0}),"world actor texture/flush/publication order");
+        check(material_calls==1,"world actor retains the original image callback");
+        check(boundaries==std::vector<unsigned>({0x10d954,0x127ee0}),"world actor image/publication order");
         check(world_draws.size()==1 && !scene::active(c),"world actor owns exactly one source part");
-        check(ld32(command)==scratch && !ld32(command+48),"world actor allocates no draw packet");
+        check(ld32(command)==scratch+16 && ld32(command+48)==1,"world actor must not access the retired writer");
         check(std::equal(source_bytes.begin(),source_bytes.end(),g_ram+sp+64),"world actor prepared/projected scratch again");
         check(std::equal(scratch_bytes.begin(),scratch_bytes.end(),g_spr),"world actor wrote a GIF draw");
         return world_draws.front();
@@ -349,12 +338,12 @@ void verify_motion() {
     check(first.source.anchor[0]+3==moved.source.anchor[0] && first.model==moved.model &&
           first.uv_transform==moved.uv_transform,"movement changes only instance placement");
     check(first.tex0==0x20157c85ddb09d00ull && first.prim==0x156,"original HSE material and primitive");
-    check(first.image_source==scene_source::ImageSource{0xadeae0,0,0} && moved.image_source==first.image_source,
+    check(first.image_source==scene_source::ImageSource{image_descriptor,0,0} && moved.image_source==first.image_source,
           "actor movement must retain the manager-owned image resource");
-    check(first.palette_source.image==scene_source::ImageSource{0xadeae0,1,2} &&
+    check(first.palette_source.image==scene_source::ImageSource{image_descriptor,1,2} &&
           first.palette_source.count==256 && first.palette_source.order==scene_source::PaletteSource::Order::index8 &&
           moved.palette_source==first.palette_source,"actor movement retains its selected palette asset");
-    store(g_ram+0xadeae0+32,0x20157c85ddb09c00ull);
+    store(g_ram+image_descriptor+32,0x20157c85ddb09c00ull);
     const auto relocated=run(83);
     check(relocated.image_source==first.image_source && relocated.tex0!=first.tex0 &&
           first.tex0==0x20157c85ddb09d00ull,

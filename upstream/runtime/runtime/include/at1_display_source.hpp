@@ -38,6 +38,7 @@ inline void state(state::Stream &stream) {
         stream.pod(r.scanout.interlaced);stream.pod(r.scanout.frame_mode);
         stream.pod(saved.last_clear.enabled);
         stream.pod(saved.last_clear.rgba);stream.pod(saved.last_clear.depth);
+        for(auto &id:saved.texture_colors)stream.pod(id.value);
     }
     if (stream.loading()) restore(saved);
 }
@@ -60,6 +61,64 @@ inline bool source_matches(const Binding &binding) noexcept {
         }
         return true;
     });
+}
+
+// Reserved source descriptors are bound by their authenticated counter
+// author, never reconstructed from a framebuffer or texture address.
+inline bool texture_source_matches() noexcept {
+    constexpr auto proof=source_memory_revision::Proof::display_texture;
+    constexpr std::array<std::array<unsigned,3>,2> spans{{
+        {0x10d1ec,0x1c8,0x76fea735},{0x109f70,0xf4,0x89eeeb51}}};
+    static_assert([=] {
+        for(const auto &[first,bytes,hash]:spans) {
+            (void)hash;
+            if(!source_memory_revision::covers_code(proof,first,bytes))return false;
+        }
+        return true;
+    }());
+    static source_memory_revision::CachedCheck check;
+    return check.matches(source_memory_revision::revision(PS2_RAM,proof),[=] {
+        for(const auto &[first,bytes,expected]:spans) {
+            unsigned hash=2166136261u;
+            for(unsigned i=0;i<bytes;++i)hash=(hash^PS2_RAM[first+i])*16777619u;
+            if(hash!=expected)return false;
+        }
+        return true;
+    });
+}
+inline model::SurfaceId texture_descriptor(unsigned index) noexcept {
+    const auto &resources=owner.current();
+    if(index<2 || index>3 || !resources ||
+       resources->epoch!=scene_source::world_epoch.load(std::memory_order_acquire) ||
+       !texture_source_matches())return {};
+    return owner.texture_color(index-2);
+}
+inline std::uint64_t texture_policy() {
+    const auto &resources=owner.current();
+    if(!texture_source_matches() || !resources ||
+       resources->epoch!=scene_source::world_epoch.load(std::memory_order_acquire) ||
+       resources->spec!=model::SurfaceSpec{640,448,model::ColorFormat::rgb8,model::DepthFormat::unsigned16})
+        throw std::runtime_error("Native display texture policy has no source owner");
+    // 10D238 supplies format 1 and 640x448 to 10D288. Its source sizing
+    // helper takes ceil(log2) for both axes: TW=10, TH=9, TCC=1, TFX=0.
+    // Address, buffer width and obsolete CLD bits do not cross this boundary.
+    return (1ull<<20)|(10ull<<26)|(9ull<<30)|(1ull<<34);
+}
+inline void bind_texture_descriptor(const Cpu &c) {
+    const auto &resources=owner.current();
+    const auto index=c.r[16].w[0];
+    const auto sp=ram_address::offset(c.r[29].w[0]);
+    if(!texture_source_matches() || !resources || index<2 || index>3 ||
+       c.r[17].d[0]!=resources->object || c.r[18].d[0]!=0xade670 || c.r[19].d[0]!=0xade670 ||
+       resources->epoch!=scene_source::world_epoch.load(std::memory_order_acquire) ||
+       !sp || (sp&15u) || sp>kRamSize-48 || ld64(sp+32)!=0x1068f4)
+        throw std::runtime_error("native display texture descriptor source changed");
+    // 10D21C has already read the counter into T7. Descriptor 2 names the
+    // previous parity, descriptor 3 the current parity. The frame caller
+    // increments its counter before entering this author. Bind each iteration
+    // separately so a source safe point does not replace an earlier selection.
+    const auto bank=(c.r[15].w[0]&1u)^(index==2 ? 1u : 0u);
+    owner.bind_texture_color(index-2,bank);
 }
 
 [[noreturn]] inline void unsupported(const char *what) {

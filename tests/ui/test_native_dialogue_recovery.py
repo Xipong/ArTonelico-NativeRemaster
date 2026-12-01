@@ -30,7 +30,7 @@ from compile_native_text_overlay import BINDING
 @unittest.skipUnless(ELF.is_file() and (RAW / "units.hpp").is_file(),
                      "requires the exact retail ELF and AT1_GENERATED raw AOT")
 class DialogueRecovery(unittest.TestCase):
-    def test_original_draw_survives_native_refusal(self):
+    def test_dialogue_admission_refusal_and_source_oracle(self):
         runtime = ROOT / "upstream/runtime/runtime"
         self.assertFalse((runtime / "src/at1_ui_text.cpp").exists())
         with tempfile.TemporaryDirectory() as directory:

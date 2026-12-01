@@ -1,9 +1,9 @@
 // No game data, no graphics: the default of PS2_GPU_TRUSTED per platform and graphics vendor.
-#include "gs/gpu/trusted.hpp"
+#include "render/gpu/trusted.hpp"
 
 #include <cstdio>
 
-using ps2::gs::gpu::trusted_shader;
+using ps2::renderer::gpu::trusted_shader;
 
 static int failed = 0;
 static void check(bool got, bool want, const char *what) {

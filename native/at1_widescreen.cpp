@@ -6,15 +6,16 @@
 #include "at1_battle_numbers.hpp"
 #include "at1_battle_hud.hpp"
 #include "at1_encounter_gauge.hpp"
-#include "at1_hud_packets.hpp"
+#include "at1_hud_source.hpp"
 #include "at1_ui_texture_source.hpp"
+#include "at1_ui_screen.hpp"
 #include "at1_dialogue_scene.hpp"
 #include "at1_window_ui.hpp"
 #include "ps2/memory.hpp"
 #include "source_memory_revision.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/mmi.hpp"
-#include "at1_q38_source.hpp"
+#include "at1_texture_manager.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -33,7 +34,6 @@ struct ModelSource { unsigned address,size,hash; Proof proof=Proof::actor; };
 constexpr ModelSource portrait_code{0x18bb2c,0x54,0xf4108ad7u,Proof::portrait};
 constexpr ModelSource encounter_tint_code{0x11660c,0x5c,0x5e744ab7u,Proof::encounter_tint};
 constexpr ModelSource encounter_layout_code{0x118b58,0x30,0xda0ee52du,Proof::encounter_layout};
-constexpr ModelSource encounter_packet_code{0x114914,0xf0,0x14b12068u,Proof::encounter_packet};
 constexpr ModelSource actor_projector_spans[]{
     {0x127a88,0x34,0x129902c6}, {0x127abc,0xd1c,0x24e95b9d},
     {0x128f2c,0x110,0x45e4394c}, {0x1af380,0x6c,0x63fc564b},
@@ -42,7 +42,7 @@ constexpr ModelSource actor_projector_spans[]{
 static_assert([] {
     for (const auto span:actor_projector_spans)
         if (!source_memory_revision::covers_code(span.proof,span.address,span.size)) return false;
-    for (const auto span:{portrait_code,encounter_tint_code,encounter_layout_code,encounter_packet_code})
+    for (const auto span:{portrait_code,encounter_tint_code,encounter_layout_code})
         if (!source_memory_revision::covers_code(span.proof,span.address,span.size)) return false;
     return true;
 }());
@@ -177,148 +177,6 @@ void Patch::observe_projection_2d(const Cpu &) noexcept {
     if (active_frame_) ++frame_scene_;
 }
 
-
-namespace {
-namespace q38 = ps2::q38_source;
-constexpr bool q38_ram(unsigned p,unsigned size) noexcept { return p>=0x100000u && p<=kRamSize-size; }
-struct Q38Attempt {
-    unsigned sp{}, display{}, bank{}, at{}, charge{};
-    bool cut{};
-    std::uint64_t tex0{};
-    std::array<q38::Vertex,2> xyuv{};
-    std::array<std::uint32_t,4> pack_rgba{};
-    q38::Revisions before{};
-};
-thread_local struct {
-    const Cpu *cpu{};
-    std::uint64_t invocation{}, epoch{};
-    unsigned sp{}, slot{}, ordinal{}, w_count{}, lower_ordinal{};
-    bool sealed{}, gate_seen{};
-    Q38Attempt attempt{}, lower{};
-} q38_loop;
-thread_local std::uint64_t q38_sequence{};
-
-std::uint64_t q38_tex0(unsigned flat) noexcept {
-    if (!q38_ram(flat,48) || ld8(flat+35) || ld32(flat+36) || ld8(flat+40)!=255 ||
-        ld32(0x58eba8u) || ld8(0xd10de0u+19) || ld8(0xd10de0u+32+19)) return 0;
-    const auto handle=ld16(flat+32);
-    if (handle>=0x8000) return 0;
-    const unsigned mat=0xadeae0u+320u*handle;
-    const auto page=ld32(mat), clut=ld32(mat+4);
-    const auto tex0=ld64(mat+32);
-    if (ld16(mat+16)!=1 || ((page|clut)&0x80000000u) || ld16(mat+304)!=ld16(mat+306) ||
-        ((page&0xffffu)>>5)+(ld16(mat+26)+31u)/32u>512u || ((tex0>>20)&63u)!=0x24 ||
-        ((tex0>>34)&7u)!=1u || (tex0>>51)!=(1u<<10)) return 0;
-    return tex0;
-}
-
-bool q38_vertex(const q38::Vertex &v,const std::uint8_t *uv) noexcept {
-    const auto *xyz=uv+16;
-    return q38::word<std::uint32_t>(uv)==v.u && q38::word<std::uint32_t>(uv+4)==v.v &&
-        q38::word<std::uint32_t>(xyz)==v.x && q38::word<std::uint32_t>(xyz+4)==v.y &&
-        q38::word<std::uint32_t>(xyz+8)==(v.z<<4) && !(q38::word<std::uint64_t>(xyz+8)&(1ull<<47));
-}
-}
-
-void Patch::observe_q38(const Cpu &c,Q38Step step) noexcept {
-    auto &loop=q38_loop;
-    const auto sp=c.r[29].w[0];
-    if (step==Q38Step::Begin) {
-        loop={};
-        if (compose_ui() && !g_watch_on && c.r[31].d[0]==0x1b8940u && sp>=96 && q38_ram(sp-96,96) &&
-            !(sp&15u) && q38_sequence!=UINT64_MAX)
-            loop={&c,++q38_sequence,q38::epoch.load(std::memory_order_acquire),sp-96};
-        return;
-    }
-    if (loop.cpu!=&c || !loop.invocation || loop.sealed || loop.epoch!=q38::epoch.load(std::memory_order_acquire) ||
-        !compose_ui()) return;
-    if (step==Q38Step::End) { if(sp==loop.sp)loop={}; return; }
-    if (step==Q38Step::Item) {
-        const auto slot=c.r[16].w[0];
-        if (sp!=loop.sp || ld64(sp+88)!=0x1b8940u || !q38_ram(slot,48) || (slot&15u) ||
-            loop.ordinal==UINT32_MAX || (loop.ordinal && slot!=loop.slot+48)) {loop={};return;}
-        loop.slot=slot;
-        ++loop.ordinal;
-        loop.w_count=0;
-        loop.gate_seen=false;
-        loop.attempt={};
-        if (loop.ordinal!=loop.lower_ordinal+1) loop.lower_ordinal=0;
-        return;
-    }
-    if (!loop.ordinal || !q38_ram(sp,224) || sp+224!=loop.sp || ld64(sp+160)!=loop.slot ||
-        ld64(sp+184)!=0x15f79cu || ld64(sp+208)!=0x161080u || ld8(loop.slot+32)!=0) return;
-    if (step==Q38Step::W) {
-        const auto w=std::bit_cast<float>(c.vu0.vf[5].w[3]); // actual pre-divide result, not recomputed
-        if (c.r[12].d[0]!=loop.w_count || loop.w_count>=2 || !std::isfinite(w) || w<=0) loop.w_count=3;
-        else ++loop.w_count;
-        return;
-    }
-    if (step==Q38Step::Gate) {
-        loop.attempt={};
-        if (std::exchange(loop.gate_seen,true)) { loop={}; return; }
-        if (loop.w_count!=2 || c.r[10].d[0]!=1 || c.r[9].d[0]!=1 || c.r[8].d[0]!=1 || c.r[11].d[0]>1 ||
-            c.r[31].d[0]!=0x15f79cu || c.r[16].w[0]!=ld32(loop.slot+36)) return;
-        const bool cut=c.r[11].d[0]==0;
-        if (!cut && (!loop.lower_ordinal || loop.lower_ordinal+1!=loop.ordinal)) return;
-        Q38Attempt a{};
-        a.sp=sp; a.display=c.r[18].w[0]; a.cut=cut;
-        if (!q38_ram(a.display,52)) return;
-        const auto base=ld32(a.display+4), cursor=ld32(a.display);
-        a.charge=ld32(a.display+48);
-        if ((base!=kScratchpadBase && base!=kScratchpadBase+q38::bank_size) || cursor<base || (cursor&15u) ||
-            cursor-base>q38::bank_size-q38::size || (cursor-base)/16>a.charge || a.charge>=512-q38::qwords) return;
-        a.bank=base-kScratchpadBase; a.at=cursor-kScratchpadBase;
-        a.tex0=q38_tex0(c.r[16].w[0]);
-        if (!a.tex0) return;
-        for (unsigned i=0;i<4;++i) {
-            a.pack_rgba[i]=ld32(sp+128+4*i);
-            if (a.pack_rgba[i]>255u) return;
-        }
-        // The pinned kind0 original projector's current classic layout.
-        if (c.f[4]!=std::bit_cast<std::uint32_t>(640.f) || c.f[2]!=std::bit_cast<std::uint32_t>(448.f)) return;
-        for (unsigned i=0;i<2;++i) {
-            auto &v=a.xyuv[i];
-            v={ld32(sp+96+i*16),ld32(sp+100+i*16),ld32(sp+104+i*16),ld32(sp+64+i*16),ld32(sp+68+i*16)};
-            if (v.x>65535 || v.y>65535 || v.z>0xffffff || v.u>0x3fff || v.v>0x3fff) return;
-        }
-        const auto &l=a.xyuv[0],&r=a.xyuv[1];
-        if (l.x>=r.x || l.y>=r.y) return;
-        if (cut ? (r.x>27648 || 6*(27648-r.x)>=640*16 || l.y<29184 || r.y>36352)
-                : (r.x<=27648 || l.x>=37888 || r.y<=29184 || l.y>=36352)) return;
-        if (!a.before.capture(a.at)) return;
-        loop.attempt=a;
-        return;
-    }
-    if (step!=Q38Step::Exit) return;
-    const auto a=std::exchange(loop.attempt,{});
-    if (a.sp!=sp || ld32(a.display+4)!=kScratchpadBase+a.bank) return;
-    const auto cursor=ld32(a.display), charge=ld32(a.display+48);
-    if (a.cut) {
-        if (cursor==kScratchpadBase+a.at && charge==a.charge && a.before.current()) {
-            loop.lower=a; loop.lower_ordinal=loop.ordinal;
-        }
-        return;
-    }
-    const auto &lower=loop.lower;
-    if (!loop.lower_ordinal || loop.lower_ordinal+1!=loop.ordinal || lower.at!=a.at || lower.bank!=a.bank ||
-        lower.display!=a.display || lower.charge!=a.charge || cursor!=kScratchpadBase+a.at+q38::size ||
-        charge!=a.charge+q38::qwords) return;
-    q38::Pending completed{};
-    if (!completed.revisions.capture(a.at) || !completed.revisions.written_since(a.before)) return;
-    // Reject any write in the lower-to-upper gap, including one later
-    // overwritten by the upper writer with byte-identical data.
-    for (unsigned i=0;i<a.before.lanes.size();++i)
-        if (a.before.lanes[i].epoch!=lower.before.lanes[i].epoch || a.before.lanes[i].revision!=lower.before.lanes[i].revision) return;
-    auto &r=completed.receipt;
-    std::memcpy(r.packet.data(),ps2::scratch_bytes(a.at,q38::size),q38::size);
-    if (!q38::packed(r.packet) || q38::word<std::uint64_t>(r.packet.data()+32)!=a.tex0 ||
-        !q38_vertex(a.xyuv[0],r.packet.data()+48) || !q38_vertex(a.xyuv[1],r.packet.data()+80)) return;
-    r.invocation=loop.invocation; r.epoch=loop.epoch; r.ordinal=loop.ordinal;
-    r.bank=a.bank; r.at=a.at; r.tex0=lower.tex0; r.lower=lower.xyuv;
-    r.pack_rgba=lower.pack_rgba;
-    loop.sealed=true;
-    q38::pending=q38::current(q38::pending.receipt)?q38::Pending{}:completed;
-}
 
 bool Patch::native_sprite_visible(const Cpu &c, std::uint32_t continuation) noexcept {
     // The original 128f2c projector returns early on negative W or a coordinate
@@ -653,16 +511,6 @@ std::uint64_t Patch::category_panel_xyz(std::uint32_t sp,std::uint32_t descripto
 std::uint64_t Patch::category_arrow_xyz(const Cpu &c,std::uint64_t xyz) noexcept {
     return compose_ui() && category_arrow_call(c) ? text_xyz(xyz) : xyz;
 }
-void Patch::category_arrow_quad(const Cpu &c) noexcept {
-    const auto packet=c.r[18].w[0];
-    if (!compose_ui() || !category_arrow_call(c) || !packet ||
-        (packet&15) || packet>kRamSize-176) return;
-    // The native renderer projects the original quad. Retain only source
-    // activity/layout evidence here; never write into the completed packet.
-    for (unsigned offset:{64u,96u,128u,160u})
-        (void)text_xyz(ld32(packet+offset));
-}
-
 void Patch::begin_category_capture() noexcept { category_endpoints_={}; }
 
 bool Patch::consume_category_row(std::uint32_t x,std::uint32_t y,
@@ -916,24 +764,16 @@ std::uint64_t Patch::party_bar_xyz(const Cpu &c,std::uint64_t xyz) noexcept {
 }
 
 namespace {
-void hud_store(const Cpu &c,std::uint32_t address,std::uint64_t original,
-               ::at1::hud_packets::Family family,
-               const ::at1::hud_packets::TextureSource &texture={}) noexcept {
-    namespace hud=::at1::hud_packets;
-    if(!hud::enabled.load(std::memory_order_acquire) ||
-       address<kScratchpadBase || address>kScratchpadBase+kScratchpadSize-8 || (address&7))return;
-    const auto frame=hud::source_frame();
-    if(!frame)return;
-    const auto actual=ld64(address);
-    // The current producer stores the original source packet unchanged.
-    // A legacy transformed endpoint cannot certify this native HUD source.
-    if(actual!=original)return;
-    hud::Vertex v;
-    v.offset=address-kScratchpadBase;v.owner=c.r[29].w[0];v.family=family;
-    v.original=original;v.actual=actual;v.frame=frame;
-    v.display=::at1::window_ui::display();
-    v.texture=texture;
-    hud::stage(v);
+void source_pair(const Cpu &c,screen_source::Draw &draw,::at1::hud_source::Family family) noexcept {
+    namespace hud=::at1::hud_source;
+    if(!hud::enabled.load(std::memory_order_acquire) || !draw.frame || draw.count!=2)return;
+    hud::Vertex v{};
+    v.owner=c.r[29].w[0];v.family=family;v.frame=draw.frame;
+    v.epoch=hud::epoch.load(std::memory_order_acquire);v.display=::at1::window_ui::display();
+    v.texture=draw.texture;v.original=v.actual=at1_ui_screen::xyz(draw.vertices[0]);
+    hud::Pair pair{v,v};
+    pair.second.original=pair.second.actual=at1_ui_screen::xyz(draw.vertices[1]);
+    draw.hud=pair;
 }
 }
 namespace {
@@ -960,7 +800,7 @@ std::uint32_t portrait_slot_list(std::uint32_t slot,unsigned side) noexcept {
 }
 
 void Patch::begin_portrait(const Cpu &c) noexcept {
-    namespace hud=::at1::hud_packets;
+    namespace hud=::at1::hud_source;
     portrait_input_={};
     const auto side=c.r[5].d[0];
     if (side!=1 && side!=2)return;
@@ -998,19 +838,18 @@ void Patch::begin_portrait(const Cpu &c) noexcept {
                     sp-96,std::uint32_t(caller),slot,portrait,stone,unsigned(side),portraits,stones};
 }
 
-void Patch::portrait_packet_store(const Cpu &c,unsigned kind) noexcept {
-    if (kind==3) at1_ui_texture_source::stage_sprite(c,c.r[13].w[0],c.r[17].w[0],at1_ui_texture_source::Writer::mirrored);
+void Patch::portrait_draw(const Cpu &c,unsigned kind,screen_source::Draw &draw) noexcept {
     const auto sp=c.r[29].w[0];
     const unsigned delta=kind==3?80:0;
     if (!portrait_input_.invocation || portrait_input_.cpu!=&c || (kind!=0 && kind!=3) ||
         !stack_fits(sp,2664+delta) || sp+delta+2528!=portrait_input_.owner) return;
     // Once a continuation of this invocation fails, no later writer can
     // restart or backfill it. In particular, ordinal zero is not a begin.
-    if (!observe_portrait_part(c,kind,sp+delta)) portrait_input_={};
+    if (!observe_portrait_part(c,kind,sp+delta,draw)) portrait_input_={};
 }
 
-bool Patch::observe_portrait_part(const Cpu &c,unsigned kind,unsigned base) noexcept {
-    namespace hud=::at1::hud_packets;
+bool Patch::observe_portrait_part(const Cpu &c,unsigned kind,unsigned base,screen_source::Draw &draw) noexcept {
+    namespace hud=::at1::hud_source;
     auto &p=portrait_input_;
     const auto sp=c.r[29].w[0];
     const auto total=p.portraits+p.stones;
@@ -1032,73 +871,52 @@ bool Patch::observe_portrait_part(const Cpu &c,unsigned kind,unsigned base) noex
     if (ld64(base+2336)!=list || desc!=list+48*ordinal || ld32(desc+8) || ld16(desc+12)!=kind) return false;
     const auto sprite=kind==0?c.r[17].w[0]:ld32(sp+16);
     if (!portrait_source_data(sprite,20) || sprite!=ld32(desc) || ld32(sp+(kind==0?40:56))!=desc) return false;
-    const auto packet=c.r[13].w[0];
-    if (packet<kScratchpadBase || packet>kScratchpadBase+kScratchpadSize-80 ||
-        (packet&15) || (packet&8191)>8192-80 ||
-        ld64(packet)!=0x8400000000008001ull || ld64(packet+8)!=0xf5353160ull || ld64(packet+16)!=0x156) return false;
+    if(draw.count!=2 || !draw.texture)return false;
     const auto xy=[](std::uint32_t x,std::uint32_t y) {return (x&0xffffu)|(y<<16);};
-    const auto first=ld64(packet+48), second=ld64(packet+64);
+    const auto first=at1_ui_screen::xyz(draw.vertices[0]),second=at1_ui_screen::xyz(draw.vertices[1]);
     const auto x=c.r[20].w[0],y=c.r[21].w[0];
     const auto add=[](std::uint16_t size) {return std::uint32_t(int(std::int16_t(size))*16);};
-    if (kind==0 ? std::uint32_t(first)!=xy(x,y) || std::uint32_t(second)!=xy(x+add(ld16(sprite+10)),y+add(ld16(sprite+12))) || second!=c.r[14].d[0] :
-                  std::uint32_t(first)!=xy(y<<4,c.r[22].w[0]<<4) || std::uint32_t(second)!=xy(ld32(sp)<<4,ld32(sp+4)<<4) || second!=c.r[15].d[0]) return false;
-    // The two stores are in one authenticated basic block with no yield or
-    // calls. Claim the whole packet's write revision only after the second.
-    const auto stamp=scratch_revision::snapshot80(packet-kScratchpadBase);
-    const auto texture=at1_ui_texture_source::capture(c.r[kind==0?18:17].w[0],ld64(packet+24),
-        kind==0 ? at1_ui_texture_source::Writer::sprite : at1_ui_texture_source::Writer::mirrored);
-    const auto position=p.next++;
-    if (p.next!=total) return stage_portrait(p,position,stamp,first,second,texture);
-    // Withhold the last ticket until the original wrapper returns. Earlier
-    // members may already have gone through DMA; no complete roster escapes
-    // if an extra/malformed continuation is observed before return.
-    p.last_packet=stamp;p.last_first=first;p.last_second=second;
-    p.last_texture=texture;
+    if (kind==0 ? std::uint32_t(first)!=xy(x,y) || std::uint32_t(second)!=xy(x+add(ld16(sprite+10)),y+add(ld16(sprite+12))) :
+                  std::uint32_t(first)!=xy(y<<4,c.r[22].w[0]<<4) || std::uint32_t(second)!=xy(ld32(sp)<<4,ld32(sp+4)<<4)) return false;
+    // The immutable values belong to the authenticated source invocation.
+    // Its complete roster remains unpublished until the wrapper returns.
+    portrait_pair(p,p.next++,draw);
     return true;
 }
 
 void Patch::finish_portrait(const Cpu &c) noexcept {
-    namespace hud=::at1::hud_packets;
+    namespace hud=::at1::hud_source;
     const auto &p=portrait_input_;
     if (!p.invocation || p.cpu!=&c || c.r[29].w[0]!=p.owner+96) return;
     if (!g_watch_on && p.next==p.portraits+p.stones && c.r[31].d[0]==0x125604 &&
         ld32(0x125604)==0xdfbf0000 && ld64(p.owner+96)==p.caller &&
         p.epoch==hud::epoch.load(std::memory_order_acquire) &&
-        !ld32(p.portrait+48*p.portraits) && !ld32(p.stone+48*p.stones) &&
-        stage_portrait(p,p.next-1,p.last_packet,p.last_first,p.last_second,p.last_texture)) {
+        !ld32(p.portrait+48*p.portraits) && !ld32(p.stone+48*p.stones)) {
         ::at1::dialogue_scene::producer::portraits[p.side-1]={{p.invocation,p.frame,p.epoch,p.side},ld32(p.slot)};
     }
     portrait_input_={};
 }
 
-bool Patch::stage_portrait(const PortraitInput &p,unsigned ordinal,scratch_revision::Snapshot stamp,
-                           std::uint64_t first,std::uint64_t second,
-                           const ::at1::hud_packets::TextureSource &texture) noexcept {
-    namespace hud=::at1::hud_packets;
+void Patch::portrait_pair(const PortraitInput &p,unsigned ordinal,screen_source::Draw &draw) noexcept {
+    namespace hud=::at1::hud_source;
     hud::Vertex v{};
-    v.offset=stamp.offset+48;
-    v.owner=p.owner;
-    v.family=p.side==1?hud::Family::portrait_left:hud::Family::portrait_right;
-    v.reserved=2*(p.portraits+p.stones);
-    v.frame=p.frame;v.epoch=p.epoch;v.display=p.display;
+    v.owner=p.owner;v.family=p.side==1?hud::Family::portrait_left:hud::Family::portrait_right;
+    v.reserved=2*(p.portraits+p.stones);v.frame=p.frame;v.epoch=p.epoch;v.display=p.display;
     v.portrait={p.invocation,std::uint16_t(ordinal),std::uint16_t(p.portraits)};
-    v.original=v.actual=first;
-    v.texture=texture;
-    if (!hud::stage(v,stamp)) return false;
-    v.offset+=16;
-    v.original=v.actual=second;
-    return hud::stage(v,stamp);
+    v.texture=draw.texture;v.original=v.actual=at1_ui_screen::xyz(draw.vertices[0]);
+    hud::Pair pair{v,v};
+    pair.second.original=pair.second.actual=at1_ui_screen::xyz(draw.vertices[1]);
+    draw.hud=pair;
 }
+
 namespace {
 constexpr unsigned encounter_texture=0xae08e0u;
 constexpr unsigned encounter_tail_frame_bytes=2384;
-constexpr std::uint64_t encounter_regs=0xf5353160ull;
-constexpr std::uint64_t encounter_no_raster_regs=0xfd353160ull;
 }
 
 void Patch::bind_prepared_encounter(const Cpu &c,
     const at1_encounter_gauge::PreparedDraw *draw,bool synchronous) noexcept {
-    namespace hud=::at1::hud_packets;
+    namespace hud=::at1::hud_source;
     encounter_input_={};
     encounter_window_={};
     const auto frame=hud::source_frame();
@@ -1114,8 +932,8 @@ void Patch::bind_prepared_encounter(const Cpu &c,
     encounter_input_={*draw,sp,frame,hud::epoch.load(std::memory_order_acquire)};
 
     // In the sole retail field wrapper, keep 119060 and all its material
-    // bookkeeping. Admit only its resident non-allocating texture branch:
-    // 1147e8 may otherwise upload/flush between individual tail stores.
+    // bookkeeping. Admit only its published non-allocating texture branch:
+    // 1147e8 may otherwise suspend for image publication between source draws.
     namespace win=::at1::window_ui;
     if(!synchronous)return refuse("call_depth");
     if(!win::available())return refuse("window_unavailable");
@@ -1123,73 +941,51 @@ void Patch::bind_prepared_encounter(const Cpu &c,
     if(!stack_fits(sp,48) || ld64(sp+40)!=0x199a7c ||
        ld32(0x199a74)!=0x0c072b49u || ld32(0x199a78)!=0x24a5dd10u ||
        ld32(at1_encounter_gauge::kList+3*48))return refuse("retail_wrapper_or_list_end");
-    if(std::bit_cast<std::int32_t>(ld32(encounter_texture))<0 || ld16(encounter_texture+16)>1 ||
+    if(!at1_texture_manager::image_ready(encounter_texture) || ld16(encounter_texture+16)>1 ||
        ld16(encounter_texture+26)>512 || (ld16(encounter_texture+16) &&
-       ld16(encounter_texture+304)!=ld16(encounter_texture+306)))return refuse("texture_not_resident");
+       (!at1_texture_manager::palette_ready(encounter_texture) ||
+        ld16(encounter_texture+304)!=ld16(encounter_texture+306))))return refuse("texture_not_published");
     const auto ctx=c.r[18].w[0]; // original a0 after the retained JAL delay slot
     if(c.r[18].d[0]!=ctx || ctx<0x100000 || (ctx&15u) || ctx>kRamSize-104 ||
        ld32(ctx+80)!=1)return refuse("field_ui_context"); // ordinary field UI setup (11399C)
-    const auto first=ld32(ctx), bank=ld32(ctx+4), used=ld32(ctx+48);
-    const unsigned size=draw->count*80;
-    if((bank!=kScratchpadBase && bank!=kScratchpadBase+8192) || first<bank || (first&15u) ||
-       first>bank+8192-size || used>=512-size/16 || first-bank!=used*16)return refuse("scratch_reservation");
     const auto atlas=at1_encounter_hud::mounted_atlas();
     if(!atlas)return refuse("installed_atlas_missing");
     if(!at1_encounter_hud::prepare(*draw,*atlas,win::space(),frame,encounter_input_.epoch,
                                   encounter_window_.canvas))return refuse("authored_canvas");
     encounter_window_.canvas.authored_hud_base=true;
-    encounter_window_.cpu=&c;encounter_window_.context=ctx;encounter_window_.first=first;
-    encounter_window_.used=used;encounter_window_.count=0;
+    encounter_window_.cpu=&c;encounter_window_.context=ctx;encounter_window_.count=0;
 }
 
-void Patch::finish_prepared_encounter(const Cpu &c) noexcept {
-    namespace hud=::at1::hud_packets;
+void Patch::finish_prepared_encounter(Cpu &c) {
+    namespace hud=::at1::hud_source;
     namespace win=::at1::window_ui;
     auto pending=std::exchange(encounter_window_,{});
     const auto &input=encounter_input_;
-    namespace qa=::at1::encounter_hud_qa;
-    const auto refuse=[&](const char *reason,unsigned observed=0,unsigned expected=0) {
-        qa::refused(input.frame,input.caller_stack,"finish",reason,observed,expected);
-    };
-    if(!pending.cpu)return; // bind/packet refusal was already recorded
+    if(!pending.cpu)return;
     if(pending.cpu!=&c || c.pc!=at1_encounter_gauge::kDrawReturn ||
-       c.r[29].w[0]!=input.caller_stack || c.r[31].d[0]!=at1_encounter_gauge::kDrawReturn)
-        return refuse("return_owner");
-    if(pending.count!=input.draw.count)return refuse("packet_count",pending.count,input.draw.count);
-    if(input.frame!=hud::source_frame() || input.epoch!=hud::epoch.load(std::memory_order_acquire) ||
-       !hud::enabled.load(std::memory_order_acquire) || g_watch_on || encounter_movie())return refuse("source_changed");
-    if(ld32(pending.context)!=pending.first+80*pending.count ||
-       ld32(pending.context+48)!=pending.used+5*pending.count)return refuse("scratch_cursor");
-    if(pending.canvas.space.display!=win::display())return refuse("display_changed");
-    for(unsigned i=0;i<pending.count;++i) {
-        const auto &packet=pending.packets[i];
-        if(!scratch_revision::matches(packet) ||
-           ld64(kScratchpadBase+packet.offset+8)!=encounter_regs)return refuse("packet_changed",i+1);
-    }
+       c.r[29].w[0]!=input.caller_stack || c.r[31].d[0]!=at1_encounter_gauge::kDrawReturn ||
+       pending.count!=input.draw.count || input.frame!=hud::source_frame() ||
+       input.epoch!=hud::epoch.load(std::memory_order_acquire) ||
+       !hud::enabled.load(std::memory_order_acquire) || g_watch_on || encounter_movie() ||
+       pending.canvas.space.display!=win::display())
+        throw std::runtime_error("Native encounter source invocation changed");
     pending.canvas.encounter_base_draws=pending.count;
-    try { if(!win::submit(pending.canvas))return refuse("window_submit"); }
-    catch(const std::bad_alloc &) {return refuse("window_allocation");}
-
-    // All state writes, TEX0/CLUT load, cursor and reservation remain at
-    // their original positions. Change only the terminal XYZ2 to normal
-    // GS XYZ3 (queue the same second vertex without rasterizing it).
+    if(!win::submit(pending.canvas))throw std::runtime_error("Native encounter canvas submission failed");
     for(unsigned i=0;i<pending.count;++i) {
-        auto &packet=pending.packets[i];
-        st64(kScratchpadBase+packet.offset+8,encounter_no_raster_regs);
-        packet=scratch_revision::snapshot80(packet.offset);
+        auto &draw=pending.draws[i];
+        draw.material_only=true;
+        if(draw.hud)for(auto *v:{&draw.hud->first,&draw.hud->second}) {
+            v->owner=input.caller_stack;v->family=hud::Family::encounter_retired;v->reserved=i+1;
+        }
+        at1_ui_screen::publish(c,draw);
     }
-    hud::Vertex owner{};
-    owner.owner=input.caller_stack;owner.frame=input.frame;owner.epoch=input.epoch;
-    owner.display=pending.canvas.space.display;
-    const bool marked=hud::promote_encounter(std::span{pending.packets}.first(pending.count),owner,
-                                            input.caller_stack-encounter_tail_frame_bytes);
-    if(qa::armed(input.frame))qa::admitted(input.frame,input.epoch,input.caller_stack,pending.count,
-                                          marked ? pending.count : 0);
+    if(::at1::encounter_hud_qa::armed(input.frame))
+        ::at1::encounter_hud_qa::admitted(input.frame,input.epoch,input.caller_stack,pending.count);
 }
 
 bool Patch::prepared_encounter_pair(std::uint32_t stack,std::uint32_t sprite,
                                     std::uint64_t first,std::uint64_t second) const noexcept {
-    namespace hud=::at1::hud_packets;
+    namespace hud=::at1::hud_source;
     using namespace at1_encounter_gauge;
     const auto &input=encounter_input_;
     if(!input.frame || input.frame!=hud::source_frame() ||
@@ -1220,7 +1016,7 @@ bool Patch::prepared_encounter_pair(std::uint32_t stack,std::uint32_t sprite,
 }
 
 const at1_encounter_gauge::PreparedSprite *Patch::encounter_type0_source(const Cpu &c) const noexcept {
-    namespace hud=::at1::hud_packets;
+    namespace hud=::at1::hud_source;
     using namespace at1_encounter_gauge;
     const auto &input=encounter_input_;
     const auto sp=c.r[29].w[0], desc=c.r[21].w[0];
@@ -1296,169 +1092,62 @@ bool Patch::prepare_encounter_type0(Cpu &c) noexcept {
     return true;
 }
 
-bool Patch::emit_encounter_packet_tail(Cpu &c) noexcept {
-    constexpr unsigned bucket=24, bucket_stride=320, texture_table=0xae0000-5408;
-    constexpr unsigned rgbaq_addr=0xa7a778, depth_addr=0xa7a798;
-    const auto sp=c.r[29].w[0],sprite=c.r[17].w[0],ctx=c.r[16].w[0],packet=c.r[13].w[0];
-    const bool main_output=packet>=0x100000 && packet<=kRamSize-80;
-    const bool scratch_output=packet>=kScratchpadBase && packet<=kScratchpadBase+kScratchpadSize-80;
-    if(!encounter_native_bound_ || encounter_movie() || g_watch_on || (!main_output && !scratch_output) || (packet&15u) ||
-       ctx<0x100000 || ctx>kRamSize-64 || (ctx&3u) || ld32(ctx)!=packet ||
-       !stack_fits(sp,96) || ld64(sp+48)!=0x114a70 || ld64(sp+80)!=0x118b90 ||
-       !encounter_gauge_sprite(sp,ld32(sp+40),sprite) ||
-       c.r[18].d[0]!=bucket || ld16(sprite)!=bucket ||
-       !match_model_source(encounter_packet_code,encounter_packet_match_))return false;
-    // The grouped write preserves original lanes. Decline if any packet
-    // store could alias a source read or live stack/context data.
-    const auto overlap=[&](unsigned start,unsigned size) {
-        return packet<start+size && start<packet+80;
-    };
-    if(overlap(ctx,64) || overlap(sp,encounter_tail_frame_bytes) || overlap(sprite,20) ||
-       overlap(at1_encounter_gauge::kList,4*48) ||
-       overlap(texture_table+bucket*bucket_stride, bucket_stride) ||
-       overlap(rgbaq_addr,8) || overlap(depth_addr,4))return false;
-    const unsigned x0=c.r[20].w[0], y0=c.r[21].w[0];
-    const auto w=unsigned(ld16(sprite+10)),h=unsigned(ld16(sprite+12));
-    if(c.r[20].d[0]>65535 || c.r[21].d[0]>65535 || !w || !h ||
-       x0+w*16>65535 || y0+h*16>65535)return false;
-    const auto u0=unsigned(ld16(sprite+2)), v0=unsigned(ld16(sprite+4));
-    const auto u1=unsigned(ld16(sprite+6)), v1=unsigned(ld16(sprite+8));
-    if(u0>1023 || v0>1023 || u1>1022 || v1>1022)return false;
-    const auto first=std::uint64_t(x0)|(std::uint64_t(y0)<<16);
-    const auto second=std::uint64_t(x0+w*16)|(std::uint64_t(y0+h*16)<<16);
-    if(!prepared_encounter_pair(sp,sprite,first,second))return false;
-
-    const auto tex0=ld64(texture_table+bucket*bucket_stride+32);
-    const auto color=ld64(rgbaq_addr);
-    const auto z=std::uint64_t(ld32(depth_addr))<<32;
-    constexpr std::uint64_t reglist_tag=0x8400000000008001ull;
-    constexpr std::uint64_t fields=encounter_regs;
-    const auto uv0=(u0*16+8)|(std::uint64_t(v0*16+8)<<16);
-    const auto uv1=(u1*16+24)|(std::uint64_t(v1*16+24)<<16);
-
-    st32(ctx,packet+80);
-    // Write the observable GS state envelope once. The last half-qword is
-    // retail padding and was never written. Watch mode takes the AOT route.
-    const std::array words{reglist_tag,fields,std::uint64_t(342),tex0,color,uv0,first|z,uv1,second|z};
-    note_scratch_write(packet,sizeof words);
-    std::memcpy(fast<std::uint8_t>(packet),words.data(),sizeof words);
-    if (compose_ui()) frame_ui_+=2; // exact encounter pair already identified above
-    namespace hud=::at1::hud_packets;
-    if (scratch_output && hud::enabled.load(std::memory_order_acquire)) {
-        using ::at1::window_ui::display;
-        hud::Vertex v{};
-        v.offset=packet-kScratchpadBase;v.owner=sp;
-        v.frame=encounter_input_.frame;v.epoch=encounter_input_.epoch;v.display=display();
-        v.original=v.actual=first|z;
-        v.texture=at1_ui_texture_source::capture(bucket,tex0);
-        hud::stage_encounter(v,second|z);
-    }
-    auto &retire=encounter_window_;
-    if(retire.cpu==&c) {
+void Patch::submit_screen(Cpu &c,screen_source::Draw &draw) {
+    auto &pending=encounter_window_;
+    if(pending.cpu==&c && draw.hud && draw.hud->first.family==::at1::hud_source::Family::encounter) {
+        const auto sp=c.r[29].w[0],sprite=c.r[17].w[0];
+        const auto ordinal=pending.count,count=encounter_input_.draw.count;
         constexpr std::array descriptors{at1_encounter_gauge::kList,at1_encounter_gauge::kFillDescriptor,
-                                         at1_encounter_gauge::kList+96};
-        const auto index=retire.count;
-        const auto count=encounter_input_.draw.count;
-        if(ctx!=retire.context || index>=count || !scratch_output || z ||
-           ((tex0>>20)&0x1ffffu)!=0x5e13u || packet!=retire.first+80*index ||
-           ld32(sp+40)!=descriptors[index+unsigned(count==2 && index==1)]) {
-            ::at1::encounter_hud_qa::refused(encounter_input_.frame,encounter_input_.caller_stack,
-                "packet","unexpected_tail",index+1,count);
-            retire.cpu=nullptr;
-        } else {
-            retire.packets[index]=scratch_revision::snapshot80(packet-kScratchpadBase);
-            ++retire.count;
-        }
+                                        at1_encounter_gauge::kList+96};
+        if(c.r[16].d[0]!=pending.context || ordinal>=count || draw.count!=2 ||
+           ld32(sp+40)!=descriptors[ordinal+unsigned(count==2 && ordinal==1)] ||
+           !prepared_encounter_pair(sp,sprite,at1_ui_screen::xyz(draw.vertices[0]),at1_ui_screen::xyz(draw.vertices[1])))
+            throw std::runtime_error("Native encounter member changed");
+        at1_ui_screen::material(draw);
+        pending.draws[pending.count++]=std::move(draw);++native_encounter_draws_;
+        return;
     }
-
-    // Live-out and instruction budget match the original non-yielding tail.
-    // Preserve the unchanged upper register halves and untouched GIF padding.
-    c.lo.sd[0]=bucket*bucket_stride;c.hi.sd[0]=0;
-    c.r[12].sd[0]=0xa80000;c.r[14].d[0]=second|z;c.r[15].d[0]=z;
-    c.budget-=60;
-    ++native_encounter_packet_tails_;
-    return true;
+    at1_ui_screen::publish(c,draw);
 }
 
-void Patch::hud_panel_store(const Cpu &c,std::uint32_t sprite,std::uint32_t address,
-                            std::uint64_t original,std::uint32_t texture_index,unsigned texture_writer) noexcept {
-    // Passive provenance for the completed source-owned pointer group. Both
-    // original XYZ lanes and all packet bytes must survive to the real draw.
-    // No coordinate or GS command is changed for input bookkeeping.
+void Patch::screen_draw(const Cpu &c,std::uint32_t sprite,unsigned kind,screen_source::Draw &draw) noexcept {
+    namespace hp=::at1::hud_source;
     namespace pg=::at1::presented_geometry;
-    namespace hp=::at1::hud_packets;
-    hp::TextureSource texture{};
-    const auto source_tile=texture_writer>=3 ? at1_ui_texture_source::tile(c,texture_writer) : at1_ui_texture_source::Tile{};
-    if(address==source_tile.tuple+8 || address==source_tile.tuple+24)texture=source_tile.texture;
-    const bool stretched=texture_writer==1;
-    const auto source_packet=c.r[stretched?12:13].w[0];
-    if (texture_writer<=1 && texture_index==c.r[stretched?21:18].w[0] && sprite==c.r[17].w[0] &&
-        source_packet>=kScratchpadBase && source_packet<=kScratchpadBase+kScratchpadSize-80 &&
-        !(source_packet&15) && source_packet%hp::bank_bytes<=hp::bank_bytes-80 &&
-        (address==source_packet+48 || address==source_packet+64) &&
-        ld64(source_packet)==hp::burst_fill_tag && ld64(source_packet+8)==hp::burst_fill_regs &&
-        ld64(source_packet+16)==0x156)
-        texture=at1_ui_texture_source::capture(texture_index,ld64(source_packet+24),
-            stretched ? at1_ui_texture_source::Writer::stretched : at1_ui_texture_source::Writer::sprite);
-    if (pg::active && pg::active.identity.source==hp::source_frame() &&
-        address>=kScratchpadBase+64 && address<=kScratchpadBase+kScratchpadSize-16 && !(address&15)) {
-        const auto packet=address-64;
-        if (packet%hp::bank_bytes<=hp::bank_bytes-80 &&
-            ld64(packet)==hp::burst_fill_tag && ld64(packet+8)==hp::burst_fill_regs && ld64(address)==original) {
-            const auto ordinal=pg::issue();
-            if (ordinal<hp::capacity) {
-                hp::SpritePacket bytes{};
-                std::memcpy(bytes.data(),scratch_bytes(packet-kScratchpadBase,bytes.size()),bytes.size());
-                const auto stamp=scratch_revision::snapshot80(packet-kScratchpadBase);
-                hp::Vertex v{};
-                v.owner=pg::active.identity.owner;v.family=hp::Family::pointer_group;v.reserved=ordinal;
-                v.frame=pg::active.identity.source;v.epoch=pg::active.packet_epoch;
-                v.scene_invocation=pg::active.identity.serial;v.display=::at1::window_ui::display();
-                v.texture=texture;
-                v.offset=stamp.offset+48;v.original=v.actual=ld64(packet+48);
-                const bool first=hp::stage(v,stamp,&bytes);
-                v.offset+=16;v.original=v.actual=original;
-                if (!hp::stage(v,stamp,&bytes) || !first) pg::reject();
-            }
-        }
+    if(kind==4) {
+        if(compose_ui() && category_arrow_call(c))
+            for(unsigned i=0;i<draw.count;++i)(void)text_xyz(at1_ui_screen::xyz(draw.vertices[i]));
+        return;
     }
+    if(draw.count!=2)return;
+    for(const auto &v:std::span{draw.vertices}.first(2)) {
+        if(kind==3)(void)category_arrow_xyz(c,at1_ui_screen::xyz(v));
+        else if(kind!=7)(void)party_panel_xyz(c,sprite,at1_ui_screen::xyz(v));
+    }
+    source_pair(c,draw,hp::Family::source_sprite);
+    if(!draw.hud)return;
     const auto sp=c.r[29].w[0];
-    if(at1_battle_hud::panel(sp,sprite)) {
-        hud_store(c,address,original,::at1::hud_packets::Family::party,texture);return;
-    }
-    if(dialogue_advance_sprite(sp,sprite)) {
-        hud_store(c,address,original,::at1::hud_packets::Family::dialogue_advance,texture);return;
-    }
-    if(stack_fits(sp,96) && ld64(sp+48)==0x114a70 && ld64(sp+80)==0x118b90 &&
-       encounter_gauge_sprite(sp,ld32(sp+40),sprite)) {
-        // Keep endpoint provenance for draws not retired by the authored path.
-        hud_store(c,address,original,::at1::hud_packets::Family::encounter,texture);return;
-    }
-    if(source_tile.texture.image && address==source_tile.tuple+24 && ld64(address)==original) {
-        at1_ui_texture_source::stage_tile(c,source_tile);return;
-    }
-    // Calls outside a HUD family still own their material. Publish the exact
-    // completed sprite; a later portrait/party owner can replace these lanes
-    // with its stronger invocation ticket while retaining the same resource.
-    if (!pg::active && texture.image && address==source_packet+64 && ld64(address)==original) {
-        hp::SpritePacket bytes{};
-        const auto offset=source_packet-kScratchpadBase;
-        std::memcpy(bytes.data(),scratch_bytes(offset,bytes.size()),bytes.size());
-        const auto stamp=scratch_revision::snapshot80(offset);
-        hp::Vertex v{};
-        v.owner=sp;v.family=hp::Family::source_sprite;v.frame=hp::source_frame();
-        v.display=::at1::window_ui::display();v.texture=texture;
-        for (const auto lane:{48u,64u}) {
-            v.offset=offset+lane;v.original=v.actual=ld64(source_packet+lane);
-            hp::stage(v,stamp,&bytes);
+    auto &pair=*draw.hud;
+    if(pg::active && pg::active.identity.source==draw.frame) {
+        const auto ordinal=pg::issue();
+        if(ordinal>=hp::capacity) {pg::reject();draw.hud.reset();return;}
+        for(auto *v:{&pair.first,&pair.second}) {
+            v->owner=pg::active.identity.owner;v->family=hp::Family::pointer_group;v->reserved=ordinal;
+            v->epoch=pg::active.packet_epoch;v->scene_invocation=pg::active.identity.serial;
         }
     }
+    if(at1_battle_hud::panel(sp,sprite))pair.first.family=pair.second.family=hp::Family::party;
+    else if(dialogue_advance_sprite(sp,sprite))pair.first.family=pair.second.family=hp::Family::dialogue_advance;
+    else if(stack_fits(sp,96) && ld64(sp+48)==0x114a70 && ld64(sp+80)==0x118b90 &&
+            encounter_gauge_sprite(sp,ld32(sp+40),sprite))pair.first.family=pair.second.family=hp::Family::encounter;
+    if(kind==0 || kind==3)portrait_draw(c,kind,draw);
+    if(kind==0 || kind==1)at1_battle_hud::record_party_sprite(c,kind==1,draw);
+    if(kind==6)at1_battle_hud::record_burst_fill(c,draw);
 }
-void Patch::hud_number_store(const Cpu &c,std::uint32_t address,std::uint64_t original) noexcept {
-    if(at1_battle_hud::number(c.r[29].w[0]))hud_store(c,address,original,::at1::hud_packets::Family::party);
+void Patch::hud_number_draw(const Cpu &c,screen_source::Draw &draw) noexcept {
+    if(at1_battle_hud::number(c.r[29].w[0]))source_pair(c,draw,::at1::hud_source::Family::party);
 }
-void Patch::hud_bar_store(const Cpu &c,std::uint32_t address,std::uint64_t original) noexcept {
-    if(at1_battle_hud::bar(c.r[29].w[0]))hud_store(c,address,original,::at1::hud_packets::Family::party);
+void Patch::hud_bar_draw(const Cpu &c,screen_source::Draw &draw) noexcept {
+    if(at1_battle_hud::bar(c.r[29].w[0]))source_pair(c,draw,::at1::hud_source::Family::party);
 }
 
 void Patch::begin_shop_capture(std::uint32_t owner) noexcept {

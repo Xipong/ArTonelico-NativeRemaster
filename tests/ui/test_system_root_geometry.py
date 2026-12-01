@@ -1,4 +1,4 @@
-"""Source packet admission and exact native pointer edges, without private data."""
+"""Native draw admission and exact pointer edges, without private data."""
 from pathlib import Path
 import os
 import shlex

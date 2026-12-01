@@ -100,16 +100,13 @@ def instrument_tim2_submit(text,elf):
     original=body(text,0x10A534,0x10A720)
     if sha256(original.encode('ascii')).hexdigest()!='ad500d74d3457d91f9e0170e75ec785b0524b856fb200505f4f55036504ddbbf':
         raise ValueError('native texture-preload complete body drift')
-    for lo,hi,palette in ((0x10A5A0,0x10A638,True),(0x10A690,0x10A700,False)):
-        old=body(text,lo,hi)
-        labels=re.findall(r'^L_([0-9A-F]{8}):$',old,re.M)
-        replacement=(f'\nL_{lo:08X}:\n'
-            f'    ps2::at1_texture_manager::preload(c, {str(palette).lower()}, at1_texture_upload_binding);\n'
-            f'    goto L_{hi:08X};\n')
-        if len(labels)>1:
-            replacement+=''.join(f'\nL_{label}:\n' for label in labels[1:])
-            replacement+='    throw std::runtime_error("Retired texture-preload graphics continuation");\n'
-        text=text.replace(old,replacement,1)
+    labels=re.findall(r'^L_([0-9A-F]{8}):$',original,re.M)
+    replacement=('\nL_0010A534:\n'
+        '    ps2::at1_texture_manager::preload(c, at1_texture_upload_binding);\n'
+        '    c.pc=c.r[31].w[0];return;\n')
+    replacement+=''.join(f'\nL_{label}:\n' for label in labels[1:])
+    replacement+='    throw std::runtime_error("Retired texture-preload placement continuation");\n'
+    text=text.replace(original,replacement,1)
     return upload_prefix(elf)+text
 
 
@@ -139,15 +136,18 @@ def instrument_tim2_manager(text):
     original=body(text,0x10CBD4,0x10CF40)
     if sha256(original.encode('ascii')).hexdigest()!='90b48e027d51a94335461b7d298fc5f07a937e01e86d1837fef3b4869357eb36':
         raise ValueError('native texture-manager complete body drift')
-    for lo,hi,palette in ((0x10CCC4,0x10CD58,False),(0x10CE10,0x10CF14,True)):
+    for lo,hi,palette in ((0x10CC28,0x10CD64,False),(0x10CDC0,0x10CF28,True)):
         old=body(text,lo,hi)
         labels=re.findall(r'^L_([0-9A-F]{8}):$',old,re.M)
-        replacement=''.join(
-            f'\nL_{label}:\n'
-            f'    if (!ps2::at1_texture_manager::upload(c, {str(palette).lower()}, '
-            f'{str(int(label,16)==lo).lower()}, depth)) return;\n'
-            f'    goto L_{hi:08X};\n' for label in labels)
+        replacement=(f'\nL_{lo:08X}:\n'
+            f'    ps2::at1_texture_manager::upload(c, {str(palette).lower()});\n'
+            f'    goto L_{hi:08X};\n')
+        replacement+=''.join(f'\nL_{label}:\n' for label in labels[1:])
+        replacement+='    throw std::runtime_error("Retired texture-manager placement continuation");\n'
         text=text.replace(old,replacement,1)
+    for first in (0x10CBD4,0x10CD80):
+        label=f'\nL_{first:08X}:\n'
+        text=text.replace(label,label+'    ps2::at1_texture_manager::require_manager_source();\n',1)
     return '#include "at1_texture_manager.hpp"\n'+text
 
 

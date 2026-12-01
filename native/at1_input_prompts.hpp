@@ -23,7 +23,7 @@ void publish_bindings(const std::array<Label, 2> &);
 void accepted_input(Device);
 Snapshot snapshot();
 Label label(const Snapshot &, unsigned im_id);
-struct Counters { std::uint64_t layouts{}, replacements{}, refused{}, flushes{}, staged_draws{}; };
+struct Counters { std::uint64_t layouts{}, replacements{}, refused{}, draws{}; };
 Counters counters();
 // Supplied only by the UI owner at begin. A nonempty original is an exact,
 // authenticated static AT1UI01 row (never an external/dynamic text buffer).

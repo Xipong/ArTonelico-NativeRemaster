@@ -2,17 +2,19 @@
 
 #include "ps2/cpu.hpp"
 #include "ps2/memory.hpp"
+#include "source_memory_revision.hpp"
 #include <array>
 #include <atomic>
 #include <cstring>
 #include <span>
+#include <unordered_set>
 
 namespace ps2::at1_tim2_transfer {
 
 inline constexpr std::uint64_t kNativeSourceBit=std::uint64_t{1}<<63;
 
 // The authenticated descriptor is the source object's handle, independent of
-// its current GS upload destination. A descriptor can be reused by the game:
+// render-side texture placement. A descriptor can be reused by the game:
 // this identifies the owner, never certifies unchanged bytes or their lifetime.
 // The render owner must retain the queued payload and publish a new immutable
 // image revision whenever its contents change.
@@ -43,27 +45,71 @@ inline unsigned transfer_bits(unsigned format) {
 
 // A source upload is an image value, not a graphics command. The receiver
 // copies pixels before returning; a guest pointer cannot retain a revision.
-// block and pitch (in texels) describe only the remaining address-based
-// consumers at the compatibility boundary and never identify the resource.
 struct Upload {
     SourceIdentity source{};
     std::uint32_t width{},height{},format{};
-    std::uint32_t block{},pitch{};
     std::span<const std::uint8_t> pixels;
-    // Native source owners publish no emulated address or placement. The
-    // default retains the manager's temporary address-consumer boundary.
-    bool placement{true};
     bool valid() const {
         const auto bits=transfer_bits(format);
         const auto bytes=(std::uint64_t(width)*height*bits+7u)/8u;
         return source && source.valid() && width && height && width<=4095 && height<=4095 &&
-            bits && (placement ? !source.native() && block<0x4000 && pitch && !(pitch&63u) &&
-                pitch<=4032 && width<=pitch : source.native()) &&
+            bits &&
             bytes==pixels.size() && (!source.part || format==0 || format==1 || format==2 || format==0x0a);
     }
 };
 using Submit=bool (*)(Cpu &,unsigned,const Upload &);
 inline std::atomic<Submit> submit{};
+
+struct SourceHash {
+    std::size_t operator()(const SourceIdentity &source) const noexcept {
+        auto value=source.object ^ (std::uint64_t(source.part)<<32) ^ source.bank;
+        value^=value>>30;value*=0xbf58476d1ce4e5b9ull;
+        value^=value>>27;value*=0x94d049bb133111ebull;
+        return std::size_t(value^(value>>31));
+    }
+};
+inline std::atomic<std::uint64_t> publication_epoch{1};
+// GPU initialization can revoke all resources on another thread. Only the
+// epoch crosses that boundary; the producer remains the sole cache writer.
+inline void reset_publications() noexcept {
+    auto epoch=publication_epoch.load(std::memory_order_relaxed);
+    while(epoch && !publication_epoch.compare_exchange_weak(epoch,epoch+1,
+        std::memory_order_release,std::memory_order_relaxed)) {}
+}
+// This producer cache records successful native publications, never physical
+// placement. Reads allocate nothing and do not examine the source pixels.
+// RAM replacement discards the cache, so the next real consumer republishes
+// its restored source. Previously queued consumers retain immutable payloads.
+inline auto &publications() {
+    static std::unordered_set<SourceIdentity,SourceHash> values;
+    static const void *ram{};
+    static std::uint64_t generation{},renderer_epoch{};
+    const auto epoch=publication_epoch.load(std::memory_order_acquire);
+    if(ram!=PS2_RAM || generation!=source_memory_revision::ram_generation || renderer_epoch!=epoch) {
+        values.clear();ram=PS2_RAM;generation=source_memory_revision::ram_generation;
+        renderer_epoch=epoch;
+    }
+    return values;
+}
+inline bool published(SourceIdentity source) {
+    return source_memory_revision::ram_generation && publication_epoch.load(std::memory_order_acquire) &&
+        publications().contains(source);
+}
+inline bool publish(Cpu &c,unsigned display,const Upload &value) {
+    const auto consume=submit.load(std::memory_order_acquire);
+    const auto epoch=publication_epoch.load(std::memory_order_acquire);
+    if(!value.valid() || !consume || !consume(c,display,value))return false;
+    auto &values=publications();
+    if(source_memory_revision::ram_generation && epoch && epoch==publication_epoch.load(std::memory_order_acquire))
+        values.insert(value.source);
+    return true;
+}
+inline void invalidate(std::uint64_t object,unsigned part=2) {
+    auto &values=publications();
+    std::erase_if(values,[=](const auto &source) {
+        return (!object || source.object==object) && (part>1 || source.part==part);
+    });
+}
 // Retire every image/palette bank for an authored descriptor. Zero is the
 // texture-manager table reset. Already recorded consumers retain their leases.
 using Retire=void (*)(Cpu &,std::uint64_t);

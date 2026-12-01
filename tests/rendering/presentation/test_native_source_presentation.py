@@ -16,16 +16,16 @@ def production_function(text, signature):
 
 class NativeSourcePresentation(unittest.TestCase):
     def test_movie_scene_and_frame_ownership(self):
-        gs = (ROOT / "upstream/runtime/runtime/src/gs/gs.cpp").read_text()
-        functions = "\n\n".join(production_function(gs, signature) for signature in (
+        renderer = (ROOT / "upstream/runtime/runtime/src/render/renderer.cpp").read_text()
+        functions = "\n\n".join(production_function(renderer, signature) for signature in (
+            "DisplayPicture display_picture() {",
             "static std::uint32_t submit_source_aspect(std::uint64_t frame)",
             "static void stamp_direct_present() {",
             "void post_present() {",
-            "void write_privileged(std::uint32_t address, std::uint64_t value)",
         ))
         fixture = (ROOT / "tests/rendering/presentation/native_source_presentation.cpp").read_text()
-        source_state = gs[gs.index("int g_present_aspect = -1;"):
-                          gs.index("static std::uint32_t submit_source_aspect(")]
+        source_state = renderer[renderer.index("int g_present_aspect = -1;"):
+                                renderer.index("static std::uint32_t submit_source_aspect(")]
         fixture = fixture.replace("/*PRODUCTION_SOURCE_STATE*/", source_state)
         wide = (ROOT / "native/at1_widescreen.cpp").read_text()
         fixture = fixture.replace("/*PRODUCTION_MOVIE_OBSERVATION*/", "\n\n".join(
@@ -42,10 +42,12 @@ class NativeSourcePresentation(unittest.TestCase):
                 "-fno-sanitize-recover=all", "-no-pie",
                 "-I" + str(ROOT / "native"),
                 "-I" + str(ROOT / "upstream/runtime/runtime/include"),
-                str(source), "-o", str(executable),
+                "-I" + str(ROOT / "upstream/runtime/runtime/src"),
+                str(source), str(ROOT / "upstream/runtime/runtime/src/graphics_sync.cpp"),
+                "-o", str(executable),
             ], check=True, timeout=90)
             for scenario in ("movie-scene", "disabled", "source-queue", "direct-present",
-                             "missing-frame", "frame-open-failure", "register-writes", "timeline-rewind"):
+                             "missing-frame", "frame-open-failure", "hardware-events", "timeline-rewind"):
                 with self.subTest(scenario=scenario):
                     subprocess.run([str(executable), scenario], check=True, timeout=15,
                                    env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})

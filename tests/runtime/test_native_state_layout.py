@@ -19,7 +19,7 @@ import pytest
 
 P = Path(__file__).resolve().parents[2]
 R = Path(os.environ.get('AT1_RUNTIME', P / 'upstream/runtime')) / 'runtime'
-BLOB = P / 'game-data/fonts.at1res'
+BLOB = Path(os.environ.get('AT1_FONT_BLOB', P / 'game-data/fonts.at1res'))
 
 
 def load(name, file):
@@ -50,7 +50,7 @@ def built_state_machine(tmp_path_factory):
               R / 'include/at1_hip_textures.hpp', R / 'include/at1_tim2_transfer.hpp',
               R / 'include/source_memory_revision.hpp', *(P / 'native' / name for name in (
                   'at1_native_resources.hpp', 'at1_resource_file.hpp', 'at1_native_lzr.hpp',
-                  'at1_native_strings.hpp', 'at1_display_resources.hpp')), R / 'src/gs/clut_comparators.hpp', *sources]
+                  'at1_native_strings.hpp', 'at1_display_resources.hpp')), *sources]
     hashes = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
     source = inputs[0].read_text()
     body = re.search(r'^void machine_state\(state::Stream &s\) \{.*?^\}', source, re.M | re.S)[0]
@@ -79,7 +79,7 @@ def built_state_machine(tmp_path_factory):
 
 def test_state_restore_and_rollback_timeline_without_retail_package(built_state_machine):
     root, exe, *_ = built_state_machine
-    assert run([exe, 'timeline', BLOB, root]).strip() == 'state timeline, CLD4/5 and recovery PASS'
+    assert run([exe, 'timeline', BLOB, root]).strip() == 'native resource timeline and recovery PASS'
 
 
 @pytest.fixture(scope='module')
@@ -221,7 +221,7 @@ def test_prefix_and_cpu_truncation_refused_without_tag_search(production, tmp_pa
     assert not tuple(owned.iterdir())
 
 
-@pytest.mark.parametrize('damage', ['magic', 'ee', 'shifted-ee', 'version10',
+@pytest.mark.parametrize('damage', ['magic', 'ee', 'shifted-ee', 'version10', f'version{layout.CURRENT_STATE_VERSION-1}',
                                   f'version{layout.CURRENT_STATE_VERSION+1}', 'end', 'frame-short', 'overlapping-end'])
 def test_wrong_headers_versions_and_truncated_frame_envelope(production, tmp_path, damage):
     path, data, expected = envelope(production, tmp_path)

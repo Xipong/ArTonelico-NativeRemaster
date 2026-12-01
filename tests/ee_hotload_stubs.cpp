@@ -21,12 +21,14 @@ std::uint32_t slow_ld32(std::uint32_t) { std::abort(); }
 void slow_st8(std::uint32_t, std::uint8_t) { std::abort(); }
 void slow_st32(std::uint32_t, std::uint32_t) { std::abort(); }
 
-namespace gs {
+namespace renderer {
+void reset() {}
+}
+namespace graphics_sync {
 void reset() {}
 std::uint64_t read_privileged(std::uint32_t) { std::abort(); }
 void write_privileged(std::uint32_t, std::uint64_t) { std::abort(); }
 }
-namespace gif { void reset() {} }
 namespace vif { void reset() {} }
 namespace vu { void reset() {} }
 namespace dmac { void reset() {} }
@@ -49,8 +51,8 @@ void set_reg(std::uint32_t, std::uint32_t) { std::abort(); }
 #include "at1_fastboot.hpp"
 #include "at1_widescreen.hpp"
 #include "ps2/state.hpp"
-#include "gs/queue.hpp"
-#include "gs/gs.hpp"
+#include "render/queue.hpp"
+#include "render/renderer.hpp"
 #include "ipu/ipu.hpp"
 #include "iop/sio2.hpp"
 namespace fixture {
@@ -85,11 +87,11 @@ void SkipOpening::cancel() noexcept {}
 namespace ps2::at1_widescreen {Patch& session() noexcept {static Patch s;return s;}}
 namespace ps2::at1_text {bool state_requires_cold_boot(){return fixture::text_cold_boot;}}
 namespace ps2::at1_texture_labels {bool state_requires_cold_boot(){return false;}}
-namespace ps2::gs::external {bool selected(){return false;}}
-namespace ps2::gs {
+namespace ps2::renderer::external {bool selected(){return false;}}
+namespace ps2::renderer {
 std::uint32_t reset_source_timeline(std::uint64_t){static std::uint32_t generation{};return ++generation;}
 }
-namespace ps2::gs::queue {
+namespace ps2::renderer::queue {
 bool ingress_active(){return false;}
 Ring& ingress(){std::abort();}
 void Ring::post(Type,std::uint32_t,std::uint32_t,const void*,std::uint32_t){std::abort();}
@@ -99,14 +101,14 @@ namespace ps2::dmac {void state(ps2::state::Stream&) {}}
 namespace ps2::vif {void state(ps2::state::Stream&) {}}
 namespace ps2::vu {void state(ps2::state::Stream&) {}}
 namespace ps2::ipu {void state(ps2::state::Stream&) {}}
-namespace ps2::gs {void state(ps2::state::Stream&) {}}
+namespace ps2::renderer {void state(ps2::state::Stream&) {}}
 namespace ps2::gif {void state(ps2::state::Stream&) {}}
 namespace ps2::iop {void state(ps2::state::Stream&) {}}
 namespace ps2::sif {void state(ps2::state::Stream&) {}}
 namespace ps2 {
 void slow_st64(std::uint32_t,std::uint64_t){std::abort();}
 void slow_st16(std::uint32_t,std::uint16_t){std::abort();}
-namespace gs {
+namespace renderer {
 void vblank(bool){std::abort();}
 void raise_finish(){std::abort();}
 bool display(std::vector<std::uint32_t>&,unsigned&,unsigned&){std::abort();}

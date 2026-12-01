@@ -64,52 +64,6 @@ int main(int argc,char **argv){try{
   capture::Frame f;check(capture::latest(f));check(f.source_frame==frame&&f.transaction==frame-99&&f.origin_before[0]==frame&&f.origin_unchanged);
  }
  source_frame=100;
- // Execute the actual packed sprite producer arm on both SPR banks, mirror
- // branches and depth override. Capture must preserve all guest CPU/RAM/SPR.
- for(unsigned bank=0;bank<2;++bank)for(unsigned mirror=0;mirror<4;++mirror)for(unsigned depth=0;depth<2;++depth){
-  std::memcpy(g_ram,initial.data(),kRamSize);std::memset(g_spr,0x65,kScratchpadSize);
-  constexpr unsigned sp=0x1e00000,component=0x1800000,command=0x1700000;
-  Cpu original{};original.budget=1000;original.r[29].w[0]=sp;original.r[30].w[0]=0xd01850;
-  original.r[20].w[0]=actor+64;original.r[19].w[0]=component;original.r[13].w[0]=0x70000000+bank*8192+256;
-  original.r[16].w[0]=command;original.r[18].w[0]=0;original.r[22].w[0]=32;original.r[23].w[0]=48;
-  store(g_ram+sp+296,0x127ab0u);store(g_ram+sp+352,0x1b5294u);
-  store(g_ram+sp+208,3u);store(g_ram+sp+192,depth?0x87654321u:0u);
-  store(g_ram+actor+64+144,std::uint64_t(mirror)<<33);store(g_ram+component,std::uint16_t(9));store(g_ram+component+2,std::uint16_t(17));store(g_ram+component+20,0u);
-  for(unsigned i=0;i<32;++i){g_ram[sp+64+i]=0x20+i;g_ram[sp+128+i]=0x40+i;}
-  std::vector<unsigned char>before(g_ram,g_ram+kRamSize);Cpu observed=original;
-  capture::configure(true,frame_number);Cpu outer{};outer.r[29].w[0]=stack;outer.r[31].w[0]=0xdead0000;capture::begin(outer);
-  original_sprite::run(original);std::memcpy(expected.data(),g_ram,kRamSize);std::vector<unsigned char>spr(g_spr,g_spr+kScratchpadSize);
-  std::memcpy(g_ram,before.data(),kRamSize);std::memset(g_spr,0x65,kScratchpadSize);observed_sprite::run(observed);
-  check(!std::memcmp(&original,&observed,sizeof(Cpu))&&!std::memcmp(expected.data(),g_ram,kRamSize)&&!std::memcmp(spr.data(),g_spr,kScratchpadSize));
-  check(capture::pending.sprite_count==1&&capture::pending.sprite_rejected==0);
-  const auto packet=capture::pending.sprites[0];check(packet.actor_slot==0&&packet.actor_address==actor&&packet.component_index==3&&packet.component_address==component);
-  check(packet.scratch_offset==bank*8192+256&&!std::memcmp(packet.packet.data(),spr.data()+packet.scratch_offset,112));
-  check(!std::memcmp(packet.local_vertices.data(),g_ram+sp+64,32)&&!std::memcmp(packet.projected_vertices.data(),g_ram+sp+128,32));
-  check(!std::memcmp(packet.view_projection.data(),g_ram+0xd01850+80,128));
-  check(!std::memcmp(packet.model_basis.data(),g_ram+0xd01850+336,48));
-  check(!std::memcmp(packet.projected_origin.data(),g_ram+0xd01850+384,16));
-  const auto bank_start=bank*8192;const auto dma_bytes=packet.scratch_offset-bank_start+112;
-  ps2::at1_scene_provenance::observe_dma(0x80000000u+bank_start,std::span<const std::uint8_t>(g_spr+bank_start,dma_bytes),false);
-  check(ps2::at1_scene_provenance::receipt_count==1&&ps2::at1_scene_provenance::receipts[0].identity.component_index==3);
-  std::memset(g_spr,0,kScratchpadSize);check(capture::pending.sprites[0].packet==packet.packet);
-  if(bank==1&&mirror==3&&depth==1){
-   outer.r[29].w[0]-=16;store(g_ram+outer.r[29].w[0]+8,0xdead0000u);capture::end(outer);
-   auto path=std::string(argv[2])+".sprites";auto *f=std::fopen(path.c_str(),"wb");check(capture::write_report(f));check(!std::fclose(f));
-  }
- }
- // Unmatched caller, scratch bank crossing and changed owner must not attribute.
- std::memcpy(g_ram,initial.data(),kRamSize);capture::configure(true,frame_number);
- Cpu outer{};outer.r[29].w[0]=stack;outer.r[31].w[0]=0xdead0000;capture::begin(outer);
- Cpu bad{};bad.r[29].w[0]=0x1e00000;bad.r[30].w[0]=0xd01850;bad.r[20].w[0]=actor+64;bad.r[13].w[0]=0x70001ff0;
- store(g_ram+bad.r[29].w[0]+296,0x127ab0u);store(g_ram+bad.r[29].w[0]+352,0x1b5294u);
- capture::sprite_begin(bad);check(!capture::sprite_pending.active);
- bad.r[13].w[0]=0x70000100;store(g_ram+bad.r[29].w[0]+296,0x1234u);capture::sprite_begin(bad);check(!capture::sprite_pending.active);
- store(g_ram+bad.r[29].w[0]+296,0x127ab0u);capture::sprite_begin(bad);check(capture::sprite_pending.active);
- bad.r[19].w[0]^=4;capture::sprite_end(bad);check(!capture::sprite_pending.active&&capture::pending.sprite_count==0&&capture::pending.sprite_rejected==3);
- bad.r[19].w[0]^=4;bad.r[12].w[0]=bad.r[13].w[0];
- store(g_spr+256,std::uint64_t(0x60ab400000008001ull));store(g_spr+264,std::uint64_t(0xffffffffff535316ull));
- capture::pending.sprite_count=capture::kSpritePackets;capture::sprite_begin(bad);capture::sprite_end(bad);
- check(capture::pending.sprite_overflow&&capture::pending.sprite_count==capture::kSpritePackets);
  // Disabled path changes no observation or game bytes.
  capture::configure(false);Cpu c{};c.r[29].w[0]=stack;c.r[31].w[0]=0xdead0000;capture::begin(c);check(capture::stats.begun==0);
  // Refuse watched RAM, unsupported pointers, duplicate identities and code drift.
@@ -129,5 +83,5 @@ int main(int argc,char **argv){try{
  check(!std::memcmp(&untouched,&c,sizeof c)&&!std::memcmp(expected.data(),g_ram,kRamSize));
  capture::Frame changed;check(capture::latest(changed));check(!changed.origin_unchanged&&changed.origin_before==stable.origin_before&&changed.origin_after[0]==(changed.origin_before[0]^0x80));
  auto *report=std::fopen(argv[2],"wb");check(capture::write_report(report));check(!std::fclose(report));
- std::cout<<"source-pinned real wrapper, 4 yield cases CPU/RAM identical; immutable 30-slot snapshot; reject/fallback PASS\n";
+ std::cout<<"source-pinned real wrapper, 4 yield cases CPU/RAM identical; immutable 30-slot snapshot; native snapshot lifecycle PASS\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

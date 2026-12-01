@@ -4,7 +4,7 @@
 #include <array>
 #include <cassert>
 
-namespace batch=ps2::gs::gpu::hw::scene_snapshot_batch;
+namespace batch=ps2::renderer::gpu::hw::scene_snapshot_batch;
 using batch::Point;
 using batch::Triangle;
 

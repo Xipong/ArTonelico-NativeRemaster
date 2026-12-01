@@ -39,7 +39,7 @@ std::uint16_t u16(std::span<const std::uint8_t> b, std::size_t p) {
     return std::uint16_t(b[p] | (std::uint32_t(b[p+1])<<8));
 }
 void tim2_bounds(std::span<const std::uint8_t> b) {
-    // Validate the container envelope only. Original TIM2/GS consumers still
+    // Validate the container envelope only. Source image consumers
     // own pixel interpretation; unsupported input is never repaired or guessed.
     if (b.size()<16 || std::memcmp(b.data(),"TIM2",4) ||
         (b[4]!=3 && b[4]!=4) || b[5]>1)

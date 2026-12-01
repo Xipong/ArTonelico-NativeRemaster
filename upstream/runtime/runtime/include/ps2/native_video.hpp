@@ -80,8 +80,7 @@ constexpr Rect client_viewport(Rect pixels, int pixel_w, int pixel_h, int client
     return {x, y, edge(pixels.x + pixels.width, client_w, pixel_w) - x,
                   edge(pixels.y + pixels.height, client_h, pixel_h) - y};
 }
-// Before the first GS packet, only the title's ordinary raster domain is known.
-// Presentation uses the real DISPLAY rectangle once the guest supplies it.
+// Native source dimensions until the display owner publishes its viewport.
 constexpr std::uint32_t kAt1RasterWidth = 640, kAt1RasterHeight = 448;
 // Actual PC scene texture dimensions; independent of guest buffers and sample grids.
 struct SceneExtent { std::uint32_t width, height; };
@@ -96,25 +95,5 @@ constexpr SceneExtent scene_extent(int fitted_width, int fitted_height, int perc
 // Internal flag in the existing blit uniform, not a host look setting.
 inline std::uint32_t presentation_options(std::uint32_t look, bool output_driven) {
     return (look & 0x7fffffffu) | (output_driven ? 0x80000000u : 0u);
-}
-struct Resources {
-    std::uint64_t vram, scratch, readback;
-};
-inline Resources resources(int s) {
-    if (s < 1 || s > kMaxScale) return {};
-    const auto square = static_cast<std::uint64_t>(s) * s;
-    // gpu.cpp: 4 MiB GS VRAM, 1 Mi words snapshot + TWO 512 Ki words display fields.
-    return {(4ull << 20) * square, (8ull << 20) * square, (4ull << 20) * square};
-}
-inline bool supports_scale(int s, std::uint64_t storage_binding, std::uint64_t max_buffer) {
-    if (s < 1 || s > kMaxScale) return false;
-    const auto r = resources(s);
-    return r.vram <= storage_binding && r.scratch <= storage_binding &&
-           r.vram <= max_buffer && r.scratch <= max_buffer && r.readback <= max_buffer;
-}
-inline int supported_scale(std::uint64_t storage_binding, std::uint64_t max_buffer) {
-    for (int s = kMaxScale; s >= 1; --s)
-        if (supports_scale(s, storage_binding, max_buffer)) return s;
-    return 0;
 }
 } // namespace ps2::native_video

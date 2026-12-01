@@ -109,33 +109,45 @@ int main() {
 
     def test_native_display_readback_refusal_clears_capture(self):
         from cpp_source import scope
-        gpu = (ROOT / 'upstream/runtime/runtime/src/gs/gpu/gpu.cpp').read_text()
+        gpu = (ROOT / 'upstream/runtime/runtime/src/render/gpu/gpu.cpp').read_text()
         display = scope(gpu, 'bool display(const DisplaySource &src,')
         fixture = r"""
 #include <cassert>
 #include <cstdint>
+#include <stdexcept>
 #include <vector>
-struct DisplaySource { unsigned width, height; };
-constexpr unsigned g_scale=1, g_scratch=4;
+struct DisplaySource { std::uint64_t native_color; };
+constexpr unsigned At1HalTextureAspect_All=1;
 bool ready=true;
 unsigned phase=0;
 void flush_all() { assert(phase++==0); }
-unsigned display_params(const DisplaySource &,unsigned mode) { assert(phase++==1 && !mode); return 19; }
-void push_display(const DisplaySource &,unsigned param) { assert(phase++==2 && param==19); }
-void submit() { assert(phase++==3); }
-bool read_back(unsigned src,unsigned bytes,void *out) {
-    assert(phase++==4 && src==g_scratch && bytes==24);
+namespace hw {
+struct Picture {
+    unsigned color,width,height;
+    explicit operator bool() const {return color!=0;}
+};
+Picture scene_read_color(std::uint64_t source) {
+    assert(phase++==1);
+    return source==17 ? Picture{23,3,2} : Picture{};
+}
+}
+bool read_native_surface_pixels(unsigned color,unsigned width,unsigned height,
+                                unsigned aspect,std::vector<std::uint32_t> &out) {
+    assert(phase++==2 && color==23 && width==3 && height==2 && aspect==At1HalTextureAspect_All);
     if (!ready) return false;
-    for (unsigned i=0;i<6;++i) static_cast<unsigned *>(out)[i]=i+1;
+    out={1,2,3,4,5,6};
     return true;
 }
 """ + display + r"""
 int main() {
     std::vector<std::uint32_t> pixels;
     std::uint32_t w=0,h=0;
-    assert(display({3,2},pixels,w,h) && phase==5 && w==3 && h==2 && pixels.back()==6);
+    assert(display({17},pixels,w,h) && phase==3 && w==3 && h==2 && pixels.back()==6);
     ready=false;phase=0;
-    assert(!display({3,2},pixels,w,h) && phase==5 && !w && !h && pixels.empty());
+    assert(!display({17},pixels,w,h) && phase==3 && !w && !h && pixels.empty());
+    phase=0;bool refused=false;
+    try {display({18},pixels,w,h);}catch(const std::logic_error &){refused=true;}
+    assert(refused && phase==2);
 }
 """
         unit = self.out / 'native-display-readback.cpp'
@@ -176,7 +188,7 @@ bool wait_render_deadline(hp::Clock::time_point at,std::uint32_t observed,bool h
     target=at.time_since_epoch();waited_for_marker=held_marker;
     return precise_supported;
 }
-namespace gs::gpu {
+namespace renderer::gpu {
 hp::Clock::time_point scheduled_source_deadline() {
     if (wake_during_lookup) ++ticket;
     return deadline;
@@ -226,7 +238,7 @@ bool available=true, novel=true;
 bool trace_slow=false,trace_prior=false;
 std::unique_ptr<int> present_trace;
 std::string steps;
-namespace ps2::gs::gpu {
+namespace ps2::renderer::gpu {
 bool scheduled_picture_available(){return available;}
 bool scheduled_picture_needs_present(){return novel;}
 }
@@ -266,7 +278,7 @@ int main(){
         cpp = r'''
 #include "presentation.hpp"
 #include "ps2/at1_tail_trace.hpp"
-#include "gs/gpu/gpu.hpp"
+#include "render/gpu/gpu.hpp"
 #include <cassert>
 #include <chrono>
 namespace hp = host_presentation;
@@ -281,7 +293,7 @@ unsigned calls = 0, interior_attempts = 0;
 std::uint32_t marker = 11;
 namespace ps2 {
 std::uint32_t picture_frame(){return marker;}
-namespace gs::gpu {
+namespace renderer::gpu {
 void suspend_presentation(){assert(false);}
 bool scheduled_picture_available(){return available;}
 bool scheduled_picture_needs_present(){return needs_present;}
@@ -332,7 +344,7 @@ int main(){
     std::fputs("[finished work]\n",stderr);
     trace.finish(stderr);
 
-    namespace gpu=ps2::gs::gpu;
+    namespace gpu=ps2::renderer::gpu;
     hp::boundary.configure(0);
     hp::source_edge.configure_motion(240);
     const auto epoch=hp::source_edge.motion_epoch();
@@ -396,17 +408,17 @@ int main(){
     def test_future_marker_gives_unseen_predecessor_one_legal_turn(self):
         from cpp_source import scope
         runtime = ROOT/'upstream/runtime'
-        gs = (runtime/'runtime/src/gs/gs.cpp').read_text()
-        gpu = (runtime/'runtime/src/gs/gpu/gpu.cpp').read_text()
+        gs = (runtime/'runtime/src/render/renderer.cpp').read_text()
+        gpu = (runtime/'runtime/src/render/gpu/gpu.cpp').read_text()
         host = (runtime/'host/window.cpp').read_text()
         loop = gs.split('    for (std::uint32_t n = 1; queue::render().peek',1)[1]
         ingress = '    for (std::uint32_t n = 1; queue::render().peek' + loop.split('        bool presented = false;',1)[0]
         egress = '        if (presented) return Rendered::presented;' + loop.split(
             '        if (presented) return Rendered::presented;',1)[1].split('\n}',1)[0] + '\n}'
         shim = r'''
-namespace ps2::gs {
+namespace ps2::renderer {
 Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn, double budget_ms=8.0) {
-    [[maybe_unused]] std::optional<gpu::PreparedOriginal> original_before_gif;
+    [[maybe_unused]] std::optional<gpu::PreparedOriginal> original_before_work;
     queue::Header h{};
     const std::uint8_t *payload=nullptr;
     const auto start=::now;
@@ -421,27 +433,29 @@ Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn, double budget
             gpu::seal(h.arg0);
         }
 '''
-        receive_source = 'namespace ps2::gs {\n' + scope(gs, 'static void receive_source_marker(') + '\n}\n'
-        gpu_owner = 'namespace ps2::gs::gpu {\n' + '\n'.join(scope(gpu, name) for name in (
+        receive_source = 'namespace ps2::renderer {\n' + scope(gs, 'static void receive_source_marker(') + '\n}\n'
+        gpu_owner = 'namespace ps2::renderer::gpu {\n' + '\n'.join(scope(gpu, name) for name in (
             'bool clocked_original(', 'PresentationClock::time_point original_surface_deadline(',
             'bool pending_source_precedes(', 'PreparedOriginal prepared_original(')) + '\n}\n'
         host_owner = motion_slice(host) + '\n' + scope(host,'void service_gpu_presentation(').replace(
             'boundary.ready()', 'boundary.ready(now)').replace(
             'host_presentation::Clock::now() >= original_due', 'now >= original_due')
         slice_file = self.out/'source_turn_slice.hpp'
+        queue = (runtime/'runtime/src/render/queue.hpp').read_text()
+        (self.out/'source_queue_types.hpp').write_text(scope(queue, 'enum Type :') + ';\n')
         compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
         old_ingress, removed = re.subn(r'#ifdef PS2_GPU\n.*?\n#endif\n', '', ingress, flags=re.S)
         self.assertEqual(removed,1)  # original peek → dispatch path, no presentation guard
-        for guarded, batched_budget, protect_gif, expected in (
+        for guarded, batched_budget, protect_native_work, expected in (
             (False,False,False,1),(True,False,True,0),(True,True,True,2),(True,False,False,3)
         ):
-            with self.subTest(guarded=guarded, batched_budget=batched_budget, protect_gif=protect_gif):
+            with self.subTest(guarded=guarded, batched_budget=batched_budget, protect_native_work=protect_native_work):
                 observed = (ingress if guarded else old_ingress).replace('std::chrono::steady_clock::now()', '::now')
                 if batched_budget:
                     observed, replacements = re.subn(r'n > 1 &&', '!(n & 7u) &&', observed)
                     self.assertEqual(replacements,1)
-                if guarded and not protect_gif:
-                    observed = observed.replace(scope(observed, 'if (h.type == queue::kGif &&'), '')
+                if guarded and not protect_native_work:
+                    observed = observed.replace(scope(observed, 'if ((h.type == queue::kWorldScene ||'), '')
                 slice_file.write_text(gpu_owner + receive_source + shim + observed + marker + egress + '\n}\n' + host_owner)
                 binary = self.out/'source-turn'
                 subprocess.run(compiler+['-std=c++20','-DPS2_GPU','-Wall','-Wextra','-Werror','-pthread',
@@ -455,8 +469,8 @@ Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn, double budget
                     self.assertEqual(result.stderr, 'source 10 replaced before its first legal present slot\n')
                 if batched_budget:
                     self.assertEqual(result.stderr, 'render slice crossed its budget before returning to the presenter\n')
-                if guarded and not protect_gif:
-                    self.assertEqual(result.stderr, "next GIF crossed the prepared original's presentation deadline\n")
+                if guarded and not protect_native_work:
+                    self.assertEqual(result.stderr, "next native draw crossed the prepared original's presentation deadline\n")
 
     def test_clock_edge_publishes_the_source_without_changing_diagnostic_order(self):
         host = (ROOT/'upstream/runtime/host/window.cpp').read_text()
@@ -622,7 +636,7 @@ int main(){
 #include "ps2/os.hpp"
 #include <cassert>
 namespace ps2 {
-namespace gs::queue {
+namespace renderer::queue {
 enum class Role { Emulation,Ingress,Render };
 Role current=Role::Emulation;
 bool active=true;
@@ -640,11 +654,11 @@ int main(int argc,char **argv){
     ps2::os::set_env("PS2_NATIVE_SNAPSHOT",mode==2?"raw.ppm":"");
     ps2::os::set_env("PS2_PRESENT_CAPTURE_FRAMES",mode==1?"42":"");
     ps2::drain_ingress_thread();assert(ps2::fences==(mode?1:0));
-    ps2::gs::queue::input.input_empty=false;
+    ps2::renderer::queue::input.input_empty=false;
     ps2::drain_ingress_thread();assert(ps2::fences==(mode?2:1));
-    ps2::gs::queue::active=false;
+    ps2::renderer::queue::active=false;
     ps2::drain_ingress_thread();assert(ps2::fences==(mode?2:1));
-    ps2::gs::queue::active=true;ps2::gs::queue::current=ps2::gs::queue::Role::Render;
+    ps2::renderer::queue::active=true;ps2::renderer::queue::current=ps2::renderer::queue::Role::Render;
     ps2::drain_ingress_thread();assert(ps2::fences==(mode?2:1));
 }
 '''

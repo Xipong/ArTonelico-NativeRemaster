@@ -177,6 +177,8 @@ with pathlib.Path('observed.jsonl').open('a') as out:
                 return {'format':'invented-api-producer-v1'}
             '''))
         (source / 'tools/instrument_effect_asset_units.py').write_text('# invented asset dependency\n')
+        (source / 'tools/instrument_glyph_cache_units.py').write_text('# invented glyph dependency\n')
+        (source / 'tools/instrument_hse_screen_writers.py').write_text('# invented HSE screen dependency\n')
         native = {'build_profile': 'at1-native-pc-v1', 'elf_sha256': runner.sha(elf),
                   'canonical_native_sources': {'native/at1_native_ui.hpp': 'a' * 64}}
         build.NATIVE_TRANSFORMS = stages
@@ -195,6 +197,8 @@ with pathlib.Path('observed.jsonl').open('a') as out:
         self.assertNotIn('qualify_native_models', native)
         self.assertEqual(native['authored_effect_hooks']['asset_instrumenter'],
                          runner.bound(source / 'tools/instrument_effect_asset_units.py'))
+        self.assertEqual(native['authored_effect_hooks']['glyph_instrumenter'],
+                         runner.bound(source / 'tools/instrument_glyph_cache_units.py'))
         for mode, filename in build.NATIVE_TRANSFORMS:
             hooks = native[mode + '_hooks']
             self.assertEqual(hooks['receipt'], {'path': str(final / filename), **runner.bound(final / filename)})

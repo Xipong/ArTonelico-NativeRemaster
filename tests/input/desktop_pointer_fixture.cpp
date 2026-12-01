@@ -1,3 +1,5 @@
+#include "at1_backdrop_layout.hpp"
+
 void equipment_hook_002D5658(ps2::Cpu&);void equipment_hook_002D56AC(ps2::Cpu&);
 void reyv_stage4_initialize(ps2::Cpu&,std::uint32_t,std::uint32_t);void reyv_stage4_update(ps2::Cpu&,std::uint32_t,std::uint32_t);void reyv_child_resume(ps2::Cpu&,std::uint32_t,std::uint32_t);extern bool reyv_hold_stage4;
 void equipment_hook_002D5044(ps2::Cpu&);
@@ -1284,7 +1286,7 @@ int main(int argc,char **argv){try{
    c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002D70AC(c);flush();check(co.owner()!=Owner::movie_theater&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie destruction leaked lease");
    c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D4378(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie exit lent Extra ACK");ep();
   }
-  {constexpr unsigned ENTRY=E-64,O=ENTRY-7168,P=O+1452,W=P+28,CTX=0x1110000;
+  {constexpr unsigned ENTRY=E-64,O=ENTRY-7168,P=O+1452,W=P+28,CTX=::at1::backdrop::display;
    ps2::st16(E+2510,1);c={};c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;c.r[2].w[0]=1;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D42B4(c);
    std::fill(ram.begin()+O-512,ram.begin()+ENTRY,0);
    c={};c.r[29].w[0]=ENTRY;c.r[31].w[0]=0x2d433c;equipment_hook_002D5984(c);flush();check(co.owner()!=Owner::reyvateil,"Reyvateil borrowed Gallery origin");
@@ -1389,7 +1391,7 @@ int main(int argc,char **argv){try{
    c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002D68D4(c);flush();check(co.owner()!=Owner::grathnode&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Grathnode leaked lifetime");
    c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D4378(c);flush();ep();
   }
-  {constexpr unsigned ENTRY=E-64,O=ENTRY-4160,G=O+1040,CTX=0x1110000;
+  {constexpr unsigned ENTRY=E-64,O=ENTRY-4160,G=O+1040,CTX=::at1::backdrop::display;
    ps2::st16(E+2510,4);c={};c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;c.r[2].w[0]=1;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D42B4(c);
    std::fill(ram.begin()+O-512,ram.begin()+O+4160,0);
    c={};c.r[29].w[0]=ENTRY;c.r[31].w[0]=0x2d434c;equipment_hook_002D75F4(c);flush();check(co.owner()!=Owner::gallery,"Gallery borrowed Movie origin");

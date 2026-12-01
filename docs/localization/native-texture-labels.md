@@ -2,18 +2,9 @@
 
 ## Current contract
 
-`tools/build_native_labels.py` compiles the existing
-`at1-texture-authoring-recipes-v1` records into `.at1labels`.
-`native/at1_texture_labels.cpp` authenticates the original widget draw,
-prepares a bounded glyph canvas and submits it through the shared native UI
-consumer. A successful synchronous receipt retires only that original sprite;
-refusal resumes `0x114a28 → 0x1147e8` with its original arguments.
+`tools/build_native_labels.py` compiles the existing `at1-texture-authoring-recipes-v1` records into `.at1labels`. `native/at1_texture_labels.cpp` authenticates the source widget and attaches a prepared canvas to its typed native screen draw. The source draw carries explicit material values, native image/palette identity and retained ownership. An admitted caption is mandatory; renderer failure cannot replay an older sprite implementation. A source without an admitted caption remains an ordinary native image draw.
 
-The two admitted seams are kind 0 `0x118b58` and kind 1 `0x116690`.
-The original `0x116588` frame, animation/tint/fade, `0x10694c` flush and
-resumption, `0x118b90` continuation and `0x118fe4` epilogue keep their
-existing owners. There is no host pending draw or guest pointer surviving a
-yield. Navigation, input, save data and GS/CLUT/texture bytes are unchanged.
+The two admitted seams are kind 0 `0x118b58` and kind 1 `0x116690`. The source `0x116588` frame, animation/tint/fade, `0x118b90` continuation and `0x118fe4` epilogue retain their CPU owners. The shared native queue preserves order without the retired DMA flush/resume protocol. Navigation, input, save data and original CPU asset bytes remain with their existing owners.
 
 ### Glyph provider and preset
 
@@ -30,11 +21,7 @@ FreeType bearings, 26.6 advances, ascent/descent and cropped alpha8 masks at
 4× coverage; em 24 uses a 96px outline. V1 retains its explicit 24×24 alpha4
 callback and `source_em` contract; install that provider before the first hook.
 
-At load, the runtime prepares immutable glyph/layout/effect canvases. Each
-draw copies the prepared canvas, applies source tint/fade and authenticates
-again after the original flush. Font layout, dilation and Gaussian filtering
-are not per-frame operations. Canvas coordinates remain logical source pixels;
-`raster_scale=4` supplies RGBA at four samples per axis to the shared compositor.
+At load, the runtime prepares immutable glyph/layout/effect canvases. Each source draw authenticates its owner and copies the selected canvas with current tint/fade and explicit paint. Font layout, dilation and Gaussian filtering are not per-frame operations. Canvas coordinates remain logical source pixels; `raster_scale=4` supplies RGBA at four samples per axis to the shared compositor.
 
 The explicit `native_preset: "rodin-outline-a"` has these parameters:
 
@@ -139,16 +126,14 @@ preset/layout IDs, sprite/style/geometry, UTF-8 and footer CRC32. It has no
 unused V1 colour/stroke slots. CRC detects corruption; it does not authorize
 a file. Bounds, source/profile hashes, scalar order, nonempty glyphs, duplicate
 rows, geometry, grammar, face presence, CRC and trailing bytes are checked.
-Missing/corrupt/foreign catalogs, source/style drift, watch, invalid frame,
-negative budget, renderer refusal and overflow retain the original sprite.
+Catalog, source/style and layout checks run before caption ownership. A source without an admitted caption uses its native image producer. An owned caption requires successful native submission; renderer refusal is fatal.
 
 The binding is `config/game-bindings/slps-25604-texture-labels.json`, with ELF
 SHA-256 `2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15`.
 The compiler reconstructs the FP index, authenticates root/member/name/extent,
 reads only the three required RPK extents and checks packed/decoded/private-TM2
 hashes. The AOT prefix independently derives guards from the ELF. Runtime
-checks the decoder, kind, packet/wrapper/flush/epilogue, type table and selected
-sprite. Equal palette, DDS key or dimensions are insufficient.
+checks the decoder, kind, CPU wrapper/continuation, type table, native image/palette identity and selected sprite. Equal palette, DDS key or dimensions are insufficient.
 
 Registry rows `0x40f434/0x40f440/0x40f44c` (stride 12: ID/flags/path) bind
 IDs 60/61/62 to root 2269 `fpack/status.fp`, members 6/7/8,
@@ -192,13 +177,7 @@ python tests/run_portable.py --suite test_native_texture_labels.py \
   --suite test_native_caption_font.py
 ```
 
-These tests cover source decoder/kind/flush/continuations, V1 and V2 providers,
-source tint/fade, original overflow, RAM/scratch packets, copied widget and
-foreign caller refusal, Unicode paths, catalog bounds/CRC/grammar, cold boot
-and exact predecessor composition. The font fixture can compare glyph-mask
-identity to `AT1_LABEL_ART_EVIDENCE`; CPU images are not game screenshots.
-Inspect `loaded/matched/submitted/refused/layout_refused/font_glyphs/prepared`
-to distinguish loading, fit and actual accepted draw.
+These tests cover source decoder/kind/continuations, V1 and V2 glyph providers, tint/fade, copied widget and foreign caller rejection, Unicode paths, catalog bounds/CRC/grammar, cold boot and exact predecessor composition. [The direct caption fixture](../../tests/ui/test_native_caption_source.py) checks native canvas publication and explicit source paint; [the UI source fixture](../../tests/ui/test_native_ui_texture_source.py) checks final authored geometry. The font fixture can compare glyph-mask identity to `AT1_LABEL_ART_EVIDENCE`; CPU images are not game screenshots. Inspect `loaded/matched/submitted/refused/layout_refused/font_glyphs/prepared` to distinguish loading, fit and actual accepted draw.
 
 ## Open limitation
 

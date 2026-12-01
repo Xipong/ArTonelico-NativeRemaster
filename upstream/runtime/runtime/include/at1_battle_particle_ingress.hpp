@@ -13,6 +13,5 @@ void camera_model(const Cpu &);
 // material/texture/CLUT callbacks run, then publish one resident world node.
 void entry(const Cpu &);
 void prepare(Cpu &);
-bool flush(Cpu &,unsigned depth);
 void complete(Cpu &);
 } // namespace ps2::at1_battle_particle_ingress

@@ -19,7 +19,7 @@
 #include "at1_system_menu.hpp"
 #include "at1_presentation_exchange.hpp"
 #include "at1_presented_history.hpp"
-#include "at1_hud_packets.hpp"
+#include "at1_hud_source.hpp"
 
 namespace desktop_input { struct Surface; }
 
@@ -52,6 +52,7 @@ public:
     at1_recipe_pointer::Binding recipe_binding() const noexcept { return recipe_.binding(); }
     void battle_observe(Cpu &, at1_battle_pointer::Seam, std::span<const std::uint8_t> ram);
     void battle_body_projected(const Cpu &, std::span<const std::uint8_t> ram);
+    void battle_primitive_draw(const at1_battle_pointer::PrimitiveDraw &, std::span<const std::uint8_t> ram);
     at1_battle_pointer::Binding battle_binding() const noexcept { return battle_identity_; }
     void menu_keyboard_observe(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
     std::uint32_t selector_pressed(Cpu &, std::span<std::uint8_t> ram, std::uint32_t original);
@@ -106,7 +107,6 @@ private:
         std::uint64_t frame{}, epoch{};
         Owner owner{};
         bool valid{}, acknowledged{}, success{}, viewport_matches{true};
-        bool pc_submitted_viewport_matches{}, battle_submitted_viewport_matches{};
         at1_field_pointer::Image field{};
         at1_pointer::Snapshot choice{};
         at1_crafting_pointer::Snapshot menu{};

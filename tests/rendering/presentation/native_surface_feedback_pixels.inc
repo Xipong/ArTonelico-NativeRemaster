@@ -11,7 +11,7 @@ void native_surface_feedback_pixels() {
     };
     for(unsigned density:{1u,2u})for(bool wide:{false,true}) {
         gpu::restore_display(nullptr);
-        gpu::write_state(std::vector<unsigned>(kMemorySize/4),1,std::vector<unsigned>(512));
+        gpu::wait_idle();gpu::restore_display(nullptr);
         hw::scene_reset(true);hw::scene_motion_capture(false);
         const unsigned width=(wide?896u:640u)*density,height=logical_h*density;
         const auto chart=[&] {hw::scene_extent(width,height,logical_w,logical_h,wide,wide?.75f:1.f);};
@@ -31,8 +31,7 @@ void native_surface_feedback_pixels() {
             layout.bytesPerRow=width*4;layout.rowsPerImage=height;
             const At1HalExtent3D extent{width,height,1};
             at1HalQueueWriteTexture(g_queue,&to,pixels[bank].data(),pixels[bank].size()*4,&layout,&extent);
-            SceneDisplay request{blocks[bank],10,PSMCT24,0,0,logical_w,logical_h,0,false,false,bank+1u};
-            request.color_resource=resources->colors[bank].value;
+            SceneDisplay request{resources->colors[bank].value,logical_w,logical_h,bank+1u};
             need(hw::scene_picture(request,true,true).width==width,"select physical feedback source");
         }
         const auto read=[&] {
@@ -57,7 +56,7 @@ void native_surface_feedback_pixels() {
         struct Sample {unsigned x,y,w,h,u,v;};
         const auto copy=[&](unsigned source,std::span<const Sample> samples,bool frozen) {
             chart();
-            auto state=gpu::state(blocks[1],PSMCT24);
+            auto state=gpu::state(blocks[1],PSMCT24,logical_w,logical_h);
             state.prim=0x116;state.texa=0x8000000080ull;
             state.ctx[0].zbuf=(depth_block/32)|(std::uint64_t(PSMZ16S&15u)<<24)|(1ull<<32);
             state.ctx[0].scissor=(std::uint64_t(logical_w-1)<<16)|(std::uint64_t(logical_h-1)<<48);
@@ -78,8 +77,8 @@ void native_surface_feedback_pixels() {
             const std::array source_ids{resources->colors[source].value};
             SceneBatch draw{};
             draw.prims=rectangles.front().data();draw.prim_count=rectangles.size();
-            draw.setups=setup.data();draw.setup_count=1;draw.fbp=blocks[1];draw.fbw=10;draw.fpsm=PSMCT24;
-            draw.zbp=depth_block;draw.zpsm=PSMZ16S;draw.maxx=logical_w-1;draw.maxy=logical_h-1;
+            draw.setups=setup.data();draw.setup_count=1;draw.width=logical_w;draw.height=logical_h;draw.color_format=PSMCT24;
+            draw.depth_format=PSMZ16S;draw.maxx=logical_w-1;draw.maxy=logical_h-1;
             draw.color_resource=resources->colors[1].value;draw.depth_resource=resources->depth.value;
             draw.surface_sources=source_ids;draw.frozen_snapshot=frozen;
             hw::scene_batch(draw,false);
@@ -94,7 +93,6 @@ void native_surface_feedback_pixels() {
                 need(false,reason);
             }
         };
-        measure_display_imports=true;display_memory_imports=0;
         const std::array patch{Sample{160,80,80,40,80,40}};
         copy(0,patch,false);
         auto wanted=pixels[1];
@@ -114,8 +112,6 @@ void native_surface_feedback_pixels() {
         const std::array whole{Sample{0,0,logical_w,logical_h,0,0}};
         copy(0,whole,false);
         check(pixels[0],"whole native copy lost physical samples or widescreen side bands");
-        need(display_memory_imports==0,"bounded native feedback imported packed texture data");
-        measure_display_imports=false;
     }
     std::puts("Native surface feedback: 1x/2x physical detail, wide side bands and frozen copies match every source sample without packed imports.");
 }

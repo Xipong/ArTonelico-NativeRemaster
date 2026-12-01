@@ -1,0 +1,337 @@
+#include "at1_mesh_source.hpp"
+#include "native_image_source_fixture.hpp"
+#include <array>
+#include <cstdio>
+#include <fstream>
+#include <string>
+#include <vector>
+
+namespace {
+using namespace ps2;
+constexpr unsigned owner=0x1b00000,env=0x1b10000,output=0x1800000,stack=0x1f00000,returned=0x12345678;
+constexpr unsigned vertices=0x1b20000,weights=0x1b30000,uvs=0x1b40000,indices=0x1b50000,records=0x1b60000;
+unsigned image_index=25,checks{},samples{},suspensions{};
+bool native_mode{},accept=true,yield_each{},suspend_each{},round_trip{};
+unsigned callback_return{};
+std::vector<screen_source::Draw> draws;
+struct Call {unsigned pc,a,b;bool operator==(const Call&) const=default;};
+std::vector<Call> calls;
+void check(bool v,const char *why) {++checks;if(!v)throw std::runtime_error(why);}
+bool publish(Cpu&,const screen_source::Draw &draw) {if(!accept)return false;draws.push_back(draw);return true;}
+unsigned descriptor() {return at1_texture_manager::descriptors+320*image_index;}
+}
+namespace ps2 {
+alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
+bool g_watch_on{};unsigned g_watch_base{},g_watch_end{};
+void watch_hit(unsigned,unsigned,const char*) {throw std::runtime_error("effect generated retired graphics output");}
+std::uint64_t slow_ld64(unsigned) {throw std::runtime_error("effect attempted raw MMIO read");}
+std::uint32_t slow_ld32(unsigned a) {return slow_ld64(a);}
+std::uint16_t slow_ld16(unsigned a) {return slow_ld64(a);}
+std::uint8_t slow_ld8(unsigned a) {return slow_ld64(a);}
+void slow_st64(unsigned,std::uint64_t) {throw std::runtime_error("effect attempted raw graphics transfer");}
+void slow_st32(unsigned a,std::uint32_t v) {slow_st64(a,v);}
+void slow_st16(unsigned a,std::uint16_t v) {slow_st64(a,v);}
+void slow_st8(unsigned a,std::uint8_t v) {slow_st64(a,v);}
+void slow_ld128(unsigned,Reg128&) {throw std::runtime_error("effect attempted FIFO read");}
+void slow_st128(unsigned,const Reg128&) {throw std::runtime_error("effect attempted FIFO write");}
+unsigned cfc2(Cpu &c,unsigned reg){if(reg!=16)throw std::runtime_error("COP2 read");return c.vu0.status;}
+void ctc2(Cpu &c,unsigned reg,unsigned value){if(reg!=16)throw std::runtime_error("COP2 write");c.vu0.status=(c.vu0.status&0x3fu)|(value&0xfc0u);}
+bool preempt(Cpu&) {return yield_each;}
+void breakpoint(Cpu&,unsigned) {throw std::runtime_error("source breakpoint");}
+}
+namespace proof {
+using namespace ps2;
+void callback(Cpu &c,unsigned pc) {
+    if(native_mode && image_index-2u<3u && (pc==0x10d954 || pc==0x10cbd4 || pc==0x10cd80))
+        throw std::runtime_error("Captured effect requested image residency");
+    if(native_mode && pc==0x10d954)throw std::runtime_error("Native effect retained placement touch");
+    // The heap release consumes a0 only; a1 is a caller-saved output cursor
+    // in the original writer, and is not part of its source ABI.
+    calls.push_back({pc,c.r[4].w[0],pc==0x1003c0?0:c.r[5].w[0]});
+    if(pc==0x10694c)throw std::runtime_error("effect retained capacity flush");
+    if(pc==0x10cd80)st16(descriptor()+306,ld16(descriptor()+304));
+    if(native_mode)native_image_fixture::complete(pc,descriptor());
+    else if(pc==0x10cbd4)st32(descriptor(),0x50007);
+    else if(pc==0x10cd80)st32(descriptor()+4,0x50008);
+    if(pc!=0x10d954 && pc!=0x10cbd4 && pc!=0x10cd80 && pc!=0x1003c0 && pc!=0x12ff30 && pc!=0x10e490)
+        throw std::runtime_error("unexpected effect source callback");
+    c.pc=c.r[31].w[0];
+    if(suspend_each){callback_return=c.pc;c.pc=pc;}
+}
+}
+#include "effect_mesh_authors.inc"
+namespace {
+void invoke(Cpu &c,unsigned family) {
+    switch(family) {
+        case 0:(native_mode?oracle::native0020:oracle::retail0020)(c,0);break;
+        case 1:(native_mode?oracle::native0033:oracle::retail0033)(c,0);break;
+        case 2:(native_mode?oracle::native0037:oracle::retail0037)(c,0);break;
+    }
+}
+void run(Cpu &c,unsigned family) {
+    for(unsigned guard=0;c.pc!=returned && guard<2000;++guard) {
+        if(yield_each)c.budget=-1;
+        invoke(c,family);
+        if(c.pc==returned)break;
+        check(callback_return || (c.pc&kUnwind),"effect did not stop at an owned continuation");
+        if(callback_return){c.pc=callback_return;callback_return=0;}
+        else c.pc&=~kUnwind;
+        ++suspensions;
+        if(round_trip) {
+            auto saved=std::vector<unsigned char>(g_ram,g_ram+kRamSize);auto registers=c;
+            std::memset(g_ram,0x6d,kRamSize);c={};std::memcpy(g_ram,saved.data(),kRamSize);c=registers;
+            source_memory_revision::replace_ram(g_ram);
+        }
+    }
+    check(c.pc==returned,"effect continuation loop did not finish");
+}
+void setup(bool native,unsigned variation=0,bool palette=false) {
+    native_mode=native;draws.clear();calls.clear();accept=true;callback_return=0;g_watch_on=false;
+    yield_each=suspend_each=round_trip=false;
+    std::memset(g_ram+owner,0,0x80000);std::memset(g_ram+stack-16000,0,16000);
+    std::memset(g_ram+output,0xa5,0x20000);std::memset(g_spr,0xb6,sizeof(g_spr));
+    st32(owner,env);st32(env,output);st32(env+4,output);st32(env+48,native?511:0);
+    st32(0xade9c0,output);st32(0xade9c0+4,output);st32(0xade9c0+48,native?511:0);
+    const auto d=descriptor();st32(d,variation&1?0x00050007:0x80000000u);st16(d+26,29);
+    st16(d+16,palette?1:0);st32(d+4,0);st16(d+304,palette?7:3);st16(d+306,3);
+    st64(d+32,0x123u|(1ull<<14)|((palette?0x13ull:0ull)<<20)|(8ull<<26)|(8ull<<30)|(1ull<<34));
+    if(native && image_index-2u>=3u)native_image_fixture::seed(d);
+    screen_source::submit.store(publish);
+    if(native){g_watch_base=output;g_watch_end=output+0x20000;g_watch_on=true;}
+}
+Cpu registers(unsigned frame,unsigned saved) {
+    Cpu c{};
+    for(unsigned i=1;i<32;++i){c.r[i].d[0]=0x1234000000000000ull+i;c.r[i].d[1]=0x5678000000000000ull+i;}
+    c.r[29].d[0]=frame;c.r[31].d[0]=returned;c.budget=1000000;
+    for(unsigned i=0;i<10;++i)st64(frame+saved+8*i,i==9?returned:0x70000000+i);
+    c.vu0.vf[0].w[3]=std::bit_cast<unsigned>(1.f);return c;
+}
+void unchanged_output() {
+    check(ld32(env)==output && ld32(env+48)==511,"effect touched display cursor/capacity");
+    check(ld32(0xade9c0)==output && ld32(0xade9c0+48)==511,"polygon touched display cursor/capacity");
+    for(unsigned i=0;i<0x20000;++i)check(g_ram[output+i]==0xa5,"native effect wrote old output bytes");
+    for(auto byte:g_spr)check(byte==0xb6,"native effect wrote scratch graphics bytes");
+}
+screen_source::Vertex read_point(unsigned xyz,unsigned color,unsigned stq=0,bool fog=false) {
+    screen_source::Vertex v;v.x=ld32(xyz)&65535;v.y=ld32(xyz+4)&65535;
+    v.z=ld32(xyz+8)&(fog?0xffffff:0xffffffff);if(fog)v.fog=ld32(xyz+12)>>4&255;
+    for(unsigned j=0;j<4;++j)v.rgba|=(ld32(color+4*j)&255)<<(8*j);
+    if(stq){v.s=std::bit_cast<float>(ld32(stq));v.t=std::bit_cast<float>(ld32(stq+4));v.q=std::bit_cast<float>(ld32(stq+8));}
+    return v;
+}
+void same_vertex(const screen_source::Vertex &v,const screen_source::Vertex &w) {
+    check(v.x==w.x && v.y==w.y && v.z==w.z && v.rgba==w.rgba && v.fog==w.fog,"effect position/color/fog changed");
+    check(std::bit_cast<unsigned>(v.s)==std::bit_cast<unsigned>(w.s) && std::bit_cast<unsigned>(v.t)==std::bit_cast<unsigned>(w.t) &&
+          std::bit_cast<unsigned>(v.q)==std::bit_cast<unsigned>(w.q),"effect perspective interpolation changed");
+}
+using Triangle=std::array<screen_source::Vertex,3>;
+std::vector<Triangle> triangles() {
+    std::vector<Triangle> result;
+    for(const auto &d:draws)if(!d.material_only) {
+        if(d.topology==scene_source::WorldTopology::triangles)result.push_back({d.vertices[0],d.vertices[1],d.vertices[2]});
+        else if(d.topology==scene_source::WorldTopology::fan) {
+            for(unsigned i=2;i<d.count;++i)result.push_back({d.vertices[0],d.vertices[i-1],d.vertices[i]});
+        } else throw std::runtime_error("unexpected effect native topology");
+    }
+    return result;
+}
+void same(const std::vector<Triangle> &expected) {
+    auto got=triangles();check(got.size()==expected.size(),"effect triangle count changed");
+    for(unsigned i=0;i<got.size();++i)for(unsigned j=0;j<3;++j)same_vertex(expected[i][j],got[i][j]);
+}
+Cpu grid_setup(bool native,unsigned w,unsigned h,unsigned variation,bool indexed=false,unsigned selected=25) {
+    image_index=indexed?selected:824;setup(native,variation,variation&2);
+    const auto frame=stack-272;auto c=registers(frame,176);
+    c.r[18].d[0]=owner;c.r[30].d[0]=frame;c.r[20].d[0]=w;c.r[22].d[0]=h;c.r[17].d[0]=0;
+    st32(frame+148,env);st32(frame+152,vertices);st32(frame+156,frame);
+    st32(owner+112,w-1);st32(owner+116,h-1);st32(owner+120,indexed?10000+selected:7);
+    for(unsigned i=0;i<4;++i)st32(frame+48+4*i,variation*31+i*47+17);
+    for(unsigned i=0;i<w*h;++i) {
+        st32(vertices+32*i,27000+101*i+variation);st32(vertices+32*i+4,30000+17*i);
+        st32(vertices+32*i+8,0x7f000000u+117*i);st32(vertices+32*i+12,((variation*13+i*19)&255)<<4);
+        if((variation&4) && i%4==2)st32(vertices+32*i+12,ld32(vertices+32*i+12)|32768);
+        st32(vertices+32*i+16,std::bit_cast<unsigned>(.125f*(i+1)));
+        st32(vertices+32*i+20,std::bit_cast<unsigned>(.25f*(i+1)));
+        st32(vertices+32*i+24,std::bit_cast<unsigned>(.5f+.25f*(i%4)));
+    }
+    if(w>=h){c.pc=0x181adc;c.r[14].d[0]=ld32(owner+120);}else{c.pc=0x181dd0;c.r[14].d[0]=ld32(owner+120);}
+    return c;
+}
+std::vector<Triangle> grid_expected(unsigned end) {
+    std::vector<Triangle> result;
+    for(unsigned at=output;at<end;) {
+        const auto count=ld64(at+32)&32767;
+        check((ld64(at)>>47&2047)==0x7c,"raw grid material witness");
+        std::vector<screen_source::Vertex> v;
+        for(unsigned i=0;i<count;++i) {
+            const auto p=at+48+i*48;v.push_back(read_point(p+32,p+16,p,true));
+            if(i>=2 && !(ld32(p+44)&32768))
+                result.push_back({v[i-(i&1?1:2)],v[i-(i&1?2:1)],v[i]});
+        }
+        at+=48+48*count;
+    }
+    return result;
+}
+void grid_cases() {
+    for(auto size:std::array<std::pair<unsigned,unsigned>,5>{{{2,2},{5,3},{3,5},{1,4},{4,1}}})for(unsigned v=0;v<8;++v)for(bool indexed:{false,true}) {
+        auto raw=grid_setup(false,size.first,size.second,v,indexed);run(raw,0);
+        auto expected=grid_expected(ld32(env));auto old_calls=calls;
+        auto c=grid_setup(true,size.first,size.second,v,indexed);run(c,0);g_watch_on=false;
+        same(expected);check(calls==native_image_fixture::source_calls(old_calls),"grid callback order changed");
+        check(c.r[29].w[0]==stack,"grid return stack changed");
+        for(const auto &d:draws)check(d.fog && d.smooth && d.blend && !d.fixed_uv && d.texture.image==scene_source::ImageSource{descriptor(),0,0},"grid style/image owner");
+        unchanged_output();++samples;
+    }
+    auto raw=grid_setup(false,4,3,7,true);run(raw,0);auto expected=grid_expected(ld32(env));auto old_calls=calls;
+    auto c=grid_setup(true,4,3,7,true);yield_each=suspend_each=round_trip=true;run(c,0);g_watch_on=false;
+    same(expected);
+    // Restoring RAM discards producer readiness. Additional immutable source
+    // publications are permitted; all non-image callbacks preserve order.
+    auto old_nonimage=native_image_fixture::source_calls(old_calls),new_nonimage=calls;
+    const auto image_call=[](const auto &call){return call.pc==0x10cbd4 || call.pc==0x10cd80;};
+    std::erase_if(old_nonimage,image_call);std::erase_if(new_nonimage,image_call);
+    check(new_nonimage==old_nonimage,"grid suspension duplicated source callbacks");unchanged_output();++samples;
+}
+Cpu polygon_setup(bool native,unsigned variation,bool retained=false,unsigned selected=25) {
+    image_index=selected;setup(native,variation,variation&2);
+    const auto frame=stack-(native?336:176);auto c=registers(frame,80);
+    c.r[18].d[0]=owner;c.r[20].d[0]=vertices;c.r[21].d[0]=weights;c.r[22].d[0]=retained;
+    st32(owner+84,2);st32(owner+104,records);st32(owner+108,indices);st32(owner+112,image_index);
+    st32(owner+176,uvs);st32(owner+180,records+0x1000);st32(records+4,0);
+    unsigned at=indices;
+    for(unsigned n:{3u,4u}){st16(at,0);st16(at+2,n);at+=4;for(unsigned i=0;i<n;++i){st16(at,i);at+=2;}}
+    for(unsigned i=0;i<4;++i) {
+        st32(vertices+16*i,27000+47*i+variation);st32(vertices+16*i+4,30000+19*i);
+        st32(vertices+16*i+8,0x33000000+237*i);st32(vertices+16*i+12,4080);
+        if((variation&4) && i==2)st32(vertices+16*i+12,36848);
+        st32(weights+4*i,std::bit_cast<unsigned>(.25f*(i+1)));
+    }
+    for(unsigned i=0;i<8;++i) {
+        const auto uv=uvs+0x100+16*i;st32(uvs+4*i,uv);
+        for(unsigned j=0;j<3;++j)st32(uv+4*j,std::bit_cast<unsigned>(.125f*(i+j+1)));
+    }
+    c.pc=0x1ccb54;return c;
+}
+std::vector<Triangle> polygon_expected(unsigned end) {
+    std::vector<Triangle> result;
+    for(unsigned at=output;at<end;) {
+        const auto count=(ld64(at)>>60)-1;check(count==9 || count==12,"raw polygon extent");
+        const unsigned n=count/3;std::array<screen_source::Vertex,4> v;
+        for(unsigned i=0;i<n;++i)v[i]=read_point(at+64+48*i,at+48+48*i,at+32+48*i,true);
+        result.push_back({v[0],v[1],v[2]});if(n==4)result.push_back({v[0],v[2],v[3]});
+        at+=32+n*48;
+    }
+    return result;
+}
+void polygon_cases() {
+    for(unsigned v=0;v<8;++v) {
+        auto raw=polygon_setup(false,v);run(raw,1);auto expected=polygon_expected(ld32(0xade9c0));auto old_calls=calls;
+        const auto vu=raw.vu0;
+        auto c=polygon_setup(true,v);run(c,1);g_watch_on=false;
+        same(expected);check(calls==native_image_fixture::source_calls(old_calls),"polygon resource callback order changed");
+        check(c.r[29].w[0]==stack,"polygon source frame changed");
+        check(!std::memcmp(&c.vu0,&vu,sizeof(vu)),"polygon VU side effects changed");unchanged_output();++samples;
+    }
+    auto raw=polygon_setup(false,3);run(raw,1);auto expected=polygon_expected(ld32(0xade9c0));auto old_calls=calls;
+    auto c=polygon_setup(true,3);yield_each=suspend_each=round_trip=true;run(c,1);g_watch_on=false;
+    same(expected);
+    auto old_nonimage=native_image_fixture::source_calls(old_calls),new_nonimage=calls;
+    const auto image_call=[](const auto &call){return call.pc==0x10cbd4 || call.pc==0x10cd80;};
+    std::erase_if(old_nonimage,image_call);std::erase_if(new_nonimage,image_call);
+    check(new_nonimage==old_nonimage,"polygon suspension changed callbacks");unchanged_output();++samples;
+    // The alternate source branch owns retained sortable geometry records.
+    raw=polygon_setup(false,0,true);run(raw,1);old_calls=calls;
+    std::array<unsigned char,416> before{};std::memcpy(before.data(),g_ram+records+0x1000,before.size());
+    c=polygon_setup(true,0,true);run(c,1);g_watch_on=false;
+    check(draws.empty() && calls==native_image_fixture::source_calls(old_calls),"retained geometry published early");
+    check(!std::memcmp(before.data(),g_ram+records+0x1000,before.size()),"retained source geometry changed");unchanged_output();++samples;
+}
+Cpu sorted_setup(bool native,unsigned variation) {
+    setup(native,variation);const auto frame=stack-12768;auto c=registers(frame,12688);
+    c.r[21].d[0]=owner;c.r[22].d[0]=owner+0x100;c.r[20].d[0]=vertices;c.r[19].d[0]=weights;
+    c.r[23].d[0]=indices;c.r[17].d[0]=records;c.r[15].d[0]=1;c.r[30].d[0]=0xffffffffff515151ull;
+    st16(owner+0x100+24,variation);
+    for(unsigned i=0;i<81;++i) {
+        for(unsigned j=0;j<4;++j)st32(vertices+16*i+4*j,19+97*i+31*j+variation);
+        st32(weights+16*i,27000+47*i+variation);st32(weights+16*i+4,30000+19*i);
+        st32(weights+16*i+8,0xf0000000u+237*i);st32(weights+16*i+12,0);
+    }
+    for(unsigned i=0;i<156;++i)for(unsigned j=0;j<3;++j)st16(indices+6*i+2*j,(i*7+j*19)%81);
+    for(unsigned i=0;i<4;++i) {st32(records+16*i,i==3?0:records+16*i+16);st32(records+16*i+4,i==2?0:1);st32(records+16*i+8,i==3?155:17*i);}
+    c.pc=0x1df8ec;return c;
+}
+std::vector<Triangle> sorted_expected(unsigned end) {
+    std::vector<Triangle> result;
+    for(unsigned at=output;at<end;at+=112) {
+        check((ld64(at)>>47&2047)==0x4b,"raw sorted triangle style");
+        Triangle v;for(unsigned i=0;i<3;++i)v[i]=read_point(at+32+32*i,at+16+32*i);result.push_back(v);
+    }
+    return result;
+}
+void sorted_cases() {
+    for(unsigned v=0;v<16;++v) {
+        auto raw=sorted_setup(false,v);run(raw,2);auto expected=sorted_expected(ld32(env));const auto budget=raw.budget;
+        auto c=sorted_setup(true,v);run(c,2);g_watch_on=false;
+        same(expected);check(c.budget==budget,"sorted triangle nominal source cost changed");
+        check(ld16(owner+0x100+24)==v+1 && c.r[29].w[0]==stack,"sorted effect tick/return changed");unchanged_output();++samples;
+    }
+    auto raw=sorted_setup(false,7);run(raw,2);auto expected=sorted_expected(ld32(env));
+    auto c=sorted_setup(true,7);yield_each=round_trip=true;run(c,2);g_watch_on=false;
+    same(expected);unchanged_output();++samples;
+}
+void capture_cases() {
+    using namespace ::at1;
+    for(unsigned index:{2u,3u,4u})for(unsigned width:{256u,512u}) {
+        auto offscreen=surface_resources::create(0xface,scene_source::world_epoch.load(),
+            {width,256,display_resources::ColorFormat::rgba8,display_resources::DepthFormat::unsigned16});
+        if(index!=4) {
+            at1_display_source::owner.initialize(owner,scene_source::world_epoch.load(),{width,256},{width,256,true,false});
+            at1_display_source::owner.bind_texture_color(index-2,index-2);
+        }
+        const std::shared_ptr<const void> lease=index==4?std::static_pointer_cast<const void>(offscreen):
+            std::static_pointer_cast<const void>(at1_display_source::owner.current());
+        const auto surface=index==4?offscreen->color.value:at1_display_source::owner.current()->colors[index-2].value;
+        const auto select=[&] {
+            if(index==4)at1_surface_source::select_texture(offscreen);
+            // The captured owner supplies both sampler extent and immutable
+            // surface. No retired descriptor bytes may select its resource.
+            const auto sampler=ld64(descriptor()+32);
+            std::memset(g_ram+descriptor(),0xa5,at1_texture_manager::stride);
+            if(index!=4)st64(descriptor()+32,sampler);
+        };
+        const auto validate=[&] {
+            for(const auto &d:draws)check(d.texture.surface==surface && d.surface_lease==lease &&
+                !d.texture.image && !d.texture.palette,"captured effect lost its explicit lease");
+            check(!draws.empty(),"captured effect emitted no native geometry");
+        };
+        for(auto size:std::array<std::pair<unsigned,unsigned>,2>{{{4,3},{3,4}}}) {
+            auto raw=grid_setup(false,size.first,size.second,0,true,index);run(raw,0);
+            auto expected=grid_expected(ld32(env));
+            auto c=grid_setup(true,size.first,size.second,0,true,index);select();run(c,0);g_watch_on=false;
+            same(expected);validate();unchanged_output();++samples;
+        }
+        auto raw=polygon_setup(false,0,false,index);run(raw,1);
+        auto expected=polygon_expected(ld32(0xade9c0));
+        auto c=polygon_setup(true,0,false,index);select();run(c,1);g_watch_on=false;
+        same(expected);validate();unchanged_output();++samples;
+    }
+}
+template<class F> void rejects(F action) {bool failed{};try{action();}catch(const std::runtime_error&){failed=true;}check(failed,"unowned effect work accepted");}
+void guards() {
+    auto c=grid_setup(true,3,2,0);accept=false;rejects([&]{run(c,0);});check(draws.empty(),"refused work replayed");
+    c=polygon_setup(true,0);const auto saved=ld32(0x1cc874);st32(0x1cc874,saved^4);rejects([&]{run(c,1);});st32(0x1cc874,saved);
+    c=polygon_setup(true,0);run(c,1);check(!draws.empty(),"code repair did not invalidate source proof");
+    c=sorted_setup(true,0);const auto tag=ld64(0xa23d80);st64(0xa23d80,tag^64);rejects([&]{run(c,2);});st64(0xa23d80,tag);
+    c=sorted_setup(true,0);run(c,2);check(draws.size()==3,"tag repair did not invalidate source proof");
+    c.pc=0x1df920;rejects([&]{invoke(c,2);});g_watch_on=false;++samples;
+}
+}
+int main(int argc,char **argv) {
+    try {
+        check(argc==2,"ELF input");std::ifstream input(argv[1],std::ios::binary);
+        std::vector<char> elf((std::istreambuf_iterator<char>(input)),{});check(elf.size()==9974324,"retail ELF size");
+        std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
+        grid_cases();polygon_cases();sorted_cases();capture_cases();guards();
+        std::printf("PASS effect mesh: %u cases, %u checks, %u source suspensions\n",samples,checks,suspensions);return 0;
+    } catch(const std::exception &error) {std::fprintf(stderr,"FAIL %s\n",error.what());return 1;}
+}

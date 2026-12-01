@@ -1,0 +1,137 @@
+// Actual retail source identities and production native name/painter owners.
+// The font and output sink are controlled; this is not a production-font pixel gate.
+#include "../native_ink_reference.hpp"
+#include "../../native/at1_ui_text.cpp"
+#include "../../native/at1_name_text.cpp"
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <source_location>
+namespace ps2 {
+alignas(64) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
+bool g_watch_on{};std::uint32_t g_watch_base{},g_watch_end{};
+void watch_hit(std::uint32_t,std::uint32_t,const char*){throw std::runtime_error("unexpected watch");}
+#define LOAD(N,T) T slow_ld##N(std::uint32_t){throw std::runtime_error("unexpected MMIO read");}
+#define STORE(N,T) void slow_st##N(std::uint32_t,T){throw std::runtime_error("unexpected MMIO write");}
+LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
+STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
+#undef LOAD
+#undef STORE
+}
+namespace {
+using namespace ps2;
+namespace names=at1_name_text;
+namespace labels=at1_ui_text;
+namespace ui=at1::native_ui;
+unsigned checks{},cases{},submissions{};
+bool accept=true;
+ui::Canvas captured;
+void check(bool value,std::source_location at=std::source_location::current()) {
+    ++checks;if(!value)throw std::runtime_error("name source case "+std::to_string(cases)+" line "+std::to_string(at.line()));
+}
+bool font(char32_t scalar,ui::HighGlyph &tile,int &advance) {
+    advance=40+int(scalar%8);
+    for(int y=16;y<80;++y)for(int x=4;x<30;++x)
+        tile[y*48+x/2]|=(x==4 || y==16?8:15)<<(4*(x&1));
+    return true;
+}
+bool submit(const ui::Canvas &canvas) {
+    check(ui::valid(canvas));++submissions;captured=canvas;return accept;
+}
+constexpr unsigned frame=0x1700000,ctx=0x1720000;
+constexpr std::u32string_view translated[]{U"Лайнер",U"Орика",U"Миша",U"Джек",U"Круше",U"Радольф",
+    U"Аятанэ",U"Клэр",U"Шурелия",U"Леард",U"Рейватель"};
+constexpr std::uint16_t colors[]{0x1918,0x5138,0x592e,0x2a26,0x09f8,0x2a26,0x592e,0x5138,0x65a6,0x39ce,0x09f8};
+Cpu prepare(unsigned index,bool right,unsigned opacity) {
+    const auto slot=names::slot_base+(index%5)*480;
+    st32(0x58efe0,names::panel);st32(names::panel+16,300);
+    st32(names::record,names::sprite);st16(names::record+4,right?163:21);st16(names::record+6,7);
+    st32(names::record+8,names::names[index][0]-1);st32(names::record+12,0);
+    st32(0x56e288,0x3f800000);st32(0x56e28c,0x3f800000);
+    st16(slot,1);st8(slot+18,0);st16(slot+28,100);st16(slot+42,names::names[index][0]);
+    st8(0xc265dc,opacity);st32(frame+8,slot+16);st32(frame+32,0x11907c);st32(frame+48,0x1401ec);
+    // All former packet fields contain unusable addresses/counts. Only the
+    // source's independent suppression flag is meaningful to this owner.
+    std::memset(g_ram+ctx,0xff,104);st32(ctx+100,0);
+    Cpu c{};c.pc=0x116588;c.budget=17;
+    c.r[29].d[0]=frame;c.r[31].d[0]=0x1163f4;c.r[28].d[0]=0xa7ea70;
+    c.r[4].d[0]=c.r[19].d[0]=ctx;c.r[5].d[0]=c.r[16].d[0]=names::record;
+    c.r[6].d[0]=c.r[18].d[0]=(1728+40)*16+3;
+    c.r[7].d[0]=c.r[17].d[0]=(1824+90)*16+5;
+    return c;
+}
+void accepted(unsigned index,bool right,unsigned opacity) {
+    ++cases;auto c=prepare(index,right,opacity);auto expected_cpu=c;expected_cpu.pc=0x1163f4;
+    const std::vector<std::uint8_t> ram(g_ram,g_ram+kRamSize),spr(g_spr,g_spr+kScratchpadSize);
+    const auto before=submissions;
+    check(names::draw_high(c)==2 && submissions==before+1 && !std::memcmp(&c,&expected_cpu,sizeof(c)));
+    check(std::equal(ram.begin(),ram.end(),g_ram) && std::equal(spr.begin(),spr.end(),g_spr));
+    const int x=(40+(right?163:21))*16+3,y=90*16+5;
+    unsigned rgb=0;
+    for(unsigned channel=0;channel<3;++channel) {
+        const unsigned tint=(((colors[index]>>(channel*5))&31)*128+15)/31;
+        rgb|=std::min(255u,(tint*255+64)/128)<<(8*channel);
+    }
+    ui::Canvas expected;
+    check(at1::text_renderer::make_label_ink(translated[index],ui::LabelRole::speaker_name,x+116*8,y+6*16,
+          {x/16,y/16+7,x/16+116,y/16+31},rgb,labels::bundled_label_glyph,expected,0,false));
+    expected.ink_opacity=opacity;
+    const auto actual_pixels=ink_reference::raster(captured),expected_pixels=ink_reference::raster(expected);
+    check(actual_pixels.x==expected_pixels.x && actual_pixels.y==expected_pixels.y &&
+          actual_pixels.width==expected_pixels.width && actual_pixels.height==expected_pixels.height &&
+          actual_pixels.rgba==expected_pixels.rgba);
+}
+}
+int main(int argc,char **argv)try {
+    check(argc==2);std::ifstream input(argv[1],std::ios::binary);
+    const std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
+    check(elf.size()==9974324);std::memcpy(g_ram+0x100000,elf.data()+4096,elf.size()-4096);
+    source_memory_revision::replace_ram(g_ram);std::memset(g_spr,0xa5,kScratchpadSize);
+    // Configuration is controlled here. Every source instruction, C-string and
+    // descriptor is copied from the independently authenticated retail ELF.
+    names::state.configured=true;names::state.mode=at1_text::Mode::present;
+    for(unsigned i=0;i<std::size(names::names);++i) {
+        names::Name row;row.id=names::names[i][0];row.source=names::names[i][1];row.text=translated[i];
+        const auto end=std::find(g_ram+row.source,g_ram+row.source+128,0);check(end<g_ram+row.source+128);
+        row.original.assign(g_ram+row.source,end+1);
+        row.image.assign(g_ram+names::sprite+(row.id-1)*20,g_ram+names::sprite+row.id*20);
+        row.target={0x84,0x46,0};names::state.rows.push_back(std::move(row));
+    }
+    check(labels::label_renderer.bind(font,80));labels::label_font=labels::bundled_label_glyph;
+    ui::install(submit,nullptr);
+    for(unsigned index=0;index<11;++index)for(bool right:{false,true})for(unsigned opacity:{64u,128u})
+        accepted(index,right,opacity);
+    auto c=prepare(0,false,128);const auto retained=ink_reference::raster(captured);
+    const auto unowned=[&](auto mutate,auto repair) {
+        ++cases;c=prepare(0,false,128);mutate();const auto before=c;const auto count=submissions;
+        const std::vector<std::uint8_t> ram(g_ram,g_ram+kRamSize);
+        check(names::draw_high(c)==0 && submissions==count && !std::memcmp(&c,&before,sizeof(c)));
+        check(std::equal(ram.begin(),ram.end(),g_ram));repair();
+    };
+    unowned([&]{c.r[31].d[0]+=4;},[]{});
+    unowned([&]{c.r[5].d[0]+=48;},[]{});
+    unowned([]{st32(frame+32,0);},[]{});
+    const auto source=names::state.rows[0].source,descriptor=names::sprite;
+    const auto original=ld8(source);
+    unowned([&]{st8(source,original^1);},[&]{st8(source,original);});
+    const auto pixel=ld8(descriptor);
+    unowned([&]{st8(descriptor,pixel^1);},[&]{st8(descriptor,pixel);});
+    const auto opcode=ld32(0x116588);
+    unowned([&]{st32(0x116588,opcode^1);},[&]{st32(0x116588,opcode);});
+    accepted(0,false,128);
+    // Restore invalidates proof even when the RAM allocation keeps its address.
+    std::memcpy(g_ram+0x116588,&opcode,4);g_ram[0x116588]^=1;source_memory_revision::replace_ram(g_ram);
+    c=prepare(0,false,128);check(names::draw_high(c)==0);
+    std::memcpy(g_ram+0x116588,&opcode,4);source_memory_revision::replace_ram(g_ram);
+    accepted(0,false,128);
+    c=prepare(0,false,128);const auto before=c;accept=false;bool failed=false;
+    try{(void)names::draw_high(c);}catch(const std::runtime_error &){failed=true;}
+    check(failed && !std::memcmp(&c,&before,sizeof(c)));
+    ui::submitter=nullptr;failed=false;
+    try{(void)names::draw_high(c);}catch(const std::runtime_error &){failed=true;}
+    check(failed && !std::memcmp(&c,&before,sizeof(c)));
+    c=prepare(0,false,0);const auto count=submissions;
+    check(names::draw_high(c)==2 && c.pc==0x1163f4 && submissions==count);
+    check(!retained.rgba.empty());
+    std::cout<<"native name source: "<<cases<<" cases, "<<checks<<" checks; synthetic font, actual retail owners\n";
+} catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}

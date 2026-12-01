@@ -6,6 +6,7 @@
 #include "at1_geometry.hpp"
 #include "at1_field_camera.hpp"
 #include "at1_hip_textures.hpp"
+#include "at1_graphics_boot_source.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
@@ -85,14 +86,55 @@ inline std::shared_ptr<const scene_source::WorldGeometry> geometry(unsigned desc
     return result;
 }
 
-inline void register_value(scene_source::WorldMaterial &material,unsigned reg,std::uint64_t value) {
-    if(reg==0x7f || reg==0xf)return;
-    if(reg>=0x50)throw std::runtime_error("HiP material contains a transfer or signal operation");
-    // Geometry coordinates are owned by the local mesh. A material record
-    // cannot hide a second raster operation in the persistent source path.
-    if(reg==4 || reg==5 || reg==0xc || reg==0xd)
-        throw std::runtime_error("HiP material contains a geometry operation");
-    material.registers.push_back({reg,value});
+// Source records encode material fields with retail numeric selectors. Resolve
+// them here, once, into explicit values; no selector reaches the draw queue.
+inline void material_field(scene_source::WorldMaterial &material,unsigned field,std::uint64_t value) {
+    using V=scene_source::WorldMaterialValues;
+    using C=scene_source::WorldMaterialContext;
+    auto &v=material.values;
+    const auto global=[&](V::Field bit,std::uint64_t &target) {v.fields|=bit;target=value;};
+    const auto context=[&](unsigned index,C::Field bit,std::uint64_t C::*target) {
+        auto &c=v.contexts[index];c.fields|=bit;c.*target=value;
+    };
+    switch(field) {
+    case 0x00:global(V::primitive,v.primitive_value);break;
+    case 0x01:global(V::color,v.color_value);break;
+    case 0x02:global(V::st,v.st_value);break;
+    case 0x03:global(V::uv,v.uv_value);break;
+    case 0x06:case 0x07:case 0x16:case 0x17: {
+        const bool full=field<0x10;
+        auto &c=v.contexts[field&1u];
+        const auto mask=scene_source::material_texture_fields&(full ? ~0ull : 0xffffffe003f00000ull);
+        c.texture_value=(c.texture_value&~mask)|(value&mask);
+        c.texture_mask|=mask;c.replaces_image|=full;c.fields|=C::texture;break;
+    }
+    case 0x08:case 0x09:context(field&1u,C::clamp,&C::clamp_value);break;
+    case 0x0a:global(V::fog,v.fog_value);break;
+    case 0x14:case 0x15:context(field&1u,C::filter,&C::filter_value);break;
+    case 0x18:case 0x19:context(field&1u,C::origin,&C::origin_value);break;
+    case 0x1a:global(V::mode_source,v.mode_source_value);break;
+    case 0x1b:global(V::mode,v.mode_value);break;
+    case 0x1c:global(V::palette_window,v.palette_window_value);break;
+    case 0x22:global(V::scan_mask,v.scan_mask_value);break;
+    case 0x34:case 0x35:v.contexts[field&1u].fields|=C::first_mips;break;
+    case 0x36:case 0x37:v.contexts[field&1u].fields|=C::second_mips;break;
+    case 0x3b:global(V::texture_alpha,v.texture_alpha_value);break;
+    case 0x3d:global(V::fog_color,v.fog_color_value);break;
+    case 0x40:case 0x41:context(field&1u,C::scissor,&C::scissor_value);break;
+    case 0x42:case 0x43:context(field&1u,C::blend,&C::blend_value);break;
+    case 0x44:global(V::dither_matrix,v.dither_matrix_value);break;
+    case 0x45:global(V::dither,v.dither_value);break;
+    case 0x46:global(V::color_clamp,v.color_clamp_value);break;
+    case 0x47:case 0x48:context(field-0x47,C::test,&C::test_value);break;
+    case 0x49:global(V::alpha_blend,v.alpha_blend_value);break;
+    case 0x4a:case 0x4b:context(field&1u,C::force_alpha,&C::force_alpha_value);break;
+    case 0x4c:case 0x4d:
+        value&=0xffffffff3f000000ull;context(field&1u,C::color_policy,&C::color_value);break;
+    case 0x4e:case 0x4f:
+        value&=0x000000010f000000ull;context(field&1u,C::depth_policy,&C::depth_value);break;
+    case 0x0f:case 0x3f:case 0x7f:break; // source padding and obsolete upload-cache flush
+    default:throw std::runtime_error("HiP material contains a non-material source operation");
+    }
 }
 inline bool decode_material(scene_source::WorldMaterial &material,std::span<const std::uint8_t> input) {
     const auto word=[&]<class T>(std::size_t offset) {
@@ -103,7 +145,7 @@ inline bool decode_material(scene_source::WorldMaterial &material,std::span<cons
     const auto lo=word.template operator()<std::uint64_t>(0),regs=word.template operator()<std::uint64_t>(8);
     const auto loops=unsigned(lo&0x7fff),mode=unsigned((lo>>58)&3),nreg=unsigned((lo>>60)&15u);
     const auto stride=nreg ? nreg : 16u;
-    if((lo>>46)&1u)register_value(material,0,(lo>>47)&0x7ffu);
+    if((lo>>46)&1u)material_field(material,0,(lo>>47)&0x7ffu);
     if(mode>1)throw std::runtime_error("HiP material contains an image transfer");
     for(unsigned i=0;i<loops*stride;++i) {
         const auto reg=unsigned((regs>>(4*(i%stride)))&15u);
@@ -112,16 +154,16 @@ inline bool decode_material(scene_source::WorldMaterial &material,std::span<cons
         const auto value=word.template operator()<std::uint64_t>(at);
         if(mode==1) {
             if(reg==14)throw std::runtime_error("Invalid HiP material register-list descriptor");
-            register_value(material,reg,value);
+            material_field(material,reg,value);
         } else if(reg==14) {
-            register_value(material,unsigned(word.template operator()<std::uint64_t>(at+8)),value);
+            material_field(material,unsigned(word.template operator()<std::uint64_t>(at+8)),value);
         } else if(reg==1) {
             std::uint32_t rgba{};
             for(unsigned lane=0;lane<4;++lane)
                 rgba|=(word.template operator()<std::uint32_t>(at+4*lane)&255u)<<(8*lane);
-            register_value(material,reg,std::uint64_t(rgba)|(std::uint64_t(0x3f800000u)<<32));
+            material_field(material,reg,std::uint64_t(rgba)|(std::uint64_t(0x3f800000u)<<32));
         } else if(reg==0 || reg==6 || reg==7 || reg==8 || reg==9) {
-            register_value(material,reg,value);
+            material_field(material,reg,value);
         } else {
             throw std::runtime_error("HiP material contains a per-vertex attribute");
         }
@@ -156,7 +198,7 @@ inline std::shared_ptr<const scene_source::WorldMaterial> texture_material(unsig
         [=]{return source(address,16);},
         [=](scene_source::WorldMaterial &out,std::span<const std::uint8_t> input) {
             std::uint64_t value,reg;std::memcpy(&value,input.data(),8);std::memcpy(&reg,input.data()+8,8);
-            register_value(out,binding && binding->plain_record ? 6u : unsigned(reg),value);
+            material_field(out,binding && binding->plain_record ? 6u : unsigned(reg),value);
             if(binding)hip_textures::apply(*binding,out);
             return true;
         },std::move(parent),binding ? binding->revision : 1);
@@ -204,9 +246,7 @@ struct Mesh {
 };
 struct Part {std::vector<Mesh> meshes;std::array<unsigned,4> coefficient_sources{};};
 inline unsigned render_attributes() {
-    // 330DD8 returns the SDK's source material context, not GS/VU state.
-    const auto holder=pointer(0x8be684),context=pointer(holder+8);
-    return unsigned(read<std::uint64_t>(context+56));
+    return graphics_boot_source::model_attributes();
 }
 inline std::shared_ptr<const scene_source::WorldMaterial> mesh_material(unsigned state,const Mesh &mesh) {
     if(!read<std::uint32_t>(mesh.section+12))return {};
@@ -228,13 +268,10 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
     const auto attributes=render_attributes()&24u;
     const auto context=std::uint64_t(capacity)|(std::uint64_t(attributes)<<32);
     const auto table=pointer(state+56),slot=advance(table,4ull*index);
-    auto part=pointer(slot);
+    const auto part=pointer(slot);
     if(const auto known=at1_geometry::world_resources.find_object<Part>(part,context))return known;
-    // A pre-native save can still contain SDK command addresses in this
-    // derived table. Rebind its cold entry to the authored Shape record.
-    const auto authored_part=block(pointer(state),index);
-    if(part!=authored_part){part=authored_part;st32(slot,part);}
-    if(const auto known=at1_geometry::world_resources.find_object<Part>(part,context))return known;
+    if(part!=block(pointer(state),index))
+        throw std::runtime_error("HiP part has no native source ownership");
     const auto bytes=next_record(part)-part;
     const auto result=at1_geometry::world_resources.get_object<Part>(part,bytes,
         [=]{return source(part,bytes);},
@@ -778,12 +815,9 @@ public:
 inline void draw(Cpu &c,unsigned state) {
     begin_binding(state);
     const auto submit=at1_geometry::world_submit.load(std::memory_order_acquire);
-    const auto material_tail=at1_geometry::world_material.load(std::memory_order_acquire);
-    if(!submit || !material_tail)throw std::runtime_error("HiP persistent scene consumer is unavailable");
+    if(!submit)throw std::runtime_error("HiP persistent scene consumer is unavailable");
     const auto camera=model_camera(binding.common);
     const auto hierarchy=pointer(state+12),count=read<std::uint32_t>(hierarchy+12),blends=pointer(state+52);
-    scene_source::MaterialTail tail;
-    tail.mask=scene_source::material_prmodecont;tail.prmodecont=1;
     for(unsigned i=0;i<count;++i) {
         const auto record=advance(hierarchy,16ull+144ull*i);
         if(read<std::uint32_t>(record+8)&1u)continue;
@@ -828,10 +862,6 @@ inline void draw(Cpu &c,unsigned state) {
             item.frame=camera.sample;
             if(mesh.section_first)item.material=mesh_material(state,mesh);
             const auto primitive=(mesh.flags&7u)|mesh.attributes|common_attributes;
-            if(mesh.has_primitive) {
-                tail.mask|=scene_source::material_prim|scene_source::material_prmode;
-                tail.prim=mesh.flags&7u;tail.prmode=primitive&~7u;
-            }
             std::shared_ptr<const scene_source::WorldModelState> program;
             if(mesh.source_geometry) {
                 program=parameters.get(coefficients,uv);
@@ -864,34 +894,18 @@ inline void draw(Cpu &c,unsigned state) {
         }
         for(unsigned j=0;j<4;++j)if(part->coefficient_sources[j])binding.coefficients[j]=part->coefficient_sources[j];
     }
-    if(!material_tail(c,0,tail))throw std::runtime_error("HiP inherited material submission failed");
 }
 
-enum class DrawEntry { begin, uploads_started, uploads_complete };
-template<UnitFn sdk>
-inline void submission(Cpu &c,DrawEntry entry,unsigned depth) {
+inline void submission(Cpu &c) {
     auto &r=c.r;
-    const auto call=[&](unsigned slot,unsigned target,unsigned resume) {
-        set32(r[31],resume);
-        if(depth>=kMaxDepth){c.pc=target;return false;}
-        sdk(c,slot,depth+1);return c.pc==resume;
-    };
-    if(entry==DrawEntry::begin) {
-        set32(r[29],r[29].w[0]-96);
-        for(unsigned reg=16;reg<=20;++reg)st64(r[29].w[0]+16*(reg-16),r[reg].d[0]);
-        st64(r[29].w[0]+80,r[31].d[0]);r[17].d[0]=r[4].d[0];
-        begin_binding(physical(r[17].w[0]));
-        // The source texture owner captures REF payloads at the original
-        // upload frontier. A native upload has no DMA channel to wait for.
-        set32(r[16],read<std::uint32_t>(0xa83740)!=0);
-        if(r[16].w[0] || hip_textures::has_pending()) {
-            if(!call(111,0x32d5b8,0x337dc4))return;
-            entry=DrawEntry::uploads_started;
-        } else entry=DrawEntry::uploads_complete;
-    }
-    if(entry==DrawEntry::uploads_started && r[16].w[0]) {
-        if(!call(123,0x32d808,0x337e08))return;
-    }
+    set32(r[29],r[29].w[0]-96);
+    for(unsigned reg=16;reg<=20;++reg)st64(r[29].w[0]+16*(reg-16),r[reg].d[0]);
+    st64(r[29].w[0]+80,r[31].d[0]);r[17].d[0]=r[4].d[0];
+    begin_binding(physical(r[17].w[0]));
+    // Capture source image samples at the authored upload frontier. Both
+    // publication and the following draws enter the same native work queue;
+    // no guest command allocator, DMA cursor or wait is involved.
+    hip_textures::flush(c);
     draw(c,physical(r[17].w[0]));
     r[31].d[0]=ld64(r[29].w[0]+80);
     for(unsigned reg=16;reg<=20;++reg)r[reg].d[0]=ld64(r[29].w[0]+16*(reg-16));

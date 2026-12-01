@@ -1,0 +1,92 @@
+#pragma once
+
+#include "at1_projected_source.hpp"
+
+namespace ps2::ribbon_source {
+// The retail ribbon retains its animation, random offsets and VU0 projector.
+// Two completed source pairs live in its EE stack frame, so ordinary CPU/RAM
+// checkpoints own every value across resource callbacks and loop preemption.
+// These are native Vertex fields, with no tag, register list or output cursor.
+inline constexpr unsigned source_frame=672,vertex_words=10,frame_bytes=832;
+inline constexpr auto proof=source_memory_revision::Proof::ribbon_source;
+static_assert(source_memory_revision::covers_code(proof,0x2f2944,0xf00));
+
+inline void authenticate() {
+    static source_memory_revision::CachedCheck check;
+    if(!check.matches(source_memory_revision::revision(PS2_RAM,proof),[] {
+        unsigned hash=2166136261u;
+        for(unsigned at=0x2f2944;at<0x2f3844;++at)hash=(hash^PS2_RAM[at])*16777619u;
+        return hash==0x7c3d1c44u;
+    }))throw std::runtime_error("Ribbon source author changed");
+}
+inline unsigned address(unsigned at,unsigned bytes) {
+    const auto offset=ram_address::offset(at);
+    if(!offset || offset>kRamSize-bytes || (offset&3))
+        throw std::runtime_error("Invalid ribbon source address");
+    return offset;
+}
+inline void enter(Cpu &c) {
+    authenticate();
+    const auto sp=ram_address::offset(c.r[29].w[0]);
+    if(sp<frame_bytes || sp>kRamSize || (sp&15))
+        throw std::runtime_error("Invalid ribbon source stack");
+    address(c.r[5].w[0],2084);address(c.r[4].w[0],1160);
+}
+inline unsigned slot(const Cpu &c,unsigned index) {
+    return address(c.r[29].w[0]+source_frame+index*vertex_words*4,vertex_words*4);
+}
+inline screen_source::Vertex read(const Cpu &c,unsigned index) {
+    const auto at=slot(c,index);
+    screen_source::Vertex value;
+    value.x=ld32(at);value.y=ld32(at+4);value.z=ld32(at+8);value.rgba=ld32(at+12);
+    value.u=ld32(at+16);value.v=ld32(at+20);
+    value.s=std::bit_cast<float>(ld32(at+24));value.t=std::bit_cast<float>(ld32(at+28));
+    value.q=std::bit_cast<float>(ld32(at+32));value.fog=ld32(at+36);
+    return value;
+}
+inline void attributes(Cpu &c) {
+    const auto object=address(c.r[17].w[0],2084);
+    const auto source=address(ld32(object),44);
+    const auto rgba=projected_source::color(source+16);
+    // Keep the source FPU operations and order, including both independent S
+    // calculations and their final FPU status. No host floating-point shortcut.
+    for(unsigned i=0;i<2;++i) {
+        const auto at=slot(c,2+i);
+        c.f[0]=ld32(object+24);c.f[1]=ld32(object+16);
+        c.f[0]=fp::ee::sub(c.fcr31,c.f[0],c.f[1]);
+        c.f[0]=fp::ee::mul(c.fcr31,c.f[0],c.f[21]);
+        if(!i){c.f[2]=c.r[16].w[0];c.f[2]=fp::cvt_s_w(c.f[2]);}
+        c.f[0]=fp::ee::mul(c.fcr31,c.f[0],c.f[2]);
+        st32(at+24,c.f[0]);c.f[0]=ld32(object+(i?28:20));
+        st32(at+28,c.f[0]);st32(at+32,c.f[20]);
+        st32(at+12,rgba);st32(at+16,0);st32(at+20,0);st32(at+36,255);
+    }
+}
+inline void projected(Cpu &c,unsigned side) {
+    const auto at=slot(c,2+side);
+    st32(at,c.vu0.vf[6].w[0]&65535u);
+    st32(at+4,c.vu0.vf[6].w[1]&65535u);
+    st32(at+8,c.vu0.vf[6].w[2]&0xffffffu);
+}
+inline void complete_pair(Cpu &c) {
+    authenticate();
+    if(c.r[16].w[0]) {
+        screen_source::Draw draw;
+        draw.topology=scene_source::WorldTopology::strip;draw.count=4;
+        draw.smooth=draw.textured=draw.fog=draw.blend=true;draw.fixed_uv=false;
+        draw.frame=::at1::hud_source::source_frame();
+        for(unsigned i=0;i<4;++i)draw.vertices[i]=read(c,i);
+        const auto record=address(ld32(c.r[29].w[0]+552),20);
+        projected_source::descriptor_texture(draw,unsigned(std::int32_t(std::int16_t(ld16(record)))));
+        const auto submit=screen_source::submit.load(std::memory_order_acquire);
+        if(!submit || !submit(c,draw))throw std::runtime_error("Ribbon draw was not accepted");
+    }
+    for(unsigned i=0;i<2;++i) {
+        const auto to=slot(c,i),from=slot(c,2+i);
+        for(unsigned word=0;word<vertex_words;++word)st32(to+4*word,ld32(from+4*word));
+    }
+}
+[[noreturn]] inline void retired_continuation() {
+    throw std::runtime_error("Retired ribbon output continuation");
+}
+} // namespace ps2::ribbon_source

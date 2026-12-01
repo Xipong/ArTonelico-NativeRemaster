@@ -10,7 +10,7 @@ RUNTIME = ROOT / 'upstream/runtime/runtime'
 
 
 def test_portrait_aspect_and_atomic_commit(tmp_path):
-    hw = (RUNTIME / 'src/gs/gpu/hwdraw.cpp').read_text()
+    hw = (RUNTIME / 'src/render/gpu/hwdraw.cpp').read_text()
     parts = hw[hw.index('constexpr std::size_t kNoPortraitField'):hw.index('namespace party_coords')]
     functions = '\n'.join(re.search(p, hw, re.M | re.S)[0] for p in (
         r'^bool scene_portrait_commit\(.*?^\}',
@@ -19,14 +19,21 @@ def test_portrait_aspect_and_atomic_commit(tmp_path):
         r'^bool scene_sprite_destination\(.*?^\}',
     ))
     source = r'''
-#include "at1_hud_packets.hpp"
+#include "at1_hud_source.hpp"
 #include "at1_dialogue_scene.hpp"
 #include "at1_window_ui.hpp"
+#include "hwdraw.hpp"
 #include <bit>
 #include <cassert>
 
+using ps2::renderer::gpu::hw::SceneSurfaceBinding;
+struct Depth { std::uint64_t resource=31; };
 struct Gen {
     std::uint64_t id=17;
+    std::uint64_t color_resource=29;
+    std::shared_ptr<Depth> depth_owner=std::make_shared<Depth>();
+    struct { unsigned color_format=1,depth_format=1; } surface_layout;
+    unsigned logical_w=640,logical_h=448;
     struct Paint {
         at1::dialogue_scene::PortraitLink link;
         at1::ui_coordinates::DisplayMetrics display;
@@ -36,9 +43,8 @@ struct Gen {
 struct {
     bool on=true, valid=true, widescreen=true;
     unsigned width=1601,height=901,logical_w=640,logical_h=448;
-    unsigned fbp=0,fbw=10,fpsm=1,zbp=0x200,zpsm=1;
     float x_scale=1;
-    Gen *gen{};
+    std::shared_ptr<Gen> gen;
 } SC;
 struct LOp {
     enum Kind { Draw, Copy, SceneSeal };
@@ -55,7 +61,7 @@ struct Run {
     std::size_t first_vertex, vertices;
     struct { bool gs_source_over=false; } look{};
 };
-constexpr std::size_t kScenePortraitLimit=at1::hud_packets::capacity/2, kHwSetup=60;
+constexpr std::size_t kScenePortraitLimit=at1::hud_source::capacity/2, kHwSetup=60;
 struct Scene {
     std::size_t cursor=0;
     std::vector<V> vertices;
@@ -71,12 +77,12 @@ void scene_portrait_discard(PortraitDiscard) {
 }
 bool scene_portrait_retained(const PortraitGroup &) { return false; }
 ''' + functions + r'''
-using F=at1::hud_packets::Family;
+using F=at1::hud_source::Family;
 using at1::camera::project_x;
 
 void exercise(float scale,F side,float expected) {
-    Gen gen;
-    SC.gen=&gen;
+    SC.gen=std::make_shared<Gen>();
+    auto &gen=*SC.gen;
     SC.x_scale=scale;
     const auto dx=portrait_shift(side,SC.logical_w,scale);
     assert(std::abs(dx-expected)<0.00002f);
@@ -105,7 +111,7 @@ void exercise(float scale,F side,float expected) {
     }
     const auto display=at1::ui_coordinates::DisplayMetrics{1601,901,1601,901,1};
     at1::window_ui::current_display=display;
-    at1::hud_packets::enabled=true;
+    at1::hud_source::enabled=true;
     for(bool complete:{false,true}) for(bool demand:{false,true}) {
         LV={};
         LV.vertices.resize(12);
@@ -118,7 +124,7 @@ void exercise(float scale,F side,float expected) {
         group.source={};
         group.source.family=side;
         group.source.display=display;
-        group.source.epoch=at1::hud_packets::epoch;
+        group.source.epoch=at1::hud_source::epoch;
         group.source.reserved=4;
         group.source.frame=511;
         group.source.portrait={4,0,1};
@@ -152,6 +158,15 @@ void exercise(float scale,F side,float expected) {
             ++gen.id;
             assert(!scene_portrait_for_dialogue(intended,4));
             --gen.id;
+            ++gen.color_resource;
+            assert(!scene_portrait_for_dialogue(intended,4));
+            --gen.color_resource;
+            ++gen.depth_owner->resource;
+            assert(!scene_portrait_for_dialogue(intended,4));
+            --gen.depth_owner->resource;
+            ++gen.logical_w;
+            assert(!scene_portrait_for_dialogue(intended,4));
+            --gen.logical_w;
             // Native composition owns its destination Copy without a source binding.
             for(unsigned i=0;i<2;++i) {
                 LV.ops[2*i].copy_color=true;
@@ -192,5 +207,8 @@ int main() {
     cpp.write_text(source)
     subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror',
                     '-I' + str(ROOT / 'native'), '-I' + str(RUNTIME / 'include'),
+                    '-I' + str(RUNTIME / 'src/render/gpu'),
+                    '-I' + str(ROOT / 'upstream/runtime/engine/include'),
+                    '-I' + str(ROOT / 'native/hal/include'),
                     str(cpp), '-o', str(exe)], check=True, timeout=60)
     subprocess.run([str(exe)], check=True, timeout=15)

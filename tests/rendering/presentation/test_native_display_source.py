@@ -28,17 +28,24 @@ def extract(raw, elf, out):
     original = '\n'.join(module.block(sdk, first, last) for first, last in (
         (0x33cff0, 0x33d190), (0x33d2a8, 0x33d9d0), (0x33ec78, 0x33f350)))
     native = module.block(module.instrument_unit(sdk, data), 0x33ef60, 0x33efc0)
-    callees = sorted(set(re.findall(r'\b(unit_[0-9A-F]{4})\(c,', main+original)))
+    descriptor_source = sources[module.TEXTURE_OWNER].decode()
+    descriptor = module.block(descriptor_source, 0x10d1ec, 0x10d3b4)
+    native_descriptor = module.block(module.instrument_texture_descriptors(descriptor_source), 0x10d1ec, 0x10d3b4)
+    dimensions = module.block((raw/'unit_0002.cpp').read_text(), 0x109f70, 0x10a064)
+    callees = sorted(set(re.findall(r'\b(unit_[0-9A-F]{4})\(c,', main+original+descriptor+dimensions)))
     lines = [module.prefix(data), 'namespace proof {']
     lines += [f'void {name}(ps2::Cpu&,unsigned,unsigned);' for name in callees]
     lines += ['}', 'namespace oracle { using namespace ps2;using namespace proof;']
-    for name, body in (('main_run', main), ('sdk_run', original), ('native_run', native)):
+    for name, body in (('main_run', main), ('sdk_run', original), ('native_run', native),
+                       ('descriptor_run', descriptor), ('native_descriptor_run', native_descriptor),
+                       ('dimensions_run', dimensions)):
         entries = re.findall(r'^L_([0-9A-F]{8}):$', body, re.M)
         dispatch = 'switch(pc){'+''.join(f'case 0x{pc}u:goto L_{pc};' for pc in entries)
         dispatch += 'default:throw std::runtime_error("unexpected oracle entry");}'
-        # The extracted generated body can tail-call another AOT unit. Match
-        # its three-parameter signature while keeping the PC-based entry.
-        lines += [f'void {name}(Cpu&c,unsigned pc,[[maybe_unused]] unsigned depth=0){{', dispatch, body, '}']
+        # Preserve the three-argument AOT ABI for the original musttail exits.
+        # Clang rejects a tail call from a two-argument extraction wrapper to
+        # an unchanged generated unit with (Cpu&, entry, depth).
+        lines += [f'void {name}(Cpu&c,unsigned pc,[[maybe_unused]]unsigned depth=0){{', dispatch, body, '}']
     lines += ['}', 'namespace proof {', 'unsigned sdk_pc(unsigned entry) {switch(entry){']
     for entry, pc in re.findall(r'case (\d+)u: goto L_([0-9A-F]{8});', sdk):
         if f'L_{pc}:\n' in original:
@@ -67,7 +74,7 @@ def display_source(tmp_path_factory):
     return binary, elf
 
 
-@pytest.mark.parametrize('case', ['publisher', 'frame', 'restore', 'guards', 'lifetime'])
+@pytest.mark.parametrize('case', ['publisher', 'frame', 'restore', 'guards', 'lifetime', 'descriptors'])
 def test_source_display_result(display_source, case):
     binary, elf = display_source
     result = subprocess.run([binary, elf, case], capture_output=True, text=True, timeout=30)
@@ -82,6 +89,7 @@ def test_changed_display_author_is_rejected(raw_aot):
     for name, before, after in (
         ('unit_0001.cpp', b'c.r[15].w[0] + 2048u', b'c.r[15].w[0] + 2049u'),
         ('unit_0020.cpp', b'0u + 640u', b'0u + 641u'),
+        ('unit_0003.cpp', b'c.r[16].d[0] ^ 3ull', b'c.r[16].d[0] ^ 2ull'),
         ('unit_008F.cpp', b'c.r[5].d[0] & 1ull', b'c.r[5].d[0] & 0ull'),
     ):
         changed = dict(sources)

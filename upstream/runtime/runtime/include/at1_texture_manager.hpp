@@ -2,12 +2,13 @@
 
 #include "at1_tim2_transfer.hpp"
 #include "at1_scene_source.hpp"
+#include "at1_glyph_cache.hpp"
 #include "ps2/generated.hpp"
 #include "source_memory_revision.hpp"
 #include <stdexcept>
 
 namespace ps2::at1_texture_manager {
-inline constexpr unsigned descriptors=0xadeae0,stride=320;
+inline constexpr unsigned descriptors=0xadeae0,stride=320,count=4181;
 
 struct UploadBinding {
     unsigned address{};
@@ -35,14 +36,48 @@ inline bool span(unsigned address,std::uint64_t bytes) noexcept {
 inline unsigned descriptor(const Cpu &c,bool palette) {
     const auto index=c.r[palette ? 18 : 17].w[0];
     const auto address=ram_address::offset(c.r[16].w[0]);
-    if(index>(kRamSize-descriptors-stride)/stride || address!=descriptors+index*stride ||
+    if(index>=count || address!=descriptors+index*stride ||
        !span(address,stride) || ld16(address+82)!=1)
         throw std::runtime_error("Invalid source texture-manager descriptor");
     return address;
 }
 
+inline unsigned indexed_descriptor(unsigned index) {
+    if(index>=count)throw std::runtime_error("Invalid source texture index");
+    return descriptors+index*stride;
+}
+inline void require_manager_source() {
+    constexpr auto proof=source_memory_revision::Proof::texture_lifecycle;
+    static source_memory_revision::CachedCheck check;
+    if(!check.matches(source_memory_revision::revision(PS2_RAM,proof),[] {
+        for(const auto &[first,bytes,expected]:std::array<std::array<unsigned,3>,4>{{
+            {0x10c5d8,0x60,0xd8da3dd2},{0x10c8d4,0x110,0x87ca9276},
+            {0x10cbd4,0x36c,0xf539b596},{0x10d0b0,0x98,0x9ba85e0a}}}) {
+            unsigned hash=2166136261u;
+            for(unsigned i=0;i<bytes;++i)hash=(hash^PS2_RAM[first+i])*16777619u;
+            if(hash!=expected)return false;
+        }
+        return true;
+    }))throw std::runtime_error("Native texture lifecycle source changed");
+}
+
+inline scene_source::ImageSource image_source(unsigned address) noexcept {
+    return address==at1_glyph_cache::descriptor ? at1_glyph_cache::image_source() :
+        scene_source::ImageSource{address,0,0};
+}
+inline bool image_ready(unsigned address) {
+    const auto source=image_source(ram_address::offset(address));
+    return at1_tim2_transfer::published({source.object,source.part,source.bank});
+}
+inline bool palette_ready(unsigned address) {
+    address=ram_address::offset(address);
+    if(!span(address,stride))throw std::runtime_error("Invalid source palette descriptor");
+    return at1_tim2_transfer::published({address==at1_glyph_cache::descriptor ?
+        at1_glyph_cache::object : address,1,ld16(address+304)});
+}
 inline scene_source::PaletteSource palette_source(unsigned address,std::uint64_t tex0) {
     if(!span(address,stride))throw std::runtime_error("Invalid source palette descriptor");
+    if(address==at1_glyph_cache::descriptor)return at1_glyph_cache::palette_source(tex0);
     const auto format=unsigned(tex0>>20)&63u;
     const bool eight=format==0x13 || format==0x1b;
     const bool four=format==0x14 || format==0x24 || format==0x2c;
@@ -66,11 +101,13 @@ inline scene_source::PaletteSource palette_source(unsigned address,std::uint64_t
 
 inline at1_tim2_transfer::Upload image(unsigned address,bool palette,unsigned bank) {
     using namespace at1_tim2_transfer;
+    if(address==at1_glyph_cache::descriptor) {
+        if(bank)throw std::runtime_error("Invalid glyph palette bank");
+        return at1_glyph_cache::image(palette);
+    }
     Upload upload;
     upload.source={address,unsigned(palette),palette ? bank : 0u};
     upload.format=ld16(address+(palette ? 10 : 8));
-    upload.block=ld32(address+(palette ? 4 : 0));
-    upload.pitch=palette ? 64 : unsigned(ld16(address+14))*64;
     auto pixels=std::uint64_t(ram_address::offset(ld32(address+(palette ? 100 : 96))));
     if(palette) {
         const auto indexed=ld16(address+8);
@@ -103,33 +140,30 @@ inline at1_tim2_transfer::Upload image(unsigned address,bool palette) {
     return image(address,palette,palette ? unsigned(ld16(address+304)) : 0u);
 }
 
-// 10A534 preloads bank zero after its original allocator/eviction result.
-// Its removed 10CA18 call only emits TEXFLUSH; it does not flush a display
-// object. Publication therefore occupies this same position in the native
-// queue, after prior submissions and before later display work.
-inline void preload(Cpu &c,bool palette,const UploadBinding &binding) {
-    require_upload_source(binding);
-    const auto address=descriptor(c,false); // both source paths retain the index in s1
-    if(palette) {
-        const auto block=ld32(address+4),base=ld32(0xa7a748);
-        if(block<base || block-base>=256)
-            throw std::runtime_error("Invalid source preload palette residency");
-        st32(0xc25520+4*(block-base),c.r[17].w[0]);
-        st64(address+32,(ld64(address+32)&ld64(0xa76d00))|
-            (std::uint64_t(block)<<37)|(std::uint64_t(ld16(address+10))<<51));
-        c.budget-=22;
-    } else {
-        c.budget-=2;
-        if(c.r[15].sd[0]<0) {c.pc=0x10a700;return;}
-        st64(address+32,(ld64(address+32)&0xfffffffffc0fc000ull)|
-            std::uint64_t(ld32(address))|(std::uint64_t(ld16(address+8))<<20));
-        c.budget-=10;
+inline void ensure(Cpu &c,unsigned address,bool palette,unsigned bank,unsigned display=0) {
+    const auto owner=image_source(address);
+    const at1_tim2_transfer::SourceIdentity identity{owner.object,unsigned(palette),palette?bank:0u};
+    if(!at1_tim2_transfer::published(identity)) {
+        const auto value=image(address,palette,bank);
+        if(!at1_tim2_transfer::publish(c,display,value))
+            throw std::runtime_error("Source texture publication failed");
     }
-    const auto value=image(address,palette,0);
-    const auto consume=at1_tim2_transfer::submit.load(std::memory_order_acquire);
-    if(!consume || !consume(c,0,value))
-        throw std::runtime_error("Source texture preload publication failed");
-    c.pc=palette ? 0x10a638u : 0x10a700u;
+    const auto shift=palette?51u:20u;
+    const auto mask=std::uint64_t(palette?15u:63u)<<shift;
+    const auto format=std::uint64_t(ld16(address+(palette?10:8)));
+    st64(address+32,(ld64(address+32)&scene_source::material_texture_fields&~mask)|(format<<shift));
+}
+
+// 10A534 owns a preload request and its source skip flags. Native publication
+// has no placement allocation, eviction, address table or transfer envelope.
+inline void preload(Cpu &c,const UploadBinding &binding) {
+    require_upload_source(binding);
+    const auto address=indexed_descriptor(c.r[4].w[0]),flags=c.r[5].w[0];
+    if(ld16(address+82)!=1)throw std::runtime_error("Unloaded source texture preload");
+    if(!(flags&2u) && ld16(address+16))ensure(c,address,true,0);
+    if(!(flags&1u))ensure(c,address,false,0);
+    if((flags&3u)!=3u)set32(c.r[2],1);
+    c.budget-=22;
 }
 
 // 10A720 changes a loaded CT16 palette from banked CSM1 to its complete
@@ -141,55 +175,29 @@ inline void normalize_palette(Cpu &c,const UploadBinding &binding) {
     if(address<descriptors || (address-descriptors)%stride || !span(address,stride) ||
        ld16(address+82)!=1 || ld16(address+10)!=2)
         throw std::runtime_error("Invalid source CT16 palette normalization");
-    const auto block=ld32(address+4);
-    if(std::int32_t(block)<0) {set32(c.r[2],6);return;}
     const auto pixels=ram_address::offset(ld32(address+100));
     const auto height=ld16(address+16);
     const auto bytes=std::size_t(height)*32;
     if(!span(pixels,bytes))throw std::runtime_error("Source normalized palette exceeds RAM");
-    const at1_tim2_transfer::Upload value{{address,1,0},16,height,2,block,64,
+    const at1_tim2_transfer::Upload value{{address,1,0},16,height,2,
         {PS2_RAM+pixels,bytes}};
-    const auto consume=at1_tim2_transfer::submit.load(std::memory_order_acquire);
-    if(!value.valid() || !consume || !consume(c,0,value))
+    if(!at1_tim2_transfer::publish(c,0,value))
         throw std::runtime_error("Source normalized palette publication failed");
     set32(c.r[2],0);
 }
 
-// Enter after the original loader/allocator/eviction result. Preserve source
-// descriptor and residency effects, then submit an owned image after pending
-// display work. The original guest continuation survives a yielding flush.
-inline bool upload(Cpu &c,bool palette,bool begin,unsigned depth) {
+// Enter after the original CPU loader completes. The descriptor identifies
+// source pixels and a requested bank; the publication cache owns readiness.
+inline void upload(Cpu &c,bool palette) {
+    require_manager_source();
     const auto address=descriptor(c,palette);
     const auto display=ram_address::offset(c.r[palette ? 17 : 18].w[0]);
     if(!span(display,52))throw std::runtime_error("Invalid source texture-manager display");
-    if(begin) {
-        if(palette) {
-            const auto block=ld32(address+4),base=ld32(0xa7a748);
-            if(block<base || block-base>=256)
-                throw std::runtime_error("Invalid source palette residency");
-            st32(0xc25520+4*(block-base),c.r[18].w[0]);
-            st64(address+32,(ld64(address+32)&ld64(0xa76d10))|
-                (std::uint64_t(block)<<37)|(std::uint64_t(ld16(address+10))<<51));
-            c.budget-=22;
-        } else {
-            st64(address+32,(ld64(address+32)&0xfffffffffc0fc000ull)|
-                std::uint64_t(ld32(address))|(std::uint64_t(ld16(address+8))<<20));
-            c.budget-=12;
-        }
-        if(ld32(display+48)) {
-            c.r[4].d[0]=c.r[palette ? 17 : 18].d[0];
-            const auto resume=palette ? 0x10ce94u : 0x10cd1cu;
-            set32(c.r[31],resume);c.pc=0x10694c;c.budget-=2;
-            if(depth<kMaxDepth)dispatch(c,0,depth+1);
-            if(c.pc!=resume)return false;
-        }
-    }
-    const auto value=image(address,palette);
-    const auto consume=at1_tim2_transfer::submit.load(std::memory_order_acquire);
-    if(!consume || !consume(c,display,value))
-        throw std::runtime_error("Source texture-manager publication failed");
-    c.pc=palette ? 0x10cf14u : 0x10cd58u;
-    return true;
+    const auto bank=palette?unsigned(ld16(address+304)):0u;
+    ensure(c,address,palette,bank,display);
+    if(palette)st16(address+306,std::uint16_t(bank));
+    c.budget-=palette?27:16;
+    set32(c.r[2],1);
 }
 
 inline void retire(Cpu &c,unsigned address) {
@@ -198,6 +206,11 @@ inline void retire(Cpu &c,unsigned address) {
         throw std::runtime_error("Invalid retired texture descriptor");
     const auto consume=at1_tim2_transfer::retire.load(std::memory_order_acquire);
     if(!consume)throw std::runtime_error("Source texture retirement is not installed");
-    consume(c,physical);
+    const auto object=physical==at1_glyph_cache::descriptor ? at1_glyph_cache::object : physical;
+    at1_tim2_transfer::invalidate(object);
+    // The global manager reset preserves independent native owners such as
+    // HiP. Its own native glyph cache must be retired explicitly.
+    if(!physical)consume(c,at1_glyph_cache::object);
+    consume(c,object);
 }
 } // namespace ps2::at1_texture_manager

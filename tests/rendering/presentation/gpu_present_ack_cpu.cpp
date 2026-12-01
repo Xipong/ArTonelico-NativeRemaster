@@ -1,13 +1,18 @@
 // CPU fake C API; draw recording alone is stubbed by test_gpu_present_ack.py.
 // Real present(), post job/worker/drain and async capture block are compiled.
 #include "hwdraw.hpp"
+#include <map>
 namespace fake {
-int display_calls = 0;
-bool scene_promoted=false,native_texture_without_motion=false;
+// The fake HAL must outlive the included renderer globals: their retained
+// motion targets release textures during destruction.
+std::map<At1HalTexture,At1HalTextureDescriptor> textures;
+int seal_calls = 0;
+std::optional<bool> scene_wide;
+bool native_texture_without_motion=false;
 std::uint64_t encounter_field{};
-ps2::gs::gpu::hw::SceneColorTarget encounter_target{};
+std::uint64_t encounter_target{};
 bool stage_scene(std::uint64_t);
-ps2::gs::gpu::hw::SceneMotionFrame take_scene(std::uint64_t,std::uint64_t);
+ps2::renderer::gpu::hw::SceneMotionFrame take_scene(std::uint64_t,std::uint64_t);
 }
 #include "gpu_present_scopes.cpp"
 #include <functional>
@@ -111,7 +116,7 @@ Options g_options;
 std::uint32_t video_options() { return 0; }
 std::uint64_t frame_count() { return fake::latest_ee_frame; }
 }
-namespace ps2::gs::gpu::hw {
+namespace ps2::renderer::gpu::hw {
 bool g_memlog = false;
 // Retained redraws query the hardware owner even with the PC scene off.
 // The fixture only supplies sealed pictures; it queues no native scene work.
@@ -124,13 +129,13 @@ bool try_motion_allocation(const std::function<bool()> &allocate) { return alloc
 void scene_dialogue_retire() {}
 void scene_motion_capture(bool) noexcept {}
 void scene_motion_audit(std::uint64_t) noexcept {}
-std::uint64_t scene_encounter_field(SceneColorTarget bank) {
+std::uint64_t scene_encounter_field(std::uint64_t bank) {
     return bank==fake::encounter_target ? fake::encounter_field : 0;
 }
 void scene_submitted() { std::abort(); }
 void memlog_report(void *, void *, std::uint64_t) { std::abort(); }
 }
-namespace ps2::gs { std::uint64_t input_source_frame() noexcept {return 1;} }
+namespace ps2::renderer { std::uint64_t input_source_frame() noexcept {return 1;} }
 namespace ps2 {
 void native_pointer_presented(std::uint64_t frame, bool success) {
     native_pointer_presented(frame,success,true);
@@ -165,14 +170,14 @@ void at1HalSurfaceGetCurrentTexture(At1HalSurface, At1HalSurfaceTexture *out) {
     fake::outstanding_image = out->texture && (out->status == At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal ||
                                                out->status == At1HalSurfaceGetCurrentTextureStatus_SuccessSuboptimal);
     if (fake::lose_on_acquire)
-        ps2::gs::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
+        ps2::renderer::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
     if (auto callback=std::exchange(fake::after_acquire,{})) callback();
 }
 At1HalTextureView at1HalTextureCreateView(At1HalTexture texture, const At1HalTextureViewDescriptor *) {
     fake::check(!fake::lose_on_acquire, "texture-view creation after terminal acquire callback");
     fake::check(texture != nullptr, "creating a view without an acquired texture");
     if (fake::lose_on_view) {
-        ps2::gs::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
+        ps2::renderer::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
         return nullptr;
     }
     return fake::missing_view ? nullptr : fake::target;
@@ -188,7 +193,7 @@ At1HalStatus at1HalSurfacePresent(At1HalSurface) {
     if (fake::trace_present_completion) fake::present_completion_steps.push_back("present");
     fake::inside_present = false;
     if (fake::lose_on_present)
-        ps2::gs::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
+        ps2::renderer::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
     return fake::present_status;
 }
 void at1HalSurfaceConfigure(At1HalSurface, const At1HalSurfaceConfiguration *) {}
@@ -255,7 +260,7 @@ At1HalCommandBuffer at1HalEncoderFinish(At1HalEncoder enc, const At1HalCommandBu
 At1HalRenderPass at1HalEncoderBeginRenderPass(At1HalEncoder,const At1HalRenderPassDescriptor *) {
     using namespace fake;
     current_draw={};encoded_draws.clear();
-    current_draw.scissor={0,0,ps2::gs::gpu::g_surface_width,ps2::gs::gpu::g_surface_height};
+    current_draw.scissor={0,0,ps2::renderer::gpu::g_surface_width,ps2::renderer::gpu::g_surface_height};
     return reinterpret_cast<At1HalRenderPass>(13);
 }
 void at1HalRenderPassSetViewport(At1HalRenderPass,float x,float y,float w,float h,float,float) {
@@ -287,7 +292,7 @@ At1HalSubmissionIndex at1HalSubmit(At1HalQueue, std::size_t count, const At1HalC
     ++fake::submissions;
     fake::submitted_commands.insert(fake::submitted_commands.end(), commands, commands + count);
     if (fake::lose_on_submit)
-        ps2::gs::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
+        ps2::renderer::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
     return At1HalSubmissionIndex(fake::submissions);
 }
 void at1HalCommandBufferRelease(At1HalCommandBuffer cmd) {
@@ -325,7 +330,7 @@ At1HalBool at1HalDevicePoll(At1HalDevice, At1HalBool sync, const At1HalSubmissio
     if (sync && index) fake::waited.push_back(*index);
     if (sync && index && fake::lose_on_oldest_fence) {
         fake::check(!fake::acquisitions,"surface acquired before oldest-fence wait");
-        ps2::gs::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
+        ps2::renderer::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
         return false;
     }
     if (fake::trace_present_completion) {
@@ -372,7 +377,7 @@ static ps2::scene_source::Frame published_frame(std::uint64_t token, std::int64_
 #include "gpu_present_slow_fixture.hpp"
 
 void verify_parallel_finish() {
-    using namespace ps2::gs::gpu;
+    using namespace ps2::renderer::gpu;
     using namespace std::chrono_literals;
     using fake::check;
     const motion::FinishCost previous{1000,1000};
@@ -470,7 +475,7 @@ void verify_parallel_finish() {
 }
 
 int main(int argc, char **argv) {
-    using namespace ps2::gs::gpu;
+    using namespace ps2::renderer::gpu;
     using fake::check;
     try {
         // Surface policy uses the real production selector, not a fixture enum.
@@ -523,13 +528,13 @@ int main(int argc, char **argv) {
         g_surface = reinterpret_cast<At1HalSurface>(1);
         g_surface_width = 1280; g_surface_height = 720;
         g_video_limits.maxTextureDimension2D = 16384;
-        DisplaySource src{0, 640, 0, 0, 0, 640, 448, false, {}};
+        DisplaySource src{1, 640, 448, false};
         if (argc > 1) {
             if (std::string_view(argv[1]) == "retained-visibility") {
                 check(argc==3,"retained visibility backend missing");
                 verify_retained_visibility(src,argv[2]); return 0;
             }
-            if (std::string_view(argv[1]) == "field-history") { verify_field_history(src); return 0; }
+            if (std::string_view(argv[1]) == "source-history") { verify_source_history(src); return 0; }
             if (std::string_view(argv[1]) == "clocked-originals") { verify_clocked_originals(src); return 0; }
             if (std::string_view(argv[1]) == "canonical-worker-turn") {
                 constexpr std::uint64_t frame = 140;
@@ -768,15 +773,13 @@ int main(int argc, char **argv) {
         check(present(src, published_frame(800)), "first capped-policy source not handled"); post::drain();
         fake::expect_ack(++expected, 800, true);
         const int acquire_before_cap = fake::acquisitions, submit_before_cap = fake::submissions;
-        const int display_before_cap = fake::display_calls;
-        const auto field_before_cap = g_field;
+        const int display_before_cap = fake::seal_calls;
         check(present(src, published_frame(801)), "capped source must still retire as handled"); post::drain();
         fake::expect_ack(++expected, 801, false);
         check(fake::acquisitions == acquire_before_cap && !fake::outstanding_image, "capped source acquired a swapchain image");
-        check(fake::submissions == submit_before_cap + 1 && fake::display_calls == display_before_cap + 1,
+        check(fake::submissions == submit_before_cap + 1 && fake::seal_calls == display_before_cap + 1,
               "capped source lost GPU compute submission");
-        check(g_field == field_before_cap + 1 && g_have_previous == src.halved && g_last_width == src.width && g_last_height == src.height,
-              "capped source lost field bookkeeping");
+        check(g_picture.frame==801 && g_picture.available,"capped native picture was not retained");
         check(fake::presents == presents_before + 1, "capped source reached native surfacePresent");
         const auto stats_after = host_presentation::boundary.snapshot();
         check(stats_after.presents == stats_before.presents + 1, "GPU success counter is not native completion count");
@@ -832,28 +835,26 @@ int main(int argc, char **argv) {
             check(ui::presented(900,9,77)==(kind<2),"failed acquire retired visible UI or blank present kept it");
         }
         fake::acquire=At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal;
-        // Native scene refusal changes only the source image to centered 4:3.
-        // Surface completion and a separately encoded modal stay successful;
-        // source pointer geometry must carry the exact rendered viewport.
+        // Both native charts retain their exact viewport and independent modal receipts.
         fake::present_status=At1HalStatus_Success;
         ps2::g_options.widescreen=true;
         for(bool promoted:{false,true}) {
             const std::uint64_t frame=1000+unsigned(promoted);
             stage_layer(frame,ui::Layer::hud,84,2);
             stage_layer(frame,ui::Layer::modal,83,1);
-            fake::scene_promoted=promoted;
+            fake::scene_wide=promoted;
             fake::expected_window_frame=frame;fake::expected_window_receipt=true;
-            const auto display_count = fake::display_calls;
+            const auto display_count = fake::seal_calls;
             if(post::enabled()) {
                 std::lock_guard lock(fake::mutex);fake::block=true;fake::release=false;
             }
             check(present(src, published_frame(frame),1),"wide-source native presentation not handled");
-            check(fake::display_calls == display_count + int(!promoted) && !g_have_previous,
-                  "native progressive picture issued a redundant GS display or fallback lost its field");
+            check(fake::seal_calls == display_count + 1,
+                  "native picture must seal exactly once");
             check(g_picture.widescreen==promoted && g_picture.source_viewport_matches==promoted,
-                  "native scene refusal retained wide source geometry");
+                  "native chart lost its exact source geometry");
             check(g_picture.blit[5]==(promoted?1280u:960u) && g_picture.blit[6]==720,
-                  "native scene refusal stretched original 4:3 raster");
+                  "native chart used a different aspect");
             if(post::enabled()) {
                 std::unique_lock lock(fake::mutex);
                 check(fake::cv.wait_for(lock,std::chrono::seconds(3),[]{return fake::inside_present;}),
@@ -868,7 +869,7 @@ int main(int argc, char **argv) {
             post::drain();g_picture.source_viewport_matches=promoted;
             fake::expect_ack(++expected,frame,true,promoted);
             check(fake::window_ack_valid && ui::presented(frame,9,77),
-                  "source 4:3 fallback revoked independently presented native modal");
+                  "native classic chart revoked independently presented modal");
             check(fake::encoded_draws.size()==3 && fake::encoded_draws[0].vertices==3 &&
                   fake::encoded_draws[1].group==reinterpret_cast<At1HalBindGroup>(84) &&
                   fake::encoded_draws[2].group==reinterpret_cast<At1HalBindGroup>(83) &&
@@ -878,7 +879,7 @@ int main(int argc, char **argv) {
             {std::lock_guard lock(fake::mutex);fake::block=false;}
         }
         fake::expected_window_frame=0;
-        fake::scene_promoted=true;
+        fake::scene_wide.reset();
         const ::at1::camera::AspectRatio deck{1280,800}, odd{1601,991};
         g_hardware_scene_wide=true;g_hardware_scene_aspect=deck;
         g_surface_width=1280;g_surface_height=800;::at1::camera::request_aspect(deck);
@@ -900,43 +901,39 @@ int main(int argc, char **argv) {
               "odd drawable still uses a fixed 16:9 fit");
         g_surface_width=1280;g_surface_height=720;g_hardware_scene_wide=false;
         ::at1::camera::request_aspect(::at1::camera::classic_aspect);
-        ps2::g_options.widescreen=false;fake::scene_promoted=false;
+        ps2::g_options.widescreen=false;fake::scene_wide.reset();
         fake::present_status=At1HalStatus_Success;
-        auto interlaced = src;
-        interlaced.halved = true;
+        auto repeated_source = src;
         for (unsigned i=0; i<2; ++i) {
-            const auto count = fake::display_calls;
+            const auto count = fake::seal_calls;
             const auto frame = 1040 + i;
-            check(present(interlaced, published_frame(frame), 0), "field after native progressive source not handled");
+            check(present(repeated_source, published_frame(frame), 0), "successive native picture was not handled");
             post::drain();fake::expect_ack(++expected,frame,true);
-            check(g_picture.blit[4] == i && fake::display_calls == count + 1 && g_have_previous,
-                  "field scanout blended a skipped scratch field or failed to weave a valid next field");
+            check(g_picture.blit[4] == 0 && fake::seal_calls == count + 1,
+                  "native source did not seal its explicit surface");
         }
-        // Progressive native scanout must not inherit the old interlaced
-        // scratch history or issue another packed-memory display dispatch.
-        fake::scene_promoted = true;
-        const auto progressive_count = fake::display_calls;
-        check(present(src, published_frame(1050),0), "native progressive scene not handled");
+        // Each native source retains its own immutable surface picture.
+        fake::scene_wide.reset();
+        const auto source_count = fake::seal_calls;
+        check(present(src, published_frame(1050),0), "native source scene not handled");
         post::drain();fake::expect_ack(++expected,1050,true);
-        check(fake::display_calls == progressive_count && !g_have_previous,
-              "native progressive scene issued packed display or retained field history");
-        fake::scene_promoted = false;
+        check(fake::seal_calls == source_count+1,
+              "native source picture did not seal exactly once");
+        fake::scene_wide.reset();
         // Field owner H wrote a three-image gauge into B's exact opposite
         // color target. H's independent overlay must end with H.
-        const auto epoch=at1::hud_packets::epoch.load();
+        const auto epoch=at1::hud_source::epoch.load();
         constexpr std::uint32_t timeline=0;
         auto scanout_h=src,scanout_b=src;
-        scanout_h.fbw=scanout_b.fbw=10;
-        scanout_h.psm=scanout_b.psm=1;
-        scanout_h.fbp=0x1180;scanout_b.fbp=0;
-        fake::encounter_target={0,10,1};
+        scanout_h.native_color=201;scanout_b.native_color=202;
+        fake::encounter_target=202;
         fake::native_texture_without_motion=true;
         fake::encounter_field=668;
         g_scene_texture.group=reinterpret_cast<At1HalBindGroup>(89);
         auto encounter_display=ui::display();
         const auto retire=[&](std::uint32_t frame) {
             for(unsigned i=1;i<=3;++i)
-                encounter::retirements.observe(frame,epoch,0x1230,ui::display(),i,encounter::Target::frame(0x10a0000));
+                encounter::retirements.observe(frame,epoch,0x1230,ui::display(),i,encounter::Target{202});
         };
         const auto show=[&](DisplaySource input,std::uint32_t frame,std::uint32_t domain=0) {
             const auto token=ps2::native_pointer_source(domain,frame);
@@ -970,7 +967,7 @@ int main(int argc, char **argv) {
             if(refusal!=8)retire(frame);
             show(scanout_h,frame);
             auto even=scanout_b;
-            if(refusal==0)even.fbp=scanout_h.fbp;
+            if(refusal==0)even.native_color=scanout_h.native_color;
             if(refusal==1)++fake::encounter_field;
             if(refusal==2)stage_layer(frame+1,ui::Layer::modal,83,1,epoch);
             if(refusal==3)stage_layer(frame+1,ui::Layer::hud,85,3,epoch,3);
@@ -988,29 +985,29 @@ int main(int argc, char **argv) {
         set_scheduled_presentation(true);
         set_scheduled_surface_visible(false);
         const auto start_acquires=fake::acquisitions;
-        const auto stage_field=[&](const DisplaySource &input,std::uint64_t frame,bool blend) {
+        const auto stage_field=[&](const DisplaySource &input,std::uint64_t frame,bool) {
             check(present(input, published_frame(frame),0),"hidden scheduled source was not retained");
             post::drain();
-            check(g_picture.blit[4]==unsigned(blend) && fake::acquisitions==start_acquires,
+            check(g_picture.frame==frame && g_picture.blit[4]==0 && fake::acquisitions==start_acquires,
                   "hidden source field history or surface admission drift");
         };
         check(ps2::os::set_env("PS2_PRESENT_CAPTURE_DIR",ps2::os::env("AGENT_OUT_DIR")) &&
               ps2::os::set_env("PS2_PRESENT_CAPTURE_FRAMES","1053,1057,1100"),"fixture capture environment");
         g_present_capture.configure(At1HalTextureUsage_CopySrc,At1HalTextureFormat_BGRA8Unorm);
         stage_field(src,1051,false);
-        stage_field(interlaced,1052,false);fake::expect_ack(++expected,1051,false);
-        stage_field(interlaced,1053,true);fake::expect_ack(++expected,1052,false);
+        stage_field(repeated_source,1052,false);fake::expect_ack(++expected,1051,false);
+        stage_field(repeated_source,1053,true);fake::expect_ack(++expected,1052,false);
         check(capture_source_pending() && g_picture.capture_frame==1053,"capture owns the exact retained source");
         const auto deadline=g_picture.capture_deadline;
-        stage_field(interlaced,1053,false);
+        stage_field(repeated_source,1053,false);
         check(fake::events().size()==expected && capture_source_pending(),
               "duplicate source retired its capture token");
         fake::time_ns=(deadline+std::chrono::milliseconds(1)).time_since_epoch().count();
         check(!capture_source_pending() && !g_present_capture.requested(1053) && g_present_capture.requested(1057),
               "capture timeout must retire only the expired request");
-        stage_field(interlaced,1055,false);fake::expect_ack(++expected,1053,false);
+        stage_field(repeated_source,1055,false);fake::expect_ack(++expected,1053,false);
         stage_field(src,1056,false);fake::expect_ack(++expected,1055,false);
-        stage_field(interlaced,1057,false);fake::expect_ack(++expected,1056,false);
+        stage_field(repeated_source,1057,false);fake::expect_ack(++expected,1056,false);
         check(capture_source_pending(),"next selected source lost its capture hold");
         suspend_presentation();fake::expect_ack(++expected,1057,false);
         check(!capture_source_pending() && !g_present_capture.requested(1057) && g_present_capture.requested(1100),

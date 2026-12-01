@@ -294,7 +294,7 @@ int main(int argc,char **argv) { try {
         if(scenario=="full-source") { x=618;y=426; }
         check(labels::begin_dialogue(cpu,codec),"font-ready dialogue not admitted");
         record(0,0,0);record(1,x,y);
-        check(labels::finish_dialogue(cpu,false,codec)==2,"dialogue lost its finish continuation");
+        check(labels::finish_dialogue(cpu,codec)==2,"dialogue lost its finish continuation");
         check(submitted==1 && captured.x==0 && captured.y==0 &&
               captured.width==x+22 && captured.height==y+22 && captured.raster_scale==4,
               "dialogue origin/extent/density changed");
@@ -313,7 +313,7 @@ int main(int argc,char **argv) { try {
             check(labels::begin_dialogue(cpu,codec),"fine glyph was not admitted");
             record(0,0,0);
             st16(frame+68,1728*16+x16);st16(frame+70,1824*16+y16);
-            check(labels::finish_dialogue(cpu,false,codec)==2,"fine glyph was not submitted");
+            check(labels::finish_dialogue(cpu,codec)==2,"fine glyph was not submitted");
             const int stride=captured.width*4,rows=captured.height*4;
             for(int dy=0;dy<rows;++dy) for(int dx=0;dx<stride;++dx) {
                 // Use a common denominator of 16*96 subdivisions per logical
@@ -413,8 +413,10 @@ int main(int argc,char **argv) { try {
               "same authored speaker did not share ink and submit again");
         ui::install(refuse,nullptr);
         active=caller;
-        check(speaker::draw_high(active)==0 && active.pc==caller.pc && submitted==before+3,
-              "warm speaker suppressed native refusal fallback");
+        bool rejected=false;
+        try{(void)speaker::draw_high(active);}catch(const std::runtime_error &){rejected=true;}
+        check(rejected && active.pc==caller.pc && submitted==before+3,
+              "owned speaker refusal replayed another writer");
         st8(0xc265dc,0);
         check(speaker::draw_high(active)==2 && submitted==before+3,"hidden speaker submitted stale ink");
     } else if(scenario=="speaker-bench") {
@@ -443,7 +445,7 @@ int main(int argc,char **argv) { try {
             check(labels::begin_dialogue(cpu,pairs),"steady dialogue not admitted");
             record(0,x,20);
             st8(frame+67,opacity);
-            return labels::finish_dialogue(cpu,false,pairs);
+            return labels::finish_dialogue(cpu,pairs);
         };
         check(draw(20,128)==2 && submitted==1,"initial ink did not submit");
         const auto first=labels::dialogue_cache.ink;
@@ -476,13 +478,13 @@ int main(int argc,char **argv) { try {
         auto &lookups=at1_text::translated_scalar_lookups;
         check(labels::begin_dialogue(cpu,codec) && lookups==1,"cold layout skipped glyph admission");
         record(0,20,20);
-        check(labels::finish_dialogue(cpu,false,codec)==2 && submitted==1,"translated body not submitted");
+        check(labels::finish_dialogue(cpu,codec)==2 && submitted==1,"translated body not submitted");
         const auto initial=captured;
         const auto *ink=last_pixels;
         lookups=0;
         check(labels::begin_dialogue(cpu,codec) && lookups==0,"same live layout recomputed glyph admission");
         record(0,20,20);
-        check(labels::finish_dialogue(cpu,false,codec)==2 && submitted==2 && last_pixels==ink &&
+        check(labels::finish_dialogue(cpu,codec)==2 && submitted==2 && last_pixels==ink &&
               captured.rgba==initial.rgba,"warm proof changed the body or cached the render receipt");
 
         st32(frame+2096,42);
@@ -499,7 +501,7 @@ int main(int argc,char **argv) { try {
         check(labels::begin_dialogue(cpu,codec) && lookups==2,"changed body did not validate both glyphs");
         record(0,20,20);record(1,42,20);
         st8(frame+67,64); // opacity and reveal remain authored per invocation
-        check(labels::finish_dialogue(cpu,false,codec)==2 && submitted==3 &&
+        check(labels::finish_dialogue(cpu,codec)==2 && submitted==3 &&
               captured.width>initial.width && captured.rgba.front()==0x40ffffffu,
               "source proof reused ink across an authored glyph/fade change");
 
@@ -515,7 +517,7 @@ int main(int argc,char **argv) { try {
         record(0,0,0);
         const std::vector<std::uint8_t> saved(g_ram+frame,g_ram+frame+2240);
         record(1,30,0);
-        check(labels::finish_dialogue(cpu,false,codec)==2 && submitted==1,
+        check(labels::finish_dialogue(cpu,codec)==2 && submitted==1,
               "first admitted dialogue did not finish");
         const auto first=captured;
         // JP 4:3 machine states can restore an arbitrary AOT budget boundary.
@@ -523,10 +525,7 @@ int main(int argc,char **argv) { try {
         std::copy(saved.begin(),saved.end(),g_ram+frame);
         record(1,30,0);
         st32(ctx+48,4);
-        check(labels::finish_dialogue(cpu,false,codec)==1 && submitted==1,
-              "dialogue lost its original pending chrome flush");
-        st32(ctx+48,0);
-        check(labels::finish_dialogue(cpu,true,codec)==2 && submitted==2 &&
+        check(labels::finish_dialogue(cpu,codec)==2 && submitted==2 &&
               captured.x==first.x && captured.y==first.y && captured.width==first.width &&
               captured.height==first.height && captured.rgba==first.rgba,
               "restored dialogue journal lost its glyphs, placement or continuation");
@@ -537,13 +536,13 @@ int main(int argc,char **argv) { try {
         labels::dialogue_font_override=selected_face;
         check(labels::begin_dialogue(cpu,codec),"stock dialogue lost its existing face");
         record(0,0,0);
-        check(labels::finish_dialogue(cpu,false,codec)==2 && translated_glyphs==0 && menu_glyphs==3,
+        check(labels::finish_dialogue(cpu,codec)==2 && translated_glyphs==0 && menu_glyphs==3,
               "stock body switched to the Cyrillic profile");
         const auto stock=captured.rgba;
         cpu=prepare();st32(text,translated);st8(translated,0x84);st8(translated+1,0x46);
         check(labels::begin_dialogue(cpu,codec),"bound translated dialogue did not use the selected face");
         record(0,0,0);
-        check(labels::finish_dialogue(cpu,false,codec)==2 && translated_glyphs==2 && menu_glyphs==3 &&
+        check(labels::finish_dialogue(cpu,codec)==2 && translated_glyphs==2 && menu_glyphs==3 &&
               captured.rgba!=stock,"dialogue drew the menu's outline instead of the selected profile");
         // The selected face must not change the shape of any original glyph
         // that shares a line with localized text; no glyphs were retired yet.
@@ -562,7 +561,7 @@ int main(int argc,char **argv) { try {
         check(!labels::label_font_ready() && labels::begin_dialogue(cpu,codec),
               "selected dialogue depended on an unavailable menu face");
         record(0,0,0);
-        check(labels::finish_dialogue(cpu,false,codec)==2 && submitted==3 &&
+        check(labels::finish_dialogue(cpu,codec)==2 && submitted==3 &&
               translated_glyphs==4 && menu_glyphs==3,
               "independently selected dialogue did not reach the native painter");
     } else if(scenario=="refused-receipt" || scenario=="allocation-refusal" ||
@@ -576,7 +575,7 @@ int main(int argc,char **argv) { try {
         st8(text+19,72);st16(text+20,2); // Original loop advanced fade before receipt.
         const auto expected_submissions=allocation?0u:1u;
         bool rejected=false;
-        try {(void)labels::finish_dialogue(cpu,false,codec);}
+        try {(void)labels::finish_dialogue(cpu,codec);}
         catch(const std::exception &){rejected=true;}
         check(rejected && submitted==expected_submissions && ld32(frame+labels::dialogue_mark)==0 &&
               ld8(text+19)==72 && ld16(text+20)==2,

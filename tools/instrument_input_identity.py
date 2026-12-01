@@ -22,8 +22,7 @@ ROLES = {
     'ui_text': UI,
     'name_text': (*UI, 'instrument_name_text_units', 'compile_native_ui_text'),
     'texture_label': (*UI, 'instrument_name_text_units', 'compile_native_ui_text',
-                      'instrument_texture_label_units', 'build_native_labels',
-                      'instrument_hse_dma_units', 'instrument_hse_owner_units'),
+                      'instrument_texture_label_units', 'build_native_labels'),
 }
 
 

@@ -391,9 +391,6 @@ class UITests(unittest.TestCase):
         for _, _, raw in rows:
             self.assertEqual(raw.count(b'\xf0\xa0'), 1)
             self.assertNotIn(b'\x81\x63', raw)
-        old = story.compile_package(source, catalog, overlay, 3, virtual_ascii=False)
-        self.assertTrue(all(raw.count(b'\x81\x63') == 1 and b'\xf0\xa0' not in raw
-                            for _, _, raw in choice_targets(old)))
         self.assertEqual(overlay, before)
         for text in ('\ue05f', '\ue060', 'é'):
             bad = copy.deepcopy(overlay)

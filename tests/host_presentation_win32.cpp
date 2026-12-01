@@ -8,7 +8,7 @@
 #include "stretch.hpp"
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/system.hpp"
-#include "gs/gpu/gpu.hpp"
+#include "render/gpu/gpu.hpp"
 #include <psapi.h>
 #include <thread>
 
@@ -24,7 +24,7 @@ namespace ps2 {
 Options g_options;
 std::uint32_t picture_frame(){return 0;}
 double gpu_busy_ms(){return 0;}
-namespace gs::gpu {
+namespace renderer::gpu {
 bool scheduled_picture_available(){return available;}
 bool scheduled_picture_needs_present(){return needs_present;}
 bool scheduled_repeat_due(){return repeat_due;}
