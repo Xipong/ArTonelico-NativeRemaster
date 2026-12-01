@@ -40,10 +40,22 @@ void check(bool value,std::source_location at=std::source_location::current()) {
 std::uint64_t frame(){return 42;}
 std::vector<screen_source::Draw> draws;
 bool capture(Cpu &,const screen_source::Draw &draw){draws.push_back(draw);return true;}
-unsigned result_uploads{}, charge_uploads{};
-bool capture_result(Cpu &,unsigned context,const at1_tim2_transfer::Upload &image) {
+unsigned result_uploads{}, charge_uploads{}, save_empty_uploads{};
+bool capture_caption_image(Cpu &,unsigned context,const at1_tim2_transfer::Upload &image) {
     namespace result=at1::result_captions;
     check(context==0 && image.valid() && image.source.native() && image.format==0);
+    if ((image.source.object>>48)==0xca13) {
+        check(image.width==1024 && image.height==128);
+        unsigned ink=0;
+        for(std::size_t i=0;i<image.pixels.size();i+=4) {
+            const auto *color=image.pixels.data()+i;
+            if(!color[3])continue;
+            check(color[3]<=128 && color[0]==240 && color[1]==240 && color[2]==240);
+            ++ink;
+        }
+        check(ink>0);
+        ++save_empty_uploads;return true;
+    }
     if ((image.source.object>>48)==0xca12) {
         const auto row=image.source.object&0xffff;
         check(row>=1 && row<=3);
@@ -159,7 +171,7 @@ int main(int argc,char **argv)try {
     source_memory_revision::replace_ram(g_ram);std::string error;
     if (!at1_texture_labels::load_catalog(argv[2],at1_texture_label_binding,error))
         throw std::runtime_error(error);
-    at1::hud_source::frame_provider=frame;screen_source::submit=capture;at1_tim2_transfer::submit=capture_result;
+    at1::hud_source::frame_provider=frame;screen_source::submit=capture;at1_tim2_transfer::submit=capture_caption_image;
     std::vector<std::uint8_t> before(kRamSize),expected(kRamSize);
     std::vector<at1::native_ui::Canvas> canvases;
     for(const unsigned widget:{0x4a39a8u,0x4a2da8u,0x4a2f58u,0x4a3a38u,0x4a2dd8u,0x4a2f88u,0x4a30a8u}) {
@@ -213,6 +225,31 @@ int main(int argc,char **argv)try {
         check(c.budget==original.budget && (c.budget<0)==tight);
         check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}));
     }
+    // Both empty-slot widgets keep their source rectangle, tint and Z. The
+    // translated ink must use that sprite's raster state during the fade.
+    for(const unsigned widget:{0x42b2b0u,0x42b880u}) {
+        for(const unsigned opacity:{48u,128u}) {
+            ++cases;
+            auto c=prepare(widget,0,opacity);
+            const auto initial=c;
+            std::memcpy(before.data(),g_ram,kRamSize);auto original=c;
+            caption_aot::retail(original);
+            std::array<std::uint64_t,10> words;std::memcpy(words.data(),g_spr,sizeof words);
+            std::memcpy(g_ram,before.data(),kRamSize);std::memset(g_spr,0xa5,kScratchpadSize);
+            caption_aot::native(c);
+            check(draws.size()==1 && draws[0].paint && !draws[0].canvas);
+            const auto &draw=draws[0];
+            check(draw.count==2 && draw.context==0 &&
+                  draw.texture.image.object==0xadeae0+unsigned(ld16(initial.r[5].w[0]))*320);
+            check(at1_ui_screen::xyz(draw.vertices[0])==words[6] && at1_ui_screen::xyz(draw.vertices[1])==words[8]);
+            check(at1_ui_screen::uv(draw.vertices[0])==words[5] && at1_ui_screen::uv(draw.vertices[1])==words[7]);
+            check(draw.vertices[0].rgba==std::uint32_t(words[4]) && draw.vertices[0].z==0x1234);
+            check((draw.paint->uv==std::array<unsigned,4>{32,32,163*64+32,16*64+32}));
+            check(c.budget==original.budget && c.pc==original.pc);
+            check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}));
+        }
+    }
+    check(save_empty_uploads==1);
     for(unsigned i=0;i<at1::map_captions::widgets.size();++i) {
         ++cases;
         const auto &widget=at1::map_captions::widgets[i];
