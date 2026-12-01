@@ -76,10 +76,15 @@ class TextureDecoder {
     std::array<At1HalSampler,4> linear_samplers_{};
     bool supports_bc_{};
     struct OwnedEntry {
-        std::shared_ptr<DecodedTexture> texture;
-        std::uint64_t used{};
+        // The scene owns live results even after the cache gives up its
+        // retention. Forgetting that identity would upload a second copy.
+        std::weak_ptr<DecodedTexture> resident;
+        std::shared_ptr<DecodedTexture> retained;
+        std::uint64_t bytes{};
+        OwnedEntry *previous{},*next{};
     };
     std::map<native_image::Texture::Key,OwnedEntry> owned_;
+    native_image::Texture::Key owned_cursor_{};
     using HdImage=std::shared_ptr<const ::at1::hd::Image>;
     struct ReplacementKey {
         std::weak_ptr<const void> payload;
@@ -91,34 +96,91 @@ class TextureDecoder {
         }
     };
     std::map<ReplacementKey,OwnedEntry> replacements_;
-    std::uint64_t usage_clock_{},owned_bytes_{},budget_evictions_{};
+    ReplacementKey replacement_cursor_{};
+    OwnedEntry *oldest_{},*newest_{};
+    std::uint64_t retained_bytes_{},budget_evictions_{};
     std::uint64_t budget_=96ull<<20;
+    void unlink(OwnedEntry &entry) {
+        if(entry.previous)entry.previous->next=entry.next;
+        else oldest_=entry.next;
+        if(entry.next)entry.next->previous=entry.previous;
+        else newest_=entry.previous;
+        entry.previous=entry.next=nullptr;
+    }
+    void append(OwnedEntry &entry) {
+        entry.previous=newest_;entry.next=nullptr;
+        if(newest_)newest_->next=&entry;
+        else oldest_=&entry;
+        newest_=&entry;
+    }
     void make_room(std::uint64_t incoming) {
-        const auto older=[](const auto &a,const auto &b){return a.second.used<b.second.used;};
-        while((!owned_.empty() || !replacements_.empty()) && owned_bytes_+incoming>budget_) {
-            const auto native=std::min_element(owned_.begin(),owned_.end(),older);
-            const auto hd=std::min_element(replacements_.begin(),replacements_.end(),older);
-            if(hd==replacements_.end() || (native!=owned_.end() && native->second.used<hd->second.used)) {
-                owned_bytes_-=native->second.texture->bytes;
-                owned_.erase(native);
-            } else {
-                owned_bytes_-=hd->second.texture->bytes;
-                replacements_.erase(hd);
-            }
+        if(incoming>budget_)return; // required oversized leases do not replace the cache
+        while(oldest_ && retained_bytes_+incoming>budget_) {
+            auto &old=*oldest_;
+            unlink(old);
+            retained_bytes_-=old.bytes;
+            old.retained.reset();
             ++budget_evictions_;
         }
     }
+    void retain(OwnedEntry &entry,const std::shared_ptr<DecodedTexture> &value) {
+        if(entry.retained) {
+            if(newest_!=&entry) {unlink(entry);append(entry);}
+        } else if(value->bytes<=budget_) {
+            make_room(value->bytes);
+            entry.retained=value;
+            append(entry);
+            retained_bytes_+=value->bytes;
+        }
+    }
+    template<class Map>
+    std::shared_ptr<DecodedTexture> reuse(Map &entries,const typename Map::key_type &key) {
+        const auto found=entries.find(key);
+        if(found==entries.end())return {};
+        if(auto value=found->second.resident.lock()) {
+            retain(found->second,value);
+            return value;
+        }
+        entries.erase(found);
+        return {};
+    }
+    template<class Map>
+    void remember(Map &entries,const typename Map::key_type &key,const std::shared_ptr<DecodedTexture> &value) {
+        auto &entry=entries.try_emplace(key).first->second;
+        entry.resident=value;entry.bytes=value->bytes;
+        retain(entry,value);
+    }
+    template<class Map>
+    static void prune(Map &entries,typename Map::key_type &cursor) {
+        // Bounded cold-admission cleanup also retires weak oversized entries.
+        const auto count=std::min<std::size_t>(8,entries.size());
+        for(std::size_t i=0;i<count && !entries.empty();++i) {
+            auto old=entries.upper_bound(cursor);
+            if(old==entries.end())old=entries.begin();
+            cursor=old->first;
+            if(old->second.resident.expired())entries.erase(old);
+        }
+    }
+    void prune() {prune(owned_,owned_cursor_);prune(replacements_,replacement_cursor_);}
 
 public:
     struct CacheUsage { std::uint64_t bytes,budget_evictions; };
-    CacheUsage cache_usage() const noexcept {return {owned_bytes_,budget_evictions_};}
+    CacheUsage cache_usage() const noexcept {
+        // Evicting cache retention does not free an in-flight scene's lease.
+        std::uint64_t live=0;
+        for(const auto &[key,entry]:owned_)if(!entry.resident.expired())live+=entry.bytes;
+        for(const auto &[key,entry]:replacements_)if(!entry.resident.expired())live+=entry.bytes;
+        return {live,budget_evictions_};
+    }
     TextureDecoder()=default;
     TextureDecoder(const TextureDecoder &)=delete;
     TextureDecoder &operator=(const TextureDecoder &)=delete;
     ~TextureDecoder() {reset();}
     void reset() {
+        oldest_=newest_=nullptr;
         owned_.clear();replacements_.clear();
-        owned_bytes_=usage_clock_=0;device_=nullptr;queue_=nullptr;
+        owned_cursor_={};replacement_cursor_={};
+        retained_bytes_=0;device_=nullptr;queue_=nullptr;
         for(auto &sampler:linear_samplers_) {
             if(sampler)at1HalSamplerRelease(sampler);
             sampler=nullptr;
@@ -150,9 +212,8 @@ public:
     // mip can store every authored ceil-halved source level.
     std::shared_ptr<DecodedTexture> acquire(const native_image::Texture &source) {
         const auto key=source.key();
-        if(auto it=owned_.find(key);it!=owned_.end()) {
-            it->second.used=++usage_clock_;return it->second.texture;
-        }
+        if(auto value=reuse(owned_,key))return value;
+        prune();
         const auto mip_extent=1u<<(source.levels-1);
         auto width=source.width,height=source.height;
         if(source.levels>1) {
@@ -188,7 +249,7 @@ public:
             mips[i]={pixels[i].data(),pixels[i].size()};
             bytes+=std::uint64_t(pixels[i].size())*sizeof(std::uint32_t);
         }
-        if(bytes<=budget_) make_room(bytes);
+        make_room(bytes);
         auto value=make_sampled_texture(device_,At1HalTextureFormat_RGBA8Unorm,width,height,source.levels);
         if(!at1HalQueueWriteRgba8MipChain(queue_,value->texture,source.levels,mips.data()))
             throw std::runtime_error("Cannot upload native sampled texture");
@@ -196,10 +257,7 @@ public:
         // The interner only holds weak palette identities. Keep the identity
         // reusable as long as the corresponding sampled result can be reused.
         value->palette=source.palette;
-        if(bytes<=budget_) {
-            owned_.emplace(key,OwnedEntry{value,++usage_clock_});
-            owned_bytes_+=bytes;
-        }
+        remember(owned_,key,value);
         return value;
     }
 
@@ -209,9 +267,8 @@ public:
         // coverage/PABE boundary. Decode that material once during admission.
         const bool transcode=compressed && (!supports_bc_ || (source->format==3 && exact_alpha));
         const ReplacementKey key{source->blocks.storage_identity(),{source->width,source->height,source->format,transcode}};
-        if(auto it=replacements_.find(key);it!=replacements_.end()) {
-            it->second.used=++usage_clock_;return it->second.texture;
-        }
+        if(auto value=reuse(replacements_,key))return value;
+        prune();
         const At1HalTextureFormat formats[]{At1HalTextureFormat_BC1RGBAUnorm,At1HalTextureFormat_BC2RGBAUnorm,
             At1HalTextureFormat_BC3RGBAUnorm,At1HalTextureFormat_RGBA8Unorm,At1HalTextureFormat_BGRA8Unorm};
         if(source->format<1 || source->format>std::size(formats))
@@ -233,12 +290,11 @@ public:
             width=(width+3u)&~3u;
             height=(height+3u)&~3u;
         }
+        make_room(words.size_bytes());
         auto value=make_sampled_texture(device_,format,width,height,1);
         upload_sampled_texture(queue_,value->texture,0,width,height,words);
         value->bytes=words.size_bytes();
-        make_room(value->bytes);
-        replacements_.emplace(key,OwnedEntry{value,++usage_clock_});
-        owned_bytes_+=value->bytes;
+        remember(replacements_,key,value);
         return value;
     }
 
