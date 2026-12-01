@@ -15,7 +15,11 @@ Embedded PLAYER → SDL2 host / clock → EE AOT и нативные игров�
 - От симптома к владельцу — `python tools/locate.py "мерцает худ"`.
 - От символа к определению — `python tools/locate.py --symbol scene_dialogue_end`.
 - От файла или каталога к домену — `python tools/locate.py --path native/at1_dialogue_scene.hpp`.
+- От изменений ветки к владельцам — `python tools/locate.py --changed origin/main`.
 - Ближайшие проверки — `python tools/locate.py --tests presentation`.
+- Структурированный ответ для агента — добавь `--json` к поиску.
+
+`--changed` сравнивает рабочее дерево с общей базой ветки и указанной ревизии, учитывает новые неигнорируемые файлы и показывает пути без маршрута. Это кандидаты для проверки по реестру, не полный граф зависимостей: потребителей проверь в коде.
 
 Маршруты хранятся в [config/code-owners.json](../config/code-owners.json). После изменения реестра обнови карту через `python tools/locate.py --write-map` и проверь её через `python tools/locate.py --check`.
 
