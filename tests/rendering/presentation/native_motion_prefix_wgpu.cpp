@@ -1106,6 +1106,7 @@ void scene_fork_liveness_fixture() {
 #include "../materials/native_pc_materials_pixels.inc"
 #ifndef AT1_NATIVE_PC_ONLY
 #include "../materials/native_pc_geometry_pixels.inc"
+#include "../materials/native_pc_depth_domain_pixels.inc"
 #endif
 
 } // namespace
@@ -1132,6 +1133,10 @@ int main(int argc,char **argv) try {
         return 0;
     }
 #ifndef AT1_NATIVE_PC_ONLY
+    if (argc == 2 && std::string_view(argv[1]) == "native-pc-depth-domain") {
+        hw::pc_material_test::depth_domain();
+        return 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "resident-materials") {
         resident_material_pixels();
         return 0;
@@ -1211,6 +1216,7 @@ int main(int argc,char **argv) try {
     hw::pc_material_test::texture_motion();
     hw::pc_geometry_test::floor_clips();
     hw::pc_geometry_test::authored_depth();
+    hw::pc_material_test::depth_domain();
     hw::persistent_world_source_fixture(true);
     hw::persistent_world_source_fixture();
     hw::native_display_resource_pixels();

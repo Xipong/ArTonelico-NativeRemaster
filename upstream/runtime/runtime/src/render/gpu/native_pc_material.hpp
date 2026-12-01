@@ -129,6 +129,11 @@ struct Material {
     std::array<CoveragePass,4> passes{};
     unsigned pass_count{};
     constexpr bool hardware() const { return effect==Effect::none; }
+    constexpr bool uses_depth() const {
+        if (depth!=DepthCompare::always) return true;
+        for (unsigned i=0;i<pass_count;++i) if (passes[i].depth_write) return true;
+        return false;
+    }
     constexpr bool uses_alpha_factor() const {
         return source==Factor::source_alpha || source==Factor::inverse_source_alpha ||
             destination==Factor::source_alpha || destination==Factor::inverse_source_alpha;

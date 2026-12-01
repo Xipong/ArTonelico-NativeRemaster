@@ -7762,8 +7762,8 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     // explicit dependency is distinct from ordinary PC occlusion. A native
     // material always writes the one D32 attachment used by authored effects.
     const auto depth_mask=node.material->setup[23];
-    const bool native=pc.hardware() && depth_mask<=0xffffffu &&
-        (!look.ztest || depth.supports_native_compare(depth_mask));
+    const bool native=pc.hardware() && (!pc.uses_depth() ||
+        (depth_mask<=0xffffffu && depth.supports_native_compare(depth_mask)));
     if(native && !pc.pass_count)return true;
     if(!native && depth.integer_pending() &&
        (scene_copy_exact_depth(look) || look.zwrite || look.two_pass || look.storage_depth)) {

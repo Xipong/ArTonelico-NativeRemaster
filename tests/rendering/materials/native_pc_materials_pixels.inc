@@ -245,7 +245,7 @@ void pixels() {
     pc_track_materials=true;pc_material_draws=0;
     unsigned cases=0;
     for(unsigned format:{PSMCT24,PSMCT32}) {
-        for(unsigned alpha:{0u,1u,16u,63u,64u,127u,128u}) {
+        for(unsigned alpha:{0u,1u,16u,63u,64u,127u,128u,192u,255u}) {
             Layer layer;layer.color=(alpha<<24)|0x00a16b35u;layer.blend=Blend::over;
             run({layer},format,"source-over");++cases;
         }
