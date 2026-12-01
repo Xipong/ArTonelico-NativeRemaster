@@ -9,7 +9,9 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from retail_test_inputs import private_path
 
 PROJECT = Path(__file__).resolve().parents[2]

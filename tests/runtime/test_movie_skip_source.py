@@ -5,9 +5,11 @@ import os
 import shutil
 import subprocess
 import tempfile
+import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from retail_test_inputs import private_path
 GENERATED = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_GENERATED')
 UNIT = GENERATED/'unit_0013.cpp' if GENERATED else None
