@@ -267,6 +267,19 @@ void native_owned(const Path &root) {
           "native source catalogue proof did not select its own localized asset");
     auto ambiguous=std::make_shared<at1::resources::SourceCatalog>(*catalog);
     ambiguous->assets.push_back(ambiguous->assets.front());ambiguous->assets.back().asset_id="at1:"+std::string(64,'b');
+    {
+        const auto asset_only=root/"source-only";
+        save(asset_only/(source_key+".dds"),dds(0x71));
+        Consumer world;
+        world.configure(asset_only.string());
+        const auto lease=std::make_shared<const owned::Texture>(a);
+        world.bind_sources(ambiguous);
+        check(!world.lookup_native(relocated,lease) && !world.lookup_native(relocated,lease),
+              "ambiguous source selected a World replacement");
+        world.bind_sources(catalog);
+        const auto rebound=world.lookup_native(relocated,lease);
+        check(rebound && rebound->key==source_key,"catalog change retained a World texture miss");
+    }
     c.bind_sources(ambiguous);
     check(c.source_match_native(relocated,a).status==SourceMatch::Status::ambiguous,
           "native caption source match kept a stale unique catalogue result");
@@ -865,8 +878,15 @@ void filename_filter(const Path &root) {
     const auto matching_pack=root/"matching-pack";
     save(matching_pack/"replacements"/old_name,dds(0x71));
     c.configure(matching_pack.string());
-    const auto exact=c.lookup_native(f.b.request,f.b.texture);
+    const auto a=std::make_shared<const owned::Texture>(f.a.texture);
+    const auto b=std::make_shared<const owned::Texture>(f.b.texture);
+    check(!c.lookup_native(f.a.request,a) && !c.lookup_native(f.a.request,a),
+          "same-shaped World texture must miss the unrelated DDS");
+    const auto exact=c.lookup_native(f.b.request,b);
     check(exact && exact->key==f.kb && exact->blocks[0]==0x71,"matching normalized filename no longer selected its exact DDS");
+    c.configure(f.hd.string());
+    const auto refreshed=c.lookup_native(f.a.request,a);
+    check(refreshed && refreshed->key==f.ka,"pack change retained a World texture miss");
     c.configure(pack.string());
     check(!c.lookup_native(f.b.request,f.b.texture),"reconfigure retained an obsolete candidate signature");
 }

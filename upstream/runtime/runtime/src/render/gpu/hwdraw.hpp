@@ -319,11 +319,18 @@ bool scene_before(std::uint32_t command);
 // Borrow mutable native party parameters only during synchronous preparation.
 void scene_prepare(std::span<ScenePartyParam> params={});
 
+// Carry only between ordered prefixes of the same logical submission.
+struct WorldFieldDomain {
+    static constexpr unsigned first_tag=2;
+    unsigned next_tag=first_tag;
+    std::uint64_t cleared_bytes{};
+};
+
 // Encode scene work before the specified canonical command; return the open
 // compute pass, if any, so submission keeps both operations in source order.
 At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto,
                                     At1HalComputePass pass, At1HalBindGroup scene_data,
-                                    unsigned *world_field_tag = nullptr);
+                                    WorldFieldDomain *field_domain = nullptr);
 void scene_submitted();
 
 extern bool g_memlog;

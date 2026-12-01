@@ -176,6 +176,8 @@ public:
     // mutable CLUT slot; Request supplies only sampling/format interpretation.
     std::shared_ptr<const Image> lookup_native(const Request &,
         const ps2::renderer::gpu::hw::native_image::Texture &, std::string *computed_key = nullptr);
+    std::shared_ptr<const Image> lookup_native(const Request &,
+        const std::shared_ptr<const ps2::renderer::gpu::hw::native_image::Texture> &);
     // The source lease supplies pixels, palette selection and TEXA.
     // DDS crops preserve exact texel density, raw alpha and replacement selection.
     static constexpr std::size_t snapshot_pixel_limit = 4u << 20;
@@ -237,6 +239,11 @@ private:
         SourceMatch match;
         bool compatible_ready{}, source_ready{};
     };
+    struct MissingOverride {
+        Request request;
+        std::weak_ptr<const ps2::renderer::gpu::hw::native_image::Texture> texture;
+    };
+    std::array<MissingOverride,64> missing_overrides_{};
     struct NativeSourceMemo {
         std::weak_ptr<const ps2::renderer::gpu::hw::native_image::Image> image;
         std::uint64_t digest{};
@@ -271,8 +278,8 @@ private:
     SourceMatch native_source_match(const Request &, const ps2::renderer::gpu::hw::native_image::Texture &) const;
     NativeMemo &native_memo(const Request &, const ps2::renderer::gpu::hw::native_image::Texture &);
     std::shared_ptr<const Image> lookup_native_selected(const Request &,
-        const ps2::renderer::gpu::hw::native_image::Texture &, std::string *, bool *refused);
-    std::shared_ptr<const Image> lookup_resolved(const std::string &, const std::string &, bool *refused);
+        const ps2::renderer::gpu::hw::native_image::Texture &, std::string *, bool *refused, bool *missing=nullptr);
+    std::shared_ptr<const Image> lookup_resolved(const OverrideSource &, bool *refused);
     std::shared_ptr<const TextureSnapshot> snapshot_native_region(const Request &,
         const ps2::renderer::gpu::hw::native_image::Texture &, const TextureRect *, SnapshotStatus *);
     static std::shared_ptr<Payload> matching_payload(const PayloadIndex &, const BlockPayload &, std::uint64_t digest);

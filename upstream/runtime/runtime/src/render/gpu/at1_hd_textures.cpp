@@ -430,7 +430,7 @@ void Consumer::configure(const std::string &root, const std::string &locale_root
                          const std::string &native_fixes_root, UserHdLoading user_hd_loading) {
     worker_.reset();
     enabled_=false; ++generation_; overrides_={}; cache_.clear(); payloads_.clear(); ++payload_revision_;
-    native_memo_.clear(); stats_={}; locale_extra_=0;
+    missing_overrides_={}; native_memo_.clear(); stats_={}; locale_extra_=0;
     previous_frame_clock_=frame_clock_=clock_;
     frame_requested_=false;
     overrides_.configure(root,locale_root,native_fixes_root);
@@ -530,6 +530,7 @@ void Consumer::publish_ready() {
     }
 }
 void Consumer::reset() {
+    missing_overrides_={};
     native_memo_.clear();
     native_sources_.clear();
 }
@@ -563,6 +564,7 @@ std::uint64_t tim2_probe(unsigned pixels,Read read) {
 }
 void Consumer::bind_sources(std::shared_ptr<const at1::resources::SourceCatalog> catalog) {
     if (source_catalog_==catalog) return;
+    missing_overrides_={};
     source_shapes_.clear();
     source_catalog_=std::move(catalog); native_memo_.clear();
     if (!source_catalog_) return;
@@ -746,6 +748,28 @@ std::shared_ptr<const Image> Consumer::lookup_native(const Request &r,const owne
                                                     std::string *computed_key) {
     return lookup_native_selected(r,texture,computed_key,nullptr);
 }
+// A World material retains the immutable image, palette and interpretation
+// together. Repeated draws can reuse a definitive directory miss until the
+// source catalog or pack changes. Pending loads and refusals always retry via
+// the payload owner. Collisions only replace an entry in this bounded cache.
+std::shared_ptr<const Image> Consumer::lookup_native(const Request &r,
+        const std::shared_ptr<const owned_image::Texture> &texture) {
+    if (!enabled_ || !texture) return {};
+    if (!overrides_.source_keys() && !overrides_.may_have_compatible_key(r.tex0)) {
+        ++stats_.lookup;
+        return {};
+    }
+    const auto address=reinterpret_cast<std::uintptr_t>(texture.get());
+    auto &entry=missing_overrides_[(address>>4 ^ address>>12) % missing_overrides_.size()];
+    if (entry.request==r && entry.texture.lock()==texture) {
+        ++stats_.lookup;
+        return {};
+    }
+    bool missing=false;
+    auto image=lookup_native_selected(r,*texture,nullptr,nullptr,&missing);
+    if (missing) entry={r,texture};
+    return image;
+}
 Consumer::NativeMemo &Consumer::native_memo(const Request &r,const owned_image::Texture &texture) {
     NativeKey key{};
     const auto identity=texture.key();
@@ -779,7 +803,7 @@ SourceMatch Consumer::source_match_native(const Request &r,const owned_image::Te
     } catch (const std::bad_alloc &) { return {}; }
 }
 std::shared_ptr<const Image> Consumer::lookup_native_selected(const Request &r,const owned_image::Texture &texture,
-                                                             std::string *computed_key,bool *refused) {
+                                                             std::string *computed_key,bool *refused,bool *missing) {
     if (refused) *refused=false;
     if (computed_key) computed_key->clear();
     if (!enabled_) return {};
@@ -804,28 +828,33 @@ std::shared_ptr<const Image> Consumer::lookup_native_selected(const Request &r,c
         if (computed_key) *computed_key=memo.key;
         if (memo.key.empty() && memo.source_key.empty()) {
             if (try_compatible) ++stats_.reject;
+            else if (missing) *missing=true;
             return {};
         }
-        return lookup_resolved(memo.key,memo.source_key,refused);
+        const auto *file=overrides_.resolve(memo.key,memo.source_key);
+        if (!file) {
+            if (missing) *missing=true;
+            return {};
+        }
+        return lookup_resolved(*file,refused);
     } catch (const std::bad_alloc &) {
         if (refused) *refused=true;
         ++stats_.cache_pressure; ++stats_.reject; return {};
     }
 }
-std::shared_ptr<const Image> Consumer::lookup_resolved(const std::string &key,const std::string &source_key,bool *refused) {
-    const auto *file=overrides_.resolve(key,source_key); if (!file) return {};
+std::shared_ptr<const Image> Consumer::lookup_resolved(const OverrideSource &file,bool *refused) {
     frame_requested_=true;
     // Native UI needs to distinguish no replacement from an explicit selection
     // whose payload cannot be used. A null image alone cannot express that.
     if (refused) *refused=true;
-    const auto &cache_key=file->key;
+    const auto &cache_key=file.key;
     ++stats_.hit;
     auto it=cache_.find(cache_key);
     if (it!=cache_.end() && it->second.waiting_for_bytes) {
-        const auto used_through=worker_ && file->layer==OverrideLayer::user_hd ? previous_frame_clock_ : ~std::uint64_t{};
+        const auto used_through=worker_ && file.layer==OverrideLayer::user_hd ? previous_frame_clock_ : ~std::uint64_t{};
         if (it->second.waiting_payload_revision==payload_revision_ &&
             !can_fit(it->second.waiting_for_bytes,used_through)) {
-            if (refused && worker_ && file->layer==OverrideLayer::user_hd) *refused=false;
+            if (refused && worker_ && file.layer==OverrideLayer::user_hd) *refused=false;
             ++stats_.cache_pressure; ++stats_.reject;
             return {}; // no repeated disk read/decode while the same pins block admission
         }
@@ -839,8 +868,8 @@ std::shared_ptr<const Image> Consumer::lookup_resolved(const std::string &key,co
             it=cache_.try_emplace(cache_key).first;
             auto &c=it->second;
             c.key=&it->first;
-            if (worker_ && file->layer==OverrideLayer::user_hd) {
-                if (!worker_->enqueue(*file)) {
+            if (worker_ && file.layer==OverrideLayer::user_hd) {
+                if (!worker_->enqueue(file)) {
                     cache_.erase(it);
                     if (refused) *refused=false;
                     ++stats_.queue_full;
@@ -848,12 +877,12 @@ std::shared_ptr<const Image> Consumer::lookup_resolved(const std::string &key,co
                 }
                 c.pending=true;
             } else {
-                auto intake=Intake::read_with(*file,[this](dds::File &input) {
+                auto intake=Intake::read_with(file,[this](dds::File &input) {
                     const auto bytes=input.layout().bytes;
                     if (bytes>budget_) return BlockPayload{};
                     return can_fit(bytes) ? Intake::read_blocks(input) : Intake::share_blocks(input,payloads_);
                 });
-                if (!finish_intake(c, *file, std::move(intake))) {
+                if (!finish_intake(c, file, std::move(intake))) {
                     cache_.erase(it);
                     return {};
                 }

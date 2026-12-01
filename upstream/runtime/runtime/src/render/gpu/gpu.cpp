@@ -2576,7 +2576,7 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
     const auto source = tail_trace::source_frame;
     if (EncodeFrontierTrace::admit(source)) frontier.emplace(source,g_serial);
     auto *const trace = frontier ? &*frontier : nullptr;
-    unsigned world_field_tag = 0;
+    hw::WorldFieldDomain field_domain;
     if (!post_blit) write_blit();  // first, as present() did before
     if (!post_writes) {
         upload_data();
@@ -2613,7 +2613,7 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
     const auto scene_begin=trace ? EncodeFrontierTrace::Clock::now() : EncodeFrontierTrace::Clock::time_point{};
     if(measure)at1HalEncoderWriteTimestamp(enc,g_queries,0);
     if(card_work) {
-        auto pass=hw::scene_encode(enc,~0u,nullptr,g_group,&world_field_tag);
+        auto pass=hw::scene_encode(enc,~0u,nullptr,g_group,&field_domain);
         if(pass) {at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
     }
     if(measure) {
@@ -3943,10 +3943,10 @@ void draw_world_geometry(const State &state,const scene_source::WorldDraw &sourc
         hd_bind_sources();
         const at1::hd::Request request{material.tex0,state.texa,material.clamp,
             ((material.tex1>>2)&7u)!=0 && ((material.tex1>>6)&7u)>=2};
-        const auto region=replacement::source_region(request.tex0,request.clamp);
-        const auto width=region.width?region.width:1u<<((request.tex0>>26)&15u);
-        const auto height=region.height?region.height:1u<<((request.tex0>>30)&15u);
-        if (draw.native_image) if (auto image=g_hd.lookup_native(request,*draw.native_image)) {
+        if (auto image=g_hd.lookup_native(request,draw.native_image)) {
+            const auto region=replacement::source_region(request.tex0,request.clamp);
+            const auto width=region.width?region.width:1u<<((request.tex0>>26)&15u);
+            const auto height=region.height?region.height:1u<<((request.tex0>>30)&15u);
             if (image->width<width || image->height<height || image->width%width || image->height%height)
                 g_hd.refuse();
             else {
