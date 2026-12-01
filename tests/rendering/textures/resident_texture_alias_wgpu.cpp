@@ -38,7 +38,7 @@ void resident_material_pixels() {
         need(batch.prims.size() == kPrimWords && batch.materials.size() == 1, "admit an HD sprite");
         auto &material = batch.materials.front();
         material.image = bind_native_image(material.raster.data(), nullptr, {source_id, 0, 0});
-        material.replacement = hd_replacement(image, 0, 0, 2, 2);
+        material.replacement = hd_replacement(image, 0, 0, 2, 2, g_serial);
         need(bool(material.image) && bool(material.replacement), "bind native image and HD payload");
         hw::scene_position(static_cast<unsigned>(g_commands.size()));
         record_scene_input(batch, scene_input(batch, batch.prims.data(), 1));
@@ -54,15 +54,18 @@ void resident_material_pixels() {
         first.format = second.format = 4;
         first.blocks = std::vector<std::uint32_t>(1536u * 1536u, 0x12345678);
         second.blocks = std::vector<std::uint32_t>(1536u * 1536u, 0xdeadbeef);
-        need(bool(hd_replacement(first, 0, 0, 512, 512)), "admit first competing HD payload");
-        need(bool(hd_replacement(second, 0, 0, 512, 512)), "admit second competing HD payload");
+        need(bool(hd_replacement(first, 0, 0, 512, 512, g_serial)), "admit first competing HD payload");
+        need(bool(hd_replacement(second, 0, 0, 512, 512, g_serial)), "admit second competing HD payload");
     };
     {
         const auto image = replacement(foreground_a);
         stamp(2, foreground_a, image);
+        add_pressure();
+        const auto cold_uploads = g_resident_cold.load(std::memory_order_relaxed);
         stamp(12, foreground_a, image);
+        need(g_resident_cold.load(std::memory_order_relaxed) == cold_uploads,
+             "an unchanged HD payload was uploaded twice within one submission");
     }
-    add_pressure(); // queued draws outlive the CPU image and cache entry
 
     auto text = seed;
     text.ctx[0].xyoffset = std::uint64_t(1728 * 16) | (std::uint64_t(1824 * 16) << 32);
