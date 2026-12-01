@@ -6,10 +6,12 @@
 #include "ps2/os.hpp"
 #include "at1_texture_labels.hpp"
 #include "at1_map_captions.hpp"
+#include "at1_tim2_transfer.hpp"
 #include <cstring>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <unordered_map>
 #include <vector>
 namespace ps2 {
 std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
@@ -32,6 +34,28 @@ bool ordinary=false;
 std::uint32_t tint=0x80808080;
 at1::native_ui::Canvas last;
 void check(bool ok,const char *message) { if (!ok) throw std::runtime_error(message); }
+struct CaptionImage {
+    unsigned width{},height{};
+    std::vector<std::uint32_t> pixels;
+};
+std::unordered_map<std::uint64_t,CaptionImage> caption_images;
+bool upload_caption(Cpu &,unsigned context,const at1_tim2_transfer::Upload &value) {
+    check(context==0 && value.valid() && value.source.native() && value.format==0,"caption image upload");
+    CaptionImage image{value.width,value.height,{}};
+    image.pixels.reserve(std::size_t(value.width)*value.height);
+    for(std::size_t i=0;i<value.pixels.size();i+=4)
+        image.pixels.push_back(ps2::load<std::uint32_t>(value.pixels.data()+i));
+    check(caption_images.emplace(value.source.object,std::move(image)).second,"duplicate caption upload");
+    return true;
+}
+const CaptionImage &caption_image(const screen_source::Draw &draw,unsigned width,unsigned height) {
+    check(draw.paint.has_value() && !draw.canvas,"caption did not use authored sprite paint");
+    check(draw.paint->uv==std::array<unsigned,4>{32,32,width*64+32,height*64+32},"caption texture rectangle changed");
+    const auto &image=caption_images.at(draw.paint->texture.image.object);
+    check(image.width>width*4 && image.height>height*4 &&
+        std::any_of(image.pixels.begin(),image.pixels.end(),[](auto p){return p>>24;}),"empty caption image");
+    return image;
+}
 bool sink(at1::native_ui::Canvas canvas) {
     check(at1::native_ui::valid(canvas),"dense canvas bounds");
     const unsigned width=ordinary ? 92 : 154, height=ordinary ? 24 : 32;
@@ -131,32 +155,35 @@ void config_save_captions(bool enabled) {
         check(at1_texture_labels::draw_source(c,at1_texture_label_binding,caption)==expected,"config/save admission");
         check(!std::memcmp(&before,&c,sizeof c),"config/save changed CPU state");
         if (!expected) {
-            check(!caption.canvas,"original config/save sprite changed");
+            check(!caption.canvas && !caption.paint,"original config/save sprite changed");
             continue;
         }
         ++translated;
-        check(caption.canvas && caption.canvas->source_paint && at1::native_ui::valid(*caption.canvas),
-              "invalid config/save canvas");
-        const auto &canvas=*caption.canvas;
-        check(canvas.width==width && canvas.height==height && canvas.raster_scale==4 &&
-              canvas.x==int(x) && canvas.y==int(y),"config/save changed authored geometry");
-        const auto has=[&](auto rgba){return std::find(canvas.rgba.begin(),canvas.rgba.end(),rgba)!=canvas.rgba.end();};
+        const auto &image=caption_image(caption,width,height);
+        check(caption.vertices[0].x==fx && caption.vertices[0].y==fy &&
+              caption.vertices[1].x==fx+width*16 && caption.vertices[1].y==fy+height*16 &&
+              caption.vertices[0].z==1 && caption.vertices[0].rgba==0x80808080u,
+              "config/save changed authored geometry, depth or tint");
+        const auto has=[&](auto rgba){return std::find(image.pixels.begin(),image.pixels.end(),rgba)!=image.pixels.end();};
         if (texture==107) {
             check(has(0x806b4241u) && has(0x80ffffffu),"System option slate ink or white outline missing");
         } else {
-            check(has(0x7af0f0f0u) && std::all_of(canvas.rgba.begin(),canvas.rgba.end(),[](auto p){
+            check(has(0x7af0f0f0u) && std::all_of(image.pixels.begin(),image.pixels.end(),[](auto p){
                 return !p || ((p&0xffffffu)==0xf0f0f0u && (p>>24)<=122);
             }),"save slot lost its soft white single-layer ink");
         }
         const auto destination=os::env("AT1_CAPTION_CAPTURE_DIR");
         if (!destination.empty()) {
             std::ofstream file(os::path(destination)/(std::to_string(sprite)+".rgba"),std::ios::binary);
-            file.write(reinterpret_cast<const char*>(canvas.rgba.data()),std::streamsize(canvas.rgba.size()*4));
+            for(unsigned row=0;row<height*4;++row) {
+                const auto *pixels=image.pixels.data()+std::size_t(row)*image.width;
+                file.write(reinterpret_cast<const char*>(pixels),std::streamsize(width*4*sizeof(*pixels)));
+            }
             check(bool(file),"config/save capture write");
         }
         auto wrong_atlas=draw;
         wrong_atlas.texture.image.object+=320;
-        check(!at1_texture_labels::draw_source(c,at1_texture_label_binding,wrong_atlas) && !wrong_atlas.canvas,
+        check(!at1_texture_labels::draw_source(c,at1_texture_label_binding,wrong_atlas) && !wrong_atlas.canvas && !wrong_atlas.paint,
               "foreign config/save atlas admitted");
         auto wrong_uv=draw;
         ++wrong_uv.vertices[1].u;
@@ -221,7 +248,7 @@ void status_captions(bool enabled) {
     check(at1_texture_labels::counters().submitted==(enabled ? 4u : 0u),"status caption count");
 }
 
-std::optional<at1::native_ui::Canvas> map_caption(const at1::map_captions::Widget &widget,
+std::optional<std::uint64_t> map_caption(const at1::map_captions::Widget &widget,
         unsigned index,int x,int y,unsigned color,std::string_view variant={},bool enabled=true) {
     namespace map=at1::map_captions;
     constexpr unsigned sp=stack-2448;
@@ -255,18 +282,18 @@ std::optional<at1::native_ui::Canvas> map_caption(const at1::map_captions::Widge
     check(native==(enabled && variant.empty()),"map source ownership");
     check(!std::memcmp(&before,&c,sizeof c),"map caption changed source continuation");
     if(!native) return {};
-    if(!color || x+int(row.width)<=0) {
-        check(draw.material_only && !draw.canvas,"invisible map caption produced a draw");
-    } else {
-        check(draw.canvas && at1::native_ui::valid(*draw.canvas) && draw.canvas->raster_scale==4,
-              "invalid native map pixels");
-        check(draw.canvas->x==std::max(0,x) && draw.canvas->y==std::max(0,y) &&
-              draw.canvas->width==row.width+x-std::max(0,x) &&
-              draw.canvas->height==row.height+y-std::max(0,y),"map source position changed");
-        check(std::any_of(draw.canvas->rgba.begin(),draw.canvas->rgba.end(),[](auto p){return p>>24;}),
-              "map caption has empty ink");
+    if(!(color>>24) || x+int(row.width)<=0 || y+int(row.height)<=0 ||
+        x>=640 || y>=448) {
+        check(draw.material_only && !draw.paint && !draw.canvas,"invisible map caption produced a draw");
+        return {};
     }
-    return std::move(draw.canvas);
+    caption_image(draw,row.width,row.height);
+    check(draw.vertices[0].x==fx && draw.vertices[0].y==fy &&
+          draw.vertices[1].x==fx+row.width*16 && draw.vertices[1].y==fy+row.height*16,
+          "map source position or native clipping changed");
+    check(draw.vertices[0].rgba==color && draw.vertices[1].rgba==color && draw.vertices[0].z==1,
+          "map tint, fade or depth was not retained");
+    return draw.paint->texture.image.object;
 }
 
 void map_captions(bool enabled) {
@@ -285,13 +312,7 @@ void map_captions(bool enabled) {
     const auto opaque=map_caption(selected,24,8,8,neutral);
     const auto half=map_caption(selected,24,8,8,0x40808080);
     const auto clipped=map_caption(selected,24,-15,-2,neutral);
-    check(opaque->rgba.size()==half->rgba.size(),"map fade changed canvas size");
-    for(std::size_t i=0;i<opaque->rgba.size();++i)
-        check((opaque->rgba[i]>>24)/2==(half->rgba[i]>>24),"map source fade ignored");
-    for(unsigned y=0;y<clipped->height*4;++y)
-        check(std::equal(clipped->rgba.begin()+std::size_t(y)*clipped->width*4,
-                         clipped->rgba.begin()+std::size_t(y+1)*clipped->width*4,
-                         opaque->rgba.begin()+std::size_t(y+8)*opaque->width*4+60),"map clip resampled ink");
+    check(opaque && opaque==half && opaque==clipped,"map fade or clip changed the resident image");
     map_caption(selected,24,-128,-2,neutral);
     map_caption(selected,24,8,8,0);
     check(at1_texture_labels::counters().submitted-before.submitted==66,"map submissions duplicated or missing");
@@ -353,6 +374,8 @@ int main(int argc,char **argv) {
         check(argc==3,"ELF/mode required");
         std::ifstream f(argv[1],std::ios::binary); std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(f)),{});
         check(elf.size()>4096,"ELF missing"); std::memcpy(ps2::g_ram+0x100000,elf.data()+4096,elf.size()-4096);
+        source_memory_revision::replace_ram(g_ram);
+        at1_tim2_transfer::submit=upload_caption;
         at1::native_ui::install(sink,nullptr); // no GDI/System/font callback at all
         const std::string mode=argv[2];
         if (mode=="map" || mode=="map-disabled") {

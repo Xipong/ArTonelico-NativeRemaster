@@ -44,7 +44,9 @@ def test_caption_native_consumer_with_minimal_catalog(tmp_path):
     from test_native_caption_source import minimal_catalog
     p,digest=labels.profile();catalog=tmp_path/'minimal.at1labels'
     minimal_catalog(catalog,p,digest)
-    raw=bytearray(catalog.read_bytes()[:-4]);struct.pack_into('<I',raw,72,3)
+    raw=bytearray(catalog.read_bytes()[:-4])
+    count,=struct.unpack_from('<I',raw,72)
+    struct.pack_into('<I',raw,72,count+1)
     text='Справка'.encode();sprite=int(next(row['sprite'] for row in p['labels'] if row['ja']=='ヘルプ'),16)
     raw+=struct.pack('<III6iI',1,1,sprite,24,24,0,0,154,32,len(text))+text
     raw+=struct.pack('<I',zlib.crc32(raw));catalog.write_bytes(raw)

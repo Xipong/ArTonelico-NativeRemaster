@@ -129,6 +129,23 @@ is needed for transient diagnostics.
 Record failures and untested steps explicitly. A successful Windows build,
 image readback, or synthetic replay alone is not an accepted gameplay run.
 
+### Захват Vulkan на AMD
+
+Для отдельного захвата RGP установите `AT1_HAL_GPU_PROFILE=1` до запуска
+Windows PLAYER. HAL запишет выбранные GPU, backend и драйвер в
+`[at1-gpu-profile]`. На Vulkan он включит debug labels и информацию шейдеров
+для отладчика. На D3D12 и Metal параметры шейдеров не меняются. Режим не
+включает validation, timestamps или readback.
+
+Подключите [Radeon Developer Panel](https://gpuopen.com/manuals/rdp_manual/)
+до запуска PLAYER и захватите нужный кадр в Виоле на том же сохранении и
+с теми же настройками, что и в A/B. Номер кадра драйвера не равен номеру
+исходного игрового кадра: отличайте обычный кадр от промежуточного по
+журналу показа. В RGP найдите `native resident world` и сравните время
+прохода, эффекты, копии, барьеры и простои. Не используйте FPS захвата как
+обычный frame timing. Для этого запустите тот же EXE без флага, readback и
+подробной трассировки.
+
 ### Scene continuity and state replacement
 
 Motion endpoints are derived from the live scene, not game saves. ELF

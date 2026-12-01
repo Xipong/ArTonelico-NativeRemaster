@@ -3,11 +3,29 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace ps2::renderer::gpu::hw {
 // Export canonical scene depth only for an explicit integer consumer. No
 // source-memory addressing or transfer layout participates in this operation.
 class NativeDepthSync {
+public:
+    // A native depth owner may cache its own immutable view tuple. The
+    // pipeline owner must not retain retired full-screen depth surfaces.
+    struct CachedGroup {
+        At1HalBindGroupLayout layout{};
+        At1HalTextureView source{},before{},target{};
+        At1HalBindGroup group{};
+        CachedGroup()=default;
+        CachedGroup(const CachedGroup &)=delete;
+        CachedGroup &operator=(const CachedGroup &)=delete;
+        ~CachedGroup(){reset();}
+        void reset() {
+            if(group)at1HalBindGroupRelease(std::exchange(group,nullptr));
+            layout=nullptr;source=before=target=nullptr;
+        }
+    };
+private:
     At1HalDevice device_{};
     At1HalBindGroupLayout depth_sync_layout_[3]{};
     At1HalComputePipeline depth_sync_pipeline_[3]{};
@@ -92,22 +110,34 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
     // observe a second invocation's store. Unchanged saturated cells keep
     // the full raw integer value, including bits outside the 24-bit grid.
     void sync_authored_depth(At1HalEncoder encoder,At1HalTextureView source,At1HalTextureView before,
-                             At1HalTextureView target,std::uint32_t width,std::uint32_t height,bool derive=false) {
+                             At1HalTextureView target,std::uint32_t width,std::uint32_t height,bool derive=false,
+                             CachedGroup *cache=nullptr) {
         const bool direct=!before;
         const unsigned mode=derive ? 2u : unsigned(direct);
         if(!depth_sync_pipeline_[mode]) throw std::runtime_error("Native depth export unavailable");
-        At1HalBindGroupEntry e[3];for(unsigned i=0;i<3;++i){e[i]=AT1_HAL_BIND_GROUP_ENTRY_INIT;e[i].binding=i;}
-        e[0].textureView=source;e[1].textureView=before;e[2].textureView=target;
-        if(direct) e[1]=e[2];
-        auto gd=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=depth_sync_layout_[mode];gd.entryCount=direct?2:3;gd.entries=e;
-        const auto group=at1HalDeviceCreateBindGroup(device_,&gd);
-        if(!group) throw std::runtime_error("Native authored depth bindings unavailable");
+        const auto layout=depth_sync_layout_[mode];
+        At1HalBindGroup group=nullptr;
+        if(cache && cache->group && cache->layout==layout && cache->source==source &&
+           cache->before==before && cache->target==target)group=cache->group;
+        if(!group) {
+            At1HalBindGroupEntry e[3];for(unsigned i=0;i<3;++i){e[i]=AT1_HAL_BIND_GROUP_ENTRY_INIT;e[i].binding=i;}
+            e[0].textureView=source;e[1].textureView=before;e[2].textureView=target;
+            if(direct || derive)e[1]=e[2];
+            auto gd=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=layout;gd.entryCount=direct || derive?2:3;gd.entries=e;
+            group=at1HalDeviceCreateBindGroup(device_,&gd);
+            if(!group)throw std::runtime_error("Native depth export bindings unavailable");
+            if(cache) {
+                cache->reset();cache->layout=layout;cache->source=source;
+                cache->before=before;cache->target=target;cache->group=group;
+            }
+        }
         auto desc=AT1_HAL_COMPUTE_PASS_DESCRIPTOR_INIT;desc.label=derive?At1HalStringView{"native depth export",AT1_HAL_STRLEN}:direct?At1HalStringView{"native authored depth in-place",AT1_HAL_STRLEN}:
                                                                     At1HalStringView{"native authored depth snapshot",AT1_HAL_STRLEN};
         const auto pass=at1HalEncoderBeginComputePass(encoder,&desc);
         at1HalComputePassSetPipeline(pass,depth_sync_pipeline_[mode]);at1HalComputePassSetBindGroup(pass,0,group,0,nullptr);
         at1HalComputePassDispatchWorkgroups(pass,(width+7)/8,(height+7)/8,1);
-        at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);at1HalBindGroupRelease(group);
+        at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);
+        if(!cache)at1HalBindGroupRelease(group);
     }
 };
 }

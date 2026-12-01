@@ -50,8 +50,8 @@ template<std::size_t Words> void equal(NativeBufferSlice slice,const Values<Word
     assert(!std::memcmp(slice.buffer->bytes.data()+slice.offset,expected.data(),sizeof expected));
 }
 
-template<std::size_t Words> void immutable_pages() {
-    NativeParameterArena<Words,At1HalBufferUsage_Uniform,true> arena;
+template<std::size_t Words,At1HalBufferUsage Usage=At1HalBufferUsage_Uniform> void immutable_pages() {
+    NativeParameterArena<Words,Usage,true> arena;
     std::vector<NativeBufferSlice> retained;
     constexpr unsigned count=4097;
     const auto begin=writes;
@@ -83,12 +83,47 @@ template<std::size_t Words> void immutable_pages() {
              <<" queue writes including three ordered handoffs; retained bytes exact\n";
 }
 
+template<std::size_t Words> void field_upload_equivalence() {
+    NativeParameterArena<Words,At1HalBufferUsage_Storage> immediate;
+    NativeParameterArena<Words,At1HalBufferUsage_Storage,true> buffered;
+    std::vector<NativeBufferSlice> old_slices,new_slices;
+    const auto begin=writes;
+    constexpr unsigned count=257;
+    for(unsigned i=0;i<count;++i) {
+        auto old_slice=immediate.upload(device,queue,value<Words>(i));
+        auto new_slice=buffered.upload(device,queue,value<Words>(i));
+        at1HalBufferAddRef(old_slice.buffer);at1HalBufferAddRef(new_slice.buffer);
+        old_slices.push_back(old_slice);new_slices.push_back(new_slice);
+        if(i==36 || i==127 || i==count-1) {
+            buffered.flush();
+            // These are the byte ranges consumed by the recorded bindings;
+            // older encoders may still hold slices across subsequent pages.
+            for(unsigned j=0;j<=i;++j) {
+                equal(old_slices[j],value<Words>(j));
+                equal(new_slices[j],value<Words>(j));
+            }
+        }
+    }
+    const auto calls=writes-begin;
+    assert(calls==count+4); // 257 immediate writes, four batched writes
+    immediate.reset();buffered.reset();
+    for(unsigned i=0;i<count;++i) {
+        equal(new_slices[i],value<Words>(i));
+        at1HalBufferRelease(old_slices[i].buffer);at1HalBufferRelease(new_slices[i].buffer);
+    }
+    std::cout<<Words*4<<"-byte field records: "<<count<<" individual writes versus "
+             <<calls-count<<" batched writes; bytes exact at every handoff\n";
+}
+
 int main() {
     for(unsigned a:{64u,256u,512u}) {
         alignment=a;
         immutable_pages<52>();
         immutable_pages<88>();
         immutable_pages<160>();
+        immutable_pages<4>(); // CPU-authored UV operation uniforms
+        immutable_pages<136,At1HalBufferUsage_Storage>(); // Screen field metadata
+        field_upload_equivalence<136>();
     }
     {
         NativeParameterArena<52,At1HalBufferUsage_Uniform,true> staged;

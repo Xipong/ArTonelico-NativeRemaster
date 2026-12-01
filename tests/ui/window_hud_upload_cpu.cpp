@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cstring>
 #include <iostream>
+#include <mutex>
 
 namespace ui=at1::window_ui;
 struct At1HalBufferImpl { std::vector<std::uint8_t> bytes; };
@@ -12,6 +13,7 @@ struct At1HalBindGroupImpl {};
 namespace {
 std::uint64_t bytes_written=0, creates=0, writes=0;
 bool fail_group=false;
+At1HalSubmissionIndex completed_submission{};
 }
 extern "C" At1HalBuffer at1HalDeviceCreateBuffer(At1HalDevice,const At1HalBufferDescriptor *d) {
     ++creates;return new At1HalBufferImpl{std::vector<std::uint8_t>(d->size)};
@@ -25,9 +27,13 @@ extern "C" void at1HalQueueWriteBuffer(At1HalQueue,At1HalBuffer b,std::uint64_t 
     assert(bytes && !(bytes%4) && !(off%4) && off<=b->bytes.size() && bytes<=b->bytes.size()-off);
     std::memcpy(b->bytes.data()+off,data,bytes);bytes_written+=bytes;++writes;
 }
+extern "C" At1HalSubmissionIndex at1HalDeviceGetCompletedSubmissionIndex(At1HalDevice) {
+    return completed_submission;
+}
 #include "window_hud_upload_types.inc"
 namespace {
 ui::Pictures<WindowLayer> g_window_pictures;
+WindowLayer::Pool g_window_payload_pool;
 enum class Mode { primary };
 constexpr auto g_mode=Mode::primary;
 const auto g_device=reinterpret_cast<At1HalDevice>(1);
@@ -96,6 +102,9 @@ int main() {
     std::cout<<"48 HUD images: "<<bytes_written<<" vs "<<naive<<" upload bytes; "
              <<creates<<" vs "<<naive_creates<<" buffer allocations\n";
 
+    // Force an allocation miss to exercise allocation-failure behavior,
+    // independently of which capacity the warm pool happens to retain.
+    g_window_payload_pool.clear();
     auto replacement=hud;
     append(replacement);
     replacement.images[0].pixels[0]=0; // forged prefix must not mutate old pending
@@ -132,6 +141,7 @@ int main() {
     assert(creates==allocations && bytes_written==written);
     auto altered=modal;altered.images[0].pixels[2]^=0xff;
     assert(!draw_window_ui(altered,nullptr)); // same shape/size, different art
+    g_window_payload_pool.clear(); // force the allocation-failure path
     auto extended=next;append(extended);
     assert(!draw_window_ui(extended,nullptr)); // shared with frame 21, cannot mutate the suffix
     assert(bytes_written==written); // both bind failures were refused before upload
@@ -153,6 +163,31 @@ int main() {
     assert(!g_window_pictures.shown(resized)[0]);
     g_window_pictures.reset();assert(!g_window_pictures.shown(resized)[1]);
 
+    // Test the production pool with a deliberately nonconsecutive fence.
+    // CPU ownership alone is insufficient while an encoder is pending or
+    // the actual GPU submission remains incomplete.
+    {
+        WindowLayer::Pool pool;
+        auto payload=std::make_shared<WindowLayer::Payload>();
+        payload->draw_capacity=256;payload->atlas_capacity=1024;
+        const auto *identity=payload.get();
+        pool.remember(payload,0);
+        pool.record(identity);
+        payload.reset();
+        assert(!pool.acquire(128,512,100)); // still recorded, not submitted
+        pool.submitted(137);
+        assert(!pool.acquire(128,512,136)); // actual fence, not guessed last+1
+        auto reusable=pool.acquire(128,512,137);
+        assert(reusable && reusable.get()==identity);
+        assert(!pool.acquire(128,512,137)); // immutable while leased
+        reusable.reset();
+        assert(pool.acquire(128,512,137).get()==identity);
+        assert(!pool.acquire(257,512,137)); // capacities remain exact
+        pool.clear();
+        assert(!pool.acquire(128,512,137));
+    }
+    g_window_payload_pool.clear();
+    const auto warm_creates=creates;
     // Two seconds of authored 60-Hz field HUD. Every exact-frame payload
     // survives; presentation repeats must not consume another source frame.
     for(std::uint64_t i=0;i<120;++i) {
@@ -168,6 +203,7 @@ int main() {
         seal_source(field.frame); // retained source, not a new tick
         assert(g_window_pictures.shown(resized)[0]==current);
     }
+    assert(creates<=warm_creates+6); // two alternating immutable payloads
     seal_source(1120); // no fresh HUD: must not leak onto later menu
     assert(!g_window_pictures.shown(resized)[0]);
     std::cout<<"120 authored 60-Hz HUD frames with retained presentation repeats PASS\n";
