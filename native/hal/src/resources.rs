@@ -332,7 +332,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateTexture(
     };
     match device.raw.create_texture(&descriptor) {
         Ok(raw) => {
-            // Vulkan HAL 29.0.3 decrements this counter on destruction but
+            // Vulkan HAL 30.0.2 decrements this counter on destruction but
             // increments it only through add_raw_texture. Other backends
             // already count an owned texture when creating it.
             if device.adapter.info.backend == wgt::Backend::Vulkan {

@@ -1,6 +1,7 @@
 // Observable queue/resource contracts for the game's direct HAL C interface.
 #include <at1/hal.h>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -448,6 +449,101 @@ static void concurrent_submissions(Context &c) {
     std::puts("PASS parallel recording/submission, resource release and repeated buffer reuse");
 }
 
+static void concurrent_completion(Context &c) {
+    constexpr unsigned lanes = 4, rounds = 8, words = 8;
+    constexpr std::size_t row = words * sizeof(std::uint32_t);
+    const auto readback = c.buffer(rounds * lanes * row,
+                                  At1HalBufferUsage_CopyDst | At1HalBufferUsage_MapRead);
+    std::array<At1HalBuffer, lanes> sources{};
+    for (auto &source : sources)
+        source = c.buffer(row, At1HalBufferUsage_CopySrc | At1HalBufferUsage_CopyDst);
+    auto completed = at1HalDeviceGetCompletedSubmissionIndex(c.device);
+    for (unsigned round = 0; round < rounds; ++round) {
+        struct Receipt {
+            Context *context{};
+            At1HalSubmissionIndex index{};
+            std::atomic<unsigned> calls{};
+        };
+        std::array<Receipt, lanes> receipts{};
+        std::atomic<unsigned> ready{}, finished{};
+        std::atomic<bool> start{};
+        auto begin = [&] {
+            ++ready;
+            while (!start.load(std::memory_order_acquire)) std::this_thread::yield();
+        };
+        std::thread poller([&] {
+            begin();
+            auto previous = completed;
+            while (finished.load(std::memory_order_acquire) != lanes) {
+                at1HalDevicePoll(c.device, false, nullptr);
+                const auto current = at1HalDeviceGetCompletedSubmissionIndex(c.device);
+                require(current >= previous, "concurrent polling never regresses observed completion");
+                previous = current;
+                std::this_thread::yield();
+            }
+            at1HalDevicePoll(c.device, true, nullptr);
+        });
+        std::array<std::thread, lanes> workers;
+        for (unsigned lane = 0; lane < lanes; ++lane) {
+            workers[lane] = std::thread([&, lane] {
+                const auto encoder = c.encoder();
+                auto *data = static_cast<std::uint32_t *>(
+                    at1HalEncoderReserveBufferPrefix(encoder, sources[lane], row));
+                require(data, "concurrent retirement returns prefix staging for reuse");
+                for (unsigned i = 0; i < words; ++i)
+                    data[i] = round * 1000 + lane * 100 + i + 1;
+                require(at1HalEncoderSealBufferPrefix(encoder, sources[lane], row), "seal concurrent prefix");
+                at1HalEncoderCopyBufferToBuffer(encoder, sources[lane], 0, readback,
+                                               (round * lanes + lane) * row, row);
+                const auto command = c.finish(encoder);
+                begin();
+                auto &receipt = receipts[lane];
+                receipt.context = &c;
+                receipt.index = c.submit(command);
+                require(receipt.index > completed, "concurrent submit follows the previously completed prefix");
+                auto callback = AT1_HAL_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
+                callback.userdata1 = &receipt;
+                callback.callback = [](At1HalQueueWorkDoneStatus status, At1HalStringView, void *out) {
+                    auto &receipt = *static_cast<Receipt *>(out);
+                    require(status == At1HalQueueWorkDoneStatus_Success, "concurrent completion callback status");
+                    require(at1HalDeviceGetCompletedSubmissionIndex(receipt.context->device) >= receipt.index,
+                            "completion callback cannot precede its submission fence");
+                    ++receipt.calls;
+                };
+                at1HalQueueOnSubmittedWorkDone(c.queue, callback);
+                at1HalDevicePoll(c.device, true, &receipt.index);
+                require(at1HalDeviceGetCompletedSubmissionIndex(c.device) >= receipt.index,
+                        "indexed wait observes its exact submission while other threads submit and poll");
+                ++finished;
+            });
+        }
+        while (ready.load(std::memory_order_acquire) != lanes + 1) std::this_thread::yield();
+        start.store(true, std::memory_order_release);
+        for (auto &worker : workers) worker.join();
+        poller.join();
+        for (unsigned lane = 0; lane < lanes; ++lane) {
+            require(receipts[lane].calls == 1, "concurrent pollers dispatch every completion callback exactly once");
+            for (unsigned other = 0; other < lane; ++other)
+                require(receipts[lane].index != receipts[other].index, "concurrent submissions have distinct fence values");
+        }
+        completed = at1HalDeviceGetCompletedSubmissionIndex(c.device);
+        // A poll publishes completion before dropping retired resources outside
+        // the queue lock. Join every poller before requiring staging reuse.
+    }
+    const auto data = c.read(readback, rounds * lanes * row);
+    for (unsigned round = 0; round < rounds; ++round)
+        for (unsigned lane = 0; lane < lanes; ++lane)
+            for (unsigned i = 0; i < words; ++i) {
+                std::uint32_t value{};
+                std::memcpy(&value, data.data() + (round * lanes + lane) * row + i * 4, 4);
+                require(value == round * 1000 + lane * 100 + i + 1,
+                        "concurrent waits preserve every prefix upload across staging retirement and reuse");
+            }
+    for (auto source : sources) at1HalBufferRelease(source);
+    at1HalBufferRelease(readback);
+    std::puts("PASS concurrent indexed waits, polling, submission, callbacks and staging reuse");
+}
+
 static void completion(Context &c) {
     auto source=c.buffer(16,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
     auto readback=c.buffer(16,At1HalBufferUsage_CopyDst|At1HalBufferUsage_MapRead);
@@ -637,7 +733,7 @@ int main(int argc,char**argv){
     Context c(argc>=2?argv[1]:"vulkan");
     buffers(c);
     encoder_prefix(c);
-    partial_maps(c);mapping_excludes_gpu(c);textures(c);upload_pages(c);attachments(c);released_device_recordings(c);concurrent_submissions(c);completion(c);
+    partial_maps(c);mapping_excludes_gpu(c);textures(c);upload_pages(c);attachments(c);released_device_recordings(c);concurrent_submissions(c);concurrent_completion(c);completion(c);
 #ifdef AT1_TEST_XLIB
     if (argc==3 && std::strcmp(argv[2],"surface-x11")==0) surface_acquisition(c);
 #endif
