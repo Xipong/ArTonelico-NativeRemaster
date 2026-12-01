@@ -543,7 +543,7 @@ def main() -> int:
             elf = elf.resolve(strict=True)
             receipt = (validate_prepared_aot(aot_dir, compiler, elf) if args.prepared_aot
                        else generate_aot(aot_dir, compiler, elf,
-                                         build_jobs=args.jobs if args.prepare_aot else 1))
+                                         build_jobs=args.jobs))
             aot_report.update(redact_aot(receipt, output, elf))
         except Exception as error:
             aot_report.update(status='failed', error=bounded(

@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/rendering-components.yml'
+      - '.github/actions/**'
       - '.github/scripts/**'
       - 'game-data/**'
       - 'AGENTS.md'
@@ -22,6 +23,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/rendering-components.yml'
+      - '.github/actions/**'
       - '.github/scripts/**'
       - 'native/hal/**'
       - 'tools/build_wgpu_hal.py'
@@ -39,6 +41,7 @@ jobs:
   ui-source-xrefs:
     if: github.event_name != 'push'
     outputs:
+      code: ${{ steps.scope.outputs.code }}
       full: ${{ steps.scope.outputs.full }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
@@ -47,13 +50,13 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-      - name: Classify documentation-only changes
+      - name: Choose validation scope
         id: scope
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           if [[ -z "$PR_BASE" ]]; then
-            echo 'full=true' >> "$GITHUB_OUTPUT"
+            { echo 'code=true'; echo 'full=true'; } >> "$GITHUB_OUTPUT"
             exit 0
           fi
           git cat-file -e "$PR_BASE^{commit}" || git fetch --no-tags --depth=1 origin "$PR_BASE"
@@ -65,7 +68,8 @@ jobs:
           docs_only = bool(paths) and all(p.endswith('.md') and
               ('/' not in p or p.startswith('docs/')) for p in paths)
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
-              print('full=' + str(not docs_only).lower(), file=out)
+              print('code=' + str(not docs_only).lower(), file=out)
+              print('full=false', file=out)
           PY_SCOPE
       - name: Check canonical project navigation
         run: |
@@ -78,7 +82,7 @@ jobs:
 
   components:
     needs: ui-source-xrefs
-    if: github.event_name != 'push' && needs.ui-source-xrefs.outputs.full == 'true'
+    if: github.event_name != 'push' && needs.ui-source-xrefs.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -91,23 +95,43 @@ jobs:
       - name: Install test runner
         run: python -m pip install 'pytest==8.4.2' 'Pillow==13.0.0'
       - name: Check texture evidence and native text
+        env:
+          FULL: ${{ needs.ui-source-xrefs.outputs.full }}
         run: |
-          python -B tests/run_portable.py --compiler g++ --jobs 4 \
-            --suite tests/ui/test_native_ui.py --suite tests/ui/test_native_ui_owners.py \
-            --suite tests/rendering/presentation/test_engine_scene_motion.py --suite tests/rendering/presentation/test_gpu_idle_present.py \
-            --suite tests/rendering/effects/test_effect_hse_geometry.py --suite tests/rendering/effects/test_effect_hse_source.py \
-            --suite tests/ui/test_native_dialogue_ink.py --suite tests/ui/test_native_label_edits.py \
-            --suite tests/ui/test_native_text_flow.py --suite tests/ui/test_native_utf8.py \
-            --suite tests/ui/test_text_font_validation.py --suite tests/ui/test_visible_campaign_ui.py \
-            --suite tests/ui/test_native_battle_numbers_renderer.py --suite tests/ui/test_native_hud_source.py \
-            --suite tests/rendering/geometry/test_native_scene_cull.py --suite tests/rendering/geometry/test_world_mesh_cache.py \
-            --suite tests/rendering/geometry/test_native_wide_ingress.py \
-            --suite tests/ui/test_native_portrait_aspect.py \
-            --suite tests/ui/test_native_prompt_source.py --suite tests/ui/test_native_prompt_icons.py \
-            --suite tests/rendering/textures/test_texture_overrides.py \
-            --suite tests/rendering/textures/test_native_image_resources.py \
-            --suite tests/rendering/textures/test_native_texture_cache.py \
-            --suite tests/rendering/textures/test_native_dds_codec.py --suite tests/rendering/textures/test_lossless_dds.py \
+          suites=(
+            tests/ui/test_native_ui_owners.py
+            tests/ui/test_native_dialogue_ink.py
+            tests/ui/test_native_text_flow.py
+            tests/ui/test_native_utf8.py
+            tests/rendering/effects/test_effect_hse_geometry.py
+            tests/rendering/presentation/test_engine_scene_motion.py
+            tests/rendering/geometry/test_native_scene_cull.py
+            tests/rendering/geometry/test_world_mesh_cache.py
+            tests/rendering/textures/test_native_image_resources.py
+            tests/rendering/textures/test_native_texture_cache.py
+            tests/rendering/textures/test_native_dds_codec.py
+          )
+          if [[ "$FULL" == true ]]; then
+            suites+=(
+              tests/ui/test_native_ui.py
+              tests/rendering/presentation/test_gpu_idle_present.py
+              tests/rendering/effects/test_effect_hse_source.py
+              tests/ui/test_native_label_edits.py
+              tests/ui/test_text_font_validation.py
+              tests/ui/test_visible_campaign_ui.py
+              tests/ui/test_native_battle_numbers_renderer.py
+              tests/ui/test_native_hud_source.py
+              tests/rendering/geometry/test_native_wide_ingress.py
+              tests/ui/test_native_portrait_aspect.py
+              tests/ui/test_native_prompt_source.py
+              tests/ui/test_native_prompt_icons.py
+              tests/rendering/textures/test_texture_overrides.py
+              tests/rendering/textures/test_lossless_dds.py
+            )
+          fi
+          args=()
+          for suite in "${suites[@]}"; do args+=(--suite "$suite"); done
+          python -B tests/run_portable.py --compiler g++ --jobs 4 "${args[@]}" \
             --output "$RUNNER_TEMP/at1-rendering-components"
       - name: Preserve component results
         if: always()
@@ -373,8 +397,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
-      sdk-key: ${{ steps.keys.outputs.sdk }}
-      apt-key: ${{ steps.keys.outputs.apt }}
+      sdk-key: ${{ steps.hal.outputs.sdk-key }}
+      apt-key: ${{ steps.hal.outputs.apt-key }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -382,53 +406,8 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
-      - name: Resolve image-specific dependency identities
-        id: keys
-        env:
-          HAL_SOURCE: ${{ hashFiles('native/hal/**', 'tools/build_wgpu_hal.py', 'tools/build_workspace.py', '.github/scripts/ci_hal_sdk.py') }}
-        run: |
-          echo "sdk=at1-hal-sdk-v1-${ImageOS:-ubuntu24}-${ImageVersion:-unknown}-${RUNNER_ARCH}-rust1.93.0-$HAL_SOURCE" >> "$GITHUB_OUTPUT"
-          echo "apt=at1-vulkan-root-v2-${ImageOS:-ubuntu24}-${ImageVersion:-unknown}-${RUNNER_ARCH}" >> "$GITHUB_OUTPUT"
-      - name: Restore pinned HAL outputs
-        id: sdk-cache
-        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
-        with:
-          path: ${{ runner.temp }}/at1-wgpu
-          key: ${{ steps.keys.outputs.sdk }}
-      - name: Restore unpacked Vulkan dependencies
-        id: apt-cache
-        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
-        with:
-          path: ${{ runner.temp }}/at1-vulkan-root
-          key: ${{ steps.keys.outputs.apt }}
-      - name: Download and unpack Vulkan dependencies (once)
-        if: steps.apt-cache.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p "$RUNNER_TEMP/at1-debs/partial"
-          args=(-o "Dir::Cache::archives=$RUNNER_TEMP/at1-debs" --no-install-recommends --download-only -y install mesa-vulkan-drivers libx11-dev xvfb xauth)
-          sudo apt-get "${args[@]}" || { sudo apt-get update -qq; sudo apt-get "${args[@]}"; }
-          mkdir -p "$RUNNER_TEMP/at1-vulkan-root"
-          shopt -s nullglob
-          for package in "$RUNNER_TEMP"/at1-debs/*.deb; do
-            dpkg-deb --extract "$package" "$RUNNER_TEMP/at1-vulkan-root"
-          done
-      - name: Build source-bound direct HAL (once)
-        if: steps.sdk-cache.outputs.cache-hit != 'true'
-        run: |
-          # bindgen needs the shared libclang, not the 29 MB development archive.
-          libclang=$(ldconfig -p | awk '/libclang-18\.so/{if(!p)p=$NF} END{print p}')
-          if [[ -z "$libclang" ]]; then
-            sudo apt-get install -y --no-install-recommends libclang-dev || { sudo apt-get update -qq; sudo apt-get install -y --no-install-recommends libclang-dev; }
-            libclang=$(ldconfig -p | awk '/libclang-18\.so/{if(!p)p=$NF} END{print p}')
-          fi
-          test -f "$libclang"
-          export LIBCLANG_PATH="$libclang"
-          rustup toolchain install 1.93.0 --profile minimal
-          rustup default 1.93.0
-          python -B tools/build_wgpu_hal.py --sdk "$RUNNER_TEMP/at1-wgpu" --target-dir "$RUNNER_TEMP/at1-hal-target"
-          python -B .github/scripts/ci_hal_sdk.py "$RUNNER_TEMP/at1-wgpu" --seal
-      - name: Validate cached or freshly built HAL
-        run: python -B .github/scripts/ci_hal_sdk.py "$RUNNER_TEMP/at1-wgpu"
+      - uses: ./.github/actions/native-hal
+        id: hal
 
   native-save:
     needs: [ui-source-xrefs, native-prepare-hal]
@@ -492,68 +471,12 @@ jobs:
         with:
           path: ${{ runner.temp }}/at1-vulkan-root
           key: ${{ needs.native-prepare-hal.outputs.apt-key }}
-      - name: Prepare software Vulkan
-        run: |
-          python -m pip install 'pytest==8.4.2' 'pytest-subtests==0.14.2' 'Pillow==13.0.0' 'numpy==2.2.6'
-          export AT1_LINUX_WGPU_ROOT="$RUNNER_TEMP/at1-wgpu"
-          export XDG_RUNTIME_DIR="$RUNNER_TEMP/at1-vulkan"
-          export VULKAN_ROOT="$RUNNER_TEMP/at1-vulkan-root"
-          mkdir -m 700 -p "$XDG_RUNTIME_DIR"
-          multiarch=$(gcc -print-multiarch)
-          libdir="$VULKAN_ROOT/usr/lib/$multiarch"
-          if { ! compgen -G "$VULKAN_ROOT/usr/share/vulkan/icd.d/lvp_icd*.json" >/dev/null &&
-               ! compgen -G "/usr/share/vulkan/icd.d/lvp_icd*.json" >/dev/null; } ||
-             ! command -v xvfb-run >/dev/null || ! command -v xauth >/dev/null ||
-             [[ ! -f "$VULKAN_ROOT/usr/include/X11/Xlib.h" && ! -f /usr/include/X11/Xlib.h ]]; then
-            # A missing cache or image change must not turn a GPU case into a skip.
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libx11-dev xvfb xauth
-            VULKAN_ROOT="$RUNNER_TEMP/at1-empty-vulkan-root"
-          elif [[ -d "$VULKAN_ROOT/usr/include" ]]; then
-            # libx11-dev's linker symlink normally points at the installed runtime.
-            x11=$(ldconfig -p | awk '/libX11\.so\.6 /{if(!p)p=$NF} END{print p}')
-            test -f "$x11"
-            mkdir -p "$libdir"
-            ln -sfn "$x11" "$libdir/libX11.so"
-            export CPATH="$VULKAN_ROOT/usr/include:$VULKAN_ROOT/usr/include/$multiarch${CPATH:+:$CPATH}"
-            export LIBRARY_PATH="$libdir${LIBRARY_PATH:+:$LIBRARY_PATH}"
-          fi
-          export VULKAN_LIBDIR="$libdir"
-          python - <<'PY_GPU'
-          import ctypes, json, os
-          from pathlib import Path
-          root = Path(os.environ['VULKAN_ROOT'])
-          icds = 'usr/share/vulkan/icd.d'
-          def lvp(directory):
-              return sorted(p for p in directory.glob('lvp_icd*.json') if 'i686' not in p.name)
-          drivers = lvp(root / icds)
-          exported = ['AT1_LINUX_WGPU_ROOT', 'XDG_RUNTIME_DIR']
-          if drivers:
-              assert len(drivers) == 1, drivers
-              icd = json.loads(drivers[0].read_text())
-              original = Path(icd['ICD']['library_path'])
-              library = root / original.relative_to('/') if original.is_absolute() else Path(os.environ['VULKAN_LIBDIR']) / original
-              assert library.is_file(), library
-              ctypes.CDLL(str(library))
-              icd['ICD']['library_path'] = str(library)
-              driver = Path(os.environ['XDG_RUNTIME_DIR']) / 'lvp.json'
-              driver.write_text(json.dumps(icd))
-              exported.extend(name for name in ('CPATH', 'LIBRARY_PATH') if name in os.environ)
-          else:
-              drivers = lvp(Path('/') / icds)
-              assert len(drivers) == 1, drivers
-              driver = drivers[0]
-          with open(os.environ['GITHUB_ENV'], 'a') as output:
-              for name in exported:
-                  output.write(name+'='+os.environ[name]+'\n')
-              output.write('VK_ICD_FILENAMES='+str(driver)+'\n')
-          PY_GPU
+      - name: Install GPU test dependencies
+        run: python -m pip install 'pytest==8.4.2' 'pytest-subtests==0.14.2' 'Pillow==13.0.0' 'numpy==2.2.6'
+      - uses: ./.github/actions/native-vulkan
       - name: Verify HAL resources, pipelines and ordered compute
         if: matrix.group == 'hal-and-resources'
-        run: |
-          xvfb-run -a python tests/rendering/source_memory/run_wgpu_compute_order.py --surface-x11 --backend vulkan-cpu --work-dir "$RUNNER_TEMP/hal-compute"
-          python tests/rendering/hal/run_hal_pipeline.py --library "$AT1_LINUX_WGPU_ROOT/lib/libat1_wgpu_hal.so" --work-dir "$RUNNER_TEMP/hal-pipelines"
-          python tests/run_native_hud_window_wgpu.py --work-dir "$RUNNER_TEMP/hal-hud"
+        run: bash .github/scripts/ci_hal_smoke.sh
       - name: Verify native resources and material pixels
         if: matrix.group == 'hal-and-resources'
         run: |
@@ -648,72 +571,158 @@ jobs:
 
   native-boundaries:
     needs: [ui-source-xrefs, native-boundaries-shards, native-save]
-    if: always() && !cancelled() && github.event_name != 'push' && (needs.ui-source-xrefs.result != 'success' || needs.ui-source-xrefs.outputs.full == 'true')
+    if: always() && !cancelled() && github.event_name != 'push' && (needs.ui-source-xrefs.result != 'success' || needs.ui-source-xrefs.outputs.code == 'true')
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 10
     steps:
-      - name: Require all planned checks to pass
+      - name: Require all full-suite checks to pass
+        if: needs.ui-source-xrefs.result != 'success' || needs.ui-source-xrefs.outputs.full == 'true'
         env:
           SCOPE_RESULT: ${{ needs.ui-source-xrefs.result }}
-          FULL: ${{ needs.ui-source-xrefs.outputs.full }}
           RESULTS: ${{ toJSON(needs) }}
         run: |
           python - <<'PY_GATE'
           import json, os
           assert os.environ['SCOPE_RESULT'] == 'success', 'scope check failed'
-          full = os.environ['FULL']
-          assert full in ('true', 'false'), 'unknown validation scope'
           for name, job in json.loads(os.environ['RESULTS']).items():
               if name == 'ui-source-xrefs':
                   continue
-              expected = 'success' if full == 'true' else 'skipped'
-              assert job['result'] == expected, (name, job['result'], expected)
+              assert job['result'] == 'success', (name, job['result'])
           PY_GATE
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        if: needs.ui-source-xrefs.outputs.full == 'false'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        if: needs.ui-source-xrefs.outputs.full == 'false'
+        with:
+          python-version: '3.12'
+      - name: Install test runner
+        if: needs.ui-source-xrefs.outputs.full == 'false'
+        run: python -m pip install 'pytest==8.4.2'
+      - name: Run native-boundaries smoke tests
+        if: needs.ui-source-xrefs.outputs.full == 'false'
+        run: |
+          python -B tests/run_portable.py --compiler clang++-18 --jobs 4 \
+            --suite tests/test_component_disc_reader.py \
+            --suite tests/test_native_file_io.py \
+            --suite tests/rendering/presentation/test_native_clock.py \
+            --suite tests/rendering/presentation/test_simulation_clock.py \
+            --suite tests/runtime/test_graphics_sync.py \
+            --suite tests/runtime/test_static_dispatch.py \
+            --suite tests/runtime/test_state_stream.py \
+            --suite tests/audio/test_native_music_loop.py \
+            --suite tests/input/test_native_action_queue.py \
+            --suite tests/ui/test_native_settings_schema.py \
+            --output "$RUNNER_TEMP/at1-native-boundaries-smoke"
+      - name: Preserve smoke results
+        if: always() && needs.ui-source-xrefs.outputs.full == 'false'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: native-boundaries-smoke-${{ github.sha }}
+          path: ${{ runner.temp }}/at1-native-boundaries-smoke/summary.json
+          if-no-files-found: warn
+          retention-days: 7
 
   native-aot:
     needs: [ui-source-xrefs, native-prepare-aot, native-aot-shards]
-    if: always() && !cancelled() && github.event_name != 'push' && (needs.ui-source-xrefs.result != 'success' || needs.ui-source-xrefs.outputs.full == 'true')
+    if: always() && !cancelled() && github.event_name != 'push' && (needs.ui-source-xrefs.result != 'success' || needs.ui-source-xrefs.outputs.code == 'true')
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 10
     steps:
-      - name: Require all planned checks to pass
+      - name: Require all full-suite checks to pass
+        if: needs.ui-source-xrefs.result != 'success' || needs.ui-source-xrefs.outputs.full == 'true'
         env:
           SCOPE_RESULT: ${{ needs.ui-source-xrefs.result }}
-          FULL: ${{ needs.ui-source-xrefs.outputs.full }}
           RESULTS: ${{ toJSON(needs) }}
         run: |
           python - <<'PY_GATE'
           import json, os
           assert os.environ['SCOPE_RESULT'] == 'success', 'scope check failed'
-          full = os.environ['FULL']
-          assert full in ('true', 'false'), 'unknown validation scope'
           for name, job in json.loads(os.environ['RESULTS']).items():
               if name == 'ui-source-xrefs':
                   continue
-              expected = 'success' if full == 'true' else 'skipped'
-              assert job['result'] == expected, (name, job['result'], expected)
+              assert job['result'] == 'success', (name, job['result'])
           PY_GATE
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        if: needs.ui-source-xrefs.outputs.full == 'false'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        if: needs.ui-source-xrefs.outputs.full == 'false'
+        with:
+          python-version: '3.12'
+      - name: Install test runner
+        if: needs.ui-source-xrefs.outputs.full == 'false'
+        run: python -m pip install 'pytest==8.4.2'
+      - name: Run native-aot smoke tests
+        if: needs.ui-source-xrefs.outputs.full == 'false'
+        run: |
+          python -B tests/run_portable.py --compiler clang++-18 --jobs 4 --aot \
+            --suite tests/build_tools/test_game_source_bindings.py \
+            --suite tests/resources/test_resource_archive_hook_count.py \
+            --suite tests/rendering/geometry/test_qmap_atlas_transport.py \
+            --suite tests/rendering/presentation/test_native_frame_finish.py \
+            --suite tests/rendering/resources/test_vram_retirement.py \
+            --suite tests/rendering/textures/test_native_texture_manager.py \
+            --suite tests/runtime/test_bulk_write_sources.py \
+            --suite tests/ui/test_native_system_menu.py \
+            --output "$RUNNER_TEMP/at1-native-aot-smoke"
+      - name: Preserve smoke results
+        if: always() && needs.ui-source-xrefs.outputs.full == 'false'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: native-aot-smoke-${{ github.sha }}
+          path: ${{ runner.temp }}/at1-native-aot-smoke/summary.json
+          if-no-files-found: warn
+          retention-days: 7
 
   native-gpu:
     needs: [ui-source-xrefs, native-prepare-hal, native-prepare-aot, native-gpu-shards]
-    if: always() && !cancelled() && github.event_name != 'push' && (needs.ui-source-xrefs.result != 'success' || needs.ui-source-xrefs.outputs.full == 'true')
+    if: always() && !cancelled() && github.event_name != 'push' && (needs.ui-source-xrefs.result != 'success' || needs.ui-source-xrefs.outputs.code == 'true')
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 10
     steps:
-      - name: Require all planned checks to pass
+      - name: Require all full-suite checks to pass
+        if: needs.ui-source-xrefs.result != 'success' || needs.ui-source-xrefs.outputs.full == 'true'
         env:
           SCOPE_RESULT: ${{ needs.ui-source-xrefs.result }}
-          FULL: ${{ needs.ui-source-xrefs.outputs.full }}
           RESULTS: ${{ toJSON(needs) }}
         run: |
           python - <<'PY_GATE'
           import json, os
           assert os.environ['SCOPE_RESULT'] == 'success', 'scope check failed'
-          full = os.environ['FULL']
-          assert full in ('true', 'false'), 'unknown validation scope'
           for name, job in json.loads(os.environ['RESULTS']).items():
               if name == 'ui-source-xrefs':
                   continue
-              expected = 'success' if full == 'true' else 'skipped'
-              assert job['result'] == expected, (name, job['result'], expected)
+              assert job['result'] == 'success', (name, job['result'])
           PY_GATE
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        if: needs.ui-source-xrefs.outputs.full == 'false'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        if: needs.ui-source-xrefs.outputs.full == 'false'
+        with:
+          python-version: '3.12'
+      - uses: ./.github/actions/native-hal
+        if: needs.ui-source-xrefs.outputs.full == 'false'
+      - uses: ./.github/actions/native-vulkan
+        if: needs.ui-source-xrefs.outputs.full == 'false'
+      - name: Install HUD oracle dependency
+        if: needs.ui-source-xrefs.outputs.full == 'false'
+        run: python -m pip install 'numpy==2.2.6'
+      - name: Check HAL ordering, pipelines and HUD pixels
+        if: needs.ui-source-xrefs.outputs.full == 'false'
+        env:
+          CXX: clang++-18
+          LP_NUM_THREADS: 2
+        run: bash .github/scripts/ci_hal_smoke.sh
+      - name: Preserve smoke results
+        if: always() && needs.ui-source-xrefs.outputs.full == 'false'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: native-gpu-smoke-${{ github.sha }}
+          path: ${{ runner.temp }}/hal-hud/report.json
+          if-no-files-found: warn
+          retention-days: 7
