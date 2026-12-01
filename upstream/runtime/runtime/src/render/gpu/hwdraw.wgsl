@@ -1766,8 +1766,50 @@ fn field_resolve(pos: vec4f, color_work: bool) -> FieldResolved {
     return out;
 }
 
+@group(2) @binding(0) var world_field_color: texture_storage_2d<rgba8unorm,read_write>;
+@group(2) @binding(1) var world_field_depth: texture_storage_2d<r32uint,read_write>;
+
+// The Vulkan HAL replaces these calls with the SPIR-V pixel interlock
+// instructions when compiling this fragment entry point.
+fn field_interlock_begin() {}
+fn field_interlock_end() {}
+
 @fragment
-fn fs_field_color(@builtin(position) pos: vec4f) -> NativeOut {
+fn fs_world_field_ordered(in: VOut) -> @builtin(frag_depth) f32 {
+    let b=(in.si & ~VERTEX_SETUP_FLAGS)*STRIDE;
+    let dsx=dpdxFine(in.st);
+    let dsy=dpdyFine(in.st);
+    let source=vec4u(shade_source(in,b,dsx,dsy));
+    let alpha=source.a;
+    let aref=setups[b+8u]&255u;
+    let p=vec2i(in.pos.xy);
+    let z=source_depth(in);
+    var write_depth=false;
+
+    field_interlock_begin();
+    if ((alpha!=0u || aref==0u) && z>=(textureLoad(world_field_depth,p).r&0xffffu)) {
+        if (alpha!=0u) {
+            let previous=textureLoad(world_field_color,p);
+            let dst=vec3i(round(previous.rgb*255.0));
+            let packed=source.r|(source.g<<8u)|(source.b<<16u)|(alpha<<24u);
+            let rgb=field_blend(dst,packed);
+            textureStore(world_field_color,p,vec4f(vec3f(rgb)/255.0,previous.a));
+        }
+        // FB_ONLY still commits RGB. Discard after the interlock keeps the
+        // float depth attachment intact while preserving those RGB stores.
+        if (alpha>=aref) {
+            textureStore(world_field_depth,p,vec4u(z,0u,0u,0u));
+            write_depth=true;
+        }
+    }
+    field_interlock_end();
+
+    if (!write_depth) { discard; }
+    return sample_depth(z);
+}
+
+@fragment
+fn fs_field_color(@builtin(position pos: vec4f) -> NativeOut {
     let r=field_resolve(pos,true);
     if (!r.color_written) { discard; }
     return NativeOut(vec4f(vec3f(r.rgb)/255.0,0.0),0u);
