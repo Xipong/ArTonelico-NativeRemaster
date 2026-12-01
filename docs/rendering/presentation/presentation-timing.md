@@ -140,7 +140,7 @@ Hide/restore, меню, reset/load и shutdown не воскрешают кви�
 
 Соберите обе ревизии с поддержкой `AT1_HAL_QUEUE_TIMING` и зафиксируйте их SHA. В обычном прогоне Windows измеряет суммарное CPU-время процесса, а журнал отмечает успешные показы исходников. Отдельный GPU-прогон ставит HAL timestamp до первого и после последнего списка каждой отправки, включая загрузки, барьеры, рисование и переход к показу. Чтение timestamp выполняется при завершении. Сумма интервалов характеризует очередь GPU, физическая развёртка требует отдельного измерения.
 
-Из корня checkout задайте абсолютные `BEFORE`, `AFTER`, `GAME_DATA`, `JAPANESE_PACK` и `AGENT_WORK` (корень общего workspace). Создайте каталог `RESULTS` вне Git. Пример сохраняет все четыре архива одного повторения на Vulkan. Повторите для DX12, чередуя порядок baseline/candidate между повторениями.
+Из корня checkout задайте абсолютные `BEFORE`, `AFTER`, `GAME_DATA`, `JAPANESE_PACK`. Создайте каталог `RESULTS` вне Git. Пример сохраняет все четыре архива одного повторения на Vulkan. Повторите для DX12, чередуя порядок baseline/candidate между повторениями.
 
 ```bash
 backend=vulkan
@@ -148,17 +148,17 @@ for mode in cpu gpu; do
   for side in before after; do
     if [ "$side" = before ]; then player=$BEFORE; else player=$AFTER; fi
     task="at1-pipeline-$backend-$mode-$side"
-    "$AGENT_WORK/scripts/agent-storage" run --task "$task" -- bash -c '
-      "$7" -B tools/probe_portable.py --root "$1" --game-data "$2" \
-        --resource-pack "$3" --gpu-backend "$4" --pipeline-timing "$5" \
+    AT1_WORK="$RESULTS/$task"
+    mkdir "$AT1_WORK" "$AT1_WORK/run" "$AT1_WORK/obj" "$AT1_WORK/out"
+    AGENT_RUN_DIR="$AT1_WORK/run" AGENT_OBJ_DIR="$AT1_WORK/obj" AGENT_OUT_DIR="$AT1_WORK/out" \
+      python -B tools/probe_portable.py --root "$player" --game-data "$GAME_DATA" \
+        --resource-pack "$JAPANESE_PACK" --gpu-backend "$backend" --pipeline-timing "$mode" \
         --width 2560 --height 1440 --render-percent 125 --widescreen 1 --skip-opening 0 \
         --fps-limit 60 --interpolation-hz 0 --present-mode fifo --frame-latency 0 \
         --frames 7505 --timeout 240 --frame-timing --real-audio \
         --press 1800:start:6 --press 2700:circle:6 --press 3600:start:6 \
-        --press 4500:circle:6 --press 5400:circle:6 --press 7300:circle:6 &&
-      cp "$AGENT_OUT_DIR/public-probe.zip" "$6"
-    ' _ "$player" "$GAME_DATA" "$JAPANESE_PACK" "$backend" "$mode" "$RESULTS/$task.zip" \
-      "$AGENT_WORK/scripts/agent-python"
+        --press 4500:circle:6 --press 5400:circle:6 --press 7300:circle:6
+    cp "$AT1_WORK/out/public-probe.zip" "$RESULTS/$task.zip"
   done
 done
 python tools/compare_frame_timing.py --source-acks --range 7370:7470 \
