@@ -1617,6 +1617,9 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         <<micros<<" us/sample.\n";
     if(affine) std::cout<<"Shared camera: "<<instances<<" stationary Qmap instances, "<<world_camera_writes-camera_writes_before
         <<" camera writes and "<<world_parameter_writes-writes_before<<" object writes over 32 visual poses.\n";
+    record({1,2});
+    const auto retained_color=read_color(out);
+    const auto retained_depth=probe.read(target->views().depth,w,h);
     const auto stable_writes=world_parameter_writes;
     const auto stable_uv_writes=world_uv_writes,stable_uv_dispatches=world_uv_dispatches;
     const auto stable_model_writes=world_model_writes;
@@ -1632,7 +1635,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
 
     // Outstanding frame leases must survive a location/resource unload.
     record({1,2});
-    need(read_color(out)!=rgba_a && read_color(out)!=rgba_b,
+    need(read_color(out)==retained_color && probe.read(target->views().depth,w,h)==retained_depth,
         "retiring a resource invalidated a retained visual frame");
     at1HalTextureRelease(z);at1HalTextureRelease(out);
     hw::scene_motion_capture(false);
