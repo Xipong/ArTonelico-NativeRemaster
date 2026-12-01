@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stage the verified Viola Forest game save for an operator-owned Nemo QA run.
 
-Run inside agent-storage; launch the player separately while that run is active.
+Set AGENT_RUN_DIR to a fresh work directory; launch the player separately.
 This does not start the game, send input, or modify the archived save.
 """
 import argparse
@@ -36,7 +36,7 @@ def main() -> None:
                         help='immutable QA evidence ZIP (verified against the pinned card hash)')
     args = parser.parse_args()
     if not os.environ.get('AGENT_RUN_DIR'):
-        parser.error('run inside agent-storage')
+        parser.error('set AGENT_RUN_DIR to a fresh work directory')
     try:
         print(stage(Path(os.environ['AGENT_RUN_DIR']).resolve(strict=True), args.archive, PACK))
     except (OSError, ValueError, zipfile.BadZipFile) as error:

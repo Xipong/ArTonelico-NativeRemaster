@@ -2,7 +2,8 @@
 """Import the pinned read-only retail disc into portable AT1PAK01 game-data.
 
 No compression SDK, unpack-at-startup, external ISO reference or compiled code is
-needed by the payload. Run builds inside agent-storage; publication is a rename.
+needed by the payload. Select --work-dir or AGENT_OUT_DIR for temporary work;
+publication is a rename.
 """
 from __future__ import annotations
 

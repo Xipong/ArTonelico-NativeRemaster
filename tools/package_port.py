@@ -4,8 +4,9 @@
 Original discs are never read or copied. Imported native game data is included
 only with the explicit PLAYER --game-data directory and its producer validation.
 
-Python 3.10+ stdlib and Git only. Run writes through agent-storage. Paths naming
-private inputs are explicit CLI arguments, never inferred from sibling projects.
+Python 3.10+ stdlib and Git only. Set AGENT_RUN_DIR and AGENT_OUT_DIR to fresh
+work directories. Private inputs are explicit CLI arguments, never inferred
+from sibling projects.
 """
 from __future__ import annotations
 
@@ -2543,7 +2544,7 @@ def export(args) -> dict:
                 'manifest_sha256': hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest(),
                 'dependencies': manifest['dependencies'], 'provenance': manifest['provenance'], 'archive_created': False}
     if not os.environ.get('AGENT_OUT_DIR') or not os.environ.get('AGENT_RUN_DIR'):
-        fail('run export through agent-storage (AGENT_OUT_DIR/AGENT_RUN_DIR required)')
+        fail('set AGENT_OUT_DIR and AGENT_RUN_DIR to fresh work directories before export')
     # Publish the verified archive itself. When the output is on another
     # volume, the hidden staging file belongs to that explicit output folder.
     work_dir = _zip_work_dir(Path(os.environ['AGENT_OUT_DIR']), destination)
