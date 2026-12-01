@@ -1,4 +1,5 @@
 #include "../../hal_offscreen.hpp"
+#include "native_texture_cache.hpp"
 
 #include <array>
 #include <fstream>
@@ -7,6 +8,7 @@
 #include <vector>
 
 using namespace hal_test;
+using namespace ps2::renderer::gpu::hw;
 
 template<class T>
 void read(std::istream &input, T *data, std::size_t count) {
@@ -28,7 +30,13 @@ Owned<At1HalBindGroup, at1HalBindGroupRelease> group(const Gpu &gpu,
 
 int main(int argc, char **argv) try {
     require(argc == 6, "usage: texture-storage-probes BACKEND SHADER ENTRY INPUT OUTPUT");
-    const Gpu gpu(argv[1]);
+    const At1HalFeatureName bc=At1HalFeatureName_TextureCompressionBC;
+    auto device_desc=AT1_HAL_DEVICE_DESCRIPTOR_INIT;
+    device_desc.requiredFeatureCount=1;
+    device_desc.requiredFeatures=&bc;
+    const Gpu gpu(argv[1],&device_desc);
+    TextureDecoder decoded;
+    require(decoded.init(gpu.device.get(),gpu.queue.get()),"initialize native sampled texture cache");
     std::ifstream shader(argv[2], std::ios::binary);
     require(bool(shader), "open production shader");
     const std::string source{std::istreambuf_iterator<char>(shader), {}};
@@ -52,25 +60,27 @@ int main(int argc, char **argv) try {
     std::ofstream output(argv[5], std::ios::binary);
     require(bool(input) && bool(output), "open texture fixture buffers");
     while (input.peek() != std::char_traits<char>::eof()) {
-        std::array<std::uint32_t, 5> header{};
-        read(input, header.data(), header.size());
-        const auto [setup_words, arena_words, resident_words, pixels, workgroups] = header;
-        const std::array<std::uint32_t, 3> lengths{setup_words, arena_words, resident_words};
-        const std::array<std::uint32_t, 3> bindings{0, 1, 3};
-        std::array<Owned<At1HalBuffer, at1HalBufferRelease>, 3> buffers;
-        std::array<At1HalBindGroupEntry, 3> entries;
-        std::size_t count = 0;
-        for (std::size_t i = 0; i < lengths.size(); ++i) {
-            if (lengths[i] == 0) continue;
-            std::vector<std::uint32_t> words(lengths[i]);
-            read(input, words.data(), words.size());
-            buffers[i] = gpu.buffer(words.size() * sizeof(words[0]), At1HalBufferUsage_Storage, words.data());
-            entries[count] = AT1_HAL_BIND_GROUP_ENTRY_INIT;
-            entries[count].binding = bindings[i];
-            entries[count].buffer = buffers[i].get();
-            ++count;
-        }
-        const auto inputs = group(gpu, input_layout.get(), entries.data(), count);
+        std::array<std::uint32_t,8> header{};
+        read(input,header.data(),header.size());
+        const auto [setup_words,arena_words,format,width,height,texture_words,pixels,workgroups]=header;
+        require(setup_words>=60 && arena_words>0 && format>=1 && format<=5,"invalid texture fixture descriptor");
+        std::vector<std::uint32_t> setup(setup_words),arena(arena_words),image(texture_words);
+        read(input,setup.data(),setup.size());
+        read(input,arena.data(),arena.size());
+        read(input,image.data(),image.size());
+        const auto setups=gpu.buffer(setup.size()*4,At1HalBufferUsage_Storage,setup.data());
+        const auto material=gpu.buffer(arena.size()*4,At1HalBufferUsage_Storage,arena.data());
+        auto hd=std::make_shared<at1::hd::Image>();
+        hd->width=width;hd->height=height;hd->format=format;hd->blocks=std::move(image);
+        const auto texture=decoded.acquire_replacement(hd,source_texture_has_alpha_test(setup.data()));
+        require(texture && texture->view,"create sampled replacement texture view");
+        At1HalBindGroupEntry entries[]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT,
+            AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+        entries[0].binding=0;entries[0].buffer=setups.get();
+        entries[1].binding=1;entries[1].buffer=material.get();
+        entries[2].binding=4;entries[2].textureView=texture->view;
+        entries[3].binding=5;entries[3].sampler=decoded.sampler(setup.data());
+        const auto inputs = group(gpu, input_layout.get(), entries,std::size(entries));
         std::vector<std::uint32_t> result(pixels);
         const auto bytes = result.size() * sizeof(result[0]);
         const auto storage = gpu.buffer(bytes, At1HalBufferUsage_Storage | At1HalBufferUsage_CopySrc);

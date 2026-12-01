@@ -56,7 +56,6 @@
 #include <limits>
 #include <numeric>
 #include <iterator>
-#include <list>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -627,132 +626,6 @@ void resident_hit(std::size_t bytes) {
 }
 
 using ResidentBuffer = hw::SceneReplacement::Buffer;
-
-class ResidentHdPixels {
-    struct Entry {
-        const std::uint32_t *data;
-        std::size_t bytes;
-        std::weak_ptr<const void> owner;
-        std::weak_ptr<std::remove_pointer_t<At1HalBuffer>> lease;
-        ResidentBuffer retained;
-        std::uint64_t submit;
-    };
-    using Entries = std::list<Entry>;
-    Entries recent, leases;
-    std::unordered_map<const std::uint32_t *,Entries::iterator> index;
-    std::uint64_t retained_bytes{},submit_serial{},submit_bytes{};
-
-    void erase(Entries::iterator entry) {
-        index.erase(entry->data);
-        if(entry->retained) {
-            retained_bytes-=std::max<std::size_t>(entry->bytes,16);
-            recent.erase(entry);
-        } else {
-            leases.erase(entry);
-        }
-    }
-
-    void make_room(std::uint64_t capacity,std::uint64_t bytes) {
-        while(retained_bytes+bytes>capacity && !recent.empty()) {
-            auto entry=std::prev(recent.end());
-            retained_bytes-=std::max<std::size_t>(entry->bytes,16);
-            entry->retained.reset();
-            // The currently recorded batch can still hold this allocation
-            // after LRU eviction. Keep its non-owning receipt for reuse.
-            leases.splice(leases.begin(),recent,entry);
-        }
-    }
-public:
-    ResidentBuffer admit(const std::shared_ptr<const void> &owner,std::span<const std::uint32_t> payload,
-                         std::uint64_t serial=0) {
-        if(!owner || payload.empty())return {};
-        const auto bytes=payload.size_bytes();
-        const auto limit=std::min(g_video_limits.maxBufferSize,g_video_limits.maxStorageBufferBindingSize);
-        const auto capacity=std::min<std::uint64_t>(16u<<20,g_video_limits.maxBufferSize/16);
-        const auto allocation=std::max<std::size_t>(bytes,16);
-        if(allocation>limit)return {};
-        const auto batch_limit=std::min<std::uint64_t>(32u<<20,limit/2);
-        if(serial && submit_serial!=serial) {
-            submit_serial=serial;
-            submit_bytes=0;
-        }
-        const auto charge=[&](std::uint64_t &last) {
-            if(!serial || serial==last)return true;
-            if(allocation>batch_limit-submit_bytes)return false;
-            last=serial;
-            submit_bytes+=allocation;
-            return true;
-        };
-        if(const auto found=index.find(payload.data());found!=index.end()) {
-            const auto entry=found->second;
-            if(entry->owner.lock()==owner && entry->bytes==bytes) {
-                if(auto buffer=entry->lease.lock()) {
-                    if(!charge(entry->submit))return {};
-                    if(entry->retained) {
-                        recent.splice(recent.begin(),recent,entry);
-                    } else if(allocation<=capacity) {
-                        make_room(capacity,allocation);
-                        entry->retained=buffer;
-                        retained_bytes+=allocation;
-                        recent.splice(recent.begin(),leases,entry);
-                    }
-                    resident_hit(bytes);
-                    return buffer;
-                }
-            }
-            erase(entry);
-        }
-
-        if(serial && allocation>batch_limit-submit_bytes)return {};
-        // Every version owns a new immutable allocation. HAL bind groups
-        // and submitted commands keep it alive if the CPU cache evicts it.
-        At1HalBufferDescriptor desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
-        desc.size=allocation;desc.usage=At1HalBufferUsage_Storage;desc.mappedAtCreation=true;
-        const ResidentBuffer buffer(at1HalDeviceCreateBuffer(g_device,&desc),at1HalBufferRelease);
-        if(!buffer)return {};
-        const auto mapped=static_cast<std::uint8_t *>(at1HalBufferGetMappedRange(buffer.get(),0,allocation));
-        if(!mapped)return {};
-        std::memcpy(mapped,payload.data(),bytes);
-        std::fill(mapped+bytes,mapped+allocation,0);
-        at1HalBufferUnmap(buffer.get());
-        if(wt::g_on)wt::g_bytes+=bytes;
-        g_resident_cold.fetch_add(1,std::memory_order_relaxed);
-
-        std::uint64_t charged{};
-        charge(charged);
-        if(index.size()>=4096) {
-            const auto expired=std::ranges::find_if(leases,[](const Entry &entry){
-                return entry.owner.expired() || entry.lease.expired();
-            });
-            if(expired!=leases.end()) {
-                erase(expired);
-            } else {
-                const auto idle=std::find_if(recent.rbegin(),recent.rend(),[](const Entry &entry){
-                    return entry.owner.expired() || entry.retained.use_count()==1;
-                });
-                if(idle==recent.rend())return buffer;
-                erase(std::prev(idle.base()));
-            }
-        }
-        // Larger images are directly bindable without holding cache space.
-        const bool cache=allocation<=capacity;
-        if(cache)make_room(capacity,allocation);
-        auto &entries=cache ? recent : leases;
-        try {
-            entries.push_front({payload.data(),bytes,owner,buffer,cache ? buffer : ResidentBuffer{},charged});
-        } catch(const std::bad_alloc &) {
-            return buffer;
-        }
-        try {
-            index.emplace(payload.data(),entries.begin());
-        } catch(const std::bad_alloc &) {
-            entries.pop_front();
-            return buffer;
-        }
-        if(cache)retained_bytes+=allocation;
-        return buffer;
-    }
-} g_texture_resident;
 
 class LayeredInkAtlas {
     using Ink = at1::native_ui::Ink;
@@ -3177,7 +3050,7 @@ static bool open_backend(std::uint32_t backends, const char *name, const std::st
     limits.maxTextureDimension2D = supported.maxTextureDimension2D;
     At1HalDeviceDescriptor dd = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
     dd.requiredLimits = &limits;
-    At1HalFeatureName features[3];
+    At1HalFeatureName features[4];
     g_timestamps = at1HalAdapterHasFeature(adapter, At1HalFeatureName_TimestampQuery) &&
         at1HalAdapterHasFeature(adapter, At1HalFeatureName_TimestampQueryInsideEncoders);
     if (g_timestamps) {
@@ -3185,6 +3058,8 @@ static bool open_backend(std::uint32_t backends, const char *name, const std::st
         features[dd.requiredFeatureCount++] = At1HalFeatureName_TimestampQueryInsideEncoders;
     }
     if (at1HalAdapterHasFeature(adapter, At1HalFeatureName_DualSourceBlending)) features[dd.requiredFeatureCount++] = At1HalFeatureName_DualSourceBlending;  // exact native scene alpha when the adapter provides it
+    if (at1HalAdapterHasFeature(adapter,At1HalFeatureName_TextureCompressionBC))
+        features[dd.requiredFeatureCount++]=At1HalFeatureName_TextureCompressionBC;
     dd.requiredFeatures = features;
     dd.uncapturedErrorCallbackInfo.callback = on_error;
     dd.deviceLostCallbackInfo = AT1_HAL_DEVICE_LOST_CALLBACK_INFO_INIT;
@@ -4070,7 +3945,7 @@ void draw_world_geometry(const State &state,const scene_source::WorldDraw &sourc
             if (image->width<width || image->height<height || image->width%width || image->height%height)
                 g_hd.refuse();
             else {
-                draw.replacement=hd_replacement(*image,region.x,region.y,width,height);
+                draw.replacement=hd_replacement(image,region.x,region.y,width,height);
                 if(draw.replacement)g_hd.count_draw(1);
                 else g_hd.refuse();
             }

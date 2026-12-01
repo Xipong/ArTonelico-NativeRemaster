@@ -8,13 +8,9 @@
 #include <vector>
 using u32=std::uint32_t;using i32=std::int32_t;using f32=float;
 using std::clamp;using std::min;using std::max;using std::floor;
-struct U3 {u32 x,y,z;explicit U3(u32 a):x(a),y(a),z(a){} U3(u32 a,u32 b,u32 c):x(a),y(b),z(c){}};
-U3 operator+(U3 a,U3 b){return U3(a.x+b.x,a.y+b.y,a.z+b.z);}
-U3 operator*(U3 a,u32 b){return U3(a.x*b,a.y*b,a.z*b);}
-U3 operator/(U3 a,u32 b){return U3(a.x/b,a.y/b,a.z/b);}
 template<class T> T select(T a,T b,bool c){return c?b:a;}
 // Only the vector operations used by the extracted WGSL body. No texture
-// address, decode, phase or interpolation rule is reimplemented here.
+// address, phase or interpolation rule is reimplemented here.
 template<class T> struct vec2 {
     T x,y;
     explicit vec2(T v):x(v),y(v){}
@@ -43,9 +39,17 @@ template<class T> struct vec4 {
 };
 vec4<f32> clamp(vec4<f32> v,vec4<f32> lo,vec4<f32> hi){return {clamp(v.x,lo.x,hi.x),clamp(v.y,lo.y,hi.y),clamp(v.z,lo.z,hi.z),clamp(v.w,lo.w,hi.w)};}
 vec4<f32> floor(vec4<f32> v){return {floor(v.x),floor(v.y),floor(v.z),floor(v.w)};}
-std::vector<u32> texture_pixels;
+std::vector<u32> sampled_pixels;
 std::array<u32,60> setups;
-u32 arrayLength(const std::vector<u32>*d){return u32(d->size());}
+constexpr u32 F_ATE=64u,F_ABE=8u,F_PABE=1024u;
+vec4<f32> pc_hd_load(vec2<u32> xy) {
+    const auto pixel=sampled_pixels.at(xy.y*setups[53]+xy.x);
+    return {f32(pixel&255u),f32((pixel>>8)&255u),f32((pixel>>16)&255u),f32(pixel>>24)};
+}
+bool pc_hd_direct(const auto &) {return false;}
+vec4<f32> pc_hd_filtered(vec2<f32>,vec2<u32>) {
+    throw std::logic_error("fixed-function filtering is exercised on the GPU");
+}
 #include "native_hd_sampling_cpu.hpp"
 unsigned checks=0;
 void check(bool ok,const char*why){++checks;if(!ok)throw std::runtime_error(why);}
@@ -54,24 +58,14 @@ u32 sample(f32 u,f32 v,bool linear=false,vec4<f32> world_bounds=vec4<f32>(0)){
     return pack(pc_hd_sample(0,{u,v},linear,world_bounds));
 }
 void bind(const at1::hd::Image&im,u32 sw,u32 sh,u32 ox=0,u32 oy=0){
-    texture_pixels.assign(im.blocks.begin(),im.blocks.end());
     setups.fill(0);
-    const std::array<u32,7> descriptor{im.width,im.height,ox,oy,sw,sh,im.format};
-    std::ranges::copy(descriptor,setups.begin()+53);
+    const std::array header{0u,im.width,im.height,ox,oy,sw,sh,im.format};
+    std::ranges::copy(header,setups.begin()+52);
+    sampled_pixels.resize(im.width*im.height);
+    for(u32 y=0;y<im.height;++y)for(u32 x=0;x<im.width;++x)
+        sampled_pixels[y*im.width+x]=at1::hd::decode_texel(im,x,y);
 }
 int main(){try{
-    // 1000 reproducible BC blocks per format: every color/alpha selector,
-    // both BC1/BC3 endpoint orders and BC3's cross-u32 alpha index.
-    u32 seed=29;auto random=[&](){seed=seed*1664525u+1013904223u;return seed;};
-    for(u32 fmt:{1u,2u,3u})for(unsigned n=0;n<1000;++n){
-        at1::hd::Image im;im.width=im.height=4;im.format=fmt;
-        std::vector<u32> blocks(fmt==1?2u:4u);
-        for(auto &word:blocks) word=random();
-        im.blocks=std::move(blocks);
-        bind(im,1,1);
-        const auto texture=pc_hd_texture(0);
-        for(u32 y=0;y<4;++y)for(u32 x=0;x<4;++x)check(pack(pc_hd_tap(texture,{i32(x),i32(y)}))==at1::hd::decode_texel(im,x,y),"WGSL BC tap differs from independent CPU oracle");
-    }
     at1::hd::Image im;im.width=im.height=4;im.format=3;im.blocks={128u,0u,0x07e0f800u,0xe4e4e4e4u};bind(im,1,1);
     auto a=sample(0.125f,0.125f),b=sample(0.375f,0.125f);
     check(a!=b && (a&0xffffffu)==255u && (b&0xffffffu)==0xff00u,"4x fractional coordinates collapsed to native floor");
@@ -109,9 +103,8 @@ int main(){try{
         setups[41]|=4u|262144u;
         check(sample(1.125f,0.125f,false,{0,0,1,0})==first,
               "world bounds prevented authored repeat across the guest page edge");
-        texture_pixels.pop_back();
-        check(pack(pc_hd_tap(pc_hd_texture(0),{0,0}))==0,
-              "BC tap read beyond the bound payload");
+        check(pack(pc_hd_tap(pc_hd_texture(0),{0,0}))==first,
+              "addressed tap did not read the selected texture source");
     }
     std::printf("NATIVE_HD_SAMPLING_CPU PASS checks=%u WGSL_lowering=arithmetic_only GPU_validation=NOT_RUN\n",checks);return 0;
 }catch(const std::exception&e){std::fprintf(stderr,"NATIVE_HD_SAMPLING_CPU FAIL %s\n",e.what());return 1;}}

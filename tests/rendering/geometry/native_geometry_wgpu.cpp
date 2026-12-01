@@ -199,6 +199,7 @@ void world_z32_compare_ceiling() {
     seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=1;
     seed.color.assign(width*height,0x80000000u);seed.integer.assign(z.begin(),z.end());
     seed.depth.resize(z.size());
+    seed.exact_float=1;
     for(std::size_t i=0;i<z.size();++i)seed.depth[i]=std::bit_cast<U>(float(std::min(z[i],0xffffffu))/16777216.f);
     hw::scene_restore_surface_values({std::move(seed)});
     auto object=world_shape(0x900001,scene_source::WorldTopology::rectangle,
@@ -218,7 +219,93 @@ void world_z32_compare_ceiling() {
     const auto depth_values=exact_depth();
     const auto raw_at=[&](unsigned column){return depth_values[row*width+column];};
     need(raw_at(left)==near_z && raw_at(right)==source_z,"World Z32 GEQUAL preserves or writes the exact raw value");
-    std::cout<<"PASS native World Z32 GEQUAL around the Depth32Float ceiling\n";
+    layout.zbuf|=1ull<<24; // Interpret the same raw plane as Z24.
+    layout.alpha=0x48u;
+    auto masked=world_shape(0x900002,scene_source::WorldTopology::rectangle,
+        {{4,4},{60,28}},0x80000000u|rgb);
+    masked.prim|=64u;
+    auto near_mesh=std::make_shared<scene_source::WorldGeometry>(*masked.geometry);
+    for(unsigned i=0;i<near_mesh->count;++i) near_mesh->vertices[i].local[2]=96.f;
+    masked.geometry=near_mesh;
+    draw_world_geometry(state,masked);
+    flush_all();
+    hw::scene_picture({color_owner,width,height,1});
+    const auto masked_pixels=color_pixels(width*4);
+    const auto masked_depth=exact_depth();
+    need((masked_pixels[row*width+left]&0xffffffu)==rgb && masked_depth[row*width+left]==48u,
+        "World Z24 comparison masks the previous Z32 high bits");
+    need((masked_pixels[row*width+right]&0xffffffu)==rgb && masked_depth[row*width+right]==source_z,
+        "World Z24 comparison still rejects a larger in-range raw value");
+    std::cout<<"PASS native World Z32 and masked Z24 GEQUAL around the Depth32Float ceiling\n";
+}
+void world_attachment_materials() {
+    constexpr unsigned width=64,height=32;
+    constexpr U initial_color=0x4c755a22u;
+    native_scene_extent(width,height,width,height,false);
+    ::at1::camera::publish_x_scale(1.f);
+    ++color_owner;++depth_owner;
+    auto s=target(width,height);
+    auto &c=s.ctx[0];
+    c.frame=1ull<<16 | 1ull<<24 | 0x0000ff00ull<<32; // CT24, preserve green and alpha
+    c.zbuf=0x2000u/32u | 1ull<<24; // writable Z24
+    c.test=1u | (5u<<1) | (64u<<4) | (2u<<12) | 0x50000u; // A>=64, ZB_ONLY, Z>=
+    publish_target(s);
+    hw::SceneSurfaceValue seed;
+    seed.color_resource=color_owner;seed.depth_resource=depth_owner;
+    seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=1;
+    seed.color.assign(width*height,initial_color);
+    seed.integer.assign(width*height,0);
+    seed.depth.assign(width*height,0);
+    seed.exact_float=1;
+    hw::scene_restore_surface_values({std::move(seed)});
+
+    unsigned id=0x900100;
+    const auto rectangle=[&](unsigned x,unsigned z,U rgba,bool blend) {
+        auto object=world_shape(id++,scene_source::WorldTopology::rectangle,
+            {{float(x),4},{float(x+12),28}},rgba);
+        if(blend) object.prim|=64u;
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*object.geometry);
+        for(unsigned i=0;i<mesh->count;++i) mesh->vertices[i].local[2]=float(2u*z);
+        object.geometry=mesh;
+        draw_world_geometry(s,object);
+    };
+    c.alpha=0x48u; // Cd + floor(Cs * As / 128)
+    rectangle(4,200,0x407f10e0u,true);
+    rectangle(4,240,0x20ff20ffu,true); // color untouched, Z advanced
+    rectangle(4,220,0x40ff20ffu,true); // rejected by the depth-only update
+    c.alpha=0x42u; // Cd - ceil(Cs * As / 128)
+    rectangle(24,260,0x40811005u,true);
+    rectangle(44,280,0x40551099u,false);
+    rectangle(44,300,0x20ff20ffu,false);
+    rectangle(44,290,0x40ff20ffu,false);
+    c.alpha=0x48u;
+    s.fogcol=0x202020u;
+    auto overlap=world_shape(id++,scene_source::WorldTopology::triangles,
+        {{18,4},{23,4},{18,28},{18,4},{23,4},{18,28}},0x40a0a0a0u);
+    overlap.prim|=64u|32u; // ABE and FGE
+    auto mesh=std::make_shared<scene_source::WorldGeometry>(*overlap.geometry);
+    for(unsigned i=0;i<mesh->count;++i) {
+        mesh->vertices[i].local[2]=i<3 ? 640.f : 620.f;
+        mesh->vertices[i].fog=128.f;
+    }
+    overlap.geometry=mesh;
+    draw_world_geometry(s,overlap);
+    flush_all();
+    hw::scene_picture({color_owner,width,height,1});
+    const auto rgba=color_pixels(width*4);
+    const auto z=exact_depth();
+    const auto at=[](unsigned x) {return 16u*width+x;};
+    need(rgba[at(8)]==0x4cb45a92u && z[at(8)]==240u,
+        "World additive RGB and depth-only alpha failure");
+    need(rgba[at(28)]==0x4c345a1fu && z[at(28)]==260u,
+        "World reverse subtract rounds signed source and retains masked lanes");
+    need(rgba[at(48)]==0x4c555a99u && z[at(48)]==300u,
+        "World opaque RGB and depth-only alpha failure");
+    need(rgba[10u*width+20u]==0x4ca45a51u && z[10u*width+20u]==320u,
+        "World fogged addition respects depth order within a single overlapping mesh");
+    need(rgba[at(1)]==initial_color && z[at(1)]==0u,
+        "World attachment operations respect primitive coverage");
+    std::cout<<"PASS World native attachment add, reverse subtract, opaque and RGB/Z masks\n";
 }
 int run(const char *folder) {
     g_options.widescreen=true;need(init(Mode::primary),"headless WGPU init");
@@ -274,6 +361,7 @@ int run(const char *folder) {
     }
     indexed_atlas_kicks();
     world_z32_compare_ceiling();
+    world_attachment_materials();
     return 0;
 }
 }}

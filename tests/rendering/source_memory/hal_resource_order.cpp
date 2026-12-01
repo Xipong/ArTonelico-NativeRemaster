@@ -571,10 +571,73 @@ static void surface_acquisition(Context &c) {
 }
 #endif
 
+static void encoder_prefix(Context &c) {
+    constexpr std::size_t row = 16;
+    auto target = c.buffer(row, At1HalBufferUsage_CopyDst | At1HalBufferUsage_CopySrc);
+    auto output = c.buffer(row * 4, At1HalBufferUsage_CopyDst | At1HalBufferUsage_MapRead);
+    auto reserve = [&](At1HalEncoder encoder) {
+        return static_cast<std::uint32_t *>(at1HalEncoderReserveBufferPrefix(encoder, target, row));
+    };
+    auto copy = [&](At1HalEncoder encoder, unsigned slot) {
+        at1HalEncoderCopyBufferToBuffer(encoder, target, 0, output, row * slot, row);
+    };
+
+    auto upload = c.encoder();
+    auto *mapped = reserve(upload);
+    require(mapped, "reserve encoder-owned staging");
+    mapped[0] = 100;
+    mapped[1] = 200;
+    require(at1HalEncoderSealBufferPrefix(upload, target, 8), "seal initialized first prefix");
+    copy(upload, 1);
+    auto body = c.finish(upload);
+    auto prior = c.encoder();
+    require(!reserve(prior), "finished unsubmitted command owns its staging");
+    copy(prior, 0);
+    auto earlier = c.finish(prior);
+    const At1HalCommandBuffer commands[]{earlier, body};
+    const auto fence = at1HalSubmit(c.queue, 2, commands);
+    require(fence, "ordered upload and earlier destination read");
+    at1HalCommandBufferRelease(earlier); at1HalCommandBufferRelease(body);
+
+    auto next = c.encoder();
+    require(!reserve(next), "staging remains busy until fence completion is observed");
+    (void)at1HalDevicePoll(c.device, true, &fence);
+    mapped = reserve(next);
+    require(mapped, "fence retirement returns staging");
+    mapped[0] = 300;
+    mapped[1] = 400;
+    require(at1HalEncoderSealBufferPrefix(next, target, 4), "seal shortened prefix");
+    copy(next, 2);
+    const auto next_fence = c.submit(c.finish(next));
+    require(next_fence, "submit shortened prefix");
+    (void)at1HalDevicePoll(c.device, true, &next_fence);
+
+    auto cancelled = c.encoder();
+    mapped = reserve(cancelled);
+    require(mapped, "reserve cancelled command staging");
+    mapped[0] = 500;
+    require(at1HalEncoderSealBufferPrefix(cancelled, target, 4), "seal cancelled prefix");
+    at1HalCommandBufferRelease(c.finish(cancelled));
+    auto verify = c.encoder();
+    require(reserve(verify), "discarded command releases staging");
+    require(at1HalEncoderSealBufferPrefix(verify, target, 0), "empty prefix records no write");
+    copy(verify, 3);
+    require(c.submit(c.finish(verify)), "read after cancellation");
+
+    const std::uint32_t expected[][4]{{0,0,0,0},{100,200,0,0},{300,200,0,0},{300,200,0,0}};
+    const auto bytes = c.read(output, sizeof(expected));
+    require(std::memcmp(bytes.data(), expected, sizeof(expected)) == 0,
+            "prefix uploads are local, ordered, trimmed and cancellable");
+    at1HalBufferRelease(output); at1HalBufferRelease(target);
+    std::puts("PASS encoder prefix: queue order, cancellation, exact extent and fence retirement");
+}
+
 int main(int argc,char**argv){
     require(at1HalAbiVersion()==2,"direct HAL ABI");
     Context c(argc>=2?argv[1]:"vulkan");
-    buffers(c);partial_maps(c);mapping_excludes_gpu(c);textures(c);upload_pages(c);attachments(c);released_device_recordings(c);concurrent_submissions(c);completion(c);
+    buffers(c);
+    encoder_prefix(c);
+    partial_maps(c);mapping_excludes_gpu(c);textures(c);upload_pages(c);attachments(c);released_device_recordings(c);concurrent_submissions(c);completion(c);
 #ifdef AT1_TEST_XLIB
     if (argc==3 && std::strcmp(argv[2],"surface-x11")==0) surface_acquisition(c);
 #endif

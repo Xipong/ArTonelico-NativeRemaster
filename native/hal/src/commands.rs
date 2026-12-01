@@ -72,6 +72,38 @@ impl Drop for UploadBuffer {
         }
     }
 }
+// Only this upload path sees the mapped device address. Its lease follows
+// the Recorded owner, including cancellation before submission.
+pub(crate) struct PrefixStaging {
+    buffer: UploadBuffer,
+    mapping: hal::BufferMapping,
+    reserved: AtomicBool,
+}
+
+// Access to the mapped bytes is exclusive until sealing. After that the
+// GPU alone reads them until the recorded owner's submission fence retires.
+unsafe impl Send for PrefixStaging {}
+unsafe impl Sync for PrefixStaging {}
+
+impl Drop for PrefixStaging {
+    fn drop(&mut self) {
+        unsafe { self.buffer.device.raw().unmap_buffer(self.buffer.raw()) }
+    }
+}
+
+struct PrefixUpload {
+    destination: Arc<Buffer>,
+    staging: Arc<PrefixStaging>,
+    capacity: u64,
+    bytes: Option<u64>,
+}
+
+impl Drop for PrefixUpload {
+    fn drop(&mut self) {
+        self.staging.reserved.store(false, Ordering::Release);
+    }
+}
+
 struct InitView {
     device: Arc<Device>,
     raw: Option<Box<dyn hal::DynTextureView>>,
@@ -95,6 +127,7 @@ pub(crate) struct PooledEncoder {
     surfaces: Vec<Arc<Texture>>,
     mapped_candidates: Vec<usize>,
     keep: Vec<Keep>,
+    prefix_uploads: Vec<PrefixUpload>,
 }
 
 struct Recorded {
@@ -106,6 +139,7 @@ struct Recorded {
     surfaces: Vec<Arc<Texture>>,
     mapped_candidates: Vec<usize>,
     keep: Vec<Keep>,
+    prefix_uploads: Vec<PrefixUpload>,
     uploads: Vec<UploadBuffer>,
     init_views: Vec<InitView>,
 }
@@ -118,6 +152,7 @@ impl Drop for Recorded {
             self.surfaces.clear();
             self.mapped_candidates.clear();
             self.keep.clear();
+            self.prefix_uploads.clear();
             self.pool.lock().push(PooledEncoder {
                 raw,
                 buffers: std::mem::take(&mut self.buffers),
@@ -125,6 +160,7 @@ impl Drop for Recorded {
                 surfaces: std::mem::take(&mut self.surfaces),
                 mapped_candidates: std::mem::take(&mut self.mapped_candidates),
                 keep: std::mem::take(&mut self.keep),
+                prefix_uploads: std::mem::take(&mut self.prefix_uploads),
             });
         }
     }
@@ -138,6 +174,7 @@ struct EncoderState {
     surfaces: Vec<Arc<Texture>>,
     mapped_candidates: Vec<usize>,
     keep: Vec<Keep>,
+    prefix_uploads: Vec<PrefixUpload>,
     uploads: Vec<UploadBuffer>,
     init_views: Vec<InitView>,
     has_discards: bool,
@@ -174,6 +211,7 @@ impl Drop for EncoderState {
             self.surfaces.clear();
             self.mapped_candidates.clear();
             self.keep.clear();
+            self.prefix_uploads.clear();
             self.pool.lock().push(PooledEncoder {
                 raw,
                 buffers: std::mem::take(&mut self.buffers),
@@ -181,6 +219,7 @@ impl Drop for EncoderState {
                 surfaces: std::mem::take(&mut self.surfaces),
                 mapped_candidates: std::mem::take(&mut self.mapped_candidates),
                 keep: std::mem::take(&mut self.keep),
+                prefix_uploads: std::mem::take(&mut self.prefix_uploads),
             });
         }
     }
@@ -220,10 +259,22 @@ fn texture_hazard(device: &Device, from: wgt::TextureUses, to: wgt::TextureUses)
     from != to || !device.ordered_textures.contains(from)
 }
 
+struct PassBufferUse {
+    buffer: Arc<Buffer>,
+    usage: wgt::BufferUses,
+    record: bool,
+}
+struct PassTextureUse {
+    texture: Arc<Texture>,
+    range: wgt::ImageSubresourceRange,
+    usage: wgt::TextureUses,
+    record: bool,
+}
+
 #[derive(Default)]
 struct PassResources {
-    buffers: Vec<(Arc<Buffer>, wgt::BufferUses)>,
-    textures: Vec<(Arc<Texture>, wgt::ImageSubresourceRange, wgt::TextureUses)>,
+    buffers: Vec<PassBufferUse>,
+    textures: Vec<PassTextureUse>,
 }
 impl PassResources {
     fn clear(&mut self) {
@@ -243,10 +294,10 @@ impl PassResources {
     }
 
     fn add_buffer(&mut self, buffer: &Arc<Buffer>, usage: wgt::BufferUses) {
-        if let Some((_, old)) = self.buffers.iter_mut().find(|(other, _)| Arc::ptr_eq(other, buffer)) {
-            *old |= usage;
+        if let Some(old) = self.buffers.iter_mut().find(|old| Arc::ptr_eq(&old.buffer, buffer)) {
+            old.usage |= usage;
         } else {
-            self.buffers.push((buffer.clone(), usage));
+            self.buffers.push(PassBufferUse { buffer: buffer.clone(), usage, record: true });
         }
     }
 
@@ -260,52 +311,54 @@ impl PassResources {
         let layers = selected.array_layer_count.unwrap_or(texture.layers() - selected.base_array_layer);
         for mip in selected.base_mip_level..selected.base_mip_level + mips {
             for layer in selected.base_array_layer..selected.base_array_layer + layers {
-                if let Some((_, existing, old)) = self.textures.iter_mut().find(|(other, existing, _)| {
-                    Arc::ptr_eq(other, texture)
-                        && existing.base_mip_level == mip
-                        && existing.base_array_layer == layer
+                if let Some(old) = self.textures.iter_mut().find(|old| {
+                    Arc::ptr_eq(&old.texture, texture)
+                        && old.range.base_mip_level == mip
+                        && old.range.base_array_layer == layer
                 }) {
-                    if existing.aspect != selected.aspect {
-                        existing.aspect = wgt::TextureAspect::All;
+                    if old.range.aspect != selected.aspect {
+                        old.range.aspect = wgt::TextureAspect::All;
                     }
-                    *old |= usage;
+                    old.usage |= usage;
                 } else {
                     let mut resource_range = range(mip, layer);
                     resource_range.aspect = selected.aspect;
-                    self.textures.push((texture.clone(), resource_range, usage));
+                    self.textures.push(PassTextureUse {
+                        texture: texture.clone(), range: resource_range, usage, record: true,
+                    });
                 }
             }
         }
     }
 
     fn valid(&self) -> bool {
-        self.buffers.iter().all(|(_, usage)| !usage.intersects(wgt::BufferUses::EXCLUSIVE) || usage.bits().is_power_of_two())
-            && self.textures.iter().all(|(_, _, usage)| !usage.intersects(wgt::TextureUses::EXCLUSIVE) || usage.bits().is_power_of_two())
+        self.buffers.iter().all(|use_| !use_.usage.intersects(wgt::BufferUses::EXCLUSIVE) || use_.usage.bits().is_power_of_two())
+            && self.textures.iter().all(|use_| !use_.usage.intersects(wgt::TextureUses::EXCLUSIVE) || use_.usage.bits().is_power_of_two())
     }
 
     unsafe fn record_uses(&self, encoder: &mut EncoderState) {
-        for (buffer, usage) in &self.buffers {
-            encoder.use_buffer(buffer, *usage);
+        for use_ in &self.buffers {
+            encoder.use_buffer(&use_.buffer, use_.usage);
         }
-        for (texture, selected, usage) in &self.textures {
-            encoder.use_texture(texture, *selected, *usage);
+        for use_ in &self.textures {
+            encoder.use_texture(&use_.texture, use_.range, use_.usage);
         }
     }
 
     // Between dispatches with the same dependencies only the unresolved write
     // hazards remain. These resources are already in the required states.
     unsafe fn record_repeated(&self, encoder: &mut dyn hal::DynCommandEncoder) {
-        for (buffer, usage) in &self.buffers {
+        for use_ in &self.buffers {
             encoder.transition_buffers(&[hal::BufferBarrier {
-                buffer: buffer.raw(),
-                usage: hal::StateTransition { from: *usage, to: *usage },
+                buffer: use_.buffer.raw(),
+                usage: hal::StateTransition { from: use_.usage, to: use_.usage },
             }]);
         }
-        for (texture, selected, usage) in &self.textures {
+        for use_ in &self.textures {
             encoder.transition_textures(&[hal::TextureBarrier {
-                texture: texture.raw(),
-                range: range(selected.base_mip_level, selected.base_array_layer),
-                usage: hal::StateTransition { from: *usage, to: *usage },
+                texture: use_.texture.raw(),
+                range: range(use_.range.base_mip_level, use_.range.base_array_layer),
+                usage: hal::StateTransition { from: use_.usage, to: use_.usage },
             }]);
         }
     }
@@ -492,6 +545,7 @@ impl EncoderState {
             surfaces: std::mem::take(&mut self.surfaces),
             mapped_candidates: std::mem::take(&mut self.mapped_candidates),
             keep: std::mem::take(&mut self.keep),
+            prefix_uploads: std::mem::take(&mut self.prefix_uploads),
             uploads: std::mem::take(&mut self.uploads),
             init_views: std::mem::take(&mut self.init_views),
         })
@@ -506,7 +560,7 @@ unsafe fn new_state(
         return Err(hal::DeviceError::Lost);
     }
     let recycled = device.encoder_pool.lock().pop();
-    let PooledEncoder { mut raw, buffers, textures, surfaces, mapped_candidates, keep } = match recycled {
+    let PooledEncoder { mut raw, buffers, textures, surfaces, mapped_candidates, keep, prefix_uploads } = match recycled {
         Some(encoder) => encoder,
         None => PooledEncoder {
             raw: device.raw().create_command_encoder(&hal::CommandEncoderDescriptor {
@@ -518,6 +572,7 @@ unsafe fn new_state(
             surfaces: Vec::new(),
             mapped_candidates: Vec::new(),
             keep: Vec::new(),
+            prefix_uploads: Vec::new(),
         },
     };
     raw.begin_encoding(label)?;
@@ -529,6 +584,7 @@ unsafe fn new_state(
         surfaces,
         mapped_candidates,
         keep,
+        prefix_uploads,
         uploads: Vec::new(),
         init_views: Vec::new(),
         has_discards: false,
@@ -562,12 +618,14 @@ pub unsafe extern "C" fn at1HalEncoderFinish(
 ) -> At1HalCommandBuffer {
     let encoder = ref_handle::<Encoder, _>(encoder);
     let mut locked = encoder.state.lock();
-    if locked.active || locked.failed || locked.raw.is_none() {
+    if locked.active || locked.failed || locked.raw.is_none()
+        || locked.prefix_uploads.iter().any(|upload| upload.bytes.is_none())
+    {
         locked.failed = true;
         drop(locked);
         fail(
             &encoder.device,
-            "Cannot finish an invalid, finished, or active-pass encoder",
+            "Cannot finish an invalid, finished, active-pass, or unsealed-upload encoder",
         );
         return ptr::null_mut();
     }
@@ -579,6 +637,7 @@ pub unsafe extern "C" fn at1HalEncoderFinish(
         surfaces: std::mem::take(&mut locked.surfaces),
         mapped_candidates: std::mem::take(&mut locked.mapped_candidates),
         keep: std::mem::take(&mut locked.keep),
+        prefix_uploads: std::mem::take(&mut locked.prefix_uploads),
         uploads: std::mem::take(&mut locked.uploads),
         init_views: std::mem::take(&mut locked.init_views),
         has_discards: false,
@@ -863,7 +922,9 @@ pub unsafe extern "C" fn at1HalComputePassDispatchWorkgroups(
             fail(device, "Compute dispatch has conflicting uses of an aliased resource");
             return;
         }
-        if encoder.has_discards && uses.textures.iter().any(|(texture, selected, _)| {
+        if encoder.has_discards && uses.textures.iter().any(|use_| {
+            let texture = &use_.texture;
+            let selected = use_.range;
             let key = (Arc::as_ptr(texture) as usize, selected.base_mip_level, selected.base_array_layer);
             render_texture_initialization(texture) && encoder.textures.get(&key).is_some_and(|old| {
                 old.discarded_after.intersects(hal::FormatAspects::new(texture.format, selected.aspect))
@@ -874,8 +935,8 @@ pub unsafe extern "C" fn at1HalComputePassDispatchWorkgroups(
             restart_compute = true;
         }
         uses.record_uses(&mut encoder);
-        uses.buffers.retain(|(_, usage)| !device.ordered_buffers.contains(*usage));
-        uses.textures.retain(|(_, _, usage)| !device.ordered_textures.contains(*usage));
+        uses.buffers.retain(|use_| !device.ordered_buffers.contains(use_.usage));
+        uses.textures.retain(|use_| !device.ordered_textures.contains(use_.usage));
         *dependencies_current = true;
     } else {
         uses.record_repeated(encoder.raw.as_deref_mut().unwrap());
@@ -1212,35 +1273,37 @@ fn render_error(device: &Device, encoder: &mut EncoderState, message: &'static s
 
 #[no_mangle]
 pub unsafe extern "C" fn at1HalRenderPassSetPipeline(h: At1HalRenderPass, p: At1HalRenderPipeline) {
-    with_render(h, |device, encoder, state| {
-        if p.is_null() {
-            return render_error(device, encoder, "Render pipeline is missing");
-        }
-        if state
-            .pipeline
-            .as_ref()
-            .is_some_and(|old| Arc::as_ptr(old) == p.cast())
-        {
-            return;
-        }
-        let next = clone_handle::<RenderPipeline, _>(p);
-        let layout_changes = state
-            .pipeline
-            .as_ref()
-            .is_none_or(|old| !Arc::ptr_eq(&old.layout, &next.layout));
-        if layout_changes {
-            // DX12 clears descriptor tables on a root signature change.
-            state.applied_groups = 0;
-        }
-        state.pending_groups = next.used_groups as u32;
-        state.dependencies_dirty |= layout_changes
-            || state.pipeline.as_ref().is_some_and(|old| {
-                old.used_bindings != next.used_bindings
-                    || old.used_vertex_slots != next.used_vertex_slots
-            });
-        state.pipeline = Some(next);
-        state.pipeline_dirty = true;
-    });
+    with_render(h, |device, encoder, state| set_render_pipeline(device, encoder, state, p));
+}
+
+unsafe fn set_render_pipeline(device: &Device, encoder: &mut EncoderState, state: &mut RenderState, p: At1HalRenderPipeline) {
+    if p.is_null() {
+        return render_error(device, encoder, "Render pipeline is missing");
+    }
+    if state
+        .pipeline
+        .as_ref()
+        .is_some_and(|old| Arc::as_ptr(old) == p.cast())
+    {
+        return;
+    }
+    let next = clone_handle::<RenderPipeline, _>(p);
+    let layout_changes = state
+        .pipeline
+        .as_ref()
+        .is_none_or(|old| !Arc::ptr_eq(&old.layout, &next.layout));
+    if layout_changes {
+        // DX12 clears descriptor tables on a root signature change.
+        state.applied_groups = 0;
+    }
+    state.pending_groups = next.used_groups as u32;
+    state.dependencies_dirty |= layout_changes
+        || state.pipeline.as_ref().is_some_and(|old| {
+            old.used_bindings != next.used_bindings
+                || old.used_vertex_slots != next.used_vertex_slots
+        });
+    state.pipeline = Some(next);
+    state.pipeline_dirty = true;
 }
 
 #[no_mangle]
@@ -1251,29 +1314,32 @@ pub unsafe extern "C" fn at1HalRenderPassSetBindGroup(
     count: usize,
     offsets: *const u32,
 ) {
-    with_render(h, |device, encoder, state| {
-        let Some(bound) = state.groups.get_mut(index as usize) else {
-            return render_error(device, encoder, "Render bind group slot exceeds HAL limit");
-        };
-        let offsets = slice(offsets, count);
-        match bound {
-            Some(old) if Arc::as_ptr(&old.group) == group.cast() => {
-                if old.offsets == offsets {
-                    return;
-                }
-                old.offsets.clear();
-                old.offsets.extend_from_slice(offsets);
-            }
-            _ => {
-                *bound = (!group.is_null()).then(|| BoundGroup {
-                    group: clone_handle::<BindGroup, _>(group),
-                    offsets: offsets.to_vec(),
-                });
-                state.dependencies_dirty = true;
-            }
+    with_render(h, |device, encoder, state| set_render_bind_group(device, encoder, state, index, group, slice(offsets, count)));
+}
+
+unsafe fn set_render_bind_group(device: &Device, encoder: &mut EncoderState, state: &mut RenderState, index: u32, group: At1HalBindGroup, offsets: &[u32]) {
+    let Some(bound) = state.groups.get_mut(index as usize) else {
+        return render_error(device, encoder, "Render bind group slot exceeds HAL limit");
+    };
+    if group.is_null() {
+        if bound.take().is_none() {
+            return;
         }
-        state.groups_dirty |= 1 << index;
-    });
+        state.dependencies_dirty = true;
+    } else if let Some(old) = bound {
+        if Arc::as_ptr(&old.group) != group.cast() {
+            old.group = clone_handle::<BindGroup, _>(group);
+            state.dependencies_dirty = true;
+        } else if old.offsets == offsets {
+            return;
+        }
+        old.offsets.clear();
+        old.offsets.extend_from_slice(offsets);
+    } else {
+        *bound = Some(BoundGroup { group: clone_handle::<BindGroup, _>(group), offsets: offsets.to_vec() });
+        state.dependencies_dirty = true;
+    }
+    state.groups_dirty |= 1 << index;
 }
 
 unsafe fn render_range(b: At1HalBuffer, offset: u64, size: u64) -> Option<VertexRange> {
@@ -1301,23 +1367,25 @@ pub unsafe extern "C" fn at1HalRenderPassSetVertexBuffer(
     offset: u64,
     size: u64,
 ) {
-    with_render(h, |device, encoder, state| {
-        let Some(stream) = state.vertices.get_mut(index as usize) else {
-            return render_error(device, encoder, "Vertex slot exceeds HAL limit");
+    with_render(h, |device, encoder, state| set_render_vertex(device, encoder, state, index, b, offset, size));
+}
+
+unsafe fn set_render_vertex(device: &Device, encoder: &mut EncoderState, state: &mut RenderState, index: u32, b: At1HalBuffer, offset: u64, size: u64) {
+    let Some(stream) = state.vertices.get_mut(index as usize) else {
+        return render_error(device, encoder, "Vertex slot exceeds HAL limit");
+    };
+    if b.is_null() {
+        state.dependencies_dirty |= stream.take().is_some();
+    } else {
+        let Some(binding) = render_range(b, offset, size) else {
+            return render_error(device, encoder, "Invalid vertex buffer range");
         };
-        if b.is_null() {
-            state.dependencies_dirty |= stream.take().is_some();
-        } else {
-            let Some(binding) = render_range(b, offset, size) else {
-                return render_error(device, encoder, "Invalid vertex buffer range");
-            };
-            state.dependencies_dirty |= stream
-                .as_ref()
-                .is_none_or(|old| !Arc::ptr_eq(&old.buffer, &binding.buffer));
-            *stream = Some(binding);
-        }
-        state.vertices_dirty |= 1 << index;
-    });
+        state.dependencies_dirty |= stream
+            .as_ref()
+            .is_none_or(|old| !Arc::ptr_eq(&old.buffer, &binding.buffer));
+        *stream = Some(binding);
+    }
+    state.vertices_dirty |= 1 << index;
 }
 
 #[no_mangle]
@@ -1347,13 +1415,14 @@ pub unsafe extern "C" fn at1HalRenderPassSetScissorRect(
     w: u32,
     height: u32,
 ) {
-    with_render(h, |_, encoder, state| {
-        let rect = hal::Rect { x, y, w, h: height };
-        if state.native_open {
-            encoder.raw.as_mut().unwrap().set_scissor_rect(&rect);
-        }
-        state.scissor = Some(rect);
-    });
+    with_render(h, |_, encoder, state| set_render_scissor(encoder, state, hal::Rect { x, y, w, h: height }));
+}
+
+unsafe fn set_render_scissor(encoder: &mut EncoderState, state: &mut RenderState, rect: hal::Rect<u32>) {
+    if state.native_open {
+        encoder.raw.as_mut().unwrap().set_scissor_rect(&rect);
+    }
+    state.scissor = Some(rect);
 }
 
 #[no_mangle]
@@ -1361,17 +1430,18 @@ pub unsafe extern "C" fn at1HalRenderPassSetBlendConstant(
     h: At1HalRenderPass,
     color: *const At1HalColor,
 ) {
-    with_render(h, |_, encoder, state| {
-        let c = &*color;
-        state.blend = [c.r as f32, c.g as f32, c.b as f32, c.a as f32];
-        if state.native_open {
-            encoder
-                .raw
-                .as_mut()
-                .unwrap()
-                .set_blend_constants(&state.blend);
-        }
-    });
+    with_render(h, |_, encoder, state| set_render_blend(encoder, state, &*color));
+}
+
+unsafe fn set_render_blend(encoder: &mut EncoderState, state: &mut RenderState, c: &At1HalColor) {
+    state.blend = [c.r as f32, c.g as f32, c.b as f32, c.a as f32];
+    if state.native_open {
+        encoder
+            .raw
+            .as_mut()
+            .unwrap()
+            .set_blend_constants(&state.blend);
+    }
 }
 
 #[no_mangle]
@@ -1558,36 +1628,42 @@ impl RenderState {
                 .dependencies
                 .textures
                 .iter()
-                .any(|(texture, range, _)| self.conflicts_with_attachment(texture, *range))
+                .any(|use_| self.conflicts_with_attachment(&use_.texture, use_.range))
         {
             render_error(device, encoder, "Render draw aliases a writable resource");
             return false;
         }
 
         let mut needs_barrier = false;
-        for (buffer, usage) in &self.dependencies.buffers {
+        // Classify each resource from one encoder-map lookup. Established
+        // reads or writes within this native pass require no second lookup.
+        for PassBufferUse { buffer, usage, record } in &mut self.dependencies.buffers {
             let key = Arc::as_ptr(buffer) as usize;
+            *record = true;
             if let Some(previous) = encoder.buffers.get(&key) {
-                needs_barrier |= buffer_hazard(device, previous.last, *usage)
-                    && (previous.last != *usage || !self.segment_buffer_writes.contains(&key));
+                let same = previous.last == *usage;
+                let segment_write = same && self.segment_buffer_writes.contains(&key);
+                needs_barrier |= buffer_hazard(device, previous.last, *usage) && !segment_write;
+                *record = !same || (usage.intersects(wgt::BufferUses::EXCLUSIVE) && !segment_write);
             }
         }
-        for (texture, range, usage) in &self.dependencies.textures {
+        for PassTextureUse { texture, range, usage, record } in &mut self.dependencies.textures {
             let key = (
                 Arc::as_ptr(texture) as usize,
                 range.base_mip_level,
                 range.base_array_layer,
             );
+            *record = true;
             if let Some(previous) = encoder.textures.get(&key) {
-                needs_barrier |= previous
-                    .discarded_after
-                    .intersects(hal::FormatAspects::new(texture.format, range.aspect))
-                    || (texture_hazard(device, previous.last, *usage)
-                        && (previous.last != *usage
-                            || !self.segment_texture_writes.contains(&key)));
+                let discarded = previous.discarded_after.intersects(hal::FormatAspects::new(texture.format, range.aspect));
+                let same = previous.last == *usage;
+                let segment_write = same && self.segment_texture_writes.contains(&key);
+                needs_barrier |= discarded || (texture_hazard(device, previous.last, *usage) && !segment_write);
+                *record = discarded || !same || (usage.intersects(wgt::TextureUses::EXCLUSIVE) && !segment_write);
             }
         }
-        if needs_barrier && self.native_open {
+        let restart = needs_barrier && self.native_open;
+        if restart {
             // Preserve attachment contents while moving a real barrier to an
             // encoder boundary. Timestamped, resolving, and discarding passes
             // have fixed endpoints and their producers must prepare such reads.
@@ -1616,36 +1692,25 @@ impl RenderState {
             self.segment_buffer_writes.clear();
             self.segment_texture_writes.clear();
         }
-        for (buffer, usage) in &self.dependencies.buffers {
-            let key = Arc::as_ptr(buffer) as usize;
-            let exclusive =
-                usage.intersects(wgt::BufferUses::EXCLUSIVE);
-            if !encoder.buffers.get(&key).is_some_and(|previous| {
-                previous.last == *usage && (!exclusive || self.segment_buffer_writes.contains(&key))
-            }) {
+        for PassBufferUse { buffer, usage, record } in &self.dependencies.buffers {
+            let exclusive = usage.intersects(wgt::BufferUses::EXCLUSIVE);
+            if *record || (restart && exclusive) {
                 encoder.use_buffer(buffer, *usage);
                 if exclusive {
-                    self.segment_buffer_writes.push(key);
+                    self.segment_buffer_writes.push(Arc::as_ptr(buffer) as usize);
                 }
             }
         }
-        for (texture, range, usage) in &self.dependencies.textures {
-            let key = (
-                Arc::as_ptr(texture) as usize,
-                range.base_mip_level,
-                range.base_array_layer,
-            );
+        for PassTextureUse { texture, range, usage, record } in &self.dependencies.textures {
             let exclusive = usage.intersects(wgt::TextureUses::EXCLUSIVE);
-            if !encoder.textures.get(&key).is_some_and(|previous| {
-                previous.last == *usage
-                    && !previous
-                        .discarded_after
-                        .intersects(hal::FormatAspects::new(texture.format, range.aspect))
-                    && (!exclusive || self.segment_texture_writes.contains(&key))
-            }) {
+            if *record || (restart && exclusive) {
                 encoder.use_texture(texture, *range, *usage);
                 if exclusive {
-                    self.segment_texture_writes.push(key);
+                    self.segment_texture_writes.push((
+                        Arc::as_ptr(texture) as usize,
+                        range.base_mip_level,
+                        range.base_array_layer,
+                    ));
                 }
             }
         }
@@ -1723,14 +1788,65 @@ pub unsafe extern "C" fn at1HalRenderPassDraw(
     first_vertex: u32,
     first_instance: u32,
 ) {
+    with_render(h, |device, encoder, state| draw_render(device, encoder, state, vertices, instances, first_vertex, first_instance));
+}
+
+unsafe fn draw_render(device: &Device, encoder: &mut EncoderState, state: &mut RenderState, vertices: u32, instances: u32, first_vertex: u32, first_instance: u32) {
+    if state.draw_ready(device, encoder) {
+        encoder
+            .raw
+            .as_mut()
+            .unwrap()
+            .draw(first_vertex, vertices, first_instance, instances);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1HalRenderPassDrawWithState(
+    h: At1HalRenderPass,
+    pending: *const At1HalRenderDrawState,
+    vertices: u32,
+    instances: u32,
+    first_vertex: u32,
+    first_instance: u32,
+) {
     with_render(h, |device, encoder, state| {
-        if state.draw_ready(device, encoder) {
-            encoder
-                .raw
-                .as_mut()
-                .unwrap()
-                .draw(first_vertex, vertices, first_instance, instances);
+        if let Some(pending) = pending.as_ref() {
+            if (pending.groupMask | pending.vertexMask) & !0b11 != 0 {
+                return render_error(device, encoder, "Invalid batched render state slot");
+            }
+            if pending.setPipeline != 0 {
+                set_render_pipeline(device, encoder, state, pending.pipeline);
+            }
+            let mut groups = pending.groupMask;
+            while groups != 0 && !encoder.failed {
+                let slot = groups.trailing_zeros();
+                groups &= groups - 1;
+                let bound = &pending.groups[slot as usize];
+                let Some(offsets) = bound.offsets.get(..bound.offsetCount as usize) else {
+                    return render_error(device, encoder, "Too many batched dynamic offsets");
+                };
+                set_render_bind_group(device, encoder, state, slot, bound.group, offsets);
+            }
+            let mut streams = pending.vertexMask;
+            while streams != 0 && !encoder.failed {
+                let slot = streams.trailing_zeros();
+                streams &= streams - 1;
+                let stream = &pending.streams[slot as usize];
+                set_render_vertex(device, encoder, state, slot, stream.buffer, stream.offset, stream.size);
+            }
+            if encoder.failed {
+                return;
+            }
+            if pending.setScissor != 0 {
+                let [x, y, w, h] = pending.scissor;
+                set_render_scissor(encoder, state, hal::Rect { x, y, w, h });
+            }
+            if pending.setBlend != 0 {
+                set_render_blend(encoder, state, &pending.blend);
+            }
         }
+        draw_render(device, encoder, state, vertices, instances, first_vertex, first_instance);
     });
 }
 
@@ -1823,6 +1939,88 @@ fn buffer_bounds(device: &Device, buffer: &Buffer, offset: u64, size: u64) -> bo
         true
     }
 }
+#[no_mangle]
+pub unsafe extern "C" fn at1HalEncoderReserveBufferPrefix(
+    h: At1HalEncoder,
+    b: At1HalBuffer,
+    capacity: u64,
+) -> *mut c_void {
+    let encoder = ref_handle::<Encoder, _>(h);
+    let buffer = clone_handle::<Buffer, _>(b);
+    if capacity == 0
+        || !Arc::ptr_eq(&buffer.device, &encoder.device)
+        || buffer.can_be_cpu_owned()
+        || buffer.usage & At1HalBufferUsage_CopyDst == 0
+        || !buffer_bounds(&encoder.device, &buffer, 0, capacity)
+    {
+        return ptr::null_mut();
+    }
+    let mut state = encoder.state.lock();
+    if state.failed || state.raw.is_none() || encoder.device.lost.load(Ordering::Acquire) {
+        return ptr::null_mut();
+    }
+    let mut slot = buffer.prefix_staging.lock();
+    if slot.is_none() {
+        let created = (|| {
+            let raw = encoder.device.raw().create_buffer(&hal::BufferDescriptor {
+                label: Some("AT1 encoder prefix upload"),
+                size: buffer.allocation_size,
+                usage: wgt::BufferUses::MAP_WRITE | wgt::BufferUses::COPY_SRC,
+                memory_flags: hal::MemoryFlags::PREFER_COHERENT,
+            })?;
+            let staging = UploadBuffer {
+                device: encoder.device.clone(),
+                raw: Some(raw),
+            };
+            let mapping = encoder.device.raw().map_buffer(staging.raw(), 0..buffer.allocation_size)?;
+            Ok(Arc::new(PrefixStaging {
+                buffer: staging,
+                mapping,
+                reserved: AtomicBool::new(false),
+            }))
+        })();
+        match created {
+            Ok(staging) => *slot = Some(staging),
+            Err(error) => {
+                drop(slot);
+                drop(state);
+                backend_error(&encoder.device, error);
+                return ptr::null_mut();
+            }
+        }
+    }
+    let staging = slot.as_ref().unwrap();
+    if staging.reserved.swap(true, Ordering::AcqRel) {
+        return ptr::null_mut();
+    }
+    let pointer = staging.mapping.ptr.as_ptr();
+    let staging = staging.clone();
+    drop(slot);
+    state.prefix_uploads.push(PrefixUpload { destination: buffer, staging, capacity, bytes: None });
+    pointer.cast()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1HalEncoderSealBufferPrefix(
+    h: At1HalEncoder,
+    b: At1HalBuffer,
+    bytes: u64,
+) -> At1HalBool {
+    let encoder = ref_handle::<Encoder, _>(h);
+    let mut state = encoder.state.lock();
+    let Some(upload) = state.prefix_uploads.iter_mut().find(|upload| Arc::as_ptr(&upload.destination) == b.cast()) else {
+        return false as At1HalBool;
+    };
+    if upload.bytes.is_some() || bytes > upload.capacity || bytes % 4 != 0 {
+        return false as At1HalBool;
+    }
+    if bytes != 0 && !upload.staging.mapping.is_coherent {
+        encoder.device.raw().flush_mapped_ranges(upload.staging.buffer.raw(), &[0..bytes]);
+    }
+    upload.bytes = Some(bytes);
+    true as At1HalBool
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn at1HalEncoderClearBuffer(
     h: At1HalEncoder,
@@ -2541,6 +2739,36 @@ unsafe fn preamble(
     let mut state = None;
     let mut buffer_barriers = Vec::new();
     let mut texture_barriers = Vec::new();
+    for upload in &body.prefix_uploads {
+        let Some(size) = NonZeroU64::new(upload.bytes.unwrap()) else { continue };
+        let b = &upload.destination;
+        let previous = &mut *b.state.get();
+        let raw = dependency_encoder(device, &mut state)?.raw.as_mut().unwrap();
+        let copy_dst = wgt::BufferUses::COPY_DST;
+        if buffer_hazard(device, previous.usage, copy_dst) {
+            raw.transition_buffers(&[hal::BufferBarrier {
+                buffer: b.raw(),
+                usage: hal::StateTransition { from: previous.usage, to: copy_dst },
+            }]);
+        }
+        if !previous.initialized && size.get() != b.allocation_size {
+            raw.clear_buffer(b.raw(), 0..b.allocation_size);
+            if buffer_hazard(device, copy_dst, copy_dst) {
+                raw.transition_buffers(&[hal::BufferBarrier {
+                    buffer: b.raw(),
+                    usage: hal::StateTransition { from: copy_dst, to: copy_dst },
+                }]);
+            }
+        }
+        let source = upload.staging.buffer.raw();
+        raw.transition_buffers(&[hal::BufferBarrier {
+            buffer: source,
+            usage: hal::StateTransition { from: wgt::BufferUses::MAP_WRITE, to: wgt::BufferUses::COPY_SRC },
+        }]);
+        raw.copy_buffer_to_buffer(source, b.raw(), &[hal::BufferCopy { src_offset: 0, dst_offset: 0, size }]);
+        previous.usage = copy_dst;
+        previous.initialized = true;
+    }
     for use_ in body.buffers.values() {
         let b = &use_.buffer;
         // submit() holds this device's queue lock for the complete batch.

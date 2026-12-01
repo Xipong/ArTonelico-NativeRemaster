@@ -95,12 +95,12 @@ def test_original_model_cull_and_callers(tmp_path):
                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
 
 
-def test_native_buckets_on_budget_boundaries(tmp_path):
-    binary = tmp_path / 'native-buckets'
+def test_native_depth_order_across_resumes(tmp_path):
+    binary = tmp_path / 'native-depth-order'
     compiler = os.environ.get('AT1_VISIBILITY_CXX', 'g++')
     subprocess.run([compiler, '-std=c++20', '-mavx2', '-O2', '-Wall', '-Wextra', '-Werror',
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
                     '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
                     '-I' + str(ROOT / 'upstream/runtime/engine/include'),
-                    str(ROOT / 'tests/rendering/geometry/native_depth_buckets_cpu.cpp'), '-o', str(binary)], check=True)
+                    str(ROOT / 'tests/rendering/geometry/native_model_depth_order_cpu.cpp'), '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0:halt_on_error=1"))

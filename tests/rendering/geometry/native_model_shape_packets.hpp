@@ -287,6 +287,33 @@ void retained_parameters() {
     verify();
 
 }
+void conditional_uv_history() {
+    const auto descriptors=model_source(5,{4,3});
+    st32(descriptors.back()+8,3u);
+    const auto part=hip_scene::prepare_part(shape_state,0);
+    using UvKind=scene_source::WorldUvExpression::Kind;
+    Cpu c{};c.budget=10000000;
+    st32(program_table,hip_scene::programs[1]);hip_scene::bind_micro(micro_state);
+    // Two consecutive publications choose opposite input banks. The triangle
+    // updates the marker after the fan while the fan's anchor stays visible.
+    for(const unsigned output:{322u,774u}) {
+        resident_draws.clear();hip_scene::draw(c,shape_state);
+        check(resident_draws.size()==2,"conditional UV fixture lost a render mesh");
+        const auto vertex=hip_scene::binding.uv.sample(output+4,0)->source;
+        const auto marker=hip_scene::binding.uv.sample(118,0)->source;
+        const auto anchor=hip_scene::binding.uv.sample(119,0)->source;
+        check(vertex->kind==UvKind::stq&&vertex->geometry==part->meshes[0].source_geometry,
+              "conditional UV plan used the wrong input bank");
+        check(marker->literal==hip_scene::UvWord{0,bits(-1.f)}&&
+              anchor->kind==UvKind::anchor&&anchor->geometry==part->meshes[0].source_geometry,
+              "later marker overwrote the inherited fan anchor");
+    }
+    st32(program_table,hip_scene::programs[4]);hip_scene::bind_micro(micro_state);
+    resident_draws.clear();hip_scene::draw(c,shape_state);
+    const auto anchor=hip_scene::binding.uv.sample(119,0)->source;
+    check(anchor->kind==UvKind::anchor&&anchor->program->program==1,
+          "marker-only program replaced the previous program's anchor");
+}
 void resident_models() {
     for(unsigned kind=0;kind<=6;++kind)
         for(const auto count:{3u,16u,49u,50u,97u,129u})compare_batches(kind,{5,count,48});
@@ -436,6 +463,7 @@ void resident_models() {
           !resident_draws[0].geometry&&!resident_draws[0].program&&
           scene_source::valid(resident_draws[0]),"empty section lost its source material");
     retained_parameters();
+    conditional_uv_history();
     at1_geometry::world_submit.store(nullptr);at1_geometry::world_material.store(nullptr);
     at1_geometry::world_uv_prepare.store(nullptr);at1_geometry::world_uv_resolve.store(nullptr);
     at1_geometry::world_mesh_prepare.store(nullptr);prepared_meshes.clear();

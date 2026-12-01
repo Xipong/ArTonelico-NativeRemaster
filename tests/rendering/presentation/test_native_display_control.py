@@ -22,7 +22,7 @@ def test_native_display_control_and_material_state(tmp_path):
         'void retire_image_binding(std::uint64_t object)',
         'void load_world_palette(',
         'void apply_world_material(const scene_source::WorldMaterial &material)',
-        'void draw_world(const scene_source::WorldDraw &draw, bool raster)',
+        'void draw_world(scene_source::WorldDraw draw, bool raster)',
         'DisplayPicture display_picture()', 'void reset_source_surfaces(',
         'bool display(const DisplayPicture &picture,', 'bool present(const DisplayPicture &picture)',
         'void native_display_state(', 'void native_surface_state(', 'void world_material_state(', 'void render_state(',

@@ -12,7 +12,7 @@ PROBE = '''
 @group(1) @binding(3) var<storage, read_write> texture_probe_result: array<u32>;
 @compute @workgroup_size(1)
 fn style_probe(@builtin(global_invocation_id) gid: vec3u) {
-    let at = STRIDE + gid.x * 3u;
+    let at = 60u + gid.x * 3u;
     let uv = vec2f(bitcast<f32>(setups[at + 1u]), bitcast<f32>(setups[at + 2u]));
     let p = vec4u(pc_hd_sample(0u, uv, setups[at] != 0u, vec4f(0.0)));
     texture_probe_result[gid.x] = p.x | (p.y << 8u) | (p.z << 16u) | (p.w << 24u);
@@ -64,17 +64,33 @@ def main():
     for fmt, payload, size_exp, clamp, painted, probes in fixtures:
         size = 1 << size_exp
         setups = [0] * 60
-        setups[53:] = [size, size, 0, 0, size, size, fmt | (256 if painted else 0)]
         setups[7] = ((1 << 24) | (1 << 26)) if clamp else 0
         setups[15] = size_exp | (size_exp << 8)
+        setups[52:60] = [0, size, size, 0, 0, size, size, fmt | (256 if painted else 0)]
         probe_args = b''.join(struct.pack('<I2f', bilinear, *uv) for _, uv, bilinear, _ in probes)
-        inputs.append(probe_input(words(*setups) + probe_args, b"", words(*payload), len(probes), len(probes)))
+        inputs.append(probe_input(words(*setups) + probe_args, words(0), fmt, size, size,
+                                  words(*payload), len(probes), len(probes)))
         cases.extend({'probe': name, 'format': fmt, 'painted': painted, 'bilinear': bilinear,
                       'expected': expected} for name, _, bilinear, expected in probes)
+    # A BC3 hardware interpolant between 128 and 127 may round upward.
+    # Coverage and PABE require the integer decoded alpha of 127 even then.
+    alpha_bits = 128 | (127 << 8) | sum(2 << (16 + 3*i) for i in range(16))
+    alpha_edge = words(alpha_bits & 0xffffffff, alpha_bits >> 32, 0x07e0f800, 0)
+    for flags, label in ((64, 'alpha_test'), (8 | 1024, 'pabe')):
+        setups = [0] * 60
+        setups[0], setups[7], setups[15] = flags, 5, 2 | (2 << 8)
+        setups[52:60] = [0, 4, 4, 0, 0, 4, 4, 3]
+        probe_args = struct.pack('<I2f', True, 1.75, 1.75)
+        inputs.append(probe_input(words(*setups) + probe_args, words(0), 3, 4, 4, alpha_edge, 1, 1))
+        cases.append({'probe': label, 'format': 3, 'painted': False, 'bilinear': True, 'exact': True,
+                      'expected': 0x7f0000ff})
     adapter, readback = dispatch(args.work_dir, args.backend, 'style_probe', PROBE, inputs)
     for case, (actual,) in zip(cases, struct.iter_unpack('<I', readback), strict=True):
         case['rgba'] = actual
-        if actual != case['expected']:
+        expected = case['expected']
+        tolerance = int(case['bilinear'] and not case['painted'] and not case.get('exact'))
+        if any(abs(((actual >> bit) & 255) - ((expected >> bit) & 255)) > tolerance
+               for bit in (0, 8, 16, 24)):
             raise AssertionError(case)
     report = {'adapter': adapter, 'cases': cases, 'cases_passed': len(cases),
               'scope': 'production pc_hd_sample compute readback with synthetic BC3/RGBA8/BGRA8'}

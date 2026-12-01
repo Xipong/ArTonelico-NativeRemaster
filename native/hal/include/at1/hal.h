@@ -163,6 +163,7 @@ typedef enum At1HalAdapterType {
 
 typedef enum At1HalAddressMode {
     At1HalAddressMode_Undefined = 0x00000000,
+    At1HalAddressMode_ClampToEdge = 0x00000001,
     At1HalAddressMode_Repeat = 0x00000002,
     At1HalAddressMode_MirrorRepeat = 0x00000003,
     At1HalAddressMode_Force32 = 0x7FFFFFFF
@@ -264,6 +265,7 @@ typedef enum At1HalErrorType {
 typedef enum At1HalFeatureName {
     At1HalFeatureName_Depth32FloatStencil8 = 0x00000003,
     At1HalFeatureName_TimestampQuery = 0x00000009,
+    At1HalFeatureName_TextureCompressionBC = 0x0000000B,
     At1HalFeatureName_DualSourceBlending = 0x00000011,
     At1HalFeatureName_PrimitiveIndex = 0x00000015,
     At1HalFeatureName_TimestampQueryInsideEncoders = 0x00030024,
@@ -439,6 +441,9 @@ typedef enum At1HalTextureFormat {
     At1HalTextureFormat_Depth24PlusStencil8 = 0x0000002F,
     At1HalTextureFormat_Depth32Float = 0x00000030,
     At1HalTextureFormat_Depth32FloatStencil8 = 0x00000031,
+    At1HalTextureFormat_BC1RGBAUnorm = 0x00000032,
+    At1HalTextureFormat_BC2RGBAUnorm = 0x00000034,
+    At1HalTextureFormat_BC3RGBAUnorm = 0x00000036,
     At1HalTextureFormat_Force32 = 0x7FFFFFFF
 } At1HalTextureFormat;
 
@@ -1453,6 +1458,27 @@ static const At1HalShaderRuntimeChecks At1HalShaderRuntimeChecks_MeshShaderPrimi
         size_t renderPipelines, computePipelines, pipelineLayouts, shaderModules, querySets, encoders;
 } At1HalResourceCounts;
 
+typedef struct At1HalRenderDrawBinding {
+    At1HalBindGroup group;
+    uint32_t offsets[2];
+    uint32_t offsetCount;
+} At1HalRenderDrawBinding;
+
+typedef struct At1HalRenderDrawStream {
+    At1HalBuffer buffer;
+    uint64_t offset, size;
+} At1HalRenderDrawStream;
+
+typedef struct At1HalRenderDrawState {
+    At1HalRenderPipeline pipeline;
+    At1HalRenderDrawBinding groups[2];
+    At1HalRenderDrawStream streams[2];
+    At1HalColor blend;
+    uint32_t scissor[4];
+    uint32_t groupMask, vertexMask;
+    At1HalBool setPipeline, setBlend, setScissor;
+} At1HalRenderDrawState;
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -1479,6 +1505,14 @@ void at1HalCommandBufferRelease(At1HalCommandBuffer commandBuffer);
 At1HalComputePass at1HalEncoderBeginComputePass(At1HalEncoder commandEncoder, At1HalComputePassDescriptor const * descriptor);
 At1HalRenderPass at1HalEncoderBeginRenderPass(At1HalEncoder commandEncoder, At1HalRenderPassDescriptor const * descriptor);
 void at1HalEncoderClearBuffer(At1HalEncoder commandEncoder, At1HalBuffer buffer, uint64_t offset, uint64_t size);
+/* Reserve mapped staging for a private destination's next command batch.
+ * An outstanding reservation returns null until its command is discarded or
+ * its submission retires. Write no more than capacity bytes and seal the
+ * initialized prefix before finishing the encoder. All readers must be in
+ * the same submission, at or after this encoder.
+ */
+void *at1HalEncoderReserveBufferPrefix(At1HalEncoder encoder, At1HalBuffer buffer, uint64_t capacity);
+At1HalBool at1HalEncoderSealBufferPrefix(At1HalEncoder encoder, At1HalBuffer buffer, uint64_t bytes);
 void at1HalEncoderCopyBufferToBuffer(At1HalEncoder commandEncoder, At1HalBuffer source, uint64_t sourceOffset, At1HalBuffer destination, uint64_t destinationOffset, uint64_t size);
 void at1HalEncoderCopyBufferToTexture(At1HalEncoder commandEncoder, At1HalTexelCopyBufferInfo const * source, At1HalTexelCopyTextureInfo const * destination, At1HalExtent3D const * copySize);
 void at1HalEncoderCopyTextureToBuffer(At1HalEncoder commandEncoder, At1HalTexelCopyTextureInfo const * source, At1HalTexelCopyBufferInfo const * destination, At1HalExtent3D const * copySize);
@@ -1510,6 +1544,7 @@ At1HalSampler at1HalDeviceCreateSampler(At1HalDevice device, At1HalSamplerDescri
 At1HalShaderModule at1HalCompileShader(At1HalDevice device, At1HalShaderModuleDescriptor const * descriptor);
 At1HalTexture at1HalDeviceCreateTexture(At1HalDevice device, At1HalTextureDescriptor const * descriptor);
 void at1HalDeviceDestroy(At1HalDevice device);
+At1HalBool at1HalDeviceHasFeature(At1HalDevice device, At1HalFeatureName feature);
 At1HalStatus at1HalDeviceGetLimits(At1HalDevice device, At1HalLimits * limits);
 At1HalQueue at1HalDeviceGetQueue(At1HalDevice device);
 void at1HalDeviceAddRef(At1HalDevice device);
@@ -1524,6 +1559,8 @@ void at1HalQueueWriteBuffer(At1HalQueue queue, At1HalBuffer buffer, uint64_t buf
 void at1HalQueueWriteTexture(At1HalQueue queue, At1HalTexelCopyTextureInfo const * destination, void const * data, size_t dataSize, At1HalTexelCopyBufferLayout const * dataLayout, At1HalExtent3D const * writeSize);
 void at1HalQueueRelease(At1HalQueue queue);
 void at1HalRenderPassDraw(At1HalRenderPass renderPassEncoder, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance);
+/* Apply the pending state and record this draw under the same encoder lease. */
+void at1HalRenderPassDrawWithState(At1HalRenderPass pass, At1HalRenderDrawState const * state, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance);
 void at1HalRenderPassEnd(At1HalRenderPass renderPassEncoder);
 void at1HalRenderPassSetBindGroup(At1HalRenderPass renderPassEncoder, uint32_t groupIndex, At1HalBindGroup group, size_t dynamicOffsetCount, uint32_t const * dynamicOffsets);
 void at1HalRenderPassSetBlendConstant(At1HalRenderPass renderPassEncoder, At1HalColor const * color);

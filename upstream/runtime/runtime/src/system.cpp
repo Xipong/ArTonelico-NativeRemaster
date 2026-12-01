@@ -3,6 +3,7 @@
 #include "at1_scene_capture.hpp"
 #include "at1_effect_graph_state.hpp"
 #include "at1_hip_scene.hpp"
+#include "at1_model_depth_order.hpp"
 #include "dmac.hpp"
 #include "graphics_sync.hpp"
 #include "vif.hpp"
@@ -586,7 +587,7 @@ std::uint32_t video_options() { return g_video_options.load(std::memory_order_re
 namespace {
 
 constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
-constexpr std::uint32_t kStateVersion = 25;
+constexpr std::uint32_t kStateVersion = 26;
 
 enum class TimelineOperation { state, elf, boot };
 
@@ -655,6 +656,7 @@ void preflight_state_load(const std::uint8_t *data, std::size_t size) {
 // its rollback each retire a host generation; guest time never identifies it.
 void retire_native_timeline(bool replacing_elf) {
     at1_effect_graph_cut::cancel();
+    at1_model_depth_order::reset();
     scene_source::world_epoch.fetch_add(1,std::memory_order_acq_rel);
     // ELF and state loads may replace RAM without going through guest stores.
     source_memory_revision::replace_ram(g_ram);
@@ -711,6 +713,7 @@ void machine_state(state::Stream &s) {
     vif::state(s);
     vu::state(s);
     hip_scene::source_state(s);
+    at1_model_depth_order::source_state(s);
     at1_display_source::state(s);
     hip_textures::source_state(s);
     ipu::state(s);

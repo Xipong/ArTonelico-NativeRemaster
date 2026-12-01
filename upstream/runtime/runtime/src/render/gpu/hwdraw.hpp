@@ -42,7 +42,7 @@ struct Context {
 };
 bool try_motion_allocation(const std::function<bool()> &allocate);
 
-inline constexpr unsigned kWorldUniformBytes = 352;
+inline constexpr unsigned kWorldUniformBytes = 240;
 inline constexpr unsigned kScenePortraitLimit = at1::hud_source::capacity / 2;
 struct ScenePortrait {
     std::uint32_t primitive; // original shape ordinal, never a compacted index
@@ -76,15 +76,15 @@ struct SceneSurfaceBinding {
     bool display_chart=true;
     bool operator==(const SceneSurfaceBinding &) const = default;
 };
-// Each replacement binds its immutable sample bytes independently of the
-// source rectangle and sampling policy selected by this draw.
+// The immutable image owns the texels. The draw owns the source rectangle
+// and sampling policy, and the renderer binds the resident sampled image.
 struct SceneReplacement {
     using Buffer = std::shared_ptr<std::remove_pointer_t<At1HalBuffer>>;
-    Buffer pixels;
+    std::shared_ptr<const ::at1::hd::Image> image;
     // Width, height, source origin and extent, and format/sampling.
     std::array<std::uint32_t,7> descriptor{};
     bool operator==(const SceneReplacement &) const = default;
-    explicit operator bool() const { return bool(pixels); }
+    explicit operator bool() const { return bool(image); }
 };
 
 

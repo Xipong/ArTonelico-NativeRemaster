@@ -311,6 +311,18 @@ struct WorldDraw {
     std::array<Vector,floor_clip_capacity> floor_planes{};
     unsigned floor_plane_count{};
 };
+// Location-owned placements keep their static descriptor across source
+// ticks. Each ordered use owns the authoring camera sample independently.
+struct WorldPlacement {
+    std::shared_ptr<const WorldDraw> instance;
+    Camera camera;
+    WorldDraw sample() const {
+        auto draw=*instance;
+        draw.frame=camera.sample;
+        draw.source.camera=camera;
+        return draw;
+    }
+};
 inline bool valid_lease(const WorldGeometry &geometry) noexcept {
     if(!geometry.revision || !geometry.count || geometry.count>geometry.vertices.size() ||
        geometry.count>(1u<<20) || geometry.guard_count>2)return false;

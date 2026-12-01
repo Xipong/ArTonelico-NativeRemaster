@@ -74,13 +74,13 @@ def test_resume_refuses_existing_target_without_overwrite(tmp_path):
     assert not (run/'resume.state').exists()
 
 
-@pytest.mark.parametrize('version', [11, 12, 13, 14, 15])
-def test_archive_metadata_is_read_only(tmp_path, version):
+@pytest.mark.parametrize('version', [11, 15, m.CURRENT_STATE_VERSION - 1])
+def test_preflight_refuses_archived_checkpoints_without_copies(tmp_path, version):
     state, card, run = sources(tmp_path, version=version)
-    with state.open('rb') as f:
-        layout = m.read_layout(f)
-    assert layout.frame == 41999 and layout.version == version
-    assert not layout.metadata()['runtime_version_matches']
-    with pytest.raises(ValueError, match='inspection-only'):
+    sources_before = {path: hashlib.sha256(path.read_bytes()).digest() for path in (state, card)}
+    with state.open('rb') as f, pytest.raises(ValueError, match='requires native state version'):
+        m.read_layout(f)
+    with pytest.raises(ValueError, match='requires native state version'):
         m.prepare_qa_resume(state, card, run, 48000)
     assert not tuple(run.iterdir())
+    assert all(hashlib.sha256(path.read_bytes()).digest() == digest for path, digest in sources_before.items())

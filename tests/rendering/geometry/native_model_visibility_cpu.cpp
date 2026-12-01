@@ -24,8 +24,13 @@ void slow_st16(unsigned, std::uint16_t) { throw std::runtime_error("slow write16
 void slow_st32(unsigned, std::uint32_t) { throw std::runtime_error("slow write32"); }
 void slow_st64(unsigned, std::uint64_t) { throw std::runtime_error("slow write64"); }
 void slow_st128(unsigned, const Reg128&) { throw std::runtime_error("slow write128"); }
-bool preempt(Cpu&) { throw std::runtime_error("preempt"); }
+bool (*projection_boundary)(Cpu&){};
+bool preempt(Cpu& c) {
+    if(projection_boundary)return projection_boundary(c);
+    throw std::runtime_error("preempt");
+}
 void model_call(Cpu&, unsigned);
+namespace kernel { int current_thread() { return 1; } }
 unsigned draws{}, auxiliary{}, materials{}, render_v0{};
 std::array<unsigned, 8> draw_order{};
 bool native_projector=false;
@@ -168,6 +173,40 @@ void paired_first(float x,float y,float w,bool stock_visible,bool native_visible
     check(draws==unsigned(native_visible && enabled),"native unsorted draw");
     check(native.pc==original.pc && native.r[29].w[0]==original.r[29].w[0],"model caller ABI");
     if(draws) check(draw_order[0]==object && render_v0==0,"native visible result did not reach packet author");
+}
+
+void project_bounds_across_event(bool unwind) {
+    // All original corners are to the left of the widened viewport. The
+    // event can edit a corner already committed to the guest frame.
+    setup(-300,96);
+    auto c=caller();
+    c.r[16].w[0]=object+320;
+    c.r[17].w[0]=object;
+    c.r[29].w[0]-=208;
+    const auto frame=c.r[29].w[0],returned=c.r[31].w[0];
+    st64(frame+192,returned);
+    c.budget=55;
+    projection_boundary=unwind ? +[](Cpu& state) {
+        check(state.r[13].w[0]==1,"single projected corner at checkpoint");
+        check(ld32(state.r[29].w[0])<28000,"corner missing at checkpoint");
+        return true;
+    } : +[](Cpu& state) {
+        check(state.r[13].w[0]==1,"single projected corner at event");
+        check(ld32(state.r[29].w[0])<28000,"corner missing at event");
+        st32(state.r[29].w[0],45000);
+        state.budget=1000000;
+        return false;
+    };
+    at1_scene_lists::project_model(c,0x14f4ec,0);
+    projection_boundary=nullptr;
+    if(unwind) {
+        check(c.pc==(0x14f574|kUnwind),"saved model projection return PC");
+        st32(frame,45000);
+        c.budget=1000000;
+        at1_scene_lists::project_model(c,0x14f574,0);
+    }
+    check(c.pc==returned && c.r[29].w[0]==frame+208,"model projection frame restored");
+    check(c.r[2].w[0]==0 && ld32(frame+144)==45000,"bounds use guest edits across event");
 }
 
 void clip_guardband(float x,float w,bool rejected,float near=.125f) {
@@ -348,6 +387,30 @@ void long_mixed_model_sections() {
     }
     check(std::all_of(consumed.begin(),consumed.end(),[](bool value){return value;}),
           "long bank8 did not consume raw, STQ, color and projected source values");
+    for(unsigned at=0;at<expected.size();++at) {
+        const auto &last=expected[at];
+        const auto value=hip_scene::binding.uv.sample(at,0);
+        const auto &actual=*value->source;
+        check(actual.kind==last.kind,"long bank8 retained the wrong final writer");
+        if(last.kind==UvKind::constant)
+            check(actual.literal==last.literal,"long bank8 changed a final raw word");
+        else
+            check(actual.geometry==prepared->meshes[last.batch].source_geometry&&actual.vertex==last.vertex,
+                  "long bank8 changed the final source vertex");
+    }
+    const auto previous_resolve=at1_geometry::world_uv_resolve.exchange(resolve_uv_contract);
+    state::Writer checkpoint;hip_scene::source_state(checkpoint);
+    hip_scene::reset_source(false);
+    state::Reader restored(checkpoint.out.data(),checkpoint.out.size());hip_scene::source_state(restored);
+    check(hip_scene::binding.input_side==side,"long bank8 checkpoint changed the next input bank");
+    for(unsigned at=0;at<expected.size();++at) {
+        const auto &last=expected[at];
+        const auto value=hip_scene::binding.uv.sample(at,0);
+        const auto numeric=last.kind==UvKind::constant ? last.literal : hip_scene::UvWord{unsigned(last.kind),last.vertex};
+        check(value->source->kind==UvKind::constant&&value->source->literal==numeric,
+              "long bank8 checkpoint lost a resolved word");
+    }
+    at1_geometry::world_uv_resolve.store(previous_resolve);
     at1_geometry::world_submit.store(nullptr);at1_geometry::world_material.store(nullptr);
     at1_geometry::world_uv_prepare.store(nullptr);
 }
@@ -391,6 +454,7 @@ int main(int argc,char**argv) { try {
         paired_sorted(680,type,true);
         paired_sorted(-240,type,false);
     }
+    project_bounds_across_event(false);project_bounds_across_event(true);
     clip_guardband(-80,1,false);clip_guardband(680,1,false);
     clip_guardband(-1800,1,true);clip_guardband(2500,1,true);clip_guardband(-80,20000,true);
     clip_guardband(-80,1,true,1);

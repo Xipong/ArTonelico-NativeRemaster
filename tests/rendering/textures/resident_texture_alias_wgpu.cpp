@@ -23,14 +23,19 @@ void resident_material_pixels() {
     const std::array stock{0x80000000u, 0x80000000u, 0x80000000u, 0x80000000u};
     publish_image({{source_id, 0, 0}, 2, 2, PSMCT32,
         {reinterpret_cast<const std::uint8_t *>(stock.data()), sizeof(stock)}});
-    const auto replacement = [](unsigned color) {
-        at1::hd::Image image;
-        image.width = image.height = 2;
-        image.format = 4;
-        image.blocks = std::vector<std::uint32_t>(4, color | 0x80000000u);
+    const auto payloads=std::make_shared<const std::array<std::vector<std::uint32_t>,2>>(
+        std::array{std::vector<std::uint32_t>(4,foreground_a | 0x80000000u),
+                   std::vector<std::uint32_t>(4,foreground_b | 0x80000000u)});
+    const auto replacement=[&](unsigned index) {
+        auto image=std::make_shared<at1::hd::Image>();
+        image->width=image->height=2;
+        image->format=4;
+        image->blocks=at1::hd::BlockPayload(
+            std::shared_ptr<const std::vector<std::uint32_t>>(payloads,&(*payloads)[index]));
         return image;
     };
-    const auto stamp = [&](unsigned x, unsigned color, const at1::hd::Image &image) {
+    const auto image_a=replacement(0),image_b=replacement(1);
+    const auto stamp = [&](unsigned x,unsigned color,const std::shared_ptr<const at1::hd::Image> &image) {
         ++g_setup_generation;
         const auto vertices = make_sprite({double(x), 2, stamp_size, stamp_size, .5, .5, 1, 1}, 0x808080u);
         draw(textured, vertices.data(), int(vertices.size()));
@@ -38,7 +43,7 @@ void resident_material_pixels() {
         need(batch.prims.size() == kPrimWords && batch.materials.size() == 1, "admit an HD sprite");
         auto &material = batch.materials.front();
         material.image = bind_native_image(material.raster.data(), nullptr, {source_id, 0, 0});
-        material.replacement = hd_replacement(image, 0, 0, 2, 2, g_serial);
+        material.replacement = hd_replacement(image,0,0,2,2);
         need(bool(material.image) && bool(material.replacement), "bind native image and HD payload");
         hw::scene_position(static_cast<unsigned>(g_commands.size()));
         record_scene_input(batch, scene_input(batch, batch.prims.data(), 1));
@@ -46,26 +51,24 @@ void resident_material_pixels() {
         reset_batch();
         rectangle(x, 2, stamp_size, stamp_size, color);
     };
-    const auto add_pressure = [] {
-        // Two independent bindable payloads exceed the 16 MiB retention
-        // budget even though neither is oversized on its own.
-        at1::hd::Image first, second;
-        first.width = first.height = second.width = second.height = 1536;
-        first.format = second.format = 4;
-        first.blocks = std::vector<std::uint32_t>(1536u * 1536u, 0x12345678);
-        second.blocks = std::vector<std::uint32_t>(1536u * 1536u, 0xdeadbeef);
-        need(bool(hd_replacement(first, 0, 0, 512, 512, g_serial)), "admit first competing HD payload");
-        need(bool(hd_replacement(second, 0, 0, 512, 512, g_serial)), "admit second competing HD payload");
+    auto &cache=hw::live::native_texture_decoder;
+    need(cache.init(g_device,g_queue,false),"initialize sampled texture residency budget");
+    const auto add_pressure=[&] {
+        // The two resident textures together exceed the 96 MiB cache.
+        constexpr unsigned size=3584;
+        const auto evictions=cache.cache_usage().budget_evictions;
+        for(const auto rgba:{0x12345678u,0xdeadbeefu}) {
+            auto image=std::make_shared<at1::hd::Image>();
+            image->width=image->height=size;
+            image->format=4;
+            image->blocks=std::vector<std::uint32_t>(std::size_t(size)*size,rgba);
+            need(bool(cache.acquire_replacement(image,false)),"admit competing HD payload");
+        }
+        need(cache.cache_usage().budget_evictions>evictions,"evict a cache-owned sampled texture");
     };
-    {
-        const auto image = replacement(foreground_a);
-        stamp(2, foreground_a, image);
-        add_pressure();
-        const auto cold_uploads = g_resident_cold.load(std::memory_order_relaxed);
-        stamp(12, foreground_a, image);
-        need(g_resident_cold.load(std::memory_order_relaxed) == cold_uploads,
-             "an unchanged HD payload was uploaded twice within one submission");
-    }
+    // Two caption-style aliases have the same owner but different words.
+    stamp(2,foreground_a,image_a);
+    stamp(12,foreground_b,image_b);
 
     auto text = seed;
     text.ctx[0].xyoffset = std::uint64_t(1728 * 16) | (std::uint64_t(1824 * 16) << 32);
@@ -106,8 +109,10 @@ void resident_material_pixels() {
     paint(22, true, foreground_a, coverage(224, 160, true));
     submit();
 
-    stamp(22, foreground_b, replacement(foreground_b));
+    post::drain(); // return render ownership before using its cache
     add_pressure();
+    stamp(22,foreground_b,image_b);
+    stamp(32,foreground_a,image_a);
     paint(32, false, foreground_b, coverage(216, 160, false));
     overlay.reset();
     submit(); // no GPU wait between the old and new users of the caches

@@ -33,11 +33,34 @@ bool hd_same(const at1::hd::Request &a,const at1::hd::Request &b) {
 }
 std::array<std::uint64_t,battle::slots.size()> g_battle_hits{}, g_battle_misses{};
 
-hw::SceneReplacement hd_replacement(const at1::hd::Image &image,unsigned x,unsigned y,
-                                    unsigned width,unsigned height,std::uint64_t serial=0) {
-    auto pixels=g_texture_resident.admit(image.blocks.owner(),{image.blocks.data(),image.blocks.size()},serial);
-    const auto format=at1::hd::art_descriptor_format(image.art_profile,image.format);
-    return {std::move(pixels),{image.width,image.height,x,y,width,height,format}};
+hw::SceneReplacement hd_replacement(const std::shared_ptr<const at1::hd::Image> &image,
+                                    unsigned x,unsigned y,unsigned width,unsigned height) {
+    const auto format=at1::hd::art_descriptor_format(image->art_profile,image->format);
+    return {image,{image->width,image->height,x,y,width,height,format}};
+}
+
+std::shared_ptr<const at1::hd::Image> battle_caption_image(
+        const std::shared_ptr<const battle::Materials> &owner,unsigned slot,
+        const at1::native_ui::Canvas &canvas) {
+    static std::weak_ptr<const battle::Materials> previous;
+    static std::array<std::shared_ptr<const at1::hd::Image>,battle::slots.size()> images;
+    if (previous.lock()!=owner) {
+        previous=owner;
+        images={};
+    }
+    auto &image=images[slot];
+    if (!image) {
+        auto prepared=std::make_shared<at1::hd::Image>();
+        prepared->width=canvas.width*canvas.raster_scale;
+        prepared->height=canvas.height*canvas.raster_scale;
+        prepared->format=4;
+        if (slot>=battle::names && slot<battle::headings)
+            prepared->art_profile=at1::hd::ArtProfile::painted2d;
+        prepared->blocks=at1::hd::BlockPayload(
+            std::shared_ptr<const std::vector<std::uint32_t>>(owner,&canvas.rgba));
+        image=std::move(prepared);
+    }
+    return image;
 }
 
 const ::at1::battle_text::Formats &battle_number_formats() {
@@ -144,13 +167,9 @@ void plan_hd(std::uint32_t prims) try {
         const auto sw=sr.width?sr.width:1u<<((r.tex0>>26)&15u), sh=sr.height?sr.height:1u<<((r.tex0>>30)&15u);
         if (!native) continue;
         const auto use_caption=[&](const char *evidence) {
-            auto pixels=g_texture_resident.admit(captions,canvas->rgba,g_serial);
-            if(!pixels)return false;
             const auto &rect=battle::slots[slot];
-            const auto format=4u | (slot>=battle::names && slot<battle::headings
-                                     ? at1::hd::art_nearest_bit : 0u);
-            material.replacement={std::move(pixels),{canvas->width*canvas->raster_scale,
-                canvas->height*canvas->raster_scale,rect.x,rect.y,rect.width,rect.height,format}};
+            material.replacement=hd_replacement(battle_caption_image(captions,slot,*canvas),
+                rect.x,rect.y,rect.width,rect.height);
             if(battle_material_trace() && ++g_battle_hits[slot]==1)
                 std::fprintf(stderr,"[at1-battle-material] prepared slot=%u frame=%llu evidence=%s tex0=%016llx\n",
                     slot,static_cast<unsigned long long>(frame_count()),evidence,
@@ -201,8 +220,7 @@ void plan_hd(std::uint32_t prims) try {
         // Fractional tap wrap on the HD grid needs integral source->HD scale.
         // Reject instead of coercing a partial/odd-sized replacement.
         if (im->width<sw || im->height<sh || im->width%sw || im->height%sh) { g_hd.refuse(); continue; }
-        material.replacement=hd_replacement(*im,sr.x,sr.y,sw,sh,g_serial);
-        if(!material.replacement) { g_hd.refuse(); continue; }
+        material.replacement=hd_replacement(im,sr.x,sr.y,sw,sh);
         provenance[i] |= 4u;
     }
     std::uint64_t draws=0;

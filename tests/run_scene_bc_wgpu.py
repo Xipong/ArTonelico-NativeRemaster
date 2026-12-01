@@ -11,13 +11,11 @@ PROBE = '''
 @group(1) @binding(3) var<storage, read_write> texture_probe_result: array<u32>;
 @compute @workgroup_size(64)
 fn bc_probe(@builtin(global_invocation_id) id: vec3u) {
-    let w = setups[1];
-    let h = setups[2];
+    let w = setups[53u];
+    let h = setups[54u];
     if id.x >= w * h { return; }
-    let size = vec2u(w, h);
-    let t = SceneTexture(setups[0], size, vec2i(size), vec2i(0), vec2i(1),
-                         vec2u(1), vec2u(0), vec2u(0));
-    let c = vec4u(pc_hd_tap(t, vec2i(i32(id.x % w), i32(id.x / w))));
+    let uv=vec2f(f32(id.x%w)+0.5,f32(id.x/w)+0.5);
+    let c=vec4u(pc_hd_sample(0u,uv,(setups[0u]&F_BILINEAR)!=0u,vec4f(0.0)));
     texture_probe_result[id.x] = c.x | (c.y << 8u) | (c.z << 16u) | (c.w << 24u);
 }
 '''
@@ -80,7 +78,11 @@ def main():
                     selectors = sum((p % 8) << (p * 3) for p in range(16)).to_bytes(6, 'little')
                     endpoints = bytes([32, 128] if variant % 2 else [128, 32])
                     blocks[0] = endpoints + selectors + blocks[0][8:]
-                inputs.append(probe_input(words(fmt, w, h, 0), b'', b''.join(blocks),
+                setup = [0] * 60
+                setup[7] = (1 << 24) | (1 << 26)
+                setup[15] = (w - 1).bit_length() | ((h - 1).bit_length() << 8)
+                setup[52:60] = [0, w, h, 0, 0, w, h, fmt]
+                inputs.append(probe_input(words(*setup), words(0), fmt, w, h, b''.join(blocks),
                                           w * h, (w * h + 63) // 64))
                 cases.append((fmt, w, h, variant))
                 expected = bytearray()
@@ -92,15 +94,24 @@ def main():
     work_dir = args.out.parent / (args.out.stem + '-work')
     adapter, actual = dispatch(work_dir, args.backend, 'bc_probe', PROBE, inputs)
     offset = 0
+    maximum_delta = 0
     for case, expected in zip(cases, expected_pixels, strict=True):
         end = offset + len(expected)
-        if actual[offset:end] != expected:
-            raise AssertionError(f'BC/RGBA mismatch for format, width, height, variant {case}')
+        deltas = [abs(a - b) for a, b in zip(actual[offset:end], expected, strict=True)]
+        maximum_delta = max(maximum_delta, max(deltas))
+        # Fixed-function BC interpolation may round intermediate color or
+        # alpha entries differently. Exact RGBA and transparent BC1 stay exact.
+        tolerance = int(case[0] <= 3)
+        if max(deltas) > tolerance:
+            raise AssertionError(f'BC/RGBA mismatch {case}, max channel error {max(deltas)}')
+        if case[0] == 1 and any((a == 0) != (b == 0) for a, b in
+                                zip(actual[offset+3:end:4], expected[3::4], strict=True)):
+            raise AssertionError(f'BC1 transparency mismatch {case}')
         offset = end
     if offset != len(actual):
         raise AssertionError('unexpected additional BC/RGBA pixels')
-    args.out.write_text(json.dumps({'adapter': adapter, 'cases': len(cases), 'raw_rgba_exact': True,
-                                   'scope': 'production WGSL pc_hd_tap compute pixel readback'}, indent=2) + '\n')
+    args.out.write_text(json.dumps({'adapter': adapter, 'cases': len(cases), 'maximum_delta': maximum_delta,
+                                   'scope': 'sampled native BC1/2/3 and uncompressed RGBA8 GPU readback'}, indent=2) + '\n')
     print(f'PASS {len(cases)} BC/RGBA cases on {adapter["name"]}')
 
 

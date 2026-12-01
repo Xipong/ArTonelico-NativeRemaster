@@ -16,8 +16,9 @@ def words(*value):
     return struct.pack(f'<{len(value)}I', *value)
 
 
-def probe_input(setup, arena, resident, pixels, workgroups):
-    return words(len(setup) // 4, len(arena) // 4, len(resident) // 4, pixels, workgroups) + setup + arena + resident
+def probe_input(setup, arena, fmt, width, height, payload, pixels, workgroups):
+    return (words(len(setup) // 4, len(arena) // 4, fmt, width, height,
+                  len(payload) // 4, pixels, workgroups) + setup + arena + payload)
 
 
 def dispatch(work_dir: Path, backend, entry, probe, inputs):
@@ -36,9 +37,11 @@ def dispatch(work_dir: Path, backend, entry, probe, inputs):
         link = [str(import_library if import_library.is_file() else library)]
     else:
         link = [str(library), '-Wl,-rpath,' + str(library.parent)]
-    subprocess.run([*compiler, '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
-                    '-I' + str(HEADERS), str(ROOT / 'tests/rendering/hal/texture_storage_probes.cpp'),
-                    *link, '-o', str(binary)], check=True, timeout=120)
+    gpu_source = SHADER.parent
+    subprocess.run([*compiler, '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread',
+                    '-I' + str(HEADERS), '-I' + str(gpu_source), '-I' + str(ROOT / 'native'),
+                    str(ROOT / 'tests/rendering/hal/texture_storage_probes.cpp'),
+                    str(gpu_source / 'at1_hd_textures.cpp'), *link, '-o', str(binary)], check=True, timeout=120)
     env = os.environ.copy()
     if os.name == 'nt':
         env['PATH'] = str(library.parent) + os.pathsep + env.get('PATH', '')

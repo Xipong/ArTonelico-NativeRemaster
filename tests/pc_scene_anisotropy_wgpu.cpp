@@ -12,8 +12,8 @@
 
 namespace {
 constexpr unsigned side = 16, row = 256;
-constexpr std::array<unsigned, 5> words{120, 1, 4, 64, 4};
-constexpr std::array<unsigned, 8> slots{0, 1, 2, 3, 4, 6, 7, 8};
+constexpr std::array<unsigned, 3> words{120, 1, 4};
+constexpr std::array<unsigned,8> slots{0,1,2,4,5,6,7,8};
 void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
 void message(At1HalStringView s) { std::cerr.write(s.data, s.length) << '\n'; }
 At1HalBuffer buffer(At1HalDevice d, unsigned size, At1HalBufferUsage usage) {
@@ -24,7 +24,7 @@ At1HalBuffer buffer(At1HalDevice d, unsigned size, At1HalBufferUsage usage) {
 }
 
 int main(int argc, char **argv) try {
-    check(argc == 5, "usage: fixture SHADER INPUT READBACK vulkan|dx12|vulkan-cpu");
+    check(argc==5, "usage: fixture SHADER INPUT READBACK vulkan|dx12|vulkan-cpu");
     const bool dx12 = std::string(argv[4]) == "dx12";
     const bool software = std::string(argv[4]) == "vulkan-cpu";
     auto id = AT1_HAL_CONTEXT_DESCRIPTOR_INIT;
@@ -61,9 +61,11 @@ int main(int argc, char **argv) try {
         entries[i] = AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT; entries[i].binding = slots[i];
         entries[i].visibility = At1HalShaderStage_Fragment;
         bindings[i] = AT1_HAL_BIND_GROUP_ENTRY_INIT; bindings[i].binding = slots[i];
-        if (i>=words.size()) {
-            entries[i].texture.sampleType = slots[i]==8 ? At1HalTextureSampleType_Uint
-                                                         : At1HalTextureSampleType_UnfilterableFloat;
+        if(slots[i]==5) {
+            entries[i].sampler.type=At1HalSamplerBindingType_Filtering;
+        } else if (i>=words.size()) {
+            entries[i].texture.sampleType=slots[i]==8 ? At1HalTextureSampleType_Uint :
+                slots[i]==4 ? At1HalTextureSampleType_Float : At1HalTextureSampleType_UnfilterableFloat;
             entries[i].texture.viewDimension = At1HalTextureViewDimension_2D;
         } else {
             const bool uniform = i==2;
@@ -92,23 +94,24 @@ int main(int argc, char **argv) try {
     colors[1].format = At1HalTextureFormat_R32Uint;
     At1HalFragmentState fs = AT1_HAL_FRAGMENT_STATE_INIT;
     fs.module = module; fs.entryPoint = At1HalStringView{"fs", 2}; fs.targetCount = std::size(colors); fs.targets = colors;
-    At1HalConstantEntry hc = AT1_HAL_CONSTANT_ENTRY_INIT; hc.key = At1HalStringView{"PC_SCENE_RGBA8", 14};
-    fs.constantCount = 1; fs.constants = &hc;
+    auto constant=AT1_HAL_CONSTANT_ENTRY_INIT;
+    constant.key={"PC_SCENE_RGBA8",14};
+    fs.constantCount=1;fs.constants=&constant;
     At1HalRenderPipelineDescriptor pd = AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
     pd.layout = pl; pd.vertex.module = module; pd.vertex.entryPoint = At1HalStringView{"vs", 2};
     pd.vertex.bufferCount = 1; pd.vertex.buffers = &vb; pd.fragment = &fs;
     At1HalRenderPipeline pipes[2];
-    for (unsigned i=0; i<2; ++i) { hc.value = i; pipes[i] = at1HalDeviceCreateRenderPipeline(d, &pd); }
+    for (unsigned i=0; i<2; ++i) { constant.value=i; pipes[i] = at1HalDeviceCreateRenderPipeline(d, &pd); }
     check(pipes[0] && pipes[1] && !errors, "production pipeline creation failed");
     const At1HalExtent3D extent{side,side,1};
     At1HalTextureDescriptor td = AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
     td.format = colors[0].format; td.size = extent;
     td.usage = At1HalTextureUsage_TextureBinding | At1HalTextureUsage_CopyDst;
     auto feedback = at1HalDeviceCreateTexture(d, &td);
-    bindings[5].textureView = bindings[6].textureView = at1HalTextureCreateView(feedback, nullptr);
+    bindings[5].textureView=bindings[6].textureView=at1HalTextureCreateView(feedback,nullptr);
     td.format = colors[1].format;
     auto previous_depth = at1HalDeviceCreateTexture(d, &td);
-    bindings[7].textureView = at1HalTextureCreateView(previous_depth, nullptr);
+    bindings[7].textureView=at1HalTextureCreateView(previous_depth,nullptr);
     td.usage = At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc;
     auto exact_depth = at1HalDeviceCreateTexture(d, &td);
     auto exact_depth_view = at1HalTextureCreateView(exact_depth, nullptr);
@@ -116,7 +119,7 @@ int main(int argc, char **argv) try {
     auto target = at1HalDeviceCreateTexture(d, &td); auto target_view = at1HalTextureCreateView(target, nullptr);
     At1HalBindGroupDescriptor gd = AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
     gd.layout = layout; gd.entryCount = slots.size(); gd.entries = bindings;
-    auto group = at1HalDeviceCreateBindGroup(d, &gd);
+
     auto vertices = buffer(d, 6*48, At1HalBufferUsage_Vertex | At1HalBufferUsage_CopyDst);
     auto readback = buffer(d, side*row, At1HalBufferUsage_CopyDst | At1HalBufferUsage_MapRead);
     At1HalTexelCopyTextureInfo src = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; src.texture = target;
@@ -136,7 +139,7 @@ int main(int argc, char **argv) try {
         unsigned hd; read(&hd, 4); check(hd<=1, "fixture source kind");
         unsigned source_side;
         read(&source_side, 4);
-        auto case_group = group;
+        bindings[5].textureView=bindings[6].textureView;
         At1HalTexture source{};
         At1HalTextureView source_view{};
         if (source_side) {
@@ -156,16 +159,37 @@ int main(int argc, char **argv) try {
             std::vector<char> image(source_side * source_side * 4);
             read(image.data(), image.size());
             at1HalQueueWriteTexture(q, &source_copy, image.data(), image.size(), &source_layout, &source_extent);
-            bindings[5].textureView = source_view;
-            case_group = at1HalDeviceCreateBindGroup(d, &gd);
-            check(case_group, "case source bind group");
+            bindings[5].textureView=source_view;
         }
         std::array<char, 6*48> v;
         read(v.data(), v.size()); at1HalQueueWriteBuffer(q, vertices, 0, v.data(), v.size());
-        for (unsigned i=0; i<words.size(); ++i) {
-            std::vector<char> data(words[i]*4); read(data.data(), data.size());
-            at1HalQueueWriteBuffer(q, buffers[i], 0, data.data(), data.size());
+        std::array<std::uint32_t,120> setups;
+        read(setups.data(),sizeof setups);
+        at1HalQueueWriteBuffer(q,buffers[0],0,setups.data(),sizeof setups);
+        for(unsigned i=1;i<words.size();++i) {
+            std::vector<char> data(words[i]*4);read(data.data(),data.size());
+            at1HalQueueWriteBuffer(q,buffers[i],0,data.data(),data.size());
         }
+        const At1HalExtent3D image_extent{8,8,1};
+        auto image_desc=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+        image_desc.size=image_extent;
+        image_desc.format=At1HalTextureFormat_RGBA8Unorm;
+        image_desc.usage=At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst;
+        const auto image=at1HalDeviceCreateTexture(d,&image_desc);
+        bindings[3].textureView=at1HalTextureCreateView(image,nullptr);
+        std::array<std::uint32_t,64> image_texels;
+        read(image_texels.data(),sizeof image_texels);
+        auto copy=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
+        copy.texture=image;
+        const auto image_layout=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+        at1HalQueueWriteTexture(q,&copy,image_texels.data(),sizeof image_texels,&image_layout,&image_extent);
+        auto sampler=AT1_HAL_SAMPLER_DESCRIPTOR_INIT;
+        sampler.minFilter=sampler.magFilter=At1HalFilterMode_Linear;
+        sampler.addressModeU=At1HalAddressMode_Repeat;
+        sampler.addressModeV=setups[67]&(1u<<26) ? At1HalAddressMode_ClampToEdge : At1HalAddressMode_Repeat;
+        bindings[4].sampler=at1HalDeviceCreateSampler(d,&sampler);
+        const auto case_group=at1HalDeviceCreateBindGroup(d,&gd);
+        check(case_group,"case source bind group");
         auto encoder = at1HalBeginEncoding(d, nullptr);
         At1HalRenderPassColorAttachment attachments[]{AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT,
                                                       AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT};
@@ -194,8 +218,11 @@ int main(int argc, char **argv) try {
         for (unsigned y=0; y<side; ++y) output.write(data+y*row,side*4);
         at1HalBufferUnmap(readback); at1HalCommandBufferRelease(command);
         at1HalRenderPassRelease(pass); at1HalEncoderRelease(encoder);
+        at1HalBindGroupRelease(case_group);
+        at1HalSamplerRelease(bindings[4].sampler);
+        at1HalTextureViewRelease(bindings[3].textureView);
+        at1HalTextureRelease(image);
         if (source) {
-            at1HalBindGroupRelease(case_group);
             at1HalTextureViewRelease(source_view);
             at1HalTextureRelease(source);
         }
