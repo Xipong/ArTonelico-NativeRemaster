@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the relocated native player with imported component game data.
-Use through agent-storage. No host keyboard, foreground switching or production saves.
+Use fresh AGENT_RUN_DIR and AGENT_OUT_DIR directories. No host keyboard,
+foreground switching or production saves.
 """
 from __future__ import annotations
 import argparse
@@ -16,6 +17,7 @@ import time
 import zipfile
 from compare_frame_timing import load as load_frame_timing
 from summarize_pc_scene_audit import interval as scene_interval, summarize as summarize_scene_audit
+from windows_toolchain import powershell_command
 
 NEMO_ARRIVAL = '[at1-story] nemo-arrival source=Event/44.evd:dialogue/0 status=published'
 
@@ -370,8 +372,12 @@ def parse_args():
     p.add_argument('--qa-rgb24-pair-audit', action='store_true', help='log the bound original New Game background transfers (diagnostic only)')
     a = p.parse_args()
     max_frames, max_timeout = (60000,1050) if a.route else (14400,600)
-    if not os.environ.get('AGENT_RUN_DIR') or not 1 <= a.frames <= max_frames or not 1 <= a.timeout <= max_timeout:
-        p.error(f'use agent-storage; bounded frames 1..{max_frames} and timeout 1..{max_timeout}')
+    for name in ('AGENT_RUN_DIR', 'AGENT_OUT_DIR'):
+        value = os.environ.get(name)
+        if not value or not Path(value).is_dir():
+            p.error(f'{name} must name an existing directory')
+    if not 1 <= a.frames <= max_frames or not 1 <= a.timeout <= max_timeout:
+        p.error(f'bounded frames 1..{max_frames} and timeout 1..{max_timeout}')
     a.encounter_source = os.environ.get('AT1_QA_ENCOUNTER_SOURCE')
     if a.encounter_source is not None:
         bounds = re.fullmatch(r'([0-9]{1,20}):([0-9]{1,20})', a.encounter_source)
@@ -426,6 +432,10 @@ def main() -> int:
     launcher = runner
     if not runner.is_file():
         p.error('root must contain ArTonelico.exe')
+    try:
+        powershell = powershell_command()
+    except RuntimeError as error:
+        p.error(str(error))
     out = Path(os.environ['AGENT_OUT_DIR'])
     data = Path(os.environ['AGENT_RUN_DIR']) / 'isolated-user-data'
     data.mkdir()
@@ -536,7 +546,7 @@ def main() -> int:
         config['environment']['AT1_HAL_QUEUE_TIMING'] = '1' if a.pipeline_timing == 'gpu' else '0'
     cfg = out / 'private-launch.json'
     cfg.write_text(json.dumps(config, ensure_ascii=False), encoding='utf-8')
-    command = ['/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe', '-NoProfile', '-NoLogo',
+    command = [powershell, '-NoProfile', '-NoLogo',
                '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
                winpath(Path(__file__).with_name('windows_private_launch.ps1')), '-Config', winpath(cfg)]
     start = time.monotonic()
