@@ -1,4 +1,4 @@
-"""Production SPU2 decode, DMA, PCM and reverb-state CPU contracts."""
+"""Production SPU2 decode, DMA, PCM, Gaussian quality and checkpoint contracts."""
 import os
 from pathlib import Path
 import shlex
@@ -14,7 +14,8 @@ ROOT = Path(__file__).resolve().parents[2]
     pytest.param("decode", "3080/3080 passed", id="decode"),
     pytest.param("dma", "86/86 passed", id="dma"),
     pytest.param("pcm", "504/504 passed", id="pcm"),
-    pytest.param("reverb_state", "21/21 passed", id="reverb-state"),
+    pytest.param("quality", "44/44 passed", id="quality"),
+    pytest.param("reverb_state", "17/17 passed", id="reverb-state"),
 ])
 def test_native_spu2_contract(tmp_path, case, expected):
     runtime = Path(os.environ.get("AT1_RUNTIME", ROOT / "upstream/runtime"))

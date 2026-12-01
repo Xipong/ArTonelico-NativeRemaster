@@ -103,20 +103,12 @@ void versions() {
         legacy.erase(legacy.begin() + legacy_end, legacy.begin() + modern_end);
         set_count(legacy, spu::kRamWords + (gaussian ? 148 : 0));
         if (gaussian) std::memcpy(legacy.data() + ram_end, "spu2g01", 8);
-        configure(); fixture::advance(13); load(legacy); const auto upgraded = save();
-        fixture::check(std::all_of(upgraded.begin() + history_end, upgraded.begin() + modern_end, [](auto x) { return x == 0; }),
-                       "legacy loads clear missing wet history instead of reusing live mixer data");
-        fixture::check(std::equal(upgraded.begin() + modern_end, upgraded.end(), legacy.begin() + legacy_end, legacy.end()),
-                       "legacy core/voice POD and next section survive upgrade unchanged");
-        if (!gaussian)
-            fixture::check(std::all_of(upgraded.begin() + ram_end + 8, upgraded.begin() + history_end, [](auto x) { return x == 0; }),
-                           "RAM-only legacy state gets a deterministic zero Gaussian prefix");
-        else
-            fixture::check(std::equal(upgraded.begin() + ram_end + 8, upgraded.begin() + history_end, modern.begin() + ram_end + 8),
-                           "g01 interpolation histories survive the upgrade");
-        fixture::advance(3); const auto expected = fixture::pcm;
-        configure(); fixture::advance(2); load(legacy); fixture::advance(3);
-        fixture::check(fixture::pcm == expected, "legacy continuation is deterministic after unrelated playback");
+        configure(); fixture::advance(13);
+        const auto before = save();
+        bool rejected = false;
+        try { load(legacy); } catch (const std::runtime_error &) { rejected = true; }
+        fixture::check(rejected, "retired DSP histories are rejected instead of inventing missing audio state");
+        fixture::check(save() == before, "retired trailer sizes fail before RAM or mixer state changes");
     }
     for (unsigned kind = 0; kind < 3; ++kind) {
         auto invalid = modern;
