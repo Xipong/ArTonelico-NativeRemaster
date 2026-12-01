@@ -38,6 +38,7 @@ namespace gs {
 struct State {float q=0;std::uint64_t prim=0,prmode=0,prmodecont=0,fog=0,rgbaq=0,uv=0;int count=0; struct Context {std::uint64_t frame{},test{},alpha{},zbuf{};} ctx[2];}g_state;
 unsigned native_draws=0,image_qwords=0;bool reject_gpu=false,trace=false;
 std::vector<std::pair<unsigned,std::uint64_t>> writes;
+std::vector<std::pair<unsigned,at1::hud_packets::TextureSource>> source_materials;
 std::vector<std::size_t> native_positions;
 struct HudWrite {unsigned reg;std::uint64_t value;int before;std::optional<at1::hud_packets::Pair> pair,portrait;};
 std::vector<HudWrite> hud_writes;
@@ -60,6 +61,9 @@ void write(unsigned reg,std::uint64_t value){
  }
 }
 void write_packed(unsigned reg,const Reg128&q){write(reg==0xe?(q.d[1]&255u):reg,q.d[0]);}
+void write_source_texture(unsigned reg,const at1::hud_packets::TextureSource &source){
+ source_materials.emplace_back(reg,source);write(reg,source.tex0);
+}
 const char *g_gsseq=nullptr;
 bool consume_hse_sprite(const ::at1::hse_sprite::Sprite &) { return false; }
 std::vector<std::size_t> hse_positions;
@@ -179,6 +183,7 @@ auto held_state(){
 }
 void fresh(unsigned mode){
  ++cases;at1::native_packets::reset();ps2::scratch_revision::invalidate();
+ ps2::gs::source_materials.clear();
  ps2::gs::writes.clear();ps2::gs::native_positions.clear();ps2::gs::hud_writes.clear();ps2::gs::caption_hud.clear();ps2::gs::g_state={};ps2::gs::native_draws=0;ps2::gs::image_qwords=0;ps2::gs::image_bytes.clear();ps2::gs::reject_gpu=false;ps2::gs::trace=false;
  ps2::gs::g_title_capture={};ps2::gs::g_new_game_scratch={};ps2::gs::g_new_game_band={};
  ps2::gs::g_new_game_capture={};ps2::gs::g_fmv_capture={};
@@ -530,7 +535,43 @@ void mixed_deferred_ranges() {
  scratch_revision::before_overwrite(0,kScratchpadSize);
 }
 
+void source_texture_banks() {
+ using namespace ps2;
+ namespace material=at1::texture_packets;
+ for(unsigned mode=0;mode<3;++mode)for(unsigned bank:{0u,8192u})for(unsigned form=0;form<3;++form) {
+  fresh(mode);
+  const unsigned reg=form==2?7:6;
+  const std::uint64_t tex0=0x2010000414002010ull;
+  const std::array<std::uint64_t,4> packet{
+   form==0 ? 0x2400000000008001ull : 0x1000000000008001ull,
+   form==0 ? 0xf6ull : form==1 ? 6ull : 14ull,tex0,form==2?7ull:0ull};
+  std::memcpy(g_spr+bank,packet.data(),sizeof packet);scratch_revision::written(bank,sizeof packet);
+  material::Source selected{tex0,{0xc900000000000001ull,0,0},{{0xc900000000000001ull,1,0},0,16}};
+  if(form==2)selected={tex0,{},{},91};
+  const auto saved=selected;
+  check(material::stage(bank+16,selected,bank));
+  dma_fixture::deliver(2,0x80000000u|bank,2);
+  selected={};scratch_revision::written(bank,sizeof packet);std::memset(g_spr+bank,0xff,sizeof packet);
+  flush();
+  check(gs::source_materials.size()==1 && gs::source_materials.front()==std::pair{reg,saved});
+ }
+ // A rewrite of the authoring tag or TEX0 cancels its identity even when the
+ // new bytes are identical. A write to the unrelated NOP lane does not.
+ for(unsigned changed:{0u,8u,16u,24u}) {
+  fresh(0);auto p=packet();std::memcpy(g_spr,p.data(),p.size());scratch_revision::written(0,p.size());
+  material::Source selected{load<std::uint64_t>(p.data()+24),{0xc900000000000001ull,0,0},{}};
+  // This eight-register sprite carries TEX0 in its second payload lane.
+  check(material::stage(24,selected,0));
+  const unsigned lane=changed==16?24:changed==24?40:changed;
+  scratch_revision::written(lane,8);
+  Message message{};const bool sealed=at1::native_packets::seal(0,p,message);
+  check(sealed==(changed==24));
+  if(sealed) {gif::transfer_native(message);check(gs::source_materials.size()==1);}
+ }
+}
+
 int main(){try{
+ source_texture_banks();
  mixed_deferred_ranges();
  mixed_enter_image();
  ordered_frame_fade();
@@ -550,7 +591,8 @@ int main(){try{
   }
   if(mode){
    const auto &q=mode==2?ps2::gs::queue::ingress_messages:ps2::gs::queue::render_messages;
-   check(q.size()==1 && q.front().type==ps2::gs::queue::kGifNative && q.front().bytes.size()==112);
+   check(q.size()==1 && q.front().type==ps2::gs::queue::kGifNative &&
+         q.front().bytes.size()==p.size()+sizeof(at1::native_packets::WireClaims)+sizeof(at1::native_packets::Claim));
    check(std::equal(p.begin(),p.end(),q.front().bytes.begin()));
   }
   // Rewrite source BEFORE queued consumers: they must use their owned original.

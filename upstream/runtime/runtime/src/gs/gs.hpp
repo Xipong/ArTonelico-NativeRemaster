@@ -2,6 +2,7 @@
 
 #include "ps2/cpu.hpp"
 #include "ps2/system.hpp"
+#include "at1_scene_source.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -12,6 +13,7 @@ class Stream;
 }
 namespace ps2::at1_geometry { struct Draw; }
 namespace at1::hse_sprite { struct Sprite; }
+namespace at1::hud_packets { struct TextureSource; }
 
 namespace ps2::gs {
 
@@ -54,6 +56,9 @@ void init();
 void state(ps2::state::Stream &s);
 void reset();
 void write(std::uint32_t reg, std::uint64_t value);
+void write_source_texture(std::uint32_t reg,const at1::hud_packets::TextureSource &source);
+at1::hud_packets::TextureSource source_texture(unsigned context);
+std::array<scene_source::ImageSource,6> source_texture_mips(unsigned context);
 void signal(std::uint32_t reg, std::uint64_t value);
 void raise_finish();
 void note_transfer(std::uint32_t reg, std::uint64_t value);

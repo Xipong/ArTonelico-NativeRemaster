@@ -89,6 +89,7 @@ struct WorldMaterialBinding {
     scene_source::ImageSource image;
     scene_source::PaletteSource palette;
     std::array<scene_source::ImageSource,6> mips{};
+    std::uint64_t surface{};
 };
 std::array<WorldMaterialBinding,2> g_world_material_bindings{}; // render owner
 ClutComparators g_clut_comparators;
@@ -1671,7 +1672,7 @@ void draw_world(const scene_source::WorldDraw &draw, bool raster) {
         ++g_setup_generation;
         load_world_palette(*draw.tex0,palette);
     } else {
-        if(image) {binding.image=image;binding.mips=mips;}
+        if(image) {binding.image=image;binding.mips=mips;binding.surface=0;}
         else if(std::any_of(mips.begin(),mips.end(),[](const auto &mip){return bool(mip);}))binding.mips=mips;
         if(palette)binding.palette=palette;
     }
@@ -1736,8 +1737,8 @@ void apply_world_material(const scene_source::WorldMaterial &material) {
         selected_binding=true;
         auto &c=s.ctx[reg-0x16]; constexpr std::uint64_t mask=0xffffffe003f00000ull;
         auto &binding=g_world_material_bindings[reg-0x16];
-        if((c.tex0^value)&(63ull<<20)) {binding.image={};binding.mips={};}
-        if(material.image_source) {binding.image=material.image_source;binding.mips=material.mip_sources;}
+        if((c.tex0^value)&(63ull<<20)) {binding.image={};binding.mips={};binding.surface=0;}
+        if(material.image_source) {binding.image=material.image_source;binding.mips=material.mip_sources;binding.surface=0;}
         binding.palette=material.palette_source;
         c.tex0=(c.tex0&~mask)|(value&mask);load_world_palette(c.tex0,material.palette_source);break;
     }
@@ -1773,7 +1774,7 @@ void apply_world_material(const scene_source::WorldMaterial &material) {
     }
     if(!selected_binding) {
         auto &binding=g_world_material_bindings[(s.prim>>9)&1u];
-        if(material.image_source) {binding.image=material.image_source;binding.mips=material.mip_sources;}
+        if(material.image_source) {binding.image=material.image_source;binding.mips=material.mip_sources;binding.surface=0;}
         else if(std::any_of(material.mip_sources.begin(),material.mip_sources.end(),
             [](const auto &mip){return bool(mip);}))binding.mips=material.mip_sources;
         if(material.palette_source)binding.palette=material.palette_source;
@@ -2736,6 +2737,24 @@ void render_movie_column(at1_fmv::MovieColumnDma::Source source,std::span<const 
 }
 }
 
+at1::hud_packets::TextureSource source_texture(unsigned context) {
+    if(context>=2)throw std::logic_error("invalid source material context");
+    const auto &binding=g_world_material_bindings[context];
+    return {g_state.ctx[context].tex0,binding.image,binding.palette,binding.surface};
+}
+std::array<scene_source::ImageSource,6> source_texture_mips(unsigned context) {
+    if(context>=2)throw std::logic_error("invalid source material context");
+    return g_world_material_bindings[context].mips;
+}
+void write_source_texture(std::uint32_t reg,const at1::hud_packets::TextureSource &source) {
+    if((reg!=6 && reg!=7) || !at1::texture_packets::valid(source))
+        throw std::logic_error("invalid authored texture selection");
+    ++g_writes[reg];++g_setup_generation;
+    g_state.ctx[reg-6].tex0=source.tex0;
+    g_world_material_bindings[reg-6]={source.image,source.palette,{},source.surface};
+    load_world_palette(source.tex0,source.palette);
+}
+
 void write(std::uint32_t reg, std::uint64_t value) {
     State &s = g_state;
     ++g_writes[reg & 127u];
@@ -2773,7 +2792,7 @@ void write(std::uint32_t reg, std::uint64_t value) {
         Context &c = s.ctx[reg - 0x16];
         const std::uint64_t mask = 0xFFFFFFE0'03F00000ull;
         auto &binding=g_world_material_bindings[reg-0x16];
-        if((c.tex0^value)&(63ull<<20)) {binding.image={};binding.mips={};}
+        if((c.tex0^value)&(63ull<<20)) {binding.image={};binding.mips={};binding.surface=0;}
         binding.palette={};
         c.tex0 = (c.tex0 & ~mask) | (value & mask);
         load_clut(c.tex0);
@@ -4164,6 +4183,9 @@ void world_material_state(ps2::state::Stream &s) {
            (palette.count!=16 && palette.count!=256) || palette.row>1023 || palette.column>1008 ||
            palette.order>scene_source::PaletteSource::Order::index8))
             throw std::runtime_error("invalid native material palette state");
+        s.pod(binding.surface);
+        if(s.loading() && binding.surface && (binding.image || binding.palette))
+            throw std::runtime_error("conflicting native material resources");
     }
 }
 

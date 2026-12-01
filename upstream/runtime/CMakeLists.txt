@@ -96,6 +96,7 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_texture_labels.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_texture_labels.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_native_packets.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_texture_packets.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_caption_transport.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_battle_names.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_battle_commands.hpp"

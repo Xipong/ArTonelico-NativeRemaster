@@ -1,6 +1,7 @@
 #pragma once
 #include "at1_native_ui.hpp"
 #include "at1_hud_packets.hpp"
+#include "at1_texture_packets.hpp"
 #include "ps2/scratch_revision.hpp"
 #include <bit>
 #include <cstring>
@@ -96,6 +97,7 @@ struct Message {
     std::array<Claim,kMaxClaims> claims{};
     std::span<const std::uint8_t> packet;
     hud_packets::Claims hud{};
+    texture_packets::Claims textures{};
     unsigned hse_count{};
     std::array<CompactHse,2> hse{};
 };
@@ -103,10 +105,12 @@ static_assert(sizeof(Claim)==16 && std::is_trivially_copyable_v<Message>);
 struct WireClaims {
     std::uint32_t packets, vertices;
     std::uint64_t serial;
+    std::uint32_t textures,reserved;
+    std::uint64_t texture_epoch;
 };
-static_assert(sizeof(WireClaims)==16);
+static_assert(sizeof(WireClaims)==32);
 inline constexpr auto kTrailerBytes=sizeof(WireClaims)+kMaxClaims*sizeof(Claim)+
-    hud_packets::capacity*sizeof(hud_packets::Vertex);
+    hud_packets::capacity*sizeof(hud_packets::Vertex)+texture_packets::capacity*sizeof(texture_packets::Binding);
 using TrailerBuffer=std::array<std::uint8_t,kTrailerBytes>;
 using WireBuffer=std::array<std::uint8_t,kBankBytes+kTrailerBytes>;
 
@@ -118,10 +122,11 @@ inline std::span<const std::uint8_t> original_bytes(unsigned qwc,std::span<const
 }
 inline std::uint8_t *append_metadata(const Message &m,std::uint8_t *dst) {
     const auto append=[&](const void *src,std::size_t bytes){std::memcpy(dst,src,bytes);dst+=bytes;};
-    const WireClaims claims{m.claim_count,m.hud.count,m.hud.serial};
+    const WireClaims claims{m.claim_count,m.hud.count,m.hud.serial,m.textures.count,0,m.textures.epoch};
     append(&claims,sizeof claims);
     append(m.claims.data(),claims.packets*sizeof(Claim));
     append(m.hud.vertices.data(),claims.vertices*sizeof(hud_packets::Vertex));
+    append(m.textures.bindings.data(),claims.textures*sizeof(texture_packets::Binding));
     return dst;
 }
 // Caller validates the message before publishing. No unfilled capacity travels.
@@ -132,14 +137,18 @@ inline bool decode_metadata(unsigned qwc,std::span<const std::uint8_t> trailer,M
     WireClaims claims;
     if(trailer.size()<sizeof claims)return false;
     std::memcpy(&claims,trailer.data(),sizeof claims);
-    if(claims.packets>kMaxClaims || claims.vertices>hud_packets::capacity)return false;
+    if(claims.packets>kMaxClaims || claims.vertices>hud_packets::capacity ||
+       claims.textures>texture_packets::capacity || claims.reserved)return false;
     const auto claim_bytes=claims.packets*sizeof(Claim), vertex_bytes=claims.vertices*sizeof(hud_packets::Vertex);
+    const auto texture_bytes=claims.textures*sizeof(texture_packets::Binding);
     trailer=trailer.subspan(sizeof claims);
-    if(trailer.size()!=claim_bytes+vertex_bytes)return false;
+    if(trailer.size()!=claim_bytes+vertex_bytes+texture_bytes)return false;
     m.qwc=qwc;m.claim_count=claims.packets;
     m.hud.count=claims.vertices;m.hud.reserved=0;m.hud.serial=claims.serial;
+    m.textures.count=claims.textures;m.textures.reserved=0;m.textures.epoch=claims.texture_epoch;
     std::memcpy(m.claims.data(),trailer.data(),claim_bytes);
     std::memcpy(m.hud.vertices.data(),trailer.data()+claim_bytes,vertex_bytes);
+    std::memcpy(m.textures.bindings.data(),trailer.data()+claim_bytes+vertex_bytes,texture_bytes);
     return true;
 }
 inline bool decode(unsigned qwc,std::span<const std::uint8_t> wire,Message &m) {
@@ -151,8 +160,8 @@ inline bool decode(unsigned qwc,std::span<const std::uint8_t> wire,Message &m) {
 }
 inline bool valid_message(const Message &m) {
     if(!m.qwc || m.qwc>kBankBytes/16 || m.packet.size()!=m.qwc*16 ||
-       (!m.claim_count&&!m.hud.count&&!m.hse_count) || m.claim_count>kMaxClaims ||
-       !hud_packets::valid(m.hud,m.qwc*16))return false;
+       (!m.claim_count&&!m.hud.count&&!m.hse_count&&!m.textures.count) || m.claim_count>kMaxClaims ||
+       !hud_packets::valid(m.hud,m.qwc*16) || !texture_packets::valid(m.textures,m.qwc*16))return false;
     unsigned end=0;
     for(unsigned i=0;i<m.claim_count;++i){
         const auto &c=m.claims[i];
@@ -241,6 +250,7 @@ inline void discard_pending() {
     staged_banks.store(0,std::memory_order_release);
     hse_banks.store(0,std::memory_order_release);
     hud_packets::discard_pending();
+    texture_packets::reset();
 }
 inline void reset() {
     std::lock_guard lock(mutex);
@@ -251,6 +261,7 @@ inline void reset() {
     for (auto &q:queued) q.reset();
     occupied_slots=0;
     hud_packets::reset();
+    texture_packets::reset();
 }
 inline constexpr std::uint64_t caption_regs=0xf5353160ull;
 inline unsigned packet_qwc(std::uint64_t tag,std::uint64_t regs) {
@@ -310,7 +321,8 @@ inline bool stage(unsigned offset,std::span<const std::uint8_t> packet,native_ui
 inline bool has_staged(unsigned offset) {
     if(offset!=0 && offset!=kBankBytes)return false;
     const auto index=offset/kBankBytes;
-    return (staged_banks.load(std::memory_order_acquire)&(1u<<index)) || hud_packets::has_staged(index);
+    return (staged_banks.load(std::memory_order_acquire)&(1u<<index)) || hud_packets::has_staged(index) ||
+        texture_packets::has_staged(index);
 }
 inline bool overlaps_pending(unsigned offset,unsigned bytes) {
     if (offset>=2*kBankBytes || !bytes || bytes>kBankBytes-offset%kBankBytes) return false;
@@ -321,7 +333,7 @@ inline bool overlaps_pending(unsigned offset,unsigned bytes) {
             return item.offset<offset+bytes && offset<item.offset+item.packet.size && item.current();
         })) return true;
     }
-    return hud_packets::overlaps_pending(offset,bytes);
+    return hud_packets::overlaps_pending(offset,bytes) || texture_packets::overlaps_pending(offset,bytes);
 }
 inline bool valid_hse_spans(unsigned qwc,std::span<const CompactHse> spans);
 // EE DMA owner only, before original bytes enter transfer/queue machinery.
@@ -338,6 +350,7 @@ inline bool seal(unsigned offset,std::span<const std::uint8_t> packet,Message &m
     for (const auto &span:spans)
         if (overlaps_pending(offset+span.offset,hse_sprite::bytes)) return false;
     hud_packets::seal(offset,packet,message.hud);
+    texture_packets::seal(offset,packet,message.textures);
     message.claim_count=0;
     const auto index=offset/kBankBytes;
     if (staged_banks.load(std::memory_order_acquire)&(1u<<index)) {
@@ -359,7 +372,7 @@ inline bool seal(unsigned offset,std::span<const std::uint8_t> packet,Message &m
         bank.clear();
         staged_banks.fetch_and(~(1u<<index),std::memory_order_release);
     }
-    if (!message.claim_count && !message.hud.count && spans.empty()) return false;
+    if (!message.claim_count && !message.hud.count && !message.textures.count && spans.empty()) return false;
     message.qwc=qwc;
     message.packet=packet;
     return true;

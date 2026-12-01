@@ -8,17 +8,25 @@ std::atomic<std::uint64_t> g_hud_accepted{0},g_hud_refused{0};
 
 SpriteImageMaterial scene_sprite_image(const State &state,const Vertex *vertices,int count,
                                       const std::uint32_t *setup,const std::uint32_t *mip) {
+    const auto attr=(state.prmodecont&1u)?state.prim:(state.prim&7u)|(state.prmode&~7ull);
+    const auto context=(attr>>9)&1u;
+    const auto selected=gs::source_texture(context);
+    if((setup[0]&2u) && selected && selected.tex0==state.ctx[context].tex0) {
+        if(selected.surface)return {{},{},{},selected.surface};
+        return {selected.image,selected.palette,bind_native_image(setup,mip,selected.image,selected.palette,
+            gs::source_texture_mips(context)),0};
+    }
     const auto *proof=at1::hud_packets::active_source;
     if(!proof || count!=2 || !vertices || !(setup[0]&2u) ||
-       !at1::hud_packets::current(*proof) || !proof->first.texture.image)return {};
+       !at1::hud_packets::current(*proof) || !proof->first.texture)return {};
     const auto xyz=[](const Vertex &v) {
         return std::uint64_t(v.x)|(std::uint64_t(v.y)<<16)|(std::uint64_t(v.z)<<32);
     };
-    const auto attr=(state.prmodecont&1u)?state.prim:(state.prim&7u)|(state.prmode&~7ull);
     const auto &source=proof->first.texture;
     if((attr&7u)!=6u || xyz(vertices[0])!=proof->first.actual || xyz(vertices[1])!=proof->second.actual ||
        source.tex0!=state.ctx[(attr>>9)&1u].tex0)return {};
-    return {source.image,source.palette,bind_native_image(setup,mip,source.image,source.palette)};
+    if(source.surface)return {{},{},{},source.surface};
+    return {source.image,source.palette,bind_native_image(setup,mip,source.image,source.palette),0};
 }
 
 bool stage_hud_canvas(const at1::window_ui::Canvas &canvas) {

@@ -1,11 +1,16 @@
 #include "gs/gs.hpp"
 #include "ps2/native_pointer.hpp"
+#include "at1_hud_packets.hpp"
 #include <stdexcept>
 namespace ps2 {std::uint64_t now(){throw std::runtime_error("unexpected scheduler");}std::uint64_t frame_count(){return 0;}std::uint64_t scheduled_at(int){throw std::runtime_error("unexpected scheduler");}void schedule(int,std::uint64_t,std::function<void()>){throw std::runtime_error("unexpected scheduler");}}
 namespace ps2::hw {void intc_raise(unsigned){throw std::runtime_error("unexpected interrupt");}}
 namespace ps2::gs::queue {bool active(){return false;}}
 #ifndef AT1_NATIVE_WGPU_WITH_GS
 namespace ps2::gs {std::uint64_t input_source_frame() noexcept {return 1;}}
+namespace ps2::gs {
+at1::hud_packets::TextureSource source_texture(unsigned) {return {};}
+std::array<scene_source::ImageSource,6> source_texture_mips(unsigned) {return {};}
+}
 #endif
 namespace ps2 {Options g_options;}
 #include "gs/queue.hpp"

@@ -81,7 +81,7 @@ TEXTURE_LABEL_NATIVE_SOURCES = {
         'at1_texture_labels.hpp', 'at1_texture_labels.cpp', 'at1_ui_coordinates.hpp',
         'at1_ui_layout_data.hpp',
         'at1_battle_names.hpp', 'at1_rodin_pc_font.hpp', 'at1_battle_commands.hpp',
-        'at1_native_packets.hpp', 'at1_hud_packets.hpp', 'at1_presented_geometry.hpp', 'at1_caption_transport.hpp', 'at1_utf8.hpp',
+        'at1_native_packets.hpp', 'at1_hud_packets.hpp', 'at1_texture_packets.hpp', 'at1_presented_geometry.hpp', 'at1_caption_transport.hpp', 'at1_utf8.hpp',
     )
 }
 
@@ -161,6 +161,7 @@ HOST_SUPPORT_HEADERS = {
     'at1_native_ui.hpp': ('host/desktop_input.hpp', 'native/at1_window_ui.hpp', 'native/at1_text_renderer.hpp'),
     'at1_text_renderer.hpp': ('native/at1_ui_text.cpp', 'native/at1_system_menu.cpp'),
     'at1_hud_packets.hpp': ('native/at1_native_packets.hpp',),
+    'at1_texture_packets.hpp': ('native/at1_native_packets.hpp',),
     'at1_encounter_hud_carry.hpp': ('runtime/src/gs/gif.cpp', 'runtime/src/gs/gpu/gpu.cpp'),
     'at1_hud_canvas.hpp': ('runtime/src/gs/gpu/gpu.cpp',),
     'at1_ui_canvas.hpp': ('native/at1_hud_canvas.hpp', 'runtime/src/gs/gpu/at1_hud_gpu.inc'),

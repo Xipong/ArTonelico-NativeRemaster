@@ -41,6 +41,10 @@ def prepare_dependencies(source_root, tmp_path):
     tables += '\n' + scope(gs_source, 'void swizzle_tables(')
     tables += '\n' + scope(gs_source, 'std::uint32_t bits_per_pixel(')
     tables += '\n' + scope(gs_source, 'void mip_levels(')
+    tables += '\n' + scope(gs_source, 'struct WorldMaterialBinding {') + ';'
+    tables += '\nstd::array<WorldMaterialBinding,2> g_world_material_bindings{};\n'
+    tables += '\n' + scope(gs_source, 'at1::hud_packets::TextureSource source_texture(')
+    tables += '\n' + scope(gs_source, 'std::array<scene_source::ImageSource,6> source_texture_mips(')
     (tmp_path / 'hud_gs_tables.inc').write_text(tables)
     helpers = [scope(gpu_source, 'void fmt_words(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uint32_t *out) {'),
                scope(hd_source, 'at1::hd::Location hd_locate(')]

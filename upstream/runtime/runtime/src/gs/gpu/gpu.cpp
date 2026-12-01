@@ -1245,6 +1245,7 @@ struct SpriteImageMaterial {
     scene_source::ImageSource image;
     scene_source::PaletteSource palette;
     owned_image::TextureLease texture;
+    std::uint64_t surface{};
     bool operator==(const SpriteImageMaterial &) const = default;
 };
 struct Batch {
@@ -2500,7 +2501,7 @@ static void record_scene_input(const Batch &b,hw::SceneBatch batch,std::uint32_t
             // A refused explicit view must not acquire a different asset from
             // a recycled placement. Its ordered address reader is prepared
             // below; source-only resources refuse before reaching this point.
-            if(i<b.images.size() && b.images[i].image)images.push_back(b.images[i].texture);
+            if(i<b.images.size() && (b.images[i].image || b.images[i].surface))images.push_back(b.images[i].texture);
             else images.push_back(bind_native_image(batch.setups+i*kSetupWords,
                 b.mips.size()>=(i+1)*kMipWords ? b.mips.data()+i*kMipWords : nullptr));
         }
@@ -2508,15 +2509,8 @@ static void record_scene_input(const Batch &b,hw::SceneBatch batch,std::uint32_t
     }
     static std::vector<std::uint64_t> surfaces;
     surfaces.assign(batch.setup_count,0);
-    if(g_native_display) {
-        for(unsigned i=0;i<batch.setup_count;++i) {
-            // Asset identity has priority even when an explicit view refuses.
-            // Only the ingress adapter translates legacy display handles.
-            if((i<b.images.size() && b.images[i].image) || (i<images.size() && images[i]))continue;
-            const auto *s=batch.setups+i*kSetupWords;
-            if(s[0]&2u)surfaces[i]=native_display_color(s[12],s[13],s[14]);
-        }
-    }
+    for(unsigned i=0;i<batch.setup_count && i<b.images.size();++i)
+        surfaces[i]=b.images[i].surface;
     batch.surface_sources=surfaces;
     const bool mip_selection=b.any_mip && scene_requires_mip_selection(b.setups,b.mips);
     hw::scene_batch(batch,mip_selection,material,{g_arena.data(),g_arena.size()});
@@ -2537,6 +2531,7 @@ void flush_batch() {
         materialize_images(pages(b.zbp,b.fbw,b.zpsm,0,0,int(extent[0])-1,int(extent[1])-1),true);
     }
     for(unsigned i=0;i<b.setups.size()/kSetupWords;++i) {
+        if(i<b.images.size() && b.images[i].surface)continue;
         if(i<b.images.size() && b.images[i].image) {
             if(!b.images[i].texture) {materialize_images();materialize_palette();}
         } else prepare_image_reader(b.setups.data()+i*kSetupWords,
@@ -7051,7 +7046,7 @@ static bool draw_impl(const State &st, const Vertex *v, int count) {
     }
 
     const Range &tex = cache.tex;
-    if ((flags & 2u) && !source_image.texture) {
+    if ((flags & 2u) && !source_image.texture && !source_image.surface) {
         if (!b.prims.empty()) {
             batch_ranges();
             // A texture made of the upper byte of 32-bit words (PSMT8H, PSMT4HL, PSMT4HH) is not changed by a 24-bit depth buffer: the drawing
@@ -7162,7 +7157,7 @@ static bool draw_impl(const State &st, const Vertex *v, int count) {
         b.setup_serial = cache.serial;
     }
     if (cache.mip[0]) ++(cache.mip_top ? g_mip_shapes : g_filter_shapes);
-    if ((flags & 2u) && !source_image.texture) {
+    if ((flags & 2u) && !source_image.texture && !source_image.surface) {
         if (g_batch_reads.empty() || g_batch_reads.back().lo != tex.lo || g_batch_reads.back().hi != tex.hi) {
             bool known = false;
             for (const Range &t : g_batch_reads) known = known || (t.lo <= tex.lo && tex.hi <= t.hi);
@@ -7183,7 +7178,7 @@ static bool draw_impl(const State &st, const Vertex *v, int count) {
         rt_window.scan(frame_count());
     const bool native_rendered = g_scale == 1 && g_pc_scene && prim == 6 && count == 2 && fst &&
         (flags & 16384u) && setup[3] <= PSMCT24 && (setup[14] <= PSMCT16 || setup[14] == PSMCT16S);
-    if (!source_image.texture && !g_title_backdrop.batch && (flags & 2u) &&
+    if (!source_image.texture && !source_image.surface && !g_title_backdrop.batch && (flags & 2u) &&
         ((g_scale > 1 && ((flags & 16384u) || nearest_probe || exact_candidate)) || native_rendered)) {
         int rect[4];
         if (texel_rect(setup, v, count, prim, fst, rect)) {

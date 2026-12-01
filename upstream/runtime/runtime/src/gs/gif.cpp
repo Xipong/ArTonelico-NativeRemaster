@@ -93,7 +93,10 @@ void walk(Path &p, const std::uint8_t *data, std::uint32_t qwc, Sink &sink) {
                 break;
             }
             for (;;) {
-                sink.packed(static_cast<std::uint32_t>(regs >> (reg * 4)) & 0xFu, q);
+                const auto descriptor=static_cast<std::uint32_t>(regs >> (reg * 4)) & 0xFu;
+                if constexpr (requires { sink.packed_at(descriptor,q,data); })
+                    sink.packed_at(descriptor,q,data+static_cast<std::size_t>(i)*16);
+                else sink.packed(descriptor,q);
                 if (++reg >= nreg) {
                     reg = 0;
                     if (++loop >= nloop) {
@@ -169,6 +172,7 @@ struct GsSink {
     const std::uint8_t *native_batch = nullptr;
     std::span<const at1::native_packets::Claim> native_claims{};
     at1::hud_packets::Walker hud{};
+    at1::texture_packets::Walker textures{};
     const at1_scene_provenance::Message *scene=nullptr;
     const at1_scene_provenance::Claim *scene_claim=nullptr;
     const std::uint8_t *fade_at=nullptr;
@@ -214,6 +218,17 @@ struct GsSink {
             note(g_missing[path], path, reg == 0xEu ? static_cast<std::uint32_t>(q.d[1]) & 0xFFu : reg, reg == 0xEu ? 'a' : 'p', 0);
         gs::write_packed(reg, q);
     }
+    bool source_texture(std::uint32_t reg,std::uint64_t value,const std::uint8_t *word) {
+        if(reg!=6 && reg!=7)return false;
+        const auto *source=textures.at(word,value);
+        if(!source)return false;
+        gs::write_source_texture(reg,*source);
+        return true;
+    }
+    void packed_at(std::uint32_t reg,const Reg128 &q,const std::uint8_t *word) {
+        if(source_texture(reg==14 ? unsigned(q.d[1])&255u : reg,q.d[0],word))return;
+        packed(reg,q);
+    }
     // True when none of the tag's descriptors is A+D (0xE, whose address is checked qword by qword) or the reserved 0xB: its data can then
     // go to the GS in runs (packed_run) with no check per qword.
     static bool runs(std::uint64_t regs, std::uint32_t nreg) {
@@ -225,6 +240,16 @@ struct GsSink {
     }
     void packed_run(const std::uint8_t *data, std::uint32_t count, std::uint64_t regs, std::uint32_t nreg, std::uint32_t reg) {
         hud.clear();
+        if(textures) {
+            // Only banks with authored material bindings need word positions.
+            // Ordinary packed runs retain their uninterrupted fast path.
+            for(unsigned i=0;i<count;++i) {
+                Reg128 value;std::memcpy(&value,data+16*i,16);
+                packed_at(unsigned(regs>>(reg*4))&15u,value,data+16*i);
+                if(++reg==nreg)reg=0;
+            }
+            return;
+        }
         if (native_batch && regs==at1::hse_sprite::regs && count==6 && nreg==6 && !reg) {
             for (const auto &claim:native_claims) {
                 if (claim.qwc!=at1::hse_sprite::qwords || data!=native_batch+claim.offset+16) continue;
@@ -246,6 +271,7 @@ struct GsSink {
         gs::write(reg, value);
     }
     void reglist_at(std::uint32_t reg,std::uint64_t value,const std::uint8_t *word) {
+        if(source_texture(reg,value,word))return;
         if(reg==5 && (gs::g_state.prim&7u)==6 && gs::g_state.count<2) {
             const auto pair=hud.endpoint(word,value,gs::g_state.count==0);
             at1::hud_packets::Scope scope(pair?&*pair:nullptr);
@@ -914,6 +940,7 @@ static void post_native(const at1::native_packets::Message &message, std::span<c
 static void transfer_native_impl(const at1::native_packets::Message &message, std::span<const std::uint8_t> wire) {
     if (!at1::native_packets::valid_message(message)) {
         at1::native_packets::drop_message(message);
+        if(message.textures.count)throw std::logic_error("invalid source material bank");
         if (!at1::native_packets::original_bytes(message.qwc,message.packet).empty())
             transfer(3,message.packet.data(),message.qwc);
         return;
@@ -926,6 +953,7 @@ static void transfer_native_impl(const at1::native_packets::Message &message, st
     }
     if (!native_ui_transfer_ready()) {
         at1::native_packets::drop_message(message);
+        if(message.textures.count)throw std::logic_error("source material bank reached an incomplete GIF path");
         transfer(3, message.packet.data(), message.qwc);
         return;
     }
@@ -952,6 +980,7 @@ bool sparse_hse_ready() {
 static void transfer_sparse_hse_impl(const at1::native_packets::Message &message, std::span<const std::uint8_t> wire) {
     const auto spans=std::span(message.hse).first(message.hse_count);
     const bool here=hold_here(), direct=!here || native_ui_transfer_ready();
+    if(!direct && message.textures.count)throw std::logic_error("source material bank lost its ordered GIF path");
     if (!direct) at1::native_packets::drop_message(message);
     const auto raw=[&](unsigned from,unsigned to) {
         if (from==to) return;
@@ -1038,6 +1067,7 @@ bool native_packet_render_ready(bool sprite) {
 void render_native(const at1::native_packets::Message &message) {
     if (!at1::native_packets::valid_message(message)) {
         at1::native_packets::drop_message(message);
+        if(message.textures.count)throw std::logic_error("invalid source material bank");
         if (message.hse_count) throw std::logic_error("invalid sparse HSE bank");
         if (!at1::native_packets::original_bytes(message.qwc,message.packet).empty())
             render(3,message.packet.data(),message.qwc);
@@ -1045,6 +1075,10 @@ void render_native(const at1::native_packets::Message &message) {
     }
 
     GsSink sink{3,message.packet.data(),std::span(message.claims).first(message.claim_count)};
+    if(message.textures.count) {
+        if(!native_ui_render_ready())throw std::logic_error("source material bank reached an incomplete render path");
+        sink.textures=at1::texture_packets::Walker(message.packet.data(),message.textures);
+    }
     if(native_ui_render_ready() && at1::hud_packets::accept(message.hud,message.qwc*16))
         sink.hud=at1::hud_packets::Walker(message.packet.data(),message.hud);
     auto &path=g_paths[3];
