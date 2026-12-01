@@ -330,8 +330,10 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
     for (unsigned i=0;i<targets.size();++i) {
         const auto &clip=source.surfaces[i].clip;
         const auto &t=targets[i];
-        if (!clip.width || !clip.height || !t.color || !t.depth || !t.width || !t.height ||
-            !t.depth_max || !(t.x_scale>0.f && t.x_scale<=1.f) || (i && (!t.sampled || t.x_scale!=1.f))) return std::nullopt;
+        // Direct compilation extracts only pose geometry and draw metadata.
+        // Its eventual destination owns the attachments at sample recording.
+        if (!clip.width || !clip.height || (!complete_direct && (!t.color || !t.depth)) ||
+            !t.width || !t.height || !t.depth_max || !(t.x_scale>0.f && t.x_scale<=1.f) || (i && (!t.sampled || t.x_scale!=1.f))) return std::nullopt;
         for (unsigned j=0;j<i;++j)
             if (t.color==targets[j].color || t.depth==targets[j].depth) return std::nullopt;
     }

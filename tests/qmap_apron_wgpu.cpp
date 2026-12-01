@@ -975,8 +975,6 @@ void complete_motion_regression() {
     need(left->continuity==right->continuity && left->target->disjoint(*right->target),"source continuity or immutable banks");
     need(read_color(left->target->color())==frozen,"future canonical color overwrote the retained source");
     ApronDepthProbe probe;
-    const auto z=probe.read(left->target->views().depth,w,h);
-    need(z[14*w+14]==std::bit_cast<unsigned>(.25f) && z[14*w+38]==0,"later Z writer modified a held endpoint");
 
     const auto &renderer=hw::scene_motion_renderer();
     s::ScenePlayback playback(g_device,16'666'667); // two 120 Hz cadence periods, rounded up
@@ -1007,6 +1005,9 @@ void complete_motion_regression() {
     };
     encode([&](auto encoder){return left_draw->record(renderer,encoder,target->layout(),target->views());});
     need(read_color(out)==frozen,"left source replay does not match exact producer pixels");
+    const auto replayed_z=probe.read(target->views().depth,w,h);
+    need(replayed_z[14*w+14]==std::bit_cast<unsigned>(.25f) && replayed_z[14*w+38]==0,
+         "later Z writer changed replay of the held endpoint");
     encode([&](auto encoder){return playback.record_intermediate(time+25'000'000,
          renderer,encoder,target->layout(),target->views());});
     const auto result=read_color(out);

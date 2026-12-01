@@ -8,14 +8,16 @@ namespace at1::wgpu_scene {
 // Presentation ownership: immutable source leases, interior deadlines,
 // queue receipts and exclusive intermediate targets. Geometry evaluation
 // stays with the scene renderer. This owner never advances simulation.
-// Pin actual color AND depth allocations, not just the working target's
-// extent. The bank owner must not write/destroy either texture while leased.
-// Construct off the optional presentation path (this creates two views).
+// Endpoints lease immutable color for the original present. A replay paints
+// its own output color and depth from the exact authored clear or prefix,
+// so only writable output banks need depth and attachment views.
 class HeldSceneTarget {
 public:
     using Lease = std::shared_ptr<const HeldSceneTarget>;
     static Lease retain(PoseTarget, std::uint64_t generation, At1HalTexture color, At1HalTexture depth,
                         std::uint32_t depth_max, float x_scale=1.f);
+    static Lease retain_source(PoseTarget, std::uint64_t generation, At1HalTexture color,
+                               std::uint32_t depth_max, float x_scale=1.f);
     ~HeldSceneTarget();
     HeldSceneTarget(const HeldSceneTarget &) = delete;
     HeldSceneTarget &operator=(const HeldSceneTarget &) = delete;

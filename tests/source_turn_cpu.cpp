@@ -58,7 +58,13 @@ struct RetainedPicture {
     bool available{};
     std::uint64_t frame{},revision{};
     hp::SourceEdge::MotionTiming original_timing;
+    hp::Clock::time_point motion_deadline{};
 } g_picture{};
+using PresentationClock=hp::Clock;
+namespace motion {
+bool enabled(){return hp::source_edge.motion_hz()!=0;}
+bool owns_held_source(std::uint64_t,PresentationClock::time_point){return false;}
+}
 const RetainedPicture &scheduled_picture(){return g_picture;}
 std::uint64_t g_motion_shown_successor_revision{};
 bool scheduled_picture_needs_present(){return g_pending_present_frame.load()!=0;}
@@ -71,14 +77,15 @@ void suspend_presentation(){assert(false);}
 ScheduledMotionPair scheduled_motion_pair(){return {};}
 hp::Clock::time_point scheduled_source_deadline(){
     const auto &timing=g_picture.original_timing;
-    if (!timing.epoch || timing.epoch!=hp::source_edge.timing_epoch()) return {};
-    return hp::boundary.original_deadline(timing.deadline,timing.nominal_period,timing.epoch);
+    if (timing.epoch && timing.epoch==hp::source_edge.timing_epoch())
+        return hp::boundary.original_deadline(timing.deadline,timing.nominal_period,timing.epoch);
+    return g_picture.motion_deadline;
 }
 PictureAdmission present_scheduled_picture(bool allow_repeat,bool redraw,const ScheduledMotionSlot *slot){
     assert(!allow_repeat && !redraw && !slot);
     if (!allow_submit) return PictureAdmission::rejected;
     const auto stamp=g_picture.original_timing;
-    const bool admitted=scheduled_source_deadline()!=hp::Clock::time_point{}
+    const bool admitted=stamp.epoch
         ? hp::boundary.begin_original(stamp.deadline,stamp.nominal_period,stamp.epoch,::now)
         : hp::boundary.begin(::now);
     if (!admitted) return PictureAdmission::rejected;
@@ -94,7 +101,7 @@ void seal(unsigned frame){
 }
 bool scheduled_picture_available(){
     return g_scheduled_presentation && g_picture.available && g_surface && g_surface_width && g_surface_height &&
-        !g_device_lost && hp::source_edge.eligible(g_picture.frame);
+        !g_device_lost && hp::source_edge.eligible(g_picture.frame) && ::now>=g_picture.motion_deadline;
 }
 }
 }
@@ -139,7 +146,7 @@ struct Fixture {
     }
 };
 
-int main(){
+int main(int argc,char **){
     {
         Fixture f;
         q::ring.pending.push_front({q::kWorldScene,0});
@@ -162,6 +169,31 @@ int main(){
         service_gpu_presentation(false);
         service_gpu_presentation(true);
         assert((shown==Frames{10,11}) && retired.empty());
+    }
+    if (argc>1) {
+        Fixture f;
+        constexpr auto period=16'666'666ns;
+        hp::source_edge.configure_motion(240);
+        const auto due=hp::boundary.deadline()+300us;
+        hp::source_edge.time_motion_source(hp::source_edge.timing_epoch(),10,due-period,period);
+        gpu::g_picture.motion_deadline=due;
+        assert(hp::source_edge.release(11));
+        q::ring.pending.push_front({q::kWorldScene,0});
+        q::ring.message_cost=11ms;
+
+        now=due-100us;
+        assert(f.render()==Rendered::source_turn && now==due-100us && shown.empty());
+        service_gpu_presentation(false);
+        assert(shown.empty());
+        now=due;
+        service_gpu_presentation(false);
+        assert(shown==Frames{10} && retired.empty());
+        assert(f.render()==Rendered::busy && now==due+11ms);
+        assert(f.render()==Rendered::presented);
+        now+=5ms;
+        service_gpu_presentation(false);
+        assert((shown==Frames{10,11}) && retired.empty());
+        return 0;
     }
     {
         Fixture f;

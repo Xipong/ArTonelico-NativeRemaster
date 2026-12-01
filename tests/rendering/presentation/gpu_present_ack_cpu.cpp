@@ -608,6 +608,7 @@ int main(int argc, char **argv) {
             }
             if (std::string_view(argv[1]) == "optional-finish") { verify_optional_finish(src); return 0; }
             if (std::string_view(argv[1]) == "parallel-finish") { verify_parallel_finish(); return 0; }
+            if (std::string_view(argv[1])=="uncaptured-source") { verify_uncaptured_source(src); return 0; }
             const bool clocked_fused=std::string_view(argv[1])=="clocked-fused";
             if (clocked_fused || std::string_view(argv[1])=="motion-no-candidate") {
                 constexpr std::uint64_t frame=41;

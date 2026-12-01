@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -17,8 +18,10 @@ class PresentationExchange {
 public:
     // EE: retain the original first-free-slot policy. A full queue is reported
     // to the caller, which decides how to revoke its source-owned surfaces.
-    bool submit(const Record &record) {
+    bool submit(const Record &record,std::size_t limit=Capacity) {
         std::lock_guard lock(mutex_);
+        if (limit<Capacity && std::size_t(std::ranges::count_if(submitted_,[](const auto &slot){return slot.frame!=0;}))>=limit)
+            return false;
         for(auto &slot:submitted_) if(!slot.frame){slot=record;return true;}
         return false;
     }

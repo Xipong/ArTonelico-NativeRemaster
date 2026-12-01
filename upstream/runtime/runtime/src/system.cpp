@@ -70,9 +70,9 @@ namespace ps2 {
 Cpu g_cpu;
 Options g_options;
 
-void native_pointer_submitted(std::uint64_t frame, bool viewport_matches) {
+void native_pointer_submitted(std::uint64_t frame,bool viewport_matches,unsigned playout_ticks) {
     auto &pointer = at1_desktop_pointer::session();
-    pointer.on_frame_submitted({g_ram, kRamSize}, frame, viewport_matches);
+    pointer.on_frame_submitted({g_ram, kRamSize},frame,viewport_matches,playout_ticks);
     pointer.frame_boundary({g_ram, kRamSize});
 }
 void native_pointer_presented(std::uint64_t source, bool success) {

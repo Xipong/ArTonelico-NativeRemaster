@@ -184,10 +184,14 @@ struct Clock {
     using time_point=std::chrono::time_point<Clock,duration>;
     static time_point now(){return time_point{100ms};}
 };
-struct { bool active=true; bool original_clocked() const {return active;} } source_edge;
+struct {
+    bool active=true, motion=false;
+    bool original_clocked() const {return active;}
+    int motion_hz() const {return motion ? 240 : 0;}
+} source_edge;
 }
 namespace hp = host_presentation;
-hp::Clock::time_point deadline{};
+hp::Clock::time_point deadline{}, original_due{};
 namespace ps2 {
 std::uint32_t render_wake_ticket(){return ticket;}
 bool wait_render_deadline(hp::Clock::time_point at,std::uint32_t observed,bool held_marker) {
@@ -199,6 +203,11 @@ namespace renderer::gpu {
 hp::Clock::time_point scheduled_source_deadline() {
     if (wake_during_lookup) ++ticket;
     return deadline;
+}
+struct PreparedOriginal { hp::Clock::time_point deadline; };
+PreparedOriginal prepared_original() {
+    if (wake_during_lookup) ++ticket;
+    return {original_due};
 }
 }
 }
@@ -220,6 +229,17 @@ int main(){
     assert(!wait_for_original_deadline(false,9) && ticket==10);
     hp::source_edge.active=false;
     assert(!wait_for_original_deadline(false,10) && ticket==10);
+    hp::source_edge.motion=true;
+    wake_during_lookup=false;
+    deadline=hp::Clock::now()-250us; // sample time passed while the previous present held the cap
+    original_due=hp::Clock::now()+1500us;
+    assert(!wait_for_original_deadline(false,10)); // an idle wait can still service a motion slot
+    assert(wait_for_original_deadline(true,10) && target==101500us && waited_for_marker);
+    wake_during_lookup=true;
+    assert(!wait_for_original_deadline(true,10) && ticket==11);
+    wake_during_lookup=false;
+    original_due={}; // the source already lost its protected turn
+    assert(!wait_for_original_deadline(true,11));
 }
 '''
         unit = self.out / 'clocked_source_wait.cpp'
@@ -462,7 +482,7 @@ Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn, double budget
                     observed, replacements = re.subn(r'n > 1 &&', '!(n & 7u) &&', observed)
                     self.assertEqual(replacements,1)
                 if guarded and not protect_native_work:
-                    observed = observed.replace(scope(observed, 'if ((h.type == queue::kWorldScene ||'), '')
+                    observed = observed.replace(scope(observed, 'if (const bool motion='), '')
                 slice_file.write_text(gpu_owner + receive_source + shim + observed + marker + egress + '\n}\n' + host_owner)
                 binary = self.out/'source-turn'
                 subprocess.run(compiler+['-std=c++20','-DPS2_GPU','-Wall','-Wextra','-Werror','-pthread',
@@ -478,6 +498,8 @@ Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn, double budget
                     self.assertEqual(result.stderr, 'render slice crossed its budget before returning to the presenter\n')
                 if guarded and not protect_native_work:
                     self.assertEqual(result.stderr, "next native draw crossed the prepared original's presentation deadline\n")
+                if guarded and not batched_budget and protect_native_work:
+                    subprocess.run([str(binary),'motion'],check=True,timeout=10)
 
     def test_clock_edge_publishes_the_source_without_changing_diagnostic_order(self):
         host = (ROOT/'upstream/runtime/host/window.cpp').read_text()
@@ -519,6 +541,7 @@ namespace ps2 {
     }
 }
 namespace host_presentation {
+    inline constexpr unsigned max_motion_playout_ticks=3;
     struct { void ee_vblank(){steps+='v';} } boundary;
     struct {
         unsigned held=0;

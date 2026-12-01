@@ -24,6 +24,19 @@ bool same_layout(const HeldSceneTarget &a, const HeldSceneTarget &b) noexcept {
         a.views().x_scale==b.views().x_scale;
 }
 
+bool texture_matches(At1HalTexture texture,PoseTarget layout,At1HalTextureFormat format) {
+    return texture && at1HalTextureGetFormat(texture)==format &&
+        at1HalTextureGetWidth(texture)==layout.width && at1HalTextureGetHeight(texture)==layout.height &&
+        at1HalTextureGetDepthOrArrayLayers(texture)==1 && at1HalTextureGetMipLevelCount(texture)==1 &&
+        at1HalTextureGetSampleCount(texture)==1 && (at1HalTextureGetUsage(texture)&At1HalTextureUsage_RenderAttachment);
+}
+
+bool valid_target(PoseTarget layout,std::uint64_t generation,At1HalTexture color,
+                  std::uint32_t depth_max,float x_scale) {
+    return layout.generation && layout.width && layout.height && generation && depth_max &&
+        std::isfinite(x_scale) && x_scale>0 && texture_matches(color,layout,Painter::color_format);
+}
+
 } // namespace
 
 HeldSceneTarget::HeldSceneTarget(PoseTarget layout, std::uint64_t generation, At1HalTexture color,
@@ -31,37 +44,38 @@ HeldSceneTarget::HeldSceneTarget(PoseTarget layout, std::uint64_t generation, At
     : layout_(layout), generation_(generation), color_(color), depth_(depth), views_{
         nullptr,nullptr,nullptr,layout.width,layout.height,depth_max,x_scale} {
     at1HalTextureAddRef(color_);
-    at1HalTextureAddRef(depth_);
-    views_.color=at1HalTextureCreateView(color_,nullptr);
-    views_.depth=at1HalTextureCreateView(depth_,nullptr);
+    if (depth_) {
+        at1HalTextureAddRef(depth_);
+        views_.color=at1HalTextureCreateView(color_,nullptr);
+        views_.depth=at1HalTextureCreateView(depth_,nullptr);
+    }
 }
 
 HeldSceneTarget::~HeldSceneTarget() {
     if (views_.color) at1HalTextureViewRelease(views_.color);
     if (views_.depth) at1HalTextureViewRelease(views_.depth);
     at1HalTextureRelease(color_);
-    at1HalTextureRelease(depth_);
+    if (depth_) at1HalTextureRelease(depth_);
 }
 
 HeldSceneTarget::Lease HeldSceneTarget::retain(PoseTarget layout, std::uint64_t generation,
         At1HalTexture color, At1HalTexture depth, std::uint32_t depth_max, float x_scale) try {
-    const auto matches=[&](At1HalTexture tex,At1HalTextureFormat format) {
-        if (!tex) return false;
-        return at1HalTextureGetFormat(tex)==format && at1HalTextureGetWidth(tex)==layout.width &&
-            at1HalTextureGetHeight(tex)==layout.height &&
-            at1HalTextureGetDepthOrArrayLayers(tex)==1 && at1HalTextureGetMipLevelCount(tex)==1 &&
-            at1HalTextureGetSampleCount(tex)==1 && (at1HalTextureGetUsage(tex)&At1HalTextureUsage_RenderAttachment);
-    };
-    if (!layout.generation || !layout.width || !layout.height || !generation || !depth_max ||
-        !std::isfinite(x_scale) || x_scale<=0 || !matches(color,Painter::color_format) ||
-        !matches(depth,Painter::depth_format)) return {};
+    if (!valid_target(layout,generation,color,depth_max,x_scale) ||
+        !texture_matches(depth,layout,Painter::depth_format)) return {};
     auto lease=Lease(new HeldSceneTarget(layout,generation,color,depth,depth_max,x_scale));
     return lease->views_.color && lease->views_.depth ? lease : Lease{};
 } catch (const std::bad_alloc &) { return {}; }
 
+HeldSceneTarget::Lease HeldSceneTarget::retain_source(PoseTarget layout,std::uint64_t generation,
+        At1HalTexture color,std::uint32_t depth_max,float x_scale) try {
+    if (!valid_target(layout,generation,color,depth_max,x_scale)) return {};
+    return Lease(new HeldSceneTarget(layout,generation,color,nullptr,depth_max,x_scale));
+} catch (const std::bad_alloc &) { return {}; }
+
 bool HeldSceneTarget::disjoint(const HeldSceneTarget &other) const noexcept {
     // Formats differ, so there is no possible color↔depth alias.
-    return color_!=other.color_ && depth_!=other.depth_ && generation_!=other.generation_;
+    return color_!=other.color_ && (!depth_ || !other.depth_ || depth_!=other.depth_) &&
+        generation_!=other.generation_;
 }
 
 MotionPresenter::MotionPresenter(At1HalDevice device) : playback_(device,0), owner_(motion_owner_id()) {}
@@ -244,7 +258,7 @@ MotionRecording MotionPresenter::try_record(const MotionSlot &slot, const Effect
     if (encoders.empty() || !encoders.front() || !window_valid(slot,true) || slot.ordinal<=last_recorded_ ||
         (last_recorded_ && slot.deadline_ns<slots_[last_recorded_-1].expires_ns) ||
         next_serial_==std::numeric_limits<std::uint64_t>::max() ||
-        !output || !same_layout(*output,*right_.target) || !output->disjoint(*left_.target) ||
+        !output || !output->depth() || !same_layout(*output,*right_.target) || !output->disjoint(*left_.target) ||
         !output->disjoint(*right_.target) || std::ranges::any_of(slots_,[&](const auto &old) {
             return old.bank && !output->disjoint(*old.bank);
         })) return {};
