@@ -306,7 +306,10 @@ def test_final_composition_uses_native_source_publications(composed):
     report['native_publication_stage']={'status':'PASS','receipt':receipts['screen']['format']}
 
 
-def test_complete_final_screen_units_compile_against_native_runtime(composed):
+# Every generated unit still gets syntax-checked, but independent groups can
+# run on separate CI runners instead of one large serial critical path.
+@pytest.mark.parametrize('chunk', range(6))
+def test_complete_final_screen_units_compile_against_native_runtime(composed, chunk):
     _, _, stages, report = composed
     final = stages['screen']
     units = sorted(final.glob('unit_*.cpp'))
@@ -321,11 +324,13 @@ def test_complete_final_screen_units_compile_against_native_runtime(composed):
         result = subprocess.run([*command, str(path)], capture_output=True, text=True, timeout=120)
         return path.name, result.returncode, result.stdout+result.stderr
 
+    selected = units[chunk::6]
     with ThreadPoolExecutor(max_workers=4) as pool:
-        results = list(pool.map(compile_unit, units))
+        results = list(pool.map(compile_unit, selected))
     failures = {name: output for name, code, output in results if code}
-    report['final_screen_cpp'] = {'status': 'FAIL' if failures else 'PASS',
-                                  'units': len(units), 'command': command, 'failures': failures}
+    report.setdefault('final_screen_cpp', {})[str(chunk)] = {
+        'status': 'FAIL' if failures else 'PASS', 'units': len(selected),
+        'command': command, 'failures': failures}
     assert not failures, json.dumps(failures, indent=2)
 
 
