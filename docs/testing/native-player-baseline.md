@@ -225,6 +225,8 @@ The trace records EE World lease waits of 50 microseconds or longer.
 | `scene-world-effect-copy` | ordered effect snapshot copies | bytes |
 | `scene-world-depth-snapshot` | World exact-Z copy commands | World requests covered by an existing exact snapshot |
 | `scene-pipeline-miss` | exact PSO key | success |
+| `scene-native-pipeline-miss` | native blend/coverage/depth PSO key | success |
+| `scene-depth-export` | pure D32 export (1) or preserve-high-bits export (0) | pixels |
 | `scene-pipeline-validation` | same key | blocking poll count |
 | `scene-fork-copy` | copies preserving leased color | bytes |
 | `scene-fork-{target-rebind,world-color,world-motion-depth,raster-color,raster-auxiliary,raster-motion-depth,canvas,rgb24,authored}` | actual color forks by the operation that requested the new generation | bytes |

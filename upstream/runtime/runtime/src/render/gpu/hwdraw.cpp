@@ -942,6 +942,9 @@ At1HalRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     const auto key=pc_pipeline_key(material,pass,path,replacement);
     if(const auto found=g_gpu.pc_pipelines.find(key);found!=g_gpu.pc_pipelines.end())return found->second;
     if(use==PipelineUse::Cached)return nullptr;
+    const auto frame=tail_trace::source_frame;
+    const bool log=trace_pipeline_miss(),trace=tail_trace::includes(frame);
+    const auto begin=log || trace ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     const auto module=pass.dual_source ? pc_dual_module() : g_gpu.render_module;
     if(!module)return nullptr;
     auto blend=AT1_HAL_BLEND_STATE_INIT;
@@ -988,6 +991,14 @@ At1HalRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     desc.depthStencil=&depth;desc.fragment=&fragment;
     const auto result=memlog::new_rpipe(g_gpu.ctx->device,&desc);
     if(result)g_gpu.pc_pipelines.emplace(key,result);
+    if(log || trace) {
+        const auto end=tail_trace::Clock::now();
+        if(trace)tail_trace::event("scene-native-pipeline-miss",frame,key,result!=nullptr,begin,end);
+        if(log)std::fprintf(stderr,"[hw-native-pipeline] frame=%llu key=0x%llx path=%s coverage=%u dual=%u create_ms=%.3f result=%s\n",
+            static_cast<unsigned long long>(frame),static_cast<unsigned long long>(key),
+            pipeline_path_names[static_cast<unsigned>(path)],unsigned(pass.gate),unsigned(pass.dual_source),
+            std::chrono::duration<double,std::milli>(end-begin).count(),result ? "ok" : "failed");
+    }
     return result;
 }
 
@@ -1996,6 +2007,9 @@ NativeDepthSync native_depth_sync;
 
 void SceneDepth::ensure_integer(At1HalEncoder encoder,unsigned width,unsigned height,At1HalTextureView floating) {
     if (!integer_pending_) return;
+    const auto frame=tail_trace::source_frame;
+    const bool trace=tail_trace::includes(frame);
+    const auto begin=trace ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     if (!floating) floating=view;
     if (!encoder || !floating || !integer_view || !width || !height)
         throw std::runtime_error("Native integer depth export has no source");
@@ -2009,6 +2023,8 @@ void SceneDepth::ensure_integer(At1HalEncoder encoder,unsigned width,unsigned he
         before=snapshot_view;
     }
     native_depth_sync.sync_authored_depth(encoder,floating,before,integer_view,width,height,integer_derivable_);
+    if(trace)tail_trace::event("scene-depth-export",frame,integer_derivable_,std::uint64_t(width)*height,
+        begin,tail_trace::Clock::now());
     integer_pending_=integer_derivable_=false;
 }
 
