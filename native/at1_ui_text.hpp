@@ -27,7 +27,7 @@ bool label_font_ready();
 // width_exceeded identifies canonical text that cannot fit at 24px.
 const ::at1::native_ui::Canvas *prepare_speaker_name(unsigned id, std::u32string_view translated,
     int x16, int y16, std::uint32_t rgb, unsigned opacity, ::at1::native_ui::Canvas &scratch,
-    bool *width_exceeded=nullptr);
+    bool *width_exceeded=nullptr,int extend_left=0,int extend_right=0);
 
 // Exact plain C-strings and CP932 character identities recovered from the ELF.
 struct MenuLabel { std::uint32_t source; std::array<std::uint16_t, 8> pairs; };

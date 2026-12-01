@@ -154,6 +154,7 @@ def instrument(folder, output, elf, binding):
              'instrumenter_sha256':sha(Path(__file__).read_bytes()),
              'module_sources':{n:sha((project/n).read_bytes()) for n in ('native/at1_name_text.cpp','native/at1_name_text.hpp')},
              'hooks':{'00116588':'unit_0005.cpp'},'native_name_ids':[*range(1,11),49],
+             'speaker_styles':[0,1],
              'campaign_name_candidate_ids':[ident for ident,_ in campaign_rows],
              'campaign_fill_rgb555':[fill for _,fill in campaign_rows],
              'outline':{'radius_pixels':1,'native_canvas_density':4,'speaker_em_px':24,'speaker_max_ink_width_px':114,

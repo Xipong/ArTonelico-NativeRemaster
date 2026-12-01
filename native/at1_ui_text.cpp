@@ -1562,22 +1562,26 @@ struct PreparedLabel {
     std::u32string text;
     ui::LabelRole role;
     int phase_x,phase_y,cell16;
+    std::array<int,4> speaker_clip{};
     ui::Canvas local;
     std::uint64_t font_generation{};
-    bool matches(std::u32string_view value,ui::LabelRole r,int x,int y,int cell) const {
+    bool matches(std::u32string_view value,ui::LabelRole r,int x,int y,int cell,std::array<int,4> clip_key) const {
         return role==r && phase_x==x && phase_y==y && cell16==cell && text==value &&
-            font_generation==label_renderer.generation();
+            speaker_clip==clip_key && font_generation==label_renderer.generation();
     }
 };
 thread_local std::list<PreparedLabel> prepared_labels;
 
 const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int x,int y,
                                 coordinates::Rect clip,std::uint32_t color,unsigned opacity,
-                                ui::Canvas &scratch,int cell=0,bool *speaker_width_exceeded=nullptr) {
+                                ui::Canvas &scratch,int cell=0,bool *speaker_width_exceeded=nullptr,bool speaker_extended=false) {
     if(color>0xffffffu || !opacity || opacity>128)return nullptr;
     const bool reusable=label_font==bundled_label_glyph && label_renderer.ready();
     const int origin_x=int(coordinates::floor_div(x,16)),origin_y=int(coordinates::floor_div(y,16));
     const auto phase_x=x-origin_x*16,phase_y=y-origin_y*16;
+    const auto clip_key=speaker_extended
+        ? std::array{clip.left-origin_x,clip.top-origin_y,clip.right-origin_x,clip.bottom-origin_y}
+        : std::array<int,4>{};
     const auto visible=[&]{
         if(!scratch.ink || !scratch.ink->max_label_alpha4 ||
            scratch.x<clip.left || scratch.y<clip.top ||
@@ -1588,7 +1592,7 @@ const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int 
     };
     if(reusable) {
         const auto found=std::find_if(prepared_labels.begin(),prepared_labels.end(),[&](const auto &entry){
-            return entry.matches(text,role,phase_x,phase_y,cell);
+            return entry.matches(text,role,phase_x,phase_y,cell,clip_key);
         });
         if(found!=prepared_labels.end()) {
             scratch=found->local;scratch.x+=origin_x;scratch.y+=origin_y;
@@ -1602,7 +1606,7 @@ const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int 
     scratch.ink_opacity=opacity;
     if(reusable) {
         auto local=scratch;local.x-=origin_x;local.y-=origin_y;local.ink_rgb=0;local.ink_opacity=128;
-        prepared_labels.emplace_front(PreparedLabel{std::u32string(text),role,phase_x,phase_y,cell,
+        prepared_labels.emplace_front(PreparedLabel{std::u32string(text),role,phase_x,phase_y,cell,clip_key,
             std::move(local),label_renderer.generation()});
         while(prepared_labels.size()>32)prepared_labels.pop_back();
     }
@@ -1723,16 +1727,20 @@ bool label_font_ready() {
 }
 
 const ui::Canvas *prepare_speaker_name(unsigned id,std::u32string_view translated,int x16,int y16,
-                                       std::uint32_t rgb,unsigned opacity,ui::Canvas &scratch,bool *width_exceeded) {
+                                       std::uint32_t rgb,unsigned opacity,ui::Canvas &scratch,bool *width_exceeded,
+                                       int extend_left,int extend_right) {
     constexpr int width=ui::speaker_box_width;
     if(width_exceeded)*width_exceeded=false;
     if(!label_font_ready() || x16<0 || x16>(coordinates::width-width)*16 ||
-       y16<0 || y16>(coordinates::height-31)*16 || !opacity || opacity>128) return nullptr;
+       y16<0 || y16>(coordinates::height-31)*16 || !opacity || opacity>128 ||
+       extend_left<0 || extend_right<0 || extend_left>coordinates::width || extend_right>coordinates::width) return nullptr;
     const auto left=int(coordinates::floor_div(x16,16));
     const auto top=int(coordinates::floor_div(y16,16));
-    const coordinates::Rect clip{left,top+7,left+width,top+31};
+    const coordinates::Rect clip{std::max(0,left-extend_left),top+7,
+                                 std::min(int(coordinates::width),left+width+extend_right),top+31};
     const auto paint=[&](std::u32string_view value,bool *out=nullptr) {
-        return prepare_label(value,ui::LabelRole::speaker_name,x16+width*8,y16+6*16,clip,rgb,opacity,scratch,0,out);
+        return prepare_label(value,ui::LabelRole::speaker_name,x16+width*8,y16+6*16,clip,rgb,opacity,scratch,0,out,
+            extend_left||extend_right);
     };
     const auto at=speaker_edit_index(id);
     if(at<label_edits.speaker.size() && !label_edits.speaker[at].empty())

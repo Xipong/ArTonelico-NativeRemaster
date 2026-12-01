@@ -48,33 +48,36 @@ constexpr unsigned frame=0x1700000,ctx=0x1720000;
 constexpr std::u32string_view translated[]{U"Лайнер",U"Орика",U"Миша",U"Джек",U"Круше",U"Радольф",
     U"Аятанэ",U"Клэр",U"Шурелия",U"Леард",U"Рейватель"};
 constexpr std::uint16_t colors[]{0x1918,0x5138,0x592e,0x2a26,0x09f8,0x2a26,0x592e,0x5138,0x65a6,0x39ce,0x09f8};
-Cpu prepare(unsigned index,bool right,unsigned opacity) {
+Cpu prepare(unsigned index,bool right,unsigned opacity,bool fixed=false) {
     const auto slot=names::slot_base+(index%5)*480;
-    st32(0x58efe0,names::panel);st32(names::panel+16,300);
-    st32(names::record,names::sprite);st16(names::record+4,right?163:21);st16(names::record+6,7);
+    const auto panel=fixed?names::fixed_panel:names::panel;
+    const auto record=fixed?names::fixed_record:names::record;
+    st32(names::panel_table+(fixed?20:0),panel);st32(panel+16,fixed?470:300);
+    if(fixed)st32(panel+20,100);
+    st32(record,names::sprite);st16(record+4,fixed?159:right?163:21);st16(record+6,fixed?17:7);
     const auto id=names::state.rows[index].id;
-    st32(names::record+8,id-1);st32(names::record+12,0);
+    st32(record+8,id-1);st32(record+12,0);
     st32(0x56e288,0x3f800000);st32(0x56e28c,0x3f800000);
-    st16(slot,1);st8(slot+18,0);st16(slot+28,100);st16(slot+42,id);
+    st16(slot,1);st8(slot+18,fixed?1:0);st16(slot+28,100);st16(slot+42,id);
     st8(0xc265dc,opacity);st32(frame+8,slot+16);st32(frame+32,0x11907c);st32(frame+48,0x1401ec);
     // All former packet fields contain unusable addresses/counts. Only the
     // source's independent suppression flag is meaningful to this owner.
     std::memset(g_ram+ctx,0xff,104);st32(ctx+100,0);
     Cpu c{};c.pc=0x116588;c.budget=17;
     c.r[29].d[0]=frame;c.r[31].d[0]=0x1163f4;c.r[28].d[0]=0xa7ea70;
-    c.r[4].d[0]=c.r[19].d[0]=ctx;c.r[5].d[0]=c.r[16].d[0]=names::record;
+    c.r[4].d[0]=c.r[19].d[0]=ctx;c.r[5].d[0]=c.r[16].d[0]=record;
     c.r[6].d[0]=c.r[18].d[0]=(1728+40)*16+3;
     c.r[7].d[0]=c.r[17].d[0]=(1824+90)*16+5;
     return c;
 }
-void accepted(unsigned index,bool right,unsigned opacity) {
-    ++cases;auto c=prepare(index,right,opacity);auto expected_cpu=c;expected_cpu.pc=0x1163f4;
+void accepted(unsigned index,bool right,unsigned opacity,bool fixed=false) {
+    ++cases;auto c=prepare(index,right,opacity,fixed);auto expected_cpu=c;expected_cpu.pc=0x1163f4;
     const auto &row=names::state.rows[index];
     const std::vector<std::uint8_t> ram(g_ram,g_ram+kRamSize),spr(g_spr,g_spr+kScratchpadSize);
     const auto before=submissions;
     check(names::draw_high(c)==2 && submissions==before+1 && !std::memcmp(&c,&expected_cpu,sizeof(c)));
     check(std::equal(ram.begin(),ram.end(),g_ram) && std::equal(spr.begin(),spr.end(),g_spr));
-    const int x=(40+(right?163:21))*16+3,y=90*16+5;
+    const int x=(40+(fixed?159:right?163:21))*16+3,y=(fixed?100:90)*16+5;
     unsigned rgb=0;
     for(unsigned channel=0;channel<3;++channel) {
         const auto color=index<std::size(colors)?colors[index]:row.fill;
@@ -141,6 +144,31 @@ int main(int argc,char **argv)try {
     }
     check(oversized>0 && oversized<std::size(names::campaign_names));
     accepted(names::state.rows.size()-1,true,64);
+    accepted(0,false,128,true);
+    accepted(names::state.rows.size()-1,false,64,true);
+    const auto long_name=unsigned(std::find_if(names::state.rows.begin(),names::state.rows.end(),
+        [](const auto &row){return row.id==140;})-names::state.rows.begin());
+    check(long_name<names::state.rows.size());
+    const auto frame_width=ld32(names::name_frame+16);
+    for(bool right:{false,true}) {
+        ++cases;auto instance=prepare(long_name,right,128);const auto original=instance;
+        st32(names::name_frame+16,293);
+        const auto before=submissions;
+        check(names::draw_high(instance)==2 && instance.pc==0x1163f4 && submissions==before+1);
+        check(captured.width>116 && captured.x>=61 && captured.x+int(captured.width)<=319 && captured.ink);
+        for(const auto &glyph:captured.ink->glyphs)check(glyph.cell_x==24*16 && glyph.cell_y==24*16);
+
+        // A contradictory frame must not reuse an extended canvas for the
+        // same exact text and fractional anchor.
+        st32(names::name_frame+16,292);instance=original;
+        check(names::draw_high(instance)==0 && submissions==before+1 &&
+              !std::memcmp(&instance,&original,sizeof(instance)));
+        st32(names::name_frame+16,frame_width);
+    }
+    auto foreign=prepare(0,false,128,true);const auto foreign_before=foreign;
+    st8(names::slot_base+18,0);const auto before_foreign=submissions;
+    check(names::draw_high(foreign)==0 && submissions==before_foreign &&
+          !std::memcmp(&foreign,&foreign_before,sizeof(foreign)));
     // The chosen face supplies the width; a different face cannot inherit a
     // successful admission for an identical translated string.
     check(labels::label_renderer.bind(wide_font,80));

@@ -24,6 +24,17 @@ FONT_FILE = PROFILE.parents[2] / 'localization/ru-opening/typeface/DaysOne-Regul
 FONT_SHA = '7b5a0e6d88696e43e95f6320613908e53d36ad854b4a18e4a1b8d1c19fdbf1fe'
 PRESET = 'menu-gradient'
 MENU_MIN_INK_WIDTH_PERCENT = 70
+# Tracking and effect inset use 4x source pixels. The reserved inset and
+# width fitting are the same in native/at1_texture_labels.cpp.
+CAPTION_ROLES = {
+    'menu': (8, 16, True),
+    'status-gradient': (8, 10, True),
+    'status-neutral': (8, 9, True),
+    'system-option': (6, 12, True),
+    'save-empty': (28, 0, False),
+    'formation': (8, 12, True),
+    'shop-category': (6, 8, True),
+}
 # These source sheets contain captions now produced by native owners. Match
 # the source member so all storage-format variants disappear from delivery.
 NATIVE_CAPTION_SHEETS = frozenset({
@@ -31,9 +42,18 @@ NATIVE_CAPTION_SHEETS = frozenset({
     'res/TIM/status/MENU_MOJI2.tm2.lzr',
     'res/TIM/status/MENU_MOJI3.tm2.lzr',
     'res/TIM/status/AT_MOJI.tm2.lzr',
+    'res/TIM/status/STATUS_MOJI.tm2.lzr',
+    'res/TIM/status/TAIRETU2.tm2.lzr',
+    'res/TIM/shop/CATEGORYICON.tm2.lzr',
+    'res/TIM/config/AT_CONFIG_MOJI.tm2.lzr',
+    'res/TIM/save/AT_SAVE.tm2.lzr',
     'res/TIM/battle/AT_RING_MOJI.tm2.lzr',
     'res/TIM/battle/AT_BATTLE.tm2.lzr',
     'res/TIM/battle/AT_BATTLE2.tm2.lzr',
+    'res/TIM/battle/CON_MOJI4.TIM.lzr',
+    'res/TIM/battle/RESULT_MOJI1.tm2.lzr',
+    'res/TIM/battle/RESULT_PARTS1.tm2.lzr',
+    *(f'res/TIM/battle/ENEMYNAME{i}.tm2.lzr' for i in range(1,6)),
     'res/TIM/map/TOWNMAP2.tm2.lzr',
     'res/TIM/wm_window/WM_PLACE1_1.tm2.lzr',
     'res/TIM/wm_window/WM_PLACE1_2.tm2.lzr',
@@ -72,6 +92,8 @@ def profile(path=PROFILE):
     raw = Path(path).read_bytes()
     p = load(path)
     if p['format'] != 'at1-texture-label-binding-v1': raise ValueError('binding format')
+    if any(row.get('paint', 'menu') not in CAPTION_ROLES for row in p['labels']):
+        raise ValueError('unknown native caption paint role')
     return p, sha(raw)
 
 def elf_reader(data, p):
@@ -182,23 +204,25 @@ def outline_a_fields(region, source, asset):
     return text,values,fill,outline,int(layout == 'shared-title-left')
 
 
-def outline_a_metrics(text, em, glyphs, width, height, padding, *, status=False):
+def outline_a_metrics(text, em, glyphs, width, height, padding, *, paint='menu'):
     import math
+    tracking, inset, fit_width = CAPTION_ROLES[paint]
     left,right,top,bottom,pen = 100000,-1,100000,-1,16.0
     for ch in text:
         if ch == ' ': pen += em*4*.28; continue
         g = glyphs[ch]; x = round(pen+4)
         left,right = min(left,x),max(right,x+g['width'])
         top,bottom = min(top,g['y']),max(bottom,g['y']+g['height'])
-        pen += g['width']+8
+        pen += g['width']+tracking
     original_width = right-left
-    effect_extent = 18 if status else 32
-    fitted_width = min(original_width, max(0, 4*width - effect_extent - 8*padding))
+    effect_extent = 2*inset
+    fitted_width = min(original_width, max(0, 4*width - effect_extent - 8*padding)) if fit_width else original_width
     dense = [fitted_width+effect_extent,bottom-top+effect_extent]
     needed = [math.ceil(n/4) for n in dense]
+    minimum_width = 55 if paint == 'shop-category' else MENU_MIN_INK_WIDTH_PERCENT
     return dict(em=em, required_extent=needed, dense_body_extent=[fitted_width,bottom-top],
         source_ink_width=original_width,
-        fits=(100*fitted_width >= MENU_MIN_INK_WIDTH_PERCENT*original_width
+        fits=(100*fitted_width >= minimum_width*original_width
               and all(n+2*padding <= v for n,v in zip(needed,(width,height)))))
 
 
@@ -251,17 +275,17 @@ def compile_labels(recipes_path, source_dir, elf_path, rpk_path, output, binding
         row = (struct.pack('<II',1,layout) + V2_ROW.pack(int(s['sprite'],16),*(values[i] for i in (0,1,3,4,6,7)))) if font else ROW.pack(int(s['sprite'],16),*values,fill,outline)
         output_rows.append(row + struct.pack('<I',len(raw)) + raw)
         report.append({'asset_id': s['asset_id'], 'ja': s['ja'], 'rect': s['rect'], 'sprite': s['sprite'], 'index': s['index'], 'render': text,
-                       'admitted_extent': s['size'], 'layout_policy': 'original sprite bounds; overflow retains original; no unproved expansion'})
+                       'admitted_extent': s['size'], 'paint': s.get('paint', 'menu'),
+                       'layout_policy': 'original sprite bounds; overflow retains original; no unproved expansion'})
     if not output_rows: raise ValueError('no confirmed native labels in recipes')
     font_bytes, font_report = b'', None
     if font:
-        # PC settings use an unscaled em19 contour in their fixed tile.
-        # Battle captions use em24. Both are independent of menu recipe sizes.
-        sizes.update((19, 24))
+        # Enemy names, charge effects, PC settings and battle captions use
+        # these native faces independently of the menu recipe sizes.
+        sizes.update((11, 12, 13, 14, 16, 19, 24))
         font_bytes,faces,font_report = font_asset(font,sizes)
         for row,(text,values,layout) in zip(report,pending):
-            status = row['asset_id'] == 'r2269-m0'
-            attempts = [outline_a_metrics(text,em,faces[em],values[6],values[7],values[4],status=status)
+            attempts = [outline_a_metrics(text,em,faces[em],values[6],values[7],values[4],paint=row['paint'])
                         for em in range(values[0],values[1]-1,-1)]
             chosen = next((m for m in attempts if m['fits']),None)
             if chosen is None:

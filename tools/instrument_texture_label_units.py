@@ -109,7 +109,9 @@ def prefix(elf, p, digest):
     lines.append('constexpr ps2::at1_texture_labels::Guard at1_label_guards[] = {' + ','.join(f'{{0x{a:08x}u,{name}}}' for a,name in guards) + '};')
     lines.append('constexpr ps2::at1_texture_labels::Source at1_label_sources[] = {')
     for s in p['labels']:
-        lines.append('{' + f"0x{s['sprite']}u," + initializer(bytes.fromhex(s['sprite_bytes'])) + '},')
+        paint = s.get('paint', 'menu').replace('-', '_')
+        lines.append('{' + f"0x{s['sprite']}u," + initializer(bytes.fromhex(s['sprite_bytes'])) +
+                     f',ps2::at1_texture_labels::CaptionStyle::{paint}' + '},')
     lines += ['};', 'constexpr ps2::at1_texture_labels::Binding at1_texture_label_binding{' + f"0x{p['global_pointer']}u," + initializer(bytes.fromhex(p['elf_sha256'])) + ',' + initializer(bytes.fromhex(digest)) + ',at1_label_sources,at1_label_guards,' + ('true' if p.get('shared_title_layout',{}).get('id') == 1 else 'false') + '};', '}']
     return '\n'.join(lines) + '\n'
 
@@ -136,7 +138,7 @@ def instrument(folder, output, elf, binding, binding_path=PROFILE):
     root = Path(__file__).resolve().parents[1]
     receipt = {'format': 'at1-texture-label-unit-output-v3', 'input': current,
         'instrumenter_sha256': sha(Path(__file__).read_bytes()), 'profile_sha256': digest,
-        'module_sources': {n: sha((root / n).read_bytes()) for n in ('native/at1_texture_labels.cpp','native/at1_texture_labels.hpp','native/at1_native_ui.hpp','native/at1_ui_coordinates.hpp','native/at1_ui_layout_data.hpp','native/at1_hud_source.hpp','native/at1_presented_geometry.hpp','native/at1_battle_names.hpp','native/at1_battle_commands.hpp','native/at1_map_captions.hpp','native/at1_pc_caption_font.hpp','native/at1_utf8.hpp')},
+        'module_sources': {n: sha((root / n).read_bytes()) for n in ('native/at1_texture_labels.cpp','native/at1_texture_labels.hpp','native/at1_native_ui.hpp','native/at1_ui_coordinates.hpp','native/at1_ui_layout_data.hpp','native/at1_hud_source.hpp','native/at1_presented_geometry.hpp','native/at1_battle_names.hpp','native/at1_battle_commands.hpp','native/at1_map_captions.hpp','native/at1_caption_image.hpp','native/at1_result_captions.hpp','native/at1_enemy_name_captions.hpp','native/at1_pc_caption_font.hpp','native/at1_utf8.hpp')},
         'source_bindings': {'caption_draw': 'unit_0005.cpp', 'startup': 'unit_0006.cpp'}, 'source_sprites': [s['sprite'] for s in p['labels']],
         'files': {n: sha(b) for n,b in files.items()}}
     output.parent.mkdir(parents=True, exist_ok=True); output.mkdir()

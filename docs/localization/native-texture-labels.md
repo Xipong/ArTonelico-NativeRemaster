@@ -22,7 +22,7 @@ When assembling an existing Russian resource pack, pass `--texture-locale-source
 
 The recipe fields `ru` and optional `render` hold the canonical translation and any explicitly chosen short form. Removing `render` restores the full wording. Keep the existing source asset ID, Japanese text and coordinates. See [caption editor](editing-texture-labels.md) for the authoring workflow.
 
-The `menu-gradient` preset keeps the glyphs upright and uses proportional ink spacing, a two-tone blue fill, a light rim, a narrow dark rim and a shadow. The compiler tests every line at 4× coverage. Within the approved box, it can reduce ink width to 70% and step down the font size to the authored minimum. If the line still exceeds its box, compilation reports the row and fails. It never silently truncates or abbreviates text.
+The `menu-gradient` preset uses upright glyphs and proportional ink spacing. The binding selects the paint measured from the Japanese sprite. Blue-gradient headings, white shop categories with violet rims, formation labels, system options and the save-slot notice each have their own foreground and edge. The compiler tests every line at 4× coverage. Headings can reduce ink width to 70% and step down to the authored minimum. The tightly sized shop categories keep one 13px size and allow greater horizontal compression. If a line still exceeds its box, compilation reports the row and fails. It never silently truncates or abbreviates text.
 
 The `original` layout uses the exact retail sprite box. The optional `shared-title-left` is 154×32 at (53, 19). It is admitted only by the authenticated parent of widget `0x419760`; the secondary label begins at (209, 20). Changing a recipe does not authorize a wider canvas at another call site.
 

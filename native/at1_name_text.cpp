@@ -15,6 +15,8 @@ namespace ps2::at1_name_text {
 namespace {
 using Bytes = std::vector<std::uint8_t>;
 constexpr std::uint32_t panel=0x4177b0, record=panel+96, sprite=0x40ff80;
+constexpr std::uint32_t fixed_panel=0x4179f0, fixed_record=fixed_panel+192;
+constexpr std::uint32_t panel_table=0x58efe0, name_frame=panel+48;
 constexpr std::uint32_t slot_base=0xc3fb98;
 // Parallel table indices are not inferred from 185120's eight-entry getter.
 // The actual selected retail TIM crops independently establish these identities;
@@ -190,6 +192,8 @@ std::uint8_t tint(std::uint16_t fill,unsigned channel) {
 // Actual producer, list caller, type-dispatch, type15 constructor, text consumer.
 constexpr std::uint32_t words[][2] = {
     {0x13ffb4,0x25efffff}, {0x13ffb8,0xa5cf0068},
+    {0x140064,0x862f001a}, {0x140098,0x962f001a}, {0x1400c0,0xa5cf00c8},
+    {0x140188,0x822f0002}, {0x1401e8,0x8de50000},
     {0x1401e4,0x0c046418}, {0x119060,0x27bdfff0},
     {0x119074,0x0c0458ec}, {0x1163ec,0x0c045962},
     {0x116588,0x27bdf750}, {0x117164,0x8eaf0018},
@@ -250,7 +254,7 @@ bool resident() {
             if((row.source && !equal(row.source,row.original)) || !equal(sprite+(row.id-1)*20,row.image))return false;
         return true;
     });
-    return immutable && ld32(0x58efe0)==panel;
+    return immutable;
 }
 }
 bool configure(const std::filesystem::path &package,std::span<const std::uint8_t> elf,
@@ -307,25 +311,39 @@ bool configure(const std::filesystem::path &package,const std::filesystem::path 
 }
 bool state_requires_cold_boot() {return state.configured;}
 namespace {
-struct Selection {const Name *name{};unsigned slot{};int x{};};
+struct Selection {const Name *name{};int x{},y{},extend_left{},extend_right{};};
 Selection select(const Cpu &c) {
-    if(!state.configured || c.r[5].w[0]!=record) return {};
+    const auto entry=c.r[5].w[0];
+    if(!state.configured || (entry!=record && entry!=fixed_record)) return {};
     // 119060 allocates 16 bytes, then 1163b0 allocates 48 bytes. Both saved RAs
     // and the saved original r17=slot+16 authenticate the actual dialogue owner.
     const auto sp=c.r[29].w[0];
     if(!span(sp,64) || (sp&15) || c.r[31].w[0]!=0x1163f4 || ld32(sp+32)!=0x11907c || ld32(sp+48)!=0x1401ec || !resident()) return {};
     const auto s=ld32(sp+8)-16;
     if(s<slot_base || s>=slot_base+5*480 || (s-slot_base)%480 || !span(s,480) ||
-       ld16(s)==0xffff || ld8(s+18)!=0 || ld16(s+28)!=100 ||
-       ld32(record)!=sprite || ld16(record+6)!=7 || ld32(record+12)!=0 ||
+       ld16(s)==0xffff || ld16(s+28)!=100 || ld32(entry)!=sprite || ld32(entry+12)!=0 ||
        ld32(0x56e288)!=0x3f800000 || ld32(0x56e28c)!=0x3f800000) return {};
+    const bool ordinary=entry==record;
+    if(ld8(s+18)!=(ordinary?0:1) || ld32(panel_table+(ordinary?0:20))!=(ordinary?panel:fixed_panel))return {};
     const auto id=ld16(s+42);
     const auto selected=std::find_if(state.rows.begin(),state.rows.end(),[=](const auto &r){return r.id==id;});
-    if(selected==state.rows.end() || ld32(record+8)!=id-1u) return {};
-    const auto &row=*selected;
-    const auto x=static_cast<std::int16_t>(ld16(record+4));const auto width=ld32(panel+16);
-    if(width<137 || width>640 || (x!=21 && x!=int(width)-137)) return {};
-    return {&row,s,x};
+    if(selected==state.rows.end() || ld32(entry+8)!=id-1u) return {};
+    const int x=static_cast<std::int16_t>(ld16(entry+4)),y=static_cast<std::int16_t>(ld16(entry+6));
+    if(!ordinary) {
+        if(x!=159 || y!=17 || ld32(fixed_panel+16)!=470 || ld32(fixed_panel+20)!=100)return {};
+        return {&*selected,x,y};
+    }
+    const auto width=ld32(panel+16);
+    if(y!=7 || width<137 || width>640 || (x!=21 && x!=int(width)-137)) return {};
+    // The enabled type-25 name frame covers x=5..width-2 and y=8..35.
+    // With its exact authored geometry, use the interior between the two
+    // usual name margins. Never increase the size of the frame or balloon.
+    int extra=0;
+    if(width>158 && ld32(name_frame)==0x410d80 && ld16(name_frame+4)==5 &&
+       ld16(name_frame+6)==8 && ld32(name_frame+8)==0 && ld32(name_frame+12)==25 &&
+       ld32(name_frame+16)==width-7 && ld32(name_frame+20)==27)
+        extra=int(width)-158;
+    return {&*selected,x,y,x==21?0:extra,x==21?extra:0};
 }
 }
 
@@ -344,14 +362,15 @@ int draw_high(Cpu &c) {
     const auto opacity=ld8(0xc265dc);
     if(!opacity) {c.pc=caller;return 2;}
     const auto x=std::int64_t(c.r[6].w[0])+(selection.x-coords::gs_origin_x)*16;
-    const auto y=std::int64_t(c.r[7].w[0])-coords::gs_origin_y*16;
+    const auto y=std::int64_t(c.r[7].w[0])+(selection.y-7-coords::gs_origin_y)*16;
     if(x<0 || x>=coords::width*16 || y<0 || y>=coords::height*16 || opacity>128) return 0;
     require(at1_ui_text::label_font_ready(),"native speaker font is unavailable");
     std::uint32_t rgb=0;
     for(unsigned ch=0;ch<3;++ch) rgb|=std::min(255u,(unsigned(tint(row->fill,ch))*255+64)/128)<<(8*ch);
     ui::Canvas scratch;
     bool width_exceeded=false;
-    const auto *canvas=at1_ui_text::prepare_speaker_name(row->id,row->text,int(x),int(y),rgb,opacity,scratch,&width_exceeded);
+    const auto *canvas=at1_ui_text::prepare_speaker_name(row->id,row->text,int(x),int(y),rgb,opacity,scratch,
+        &width_exceeded,selection.extend_left,selection.extend_right);
     if(width_exceeded) {
         // This name still belongs to the source atlas. The fixed-size native
         // label is admitted only when the exact glyphs fit the authored box.
@@ -378,6 +397,6 @@ int draw_high(Cpu &c) {
 }
 
 Counters counters(){return stats;}
-void report(){std::fprintf(stderr,"[at1-name] matched=%llu native=%llu candidate-style-0-ids=%zu\n",
+void report(){std::fprintf(stderr,"[at1-name] matched=%llu native=%llu candidate-style-0-1-ids=%zu\n",
     static_cast<unsigned long long>(stats.matched),static_cast<unsigned long long>(stats.native_draws),state.rows.size());}
 }

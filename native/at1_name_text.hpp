@@ -4,7 +4,7 @@
 namespace ps2::at1_name_text {
 // Optional cold-boot stage after core and UI configure.
 // The SAME package must already be accepted by at1_ui_text in the SAME present
-// mode/font. Authenticated style-0 speaker headers that fit at 24px use the
+// mode/font. Authenticated style-0/1 speaker headers that fit at 24px use the
 // common 96px outline compositor. The campaign catalog adds retail atlas
 // identities to names supplied by the UI package.
 bool configure(const std::filesystem::path &ui_package,

@@ -82,7 +82,7 @@ class CaptionFontTests(unittest.TestCase):
                  mock.patch('extract_texture_localization.inventory',return_value=[]), \
                  mock.patch.object(labels,'font_asset',side_effect=provider):
                 result=labels.compile_labels(recipes,root,elf,root/'fixture.rpk',root/'labels.at1labels',font=root/'fixture.otf')
-        self.assertEqual(selected,[{19,22,24}])
+        self.assertEqual(selected,[{11,12,13,14,16,19,22,24}])
         self.assertEqual(result['labels'][0]['fit']['em'],22)
 
     def test_explicit_preset_and_legacy_are_separate(self):
@@ -111,7 +111,7 @@ class CaptionFontTests(unittest.TestCase):
             run=subprocess.run(cmd,text=True,capture_output=True,timeout=60)
             self.assertEqual(run.returncode,0,run.stdout+run.stderr)
             report=json.loads(report_path.read_text())
-            self.assertEqual(report['count'],26)
+            self.assertEqual(report['count'],53)
             self.assertEqual(report['font']['sha256'],labels.FONT_SHA)
             self.assertTrue(all(row['fit'] for row in report['labels']))
             binary,_=caption_consumer(elf,out)
@@ -136,6 +136,10 @@ class CaptionFontTests(unittest.TestCase):
             execute('status-disabled')
             execute('map',payload)
             execute('map-disabled')
+            execute('config-save',payload)
+            execute('config-save-disabled')
+            execute('extra',payload)
+            execute('extra-disabled')
             result=execute('all',payload,True)
             outcomes={row['index']:bool(row['submitted']) for row in result['rows']}
             wide=[row for row in report['labels'] if row['native_layout']=='shared-title-left']

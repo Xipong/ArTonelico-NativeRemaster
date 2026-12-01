@@ -23,11 +23,13 @@ def synthetic_catalog(path, profile, digest):
     # this deterministic CPU fixture. A companion test uses the real font.
     from build_native_labels import FONT_SHA, SCALARS
     out=bytearray(struct.pack('<8s32s32sI',b'AT1LBL2\0',bytes.fromhex(profile['elf_sha256']),bytes.fromhex(digest),2))
-    out+=struct.pack('<32sII',bytes.fromhex(FONT_SHA),4,1)+struct.pack('<IiiI',24,72,8,len(SCALARS))
-    for i,cp in enumerate(SCALARS):
-        width,height=(0,0) if cp==32 else (20,48)
-        ink=bytes(240 if ((x//3+y//7+i)%5) else 64 for y in range(height) for x in range(width))
-        out+=struct.pack('<IiiiIII',cp,0,-48,24*64,width,height,len(ink))+ink
+    out+=struct.pack('<32sII',bytes.fromhex(FONT_SHA),4,2)
+    for em,w,h in ((16,14,32),(24,20,48)):
+        out+=struct.pack('<IiiI',em,em*3,8,len(SCALARS))
+        for i,cp in enumerate(SCALARS):
+            width,height=(0,0) if cp==32 else (w,h)
+            ink=bytes(240 if ((x//3+y//7+i)%5) else 64 for y in range(height) for x in range(width))
+            out+=struct.pack('<IiiiIII',cp,0,-h,em*64,width,height,len(ink))+ink
     row=profile['labels'][0];width,height=row['size']
     text='Тест'.encode()
     out+=struct.pack('<III6iI',1,0,int(row['sprite'],16),24,24,0,0,width,height,len(text))+text
@@ -53,6 +55,7 @@ def caption_fixture(tmp_path_factory):
     header+='void unit_0001(Cpu &,unsigned,unsigned){throw std::runtime_error("native work must preserve ordered slots without a flush");}\n'
     for name,value in [('retail',source),('native',translated)]:
         header+='void '+name+'(Cpu &c){unsigned depth=0;\n'+block(value,0x1147e8,0x114a28)+'}\n'
+        header+='void '+name+'_stretched(Cpu &c){unsigned depth=0;\n'+block(value,0x114ccc,0x114f44)+'}\n'
     header+='}\n';(tmp/'caption_source_aot.inc').write_text(header)
     catalog=tmp/'synthetic-font.at1labels';synthetic_catalog(catalog,profile,digest)
     binary=tmp/'caption-source'

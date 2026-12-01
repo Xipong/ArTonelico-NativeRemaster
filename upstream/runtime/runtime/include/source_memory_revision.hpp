@@ -22,7 +22,7 @@ enum class Proof : unsigned {
     ui_mirrored_texture, ui_stretched_texture, ui_tiled_texture, ui_burst_texture, texture_upload, display_texture,
     ui_quad_texture, glyph_upload, glyph_text, glyph_record, backdrop_source, movie_source, ui_record_texture,
     font_numbers, font_rectangle, ui_bar, screen_material, ui_border, ui_strip, ui_stq, graphics_boot, field_material, speaker_name, projected_source,
-    effect_surface, surface_geometry, texture_construction, capture_surface, screen_record, ui_leaf, ribbon_source, callback_screen, graphics_sdk, effect_mesh, texture_lifecycle, count,
+    effect_surface, surface_geometry, texture_construction, capture_surface, screen_record, ui_leaf, ribbon_source, callback_screen, graphics_sdk, effect_mesh, texture_lifecycle, result_captions, charge_captions, count,
 };
 static_assert(static_cast<unsigned>(Proof::count) <= 64);
 struct BoundRange {
@@ -41,6 +41,18 @@ constexpr Range envelope(const BoundRange (&ranges)[N]) noexcept {
     return result;
 }
 inline constexpr BoundRange code_ranges[] = {
+    {{0x118c44,0x118c48},Proof::result_captions},
+    {{0x180048,0x18004c},Proof::result_captions},
+    {{0x18042c,0x180430},Proof::result_captions},
+    {{0x180aa4,0x180aa8},Proof::result_captions},
+    {{0x322ef0,0x322ef4},Proof::result_captions},
+    {{0x324948,0x32494c},Proof::result_captions},
+    {{0x3249ac,0x3249b0},Proof::result_captions},
+    {{0x115920,0x115924},Proof::charge_captions},
+    {{0x118878,0x11887c},Proof::charge_captions},
+    {{0x307a20,0x307a24},Proof::charge_captions},
+    {{0x307a38,0x307a3c},Proof::charge_captions},
+    {{0x307b20,0x307b24},Proof::charge_captions},
     {{0x107b5c,0x107b64},Proof::resource_lifecycle},
     {{0x1527d0,0x1527d8},Proof::resource_lifecycle},
     {{0x152b7c,0x152b84},Proof::resource_lifecycle},
@@ -92,7 +104,11 @@ inline constexpr BoundRange code_ranges[] = {
     {{0x131440, 0x131444}, Proof::speaker_name},
     {{0x13233c, 0x132340}, Proof::speaker_name},
     {{0x13ffb4, 0x13ffbc}, Proof::speaker_name},
-    {{0x1401e4, 0x1401e8}, Proof::speaker_name},
+    {{0x140064, 0x140068}, Proof::speaker_name},
+    {{0x140098, 0x14009c}, Proof::speaker_name},
+    {{0x1400c0, 0x1400c4}, Proof::speaker_name},
+    {{0x140188, 0x14018c}, Proof::speaker_name},
+    {{0x1401e4, 0x1401ec}, Proof::speaker_name},
     {{0x106320, 0x10694c}, Proof::display_source},
     {{0x10d1ec, 0x10d3b4}, Proof::display_texture},
     {{0x109f70, 0x10a064}, Proof::display_texture},

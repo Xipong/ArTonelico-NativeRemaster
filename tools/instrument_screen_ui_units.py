@@ -158,6 +158,7 @@ def instrument_unit(name,text,elf):
             '     ps2::at1_texture_labels::draw_source(c,at1_texture_label_binding,draw);\n'
             '     ps2::at1_system_menu::observe_root_sprite(c,at1_system_page_binding,draw);\n')
         text=simple(text,0x114dd8,0x114e00,0x114f18,'sprite(c,ps2::at1_ui_screen::Writer::stretched)','c.r[17].w[0]',1,75,
+            '     ps2::at1_texture_labels::draw_stretched_source(c,at1_texture_label_binding,draw);\n'
             '     ps2::at1_system_menu::observe_root_meter(c,at1_system_page_binding,draw);\n')
         new='\nL_00115B3C:\n'+'\nL_00115B64:\n'
         new+=draw_source('sprite(c,ps2::at1_ui_screen::Writer::burst)','c.r[16].w[0]',6)
