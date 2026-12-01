@@ -45,6 +45,7 @@ Embedded PLAYER → SDL2 host / clock → EE AOT и нативные игров�
 - [`audio`](#audio) — Музыка, звук, ADX, loop и SPU2 (живой владелец)
 - [`build`](#build) — Build, SOURCE, PLAYER, hooks, mirrors
 - [`navigation`](#navigation) — Инструкции агентов, документация и карта владельцев
+- [`testing`](#testing) — Драйверы проверок, явные входы и диагностика PLAYER
 
 <a id="geometry"></a>
 
@@ -221,6 +222,15 @@ Embedded PLAYER → SDL2 host / clock → EE AOT и нативные игров�
 - **Потребители:** [`docs/PROJECT_MAP.md`](PROJECT_MAP.md); [`native/AGENTS.md`](../native/AGENTS.md); [`native/hal/AGENTS.md`](../native/hal/AGENTS.md); [`upstream/runtime/AGENTS.md`](../upstream/runtime/AGENTS.md); [`tools/AGENTS.md`](../tools/AGENTS.md); [`tests/AGENTS.md`](../tests/AGENTS.md); [`docs/AGENTS.md`](AGENTS.md).
 - **Контракт:** [`AGENTS.md`](../AGENTS.md); [`docs/README.md`](README.md).
 - **Проверки:** [`tests/test_locate.py`](../tests/test_locate.py); [`tests/test_doc_links.py`](../tests/test_doc_links.py).
+
+<a id="testing"></a>
+
+### Драйверы проверок, явные входы и диагностика PLAYER
+
+- **Владельцы:** [`tests/run_portable.py`](../tests/run_portable.py) :: `discover_suites`, `select_suites`, `run_suite`; [`tests/retail_test_inputs.py`](../tests/retail_test_inputs.py) :: `private_path`; [`tests/wgpu_test_support.py`](../tests/wgpu_test_support.py) :: `require_windows_fixture`; [`tests/hal_test_support.py`](../tests/hal_test_support.py); [`tools/windows_toolchain.py`](../tools/windows_toolchain.py) :: `require_compiler`, `powershell_command`; [`tools/probe_portable.py`](../tools/probe_portable.py).
+- **Потребители:** [`tests/run_desktop_input.py`](../tests/run_desktop_input.py); [`tests/run_native_ui_compile.py`](../tests/run_native_ui_compile.py); [`tests/run_in_game_settings.py`](../tests/run_in_game_settings.py); [`tests/run_pc_input_prompts.py`](../tests/run_pc_input_prompts.py).
+- **Контракт:** [`tests/AGENTS.md`](../tests/AGENTS.md); [`docs/testing/portable-validation.md`](testing/portable-validation.md); [`docs/testing/native-player-baseline.md`](testing/native-player-baseline.md).
+- **Проверки:** [`tests/test_run_portable.py`](../tests/test_run_portable.py); [`tests/test_retail_test_inputs.py`](../tests/test_retail_test_inputs.py); [`tests/build_tools/test_windows_toolchain.py`](../tests/build_tools/test_windows_toolchain.py); [`tests/test_probe_portable.py`](../tests/test_probe_portable.py).
 
 ## Размещение исходников
 

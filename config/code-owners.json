@@ -179,6 +179,16 @@
       "consumers": [{"path": "docs/PROJECT_MAP.md"}, {"path": "native/AGENTS.md"}, {"path": "native/hal/AGENTS.md"}, {"path": "upstream/runtime/AGENTS.md"}, {"path": "tools/AGENTS.md"}, {"path": "tests/AGENTS.md"}, {"path": "docs/AGENTS.md"}],
       "contracts": ["AGENTS.md", "docs/README.md"],
       "tests": ["tests/test_locate.py", "tests/test_doc_links.py"]
+    },
+    {
+      "id": "testing",
+      "label": "Драйверы проверок, явные входы и диагностика PLAYER",
+      "aliases": ["testing", "tests", "fixtures", "validation", "pytest", "qa", "probe", "проверки", "проверка", "тесты", "тест", "фикстуры", "диагностика"],
+      "owners": [{"path": "tests/run_portable.py", "symbols": ["discover_suites", "select_suites", "run_suite"]}, {"path": "tests/retail_test_inputs.py", "symbols": ["private_path"]}, {"path": "tests/wgpu_test_support.py", "symbols": ["require_windows_fixture"]}, {"path": "tests/hal_test_support.py"}, {"path": "tools/windows_toolchain.py", "symbols": ["require_compiler", "powershell_command"]}, {"path": "tools/probe_portable.py"}],
+      "adapters": [],
+      "consumers": [{"path": "tests/run_desktop_input.py"}, {"path": "tests/run_native_ui_compile.py"}, {"path": "tests/run_in_game_settings.py"}, {"path": "tests/run_pc_input_prompts.py"}],
+      "contracts": ["tests/AGENTS.md", "docs/testing/portable-validation.md", "docs/testing/native-player-baseline.md"],
+      "tests": ["tests/test_run_portable.py", "tests/test_retail_test_inputs.py", "tests/build_tools/test_windows_toolchain.py", "tests/test_probe_portable.py"]
     }
   ]
 }
