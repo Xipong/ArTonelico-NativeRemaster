@@ -1326,7 +1326,7 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
         unsigned clears{},compute_clears{},imports{};
         std::uint64_t clear_bytes{};
     };
-    enum class Domain { single_call, carried, isolated, wrap, shared_import, palette_import, paired_import };
+    enum class Domain { single_call, carried, isolated, wrap, shared_import, palette_import, paired_import, z16_import };
     const auto source_run=[&](bool wide,bool wrap,bool serial=false,Domain domain=Domain::single_call) -> SourceResult {
         if (wide) setenv("AT1_WORLD_SOURCE_FIELD_WIDE_QA","1",1);
         if (serial) setenv("AT1_WORLD_SERIAL_SNAPSHOT_QA","1",1);
@@ -1365,7 +1365,7 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
         b->source.object.source.anchor[0]=30.f;
         b->state=world_uniform(b->source,*target,*b->mesh);
         b->uniform=upload_world_parameters(b->state);
-        const bool palette_change=paired || domain==Domain::palette_import;
+        const bool palette_change=paired || domain==Domain::palette_import || domain==Domain::z16_import;
         const bool separate_materials=palette_change || domain==Domain::shared_import;
         const bool multi_call=domain!=Domain::single_call && !separate_materials;
         if (separate_materials) {
@@ -1374,7 +1374,8 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
             live::native_texture_decoder.reset();live::native_texture_decoder.init(g_device,g_queue);
             for (unsigned i=0;i<(palette_change ? 8u : 4u);++i) {
                 const auto slot=i/4;
-                auto node=stamp(4010+i,19+i,0x80808080u-(i%4)*0x00070707u,2,0x3a,true,64u,false,3);
+                const unsigned format=domain==Domain::z16_import ? 0x32u : 0x3au;
+                auto node=stamp(4010+i,19+i,0x80808080u-(i%4)*0x00070707u,2,format,true,64u,false,3);
                 node->material->texture.reset();
                 if (slot) node->source.object.source.anchor[0]=30.f;
                 bind_indexed_source(node,slot);
@@ -1465,6 +1466,13 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
         const auto palette_serial=source_run(false,false,true,Domain::palette_import);
         need(palette_groups.pixels==palette_serial.pixels,
              "queued World samples retain both indexed palettes");
+        const auto z16=source_run(false,false,false,Domain::z16_import);
+        const auto z16_serial=source_run(false,false,true,Domain::z16_import);
+        need(z16.pixels==palette_groups.pixels && z16.pixels==z16_serial.pixels &&
+             z16.color_copies+z16.depth_copies<z16_serial.color_copies+z16_serial.depth_copies,
+             "native Z16 and Z16S compose the same samples with fewer attachment copies");
+        std::cout<<"Canonical Viola Z16: uploads="<<z16.imports<<" copies="<<z16.color_copies<<'/'<<z16.depth_copies
+                 <<" resolves="<<z16.dispatches<<" serial copies="<<z16_serial.color_copies<<'/'<<z16_serial.depth_copies<<'\n';
         const auto paired=source_run(false,false,false,Domain::paired_import);
         const auto paired_serial=source_run(false,false,true,Domain::paired_import);
         need(paired.pixels==paired_serial.pixels && paired.pixels[shared_pixel]!=paired.pixels[0] &&
