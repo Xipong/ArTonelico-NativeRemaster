@@ -7712,6 +7712,12 @@ const pc_material::Material &world_pc_material(const WorldInstance &node,
     return material.pc;
 }
 
+bool world_uses_pc_material(const pc_material::Material &material,const SceneDepth &depth,
+        std::uint32_t mask) {
+    return material.hardware() && (!material.uses_depth() ||
+        (mask<=0xffffffu && depth.supports_native_compare(mask)));
+}
+
 bool world_pc_pipelines(const WorldInstance &node,const pc_material::Material &material,
         WorldPath path,PipelineUse use,std::array<At1HalRenderPipeline,4> &out) {
     const auto index=static_cast<unsigned>(path);
@@ -7832,8 +7838,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     // explicit dependency is distinct from ordinary PC occlusion. A native
     // material always writes the one D32 attachment used by authored effects.
     const auto depth_mask=node.material->setup[23];
-    const bool native=pc.hardware() && (!pc.uses_depth() ||
-        (depth_mask<=0xffffffu && depth.supports_native_compare(depth_mask)));
+    const bool native=world_uses_pc_material(pc,depth,depth_mask);
     if(native && !pc.pass_count)return true;
     if(!native && depth.integer_pending() &&
        (scene_copy_exact_depth(look) || look.zwrite || look.two_pass || look.storage_depth)) {
@@ -8243,11 +8248,12 @@ static bool shared_world_pose(const WorldInstance &node,const WorldInstance &rig
         node.state.parameters[1]!=float(width) || node.state.parameters[2]!=0.f) return false;
     const bool held_anchor=same_bits(x.anchor,y.anchor),held_model=same_bits(a.model,b.model);
     if (held_anchor && held_model) return true;
-    const auto &look=node.material->look;
-    // A copy/frontier needs the sampled CPU bounds. Direct draws can leave
-    // translation to the vertex stage without widening or moving any copies.
-    if (look.gs_source_over || (look.native_compose && !node.material->setup[51]) ||
-        scene_copy_exact_depth(look)) return false;
+    // Resolve this retained node's actual opacity/color proof. A later
+    // source publication may have reused and changed its material cache.
+    // Native materials can translate on the GPU; destination effects still
+    // need sampled CPU bounds for their ordered attachment snapshots.
+    const auto &material=world_pc_material(node,node.source,node.state,node.program_state);
+    if (!material.hardware() || (material.uses_depth() && node.material->setup[23]>0xffffffu)) return false;
     const auto usable_translation=[](const auto &from,const auto &to) {
         if (from==to) return false;
         for (const auto &position:{from,to})
@@ -8680,10 +8686,16 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
             const auto &match=world_endpoints[world_index++];
             const auto *setup=node.material->setup.data();
             const bool attachment_compare=replay_depth.world_attachment_compare(setup[23]);
-            const bool translation_ready=!match.linear_pose || world_pipeline_use!=PipelineUse::Cached ||
-                (node.material->pc_ready && node.material->pc.hardware() ?
-                    node.material->pc_pipeline_ready[static_cast<unsigned>(WorldPath::translation)] :
-                    world_pipelines_ready(node.material->look,WorldPath::translation));
+            const bool translation_ready=[&] {
+                if (!match.linear_pose) return true;
+                const auto &material=world_pc_material(node,node.source,node.state,node.program_state);
+                // An earlier replay effect can change the depth domain after
+                // pair preparation. Such a draw needs the sampled CPU pose
+                // and its current snapshot bounds, never a stale source box.
+                if (!world_uses_pc_material(material,replay_depth,setup[23])) return false;
+                std::array<At1HalRenderPipeline,4> pipelines{};
+                return world_pc_pipelines(node,material,WorldPath::translation,world_pipeline_use,pipelines);
+            }();
             if (match.camera_pair<phase_cameras.size() && translation_ready) {
                 auto &phase=phase_cameras[match.camera_pair];
                 const auto &a=node.source.object,&b=match.right->source.object;
