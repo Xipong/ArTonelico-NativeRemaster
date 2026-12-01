@@ -200,19 +200,32 @@ TileCapture seal_tiles(unsigned variant,unsigned edit=0) {
     if(edit==3)result.bytes[24]^=1;
     result.claims=hud::seal(offset,result.bytes);return result;
 }
-void tiled_case(unsigned variant) {
-    auto c=prepare(variant,0,Writer::tiled);execute(original_tiled,c);const Result control(c);
-    c=prepare(variant,0,Writer::tiled);execute(observed_tiled,c);control.same(c);
+void tiled_case(unsigned variant,unsigned selected_index=25,unsigned bank=0) {
+    const bool surface=selected_index==2 || selected_index==3;
+    const auto initialize=[&] {
+        auto c=prepare(variant,0,Writer::tiled,0,selected_index);
+        if(surface) {
+            auto &owner=at1_display_source::owner;
+            owner.initialize(0xade9c0,scene_source::world_epoch.load(),{640,448},{640,448,true,false});
+            owner.bind_texture_color(selected_index-2,bank);
+        }
+        return c;
+    };
+    auto c=initialize();execute(original_tiled,c);const Result control(c);
+    c=initialize();execute(observed_tiled,c);control.same(c);
     hud::on_kernel_yield();
     auto sent=seal_tiles(variant);
     check(sent.claims.count==42,"nine fill and twelve edge tiles did not retain both source endpoints");
     const auto selected=sent.claims.vertices[0].texture;
+    check(surface ? selected.surface==at1_display_source::texture_descriptor(selected_index).value && !selected.image && !selected.palette :
+          selected.image==scene_source::ImageSource{descriptor,0,0},"tiled material selected another source owner");
     for(unsigned i=0;i<sent.claims.count;++i)
-        check(sent.claims.vertices[i].texture==selected && selected.image==scene_source::ImageSource{descriptor,0,0},
+        check(sent.claims.vertices[i].texture==selected,
               "fill or horizontal/vertical strip selected a width/ordinal as its texture identity");
     packets::Message message{};message.qwc=unsigned(sent.bytes.size()/16);message.hud=sent.claims;
     packets::TrailerBuffer encoded{};const auto wire=packets::encode_metadata(message,encoded);
     st64(descriptor+32,tex0(0x100));st16(descriptor+306,7);st32(0xc26534,30);
+    at1_display_source::owner.reset();
     std::memset(g_spr,0x5a,kScratchpadSize);scratch_revision::invalidate();
     packets::Message received{};
     check(packets::decode_metadata(message.qwc,wire,received) && hud::accept(received.hud,sent.bytes.size()),
@@ -237,12 +250,12 @@ void tiled_case(unsigned variant) {
     }
     check(pairs==21,"tiled transport lost a fill or edge strip");
     for(unsigned edit=1;edit<=3;++edit) {
-        c=prepare(variant,0,Writer::tiled);execute(observed_tiled,c);
+        c=initialize();execute(observed_tiled,c);
         const auto changed=seal_tiles(variant,edit);
         check(changed.claims.count==(edit==2?40u:24u),
               "rewritten material/UV lane retained a tile claim or revoked an unrelated material");
     }
-    c=prepare(variant,0,Writer::tiled);st32(0x1204cc,ld32(0x1204cc)^1);execute(observed_tiled,c);
+    c=initialize();st32(0x1204cc,ld32(0x1204cc)^1);execute(observed_tiled,c);
     check(!seal_tiles(variant).claims.count,"tiled source code mutation retained its cold proof");
 }
 void surface_case(Writer writer,unsigned selected_index,unsigned bank) {
@@ -371,12 +384,13 @@ int main(int argc,char **argv) {
             for (unsigned variant=0;variant<4;++variant) source_case(writer,variant);
         for (unsigned mirror=1;mirror<4;++mirror) source_case(Writer::mirrored,0,mirror);
         for(unsigned variant=0;variant<4;++variant)tiled_case(variant);
-        for(const auto writer:{Writer::sprite,Writer::stretched,Writer::mirrored})
+        for(const auto writer:{Writer::sprite,Writer::stretched,Writer::mirrored,Writer::burst})
             for(const auto selected_index:{2u,3u})for(const auto bank:{0u,1u})surface_case(writer,selected_index,bank);
+        for(unsigned selected_index:{2u,3u})for(unsigned bank:{0u,1u})tiled_case(2,selected_index,bank);
         for(unsigned variant=0;variant<4;++variant)for(bool rotated:{false,true})quad_case(variant,rotated);
         for(unsigned selected_index:{2u,3u})for(bool rotated:{false,true})quad_case(2,rotated,selected_index);
         invalidation();
-        std::printf("NATIVE_UI_TEXTURE_SOURCE PASS retail_authors=1147e8,114ccc,113e98,11449c,11fdd0,115a28 variants=47 cpu_ram_packet=identical owned_palette=1 checks=%u\n",checks);
+        std::printf("NATIVE_UI_TEXTURE_SOURCE PASS retail_authors=1147e8,114ccc,113e98,11449c,11fdd0,115a28 variants=55 cpu_ram_packet=identical owned_palette=1 checks=%u\n",checks);
         return 0;
     } catch (const std::exception &error) {std::fprintf(stderr,"NATIVE_UI_TEXTURE_SOURCE FAIL %s\n",error.what());return 1;}
 }

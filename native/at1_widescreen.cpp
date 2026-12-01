@@ -1440,7 +1440,7 @@ void Patch::hud_panel_store(const Cpu &c,std::uint32_t sprite,std::uint32_t addr
         // Keep endpoint provenance for draws not retired by the authored path.
         hud_store(c,address,original,::at1::hud_packets::Family::encounter,texture);return;
     }
-    if(source_tile.texture.image && address==source_tile.tuple+24 && ld64(address)==original) {
+    if(source_tile.texture && address==source_tile.tuple+24 && ld64(address)==original) {
         at1_ui_texture_source::stage_tile(c,source_tile);return;
     }
     // Calls outside a HUD family still own their material. Publish the exact

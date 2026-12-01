@@ -157,7 +157,7 @@ inline bool valid(const Vertex &v,unsigned bytes) {
         return bool(v.texture) && !v.scene_invocation && !v.reserved &&
             v.portrait==PortraitTicket{} && v.original==v.actual;
     if (v.family==Family::source_tile)
-        return v.texture.image && !v.scene_invocation && !(v.reserved&15u) &&
+        return bool(v.texture) && !v.scene_invocation && !(v.reserved&15u) &&
             v.offset>=v.reserved+72 && v.offset/bank_bytes==v.reserved/bank_bytes &&
             (v.offset-v.reserved)%16==8 && v.portrait==PortraitTicket{} && v.original==v.actual;
     if (v.family==Family::pointer_group)

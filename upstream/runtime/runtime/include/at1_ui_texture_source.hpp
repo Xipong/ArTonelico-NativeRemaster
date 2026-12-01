@@ -102,7 +102,7 @@ inline Tile tile(const Cpu &c,unsigned writer) noexcept {
 }
 inline void stage_tile(const Cpu &c,const Tile &tile) noexcept {
     namespace hud=::at1::hud_packets;
-    if(!tile.texture.image)return;
+    if(!tile.texture)return;
     hud::SpritePacket bytes{};
     const auto header=tile.header-kScratchpadBase,tuple=tile.tuple-kScratchpadBase;
     std::memcpy(bytes.data(),scratch_bytes(header,32),32);
