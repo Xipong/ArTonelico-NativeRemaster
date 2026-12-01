@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build/run the native QHD draw component from Git snapshots (WSL driver).
 
-Run via agent-storage. Default Windows/Vulkan refuses all hardware besides
+Use isolated AGENT_OBJ_DIR and AGENT_OUT_DIR. Windows/Vulkan refuses all hardware besides
 RX 6800 XT. --platform linux --backend vulkan is an explicit, noncomparable
 software adapter run. No client, SDL, game data, surface or window.
 --compare REF alternates fresh baseline and candidate processes on one adapter.
@@ -16,12 +16,14 @@ import shlex
 import shutil
 import statistics
 import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-TOOLS = ROOT.parents[1] / 'toolchains'
+sys.path.insert(0, str(ROOT / 'tools'))
+from windows_toolchain import SDK_ROOT, powershell_command, require_compiler
 RUNTIME = Path('upstream/runtime')
 GPU = RUNTIME / 'runtime/src/render/gpu'
 SOURCE_DIRS = (RUNTIME / 'runtime/src', RUNTIME / 'runtime/include', RUNTIME / 'engine',
@@ -29,7 +31,6 @@ SOURCE_DIRS = (RUNTIME / 'runtime/src', RUNTIME / 'runtime/include', RUNTIME / '
 SHADERS = {'kNativeCanvasShader': 'native_canvas.wgsl', 'kHwShader': 'hwdraw.wgsl',
            'kBlitShader': 'blit.wgsl', 'kWindowUiShader': 'window_ui.wgsl'}
 PROGRAM = Path(__file__).with_name('native_qhd_draw_bench.cpp')
-PS = '/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe'
 SETTINGS = {'PS2_RENDER_PERCENT': '100', 'PS2_GPU_SUBMIT_THREAD': '0', 'PS2_TILE_THREAD': '0'}
 
 
@@ -128,7 +129,7 @@ def run(binary, args, workload):
         script = '; '.join(["$ErrorActionPreference='Stop'", clear, *[f'$env:{k}={ps_quote(v)}' for k, v in local.items()],
                             'Set-Location -LiteralPath ' + ps_quote(win(binary.parent)),
                             '& ' + ' '.join(map(ps_quote, [win(binary), *argv])), 'exit $LASTEXITCODE'])
-        command = [PS, '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand',
+        command = [args.powershell, '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand',
                    base64.b64encode(script.encode('utf-16le')).decode()]
     else:
         env.update(settings, XDG_RUNTIME_DIR=str(runtime), XDG_CACHE_HOME=str(runtime / 'cache'))
@@ -168,8 +169,8 @@ def main():
 
     p.add_argument('--platform', choices=('windows', 'linux'), default='windows')
     p.add_argument('--backend', choices=('vulkan', 'dx12'), default='vulkan')
-    p.add_argument('--sdk', type=Path)
-    p.add_argument('--cxx')
+    p.add_argument('--sdk', type=Path, help='HAL SDK (or AT1_WGPU_ROOT / AT1_LINUX_WGPU_ROOT)')
+    p.add_argument('--cxx', help='compiler command (or AT1_WINDOWS_CXX / CXX)')
     p.add_argument('--software-vulkan', action='store_true', help='explicit Linux software adapter run')
     p.add_argument('--vulkan-icd', default=os.environ.get('VK_ICD_FILENAMES'), help='explicit Vulkan driver manifest')
     p.add_argument('--warmup', type=int, default=8, help='untimed 8-iteration batches in each process')
@@ -183,11 +184,19 @@ def main():
     if not (1 <= args.warmup <= 4096 and 1 <= args.samples <= 4096 and 1 <= args.repeats <= 20):
         p.error('warmup/samples must be 1..4096 and repeats 1..20')
     if 'AGENT_OBJ_DIR' not in os.environ or 'AGENT_OUT_DIR' not in os.environ:
-        p.error('run under agent-storage')
-    args.sdk = (args.sdk or TOOLS / 'ps2-native-deps' / ('windows-x64/at1-wgpu-hal' if windows else
-                                                       'linux-x64/at1-wgpu-hal')).resolve(strict=True)
-    args.cxx = args.cxx or (str(TOOLS / 'llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe')
-                            if windows else 'g++')
+        p.error('set AGENT_OBJ_DIR and AGENT_OUT_DIR to isolated work directories')
+    sdk_variable = 'AT1_WGPU_ROOT' if windows else 'AT1_LINUX_WGPU_ROOT'
+    args.sdk = Path(args.sdk or os.environ.get(sdk_variable) or SDK_ROOT / 'ps2-native-deps' /
+                    ('windows-x64/at1-wgpu-hal' if windows else 'linux-x64/at1-wgpu-hal')).expanduser().resolve()
+    if not args.sdk.is_dir():
+        p.error(f'HAL SDK is unavailable; supply --sdk, {sdk_variable} or AT1_SDK_ROOT')
+    try:
+        if not args.cxx:
+            args.cxx = shlex.quote(str(require_compiler())) if windows else os.environ.get('CXX') or 'g++'
+        if windows:
+            args.powershell = powershell_command()
+    except RuntimeError as error:
+        p.error(str(error))
 
     resolve = lambda s: read_cmd('git', 'rev-parse', '--verify', '--end-of-options', s + '^{commit}').decode().strip()
     revisions = ([resolve(args.ref), resolve(args.compare)] if args.compare else [resolve(args.ref)])
