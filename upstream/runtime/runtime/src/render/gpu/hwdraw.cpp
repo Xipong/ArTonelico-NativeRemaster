@@ -5,6 +5,7 @@
 #include "scene_snapshot_batch.hpp"
 #include "native_depth_sync.hpp"
 #include "native_parameter_arena.hpp"
+#include "world_mesh_cache.hpp"
 #include "native_texture_cache.hpp"
 #include "native_surface_resample.hpp"
 #include "at1_camera_projection.hpp"
@@ -1898,14 +1899,11 @@ struct SceneWork {
     std::vector<MaterialSource> material_sources;
     std::vector<Run> runs;
     std::vector<LOp> ops;
-    struct WorldResource {
-        std::shared_ptr<const WorldMesh> mesh;
-    };
     struct WorldResourceKey {
         std::uint64_t lifetime{},resource{},variant{};
         auto operator<=>(const WorldResourceKey &) const = default;
     };
-    std::map<WorldResourceKey,WorldResource> world_resources;
+    WorldMeshCache<WorldResourceKey,scene_source::WorldGeometry,WorldMesh> world_resources;
     struct WorldState {
         std::uint64_t resource{};
         WorldDrawParameters state;WorldParameters uniform;
@@ -5188,20 +5186,15 @@ void scene_world_prepare(const scene_source::WorldMeshResource &source) {
     using namespace live;
     if(!source.resource || !source.lifetime || !source.geometry || !scene_source::valid_lease(*source.geometry))
         throw std::runtime_error("Invalid resident world resource preparation");
-    auto &resource=LV.world_resources[{source.lifetime,source.resource,source.geometry->variant}];
-    if(resource.mesh && resource.mesh->source==source.geometry)return;
-    const auto existing=std::ranges::find_if(LV.world_resources,[&](const auto &entry) {
-        return entry.second.mesh && entry.second.mesh->source==source.geometry;
-    });
-    if(existing!=LV.world_resources.end()) {resource.mesh=existing->second.mesh;return;}
     scene_source::WorldDraw object;object.geometry=source.geometry;
-    resource.mesh=resident_mesh(object);
+    LV.world_resources.get({source.lifetime,source.resource,source.geometry->variant},source.geometry,
+        [&] { return resident_mesh(object); });
 }
 
 void scene_world_retire_range(std::uint32_t begin,std::uint32_t bytes) {
     const auto end=std::uint64_t(begin)+bytes;
-    std::erase_if(live::LV.world_resources,[=](const auto &entry) {
-        const auto address=std::uint32_t(entry.first.resource);
+    live::LV.world_resources.erase_if([=](const auto &key) {
+        const auto address=std::uint32_t(key.resource);
         return address>=begin && std::uint64_t(address)<end;
     });
     std::erase_if(live::LV.world_states,[=](const auto &entry) {
@@ -5262,17 +5255,10 @@ void scene_world_draw(const SceneWorldDraw &draw) {
         throw std::runtime_error("World target lease allocation failed");
     SC.gen->surface_layout.color=access.color; SC.gen->surface_layout.depth=access.depth;
     invalidate_surface_versions(access.color,access.depth);
-    auto &resource=LV.world_resources[{object.lifetime,object.resource,object.geometry->variant}];
+    const auto mesh=LV.world_resources.get({object.lifetime,object.resource,object.geometry->variant},object.geometry,
+        [&] { return resident_mesh(object); });
     auto &parameters=previous==LV.world_states.end() ? LV.world_states.try_emplace(instance_key).first->second : previous->second;
     parameters.resource=object.resource;
-    if (!resource.mesh || resource.mesh->source!=object.geometry) {
-        // Several actor allocations own the same immutable unit mesh. Their
-        // lifetime keys retire independently while the GPU allocation is shared.
-        const auto existing=std::ranges::find_if(LV.world_resources,[&](const auto &entry) {
-            return entry.second.mesh && entry.second.mesh->source==object.geometry;
-        });
-        resource.mesh=existing==LV.world_resources.end() ? resident_mesh(object) : existing->second.mesh;
-    }
     const bool same_image=[&] {
         if(!parameters.material)return false;
         const auto &image=parameters.material->replacement;
@@ -5296,7 +5282,7 @@ void scene_world_draw(const SceneWorldDraw &draw) {
         const auto a=(modes>>12)&3u,b=(modes>>14)&3u,c=(modes>>16)&3u,d=(modes>>18)&3u;
         const bool source_rgb=!(setup[0]&8u) || (a<3u && b<3u && c<3u && d==0u &&
             (a==b || (c==2u && (setup[9]&255u)==0u)));
-        const auto blend_source=resource.mesh->byte_fog ? BlendSource::world_byte_fog : BlendSource::world;
+        const auto blend_source=mesh->byte_fog ? BlendSource::world_byte_fog : BlendSource::world;
         words[51]=native_attachment_blend(setup,look,blend_source);
         if (!words[51] && look.native_compose && setup[3]<=1 && !(setup[0]&128u)) {
             // Source-only color and whole-byte FBMSK can use the native
@@ -5391,13 +5377,13 @@ void scene_world_draw(const SceneWorldDraw &draw) {
         instance=std::make_shared<WorldInstance>();
         parameters.instances.push_back(instance);
     }
-    instance->source=draw; instance->mesh=resource.mesh; instance->material=parameters.material;
+    instance->source=draw; instance->mesh=mesh; instance->material=parameters.material;
     // Decoding belongs to this draw's immutable image lease. A
     // reused untextured/replacement pose must not retain its previous texels.
     instance->texture.reset();
     instance->sampled_uniform={};
     instance->sampled_program_uniform={};
-    instance->state=world_uniform(draw,*SC.gen,*resource.mesh);
+    instance->state=world_uniform(draw,*SC.gen,*mesh);
     if (instance->state.floor_info[0]) {
         instance->uniform={}; // clipped corners and their draw offsets are prepared together
     } else {
@@ -5438,7 +5424,7 @@ void scene_world_draw(const SceneWorldDraw &draw) {
     if (access.color && (object.resource&0xff00000000000000ull)==scene_source::field_qmap_resource &&
         object.source.version==scene_source::qmap_version)
         op.g->encounter_field=object.source.camera.generation;
-    SC.triangles+=resource.mesh->count/3;
+    SC.triangles+=mesh->count/3;
 }
 
 namespace {
@@ -7123,14 +7109,8 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1HalEncoder encoder,
     // lease while sharing the same real allocation address for retirement.
     const auto key=SceneWork::WorldResourceKey{expression.lifetime,
         expression.resource^0x0080000000000000ull,expression.geometry->variant};
-    auto &resource=LV.world_resources[key];
-    if(!resource.mesh || resource.mesh->source!=object.geometry) {
-        const auto existing=std::ranges::find_if(LV.world_resources,[&](const auto &entry) {
-            return entry.second.mesh && entry.second.mesh->source==object.geometry;
-        });
-        resource.mesh=existing==LV.world_resources.end() ? resident_mesh(object) : existing->second.mesh;
-    }
-    const auto &mesh=*resource.mesh;
+    const auto resident=LV.world_resources.get(key,object.geometry,[&] { return resident_mesh(object); });
+    const auto &mesh=*resident;
     WorldUniform state{};state.model=model;state.metadata_words=mesh.metadata_words;
     state.xy_kind[2]=float(1u|(mesh.normal_prefix ? 2u : 0u));
     program.info[2]=program.info[3]=0;
