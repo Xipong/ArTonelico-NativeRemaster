@@ -2,7 +2,7 @@
 
 Поддерживается один полный профиль `at1-native-pc-v1`: **SDL2 + прямой wgpu-hal + встроенный `ArTonelico.exe`**. Исходники runtime находятся в `upstream/runtime`; общий список обязательных преобразований — `NATIVE_TRANSFORMS` в `tools/build_windows.py`.
 
-`eerecomp` и `vurecomp` работают на этапе сборки. Готовый runtime не компилирует EE/VU-код во время игры: для EE используются AOT-модули, а для неподготовленных VU-программ остаётся интерпретатор. `game-data/disc.at1layout` и файлы компонентов нужны для запуска; импорт ISO/AT1PAK выполняется отдельно. [Какие части оригинального runtime ещё используются](docs/build/native-only-pipeline.md).
+`eerecomp` и `vurecomp` работают на этапе сборки. Готовый runtime не компилирует EE/VU-код во время игры: для EE используются AOT-модули, VU0 сохраняет AOT и интерпретатор для игровой логики. Графический VU1 заменён нативной HiP-сценой и GPU-шейдерами. `game-data/disc.at1layout` и файлы компонентов нужны для запуска; импорт ISO/AT1PAK выполняется отдельно. [Какие части оригинального runtime ещё используются](docs/build/native-only-pipeline.md).
 
 ## Канонические исходники
 
@@ -152,15 +152,31 @@ python3 tools/source_tree_binding.py snapshot \
   --root upstream/runtime --output /absolute/new-runtime-binding.json
 ```
 
-Builder принимает его через `--source-binding`, exporter — через `--runtime-binding`. Используется текущий `at1-source-tree-v1`; старые patch-list bindings и их архивные `config/runtime-*-binding.json` удалены. Snapshot проверяет конкретное дерево; менять старый receipt ради другого дерева нельзя.
+Builder принимает его через `--source-binding`, exporter — через `--runtime-binding`.
+Проверить привязку отдельно: `python3 tools/source_tree_binding.py check --root upstream/runtime --binding /absolute/new-runtime-binding.json`.
 
-`--game-cache PRIOR_BUILD_DIR` и `--game-cache-patch PRIOR_BUILD_DIR` остаются явными операциями с ранее опубликованным архивом того же полного профиля. Они проверяют исходники, генерацию, compiler и receipts; path-only legacy receipts не принимаются. Для обычной итерации используйте автоматический Ninja workspace выше: он сохраняет также runtime-объекты и не зависит от старой временной папки generated. Сборки с отдельными opt-in hooks, внешним GS или отдельным launcher больше нет.
+`at1-source-tree-v1` связывает полный Git HEAD, prefix поддерева, SHA-256
+каждого исходного файла и scoped binary diff. `manifest_sha256` идентифицирует
+канонический JSON, но не является цифровой подписью. Привязка включает tracked
+и nonignored untracked обычные файлы. Неполный inventory, лишний файл,
+изменение входов во время чтения, symlink, submodule и конфликтующий index
+вызывают отказ. Удаление или перемещение runtime-файла требует новой
+зафиксированной базы, а не правки старой квитанции. Снимок не перезаписывается
+и не меняет Git index.
+
+Канонический API — `capture()` / `validate()` в
+[tools/source_tree_binding.py](tools/source_tree_binding.py); проверка —
+`python3 -m unittest discover -s tests/build_tools -p test_source_tree_binding.py`.
+Snapshot подтверждает конкретное дерево; старую квитанцию нельзя использовать
+для другого бинарника.
+
+`--game-cache PRIOR_BUILD_DIR` и `--game-cache-patch PRIOR_BUILD_DIR` остаются явными операциями с ранее опубликованным архивом того же полного профиля. Они проверяют исходники, генерацию, compiler и receipts. Для обычной итерации используйте автоматический Ninja workspace выше: он сохраняет также runtime-объекты и не зависит от старой временной папки generated.
 
 ## Данные и SOURCE ZIP
 
 Git checkout содержит `game-data/boot.elf` и некоторые небольшие ресурсы; SOURCE ZIP исключает retail ELF, сгенерированный игровой C++, оригинальные данные и переводные payloads. Для сборки из SOURCE нужен свой точный ELF и поддержанное окружение. Полный запуск требует matching `game-data`, подготовленного [импортом компонентов](docs/content/resources/component-data-format.md).
 
-`tools/verify_ru_source_build.py --source-archive FILE --elf FILE` проверяет текущий SOURCE, применяет весь `NATIVE_TRANSFORMS` и собирает новую compile closure без старых game/runtime archives и постоянного Ninja workspace. Она тоже выбирает доступный параллелизм автоматически; `--jobs N` задаёт его явно, прежнее ограничение 2–4 снято. Реконструкция исторической v10 из patch-наборов удалена. Проверка использует то же подготовленное Windows/WSL окружение и `AGENT_*` каталоги; `--help` перечисляет остальные параметры.
+`tools/verify_ru_source_build.py --source-archive FILE --elf FILE` проверяет текущий SOURCE, применяет весь `NATIVE_TRANSFORMS` и собирает новую compile closure без старых game/runtime archives и постоянного Ninja workspace. Она выбирает доступный параллелизм автоматически; `--jobs N` задаёт его явно. Проверка использует то же подготовленное Windows/WSL окружение и `AGENT_*` каталоги; `--help` перечисляет остальные параметры.
 
 Стадия `fmv` идёт сразу после `widescreen` и до `resource`: она принимает точный `unit_0013.cpp` после `fastboot → widescreen` и проверяет retail ELF, отображение `PT_LOAD` и три исходных opcode. Вставки `arm` / `ready` / `finish` сохраняют исходные инструкции, включая прежний `movie_packet()` в `0014D554`. Отдельный `at1-fmv-instrumentation.json` фиксирует входные/выходные хеши и позиции вызовов, не меняя формат или обратные проверки widescreen.
 
