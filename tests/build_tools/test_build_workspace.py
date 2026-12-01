@@ -280,3 +280,46 @@ def test_hal_shared_crate_preserves_dependency_identity_and_updates_changed_byte
     assert observed[2][0] == observed[0][0]
     assert observed[2][1] > observed[0][1]
     assert new != old and new.read_text() == 'other' and old.read_text() == 'first'
+
+
+def test_native_stage_restores_current_bytes_and_rebuilds_invalid_delta(tmp_path):
+    project, source = tmp_path / 'project', tmp_path / 'input'
+    owner = project / 'native/owner.cpp'
+    owner.parent.mkdir(parents=True)
+    owner.write_bytes(b'owner v1')
+    source.mkdir()
+    (source / 'unit.cpp').write_bytes(b'unchanged')
+    elf = tmp_path / 'elf'
+    elf.write_bytes(b'ELF fixture')
+    calls = []
+
+    def build(number):
+        cache = workspace.TransformCache(tmp_path / 'cache', project, project, elf)
+        output = tmp_path / str(number)
+        binding = tmp_path / f'binding-{number}'
+        def produce():
+            calls.append(number)
+            output.mkdir()
+            shutil.copyfile(source / 'unit.cpp', output / 'unit.cpp')
+            (output / 'edited.cpp').write_bytes(owner.read_bytes())
+            (output / 'receipt.json').write_text(json.dumps({
+                'module': {'owner.cpp': workspace._file_sha256(owner)}}))
+            binding.write_bytes(b'bound')
+        cache.run('example', source, output, 'receipt.json', binding, produce)
+        cache.verify()
+        assert (output / 'unit.cpp').read_bytes() == (source / 'unit.cpp').read_bytes()
+        assert (output / 'edited.cpp').read_bytes() == owner.read_bytes()
+        assert binding.read_bytes() == b'bound'
+
+    build(1)
+    (project / 'native/unrelated.cpp').write_bytes(b'unrelated change')
+    build(2)
+    (tmp_path / '2/unit.cpp').write_bytes(b'edit only this run')
+    owner.write_bytes(b'owner v2')
+    build(3)
+    (tmp_path / 'cache/example.zip').write_bytes(b'interrupted archive')
+    build(4)
+    (source / 'unit.cpp').write_bytes(b'changed source')
+    build(5)
+    build(6)
+    assert calls == [1, 3, 4, 5]

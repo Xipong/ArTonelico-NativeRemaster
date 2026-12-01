@@ -1309,6 +1309,35 @@ NATIVE_TRANSFORMS = (
 )
 
 
+def run_native_stage(mode, script, source, output, elf, receipt_name, binding, run, *,
+                     runtime=None, cache=None):
+    """Materialize one mandatory producer's current sources, receipt and CLI binding."""
+    result = output / receipt_name
+
+    def produce():
+        if mode in NATIVE_API_TRANSFORMS:
+            options = {'desktop_modal': True} if mode in ('pointer', 'recipe_pointer') else {}
+            record = apply_api_transform(script, source, output, elf, **options)
+            if mode in ('battle_pointer', 'menu_keyboard', 'save_backgrounds', 'screen'):
+                if json.loads(result.read_text()) != record:
+                    raise ValueError(mode + ' instrumenter receipt/return mismatch')
+            else:
+                with result.open('x', encoding='utf-8') as stream:
+                    json.dump(record, stream, indent=2)
+                    stream.write('\n')
+        else:
+            common = ['--input', str(source), '--elf', str(elf), '--binding', str(binding)]
+            run([sys.executable, str(script), 'snapshot', *common])
+            adapter = ['--runtime', str(runtime)] if mode == 'resource' and runtime is not None else []
+            run([sys.executable, str(script), 'apply', *common, '--output', str(output), *adapter])
+
+    if cache is None:
+        produce()
+    else:
+        cache.run(mode, source, output, receipt_name, binding, produce)
+    return json.loads(result.read_text(encoding='utf-8'))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--runtime', type=Path, required=True)
@@ -1503,17 +1532,18 @@ def main() -> int:
         receipt['translation_cache'] = workspace_tools.translate_raw(
             translator, elf, entries, retail_aot_args(source_hash), raw, run,
             cache=workspace.root / 'raw-translation' if persistent else None)
+        stage_cache = (workspace_tools.TransformCache(workspace.root / 'native-stages', project, runtime, elf)
+                       if persistent else None)
         stage = raw
         for index, (mode, script, result_name) in enumerate(transforms):
             # The text instrumenter's flat inventory reads EVERY file. Never
             # transform in place or mutate a stage after the next snapshot.
             result = generated if index == len(transforms) - 1 else Path(os.environ['AGENT_OBJ_DIR']) / (mode + '-generated')
             raw_inputs = game_inputs(stage, runtime)
+            binding = None if mode in NATIVE_API_TRANSFORMS else out / (mode + '-hooks-binding.json')
+            transformed = run_native_stage(mode, script, stage, result, elf, result_name, binding,
+                                           run, runtime=runtime, cache=stage_cache)
             if mode in NATIVE_API_TRANSFORMS:
-                # This helper owns its exact source/ELF binding and fresh-output
-                # checks. Preserve its returned receipt without guessing a CLI.
-                options = {'desktop_modal': True} if mode in ('pointer', 'recipe_pointer') else {}
-                transformed = apply_api_transform(script, stage, result, elf, **options)
                 if mode in ('pointer', 'recipe_pointer', 'menu_keyboard'):
                     receipt[mode + '_hooks']['staged_adapter_sources'] = validate_pointer_sources(runtime, transformed, mode=mode)
                 if mode == 'recipe_pointer':
@@ -1534,25 +1564,11 @@ def main() -> int:
                                  'Save Backgrounds module source binding')
                     receipt['save_backgrounds_hooks']['staged_module_sources'] = {
                         save_header: canonical_sources[save_header]}
-                if mode in ('battle_pointer', 'menu_keyboard', 'save_backgrounds', 'screen'):
-                    if json.loads((result / result_name).read_text()) != transformed:
-                        raise ValueError(mode + ' instrumenter receipt/return mismatch')
-                else:
-                    with (result / result_name).open('x', encoding='utf-8') as stream:
-                        json.dump(transformed, stream, indent=2)
-                        stream.write('\n')
                 receipt[mode + '_hooks']['execution'] = ('instrument(source, destination, elf, desktop_modal=True)'
-                                                         if options else 'instrument(source, destination, elf)')
+                                                         if mode in ('pointer', 'recipe_pointer') else 'instrument(source, destination, elf)')
             else:
-                binding = out / (mode + '-hooks-binding.json')
-                adapter_args = ['--runtime', str(runtime)] if mode == 'resource' else []
-                run([sys.executable, str(script), 'snapshot', '--input', str(stage), '--elf', str(elf),
-                     '--binding', str(binding)])
-                run([sys.executable, str(script), 'apply', '--input', str(stage), '--elf', str(elf),
-                     '--binding', str(binding), '--output', str(result), *adapter_args])
                 receipt[mode + '_hooks']['binding'] = {'path': str(generated / binding.name), **file_binding(binding)}
                 if mode in ('ui_text', 'name_text', 'texture_label'):
-                    transformed = json.loads((result / result_name).read_text())
                     if mode == 'ui_text':
                         sources = UI_INSTRUMENTATION_SOURCES
                         expected = {name: canonical_sources[name] for name in sources}
@@ -1577,6 +1593,9 @@ def main() -> int:
             receipt[mode + '_hooks'].update({'raw_generated': str(stage), 'raw_inputs': raw_inputs,
                 'receipt': {'path': str(generated / result_name), **file_binding(result / result_name)}})
             stage = result
+        if stage_cache is not None:
+            stage_cache.verify()
+            receipt['native_stage_cache_hits'] = stage_cache.hits
         # Bindings are sidecars, published only AFTER all fresh-output transforms.
         for mode, _, _ in transforms:
             if 'binding' in receipt[mode + '_hooks']:

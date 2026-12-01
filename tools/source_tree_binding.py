@@ -89,6 +89,8 @@ def _check_filesystem(root, names):
     parents = {parent.as_posix() for name in names for parent in Path(name).parents
                if parent.as_posix() != '.'}
 
+    inventoried = known | parents
+
     def ignored(paths):
         if not paths:
             return set()
@@ -102,13 +104,14 @@ def _check_filesystem(root, names):
     for current, directories, files in os.walk(root, followlinks=False, onerror=onerror):
         directory = Path(current)
         relative = lambda name: (directory / name).relative_to(root).as_posix()
-        candidates = [relative(name) for name in directories if name != '.git']
-        excluded = ignored(candidates)
-        directories[:] = [name for name in directories if name != '.git'
-                           and (relative(name) not in excluded or relative(name) in parents)]
+        # Every parent of an inventoried file must be traversed, even if an
+        # ignore rule matches it. Only paths outside this inventory need Git
+        # to decide whether to prune/validate them.
         unknown = [relative(name) for name in (*directories, *files)
-                   if name != '.git' and relative(name) not in known]
+                   if name != '.git' and relative(name) not in inventoried]
         excluded = ignored(unknown)
+        directories[:] = [name for name in directories
+                          if name != '.git' and relative(name) not in excluded]
         for name in unknown:
             if name in excluded:
                 continue

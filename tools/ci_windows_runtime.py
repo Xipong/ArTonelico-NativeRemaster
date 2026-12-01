@@ -130,7 +130,7 @@ def prepare_notices(root, output, prepare):
 
 def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings, cache, optimization=None):
     helpers=build_helpers()
-    from build_windows import bootstrap_entries,retail_aot_args,apply_api_transform,NATIVE_TRANSFORMS,NATIVE_API_TRANSFORMS,font_profile_tools,build_optimization_tools
+    from build_windows import bootstrap_entries,retail_aot_args,run_native_stage,NATIVE_TRANSFORMS,NATIVE_API_TRANSFORMS,font_profile_tools,build_optimization_tools
     from native_sources import direct_native_source
     from source_tree_binding import capture
     optimization=optimization or build_optimization_tools().Optimization()
@@ -186,29 +186,17 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
         translator_build/'eerecomp.exe',elf,entries,retail_aot_args(digest(elf)),current,
         lambda command: run(*command),
         cache=workspace.root/'raw-translation' if cache.get('enabled',True) else None)
-    def bound(stage):
-        nonlocal current
-        script=src/f'tools/instrument_{stage}_units.py';binding=work/f'{stage}.json';nxt=work/('generated-'+stage)
-        run(sys.executable,script,'snapshot','--input',current,'--elf',elf,'--binding',binding)
-        run(sys.executable,script,'apply','--input',current,'--elf',elf,'--binding',binding,'--output',nxt)
-        current=nxt
-    def api(stage,receipt_name,**options):
-        nonlocal current
-        nxt=work/('generated-'+stage)
-        result=apply_api_transform(src/f'tools/instrument_{stage}_units.py',current,nxt,elf,**options)
-        receipt=nxt/receipt_name
-        if receipt.exists():
-            if json.loads(receipt.read_text())!=result:
-                raise ValueError(stage+' instrumenter receipt/return mismatch')
-        else:
-            with receipt.open('x',encoding='utf-8') as stream:
-                json.dump(result,stream,indent=2);stream.write('\n')
-        current=nxt
+    stage_cache = (helpers.TransformCache(workspace.root/'native-stages', src, runtime_source, elf)
+                   if cache.get('enabled', True) and NATIVE_TRANSFORMS else None)
     for stage, receipt_name in NATIVE_TRANSFORMS:
-        if stage in NATIVE_API_TRANSFORMS:
-            api(stage, receipt_name, **({'desktop_modal':True} if stage in ('pointer','recipe_pointer') else {}))
-        else:
-            bound(stage)
+        nxt = work / ('generated-' + stage)
+        binding = None if stage in NATIVE_API_TRANSFORMS else work / (stage + '.json')
+        run_native_stage(stage, src / f'tools/instrument_{stage}_units.py', current, nxt,
+                         elf, receipt_name, binding, lambda command: run(*command), cache=stage_cache)
+        current = nxt
+    if stage_cache is not None:
+        stage_cache.verify()
+        cache['native_stage_hits'] = stage_cache.hits
     instrumentation={stage:{'script_sha256':digest(src/f'tools/instrument_{stage}_units.py'),
                             'receipt_sha256':digest(current/receipt_name)}
                      for stage,receipt_name in NATIVE_TRANSFORMS}

@@ -6,6 +6,7 @@ policy for Micro records. Generic SDK DMA used by file-I/O Scratchpad
 save/restore (channels 8/9) remains CPU functionality.
 """
 from __future__ import annotations
+from functools import lru_cache
 
 from collections import deque
 from hashlib import sha256
@@ -133,6 +134,12 @@ def exact(text, old, new):
 
 
 def validate_elf(elf):
+    # All generated units share the same immutable ELF image in a build.
+    _validate_image(bytes(elf))
+
+
+@lru_cache(maxsize=1)
+def _validate_image(elf):
     if len(elf)!=ELF_SIZE or sha256(elf).hexdigest()!=ELF_SHA256:
         raise ValueError('SDK retirement requires the pinned retail ELF')
     callers={target:[] for target in CALLERS}

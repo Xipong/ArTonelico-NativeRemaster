@@ -10,8 +10,10 @@ from collections.abc import Iterable
 import hashlib
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import shutil
+import sys
+import zipfile
 import tempfile
 import time
 
@@ -318,3 +320,140 @@ def translate_raw(translator: Path, elf: Path, entries: Path, flags: Iterable[st
     finally:
         temporary.unlink(missing_ok=True)
     return {'mode': 'miss'}
+
+
+def _transform_identity(project, elf):
+    # These producers read local Python modules and JSON profiles. Native/adapter
+    # source dependencies are declared by each producer in its own output receipt.
+    files = {}
+    for pattern in ('tools/*.py', 'config/**/*.json'):
+        for path in project.glob(pattern):
+            if path.resolve() != path:
+                raise ValueError('symlinked transform dependency: ' + str(path))
+            files[path.relative_to(project).as_posix()] = _file_sha256(path)
+    return {'sources': files, 'elf': _file_sha256(elf), 'python': sys.version,
+            'platform': sys.platform, 'interpreter': _file_sha256(Path(sys.executable))}
+
+
+class TransformCache:
+    """One delta archive per native stage, under the compiler workspace lock."""
+
+    def __init__(self, directory, project, runtime, elf):
+        self.directory = directory
+        self.project = project.resolve()
+        self.runtime = runtime.resolve()
+        self.elf = elf
+        self.identity = _transform_identity(self.project, elf)
+        self.hits = []
+        self.pending = {}
+        self.dependencies = {}
+
+    def _dependencies_match(self, mode, receipt):
+        # All C++ inputs to these producers are recorded with their digest. The
+        # resource producer alone accepts a separately staged runtime checkout.
+        observed = {}
+        for field in ('module', 'module_sources', 'adapter_sources'):
+            for name, digest in receipt.get(field, {}).items():
+                if field == 'module':
+                    name = 'native/' + name
+                root = self.project
+                if mode == 'resource' and name.startswith('upstream/runtime/'):
+                    root = self.runtime
+                    name = name.removeprefix('upstream/runtime/')
+                path = root / name
+                if path.resolve() != path or not path.is_relative_to(root) or not path.is_file():
+                    return False
+                if _file_sha256(path) != digest:
+                    return False
+                observed[path] = digest
+        if any(self.dependencies.get(path, digest) != digest for path, digest in observed.items()):
+            raise RuntimeError('native source changed between transform stages: ' + mode)
+        self.dependencies.update(observed)
+        return True
+
+    def run(self, mode, source, output, receipt_name, binding, produce):
+        before = _raw_inventory(source)
+        identity = [self.identity, mode, before, receipt_name, binding is not None]
+        key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+        archive = self.directory / (mode + '.zip')
+        if os.path.lexists(output) or (binding is not None and os.path.lexists(binding)):
+            raise FileExistsError('native stage requires fresh output')
+        if self._restore(mode, archive, key, source, output, receipt_name, binding, before):
+            self.hits.append(mode)
+            return
+        produce()
+        receipt = json.loads((output / receipt_name).read_bytes())
+        if not self._dependencies_match(mode, receipt):
+            raise RuntimeError('native transform source bindings changed: ' + mode)
+        after = _raw_inventory(output)
+        if _raw_inventory(source) != before:
+            raise RuntimeError('native transform inputs changed: ' + mode)
+        self.directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=self.directory) as scratch:
+            candidate = Path(scratch) / 'stage.zip'
+            with zipfile.ZipFile(candidate, 'w', strict_timestamps=False) as stored:
+                for name, digest in after.items():
+                    if digest != before.get(name):
+                        stored.write(output / name, 'delta/' + name)
+                sidecar = None
+                if binding is not None:
+                    sidecar = _file_sha256(binding)
+                    stored.write(binding, 'binding')
+                stored.writestr('stage.json', json.dumps({'key': key, 'files': after, 'binding': sidecar}))
+            pending = archive.with_suffix('.pending')
+            os.replace(candidate, pending)
+            self.pending[pending] = archive
+
+    def _restore(self, mode, archive, key, source, output, receipt_name, binding, before):
+        if not archive.is_file():
+            return False
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=output.parent) as scratch:
+            tree = Path(scratch) / 'tree'
+            tree.mkdir()
+            try:
+                with zipfile.ZipFile(archive) as stored:
+                    record = json.loads(stored.read('stage.json'))
+                    if record['key'] != key:
+                        return False
+                    files = record['files']
+                    receipt = stored.read('delta/' + receipt_name)
+                    if (hashlib.sha256(receipt).hexdigest() != files[receipt_name]
+                            or not self._dependencies_match(mode, json.loads(receipt))):
+                        return False
+                    for name, digest in files.items():
+                        if (not name or name in ('.', '..') or '/' in name or '\\' in name
+                                or ':' in name or PureWindowsPath(name).is_reserved()):
+                            return False
+                        body = ((source / name).read_bytes() if before.get(name) == digest
+                                else stored.read('delta/' + name))
+                        if hashlib.sha256(body).hexdigest() != digest:
+                            return False
+                        (tree / name).write_bytes(body)
+                    if binding is not None:
+                        sidecar = stored.read('binding')
+                        if hashlib.sha256(sidecar).hexdigest() != record['binding']:
+                            return False
+            except (OSError, EOFError, ValueError, KeyError, TypeError, AttributeError,
+                    zipfile.BadZipFile):
+                return False
+            if _raw_inventory(source) != before:
+                raise RuntimeError('native transform inputs changed during restore: ' + mode)
+            tree.rename(output)
+            if binding is not None:
+                try:
+                    with binding.open('xb') as stream:
+                        stream.write(sidecar)
+                except BaseException:
+                    shutil.rmtree(output)
+                    raise
+            return True
+
+    def verify(self):
+        if (_transform_identity(self.project, self.elf) != self.identity
+                or any(not path.is_file() or path.resolve() != path or _file_sha256(path) != digest
+                       for path, digest in self.dependencies.items())):
+            raise RuntimeError('native transform dependencies changed during generation')
+        for pending, archive in self.pending.items():
+            os.replace(pending, archive)
+        self.pending.clear()

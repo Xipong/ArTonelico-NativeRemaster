@@ -5,6 +5,7 @@ real allocator records, CRT and vblank integration; renderer state and frame
 clears are native work, with no mutable display envelope or SDK context.
 """
 from __future__ import annotations
+from functools import lru_cache
 
 import hashlib
 import re
@@ -99,6 +100,12 @@ def block(text, first, last):
 
 
 def validate_elf(elf):
+    # All generated units share the same immutable ELF image in a build.
+    _validate_image(bytes(elf))
+
+
+@lru_cache(maxsize=1)
+def _validate_image(elf):
     if len(elf) != 9974324 or hashlib.sha256(elf).hexdigest() != ELF_SHA256:
         raise ValueError('native graphics boot requires the pinned retail ELF')
     callers = {target: [] for target in CALLERS}

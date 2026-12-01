@@ -179,7 +179,8 @@ def sites(files):
     hooks = {}
     for pc, (owner, first) in LABELS.items():
         label = f'L_{pc:08X}:\n'
-        hits = [(n, m.end()) for n, t in texts.items() for m in re.finditer('^'+label, t, re.M)]
+        hits = [(n, m.end()) for n, t in texts.items() if label in t
+                for m in re.finditer('^'+label, t, re.M)]
         if len(hits) != 1 or hits[0][0] != owner:
             raise ValueError('missing/duplicate/wrong-owner hook label: '+label.strip())
         tail = texts[owner][hits[0][1]:]
