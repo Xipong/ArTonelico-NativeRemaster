@@ -27,12 +27,7 @@ inline Image prepare(const ::at1::native_ui::Canvas &canvas) {
 }
 
 inline bool paint(Cpu &cpu,const Image &image,at1_tim2_transfer::SourceIdentity source,
-                  unsigned u,unsigned v,screen_source::Draw &draw) {
-    const auto &a=draw.vertices[0],&b=draw.vertices[1];
-    const auto u_origin=u*16,v_origin=v*16;
-    if(a.u<u_origin || a.v<v_origin || a.u>=b.u || a.v>=b.v)return false;
-    const std::array<unsigned,4> uv{(a.u-u_origin)*image.scale,(a.v-v_origin)*image.scale,
-                                  (b.u-u_origin)*image.scale,(b.v-v_origin)*image.scale};
+                  std::array<unsigned,4> uv,screen_source::Draw &draw) {
     if(uv[2]>=image.width*16 || uv[2]>0x3fff || uv[3]>=image.height*16 || uv[3]>0x3fff)return false;
     if(!at1_tim2_transfer::published(source) &&
        !at1_tim2_transfer::publish(cpu,draw.context,{source,image.width,image.height,0,image.pixels}))
@@ -42,5 +37,14 @@ inline bool paint(Cpu &cpu,const Image &image,at1_tim2_transfer::SourceIdentity 
         (std::uint64_t(std::countr_zero(image.width))<<26)|(std::uint64_t(std::countr_zero(image.height))<<30);
     draw.paint=screen_source::ImagePaint{{tex0,{source.object,source.part,source.bank},{},0},uv};
     return true;
+}
+
+inline bool paint(Cpu &cpu,const Image &image,at1_tim2_transfer::SourceIdentity source,
+                  unsigned u,unsigned v,screen_source::Draw &draw) {
+    const auto &a=draw.vertices[0],&b=draw.vertices[1];
+    const auto u_origin=u*16,v_origin=v*16;
+    if(a.u<u_origin || a.v<v_origin || a.u>=b.u || a.v>=b.v)return false;
+    return paint(cpu,image,source,{(a.u-u_origin)*image.scale,(a.v-v_origin)*image.scale,
+                                  (b.u-u_origin)*image.scale,(b.v-v_origin)*image.scale},draw);
 }
 }

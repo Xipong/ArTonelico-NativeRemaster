@@ -22,7 +22,10 @@ struct Vertex {
 // Persistent source material registers remain those of the original draw.
 struct ImagePaint {
     ::at1::hud_source::TextureSource texture;
-    std::array<unsigned,4> uv{}; // left, top, right, bottom in GS 12.4 units
+    std::array<unsigned,4> uv{}; // left, top, right, bottom in source 12.4 units
+    // Authenticated expanded captions have their own bounds. The source
+    // vertices retain their original coordinates, tint and depth.
+    std::optional<std::array<unsigned,4>> bounds{};
 };
 struct Draw {
     scene_source::WorldTopology topology=scene_source::WorldTopology::rectangle;

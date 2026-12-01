@@ -79,12 +79,12 @@ int main() {
     assert(gpu::palette==draw.texture.palette);
     assert(g_world_material_bindings[1].image==draw.texture.image);
 
-    // The title caption reads a different image with the source rectangle,
-    // including the Press Start blend and original persistent material.
+    // A translated heading has expanded ink but must still use the authored
+    // blend, alpha/depth test, tint and persistent material.
     auto caption=draw;
     caption.material.contexts[1].blend_value=0x48;
     caption.paint=screen_source::ImagePaint{{0x110000000ull,{0xca00000000000001ull,0,0},{},0},
-        {8,8,1032,520}};
+        {8,8,1032,520},std::array<unsigned,4>{1728*16,1824*16,1882*16,1856*16}};
     assert(valid_screen(caption));
     draw_screen(caption,true);
     auto image=gpu::rendered.back();
@@ -92,7 +92,8 @@ int main() {
     assert(image.material.ctx[1].alpha==0x48 && image.material.ctx[1].test==first.material.ctx[1].test);
     assert(image.vertices[0].u==8 && image.vertices[0].v==8 &&
            image.vertices[1].u==1032 && image.vertices[1].v==520);
-    assert(image.vertices[1].x==first.vertices[1].x && image.vertices[1].y==first.vertices[1].y &&
+    assert(image.vertices[0].x==1728*16 && image.vertices[0].y==1824*16 &&
+           image.vertices[1].x==1882*16 && image.vertices[1].y==1856*16 &&
            image.vertices[1].z==first.vertices[1].z && image.vertices[1].a==first.vertices[1].a);
     assert(image.image==caption.paint->texture.image && g_state.ctx[1].tex0==draw.texture.tex0);
     assert(g_world_material_bindings[1].image==draw.texture.image);

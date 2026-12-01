@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0,str(ROOT/'tools'))
 import artonelico_resources as ar
 from asset_registry import fp_tables
-from native_state_layout import RAM_SIZE, read_layout
+from native_state_layout import RAM_SIZE
 from resource_profile import load_profile, validate_elf
 
 ASSETS = {
@@ -35,6 +35,27 @@ def capture(logs, run, file, digest):
     with file.open('rb') as source:
         assert hashlib.file_digest(source,'sha256').hexdigest()==digest
     return ZipFile(file)
+
+
+def archived_battle_ee(logs: Path, frame: int, *, include_ram: bool = True):
+    # The pinned evidence predates the resource prefix in current saves.
+    # Read its original v11 EE envelope only, without invoking the PLAYER loader.
+    with capture(logs,'at-v16g-campaign-continue-6e28cb67c83b4db6a3a14bf195278c43','campaign-evidence.zip',
+                 'd3ef1ed7d91c539932f92dae10231648cb949ea4d841e64e78a7dcec8ddbdbf9') as archive:
+        member, = [name for name in archive.namelist() if name.endswith(f'f{frame:06d}/report.state')]
+        with archive.open(member) as source:
+            assert source.read(20)==b'PS2STATE\x0b\0\0\0ee\0\0\0\0\0\0'
+            cpu = source.read(1456)
+            assert len(cpu)==1456
+            ram_offset = source.tell()
+            source.seek(ram_offset + RAM_SIZE + 16384 + 16)
+            assert struct.unpack('<Q',source.read(8))==(frame,)
+            if not include_ram:
+                return cpu, b''
+            source.seek(ram_offset)
+            ram = source.read(RAM_SIZE)
+            assert len(ram)==RAM_SIZE
+            return cpu, ram
 
 
 def extract_hse_effect_sources(tmp_path):
@@ -76,14 +97,7 @@ def extract_hse_effect_sources(tmp_path):
 
     # This independent, older snapshot authenticates the actual actor's loaded
     # asset bytes and image IDs. It is not the RAM state of either live replay.
-    with capture(logs,'at-v16g-campaign-continue-6e28cb67c83b4db6a3a14bf195278c43','campaign-evidence.zip',
-                 'd3ef1ed7d91c539932f92dae10231648cb949ea4d841e64e78a7dcec8ddbdbf9') as z:
-        member, = [n for n in z.namelist() if n.endswith('f032000/report.state')]
-        with z.open(member) as source:
-            layout = read_layout(source)
-            assert layout.frame==32000
-            source.seek(layout.ram_offset)
-            ram = source.read(RAM_SIZE)
+    _, ram = archived_battle_ee(logs, 32000)
     u32 = lambda address: struct.unpack_from('<I',ram,address)[0]
     actor = u32(0x863dd0)+0xdfee0
     assert u32(actor+32)==1 and u32(actor+40)==110

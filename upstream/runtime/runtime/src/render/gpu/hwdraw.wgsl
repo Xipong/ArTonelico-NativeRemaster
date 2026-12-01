@@ -441,6 +441,24 @@ fn world_vertex(index: u32) -> WorldVertexResult {
     return result;
 }
 
+fn world_vertex_alpha(index: u32) -> f32 {
+    let count=world_source_count();
+    var alpha=f32(world_geometry[count*16u+index]>>24u);
+    if(world_has_model()) {
+        // Alpha does not need the position, lighting, fog or texture chart.
+        let program=world_model.info.x;
+        if(program==3u || program==4u) {
+            alpha=world_model.coefficients[0].w;
+        } else {
+            alpha=bitcast<f32>(world_geometry[count*8u+index*4u+3u]);
+            if(program==9u || program==10u) {alpha*=world_model.color.w;}
+        }
+        let stored=f32(model_fixed(alpha,0u)&255u)/255.0;
+        alpha=stored*255.0;
+    }
+    return alpha*world_view.tint.a;
+}
+
 fn world_depth(clip: vec4f) -> u32 {
     let z=clip.z*model_reciprocal(clip.w);
     if(world_has_model() || world_is_particle()) {
@@ -451,31 +469,30 @@ fn world_depth(clip: vec4f) -> u32 {
     return u32(clamp(z,0.0,16777215.0));
 }
 
-fn world_model_inside(clip: vec4f) -> bool {
-    if(world_model.info.x==0u || world_model.info.x==5u) {return true;}
-    let screen=clip.xy*model_reciprocal(clip.w);
-    let test=vec3f((screen-vec2f(2048.0))*world_model.clip.xy,world_model.clip.z-clip.w);
+fn world_model_inside(screen: vec2f,w: f32) -> bool {
+    let test=vec3f((screen-vec2f(2048.0))*world_model.clip.xy,world_model.clip.z-w);
     let limit=vec3f(abs(world_model.clip.w));
     return all(test>=-limit) && all(test<=limit);
 }
 
-fn world_model_visible(primitive: u32) -> bool {
+fn world_model_visible(primitive: u32,first: vec4f,second: vec4f,third: vec4f) -> bool {
     let program=world_model.info.x;
     if(program==0u || program==5u) {return true;}
     let flags=world_geometry[primitive+5u];let kind=flags&7u;
-    var a=world_geometry[primitive];var b=world_geometry[primitive+1u];
-    let c=world_geometry[primitive+2u];
+    var a=first;var b=second;
     if(program==4u) {
         // This source program keeps its three-vertex clip history even
         // across descriptor boundaries and for points, lines and sprites.
-        a=world_geometry[primitive+4u];b=world_geometry[primitive+3u];
-    } else if(kind==6u) {a=0u;b=world_geometry[primitive];}
-    let first=world_clip_index(a);let second=world_clip_index(b);let third=world_clip_index(c);
-    if(!world_model_inside(first) || !world_model_inside(second) || !world_model_inside(third)) {return false;}
+        a=world_clip_index(world_geometry[primitive+4u]);
+        b=world_clip_index(world_geometry[primitive+3u]);
+    } else if(kind==6u) {
+        a=world_clip_index(0u);b=first;
+    }
+    let p=a.xy*model_reciprocal(a.w);
+    let q=b.xy*model_reciprocal(b.w);
+    let r=third.xy*model_reciprocal(third.w);
+    if(!world_model_inside(p,a.w) || !world_model_inside(q,b.w) || !world_model_inside(r,third.w)) {return false;}
     if(kind>=3u && (program==1u || program==2u || program==3u || program==6u || program==9u)) {
-        let p=first.xy*model_reciprocal(first.w);
-        let q=second.xy*model_reciprocal(second.w);
-        let r=third.xy*model_reciprocal(third.w);
         var area=(q.x-p.x)*(r.y-p.y)-(q.y-p.y)*(r.x-p.x);
         if((flags&256u)!=0u) {area=-area;}
         if(area<0.0) {return false;}
@@ -547,7 +564,7 @@ fn world_discrete_vertex(corner_index: u32,vertex_index: u32) -> VOut {
     out.line_st0=vec4f(a.stq,a.fog);out.line_st1=vec4f(b.stq,b.fog);
     out.line_color0=a.color;out.line_color1=b.color;
     out.line_info=vec4f(steps+1.0,f32(i32(world_depth(b.clip))-i32(z)),world_view.parameters.y,world_view.rect.w);
-    if(world_has_model() && !world_model_visible(primitive)) {
+    if(world_has_model() && !world_model_visible(primitive,a.clip,b.clip,b.clip)) {
         out.pos=vec4f(-2.0,-2.0,-1.0,1.0);
     }
     return out;
@@ -596,17 +613,17 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32) -> VOut {
     let first_index=world_geometry[primitive];
     let second_index=world_geometry[primitive+1u];
     let third_index=world_geometry[primitive+2u];
-    var source=world_vertex(select(v.source,second_index,rectangle));
+    let source_index=select(v.source,second_index,rectangle);
+    var source=world_vertex(source_index);
     var first=source.clip;var second=source.clip;var third=source.clip;
-    if(!world_is_particle()) {
-        first=world_clip_index(first_index);second=world_clip_index(second_index);third=world_clip_index(third_index);
-    }
+    let modeled=world_has_model();
+    let particle=world_is_particle();
+    let model_clip=modeled && world_model.info.x!=0u && world_model.info.x!=5u;
     var xy=world_xy(source.clip);
-    var z_origin=world_depth(first);
     var uv_bounds=vec4f(0.0);
     if(rectangle) {
         let a=world_vertex(first_index);
-        first=a.clip;second=source.clip;
+        first=a.clip;
         let corner=vec2u(v.source)&vec2u(1u,2u);
         xy=select(world_xy(first),world_xy(second),corner!=vec2u(0u));
         if((setups[0]&16u)!=0u) {
@@ -615,30 +632,36 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32) -> VOut {
             uv_bounds=vec4f(low,max(low,ceil(max(ua,ub))-1.0));
         }
         source.stq=vec3f(select(a.stq.xy,source.stq.xy,corner!=vec2u(0u)),source.stq.z);
-        // Sprites keep the second corner's color, fog, Q and integer depth.
-        z_origin=world_depth(second);
-    } else if((setups[0]&1u)==0u) {
-        source.color=world_vertex(third_index).color;
+    } else {
+        if((!particle || model_clip) && source_index!=first_index) {first=world_clip_index(first_index);}
+        if((!modeled && !particle) || model_clip) {
+            if(source_index!=second_index) {second=world_clip_index(second_index);}
+            if(source_index!=third_index) {third=world_clip_index(third_index);}
+        }
+        if((setups[0]&1u)==0u && source_index!=third_index) {source.color=world_vertex(third_index).color;}
     }
+    // Sprites use the second corner's depth. Particles retain each
+    // vertex's depth origin even if model clipping uses other vertices.
+    let z_origin=world_depth(select(first,source.clip,rectangle || particle));
     var pose: VIn;
     pose.pos=xy;
     pose.z=f32(i32(world_depth(source.clip))-i32(z_origin));
     pose.col=source.color;pose.fog=source.fog;pose.st=source.stq;
     pose.si=select(0u,MATERIAL_AF,(setups[41u]&1048576u)!=0u);
     if(!rectangle && (setups[0]&(F_ATE|1u))==(F_ATE|1u) && (setups[7u]&7u)>1u) {
-        let a=world_vertex(first_index).color.a;
-        let b=world_vertex(second_index).color.a;
-        let c=world_vertex(third_index).color.a;
+        let a=world_vertex_alpha(first_index);
+        let b=world_vertex_alpha(second_index);
+        let c=world_vertex_alpha(third_index);
         if(a!=b || a!=c) {pose.si|=TRUNCATE_TEST_ALPHA;}
     }
     var out=vertex_in_rect(pose,0.5,world_view.rect.xy);
     // Front-facing primitives retain the source's exact affine raster chart.
     // GPU homogeneous clipping owns field triangles crossing the camera plane.
-    let in_front=world_has_model() || (first.w>0.0 && second.w>0.0 && third.w>0.0);
+    let in_front=modeled || (first.w>0.0 && second.w>0.0 && third.w>0.0);
     out.pos*=select(source.clip.w,1.0,in_front);
     out.world_depth_origin_plus_one=z_origin+1u;
     out.world_uv_bounds=uv_bounds;
-    if(world_has_model() && !world_model_visible(primitive)) {
+    if(model_clip && !world_model_visible(primitive,first,second,third)) {
         out.pos=vec4f(-2.0,-2.0,-1.0,1.0);
     }
     if(instance!=0u) {

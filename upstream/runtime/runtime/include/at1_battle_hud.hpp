@@ -145,6 +145,15 @@ inline bool burst_list(std::uint32_t sp, std::uint32_t descriptor) noexcept {
 
 inline constexpr unsigned party_offset=0xca170, burst_offset=0xdd1d4, charge_offset=0xddcf0;
 
+// 2F5898 admits the handle. 2F4FEC then obtains the active battle via
+// 1D3534 and tests its visibility byte before issuing the Burst list.
+inline bool burst_visible(unsigned burst) noexcept {
+    constexpr unsigned visibility=0x1260e0+28199;
+    if (ld32(burst)==UINT32_MAX) return false;
+    const auto active=ld32(0x863dd0);
+    return active>=0x100000 && active<kRamSize-visibility && ld8(active+visibility);
+}
+
 namespace detail {
 namespace packets = ::at1::hud_source;
 // Nine frame pieces, name, then label/number/trough and the type-42
@@ -184,7 +193,7 @@ inline void begin_burst_fills(const Cpu &c) noexcept {
     if (!frame) return;
     BurstFills p{&c,++burst_sequence,frame,packets::epoch.load(std::memory_order_acquire),ld64(sp+184),
         sp,battle,context,0,display,1};
-    p.expected_burst=ld32(battle+burst_offset)!=~0u;
+    p.expected_burst=burst_visible(battle+burst_offset);
     if (packets::begin_party(p.ticket())) burst_fills=p;
 }
 namespace detail {

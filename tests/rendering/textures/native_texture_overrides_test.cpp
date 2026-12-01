@@ -221,6 +221,14 @@ void native_owned(const Path &root) {
 
     const auto original=c.lookup_native(f.a.request,a);
     check(original && original->source.layer==OverrideLayer::localization,"native source lost localized replacement");
+    auto texture=std::make_shared<const owned::Texture>(a);
+    const auto world_replacement=[&](const Request &request) {
+        return c.may_replace(request.tex0) ? c.lookup_native(request,texture) : nullptr;
+    };
+    auto narrow=f.a.request;
+    narrow.tex0=(narrow.tex0&~(15ull<<26))|(1ull<<26);
+    check(!world_replacement(narrow) && world_replacement(f.a.request)==original,
+          "texture format admission discarded a valid localized source or reused it at a different width");
     auto relocated=f.a.request;
     relocated.tex0^=0x5a5aull | (17ull<<14) | (1234ull<<37) | (3ull<<56);
     check(c.lookup_native(relocated,a)==original,"native source key depended on historical placement bits");
@@ -273,11 +281,13 @@ void native_owned(const Path &root) {
         Consumer world;
         world.configure(asset_only.string());
         const auto lease=std::make_shared<const owned::Texture>(a);
+        const auto selected=[&] {
+            return world.may_replace(relocated.tex0) ? world.lookup_native(relocated,lease) : nullptr;
+        };
         world.bind_sources(ambiguous);
-        check(!world.lookup_native(relocated,lease) && !world.lookup_native(relocated,lease),
-              "ambiguous source selected a World replacement");
+        check(!selected() && !selected(),"ambiguous source selected a World replacement");
         world.bind_sources(catalog);
-        const auto rebound=world.lookup_native(relocated,lease);
+        const auto rebound=selected();
         check(rebound && rebound->key==source_key,"catalog change retained a World texture miss");
     }
     c.bind_sources(ambiguous);
@@ -308,7 +318,7 @@ void native_owned(const Path &root) {
               "native direct-colour asset was blocked by unsupported external filename hashing");
     }
     const auto weak=std::weak_ptr(a.images[0]);
-    a.images[0].reset();updated.images[0].reset();registry.clear();
+    texture.reset();a.images[0].reset();updated.images[0].reset();registry.clear();
     check(weak.expired(),"native HD memo retained a retired source image");
 }
 void native_snapshots(const Path &root) {

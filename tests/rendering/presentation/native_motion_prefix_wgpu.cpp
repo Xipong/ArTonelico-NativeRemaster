@@ -1181,6 +1181,10 @@ int main(int argc,char **argv) try {
     if(argc==2 && std::string_view(argv[1])=="native-cold-states") return cold_states();
     if(argc==2 && std::string_view(argv[1])=="authored-batch") return authored_batch();
     if(argc==2 && std::string_view(argv[1])=="authored-capacity") return authored_capacity(32);
+    if (argc == 2 && std::string_view(argv[1]) == "battle-party-layout") {
+        hw::battle_party_pixels();
+        return 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "qhd-portrait-dialogue") {
         hw::qhd_portrait_dialogue_pixels();
         return 0;
