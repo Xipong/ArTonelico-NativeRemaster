@@ -37,7 +37,7 @@ owned_image::TextureLease bind_native_image(const std::uint32_t *s,const std::ui
     owned_image::Texture texture;
     texture.width=dimension(s[15]&255u,(s[7]>>24)&3u,s[18]);
     texture.height=dimension(s[15]>>8,(s[7]>>26)&3u,s[19]);
-    texture.levels=mip ? std::min(7u,1+((mip[0]>>1)&7u)) : 1;
+    texture.levels=mip ? 1+mip_top_of(mip) : 1;
     texture.texa=s[20];texture.aem=s[0]&32768u;
     const auto psm=s[14];
     const bool four=psm==PSMT4 || psm==PSMT4HL || psm==PSMT4HH;

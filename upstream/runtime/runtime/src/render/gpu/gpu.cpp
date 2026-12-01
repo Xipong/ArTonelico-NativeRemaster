@@ -2874,16 +2874,17 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
     g_shapes.restart();
 }
 
-// The highest mip level the mipmap words `mip` (make_mip) let a pixel read: 0 when only the base texture is read. With LCM = 1 the level of
-// detail is K alone, so at most the level after floor(K) is reached (the *_MIPMAP_LINEAR blend); K <= 0 magnifies (level 0).
+// Match native_mip_pick and its conditional second tap. A varying LOD can
+// reach the authored ceiling. A fixed LOD reaches only its active taps.
 std::uint32_t mip_top_of(const std::uint32_t *mip) {
     if (!mip[0]) return 0;
-    const std::uint32_t mxl = (mip[0] >> 1) & 7u, mmin = (mip[0] >> 5) & 7u;
+    const std::uint32_t mxl = std::min((mip[0] >> 1) & 7u, 6u), mmin = (mip[0] >> 5) & 7u;
     if (mxl == 0 || mmin < 2) return 0;
     if (mip[0] & 1u) {
-        const float lod = static_cast<float>(static_cast<std::int32_t>(((mip[0] >> 16) & 0xFFFu) << 20) >> 20) / 16.0f;
-        if (lod <= 0.0f) return 0;
-        return std::min(static_cast<std::uint32_t>(std::floor(lod)) + 1u, mxl);
+        const auto k = static_cast<int>(((mip[0] >> 16) & 0xfffu) ^ 0x800u) - 0x800;
+        if (k <= 0) return 0;
+        const unsigned rounding = (mmin & 1u) ? 15u : 8u;
+        return std::min((unsigned(k) + rounding) / 16u, mxl);
     }
     return mxl;
 }
