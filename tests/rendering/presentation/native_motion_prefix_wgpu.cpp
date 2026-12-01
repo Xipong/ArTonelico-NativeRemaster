@@ -83,23 +83,29 @@ extern "C" void __wrap_at1HalEncoderClearBuffer(At1HalEncoder encoder,At1HalBuff
     if (measure_world && buffer==watched_field_buffer) { ++field_clear_calls; field_clear_bytes+=bytes; }
     __real_at1HalEncoderClearBuffer(encoder,buffer,offset,bytes);
 }
+static At1HalComputePass measured_clear_pass{};
 extern "C" At1HalComputePass __real_at1HalEncoderBeginComputePass(At1HalEncoder,const At1HalComputePassDescriptor *);
 extern "C" At1HalComputePass __wrap_at1HalEncoderBeginComputePass(At1HalEncoder enc,
         const At1HalComputePassDescriptor *desc) {
-    if (measure_world && desc && desc->label.data &&
-        std::string_view(desc->label.data,desc->label.length==AT1_HAL_STRLEN ? std::strlen(desc->label.data) : desc->label.length)=="native field direct resolve")
-        ++world_direct_resolves;
-    return __real_at1HalEncoderBeginComputePass(enc,desc);
+    auto pass=__real_at1HalEncoderBeginComputePass(enc,desc);
+    measured_clear_pass=nullptr;
+    if (measure_world && desc && desc->label.data) {
+        const auto label=std::string_view(desc->label.data,desc->label.length==AT1_HAL_STRLEN ?
+            std::strlen(desc->label.data) : desc->label.length);
+        if (label=="native field direct resolve") ++world_direct_resolves;
+        if (label=="native world field clear") measured_clear_pass=pass;
+    }
+    return pass;
 }
 extern "C" void __real_at1HalComputePassDispatchWorkgroups(At1HalComputePass,
         std::uint32_t,std::uint32_t,std::uint32_t);
 extern "C" void __wrap_at1HalComputePassDispatchWorkgroups(At1HalComputePass pass,
         std::uint32_t x,std::uint32_t y,std::uint32_t z) {
     world_compute_dispatches+=measure_world;
-    if (measure_world && x==ps2::renderer::gpu::hw::world_field_clear_workgroups && y==1 && z==1) {
+    if (measure_world && pass==measured_clear_pass) {
         ++field_clear_calls;
         ++field_compute_clears;
-        field_clear_bytes+=ps2::renderer::gpu::hw::field_sample_bytes;
+        field_clear_bytes+=std::uint64_t(x)*ps2::renderer::gpu::hw::world_field_clear_group_bytes;
     }
     __real_at1HalComputePassDispatchWorkgroups(pass,x,y,z);
 }
@@ -214,12 +220,12 @@ void world_field_clear_fixture() {
 
     // Queue writes stay visible when a recorded clear is discarded.
     auto encoder=at1HalBeginEncoding(g_device,nullptr);
-    need(record_world_field_clear(encoder),"encode an abandoned field clear");
+    need(record_world_field_clear(encoder,field_sample_bytes),"encode an abandoned field clear");
     at1HalEncoderRelease(encoder);
 
-    const auto read=[&](bool clear) {
+    const auto read=[&](std::uint64_t bytes) {
         auto enc=at1HalBeginEncoding(g_device,nullptr);
-        if (clear) need(record_world_field_clear(enc),"encode the submitted field clear");
+        if (bytes) need(record_world_field_clear(enc,bytes),"encode the submitted field clear");
         std::array<std::array<unsigned,2>,offsets.size()> actual{};
         auto output=gpu::make_buffer(sizeof actual,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
         for (unsigned i=0;i<offsets.size();++i)
@@ -233,8 +239,10 @@ void world_field_clear_fixture() {
         at1HalBufferRelease(output);
         return actual;
     };
-    need(read(false)==std::array{sample,sample,sample},"canceled encoder leaves all nonzero field words");
-    need(read(true)==std::array<std::array<unsigned,2>,offsets.size()>{},
+    need(read(0)==std::array{sample,sample,sample},"canceled encoder leaves all nonzero field words");
+    need(read(world_field_clear_group_bytes)==std::array{std::array<unsigned,2>{},sample,sample},
+         "bounded dispatch clears only the admitted prefix");
+    need(read(field_sample_bytes)==std::array<std::array<unsigned,2>,offsets.size()>{},
          "one ordered dispatch zeros both words at the start, middle and end of the sample arena");
 }
 
@@ -1174,12 +1182,13 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
             frame.actions.emplace_back(OrderedSceneFrame::Copy::source);
         }
         const auto tagged=run();
-        const auto expected_clears=groups>254 ? 2u : 1u;
+        need(field_compute_clears && field_clear_bytes<field_sample_bytes,
+             "small field groups clear less than one full arena, including tag wrap");
 
         setenv("AT1_WORLD_FIELD_COPY_CLEAR_QA","1",1);
-        const auto full_copy=run();
+        const auto copy_clear=run();
         unsetenv("AT1_WORLD_FIELD_COPY_CLEAR_QA");
-        need(tagged==full_copy,"compute and copy full clears give exact RGBA and both depths");
+        need(tagged==copy_clear,"compute and copy clears give exact RGBA and both depths");
         setenv("AT1_WORLD_FIELD_CLEAR_QA","1",1);
         const auto cleared=run();
         unsetenv("AT1_WORLD_FIELD_CLEAR_QA");
@@ -1187,7 +1196,13 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         need(tagged==cleared && tagged[spot]==0x9a00ffaau && tagged[spot+plane]==65543u,
              "field holes reject stale samples before and across tag wrap");
     };
+    // The second group exposes lanes beyond the tiny first group's prefix.
+    // Seed those holes with its upcoming tag and a passing depth.
+    stamp_left->scissor={4,4,4,4};
+    std::vector<std::array<unsigned,2>> stale(4*width*height,{0x80775533u,0x0003ffffu});
+    at1HalQueueWriteBuffer(g_queue,g_gpu.field_samples,0,stale.data(),stale.size()*sizeof(stale[0]));
     check_tags(2);
+    stamp_left->scissor={0,0,width,height};
     check_tags(255);
     frame.actions=prior_actions; frame.world_nodes=prior_nodes; frame.geometry.reset();
     // A field-qualified tail below the four-run admission minimum binds
@@ -1501,11 +1516,11 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
         field_clear_calls=field_compute_clears=0;
         field_clear_bytes=0;
         watched_field_buffer=g_gpu.field_samples;
-        unsigned world_field_tag=0;
+        hw::WorldFieldDomain field_domain;
         world_raster_draws=0;
         measure_world=true;
         if (multi_call) {
-            need(!hw::scene_encode(enc,1,nullptr,nullptr,&world_field_tag),
+            need(!hw::scene_encode(enc,1,nullptr,nullptr,&field_domain),
                  "fresh canonical domain starts with tag 2");
             // Give another writer the same arena and actual tag-1 shader on
             // the same encoder. Its partial clear cannot resurrect tag 2.
@@ -1513,12 +1528,12 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
             need(!hw::scene_encode(enc,2,nullptr,nullptr),"independent tag 1 writer");
             unsetenv("AT1_WORLD_FIELD_CLEAR_QA");
 
-            if (domain==Domain::isolated) world_field_tag=0;
-            if (domain==Domain::wrap) world_field_tag=255;
-            need(!hw::scene_encode(enc,3,nullptr,nullptr,&world_field_tag),"third ordered scene frontier");
-            if (domain==Domain::isolated) world_field_tag=0;
+            if (domain==Domain::isolated) field_domain={};
+            if (domain==Domain::wrap) field_domain.next_tag=255;
+            need(!hw::scene_encode(enc,3,nullptr,nullptr,&field_domain),"third ordered scene frontier");
+            if (domain==Domain::isolated) field_domain={};
         }
-        need(!hw::scene_encode(enc,~0u,nullptr,nullptr,&world_field_tag),"canonical World source closes all passes");
+        need(!hw::scene_encode(enc,~0u,nullptr,nullptr,&field_domain),"canonical World source closes all passes");
         measure_world=false;
         SourceResult result;
         result.passes=world_field_passes; result.draws=world_raster_draws; result.dispatches=world_direct_resolves;
@@ -1577,7 +1592,7 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
              z16.color_copies+z16.depth_copies<z16_serial.color_copies+z16_serial.depth_copies,
              "native Z16 and Z16S compose the same samples with fewer attachment copies");
         std::cout<<"Canonical Viola Z16: uploads="<<z16.imports<<" copies="<<z16.color_copies<<'/'<<z16.depth_copies
-                 <<" resolves="<<z16.dispatches<<" serial copies="<<z16_serial.color_copies<<'/'<<z16_serial.depth_copies<<'\n';
+                 <<" resolves="<<z16.dispatches<<" clear_bytes="<<z16.clear_bytes<<" serial copies="<<z16_serial.color_copies<<'/'<<z16_serial.depth_copies<<'\n';
         for (const auto format:{PSMZ16,PSMZ16S}) {
             const auto paired=source_run(false,false,false,Domain::paired_import,false,format);
             const auto paired_serial=source_run(false,false,true,Domain::paired_import,false,format);

@@ -1086,7 +1086,7 @@ bool prepare_world_field_clear() {
     return false;
 }
 
-bool record_world_field_clear(At1HalEncoder encoder) {
+bool record_world_field_clear(At1HalEncoder encoder,std::uint64_t bytes) {
     if (!g_gpu.world_field_clear) return false;
     auto desc=AT1_HAL_COMPUTE_PASS_DESCRIPTOR_INIT;
     desc.label=sv("native world field clear");
@@ -1094,7 +1094,7 @@ bool record_world_field_clear(At1HalEncoder encoder) {
     if (!pass) return false;
     at1HalComputePassSetPipeline(pass,g_gpu.world_field_clear);
     at1HalComputePassSetBindGroup(pass,0,g_gpu.world_field_clear_group,0,nullptr);
-    at1HalComputePassDispatchWorkgroups(pass,world_field_clear_workgroups,1,1);
+    at1HalComputePassDispatchWorkgroups(pass,static_cast<unsigned>(bytes/world_field_clear_group_bytes),1,1);
     at1HalComputePassEnd(pass);
     at1HalComputePassRelease(pass);
     return true;
@@ -7973,8 +7973,7 @@ class SceneRenderPass {
     const bool fused_waves_=!wide_fields_ && os::env("AT1_WORLD_FIELD_FUSED_WAVES_QA")!="0";
     const bool residual_waves_=fused_waves_ && os::env("AT1_WORLD_FIELD_RESIDUAL_QA")!="0";
     unsigned field_limit() const { return wide_fields_ || fused_waves_ ? wide_field_limit : field_batch_max; }
-    static constexpr unsigned first_world_tag=2;
-    unsigned next_field_tag_=first_world_tag;
+    WorldFieldDomain field_domain_;
     FieldBatch field_;
     SceneBindings field_inputs_;
     scene_snapshot_batch::AttachmentSnapshot<At1HalEncoder,At1HalTexture> color_snapshot_,exact_snapshot_;
@@ -8171,7 +8170,7 @@ class SceneRenderPass {
         const auto count=first.count+second.count;
         const auto admitted_pixels=first.samples+second.samples;
         metadata[0]=count;
-        const auto tag=tagged_fields_ ? (next_field_tag_>255u ? first_world_tag : next_field_tag_) : 1u;
+        const auto tag=tagged_fields_ ? (field_domain_.next_tag>255u ? WorldFieldDomain::first_tag : field_domain_.next_tag) : 1u;
         metadata[1]=tag;
         // Both waves have distinct compact sample addresses. The second
         // result rectangle owns only pixels outside the first rectangle.
@@ -8242,17 +8241,24 @@ class SceneRenderPass {
             AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT};
         auto depth=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
         const auto meta_offset=field_.metadata.offset;
-        if (!tagged_fields_ || tag==first_world_tag) {
-            // All addresses must be cleared on encoder entry or tag wrap:
-            // a later batch may expose lanes beyond the previous high water.
-            const auto bytes=tagged_fields_ ? field_sample_bytes : admitted_pixels*8;
-            const bool compute=tagged_fields_ && !copy_full_field_clear_ && record_world_field_clear(encoder_);
-            if (!compute) at1HalEncoderClearBuffer(encoder_,g_gpu.field_samples,0,bytes);
+        const auto used_bytes=admitted_pixels*8;
+        if (tag==WorldFieldDomain::first_tag) field_domain_.cleared_bytes=0;
+        if (!tagged_fields_ || used_bytes>field_domain_.cleared_bytes) {
+            // New tags reject all old writes inside the initialized prefix.
+            // On growth only the newly addressable lanes can hold stale tags.
+            const auto end=tagged_fields_ ? std::max<std::uint64_t>(world_field_clear_group_bytes,
+                std::bit_ceil(used_bytes)) : used_bytes;
+            const auto offset=tagged_fields_ ? field_domain_.cleared_bytes : 0;
+            const auto bytes=end-offset;
+            const bool compute=tagged_fields_ && !offset && !copy_full_field_clear_ &&
+                record_world_field_clear(encoder_,bytes);
+            if (!compute) at1HalEncoderClearBuffer(encoder_,g_gpu.field_samples,offset,bytes);
             ++field_clear_calls;
             field_compute_clears+=compute;
             field_clear_bytes+=bytes;
+            if (tagged_fields_) field_domain_.cleared_bytes=end;
         }
-        if (tagged_fields_) next_field_tag_=tag+1;
+        if (tagged_fields_) field_domain_.next_tag=tag+1;
         record_ordered_field(encoder_,attachments_.pass(colors,depth),field_,
             runs.front().vertices,nullptr,g_gpu.world_field_gather,count,[&](unsigned i) {
                 const auto &r=runs[i];
@@ -8350,11 +8356,9 @@ public:
             field_residual_waves,field_residual_runs,field_clear_calls,field_compute_clears,static_cast<unsigned long long>(field_clear_bytes));
     }
     // The source owner transfers this state only within its logical submit.
-    // Any prefix split still starts a fresh domain with a complete clear.
-    void reset_field_domain(unsigned next=first_world_tag) {
-        next_field_tag_=std::max(next,first_world_tag);
-    }
-    unsigned field_domain() const { return next_field_tag_; }
+    // A fresh domain initializes each range before its first read.
+    void reset_field_domain(WorldFieldDomain domain={}) { field_domain_=domain; }
+    WorldFieldDomain field_domain() const { return field_domain_; }
     explicit SceneRenderPass(WorldMaterialCensus *audit=nullptr,ReplayWorldUploads *replay=nullptr)
         : wide_fields_(os::env(replay ? "AT1_WORLD_FIELD_WIDE_QA" : "AT1_WORLD_SOURCE_FIELD_WIDE_QA")=="1"),
           replay_(replay),census(audit) {}
@@ -9781,12 +9785,12 @@ public:
 } // namespace
 
 At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComputePass pass,
-                                       At1HalBindGroup scene_data, unsigned *world_field_tag) {
+                                       At1HalBindGroup scene_data, WorldFieldDomain *field_domain) {
     using namespace live;
     At1HalComputePass cp = pass;
     SceneRenderPass world_pass;
     static const bool fresh_field_domain_qa=os::env("AT1_WORLD_FIELD_FRESH_DOMAIN_QA")=="1";
-    if (world_field_tag && !fresh_field_domain_qa) world_pass.reset_field_domain(*world_field_tag);
+    if (field_domain && !fresh_field_domain_qa) world_pass.reset_field_domain(*field_domain);
     bool world_ok=true;
     const auto close_world=[&] { world_ok=world_pass.close() && world_ok; };
     const auto check_world=[&] {
@@ -10721,7 +10725,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
 
     }
     if (snapshot_census && upto==~0u) snapshot_census->finish();
-    if (world_field_tag) *world_field_tag=world_pass.field_domain();
+    if (field_domain) *field_domain=world_pass.field_domain();
     flush_world_parameters();
     return cp;
 }
