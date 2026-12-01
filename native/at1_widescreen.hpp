@@ -137,6 +137,7 @@ public:
     std::uint64_t category_panel_xyz(const Cpu &, std::uint32_t sprite, std::uint64_t xyz) noexcept;
     std::uint64_t category_arrow_xyz(const Cpu &, std::uint64_t xyz) noexcept;
     void category_arrow_quad(const Cpu &) noexcept;
+    void quad_texture_store(const Cpu &) noexcept;
     // Actual category highlight endpoints, consumed once by each source row.
     void begin_category_capture() noexcept;
     bool consume_category_row(std::uint32_t x, std::uint32_t y,

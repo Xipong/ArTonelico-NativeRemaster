@@ -2,12 +2,13 @@
 #include "at1_display_source.hpp"
 #include "at1_hud_packets.hpp"
 #include "at1_texture_manager.hpp"
+#include "at1_texture_packets.hpp"
 #include "at1_window_ui.hpp"
 #include "ps2/cpu.hpp"
 #include "source_memory_revision.hpp"
 
 namespace ps2::at1_ui_texture_source {
-enum class Writer : unsigned { sprite, stretched, mirrored, tiled, burst };
+enum class Writer : unsigned { sprite, stretched, mirrored, tiled, burst, quad };
 struct Source {unsigned first,bytes,hash;source_memory_revision::Proof proof;};
 inline constexpr Source sources[]{
     {0x1147e8,0x240,0xed6e6f28,source_memory_revision::Proof::ui_texture},
@@ -15,7 +16,10 @@ inline constexpr Source sources[]{
     {0x11449c,0x284,0x73396676,source_memory_revision::Proof::ui_mirrored_texture},
     {0x11fdd0,0x1154,0x49d34a2e,source_memory_revision::Proof::ui_tiled_texture},
     {0x115a28,0x294,0xb90b1810,source_memory_revision::Proof::ui_burst_texture},
+    {0x113e98,0x604,0x2f9fae05,source_memory_revision::Proof::ui_quad_texture},
 };
+inline constexpr std::uint64_t quad_tag=0xa0aa400000008001ull,quad_regs=0xffffff5353535316ull;
+static_assert(source_memory_revision::covers_data(source_memory_revision::Proof::ui_quad_texture,0x968090,16));
 static_assert([] {for (const auto &s:sources) if (!source_memory_revision::covers_code(s.proof,s.first,s.bytes)) return false;return true;}());
 // Every writer owns its material/residency calls and complete sprite stores.
 // Code writes invalidate only the corresponding cold proof.
@@ -27,7 +31,8 @@ inline bool source_matches(Writer writer=Writer::sprite) noexcept {
     return checks[index].matches(source_memory_revision::revision(PS2_RAM,source.proof),[source] {
         unsigned hash=2166136261u;
         for (unsigned i=0;i<source.bytes;++i) hash=(hash^PS2_RAM[source.first+i])*16777619u;
-        return hash==source.hash;
+        return hash==source.hash && (source.proof!=source_memory_revision::Proof::ui_quad_texture ||
+            (ld64(0x968090)==quad_tag && ld64(0x968098)==quad_regs));
     });
 }
 inline ::at1::hud_packets::TextureSource capture(std::uint32_t index,std::uint64_t tex0,Writer writer=Writer::sprite) noexcept {
@@ -38,6 +43,16 @@ inline ::at1::hud_packets::TextureSource capture(std::uint32_t index,std::uint64
     if (index==2 || index==3)
         return {tex0,{}, {},at1_display_source::texture_descriptor(index).value};
     return {tex0,{descriptor,0,0},at1_texture_manager::palette_source(descriptor,tex0)};
+}
+// 11404C has completed this material write before reusing r18 as its packet
+// pointer. Capture the selected source index here; both triangles inherit
+// the same ordered material, including rotated and unequal-depth quads.
+inline void stage_quad_material(const Cpu &c) noexcept {
+    const auto packet=c.r[13].w[0];
+    if(packet<kScratchpadBase || packet>kScratchpadBase+kScratchpadSize-176 || (packet&15u) ||
+       packet % ::at1::texture_packets::bank_bytes > ::at1::texture_packets::bank_bytes-176)return;
+    const auto source=capture(c.r[18].w[0],ld64(packet+16),Writer::quad);
+    if(source)::at1::texture_packets::stage(packet-kScratchpadBase+16,source,packet-kScratchpadBase);
 }
 inline void stage_sprite(const Cpu &c,std::uint32_t packet,std::uint32_t index,Writer writer) noexcept {
     namespace hud=::at1::hud_packets;

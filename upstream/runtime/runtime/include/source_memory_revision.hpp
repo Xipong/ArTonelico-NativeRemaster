@@ -16,7 +16,8 @@ enum class Proof : unsigned {
     actor, portrait, encounter_tint, encounter_layout, encounter_packet, hse_owner, hse_dma,
     shop_list, shop_preview, shop_footer, battle_stats_font, battle_burst_font,
     adx_pair, adx_stereo_pair, adx_mono_block, adx_stereo_block, display_source, hip_textures, native_capture, ui_texture,
-    ui_mirrored_texture, ui_stretched_texture, ui_tiled_texture, ui_burst_texture, texture_upload, display_texture, count,
+    ui_mirrored_texture, ui_stretched_texture, ui_tiled_texture, ui_burst_texture, texture_upload, display_texture,
+    ui_quad_texture, count,
 };
 static_assert(static_cast<unsigned>(Proof::count) <= 32);
 struct BoundRange {
@@ -27,6 +28,7 @@ inline constexpr BoundRange code_ranges[] = {
     {{0x106320, 0x10694c}, Proof::display_source},
     {{0x10694c, 0x106a0c}, Proof::hse_dma},
     {{0x10d1ec, 0x10d3b4}, Proof::display_texture},
+    {{0x113e98, 0x11449c}, Proof::ui_quad_texture},
     {{0x11449c, 0x114720}, Proof::ui_mirrored_texture},
     {{0x1147e8, 0x114a28}, Proof::ui_texture},
     {{0x10a534, 0x10a7c8}, Proof::texture_upload},
@@ -70,6 +72,7 @@ inline constexpr bool covers_code(Proof proof, unsigned address, unsigned bytes)
 // Exact immutable data bytes used by a native owner. Keep mutable font fields,
 // scales, audio histories and output buffers out of these subscriptions.
 inline constexpr BoundRange data_ranges[] = {
+    {{0x968090, 0x9680a0}, Proof::ui_quad_texture},
     {{0x40bee0, 0x40bef2}, Proof::battle_stats_font},
     {{0x40bee0, 0x40bef2}, Proof::battle_burst_font},
     {{0x49d6d8, 0x49d7b4}, Proof::battle_burst_font},

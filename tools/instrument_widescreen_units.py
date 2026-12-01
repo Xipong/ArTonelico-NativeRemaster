@@ -644,6 +644,13 @@ def observed_store(store, expression):
 
 def category_arrow_stage(source, inverse=False):
     """Observe exact final stores without changing any packet fields."""
+    start,end=source.index('L_00114010:\n'),source.index('L_0011449C:\n')
+    old='    st64((c.r[13].w[0] + 16u), c.r[15].d[0]);\n'
+    new=old+f'    {SESSION}.quad_texture_store(c);\n'
+    before,after=(new,old) if inverse else (old,new)
+    body=source[start:end]
+    if body.count(before)!=1: raise ValueError('type 3 source material seam drift')
+    source=source[:start]+body.replace(before,after,1)+source[end:]
     start,end=source.index('L_0011449C:\n'),source.index('L_00114720:\n')
     body=source[start:end]
     for offset in (48,64):

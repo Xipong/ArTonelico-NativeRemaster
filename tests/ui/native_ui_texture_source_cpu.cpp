@@ -24,6 +24,8 @@ bool preempt(Cpu&) {throw std::runtime_error("unexpected source timeslice");}
 #define STORE(N,T) void slow_st##N(std::uint32_t,T) {throw std::runtime_error("unexpected slow store");}
 LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
 STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
+void slow_ld128(std::uint32_t,Reg128&) {throw std::runtime_error("unexpected slow quad load");}
+void slow_st128(std::uint32_t,const Reg128&) {throw std::runtime_error("unexpected slow quad store");}
 #undef LOAD
 #undef STORE
 }
@@ -40,6 +42,8 @@ std::uint64_t frame() {return 42;}
 struct Call {unsigned unit,entry;std::uint64_t a,b,ra;bool operator==(const Call&) const=default;};
 std::vector<Call> calls;
 bool defer{},suspended{};
+void rotate_x(Cpu &,unsigned);
+void rotate_y(Cpu &,unsigned);
 void unit_0003(Cpu &c,unsigned entry,unsigned) {
     calls.push_back({3,entry,c.r[4].d[0],c.r[5].d[0],c.r[31].d[0]});
     if (entry==92) st32(descriptor,0x240);
@@ -48,7 +52,9 @@ void unit_0003(Cpu &c,unsigned entry,unsigned) {
     c.pc=c.r[31].w[0];
     if (entry==108 && defer && !suspended) {suspended=true;c.pc=0x10cd80;}
 }
-void unit_0004(Cpu &c,unsigned entry,unsigned) {
+void unit_0004(Cpu &c,unsigned entry,unsigned depth) {
+    if(entry==248){rotate_x(c,depth);return;}
+    if(entry==249){rotate_y(c,depth);return;}
     check(entry==290,"unexpected palette selector");
     calls.push_back({4,entry,c.r[4].d[0],c.r[5].d[0],c.r[31].d[0]});
     st16(descriptor+304,3);c.pc=c.r[31].w[0];
@@ -67,6 +73,7 @@ void unit_0005(Cpu &c,unsigned entry,unsigned) {
 
 std::array<std::uint8_t,0x120f24-0x113e98> source_code{};
 std::array<std::uint8_t,0x10d3b4-0x10d1ec> display_code{};
+std::array<std::uint8_t,24> quad_constants{};
 std::uint64_t tex0(unsigned relocation=0) {
     return (0x123u+relocation)|(1ull<<14)|(0x13ull<<20)|(5ull<<26)|(5ull<<30)|
         (1ull<<34)|(std::uint64_t(0x700+relocation)<<37)|(1ull<<55)|(2ull<<56)|(1ull<<61);
@@ -75,7 +82,9 @@ Cpu prepare(unsigned variant,unsigned relocation=0,Writer writer=Writer::sprite,
     std::memset(g_ram,0,kRamSize);std::memset(g_spr,0xa5,kScratchpadSize);
     std::memcpy(g_ram+0x113e98,source_code.data(),source_code.size());
     std::memcpy(g_ram+0x10d1ec,display_code.data(),display_code.size());
+    std::memcpy(g_ram+0x968090,quad_constants.data(),quad_constants.size());
     source_memory_revision::replace_ram(g_ram);scratch_revision::invalidate();
+    at1::texture_packets::reset();
     at1_display_source::owner.reset();index=selected_index;descriptor=0xadeae0+320*index;
     hud::reset();hud::enabled=true;hud::frame_provider=frame;
     at1::window_ui::publish_display({1280,720,2560,1440,7});
@@ -90,12 +99,13 @@ Cpu prepare(unsigned variant,unsigned relocation=0,Writer writer=Writer::sprite,
     st32(0xa7a784,mirror);st32(0x56e288,0x3f800000);st32(0x56e28c,0x3f800000);
     calls.clear();defer=variant==1;suspended=false;
     Cpu c{};c.budget=100000;c.pc=writer==Writer::sprite?0x1147e8:writer==Writer::stretched?0x114ccc:
-        writer==Writer::mirrored?0x113e98:writer==Writer::burst?0x115a28:0x11fdd0;
+        writer==Writer::mirrored || writer==Writer::quad?0x113e98:writer==Writer::burst?0x115a28:0x11fdd0;
     for (unsigned i=1;i<32;++i) {c.r[i].d[0]=0x1234567800000000ull+i;c.r[i].d[1]=0x9876543200000000ull+i;}
     c.r[4].d[0]=context;c.r[5].d[0]=sprite;c.r[6].d[0]=0x6d20;c.r[7].d[0]=0x7330;
     c.r[29].d[0]=stack;c.r[31].d[0]=0x180024;
     c.r[8].d[0]=8*16;c.r[9].d[0]=9*16;
     if(writer==Writer::mirrored){c.r[6].d[0]=100;c.r[7].d[0]=90;c.r[8].d[0]=c.r[9].d[0]=0x10203040;}
+    if(writer==Writer::quad){c.r[6].d[0]=100;c.r[7].d[0]=90;c.r[8].d[0]=0x10203040;c.r[9].d[0]=0x10203090;}
     if(writer==Writer::burst){c.r[7].d[0]=0x6d20;c.r[8].d[0]=0x7330;c.r[9].d[0]=8;c.r[10].d[0]=9;}
     if(writer==Writer::tiled) {
         constexpr unsigned object=sprite+0x200;
@@ -110,8 +120,8 @@ Cpu prepare(unsigned variant,unsigned relocation=0,Writer writer=Writer::sprite,
     return c;
 }
 using Author=void(*)(Cpu&,unsigned);
-constexpr std::array originals{original_sprite,original_stretched,original_mirrored,original_tiled,original_burst};
-constexpr std::array observers{observed_sprite,observed_stretched,observed_mirrored,observed_tiled,observed_burst};
+constexpr std::array originals{original_sprite,original_stretched,original_mirrored,original_tiled,original_burst,original_quad};
+constexpr std::array observers{observed_sprite,observed_stretched,observed_mirrored,observed_tiled,observed_burst,observed_quad};
 void execute(Author author,Cpu &c) {
     author(c,0);
     if (c.pc==0x10cd80) {
@@ -269,6 +279,73 @@ void surface_case(Writer writer,unsigned selected_index,unsigned bank) {
     {hud::Scope scope(&*pair);check(hud::active_source && hud::active_source->first.texture.surface==selected.surface,
                                   "surface-only source did not reach the primitive consumer");}
 }
+struct QuadCapture {
+    std::array<std::uint8_t,176> bytes;
+    at1::texture_packets::Claims materials;
+};
+QuadCapture seal_quad(unsigned variant,unsigned edit=0) {
+    const unsigned offset=variant==3?8192:0;
+    check(ld32(context)==kScratchpadBase+offset+176,"quad author did not finish its eleven-qword strip");
+    if(edit) {
+        const auto lane=offset+(edit==1?0u:edit==2?16u:64u);
+        st64(kScratchpadBase+lane,ld64(kScratchpadBase+lane));
+    }
+    QuadCapture out{};std::memcpy(out.bytes.data(),g_spr+offset,out.bytes.size());
+    packets::Message message;packets::seal(offset,out.bytes,message);out.materials=message.textures;return out;
+}
+void quad_case(unsigned variant,bool rotated,unsigned selected_index=25) {
+    const auto initialize=[&](unsigned relocation=0) {
+        auto c=prepare(variant,relocation,Writer::quad,0,selected_index);
+        if(rotated) {
+            st32(0xa7a78c,0x3f800000);st32(0xa7a780,std::bit_cast<unsigned>(.6f));
+            st32(0xa7a790,std::bit_cast<unsigned>(.8f));st32(0xa7a794,std::bit_cast<unsigned>(-1.25f));
+            st32(0xa7a79c,std::bit_cast<unsigned>(.75f));
+        }
+        if(selected_index==2 || selected_index==3) {
+            auto &owner=at1_display_source::owner;
+            owner.initialize(0xade9c0,scene_source::world_epoch.load(),{640,448},{640,448,true,false});
+            owner.bind_texture_color(selected_index-2,1);
+        }
+        return c;
+    };
+    auto c=initialize();execute(original_quad,c);const Result original(c);
+    c=initialize();execute(observed_quad,c);original.same(c);
+    auto issued=seal_quad(variant);
+    check(issued.materials.count==1 && issued.materials.bindings[0].offset==16,
+          "quad source material was not attached to its actual TEX0 write");
+    const auto selected=issued.materials.bindings[0].source;
+    if(selected_index==2 || selected_index==3)
+        check(selected.surface==at1_display_source::texture_descriptor(selected_index).value && !selected.image,
+              "quad feedback was identified through image or framebuffer address");
+    else {
+        check(selected.image==scene_source::ImageSource{descriptor,0,0},"quad lost its selected source descriptor");
+        check(variant==2?!selected.palette:selected.palette.image==scene_source::ImageSource{descriptor,1,variant==1?3u:1u},
+              "quad lost its completed palette bank");
+    }
+    packets::Message sent;sent.qwc=11;sent.packet=issued.bytes;sent.textures=issued.materials;
+    packets::TrailerBuffer encoded{};const auto wire=packets::encode_metadata(sent,encoded);
+    st64(descriptor+32,tex0(0x100));st16(descriptor+306,7);st32(0xc26534,30);
+    at1_display_source::owner.reset();std::memset(g_spr,0x5a,kScratchpadSize);scratch_revision::invalidate();
+    packets::Message received;check(packets::decode_metadata(11,wire,received),"quad lost its material in the owned queue");
+    at1::texture_packets::Walker walker(issued.bytes.data(),received.textures);
+    std::uint64_t value{};std::memcpy(&value,issued.bytes.data()+16,8);
+    const auto *material=walker.at(issued.bytes.data()+16,value);
+    check(material && *material==selected,"queued quad selected mutable descriptor/palette/display state");
+    if(selected_index==25) {
+        c=initialize(0x100);execute(observed_quad,c);const auto relocated=seal_quad(variant);
+        check(relocated.materials.count==1 && relocated.materials.bindings[0].source.image==selected.image &&
+              relocated.materials.bindings[0].source.tex0!=selected.tex0,"quad source identity depended on TEX0 placement");
+    }
+    for(unsigned edit=1;edit<=3;++edit) {
+        c=initialize();execute(observed_quad,c);
+        check(seal_quad(variant,edit).materials.count==unsigned(edit==3),
+              "quad material rewrite failed to revoke its source or unrelated XYZ revoked the material");
+    }
+    for(const auto address:{0x113f54u,0x11404cu,0x968090u}) {
+        c=initialize();st32(address,ld32(address)^1u);execute(observed_quad,c);
+        check(!seal_quad(variant).materials.count,"quad code/tag mutation borrowed a cached source material");
+    }
+}
 void invalidation() {
     for(const auto writer:{Writer::sprite,Writer::stretched,Writer::mirrored,Writer::burst}) {
         const auto i=static_cast<unsigned>(writer),pc=at1_ui_texture_source::sources[i].first+4;
@@ -288,14 +365,18 @@ int main(int argc,char **argv) {
         check(input.good(),"retail code read failed");
         input.seekg(0x10d1ec-0xff000);input.read(reinterpret_cast<char*>(display_code.data()),display_code.size());
         check(input.good(),"display texture author read failed");
+        input.seekg(0x968090-0xff000);input.read(reinterpret_cast<char*>(quad_constants.data()),quad_constants.size());
+        check(input.good(),"quad source tag and projection constants read failed");
         for (const auto writer:{Writer::sprite,Writer::stretched,Writer::mirrored,Writer::burst})
             for (unsigned variant=0;variant<4;++variant) source_case(writer,variant);
         for (unsigned mirror=1;mirror<4;++mirror) source_case(Writer::mirrored,0,mirror);
         for(unsigned variant=0;variant<4;++variant)tiled_case(variant);
         for(const auto writer:{Writer::sprite,Writer::stretched,Writer::mirrored})
             for(const auto selected_index:{2u,3u})for(const auto bank:{0u,1u})surface_case(writer,selected_index,bank);
+        for(unsigned variant=0;variant<4;++variant)for(bool rotated:{false,true})quad_case(variant,rotated);
+        for(unsigned selected_index:{2u,3u})for(bool rotated:{false,true})quad_case(2,rotated,selected_index);
         invalidation();
-        std::printf("NATIVE_UI_TEXTURE_SOURCE PASS retail_authors=1147e8,114ccc,11449c,11fdd0,115a28 variants=23 cpu_ram_packet=identical owned_palette=1 checks=%u\n",checks);
+        std::printf("NATIVE_UI_TEXTURE_SOURCE PASS retail_authors=1147e8,114ccc,113e98,11449c,11fdd0,115a28 variants=47 cpu_ram_packet=identical owned_palette=1 checks=%u\n",checks);
         return 0;
     } catch (const std::exception &error) {std::fprintf(stderr,"NATIVE_UI_TEXTURE_SOURCE FAIL %s\n",error.what());return 1;}
 }

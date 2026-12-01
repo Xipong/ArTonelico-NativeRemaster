@@ -662,6 +662,9 @@ void Patch::category_arrow_quad(const Cpu &c) noexcept {
     for (unsigned offset:{64u,96u,128u,160u})
         (void)text_xyz(ld32(packet+offset));
 }
+void Patch::quad_texture_store(const Cpu &c) noexcept {
+    at1_ui_texture_source::stage_quad_material(c);
+}
 
 void Patch::begin_category_capture() noexcept { category_endpoints_={}; }
 

@@ -41,6 +41,11 @@ def test_retail_sprite_material_keeps_owned_image_and_palette(wide_stage, tmp_pa
         prefix=prefix.replace('[[clang::musttail]] return unit_0005(c, 13u, depth);','goto L_0011449C;')
         prefix+='L_00113F54:\ncheck(false,"unexpected rotated/scaled author branch");return;\n'
         authors.append(author(role+'_mirrored',unit,0x11449c,0x114764,prefix))
+        prefix=files['unit_0004.cpp'].decode()
+        prefix=prefix[prefix.index('L_00113E98:\n'):prefix.rindex('\n}\n\n}')]
+        for entry,pc in ((19,0x114720),(13,0x11449c),(3,0x114010),(2,0x114004)):
+            prefix=prefix.replace(f'[[clang::musttail]] return unit_0005(c, {entry}u, depth);',f'goto L_{pc:08X};')
+        authors.append(author(role+'_quad',unit,0x114000,0x114764,prefix))
         unit8=contents.get('unit_0008.cpp',files['unit_0008.cpp']).decode()
         entries=dict(re.findall(r'^    case (\d+)u: goto (L_[0-9A-F]+);$',unit8,re.M))
         prefix=files['unit_0007.cpp'].decode()
@@ -48,6 +53,10 @@ def test_retail_sprite_material_keeps_owned_image_and_palette(wide_stage, tmp_pa
         prefix=re.sub(r'\[\[clang::musttail\]\] return unit_0008\(c, (\d+)u, depth\);',
                       lambda m:'goto '+entries[m[1]]+';',prefix)
         authors.append(author(role+'_tiled',unit8,0x120000,0x120f24,prefix))
+    unit4=files['unit_0004.cpp'].decode()
+    for name,first,last in [('rotate_x',0x113784,0x1137bc),('rotate_y',0x1137bc,0x1137f4)]:
+        body=unit4[unit4.index(f'L_{first:08X}:\n'):unit4.index(f'L_{last:08X}:\n')]
+        authors.append(f'void {name}(Cpu &c,unsigned) {{\n'+body+'}\n')
     source.write_text(fixture.replace('/* RETAIL_AUTHORS */', ''.join(authors)))
     binary = tmp_path / 'native-ui-texture-source'
     result = subprocess.run([

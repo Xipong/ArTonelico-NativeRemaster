@@ -67,7 +67,8 @@ def put_sources(folder):
                 lines.append('    st64((c.r[19].w[0] + 88u), c.r[17].d[0]);\n')
             text += f'L_{lo:08X}:\n' + ''.join(lines) + f'L_{hi:08X}:\n'
         if unit == '0005':
-            text += ('L_00114490:\nL_0011449C:\n'
+            text += ('L_00114010:\n    st64((c.r[13].w[0] + 16u), c.r[15].d[0]);\n'
+                     'L_00114490:\nL_0011449C:\n'
                      '    st64((c.r[13].w[0] + 48u), c.r[15].d[0]);\n'
                      '    st64((c.r[13].w[0] + 64u), c.r[15].d[0]);\nL_00114720:\nL_00114914:\n' + wide.GAUGE_TINT_LABEL)
         if unit == '0006':
@@ -290,7 +291,9 @@ struct Observer {
         ++observations;
         return value ^ 0x1234u; // The host result must not replace source bytes.
     }
-    void hud_panel_store(Cpu &,std::uint32_t owner,std::uint32_t address,std::uint64_t value) {
+    void hud_panel_store(Cpu &,std::uint32_t owner,std::uint32_t address,std::uint64_t value,
+                         unsigned index,unsigned writer) {
+        assert(index==~0u && writer==3u);
         assert(owner==0x49d7c8 && address==(stamps ? 0x158u : 0x148u));
         assert(packet[stamps]==value);
         ++stamps;
@@ -371,13 +374,14 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
             restored = wide.party_bar_stage(restored, inverse=True)
         if owner == 'unit_0005.cpp':
             restored = wide.portrait_stage(restored, inverse=True)
+            restored = wide.category_arrow_stage(restored, inverse=True)
             for hook in wide.BATTLE_SPRITE_STORES.values():
                 restored = restored.replace(hook, '', 1)
         if owner == 'unit_0013.cpp':
             restored = wide.model_visibility_stage(restored, inverse=True)
         if owner == 'unit_0008.cpp':
             delay_observation = ('\n    (void)ps2::at1_widescreen::session().party_panel_xyz(c, 0x49d7c8u, c.r[14].d[0]);\n'
-                                 '    ps2::at1_widescreen::session().hud_panel_store(c, 0x49d7c8u, (c.r[13].w[0] + 88u), c.r[14].d[0]);')
+                                 '    ps2::at1_widescreen::session().hud_panel_store(c, 0x49d7c8u, (c.r[13].w[0] + 88u), c.r[14].d[0], ~0u, 3u);')
             restored = restored.replace(delay_observation, '', 1)
         restored = re.sub(r'^    \(void\)ps2::at1_widescreen::session\(\)\.[^\n]+;\n', '', restored, flags=re.M)
         restored = re.sub(r'^    ps2::at1_widescreen::session\(\)\.hud_(?:panel|number|bar)_store\([^\n]+;\n', '', restored, flags=re.M)
