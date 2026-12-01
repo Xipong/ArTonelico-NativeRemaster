@@ -926,7 +926,8 @@ struct FieldMetadataBinding {
 };
 
 class FieldMetadataGroups {
-    At1HalBuffer page_{};
+    At1HalBuffer page_{},samples_{};
+    At1HalBindGroupLayout layout_{};
     std::uint64_t page_range_{};
     At1HalBindGroup page_group_{};
 public:
@@ -935,7 +936,8 @@ public:
     ~FieldMetadataGroups() { reset(); }
     void reset() {
         if (page_group_) memlog::del_group(std::exchange(page_group_,nullptr));
-        page_=nullptr;
+        page_=samples_=nullptr;
+        layout_=nullptr;
         page_range_=0;
     }
 
@@ -953,7 +955,8 @@ public:
         if (!meta.buffer) return {};
         auto &c=*g_gpu.ctx;
         const bool use_page=g_gpu.field_dynamic_meta && meta.offset<=UINT32_MAX;
-        if (use_page && page_group_ && page_==meta.buffer && page_range_==meta.size) {
+        if (use_page && page_group_ && page_==meta.buffer && page_range_==meta.size &&
+            samples_==g_gpu.field_samples && layout_==g_gpu.field_layout) {
             at1HalBindGroupAddRef(page_group_);
             return {page_group_,static_cast<std::uint32_t>(meta.offset),true,meta};
         }
@@ -970,6 +973,7 @@ public:
         // still pinned by an admitted or encoded batch across rollover.
         if (page_group_) memlog::del_group(page_group_);
         page_=meta.buffer; page_range_=meta.size; page_group_=group;
+        samples_=g_gpu.field_samples;layout_=g_gpu.field_layout;
         at1HalBindGroupAddRef(group);
         return {group,static_cast<std::uint32_t>(meta.offset),true,meta};
     }
@@ -7099,6 +7103,7 @@ public:
     SourceSceneBindings(const SourceSceneBindings &)=delete;
     ~SourceSceneBindings(){clear();}
     void clear() {
+        if(!recent_)return;
         for(auto &entry:entries_) {
             if(entry.group)memlog::del_group(entry.group);
             entry={};
@@ -7124,9 +7129,12 @@ public:
             if(!entry.group || (victim->group && entry.used<victim->used))victim=&entry;
         }
         hit=false;
+        // A failed admission must neither corrupt the old cache entry nor
+        // release its group twice on a later clear.
+        const auto group=create();
+        if(!group)return nullptr;
         if(victim->group)memlog::del_group(victim->group);
-        *victim={key,texture,create(),0};
-        if(!victim->group)victim->texture.reset();
+        *victim={key,texture,group,0};
         return use(*victim);
     }
 };
