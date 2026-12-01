@@ -168,7 +168,7 @@
       "adapters": [],
       "consumers": [],
       "contracts": ["SOURCE-BUILD.md", "docs/build/portable-package.md", "docs/build/windows-runtime-ci.md", "docs/testing/portable-validation.md"],
-      "tests": ["tests/run_portable.py", "tests/test_package_port.py", "tests/build_tools/test_source_tree_binding.py", "tests/test_instrumentation_composition.py", "tests/hal_test_support.py"]
+      "tests": ["tests/test_native_slice_pipeline.py", "tests/run_portable.py", "tests/test_package_port.py", "tests/build_tools/test_source_tree_binding.py", "tests/test_instrumentation_composition.py", "tests/hal_test_support.py"]
     }
   ]
 }

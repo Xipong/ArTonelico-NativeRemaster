@@ -324,7 +324,7 @@ def test_player_optional_native_resource_and_receipt_mutants(export_fixture):
     ep.json_put(test.nb,'build-receipt.json',test.native_receipt)
     with zipfile.ZipFile(target) as z:
         original={n:z.read(n) for n in z.namelist()}
-    for change in ('missing','tampered','provenance','resource-hooks','texture-label-hooks'):
+    for change in ('missing','tampered','provenance','resource-hooks','display-hooks','texture-label-hooks'):
         contents=original.copy()
         m=json.loads(contents['package-manifest.json'])
         if change=='missing':
@@ -352,7 +352,7 @@ def test_player_optional_native_resource_and_receipt_mutants(export_fixture):
             owners = port.slice_hook_owners(port.verified_source_files(m['provenance']['runtime_source']),
                                             m['provenance']['canonical_native_sources'])
             assert port.resource_hook_roster(receipt['hooks'], owners)
-            del receipt['hooks']['00102298']
+            del receipt['hooks']['0033EF60' if change=='display-hooks' else '00102298']
             contents[member]=json.dumps(receipt).encode()
             binding={'size':len(contents[member]),'sha256':port.hashlib.sha256(contents[member]).hexdigest()}
             m['files'][member]=binding
@@ -363,6 +363,7 @@ def test_player_optional_native_resource_and_receipt_mutants(export_fixture):
         with zipfile.ZipFile(bad,'w') as z:
             for n,b in contents.items():z.writestr(n,b)
         reason = {'resource-hooks':'^native slice archive transform receipt mismatch: resource$',
+                  'display-hooks':'^native slice archive transform receipt mismatch: resource$',
                   'texture-label-hooks':'^texture-label archive transform/profile/chain mismatch$'}.get(
                       change,'resource|game-data|content hash')
         with pytest.raises(ValueError,match=reason):port.verify_archive(bad)
