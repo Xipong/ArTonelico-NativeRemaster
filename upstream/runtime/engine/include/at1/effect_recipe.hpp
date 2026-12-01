@@ -22,6 +22,7 @@ constexpr unsigned wave_slots = 8; // four eight-word arrays in the callee frame
 struct SourceMaterial {
     std::array<std::uint8_t,4> rgba{};
     std::uint8_t blend{}, alpha_test{}; // original actor selectors
+    bool operator==(const SourceMaterial &) const = default;
 
     constexpr std::optional<model::Material> resolve() const noexcept {
         using Blend = model::Material::Blend;
@@ -43,6 +44,7 @@ struct Actor {
     SourceMaterial material;
     std::uint8_t color_mask{};
     std::int16_t pivot_x{},pivot_y{}; // projected HSE rotation pivot, actor +134/+136
+    bool operator==(const Actor &) const = default;
 };
 struct Layer {
     std::int32_t phase{}, amplitude{};

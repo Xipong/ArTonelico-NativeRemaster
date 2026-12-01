@@ -132,12 +132,22 @@ public:
         if (!usable(source)) return {};
         Compiler compiler(source);
         const bool half=recipe.layout==WaveRecipe::SurfaceLayout::half_scale;
+        const Actor *painted=nullptr;
+        model::SurfaceId surface{};
         for (const auto *generation:{&recipe.leading,&recipe.middle,&recipe.trailing}) {
             if (!generation->paint) continue;
-            const auto surface=compiler.paint(*generation->paint);
-            if (!surface) return {};
+            const auto &actor=*generation->paint;
+            // Every wave writes to the scene and only samples the paint. The
+            // retail author repeats the same atlas cel with neutral tint, so
+            // successive consumers can keep that image without painting again.
+            if (!painted || actor!=*painted) {
+                const auto next=compiler.paint(actor);
+                if (!next) return {};
+                painted=&actor;
+                surface=*next;
+            }
             for (const auto &wave:generation->waves) {
-                auto draw=detail::projected_wave(wave,half,source,*surface);
+                auto draw=detail::projected_wave(wave,half,source,surface);
                 if (!draw) return {};
                 if (draw->resident) compiler.group_.passes.emplace_back(std::move(*draw));
             }

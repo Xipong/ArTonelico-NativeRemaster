@@ -196,14 +196,13 @@ static void cpu_test() {
     assert(b.actor.material.blend==1 && b.actor.sx==1.f && b.actor.sy==0.5f);
     assert(plan->trailing.waves[0].actor.material.rgba[3]==40);
     auto group=recipe::Compiler::compile(*in,src);
-    assert(group && group->surfaces.size()==4 && group->passes.size()==10 && group->images.size()==1);
-    for (const auto &[start,n]: {std::pair{0u,1u},std::pair{4u,2u},std::pair{7u,3u}}) {
-        assert(std::get<model::Clear>(group->passes[start]).target==n);
-        const auto &p=std::get<model::HseDraw>(group->passes[start+1]);
-        assert(p.target==n && p.pose->duration==10 && p.transform.origin.y16==2144*16);
-        assert(p.material==model::Material{});
-        const auto w=expanded_surface(std::get<model::SurfaceDraw>(group->passes[start+2]));
-        assert(w.source==n && w.target==0 && w.sprites.size()==(n==2 ? 128 : 32));
+    assert(group && group->images.size()==1);
+    const auto &p=std::get<model::HseDraw>(group->passes[1]);
+    assert(p.pose->duration==10 && p.transform.origin.y16==2144*16);
+    assert(p.material==model::Material{});
+    for (const auto &[index,n]: {std::pair{2u,1u},std::pair{4u,2u},std::pair{5u,3u}}) {
+        const auto w=expanded_surface(std::get<model::SurfaceDraw>(group->passes[index]));
+        assert(w.source==p.target && w.target==0 && w.sprites.size()==(n==2 ? 128 : 32));
         assert((w.material==model::Material{{17/128.f,127/128.f,0,(n==1 ? 80 : n==2 ? 83 : 40)/128.f},
             n==2 ? Blend::source_over : Blend::additive}));
         assert(w.sprites[0].vertices[0].u16==8 && w.sprites[0].vertices[0].v16==8);
@@ -255,7 +254,7 @@ static void family_test() {
         assert(state->mode==mode && state->subtype==subtype);
         const auto plan=recipe::plan_wave(*state,true);
         const auto group=recipe::Compiler::compile(*state,src);
-        assert(plan && group && group->passes.size()==10);
+        assert(plan && group);
         assert(plan->leading.waves[0].axis==(vertical ? at1::effect_wave::Axis::vertical_bands : at1::effect_wave::Axis::horizontal_bands));
         const auto draw=expanded_surface(std::get<model::SurfaceDraw>(group->passes[2]));
         assert(draw.sprites.size()==(vertical ? 128u : 32u));
@@ -394,22 +393,28 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
             assert(ld32(owner+56)==(plan->reset_first_wave ? 0u : 7u));
             assert(ld64(owner+256)==((state->flags&~0xffULL)|static_cast<unsigned>(plan->publish_middle_alpha.value_or(0x17))));
             if (compiled->passes.empty()) { assert(!observed.group); continue; }
-            if (!observed.group || observed.group->passes.size()!=compiled->passes.size() || ld32(gen::queue)<=buffer)
-                std::fprintf(stderr,"recipe mismatch mode=%u subtype=%u flags=%x count=%d observed=%zu compiled=%zu cursor=%x\n",
-                    mode,subtype,flags,int(n),observed.group ? observed.group->passes.size() : 0,compiled->passes.size(),ld32(gen::queue));
-            assert(observed.group && observed.group->passes.size()==compiled->passes.size() && ld32(gen::queue)>buffer);
-            for (unsigned i=0;i<compiled->passes.size();++i) {
-                const auto &x=compiled->passes[i], &y=observed.group->passes[i];
-                assert(x.index()==y.index());
-                if (const auto *a=std::get_if<model::Clear>(&x)) {
-                    assert(a->target==std::get<model::Clear>(y).target);
-                } else if (const auto *p=std::get_if<model::HseDraw>(&x)) {
-                    const auto &q=std::get<model::HseDraw>(y);
-                    assert(p->target==q.target && p->pose->duration==q.pose->duration && p->material==q.material);
-                    assert(p->transform.origin.y16==q.transform.origin.y16 && p->transform.y_scale==q.transform.y_scale);
+            assert(observed.group && ld32(gen::queue)>buffer);
+            const auto &cleared=std::get<model::Clear>(compiled->passes[0]);
+            const auto &painted=std::get<model::HseDraw>(compiled->passes[1]);
+            assert(painted.target==cleared.target);
+            model::SurfaceId original_source{};
+            auto consumer=compiled->passes.begin()+2;
+            for (const auto &pass:observed.group->passes) {
+                if (const auto *clear=std::get_if<model::Clear>(&pass)) {
+                    original_source=clear->target;
+                    assert(clear->rgba==cleared.rgba && clear->rgba8_exact==cleared.rgba8_exact);
+                    assert(observed.group->surfaces[original_source].clip==compiled->surfaces[cleared.target].clip);
+                } else if (const auto *paint=std::get_if<model::HseDraw>(&pass)) {
+                    const auto &p=painted;
+                    const auto &q=*paint;
+                    assert(q.target==original_source && p.pose->duration==q.pose->duration && p.material==q.material);
+                    assert(p.pose->group==q.pose->group && p.pose->parts.size()==q.pose->parts.size());
+                    assert(p.transform.origin.y16==q.transform.origin.y16 && p.transform.y_scale==q.transform.y_scale);
                 } else {
-                    const auto a=expanded_surface(std::get<model::SurfaceDraw>(x)),b=expanded_surface(std::get<model::SurfaceDraw>(y));
-                    assert(a.source==b.source && a.material==b.material);
+                    assert(consumer!=compiled->passes.end());
+                    const auto a=expanded_surface(std::get<model::SurfaceDraw>(*consumer++));
+                    const auto b=expanded_surface(std::get<model::SurfaceDraw>(pass));
+                    assert(a.source==painted.target && b.source==original_source && a.material==b.material);
                     assert(a.scissor && b.scissor && a.scissor->top==b.scissor->top);
                     assert(a.wave->axis==b.wave->axis && a.wave->phase_degrees==b.wave->phase_degrees && a.wave->amplitude==b.wave->amplitude);
                     assert(a.sprites.size()==b.sprites.size());
@@ -425,6 +430,7 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
                     }
                 }
             }
+            assert(consumer==compiled->passes.end());
 #ifdef AT1_WAVE_FAMILY_WGPU
             at1_wave_family_wgpu_compare(*observed.group,*compiled,state->mode,state->subtype);
 #endif
