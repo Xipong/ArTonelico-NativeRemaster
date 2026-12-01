@@ -58,7 +58,7 @@ def native_runtime(tmp_path_factory):
                                  for symbol, name in SHADERS.items()))
     bounds = obj / 'boundaries.cpp'
     # gs.cpp below owns the source frame; do not also supply the renderer-only stub.
-    bounds.write_text('#define AT1_NATIVE_WGPU_WITH_GS\n' + snapshot[test_dir / 'native_wgpu_boundaries.cpp'].decode()
+    bounds.write_text('#define AT1_NATIVE_WGPU_WITH_GS\n#define AT1_NATIVE_WGPU_WITH_GIF\n' + snapshot[test_dir / 'native_wgpu_boundaries.cpp'].decode()
                       + '\nnamespace ps2 { unsigned video_options(){return 0;} namespace hitch { double thread_cpu_ms(){return 0;} } }\n')
     # The table builder is internal to gs.cpp. Run it, but don't start the
     # unrelated EE/GS scheduler or initialize the renderer twice through gs::init.
@@ -66,7 +66,7 @@ def native_runtime(tmp_path_factory):
     memory.write_text('#include "gs/gs.cpp"\nnamespace ps2::gs { void fixture_build_tables() { build_tables(); } }\n')
     engine = bound / RUNTIME / 'engine'
     runtime = bound / RUNTIME / 'runtime'
-    sources = [bound / inputs[0], bounds, shaders, memory,
+    sources = [bound / inputs[0], bounds, shaders, memory, runtime / 'src/gs/gif.cpp',
                *(bound / GPU / f'{name}.cpp' for name in ('hwdraw', 'hwstat', 'at1_hd_textures', 'authored_painter')),
                *(engine / f'{name}.cpp' for name in ('wgpu_scene', 'material_pipeline', 'texture_resource_manager',
                                                      'wgpu_effect', 'scene_renderer', 'hse_geometry', 'scene_motion', 'wgpu_scene_playback', 'motion_presenter'))]
@@ -218,3 +218,21 @@ def test_public_source_memory(native_runtime, tmp_path, scale, case):
     log = result.stdout + result.stderr
     assert result.returncode == 0, log
     assert 'on Vulkan' in log and f'PASS {case}' in log and 'Validation Error' not in log, log
+
+
+def test_retail_quad_source_material_pixels(native_runtime, wide_stage, tmp_path):
+    from ui.test_native_ui_texture_source import run_retail_source_fixture
+    packet = tmp_path / 'retail-quads.bin'
+    run_retail_source_fixture(wide_stage, tmp_path, packet)
+    runtime = tmp_path / 'runtime'
+    runtime.mkdir(mode=0o700)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
+    env.update(PS2_GPU_BACKEND='vulkan', PS2_GPU_FALLBACK='1', PS2_GPU_SUBMIT_THREAD='0',
+               PS2_TILE_THREAD='0', XDG_RUNTIME_DIR=str(runtime), XDG_CACHE_HOME=str(tmp_path / 'cache'))
+    for scale in (1, 2):
+        result = subprocess.run([native_runtime, 'native-source-quad', packet],
+                                env=env | {'PS2_SCALE': str(scale)}, capture_output=True, text=True, timeout=120)
+        log = result.stdout + result.stderr
+        assert result.returncode == 0, log
+        assert 'on Vulkan' in log and 'PASS native-source-quad' in log and 'Validation Error' not in log, log
+        print(log)

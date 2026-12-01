@@ -134,9 +134,12 @@ Tiled status удерживает материал и каждую UV/XYZ пар
 дескрипторов 2/3. Отсутствие image ID у такого выбора не отменяет материал;
 переключение банка или lifetime дисплея после отправки не меняет очередь.
 
-Quad-плечо type 3 с вращением или разной глубиной вершин ещё требует
-собственного переноса. Менеджер продолжает публиковать placements для него
-и остальных адресных потребителей.
+Quad-плечо type 3 `0x113E98/0x113F54` публикует выбранный материал на
+исходной записи TEX0 в `0x11404C`, пока живой регистр ещё содержит индекс
+дескриптора. `at1_texture_packets.hpp` переносит его в обычном owned trailer;
+обе треугольные части наследуют один материал, включая вращение, разную
+глубину и SurfaceId. Холодная проверка охватывает исходный код и статический
+GIF tag. Менеджер сохраняет placements для остальных адресных потребителей.
 
 `native_image_ingress.inc` содержит отдельный адаптер placement для авторов,
 которые ещё обращаются по адресу GS. Полная исходная загрузка сначала
@@ -193,7 +196,13 @@ descriptors продолжают считаться загруженными, с
   насыщение, draw/retire ordering и неизменяемость image/palette selectors.
 - `test_native_source_memory_runtime.py` сравнивает точные pixels при 1×/2×:
   color/indexed formats, palette revisions, relocation, partial uploads,
-  local copy, readback и checkpoint.
+  local copy, readback и checkpoint. Отдельный quad witness исполняет
+  реальный retail AOT author, затем его пакет и owned trailer проходят
+  production GIF/GS/GPU. Проверяются обе треугольные части, одинаковый TEX0
+  у разных image IDs и изменение image/palette после записи draw. Эталон
+  использует тот же исходный GIF с IMAGE transfer; внутренние pixels обеих
+  частей также проверяются независимо. Нативный путь не исполняет
+  packed upload/CLUT load.
 - `world-native-images` в `run_native_motion_prefix_wgpu.py` использует
   source image/palette IDs при заведомо других TEX0/CBP, меняет камеру,
   пересоздаёт ресурс и восстанавливает checkpoint. Проверяются RGBA,

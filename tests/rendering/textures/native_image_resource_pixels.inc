@@ -263,4 +263,126 @@ void materialization() {
         }
     }
 }
+
+struct RetailQuad {
+    U qwc{};
+    std::vector<std::uint8_t> wire;
+    at1::native_packets::Message message() const {
+        at1::native_packets::Message result;
+        need(at1::native_packets::decode(qwc,wire,result) && at1::native_packets::valid_message(result),
+             "retail quad transport framing changed");
+        need(result.textures.count==1,"retail quad material is missing");
+        return result;
+    }
+};
+struct QuadPoint {double x{},y{};};
+struct PlacedQuad {std::array<QuadPoint,4> points;U color{};};
+std::uint64_t place_quad(const RetailQuad &quad,U x,U y,PlacedQuad &placed) {
+    const auto packet=quad.message().packet;
+    U min_x=65535,min_y=65535;
+    for(U i=0;i<4;++i) {
+        U xy[2];std::memcpy(xy,packet.data()+64+32*i,8);
+        xy[0]&=65535;xy[1]&=65535;
+        min_x=std::min(min_x,xy[0]);min_y=std::min(min_y,xy[1]);
+        placed.points[i]={double(xy[0]),double(xy[1])};
+    }
+    const U ox=(min_x/16-x)*16,oy=(min_y/16-y)*16;
+    for(auto &p:placed.points){p.x-=ox;p.y-=oy;}
+    return ox|(std::uint64_t(oy)<<32);
+}
+void check_quad_halves(std::span<const U> actual,const PlacedQuad &quad) {
+    for(const auto triangle:{std::array{0u,1u,2u},std::array{1u,2u,3u}}) {
+        unsigned checked=0;
+        for(U y=0;y<32;++y)for(U x=0;x<64;++x) {
+            const QuadPoint center{16*x+8.,16*y+8.};
+            bool positive=true,negative=true;
+            for(U edge=0;edge<3;++edge) {
+                const auto a=quad.points[triangle[edge]],b=quad.points[triangle[(edge+1)%3]];
+                const auto dx=b.x-a.x,dy=b.y-a.y;
+                const auto cross=dx*(center.y-a.y)-dy*(center.x-a.x);
+                // A full-pixel margin excludes coverage/top-left tie rules;
+                // both complete images are compared separately below.
+                const auto margin=16.*std::sqrt(dx*dx+dy*dy);
+                positive &= cross>margin;negative &= cross< -margin;
+            }
+            if(positive || negative) {
+                equal(actual[y*64+x],quad.color,"one authored quad triangle lost its retained source material");
+                ++checked;
+            }
+        }
+        need(checked>0,"retail quad has no independently checked triangle interior");
+    }
+}
+void source_quads(const char *path) {
+    std::ifstream input(path,std::ios::binary);
+    U count{};input.read(reinterpret_cast<char*>(&count),sizeof count);
+    need(count==8,"expected indexed/direct, rotated/depth-varying authored quads");
+    std::vector<RetailQuad> quads(count);
+    for(auto &quad:quads) {
+        U header[2]{};input.read(reinterpret_cast<char*>(header),sizeof header);
+        need(header[0]==11 && header[1]>=176 && header[1]<4096,"invalid retail quad fixture extent");
+        quad.qwc=header[0];quad.wire.resize(header[1]);
+        input.read(reinterpret_cast<char*>(quad.wire.data()),quad.wire.size());
+        need(input.good(),"truncated retail quad fixture");
+    }
+    constexpr std::array inks{0x80672b19u,0x8017a63du,0x80ca53b8u,0x80319ac7u};
+    unsigned halves=0;
+    for(U group=0;group<4;++group) {
+        const auto first=quads[group*2].message(),other=quads[group*2+1].message();
+        const auto &a=first.textures.bindings[0].source,&b=other.textures.bindings[0].source;
+        need(a.tex0==b.tex0 && a.image!=b.image,"retail owners must share TEX0 and retain distinct resource identities");
+        const U format=U(a.tex0>>20)&63u;
+        const bool indexed=format==PSMT8;
+        std::vector<U> reference;
+        for(bool native:{false,true}) {
+            reset();ps2::gif::render_reset();ps2::gs::g_state={};
+            ps2::gs::write(6,0); // Clear any predecessor's owned binding.
+            ps2::gs::write(0x1a,1);ps2::gs::write(0x46,1);
+            ps2::gs::write(0x4c,target/page|(1ull<<16));ps2::gs::write(0x4e,1ull<<32);
+            ps2::gs::write(0x40,(63ull<<16)|(31ull<<48));ps2::gs::write(8,5);
+            const Work work;
+            const auto update=[&](const at1::hud_packets::TextureSource &source,U version) {
+                const auto send=[&](ps2::scene_source::ImageSource id,U psm,U w,U h,std::span<const U> values,U block) {
+                    const auto bytes=payload(values,psm);
+                    if(native) {
+                        // Manager IDs still keep compatibility placements. Put
+                        // these far from TEX0/CBP: only the authored IDs can
+                        // select them, and no packed upload may execute.
+                        publish_image({{id.object,id.part,id.bank},w,h,psm,
+                            id.part?palette_base:image_base,64,bytes});
+                    } else {
+                        State transfer{};transfer.bitbltbuf=(std::uint64_t(block)<<32)|(1ull<<48)|
+                            (std::uint64_t(psm)<<56);transfer.trxreg=w|(std::uint64_t(h)<<32);
+                        image_begin(transfer);image_data(bytes.data(),bytes.size());
+                    }
+                };
+                std::vector<U> samples(32*32,indexed?version+1:inks[version]);
+                send(source.image,format,32,32,samples,U(source.tex0)&0x3fffu);
+                if(indexed) {
+                    std::vector<U> colors(256,0x80e103f7u);colors[version+1]=inks[version];
+                    send(source.palette.image,PSMCT32,16,16,colors,U(source.tex0>>37)&0x3fffu);
+                }
+            };
+            std::array<PlacedQuad,3> placed;
+            for(U draw=0;draw<3;++draw) {
+                const auto &quad=quads[group*2+(draw==1)];
+                const auto message=quad.message();
+                update(message.textures.bindings[0].source,draw);
+                placed[draw].color=inks[draw];
+                ps2::gs::write(0x18,place_quad(quad,2+18*draw,2,placed[draw]));
+                if(native)ps2::gif::render_native(message);
+                else ps2::gif::render(3,message.packet.data(),message.qwc);
+            }
+            // Neither image nor CLUT mutation may change either triangle of
+            // any already recorded draw, including the owner's earlier version.
+            update(a,3);
+            if(native)work.native_draw_finished(indexed);else wait_idle();
+            const auto actual=pixels();
+            for(const auto &quad:placed){check_quad_halves(actual,quad);halves+=2;}
+            if(native)check(actual,reference,"source-owned quad pixels differ from the actual GIF IMAGE route");
+            else reference=actual;
+        }
+    }
+    std::printf("retail source quad pixels scale=%u triangles=%u original_packets=8 shared_tex0=1 retained_versions=1\n",g_scale,halves);
+}
 } // namespace native_image_pixels

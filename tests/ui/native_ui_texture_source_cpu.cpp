@@ -359,6 +359,39 @@ void quad_case(unsigned variant,bool rotated,unsigned selected_index=25) {
         check(!seal_quad(variant).materials.count,"quad code/tag mutation borrowed a cached source material");
     }
 }
+// Export the same retail-emitted packets and production transport metadata
+// to the real GIF/GS/GPU witness. No fixture reconstructs their four vertices.
+void export_quads(const char *path) {
+    std::ofstream output(path,std::ios::binary);
+    const std::uint32_t count=8;
+    output.write(reinterpret_cast<const char*>(&count),sizeof count);
+    for(bool indexed:{true,false})for(bool rotated:{false,true})for(unsigned owner:{25u,26u}) {
+        const auto initialize=[&] {
+            auto c=prepare(indexed?0:2,0,Writer::quad,0,owner);
+            auto value=tex0()&~((1ull<<55)|(31ull<<56)|(63ull<<20));
+            value|=std::uint64_t(indexed?0x13:0)<<20;
+            st64(descriptor+32,value);
+            for(unsigned lane=0;lane<4;++lane)st32(0xc265d0+4*lane,128);
+            if(rotated) {
+                st32(0xa7a78c,0x3f800000);st32(0xa7a780,std::bit_cast<unsigned>(.6f));
+                st32(0xa7a790,std::bit_cast<unsigned>(.8f));st32(0xa7a794,std::bit_cast<unsigned>(-1.25f));
+                st32(0xa7a79c,std::bit_cast<unsigned>(.75f));
+            }
+            return c;
+        };
+        auto c=initialize();execute(original_quad,c);const Result original(c);
+        c=initialize();execute(observed_quad,c);original.same(c);
+        const auto issued=seal_quad(0);
+        check(issued.materials.count==1,"exported quad lacks an authored material");
+        packets::Message message;message.qwc=11;message.packet=issued.bytes;message.textures=issued.materials;
+        packets::TrailerBuffer storage{};const auto trailer=packets::encode_metadata(message,storage);
+        const std::uint32_t header[]{message.qwc,std::uint32_t(message.packet.size()+trailer.size())};
+        output.write(reinterpret_cast<const char*>(header),sizeof header);
+        output.write(reinterpret_cast<const char*>(message.packet.data()),message.packet.size());
+        output.write(reinterpret_cast<const char*>(trailer.data()),trailer.size());
+    }
+    check(output.good(),"retail quad pixel input export failed");
+}
 void invalidation() {
     for(const auto writer:{Writer::sprite,Writer::stretched,Writer::mirrored,Writer::burst}) {
         const auto i=static_cast<unsigned>(writer),pc=at1_ui_texture_source::sources[i].first+4;
@@ -373,7 +406,7 @@ void invalidation() {
 }
 int main(int argc,char **argv) {
     try {
-        check(argc==2,"retail ELF path required");std::ifstream input(argv[1],std::ios::binary);
+        check(argc==2 || argc==3,"retail ELF path required");std::ifstream input(argv[1],std::ios::binary);
         input.seekg(0x113e98-0xff000);input.read(reinterpret_cast<char*>(source_code.data()),source_code.size());
         check(input.good(),"retail code read failed");
         input.seekg(0x10d1ec-0xff000);input.read(reinterpret_cast<char*>(display_code.data()),display_code.size());
@@ -390,6 +423,7 @@ int main(int argc,char **argv) {
         for(unsigned variant=0;variant<4;++variant)for(bool rotated:{false,true})quad_case(variant,rotated);
         for(unsigned selected_index:{2u,3u})for(bool rotated:{false,true})quad_case(2,rotated,selected_index);
         invalidation();
+        if(argc==3)export_quads(argv[2]);
         std::printf("NATIVE_UI_TEXTURE_SOURCE PASS retail_authors=1147e8,114ccc,113e98,11449c,11fdd0,115a28 variants=55 cpu_ram_packet=identical owned_palette=1 checks=%u\n",checks);
         return 0;
     } catch (const std::exception &error) {std::fprintf(stderr,"NATIVE_UI_TEXTURE_SOURCE FAIL %s\n",error.what());return 1;}

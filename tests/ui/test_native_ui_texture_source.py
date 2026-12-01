@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import instrument_widescreen_units as wide
 
 
-def test_retail_sprite_material_keeps_owned_image_and_palette(wide_stage, tmp_path):
+def run_retail_source_fixture(wide_stage, tmp_path, quad_output=None):
     elf = Path(os.environ['AT1_ELF'])
     wide.elf_binding(elf)
     files = wide.read_inputs(wide_stage)
@@ -67,8 +67,13 @@ def test_retail_sprite_material_keeps_owned_image_and_palette(wide_stage, tmp_pa
         str(source), str(ROOT / 'native/at1_widescreen.cpp'), '-o', str(binary),
     ], text=True, capture_output=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
-    result = subprocess.run([str(binary), str(elf)], text=True, capture_output=True, timeout=60,
+    result = subprocess.run([str(binary), str(elf), *([str(quad_output)] if quad_output else [])],
+                            text=True, capture_output=True, timeout=60,
                             env=os.environ | {'ASAN_OPTIONS': 'detect_leaks=0'})
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'NATIVE_UI_TEXTURE_SOURCE PASS' in result.stdout
     print(result.stdout.strip())
+
+
+def test_retail_sprite_material_keeps_owned_image_and_palette(wide_stage, tmp_path):
+    run_retail_source_fixture(wide_stage, tmp_path)

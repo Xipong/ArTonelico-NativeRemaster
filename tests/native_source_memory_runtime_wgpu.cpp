@@ -2,11 +2,13 @@
 // borrows the runtime device and ABI buffers; other cases use gpu.hpp.
 #include "gs/gpu/gpu.cpp"
 #include "gs/gpu/native_texture_cache.hpp"
+#include "gs/gif.hpp"
 #include "at1/effect_author.hpp"
 
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <stdexcept>
 #include <string_view>
 
@@ -2164,7 +2166,7 @@ void restore_state() {
 
 int main(int argc, char **argv) {
     try {
-        need(argc == 2, "expected a case name");
+        need(argc == 2 || argc == 3, "expected a case name and optional retail fixture");
         const std::string_view name(argv[1]);
         fixture_build_tables();
         need(init(Mode::primary), "headless GPU init failed");
@@ -2208,6 +2210,9 @@ int main(int argc, char **argv) {
         else if (name == "native-image-materialization") native_image_pixels::materialization();
         else if (name == "native-image-identity") native_image_identity_pixels();
         else if (name == "native-surface-material") native_surface_material_pixels();
+        else if (name == "native-source-quad") {
+            need(argc==3,"retail quad packet required");native_image_pixels::source_quads(argv[2]);
+        }
         else if (name == "exact-blend") exact_blend();
         else if (name == "exact-blend-clipped") exact_blend_clipped();
         else if (name == "exact-blend-depth") exact_blend_depth();
