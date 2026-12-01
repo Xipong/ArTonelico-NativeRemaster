@@ -138,7 +138,7 @@ screen_source::Draw draw_values(bool textured=true) {
     draw.vertices[0].rgba=draw.vertices[1].rgba=0x80808080;
     return draw;
 }
-screen_source::Draw observe(const Source &s) {
+screen_source::Draw observe(Source &s) {
     auto draw=draw_values(s.kind!=Kind::bar);
     auto &patch=at1_widescreen::session();
     if(s.kind==Kind::number)patch.hud_number_draw(s.cpu,draw);

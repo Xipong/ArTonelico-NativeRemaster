@@ -29,6 +29,7 @@ std::filesystem::path expected_font;
 Mode expected_mode = Mode::present;
 bool expected_proportional = true, serif = false;
 bool changed_profile = false;
+bool expected_campaign_names = false;
 
 void check(bool ok, const std::string &why) {
     if (!ok) throw std::runtime_error(why);
@@ -144,10 +145,12 @@ bool configure(const std::filesystem::path &package, std::span<const std::uint8_
 }
 namespace ps2::at1_name_text {
 bool configure(const std::filesystem::path &package, std::span<const std::uint8_t> elf,
-               at1_text::Mode mode, const at1_text::NativeFontConfig &font, std::string &error) {
+               at1_text::Mode mode, const at1_text::NativeFontConfig &font, std::string &error,
+               bool campaign) {
     ++name_calls; stages.push_back("names"); check_ui_profile(package, mode, font);
     check(ui_ready && ui_calls == 1, "names before accepted UI");
     check(elf.data() == actual_elf && elf.size() == supported_elf.size(), "names not using actual loaded ELF span");
+    check(campaign == expected_campaign_names, "campaign name selection changed");
     if (fail_name) { error = "fixture names: required name missing"; return false; }
     error.clear(); return true;
 }
@@ -172,11 +175,13 @@ int main(int argc, char **argv) {
             setting("PS2_AT1_TEXT_SOURCE", "relative/ignored");
             setting("PS2_AT1_UI_PACKAGE", "/fixture/перевод/basic-ui.at1ui");
             boot.clear(); opened = false;
-        } else if (name == "ui" || name == "ui-source-ignored" || name == "ui-observe" ||
+        } else if (name == "ui" || name == "ui-campaign" || name == "ui-source-ignored" || name == "ui-observe" ||
                    name == "ui-refusal" || name == "name-refusal" ||
                    name == "ui-core-refusal" || name == "ui-font-override") {
             use_ui = true;
             setting("PS2_AT1_UI_PACKAGE", "/fixture/перевод/basic-ui.at1ui");
+            expected_campaign_names = name == "ui-campaign";
+            setting("PS2_AT1_NATIVE_LABELS", expected_campaign_names ? "/fixture/перевод/menu.at1labels" : "");
             if (name == "ui-source-ignored") setting("PS2_AT1_TEXT_SOURCE", "relative/obsolete");
             if (name == "ui-observe") {
                 expected_mode = Mode::observe_only; serif = true; expected_proportional = false;
