@@ -12,11 +12,11 @@ Layer tinted(Layer layer,unsigned alpha) {
 }
 
 void coverage_motion() {
-    for (unsigned format:{PSMCT24,PSMCT32}) {
+    for (unsigned format:{PSMCT24,PSMCT32}) for (unsigned fail:{1u,2u,3u}) {
         initialize(format);
         Layer leaf;leaf.z=200;leaf.blend=Blend::over;
-        leaf.alpha_test=true;leaf.alpha_fail=1;leaf.reference=60;
-        leaf.image=at1_tim2_transfer::kNativeSourceBit|0x50434d3100ull;
+        leaf.alpha_test=true;leaf.alpha_fail=fail;leaf.reference=60;
+        leaf.image=at1_tim2_transfer::kNativeSourceBit|(0x50434d3100ull+fail);
         leaf.texels={0x202060a0u,0x402060a0u,0x202060a0u,0x402060a0u};
         Layer behind;behind.y=24;behind.h=20;behind.z=150;behind.color=0x806b2517u;
         auto foreground=recipe(leaf,format,0x3101),background_layer=recipe(behind,format,0x3102);
@@ -60,7 +60,8 @@ void coverage_motion() {
         submit(preparation);
 
         // Tint 128 lies strictly between the two recorded endpoints. Its
-        // texture has opacity [32,64], so only the right half owns depth.
+        // texture has opacity [32,64]. The failed half writes depth only for
+        // ZB_ONLY, color only for FB_ONLY, or RGB without alpha for RGB_ONLY.
         for (const auto phase:std::array<::at1::scene_motion::Sample,3>{{{127,191},{1,4},{3,4}}}) {
             const auto encoder=at1HalBeginEncoding(g_device,nullptr);
             const std::array encoders{encoder};
@@ -74,6 +75,6 @@ void coverage_motion() {
                    "cached interior opacity preserves core/fringe color and occlusion");
         }
     }
-    std::puts("PASS PC transition: CT24/CT32 all-pass/all-fail endpoints preserve mixed interior coverage and occlusion with no optional pipeline creation.");
+    std::puts("PASS PC transition: CT24/CT32 FB_ONLY/ZB_ONLY/RGB_ONLY endpoints and mixed interiors preserve RGBA and occlusion with no optional pipeline creation.");
 }
 } // namespace pc_transition_test

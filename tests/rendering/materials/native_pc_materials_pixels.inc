@@ -187,6 +187,10 @@ void oracle(const Pixels &actual,std::span<const Layer> layers,unsigned format,c
             const auto source=shade(layer,px,py);
             const bool pass=!layer.alpha_test || (source>>24)>=layer.reference;
             if(pass || layer.alpha_fail==1)expected=compose(expected,source,layer.blend,format);
+            else if(layer.alpha_fail==3) {
+                // RGB_ONLY changes color without modifying stored alpha or Z.
+                expected=(expected&0xff000000u)|(compose(expected,source,layer.blend,format)&0xffffffu);
+            }
             if(layer.zwrite && (pass || layer.alpha_fail==2))z=next;
         }
         const auto at=y*width+x;
@@ -300,12 +304,12 @@ void pixels() {
             run({layer},format,blend==Blend::add?"additive":blend==Blend::reverse?"reverse-subtractive":
                 blend==Blend::reverse_over?"reverse source-over":"difference");++cases;
         }
-        for(unsigned fail:{0u,1u,2u}) {
+        for(unsigned fail:{0u,1u,2u,3u}) {
             Layer leaf;leaf.z=200;leaf.blend=Blend::over;leaf.alpha_test=true;leaf.alpha_fail=fail;
             leaf.image=at1_tim2_transfer::kNativeSourceBit|(0x50434d1000ull+fail);
             leaf.texels={0x802060a0u,0x202060a0u,0x802060a0u,0x202060a0u};
             Layer behind;behind.y=24;behind.h=20;behind.z=150;behind.color=0x806b2517u;
-            run({leaf,behind},format,fail==0?"cutout":fail==1?"FB_ONLY core/fringe":"ZB_ONLY core/fringe");++cases;
+            run({leaf,behind},format,fail==0?"cutout":fail==1?"FB_ONLY core/fringe":fail==2?"ZB_ONLY core/fringe":"RGB_ONLY core/fringe");++cases;
         }
         // Port the zero-alpha depth hazard from the ordered-field experiment.
         // RGB source-over is a no-op, but passing alpha=0 still writes Z.
@@ -331,7 +335,7 @@ void pixels() {
     }
     model_pixels();
     std::cout<<"PC_ROUTE native_material_draws="<<pc_material_draws<<'\n';
-    std::cout<<"PASS PC materials: "<<cases<<" CT24/CT32 source-over/reverse, additive/subtractive/difference, cutout, FB_ONLY/ZB_ONLY, zero-alpha depth, crossing depth and bounded layer accumulation cases.\n";
+    std::cout<<"PASS PC materials: "<<cases<<" CT24/CT32 source-over/reverse, additive/subtractive/difference, cutout, FB_ONLY/ZB_ONLY/RGB_ONLY, zero-alpha depth, crossing depth and bounded layer accumulation cases.\n";
 }
 
 void overbright() {
