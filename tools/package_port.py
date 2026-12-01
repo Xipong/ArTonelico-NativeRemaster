@@ -1559,10 +1559,13 @@ def prepare(args):
         # absolute build workspace or network source checkout is needed to compile.
         payload.add('SOURCE-BUILD.md', ('# Standalone source build\n\nSee [Сборка из архива](docs/build/portable-package.md#сборка-из-архива).\n'
                                        + 'Patched sources: upstream/runtime.\n' +
-                                       'No game C++, ELF, ISO, libps2game.a, .at1ru/.at1ui/.at1labels, source catalog or workbook is included.\n'
+                                       'No game C++, ELF, ISO, libps2game.a, .at1ru/.at1ui/.at1labels, retail asset catalog or workbook is included.\n'
                                        'Import your own matching retail ISO or legacy AT1PAK01 offline with tools/build_component_data.py.\n'
                                        'Regenerate game code privately from the matching boot.elf. The runtime uses only imported component data.\n'
-                                       'RU authoring requires your own disc and a separately supplied translation kit; see localization/RU_OPENING.md.\n').encode())
+                                       'RU authoring requires your own disc and a separately supplied translation kit; see localization/RU_OPENING.md.\n'
+                                       '\n## Прямой HAL\n\n'
+                                       'For the Linux HAL test SDK, see the [portable validation instructions]'
+                                       '(docs/testing/portable-validation.md#постоянная-геометрия-и-контрольные-состояния).\n').encode())
         dependencies = {'compile_time_only': ['Clang/llvm-mingw', 'CMake', 'Ninja',
                                                'Python 3.10+', 'SDL2 2.32.10 devel', 'Rust 1.93+, libclang, direct wgpu-hal (Cargo.lock)'],
                         'original_game': 'matching boot.elf for code regeneration; import component data offline for runtime use',

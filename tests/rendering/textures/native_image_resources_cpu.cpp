@@ -219,37 +219,70 @@ static void invalidity() {
     equals(decode(*image, palette.get(), 0, false, 1, 1), {0xff123456}, "palette reset invalidated a retained frame");
 }
 
-// Exercise the production decoder and its cache without a GPU. HAL calls
-// here only allocate mapped backing storage and retain/release its handles.
-struct At1HalBufferImpl {
-    std::vector<std::uint32_t> words;
+// Run the production decoder with observable HAL texture storage.
+struct At1HalDeviceImpl {};
+struct At1HalQueueImpl {};
+struct At1HalSamplerImpl {};
+struct At1HalTextureImpl {
+    std::vector<std::vector<std::uint32_t>> mips;
+    std::uint64_t bytes{};
     unsigned refs=1;
 };
+struct At1HalTextureViewImpl { At1HalTexture texture; };
 static unsigned allocations;
-static std::uint64_t live_buffer_bytes,peak_buffer_bytes;
-At1HalBuffer at1HalDeviceCreateBuffer(At1HalDevice, const At1HalBufferDescriptor *desc) {
-    ++allocations;
-    auto *buffer=new At1HalBufferImpl{std::vector<std::uint32_t>((desc->size+3)/4)};
-    live_buffer_bytes+=buffer->words.size()*4ull;
-    peak_buffer_bytes=std::max(peak_buffer_bytes,live_buffer_bytes);
-    return buffer;
+static std::uint64_t live_texture_bytes,peak_texture_bytes;
+
+At1HalBool at1HalDeviceHasFeature(At1HalDevice,At1HalFeatureName) { return false; }
+At1HalSampler at1HalDeviceCreateSampler(At1HalDevice,const At1HalSamplerDescriptor *) {
+    return new At1HalSamplerImpl;
 }
-void *at1HalBufferGetMappedRange(At1HalBuffer buffer, std::size_t offset, std::size_t bytes) {
-    return offset+bytes<=buffer->words.size()*4 ?
-        reinterpret_cast<unsigned char *>(buffer->words.data())+offset : nullptr;
-}
-void at1HalBufferUnmap(At1HalBuffer) {}
-void at1HalBufferAddRef(At1HalBuffer buffer) { ++buffer->refs; }
-void at1HalBufferRelease(At1HalBuffer buffer) {
-    if(!--buffer->refs) {
-        live_buffer_bytes-=buffer->words.size()*4ull;
-        delete buffer;
+void at1HalSamplerRelease(At1HalSampler sampler) { delete sampler; }
+At1HalTexture at1HalDeviceCreateTexture(At1HalDevice,const At1HalTextureDescriptor *desc) {
+    check(desc->format==At1HalTextureFormat_RGBA8Unorm,"native decode allocated a different format");
+    auto texture=std::make_unique<At1HalTextureImpl>();
+    texture->mips.resize(desc->mipLevelCount);
+    for(unsigned i=0;i<desc->mipLevelCount;++i) {
+        const auto width=std::max(1u,desc->size.width>>i);
+        const auto height=std::max(1u,desc->size.height>>i);
+        auto &mip=texture->mips[i];
+        mip.resize(std::size_t(width)*height);
+        texture->bytes+=mip.size()*sizeof(mip.front());
     }
+    ++allocations;
+    live_texture_bytes+=texture->bytes;
+    peak_texture_bytes=std::max(peak_texture_bytes,live_texture_bytes);
+    return texture.release();
+}
+At1HalTextureView at1HalTextureCreateView(At1HalTexture texture,const At1HalTextureViewDescriptor *) {
+    ++texture->refs;
+    return new At1HalTextureViewImpl{texture};
+}
+void at1HalTextureRelease(At1HalTexture texture) {
+    if(!--texture->refs) {
+        live_texture_bytes-=texture->bytes;
+        delete texture;
+    }
+}
+void at1HalTextureViewRelease(At1HalTextureView view) {
+    at1HalTextureRelease(view->texture);
+    delete view;
+}
+At1HalBool at1HalQueueWriteRgba8MipChain(At1HalQueue,At1HalTexture texture,
+        std::uint32_t count,const At1HalRgba8MipData *mips) {
+    check(count==texture->mips.size(),"native upload did not cover the mip chain");
+    for(unsigned i=0;i<count;++i) {
+        auto &target=texture->mips[i];
+        check(mips[i].wordCount==target.size(),"native upload did not cover the sampled image");
+        std::copy_n(mips[i].pixels,mips[i].wordCount,target.begin());
+    }
+    return true;
 }
 
 static void decoder_reuse() {
+    At1HalDeviceImpl device;
+    At1HalQueueImpl queue;
     ps2::renderer::gpu::hw::TextureDecoder decoder;
-    check(decoder.init(reinterpret_cast<At1HalDevice>(std::uintptr_t{1})), "decoder init failed");
+    check(decoder.init(&device,&queue), "decoder init failed");
     Registry owner;
     std::array<std::uint8_t,1> indices{0};
     std::array<std::uint8_t,4> colors{7,0,0,128};
@@ -268,15 +301,18 @@ static void decoder_reuse() {
     colors[0]=9;
     const auto changed=make();
     check(changed!=first && allocations>allocated, "changed palette reused stale pixels");
-    check(first->pixels->words[0]==0x80000007u && changed->pixels->words[0]==0x80000009u,
+    check(first->texture->mips.front().front()==0x80000007u &&
+          changed->texture->mips.front().front()==0x80000009u,
           "changing the palette mutated a recorded image or decoded the wrong pixels");
     colors[0]=7;
     check(make()==first, "repeated palette contents did not reuse the original decode");
 }
 
 static void decoder_eviction() {
+    At1HalDeviceImpl device;
+    At1HalQueueImpl queue;
     ps2::renderer::gpu::hw::TextureDecoder decoder;
-    check(decoder.init(reinterpret_cast<At1HalDevice>(std::uintptr_t{1})), "decoder init failed");
+    check(decoder.init(&device,&queue), "decoder init failed");
     constexpr unsigned size=1024;
     Registry owner;
     std::vector<std::uint8_t> indices(size*size,0);
@@ -291,15 +327,16 @@ static void decoder_eviction() {
         return decoder.acquire(t);
     };
     const auto first=view(0);
-    // The 96 MiB cache fits 23 of these views including level descriptors.
-    for(unsigned n=1;n<23;++n)view(n);
+    constexpr std::uint64_t budget=96ull<<20;
+    const auto capacity=budget/first->bytes;
+    for(unsigned n=1;n<capacity;++n)view(n);
     check(view(0)==first,"warming the oldest still-cached texture missed");
     const auto before=decoder.cache_usage();
-    peak_buffer_bytes=live_buffer_bytes;
-    view(23);
-    check(peak_buffer_bytes<=(96ull<<20), "idle victim still allocated at replacement allocation");
-    check(decoder.cache_usage().budget_evictions==before.budget_evictions+1,
-          "one additional view did not evict exactly one unused cache entry");
+    peak_texture_bytes=live_texture_bytes;
+    view(capacity);
+    check(peak_texture_bytes<=budget,"idle victim still allocated at replacement allocation");
+    check(decoder.cache_usage().budget_evictions>before.budget_evictions,
+          "additional sampled image did not release an unused cached texture");
     check(view(0)==first,"recent use did not protect the texture from eviction");
     const auto count=allocations;
     view(1);

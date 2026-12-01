@@ -2397,7 +2397,7 @@ void scene_fork_liveness_fixture() {
         seed.ctx[0].zbuf=0x80u;seed.ctx[0].test=0x30000u;
         emit(seed,{0,0,width,height},old_color,old_z,0);
         const auto held=select(21);
-        scene_prepare(nullptr);
+        scene_prepare({});
         const auto initial=at1HalBeginEncoding(g_device,nullptr);
         encode(initial);finish(initial);
         scene_extent(width,height,width,height);
@@ -2444,7 +2444,7 @@ void scene_fork_liveness_fixture() {
         const auto current=scene_read_surface(fixture_color);
         need(bool(current) && (selected.color==held.color)==(mode==Case::depth && !capture),
              "a depth-only source detaches color only for a disjoint motion endpoint");
-        scene_prepare(nullptr);
+        scene_prepare({});
         const auto encoder=at1HalBeginEncoding(g_device,nullptr);
         const auto output=gpu::make_buffer(5*plane*4,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
         const auto copy=[&](At1HalTexture texture,unsigned slot,bool depth=false) {

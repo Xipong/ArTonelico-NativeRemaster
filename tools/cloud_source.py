@@ -41,10 +41,24 @@ PAYLOAD_SUFFIXES = {
     '.7z', '.bin', '.ps2', '.mcr', '.exe', '.dll', '.so', '.a', '.o', '.pdb',
     '.jsonl', '.ndjson', '.log', '.pem', '.key',
 }
+CAPTION_FONT = 'localization/ru-opening/typeface/DaysOne-Regular.ttf'
+# Keep the author's caption inputs without checking out the adjacent
+# generated translation packs or any future, unreviewed locale payloads.
+SOURCE_CHECKOUT = ('\n'.join((
+    '/*',
+    '!/game-data/',
+    '!/localization/ru-opening/*',
+    '/localization/ru-opening/menu-labels.json',
+    '/localization/ru-opening/typeface/',
+    '!/localization/ru-opening/typeface/*',
+    f'/{CAPTION_FONT}',
+    '/localization/ru-opening/typeface/OFL.txt',
+)) + '\n').encode()
 # These are the only intended non-text assets, independently bound by SOURCE.
 ART_ASSETS = {
     'assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf',
     'assets/fonts/ptserifcaption/PT_Serif-Caption-Web-Regular.ttf',
+    CAPTION_FONT,
     *(f'assets/cursors/at1-crystal-{size}.rgba' for size in (32, 48, 64)),
 }
 
@@ -107,7 +121,7 @@ def make_source(revision: str, destination: Path) -> dict:
         git('clone', '--quiet', '--shared', '--no-checkout', '--', ROOT, checkout)
         git('config', '--local', 'core.autocrlf', 'false', cwd=checkout)
         subprocess.run(['git', '-C', checkout, 'sparse-checkout', 'set', '--no-cone', '--stdin'],
-                       input=b'/*\n!/game-data/\n!/localization/ru-opening/\n', check=True)
+                       input=SOURCE_CHECKOUT, check=True)
         git('checkout', '--quiet', '--detach', revision, cwd=checkout)
         stage_maintainer_paths(checkout)
         # Keep the candidate off the final path until BOTH validations pass.

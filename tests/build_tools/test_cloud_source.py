@@ -51,4 +51,31 @@ def test_contributor_guard_accepts_synthetic_config_and_platform_example(tmp_pat
     with zipfile.ZipFile(archive, 'w') as bundle:
         bundle.writestr('config/resource-pack.example.at1pack', 'AT1PACK1\n')
         bundle.writestr('docs/examples.md', 'Conventional Deck example: /home/deck/Games\n')
+        bundle.writestr(cloud.CAPTION_FONT, b'\0synthetic font bytes')
     cloud.check_members(archive)
+
+
+def test_contributor_checkout_keeps_only_caption_inputs(tmp_path):
+    subprocess.run(['git', 'init', '-q', tmp_path], check=True)
+    source = (
+        'localization/ru-opening/menu-labels.json',
+        cloud.CAPTION_FONT,
+        'localization/ru-opening/typeface/OFL.txt',
+    )
+    excluded = (
+        'game-data/game.elf',
+        'localization/ru-opening/opening.at1ru',
+        'localization/ru-opening/nemo.at1pack',
+        'localization/ru-opening/typeface/unreviewed.ttf',
+    )
+    for name in (*source, *excluded):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('fixture\n')
+    subprocess.run(['git', '-C', tmp_path, 'add', '.'], check=True)
+    subprocess.run(['git', '-C', tmp_path, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                    'commit', '-qm', 'Fixture'], check=True)
+    subprocess.run(['git', '-C', tmp_path, 'sparse-checkout', 'set', '--no-cone', '--stdin'],
+                   input=cloud.SOURCE_CHECKOUT, check=True)
+    assert all((tmp_path / name).is_file() for name in source)
+    assert not any((tmp_path / name).exists() for name in excluded)

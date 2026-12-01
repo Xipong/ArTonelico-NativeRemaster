@@ -680,7 +680,7 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
             if mode == 'save_backgrounds':
                 name = 'native/at1_save_phase_art.hpp'
                 result['module_sources'] = {name: module.digest(ROOT / name)}
-            if mode in ('battle_pointer', 'menu_keyboard', 'save_backgrounds'):
+            if mode in ('battle_pointer', 'menu_keyboard', 'save_backgrounds', 'screen'):
                 (target / dict(module.NATIVE_TRANSFORMS)[mode]).write_text(json.dumps(result))
             return result
         monkeypatch.setattr(module, 'apply_api_transform', api)

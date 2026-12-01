@@ -159,7 +159,7 @@ void run_paired_depth(const char *output,bool paired,bool saturated) {
     for (auto &vertex:sprite) vertex.z=replacement_z;
     queue_state(overwrite,sprite,5);
 
-    hw::scene_prepare(nullptr);
+    hw::scene_prepare({});
     ps2::tail_trace::source_frame=1;
     const auto enc=at1HalBeginEncoding(g_device,nullptr);
     constexpr std::size_t bytes=w*h*sizeof(unsigned);

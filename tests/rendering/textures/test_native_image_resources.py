@@ -14,7 +14,7 @@ def native_images(tmp_path_factory):
     binary = tmp_path_factory.mktemp("native-images") / "native-images"
     command = [*shlex.split(os.environ.get("CXX", "c++")), "-std=c++20", "-O2",
                "-Wall", "-Wextra", "-Werror", "-I" + str(ROOT / "upstream/runtime/runtime/src/render/gpu"),
-               "-I" + str(ROOT / "native/hal/include"),
+               "-I" + str(ROOT / "native"), "-I" + str(ROOT / "native/hal/include"),
                str(Path(__file__).with_name("native_image_resources_cpu.cpp")), "-o", str(binary)]
     if os.environ.get("AT1_UI_SANITIZE") == "1":
         command += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-no-pie"]

@@ -587,7 +587,10 @@ class ExportTests(unittest.TestCase):
             self.assertFalse(any('/shadercache/' in n or n.startswith('private/') for n in names))
             self.assertEqual({n for n in names if n.startswith('localization/')},
                              {'localization/RU_OPENING.md', 'localization/README.md', port.PC_SETTINGS_TEXT_SAMPLE,
-                              *port.CAMPAIGN_TARGETS, 'localization/ru-campaign/README.md'})
+                              *port.CAMPAIGN_TARGETS, 'localization/ru-campaign/README.md',
+                              'localization/ru-opening/menu-labels.json',
+                              'localization/ru-opening/typeface/DaysOne-Regular.ttf',
+                              'localization/ru-opening/typeface/OFL.txt'})
 
     def test_archive_path_traversal_refused(self):
         with zipfile.ZipFile(self.destination, 'w') as archive:
