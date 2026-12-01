@@ -90,7 +90,7 @@ impl Surface {
         let mut state = self.state.lock();
         if state.texture.as_ref().is_some_and(|current| Arc::ptr_eq(current, texture)) {
             discard_acquired(&*self.raw, &mut state);
-            // HAL 29 Vulkan cannot return an abandoned image to its swapchain.
+            // Vulkan HAL cannot return an abandoned image to its swapchain.
             state.needs_reconfigure = self.backend == wgt::Backend::Vulkan;
         }
     }
@@ -605,10 +605,16 @@ pub unsafe extern "C" fn at1HalSurfaceGetCapabilities(
     let out = &mut *out;
     let formats = caps
         .formats
-        .into_iter()
-        .map(convert::format_to_c)
+        .iter()
+        // The game's surface contract is SDR. Do not advertise a format that
+        // can only be presented in a color space the C boundary cannot select.
+        .filter(|entry| entry.color_spaces.contains(wgt::SurfaceColorSpaces::SRGB))
+        .map(|entry| convert::format_to_c(entry.format))
         .collect::<Vec<_>>()
         .into_boxed_slice();
+    if formats.is_empty() {
+        return At1HalStatus_Error;
+    }
     out.formatCount = formats.len();
     out.formats = Box::into_raw(formats) as *mut u32;
     let modes = caps
@@ -680,6 +686,12 @@ pub unsafe extern "C" fn at1HalSurfaceConfigure(
         device.report_error(At1HalErrorType_Validation, "surface not supported");
         return;
     };
+    if !caps.formats.iter().any(|entry| {
+        entry.format == format && entry.color_spaces.contains(wgt::SurfaceColorSpaces::SRGB)
+    }) {
+        device.report_error(At1HalErrorType_Validation, "surface format does not support sRGB presentation");
+        return;
+    }
     let mut alpha = alpha_mode(c.alphaMode);
     if alpha == wgt::CompositeAlphaMode::Auto {
         alpha = caps
@@ -696,6 +708,7 @@ pub unsafe extern "C" fn at1HalSurfaceConfigure(
         present_mode: present_mode(c.presentMode),
         composite_alpha_mode: alpha,
         format,
+        color_space: wgt::SurfaceColorSpace::Srgb,
         extent: wgt::Extent3d {
             width: c.width,
             height: c.height,

@@ -1001,7 +1001,7 @@ pub unsafe extern "C" fn at1HalComputePassDispatchWorkgroups(
         *applied_groups |= bindings_changed;
     }
     *dirty_groups = 0;
-    encoder.raw.as_mut().unwrap().dispatch([x, y, z]);
+    encoder.raw.as_mut().unwrap().dispatch_workgroups([x, y, z]);
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1HalComputePassEnd(pass: At1HalComputePass) {

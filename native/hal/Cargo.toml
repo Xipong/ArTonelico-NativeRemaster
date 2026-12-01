@@ -11,9 +11,9 @@ name = "at1_wgpu_hal"
 crate-type = ["staticlib", "cdylib"]
 
 [dependencies]
-wgpu-hal = { version = "=29.0.3", features = ["vulkan", "dx12", "metal"] }
-wgpu-types = { version = "=29.0.3", features = ["counters"] }
-naga = { version = "=29.0.3", features = ["wgsl-in"] }
+wgpu-hal = { version = "=30.0.2", features = ["vulkan", "dx12", "metal"] }
+wgpu-types = { version = "=30.0.2", features = ["counters"] }
+naga = { version = "=30.0.2", features = ["wgsl-in"] }
 raw-window-handle = "0.6"
 parking_lot = "0.12"
 log = "0.4"

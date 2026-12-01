@@ -281,6 +281,9 @@ pub unsafe extern "C" fn at1HalCompileTrustedShader(
     let checks = wgt::ShaderRuntimeChecks {
         bounds_checks: checks & ffi::At1HalShaderRuntimeChecks_BoundsChecks != 0,
         force_loop_bounding: checks & ffi::At1HalShaderRuntimeChecks_ForceLoopBounding != 0,
+        // Integer division guards were unconditional in Naga 29. Preserve
+        // that behavior for trusted shaders as well as checked modules.
+        int_div_checks: true,
         ray_query_initialization_tracking: checks
             & ffi::At1HalShaderRuntimeChecks_RayQueryInitializationTracking
             != 0,
@@ -1080,7 +1083,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
             let buffers: Vec<_> = source_buffers
                 .iter()
                 .zip(&attributes)
-                .map(|(buffer, attributes)| hal::VertexBufferLayout {
+                .map(|(buffer, attributes)| (!attributes.is_empty()).then_some(hal::VertexBufferLayout {
                     array_stride: buffer.arrayStride,
                     step_mode: if buffer.stepMode == ffi::At1HalVertexStepMode_Instance {
                         wgt::VertexStepMode::Instance
@@ -1088,7 +1091,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                         wgt::VertexStepMode::Vertex
                     },
                     attributes,
-                })
+                }))
                 .collect();
             let targets = if let Some((descriptor, _, _)) = fragment {
                 slice(descriptor.targets, descriptor.targetCount)
