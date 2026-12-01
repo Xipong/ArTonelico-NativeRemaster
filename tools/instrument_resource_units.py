@@ -244,6 +244,38 @@ def instrument_field_pickup(data):
         FIELD_PICKUP_LABEL.encode(), (FIELD_PICKUP_LABEL + FIELD_PICKUP_CALL).encode(), 1)
 
 
+OCARINA_EVENT_LABEL = 'L_001970B8:\n'
+
+
+def validate_ocarina_craft_event(files, image):
+    # Immediate handoff (974): stock recipe 110/membership checks. Rest row
+    # 59 already rechecks inventory after 973 and excludes completed 974.
+    words = {
+        0x1970b8: 0x27bdffc0, 0x1974ec: 0x24040005,
+        0x3151f4: 0x0c065d38, 0x31523c: 0x0c0c6ae8,
+        0x74c9e8: 0x7fffff02,
+        0x74c9ec: 975, 0x74c9f0: 0x7fffff0f, 0x74c9f4: 2,
+        0x74c9f8: 0x7fffff2a, 0x74c9fc: 110,
+        0x3274a8: 0x860e0012, 0x327630: 0x0c062b13,
+        0x2ed1f8: 0x85c60002,
+    }
+    source = files[EVENT_VM_OWNER].decode()
+    rest_row = bytes.fromhex('0200ffffcf030a000000cd03ce03ffffb9036e00ffff')
+    if (any(image.u32(pc) != word for pc, word in words.items())
+            or image.read(0x735ec2, len(rest_row)) != rest_row
+            or source.count(OCARINA_EVENT_LABEL) != 1
+            or source.count('case 432u: goto L_001970B8;') != 1
+            or sha(block(source, 0x1970b8, 0x1971bc).encode())
+            != '47a077c86247bc4e4d445ac4b5f03cb0e5b70eb616c26fc95a0996705cbc27c6'):
+        raise ValueError('retail Ocarina craft/rest event ownership drift')
+
+
+def instrument_ocarina_craft_event(source):
+    hook = '    if (ps2::at1_field_progression::defer_ocarina_craft_event(c)) return;\n'
+    return '#include "at1_field_progression.hpp"\n' + source.replace(
+        OCARINA_EVENT_LABEL, OCARINA_EVENT_LABEL + hook, 1)
+
+
 def validate(files, elf):
     if profiles.load_profile()!=PROFILE:
         raise ValueError('resource profile changed; reload instrumenter')
@@ -258,6 +290,7 @@ def validate(files, elf):
         raise ValueError('already resource-instrumented')
     validate_item_effects(files, image)
     validate_event_vm(files, image)
+    validate_ocarina_craft_event(files, image)
     field_pickup = field_pickup_owner(files, image)
     event_source = files['unit_0025.cpp'].decode()
     for lo, hi, digest in (
@@ -466,7 +499,8 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
         label = f'L_{pc:08X}:\n'
         event_source = event_source.replace(label, label + '    ' + transfer + '\n', 1)
     transformed[event_owner] = ('#include "at1_event_script.hpp"\n' + event_source).encode()
-    transformed[EVENT_VM_OWNER] = instrument_event_vm(transformed[EVENT_VM_OWNER].decode()).encode()
+    transformed[EVENT_VM_OWNER] = instrument_ocarina_craft_event(
+        instrument_event_vm(transformed[EVENT_VM_OWNER].decode())).encode()
     for owner in model_resource.SPANS:
         transformed[owner]=model_resource.instrument(transformed[owner].decode(),owner).encode()
     for name in ITEM_EFFECT_HOOKS:
@@ -483,6 +517,7 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
                '001DB6E8':'dormant bounded HSE wrapper scope, no live presentation',
                f"{LOADER['loader_start']:08X}":'handled pre-prologue or unchanged original fallthrough',
                f"{LOADER['continuation']:08X}":'actual guest allocator completion -> original epilogue '+f"{LOADER['epilogue']:08X}",
+               '001970B8':'defer the immediate Ocarina craft handoff until the original request',
                '001BE81C':'defer the memorial stone action until its original field event completes',
                '00195D4C':'named PC event file size for the original campaign allocator',
                '00195DA0':'load named PC event and publish native dialogue, choices and command streams',

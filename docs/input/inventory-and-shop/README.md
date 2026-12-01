@@ -63,3 +63,17 @@ In the pinned Japanese game, map `0x291` can offer actor 397's single Soleil Sto
 The [field action admission](../../../native/at1_field_progression.hpp) leaves the actor and original spatial conversation trigger in place. It rejects early actions on this exact actor/payload after the flashback (Event 390), before entering the original action frame. Once the original conversation ran, the original pickup and craft code take over. Neither path writes event flags or inventory from the host. This does not repair saves that already spent the stone.
 
 The [source-bound CPU test](../../../tests/test_field_progression.py) uses the real pickup entry for both stock and candidate. It checks admission and repeated deferral, not the complete in-game route.
+
+## Misha: early Ocarina craft
+
+The trading-card recipe can legitimately craft the Sea Breeze Ocarina before the
+level 9 request. Stock craft event 974 checks recipe 110 and Misha's presence,
+but not completion of her conversation (Event 973). The port only filters that
+premature scene at `1970B8`; the original grant at `31523C` still runs. When
+Misha has asked for it, the original rest refresh (`3274A0`) checks for the item
+and marks rest row 59 pending. Its authored late handoff (Event 975) already
+excludes Event 974, so an early item can be handed over without recrafting.
+
+The [source-bound CPU test](../../../tests/test_field_progression.py) runs the
+stock and patched admission handlers and the original rest row evaluator and
+selector. It does not execute the full craft UI, inn scene, or save/reload.
