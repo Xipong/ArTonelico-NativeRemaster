@@ -1,6 +1,6 @@
 # Windows runtime CI
 
-Workflow [windows-runtime.yml](../../.github/workflows/windows-runtime.yml)
+Workflow `.github/workflows/windows-runtime.yml` из Git checkout
 запускается вручную как **Private Windows runtime artifact**. Он принимает
 точный 40-символьный commit SHA; ветки и плавающие теги не принимаются.
 Job разрешён только в приватном репозитории и имеет `contents: read`.

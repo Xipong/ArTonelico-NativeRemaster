@@ -60,7 +60,7 @@ Source adapters передают типизированные World/Screen draws
 содержат инструменты, проверки и канонические профили.
 
 Полный Git checkout включает небольшие игровые и локализационные ресурсы
-из [перечня game-data](game-data/README.md). Полного набора компонентов,
+из перечня `game-data/README.md` в Git checkout. Полного набора компонентов,
 внешнего HD-пака и пользовательских сохранений в Git нет. Для передачи
 исходников без игры используйте [contributor SOURCE](docs/build/portable-package.md#contributor-source-без-игры):
 он исключает retail ELF, generated game C++ и готовые игровые/переводные паки.
