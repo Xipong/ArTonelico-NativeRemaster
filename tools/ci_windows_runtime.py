@@ -181,7 +181,11 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     timings['translator']=round(time.perf_counter()-started,3)
     started=time.perf_counter()
     entries=work/'entries.txt';entries.write_text(''.join(f'{v:x}\n' for v in bootstrap_entries(elf).values()))
-    current=work/'raw';run(translator_build/'eerecomp.exe',elf,'--entries',entries,*retail_aot_args(digest(elf)),'--out',current)
+    current=work/'raw'
+    cache['translation']=helpers.translate_raw(
+        translator_build/'eerecomp.exe',elf,entries,retail_aot_args(digest(elf)),current,
+        lambda command: run(*command),
+        cache=workspace.root/'raw-translation' if cache.get('enabled',True) else None)
     def bound(stage):
         nonlocal current
         script=src/f'tools/instrument_{stage}_units.py';binding=work/f'{stage}.json';nxt=work/('generated-'+stage)

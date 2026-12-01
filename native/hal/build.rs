@@ -2,7 +2,11 @@ fn main() {
     let root = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let header = root.join("include/at1/hal.h");
     println!("cargo:rerun-if-changed={}", header.display());
+    for name in ["LIBCLANG_PATH", "CLANG_PATH", "LLVM_CONFIG_PATH"] {
+        println!("cargo:rerun-if-env-changed={name}");
+    }
     bindgen::Builder::default()
+        .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
         .header(header.to_string_lossy())
         .allowlist_type("At1Hal.*")
         .allowlist_var("(At1Hal|AT1_HAL_).*")

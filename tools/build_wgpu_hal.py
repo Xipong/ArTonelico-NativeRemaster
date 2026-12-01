@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 import hashlib
+from importlib.util import module_from_spec, spec_from_file_location
 import json
 import os
 from pathlib import Path
@@ -23,11 +24,10 @@ ROOT = Path(__file__).resolve().parents[1]
 WINDOWS_TARGET = 'x86_64-pc-windows-gnu'
 
 
-def checkout_cache_dir(cache_root, project=ROOT):
-    # Cargo can reuse a path crate's build script across checkouts with the same
-    # crate identity, even when the older source has different bindings.
-    identity = hashlib.sha256(os.fsencode(Path(project).resolve())).hexdigest()[:16]
-    return Path(cache_root) / identity
+def shared_cache_dir(cache_root):
+    # A stable staged crate (below), rather than a separate dependency graph
+    # for each temporary checkout. Version the layout away from old caches.
+    return Path(cache_root) / 'shared-v1'
 
 
 def source_binding(project=ROOT):
@@ -75,12 +75,24 @@ def build(*, project=ROOT, target=None, target_dir=None, sdk=None, linker=None,
 
 def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool):
     project = Path(project).resolve()
-    manifest = project / 'native/hal/Cargo.toml'
-    lock = manifest.with_name('Cargo.lock')
-    if not lock.is_file():
-        raise RuntimeError('direct HAL requires its checked-in Cargo.lock')
     inputs = source_binding(project)
+    if 'native/hal/Cargo.lock' not in inputs:
+        raise RuntimeError('direct HAL requires its checked-in Cargo.lock')
     target_dir = Path(target_dir or project / 'build/hal-target').resolve()
+    # Cargo's path-crate fingerprint and bindgen's absolute header dependency
+    # must refer to the same location across agent checkouts. Preserve mtimes
+    # only for byte-identical inputs, remove deleted files, and verify both
+    # sides. The target-directory lock covers staging as well as compilation.
+    spec = spec_from_file_location('_at1_hal_workspace', Path(__file__).with_name('build_workspace.py'))
+    workspace = module_from_spec(spec)
+    spec.loader.exec_module(workspace)
+    staged = target_dir / 'crate-source'
+    workspace.sync_tree(project / 'native/hal', staged / 'native/hal',
+                        names=(name.removeprefix('native/hal/') for name in inputs))
+    if source_binding(staged) != inputs or source_binding(project) != inputs:
+        raise RuntimeError('HAL sources changed during staging')
+    manifest = staged / 'native/hal/Cargo.toml'
+    lock = manifest.with_name('Cargo.lock')
     cargo = str(cargo or os.environ.get('CARGO', 'cargo'))
     env = os.environ.copy()
     if linker:
@@ -127,19 +139,24 @@ def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool):
     if jobs:
         command += ['--jobs', str(jobs)]
     subprocess.run(command, env=env, check=True, stdout=sys.stderr)
-    if source_binding(project) != inputs:
+    if source_binding(project) != inputs or source_binding(staged) != inputs:
         raise RuntimeError('HAL sources changed during compilation; rebuild the current source')
     directory = target_dir / target / 'release' if target else target_dir / 'release'
     library = directory / ('at1_wgpu_hal.lib' if target and 'msvc' in target
                            else 'libat1_wgpu_hal.a')
     if not library.is_file():
         raise RuntimeError('Cargo did not produce the direct HAL static library: ' + str(library))
-    library_sha = hashlib.sha256(library.read_bytes()).hexdigest()
+    with library.open('rb') as stream:
+        library_sha = hashlib.file_digest(stream, 'sha256').hexdigest()
     # Different source checkouts may share the Cargo object cache. Preserve the
     # exact completed archive until the C++ link and receipt publication finish.
     artifact = target_dir / 'artifacts' / library_sha / library.name
     artifact.parent.mkdir(parents=True, exist_ok=True)
-    if not artifact.exists():
+    if artifact.exists():
+        with artifact.open('rb') as stream:
+            if hashlib.file_digest(stream, 'sha256').hexdigest() != library_sha:
+                raise RuntimeError('damaged immutable HAL archive: ' + str(artifact))
+    else:
         with tempfile.NamedTemporaryFile(dir=artifact.parent, delete=False) as stream:
             temporary = Path(stream.name)
             with library.open('rb') as source:
@@ -149,7 +166,7 @@ def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool):
     if sdk is not None:
         sdk = Path(sdk).resolve()
         sdk.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(project / 'native/hal/include', sdk / 'include',
+        shutil.copytree(staged / 'native/hal/include', sdk / 'include',
                         dirs_exist_ok=True)
         (sdk / 'lib').mkdir(exist_ok=True)
         for name in (library.name, 'at1_wgpu_hal.dll', 'libat1_wgpu_hal.dll.a',

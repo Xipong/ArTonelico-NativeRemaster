@@ -744,6 +744,9 @@ def test_persistent_workspace_survives_agent_cleanup_and_retains_objects(game_ca
     second = json.loads((second_destination / 'build-receipt.json').read_text())
     assert second['build_workspace']['path'] == str(workspace)
     assert second['build_workspace']['reused'] is True
+    assert first['translation_cache']['mode'] == 'miss'
+    assert second['translation_cache']['mode'] == 'hit'
+    assert events.count('translate') == 1
     assert second['build_workspace']['synced']['runtime']['copied'] == 0
     assert second['build_workspace']['synced']['generated']['copied'] == 0
     assert generated.stat().st_mtime_ns == old_mtime
@@ -770,6 +773,9 @@ def test_persistent_workspace_stages_current_inputs_and_separates_compilers(game
         (game_cache['old'] / 'registry.cpp').unlink()
     else:
         game_cache['compiler'].write_bytes(b'new compiler version at the same path')
+    if change in ('generated', 'removed_generated'):
+        # The real translator cannot emit different bytes for the same inputs.
+        Path(argv[argv.index('--translator') + 1]).write_bytes(b'changed translator identity')
     next_destination = advance_fake_windows_run(argv, tmp_path / 'next', monkeypatch)
     assert module.main() == 0
     current = json.loads((next_destination / 'build-receipt.json').read_text())

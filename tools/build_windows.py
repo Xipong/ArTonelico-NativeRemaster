@@ -1388,7 +1388,7 @@ def main() -> int:
     hal_spec = importlib.util.spec_from_file_location('_at1_hal_build', hal_script)
     hal = importlib.util.module_from_spec(hal_spec)
     hal_spec.loader.exec_module(hal)
-    hal_cache = hal.checkout_cache_dir(sdk / 'at1-hal-target', project)
+    hal_cache = hal.shared_cache_dir(sdk / 'at1-hal-target')
     wgpu_library = hal.build(project=project, target=hal.WINDOWS_TARGET,
                              target_dir=hal_cache, linker=compiler, jobs=args.jobs)
     receipt['graphics'] = {'implementation': 'at1-wgpu-hal',
@@ -1483,8 +1483,23 @@ def main() -> int:
         receipt['compiler_target'] = target
         if target != WINDOWS_TARGET:
             raise ValueError('unexpected compiler target: ' + target)
+        # Explicit archive import/patch is a separate, checked request. The
+        # normal build needs no previous generated path or manually kept receipt.
+        persistent = not args.no_build_cache and args.game_cache is None and args.game_cache_patch is None
+        if persistent:
+            workspace = workspace_stack.enter_context(workspace_tools.Workspace(
+                (args.cache_dir or sdk / 'at1-build-cache').resolve(), {
+                    'driver': 'windows-llvm-mingw-v1',
+                    'sdk': str(sdk), 'compiler': str(compiler),
+                    'compiler_sha256': receipt['compiler_sha256'], 'target': target,
+                    'cmake': file_binding(cmake), 'ninja': file_binding(ninja),
+                    'compile_policy': 'Release;C++20;-ffp-contract=off;at1-native-pc-v1',
+                    **optimization.cache_identity(),
+                }))
         generation_started = time.monotonic()
-        run([str(translator), str(elf), '--entries', str(entries), *retail_aot_args(source_hash), '--out', str(raw)])
+        receipt['translation_cache'] = workspace_tools.translate_raw(
+            translator, elf, entries, retail_aot_args(source_hash), raw, run,
+            cache=workspace.root / 'raw-translation' if persistent else None)
         stage = raw
         for index, (mode, script, result_name) in enumerate(transforms):
             # The text instrumenter's flat inventory reads EVERY file. Never
@@ -1573,19 +1588,7 @@ def main() -> int:
             receipt['native_slices'] = slices
         receipt['timings']['generation_seconds'] = round(time.monotonic() - generation_started, 3)
         compile_runtime, compile_generated, compile_project = runtime, generated, project
-        # Explicit archive import/patch is a separate, checked request. The
-        # normal build needs no previous generated path or manually kept receipt.
-        persistent = not args.no_build_cache and args.game_cache is None and args.game_cache_patch is None
         if persistent:
-            workspace = workspace_stack.enter_context(workspace_tools.Workspace(
-                (args.cache_dir or sdk / 'at1-build-cache').resolve(), {
-                    'driver': 'windows-llvm-mingw-v1',
-                    'sdk': str(sdk), 'compiler': str(compiler),
-                    'compiler_sha256': receipt['compiler_sha256'], 'target': target,
-                    'cmake': file_binding(cmake), 'ninja': file_binding(ninja),
-                    'compile_policy': 'Release;C++20;-ffp-contract=off;at1-native-pc-v1',
-                    **optimization.cache_identity(),
-                }))
             compile_project = workspace.source
             compile_runtime = workspace.source / 'upstream/runtime'
             compile_generated = workspace.generated
@@ -1699,10 +1702,10 @@ def main() -> int:
         receipt['timings']['planning_seconds'] = round(time.monotonic() - planning_started, 3)
         compile_started = time.monotonic()
         build_commands = []
-        if persistent:
-            # pushd may assign a different drive on the next invocation. Renew
-            # CMake's absolute binary-directory mapping in this CMD lifetime,
-            # keeping the Ninja log, dependency database and compiled objects.
+        if persistent and not re.match(r'^[A-Za-z]:/', winpath(build)):
+            # UNC pushd may assign a different drive on the next invocation.
+            # A native Windows volume has a stable drive: retain the CMake
+            # cache there, including its compiler detection and probe results.
             build_commands.append([winpath(cmake), '-E', 'rm', '-f', 'CMakeCache.txt'])
         build_commands.append(configure)
         if prior is None:
