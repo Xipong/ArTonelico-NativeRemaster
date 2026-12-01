@@ -84,11 +84,11 @@ Pixels read(At1HalEncoder encoder,At1HalTexture color,At1HalTexture depth,unsign
     for(unsigned i=0;i<w*h;++i)pixels.depth[i]=std::bit_cast<float>(words[w*h+i]);
     return pixels;
 }
-void initialize(unsigned format,unsigned physical_w=width,unsigned physical_h=height) {
+void initialize(unsigned format,unsigned physical_w=width,unsigned physical_h=height,unsigned depth_format=0x31u) {
     gpu::wait_idle();hw::scene_reset(true);hw::scene_motion_capture(false);
     hw::scene_extent(physical_w,physical_h,width,height);
     auto initial=gpu::state(0,format,width,height);
-    initial.ctx[0].zbuf=1ull<<24; // native 24-bit scene depth, not a wide integer effect
+    initial.ctx[0].zbuf=std::uint64_t(depth_format&15u)<<24; // source-authored depth format
     initialize_fixture_target(initial);
     // Let the surface owner perform its cold initialization before the
     // fixture clears the known background for the measured source recipe.
@@ -103,7 +103,7 @@ void publish(const Layer &layer) {
     if(layer.image)gpu::publish_image({{layer.image,0,0},2,2,PSMCT32,
         {reinterpret_cast<const std::uint8_t *>(layer.texels.data()),sizeof layer.texels}});
 }
-Recipe recipe(Layer layer,unsigned format,unsigned id) {
+Recipe recipe(Layer layer,unsigned format,unsigned id,unsigned depth_format=0x31u) {
     Recipe result;result.layer=layer;result.state=gpu::state(0,format,width,height);
     auto &source=result.source;
     auto mesh=std::make_shared<scene_source::WorldGeometry>();
@@ -124,7 +124,7 @@ Recipe recipe(Layer layer,unsigned format,unsigned id) {
     source.prim=3u|8u|(layer.blend==Blend::replace?0u:64u)|(layer.image?16u:0u);
     result.state.prim=source.prim;
     auto &state=result.state.ctx[0];
-    state.zbuf=(1ull<<24)|(layer.zwrite?0:1ull<<32);
+    state.zbuf=(std::uint64_t(depth_format&15u)<<24)|(layer.zwrite?0:1ull<<32);
     state.test=(1u<<16)|(std::uint64_t(layer.compare)<<17);
     if(layer.alpha_test)state.test|=1u|(5u<<1)|(layer.reference<<4)|(layer.alpha_fail<<12);
     if(layer.blend==Blend::over)state.alpha=0x44u;
@@ -336,6 +336,43 @@ void pixels() {
     model_pixels();
     std::cout<<"PC_ROUTE native_material_draws="<<pc_material_draws<<'\n';
     std::cout<<"PASS PC materials: "<<cases<<" CT24/CT32 source-over/reverse, additive/subtractive/difference, cutout, FB_ONLY/ZB_ONLY/RGB_ONLY, zero-alpha depth, crossing depth and bounded layer accumulation cases.\n";
+}
+
+void narrow_depth_pixels() {
+    for(unsigned depth_format:{0x32u,0x3au})for(unsigned format:{PSMCT24,PSMCT32}) {
+        initialize(format,width,height,depth_format);
+        Layer base;base.z=65530;base.color=0x80735231u;
+        Layer transparent=base;transparent.x=16;transparent.w=16;
+        transparent.z=65535;transparent.color=0x00482571u;
+        transparent.blend=Blend::over;transparent.alpha_test=true;transparent.reference=0;
+        Layer behind=base;behind.z=65534;behind.color=0x806b2517u;
+        Layer tied=transparent;tied.compare=3;tied.color=0x80e0a020u;
+        const std::array layers{base,transparent,behind,tied};
+        std::vector<Recipe> recipes;
+        for(unsigned i=0;i<layers.size();++i)
+            recipes.push_back(recipe(layers[i],format,0x5500+i,depth_format));
+        for(auto &item:recipes)queue(item);
+        auto encoder=encode();
+        auto &target=*SC.gen;
+        // A real integer consumer requests export after all native draws;
+        // it must observe the same ordered depth as the D32 attachment.
+        target.depth_owner->ensure_integer(encoder,width,height,target.depth_view);
+        std::array<unsigned,width*height> raw{};
+        const auto buffer=gpu::make_buffer(sizeof raw,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+        auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=target.depth_owner->integer;
+        auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;to.layout={0,width*4,height};
+        const At1HalExtent3D extent{width,height,1};
+        at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
+        oracle(read(encoder,target.color,target.depth),layers,format,"Z16/Z16S native ordered depth and zero alpha");
+        need(read_replay_buffer(buffer,sizeof raw,raw.data()),"read demanded narrow integer depth");
+        at1HalBufferRelease(buffer);
+        for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
+            const bool inside=x>=8 && x<56 && y>=4 && y<44;
+            const auto expected=!inside?0u:x>=16 && x<32?65535u:65534u;
+            need(raw[y*width+x]==expected,"narrow integer export lost zero-alpha occlusion or strict Z ties");
+        }
+    }
+    std::puts("PASS PC Z16/Z16S: CT24/CT32 zero-alpha depth, strict ties and demanded R32 export.");
 }
 
 void overbright() {
