@@ -1,0 +1,19 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "world_field_ordering.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+void main() {
+    uvec2 at = gl_GlobalInvocationID.xy;
+    uint index = pixel_index(at);
+    uvec2 previous = uvec2(color[index], depth[index]);
+    uvec2 next = previous;
+    for (uint layer = 0u; layer < workload.layers; ++layer) {
+        uvec4 rect = bounds(layer);
+        if (any(greaterThanEqual(at - rect.xy, rect.zw))) continue;
+        uvec2 src = samples[sample_index(at, layer, rect)];
+        if ((src.y & 0x80000000u) != 0u) next = compose(next, src);
+    }
+    if (next.x != previous.x) color[index] = next.x;
+    if (next.y != previous.y) depth[index] = next.y;
+}
