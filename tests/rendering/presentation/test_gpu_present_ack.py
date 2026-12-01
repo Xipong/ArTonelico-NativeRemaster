@@ -139,7 +139,9 @@ def compile_presentation_support(out: Path):
         return list(pool.map(compile_one, sources))
 
 
-def compile_presentation_fixture(source: str, out: Path, name: str, support) -> Path:
+def compile_presentation_fixture(source: str, out: Path, name: str, support=None) -> Path:
+    if support is None:
+        support = compile_presentation_support(out)
     generated = out / 'gpu_present_scopes.cpp'
     generated.write_text(source)
     host = (RUNTIME / 'host/window.cpp').read_text()

@@ -524,7 +524,7 @@ def main() -> int:
     if not selected and not args.prepare_aot:
         parser.error('no portable suites selected')
     compiler = shutil.which(args.compiler) if args.compiler else shutil.which('clang++') or shutil.which('g++')
-    if not compiler or importlib.util.find_spec('pytest') is None:
+    if not compiler or (not args.prepare_aot and importlib.util.find_spec('pytest') is None):
         parser.error('a host C++20 compiler and pytest are required; see docs/testing/portable-validation.md')
     output = args.output.resolve() if args.output else Path(tempfile.mkdtemp(prefix='at1-portable-'))
     if args.output:
@@ -576,12 +576,17 @@ def main() -> int:
                                                if entry['driver'] == 'pytest' else 'standalone')
         print(f"{name}: {entry['status']} ({detail})", flush=True)
 
+    # Explicit suite order lets CI start long witnesses first. The summary
+    # remains canonical and independent of scheduling/completion order.
+    requested_order = {Path(name).as_posix(): i for i, name in enumerate(args.suite)}
+    schedule = sorted(selected.items(), key=lambda item:
+                      requested_order.get(item[0], requested_order.get(item[1].name, len(requested_order))))
     if args.jobs == 1:
-        for path in selected.values():
+        for _, path in schedule:
             record(timed_suite(path))
     else:
         with ThreadPoolExecutor(max_workers=min(args.jobs, len(selected))) as pool:
-            futures = [pool.submit(timed_suite, path) for path in selected.values()]
+            futures = [pool.submit(timed_suite, path) for _, path in schedule]
             for task in as_completed(futures):
                 record(task.result())
     report['totals'] = {key: sum(s.get(key, 0) for s in report['suites'])
