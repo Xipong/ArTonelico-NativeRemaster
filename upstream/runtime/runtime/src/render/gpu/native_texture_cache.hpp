@@ -37,6 +37,7 @@ inline bool source_texture_has_alpha_test(const std::uint32_t *setup) {
 struct DecodedTexture {
     At1HalTexture texture{};
     At1HalTextureView view{};
+    std::shared_ptr<const native_image::Palette> palette;
     std::uint64_t bytes{};
     ~DecodedTexture() {
         if(view)at1HalTextureViewRelease(view);
@@ -159,7 +160,9 @@ public:
             height=std::bit_ceil(height);
             if(std::max(width,height)<mip_extent)width=mip_extent;
         }
-        auto value=make_sampled_texture(device_,At1HalTextureFormat_RGBA8Unorm,width,height,source.levels);
+        std::array<std::vector<std::uint32_t>,7> pixels;
+        std::array<At1HalRgba8MipData,7> mips{};
+        std::uint64_t bytes=0;
         for(unsigned i=0;i<source.levels;++i) {
             const auto w=std::max(1u,(source.width+(1u<<i)-1)>>i);
             const auto h=std::max(1u,(source.height+(1u<<i)-1)>>i);
@@ -170,20 +173,33 @@ public:
                 source.aem,w,h,source.palette_format,source.palette_first);
             if(!decoded)throw std::runtime_error("Incomplete native image resource");
             if(w!=physical_w || h!=physical_h) {
-                std::vector<std::uint32_t> padded(std::size_t(physical_w)*physical_h);
-                for(unsigned y=0;y<physical_h;++y) {
-                    const auto *row=decoded->data()+std::size_t(std::min(y,h-1))*w;
-                    auto *target=padded.data()+std::size_t(y)*physical_w;
-                    std::copy_n(row,w,target);
-                    std::fill(target+w,target+physical_w,row[w-1]);
+                // Expand from the last row so later destinations cannot
+                // overwrite the original rows that are still needed.
+                decoded->resize(std::size_t(physical_w)*physical_h);
+                for(unsigned y=physical_h;y--;) {
+                    auto *row=decoded->data()+std::size_t(std::min(y,h-1))*w;
+                    auto *target=decoded->data()+std::size_t(y)*physical_w;
+                    const auto edge=row[w-1];
+                    if(target!=row)std::move_backward(row,row+w,target+w);
+                    std::fill(target+w,target+physical_w,edge);
                 }
-                std::swap(*decoded,padded);
             }
-            upload_sampled_texture(queue_,value->texture,i,physical_w,physical_h,*decoded);
-            value->bytes+=std::uint64_t(physical_w)*physical_h*sizeof(std::uint32_t);
+            pixels[i]=std::move(*decoded);
+            mips[i]={pixels[i].data(),pixels[i].size()};
+            bytes+=std::uint64_t(pixels[i].size())*sizeof(std::uint32_t);
         }
-        make_room(value->bytes);
-        owned_.emplace(key,OwnedEntry{value,++usage_clock_});owned_bytes_+=value->bytes;
+        if(bytes<=budget_) make_room(bytes);
+        auto value=make_sampled_texture(device_,At1HalTextureFormat_RGBA8Unorm,width,height,source.levels);
+        if(!at1HalQueueWriteRgba8MipChain(queue_,value->texture,source.levels,mips.data()))
+            throw std::runtime_error("Cannot upload native sampled texture");
+        value->bytes=bytes;
+        // The interner only holds weak palette identities. Keep the identity
+        // reusable as long as the corresponding sampled result can be reused.
+        value->palette=source.palette;
+        if(bytes<=budget_) {
+            owned_.emplace(key,OwnedEntry{value,++usage_clock_});
+            owned_bytes_+=bytes;
+        }
         return value;
     }
 
