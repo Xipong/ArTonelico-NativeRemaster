@@ -268,7 +268,7 @@ void native_display_resource_pixels() {
     constexpr unsigned ink=0x80e8b071u;
     at1::native_ui::Canvas caption{int(width)-2,int(height)-2,4,4,std::vector<unsigned>(16,ink)};
     caption.source_paint=at1::native_ui::SourcePaint{caption.x*16,caption.y*16,
-        (caption.x+4)*16,(caption.y+4)*16,0,128};
+        (caption.x+4)*16,(caption.y+4)*16,0,128,true};
     caption.rgba[0]=0x8014389au;
     need(gpu::draw_native_ui(caption_state,caption),"admit source caption crossing the viewport");
     caption.x+=2;caption.source_paint->x0+=32;caption.source_paint->x1+=32;

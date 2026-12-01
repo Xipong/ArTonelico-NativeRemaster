@@ -48,7 +48,8 @@ inline bool admit(const State &state, const at1::native_ui::Canvas &canvas, Targ
     if (!c.native_color || !c.native_width || !c.native_height) return refuse("missing-native-surface");
     // Source sprites can cross the viewport when the battle list moves.
     // Keep the full ink geometry and clip its writes in the target scissor.
-    if (!canvas.source_paint && (x + width > c.native_width || canvas.y + canvas.height > c.native_height))
+    const bool clip=canvas.source_paint && canvas.source_paint->clip_to_surface;
+    if (!clip && (x + width > c.native_width || canvas.y + canvas.height > c.native_height))
         return refuse("surface-bounds");
     Target next{c.native_color,c.native_depth,c.native_width,c.native_height,
         std::uint32_t(c.scissor) & 2047, std::uint32_t(c.scissor >> 32) & 2047,

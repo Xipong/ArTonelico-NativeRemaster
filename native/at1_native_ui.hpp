@@ -44,6 +44,7 @@ struct SourcePaint {
     // Logical source 12.4 positions, without the retail projection origin.
     int x0{},y0{},x1{},y1{};
     unsigned depth{},opacity{};
+    bool clip_to_surface = false;
     bool operator==(const SourcePaint &) const = default;
 };
 // Immutable coverage at the ordinary four-sample text density. Placement,

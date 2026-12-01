@@ -105,7 +105,7 @@ void run(bool localized) {
         ++sheets[row.texture-803];
         const auto &canvas=*name.draw.canvas;
         check(canvas.width>=row.width && canvas.width<=enemy::width_limit && canvas.height==row.height &&
-              canvas.x==221 && canvas.y==128 && canvas.raster_scale==4 && canvas.source_paint &&
+              canvas.x==221 && canvas.y==128 && canvas.raster_scale==4 && canvas.source_paint && canvas.source_paint->clip_to_surface &&
               canvas.source_paint->x1==(canvas.x+int(canvas.width))*16,"enemy caption extent");
         check(std::find(canvas.rgba.begin(),canvas.rgba.end(),0x80fef1f1u)!=canvas.rgba.end(),"enemy caption ink");
         check(suffix.draw.vertices[0].x==old+(canvas.width-row.width)*16,"suffix is not after the native label");
