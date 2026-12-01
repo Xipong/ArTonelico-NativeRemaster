@@ -14,6 +14,7 @@
 | Подготовить Windows-сборку | [SOURCE-BUILD.md](../SOURCE-BUILD.md), [Windows CI](build/windows-runtime-ci.md) |
 | Передать исходники или упаковать PLAYER | [SOURCE и PLAYER](build/portable-package.md) |
 | Понять границы нативного исполнения | [Пайплайн и runtime](build/native-only-pipeline.md) |
+| Исследовать runtime и AOT | [VU0](runtime/vu0.md), [пассивный capture AOT](runtime/aot-diagnostics.md), [IOP и файлы](runtime/native-file-io.md) |
 | Изменить графику или интерполяцию | [Владение графикой](rendering/native-render-ownership.md), [планирование показа](rendering/presentation/presentation-timing.md) |
 | Проверить сцену, время кадра или регрессию | [Компоненты и AOT](testing/portable-validation.md), [PLAYER](testing/native-player-baseline.md) |
 | Изменить игровой ввод | [События и привязки](input/core/native-input-events.md), [мышь и показанный кадр](input/core/native-pointer-ui.md) |
