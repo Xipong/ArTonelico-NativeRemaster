@@ -34,7 +34,7 @@ void coverage_motion() {
                 texels.push_back(leaf.texels[(y/2)*2+x/2]);
             image->blocks=std::move(texels);
         }
-        const auto queue_foreground=[&]() {
+        const auto queue_foreground=[&]() -> std::shared_ptr<const live::WorldInstance> {
             if(!image)return queue(foreground);
             // Use the same typed scene ingress as the production HD lookup.
             gpu::emit_all();
@@ -49,7 +49,7 @@ void coverage_motion() {
             draw.width=context.native_width;draw.height=context.native_height;
             draw.native_image=gpu::bind_native_image(draw.setup.data(),draw.mipmaps.data(),draw.object.image_source);
             draw.replacement=gpu::hd_replacement(image,0,0,2,2);
-            hw::scene_position(gpu::g_commands.size());hw::scene_world_draw(draw);
+            hw::scene_position(static_cast<std::uint32_t>(gpu::g_commands.size()));hw::scene_world_draw(draw);
             const auto node=LV.ops.back().world;
             need(node && bool(node->material->replacement),"retained HD alpha transition admitted the replacement");
             return node;
