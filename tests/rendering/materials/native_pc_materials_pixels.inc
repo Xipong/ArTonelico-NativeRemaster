@@ -307,6 +307,16 @@ void pixels() {
             Layer behind;behind.y=24;behind.h=20;behind.z=150;behind.color=0x806b2517u;
             run({leaf,behind},format,fail==0?"cutout":fail==1?"FB_ONLY core/fringe":"ZB_ONLY core/fringe");++cases;
         }
+        // Port the zero-alpha depth hazard from the ordered-field experiment.
+        // RGB source-over is a no-op, but passing alpha=0 still writes Z.
+        // An FB_ONLY alpha failure at the same Z must leave the later layer visible.
+        Layer transparent;transparent.z=200;transparent.color=0x00482571u;
+        transparent.blend=Blend::over;transparent.alpha_test=true;
+        Layer later;later.y=24;later.h=20;later.z=150;later.color=0x806b2517u;
+        transparent.reference=0;
+        run({transparent,later},format,"zero-alpha pass still occludes later color");++cases;
+        transparent.reference=1;transparent.alpha_fail=1;
+        run({transparent,later},format,"zero-alpha FB_ONLY failure preserves earlier depth");++cases;
         Layer rising;rising.z=100;rising.dx=96;rising.color=0x804836c0u;
         Layer falling= rising;falling.z=196;falling.dx=-96;falling.color=0x80b07623u;
         run({rising,falling},format,"crossing depth meshes");++cases;
@@ -321,7 +331,7 @@ void pixels() {
     }
     model_pixels();
     std::cout<<"PC_ROUTE native_material_draws="<<pc_material_draws<<'\n';
-    std::cout<<"PASS PC materials: "<<cases<<" CT24/CT32 source-over/reverse, additive/subtractive/difference, cutout, FB_ONLY/ZB_ONLY, crossing depth and bounded layer accumulation cases.\n";
+    std::cout<<"PASS PC materials: "<<cases<<" CT24/CT32 source-over/reverse, additive/subtractive/difference, cutout, FB_ONLY/ZB_ONLY, zero-alpha depth, crossing depth and bounded layer accumulation cases.\n";
 }
 
 void overbright() {
