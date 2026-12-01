@@ -1162,6 +1162,7 @@ int main(int argc,char **argv) try {
     if (argc == 2 && std::string_view(argv[1]) == "native-pc-depth-domain") {
         hw::pc_material_test::depth_domain();
         hw::pc_material_test::narrow_depth_pixels();
+        hw::pc_material_test::filtered_coverage_pixels();
         return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "native-pc-transitions") {

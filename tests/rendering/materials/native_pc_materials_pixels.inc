@@ -14,6 +14,7 @@ struct Layer {
     bool alpha_test=false,zwrite=true;
     std::array<unsigned,4> texels{};
     std::uint64_t image{};
+    bool linear{};
 };
 struct Pixels { std::vector<unsigned> color;std::vector<float> depth; };
 struct Recipe {
@@ -134,7 +135,8 @@ Recipe recipe(Layer layer,unsigned format,unsigned id,unsigned depth_format=0x31
     if(layer.blend==Blend::difference)state.alpha=0x84u;
     if(layer.image) {
         state.tex0=(1ull<<14)|(1ull<<26)|(1ull<<30)|(1ull<<34);
-        state.clamp=1u|(1u<<2); // nearest, clamp; no atlas edge ambiguity
+        state.clamp=1u|(1u<<2); // clamp; no atlas edge ambiguity
+        if(layer.linear)state.tex1=(1u<<5)|(1u<<6); // same linear mag/min, no mips
         source.image_source={layer.image,0,0};publish(layer);
     }
     return result;
@@ -160,6 +162,19 @@ Pixels render(std::vector<Recipe> &recipes) {
 }
 unsigned shade(const Layer &layer,float x,float y) {
     if(!layer.image)return layer.color;
+    if(layer.linear) {
+        // Independent 2x2 clamp-to-edge bilinear reference in texel centers.
+        const auto u=std::clamp((double(x)-layer.x)*2.0/layer.w-.5,0.0,1.0);
+        const auto v=std::clamp((double(y)-layer.y)*2.0/layer.h-.5,0.0,1.0);
+        unsigned value=0;
+        for(unsigned c=0;c<4;++c) {
+            const auto channel=[&](unsigned i){return double((layer.texels[i]>>(8*c))&255u);};
+            const auto a=std::lerp(channel(0),channel(1),u);
+            const auto b=std::lerp(channel(2),channel(3),u);
+            value|=unsigned(std::lround(std::lerp(a,b,v)))<<(8*c);
+        }
+        return value;
+    }
     const auto u=std::clamp(unsigned((x-layer.x)*2.f/layer.w),0u,1u);
     const auto v=std::clamp(unsigned((y-layer.y)*2.f/layer.h),0u,1u);
     return layer.texels[v*2+u];
@@ -338,6 +353,7 @@ void pixels() {
     std::cout<<"PASS PC materials: "<<cases<<" CT24/CT32 source-over/reverse, additive/subtractive/difference, cutout, FB_ONLY/ZB_ONLY/RGB_ONLY, zero-alpha depth, crossing depth and bounded layer accumulation cases.\n";
 }
 
+#ifndef AT1_NATIVE_PC_ONLY
 void narrow_depth_pixels() {
     for(unsigned depth_format:{0x32u,0x3au})for(unsigned format:{PSMCT24,PSMCT32}) {
         initialize(format,width,height,depth_format);
@@ -374,6 +390,37 @@ void narrow_depth_pixels() {
     }
     std::puts("PASS PC Z16/Z16S: CT24/CT32 zero-alpha depth, strict ties and demanded R32 export.");
 }
+
+void filtered_coverage_pixels() {
+    for(unsigned format:{PSMCT24,PSMCT32}) {
+        Layer leaf;leaf.w=32;leaf.z=200;leaf.blend=Blend::over;
+        leaf.alpha_test=true;leaf.alpha_fail=2;leaf.reference=64;
+        leaf.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5600ull;
+        // A one-byte threshold distinguishes neighbors even though their RGB
+        // is the same. Avoid an exact half-texel tie in the raster oracle.
+        leaf.texels={0x3f204080u,0x41204080u,0x3f204080u,0x41204080u};
+        Layer behind;behind.z=150;behind.color=0x806b2517u;
+        run({leaf,behind},format,"point texture alpha coverage");
+        leaf.linear=true;
+        run({leaf,behind},format,"linear texture alpha coverage at byte threshold");
+
+        initialize(format);
+        auto item=recipe(leaf,format,0x5601);
+        // Fixed LOD 1, one declared lower level, linear minification.
+        item.state.ctx[0].tex1=1ull|(1ull<<2)|(1ull<<5)|(4ull<<6)|(16ull<<32);
+        const std::uint32_t mip=0x403861a2u;
+        const auto mip_id=leaf.image+1;
+        gpu::publish_image({{mip_id,0,0},1,1,PSMCT32,
+            {reinterpret_cast<const std::uint8_t *>(&mip),sizeof mip}});
+        item.source.mip_sources[0]={mip_id,0,0};
+        std::vector<Recipe> recipes{item,recipe(behind,format,0x5602)};
+        auto expected=leaf;expected.texels.fill(mip);
+        const std::array layers{expected,behind};
+        oracle(render(recipes),layers,format,"fixed mip LOD uses authored lower-level alpha and color");
+    }
+    std::puts("PASS PC filtering: CT24/CT32 point, linear threshold and fixed mip LOD.");
+}
+#endif
 
 void overbright() {
     // The untextured World tint can exceed a byte before blending:
