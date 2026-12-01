@@ -118,11 +118,28 @@ public:
     }
     void release(SourceKey key) { images_.erase(key); }
     void release_object(std::uint64_t object) {
-        if(!object)images_.clear();
-        else std::erase_if(images_,[&](const auto &entry){return entry.first.object==object;});
+        release_object_ordered(object,[] {});
+    }
+    template<class BeforeChange> bool release_object_ordered(std::uint64_t object, BeforeChange before_change) {
+        const auto first=object ? images_.lower_bound({object,0,0}) : images_.begin();
+        if(first==images_.end() || (object && first->first.object!=object))return false;
+        const auto last=object ? images_.upper_bound({object,UINT32_MAX,UINT32_MAX}) : images_.end();
+        before_change();
+        images_.erase(first,last);
+        return true;
     }
     template<class Predicate> void release_if(Predicate matches) {
-        std::erase_if(images_,[&](const auto &entry){return matches(entry.first);});
+        release_if_ordered(matches,[] {});
+    }
+    template<class Predicate,class BeforeChange>
+    bool release_if_ordered(Predicate matches, BeforeChange before_change) {
+        bool changed=false;
+        for(auto it=images_.begin();it!=images_.end();) {
+            if(!matches(it->first)) {++it;continue;}
+            if(!changed) {before_change();changed=true;}
+            it=images_.erase(it);
+        }
+        return changed;
     }
     std::vector<SavedImage> snapshot() const {
         std::vector<SavedImage> result;result.reserve(images_.size());

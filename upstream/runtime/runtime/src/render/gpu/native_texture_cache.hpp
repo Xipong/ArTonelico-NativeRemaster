@@ -150,9 +150,13 @@ public:
         value->width=source.width;value->height=source.height;value->level_count=source.levels;
         value->palette=source.palette;
         value->bytes=pixels.size()*4+sizeof levels;
+        // Release idle victims before the next allocation. Queued work
+        // still owns its leases; the budget covers cache-owned bytes only.
+        const bool cacheable=value->bytes<=budget_;
+        if(cacheable)make_room(value->bytes);
         value->levels=retain_levels(levels);
         value->pixels=buffer(pixels.size()*4,At1HalBufferUsage_Storage|At1HalBufferUsage_CopySrc,pixels.data());
-        make_room(value->bytes);
+        if(!cacheable)return value;
         const auto recent=recent_.insert(recent_.begin(),key);
         try { owned_.emplace(key,OwnedEntry{value,recent}); }
         catch(...) { recent_.erase(recent); throw; }

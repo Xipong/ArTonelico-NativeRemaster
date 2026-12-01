@@ -226,9 +226,13 @@ struct At1HalBufferImpl {
     unsigned refs=1;
 };
 static unsigned allocations;
+static std::uint64_t live_buffer_bytes,peak_buffer_bytes;
 At1HalBuffer at1HalDeviceCreateBuffer(At1HalDevice, const At1HalBufferDescriptor *desc) {
     ++allocations;
-    return new At1HalBufferImpl{std::vector<std::uint32_t>((desc->size+3)/4)};
+    auto *buffer=new At1HalBufferImpl{std::vector<std::uint32_t>((desc->size+3)/4)};
+    live_buffer_bytes+=buffer->words.size()*4ull;
+    peak_buffer_bytes=std::max(peak_buffer_bytes,live_buffer_bytes);
+    return buffer;
 }
 void *at1HalBufferGetMappedRange(At1HalBuffer buffer, std::size_t offset, std::size_t bytes) {
     return offset+bytes<=buffer->words.size()*4 ?
@@ -236,7 +240,12 @@ void *at1HalBufferGetMappedRange(At1HalBuffer buffer, std::size_t offset, std::s
 }
 void at1HalBufferUnmap(At1HalBuffer) {}
 void at1HalBufferAddRef(At1HalBuffer buffer) { ++buffer->refs; }
-void at1HalBufferRelease(At1HalBuffer buffer) { if(!--buffer->refs)delete buffer; }
+void at1HalBufferRelease(At1HalBuffer buffer) {
+    if(!--buffer->refs) {
+        live_buffer_bytes-=buffer->words.size()*4ull;
+        delete buffer;
+    }
+}
 
 static void decoder_reuse() {
     ps2::renderer::gpu::hw::TextureDecoder decoder;
@@ -286,7 +295,9 @@ static void decoder_eviction() {
     for(unsigned n=1;n<23;++n)view(n);
     check(view(0)==first,"warming the oldest still-cached texture missed");
     const auto before=decoder.cache_usage();
+    peak_buffer_bytes=live_buffer_bytes;
     view(23);
+    check(peak_buffer_bytes<=(96ull<<20), "idle victim still allocated at replacement allocation");
     check(decoder.cache_usage().budget_evictions==before.budget_evictions+1,
           "one additional view did not evict exactly one unused cache entry");
     check(view(0)==first,"recent use did not protect the texture from eviction");
@@ -313,6 +324,18 @@ static void ordered_upload() {
     const auto second=owner.upload_ordered(key,layout,bytes,before_change);
     check(barriers==1 && first->samples[0]==4 && second->samples[0]==5 && second->id==first->id,
           "changed contents were not published after the ordering barrier");
+
+    const auto unrelated=owner.upload({2,0,0},layout,bytes);
+    const auto before_retire=[&] {
+        ++barriers;
+        check(owner.find(key)==second,"retirement did not preserve the old revision up to the barrier");
+    };
+    check(!owner.release_object_ordered(99,before_retire) && barriers==1,
+          "retiring a missing object closed an ordered draw batch");
+    check(owner.release_object_ordered(1,before_retire) && barriers==2 && !owner.find(key) &&
+          owner.find({2,0,0})==unrelated && second->samples[0]==5,"retirement crossed an owner or invalidated a recorded lease");
+    check(!owner.release_if_ordered([](SourceKey source){return source.object==1;},before_retire) && barriers==2,
+          "empty filtered retirement closed an ordered draw batch");
 }
 
 int main(int argc, char **argv) {

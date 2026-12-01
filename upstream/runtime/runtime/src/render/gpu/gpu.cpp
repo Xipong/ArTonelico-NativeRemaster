@@ -4213,10 +4213,9 @@ void publish_image(const at1_tim2_transfer::Upload &source) {
 void retire_images(std::uint64_t object) {
     // Queued draws capture their immutable leases before the source object
     // can be retired or published again with a new revision.
-    flush_all();
-    if(object)g_native_images.release_object(object);
-    else g_native_images.release_if([](const auto &key){return !(key.object&at1_tim2_transfer::kNativeSourceBit);});
-    std::erase_if(g_image_bindings,[](const auto &entry){return entry.second.expired();});
+    const bool changed=object ? g_native_images.release_object_ordered(object,flush_all) :
+        g_native_images.release_if_ordered([](const auto &key){return !(key.object&at1_tim2_transfer::kNativeSourceBit);},flush_all);
+    if(changed)std::erase_if(g_image_bindings,[](const auto &entry){return entry.second.expired();});
 }
 
 bool select_palette(const scene_source::PaletteSource &source) {
