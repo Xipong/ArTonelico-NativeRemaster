@@ -900,8 +900,8 @@ At1HalBindGroupLayout make_layout(Context &c, std::initializer_list<At1HalBindGr
 
 constexpr unsigned field_batch_max=16;
 constexpr unsigned world_field_wide_max=32;
-constexpr std::uint64_t field_sample_bytes=32u<<20;
-constexpr unsigned world_field_clear_group_bytes=128*16; // 128 vec4u stores
+constexpr std::uint64_t field_sample_bytes=field_clear::arena_bytes;
+constexpr unsigned world_field_clear_group_bytes=field_clear::group_bytes; // 128 vec4u stores
 static_assert(field_sample_bytes%world_field_clear_group_bytes==0);
 constexpr unsigned world_field_clear_workgroups=field_sample_bytes/world_field_clear_group_bytes;
 using FieldMetadata=std::array<std::uint32_t,8+8*field_batch_max>;
@@ -1086,15 +1086,19 @@ bool prepare_world_field_clear() {
     return false;
 }
 
-bool record_world_field_clear(At1HalEncoder encoder) {
+bool record_world_field_clear(At1HalEncoder encoder,std::uint64_t bytes=field_sample_bytes) {
     if (!g_gpu.world_field_clear) return false;
+    // Whole workgroups only: the plan hands over an exact multiple of the
+    // group size, and the fixture may request one group or the whole arena.
+    const auto groups=static_cast<unsigned>(std::min<std::uint64_t>(bytes,field_sample_bytes)/world_field_clear_group_bytes);
+    if (!groups) return false;
     auto desc=AT1_HAL_COMPUTE_PASS_DESCRIPTOR_INIT;
     desc.label=sv("native world field clear");
     const auto pass=memlog::begin_compute(encoder,&desc);
     if (!pass) return false;
     at1HalComputePassSetPipeline(pass,g_gpu.world_field_clear);
     at1HalComputePassSetBindGroup(pass,0,g_gpu.world_field_clear_group,0,nullptr);
-    at1HalComputePassDispatchWorkgroups(pass,world_field_clear_workgroups,1,1);
+    at1HalComputePassDispatchWorkgroups(pass,groups,1,1);
     at1HalComputePassEnd(pass);
     at1HalComputePassRelease(pass);
     return true;
@@ -7973,8 +7977,8 @@ class SceneRenderPass {
     const bool fused_waves_=!wide_fields_ && os::env("AT1_WORLD_FIELD_FUSED_WAVES_QA")!="0";
     const bool residual_waves_=fused_waves_ && os::env("AT1_WORLD_FIELD_RESIDUAL_QA")!="0";
     unsigned field_limit() const { return wide_fields_ || fused_waves_ ? wide_field_limit : field_batch_max; }
-    static constexpr unsigned first_world_tag=2;
-    unsigned next_field_tag_=first_world_tag;
+    static constexpr unsigned first_world_tag = WorldFieldDomain::first_tag;
+    WorldFieldDomain field_domain_;
     FieldBatch field_;
     SceneBindings field_inputs_;
     scene_snapshot_batch::AttachmentSnapshot<At1HalEncoder,At1HalTexture> color_snapshot_,exact_snapshot_;
@@ -8171,7 +8175,7 @@ class SceneRenderPass {
         const auto count=first.count+second.count;
         const auto admitted_pixels=first.samples+second.samples;
         metadata[0]=count;
-        const auto tag=tagged_fields_ ? (next_field_tag_>255u ? first_world_tag : next_field_tag_) : 1u;
+        const auto tag=tagged_fields_ ? (field_domain_.next_tag>255u ? first_world_tag : field_domain_.next_tag) : 1u;
         metadata[1]=tag;
         // Both waves have distinct compact sample addresses. The second
         // result rectangle owns only pixels outside the first rectangle.
@@ -8242,17 +8246,36 @@ class SceneRenderPass {
             AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT};
         auto depth=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
         const auto meta_offset=field_.metadata.offset;
-        if (!tagged_fields_ || tag==first_world_tag) {
-            // All addresses must be cleared on encoder entry or tag wrap:
-            // a later batch may expose lanes beyond the previous high water.
-            const auto bytes=tagged_fields_ ? field_sample_bytes : admitted_pixels*8;
-            const bool compute=tagged_fields_ && !copy_full_field_clear_ && record_world_field_clear(encoder_);
-            if (!compute) at1HalEncoderClearBuffer(encoder_,g_gpu.field_samples,0,bytes);
+        if (!tagged_fields_) {
+            // Without tags every group shares one tag, so each group owns its
+            // whole dense range and re-zeroes exactly that range.
+            const auto bytes=admitted_pixels*8;
+            at1HalEncoderClearBuffer(encoder_,g_gpu.field_samples,0,bytes);
             ++field_clear_calls;
-            field_compute_clears+=compute;
             field_clear_bytes+=bytes;
+        } else if (copy_full_field_clear_) {
+            // Qualification reference: one whole-arena copy clear per group, so
+            // the shipped plan is compared against a full clear and not against
+            // a copy of itself.
+            at1HalEncoderClearBuffer(encoder_,g_gpu.field_samples,0,field_sample_bytes);
+            ++field_clear_calls;
+            field_clear_bytes+=field_sample_bytes;
+        } else {
+            // Ordered tags already reject every lane this group did not write,
+            // so only the lanes that became addressable since the last clear
+            // of this encoder need a zero. A tag wrap spends the whole prefix:
+            // the tag it hands out has been used earlier in this encoder.
+            if (tag==first_world_tag) field_domain_.cleared.restart();
+            const auto range=field_domain_.cleared.admit(admitted_pixels*8);
+            if (range) {
+                const bool compute=record_world_field_clear(encoder_,range.bytes);
+                if (!compute) at1HalEncoderClearBuffer(encoder_,g_gpu.field_samples,range.offset,range.bytes);
+                ++field_clear_calls;
+                field_compute_clears+=compute;
+                field_clear_bytes+=range.bytes;
+            }
         }
-        if (tagged_fields_) next_field_tag_=tag+1;
+        if (tagged_fields_) field_domain_.next_tag=tag+1;
         record_ordered_field(encoder_,attachments_.pass(colors,depth),field_,
             runs.front().vertices,nullptr,g_gpu.world_field_gather,count,[&](unsigned i) {
                 const auto &r=runs[i];
@@ -8350,11 +8373,13 @@ public:
             field_residual_waves,field_residual_runs,field_clear_calls,field_compute_clears,static_cast<unsigned long long>(field_clear_bytes));
     }
     // The source owner transfers this state only within its logical submit.
-    // Any prefix split still starts a fresh domain with a complete clear.
-    void reset_field_domain(unsigned next=first_world_tag) {
-        next_field_tag_=std::max(next,first_world_tag);
+    // A prefix split keeps the arena the encoder already saw; a fresh value
+    // starts from tag 2 and an unzeroed arena, so its first group clears.
+    void reset_field_domain(WorldFieldDomain domain={}) {
+        domain.next_tag=std::max(domain.next_tag,first_world_tag);
+        field_domain_=domain;
     }
-    unsigned field_domain() const { return next_field_tag_; }
+    WorldFieldDomain field_domain() const { return field_domain_; }
     explicit SceneRenderPass(WorldMaterialCensus *audit=nullptr,ReplayWorldUploads *replay=nullptr)
         : wide_fields_(os::env(replay ? "AT1_WORLD_FIELD_WIDE_QA" : "AT1_WORLD_SOURCE_FIELD_WIDE_QA")=="1"),
           replay_(replay),census(audit) {}
@@ -9781,12 +9806,12 @@ public:
 } // namespace
 
 At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComputePass pass,
-                                       At1HalBindGroup scene_data, unsigned *world_field_tag) {
+                                       At1HalBindGroup scene_data, WorldFieldDomain *field_domain) {
     using namespace live;
     At1HalComputePass cp = pass;
     SceneRenderPass world_pass;
     static const bool fresh_field_domain_qa=os::env("AT1_WORLD_FIELD_FRESH_DOMAIN_QA")=="1";
-    if (world_field_tag && !fresh_field_domain_qa) world_pass.reset_field_domain(*world_field_tag);
+    if (field_domain && !fresh_field_domain_qa) world_pass.reset_field_domain(*field_domain);
     bool world_ok=true;
     const auto close_world=[&] { world_ok=world_pass.close() && world_ok; };
     const auto check_world=[&] {
@@ -10721,7 +10746,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
 
     }
     if (snapshot_census && upto==~0u) snapshot_census->finish();
-    if (world_field_tag) *world_field_tag=world_pass.field_domain();
+    if (field_domain) *field_domain=world_pass.field_domain();
     flush_world_parameters();
     return cp;
 }

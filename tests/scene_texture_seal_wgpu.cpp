@@ -217,13 +217,13 @@ void dense_scene_order() {
             at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
         };
         auto encoder=at1HalBeginEncoding(g_device,nullptr);
-        unsigned world_field_tag=0;
+        hw::WorldFieldDomain field_domain;
         if(multiple_frontiers) {
-            need(!hw::scene_encode(encoder,0,nullptr,nullptr,&world_field_tag),
+            need(!hw::scene_encode(encoder,0,nullptr,nullptr,&field_domain),
                  "first ordered frontier left a compute pass open");
-            need(!hw::scene_encode(encoder,1,nullptr,nullptr,&world_field_tag),
+            need(!hw::scene_encode(encoder,1,nullptr,nullptr,&field_domain),
                  "second ordered frontier left a compute pass open");
-            need(!hw::scene_encode(encoder,~0u,nullptr,nullptr,&world_field_tag),"final frontier left a compute pass open");
+            need(!hw::scene_encode(encoder,~0u,nullptr,nullptr,&field_domain),"final frontier left a compute pass open");
         } else {
             need(!hw::scene_encode(encoder,~0u,nullptr,nullptr),"reference scene left a compute pass open");
         }

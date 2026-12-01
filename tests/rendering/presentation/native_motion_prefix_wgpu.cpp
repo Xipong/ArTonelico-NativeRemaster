@@ -84,22 +84,30 @@ extern "C" void __wrap_at1HalEncoderClearBuffer(At1HalEncoder encoder,At1HalBuff
     __real_at1HalEncoderClearBuffer(encoder,buffer,offset,bytes);
 }
 extern "C" At1HalComputePass __real_at1HalEncoderBeginComputePass(At1HalEncoder,const At1HalComputePassDescriptor *);
+static At1HalComputePass measured_clear_pass{};
 extern "C" At1HalComputePass __wrap_at1HalEncoderBeginComputePass(At1HalEncoder enc,
         const At1HalComputePassDescriptor *desc) {
-    if (measure_world && desc && desc->label.data &&
-        std::string_view(desc->label.data,desc->label.length==AT1_HAL_STRLEN ? std::strlen(desc->label.data) : desc->label.length)=="native field direct resolve")
-        ++world_direct_resolves;
-    return __real_at1HalEncoderBeginComputePass(enc,desc);
+    auto pass=__real_at1HalEncoderBeginComputePass(enc,desc);
+    measured_clear_pass=nullptr;
+    if (measure_world && desc && desc->label.data) {
+        const std::string_view name(desc->label.data,desc->label.length==AT1_HAL_STRLEN ?
+            std::strlen(desc->label.data) : desc->label.length);
+        if (name=="native field direct resolve") ++world_direct_resolves;
+        // The clear dispatch now carries only the admitted prefix, so the
+        // pass owns the accounting rather than a fixed dispatch width.
+        if (name=="native world field clear") measured_clear_pass=pass;
+    }
+    return pass;
 }
 extern "C" void __real_at1HalComputePassDispatchWorkgroups(At1HalComputePass,
         std::uint32_t,std::uint32_t,std::uint32_t);
 extern "C" void __wrap_at1HalComputePassDispatchWorkgroups(At1HalComputePass pass,
         std::uint32_t x,std::uint32_t y,std::uint32_t z) {
     world_compute_dispatches+=measure_world;
-    if (measure_world && x==ps2::renderer::gpu::hw::world_field_clear_workgroups && y==1 && z==1) {
+    if (measure_world && pass==measured_clear_pass && y==1 && z==1) {
         ++field_clear_calls;
         ++field_compute_clears;
-        field_clear_bytes+=ps2::renderer::gpu::hw::field_sample_bytes;
+        field_clear_bytes+=std::uint64_t(x)*ps2::renderer::gpu::hw::world_field_clear_group_bytes;
     }
     __real_at1HalComputePassDispatchWorkgroups(pass,x,y,z);
 }
@@ -1501,11 +1509,11 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
         field_clear_calls=field_compute_clears=0;
         field_clear_bytes=0;
         watched_field_buffer=g_gpu.field_samples;
-        unsigned world_field_tag=0;
+        hw::WorldFieldDomain field_domain;
         world_raster_draws=0;
         measure_world=true;
         if (multi_call) {
-            need(!hw::scene_encode(enc,1,nullptr,nullptr,&world_field_tag),
+            need(!hw::scene_encode(enc,1,nullptr,nullptr,&field_domain),
                  "fresh canonical domain starts with tag 2");
             // Give another writer the same arena and actual tag-1 shader on
             // the same encoder. Its partial clear cannot resurrect tag 2.
@@ -1513,12 +1521,12 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
             need(!hw::scene_encode(enc,2,nullptr,nullptr),"independent tag 1 writer");
             unsetenv("AT1_WORLD_FIELD_CLEAR_QA");
 
-            if (domain==Domain::isolated) world_field_tag=0;
-            if (domain==Domain::wrap) world_field_tag=255;
-            need(!hw::scene_encode(enc,3,nullptr,nullptr,&world_field_tag),"third ordered scene frontier");
-            if (domain==Domain::isolated) world_field_tag=0;
+            if (domain==Domain::isolated) field_domain={};
+            if (domain==Domain::wrap) field_domain.next_tag=255;
+            need(!hw::scene_encode(enc,3,nullptr,nullptr,&field_domain),"third ordered scene frontier");
+            if (domain==Domain::isolated) field_domain={};
         }
-        need(!hw::scene_encode(enc,~0u,nullptr,nullptr,&world_field_tag),"canonical World source closes all passes");
+        need(!hw::scene_encode(enc,~0u,nullptr,nullptr,&field_domain),"canonical World source closes all passes");
         measure_world=false;
         SourceResult result;
         result.passes=world_field_passes; result.draws=world_raster_draws; result.dispatches=world_direct_resolves;

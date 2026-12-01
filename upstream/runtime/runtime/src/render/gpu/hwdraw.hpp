@@ -15,6 +15,7 @@
 #include "at1/motion_presenter.hpp"
 #include "at1_hud_source.hpp"
 #include "at1_scene_source.hpp"
+#include "field_clear_prefix.hpp"
 #include "native_raster_state.hpp"
 
 namespace at1::native_ui { struct Canvas; }
@@ -319,11 +320,21 @@ bool scene_before(std::uint32_t command);
 // Borrow mutable native party parameters only during synchronous preparation.
 void scene_prepare(std::span<ScenePartyParam> params={});
 
+// Ordered World field state one encoder carries between the prefixes of its
+// own logical submission. The sample arena is shared and tagged, so the
+// consumer keeps the tag sequence and the already zeroed prefix together.
+// A value never crosses encoders: create it when the encoder starts.
+struct WorldFieldDomain {
+    static constexpr unsigned first_tag = field_clear::first_tag;
+    unsigned next_tag = first_tag;
+    field_clear::Prefix cleared;
+};
+
 // Encode scene work before the specified canonical command; return the open
 // compute pass, if any, so submission keeps both operations in source order.
 At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto,
                                     At1HalComputePass pass, At1HalBindGroup scene_data,
-                                    unsigned *world_field_tag = nullptr);
+                                    WorldFieldDomain *field_domain = nullptr);
 void scene_submitted();
 
 extern bool g_memlog;

@@ -2576,7 +2576,10 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
     const auto source = tail_trace::source_frame;
     if (EncodeFrontierTrace::admit(source)) frontier.emplace(source,g_serial);
     auto *const trace = frontier ? &*frontier : nullptr;
-    unsigned world_field_tag = 0;
+    // One encoder owns the field tag sequence and its zeroed arena prefix.
+    // A prefix split inside this submission keeps both; the next submission
+    // starts from tag 2 with an unzeroed prefix.
+    hw::WorldFieldDomain field_domain;
     if (!post_blit) write_blit();  // first, as present() did before
     if (!post_writes) {
         upload_data();
@@ -2613,7 +2616,7 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
     const auto scene_begin=trace ? EncodeFrontierTrace::Clock::now() : EncodeFrontierTrace::Clock::time_point{};
     if(measure)at1HalEncoderWriteTimestamp(enc,g_queries,0);
     if(card_work) {
-        auto pass=hw::scene_encode(enc,~0u,nullptr,g_group,&world_field_tag);
+        auto pass=hw::scene_encode(enc,~0u,nullptr,g_group,&field_domain);
         if(pass) {at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
     }
     if(measure) {
