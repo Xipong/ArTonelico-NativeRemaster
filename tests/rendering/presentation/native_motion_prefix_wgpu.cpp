@@ -421,6 +421,10 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
 
 
         std::array<unsigned,width*height*3> pixels{};
+        // Raw Z is an explicit test readback, not a required output of the
+        // normal PC frame. Materialize it at this consumer frontier.
+        live::native_replay_scratch(width,height)->depth_owner->ensure_integer(
+            encoders.values[used-1],width,height,output->views().depth);
         const auto read=gpu::make_buffer(sizeof pixels,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
         const At1HalExtent3D extent{width,height,1};
         unsigned plane=0;

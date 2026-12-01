@@ -1300,9 +1300,24 @@ struct SceneDepth {
     // Rounding float back to raw would leave every texel unchanged. This
     // weaker certificate cannot authorize fixed-function exact comparison.
     bool reconciled_float = false;
-    bool supports_paired_authored() const noexcept {
-        return z24_range && (exact_float_view || reconciled_float);
+    // D32 is authoritative after a native material/effect write. The integer
+    // plane is an export for materials that actually consume integer depth,
+    // not a second output of every native draw.
+    bool integer_pending_ = false;
+    bool integer_pending() const noexcept { return integer_pending_; }
+    bool supports_native_compare(std::uint32_t mask) const noexcept {
+        return exact_float_view && (z16_range || (mask==0xffffffu && z24_range));
     }
+    void mark_native_depth_write(std::uint32_t mask=0xffffffu,bool quantized=false) noexcept {
+        integer_pending_=true;
+        exact_float_view &= quantized;
+        reconciled_float &= quantized;
+        z16_range &= mask<=0xffffu;
+        z24_range &= mask<=0xffffffu;
+    }
+    // The caller must close attachment passes first. Replay supplies its
+    // private D32 output; the reusable scratch owner has no float texture.
+    void ensure_integer(At1HalEncoder,unsigned width,unsigned height,At1HalTextureView floating=nullptr);
     bool world_attachment_compare(std::uint32_t mask) const noexcept {
         // Z32 can saturate but still orders above a certified Z16 destination.
         return exact_float_view && (z16_range || (mask==0xffffffu && z24_range));
@@ -1315,6 +1330,7 @@ struct SceneDepth {
     }
     void native_clear() noexcept {
         exact_float_view=z16_range=z24_range=reconciled_float=true;
+        integer_pending_=false;
     }
     At1HalTexture texture{};
     At1HalTextureView view{};
@@ -1551,10 +1567,6 @@ struct OrderedSceneFrame final : ::at1::wgpu_scene::MotionScene {
         };
         Buffer vertices,setups,view,metadata;
         std::vector<ActionPlan> plan;
-        // One past the last reader, or zero when no action reads exact Z.
-        // Authored writers before it conservatively preserve exact Z because
-        // a later reconciliation can itself consume the previous value.
-        std::size_t exact_depth_read_end{};
         std::uint64_t total_work{};
         std::size_t world_actions{},field_groups{};
         std::vector<scene_snapshot_batch::Rect> bounds;
@@ -1603,6 +1615,7 @@ struct OrderedSceneFrame final : ::at1::wgpu_scene::MotionScene {
     struct Seed {
         At1HalTexture color{},depth{},exact{};
         bool exact_z16{};
+        bool integer_pending{};
         std::optional<SeedDepthValue> known_depth;
         ~Seed() {
             for (auto t:{color,depth,exact}) if(t) at1HalTextureRelease(t);
@@ -1845,38 +1858,6 @@ SceneForkBarrier scene_fork_barrier(const LOp *op,std::uint32_t upto,const Gen &
     return Barrier::other;
 }
 
-// The public source plane survives an encode call. Only a later whole
-// overwrite on this same physical owner within the call can kill a write
-// without exporting stale exact data to capture or save-state consumers.
-bool exact_depth_overwritten(std::span<const LOp> suffix,std::uint32_t upto,const SceneDepth &depth) {
-    for (const auto &op:suffix.first(std::min<std::size_t>(suffix.size(),32))) {
-        if (op.after>upto) break;
-        switch (op.kind) {
-        case LOp::Absorbed:
-        case LOp::WorldUv:
-        case LOp::SourceCopy:
-        case LOp::SceneCanvas:
-        case LOp::SceneFork:
-        case LOp::SurfaceRgb24:
-        case LOp::SceneSeal: // captures float only, even when preparing the replay pair
-            break;
-        case LOp::Copy:
-            if (op.copy_exact_depth) return false;
-            break;
-        case LOp::Draw:
-            // motion_prefix_before_draw also refuses an attachment clear;
-            // the foreign depth claim copies float depth only.
-            return op.g->depth_owner.get()==&depth && !op.storage_depth &&
-                (op.clear || op.clear_depth || (op.full_exact_depth_write && !op.motion_marked));
-        case LOp::SurfaceRestore:
-            return op.g->depth_owner.get()==&depth;
-        default:
-            return false;
-        }
-    }
-    return false;
-}
-
 struct SceneWork {
     Context ctx{};
     using ShadowExtent = std::pair<std::uint32_t,std::uint32_t>;
@@ -2006,41 +1987,54 @@ struct SceneWork {
 
 NativeDepthSync native_depth_sync;
 
-// The scene owns the float/raw dependency. Effect recordings describe what
-// they can write; only this owner chooses the exact attachment, round trip,
-// or a dead exact write at a proven frontier.
+void SceneDepth::ensure_integer(At1HalEncoder encoder,unsigned width,unsigned height,At1HalTextureView floating) {
+    if (!integer_pending_) return;
+    if (!floating) floating=view;
+    if (!encoder || !floating || !integer_view || !width || !height)
+        throw std::runtime_error("Native integer depth export has no source");
+    At1HalTextureView before=nullptr;
+    if (!native_depth_sync.direct_depth_sync()) {
+        if (!snapshot_view) throw std::runtime_error("Native integer depth export has no snapshot");
+        auto source=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT,destination=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
+        source.texture=integer;destination.texture=snapshot;
+        const At1HalExtent3D extent{width,height,1};
+        at1HalEncoderCopyTextureToTexture(encoder,&source,&destination,&extent);
+        before=snapshot_view;
+    }
+    native_depth_sync.sync_authored_depth(encoder,floating,before,integer_view,width,height);
+    integer_pending_=false;
+    reconciled_float=true;
+}
+
+// Authored effects write the scene's canonical D32 attachment. Export is
+// deferred until an explicit integer reader, never eagerly after an effect.
 struct SceneAuthoredDepth {
     SceneDepth &target;
     At1HalTextureView floating;
     unsigned width,height;
-    enum class Write { none, dead, paired, sync };
+    enum class Write { none, deferred };
     Write write;
 
     SceneAuthoredDepth(SceneDepth &target,At1HalTextureView floating,unsigned width,unsigned height,
-                       bool writes,bool exact_needed,bool supports_paired)
+                       bool writes)
         : target(target),floating(floating),width(width),height(height),
-          write(!writes ? Write::none : !exact_needed ? Write::dead :
-                supports_paired && target.supports_paired_authored() ? Write::paired : Write::sync) {}
+          write(writes ? Write::deferred : Write::none) {}
 
     At1HalTextureView exact_attachment() const noexcept {
-        return write==Write::paired ? target.integer_view : nullptr;
+        return nullptr;
     }
-    bool snapshot() const { return write==Write::sync && !native_depth_sync.direct_depth_sync(); }
     void before(At1HalEncoder encoder) const {
-        if (!snapshot()) return;
-        auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT,dst=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
-        src.texture=target.integer;dst.texture=target.snapshot;
-        const At1HalExtent3D extent{width,height,1};
-        at1HalEncoderCopyTextureToTexture(encoder,&src,&dst,&extent);
+        // A saturated 32-bit integer can carry information absent from D32.
+        // Publish an intervening change before another authored group could
+        // return that texel to the same float value. Ordinary <=24-bit scene
+        // depth has no such history dependency.
+        if (write!=Write::none && !target.z24_range)
+            target.ensure_integer(encoder,width,height,floating);
     }
     void after(At1HalEncoder encoder) const {
+        (void)encoder;
         if (write==Write::none) return;
-        if (write==Write::sync)
-            native_depth_sync.sync_authored_depth(encoder,floating,snapshot() ? target.snapshot_view : nullptr,
-                target.integer_view,width,height);
-        // Float can be off-grid even after the projected integer is correct.
-        target.exact_float_view=target.z16_range=false;
-        target.reconciled_float=write!=Write::dead;
+        target.mark_native_depth_write();
     }
 };
 
@@ -2642,14 +2636,19 @@ bool motion_snapshot_seed(At1HalEncoder enc,Gen &g) {
     }
     auto seed=slot->storage ? slot->storage : std::make_shared<OrderedSceneFrame::Seed>();
     const auto &z=*g.depth_owner;
-    const auto known=z.seed_depth_prefix.at({g.motion->epoch,g.motion->layout},z.motion_revision);
+    const auto known=z.integer_pending() ? std::optional<SeedDepthValue>{} :
+        z.seed_depth_prefix.at({g.motion->epoch,g.motion->layout},z.motion_revision);
     const At1HalExtent3D extent{replay.width,replay.height,1};
     if(!seed->prepare(replay.device,extent,known)) return false;
     *slot={seed,false,replay.width,replay.height};
     copy_seed_plane(enc,g.color,seed->color,extent);
+    // Keep an unmaterialized export unmaterialized in the replay seed. Its
+    // previous raw values preserve high bits for untouched saturated cells;
+    // only a later integer consumer of this recipe needs a conversion.
     if(seed->exact) copy_seed_plane(enc,z.integer,seed->exact,extent);
     if(seed->depth) copy_seed_plane(enc,g.depth,seed->depth,extent,At1HalTextureAspect_DepthOnly);
     seed->exact_z16=(z.exact_float_view && z.z16_range) || (known && known->float_known);
+    seed->integer_pending=z.integer_pending();
     replay.seed=std::move(seed);
     return true;
 }
@@ -6472,6 +6471,13 @@ SceneSurfaceRead scene_read_surface(std::uint64_t resource) {
         depth->exact_float_view,selected->widescreen};
 }
 
+void scene_export_depth(At1HalEncoder encoder,std::uint64_t resource) {
+    auto *selected=surface_generation(resource);
+    if (!selected || !selected->depth_owner || !selected->depth_owner->resource)
+        throw std::runtime_error("Native surface depth export has no published owner");
+    selected->depth_owner->ensure_integer(encoder,unsigned(selected->w),unsigned(selected->h));
+}
+
 void scene_restore_surface_values(std::vector<SceneSurfaceValue> values) {
     using namespace live;
     const auto output=scene_output;
@@ -8482,6 +8488,12 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         At1HalTextureView depth_view,bool exact_attachment_compare,const WorldModelUniform *sampled_program=nullptr,
         const std::shared_ptr<const WorldUvResident> &sampled_uv={},ReplayWorldUploads *replay=nullptr,
         WorldPhaseCamera *phase_camera=nullptr,const WorldParameters *linear_pose=nullptr) {
+    // This integer material reads or writes the derived plane. Close any
+    // queued native attachment draws before publishing their D32 result.
+    if (target.depth_owner->integer_pending()) {
+        if (!world_pass.close()) return false;
+        target.depth_owner->ensure_integer(encoder,unsigned(target.w),unsigned(target.h),depth_view);
+    }
     std::optional<WorldDrawParameters> evaluated;
     // Source and held actions already own the pose for this target chart.
     const bool held=&sample==&node.source && (!replay ||
@@ -8881,7 +8893,6 @@ bool OrderedSceneFrame::prepare_source(At1HalEncoder encoder) const noexcept try
             ++candidate->world_actions;
             if (mesh.arity==3 || mesh.source->topology==scene_source::WorldTopology::rectangle)
                 field_runs+=runs;
-            if (scene_copy_exact_depth((*world)->material->look)) candidate->exact_depth_read_end=i+1;
             continue;
         }
         const auto *draw=std::get_if<Draw>(&action);
@@ -8893,7 +8904,6 @@ bool OrderedSceneFrame::prepare_source(At1HalEncoder encoder) const noexcept try
         candidate->total_work+=std::max(1u,draw->run.shapes);
         if (draw->self_source && source_copy<actions.size()) candidate->plan[source_copy].source_copy_read=true;
         const bool snapshots=draw->destination || scene_copy_exact_depth(draw->run.look);
-        if (snapshots) candidate->exact_depth_read_end=i+1;
         const auto vertices=std::span(held_vertices).subspan(draw->run.first_vertex,draw->run.vertices);
         const auto *sc=draw->run.scissor;
         std::array box{sc[0],sc[1],sc[2],sc[3]};
@@ -9157,7 +9167,7 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
     const auto *shadow=LV.replay_scratch.shadow.get();
     target.logical_w=logical_w;target.logical_h=logical_h;target.x_scale=projection;target.widescreen=projection<1.f;
     unsigned binding_creates=0,field_groups=0,field_members=0,gather_passes=0,snapshot_groups=0,joined=0;
-    unsigned authored_depth_syncs=0,authored_depth_paired=0,authored_depth_dead=0;
+    unsigned authored_depth_deferred=0;
     const float alpha=static_cast<float>(sample.alpha());
     scene_camera::SampleCache cameras;
     std::array<WorldPhaseCamera,camera_pair_limit> phase_cameras;
@@ -9263,6 +9273,7 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
     auto &replay_depth=*target.depth_owner;
     replay_depth.exact_float_view=replay_depth.z16_range=replay_depth.z24_range=seed_z16;
     replay_depth.reconciled_float=false;
+    replay_depth.integer_pending_=initial && initial->integer_pending;
     const auto after_draw_depth=[&](const Look &look,const std::uint32_t *setup) {
         if (look.zwrite || look.two_pass || look.storage_depth)
             replay_depth.native_write(look.sloped_depth && !look.storage_depth,setup[23]);
@@ -9319,6 +9330,7 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
             for (unsigned slot=0;slot<count;++slot)
                 if (planes[slot]&(1u<<plane)) regions[used++]=boxes[slot];
             if (!used) continue;
+            if (plane) replay_depth.ensure_integer(encoder,width,height,actual.depth);
             scene_snapshot_batch::emit_copy_regions(std::span(regions).first(used),[&](Box region) {
                 copy_box(plane ? target.depth_owner->integer : output.color(),
                          plane ? target.depth_owner->snapshot : shadow->texture,region,At1HalTextureAspect_All);
@@ -9383,8 +9395,7 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
             const auto &selected=alpha==1 && endpoint ? *endpoint : *left;
             const bool writes=selected.writes_scene_depth();
             if (writes) cached_depth={};
-            const SceneAuthoredDepth depth(replay_depth,actual.depth,width,height,writes,
-                i+1<geometry->exact_depth_read_end,selected.supports_paired_depth());
+            const SceneAuthoredDepth depth(replay_depth,actual.depth,width,height,writes);
             const auto exact_view=replay_depth.integer_view;
             const bool share=selected.shares_scene_pass() && (depth.exact_attachment() ||
                 (depth.write==SceneAuthoredDepth::Write::none && world_pass.has_pass(encoder,actual.color,exact_view,actual.depth)));
@@ -9396,9 +9407,7 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
             if (!(prepared ? renderer.record(encoder,*left,exact,shared) :
                 renderer.record_sample(encoder,*left,*transition,alpha,actual,exact,shared))) return false;
             depth.after(encoder);
-            authored_depth_syncs+=depth.write==SceneAuthoredDepth::Write::sync;
-            authored_depth_paired+=depth.write==SceneAuthoredDepth::Write::paired;
-            authored_depth_dead+=depth.write==SceneAuthoredDepth::Write::dead;
+            authored_depth_deferred+=depth.write==SceneAuthoredDepth::Write::deferred;
             continue;
         }
         if (const auto world=std::get_if<World>(&action)) {
@@ -9511,6 +9520,14 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
         const auto &look=run.look;
         const bool snapshots=draw.destination || scene_copy_exact_depth(look);
         if (!sampled[n].area()) { ++n; continue; }
+        // A raw writer may preserve cells and use a raster depth that is
+        // intentionally off the integer grid. Export before that writer,
+        // not afterward when conversion would lose its authoritative bits.
+        if (replay_depth.integer_pending() &&
+            (look.zwrite || look.two_pass || look.storage_depth)) {
+            finish_pass();
+            replay_depth.ensure_integer(encoder,width,height,actual.depth);
+        }
         if (const auto *batch=field_batch(wave_index,batch_index,i)) {
             const auto &wave=waves[wave_index];
             if (!batch_index) {
@@ -9627,10 +9644,10 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
             "[motion-camera-phase] left=%llu right=%llu shared_worlds=%u shared_camera_pairs=%u gpu_poses=%u\n",
             static_cast<unsigned long long>(picture),static_cast<unsigned long long>(right->picture),
             phase_camera_worlds,phase_camera_pairs,gpu_pose_worlds);
-        if (authored_depth_syncs || authored_depth_paired || authored_depth_dead || world_pass.mixed_passes)
-            std::fprintf(stderr,"[motion-authored-depth] left=%llu right=%llu sync=%u paired=%u dead=%u shared_passes=%u\n",
+        if (authored_depth_deferred || world_pass.mixed_passes)
+            std::fprintf(stderr,"[motion-authored-depth] left=%llu right=%llu deferred=%u shared_passes=%u\n",
                 static_cast<unsigned long long>(picture),static_cast<unsigned long long>(right->picture),
-                authored_depth_syncs,authored_depth_paired,authored_depth_dead,world_pass.mixed_passes);
+                authored_depth_deferred,world_pass.mixed_passes);
         world_pass.binding_audit.trace("sample",picture);
         world_pass.trace_field_strips("sample",picture);
     }
@@ -9830,8 +9847,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
         "scene-fork-before-raster","scene-fork-before-world","scene-fork-before-other"};
     static_assert(std::size(fork_barrier_names)==static_cast<unsigned>(SceneForkBarrier::count));
     std::array<std::uint64_t,std::size(fork_barrier_names)> fork_barriers{},fork_barrier_bytes{};
-    constexpr const char *depth_event_names[]{"scene-authored-depth-sync","scene-authored-depth-paired",
-                                              "scene-authored-depth-dead"};
+    constexpr const char *depth_event_names[]{"scene-authored-depth-deferred"};
     std::array<std::uint64_t,std::size(depth_event_names)> depth_calls{},depth_pixels{};
     std::uint64_t binding_creates=0, binding_hits=0, render_passes=0, batched_ops=0, draw_calls=0, joined_runs=0;
     std::uint64_t backdrop_copies=0, backdrop_bytes=0;
@@ -9910,12 +9926,11 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             static_assert(kSceneAuthoredLimit<=::at1::wgpu_scene::EffectRenderer::max_recordings);
             std::array<const void *,kSceneAuthoredLimit> callbacks;
             std::array<const Recording *,kSceneAuthoredLimit> recordings;
-            bool supports_paired=bool(work.resident),shares_scene_pass=bool(work.resident);
+            bool shares_scene_pass=bool(work.resident);
             const auto collect=[&](const SceneWork::AuthoredWork &entry,std::size_t i) {
                 if (record) callbacks[i]=entry.owned.get();
                 else {
                     recordings[i]=entry.resident.get();
-                    supports_paired &= entry.resident->supports_paired_depth();
                     shares_scene_pass &= entry.resident->shares_scene_pass();
                 }
             };
@@ -9932,8 +9947,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                 ++LV.cursor;
             }
             auto &owner=*op.g->depth_owner;
-            const SceneAuthoredDepth depth(owner,op.g->depth_view,unsigned(op.g->w),unsigned(op.g->h),authored_depth,
-                !authored_depth || !exact_depth_overwritten(std::span(LV.ops).subspan(LV.cursor),upto,owner),supports_paired);
+            const SceneAuthoredDepth depth(owner,op.g->depth_view,unsigned(op.g->w),unsigned(op.g->h),authored_depth);
             const bool share=shares_scene_pass && (depth.exact_attachment() ||
                 (depth.write==SceneAuthoredDepth::Write::none &&
                  world_pass.has_pass(enc,op.g->color_view,owner.integer_view,op.g->depth_view)));
@@ -9949,15 +9963,9 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             else if (!scene_motion_renderer().record_batch(enc,std::span(recordings).first(count),exact,shared))
                 throw std::runtime_error("Resident authored draw failed");
             depth.after(enc);
-            if (trace_copies) {
-                if (depth.snapshot()) { ++copy_count[4];copy_bytes[4]+=std::uint64_t(depth.width)*depth.height*4; }
-                const auto note=[&](unsigned route) {
-                    ++depth_calls[route];
-                    depth_pixels[route]+=std::uint64_t(depth.width)*depth.height;
-                };
-                if (depth.write==SceneAuthoredDepth::Write::sync) note(0);
-                if (depth.write==SceneAuthoredDepth::Write::paired) note(1);
-                if (depth.write==SceneAuthoredDepth::Write::dead) note(2);
+            if (trace_copies && depth.write==SceneAuthoredDepth::Write::deferred) {
+                ++depth_calls[0];
+                depth_pixels[0]+=std::uint64_t(depth.width)*depth.height;
             }
             if (LV.motion_capture) for (auto i=LV.cursor-count;i<LV.cursor;++i) {
                 const auto &active=LV.ops[i];
@@ -9983,6 +9991,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             };
             const auto emit_copy=[&](batch::Rect r, unsigned plane) {
                 const SceneEncodeTime::Scope timed(scene_time,SceneEncodeTime::snapshot);
+                if (plane==2) op.g->depth_owner->ensure_integer(enc,unsigned(op.g->w),unsigned(op.g->h));
                 auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT, to=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
                 from.texture=plane==2 ? op.g->depth_owner->integer : op.g->color;
                 if (plane==1) {
@@ -10073,6 +10082,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                         meta[0]=admitted;
                         meta[4]=admitted_bounds.x; meta[5]=admitted_bounds.y;
                         meta[6]=admitted_bounds.w; meta[7]=admitted_bounds.h;
+                        g.depth_owner->ensure_integer(enc,unsigned(g.w),unsigned(g.h));
                         const bool direct=field.bind_live(g.color_view,g.depth_owner->integer_view);
                         auto group=field.groups.bind(meta);
                         if (group) {
@@ -10224,6 +10234,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                 {op.g->color_view,op.g->depth_owner->integer_view,op.g->depth_view},
                 {std::uint32_t(op.g->w),std::uint32_t(op.g->h),op.g->x_scale});
             op.g->depth_owner->reconciled_float=false;
+            op.g->depth_owner->integer_pending_=op.src->depth_owner->integer_pending();
             op.g->depth_owner->exact_float_view=op.src->depth_owner->exact_float_view;
             op.g->depth_owner->z16_range=op.src->depth_owner->z16_range;
             op.g->depth_owner->z24_range=op.src->depth_owner->z24_range;
@@ -10245,6 +10256,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             auto &z=*op.g->depth_owner;
             z.exact_float_view=value.exact_float!=0;
             z.reconciled_float=false;
+            z.integer_pending_=false;
             const auto upper_bound=std::ranges::max(value.integer);
             z.z16_range=upper_bound<=0xffffu;
             z.z24_range=upper_bound<=0xffffffu;
@@ -10474,6 +10486,12 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                 return write->surface_layout.depth || write->clear;
             })) motion_before_z_write(enc,op,true);
             if (op.motion_marked) motion_prefix_before_draw(enc,op,true);
+            if (!(op.clear || op.clear_depth) && g.depth_owner->integer_pending() &&
+                std::any_of(items,items+run_count,[](const DrawItem &item) {
+                    const auto &look=item.run->look;
+                    return look.zwrite || look.two_pass || look.storage_depth;
+                }))
+                g.depth_owner->ensure_integer(enc,unsigned(g.w),unsigned(g.h));
             At1HalRenderPassColorAttachment colors[2] = {
                 AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT};
             colors[0].view = g.color_view;

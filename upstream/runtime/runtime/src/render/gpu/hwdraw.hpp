@@ -253,6 +253,9 @@ struct SceneSurfaceRead {
     explicit operator bool() const { return color && integer && depth && depth_owner && depth_resource; }
 };
 SceneSurfaceRead scene_read_surface(std::uint64_t resource);
+// Explicit checkpoint/raw-depth consumer. Encode after pending scene work
+// and before scene_read_surface; submit through the normal queue owner.
+void scene_export_depth(At1HalEncoder,std::uint64_t resource);
 struct SceneSurfaceValue {
     std::uint64_t color_resource{},depth_resource{};
     std::uint32_t width{},height{},logical_w{},logical_h{},scale{},exact_float{},widescreen{};
