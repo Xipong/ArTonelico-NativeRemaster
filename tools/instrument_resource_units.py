@@ -214,6 +214,36 @@ def instrument_scene_fade(source, image=None):
     return '#include "at1_scene_fade.hpp"\n' + source[:at] + hook + source[at:]
 
 
+FIELD_PICKUP_LABEL = 'L_001BE81C:\n'
+FIELD_PICKUP_CALL = '    if (ps2::at1_field_progression::defer_soleil_stone_pickup(c)) return;\n'
+
+
+def field_pickup_owner(files, image):
+    # Source chain: map row -> exact actor descriptor -> exact one-item payload.
+    # Also bind the dispatch slot and the competing automatic and craft owners.
+    words = {
+        0x8422d4: 0x8229f8, 0x8229f8: 0x6409018d, 0x822a1c: 0x7fbef8,
+        0x7fbef8: 0x00010054, 0xa10660: 0x1beb34,
+        0x1be81c: 0x27bdfd50, 0x1bed90: 0x0c0c6ae8,
+        0x1990dc: 0x0c065d2e, 0x199164: 0x0c06c637,
+        0x74f51c: 0x742b28, 0x74f520: 0x742b40,
+        0x74f53c: 0x742bb0, 0x742bb8: 0x7fffff01, 0x742bbc: 391,
+    }
+    owners = [name for name, data in files.items() if name.endswith('.cpp')
+              and FIELD_PICKUP_LABEL.encode() in data]
+    if (any(image.u32(pc) != word for pc, word in words.items()) or len(owners) != 1
+            or files[owners[0]].count(FIELD_PICKUP_LABEL.encode()) != 1
+            or sha(block(files[owners[0]].decode(), 0x1be81c, 0x1be850).encode())
+            != '9f393e239baaccb547dd912c539928f32137ac7392afd9ceb370238e4417025e'):
+        raise ValueError('retail field pickup/event ownership drift')
+    return owners[0]
+
+
+def instrument_field_pickup(data):
+    return b'#include "at1_field_progression.hpp"\n' + data.replace(
+        FIELD_PICKUP_LABEL.encode(), (FIELD_PICKUP_LABEL + FIELD_PICKUP_CALL).encode(), 1)
+
+
 def validate(files, elf):
     if profiles.load_profile()!=PROFILE:
         raise ValueError('resource profile changed; reload instrumenter')
@@ -223,11 +253,12 @@ def validate(files, elf):
     for pc, word in WORDS.items():
         if image.u32(pc)!=word:
             raise ValueError('resource ELF instruction binding')
-    if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings', b'at1_native_memory', b'at1_item_effects', b'at1_event_vm', b'at1_scene_registry', b'at1_scene_capture', b'at1_hse_owner_hooks', b'at1_hse_dma_hooks', b'at1_model_resource_hooks'))
+    if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings', b'at1_native_memory', b'at1_item_effects', b'at1_event_vm', b'at1_field_progression', b'at1_scene_registry', b'at1_scene_capture', b'at1_hse_owner_hooks', b'at1_hse_dma_hooks', b'at1_model_resource_hooks'))
                               for n,b in files.items() if n.endswith(('.cpp','.hpp'))):
         raise ValueError('already resource-instrumented')
     validate_item_effects(files, image)
     validate_event_vm(files, image)
+    field_pickup = field_pickup_owner(files, image)
     event_source = files['unit_0025.cpp'].decode()
     for lo, hi, digest in (
         (0x195d4c, 0x195d74, 'cf760ff391493e21319de72e48611a16a19386eea89f536dd68fc9eb5923c414'),
@@ -332,6 +363,7 @@ def validate(files, elf):
             raise ValueError('duplicate resource label across units')
     return dict(format='at1-resource-aot-input-v1',elf_sha256=resources.ELF_SHA256,
         files={n:sha(b) for n,b in files.items()},loader_sha256=LOADER_SHA256,
+        field_pickup_owner=field_pickup,
         allocator_sha256=ALLOCATOR_SHA256,
         lzr_decoder_sha256=LZR_DECODER_SHA256,lzr_wrapper_sha256=LZR_WRAPPER_SHA256,
         strlen_aot_sha256=STRLEN_AOT_SHA256,strlen_elf_sha256=STRLEN_ELF_SHA256,
@@ -439,6 +471,8 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
         transformed[owner]=model_resource.instrument(transformed[owner].decode(),owner).encode()
     for name in ITEM_EFFECT_HOOKS:
         transformed[name] = instrument_item_effects(transformed[name].decode(), name).encode()
+    pickup = actual['field_pickup_owner']
+    transformed[pickup] = instrument_field_pickup(transformed[pickup])
     receipt=dict(format='at1-resource-aot-output-v1',input=actual,
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
         adapter_sources=adapter_sources,
@@ -449,6 +483,7 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
                '001DB6E8':'dormant bounded HSE wrapper scope, no live presentation',
                f"{LOADER['loader_start']:08X}":'handled pre-prologue or unchanged original fallthrough',
                f"{LOADER['continuation']:08X}":'actual guest allocator completion -> original epilogue '+f"{LOADER['epilogue']:08X}",
+               '001BE81C':'defer the memorial stone action until its original field event completes',
                '00195D4C':'named PC event file size for the original campaign allocator',
                '00195DA0':'load named PC event and publish native dialogue, choices and command streams',
                '001037F0':'native LZR token engine and serialized partial-run continuations; original diagnostic/epilogue retained',

@@ -398,7 +398,7 @@ def adapter_sources(project, runtime=None):
                  'native/at1_native_lzr.hpp', 'native/at1_native_lzr.cpp',
                  'native/at1_native_strings.hpp', 'native/at1_native_strings.cpp',
                  'native/at1_native_memory.hpp', 'native/at1_native_memory.cpp',
-                 'native/at1_item_effects.hpp', 'native/at1_event_vm.hpp',
+                 'native/at1_item_effects.hpp', 'native/at1_event_vm.hpp', 'native/at1_field_progression.hpp',
                  'native/at1_scene_registry.hpp', 'native/at1_scene_capture.hpp', 'native/at1_scene_provenance.hpp',
                  'native/at1_hse_owner_epoch.hpp', 'native/at1_hse_actor_session.hpp', 'native/at1_hse_owner_layout.hpp', 'native/at1_hse_source_signatures.hpp', 'native/at1_hse_hook_contexts.hpp', 'native/at1_hse_register_bridge.hpp', 'native/at1_hse_source_calls.hpp', 'native/at1_hse_owner_hooks.hpp', 'native/at1_hse_source_adapter.hpp', 'native/at1_hse_owner_observation.hpp',
                  'native/at1_hse_provisional_ranges.hpp', 'native/at1_hse_dma_hooks.hpp',
