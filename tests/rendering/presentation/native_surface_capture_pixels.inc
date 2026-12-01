@@ -150,13 +150,29 @@ void native_surface_capture_pixels() {
         gpu::publish_display(owner.turn(7,{true,0x80775533u,0}));
         const unsigned restored_width=width+128u*g_scale,restored_height=height+64u*g_scale;
         hw::scene_extent(restored_width,restored_height,logical_w,logical_h,wide,wide?.75f:1.f);
-        // Discard the current display owner. The saved native values restore
-        // both colors and both independent depth representations.
+        // Capture the last display picture from a separate lifetime, then
+        // load the checkpoint. An F9 request can still name that picture.
+        const auto replacement=owner.initialize(0xade000,1,
+            {logical_w,logical_h,display::ColorFormat::rgb8,display::DepthFormat::unsigned16},
+            {logical_w,logical_h,true,false});
+        gpu::publish_display(owner.turn(0,{true,0x80651392u,0},true));
+        const DisplaySource obsolete{replacement->colors[0].value,logical_w,logical_h,false};
+        std::vector<std::uint32_t> screenshot;
+        std::uint32_t screenshot_width{},screenshot_height{};
+        need(gpu::display(obsolete,screenshot,screenshot_width,screenshot_height) &&
+             screenshot_width==restored_width && screenshot_height==restored_height &&
+             (screenshot[std::size_t(screenshot_height/2)*screenshot_width+screenshot_width/2]&0xffffffu)==0x651392u,
+             "last display capture lost the current native picture");
+
+        // Restore both colors and both independent depth representations.
         gpu::wait_idle();gpu::restore_display(nullptr);
         owner.restore(saved_owner,2);
         auto restored_turn=saved_turn;restored_turn.resources=owner.current();
         gpu::restore_display(&restored_turn);
         ps2::state::Reader restore(saved.out.data(),saved.out.size());gpu::surface_state(restore);
+        need(!gpu::display(obsolete,screenshot,screenshot_width,screenshot_height) &&
+             screenshot.empty() && !screenshot_width && !screenshot_height,
+             "capture of a retired display returned stale pixels after state replacement");
         check_solid(0,0x6b2517u);check_solid(1,0x29a4d3u);
         check_depth();
         for(unsigned bank=0;bank<2;++bank) {

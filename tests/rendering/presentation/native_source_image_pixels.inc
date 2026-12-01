@@ -120,6 +120,16 @@ void native_source_image_pixels() {
             gpu::draw_world_geometry(state,source);expected.push_back(color&0xffffffu);
         };
         for(const auto selection:selections)draw(selection.lod16,selection.filter,selection.color);
+        const auto all_mips=source.mip_sources;
+        source.mip_sources={};
+        draw(16,1,colors[0]); // TEX1 has a minification filter, but it does not select mip levels.
+        draw(-16,3,colors[0]); // Fixed magnification also only samples the base image.
+        source.mip_sources[0]=all_mips[0];
+        draw(20,2,colors[1]); // Fixed nearest-mip selection rounds down to level one.
+        draw(16,3,colors[1]); // Zero trilinear fraction does not read the next level.
+        source.mip_sources[1]=all_mips[1];
+        draw(24,3,0x80405060u); // A fractional LOD really does reach level two.
+        source.mip_sources=all_mips;
         gpu::retire_images(0); // manager reset must preserve a separate native source namespace
         draw(32,2,colors[2]);
         if(indexed) {publish_palette(4,true);select_palette(4);}
