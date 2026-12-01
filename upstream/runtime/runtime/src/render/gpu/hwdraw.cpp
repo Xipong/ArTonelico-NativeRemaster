@@ -8571,7 +8571,9 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         (node.mesh->byte_fog && sample.object.fog>=0.f && sample.object.fog<=255.f);
     constexpr unsigned sprite_chart=4u|262144u;
     const bool sprite=node.mesh->source->topology==scene_source::WorldTopology::rectangle;
-    const bool field_material=!clipped && destination && exact && !look.storage_depth && instances==1 &&
+    // The ordered field resolver reads the live color and raw Z planes once
+    // for the group. Hardware Z only removes the serial draw's depth copy.
+    const bool field_material=!clipped && destination && !look.storage_depth && instances==1 &&
         !program.info[1] && !(unsigned(state.xy_kind[2])&4u) &&
         !node.material->replacement && node.texture && (setup[0]&modulated_rgba)==modulated_rgba && byte_fog &&
         field_capture_material(look,setup,sprite ? sprite_chart : 0u);

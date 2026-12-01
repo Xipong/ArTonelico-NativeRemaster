@@ -55,8 +55,6 @@ owned_image::TextureLease bind_native_image(const std::uint32_t *s,const std::ui
             }
         }
         if(!texture.palette)return refuse();
-        for(unsigned i=0;i<(four?16u:256u);++i)
-            if(!texture.palette->valid[texture.palette_first+i])return refuse();
     }
     for(unsigned i=0;i<texture.levels;++i) {
         const auto w=std::max(1u,(texture.width+(1u<<i)-1)>>i),h=std::max(1u,(texture.height+(1u<<i)-1)>>i);
@@ -68,6 +66,9 @@ owned_image::TextureLease bind_native_image(const std::uint32_t *s,const std::ui
     }
     const auto key=texture.key();
     if(auto it=g_image_bindings.find(key);it!=g_image_bindings.end())if(auto value=it->second.lock())return value;
+    // The admitted lease certifies coverage for this exact palette and bank.
+    if (indexed) for(unsigned i=0;i<(four?16u:256u);++i)
+        if(!texture.palette->valid[texture.palette_first+i])return refuse();
     auto value=std::make_shared<const owned_image::Texture>(std::move(texture));
     g_image_bindings[key]=value;
     return value;

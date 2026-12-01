@@ -1321,7 +1321,7 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
         unsigned clears{},compute_clears{},imports{};
         std::uint64_t clear_bytes{};
     };
-    enum class Domain { single_call, carried, isolated, wrap, shared_import, palette_import };
+    enum class Domain { single_call, carried, isolated, wrap, shared_import, palette_import, paired_import };
     const auto source_run=[&](bool wide,bool wrap,bool serial=false,Domain domain=Domain::single_call) -> SourceResult {
         if (wide) setenv("AT1_WORLD_SOURCE_FIELD_WIDE_QA","1",1);
         if (serial) setenv("AT1_WORLD_SERIAL_SNAPSHOT_QA","1",1);
@@ -1330,9 +1330,12 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
         const auto init=at1HalBeginEncoding(g_device,nullptr);
         colors[0].view=target->color_view;
         colors[1].view=target->depth_owner->integer_view;
-        colors[1].clearValue.r=65543;
+        const bool paired=domain==Domain::paired_import;
+        const unsigned initial_z=paired ? 7u : 65543u;
+        colors[1].clearValue.r=initial_z;
         depth.view=target->depth_view;
-        depth.depthClearValue=65543.f/16777216.f;
+        depth.depthClearValue=float(initial_z)/16777216.f;
+        if (paired) target->depth_owner->native_clear();
         auto initialize=at1HalEncoderBeginRenderPass(init,&pass);
         at1HalRenderPassEnd(initialize);at1HalRenderPassRelease(initialize);
         submit(init);
@@ -1357,7 +1360,7 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
         b->source.object.source.anchor[0]=30.f;
         b->state=world_uniform(b->source,*target,*b->mesh);
         b->uniform=upload_world_parameters(b->state);
-        const bool palette_change=domain==Domain::palette_import;
+        const bool palette_change=paired || domain==Domain::palette_import;
         const bool separate_materials=palette_change || domain==Domain::shared_import;
         const bool multi_call=domain!=Domain::single_call && !separate_materials;
         if (separate_materials) {
@@ -1456,7 +1459,14 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
         const auto palette_groups=source_run(false,false,false,Domain::palette_import);
         const auto palette_serial=source_run(false,false,true,Domain::palette_import);
         need(palette_groups.pixels==palette_serial.pixels,
-             "an indexed palette miss still closes the previous World group before importing");
+             "queued World samples retain both indexed palettes");
+        const auto paired=source_run(false,false,false,Domain::paired_import);
+        const auto paired_serial=source_run(false,false,true,Domain::paired_import);
+        need(paired.pixels==paired_serial.pixels && paired.pixels[shared_pixel]!=paired.pixels[0] &&
+             paired.pixels[width*height+shared_pixel]!=7u,
+             "batched field composition matches hardware GEQUAL with changing palettes");
+        std::cout<<"Canonical paired World: color copies="<<paired.color_copies<<" depth copies="<<paired.depth_copies
+                 <<" resolves="<<paired.dispatches<<" serial color copies="<<paired_serial.color_copies<<'\n';
     };
     if (import_only) {
         verify_import();

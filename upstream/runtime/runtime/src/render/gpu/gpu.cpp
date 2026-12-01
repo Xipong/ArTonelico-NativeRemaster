@@ -4195,7 +4195,8 @@ void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
 
 void publish_image(const at1_tim2_transfer::Upload &source) {
     if(!source.valid())throw std::logic_error("invalid authored image resource");
-    flush_all();
+    // Each admitted draw already holds its immutable image and palette.
+    // Publishing the next revision needs no raster batch boundary.
     if(!g_pc_scene || source.width>2048 || source.height>2048 ||
        !g_native_images.upload({source.source.object,source.source.part,source.source.bank},
                               {source.width,source.height,source.format},source.pixels))
@@ -4208,9 +4209,7 @@ void publish_image(const at1_tim2_transfer::Upload &source) {
 }
 
 void retire_images(std::uint64_t object) {
-    // Queued draws capture their immutable leases before the source object
-    // can be retired or published again with a new revision.
-    flush_all();
+    // Retire future lookups. Recorded batches retain their exact revisions.
     if(object)g_native_images.release_object(object);
     else g_native_images.release_if([](const auto &key){return !(key.object&at1_tim2_transfer::kNativeSourceBit);});
     std::erase_if(g_image_bindings,[](const auto &entry){return entry.second.expired();});
