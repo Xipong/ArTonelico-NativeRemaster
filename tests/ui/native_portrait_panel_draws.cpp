@@ -33,13 +33,11 @@ void ctc2(Cpu&,unsigned,std::uint32_t){bad("unexpected ctc2");}
 }
 namespace gen {
 using namespace ps2;
-constexpr unsigned display=0x1f00000,stack=0x1e00000,owner=0x573ee0,gp=0x1d08000,prefix_qwc=461;
+constexpr unsigned display=0x1f00000,stack=0x1e00000,owner=0x573ee0,gp=0x1d08000;
 constexpr at1_texture_labels::Binding at1_texture_label_binding{};
 constexpr at1_system_menu::PageBinding at1_system_page_binding{};
 std::vector<screen_source::Draw> draws;
-unsigned flushes{};
 bool capture(Cpu&,const screen_source::Draw &draw){
-    if(ld32(display)!=ld32(display+4))bad("portrait overtook prior source work");
     draws.push_back(draw);return true;
 }
 void unit_0004(Cpu&,unsigned,unsigned);
@@ -48,7 +46,7 @@ void unit_0006(Cpu&,unsigned,unsigned);
 void unit_0009(Cpu&,unsigned,unsigned);
 void unit_0022(Cpu&,unsigned,unsigned);
 void unit_0033(Cpu&,unsigned,unsigned);
-enum class Control {ordinary,missing_begin,missing_first,missing_finish,reordered,malformed,duplicate_last,refresh,reset,rollover};
+enum class Control {ordinary,missing_begin,missing_first,missing_finish,reordered,malformed,duplicate_last,refresh,reset};
 Control control;
 unsigned callbacks,expected_parts;
 std::uint64_t frame=14824;
@@ -69,12 +67,7 @@ void fixture_writer(Cpu &c,unsigned sprite,unsigned kind,screen_source::Draw &dr
     if(!index && control==Control::refresh){++frame;at1::window_ui::publish_display(resized);}
     if(!index && control==Control::reset)at1::hud_source::reset();
 }
-void unit_0001(Cpu &c,unsigned entry,unsigned){
-    if(entry!=259 || control!=Control::rollover || flushes++ || !draws.empty() ||
-       ld32(display)!=kScratchpadBase+8192+prefix_qwc*16)bad("unexpected preceding source flush");
-    st32(display,kScratchpadBase);st32(display+4,kScratchpadBase);st32(display+48,0);
-    ++frame;at1::window_ui::publish_display(resized);c.pc=c.r[31].w[0];
-}
+void unit_0001(Cpu&,unsigned,unsigned){bad("portrait entered retired packet flush");}
 void unit_000F(Cpu&,unsigned,unsigned){bad("unexpected portrait animation call");}
 void unit_0003(Cpu &c,unsigned entry,unsigned){
     if(entry!=247 && entry!=249 && entry!=175 && entry!=203 && entry!=245 && entry!=225)
@@ -91,13 +84,13 @@ namespace {
 using namespace ps2;
 namespace hud=at1::hud_source;
 using gen::Control;
-struct Draw {std::vector<screen_source::Draw> values;std::vector<hud::Vertex> intent;unsigned flushes;};
+struct Draw {std::vector<screen_source::Draw> values;std::vector<hud::Vertex> intent;};
 unsigned list_size(unsigned desc){unsigned count=0;while(count<64 && ld32(desc+48*count))++count;
     if(!count || count==64)bad("source list has no bounded nonempty roster");return count;}
-Draw draw(unsigned side,unsigned id,bool observe,unsigned mode,unsigned bank_index=0,unsigned ret=0x1cf5f8,
+Draw draw(unsigned side,unsigned id,bool observe,unsigned bank_index=0,unsigned ret=0x1cf5f8,
           Control control=Control::ordinary,bool same_epoch=false,bool jack_atlas=false){
-    (void)mode;if(!same_epoch)hud::reset();
-    gen::draws.clear();gen::flushes=0;
+    if(!same_epoch)hud::reset();
+    gen::draws.clear();
     screen_source::submit=gen::capture;
     gen::frame=14824;gen::control=control;gen::callbacks=0;
     gen::expected_parts=list_size(ld32(0x56e2a0+16*(3*id+side)))+
@@ -106,14 +99,8 @@ Draw draw(unsigned side,unsigned id,bool observe,unsigned mode,unsigned bank_ind
     const unsigned bank_offset=8192*bank_index, bank=kScratchpadBase+bank_offset;
     std::memset(g_spr,0xa5,kScratchpadSize);
     std::memset(g_ram+gen::stack-4096,0,4096);
-    const unsigned prefix=control==Control::rollover?gen::prefix_qwc:0;
-    if (prefix) {
-        if (bank_index!=1 || gen::expected_parts!=11) bad("rollover fixture requires 11 pieces from bank 1");
-        // A preceding source span must be released before the first native
-        // portrait. The controlled flush boundary rotates its storage bank.
-    }
-    st32(gen::display,bank+prefix*16);st32(gen::display+4,bank);
-    st32(gen::display+48,prefix);
+    st32(gen::display,bank);st32(gen::display+4,bank);
+    st32(gen::display+48,0);
     for(unsigned s=0;s<3;++s){
         const auto p=gen::owner+256*s;
         std::memset(g_ram+p,0,256);
@@ -167,16 +154,16 @@ Draw draw(unsigned side,unsigned id,bool observe,unsigned mode,unsigned bank_ind
         gen::unit_0009(c,ret==0x18baa0?93:91,0);
     } else gen::unit_0009(c,85,0);
     if(c.pc!=ret || c.r[29].w[0]!=gen::stack) bad("retail exit/stack");
-    if(ld32(gen::display)!=ld32(gen::display+4) || gen::flushes!=bool(prefix) ||
+    if(ld32(gen::display)!=ld32(gen::display+4) ||
        !std::all_of(g_spr,g_spr+kScratchpadSize,[](auto x){return x==0xa5;}))bad("portrait retained old packet generation");
-    Draw result{gen::draws,{},gen::flushes};
+    Draw result{gen::draws,{}};
     for(const auto &value:result.values)if(value.hud && hud::portrait_family(value.hud->first.family)){
         result.intent.push_back(value.hud->first);result.intent.push_back(value.hud->second);
     }
     return result;
 }
 void same_geometry(const Draw &a,const Draw &b){
-    if(a.values.size()!=b.values.size() || a.flushes!=b.flushes)bad("portrait native submission order changed");
+    if(a.values.size()!=b.values.size())bad("portrait native submission order changed");
     for(unsigned i=0;i<a.values.size();++i){
         const auto &x=a.values[i],&y=b.values[i];
         if(x.count!=y.count || x.topology!=y.topology || x.texture!=y.texture)bad("portrait source material changed");
@@ -216,13 +203,13 @@ int main(int argc,char **argv) try {
     if(!patch.begin_frame(14824)) ps2::bad("source frame");
     hud::frame_provider.store(+[]()->std::uint64_t{return gen::frame;});
     std::uint64_t previous=0;
-    for(unsigned mode:{0u,2u}) for(const auto metrics:{at1::ui_coordinates::DisplayMetrics{1920,1080,1920,1080,1},
+    for(unsigned bank:{0u,1u}) for(const auto metrics:{at1::ui_coordinates::DisplayMetrics{1920,1080,1920,1080,1},
                     at1::ui_coordinates::DisplayMetrics{2559,1439,2559,1439,2}}) {
         at1::window_ui::publish_display(metrics);
         for (auto [side,id] : {std::pair{0u,1u}, std::pair{1u,1u}, std::pair{2u,1u}, std::pair{1u,94u}}) {
-            const auto baseline=draw(side,id,false,mode,mode?1:0);
+            const auto baseline=draw(side,id,false,bank);
             if (!baseline.intent.empty()) ps2::bad("disabled observer emitted intent");
-            const auto candidate=draw(side,id,true,mode,mode?1:0);
+            const auto candidate=draw(side,id,true,bank);
             same_geometry(baseline,candidate);
             if (!side) {
                 if (!candidate.intent.empty()) ps2::bad("central slot acquired side intent");
@@ -232,7 +219,7 @@ int main(int argc,char **argv) try {
             if (invocation<=previous) ps2::bad("source invocation reused across draws/reset");
             previous=invocation;
             for (unsigned ret:{0x123456u,0x1cf5f9u}) {
-                const auto wrong=draw(side,id,true,mode,mode?1:0,ret);
+                const auto wrong=draw(side,id,true,bank,ret);
                 same_geometry(baseline,wrong);
                 if (!wrong.intent.empty()) ps2::bad("foreign world root acquired intent");
             }
@@ -241,10 +228,10 @@ int main(int argc,char **argv) try {
     const at1::ui_coordinates::DisplayMetrics metrics{1920,1080,1920,1080,16};
     for(unsigned side:{1u,2u}) {
         at1::window_ui::publish_display(metrics);
-        const auto baseline=draw(side,1,false,0,0,0x18bb80);
+        const auto baseline=draw(side,1,false,0,0x18bb80);
         const auto live_epoch=hud::epoch.load();
         for (const auto control:{Control::ordinary,Control::ordinary,Control::refresh}) {
-            const auto live=draw(side,1,true,0,0,0x18bb80,control,true);
+            const auto live=draw(side,1,true,0,0x18bb80,control,true);
             same_geometry(baseline,live);
             const auto invocation=check_roster(live,side,1,metrics,gen::stack-112);
             if (invocation<=previous || hud::epoch.load()!=live_epoch)
@@ -254,34 +241,23 @@ int main(int argc,char **argv) try {
         at1::window_ui::publish_display(metrics);
         for (const auto control:{Control::missing_begin,Control::missing_first,Control::reordered,
                                 Control::malformed,Control::duplicate_last,Control::missing_finish,Control::reset}) {
-            const auto invalid=draw(side,1,true,0,0,0x18bb80,control);
+            const auto invalid=draw(side,1,true,0,0x18bb80,control);
             same_geometry(baseline,invalid);
             const auto &published=at1::dialogue_scene::producer::portraits[side-1].link;
             if(published.invocation && published.epoch==hud::epoch.load())
                 ps2::bad("invalid continuation published a complete current source roster");
         }
-        const auto tampered=draw(side,1,true,0,0,0x18bb81);
+        const auto tampered=draw(side,1,true,0,0x18bb81);
         same_geometry(baseline,tampered);
         if (!tampered.intent.empty()) ps2::bad("foreign resident loop admitted");
         for(unsigned ret:{0x18baa0u,0x123450u}) {
-            const auto a=draw(side,1,false,0,0,ret);
-            const auto b=draw(side,1,true,0,0,ret);
+            const auto a=draw(side,1,false,0,ret);
+            const auto b=draw(side,1,true,0,ret);
             same_geometry(a,b);
             if (!b.intent.empty()) ps2::bad("foreign/scaled caller admitted");
         }
     }
-    for (const auto ret:{0x1cf5f8u,0x18bb80u}) for (unsigned mode:{0u,2u}) {
-        at1::window_ui::publish_display(metrics);
-        const auto baseline=draw(1,1,false,mode,1,ret,Control::rollover);
-        at1::window_ui::publish_display(metrics);
-        const auto split=draw(1,1,true,mode,1,ret,Control::rollover);
-        same_geometry(baseline,split);
-        if(split.flushes!=1 || split.values.size()!=11)ps2::bad("native ordered flush lost a portrait member");
-        const auto invocation=check_roster(split,1,1,metrics,gen::stack-(ret==0x1cf5f8?144:112));
-        if (invocation<=previous) ps2::bad("rollover reused invocation");
-        previous=invocation;
-    }
-    const auto jack=draw(1,304,false,0,0,0x18bb80,Control::ordinary,false,true);
+    const auto jack=draw(1,304,false,0,0x18bb80,Control::ordinary,false,true);
     const auto uv=[](unsigned u,unsigned v){return (u*16u+8u)|(std::uint64_t(v*16u+8u)<<16);};
     if(jack.values[1].texture.tex0!=0x621313000ull || jack.values[2].texture.tex0!=0x621313000ull ||
        at1_ui_screen::uv(jack.values[1].vertices[0])!=uv(447,0) || at1_ui_screen::uv(jack.values[1].vertices[1])!=uv(255,102) ||
