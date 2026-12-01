@@ -85,7 +85,7 @@ int main() {{
     subprocess.run([str(binary)], check=True, timeout=10)
 
 
-def test_ocarina_craft_and_original_rest_handoff(raw_aot, tmp_path):
+def test_retail_craft_and_rest_progression(raw_aot, tmp_path):
     import re
     sys.path.insert(0, str(ROOT / 'tools'))
     import instrument_resource_units as hooks
@@ -93,16 +93,17 @@ def test_ocarina_craft_and_original_rest_handoff(raw_aot, tmp_path):
 
     elf = Path(os.environ['AT1_ELF'])
     files = {path.name: path.read_bytes() for path in raw_aot.glob('unit_*.cpp')}
-    hooks.validate_ocarina_craft_event(files, ElfImage(elf.read_bytes()))
+    hooks.validate_story_event_order(files, ElfImage(elf.read_bytes()))
     event_unit = files[hooks.EVENT_VM_OWNER].decode()
-    candidate = hooks.instrument_ocarina_craft_event(event_unit)
+    candidate = hooks.instrument_story_event_order(event_unit)
     prefix = (ROOT / 'tests/items_pointer_fixture.cpp').read_text().split('constexpr unsigned R=')[0]
     regions = [
         ('candidate', candidate, 0x1970b8, 0x1971bc),
         ('retail', event_unit, 0x1970b8, 0x1971bc),
         ('match_group', event_unit, 0x196fc0, 0x1970b8),
         ('match_conditions', event_unit, 0x196ef4, 0x196fc0),
-        ('condition', event_unit, 0x1963fc, 0x196ef4),
+        ('stock_condition', event_unit, 0x1963fc, 0x196ef4),
+        ('candidate_condition', candidate, 0x1963fc, 0x196ef4),
         ('eligible', event_unit, 0x1963f4, 0x1963fc),
         ('present', files['unit_0021.cpp'].decode(), 0x186c88, 0x186cd8),
         ('event_valid', files['unit_0026.cpp'].decode(), 0x1985c8, 0x1985d0),
@@ -114,6 +115,13 @@ def test_ocarina_craft_and_original_rest_handoff(raw_aot, tmp_path):
     cpp = '#include "at1_field_progression.hpp"\n' + prefix
     cpp += 'void unexpected(Cpu&, unsigned) { throw std::runtime_error("unrelated retail service called"); }\n'
     cpp += ''.join(f'void {name}(Cpu&, unsigned);\n' for name, *_ in regions)
+    fn[0x1963fc] = 'condition'
+    cpp += '''
+bool patched;
+void condition(Cpu& c, unsigned depth) {
+    (patched ? candidate_condition : stock_condition)(c, depth);
+}
+'''
 
     for name, unit, lo, hi in regions:
         # Keep the generated instructions. Link only actual callees exercised by
@@ -121,7 +129,7 @@ def test_ocarina_craft_and_original_rest_handoff(raw_aot, tmp_path):
         fragment = hooks.block(unit, lo, hi)
         fragment = re.sub(r'unit_[0-9A-F]+\(c, \d+u, depth \+ 1u\)(?=; else \{ c.pc = 0x([0-9A-F]+)u)',
                           lambda m: f'{fn.get(int(m[1], 16), "unexpected")}(c, depth + 1u)', fragment)
-        if name == 'condition':
+        if name.endswith('_condition'):
             # Real opcode-table lookup is in the slice; only redirect the AOT
             # target dispatch into the extracted function's local labels.
             labels = re.findall(r'^L_([0-9A-F]{8}):', fragment, re.M)
@@ -150,7 +158,7 @@ int main(int argc, char **argv) {
                        c.r[31].w[0]=0x1000100; c.budget=100000; return c;};
     const auto event=[&](auto action,unsigned id,unsigned kind,unsigned item) {
         auto c=cpu(); c.r[4].w[0]=id; c.r[5].w[0]=kind; c.r[6].w[0]=item;
-        action(c,0);
+        patched=action==candidate; action(c,0);
         check(c.pc==0x1000100,"event admission must return to the original caller");
         return c.r[2].w[0];
     };
@@ -180,6 +188,40 @@ int main(int argc, char **argv) {
     flag(974,false); flag(975,true);
     check(rest_row(true)==-1 && event(candidate,974,5,recipe)==0,
           "late handoff cannot be repeated");
+
+    for (bool aurica_first : {false,true}) {
+        const unsigned intro=aurica_first ? 953 : 955;
+        const unsigned first=aurica_first ? 954 : 956;
+        const unsigned second_intro=aurica_first ? 858 : 857;
+        const unsigned second=aurica_first ? 860 : 859;
+        st16(0xd043b0,2); st16(0xd04390,1); st16(0xd04392,2);
+        flag(609,true); flag(726,true); flag(intro,true);
+        for (auto inn : {20u,4u,30u,38u}) {
+            flag(second_intro,false);
+            check(event(candidate,first,32,inn)==1 && event(candidate,second,32,inn)==0,
+                  "first lesson retains original admission");
+            flag(second_intro,true);
+            check(event(retail,first,32,inn)==0 && event(retail,second,32,inn)==1,
+                  "stock loses first installation after both introductions");
+            check(event(candidate,first,32,inn)==1 && event(candidate,second,32,inn)==0,
+                  "both ready still selects first lesson");
+            flag(first,true);
+            check(event(candidate,first,32,inn)==0 && event(candidate,second,32,inn)==1,
+                  "first lesson stays consumed, second is next");
+            flag(second,true);
+            check(event(candidate,first,32,inn)==0 && event(candidate,second,32,inn)==0,
+                  "both lessons remain once-only");
+            flag(first,false); flag(second,false);
+            st16(0xd043b0,1); st16(0xd04390,aurica_first ? 2 : 1);
+            check(event(candidate,first,32,inn)==0,"do not admit the lesson without its heroine");
+            st16(0xd043b0,2); st16(0xd04390,1);
+            flag(aurica_first ? 955 : 953,true);
+            check(event(candidate,first,32,inn)==0,"preserve the other first-intro exclusion");
+            flag(aurica_first ? 955 : 953,false);
+        }
+        check(event(candidate,first,32,19)==0,"do not admit the lesson at non-inn locations");
+        flag(intro,false); flag(second_intro,false);
+    }
 }
 """
     source, binary = tmp_path / 'ocarina.cpp', tmp_path / 'ocarina'

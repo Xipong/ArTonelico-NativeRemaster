@@ -244,10 +244,11 @@ def instrument_field_pickup(data):
         FIELD_PICKUP_LABEL.encode(), (FIELD_PICKUP_LABEL + FIELD_PICKUP_CALL).encode(), 1)
 
 
-OCARINA_EVENT_LABEL = 'L_001970B8:\n'
+STORY_EVENT_LABEL = 'L_001970B8:\n'
+INSTALL_CONDITION_LABEL = 'L_001963FC:\n'
 
 
-def validate_ocarina_craft_event(files, image):
+def validate_story_event_order(files, image):
     # Immediate handoff (974): stock recipe 110/membership checks. Rest row
     # 59 already rechecks inventory after 973 and excludes completed 974.
     words = {
@@ -258,22 +259,33 @@ def validate_ocarina_craft_event(files, image):
         0x74c9f8: 0x7fffff2a, 0x74c9fc: 110,
         0x3274a8: 0x860e0012, 0x327630: 0x0c062b13,
         0x2ed1f8: 0x85c60002,
+        0x196f6c: 0x0c0658ff, 0x196f74: 0x8faf0000,
+        0x196d38: 0x10000049, 0x196d3c: 0x240f0020,
+        0x7532b0: 0x74c2f0, 0x7532e8: 0x74c480,
     }
     source = files[EVENT_VM_OWNER].decode()
     rest_row = bytes.fromhex('0200ffffcf030a000000cd03ce03ffffb9036e00ffff')
     if (any(image.u32(pc) != word for pc, word in words.items())
             or image.read(0x735ec2, len(rest_row)) != rest_row
-            or source.count(OCARINA_EVENT_LABEL) != 1
+            or source.count(STORY_EVENT_LABEL) != 1
+            or any(sha(image.read(a, 4 * 0x38)) != digest for a, digest in (
+                (0x74c2f0, 'f6b97f18d833454539ee819e67491679018c5948af52dc06486ee5dd90f42b79'),
+                (0x74c480, '42eaca54d6c716d39104f444c528b7f2cbc5523d3b0378555f60627b1b64d80a')))
+            or source.count(INSTALL_CONDITION_LABEL) != 1
+            or sha(block(source, 0x1963fc, 0x196ef4).encode())
+            != 'afb30a1d3336455ae7d09e81f26771d41716ce4d9adfa838844b67311dd5b822'
             or source.count('case 432u: goto L_001970B8;') != 1
             or sha(block(source, 0x1970b8, 0x1971bc).encode())
             != '47a077c86247bc4e4d445ac4b5f03cb0e5b70eb616c26fc95a0996705cbc27c6'):
-        raise ValueError('retail Ocarina craft/rest event ownership drift')
+        raise ValueError('retail story event order ownership drift')
 
 
-def instrument_ocarina_craft_event(source):
-    hook = '    if (ps2::at1_field_progression::defer_ocarina_craft_event(c)) return;\n'
-    return '#include "at1_field_progression.hpp"\n' + source.replace(
-        OCARINA_EVENT_LABEL, OCARINA_EVENT_LABEL + hook, 1)
+def instrument_story_event_order(source):
+    for label, fn in ((STORY_EVENT_LABEL, 'defer_story_event'),
+                      (INSTALL_CONDITION_LABEL, 'allow_first_install_condition')):
+        hook = f'    if (ps2::at1_field_progression::{fn}(c)) return;\n'
+        source = source.replace(label, label + hook, 1)
+    return '#include "at1_field_progression.hpp"\n' + source
 
 
 def validate(files, elf):
@@ -290,7 +302,7 @@ def validate(files, elf):
         raise ValueError('already resource-instrumented')
     validate_item_effects(files, image)
     validate_event_vm(files, image)
-    validate_ocarina_craft_event(files, image)
+    validate_story_event_order(files, image)
     field_pickup = field_pickup_owner(files, image)
     event_source = files['unit_0025.cpp'].decode()
     for lo, hi, digest in (
@@ -499,7 +511,7 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
         label = f'L_{pc:08X}:\n'
         event_source = event_source.replace(label, label + '    ' + transfer + '\n', 1)
     transformed[event_owner] = ('#include "at1_event_script.hpp"\n' + event_source).encode()
-    transformed[EVENT_VM_OWNER] = instrument_ocarina_craft_event(
+    transformed[EVENT_VM_OWNER] = instrument_story_event_order(
         instrument_event_vm(transformed[EVENT_VM_OWNER].decode())).encode()
     for owner in model_resource.SPANS:
         transformed[owner]=model_resource.instrument(transformed[owner].decode(),owner).encode()
@@ -517,7 +529,8 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
                '001DB6E8':'dormant bounded HSE wrapper scope, no live presentation',
                f"{LOADER['loader_start']:08X}":'handled pre-prologue or unchanged original fallthrough',
                f"{LOADER['continuation']:08X}":'actual guest allocator completion -> original epilogue '+f"{LOADER['epilogue']:08X}",
-               '001970B8':'defer the immediate Ocarina craft handoff until the original request',
+               '001970B8':'defer the Ocarina handoff and second install until their original predecessors',
+               '001963FC':'first installation lesson is not displaced by pending follow-up dialogue',
                '001BE81C':'defer the memorial stone action until its original field event completes',
                '00195D4C':'named PC event file size for the original campaign allocator',
                '00195DA0':'load named PC event and publish native dialogue, choices and command streams',

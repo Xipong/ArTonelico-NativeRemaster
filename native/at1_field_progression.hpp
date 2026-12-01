@@ -30,13 +30,40 @@ inline bool defer_soleil_stone_pickup(Cpu &cpu) {
     return true;
 }
 
-// Do not dispatch the immediate craft handoff before Misha's request. The
-// crafted item still goes into inventory. Original rest row 59 checks EVD 973
-// and actual inventory and dispatches EVD 975 for a previously crafted item.
-inline bool defer_ocarina_craft_event(Cpu &cpu) {
-    if (cpu.r[4].d[0] != 974 || cpu.r[5].d[0] != 5 || event_completed(973))
+// Two original installation scenes: 954/956 are the first lesson, and
+// 859/860 are the other heroine's follow-up. Pending introductory dialogue
+// must not allow the follow-up to run before the first lesson.
+inline bool defer_story_event(Cpu &cpu) {
+    constexpr unsigned craft = 5, rest_install = 32;
+    const auto event = cpu.r[4].d[0];
+    const auto reason = cpu.r[5].d[0];
+    const bool early_ocarina = event == 974 && reason == craft && !event_completed(973);
+    const bool early_install = reason == rest_install &&
+        ((event == 859 && event_completed(955) && !event_completed(956)) ||
+         (event == 860 && event_completed(953) && !event_completed(954)));
+    if (!early_ocarina && !early_install)
         return false;
     cpu.r[2].d[0] = 0;
+    cpu.pc = cpu.r[31].w[0];
+    return true;
+}
+
+// The original first lesson already excludes the *other first introduction*
+// and requires its own. Ignore only the negative clause about the other
+// heroine's follow-up introduction, and only while that follow-up is pending.
+inline bool allow_first_install_condition(Cpu &cpu) {
+    if (cpu.r[31].d[0] != 0x196f74 || cpu.r[5].d[0] != 2 || cpu.r[7].d[0] != 32 ||
+        cpu.r[6].d[0] != cpu.r[29].d[0] || cpu.r[6].d[0] > kRamSize - 4)
+        return false;
+    const auto list = cpu.r[4].d[0];
+    const auto owns = [list](unsigned start) {
+        return list >= start && list <= start + 3 * 0x38 && (list - start) % 0x38 == 0;
+    };
+    if (!((owns(0x74c2f0) && !event_completed(860)) ||
+          (owns(0x74c480) && !event_completed(859))))
+        return false;
+    st32(cpu.r[6].w[0], 1);  // The matcher’s local success flag, never a save flag.
+    cpu.r[2].d[0] = 4;       // Continue after the original two-word clause.
     cpu.pc = cpu.r[31].w[0];
     return true;
 }

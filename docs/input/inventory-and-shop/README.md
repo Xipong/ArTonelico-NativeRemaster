@@ -77,3 +77,17 @@ excludes Event 974, so an early item can be handed over without recrafting.
 The [source-bound CPU test](../../../tests/test_field_progression.py) runs the
 stock and patched admission handlers and the original rest row evaluator and
 selector. It does not execute the full craft UI, inn scene, or save/reload.
+
+## Installation lessons after both introductions
+
+The first-installation scripts (Aurica 954 or Misha 956) originally rejected
+the other heroine's follow-up introduction (858 or 857). Hearing both before
+resting could leave only the follow-up lesson eligible. The first lesson now
+ignores that one conflicting predicate while the follow-up is still pending.
+The follow-up lesson (860 or 859) waits for the selected first lesson to finish.
+The original inn, party, prerequisites, completion, dialogue and reward owners
+still apply. This also covers a save with both introductions but neither lesson
+played; it does not rewrite a previously played lesson.
+
+The retail-AOT predicate test covers both heroine orders at all four authored
+inn variants, including missing party members and repeated rest eligibility.
