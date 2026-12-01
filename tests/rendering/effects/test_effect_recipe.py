@@ -1,4 +1,5 @@
 """Packet-free wave recipes and private retail AOT comparison."""
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -13,45 +14,70 @@ ENGINE = ROOT / 'upstream/runtime/engine'
 RUNTIME = ENGINE.parent / 'runtime/include'
 
 
-def run(tmp_path, *flags, args=()):
+def recipe_compile_flags():
+    return [os.environ.get('AT1_EFFECT_TRACE_CXX', os.environ.get('CXX', 'clang++')),
+            '-std=c++20', '-O1', '-UNDEBUG', '-ffp-contract=off',
+            '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+            '-I', ENGINE/'include', '-I', RUNTIME, '-I', ROOT/'native',
+            '-I', ROOT/'tests/rendering/effects']
+
+
+@pytest.fixture(scope='module')
+def recipe_objects(tmp_path_factory):
+    # The AT1_RECIPE_* defines and generated AOT includes belong to the
+    # harness translation unit. Every variant links these same native owners.
+    output = tmp_path_factory.mktemp('recipe-objects')
+    sources = (ENGINE/'effect_projection.cpp', ENGINE/'effect_wave.cpp',
+               ENGINE/'hse_geometry.cpp', ENGINE.parent/'runtime/src/at1_native_effect_assets.cpp')
+
+    def compile_one(source):
+        obj = output / (source.stem + '.o')
+        subprocess.run([*recipe_compile_flags(), '-Wall', '-Wextra', '-Werror',
+                        '-c', source, '-o', obj], check=True, timeout=90)
+        return obj
+
+    # Other portable suites already run concurrently on the same runner.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        return list(pool.map(compile_one, sources))
+
+
+def run(tmp_path, recipe_objects, *flags, args=()):
     binary = tmp_path / 'effect_recipe'
-    sources = [ROOT/'tests/rendering/effects/effect_recipe_cpu.cpp', ENGINE/'effect_projection.cpp', ENGINE/'effect_wave.cpp',
-               ENGINE/'hse_geometry.cpp']
+    objects = recipe_objects[:3]
     if '-DAT1_RECIPE_RETAIL' in flags and {'-DAT1_RECIPE_MODE5', '-DAT1_RECIPE_WAVE_FAMILY', '-DAT1_RECIPE_PLAIN'}.intersection(flags):
-        sources.append(ENGINE.parent/'runtime/src/at1_native_effect_assets.cpp')
-    subprocess.run([os.environ.get('AT1_EFFECT_TRACE_CXX', os.environ.get('CXX', 'clang++')), '-std=c++20', '-O1', '-UNDEBUG',
-                    '-ffp-contract=off', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
-                    '-I', ENGINE/'include', '-I', RUNTIME, '-I', ROOT/'native', '-I', ROOT/'tests/rendering/effects', '-I', tmp_path, *flags,
-                    *sources, '-o', binary], check=True, timeout=90)
+        objects = recipe_objects
+    subprocess.run([*recipe_compile_flags(), '-I', tmp_path, *flags,
+                    ROOT/'tests/rendering/effects/effect_recipe_cpu.cpp', *objects, '-o', binary],
+                   check=True, timeout=90)
     subprocess.run([binary, *args], check=True, timeout=20)
 
 
-def test_mode17_recipe(tmp_path):
-    run(tmp_path, '-Wall', '-Wextra', '-Werror')
+def test_mode17_recipe(tmp_path, recipe_objects):
+    run(tmp_path, recipe_objects, '-Wall', '-Wextra', '-Werror')
 
 
-def test_mode17_recipe_retail(tmp_path):
+def test_mode17_recipe_retail(tmp_path, recipe_objects):
     elf = prepare_mode17_retail(tmp_path)
-    run(tmp_path, '-DAT1_RECIPE_RETAIL', args=(elf,))
+    run(tmp_path, recipe_objects, '-DAT1_RECIPE_RETAIL', args=(elf,))
 
 
-def test_wave_family_retail(tmp_path):
+def test_wave_family_retail(tmp_path, recipe_objects):
     elf = prepare_mode17_retail(tmp_path, family=True)
-    run(tmp_path, '-DAT1_RECIPE_RETAIL', '-DAT1_RECIPE_WAVE_FAMILY', args=(elf,))
+    run(tmp_path, recipe_objects, '-DAT1_RECIPE_RETAIL', '-DAT1_RECIPE_WAVE_FAMILY', args=(elf,))
 
 
-def test_mode5_recipe(tmp_path):
-    run(tmp_path, '-Wall', '-Wextra', '-Werror', '-DAT1_RECIPE_MODE5')
+def test_mode5_recipe(tmp_path, recipe_objects):
+    run(tmp_path, recipe_objects, '-Wall', '-Wextra', '-Werror', '-DAT1_RECIPE_MODE5')
 
 
-def test_mode5_recipe_retail(tmp_path):
+def test_mode5_recipe_retail(tmp_path, recipe_objects):
     elf = prepare_mode5_retail(tmp_path)
-    run(tmp_path, '-DAT1_RECIPE_RETAIL', '-DAT1_RECIPE_MODE5', args=(elf,))
+    run(tmp_path, recipe_objects, '-DAT1_RECIPE_RETAIL', '-DAT1_RECIPE_MODE5', args=(elf,))
 
 
-def test_plain_recipe_retail(tmp_path):
+def test_plain_recipe_retail(tmp_path, recipe_objects):
     elf = prepare_mode17_retail(tmp_path, plain=True)
-    run(tmp_path, '-DAT1_RECIPE_RETAIL', '-DAT1_RECIPE_PLAIN', args=(elf,))
+    run(tmp_path, recipe_objects, '-DAT1_RECIPE_RETAIL', '-DAT1_RECIPE_PLAIN', args=(elf,))
 
 
 def test_plain_cut_ownership(tmp_path):
@@ -64,7 +90,7 @@ def test_plain_cut_ownership(tmp_path):
     subprocess.run([binary], check=True, timeout=20)
 
 
-def test_pooled_hse_motion_retail(tmp_path):
+def test_pooled_hse_motion_retail(tmp_path, recipe_objects):
     elf, units = os.getenv('AT1_ELF'), os.getenv('AT1_SYSTEM_MENU_GENERATED')
     if not elf or not units:
         if os.getenv('GITHUB_ACTIONS') or os.getenv('AT1_REQUIRE_AOT'):
@@ -86,11 +112,9 @@ def test_pooled_hse_motion_retail(tmp_path):
         for name, unit, first, last, extra in cases), encoding='ascii')
     binary = tmp_path/'pooled-hse-motion'
     subprocess.run([
-        os.environ.get('AT1_EFFECT_TRACE_CXX', os.environ.get('CXX', 'clang++')), '-std=c++20', '-O1', '-UNDEBUG',
-        '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-ffp-contract=off', '-fsanitize=address,undefined',
-        '-fno-sanitize-recover=all', '-I', RUNTIME, '-I', ROOT/'native', '-I', ENGINE/'include', '-I', tmp_path,
-        ROOT/'tests/rendering/effects/effect_hse_motion_cpu.cpp', ENGINE/'effect_projection.cpp', ENGINE/'effect_wave.cpp',
-        ENGINE/'hse_geometry.cpp', ENGINE.parent/'runtime/src/at1_native_effect_assets.cpp', '-o', binary,
+        *recipe_compile_flags(), '-Wall', '-Wextra', '-Werror', '-Wno-unused-label',
+        '-I', tmp_path, ROOT/'tests/rendering/effects/effect_hse_motion_cpu.cpp',
+        *recipe_objects, '-o', binary,
     ], check=True, timeout=90)
     subprocess.run([binary], check=True, timeout=20)
 

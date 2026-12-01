@@ -230,7 +230,7 @@ def aot_source_files() -> tuple[list[Path], list[Path]]:
     return sources, bound
 
 
-def generate_aot(directory: Path, compiler: str, elf: Path) -> dict:
+def generate_aot(directory: Path, compiler: str, elf: Path, *, build_jobs: int = 1) -> dict:
     """Build the standalone translator; this does not relax runtime Clang requirements."""
     directory.mkdir()
     sys.path.insert(0, str(ROOT / 'tools'))
@@ -254,12 +254,37 @@ def generate_aot(directory: Path, compiler: str, elf: Path) -> dict:
                'bootstrap_entries': {name: hex(value) for name, value in seeds.items()},
                'bootstrap_entries_file': {'path': str(entries), 'sha256': digest(entries)},
                'commands': [], 'steps': [], 'status': 'started'}
-    commands = [[compiler, '-std=c++20', '-O2', '-I' + str(RUNTIME / 'runtime/include'),
-                 *map(str, sources), '-o', str(binary)],
-                [str(binary), str(elf), '--entries', str(entries), *retail_aot_args(receipt['elf_sha256']),
-                 '--out', str(generated)]]
+    cxx = [compiler, '-std=c++20', '-O2', '-I' + str(RUNTIME / 'runtime/include')]
     env = environment(directory, compiler)
+    compile_commands = []
+    if build_jobs > 1:
+        objects = [directory / 'obj' / (source.stem + '.o') for source in sources]
+        compile_commands = [[*cxx, '-c', str(source), '-o', str(obj)]
+                            for source, obj in zip(sources, objects)]
+        build_command = [compiler, *map(str, objects), '-o', str(binary)]
+    else:
+        build_command = [*cxx, *map(str, sources), '-o', str(binary)]
+    commands = [build_command, [str(binary), str(elf), '--entries', str(entries),
+                               *retail_aot_args(receipt['elf_sha256']), '--out', str(generated)]]
     try:
+        if compile_commands:
+            receipt['compile_commands'] = compile_commands
+
+            def compile_one(item):
+                source, command = item
+                log = directory / ('compile-' + source.stem + '.log')
+                code, excerpt = run_command(command, env, 300, log, directory.parent, elf)
+                step = {'phase': log.stem, 'returncode': code,
+                        'log': log.relative_to(directory.parent).as_posix()}
+                if code != 0:
+                    step['output_excerpt'] = excerpt
+                return step
+
+            with ThreadPoolExecutor(max_workers=min(build_jobs, len(sources))) as pool:
+                compiled = list(pool.map(compile_one, zip(sources, compile_commands)))
+            receipt['steps'].extend(compiled)
+            if any(step['returncode'] != 0 for step in compiled):
+                raise RuntimeError('translator object compilation failed; see compile step diagnostics')
         for command, name in zip(commands, ('build.log', 'generate.log')):
             receipt['commands'].append(command)
             log = directory / name
@@ -517,7 +542,8 @@ def main() -> int:
         try:
             elf = elf.resolve(strict=True)
             receipt = (validate_prepared_aot(aot_dir, compiler, elf) if args.prepared_aot
-                       else generate_aot(aot_dir, compiler, elf))
+                       else generate_aot(aot_dir, compiler, elf,
+                                         build_jobs=args.jobs if args.prepare_aot else 1))
             aot_report.update(redact_aot(receipt, output, elf))
         except Exception as error:
             aot_report.update(status='failed', error=bounded(

@@ -71,17 +71,22 @@ def main():
         cases = ['stock-stream']
     if args.ordinary_pixels_only:
         cases = ['ordinary-discrete', 'ordinary-feedback']
-    failures = []
-    for case in cases:
+    def run_case(case):
         settings = {'AT1_MOTION_INGRESS_TRACE': '52601:52607'} if case == 'ordinary-actor-cel-motion' else {}
         if case == 'world-qmap-motion':
             settings = {'AT1_MOTION_INGRESS_TRACE': '69801:69856'}
         run = subprocess.run([binary, case], env=env | settings, capture_output=True, text=True, timeout=120)
-        if run.returncode or 'Validation Error' in run.stderr:
-            failures.append(f'offscreen ordinary field {case} exit {run.returncode}\n{run.stdout}{run.stderr}')
-        else:
-            assert 'on Vulkan' in run.stderr + run.stdout, run.stderr
-            print(run.stdout, end='', flush=True)
+        return case, run
+
+    failures = []
+    workers = min(2, max(1, int(os.environ.get('AT1_TEST_CASE_JOBS', '1'))))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for case, run in pool.map(run_case, cases):
+            if run.returncode or 'Validation Error' in run.stderr:
+                failures.append(f'offscreen ordinary field {case} exit {run.returncode}\n{run.stdout}{run.stderr}')
+            else:
+                assert 'on Vulkan' in run.stderr + run.stdout, run.stderr
+                print(run.stdout, end='', flush=True)
     if failures:
         raise RuntimeError('\n'.join(failures))
 

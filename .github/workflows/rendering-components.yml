@@ -119,6 +119,7 @@ jobs:
           retention-days: 7
 
   native-boundaries-shards:
+    name: native-boundaries / ${{ matrix.name }}
     needs: ui-source-xrefs
     if: github.event_name != 'push' && needs.ui-source-xrefs.outputs.full == 'true'
     runs-on: ubuntu-24.04
@@ -217,20 +218,27 @@ jobs:
         id: aot-cache
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
-          path: ${{ runner.temp }}/at1-prepared/aot
+          path: |
+            ${{ runner.temp }}/at1-prepared/aot/eerecomp
+            ${{ runner.temp }}/at1-prepared/aot/generated-raw
+            ${{ runner.temp }}/at1-prepared/aot/receipt.json
           key: at1-aot-run-v1-${{ github.run_id }}
       - name: Generate the exact source-bound translation once
         if: steps.aot-cache.outputs.cache-hit != 'true'
-        run: python -B tests/run_portable.py --compiler clang++-18 --prepare-aot --output "$RUNNER_TEMP/at1-prepared"
+        run: python -B tests/run_portable.py --compiler clang++-18 --prepare-aot --jobs 4 --output "$RUNNER_TEMP/at1-prepared"
       # Internal same-run cache, not a downloadable AOT or binary artifact.
       - name: Share verified raw translation with this run's workers
         if: steps.aot-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
-          path: ${{ runner.temp }}/at1-prepared/aot
+          path: |
+            ${{ runner.temp }}/at1-prepared/aot/eerecomp
+            ${{ runner.temp }}/at1-prepared/aot/generated-raw
+            ${{ runner.temp }}/at1-prepared/aot/receipt.json
           key: at1-aot-run-v1-${{ github.run_id }}
 
   native-aot-shards:
+    name: native-aot / ${{ matrix.name }}
     needs: [ui-source-xrefs, native-prepare-aot]
     if: github.event_name != 'push' && needs.ui-source-xrefs.outputs.full == 'true'
     runs-on: ubuntu-24.04
@@ -255,13 +263,11 @@ jobs:
               tests/rendering/textures/test_native_texture_construction.py
               tests/rendering/textures/test_native_texture_preload.py
               tests/resources/test_resource_archive_hook_count.py
-              tests/runtime/test_native_lzr.py
               tests/runtime/test_native_memory.py
               tests/runtime/test_native_movie_subtitles.py
               tests/test_native_items_pointer.py
               tests/ui/test_authored_encounter_atlas.py
               tests/ui/test_native_ui_leaf_source.py
-              tests/ui/test_native_ui_texture_source.py
           - name: owners-2
             suites: >-
               tests/build_tools/test_game_source_bindings.py
@@ -285,6 +291,7 @@ jobs:
               tests/ui/test_native_dialogue_recovery.py
               tests/ui/test_native_name_source.py
               tests/ui/test_native_system_menu.py
+              tests/ui/test_native_ui_texture_source.py
           - name: owners-3
             suites: >-
               tests/rendering/effects/test_effect_graph_state.py
@@ -302,6 +309,7 @@ jobs:
               tests/rendering/presentation/test_native_frame_finish.py
               tests/rendering/presentation/test_native_graphics_boot.py
               tests/rendering/textures/test_native_texture_manager.py
+              tests/runtime/test_native_lzr.py
               tests/test_native_item_effects.py
               tests/test_native_system_page.py
               tests/test_new_game_native_capture.py
@@ -333,7 +341,10 @@ jobs:
       - name: Restore this workflow's raw translation
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
-          path: ${{ runner.temp }}/at1-prepared/aot
+          path: |
+            ${{ runner.temp }}/at1-prepared/aot/eerecomp
+            ${{ runner.temp }}/at1-prepared/aot/generated-raw
+            ${{ runner.temp }}/at1-prepared/aot/receipt.json
           key: at1-aot-run-v1-${{ github.run_id }}
           fail-on-cache-miss: true
       - name: Install test runner
@@ -379,27 +390,30 @@ jobs:
           HAL_SOURCE: ${{ hashFiles('native/hal/**', 'tools/build_wgpu_hal.py', 'tools/build_workspace.py', '.github/scripts/ci_hal_sdk.py') }}
         run: |
           echo "sdk=at1-hal-sdk-v1-${ImageOS:-ubuntu24}-${ImageVersion:-unknown}-${RUNNER_ARCH}-rust1.93.0-$HAL_SOURCE" >> "$GITHUB_OUTPUT"
-          echo "apt=at1-vulkan-debs-v1-${ImageOS:-ubuntu24}-${ImageVersion:-unknown}-${RUNNER_ARCH}" >> "$GITHUB_OUTPUT"
+          echo "apt=at1-vulkan-root-v2-${ImageOS:-ubuntu24}-${ImageVersion:-unknown}-${RUNNER_ARCH}" >> "$GITHUB_OUTPUT"
       - name: Restore pinned HAL outputs
         id: sdk-cache
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
           path: ${{ runner.temp }}/at1-wgpu
           key: ${{ steps.keys.outputs.sdk }}
-      - name: Restore Vulkan package downloads
+      - name: Restore unpacked Vulkan dependencies
         id: apt-cache
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
-          path: ${{ runner.temp }}/at1-debs
+          path: ${{ runner.temp }}/at1-vulkan-root
           key: ${{ steps.keys.outputs.apt }}
-      - name: Download only missing Vulkan packages (once)
+      - name: Download and unpack Vulkan dependencies (once)
         if: steps.apt-cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/at1-debs/partial"
           args=(-o "Dir::Cache::archives=$RUNNER_TEMP/at1-debs" --no-install-recommends --download-only -y install mesa-vulkan-drivers libx11-dev xvfb xauth)
           sudo apt-get "${args[@]}" || { sudo apt-get update -qq; sudo apt-get "${args[@]}"; }
-          # Do not archive apt's root-owned lock/partial directory.
-          sudo rm -rf "$RUNNER_TEMP/at1-debs/partial" "$RUNNER_TEMP/at1-debs/lock"
+          mkdir -p "$RUNNER_TEMP/at1-vulkan-root"
+          shopt -s nullglob
+          for package in "$RUNNER_TEMP"/at1-debs/*.deb; do
+            dpkg-deb --extract "$package" "$RUNNER_TEMP/at1-vulkan-root"
+          done
       - name: Build source-bound direct HAL (once)
         if: steps.sdk-cache.outputs.cache-hit != 'true'
         run: |
@@ -475,32 +489,66 @@ jobs:
           fail-on-cache-miss: true
       - name: Revalidate HAL SDK
         run: python -B .github/scripts/ci_hal_sdk.py "$RUNNER_TEMP/at1-wgpu"
-      - name: Restore Vulkan package downloads
+      - name: Restore unpacked Vulkan dependencies
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
-          path: ${{ runner.temp }}/at1-debs
+          path: ${{ runner.temp }}/at1-vulkan-root
           key: ${{ needs.native-prepare-hal.outputs.apt-key }}
       - name: Prepare software Vulkan
         run: |
           python -m pip install 'pytest==8.4.2' 'pytest-subtests==0.14.2' 'Pillow==13.0.0' 'numpy==2.2.6'
-          args=(--no-install-recommends -y install mesa-vulkan-drivers libx11-dev xvfb xauth)
-          mkdir -p "$RUNNER_TEMP/at1-debs/partial"
-          sudo apt-get -o "Dir::Cache::archives=$RUNNER_TEMP/at1-debs" --no-download "${args[@]}" || {
-            sudo apt-get update -qq; sudo apt-get "${args[@]}"
-          }
           export AT1_LINUX_WGPU_ROOT="$RUNNER_TEMP/at1-wgpu"
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/at1-vulkan"
-          mkdir -p "$XDG_RUNTIME_DIR"
-          chmod 700 "$XDG_RUNTIME_DIR"
+          export VULKAN_ROOT="$RUNNER_TEMP/at1-vulkan-root"
+          mkdir -m 700 -p "$XDG_RUNTIME_DIR"
+          multiarch=$(gcc -print-multiarch)
+          libdir="$VULKAN_ROOT/usr/lib/$multiarch"
+          if { ! compgen -G "$VULKAN_ROOT/usr/share/vulkan/icd.d/lvp_icd*.json" >/dev/null &&
+               ! compgen -G "/usr/share/vulkan/icd.d/lvp_icd*.json" >/dev/null; } ||
+             ! command -v xvfb-run >/dev/null || ! command -v xauth >/dev/null ||
+             [[ ! -f "$VULKAN_ROOT/usr/include/X11/Xlib.h" && ! -f /usr/include/X11/Xlib.h ]]; then
+            # A missing cache or image change must not turn a GPU case into a skip.
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libx11-dev xvfb xauth
+            VULKAN_ROOT="$RUNNER_TEMP/at1-empty-vulkan-root"
+          elif [[ -d "$VULKAN_ROOT/usr/include" ]]; then
+            # libx11-dev's linker symlink normally points at the installed runtime.
+            x11=$(ldconfig -p | awk '/libX11\.so\.6 /{if(!p)p=$NF} END{print p}')
+            test -f "$x11"
+            mkdir -p "$libdir"
+            ln -sfn "$x11" "$libdir/libX11.so"
+            export CPATH="$VULKAN_ROOT/usr/include:$VULKAN_ROOT/usr/include/$multiarch${CPATH:+:$CPATH}"
+            export LIBRARY_PATH="$libdir${LIBRARY_PATH:+:$LIBRARY_PATH}"
+          fi
+          export VULKAN_LIBDIR="$libdir"
           python - <<'PY_GPU'
-          import os
+          import ctypes, json, os
           from pathlib import Path
-          drivers = sorted(p for p in Path('/usr/share/vulkan/icd.d').glob('lvp_icd*.json') if 'i686' not in p.name)
-          assert len(drivers) == 1, drivers
+          root = Path(os.environ['VULKAN_ROOT'])
+          icds = 'usr/share/vulkan/icd.d'
+          def lvp(directory):
+              return sorted(p for p in directory.glob('lvp_icd*.json') if 'i686' not in p.name)
+          drivers = lvp(root / icds)
+          exported = ['AT1_LINUX_WGPU_ROOT', 'XDG_RUNTIME_DIR']
+          if drivers:
+              assert len(drivers) == 1, drivers
+              icd = json.loads(drivers[0].read_text())
+              original = Path(icd['ICD']['library_path'])
+              library = root / original.relative_to('/') if original.is_absolute() else Path(os.environ['VULKAN_LIBDIR']) / original
+              assert library.is_file(), library
+              ctypes.CDLL(str(library))
+              icd['ICD']['library_path'] = str(library)
+              driver = Path(os.environ['XDG_RUNTIME_DIR']) / 'lvp.json'
+              driver.write_text(json.dumps(icd))
+              exported.extend(name for name in ('CPATH', 'LIBRARY_PATH') if name in os.environ)
+          else:
+              drivers = lvp(Path('/') / icds)
+              assert len(drivers) == 1, drivers
+              driver = drivers[0]
           with open(os.environ['GITHUB_ENV'], 'a') as output:
-              for name in ('AT1_LINUX_WGPU_ROOT', 'XDG_RUNTIME_DIR'):
+              for name in exported:
                   output.write(name+'='+os.environ[name]+'\n')
-              output.write('VK_ICD_FILENAMES='+str(drivers[0])+'\n')
+              output.write('VK_ICD_FILENAMES='+str(driver)+'\n')
           PY_GPU
       - name: Verify HAL resources, pipelines and ordered compute
         if: matrix.group == 'hal-and-resources'
@@ -526,11 +574,15 @@ jobs:
           exit "$status"
       - name: Verify retained prefix and motion pixels
         if: matrix.group == 'motion-prefix'
+        env:
+          AT1_TEST_CASE_JOBS: 2
         run: |
           mkdir -p "$RUNNER_TEMP/at1-portrait-dialogue"
           AGENT_OBJ_DIR="$RUNNER_TEMP/at1-portrait-dialogue" python -B tests/rendering/presentation/run_native_motion_prefix_wgpu.py scene-fork-liveness qhd-portrait-dialogue world-persistent-source world-native-images native-display-surfaces native-surface-feedback world-source-images native-source-sprites native-surface-capture native-surface-capture-2x world-source-import world-motion-resident-pso world-depth-snapshot-reuse world-storage-frontier world-floor-clip fused-world-field-waves camera-phase split-z16s-seed recycled-motion-history recycled-color-scratch resident-materials
       - name: Verify Qmap, HD aliasing and native blit
         if: matrix.group == 'qmap-hd'
+        env:
+          AT1_TEST_CASE_JOBS: 2
         run: |
           mkdir -p "$RUNNER_TEMP/at1-qmap"
           AGENT_OBJ_DIR="$RUNNER_TEMP/at1-qmap" python -B tests/run_qmap_apron_wgpu.py
@@ -544,7 +596,10 @@ jobs:
         if: matrix.group == 'effects'
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
-          path: ${{ runner.temp }}/at1-prepared/aot
+          path: |
+            ${{ runner.temp }}/at1-prepared/aot/eerecomp
+            ${{ runner.temp }}/at1-prepared/aot/generated-raw
+            ${{ runner.temp }}/at1-prepared/aot/receipt.json
           key: at1-aot-run-v1-${{ github.run_id }}
           fail-on-cache-miss: true
       - name: Validate source for effect pixel comparisons
