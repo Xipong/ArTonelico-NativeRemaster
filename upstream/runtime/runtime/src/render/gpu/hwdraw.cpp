@@ -1297,7 +1297,7 @@ struct SceneDepth {
     // Set only by a complete paired import/clear. Reconciliation from an
     // authored float or fixed-pipeline raster depth does not prove this map.
     bool exact_float_view = false;
-    bool z16_range = false; // no raw depth bits above bit 15, independent of the float view
+    bool z16_range = false; // compatible native/raw depth domain, independent of exact float quantization
     bool z24_range = false;
     // D32 is authoritative after a native material/effect write. The integer
     // plane is an export for materials that actually consume integer depth,
@@ -1306,10 +1306,12 @@ struct SceneDepth {
     bool integer_derivable_ = false;
     bool integer_pending() const noexcept { return integer_pending_; }
     bool supports_native_compare(std::uint32_t mask) const noexcept {
-        return exact_float_view && (z16_range || (mask==0xffffffu && z24_range));
+        // Ordinary materials order the canonical D32 values directly. A
+        // fractional authored depth need not have an equivalent integer.
+        return z16_range || (mask==0xffffffu && z24_range);
     }
     void mark_native_depth_write(std::uint32_t mask=0xffffffu,bool quantized=false) noexcept {
-        if (!integer_pending_) integer_derivable_=exact_float_view && z24_range;
+        if (!integer_pending_) integer_derivable_=z24_range;
         integer_pending_=true;
         exact_float_view &= quantized;
         z16_range &= mask<=0xffffu;
@@ -1320,12 +1322,14 @@ struct SceneDepth {
     void ensure_integer(At1HalEncoder,unsigned width,unsigned height,At1HalTextureView floating=nullptr);
     bool world_attachment_compare(std::uint32_t mask) const noexcept {
         // Z32 can saturate but still orders above a certified Z16 destination.
-        return supports_native_compare(mask);
+        return exact_float_view && supports_native_compare(mask);
     }
-    void native_write(bool paired,std::uint32_t mask) noexcept {
-        exact_float_view &= paired;
-        z16_range &= mask<=0xffffu;
-        z24_range &= mask<=0xffffffu;
+    void native_write(bool paired,std::uint32_t mask,bool floating=true) noexcept {
+        exact_float_view &= paired && floating;
+        // A raw-only effect has no current D32 attachment. Keep that case
+        // distinct from a current but fractional fixed-function depth.
+        z16_range &= floating && mask<=0xffffu;
+        z24_range &= floating && mask<=0xffffffu;
     }
     void native_clear() noexcept {
         exact_float_view=z16_range=z24_range=true;
@@ -1617,7 +1621,7 @@ struct OrderedSceneFrame final : ::at1::wgpu_scene::MotionScene {
     std::array<std::uint8_t,4> clear{};
     struct Seed {
         At1HalTexture color{},depth{},exact{};
-        bool exact_z16{};
+        bool exact_float_view{},z16_range{},z24_range{};
         bool integer_pending{};
         bool integer_derivable{};
         std::optional<SeedDepthValue> known_depth;
@@ -2649,7 +2653,9 @@ bool motion_snapshot_seed(At1HalEncoder enc,Gen &g) {
     // history only when it carries high bits that cannot be derived from D32.
     if(seed->exact) copy_seed_plane(enc,z.integer,seed->exact,extent);
     if(seed->depth) copy_seed_plane(enc,g.depth,seed->depth,extent,At1HalTextureAspect_DepthOnly);
-    seed->exact_z16=(z.exact_float_view && z.z16_range) || (known && known->float_known);
+    seed->exact_float_view=z.exact_float_view || (known && known->float_known);
+    seed->z16_range=z.z16_range || bool(known);
+    seed->z24_range=z.z24_range || bool(known);
     seed->integer_pending=z.integer_pending();
     seed->integer_derivable=derive;
     replay.seed=std::move(seed);
@@ -7961,7 +7967,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     for (paint.first=0;paint.first<draw_count;paint.first+=paint.count)
         if (!world_pass.record(encoder,attachments,paint)) return false;
     if(look.zwrite || look.two_pass || look.storage_depth)
-        depth.native_write(look.sloped_depth && !look.storage_depth,depth_mask);
+        depth.native_write(look.sloped_depth,depth_mask,!look.storage_depth);
     return true;
 }
 
@@ -8286,6 +8292,9 @@ bool record_motion_seed(At1HalEncoder encoder,const OrderedSceneFrame::Seed &see
     copy_seed_plane(encoder,seed.color,output.color(),extent);
     if(seed.exact) copy_seed_plane(encoder,seed.exact,scratch.integer,extent);
     if(seed.depth) copy_seed_plane(encoder,seed.depth,output.depth(),extent,At1HalTextureAspect_DepthOnly);
+    scratch.exact_float_view=seed.exact_float_view;
+    scratch.z16_range=seed.z16_range;
+    scratch.z24_range=seed.z24_range;
     scratch.integer_pending_=seed.integer_pending;
     scratch.integer_derivable_=seed.integer_derivable;
     if(!seed.known_depth) return true;
@@ -8445,24 +8454,22 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
         commands.reset(p);
         commands.vertices(0,vb);
     };
+    auto &replay_depth=*target.depth_owner;
     if (initial) {
-        if(!record_motion_seed(encoder,*initial,output,*target.depth_owner)) return false;
+        if(!record_motion_seed(encoder,*initial,output,replay_depth)) return false;
     } else {
         rp=pass(true,false);
         if (!rp) return false;
         end_pass(rp);
+        replay_depth.native_clear();
     }
     // The replay scratch is reused with a different exclusive float plane
-    // on each recording. Certify this pair from its own seed or the paired
-    // zero clear above. Every Z16 value maps exactly to z / 2^24 in f32.
-    const bool seed_z16=!initial || initial->exact_z16;
-    auto &replay_depth=*target.depth_owner;
-    replay_depth.exact_float_view=replay_depth.z16_range=replay_depth.z24_range=seed_z16;
-    replay_depth.integer_pending_=initial && initial->integer_pending;
-    replay_depth.integer_derivable_=initial && initial->integer_derivable;
+    // on each recording. Its range and integer-equivalence certificates
+    // come independently from that seed or the paired zero clear above.
+    const bool seed_z16=replay_depth.exact_float_view && replay_depth.z16_range;
     const auto after_draw_depth=[&](const Look &look,const std::uint32_t *setup) {
         if (look.zwrite || look.two_pass || look.storage_depth)
-            replay_depth.native_write(look.sloped_depth && !look.storage_depth,setup[23]);
+            replay_depth.native_write(look.sloped_depth,setup[23],!look.storage_depth);
     };
     bool storage=false;
     std::size_t n=0, copied_until=0, wave_index=0, batch_index=0;
@@ -8601,7 +8608,7 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
             if (world_index==world_endpoints.size()) return false;
             const auto &match=world_endpoints[world_index++];
             const auto *setup=node.material->setup.data();
-            const bool attachment_compare=replay_depth.z16_range && replay_depth.world_attachment_compare(setup[23]);
+            const bool attachment_compare=replay_depth.world_attachment_compare(setup[23]);
             const bool translation_ready=!match.linear_pose || world_pipeline_use!=PipelineUse::Cached ||
                 (node.material->pc_ready && node.material->pc.hardware() ?
                     node.material->pc_pipeline_ready[static_cast<unsigned>(WorldPath::translation)] :
@@ -9715,11 +9722,11 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                         if (trace_copies) ++draw_calls;
 
                         if (writes_depth(look,depth_only,alpha_only)) {
-                            if(LV.motion_capture && item.op->motion_reset_z && item.op->motion_full_solid) {
+                            if(LV.motion_capture && !look.storage_depth && item.op->motion_reset_z && item.op->motion_full_solid) {
                                 item.seed_z_write=true;
                                 item.seed_fragment_z=look.sloped_depth || look.hardware_z;
                             }
-                            g.depth_owner->native_write(look.sloped_depth && !look.storage_depth,item.depth_write_mask);
+                            g.depth_owner->native_write(look.sloped_depth,item.depth_write_mask,!look.storage_depth);
                         }
                         return true;
                     }
