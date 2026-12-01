@@ -18,6 +18,7 @@ bool measure_seed_init{};
 unsigned seed_init_copies{},seed_init_clears{};
 bool measure_world{};
 unsigned world_color_copies{},world_depth_copies{},world_passes{},world_field_passes{},world_material_groups{};
+unsigned world_interlock_passes{};
 unsigned world_raster_draws{},world_pipeline_creates{};
 std::uint64_t world_color_copy_bytes{},world_depth_copy_bytes{};
 At1HalBindGroupLayout watched_world_layout{};
@@ -53,6 +54,7 @@ extern "C" At1HalRenderPass __wrap_at1HalEncoderBeginRenderPass(At1HalEncoder en
         const auto name=label.length==AT1_HAL_STRLEN ? std::string_view(label.data) : std::string_view(label.data,label.length);
         world_passes+=name=="native resident world";
         world_field_passes+=name=="native field gather" || name=="native ordered field resolve";
+        world_interlock_passes+=name=="native world field interlock";
     }
     if (measure_seed_init && desc && desc->colorAttachmentCount==1 &&
         desc->colorAttachments[0].loadOp==At1HalLoadOp_Clear) ++seed_init_clears;
@@ -380,7 +382,9 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
     desc.size={width,height,1};
     desc.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopySrc|At1HalTextureUsage_CopyDst;
     desc.format=At1HalTextureFormat_RGBA8Unorm;
+    desc.usage|=At1HalTextureUsage_StorageBinding;
     const auto out_color=at1HalDeviceCreateTexture(g_device,&desc);
+    desc.usage&=~At1HalTextureUsage_StorageBinding;
     desc.format=At1HalTextureFormat_Depth32Float;
     const auto out_depth=at1HalDeviceCreateTexture(g_device,&desc);
     const auto output=::at1::wgpu_scene::HeldSceneTarget::retain({77,width,height},77,out_color,out_depth,0xffffffu);
@@ -797,8 +801,30 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         const auto blocked=run();
         setenv("AT1_WORLD_FIELD_RESIDUAL_QA","0",1);
         need(blocked==run(),"ineligible material blocks short residual adoption");
+        unsetenv("AT1_WORLD_FIELD_RESIDUAL_QA");
         std::cout<<"Overlapping residual World draws: "
                    "exact RGBA/raw Z16S/float Z after the Z32 prefix.\n";
+        if (!at1HalDeviceHasOrderedFragmentInterlock(g_device)) {
+            std::cout<<"Vulkan pixel interlock is unavailable on this adapter.\n";
+            return;
+        }
+
+        need(prepare_world_field_ordered(),"prepare the Vulkan ordered field pipeline");
+        const auto compare_ordered=[&](const auto &expected) {
+            world_interlock_passes=0;
+            const auto prior_resolves=world_direct_resolves;
+            need(run()==expected,"interlock changed RGBA, integer Z or float Z");
+            need(world_interlock_passes && world_direct_resolves==prior_resolves,
+                 "fixture must exercise the interlock without a World gather/resolve");
+        };
+        compare_ordered(blocked);
+        prepare(false);
+        compare_ordered(joined);
+        prepare(true);
+        compare_ordered(refused);
+        prepare(false,3);
+        compare_ordered(residual);
+        std::cout<<"Ordered fragment interlock matches all three existing World Field planes.\n";
         return;
     }
     if (camera_fixture) {

@@ -1063,6 +1063,11 @@ bool prepare_world_field_ordered() {
         auto fs=AT1_HAL_FRAGMENT_STATE_INIT;
         fs.module=module;
         fs.entryPoint=entry;
+        auto material=AT1_HAL_CONSTANT_ENTRY_INIT;
+        material.key=sv("WORLD_FIELD_MATERIAL");
+        material.value=1.0;
+        fs.constantCount=1;
+        fs.constants=&material;
         auto ds=AT1_HAL_DEPTH_STENCIL_STATE_INIT;
         ds.format=At1HalTextureFormat_Depth32Float;
         ds.depthWriteEnabled=At1HalOptionalBool_True;
@@ -8438,7 +8443,7 @@ class SceneRenderPass {
 
     unsigned submit_prefix(std::span<const WorldPaint> runs) {
         const bool field=runs.front().field;
-        if (field && runs.size()>=4) {
+        if (g_gpu.world_field_gather && field && runs.size()>=4) {
             // Keep one metadata width for the entire sampled pose. Its
             // existing dynamic binding caches use a fixed range per page.
             const auto count=field_limit()==wide_field_limit ? resolve_field<wide_field_limit>(runs) : resolve_field<field_batch_max>(runs);
@@ -8517,7 +8522,7 @@ public:
         return ok;
     }
     bool has_pass(At1HalEncoder encoder,At1HalTextureView color,At1HalTextureView exact,At1HalTextureView depth) const {
-        return pass_ && pass_encoder_==encoder && views_==std::array{color,exact,depth};
+        return pass_ && !ordered_field_targets_ && pass_encoder_==encoder && views_==std::array{color,exact,depth};
     }
     At1HalRenderPass open_effects(At1HalEncoder encoder,At1HalTextureView color,At1HalTextureView exact,
                                  At1HalTextureView depth,bool writes_exact) {
