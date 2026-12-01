@@ -2,6 +2,7 @@
 // Native geometry/alpha and exact hardware-boundary admission, no game/GPU.
 #include "at1_native_ui.hpp"
 #include "at1_native_ui_bridge.hpp"
+#include <array>
 #include <cstring>
 #include <iostream>
 #include <limits>
@@ -76,44 +77,66 @@ int main() {
     check(blend(0x40000000, 0x12ffffff) == 0x407f7f7f); // negative floor, not / truncation
     check(blend(0x40ffffff, 0x12000000) == 0x407f7f7f);
     ps2::gs::State state{}; state.prmodecont = 1;
-    state.ctx[0].frame = 10ull << 16;
+    constexpr std::uint64_t color_resource = 101, depth_resource = 102;
+    state.ctx[0].native_color = color_resource;
+    state.ctx[0].native_depth = depth_resource;
+    state.ctx[0].native_width = 640;
+    state.ctx[0].native_height = 448;
     state.ctx[0].xyoffset = (1728 * 16ull) | ((1824 * 16ull) << 32);
     state.ctx[0].scissor = 639ull << 16 | 319ull << 48;
     ps2::gs::gpu::native_ui_bridge::Target target;
+    const auto target_values = [](const ps2::gs::gpu::native_ui_bridge::Target &value) {
+        return std::array<std::uint64_t, 9>{value.color_resource, value.depth_resource,
+            value.width, value.height, value.left, value.top, value.right, value.bottom, value.psm};
+    };
     check(ps2::gs::gpu::native_ui_bridge::admit(state, canvas, target));
-    check(target.bp == 0 && target.bw == 10 && target.right == 639 && target.bottom == 319);
+    check(target.color_resource == color_resource && target.depth_resource == depth_resource);
+    check(target.width == 640 && target.height == 448 && target.left == 0 && target.top == 0 &&
+          target.right == 639 && target.bottom == 319);
     check(target.psm == ps2::gs::PSMCT32);
     check(target_x(canvas) == 179 && target_width(canvas) == 432);
     state.ctx[0].frame |= 1ull << 24;
     check(ps2::gs::gpu::native_ui_bridge::admit(state, canvas, target));
-    check(target.psm == ps2::gs::PSMCT24 && target.bp == 0 && target.bw == 10);
+    check(target.psm == ps2::gs::PSMCT24 && target.color_resource == color_resource &&
+          target.depth_resource == depth_resource && target.width == 640 && target.height == 448);
     state.ctx[0].frame &= ~(1ull << 24);
-    for (unsigned kind = 0; kind < 10; ++kind) {
+    for (unsigned kind = 0; kind < 13; ++kind) {
         auto bad = state; auto picture = canvas;
-        if (kind == 0) bad.ctx[0].frame |= 2ull << 24; // CT16 still not owned
+        if (kind == 0) bad.ctx[0].frame |= 2ull << 24; // UI target supports CT32/CT24
         if (kind == 1) bad.ctx[0].frame |= 1ull << 32;
         if (kind == 2) bad.scanmsk = 1;
         if (kind == 3) bad.ctx[0].xyoffset += 1;
-        if (kind == 4) bad.ctx[0].frame = 9ull << 16; // pitch alias
-        if (kind == 5) bad.ctx[0].frame |= 511; // memory wrap
+        if (kind == 4) bad.ctx[0].native_color = 0;
+        if (kind == 5) bad.ctx[0].native_width = canvas.x + canvas.width - 1;
         if (kind == 6) picture.rgba[0] = 0x81000000;
         if (kind == 7) picture.rgba.pop_back();
         if (kind == 8) bad.ctx[0].scissor |= 700;
         if (kind == 9) picture.x = -1;
-        target = {1, 2, 3, 4, 5, 6}; auto before = target;
+        if (kind == 10) bad.ctx[0].native_width = 0;
+        if (kind == 11) bad.ctx[0].native_height = 0;
+        if (kind == 12) bad.ctx[0].native_height = canvas.y + canvas.height - 1;
+        target = {1, 2, 3, 4, 5, 6, 7, 8, ps2::gs::PSMCT24};
+        const auto before = target_values(target);
         const char *reason=nullptr;
         check(!ps2::gs::gpu::native_ui_bridge::admit(bad, picture, target,&reason));
-        const char *expected[]={"framebuffer-format","framebuffer-write-mask","scanline-mask","coordinate-origin","framebuffer-pitch","framebuffer-wrap","opacity-domain","invalid-canvas","empty-scissor","invalid-canvas"};
+        const char *expected[]={"framebuffer-format","framebuffer-write-mask","scanline-mask","coordinate-origin",
+            "missing-native-surface","surface-bounds","opacity-domain","invalid-canvas","empty-scissor",
+            "invalid-canvas","missing-native-surface","missing-native-surface","surface-bounds"};
         check(reason && !std::strcmp(reason,expected[kind]));
-        check(!std::memcmp(&target, &before, sizeof target));
+        check(target_values(target) == before);
     }
     // The original glyph packet writes CTXT=0. The previous decorative draw's
     // PRIM must never redirect this UI into context1's unrelated framebuffer.
-    state.ctx[1] = state.ctx[0]; state.prim = 1 << 9;
+    const auto source_context = state.ctx[0];
+    state.ctx[1] = source_context;
+    state.ctx[1].native_color = 201;
+    state.ctx[1].native_depth = 202;
+    state.prim = 1 << 9;
     check(ps2::gs::gpu::native_ui_bridge::admit(state, canvas, target));
+    check(target.color_resource == color_resource && target.depth_resource == depth_resource);
     state.ctx[0] = {};
     check(!ps2::gs::gpu::native_ui_bridge::admit(state, canvas, target));
-    state.ctx[0] = state.ctx[1]; state.prmodecont = 0; state.prmode = 1 << 9;
+    state.ctx[0] = source_context; state.prmodecont = 0; state.prmode = 1 << 9;
     check(!ps2::gs::gpu::native_ui_bridge::admit(state, canvas, target));
     state.prmodecont = 1;
     for (unsigned density : {1u, 2u, 4u}) {

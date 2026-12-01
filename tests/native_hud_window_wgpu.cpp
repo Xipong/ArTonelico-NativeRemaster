@@ -70,7 +70,6 @@ const char *hud_window_adapter(){return adapter_name.c_str();}
 int hud_window_begin(unsigned width,unsigned height,const char *shader_path,const char *directory) {
     try {
         fixture::begin("connected direct HAL window admission");fixture::reset();
-        ps2::gs::build_tables();ps2::gs::swizzle_tables(ps2::gs::gpu::g_swizzle);
         instance=at1HalCreateContext(nullptr);
         fixture::check(instance,"HAL instance unavailable");
         auto options=AT1_HAL_ADAPTER_OPTIONS_INIT;
