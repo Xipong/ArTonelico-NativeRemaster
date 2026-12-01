@@ -40,7 +40,6 @@ bool state_requires_cold_boot();
 // adoption of the System page's provisional M PLUS provider. Absent => sprite.
 // V1 glyph tiles are the shared 24px alpha4 contract; source_em is their actual em.
 // V2 owns its embedded dense ASCII/RU provider and does NOT need this callback.
-bool install_font(at1::native_ui::Raster, unsigned source_em);
 // Completed native sprite values at the authenticated source writer. The
 // prepared replacement occupies this draw's ordered renderer slot.
 bool draw_source(Cpu &,const Binding &,screen_source::Draw &);

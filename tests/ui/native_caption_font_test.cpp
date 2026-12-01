@@ -393,7 +393,6 @@ int main(int argc,char **argv) {
             const auto prepared=ps2::at1_texture_labels::counters().prepared;
             if (enabled) {
                 check(ps2::at1_texture_labels::state_requires_cold_boot(),"missing cold guard");
-                check(!ps2::at1_texture_labels::install_font(nullptr,24),"post-boot font install");
                 run(19);
                 check(submitted==2 && original==0,"repeated native source values");
                 const auto opaque=last.rgba; tint=0x40808080; run(19); tint=0x80808080;

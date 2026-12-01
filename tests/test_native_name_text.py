@@ -103,6 +103,30 @@ class NameAtlasTests(unittest.TestCase):
                            'fill_rgb':[((fill>>s)&31)*255//31 for s in (0,5,10)]}
         (self.out/'atlas-identities.json').write_text(json.dumps(actual,ensure_ascii=False,indent=2))
 
+    def test_style_one_reserved_ink_stays_on_original_backing(self):
+        import artonelico_resources as resources
+        import extract_texture_localization as textures
+        from PIL import Image
+
+        elf=ELF.read_bytes();self.assertEqual(hashlib.sha256(elf).hexdigest(),
+            '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15')
+        rpk=Path(os.environ.get('AT1_RPK',PRIVATE/'retail-files/RPK.BIN'))
+        [source]=[asset for asset in textures.inventory(ELF,rpk)
+                  if asset['member_name']=='res/TIM/bg/AT_WINDOW1_1.tm2.lzr']
+        with rpk.open('rb') as f:
+            f.seek(source['offset']);tim=resources.decompress_lzr(f.read(source['size']))
+        atlas,_=textures.decode_tm2(tim)
+        plate=Image.new('RGBA',(332,183))
+        for i in range(1,4):
+            va=0x4179f0+48*i-0xff000
+            material,x,y,index,kind=struct.unpack_from('<IhhII',elf,va)
+            self.assertEqual((index,kind),(0,0))
+            texture,u,v,right,bottom=struct.unpack_from('<5H',elf,material-0xff000)
+            self.assertEqual(texture,43)
+            plate.paste(atlas.crop((u,v,right+1,bottom+1)),(x,y))
+        self.assertGreaterEqual(plate.getchannel('A').crop((159,17,296,41)).getextrema()[0],120)
+        self.assertLess(plate.getpixel((296,17))[3],120)
+
     def test_campaign_name_rectangles(self):
         from collections import Counter
         import artonelico_resources as resources

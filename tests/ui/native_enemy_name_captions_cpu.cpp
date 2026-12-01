@@ -93,7 +93,8 @@ void run(bool localized) {
         select(index,index%4);
         auto name=completed(enemy::name_widget,psms[index%3]);
         if (index&1) st64(sp+2368,0x32b504); // The alternate presenter owns the same list.
-        check(paint(name)==expects && bool(name.draw.canvas)==expects,"enemy caption admission");
+        if (paint(name) != expects || bool(name.draw.canvas) != expects)
+            throw std::runtime_error("enemy caption admission for source row " + std::to_string(index));
         auto suffix=completed(enemy::letter_widget,psms[index%3]);
         if (index&1) st64(sp+2368,0x32b504);
         const auto old=suffix.draw.vertices[0].x;

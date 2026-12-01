@@ -22,7 +22,7 @@ Missing workspace notices are recovered only from the exact upstream commit boun
 inside the verified crate archive, using the reviewed SHA256-pinned legal-file
 inventory in `tools/ci_wgpu_legal_pins.json`. No unauthenticated GitHub tree API
 or access token is needed. Unknown upstreams or missing legal texts fail closed.
-Runtime/IPU and LLVM/MinGW notices are included explicitly.
+Runtime/IPU and LLVM/MinGW notices are included explicitly. The artifact includes the dual-license text from the pinned `stb_truetype` header in `notices/stb_truetype-LICENSE.txt`.
 
 CI uses the [same ordered native transformations as the local builder](native-only-pipeline.md), including FMV. It builds fresh game/runtime archives, not binaries from an old release. The retail ELF already present in this
 private repository is verified by its exact hash and is used only during build.
@@ -34,7 +34,7 @@ ELF, imported resources, generated game C++, archive caches, localization or fon
 files/catalogs are included. Existing licensed assets/config/localization and
 user-owned game data must be supplied separately in a fresh matching PLAYER copy.
 
-For battle captions add the private, matching `menu.at1labels` locally, then run:
+For battle captions build the matching `AT1LBL3` catalog and add `menu.at1labels` locally. [Catalog build](../localization/native-texture-labels.md#compile-and-use)
 
 ```text
 ArTonelico.exe --language ru-opening --native-battle-names 1 --native-battle-commands 1

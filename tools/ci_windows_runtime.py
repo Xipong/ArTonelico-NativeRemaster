@@ -236,7 +236,8 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     shutil.copy2(build/'ps2run.exe',out/'ArTonelico.exe');shutil.copy2(sdl/'bin/SDL2.dll',out/'SDL2.dll')
     for name in ['libc++.dll','libunwind.dll','libwinpthread-1.dll']:
         if (cc.parent/name).is_file():shutil.copy2(cc.parent/name,out/name)
-    from package_port import pe_imports,SYSTEM_DLLS
+    from package_port import (CAPTION_RASTERIZER_HEADER, CAPTION_RASTERIZER_NOTICE,
+                              SYSTEM_DLLS, caption_rasterizer_notice, pe_imports)
     pe_closure={}
     available={p.name.lower() for p in out.iterdir()}
     for binary in out.iterdir():
@@ -257,6 +258,8 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     notices=out/'notices'
     shutil.copy2(runtime/'LICENSE',notices/'runtime-LICENSE.txt')
     shutil.copy2(runtime/'runtime/src/ipu/NOTICE',notices/'ipu-NOTICE.txt')
+    (notices/Path(CAPTION_RASTERIZER_NOTICE).name).write_bytes(
+        caption_rasterizer_notice((src/CAPTION_RASTERIZER_HEADER).read_bytes()))
     for base,label in [(src/'licenses','project'),(llvm,'llvm')]:
         for p in base.rglob('*'):
             if p.is_file() and any(t in p.name.lower() for t in ['license','notice','copying']) and p.suffix.lower() in {'','.txt','.md'}:

@@ -52,13 +52,12 @@ def test_native_enemy_name_captions(tmp_path):
         prefix + '\nvoid incoming_enemy_name(ps2::Cpu &c) { using namespace ps2;\n' + caller +
         '\n c.r[5].d[0]=c.r[19].d[0]; c.r[31].d[0]=0x304964;\n}\n')
 
-    # A minimal, signed catalog includes the production glyph masks at every
-    # size consumed by the enemy name and keeps the fixture independent of menu edits.
-    font, _, _ = labels.font_asset(labels.FONT_FILE, {11, 12, 13, 14, 19, 24})
+    # A minimal caption catalog supplies the same pinned outline file as release.
+    font = labels.FONT_FILE.read_bytes()
     row = profile['labels'][0]
     text = 'Тест'.encode()
-    payload = (labels.HEADER.pack(labels.MAGIC2, bytes.fromhex(profile['elf_sha256']), bytes.fromhex(digest), 1)
-               + font + struct.pack('<III6iI', 1, 0, int(row['sprite'], 16), 24, 24, 0, 0,
+    payload = (labels.HEADER.pack(labels.MAGIC, bytes.fromhex(profile['elf_sha256']), bytes.fromhex(digest), 1, len(font))
+               + font + struct.pack('<III6iI', 1, 0, int(row['sprite'], 16), 16, 16, 0, 0,
                                     *row['size'], len(text)) + text)
     catalog = tmp_path / 'enemy.at1labels'
     catalog.write_bytes(payload + struct.pack('<I', zlib.crc32(payload)))

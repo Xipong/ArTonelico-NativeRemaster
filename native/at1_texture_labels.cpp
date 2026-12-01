@@ -7,6 +7,8 @@
 #include "at1_battle_text.hpp"
 #include "at1_caption_geometry.hpp"
 #include "at1_caption_image.hpp"
+#define STB_TRUETYPE_IMPLEMENTATION
+#include "at1_caption_outline.hpp"
 #include "at1_enemy_name_captions.hpp"
 #include "at1_map_captions.hpp"
 #include "at1_pc_caption_font.hpp"
@@ -33,22 +35,18 @@ namespace map_label = ::at1::map_captions;
 namespace enemy_label = ::at1::enemy_name_captions;
 namespace result_label = ::at1::result_captions;
 struct Label {
-    std::uint32_t sprite{}, fill{}, outline{};
-    int preferred{}, minimum{}, stroke{}, align{}, padding{}, spacing{}, width{}, height{};
+    std::uint32_t sprite{};
+    int preferred{}, minimum{}, align{}, padding{}, width{}, height{};
     unsigned preset{}, layout{};
     ui::Canvas prepared;
     std::u32string text;
 };
 // Accessed only on the EE execution thread. Immutable after first opt-in load;
 // native_ui publishes/copies each complete owned canvas synchronously.
-struct DenseGlyph {
-    int x{}, y{}, advance{}; unsigned width{}, height{};
-    std::vector<std::uint8_t> alpha;
-};
-struct Face { unsigned em{}; int ascent{}, descent{}; std::vector<DenseGlyph> glyphs; };
+using DenseGlyph = at1::caption_outline::Glyph;
+struct Face { unsigned em{}; std::vector<DenseGlyph> glyphs; };
 struct State { bool attempted{}, ready{}, shared_titles{}; std::vector<Face> faces; std::array<std::uint8_t, 32> profile{}; std::vector<Label> labels; } state;
 Counters stats;
-struct Font { ui::Raster raster{}; unsigned em{}; } caption_font;
 bool span(std::uint32_t a, std::size_t n) { return a >= 0x100000 && n <= kRamSize && a <= kRamSize - n; }
 template<class T> T read(std::uint32_t a) { return ps2::load<T>(PS2_RAM + a); }
 void require(bool b, const char *why) { if (!b) throw std::runtime_error(why); }
@@ -73,11 +71,7 @@ bool resident(const Binding &b) {
         if (!span(g.address, g.bytes.size()) || !std::equal(g.bytes.begin(), g.bytes.end(), PS2_RAM + g.address)) return false;
     return !b.guards.empty();
 }
-constexpr std::array<std::uint8_t, 32> caption_font_sha{0x7b,0x5a,0x0e,0x6d,0x88,0x69,0x6e,0x43,0xe9,0x5f,0x63,0x20,0x61,0x39,0x08,0xe5,0x3d,0x36,0xad,0x85,0x4b,0x4a,0x18,0xe4,0xa1,0xb8,0xd1,0xc1,0x9f,0xdb,0xf1,0xfe};
-constexpr int menu_min_ink_width_percent = 70;
-constexpr unsigned scalar(unsigned index) {
-    return index < 95 ? index + 32 : index == 95 ? 0x401 : index < 160 ? 0x410 + index - 96 : 0x451;
-}
+constexpr int menu_min_ink_width_per_mille = 700;
 std::uint32_t crc32(std::span<const std::uint8_t> bytes) {
     std::uint32_t crc=0xffffffffu;
     for (auto b:bytes) { crc^=b; for (unsigned i=0;i<8;++i) crc=(crc>>1)^(0xedb88320u & (0u-(crc&1u))); }
@@ -89,7 +83,7 @@ int glyph_index(char32_t c) {
     if (c >= U'А' && c <= U'я') return int(c - U'А') + 96;
     return c == U'ё' ? 160 : -1;
 }
-std::array<ui::Glyph,161> pc_font;
+std::array<ui::Glyph, at1::caption_outline::glyph_count> pc_font;
 bool pc_glyph(char32_t scalar, ui::Glyph &out) {
     const int index=glyph_index(scalar);
     if(index<0) return false;
@@ -98,20 +92,19 @@ bool pc_glyph(char32_t scalar, ui::Glyph &out) {
 void prepare_pc_font() {
     const auto face=std::find_if(state.faces.begin(),state.faces.end(),
         [](const auto &f){return f.em==at1::pc_caption_font::source_em;});
-    if(face==state.faces.end() || face->glyphs.size()!=161) return;
+    if(face==state.faces.end()) return;
     try {
-        std::array<ui::Glyph,161> next;
-        for(unsigned i=0;i<161;++i)
+        decltype(pc_font) next;
+        for(unsigned i=0;i<next.size();++i)
             if(!at1::pc_caption_font::convert(face->glyphs[i],next[i])) return;
         pc_font=std::move(next);
         ui::pc_caption_rasterizer.store(pc_glyph,std::memory_order_release);
-        std::fprintf(stderr,"[at1-native-ui] PC font: authenticated em19 caption catalog; complete ASCII/Russian 96px atlas\n");
+        std::fprintf(stderr,"[at1-native-ui] PC font: authenticated em19 contours; complete ASCII/Russian glyph coverage\n");
     } catch(const std::bad_alloc &) {
-        std::fprintf(stderr,"[at1-native-ui] PC high atlas unavailable; using complete platform font\n");
+        std::fprintf(stderr,"[at1-native-ui] PC outline allocation failed; using complete platform font\n");
     }
 }
-// This is the caption provider, not the System/GDI alpha4 callback. Font assets
-// are exact-size FreeType contours; no upsampling of a 24px bitmap tile.
+// Coverage is rasterized from the same outlines at each requested size.
 const DenseGlyph *glyph(const Face &face, char32_t c) {
     const int index = glyph_index(c);
     return index >= 0 && std::size_t(index) < face.glyphs.size() ? &face.glyphs[std::size_t(index)] : nullptr;
@@ -187,7 +180,10 @@ bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canva
                int *baseline=nullptr, CaptionStyle style=CaptionStyle::menu) {
     if(baseline) *baseline=-1;
     const auto [inset, tracking, fit_width]=caption_metrics(style);
-    const int minimum_ink_width=style==CaptionStyle::shop_category ? 55 : menu_min_ink_width_percent;
+    // The longest enemy name needs 69.58% after rounding to the 4x lattice.
+    // Keep its authored minimum em and the same spacing as the other names.
+    const int minimum_ink_width = style == CaptionStyle::shop_category ? 550 :
+        style == CaptionStyle::enemy_name ? 695 : menu_min_ink_width_per_mille;
     const bool status_gradient=style==CaptionStyle::status_gradient;
     const bool blue_gradient=style==CaptionStyle::menu || status_gradient;
     const bool charge=style==CaptionStyle::charge_harmony || style==CaptionStyle::charge_boost || style==CaptionStyle::charge_level;
@@ -226,7 +222,7 @@ bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canva
             bw=(source_width*int(command_percent)+99)/100;
         } else if (fit_width) {
             bw=std::min(source_width,cw-2*inset-8*l.padding);
-            if (100*bw<minimum_ink_width*source_width) continue;
+            if (1000*bw<minimum_ink_width*source_width) continue;
         }
         const int w=bw+2*inset,h=bh+2*inset;
         if (w+8*l.padding>cw || h+8*l.padding>ch) continue;
@@ -1005,90 +1001,6 @@ bool draw_charge_caption(Cpu &c,const Binding &b,screen_source::Draw &draw) {
     return true;
 }
 
-struct Positioned { ui::Glyph glyph; int x{}, y{}, line{}; };
-// Fit metrics/actual alpha ink at a uniform font size. Never stretch a translated
-// bitmap to match the old UV or silently clip overflow. Same private native font
-// asset ABI, but font ownership is explicit; recipe font/scale are NOT read.
-bool layout(const Label &l, ui::Raster raster, unsigned source_em, ui::Canvas &canvas) {
-    if (!raster || source_em < 8 || source_em > 32) return false;
-    for (int em = l.preferred; em >= l.minimum; --em) {
-        // The selected provider declares its actual em on a 24px tile.
-        // Recipe font_size is source-pixel em, not tile size or font choice.
-        const int size = (em * 24 + int(source_em / 2)) / int(source_em);
-        const int radius = (l.stroke + 1) / 2;
-        std::vector<Positioned> glyphs;
-        struct Extent { int left = 100000, right = -1; };
-        std::array<Extent, 4> lines{};
-        int line = 0, pen24 = 0, top = 100000, bottom = -1;
-        bool bad = false;
-        for (auto c : l.text) {
-            if (c == U'\n') { ++line; pen24 = 0; continue; }
-            ui::Glyph glyph;
-            if (!raster(c, glyph) || glyph.advance < 1 || glyph.advance > 24) return false;
-            // Accumulate exact 1/24-pixel advances; rounding each glyph makes
-            // long labels drift and can trigger an unnecessary smaller font.
-            const int advance24 = std::max(24, glyph.advance * size) + 24 * l.spacing;
-            const int pen = (pen24 + 12) / 24;
-            if (advance24 <= 0 || pen > 1024) { bad = true; break; }
-            glyphs.push_back({glyph, pen, line * size, line});
-            for (int y = 0; y < size; ++y) for (int x = 0; x < size; ++x) {
-                const auto sx = x * 24 / size, sy = y * 24 / size;
-                if (!((glyph.alpha4[sy * 12 + sx / 2] >> ((sx & 1) * 4)) & 15)) continue;
-                lines[line].left = std::min(lines[line].left, pen + x);
-                lines[line].right = std::max(lines[line].right, pen + x);
-                top = std::min(top, line * size + y); bottom = std::max(bottom, line * size + y);
-            }
-            pen24 += advance24;
-        }
-        const int border = l.padding + radius;
-        if (bad || bottom < top || bottom - top + 1 + 2 * border > l.height) continue;
-        std::array<int, 4> offsets{};
-        for (int i = 0; i <= line; ++i) {
-            const auto width = lines[i].right - lines[i].left + 1;
-            if (width < 1 || width + 2 * border > l.width) { bad = true; break; }
-            const int free = l.width - 2 * border - width;
-            offsets[i] = border - lines[i].left + (l.align == 1 ? free / 2 : l.align == 2 ? free : 0);
-        }
-        if (bad) continue;
-        const int dy = (l.height - (bottom - top + 1)) / 2 - top;
-        std::vector<std::uint8_t> ink(std::size_t(l.width) * l.height);
-        for (const auto &g : glyphs) for (int y = 0; y < size; ++y) for (int x = 0; x < size; ++x) {
-            const auto sx = x * 24 / size, sy = y * 24 / size;
-            const auto alpha = (g.glyph.alpha4[sy * 12 + sx / 2] >> ((sx & 1) * 4)) & 15;
-            if (!alpha) continue;
-            const int px = g.x + x + offsets[g.line], py = g.y + y + dy;
-            if (px < radius || px >= l.width - radius || py < radius || py >= l.height - radius) return false;
-            auto &value = ink[std::size_t(py) * l.width + px];
-            value = std::max(value, std::uint8_t(alpha));
-        }
-        canvas.width = unsigned(l.width); canvas.height = unsigned(l.height);
-        canvas.rgba.assign(ink.size(), 0);
-        for (int y = 0; y < l.height; ++y) for (int x = 0; x < l.width; ++x) {
-            const auto index = std::size_t(y) * l.width + x;
-            unsigned outline = 0;
-            if (l.stroke) for (int oy = -radius; oy <= radius; ++oy) for (int ox = -radius; ox <= radius; ++ox) {
-                const int px = x + ox, py = y + oy;
-                if (px >= 0 && px < l.width && py >= 0 && py < l.height) {
-                    auto coverage = unsigned(ink[std::size_t(py) * l.width + px]);
-                    // Half-pixel outline: half coverage on the outer ring.
-                    // It is a coverage operation, not a rounded 1px stroke.
-                    if (2 * std::max(std::abs(ox), std::abs(oy)) > l.stroke) coverage = (coverage + 1) / 2;
-                    outline = std::max(outline, coverage);
-                }
-            }
-            const auto fa = ink[index] * (l.fill >> 24) / 15;
-            const auto oa = outline * (l.outline >> 24) / 15 * (128 - fa) / 128;
-            const auto a = fa + oa;
-            if (!a) continue;
-            auto pixel = std::uint32_t(a << 24);
-            for (unsigned shift = 0; shift < 24; shift += 8)
-                pixel |= (((l.fill >> shift & 255) * fa + (l.outline >> shift & 255) * oa) / a) << shift;
-            canvas.rgba[index] = pixel;
-        }
-        return true;
-    }
-    return false;
-}
 }
 
 bool load_catalog(const std::filesystem::path &path, const Binding &b, std::string &error) {
@@ -1099,86 +1011,99 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
     try {
         std::ifstream f(path, std::ios::binary | std::ios::ate);
         require(bool(f), "cannot open PS2_AT1_NATIVE_LABELS");
-        const auto n = f.tellg(); require(n >= 76 && n <= 16 * 1024 * 1024, "native label package bounds");
+        const auto n = f.tellg();
+        require(n >= 84 && n <= 512 * 1024, "native label package bounds");
         std::vector<std::uint8_t> bytes(static_cast<std::size_t>(n));
-        f.seekg(0); f.read(reinterpret_cast<char *>(bytes.data()), n); require(bool(f), "truncated native labels");
-        const bool v2 = std::equal(bytes.begin(),bytes.begin()+8,"AT1LBL2\0");
-        require(v2 || std::equal(bytes.begin(), bytes.begin() + 8, "AT1LBL1\0"), "native label format");
-        require(v2 || n <= 64*1024, "v1 native label bounds");
-        if (v2) {
-            require(bytes.size()>=80 && crc32(std::span(bytes).first(bytes.size()-4))==ps2::load<std::uint32_t>(bytes.data()+bytes.size()-4),"caption package CRC32");
-            bytes.resize(bytes.size()-4);
-        }
+        f.seekg(0); f.read(reinterpret_cast<char *>(bytes.data()), n);
+        require(bool(f), "truncated native labels");
+        require(std::equal(bytes.begin(), bytes.begin() + 8, "AT1LBL3\0"), "native label format");
+        require(crc32(std::span(bytes).first(bytes.size() - 4)) ==
+                ps2::load<std::uint32_t>(bytes.data() + bytes.size() - 4), "caption package CRC32");
+        bytes.resize(bytes.size() - 4);
         require(std::equal(b.elf_sha256.begin(), b.elf_sha256.end(), bytes.begin() + 8) &&
-            std::equal(b.profile_sha256.begin(), b.profile_sha256.end(), bytes.begin() + 40), "native label source binding drift");
+                std::equal(b.profile_sha256.begin(), b.profile_sha256.end(), bytes.begin() + 40),
+                "native label source binding drift");
         std::size_t at = 72;
-        const auto word = [&]() { require(at <= bytes.size() && bytes.size() - at >= 4, "truncated label row");
-            auto v = ps2::load<std::uint32_t>(bytes.data() + at); at += 4; return v; };
-        const auto count = word(); require(count && count <= b.sources.size() && count <= 64, "native label row count");
-        std::vector<Face> faces;
-        if (v2) {
-            require(at<=bytes.size() && bytes.size()-at>=32 && std::equal(caption_font_sha.begin(),caption_font_sha.end(),bytes.begin()+at), "caption font identity"); at+=32;
-            require(word()==4,"caption raster scale");
-            const unsigned nf=word(); require(nf>=1 && nf<=25,"caption face count");
-            for (unsigned fi=0;fi<nf;++fi) {
-                Face face; face.em=word(); face.ascent=int(word()); face.descent=int(word());
-                require(face.em>=8 && face.em<=32 && (faces.empty() || faces.back().em<face.em) && face.ascent>0 && face.ascent<=512 && face.descent>=0 && face.descent<=512,"caption font metrics");
-                require(word()==161,"caption glyph coverage");
-                for (unsigned gi=0;gi<161;++gi) {
-                    require(word()==scalar(gi),"caption scalar coverage/order");
-                    DenseGlyph g; g.x=int(std::int32_t(word())); g.y=int(std::int32_t(word())); g.advance=int(word()); g.width=word(); g.height=word(); const auto size=word();
-                    require(g.x>=-192 && g.x<=192 && g.y>=-192 && g.y<=192 && g.advance>0 && g.advance<=192*64 && g.width<=192 && g.height<=192 && size==g.width*g.height,"caption glyph metrics/bounds");
-                    require(gi==0 ? !size && !g.width && !g.height : size>0,"caption empty glyph");
-                    require(at<=bytes.size() && size<=bytes.size()-at,"caption glyph truncation");
-                    g.alpha.assign(bytes.begin()+at,bytes.begin()+at+size); at+=size;
-                    if (size) require(std::any_of(g.alpha.begin(),g.alpha.end(),[](auto a){return a!=0;}),"caption missing ink");
-                    face.glyphs.push_back(std::move(g));
-                }
-                faces.push_back(std::move(face));
-            }
-        }
+        const auto word = [&]() {
+            require(bytes.size() - at >= 4, "truncated label row");
+            const auto v = ps2::load<std::uint32_t>(bytes.data() + at);
+            at += 4;
+            return v;
+        };
+        const auto count = word();
+        require(count && count <= b.sources.size() && count <= 64, "native label row count");
+        const auto font_size = word();
+        require(font_size && font_size <= bytes.size() - at, "caption font extent");
+        const auto font_bytes = std::span(bytes).subspan(at, font_size);
+        at += font_size;
+
+        std::array<bool, 33> sizes{};
+        for (auto em : {11, 12, 13, 14, 16, 19, 24}) sizes[em] = true;
         std::vector<Label> labels;
+        std::vector<CaptionStyle> paints;
+        labels.reserve(count);
+        paints.reserve(count);
         for (unsigned i = 0; i < count; ++i) {
-            Label l; if (v2) { l.preset=word(); l.layout=word(); require(l.preset==1 && l.layout<=1,"unknown caption preset/layout"); }
+            Label l;
+            l.preset = word();
+            l.layout = word();
+            require(l.preset == 1 && l.layout <= 1, "unknown caption preset/layout");
             l.sprite = word();
-            const auto source = std::find_if(b.sources.begin(), b.sources.end(), [&](const auto &s) { return s.sprite == l.sprite; });
+            const auto source = std::find_if(b.sources.begin(), b.sources.end(),
+                [&](const auto &s) { return s.sprite == l.sprite; });
             require(source != b.sources.end(), "unknown native label sprite");
-            require(std::none_of(labels.begin(), labels.end(), [&](const auto &p) { return p.sprite == l.sprite; }), "duplicate native label");
-            const auto number = [&](int low, int high) { auto v = word(); require(v <= unsigned(high) || (low < 0 && v >= std::uint32_t(low)), "native label numeric bounds");
-                int s = static_cast<std::int32_t>(v); require(s >= low && s <= high, "native label numeric domain"); return s; };
+            require(std::none_of(labels.begin(), labels.end(), [&](const auto &p) { return p.sprite == l.sprite; }),
+                    "duplicate native label");
+            const auto number = [&](unsigned low, unsigned high) {
+                const auto value = word();
+                require(low <= value && value <= high, "native label numeric bounds");
+                return int(value);
+            };
             l.preferred = number(8, 32); l.minimum = number(8, l.preferred);
-            if (!v2) l.stroke = number(0, 6);
             l.align = number(0, 2); l.padding = number(0, 16);
-            if (!v2) l.spacing = number(-4, 16);
             l.width = number(1, 432); l.height = number(1, 268);
-            require((l.layout==1 && l.width==154 && l.height==32) || (l.layout==0 && l.width == ps2::load<std::int16_t>(source->bytes.data() + 10) &&
-                l.height == ps2::load<std::int16_t>(source->bytes.data() + 12)), "native label geometry drift");
-            if (!v2) { l.fill = word(); l.outline = word(); require((l.fill >> 24) <= 128 && (l.outline >> 24) <= 128, "label raw alpha domain"); }
-            const auto size = word(); require(size > 0 && size <= 480 && at <= bytes.size() && size <= bytes.size() - at, "label UTF-8 bounds");
-            l.text = utf8(std::span(bytes).subspan(at, size)); at += size;
-            if (v2) {
-                require(l.text.find(U'\n')==std::u32string::npos,"caption preset line grammar");
-                for (int em=l.minimum;em<=l.preferred;++em) require(std::any_of(faces.begin(),faces.end(),[&](const auto &f){return f.em==unsigned(em);}),"caption face missing");
-                outline_a(l,faces,l.prepared,nullptr,source->paint);
-            }
+            require((l.layout == 1 && l.width == 154 && l.height == 32) ||
+                    (l.layout == 0 && l.width == ps2::load<std::int16_t>(source->bytes.data() + 10) &&
+                     l.height == ps2::load<std::int16_t>(source->bytes.data() + 12)), "native label geometry drift");
+            const auto size = word();
+            require(size > 0 && size <= 480 && size <= bytes.size() - at, "label UTF-8 bounds");
+            l.text = utf8(std::span(bytes).subspan(at, size));
+            at += size;
+            require(l.text.find(U'\n') == std::u32string::npos, "caption preset line grammar");
+            for (int em = l.minimum; em <= l.preferred; ++em) sizes[em] = true;
             labels.push_back(std::move(l));
+            paints.push_back(source->paint);
         }
         require(at == bytes.size(), "trailing native label bytes");
+
+        const at1::caption_outline::Font font(font_bytes);
+        std::vector<Face> faces;
+        for (unsigned em = 8; em < sizes.size(); ++em) {
+            if (!sizes[em]) continue;
+            Face face;
+            face.em = em;
+            face.glyphs.reserve(at1::caption_outline::glyph_count);
+            for (unsigned i = 0; i < at1::caption_outline::glyph_count; ++i)
+                face.glyphs.push_back(font.rasterize(at1::caption_outline::scalar(i), em));
+            faces.push_back(std::move(face));
+        }
+        for (std::size_t i = 0; i < labels.size(); ++i) {
+            auto &label = labels[i];
+            if (!outline_a(label, faces, label.prepared, nullptr, paints[i]))
+                throw std::runtime_error("caption text exceeds authored bounds for sprite " + std::to_string(label.sprite));
+            label.text.clear();
+        }
         state.faces = std::move(faces); state.labels = std::move(labels); state.profile = b.profile_sha256; state.ready = true;
         prepare_pc_font();
         state.shared_titles = std::any_of(state.labels.begin(),state.labels.end(),[](const Label &l){return l.layout==1;});
         stats.loaded = state.labels.size();
-        stats.font_glyphs = state.faces.size()*161;
-        stats.prepared = std::count_if(state.labels.begin(),state.labels.end(),[](const auto &l){return !l.prepared.rgba.empty();});
+        stats.font_glyphs = state.faces.size() * at1::caption_outline::glyph_count;
+        stats.prepared = state.labels.size();
         std::fprintf(stderr, "[at1-labels] loaded=%zu; explicit PS2_AT1_NATIVE_LABELS; native source sprites own unchanged labels\n", state.labels.size());
         return true;
     } catch (const std::exception &e) { error = e.what(); return false; }
 }
 bool state_requires_cold_boot() { return state.ready; }
-bool install_font(ui::Raster raster, unsigned source_em) {
-    if (state.attempted || caption_font.raster || !raster || source_em < 8 || source_em > 32) return false;
-    caption_font = {raster, source_em}; return true;
-}
 static void prepare_catalog(const Binding &b) {
     if (!state.attempted) {
         const auto path = os::env("PS2_AT1_NATIVE_LABELS"); std::string error;
@@ -1201,8 +1126,7 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
                          const screen_source::Draw &draw, ui::Canvas &prepared) {
     if (seam != 0x118b58 && seam != 0x116690) return false;
     prepare_catalog(b);
-    if (!same(b) || (state.faces.empty() && !caption_font.raster) ||
-        g_watch_on) return false;
+    if (!same(b) || g_watch_on) return false;
     prepare_battle_captions();
     const auto widget = c.r[21].w[0], context = c.r[23].w[0], sp = c.r[29].w[0];
     // The source material owner can already provide the translated texture.
@@ -1304,9 +1228,9 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
         using GeometrySource=at1::caption_geometry::Source;
         const auto source = command ? GeometrySource::battle_command : name ? GeometrySource::battle_name :
             heading ? GeometrySource::battle_heading : stat>=0 ? GeometrySource::battle_stat : GeometrySource::menu;
-        const int canvas_width = row->preset ? int(row->prepared.width) : row->width;
+        const int canvas_width = int(row->prepared.width);
         trace.write(stderr,{source,result,widget,sprite,stat>=0 ? stat : index,
-            canvas_width,row->preset?int(row->prepared.height):row->height,
+            canvas_width,int(row->prepared.height),
             source_x,source_y,right,source_y+original_height*16,
             std::int64_t(actual_x0),std::int64_t(draw.vertices[0].y),
             std::int64_t(actual_x1),std::int64_t(draw.vertices[1].y),fx,fy});
@@ -1316,11 +1240,14 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
     }
     const auto rgba = read<std::uint32_t>(0xa7a778);
     if ((rgba >> 24) > 128) return false;
-    ui::Canvas canvas; canvas.x = int(fx / 16 - 1728); canvas.y = int(fy / 16 - 1824);
-    if (row->preset) {
-        if (row->prepared.rgba.empty()) { geometry(at1::caption_geometry::Result::layout_refused); ++stats.layout_refused; return false; }
-        const auto x=canvas.x,y=canvas.y; canvas=row->prepared; canvas.x=x; canvas.y=y;
-    } else if (!layout(*row, caption_font.raster, caption_font.em, canvas)) { geometry(at1::caption_geometry::Result::layout_refused); ++stats.layout_refused; return false; }
+    if (row->prepared.rgba.empty()) {
+        geometry(at1::caption_geometry::Result::layout_refused);
+        ++stats.layout_refused;
+        return false;
+    }
+    auto canvas = row->prepared;
+    canvas.x = int(fx / 16 - 1728);
+    canvas.y = int(fy / 16 - 1824);
     geometry(at1::caption_geometry::Result::prepared);
     for (auto &pixel : canvas.rgba) {
         const auto a = (pixel >> 24) * (rgba >> 24) / 128;

@@ -17,9 +17,9 @@ import zlib
 import artonelico_resources as ar
 
 PROFILE = Path(__file__).resolve().parents[1] / 'config/game-bindings/slps-25604-texture-labels.json'
-MAGIC = b'AT1LBL1\0'
-HEADER = struct.Struct('<8s32s32sI')
-MAGIC2 = b'AT1LBL2\0'
+MAGIC = b'AT1LBL3\0'
+HEADER = struct.Struct('<8s32s32sII')
+MAX_PACKAGE_BYTES = 512 << 10
 FONT_FILE = PROFILE.parents[2] / 'localization/ru-opening/typeface/DaysOne-Regular.ttf'
 FONT_SHA = '7b5a0e6d88696e43e95f6320613908e53d36ad854b4a18e4a1b8d1c19fdbf1fe'
 PRESET = 'menu-gradient'
@@ -62,12 +62,16 @@ NATIVE_CAPTION_SHEETS = frozenset({
     'res/TIM/title/AT_TITLE_MOJI1.tim.lzr',
     'res/TIM/title/AT_TITLE_MOJI2.tim.lzr',
 })
+# The 80 retail texture registries rooted at 56E148 omit both members.
+# 19ECFC can load a texture by FP index, but none of its 770 field records
+# at 835F80 selects the battle.fp index 496. These are unused retail inputs.
+UNUSED_TEXTURE_ELF = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
+UNUSED_TEXTURE_MEMBERS = {
+    'res/TIM/battle/A7_RESULT2.tm2.lzr': (7, 'c6621a4787311f0178ebbfb0c458d9e45fe3686f79793e7c54cf450183f9edc3'),
+    'res/TIM/battle/A7_RESULT3.tm2.lzr': (8, 'f5a8de8c117a4e9f722b62032950d7c332b543e8e07ba9c341a1962a8299062c'),
+}
 SCALARS = [*range(32, 127), 0x401, *range(0x410, 0x450), 0x451]
-FONT_HEADER = struct.Struct('<32sII')
-FACE = struct.Struct('<IiiI')
-GLYPH = struct.Struct('<IiiiIII')
-V2_ROW = struct.Struct('<I6i')  # sprite, preferred/minimum/align/pad/width/height
-ROW = struct.Struct('<I8iII')  # sprite, preferred/min/stroke/align/pad/spacing/width/height, fill/outline
+CAPTION_ROW = struct.Struct('<III6iI')  # preset, layout, sprite, em/minimum/align/pad/width/height, text length
 # Match the existing authoring defaults, not translated text or font selection.
 MENU_FILL = [81, 96, 131, 128]
 MENU_OUTLINE = [212, 220, 243, 128]
@@ -141,23 +145,21 @@ def fields(region, source):
     return text, values, color(region.get('fill_rgba', MENU_FILL)), color(region.get('outline_rgba', MENU_OUTLINE))
 
 def font_asset(path, sizes):
-    """Bounded glyph-only provider: no OS lookup, substituted glyphs or labels."""
+    """Return pinned outlines and check authoring bounds with FreeType."""
     from PIL import Image, ImageDraw, ImageFont, __version__ as pillow_version
     from fontTools.ttLib import TTFont
     raw = Path(path).read_bytes()
-    if len(raw) > 32 << 20 or sha(raw) != FONT_SHA:
+    if len(raw) > MAX_PACKAGE_BYTES or sha(raw) != FONT_SHA:
         raise ValueError('native captions require the pinned Days One TTF')
     with TTFont(path) as tt:
         cmap = tt.getBestCmap()
         if any(c not in cmap or cmap[c] == '.notdef' for c in SCALARS):
             raise ValueError('font lacks printable ASCII / full Russian coverage')
-    payload = [FONT_HEADER.pack(bytes.fromhex(sha(raw)), 4, len(sizes))]
     faces, report = {}, []
     for em in sorted(sizes):
         font = ImageFont.truetype(str(path), em * 4)
         ascent, descent = font.getmetrics()
         glyphs = {}
-        payload.append(FACE.pack(em, ascent, descent, len(SCALARS)))
         for c in SCALARS:
             ch = chr(c)
             b = tuple(map(int,font.getbbox(ch, anchor='ls')))
@@ -166,32 +168,29 @@ def font_asset(path, sizes):
             ink = im.getbbox()
             if c == 32:
                 if ink is not None: raise ValueError('unexpected space ink')
-                mask, bx, by, w, h = b'', 0, 0, 0, 0
+                bx, by, w, h = 0, 0, 0, 0
             else:
                 if ink is None: raise ValueError('empty font glyph: '+ch)
-                im = im.crop(ink); w,h = im.size
-                bx,by,mask = b[0]+ink[0],b[1]+ink[1],im.tobytes()
+                w, h = ink[2] - ink[0], ink[3] - ink[1]
+                bx, by = b[0] + ink[0], b[1] + ink[1]
                 if not (1 <= w <= 192 and 1 <= h <= 192 and -192 <= by <= 192 and -192 <= bx <= 192):
                     raise ValueError('font glyph raster/metric bounds')
             advance = round(font.getlength(ch)*64)
             if not 1 <= advance <= 192*64: raise ValueError('font advance bounds')
-            payload.extend((GLYPH.pack(c,bx,by,advance,w,h,len(mask)), mask))
-            glyphs[ch] = dict(width=w,height=h,x=bx,y=by,mask_sha256=sha(mask),advance26_6=advance)
+            glyphs[ch] = dict(width=w, height=h, x=bx, y=by, advance26_6=advance)
         faces[em] = glyphs
-        report.append(dict(em=em,ascent=ascent,descent=descent,glyphs=len(glyphs),
-            masks_sha256=sha(b''.join(bytes.fromhex(g['mask_sha256']) for g in glyphs.values()))))
-    result = b''.join(payload)
-    if len(result) > 16 << 20: raise ValueError('font asset budget')
-    return result,faces,dict(sha256=sha(raw),raster_scale=4,bytes=len(result),faces=report,
-        pillow_version=pillow_version,freetype_version=ImageFont.core.freetype2_version,
-        provider='Pillow/FreeType alpha8 cropped glyphs; original bearings/advances; full ASCII/RU')
+        report.append(dict(em=em, ascent=ascent, descent=descent, glyphs=len(glyphs)))
+    return raw, faces, dict(sha256=sha(raw), format='TrueType', bytes=len(raw), faces=report,
+        pillow_version=pillow_version, freetype_version=ImageFont.core.freetype2_version,
+        preflight='Pillow/FreeType; runtime coverage generated from contours by stb_truetype')
+
 
 
 def outline_a_fields(region, source, asset):
     allowed = SUPPORTED_REGION_FIELDS | {'native_preset','native_layout'}
     if set(region)-allowed: raise ValueError('unsupported native label fields')
     if region.get('native_preset',asset.get('native_preset')) != PRESET:
-        raise ValueError('--font requires native_preset: menu-gradient for every bound row')
+        raise ValueError('native_preset: menu-gradient is required for every bound row')
     if set(region) & {'stroke_width','fill_rgba','outline_rgba','letter_spacing'}:
         raise ValueError('menu-gradient owns effects and ink spacing')
     legacy = {k:v for k,v in region.items() if k not in ('native_preset','native_layout')}
@@ -226,7 +225,7 @@ def outline_a_metrics(text, em, glyphs, width, height, padding, *, paint='menu')
               and all(n+2*padding <= v for n,v in zip(needed,(width,height)))))
 
 
-def compile_labels(recipes_path, source_dir, elf_path, rpk_path, output, binding_path=PROFILE, *, font=None):
+def compile_labels(recipes_path, source_dir, elf_path, rpk_path, output, binding_path=PROFILE, *, font=FONT_FILE):
     p, digest = profile(binding_path)
     elf = Path(elf_path).read_bytes()
     read = elf_reader(elf, p)
@@ -263,46 +262,41 @@ def compile_labels(recipes_path, source_dir, elf_path, rpk_path, output, binding
         rs = [r for r in a['text_regions'] if r['ja'] == s['ja'] and r['rect'] == s['rect']]
         if len(rs) > 1: raise ValueError('duplicate recipe label identity')
         if not rs: continue
-        if font is None:
-            if 'native_preset' in a or 'native_layout' in a: raise ValueError('native preset/layout requires --font')
-            text, values, fill, outline = fields(rs[0], s)
-            layout = 0
-        else:
-            text, values, fill, outline, layout = outline_a_fields(rs[0], s, a)
-            sizes.update(range(values[1], values[0]+1))
-            pending.append((text, values, layout))
+        text, values, _, _, layout = outline_a_fields(rs[0], s, a)
+        sizes.update(range(values[1], values[0] + 1))
+        pending.append((text, values, layout))
         raw = text.encode('utf-8')
-        row = (struct.pack('<II',1,layout) + V2_ROW.pack(int(s['sprite'],16),*(values[i] for i in (0,1,3,4,6,7)))) if font else ROW.pack(int(s['sprite'],16),*values,fill,outline)
-        output_rows.append(row + struct.pack('<I',len(raw)) + raw)
+        output_rows.append(CAPTION_ROW.pack(1, layout, int(s['sprite'], 16),
+            *(values[i] for i in (0, 1, 3, 4, 6, 7)), len(raw)) + raw)
         report.append({'asset_id': s['asset_id'], 'ja': s['ja'], 'rect': s['rect'], 'sprite': s['sprite'], 'index': s['index'], 'render': text,
                        'admitted_extent': s['size'], 'paint': s.get('paint', 'menu'),
                        'layout_policy': 'original sprite bounds; overflow retains original; no unproved expansion'})
     if not output_rows: raise ValueError('no confirmed native labels in recipes')
-    font_bytes, font_report = b'', None
-    if font:
-        # Enemy names, charge effects, PC settings and battle captions use
-        # these native faces independently of the menu recipe sizes.
-        sizes.update((11, 12, 13, 14, 16, 19, 24))
-        font_bytes,faces,font_report = font_asset(font,sizes)
-        for row,(text,values,layout) in zip(report,pending):
-            attempts = [outline_a_metrics(text,em,faces[em],values[6],values[7],values[4],paint=row['paint'])
-                        for em in range(values[0],values[1]-1,-1)]
-            chosen = next((m for m in attempts if m['fits']),None)
-            if chosen is None:
-                raise ValueError(f'{row["sprite"]} {text!r} exceeds its caption box at the authored minimum')
-            row.update(native_preset=PRESET,native_layout='shared-title-left' if layout else 'original',
-                admitted_extent=values[6:8],fit=chosen,minimum_attempt=attempts[-1],
-                layout_policy='exact parent/caller guarded shared title only' if layout else 'original sprite bounds',
-                runtime_outcome='eligible (draw guards still required)')
-    payload = HEADER.pack(MAGIC2 if font else MAGIC, bytes.fromhex(p['elf_sha256']), bytes.fromhex(digest), len(output_rows)) + font_bytes + b''.join(output_rows)
-    if font: payload += struct.pack('<I',zlib.crc32(payload))
-    if len(payload) > (16 << 20 if font else 64 << 10): raise ValueError('native label package budget')
+    # Enemy names, charge, PC settings and battle captions use these sizes
+    # independently of the menu recipe.
+    sizes.update((11, 12, 13, 14, 16, 19, 24))
+    font_bytes, faces, font_report = font_asset(font, sizes)
+    for row, (text, values, layout) in zip(report, pending):
+        attempts = [outline_a_metrics(text, em, faces[em], values[6], values[7], values[4], paint=row['paint'])
+                    for em in range(values[0], values[1] - 1, -1)]
+        chosen = next((m for m in attempts if m['fits']), None)
+        if chosen is None:
+            raise ValueError(f'{row["sprite"]} {text!r} exceeds its caption box at the authored minimum')
+        row.update(native_preset=PRESET, native_layout='shared-title-left' if layout else 'original',
+            admitted_extent=values[6:8], fit=chosen, minimum_attempt=attempts[-1],
+            layout_policy='exact parent/caller guarded shared title only' if layout else 'original sprite bounds',
+            runtime_outcome='eligible (draw guards still required)')
+    payload = (HEADER.pack(MAGIC, bytes.fromhex(p['elf_sha256']), bytes.fromhex(digest),
+                          len(output_rows), len(font_bytes)) + font_bytes + b''.join(output_rows))
+    payload += struct.pack('<I', zlib.crc32(payload))
+    if len(payload) > MAX_PACKAGE_BYTES:
+        raise ValueError('native label package budget')
     out = Path(output)
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open('xb') as f: f.write(payload)
-    return {'format': 'at1-native-label-build-v2' if font else 'at1-native-label-build-v1', 'font': font_report, 'recipes_sha256': sha(Path(recipes_path).read_bytes()), 'binding_sha256': digest,
+    return {'format': 'at1-native-label-build-v3', 'font': font_report, 'recipes_sha256': sha(Path(recipes_path).read_bytes()), 'binding_sha256': digest,
         'payload_sha256': sha(payload), 'labels': report, 'count': len(report),
-        'texture_only': ['asset scale','unbound regions/styles'] + ([] if font else ['authoring font file/face','pixel-exact original gradient/bevel'])}
+        'texture_only': ['asset scale', 'unbound regions/styles']}
 
 
 def remaining_locale(source_dir, output, elf_sha):
@@ -320,13 +314,22 @@ def remaining_locale(source_dir, output, elf_sha):
     if (doc.get('format'), doc.get('locale'), doc.get('elf_sha256')) != ('at1-texture-localization-v1', 'ru', elf_sha):
         raise ValueError('incompatible texture localization manifest')
     kept, seen = [], set()
+    converted = unused = 0
     for row in doc['textures']:
         relative = row['path']
         if (not re.fullmatch(r'textures/[0-9a-f\-rx]{1,72}\.dds', relative)
                 or relative in seen or relative != 'textures/' + row['key'] + '.dds'):
             raise ValueError('invalid texture localization payload path')
         seen.add(relative)
-        if row['source'].get('member_name') not in NATIVE_CAPTION_SHEETS:
+        source = row['source']
+        member = source.get('member_name')
+        if member in NATIVE_CAPTION_SHEETS:
+            converted += 1
+        elif (elf_sha == UNUSED_TEXTURE_ELF and member in UNUSED_TEXTURE_MEMBERS
+              and (source.get('root_ordinal'), source.get('root_name')) == (2355, 'fpack/battle.fp')
+              and (source.get('member_ordinal'), source.get('extent_sha256')) == UNUSED_TEXTURE_MEMBERS[member]):
+            unused += 1
+        else:
             kept.append(row)
     if not kept:
         raise ValueError('no remaining artwork; omit texture_locale in the resource selection')
@@ -348,7 +351,8 @@ def remaining_locale(source_dir, output, elf_sha):
                 physical_dds_variants=len(kept), physical_dds_bytes=sum(row['size'] for row in kept))
         (stage / name).write_text(json.dumps(doc,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
         stage.rename(output)
-    return len(seen)-len(kept)
+    return dict(removed_dds=converted + unused, converted_dds=converted,
+                unused_dds=unused, remaining_dds=len(kept))
 
 
 def main():
@@ -359,13 +363,13 @@ def main():
     a.add_argument('--report', type=Path)
     a.add_argument('--font', type=Path, default=FONT_FILE, help='pinned Days One TTF (default: bundled authoring font)')
     a.add_argument('--texture-locale-source', type=Path, help='existing Russian DDS delivery')
-    a.add_argument('--texture-locale-output', type=Path, help='new delivery with the native caption sheets removed')
+    a.add_argument('--texture-locale-output', type=Path, help='new delivery with native caption sheets and unused retail assets removed')
     n = a.parse_args()
     if (n.texture_locale_source is None) != (n.texture_locale_output is None):
         a.error('texture-locale-source and texture-locale-output must be supplied together')
     result = compile_labels(n.recipes, n.source_dir, n.elf, n.rpk, n.output, n.binding, font=n.font)
     if n.texture_locale_source:
-        result['removed_dds']=remaining_locale(n.texture_locale_source,n.texture_locale_output,profile(n.binding)[0]['elf_sha256'])
+        result.update(remaining_locale(n.texture_locale_source,n.texture_locale_output,profile(n.binding)[0]['elf_sha256']))
     if n.report:
         with n.report.open('x', encoding='utf-8') as f: json.dump(result, f, ensure_ascii=False, indent=2)
     print(json.dumps({'count': result['count'], 'payload_sha256': result['payload_sha256']}))

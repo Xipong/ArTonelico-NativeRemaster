@@ -1,22 +1,28 @@
 #include "../native/at1_texture_labels.cpp"
 #include <cassert>
 #include <iostream>
+#ifdef AT1_BATTLE_BASELINE_RETAIL
+#include "battle_command_binding.hpp"
+#endif
 namespace ps2 { alignas(16) std::uint8_t g_ram[kRamSize]{};bool g_watch_on=false; }
 using Canvas=at1::native_ui::Canvas;
 std::vector<std::uint8_t> read(const char *p){std::ifstream f(p,std::ios::binary);return {(std::istreambuf_iterator<char>(f)),{}};}
 static void run_baseline(int argc,char**argv){
  using namespace ps2::at1_texture_labels;
  if(argc==3){
-  const auto elf=read(argv[1]),catalog=read(argv[2]);assert(elf.size()==9974324&&catalog.size()>116);
+#ifdef AT1_BATTLE_BASELINE_RETAIL
+  const auto elf=read(argv[1]);assert(elf.size()==9974324);
   std::memcpy(ps2::g_ram+0x100000,elf.data()+4096,elf.size()-4096);
-  std::array<Source,20> sources{};for(unsigned i=0;i<20;++i){sources[i].sprite=0x411c18+i*20;std::memcpy(sources[i].bytes.data(),ps2::g_ram+sources[i].sprite,20);}
-  Binding b{};b.sources=sources;b.shared_title_layout=true;
-  std::copy_n(catalog.begin()+8,32,b.elf_sha256.begin());std::copy_n(catalog.begin()+40,32,b.profile_sha256.begin());
-  std::string error;assert(load_catalog(argv[2],b,error));
+  std::string error;
+  if (!load_catalog(argv[2],at1_texture_label_binding,error)) throw std::runtime_error(error);
+#else
+  (void)argv;
+  throw std::runtime_error("retail binding header required");
+#endif
  }else{
-  Face f;f.em=24;f.ascent=80;f.descent=20;
-  for(unsigned i=0;i<161;++i){DenseGlyph g;g.x=0;g.y=-64;g.advance=32*64;g.width=24;g.height=64;
-   const auto c=scalar(i);if(c==U'д'||c==U'р')g.height=80;
+  Face f;f.em=24;
+  for(unsigned i=0;i<at1::caption_outline::glyph_count;++i){DenseGlyph g;g.x=0;g.y=-64;g.advance=32*64;g.width=24;g.height=64;
+   const auto c=at1::caption_outline::scalar(i);if(c==U'д'||c==U'р')g.height=80;
    if(c==U'Щ'||c==U'щ'||c==U'О'||c==U'С')g.y=-66;
    g.alpha.assign(g.width*g.height,255);f.glyphs.push_back(std::move(g));}
   state.faces.push_back(std::move(f));state.ready=true;
@@ -131,7 +137,12 @@ int main(int argc,char **argv) {
   }
  }
  // Each unrenderable row keeps its complete original sprite.
- battle={};state.faces[0].glyphs.clear();prepare_battle_captions();
+ battle={};
+ const auto command_face=std::find_if(state.faces.begin(),state.faces.end(),[](const auto &face) {
+  return face.em==at1::ui_layout::battle_source_em;
+ });
+ assert(command_face!=state.faces.end());
+ command_face->glyphs.clear();prepare_battle_captions();
  assert(std::all_of(battle.commands.begin(),battle.commands.end(),[](const auto &row) {
      return row.prepared.rgba.empty();
  }));

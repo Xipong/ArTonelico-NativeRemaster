@@ -3,6 +3,5 @@ AT1_RESOURCE_SOURCES_V1
 text "opening.at1ru"
 ui_text "basic-ui.at1ui"
 text_edits "opening.at1text"
-texture_locale "textures"
 labels "menu.at1labels"
 battle_text "battle.at1text"

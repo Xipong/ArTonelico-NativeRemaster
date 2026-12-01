@@ -47,6 +47,27 @@ def test_retail_style_one_name_producer(tmp_path):
     subprocess.run([str(binary),str(elf)],check=True,timeout=20)
 
 
+def test_retail_type25_frame_consumes_native_width(tmp_path):
+    import sys
+
+    unit=PRIVATE/'generated/retail-2f0a3fe2-text-ascii/unit_0005.cpp'
+    if not unit.is_file():pytest.skip('requires authenticated retail AOT')
+    sys.path.insert(0,str(ROOT/'tools'))
+    import instrument_name_text_units as names
+    original=names.reviewed_original(unit.read_text())
+    transformed=names.consumer(original)
+    assert names.consumer_original(transformed)==original
+    source=transformed[transformed.index('L_00117D78:'):transformed.index('L_00117DEC:')]
+    assert source.count(names.WIDTH_REPLACEMENT)==1
+    probe=tmp_path/'type25-width.cpp'
+    memory_fixture=STYLE_ONE.split('constexpr unsigned slot=')[0]
+    probe.write_text(memory_fixture+TYPE25.replace('/* original type-25 producer */',source))
+    binary=tmp_path/'type25-width'
+    subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1',
+        '-I'+str(ROOT/'upstream/runtime/runtime/include'),str(probe),'-o',str(binary)],check=True,timeout=60)
+    subprocess.run([str(binary)],check=True,timeout=20)
+
+
 STYLE_ONE=r'''
 #include "ps2/generated.hpp"
 #include <cassert>
@@ -97,5 +118,31 @@ int main(int argc,char **argv) {
         assert(ld32(fixed_panel+16)==470 && ld32(fixed_panel+20)==100);
     }
     assert(calls==6);
+}
+'''
+
+TYPE25=r'''
+namespace at1_name_text {
+std::uint32_t frame_width_pixels(const Cpu &c,std::uint32_t original) {
+    assert(c.r[21].w[0]==0x4177e0 && original==173);
+    return 258;
+}
+}
+void source(Cpu &c) {
+    goto L_00117D78;
+/* original type-25 producer */
+    std::abort();
+L_00117E5C:
+    return;
+}
+}
+int main() {
+    using namespace ps2;
+    constexpr unsigned frame=0x4177e0, stack=0x1e00000;
+    st32(frame,0x410d80);st32(frame+16,173);
+    Cpu c{};c.budget=1000;c.r[21].w[0]=frame;c.r[29].w[0]=stack;
+    source(c);
+    assert(ld32(stack+1704)==258*16);
+    assert(ld32(frame+16)==173);
 }
 '''

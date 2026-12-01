@@ -79,7 +79,7 @@ python3 tools/package_port.py --player \
 | `--textures PATH` | Только запись внешнего пути в INI; сам пак не копируется |
 | `--ru-opening-package FILE --ru-ui-package FILE` | Явное включение обоих source-bound RU пакетов |
 | `--ru-opening-edits FILE` | Редактируемый UTF-8 текст, привязанный к RU пакету |
-| `--native-labels-package FILE` | [Собранный каталог нативных подписей](../localization/native-texture-labels.md#compile-and-use) и лицензия Days One |
+| `--native-labels-package FILE` | Каталог `AT1LBL3` со встроенным TTF Days One и отдельная лицензия. [Сборка каталога](../localization/native-texture-labels.md#compile-and-use) |
 | `--ru-battle-text FILE` | Боевые подписи; нужны каталог заголовков и оба RU пакета |
 | `--texture-localization DIR` | Перечисленные в manifest локализованные DDS |
 | `--native-resources DIR` | Подготовленный пакет `fonts.at1res` |

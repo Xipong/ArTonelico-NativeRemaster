@@ -2,6 +2,8 @@
 // Actual native PC-page producer, with controlled admitted RAM/font/sink.
 // No generated AOT, GDI, game or GPU is exercised by this component fixture.
 #include "../../native/at1_system_menu.cpp"
+#define STB_TRUETYPE_IMPLEMENTATION
+#include "at1_caption_outline.hpp"
 #include "at1_pc_caption_font.hpp"
 #include <fstream>
 #include <iostream>
@@ -42,11 +44,6 @@ bool raster(char32_t scalar, at1::native_ui::Glyph &glyph) {
 bool submit(const at1::native_ui::Canvas &canvas) {
     ++submissions; captured = canvas; return accept;
 }
-struct DenseGlyph {
-    std::int32_t x, y, advance;
-    std::uint32_t width, height;
-    std::span<const std::uint8_t> alpha;
-};
 std::map<char32_t, at1::native_ui::Glyph> pc_face;
 bool real_raster(char32_t scalar, at1::native_ui::Glyph &out) {
     const auto found = pc_face.find(scalar);
@@ -57,23 +54,10 @@ bool real_raster(char32_t scalar, at1::native_ui::Glyph &out) {
 void load_pc_face(const char *path) {
     std::ifstream input(path, std::ios::binary);
     const std::vector<std::uint8_t> data((std::istreambuf_iterator<char>(input)), {});
-    unsigned offset = 32; // compiler's pinned SHA-256
-    const auto word = [&] {
-        check(offset + 4 <= data.size());
-        std::uint32_t value{};
-        for (unsigned i = 0; i < 4; ++i) value |= unsigned(data[offset++]) << (8 * i);
-        return value;
-    };
-    check(word() == 4 && word() == 1 && word() == 19);
-    word(); word();
-    check(word() == 161);
-    for (unsigned i = 0; i < 161; ++i) {
-        const auto scalar = word();
-        DenseGlyph dense{std::int32_t(word()), std::int32_t(word()), std::int32_t(word()), word(), word(), {}};
-        const auto size = word();
-        check(size <= data.size() - offset);
-        dense.alpha = std::span(data).subspan(offset, size);
-        offset += size;
+    const at1::caption_outline::Font font(data);
+    for (unsigned i = 0; i < at1::caption_outline::glyph_count; ++i) {
+        const auto scalar = at1::caption_outline::scalar(i);
+        const auto dense = font.rasterize(scalar, at1::pc_caption_font::source_em);
         at1::native_ui::Glyph glyph;
         check(at1::pc_caption_font::convert(dense, glyph));
         check(glyph.high && glyph.advance > 0 && glyph.advance <= 24);
@@ -83,7 +67,6 @@ void load_pc_face(const char *path) {
         check(has_ink(glyph.alpha4) == (scalar != U' ') && has_ink(*glyph.high) == (scalar != U' '));
         check(pc_face.emplace(scalar, std::move(glyph)).second);
     }
-    check(offset == data.size());
 }
 }
 int main(int argc, char **argv) {

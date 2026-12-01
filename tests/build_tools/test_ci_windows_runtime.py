@@ -144,6 +144,8 @@ class CIWorkspaceIntegration(unittest.TestCase):
             write(src/'upstream/runtime/LICENSE','runtime license')
             write(src/'upstream/runtime/runtime/src/ipu/NOTICE','ipu notice')
             write(src/'native/port_launcher.cpp','int launcher;\n')
+            header = 'native/stb_truetype.h'
+            (src/header).write_bytes((ROOT/header).read_bytes())
             write(src/'native/hal/Cargo.lock','HAL lock fixture')
             write(root/'hal.a','HAL archive fixture')
             write(src/'licenses/project.txt','project license')
@@ -204,6 +206,8 @@ class CIWorkspaceIntegration(unittest.TestCase):
                             self.assertEqual((out/'SDL2.dll').read_text(),'dll')
                             self.assertEqual((out/'notices/runtime-LICENSE.txt').read_text(),'runtime license')
                             self.assertEqual((out/'notices/ipu-NOTICE.txt').read_text(),'ipu notice')
+                            self.assertEqual(result['files']['notices/stb_truetype-LICENSE.txt'],
+                                             package_port.CAPTION_RASTERIZER_NOTICE_SHA256)
                     self.assertEqual(players,['int game;\n','int game;\n','int changed_game;\n'])
                     self.assertFalse(results[0]['build_cache']['workspace_reused'])
                     self.assertTrue(results[1]['build_cache']['workspace_reused'])

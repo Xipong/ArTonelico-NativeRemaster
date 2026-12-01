@@ -1,6 +1,7 @@
 // Caption admission and typography use completed native source values.
 // The separate caption source oracle validates their original retail writer.
 #include "../native/at1_texture_labels.cpp"
+#include "battle_caption_binding.hpp"
 #include <cassert>
 #include <cstring>
 #include <iostream>
@@ -16,23 +17,11 @@ std::vector<std::uint8_t> file(const char*p){std::ifstream f(p,std::ios::binary)
 template<class T> void put(unsigned a,T v){ps2::store(ps2::g_ram+a,v);}
 }
 int main(int argc,char**argv){
- assert(argc==4);const auto elf=file(argv[1]),catalog=file(argv[2]);
- assert(elf.size()==9974324 && catalog.size()>116);
+ assert(argc==4);const auto elf=file(argv[1]);
+ assert(elf.size()==9974324);
  std::memcpy(ps2::g_ram+0x100000,elf.data()+4096,elf.size()-4096);
  using namespace ps2::at1_texture_labels;
- std::array<Source,33> sources{};
- for (unsigned i=0;i<31;++i) {
-  auto &source=sources[i];
-  source.sprite=i<11 ? 0x411ac0+i*20 : 0x411c18+(i-11)*20;
-  std::memcpy(source.bytes.data(),ps2::g_ram+source.sprite,source.bytes.size());
- }
- sources[31].sprite=0x411e0c;
- sources[32].sprite=0x411e84;
- for (auto &source:std::span(sources).last(2))
-  std::memcpy(source.bytes.data(),ps2::g_ram+source.sprite,source.bytes.size());
- std::array<std::uint8_t,4> guard{};std::memcpy(guard.data(),ps2::g_ram+0x116588,4);
- const std::array<Guard,1> guards{{{0x116588,guard}}};Binding binding{};binding.global_pointer=0x123456;binding.sources=sources;binding.guards=guards;binding.shared_title_layout=true;
- std::copy_n(catalog.begin()+8,32,binding.elf_sha256.begin());std::copy_n(catalog.begin()+40,32,binding.profile_sha256.begin());
+ const auto &binding=at1_texture_label_binding;
  std::string error;
  if (!load_catalog(argv[2],binding,error)) {
   std::cerr << error << '\n';

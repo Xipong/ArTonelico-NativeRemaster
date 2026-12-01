@@ -17,18 +17,24 @@ import build_native_labels as labels
 
 
 class NativeLabelTests(unittest.TestCase):
-    def test_texture_delivery_removes_only_native_source_variants(self):
+    def test_texture_delivery_distinguishes_native_and_unused_source_variants(self):
         elf_sha = labels.profile()[0]['elf_sha256']
         body = b'DDS ' + bytes(124)
+        menu = {'member_name': 'res/TIM/status/MENU_MOJI.tm2.lzr'}
+        result2 = dict(root_name='fpack/battle.fp', root_ordinal=2355, member_ordinal=7,
+                       member_name='res/TIM/battle/A7_RESULT2.tm2.lzr',
+                       extent_sha256='c6621a4787311f0178ebbfb0c458d9e45fe3686f79793e7c54cf450183f9edc3')
+        result3 = dict(result2, member_ordinal=8, member_name='res/TIM/battle/A7_RESULT3.tm2.lzr',
+                       extent_sha256='f5a8de8c117a4e9f722b62032950d7c332b543e8e07ba9c341a1962a8299062c')
         rows = []
-        sources = ['res/TIM/status/MENU_MOJI.tm2.lzr',
-                   'res/TIM/status/MENU_MOJI.tm2.lzr',
-                   'res/TIM/battle/A7_RESULT2.tm2.lzr']
-        for index, name in enumerate(sources):
+        for index, identity in enumerate((menu, menu, result2, result2, result3, result3, result3,
+                                          dict(result2, extent_sha256='0'*64),
+                                          dict(result3, member_ordinal=9),
+                                          {'member_name': 'res/TIM/title/AT_LOGO1_1.tim.lzr'})):
             key = f'{index}-0-00000013'
             rows.append(dict(key=key, path=f'textures/{key}.dds', size=len(body),
                              sha256=hashlib.sha256(body).hexdigest(),
-                             source={'member_name': name}, text_regions=[{}]))
+                             source=identity, text_regions=[{}]))
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source, dest = root/'source', root/'filtered'
@@ -36,14 +42,24 @@ class NativeLabelTests(unittest.TestCase):
             for row in rows:
                 (source/row['path']).write_bytes(body)
             manifest = source/'texture-localization.json'
-            manifest.write_text(json.dumps(dict(format='at1-texture-localization-v1', locale='ru',
-                                                elf_sha256=elf_sha, textures=rows, counts={})))
-            self.assertEqual(labels.remaining_locale(source, dest, elf_sha), 2)
+            document = dict(format='at1-texture-localization-v1', locale='ru',
+                            elf_sha256=elf_sha, textures=rows, counts={})
+            manifest.write_text(json.dumps(document))
+            self.assertEqual(labels.remaining_locale(source, dest, elf_sha),
+                             dict(removed_dds=7, converted_dds=2, unused_dds=5, remaining_dds=3))
             filtered = json.loads((dest/manifest.name).read_text())
-            self.assertEqual(filtered['textures'], rows[-1:])
-            self.assertEqual(filtered['counts']['physical_dds_variants'], 1)
-            self.assertEqual((dest/rows[-1]['path']).read_bytes(), body)
+            self.assertEqual(filtered['textures'], rows[-3:])
+            self.assertEqual(filtered['counts']['physical_dds_variants'], 3)
+            for row in rows[-3:]:
+                self.assertEqual((dest/row['path']).read_bytes(), body)
             self.assertTrue(all((source/row['path']).is_file() for row in rows))
+            foreign_sha = 'f' * 64
+            manifest.write_text(json.dumps(dict(document, elf_sha256=foreign_sha)))
+            foreign = root/'foreign'
+            self.assertEqual(labels.remaining_locale(source, foreign, foreign_sha),
+                             dict(removed_dds=2, converted_dds=2, unused_dds=0, remaining_dds=8))
+            self.assertEqual(json.loads((foreign/manifest.name).read_text())['textures'], rows[2:])
+            manifest.write_text(json.dumps(document))
             (source/rows[-1]['path']).write_bytes(body[::-1])
             invalid = root/'invalid'
             with self.assertRaisesRegex(ValueError, 'localized artwork payload mismatch'):

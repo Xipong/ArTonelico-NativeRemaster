@@ -146,6 +146,21 @@ int main(int argc,char **argv)try {
     accepted(names::state.rows.size()-1,true,64);
     accepted(0,false,128,true);
     accepted(names::state.rows.size()-1,false,64,true);
+    const auto fixed_name=unsigned(std::find_if(names::state.rows.begin(),names::state.rows.end(),
+        [](const auto &row){return row.id==91;})-names::state.rows.begin());
+    check(fixed_name<names::state.rows.size());
+    const auto authentic=prepare(fixed_name,false,128,true);
+    auto widened=authentic;
+    const auto before_fixed=submissions;
+    check(names::draw_high(widened)==2 && widened.pc==0x1163f4 && submissions==before_fixed+1);
+    check(captured.width>116 && captured.x>=199 && captured.x+int(captured.width)<=333);
+    const auto header_child=names::fixed_panel+2*48;
+    const auto authentic_anchor=ld32(header_child+4);
+    st32(header_child+4,authentic_anchor+1);
+    widened=authentic;
+    check(names::draw_high(widened)==0 && submissions==before_fixed+1 &&
+          !std::memcmp(&widened,&authentic,sizeof(widened)));
+    st32(header_child+4,authentic_anchor);
     const auto long_name=unsigned(std::find_if(names::state.rows.begin(),names::state.rows.end(),
         [](const auto &row){return row.id==140;})-names::state.rows.begin());
     check(long_name<names::state.rows.size());
@@ -164,6 +179,38 @@ int main(int argc,char **argv)try {
         check(names::draw_high(instance)==0 && submissions==before+1 &&
               !std::memcmp(&instance,&original,sizeof(instance)));
         st32(names::name_frame+16,frame_width);
+    }
+    // The width instruction substitutes one register value. The ordinary
+    // balloon and its clickable body read their untouched guest descriptors.
+    for(bool right:{false,true}) {
+        ++cases;auto instance=prepare(long_name,right,128);
+        instance.r[6].d[0]=instance.r[18].d[0]=(1728+40)*16;
+        instance.r[7].d[0]=instance.r[17].d[0]=(1824+90)*16;
+        st32(names::panel+16,180);st32(names::name_frame+16,173);
+        st16(names::record+4,right?43:21);
+        for(unsigned child=3;child<=8;++child)st32(names::panel+child*48+8,0xffff);
+        auto writer=instance;
+        writer.r[21].d[0]=names::name_frame;
+        writer.r[22].d[0]=instance.r[6].d[0];writer.r[23].d[0]=ctx;writer.r[30].d[0]=instance.r[7].d[0];
+        writer.r[29].d[0]=frame-names::child_frame_bytes;writer.r[31].d[0]=0x117d78;
+        st64(writer.r[29].w[0]+2216,0x1163f4);
+        const auto packet_before=writer;
+        const std::vector<std::uint8_t> ram(g_ram,g_ram+kRamSize);
+        auto replay=instance;
+        check(names::draw_high(replay)==0 && !std::memcmp(&replay,&instance,sizeof(replay)));
+        const auto actual=names::frame_width_pixels(writer,173);
+        check(actual>173 && actual<=632-40-5 && std::equal(ram.begin(),ram.end(),g_ram));
+        check(!std::memcmp(&writer,&packet_before,sizeof(writer)));
+        const auto before=submissions;
+        check(names::draw_high(instance)==2 && instance.pc==0x1163f4 && submissions==before+1);
+        check(captured.width>116 && captured.x>=61 && captured.x+int(captured.width)<=40+5+int(actual)-19);
+        check(std::equal(ram.begin(),ram.end(),g_ram));
+        for(const auto &glyph:captured.ink->glyphs)check(glyph.cell_x==24*16 && glyph.cell_y==24*16);
+        check(names::draw_high(replay)==0 && submissions==before+1); // a previous width is not reusable
+        const auto tail=names::panel+3*48;
+        st32(tail+8,0);st16(tail+4,181);st16(tail+6,10);
+        check(names::frame_width_pixels(writer,173)==173); // active tail meets the added strip
+        st32(tail+8,0xffff);
     }
     auto foreign=prepare(0,false,128,true);const auto foreign_before=foreign;
     st8(names::slot_base+18,0);const auto before_foreign=submissions;

@@ -36,14 +36,14 @@ def caption_consumer(elf,out):
     return binary,command
 
 
-def test_dense_caption_native_consumer_with_synthetic_font(tmp_path):
+def test_caption_native_consumer_with_minimal_catalog(tmp_path):
     import pytest
     elf=Path(os.environ.get('AT1_ELF',ROOT/'game-data/boot.elf'))
-    if not elf.is_file():pytest.skip('requires authenticated source ELF; synthetic font is explicit')
+    if not elf.is_file():pytest.skip('requires authenticated source ELF; pinned outlines are bundled')
     sys.path.insert(0,str(Path(__file__).parent))
-    from test_native_caption_source import synthetic_catalog
-    p,digest=labels.profile();catalog=tmp_path/'synthetic.at1labels'
-    synthetic_catalog(catalog,p,digest)
+    from test_native_caption_source import minimal_catalog
+    p,digest=labels.profile();catalog=tmp_path/'minimal.at1labels'
+    minimal_catalog(catalog,p,digest)
     raw=bytearray(catalog.read_bytes()[:-4]);struct.pack_into('<I',raw,72,3)
     text='Справка'.encode();sprite=int(next(row['sprite'] for row in p['labels'] if row['ja']=='ヘルプ'),16)
     raw+=struct.pack('<III6iI',1,1,sprite,24,24,0,0,154,32,len(text))+text
@@ -113,6 +113,12 @@ class CaptionFontTests(unittest.TestCase):
             report=json.loads(report_path.read_text())
             self.assertEqual(report['count'],53)
             self.assertEqual(report['font']['sha256'],labels.FONT_SHA)
+            raw = payload.read_bytes()
+            font = labels.FONT_FILE.read_bytes()
+            self.assertEqual(raw[:8], labels.MAGIC)
+            self.assertEqual(struct.unpack_from('<I', raw, 76)[0], len(font))
+            self.assertEqual(raw[labels.HEADER.size:labels.HEADER.size + len(font)], font)
+            self.assertLess(len(raw), len(font) + 6000)
             self.assertTrue(all(row['fit'] for row in report['labels']))
             binary,_=caption_consumer(elf,out)
             captures=out/'captures'; captures.mkdir()
@@ -157,9 +163,11 @@ class CaptionFontTests(unittest.TestCase):
             edit_path.write_text(json.dumps(revised,ensure_ascii=False),encoding='utf-8')
             with self.assertRaisesRegex(ValueError,'exceeds its caption box'):
                 labels.compile_labels(edit_path,None,elf,rpk,out/'overflow.at1labels',font=labels.FONT_FILE)
-            raw=payload.read_bytes()
+            rows = labels.HEADER.size + len(font)
             for name,offset,value in (
-                ('font-sha',76,0),('scale',108,2),('face-count',112,26),('glyph-count',128,160)
+                ('font-identity', labels.HEADER.size, 0), ('font-empty', 76, 0),
+                ('font-overflow', 76, labels.MAX_PACKAGE_BYTES), ('preset', rows, 0),
+                ('layout', rows + 4, 2), ('label-size', rows + 12, 33),
             ):
                 variant=bytearray(raw)
                 struct.pack_into('<I',variant,offset,value)

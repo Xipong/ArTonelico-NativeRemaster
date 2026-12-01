@@ -158,7 +158,8 @@ int main(int argc,char **argv)try {
     std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
     std::memcpy(g_ram+0x100000,elf.data()+4096,elf.size()-4096);
     source_memory_revision::replace_ram(g_ram);std::string error;
-    check(at1_texture_labels::load_catalog(argv[2],at1_texture_label_binding,error));
+    if (!at1_texture_labels::load_catalog(argv[2],at1_texture_label_binding,error))
+        throw std::runtime_error(error);
     at1::hud_source::frame_provider=frame;screen_source::submit=capture;at1_tim2_transfer::submit=capture_result;
     std::vector<std::uint8_t> before(kRamSize),expected(kRamSize);
     std::vector<at1::native_ui::Canvas> canvases;

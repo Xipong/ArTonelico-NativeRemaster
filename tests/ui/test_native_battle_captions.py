@@ -12,17 +12,27 @@ import sys
 import tempfile
 import unittest
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0,str(ROOT/'tools'))
+import instrument_texture_label_units as instrument
+
 
 class BattleCaptions(unittest.TestCase):
-    def build(self, name, binary, runtime=False):
+    def build(self, name, binary, includes=()):
         command=shlex.split(os.environ.get('CXX','c++'))+['-std=c++20','-O1','-g','-Wall','-Wextra','-Werror',
             '-I'+str(ROOT/'native')]
-        if runtime: command+=['-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/engine/include')]
+        command.extend('-I'+str(directory) for directory in includes)
         if os.environ.get('AT1_SANITIZE')=='1':
             command+=['-fsanitize=address,undefined','-fno-sanitize-recover=all']
         command+=[str(ROOT/'tests'/name),'-o',str(binary)]
         result=subprocess.run(command,capture_output=True,text=True,timeout=120)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
+    def build_consumer(self, binary, elf):
+        profile,digest=instrument.profile()
+        (binary.parent/'battle_caption_binding.hpp').write_text(instrument.prefix(Path(elf).read_bytes(),profile,digest))
+        self.build('native_battle_caption_consumer.cpp',binary,
+                   (binary.parent,ROOT/'upstream/runtime/runtime/include'))
+        return profile,digest
 
     def test_preparation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -41,29 +51,23 @@ class BattleCaptions(unittest.TestCase):
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             self.assertIn('PASS native battle caption source:',result.stdout)
 
-    def test_source_admission_synthetic_font(self):
+    def test_source_admission_minimal_catalog(self):
         elf=Path(os.environ.get('AT1_ELF',ROOT/'game-data/boot.elf'))
         if not elf.is_file(): self.skipTest('AT1_ELF required for authenticated native caption source')
-        self.assertEqual(hashlib.sha256(elf.read_bytes()).hexdigest(),'2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15')
-        sys.path.insert(0,str(ROOT/'tools'))
         sys.path.insert(0,str(ROOT/'tests/ui'))
-        import instrument_texture_label_units as labels
-        from test_native_caption_source import synthetic_catalog
+        from test_native_caption_source import minimal_catalog
         with tempfile.TemporaryDirectory() as tmp:
-            catalog=Path(tmp)/'synthetic-font.at1labels'
-            profile,digest=labels.profile();synthetic_catalog(catalog,profile,digest)
-            binary=Path(tmp)/'battle-source';self.build('native_battle_caption_consumer.cpp',binary,True)
-            # Geometry, admission and paint use actual retail source records;
-            # these controlled masks do not establish production font pixels.
+            binary=Path(tmp)/'battle-source'
+            profile,digest=self.build_consumer(binary,elf)
+            catalog=Path(tmp)/'minimal-outline.at1labels'
+            minimal_catalog(catalog,profile,digest)
             self.source_modes(binary,elf,catalog)
 
     def test_production_draw(self):
         elf=os.environ.get('AT1_ELF');catalog=os.environ.get('AT1_LABEL_CATALOG')
         if not elf or not catalog: self.skipTest('AT1_ELF + AT1_LABEL_CATALOG required for retail consumer fixture')
-        self.assertEqual(hashlib.sha256(Path(elf).read_bytes()).hexdigest(),'2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15')
-        self.assertEqual(hashlib.sha256(Path(catalog).read_bytes()).hexdigest(),'9343fcac3b6c71203aaac2f9ac0d45a1f823097d3e6440c0fbd0ce99c5e47976')
         with tempfile.TemporaryDirectory() as tmp:
-            binary=Path(tmp)/'battle-consumer';self.build('native_battle_caption_consumer.cpp',binary,True)
+            binary=Path(tmp)/'battle-consumer';self.build_consumer(binary,elf)
             self.source_modes(binary,elf,catalog)
 
     def test_authenticated_materials(self):
@@ -72,7 +76,7 @@ class BattleCaptions(unittest.TestCase):
             self.skipTest('AT1_ELF + AT1_LABEL_CATALOG required for real battle materials')
         with tempfile.TemporaryDirectory() as tmp:
             binary=Path(tmp)/'battle-materials'
-            self.build('native_battle_caption_consumer.cpp',binary,True)
+            self.build_consumer(binary,elf)
             env=dict(os.environ)
             for family in ('NAMES','COMMANDS','HEADINGS','STATS'):
                 env[f'PS2_AT1_NATIVE_BATTLE_{family}']='1'
@@ -85,7 +89,6 @@ class BattleCaptions(unittest.TestCase):
             self.assertIn('PASS native battle heading source without loose resources',heading)
             retail_rpk=os.environ.get('AT1_BATTLE_RPK')
             if retail_rpk:
-                sys.path.insert(0,str(ROOT/'tools'))
                 from artonelico_resources import decompress_lzr
                 with Path(retail_rpk).open('rb') as f:
                     f.seek(1256851456)
