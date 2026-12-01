@@ -4657,7 +4657,11 @@ static void scene_bind_target(const SceneBatch &b) {
                 initialize.surface_layout.depth=!shared_depth;
                 initialize.picture_layout=authored_scene::layout.load(std::memory_order_acquire);
             } else {
-                refuse("surface was not initialized by its owner");
+                throw std::runtime_error("Native target: surface was not initialized by its owner (color=" +
+                    std::to_string(color_resource) + ", depth=" + std::to_string(depth_resource) +
+                    ", source=" + std::to_string(b.input_source) + ", prior color=" +
+                    std::to_string(bool(color_source)) + ", shared depth=" +
+                    std::to_string(bool(shared_depth)) + ")");
             }
         }
         SC.valid=SC.depth=true;SC.boundary=0;SC.prepared_back_bank=true;
@@ -4671,7 +4675,9 @@ void scene_display_target(const SceneBatch &target) {scene_bind_target(target);}
 void scene_restore_surfaces() {
     using namespace live;
     for(const auto &surface:source_surfaces) {
-        if(!surface.color)continue;
+        // Publication can list a bank before its first authored clear. An
+        // output resize migrates existing pixels, never initializes a bank.
+        if(!resizing_surfaces.contains(surface.color))continue;
         SceneBatch target{};
         target.width=surface.width;target.height=surface.height;
         target.color_format=surface.color_format;target.depth_format=surface.depth_format;

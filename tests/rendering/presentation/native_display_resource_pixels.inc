@@ -102,6 +102,16 @@ void native_display_resource_pixels() {
                 <<" got 0x"<<std::hex<<*mismatch.first<<" expected 0x"<<*mismatch.second<<std::dec<<'\n';
             need(false,"native display turn differs from rendered original RGBA/raw/float Z");
         }
+        if(counter==0) {
+            // The first publication advertises both banks. A presentation
+            // chart change between their first clears must retain only the
+            // initialized bank and let the next authored turn initialize the other.
+            hw::scene_extent(width*2,height*2,width,height);
+            need(!hw::scene_read_color(first->colors[1].value),
+                 "resize initialized a bank that still belongs to the source clear");
+            hw::scene_extent(width,height,width,height);
+            need(current()==expected[counter],"resize lost the first bank before the second bank's clear");
+        }
         if(counter==4) {
             SceneBatch selected{};
             selected.width=width;selected.height=height;
