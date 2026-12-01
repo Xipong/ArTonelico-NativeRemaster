@@ -747,6 +747,8 @@ def test_persistent_workspace_survives_agent_cleanup_and_retains_objects(game_ca
     assert first['translation_cache']['mode'] == 'miss'
     assert second['translation_cache']['mode'] == 'hit'
     assert events.count('translate') == 1
+    assert first['native_stage_cache_hits'] == []
+    assert second['native_stage_cache_hits'] == [mode for mode, _ in module.NATIVE_TRANSFORMS]
     assert second['build_workspace']['synced']['runtime']['copied'] == 0
     assert second['build_workspace']['synced']['generated']['copied'] == 0
     assert generated.stat().st_mtime_ns == old_mtime
