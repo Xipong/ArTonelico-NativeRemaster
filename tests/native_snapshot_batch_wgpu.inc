@@ -52,7 +52,26 @@ void native_snapshot_batch_order() {
         record(3,4,false,src[1],base+1,76); // rejected, not appendable to previous snapshot
         record(3,4,false,src[1],base+2,76); // blends, doesn't modify Z
         record(3,4,false,src[1],base+2,76); // blends using previous draw's new color
-        hw::scene_position(serial ? ordinal+1 : 77);
+        auto sprite=s;
+        sprite.prim=6u;
+        sprite.ctx[0].test=0x50000u; // Z32 GEQUAL
+        sprite.ctx[0].zbuf|=1ull<<32; // preserve the borrowed Z
+        const auto paint=[&](State material,Quad bounds,unsigned rgba,unsigned z) {
+            auto v=make_sprite(bounds,rgba);
+            for (auto &point:v) {point.z=z;point.a=rgba>>24;}
+            queue_state(material,v,serial ? ++ordinal : 77);
+        };
+        // Same pixels, shared Z read. The later rejected source must leave
+        // both the first color and the original integer depth observable.
+        paint(sprite,{3,1,6,2},src[0],base);
+        paint(sprite,{3,1,6,2},src[1],base-1);
+        // An intervening Z writer prevents the following read from reusing
+        // the earlier snapshot, even though its rectangle is identical.
+        auto writer=sprite;
+        writer.ctx[0].zbuf&=~(1ull<<32);
+        paint(writer,{16,1,6,2},src[1],base+2);
+        paint(sprite,{16,1,6,2},src[0],base+1);
+        hw::scene_position(serial ? ordinal+1 : 78);
         need(hw::scene_picture({fixture_color,width,height,660},true).width==w,
             "exact composition fixture didn't reach QHD");
         const auto image=hw::scene_seal_texture();
@@ -89,6 +108,8 @@ void native_snapshot_batch_order() {
     need(rgb(4,5)==0x307c4c38u && z(4,5)==base+2,"overlap must observe the last visible RGBA/exact Z32");
     need(rgb(19,5)==0xa0402c14u && z(19,5)==base+1,"failed depth must leave color and Z intact");
     need(rgb(11,14)==0x30ffffffu && z(11,14)==base,"FB_ONLY must blend without updating depth");
+    need(rgb(5,2)==src[0] && z(5,2)==base,"overlapping rectangles must read the live integer Z");
+    need(rgb(18,2)==src[1] && z(18,2)==base+2,"an earlier rectangle's write must reach the next Z test");
     std::cout<<"PASS QHD exact snapshot batching: copies RGBA "<<reference.copies[0]<<" -> "<<joined.copies[0]
              <<", Z "<<reference.copies[1]<<" -> "<<joined.copies[1]<<", bytes "<<reference.bytes[0]+reference.bytes[1]
              <<" -> "<<joined.bytes[0]+joined.bytes[1]<<", passes "<<reference.passes<<" -> "<<joined.passes

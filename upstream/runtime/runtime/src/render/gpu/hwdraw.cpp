@@ -1871,7 +1871,7 @@ struct LOp {
     bool src_frozen = false;
     bool destination_snapshot = false;
     bool copy_color = true, copy_exact_depth = false; // Copy only; independent destination planes
-    bool snapshot_triangle = false; // Copy for one ordinary, unrelocated composition triangle
+    bool snapshot_shape = false; // Copy for one ordinary, unrelocated composition shape
     bool backdrop = false, clear_color = false, clear_depth = false;
     bool storage_depth = false;
     At1HalBindGroup canvas_group = nullptr;
@@ -6035,7 +6035,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                     ((triangle && LV.vertices.size()-vertex_begin==3) ||
                      (primitive_kind==1 && LV.vertices.size()-vertex_begin==6)))
                     LV.runs.back().snapshot_afail=(s[7]>>4)&3u;
-                copy.snapshot_triangle = ordinary && triangle && !b.wide_only && !feedback && !bank_copy;
+                copy.snapshot_shape = ordinary && (triangle || primitive_kind==1) &&
+                    !b.wide_only && !feedback && !bank_copy;
                 if (!empty) std::copy_n(rect,4,copy.rect);
             }
         }
@@ -9478,7 +9479,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
     std::uint64_t binding_creates=0, binding_hits=0, render_passes=0, batched_ops=0, draw_calls=0, joined_runs=0;
     std::uint64_t backdrop_copies=0, backdrop_bytes=0;
     std::uint64_t depth_only_copies=0, skipped_color_bytes=0;
-    std::uint64_t snapshot_groups=0, snapshot_triangles=0;
+    std::uint64_t snapshot_groups=0, snapshot_shapes=0;
     std::uint64_t field_groups=0,field_shapes=0,field_elided_bytes=0;
     std::uint64_t field_direct_groups=0,field_direct_bytes=0;
     SceneBindings bindings;
@@ -9634,17 +9635,17 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                 if (trace_copies) { ++copy_count[plane]; copy_bytes[plane]+=r.area()*4; }
             };
             // Only adjacent (Copy, Draw) pairs at the same native command
-            // frontier. The shader's destination taps are all at frag coord.
-            // Disjoint fragment sets let us take each pair's snapshot before
-            // any member draws, with their original draw and alpha/Z order.
+            // frontier. Destination taps use frag coord. A later snapshot
+            // may precede earlier draws if they cannot change its sampled
+            // pixels on that plane. Draw order stays the same.
             const auto begin=LV.cursor-1;
             unsigned count=1;
             field.reset();
             if (op.kind==LOp::Copy && LV.ops.size()-begin>=4) {
                 const auto &g=*op.g;
-                const auto shape=[&](std::size_t at,bool disjoint_only=true) -> const Run* {
+                const auto shape=[&](std::size_t at,bool composed_only=true) -> const Run* {
                     const auto &copy=LV.ops[at], &draw=LV.ops[at+1];
-                    if (copy.kind!=LOp::Copy || (disjoint_only && !copy.snapshot_triangle) || copy.g!=op.g || copy.after!=op.after ||
+                    if (copy.kind!=LOp::Copy || (composed_only && !copy.snapshot_shape) || copy.g!=op.g || copy.after!=op.after ||
                         draw.kind!=LOp::Draw || draw.g!=op.g || draw.after!=op.after || draw.run_count!=1 ||
                         !draw.destination_snapshot || draw.clear || draw.clear_color || draw.clear_depth || draw.storage_depth ||
                         draw.motion_seed || draw.motion_reset_color || draw.motion_reset_z || draw.src ||
@@ -9652,10 +9653,12 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                     if (LV.motion_capture && at!=begin && draw.motion_marked && !LV.ops[begin+1].motion_marked &&
                         (!g.motion || !g.motion->native || g.motion->depth_revision!=g.depth_owner->motion_revision)) return nullptr;
                     const auto &run=LV.runs[draw.run_first];
-                    return run.look.native_compose && !run.look.gs_source_over && run.shapes==1 && run.vertices==3 ? &run : nullptr;
+                    const bool one_shape=run.shapes==1 && (run.vertices==3 || (composed_only && run.vertices==6));
+                    return run.look.native_compose && !run.look.gs_source_over && one_shape ? &run : nullptr;
                 };
                 const auto footprint=[&](const LOp &copy,const Run &run) {
-                    batch::Footprint f{rect(copy),{},g.w<=16384 && g.h<=16384};
+                    batch::Footprint f{rect(copy),{},run.vertices==3 && g.w<=16384 && g.h<=16384};
+                    if (!f.inside) return f; // Rectangles use their conservative copy rectangle.
                     for (unsigned i=0;i<3;++i) {
                         const auto &v=LV.vertices[run.first_vertex+i];
                         const double x=double(v.x)*g.w/g.logical_w, y=double(v.y)*g.h/g.logical_h;
@@ -9667,22 +9670,34 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                     return f;
                 };
                 if (const auto *first=shape(begin); first && op.surface_layout.valid()) {
-                    std::array<batch::Footprint,max_group_ops> footprints{};
-                    footprints[0]=footprint(op,*first);
+                    struct Writer {
+                        batch::Footprint footprint;
+                        unsigned planes;
+                    };
+                    const auto writer=[&](const LOp &copy,const Run &run) {
+                        const auto &look=run.look;
+                        return Writer{footprint(copy,run),
+                            ((look.mask || look.alpha_two) ? batch::color : 0u) |
+                            (look.zwrite ? batch::depth : 0u)};
+                    };
+                    std::array<Writer,max_group_ops> writers{};
+                    writers[0]=writer(op,*first);
                     for (auto at=begin+2; count<max_group_ops && at+1<LV.ops.size(); at+=2) {
                         const auto *run=shape(at);
                         if (!run) break;
-                        const auto f=footprint(LV.ops[at],*run);
-                        if (!std::all_of(footprints.begin(),footprints.begin()+count,
-                            [&](const auto &other) { return batch::disjoint(other,f); })) break;
+                        const auto &copy=LV.ops[at];
+                        const auto next=writer(copy,*run);
+                        const unsigned reads=(copy.copy_color ? batch::color : 0u) |
+                            (copy.copy_exact_depth ? batch::depth : 0u);
+                        if (!std::all_of(writers.begin(),writers.begin()+count,[&](const auto &prior) {
+                            return !(prior.planes & reads) || batch::disjoint(prior.footprint,next.footprint);
+                        })) break;
                         (void)texture_setup(*run);
-
-                        footprints[count++]=f;
+                        writers[count++]=next;
                     }
                 }
-                // Overlapping triangles cannot share the old frontiers.
-                // Capture their native source fragments without touching the
-                // attachments, then resolve them in exact primitive order.
+                // Dependent triangles still need the old frontiers. Capture
+                // their source fragments first, then resolve them in order.
                 if (count<field_batch_max-1 && op.surface_layout.valid() && field_capture_enabled()) {
                     FieldMetadata meta{};
                     batch::Rect bounds{};
@@ -9792,7 +9807,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                     if (field.direct) { ++field_direct_groups; field_direct_bytes+=field.bounds.area()*8; }
                 }
             } else if (count>1) {
-                if (trace_copies) { ++snapshot_groups; snapshot_triangles+=count; }
+                if (trace_copies) { ++snapshot_groups; snapshot_shapes+=count; }
                 snapshot_group_end=begin+2*count;
                 for (unsigned plane=1;plane<=2;++plane) {
                     std::array<batch::Rect,max_group_ops> regions;
@@ -10357,7 +10372,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
         if (depth_only_copies)
             tail_trace::event("scene-destination-rgb-skipped",trace_frame,depth_only_copies,skipped_color_bytes,trace_start,end);
         if (snapshot_groups)
-            tail_trace::event("scene-snapshot-groups",trace_frame,snapshot_groups,snapshot_triangles,trace_start,end);
+            tail_trace::event("scene-snapshot-groups",trace_frame,snapshot_groups,snapshot_shapes,trace_start,end);
         if (field_groups) {
             tail_trace::event("scene-ordered-field-groups",trace_frame,field_groups,field_shapes,trace_start,end);
             tail_trace::event("scene-ordered-field-snapshot-bytes-elided",trace_frame,field_groups,field_elided_bytes,trace_start,end);
