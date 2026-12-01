@@ -17,6 +17,9 @@ pub(crate) struct Device {
     pub encoder_pool: commands::EncoderPool,
     pub raw: Box<dyn hal::DynDevice>,
     pub queue: Box<dyn hal::DynQueue>,
+    // HAL 30 synchronizes fence access internally. Keep its lifetime with the
+    // device so polling/acquiring can wait without holding the queue-state lock.
+    fence: Option<Box<dyn hal::DynFence>>,
     pub state: Mutex<commands::QueueState>,
     pub adapter: Arc<Adapter>,
     pub features: wgt::Features,
@@ -34,6 +37,9 @@ unsafe impl Sync for Device {}
 impl Device {
     pub fn raw(&self) -> &dyn hal::DynDevice {
         &*self.raw
+    }
+    pub fn fence(&self) -> &dyn hal::DynFence {
+        self.fence.as_deref().unwrap()
     }
     pub fn report_error(&self, kind: u32, message: &str) {
         if let Some(callback) = self.error_callback.callback {
@@ -69,11 +75,14 @@ impl Device {
 impl Drop for Device {
     fn drop(&mut self) {
         self.state.get_mut().destroy(&*self.raw);
+        if let Some(fence) = self.fence.take() {
+            unsafe { self.raw.destroy_fence(fence) };
+        }
     }
 }
 
 pub(crate) struct Surface {
-    pub raw: Box<dyn hal::DynSurface>,
+    raw: Option<Box<dyn hal::DynSurface>>,
     pub instance: Arc<Instance>,
     pub backend: wgt::Backend,
     pub state: Mutex<SurfaceState>,
@@ -86,10 +95,13 @@ pub(crate) struct SurfaceState {
     needs_reconfigure: bool,
 }
 impl Surface {
+    fn raw(&self) -> &dyn hal::DynSurface {
+        self.raw.as_deref().unwrap()
+    }
     pub(crate) unsafe fn discard_if_current(&self, texture: &Arc<Texture>) {
         let mut state = self.state.lock();
         if state.texture.as_ref().is_some_and(|current| Arc::ptr_eq(current, texture)) {
-            discard_acquired(&*self.raw, &mut state);
+            discard_acquired(self.raw(), &mut state);
             // Vulkan HAL cannot return an abandoned image to its swapchain.
             state.needs_reconfigure = self.backend == wgt::Backend::Vulkan;
         }
@@ -111,12 +123,21 @@ impl Drop for Surface {
     fn drop(&mut self) {
         let state = self.state.get_mut();
         if let Some(device) = state.device.as_ref() {
-            commands::wait_idle(device);
+            if !commands::wait_idle(device) {
+                // A failed wait on a still-live GPU gives no permission to
+                // destroy its swapchain. Preserve the native owner and device
+                // on this terminal error instead of freeing in-use resources.
+                std::mem::forget(self.raw.take());
+                std::mem::forget(state.texture.take());
+                std::mem::forget(state.device.take());
+                return;
+            }
         }
         unsafe {
-            discard_acquired(&*self.raw, state);
+            let raw = self.raw.as_deref().unwrap();
+            discard_acquired(raw, state);
             if let Some(device) = state.device.take() {
-                self.raw.unconfigure(&*device.raw);
+                raw.unconfigure(&*device.raw);
             }
         }
     }
@@ -232,8 +253,8 @@ unsafe fn adapters(
         if surface.is_some_and(|s| s.backend != *backend) {
             continue;
         }
-        for exposed in raw.enumerate_adapters(surface.map(|s| &*s.raw)) {
-            if surface.is_some_and(|s| exposed.adapter.surface_capabilities(&*s.raw).is_none()) {
+        for exposed in raw.enumerate_adapters(surface.map(Surface::raw)) {
+            if surface.is_some_and(|s| exposed.adapter.surface_capabilities(s.raw()).is_none()) {
                 continue;
             }
             result.push(Arc::new(Adapter {
@@ -323,7 +344,8 @@ pub unsafe extern "C" fn at1HalOpenDevice(
                     encoder_pool: Arc::new(Mutex::new(Vec::new())),
                     raw: opened.device,
                     queue: opened.queue,
-                    state: Mutex::new(commands::QueueState::new(fence, timing)),
+                    fence: Some(fence),
+                    state: Mutex::new(commands::QueueState::new(timing)),
                     adapter: adapter.clone(),
                     features: required,
                     limits,
@@ -465,8 +487,9 @@ pub unsafe extern "C" fn at1HalSurfaceRelease(h: At1HalSurface) {
 #[no_mangle]
 pub unsafe extern "C" fn at1HalDeviceDestroy(h: At1HalDevice) {
     let d = ref_handle::<Device, _>(h);
-    commands::wait_idle(d);
-    d.device_lost("device explicitly destroyed");
+    if commands::wait_idle(d) {
+        d.device_lost("device explicitly destroyed");
+    }
 }
 
 #[no_mangle]
@@ -487,7 +510,7 @@ pub unsafe extern "C" fn at1HalCreateSurface(
             if let Some(metal) = raw.as_any().downcast_ref::<hal::metal::Instance>() {
                 let raw = metal.create_surface_from_layer(&*desc.surface.cast());
                 return arc_handle(Arc::new(Surface {
-                    raw: Box::new(raw),
+                    raw: Some(Box::new(raw)),
                     instance: instance.clone(),
                     backend: *backend,
                     state: Mutex::new(SurfaceState {
@@ -536,7 +559,7 @@ pub unsafe extern "C" fn at1HalCreateSurface(
         match raw.create_surface(display, window) {
             Ok(raw) => {
                 return arc_handle(Arc::new(Surface {
-                    raw,
+                    raw: Some(raw),
                     instance: instance.clone(),
                     backend: *backend,
                     state: Mutex::new(SurfaceState {
@@ -599,7 +622,7 @@ pub unsafe extern "C" fn at1HalSurfaceGetCapabilities(
     if surface.backend != adapter.info.backend {
         return At1HalStatus_Error;
     }
-    let Some(caps) = adapter.raw.surface_capabilities(&*surface.raw) else {
+    let Some(caps) = adapter.raw.surface_capabilities(surface.raw()) else {
         return At1HalStatus_Error;
     };
     let out = &mut *out;
@@ -682,7 +705,7 @@ pub unsafe extern "C" fn at1HalSurfaceConfigure(
         device.report_error(At1HalErrorType_Validation, "surface format");
         return;
     };
-    let Some(caps) = device.adapter.raw.surface_capabilities(&*surface.raw) else {
+    let Some(caps) = device.adapter.raw.surface_capabilities(surface.raw()) else {
         device.report_error(At1HalErrorType_Validation, "surface not supported");
         return;
     };
@@ -724,19 +747,26 @@ pub unsafe extern "C" fn at1HalSurfaceConfigure(
     // actually owns the old swapchain before releasing any acquired image.
     let old_device = surface.state.lock().device.clone();
     if let Some(old) = old_device.as_ref() {
-        commands::wait_idle(old);
+        if !commands::wait_idle(old) {
+            return;
+        }
     }
     if old_device.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &device)) {
-        commands::wait_idle(&device);
+        if !commands::wait_idle(&device) {
+            return;
+        }
+    }
+    if device.lost.load(Ordering::Acquire) {
+        return;
     }
     let mut state = surface.state.lock();
-    discard_acquired(&*surface.raw, &mut state);
+    discard_acquired(surface.raw(), &mut state);
     if let Some(old) = old_device.as_ref().filter(|old| !Arc::ptr_eq(old, &device)) {
-        surface.raw.unconfigure(&*old.raw);
+        surface.raw().unconfigure(&*old.raw);
         state.device = None;
         state.config = None;
     }
-    match surface.raw.configure(&*device.raw, &config) {
+    match surface.raw().configure(&*device.raw, &config) {
         Ok(()) => {
             state.config = Some(config);
             state.device = Some(device);
@@ -754,12 +784,14 @@ pub unsafe extern "C" fn at1HalSurfaceUnconfigure(h: At1HalSurface) {
     let surface = ref_handle::<Surface, _>(h);
     let previous = surface.state.lock().device.clone();
     if let Some(device) = previous {
-        commands::wait_idle(&device);
+        if !commands::wait_idle(&device) {
+            return;
+        }
     }
     let mut state = surface.state.lock();
     if let Some(device) = state.device.take() {
-        discard_acquired(&*surface.raw, &mut state);
-        surface.raw.unconfigure(&*device.raw);
+        discard_acquired(surface.raw(), &mut state);
+        surface.raw().unconfigure(&*device.raw);
     }
     state.config = None;
 }
@@ -790,10 +822,9 @@ pub unsafe extern "C" fn at1HalSurfaceGetCurrentTexture(
         out.status = At1HalSurfaceGetCurrentTextureStatus_Error;
         return;
     };
-    let queue = device.state.lock();
     match surface
-        .raw
-        .acquire_texture(Some(std::time::Duration::from_secs(1)), queue.fence())
+        .raw()
+        .acquire_texture(Some(std::time::Duration::from_secs(1)), device.fence())
     {
         Ok(acquired) => {
             out.status = if acquired.suboptimal {
@@ -842,7 +873,7 @@ pub unsafe extern "C" fn at1HalSurfacePresent(h: At1HalSurface) -> At1HalStatus 
     let Some(raw) = frame.take() else {
         return At1HalStatus_Error;
     };
-    let result = device.queue.present(&*surface.raw, raw);
+    let result = device.queue.present(surface.raw(), raw);
     drop(_queue);
     match result {
         Ok(()) => At1HalStatus_Success,

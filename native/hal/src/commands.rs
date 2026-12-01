@@ -2525,7 +2525,6 @@ struct Submission {
     lists: Vec<Recorded>,
 }
 pub(crate) struct QueueState {
-    fence: Option<Box<dyn hal::DynFence>>,
     pub last: u64,
     pub completed: u64,
     pending: Option<EncoderState>,
@@ -2537,9 +2536,8 @@ pub(crate) struct QueueState {
 }
 unsafe impl Send for QueueState {}
 impl QueueState {
-    pub fn new(fence: Box<dyn hal::DynFence>, timing: bool) -> Self {
+    pub fn new(timing: bool) -> Self {
         Self {
-            fence: Some(fence),
             last: 0,
             completed: 0,
             pending: None,
@@ -2550,21 +2548,12 @@ impl QueueState {
             maps: VecDeque::new(),
         }
     }
-    pub fn fence(&self) -> &dyn hal::DynFence {
-        self.fence.as_deref().unwrap()
-    }
-    pub fn fence_mut(&mut self) -> &mut dyn hal::DynFence {
-        self.fence.as_deref_mut().unwrap()
-    }
     pub fn destroy(&mut self, device: &dyn hal::DynDevice) {
         self.pending.take();
-        if let Some(fence) = self.fence.take() {
-            unsafe {
-                self.uploads.destroy(device);
-                if let Some(mut timing) = self.timing.take() {
-                    timing.destroy(device);
-                }
-                device.destroy_fence(fence);
+        unsafe {
+            self.uploads.destroy(device);
+            if let Some(mut timing) = self.timing.take() {
+                timing.destroy(device);
             }
         }
     }
@@ -3031,11 +3020,13 @@ unsafe fn submit(
         .collect();
     let index = queue.last + 1;
     queue.uploads.submit(device.raw(), index);
-    if let Err(error) = device.queue.submit(&native, &surfaces, (queue.fence_mut(), index)) {
+    // The fence is shared, but submission order and index publication remain
+    // one queue-locked transaction: fence values must follow actual GPU order.
+    if let Err(error) = device.queue.submit(&native, &surfaces, (device.fence(), index)) {
         if device.adapter.info.backend == wgt::Backend::Dx12 && error != hal::DeviceError::Lost {
             // DX12 executes command lists before signaling the fence. Establish a
             // retirement point even when the first signal did not succeed.
-            match device.queue.submit(&[], &[], (queue.fence_mut(), index)) {
+            match device.queue.submit(&[], &[], (device.fence(), index)) {
                 Ok(()) => {
                     queue.last = index;
                     queue.inflight.push_back(Submission { index, lists });
@@ -3368,39 +3359,51 @@ pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> b
         cancel_lost(device);
         return false;
     }
-    let mut queue = device.state.lock();
-    let target = target.unwrap_or(queue.last).min(queue.last);
-    if wait && target > queue.completed {
-        match device.raw().wait(queue.fence(), target, None) {
-            Ok(true) => {}
-            Ok(false) => return false,
-            Err(error) => {
-                drop(queue);
-                backend_error(device, error);
-                if device.lost.load(Ordering::Acquire) {
-                    cancel_lost(device);
+    if wait {
+        let (target, completed) = {
+            let queue = device.state.lock();
+            (target.unwrap_or(queue.last).min(queue.last), queue.completed)
+        };
+        // Wait only for an already-published submission, without preventing
+        // another thread from uploading, submitting, presenting or polling.
+        if target > completed {
+            match device.raw().wait(device.fence(), target, None) {
+                Ok(true) => {}
+                Ok(false) => return false,
+                Err(error) => {
+                    backend_error(device, error);
+                    if device.lost.load(Ordering::Acquire) {
+                        cancel_lost(device);
+                    }
+                    return false;
                 }
-                return false;
             }
         }
     }
-    match device.raw().get_fence_value(queue.fence()) {
+    let value = match device.raw().get_fence_value(device.fence()) {
         Ok(u64::MAX) if device.adapter.info.backend == wgt::Backend::Dx12 => {
-            drop(queue);
             device.device_lost("DX12 fence reported device removal");
             cancel_lost(device);
             return false;
         }
-        Ok(value) => queue.completed = queue.completed.max(value),
+        Ok(value) => value,
         Err(error) => {
-            drop(queue);
             backend_error(device, error);
             if device.lost.load(Ordering::Acquire) {
                 cancel_lost(device);
             }
             return false;
         }
+    };
+    let mut queue = device.state.lock();
+    if device.lost.load(Ordering::Acquire) {
+        drop(queue);
+        cancel_lost(device);
+        return false;
     }
+    // Concurrent pollers can observe the fence in the opposite order from
+    // taking this lock. Never move completion backwards or retire twice.
+    queue.completed = queue.completed.max(value);
     let complete = queue.completed;
     let mut retired = Vec::new();
     while queue.inflight.front().is_some_and(|s| s.index <= complete) {
@@ -3449,12 +3452,18 @@ pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> b
     empty
 }
 unsafe fn cancel_lost(device: &Device) {
+    let (last, completed) = {
+        let queue = device.state.lock();
+        (queue.last, queue.completed)
+    };
+    // Submission refuses a lost device under the queue lock, so the captured
+    // prefix cannot grow. A failed submission may still need a retirement wait.
+    let can_retire = completed >= last
+        || matches!(device.raw().wait(device.fence(), last, None),
+            Ok(true) | Err(hal::DeviceError::Lost));
     let (callbacks, maps, pending, inflight) = {
         let mut queue = device.state.lock();
-        let inflight = if queue.completed >= queue.last
-            || matches!(device.raw().wait(queue.fence(), queue.last, None),
-                Ok(true) | Err(hal::DeviceError::Lost))
-        {
+        let inflight = if can_retire {
             std::mem::take(&mut queue.inflight)
         } else {
             VecDeque::new()
@@ -3488,9 +3497,24 @@ unsafe fn cancel_lost(device: &Device) {
         }
     }
 }
-pub(crate) fn wait_idle(device: &Device) {
+pub(crate) fn wait_idle(device: &Device) -> bool {
     unsafe {
-        let _ = poll(device, true, None);
+        // Lifecycle barriers (surface replacement and shutdown) also cover
+        // pending presents. HAL requires these queue operations to be ordered
+        // with submit/present; ordinary indexed waits above never use this path.
+        let result = {
+            let _queue = device.state.lock();
+            device.queue.wait_for_idle()
+        };
+        // Only the backend's Lost result proves outstanding work cannot run.
+        // Our software lost flag can also mean an unexpected submission error.
+        let native_lost = matches!(result, Err(hal::DeviceError::Lost));
+        let idle_ok = result.is_ok();
+        if let Err(error) = result {
+            backend_error(device, error);
+        }
+        let retired = poll(device, false, None);
+        native_lost || (idle_ok && retired)
     }
 }
 pub(crate) unsafe fn drain(device: &Arc<Device>) {
