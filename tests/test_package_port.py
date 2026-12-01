@@ -139,6 +139,8 @@ class ExportTests(unittest.TestCase):
         for name in port.READER_FILES:
             put(self.project, name, 'reader\n')
         put(self.project, 'SOURCE-BUILD.md', (PROJECT / 'SOURCE-BUILD.md').read_bytes())
+        for name in ('.github/AGENTS.md', 'game-data/AGENTS.md'):
+            put(self.project, name, (PROJECT / name).read_bytes())
         put(self.project, 'config/launcher-defaults.ini', '[launcher]\ntextures=\nlanguage=japanese\ntext_package=\nui_text_package=\nprofile=desktop-fhd\nuser_data=user-data\n')
         for name in ['tools/package_port.py', 'tools/build_windows.py', 'tools/instrument_text_units.py',
                      'native/port_launcher.cpp']:
@@ -551,6 +553,30 @@ class ExportTests(unittest.TestCase):
                               'localization/ru-opening/menu-labels.json',
                               'localization/ru-opening/typeface/DaysOne-Regular.ttf',
                               'localization/ru-opening/typeface/OFL.txt'})
+
+    def test_source_keeps_scoped_instructions_without_ci_or_game_data(self):
+        allowed = {'.github/AGENTS.md', 'game-data/AGENTS.md'}
+        excluded = ('.github/workflows/ci.yml', '.github/notes.md', 'game-data/boot.elf',
+                    'game-data/disc.at1layout', 'game-data/manifest.json', 'game-data/notes.md')
+        for name in excluded:
+            put(self.project, name, b'must-not-ship')
+        self.call(source=True)
+        with zipfile.ZipFile(self.destination) as archive:
+            self.assertEqual({name for name in archive.namelist()
+                              if name.startswith(('.github/', 'game-data/'))}, allowed)
+            for name in allowed:
+                self.assertEqual(archive.read(name), (self.project / name).read_bytes())
+        for name in allowed:
+            with self.subTest(missing=name):
+                replacement = self.rewrite_archive({name: None})
+                with self.assertRaisesRegex(ValueError, 'required archive inventory missing'):
+                    port.verify_archive(replacement)
+        for name in excluded:
+            with self.subTest(unexpected=name):
+                replacement = self.rewrite_archive({name: b'must-not-ship'})
+                reason = 'game-data archive inventory mismatch' if name.startswith('game-data/') else 'non-source archive member'
+                with self.assertRaisesRegex(ValueError, reason):
+                    port.verify_archive(replacement)
 
     def test_archive_path_traversal_refused(self):
         with zipfile.ZipFile(self.destination, 'w') as archive:

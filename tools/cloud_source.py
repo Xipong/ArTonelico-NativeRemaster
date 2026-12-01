@@ -42,11 +42,15 @@ PAYLOAD_SUFFIXES = {
     '.jsonl', '.ndjson', '.log', '.pem', '.key',
 }
 CAPTION_FONT = 'localization/ru-opening/typeface/DaysOne-Regular.ttf'
+SOURCE_AGENT_DOCS = frozenset({'.github/AGENTS.md', 'game-data/AGENTS.md'})
 # Keep the author's caption inputs without checking out the adjacent
 # generated translation packs or any future, unreviewed locale payloads.
 SOURCE_CHECKOUT = ('\n'.join((
     '/*',
-    '!/game-data/',
+    '!/.github/*',
+    '/.github/AGENTS.md',
+    '!/game-data/*',
+    '/game-data/AGENTS.md',
     '!/localization/ru-opening/*',
     '/localization/ru-opening/menu-labels.json',
     '/localization/ru-opening/typeface/',
@@ -94,8 +98,9 @@ def check_members(path: Path) -> None:
         for member in archive.infolist():
             name = PurePosixPath(member.filename)
             parts = [part.casefold() for part in name.parts]
-            if (any(part in {'game-data', 'hd-art', 'captures', 'snapshots', 'saves', 'diagnostics',
-                             '.git', '.env', '.ssh', '.aws', '.gnupg'} for part in parts)
+            if ((name.as_posix() not in SOURCE_AGENT_DOCS
+                 and any(part in {'.github', 'game-data', 'hd-art', 'captures', 'snapshots', 'saves', 'diagnostics',
+                                  '.git', '.env', '.ssh', '.aws', '.gnupg'} for part in parts))
                     or name.as_posix() == HANDOFF
                     or (name.suffix.casefold() in PAYLOAD_SUFFIXES
                         and name.as_posix() != 'config/resource-pack.example.at1pack')):
