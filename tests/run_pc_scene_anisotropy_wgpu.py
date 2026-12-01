@@ -14,7 +14,7 @@ import sys
 
 import numpy as np
 
-from wgpu_test_support import COMPILER, POWERSHELL, WGPU, sha, winpath
+from wgpu_test_support import COMPILER, WGPU, require_windows_fixture, sha, winpath
 
 ROOT = Path(__file__).resolve().parents[1]
 SHADER = Path('upstream/runtime/runtime/src/render/gpu/hwdraw.wgsl')
@@ -210,6 +210,7 @@ def main():
     software = args.backend == 'vulkan-cpu'
     if (software and sys.platform != 'linux') or (args.wgpu_library and not software):
         p.error('vulkan-cpu and --wgpu-library require Linux')
+    powershell = require_windows_fixture() if not software else None
     obj, out = Path(os.environ['AGENT_OBJ_DIR']), Path(os.environ['AGENT_OUT_DIR'])
     fixture = Path(__file__).with_name('pc_scene_anisotropy_wgpu.cpp')
     exe, dll, env = build(fixture, obj, software, args.wgpu_library)
@@ -240,7 +241,7 @@ def main():
             args_win = [*map(winpath, paths_in), args.backend]
             script = ("$ErrorActionPreference='Stop'; $env:PATH=" + quote(winpath(dll.parent)) +
                       "+';'+$env:PATH; & " + ' '.join(map(quote, args_win)) + '; exit $LASTEXITCODE')
-            argv = [POWERSHELL, '-NoProfile', '-NonInteractive', '-Command', script]
+            argv = [powershell, '-NoProfile', '-NonInteractive', '-Command', script]
         proc = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=90)
         print(proc.stdout + proc.stderr, flush=True)
         assert proc.returncode == 0 and f'PASS PC scene shader cases={len(CASES)}' in proc.stdout
