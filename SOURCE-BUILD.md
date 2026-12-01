@@ -51,7 +51,7 @@ export AGENT_OUT_DIR="$AT1_WORK/out"
 
 ## Существующее окружение Windows/WSL
 
-`tools/build_windows.py` использует Linux translator и Windows llvm-mingw/CMake/Ninja через WSL interop. Передайте пути явно:
+`tools/build_windows.py` использует Linux translator и Windows llvm-mingw/CMake/Ninja через WSL interop. Передайте пути явно. SDK задаётся `--sdk-root PATH` либо `AT1_SDK_ROOT`:
 
 ```sh
 python3 tools/build_windows.py \
@@ -67,7 +67,7 @@ python3 tools/build_windows.py \
 
 ## Прямой HAL
 
-Рендерер использует `wgpu-hal` 30.0.2. Игровой C++ обращается к HAL через
+Рендерер использует `wgpu-hal` из `native/hal/Cargo.lock`. Игровой C++ обращается к HAL через
 внутренние декларации в `native/hal/include/at1/hal.h`.
 Windows-драйверы автоматически собирают статический `at1_wgpu_hal` из текущего
 исходника и сохраняют хеш библиотеки и `Cargo.lock` в build receipt.
@@ -193,6 +193,12 @@ Snapshot подтверждает конкретное дерево; стару�
 для другого бинарника.
 
 `--game-cache PRIOR_BUILD_DIR` и `--game-cache-patch PRIOR_BUILD_DIR` остаются явными операциями с ранее опубликованным архивом того же полного профиля. Они проверяют исходники, генерацию, compiler и receipts. Для обычной итерации используйте автоматический Ninja workspace выше: он сохраняет также runtime-объекты и не зависит от старой временной папки generated.
+
+Для прямых Windows GPU fixtures явно задайте `AT1_WINDOWS_CXX` на
+Windows-компилятор и `AT1_WGPU_ROOT` на подходящий HAL SDK. Общий helper
+`tests/wgpu_test_support.py` разрешает эти пути; он не доказывает наличие
+драйвера или доступность физического GPU. Linux fixtures используют
+отдельный `AT1_LINUX_WGPU_ROOT`.
 
 ## Данные и SOURCE ZIP
 

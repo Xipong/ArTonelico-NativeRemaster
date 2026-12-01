@@ -61,8 +61,8 @@ python3 tests/run_portable.py --suite tests/rendering/presentation/test_gpu_pres
 
 Это production CPU-логика с контролируемыми границами GPU/растра. Для
 сравнения RGBA и depth на реальном Vulkan запусти
-`python -B tests/run_qmap_apron_wgpu.py --world-motion-only` через `agent-storage run`
-с `AT1_LINUX_WGPU_ROOT` (SDK с `include/at1/hal.h` и `lib/libat1_wgpu_hal.so`).
+`python -B tests/run_qmap_apron_wgpu.py --world-motion-only` с отдельными рабочими каталогами
+и `AT1_LINUX_WGPU_ROOT` (SDK с `include/at1/hal.h` и `lib/libat1_wgpu_hal.so`).
 `--complete-motion-only` проверяет полную упорядоченную композицию,
 `--particle-motion-only` — источник частиц и промежуточные позы. Эти тесты не запускают PLAYER.
 
