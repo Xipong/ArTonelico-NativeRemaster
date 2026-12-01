@@ -4005,8 +4005,8 @@ void draw_world_geometry(const State &state,const scene_source::WorldDraw &sourc
         ((draw.setup[7]>>8)&2u) && (draw.setup[14]<=2 || draw.setup[14]==0x0au)) {
         draw.static_texture=bool(draw.native_image);
     }
-    if ((attr&16u) && g_hd.enabled()) try {
-        hd_bind_sources();
+    if ((attr&16u) && g_hd.may_replace(material.tex0)) try {
+        if (g_hd.source_keys()) g_hd.bind_sources(std::atomic_load(&at1::resources::source_catalog));
         const at1::hd::Request request{material.tex0,state.texa,material.clamp,
             ((material.tex1>>2)&7u)!=0 && ((material.tex1>>6)&7u)>=2};
         if (auto image=g_hd.lookup_native(request,draw.native_image)) {
