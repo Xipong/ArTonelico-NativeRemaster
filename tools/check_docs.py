@@ -25,6 +25,7 @@ def repository_files(root: Path) -> set[Path]:
         return {root / name for name in names if name}
     # An extracted SOURCE has no Git metadata. Do not walk arbitrary build trees.
     paths = set(root.glob('*'))
+    paths.update(root / name for name in ('.github/AGENTS.md', 'game-data/AGENTS.md'))
     for directory in ('docs', 'localization', 'native', 'tools', 'tests', 'config', 'assets', 'upstream'):
         paths.update((root / directory).rglob('*'))
     return {path for path in paths if path.is_file()}

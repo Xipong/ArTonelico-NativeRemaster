@@ -36,6 +36,28 @@ class DocumentationLinks(unittest.TestCase):
             for diagnosis in ('missing link', 'missing anchor', 'missing command script', 'escapes repository'):
                 self.assertTrue(any(diagnosis in error for error in errors), errors)
 
+    def test_no_git_inventory_admits_only_scoped_docs_in_excluded_directories(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, title in (('.github/AGENTS.md', 'CI'), ('game-data/AGENTS.md', 'Components')):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(f'# {title}\n', encoding='utf-8')
+            for name in ('.github/notes.md', 'game-data/notes.md'):
+                (root / name).write_text('[Ignored neighbor](missing.md)\n', encoding='utf-8')
+            agent = root / 'AGENTS.md'
+            agent.write_text('[CI](.github/AGENTS.md#ci)\n[Data](game-data/AGENTS.md#components)\n',
+                             encoding='utf-8')
+            self.assertEqual(docs.check(root), ([], 2, 0))
+            self.assertEqual(docs.repository_files(root),
+                             {agent, root / '.github/AGENTS.md', root / 'game-data/AGENTS.md'})
+            with agent.open('a') as file:
+                file.write('[Other CI](.github/notes.md)\n[Other data](game-data/notes.md)\n')
+            errors, links, commands = docs.check(root)
+            self.assertEqual((links, commands), (4, 0))
+            self.assertEqual(errors, ['AGENTS.md:3: link is not a source file: .github/notes.md',
+                                      'AGENTS.md:4: link is not a source file: game-data/notes.md'])
+
     def test_suite_path_on_command_continuation_is_checked(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
