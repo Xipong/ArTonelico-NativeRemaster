@@ -8066,22 +8066,22 @@ class SceneRenderPass {
     WorldAttachments attachments_{};
     std::array<WorldPaint,draw_limit> pending_;
     unsigned pending_count_{};
-    static bool env_copy_union() { static const bool v = os::env("AT1_WORLD_COPY_SEPARATE_QA")!="1"; return v; }
-    static bool env_persist_field_bindings() { static const bool v = os::env("AT1_WORLD_FIELD_UNCACHED_QA")!="1"; return v; }
-    static bool env_pair_strips() { static const bool v = os::env("AT1_WORLD_FIELD_STRIP_PAIR_QA")!="0"; return v; }
-    static bool env_tagged_fields() { static const bool v = os::env("AT1_WORLD_FIELD_CLEAR_QA")!="1"; return v; }
-    static bool env_copy_full_field_clear() { static const bool v = os::env("AT1_WORLD_FIELD_COPY_CLEAR_QA")=="1"; return v; }
-    static bool env_fused_waves() { static const bool v = os::env("AT1_WORLD_FIELD_FUSED_WAVES_QA")!="0"; return v; }
-    static bool env_residual_waves() { static const bool v = os::env("AT1_WORLD_FIELD_RESIDUAL_QA")!="0"; return v; }
+    // QA compares several configurations in the same process, changing
+    // these flags between passes. Avoid allocating strings, but preserve
+    // the per-pass selection instead of freezing the first configuration.
+    static bool env_is(const char *name,std::string_view expected) {
+        const auto *value=std::getenv(name);
+        return value && std::string_view(value)==expected;
+    }
     bool batch_=batch_world_snapshots();
-    bool copy_union_=env_copy_union();
-    bool persist_field_bindings_=env_persist_field_bindings();
-    bool pair_strips_=env_pair_strips();
-    bool tagged_fields_=env_tagged_fields();
-    bool copy_full_field_clear_=env_copy_full_field_clear();
+    bool copy_union_=!env_is("AT1_WORLD_COPY_SEPARATE_QA","1");
+    bool persist_field_bindings_=!env_is("AT1_WORLD_FIELD_UNCACHED_QA","1");
+    bool pair_strips_=!env_is("AT1_WORLD_FIELD_STRIP_PAIR_QA","0");
+    bool tagged_fields_=!env_is("AT1_WORLD_FIELD_CLEAR_QA","1");
+    bool copy_full_field_clear_=env_is("AT1_WORLD_FIELD_COPY_CLEAR_QA","1");
     const bool wide_fields_;
-    const bool fused_waves_=!wide_fields_ && env_fused_waves();
-    const bool residual_waves_=fused_waves_ && env_residual_waves();
+    const bool fused_waves_=!wide_fields_ && !env_is("AT1_WORLD_FIELD_FUSED_WAVES_QA","0");
+    const bool residual_waves_=fused_waves_ && !env_is("AT1_WORLD_FIELD_RESIDUAL_QA","0");
     unsigned field_limit() const { return wide_fields_ || fused_waves_ ? wide_field_limit : field_batch_max; }
     WorldFieldDomain field_domain_;
     FieldBatch field_;
