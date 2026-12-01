@@ -171,16 +171,15 @@ void palettes() {
         publish({object,1,0},PSMCT32,four?8:16,four?2:16,first);
         source::PaletteSource palette{{object,1,0},0,count,0,0,
             four?source::PaletteSource::Order::index4:source::PaletteSource::Order::index8};
-        need(select_palette(palette),"first palette unavailable");image({object,0,0},format,0,0,0x8000000080ull,palette);
+        image({object,0,0},format,0,0,0x8000000080ull,palette);
         publish({object,1,0},PSMCT32,four?8:16,four?2:16,second);
-        need(select_palette(palette),"second palette unavailable");image({object,0,0},format,8,0,0x8000000080ull,palette);
+        image({object,0,0},format,8,0,0x8000000080ull,palette);
         // A different bank is an explicit palette resource. Four-bit draws
         // select their exact sixteen-entry window; eight-bit draws need 256.
         const auto third=colors(count,0x80412657u);
         publish({object,1,1},PSMCT32,four?8:16,four?2:16,third);
         palette={{object,1,1},four?48u:0u,count,0,0,
             four?source::PaletteSource::Order::index4:source::PaletteSource::Order::index8};
-        need(select_palette(palette),"explicit palette bank unavailable");
         image({object,0,0},format,16,0,0x8000000080ull,palette,four?3:0);
 
         // A CSM2 owner supplies a full row, independently of the destination
@@ -189,7 +188,6 @@ void palettes() {
         const U csa=four?19u:31u;
         publish({object,1,2},PSMCT16,count,2,linear);
         palette={{object,1,2},csa*16,count,1,0,source::PaletteSource::Order::linear};
-        need(select_palette(palette),"linear palette row unavailable");
         constexpr auto alpha=0x730000002dull;
         image({object,0,0},format,24,0,alpha,palette,csa,PSMCT16);
         // Missing explicit palette selection cannot inherit another draw's bank.

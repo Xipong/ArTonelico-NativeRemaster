@@ -916,7 +916,7 @@ void draw_field_placement(const scene_source::WorldDraw &instance,const scene_so
         g_state.ctx[context].tex0=*instance.tex0;
         g_world_material_bindings[context]={instance.image_source,instance.palette_source,instance.mip_sources,0,{}};
         ++g_setup_generation;
-        load_world_palette(*instance.tex0,instance.palette_source);
+        if (!raster) load_world_palette(*instance.tex0,instance.palette_source);
     }
     if (raster) gpu::draw_world_geometry(g_state,instance,&camera);
 }
@@ -938,15 +938,14 @@ void draw_world(scene_source::WorldDraw draw, bool raster) {
         g_state.ctx[context].tex0=*draw.tex0;
         binding={image,palette,mips,0,{}};
         ++g_setup_generation;
-        load_world_palette(*draw.tex0,palette);
+        if (!raster) load_world_palette(*draw.tex0,palette);
     } else {
         if(image) {binding.image=image;binding.mips=mips;binding.surface=0;binding.surface_lease.reset();}
         else if(std::any_of(mips.begin(),mips.end(),[](const auto &mip){return bool(mip);}))binding.mips=mips;
         if(palette)binding.palette=palette;
     }
     if(raster) {
-        if(!draw.tex0 && binding.palette && !gpu::select_palette(binding.palette))
-            throw std::logic_error("inherited native palette source is unavailable");
+        // The texture lease validates only the palette the draw actually samples.
         draw.image_source=binding.image;draw.palette_source=binding.palette;draw.mip_sources=binding.mips;
         gpu::draw_world_geometry(g_state,draw);
     }

@@ -131,38 +131,25 @@ bool trace_number(std::uint64_t frame) {
     return selected;
 }
 
-// Per dispatched primitive, not GPU completion or EE pointer lineage.
-std::array<std::uint64_t,3> g_source_draws{}; // unresolved, unique package content, ambiguous
 std::uint32_t g_source_messages=0;
 void plan_hd(std::uint32_t prims) try {
-    hd_bind_sources();
     if (!hd_material_tracking()) return;
     auto &b=g_batch;
     if (b.material_evidence.size()!=b.materials.size()) return;
     const auto captions = battle::active ? std::atomic_load(&battle::materials) : nullptr;
-    const bool other_textures = g_hd.enabled() || source_material_trace();
-    if (!captions && !other_textures) return;
+    const bool trace_source = source_material_trace() && g_source_messages<16;
+    if (!captions && !g_hd.enabled() && !trace_source) return;
+    hd_bind_sources();
 
-    constexpr std::size_t inline_setups=8;
-    const auto setups=b.materials.size();
-    std::array<std::uint8_t,inline_setups> local_provenance{};
-    std::vector<std::uint8_t> large_provenance;
-    std::span<std::uint8_t> provenance(local_provenance);
-    if(setups>inline_setups) {
-        large_provenance.resize(setups);
-        provenance=large_provenance;
-    }
-    for (std::size_t i=0;i<setups;++i) {
+    bool replaced=false;
+    for (std::size_t i=0;i<b.materials.size();++i) {
         auto &material=b.materials[i];
         const auto &evidence=b.material_evidence[i];
         if (!material.raster.textured()) continue;
         const auto slot = captions ? evidence.caption : battle::no_caption;
         const auto *canvas = captions ? captions->find(slot) : nullptr;
-        if (!canvas && !other_textures) continue;
         const auto &r=evidence.request;
         const auto &native=material.image;
-        const auto sr=ps2::renderer::gpu::replacement::source_region(r.tex0,r.clamp);
-        const auto sw=sr.width?sr.width:1u<<((r.tex0>>26)&15u), sh=sr.height?sr.height:1u<<((r.tex0>>30)&15u);
         if (!native) continue;
         if(canvas) {
             // Match the complete original base image even if the draw uses
@@ -185,32 +172,34 @@ void plan_hd(std::uint32_t prims) try {
                 std::fprintf(stderr,"[at1-battle-material] unresolved slot=%u frame=%llu tex0=%016llx\n",
                     slot,static_cast<unsigned long long>(frame_count()),static_cast<unsigned long long>(r.tex0));
         }
-        if (!other_textures) continue;
-        at1::hd::SourceMatch source;
-        source=g_hd.source_match_native(r,*native);
-        const auto im=g_hd.lookup_native(r,*native);
-        if (source.status==at1::hd::SourceMatch::Status::unique_package_content) {
-            provenance[i]=1;
-            if (g_source_messages<16) {
+        if (trace_source && g_source_messages<16) {
+            const auto source=g_hd.source_match_native(r,*native);
+            if (source.status==at1::hd::SourceMatch::Status::unique_package_content) {
                 ++g_source_messages;
                 std::fprintf(stderr,"[native-source] evidence=unique-package-content asset=%s container=%s original=%s picture=%u tex0=%016llx direct2d=0\n",
                     source.asset->asset_id.c_str(),source.asset->container.c_str(),source.asset->original_name.c_str(),source.picture,
                     static_cast<unsigned long long>(r.tex0));
             }
-        } else if (source.status==at1::hd::SourceMatch::Status::ambiguous) provenance[i]=2;
+        }
+        if (!g_hd.may_replace(r.tex0)) continue;
+        const auto im=g_hd.lookup_native(r,native);
         if (!im) continue;
+        const auto sr=ps2::renderer::gpu::replacement::source_region(r.tex0,r.clamp);
+        const auto sw=sr.width?sr.width:1u<<((r.tex0>>26)&15u), sh=sr.height?sr.height:1u<<((r.tex0>>30)&15u);
         // Fractional tap wrap on the HD grid needs integral source->HD scale.
         // Reject instead of coercing a partial/odd-sized replacement.
         if (im->width<sw || im->height<sh || im->width%sw || im->height%sh) { g_hd.refuse(); continue; }
         material.replacement=hd_replacement(im,sr.x,sr.y,sw,sh);
-        provenance[i] |= 4u;
+        replaced=true;
     }
-    std::uint64_t draws=0;
-    for (std::uint32_t i=0;i<prims;++i) {
-        const auto flags=provenance[b.prims[i*kPrimWords]];
-        ++g_source_draws[flags&3u]; draws+=(flags>>2)&1u;
+    if (replaced) {
+        std::uint64_t draws=0;
+        for (std::uint32_t i=0;i<prims;++i) {
+            const auto &image=b.materials[b.prims[i*kPrimWords]].replacement.image;
+            draws+=image && image->source.layer!=at1::hd::OverrideLayer::none;
+        }
+        g_hd.count_draw(draws);
     }
-    g_hd.count_draw(draws); // admitted replacement primitives, not pixel coverage/GPU completion
 } catch (const std::bad_alloc &) {
     g_hd.refuse();
 }
