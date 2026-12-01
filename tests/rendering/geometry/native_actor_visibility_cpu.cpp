@@ -521,6 +521,62 @@ int main(int argc,char **argv) { try {
         wide.movie_packet();check(!decision(c,pc),"movie accepted");wide.finish_frame(frame);
         check(!decision(c,pc),"sealed source frame accepted");
     }
+    // A battle camera can move a whole body part past the original 640px
+    // chart while it is still visible in the wider viewport. Keep that part
+    // in the actual body writer, including each retail projection branch.
+    at1_scene_capture::configure(false,motion_number);
+    at1_geometry::world_submit.store(world_submit);
+    for (const auto pc:{0x127e40u,0x128144u,0x1284f8u}) {
+        namespace battle=at1_scene_capture::battle_body;
+        check(wide.begin_frame(++frame),"wide battle frame");
+        ++motion_frame;
+        auto c=projected(pc,-80,96);
+        set32(c.r[20],actor+battle::sprite_at);
+        st32(0x863dd0,actor-battle::first);
+        st8(actor+8,1);
+        st8(actor+35817,1);
+        st64(sp+296,0x127ab0);
+        st64(sp+352,0x1db93c);
+        st64(sp+384,0x1d582c);
+        st64(sp+472,0x12fe90);
+        check(c.r[2].sd[0]==-1,"retail battle fringe must reject");
+        auto original=c;
+        original_actor::run(original);
+        check(!material_calls && ld32(command)==scratch,"original battle fringe submitted material");
+        st8(actor+35817,0);
+        check(!decision(c,pc),"inactive battle slot admitted");
+        st8(actor+35817,1);
+        st64(sp+352,0x1db8e8);
+        check(!decision(c,pc),"foreign battle effect admitted as a body");
+        st64(sp+352,0x1db93c);
+        ::at1::camera::publish_x_scale(1.f);
+        check(!decision(c,pc),"4:3 admitted battle fringe");
+        ::at1::camera::publish_x_scale(.75f);
+        constexpr scene_source::Matrix model{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+        std::memcpy(g_ram+actor+30064,model.data(),sizeof model);
+        std::memcpy(g_ram+context+144,c.vu0.vf+20,sizeof model);
+        st32(context+1156,1);
+        st32(actor+battle::sprite_at+116,0x80808080);
+        st32(actor+battle::sprite_at+140,bits(1));
+        st32(actor+battle::sprite_at+144,bits(1));
+        constexpr unsigned image_slot=23,image_descriptor=0xadeae0+320*image_slot;
+        set32(c.r[21],image_slot);
+        st16(image_descriptor+16,4);
+        st16(image_descriptor+304,2);st16(image_descriptor+306,2);
+        st64(image_descriptor+32,0x20157c85ddb09d00ull);
+        world_draws.clear();
+        resident_effect::run(c);
+        check(material_calls==1 && world_draws.size()==1,"wide battle body part disappeared");
+        const auto &draw=world_draws.front();
+        check(draw.geometry->vertices[0].local==scene_source::Vector{-80,96,0,1} &&
+              draw.geometry->vertices[0].uv==std::array{9.f,17.f} && draw.tint==0x80808080 &&
+              draw.image_source==scene_source::ImageSource{image_descriptor,0,0},
+              "restored part changed its position or material");
+        check(ld32(command)==scratch,"restored part entered the retired packet writer");
+        wide.finish_frame(frame);
+    }
+    at1_geometry::world_submit.store(nullptr);
+    at1_scene_capture::configure(false);
     verify_effect_sources();
     verify_surface_sources();
     verify_motion();

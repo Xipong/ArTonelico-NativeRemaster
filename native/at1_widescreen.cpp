@@ -5,6 +5,7 @@
 #include "at1_encounter_hud_qa.hpp"
 #include "at1_battle_numbers.hpp"
 #include "at1_battle_hud.hpp"
+#include "at1_scene_capture.hpp"
 #include "at1_encounter_gauge.hpp"
 #include "at1_hud_source.hpp"
 #include "at1_ui_texture_source.hpp"
@@ -198,14 +199,18 @@ bool Patch::native_sprite_visible(const Cpu &c, std::uint32_t continuation) noex
     const auto sp = c.r[29].w[0], sprite = c.r[20].w[0];
     if (sp < 0x100000 || (sp & 15) || sp > kRamSize - 352 ||
         c.r[4].w[0] != sp + 128 || c.r[5].w[0] != sp + 64 ||
-        c.r[30].w[0] != context || sprite < 0x100040 ||
-        ((sprite - 64) & 15) || sprite - 64 > kRamSize - 432 ||
-        ld32(sp + 296) != 0x1b5294) return source_visible;
-    unsigned owners = 0;
-    for (unsigned slot = 1; slot < 30; ++slot)
-        owners += ld32(table + slot * 4) == sprite - 64;
-    if (owners != 1 || std::memcmp(PS2_RAM + context + 208, &c.vu0.vf[20], 64))
+        c.r[30].w[0] != context) return source_visible;
+    if (ld32(sp + 296) == 0x1b5294) {
+        if (sprite < 0x100040 || ((sprite - 64) & 15) || sprite - 64 > kRamSize - 432)
+            return source_visible;
+        unsigned owners = 0;
+        for (unsigned slot = 1; slot < 30; ++slot)
+            owners += ld32(table + slot * 4) == sprite - 64;
+        if (owners != 1) return source_visible;
+    } else if (!at1_scene_capture::battle_body::owner(c)) {
         return source_visible;
+    }
+    if (std::memcmp(PS2_RAM + context + 208, &c.vu0.vf[20], 64)) return source_visible;
     for (unsigned column = 20; column != 24; ++column)
         for (unsigned lane = 0; lane != 4; ++lane)
             if ((c.vu0.vf[column].w[lane] & 0x7f800000u) == 0x7f800000u)
