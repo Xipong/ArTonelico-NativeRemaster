@@ -25,26 +25,26 @@ Vulkan компилирует тяжёлые compute-варианты парал
 
 ### Специализация шейдера World
 
-Рендерер выбирает `WorldPath` по типу позы. Каждый из четырёх вариантов
-World использует отдельный кэш по ключу материала. Обычный кадр и
-промежуточная поза выбирают один и тот же вариант при одинаковых входах.
+Рендерер выбирает `WorldPath` по типу позы: `field`, `model`, `particle`,
+`particle_model` или GPU `translation`. Обычный кадр и промежуточная поза
+используют один и тот же material compiler. Нативный pipeline key описывает
+аппаратные blend, coverage, depth и тип позы, независимо от исходного
+кодирования материала. Alpha reference, fixed opacity и tint не входят
+в ключ pipeline.
 
-Штатный прогрев использует тот же выбор кэша. Для первого показа поля
-Виолы заранее создаются два варианта `field` для наклонного материала
-CT24 с отдельной записью глубины при отказе alpha test. Строки
-`[hw-world-pipeline-startup]` фиксируют путь, ключ и результат.
+Обычный source turn подготавливает нужный native pipeline и вариант
+GPU translation. Необязательная промежуточная выборка использует готовые
+pipeline; она не начинает холодную компиляцию. Pipeline с destination
+dependency подготавливается только для соответствующего эффекта. Старые
+World gather/resolve pipelines и специальный прогрев точной GS-композиции
+поля Виолы удалены.
 
-В диагностическом `AT1_RENDER_TAIL_TRACE` для World сопоставляйте
-`scene-pipeline-miss` и `scene-pipeline-world-path` по кадру, ключу и обеим
-временным меткам. Значения пути `0..3` соответствуют `field`, `model`,
-`particle` и `particle_model`. Для повторной проверки перечислите точные
-пары через запятую в `AT1_RENDER_WARM_KEYS`, например `field:0x30017a03`.
-Ключ без префикса выбирает обычный кэш GS.
-
+`AT1_RENDER_WARM_KEYS` относится к оставшимся явным integer effects и
+экранным материалам. Он не задаёт маршрут для обычного World материала.
 [CPU-проверка прогрева](../../../tests/rendering/materials/test_world_pso_warmup.py)
-исполняет штатный выбор кэша и проверяет публикацию при последовательной
-и параллельной подготовке. Для проверки поля и волн на Vulkan используйте
-`python -B tests/rendering/presentation/run_native_motion_prefix_wgpu.py fused-world-field-waves`.
+проверяет последовательную и параллельную публикацию оставшихся pipeline.
+Проверка фактических native World draws, цвета, глубины и интерполяции:
+`python -B tests/rendering/presentation/run_native_motion_prefix_wgpu.py native-pc-materials`.
 
 ### Приватная квалификация предварительно собранного DXIL
 
