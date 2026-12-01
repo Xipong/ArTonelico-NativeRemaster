@@ -19,6 +19,12 @@ Mode g_mode = Mode::primary;
 bool g_device = true, g_pc_scene = true;
 unsigned g_scale = 1;
 std::vector<std::string> events;
+using ResidentBuffer = hw::SceneReplacement::Buffer;
+struct LayeredInkAtlas {
+    ResidentBuffer resolve(at1::native_ui::InkStream &) {
+        throw std::runtime_error("unexpected layered ink boundary in dense/glyph fixture");
+    }
+} g_layered_ink;
 void flush_all() { events.push_back("flush"); }
 bool draw_hud_caption(const State &, const at1::native_ui::Canvas &, const char **) {
     // This fixture exercises canonical canvases without authenticated HUD
@@ -33,7 +39,8 @@ void scene_position(unsigned pos) {
     events.push_back("scene-pos");
 }
 SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::native_ui::Canvas &,
-                         std::uint32_t offset) {
+                         std::uint32_t offset,At1HalBuffer ink_atlas) {
+    if (ink_atlas)throw std::runtime_error("unexpected layered ink atlas in dense/glyph fixture");
     if (target.color_resource!=101 || target.depth_resource!=102)
         throw std::runtime_error("canvas lost its explicit native surface owner");
     if (offset != g_param_records.size() * kParamStride)

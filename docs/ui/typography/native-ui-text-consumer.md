@@ -4,7 +4,9 @@ Use this path for a retail string that is measured or drawn in Japanese when a R
 
 ## Native text command ownership
 
-Admitted outline text is an immutable list of positioned glyph instances, not a dense CPU canvas. The render owner resolves outline identities into the existing resident GPU cache. Mode 9 of the scene canvas shader integrates area coverage on the authored 4× source lattice, applies label/speaker fill and opacity, and computes the speaker halo. Only instance metadata crosses the submit arena; immutable outline tiles are uploaded on cache misses.
+Admitted outline text is an immutable list of positioned glyph instances, not a dense CPU canvas. The render owner resolves outline identities into the existing resident GPU cache. Mode 9 of the scene canvas shader integrates area coverage on the authored 4× source lattice, applies label/speaker fill and opacity, and computes the speaker halo. Only instance metadata crosses the submit arena. Immutable outline tiles are uploaded on cache misses.
+
+Layered ink also keeps its immutable masks in GPU storage. The canvas shader reads the bound atlas directly. Tile lists, positions, color and opacity are recorded in the submit arena. A recorded canvas keeps its atlas page alive until GPU completion.
 
 The shared native queue preserves the order of chrome, glyphs and captions. Native ink requests transfer immutable glyph and target ownership to the render queue; the EE does not wait for a per-draw render receipt. Once admitted, the request is mandatory and a render rejection is fatal. Sources outside a specialized label or dialogue owner continue through their corresponding typed native font, sprite or control producer. Image captions carry explicit source paint and native image/canvas ownership through the same ordered screen source.
 

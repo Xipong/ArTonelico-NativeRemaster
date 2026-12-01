@@ -707,7 +707,7 @@ void print_stack(int from) {
 
 // head: how the first line starts ("the program crashed: "); s.what, s.thread, s.tid, s.where and the frames are filled in. A few lines:
 //   [crash] the program crashed: access violation writing address 0x0 [exception code 0xc0000005]
-//   [crash] thread: graphics ingress (id 1234)
+//   [crash] thread: window and drawing (GPU) (id 1234)
 //   [crash] at: ps2run.exe+0x1a2b3c ps2::vu::interpret+0x4c
 //   [crash] game: frame 56012, EE pc 0x0012a4c0 ra 0x0012a3f8 sp 0x01ffe2c0, game thread 3, last system call 0x3c from 0x00100a20
 //   [crash]   called from ...   (up to seven)

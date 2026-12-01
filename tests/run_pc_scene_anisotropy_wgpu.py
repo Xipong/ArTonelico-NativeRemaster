@@ -83,7 +83,7 @@ def pack(case, pixels, marked):
     s[14] = 0x13 if case.clut else 0
     s[15] = (w.bit_length() - 1) | ((h.bit_length() - 1) << 8)
     s[41] = 8 if case.feedback else 0
-    s[42] = 64
+    s[53:] = [8, 8, 0, 0, w, h, 4 | (256 if case.authored_point else 0)]
     if case.feedback:
         s[46:48] = [64, 128]
     si = 1 | (0x80000000 if marked and not case.sprite else 0)
@@ -119,10 +119,10 @@ def pack(case, pixels, marked):
         st = p / [8, 8] if case.stq else p * 16 / [sx, sy]
         verts += struct.pack('<11fI', x, y, 0.5, 128, 128, 128, 128, *st, q, 0, si)
     payload = pixels.astype('u1').tobytes()
-    arena = payload + struct.pack('<8I', 0, 8, 8, 0, 0, w, h, 4 | (256 if case.authored_point else 0))
+    world_geometry = bytes(4)
     view = struct.pack('<4f', SIDE, SIDE, SIDE, 0)
     levels = struct.pack('<4I', 0, 8, 8, 0)
-    return struct.pack('<2I', case.hd, source_side) + source_image + verts + setup.tobytes() + arena + view + payload + levels
+    return struct.pack('<2I', case.hd, source_side) + source_image + verts + setup.tobytes() + world_geometry + view + payload + levels
 
 
 def effect_oracle(case):

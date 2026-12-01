@@ -1367,7 +1367,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
                 native.color_resource=c.native_color;native.depth_resource=c.native_depth;
                 native.width=c.native_width;native.height=c.native_height;
                 native.native_image=bind_native_image(native.setup.data(),native.mipmaps.data(),source_image);
-                native.replacement=image;native.replacement_rect={0,0,2,2};native.replacement_generation=1;
+                native.replacement=hd_replacement(*image,0,0,2,2);
                 hw::scene_position(g_commands.size());hw::scene_world_draw(native);
             } else for(unsigned i=0;i<instances;++i) {
                 object.instance=first+i;
@@ -1384,9 +1384,12 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
             for(auto &corner:fan){corner.r=118;corner.g=111;corner.b=126;corner.a=87;}
             const auto render_fan=[&] {
                 emit_all();
-                std::array<unsigned,kSetupWords> setup{};
-                std::array<unsigned,kMipWords> mips{};
-                make_setup(field,field.prim,setup.data());make_mip(field,field.prim,mips.data());
+                hw::SceneMaterial material{};
+                const auto &setup=material.raster.words;
+                std::array<unsigned,kMipWords> mip{};
+                make_setup(field,field.prim,material.raster.data());
+                make_mip(field,field.prim,mip.data());
+                material.mip_policy=mip[0];
                 std::vector<unsigned> triangles;
                 for(unsigned i=1;i<3;++i) {
                     const std::array corners{fan[0],fan[i],fan[i+1]};
@@ -1400,13 +1403,13 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
                 }
                 hw::SceneBatch batch{};
                 batch.prims=triangles.data();batch.prim_count=triangles.size()/kPrimWords;
-                batch.setups=setup.data();batch.setup_count=1;
+                batch.materials={&material,1};
                 batch.width=c.native_width;batch.height=c.native_height;batch.color_format=setup[3];
                 batch.depth_format=setup[6];batch.zte=batch.zwrite=true;
-                batch.maxy=h-1;batch.frame=token;batch.mipmaps=mips;
-                const std::array images{bind_native_image(setup.data(),mips.data(),source_image)};
-                batch.native_images=images;batch.color_resource=c.native_color;batch.depth_resource=c.native_depth;
-                hw::scene_position(g_commands.size());hw::scene_batch(batch,false,~0u,{});
+                batch.maxy=h-1;batch.frame=token;
+                material.image=bind_native_image(setup.data(),mip.data(),source_image);
+                batch.color_resource=c.native_color;batch.depth_resource=c.native_depth;
+                hw::scene_position(g_commands.size());hw::scene_batch(batch,false);
             };
             render_fan();
             const auto edge=v[0].x,right=v[1].x,origin=unsigned(c.xyoffset&65535u);

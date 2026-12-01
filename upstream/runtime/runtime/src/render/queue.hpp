@@ -8,9 +8,9 @@
 
 namespace ps2::renderer::queue {
 
-enum Type : std::uint32_t { kWrap, kReset, kSoftReset, kVblank, kPresent, kState, kIngressFence, kNativeUi, kAuthoredScene, kWorldScene, kWorldRetire, kWorldUvResolve, kNativeDialogue, kNativeCapture };
+enum Type : std::uint32_t { kWrap, kReset, kSoftReset, kVblank, kPresent, kState, kFlush, kNativeUi, kAuthoredScene, kWorldScene, kWorldRetire, kWorldUvResolve, kNativeDialogue, kNativeCapture };
 
-enum class Role { Emulation, Ingress, Render };
+enum class Role { Emulation, Render };
 
 struct Header {
     std::uint32_t type, bytes, arg0, arg1;
@@ -113,12 +113,12 @@ private:
 };
 
 Ring &render();
-Ring &ingress();
 Role &role();
-Ring &outbox();
 bool active();
-bool ingress_active();
 void post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes);
+
+// Publish the command and every preceding write before a control boundary or wait.
+void post_boundary(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes);
 
 void wait(std::atomic<std::uint32_t> &value, std::uint32_t seen);
 void notify(std::atomic<std::uint32_t> &value);

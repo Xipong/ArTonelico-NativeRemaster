@@ -12,7 +12,7 @@ PROBE = '''
 @group(1) @binding(3) var<storage, read_write> texture_probe_result: array<u32>;
 @compute @workgroup_size(1)
 fn style_probe(@builtin(global_invocation_id) gid: vec3u) {
-    let at = 60u + gid.x * 3u;
+    let at = STRIDE + gid.x * 3u;
     let uv = vec2f(bitcast<f32>(setups[at + 1u]), bitcast<f32>(setups[at + 2u]));
     let p = vec4u(pc_hd_sample(0u, uv, setups[at] != 0u, vec4f(0.0)));
     texture_probe_result[gid.x] = p.x | (p.y << 8u) | (p.z << 16u) | (p.w << 24u);
@@ -63,17 +63,14 @@ def main():
     inputs = []
     for fmt, payload, size_exp, clamp, painted, probes in fixtures:
         size = 1 << size_exp
-        texture = words(8, size, size, 0, 0, size, size, fmt | (256 if painted else 0), *payload)
         setups = [0] * 60
+        setups[53:] = [size, size, 0, 0, size, size, fmt | (256 if painted else 0)]
         setups[7] = ((1 << 24) | (1 << 26)) if clamp else 0
         setups[15] = size_exp | (size_exp << 8)
         probe_args = b''.join(struct.pack('<I2f', bilinear, *uv) for _, uv, bilinear, _ in probes)
-        for resident in (False, True):
-            setups[41] = int(resident) << 19
-            arena, storage = (words(0), texture) if resident else (texture, words(0))
-            inputs.append(probe_input(words(*setups) + probe_args, arena, storage, len(probes), len(probes)))
-            cases.extend({'probe': name, 'format': fmt, 'painted': painted, 'bilinear': bilinear,
-                          'resident': resident, 'expected': expected} for name, _, bilinear, expected in probes)
+        inputs.append(probe_input(words(*setups) + probe_args, b"", words(*payload), len(probes), len(probes)))
+        cases.extend({'probe': name, 'format': fmt, 'painted': painted, 'bilinear': bilinear,
+                      'expected': expected} for name, _, bilinear, expected in probes)
     adapter, readback = dispatch(args.work_dir, args.backend, 'style_probe', PROBE, inputs)
     for case, (actual,) in zip(cases, struct.iter_unpack('<I', readback), strict=True):
         case['rgba'] = actual

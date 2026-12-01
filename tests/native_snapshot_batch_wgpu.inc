@@ -57,7 +57,7 @@ void native_snapshot_batch_order() {
             "exact composition fixture didn't reach QHD");
         const auto image=hw::scene_seal_texture();
         need(bool(image),"exact composition seal");
-        hw::scene_prepare(nullptr);
+        hw::scene_prepare();
         auto encoder=at1HalBeginEncoding(g_device,nullptr);
         const auto before_copies=seal_copy_planes;
         const auto before_bytes=seal_copy_plane_bytes;

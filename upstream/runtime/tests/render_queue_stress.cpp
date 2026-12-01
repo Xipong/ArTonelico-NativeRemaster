@@ -151,7 +151,7 @@ int check_nonblocking_split() {
 
 int check_pressure_journal() {
     if (!ps2::tail_trace::defer_slow_steps()) return 0;
-    auto &ring=ingress();
+    auto &ring=render();
     ring.start(1024);
     ring.hold();
     std::uint8_t bytes[128]{};
@@ -174,7 +174,7 @@ int check_pressure_journal() {
     char line[256]{};
     bool found=false;
     while (std::fgets(line,sizeof line,file))
-        found |= std::strstr(line,"phase=producer-backpressure route=ee-to-ingress frame=0")!=nullptr;
+        found |= std::strstr(line,"phase=producer-backpressure route=ee-to-render frame=0")!=nullptr;
     std::fclose(file);
     return found?0:1;
 }

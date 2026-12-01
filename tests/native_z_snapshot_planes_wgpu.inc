@@ -84,7 +84,7 @@ void native_z_only_snapshot_order() {
              "ordered triangles must reach the QHD attachment");
         const auto image=hw::scene_seal_texture();
         need(bool(image),"ordered triangles failed to seal");
-        hw::scene_prepare(nullptr);
+        hw::scene_prepare();
         const auto encoder=at1HalBeginEncoding(g_device,nullptr);
         const auto before_copies=seal_copy_planes;
         const auto before_bytes=seal_copy_plane_bytes;
@@ -111,7 +111,7 @@ void native_z_only_snapshot_order() {
              "depth-only writer retains the selected color");
         const auto later=hw::scene_seal_texture();
         need(later && later.color==image.color,"depth-only write must not detach published color");
-        hw::scene_prepare(nullptr);
+        hw::scene_prepare();
         const auto depth_encoder=at1HalBeginEncoding(g_device,nullptr);
         const auto color_copies=seal_copy_planes[0];
         count_seal_work=true;
@@ -196,7 +196,7 @@ void native_compose_without_snapshot_order() {
              "native ALWAYS triangles must retain the 3200x1800 attachment");
         const auto image=hw::scene_seal_texture();
         need(bool(image),"native ALWAYS triangles failed to seal");
-        hw::scene_prepare(nullptr);
+        hw::scene_prepare();
         const auto encoder=at1HalBeginEncoding(g_device,nullptr);
         const auto before_passes=render_passes;
         const auto before_copies=seal_copy_planes;

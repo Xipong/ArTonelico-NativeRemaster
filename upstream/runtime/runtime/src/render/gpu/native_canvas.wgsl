@@ -3,6 +3,7 @@ struct Params { v: array<vec4<u32>,16>, }
 @group(0) @binding(2) var<uniform> params: Params;
 @group(0) @binding(3) var<storage,read> data: array<u32>;
 @group(0) @binding(6) var<storage,read> cache: array<u32>;
+@group(1) @binding(2) var<storage,read> ink_atlas: array<u32>;
 const PSMCT24: u32=1u;
 fn prm(i:u32)->u32 {return params.v[i/4u][i%4u];}
 
@@ -47,7 +48,7 @@ fn native_ui_ink_at(sample: vec2<u32>) -> u32 {
         let p=vec2<i32>(sample)-bitcast<vec2<i32>>(vec2<u32>(data[q],data[q+1u]));
         let size=vec2<u32>(data[q+2u],data[q+3u]);
         if(any(p<vec2<i32>(0)) || any(p>=vec2<i32>(size))) {continue;}
-        let coverage=data[base+data[q+4u]+u32(p.y)*size.x+u32(p.x)];
+        let coverage=ink_atlas[data[q+4u]+u32(p.y)*size.x+u32(p.x)];
         let rgba=data[q+6u];
         let opacity=rgba>>24u;
         if(coverage==0u || opacity==0u) {continue;}

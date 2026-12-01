@@ -187,21 +187,20 @@ jobs:
           python tests/run_native_hud_window_wgpu.py --work-dir "$RUNNER_TEMP/hal-hud"
       - name: Verify retained color, motion and Qmap with real GPU pixels
         run: |
-          python -m pytest -q tests/rendering/textures/test_scene_texture_seal.py tests/rendering/materials/test_engine_vertex_reuse.py tests/rendering/textures/test_resident_texture_alias.py \
+          python -m pytest -q tests/rendering/textures/test_scene_texture_seal.py tests/rendering/materials/test_engine_vertex_reuse.py \
             tests/rendering/materials/test_engine_scene_material_wgpu.py \
             tests/rendering/resources/test_native_resource_runtime.py \
             tests/rendering/presentation/test_native_rgb_surface_wgpu.py \
             tests/rendering/presentation/test_engine_scene_motion.py::test_engine_scene_motion_wgpu \
             --junitxml="$RUNNER_TEMP/native-gpu.xml"
           mkdir -p "$RUNNER_TEMP/at1-portrait-dialogue"
-          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-portrait-dialogue" python -B tests/rendering/presentation/run_native_motion_prefix_wgpu.py qhd-portrait-dialogue world-persistent-source world-native-images native-display-surfaces native-surface-feedback world-source-images native-source-sprites native-surface-capture native-surface-capture-2x world-depth-snapshot-reuse world-storage-frontier world-floor-clip split-z16s-seed recycled-motion-history recycled-color-scratch
+          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-portrait-dialogue" python -B tests/rendering/presentation/run_native_motion_prefix_wgpu.py qhd-portrait-dialogue world-persistent-source world-native-images native-display-surfaces native-surface-feedback world-source-images native-source-sprites native-surface-capture native-surface-capture-2x world-depth-snapshot-reuse world-storage-frontier world-floor-clip split-z16s-seed recycled-motion-history recycled-color-scratch resident-materials
           mkdir -p "$RUNNER_TEMP/at1-qmap"
           AGENT_OBJ_DIR="$RUNNER_TEMP/at1-qmap" python -B tests/run_qmap_apron_wgpu.py
           mkdir -p "$RUNNER_TEMP/at1-hd-alias"
           AGENT_OUT_DIR="$RUNNER_TEMP/at1-hd-alias" python -m pytest -q \
             tests/test_native_hd.py \
             tests/rendering/textures/test_native_hd_snapshot.py \
-            tests/rendering/textures/test_resident_texture_alias.py \
             --junitxml="$RUNNER_TEMP/native-hd-alias.xml"
           python tests/run_native_blit_linux.py --out "$RUNNER_TEMP/native-blit"
       - name: Generate authenticated source for effect pixel comparisons

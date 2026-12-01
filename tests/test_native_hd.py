@@ -54,7 +54,7 @@ class NativeHD(unittest.TestCase):
         # Literal mechanical lowering of this bounded snippet, not a WGSL parser
         # or proof of backend acceptance. No hand-copied BC decoder under test.
         text = re.sub(r'//[^\n]*', '', (G/'hwdraw.wgsl').read_text())
-        names = ('unpack', 'pc_hd_wrap', 'pc_image_word', 'pc_image_length', 'pc_hd_rgb565', 'pc_hd_decode', 'pc_hd_tap',
+        names = ('unpack', 'pc_hd_wrap', 'pc_hd_rgb565', 'pc_hd_decode', 'pc_hd_tap',
                  'pc_hd_texture', 'pc_hd_linear', 'pc_round_sample', 'pc_hd_sample')
         # Top-level closing braces own their own line in the shipped shader.
         def definition(start):

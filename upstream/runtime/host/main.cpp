@@ -559,7 +559,7 @@ static void log_machine() {
     std::fprintf(stderr, "[cpu] %s: %s\n", name.c_str(), detail);
 }
 
-// The window run's threads without a window (PS2_THREADS=1): this thread draws, one consumes graphics ingress, one is the emulation.
+// The window run's threads without a window (PS2_THREADS=1): this thread draws, and a worker runs emulation.
 // The emulation waits for the drawing as in a window (post_present lets it run two pictures ahead), nothing is shown.
 // --frames-dir works too: the pictures are read back here, on the drawing side, at the same frames as in a run with one thread, under the
 // same names (a picture that cannot be shown, such as one while the display is off, is skipped).
@@ -569,14 +569,11 @@ static int run_threads_headless(const std::function<int()> &emulate) {
     const std::string pictures = ps2::g_options.frames_dir;
     ps2::g_options.frames_dir.clear();  // the emulation thread must not read the picture back itself
     ps2::start_render_thread();
-    if (!std::getenv("AT1_NO_INGRESS_THREAD")) {
-        ps2::start_ingress_thread();
-        std::thread(ps2::run_ingress_thread).detach();
-    }
     std::atomic<bool> done{false};
     int result = 0;
     ps2::host::BigStackThread emulation([&] {
         result = emulate();
+        ps2::publish_render_work();
         done.store(true);
         ps2::wake_render_thread();
     });
@@ -596,6 +593,9 @@ static int run_threads_headless(const std::function<int()> &emulate) {
     while (!done.load())
         if (ps2::render_pending(false, pictures.empty() ? none : save, nullptr, 8.0) == ps2::Rendered::idle) ps2::wait_render_work(4);
     emulation.join();
+    if (!pictures.empty())
+        while (ps2::render_pending(false, save, nullptr, 8.0) != ps2::Rendered::idle) {}
+    ps2::report_render_statistics();
     ps2::tail_trace::finish_events(stderr);
     std::fflush(nullptr);
     std::_Exit(result);
@@ -1193,7 +1193,7 @@ static int run_game(int argc, char **argv) {
         return run_window(emulate);
     }
 #endif
-    // PS2_THREADS=1: a headless run with the three threads of a window run (emulation, graphics ingress, drawing) so that replays and
+    // PS2_THREADS=1: a headless run with the two threads of a window run (emulation and drawing) so that replays and
     // tests can cover the path a player's window takes (docs/sh2.md).
     if (ps2::os::env("PS2_THREADS") == "1") {
         log_machine();

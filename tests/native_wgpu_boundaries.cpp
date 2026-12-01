@@ -18,10 +18,10 @@ namespace ps2 {Options g_options;}
 #include "at1_native_ui.hpp"
 namespace ps2::renderer::queue {
 void Ring::publish(){throw std::runtime_error("unexpected queue publish");}
-bool ingress_active(){return false;}
 Role& role(){throw std::runtime_error("unexpected queue role");}
 void post(Type,unsigned,unsigned,const void*,unsigned){throw std::runtime_error("unexpected queue post");}
-Ring& outbox(){throw std::runtime_error("unexpected queue outbox");}
+void post_boundary(Type,unsigned,unsigned,const void*,unsigned){throw std::runtime_error("unexpected queue boundary");}
+Ring& render(){throw std::runtime_error("unexpected render queue");}
 void wait(std::atomic<unsigned>&,unsigned){throw std::runtime_error("unexpected queue wait");}
 void notify(std::atomic<unsigned>&){throw std::runtime_error("unexpected queue notify");}
 }

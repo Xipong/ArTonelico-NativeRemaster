@@ -58,7 +58,6 @@ def presentation_scopes(source: str) -> str:
     // handover/completion remain below. No test treats submit as presentation.
     const auto motion_seal = std::exchange(motion::request,0);
     if (motion_seal) motion::recipe=fake::take_scene(motion_seal,motion::layout);
-    const std::uint64_t resident_skipped = 0; // no resident texture work encoded
 
     const EncodeFrontierTrace *trace = nullptr; // no encoder-frontier instrumentation in this stand-in
     const std::uint64_t trace_frame = 0;

@@ -53,8 +53,9 @@ VIF1 сохраняет EE controls, MMIO и interrupt stalls. Материал�
 `graphics_sync` хранит только наблюдаемые игрой control bits; маска пути не
 влияет на native renderer. Неожиданные DMA2, VIF DIRECT и graphics FIFO данные
 отклоняются до чтения payload. GIF parser, raw packet queue и исполнитель
-регистров отсутствуют. Graphics ingress сохраняет порядок native jobs и
-подтверждает fence после публикации всей предшествующей работы.
+регистров отсутствуют. EE публикует типизированные jobs в одной очереди,
+которую render owner читает в порядке записи. Команды Present, reset и state
+публикуют себя вместе с предшествующей работой.
 
 Все draw используют нативный WGPU renderer с явными владельцами color/depth
 attachments. Неизменяемые images и palettes имеют собственные lifetime и

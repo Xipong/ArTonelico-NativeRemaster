@@ -18,9 +18,9 @@ struct Footprint {
     unsigned mirror_axes{};
     unsigned scale{1};
 
-    void apply(std::uint32_t *setup,unsigned descriptor=0,unsigned drawable_width=0) const noexcept {
+    void apply(std::uint32_t *setup,unsigned drawable_width=0) const noexcept {
         if(chart==Chart::replacement_samples) {
-            setup[41]=4u;setup[42]=descriptor;setup[43]=bounds[0];setup[44]=bounds[1];
+            setup[41]=4u;setup[43]=bounds[0];setup[44]=bounds[1];
             return;
         }
         setup[41]=chart==Chart::linear_centers ? 32u : 4u;

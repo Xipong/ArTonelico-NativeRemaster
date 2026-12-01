@@ -35,7 +35,7 @@ void native_surface_feedback_pixels() {
             need(hw::scene_picture(request,true,true).width==width,"select physical feedback source");
         }
         const auto read=[&] {
-            hw::scene_prepare(nullptr);
+            hw::scene_prepare();
             std::vector<unsigned> result(std::size_t(width)*height);
             const auto buffer=gpu::make_buffer(result.size()*4,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
             const auto encoder=at1HalBeginEncoding(g_device,nullptr);
@@ -54,14 +54,14 @@ void native_surface_feedback_pixels() {
             at1HalBufferRelease(buffer);return result;
         };
         struct Sample {unsigned x,y,w,h,u,v;};
-        const auto copy=[&](unsigned source,std::span<const Sample> samples,bool frozen) {
+        const auto copy=[&](unsigned source,std::span<const Sample> samples) {
             chart();
             auto state=gpu::state(blocks[1],PSMCT24,logical_w,logical_h);
             state.prim=0x116;state.texa=0x8000000080ull;
             state.ctx[0].zbuf=(depth_block/32)|(std::uint64_t(PSMZ16S&15u)<<24)|(1ull<<32);
             state.ctx[0].scissor=(std::uint64_t(logical_w-1)<<16)|(std::uint64_t(logical_h-1)<<48);
             state.ctx[0].tex0=0x70ull|(1ull<<14)|(1ull<<20)|(10ull<<26)|(9ull<<30)|(1ull<<34);
-            std::array<unsigned,kSetupWords> setup{};gpu::make_setup(state,state.prim,setup.data());
+            SceneMaterial material{};gpu::make_setup(state,state.prim,material.raster.data());
             std::vector<std::array<unsigned,kPrimWords>> rectangles(samples.size());
             for(unsigned i=0;i<samples.size();++i) {
                 const auto &p=samples[i];auto &r=rectangles[i];
@@ -74,13 +74,12 @@ void native_surface_feedback_pixels() {
                 }
                 r[11]=255u<<8;r[13]=0x80808080u;r[20]=std::bit_cast<unsigned>(1.f);
             }
-            const std::array source_ids{resources->colors[source].value};
+            material.surface=resources->colors[source].value;
             SceneBatch draw{};
             draw.prims=rectangles.front().data();draw.prim_count=rectangles.size();
-            draw.setups=setup.data();draw.setup_count=1;draw.width=logical_w;draw.height=logical_h;draw.color_format=PSMCT24;
+            draw.materials={&material,1};draw.width=logical_w;draw.height=logical_h;draw.color_format=PSMCT24;
             draw.depth_format=PSMZ16S;draw.maxx=logical_w-1;draw.maxy=logical_h-1;
             draw.color_resource=resources->colors[1].value;draw.depth_resource=resources->depth.value;
-            draw.surface_sources=source_ids;draw.frozen_snapshot=frozen;
             hw::scene_batch(draw,false);
         };
         const auto check=[&](std::span<const unsigned> wanted,const char *reason) {
@@ -94,7 +93,7 @@ void native_surface_feedback_pixels() {
             }
         };
         const std::array patch{Sample{160,80,80,40,80,40}};
-        copy(0,patch,false);
+        copy(0,patch);
         auto wanted=pixels[1];
         // Both horizontal charts have integral physical endpoints here:
         // wide(x) = density * (1.05*x + 112); ordinary(x) = density*x.
@@ -103,15 +102,15 @@ void native_surface_feedback_pixels() {
         for(unsigned y=top;y<top+rows;++y)for(unsigned x=left;x<left+step;++x)
             wanted[y*width+x]=pixels[0][(y-40*density)*width+x-step];
         check(wanted,"native source sampling lost physical color detail");
-        const auto frozen=wanted;
+        const auto before_feedback=wanted;
         const std::array swap{Sample{160,80,80,40,240,80},Sample{240,80,80,40,160,80}};
-        copy(1,swap,true);
+        copy(1,swap);
         for(unsigned y=top;y<top+rows;++y)for(unsigned x=left;x<left+2*step;++x)
-            wanted[y*width+x]=frozen[y*width+(x<left+step ? x+step : x-step)];
-        check(wanted,"frozen feedback lost high-density batch-start samples");
+            wanted[y*width+x]=before_feedback[y*width+(x<left+step ? x+step : x)];
+        check(wanted,"ordered feedback lost high-density samples from its preceding draw");
         const std::array whole{Sample{0,0,logical_w,logical_h,0,0}};
-        copy(0,whole,false);
+        copy(0,whole);
         check(pixels[0],"whole native copy lost physical samples or widescreen side bands");
     }
-    std::puts("Native surface feedback: 1x/2x physical detail, wide side bands and frozen copies match every source sample without packed imports.");
+    std::puts("Native surface feedback: 1x/2x physical detail, wide side bands and ordered feedback match every source sample without packed imports.");
 }

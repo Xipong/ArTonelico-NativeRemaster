@@ -38,7 +38,6 @@ struct Probe {
     Owned<At1HalBindGroupLayout, at1HalBindGroupLayoutRelease> layout;
     std::array<std::array<Buffer, strips>, 2> source;
     std::array<Buffer, 2> levels;
-    Buffer arena;
     View dummy_color, dummy_depth;
 
     explicit Probe(std::string_view shader) {
@@ -89,8 +88,6 @@ struct Probe {
         layout.reset(at1HalRenderPipelineGetBindGroupLayout(pipeline.get(), 0));
         require(bool(layout), "scene bind group layout");
 
-        const U32 zero = 0;
-        arena = gpu.buffer(sizeof zero, At1HalBufferUsage_Storage, &zero);
         const auto color = gpu.texture({1,1,1}, At1HalTextureFormat_RGBA8Unorm, At1HalTextureUsage_TextureBinding);
         const auto depth = gpu.texture({1,1,1}, At1HalTextureFormat_R32Uint, At1HalTextureUsage_TextureBinding);
         dummy_color.reset(at1HalTextureCreateView(color.get(), nullptr));
@@ -141,19 +138,19 @@ struct Probe {
             const Vertex c{0.f,top+strip_height,0.f,128,128,128,128,8.f,v_end,1.f,0,0};
             const Vertex d{strip_width,top+strip_height,0.f,128,128,128,128,10248.f,v_end,1.f,0,0};
             vertices.insert(vertices.end(), {a,b,c,c,b,d});
-            std::array<At1HalBindGroupEntry,8> entries;
+            constexpr std::array<unsigned,7> bindings{0,2,3,4,6,7,8};
+            std::array<At1HalBindGroupEntry,bindings.size()> entries;
             for (unsigned i = 0; i < entries.size(); ++i) {
                 entries[i] = AT1_HAL_BIND_GROUP_ENTRY_INIT;
-                entries[i].binding = i < 5 ? i : i + 1;
+                entries[i].binding = bindings[i];
             }
             entries[0].buffer = setup_buffer.get();
-            entries[1].buffer = arena.get();
-            entries[2].buffer = viewport_buffer.get();
-            entries[3].buffer = source[padded][strip].get();
-            entries[4].buffer = levels[padded].get();
+            entries[1].buffer = viewport_buffer.get();
+            entries[2].buffer = source[padded][strip].get();
+            entries[3].buffer = levels[padded].get();
+            entries[4].textureView = dummy_color.get();
             entries[5].textureView = dummy_color.get();
-            entries[6].textureView = dummy_color.get();
-            entries[7].textureView = dummy_depth.get();
+            entries[6].textureView = dummy_depth.get();
             auto desc = AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
             desc.layout = layout.get();
             desc.entryCount = entries.size();

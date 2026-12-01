@@ -12,7 +12,7 @@
 
 namespace {
 constexpr unsigned side = 16, row = 256;
-constexpr std::array<unsigned, 5> words{120, 72, 4, 64, 4};
+constexpr std::array<unsigned, 5> words{120, 1, 4, 64, 4};
 constexpr std::array<unsigned, 8> slots{0, 1, 2, 3, 4, 6, 7, 8};
 void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
 void message(At1HalStringView s) { std::cerr.write(s.data, s.length) << '\n'; }

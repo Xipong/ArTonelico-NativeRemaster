@@ -28,11 +28,11 @@ void native_source_over_materials() {
             auto &c=st.ctx[0];st.texa=0x8000008080ull;
             c.frame=(10ull<<16)|(mode<0?1ull<<24:0ull);c.zbuf=0x10a000118ull;
             initialize_fixture_target(st);
-            std::array<unsigned,80> setup{};make_setup(st,6,setup.data());
+            std::array<hw::SceneMaterial,2> materials{};make_setup(st,6,materials[0].raster.data());
             c.tex0=0x20158705dd30afc0ull;c.tex1=0x60;c.alpha=0x8000000044ull;c.test=0x30000;
             if(scenario.clip)c.scissor=304ull|(330ull<<16)|(198ull<<32)|(240ull<<48);
-            make_setup(st,mode<0?0x176:0x136,setup.data()+40);
-            const std::array<owned_image::TextureLease,2> images{{{},bind_native_image(setup.data()+40,nullptr,{image_id,0,0},palette)}};
+            make_setup(st,mode<0?0x176:0x136,materials[1].raster.data());
+            materials[1].image=bind_native_image(materials[1].raster.data(),nullptr,{image_id,0,0},palette);
             std::array<unsigned,84> prim{};
             const auto sprite=[&](unsigned slot,unsigned si,const std::array<float,8> &value,unsigned rgba) {
                 auto *r=prim.data()+slot*28;r[0]=si;r[1]=1;r[11]=0xff00;r[13]=rgba;
@@ -47,9 +47,9 @@ void native_source_over_materials() {
                     float(p[4]),float(p[5]),float(p[6]),float(p[7])},(scenario.alpha<<24)|0x808080u);
             }
             hw::SceneBatch batch{};batch.prims=prim.data();batch.prim_count=mode<0?3:2;
-            batch.setups=setup.data();batch.setup_count=2;batch.width=640;batch.height=448;batch.color_format=setup[3];
-            batch.depth_format=setup[6];batch.maxx=639;batch.maxy=447;
-            batch.color_resource=fixture_color;batch.depth_resource=fixture_depth;batch.native_images=images;
+            batch.materials=materials;batch.width=640;batch.height=448;batch.color_format=materials[0].raster.words[3];
+            batch.depth_format=materials[0].raster.words[6];batch.maxx=639;batch.maxy=447;
+            batch.color_resource=fixture_color;batch.depth_resource=fixture_depth;
             hw::scene_batch(batch,false);
             need(hw::scene_picture({fixture_color,640,448,8000},true).width==scenario.w,"select source-over native color");
             const auto image=hw::scene_seal_texture();need(bool(image),"seal source-over color");seal_submit();
@@ -80,12 +80,13 @@ void native_destination_materials() {
         seal_reset();hw::scene_extent(w,h,logical_w,logical_h,wide);
         auto state=ps2::renderer::gpu::state(0,PSMCT32,logical_w,logical_h);
         state.ctx[0].frame=10ull<<16;initialize_fixture_target(state);
-        std::array<unsigned,200> setups{};make_setup(state,6,setups.data());
-        for(unsigned i=1;i<5;++i)std::copy_n(setups.data(),40,setups.data()+40*i);
-        auto *blend=setups.data()+40;blend[0]|=8;blend[7]=0x54u<<12;
-        auto *masked=setups.data()+80;masked[0]|=128|256;masked[4]=0x0f;
-        auto *date=setups.data()+120;date[0]|=128|256;
-        auto *wrap=setups.data()+160;wrap[0]=(wrap[0]|8)&~2048u;wrap[7]=0x68u<<12;wrap[9]=255;
+        std::array<hw::SceneMaterial,5> materials{};
+        make_setup(state,6,materials[0].raster.data());
+        for (auto &material : std::span(materials).subspan(1)) material.raster=materials[0].raster;
+        auto &blend=materials[1].raster.words;blend[0]|=8;blend[7]=0x54u<<12;
+        auto &masked=materials[2].raster.words;masked[0]|=128|256;masked[4]=0x0f;
+        auto &date=materials[3].raster.words;date[0]|=128|256;
+        auto &wrap=materials[4].raster.words;wrap[0]=(wrap[0]|8)&~2048u;wrap[7]=0x68u<<12;wrap[9]=255;
         std::array<unsigned,140> prim{};
         const auto sprite=[&](unsigned slot,float x,float y,float sw,float sh,unsigned rgba) {
             auto *r=prim.data()+slot*28;r[0]=slot;r[1]=1;r[11]=0xff00;r[13]=rgba;
@@ -100,7 +101,7 @@ void native_destination_materials() {
         sprite(2,270,190,110,80,0x2045a7dbu);sprite(3,270,190,110,80,0xff112233u);
         sprite(4,300,210,40,40,0x80808080u);
         hw::SceneBatch batch{};batch.prims=prim.data();batch.prim_count=5;
-        batch.setups=setups.data();batch.setup_count=5;batch.width=640;batch.height=448;batch.color_format=0;batch.depth_format=setups[6];batch.maxx=639;batch.maxy=447;
+        batch.materials=materials;batch.width=640;batch.height=448;batch.color_format=0;batch.depth_format=materials[0].raster.words[6];batch.maxx=639;batch.maxy=447;
         batch.color_resource=fixture_color;batch.depth_resource=fixture_depth;
         hw::scene_batch(batch,false);
         need(hw::scene_picture({fixture_color,logical_w,logical_h,8001},true).width==w,"select destination material color");

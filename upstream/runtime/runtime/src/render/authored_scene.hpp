@@ -27,7 +27,7 @@ inline transport::Publish offer(transport::Stamp stamp, ::at1::effect_author::Gr
     if (queue::role()!=queue::Role::Emulation || !queue::active()) return transport::Publish::bus_refused;
     return commands.try_publish(stamp,std::move(group),[=](transport::Ticket ticket) noexcept {
         const Command packet{ticket,requires_receipt};
-        return queue::outbox().try_post(queue::kAuthoredScene,0,0,&packet,sizeof packet);
+        return queue::render().try_post(queue::kAuthoredScene,0,0,&packet,sizeof packet);
     });
 }
 template<class Stage>
@@ -48,7 +48,7 @@ transport::Delivery receive(Command command, transport::Stamp stamp, Stage &&sta
 inline bool stage_for_cutover(transport::Stamp stamp, ::at1::effect_author::Group &&group) noexcept {
     cutover_receipt.store(static_cast<std::uint32_t>(Admission::pending),std::memory_order_relaxed);
     if (offer(stamp,std::move(group),true)!=transport::Publish::queued) return false;
-    queue::outbox().flush();
+    queue::render().flush();
     std::uint32_t value;
     while ((value=cutover_receipt.load(std::memory_order_acquire))==static_cast<std::uint32_t>(Admission::pending))
         queue::wait(cutover_receipt,value);

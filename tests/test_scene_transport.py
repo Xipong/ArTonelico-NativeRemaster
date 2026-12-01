@@ -1,4 +1,4 @@
-"""Owned native scene messages over the existing SPSC runtime rings (CPU only)."""
+"""Owned native scene messages over the SPSC render queue (CPU only)."""
 import os
 from pathlib import Path
 import subprocess
@@ -15,6 +15,23 @@ def test_scene_transport_cpu(tmp_path):
 
 def test_required_world_stream_credits_and_order(tmp_path):
     run_cpu(tmp_path, 'world_stream_cpu')
+
+
+def test_render_barriers_wait_for_the_owner(tmp_path):
+    owner = (RUNTIME / 'runtime/src/render/renderer.cpp').read_text()
+    counters = ('g_flush_done{', 'g_flush_error;', 'g_state_done{', 'g_state_error;')
+    completion = [line for line in owner.splitlines() if any(token in line for token in counters)
+                  and line.endswith(';') and 'std::' in line and '(' not in line]
+    functions = [scope(owner, signature) for signature in (
+        'static void wait_gpu_idle(', 'static void serve_flush(', 'void flush_and_wait(',
+        'void serve_state(const void *payload) {', 'void state(ps2::state::Stream &s) {')]
+    cases = owner[owner.index('case queue::kState:'):owner.index('case queue::kNativeDialogue:')]
+    source = (ROOT / 'tests/render_barriers_cpu.cpp').read_text()
+    source = source.replace('/* CONTROL_OWNER */', '\n'.join(completion + functions))
+    source = source.replace('/* CONTROL_DISPATCH */', cases)
+    unit = tmp_path / 'render_barriers.cpp'
+    unit.write_text(source)
+    run_cpu(tmp_path, 'render_barriers', unit)
 
 
 def run_cpu(tmp_path, fixture, source=None):

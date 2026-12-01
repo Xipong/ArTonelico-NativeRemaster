@@ -146,8 +146,9 @@ inline unsigned target_width(const Canvas &c) { return c.width; }
 // page keeps its own 432x268 layout; it does not bound other canvas producers.
 inline constexpr unsigned max_canvas_width = ui_coordinates::source::width;
 inline constexpr unsigned max_canvas_height = ui_coordinates::source::height;
+inline constexpr unsigned max_ink_layers = 540;
 inline bool valid_ink(const Canvas &c) {
-    if(c.ink || c.glyph_mode || !c.glyphs.empty() || !c.rgba.empty() || c.raster_scale!=4 || c.ink_layers.size()>540)
+    if(c.ink || c.glyph_mode || !c.glyphs.empty() || !c.rgba.empty() || c.raster_scale!=4 || c.ink_layers.size()>max_ink_layers)
         return false;
     for(const auto &layer:c.ink_layers) {
         const auto &ink=layer.ink;
@@ -200,17 +201,11 @@ inline std::uint32_t ink_pixel(const Canvas &c,unsigned x,unsigned y) {
     }
     return pixel;
 }
-// One stream in the existing native UI arena. Bucket lists bound sampling to
-// intersecting layers; payload offsets remain owned words, never host pointers.
-// Immutable ranges are recorded so the ordinary resident upload owner can
-// replace repeat host uploads with its ordered GPU copies.
+// Tile coverage and placement belong to a draw. Keep the unique mask owners
+// separately so only their offsets in the bound GPU atlas enter the stream.
 struct InkStream {
-    struct Payload {std::shared_ptr<const Ink> ink;std::uint32_t offset;};
-    // Only small draw descriptors are allocated here. Payloads copy straight
-    // into the ordinary capture arena, without a second dense staging image.
     std::vector<std::uint32_t> words;
-    std::vector<Payload> payloads;
-    std::uint32_t total_words{};
+    std::vector<std::shared_ptr<const Ink>> payloads;
 };
 inline bool make_ink_stream(const Canvas &c,InkStream &out) {
     if(c.ink_layers.empty() || !valid(c))return false;
@@ -239,17 +234,11 @@ inline bool make_ink_stream(const Canvas &c,InkStream &out) {
     for(unsigned i=0;i<c.ink_layers.size();++i)
         visit(c.ink_layers[i],[&](unsigned t){next.words[cursors[t]++]=i;});
     next.words.resize(size+c.ink_layers.size()*8);
-    next.total_words=unsigned(next.words.size());
     for(unsigned i=0;i<c.ink_layers.size();++i) {
         const auto &layer=c.ink_layers[i];
-        auto found=std::find_if(next.payloads.begin(),next.payloads.end(),[&](const auto &p){return p.ink==layer.ink;});
-        unsigned payload;
-        if(found!=next.payloads.end())payload=found->offset;
-        else {
-            payload=next.total_words;
-            next.payloads.push_back({layer.ink,payload});
-            next.total_words+=unsigned(layer.ink->samples.size());
-        }
+        const auto found=std::find(next.payloads.begin(),next.payloads.end(),layer.ink);
+        const auto payload=static_cast<unsigned>(found-next.payloads.begin());
+        if(found==next.payloads.end())next.payloads.push_back(layer.ink);
         auto *p=next.words.data()+size+i*8;
         p[0]=std::uint32_t((layer.x-c.x)*4);p[1]=std::uint32_t((layer.y-c.y)*4);
         p[2]=layer.ink->width*4;p[3]=layer.ink->height*4;p[4]=payload;

@@ -48,7 +48,7 @@ void native_display_resource_pixels() {
         return result;
     };
     const auto current=[&] {
-        hw::scene_prepare(nullptr);
+        hw::scene_prepare();
         need(SC.gen && SC.gen->w==int(width) && SC.gen->h==int(height),"display bank extent");
         return read(SC.gen->color,SC.gen->depth_owner->integer,SC.gen->depth);
     };
@@ -140,19 +140,19 @@ void native_display_resource_pixels() {
             PSMCT24,PSMZ16S,width,height};
     hw::scene_surface_bindings(bindings);
     const auto native_clear=[&](unsigned bank,unsigned rgba,unsigned z,bool initialize) {
-        std::array<unsigned,kSetupWords> setup{};
+        SceneMaterial material{};
         auto state=gpu::state(0,PSMCT24,width,height);
         state.ctx[0].zbuf=(depth_block/32)|(std::uint64_t(PSMZ16S&15u)<<24);
         state.ctx[0].test=0x30000;
         state.ctx[0].scissor=(std::uint64_t(width-1)<<16)|(std::uint64_t(height-1)<<48);
-        gpu::make_setup(state,state.prim,setup.data());
+        gpu::make_setup(state,state.prim,material.raster.data());
         std::array<unsigned,kPrimWords> rectangle{};
         rectangle[1]=1;rectangle[3]=(width-1)|((height-1)<<16);
         rectangle[6]=std::bit_cast<unsigned>(float(width));rectangle[7]=std::bit_cast<unsigned>(float(height));
         rectangle[11]=255u<<8;rectangle[13]=rgba;
         rectangle[20]=std::bit_cast<unsigned>(1.f);rectangle[24]=z;
         SceneBatch draw{};
-        draw.prims=rectangle.data();draw.prim_count=1;draw.setups=setup.data();draw.setup_count=1;
+        draw.prims=rectangle.data();draw.prim_count=1;draw.materials={&material,1};
         draw.width=width;draw.height=height;draw.color_format=PSMCT24;draw.depth_format=PSMZ16S;
         draw.zte=draw.zwrite=true;draw.maxx=width-1;draw.maxy=height-1;
         draw.color_resource=resources->colors[bank].value;draw.depth_resource=resources->depth.value;
@@ -181,9 +181,9 @@ void native_display_resource_pixels() {
          "native object reuse changed an immutable color lease");
 
     struct Sample {unsigned x,y,w,h,u,v;};
-    const auto copy=[&](unsigned destination,unsigned source,std::span<const Sample> samples,bool frozen) {
+    const auto copy=[&](unsigned destination,unsigned source,std::span<const Sample> samples) {
         hw::scene_extent(width,height,width,height);
-        std::array<unsigned,kSetupWords> setup{};
+        SceneMaterial material{};
         auto state=gpu::state(0,PSMCT24,width,height);
         state.prim=0x116;state.texa=0x8000000080ull;
         state.ctx[0].frame=10ull<<16 | std::uint64_t(PSMCT24)<<24;
@@ -192,7 +192,7 @@ void native_display_resource_pixels() {
         // The source is selected exclusively by its object. These unused
         // legacy fields name neither native color's historical placement.
         state.ctx[0].tex0=0x70ull|(1ull<<14)|(1ull<<20)|(10ull<<26)|(9ull<<30)|(1ull<<34);
-        gpu::make_setup(state,state.prim,setup.data());
+        gpu::make_setup(state,state.prim,material.raster.data());
         std::vector<std::array<unsigned,kPrimWords>> rectangles(samples.size());
         for(unsigned i=0;i<samples.size();++i) {
             const auto &p=samples[i];auto &r=rectangles[i];
@@ -205,17 +205,16 @@ void native_display_resource_pixels() {
             }
             r[11]=255u<<8;r[13]=0x80808080u;r[20]=std::bit_cast<unsigned>(1.f);
         }
-        const std::array source_ids{resources->colors[source].value};
+        material.surface=resources->colors[source].value;
         SceneBatch draw{};
         draw.prims=rectangles.front().data();draw.prim_count=rectangles.size();
-        draw.setups=setup.data();draw.setup_count=1;draw.width=width;draw.height=height;draw.color_format=PSMCT24;
+        draw.materials={&material,1};draw.width=width;draw.height=height;draw.color_format=PSMCT24;
         draw.depth_format=PSMZ16S;draw.maxx=width-1;draw.maxy=height-1;
         draw.color_resource=resources->colors[destination].value;draw.depth_resource=resources->depth.value;
-        draw.surface_sources=source_ids;draw.frozen_snapshot=frozen;
         hw::scene_batch(draw,false);
     };
     const std::array patch{Sample{16,16,64,64,0,0}};
-    copy(1,0,patch,false);
+    copy(1,0,patch);
     auto sampled=current();
     Pixels wanted_color(plane,0x29a4d3u);
     for(unsigned y=16;y<80;++y)for(unsigned x=16;x<80;++x)wanted_color[y*width+x]=0x6b2517u;
@@ -224,20 +223,21 @@ void native_display_resource_pixels() {
     const auto before_feedback=hw::scene_read_color(resources->colors[1].value);
     need(bool(before_feedback),"retain source before native self-feedback");
     const auto held_feedback=wanted_color;
+    // The second draw reads the first draw result within this same batch.
     const std::array swap{Sample{16,16,64,64,80,16},Sample{80,16,64,64,16,16}};
-    copy(1,1,swap,true);sampled=current();
+    copy(1,1,swap);sampled=current();
     for(unsigned y=16;y<80;++y)for(unsigned x=16;x<144;++x)
-        wanted_color[y*width+x]=x<80 ? 0x29a4d3u : 0x6b2517u;
+        wanted_color[y*width+x]=0x29a4d3u;
     if(!std::equal(wanted_color.begin(),wanted_color.end(),sampled.begin())) {
         const auto mismatch=std::mismatch(wanted_color.begin(),wanted_color.end(),sampled.begin());
         std::cerr<<"surface feedback sample "<<(mismatch.first-wanted_color.begin())<<" expected "
             <<std::hex<<*mismatch.first<<" got "<<*mismatch.second<<std::dec<<'\n';
     }
     need(std::equal(wanted_color.begin(),wanted_color.end(),sampled.begin()),
-         "frozen native feedback did not read the batch-start surface version");
+         "native feedback did not read the latest ordered surface version");
     need(read(before_feedback.color)==held_feedback,"feedback changed a retained native source image");
     const std::array whole{Sample{0,0,width,height,0,0}};
-    copy(1,0,whole,false);sampled=current();
+    copy(1,0,whole);sampled=current();
     need(std::ranges::all_of(std::span(sampled).first(plane),[](unsigned pixel){return pixel==0x6b2517u;}),
          "whole native surface copy used obsolete address placement");
     for(unsigned lane=1;lane<3;++lane) {

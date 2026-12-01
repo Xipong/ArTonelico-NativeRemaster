@@ -78,10 +78,10 @@ void queue_vertices(const State &s,std::span<const Vertex> vertices,unsigned at,
     initialize_fixture_target(s);
     ++g_setup_generation;draw(s,vertices.data(),int(vertices.size()));
     auto &b=g_batch;
-    need(b.prims.size()==kPrimWords && b.setups.size()==kSetupWords,"expected one native sprite setup");
-    if(image || surface) {b.images.resize(1);b.images[0].texture=std::move(image);b.images[0].surface=surface;}
+    need(b.prims.size()==kPrimWords && b.materials.size()==1,"expected one native sprite setup");
+    if (image || surface) { b.materials.front().image=std::move(image); b.materials.front().surface=surface; }
     auto batch=scene_input(b,b.prims.data(),1);
-    hw::scene_position(at);record_scene_input(b,batch,~0u);reset_batch();
+    hw::scene_position(at);record_scene_input(b,batch);reset_batch();
 }
 void queue_state(const State &s,const Sprite &vertices,unsigned at,
                  owned_image::TextureLease image={},std::uint64_t surface=0) {
@@ -123,7 +123,7 @@ int cold_states() {
     need(pic.width==pw && pic.height==ph,"cold-state scene selection");
     const auto output=make_buffer(pitch*ph,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
     const auto sealed=hw::scene_seal_texture();need(bool(sealed),"seal native color texture");
-    hw::scene_prepare(nullptr);
+    hw::scene_prepare();
     const auto enc=at1HalBeginEncoding(g_device,nullptr);
     hw::scene_encode(enc,0,nullptr,nullptr);
     hw::scene_submitted();
@@ -179,7 +179,7 @@ int authored_batch() {
     const auto output=make_buffer(pitch*ph,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
     hw::scene_position(4);
     const auto sealed=hw::scene_seal_texture();need(bool(sealed),"seal native color texture");
-    hw::scene_prepare(nullptr);
+    hw::scene_prepare();
     const auto encoder=at1HalBeginEncoding(g_device,nullptr);
 
     hw::scene_encode(encoder,0,nullptr,nullptr);
@@ -273,7 +273,7 @@ int authored_capacity(unsigned limit) {
     const auto output=make_buffer(pitch*ph,At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst);
     hw::scene_position(4);
     const auto sealed=hw::scene_seal_texture();need(bool(sealed),"seal native color texture");
-    hw::scene_prepare(nullptr);
+    hw::scene_prepare();
     const auto encoder=at1HalBeginEncoding(g_device,nullptr);
     hw::scene_encode(encoder,0,nullptr,nullptr);
 

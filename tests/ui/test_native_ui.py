@@ -61,9 +61,6 @@ def test_native_ui_owned_dense_submission():
         types += source[source.index('constexpr std::uint32_t kParamStride ='):source.index('\n', source.index('constexpr std::uint32_t kParamStride ='))] + '\n'
         types += scope(source, 'struct Command {') + ';\n'
         types += scope(source, 'struct Arena {') + ' g_arena;\n'
-        types += scope(source, 'struct ResidentTransfer {') + ';\n'
-        types += scope(source, 'struct ResidentTextures {') + ' g_texture_resident;\n'
-        types += next(line for line in source.splitlines() if line.startswith('std::uint64_t g_serial =')) + '\n'
         types += 'std::vector<Command> g_commands;\nstd::vector<std::array<std::uint32_t, kParamStride / 4>> g_param_records;\n'
         functions = '\n'.join(scope(source, signature) for signature in [
             'std::uint32_t push_params(', 'void dispatch_linear(',

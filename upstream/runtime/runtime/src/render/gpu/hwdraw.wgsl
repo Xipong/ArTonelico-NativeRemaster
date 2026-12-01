@@ -31,7 +31,7 @@ struct VOut {
 }
 
 @group(0) @binding(0) var<storage, read> setups: array<u32>;
-@group(0) @binding(1) var<storage, read> scene_arena: array<u32>;
+@group(0) @binding(1) var<storage, read> world_geometry: array<u32>;
 @group(0) @binding(2) var<uniform> view: vec4<f32>;  // logical width/height and physical height
 // Resident geometry uses the same material ABI. A visual tick changes this
 // compact instance state; no vertex stream is reconstructed or uploaded.
@@ -80,7 +80,7 @@ struct ModelParameters {
 
 override ALPHA_ONLY: bool = false;  // the draw that writes only the alpha channel (raw alpha), for shapes that blend with their alpha as the factor
 override PABE_PASS: u32 = 0u; // 0 unchanged, 1 alpha bit7 set, 2 clear
-override PC_SCENE_RGBA8: bool = false; // on this pipeline binding 1 is the current submit arena
+override PC_SCENE_RGBA8: bool = false; // binding 3 holds the selected immutable replacement
 override BMODE: u32 = 0u;  // 0 fixed function, 1 rounding offset, 2/3 products, 4 source-over, 5 native integer composition
 override BFAC: u32 = 0u;  // the chip's factor C: 0 the shape's alpha, 1 FIX (setup word 9); both count 0x80 as 1.0 and may be larger
 override BINV: bool = false;  // BMODE 1: the card's factor for the colour is one minus the blend factor
@@ -134,7 +134,7 @@ fn vs(v: VIn) -> VOut { return vertex(v, v.z); }
 fn vs_depth(v: VIn) -> VOut { return vertex(v, 0.5); }
 
 fn world_local_vec4(i: u32) -> vec4f {
-    return bitcast<vec4f>(vec4u(scene_arena[i],scene_arena[i+1u],scene_arena[i+2u],scene_arena[i+3u]));
+    return bitcast<vec4f>(vec4u(world_geometry[i],world_geometry[i+1u],world_geometry[i+2u],world_geometry[i+3u]));
 }
 
 struct ModelVertex {
@@ -347,7 +347,7 @@ fn world_model_vertex(index: u32) -> ModelResult {
         model.eye=vec4f(offset,model.eye.zw);
     }
     if(model.info.x==5u && (u32(world_view.xy_kind.z)&2u)!=0u) {
-        let residual=bitcast<f32>(scene_arena[count*18u+index]);
+        let residual=bitcast<f32>(world_geometry[count*18u+index]);
         let prefix=world_local_vec4(count*19u+index*4u);
         for(var column=0u;column<3u;column++) {
             var prior=model.normal[column]*residual;
@@ -402,8 +402,8 @@ fn world_vertex(index: u32) -> WorldVertexResult {
     } else {
         let count=world_source_count();
         result.clip=world_clip(world_local_vec4(index*4u));
-        result.color=unpack(scene_arena[count*16u+index]);
-        result.fog=bitcast<f32>(scene_arena[count*17u+index]);
+        result.color=unpack(world_geometry[count*16u+index]);
+        result.fog=bitcast<f32>(world_geometry[count*17u+index]);
         let source=world_local_vec4(count*12u+index*4u);
         let uv=source.xy*world_view.uv_transform.xy+world_view.uv_transform.zw;
         result.stq=vec3f(uv*16.0,1.0);
@@ -439,14 +439,14 @@ fn world_model_inside(clip: vec4f) -> bool {
 fn world_model_visible(primitive: u32) -> bool {
     let program=world_model.info.x;
     if(program==0u || program==5u) {return true;}
-    let flags=scene_arena[primitive+5u];let kind=flags&7u;
-    var a=scene_arena[primitive];var b=scene_arena[primitive+1u];
-    let c=scene_arena[primitive+2u];
+    let flags=world_geometry[primitive+5u];let kind=flags&7u;
+    var a=world_geometry[primitive];var b=world_geometry[primitive+1u];
+    let c=world_geometry[primitive+2u];
     if(program==4u) {
         // This source program keeps its three-vertex clip history even
         // across descriptor boundaries and for points, lines and sprites.
-        a=scene_arena[primitive+4u];b=scene_arena[primitive+3u];
-    } else if(kind==6u) {a=0u;b=scene_arena[primitive];}
+        a=world_geometry[primitive+4u];b=world_geometry[primitive+3u];
+    } else if(kind==6u) {a=0u;b=world_geometry[primitive];}
     let first=world_clip_index(a);let second=world_clip_index(b);let third=world_clip_index(c);
     if(!world_model_inside(first) || !world_model_inside(second) || !world_model_inside(third)) {return false;}
     if(kind>=3u && (program==1u || program==2u || program==3u || program==6u || program==9u)) {
@@ -502,8 +502,8 @@ struct WorldIndex { @location(0) source: u32, }
 
 fn world_discrete_vertex(corner_index: u32,vertex_index: u32) -> VOut {
     let primitive=world_view.metadata_words+(vertex_index/6u)*6u;
-    var a=world_vertex(scene_arena[primitive]);
-    let b=world_vertex(scene_arena[primitive+1u]);
+    var a=world_vertex(world_geometry[primitive]);
+    let b=world_vertex(world_geometry[primitive+1u]);
     if((setups[0]&1u)==0u) {a.color=b.color;}
     var start=world_logical_xy(a.clip);
     var end=world_logical_xy(b.clip);
@@ -600,9 +600,9 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32) -> VOut {
     if(world_view.xy_kind.w>=2.0) {return world_discrete_vertex(v.source,vertex_index);}
     let rectangle=world_view.xy_kind.w==1.0;
     let primitive=world_view.metadata_words+(vertex_index/select(3u,6u,rectangle))*6u;
-    let first_index=scene_arena[primitive];
-    let second_index=scene_arena[primitive+1u];
-    let third_index=scene_arena[primitive+2u];
+    let first_index=world_geometry[primitive];
+    let second_index=world_geometry[primitive+1u];
+    let third_index=world_geometry[primitive+2u];
     var source=world_vertex(select(v.source,second_index,rectangle));
     var first=source.clip;var second=source.clip;var third=source.clip;
     if(!world_is_particle()) {
@@ -820,7 +820,6 @@ fn pc_hd_wrap(p: i32, scale: i32, size: i32, m: u32, mn: u32, mx: u32) -> i32 {
 }
 
 struct SceneTexture {
-    at: u32,
     format: u32,
     size: vec2<u32>,
     source: vec2<i32>,
@@ -829,16 +828,6 @@ struct SceneTexture {
     mode: vec2<u32>,
     mn: vec2<u32>,
     mx: vec2<u32>,
-    resident: bool,
-}
-
-fn pc_image_word(resident: bool,at: u32) -> u32 {
-    if(resident) {return texture_pixels[at];}
-    return scene_arena[at];
-}
-fn pc_image_length(resident: bool) -> u32 {
-    if(resident) {return arrayLength(&texture_pixels);}
-    return arrayLength(&scene_arena);
 }
 
 fn pc_hd_rgb565(v: u32) -> vec3<u32> {
@@ -847,21 +836,21 @@ fn pc_hd_rgb565(v: u32) -> vec3<u32> {
     let b = v & 31u;
     return vec3<u32>((r << 3u) | (r >> 2u), (g << 2u) | (g >> 4u), (b << 3u) | (b >> 2u));
 }
-fn pc_hd_decode(base: u32, width: u32, fmt: u32, x: u32, y: u32,resident: bool) -> u32 {
+fn pc_hd_decode(width: u32, fmt: u32, x: u32, y: u32) -> u32 {
     if (fmt == 4u || fmt == 5u) {
-        let pixel=pc_image_word(resident,base+y*width+x);
+        let pixel=texture_pixels[y*width+x];
         if(fmt==5u) { return (pixel&0xff00ff00u)|((pixel&255u)<<16u)|((pixel>>16u)&255u); }
         return pixel;
     }
     if (fmt < 1u || fmt > 3u) { return 0u; }
     let words = select(4u, 2u, fmt == 1u);
-    let at = base + ((y / 4u) * ((width + 3u) / 4u) + x / 4u) * words;
-    if (at > pc_image_length(resident) || words > pc_image_length(resident) - at) { return 0u; }
+    let at = ((y / 4u) * ((width + 3u) / 4u) + x / 4u) * words;
+    if (at > arrayLength(&texture_pixels) || words > arrayLength(&texture_pixels) - at) { return 0u; }
     let c = at + select(2u, 0u, fmt == 1u);
-    let a = pc_image_word(resident,c) & 65535u;
-    let b = pc_image_word(resident,c) >> 16u;
+    let a = texture_pixels[c] & 65535u;
+    let b = texture_pixels[c] >> 16u;
     let p = (y & 3u) * 4u + (x & 3u);
-    let n = (pc_image_word(resident,c + 1u) >> (p * 2u)) & 3u;
+    let n = (texture_pixels[c + 1u] >> (p * 2u)) & 3u;
     let ca = pc_hd_rgb565(a);
     let cb = pc_hd_rgb565(b);
     var rgb = ca;
@@ -875,17 +864,17 @@ fn pc_hd_decode(base: u32, width: u32, fmt: u32, x: u32, y: u32,resident: bool) 
             rgb = (ca * select(1u, 2u, n == 2u) + cb * select(2u, 1u, n == 2u)) / 3u;
         }
     }
-    if (fmt == 2u) { alpha = ((pc_image_word(resident,at + p / 8u) >> ((p % 8u) * 4u)) & 15u) * 17u; }
+    if (fmt == 2u) { alpha = ((texture_pixels[at + p / 8u] >> ((p % 8u) * 4u)) & 15u) * 17u; }
     if (fmt == 3u) {
-        let a0 = pc_image_word(resident,at) & 255u;
-        let a1 = (pc_image_word(resident,at) >> 8u) & 255u;
+        let a0 = texture_pixels[at] & 255u;
+        let a1 = (texture_pixels[at] >> 8u) & 255u;
         let bit = p * 3u;
         // Alpha indices start at bit 16; support the tap crossing the 32-bit boundary.
         var ai = 0u;
         if (bit < 16u) {
-            ai = pc_image_word(resident,at) >> (16u + bit);
-            if (bit > 13u) { ai = ai | (pc_image_word(resident,at + 1u) << (16u - bit)); }
-        } else { ai = pc_image_word(resident,at + 1u) >> (bit - 16u); }
+            ai = texture_pixels[at] >> (16u + bit);
+            if (bit > 13u) { ai = ai | (texture_pixels[at + 1u] << (16u - bit)); }
+        } else { ai = texture_pixels[at + 1u] >> (bit - 16u); }
         ai = ai & 7u;
         alpha = a0;
         if (ai == 1u) { alpha = a1; }
@@ -904,22 +893,21 @@ fn pc_hd_tap(t: SceneTexture, p: vec2<i32>) -> vec4<f32> {
     let x = pc_hd_wrap(p.x + offset.x, t.scale.x, t.source.x, t.mode.x, t.mn.x, t.mx.x) - offset.x;
     let y = pc_hd_wrap(p.y + offset.y, t.scale.y, t.source.y, t.mode.y, t.mn.y, t.mx.y) - offset.y;
     let xy = vec2<u32>(clamp(vec2<i32>(x,y), vec2<i32>(0), vec2<i32>(t.size) - 1));
-    return unpack(pc_hd_decode(t.at,t.size.x,t.format,xy.x,xy.y,t.resident));
+    return unpack(pc_hd_decode(t.size.x,t.format,xy.x,xy.y));
 }
 
 fn pc_hd_texture(b: u32) -> SceneTexture {
-    let h = setups[b + 42u];
-    let resident=(setups[b+41u]&524288u)!=0u;
-    let size = vec2<u32>(pc_image_word(resident,h + 1u), pc_image_word(resident,h + 2u));
-    let origin = vec2<i32>(i32(pc_image_word(resident,h + 3u)), i32(pc_image_word(resident,h + 4u)));
-    let base = vec2<u32>(pc_image_word(resident,h + 5u), pc_image_word(resident,h + 6u));
+    let h = b + 53u;
+    let size = vec2<u32>(setups[h], setups[h + 1u]);
+    let origin = vec2<i32>(i32(setups[h + 2u]), i32(setups[h + 3u]));
+    let base = vec2<u32>(setups[h + 4u], setups[h + 5u]);
     let scale = vec2<i32>(size / base);
     let exp = vec2<u32>(setups[b + 15u] & 255u, setups[b + 15u] >> 8u);
     let modes = setups[b + 7u];
     let mode = vec2<u32>((modes >> 24u) & 3u, (modes >> 26u) & 3u);
     let bounds = vec2<u32>(setups[b + 18u], setups[b + 19u]);
-    return SceneTexture(pc_image_word(resident,h), pc_image_word(resident,h + 7u) & ~256u, size, vec2<i32>(vec2<u32>(1u) << exp), origin, scale,
-                        mode, bounds & vec2<u32>(65535u), bounds >> vec2<u32>(16u),resident);
+    return SceneTexture(setups[h + 6u] & ~256u, size, vec2<i32>(vec2<u32>(1u) << exp), origin, scale,
+                        mode, bounds & vec2<u32>(65535u), bounds >> vec2<u32>(16u));
 }
 
 fn pc_hd_linear(t: SceneTexture, p: vec2<f32>) -> vec4<f32> {
@@ -981,7 +969,7 @@ fn pc_material_offset(f: Footprint, i: u32) -> vec2<f32> {
 fn pc_hd_sample(b: u32, uv: vec2<f32>, linear: bool,world_bounds: vec4f) -> vec4<f32> {
     let t = pc_hd_texture(b);
     let p = (uv - vec2<f32>(t.origin)) * vec2<f32>(t.scale);
-    if (!linear || (pc_image_word(t.resident,setups[b+42u]+7u) & 256u) != 0u) {
+    if (!linear || (setups[b+59u] & 256u) != 0u) {
         var tap = vec2<i32>(floor(p));
         if ((setups[b + 41u] & 4u) != 0u) {
             // Keep subtexel detail inside the guest footprint, then apply
@@ -1110,23 +1098,6 @@ fn pc_native_effect_sample(t: Tex, uv: vec2<f32>, logical: vec2<i32>, mode: vec2
     let top = c00+(c10-c00)*f.x;
     let bottom = c01+(c11-c01)*f.x;
     return pc_round_sample(top+(bottom-top)*f.y);
-}
-
-fn pc_owned_tap(tex: Tex, at: u32, size: vec2<u32>, xy: vec2<i32>) -> vec4<f32> {
-    let p = vec2<u32>(clamp(xy, vec2<i32>(0), vec2<i32>(size)-1));
-    return unpack(convert(tex, scene_arena[at + p.y*size.x + p.x]));
-}
-
-fn pc_owned_sample(tex: Tex, at: u32, size: vec2<u32>, uv: vec2<f32>, linear: bool) -> vec4<f32> {
-    if (!linear) { return pc_owned_tap(tex, at, size, vec2<i32>(floor(uv))); }
-    let center = uv - vec2<f32>(0.5);
-    let p = vec2<i32>(floor(center));
-    let f = center - vec2<f32>(p);
-    let a = pc_owned_tap(tex, at, size, p);
-    let c = pc_owned_tap(tex, at, size, p + vec2<i32>(0,1));
-    let top = a + (pc_owned_tap(tex, at, size, p + vec2<i32>(1,0)) - a)*f.x;
-    let bottom = c + (pc_owned_tap(tex, at, size, p + vec2<i32>(1,1)) - c)*f.x;
-    return pc_round_sample(top + (bottom-top)*f.y);
 }
 
 // The integer origin is transported separately from interpolated deltas. No
@@ -1299,7 +1270,7 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
         }
         let linear = (flags & F_BILINEAR) != 0u;
         let direct_color = tex.tpsm == 0u || tex.tpsm == 1u || tex.tpsm == 2u || tex.tpsm == 0x0Au;
-        let material = (in.si & MATERIAL_AF) != 0u && (source & ~(1048576u|524288u)) == 0u && linear &&
+        let material = (in.si & MATERIAL_AF) != 0u && (source & ~1048576u) == 0u && linear &&
                        (flags & F_ZTE) != 0u && ((modes >> 8u) & 2u) != 0u && (PC_SCENE_RGBA8 || direct_color);
         var dx = vec2<f32>(0.0);
         var dy = vec2<f32>(0.0);
@@ -1367,17 +1338,7 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
                 t = pc_round_sample(native_decoded_linear(0u,uv,size,mode,mn,mx));
             }
         } else if (PC_SCENE_RGBA8) {
-            let image = setups[b + 42u];
-            let resident=(source&524288u)!=0u;
-            let format=pc_image_word(resident,image+7u);
-            if (format == 0x204u || format == 0x404u) {
-                let size=vec2<u32>(scene_arena[image+1u],scene_arena[image+2u]);
-                // The film source's authored bias is half a destination
-                // pixel (UV .5 for 1x, .25 for 2x). Hardware already
-                // samples at pixel centres. Title UVs have their own phase.
-                let bias=select(vec2<f32>(0.0),vec2<f32>(size)/vec2<f32>(1280.0,896.0),format==0x404u);
-                t = pc_owned_sample(tex,scene_arena[image],size,vec2<f32>(u,vv)-bias,linear);
-            } else if (material && (pc_image_word(resident,image+7u) & 256u) == 0u) {
+            if (material && (setups[b+59u] & 256u) == 0u) {
                 t = pc_hd_material(b, vec2<f32>(u,vv), dx, dy);
             } else {
                 t = pc_hd_sample(b,vec2<f32>(u,vv),linear,in.world_uv_bounds);

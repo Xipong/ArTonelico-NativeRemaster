@@ -85,7 +85,7 @@ and a warm revisit separately, checking that stock artwork shows while a
 replacement is pending. Do not attribute a different path or a different
 scene to frame pacing.
 
-### EE/ingress/render handoff and snapshot attribution
+### EE-to-render handoff and snapshot attribution
 
 Use a separate bounded diagnostic run with `AT1_RENDER_TAIL_TRACE=8000:8120`
 in the player's process environment (choose markers on the matched route).
@@ -94,13 +94,12 @@ submit path, or VU0 verification, which runs the reference interpreter too.
 Use the existing tail trace for the render message, worker drain,
 indexed-fence wait, encode, submit, acquire and present.
 
-- `ee-ingress-fence`: EE tick; `a` is the fence sequence observed before posting.
-  This span includes enqueue and waiting for the ingress worker to **publish** earlier
-  output, not GPU completion.
-- `ingress-message`: next expected present marker, not a presented ID; `a` is queue
-  message type, `b` is payload bytes. VIF1 intake, writes and PATH3-idle entries
-  are recorded only at 100 μs or more; fence entries are always recorded in
-  range. PATH3 idle releases prior held material/texture traffic in order.
+- `ee-present-enqueue` covers publishing the present marker with its preceding jobs.
+- `ee-render-flush` covers publishing the flush marker and waiting for the
+  render owner to finish preceding work on the GPU. Field `a` is the observed
+  flush completion counter.
+- `producer-backpressure` with route `ee-to-render` records stalled pushes to
+  the native render ring. Its interval describes the wait for queue space.
 - `scene-source-copy`, `scene-destination-copy`, `scene-exact-z-copy`:
   recorded scene-encoder copy counts in `a` and logical bytes in `b`. Sum
   across encoder calls for the same render marker. The shared interval is
