@@ -10,20 +10,23 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
+import sys
 import unittest
+from retail_test_inputs import private_path
 
 PROJECT = Path(__file__).resolve().parents[1]
-WORKSPACE = Path('/home/xipong/agent-work-main')
-PRIVATE = WORKSPACE / 'builds/ArTonelicoNative/private'
-ELF = PRIVATE / 'retail-files/SLPS_256.04'
+ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
 UI = PROJECT / 'localization/ru-opening/basic-ui.at1ui'
-STORY = PRIVATE / 'localization/ru-opening/native-v3/opening.at1ru'
+STORY = PROJECT / 'localization/ru-opening/opening.at1ru'
 FONT = PROJECT / 'assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf'
-CXX = WORKSPACE / 'toolchains/clang-18.1.3/bin/clang++'
-WCXX = Path(os.environ.get('WINDOWS_CXX', str(WORKSPACE / 'toolchains/llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe')))
-INCLUDES = PRIVATE / 'runtime-port/runtime/include'
+CXX = os.environ.get('CXX') or shutil.which('c++')
+INCLUDES = PROJECT / 'upstream/runtime/runtime/include'
+sys.path.insert(0, str(PROJECT/'tools'))
+from windows_toolchain import DEFAULT_CXX
+WCXX = Path(os.environ.get('WINDOWS_CXX') or DEFAULT_CXX)
 
 
 def digest(path):
@@ -45,6 +48,10 @@ def winpath(path):
 class ExternalDialogueTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        if ELF is None or not ELF.is_file():
+            raise unittest.SkipTest('retail AT1_ELF or AT1_PRIVATE_ROOT required')
+        if not CXX:
+            raise unittest.SkipTest('existing C++20 compiler or CXX required')
         if 'AGENT_OUT_DIR' not in os.environ:
             raise RuntimeError('run through agent-storage')
         cls.out = Path(os.environ['AGENT_OUT_DIR']) / 'external-dialogue'
