@@ -1281,7 +1281,7 @@ submit: {
         if(std::int16_t(ld16(record+handle_at))<0 || !field_camera::span(texture,320))
             throw std::runtime_error("Invalid environment texture descriptor");
         draw.tex0=ld64(texture+32);
-        draw.image_source={texture,0,0};
+        draw.image_source=at1_texture_manager::image_source(static_cast<unsigned>(texture));
         draw.palette_source=at1_texture_manager::palette_source(texture,*draw.tex0);
         draw.prim=unsigned((ld64(flow.tag+16*ctx)>>47)&0x7ff);
         const auto consumer=at1_geometry::world_submit.load(std::memory_order_acquire);
@@ -1383,7 +1383,7 @@ inline void render_field_polygon(Cpu &c,unsigned pc,unsigned depth) {
         if(slot<0 || !field_camera::span(texture,320))
             throw std::runtime_error("Invalid floor texture descriptor");
         draw.tex0=ld64(texture+32);
-        draw.image_source={texture,0,0};
+        draw.image_source=at1_texture_manager::image_source(static_cast<unsigned>(texture));
         draw.palette_source=at1_texture_manager::palette_source(texture,*draw.tex0);
         draw.prim=unsigned((ld64(0x992a00+16*context)>>47)&0x7ffu);
         const auto submit=at1_geometry::world_submit.load(std::memory_order_acquire);

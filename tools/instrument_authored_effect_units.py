@@ -168,7 +168,8 @@ EFFECT_UNITS = {'unit_000B.cpp', 'unit_0018.cpp', 'unit_001E.cpp', 'unit_001F.cp
 
 def units_for(profile):
     if profile == PRODUCTION:
-        return set(SITES) | EFFECT_UNITS
+        from instrument_glyph_cache_units import UNITS
+        return set(SITES) | EFFECT_UNITS | UNITS
     raise ValueError('unknown authored effect slice: '+str(profile))
 
 
@@ -618,7 +619,9 @@ def plan(source, elf, *, profile=PRODUCTION):
             raise ValueError('authored effect AOT unit missing or symlinked: '+name)
         before=path.read_bytes()
         text=before.decode('ascii')
-        after=(graph_unit(name,text,profile) if name in SCOPES else instrument_unit(name,text,raw)).encode('ascii')
+        from instrument_glyph_cache_units import instrument_unit as glyph_unit
+        after=graph_unit(name,text,profile) if name in SCOPES else instrument_unit(name,text,raw)
+        after=glyph_unit(name,after,raw).encode('ascii')
         files[name]=(before,after)
     return {'format':FORMAT,'slice':profile,'elf_sha256':digest(raw),
             'units':{n:{'before':digest(b),'after':digest(a)} for n,(b,a) in files.items()}},files

@@ -17,7 +17,7 @@ enum class Proof : unsigned {
     shop_list, shop_preview, shop_footer, battle_stats_font, battle_burst_font,
     adx_pair, adx_stereo_pair, adx_mono_block, adx_stereo_block, display_source, hip_textures, native_capture, ui_texture,
     ui_mirrored_texture, ui_stretched_texture, ui_tiled_texture, ui_burst_texture, texture_upload, display_texture,
-    ui_quad_texture, count,
+    ui_quad_texture, glyph_upload, glyph_text, glyph_record, count,
 };
 static_assert(static_cast<unsigned>(Proof::count) <= 32);
 struct BoundRange {
@@ -53,6 +53,9 @@ inline constexpr BoundRange code_ranges[] = {
     {{0x126328, 0x126f18}, Proof::hse_dma},
     {{0x127a88, 0x1287d8}, Proof::actor},
     {{0x128f2c, 0x12903c}, Proof::actor},
+    {{0x12cd90, 0x12d158}, Proof::glyph_record},
+    {{0x131708, 0x131a8c}, Proof::glyph_upload},
+    {{0x131c2c, 0x131f14}, Proof::glyph_text},
     {{0x134420, 0x134590}, Proof::native_capture},
     {{0x183cfc, 0x183d30}, Proof::display_source},
     {{0x18bb2c, 0x18bb80}, Proof::portrait},
@@ -97,6 +100,7 @@ inline constexpr BoundRange data_ranges[] = {
     {{0xa736c8, 0xa73708}, Proof::adx_stereo_pair},
     {{0xa736c8, 0xa73708}, Proof::adx_mono_block},
     {{0xa736c8, 0xa73708}, Proof::adx_stereo_block},
+    {{0xa76eb0, 0xa76ec0}, Proof::glyph_record},
 };
 inline constexpr bool covers_data(Proof proof, unsigned address, unsigned bytes) noexcept {
     for (const auto &range : data_ranges)

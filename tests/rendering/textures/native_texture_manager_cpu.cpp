@@ -160,7 +160,8 @@ void lifetimes() {
             PS2_RAM+at1_texture_manager::descriptors+320*4181);
         const auto result=cpu;
         cpu=seed(test,false,false);set32(cpu.r[4],which==0 ? d : texture);next(cpu,pc,0);
-        assert(retired==std::vector<std::uint64_t>{which==2 ? 0u : d});
+        assert(retired==(which==2 ? std::vector<std::uint64_t>{at1_glyph_cache::object,0} :
+            std::vector<std::uint64_t>{d}));
         assert(!std::memcmp(expected.data(),PS2_RAM+at1_texture_manager::descriptors,expected.size()));
         assert(cpu.pc==result.pc && cpu.r[29].d[0]==result.r[29].d[0]);
     }

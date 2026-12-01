@@ -257,7 +257,7 @@ submit: {
         if(std::int16_t(ld16(data+handle_at))<0 || !field_camera::span(texture,320))
             throw std::runtime_error("Invalid Qmap texture descriptor");
         draw.tex0=ld64(texture+32);
-        draw.image_source={texture,0,0};
+        draw.image_source=at1_texture_manager::image_source(texture);
         draw.palette_source=at1_texture_manager::palette_source(texture,*draw.tex0);
         const auto consumer=at1_geometry::world_submit.load(std::memory_order_acquire);
         if(!consumer || !consumer(c,r[display_reg].w[0],draw))

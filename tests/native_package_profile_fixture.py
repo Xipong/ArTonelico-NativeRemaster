@@ -161,6 +161,7 @@ def install(test, port, project, put, json_put):
             record = {'format': authored.FORMAT, 'slice': authored.PRODUCTION,
                       'elf_sha256': port.RESOURCE_ELF_SHA, 'units': units}
             hooks['asset_instrumenter'] = port.binding(test.project / 'tools/instrument_effect_asset_units.py')
+            hooks['glyph_instrumenter'] = port.binding(test.project / 'tools/instrument_glyph_cache_units.py')
             hooks['binding'] = {'path': authored_binding, **port.binding(json_put(test.root, authored_binding, record))}
         elif mode == 'texture_label':
             modules = {**build.TEXTURE_LABEL_NATIVE_SOURCES,

@@ -52,6 +52,7 @@ def native_record(stages, labels=False, runtime=R):
         native['authored_effect_hooks'] = {
             'script': build.file_binding(build.hook_script('authored_effect')),
             'asset_instrumenter': build.file_binding(build.hook_script('effect_asset')),
+            'glyph_instrumenter': build.file_binding(build.hook_script('glyph_cache')),
             'raw_inputs': build.game_inputs(stages['audio'], R),
             'receipt': build.file_binding(final/authored.RESULT),
             'binding': {'path': str(binding), **build.file_binding(binding)}}

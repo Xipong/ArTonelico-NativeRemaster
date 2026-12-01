@@ -2,6 +2,7 @@
 
 #include "at1_tim2_transfer.hpp"
 #include "at1_scene_source.hpp"
+#include "at1_glyph_cache.hpp"
 #include "ps2/generated.hpp"
 #include "source_memory_revision.hpp"
 #include <stdexcept>
@@ -41,8 +42,13 @@ inline unsigned descriptor(const Cpu &c,bool palette) {
     return address;
 }
 
+inline scene_source::ImageSource image_source(unsigned address) noexcept {
+    return address==at1_glyph_cache::descriptor ? at1_glyph_cache::image_source() :
+        scene_source::ImageSource{address,0,0};
+}
 inline scene_source::PaletteSource palette_source(unsigned address,std::uint64_t tex0) {
     if(!span(address,stride))throw std::runtime_error("Invalid source palette descriptor");
+    if(address==at1_glyph_cache::descriptor)return at1_glyph_cache::palette_source(tex0);
     const auto format=unsigned(tex0>>20)&63u;
     const bool eight=format==0x13 || format==0x1b;
     const bool four=format==0x14 || format==0x24 || format==0x2c;
@@ -66,6 +72,10 @@ inline scene_source::PaletteSource palette_source(unsigned address,std::uint64_t
 
 inline at1_tim2_transfer::Upload image(unsigned address,bool palette,unsigned bank) {
     using namespace at1_tim2_transfer;
+    if(address==at1_glyph_cache::descriptor) {
+        if(bank)throw std::runtime_error("Invalid glyph palette bank");
+        return at1_glyph_cache::image(palette);
+    }
     Upload upload;
     upload.source={address,unsigned(palette),palette ? bank : 0u};
     upload.format=ld16(address+(palette ? 10 : 8));
@@ -198,6 +208,9 @@ inline void retire(Cpu &c,unsigned address) {
         throw std::runtime_error("Invalid retired texture descriptor");
     const auto consume=at1_tim2_transfer::retire.load(std::memory_order_acquire);
     if(!consume)throw std::runtime_error("Source texture retirement is not installed");
-    consume(c,physical);
+    // The global manager reset preserves independent native owners such as
+    // HiP. Its own native glyph cache must be retired explicitly.
+    if(!physical)consume(c,at1_glyph_cache::object);
+    consume(c,physical==at1_glyph_cache::descriptor ? at1_glyph_cache::object : physical);
 }
 } // namespace ps2::at1_texture_manager

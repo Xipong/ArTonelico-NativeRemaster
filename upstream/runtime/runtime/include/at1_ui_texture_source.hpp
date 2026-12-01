@@ -42,7 +42,7 @@ inline ::at1::hud_packets::TextureSource capture(std::uint32_t index,std::uint64
     if (ld64(descriptor+32)!=tex0) return {};
     if (index==2 || index==3)
         return {tex0,{}, {},at1_display_source::texture_descriptor(index).value};
-    return {tex0,{descriptor,0,0},at1_texture_manager::palette_source(descriptor,tex0)};
+    return {tex0,at1_texture_manager::image_source(descriptor),at1_texture_manager::palette_source(descriptor,tex0)};
 }
 // 11404C has completed this material write before reusing r18 as its packet
 // pointer. Capture the selected source index here; both triangles inherit

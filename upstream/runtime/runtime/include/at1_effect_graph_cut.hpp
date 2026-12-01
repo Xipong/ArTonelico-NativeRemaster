@@ -280,7 +280,7 @@ inline void hse_complete(Cpu &c) {
     tail.mask=scene_source::material_prim|scene_source::material_tex0|scene_source::material_rgbaq|scene_source::material_uv;
     tail.prim=static_cast<unsigned>((ld64(rotated ? 0xa76df8 : 0xa76df0)>>47)&0x7ffu);
     tail.tex0=ld64(static_cast<unsigned>(descriptor+32));
-    tail.image_source={descriptor,0,0};
+    tail.image_source=at1_texture_manager::image_source(static_cast<unsigned>(descriptor));
     tail.palette_source=at1_texture_manager::palette_source(static_cast<unsigned>(descriptor),tail.tex0);
     const auto alpha=(unsigned(ld8(actor+119))*(128-((flags&1023)>>3)))/128;
     tail.rgbaq=(ld32(actor+116)&0xffffffu)|(alpha<<24)|(std::uint64_t{0x3f800000}<<32);
@@ -353,7 +353,7 @@ inline void projected_hse_complete(Cpu &c) {
     tail.mask=scene_source::material_prim|scene_source::material_tex0|scene_source::material_rgbaq|scene_source::material_uv;
     tail.prim=static_cast<unsigned>((ld64(!rotated && ld32(context+1156) ? 0xa76e28 : 0xa76e30)>>47)&0x7ffu);
     tail.tex0=ld64(static_cast<unsigned>(descriptor+32));
-    tail.image_source={descriptor,0,0};
+    tail.image_source=at1_texture_manager::image_source(static_cast<unsigned>(descriptor));
     tail.palette_source=at1_texture_manager::palette_source(static_cast<unsigned>(descriptor),tail.tex0);
     const auto alpha=(unsigned(ld8(actor+119))*(128-((flags&1023)>>3)))/128;
     tail.rgbaq=(ld32(actor+116)&0xffffffu)|(alpha<<24)|(std::uint64_t{0x3f800000}<<32);

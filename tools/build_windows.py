@@ -511,6 +511,8 @@ def qualify_authored_transition(generated: Path, native: dict, previous: dict, p
         asset_script = project / 'tools/instrument_effect_asset_units.py'
         if hooks.get('asset_instrumenter') != file_binding(asset_script):
             raise ValueError('authored effect asset instrumenter binding drift')
+        if hooks.get('glyph_instrumenter') != file_binding(project / 'tools/instrument_glyph_cache_units.py'):
+            raise ValueError('authored glyph instrumenter binding drift')
     raw = hooks.get('raw_inputs', {}).get('generated_files', {})
     if {n:b.get('sha256') for n,b in raw.items()} != {n:h for n,h in previous.items() if Path(n).suffix in CPP_SUFFIXES}:
         raise ValueError('authored effect predecessor inventory drift')
@@ -1392,6 +1394,7 @@ def main() -> int:
             receipt[mode + '_hooks']['source_files'] = texture_label_source_files(driver.parents[1])
         if mode == 'authored_effect':
             receipt[mode + '_hooks']['asset_instrumenter'] = file_binding(hook_script('effect_asset'))
+            receipt[mode + '_hooks']['glyph_instrumenter'] = file_binding(hook_script('glyph_cache'))
     if any(n in canonical_sources for n in SLICE_NATIVE_SOURCES):
         receipt['resource_manifest'] = resource_manifest_binding()
     if args.game_cache_patch is not None:

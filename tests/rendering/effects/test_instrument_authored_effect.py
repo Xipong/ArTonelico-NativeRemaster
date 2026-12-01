@@ -11,7 +11,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0,str(ROOT/'tools'))
 from build_windows import authored_transition_units
-from instrument_authored_effect_units import EFFECT_UNITS, PRODUCTION, RESULT, SCOPES, SITES, SOURCE_HELPERS, apply, plan
+from instrument_authored_effect_units import EFFECT_UNITS, PRODUCTION, RESULT, SCOPES, SITES, SOURCE_HELPERS, apply, plan, units_for
 
 
 def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_path):
@@ -21,7 +21,7 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     elf,generated=Path(elf),Path(generated)
     source=tmp_path/'predecessor'
     source.mkdir()
-    for name in sorted(set(SITES)|set(SCOPES)|set(SOURCE_HELPERS)|{'unit_0001.cpp','unit_000B.cpp','unit_0016.cpp','unit_008F.cpp'}):
+    for name in sorted(units_for(PRODUCTION)|set(SCOPES)|set(SOURCE_HELPERS)|{'unit_0001.cpp','unit_000B.cpp','unit_0016.cpp','unit_008F.cpp'}):
         shutil.copyfile(generated/name,source/name)
     unrelated=source/'unit_00A0.cpp'
     unrelated.write_text('// unrelated producer must stay intact\n',encoding='ascii')
