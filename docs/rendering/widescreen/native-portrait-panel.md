@@ -47,13 +47,11 @@
 128. Ошибка выборки может оставить строку фона между двумя непрозрачными
 частями; проверять её отдельно от нарисованной линии лица.
 
-Для уже допущенных point/FST source-over спрайтов [нативный sampler](../../../upstream/runtime/runtime/src/render/gpu/sprite_texture_bounds.hpp) берёт тексель исходной логической ячейки по центру физического сэмпла. Зеркальный writer типа 3 оставляет геометрию и V прежними, но для головы выдаёт `U447.5→255.5`: вычесть 256 можно только при repeat и только если **все покрытые ячейки** принадлежат одному периоду. WGSL отражает U после обратной проекции; сдвиг портрета, CLUT, альфа, порядок и GIF остаются прежними. Реальный переход между периодами, линейная фильтрация, V-отражение и другие неподтверждённые материалы сохраняют прежний путь.
+Для уже допущенных point/FST source-over спрайтов [нативный sampler](../../../upstream/runtime/runtime/src/render/gpu/sprite_texture_bounds.hpp) берёт тексель исходной логической ячейки по центру физического сэмпла. Зеркальный writer типа 3 оставляет геометрию и V прежними, но для головы выдаёт `U447.5→255.5`: вычесть 256 можно только при repeat и только если **все покрытые ячейки** принадлежат одному периоду. WGSL отражает U после обратной проекции; сдвиг портрета, палитра, альфа и порядок сохраняются. Реальный переход между периодами, линейная фильтрация, V-отражение и другие материалы используют свою исходную выборку.
 
-[Оригинальный AOT/GIF](../../../tests/ui/test_native_portrait_panel_source.py)
+[Исходный AOT и нативная публикация](../../../tests/ui/test_native_portrait_panel_source.py)
 проверяет TEX0/UV с явно заданным resident-дескриптором.
-Сравнение прямого/зеркального U на японской странице при 1280×960/1365×767
-относится к старому offscreen-стенду, не к текущему WGPU-тесту. Для приёмки
-в [изолированном PLAYER](../../testing/native-player-baseline.md) у
+Для приёмки в [изолированном PLAYER](../../testing/native-player-baseline.md) у
 `Event/8.evd:dialogue/37` сверять эффективные TEX0/TEX1/CLAMP/TEST/ALPHA,
 выбранную поверхность и lossless-кроп 1:1.
 
@@ -62,18 +60,10 @@
 
 Архитектура принадлежит native Qmap world geometry. Проверяйте исходную видимость,
 границы сетки, apron и её материал у [Qmap owner](../../../upstream/runtime/runtime/include/at1_qmap_atlas.hpp).
-Старый Q38 receipt, доказательство по scratch-соседу и вставка дополнительного
-GS-спрайта удалены. [Qmap source fixture](../../../tests/rendering/geometry/test_qmap_atlas_transport.py)
+[Qmap source fixture](../../../tests/rendering/geometry/test_qmap_atlas_transport.py)
 проверяет живого автора; WGPU-пробы ниже — геометрию, выборку и края.
 
-## Повтор точного шва Qmap без запуска игры
-
-Точный повтор частного захвата Леарда был привязан к удалённому 3× GS-растру.
-Текущий [`gpu.cpp`](../../../upstream/runtime/runtime/src/render/gpu/gpu.cpp) даже
-без окна инициализирует нативную сцену; `PS2_SCALE` меняет плотность
-её поверхности. Память GS и прежний transfer shader удалены.
-[Прежний стенд](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/31e50f62d82df709baf7036c3f0e11169c8120d4/tests/run_qmap_leard_wgpu.py)
-сохранён в истории Git; его результат не характеризует текущий рендерер.
+## Проверка Qmap без запуска игры
 
 [Тест транспорта ячейки](../../../tests/rendering/geometry/test_qmap_atlas_transport.py)
 сравнивает материалы и границы ячеек из нативного автора с точным retail
@@ -84,9 +74,8 @@ AOT. Нужны `AT1_QMAP_ELF` и `AT1_QMAP_AOT` (либо `AT1_ELF` и `AT1_GEN
 с переменной `AT1_LINUX_WGPU_ROOT`, указывающей на собранный SDK игры:
 
 ```sh
-agent-storage run --task at1-native-geometry -- env -u PYTHONPATH bash -c \
-  'exec agent-python -B tests/rendering/geometry/run_native_geometry_wgpu.py \
-    --work-dir "$AGENT_OBJ_DIR" --backend vulkan'
+python -B tests/rendering/geometry/run_native_geometry_wgpu.py \
+  --work-dir /absolute/new-results/native-geometry --backend vulkan
 ```
 
 Эти пробы не повторяют retail `Q38_012` на фоне из захвата и не проверяют
