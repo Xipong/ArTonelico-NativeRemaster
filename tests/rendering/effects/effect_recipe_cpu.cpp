@@ -1,6 +1,9 @@
 #include "at1/effect_recipe_compiler.hpp"
 
 #ifdef AT1_RECIPE_RETAIL
+#ifdef AT1_RECIPE_MODE5
+#include "at1_effect_graph_cut.hpp"
+#endif
 #include "effect_recipe_retail_harness.inc"
 #endif
 #if defined(AT1_RECIPE_WAVE_FAMILY) || defined(AT1_RECIPE_PLAIN)
@@ -22,9 +25,7 @@ void at1_wave_family_wgpu_compare(const model::Group &, const model::Group &,
 // Independent test-only expansion of source instance parameters. Production
 // never calls the CPU projector; Vulkan comparisons below render the original
 // resident descriptor, while this checks the source arithmetic against AOT.
-static model::SurfaceDraw expanded_surface(model::SurfaceDraw draw) {
-    if(!draw.resident)return draw;
-    const auto r=*draw.resident;const auto &t=r.transform;
+static at1::effect_projection::Matrix source_matrix(const model::ImageQuad::Source &t) {
     const auto product=[](const auto &m,const auto &v) {
         std::array<float,4> out{};
         for(unsigned row=0;row<4;++row) {
@@ -38,7 +39,13 @@ static model::SurfaceDraw expanded_surface(model::SurfaceDraw draw) {
     if(t.billboard)matrix[3]=product(t.view,matrix[3]);
     else for(unsigned col=0;col<4;++col)matrix[col]=product(t.view,t.model[col]);
     for(auto &col:matrix)col=product(t.projection,col);
-    auto projector=at1::effect_projection::Projector::prepare({32,matrix});assert(projector);
+    return matrix;
+}
+
+static model::SurfaceDraw expanded_surface(model::SurfaceDraw draw) {
+    if(!draw.resident)return draw;
+    const auto r=*draw.resident;const auto &t=r.transform;
+    auto projector=at1::effect_projection::Projector::prepare({32,source_matrix(t)});assert(projector);
     std::uint32_t fcr{};
     const auto word=[](float x){return std::bit_cast<std::uint32_t>(x);};
     const auto value=[](std::uint32_t x){return std::bit_cast<float>(x);};
