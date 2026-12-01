@@ -92,8 +92,6 @@ extern "C" At1HalBuffer __wrap_at1HalDeviceCreateBuffer(At1HalDevice device,cons
     const auto &label=desc->label;
     const auto name=label.data ? std::string_view(label.data,label.length==AT1_HAL_STRLEN ?
         std::strlen(label.data) : label.length) : std::string_view{};
-    world_texture_imports+=measure_world && name=="native decoded texture" &&
-        desc->usage==(At1HalBufferUsage_Storage|At1HalBufferUsage_CopySrc);
     if (name=="replay world field metadata") allocation.usage|=At1HalBufferUsage_CopySrc;
     pose_page_allocations+=measure_world && name=="replay world uniform";
     return __real_at1HalDeviceCreateBuffer(device,&allocation);
@@ -106,6 +104,13 @@ extern "C" void __wrap_at1HalQueueWriteBuffer(At1HalQueue queue,At1HalBuffer buf
         wide_field_page_starts+=offset==0;
     }
     __real_at1HalQueueWriteBuffer(queue,buffer,offset,data,bytes);
+}
+extern "C" At1HalBool __real_at1HalQueueWriteRgba8MipChain(At1HalQueue,At1HalTexture,std::uint32_t,const At1HalRgba8MipData *);
+extern "C" At1HalBool __wrap_at1HalQueueWriteRgba8MipChain(At1HalQueue queue,At1HalTexture texture,
+        std::uint32_t levels,const At1HalRgba8MipData *mips) {
+    const auto uploaded=__real_at1HalQueueWriteRgba8MipChain(queue,texture,levels,mips);
+    if (measure_world && uploaded) ++world_texture_imports;
+    return uploaded;
 }
 extern "C" At1HalBool __real_at1HalEncoderSealBufferPrefix(At1HalEncoder,At1HalBuffer,std::uint64_t);
 extern "C" At1HalBool __wrap_at1HalEncoderSealBufferPrefix(At1HalEncoder encoder,At1HalBuffer buffer,std::uint64_t bytes) {
@@ -1465,7 +1470,11 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
         need(paired.pixels==paired_serial.pixels && paired.pixels[shared_pixel]!=paired.pixels[0] &&
              paired.pixels[width*height+shared_pixel]!=7u,
              "batched field composition matches hardware GEQUAL with changing palettes");
-        std::cout<<"Canonical paired World: color copies="<<paired.color_copies<<" depth copies="<<paired.depth_copies
+        need(shared.imports==1 && paired.imports==2 && paired_serial.imports==paired.imports,
+             "one sampled upload per distinct indexed texture across independent materials");
+        need(paired.color_copies+paired.depth_copies<paired_serial.color_copies+paired_serial.depth_copies,
+             "compatible field materials reduce total attachment copies at identical pixel output");
+        std::cout<<"Canonical paired World: uploads="<<paired.imports<<" color copies="<<paired.color_copies<<" depth copies="<<paired.depth_copies
                  <<" resolves="<<paired.dispatches<<" serial color copies="<<paired_serial.color_copies<<'\n';
     };
     if (import_only) {

@@ -36,7 +36,7 @@ def main():
     binary = obj / 'native-motion-prefix'
     wraps = ('at1HalEncoderBeginRenderPass', 'at1HalSubmit', 'at1HalDeviceCreateTexture', 'at1HalEncoderCopyTextureToTexture',
              'at1HalDeviceCreateBindGroup', 'at1HalEncoderClearBuffer', 'at1HalDeviceCreateBuffer',
-             'at1HalQueueWriteBuffer', 'at1HalEncoderSealBufferPrefix',
+             'at1HalQueueWriteBuffer', 'at1HalQueueWriteRgba8MipChain', 'at1HalEncoderSealBufferPrefix',
              'at1HalComputePassDispatchWorkgroups', 'at1HalEncoderBeginComputePass')
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap=' + name for name in wraps],
                     '-pthread', library, '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
