@@ -25,14 +25,10 @@
 
 // Private diagnostic close; no AOT/public header dependency.
 namespace ps2::at1_desktop_pointer {void finish_diagnostics();}
-#ifdef PS2_GPU
 namespace ps2::renderer::at1_fmv {void prepare_subtitle_source() noexcept;}
-#endif
 
 #include "big_stack_thread.hpp"
-#ifdef PS2_WINDOW
 #include "window.hpp"
-#endif
 #ifdef PS2_PROFILE
 #include "profile.hpp"
 #endif
@@ -61,10 +57,8 @@ namespace ps2::renderer::at1_fmv {void prepare_subtitle_source() noexcept;}
 #if defined(__x86_64__) || defined(__i386__)
 #include <cpuid.h>
 #endif
-#ifdef PS2_WINDOW
 #include <deque>
 #include <mutex>
-#endif
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -80,9 +74,7 @@ namespace ps2::renderer::at1_fmv {void prepare_subtitle_source() noexcept;}
 #ifdef __GLIBC__
 #include <execinfo.h>
 #endif
-#ifdef PS2_WINDOW
 #include <fcntl.h>
-#endif
 #endif
 
 void register_generated_code();
@@ -178,7 +170,6 @@ void connect_output() {
 }
 #endif
 
-#ifdef PS2_WINDOW
 // While a window is open the runner's log (stderr) is kept in two more places: in memory (the last lines go into an F9 report) and
 // in a file, logs\ps2run_<date>_<time>.log next to the memory card (the newest 10 are kept). A program started by a double-click or a
 // shortcut has no console, so without the file nobody could read what it said before it crashed. The log still reaches the
@@ -406,7 +397,6 @@ private:
 };
 
 LogTee g_log;
-#endif
 
 // After a crash the card is never written over the card file (the card in memory may be half of a save, or damaged): the newest
 // card, if it changed since the file was last written, goes to "<card>.crash.ps2" beside it. This saves it and puts the line about
@@ -497,7 +487,6 @@ void after_crash([[maybe_unused]] bool crashed, [[maybe_unused]] const char *rep
     const int card_length = 0;  // the helper wrote its line itself
     const char *card = "";
 #endif
-#ifdef PS2_WINDOW
     length = std::min(size, sizeof all - 640);
     std::memcpy(all, report, length);
     if (card_length > 0) {
@@ -505,9 +494,6 @@ void after_crash([[maybe_unused]] bool crashed, [[maybe_unused]] const char *rep
         length += static_cast<std::size_t>(card_length);
     }
     g_log.flush_or_write(1500, all, length);
-#else
-    (void)all, (void)length, (void)card;
-#endif
 }
 
 }
@@ -629,11 +615,7 @@ static int run_game(int argc, char **argv) {
 #endif
     if (argc >= 2 && std::string_view(argv[1]) == "--list-audio-devices") {
         if(argc!=2){std::fputs("usage: ArTonelico.exe --list-audio-devices\n",stderr);return 2;}
-#ifdef PS2_WINDOW
         return list_audio_outputs(std::cout);
-#else
-        std::fputs("audio output inventory requires the window/audio build\n",stderr);return 2;
-#endif
     }
     // Pack diagnostics need no disc, translated game, SDL or audio device.
     if (argc >= 2 && (std::string_view(argv[1]) == "--check-music-pack" || std::string_view(argv[1]) == "--check-music-pack-deep")) {
@@ -642,7 +624,6 @@ static int run_game(int argc, char **argv) {
     }
     if (argc < 2 || argv[1][0] == '-') return usage();
     const std::string program = argv[1];
-#ifdef PS2_WINDOW
     // The log copy starts before anything else that can fail (the arguments, the window, the translation set-up, the disc), so
     // whatever ends the run later leaves a log file behind: the app points a player at it ("Logs are not being created", public
     // issue 42). Only the arguments that say where it goes are read here; main reads them all again below.
@@ -670,7 +651,6 @@ static int run_game(int argc, char **argv) {
             std::atexit([] { g_log.stop(); });  // the window run that returns from main
         }
     }
-#endif
     ps2::crash::test_here("main");
 #ifdef _WIN32
     SetConsoleCtrlHandler(on_console_event, TRUE);
@@ -727,10 +707,8 @@ static int run_game(int argc, char **argv) {
             if (!ps2::parse_axis(argv[++i], press)) return usage();
             ps2::g_options.axis_presses.push_back(press);
         }
-#ifdef PS2_WINDOW
         else if (a == "--window") window = true;
         else if (a == "--fullscreen") window = fullscreen = true;
-#endif
         else if (a == "--frame-every" && i + 1 < argc) ps2::g_options.frame_every = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
         else if (a == "--save-state" && i + 1 < argc) {
             const std::string spec = argv[++i];
@@ -762,10 +740,8 @@ static int run_game(int argc, char **argv) {
     ps2::g_options.program_path = program;
 
     boot_mark("mount-ready");
-#ifdef PS2_GPU
     // Verify optional subtitle sources against the held mount before the first EE dispatch.
     ps2::renderer::at1_fmv::prepare_subtitle_source();
-#endif
     // The image can be on another drive, and a portable runner need not be in the build tree. --game-dir names the folder
     // port.sh made independently of both paths. Otherwise keep looking around the ELF, then beside the image, as before.
     std::error_code error;
@@ -812,14 +788,13 @@ static int run_game(int argc, char **argv) {
     std::optional<std::uint32_t> early_entry;
     // Joining on early exit happens before early_elf (the worker's input) dies.
     std::future<std::pair<bool, std::string>> text_prepare;
-#if defined(_WIN32) && defined(PS2_WINDOW)
+#ifdef _WIN32
     if (window) {
         try { boot_read = std::async(std::launch::async, read_boot); }
         catch (const std::system_error &) {} // use the normal synchronous read
     }
 #endif
 
-#ifdef PS2_WINDOW
     // VU0 still runs gameplay calculations. Graphics use native scene owners.
     if (window && ps2::os::env("PS2_VU0_RECORD").empty()) {
         const auto directory=(data_dir / "vu0").lexically_normal();
@@ -832,7 +807,6 @@ static int run_game(int argc, char **argv) {
     if (window && !open_window(fullscreen)) return 1;
     if (window) boot_mark("window-ready");
     if (window) ps2::crash::enter_thread(ps2::crash::Thread::Gpu);  // this thread shows the pictures from now on
-#endif
     register_generated_code();
     register_generated_vu0();
     const auto emulate = [&]() -> int {
@@ -992,9 +966,7 @@ static int run_game(int argc, char **argv) {
             std::filesystem::create_directories(dir);
             if (!ps2::at1_native_music::configure_trace(verified_loaded_elf_sha256, +[]() noexcept {
                 ps2::at1_native_music::ClockSnapshot clock{};
-#ifdef PS2_WINDOW
                 clock = music_trace_pipe_clock();
-#endif
                 const auto adma=ps2::audio_clock::snapshot();
                 clock.adma_valid=adma.valid;clock.adma_epoch=adma.epoch;
                 clock.adma_iop_cycles=adma.iop_cycles;
@@ -1160,7 +1132,6 @@ static int run_game(int argc, char **argv) {
         return result;
 #endif
     };
-#ifdef PS2_WINDOW
     if (window) {
 #ifdef _WIN32
         if (load_path.empty() && ps2::g_options.replay_path.empty() && ps2::at1_text::requested()) {
@@ -1192,7 +1163,6 @@ static int run_game(int argc, char **argv) {
         log_machine();
         return run_window(emulate);
     }
-#endif
     // PS2_THREADS=1: a headless run with the two threads of a window run (emulation and drawing) so that replays and
     // tests can cover the path a player's window takes (docs/sh2.md).
     if (ps2::os::env("PS2_THREADS") == "1") {
@@ -1211,9 +1181,7 @@ int embedded_start(int (*run_game)(int, char **), bool (*check_music_pack)(const
 }
 int main() {
     return port::embedded_start(+[](int argc, char **argv) {
-#ifdef PS2_WINDOW
         struct FlushLog { ~FlushLog() { g_log.stop(); } } flush_log;
-#endif
         return run_game(argc, argv);
     }, +[](const std::filesystem::path &manifest) {
         // Share the normal read-only catalog and candidate checks. Full PCM
