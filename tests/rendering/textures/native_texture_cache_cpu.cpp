@@ -240,6 +240,22 @@ void alpha_bounds() {
             old_palette->alpha==hw::pc_material::AlphaRange{0,128,true},
             "palette replacement must not rewrite a retained opacity domain");
 
+    // The alpha proof belongs to decoded CT16 pixels, not to the storage
+    // format or a prior lease with the same source tile and different TEXA/AEM.
+    source::Texture rgb5;
+    rgb5.width=rgb5.height=2;
+    const std::array<std::uint8_t,8> texels{0,0,1,0,0,128,255,255};
+    rgb5.images[0]=f.images.upload({4},{2,2,2},texels);
+    rgb5.texa=64u|(192u<<8);
+    const auto texa=f.decoder.acquire(rgb5);
+    require(texa->alpha==hw::pc_material::AlphaRange{64,192,true},
+            "CT16 opacity proof uses both expanded TEXA values");
+    rgb5.aem=true;
+    const auto aem=f.decoder.acquire(rgb5);
+    require(aem!=texa && aem->alpha==hw::pc_material::AlphaRange{0,192,true} &&
+            texa->alpha==hw::pc_material::AlphaRange{64,192,true},
+            "AEM black transparency changes only the new sampled lease");
+
     const auto hd=f.replacement(2,2,0x60445566u);
     require(f.decoder.acquire_replacement(hd,false)->alpha==hw::pc_material::AlphaRange::constant(96),
             "uncompressed replacement opacity should be proved with its upload");
