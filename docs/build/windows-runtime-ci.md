@@ -1,56 +1,63 @@
-# Private Windows runtime build
+# Windows runtime CI
 
-Run **Private Windows runtime artifact** manually from Actions, with the exact
-40-character commit SHA to build. That commit must contain this workflow and
-`tools/ci_windows_runtime.py`. Branch names and moving tags are rejected. A new
-push does not change an in-flight build. No automatic push/PR trigger is added.
+Workflow [windows-runtime.yml](../../.github/workflows/windows-runtime.yml)
+запускается вручную как **Private Windows runtime artifact**. Он принимает
+точный 40-символьный commit SHA; ветки и плавающие теги не принимаются.
+Job разрешён только в приватном репозитории и имеет `contents: read`.
+В публичном репозитории этот job пропускается.
 
-The job is limited to private repositories, `contents: read`, and a 180-minute
-Windows 2022 runner. It uses two compiler jobs. Standard private runners have
-2 CPUs, 8 GB RAM and 14 GB SSD; the first full compilation may exceed available
-disk/time. Actions quota/billing and permitted-actions settings still apply.
-No larger runner, spending-limit change, release or repository write is requested.
+## Входы и кэш
 
-Dependencies are fixed official GitHub releases, checked by SHA-256 before any
-execution: llvm-mingw 20260616 UCRT x64, CMake 3.31.8, Ninja 1.13.2,
-SDL2 2.32.10, Rust 1.93.0, and the project-owned direct wgpu-hal adapter from `native/hal/Cargo.lock`. Action implementations are commit-pinned.
-Python 3.13.9 is selected with commit-pinned setup-python. Toolchain/dependency identities and
-the source commit are recorded in `build-receipt.json`.
-wgpu license files and a conservative full Cargo.lock dependency notice superset
-are fetched from pinned upstream sources and checksum-verified registry archives.
-Missing workspace notices are recovered only from the exact upstream commit bound
-inside the verified crate archive, using the reviewed SHA256-pinned legal-file
-inventory in `tools/ci_wgpu_legal_pins.json`. No unauthenticated GitHub tree API
-or access token is needed. Unknown upstreams or missing legal texts fail closed.
-Runtime/IPU and LLVM/MinGW notices are included explicitly. The artifact includes the dual-license text from the pinned `stb_truetype` header in `notices/stb_truetype-LICENSE.txt`.
+| Параметр workflow | Назначение |
+|---|---|
+| `source_sha` | Неизменяемый исходный commit |
+| `build_jobs` | Явный параллелизм; пустое значение выбирает доступные CPU и память |
+| `cold_build` | Пересобрать объекты, сохранив скачанные SDK |
+| `link_optimization` | `off` или `thin`; полный native profile сохраняется |
 
-CI uses the [same ordered native transformations as the local builder](native-only-pipeline.md), including FMV. It builds fresh game/runtime archives, not binaries from an old release. The retail ELF already present in this
-private repository is verified by its exact hash and is used only during build.
+Канонические версии runner, Python, Rust и Actions находятся в workflow.
+SDK releases, SHA-256 и последовательность сборки задаёт
+[ci_windows_runtime.py](../../tools/ci_windows_runtime.py), HAL зависимости —
+[native/hal/Cargo.lock](../../native/hal/Cargo.lock). Не копируйте таблицу
+версий в новый документ: при изменении pin обновляйте источник и его проверки.
 
-The 7-day Actions artifact is a **runtime binary bundle**, not a full PLAYER:
-`ArTonelico.exe` with its embedded entrypoint, SDL/compiler DLLs, notices and a receipt. Upload is
-success-only and an explicit artifact allowlist rejects extra files. No disc,
-ELF, imported resources, generated game C++, archive caches, localization or font
-files/catalogs are included. Existing licensed assets/config/localization and
-user-owned game data must be supplied separately in a fresh matching PLAYER copy.
+SDK/notices и compiler workspace используют разные кэши. Workspace сохраняет
+постоянные пути исходников, объектные файлы и Ninja dependencies между
+совместимыми ревизиями. Translator и player имеют отдельные build-каталоги.
+Текущий checkout синхронизируется до компиляции; старый объект используется
+только по проверенной зависимости. Workflow summary и `build-receipt.json`
+показывают исходный SHA, оптимизацию, jobs, cache hits и длительности этапов.
 
-For battle captions build the matching `AT1LBL3` catalog and add `menu.at1labels` locally. [Catalog build](../localization/native-texture-labels.md#compile-and-use)
+CI выполняет тот же полный
+[порядок native-преобразований](native-only-pipeline.md), что локальная сборка.
+Retail ELF проверяется по точному hash. Набор обязательных stages не зависит
+от того, какие objects удалось повторно использовать.
 
-```text
-ArTonelico.exe --language ru-opening --native-battle-names 1 --native-battle-commands 1
-```
+## Результат и границы проверки
 
-CI checks the embedded player `--help` through an actual Windows process, compiles/runs the
-caption preparation and source-function fixtures, and validates canonical
-source ownership. The retail caption consumer test is explicitly skipped without its
-private catalog. CI does **not** run the game, GPU rendering, sound or a complete
-Windows installed-data/input test suite. A green build is not visual acceptance.
+Artifact `runtime-windows-<SHA>` хранится семь дней и содержит
+`ArTonelico.exe`, SDL/compiler DLLs, notices и build receipt. Это runtime bundle;
+для [полного PLAYER](portable-package.md#player) нужны matching игровые
+компоненты, assets, конфигурация и выбранная локализация. ELF, generated game
+C++, пользовательские сохранения и игровые ресурсы в artifact не включаются.
+Upload выполняется только после успешной проверки закрытого состава bundle.
 
-Offline workflow/packaging checks:
+Проверяются настоящий Windows `--help`, PE dependency closure, канонические
+исходники и fixtures подготовки подписей. Retail caption consumer пропускается
+без его частного каталога. Игра, GPU-изображение, звук и полный installed-data/
+input маршрут этим workflow не проверяются. Их результат фиксируется отдельно
+на том же executable по [маршруту PLAYER](../testing/native-player-baseline.md).
 
-```text
+Notices берутся из закреплённых SDK и проверенных Cargo archives. Для
+недостающего legal-файла допускается только exact upstream commit из
+проверенного crate и SHA-256 inventory
+[ci_wgpu_legal_pins.json](../../tools/ci_wgpu_legal_pins.json). Ошибка источника
+или лицензии не заменяется пустым notice.
+
+## Проверка изменения workflow
+
+```sh
 python -m unittest discover -s tests/build_tools -p test_ci_windows_runtime.py
 ```
 
-The direct CMake recipe is based on `docs/build/portable-package.md`; the workstation
-`agent-storage` wrappers are intentionally not required on GitHub's runner.
+[Локальная сборка](../../SOURCE-BUILD.md) · [Упаковка](portable-package.md)
