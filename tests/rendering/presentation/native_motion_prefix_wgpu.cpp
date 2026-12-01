@@ -351,7 +351,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         SceneBindings bindings;
         need(record_world_instance(encoder,world,bindings,node,node.source,*target,
                 target->color,target->color_view,target->depth_view,false),"render a retained source pose");
-        need(world.close(),"finish retained source draw");
+        need(world.finish(),"finish retained source draw");
         return read(encoder,*target);
     };
     if(native_images) {
