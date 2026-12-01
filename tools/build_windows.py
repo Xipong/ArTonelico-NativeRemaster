@@ -3,7 +3,7 @@
 
 The Linux translator emits C++, but every shipped object is compiled by Windows
 llvm-mingw. A persistent Ninja workspace reuses game and runtime objects between
-agent-storage runs; each invocation still publishes its own source-bound output.
+isolated runs; each invocation still publishes its own source-bound output.
 """
 from __future__ import annotations
 import argparse
@@ -795,7 +795,7 @@ def winpath(path: Path) -> str:
     return subprocess.check_output(['wslpath', '-w', str(path.resolve())], text=True).strip().replace('\\', '/')
 
 
-def mapped_windows_command(build: Path, commands: list[list[str]]) -> list[str]:
+def mapped_windows_command(build: Path, commands: list[list[str]], cmd: str) -> list[str]:
     """Keep configure/build on one owned pushd mapping for their whole sequence."""
     if not commands or any(not command for command in commands):
         raise ValueError('empty mapped Windows command sequence')
@@ -805,7 +805,7 @@ def mapped_windows_command(build: Path, commands: list[list[str]]) -> list[str]:
             raise ValueError('mapped Windows build requires workspace paths without shell metacharacters')
     shell_command = ('pushd ' + build_unc + ' && (' + ' && '.join(' '.join(command) for command in commands)
                      + ') & set AT_BUILD_RC=!errorlevel! & popd & exit /b !AT_BUILD_RC!')
-    return ['/mnt/c/Windows/System32/cmd.exe', '/d', '/v:on', '/c', shell_command]
+    return [cmd, '/d', '/v:on', '/c', shell_command]
 
 
 def source_identity(runtime: Path, binding_path: Path | None) -> dict:
@@ -1345,14 +1345,17 @@ def main() -> int:
     parser.add_argument('--elf', type=Path, required=True)
     parser.add_argument('--generated', type=Path, required=True)
     parser.add_argument('--destination', type=Path, required=True)
-    parser.add_argument('--sdk-root', type=Path, default=Path('/home/xipong/agent-work-main/toolchains'))
+    parser.add_argument('--sdk-root', type=Path, default=os.environ.get('AT1_SDK_ROOT'),
+                        help='Windows toolchain SDK root (or AT1_SDK_ROOT)')
+    parser.add_argument('--cmd', default=os.environ.get('AT1_WINDOWS_CMD') or shutil.which('cmd.exe'),
+                        help='Windows command interpreter (or AT1_WINDOWS_CMD / cmd.exe on PATH)')
     parser.add_argument('--jobs', type=int, help='compiler workers (default: available CPU/memory budget)')
     optimization_tools = build_optimization_tools()
     optimization_tools.add_arguments(parser)
     parser.add_argument('--cache-dir', type=Path,
                         help='persistent build cache (default: SDK_ROOT/at1-build-cache)')
     parser.add_argument('--no-build-cache', action='store_true',
-                        help='disable the persistent Ninja workspace; build in fresh agent-storage')
+                        help='disable the persistent Ninja workspace; build in fresh AGENT_OBJ_DIR')
     parser.add_argument('--source-binding', type=Path, help='exact reviewed private-runtime patch manifest')
     caches = parser.add_mutually_exclusive_group()
     caches.add_argument('--game-cache', type=Path, metavar='PRIOR_BUILD_DIR',
@@ -1360,14 +1363,20 @@ def main() -> int:
     caches.add_argument('--game-cache-patch', type=Path, metavar='PRIOR_BUILD_DIR',
                         help='require compatible archive and compile changed units; refuse invalid or missing patch inputs')
     args = parser.parse_args()
+    if args.sdk_root is None or not args.sdk_root.is_dir():
+        parser.error('Windows SDK root is unavailable; supply --sdk-root or AT1_SDK_ROOT')
+    if not args.cmd or not (Path(args.cmd).is_file() or shutil.which(args.cmd)):
+        parser.error('cmd.exe is unavailable; supply --cmd or AT1_WINDOWS_CMD')
+    for key in ('AGENT_RUN_DIR', 'AGENT_OUT_DIR', 'AGENT_OBJ_DIR'):
+        value = os.environ.get(key)
+        if not value or not Path(value).is_dir():
+            parser.error(f'{key} must name an existing isolated working directory')
     try:
         workspace_tools = build_workspace_tools()
         args.jobs = workspace_tools.default_jobs(args.jobs)
         optimization = optimization_tools.Optimization.from_arguments(args)
     except (ValueError, OSError) as error:
         parser.error(str(error))
-    if not os.environ.get('AGENT_OBJ_DIR'):
-        parser.error('run through agent-storage')
     runtime = args.runtime.resolve(strict=True)
     elf = args.elf.resolve(strict=True)
     generated = args.generated.resolve()
@@ -1497,7 +1506,7 @@ def main() -> int:
             raise subprocess.CalledProcessError(result.returncode, command)
 
     def windows_run(*commands: list[str], workdir: Path | None = None) -> None:
-        command = mapped_windows_command(workdir if workdir is not None else build, list(commands))
+        command = mapped_windows_command(workdir if workdir is not None else build, list(commands), args.cmd)
         # Process-local recovery for WSL's binfmt launch handoff. Keep the
         # same mapped CMD sequence and do not touch the host's registrations.
         if os.environ.get('AT1_WSL_BUILD_EXPLICIT_INIT') == '1':
