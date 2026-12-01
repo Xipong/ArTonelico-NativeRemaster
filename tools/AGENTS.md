@@ -5,6 +5,7 @@
 | Задача | Инструмент |
 |---|---|
 | Владельцы, потребители, тесты | [`locate.py`](locate.py) |
+| Границы и удалённые пути репозитория | [`audit_repository.py`](audit_repository.py) |
 | Windows PLAYER | [`build_windows.py`](build_windows.py) |
 | Локальный EE translator | [`build_local_translator.py`](build_local_translator.py) |
 | SDK графического HAL | [`build_wgpu_hal.py`](build_wgpu_hal.py) |
@@ -34,5 +35,5 @@
 и соответствующие корневые `tests/test_*.py`. При правке экспорта используй
 реальные сборщики архивов в fixtures: проверяй содержимое, пути и отказ от
 чужих ресурсов. После изменения маршрутов выполни
-`python tools/locate.py --write-map`, `python tools/locate.py --check` и
-`python tools/check_docs.py`.
+`python tools/locate.py --write-map`, `python tools/locate.py --check`,
+`python tools/audit_repository.py` и `python tools/check_docs.py`.
