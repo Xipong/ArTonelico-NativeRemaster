@@ -301,8 +301,35 @@ void model_opacity() {
     require(pc::model_alpha(64.f,128.f,.5f)==pc::AlphaRange{32,64,true},"model fade interval excludes a shaded value");
     std::puts("PASS model source opacity, instance fades and wrapped-range refusal");
 }
+void resident_material_proof() {
+    auto setup=material(0x44,0,6,0);
+    setup[0]|=64u;
+    setup[8]=64;
+    const auto proof=[&](pc::AlphaRange a,bool dual=true,pc::RgbRange rgb=pc::RgbRange::bytes) {
+        return pc::prove(setup.data(),{a,dual,rgb});
+    };
+    const auto low=proof(pc::AlphaRange::constant(10));
+    for (unsigned a=0;a<64;++a) {
+        const auto inputs=byte_source(pc::AlphaRange::constant(a),true);
+        require(proof(inputs.source_alpha)==low,"fade within one coverage domain invalidated PSOs");
+        require(pc::compile(setup.data(),inputs)==pc::compile_proven(setup.data(),low),
+                "resident proof changed material intent");
+    }
+    const auto high=proof(pc::AlphaRange::constant(64));
+    require(high!=proof(pc::AlphaRange::constant(65)),"strict alpha threshold was lost");
+    require(proof(pc::AlphaRange::constant(128))!=proof(pc::AlphaRange::constant(129)),
+            "source-weight extrapolation boundary was lost");
+    require(proof({0,128,true})!=proof(pc::AlphaRange::constant(128)),
+            "mixed coverage collapsed to all-pass");
+    require(proof(pc::AlphaRange::constant(100),false)!=proof(pc::AlphaRange::constant(100)),
+            "dual-source capability was lost");
+    require(proof(pc::AlphaRange::constant(100),true,pc::RgbRange::unknown)!=proof(pc::AlphaRange::constant(100)),
+            "RGB proof was lost");
+    std::puts("PASS resident PSO proof reuses stable fade domains");
+}
 }
 int main() {
+    resident_material_proof();
     coverage_and_order();all_coverage_comparisons();blend_arithmetic();
     extended_source_color();effects_are_explicit();source_alpha_bounds();model_opacity();
 }

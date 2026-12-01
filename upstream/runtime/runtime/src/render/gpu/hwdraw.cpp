@@ -1395,8 +1395,7 @@ struct WorldMaterial {
     native_image::TextureLease native_image;
     std::shared_ptr<SceneBindings> bindings;
     std::shared_ptr<const WorldImage> replacement;
-    pc_material::AlphaRange pc_alpha;
-    pc_material::RgbRange pc_rgb{};
+    pc_material::Proof pc_proof{};
     pc_material::Material pc;
     bool pc_ready{};
     std::array<std::array<At1HalRenderPipeline,4>,5> pc_pipeline{};
@@ -7702,10 +7701,10 @@ const pc_material::Material &world_pc_material(const WorldInstance &node,
         sample.object.fog>=0.f && sample.object.fog<=255.f;
     const auto rgb=pc_material::shaded_rgb(material.setup.data(),state.floor_info[0] ? 128u : 255u,
         sample.object.tint,bounded_fog);
-    if(!material.pc_ready || material.pc_alpha!=alpha || material.pc_rgb!=rgb) {
-        material.pc_alpha=alpha;
-        material.pc_rgb=rgb;
-        material.pc=pc_material::compile(material.setup.data(),{alpha,g_gpu.pc_dual_source,rgb});
+    const auto proof=pc_material::prove(material.setup.data(),{alpha,g_gpu.pc_dual_source,rgb});
+    if(!material.pc_ready || material.pc_proof!=proof) {
+        material.pc_proof=proof;
+        material.pc=pc_material::compile_proven(material.setup.data(),proof);
         material.pc_ready=true;
         material.pc_pipeline_ready.fill(false);
     }

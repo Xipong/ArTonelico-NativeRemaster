@@ -128,6 +128,7 @@ struct Material {
     Premultiply premultiply{}; // source contribution before attachment normalization
     std::array<CoveragePass,4> passes{};
     unsigned pass_count{};
+    constexpr bool operator==(const Material &) const = default;
     constexpr bool hardware() const { return effect==Effect::none; }
     constexpr bool uses_depth() const {
         if (depth!=DepthCompare::always) return true;
@@ -178,7 +179,24 @@ constexpr int coverage(AlphaCompare comparison,unsigned reference,AlphaRange ran
     return a==b ? int(a) : -1;
 }
 
-constexpr Material compile(const std::uint32_t *s,Inputs inputs={}) {
+// The compiler only consumes these material decisions, not the numerical
+// opacity interval itself. Keep this proof shared with the resident PSO key:
+// varying fades inside the same decision domain must not invalidate pipelines.
+struct Proof {
+    int coverage_outcome{};
+    bool bounded_source_weight{},dual_source{};
+    RgbRange source_rgb{};
+    constexpr bool operator==(const Proof &) const = default;
+};
+
+constexpr Proof prove(const std::uint32_t *s,Inputs inputs={}) {
+    const auto alpha=(s[0]&64u) ? AlphaCompare(s[7]&7u) : AlphaCompare::always;
+    return {coverage(alpha,std::uint8_t(s[8]),inputs.source_alpha),
+            inputs.source_alpha.known && inputs.source_alpha.maximum<=128,
+            inputs.dual_source,inputs.source_rgb};
+}
+
+constexpr Material compile_proven(const std::uint32_t *s,Proof proof) {
     Material result;
     const auto flags=s[0],modes=s[7];
     result.alpha=(flags&64u) ? AlphaCompare(modes&7u) : AlphaCompare::always;
@@ -203,7 +221,7 @@ constexpr Material compile(const std::uint32_t *s,Inputs inputs={}) {
         if (byte!=255) color_mask|=1u<<i;
         partial_mask|=byte!=0 && byte!=255;
     }
-    const auto outcome=coverage(result.alpha,result.reference,inputs.source_alpha);
+    const auto outcome=proof.coverage_outcome;
     const auto fail=(modes>>4)&3u;
     std::array<CoveragePass,2> coverage_passes{};
     unsigned count=0;
@@ -240,7 +258,7 @@ constexpr Material compile(const std::uint32_t *s,Inputs inputs={}) {
             if (c==1 && s[3]!=1) return effect(Effect::destination_alpha);
             result.source_weight=c==0;
             if (c==1) result.fixed=128; // RGB24 has authored opaque destination alpha.
-            const bool bounded=result.source_weight ? inputs.source_alpha.known && inputs.source_alpha.maximum<=128 : result.fixed<=128;
+            const bool bounded=result.source_weight ? proof.bounded_source_weight : result.fixed<=128;
             const auto factor=result.source_weight ? Factor::source_alpha :
                 result.fixed==128 ? Factor::one : Factor::constant;
             const auto inverse=result.source_weight ? Factor::inverse_source_alpha :
@@ -263,11 +281,11 @@ constexpr Material compile(const std::uint32_t *s,Inputs inputs={}) {
                 if (!bounded) return effect(Effect::extrapolated_blend);
                 // Subtraction must see the extended source before saturation.
                 // Even premultiplying cannot move that clamp before Cd*C.
-                if (inputs.source_rgb!=RgbRange::bytes) return effect(Effect::extended_difference);
+                if (proof.source_rgb!=RgbRange::bytes) return effect(Effect::extended_difference);
                 result.intent=Intent::difference;result.source=result.destination=factor;
                 result.operation=Operation::subtract;
             } else return effect(Effect::nonstandard_blend);
-            if (inputs.source_rgb==RgbRange::unknown && result.intent!=Intent::scaled)
+            if (proof.source_rgb==RgbRange::unknown && result.intent!=Intent::scaled)
                 return effect(Effect::unbounded_color);
         }
     }
@@ -276,7 +294,7 @@ constexpr Material compile(const std::uint32_t *s,Inputs inputs={}) {
     for (unsigned i=0;i<count;++i) {
         auto pass=coverage_passes[i];
         if ((pass.color_mask&8u) && result.uses_alpha_factor()) {
-            if (inputs.dual_source) pass.dual_source=true;
+            if (proof.dual_source) pass.dual_source=true;
             else {
                 const auto alpha=CoveragePass{pass.gate,8,false,true,false};
                 pass.color_mask&=7u;
@@ -291,6 +309,10 @@ constexpr Material compile(const std::uint32_t *s,Inputs inputs={}) {
         result.passes[result.pass_count++]=pass;
     }
     return result;
+}
+
+constexpr Material compile(const std::uint32_t *s,Inputs inputs={}) {
+    return compile_proven(s,prove(s,inputs));
 }
 
 } // namespace ps2::renderer::gpu::hw::pc_material
