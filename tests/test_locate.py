@@ -229,6 +229,18 @@ class NavigatorTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 locate.changed_paths(root, "--help")
 
+    def test_removed_directory_still_routes_its_old_children(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            owner = root / "native/hal"
+            owner.mkdir(parents=True)
+            domain = {"id": "hal", "owners": [{"path": "native/hal/"}],
+                      "adapters": [], "consumers": [], "contracts": [], "tests": []}
+            before = list(locate.path_routes(root, [domain], "native/hal/Cargo.toml"))
+            self.assertEqual(len(before), 1)
+            owner.rmdir()
+            self.assertEqual(list(locate.path_routes(root, [domain], "native/hal/Cargo.toml")), before)
+
     def test_symbol_definition_precedes_general_owner_routes(self):
         for command in (["--symbol", "OrderedSceneFrame"], ["OrderedSceneFrame"]):
             with self.subTest(command=command):

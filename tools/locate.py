@@ -63,8 +63,7 @@ def path_routes(root, domains, value):
         matches = [
             (role, path) for role, path in entries
             if target == path.rstrip("/") or path.startswith(target + "/")
-            or ((path.endswith("/") or (root / path).is_dir())
-                and target.startswith(path.rstrip("/") + "/"))
+            or (path.endswith("/") and target.startswith(path))
         ]
         if matches:
             yield domain, matches
@@ -258,6 +257,8 @@ def check_registry(root, domains):
                 if not path.exists():
                     errors.append(f"{ident}: missing {role} path {value}")
                     continue
+                if path.is_dir() != value.endswith("/"):
+                    errors.append(f"{ident}: directory routes must end with / and file routes must not: {value}")
                 if path.is_dir() and tracked is not None and not any(
                     tracked_path.startswith(value.rstrip("/") + "/") for tracked_path in tracked
                 ):
