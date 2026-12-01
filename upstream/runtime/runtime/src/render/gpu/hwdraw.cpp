@@ -1320,7 +1320,9 @@ struct SceneDepth {
     At1HalTextureView view{};
     At1HalTexture integer{}, snapshot{};
     At1HalTextureView integer_view{}, snapshot_view{};
+    NativeDepthSync::CachedGroup authored_sync_binding;
     ~SceneDepth() {
+        authored_sync_binding.reset();
         if (snapshot_view) at1HalTextureViewRelease(snapshot_view);
         if (snapshot) memlog::del_texture(snapshot);
         if (integer_view) at1HalTextureViewRelease(integer_view);
@@ -2037,7 +2039,8 @@ struct SceneAuthoredDepth {
         if (write==Write::none) return;
         if (write==Write::sync)
             native_depth_sync.sync_authored_depth(encoder,floating,snapshot() ? target.snapshot_view : nullptr,
-                target.integer_view,width,height);
+                target.integer_view,width,height,
+                floating==target.view ? &target.authored_sync_binding : nullptr);
         // Float can be off-grid even after the projected integer is correct.
         target.exact_float_view=target.z16_range=false;
         target.reconciled_float=write!=Write::dead;
@@ -3936,14 +3939,14 @@ static void scene_reset_work() {
     SC.selection = nullptr;
 }
 
-void reset_persistent_scene_bindings();
+namespace live { void reset_scene_binding_caches(); }
 
 void scene_reset(bool source_replaced) {
+    live::reset_scene_binding_caches();
     scene_dialogue_retire();
     authored_scene::invalidate_layout();
     live::reset_motion_proof();
     if(source_replaced) {
-        reset_persistent_scene_bindings();
         live::source_color_reads.clear();
         live::LV.world_resources.clear();live::LV.world_states.clear();
         live::LV.world_images.clear();live::LV.world_image_cursor={};
@@ -4058,6 +4061,7 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
     const SceneOutput next{width,height,logical_w,logical_h,widescreen,x_scale};
     SC.selection=nullptr;
     if(scene_output==next) return;
+    live::reset_scene_binding_caches();
     for(const auto &surface:source_surfaces)
         if(surface.color)if(auto color=scene_read_color(surface.color))source_color_reads[surface.color]=std::move(color);
     struct ResizeScope {~ResizeScope(){resizing_surfaces.clear();}} resize_scope;
@@ -6861,16 +6865,9 @@ struct FieldBatch {
         return live_inputs!=nullptr;
     }
     void reset() {
-        metadata.reset(); first=nullptr; direct=false; extra_bounds={};
+        metadata.reset(); first=nullptr; direct=false; bounds={}; extra_bounds={}; sample_count=0;
     }
-    void clear_all() {
-        reset();
-        groups.reset();
-        if (live_inputs) memlog::del_group(std::exchange(live_inputs, nullptr));
-        input_color = nullptr;
-        input_depth = nullptr;
-    }
-    ~FieldBatch() { clear_all(); }
+    ~FieldBatch() { reset(); if (live_inputs) memlog::del_group(live_inputs); }
 };
 
 
@@ -7051,117 +7048,101 @@ struct SceneBindingKeyHash {
 };
 
 class SceneBindings {
-    struct Entry {
-        SceneBindingKey key{};
-        At1HalBindGroup group{};
-        std::uint64_t used{};
-        std::uint64_t frame{};
-    };
-    std::vector<Entry> entries_;
-    std::unordered_map<SceneBindingKey, unsigned, SceneBindingKeyHash> index_;
+    struct Entry { SceneBindingKey key{}; At1HalBindGroup group{}; std::uint64_t used{}; };
+    std::array<Entry,8> entries_{};
     std::uint64_t serial_{};
-    std::uint64_t frame_{};
-    std::uint64_t render_gen_{};
     unsigned recent_{};
-    bool indexed_{};
 public:
-    explicit SceneBindings(unsigned capacity = 8)
-        : entries_(std::max(capacity, 1u)), indexed_(capacity > 16) {
-        if (indexed_) index_.reserve(capacity * 2);
-    }
+    SceneBindings() = default;
     SceneBindings(const SceneBindings &) = delete;
-    ~SceneBindings() { clear(); }
-
-    void clear() {
-        for (auto &entry : entries_) {
-            if (entry.group) memlog::del_group(std::exchange(entry.group, nullptr));
-            entry.used = 0;
-            entry.frame = 0;
-        }
-        if (indexed_) index_.clear();
-        recent_ = 0;
-    }
-
-    void begin_frame(std::uint64_t current_render_gen) {
-        if (render_gen_ != current_render_gen) {
-            clear();
-            render_gen_ = current_render_gen;
-        }
-        ++frame_;
-    }
-
-    void sweep(std::uint64_t max_age = 4) {
-        if (frame_ <= max_age) return;
-        const auto cutoff = frame_ - max_age;
-        for (unsigned i = 0; i < entries_.size(); ++i) {
-            auto &entry = entries_[i];
-            if (entry.group && entry.frame < cutoff) {
-                if (indexed_) index_.erase(entry.key);
-                memlog::del_group(std::exchange(entry.group, nullptr));
-                entry.used = 0;
-                entry.frame = 0;
-            }
-        }
-    }
+    ~SceneBindings() { for (auto &entry:entries_) if (entry.group) memlog::del_group(entry.group); }
 
     template<class Create>
     At1HalBindGroup get(const SceneBindingKey &key, Create create, bool &hit) {
-        hit = true;
-        const auto use = [&](unsigned i) {
-            recent_ = i;
-            entries_[i].used = ++serial_;
-            entries_[i].frame = frame_;
-            return entries_[i].group;
+        hit=true;
+        const auto use=[&](unsigned i) {
+            recent_=i; entries_[i].used=++serial_; return entries_[i].group;
         };
-        if (const auto &last = entries_[recent_]; last.group && last.key == key) return use(recent_);
-        if (indexed_) {
-            if (const auto it = index_.find(key); it != index_.end()) {
-                return use(it->second);
-            }
-            unsigned victim = 0;
-            for (unsigned i = 0; i < entries_.size(); ++i) {
-                const auto &entry = entries_[i];
-                if (!entry.group) { victim = i; break; }
-                if (entry.used < entries_[victim].used) victim = i;
-            }
-            hit = false;
-            auto &entry = entries_[victim];
-            if (entry.group) {
-                index_.erase(entry.key);
-                memlog::del_group(std::exchange(entry.group, nullptr));
-            }
-            const auto group = create();
-            entry = {key, group, 0, frame_};
-            if (group) index_.emplace(key, victim);
-            return use(victim);
+        if (const auto &last=entries_[recent_]; last.group && last.key==key) return use(recent_);
+        unsigned victim=0;
+        for (unsigned i=0;i<entries_.size();++i) {
+            const auto &entry=entries_[i];
+            if (entry.group && entry.key==key) return use(i);
+            if (!entry.group || (entries_[victim].group && entry.used<entries_[victim].used)) victim=i;
         }
-        unsigned victim = 0;
-        for (unsigned i = 0; i < entries_.size(); ++i) {
-            const auto &entry = entries_[i];
-            if (entry.group && entry.key == key) return use(i);
-            if (!entry.group || (entries_[victim].group && entry.used < entries_[victim].used)) victim = i;
-        }
-        hit = false;
-        auto &entry = entries_[victim];
-        if (entry.group) memlog::del_group(std::exchange(entry.group, nullptr));
-        entry = {key, create(), 0, frame_};
+        hit=false;
+        auto &entry=entries_[victim];
+        if (entry.group) memlog::del_group(std::exchange(entry.group,nullptr));
+        entry={key,create(),0};
         return use(victim);
     }
 };
 
-SceneBindings &persistent_scene_bindings() {
-    static SceneBindings instance(256);
+// Raster bindings that can be shared across partial encodes of one source
+// tape. The texture owner is kept visible to TextureDecoder::cache_usage;
+// external feedback/destination snapshots never enter this cache. Clear it
+// before retiring native surface/texture owners, not several frames later.
+// Fixed four-way sets avoid heap churn and a full-cache scan on every miss.
+class SourceSceneBindings {
+    struct Entry {
+        SceneBindingKey key{};
+        std::shared_ptr<DecodedTexture> texture;
+        At1HalBindGroup group{};
+        std::uint64_t used{};
+    };
+    static constexpr unsigned ways=4, sets=8;
+    std::array<Entry,ways*sets> entries_{};
+    std::uint64_t serial_{},render_gen_{};
+    Entry *recent_{};
+public:
+    SourceSceneBindings()=default;
+    SourceSceneBindings(const SourceSceneBindings &)=delete;
+    ~SourceSceneBindings(){clear();}
+    void clear() {
+        for(auto &entry:entries_) {
+            if(entry.group)memlog::del_group(entry.group);
+            entry={};
+        }
+        recent_=nullptr;serial_=0;
+    }
+    void begin_source(std::uint64_t render_gen) {
+        if(render_gen_!=render_gen) {clear();render_gen_=render_gen;}
+    }
+    template<class Create>
+    At1HalBindGroup get(const SceneBindingKey &key,const std::shared_ptr<DecodedTexture> &texture,
+                         Create create,bool &hit) {
+        hit=true;
+        const auto use=[&](Entry &entry) {
+            recent_=&entry;entry.used=++serial_;return entry.group;
+        };
+        if(recent_ && recent_->group && recent_->key==key)return use(*recent_);
+        auto *set=entries_.data()+(SceneBindingKeyHash{}(key)&(sets-1))*ways;
+        auto *victim=set;
+        for(unsigned i=0;i<ways;++i) {
+            auto &entry=set[i];
+            if(entry.group && entry.key==key)return use(entry);
+            if(!entry.group || (victim->group && entry.used<victim->used))victim=&entry;
+        }
+        hit=false;
+        if(victim->group)memlog::del_group(victim->group);
+        *victim={key,texture,create(),0};
+        if(!victim->group)victim->texture.reset();
+        return use(*victim);
+    }
+};
+static SourceSceneBindings &source_scene_bindings() {
+    static SourceSceneBindings instance;
     return instance;
 }
-
-FieldBatch &persistent_field_batch() {
-    static FieldBatch instance;
+static FieldMetadataGroups &source_field_metadata_groups() {
+    // Only the arena page descriptor is persistent; FieldBatch itself
+    // contains raw pointers into the current tape and must stay local.
+    static FieldMetadataGroups instance;
     return instance;
 }
-
-void reset_persistent_scene_bindings() {
-    persistent_scene_bindings().clear();
-    persistent_field_batch().clear_all();
+void reset_scene_binding_caches() {
+    source_scene_bindings().clear();
+    source_field_metadata_groups().reset();
 }
 
 class WorldFieldBinding {
@@ -9962,10 +9943,10 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
     std::uint64_t snapshot_groups=0, snapshot_triangles=0;
     std::uint64_t field_groups=0,field_shapes=0,field_elided_bytes=0;
     std::uint64_t field_direct_groups=0,field_direct_bytes=0;
-    auto &bindings = persistent_scene_bindings();
-    bindings.begin_frame(LV.render_gen);
-    auto &field = persistent_field_batch();
-    field.reset();
+    SceneBindings bindings;
+    auto &source_bindings=source_scene_bindings();
+    source_bindings.begin_source(LV.render_gen);
+    FieldBatch field;
     const auto decode_source=[&](const std::uint32_t *setup) -> std::shared_ptr<DecodedTexture> {
         const auto address=reinterpret_cast<std::uintptr_t>(setup);
         const auto begin=reinterpret_cast<std::uintptr_t>(LV.setups.data());
@@ -10199,7 +10180,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                         meta[4]=admitted_bounds.x; meta[5]=admitted_bounds.y;
                         meta[6]=admitted_bounds.w; meta[7]=admitted_bounds.h;
                         const bool direct=field.bind_live(g.color_view,g.depth_owner->integer_view);
-                        auto group=field.groups.bind(meta);
+                        auto group=source_field_metadata_groups().bind(meta);
                         if (group) {
                             field.metadata=group; field.first=&LV.ops[begin+1];
                             field.bounds=admitted_bounds; field.sample_count=admitted_pixels;
@@ -10575,8 +10556,14 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                     } else if (slot && *slot) {
                         binding.group=items[*slot-1].group;
                         hit=true;
+                    } else if (texture && texture->bytes>(1ull<<20)) {
+                        // Oversized textures are caller-owned, not hidden
+                        // retention in a binding cache.
+                        binding.group=create();
+                        binding.owned=true;
                     } else {
-                        binding.group=bindings.get(key,create,hit);
+                        binding.group=(!source && !shadow) ? source_bindings.get(key,texture,create,hit)
+                                                            : bindings.get(key,create,hit);
                         // A later material may evict this cache entry before
                         // encoding this draw. Pin the exact bound handles.
                         if (binding.group) {
@@ -10847,13 +10834,14 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
     if (snapshot_census && upto==~0u) snapshot_census->finish();
     if (field_domain) *field_domain=world_pass.field_domain();
     flush_world_parameters();
-    field.reset();
-    bindings.sweep(4);
     return cp;
 }
 
 void scene_submitted() {
     using namespace live;
+    // Encoded HAL commands have their own pins. Retire cache references
+    // before native owners and decoder leases are released/recycled.
+    source_scene_bindings().clear();
     scene_dialogue_cancel();
     // The async source owner drains this handoff before encoding the next
     // source. Motion replay itself submits or discards its encoder while its
