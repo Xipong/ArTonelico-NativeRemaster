@@ -3927,7 +3927,7 @@ static bool init_scene(Context &ctx) {
         compute.compute.entryPoint=sv("generate_world_indirect");
         g_gpu.world_indirect_compute=at1HalDeviceCreateComputePipeline(ctx.device,&compute);
         g_gpu.world_indirect_commands=make_buffer(ctx,world_indirect_bytes,
-            At1HalBufferUsage_Storage|At1HalBufferUsage_Indirect);
+            At1HalBufferUsage_Storage|At1HalBufferUsage_Indirect|At1HalBufferUsage_CopySrc);
         if (!g_gpu.world_indirect_compute || !g_gpu.world_indirect_commands) return false;
         auto entry=AT1_HAL_BIND_GROUP_ENTRY_INIT;
         entry.binding=12;entry.buffer=g_gpu.world_indirect_commands;entry.size=world_indirect_bytes;

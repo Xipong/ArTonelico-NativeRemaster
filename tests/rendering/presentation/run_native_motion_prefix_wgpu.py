@@ -47,6 +47,7 @@ def main():
     wraps = ('at1HalEncoderBeginRenderPass', 'at1HalSubmit', 'at1HalDeviceCreateTexture', 'at1HalEncoderCopyTextureToTexture',
              'at1HalQueueWriteRgba8MipChain',
              'at1HalComputePassDispatchWorkgroups', 'at1HalRenderPassDrawWithState',
+             'at1HalRenderPassDrawIndirectWithState', 'at1HalRenderPassDrawIndirectCountWithState',
              'at1HalDeviceCreateRenderPipeline')
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap=' + name for name in wraps],
                     '-pthread', library, '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)

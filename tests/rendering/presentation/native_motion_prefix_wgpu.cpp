@@ -26,6 +26,7 @@ unsigned pc_material_draws{};
 std::unordered_set<At1HalRenderPipeline> pc_material_pipelines;
 unsigned world_color_copies{},world_depth_copies{},world_passes{},world_field_passes{};
 unsigned world_raster_draws{};
+unsigned world_indirect_calls{},world_indirect_capacity{};
 std::uint64_t world_color_copy_bytes{},world_depth_copy_bytes{};
 unsigned world_compute_dispatches{};
 unsigned world_texture_imports{};
@@ -66,6 +67,25 @@ extern "C" void __wrap_at1HalRenderPassDrawWithState(At1HalRenderPass pass,const
     world_raster_draws+=measure_world;
     pc_material_draws+=pc_track_materials && state && pc_material_pipelines.contains(state->pipeline);
     __real_at1HalRenderPassDrawWithState(pass,state,vertices,instances,first,base_instance);
+}
+extern "C" void __real_at1HalRenderPassDrawIndirectWithState(At1HalRenderPass,const At1HalRenderDrawState *,At1HalBuffer,std::uint64_t,std::uint32_t);
+extern "C" void __wrap_at1HalRenderPassDrawIndirectWithState(At1HalRenderPass pass,const At1HalRenderDrawState *state,
+        At1HalBuffer arguments,std::uint64_t offset,std::uint32_t count) {
+    world_indirect_calls+=measure_world;
+    if(measure_world)world_indirect_capacity+=count;
+    world_raster_draws+=measure_world;
+    pc_material_draws+=pc_track_materials && state && pc_material_pipelines.contains(state->pipeline);
+    __real_at1HalRenderPassDrawIndirectWithState(pass,state,arguments,offset,count);
+}
+extern "C" void __real_at1HalRenderPassDrawIndirectCountWithState(At1HalRenderPass,const At1HalRenderDrawState *,
+        At1HalBuffer,std::uint64_t,At1HalBuffer,std::uint64_t,std::uint32_t);
+extern "C" void __wrap_at1HalRenderPassDrawIndirectCountWithState(At1HalRenderPass pass,const At1HalRenderDrawState *state,
+        At1HalBuffer arguments,std::uint64_t offset,At1HalBuffer counts,std::uint64_t count_offset,std::uint32_t capacity) {
+    world_indirect_calls+=measure_world;
+    if(measure_world)world_indirect_capacity+=capacity;
+    world_raster_draws+=measure_world;
+    pc_material_draws+=pc_track_materials && state && pc_material_pipelines.contains(state->pipeline);
+    __real_at1HalRenderPassDrawIndirectCountWithState(pass,state,arguments,offset,counts,count_offset,capacity);
 }
 extern "C" At1HalRenderPipeline __real_at1HalDeviceCreateRenderPipeline(
     At1HalDevice,const At1HalRenderPipelineDescriptor *);
@@ -1135,6 +1155,10 @@ int main(int argc,char **argv) try {
         return 0;
     }
 #ifndef AT1_NATIVE_PC_ONLY
+    if (argc == 2 && std::string_view(argv[1]) == "native-pc-indirect") {
+        hw::pc_material_test::indirect_pixels();
+        return 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "native-pc-depth-domain") {
         hw::pc_material_test::depth_domain();
         return 0;

@@ -211,6 +211,51 @@ void run(const std::vector<Layer> &layers,unsigned format,const char *label,unsi
     oracle(render(recipes),layers,format,label,tolerance);
 }
 
+#ifndef AT1_NATIVE_PC_ONLY
+// Read the actual GPU argument/count buffer after the production encoder.
+// No CPU-generated expected argument buffer is ever fed into the draw.
+void indirect_pixels() {
+    initialize(PSMCT24);
+    need(g_gpu.world_indirect,"indirect firstInstance capability required by this fixture");
+    Layer layer;layer.x=4;layer.y=4;layer.w=24;layer.h=24;layer.z=100;
+    layer.color=0x40735129u;layer.blend=Blend::over;
+    auto first=recipe(layer,PSMCT24,0x5101);
+    first.source.model=identity;
+    std::array<Recipe,4> items{first,first,first,first};
+    constexpr std::array<float,4> shifts{0,2000,12,4};
+    constexpr std::array<float,4> depths{0,0,-20,50};
+    std::array<Layer,4> expected{};
+    for(unsigned i=0;i<items.size();++i) {
+        auto &item=items[i];
+        item.source.instance=0x5101+i;
+        item.source.model[3][0]=shifts[i];item.source.model[3][2]=depths[i];
+        expected[i]=layer;expected[i].x+=shifts[i];expected[i].z+=depths[i];
+        const auto node=queue(item);
+        need(node->source.object.instance==item.source.instance,"all candidates admitted in source order");
+    }
+    world_indirect_calls=world_indirect_capacity=0;
+    measure_world=true;
+    const auto encoder=encode();
+    measure_world=false;
+    need(world_indirect_calls==1 && world_indirect_capacity==4,
+         "four compatible instances share one GPU indirect bucket");
+    const auto output=gpu::make_buffer(world_indirect_bytes,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+    at1HalEncoderCopyBufferToBuffer(encoder,g_gpu.world_indirect_commands,0,output,0,world_indirect_bytes);
+    oracle(read(encoder,SC.gen->color,SC.gen->depth),expected,PSMCT24,"indirect ordered instance coverage",3);
+    std::array<std::uint32_t,world_indirect_limit*8> words{};
+    need(read_replay_buffer(output,sizeof words,words.data()),"read GPU generated draw list");
+    at1HalBufferRelease(output);
+    need(words[world_indirect_limit*4]==3,"GPU count excludes the offscreen instance");
+    constexpr std::array<unsigned,3> visible{0,2,3};
+    for(unsigned i=0;i<visible.size();++i)
+        need(words[i*4]==6 && words[i*4+1]==1 && words[i*4+2]==0 && words[i*4+3]==visible[i],
+             "GPU compacts arguments in original order with correct firstInstance");
+    need(words[12]==0 && words[13]==0 && words[14]==0 && words[15]==0,
+         "unused indirect records are cleared");
+    std::puts("PASS World GPU-generated indirect count, stable order, offscreen rejection and RGBA/D32.");
+}
+#endif
+
 void model_pixels() {
     for (unsigned program:{6u,9u}) for (bool textured:{false,true}) {
         initialize(PSMCT32);
