@@ -1254,8 +1254,9 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     // Keep original source coordinates in both canonical writes and native
     // submission. The native scene alone applies the display aspect.
     if (!ui::valid(canvas)) return refuse(10);
+    const bool pointer_ready=canvas.glyph_opacity==128;
     const auto submit = ui::submitter.load();
-    if (!submit || !submit(canvas)) {
+    if (!submit || !submit(std::move(canvas))) {
         pointer_pending_draw=false;
         throw std::runtime_error("owned native System text submission refused");
     }
@@ -1269,7 +1270,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         ++pointer_serial;
     }
     pointer.generation=pointer_serial;pointer_draw=pointer;pointer_binding=b;
-    pointer_pending_draw=canvas.glyph_opacity==128;
+    pointer_pending_draw=pointer_ready;
     return 2;
 }
 

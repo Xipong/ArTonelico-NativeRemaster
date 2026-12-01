@@ -46,39 +46,50 @@ bool read_native_surface_pixels(At1HalTexture texture,unsigned width,unsigned he
 }
 }
 
-// Native surface readback. The source request already owns its display
-// lifetime and bank choice; no transfer address is resolved here.
-bool capture_tile(const ::at1::display_resources::CaptureTile &request,std::span<std::uint8_t,768> output) {
-    if(!request.valid())throw std::logic_error("invalid native capture tile");
+// One ordered read of the selected color version serves the entire span.
+std::vector<std::uint8_t> capture_span(const ::at1::display_resources::CaptureSpan &request) {
+    using namespace ::at1::backdrop;
+    if(!request.valid())throw std::logic_error("invalid native capture span");
     flush_all();
     const auto image=hw::scene_read_color(request.color.value);
-    if(!image || image.logical_w!=640 || image.logical_h!=448 || !image.scale ||
+    if(!image || image.logical_w!=width || image.logical_h!=height || !image.scale ||
        !image.width || !image.height || !std::isfinite(image.x_scale) || image.x_scale<=0)
         throw std::runtime_error("native capture surface is unavailable");
     auto &cache=g_surface_readbacks[request.color==request.resources->colors[1] ? 1 : 0];
     if(cache.image.resource!=image.resource || cache.image.generation!=image.generation ||
        cache.image.owner!=image.owner) {
         // Retaining the selected value forces subsequent writers to detach.
-        // The entire linear image can serve later tiles of the same version;
+        // The entire linear image can serve later spans of the same version;
         // an intervening writer obtains a different generation automatically.
         SurfaceReadback next;
         next.image=image;
-        if(!read_native_surface_pixels(image.color,image.width,image.height,At1HalTextureAspect_All,next.pixels))return false;
+        if(!read_native_surface_pixels(image.color,image.width,image.height,At1HalTextureAspect_All,next.pixels))return {};
         cache=std::move(next);
     }
     // The authored capture takes sample zero at each source texel. At higher
     // density that is x+0.5/scale, followed by the surface's horizontal chart.
     // Preserve this sampling position rather than selecting the texel center.
-    for(unsigned y=0;y<16;++y)for(unsigned x=0;x<16;++x) {
-        const float px=(float((request.x+x)*image.scale)+.5f)/float(image.scale);
-        const float py=(float((request.y+y)*image.scale)+.5f)/float(image.scale);
-        const float projected=image.x_scale*px+.5f*(1.f-image.x_scale)*float(image.logical_w);
-        const auto sx=std::min(std::uint32_t(projected*float(image.width)/float(image.logical_w)),image.width-1);
-        const auto sy=std::min(std::uint32_t(py*float(image.height)/float(image.logical_h)),image.height-1);
-        const auto pixel=cache.pixels[std::size_t(sy)*image.width+sx];
-        for(unsigned channel=0;channel<3;++channel)output[(y*16+x)*3+channel]=std::uint8_t(pixel>>(channel*8));
+    std::vector<std::uint8_t> result(request.count*tile_bytes);
+    auto *output=result.data();
+    for(unsigned i=request.first_tile;i<request.first_tile+request.count;++i) {
+        const auto left=(i%columns)*tile,top=(i/columns)*tile;
+        std::array<std::uint32_t,tile> source_columns;
+        for(unsigned x=0;x<tile;++x) {
+            const float px=(float((left+x)*image.scale)+.5f)/float(image.scale);
+            const float projected=image.x_scale*px+.5f*(1.f-image.x_scale)*float(image.logical_w);
+            source_columns[x]=std::min(std::uint32_t(projected*float(image.width)/float(image.logical_w)),image.width-1);
+        }
+        for(unsigned y=0;y<tile;++y) {
+            const float py=(float((top+y)*image.scale)+.5f)/float(image.scale);
+            const auto sy=std::min(std::uint32_t(py*float(image.height)/float(image.logical_h)),image.height-1);
+            const auto *row=cache.pixels.data()+std::size_t(sy)*image.width;
+            for(const auto sx:source_columns) {
+                const auto pixel=row[sx];
+                for(unsigned channel=0;channel<pixel_bytes;++channel)*output++=std::uint8_t(pixel>>(channel*8));
+            }
+        }
     }
-    return true;
+    return result;
 }
 
 void surface_state(ps2::state::Stream &state) {

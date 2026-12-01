@@ -46,29 +46,32 @@ void native_surface_capture_pixels() {
             at1HalQueueWriteTexture(g_queue,&destination,pixels.data(),pixels.size()*4,&layout,&extent);
         }
         unsigned captures=0;
-        const auto capture=[&](unsigned bank,unsigned x,unsigned y) {
-            std::array<std::uint8_t,768> output{};
+        const auto capture=[&](unsigned bank,unsigned x,unsigned y,unsigned count=1) {
             const auto current=owner.current();
-            const bool accepted=gpu::capture_tile({current,current->colors[bank],x,y},output);
-            need(accepted,"capture native color tile");
+            const auto first=(y/16)*(logical_w/16)+x/16;
+            auto output=gpu::capture_span({current,current->colors[bank],first,count});
+            need(output.size()==count*768,"capture native color tiles");
             ++captures;
             return output;
         };
-        const auto check_pattern=[&](unsigned bank,unsigned x,unsigned y) {
-            const auto result=capture(bank,x,y);
-            for(unsigned j=0;j<16;++j)for(unsigned i=0;i<16;++i) {
-                // Exact rational form of the source sample-zero position.
-                const unsigned sx=wide ? (42u*g_scale*(x+i)+21u+4480u*g_scale)/40u : g_scale*(x+i);
-                const unsigned sy=g_scale*(y+j);
-                const auto expected=bytes(sample(sx,sy,bank));
-                if(!std::equal(expected.begin(),expected.end(),result.begin()+(j*16+i)*3)) {
-                    std::cerr<<"capture scale "<<g_scale<<" wide "<<wide<<" bank "<<bank
-                        <<" source ("<<x+i<<','<<y+j<<") physical ("<<sx<<','<<sy<<")\n";
-                    need(false,"native capture changed source sample-zero position");
+        const auto check_pattern=[&](unsigned bank,unsigned x,unsigned y,unsigned count=1) {
+            const auto result=capture(bank,x,y,count);
+            for(unsigned tile=0;tile<count;++tile) {
+                const auto left=(x+tile*16)%logical_w,top=y+((x+tile*16)/logical_w)*16;
+                for(unsigned j=0;j<16;++j)for(unsigned i=0;i<16;++i) {
+                    // Exact rational form of the source sample-zero position.
+                    const unsigned sx=wide ? (42u*g_scale*(left+i)+21u+4480u*g_scale)/40u : g_scale*(left+i);
+                    const unsigned sy=g_scale*(top+j);
+                    const auto expected=bytes(sample(sx,sy,bank));
+                    if(!std::equal(expected.begin(),expected.end(),result.begin()+tile*768+(j*16+i)*3)) {
+                        std::cerr<<"capture scale "<<g_scale<<" wide "<<wide<<" bank "<<bank
+                            <<" source ("<<left+i<<','<<top+j<<") physical ("<<sx<<','<<sy<<")\n";
+                        need(false,"native capture changed source sample-zero position");
+                    }
                 }
             }
         };
-        check_pattern(0,16,32);check_pattern(1,320,224);
+        check_pattern(0,608,32,4);check_pattern(1,320,224);
         check_pattern(0,624,432);check_pattern(1,0,0);
         const auto held=hw::scene_read_color(resources->colors[0].value);
         need(bool(held),"retain native capture color lease");

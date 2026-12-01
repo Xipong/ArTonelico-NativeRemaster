@@ -28,7 +28,7 @@ unsigned submitted{};
 ui::Canvas captured;
 std::u32string drawn;
 bool reject_submit=false, allocation_font=false, allocation_submit=false;
-bool submit(const ui::Canvas &canvas){
+bool submit(ui::Canvas canvas){
     ++submitted;
     if(allocation_submit)throw std::bad_alloc();
     captured=ink_reference::raster(canvas);return !reject_submit && ui::valid(canvas);

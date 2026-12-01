@@ -970,7 +970,8 @@ void Patch::finish_prepared_encounter(Cpu &c) {
        pending.canvas.space.display!=win::display())
         throw std::runtime_error("Native encounter source invocation changed");
     pending.canvas.encounter_base_draws=pending.count;
-    if(!win::submit(pending.canvas))throw std::runtime_error("Native encounter canvas submission failed");
+    pending.canvas.encounter_base_owner=input.caller_stack;
+    if(!win::submit(std::move(pending.canvas)))throw std::runtime_error("Native encounter canvas submission failed");
     for(unsigned i=0;i<pending.count;++i) {
         auto &draw=pending.draws[i];
         draw.material_only=true;
@@ -979,8 +980,6 @@ void Patch::finish_prepared_encounter(Cpu &c) {
         }
         at1_ui_screen::publish(c,draw);
     }
-    if(::at1::encounter_hud_qa::armed(input.frame))
-        ::at1::encounter_hud_qa::admitted(input.frame,input.epoch,input.caller_stack,pending.count);
 }
 
 bool Patch::prepared_encounter_pair(std::uint32_t stack,std::uint32_t sprite,

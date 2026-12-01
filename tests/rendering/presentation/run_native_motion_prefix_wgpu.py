@@ -54,6 +54,9 @@ def main():
                 raise RuntimeError(f'prefix ({fixture or "all"}, submit={submit_mode}) '
                                    f'exit {run.returncode}\n{run.stdout}{run.stderr}')
             print(run.stdout, end='', flush=True)
+            for line in run.stderr.splitlines():
+                if '[motion-authored-depth]' in line:
+                    print(line, flush=True)
 
 
 if __name__ == '__main__':

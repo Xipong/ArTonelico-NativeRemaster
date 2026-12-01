@@ -94,7 +94,7 @@ def test_retail_aot_native_surface_capture(raw_dir, tmp_path):
         return subprocess.run([exe, str(setup), mode], text=True, capture_output=True, timeout=10,
                               env=os.environ | {'ASAN_OPTIONS': 'detect_leaks=0'})
 
-    for mode in ('normal', 'hold', 'alternate', 'event', 'transition'):
+    for mode in ('normal', 'hold', 'alternate', 'event', 'transition', 'refill'):
         control = run(original, 0, mode)
         assert control.returncode == 0, control.stderr
         accepted = run(marked, 1, mode)
@@ -102,7 +102,8 @@ def test_retail_aot_native_surface_capture(raw_dir, tmp_path):
         control_hash = re.search(r'RAM=([0-9a-f]{16})', control.stdout)
         native_hash = re.search(r'RAM=([0-9a-f]{16})', accepted.stdout)
         assert control_hash and native_hash and control_hash[1] == native_hash[1]
-        assert '0 setup; 1120 reads; 0 writes;' in accepted.stdout
+        requests = 3 if mode == 'refill' else 2
+        assert f'0 setup; 1120 reads; 0 writes; {requests} requests;' in accepted.stdout
 
     changed_code = run(marked, 1, 'drift')
     assert changed_code.returncode == 0, changed_code.stderr

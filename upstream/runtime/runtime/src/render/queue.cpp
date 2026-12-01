@@ -138,6 +138,15 @@ void Ring::post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *d
     note_post(type,bytes);
 }
 
+std::uint64_t Ring::defer_post(Type type, std::uint32_t arg0, std::uint32_t arg1,
+                               const void *data, std::uint32_t bytes) {
+    if (!active() || type == kWrap || (type & kSpilled) ||
+        (bytes && !data) || sizeof(Header) + align16(bytes) > spill_above_) return 0;
+    put<1, true, true>(Header{type, bytes, arg0, arg1}, data, bytes);
+    note_post(type, bytes);
+    return write_;
+}
+
 bool Ring::post_split(Type type, std::uint32_t arg0, std::uint32_t arg1,
                       const void *first, std::uint32_t first_bytes,
                       const void *second, std::uint32_t second_bytes) {
@@ -202,7 +211,7 @@ void Ring::note_post(Type type, std::uint32_t bytes) {
 
 // Writes and publishes one message. The payload and optional trailer are
 // copied before advancing the head; the existing one-quarter limit still holds.
-template<unsigned Segments, bool WaitForSpace>
+template<unsigned Segments, bool WaitForSpace, bool Defer>
 bool Ring::put(const Header &header, const void *data, std::uint32_t ring_bytes,
                const void *trailer, std::uint32_t trailer_bytes,
                const void *records, std::uint32_t records_bytes) {
@@ -231,7 +240,7 @@ bool Ring::put(const Header &header, const void *data, std::uint32_t ring_bytes,
     if constexpr (Segments>1) std::memcpy(at + sizeof header + ring_bytes, trailer, trailer_bytes);
     if constexpr (Segments>2) std::memcpy(at + sizeof header + ring_bytes + trailer_bytes, records, records_bytes);
     write_ = head + need;
-    if (!holding_ || write_ - published_ >= kBatchBytes) publish();
+    if constexpr (!Defer) if (!holding_ || write_ - published_ >= kBatchBytes) publish();
     return true;
 }
 

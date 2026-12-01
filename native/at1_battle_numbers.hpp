@@ -83,7 +83,7 @@ struct Row {
 };
 // The original list owner submits a complete numeric group before the stock
 // formatter or sprite writer runs. The native row and its immutable resource
-// owner survive the synchronous ordered UI transport. No address in this
+// owner survive the ordered UI transport. No address in this
 // command points into guest RAM, scratchpad, or a generated GIF packet.
 struct Sprite {
     std::uint64_t uv0{}, xyz0{}, uv1{}, xyz1{};
@@ -110,9 +110,8 @@ struct Draw {
     unsigned party_ordinal{};
 };
 using Submit = bool (*)(const Draw &);
-// Refusal must leave the group's GS/GPU state untouched. Success owns both
-// its raster and exact source retirement. The caller retains Draw until the
-// acknowledgement; no new queue, delayed guest pointer, or save-state token.
+// Publication transfers the exact raster and ordered material retirement.
+// The caller separately commits its source RAM effects in the same list slot.
 inline std::atomic<Submit> submitter{nullptr};
 inline bool valid(Field field) {
     return field.number.size && field.number.size<=max_digits &&

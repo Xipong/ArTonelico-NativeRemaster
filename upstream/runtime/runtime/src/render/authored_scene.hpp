@@ -46,6 +46,9 @@ transport::Delivery receive(Command command, transport::Stamp stamp, Stage &&sta
 // refuses it; retained geometry and parameters then serve visual samples.
 // Never call without a running render pump or from inside its owner.
 inline bool stage_for_cutover(transport::Stamp stamp, ::at1::effect_author::Group &&group) noexcept {
+    // The effect recorder cannot stage a group with no passes. Keep the
+    // source callbacks and continuation on their ordinary path in this case.
+    if(group.passes.empty())return false;
     cutover_receipt.store(static_cast<std::uint32_t>(Admission::pending),std::memory_order_relaxed);
     if (offer(stamp,std::move(group),true)!=transport::Publish::queued) return false;
     queue::render().flush();

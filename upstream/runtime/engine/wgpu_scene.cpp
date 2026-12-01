@@ -107,7 +107,7 @@ bool Painter::encode_passes(At1HalEncoder encoder, Streams streams,
 }
 
 bool Painter::encode_validated_passes(At1HalEncoder encoder, Streams streams,
-                                      std::uint32_t vertex_count, std::span<const ScenePass> passes) const {
+                                      std::uint32_t vertex_count,std::span<const ScenePass> passes) const {
     if (!encoder || !materials_.ready()) return false;
     const auto size = std::uint64_t{vertex_count} * sizeof(Vertex);
     for (const auto &entry:passes) {
@@ -150,54 +150,66 @@ bool Painter::valid_passes(Streams streams, std::uint32_t vertex_count, std::spa
     return !has_draws || has_vertex_range(streams.vertices,streams.vertex_offset);
 }
 
-bool Painter::encode_recordings(At1HalEncoder encoder, std::span<const RecordingView> ordered) const {
+bool Painter::encode_recordings(At1HalEncoder encoder,std::span<const RecordingView> ordered,
+                                At1HalTextureView scene_depth,At1HalTextureView exact_depth,At1HalRenderPass scene_pass) const {
     if (!encoder || !materials_.ready() || ordered.empty()) return false;
     // EffectRenderer verifies owner identity for the entire batch first.
     // Each Recording already validated these immutable ranges and passes.
-    At1HalRenderPass render{};
+    At1HalRenderPass render=scene_pass;
     DrawState state;
-    const ScenePass *previous{};
+    Pass previous{};
+    bool previous_samples=false;
     const auto close=[&] {
-        if (!render) return;
+        if (!render || scene_pass) return;
         at1HalRenderPassEnd(render);
         at1HalRenderPassRelease(render);
         render=nullptr;
     };
     for (const auto &r:ordered) for (const auto &entry:r.passes) {
-        const auto &target=entry.target;
-        // Exact view identity fixes subresource, dimensions and usages. Do
-        // not fold a clear, a produced-surface read or a scissor transition.
-        const bool shares=previous && !previous->samples_surface && !entry.samples_surface &&
-            target.load==At1HalLoadOp_Load &&
-            previous->target.color==target.color && previous->target.depth==target.depth &&
-            previous->target.scissor==target.scissor;
+        auto target=entry.target;
+        if (target.color==r.source_color) target.color=r.output_color;
+        if (target.depth==r.source_depth) target.depth=r.output_depth;
+        const auto exact=target.depth==scene_depth ? exact_depth : nullptr;
+        // Exact view identity fixes subresource, dimensions and usages.
+        // Scissor changes have their own dynamic commands inside the pass.
+        const bool shares=scene_pass || (render && !previous_samples && !entry.samples_surface &&
+            target.load==At1HalLoadOp_Load && previous.color==target.color && previous.depth==target.depth);
         if (!shares) {
             close();
-            render=begin_pass(encoder,target);
+            render=begin_pass(encoder,target,exact);
             if (!render) return false;
             state={};
+        } else if (target.scissor!=previous.scissor) {
+            const auto &clip=target.scissor;
+            at1HalRenderPassSetScissorRect(render,clip[0],clip[1],clip[2],clip[3]);
         }
-        record_draws(render,r.streams,std::uint64_t{r.vertex_count}*sizeof(Vertex),entry.draws,state);
-        previous=&entry;
+        record_draws(render,r.streams,std::uint64_t{r.vertex_count}*sizeof(Vertex),entry.draws,state,{},
+                     exact!=nullptr,r.substitutions);
+        previous=target;
+        previous_samples=entry.samples_surface;
     }
     close();
     return true;
 }
 
-At1HalRenderPass Painter::begin_pass(At1HalEncoder encoder, const Pass &pass) const {
-    auto color = AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-    color.view = pass.color;
-    color.loadOp = pass.load;
-    color.storeOp = At1HalStoreOp_Store;
-    color.clearValue = pass.clear;
+At1HalRenderPass Painter::begin_pass(At1HalEncoder encoder,const Pass &pass,At1HalTextureView exact_depth) const {
+    At1HalRenderPassColorAttachment colors[]{AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT,
+                                           AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+    colors[0].view = pass.color;
+    colors[0].loadOp = pass.load;
+    colors[0].storeOp = At1HalStoreOp_Store;
+    colors[0].clearValue = pass.clear;
+    colors[1].view = exact_depth;
+    colors[1].loadOp = pass.load;
+    colors[1].storeOp = At1HalStoreOp_Store;
     auto depth = AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
     depth.view = pass.depth;
     depth.depthLoadOp = pass.load;
     depth.depthStoreOp = At1HalStoreOp_Store;
     depth.depthClearValue = materials_.clear_depth();
     auto desc = AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
-    desc.colorAttachmentCount = 1;
-    desc.colorAttachments = &color;
+    desc.colorAttachmentCount = exact_depth ? 2 : 1;
+    desc.colorAttachments = colors;
     desc.depthStencilAttachment = &depth;
     const auto render = at1HalEncoderBeginRenderPass(encoder, &desc);
     const auto [x,y,w,h]=pass.scissor;
@@ -207,8 +219,13 @@ At1HalRenderPass Painter::begin_pass(At1HalEncoder encoder, const Pass &pass) co
 
 void Painter::record_draws(At1HalRenderPass render, Streams streams, std::uint64_t size,
                            std::span<const Draw> ordered_draws, DrawState &state,
-                           std::span<const Clip> clips) const {
+                           std::span<const Clip> clips,bool paired_depth,
+                           const DrawSubstitutions *substitutions) const {
     if (ordered_draws.empty()) return;
+    const auto material_for=[&](const Draw &draw) {
+        return substitutions && draw.material==substitutions->source_material
+            ? substitutions->sampled_material : draw.material;
+    };
     const auto bind=[&](unsigned slot,At1HalBuffer buffer,std::uint64_t offset,std::uint64_t bytes) {
         const DrawState::VertexRange range{buffer,offset,bytes};
         if (state.streams[slot]==range) return;
@@ -224,20 +241,25 @@ void Painter::record_draws(At1HalRenderPass render, Streams streams, std::uint64
             active=clips[i];
             at1HalRenderPassSetScissorRect(render,active[0],active[1],active[2],active[3]);
         }
-        const bool resident=bool(draw.sprite);
-        if(resident)bind(0,draw.sprite->vertices,0,6*sizeof(Vertex));
+        const auto *sprite=draw.sprite.get();
+        if (sprite && substitutions && draw.sprite_index<substitutions->sprites.size()) {
+            if (const auto &sample=substitutions->sprites[draw.sprite_index]) sprite=sample.get();
+        }
+        const bool resident=sprite!=nullptr;
+        if(resident)bind(0,sprite->vertices,0,6*sizeof(Vertex));
         else {
             bind(0,streams.vertices,streams.vertex_offset,size);
             if(streams.previous)bind(1,streams.previous,streams.previous_offset,size);
         }
-        const auto p = materials_.select(draw.paint, draw.policy, !resident && streams.previous != nullptr,resident);
+        const auto p = materials_.select(draw.paint,draw.policy,!resident && streams.previous!=nullptr,resident,paired_depth);
         if (state.pipeline != p) at1HalRenderPassSetPipeline(render, state.pipeline = p);
-        if (state.material != draw.material) at1HalRenderPassSetBindGroup(render, 0, state.material = draw.material, 0, nullptr);
+        const auto material=material_for(draw);
+        if (state.material!=material) at1HalRenderPassSetBindGroup(render,0,state.material=material,0,nullptr);
         const auto backdrop=draw.backdrop;
         if(backdrop && state.backdrop!=backdrop)
             at1HalRenderPassSetBindGroup(render,1,state.backdrop=backdrop,0,nullptr);
-        if(resident && (state.sprite!=draw.sprite->group || state.sprite_offset!=draw.sprite->offset)) {
-            state.sprite=draw.sprite->group;state.sprite_offset=draw.sprite->offset;
+        if(resident && (state.sprite!=sprite->group || state.sprite_offset!=sprite->offset)) {
+            state.sprite=sprite->group;state.sprite_offset=sprite->offset;
             at1HalRenderPassSetBindGroup(render,2,state.sprite,1,&state.sprite_offset);
         }
         // Each draw has one instance and no instance-rate buffers. Use its
@@ -249,7 +271,7 @@ void Painter::record_draws(At1HalRenderPass render, Streams streams, std::uint64
         auto end = draw.first + draw.count;
         while (!resident && i + 1 < ordered_draws.size()) {
             const auto &next = ordered_draws[i + 1];
-            if (next.sprite || next.first != end || next.material != draw.material || next.paint != draw.paint ||
+            if (next.sprite || next.first != end || material_for(next)!=material || next.paint != draw.paint ||
                 next.policy != draw.policy || next.backdrop != draw.backdrop ||
                 (!clips.empty() && clips[i + 1] != active)) break;
             end += next.count;

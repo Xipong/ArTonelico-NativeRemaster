@@ -74,7 +74,7 @@ public:
     bool ready() const noexcept { return materials_ != nullptr; }
     bool supports_interpolation() const noexcept { return interpolated_[0][0] != nullptr; }
     At1HalBindGroup create_material(At1HalDevice, At1HalTextureView, bool linear) const;
-    At1HalRenderPipeline select(Paint, const MaterialPolicy &, bool interpolated,bool sprite=false) const noexcept;
+    At1HalRenderPipeline select(Paint, const MaterialPolicy &, bool interpolated,bool sprite=false,bool paired_depth=false) const noexcept;
     At1HalBindGroup create_sprite(At1HalDevice,At1HalBuffer,std::uint64_t bytes) const;
     double clear_depth() const noexcept { return depth_ == NearDepth::large ? 0.0 : 1.0; }
     static constexpr std::uint32_t packed_policy(const MaterialPolicy &policy) noexcept {
@@ -90,6 +90,7 @@ private:
     NearDepth depth_ = NearDepth::small;
     std::array<At1HalSampler,2> samplers_{};
     Pipelines pipelines_{}, interpolated_{},sprite_pipelines_{};
+    std::array<std::array<At1HalRenderPipeline,2>,2> paired_source_over_{}; // vertex stream or resident sprite
 };
 
 } // namespace at1::wgpu_scene

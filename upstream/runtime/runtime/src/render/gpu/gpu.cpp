@@ -3408,7 +3408,7 @@ bool draw_battle_numbers(const State &state, const at1::battle_numbers::Draw &dr
     if (reason) *reason=nullptr;
     const auto refuse=[&](const char *why){if(reason)*reason=why;return false;};
     if (!battle_numbers_bridge::valid(draw)) return refuse("invalid-number-owner");
-    if (draw.frame!=frame_count()+1 || draw.epoch!=at1::hud_source::epoch.load(std::memory_order_acquire))
+    if (draw.frame!=renderer::input_source_frame() || draw.epoch!=at1::hud_source::epoch.load(std::memory_order_acquire))
         return refuse("number-frame-or-epoch");
     if (!battle_numbers_bridge::state(state,draw)) return refuse("number-material-state");
     if (at1::hud_source::active) return refuse("number-transfer-active");
@@ -3429,10 +3429,10 @@ bool draw_battle_numbers(const State &state, const at1::battle_numbers::Draw &dr
     const bool party=ticket.invocation && ticket.frame==draw.frame && ticket.epoch==draw.epoch;
     const at1::hud_source::PartyCanvasScope scoped_party(party?&part:nullptr);
     if (!draw_native_ui(effective,canvas,reason)) return false;
-    if (trace_number(frame_count())) {
+    if (trace_number(draw.frame-1)) {
         const auto a=draw.row.current.number.text(),b=draw.row.maximum.number.text();
         std::fprintf(stderr,"[at1-battle-numbers] frame=%llu native=%.*s%c%.*s at=%d,%d glyphs=%u\n",
-            static_cast<unsigned long long>(frame_count()),int(a.size()),a.data(),
+            static_cast<unsigned long long>(draw.frame-1),int(a.size()),a.data(),
             draw.row.kind==at1::battle_numbers::Kind::burst?'%':'/',int(b.size()),b.data(),
             canvas.x,canvas.y,draw.row.glyphs());
     }
@@ -3899,13 +3899,17 @@ void draw(const State &st, const Vertex *v, int count) {
 }
 
 
-void draw_world_geometry(const State &state,const scene_source::WorldDraw &source) {
-    if (!g_pc_scene || !scene_source::valid(source))
+void draw_world_geometry(const State &state,const scene_source::WorldDraw &source,const scene_source::Camera *camera) {
+    if (!g_pc_scene || !scene_source::valid(source,camera))
         throw std::logic_error("invalid persistent scene submission");
     // Bind the current native target and immutable source material before drawing.
     emit_all();
     hw::SceneWorldDraw draw;
     draw.object=source;
+    if (camera) {
+        draw.object.frame=camera->sample;
+        draw.object.source.camera=*camera;
+    }
     const std::uint64_t attr=source.prim;
     const auto &material=state.ctx[(attr>>9)&1u];
     make_setup(state,attr,draw.setup.data(),&material);

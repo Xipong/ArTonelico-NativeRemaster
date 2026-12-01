@@ -33,6 +33,12 @@ struct Observation {
     bool operator==(const Observation &) const = default;
 };
 std::optional<Observation> observed;
+struct Placement {
+    std::uint64_t instance,camera;
+    std::uint32_t tint=0x80808080u;
+    bool operator==(const Placement &) const = default;
+};
+std::vector<Placement> observed_placements;
 unsigned material_id;
 std::array<unsigned, 2> resident_images{}, resident_pure_images{};
 bool require_images{}, require_pure_images{};
@@ -41,7 +47,7 @@ std::array<display::DisplayResources,2> display_resources;
 std::optional<display::Turn> display_control;
 unsigned display_control_updates{};
 display::DisplayResources capture_resources;
-unsigned capture_mode{},capture_x{},capture_y{},capture_bank{};
+unsigned capture_mode{},capture_first{},capture_count{},capture_bank{};
 std::uint64_t surface_target{};
 std::vector<std::uint8_t> surface_pixels;
 constexpr scene_source::ImageSource image_source{0xadeae0+320*7,0,0};
@@ -79,19 +85,21 @@ std::array<std::uint8_t, 32> image_pixels(unsigned id) {
 }
 
 namespace gpu {
-bool capture_tile(const display::CaptureTile &source,std::span<std::uint8_t,768> output) {
+std::vector<std::uint8_t> capture_span(const display::CaptureSpan &source) {
     assert(source.valid() && source.resources->object==capture_resources.object &&
         source.resources->epoch==capture_resources.epoch && source.resources->lifetime==capture_resources.lifetime &&
         source.resources->colors==capture_resources.colors && source.resources->depth==capture_resources.depth &&
-        source.color==capture_resources.colors[capture_bank] && source.x==capture_x && source.y==capture_y);
+        source.color==capture_resources.colors[capture_bank] &&
+        source.first_tile==capture_first && source.count==capture_count);
+    std::vector<std::uint8_t> output(source.count*::at1::backdrop::tile_bytes);
     if(capture_mode==1 || capture_mode==2) {
         std::fill_n(output.begin(),17,0xef); // a backend may fail after a partial staging write
-        if(capture_mode==1)return false;
+        if(capture_mode==1)return {};
         throw std::runtime_error("capture device failed");
     }
-    for(unsigned i=0;i<output.size();++i)output[i]=(capture_x*13u+capture_y*17u+i*31u)&255u;
-    record(Operation::capture,capture_x|(capture_y<<16));
-    return true;
+    for(unsigned i=0;i<output.size();++i)output[i]=(capture_first*13u+capture_count*17u+i*31u)&255u;
+    record(Operation::capture,capture_first);
+    return output;
 }
 void publish_image(const at1_tim2_transfer::Upload &source) {
     assert(source.valid() && source.width==4 && source.height==2 && source.format==0);
@@ -153,6 +161,18 @@ void draw_world(scene_source::WorldDraw source, bool raster) {
     if(require_images) assert(resident_images[0]==source.instance && resident_images[1]==source.instance);
     if(require_pure_images) assert(pure && resident_pure_images[0]==source.instance && resident_pure_images[1]==source.instance);
     record(Operation::draw, source.instance, raster);
+}
+
+void draw_field_placement(const scene_source::WorldDraw &instance,const scene_source::Camera &camera,bool raster) {
+    if (!instance.geometry) {
+        assert(raster);
+        observed_placements.push_back({instance.instance,camera.sample,instance.tint});
+        return;
+    }
+    auto sampled=instance;
+    sampled.frame=camera.sample;
+    sampled.source.camera=camera;
+    draw_world(std::move(sampled),raster);
 }
 
 void draw_screen(const screen_source::Draw &,bool) {std::abort();}
@@ -265,9 +285,9 @@ Leases publish(unsigned id, bool pure=false) {
     } else {
         const auto camera=draw.source.camera;
         draw.frame=draw.source.camera.sample=1;
-        scene_source::WorldPlacement placement{std::make_shared<const scene_source::WorldDraw>(draw),camera};
-        assert(submit_world_placement(cpu,0,placement));
-        placement.instance.reset();placement.camera={};
+        auto instance=std::make_shared<const scene_source::WorldDraw>(draw);
+        auto sample=std::make_shared<const scene_source::Camera>(camera);
+        assert(submit_world_placement(cpu,0,instance,sample,false));
     }
     // The queued source survives reuse of the producer's draw, camera and
     // GS address. The immutable material carries its own source owner too.
@@ -306,6 +326,85 @@ void backlog() {
         if (i == count / 2) consume(Operation::present, i);
     }
     assert(bus::render().empty());
+}
+
+void consecutive_placements() {
+    bus::role()=bus::Role::Emulation;
+    auto first_camera=std::make_shared<scene_source::Camera>();
+    first_camera->identity=1;first_camera->generation=1;first_camera->sample=8;
+    auto second_camera=std::make_shared<scene_source::Camera>(*first_camera);
+    second_camera->sample=9;
+    auto first=std::make_shared<scene_source::WorldDraw>();first->instance=4;first->resource=0x10000;
+    auto second=std::make_shared<scene_source::WorldDraw>();second->instance=5;second->resource=0x20000;
+    auto third=std::make_shared<scene_source::WorldDraw>();third->instance=6;third->resource=0x30000;
+    auto edited=std::make_shared<scene_source::WorldDraw>(*second);edited->tint=0xfeedface;
+    Cpu cpu{};
+    assert(submit_world_placement(cpu,0,first,first_camera,true));
+    assert(submit_world_placement(cpu,0,second,first_camera,true));
+    assert(submit_world_placement(cpu,0,third,first_camera,true));
+    bus::post(bus::kPresent,77,0,nullptr,0);
+    assert(submit_world_placement(cpu,0,first,second_camera,true));
+    assert(submit_world_placement(cpu,0,second,second_camera,true));
+    // A flush freezes this prefix before the rest of the cached list can run.
+    bus::render().flush();
+    assert(submit_world_placement(cpu,0,first,second_camera,true));
+    assert(submit_world_placement(cpu,0,edited,second_camera,true));
+    assert(submit_world_placement(cpu,0,first,second_camera,true));
+    finish_field_placements();
+    retire_world_geometry(third->resource,1);
+    first.reset();second.reset();third.reset();edited.reset();first_camera.reset();second_camera.reset();
+    const auto consume_placements=[&](auto expected) {
+        bus::role()=bus::Role::Render;
+        auto &ring=bus::render();
+        bus::Header header{};
+        const std::uint8_t *payload{};
+        assert(ring.peek(header,payload) && header.type==bus::kWorldScene);
+        consume_world_geometry(header,payload);
+        ring.pop(header);
+        assert(std::ranges::equal(observed_placements,expected));
+        observed_placements.clear();
+    };
+    consume_placements(std::array{Placement{4,8},Placement{5,8},Placement{6,8}});
+    consume(Operation::present,77);
+    consume_placements(std::array{Placement{4,9},Placement{5,9}});
+    consume_placements(std::array{Placement{4,9},Placement{5,9,0xfeedface},Placement{4,9}});
+    consume(Operation::retire,0x30000);
+    assert(bus::render().empty());
+}
+
+void placement_surface_lifetime() {
+    for(const bool surface_first : {true,false}) {
+        bus::role()=bus::Role::Emulation;
+        auto camera=std::make_shared<scene_source::Camera>();
+        camera->identity=1;camera->generation=1;camera->sample=8;
+        auto first=std::make_shared<scene_source::WorldDraw>();first->instance=4;
+        auto middle=std::make_shared<scene_source::WorldDraw>();middle->instance=5;
+        auto last=std::make_shared<scene_source::WorldDraw>();last->instance=6;
+        auto surface=std::make_shared<int>(7);
+        const std::weak_ptr<const void> lease=surface;
+        auto material=std::make_shared<scene_source::WorldMaterial>();
+        material->surface_source=7;
+        material->surface_lease=std::move(surface);
+        (surface_first ? first : last)->material=std::move(material);
+        Cpu cpu{};
+        assert(submit_world_placement(cpu,0,first,camera,true));
+        assert(submit_world_placement(cpu,0,middle,camera,true));
+        assert(submit_world_placement(cpu,0,last,camera,true));
+        finish_field_placements();
+        first.reset();middle.reset();last.reset();
+        assert(!lease.expired());
+        bus::role()=bus::Role::Render;
+        auto &ring=bus::render();
+        bus::Header header{};
+        const std::uint8_t *payload{};
+        assert(ring.peek(header,payload) && header.type==bus::kWorldScene);
+        consume_world_geometry(header,payload);
+        ring.pop(header);
+        assert((observed_placements==std::vector{Placement{4,8},Placement{5,8},Placement{6,8}}));
+        observed_placements.clear();
+        assert(lease.expired());
+        assert(ring.empty());
+    }
 }
 
 void publish_pixels(unsigned id, bool palette=false, bool pure=false) {
@@ -407,18 +506,17 @@ void capture_order() {
         display::Owner owner;
         display_resources[0]=capture_resources=*owner.initialize(0xade000,1,spec,scanout);
         std::weak_ptr<const display::DisplayResources> lifetime=owner.current();
-        display::CaptureTile source{owner.current(),owner.current()->colors[1],16,32};
-        capture_mode=failure;capture_x=16;capture_y=32;capture_bank=1;
-        std::array<std::uint8_t,768> result;result.fill(0xa5);
+        capture_mode=failure;capture_first=38;capture_count=4;capture_bank=1;
+        display::CaptureSpan source{owner.current(),owner.current()->colors[1],capture_first,capture_count};
+        std::vector<std::uint8_t> result;
         Leases leases;
-        bool accepted=false,threw=false;
+        bool threw=false;
         std::thread author([&] {
             bus::role()=bus::Role::Emulation;
             bus::render().hold();
-            Cpu cpu{};
             assert(submit_native_display(owner.turn(0,{true,0x80123400u,0},true)));
             leases=publish(19);
-            try {accepted=capture_native_color(cpu,source,result);}
+            try {result=capture_native_color(source);}
             catch(const std::runtime_error &) {threw=true;}
             catch(const std::logic_error &) {threw=true;}
         });
@@ -430,22 +528,22 @@ void capture_order() {
         // Revoke every producer-owned reference before consuming the request.
         while(!bus::render().peek(header,payload))bus::render().wait_for_work(10);
         assert(header.type==bus::kNativeCapture);
-        source.resources.reset();source.x=source.y=0;owner.reset();display_control.reset();
+        source.resources.reset();source.first_tile=source.count=0;owner.reset();display_control.reset();
         assert(!lifetime.expired());
-        consume(Operation::capture,capture_x|(capture_y<<16),false,failure!=0);
+        consume(Operation::capture,capture_first,false,failure!=0);
         author.join();
-        assert(accepted==(failure==0) && threw==(failure>=2));
+        assert(threw==(failure>=2));
+        assert(result.size()==(failure ? 0u : capture_count*::at1::backdrop::tile_bytes));
         for(unsigned i=0;i<result.size();++i)
-            assert(result[i]==(failure ? 0xa5u : ((capture_x*13u+capture_y*17u+i*31u)&255u)));
+            assert(result[i]==((capture_first*13u+capture_count*17u+i*31u)&255u));
         assert(lifetime.expired());
         assert(bus::render().empty());
     }
     // An unaccepted producer request must not enqueue a marker or wait.
     bus::role()=bus::Role::Emulation;
     display::Owner owner;owner.initialize(0xade000,1,spec,scanout);
-    const display::CaptureTile source{owner.current(),owner.current()->colors[0],0,0};
-    std::array<std::uint8_t,768> result{};Cpu cpu{};
-    auto invalid=source;invalid.x=640;assert(!capture_native_color(cpu,invalid,result));
+    const display::CaptureSpan source{owner.current(),owner.current()->colors[0],::at1::backdrop::tile_count-1,2};
+    assert(capture_native_color(source).empty());
     assert(bus::render().empty());
 }
 
@@ -550,6 +648,8 @@ int main() {
     namespace bus = ps2::renderer::queue;
     bus::render().start(1u << 20);
     ps2::renderer::backlog();
+    ps2::renderer::consecutive_placements();
+    ps2::renderer::placement_surface_lifetime();
     ps2::renderer::image_order();
     ps2::renderer::pure_image_order();
     ps2::renderer::surface_order();

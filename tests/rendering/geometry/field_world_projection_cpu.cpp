@@ -56,9 +56,13 @@ bool capture_field(Cpu &,unsigned,const scene_source::WorldDraw &draw) {
     field_draws.push_back(draw);return true;
 }
 std::vector<std::shared_ptr<const scene_source::WorldDraw>> field_placements;
-bool capture_placement(Cpu &,unsigned,const scene_source::WorldPlacement &placement) {
-    field_placements.push_back(placement.instance);
-    field_draws.push_back(placement.sample());
+bool capture_placement(Cpu &,unsigned,const std::shared_ptr<const scene_source::WorldDraw> &instance,
+                       const std::shared_ptr<const scene_source::Camera> &camera,bool) {
+    field_placements.push_back(instance);
+    auto draw=*instance;
+    draw.frame=camera->sample;
+    draw.source.camera=*camera;
+    field_draws.push_back(std::move(draw));
     return true;
 }
 
@@ -253,6 +257,57 @@ int main(int argc,char **argv){
     assert(field_draws.size()==10);
     field_camera::cameras[0].camera.sample=camera_sample;
 
+    // Exercise the real continuing placement owner with exact writes to
+    // different inputs and a release/reuse of the same mesh address.
+    const auto direct_draw=[&](unsigned source_record) {
+        const auto flow=at1_scene_lists::decor_fan;
+        Cpu direct{};set32(direct.r[29],direct_frame);st32(direct_frame,address);st32(direct_frame+4,0);
+        set32(direct.r[flow.data_reg],source_record);set32(direct.r[flow.display_reg],0xade9c0);
+        at1_scene_lists::render_field_direct(direct,flow.palette,0,flow);
+        assert(direct.r[5].w[0]==ld16(source_record+340));
+        return field_placements.back();
+    };
+    const auto settled=direct_draw(record);
+    const auto tint_word=ld32(record),model_word=ld32(address+16);
+    const auto color_word=ld16(descriptor+306);
+    const auto row_word=ld32(0xc26534);
+    const auto unused_basis=ld32(address+336);
+    st32(address+336,unused_basis^1); // World-space placements use the model, not the billboard basis.
+    assert(direct_draw(record)==settled);
+    st32(address+336,unused_basis);
+    st32(record,tint_word^16);
+    const auto tinted=direct_draw(record);
+    assert(tinted!=settled && tinted->tint==(settled->tint^16) && tinted->geometry==settled->geometry);
+    st32(address+16,std::bit_cast<unsigned>(-2.f));
+    const auto moved=direct_draw(record);
+    assert(moved!=tinted && moved->model[0][0]==-2.f && moved->geometry==tinted->geometry);
+    st32(address+16,std::bit_cast<unsigned>(-2.f)); // A retail writer may repeat the same value.
+    assert(direct_draw(record)==moved);
+
+    st16(descriptor+306,13);
+    const auto recolored=direct_draw(record);
+    assert(recolored->palette_source.image.bank==13 && moved->palette_source.image.bank==color_word);
+    st32(0xc26534,27);
+    const auto reselected=direct_draw(record);
+    assert(reselected->palette_source.row==27 && recolored->palette_source.row==row_word);
+    st64(descriptor+32,moved_tex0^(1ull<<56));
+    const auto sampled=direct_draw(record);
+    assert(*sampled->tex0==(moved_tex0^(1ull<<56)) && *reselected->tex0==moved_tex0);
+
+    const auto corner_word=ld32(record+176);
+    st32(record+176,std::bit_cast<unsigned>(-6.f));
+    const auto remodeled=direct_draw(record);
+    assert(remodeled->geometry!=sampled->geometry &&
+        remodeled->geometry->vertices[0].local[0]==-6.f && sampled->geometry->vertices[0].local[0]==-9.f);
+    at1_geometry::world_resources.release(record,352);
+    const auto reused=direct_draw(record);
+    assert(reused->lifetime!=remodeled->lifetime && reused->instance==remodeled->instance &&
+           reused->geometry->vertices[0].local==remodeled->geometry->vertices[0].local);
+    st32(record+176,corner_word);
+    st32(record,tint_word);st32(address+16,model_word);
+    st16(descriptor+306,color_word);st32(0xc26534,row_word);st64(descriptor+32,moved_tex0);
+    field_draws.resize(10);
+
     // Every ordinary field author uses successful native publications. Poison
     // both retired placement words in either direction and suspend each real
     // material callback: the bank commit and image owner remain unchanged.
@@ -378,6 +433,14 @@ int main(int argc,char **argv){
     try {at1_scene_lists::render_field_direct(missing,at1_scene_lists::decor_fan.entry,0,at1_scene_lists::decor_fan);}
     catch(const std::runtime_error &) {missing_owner=true;}
     assert(missing_owner && field_draws.size()==completed);
+    const auto restored_surface=resources::create(capture_object,scene_source::world_epoch.load(),
+        {256,256,display_resources::ColorFormat::rgba5551,display_resources::DepthFormat::unsigned32});
+    at1_surface_source::select_texture(restored_surface);
+    set32(missing.r[29],entry_stack);set32(missing.r[31],return_pc);
+    set32(missing.r[4],address);set32(missing.r[5],record);
+    at1_scene_lists::render_field_direct(missing,at1_scene_lists::decor_fan.entry,0,at1_scene_lists::decor_fan);
+    assert(field_draws.size()==completed+1 &&
+        field_draws.back().material->surface_source==restored_surface->color.value);
     for(const auto &[flow,pc]:std::array{
             std::pair{at1_scene_lists::decor_fan,0x157450u},
             std::pair{at1_scene_lists::backdrop_fan,0x15779cu},
@@ -415,5 +478,16 @@ int main(int argc,char **argv){
     at1_qmap_atlas::prepare_field_world_camera(c);
     assert(field_camera::world_matrix(address)==cam);
     field_camera::cut(source);assert(!field_camera::world_matrix(address));
+
+    at1_geometry::world_placement_submit.store(capture_placement);
+    st16(record+340,texture_slot);
+    const auto before_replacement=direct_draw(record);
+    scene_source::world_epoch.fetch_add(1);
+    source_memory_revision::replace_ram(PS2_RAM);
+    const auto after_replacement=direct_draw(record);
+    assert(after_replacement->lifetime!=before_replacement->lifetime &&
+           after_replacement->instance==before_replacement->instance &&
+           after_replacement->image_source==before_replacement->image_source);
+    at1_geometry::world_placement_submit.store(nullptr);
     puts("typed world matrix matches original composer; per-object basis, stale sample, watcher and cut guards pass");
 }

@@ -109,7 +109,7 @@ int main(int argc,char **argv) {try {
     std::string error;
     check(patch.bind_cold_boot(elf,error),error.c_str());
     hud::enabled=true;hud::frame_provider=frame;
-    window::install(+[](const window::Canvas &) {++canvases;return true;});
+    window::install(+[](window::Canvas) {++canvases;return true;});
     transfer::submit=consume;
 
     // Both obsolete signed flags and both source list lengths are irrelevant

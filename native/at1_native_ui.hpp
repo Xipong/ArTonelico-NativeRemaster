@@ -102,7 +102,8 @@ struct Canvas {
     unsigned ink_opacity=128;
     std::uint32_t ink_rgb{};
 };
-using Submit = bool (*)(const Canvas &);
+// The source transfers the completed canvas to the ordered renderer.
+using Submit = bool (*)(Canvas);
 // Configure only at renderer startup, before EE execution. Tests can install
 // controlled font/render boundaries without substituting the layout consumer.
 inline std::atomic<Submit> submitter{nullptr};

@@ -14,7 +14,8 @@ using namespace ps2;
 static constexpr unsigned base=0x200000, sp0=0x1e00000, saved=0x58e058;
 static constexpr unsigned current=base+ng::current_offset, old=base+ng::old_offset;
 static unsigned reads, setup_tags, writes, flips, qwc, madr, finishes;
-static bool hold, deferred, fdr, busdir;
+static unsigned split=560, requests, refills;
+static bool hold, refill, deferred, fdr, busdir;
 static std::uint64_t buf, pos, reg;
 static unsigned direction;
 static std::uint64_t checksum, mmio;
@@ -27,6 +28,14 @@ static void check(bool okay, const char *why) {
 }
 static std::uint8_t value(unsigned bank, unsigned x, unsigned y, unsigned channel) {
     return std::uint8_t((x*7)^(y*11)^(channel*31)^(bank?0x8a:0x02));
+}
+static unsigned bank_for(unsigned tile) {
+    return tile>=split && (!refill || tile==split);
+}
+static std::uint8_t captured_byte(unsigned tile,unsigned offset) {
+    const auto pixel=offset/3;
+    return value(bank_for(tile),tile%ng::columns*ng::tile+pixel%ng::tile,
+                 tile/ng::columns*ng::tile+pixel/ng::tile,offset%3);
 }
 static void trace_write(unsigned address, std::uint64_t value) {
     mmio=(mmio*131+address)*131+value;
@@ -41,35 +50,50 @@ static void publish() {
     auto *dest = g_ram+madr;
     check(qwc==48 && madr==current+reads*768 && fdr && busdir,"ordered reverse DMA");
     const unsigned x=pos&0x7ff, y=(pos>>16)&0x7ff, bank=(buf&0x3fff)!=0;
-    check(x==reads%40*16 && y==reads/40*16 && bank==unsigned(reads>=560),"per-tile bank or geometry changed");
+    check(x==reads%40*16 && y==reads/40*16 && bank==bank_for(reads),"per-tile bank or geometry changed");
     for (unsigned row=0;row<16;++row) for (unsigned col=0;col<16;++col) for (unsigned c=0;c<3;++c) {
         const auto byte=value(bank,x+col,y+row,c);
         *dest++=byte;
         checksum=checksum*33+byte;
     }
-    if (++reads==560) running->budget=-1;
+    if (++reads==split || (refill && reads==split+1)) running->budget=-1;
 }
 
-static bool native_capture(Cpu &,const at1::display_resources::CaptureTile &request,
-                           std::span<std::uint8_t,ng::tile_bytes> destination) {
+static std::vector<std::uint8_t> native_capture(const at1::display_resources::CaptureSpan &request) {
     capture_continuation(running->r[29].w[0]);
-    check(request.valid(),"typed native capture request");
-    const auto bank=unsigned(reads>=560);
-    check(request.resources==ps2::at1_display_source::owner.current() &&
-          request.color==request.resources->colors[bank] &&
-          request.x==reads%40*16 && request.y==reads/40*16,"native per-tile source selection");
-    unsigned offset=0;
-    for(unsigned row=0;row<16;++row)for(unsigned col=0;col<16;++col)for(unsigned channel=0;channel<3;++channel) {
-        const auto byte=value(bank,request.x+col,request.y+row,channel);
-        destination[offset++]=byte;checksum=checksum*33+byte;
+    ++requests;
+    check(request.valid() && request.resources==ps2::at1_display_source::owner.current() &&
+          request.first_tile==reads,"typed native capture range");
+    std::vector<std::uint8_t> destination(request.count*ng::tile_bytes);
+    auto *output=destination.data();
+    for(unsigned tile=reads;tile<reads+request.count;++tile) {
+        check(request.color==request.resources->colors[bank_for(tile)],"capture crossed a bank switch");
+        for(unsigned offset=0;offset<ng::tile_bytes;++offset) {
+            const auto byte=captured_byte(tile,offset);
+            *output++=byte;checksum=checksum*33+byte;
+        }
     }
-    if(++reads==560)running->budget=-1;
-    return true;
+    reads+=request.count;
+    return destination;
 }
 
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize], g_spr[kScratchpadSize];
-bool preempt(Cpu &c) { if (reads==560 && !flips) { ++flips; return true; } c.budget=1'000'000; return false; }
+bool preempt(Cpu &c) {
+    if((reads==split && !flips) || (refill && reads==split+1 && !refills)) {
+        const auto next=current+reads*ng::tile_bytes;
+        for(unsigned offset=0;offset<ng::tile_bytes;++offset)
+            check(g_ram[next-ng::tile_bytes+offset]==captured_byte(reads-1,offset),"yield preceded the last tile write");
+        check(g_ram[next]==std::uint8_t((next-current)*13+5),"yield exposed future tile bytes");
+        check(c.r[16].w[0]==next && c.r[17].w[0]==reads%ng::columns &&
+              c.r[18].w[0]==reads/ng::columns,"yield changed the loop continuation registers");
+        if(!flips) {++flips;return true;}
+        ++refills;
+        st32(ng::display+32,0); // a due event can change banks without unwinding
+    }
+    c.budget=1'000'000;
+    return false;
+}
 void dispatch(Cpu &, std::uint32_t, std::uint32_t) { check(false,"foreign dispatch"); }
 std::uint8_t slow_ld8(std::uint32_t a) { std::fprintf(stderr,"ld8 %08x\n",a); std::abort(); }
 std::uint32_t slow_ld32(std::uint32_t a) {
@@ -132,12 +156,14 @@ inline std::uint16_t entries_008F[4096]{};
 }
 
 int main(int argc,char **argv) {
-    check(argc==3,"ARGS: NATIVE normal|hold|alternate|event|transition");
+    check(argc==3,"ARGS: NATIVE normal|hold|alternate|event|transition|refill|drift");
     const bool native=std::strtoul(argv[1],nullptr,10)!=0;
     const auto expected_setup=native?0u:1120u;
     const std::string_view mode(argv[2]);
     const bool alternate=mode=="alternate";
     hold=mode=="hold";
+    refill=mode=="refill";
+    if(alternate)split=563; // also take a scheduler boundary inside a tile row
     st32(saved,base);
     std::memcpy(g_ram+0x134420,gen::native_capture_code,sizeof(gen::native_capture_code));
     ps2::source_memory_revision::replace_ram(g_ram);
@@ -155,24 +181,34 @@ int main(int argc,char **argv) {
     Cpu c{};
     c.r[29].w[0]=sp0;
     c.budget=1'000'000;
+    if(native) {
+        // Cold entry executes the caller, the retained old-copy routine and
+        // the capture prologue. Then bank-zero tiles use 35+3 cycles apiece
+        // and four additional cycles whenever the retained loop wraps a row.
+        const int caller=mode=="event" || mode=="transition" ? 2 : alternate ? 9 : 11;
+        constexpr int old_copy=7+840*(5+16*19+4)+2,prologue=13+2+5+13;
+        const unsigned budgeted_tiles=alternate ? split-1 : split;
+        c.budget=caller+old_copy+prologue+budgeted_tiles*38+(budgeted_tiles/ng::columns)*4-!alternate;
+    }
     running=&c;
     const auto capture_return = mode=="event" ? 0x1917d8u : mode=="transition" ? 0x2bef84u : 0x2cdcf8u;
     if (mode=="event") gen::unit_0024(c,0,0);
     else if (mode=="transition") gen::unit_006F(c,0,0);
     else if (alternate) { c.r[31].w[0]=0x2d3c94; gen::unit_0073(c,230,0); }
     else gen::unit_0074(c,0,0);
-    check(flips==1 && reads==560 && c.pc==(0x1344ac|kUnwind),"real AOT preemption at bank-switch boundary");
+    check(flips==1 && reads==split && c.pc==(0x1344ac|kUnwind),"real AOT preemption at bank-switch boundary");
     st32(0xade9e0,1);
-    c.budget=1'000'000;
+    c.budget=refill ? 0 : 1'000'000;
     if(native && mode=="drift") {
         const auto word=ld32(0x1344ac);st32(0x1344ac,word^4u);
         bool refused=false;
         try {gen::unit_000D(c,36,0);}catch(const std::runtime_error &) {refused=true;}
-        check(refused && reads==560,"changed capture code was accepted or partially published");
+        check(refused && reads==split,"changed capture code was accepted or partially published");
         st32(0x1344ac,word);
     }
     gen::unit_000D(c,36,0);
     check(c.pc==capture_return && reads==1120 && finishes==(native?0u:1120u) && !fdr && !busdir,"continued capture and original DMA cleanup");
+    check(refills==unsigned(refill),"capture skipped a scheduler refill");
     check(ld32(0xc3ee20)==4096 && ld32(0xc3ee24)==4096,"original capture side effects");
     check(c.r[29].w[0]==return_sp && !c.r[2].d[0],"capture stack and success return changed");
     for(unsigned i=0;i<saved_registers.size();++i)
@@ -181,10 +217,9 @@ int main(int argc,char **argv) {
     if(native)check(!writes && !finishes && !mmio,"native author still issued graphics MMIO");
     for (unsigned i=0;i<ng::rgb_bytes;++i) {
         check(g_ram[old+i]==std::uint8_t(i*13+5),"old consumed previous current bytes");
-        const unsigned tile=i/768, p=(i%768)/3;
-        check(g_ram[current+i]==value(tile>=560,tile%40*16+p%16,tile/40*16+p/16,i%3),"guest current mismatch");
+        check(g_ram[current+i]==captured_byte(i/ng::tile_bytes,i%ng::tile_bytes),"guest current mismatch");
     }
-    std::printf("%u setup; %u reads; %u writes; budget=%lld; RAM=%016llx; MMIO=%016llx\n",
-                setup_tags,reads,writes,static_cast<long long>(c.budget),
+    std::printf("%u setup; %u reads; %u writes; %u requests; budget=%lld; RAM=%016llx; MMIO=%016llx\n",
+                setup_tags,reads,writes,requests,static_cast<long long>(c.budget),
                 static_cast<unsigned long long>(checksum),static_cast<unsigned long long>(mmio));
 }

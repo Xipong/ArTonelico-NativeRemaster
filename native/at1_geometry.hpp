@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <span>
 #include <utility>
@@ -26,8 +27,12 @@ namespace ps2::at1_geometry {
 // returning; immutable geometry remains shared across source frames.
 using WorldSubmit=bool (*)(Cpu &,unsigned,const scene_source::WorldDraw &);
 inline std::atomic<WorldSubmit> world_submit{};
-using WorldPlacementSubmit=bool (*)(Cpu &,unsigned,const scene_source::WorldPlacement &);
+using WorldPlacementSubmit=bool (*)(Cpu &,unsigned,
+    const std::shared_ptr<const scene_source::WorldDraw> &,
+    const std::shared_ptr<const scene_source::Camera> &,bool coalesce);
 inline std::atomic<WorldPlacementSubmit> world_placement_submit{};
+using FinishWorldPlacements=void (*)();
+inline std::atomic<FinishWorldPlacements> finish_world_placements{};
 using WorldMaterial=bool (*)(Cpu &,unsigned,const scene_source::WorldMaterial &);
 inline std::atomic<WorldMaterial> world_material{};
 using WorldRetire=void (*)(std::uint32_t,unsigned);
@@ -45,11 +50,17 @@ inline auto &world_epoch=scene_source::world_epoch;
 // actual source resource, independently of camera, packet, and render frames.
 // Ordinary lookups do not read or copy the vertex bytes again.
 class WorldResources {
+public:
+    // The writer and all users of the revision belong to the EE owner.
+    // Zero invalidates a lease when its allocation or RAM epoch ends.
+    struct InputRevision { std::uint64_t value{1}; };
+private:
     // A source allocation can have distinct decoded types and input contexts.
     template<class T> inline static const unsigned char type_id_{};
     struct GeometryView {};
     struct MaterialView {};
     template<class T> struct Attachment {};
+    template<class T> struct ObservedInput {};
     struct ViewKey {
         const void *type{};
         std::uint64_t context{};
@@ -66,6 +77,10 @@ class WorldResources {
 
         bool dirty() const noexcept {return dirty_first<dirty_last;}
         void mark_dirty(unsigned first,unsigned last) noexcept {
+            if(input_revision) {
+                if(input_revision->value)++input_revision->value;
+                return;
+            }
             if(dirty())first=std::min(first,dirty_first);
             dirty_first=first;
             dirty_last=std::max(last,dirty_last);
@@ -81,6 +96,10 @@ class WorldResources {
         std::shared_ptr<const scene_source::WorldMaterial> material;
         std::shared_ptr<const void> object;
         std::vector<std::pair<std::uint32_t,unsigned>> geometry_ranges;
+        std::shared_ptr<InputRevision> input_revision;
+        ~View() {
+            if(input_revision)input_revision->value=0;
+        }
         using MaterialParent=std::weak_ptr<const scene_source::WorldMaterial>;
         std::vector<std::pair<MaterialParent,std::shared_ptr<const scene_source::WorldMaterial>>>
             material_variants;
@@ -275,6 +294,24 @@ public:
         }
     }
     std::uint64_t next_revision() noexcept {return ++revision_;}
+    // Observe the exact source ranges which contribute to an owner's value.
+    // A shared revision lets all placements of one pose or texture inspect a
+    // write once, without the RAM writer visiting every dependent placement.
+    template<class T>
+    std::shared_ptr<const InputRevision> watch_input(std::uint32_t source,unsigned bytes,
+            std::initializer_list<std::pair<std::uint32_t,unsigned>> ranges={}) {
+        const auto address=ram_address::offset(source);
+        for(const auto &[first,count]:ranges)
+            if(first<address || !count || std::uint64_t(first)+count>std::uint64_t(address)+bytes)return {};
+        const auto [view,_]=source_view(address,bytes,key<ObservedInput<T>>(bytes));
+        if(!view)return {};
+        if(!view->input_revision) {
+            view->geometry_ranges.assign(ranges);
+            view->input_revision=std::make_shared<InputRevision>();
+            view->mark_clean();
+        }
+        return view->input_revision;
+    }
     // An attachment belongs to an existing source allocation, without
     // observing extra bytes or creating another independently retired owner.
     template<class T>

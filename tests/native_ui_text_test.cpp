@@ -68,7 +68,7 @@ bool vary_inventory_advances=false;
 unsigned dialogue_font_refusal=0;
 native::Canvas presented;
 std::u32string rasterized;
-bool submit(const native::Canvas &canvas) {
+bool submit(native::Canvas canvas) {
     check(native::valid(canvas),"invalid native menu canvas");
     ++draws;presented=ink_reference::raster(canvas);
     if(!accept)native_refusal_observed=true;

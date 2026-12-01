@@ -36,15 +36,15 @@ unsigned submitted{};
 const ui::InkGeometry *last_pixels{};
 ui::Canvas captured;
 void check(bool ok,const char *why) { if(!ok) throw std::runtime_error(why); }
-bool submit(const ui::Canvas &canvas) {
+bool submit(ui::Canvas canvas) {
     check(ui::valid(canvas),"invalid submitted dialogue");
     ++submitted;last_pixels=canvas.ink.get();captured=ink_reference::raster(canvas);return true;
 }
-bool refuse(const ui::Canvas &canvas) {
+bool refuse(ui::Canvas canvas) {
     check(ui::valid(canvas),"invalid rejected dialogue");
     ++submitted;return false;
 }
-bool submit_allocation_refusal(const ui::Canvas &canvas) {
+bool submit_allocation_refusal(ui::Canvas canvas) {
     check(ui::valid(canvas),"invalid allocation-refused dialogue");
     ++submitted;throw std::bad_alloc();
 }

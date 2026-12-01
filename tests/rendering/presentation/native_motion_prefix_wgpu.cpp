@@ -219,7 +219,8 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
         At1HalRenderPassDepthStencilAttachment &depth,At1HalRenderPassDescriptor &pass,bool import_only);
 
 void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=false,bool snapshot_reuse_fixture=false,
-        bool storage_fixture=false,bool shared_import_fixture=false,bool floor_fixture=false) {
+        bool storage_fixture=false,bool shared_import_fixture=false,bool floor_fixture=false,
+        bool authored_depth_fixture=false) {
     constexpr unsigned width=64,height=32;
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     auto g=live::make_gen(width,height,width,height);
@@ -413,6 +414,53 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         at1HalBufferRelease(read);
         return pixels;
     };
+    if (authored_depth_fixture) {
+        namespace author=::at1::effect_author;
+        constexpr unsigned plane=width*height,inside=4*width+10,outside=4*width+6,terminal_only=4*width+42;
+        const auto white=std::make_shared<author::RgbaImage>(author::RgbaImage{1,1,{{255,255,255,255}}});
+        auto &renderer=scene_motion_renderer();
+        const auto append=[&](author::Material::Blend blend) {
+            author::Group effect;
+            effect.surfaces={{{0,0,width,height}}};
+            effect.images={{1,author::Image::Rgba{white},1,false}};
+            const auto quad=[&](int left,int right,std::optional<author::Scissor> clip={}) {
+                const auto v=[](int x,int y,int u,int v) { return author::SpriteVertex{16*x,16*y,65537,u,v}; };
+                effect.passes.emplace_back(author::ImageQuad{0,1,
+                    {v(left,0,0,0),v(right,0,16,0),v(left,height,0,16),v(right,height,16,16)},
+                    {{1,0,0,1},blend,{},true},clip});
+            };
+            quad(8,44,author::Scissor{8,0,31,height-1});
+            quad(32,44); // resumes the full chart after a clipped batch
+            std::shared_ptr<const ::at1::wgpu_scene::EffectRenderer::Recording> work=renderer.prepare(effect,
+                {g->color_view,g->depth_view,nullptr,width,height,0xffffffu},{0,255,255});
+            need(bool(work),"prepare resident authored effect");
+            frame.actions.emplace_back(OrderedSceneFrame::Authored{{},std::move(work)});
+        };
+        frame.picture=1;
+        frame.trace=true;
+        const auto replay=[&](author::Material::Blend blend,bool read_exact) {
+            frame.actions.clear();frame.world_nodes.clear();frame.geometry.reset();
+            const auto probe=stamp(712,65535,0x80685432u,2,0x30);
+            if (read_exact) add(stamp(711,65534,0x80685432u,1,0x3a));
+            else add(probe);
+            append(blend);
+            if (read_exact) add(probe);
+            return run();
+        };
+        const auto paired=replay(author::Material::Blend::source_over,true);
+        const auto synced=replay(author::Material::Blend::source_over_replace_alpha,true);
+        need(paired==synced && (paired[inside]&0xffffffu)==0xffu && (paired[outside]&0xffffffu)==0x685432u &&
+             paired[inside+plane]==65537u && paired[outside+plane]==65535u &&
+             (paired[terminal_only]&0xffffffu)==0xffu && paired[terminal_only+plane]==65537u,
+             "replayed World reads the exact authored depth in order after the scissor transition");
+        const auto dead=replay(author::Material::Blend::source_over_replace_alpha,false);
+        need((dead[inside]&0xffffffu)==0xffu && (dead[outside]&0xffffffu)==0x685432u &&
+             (dead[terminal_only]&0xffffffu)==0xffu &&
+             dead[terminal_only+2*plane]==std::bit_cast<unsigned>(65537.f/16777216.f),
+             "terminal authored effect retains its visible output and float depth");
+        std::cout<<"Replay effects preserve color and float depth, and publish exact Z to the ordered World consumer.\n";
+        return;
+    }
     if (floor_fixture) {
         // Compare an authored rectangle cut by two source planes against
         // independently constructed, already-clipped geometry. All three
@@ -1153,18 +1201,20 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         const auto material=stamp(100+z,z,color,2,0x3a,true,64u)->material;
         OrderedSceneFrame::Draw draw;
         draw.destination=true;
-        draw.texture=field_texture; draw.setup=material->setup;
-        draw.setup[48]=z;
+        draw.texture=field_texture;
+        auto setup=material->setup;
+        setup[48]=z;
         draw.run.look=material->look;
         draw.run.snapshot_afail=1; draw.run.shapes=1; draw.run.vertices=3;
         draw.run.counts={3};
         draw.run.scissor[2]=width; draw.run.scissor[3]=height;
-        for (unsigned i=0;i<3;++i) {
-            draw.vertices.push_back({i==1 ? 14.f : 2.f,i==2 ? 14.f : 2.f,0.f,
+        std::array<Vtx,3> vertices;
+        for (unsigned i=0;i<vertices.size();++i) {
+            vertices[i]={i==1 ? 14.f : 2.f,i==2 ? 14.f : 2.f,0.f,
                 float(color&255u),float((color>>8)&255u),float((color>>16)&255u),float(color>>24),
-                0.f,0.f,1.f,255.f,0u});
+                0.f,0.f,1.f,255.f,0u};
         }
-        frame.actions.emplace_back(std::move(draw));
+        frame.hold_draw(std::move(draw),setup.data(),vertices);
     };
     for (unsigned z=8;z<=11;++z) add_ordinary(z,0x80707070);
     for (unsigned z=12;z<=15;++z) add(stamp(100+z,z,0x80909090,2,0x3a,true,64u));
@@ -1530,7 +1580,7 @@ void persistent_world_source_fixture(bool native_images=false) {
         pass.colorAttachmentCount=2;pass.colorAttachments=colors;pass.depthStencilAttachment=&depth;
         const auto clear=at1HalEncoderBeginRenderPass(encoder,&pass);
         at1HalRenderPassEnd(clear);at1HalRenderPassRelease(clear);
-        WorldRenderPass world;
+        SceneRenderPass world;
         SceneBindings bindings;
         need(record_world_instance(encoder,world,bindings,node,node.source,*target,
                 target->color,target->color_view,target->depth_view,false),"render a retained source pose");
@@ -2226,6 +2276,10 @@ int main(int argc,char **argv) try {
         hw::native_surface_capture_pixels();
         return 0;
     }
+    if(argc==2 && std::string_view(argv[1])=="authored-depth") {
+        hw::world_z16_replay_fixture(false,false,false,false,false,false,true);
+        return 0;
+    }
     if(argc==2 && std::string_view(argv[1])=="world-floor-clip") {
         hw::world_z16_replay_fixture(false,false,false,false,false,true);
         return 0;
@@ -2266,6 +2320,7 @@ int main(int argc,char **argv) try {
     hw::finish_order_fixture();
     hw::world_field_clear_fixture();
     hw::world_z16_replay_fixture();
+    hw::world_z16_replay_fixture(false,false,false,false,false,false,true);
     hw::persistent_world_source_fixture(true);
     hw::persistent_world_source_fixture();
     hw::native_display_resource_pixels();

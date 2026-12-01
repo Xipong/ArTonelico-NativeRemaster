@@ -228,8 +228,8 @@ void surface_materials() {
     const auto got=pixels();
     for(U n=1;n<=4;++n)for(U y=0;y<16;++y)for(U x=0;x<16;++x)
         equal(got[y*width+n*32+x]&0xffffffu,inks[n==2?1:n==4?2:0]&0xffffffu,"surface feedback identity or lifetime");
-    std::array<std::uint8_t,768> capture{};
-    need(capture_tile({surfaces,surfaces->colors[1],128,0},capture),"native source capture unavailable");
+    const auto capture=capture_span({surfaces,surfaces->colors[1],128/16,1});
+    need(capture.size()==768,"native source capture unavailable");
     for(U i=0;i<256;++i)for(U c=0;c<3;++c)equal(capture[i*3+c],(inks[2]>>(c*8))&255,"captured RGB");
 }
 struct MemoryState:ps2::state::Stream {

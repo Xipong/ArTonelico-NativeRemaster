@@ -49,7 +49,7 @@ def run_cpu(tmp_path, fixture, source=None):
 def test_world_scene_transport_backlog(tmp_path):
     gs = RUNTIME / 'runtime/src/render'
     owner = (gs / 'renderer.cpp').read_text()
-    world_work = owner[owner.index('using WorldWork'):owner.index('// Saving resolves native UV history')]
+    world_work = owner[owner.index('struct FieldPlacementRun'):owner.index('// Saving resolves native UV history')]
     material = '\n'.join(scope(owner, entry) for entry in (
         'bool valid_native_display(', 'bool submit_native_display(',
         'bool submit_world_material(', 'void retire_world_geometry('))

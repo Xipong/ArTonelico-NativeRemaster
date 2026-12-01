@@ -1,4 +1,4 @@
-"""Replace the authenticated 134420 tile author's graphics work with native RGB reads."""
+"""Replace the authenticated 134420 tile author's graphics work with native RGB spans."""
 import hashlib
 import re
 
@@ -28,7 +28,7 @@ def instrument_unit(source, elf):
     labels = re.findall(r'^(L_[0-9A-F]{8}):$', source[first:last], re.M)
     ns = 'ps2::at1_native_capture_source'
     body = ('L_001344AC:\n'
-            f'    {ns}::capture_native_tile(c,native_capture_binding);\n'
+            f'    {ns}::capture_native_span(c,native_capture_binding);\n'
             '    goto L_00134538;\n')
     body += ''.join(label + ':\n' for label in labels[1:])
     body += f'    {ns}::retired_capture_continuation();\n'

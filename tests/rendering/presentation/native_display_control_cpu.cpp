@@ -25,6 +25,7 @@ namespace ps2::renderer {
 State g_state{};
 std::uint32_t g_setup_generation{};
 std::uint64_t g_primitives{};
+std::uint64_t g_render_frame{};
 std::optional<::at1::display_resources::Turn> g_native_display_control,g_native_display_render;
 ::at1::surface_resources::Lease g_native_surface;
 scene_source::Frame g_source_frame;
@@ -65,7 +66,7 @@ bool select_palette(const scene_source::PaletteSource &palette) {
     ++source_palettes;selected=palette;return allow_palette;
 }
 void retire_images(std::uint64_t){++retirements;}
-void draw_world_geometry(const State&,const scene_source::WorldDraw &draw){drawn=draw;}
+void draw_world_geometry(const State&,const scene_source::WorldDraw &draw,const scene_source::Camera *){drawn=draw;}
 bool display(const DisplaySource &source,std::vector<std::uint32_t>&,unsigned&,unsigned&) {
     scanned=source;return true;
 }
@@ -223,10 +224,13 @@ void saved_state() {
     g_world_material_bindings[0].mips[2]=mip;
     gpu::registry_state=57;
     const auto prior=display_picture();const auto raster=g_state;const auto publications=gpu::publications;
+    g_render_frame=17;
     state::Writer output;render_state(output);
+    assert(g_render_frame==17);
     g_native_display_control.reset();g_world_material_bindings={};g_state={};
     gpu::registry_state=99;gpu::state_order.clear();scene_source::world_epoch.store(42);
     state::Reader input(output.out.data(),output.out.size());render_state(input);
+    assert(g_render_frame==frame_count());
     assert((gpu::state_order==std::vector<unsigned>{2,3,4}));
     assert(gpu::publications==publications && gpu::restored && gpu::registry_state==57);
     assert(gpu::restored->resources->epoch==42 && gpu::restored->present_color()==turn.present_color());

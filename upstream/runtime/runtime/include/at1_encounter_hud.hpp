@@ -72,6 +72,6 @@ inline bool stage_before_call(const Cpu &c, const Atlas &atlas, const ::at1::ui_
                               std::uint64_t frame, std::uint64_t epoch) {
     if (!win::available() || win::display()!=space.display) return false;
     win::Canvas group;
-    return capture_before_call(c,atlas,space,frame,epoch,group) && win::submit(group);
+    return capture_before_call(c,atlas,space,frame,epoch,group) && win::submit(std::move(group));
 }
 } // namespace ps2::at1_encounter_hud

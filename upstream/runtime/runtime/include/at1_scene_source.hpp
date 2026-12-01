@@ -84,9 +84,9 @@ inline bool finite(const std::array<Vector,N> &m) noexcept {
     for(const auto &v:m) if(!finite(v))return false;
     return true;
 }
-inline bool valid(const Qmap &q) noexcept {
+inline bool valid(const Qmap &q,const Camera *sample=nullptr) noexcept {
     if(!q.version)return true;
-    const auto &c=q.camera;
+    const auto &c=sample ? *sample : q.camera;
     return q.version==qmap_version && (q.kind==qmap_quad || q.kind==actor_strip || q.kind==qmap_rectangle) &&
            c.identity && c.generation && c.sample &&
            finite(q.local) && finite(q.anchor) && finite(q.billboard) &&
@@ -311,18 +311,6 @@ struct WorldDraw {
     std::array<Vector,floor_clip_capacity> floor_planes{};
     unsigned floor_plane_count{};
 };
-// Location-owned placements keep their static descriptor across source
-// ticks. Each ordered use owns the authoring camera sample independently.
-struct WorldPlacement {
-    std::shared_ptr<const WorldDraw> instance;
-    Camera camera;
-    WorldDraw sample() const {
-        auto draw=*instance;
-        draw.frame=camera.sample;
-        draw.source.camera=camera;
-        return draw;
-    }
-};
 inline bool valid_lease(const WorldGeometry &geometry) noexcept {
     if(!geometry.revision || !geometry.count || geometry.count>geometry.vertices.size() ||
        geometry.count>(1u<<20) || geometry.guard_count>2)return false;
@@ -349,7 +337,7 @@ inline bool valid(const WorldGeometry &geometry) noexcept {
     }
     return true;
 }
-inline bool valid(const WorldDraw &draw) noexcept {
+inline bool valid(const WorldDraw &draw,const Camera *sample=nullptr) noexcept {
     if(draw.material_only)
         return draw.resource && draw.instance && draw.lifetime && draw.material && !draw.geometry && !draw.program && !draw.tex0;
     if (draw.floor_plane_count>draw.floor_planes.size() ||
@@ -357,7 +345,7 @@ inline bool valid(const WorldDraw &draw) noexcept {
          draw.geometry->count>floor_corner_capacity || draw.space!=WorldSpace::world))) return false;
     for (unsigned i=0;i<draw.floor_plane_count;++i) if (!finite(draw.floor_planes[i])) return false;
     return draw.resource && draw.instance && draw.lifetime && draw.geometry && valid_lease(*draw.geometry) &&
-        draw.source.version && valid(draw.source) && finite(draw.model) && finite(draw.uv_transform) &&
+        draw.source.version && valid(draw.source,sample) && finite(draw.model) && finite(draw.uv_transform) &&
         std::isfinite(draw.fog) && draw.fog>=0 && draw.fog<=255 &&
         (draw.space==WorldSpace::billboard || draw.space==WorldSpace::world ||
          (draw.space==WorldSpace::particle && finite(draw.particle.extent_rotation) &&

@@ -35,7 +35,7 @@ bool raster(char32_t scalar, at1::native_ui::Glyph &glyph) {
     if (scalar != U' ') for (unsigned y = 0; y < 24; ++y) glyph.alpha4[y * 12 + 1] = 15;
     return true;
 }
-bool submit(const at1::native_ui::Canvas &canvas) {
+bool submit(at1::native_ui::Canvas canvas) {
     ++submissions; captured = canvas; return accept;
 }
 }
