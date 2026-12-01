@@ -92,8 +92,6 @@ extern "C" At1HalBuffer __wrap_at1HalDeviceCreateBuffer(At1HalDevice device,cons
     const auto &label=desc->label;
     const auto name=label.data ? std::string_view(label.data,label.length==AT1_HAL_STRLEN ?
         std::strlen(label.data) : label.length) : std::string_view{};
-    world_texture_imports+=measure_world && name=="native decoded texture" &&
-        desc->usage==(At1HalBufferUsage_Storage|At1HalBufferUsage_CopySrc);
     if (name=="replay world field metadata") allocation.usage|=At1HalBufferUsage_CopySrc;
     pose_page_allocations+=measure_world && name=="replay world uniform";
     return __real_at1HalDeviceCreateBuffer(device,&allocation);
@@ -106,6 +104,13 @@ extern "C" void __wrap_at1HalQueueWriteBuffer(At1HalQueue queue,At1HalBuffer buf
         wide_field_page_starts+=offset==0;
     }
     __real_at1HalQueueWriteBuffer(queue,buffer,offset,data,bytes);
+}
+extern "C" At1HalBool __real_at1HalQueueWriteRgba8MipChain(At1HalQueue,At1HalTexture,std::uint32_t,const At1HalRgba8MipData *);
+extern "C" At1HalBool __wrap_at1HalQueueWriteRgba8MipChain(At1HalQueue queue,At1HalTexture texture,
+        std::uint32_t levels,const At1HalRgba8MipData *mips) {
+    const auto uploaded=__real_at1HalQueueWriteRgba8MipChain(queue,texture,levels,mips);
+    if (measure_world && uploaded) ++world_texture_imports;
+    return uploaded;
 }
 extern "C" At1HalBool __real_at1HalEncoderSealBufferPrefix(At1HalEncoder,At1HalBuffer,std::uint64_t);
 extern "C" At1HalBool __wrap_at1HalEncoderSealBufferPrefix(At1HalEncoder encoder,At1HalBuffer buffer,std::uint64_t bytes) {
@@ -1321,7 +1326,7 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
         unsigned clears{},compute_clears{},imports{};
         std::uint64_t clear_bytes{};
     };
-    enum class Domain { single_call, carried, isolated, wrap, shared_import, palette_import };
+    enum class Domain { single_call, carried, isolated, wrap, shared_import, palette_import, paired_import, z16_import };
     const auto source_run=[&](bool wide,bool wrap,bool serial=false,Domain domain=Domain::single_call) -> SourceResult {
         if (wide) setenv("AT1_WORLD_SOURCE_FIELD_WIDE_QA","1",1);
         if (serial) setenv("AT1_WORLD_SERIAL_SNAPSHOT_QA","1",1);
@@ -1330,9 +1335,12 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
         const auto init=at1HalBeginEncoding(g_device,nullptr);
         colors[0].view=target->color_view;
         colors[1].view=target->depth_owner->integer_view;
-        colors[1].clearValue.r=65543;
+        const bool paired=domain==Domain::paired_import;
+        const unsigned initial_z=paired ? 7u : 65543u;
+        colors[1].clearValue.r=initial_z;
         depth.view=target->depth_view;
-        depth.depthClearValue=65543.f/16777216.f;
+        depth.depthClearValue=float(initial_z)/16777216.f;
+        if (paired) target->depth_owner->native_clear();
         auto initialize=at1HalEncoderBeginRenderPass(init,&pass);
         at1HalRenderPassEnd(initialize);at1HalRenderPassRelease(initialize);
         submit(init);
@@ -1357,7 +1365,7 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
         b->source.object.source.anchor[0]=30.f;
         b->state=world_uniform(b->source,*target,*b->mesh);
         b->uniform=upload_world_parameters(b->state);
-        const bool palette_change=domain==Domain::palette_import;
+        const bool palette_change=paired || domain==Domain::palette_import || domain==Domain::z16_import;
         const bool separate_materials=palette_change || domain==Domain::shared_import;
         const bool multi_call=domain!=Domain::single_call && !separate_materials;
         if (separate_materials) {
@@ -1366,7 +1374,8 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
             live::native_texture_decoder.reset();live::native_texture_decoder.init(g_device,g_queue);
             for (unsigned i=0;i<(palette_change ? 8u : 4u);++i) {
                 const auto slot=i/4;
-                auto node=stamp(4010+i,19+i,0x80808080u-(i%4)*0x00070707u,2,0x3a,true,64u,false,3);
+                const unsigned format=domain==Domain::z16_import ? 0x32u : 0x3au;
+                auto node=stamp(4010+i,19+i,0x80808080u-(i%4)*0x00070707u,2,format,true,64u,false,3);
                 node->material->texture.reset();
                 if (slot) node->source.object.source.anchor[0]=30.f;
                 bind_indexed_source(node,slot);
@@ -1456,7 +1465,25 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
         const auto palette_groups=source_run(false,false,false,Domain::palette_import);
         const auto palette_serial=source_run(false,false,true,Domain::palette_import);
         need(palette_groups.pixels==palette_serial.pixels,
-             "an indexed palette miss still closes the previous World group before importing");
+             "queued World samples retain both indexed palettes");
+        const auto z16=source_run(false,false,false,Domain::z16_import);
+        const auto z16_serial=source_run(false,false,true,Domain::z16_import);
+        need(z16.pixels==palette_groups.pixels && z16.pixels==z16_serial.pixels &&
+             z16.color_copies+z16.depth_copies<z16_serial.color_copies+z16_serial.depth_copies,
+             "native Z16 and Z16S compose the same samples with fewer attachment copies");
+        std::cout<<"Canonical Viola Z16: uploads="<<z16.imports<<" copies="<<z16.color_copies<<'/'<<z16.depth_copies
+                 <<" resolves="<<z16.dispatches<<" serial copies="<<z16_serial.color_copies<<'/'<<z16_serial.depth_copies<<'\n';
+        const auto paired=source_run(false,false,false,Domain::paired_import);
+        const auto paired_serial=source_run(false,false,true,Domain::paired_import);
+        need(paired.pixels==paired_serial.pixels && paired.pixels[shared_pixel]!=paired.pixels[0] &&
+             paired.pixels[width*height+shared_pixel]!=7u,
+             "batched field composition matches hardware GEQUAL with changing palettes");
+        need(shared.imports==1 && paired.imports==2 && paired_serial.imports==paired.imports,
+             "one sampled upload per distinct indexed texture across independent materials");
+        need(paired.color_copies+paired.depth_copies<paired_serial.color_copies+paired_serial.depth_copies,
+             "compatible field materials reduce total attachment copies at identical pixel output");
+        std::cout<<"Canonical paired World: uploads="<<paired.imports<<" color copies="<<paired.color_copies<<" depth copies="<<paired.depth_copies
+                 <<" resolves="<<paired.dispatches<<" serial color copies="<<paired_serial.color_copies<<'\n';
     };
     if (import_only) {
         verify_import();

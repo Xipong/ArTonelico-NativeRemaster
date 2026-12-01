@@ -6727,12 +6727,12 @@ namespace {
 bool field_capture_material(const Look &look,const std::uint32_t *s,unsigned source_chart=0) {
     // Shading flags (texture, coordinates, filtering, texture alpha, fog)
     // are evaluated by the ordinary shader during gather. The fold is an
-    // explicit CT24 source-over equation with GEQUAL Z16S and GEQUAL/FB_ONLY
+    // explicit CT24 source-over equation with 16-bit GEQUAL and GEQUAL/FB_ONLY
     // alpha; the per-shape reference is recorded in the gather sample.
     constexpr unsigned required=0x0a48u, source_flags=0xe016u;
     return look.native_compose && look.sloped_depth && look.two_pass &&
         !look.scene_rgba8 && (s[0]&~source_flags)==required &&
-        s[3]==1u && s[4]==0u && s[6]==0x3au && (s[7]&0xf0ffffffu)==0x44215u &&
+        s[3]==1u && s[4]==0u && (s[6]==0x32u || s[6]==0x3au) && (s[7]&0xf0ffffffu)==0x44215u &&
         s[8]<=255u && s[23]==0xffffu && s[41]==source_chart;
 }
 
@@ -8338,7 +8338,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     scene_snapshot_batch::Rect bounds{sc[0],sc[1],sc[2],sc[3]};
     const bool clipped=state.floor_info[0]!=0;
     if ((destination || exact) && !state.parameters[2] && !program.info[1] && state.xy_kind[3]<2.f &&
-        (!clipped || node.mesh->unit_w))
+        (particle || node.mesh->unit_w))
         bounds=particle ? particle_sample_bounds(bounds,pose()) : world_sample_bounds(node,state,sample_camera);
     if (!bounds.area()) return true;
     const NativeBufferSlice *floor_corners=nullptr;
@@ -8455,7 +8455,9 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         (node.mesh->byte_fog && sample.object.fog>=0.f && sample.object.fog<=255.f);
     constexpr unsigned sprite_chart=4u|262144u;
     const bool sprite=node.mesh->source->topology==scene_source::WorldTopology::rectangle;
-    const bool field_material=!clipped && destination && exact && !look.storage_depth && instances==1 &&
+    // The ordered field resolver reads the live color and raw Z planes once
+    // for the group. Hardware Z only removes the serial draw's depth copy.
+    const bool field_material=!clipped && destination && !look.storage_depth && instances==1 &&
         !program.info[1] && !(unsigned(state.xy_kind[2])&4u) &&
         !node.material->replacement && node.texture && (setup[0]&modulated_rgba)==modulated_rgba && byte_fog &&
         field_capture_material(look,setup,sprite ? sprite_chart : 0u);
