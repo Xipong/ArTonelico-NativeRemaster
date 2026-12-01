@@ -1390,7 +1390,9 @@ struct SceneDepth {
     At1HalTextureView view{};
     At1HalTexture integer{}, snapshot{};
     At1HalTextureView integer_view{}, snapshot_view{};
+    NativeDepthSync::CachedGroup export_binding;
     ~SceneDepth() {
+        export_binding.reset();
         if (snapshot_view) at1HalTextureViewRelease(snapshot_view);
         if (snapshot) memlog::del_texture(snapshot);
         if (integer_view) at1HalTextureViewRelease(integer_view);
@@ -2064,7 +2066,9 @@ void SceneDepth::ensure_integer(At1HalEncoder encoder,unsigned width,unsigned he
         at1HalEncoderCopyTextureToTexture(encoder,&source,&destination,&extent);
         before=snapshot_view;
     }
-    native_depth_sync.sync_authored_depth(encoder,floating,before,integer_view,width,height,integer_derivable_);
+    // Cache only the depth owner's stable attachment tuple, never private replay D32 views.
+    native_depth_sync.sync_authored_depth(encoder,floating,before,integer_view,width,height,integer_derivable_,
+        floating==view ? &export_binding : nullptr);
     if(trace)tail_trace::event("scene-depth-export",frame,integer_derivable_,std::uint64_t(width)*height,
         begin,tail_trace::Clock::now());
     integer_pending_=integer_derivable_=false;
