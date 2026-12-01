@@ -12,17 +12,17 @@ import struct
 import subprocess
 import sys
 import pytest
+from retail_test_inputs import private_path
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('instrument_widescreen_units', ROOT / 'tools/instrument_widescreen_units.py')
 wide = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wide)
-PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
 
 
 def retail_inputs():
-    return (Path(os.environ.get('AT1_ELF') or PRIVATE / 'retail-files/SLPS_256.04'),
-            Path(os.environ.get('AT1_WIDE_GENERATED') or PRIVATE / 'generated/retail-2f0a3fe2-text-ascii'))
+    return (private_path('retail-files/SLPS_256.04', 'AT1_ELF'),
+            private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_WIDE_GENERATED'))
 
 
 def retail_cxx():
@@ -554,7 +554,7 @@ def test_actual_private_transformed_slices_use_session_and_preserve_text_guards(
     """Execute production-generated hooks, not a separately hand-inserted callback."""
     elf, source = retail_inputs()
     include = ROOT / 'upstream/runtime/runtime/include'
-    if not elf.is_file() or not source.is_dir():
+    if elf is None or source is None or not elf.is_file() or not source.is_dir():
         pytest.skip('requires private exact-retail ELF/AOT; never downloads game data')
     output = tmp_path / 'actual-wide'
     binding = wide.snapshot(source, elf)
@@ -660,7 +660,7 @@ def test_actual_private_ui_geometry_movie_frames_and_composition(tmp_path):
     """Run transformed consumers to their real packet writes, with no GS/game loop."""
     elf, source = retail_inputs()
     include = ROOT / 'upstream/runtime/runtime/include'
-    if not elf.is_file() or not source.is_dir():
+    if elf is None or source is None or not elf.is_file() or not source.is_dir():
         pytest.skip('private retail input required')
     sys.path.insert(0, str(ROOT / 'tools'))
     import instrument_fastboot_units as fastboot
