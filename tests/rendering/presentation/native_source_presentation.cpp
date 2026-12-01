@@ -3,6 +3,7 @@
 // retail executable is needed to exercise the actual presentation lifecycle.
 #include "at1_widescreen.hpp"
 #include "at1_dialogue_scene.hpp"
+#include "at1_display_resources.hpp"
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/native_pointer.hpp"
 #include <atomic>
@@ -54,6 +55,7 @@ bool Patch::begin_frame(std::uint64_t frame) noexcept {
 Patch &session() noexcept {static Patch value;return value;}
 }
 namespace gs {
+std::optional<::at1::display_resources::Turn> g_native_display_control;
 struct DisplayRegs {std::uint64_t marker;};
 DisplayRegs display_regs(){return {0x123456789abcdef0ull};}
 std::uint32_t g_posted_presents=0;

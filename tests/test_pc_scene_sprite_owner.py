@@ -38,6 +38,7 @@ def source():
 #include <cstdlib>
 #include <unordered_map>
 #include "hwdraw.hpp"
+#include "native_image_binding.hpp"
 #include "at1_camera_projection.hpp"
 #include "scene_feedback_apron.hpp"
 #include "native_memory_bridge.hpp"
@@ -57,6 +58,7 @@ namespace ps2::gs::gpu::hw {
 void scene_dialogue_cancel() {} // This fixture never opens a dialogue capture.
 struct Gen {
     unsigned id;
+    std::uint64_t color_resource{};
     unsigned w = 0, h = 0, logical_w = 0, logical_h = 0;
     bool widescreen = false;
     bool obsolete_extent = false;
@@ -104,6 +106,7 @@ struct {
     std::array<std::unique_ptr<Gen>, 4> recycled;
     std::vector<LOp> ops;
     std::vector<std::shared_ptr<const void>> authored, sealed_colors;
+    std::vector<native_image::TextureLease> native_images;
     std::vector<unsigned> vertices, setups, runs, title_coats, title_recordings;
     unsigned cursor = 0, at = 0;
     std::uint64_t fringe_lifetime = 1;
@@ -123,7 +126,14 @@ void release_idle_source_snapshots() {}
 void recycle_source_snapshot(Gen *) {}
 ''',
         *(scope(cpp, sig) for sig in ('void pointer_color_revoke(', 'LOp &push_op(', 'void scene_refuse(', 'void scene_import_transfer(')),
-        '} // namespace live',
+        '''} // namespace live
+// Native surface allocation/readback is exercised by native-display-surfaces
+// and native-surface-material. This legacy alias fixture has no such owners.
+SceneColorRead scene_read_color(std::uint64_t) { std::abort(); }
+void scene_restore_surfaces() {
+    for (const auto &surface:live::source_surfaces) assert(!surface.color);
+}
+''',
         *(scope(cpp, sig) for sig in (
             'static void scene_reset_work(', 'static void scene_retain_work(', 'void scene_extent(',
             'ScenePicture scene_picture(', 'void scene_submitted()', 'void scene_position(',
@@ -148,6 +158,9 @@ bool g_pc_scene = true;
 constexpr unsigned kMemorySize = 4u << 20, g_copy_words = 1u << 20, g_field_words = 1u << 19;
 std::bitset<512> render_writes, identity_writes;
 void flush_all() {}
+// Image alias publication is covered by the real runtime materialization
+// fixture. These local-copy cases start with no uploaded source images.
+void materialize_images(const Range & = {0,kMemorySize},bool = false) {}
 void mark_rendered(const Range &r) { render_writes |= hw::pages_bytes(r.lo, r.hi); }
 void stamp_pages(const Range &r) { identity_writes |= hw::pages_bytes(r.lo, r.hi); }
 namespace stat { constexpr bool g_on = false; void local_copy(unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned) {} }

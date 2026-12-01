@@ -37,16 +37,22 @@ class Test(unittest.TestCase):
 #include "at1_hud_packets.hpp"
 #include "at1_q38_source.hpp"
 #include "at1/rgb24_title_layer.hpp"
+#include "native_image_binding.hpp"
 using At1HalTexture=void*;using At1HalTextureView=void*;
 namespace q38_source=ps2::q38_source;
 namespace battle_numbers=::at1::battle_numbers;
+namespace scene_source=ps2::scene_source;
+namespace owned_image=ps2::gs::gpu::hw::native_image;
 namespace hw {
+namespace native_image=owned_image;
 """+portrait_types(h)+scope(h,'struct SceneBatch {')+""";
 bool seen=false,frozen=false,requires_mip=false,ordinals_valid=false,party_ordinals_valid=false;
 unsigned fringe=~0u;
 std::vector<ScenePortrait> tickets;
 std::vector<ScenePartySprite> party_tickets;
 std::vector<unsigned> sprite_ids;
+std::vector<owned_image::TextureLease> image_leases;
+std::vector<std::uint64_t> surface_ids;
 void scene_position(unsigned p){assert(p==0);}
 void scene_batch(const SceneBatch&b,bool mip,unsigned hd,std::span<const unsigned>){
  seen=true;frozen=b.frozen_snapshot;requires_mip=mip;ordinals_valid=b.portrait_ordinals_valid;
@@ -54,12 +60,14 @@ void scene_batch(const SceneBatch&b,bool mip,unsigned hd,std::span<const unsigne
  tickets.assign(b.portraits.begin(),b.portraits.end());assert(hd==~0u&&b.frame==42&&b.input_source==43);
  party_ordinals_valid=b.party_ordinals_valid;
  party_tickets.assign(b.party.begin(),b.party.end());
+ image_leases.assign(b.native_images.begin(),b.native_images.end());
+ surface_ids.assign(b.surface_sources.begin(),b.surface_sources.end());
  sprite_ids.clear();
  for(unsigned i=0;i<b.prim_count;++i) sprite_ids.push_back(b.prims[i*28+24]);
 }
 }
 constexpr unsigned kPrimWords=28,kSetupWords=40,kMipWords=8;
-"""+scope(s,'struct BatchFringe {')+""";
+"""+scope(s,'struct BatchFringe {')+';\n'+scope(s,'struct SpriteImageMaterial {')+""";
 struct Batch {
  struct {
   std::array<unsigned,4*kPrimWords> words{};
@@ -70,6 +78,7 @@ struct Batch {
  } prims;
  """+scope(s,'struct SceneOnlySprite {')+""";
  std::vector<SceneOnlySprite> scene_only;
+ std::vector<SpriteImageMaterial> images;
  std::vector<unsigned> setups=std::vector<unsigned>(kSetupWords),mips=std::vector<unsigned>(kMipWords);
  std::array<hw::ScenePortrait,hw::kScenePortraitLimit> portraits{};
  unsigned portrait_count=0;bool portrait_overflow=false;
@@ -83,6 +92,10 @@ struct Batch {
  int minx=0,miny=0,maxx=0,maxy=0;
 } b;
 std::vector<unsigned>g_commands,g_arena;bool g_pc_scene=true;
+// Address-only imports are outside this handoff fixture; native selectors
+// must never invoke that boundary, even when their view was refused.
+std::vector<unsigned>g_image_placements;
+owned_image::TextureLease bind_native_image(const unsigned*,const unsigned*){std::abort();}
 void note_clut_setup(const unsigned*){}
 unsigned arena_append(const unsigned*,std::size_t){return 0;}
 bool scene_audit_includes(std::uint64_t){return false;}
@@ -109,7 +122,7 @@ void handoff(){ Batch &b = ::b;
    (p / 'handoff.cpp').write_text(code)
    subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1',
                    '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-                   '-I' + str(ROOT / 'native'), '-I' + str(RUNTIME_INCLUDE), '-I' + str(RUNTIME/'engine/include'),
+                   '-I' + str(ROOT / 'native'), '-I' + str(RUNTIME_INCLUDE), '-I' + str(RUNTIME/'engine/include'), '-I' + str(GPU),
                    str(p / 'handoff.cpp'), '-o', str(p / 'handoff')], check=True, timeout=90)
    subprocess.run([str(p / 'handoff')], check=True, timeout=30,
                   env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))

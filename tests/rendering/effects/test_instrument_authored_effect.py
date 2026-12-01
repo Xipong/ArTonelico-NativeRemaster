@@ -55,7 +55,7 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     with pytest.raises(ValueError,match='AOT body drift'):
         apply(source,elf,refused,binding)
     assert not refused.exists()
-    with pytest.raises(ValueError,match='AOT body drift'):
+    with pytest.raises(ValueError,match='AOT (?:body )?drift'):
         plan(output,elf)
 
     # Two exact source-owned admissions: mutation of the simulation store

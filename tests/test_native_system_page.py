@@ -111,11 +111,7 @@ class NativeSystemPageTests(unittest.TestCase):
             # Japanese PC captions use the original ink with no translated
             # font provider; the legacy classifier remains an isolated control.
             header += '\nnamespace ps2::at1_text { bool observe(Cpu &, std::uint32_t) { return false; } }\n'
-            helpers = (ROOT / 'upstream/runtime/runtime/include/ps2/generated.hpp').read_text()
-            set32 = re.search(r'^inline void set32\([^\n]+\n', helpers, re.M)
-            compare = re.search(r'^inline void fpu_compare\(.*?^}\n', helpers, re.M | re.S)
-            assert set32 is not None and compare is not None
-            header += '\nnamespace ps2 {\n' + set32.group() + compare.group() + '}\n'
+            header += '\n#include "ps2/generated.hpp"\n'
             header += '\nnamespace gen {\nusing namespace ps2;\nconstexpr unsigned kMaxDepth = 192;\n'
             unit_ids = set()
             for unit, ranges in spans.items():
@@ -124,7 +120,6 @@ class NativeSystemPageTests(unittest.TestCase):
                     body = text[text.index(f'L_{begin:08X}:\n'):text.index(f'L_{end:08X}:\n')]
                     unit_ids.update(re.findall(r'unit_([0-9A-F]{4})\(', body))
             header += 'void fixture_external(Cpu &, unsigned, unsigned, unsigned);\n'
-            header += 'void dispatch(Cpu &, unsigned, unsigned);\n'
             for unit in sorted(unit_ids | spans.keys()):
                 header += f'void unit_{unit}(Cpu &, std::uint32_t, std::uint32_t);\n'
             for unit in sorted(unit_ids - spans.keys()):

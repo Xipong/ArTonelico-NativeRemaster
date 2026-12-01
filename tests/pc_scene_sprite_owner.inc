@@ -29,7 +29,7 @@ static void test_wrapped_copy_to_retained_scene() {
     scene_retain_work(true);
     sprite_bank(64, 42, 2, 1);
     scene_extent(2560, 1440, 640, 448, true);
-    const auto *retained = native_targets.at({retained_bp, 10, 1}).gen.get();
+    const auto *retained = native_targets.at(target_key(0,retained_bp,10,1)).gen.get();
     selected(retained_bp, 61, 43);
 
     const auto copy = [&](unsigned x, unsigned y, unsigned w, unsigned h,
@@ -77,9 +77,9 @@ static void test_wrapped_copy_to_retained_scene() {
 static void test_invalid_bank_retires_after_selection() {
     native_targets.clear();
     SC.gen = std::make_unique<Gen>(Gen{99});
-    auto &dead = native_targets[{32,1,0}];
+    auto &dead = native_targets[target_key(0,32,1,0)];
     dead.gen = std::make_unique<Gen>(Gen{11});
-    auto &kept = native_targets[{64,1,0}];
+    auto &kept = native_targets[target_key(0,64,1,0)];
     kept.gen = std::make_unique<Gen>(Gen{12});
     kept.awaiting_source = true;
     SC.selection = dead.gen.get();

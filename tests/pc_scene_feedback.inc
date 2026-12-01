@@ -4,6 +4,16 @@ int main(){
   assert(hw::seen&&hw::frozen==(hi>lo)&&!hw::requires_mip&&hw::tickets.empty()&&hw::ordinals_valid);
   assert(hw::party_tickets.empty()&&hw::party_ordinals_valid);
  }
+ // The producer hands immutable image leases and explicit surface identities
+ // to the renderer. A refused named image cannot borrow an address alias.
+ const auto image=std::make_shared<const owned_image::Texture>();
+ b.images.push_back({{1234,0,0},{},image,0});handoff();
+ assert(hw::image_leases.size()==1 && hw::image_leases.front()==image && hw::surface_ids==std::vector<std::uint64_t>{0});
+ b.images.front().texture.reset();handoff();
+ assert(hw::image_leases.size()==1 && !hw::image_leases.front());
+ b.images.front()={{},{},{},5678};handoff();
+ assert(hw::image_leases.size()==1 && !hw::image_leases.front() && hw::surface_ids==std::vector<std::uint64_t>{5678});
+ b.images.clear();handoff();assert(hw::image_leases.empty() && hw::surface_ids==std::vector<std::uint64_t>{0});
  using at1::hud_packets::Family;
  const std::array<hw::ScenePortrait,2> expected{{
   {0,{48,9,Family::portrait_left,4,0x123456789ull,0x123456789ull,21,8,{640,448,1280,896,13},{91,0,1}}},

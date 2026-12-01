@@ -32,6 +32,7 @@ bool preempt(Cpu &) {
     ++preemptions; return true;
 }
 void breakpoint(Cpu &, std::uint32_t) { throw std::runtime_error("breakpoint"); }
+void dispatch(Cpu &, std::uint32_t, std::uint32_t) { throw std::runtime_error("removed dispatch"); }
 std::uint8_t slow_ld8(std::uint32_t) { throw std::runtime_error("MMIO ld8"); }
 std::uint16_t slow_ld16(std::uint32_t) { throw std::runtime_error("MMIO ld16"); }
 std::uint32_t slow_ld32(std::uint32_t) { throw std::runtime_error("MMIO ld32"); }
@@ -244,7 +245,6 @@ void service() {
 }
 
 namespace gen {
-void dispatch(Cpu &, unsigned, unsigned) { throw std::runtime_error("removed dispatch"); }
 void fixture_external(Cpu &c, unsigned unit, unsigned entry, unsigned depth) {
     using namespace ps2;
     (void)depth;

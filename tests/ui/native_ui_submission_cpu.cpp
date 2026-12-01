@@ -25,9 +25,18 @@ unsigned g_scale = 1;
 std::vector<std::string> events;
 struct Range { std::uint64_t lo,hi; bool operator==(const Range &) const = default; };
 std::vector<Range> rendered;
-void flush_all() { events.push_back("flush"); }
+std::vector<Range> materialized;
+void flush_all() { events.push_back("flush"); materialized.clear(); }
+void materialize_images(Range r,bool revoke) {
+    if (!revoke) throw std::runtime_error("canvas must retire aliased image placements");
+    materialized.push_back(r); events.push_back("images");
+}
 void hd_written(Range, unsigned) { events.push_back("hd"); }
-void mark_rendered(Range r) { events.push_back("rendered"); rendered.push_back(r); }
+void mark_rendered(Range r) {
+    if (std::find(materialized.begin(),materialized.end(),r)==materialized.end())
+        throw std::runtime_error("canvas wrote an unprepared image range");
+    events.push_back("rendered"); rendered.push_back(r);
+}
 void stamp_pages(Range) { events.push_back("decode"); }
 bool draw_hud_caption(const State &, const at1::native_ui::Canvas &, const char **) {
     // This fixture exercises canonical canvases without authenticated HUD
@@ -104,7 +113,7 @@ int main() {
               scene_params[17] == 640 && scene_params[18] == 448 && scene_params[19] == 5 &&
               scene_params[20] == 6 && scene_params[21] == 7 && scene_params[22] == 8 && scene_params[23] == 1 &&
               scene_params[24] == 0 && scene_params[25] == 62 && scene_params[26] == 30 && scene_params[27] == 1);
-        check(events == std::vector<std::string>({"flush", "scene-pos", "scene-canvas", "hd", "rendered", "decode", "hd", "rendered", "decode"}));
+        check(events == std::vector<std::string>({"flush", "images", "images", "scene-pos", "scene-canvas", "hd", "rendered", "decode", "hd", "rendered", "decode"}));
         // Independent source origin only enters the PC scene parameters.
         // Canonical dispatch and copied pixels retain the original coordinates.
         scene_input.wide_origin=std::array{100,42};
@@ -122,14 +131,14 @@ int main() {
         check(unavailable && !std::strcmp(unavailable, "native-canvas-target-unavailable"));
         check(g_commands.size() == queued && g_param_records.size() == parameters &&
               g_arena.size() == words_before_refusal &&
-              events == std::vector<std::string>({"flush", "scene-pos", "scene-canvas"}));
+              events == std::vector<std::string>({"flush", "images", "images", "scene-pos", "scene-canvas"}));
         // Empty projected bounds do not revoke the canonical source write.
         hw::next_scene = {0,0,0,0,128,64,false,0,0};
         events.clear();
         check(draw_native_ui(state, scene_input));
         check(g_param_records.back()[23] == 0 && g_param_records.back()[24] == 0 &&
               g_param_records.back()[25] == 0 && g_param_records.back()[26] == 0 && g_param_records.back()[27] == 1);
-        const std::vector<std::string> written_events{"flush", "scene-pos", "scene-canvas", "hd", "rendered", "decode", "hd", "rendered", "decode"};
+        const std::vector<std::string> written_events{"flush", "images", "images", "scene-pos", "scene-canvas", "hd", "rendered", "decode", "hd", "rendered", "decode"};
         check(events == written_events);
         // A sparse producer with a nonempty projection still publishes the
         // complete dense grid, including the last (lowest-alpha) texel.
