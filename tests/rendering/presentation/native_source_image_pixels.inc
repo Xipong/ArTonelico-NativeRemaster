@@ -22,7 +22,7 @@ void native_source_image_pixels() {
     using Pixels=std::vector<unsigned>;
     const auto read=[&](std::uint64_t resource) {
         gpu::wait_idle();
-        hw::scene_prepare(nullptr);
+        hw::scene_prepare();
         const auto surface=hw::scene_read_surface(resource);
         need(surface.color && surface.color.width==width && surface.color.height==height,"native World surface extent");
         Pixels result(plane*3);

@@ -42,7 +42,7 @@ bool traced(std::uint64_t){return false;}
 }
 namespace queue {
 bool active(){return false;}
-void post(Type,std::uint32_t,std::uint32_t,const void*,std::uint32_t){std::abort();}
+void post_boundary(Type,std::uint32_t,std::uint32_t,const void*,std::uint32_t){std::abort();}
 }
 namespace gpu {
 unsigned publications{},source_palettes{},retirements{};

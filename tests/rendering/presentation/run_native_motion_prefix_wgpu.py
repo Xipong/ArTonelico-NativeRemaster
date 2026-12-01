@@ -46,10 +46,14 @@ def main():
     for fixture in (sys.argv[1:] or [None]):
         args = [binary, fixture] if fixture is not None else [binary]
         selected = env | {'PS2_SCALE': '2'} if fixture == 'native-surface-capture-2x' else env
-        run = subprocess.run(args, env=selected, capture_output=True, text=True, timeout=120)
-        if run.returncode or 'Validation Error' in run.stderr or 'on Vulkan' not in run.stdout + run.stderr:
-            raise RuntimeError(f'prefix ({fixture or "all"}) exit {run.returncode}\n{run.stdout}{run.stderr}')
-        print(run.stdout, end='', flush=True)
+        submit_modes = ('0', '1') if fixture == 'resident-materials' else ('0',)
+        for submit_mode in submit_modes:
+            run = subprocess.run(args, env=selected | {'PS2_GPU_SUBMIT_THREAD': submit_mode},
+                                 capture_output=True, text=True, timeout=120)
+            if run.returncode or 'Validation Error' in run.stderr or 'on Vulkan' not in run.stdout + run.stderr:
+                raise RuntimeError(f'prefix ({fixture or "all"}, submit={submit_mode}) '
+                                   f'exit {run.returncode}\n{run.stdout}{run.stderr}')
+            print(run.stdout, end='', flush=True)
 
 
 if __name__ == '__main__':

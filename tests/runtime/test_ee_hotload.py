@@ -15,7 +15,8 @@ def test_ee_hotload(tmp_path):
     assert compiler
     exe = tmp_path / 'ee-hotload'
     sources = [project / 'tests/ee_hotload.cpp', project / 'tests/ee_hotload_stubs.cpp']
-    sources += [runtime / ('runtime/src/' + n + '.cpp') for n in ('hw', 'kernel', 'system', 'dispatch', 'os')]
+    sources += [runtime / ('runtime/src/' + n + '.cpp') for n in ('hw', 'kernel', 'system', 'dispatch', 'os', 'graphics_sync')]
+    sources += [runtime / 'runtime/src/render/queue.cpp']
     seam = project / 'tests/ee_pending_gcc.hpp'
     bound = sources + [seam, Path(__file__), runtime / 'host/desktop_pointer.hpp']
     bound += list((runtime / 'runtime/include').rglob('*.hpp')) + list((runtime / 'runtime/src').rglob('*.hpp'))

@@ -10,6 +10,7 @@
 #include "at1_native_ui_bridge.hpp"
 #include "at1_tim2_transfer.hpp"
 #include "native_image_binding.hpp"
+#include "native_raster_state.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>

@@ -144,7 +144,7 @@ void reset_and_exception() {
     assert(threw && lease.expired());
     auto c = group(6);
     assert(pool.try_publish(first, std::move(c), [&](Ticket t) noexcept { after = t; return true; }) == Publish::queued);
-    // No current scene (reset, missing target or blocked relay): reclaim, do not record.
+    // No current scene (reset or missing target): reclaim, do not record.
     assert(pool.consume(after, {}, [](const Work &) { assert(false); }) == Delivery::stale);
 }
 
@@ -185,35 +185,10 @@ void bus_capacity() {
     assert(ring.empty());
 }
 
-void bus_order(bool via_relay) {
+void bus_order() {
     constexpr unsigned count = 8192;
     WorkPool<3> pool;
-    bus::Ring ee, render;
-    ee.start(4096);
-    render.start(4096);
-    bus::Ring &out = via_relay ? ee : render;
-    std::thread relay;
-    if (via_relay) relay = std::thread([&] {
-        bus::Header h;
-        const std::uint8_t *bytes;
-        render.hold();
-        for (;;) {
-            if (!ee.peek(h, bytes)) {
-                render.flush();
-                ee.wait_for_work(1);
-                render.hold();
-                continue;
-            }
-            // Ingress forwards these bytes only; it does not dereference or own Work.
-            render.post(static_cast<bus::Type>(h.type), h.arg0, h.arg1, bytes, h.bytes);
-            ee.pop(h);
-            if (h.type == native_marker || h.type == bus::kPresent || h.type == bus::kReset) {
-                render.flush();
-                if (h.type == bus::kPresent && h.arg0 == count) return;
-                render.hold();
-            }
-        }
-    });
+    auto &render = bus::render();
     std::thread consumer([&] {
         bus::Header h;
         const std::uint8_t *bytes;
@@ -246,11 +221,12 @@ void bus_order(bool via_relay) {
     });
     Stamp source = first;
     for (unsigned i = 1; i <= count; ++i) {
-        if (i == count / 2) out.post(bus::kReset, i, 0, nullptr, 0);
-        out.post(bus::kWorldScene, i, 0, nullptr, 0);
+        if (i == count / 2) bus::post_boundary(bus::kReset, i, 0, nullptr, 0);
+        render.hold();
+        bus::post(bus::kWorldScene, i, 0, nullptr, 0);
         auto packet = group(i);
         const auto post = [&](Ticket t) noexcept {
-            return out.try_post(native_marker, i, 0, &t, sizeof t);
+            return render.try_post(native_marker, i, 0, &t, sizeof t);
         };
         // Only the fixture retries (the live producer must handle admission refusal).
         Publish state;
@@ -258,36 +234,44 @@ void bus_order(bool via_relay) {
             std::this_thread::yield();
         assert(state == Publish::queued);
         if (i == count / 2) ++source.scene;
-        out.post(bus::kPresent, i, 0, nullptr, 0);
+        bus::post_boundary(bus::kPresent, i, 0, nullptr, 0);
     }
     consumer.join();
-    if (relay.joinable()) relay.join();
     assert(render.empty());
-    if (via_relay) assert(ee.empty());
+}
+
+void held_boundaries() {
+    auto &render = bus::render();
+    for (const auto boundary : {bus::kReset, bus::kSoftReset, bus::kVblank, bus::kState, bus::kFlush, bus::kPresent}) {
+        // This payload spills at the fixture's queue capacity. The EE can
+        // overwrite its source before the owner processes the command.
+        std::uint8_t owned[1536];
+        std::memset(owned, 0x7d, sizeof owned);
+        render.hold();
+        bus::post(bus::kWorldScene, 41, 0, owned, sizeof owned);
+        assert(render.empty());
+        std::memset(owned, 0, sizeof owned);
+        bus::post_boundary(boundary, 42, 0, nullptr, 0);
+
+        bus::Header h;
+        const std::uint8_t *bytes;
+        assert(render.peek(h, bytes) && h.type == bus::kWorldScene && h.arg0 == 41 && h.bytes == sizeof owned);
+        for (std::size_t i = 0; i < sizeof owned; ++i) assert(bytes[i] == 0x7d);
+        render.pop(h);
+        assert(render.peek(h, bytes) && h.type == boundary && h.arg0 == 42);
+        render.pop(h);
+        assert(render.empty());
+    }
 }
 
 void cutover_admission() {
     namespace live = ps2::renderer::authored_scene;
     auto &render=bus::render();
-    auto &ingress=bus::ingress();
-    render.start(4096);
     const auto stamp=live::source_stamp(551);
     bus::role()=bus::Role::Render;
     auto refused=group(9);
     assert(!live::stage_for_cutover(stamp,std::move(refused)) && !refused.passes.empty() && render.empty());
     bus::role()=bus::Role::Emulation;
-    ingress.start(4096);
-    std::thread relay([&] {
-        bus::role()=bus::Role::Ingress;
-        bus::Header h;
-        const std::uint8_t *bytes;
-        for (unsigned i=1;i<=3;++i) {
-            while (!ingress.peek(h,bytes)) ingress.wait_for_work(1);
-            assert(h.type==bus::kAuthoredScene && h.bytes==sizeof(live::Command));
-            render.post(bus::kAuthoredScene,i==3,0,bytes,h.bytes);
-            ingress.pop(h);
-        }
-    });
     std::thread consumer([&] {
         bus::role()=bus::Role::Render;
         bus::Header h;
@@ -297,7 +281,7 @@ void cutover_admission() {
             assert(h.type==bus::kAuthoredScene && h.bytes==sizeof(live::Command));
             live::Command command;
             std::memcpy(&command,bytes,sizeof command);
-            const auto result=live::receive(command,h.arg0?Stamp{}:stamp,[&](const Work &work) noexcept {
+            const auto result=live::receive(command,i==3?Stamp{}:stamp,[&](const Work &work) noexcept {
                 assert(i<3);
                 check(work,stamp,i);
                 return i==1;
@@ -311,9 +295,8 @@ void cutover_admission() {
         auto value=group(i);
         assert(live::stage_for_cutover(stamp,std::move(value))==(i==1));
     }
-    relay.join();
     consumer.join();
-    assert(render.empty() && ingress.empty());
+    assert(render.empty());
 }
 
 void wake_between_poll_and_wait() {
@@ -382,8 +365,9 @@ int main() {
     source_material_survives_resize();
     reset_and_exception();
     bus_capacity();
-    bus_order(false);
-    bus_order(true);
+    bus::render().start(4096);
+    held_boundaries();
+    bus_order();
     cutover_admission();
     wake_between_poll_and_wait();
     wake_aware_deadline();

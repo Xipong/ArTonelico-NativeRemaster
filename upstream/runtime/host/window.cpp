@@ -3429,10 +3429,6 @@ int run_window(const std::function<int()> &emulate) {
     std::unique_ptr<ps2::tail_trace::WindowPresentTrace> present_trace;
     if (trace_window) present_trace = std::make_unique<ps2::tail_trace::WindowPresentTrace>();
     ps2::start_render_thread();
-    if (!std::getenv("AT1_NO_INGRESS_THREAD")) {
-        ps2::start_ingress_thread();
-        std::thread(ps2::run_ingress_thread).detach();
-    }
 #ifdef __linux__
     if (!std::getenv("PS2_NO_WATCHDOG")) std::thread(watchdog).detach();
 #endif
@@ -3440,10 +3436,8 @@ int run_window(const std::function<int()> &emulate) {
     int result = 0;
     ps2::host::BigStackThread emulation([&] {
         result = emulate();
-        // The extra diagnostic present passes through the ingress outbox and forces
-        // its final held render batch to publish before the owner drains it.
         if (want_native_snapshot) ps2::post_present();
-        if (drain_diagnostic_sources) ps2::drain_ingress_thread();
+        ps2::publish_render_work();
         done.store(true);
         ps2::wake_render_thread();
     });
@@ -3487,7 +3481,7 @@ int run_window(const std::function<int()> &emulate) {
             ps2::renderer::gpu::set_scheduled_surface_visible(visible);
         }
         // Once this source's simulation edge is open, try the already
-        // prepared picture before starting a potentially long next GS item.
+        // prepared picture before starting a potentially long native render job.
         // A requested motion rate does not make an intermediate pose ready.
         if (g_scheduled_gpu && !drain_diagnostic_sources && !g_menu_redraw &&
             ps2::renderer::gpu::scheduled_picture_available() &&
@@ -3566,7 +3560,7 @@ int run_window(const std::function<int()> &emulate) {
     }
     emulation.join();
     if (drain_diagnostic_sources) {
-        // The EE may finish with its last source still in the VU/render queues.
+        // The EE may finish before the render owner consumes its last source.
         // Drain queued sources for the audit/captures without fabricating a
         // source or waiting for a frame that the game did not produce.
         for (;;) {
@@ -3588,6 +3582,7 @@ int run_window(const std::function<int()> &emulate) {
     ps2::renderer::gpu::finish_motion_output();
 #endif
     if (!write_closing_native_snapshot() && result == 0) result = 1;
+    ps2::report_render_statistics();
 
     ps2::flush_memory_card();
     finish_audio();

@@ -11,12 +11,12 @@ PROBE = '''
 @group(1) @binding(3) var<storage, read_write> texture_probe_result: array<u32>;
 @compute @workgroup_size(64)
 fn bc_probe(@builtin(global_invocation_id) id: vec3u) {
-    let w = scene_arena[1];
-    let h = scene_arena[2];
+    let w = setups[1];
+    let h = setups[2];
     if id.x >= w * h { return; }
     let size = vec2u(w, h);
-    let t = SceneTexture(4u, scene_arena[0], size, vec2i(size), vec2i(0), vec2i(1),
-                         vec2u(1), vec2u(0), vec2u(0), false);
+    let t = SceneTexture(setups[0], size, vec2i(size), vec2i(0), vec2i(1),
+                         vec2u(1), vec2u(0), vec2u(0));
     let c = vec4u(pc_hd_tap(t, vec2i(i32(id.x % w), i32(id.x / w))));
     texture_probe_result[id.x] = c.x | (c.y << 8u) | (c.z << 16u) | (c.w << 24u);
 }
@@ -80,7 +80,7 @@ def main():
                     selectors = sum((p % 8) << (p * 3) for p in range(16)).to_bytes(6, 'little')
                     endpoints = bytes([32, 128] if variant % 2 else [128, 32])
                     blocks[0] = endpoints + selectors + blocks[0][8:]
-                inputs.append(probe_input(b'', words(fmt, w, h, 0) + b''.join(blocks), words(0),
+                inputs.append(probe_input(words(fmt, w, h, 0), b'', b''.join(blocks),
                                           w * h, (w * h + 63) // 64))
                 cases.append((fmt, w, h, variant))
                 expected = bytearray()

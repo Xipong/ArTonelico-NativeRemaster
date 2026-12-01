@@ -5,8 +5,7 @@
 namespace at1::scene_transport {
 
 // Required, ordered scene work has one author and one render consumer. The
-// byte bus remains the scheduler, including VU relays and held publications;
-// this stream owns only the nontrivial payloads behind its tickets. Unlike an
+// render queue orders the tickets. This stream owns their nontrivial payloads. Unlike an
 // optional WorkPool, the next slot is always the next credit to retire.
 template<std::size_t Capacity, class Group>
 class WorkStream {
@@ -97,7 +96,7 @@ public:
         return Delivery::delivered;
     }
 
-    // Only after all three bus owners stop. Live reset/layout changes still
+    // Only after both owners stop. Live reset/layout changes still
     // use ordered stamps, preserving the material side effects of old draws.
     void reset_quiescent() noexcept {
         for (auto &slot : slots_) release(slot);

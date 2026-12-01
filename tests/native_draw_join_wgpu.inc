@@ -90,7 +90,7 @@ void native_draw_join_order() {
              "joined replay did not select the QHD/125% target");
         const auto image=hw::scene_seal_texture();
         need(bool(image),"joined replay did not seal color");
-        hw::scene_prepare(nullptr);
+        hw::scene_prepare();
         auto enc=at1HalBeginEncoding(g_device,nullptr);
         Result out{};
         out.dense.split_for_control=out.mixed.split_for_control=control;

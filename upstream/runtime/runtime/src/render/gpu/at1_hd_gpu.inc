@@ -31,20 +31,15 @@ at1::hd::Request hd_request(const State &st,std::uint64_t attr) {
 bool hd_same(const at1::hd::Request &a,const at1::hd::Request &b) {
     return a.tex0==b.tex0 && a.texa==b.texa && a.clamp==b.clamp && a.mipmapped==b.mipmapped;
 }
-std::uint64_t g_hd_submit=~0ull, g_hd_generation=0;
-std::size_t g_hd_submit_bytes=0;
-std::unordered_map<std::string,std::uint32_t> g_hd_payload;
-std::array<std::uint32_t,battle::slots.size()> g_battle_payload;
 std::array<std::uint64_t,battle::slots.size()> g_battle_hits{}, g_battle_misses{};
 
-std::uint32_t material_payload(std::span<const std::uint32_t> words) {
-    const auto bytes=words.size_bytes();
-    const auto limit=std::min<std::uint64_t>({32u<<20,g_video_limits.maxStorageBufferBindingSize/2,g_video_limits.maxBufferSize/2});
-    if (g_hd_submit_bytes+bytes>limit || (g_arena.size()+g_shapes.words.size())*4+bytes+(1u<<20)>limit) return ~0u;
-    const auto at=arena_append(words.data(),bytes);
-    g_hd_submit_bytes+=bytes;
-    return at;
+hw::SceneReplacement hd_replacement(const at1::hd::Image &image,unsigned x,unsigned y,
+                                    unsigned width,unsigned height,std::uint64_t serial=0) {
+    auto pixels=g_texture_resident.admit(image.blocks.owner(),{image.blocks.data(),image.blocks.size()},serial);
+    const auto format=at1::hd::art_descriptor_format(image.art_profile,image.format);
+    return {std::move(pixels),{image.width,image.height,x,y,width,height,format}};
 }
+
 const ::at1::battle_text::Formats &battle_number_formats() {
     static const auto formats = [] {
         try {
@@ -118,62 +113,44 @@ bool trace_number(std::uint64_t frame) {
 // Per dispatched primitive, not GPU completion or EE pointer lineage.
 std::array<std::uint64_t,3> g_source_draws{}; // unresolved, unique package content, ambiguous
 std::uint32_t g_source_messages=0;
-std::uint32_t plan_hd(std::uint32_t prims) try {
+void plan_hd(std::uint32_t prims) try {
     hd_bind_sources();
-    if (!hd_material_tracking()) return ~0u;
+    if (!hd_material_tracking()) return;
     auto &b=g_batch;
-    if (b.hd.size()!=b.setups.size()/kSetupWords ||
-        (!b.battle_caption.empty() && b.hd.size()!=b.battle_caption.size())) return ~0u;
-    if (g_hd_submit!=g_serial) {
-        g_hd_submit=g_serial; g_hd_submit_bytes=0; g_hd_payload.clear(); g_battle_payload.fill(~0u);
-    }
-    // A configure/disable/reconfigure cycle can choose new bytes for the SAME
-    // exact key. Keep prior arena allocations alive but never alias their payload.
-    if (g_hd_generation!=g_hd.generation()) { g_hd_generation=g_hd.generation(); g_hd_payload.clear(); }
-    const auto captions = !b.battle_caption.empty() ? std::atomic_load(&battle::materials) : nullptr;
+    if (b.material_evidence.size()!=b.materials.size()) return;
+    const auto captions = battle::active ? std::atomic_load(&battle::materials) : nullptr;
     const bool other_textures = g_hd.enabled() || source_material_trace();
-    if (!captions && !other_textures) return ~0u;
+    if (!captions && !other_textures) return;
 
-    // GPU descriptor rows still have exactly eight words. The small-batch
-    // path needs neither a heap allocation nor persistent planner scratch.
-    using Descriptor = std::array<std::uint32_t,8>;
     constexpr std::size_t inline_setups=8;
-    const auto setups=b.hd.size();
-    std::array<Descriptor,inline_setups> local_table{};
+    const auto setups=b.materials.size();
     std::array<std::uint8_t,inline_setups> local_provenance{};
-    std::span<Descriptor> table(local_table);
-    std::span<std::uint8_t> provenance(local_provenance);
-    std::vector<Descriptor> large_table;
     std::vector<std::uint8_t> large_provenance;
-    if (setups>inline_setups) {
-        large_table.resize(setups); large_provenance.resize(setups);
-        table=large_table; provenance=large_provenance;
-    } else {
-        table=table.first(setups); provenance=provenance.first(setups);
+    std::span<std::uint8_t> provenance(local_provenance);
+    if(setups>inline_setups) {
+        large_provenance.resize(setups);
+        provenance=large_provenance;
     }
-    for (auto &t:table) t[0]=~0u;
-    bool any=false;
-    for (std::size_t i=0;i<b.hd.size();++i) {
-        const auto *w=b.setups.data()+i*kSetupWords;
-        if (!(w[0]&2u)) continue;
-        const auto slot = captions ? b.battle_caption[i] : battle::no_caption;
+    for (std::size_t i=0;i<setups;++i) {
+        auto &material=b.materials[i];
+        const auto &evidence=b.material_evidence[i];
+        if (!material.raster.textured()) continue;
+        const auto slot = captions ? evidence.caption : battle::no_caption;
         const auto *canvas = captions ? captions->find(slot) : nullptr;
         if (!canvas && !other_textures) continue;
-        const auto &r=b.hd[i];
-        const auto native=i<b.images.size() ? b.images[i].texture : owned_image::TextureLease{};
+        const auto &r=evidence.request;
+        const auto &native=material.image;
         const auto sr=ps2::renderer::gpu::replacement::source_region(r.tex0,r.clamp);
         const auto sw=sr.width?sr.width:1u<<((r.tex0>>26)&15u), sh=sr.height?sr.height:1u<<((r.tex0>>30)&15u);
         if (!native) continue;
         const auto use_caption=[&](const char *evidence) {
-            auto &at=g_battle_payload[slot];
-            if(at==~0u)at=material_payload(canvas->rgba);
-            if(at==~0u)return false;
+            auto pixels=g_texture_resident.admit(captions,canvas->rgba,g_serial);
+            if(!pixels)return false;
             const auto &rect=battle::slots[slot];
             const auto format=4u | (slot>=battle::names && slot<battle::headings
                                      ? at1::hd::art_nearest_bit : 0u);
-            table[i]={at,canvas->width*canvas->raster_scale,canvas->height*canvas->raster_scale,
-                      rect.x,rect.y,rect.width,rect.height,format};
-            any=true;
+            material.replacement={std::move(pixels),{canvas->width*canvas->raster_scale,
+                canvas->height*canvas->raster_scale,rect.x,rect.y,rect.width,rect.height,format}};
             if(battle_material_trace() && ++g_battle_hits[slot]==1)
                 std::fprintf(stderr,"[at1-battle-material] prepared slot=%u frame=%llu evidence=%s tex0=%016llx\n",
                     slot,static_cast<unsigned long long>(frame_count()),evidence,
@@ -224,16 +201,8 @@ std::uint32_t plan_hd(std::uint32_t prims) try {
         // Fractional tap wrap on the HD grid needs integral source->HD scale.
         // Reject instead of coercing a partial/odd-sized replacement.
         if (im->width<sw || im->height<sh || im->width%sw || im->height%sh) { g_hd.refuse(); continue; }
-        auto found=g_hd_payload.find(im->key);
-        std::uint32_t at;
-        if (found!=g_hd_payload.end()) at=found->second;
-        else {
-            at=material_payload(im->blocks);
-            if (at==~0u) { g_hd.refuse(); continue; }
-            g_hd_payload.emplace(im->key,at);
-            g_texture_resident.admit(at,im,g_hd.generation(),g_serial);
-        }
-        table[i]={at,im->width,im->height,sr.x,sr.y,sw,sh,at1::hd::art_descriptor_format(im->art_profile,im->format)}; any=true;
+        material.replacement=hd_replacement(*im,sr.x,sr.y,sw,sh,g_serial);
+        if(!material.replacement) { g_hd.refuse(); continue; }
         provenance[i] |= 4u;
     }
     std::uint64_t draws=0;
@@ -241,10 +210,7 @@ std::uint32_t plan_hd(std::uint32_t prims) try {
         const auto flags=provenance[b.prims[i*kPrimWords]];
         ++g_source_draws[flags&3u]; draws+=(flags>>2)&1u;
     }
-    if (!any) return ~0u;
-    const auto at=arena_append(table.data(),table.size_bytes());
-    g_hd.count_draw(draws); // dispatched replacement primitives, not pixel coverage/GPU completion
-    return at;
+    g_hd.count_draw(draws); // admitted replacement primitives, not pixel coverage/GPU completion
 } catch (const std::bad_alloc &) {
-    g_hd.refuse(); return ~0u; // evidence/replacement allocation is not needed by GS
+    g_hd.refuse();
 }

@@ -1395,25 +1395,6 @@ void persistent_world_source_fixture(bool native_images=false) {
     hw::scene_reset(true);
     hw::scene_motion_capture(false);
     hw::scene_extent(width,height,width,height);
-    // A replacement may be held by an old frame without any current
-    // WorldState. It must still be found without reimporting its GPU bytes.
-    {
-        auto source=std::make_shared<::at1::hd::Image>();
-        source->width=source->height=2;source->format=4;
-        source->blocks=std::vector<std::uint32_t>(4,0x80808080u);
-        SceneWorldDraw draw;
-        draw.replacement=source;draw.replacement_rect={0,0,2,2};draw.replacement_generation=1;
-        auto held=resident_world_image(draw);
-        need(held && held->storage && resident_world_image(draw)==held,"held HD image shares GPU storage");
-        draw.replacement_generation=2;
-        auto newer=resident_world_image(draw);
-        need(newer && newer->storage && newer!=held,"changed HD generation imports independently");
-        draw.replacement_generation=1;
-        need(resident_world_image(draw)==held,"old HD generation stays resident while leased");
-        std::weak_ptr<const WorldImage> weak=held;
-        held.reset();
-        need(weak.expired(),"HD index does not keep retired GPU resources alive");
-    }
     auto state=gpu::state(0,PSMCT32,width,height);
     state.prim=3;
     state.ctx[0].zbuf=0x80;
@@ -1457,7 +1438,7 @@ void persistent_world_source_fixture(bool native_images=false) {
         return pixels;
     };
     const auto submitted=[&] {
-        hw::scene_prepare(nullptr);
+        hw::scene_prepare();
         const auto encoder=at1HalBeginEncoding(g_device,nullptr);
         if(const auto compute=hw::scene_encode(encoder,~0u,nullptr,nullptr)) {
             at1HalComputePassEnd(compute);at1HalComputePassRelease(compute);
@@ -2123,9 +2104,15 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
 } // namespace
 } // namespace ps2::renderer::gpu::hw
 
+#include "../textures/resident_texture_alias_wgpu.cpp"
+
 int main(int argc,char **argv) try {
     using namespace ps2::renderer::gpu;
     need(init(Mode::primary) && g_pc_scene,"headless renderer initialization");
+    if (argc == 2 && std::string_view(argv[1]) == "resident-materials") {
+        resident_material_pixels();
+        return 0;
+    }
     if(argc==2 && std::string_view(argv[1])=="native-cold-states") return cold_states();
     if(argc==2 && std::string_view(argv[1])=="authored-batch") return authored_batch();
     if(argc==2 && std::string_view(argv[1])=="authored-capacity") return authored_capacity(32);

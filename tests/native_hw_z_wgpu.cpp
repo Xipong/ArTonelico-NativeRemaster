@@ -127,7 +127,7 @@ void run_z(const char *output,bool control,bool z16,bool authored_snapshot) {
         }
         record(sequence[i],i,z16);
     }
-    hw::scene_prepare(nullptr);
+    hw::scene_prepare();
     auto enc=at1HalBeginEncoding(g_device,nullptr);
     constexpr std::size_t bytes=w*h*sizeof(unsigned);
     auto buf=make_buffer(2*bytes*plane_count,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);

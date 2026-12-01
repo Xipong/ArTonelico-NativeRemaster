@@ -631,16 +631,6 @@ std::function<void()> event_action(int id, std::uint64_t at) {
     return hw::event_action(id, at);
 }
 
-std::atomic<std::uint32_t> g_ingress_fence{0};
-
-void sync_ingress_thread() {
-    if (!renderer::queue::ingress_active()) return;
-    const std::uint32_t seen = g_ingress_fence.load();
-    const tail_trace::Scope wait("ee-ingress-fence",g_frames,seen);
-    renderer::queue::ingress().post(renderer::queue::kIngressFence, 0, 0, nullptr, 0);
-    while (g_ingress_fence.load() == seen) renderer::queue::wait(g_ingress_fence, seen);
-}
-
 void machine_state_prefix(state::Stream &s, bool restore) {
     char magic[8];
     std::memcpy(magic, kStateMagic, sizeof magic);
@@ -715,7 +705,9 @@ void machine_state(state::Stream &s) {
     kernel::state(s);
     hw::state(s);
     dmac::state(s);
-    sync_ingress_thread();
+    // Publish EE work before serializing source state. The ordered render
+    // state command below separately waits for the render owner and GPU.
+    publish_render_work();
     vif::state(s);
     vu::state(s);
     hip_scene::source_state(s);
@@ -933,13 +925,13 @@ void boot(std::uint32_t entry, const std::vector<std::string> &args) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Where the three threads run (Windows). The laptop has 2 fast cores (4 logical processors, 0 to 3) and 8 small ones; the
+// Where the two threads run (Windows). The laptop has 2 fast cores (4 logical processors, 0 to 3) and 8 small ones; the
 // switches below are for trying placements without a new build, and PS2_CORES=1 shows where each thread really ran.
-//   PS2_QOS=1          the runner opts out of Windows' power throttling (EcoQoS) for the process and for each of its three threads
-//   PS2_IDEAL=a,b,c    ideal logical processor of the emulation, vector-unit and window threads ('-' leaves one alone)
-//   PS2_AFFINITY=a,b,c hex masks of the logical processors each of the same three threads may use ('-' leaves one alone)
-//   PS2_PRIO=a,b,c     thread priority (-2 to 2) of the same three
-//   PS2_CORES=1        every 3 s: on which logical processors each thread was, from samples taken once per frame or work item
+//   PS2_QOS=1          the runner opts out of Windows' power throttling (EcoQoS) for the process and for each of its two threads
+//   PS2_IDEAL=a,b      ideal logical processor of the emulation and window threads ('-' leaves one alone)
+//   PS2_AFFINITY=a,b  hex masks of the logical processors each of the two threads may use ('-' leaves one alone)
+//   PS2_PRIO=a,b      thread priority (-2 to 2) of the two threads
+//   PS2_CORES=1        every 3 s: on which logical processors each thread was, from samples taken once per frame or window loop
 #ifdef _WIN32
 extern "C" {
 void *__stdcall GetCurrentThread(void);
@@ -955,10 +947,10 @@ unsigned long __stdcall GetCurrentProcessorNumber(void);
 
 namespace {
 
-enum class Who { Emulation = 0, Ingress = 1, Render = 2 };
+enum class Who { Emulation, Render };
 
 struct CoreLog {
-    std::atomic<std::uint32_t> seen[3][64];
+    std::atomic<std::uint32_t> seen[2][64];
     std::uint64_t last_print = 0;
 };
 CoreLog g_core_log;
@@ -999,7 +991,7 @@ void thread_tune(Who who) {
 #endif
 }
 
-// Called once per frame (emulation thread), per work item (ingress thread) or per loop (window thread); cheap.
+// Called once per emulated frame or render loop.
 void core_sample(Who who) {
 #ifdef _WIN32
     static const bool on = !os::env("PS2_CORES").empty();
@@ -1010,8 +1002,8 @@ void core_sample(Who who) {
     const std::uint64_t t = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
     if (t - g_core_log.last_print < 3000) return;
     if (g_core_log.last_print) {
-        static const char *const kNames[3] = {"emulation", "graphics ingress", "window"};
-        for (int w = 0; w < 3; ++w) {
+        static const char *const kNames[] = {"emulation", "window"};
+        for (int w = 0; w < 2; ++w) {
             std::uint32_t total = 0, n[64];
             for (int i = 0; i < 64; ++i) total += n[i] = g_core_log.seen[w][i].exchange(0);
             if (!total) continue;
@@ -1106,7 +1098,7 @@ int run() {
             std::fclose(f);
         }
     }
-    renderer::stats();
+    if (!renderer::queue::active()) renderer::stats();
     kernel::pace_report();
     ipu::stats();
     if (const std::string path = os::env("PS2_DUMP_AUDIO"); !path.empty()) iop::spu2::dump_audio(path.c_str());
@@ -1131,90 +1123,8 @@ const char *configure_window_video(std::uint32_t width, std::uint32_t height,
 bool present_frame() { return renderer::present(); }
 void init_graphics() { renderer::init(); }
 void start_render_thread() { renderer::start_thread(); }
-void start_ingress_thread() { renderer::queue::ingress().start(32u << 20); }
-
-void drain_ingress_thread() {
-    if (renderer::queue::role() != renderer::queue::Role::Emulation || !renderer::queue::ingress_active()) return;
-    // An empty input ring can still have the ingress worker's final output batch unpublished.
-    // An explicitly requested native tail capture needs an acknowledged fence
-    // even when the input ring already looks empty.
-    static const bool native_tail = !os::env("PS2_NATIVE_SNAPSHOT").empty() ||
-                                    !os::env("PS2_PRESENT_CAPTURE_FRAMES").empty();
-    if (!native_tail && renderer::queue::ingress().empty()) return;
-    sync_ingress_thread();
-}
-
-std::atomic<double> g_ingress_idle_ms{0.0};
-
-double ingress_thread_idle_ms() { return g_ingress_idle_ms.load(); }
-
-void run_ingress_thread() {
-    renderer::queue::role() = renderer::queue::Role::Ingress;
-    renderer::queue::Ring &in = renderer::queue::ingress();
-    crash::enter_thread(crash::Thread::Ingress);
-    thread_tune(Who::Ingress);
-    // AT1_INGRESS_SPIN=<microseconds>: look for new work this long before going to sleep (a sleep and a wake-up cost a system call each)
-    static const long spin_us = std::atol(os::env("AT1_INGRESS_SPIN").c_str());
-    // This worker relays owned native jobs in source order. A presentation,
-    // state, reset or fence publishes every preceding job immediately.
-    renderer::queue::Ring &out = renderer::queue::render();
-    static const int batch = [] { const std::string v = os::env("PS2_HANDOVER_BATCH"); return v.empty() ? 2 : std::atoi(v.c_str()); }();
-    const bool trace_ingress = tail_trace::range().first != 0;
-    std::uint64_t last_present = 0;
-    for (;;) {
-        renderer::queue::Header h;
-        const std::uint8_t *payload = nullptr;
-        core_sample(Who::Ingress);
-        crash::test_poll(crash::Thread::Ingress);
-        if (batch) out.hold();
-        while (in.peek(h, payload)) {
-            // Keep the scope through the flush, not merely the copy into the
-            // ingress worker's unpublished output batch. The render ring becomes visible
-            // only once this present and its preceding native jobs are published.
-            const tail_trace::Scope handoff("ingress-present-publish", h.type == renderer::queue::kPresent ? h.arg0 : 0);
-            if (h.type == renderer::queue::kPresent) last_present = h.arg0;
-            // Queue commands have no source identity. Like the render message
-            // trace, tag them with the next expected marker, not a display ID.
-            const auto next_marker = last_present + 1;
-            const bool instrument = trace_ingress && last_present && tail_trace::includes(next_marker);
-            const auto work_begin = instrument ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
-            switch (h.type) {
-            case renderer::queue::kIngressFence:
-                out.flush(); // Publish every prior output BEFORE acknowledging the fence.
-                g_ingress_fence.fetch_add(1);
-                renderer::queue::notify(g_ingress_fence);
-                break;
-            default: renderer::queue::render().post(static_cast<renderer::queue::Type>(h.type), h.arg0, h.arg1, payload, h.bytes); break;
-            }
-            if (instrument) {
-                const auto end=tail_trace::Clock::now();
-                if (h.type == renderer::queue::kIngressFence || end-work_begin >= std::chrono::microseconds(100))
-                    tail_trace::event("ingress-message",next_marker,h.type,h.bytes,work_begin,end);
-            }
-            in.pop(h);
-            const bool boundary=h.type==renderer::queue::kPresent || h.type==renderer::queue::kVblank ||
-                h.type==renderer::queue::kState || h.type==renderer::queue::kReset ||
-                h.type==renderer::queue::kSoftReset || h.type==renderer::queue::kIngressFence;
-            if (batch == 1 || boundary) {
-                out.flush();
-                if (batch) out.hold();
-            }
-        }
-        out.flush();
-        const auto start = std::chrono::steady_clock::now();
-        bool found = false;
-        if (spin_us > 0) {
-            const auto until = start + std::chrono::microseconds(spin_us);
-            while (!(found = in.peek(h, payload)) && std::chrono::steady_clock::now() < until) {
-#if defined(__x86_64__) || defined(_M_X64)
-                __builtin_ia32_pause();
-#endif
-            }
-        }
-        if (!found) in.wait_for_work(50);
-        g_ingress_idle_ms.store(g_ingress_idle_ms.load() + std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
-    }
-}
+void publish_render_work() { renderer::queue::render().flush(); }
+void report_render_statistics() { renderer::stats(); }
 void post_present() { renderer::post_present(); }
 std::uint32_t picture_frame() { return renderer::present_frame(); }
 
@@ -1429,7 +1339,6 @@ struct ThreadInfo {
 constexpr ThreadInfo kThreads[] = {
     {"main (window)", "ps2 main", "main"},
     {"emulation (EE)", "ps2 emulation", "game"},
-    {"graphics ingress", "at1 ingress", "ingress"},
     {"window and drawing (GPU)", "ps2 gpu", "gpu"},
     {"sound", "ps2 sound", "sound"},
     {"log copy", "ps2 log", "tee"},
@@ -1541,7 +1450,7 @@ void test_parse(const char *spec) {
             if (key == kThreads[i].test) which = static_cast<int>(i);
     if ((which < 0 && g_test_here.empty()) || !known_kind) {
         g_test_here.clear();
-        std::fprintf(stderr, "[crash-test] PS2_CRASH_TEST=%s not understood: <thread>:<kind>[:<frame>], thread main, emu, game, ingress, gpu, sound, "
+        std::fprintf(stderr, "[crash-test] PS2_CRASH_TEST=%s not understood: <thread>:<kind>[:<frame>], thread main, emu, game, gpu, sound, "
                              "tee; kind access, read, stack, divide, illegal, abort, throw, param\n", spec);
         return;
     }

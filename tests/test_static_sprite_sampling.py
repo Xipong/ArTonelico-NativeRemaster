@@ -75,13 +75,13 @@ int main() {
     Footprint{bounds,Chart::linear_centers}.apply(setup.data());
     assert(setup[41]==32 && setup[42]==bounds[0] && setup[43]==bounds[1]);
     setup[50]=1;
-    Footprint{bounds,Chart::source_cells,{-7,19},3,2}.apply(setup.data(),0,1280);
+    Footprint{bounds,Chart::source_cells,{-7,19},3,2}.apply(setup.data(),1280);
     assert(setup[41]==(4u|64u|1024u|8192u|16384u));
     assert(std::bit_cast<int>(setup[44])==-7 && setup[45]==19 && setup[46]==1280 && setup[47]==1);
     Footprint{bounds,Chart::continuous_uv}.apply(setup.data());
     assert(setup[41]==(4u|262144u));
-    Footprint{bounds,Chart::replacement_samples}.apply(setup.data(),17);
-    assert(setup[41]==4 && setup[42]==17 && setup[43]==bounds[0] && setup[44]==bounds[1]);
+    Footprint{bounds,Chart::replacement_samples}.apply(setup.data());
+    assert(setup[41]==4 && setup[43]==bounds[0] && setup[44]==bounds[1]);
     setup={};setup[0]=2|16|16384;setup[14]=0x13;setup[15]=8|(8u<<8);
     unsigned atlas=0;
     assert(atlas_u_bounds(setup.data(),{7,5,29,41},atlas) && atlas==(7u|(29u<<16)));

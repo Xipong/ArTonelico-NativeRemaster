@@ -65,7 +65,6 @@ std::atomic<std::uint32_t> g_received_sources{0};
 namespace queue {
 constexpr unsigned kPresent=7;
 bool active() { return false; }
-bool ingress_active() { return false; }  // controlled immediate publish; tracing must not change ownership
 struct Message {
     unsigned kind,frame,aspect;
     DisplayPicture scanout;
@@ -73,7 +72,7 @@ struct Message {
     ::at1::camera::AspectRatio next_scene_aspect;
 };
 std::vector<Message> messages;
-void post(unsigned kind,unsigned frame,unsigned aspect,const void *bytes,std::size_t size) {
+void post_boundary(unsigned kind,unsigned frame,unsigned aspect,const void *bytes,std::size_t size) {
     assert(size==sizeof(QueuedPicture));QueuedPicture picture;std::memcpy(&picture,bytes,size);
     messages.push_back({kind,frame,aspect,picture.scanout,picture.source,picture.next_scene_aspect});
     g_received_sources.store(g_published_sources+1);

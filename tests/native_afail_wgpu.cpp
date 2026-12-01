@@ -88,7 +88,7 @@ void run_afail(const char *output) {
     const auto attachment = hw::scene_attachment();
     need(attachment.generation && attachment.color && attachment.depth, "ordinary seed did not select a native target");
 
-    hw::scene_prepare(nullptr);
+    hw::scene_prepare();
     auto encoder = at1HalBeginEncoding(g_device, nullptr);
     for (unsigned i = 0; i < stamps.size(); ++i)
         if (auto compute = hw::scene_encode(encoder, i, nullptr, nullptr)) {

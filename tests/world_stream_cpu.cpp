@@ -79,58 +79,38 @@ void credits_and_lifetimes() {
     assert(stream.consume(c, initial, [&](const auto &work) { assert(*work.group == 6); }) == Delivery::delivered);
 }
 
-void ordered_threads(bool relay) {
+void ordered_threads() {
     constexpr unsigned count = 20000;
     transport::WorkStream<3, Value> stream{notify};
-    bus::Ring authored, rendered;
-    authored.start(4096);
-    rendered.start(4096);
-    auto &out = relay ? authored : rendered;
+    bus::Ring render;
+    render.start(4096);
     std::atomic<unsigned> blocked{};
     std::thread author([&] {
-        out.hold();
+        render.hold();
         for (unsigned id = 1; id <= count; ++id) {
             auto owned = std::make_unique<unsigned>(id);
             for (;;) {
                 const auto status = stream.try_publish(initial, std::move(owned), [&](Ticket t) noexcept {
-                    return out.try_post(marker, id, 0, &t, sizeof t);
+                    return render.try_post(marker, id, 0, &t, sizeof t);
                 });
                 if (status == Publish::queued) break;
                 assert(status == Publish::full || status == Publish::bus_refused);
                 assert(owned && *owned == id);
                 ++blocked;
-                out.flush();
+                render.flush();
                 stream.wait_for_space(bus::wait);
-                out.hold();
+                render.hold();
             }
         }
-        out.flush();
+        render.flush();
     });
     // Saturate before allowing any consumer to retire the first credit.
     while (!blocked.load(std::memory_order_acquire)) std::this_thread::yield();
-    std::thread forwarding;
-    if (relay) forwarding = std::thread([&] {
-        bus::Header header;
-        const std::uint8_t *payload;
-        rendered.hold();
-        for (unsigned id = 1; id <= count;) {
-            if (!authored.peek(header, payload)) {
-                rendered.flush();
-                authored.wait_for_work(1);
-                rendered.hold();
-                continue;
-            }
-            assert(header.type == marker && header.arg0 == id++);
-            rendered.post(marker, header.arg0, 0, payload, header.bytes);
-            authored.pop(header);
-        }
-        rendered.flush();
-    });
     bus::Header header;
     const std::uint8_t *payload;
     for (unsigned id = 1; id <= count;) {
-        if (!rendered.peek(header, payload)) {
-            rendered.wait_for_work(1);
+        if (!render.peek(header, payload)) {
+            render.wait_for_work(1);
             continue;
         }
         assert(header.type == marker && header.arg0 == id);
@@ -140,16 +120,14 @@ void ordered_threads(bool relay) {
             assert(work.group && *work.group == id);
         }) == Delivery::delivered);
         ++id;
-        rendered.pop(header);
+        render.pop(header);
     }
     author.join();
-    if (forwarding.joinable()) forwarding.join();
-    assert(out.empty() && rendered.empty() && blocked > 0);
+    assert(render.empty() && blocked > 0);
 }
 } // namespace
 
 int main() {
     credits_and_lifetimes();
-    ordered_threads(false);
-    ordered_threads(true);
+    ordered_threads();
 }

@@ -45,7 +45,7 @@ class HDQuality(unittest.TestCase):
                 raise RuntimeError(f'No shader definition for {start}')
             return match[0]
 
-        names = ('unpack', 'pc_hd_wrap', 'pc_image_word', 'pc_image_length', 'pc_hd_rgb565', 'pc_hd_decode',
+        names = ('unpack', 'pc_hd_wrap', 'pc_hd_rgb565', 'pc_hd_decode',
                  'pc_hd_tap', 'pc_hd_texture', 'pc_hd_linear', 'pc_round_sample', 'pc_hd_sample')
         text = '\n'.join([definition(r'struct SceneTexture \{') + ';',
                           *(definition(rf'fn {name}\(') for name in names)])

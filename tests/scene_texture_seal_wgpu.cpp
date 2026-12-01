@@ -109,7 +109,7 @@ hw::SceneTexture seal_selected(unsigned frame) {
     return result;
 }
 void seal_submit() {
-    hw::scene_prepare(nullptr);
+    hw::scene_prepare();
     auto encoder=at1HalBeginEncoding(g_device,nullptr);
     auto pass=hw::scene_encode(encoder,UINT32_MAX,nullptr,nullptr);
     need(!pass,"unexpected open compute pass");
@@ -210,7 +210,7 @@ void dense_scene_order() {
         }
         queue_state(s,make_sprite({0,0,width,height},green),2); // late Z=0 must reject over the earlier cells
         const auto output=seal_selected(210);
-        hw::scene_prepare(nullptr);
+        hw::scene_prepare();
         const auto finish=[](At1HalEncoder encoder) {
             const auto commands=at1HalEncoderFinish(encoder,nullptr);
             at1HalSubmit(g_queue,1,&commands);
@@ -250,7 +250,7 @@ void cached_texture_pixels() {
     for (unsigned i=0;i<count;++i)
         queue_state(s,make_sprite({double(i%10*2),double(i/10*2),2,2},0),i+1,image);
     const auto output=seal_selected(211);
-    hw::scene_prepare(nullptr);
+    hw::scene_prepare();
     const auto finish=[](At1HalEncoder enc) {
         const auto cmd=at1HalEncoderFinish(enc,nullptr);
         at1HalSubmit(g_queue,1,&cmd);

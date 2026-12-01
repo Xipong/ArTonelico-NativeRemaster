@@ -7,7 +7,7 @@
   python scripts/hitches.py --analyse hitch-frames.txt --log hitch.log --pictures pictures.txt   (look at an earlier run again)
 
 Why a window: the headless replay (scripts/replay.py) has no graphics chip, no sound device and no window thread, so it says whether the
-game went the same way, but nothing about speed. Here the same recording runs the way the player's run did: three threads, the graphics
+game went the same way, but nothing about speed. Here the same recording runs the way the player's run did: two threads, the graphics
 chip, the sound device (the sound paces the game, so you hear the replay), and PS2_FRAME_LOG writes one line per frame. Nothing else on the
 laptop should run meanwhile (a measurement with another game running means nothing).
 

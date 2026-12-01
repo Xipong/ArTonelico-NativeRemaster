@@ -135,11 +135,10 @@ const char *configure_window_video(std::uint32_t width, std::uint32_t height,
 bool present_frame();
 void init_graphics();
 void start_render_thread();
-void start_ingress_thread();
-// Wait for prior native scene and texture/material ingress to reach the renderer.
-void drain_ingress_thread();
-void run_ingress_thread();
-double ingress_thread_idle_ms();
+// Publish earlier messages from the EE producer into the render queue.
+void publish_render_work();
+// Called by the render owner after the EE producer has stopped.
+void report_render_statistics();
 void post_present();
 std::uint32_t picture_frame();  // the emulation frame of the picture render_pending is presenting now
 enum class Rendered { idle, presented, busy, source_turn };

@@ -13,7 +13,7 @@ def clock_fixture(tmp_path_factory):
     runtime = root / 'upstream/runtime'
     executable = tmp_path_factory.mktemp('native-clock') / 'clock'
     sources = [root / 'tests/rendering/presentation/native_clock.cpp', root / 'tests/ee_hotload_stubs.cpp']
-    sources += [runtime / f'runtime/src/{name}.cpp' for name in ('hw', 'system', 'dispatch', 'os')]
+    sources += [runtime / f'runtime/src/{name}.cpp' for name in ('hw', 'system', 'dispatch', 'os', 'graphics_sync')]
     command = [*shlex.split(os.environ.get('CXX', 'clang++')), '-std=c++20', '-O0',
                '-ffunction-sections', '-fdata-sections', '-fsanitize=address,undefined',
                '-fno-sanitize-recover=all', '-no-pie', '-include', str(root / 'tests/ee_pending_gcc.hpp'),

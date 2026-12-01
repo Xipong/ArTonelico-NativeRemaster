@@ -227,7 +227,8 @@ Split split_mb() {
 }  // namespace memlog
 
 namespace {
-constexpr std::uint32_t kPrimWords = 28, kSetupWords = 40, kHwSetup = 60;
+constexpr std::uint32_t kPrimWords = 28, kSetupWords = kSceneRasterWords, kHwSetup = 60;
+constexpr std::uint32_t kHwReplacement = 53;
 constexpr float g_round = 0.496f;
 
 float f(std::uint32_t u) {
@@ -1308,12 +1309,6 @@ struct WorldMesh {
     std::array<scene_source::Vector,2> bounds{};
     mutable std::shared_ptr<SceneBindings> uv_bindings;
 };
-struct WorldImage {
-    std::shared_ptr<const ::at1::hd::Image> image;
-    std::array<std::uint32_t,4> rect{};
-    std::uint64_t generation{};
-    SceneBuffer storage;
-};
 struct WorldMaterial {
     std::array<std::uint32_t,kHwSetup> setup{};
     Look look;
@@ -1322,7 +1317,7 @@ struct WorldMaterial {
     native_image::TextureLease native_image;
     std::shared_ptr<SceneBindings> bindings;
     std::shared_ptr<WorldFieldBinding> field_binding, sample_field_binding;
-    std::shared_ptr<const WorldImage> replacement;
+    SceneReplacement replacement;
 };
 // Material descriptors are immutable GPU resources. Instances still own
 // their decoded texture, palette revision and binding caches independently.
@@ -1670,7 +1665,7 @@ void pointer_color_revoke(Gen &g) {
 }
 
 struct LOp {
-    enum Kind { Draw, World, WorldUv, Copy, SourceCopy, TextureFreeze, SceneSeal, SceneFork, SurfaceResize, SurfaceRestore, SceneCanvas, Authored, Absorbed, SurfaceRgb24 } kind = Draw;
+    enum Kind { Draw, World, WorldUv, Copy, SourceCopy, SceneSeal, SceneFork, SurfaceResize, SurfaceRestore, SceneCanvas, Authored, Absorbed, SurfaceRgb24 } kind = Draw;
     std::uint32_t after = 0;
     Gen *g = nullptr, *src = nullptr;
     SurfaceLayout surface_layout{};
@@ -1717,7 +1712,8 @@ struct SceneWork {
     std::array<std::unique_ptr<Gen>,4> recycled;
     std::vector<Vtx> vertices;
     std::vector<std::uint32_t> setups;
-    std::vector<native_image::TextureLease> native_images;
+    using MaterialSource=std::variant<std::monostate,native_image::TextureLease,SceneReplacement::Buffer>;
+    std::vector<MaterialSource> material_sources;
     std::vector<Run> runs;
     std::vector<LOp> ops;
     struct WorldResource {
@@ -1742,16 +1738,6 @@ struct SceneWork {
         std::map<std::uint64_t,WorldUvCalculation> uv_values;
     };
     std::map<std::pair<std::uint64_t,std::uint64_t>,WorldState> world_states;
-    // Index immutable replacements independently of mutable world instances.
-    // Only actual material/history leases keep their GPU allocations alive.
-    struct WorldImageKey {
-        std::uintptr_t image{};
-        std::array<std::uint32_t,4> rect{};
-        std::uint64_t generation{};
-        auto operator<=>(const WorldImageKey &) const = default;
-    };
-    std::map<WorldImageKey,std::weak_ptr<const WorldImage>> world_images;
-    WorldImageKey world_image_cursor{};
     SceneBuffer world_sample_pose_page;
     struct AuthoredWork {
         std::shared_ptr<const void> owned;
@@ -1813,7 +1799,6 @@ struct SceneWork {
     bool prepared = false;
     std::uint64_t render_gen = 1;
     At1HalBuffer vbuf = nullptr, sbuf = nullptr, dummy_buf = nullptr;
-    At1HalBuffer scene_arena = nullptr;
     std::uint64_t vcap = 0, scap = 0;
     At1HalTexture dummy_tex = nullptr, dummy_depth = nullptr;
     At1HalTextureView dummy_view = nullptr, dummy_depth_view = nullptr;
@@ -3132,16 +3117,15 @@ void scene_shape_vertices(const std::uint32_t *r, std::uint32_t si, bool raw_dep
     }
 }
 
-bool scene_replacement_payload(std::span<const std::uint32_t> h, std::uint32_t end) {
-    if (h.size() != 8) return false;
-
-    const auto format = h[7] & ~256u;
-    if (format < 1 || format > 5 || !h[1] || !h[2] ||
-        h[1]>8192 || h[2]>8192 || !h[5] || !h[6] ||
-        h[1]%h[5] || h[2]%h[6] || h[3]>2047 || h[4]>2047 || h[0]>end) return false;
-    const std::uint64_t words = format >= 4 ? std::uint64_t(h[1])*h[2] :
-        std::uint64_t((h[1]+3)/4)*((h[2]+3)/4)*(format == 1 ? 2 : 4);
-    return words <= end-h[0];
+bool scene_replacement_payload(std::span<const std::uint32_t> h,std::uint64_t storage_words) {
+    if(h.size()!=7)return false;
+    const auto format=h[6]&~256u;
+    if(format<1 || format>5 || !h[0] || !h[1] ||
+       h[0]>8192 || h[1]>8192 || !h[4] || !h[5] ||
+       h[0]%h[4] || h[1]%h[5] || h[2]>2047 || h[3]>2047)return false;
+    const std::uint64_t words=format>=4 ? std::uint64_t(h[0])*h[1] :
+        std::uint64_t((h[0]+3)/4)*((h[1]+3)/4)*(format==1 ? 2 : 4);
+    return words<=storage_words;
 }
 
 // A textured surface material names its current native owner directly.
@@ -3285,7 +3269,7 @@ bool scene_material_af(const std::uint32_t *s, const std::uint32_t *r,
     // feedback and alpha-gated effects keep their authored sampler.
     if ((r[1]&0x7ffu)!=0 || (s[0]&(2u|8u|64u|512u|16384u))!=(2u|512u|16384u) ||
         !((s[7]>>8)&2u)) return false;
-    if (!replacement.empty()) return !(replacement[7]&256u); // bounded immutable, not painted2d
+    if (!replacement.empty()) return !(replacement[6]&256u); // bounded immutable, not painted2d
     if (!(r[1]&hw::kSceneStaticTexture) || !(s[14]<=2 || s[14]==0x0au)) return false;
 
     return true;
@@ -3369,7 +3353,10 @@ static void make_scene_canvas_pipeline(Context &ctx) {
     dst.storageTexture.access = At1HalStorageTextureAccess_WriteOnly;
     dst.storageTexture.format = At1HalTextureFormat_RGBA8Unorm;
     dst.storageTexture.viewDimension = At1HalTextureViewDimension_2D;
-    g_gpu.scene_canvas_layout = make_layout(ctx, {src, dst});
+    At1HalBindGroupLayoutEntry ink=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    ink.binding=2;ink.visibility=At1HalShaderStage_Compute;
+    ink.buffer.type=At1HalBufferBindingType_ReadOnlyStorage;
+    g_gpu.scene_canvas_layout = make_layout(ctx, {src, dst, ink});
     if (!g_gpu.scene_canvas_layout) return;
 
     const At1HalBindGroupLayout groups[] = {ctx.layout, g_gpu.scene_canvas_layout};
@@ -3621,7 +3608,6 @@ static bool init_scene(Context &ctx) {
     release_idle_source_snapshots();
     LV.replay_scratch={};
     LV.world_sample_pose_page.reset();
-    LV.world_images.clear();LV.world_image_cursor={};
     LV.ctx = ctx;
     // The production startup owner keeps the borrowed module alive through
     // this call; never leave its handle or address-table span in live state.
@@ -3707,7 +3693,6 @@ void scene_reset(bool source_replaced) {
     if(source_replaced) {
         live::source_color_reads.clear();
         live::LV.world_resources.clear();live::LV.world_states.clear();
-        live::LV.world_images.clear();live::LV.world_image_cursor={};
         live::world_material_buffers.clear();live::world_material_cursor={};live::world_material_device=nullptr;
         live::LV.world_sample_pose_page.reset();
         world_field_params.reset();
@@ -3933,7 +3918,7 @@ namespace {
 }
 namespace live {
 LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std::uint32_t width,
-                      std::uint32_t height,std::uint32_t reserve_width=0) {
+                      std::uint32_t height,std::uint32_t reserve_width,At1HalBuffer ink_atlas) {
     auto *target = writable_scene(&original);
     if (!target) return nullptr;
     auto &g = *target;
@@ -3964,12 +3949,16 @@ LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std::uint32
         SC.canvas_w = td.size.width;
         SC.canvas_h = td.size.height;
     }
-    // A pending op owns the previous scratch if a later edit grows it.
-    At1HalBindGroupEntry entries[] = {AT1_HAL_BIND_GROUP_ENTRY_INIT, AT1_HAL_BIND_GROUP_ENTRY_INIT};
+    // A pending op owns the previous scratch and its exact ink atlas page.
+    At1HalBindGroupEntry entries[] = {AT1_HAL_BIND_GROUP_ENTRY_INIT, AT1_HAL_BIND_GROUP_ENTRY_INIT,
+                                     AT1_HAL_BIND_GROUP_ENTRY_INIT};
     entries[0].binding = 0;
     entries[0].textureView = g.color_view;
     entries[1].binding = 1;
     entries[1].textureView = SC.canvas_view;
+    entries[2].binding = 2;
+    entries[2].buffer = ink_atlas ? ink_atlas : LV.dummy_buf;
+    entries[2].size = AT1_HAL_WHOLE_SIZE;
     auto desc = AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
     desc.layout = g_gpu.scene_canvas_layout;
     desc.entryCount = std::size(entries);
@@ -4092,16 +4081,16 @@ At1HalBindGroup retain_motion_canvas(const LOp &op,bool spare) noexcept try {
 } // namespace live
 
 SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::native_ui::Canvas &canvas,
-                         std::uint32_t param_offset) {
+                         std::uint32_t param_offset,At1HalBuffer ink_atlas) {
     const auto *p=at1::hud_source::active_party_canvas;
-    if (!p) return scene_canvas(target,canvas,param_offset,nullptr);
+    if (!p) return scene_canvas(target,canvas,param_offset,nullptr,ink_atlas);
     const auto &t=p->ticket;
     const ScenePartyPart part{{t.invocation,t.frame,t.epoch,t.display},p->ordinal,p->card};
-    return scene_canvas(target,canvas,param_offset,&part);
+    return scene_canvas(target,canvas,param_offset,&part,ink_atlas);
 }
 
 SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::native_ui::Canvas &canvas,
-                         std::uint32_t param_offset, const ScenePartyPart *party) {
+                         std::uint32_t param_offset, const ScenePartyPart *party,At1HalBuffer ink_atlas) {
     using namespace live;
     struct Observe {
         const ScenePartyPart *part;
@@ -4169,7 +4158,7 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
     // the actual original draw rectangle while reserving the moved extent.
     const auto reserve=logical_w==at1::ui_coordinates::source::width
         ? at1::ui_coordinates::source::HorizontalPlacement{physical_w,scale,0}.canvas_capacity(source_width) : 0;
-    auto *op=scene_canvas_op(*gen,x0,y0,width,height,reserve);
+    auto *op=scene_canvas_op(*gen,x0,y0,width,height,reserve,ink_atlas);
     if (!op) return {};
     op->param=param_offset;
     invalidate_aliases();
@@ -4227,16 +4216,16 @@ static bool scene_no_attachment_write(const std::uint32_t *s) noexcept {
 // proof and are not elided by this ordinary-raster rule.
 static SceneWrites scene_batch_writes(const SceneBatch &b) noexcept {
     SceneWrites result;
-    if (!b.prims || !b.setups) return {true,true,true,false};
+    if (!b.prims || b.materials.empty()) return {true,true,true,false};
     std::uint32_t last=~0u;
     for (std::uint32_t i=0;i<b.prim_count;++i) {
         const auto *r=b.prims+i*kPrimWords;
         // Never allow an invalid setup index through to material intake,
         // even after both attachment writes have already been established.
-        if (r[0]>=b.setup_count) return {true,true,true,false};
+        if (r[0]>=b.materials.size()) return {true,true,true,false};
         if ((result.color && result.depth) || r[0]==last) continue;
         last=r[0];
-        const auto access=scene_attachment_writes(b.setups+r[0]*kSetupWords);
+        const auto access=scene_attachment_writes(b.materials[r[0]].raster.data());
         result.color|=access.color;
         result.depth|=access.depth;
         result.needs_depth|=access.needs_depth;
@@ -4423,10 +4412,7 @@ void scene_restore_surfaces() {
     using namespace live;
     for(const auto &surface:source_surfaces) {
         if(!surface.color)continue;
-        std::array<std::uint32_t,kSetupWords> setup{};
-        setup[10]=(surface.width-1)<<16;setup[11]=(surface.height-1)<<16;
         SceneBatch target{};
-        target.setups=setup.data();target.setup_count=1;
         target.width=surface.width;target.height=surface.height;
         target.color_format=surface.color_format;target.depth_format=surface.depth_format;
         target.maxx=int(surface.width)-1;target.maxy=int(surface.height)-1;
@@ -4700,37 +4686,6 @@ live::WorldModelUniform sample_world_model(const scene_source::WorldDraw &left,c
     return result;
 }
 
-std::shared_ptr<const live::WorldImage> resident_world_image(const SceneWorldDraw &draw) {
-    using namespace live;
-    if(!draw.replacement)return {};
-    const SceneWork::WorldImageKey key{reinterpret_cast<std::uintptr_t>(draw.replacement.get()),
-        draw.replacement_rect,draw.replacement_generation};
-    if(auto it=LV.world_images.find(key);it!=LV.world_images.end()) {
-        if(auto image=it->second.lock())return image;
-        LV.world_images.erase(it);
-    }
-    // Sweep expired receipts incrementally on cold admission only. Never
-    // evict a live entry: retained frames may still own the same replacement.
-    for(unsigned i=0;i<8 && !LV.world_images.empty();++i) {
-        auto old=LV.world_images.upper_bound(LV.world_image_cursor);
-        if(old==LV.world_images.end())old=LV.world_images.begin();
-        LV.world_image_cursor=old->first;
-        if(old->second.expired())LV.world_images.erase(old);
-    }
-    const auto &source=*draw.replacement;
-    const auto &rect=draw.replacement_rect;
-    std::vector<std::uint32_t> words{8u,source.width,source.height,rect[0],rect[1],rect[2],rect[3],
-        ::at1::hd::art_descriptor_format(source.art_profile,source.format)};
-    words.insert(words.end(),source.blocks.begin(),source.blocks.end());
-    if(!scene_replacement_payload(std::span(words).first(8),static_cast<unsigned>(words.size())))
-        throw std::runtime_error("Invalid resident world replacement image");
-    auto image=std::make_shared<WorldImage>();
-    image->image=draw.replacement;image->rect=rect;image->generation=draw.replacement_generation;
-    image->storage=resident_buffer(std::span<const std::uint32_t>(words),At1HalBufferUsage_Storage,"world texture replacement");
-    LV.world_images.emplace(key,image);
-    return image;
-}
-
 std::shared_ptr<const live::WorldMesh> resident_mesh(const scene_source::WorldDraw &object) {
     using namespace live;
     const auto &geometry=*object.geometry;
@@ -4943,7 +4898,6 @@ void scene_world_draw(const SceneWorldDraw &draw) {
     const auto access=scene_attachment_writes(setup);
     if (!access.any()) return;
     SceneBatch target{};
-    target.setups=setup; target.setup_count=1;
     target.width=draw.width;target.height=draw.height;
     target.color_format=setup[3];target.depth_format=setup[6];
     target.maxy=int(setup[11]>>16); target.frame=object.frame;
@@ -4989,7 +4943,7 @@ void scene_world_draw(const SceneWorldDraw &draw) {
     // affect coverage or Z. Retain the exact-Z dependency independently.
     if (look.native_compose && !look.mask && !(setup[0]&128u)) words[51]=1;
     words[50]=scene_x_projection(SC.x_scale);
-    std::ranges::copy(draw.mipmaps,words.begin()+52);
+    words[52]=draw.mipmaps[0];
     if(object.atlas_cell && !draw.mipmaps[0]) {
         const auto &cell=*object.atlas_cell;
         std::uint32_t bounds{};
@@ -5004,30 +4958,29 @@ void scene_world_draw(const SceneWorldDraw &draw) {
             native_sprite_sampling::Chart::continuous_uv};
         footprint.apply(words.data());
     }
-    if(draw.replacement) {look.scene_rgba8=true;words[41]|=524288u;words[42]=0;}
+    if(draw.replacement) {
+        if(!scene_replacement_payload(draw.replacement.descriptor,
+                at1HalBufferGetSize(draw.replacement.pixels.get())/4))
+            throw std::runtime_error("Invalid resident world replacement image");
+        look.scene_rgba8=true;
+        std::ranges::copy(draw.replacement.descriptor,words.begin()+kHwReplacement);
+    }
     if(object.geometry->topology==scene_source::WorldTopology::triangles ||
        object.geometry->topology==scene_source::WorldTopology::strip ||
        object.geometry->topology==scene_source::WorldTopology::fan) {
         std::array<std::uint32_t,kPrimWords> primitive{};
         if(draw.static_texture)primitive[1]=kSceneStaticTexture;
-        std::array<std::uint32_t,8> image{};
-        if(draw.replacement)image[7]=::at1::hd::art_descriptor_format(draw.replacement->art_profile,draw.replacement->format);
-        if(scene_material_af(words.data(),primitive.data(),draw.replacement ? std::span<const std::uint32_t>(image) :
-            std::span<const std::uint32_t>{}))words[41]|=1048576u;
+        const auto image=draw.replacement ? std::span<const std::uint32_t>(draw.replacement.descriptor) :
+            std::span<const std::uint32_t>{};
+        if(scene_material_af(words.data(),primitive.data(),image))words[41]|=1048576u;
     }
-    const auto same_image=[&] {
-        if(!parameters.material)return false;
-        const auto &image=parameters.material->replacement;
-        return draw.replacement ? image && image->image==draw.replacement && image->rect==draw.replacement_rect &&
-            image->generation==draw.replacement_generation : !image;
-    };
-    if (!parameters.material || parameters.material->setup!=words || !same_image() ||
+    if (!parameters.material || parameters.material->setup!=words || parameters.material->replacement!=draw.replacement ||
         parameters.material->native_image!=draw.native_image) {
         auto material=std::make_shared<WorldMaterial>();
         material->setup=words; material->look=look;
         material->native_image=draw.native_image;
         material->buffer=resident_world_material(words);
-        material->replacement=same_image() ? parameters.material->replacement : resident_world_image(draw);
+        material->replacement=draw.replacement;
         parameters.material=std::move(material);
     }
     std::shared_ptr<WorldInstance> instance;
@@ -5092,13 +5045,12 @@ struct DialogueCapture {
     unsigned actor_tips{};
 } scene_dialogue;
 }
-void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
-                 std::span<const std::uint32_t> arena) {
+void scene_batch(const SceneBatch &b, bool mipmapped) {
     using namespace live;
     PortraitIntake portraits{b.portraits,0,b.portrait_ordinals_valid};
     PartyIntake party{b.party,b.party_ordinals_valid};
     if(!b.prim_count) return;
-    if(!SC.on || !b.prims || !b.setups || !b.width || !b.height ||
+    if(!SC.on || !b.prims || b.materials.empty() || !b.width || !b.height ||
        (b.color_format!=0 && b.color_format!=1 && b.color_format!=2 && b.color_format!=0x0au &&
         b.color_format!=0x30u && b.color_format!=0x31u && b.color_format!=0x32u && b.color_format!=0x3au))
         throw std::runtime_error("Native draw has an invalid target or unavailable renderer");
@@ -5107,29 +5059,21 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     const bool ordinary=b.portraits.empty() && b.party.empty();
     const auto effects=ordinary ? source_access : SceneWrites{true,b.zwrite,source_access.needs_depth};
     if(!effects.any()) return;
-    const auto setup=[&](const std::uint32_t *r) {return b.setups+r[0]*kSetupWords;};
     const auto refuse=[&](const char *reason) {
         if(b.wide_only && b.audit_wide) scene_audit_wide_refusal(WideRefusal::scene,reason,b.frame,LV.at,
             {b.color_resource,b.depth_resource,b.color_format,b.depth_format,b.width,b.height});
         scene_refuse(reason);
         throw std::runtime_error(std::string("Native draw could not be recorded: ")+reason);
     };
-    constexpr std::size_t hd_words=8;
-    const bool table_fits=hd_table==~0u || (hd_table<=arena.size() && b.setup_count<=(arena.size()-hd_table)/hd_words);
-    if(!table_fits) {refuse("replacement table bounds");return;}
     scene_bind_target(b);
-    Rect view,bounds;
-    view.add(0,0,SC.logical_w-1,SC.logical_h-1);
-    bounds.add(b.minx,b.miny,b.maxx,b.maxy);
-    const bool backdrop=ordinary && !b.frozen_snapshot && !b.wide_only &&
-        !mipmapped && hd_table==~0u &&
-        scene_full_ct32_backdrop(*SC.gen,b.prims,setup(b.prims));
+    const bool backdrop=ordinary && !b.wide_only &&
+        !mipmapped && std::ranges::none_of(b.materials, [](const auto &material) { return bool(material.replacement); }) &&
+        scene_full_ct32_backdrop(*SC.gen,b.prims,b.materials[b.prims[0]].raster.data());
 
     // Stage an ordinary preserving fork first: intake can still roll back
     // the entire batch, including the solid draw, on any subsequent refusal.
     const auto fork_at=LV.ops.size();
-    const bool color_fork=effects.color || LV.motion_capture || b.wide_only ||
-        b.frozen_snapshot || !b.pointer_parts.empty();
+    const bool color_fork=effects.color || LV.motion_capture || b.wide_only || !b.pointer_parts.empty();
     if(color_fork && !writable_scene(SC.gen.get())) {refuse("sealed color allocation");return;}
     if (effects.color) pointer_color_write(*SC.gen,b.input_source);
     const bool detach_backdrop=backdrop && LV.ops.size()!=fork_at;
@@ -5147,7 +5091,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     const std::uint32_t first=0;
     const auto v0 = LV.vertices.size(), s0 = LV.setups.size(), r0 = LV.runs.size(), o0 = LV.ops.size();
     const auto fail = [&](const char *why) {
-        LV.vertices.resize(v0); LV.setups.resize(s0); LV.native_images.resize(s0/kHwSetup);
+        LV.vertices.resize(v0); LV.setups.resize(s0); LV.material_sources.resize(s0/kHwSetup);
         LV.runs.resize(r0); LV.ops.resize(o0);
         refuse(why);
     };
@@ -5187,32 +5131,17 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     };
     std::uint32_t rgba8_draws = 0;
     bool color_initialized = !opened;
-    bool frozen_source_copied=false;
-    std::size_t frozen_source_at=~std::size_t(0);
     std::bitset<at1::presented_geometry::parts_capacity> pointer_recorded;
-    if(b.frozen_snapshot) {
-        push_op(LOp::TextureFreeze,SC.gen.get());
-        for(unsigned i=0;i<b.setup_count;++i) {
-            if(i<b.native_images.size() && b.native_images[i])continue;
-            const auto resource=i<b.surface_sources.size() ? b.surface_sources[i] : 0;
-            if(scene_native_source(b.setups+i*kSetupWords,false,resource)!=SC.gen.get()) continue;
-            // Keep the original batch-start boundary, but a declared setup
-            // may be clipped, masked or replaced by HD artwork. Allocate and
-            // turn this slot into a real copy only on admitted feedback.
-            frozen_source_at=LV.ops.size();
-            push_op(LOp::Absorbed,SC.gen.get());
-            break;
-        }
-    }
     const std::uint32_t *last_classified_setup = nullptr;
     Look classified;
     for (std::uint32_t i = first; i < b.prim_count; ++i) {
         const auto *portrait = portraits.at(i);
         const auto *part = party.at(i);
         const auto *r = b.prims + i * kPrimWords;
-        const auto *s = setup(r);
-        const auto owned_image=r[0]<b.native_images.size() ? b.native_images[r[0]] : native_image::TextureLease{};
-        const auto surface_source=!owned_image && r[0]<b.surface_sources.size() ? b.surface_sources[r[0]] : 0;
+        const auto &material = b.materials[r[0]];
+        const auto *s = material.raster.data();
+        const auto &owned_image = material.image;
+        const auto surface_source = !owned_image ? material.surface : 0;
         const bool backdrop_draw = i==0 && backdrop;
         // A draw with no physical samples cannot read or write the native
         // attachments. Refuse only a material that could affect the picture.
@@ -5222,9 +5151,13 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         SC.culprit[0] = r[1]; SC.culprit[1] = s[0]; SC.culprit[2] = s[7];
         SC.culprit[3] = s[15]; SC.culprit[4] = s[14]; SC.culprit[5] = b.prim_count;
         // A proven non-writer needs no texture, depth attachment, pipeline or
-        // replacement table even when its effective material is supported.
+        // replacement even when its effective material is supported.
         if (ordinary && scene_no_attachment_write(s)) continue;
         if (s != last_classified_setup) {
+            const auto &replacement=material.replacement;
+            if(replacement && ((s[0]&2u)==0 || !scene_replacement_payload(replacement.descriptor,
+                at1HalBufferGetSize(replacement.pixels.get())/4)))
+                return fail("replacement image bounds or format");
             classified = classify(s, decodable_of(s));
             last_classified_setup = s;
         }
@@ -5232,18 +5165,10 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         Look l = classified;
         if (!l.ok) return fail(l.why);
         if (l.skip) continue;
-        std::span<const std::uint32_t> rgba8;
-        std::uint32_t record = ~0u;
-        if (hd_table != ~0u) {
-            record = hd_table + r[0]*hd_words;
-            const auto h = arena.subspan(record, hd_words);
-            if (h[0] != ~0u) {
-                if ((s[0] & 2u) == 0 || !scene_replacement_payload(h, hd_table))
-                    return fail("replacement image bounds or format");
-                rgba8 = h;
-                l.scene_rgba8 = true;
-            }
-        }
+        const auto &replacement=material.replacement;
+        const auto rgba8=replacement ? std::span<const std::uint32_t>(replacement.descriptor) :
+            std::span<const std::uint32_t>{};
+        l.scene_rgba8=bool(replacement);
         if (!scene_discrete_shape_ok(s,r)) return fail("invalid discrete primitive");
         const bool triangle = (r[1] & 3u) == 0;
         const auto primitive_kind=r[1]&255u;
@@ -5288,20 +5213,13 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         std::array<std::uint32_t,2> sprite_bounds{};
         const unsigned static_sprite_scale = feedback ? 0u :
             scene_static_sprite_scale(s,r,l.scene_rgba8,sprite_bounds);
-        // Canonical non-identity reads snapshot at the batch boundary. Small
-        // cached self-reads may deliberately share that snapshot, so a fresh
-        // per-primitive copy is only equivalent for a single-primitive batch.
-        // Native source snapshots preserve the batch boundary; destination
-        // snapshots remain primitive-local for exact blending and depth.
-        // Each textured material holds its immutable image or names an
-        // ordered native surface; sampling never reconstructs address aliases.
+        // Self-feedback observes the preceding ordered write to the source.
         if (scene_overbright_source_over(s, r, l)) use_gs_source_over(l);
         // Integer Z and integer color are independent dependencies. A
         // material which writes source color and has only whole-byte masks
         // can keep masked lanes in the actual native color attachment.
         // No destination image is needed merely because Z is exact.
-        const bool plain_material=ordinary && !b.wide_only && !b.frozen_snapshot &&
-            !feedback && !bank_copy && !l.scene_rgba8;
+        const bool plain_material=ordinary && !b.wide_only && !feedback && !bank_copy && !l.scene_rgba8;
         const bool flat_source_z=(triangle && f(r[25])==0.f && f(r[26])==0.f) || primitive_kind==1;
         const bool compare_candidate=plain_material && l.native_compose && l.ztest && flat_source_z;
         const bool flat_z32=compare_candidate && s[6]==0x30u && s[23]==~0u && r[24]<0xffffffu;
@@ -5380,15 +5298,12 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             if (copy_destination && !l.native_compose)
                 if (const auto why = destination_snapshot_failure()) return fail(why);
             emit(false); // all earlier draws must execute before the snapshot
-            if(feedback && (!b.frozen_snapshot || !frozen_source_copied)) {
+            if (feedback) {
                 make_source_snapshot(*SC.gen);
                 if(!SC.gen->source_snapshot_view) return fail("native source snapshot allocation");
-                auto &source_copy=frozen_source_at!=~std::size_t(0)
-                    ? LV.ops[frozen_source_at] : push_op(LOp::SourceCopy,SC.gen.get());
-                source_copy.kind=LOp::SourceCopy;
+                auto &source_copy=push_op(LOp::SourceCopy,SC.gen.get());
                 source_copy.rect[0]=source_copy.rect[1]=0;
                 source_copy.rect[2]=SC.width;source_copy.rect[3]=SC.height;
-                frozen_source_copied=true;
             }
             if (copy_destination && !l.native_compose) {
                 shifted.copy = LV.ops.size();
@@ -5406,8 +5321,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         // share that contract and use the declared source sampling policy.
         const auto tw = s[15]&255u, th = s[15]>>8;
         const bool replacement_bounds = indexed_sprite && !rgba8.empty() &&
-            !rgba8[3] && !rgba8[4] && tw <= 11 && th <= 11 &&
-            rgba8[5] == (1u<<tw) && rgba8[6] == (1u<<th);
+            !rgba8[2] && !rgba8[3] && tw <= 11 && th <= 11 &&
+            rgba8[4] == (1u<<tw) && rgba8[5] == (1u<<th);
         std::array<std::int32_t,2> cell_offset{};
         unsigned cell_mirror_axes=0;
         const bool point_cells=!l.scene_rgba8 && !full_surface &&
@@ -5415,8 +5330,9 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         // Integer depth origins and sampling charts are primitive-local.
         const auto si=static_cast<std::uint32_t>(LV.setups.size()/kHwSetup);
         LV.setups.resize(LV.setups.size()+kHwSetup,0);
-        LV.native_images.resize(si+1);
-        LV.native_images[si]=r[0]<b.native_images.size() ? b.native_images[r[0]] : nullptr;
+        LV.material_sources.emplace_back();
+        if(replacement)LV.material_sources.back()=replacement.pixels;
+        else if(owned_image)LV.material_sources.back()=owned_image;
         auto *w = LV.setups.data() + std::size_t(si) * kHwSetup;
         std::memcpy(w, s, kSetupWords * 4);
         w[40] = l.alpha_out ? 1u : 0u;
@@ -5424,8 +5340,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         w[49]=l.sloped_depth;
         w[50]=scene_x_projection(SC.x_scale);
         w[51]=attachment_color ? attachment_color : unsigned(backdrop_draw || depth_snapshot_only);
-        if(b.mipmaps.size()>=std::size_t(b.setup_count)*8)
-            std::copy_n(b.mipmaps.data()+std::size_t(r[0])*8,8,w+52);
+        w[52] = material.mip_policy;
+        if(replacement)std::ranges::copy(replacement.descriptor,w+kHwReplacement);
         if (charted_source && !physical_bank_copy) {
             w[41]=4096u;
             if(surface_source && scene_surface_only_source(s,r,*native_source,mipmapped,
@@ -5449,7 +5365,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
                 footprint.bounds={point_span(f(r[4]),f(r[6]),f(r[15]),f(r[18])),
                                   point_span(f(r[5]),f(r[7]),f(r[16]),f(r[19]))};
             }
-            footprint.apply(w,0,SC.width);
+            footprint.apply(w,SC.width);
         } else if (static_sprite_scale && (static_sprite_scale==1 || !mipmapped)) {
             using namespace native_sprite_sampling;
             Footprint footprint{sprite_bounds,Chart::linear_centers};
@@ -5464,14 +5380,12 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
                     footprint.offset[axis]=reverse ? bound+origin : bound-origin;
                 }
             }
-            footprint.apply(w,0,SC.width);
+            footprint.apply(w,SC.width);
         } else if (replacement_bounds) {
             using namespace native_sprite_sampling;
             const Footprint footprint{{point_span(f(r[4]),f(r[6]),f(r[15]),f(r[18])),
                                        point_span(f(r[5]),f(r[7]),f(r[16]),f(r[19]))},Chart::replacement_samples};
-            footprint.apply(w,record);
-        } else {
-            w[42] = record; // PC_SCENE_RGBA8 reads the descriptor from the submit arena
+            footprint.apply(w);
         }
         if (LV.runs.size() == pending || !(LV.runs.back().look == l) ||
             (LV.vertices[LV.runs.back().first_vertex].si&0x3fffffffu)!=si ||
@@ -5508,7 +5422,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         if (LV.vertices.size()==vertex_begin) {
             LV.runs.pop_back();
             LV.setups.resize(std::size_t(si)*kHwSetup);
-            LV.native_images.resize(si);
+            LV.material_sources.resize(si);
             continue;
         }
         if (SC.x_scale!=::at1::camera::classic_x_scale && !full_surface) {
@@ -5576,7 +5490,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
                 LV.vertices.resize(vertex_begin);
                 LV.runs.pop_back();
                 LV.setups.resize(std::size_t(si)*kHwSetup);
-                LV.native_images.resize(si);
+                LV.material_sources.resize(si);
                 continue;
             }
             // Publication follows the preceding ordered draws and optional
@@ -5605,8 +5519,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
                     ((triangle && LV.vertices.size()-vertex_begin==3) ||
                      (primitive_kind==1 && LV.vertices.size()-vertex_begin==6)))
                     LV.runs.back().snapshot_afail=(s[7]>>4)&3u;
-                copy.snapshot_triangle = ordinary && triangle && !b.wide_only &&
-                    !b.frozen_snapshot && !feedback && !bank_copy;
+                copy.snapshot_triangle = ordinary && triangle && !b.wide_only && !feedback && !bank_copy;
                 std::copy_n(rect,4,copy.rect);
             }
         }
@@ -5854,10 +5767,8 @@ at1::dialogue_scene::Receipt scene_dialogue_selected() {
 
 
 
-static bool source_needs_decode(const std::uint32_t *setup,bool replacement);
-
 at1::dialogue_scene::Receipt scene_dialogue_end(const at1::dialogue_scene::Ticket &ticket,
-        std::span<ScenePartyParam> params, SceneDialogueNativeCommands commands) {
+        std::span<ScenePartyParam> params) {
     using namespace live;
     constexpr auto width=at1::ui_coordinates::source::width;
     constexpr auto height=at1::ui_coordinates::source::height;
@@ -5875,9 +5786,12 @@ at1::dialogue_scene::Receipt scene_dialogue_end(const at1::dialogue_scene::Ticke
             fork.src->id!=captured.bank || fork.src->x_scale!=ticket.x_scale ||
             fork.src->w!=fork.g->w || fork.src->h!=fork.g->h) return {};
     }
-    const bool actor_tip=ticket.actor_tip && captured.actor_tips==1 &&
-        captured.actor_tip_first>=captured.first_vertex && captured.actor_tip_first+6<=LV.vertices.size();
-    const auto shifted=actor_tip ? ticket.shift() : ticket.placement.shift(ticket.x_scale);
+    const bool actor_tip=ticket.actor_tip;
+    // The actor plan can move the tip independently. Its exact source draw
+    // must be present before any vertex, copy or Canvas is relocated.
+    if (actor_tip && (captured.actor_tips!=1 || captured.actor_tip_first<captured.first_vertex ||
+        captured.actor_tip_first+6>LV.vertices.size())) return {};
+    const auto shifted=ticket.shift();
     if (!shifted || !*shifted)return {};
     const int dx=*shifted;
     const at1::ui_coordinates::source::HorizontalPlacement placement{SC.width,ticket.x_scale,dx};
@@ -5898,55 +5812,6 @@ at1::dialogue_scene::Receipt scene_dialogue_end(const at1::dialogue_scene::Ticke
         const auto &op=LV.ops[i];
         if (!same_bank(op) || op.clear || op.clear_color || op.clear_depth || op.backdrop || op.storage_depth ||
             op.src) return {};
-        if (op.kind==LOp::TextureFreeze) {
-            // Keep the original freeze at its command. A late freeze must
-            // additionally prove the earlier relocated writes cannot feed it.
-            if (op.g->id!=captured.bank)
-                return {};
-            const auto layout_matches=[&](const live::SurfaceLayout &l) {
-                return l.key()==SC.gen->surface_layout.key() && l.color_format==SC.color_format && l.depth_format==SC.depth_format &&
-                    l.logical_w==SC.logical_w && l.logical_h==SC.logical_h &&
-                    l.width==SC.width && l.height==SC.height && l.scale==SC.gen->scale &&
-                    l.x_projection==scene_x_projection(ticket.x_scale) &&
-                    l.color && !l.depth;
-            };
-            const auto at_freeze=[&](const LOp &next) {
-                return next.g==op.g && next.after==op.after && layout_matches(next.surface_layout);
-            };
-            auto draw=i+1;
-            if (!layout_matches(op.surface_layout) || draw>=LV.ops.size() || !at_freeze(LV.ops[draw]))
-                return {};
-            if (LV.ops[draw].kind==LOp::Copy) ++draw;
-            if (draw>=LV.ops.size() || LV.ops[draw].kind!=LOp::Draw || !at_freeze(LV.ops[draw]))
-                return {};
-            if (i!=captured.first) {
-                // CT24 relocation changes only RGB. The sprite's immutable
-                // image and palette stay owned at this reader frontier.
-                // An actor tip also needs its exact source tag because it
-                // moves differently from the rest of that balloon.
-                const auto &consumer=LV.ops[draw];
-                const bool coupled_portrait=ticket.portrait && !ticket.actor_tip;
-                if ((!actor_tip && !coupled_portrait) || SC.color_format!=1 ||
-                    commands.first>LV.ops[captured.first].after || op.after>=commands.end ||
-                    consumer.run_count!=1 || consumer.run_first>=LV.runs.size() ||
-                    (draw+1<LV.ops.size() && LV.ops[draw+1].after<=op.after)) return {};
-                const auto &run=LV.runs[consumer.run_first];
-                if (run.vertices!=6 || run.shapes!=1 || run.first_vertex<captured.first_vertex ||
-                    run.first_vertex>LV.vertices.size() || run.vertices>LV.vertices.size()-run.first_vertex ||
-                    (actor_tip && run.first_vertex!=captured.actor_tip_first) ||
-                    !std::all_of(LV.ops.begin()+captured.first,LV.ops.begin()+i,[&](const LOp &previous) {
-                        return (previous.kind!=LOp::Draw && previous.kind!=LOp::SceneCanvas) ||
-                               layout_matches(previous.surface_layout);
-                    })) return {};
-                const auto si=std::size_t(LV.vertices[run.first_vertex].si&0x3fffffffu)*kHwSetup;
-                if (si+kHwSetup>LV.setups.size())return {};
-                const auto *setup=LV.setups.data()+si;
-                if ((coupled_portrait && (setup[0]&(2u|16u))!=(2u|16u)) ||
-                    !source_needs_decode(setup,run.look.scene_rgba8) ||
-                    !((setup[41]&128u)==0 && (setup[14]==0x1bu || setup[14]==0x24u || setup[14]==0x2cu))) return {};
-            }
-            continue;
-        }
         if (op.kind==LOp::Copy) {
             if (snapshot!=LV.ops.size() || copy_count==copies.size() || !op.copy_color || op.copy_exact_depth)
                 return {};
@@ -6486,7 +6351,7 @@ static void scene_commit_party(bool prepare,std::span<ScenePartyParam> params={}
     for(auto &g:owner.groups) if(g.count) scene_commit_party_group(g,prepare,params);
 }
 
-void scene_prepare(At1HalBuffer scene_arena,std::span<ScenePartyParam> params) {
+void scene_prepare(std::span<ScenePartyParam> params) {
     using namespace live;
     scene_dialogue_cancel();
     LV.prepared = true;
@@ -6498,9 +6363,7 @@ void scene_prepare(At1HalBuffer scene_arena,std::span<ScenePartyParam> params) {
         buf = make_buffer(c, cap, usage);
         return true;
     };
-    bool changed = scene_arena != LV.scene_arena;
-    LV.scene_arena = scene_arena;
-    changed |= grow(LV.vbuf, LV.vcap, LV.vertices.size() * sizeof(Vtx), At1HalBufferUsage_Vertex | At1HalBufferUsage_CopyDst);
+    bool changed = grow(LV.vbuf, LV.vcap, LV.vertices.size() * sizeof(Vtx), At1HalBufferUsage_Vertex | At1HalBufferUsage_CopyDst);
     changed |= grow(LV.sbuf, LV.scap, LV.setups.size() * 4, At1HalBufferUsage_Storage | At1HalBufferUsage_CopyDst);
     if (changed) ++LV.render_gen;
     const std::uint64_t vb = LV.vertices.size() * sizeof(Vtx), sb = LV.setups.size() * 4;
@@ -8126,7 +7989,7 @@ bool record_world_instance(At1HalEncoder encoder,WorldRenderPass &world_pass,Sce
     const auto *shadow=replay ? LV.replay_scratch.shadow.get() : scene_shadow(target,destination);
     if (destination && !shadow) return false;
     SceneBindingKey key{node.material->buffer.get(),node.mesh->local.get(),uniform.buffer,
-        node.material->replacement ? node.material->replacement->storage.get() : node.texture ? node.texture->pixels : LV.dummy_buf,
+        node.material->replacement ? node.material->replacement.pixels.get() : node.texture ? node.texture->pixels : LV.dummy_buf,
         node.texture ? node.texture->levels : LV.dummy_buf,LV.dummy_view,
         destination ? shadow->view : LV.dummy_view,
         exact ? target.depth_owner->snapshot_view : LV.dummy_depth_view,true,program_uniform.buffer,
@@ -9202,8 +9065,6 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
     // The native-density snapshot and its decoded alias/mip continuation
     // belong to one source version. Destination refreshes cannot replace it.
     std::unordered_map<std::uint64_t,std::unordered_map<std::uint32_t,std::shared_ptr<DecodedTexture>>> frozen_sources;
-    std::unordered_map<std::uint32_t,std::shared_ptr<DecodedTexture>> frozen_batch;
-    std::uint32_t frozen_boundary=~0u;
     const auto trace_frame = tail_trace::source_frame;
     const bool trace_copies = tail_trace::includes(trace_frame);
     std::optional<SceneEncodeTime> timings;
@@ -9225,8 +9086,9 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
         const auto begin=reinterpret_cast<std::uintptr_t>(LV.setups.data());
         if(address>=begin && address<begin+LV.setups.size()*4) {
             const auto index=(address-begin)/(kHwSetup*4);
-            if(index<LV.native_images.size() && LV.native_images[index])
-                return native_texture_decoder.acquire(*LV.native_images[index]);
+            if(index<LV.material_sources.size())
+                if(const auto *image=std::get_if<native_image::TextureLease>(&LV.material_sources[index]))
+                    return native_texture_decoder.acquire(**image);
         }
         throw std::runtime_error("Textured native draw has no owned image or surface");
     };
@@ -9254,7 +9116,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
         if (op.after!=source_frontier) {
             // Frozen decodes belong to the original primitive batch even
             // when neighboring scene markers share a command encoder.
-            frozen_sources.clear();frozen_batch.clear();frozen_boundary=~0u;
+            frozen_sources.clear();
             source_frontier=op.after;
         }
         if (op.kind!=LOp::World) { close_world(); check_world(); }
@@ -9280,24 +9142,6 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
         case LOp::WorldUv:
             close();resolve_world_uv_value(enc,op.world_uv);
             break;
-        case LOp::TextureFreeze: {
-            close();
-            frozen_batch.clear();frozen_boundary=op.after;
-            for(auto at=LV.cursor;at<LV.ops.size() && LV.ops[at].after==op.after;++at) {
-                const auto &next=LV.ops[at];
-                if(next.kind!=LOp::Draw) continue;
-                for(unsigned ri=0;ri<next.run_count;++ri) {
-                    const auto &run=LV.runs[next.run_first+ri];
-                    const auto si=LV.vertices.at(run.first_vertex).si&0x3fffffffu;
-                    if(std::size_t(si)*kHwSetup+kHwSetup>LV.setups.size())
-                        throw std::runtime_error("Frozen native texture descriptor is out of range");
-                    const auto *setup=LV.setups.data()+std::size_t(si)*kHwSetup;
-                    if(source_needs_decode(setup,run.look.scene_rgba8) && !frozen_batch.contains(si))
-                        frozen_batch.emplace(si,decode_source(setup));
-                }
-            }
-            break;
-        }
         case LOp::Authored: {
             close();
             const auto &work=LV.authored[op.param];
@@ -9573,8 +9417,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                             throw std::runtime_error("Frozen native source descriptor is out of range");
                         const auto *setup=LV.setups.data()+std::size_t(si)*kHwSetup;
                         if(!source_needs_decode(setup,run.look.scene_rgba8) || frozen.contains(si)) continue;
-                        if(frozen_boundary==op.after && frozen_batch.contains(si)) frozen.emplace(si,frozen_batch.at(si));
-                        else frozen.emplace(si,decode_source(setup));
+                        frozen.emplace(si,decode_source(setup));
                     }
                 }
             }
@@ -9774,8 +9617,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                     const auto [si,setup]=texture_setup(run);
                     std::shared_ptr<DecodedTexture> texture;
                     if (source_needs_decode(setup,run.look.scene_rgba8)) {
-                        if (frozen_boundary==draw.after && frozen_batch.contains(si)) texture=frozen_batch.at(si);
-                        else if (draw.src && draw.src_frozen) {
+                        if (draw.src && draw.src_frozen) {
                             const auto source=frozen_sources.find(draw.src->id);
                             if (source==frozen_sources.end() || !source->second.contains(si))
                                 throw std::runtime_error("Native feedback has no frozen decoded source");
@@ -9796,8 +9638,10 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                     binding.z16_write=setup[23]<=0xffffu;
                     if (LV.motion_capture) binding.motion_texture=texture;
                     bool hit=false;
-                    const SceneBindingKey key{LV.sbuf,LV.scene_arena ? LV.scene_arena : LV.dummy_buf,g.view_buf,
-                        texture ? texture->pixels : LV.dummy_buf,texture ? texture->levels : LV.dummy_buf,
+                    const auto *replacement=std::get_if<SceneReplacement::Buffer>(&LV.material_sources[si]);
+                    const auto pixels=replacement ? replacement->get() : texture ? texture->pixels : LV.dummy_buf;
+                    const SceneBindingKey key{LV.sbuf,LV.dummy_buf,g.view_buf,pixels,
+                        texture ? texture->levels : LV.dummy_buf,
                         source ? source : LV.dummy_view,shadow ? shadow->view : LV.dummy_view,
                         g.depth_owner->snapshot_view};
                     const auto create=[&] {
@@ -10116,7 +9960,7 @@ void scene_submitted() {
     LV.cursor = 0;
     LV.vertices.clear();
     LV.setups.clear();
-    LV.native_images.clear();
+    LV.material_sources.clear();
     LV.runs.clear();
     // Keep repeated extents warm across idle frames. A resize or budget
     // pressure reclaims idle slots, and encoded commands retain those views.

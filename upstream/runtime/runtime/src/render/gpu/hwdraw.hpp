@@ -10,10 +10,12 @@
 #include <functional>
 #include <memory>
 #include <span>
+#include <type_traits>
 #include <vector>
 #include "at1/motion_presenter.hpp"
 #include "at1_hud_source.hpp"
 #include "at1_scene_source.hpp"
+#include "native_raster_state.hpp"
 
 namespace at1::native_ui { struct Canvas; }
 namespace at1::effect_author { struct Group; }
@@ -74,36 +76,48 @@ struct SceneSurfaceBinding {
     bool display_chart=true;
     bool operator==(const SceneSurfaceBinding &) const = default;
 };
+// Each replacement binds its immutable sample bytes independently of the
+// source rectangle and sampling policy selected by this draw.
+struct SceneReplacement {
+    using Buffer = std::shared_ptr<std::remove_pointer_t<At1HalBuffer>>;
+    Buffer pixels;
+    // Width, height, source origin and extent, and format/sampling.
+    std::array<std::uint32_t,7> descriptor{};
+    bool operator==(const SceneReplacement &) const = default;
+    explicit operator bool() const { return bool(pixels); }
+};
+
+
+struct SceneMaterial {
+    SceneRasterState raster;
+    std::uint32_t mip_policy{}; // single TEX1 policy word read by the native shader
+    std::shared_ptr<const native_image::Texture> image;
+    std::uint64_t surface{};
+    SceneReplacement replacement;
+};
 
 struct SceneBatch {
     const std::uint32_t *prims;    // 28 words per shape (gpu.cpp's record)
     std::uint32_t prim_count;
-    const std::uint32_t *setups;   // 40 words per setup
-    std::uint32_t setup_count;
+    std::span<const SceneMaterial> materials;
     std::uint32_t width{},height{},color_format{},depth_format{};
     bool zte, zwrite;
     int minx, miny, maxx, maxy;
     std::uint64_t frame;
-    bool frozen_snapshot = false; // canonical batch shares one pre-draw snapshot
     std::span<const ScenePortrait> portraits{};
     bool portrait_ordinals_valid = true; // false after shape rewrite or sideband overflow
     bool wide_only = false; // source viewport culled the draw; native projection owns the visible sideband
     std::span<const ScenePartySprite> party{};
     bool party_ordinals_valid = true;
     bool audit_wide = false; // actual ingress frame is in the existing scene-audit window
-    std::span<const std::uint32_t> mipmaps{}; // eight immutable TEX1/level words per setup
     std::uint32_t actor_tip_ordinal=~0u;
     std::uint64_t actor_tip_source{}, actor_tip_serial{};
     std::uint32_t actor_tip_slot{};
     std::span<const ScenePortrait> pointer_parts{}; // passive source group, no draw suppression
     bool pointer_ordinals_valid=true;
     std::uint64_t input_source{}; // ordered source token, independent of EE progress
-    std::span<const std::shared_ptr<const native_image::Texture>> native_images;
     std::uint64_t color_resource{},depth_resource{};
     bool initialize_surfaces{};
-    // Per-setup source color identity, resolved by the source resource owner.
-    // Textured materials require either an owned image or a named surface.
-    std::span<const std::uint64_t> surface_sources;
 };
 inline constexpr std::uint32_t kSceneStaticTexture = 0x800u; // whole stock texture has no rendered subpixels
 inline constexpr std::uint32_t kSceneStaticSprite = 0x1000u; // authored unit sprite samples are certified host uploads
@@ -139,10 +153,7 @@ void scene_audit_wide_refusal(WideRefusal stage, const char *reason, std::uint64
                               std::uint32_t command, const SceneSurfaceBinding &requested);
 
 
-// hd_table is a word offset into this submit's immutable arena. The normal
-// planner has already authenticated the uploaded source and chosen the DDS.
-void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table = ~0u,
-                 std::span<const std::uint32_t> arena = {});
+void scene_batch(const SceneBatch &b, bool mipmapped);
 std::array<std::uint32_t,2> scene_target_extent(const SceneBatch &);
 void scene_display_target(const SceneBatch &);
 void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
@@ -156,9 +167,7 @@ struct SceneWorldDraw {
     std::array<std::uint32_t,40> setup{};
     std::array<std::uint32_t,8> mipmaps{};
     std::array<std::uint32_t,2> xy_offset{};
-    std::shared_ptr<const ::at1::hd::Image> replacement;
-    std::array<std::uint32_t,4> replacement_rect{};
-    std::uint64_t replacement_generation{};
+    SceneReplacement replacement;
     bool static_texture{};
     std::shared_ptr<const native_image::Texture> native_image;
     std::uint64_t color_resource{},depth_resource{};
@@ -183,20 +192,16 @@ struct SceneCanvas {
     float x_scale = 1.0f;
 };
 SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::native_ui::Canvas &canvas,
-                         std::uint32_t param_offset);
+                         std::uint32_t param_offset, At1HalBuffer ink_atlas=nullptr);
 SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::native_ui::Canvas &canvas,
-                         std::uint32_t param_offset, const ScenePartyPart *party);
+                         std::uint32_t param_offset, const ScenePartyPart *party, At1HalBuffer ink_atlas=nullptr);
 void scene_party_finish(const ScenePartyTicket &ticket, unsigned count);
 void scene_party_finish_source(std::uint64_t frame, bool wide);
 // Begin/end follow the complete authenticated AOT draw. Canonical commands
 // and attachment contents stay valid if collection cannot be moved as a unit.
 bool scene_dialogue_begin(const at1::dialogue_scene::Ticket &ticket);
-struct SceneDialogueNativeCommands {
-    // Original command indexes in a suffix containing only native draws and canvases.
-    std::uint32_t first{}, end{};
-};
 at1::dialogue_scene::Receipt scene_dialogue_end(const at1::dialogue_scene::Ticket &ticket,
-    std::span<ScenePartyParam> params, SceneDialogueNativeCommands commands={});
+    std::span<ScenePartyParam> params);
 void scene_dialogue_cancel();
 void scene_dialogue_retire();
 at1::dialogue_scene::Receipt scene_dialogue_selected();
@@ -313,7 +318,7 @@ bool scene_pending();
 std::size_t pending_world_draws();
 bool scene_before(std::uint32_t command);
 // Borrow mutable native party parameters only during synchronous preparation.
-void scene_prepare(At1HalBuffer scene_arena,std::span<ScenePartyParam> params={});
+void scene_prepare(std::span<ScenePartyParam> params={});
 
 // Encode scene work before the specified canonical command; return the open
 // compute pass, if any, so submission keeps both operations in source order.

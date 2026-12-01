@@ -20,11 +20,6 @@ void slow_st32(std::uint32_t, std::uint32_t) { std::abort(); }
 namespace renderer {
 void reset() {}
 }
-namespace graphics_sync {
-void reset() {}
-std::uint64_t read_privileged(std::uint32_t) { std::abort(); }
-void write_privileged(std::uint32_t, std::uint64_t) { std::abort(); }
-}
 namespace vif { void reset() {} }
 namespace vu { void reset() {} }
 namespace dmac { void reset() {} }
@@ -47,7 +42,6 @@ void set_reg(std::uint32_t, std::uint32_t) { std::abort(); }
 #include "at1_fastboot.hpp"
 #include "at1_widescreen.hpp"
 #include "ps2/state.hpp"
-#include "render/queue.hpp"
 #include "render/renderer.hpp"
 #include "ipu/ipu.hpp"
 #include "iop/sio2.hpp"
@@ -87,25 +81,20 @@ namespace ps2::renderer::external {bool selected(){return false;}}
 namespace ps2::renderer {
 std::uint32_t reset_source_timeline(std::uint64_t){static std::uint32_t generation{};return ++generation;}
 }
-namespace ps2::renderer::queue {
-bool ingress_active(){return false;}
-Ring& ingress(){std::abort();}
-void Ring::post(Type,std::uint32_t,std::uint32_t,const void*,std::uint32_t){std::abort();}
-void wait(std::atomic<std::uint32_t>&,std::uint32_t){std::abort();}
-}
 namespace ps2::dmac {void state(ps2::state::Stream&) {}}
 namespace ps2::vif {void state(ps2::state::Stream&) {}}
 namespace ps2::vu {void state(ps2::state::Stream&) {}}
 namespace ps2::ipu {void state(ps2::state::Stream&) {}}
 namespace ps2::renderer {void state(ps2::state::Stream&) {}}
-namespace ps2::gif {void state(ps2::state::Stream&) {}}
 namespace ps2::iop {void state(ps2::state::Stream&) {}}
 namespace ps2::sif {void state(ps2::state::Stream&) {}}
 namespace ps2 {
+std::uint64_t slow_ld64(std::uint32_t){std::abort();}
 void slow_st64(std::uint32_t,std::uint64_t){std::abort();}
 void slow_st16(std::uint32_t,std::uint16_t){std::abort();}
 namespace renderer {
 void vblank(bool){std::abort();}
+void reset_source_surfaces(){std::abort();}
 void raise_finish(){std::abort();}
 bool display(std::vector<std::uint32_t>&,unsigned&,unsigned&){std::abort();}
 void flush_and_wait(){std::abort();}

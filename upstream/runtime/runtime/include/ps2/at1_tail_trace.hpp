@@ -84,7 +84,7 @@ inline void write_event(std::FILE *out, const Event &event) {
 }
 
 inline constexpr unsigned event_limit=8192;
-// One bounded journal shared by EE, VU, render and the submit worker. A
+// One bounded journal shared by EE, render and the submit worker. A
 // timed scope never writes to the log while those owners can delay a frame.
 class EventJournal {
     std::mutex mutex_;

@@ -25,7 +25,6 @@ Cpu g_cpu{};
 Options g_options{};
 bool halted() { return false; }
 std::uint64_t frame_count() { return 0; }
-void drain_ingress_thread() { throw std::runtime_error("unexpected ingress fence"); }
 namespace hw {
 unsigned interrupts{};
 void intc_raise(unsigned irq) {

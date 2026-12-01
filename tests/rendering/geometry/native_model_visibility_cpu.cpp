@@ -32,7 +32,6 @@ bool native_projector=false;
 void bad_entry(Cpu&, unsigned) { throw std::runtime_error("bad native model entry"); }
 void dispatch(Cpu& c,unsigned,unsigned);
 unsigned g_vi24{};
-void drain_ingress_thread() { throw std::runtime_error("unexpected ingress drain"); }
 }
 #include "model_visibility_aot.inc"
 namespace ps2 {

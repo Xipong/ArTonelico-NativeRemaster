@@ -53,7 +53,7 @@ void native_backdrop_no_copies() {
             ++g_setup_generation;
             draw(fill,sprite.data(),sprite.size());
             auto &b=g_batch;
-            need(!b.prims.empty()&&!b.setups.empty(),"rollback input must contain a real backdrop");
+            need(!b.prims.empty()&&!b.materials.empty(),"rollback input must contain a real backdrop");
             std::array<unsigned,2*kPrimWords> primitives;
             std::copy_n(b.prims.data(),kPrimWords,primitives.data());
             std::copy_n(b.prims.data(),kPrimWords,primitives.data()+kPrimWords);
@@ -62,7 +62,7 @@ void native_backdrop_no_copies() {
             bool refused=false;
             try {
                 auto batch=scene_input(b,primitives.data(),2);
-                hw::scene_position(1);record_scene_input(b,batch,~0u);
+                hw::scene_position(1);record_scene_input(b,batch);
             } catch (const std::runtime_error &e) {
                 refused=std::string_view(e.what()).find("invalid discrete primitive")!=std::string_view::npos;
             }
@@ -90,7 +90,7 @@ void native_backdrop_no_copies() {
         feedback.ctx[0].tex0=(1ull<<14)|(1ull<<34)|(1ull<<35); // current CT32 bank, DECAL/TCC
         emit(feedback,{50+128,25,7,7,0.5,0.5,0,0},0,0,3,fixture_color);
         const auto selected=select(4);
-        hw::scene_prepare(nullptr);
+        hw::scene_prepare();
         auto enc=at1HalBeginEncoding(g_device,nullptr);
         const auto begin_copies=seal_texture_copies;
         const auto begin_bytes=seal_texture_copy_bytes;

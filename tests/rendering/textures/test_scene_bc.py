@@ -21,29 +21,29 @@ class Bounds(unittest.TestCase):
         code = '#include "hwdraw.hpp"\n#include <cassert>\nusing namespace ps2::renderer::gpu::hw;\n' + source
         code += r'''
 int main() {
-    unsigned h[8] = {3,5,7,0,0,5,7,1};
+    unsigned h[7] = {5,7,0,0,5,7,1};
     for (unsigned format = 1; format <= 5; ++format) for (unsigned flag : {0u, 256u}) {
-        h[7] = format | flag;
+        h[6] = format | flag;
         const unsigned words = format >= 4 ? 35 : format == 1 ? 8 : 16;
-        assert(scene_replacement_payload(h, 3 + words));
-        assert(!scene_replacement_payload(h, 2 + words));
+        assert(scene_replacement_payload(h, words));
+        assert(!scene_replacement_payload(h, words - 1));
     }
-    h[7] = 4 | 512;  // Owned RGBA is not a DDS with arbitrary dimensions.
+    h[6] = 4 | 512;  // Only nearest is an authored override of DDS sampling.
     assert(!scene_replacement_payload(h, 1000));
-    h[7] = 6;
+    h[6] = 6;
     assert(!scene_replacement_payload(h, 1000));
-    h[7] = 4;
-    h[1] = 0;
+    h[6] = 4;
+    h[0] = 0;
     assert(!scene_replacement_payload(h, 1000));
-    h[1] = 8193;
+    h[0] = 8193;
     assert(!scene_replacement_payload(h, ~0u));
-    h[1] = 5;
-    h[5] = 2;
+    h[0] = 5;
+    h[4] = 2;
     assert(!scene_replacement_payload(h, 1000));
-    h[5] = 5;
-    h[0] = ~0u;
+    h[4] = 5;
+    h[2] = 2048;
     assert(!scene_replacement_payload(h, 1000));
-    assert(!scene_replacement_payload(std::span(h, 7), 1000));
+    assert(!scene_replacement_payload(std::span(h, 6), 1000));
 }
 '''
         includes = (GPU, RUNTIME / 'runtime/include', RUNTIME / 'engine/include',

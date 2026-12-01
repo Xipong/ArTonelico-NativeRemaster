@@ -1,4 +1,4 @@
-// The late T4HL tail and both text canvases move with their native portrait.
+// Native dialogue uses a portrait link or an exact actor-tip draw to relocate its artwork.
 void qhd_portrait_dialogue_pixels() {
     using namespace live;
     namespace hud=at1::hud_source;
@@ -24,13 +24,14 @@ void qhd_portrait_dialogue_pixels() {
         atlas[(v*256+u)/2]|=std::uint8_t((u<94?3u:4u)<<((u&1u)*4));
     std::array<unsigned,16> entries{};entries[3]=0x80000000u|tail_l;entries[4]=0x80000000u|tail_r;
     gpu::publish_image({{tail_image,0,0},256,256,PSMT4HL,atlas});
-    gpu::publish_image({{tail_palette,0,0},8,2,PSMCT32,
+    gpu::publish_image({{tail_palette,1,0},8,2,PSMCT32,
         {reinterpret_cast<const std::uint8_t *>(entries.data()),sizeof entries}});
     const auto scale = at1::camera::x_scale({16, 9});
     constexpr unsigned width = 3200, height = 1800;
     constexpr unsigned pitch = (width * 4u + 255u) & ~255u;
     std::uint64_t invocation = 0;
-    for (const auto family : {hud::Family::portrait_left, hud::Family::portrait_right}) {
+    for (const auto &[left,actor] : std::array{std::pair{true,false},std::pair{false,false},std::pair{true,true}}) {
+        const auto family=left ? hud::Family::portrait_left : hud::Family::portrait_right;
         scene_reset();
         scene_extent(width,height,640,448,true,scale);
         const at1::ui_coordinates::DisplayMetrics display{int(width),int(height),int(width),int(height),++invocation};
@@ -43,16 +44,15 @@ void qhd_portrait_dialogue_pixels() {
         c.zbuf=0x10a000118ull;
         c.native_color=fixture_color;c.native_depth=fixture_depth;c.native_width=640;c.native_height=448;
         initialize_fixture_target(s);
-        std::array<unsigned,80> setup{};
-        make_setup(s,6,setup.data());
+        std::array<SceneMaterial,2> materials{};
+        make_setup(s,6,materials[0].raster.data());
         c.tex0=1ull<<14 | 4ull<<26 | 4ull<<30 | 1ull<<34;
         c.alpha=0x8000000044ull;
         c.test=0x30000u;
-        make_setup(s,0x156u,setup.data()+40);
-        const std::array<owned_image::TextureLease,2> images{{{},bind_native_image(setup.data()+40,nullptr,{portrait_image,0,0})}};
+        make_setup(s,0x156u,materials[1].raster.data());
+        materials[1].image=bind_native_image(materials[1].raster.data(),nullptr,{portrait_image,0,0});
         std::array<unsigned,3*kPrimWords> prim{};
         make_sprite(prim.data(),0,0,640,448,base_rgb);
-        const bool left=family==hud::Family::portrait_left;
         // The head and stone overlap horizontally but never in Y.
         make_sprite(prim.data()+kPrimWords,left?24.f:552.f,96,64,176,0x80808080u);
         make_sprite(prim.data()+2*kPrimWords,left?0.f:544.f,320,96,128,0x80808080u);
@@ -66,10 +66,10 @@ void qhd_portrait_dialogue_pixels() {
             parts[j]={j+1,v};
         }
         SceneBatch b{};
-        b.prims=prim.data();b.prim_count=3;b.setups=setup.data();b.setup_count=2;
+        b.prims=prim.data();b.prim_count=3;b.materials=materials;
         b.width=640;b.height=448;b.color_format=1;b.depth_format=0x3a;b.maxx=639;b.maxy=447;
         b.portraits=parts;b.portrait_ordinals_valid=true;
-        b.color_resource=fixture_color;b.depth_resource=fixture_depth;b.native_images=images;
+        b.color_resource=fixture_color;b.depth_resource=fixture_depth;
         scene_position(0);
         scene_batch(b,false);
         constexpr int body_x = 244, body_y = 272;
@@ -79,14 +79,20 @@ void qhd_portrait_dialogue_pixels() {
         at1::dialogue_scene::Ticket ticket{
             invocation,7,0xc3fb98,scale,{{std::min(body_x-32,tail_x),body_y-24,std::max(body_x+120,tail_x+43),body_y+63},body_x+shift,body_x},
             false,0,0,{invocation,invocation,hud::epoch.load(),left?1u:2u}};
-        need(scene_dialogue_begin(ticket),"portrait link begins a native original-chart dialogue");
+        if (actor) {
+            ticket.portrait={};
+            ticket.actor_tip=true;
+            ticket.body_dx=shift;
+            ticket.tip_dx=shift/2;
+        }
+        need(scene_dialogue_begin(ticket),"authored placement begins a native original-chart dialogue");
         auto chrome=b;
         std::array<unsigned,2*kPrimWords> r{};
         make_sprite(r.data(),float(body_x),float(body_y),120,30,0x80000000u|body_rgb);
         make_sprite(r.data()+kPrimWords,float(body_x-32),float(body_y-24),32,24,0x80000000u|body_rgb);
-        chrome.prims=r.data();chrome.prim_count=2;chrome.setup_count=1;chrome.portraits={};
+        chrome.prims=r.data();chrome.prim_count=2;chrome.materials=std::span(materials).first(1);chrome.portraits={};
         scene_batch(chrome,false);
-        dispatch_linear(kSceneDraw,1,0); // position of the ordinary native chrome
+        dispatch_linear(kSceneDraw,1); // position of the ordinary native chrome
         State text=s;
         text.ctx[0].xyoffset=std::uint64_t(1728*16)|(std::uint64_t(1824*16)<<32);
         using Canvas=at1::native_ui::Canvas;
@@ -113,26 +119,40 @@ void qhd_portrait_dialogue_pixels() {
         if (!draw_native_ui(text,name,&reason))
             throw std::runtime_error(std::string("ordinary native ink: ")+(reason?reason:"unknown"));
 
-        auto tail=chrome;
-        std::array<unsigned,kPrimWords> quad{};
-        make_sprite(quad.data(),float(tail_x),float(body_y+24),43,39,0x80fafafau);
-        // Exact ATL UV arrangement of type0 list 5 and type3 list 6.
-        quad[15]=std::bit_cast<unsigned>((left?73.f:115.f)*16.f+8.f);
-        quad[18]=std::bit_cast<unsigned>((left?115.f:73.f)*16.f+8.f);
-        quad[16]=std::bit_cast<unsigned>(189.f*16.f+8.f);
-        quad[19]=std::bit_cast<unsigned>(227.f*16.f+8.f);
-        std::array<unsigned,kSetupWords> tail_setup{};
         auto pal=s;
+        pal.prim=0x156;
         pal.ctx[0].tex0=4ull<<14 | 0x24ull<<20 |
             8ull<<26 | 8ull<<30 | 1ull<<34 | 1ull<<35;
-        make_setup(pal,0x156,tail_setup.data());
-        tail.prims=quad.data();tail.prim_count=1;tail.setups=tail_setup.data();
-        const std::array tail_images{bind_native_image(tail_setup.data(),nullptr,{tail_image,0,0},
-            {{tail_palette,0,0},0,16,0,0,scene_source::PaletteSource::Order::index4})};
-        tail.native_images=tail_images;tail.frozen_snapshot=true;
-        scene_position(g_commands.size());
-        scene_batch(tail,false);
-        dispatch_linear(kSceneDraw,1,0); // position of the ordinary native tail draw
+        // Exact ATL UV arrangement of type0 list 5 and type3 list 6.
+        std::array<Vertex,2> tip{};
+        for (unsigned i=0;i<tip.size();++i) {
+            auto &v=tip[i];
+            v.x=(tail_x+i*43)*16;
+            v.y=(body_y+24+i*39)*16;
+            v.u=((left!=(i!=0))?73:115)*16+8;
+            v.v=(189+i*38)*16+8;
+            v.r=v.g=v.b=250;
+            v.a=128;
+            v.q=1.f;
+        }
+        hud::Pair source;
+        for (unsigned i=0;i<tip.size();++i) {
+            const auto &v=tip[i];
+            auto &proof=i==0 ? source.first : source.second;
+            proof.owner=ticket.slot;
+            proof.family=actor ? hud::Family::dialogue_actor_tip : hud::Family::source_sprite;
+            proof.frame=ticket.source;proof.epoch=hud::epoch.load();proof.display=display;
+            proof.scene_invocation=actor ? ticket.serial : 0;
+            proof.original=proof.actual=std::uint64_t(v.x)|(std::uint64_t(v.y)<<16)|(std::uint64_t(v.z)<<32);
+            proof.texture={pal.ctx[0].tex0,{tail_image,0,0},
+                {{tail_palette,1,0},0,16,0,0,scene_source::PaletteSource::Order::index4}};
+        }
+        {
+            const hud::Scope proof(&source);
+            ++g_setup_generation;
+            gpu::draw(pal,tip.data(),tip.size());
+            gpu::emit_all();
+        }
         if (!draw_native_ui(text,text_body,&reason))
             throw std::runtime_error(std::string("ordinary native body: ")+(reason?reason:"unknown"));
         if (!draw_native_ui(text,emphasis,&reason))
@@ -142,13 +162,16 @@ void qhd_portrait_dialogue_pixels() {
             scene_dialogue=proven;scene_dialogue.ticket=which;
             need(!dialogue_scope(at1::dialogue_scene::Edge::finish,which),reason);
         };
-        auto wrong=ticket;++wrong.portrait.invocation;
-        refusal("wrong invocation cannot authorize portrait movement",wrong);
-        wrong=ticket;wrong.actor_tip=true;
-        refusal("missing actor provenance cannot authorize portrait movement",wrong);
+        if (!actor) {
+            auto wrong=ticket;++wrong.portrait.invocation;
+            refusal("wrong invocation cannot authorize portrait movement",wrong);
+            wrong=ticket;wrong.portrait={};wrong.actor_tip=true;
+            wrong.body_dx=shift;wrong.tip_dx=shift/2;
+            refusal("missing actor provenance cannot relocate the dialogue",wrong);
+        }
         scene_dialogue=proven;
         need(dialogue_scope(at1::dialogue_scene::Edge::finish,ticket),
-             "same-source portrait authorizes dialogue with a late frozen tail");
+             "same-source portrait or actor proof authorizes dialogue with an immutable indexed tail");
         const auto selected=scene_picture({fixture_color,640,448,invocation},true,true);
         need(selected.width==width,"selected portrait source");
         const auto buffer=ps2::renderer::gpu::make_buffer(std::uint64_t(pitch)*height,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
@@ -175,8 +198,11 @@ void qhd_portrait_dialogue_pixels() {
             return rgb(unsigned(at1::camera::project_x(x + shift, 640, scale) * width / 640),
                        unsigned(y * height / 448));
         };
-        const auto tail_a = at(tail_x + 8, body_y + 40);
-        const auto tail_b = at(tail_x + 34, body_y + 40);
+        const int tip_offset=actor ? ticket.tip_dx-shift : 0;
+        const auto tail_a = at(tail_x + 8 + tip_offset, body_y + 40);
+        const auto tail_b = at(tail_x + 34 + tip_offset, body_y + 40);
+        if (actor)
+            need(at(tail_x + 8,body_y + 40)==base_rgb,"actor tip did not follow the body-only shift");
         const auto ink_over=[&](const Canvas &canvas,unsigned background) {
             return at1::native_ui::blend(at1::native_ui::ink_pixel(canvas,16,16),background)&0xffffffu;
         };
@@ -185,8 +211,9 @@ void qhd_portrait_dialogue_pixels() {
              at(body_x + 68, body_y + 9) == ink_over(emphasis,body_rgb) &&
              at(body_x - 16, body_y - 18) == body_rgb && at(body_x + 90, body_y + 20) == body_rgb &&
              tail_a == (left ? tail_l : tail_r) && tail_b == (left ? tail_r : tail_l),
-             "native body, speaker ink, chrome and original directional late tail follow portrait");
-        std::printf("PASS QHD portrait dialogue side=%u source_shift=%d\n", left ? 1u : 2u, shift);
+             "native body, speaker ink, chrome and directional tail follow the authorized placement");
+        std::printf("PASS QHD %s dialogue side=%u body_shift=%d tip_shift=%d\n",
+                    actor ? "actor" : "portrait", left ? 1u : 2u, shift, actor ? ticket.tip_dx : shift);
     }
 }
 
@@ -209,8 +236,8 @@ void retained_pointer_geometry_pixels() {
     s.ctx[0].native_color=fixture_color;s.ctx[0].native_depth=fixture_depth;
     s.ctx[0].native_width=640;s.ctx[0].native_height=448;
     initialize_fixture_target(s);
-    std::array<unsigned,kSetupWords> setup{};
-    make_setup(s,6,setup.data());
+    SceneMaterial material{};
+    make_setup(s,6,material.raster.data());
     const auto sprite=[](unsigned *r,float x,float y,float w,float h,unsigned color) {
         r[1]=1;r[4]=std::bit_cast<unsigned>(x);r[5]=std::bit_cast<unsigned>(y);
         r[6]=std::bit_cast<unsigned>(w);r[7]=std::bit_cast<unsigned>(h);
@@ -220,7 +247,7 @@ void retained_pointer_geometry_pixels() {
     sprite(prim.data(),0,0,640,448,0x00112233u);
     sprite(prim.data()+kPrimWords,160,112,80,48,fill);
     SceneBatch batch{};
-    batch.prims=prim.data();batch.prim_count=2;batch.setups=setup.data();batch.setup_count=1;
+    batch.prims=prim.data();batch.prim_count=2;batch.materials={&material,1};
     batch.color_resource=fixture_color;batch.depth_resource=fixture_depth;
     batch.width=640;batch.height=448;batch.color_format=1;batch.depth_format=0x3a;batch.maxx=639;batch.maxy=447;
     const auto select=[&](std::uint64_t source) {
@@ -247,7 +274,7 @@ void retained_pointer_geometry_pixels() {
         const ScenePortrait part{1,vertex};
         batch.frame=source;batch.input_source=source;batch.pointer_parts=std::span(&part,1);
         scene_position(static_cast<unsigned>(g_commands.size()));scene_batch(batch,false);
-        dispatch_linear(kSceneDraw,1,0);
+        dispatch_linear(kSceneDraw,1);
         batch.pointer_parts={};
         return select(source);
     };
@@ -286,9 +313,9 @@ void retained_pointer_geometry_pixels() {
 
     // A depth-only preserving fork keeps the unchanged color's immutable proof.
     auto z=s;z.ctx[0].frame|=0xffffffffull<<32;z.ctx[0].zbuf=0xa000118u;z.ctx[0].test=0x30000u;
-    std::array<unsigned,kSetupWords> depth_setup{};make_setup(z,6,depth_setup.data());
-    auto depth=batch;depth.setups=depth_setup.data();depth.frame=frame+7;depth.input_source=frame+7;
-    scene_position(static_cast<unsigned>(g_commands.size()));scene_batch(depth,false);dispatch_linear(kSceneDraw,1,0);
+    SceneMaterial depth_material{};make_setup(z,6,depth_material.raster.data());
+    auto depth=batch;depth.materials={&depth_material,1};depth.frame=frame+7;depth.input_source=frame+7;
+    scene_position(static_cast<unsigned>(g_commands.size()));scene_batch(depth,false);dispatch_linear(kSceneDraw,1);
     const auto depth_only=select(frame+7);
     need(depth_only.geometry &&
          depth_only.geometry->identity==original->identity && depth_only.geometry->image==depth_only.generation &&
@@ -303,7 +330,7 @@ void retained_pointer_geometry_pixels() {
     auto image=std::make_shared<at1::hd::Image>();image->width=640;image->height=448;image->format=4;
     image->blocks=std::vector<std::uint32_t>(std::size_t(image->width)*image->height,replacement);
     scene_position(static_cast<unsigned>(g_commands.size()));
-    scene_surface_rgb24(fixture_color,640,448,std::move(image));dispatch_linear(kSceneDraw,1,0);
+    scene_surface_rgb24(fixture_color,640,448,std::move(image));dispatch_linear(kSceneDraw,1);
     const auto replaced=select(frame+10);
     need(!replaced.geometry && pixel(replaced)==replacement && pixel(fresh)==fill,
          "new RGB producer revokes only the new image receipt and keeps the held pixels");

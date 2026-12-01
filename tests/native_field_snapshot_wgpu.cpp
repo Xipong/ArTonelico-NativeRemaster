@@ -102,7 +102,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
         }
         queue_vertices(draw_state,v,2,textured(i)?image:owned_image::TextureLease{});
     }
-    hw::scene_prepare(nullptr);
+    hw::scene_prepare();
     ps2::tail_trace::source_frame=1;
     auto enc=at1HalBeginEncoding(g_device,nullptr);
     need(!hw::scene_encode(enc,1,nullptr,nullptr),"unexpected seed compute pass");
