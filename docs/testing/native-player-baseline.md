@@ -221,7 +221,8 @@ The trace records EE World lease waits of 50 microseconds or longer.
 |---|---|---|
 | `scene-render-passes` | render passes | draw operations |
 | `scene-world-render-passes` | resident World render passes | World paint operations |
-| `scene-world-depth-paths` | World storage-depth operations | World hardware-Z operations |
+| `scene-world-material-draws` | native material GPU draws | destination effect GPU draws |
+| `scene-world-effect-copy` | ordered effect snapshot copies | bytes |
 | `scene-world-depth-snapshot` | World exact-Z copy commands | World requests covered by an existing exact snapshot |
 | `scene-pipeline-miss` | exact PSO key | success |
 | `scene-pipeline-validation` | same key | blocking poll count |
@@ -236,26 +237,13 @@ The trace records EE World lease waits of 50 microseconds or longer.
 | `native-scene-encoder-count` | physical prefixes plus final encoder | whether final encoder handed to worker |
 | `motion-record`, `motion-finish` | optional slot ordinal | slot expiry in steady-clock nanoseconds |
 
-The bounded source trace also reports `[world-frontier]` with the actual World
-color copies and same-plane dependency cuts. The `scene-destination-copy`
-and `scene-exact-z-copy` counters exclude all World copies.
-
-The deferred World census uses the `scene-world-field-` prefix for source
-and `sample-world-field-` for sampled images. Packed columns store saturating
-16-bit counters from the least significant lane up. Copy byte totals are
-unpacked. Eligibility covers CT24 source-over with GEQUAL Z16 or Z16S and
-GEQUAL/FB_ONLY alpha. The two depth layouts use the same 16-bit arithmetic
-after conversion to native attachments. Fallback counts refer to
-field-qualified shapes that reached the ordered snapshot path.
-
-| Event suffix | Field a | Field b |
-|---|---|---|
-| `eligibility` | plane, material, chart, geometry refusals | extent and unavailable refusals, eligible shapes, gathered lanes |
-| `waves` | groups, short inputs, sparse inputs, scratch stops | resource refusals, fallback runs, fallback copies, fused FB_ONLY runs |
-| `cuts` | external, direct draw, target, material boundaries | lookahead limit, overlap |
-| `copy-bytes` | color bytes | raw depth bytes |
-| `fallback-bytes` | color and raw depth bytes in field fallback | unused |
-| `material` | majority candidate flags and modes, 32 bits each | chart, color format, depth format, arity, topology in 32/8/8/8/8-bit lanes |
+The bounded source trace also reports `[world-materials]` with actual native
+material draws, destination effect draws, color/depth snapshot copies and
+bytes. Ordinary World materials use hardware blending and depth directly.
+Only explicit effects that read the destination request an ordered snapshot;
+World has no per-primitive gather arena or deferred resolve waves. The
+`scene-destination-copy` and `scene-exact-z-copy` counters exclude World
+copies, which are attributed by `scene-world-effect-copy`.
 
 An optional startup `AT1_RENDER_WARM_KEYS` comma-separated list of up to
 32 entries isolates a PSO cold miss from ongoing work. Bare decimal or hex
