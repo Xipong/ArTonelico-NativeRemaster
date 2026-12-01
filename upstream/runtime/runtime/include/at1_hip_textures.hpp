@@ -2,6 +2,7 @@
 
 #include "at1_scene_source.hpp"
 #include "at1_tim2_transfer.hpp"
+#include "at1_geometry.hpp"
 #include "ps2/state.hpp"
 #include "source_memory_revision.hpp"
 #include <algorithm>
@@ -95,10 +96,13 @@ struct Samples {
     // Palette authors normalize their own source layout into logical entries.
     // These are sample indices in an asset, not addresses in graphics memory.
     std::vector<unsigned> entries;
-    // A successful publication is reusable until an actual RAM write touches
-    // its source pages. This cache is not serialized: restore/GPU reset also
-    // revokes the shared publication readiness independently of these stamps.
+    // The existing source owner observes this exact byte range. Reading its
+    // revision is independent of image size and unrelated writes on the same
+    // RAM page. Canonical published pixels suppress same-value writes before
+    // they acquire queue credits or interrupt the renderer's ordered work.
+    std::shared_ptr<const at1_geometry::WorldResources::InputRevision> input;
     std::uint64_t published_revision{};
+    std::vector<std::uint8_t> published_pixels;
 };
 struct Material {
     std::uint64_t revision{},tex0_mask{},tex0_value{},tex1_mask{},tex1_value{};
@@ -191,9 +195,15 @@ inline unsigned field(unsigned packet,unsigned reg,bool required=true) {
 }
 inline Samples image(unsigned source,unsigned width,unsigned height,unsigned format,
                      unsigned available,std::uint64_t id) {
-    Samples result{{id,0,0},address(source),width,height,format,sample_bytes(width,height,format),{}};
+    Samples result;
+    result.id={id,0,0};result.source=address(source);
+    result.width=width;result.height=height;result.format=format;
+    result.bytes=sample_bytes(width,height,format);
     if ((source&15u) || result.bytes>available) unsupported("HiP source upload does not cover its aligned image");
-    address(source,available);ram_revision::stamp(source,result.bytes,true);return result;
+    address(source,available);
+    result.input=at1_geometry::world_resources.watch_input<Samples>(source,result.bytes);
+    if(!result.input)unsupported("HiP source image has no write owner");
+    return result;
 }
 
 // A source palette can contain fewer colors than its index format addresses.
@@ -402,11 +412,15 @@ inline void select_picture(Cpu &c) {
     if (next.levels.size()!=previous.levels.size() || bool(next.palette.id)!=bool(previous.palette.id) ||
         (next.palette.id && !same_shape(next.palette,previous.palette)))
         unsupported("HiP TIM2 picture selector changes an immutable upload layout");
-    for (unsigned i=0;i<next.levels.size();++i) {
+    for (unsigned i=0;i<next.levels.size();++i)
         if (!same_shape(next.levels[i],previous.levels[i])) unsupported("HiP TIM2 replacement picture changes image extent");
+    for (unsigned i=0;i<next.levels.size();++i) {
         next.levels[i].id=previous.levels[i].id;
+        next.levels[i].published_pixels=std::move(previous.levels[i].published_pixels);
     }
-    next.palette.id=previous.palette.id;next.binding=previous.binding;next.direct=previous.direct;
+    next.palette.id=previous.palette.id;
+    next.palette.published_pixels=std::move(previous.palette.published_pixels);
+    next.binding=previous.binding;next.direct=previous.direct;
     previous=std::move(next);c.r[2].d[0]=0;c.pc=c.r[31].w[0];
 }
 
@@ -439,7 +453,11 @@ inline void release(Cpu &c,unsigned handle) {
 inline Captured capture(const Samples &source) {
     address(source.source,source.bytes);
     Captured result{source.id,source.width,source.height,source.format,{}};
-    if (source.entries.empty()) result.pixels.assign(PS2_RAM+source.source,PS2_RAM+source.source+source.bytes);
+    if (source.entries.empty()) {
+        result.pixels.assign(PS2_RAM+source.source,PS2_RAM+source.source+source.bytes);
+        if(four_bit(source.format) && (std::uint64_t(source.width)*source.height&1u))
+            result.pixels.back()&=15u;
+    }
     else {
         const auto stride=at1_tim2_transfer::transfer_bits(source.format)/8;
         if (!stride) unsupported("HiP palette source has no color samples");
@@ -459,10 +477,20 @@ inline void flush(Cpu &c) {
     struct Operation { Captured image;std::uint64_t retired{};Samples *source{};std::uint64_t revision{}; };
     std::vector<Operation> operations;
     const auto prepare=[&](Samples &source) {
-        const auto revision=ram_revision::stamp(source.source,source.bytes,true);
-        if(revision && source.published_revision==revision &&
-           at1_tim2_transfer::published({source.id.object,source.id.part,source.id.bank}))return;
-        operations.push_back({capture(source),0,&source,revision});
+        if(!source.input || !source.input->value) {
+            source.input=at1_geometry::world_resources.watch_input<Samples>(source.source,source.bytes);
+            if(!source.input)unsupported("HiP source image has no write owner");
+            source.published_revision=0;
+        }
+        const auto revision=source.input->value;
+        const bool ready=at1_tim2_transfer::published({source.id.object,source.id.part,source.id.bank});
+        if(ready && revision && source.published_revision==revision)return;
+        auto value=capture(source);
+        if(ready && value.pixels==source.published_pixels) {
+            source.published_revision=revision;
+            return;
+        }
+        operations.push_back({std::move(value),0,&source,revision});
     };
     for (const auto &request:pending) {
         if (!request.frozen.empty()) {
@@ -487,13 +515,16 @@ inline void flush(Cpu &c) {
             if (!submit || !upload.valid()) unsupported("HiP native image publication has no valid consumer");
         }
     }
-    for (const auto &op:operations) {
+    for (auto &op:operations) {
         if (op.retired) {at1_tim2_transfer::invalidate(op.retired);retire(c,op.retired);}
         else {
             const auto &v=op.image;
             if (!at1_tim2_transfer::publish(c,0,{{v.id.object,v.id.part,v.id.bank},v.width,v.height,v.format,v.pixels}))
                 unsupported("HiP native image publication was not accepted");
-            if(op.source)op.source->published_revision=op.revision;
+            if(op.source) {
+                op.source->published_revision=op.revision;
+                op.source->published_pixels=std::move(op.image.pixels);
+            }
         }
     }
     for(const auto &request:pending)request.asset->queued=false;
@@ -537,7 +568,10 @@ inline void source_state(state::Stream &s) {
         for (auto &entry:v.entries) s.pod(entry);
         if (v.id) {
             address(v.source,v.bytes);
-            if(s.loading())ram_revision::stamp(v.source,v.bytes,true);
+            if(s.loading()) {
+                v.input=at1_geometry::world_resources.watch_input<Samples>(v.source,v.bytes);
+                if(!v.input)unsupported("restored HiP source image has no write owner");
+            }
             if (v.bytes!=sample_bytes(v.width,v.height,v.format) ||
                 (v.id.part ? v.entries.empty() : !v.entries.empty())) unsupported("invalid HiP image source layout in state");
             for (const auto entry:v.entries)

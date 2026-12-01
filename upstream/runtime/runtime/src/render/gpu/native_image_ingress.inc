@@ -21,6 +21,16 @@ owned_image::PalettePatch palette_patch(const scene_source::PaletteSource &sourc
     return {0,source.count,source.column,source.row,order};
 }
 
+std::shared_ptr<const owned_image::Palette> native_palette_view(
+        const std::shared_ptr<const owned_image::Image> &image,const scene_source::PaletteSource &source) {
+    const auto identity=palette_view_key(*image,source);
+    if(const auto found=g_palette_views.find(identity);found!=g_palette_views.end())
+        return found->second.palette;
+    auto palette=g_native_images.load_palette({},*image,palette_patch(source));
+    if(palette)g_palette_views.emplace(identity,PaletteView{image,palette});
+    return palette;
+}
+
 owned_image::TextureLease bind_native_image(const std::uint32_t *s,const std::uint32_t *mip,scene_source::ImageSource source,
                                            const scene_source::PaletteSource &palette_source,
                                            std::span<const scene_source::ImageSource> mip_sources) {
@@ -44,17 +54,15 @@ owned_image::TextureLease bind_native_image(const std::uint32_t *s,const std::ui
     const bool indexed=four || psm==PSMT8 || psm==PSMT8H;
     if(indexed) {
         texture.palette_format=s[16];
-        if(!palette_source || palette_source.count<(four?16u:256u))return refuse();
+        const auto colors=four ? 16u : 256u;
+        if(!palette_source || palette_source.count<colors)return refuse();
         const auto &key=palette_source.image;
-        const auto palette_image=g_native_images.find({key.object,key.part,key.bank});
-        if(!palette_image || palette_image->format!=texture.palette_format)return refuse();
-        const auto identity=palette_view_key(*palette_image,palette_source);
-        texture.palette=g_palette_views[identity].lock();
-        if(!texture.palette) {
-            texture.palette=g_native_images.load_palette({},*palette_image,palette_patch(palette_source));
-            g_palette_views[identity]=texture.palette;
-        }
+        const auto image=g_native_images.find({key.object,key.part,key.bank});
+        if(!image || image->format!=texture.palette_format)return refuse();
+        texture.palette=native_palette_view(image,palette_source);
         if(!texture.palette)return refuse();
+        for(unsigned i=0;i<colors;++i)
+            if(!texture.palette->valid[i])return refuse();
     }
     for(unsigned i=0;i<texture.levels;++i) {
         const auto w=std::max(1u,(texture.width+(1u<<i)-1)>>i),h=std::max(1u,(texture.height+(1u<<i)-1)>>i);

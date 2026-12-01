@@ -1557,6 +1557,13 @@ void at1HalQuerySetRelease(At1HalQuerySet querySet);
 void at1HalQueueOnSubmittedWorkDone(At1HalQueue queue, At1HalQueueWorkDoneCallbackInfo callbackInfo);
 void at1HalQueueWriteBuffer(At1HalQueue queue, At1HalBuffer buffer, uint64_t bufferOffset, void const * data, size_t size);
 void at1HalQueueWriteTexture(At1HalQueue queue, At1HalTexelCopyTextureInfo const * destination, void const * data, size_t dataSize, At1HalTexelCopyBufferLayout const * dataLayout, At1HalExtent3D const * writeSize);
+
+/* Complete, tightly packed RGBA8 mip levels from level 0. No partial upload on invalid input. */
+typedef struct At1HalRgba8MipData {
+    uint32_t const * pixels;
+    size_t wordCount;
+} At1HalRgba8MipData;
+At1HalBool at1HalQueueWriteRgba8MipChain(At1HalQueue queue, At1HalTexture texture, uint32_t mipCount, At1HalRgba8MipData const * mips);
 void at1HalQueueRelease(At1HalQueue queue);
 void at1HalRenderPassDraw(At1HalRenderPass renderPassEncoder, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance);
 /* Apply the pending state and record this draw under the same encoder lease. */

@@ -1546,10 +1546,13 @@ struct OrderedSceneFrame final : ::at1::wgpu_scene::MotionScene {
         struct ActionPlan {
             std::uint64_t prefix_work{};
             bool source_copy_read{};
-            bool exact_depth_read_after{};
         };
         Buffer vertices,setups,view,metadata;
         std::vector<ActionPlan> plan;
+        // One past the last reader, or zero when no action reads exact Z.
+        // Authored writers before it conservatively preserve exact Z because
+        // a later reconciliation can itself consume the previous value.
+        std::size_t exact_depth_read_end{};
         std::uint64_t total_work{};
         std::size_t world_actions{},field_groups{};
         std::vector<scene_snapshot_batch::Rect> bounds;
@@ -8445,8 +8448,8 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     const auto *setup=node.material->setup.data();
     // Resident MODULATE/RGBA clamps channels before the two-word field
     // sample packs them. A fogged source must also stay in the byte domain.
-    // These texture reads are from an immutable decoded buffer; the live
-    // executor flushes before encoding a decoder write.
+    // Each decoded texture lease is immutable. The decoder uploads new
+    // storage on admission; later publications cannot overwrite this read.
     constexpr unsigned modulated_rgba=2u|8192u;
     const bool byte_fog=!(setup[0]&4u) ||
         (node.mesh->byte_fog && sample.object.fog>=0.f && sample.object.fog<=255.f);
@@ -8614,13 +8617,18 @@ OrderedSceneFrame::Buffer upload_scene_range(At1HalDevice device,At1HalEncoder e
 bool OrderedSceneFrame::prepare_source(At1HalEncoder encoder) const noexcept try {
     if(!encoder || device!=LV.ctx.device)return false;
     if(geometry && geometry->plan.size()==actions.size())return true;
+    constexpr std::size_t budget=16ull<<20;
+    if(held_vertices.size()*sizeof(Vtx)+held_setups.size()*sizeof(RasterSetup)>budget)return false;
     auto candidate=std::make_shared<Geometry>();
     candidate->bindings=std::make_shared<SceneBindings>();
     std::vector<std::uint8_t> field;
     field.reserve(held_setups.size());
     candidate->bounds.reserve(held_setups.size());
     candidate->plan.resize(actions.size());
-    std::size_t field_runs=0;
+    std::size_t field_runs=0,source_copy=actions.size();
+    // Read each immutable action once. A self-source draw only consumes
+    // the most recent source copy; the last exact-Z reader is sufficient
+    // for the conservative "any reader after this action" test.
     for (std::size_t i=0;i<actions.size();++i) {
         candidate->plan[i].prefix_work=candidate->total_work;
         const auto &action=actions[i];
@@ -8631,37 +8639,24 @@ bool OrderedSceneFrame::prepare_source(At1HalEncoder encoder) const noexcept try
             ++candidate->world_actions;
             if (mesh.arity==3 || mesh.source->topology==scene_source::WorldTopology::rectangle)
                 field_runs+=runs;
-        } else if (const auto *draw=std::get_if<Draw>(&action)) {
-            candidate->total_work+=std::max(1u,draw->run.shapes);
-        } else {
+            if (scene_copy_exact_depth((*world)->material->look)) candidate->exact_depth_read_end=i+1;
+            continue;
+        }
+        const auto *draw=std::get_if<Draw>(&action);
+        if (!draw) {
+            if (const auto *copy=std::get_if<Copy>(&action); copy && *copy==Copy::source) source_copy=i;
             ++candidate->total_work;
+            continue;
         }
-    }
-    candidate->field_groups=field_runs/4; // an ordered resolver group needs at least four runs
-    // A copy is consumed only by held self-source draws before the next
-    // source copy. Compute its liveness once when sealing the ordered actions.
-    bool source_read=false,exact_depth_read=false;
-    for (std::size_t i=actions.size();i>0;) {
-        const auto &action=actions[--i];
-        candidate->plan[i].exact_depth_read_after=exact_depth_read;
-        // Only the float plane is exported. A live later reconciliation
-        // also consumes the prior exact value, so do not cross a writer
-        // while walking back from an actual exact comparison.
-        if (const auto *draw=std::get_if<Draw>(&action)) {
-            source_read |= draw->self_source;
-            exact_depth_read |= draw->destination || scene_copy_exact_depth(draw->run.look);
-        }
-        if (const auto *world=std::get_if<World>(&action))
-            exact_depth_read |= scene_copy_exact_depth((*world)->material->look);
-        if (const auto *copy=std::get_if<Copy>(&action); copy && *copy==Copy::source)
-            candidate->plan[i].source_copy_read=std::exchange(source_read,false);
-    }
-    for(const auto &action:actions)if(const auto *draw=std::get_if<Draw>(&action)) {
+        candidate->total_work+=std::max(1u,draw->run.shapes);
+        if (draw->self_source && source_copy<actions.size()) candidate->plan[source_copy].source_copy_read=true;
+        const bool snapshots=draw->destination || scene_copy_exact_depth(draw->run.look);
+        if (snapshots) candidate->exact_depth_read_end=i+1;
         const auto vertices=std::span(held_vertices).subspan(draw->run.first_vertex,draw->run.vertices);
         const auto *sc=draw->run.scissor;
         std::array box{sc[0],sc[1],sc[2],sc[3]};
         if(vertices.empty())return false;
-        if(draw->destination || scene_copy_exact_depth(draw->run.look)) {
+        if(snapshots) {
             const double ratio[]{double(width)/logical_w,double(height)/logical_h};
             for(unsigned axis=0;axis<2;++axis) {
                 const auto at=[&](const Vtx &v){return double(axis ? v.y : v.x);};
@@ -8682,8 +8677,7 @@ bool OrderedSceneFrame::prepare_source(At1HalEncoder encoder) const noexcept try
         else ready=pipeline_for(draw->run.look,false,false)!=nullptr;
         if(!ready)return false;
     }
-    constexpr std::size_t budget=16ull<<20;
-    if(held_vertices.size()*sizeof(Vtx)+held_setups.size()*sizeof(RasterSetup)>budget)return false;
+    candidate->field_groups=field_runs/4; // an ordered resolver group needs at least four runs
     if(!held_vertices.empty()) {
         candidate->vertices=upload_scene_range(device,encoder,std::as_bytes(std::span(held_vertices)),At1HalBufferUsage_Vertex);
         candidate->setups=upload_scene_range(device,encoder,std::as_bytes(std::span(held_setups)),At1HalBufferUsage_Storage);
@@ -9143,7 +9137,7 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
             const bool writes=selected.writes_scene_depth();
             if (writes) cached_depth={};
             const SceneAuthoredDepth depth(replay_depth,actual.depth,width,height,writes,
-                plan[i].exact_depth_read_after,selected.supports_paired_depth());
+                i+1<geometry->exact_depth_read_end,selected.supports_paired_depth());
             const auto exact_view=replay_depth.integer_view;
             const bool share=selected.shares_scene_pass() && (depth.exact_attachment() ||
                 (depth.write==SceneAuthoredDepth::Write::none && world_pass.has_pass(encoder,actual.color,exact_view,actual.depth)));

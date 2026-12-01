@@ -1,4 +1,5 @@
 #include "at1_hip_scene.hpp"
+#include "at1_texture_manager.hpp"
 #include "native_image_resources.hpp"
 #include "ps2/mmi.hpp"
 #include <cstdio>
@@ -360,10 +361,18 @@ void ordering_case() {
     check(proof::published[0].pixels==expected[0].pixels,"native REF payload was captured too early");
     const auto first=proof::published[0].id;
     st8(pixels,0x15);callback(true,true,3);native_flush();
-    check(proof::published[2].id==first && proof::published[2].pixels!=proof::published[0].pixels,"same source revision did not publish changed pixels");
+    check(proof::published.size()==3 && proof::published[2].id==first &&
+          proof::published[2].pixels!=proof::published[0].pixels,
+          "image edit lost its new pixels or unnecessarily republished its unchanged palette");
+    const auto prior_picture=proof::published.size();
     Cpu c{};set32(c.r[4],object);set32(c.r[5],0);set32(c.r[6],1);set32(c.r[31],0x100088);
     extracted::native_unit_008E(c,0x33b360);callback(true,true,3);native_flush();
-    check(proof::published[4].id==first && proof::published[4].pixels[0]==103,"TIM2 picture update lost its owned lifetime or new payload");
+    check(proof::published.size()>prior_picture && proof::published[prior_picture].id==first &&
+          proof::published[prior_picture].pixels[0]==103,"TIM2 picture update lost its owned lifetime or new payload");
+    const auto selected_picture=proof::published.size();
+    set32(c.r[4],object);set32(c.r[5],0);set32(c.r[6],1);set32(c.r[31],0x100088);
+    extracted::native_unit_008E(c,0x33b360);callback(true,true,3);native_flush();
+    check(proof::published.size()==selected_picture,"reselecting the same picture republished unchanged samples");
     for(bool tim2:{false,true}) {
         if(tim2)setup_tim2(3,0,1,true);else setup_embedded(0,0,false,true);
         // The removed pool config and plugin list/placement slots are now
@@ -376,6 +385,13 @@ void ordering_case() {
         check(proof::published.size()==1,"repeated source callbacks duplicated an unchanged image");
         callback(true,tim2,3);native_flush();
         check(proof::published.size()==1,"clean source pixels were copied and published again");
+        // A store to the adjacent source header shares the first image page
+        // but is outside its actual samples. The author has already captured
+        // that header's layout; callback/flush reads only the image value.
+        st8(pixel-1,ld8(pixel-1)^0x80);callback(true,tim2,3);native_flush();
+        check(proof::published.size()==1,"same-page source-header write republished an unchanged image");
+        st8(pixel,ld8(pixel));callback(true,tim2,3);native_flush();
+        check(proof::published.size()==1,"same-value image write acquired a redundant publication");
         callback(true,tim2,3);st8(pixel,0xc3);native_flush();
         check(proof::published.size()==2 && proof::published.back().pixels[0]==0xc3,
               "a write between source callback and flush was lost");
@@ -385,6 +401,9 @@ void ordering_case() {
               "native RAM publication did not invalidate source image readiness");
         st32(0x1a00000,13);callback(true,tim2,3);native_flush();
         check(proof::published.size()==3,"unrelated RAM write invalidated an owned image");
+        Cpu manager{};at1_texture_manager::retire(manager,0);
+        callback(true,tim2,3);native_flush();
+        check(proof::published.size()==3,"texture-manager reset revoked an independent HiP image");
         at1_tim2_transfer::reset_publications();callback(true,tim2,3);native_flush();
         check(proof::published.size()==4,"GPU replacement retained a stale source publication");
         source_memory_revision::replace_ram(PS2_RAM);callback(true,tim2,3);native_flush();
@@ -394,6 +413,15 @@ void ordering_case() {
         check(!at1_tim2_transfer::published({proof::published.front().id.object,0,0}),
               "retired native HiP image retained readiness");
     }
+    // Only the low nibble of an odd T4 extent is observable. The source
+    // boundary must canonicalize it before comparing published contents.
+    const auto odd=hip_textures::image(records+48,3,1,20,16,hip_textures::identity());
+    st8(records+48,0x21);st8(records+49,0x43);
+    const auto canonical=hip_textures::capture(odd);
+    st8(records+49,0xb3);
+    check(canonical.pixels==std::vector<std::uint8_t>{0x21,0x03} &&
+          hip_textures::capture(odd).pixels==canonical.pixels,
+          "unused T4 nibble changed canonical source samples");
 }
 void submission_case() {
     // Execute the production Shape handoff with real pending source images.
