@@ -107,6 +107,23 @@ void run_paired_depth(const char *output,bool paired,bool saturated) {
     auto seed=state(0,PSMCT24);
     seed.ctx[0].zbuf=1ull<<32;
     initialize_fixture_target(seed);
+    constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    auto geometry=std::make_shared<scene_source::WorldGeometry>();
+    geometry->revision=1;geometry->count=3;geometry->topology=scene_source::WorldTopology::triangles;
+    for (unsigned i=0;i<3;++i) {
+        geometry->vertices[i].local={i==1 ? 30.f : 14.f,i==2 ? 18.f : 2.f,8.f,1.f};
+        geometry->vertices[i].rgba=0x80803210u;
+    }
+    scene_source::WorldDraw world;
+    world.instance=world.resource=7;world.lifetime=1;world.frame=1;world.prim=3;
+    world.geometry=geometry;world.space=scene_source::WorldSpace::world;
+    world.source.version=scene_source::qmap_version;world.source.kind=scene_source::actor_strip;
+    world.source.camera.identity=world.source.camera.generation=world.source.camera.sample=1;
+    world.source.camera.view=world.source.camera.projection=identity;
+    seed.ctx[0].test=0x30000;
+    // The effect covers this color-only triangle before the first checkpoint.
+    // The source consumer must keep its order and can reuse its live pass.
+    draw_world_geometry(seed,world,nullptr);
     const auto attachment=hw::scene_attachment();
     need(attachment.generation && attachment.depth,"paired depth target opened");
 

@@ -33,7 +33,12 @@ struct Observation {
     bool operator==(const Observation &) const = default;
 };
 std::optional<Observation> observed;
-std::vector<std::pair<std::uint64_t,std::uint64_t>> observed_placements;
+struct Placement {
+    std::uint64_t instance,camera;
+    std::uint32_t tint=0x80808080u;
+    bool operator==(const Placement &) const = default;
+};
+std::vector<Placement> observed_placements;
 unsigned material_id;
 std::array<unsigned, 2> resident_images{}, resident_pure_images{};
 bool require_images{}, require_pure_images{};
@@ -161,7 +166,7 @@ void draw_world(scene_source::WorldDraw source, bool raster) {
 void draw_field_placement(const scene_source::WorldDraw &instance,const scene_source::Camera &camera,bool raster) {
     if (!instance.geometry) {
         assert(raster);
-        observed_placements.emplace_back(instance.instance,camera.sample);
+        observed_placements.push_back({instance.instance,camera.sample,instance.tint});
         return;
     }
     auto sampled=instance;
@@ -355,16 +360,25 @@ void consecutive_placements(bool relay) {
     first_camera->identity=1;first_camera->generation=1;first_camera->sample=8;
     auto second_camera=std::make_shared<scene_source::Camera>(*first_camera);
     second_camera->sample=9;
-    auto first=std::make_shared<scene_source::WorldDraw>();first->instance=4;
-    auto second=std::make_shared<scene_source::WorldDraw>();second->instance=5;
+    auto first=std::make_shared<scene_source::WorldDraw>();first->instance=4;first->resource=0x10000;
+    auto second=std::make_shared<scene_source::WorldDraw>();second->instance=5;second->resource=0x20000;
+    auto third=std::make_shared<scene_source::WorldDraw>();third->instance=6;third->resource=0x30000;
+    auto edited=std::make_shared<scene_source::WorldDraw>(*second);edited->tint=0xfeedface;
     Cpu cpu{};
     assert(submit_world_placement(cpu,0,first,first_camera,true));
     assert(submit_world_placement(cpu,0,second,first_camera,true));
+    assert(submit_world_placement(cpu,0,third,first_camera,true));
     bus::post(bus::kPresent,77,0,nullptr,0);
-    assert(submit_world_placement(cpu,0,second,first_camera,true));
+    assert(submit_world_placement(cpu,0,first,second_camera,true));
+    assert(submit_world_placement(cpu,0,second,second_camera,true));
+    // A flush freezes this prefix before the rest of the cached list can run.
+    bus::outbox().flush();
+    assert(submit_world_placement(cpu,0,first,second_camera,true));
+    assert(submit_world_placement(cpu,0,edited,second_camera,true));
     assert(submit_world_placement(cpu,0,first,second_camera,true));
     finish_field_placements();
-    first.reset();second.reset();first_camera.reset();second_camera.reset();
+    retire_world_geometry(third->resource,1);
+    first.reset();second.reset();third.reset();edited.reset();first_camera.reset();second_camera.reset();
     if(relay)relay_world();
     const auto consume_placements=[&](auto expected) {
         bus::role()=bus::Role::Render;
@@ -377,11 +391,11 @@ void consecutive_placements(bool relay) {
         assert(std::ranges::equal(observed_placements,expected));
         observed_placements.clear();
     };
-    using Placement=std::pair<std::uint64_t,std::uint64_t>;
-    consume_placements(std::array{Placement{4,8},Placement{5,8}});
+    consume_placements(std::array{Placement{4,8},Placement{5,8},Placement{6,8}});
     consume(Operation::present,77);
-    consume_placements(std::array{Placement{5,8}});
-    consume_placements(std::array{Placement{4,9}});
+    consume_placements(std::array{Placement{4,9},Placement{5,9}});
+    consume_placements(std::array{Placement{4,9},Placement{5,9,0xfeedface},Placement{4,9}});
+    consume(Operation::retire,0x30000);
     assert(bus::render().empty() && (!relay || bus::ingress().empty()));
 }
 

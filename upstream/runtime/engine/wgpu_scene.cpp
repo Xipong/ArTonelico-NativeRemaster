@@ -151,16 +151,16 @@ bool Painter::valid_passes(Streams streams, std::uint32_t vertex_count, std::spa
 }
 
 bool Painter::encode_recordings(At1HalEncoder encoder,std::span<const RecordingView> ordered,
-                                At1HalTextureView scene_depth,At1HalTextureView exact_depth) const {
+                                At1HalTextureView scene_depth,At1HalTextureView exact_depth,At1HalRenderPass scene_pass) const {
     if (!encoder || !materials_.ready() || ordered.empty()) return false;
     // EffectRenderer verifies owner identity for the entire batch first.
     // Each Recording already validated these immutable ranges and passes.
-    At1HalRenderPass render{};
+    At1HalRenderPass render=scene_pass;
     DrawState state;
     Pass previous{};
     bool previous_samples=false;
     const auto close=[&] {
-        if (!render) return;
+        if (!render || scene_pass) return;
         at1HalRenderPassEnd(render);
         at1HalRenderPassRelease(render);
         render=nullptr;
@@ -170,16 +170,18 @@ bool Painter::encode_recordings(At1HalEncoder encoder,std::span<const RecordingV
         if (target.color==r.source_color) target.color=r.output_color;
         if (target.depth==r.source_depth) target.depth=r.output_depth;
         const auto exact=target.depth==scene_depth ? exact_depth : nullptr;
-        // Exact view identity fixes subresource, dimensions and usages. Do
-        // not fold a clear, a produced-surface read or a scissor transition.
-        const bool shares=render && !previous_samples && !entry.samples_surface &&
-            target.load==At1HalLoadOp_Load && previous.color==target.color &&
-            previous.depth==target.depth && previous.scissor==target.scissor;
+        // Exact view identity fixes subresource, dimensions and usages.
+        // Scissor changes have their own dynamic commands inside the pass.
+        const bool shares=scene_pass || (render && !previous_samples && !entry.samples_surface &&
+            target.load==At1HalLoadOp_Load && previous.color==target.color && previous.depth==target.depth);
         if (!shares) {
             close();
             render=begin_pass(encoder,target,exact);
             if (!render) return false;
             state={};
+        } else if (target.scissor!=previous.scissor) {
+            const auto &clip=target.scissor;
+            at1HalRenderPassSetScissorRect(render,clip[0],clip[1],clip[2],clip[3]);
         }
         record_draws(render,r.streams,std::uint64_t{r.vertex_count}*sizeof(Vertex),entry.draws,state,{},
                      exact!=nullptr,r.substitutions);

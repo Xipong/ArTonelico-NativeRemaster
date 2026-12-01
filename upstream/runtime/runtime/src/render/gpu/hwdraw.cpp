@@ -7920,9 +7920,9 @@ struct ReplayWorldUploads {
     bool finish() { return poses.finish() && fields.finish(); }
 };
 
-// A single ordered frontier shared by source and sampled world draws. A
-// snapshot moves earlier only across draws that cannot touch its samples.
-class WorldRenderPass {
+// Source and sampled World and Effects share a live attachment pass.
+// A World snapshot moves earlier only across draws that cannot touch its samples.
+class SceneRenderPass {
     static constexpr unsigned draw_limit=32;
     static constexpr unsigned wide_field_limit=world_field_wide_max;
     static_assert(wide_field_limit<=draw_limit);
@@ -7930,6 +7930,7 @@ class WorldRenderPass {
     At1HalEncoder pass_encoder_{};
     NativePassCommands commands_;
     std::array<At1HalTextureView,3> views_{};
+    bool contains_world_{},contains_effects_{};
     At1HalEncoder encoder_{};
     WorldAttachments attachments_{};
     std::array<WorldPaint,draw_limit> pending_;
@@ -7957,6 +7958,7 @@ class WorldRenderPass {
         at1HalRenderPassRelease(std::exchange(pass_,nullptr));
         commands_.reset();
         pass_encoder_=nullptr;
+        contains_world_=contains_effects_=false;
     }
     void release_prefix(unsigned count) {
         if (!count) return;
@@ -8024,7 +8026,15 @@ class WorldRenderPass {
             pass_encoder_=encoder;
             views_=views;
             commands_.reset(pass_);
+        }
+        return true;
+    }
+    bool begin_world(At1HalEncoder encoder,const WorldAttachments &target) {
+        if (!begin(encoder,target)) return false;
+        if (!contains_world_) {
+            contains_world_=true;
             ++pass_count;
+            mixed_passes+=contains_effects_;
         }
         ++draw_count;
         return true;
@@ -8049,7 +8059,7 @@ class WorldRenderPass {
     }
     bool snapshot(std::span<const WorldPaint> runs) {
         copies(encoder_,attachments_,runs);
-        if (!begin(encoder_,attachments_)) return false;
+        if (!begin_world(encoder_,attachments_)) return false;
         for (const auto &run:runs) if (!paint(run)) return false;
         draw_count+=static_cast<unsigned>(runs.size())-1;
         if (runs.size()>1) { ++snapshot_groups; snapshot_grouped_runs+=static_cast<unsigned>(runs.size()); }
@@ -8256,7 +8266,7 @@ class WorldRenderPass {
         return true;
     }
 public:
-    unsigned pass_count{},draw_count{},color_copies{},depth_copies{},storage_runs{},hardware_z_runs{};
+    unsigned pass_count{},draw_count{},color_copies{},depth_copies{},storage_runs{},hardware_z_runs{},mixed_passes{};
     unsigned depth_snapshot_reuses{};
     unsigned tested_frontiers{},overlap_frontiers{},snapshot_groups{},snapshot_grouped_runs{},field_groups{},field_runs{};
     unsigned field_clear_calls{},field_compute_clears{},field_full_groups{},field_area_stops{},field_density_stops{};
@@ -8292,11 +8302,11 @@ public:
         next_field_tag_=std::max(next,first_world_tag);
     }
     unsigned field_domain() const { return next_field_tag_; }
-    explicit WorldRenderPass(WorldMaterialCensus *audit=nullptr,ReplayWorldUploads *replay=nullptr)
+    explicit SceneRenderPass(WorldMaterialCensus *audit=nullptr,ReplayWorldUploads *replay=nullptr)
         : wide_fields_(os::env(replay ? "AT1_WORLD_FIELD_WIDE_QA" : "AT1_WORLD_SOURCE_FIELD_WIDE_QA")=="1"),
           replay_(replay),census(audit) {}
-    WorldRenderPass(const WorldRenderPass &) = delete;
-    ~WorldRenderPass() { end_pass(); release_prefix(pending_count_); }
+    SceneRenderPass(const SceneRenderPass &) = delete;
+    ~SceneRenderPass() { end_pass(); release_prefix(pending_count_); }
     bool close() {
         const auto ok=flush();
         // Resource restore, non-World draw, encoder split, or any other external
@@ -8305,18 +8315,39 @@ public:
         exact_snapshot_.invalidate();
         return ok;
     }
+    bool has_pass(At1HalEncoder encoder,At1HalTextureView color,At1HalTextureView exact,At1HalTextureView depth) const {
+        return pass_ && pass_encoder_==encoder && views_==std::array{color,exact,depth};
+    }
+    At1HalRenderPass open_effects(At1HalEncoder encoder,At1HalTextureView color,At1HalTextureView exact,
+                                 At1HalTextureView depth,bool writes_exact) {
+        // Pending World reads must run before the authored color write. A
+        // main-scene load-only effect has no attachment reads except fixed
+        // function float Z, and uses the same three attachments as World.
+        if (pending_count_ && !flush()) return nullptr;
+        if (!begin(encoder,{.color_view=color,.exact_view=exact,.depth_view=depth})) return nullptr;
+        if (!contains_effects_) {
+            contains_effects_=true;
+            mixed_passes+=contains_world_;
+        }
+        color_snapshot_.invalidate();
+        if (writes_exact) exact_snapshot_.invalidate();
+        // Painter supplies its own command state. The next World draw must
+        // reassert every binding and dynamic register it uses.
+        commands_.reset(pass_);
+        return pass_;
+    }
     bool record(At1HalEncoder encoder,const WorldAttachments &target,const WorldPaint &run) {
         // Unsnapped draws can trail a snapshot frontier in order, but must
         // never slip into the field gather (which has no such draw mode).
         if (!run.snapshot_reads() && (!pending_count_ || pending_[0].field)) {
             if (pending_count_ && !flush()) return false;
-            if (!begin(encoder,target)) return false;
+            if (!begin_world(encoder,target)) return false;
             return paint(run);
         }
         if (!batch_) {
             if (!flush()) return false;
             copies(encoder,target,std::span(&run,1));
-            if (!begin(encoder,target)) return false;
+            if (!begin_world(encoder,target)) return false;
             const bool ok=paint(run);
             end_pass();
             return ok;
@@ -8342,7 +8373,7 @@ public:
         // A target/limit cut may have emptied the frontier while admitting
         // an unsnapped draw. Start the ordinary live pass in that case.
         if (!pending_count_ && !run.snapshot_reads()) {
-            if (!begin(encoder,target)) return false;
+            if (!begin_world(encoder,target)) return false;
             return paint(run);
         }
         if (!pending_count_) {
@@ -8367,7 +8398,7 @@ struct WorldPhaseCamera {
     WorldCameraLease binding;
 };
 
-bool record_world_instance(At1HalEncoder encoder,WorldRenderPass &world_pass,SceneBindings &transient_bindings,
+bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,SceneBindings &transient_bindings,
         const WorldInstance &node,
         const SceneWorldDraw &sample,Gen &target,At1HalTexture color,At1HalTextureView color_view,
         At1HalTextureView depth_view,bool exact_attachment_compare,const WorldModelUniform *sampled_program=nullptr,
@@ -9088,7 +9119,7 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
     const auto finish_pass=[&] { end_pass(rp); commands.reset(); };
     WorldMaterialCensus world_census;
     const bool census=(trace || right->trace) && !world_census_traced;
-    WorldRenderPass world_pass(census ? &world_census : nullptr,&uploads);
+    SceneRenderPass world_pass(census ? &world_census : nullptr,&uploads);
     const auto start_vertices=[&](At1HalRenderPass p) {
         commands.reset(p);
         commands.vertices(0,vb);
@@ -9189,7 +9220,8 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
                 uploads.fields.select_encoder(encoder);
             }
         }
-        if (!std::holds_alternative<World>(action) && !world_pass.close()) return false;
+        if (!std::holds_alternative<World>(action) && !std::holds_alternative<Authored>(action) &&
+            !world_pass.close()) return false;
 
         if (const auto *canvas=std::get_if<Canvas>(&action)) {
             finish_pass();
@@ -9228,10 +9260,16 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
             if (writes) cached_depth={};
             const SceneAuthoredDepth depth(replay_depth,actual.depth,width,height,writes,
                 plan[i].exact_depth_read_after,selected.supports_paired_depth());
+            const auto exact_view=replay_depth.integer_view;
+            const bool share=selected.shares_scene_pass() && (depth.exact_attachment() ||
+                (depth.write==SceneAuthoredDepth::Write::none && world_pass.has_pass(encoder,actual.color,exact_view,actual.depth)));
+            if (!share && !world_pass.close()) return false;
             depth.before(encoder);
-            const auto exact=depth.exact_attachment();
-            if (!(prepared ? renderer.record(encoder,*left,exact) :
-                renderer.record_sample(encoder,*left,*transition,alpha,actual,exact))) return false;
+            const auto shared=share ? world_pass.open_effects(encoder,actual.color,exact_view,actual.depth,writes) : nullptr;
+            if (share && !shared) return false;
+            const auto exact=share ? exact_view : depth.exact_attachment();
+            if (!(prepared ? renderer.record(encoder,*left,exact,shared) :
+                renderer.record_sample(encoder,*left,*transition,alpha,actual,exact,shared))) return false;
             depth.after(encoder);
             authored_depth_syncs+=depth.write==SceneAuthoredDepth::Write::sync;
             authored_depth_paired+=depth.write==SceneAuthoredDepth::Write::paired;
@@ -9462,10 +9500,10 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
             "[motion-camera-phase] left=%llu right=%llu shared_worlds=%u shared_camera_pairs=%u gpu_poses=%u\n",
             static_cast<unsigned long long>(picture),static_cast<unsigned long long>(right->picture),
             phase_camera_worlds,phase_camera_pairs,gpu_pose_worlds);
-        if (authored_depth_syncs || authored_depth_paired || authored_depth_dead)
-            std::fprintf(stderr,"[motion-authored-depth] left=%llu right=%llu sync=%u paired=%u dead=%u\n",
+        if (authored_depth_syncs || authored_depth_paired || authored_depth_dead || world_pass.mixed_passes)
+            std::fprintf(stderr,"[motion-authored-depth] left=%llu right=%llu sync=%u paired=%u dead=%u shared_passes=%u\n",
                 static_cast<unsigned long long>(picture),static_cast<unsigned long long>(right->picture),
-                authored_depth_syncs,authored_depth_paired,authored_depth_dead);
+                authored_depth_syncs,authored_depth_paired,authored_depth_dead,world_pass.mixed_passes);
         world_pass.binding_audit.trace("sample",picture);
         world_pass.trace_field_strips("sample",picture);
     }
@@ -9619,7 +9657,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                                        At1HalBindGroup scene_data, unsigned *world_field_tag) {
     using namespace live;
     At1HalComputePass cp = pass;
-    WorldRenderPass world_pass;
+    SceneRenderPass world_pass;
     static const bool fresh_field_domain_qa=os::env("AT1_WORLD_FIELD_FRESH_DOMAIN_QA")=="1";
     if (world_field_tag && !fresh_field_domain_qa) world_pass.reset_field_domain(*world_field_tag);
     bool world_ok=true;
@@ -9700,7 +9738,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             frozen_sources.clear();frozen_batch.clear();frozen_boundary=~0u;
             source_frontier=op.after;
         }
-        if (op.kind!=LOp::World) { close_world(); check_world(); }
+        if (op.kind!=LOp::World && op.kind!=LOp::Authored) { close_world(); check_world(); }
         if (LV.motion_capture && op.g) switch (op.kind) {
         case LOp::SceneFork:
             // Color COW transfers the recipe only if its physical depth
@@ -9749,12 +9787,13 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             static_assert(kSceneAuthoredLimit<=::at1::wgpu_scene::EffectRenderer::max_recordings);
             std::array<const void *,kSceneAuthoredLimit> callbacks;
             std::array<const Recording *,kSceneAuthoredLimit> recordings;
-            bool supports_paired=work.resident && work.resident->supports_paired_depth();
+            bool supports_paired=bool(work.resident),shares_scene_pass=bool(work.resident);
             const auto collect=[&](const SceneWork::AuthoredWork &entry,std::size_t i) {
                 if (record) callbacks[i]=entry.owned.get();
                 else {
                     recordings[i]=entry.resident.get();
                     supports_paired &= entry.resident->supports_paired_depth();
+                    shares_scene_pass &= entry.resident->shares_scene_pass();
                 }
             };
             collect(work,0);
@@ -9772,11 +9811,19 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             auto &owner=*op.g->depth_owner;
             const SceneAuthoredDepth depth(owner,op.g->depth_view,unsigned(op.g->w),unsigned(op.g->h),authored_depth,
                 !authored_depth || !exact_depth_overwritten(std::span(LV.ops).subspan(LV.cursor),upto,owner),supports_paired);
-            if (authored_depth) motion_before_z_write(enc,op,true);
-            if (LV.motion_capture && op.motion_marked) motion_prefix_before_draw(enc,op,true);
+            const bool share=shares_scene_pass && (depth.exact_attachment() ||
+                (depth.write==SceneAuthoredDepth::Write::none &&
+                 world_pass.has_pass(enc,op.g->color_view,owner.integer_view,op.g->depth_view)));
+            if (!share) close_world();
+            if (authored_depth) motion_before_z_write(enc,op,true,close_world);
+            if (LV.motion_capture && op.motion_marked) motion_prefix_before_draw(enc,op,true,close_world);
+            check_world();
             depth.before(enc);
+            const auto shared=share ? world_pass.open_effects(enc,op.g->color_view,owner.integer_view,op.g->depth_view,authored_depth) : nullptr;
+            if (share && !shared) throw std::runtime_error("Cannot open shared native scene pass");
+            const auto exact=share ? owner.integer_view : depth.exact_attachment();
             if (record) record(enc,std::span(callbacks).first(count));
-            else if (!scene_motion_renderer().record_batch(enc,std::span(recordings).first(count),depth.exact_attachment()))
+            else if (!scene_motion_renderer().record_batch(enc,std::span(recordings).first(count),exact,shared))
                 throw std::runtime_error("Resident authored draw failed");
             depth.after(enc);
             if (trace_copies) {
@@ -10510,6 +10557,8 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             tail_trace::event("scene-render-passes",trace_frame,render_passes,batched_ops,trace_start,end);
         if (world_pass.pass_count) {
             tail_trace::event("scene-world-render-passes",trace_frame,world_pass.pass_count,world_pass.draw_count,trace_start,end);
+            if (world_pass.mixed_passes)
+                tail_trace::event("scene-world-effect-pass-share",trace_frame,world_pass.mixed_passes,0,trace_start,end);
             tail_trace::event("scene-world-depth-paths",trace_frame,world_pass.storage_runs,world_pass.hardware_z_runs,trace_start,end);
             tail_trace::event("scene-world-depth-snapshot",trace_frame,world_pass.depth_copies,world_pass.depth_snapshot_reuses,trace_start,end);
         }

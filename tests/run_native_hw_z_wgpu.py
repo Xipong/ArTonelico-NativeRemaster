@@ -77,7 +77,7 @@ def main():
                 raise RuntimeError(f'authored/{seed}/{route} exit {result.returncode}\n{result.stdout}{result.stderr}')
             print(result.stdout, end='', flush=True)
             for line in result.stderr.splitlines():
-                if 'kind=scene-authored-depth-' in line:
+                if 'kind=scene-authored-depth-' in line or 'kind=scene-world-effect-pass-share' in line:
                     print(f'{seed}/{route} {line}', flush=True)
             results.append(image.read_bytes())
         assert results[0] == results[1], f'{seed}: paired attachment and reconciled authored depth differ'

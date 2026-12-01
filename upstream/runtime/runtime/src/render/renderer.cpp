@@ -92,9 +92,12 @@ constexpr bool gpu_on() { return false; }
 // their marker. Geometry itself remains shared with the persistent scene; a
 // source/visual frame only contributes the instance state and material binding.
 struct FieldPlacementRun {
+    using Instance=std::shared_ptr<const scene_source::WorldDraw>;
+    using Schedule=std::vector<Instance>;
     std::shared_ptr<const scene_source::Camera> camera;
-    std::shared_ptr<const scene_source::WorldDraw> first;
-    std::vector<std::shared_ptr<const scene_source::WorldDraw>> following;
+    Instance first;
+    std::shared_ptr<const Schedule> schedule;
+    std::size_t count=1;
 };
 using WorldWork=std::variant<scene_source::WorldDraw,FieldPlacementRun,screen_source::Draw,scene_source::WorldMaterial>;
 // Emulation-only cursor. The stream owns the run until the marker is retired.
@@ -104,8 +107,45 @@ struct PendingFieldPlacements {
     FieldPlacementRun *run{};
     authored_scene::transport::Stamp stamp{};
     std::uint64_t receipt{};
+    std::shared_ptr<FieldPlacementRun::Schedule> writable;
 };
 PendingFieldPlacements g_field_placements;
+
+// Multi-placement schedules can survive the ordered marker that used them.
+// An unchanged run increments its visited count without publishing each
+// instance lease again. The queued prefix never includes unvisited entries.
+struct FieldSchedules {
+    using Schedule=FieldPlacementRun::Schedule;
+    std::array<std::shared_ptr<const Schedule>,16> recent;
+    std::uint64_t epoch{};
+    unsigned next{};
+
+    auto find(const FieldPlacementRun::Instance &first) {
+        return std::ranges::find_if(recent,[&](const auto &entry) {
+            return entry && entry->front()==first;
+        });
+    }
+    void admit(std::uint64_t scene) noexcept {
+        if(epoch==scene)return;
+        recent={};next=0;epoch=scene;
+    }
+    void remember(std::shared_ptr<const Schedule> schedule) noexcept {
+        const auto previous=find(schedule->front());
+        if(previous!=recent.end()) *previous=std::move(schedule);
+        else {
+            recent[next]=std::move(schedule);
+            next=(next+1)%recent.size();
+        }
+    }
+    void retire(std::uint32_t begin,unsigned bytes) noexcept {
+        for(auto &entry:recent) if(entry && std::ranges::any_of(*entry,[&](const auto &placement) {
+            const auto offset=std::uint32_t(placement->resource);
+            return offset>=begin && std::uint64_t(offset)-begin<bytes;
+        })) entry.reset();
+    }
+};
+FieldSchedules g_field_schedules;
+
 struct ImageUploadWork {
     at1_tim2_transfer::SourceIdentity source;
     std::uint32_t width,height,format;
@@ -199,6 +239,33 @@ void finish_field_placements() {
     if(pending.ring)pending.ring->finish_deferred(pending.receipt);
 }
 
+#ifdef PS2_GPU
+void extend_field_placements(PendingFieldPlacements &pending,const FieldPlacementRun::Instance &instance) {
+    auto &run=*pending.run;
+    if (run.count==1) {
+        const auto prior=g_field_schedules.find(run.first);
+        if(prior!=g_field_schedules.recent.end())run.schedule=*prior;
+    }
+    if (!pending.writable && run.schedule && run.count<run.schedule->size() &&
+        (*run.schedule)[run.count]==instance) {
+        ++run.count;
+        return;
+    }
+    if (!pending.writable) {
+        auto edited=std::make_shared<FieldPlacementRun::Schedule>();
+        if (run.schedule) edited->assign(run.schedule->begin(),run.schedule->begin()+run.count);
+        else edited->push_back(run.first);
+        edited->push_back(instance);
+        run.schedule=edited;
+        g_field_schedules.remember(edited);
+        pending.writable=std::move(edited);
+    } else {
+        pending.writable->push_back(instance);
+    }
+    ++run.count;
+}
+#endif
+
 bool submit_world_placement(Cpu &,unsigned,const std::shared_ptr<const scene_source::WorldDraw> &instance,
                             const std::shared_ptr<const scene_source::Camera> &camera,bool coalesce) {
 #ifdef PS2_GPU
@@ -213,16 +280,17 @@ bool submit_world_placement(Cpu &,unsigned,const std::shared_ptr<const scene_sou
     if (queue::role()!=queue::Role::Emulation) return false;
     auto &ring=queue::outbox();
     const auto stamp=world_stamp(0);
-    const auto &pending=g_field_placements;
+    auto &pending=g_field_placements;
     if (pending.ring==&ring && pending.stamp==stamp && ring.can_extend(pending.receipt) &&
-        pending.run->camera==camera && pending.run->following.size()<255) {
-        pending.run->following.push_back(instance);
+        pending.run->camera==camera && pending.run->count<256) {
+        extend_field_placements(pending,instance);
         return true;
     }
     finish_field_placements();
+    g_field_schedules.admit(stamp.scene);
     DeferredWorldWork<WorldWork> deferred;
     if (!submit_world_work(g_world_draws,0,WorldWork{FieldPlacementRun{camera,instance,{}}},&deferred)) return false;
-    g_field_placements={&ring,std::get_if<FieldPlacementRun>(deferred.item),stamp,deferred.receipt};
+    g_field_placements={&ring,std::get_if<FieldPlacementRun>(deferred.item),stamp,deferred.receipt,{}};
     return true;
 #else
     (void)instance;(void)camera;(void)coalesce;
@@ -343,8 +411,10 @@ void consume_world_geometry(const queue::Header &header,const std::uint8_t *payl
             if(const auto *world=std::get_if<scene_source::WorldDraw>(&work.group))draw_world(*world,raster);
             else if(const auto *run=std::get_if<FieldPlacementRun>(&work.group)) {
                 const auto &camera=*run->camera;
-                draw_field_placement(*run->first,camera,raster);
-                for(const auto &instance:run->following)draw_field_placement(*instance,camera,raster);
+                if (run->schedule) {
+                    for(const auto &instance:std::span(*run->schedule).first(run->count))
+                        draw_field_placement(*instance,camera,raster);
+                } else draw_field_placement(*run->first,camera,raster);
             }
             else if(const auto *screen=std::get_if<screen_source::Draw>(&work.group))draw_screen(*screen,raster);
             else apply_world_material(std::get<scene_source::WorldMaterial>(work.group));
@@ -579,6 +649,7 @@ bool submit_world_material(Cpu &cpu,unsigned,const scene_source::WorldMaterial &
 void retire_world_geometry(std::uint32_t begin,unsigned bytes) {
 #ifdef PS2_GPU
     if (!bytes || !gpu_on()) return;
+    g_field_schedules.retire(begin,bytes);
     if (queue::active()) queue::post(queue::kWorldRetire,begin,bytes,nullptr,0);
     else gpu::retire_world_geometry(begin,bytes);
 #else

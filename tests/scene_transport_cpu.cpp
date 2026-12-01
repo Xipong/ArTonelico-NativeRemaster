@@ -307,6 +307,12 @@ void cutover_admission() {
         }
     });
     bus::role()=bus::Role::Emulation;
+    // The first bus message must still carry the visible group below.
+    // A renderer can never stage an empty recipe.
+    auto without_passes=group(0);
+    without_passes.passes.clear();
+    assert(!live::stage_for_cutover(stamp,std::move(without_passes)));
+    assert(!without_passes.images.empty());
     for (unsigned i=1;i<=3;++i) {
         auto value=group(i);
         assert(live::stage_for_cutover(stamp,std::move(value))==(i==1));

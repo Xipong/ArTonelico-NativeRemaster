@@ -140,8 +140,8 @@ private:
                                  std::span<const ScenePass>) const;
     // Only EffectRenderer can certify ordered work with owned immutable images
     // and explicit reads of its temporary attachments.
-    bool encode_recordings(At1HalEncoder,std::span<const RecordingView>,At1HalTextureView scene_depth={},
-                           At1HalTextureView exact_depth={}) const;
+    bool encode_recordings(At1HalEncoder,std::span<const RecordingView>,At1HalTextureView scene_depth,
+                           At1HalTextureView exact_depth,At1HalRenderPass scene_pass) const;
     bool valid_passes(Streams, std::uint32_t vertex_count, std::span<const ScenePass>) const;
     At1HalRenderPass begin_pass(At1HalEncoder,const Pass &,At1HalTextureView exact_depth={}) const;
     void record_draws(At1HalRenderPass, Streams, std::uint64_t vertex_bytes,

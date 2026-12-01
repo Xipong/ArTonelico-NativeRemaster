@@ -1207,12 +1207,6 @@ inline std::shared_ptr<const scene_source::WorldGeometry> fixed_field_geometry(u
         },(0x46ull<<56)|(record+16));
 }
 
-namespace detail {
-struct FieldPlacement {
-    mutable std::shared_ptr<const scene_source::WorldDraw> source;
-};
-} // namespace detail
-
 struct FieldDirect {
     unsigned entry,clut,untextured,palette,flush,finish,restore;
     unsigned frame,data_reg,display_reg;
@@ -1223,17 +1217,184 @@ inline constexpr FieldDirect backdrop_fan{0x157614,0x15776c,0x1577ac,0x1577f8,0x
 inline constexpr FieldDirect decor_strip{0x155eb8,0x155f40,0x155f80,0x155fcc,0x155fec,0x156108,0x156108,128,17,16,true,false};
 inline constexpr FieldDirect backdrop_strip{0x15611c,0x156264,0x1562a4,0x1562f0,0x156310,0x15642c,0x156430,128,17,16,true,true};
 
+namespace detail {
+struct FieldInput {
+    std::shared_ptr<const at1_geometry::WorldResources::InputRevision> revision;
+    std::uint64_t accepted{};
+    bool changed() const noexcept {
+        return !revision || !revision->value || revision->value!=accepted;
+    }
+    FieldInput()=default;
+    explicit FieldInput(std::shared_ptr<const at1_geometry::WorldResources::InputRevision> next)
+        :revision(std::move(next)) {
+        if(!revision)throw std::runtime_error("Invalid environment source range");
+        accepted=revision->value;
+    }
+};
+struct FieldRecordInput;
+struct FieldPoseInput;
+struct FieldTextureInput;
+struct FieldPaletteInput;
+
+// This sidecar has the same lifetime as the source mesh. Its version can
+// change at an ordinary store without changing the address or resource ID.
+struct FieldPlacement {
+    mutable std::shared_ptr<const scene_source::WorldDraw> source;
+    mutable FieldInput record,pose,texture,palette;
+    mutable std::uint64_t material_proof{},glyph_proof{};
+    mutable int slot{};
+};
+struct FieldPoseValue {
+    scene_source::Matrix model;
+    scene_source::Vector anchor;
+    scene_source::Basis billboard;
+    scene_source::WorldSpace space;
+
+    explicit FieldPoseValue(unsigned context)
+        :model{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}},anchor{0,0,0,1},billboard{} {
+        if(ld32(context+1156)) {
+            space=scene_source::WorldSpace::billboard;
+            std::memcpy(anchor.data(),PS2_RAM+context+64,sizeof anchor);
+            std::memcpy(billboard.data(),PS2_RAM+context+336,sizeof billboard);
+        } else {
+            space=scene_source::WorldSpace::world;
+            std::memcpy(model.data(),PS2_RAM+context+16,sizeof model);
+        }
+    }
+    bool matches(const scene_source::WorldDraw &prior) const noexcept {
+        return space==prior.space &&
+            !std::memcmp(model.data(),prior.model.data(),sizeof model) &&
+            !std::memcmp(anchor.data(),prior.source.anchor.data(),sizeof anchor) &&
+            !std::memcmp(billboard.data(),prior.source.billboard.data(),sizeof billboard);
+    }
+    void apply(scene_source::WorldDraw &draw) const noexcept {
+        draw.space=space;draw.model=model;draw.source.anchor=anchor;draw.source.billboard=billboard;
+    }
+};
+inline bool field_surface(int slot) noexcept {return slot>=2 && slot<=4;}
+inline auto direct_geometry(unsigned record,bool fixed) {
+    return fixed ? fixed_field_geometry(record) : floor_geometry(record);
+}
+
+inline void refresh_field_placement(const FieldPlacement &placement,std::uint64_t lifetime,
+                                    unsigned record,unsigned context,bool fixed,bool extend_left,
+                                    const scene_source::Camera &camera) {
+    auto &resources=at1_geometry::world_resources;
+    using Proof=source_memory_revision::Proof;
+    const auto revision=[](Proof proof){return source_memory_revision::revision(PS2_RAM,proof);};
+    const auto material_proof=revision(Proof::field_material);
+    const bool record_dirty=placement.record.changed();
+    const bool pose_dirty=placement.pose.changed();
+    const auto &prior=placement.source;
+    const bool was_surface=prior && field_surface(placement.slot);
+    const bool csm2=prior && prior->palette_source &&
+        prior->palette_source.order==scene_source::PaletteSource::Order::linear;
+    const bool glyph=prior && placement.slot==0;
+    const auto glyph_proof=glyph ? revision(Proof::glyph_upload) : 0;
+    const bool texture_dirty=!was_surface && (placement.texture.changed() ||
+        (csm2 && placement.palette.changed()) || (glyph && (!glyph_proof || placement.glyph_proof!=glyph_proof)));
+
+    // Surface bindings are selected by native owners. Capture the current
+    // immutable lease directly because no EE write observes a bank turn.
+    std::shared_ptr<const scene_source::WorldMaterial> surface;
+    if(was_surface && !record_dirty)
+        surface=at1_capture_source::world_texture_material(unsigned(placement.slot),(prior->prim>>9)&1u);
+    if(prior && !record_dirty && !pose_dirty && !texture_dirty && material_proof &&
+       placement.material_proof==material_proof && extend_left==prior->extend_left && prior->material==surface)
+        return;
+
+    static const scene_source::WorldDraw empty;
+    const auto &previous=prior ? *prior : empty;
+    FieldInput record_input,pose_input,texture_input,palette_input;
+    auto geometry=previous.geometry;
+    auto tint=previous.tint,prim=previous.prim;
+    auto slot=placement.slot;
+    auto ctx=(prim>>9)&1u;
+    if(record_dirty) {
+        geometry=direct_geometry(record,fixed);
+        if(!geometry)throw std::runtime_error("Invalid authored environment mesh");
+        tint=0;
+        for(unsigned i=0;i<4;++i)tint|=(ld32(record+4*i)&255u)<<(8*i);
+        const auto handle_at=fixed ? 144u : 340u;
+        slot=std::int16_t(ld16(record+handle_at));
+        ctx=ld8(record+(fixed ? 147u : 338u));
+        if(ctx>1)throw std::runtime_error("Invalid environment material context");
+        record_input=FieldInput(resources.watch_input<FieldRecordInput>(record,fixed ? 148u : 342u));
+    }
+    if(record_dirty || !material_proof || placement.material_proof!=material_proof)
+        prim=field_primitive(fixed,ctx);
+    std::optional<FieldPoseValue> pose;
+    if(pose_dirty) {
+        if(!field_camera::span(context,1160))throw std::runtime_error("Invalid environment pose");
+        pose.emplace(context);
+        const bool billboard=pose->space==scene_source::WorldSpace::billboard;
+        pose_input=FieldInput(billboard ?
+            resources.watch_input<FieldPoseInput>(context+64,1096,
+                {{context+64,16},{context+336,48},{context+1156,4}}) :
+            resources.watch_input<FieldPoseInput>(context+16,1144,{{context+16,64},{context+1156,4}}));
+        if(prior && pose->matches(previous))pose.reset();
+    }
+
+    auto tex0=previous.tex0;
+    auto image=previous.image_source;
+    auto palette=previous.palette_source;
+    const bool uses_surface=field_surface(slot);
+    const bool update_texture=!prior || slot!=placement.slot || texture_dirty;
+    if(uses_surface) {
+        if(!surface)surface=at1_capture_source::world_texture_material(unsigned(slot),ctx);
+        tex0.reset();image={};palette={};
+    } else if(update_texture) {
+        const auto descriptor=at1_texture_manager::descriptors+unsigned(slot)*at1_texture_manager::stride;
+        if(slot<0 || !field_camera::span(descriptor,at1_texture_manager::stride))
+            throw std::runtime_error("Invalid environment texture descriptor");
+        tex0=ld64(descriptor+32);
+        image=at1_texture_manager::image_source(descriptor);
+        palette=at1_texture_manager::palette_source(descriptor,*tex0);
+        texture_input=FieldInput(resources.watch_input<FieldTextureInput>(descriptor+16,292,
+            {{descriptor+16,2},{descriptor+32,8},{descriptor+306,2}}));
+        if(palette && palette.order==scene_source::PaletteSource::Order::linear)
+            palette_input=FieldInput(resources.watch_input<FieldPaletteInput>(0xc26534,4));
+    }
+    if(!prior || pose || geometry!=previous.geometry || tint!=previous.tint || prim!=previous.prim ||
+       extend_left!=previous.extend_left || surface!=previous.material || tex0!=previous.tex0 ||
+       image!=previous.image_source || palette!=previous.palette_source) {
+        auto draw=std::make_shared<scene_source::WorldDraw>(previous);
+        draw->geometry=std::move(geometry);
+        draw->resource=(0x46ull<<56)|(record+16);
+        draw->instance=(0x46ull<<56)|(std::uint64_t(context&0x1ffffffu)<<25)|record;
+        draw->lifetime=lifetime;
+        draw->source.version=scene_source::qmap_version;
+        draw->source.kind=scene_source::qmap_quad;
+        draw->extend_left=extend_left;draw->tint=tint;draw->prim=prim;
+        draw->material=std::move(surface);draw->tex0=tex0;
+        draw->image_source=image;draw->palette_source=palette;
+        if(pose)pose->apply(*draw);
+        if(!scene_source::valid(*draw,&camera))throw std::runtime_error("Invalid environment placement");
+        placement.source=std::move(draw);
+    }
+    // A failed resolution leaves the old version and its witnesses intact.
+    if(record_dirty)placement.record=std::move(record_input);
+    if(pose_dirty)placement.pose=std::move(pose_input);
+    if(uses_surface || update_texture) {
+        placement.texture=std::move(texture_input);placement.palette=std::move(palette_input);
+        placement.glyph_proof=slot==0 ? revision(Proof::glyph_upload) : 0;
+    }
+    placement.material_proof=material_proof;placement.slot=slot;
+}
+} // namespace detail
+
 inline void render_field_direct(Cpu &c,unsigned pc,unsigned depth,FieldDirect flow) {
     auto &r=c.r;
     const auto saved=flow.frame==224 ? 192u : 96u;
     const auto handle_at=flow.fixed ? 144u : 340u;
-    const auto context_at=flow.fixed ? 147u : 338u;
     const auto palette_at=flow.fixed ? 146u : 337u;
-    const auto table=[&] {
-        r[5].sd[0]=std::int16_t(ld16(r[flow.data_reg].w[0]+handle_at));
+    const auto slot=[&] {return std::int16_t(ld16(r[flow.data_reg].w[0]+handle_at));};
+    const auto select_texture=[&](int index) {
+        r[5].sd[0]=index;
         return detail::field_texture(c,r[5].w[0]);
     };
-    const auto surface=[&] {const auto index=std::int16_t(ld16(r[flow.data_reg].w[0]+handle_at));return index>=2 && index<=4;};
+    const auto table=[&] {return select_texture(slot());};
+    const auto surface=[&] {return detail::field_surface(slot());};
     if(pc==flow.entry) {
         set32(r[29],r[29].w[0]-flow.frame);
         const auto sp=r[29].w[0];
@@ -1249,7 +1410,7 @@ inline void render_field_direct(Cpu &c,unsigned pc,unsigned depth,FieldDirect fl
         r[flow.data_reg].d[0]=r[5].d[0];
         set32(r[flow.display_reg],ld32(r[4].w[0]));
         const auto record=r[flow.data_reg].w[0];
-        if(!(flow.fixed ? fixed_field_geometry(record) : detail::floor_geometry(record)))
+        if(!detail::direct_geometry(record,flow.fixed))
             throw std::runtime_error("Invalid authored environment mesh");
         c.budget-=10;goto material;
     }
@@ -1287,63 +1448,23 @@ submit: {
         const auto sp=r[29].w[0],record=r[flow.data_reg].w[0],context=ld32(sp);
         const auto *camera=field_camera::resolve_lease(context);
         if(!camera)throw std::runtime_error("Environment source camera is not published");
-        auto geometry=flow.fixed ? fixed_field_geometry(record) : detail::floor_geometry(record);
-        if(!geometry)throw std::runtime_error("Invalid authored environment mesh");
-        const auto address=record+16;
-        // The sidecar follows the actual geometry's allocation and epoch.
-        // Its independently selected material and pose are compared below.
-        const auto [placement,lifetime]=at1_geometry::world_resources.get_attachment<detail::FieldPlacement>(address,context);
+        if(!field_camera::span(record,flow.fixed ? 148u : 352u))
+            throw std::runtime_error("Invalid authored environment mesh");
+        auto &resources=at1_geometry::world_resources;
+        const auto key=(std::uint64_t(flow.fixed)<<32)|context;
+        auto [placement,lifetime]=resources.get_attachment<detail::FieldPlacement>(record+16,key);
+        if(!placement) {
+            // A continuation can resume after RAM replacement, when no
+            // host resource exists for the original entry's mesh yet.
+            if(!detail::direct_geometry(record,flow.fixed))
+                throw std::runtime_error("Invalid authored environment mesh");
+            const auto created=resources.get_attachment<detail::FieldPlacement>(record+16,key);
+            placement=created.first;lifetime=created.second;
+        }
         if(!placement)throw std::runtime_error("Invalid environment placement resource");
-        const bool billboard=ld32(context+1156)!=0,extend_left=ld32(sp+4)!=0;
-        const auto space=billboard ? scene_source::WorldSpace::billboard : scene_source::WorldSpace::world;
-        std::uint32_t tint=0;
-        for(unsigned i=0;i<4;++i)tint|=(ld32(record+4*i)&255u)<<(8*i);
-        const auto ctx=ld8(record+context_at);
-        if(ctx>1)throw std::runtime_error("Invalid environment material context");
-        const auto prim=detail::field_primitive(flow.fixed,ctx);
-        std::shared_ptr<const scene_source::WorldMaterial> material;
-        std::optional<std::uint64_t> tex0;
-        scene_source::ImageSource image_source;
-        scene_source::PaletteSource palette_source;
-        if(surface())material=at1_capture_source::world_texture_material(ld16(record+handle_at),ctx);
-        else {
-            const auto texture=table();
-            if(std::int16_t(ld16(record+handle_at))<0 || !field_camera::span(texture,320))
-                throw std::runtime_error("Invalid environment texture descriptor");
-            tex0=ld64(texture+32);
-            image_source=at1_texture_manager::image_source(texture);
-            palette_source=at1_texture_manager::palette_source(texture,*tex0);
-        }
-        const auto &prior=placement->source;
-        const auto same_pose=[&] {
-            if(billboard)return !std::memcmp(prior->source.anchor.data(),PS2_RAM+context+64,16) &&
-                !std::memcmp(prior->source.billboard.data(),PS2_RAM+context+336,48);
-            return !std::memcmp(prior->model.data(),PS2_RAM+context+16,64);
-        };
-        if(!prior || prior->geometry!=geometry || prior->lifetime!=lifetime || prior->space!=space ||
-           prior->extend_left!=extend_left || prior->tint!=tint || prior->prim!=prim ||
-           prior->material!=material || prior->tex0!=tex0 || prior->image_source!=image_source ||
-           prior->palette_source!=palette_source || !same_pose()) {
-            auto draw=std::make_shared<scene_source::WorldDraw>();
-            draw->geometry=std::move(geometry);
-            draw->resource=(0x46ull<<56)|address;
-            draw->instance=(0x46ull<<56)|(std::uint64_t(context&0x1ffffffu)<<25)|record;
-            draw->lifetime=lifetime;
-            draw->source.version=scene_source::qmap_version;
-            draw->source.kind=scene_source::qmap_quad;
-            draw->extend_left=extend_left;draw->space=space;draw->tint=tint;draw->prim=prim;
-            draw->material=std::move(material);draw->tex0=tex0;
-            draw->image_source=image_source;draw->palette_source=palette_source;
-            if(billboard) {
-                std::memcpy(draw->source.anchor.data(),PS2_RAM+context+64,16);
-                std::memcpy(draw->source.billboard.data(),PS2_RAM+context+336,48);
-            } else {
-                draw->source.anchor={0,0,0,1};
-                std::memcpy(draw->model.data(),PS2_RAM+context+16,64);
-            }
-            if(!scene_source::valid(*draw,camera->get()))throw std::runtime_error("Invalid environment placement");
-            placement->source=std::move(draw);
-        }
+        detail::refresh_field_placement(*placement,lifetime,record,context,flow.fixed,ld32(sp+4)!=0,**camera);
+        if(!detail::field_surface(placement->slot))
+            (void)select_texture(placement->slot); // Preserve the guest result of the descriptor multiply.
         const auto consumer=at1_geometry::world_placement_submit.load(std::memory_order_acquire);
         if(!consumer || !consumer(c,r[flow.display_reg].w[0],placement->source,*camera,detail::field_placement_batch))
             throw std::runtime_error("Environment native scene submission failed");

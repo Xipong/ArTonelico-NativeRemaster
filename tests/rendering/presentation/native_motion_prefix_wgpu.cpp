@@ -423,10 +423,14 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
             author::Group effect;
             effect.surfaces={{{0,0,width,height}}};
             effect.images={{1,author::Image::Rgba{white},1,false}};
-            const auto v=[](int x,int y,int u,int v) { return author::SpriteVertex{16*x,16*y,65537,u,v}; };
-            effect.passes.emplace_back(author::ImageQuad{0,1,
-                {v(8,0,0,0),v(44,0,16,0),v(8,height,0,16),v(44,height,16,16)},
-                {{1,0,0,1},blend,{},true},{}});
+            const auto quad=[&](int left,int right,std::optional<author::Scissor> clip={}) {
+                const auto v=[](int x,int y,int u,int v) { return author::SpriteVertex{16*x,16*y,65537,u,v}; };
+                effect.passes.emplace_back(author::ImageQuad{0,1,
+                    {v(left,0,0,0),v(right,0,16,0),v(left,height,0,16),v(right,height,16,16)},
+                    {{1,0,0,1},blend,{},true},clip});
+            };
+            quad(8,44,author::Scissor{8,0,31,height-1});
+            quad(32,44); // resumes the full chart after a clipped batch
             std::shared_ptr<const ::at1::wgpu_scene::EffectRenderer::Recording> work=renderer.prepare(effect,
                 {g->color_view,g->depth_view,nullptr,width,height,0xffffffu},{0,255,255});
             need(bool(work),"prepare resident authored effect");
@@ -437,7 +441,8 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         const auto replay=[&](author::Material::Blend blend,bool read_exact) {
             frame.actions.clear();frame.world_nodes.clear();frame.geometry.reset();
             const auto probe=stamp(712,65535,0x80685432u,2,0x30);
-            if (!read_exact) add(probe);
+            if (read_exact) add(stamp(711,65534,0x80685432u,1,0x3a));
+            else add(probe);
             append(blend);
             if (read_exact) add(probe);
             return run();
@@ -445,8 +450,9 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         const auto paired=replay(author::Material::Blend::source_over,true);
         const auto synced=replay(author::Material::Blend::source_over_replace_alpha,true);
         need(paired==synced && (paired[inside]&0xffffffu)==0xffu && (paired[outside]&0xffffffu)==0x685432u &&
-             paired[inside+plane]==65537u && paired[outside+plane]==65535u,
-             "replayed World reads the exact authored depth in order");
+             paired[inside+plane]==65537u && paired[outside+plane]==65535u &&
+             (paired[terminal_only]&0xffffffu)==0xffu && paired[terminal_only+plane]==65537u,
+             "replayed World reads the exact authored depth in order after the scissor transition");
         const auto dead=replay(author::Material::Blend::source_over_replace_alpha,false);
         need((dead[inside]&0xffffffu)==0xffu && (dead[outside]&0xffffffu)==0x685432u &&
              (dead[terminal_only]&0xffffffu)==0xffu &&
@@ -1570,7 +1576,7 @@ void persistent_world_source_fixture(bool native_images=false) {
         pass.colorAttachmentCount=2;pass.colorAttachments=colors;pass.depthStencilAttachment=&depth;
         const auto clear=at1HalEncoderBeginRenderPass(encoder,&pass);
         at1HalRenderPassEnd(clear);at1HalRenderPassRelease(clear);
-        WorldRenderPass world;
+        SceneRenderPass world;
         SceneBindings bindings;
         need(record_world_instance(encoder,world,bindings,node,node.source,*target,
                 target->color,target->color_view,target->depth_view,false),"render a retained source pose");
