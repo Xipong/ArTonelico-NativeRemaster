@@ -1,7 +1,8 @@
 """Focused retail Recipe call-site/formatter/copy witness; no game or renderer.
 
-Run through agent-storage. AT1_RECIPE_CANDIDATE may select the private authored
-rows. The formatter/leaf is unchanged retail AOT, not host printf.
+Use AT1_ELF, AT1_GENERATED and AT1_RECIPE_CANDIDATE, or an explicit
+AT1_PRIVATE_ROOT, with an isolated AGENT_OUT_DIR. The formatter/leaf is
+unchanged retail AOT, not host printf.
 """
 from __future__ import annotations
 
@@ -15,10 +16,12 @@ import struct
 import subprocess
 import sys
 
+from retail_test_inputs import private_path
+
 PROJECT = Path(__file__).resolve().parents[1]
-PRIVATE = PROJECT.parent.parent / 'builds/ArTonelicoNative/private'
-ELF = PRIVATE / 'retail-files/SLPS_256.04'
-GENERATED = PRIVATE / 'generated/retail-2f0a3fe2-text-ascii'
+ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
+GENERATED = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_GENERATED')
+RECIPE = private_path('localization/ru-campaign/candidates/ui-recipe-messages.json', 'AT1_RECIPE_CANDIDATE')
 PIN = {
     '0005': '54a7949da91f9bf48d99fa5b0fcc4754b7656c11ed64c233ce1283999ef01c69',
     '000F': '1906c1a609a5072574c26a225e2b30d93f13a4026809f4ebe65bd25c52229e85',
@@ -53,14 +56,15 @@ def part(source, lo, hi):
 
 
 def main():
+    if ELF is None or GENERATED is None or RECIPE is None:
+        raise SystemExit('set AT1_ELF, AT1_GENERATED and AT1_RECIPE_CANDIDATE, or AT1_PRIVATE_ROOT')
     sys.path.insert(0, str(PROJECT / 'tools'))
     import compile_native_ui_text as compiler  # pyright: ignore[reportMissingImports]
     import instrument_ui_text_units as instrumenter  # pyright: ignore[reportMissingImports]
 
     out = Path(os.environ['AGENT_OUT_DIR'])
     elf = ELF.read_bytes()
-    recipe = Path(os.environ.get('AT1_RECIPE_CANDIDATE', str(PRIVATE / 'localization/ru-campaign/candidates/ui-recipe-messages.json')))
-    candidate = compiler.load_json(recipe)
+    candidate = compiler.load_json(RECIPE)
     # Exercise the admission before promoting the private rows. No replacement
     # wording or mechanically derived target enters this fixture.
     candidate['records'] += candidate.pop('deferred_records', [])
@@ -264,8 +268,9 @@ bool recipe_pending_fixture() {return state.recipe.owner!=0;}
 def test_recipe_format_source():
     import pytest
 
-    recipe = Path(os.environ.get('AT1_RECIPE_CANDIDATE', str(PRIVATE / 'localization/ru-campaign/candidates/ui-recipe-messages.json')))
-    required = (ELF, recipe, GENERATED / 'units.hpp',
+    if ELF is None or GENERATED is None or RECIPE is None:
+        pytest.skip('requires AT1_ELF, AT1_GENERATED and AT1_RECIPE_CANDIDATE, or AT1_PRIVATE_ROOT')
+    required = (ELF, RECIPE, GENERATED / 'units.hpp',
                 *(GENERATED / f'unit_{unit}.cpp' for unit in PIN))
     missing = [str(path) for path in required if not path.is_file()]
     if missing:
