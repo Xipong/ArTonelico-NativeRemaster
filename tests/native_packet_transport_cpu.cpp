@@ -65,7 +65,12 @@ void write_source_texture(unsigned reg,const at1::hud_packets::TextureSource &so
  source_materials.emplace_back(reg,source);write(reg,source.tex0);
 }
 const char *g_gsseq=nullptr;
-bool consume_hse_sprite(const ::at1::hse_sprite::Sprite &) { return false; }
+void render_hse_sprite(const ::at1::hse_sprite::Sprite &);
+bool accept_hse=false;
+bool consume_hse_sprite(const ::at1::hse_sprite::Sprite &sprite) {
+ if(!accept_hse)return false;
+ render_hse_sprite(sprite);return true;
+}
 std::vector<std::size_t> hse_positions;
 std::vector<std::tuple<unsigned,unsigned,unsigned,unsigned,std::uint64_t,std::uint64_t>> hse_values;
 void vertex(unsigned x,unsigned y,unsigned z,unsigned fog,bool draw) {
@@ -570,6 +575,39 @@ void source_texture_banks() {
  }
 }
 
+void source_texture_with_typed_packets() {
+ using namespace ps2;
+ namespace np=at1::native_packets;
+ namespace hse=at1::hse_sprite;
+ const std::uint64_t tex0=0x2010000414002010ull;
+ const std::array<std::uint64_t,4> material{0x2400000000008001ull,0xf6ull,tex0,0};
+ const std::array<std::uint64_t,14> sprite{
+  hse::tag,hse::regs,hse::tex0,0,0x0000008000000080ull,(143ull<<32)|0x80,
+  0x0000005000000040ull,0,0x0000820000006e00ull,0x00000ff00ffffff0ull,
+  0x0000015000000140ull,0,0x0000830000006e80ull,0x00000ff00ffffff0ull};
+ const auto caption=packet(87);
+ constexpr unsigned first=32,hse_at=first+80,last=hse_at+hse::bytes,size=last+80;
+ for(unsigned mode=0;mode<3;++mode)for(unsigned bank:{0u,8192u}) {
+  fresh(mode);gs::accept_hse=true;gs::hse_values.clear();gs::hse_positions.clear();
+  auto *scratch=g_spr+bank;
+  scratch_revision::written(bank,size);
+  std::memcpy(scratch,material.data(),sizeof material);
+  std::memcpy(scratch+hse_at,sprite.data(),sizeof sprite);
+  stage(bank+first,caption);stage(bank+last,caption);
+  np::stage_hse(bank+hse_at,{scratch+hse_at,sizeof sprite});
+  const at1::texture_packets::Source selected{tex0,{0xc900000000000001ull,0,0},{}};
+  check(at1::texture_packets::stage(bank+16,selected,bank));
+  dma_fixture::deliver(2,0x80000000u|bank,size/16);
+  scratch_revision::written(bank,size);std::memset(scratch,0xfe,size);flush();
+  check(gs::source_materials.size()==1 && gs::source_materials.front()==std::pair{6u,selected});
+  check(gs::native_draws==2 && gs::hse_values.size()==2);
+  check(gs::native_positions.front()<gs::hse_positions.front() &&
+        gs::hse_positions.back()<gs::native_positions.back());
+  check(!gif::g_paths[3].active && !gif::g_held.mid_packet);
+  gs::accept_hse=false;
+ }
+}
+
 int main(){try{
  source_texture_banks();
  mixed_deferred_ranges();
@@ -578,6 +616,7 @@ int main(){try{
  gif_state_continuation();
  at1::native_ui::packet_consumer::consume.store(ps2::gs::consume_native_packet);
  at1::native_ui::packet_consumer::invalidate_claims.store(at1::native_packets::reset);
+ source_texture_with_typed_packets();
  compact_hse_pair();
  for(unsigned mode=0;mode<3;++mode)for(unsigned offset:{0u,8192u})for(unsigned seed=0;seed<16;++seed){
   fresh(mode);auto p=packet(seed);stage(offset,p);ps2::dma_fixture::deliver(2,0x80000000|offset,5);

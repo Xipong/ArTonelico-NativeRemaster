@@ -240,16 +240,6 @@ struct GsSink {
     }
     void packed_run(const std::uint8_t *data, std::uint32_t count, std::uint64_t regs, std::uint32_t nreg, std::uint32_t reg) {
         hud.clear();
-        if(textures) {
-            // Only banks with authored material bindings need word positions.
-            // Ordinary packed runs retain their uninterrupted fast path.
-            for(unsigned i=0;i<count;++i) {
-                Reg128 value;std::memcpy(&value,data+16*i,16);
-                packed_at(unsigned(regs>>(reg*4))&15u,value,data+16*i);
-                if(++reg==nreg)reg=0;
-            }
-            return;
-        }
         if (native_batch && regs==at1::hse_sprite::regs && count==6 && nreg==6 && !reg) {
             for (const auto &claim:native_claims) {
                 if (claim.qwc!=at1::hse_sprite::qwords || data!=native_batch+claim.offset+16) continue;
@@ -258,13 +248,23 @@ struct GsSink {
                 break;
             }
         }
-        if(!scene||!scene_claim){gs::write_packed_run(data,count,regs,nreg,reg);return;}
+        const auto write_run=[&] {
+            if(!textures) {gs::write_packed_run(data,count,regs,nreg,reg);return;}
+            // Typed packet ownership and scene provenance apply before the
+            // material walk. A neighbouring source TEX0 must not revive HSE.
+            for(unsigned i=0;i<count;++i) {
+                Reg128 value;std::memcpy(&value,data+16*i,16);
+                packed_at(unsigned(regs>>(reg*4))&15u,value,data+16*i);
+                if(++reg==nreg)reg=0;
+            }
+        };
+        if(!scene||!scene_claim){write_run();return;}
         const auto *claim=scene_claim;
         const bool owned=scene&&claim&&data==scene->stream.data()+claim->offset+16&&
             count==6&&nreg==6&&reg==0&&regs==0xffffffffff535316ull;
         at1_scene_provenance::Scope observation(owned?claim:nullptr,scene?scene->serial:0);
         scene_claim=nullptr;
-        gs::write_packed_run(data, count, regs, nreg, reg);
+        write_run();
     }
     void reglist(std::uint32_t reg, std::uint64_t value) {
         if (reg == 0xBu || reg == 0xEu) [[unlikely]] note(g_missing[path], path, reg, 'r', 0);
