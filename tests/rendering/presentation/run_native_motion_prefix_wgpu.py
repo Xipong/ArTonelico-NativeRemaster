@@ -34,7 +34,7 @@ def main():
     with ThreadPoolExecutor(3) as pool:
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'native-motion-prefix'
-    wraps = ('at1HalEncoderBeginRenderPass', 'at1HalRenderPassDraw', 'at1HalSubmit', 'at1HalDeviceCreateTexture', 'at1HalEncoderCopyTextureToTexture',
+    wraps = ('at1HalEncoderBeginRenderPass', 'at1HalSubmit', 'at1HalDeviceCreateTexture', 'at1HalEncoderCopyTextureToTexture',
              'at1HalDeviceCreateBindGroup', 'at1HalEncoderClearBuffer', 'at1HalDeviceCreateBuffer',
              'at1HalQueueWriteBuffer', 'at1HalEncoderCopyBufferToBuffer',
              'at1HalComputePassDispatchWorkgroups', 'at1HalEncoderBeginComputePass')

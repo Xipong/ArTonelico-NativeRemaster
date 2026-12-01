@@ -2,10 +2,8 @@
 #include "at1_display_resources.hpp"
 #include "at1_native_capture.hpp"
 #define AT1_NATIVE_AFAIL_HELPERS
-#define __wrap_at1HalDeviceCreateTexture source_field_create_texture
 #define __wrap_at1HalEncoderBeginRenderPass source_field_begin_pass
 #include "../../native_afail_wgpu.cpp"
-#undef __wrap_at1HalDeviceCreateTexture
 #undef __wrap_at1HalEncoderBeginRenderPass
 #include "gs/gpu/hwdraw.cpp"
 
@@ -134,11 +132,12 @@ extern "C" void __wrap_at1HalEncoderCopyBufferToBuffer(At1HalEncoder encoder,At1
     }
     __real_at1HalEncoderCopyBufferToBuffer(encoder,from,src_offset,to,dst_offset,size);
 }
+extern "C" At1HalTexture __real_at1HalDeviceCreateTexture(At1HalDevice,const At1HalTextureDescriptor *);
 extern "C" At1HalTexture __wrap_at1HalDeviceCreateTexture(At1HalDevice d,const At1HalTextureDescriptor *desc) {
     seed_allocations+=measure_seed && desc->usage==(At1HalTextureUsage_CopySrc|At1HalTextureUsage_CopyDst);
     scene_shadow_allocations+=measure_scene_shadow && desc->format==At1HalTextureFormat_RGBA8Unorm &&
         desc->usage==(At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst);
-    return source_field_create_texture(d,desc);
+    return __real_at1HalDeviceCreateTexture(d,desc);
 }
 
 namespace ps2::gs::gpu::hw {
@@ -810,13 +809,9 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
             add(node);
         }
         world_compute_dispatches=0;
-        const auto draws_before=draw_calls;
         const auto bounded=run();
-        const auto old_draws=draw_calls-draws_before;
-        const auto old_dispatches=world_compute_dispatches;
         setenv("AT1_WORLD_FIELD_WIDE_QA","1",1);
         world_compute_dispatches=0;
-        const auto new_draws_begin=draw_calls;
         need(bounded==run(),"wider stock strip group preserves every color and both depths");
 
         setenv("AT1_WORLD_SERIAL_SNAPSHOT_QA","1",1);
@@ -840,15 +835,11 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
     }
     {
         world_compute_dispatches=0;
-        const auto draws_before=draw_calls;
         const auto bounded=run(3,true);
-        const auto old_draws=draw_calls-draws_before;
-        const auto old_dispatches=world_compute_dispatches;
         setenv("AT1_WORLD_FIELD_WIDE_QA","1",1);
         world_compute_dispatches=0;
-        const auto new_draws_begin=draw_calls;
         need(bounded==run(3,true),
-             "three widened chunks preserve serial tails and remove six render passes, three resolves and six draws");
+             "three widened chunks preserve every retained tail color and both depth planes");
         setenv("AT1_WORLD_SERIAL_SNAPSHOT_QA","1",1);
         need(bounded==run(3,true),"three widened chunks match every fully serial Z and color plane");
         unsetenv("AT1_WORLD_SERIAL_SNAPSHOT_QA");
@@ -1226,7 +1217,7 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
     }
     struct SourceResult {
         std::array<unsigned,width*height*3> pixels{};
-        unsigned passes{},dispatches{},draws{},color_copies{},depth_copies{},uploads{},pages{};
+        unsigned passes{},dispatches{},color_copies{},depth_copies{},uploads{},pages{};
         unsigned clears{},compute_clears{},imports{};
         std::uint64_t clear_bytes{};
     };
@@ -1304,7 +1295,6 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
         field_clear_bytes=0;
         watched_field_buffer=g_gpu.field_samples;
         unsigned world_field_tag=0;
-        const auto initial_draws=draw_calls;
         measure_world=true;
         if (multi_call) {
             need(!hw::scene_encode(enc,1,nullptr,nullptr,&world_field_tag),
@@ -1324,7 +1314,7 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
         measure_world=false;
         SourceResult result;
         result.passes=world_field_passes; result.dispatches=world_direct_resolves;
-        result.draws=draw_calls-initial_draws; result.color_copies=world_color_copies; result.depth_copies=world_depth_copies;
+        result.color_copies=world_color_copies; result.depth_copies=world_depth_copies;
         result.uploads=wide_field_uploads;result.pages=wide_field_page_starts;
         result.imports=world_texture_imports;
         result.clears=field_clear_calls; result.compute_clears=field_compute_clears; result.clear_bytes=field_clear_bytes;
