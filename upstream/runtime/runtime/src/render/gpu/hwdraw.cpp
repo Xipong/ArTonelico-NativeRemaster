@@ -1,5 +1,6 @@
 // Native PC scene rendering, ordered with canonical GPU graphics commands.
 #include "hwdraw.hpp"
+#include "native_pc_material.hpp"
 #include "at1/effect_trig.hpp"
 #include "scene_bank_copy.hpp"
 #include "scene_snapshot_batch.hpp"
@@ -646,6 +647,9 @@ struct Gpu {
     bool field_direct_attempted{};
     std::unordered_map<std::uint32_t,At1HalRenderPipeline> pipelines;
     std::array<std::unordered_map<std::uint32_t,At1HalRenderPipeline>,5> world_pipelines;
+    At1HalShaderModule pc_dual_module{};
+    std::unordered_map<std::uint64_t,At1HalRenderPipeline> pc_pipelines;
+    bool pc_dual_source{};
 } g_gpu;
 
 At1HalBuffer make_buffer(Context &c, std::uint64_t size, At1HalBufferUsage usage) {
@@ -889,6 +893,108 @@ At1HalRenderPipeline pipeline_for(const Look &l, bool depth_only, bool alpha_onl
     // An optional startup failure must not foreclose the normal draw attempt.
     if (pipeline || use == PipelineUse::Draw) pipelines.emplace(key, pipeline);
     return pipeline;
+}
+
+At1HalBlendFactor pc_factor(pc_material::Factor factor,bool dual) {
+    using F=pc_material::Factor;
+    switch(factor) {
+    case F::zero:return At1HalBlendFactor_Zero;
+    case F::one:return At1HalBlendFactor_One;
+    case F::source_alpha:return dual ? At1HalBlendFactor_Src1Alpha : At1HalBlendFactor_SrcAlpha;
+    case F::inverse_source_alpha:return dual ? At1HalBlendFactor_OneMinusSrc1Alpha : At1HalBlendFactor_OneMinusSrcAlpha;
+    case F::constant:return At1HalBlendFactor_Constant;
+    case F::inverse_constant:return At1HalBlendFactor_OneMinusConstant;
+    }
+    return At1HalBlendFactor_Zero;
+}
+
+// Every key describes a PC pipeline, independently of the source register
+// encoding. References and fixed fade values remain material parameters.
+std::uint64_t pc_pipeline_key(const pc_material::Material &material,
+        const pc_material::CoveragePass &pass,WorldPath path,bool replacement) {
+    return std::uint64_t(material.source) | (std::uint64_t(material.destination)<<3) |
+        (std::uint64_t(material.operation)<<6) | (std::uint64_t(material.depth)<<8) |
+        (std::uint64_t(pass.gate)<<10) | (std::uint64_t(pass.color_mask)<<12) |
+        (std::uint64_t(pass.depth_write)<<16) | (std::uint64_t(pass.alpha_only)<<17) |
+        (std::uint64_t(pass.dual_source)<<18) | (std::uint64_t(material.premultiply)<<19) |
+        (std::uint64_t(material.uses_alpha_factor())<<20) | (std::uint64_t(replacement)<<21) |
+        (std::uint64_t(path)<<22);
+}
+
+At1HalShaderModule pc_dual_module() {
+    if(g_gpu.pc_dual_module)return g_gpu.pc_dual_module;
+    std::string source="enable dual_source_blending;\n";
+    source+=kHwShader;
+    source+=R"WGSL(
+struct PcDualOutput {
+    @location(0) @blend_src(0) color: vec4f,
+    @location(0) @blend_src(1) weight: vec4f,
+    @builtin(frag_depth) depth: f32,
+}
+@fragment fn fs_pc_dual(raw: VOut) -> PcDualOutput {
+    let in=discrete_fragment(raw);
+    let source=pc_material_source(in);
+    return PcDualOutput(source.color,vec4f(source.weight),sample_depth(source_depth(in)));
+}
+)WGSL";
+    auto desc=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+    desc.label=sv("native material color and coverage");
+    desc.code={source.data(),source.size()};
+    return g_gpu.pc_dual_module=at1HalCompileShader(g_gpu.ctx->device,&desc);
+}
+
+At1HalRenderPipeline pc_pipeline_for(const pc_material::Material &material,
+        const pc_material::CoveragePass &pass,WorldPath path,bool replacement,PipelineUse use) {
+    const auto key=pc_pipeline_key(material,pass,path,replacement);
+    if(const auto found=g_gpu.pc_pipelines.find(key);found!=g_gpu.pc_pipelines.end())return found->second;
+    if(use==PipelineUse::Cached)return nullptr;
+    const auto module=pass.dual_source ? pc_dual_module() : g_gpu.render_module;
+    if(!module)return nullptr;
+    auto blend=AT1_HAL_BLEND_STATE_INIT;
+    using Op=pc_material::Operation;
+    blend.color.operation=material.operation==Op::subtract ? At1HalBlendOperation_Subtract :
+        material.operation==Op::reverse_subtract ? At1HalBlendOperation_ReverseSubtract : At1HalBlendOperation_Add;
+    blend.color.srcFactor=pc_factor(material.source,pass.dual_source);
+    blend.color.dstFactor=pc_factor(material.destination,pass.dual_source);
+    blend.alpha.srcFactor=At1HalBlendFactor_One;
+    blend.alpha.dstFactor=At1HalBlendFactor_Zero;
+    auto color=AT1_HAL_COLOR_TARGET_STATE_INIT;
+    color.format=At1HalTextureFormat_RGBA8Unorm;
+    color.writeMask=pass.color_mask;
+    color.blend=material.blended() && !pass.alpha_only && (pass.color_mask&7u) ? &blend : nullptr;
+    auto depth=AT1_HAL_DEPTH_STENCIL_STATE_INIT;
+    depth.format=At1HalTextureFormat_Depth32Float;
+    depth.depthWriteEnabled=pass.depth_write ? At1HalOptionalBool_True : At1HalOptionalBool_False;
+    depth.depthCompare=material.depth==pc_material::DepthCompare::greater ? At1HalCompareFunction_Greater :
+        material.depth==pc_material::DepthCompare::greater_equal ? At1HalCompareFunction_GreaterEqual : At1HalCompareFunction_Always;
+    const At1HalConstantEntry constants[]{
+        {sv("PC_MATERIAL"),1.0},
+        {sv("PC_COVERAGE"),double(pass.gate)},
+        {sv("PC_PREMULTIPLY"),double(material.premultiply && !pass.alpha_only)},
+        {sv("PC_FACTOR_ALPHA"),double(material.uses_alpha_factor() && !pass.alpha_only && !pass.dual_source)},
+        {sv("PC_SCENE_RGBA8"),double(replacement)},
+    };
+    auto fragment=AT1_HAL_FRAGMENT_STATE_INIT;
+    fragment.module=module;
+    fragment.entryPoint=sv(pass.dual_source ? "fs_pc_dual" : "fs_pc_material");
+    fragment.targetCount=1;fragment.targets=&color;
+    fragment.constantCount=std::size(constants);fragment.constants=constants;
+    auto index=AT1_HAL_VERTEX_ATTRIBUTE_INIT;
+    index.format=At1HalVertexFormat_Uint32;index.shaderLocation=0;
+    auto vertices=AT1_HAL_VERTEX_BUFFER_LAYOUT_INIT;
+    vertices.arrayStride=sizeof(std::uint32_t);vertices.attributeCount=1;vertices.attributes=&index;
+    auto desc=AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    desc.label=sv("native world material");desc.layout=g_gpu.world_pl;
+    desc.vertex.module=module;desc.vertex.entryPoint=sv("vs_world");
+    desc.vertex.bufferCount=1;desc.vertex.buffers=&vertices;
+    const At1HalConstantEntry world_path{sv("WORLD_PATH"),double(path)};
+    desc.vertex.constantCount=1;desc.vertex.constants=&world_path;
+    desc.primitive.topology=At1HalPrimitiveTopology_TriangleList;
+    desc.primitive.cullMode=At1HalCullMode_None;desc.primitive.frontFace=At1HalFrontFace_CCW;
+    desc.depthStencil=&depth;desc.fragment=&fragment;
+    const auto result=memlog::new_rpipe(g_gpu.ctx->device,&desc);
+    if(result)g_gpu.pc_pipelines.emplace(key,result);
+    return result;
 }
 
 At1HalBindGroupLayout make_layout(Context &c, std::initializer_list<At1HalBindGroupLayoutEntry> entries) {
@@ -1363,6 +1469,7 @@ struct WorldMesh {
     std::uint32_t metadata_words{};
     bool normal_prefix{};
     bool byte_fog=true;
+    unsigned alpha_min=255,alpha_max=0;
     bool cartesian_strip{};
     std::array<scene_source::Vector,2> bounds{};
     mutable std::shared_ptr<SceneBindings> uv_bindings;
@@ -1381,6 +1488,11 @@ struct WorldMaterial {
     std::shared_ptr<SceneBindings> bindings;
     std::shared_ptr<WorldFieldBinding> field_binding, sample_field_binding;
     std::shared_ptr<const WorldImage> replacement;
+    pc_material::AlphaRange pc_alpha;
+    pc_material::Material pc;
+    bool pc_ready{};
+    std::array<std::array<At1HalRenderPipeline,4>,5> pc_pipeline{};
+    std::array<bool,5> pc_pipeline_ready{};
 };
 // Material descriptors are immutable GPU resources. Instances still own
 // their decoded texture, palette revision and binding caches independently.
@@ -3862,6 +3974,7 @@ static bool init_scene(Context &ctx) {
     // this call; never leave its handle or address-table span in live state.
     LV.ctx.startup_canvas_module=nullptr;
     g_gpu.ctx = &LV.ctx;
+    g_gpu.pc_dual_source=at1HalDeviceHasFeature(ctx.device,At1HalFeatureName_DualSourceBlending);
     // Integer Z is a second native color attachment on every material draw.
     if (!build_layouts(ctx)) return false;
     if (!native_depth_sync.initialize(ctx.device)) return false;
@@ -5083,6 +5196,9 @@ std::shared_ptr<const live::WorldMesh> resident_mesh(const scene_source::WorldDr
     for(unsigned i=0;i<geometry.count;++i) {
         const auto fog=geometry.vertices[i].fog;
         mesh->byte_fog &= fog>=0.f && fog<=255.f;
+        const auto alpha=geometry.vertices[i].rgba>>24;
+        mesh->alpha_min=std::min(mesh->alpha_min,alpha);
+        mesh->alpha_max=std::max(mesh->alpha_max,alpha);
         local[i]=geometry.vertices[i].local;
         local[local_count+i]=geometry.vertices[i].normal;
         local[2*local_count+i]=geometry.vertices[i].extra;
@@ -7604,7 +7720,7 @@ struct WorldAttachments {
         z.view=depth_view; z.depthLoadOp=At1HalLoadOp_Load; z.depthStoreOp=At1HalStoreOp_Store;
         auto desc=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
         desc.label=sv("native resident world");
-        desc.colorAttachmentCount=colors.size(); desc.colorAttachments=colors.data();
+        desc.colorAttachmentCount=exact_view ? colors.size() : 1; desc.colorAttachments=colors.data();
         desc.depthStencilAttachment=depth_view ? &z : nullptr;
         return desc;
     }
@@ -8482,18 +8598,47 @@ bool world_pipelines_ready(const Look &look,WorldPath path) {
         (look.pabe_pass!=1 || cached(pabe_unblended(look)));
 }
 
+const pc_material::Material &world_pc_material(const WorldInstance &node,
+        const SceneWorldDraw &sample,const WorldDrawParameters &state) {
+    auto &material=*node.material;
+    const auto texture=material.replacement ? material.replacement->texture : node.texture;
+    const auto vertices=state.floor_info[0] ? pc_material::AlphaRange::constant(128) :
+        sample.object.program ? pc_material::AlphaRange::bytes() :
+        pc_material::AlphaRange{node.mesh->alpha_min,node.mesh->alpha_max,true};
+    const auto alpha=pc_material::shaded_alpha(material.setup.data(),
+        texture ? texture->alpha : pc_material::AlphaRange{},vertices,sample.object.tint>>24);
+    if(!material.pc_ready || material.pc_alpha!=alpha) {
+        material.pc_alpha=alpha;
+        material.pc=pc_material::compile(material.setup.data(),{alpha,g_gpu.pc_dual_source});
+        material.pc_ready=true;
+        material.pc_pipeline_ready.fill(false);
+    }
+    return material.pc;
+}
+
+bool world_pc_pipelines(const WorldInstance &node,const pc_material::Material &material,
+        WorldPath path,PipelineUse use,std::array<At1HalRenderPipeline,4> &out) {
+    const auto index=static_cast<unsigned>(path);
+    auto &owner=*node.material;
+    if(!owner.pc_pipeline_ready[index]) {
+        std::array<At1HalRenderPipeline,4> pipelines{};
+        for(unsigned i=0;i<material.pass_count;++i) {
+            pipelines[i]=pc_pipeline_for(material,material.passes[i],path,bool(owner.replacement),use);
+            if(!pipelines[i])return false;
+        }
+        owner.pc_pipeline[index]=pipelines;
+        owner.pc_pipeline_ready[index]=true;
+    }
+    out=owner.pc_pipeline[index];
+    return true;
+}
+
 bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,SceneBindings &transient_bindings,
         const WorldInstance &node,
         const SceneWorldDraw &sample,Gen &target,At1HalTexture color,At1HalTextureView color_view,
         At1HalTextureView depth_view,bool exact_attachment_compare,const WorldModelUniform *sampled_program=nullptr,
         const std::shared_ptr<const WorldUvResident> &sampled_uv={},ReplayWorldUploads *replay=nullptr,
         WorldPhaseCamera *phase_camera=nullptr,const WorldParameters *linear_pose=nullptr) {
-    // This integer material reads or writes the derived plane. Close any
-    // queued native attachment draws before publishing their D32 result.
-    if (target.depth_owner->integer_pending()) {
-        if (!world_pass.close()) return false;
-        target.depth_owner->ensure_integer(encoder,unsigned(target.w),unsigned(target.h),depth_view);
-    }
     std::optional<WorldDrawParameters> evaluated;
     // Source and held actions already own the pose for this target chart.
     const bool held=&sample==&node.source && (!replay ||
@@ -8531,7 +8676,21 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
                    (program.info[1] ? WorldPath::model : WorldPath::field);
     const auto use=replay ? replay->pipeline_use : PipelineUse::Draw;
     auto look=node.material->look;
-    if (look.native_compose && look.ztest && !look.storage_depth && exact_attachment_compare && !force_snapshot_z()) {
+    auto &depth=*target.depth_owner;
+    const auto &pc=world_pc_material(node,sample,state);
+    // Narrow raw-domain effects can reinterpret the old depth bits. Their
+    // explicit dependency is distinct from ordinary PC occlusion. A native
+    // material always writes the one D32 attachment used by authored effects.
+    const auto depth_mask=node.material->setup[23];
+    const bool native=pc.hardware() && depth_mask<=0xffffffu &&
+        (!look.ztest || depth.supports_native_compare(depth_mask));
+    if(native && !pc.pass_count)return true;
+    if(!native && depth.integer_pending() &&
+       (scene_copy_exact_depth(look) || look.zwrite || look.two_pass || look.storage_depth)) {
+        if(!world_pass.close())return false;
+        depth.ensure_integer(encoder,target.w,target.h,depth_view);
+    }
+    if (!native && look.native_compose && look.ztest && !look.storage_depth && exact_attachment_compare && !force_snapshot_z()) {
         auto attachment=look;
         attachment.hardware_z=true;
         // A certified attachment comparison and the immutable integer
@@ -8539,8 +8698,8 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         // passes when a speculative sample would need a cold specialization.
         if (use!=PipelineUse::Cached || world_pipelines_ready(attachment,path)) look=attachment;
     }
-    const bool destination=(look.native_compose && !node.material->setup[51]) || look.gs_source_over;
-    const bool exact=scene_copy_exact_depth(look) && !look.hardware_z;
+    const bool destination=!native && ((look.native_compose && !node.material->setup[51]) || look.gs_source_over);
+    const bool exact=!native && scene_copy_exact_depth(look) && !look.hardware_z;
     const auto &sc=node.scissor;
     std::optional<WorldUniform> packed_particle;
     const auto pose=[&]() -> const WorldUniform & {
@@ -8622,9 +8781,10 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         uv ? uv->value.slice.buffer : LV.dummy_buf,
         // A clipped floor takes the fan path before any model UV reads.
         floor_corners ? floor_corners->buffer : uv ? uv->value.slice.buffer : LV.dummy_buf};
-    const auto &z=*target.depth_owner;
-    const WorldAttachments attachments{color,z.integer,shadow ? shadow->texture : nullptr,z.snapshot,color_view,z.integer_view,
-        look.storage_depth ? nullptr : depth_view,shadow ? shadow->view : nullptr,z.snapshot_view};
+    const auto &z=depth;
+    const WorldAttachments attachments{color,native ? nullptr : z.integer,shadow ? shadow->texture : nullptr,z.snapshot,
+        color_view,native ? nullptr : z.integer_view,
+        native || !look.storage_depth ? depth_view : nullptr,shadow ? shadow->view : nullptr,z.snapshot_view};
     WorldPaint paint;
     paint.vertices=clipped ? world_floor_indices.get() : node.mesh->vertices.get();
     paint.material_offsets={static_cast<std::uint32_t>(uniform.offset),static_cast<std::uint32_t>(program_uniform.offset)};
@@ -8635,6 +8795,49 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     paint.copy_color=destination; paint.copy_depth=exact;
     paint.blend=look.blend && (look.src==kConst || look.src==kInvConst || look.dst==kConst || look.dst==kInvConst);
     paint.blend_constant=look.constant;
+    if(native) {
+        if(!world_pc_pipelines(node,pc,path,use,paint.pipelines))return false;
+        using Factor=pc_material::Factor;
+        paint.blend=pc.source==Factor::constant || pc.source==Factor::inverse_constant ||
+            pc.destination==Factor::constant || pc.destination==Factor::inverse_constant;
+        paint.blend_constant=double(pc.fixed)/128.0;
+        for(unsigned i=0;i<pc.pass_count;++i) {
+            if(pc.passes[i].color_mask)paint.writes|=scene_snapshot_batch::color;
+            if(pc.passes[i].depth_write)paint.writes|=scene_snapshot_batch::depth;
+        }
+        // Coverage passes are disjoint, but self-overlapping mesh triangles
+        // must retain their authored order. Ordinary opaque/translucent
+        // meshes issue one complete draw; a core/fringe pair stays per shape.
+        paint.count=pc.pass_count==1 ? draw_count : node.mesh->arity;
+        bool hit=false;
+        auto &recording_bindings=replay_dirty ? replay->materials : transient_bindings;
+        auto *bindings=&recording_bindings;
+        if(!replay_dirty && node.texture==node.material->texture) {
+            if(!node.material->bindings)node.material->bindings=std::make_shared<SceneBindings>();
+            bindings=node.material->bindings.get();
+        }
+        paint.material=bindings->get(key,[&]{return create_scene_material_group(key);},hit);
+        world_pass.binding_audit.serial_material.record(hit);
+        if(!paint.material)return false;
+        at1HalBindGroupAddRef(paint.material);
+        const std::unique_ptr<std::remove_pointer_t<At1HalBindGroup>,decltype(&at1HalBindGroupRelease)>
+            material_lease(paint.material,at1HalBindGroupRelease);
+        const auto instances=1u+unsigned(state.parameters[2]!=0.f);
+        const auto runs=instances*(draw_count/paint.count);
+        world_pass.hardware_z_runs+=runs;
+        if(world_pass.census)world_pass.census->add(node,runs,false);
+        for(paint.instance=0;paint.instance<instances;++paint.instance)
+            for(paint.first=0;paint.first<draw_count;paint.first+=paint.count)
+                if(!world_pass.record(encoder,attachments,paint))return false;
+        if(paint.writes&scene_snapshot_batch::depth)depth.mark_native_depth_write(depth_mask,true);
+        // Prepare the shared GPU-translation variant on the source turn.
+        // Optional interpolation only consumes cached pipelines.
+        if(use==PipelineUse::Draw && path==WorldPath::field) {
+            std::array<At1HalRenderPipeline,4> translation;
+            if(!world_pc_pipelines(node,pc,WorldPath::translation,PipelineUse::Draw,translation))return false;
+        }
+        return true;
+    }
     // A source rectangle has one depth/sample owner across both triangles.
     // General strips/fans retain original triangle order for composition.
     const auto step=(destination || exact || split_draws(look)) ? node.mesh->arity : draw_count;
@@ -8768,6 +8971,8 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     for (paint.instance=0;paint.instance<instances;++paint.instance)
     for (paint.first=0;paint.first<draw_count;paint.first+=paint.count)
         if (!world_pass.record(encoder,attachments,paint)) return false;
+    if(look.zwrite || look.two_pass || look.storage_depth)
+        depth.native_write(look.sloped_depth && !look.storage_depth,depth_mask);
     return true;
 }
 
@@ -9418,7 +9623,9 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
             const auto *setup=node.material->setup.data();
             const bool attachment_compare=replay_depth.z16_range && replay_depth.world_attachment_compare(setup[23]);
             const bool translation_ready=!match.linear_pose || world_pipeline_use!=PipelineUse::Cached ||
-                world_pipelines_ready(node.material->look,WorldPath::translation);
+                (node.material->pc_ready && node.material->pc.hardware() ?
+                    node.material->pc_pipeline_ready[static_cast<unsigned>(WorldPath::translation)] :
+                    world_pipelines_ready(node.material->look,WorldPath::translation));
             if (match.camera_pair<phase_cameras.size() && translation_ready) {
                 auto &phase=phase_cameras[match.camera_pair];
                 const auto &a=node.source.object,&b=match.right->source.object;
@@ -9444,7 +9651,6 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
                                 output.color(),actual.color,actual.depth,attachment_compare,nullptr,{},&uploads,
                                 &phase,match.linear_pose ? &match.linear_pose : nullptr))
                             return false;
-                        after_draw_depth(node.material->look,setup);
                         ++phase_camera_worlds;
                         gpu_pose_worlds+=bool(match.linear_pose);
                         continue;
@@ -9455,7 +9661,6 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
                 if (!record_world_instance(encoder,world_pass,*geometry->bindings,node,node.source,target,
                         output.color(),actual.color,actual.depth,attachment_compare,nullptr,{},&uploads))
                     return false;
-                after_draw_depth(node.material->look,setup);
                 continue;
             }
             auto pose=node.source;
@@ -9512,7 +9717,6 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
             if (!record_world_instance(encoder,world_pass,*geometry->bindings,node,pose,target,
                     output.color(),actual.color,actual.depth,attachment_compare,program ? &*program : nullptr,sampled_uv,&uploads))
                 return false;
-            after_draw_depth(node.material->look,setup);
             continue;
         }
         const auto &draw=std::get<Draw>(action);
@@ -10316,8 +10520,6 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             const bool attachment_compare=z.world_attachment_compare(mask);
             if (!record_world_instance(enc,world_pass,bindings,node,node.source,g,g.color,g.color_view,g.depth_view,attachment_compare))
                 throw std::runtime_error("Resident world draw failed");
-            if (material.look.zwrite || material.look.two_pass || material.look.storage_depth)
-                z.native_write(material.look.sloped_depth && !material.look.storage_depth,mask);
             if (LV.motion_capture && motion_write(op,op.surface_layout.depth)) {
                 motion_mark_written(op);
                 if (g.motion && g.motion->native) {

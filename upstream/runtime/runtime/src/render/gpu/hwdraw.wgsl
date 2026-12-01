@@ -90,6 +90,12 @@ override DEPTH_ONLY: bool = false;  // the second draw of a shape whose depth wr
 override STORAGE_DEPTH: bool = false; // ordered read-only depth for authoritative sprite lists
 override FUSED_AFAIL: bool = false; // one native MRT draw, with previous planes at this primitive's frontier
 override HARDWARE_Z: bool = false; // use the ordered attachment compare instead of sampling a previous R32Uint snapshot
+// PC materials consume an authored source image and a coverage policy. Their
+// fragment program never reads the destination color or a second Z plane.
+override PC_MATERIAL: bool = false;
+override PC_COVERAGE: u32 = 0u; // all, accepted coverage, rejected coverage
+override PC_PREMULTIPLY: bool = false;
+override PC_FACTOR_ALPHA: bool = false;
 
 const STRIDE: u32 = 60u;
 const F_TME: u32 = 2u;
@@ -1250,7 +1256,7 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
         }
         var t: vec4<f32>;
         // Preserve the material's discrete coverage decision at threshold.
-        let exact_texel_filter=source_texture_has_alpha_test(b);
+        let exact_texel_filter=!PC_MATERIAL && source_texture_has_alpha_test(b);
         let mip=native_mip_pick(b,select(in.st.z,1.0,(flags&F_FST)!=0u),linear);
         if (!PC_SCENE_RGBA8 && setups[b+52u]!=0u && (mip.level!=0u || mip.fraction!=0.0 || (source&4096u)==0u)) {
             let uv=vec2f(u,vv);
@@ -1658,6 +1664,53 @@ struct DepthOut {
 struct ColorDepthOut {
     @location(0) c: vec4f,
     @builtin(frag_depth) z: f32,
+}
+
+fn pc_coverage(alpha: u32, b: u32) -> bool {
+    if ((setups[b]&F_ATE)==0u) { return true; }
+    let reference=setups[b+8u]&255u;
+    switch (setups[b+7u]&7u) {
+        case 0u: { return false; }
+        case 1u: { return true; }
+        case 2u: { return alpha<reference; }
+        case 3u: { return alpha<=reference; }
+        case 4u: { return alpha==reference; }
+        case 5u: { return alpha>=reference; }
+        case 6u: { return alpha>reference; }
+        default: { return alpha!=reference; }
+    }
+}
+
+struct PcSource {
+    color: vec4f,
+    weight: f32,
+}
+fn pc_material_source(in: VOut) -> PcSource {
+    let b=(in.si&~VERTEX_SETUP_FLAGS)*STRIDE;
+    let dsx=dpdxFine(in.st);
+    let dsy=dpdyFine(in.st);
+    if (in.line_info.x<0.0) { discard; }
+    let source=shade_source(in,b,dsx,dsy);
+    let accepted=pc_coverage(u32(source.a),b);
+    if ((PC_COVERAGE==1u && !accepted) || (PC_COVERAGE==2u && accepted)) { discard; }
+    let alpha=u32(source.a)&255u;
+    let factor=(setups[b+7u]>>16u)&3u;
+    var weight=1.0; // the RGB24 destination has opaque coverage
+    if (factor==0u) { weight=f32(source.a)/128.0; }
+    if (factor==2u) { weight=f32(setups[b+9u]&255u)/128.0; }
+    var rgb=vec3f(source.rgb)/255.0;
+    if (PC_PREMULTIPLY) { rgb*=weight; }
+    let stored=alpha|select(0u,128u,(setups[b]&F_FBA)!=0u);
+    return PcSource(vec4f(rgb,f32(stored)/255.0),weight);
+}
+
+@fragment
+fn fs_pc_material(raw: VOut) -> ColorDepthOut {
+    let in=discrete_fragment(raw);
+    let source=pc_material_source(in);
+    var rgba=source.color;
+    if (PC_FACTOR_ALPHA) { rgba.a=source.weight; }
+    return ColorDepthOut(rgba,sample_depth(source_depth(in)));
 }
 
 @fragment
