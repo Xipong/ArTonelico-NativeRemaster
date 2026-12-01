@@ -254,7 +254,10 @@ inline void begin_floor_draw(const Cpu &c,unsigned record,unsigned context) {
     }
     st32(sp+304,count);
     for (unsigned i=0;i<count;++i) {
-        auto plane=directions[i];plane[3]=float(-dot(plane,points[i]));
+        // The source 0x1589e0 accepts dot(normal, origin - point) >= 0.
+        // Store the inward equation for the renderer's signed-distance test.
+        const auto &n=directions[i];
+        const scene_source::Vector plane{-n[0],-n[1],-n[2],float(dot(n,points[i]))};
         for (unsigned j=0;j<4;++j) st32(sp+320+i*16+j*4,std::bit_cast<std::uint32_t>(plane[j]));
     }
 }

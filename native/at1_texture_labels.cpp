@@ -779,7 +779,7 @@ bool draw_map_caption(Cpu &c,const Binding &b,const map_label::Widget &w,
                 next|=std::min(255u,((pixel>>shift)&255)*((tint>>shift)&255)/128)<<shift;
             pixel=next;
         }
-        out.source_paint=ui::SourcePaint{left*16,top*16,right*16,bottom*16,draw.vertices[0].z,opacity};
+        out.source_paint=ui::SourcePaint{left*16,top*16,right*16,bottom*16,draw.vertices[0].z,opacity,true};
         require(ui::valid(out),"invalid native map caption canvas");
         draw.canvas=std::move(out);
     }
@@ -1258,7 +1258,7 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
     }
     const auto &a=draw.vertices[0],&z=draw.vertices[1];
     canvas.source_paint=ui::SourcePaint{int(a.x)-1728*16,int(a.y)-1824*16,
-        int(z.x)-1728*16,int(z.y)-1824*16,a.z,a.rgba>>24};
+        int(z.x)-1728*16,int(z.y)-1824*16,a.z,a.rgba>>24,true};
     if (!ui::valid(canvas)) return false;
     ++stats.matched;
     // The prepared image remains in this source draw's ordered native slot.

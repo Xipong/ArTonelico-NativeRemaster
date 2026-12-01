@@ -227,6 +227,7 @@ void surface_case(unsigned width,unsigned bank){
  check(events=="TMDTM" && turns.size()==2 && materials.size()==2 && draws.size()==1,"native capture changed publication order");
  const auto lease=at1_capture_source::detail::existing(owner);const auto &turn=turns[0];
  check(turn.resources==lease && turn.context_mask==1 && turn.viewport==at1::display_resources::Viewport{0,0,width,256},"capture target extent or owner changed");
+ check(turn.initializing,"the capture owner's first clear cannot initialize its attachments");
  check(turn.clear.enabled && turn.clear.rgba==load<unsigned>(expected.data()+192) && turn.clear.depth==load<unsigned>(expected.data()+212),"capture clear differs from source");
  check(turns[1].restore_display && !turns[1].clear.enabled && turns[1].context_mask==1,"capture did not restore display exactly once");
  compare_material(materials[0],expected.data()+16);compare_material(materials[1],expected.data()+384);

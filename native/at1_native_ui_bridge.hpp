@@ -46,12 +46,17 @@ inline bool admit(const State &state, const at1::native_ui::Canvas &canvas, Targ
     const auto x = at1::native_ui::target_x(canvas);
     const auto width = at1::native_ui::target_width(canvas);
     if (!c.native_color || !c.native_width || !c.native_height) return refuse("missing-native-surface");
-    if (x + width > c.native_width || canvas.y + canvas.height > c.native_height)
+    // Source sprites can cross the viewport when the battle list moves.
+    // Keep the full ink geometry and clip its writes in the target scissor.
+    const bool clip=canvas.source_paint && canvas.source_paint->clip_to_surface;
+    if (!clip && (x + width > c.native_width || canvas.y + canvas.height > c.native_height))
         return refuse("surface-bounds");
     Target next{c.native_color,c.native_depth,c.native_width,c.native_height,
         std::uint32_t(c.scissor) & 2047, std::uint32_t(c.scissor >> 32) & 2047,
         std::uint32_t(c.scissor >> 16) & 2047, std::uint32_t(c.scissor >> 48) & 2047, psm};
     if (next.left > next.right || next.top > next.bottom) return refuse("empty-scissor");
+    next.right=std::min(next.right,c.native_width-1);
+    next.bottom=std::min(next.bottom,c.native_height-1);
     for (auto pixel : canvas.rgba) if ((pixel >> 24) > 128) return refuse("opacity-domain");
     out = next; return true;
 }

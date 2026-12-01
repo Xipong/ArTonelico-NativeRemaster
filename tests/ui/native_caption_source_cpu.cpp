@@ -207,7 +207,8 @@ int main(int argc,char **argv)try {
         caption_aot::native(c);check(draws.size()==1 && draws[0].canvas);
         const auto &canvas=*draws[0].canvas;
         check(canvas.x==53 && canvas.y==19 && canvas.width==154 && canvas.height==32);
-        check(canvas.source_paint && canvas.source_paint->x0==88*16 && canvas.source_paint->x1==172*16);
+        check(canvas.source_paint && canvas.source_paint->clip_to_surface &&
+              canvas.source_paint->x0==88*16 && canvas.source_paint->x1==172*16);
         check(at1_ui_screen::xyz(draws[0].vertices[0])==words[6] && at1_ui_screen::xyz(draws[0].vertices[1])==words[8]);
         check(c.budget==original.budget && (c.budget<0)==tight);
         check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}));

@@ -46,6 +46,7 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <exception>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -3442,7 +3443,7 @@ int run_window(const std::function<int()> &emulate) {
         ps2::wake_render_thread();
     });
     const std::function<void(const std::uint32_t *, std::uint32_t, std::uint32_t)> no_readback;
-    for (;;) {
+    for (;;) try {
         const auto observed_wake=ps2::render_wake_ticket();
         if (done.load()) break;
         const auto prior_marker = trace_window ? ps2::picture_frame() : 0;
@@ -3557,6 +3558,10 @@ int run_window(const std::function<int()> &emulate) {
             g_waits.working.store(g_waits.working.load() + std::chrono::duration<double, std::milli>(t1 - t0).count());
             if (idle) g_waits.idle.store(g_waits.idle.load() + WaitLog::ms(t1));
         }
+    } catch (...) {
+        // The EE can be blocked on a render acknowledgement. Report the
+        // active exception before unwinding would join that waiting thread.
+        std::terminate();
     }
     emulation.join();
     if (drain_diagnostic_sources) {

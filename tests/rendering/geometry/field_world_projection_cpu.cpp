@@ -175,6 +175,27 @@ int main(int argc,char **argv){
         assert(first.geometry->vertices[vertex].uv[0]==tex[vertex][0]);
         assert(first.geometry->vertices[vertex].uv[1]==tex[vertex][1]);
     }
+    // The source clipper admits dot(normal, origin - point) >= 0.
+    // Send an oblique plane through the draw owner, then test the render
+    // equation against points on both sides and on the plane itself.
+    constexpr unsigned clip_frame=frame+1024,origins=clip_frame+1008,normals=clip_frame+1024;
+    const scene_source::Vector clip_origin{2.f,3.f,5.f,1.f},clip_normal{-2.f,1.f,-1.f,1.f};
+    std::memcpy(PS2_RAM+origins,clip_origin.data(),16);
+    std::memcpy(PS2_RAM+normals,clip_normal.data(),16);
+    auto clipped_floor=floor;
+    set32(clipped_floor.r[29],clip_frame);set32(clipped_floor.r[30],normals);
+    st32(clip_frame+832,origins);st32(clip_frame+836,1);
+    at1_scene_lists::detail::begin_floor_draw(clipped_floor,record,address);
+    const auto clipped=at1_scene_lists::detail::floor_draw(clipped_floor,record);
+    assert(clipped.floor_plane_count==1);
+    const auto &plane=clipped.floor_planes[0];
+    const auto distance=[&](const scene_source::Vector &p) {
+        return plane[0]*p[0]+plane[1]*p[1]+plane[2]*p[2]+plane[3];
+    };
+    assert(distance({4.f,4.f,7.f,1.f})==5.f);
+    assert(distance(clip_origin)==0.f);
+    assert(distance({0.f,2.f,3.f,1.f})==-5.f);
+
     const auto saved_model=first.model;
     field_camera::floor_pose={};
     st32(record,64); // changed tint never dirties the vertex resource

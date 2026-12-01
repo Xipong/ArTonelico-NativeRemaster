@@ -77,7 +77,9 @@ inline scene_source::WorldMaterial target_material(display::SurfaceSpec shape,bo
 }
 inline void begin(Cpu &c,unsigned at) {
     const auto lease=existing(at);const auto &shape=lease->spec;
-    turn({lease,1,{0,0,shape.width,shape.height},{true,0,0},false,false});
+    // Allocation only assigns the identity. This full authored clear may
+    // materialize its attachments; an existing depth plane is preserved.
+    turn({lease,1,{0,0,shape.width,shape.height},{true,0,0},true,false});
     material(c,target_material(shape,true));
 }
 inline void restore(Cpu &c,unsigned at) {

@@ -265,7 +265,7 @@ bool draw(ps2::Cpu &cpu,unsigned widget,unsigned index,unsigned sprite,unsigned 
     canvas.x=int(x/16)-1728;
     canvas.y=int(y/16)-1824;
     canvas.source_paint=native_ui::SourcePaint{canvas.x*16,canvas.y*16,(canvas.x+int(canvas.width))*16,
-                                              (canvas.y+int(canvas.height))*16,a.z,a.rgba>>24};
+                                              (canvas.y+int(canvas.height))*16,a.z,a.rgba>>24,true};
     for (auto &pixel:canvas.rgba) {
         auto tinted=((pixel>>24)*(a.rgba>>24)/128)<<24;
         for (unsigned channel=0;channel<24;channel+=8)
