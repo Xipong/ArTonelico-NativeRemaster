@@ -1,6 +1,7 @@
 """Documentation routing works without a build, retail data or network access."""
 from pathlib import Path
 import importlib.util
+import subprocess
 import tempfile
 import unittest
 
@@ -50,6 +51,33 @@ class DocumentationLinks(unittest.TestCase):
     def test_headings_ignore_code_fences_and_keep_explicit_anchors(self):
         text = '# Alpha\n# Alpha\n## Alpha-1\n<a id="explicit"></a>\n```text\n# Hidden\n```\n'
         self.assertEqual(docs.heading_anchors(text), {'alpha', 'alpha-1', 'alpha-1-1', 'explicit'})
+
+    def test_maintained_runtime_docs_are_checked_but_vendored_docs_are_not(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime = root / 'upstream/runtime'
+            runtime.mkdir(parents=True)
+            (runtime / 'AGENTS.md').write_text('[Missing owner](gone.cpp)\n')
+            vendor = runtime / 'third_party/library'
+            vendor.mkdir(parents=True)
+            (vendor / 'README.md').write_text('[Upstream guide](not-shipped.md)\n')
+            errors, links, _ = docs.check(root)
+            self.assertEqual(links, 1)
+            self.assertEqual(errors, ['upstream/runtime/AGENTS.md:1: missing link: gone.cpp'])
+
+    def test_new_docs_are_checked_and_ignored_local_files_cannot_mask_removed_links(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(['git', 'init', '-q', str(root)], check=True)
+            (root / '.gitignore').write_text('retired.md\n')
+            (root / 'README.md').write_text('[Removed guide](retired.md)\n')
+            (root / 'retired.md').write_text('# Left over in this workspace\n')
+            subprocess.run(['git', '-C', str(root), 'add', '.gitignore', 'README.md'], check=True)
+            (root / 'AGENTS.md').write_text('[New invalid link](missing.md)\n')
+            errors, links, _ = docs.check(root)
+            self.assertEqual(links, 2)
+            self.assertEqual(errors, ['AGENTS.md:1: missing link: missing.md',
+                                      'README.md:1: link is not a source file: retired.md'])
 
 
 if __name__ == '__main__':
