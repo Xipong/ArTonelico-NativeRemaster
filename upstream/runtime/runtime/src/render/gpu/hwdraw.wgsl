@@ -47,13 +47,15 @@ struct WorldView {
     floor_info: vec4u,
     translation_end: vec4f,
 }
-@group(0) @binding(2) var<uniform> world_view: WorldView;
+@group(0) @binding(2) var<uniform> world_view_uniform: WorldView;
+var<private> world_view: WorldView;
 struct WorldCamera {
     view: mat4x4f,
     projection: mat4x4f,
     phase: vec4f,
 }
-@group(1) @binding(2) var<uniform> world_camera: WorldCamera;
+@group(1) @binding(2) var<uniform> world_camera_uniform: WorldCamera;
+var<private> world_camera: WorldCamera;
 struct ModelParameters {
     info: vec4u,
     camera: mat4x4f,
@@ -382,6 +384,7 @@ fn world_model_vertex(index: u32) -> ModelResult {
 
 @compute @workgroup_size(1)
 fn resolve_world_uv() {
+    world_view=world_view_uniform;
     let value=world_model_vertex(world_uv_operation.x);
     var result=vec2u(0u);
     switch(world_uv_operation.y) {
@@ -651,7 +654,150 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32) -> VOut {
 
 @vertex
 fn vs_world(v: WorldIndex,@builtin(instance_index) instance: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
+    world_view=world_view_uniform;
+    world_camera=world_camera_uniform;
     return world_vertex_output(v,instance,vertex_index);
+}
+
+// The input is an ordered candidate roster, not executable draw arguments.
+// One GPU invocation owns one homogeneous state bucket and writes its
+// visible list in authored order. firstInstance is the immutable roster ID.
+const WORLD_INDIRECT_LIMIT: u32 = 128u;
+struct WorldIndirectCandidate {
+    low: vec4f,
+    high: vec4f,
+    scissor: vec4u,
+    geometry: vec4u, // vertex count, first vertex, authored instance, cull proof
+    offsets: vec4u, // pose/camera word offsets, WorldPath, reserved
+}
+struct WorldIndirectBlock {
+    header: vec4u,
+    buckets: array<vec4u,128>,
+    candidates: array<WorldIndirectCandidate,128>,
+}
+@group(1) @binding(3) var<storage,read> indirect_input: WorldIndirectBlock;
+@group(1) @binding(4) var<storage,read> indirect_poses: array<u32>;
+@group(1) @binding(5) var<storage,read> indirect_cameras: array<u32>;
+@group(0) @binding(12) var<storage,read_write> indirect_commands: array<vec4u>;
+
+fn indirect_pose4(i: u32) -> vec4f {
+    return bitcast<vec4f>(vec4u(indirect_poses[i],indirect_poses[i+1u],indirect_poses[i+2u],indirect_poses[i+3u]));
+}
+fn indirect_pose_matrix(i: u32) -> mat4x4f {
+    return mat4x4f(indirect_pose4(i),indirect_pose4(i+4u),indirect_pose4(i+8u),indirect_pose4(i+12u));
+}
+fn indirect_camera4(i: u32) -> vec4f {
+    return bitcast<vec4f>(vec4u(indirect_cameras[i],indirect_cameras[i+1u],indirect_cameras[i+2u],indirect_cameras[i+3u]));
+}
+fn indirect_camera_matrix(i: u32) -> mat4x4f {
+    return mat4x4f(indirect_camera4(i),indirect_camera4(i+4u),indirect_camera4(i+8u),indirect_camera4(i+12u));
+}
+fn indirect_load_pose(candidate: WorldIndirectCandidate) {
+    let i=candidate.offsets.x;
+    world_view=WorldView(indirect_pose4(i),indirect_pose_matrix(i+4u),indirect_pose_matrix(i+20u),
+        indirect_pose4(i+36u),indirect_pose4(i+40u),indirect_pose4(i+44u),
+        indirect_pose4(i+48u).xyz,indirect_poses[i+51u],
+        bitcast<vec4u>(indirect_pose4(i+52u)),indirect_pose4(i+56u));
+    let j=candidate.offsets.y;
+    world_camera=WorldCamera(indirect_camera_matrix(j),indirect_camera_matrix(j+16u),indirect_camera4(j+32u));
+}
+
+@vertex
+fn vs_world_indirect(v: WorldIndex,@builtin(instance_index) instance: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
+    let candidate=indirect_input.candidates[instance];
+    indirect_load_pose(candidate);
+    return world_vertex_output(v,candidate.geometry.z,vertex_index);
+}
+
+fn indirect_abs_matrix(m: mat4x4f) -> mat4x4f {
+    return mat4x4f(abs(m[0]),abs(m[1]),abs(m[2]),abs(m[3]));
+}
+
+// Bound the projected box with the same authored transform and sampled
+// translation as the vertex entry. Near-plane intersections, unknown
+// projective charts and numerical uncertainty are always kept.
+fn indirect_visible(candidate: WorldIndirectCandidate) -> bool {
+    if (candidate.geometry.w==0u) {return true;}
+    indirect_load_pose(candidate);
+    let box_lo=candidate.low.xyz;
+    let box_hi=candidate.high.xyz;
+    if (!all(box_lo<=box_hi) || !all(abs(box_lo)<vec3f(1e20)) || !all(abs(box_hi)<vec3f(1e20))) {return true;}
+    var model=world_view.model;
+    var magnitude_model=indirect_abs_matrix(model);
+    var basis=world_view.billboard;
+    var magnitude_basis=indirect_abs_matrix(basis);
+    let billboard=(u32(world_view.xy_kind.z)&1u)==0u;
+    if (candidate.offsets.z==4u) {
+        if (billboard) {
+            magnitude_basis[3]+=abs(world_view.translation_end);
+            basis[3]=world_translation(basis[3]);
+        } else {
+            magnitude_model[3]+=abs(world_view.translation_end);
+            model[3]=world_translation(model[3]);
+        }
+    }
+    let magnitude_view=indirect_abs_matrix(world_camera.view);
+    let magnitude_projection=indirect_abs_matrix(world_camera.projection);
+    var chart=model_compose(world_camera.projection,world_camera.view);
+    var magnitude_chart=model_compose(magnitude_projection,magnitude_view);
+    let separate=billboard || world_view.floor_info.y!=0u;
+    if (billboard) {
+        basis[3]=model_product(world_camera.view,basis[3]);
+        magnitude_basis[3]=model_product(magnitude_view,magnitude_basis[3]);
+        chart=model_compose(world_camera.projection,basis);
+        magnitude_chart=model_compose(magnitude_projection,magnitude_basis);
+    } else if (!separate) {
+        chart=model_compose(world_camera.projection,model_compose(world_camera.view,model));
+        magnitude_chart=model_compose(magnitude_projection,model_compose(magnitude_view,magnitude_model));
+    }
+    let logical=world_view.rect.xy;
+    let physical=vec2f(world_view.parameters.y,world_view.rect.z);
+    if (!all(logical>vec2f(0.0)) || !all(physical>vec2f(0.0)) || !(world_view.rect.w>0.0)) {return true;}
+    let scissor=vec4f(candidate.scissor);
+    let start=scissor.xy*logical/physical;
+    let end=(scissor.xy+scissor.zw)*logical/physical;
+    var outside=vec4<bool>(true);
+    for (var corner=0u;corner<8u;corner++) {
+        let local=vec4f(select(box_lo,box_hi,(vec3u(corner)&vec3u(1u,2u,4u))!=vec3u(0u)),1.0);
+        var clip=model_product(chart,local);
+        var magnitude=model_product(magnitude_chart,abs(local));
+        if (separate) {
+            clip=model_product(chart,model_product(model,local));
+            magnitude=model_product(magnitude_chart,model_product(magnitude_model,abs(local)));
+        }
+        // The large error envelope includes matrix composition, translation,
+        // truncation and the native raster chart. Do not divide at the pole.
+        let error=magnitude*0.000244140625+vec4f(0.000001);
+        if (!all(abs(clip)<vec4f(1e20)) || !all(error<vec4f(1e20)) || !(clip.w>2.0*error.w)) {return true;}
+        let projected=clip.xy/clip.w;
+        let uncertainty=(error.xy+abs(projected)*error.w)/(clip.w-error.w);
+        let point=world_aperture((trunc(projected*16.0)-world_view.xy_kind.xy)/16.0);
+        let padding=uncertainty*vec2f(world_view.rect.w,1.0)+vec2f(2.0);
+        if (!all(abs(point)<vec2f(1e20)) || !all(padding<vec2f(1e20))) {return true;}
+        outside=vec4<bool>(outside.x && point.x+padding.x<start.x,outside.y && point.y+padding.y<start.y,
+            outside.z && point.x-padding.x>end.x,outside.w && point.y-padding.y>end.y);
+    }
+    return !any(outside);
+}
+
+@compute @workgroup_size(64)
+fn generate_world_indirect(@builtin(global_invocation_id) id: vec3u) {
+    let bucket=id.x;
+    if (bucket>=indirect_input.header.x) {return;}
+    let range=indirect_input.buckets[bucket];
+    var written=0u;
+    for (var n=0u;n<range.y;n++) {
+        let index=range.x+n;
+        let candidate=indirect_input.candidates[index];
+        if (indirect_visible(candidate)) {
+            indirect_commands[range.x+written]=vec4u(candidate.geometry.x,1u,candidate.geometry.y,index);
+            written++;
+        }
+    }
+    // Zero unused records for devices with indirect firstInstance but no
+    // indirect-count support. Both execution modes use this GPU roster.
+    for (var n=written;n<range.y;n++) {indirect_commands[range.x+n]=vec4u(0u);}
+    indirect_commands[WORLD_INDIRECT_LIMIT+bucket]=vec4u(written,0u,0u,0u);
 }
 
 @vertex

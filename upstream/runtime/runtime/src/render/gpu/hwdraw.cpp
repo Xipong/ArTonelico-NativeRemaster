@@ -619,6 +619,12 @@ struct Gpu {
     At1HalBindGroupLayout world_layout = nullptr;
     At1HalBindGroupLayout world_camera_layout = nullptr;
     At1HalPipelineLayout world_pl = nullptr;
+    At1HalBindGroupLayout world_indirect_input{},world_indirect_output{};
+    At1HalPipelineLayout world_indirect_pl{},world_indirect_compute_pl{};
+    At1HalComputePipeline world_indirect_compute{};
+    At1HalBuffer world_indirect_commands{};
+    At1HalBindGroup world_indirect_output_group{};
+    bool world_indirect{},world_indirect_count{};
     At1HalBindGroupLayout world_uv_inputs{},world_uv_outputs{};
     At1HalPipelineLayout world_uv_pl{};
     At1HalComputePipeline world_uv_pipeline{};
@@ -938,8 +944,8 @@ struct PcDualOutput {
 }
 
 At1HalRenderPipeline pc_pipeline_for(const pc_material::Material &material,
-        const pc_material::CoveragePass &pass,WorldPath path,bool replacement,PipelineUse use) {
-    const auto key=pc_pipeline_key(material,pass,path,replacement);
+        const pc_material::CoveragePass &pass,WorldPath path,bool replacement,PipelineUse use,bool indirect=false) {
+    const auto key=pc_pipeline_key(material,pass,path,replacement)|(std::uint64_t(indirect)<<26);
     if(const auto found=g_gpu.pc_pipelines.find(key);found!=g_gpu.pc_pipelines.end())return found->second;
     if(use==PipelineUse::Cached)return nullptr;
     const auto frame=tail_trace::source_frame;
@@ -981,8 +987,9 @@ At1HalRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     auto vertices=AT1_HAL_VERTEX_BUFFER_LAYOUT_INIT;
     vertices.arrayStride=sizeof(std::uint32_t);vertices.attributeCount=1;vertices.attributes=&index;
     auto desc=AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
-    desc.label=sv("native world material");desc.layout=g_gpu.world_pl;
-    desc.vertex.module=module;desc.vertex.entryPoint=sv("vs_world");
+    desc.label=sv(indirect ? "native indirect world material" : "native world material");
+    desc.layout=indirect ? g_gpu.world_indirect_pl : g_gpu.world_pl;
+    desc.vertex.module=module;desc.vertex.entryPoint=sv(indirect ? "vs_world_indirect" : "vs_world");
     desc.vertex.bufferCount=1;desc.vertex.buffers=&vertices;
     const At1HalConstantEntry world_path{sv("WORLD_PATH"),double(path)};
     desc.vertex.constantCount=1;desc.vertex.constants=&world_path;
@@ -1219,6 +1226,22 @@ bool build_layouts(Context &c) {
     auto camera=model;camera.binding=2;
     G.world_camera_layout=make_layout(c,{camera});
     G.world_pl=pipeline_layout({G.world_layout,G.world_camera_layout});
+    if (G.world_indirect) {
+        auto candidates=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+        candidates.binding=3; candidates.visibility=At1HalShaderStage_Vertex|At1HalShaderStage_Compute;
+        candidates.buffer.type=At1HalBufferBindingType_ReadOnlyStorage;
+        candidates.buffer.hasDynamicOffset=true;
+        auto poses=candidates;poses.binding=4;poses.buffer.hasDynamicOffset=false;
+        auto cameras=poses;cameras.binding=5;
+        G.world_indirect_input=make_layout(c,{candidates,poses,cameras});
+        auto commands=poses;commands.binding=12;commands.visibility=At1HalShaderStage_Compute;
+        commands.buffer.type=At1HalBufferBindingType_Storage;
+        G.world_indirect_output=make_layout(c,{commands});
+        G.world_indirect_pl=pipeline_layout({G.world_layout,G.world_indirect_input});
+        G.world_indirect_compute_pl=pipeline_layout({G.world_indirect_output,G.world_indirect_input});
+        if (!G.world_indirect_input || !G.world_indirect_output || !G.world_indirect_pl || !G.world_indirect_compute_pl)
+            return false;
+    }
     auto local=rl[1],pose=rl[2];
     local.visibility=pose.visibility=model.visibility=uv_left.visibility=uv_right.visibility=At1HalShaderStage_Compute;
     G.world_uv_inputs=make_layout(c,{local,pose,model,uv_left,uv_right});
@@ -1419,7 +1442,7 @@ struct WorldUniform {
     bool operator==(const WorldUniform &other) const {return !std::memcmp(this,&other,sizeof(*this));}
 };
 static_assert(sizeof(WorldUniform)==kWorldUniformBytes);
-NativeParameterArena<sizeof(WorldUniform)/sizeof(std::uint32_t),At1HalBufferUsage_Uniform,true>
+NativeParameterArena<sizeof(WorldUniform)/sizeof(std::uint32_t),At1HalBufferUsage_Uniform|At1HalBufferUsage_Storage,true>
     world_parameters{"world pose parameters"};
 struct WorldCameraUniform {
     scene_source::Matrix view{},projection{};
@@ -1435,7 +1458,7 @@ struct WorldDrawParameters : WorldUniform {
             !std::memcmp(floor_planes.data(),other.floor_planes.data(),floor_info[0]*sizeof(floor_planes[0]));
     }
 };
-NativeParameterArena<sizeof(WorldCameraUniform)/sizeof(std::uint32_t),At1HalBufferUsage_Uniform,true>
+NativeParameterArena<sizeof(WorldCameraUniform)/sizeof(std::uint32_t),At1HalBufferUsage_Uniform|At1HalBufferUsage_Storage,true>
     world_cameras{"world camera parameters"};
 struct WorldCameraLease {
     WorldCameraUniform state;
@@ -3876,6 +3899,8 @@ static bool init_scene(Context &ctx) {
     LV.ctx.startup_canvas_module=nullptr;
     g_gpu.ctx = &LV.ctx;
     g_gpu.pc_dual_source=at1HalDeviceHasFeature(ctx.device,At1HalFeatureName_DualSourceBlending);
+    g_gpu.world_indirect=at1HalDeviceHasFeature(ctx.device,At1HalFeatureName_IndirectFirstInstance);
+    g_gpu.world_indirect_count=at1HalDeviceHasFeature(ctx.device,At1HalFeatureName_MultiDrawIndirectCount);
     // Integer materials retain their own attachment layout; native materials use D32.
     if (!build_layouts(ctx)) return false;
     if (!native_depth_sync.initialize(ctx.device)) return false;
@@ -7485,7 +7510,7 @@ public:
         started_=true;
         auto limits=AT1_HAL_LIMITS_INIT;
         if (!slots || at1HalDeviceGetLimits(device_,&limits)!=At1HalStatus_Success) return false;
-        const auto alignment=usage_==At1HalBufferUsage_Uniform ?
+        const auto alignment=(usage_&At1HalBufferUsage_Uniform) ?
             limits.minUniformBufferOffsetAlignment : limits.minStorageBufferOffsetAlignment;
         if (!alignment || alignment==AT1_HAL_LIMIT_U32_UNDEFINED) return false;
         alignment_=std::max(4u,alignment);
@@ -7547,7 +7572,7 @@ struct ReplayWorldUploads {
 
     ReplayWorldUploads(At1HalDevice device,At1HalEncoder encoder,const OrderedSceneFrame::Geometry &plan,
                        PipelineUse use)
-        : poses(device,encoder,At1HalBufferUsage_Uniform,2ull<<20,"replay world uniform"),
+        : poses(device,encoder,At1HalBufferUsage_Uniform|At1HalBufferUsage_Storage,2ull<<20,"replay world uniform"),
           geometry(plan),pipeline_use(use) {}
 
     bool start_poses() {

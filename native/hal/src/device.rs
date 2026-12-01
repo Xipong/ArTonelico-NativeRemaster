@@ -319,6 +319,10 @@ pub unsafe extern "C" fn at1HalOpenDevice(
             _ => err = Some(format!("unsupported required feature {f}")),
         }
     }
+    // Native scene command generation uses these capabilities on hardware
+    // that exposes them. The public C ABI still validates explicit requests.
+    required |= adapter.features & (wgt::Features::INDIRECT_FIRST_INSTANCE |
+        wgt::Features::MULTI_DRAW_INDIRECT_COUNT);
     let timing = queue_timing::requested();
     if timing {
         if adapter.features.contains(queue_timing::FEATURES) {
