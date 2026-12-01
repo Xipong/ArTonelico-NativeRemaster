@@ -279,8 +279,30 @@ void source_alpha_bounds() {
             "RGB-only texture incorrectly bounded vertex opacity");
     std::puts("PASS immutable source opacity and instance tint bounds");
 }
+
+void model_opacity() {
+    const Pixel initial{{30,80,160,40},4};
+    auto setup=material(0x44,0,1,0);
+    for (const float source:{64.f,128.f}) for (const float multiplier:{0.f,.5f,1.f}) {
+        const auto bound=pc::model_alpha(source,source,multiplier);
+        const auto alpha=unsigned(source*multiplier);
+        const auto plan=pc::compile(setup.data(),byte_source(bound,true));
+        const auto actual=draw(plan,initial,{200,40,80,alpha},8);
+        for (unsigned c=0;c<3;++c) {
+            const auto s=Color{200,40,80,alpha}[c];
+            const auto expected=unsigned(std::lround((s*double(alpha)+initial.color[c]*(128.-alpha))/128.));
+            require(actual.color[c]==expected,"model lighting/fade opacity changed its native blend");
+        }
+        require(actual.color[3]==alpha && actual.depth==8,"model opacity lost raw alpha or depth");
+    }
+    require(pc::model_alpha(-1.f,128.f)==pc::AlphaRange::bytes(),"negative model opacity assumed ordinary fade");
+    require(pc::model_alpha(128.f,256.f)==pc::AlphaRange::bytes(),"wrapped model opacity lost its packed domain");
+    require(pc::model_alpha(128.f,128.f,2.f)==pc::AlphaRange::bytes(),"model gain above the byte range was clamped");
+    require(pc::model_alpha(64.f,128.f,.5f)==pc::AlphaRange{32,64,true},"model fade interval excludes a shaded value");
+    std::puts("PASS model source opacity, instance fades and wrapped-range refusal");
+}
 }
 int main() {
     coverage_and_order();all_coverage_comparisons();blend_arithmetic();
-    extended_source_color();effects_are_explicit();source_alpha_bounds();
+    extended_source_color();effects_are_explicit();source_alpha_bounds();model_opacity();
 }

@@ -210,6 +210,37 @@ void run(const std::vector<Layer> &layers,unsigned format,const char *label,unsi
     oracle(render(recipes),layers,format,label,tolerance);
 }
 
+void model_pixels() {
+    for (unsigned program:{6u,9u}) for (bool textured:{false,true}) {
+        initialize(PSMCT32);
+        Layer layer;layer.color=0x80684828u;layer.blend=Blend::over;
+        if (textured) {
+            layer.image=at1_tim2_transfer::kNativeSourceBit|0x50434d4000ull;
+            layer.texels.fill(0x80684828u);
+        }
+        auto item=recipe(layer,PSMCT32,0x5101);
+        auto geometry=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        for (unsigned i=0;i<geometry->count;++i) {
+            auto &vertex=geometry->vertices[i];
+            const auto rgba=textured?0x80808080u:layer.color;
+            vertex.extra={float(rgba&255u),float((rgba>>8)&255u),float((rgba>>16)&255u),float(rgba>>24)};
+        }
+        item.source.geometry=std::move(geometry);
+        auto model=std::make_shared<scene_source::WorldModelState>();
+        model->program=program;model->camera=model->normal=identity;
+        model->clip={0,0,0,1000000};model->color={1,1,1,program==9?.5f:1.f};
+        item.source.program=std::move(model);
+        if (program==9) {
+            if (textured) for(auto &texel:layer.texels)texel=(texel&0xffffffu)|(64u<<24);
+            else layer.color=(layer.color&0xffffffu)|(64u<<24);
+        }
+        queue(item);const auto encoder=encode();
+        oracle(read(encoder,SC.gen->color,SC.gen->depth),std::span(&layer,1),PSMCT32,
+            program==9?"model material fade":"model source opacity");
+    }
+    std::puts("PASS PC materials: model source opacity and material fade use the same color/depth contract.");
+}
+
 void pixels() {
     pc_track_materials=true;pc_material_draws=0;
     unsigned cases=0;
@@ -242,6 +273,7 @@ void pixels() {
         }
         run(accumulation,format,"eight transparent layers",8);++cases;
     }
+    model_pixels();
     std::cout<<"PC_ROUTE native_material_draws="<<pc_material_draws<<'\n';
     std::cout<<"PASS PC materials: "<<cases<<" CT24/CT32 source-over/reverse, additive/subtractive/difference, cutout, FB_ONLY/ZB_ONLY, crossing depth and bounded layer accumulation cases.\n";
 }

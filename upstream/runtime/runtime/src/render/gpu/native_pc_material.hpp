@@ -6,6 +6,7 @@
 // data remain named effects instead of silently changing their appearance.
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <span>
@@ -34,6 +35,18 @@ inline AlphaRange alpha_range(std::span<const std::uint32_t> rgba) {
 constexpr AlphaRange unite(AlphaRange a,AlphaRange b) {
     if (!a.known || !b.known) return {};
     return {std::min(a.minimum,b.minimum),std::max(a.maximum,b.maximum),true};
+}
+
+// Model lighting preserves source opacity except for a material multiplier
+// or the gloss material's constant. These are asset/instance bounds, not a
+// second evaluation of the vertex program. A byte wrap or unproved interval
+// retains the full packed range instead of assuming ordinary transparency.
+inline AlphaRange model_alpha(float minimum,float maximum,float multiplier=1.f) {
+    const auto a=minimum*multiplier,b=maximum*multiplier;
+    if (!std::isfinite(a) || !std::isfinite(b) || minimum>maximum) return AlphaRange::bytes();
+    const auto lo=std::min(a,b),hi=std::max(a,b);
+    if (lo<0.f || hi>=256.f) return AlphaRange::bytes();
+    return {static_cast<unsigned>(lo),static_cast<unsigned>(hi),true};
 }
 
 // Vertex alpha is bounded once with the mesh. Tint is the instance's authored

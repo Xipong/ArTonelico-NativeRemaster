@@ -1362,6 +1362,8 @@ struct WorldMesh {
     bool normal_prefix{};
     bool byte_fog=true;
     unsigned alpha_min=255,alpha_max=0;
+    float model_alpha_min=std::numeric_limits<float>::max();
+    float model_alpha_max=std::numeric_limits<float>::lowest();
     std::array<scene_source::Vector,2> bounds{};
     mutable std::shared_ptr<SceneBindings> uv_bindings;
 };
@@ -5064,6 +5066,8 @@ std::shared_ptr<const live::WorldMesh> resident_mesh(const scene_source::WorldDr
         const auto alpha=geometry.vertices[i].rgba>>24;
         mesh->alpha_min=std::min(mesh->alpha_min,alpha);
         mesh->alpha_max=std::max(mesh->alpha_max,alpha);
+        mesh->model_alpha_min=std::min(mesh->model_alpha_min,geometry.vertices[i].extra[3]);
+        mesh->model_alpha_max=std::max(mesh->model_alpha_max,geometry.vertices[i].extra[3]);
         local[i]=geometry.vertices[i].local;
         local[local_count+i]=geometry.vertices[i].normal;
         local[2*local_count+i]=geometry.vertices[i].extra;
@@ -7659,12 +7663,17 @@ bool world_pipelines_ready(const Look &look,WorldPath path) {
 }
 
 const pc_material::Material &world_pc_material(const WorldInstance &node,
-        const SceneWorldDraw &sample,const WorldDrawParameters &state) {
+        const SceneWorldDraw &sample,const WorldDrawParameters &state,const WorldModelUniform &program) {
     auto &material=*node.material;
     const auto texture=material.replacement ? material.replacement->texture : node.texture;
-    const auto vertices=state.floor_info[0] ? pc_material::AlphaRange::constant(128) :
-        sample.object.program ? pc_material::AlphaRange::bytes() :
-        pc_material::AlphaRange{node.mesh->alpha_min,node.mesh->alpha_max,true};
+    auto vertices=pc_material::AlphaRange{node.mesh->alpha_min,node.mesh->alpha_max,true};
+    if (state.floor_info[0]) vertices=pc_material::AlphaRange::constant(128);
+    else if (program.info[1]) {
+        if (program.info[0]==3 || program.info[0]==4)
+            vertices=pc_material::model_alpha(program.coefficients[0][3],program.coefficients[0][3]);
+        else vertices=pc_material::model_alpha(node.mesh->model_alpha_min,node.mesh->model_alpha_max,
+            program.info[0]==9 || program.info[0]==10 ? program.color[3] : 1.f);
+    }
     const auto alpha=pc_material::shaded_alpha(material.setup.data(),
         texture ? texture->alpha : pc_material::AlphaRange{},vertices,sample.object.tint>>24);
     const bool bounded_fog=(state.floor_info[0] || sample.object.program || node.mesh->byte_fog) &&
@@ -7742,7 +7751,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     const auto use=replay ? replay->pipeline_use : PipelineUse::Draw;
     auto look=node.material->look;
     auto &depth=*target.depth_owner;
-    const auto &pc=world_pc_material(node,sample,state);
+    const auto &pc=world_pc_material(node,sample,state,program);
     // Narrow raw-domain effects can reinterpret the old depth bits. Their
     // explicit dependency is distinct from ordinary PC occlusion. A native
     // material always writes the one D32 attachment used by authored effects.
