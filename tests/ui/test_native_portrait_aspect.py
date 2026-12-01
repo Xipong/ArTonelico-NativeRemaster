@@ -47,7 +47,7 @@ struct {
     std::shared_ptr<Gen> gen;
 } SC;
 struct LOp {
-    enum Kind { Draw, Copy, SceneSeal };
+    enum Kind { Draw, Copy, SceneSeal, Absorbed };
     Kind kind;
     Gen *g;
     Gen *src=nullptr;

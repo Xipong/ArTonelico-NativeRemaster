@@ -2444,7 +2444,7 @@ bool scene_portrait_commit(const PortraitGroup &g) {
         const auto &draw = LV.ops[h.draw];
         const auto &run = LV.runs[h.run];
         valid = owns(draw, LOp::Draw) && (!draw.src || draw.src == draw.g) &&
-            h.run >= draw.run_first && h.run - draw.run_first < draw.run_count && h.vertex >= run.first_vertex &&
+            h.run == draw.run_first && draw.run_count == 1 && h.vertex >= run.first_vertex &&
             h.vertex + h.x.size() <= std::size_t(run.first_vertex) + run.vertices;
         if (g.seal != kNoPortraitField)
             valid &= g.seal > h.draw && g.seal < LV.ops.size() && owns(LV.ops[g.seal], LOp::SceneSeal);
@@ -2470,6 +2470,11 @@ bool scene_portrait_commit(const PortraitGroup &g) {
     generation.portrait_paint[side-1]={{source.portrait.invocation,source.frame,source.epoch,side},source.display};
     for (unsigned i = 0; i < g.count; ++i) {
         const auto &h = g.pieces[i];
+        if (h.copy != kNoPortraitField && !h.copy_rect[2]) {
+            LV.ops[h.copy].kind=LOp::Absorbed;
+            LV.ops[h.draw].kind=LOp::Absorbed;
+            continue;
+        }
         for (unsigned k = 0; k < h.x.size(); ++k) LV.vertices[h.vertex+k].x = h.x[k];
         if (h.phase != kNoPortraitField) LV.setups[h.phase]=h.sampling_phase;
         if (h.copy != kNoPortraitField) std::copy(h.copy_rect.begin(), h.copy_rect.end(), LV.ops[h.copy].rect);
@@ -5765,9 +5770,10 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         const bool portrait_source_over=(s[0]&(2u|8u|16u|128u|1024u))==(2u|8u|16u) &&
             s[3]==1u && !(s[4]&0xffffffu) && ((s[7]>>12)&0xffu)==0x44u && !l.zwrite && !l.storage_depth;
         const bool portrait_material=portrait_source_over || (!l.native_compose && !(s[0]&8u));
-        auto dx = portrait && portrait_material && SC.widescreen && SC.x_scale<::at1::camera::classic_x_scale &&
+        const auto dx = portrait && portrait_material && SC.widescreen && SC.x_scale<::at1::camera::classic_x_scale &&
             SC.logical_w==640 && !feedback && !bank_copy && !full_surface &&
-            scene_full_x_scissor(s[10]) && (r[1]&255u)==1
+            scene_full_x_scissor(s[10]) && (r[1]&255u)==1 && f(r[6])>0 && f(r[7])>0 &&
+            std::isfinite(f(r[4])+f(r[6])) && std::isfinite(f(r[5])+f(r[7]))
             ? portrait_shift(portrait->source.family,SC.gen->logical_w,SC.gen->x_scale) : 0.f;
         PortraitPiece shifted;
 
@@ -5777,14 +5783,15 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             return failure;
         };
         if (snapshot) {
-            std::uint32_t destination[4];
+            std::uint32_t destination[4]{};
             if (!l.native_compose && !scene_primitive_destination(r,full_surface,sc,destination)) {
-                continue;
+                if (!dx) continue;
+                std::fill_n(destination,4,0u);
             }
             if (dx && !l.native_compose) {
                 std::uint32_t moved[4];
-                if (f(r[6]) <= 0 || f(r[7]) <= 0 || !scene_sprite_destination(r,false,sc,moved,dx)) dx = 0;
-                else std::copy_n(moved, 4, shifted.copy_rect.begin());
+                if (scene_sprite_destination(r,false,sc,moved,dx))
+                    std::copy_n(moved,4,shifted.copy_rect.begin());
             }
             if (copy_destination && !l.native_compose)
                 if (const auto why = destination_snapshot_failure()) return fail(why);
@@ -5977,7 +5984,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                     }
                 }
             }
-            if (empty) {
+            if (empty && !dx) {
                 LV.vertices.resize(vertex_begin);
                 LV.runs.pop_back();
                 LV.setups.resize(std::size_t(si)*kHwSetup);
@@ -5991,12 +5998,12 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                 if (!depth_snapshot_only)
                     if (const auto why = destination_snapshot_failure()) return fail(why);
                 if (dx) {
-                    const auto [start,end,clipped_x]=covered_axis(lo[0]+dx,hi[0]+dx,0);
-                    if (!finite || end<=start) dx=0;
-                    else {
-                        shifted.copy=LV.ops.size();
-                        shifted.copy_rect={std::uint32_t(start),rect[1],std::uint32_t(end-start),rect[3]};
-                    }
+                    shifted.copy=LV.ops.size();
+                    const auto [left,right,clipped_x]=covered_axis(lo[0]+dx,hi[0]+dx,0);
+                    const auto [top,bottom,clipped_y]=covered_axis(lo[1],hi[1],1);
+                    if (left<right && top<bottom)
+                        shifted.copy_rect={std::uint32_t(left),std::uint32_t(top),
+                            std::uint32_t(right-left),std::uint32_t(bottom-top)};
                 }
                 auto &copy = push_op(LOp::Copy, SC.gen.get());
                 copy.copy_exact_depth = scene_copy_exact_depth(l);
@@ -6011,7 +6018,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                      (primitive_kind==1 && LV.vertices.size()-vertex_begin==6)))
                     LV.runs.back().snapshot_afail=(s[7]>>4)&3u;
                 copy.snapshot_triangle = ordinary && triangle && !b.wide_only && !feedback && !bank_copy;
-                std::copy_n(rect,4,copy.rect);
+                if (!empty) std::copy_n(rect,4,copy.rect);
             }
         }
         Run &run = LV.runs.back();
@@ -6071,28 +6078,17 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             }
         }
         if (dx && LV.vertices.size() - vertex_begin == shifted.x.size()) {
-            // Require an interior sample in both variants. Moving into or
-            // out of total culling is not a reversible edit of this roster.
-            const auto visible = [&](double lo, double hi, unsigned axis) {
-                const double scale = axis ? double(SC.height)/SC.logical_h : double(SC.width)/SC.logical_w;
-                lo = std::max(double(sc[axis]), lo * scale);
-                hi = std::min(double(sc[axis]) + sc[axis+2], hi * scale);
-                return std::floor(lo + 0.5) + 0.5 < hi;
-            };
-            const auto &a = LV.vertices[vertex_begin], &z = LV.vertices[vertex_begin+4];
-            const auto [xl, xr] = std::minmax(a.x,z.x);
-            const auto [yt, yb] = std::minmax(a.y,z.y);
-            if (visible(xl,xr,0) && visible(xl+dx,xr+dx,0) && visible(yt,yb,1)) {
-                shifted.vertex = vertex_begin;
-                shifted.run = LV.runs.size() - 1;
-                shifted.draw = LV.ops.size(); // emit() appends this Draw, after the optional Copy
-                if (w[41]&64u) {
-                    shifted.phase=std::size_t(si)*kHwSetup+47;
-                    shifted.sampling_phase=portrait_sampling_phase(dx,SC.gen->x_scale);
-                }
-                for (unsigned k = 0; k < shifted.x.size(); ++k) shifted.x[k] = LV.vertices[vertex_begin+k].x + dx;
-                portraits.admit(shifted);
+            // An authored slide can cross the drawable edge piece by piece.
+            // Keep each piece in the roster even if its chosen placement is clipped.
+            shifted.vertex = vertex_begin;
+            shifted.run = LV.runs.size() - 1;
+            shifted.draw = LV.ops.size(); // emit() appends this Draw, after the optional Copy
+            if (w[41]&64u) {
+                shifted.phase=std::size_t(si)*kHwSetup+47;
+                shifted.sampling_phase=portrait_sampling_phase(dx,SC.gen->x_scale);
             }
+            for (unsigned k = 0; k < shifted.x.size(); ++k) shifted.x[k] = LV.vertices[vertex_begin+k].x + dx;
+            portraits.admit(shifted);
         }
         if (part && !l.native_compose && !(s[0]&8u) && !portrait && !feedback && !bank_copy && !full_surface &&
             (r[1]&255u)==1 && !b.wide_only && !l.zwrite &&
@@ -9585,6 +9581,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
         }
         case LOp::SourceCopy:
         case LOp::Copy: {  // source and destination reads own independent ordered snapshots
+            if (!op.rect[2] || !op.rect[3]) break;
             close();
             if (LV.motion_capture && op.kind==LOp::SourceCopy && op.g->motion && op.g->motion->native) try {
                 auto &t=*op.g->motion->native;

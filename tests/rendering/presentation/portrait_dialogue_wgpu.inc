@@ -51,22 +51,28 @@ void qhd_portrait_dialogue_pixels() {
         c.test=0x30000u;
         make_setup(s,0x156u,materials[1].raster.data());
         materials[1].image=bind_native_image(materials[1].raster.data(),nullptr,{portrait_image,0,0});
-        std::array<unsigned,3*kPrimWords> prim{};
+        std::array<unsigned,5*kPrimWords> prim{};
         make_sprite(prim.data(),0,0,640,448,base_rgb);
         // The head and stone overlap horizontally but never in Y.
         make_sprite(prim.data()+kPrimWords,left?24.f:552.f,96,64,176,0x80808080u);
         make_sprite(prim.data()+2*kPrimWords,left?0.f:544.f,320,96,128,0x80808080u);
-        prim[kPrimWords]=prim[2*kPrimWords]=1;
-        std::array<ScenePortrait,2> parts{};
+        // On an entering slide, one tile still touches the old 4:3 inset
+        // but is outside the edge-anchored drawable. An earlier tile can
+        // still be fully outside both charts. Neither may undo the motion
+        // of the other pieces or separate the dialogue from the portrait.
+        make_sprite(prim.data()+3*kPrimWords,left?-64.f:688.f,56,16,24,0x80808080u);
+        make_sprite(prim.data()+4*kPrimWords,left?-192.f:816.f,56,16,24,0x80808080u);
+        for (unsigned j=1;j<5;++j) prim[j*kPrimWords]=1;
+        std::array<ScenePortrait,4> parts{};
         for (unsigned j=0;j<parts.size();++j) {
             hud::Vertex v{};
-            v.owner=1;v.family=family;v.reserved=4;
+            v.owner=1;v.family=family;v.reserved=8;
             v.frame=invocation;v.epoch=hud::epoch.load();v.display=display;
             v.portrait={invocation,static_cast<std::uint16_t>(j),1};
             parts[j]={j+1,v};
         }
         SceneBatch b{};
-        b.prims=prim.data();b.prim_count=3;b.materials=materials;
+        b.prims=prim.data();b.prim_count=5;b.materials=materials;
         b.width=640;b.height=448;b.color_format=1;b.depth_format=0x3a;b.maxx=639;b.maxy=447;
         b.portraits=parts;b.portrait_ordinals_valid=true;
         b.color_resource=fixture_color;b.depth_resource=fixture_depth;
@@ -193,6 +199,9 @@ void qhd_portrait_dialogue_pixels() {
         const unsigned portrait_y = 390 * height / 448;
         need(rgb(edge, portrait_y) == mix_rgb && rgb(width / 2, portrait_y) == base_rgb,
              "portrait source-over pixels at the edge and center");
+        const auto old_inset=unsigned(at1::camera::project_x(left?-56.f:696.f,640,scale)*width/640);
+        need(rgb(old_inset,68*height/448)==base_rgb,
+             "entrance tiles outside the shifted drawable leave the old inset untouched");
 
         const auto at = [&](int x, int y) {
             return rgb(unsigned(at1::camera::project_x(x + shift, 640, scale) * width / 640),
