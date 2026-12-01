@@ -911,8 +911,8 @@ std::uint64_t pc_pipeline_key(const pc_material::Material &material,
         (std::uint64_t(pass.gate)<<10) | (std::uint64_t(pass.color_mask)<<12) |
         (std::uint64_t(pass.depth_write)<<16) | (std::uint64_t(pass.alpha_only)<<17) |
         (std::uint64_t(pass.dual_source)<<18) | (std::uint64_t(material.premultiply)<<19) |
-        (std::uint64_t(material.uses_alpha_factor())<<20) | (std::uint64_t(replacement)<<21) |
-        (std::uint64_t(path)<<22);
+        (std::uint64_t(material.uses_alpha_factor())<<21) | (std::uint64_t(replacement)<<22) |
+        (std::uint64_t(path)<<23);
 }
 
 At1HalShaderModule pc_dual_module() {
@@ -964,7 +964,7 @@ At1HalRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     const At1HalConstantEntry constants[]{
         {sv("PC_MATERIAL"),1.0},
         {sv("PC_COVERAGE"),double(pass.gate)},
-        {sv("PC_PREMULTIPLY"),double(material.premultiply && !pass.alpha_only)},
+        {sv("PC_PREMULTIPLY"),pass.alpha_only ? 0.0 : double(material.premultiply)},
         {sv("PC_FACTOR_ALPHA"),double(material.uses_alpha_factor() && !pass.alpha_only && !pass.dual_source)},
         {sv("PC_SCENE_RGBA8"),double(replacement)},
     };
@@ -1379,6 +1379,7 @@ struct WorldMaterial {
     std::shared_ptr<SceneBindings> bindings;
     std::shared_ptr<const WorldImage> replacement;
     pc_material::AlphaRange pc_alpha;
+    pc_material::RgbRange pc_rgb{};
     pc_material::Material pc;
     bool pc_ready{};
     std::array<std::array<At1HalRenderPipeline,4>,5> pc_pipeline{};
@@ -7666,9 +7667,14 @@ const pc_material::Material &world_pc_material(const WorldInstance &node,
         pc_material::AlphaRange{node.mesh->alpha_min,node.mesh->alpha_max,true};
     const auto alpha=pc_material::shaded_alpha(material.setup.data(),
         texture ? texture->alpha : pc_material::AlphaRange{},vertices,sample.object.tint>>24);
-    if(!material.pc_ready || material.pc_alpha!=alpha) {
+    const bool bounded_fog=(state.floor_info[0] || sample.object.program || node.mesh->byte_fog) &&
+        sample.object.fog>=0.f && sample.object.fog<=255.f;
+    const auto rgb=pc_material::shaded_rgb(material.setup.data(),state.floor_info[0] ? 128u : 255u,
+        sample.object.tint,bounded_fog);
+    if(!material.pc_ready || material.pc_alpha!=alpha || material.pc_rgb!=rgb) {
         material.pc_alpha=alpha;
-        material.pc=pc_material::compile(material.setup.data(),{alpha,g_gpu.pc_dual_source});
+        material.pc_rgb=rgb;
+        material.pc=pc_material::compile(material.setup.data(),{alpha,g_gpu.pc_dual_source,rgb});
         material.pc_ready=true;
         material.pc_pipeline_ready.fill(false);
     }

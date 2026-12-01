@@ -94,7 +94,7 @@ override HARDWARE_Z: bool = false; // use the ordered attachment compare instead
 // fragment program never reads the destination color or a second Z plane.
 override PC_MATERIAL: bool = false;
 override PC_COVERAGE: u32 = 0u; // all, accepted coverage, rejected coverage
-override PC_PREMULTIPLY: bool = false;
+override PC_PREMULTIPLY: u32 = 0u; // none, weight, inverse weight
 override PC_FACTOR_ALPHA: bool = false;
 
 const STRIDE: u32 = 60u;
@@ -1692,7 +1692,10 @@ fn pc_material_source(in: VOut) -> PcSource {
     if (factor==0u) { weight=f32(source.a)/128.0; }
     if (factor==2u) { weight=f32(setups[b+9u]&255u)/128.0; }
     var rgb=vec3f(source.rgb)/255.0;
-    if (PC_PREMULTIPLY) { rgb*=weight; }
+    // Apply the source contribution before RGBA8 clamps fragment outputs.
+    // Untextured tint may exceed 255 even with ordinary [0,1] opacity.
+    if (PC_PREMULTIPLY==1u) { rgb*=weight; }
+    if (PC_PREMULTIPLY==2u) { rgb*=1.0-weight; }
     let stored=alpha|select(0u,128u,(setups[b]&F_FBA)!=0u);
     return PcSource(vec4f(rgb,f32(stored)/255.0),weight);
 }

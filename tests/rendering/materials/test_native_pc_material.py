@@ -18,4 +18,4 @@ def test_native_pc_material_pixels(tmp_path):
     subprocess.run(command, check=True, timeout=60)
     result = subprocess.run([binary], text=True, capture_output=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.count("PASS") == 5
+    assert result.stdout.count("PASS") == 6

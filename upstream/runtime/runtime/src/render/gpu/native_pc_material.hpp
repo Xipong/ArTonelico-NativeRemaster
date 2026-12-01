@@ -65,6 +65,19 @@ constexpr AlphaRange shaded_alpha(const std::uint32_t *raster,AlphaRange texture
     }
 }
 
+enum class RgbRange : std::uint8_t { unknown,bytes,nonnegative };
+
+// Texturing clamps/replaces RGB before fog. Untextured instance tint can
+// instead retain a source above 255 until blending. Convex fog preserves the
+// source range; an unproved fog interval may also introduce negative values.
+constexpr RgbRange shaded_rgb(const std::uint32_t *raster,unsigned vertex_max,
+                             std::uint32_t tint,bool bounded_fog) {
+    if ((raster[0]&4u) && !bounded_fog) return RgbRange::unknown;
+    if (raster[0]&2u) return RgbRange::bytes;
+    const auto gain=std::max({tint&255u,(tint>>8)&255u,(tint>>16)&255u});
+    return std::uint64_t(vertex_max)*gain/128<=255 ? RgbRange::bytes : RgbRange::nonnegative;
+}
+
 enum class Intent : std::uint8_t {
     opaque, cutout, source_over, reverse_source_over, additive, subtractive,
     difference, scaled, preserve, zero, destination_effect
@@ -72,10 +85,11 @@ enum class Intent : std::uint8_t {
 enum class Effect : std::uint8_t {
     none, extrapolated_blend, destination_alpha, channel_bits, color_wrap,
     packed_color, per_pixel_blend, destination_test, scanline_mask,
-    nonstandard_blend, invalid_material
+    nonstandard_blend, invalid_material, extended_difference, unbounded_color
 };
 enum class Factor : std::uint8_t { zero,one,source_alpha,inverse_source_alpha,constant,inverse_constant };
 enum class Operation : std::uint8_t { add,subtract,reverse_subtract };
+enum class Premultiply : std::uint8_t { none,weight,inverse_weight };
 enum class DepthCompare : std::uint8_t { always,greater_equal,greater };
 enum class AlphaCompare : std::uint8_t { never,always,less,less_equal,equal,greater_equal,greater,not_equal };
 enum class Gate : std::uint8_t { all,passed,failed };
@@ -98,7 +112,7 @@ struct Material {
     AlphaCompare alpha{AlphaCompare::always};
     std::uint8_t reference{},fixed{128};
     bool source_weight{}; // weight comes from shaded alpha, otherwise fixed/128
-    bool premultiply{}; // source-only gain, before attachment add/subtract
+    Premultiply premultiply{}; // source contribution before attachment normalization
     std::array<CoveragePass,4> passes{};
     unsigned pass_count{};
     constexpr bool hardware() const { return effect==Effect::none; }
@@ -113,6 +127,7 @@ struct Material {
 struct Inputs {
     AlphaRange source_alpha{};
     bool dual_source{};
+    RgbRange source_rgb{RgbRange::unknown};
 };
 
 constexpr bool passes_alpha(AlphaCompare comparison,unsigned value,unsigned reference) {
@@ -214,21 +229,28 @@ constexpr Material compile(const std::uint32_t *s,Inputs inputs={}) {
                 result.fixed==128 ? Factor::zero : Factor::inverse_constant;
             if (a==0 && b==1 && d==1) {
                 if (!bounded) return effect(Effect::extrapolated_blend);
-                result.intent=Intent::source_over;result.source=factor;result.destination=inverse;
+                result.intent=Intent::source_over;result.destination=inverse;
+                result.premultiply=Premultiply::weight;
             } else if (a==1 && b==0 && d==0) {
                 if (!bounded) return effect(Effect::extrapolated_blend);
-                result.intent=Intent::reverse_source_over;result.source=inverse;result.destination=factor;
+                result.intent=Intent::reverse_source_over;result.destination=factor;
+                result.premultiply=Premultiply::inverse_weight;
             } else if (a==0 && b==2 && (d==1 || d==2)) {
                 result.intent=d==1 ? Intent::additive : Intent::scaled;
-                result.destination=d==1 ? Factor::one : Factor::zero;result.premultiply=true;
+                result.destination=d==1 ? Factor::one : Factor::zero;result.premultiply=Premultiply::weight;
             } else if (a==2 && b==0 && d==1) {
                 result.intent=Intent::subtractive;result.destination=Factor::one;
-                result.operation=Operation::reverse_subtract;result.premultiply=true;
+                result.operation=Operation::reverse_subtract;result.premultiply=Premultiply::weight;
             } else if (a==0 && b==1 && d==2) {
                 if (!bounded) return effect(Effect::extrapolated_blend);
+                // Subtraction must see the extended source before saturation.
+                // Even premultiplying cannot move that clamp before Cd*C.
+                if (inputs.source_rgb!=RgbRange::bytes) return effect(Effect::extended_difference);
                 result.intent=Intent::difference;result.source=result.destination=factor;
                 result.operation=Operation::subtract;
             } else return effect(Effect::nonstandard_blend);
+            if (inputs.source_rgb==RgbRange::unknown && result.intent!=Intent::scaled)
+                return effect(Effect::unbounded_color);
         }
     }
     if (result.intent==Intent::opaque && count==1 && coverage_passes[0].gate==Gate::passed)
