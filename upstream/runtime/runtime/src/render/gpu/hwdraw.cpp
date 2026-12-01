@@ -1564,10 +1564,10 @@ struct WorldUvCalculation {
 std::map<std::array<std::uint32_t,2>,std::weak_ptr<const WorldUvNumber>> world_uv_literals;
 std::array<std::uint32_t,2> world_uv_literal_cursor{};
 std::shared_ptr<const WorldUvResident> resolve_world_uv_value(At1HalEncoder,
-    const std::shared_ptr<scene_source::WorldUvValue> &);
+    const std::shared_ptr<scene_source::WorldUvValue> &,const std::function<void()> &before_compute={});
 std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1HalEncoder,
     const std::shared_ptr<scene_source::WorldUvValue> &,
-    const std::shared_ptr<scene_source::WorldUvValue> &,double);
+    const std::shared_ptr<scene_source::WorldUvValue> &,double,const std::function<void()> &before_compute);
 WorldParameters field_model_parameters;
 struct WorldInstance {
     SceneWorldDraw source;
@@ -7261,7 +7261,7 @@ WorldParameters own_world_uv_slice(NativeBufferSlice slice) {
 std::shared_ptr<WorldUvResident> materialize_world_uv(At1HalEncoder encoder,
         const scene_source::WorldUvExpression &expression,WorldModelUniform program,
         const scene_source::Matrix &model,const std::shared_ptr<const WorldUvResident> &dependency,
-        bool source_value=false) {
+        const std::function<void()> &before_compute,bool source_value=false) {
     auto result=std::make_shared<WorldUvResident>();result->device=LV.ctx.device;
     if(expression.kind==scene_source::WorldUvExpression::Kind::constant) {
         auto &entry=world_uv_literals[expression.literal];
@@ -7315,6 +7315,7 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1HalEncoder encoder,
             return result;
         }
     }
+    if (before_compute) before_compute();
     const auto pose=upload_world_parameters(state);
     const auto parameters=upload_world_model(program);
     // Alternating arenas keep input and output storage bindings disjoint,
@@ -7375,7 +7376,7 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1HalEncoder encoder,
 }
 
 std::shared_ptr<const WorldUvResident> resolve_world_uv_value(At1HalEncoder encoder,
-        const std::shared_ptr<scene_source::WorldUvValue> &value) {
+        const std::shared_ptr<scene_source::WorldUvValue> &value,const std::function<void()> &before_compute) {
     if(!value)return {};
     std::shared_ptr<const scene_source::WorldUvExpression> expression;
     {
@@ -7387,9 +7388,10 @@ std::shared_ptr<const WorldUvResident> resolve_world_uv_value(At1HalEncoder enco
         expression=value->source;
     }
     if(!expression)throw std::runtime_error("Native UV value has no source or resident lease");
-    const auto dependency=expression->program ? resolve_world_uv_value(encoder,expression->program->uv) : nullptr;
+    const auto dependency=expression->program ? resolve_world_uv_value(encoder,expression->program->uv,before_compute) : nullptr;
     scene_source::WorldDraw object;object.program=expression->program;
-    auto result=materialize_world_uv(encoder,*expression,world_model_uniform(object),expression->model,dependency,true);
+    auto result=materialize_world_uv(encoder,*expression,world_model_uniform(object),expression->model,
+        dependency,before_compute,true);
     // Only a producer within this source frame can move with its camera.
     // Older untouched history is a captured numeric value, not another scene.
     if(expression->frame==value->frame)result->sampled_source=expression;
@@ -7412,7 +7414,8 @@ std::shared_ptr<const WorldUvResident> retained_world_uv_value(
 
 std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1HalEncoder encoder,
         const std::shared_ptr<scene_source::WorldUvValue> &left,
-        const std::shared_ptr<scene_source::WorldUvValue> &right,double alpha) {
+        const std::shared_ptr<scene_source::WorldUvValue> &right,double alpha,
+        const std::function<void()> &before_compute) {
     const auto a=retained_world_uv_value(left);
     if(!a || alpha<=0 || !right)return a;
     const auto b=retained_world_uv_value(right);
@@ -7431,7 +7434,7 @@ std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1HalEncoder encod
             return std::bit_cast<float>((word&0x80000000u)|(magnitude>=0x00800000u ? magnitude : 0u));
         };
         for(unsigned i=0;i<2;++i)value.literal[i]=std::bit_cast<std::uint32_t>(std::lerp(number(x->literal[i]),number(y->literal[i]),float(alpha)));
-        result=materialize_world_uv(encoder,value,{},value.model,{});
+        result=materialize_world_uv(encoder,value,{},value.model,{},before_compute);
     } else {
         if(!x->program || !y->program || x->program->program!=y->program->program ||
            x->camera.identity!=y->camera.identity || x->camera.generation!=y->camera.generation)return a;
@@ -7440,8 +7443,8 @@ std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1HalEncoder encod
         last.source.camera=y->camera;last.model=y->model;last.program=y->program;
         const auto model=scene_camera::evaluate_transform(x->model,y->model,alpha);
         if(!model)return a;
-        const auto dependency=sample_world_uv_value(encoder,x->program->uv,y->program->uv,alpha);
-        result=materialize_world_uv(encoder,*x,sample_world_model(first,last,alpha),*model,dependency);
+        const auto dependency=sample_world_uv_value(encoder,x->program->uv,y->program->uv,alpha,before_compute);
+        result=materialize_world_uv(encoder,*x,sample_world_model(first,last,alpha),*model,dependency,before_compute);
     }
     // A compute result belongs to this optional encoder until submission.
     // Publishing it on the endpoint would let a cancelled recording poison
@@ -7966,6 +7969,13 @@ public:
     SceneRenderPass() = default;
     SceneRenderPass(const SceneRenderPass &) = delete;
     ~SceneRenderPass() { discard_pending();end_pass(); }
+    void interrupt_for_uv_compute() {
+        // The UV dependency can only write its own storage buffer. Any
+        // attachment snapshots already taken are still valid after it.
+        const bool ok=flush_pending();
+        end_pass();
+        if (!ok) throw std::runtime_error("Cannot record pending World draws before UV compute");
+    }
     bool close() {
         const bool ok=flush_pending();
         end_pass();
@@ -8157,10 +8167,12 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     const auto &sample_camera=phase_camera ? phase_camera->camera : sample.object.source.camera;
     const auto &base_program=sampled_program ? *sampled_program : node.program_state;
     std::optional<WorldModelUniform> bound_program;
-    if (!sampled_uv && sample.object.program && sample.object.program->uv && !world_pass.close()) return false;
-    const auto uv=sampled_uv ? sampled_uv : sample.object.program ?
-        (replay ? retained_world_uv_value(sample.object.program->uv) :
-                  resolve_world_uv_value(encoder,sample.object.program->uv)) : nullptr;
+    const auto uv=[&] {
+        if (sampled_uv || !sample.object.program || !sample.object.program->uv) return sampled_uv;
+        const auto &value=sample.object.program->uv;
+        if (replay) return retained_world_uv_value(value);
+        return resolve_world_uv_value(encoder,value,[&] { world_pass.interrupt_for_uv_compute(); });
+    }();
     if(uv) {
         auto &bound=bound_program.emplace(base_program);
         bound.info[2]=unsigned(uv->value.slice.offset/16);
@@ -9142,10 +9154,9 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
             }
             if(pose.object.program) {
                 program=sample_world_model(node.source.object,end,alpha,&cameras);
-                if (end.program && (node.source.object.program->uv || end.program->uv)) {
-                    if (!world_pass.close()) return false;
-                    sampled_uv=sample_world_uv_value(encoder,node.source.object.program->uv,end.program->uv,alpha);
-                }
+                if (end.program && (node.source.object.program->uv || end.program->uv))
+                    sampled_uv=sample_world_uv_value(encoder,node.source.object.program->uv,end.program->uv,alpha,
+                        [&] { world_pass.interrupt_for_uv_compute(); });
             }
             if (!record_world_instance(encoder,world_pass,*geometry->bindings,node,pose,target,
                     output.color(),actual.color,actual.depth,attachment_compare,program ? &*program : nullptr,sampled_uv,&uploads))
@@ -9523,7 +9534,9 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             frozen_sources.clear();
             source_frontier=op.after;
         }
-        if (op.kind!=LOp::World && op.kind!=LOp::Authored) { close_world(); check_world(); }
+        if (op.kind!=LOp::World && op.kind!=LOp::Authored && op.kind!=LOp::WorldUv) {
+            close_world(); check_world();
+        }
         if (LV.motion_capture && op.g) switch (op.kind) {
         case LOp::SceneFork:
             // Color COW transfers the recipe only if its physical depth
@@ -9544,7 +9557,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
         switch (op.kind) {
         case LOp::Absorbed: break;
         case LOp::WorldUv:
-            close();resolve_world_uv_value(enc,op.world_uv);
+            resolve_world_uv_value(enc,op.world_uv,[&] { close(); world_pass.interrupt_for_uv_compute(); });
             break;
         case LOp::Authored: {
             close();
