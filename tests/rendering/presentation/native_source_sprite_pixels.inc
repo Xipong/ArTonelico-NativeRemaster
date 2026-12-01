@@ -83,8 +83,8 @@ void native_source_sprite_pixels() {
         publish(image_a,3,0);draw(3,image_a,0);
         gpu::retire_images(image_a);gpu::retire_images(image_b);gpu::retire_images(palette_id);
         for(unsigned ordinal=0;ordinal<4;++ordinal) {
-            std::array<std::uint8_t,768> actual{};
-            need(gpu::capture_tile({resources,resources->colors[0],ordinal*32,0},actual),
+            const auto actual=gpu::capture_span({resources,resources->colors[0],ordinal*2,1});
+            need(actual.size()==768,
                 "capture source-owned sprite after image retirement");
             const auto version=ordinal==1?2u:ordinal==3?3u:1u;
             for(unsigned y=0;y<16;++y)for(unsigned x=0;x<16;++x) {

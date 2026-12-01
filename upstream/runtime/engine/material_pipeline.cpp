@@ -37,11 +37,25 @@ fn passes_alpha(test: u32, alpha: f32) -> bool {
         default: { return false; }
     }
 }
-@fragment fn fs(in: VertexOut) -> @location(0) vec4f {
+fn source_color(in: VertexOut) -> vec4f {
     let texel = textureSample(image, scene_sampler, in.uv);
     let alpha = texel.a * in.tint.a;
     if (!passes_alpha(in.alpha_test, alpha)) { discard; }
     return vec4f(texel.rgb * in.tint.rgb * in.tint.a, alpha);
+}
+@fragment fn fs(in: VertexOut) -> @location(0) vec4f {
+    return source_color(in);
+}
+struct PairedDepthOut {
+    @location(0) color: vec4f,
+    @location(1) exact: u32,
+}
+@fragment fn fs_paired_depth(in: VertexOut) -> PairedDepthOut {
+    // The attachment depth test and this fragment use the same rasterized Z.
+    // The scene owner admits only destinations where preserving an equal old
+    // value is equivalent to rounding it onto this grid.
+    let exact = u32(clamp(round(in.position.z * 16777216.0), 0.0, 16777215.0));
+    return PairedDepthOut(source_color(in), exact);
 }
 @fragment fn fs_surface(in: VertexOut) -> @location(0) vec4f {
     let texel = textureSample(image, scene_sampler, in.uv);
@@ -283,7 +297,7 @@ constexpr At1HalBlendComponent blend(At1HalBlendFactor src, At1HalBlendFactor ds
 
 At1HalRenderPipeline pipeline(At1HalDevice device, At1HalShaderModule module,
                             At1HalPipelineLayout layout, Paint paint, NearDepth near_depth, bool depth_write,
-                            bool interpolate,bool sprite=false) {
+                            bool interpolate,bool sprite=false,bool paired_depth=false) {
     const bool solid = paint == Paint::solid;
     const bool coverage = reads_backdrop(paint);
     const bool rgb_only = samples_straight(paint) || coverage;
@@ -293,10 +307,12 @@ At1HalRenderPipeline pipeline(At1HalDevice device, At1HalShaderModule module,
     const At1HalBlendState alpha{subtractive ? At1HalBlendComponent{At1HalBlendOperation_ReverseSubtract,one,one} :
         blend(one, (paint==Paint::additive || paint==Paint::surface_additive || rgb_only) ? one : inverse),
         blend(one,paint==Paint::source_over_replace_alpha ? At1HalBlendFactor_Zero : inverse)};
-    auto color = AT1_HAL_COLOR_TARGET_STATE_INIT;
-    color.format = MaterialPipeline::color_format;
-    color.blend = solid || coverage ? nullptr : &alpha;
-    if (rgb_only) color.writeMask = At1HalColorWriteMask_Red | At1HalColorWriteMask_Green | At1HalColorWriteMask_Blue;
+    At1HalColorTargetState colors[]{AT1_HAL_COLOR_TARGET_STATE_INIT,AT1_HAL_COLOR_TARGET_STATE_INIT};
+    colors[0].format = MaterialPipeline::color_format;
+    colors[0].blend = solid || coverage ? nullptr : &alpha;
+    if (rgb_only) colors[0].writeMask = At1HalColorWriteMask_Red | At1HalColorWriteMask_Green | At1HalColorWriteMask_Blue;
+    colors[1].format = At1HalTextureFormat_R32Uint;
+    colors[1].writeMask = depth_write ? At1HalColorWriteMask_Red : At1HalColorWriteMask_None;
     auto depth = AT1_HAL_DEPTH_STENCIL_STATE_INIT;
     depth.format = MaterialPipeline::depth_format;
     depth.depthCompare = near_depth==NearDepth::large ? At1HalCompareFunction_GreaterEqual : At1HalCompareFunction_LessEqual;
@@ -304,12 +320,12 @@ At1HalRenderPipeline pipeline(At1HalDevice device, At1HalShaderModule module,
 
     auto fragment = AT1_HAL_FRAGMENT_STATE_INIT;
     fragment.module = module;
-    fragment.entryPoint = name(paint==Paint::surface_source_over || paint==Paint::surface_additive ? "fs_surface" :
+    fragment.entryPoint = name(paired_depth ? "fs_paired_depth" : paint==Paint::surface_source_over || paint==Paint::surface_additive ? "fs_surface" :
                               paint==Paint::nonzero_source_over_rgb ? "fs_nonzero_source_over_rgb" :
                               coverage ? "fs_coverage_source_over_rgb" : subtractive ? "fs_subtractive_rgb" :
                               rgb_only ? "fs_modulated_add_rgb" : "fs");
-    fragment.targetCount = 1;
-    fragment.targets = &color;
+    fragment.targetCount = paired_depth ? 2 : 1;
+    fragment.targets = colors;
 
     const std::array formats{At1HalVertexFormat_Float32x3, At1HalVertexFormat_Float32x2,
                              At1HalVertexFormat_Float32x4, At1HalVertexFormat_Float32};
@@ -370,6 +386,10 @@ MaterialPipeline::~MaterialPipeline() { reset(); }
 
 void MaterialPipeline::reset() {
     for (auto *set : {&pipelines_, &interpolated_, &sprite_pipelines_}) for (auto &variants : *set) for (auto &p : variants) {
+        if (p) at1HalRenderPipelineRelease(p);
+        p = nullptr;
+    }
+    for (auto &variants : paired_source_over_) for (auto &p : variants) {
         if (p) at1HalRenderPipelineRelease(p);
         p = nullptr;
     }
@@ -440,6 +460,14 @@ bool MaterialPipeline::init(At1HalDevice device, NearDepth depth, Interpolation 
                     ready = variant != nullptr;
                 }
             }
+            if (ready && !interpolate && depth_==NearDepth::large) {
+                for (unsigned write=0;ready && write<2;++write) {
+                    auto &p=paired_source_over_[sprite][write];
+                    p=pipeline(device,module,sprite ? sprite_layout : layout,Paint::source_over,depth_,
+                        write!=0,false,sprite,true);
+                    ready=p!=nullptr;
+                }
+            }
             at1HalShaderModuleRelease(module);
         }
         return ready;
@@ -479,8 +507,10 @@ At1HalBindGroup MaterialPipeline::create_sprite(At1HalDevice device,At1HalBuffer
 }
 
 At1HalRenderPipeline MaterialPipeline::select(Paint paint, const MaterialPolicy &policy,
-                                            bool interpolated,bool sprite) const noexcept {
+                                            bool interpolated,bool sprite,bool paired_depth) const noexcept {
     if (paint >= Paint::count || !policy.valid()) return nullptr;
+    if (paired_depth) return !interpolated && paint==Paint::source_over ?
+        paired_source_over_[sprite][policy.writes_depth(paint)] : nullptr;
     const auto &set = sprite ? sprite_pipelines_ : interpolated ? interpolated_ : pipelines_;
     return set[static_cast<unsigned>(paint)][policy.writes_depth(paint)];
 }

@@ -96,7 +96,7 @@ void export_ink(const at1::native_ui::Canvas &canvas, const char *name) {
     for (auto pixel:pixels.rgba) out.put(char((pixel>>24)*255/128));
     check(bool(out),"could not save native settings ink");
 }
-bool fixture_canvas(const at1::native_ui::Canvas &canvas) {
+bool fixture_canvas(at1::native_ui::Canvas canvas) {
     ++native_attempts;
     const auto child=std::any_of(canvas.glyphs.begin(),canvas.glyphs.end(),[](const auto &q){return q.y==0;});
     const bool wide_child=widescreen && child;

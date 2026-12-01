@@ -444,6 +444,7 @@ void exercise_typed_material(At1HalDevice device,At1HalQueue queue) {
     std::get<author::HseDraw>(resident.passes.front()).transform.origin.x16=64;
     const auto right=renderer.prepare(resident,target,{0,255,255});assert(right);
     assert(renderer.moves_to(*left,*right));
+    const auto sprite_transition=renderer.match(*left,right.get());
     const Texture sampled_color(device,gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
     const Texture sampled_depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
     const gpu::EffectTarget sampled{sampled_color.view,sampled_depth.view,nullptr,side,side,255};
@@ -451,7 +452,7 @@ void exercise_typed_material(At1HalDevice device,At1HalQueue queue) {
         writes.clear();bindings.clear();observe_vertices=true;
         const auto encoder=at1HalBeginEncoding(device,nullptr);assert(encoder);
         assert(clear.encode(encoder,{sampled.color,sampled.depth,At1HalLoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
-        assert(renderer.record_sample(encoder,*left,right.get(),step/4.,sampled));
+        assert(renderer.record_sample(encoder,*left,sprite_transition,step/4.,sampled));
 
 
 
@@ -502,12 +503,13 @@ void exercise_typed_material(At1HalDevice device,At1HalQueue queue) {
     const auto wave_left=renderer.prepare(waving,target,{0,255,255});assert(wave_left);
     std::get<author::SurfaceDraw>(waving.passes.back()).resident->wave[0]=.5f;
     const auto wave_right=renderer.prepare(waving,target,{0,255,255});assert(wave_right && renderer.moves_to(*wave_left,*wave_right));
+    const auto wave_transition=renderer.match(*wave_left,wave_right.get());
     std::set<std::array<Pixel,side*side>> unique;
     for(unsigned step=0;step<=4;++step) {
         writes.clear();bindings.clear();observe_vertices=true;
         const auto sample_encoder=at1HalBeginEncoding(device,nullptr);assert(sample_encoder);
         assert(clear.encode(sample_encoder,{sampled.color,sampled.depth,At1HalLoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
-        assert(renderer.record_sample(sample_encoder,*wave_left,wave_right.get(),step/4.,sampled));
+        assert(renderer.record_sample(sample_encoder,*wave_left,wave_transition,step/4.,sampled));
         observe_vertices=false;
 
 

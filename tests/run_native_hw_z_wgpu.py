@@ -66,6 +66,21 @@ def main():
             sparse.append(image.read_bytes())
         assert sparse[0] == sparse[1], 'sparse frontier RGBA8/R32Uint/Depth32Float must match bitwise'
         return
+    for seed in ('24-bit', 'saturated'):
+        results = []
+        for route in ('paired', 'sync'):
+            image = out / f'authored-{seed}-{route}'
+            result = subprocess.run([binary, image, route, seed],
+                                    env=env | {'AT1_RENDER_TAIL_TRACE': '1:1'},
+                                    capture_output=True, text=True, timeout=120)
+            if result.returncode or 'Validation Error' in result.stderr or 'on Vulkan' not in result.stdout + result.stderr:
+                raise RuntimeError(f'authored/{seed}/{route} exit {result.returncode}\n{result.stdout}{result.stderr}')
+            print(result.stdout, end='', flush=True)
+            for line in result.stderr.splitlines():
+                if 'kind=scene-authored-depth-' in line:
+                    print(f'{seed}/{route} {line}', flush=True)
+            results.append(image.read_bytes())
+        assert results[0] == results[1], f'{seed}: paired attachment and reconciled authored depth differ'
     for layout in ('32', '16s'):
         results = []
         for authored in ('snapshot', 'in-place'):

@@ -26,8 +26,12 @@ namespace ps2::at1_geometry {
 // returning; immutable geometry remains shared across source frames.
 using WorldSubmit=bool (*)(Cpu &,unsigned,const scene_source::WorldDraw &);
 inline std::atomic<WorldSubmit> world_submit{};
-using WorldPlacementSubmit=bool (*)(Cpu &,unsigned,const scene_source::WorldPlacement &);
+using WorldPlacementSubmit=bool (*)(Cpu &,unsigned,
+    const std::shared_ptr<const scene_source::WorldDraw> &,
+    const std::shared_ptr<const scene_source::Camera> &,bool coalesce);
 inline std::atomic<WorldPlacementSubmit> world_placement_submit{};
+using FinishWorldPlacements=void (*)();
+inline std::atomic<FinishWorldPlacements> finish_world_placements{};
 using WorldMaterial=bool (*)(Cpu &,unsigned,const scene_source::WorldMaterial &);
 inline std::atomic<WorldMaterial> world_material{};
 using WorldRetire=void (*)(std::uint32_t,unsigned);

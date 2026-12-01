@@ -16,6 +16,7 @@ public:
     public:
         ~Recording();
         bool writes_scene_depth() const noexcept { return writes_scene_depth_; }
+        bool supports_paired_depth() const noexcept { return supports_paired_depth_; }
         std::uint64_t source_owner() const noexcept { return source_owner_; }
         std::uint64_t source_lifetime() const noexcept { return source_lifetime_; }
         Recording(const Recording &) = delete;
@@ -28,6 +29,7 @@ public:
         std::uint64_t vertex_offset_{};
         std::uint32_t vertex_count_{};
         bool writes_scene_depth_{};
+        bool supports_paired_depth_{};
         std::uint64_t source_owner_{},source_lifetime_{};
         EffectTarget scene_{};
         At1HalBindGroup scene_sample_{}; // borrowed from the recording's retained draw bindings
@@ -48,17 +50,28 @@ public:
     void reset();
     std::unique_ptr<Recording> prepare(const effect_author::Group &source, EffectTarget scene,
         hse_source::Opacity opacity, hse_geometry::Trig trig = {});
-    bool record(At1HalEncoder encoder, const Recording &recording) const;
+    bool record(At1HalEncoder encoder,const Recording &,At1HalTextureView exact_depth={}) const;
     // Source and interpolated pictures share immutable mesh/material leases.
     // Sampling writes only changed instance parameters and retargets the main
     // attachment; it never compiles an authored draw stream or uploads vertices.
     bool moves_to(const Recording &,const Recording &) const noexcept;
-    bool record_sample(At1HalEncoder,const Recording &left,const Recording *right,
-                       double alpha,EffectTarget output) const;
+    // The scene retains both recordings for the lifetime of the transition.
+    // These indexes are reused for every temporal sample of that pair.
+    class Transition {
+    public:
+        const Recording *successor() const noexcept { return right_; }
+    private:
+        friend class EffectRenderer;
+        const Recording *left_{},*right_{};
+        std::vector<std::pair<std::size_t,std::size_t>> moving_sprites_;
+    };
+    Transition match(const Recording &left,const Recording *right) const;
+    bool record_sample(At1HalEncoder,const Recording &left,const Transition &,
+                       double alpha,EffectTarget output,At1HalTextureView exact_depth={}) const;
     // One consecutive run at a single ordered consumer position. Callers
     // must end the run before any work not owned by this renderer.
     static constexpr std::size_t max_recordings = 32;
-    bool record_batch(At1HalEncoder, std::span<const Recording *const>) const;
+    bool record_batch(At1HalEncoder,std::span<const Recording *const>,At1HalTextureView exact_depth={}) const;
     bool record(At1HalEncoder encoder, const effect_author::Group &source,
                 EffectTarget scene, hse_source::Opacity opacity, hse_geometry::Trig trig = {});
 

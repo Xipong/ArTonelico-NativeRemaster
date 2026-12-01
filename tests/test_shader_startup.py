@@ -94,7 +94,7 @@ void retire_source_images(Cpu &,std::uint64_t) { throw std::runtime_error("unexp
 bool submit_surface_image(Cpu &,const at1_backdrop_source::SurfaceImage &) { throw std::runtime_error("unexpected startup surface publication"); }
 bool submit_native_surface(const ::at1::surface_resources::Turn &) {throw std::runtime_error("unexpected startup offscreen publication");}
 bool submit_native_display(const ::at1::display_resources::Turn &) { throw std::runtime_error("unexpected startup display publication"); }
-bool capture_native_color(Cpu &,const ::at1::display_resources::CaptureTile &,std::span<std::uint8_t,::at1::backdrop::tile_bytes>) { throw std::runtime_error("unexpected startup surface capture"); }
+std::vector<std::uint8_t> capture_native_color(const ::at1::display_resources::CaptureSpan &) { throw std::runtime_error("unexpected startup surface capture"); }
 bool submit_screen(Cpu &,const screen_source::Draw &) {throw std::runtime_error("unexpected screen draw during startup");}
 bool submit_screen_material(Cpu &,const scene_source::WorldMaterial &) {throw std::runtime_error("unexpected screen material during startup");}
 bool submit_native_ui(const ::at1::native_ui::Canvas &canvas) {

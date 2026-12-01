@@ -21,7 +21,7 @@ std::uint32_t slow_ld32(std::uint32_t){std::abort();}
 std::uint64_t slow_ld64(std::uint32_t){std::abort();}
 }
 unsigned submits=0;
-bool submit(const at1::native_ui::Canvas&){++submits;return true;}
+bool submit(at1::native_ui::Canvas){++submits;return true;}
 int main(){
  using namespace ps2;using namespace at1_texture_labels;
  at1::native_ui::install(submit,nullptr);Binding binding{};Cpu c{};

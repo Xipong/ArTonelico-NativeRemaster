@@ -33,7 +33,7 @@ unsigned original=0, submitted=0, index=19;
 std::uint32_t tint=0x80808080;
 at1::native_ui::Canvas last;
 void check(bool ok,const char *message) { if (!ok) throw std::runtime_error(message); }
-bool sink(const at1::native_ui::Canvas &canvas) {
+bool sink(at1::native_ui::Canvas canvas) {
     check(at1::native_ui::valid(canvas),"dense canvas bounds");
     check(canvas.raster_scale==4 && canvas.rgba.size()==154*32*16,"not real dense glyph output");
     check(canvas.x==53 && canvas.y==19 && canvas.width==154 && canvas.height==32,"title parent geometry");

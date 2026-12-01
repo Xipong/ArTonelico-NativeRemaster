@@ -17,6 +17,7 @@
 #include "at1_system_menu.hpp"
 #include "at1_battle_numbers.hpp"
 #include "at1_window_ui.hpp"
+#include "at1_encounter_hud_qa.hpp"
 
 #include "queue.hpp"
 #include "authored_scene.hpp"
@@ -90,7 +91,21 @@ constexpr bool gpu_on() { return false; }
 // The ordinary ordered bus owns these leases until the render thread consumes
 // their marker. Geometry itself remains shared with the persistent scene; a
 // source/visual frame only contributes the instance state and material binding.
-using WorldWork=std::variant<scene_source::WorldDraw,scene_source::WorldPlacement,screen_source::Draw,scene_source::WorldMaterial>;
+struct FieldPlacementRun {
+    std::shared_ptr<const scene_source::Camera> camera;
+    std::shared_ptr<const scene_source::WorldDraw> first;
+    std::vector<std::shared_ptr<const scene_source::WorldDraw>> following;
+};
+using WorldWork=std::variant<scene_source::WorldDraw,FieldPlacementRun,screen_source::Draw,scene_source::WorldMaterial>;
+// Emulation-only cursor. The stream owns the run until the marker is retired.
+// A matching unpublished queue receipt makes it safe to extend in place.
+struct PendingFieldPlacements {
+    queue::Ring *ring{};
+    FieldPlacementRun *run{};
+    authored_scene::transport::Stamp stamp{};
+    std::uint64_t receipt{};
+};
+PendingFieldPlacements g_field_placements;
 struct ImageUploadWork {
     at1_tim2_transfer::SourceIdentity source;
     std::uint32_t width,height,format;
@@ -120,6 +135,7 @@ authored_scene::transport::WorkStream<512,WorldWork> g_world_draws{queue::notify
 authored_scene::transport::WorkStream<1024,WorldPreparation> g_world_preparations{queue::notify};
 void apply_world_material(const scene_source::WorldMaterial &);
 void draw_world(scene_source::WorldDraw, bool raster=true);
+void draw_field_placement(const scene_source::WorldDraw &,const scene_source::Camera &,bool raster=true);
 void draw_screen(const screen_source::Draw &, bool raster=true);
 void apply_native_display(const ::at1::display_resources::Turn &);
 void apply_native_surface(const ::at1::surface_resources::Turn &);
@@ -130,18 +146,29 @@ authored_scene::transport::Stamp world_stamp(unsigned kind) {
         authored_scene::source_stamp(scene_source::world_epoch.load(std::memory_order_acquire));
 }
 
+template<class Work> struct DeferredWorldWork {
+    Work *item{};
+    std::uint64_t receipt{};
+};
+
 template<std::size_t Capacity,class Work>
-bool submit_world_work(authored_scene::transport::WorkStream<Capacity,Work> &stream,unsigned kind,Work &&owned) {
+bool submit_world_work(authored_scene::transport::WorkStream<Capacity,Work> &stream,unsigned kind,Work &&owned,
+                       DeferredWorldWork<Work> *deferred=nullptr) {
     if (queue::role()!=queue::Role::Emulation) return false;
     // Immutable resource preparations and completed draws share source order.
     const auto stamp=world_stamp(kind);
     for (;;) {
-        const auto status=stream.try_publish(stamp,std::move(owned),[kind](const auto &ticket) noexcept {
+        const auto status=stream.try_publish(stamp,std::move(owned),[=](const auto &ticket) noexcept {
             try {
-                queue::outbox().post(queue::kWorldScene,0,kind,&ticket,sizeof ticket);
+                auto &out=queue::outbox();
+                if(deferred) {
+                    deferred->receipt=out.defer_post(queue::kWorldScene,0,kind,&ticket,sizeof ticket);
+                    return deferred->receipt!=0;
+                }
+                out.post(queue::kWorldScene,0,kind,&ticket,sizeof ticket);
                 return true;
             } catch (...) { return false; }
-        });
+        },deferred ? &deferred->item : nullptr);
         if (status==authored_scene::transport::Publish::queued) return true;
         if (status!=authored_scene::transport::Publish::full)
             throw std::runtime_error("persistent scene publication failed");
@@ -167,19 +194,38 @@ bool submit_world_geometry(Cpu &,unsigned,const scene_source::WorldDraw &source)
 #endif
 }
 
-bool submit_world_placement(Cpu &,unsigned,const scene_source::WorldPlacement &source) {
+void finish_field_placements() {
+    const auto pending=std::exchange(g_field_placements,{});
+    if(pending.ring)pending.ring->finish_deferred(pending.receipt);
+}
+
+bool submit_world_placement(Cpu &,unsigned,const std::shared_ptr<const scene_source::WorldDraw> &instance,
+                            const std::shared_ptr<const scene_source::Camera> &camera,bool coalesce) {
 #ifdef PS2_GPU
-    // The field owner validates the immutable instance when it changes.
-    // resolve() only supplies a published or certified finite camera.
-    const auto &camera=source.camera;
-    if (!gpu_on() || !source.instance || !camera.identity || !camera.generation || !camera.sample) return false;
+    // The field author validates the instance at replacement and leases the
+    // matching camera publication independently.
+    if (!gpu_on() || !instance || !camera) return false;
     if (!queue::active()) {
-        draw_world(source.sample());
+        draw_field_placement(*instance,*camera);
         return true;
     }
-    return submit_world_work(g_world_draws,0,WorldWork{source});
+    if (!coalesce) return submit_world_work(g_world_draws,0,WorldWork{FieldPlacementRun{camera,instance,{}}});
+    if (queue::role()!=queue::Role::Emulation) return false;
+    auto &ring=queue::outbox();
+    const auto stamp=world_stamp(0);
+    const auto &pending=g_field_placements;
+    if (pending.ring==&ring && pending.stamp==stamp && ring.can_extend(pending.receipt) &&
+        pending.run->camera==camera && pending.run->following.size()<255) {
+        pending.run->following.push_back(instance);
+        return true;
+    }
+    finish_field_placements();
+    DeferredWorldWork<WorldWork> deferred;
+    if (!submit_world_work(g_world_draws,0,WorldWork{FieldPlacementRun{camera,instance,{}}},&deferred)) return false;
+    g_field_placements={&ring,std::get_if<FieldPlacementRun>(deferred.item),stamp,deferred.receipt};
+    return true;
 #else
-    (void)source;
+    (void)instance;(void)camera;(void)coalesce;
     return false;
 #endif
 }
@@ -295,7 +341,11 @@ void consume_world_geometry(const queue::Header &header,const std::uint8_t *payl
 #ifdef PS2_GPU
             const bool raster=work.stamp.layout==stamp.layout;
             if(const auto *world=std::get_if<scene_source::WorldDraw>(&work.group))draw_world(*world,raster);
-            else if(const auto *placement=std::get_if<scene_source::WorldPlacement>(&work.group))draw_world(placement->sample(),raster);
+            else if(const auto *run=std::get_if<FieldPlacementRun>(&work.group)) {
+                const auto &camera=*run->camera;
+                draw_field_placement(*run->first,camera,raster);
+                for(const auto &instance:run->following)draw_field_placement(*instance,camera,raster);
+            }
             else if(const auto *screen=std::get_if<screen_source::Draw>(&work.group))draw_screen(*screen,raster);
             else apply_world_material(std::get<scene_source::WorldMaterial>(work.group));
 #else
@@ -373,18 +423,16 @@ void consume_world_uv_readback(const queue::Header &header,const std::uint8_t *p
 }
 
 struct NativeCaptureRequest : std::enable_shared_from_this<NativeCaptureRequest> {
-    ::at1::display_resources::CaptureTile source;
-    std::array<std::uint8_t,::at1::display_resources::capture_tile_bytes> result;
+    ::at1::display_resources::CaptureSpan source;
+    std::vector<std::uint8_t> result;
     std::atomic<std::uint32_t> done{};
-    bool accepted{};
     std::exception_ptr error;
 };
-bool capture_native_color(Cpu &,const ::at1::display_resources::CaptureTile &source,
-                          std::span<std::uint8_t,::at1::display_resources::capture_tile_bytes> result) {
+std::vector<std::uint8_t> capture_native_color(const ::at1::display_resources::CaptureSpan &source) {
 #ifdef PS2_GPU
-    if(!gpu_on() || !source.valid())return false;
-    if(!queue::active())return gpu::capture_tile(source,result);
-    if(queue::role()!=queue::Role::Emulation)return false;
+    if(!gpu_on() || !source.valid())return {};
+    if(!queue::active())return gpu::capture_span(source);
+    if(queue::role()!=queue::Role::Emulation)return {};
     auto request=std::make_shared<NativeCaptureRequest>();request->source=source;
     const auto pointer=reinterpret_cast<std::uintptr_t>(request.get());
     queue::post(queue::kNativeCapture,0,0,&pointer,sizeof pointer);
@@ -392,10 +440,9 @@ bool capture_native_color(Cpu &,const ::at1::display_resources::CaptureTile &sou
     for(auto done=request->done.load(std::memory_order_acquire);!done;done=request->done.load(std::memory_order_acquire))
         queue::wait(request->done,done);
     if(request->error)std::rethrow_exception(request->error);
-    if(request->accepted)std::copy(request->result.begin(),request->result.end(),result.begin());
-    return request->accepted;
+    return std::move(request->result);
 #else
-    (void)source;(void)result;return false;
+    (void)source;return {};
 #endif
 }
 void consume_native_capture(const queue::Header &header,const std::uint8_t *payload) {
@@ -405,7 +452,7 @@ void consume_native_capture(const queue::Header &header,const std::uint8_t *payl
     try {
         if(header.arg0)throw std::logic_error("native capture overtook an unfinished transfer");
 #ifdef PS2_GPU
-        request->accepted=gpu_on() && gpu::capture_tile(request->source,request->result);
+        if(gpu_on())request->result=gpu::capture_span(request->source);
 #endif
     } catch(...) {request->error=std::current_exception();}
     request->done.store(1,std::memory_order_release);queue::notify(request->done);
@@ -539,17 +586,33 @@ void retire_world_geometry(std::uint32_t begin,unsigned bytes) {
 #endif
 }
 
-// Native text transfers immutable instance geometry in source order. The
-// settings page and authored numeric groups use synchronous admission.
-struct NativeUiRequest : std::enable_shared_from_this<NativeUiRequest> {
-    const at1::native_ui::Canvas *canvas = nullptr;
-    // Mandatory text requests transfer their allocation to the ordered render owner.
-    std::optional<at1::native_ui::Canvas> owned_ink{};
-    const at1::window_ui::Canvas *window = nullptr;
-    const at1::battle_numbers::Draw *numbers = nullptr;
-    std::atomic<std::uint32_t> done{0};
-    bool accepted = false;
-};
+using NativeUiWork=std::variant<at1::native_ui::Canvas,at1::window_ui::Canvas,at1::battle_numbers::Draw>;
+authored_scene::transport::WorkStream<128,NativeUiWork> g_native_ui{queue::notify};
+
+authored_scene::transport::Stamp native_ui_stamp() {
+    // Surface selection and source material state are ordered with the draw.
+    // The window canvas additionally binds its own drawable revision.
+    return {scene_source::world_epoch.load(std::memory_order_acquire),1};
+}
+
+bool publish_native_ui(NativeUiWork &&work) {
+    if(queue::role()!=queue::Role::Emulation)return false;
+    const auto stamp=native_ui_stamp();
+    for (;;) {
+        const auto status=g_native_ui.try_publish(stamp,std::move(work),[](const auto &ticket) noexcept {
+            try {
+                queue::outbox().post(queue::kNativeUi,0,0,&ticket,sizeof ticket);
+                return true;
+            } catch (...) {return false;}
+        });
+        using authored_scene::transport::Publish;
+        if(status==Publish::queued)return true;
+        if(status!=Publish::full)return false;
+        const tail_trace::Scope stall("ee-native-ui-lease-wait",frame_count());
+        queue::outbox().flush();
+        g_native_ui.wait_for_space(queue::wait);
+    }
+}
 std::uint64_t g_native_ui_accepted = 0, g_native_ui_refused = 0;
 void retire_battle_numbers(const at1::battle_numbers::Draw &draw);
 bool render_battle_numbers(const at1::battle_numbers::Draw &draw) {
@@ -562,16 +625,8 @@ bool render_battle_numbers(const at1::battle_numbers::Draw &draw) {
 #endif
 }
 bool submit_battle_numbers(const at1::battle_numbers::Draw &draw) {
-    if (!queue::active()) {return render_battle_numbers(draw);}
-    if (queue::role()!=queue::Role::Emulation) return false;
-    auto request=std::make_shared<NativeUiRequest>();
-    request->numbers=&draw;
-    const auto pointer=reinterpret_cast<std::uintptr_t>(request.get());
-    queue::post(queue::kNativeUi,0,0,&pointer,sizeof pointer);
-    queue::outbox().flush();
-    for (auto done=request->done.load(std::memory_order_acquire);!done;done=request->done.load(std::memory_order_acquire))
-        queue::wait(request->done,done);
-    return request->accepted;
+    if(!queue::active())return render_battle_numbers(draw);
+    return publish_native_ui(draw);
 }
 bool render_native_ui(const at1::native_ui::Canvas &canvas) {
     bool accepted = false;
@@ -601,53 +656,54 @@ bool submit_dialogue(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::T
 }
 #endif
 
-bool submit_native_ui(const at1::native_ui::Canvas &canvas) {
-    if (!at1::native_ui::valid(canvas)) return false;
-    if (!queue::active()) {return render_native_ui(canvas);}
-    if (queue::role() != queue::Role::Emulation) return false;
-    if(canvas.ink) {
-        auto request=std::make_unique<NativeUiRequest>();
-        request->owned_ink=canvas; // only an immutable geometry lease + draw values
-        request->canvas=&*request->owned_ink;
-        const auto pointer=reinterpret_cast<std::uintptr_t>(request.get());
-        // arg1=1 transfers ownership instead of borrowing until an ACK.
-        // Source FIFO order is preserved. Normal queue
-        // backpressure is allowed; there is no per-text render receipt wait.
-        queue::post(queue::kNativeUi,0,1,&pointer,sizeof pointer);
-        (void)request.release();
-        return true;
-    }
-    auto request = std::make_shared<NativeUiRequest>();
-    request->canvas = &canvas;
-    const auto pointer = reinterpret_cast<std::uintptr_t>(request.get());
-    queue::post(queue::kNativeUi, 0, 0, &pointer, sizeof pointer);
-    queue::outbox().flush();
-    for (auto done = request->done.load(std::memory_order_acquire); !done; done = request->done.load(std::memory_order_acquire))
-        queue::wait(request->done, done);
-    return request->accepted;
+bool submit_native_ui(at1::native_ui::Canvas canvas) {
+    if(!at1::native_ui::valid(canvas))return false;
+    if(!queue::active())return render_native_ui(canvas);
+    return publish_native_ui(std::move(canvas));
 }
 
-bool render_window_ui(const at1::window_ui::Canvas &canvas) {
+enum class WindowUiResult { staged, obsolete, refused };
+WindowUiResult render_window_ui(const at1::window_ui::Canvas &canvas) {
 #ifdef PS2_GPU
-    if(canvas.authored_hud_base) {
-        return gpu::prepend_authored_hud(canvas);
+    const bool staged=canvas.authored_hud_base ? gpu::prepend_authored_hud(canvas) : gpu::draw_window_ui(canvas);
+    if(!staged) {
+        // The drawable can change during staging. Check after a refusal so a
+        // raced resize retires only this layer; source material stays ordered.
+        return at1::window_ui::same_display(canvas.space.display,at1::window_ui::display())
+            ? WindowUiResult::refused : WindowUiResult::obsolete;
     }
-    return gpu::draw_window_ui(canvas);
+    if(canvas.authored_hud_base && canvas.encounter_base_owner)
+        at1::encounter_hud_qa::admitted(canvas.frame,canvas.owner_epoch,
+            canvas.encounter_base_owner,canvas.encounter_base_draws);
+    return WindowUiResult::staged;
 #else
-    (void)canvas;return false;
+    (void)canvas;return WindowUiResult::refused;
 #endif
 }
-bool submit_window_ui(const at1::window_ui::Canvas &canvas) {
+bool submit_window_ui(at1::window_ui::Canvas canvas) {
     if(!at1::window_ui::valid(canvas))return false;
-    if(!queue::active()){return render_window_ui(canvas);}
-    if(queue::role()!=queue::Role::Emulation)return false;
-    auto request=std::make_shared<NativeUiRequest>();request->window=&canvas;
-    const auto pointer=reinterpret_cast<std::uintptr_t>(request.get());
-    queue::post(queue::kNativeUi,0,0,&pointer,sizeof pointer);
-    queue::outbox().flush();
-    for(auto done=request->done.load(std::memory_order_acquire);!done;done=request->done.load(std::memory_order_acquire))
-        queue::wait(request->done,done);
-    return request->accepted;
+    if(!queue::active())return render_window_ui(canvas)!=WindowUiResult::refused;
+    return publish_native_ui(std::move(canvas));
+}
+
+void consume_native_ui(const queue::Header &header,const std::uint8_t *payload) {
+    using namespace authored_scene::transport;
+    if(header.bytes!=sizeof(Ticket))throw std::logic_error("invalid native UI marker");
+    Ticket ticket;
+    std::memcpy(&ticket,payload,sizeof ticket);
+    const auto status=g_native_ui.consume(ticket,header.arg0 ? Stamp{} : native_ui_stamp(),[](const auto &work) {
+        if(const auto *numbers=std::get_if<at1::battle_numbers::Draw>(&work.group)) {
+            if(!render_battle_numbers(*numbers))
+                throw std::runtime_error("owned native battle numbers draw refused");
+        } else if(const auto *window=std::get_if<at1::window_ui::Canvas>(&work.group)) {
+            if(render_window_ui(*window)==WindowUiResult::refused)
+                throw std::runtime_error("owned native window canvas draw refused");
+        } else if(!render_native_ui(std::get<at1::native_ui::Canvas>(work.group))) {
+            throw std::runtime_error("owned native canvas draw refused");
+        }
+    });
+    if(status==Delivery::unknown_ticket)throw std::logic_error("expired native UI marker");
+    if(header.arg0)throw std::logic_error("native UI overtook an unfinished material transfer");
 }
 
 void load_world_palette(std::uint64_t tex0,const scene_source::PaletteSource &source) {
@@ -722,6 +778,20 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
         break;
     case T::triangles: case T::rectangle:emit(vertices.data(),draw.count);break;
     }
+}
+
+void draw_field_placement(const scene_source::WorldDraw &instance,const scene_source::Camera &camera,bool raster) {
+    // Every field placement authors one complete texture selection. The
+    // ordered material latch still records it for subsequent native authors.
+    if (instance.material) apply_world_material(*instance.material);
+    if (instance.tex0) {
+        const auto context=(instance.prim>>9)&1u;
+        g_state.ctx[context].tex0=*instance.tex0;
+        g_world_material_bindings[context]={instance.image_source,instance.palette_source,instance.mip_sources,0,{}};
+        ++g_setup_generation;
+        load_world_palette(*instance.tex0,instance.palette_source);
+    }
+    if (raster) gpu::draw_world_geometry(g_state,instance,&camera);
 }
 
 void draw_world(scene_source::WorldDraw draw, bool raster) {
@@ -837,6 +907,7 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
         throw std::runtime_error("native GPU initialization failed; no alternate renderer is installed");
     at1_geometry::world_submit.store(submit_world_geometry,std::memory_order_release);
     at1_geometry::world_placement_submit.store(submit_world_placement,std::memory_order_release);
+    at1_geometry::finish_world_placements.store(finish_field_placements,std::memory_order_release);
     screen_source::submit.store(submit_screen,std::memory_order_release);
     screen_source::submit_material.store(submit_screen_material,std::memory_order_release);
     at1_geometry::world_material.store(submit_world_material,std::memory_order_release);
@@ -1360,22 +1431,9 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
             }
 #endif
             break;
-        case queue::kNativeUi: {
-            std::uintptr_t pointer;
-            std::memcpy(&pointer, payload, sizeof pointer);
-            if(h.arg1==1) {
-                std::unique_ptr<NativeUiRequest> request(reinterpret_cast<NativeUiRequest *>(pointer));
-                if(!request->owned_ink || h.arg0 || !render_native_ui(*request->owned_ink))
-                    throw std::runtime_error("mandatory ordered native text draw refused");
-                break;
-            }
-            auto request = reinterpret_cast<NativeUiRequest *>(pointer)->shared_from_this();
-            request->accepted = !h.arg0 && (request->numbers ? render_battle_numbers(*request->numbers) :
-                request->window ? render_window_ui(*request->window) : render_native_ui(*request->canvas));
-            request->done.store(1, std::memory_order_release);
-            queue::notify(request->done);
+        case queue::kNativeUi:
+            consume_native_ui(h,payload);
             break;
-        }
         default: break;
         }
         if (message_begin != tail_trace::Clock::time_point{}) {
@@ -1534,6 +1592,7 @@ void native_surface_state(ps2::state::Stream &s) {
 
 void render_state(ps2::state::Stream &s) {
     flush_and_wait();
+    if(s.loading())g_render_frame=frame_count();
     s.pod(g_state);
     world_material_state(s);
     native_display_state(s);

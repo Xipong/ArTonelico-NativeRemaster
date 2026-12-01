@@ -4,13 +4,13 @@
 #include "at1_backdrop_layout.hpp"
 #include <atomic>
 #include <span>
+#include <vector>
 
 namespace ps2::at1_native_capture_source {
 using namespace ::at1::backdrop;
 struct CaptureGuard { unsigned address;std::span<const std::uint8_t> bytes; };
 struct CaptureBinding { std::span<const CaptureGuard> guards; };
-using Capture=bool (*)(Cpu &,const ::at1::display_resources::CaptureTile &,
-                       std::span<std::uint8_t,tile_bytes>);
+using Capture=std::vector<std::uint8_t> (*)(const ::at1::display_resources::CaptureSpan &);
 inline std::atomic<Capture> capture{};
 
 inline bool capture_source_matches(const CaptureBinding &binding) {
@@ -30,36 +30,64 @@ inline bool capture_source_matches(const CaptureBinding &binding) {
     });
 }
 
-// Replaces the complete per-tile graphics author, 1344AC..134538. The retained
-// loop owns the destination increment, row wrap and its original safe point.
-inline void capture_native_tile(Cpu &c,const CaptureBinding &binding) {
+// An uninterrupted span can share one surface version. Leave the final
+// tile's increment, row wrap and scheduler check to the original 134538 tail.
+inline void capture_native_span(Cpu &c,const CaptureBinding &binding) {
     if(!capture_source_matches(binding))throw std::runtime_error("native capture source code changed");
     const auto column=c.r[17].w[0],row=c.r[18].w[0];
-    const auto base=ram_address::offset(ld32(0x58e058));
+    constexpr unsigned buffer_ptr=0x58e058,display_counter=display+32;
+    const auto base=ram_address::offset(ld32(buffer_ptr));
     const auto destination=ram_address::offset(c.r[16].w[0]);
     const auto sp=ram_address::offset(c.r[29].w[0]);
-    if(column>=columns || row>=height/tile || !base || (base&15u) ||
+    if(column>=columns || row>=rows || !base || (base&15u) ||
        base>kRamSize-old_offset-rgb_bytes || destination!=base+current_offset+(row*columns+column)*tile_bytes ||
        !sp || (sp&15u) || sp>kRamSize-176 || c.r[19].d[0]!=0xade670 ||
        c.r[20].d[0]!=display || c.r[21].d[0]!=0xade670 || c.r[22].d[0]!=0xade670)
         throw std::runtime_error("native capture source operands changed");
     const auto resources=at1_display_source::owner.current();
-    const auto bank=ld32(display+32)&1u;
+    const auto bank=ld32(display_counter)&1u;
     if(!resources || resources->object!=display ||
        resources->epoch!=scene_source::world_epoch.load(std::memory_order_acquire))
         throw std::runtime_error("native capture has no display resource lifetime");
-    const ::at1::display_resources::CaptureTile request{resources,resources->colors[bank],column*tile,row*tile};
+    const auto first=row*columns+column;
+    auto remaining=tile_count-first;
+    const auto overlaps=[&](unsigned address,std::size_t size) {
+        return destination<address+size && address<destination+remaining*tile_bytes;
+    };
+    // These guest writes could change admission or bank selection for the
+    // next tile. Keep a watch's register context at the original tile too.
+    if(g_watch_on || overlaps(buffer_ptr,4) || overlaps(display_counter,4))
+        remaining=1;
+    for(const auto &guard:binding.guards)
+        if(overlaps(guard.address,guard.bytes.size()))remaining=1;
+
+    // Costs come from the authenticated body and tail. The tail calls
+    // preempt only after the budget becomes strictly negative.
+    const auto body_cost=34+int(!bank);
+    unsigned count=0;
+    int cost=0,tail_cost=0;
+    do {
+        cost+=body_cost+tail_cost;
+        ++count;
+        tail_cost=3+((first+count)%columns==0 ? 4 : 0);
+    } while(count<remaining && cost+tail_cost<=c.budget);
+
+    const ::at1::display_resources::CaptureSpan request{resources,resources->colors[bank],first,count};
     const auto consumer=capture.load(std::memory_order_acquire);
-    std::array<std::uint8_t,tile_bytes> bytes;
-    if(!request.valid() || !consumer || !consumer(c,request,bytes))
-        throw std::runtime_error("native capture was not accepted");
-    for(unsigned offset=0;offset<tile_bytes;offset+=16) {
+    if(!request.valid() || !consumer)throw std::runtime_error("native capture was not accepted");
+    const auto bytes=consumer(request);
+    if(bytes.size()!=count*tile_bytes)throw std::runtime_error("native capture was not accepted");
+    for(unsigned offset=0;offset<bytes.size();offset+=16) {
         Reg128 value;std::memcpy(&value,bytes.data()+offset,16);st128(destination+offset,value);
     }
-    // At 134538 only S0/S1/S2, the loop constants and the outer stack are
-    // live. The successful SDK return is retained for the eventual caller.
-    c.r[17].sd[0]=std::int32_t(column+1);c.r[2].d[0]=0;c.r[31].d[0]=0x134538;c.pc=0x134538;
-    c.budget-=34+unsigned(!bank); // original caller work; hardware polling is retired
+
+    // Only the loop registers and the successful SDK return are live here.
+    const auto last=first+count-1;
+    if(count>1)c.r[16].sd[0]=std::int32_t(c.r[16].w[0]+(count-1)*tile_bytes);
+    c.r[17].sd[0]=std::int32_t(last%columns+1);
+    if(last/columns!=row)c.r[18].sd[0]=std::int32_t(last/columns);
+    c.r[2].d[0]=0;c.r[31].d[0]=0x134538;c.pc=0x134538;
+    c.budget-=cost;
 }
 [[noreturn]] inline void retired_capture_continuation() {
     throw std::runtime_error("retired capture SDK continuation has no native request");

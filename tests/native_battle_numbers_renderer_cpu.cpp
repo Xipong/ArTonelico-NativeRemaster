@@ -5,9 +5,18 @@
 #include "at1_battle_glyphs.hpp"
 #include "at1_battle_text.hpp"
 #include "at1_hud_source.hpp"
+#include "at1_encounter_hud_qa.hpp"
+#include "at1_window_ui.hpp"
+#include "at1/scene_stream.hpp"
+#include "ps2/at1_tail_trace.hpp"
+#include "render/queue.hpp"
 #include <cstring>
+#include <variant>
 #include <iostream>
 #include <stdexcept>
+
+std::uint64_t ps2::renderer::input_source_frame() noexcept {return 42;}
+std::uint64_t ps2::frame_count() {return 49;} // EE already issued later work.
 
 namespace ps2::renderer::gpu {
 namespace battle_numbers=at1::battle_numbers;
@@ -16,7 +25,6 @@ bool accepting=true;
 at1::native_ui::Canvas owned;
 State committed_state{};
 native_ui_bridge::Target committed_target{};
-std::uint64_t frame_count(){return 41;}
 bool trace_number(std::uint64_t){return false;}
 const at1::battle_text::Formats &battle_number_formats(){static const at1::battle_text::Formats f{};return f;}
 #include "number_helpers.inc"
@@ -27,6 +35,26 @@ bool draw_native_ui(const State &s,const at1::native_ui::Canvas &c,const char **
     ++commits;owned=c;committed_state=s;committed_target=target;return true;
 }
 #include "number_consumer.inc"
+unsigned window_commits{};
+bool resize_in_stage{};
+bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **) {
+    if(resize_in_stage)at1::window_ui::publish_display({1280,720,1280,720,9});
+    if(!at1::window_ui::same_display(canvas.space.display,at1::window_ui::display()))return false;
+    ++window_commits;return true;
+}
+bool prepend_authored_hud(const at1::window_ui::Canvas &canvas) {return draw_window_ui(canvas);}
+}
+
+namespace ps2::renderer {
+namespace authored_scene {namespace transport=::at1::scene_transport;}
+State g_state;
+std::uint64_t g_native_ui_accepted{},g_native_ui_refused{};
+unsigned retired_numbers{};
+void retire_battle_numbers(const at1::battle_numbers::Draw &draw) {
+    ++retired_numbers;
+    g_state.ctx[0].tex0=draw.runs[0].tex0;
+}
+#include "ordered_native_ui.inc"
 }
 
 namespace fixture {
@@ -89,6 +117,58 @@ State state() {
     c.native_color=0xbadc001;c.native_depth=0xbadd001;c.native_width=640;c.native_height=448;
     c.scissor=639ull<<16|447ull<<48;c.alpha=0x44;c.zbuf=1ull<<32;c.test=0x30000;
     return s;
+}
+void queued_ui() {
+    namespace q=ps2::renderer::queue;
+    namespace win=at1::window_ui;
+    q::render().start(4096);
+    q::render().hold();
+    g_state=state();
+    const auto prior=commits;
+    const auto consume=[&] {
+        q::Header header{};
+        const std::uint8_t *payload{};
+        check(q::render().peek(header,payload) && header.type==q::kNativeUi,"missing ordered UI operation");
+        q::role()=q::Role::Render;
+        consume_native_ui(header,payload);
+        q::render().pop(header);
+        q::role()=q::Role::Emulation;
+    };
+    {
+        auto queued=draw(source());
+        check(submit_battle_numbers(queued),"owned numeric publication");
+    }
+    {
+        at1::native_ui::Canvas canvas{3,4,1,1,{0x80444444}};
+        check(submit_native_ui(std::move(canvas)),"owned dense canvas publication");
+    }
+    win::publish_display({1280,720,1280,720,8});
+    const auto window=[] {
+        win::Canvas canvas;canvas.space=win::space();
+        canvas.frame=42;canvas.owner_epoch=7;canvas.fills.push_back({{0,0,8,8}});
+        return canvas;
+    };
+    check(submit_window_ui(window()),"owned window canvas publication");
+    check(q::render().empty() && commits==prior && !retired_numbers && !window_commits,
+          "UI publication required a render receipt or forced a batch flush");
+    q::render().flush();
+    consume();
+    check(commits==prior+1 && retired_numbers==1 && g_state.ctx[0].tex0==texture(),
+          "owned numeric render did not retire its source material in order");
+    consume();
+    check(commits==prior+2 && owned.rgba==std::vector<std::uint32_t>{0x80444444} &&
+          committed_state.ctx[0].tex0==texture(),"owned canvas lost pixels or observed pre-retirement state");
+    consume();
+    check(window_commits==1,"window publication did not stage");
+    check(submit_window_ui(window()),"window publication before resizing");
+    resize_in_stage=true;
+    consume();
+    check(window_commits==1,"obsolete window canvas staged across resize");
+    check(submit_battle_numbers(draw(source())),"numeric publication before timeline reset");
+    ps2::scene_source::world_epoch.fetch_add(1,std::memory_order_acq_rel);
+    consume();
+    check(commits==prior+2 && retired_numbers==1 && q::render().empty(),
+          "obsolete timeline wrote numeric pixels or retired source material");
 }
 }
 
@@ -198,6 +278,7 @@ int main() try {
     high.owner.reset();good.owner.reset();
     retained.owner.reset();burst.owner.reset();faded.owner.reset();catalog.reset();
     check(lifetime.expired() && owned.rgba==pixels,"accepted canvas retained borrowed source bytes");
+    queued_ui();
     std::cout<<"{\"checks\":"<<checks<<",\"game_launched\":false}\n";
     return 0;
 } catch(const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}

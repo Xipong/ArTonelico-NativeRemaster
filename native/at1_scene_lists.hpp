@@ -1103,7 +1103,25 @@ inline constexpr FieldList decor{0x15aaa8,0x15aacc,0x15aad4,0x15aae4,0x15aaf8};
 inline constexpr FieldList backdrop{0x15b640,0x15b664,0x15b66c,0x15b67c,0x15b690};
 inline constexpr FieldList floor{0x15b730,0x15b754,0x15b75c,0x15b76c,0x15b780};
 
+namespace detail {
+inline bool field_placement_batch=false;
+
+// End the run at every callback unwind and list exit. The bus itself splits
+// it when a callback posts another operation before that boundary.
+struct FieldPlacementScope {
+    bool coalesce, previous;
+    explicit FieldPlacementScope(bool enabled) noexcept
+        :coalesce(enabled),previous(std::exchange(field_placement_batch,enabled)) {}
+    ~FieldPlacementScope() {
+        field_placement_batch=previous;
+        if(coalesce)if(const auto finish=at1_geometry::finish_world_placements.load(std::memory_order_acquire))
+            finish();
+    }
+};
+}
+
 inline void field_list(Cpu &c,unsigned pc,unsigned depth,FieldList list) {
+    const detail::FieldPlacementScope placements(list.entry!=floor.entry);
     constexpr std::array<unsigned,3> saved{16,17,31};
     if(pc==list.entry) {
         detail::save(c,32,0,saved);
@@ -1267,7 +1285,7 @@ palette: {
     }
 submit: {
         const auto sp=r[29].w[0],record=r[flow.data_reg].w[0],context=ld32(sp);
-        const auto *camera=field_camera::resolve(context);
+        const auto *camera=field_camera::resolve_lease(context);
         if(!camera)throw std::runtime_error("Environment source camera is not published");
         auto geometry=flow.fixed ? fixed_field_geometry(record) : detail::floor_geometry(record);
         if(!geometry)throw std::runtime_error("Invalid authored environment mesh");
@@ -1311,8 +1329,8 @@ submit: {
             draw->resource=(0x46ull<<56)|address;
             draw->instance=(0x46ull<<56)|(std::uint64_t(context&0x1ffffffu)<<25)|record;
             draw->lifetime=lifetime;
-            draw->frame=camera->sample;draw->source.version=scene_source::qmap_version;
-            draw->source.kind=scene_source::qmap_quad;draw->source.camera=*camera;
+            draw->source.version=scene_source::qmap_version;
+            draw->source.kind=scene_source::qmap_quad;
             draw->extend_left=extend_left;draw->space=space;draw->tint=tint;draw->prim=prim;
             draw->material=std::move(material);draw->tex0=tex0;
             draw->image_source=image_source;draw->palette_source=palette_source;
@@ -1323,11 +1341,11 @@ submit: {
                 draw->source.anchor={0,0,0,1};
                 std::memcpy(draw->model.data(),PS2_RAM+context+16,64);
             }
-            if(!scene_source::valid(*draw))throw std::runtime_error("Invalid environment placement");
+            if(!scene_source::valid(*draw,camera->get()))throw std::runtime_error("Invalid environment placement");
             placement->source=std::move(draw);
         }
         const auto consumer=at1_geometry::world_placement_submit.load(std::memory_order_acquire);
-        if(!consumer || !consumer(c,r[flow.display_reg].w[0],{placement->source,*camera}))
+        if(!consumer || !consumer(c,r[flow.display_reg].w[0],placement->source,*camera,detail::field_placement_batch))
             throw std::runtime_error("Environment native scene submission failed");
 
     }

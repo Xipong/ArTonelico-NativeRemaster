@@ -59,9 +59,13 @@ bool capture_field(Cpu &,unsigned,const scene_source::WorldDraw &draw) {
     field_draws.push_back(draw);return true;
 }
 std::vector<std::shared_ptr<const scene_source::WorldDraw>> field_placements;
-bool capture_placement(Cpu &,unsigned,const scene_source::WorldPlacement &placement) {
-    field_placements.push_back(placement.instance);
-    field_draws.push_back(placement.sample());
+bool capture_placement(Cpu &,unsigned,const std::shared_ptr<const scene_source::WorldDraw> &instance,
+                       const std::shared_ptr<const scene_source::Camera> &camera,bool) {
+    field_placements.push_back(instance);
+    auto draw=*instance;
+    draw.frame=camera->sample;
+    draw.source.camera=*camera;
+    field_draws.push_back(std::move(draw));
     return true;
 }
 

@@ -113,6 +113,7 @@ inline bool qmap_rect_corners(const scene_source::Qmap &source,std::array<Reg128
 struct Publication {
     unsigned context{}, source{};
     scene_source::Camera camera{};
+    std::shared_ptr<const scene_source::Camera> lease{};
 };
 inline std::array<Publication,16> cameras{};
 inline std::uint64_t producer_epoch{}, publication_serial{};
@@ -195,13 +196,17 @@ inline void publish(const Cpu &cpu,unsigned context,unsigned source,unsigned wor
     *slot={context,source,value};
 }
 
-inline const scene_source::Camera *find(unsigned context) noexcept {
+inline Publication *find_publication(unsigned context) noexcept {
     if(g_watch_on || !current_epoch() || generation_serial==UINT32_MAX ||
        publication_serial==UINT64_MAX || !span(context,208))return nullptr;
-    for(const auto &p:cameras) if(p.context==context && p.camera.generation &&
+    for(auto &p:cameras) if(p.context==context && p.camera.generation &&
         !std::memcmp(p.camera.view.data(),PS2_RAM+context+80,sizeof p.camera.view) &&
-        !std::memcmp(p.camera.projection.data(),PS2_RAM+context+144,sizeof p.camera.projection))return &p.camera;
+        !std::memcmp(p.camera.projection.data(),PS2_RAM+context+144,sizeof p.camera.projection))return &p;
     return nullptr;
+}
+inline const scene_source::Camera *find(unsigned context) noexcept {
+    const auto *publication=find_publication(context);
+    return publication ? &publication->camera : nullptr;
 }
 
 // The model camera shares the actual field publication when the source
@@ -274,13 +279,35 @@ inline const scene_source::Camera *hold_matrices(unsigned context,const scene_so
     if(!slot)slot=&cameras[next++%cameras.size()];
     *slot={context,0,value};return &slot->camera;
 }
-inline const scene_source::Camera *resolve(unsigned context) noexcept {
-    if(const auto *published=find(context))return published;
+inline const scene_source::Camera *resolve_matrices(unsigned context) noexcept {
     if((context&15u) || !span(context,208))return nullptr;
     scene_source::Matrix view,projection;
     std::memcpy(view.data(),PS2_RAM+context+80,sizeof view);
     std::memcpy(projection.data(),PS2_RAM+context+144,sizeof projection);
     return hold_matrices(context,view,projection);
+}
+inline const scene_source::Camera *resolve(unsigned context) noexcept {
+    if(const auto *published=find(context))return published;
+    return resolve_matrices(context);
+}
+
+// Retained placements share the exact sample without embedding it in each
+// transport item. Replacing a camera publication drops only the owner's copy.
+inline const std::shared_ptr<const scene_source::Camera> *resolve_lease(unsigned context) {
+    auto *publication=find_publication(context);
+    if(!publication) {
+        const auto *camera=resolve_matrices(context);
+        if(!camera)return nullptr;
+        for(auto &entry:cameras) if(&entry.camera==camera) {
+            publication=&entry;
+            break;
+        }
+    }
+    if(!publication)return nullptr;
+    const auto &camera=publication->camera;
+    if(!publication->lease || publication->lease->sample!=camera.sample)
+        publication->lease=std::make_shared<const scene_source::Camera>(camera);
+    return &publication->lease;
 }
 
 // The ordinary field draw composes this exact world-to-clip matrix once

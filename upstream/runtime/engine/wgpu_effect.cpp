@@ -200,13 +200,17 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
         out->vertices_=upload_geometry(plan->vertices,out->vertex_offset_);
         if(!out->vertices_)return {};
     }
+    out->supports_paired_depth_=s.depth==NearDepth::large && scene.depth_max==0xffffffu;
     for (const auto &batch:out->batches_) {
         const bool scene_depth=batch.target.depth==scene.depth;
         if(scene_depth && batch.target.load==At1HalLoadOp_Clear) out->writes_scene_depth_=true;
         at1HalTextureViewAddRef(batch.target.color);
         at1HalTextureViewAddRef(batch.target.depth);
         for (const auto &d:batch.draws) {
-            if(scene_depth && d.policy.writes_depth(d.paint)) out->writes_scene_depth_=true;
+            if (scene_depth) {
+                out->writes_scene_depth_ |= d.policy.writes_depth(d.paint);
+                out->supports_paired_depth_ &= d.paint==Paint::source_over;
+            }
             at1HalBindGroupAddRef(d.material);
             if (d.backdrop) at1HalBindGroupAddRef(d.backdrop);
         }
@@ -217,10 +221,13 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
     return out;
 }
 
-bool EffectRenderer::record(At1HalEncoder encoder,const Recording &recording) const {
-    if (!storage_ || !encoder || recording.owner_.lock().get()!=storage_.get()) return false;
-    return storage_->painter.encode_validated_passes(encoder,
-        {.vertices=recording.vertices_,.vertex_offset=recording.vertex_offset_},recording.vertex_count_,recording.passes_);
+bool EffectRenderer::record(At1HalEncoder encoder,const Recording &recording,At1HalTextureView exact_depth) const {
+    if (!storage_ || !encoder || recording.owner_.lock().get()!=storage_.get() ||
+        (exact_depth && !recording.supports_paired_depth())) return false;
+    const Painter::RecordingView view{
+        {.vertices=recording.vertices_,.vertex_offset=recording.vertex_offset_},
+        recording.vertex_count_,recording.passes_};
+    return storage_->painter.encode_recordings(encoder,std::span(&view,1),recording.scene_.depth,exact_depth);
 }
 
 namespace {
@@ -282,16 +289,34 @@ bool EffectRenderer::moves_to(const Recording &a,const Recording &b) const noexc
     return false;
 }
 
-bool EffectRenderer::record_sample(At1HalEncoder encoder,const Recording &left,const Recording *right,
-                                  double alpha,EffectTarget output) const {
-    if(!encoder || !std::isfinite(alpha) || alpha<0 || alpha>1)return false;
-    if(alpha==1 && right)return record_sample(encoder,*right,nullptr,0,output);
+EffectRenderer::Transition EffectRenderer::match(const Recording &left,const Recording *right) const {
+    Transition result;
+    result.left_=&left;
+    result.right_=right;
+    if (!right || !left.source_owner_ || left.source_owner_!=right->source_owner_ ||
+        left.source_lifetime_!=right->source_lifetime_ || left.owner_.lock()!=right->owner_.lock()) return result;
+    for (std::size_t i=0;i<left.sprites_.size();++i) {
+        const auto &sprite=left.sprites_[i];
+        const auto endpoint=std::ranges::find_if(right->sprites_,[&](const auto &candidate) {
+            return candidate.author==sprite.author && candidate.part==sprite.part;
+        });
+        if (endpoint!=right->sprites_.end() && sprite_motion(sprite.state,endpoint->state))
+            result.moving_sprites_.emplace_back(i,endpoint-right->sprites_.begin());
+    }
+    return result;
+}
+
+bool EffectRenderer::record_sample(At1HalEncoder encoder,const Recording &left,const Transition &transition,
+                                  double alpha,EffectTarget output,At1HalTextureView exact_depth) const {
+    if (!encoder || !std::isfinite(alpha) || alpha<0 || alpha>1 ||
+        (transition.left_ && transition.left_!=&left)) return false;
+    const auto *right=transition.right_;
+    if (alpha==1 && right) return record_sample(encoder,*right,{},0,output,exact_depth);
+    if(exact_depth && !left.supports_paired_depth())return false;
     const auto owner=std::static_pointer_cast<const Storage>(left.owner_.lock());
     if(!owner || !output.color || !output.depth || output.width!=left.scene_.width ||
        output.height!=left.scene_.height || output.depth_max!=left.scene_.depth_max ||
        output.x_scale!=left.scene_.x_scale)return false;
-    const bool pair=alpha>0 && right && left.source_owner_ && left.source_owner_==right->source_owner_ &&
-        left.source_lifetime_==right->source_lifetime_ && left.owner_.lock()==right->owner_.lock();
     At1HalBindGroup scene_material{};
     if(left.scene_sample_ && output.color!=left.scene_.color) {
         if(owner->sampled_scene!=output.color) {
@@ -303,39 +328,38 @@ bool EffectRenderer::record_sample(At1HalEncoder encoder,const Recording &left,c
         }
         scene_material=owner->sampled_material;
     }
-    auto batches=left.batches_;
-    std::vector<ScenePass> passes;passes.reserve(batches.size());
-    for(auto &batch:batches) {
-        if(batch.target.color==left.scene_.color)batch.target.color=output.color;
-        if(batch.target.depth==left.scene_.depth)batch.target.depth=output.depth;
-        for(auto &draw:batch.draws) {
-            if(scene_material && draw.material==left.scene_sample_)draw.material=scene_material;
-            if(!pair || !draw.sprite || draw.sprite_index>=left.sprites_.size())continue;
-            auto sampled=left.sprites_[draw.sprite_index];
-            const auto endpoint=std::ranges::find_if(right->sprites_,[&](const auto &candidate) {
-                return candidate.author==sampled.author && candidate.part==sampled.part;
-            });
-            if(endpoint==right->sprites_.end() || !sprite_motion(sampled.state,endpoint->state))continue;
-            const auto state=sample_sprite(sampled.state,endpoint->state,alpha);if(!state)continue;
-            sampled.state=*state;
-            draw.sprite=owner->geometry.sprite(owner->painter.materials(),sampled,true);
-            if(!draw.sprite)return false;
-        }
-        passes.push_back({batch.target,batch.draws,batch.samples_surface});
+    // The source recording owns the pass order and draw ranges. A sample
+    // provides new attachments and only the sprite parameters that changed.
+    std::vector<std::shared_ptr<const SpriteParameters>> sprites;
+    if (alpha>0) for (const auto &[i,j]:transition.moving_sprites_) {
+        auto sampled=left.sprites_[i];
+        const auto state=sample_sprite(sampled.state,right->sprites_[j].state,alpha);
+        if (!state) continue;
+        sampled.state=*state;
+        if (sprites.empty()) sprites.resize(left.sprites_.size());
+        sprites[i]=owner->geometry.sprite(owner->painter.materials(),sampled,true);
+        if (!sprites[i]) return false;
     }
-    return owner->painter.encode_validated_passes(encoder,
-        {.vertices=left.vertices_,.vertex_offset=left.vertex_offset_},left.vertex_count_,passes);
+    const Painter::DrawSubstitutions substitutions{scene_material ? left.scene_sample_ : nullptr,scene_material,sprites};
+    const Painter::RecordingView view{
+        {.vertices=left.vertices_,.vertex_offset=left.vertex_offset_},left.vertex_count_,left.passes_,
+        left.scene_.color,left.scene_.depth,output.color,output.depth,
+        scene_material || !sprites.empty() ? &substitutions : nullptr};
+    return owner->painter.encode_recordings(encoder,std::span(&view,1),output.depth,exact_depth);
 }
 
-bool EffectRenderer::record_batch(At1HalEncoder encoder,std::span<const Recording *const> ordered) const {
+bool EffectRenderer::record_batch(At1HalEncoder encoder,std::span<const Recording *const> ordered,
+                                  At1HalTextureView exact_depth) const {
     if (!storage_ || !encoder || ordered.empty() || ordered.size()>max_recordings) return false;
     std::array<Painter::RecordingView,max_recordings> views;
+    const auto scene_depth=ordered.front() ? ordered.front()->scene_.depth : nullptr;
     for (std::size_t i=0;i<ordered.size();++i) {
         const auto *r=ordered[i];
-        if (!r || r->owner_.lock().get()!=storage_.get()) return false;
+        if (!r || r->owner_.lock().get()!=storage_.get() ||
+            (exact_depth && (r->scene_.depth!=scene_depth || !r->supports_paired_depth()))) return false;
         views[i]={{.vertices=r->vertices_,.vertex_offset=r->vertex_offset_},r->vertex_count_,r->passes_};
     }
-    return storage_->painter.encode_recordings(encoder,std::span(views).first(ordered.size()));
+    return storage_->painter.encode_recordings(encoder,std::span(views).first(ordered.size()),scene_depth,exact_depth);
 }
 
 bool EffectRenderer::record(At1HalEncoder encoder,const Group &source,EffectTarget scene,

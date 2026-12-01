@@ -43,8 +43,11 @@ public:
 
     // Producer only. Callback/refusal semantics are the same as WorkPool:
     // false must leave no marker, and every refusal preserves the input.
+    // The producer may only access a returned slot while its bus marker
+    // remains unpublished. Observing that boundary is the caller's duty.
     template<class Post>
-    [[nodiscard]] Publish try_publish(Stamp stamp, Group &&group, Post &&post) noexcept {
+    [[nodiscard]] Publish try_publish(Stamp stamp, Group &&group, Post &&post,
+                                      Group **unpublished=nullptr) noexcept {
         static_assert(std::is_nothrow_invocable_r_v<bool, Post, const Ticket &>);
         if (!stamp) return Publish::invalid_stamp;
         if (!next_serial_) return Publish::exhausted;
@@ -52,9 +55,11 @@ public:
         if (slot.state.load(std::memory_order_acquire) != free) return Publish::full;
         const Ticket ticket{next_serial_++, write_};
         slot.work.emplace(Item{stamp, std::move(group)});
+        auto *const queued=unpublished ? &slot.work->group : nullptr;
         slot.serial = ticket.serial;
         slot.state.store(occupied, std::memory_order_release);
         if (std::invoke(std::forward<Post>(post), ticket)) {
+            if (unpublished) *unpublished=queued;
             write_ = (write_ + 1) % Capacity;
             return Publish::queued;
         }

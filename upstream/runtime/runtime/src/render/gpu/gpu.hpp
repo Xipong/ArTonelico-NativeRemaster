@@ -18,7 +18,7 @@
 namespace at1::hd { struct Image; }
 namespace ps2::at1_tim2_transfer { struct SourceIdentity; struct Upload; }
 namespace at1::surface_resources { struct Turn; }
-namespace at1::display_resources { struct Turn; struct CaptureTile; }
+namespace at1::display_resources { struct Turn; struct CaptureSpan; }
 namespace ps2::state { class Stream; }
 namespace at1::effect_author { struct Group; }
 namespace at1::battle_numbers { struct Draw; }
@@ -46,7 +46,7 @@ inline Mode mode() { return g_current_mode; }
 bool init(Mode m, const SurfaceTarget *target = nullptr);
 void draw(const State &s, const Vertex *v, int count);
 // Direct, ordered source object: transforms/camera never rebuild local vertices.
-void draw_world_geometry(const State &,const scene_source::WorldDraw &);
+void draw_world_geometry(const State &,const scene_source::WorldDraw &,const scene_source::Camera *camera=nullptr);
 void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes);
 void prepare_world_geometry(const scene_source::WorldMeshResource &);
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &);
@@ -69,7 +69,7 @@ void retire_images(std::uint64_t object);
 void publish_display(const ::at1::display_resources::Turn &);
 void publish_surface(const ::at1::surface_resources::Turn &);
 void restore_display(const ::at1::display_resources::Turn *);
-bool capture_tile(const ::at1::display_resources::CaptureTile &,std::span<std::uint8_t,768>);
+std::vector<std::uint8_t> capture_span(const ::at1::display_resources::CaptureSpan &);
 bool select_palette(const scene_source::PaletteSource &);
 void image_state(ps2::state::Stream &);
 void surface_state(ps2::state::Stream &);

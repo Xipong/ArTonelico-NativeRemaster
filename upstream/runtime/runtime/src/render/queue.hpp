@@ -32,6 +32,16 @@ public:
     bool active() const { return capacity_ != 0; }
     bool empty() const { return head_.load(std::memory_order_acquire) == tail_.load(std::memory_order_acquire); }  // everything published is done (a message is popped after its work)
     void post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes);
+    // Reserve the ordered marker for a producer-owned run. Its payload can
+    // be extended only while the marker remains the newest unpublished write.
+    [[nodiscard]] std::uint64_t defer_post(Type type, std::uint32_t arg0, std::uint32_t arg1,
+                                          const void *data, std::uint32_t bytes);
+    bool can_extend(std::uint64_t receipt) const noexcept {
+        return receipt && receipt==write_ && receipt!=published_;
+    }
+    void finish_deferred(std::uint64_t receipt) {
+        if (can_extend(receipt) && (!holding_ || write_ - published_ >= kBatchBytes)) publish();
+    }
     // Two required ranges become one owned payload, including on the spill
     // path. Unlike a diagnostic trailer the second range cannot be dropped.
     [[nodiscard]] bool post_split(Type type, std::uint32_t arg0, std::uint32_t arg1,
@@ -79,7 +89,7 @@ public:
     static constexpr std::uint32_t kSpilled = 0x80000000u;
 
 private:
-    template<unsigned Segments=1, bool WaitForSpace=true>
+    template<unsigned Segments=1, bool WaitForSpace=true, bool Defer=false>
     bool put(const Header &header, const void *data, std::uint32_t ring_bytes,
              const void *trailer=nullptr, std::uint32_t trailer_bytes=0,
              const void *records=nullptr, std::uint32_t records_bytes=0);

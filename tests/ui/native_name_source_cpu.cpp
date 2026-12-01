@@ -35,7 +35,7 @@ bool font(char32_t scalar,ui::HighGlyph &tile,int &advance) {
         tile[y*48+x/2]|=(x==4 || y==16?8:15)<<(4*(x&1));
     return true;
 }
-bool submit(const ui::Canvas &canvas) {
+bool submit(ui::Canvas canvas) {
     check(ui::valid(canvas));++submissions;captured=canvas;return accept;
 }
 constexpr unsigned frame=0x1700000,ctx=0x1720000;

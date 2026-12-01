@@ -50,6 +50,9 @@ def main():
         if run.returncode or 'Validation Error' in run.stderr or 'on Vulkan' not in run.stdout + run.stderr:
             raise RuntimeError(f'prefix ({fixture or "all"}) exit {run.returncode}\n{run.stdout}{run.stderr}')
         print(run.stdout, end='', flush=True)
+        for line in run.stderr.splitlines():
+            if '[motion-authored-depth]' in line:
+                print(line, flush=True)
 
 
 if __name__ == '__main__':

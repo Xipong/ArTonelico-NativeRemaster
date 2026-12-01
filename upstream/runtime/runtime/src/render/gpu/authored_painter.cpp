@@ -2,7 +2,6 @@
 #include "at1/wgpu_effect.hpp"
 #include "at1/effect_trig.hpp"
 
-#include <exception>
 
 namespace ps2::renderer::gpu::hw {
 namespace {
@@ -32,13 +31,7 @@ bool append_authored_scene(const SceneAttachment &target,const ::at1::effect_aut
             ::at1::effect_trig::source);
         if (!work) return false;
         const auto depth=work->writes_scene_depth() ? SceneDepthAccess::may_write : SceneDepthAccess::read_only;
-        std::shared_ptr<const Recording> resident=work;
-        return scene_append(target.generation,std::move(work),[](At1HalEncoder enc,std::span<const void *const> ordered) noexcept {
-            static_assert(kSceneAuthoredLimit<=painter::EffectRenderer::max_recordings);
-            std::array<const Recording *,kSceneAuthoredLimit> recordings;
-            for (std::size_t i=0;i<ordered.size();++i) recordings[i]=static_cast<const Recording *>(ordered[i]);
-            if (!authored_renderer.record_batch(enc,std::span(recordings).first(ordered.size()))) std::terminate();
-        },depth,&group,std::move(resident));
+        return scene_append(target.generation,{},{},depth,&group,std::move(work));
     } catch (const std::bad_alloc &) { return false; }
 }
 } // namespace ps2::renderer::gpu::hw

@@ -97,6 +97,105 @@ std::shared_ptr<ScopedDepthWrite> authored_write(At1HalTextureView depth) {
     return work;
 }
 
+void run_paired_depth(const char *output,bool paired,bool saturated) {
+    namespace author=::at1::effect_author;
+    need(init(Mode::primary) && g_scale==1 && g_pc_scene,"production headless paired depth initialization");
+    hw::scene_extent(w,h,w,h);
+    constexpr unsigned ceiling=0xffffffu,old=0x1234u;
+    const auto initial=[saturated](unsigned y) { return saturated && y>=32 ? far_z : old; };
+    seed_native_planes(PSMCT24,PSMZ32,initial);
+    auto seed=state(0,PSMCT24);
+    seed.ctx[0].zbuf=1ull<<32;
+    initialize_fixture_target(seed);
+    const auto attachment=hw::scene_attachment();
+    need(attachment.generation && attachment.depth,"paired depth target opened");
+
+    const auto white=std::make_shared<author::RgbaImage>(author::RgbaImage{1,1,{{255,255,255,255}}});
+    const auto blend=paired ? author::Material::Blend::source_over : author::Material::Blend::source_over_replace_alpha;
+    const auto append=[&](unsigned at,int l,int t,int r,int b,unsigned left_z,unsigned right_z,
+                          std::array<float,4> color,bool write=true,bool reject=false) {
+        hw::scene_position(at);
+        author::Group group;
+        group.surfaces={{{0,0,w,h}}};
+        group.images={{1,author::Image::Rgba{white},1,false}};
+        const auto v=[](int x,int y,unsigned z,int u,int v) {
+            return author::SpriteVertex{16*x,16*y,static_cast<int>(z),u,v};
+        };
+        author::Material material{color,blend,{},write};
+        if (reject) material.alpha.compare=author::Material::AlphaCompare::never;
+        group.passes.emplace_back(author::ImageQuad{0,1,
+            {v(l,t,left_z,0,0),v(r,t,right_z,16,0),v(l,b,left_z,0,16),v(r,b,right_z,16,16)},material,{}});
+        need(hw::append_authored_scene(attachment,group),"paired depth author rejected");
+    };
+    append(1,4,0,60,h,0x345678,0x789abc,{1,0,0,1});
+    append(1,20,0,32,h,0x987654,0x987654,{0,1,0,1},true,true); // alpha rejects both planes
+    append(2,12,0,20,h,ceiling,ceiling,{0,1,0,1},false); // depth test succeeds, depth writes disabled
+    append(2,40,0,48,h,ceiling,ceiling,{1,1,0,1}); // equality at saturation must retain high bits
+    constexpr Draw probe{24,4,0x40f000u,0x90aabbcc,0,1,false,false,true,true};
+    record(probe,3,false);
+    append(4,4,0,60,h,ceiling,ceiling,{0,0,1,1});
+    auto overwrite=state(0,PSMCT24);
+    overwrite.ctx[0].zbuf=0;
+    overwrite.ctx[0].test=0x30000; // unconditional Z write
+    constexpr unsigned replacement_z=0x1919,replacement_color=0x424251;
+    auto sprite=make_sprite({0,0,w,h},replacement_color);
+    for (auto &vertex:sprite) vertex.z=replacement_z;
+    queue_state(overwrite,sprite,5);
+
+    hw::scene_prepare(nullptr);
+    ps2::tail_trace::source_frame=1;
+    const auto enc=at1HalBeginEncoding(g_device,nullptr);
+    constexpr std::size_t bytes=w*h*sizeof(unsigned);
+    auto buf=make_buffer(3*bytes*plane_count,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
+    need(!hw::scene_encode(enc,2,nullptr,nullptr),"unexpected authored compute");
+    copy_native_planes(enc,buf,0);
+    need(!hw::scene_encode(enc,3,nullptr,nullptr),"unexpected probe compute");
+    copy_native_planes(enc,buf,bytes*plane_count);
+    need(!hw::scene_encode(enc,5,nullptr,nullptr),"unexpected whole-plane overwrite compute");
+    copy_native_planes(enc,buf,2*bytes*plane_count);
+    const auto commands=at1HalEncoderFinish(enc,nullptr);
+    at1HalSubmit(g_queue,1,&commands);hw::scene_submitted();
+    at1HalCommandBufferRelease(commands);at1HalEncoderRelease(enc);
+    std::array<unsigned,3*plane_count*w*h> actual{};
+    need(read_replay_buffer(buf,sizeof actual,actual.data()),"paired depth readback");
+    at1HalBufferRelease(buf);
+    for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
+        const auto i=y*w+x;
+        const auto raw=actual[w*h+i],float_bits=actual[2*w*h+i];
+        const float raster=std::bit_cast<float>(float_bits);
+        const auto old_z=initial(y);
+        const bool high=old_z>ceiling;
+        const bool slope=!high && x>=4 && x<60;
+        const bool yellow=x>=40 && x<48;
+        const auto old_float=float(std::min(old_z,ceiling))/16777216.f;
+        const auto expected_raw=raster==old_float ? old_z :
+            unsigned(std::clamp(std::nearbyint(raster*16777216.f),0.f,16777215.f));
+        need(raw==expected_raw,"authored depth projection lost exact bits");
+        if (yellow) need(raster==float(ceiling)/16777216.f,"maximal authored depth mismatch");
+        else if (slope) need(raster>float(0x345678u)/16777216.f &&
+                            raster<float(0x789abcu)/16777216.f,"interpolated authored depth mismatch");
+        else need(raster==old_float,"authored depth wrote outside a passing fragment");
+        const auto expected_color=yellow ? 0x00ffffu :
+            x>=12 && x<20 ? 0x00ff00u : slope ? 0x0000ffu : background(x,y)&0xffffffu;
+        need((actual[i]&0xffffffu)==expected_color,"authored alpha/Z/ordering mismatch");
+        const bool probe_hits=x>=probe.x && y>=probe.y &&
+            (2*(x-probe.x)+1)*leg_y+(2*(y-probe.y)+1)*leg_x<2*leg_x*leg_y && raw<=probe.z;
+        unsigned probe_color=0;
+        for (unsigned shift:{0u,8u,16u})
+            probe_color|=((((probe.color>>shift)&255u)+((expected_color>>shift)&255u))/2u)<<shift;
+        need((actual[3*w*h+i]&0xffffffu)==(probe_hits ? probe_color : expected_color),
+            "native exact comparison observed the wrong authored depth");
+        need(actual[4*w*h+i]==raw && actual[5*w*h+i]==float_bits,"read-only consumer changed depth planes");
+        need((actual[6*w*h+i]&0xffffffu)==replacement_color && actual[7*w*h+i]==replacement_z &&
+             actual[8*w*h+i]==std::bit_cast<unsigned>(float(replacement_z)/16777216.f),
+             "full native Z write failed to replace the preceding authored output");
+    }
+    std::ofstream file(output,std::ios::binary);
+    file.write(reinterpret_cast<const char *>(actual.data()),sizeof actual);file.close();
+    need(bool(file),"write both authored-depth checkpoint planes");
+    std::cout<<"PASS paired authored-depth oracle, including ordered native depth reader and alpha failures\n";
+}
+
 void run_z(const char *output,bool control,bool z16,bool authored_snapshot) {
     need(init(Mode::primary) && g_scale==1 && g_pc_scene,"production headless scene initialization");
     hw::scene_extent(w,h,w,h);
@@ -198,6 +297,11 @@ void run_z(const char *output,bool control,bool z16,bool authored_snapshot) {
 }
 
 int main(int argc,char **argv) try {
+    if (argc==4) {
+        ps2::renderer::gpu::run_paired_depth(argv[1],std::string_view(argv[2])=="paired",
+            std::string_view(argv[3])=="saturated");
+        return 0;
+    }
     if (argc!=5) throw std::runtime_error("usage: native-hw-z OUTPUT snapshot|attachment 32|16s snapshot|in-place");
     ps2::renderer::gpu::run_z(argv[1],std::string_view(argv[2])=="snapshot",std::string_view(argv[3])=="16s",
                         std::string_view(argv[4])=="snapshot");

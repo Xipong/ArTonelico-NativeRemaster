@@ -966,11 +966,11 @@ void Patch::finish_prepared_encounter(Cpu &c) {
        c.r[29].w[0]!=input.caller_stack || c.r[31].d[0]!=at1_encounter_gauge::kDrawReturn ||
        pending.count!=input.draw.count || input.frame!=hud::source_frame() ||
        input.epoch!=hud::epoch.load(std::memory_order_acquire) ||
-       !hud::enabled.load(std::memory_order_acquire) || g_watch_on || encounter_movie() ||
-       pending.canvas.space.display!=win::display())
+       !hud::enabled.load(std::memory_order_acquire) || g_watch_on || encounter_movie())
         throw std::runtime_error("Native encounter source invocation changed");
     pending.canvas.encounter_base_draws=pending.count;
-    if(!win::submit(pending.canvas))throw std::runtime_error("Native encounter canvas submission failed");
+    pending.canvas.encounter_base_owner=input.caller_stack;
+    if(!win::submit(std::move(pending.canvas)))throw std::runtime_error("Native encounter canvas submission failed");
     for(unsigned i=0;i<pending.count;++i) {
         auto &draw=pending.draws[i];
         draw.material_only=true;
@@ -979,8 +979,6 @@ void Patch::finish_prepared_encounter(Cpu &c) {
         }
         at1_ui_screen::publish(c,draw);
     }
-    if(::at1::encounter_hud_qa::armed(input.frame))
-        ::at1::encounter_hud_qa::admitted(input.frame,input.epoch,input.caller_stack,pending.count);
 }
 
 bool Patch::prepared_encounter_pair(std::uint32_t stack,std::uint32_t sprite,

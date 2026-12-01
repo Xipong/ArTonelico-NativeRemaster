@@ -15,6 +15,7 @@
 #include <vector>
 #include <stdexcept>
 #include <initializer_list>
+#include <utility>
 
 namespace at1::window_ui {
 using Raster = native_ui::Raster;
@@ -101,6 +102,7 @@ struct Canvas {
     Layer layer=Layer::modal; // HUD precedes the modal page regardless of submit order
     bool authored_hud_base=false; // one field HUD base, below ordinary HUD overlays
     unsigned encounter_base_draws=0; // exact initial image instances of the retail encounter gauge
+    std::uint32_t encounter_base_owner{}; // diagnostic source identity
 };
 struct PresentTicket {
     std::uint64_t frame{},revision{},owner_epoch{};
@@ -188,13 +190,14 @@ inline bool valid(const Canvas &c) {
     if(image_pixels>4*1024*1024)return false;
     return true;
 }
-using Submit = bool (*)(const Canvas &);
-inline std::atomic<Submit> submitter{nullptr};
-inline void install(Submit fn) { submitter.store(fn,std::memory_order_release); }
+using Submit = bool (*)(const Canvas &); // render-owned HUD accumulation
+using Publish = bool (*)(Canvas);
+inline std::atomic<Publish> submitter{nullptr};
+inline void install(Publish fn) { submitter.store(fn,std::memory_order_release); }
 inline bool available() { return submitter.load(std::memory_order_acquire)!=nullptr; }
-inline bool submit(const Canvas &c) {
+inline bool submit(Canvas c) {
     const auto fn=submitter.load(std::memory_order_acquire);
-    return fn && valid(c) && fn(c);
+    return fn && valid(c) && fn(std::move(c));
 }
 
 // The vertex/fragment pipeline reads this 48-byte immutable record. Its bounds

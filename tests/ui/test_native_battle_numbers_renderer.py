@@ -40,7 +40,20 @@ def test_typed_battle_number_consumer(tmp_path):
     hd = (GPU / 'at1_hd_gpu.inc').read_text()
     (tmp_path / 'number_helpers.inc').write_text(scope(hd, 'bool compose_battle_numbers('))
     (tmp_path / 'number_consumer.inc').write_text(scope(source, 'bool draw_battle_numbers('))
-    result = run_fixture(tmp_path, 'native_battle_numbers_renderer_cpu')
+    renderer = (RT / 'src/render/renderer.cpp').read_text()
+    scope_names = [
+        'authored_scene::transport::Stamp native_ui_stamp(',
+        'bool publish_native_ui(', 'bool render_battle_numbers(', 'bool submit_battle_numbers(',
+        'bool render_native_ui(', 'bool submit_native_ui(', 'WindowUiResult render_window_ui(',
+        'bool submit_window_ui(', 'void consume_native_ui(',
+    ]
+    first = renderer.index('using NativeUiWork=')
+    last = renderer.index(scope_names[0], first)
+    helpers = renderer[first:last] + scope(renderer, 'enum class WindowUiResult') + ';\n'
+    helpers += '\n'.join(scope(renderer, signature) for signature in scope_names)
+    helpers = '#define PS2_GPU\n' + helpers + '\n#undef PS2_GPU\n'
+    (tmp_path / 'ordered_native_ui.inc').write_text(helpers)
+    result = run_fixture(tmp_path, 'native_battle_numbers_renderer_cpu', [RT / 'src/render/queue.cpp'])
     assert result['checks'] >= 100
     assert not result['game_launched']
 

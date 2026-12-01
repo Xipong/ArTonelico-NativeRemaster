@@ -38,11 +38,11 @@ bool raster(char32_t scalar,ui::Glyph &glyph) {
     if(scalar!=U' ')glyph.alpha4.fill(0xff);
     return true;
 }
-bool submit(const ui::Canvas &canvas) {
+bool submit(ui::Canvas canvas) {
     assert(ui::valid(canvas)&&canvas.glyph_mode&&!canvas.glyphs.empty()&&canvas.rgba.empty());
     ++calls;captured=canvas;return accept;
 }
-bool unexpected_window_canvas(const window_ui::Canvas &) {
+bool unexpected_window_canvas(window_ui::Canvas) {
     std::cerr<<"System submitted a window-space canvas instead of preserving the original scene\n";
     std::abort();
 }
