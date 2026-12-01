@@ -783,7 +783,13 @@ namespace owned_image=hw::native_image;
 owned_image::Registry g_native_images;
 std::map<owned_image::Texture::Key,std::weak_ptr<const owned_image::Texture>> g_image_bindings;
 using PaletteViewKey=std::array<std::uint64_t,7>;
-std::map<PaletteViewKey,std::weak_ptr<const owned_image::Palette>> g_palette_views;
+struct PaletteView {
+    std::weak_ptr<const owned_image::Image> source;
+    std::shared_ptr<const owned_image::Palette> palette;
+};
+// Palette selection prepares a value for a later draw. Its source revision,
+// not the lifetime of that draw's temporary binding, owns the prepared view.
+std::map<PaletteViewKey,PaletteView> g_palette_views;
 unsigned g_image_publications{};
 std::optional<::at1::display_resources::Turn> g_native_display;
 struct SurfaceReadback {
@@ -4195,25 +4201,28 @@ void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
 
 void publish_image(const at1_tim2_transfer::Upload &source) {
     if(!source.valid())throw std::logic_error("invalid authored image resource");
-    flush_all();
+    // Every admitted sprite/world draw already holds immutable image and
+    // palette leases. Publishing a CPU value cannot change those leases or
+    // a surface, so it is not a raster/batch boundary. Later draws resolve
+    // the new revision in FIFO order; identical payloads keep the old one.
     if(!g_pc_scene || source.width>2048 || source.height>2048 ||
        !g_native_images.upload({source.source.object,source.source.part,source.source.bank},
                               {source.width,source.height,source.format},source.pixels))
         throw std::runtime_error("Cannot publish native image resource");
     if(++g_image_publications==64) {
         std::erase_if(g_image_bindings,[](const auto &entry){return entry.second.expired();});
-        std::erase_if(g_palette_views,[](const auto &entry){return entry.second.expired();});
+        std::erase_if(g_palette_views,[](const auto &entry){return entry.second.source.expired();});
         g_image_publications=0;
     }
 }
 
 void retire_images(std::uint64_t object) {
-    // Queued draws capture their immutable leases before the source object
-    // can be retired or published again with a new revision.
-    flush_all();
+    // Retirement revokes future lookup, while open batches and retained
+    // frames keep their exact image/palette values without a forced flush.
     if(object)g_native_images.release_object(object);
     else g_native_images.release_if([](const auto &key){return !(key.object&at1_tim2_transfer::kNativeSourceBit);});
     std::erase_if(g_image_bindings,[](const auto &entry){return entry.second.expired();});
+    std::erase_if(g_palette_views,[](const auto &entry){return entry.second.source.expired();});
 }
 
 bool select_palette(const scene_source::PaletteSource &source) {
@@ -4221,13 +4230,7 @@ bool select_palette(const scene_source::PaletteSource &source) {
     const auto &key=source.image;
     const auto image=g_native_images.find({key.object,key.part,key.bank});
     if(!image)return false;
-    const auto identity=palette_view_key(*image,source);
-    auto &view=g_palette_views[identity];
-    if(!view.expired())return true;
-    auto palette=g_native_images.load_palette({},*image,palette_patch(source));
-    if(!palette)return false;
-    view=palette;
-    return true;
+    return bool(native_palette_view(image,source));
 }
 
 void image_state(ps2::state::Stream &state) {

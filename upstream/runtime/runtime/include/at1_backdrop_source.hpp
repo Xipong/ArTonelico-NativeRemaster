@@ -32,9 +32,12 @@ inline void require_source() {
         {0x134590,0x340,0x6cfad859}, {0x134c34,0xfc,0xade2e3f3},
         {0x13520c,0x268,0x947f08b1},
     };
-    static_assert([] {for (const auto s:spans)
-        if(!source_memory_revision::covers_code(proof,s.first,s.bytes))return false;
-        return true;}());
+    static_assert([] {
+        for (const auto s:spans) {
+            if(!source_memory_revision::covers_code(proof,s.first,s.bytes))return false;
+        }
+        return true;
+    }());
     static source_memory_revision::CachedCheck check;
     if(!check.matches(source_memory_revision::revision(PS2_RAM,proof),[] {
         for(const auto s:spans) {

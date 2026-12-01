@@ -195,10 +195,46 @@ void palettes() {
 void lifetime() {
     reset();const auto a=colors(32,0x80315273u),b=colors(32,0x807b29d1u);
     publish({object,0,0},PSMCT32,8,4,a);image({object,0,0},PSMCT32,0);
+    // Repeated publication and a different source can occur between draws
+    // without forcing the prior immutable material onto the GPU yet.
+    publish({object,0,0},PSMCT32,8,4,a);
+    publish({object+320,0,0},PSMCT32,8,4,a);
     publish({object,0,0},PSMCT32,8,4,b);image({object,0,0},PSMCT32,8);
-    publish({object+320,0,0},PSMCT32,8,4,a);image({object+320,0,0},PSMCT32,16);
+    image({object+320,0,0},PSMCT32,16);
     retire_images(object);retire_images(object+320);
-    const auto got=pixels();rectangle(got,a,0);rectangle(got,b,8);rectangle(got,a,16);
+    // Reusing the same source identity must not rewrite either retained
+    // version. No explicit raster flush separates these lifetimes.
+    publish({object,0,0},PSMCT32,8,4,a);image({object,0,0},PSMCT32,24);
+    retire_images(object);
+    const auto got=pixels();rectangle(got,a,0);rectangle(got,b,8);rectangle(got,a,16);rectangle(got,a,24);
+}
+void palette_lifetime() {
+    reset();const auto first=colors(16,0x80315273u),second=colors(16,0x807b29d1u);
+    std::vector<U> indices(32);for(U i=0;i<32;++i)indices[i]=i%16;
+    const source::PaletteSource palette{{object,1,0},0,16,0,0,source::PaletteSource::Order::index4};
+    publish({object,0,0},PSMT4,8,4,indices);
+    publish(palette.image,PSMCT32,8,2,first);
+    // Preparing a palette before its first draw and repeating that selection
+    // after unrelated publications must preserve the same source contents.
+    for(unsigned i=0;i<80;++i) {
+        need(select_palette(palette),"prepared palette unavailable");
+        publish({object+320,0,0},PSMCT32,8,4,colors(32,0x80325416u+i));
+    }
+    image({object,0,0},PSMT4,0,0,0x8000000080ull,palette);
+    publish(palette.image,PSMCT32,8,2,first);
+    image({object,0,0},PSMT4,8,0,0x8000000080ull,palette);
+    publish(palette.image,PSMCT32,8,2,second);
+    image({object,0,0},PSMT4,16,0,0x8000000080ull,palette);
+    retire_images(object);
+    publish({object,0,0},PSMT4,8,4,indices);
+    publish(palette.image,PSMCT32,8,2,first);
+    image({object,0,0},PSMT4,24,0,0x8000000080ull,palette);
+    retire_images(object);
+    const auto got=pixels();
+    for(U trial=0;trial<4;++trial) {
+        std::vector<U> expected;for(const auto index:indices)expected.push_back((trial==2?second:first)[index]);
+        rectangle(got,expected,trial*8);
+    }
 }
 void surface_materials() {
     reset();constexpr std::array<U,3> inks{0x80315273,0x807b29d1,0x8029a4d3};
@@ -326,7 +362,8 @@ int main(int argc,char **argv) {
         need(argc>=2,"missing test case");need(init(Mode::primary),"headless native GPU initialization failed");
         const std::string_view name=argv[1];
         if(name=="offscreen")offscreen_surface();else if(name=="formats")formats();else if(name=="palettes")palettes();
-        else if(name=="lifetime")lifetime();else if(name=="surfaces")surface_materials();
+        else if(name=="lifetime")lifetime();else if(name=="palette-lifetime")palette_lifetime();
+        else if(name=="surfaces")surface_materials();
         else if(name=="pabe")pabe_material_pixels();
         else if(name=="checkpoint")checkpoint();else if(name=="required-owner")required_owner();
         else if(name=="retail-quads"){need(argc==3,"missing retail source file");source_quads(argv[2]);}

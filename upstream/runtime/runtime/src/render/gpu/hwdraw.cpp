@@ -8564,8 +8564,8 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     const auto *setup=node.material->setup.data();
     // Resident MODULATE/RGBA clamps channels before the two-word field
     // sample packs them. A fogged source must also stay in the byte domain.
-    // These texture reads are from an immutable decoded buffer; the live
-    // executor flushes before encoding a decoder write.
+    // Each decoded texture lease is immutable. The decoder uploads new
+    // storage on admission; later publications cannot overwrite this read.
     constexpr unsigned modulated_rgba=2u|8192u;
     const bool byte_fog=!(setup[0]&4u) ||
         (node.mesh->byte_fog && sample.object.fog>=0.f && sample.object.fog<=255.f);
