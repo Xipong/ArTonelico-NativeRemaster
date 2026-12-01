@@ -22,6 +22,7 @@ pub mod ffi {
 mod commands;
 mod convert;
 mod device;
+mod gpu_profile;
 mod pipeline;
 mod queue_timing;
 mod resources;

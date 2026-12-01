@@ -268,10 +268,12 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
     const auto field_texture=make_sampled_texture(g_device,At1HalTextureFormat_RGBA8Unorm,1,1,1);
     const std::array field_texel{0x80808080u};
     upload_sampled_texture(g_queue,field_texture->texture,0,1,1,field_texel);
-    const auto sprite_texture=make_sampled_texture(g_device,At1HalTextureFormat_RGBA8Unorm,4,2,1);
+    const auto sprite_texture=make_sampled_texture(g_device,At1HalTextureFormat_RGBA8Unorm,4,2,2);
     const std::array samples{0x00101080u,0x20401080u,0x40804010u,0x80902040u,
                              0x20008090u,0x60001070u,0x80206010u,0x80607080u};
+    const std::array mip_samples{0x80e01024u,0x28a02090u};
     upload_sampled_texture(g_queue,sprite_texture->texture,0,4,2,samples);
+    upload_sampled_texture(g_queue,sprite_texture->texture,1,2,1,mip_samples);
     const auto stamp=[&](unsigned id,unsigned depth,unsigned color,unsigned compare,unsigned format,
             bool blend=false,std::optional<unsigned> field_ref=std::nullopt,bool opposite=false,unsigned strips=0,bool sprite=false) {
         auto node=std::make_shared<live::WorldInstance>();
@@ -797,6 +799,42 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         need(blocked==run(),"ineligible material blocks short residual adoption");
         std::cout<<"Overlapping residual World draws: "
                    "exact RGBA/raw Z16S/float Z after the Z32 prefix.\n";
+        unsetenv("AT1_WORLD_FIELD_RESIDUAL_QA");
+        // Reuse the production result arena across a dense frame and two
+        // gapped frames. The four clusters surround whole empty tiles; their
+        // non-aligned origins and extents also cut through edge workgroups.
+        // The last (32nd) rectangle has zero alpha but still owns its Z write.
+        for (unsigned phase=0;phase<3;++phase) {
+            frame.actions.clear(); frame.world_nodes.clear(); frame.geometry.reset();
+            add(stamp(979,65543,0x80704020u,1,0x30,false,std::nullopt,true));
+            add(stamp(980,65543,0x80704020u,1,0x30));
+            for (unsigned i=0;i<32;++i) {
+                const bool last=i==31;
+                const auto color=last ? 0x0042815au : 0x60406090u+i*0x00010103u;
+                auto n=stamp(981+i,20+i,color,2,PSMZ16S,true,last ? 0u : (i%3 ? 64u : 150u),
+                    false,0,true);
+                if (phase) {
+                    const unsigned shift=phase-1;
+                    n->scissor={5u+shift+(i%2 ? 34u : 0u),5u+shift+(i%4>=2 ? 16u : 0u),9,7};
+                }
+                add(n);
+            }
+            setenv("AT1_WORLD_FIELD_WIDE_QA","1",1);
+            const auto before=world_direct_resolves;
+            const auto tiled=run();
+            need(world_direct_resolves>before,"tile coverage fixture executes native field composition");
+            unsetenv("AT1_WORLD_FIELD_WIDE_QA");
+            setenv("AT1_WORLD_SERIAL_SNAPSHOT_QA","1",1);
+            need(tiled==run(),"tile holes, edges and bit 31 preserve every ordered RGBA and depth sample");
+            unsetenv("AT1_WORLD_SERIAL_SNAPSHOT_QA");
+            if (phase) {
+                constexpr unsigned empty=16*width+8,last=24*width+42;
+                need(tiled[plane+empty]==65543u && tiled[plane+last]==51u &&
+                     tiled[2*plane+last]==std::bit_cast<unsigned>(51.f/16777216.f),
+                     "empty tiles reject stale outputs and the final zero-alpha rectangle writes both depths");
+            }
+        }
+        std::puts("Native field tiles: dense-to-gapped reuse, partial edges and all 32 ordered bits match serial RGBA/raw/float output.");
         return;
     }
     if (camera_fixture) {
@@ -855,14 +893,14 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
             if (i) source.space=scene_source::WorldSpace::billboard;
             draw.setup[0]=512u|2048u|1u; // opaque attachment draw
             draw.setup[7]=1u<<8;
-            auto material=std::make_shared<WorldMaterial>(*left->material);
+            // stamp owns a fresh material; specialize it before publication.
+            const auto &material=left->material;
             material->look=classify(draw.setup.data(),true);
             material->look.sloped_depth=true;
             material->setup[0]=draw.setup[0];
             material->setup[7]=draw.setup[7];
             material->setup[51]=0;
             material->buffer=resident_buffer(std::span<const unsigned>(material->setup),At1HalBufferUsage_Storage);
-            left->material=std::move(material);
             left->state=world_uniform(draw,*g,*left->mesh);
             left->uniform=upload_world_parameters(left->state);
             auto right=std::make_shared<WorldInstance>(*left);
@@ -1245,8 +1283,14 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         return stamp(id,depth,(alpha<<24)|0x00808080u,2,0x3a,true,aref,reversed,0,true);
     };
     auto first_sprite=sprite(800,20,128,0,false);
+    first_sprite->material->setup[0]&=~16384u; // Point filtering with the sprite chart bounds.
+    first_sprite->material->buffer=resident_world_material(first_sprite->material->setup);
     add(first_sprite);
-    add(sprite(801,30,96,64,true));
+    auto mip_sprite=sprite(801,30,96,64,true);
+    // Fixed LOD 1, with linear selection inside the chosen mip.
+    mip_sprite->material->setup[52]=(16u<<16u)|(4u<<5u)|(1u<<1u)|1u;
+    mip_sprite->material->buffer=resident_world_material(mip_sprite->material->setup);
+    add(mip_sprite);
     add(sprite(802,25,64,64,false));
     auto ordinary_sprite=sprite(803,30,112,64,false);
     ordinary_sprite->material->setup[41]=0u;
@@ -1461,7 +1505,12 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
             op.world=node;
         };
         const auto bind_indexed_source=[&](const auto &node,unsigned bank) {
-            node->material=std::make_shared<live::WorldMaterial>(*node->material);
+            // A different image lease starts with its own specialization and
+            // binding caches, just like production material admission.
+            auto material=std::make_shared<live::WorldMaterial>();
+            material->setup=node->material->setup;
+            material->look=node->material->look;
+            node->material=std::move(material);
             auto &words=node->material->setup;
             words[12]=0;words[13]=1;words[15]=3u|(3u<<8);
             node->material->native_image=bind_native_image(words.data(),nullptr,{image_id,0,0},
@@ -1578,8 +1627,9 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
                      <<", color/depth copies "<<serial.color_copies<<'/'<<serial.depth_copies
                      <<" -> "<<shared.color_copies<<'/'<<shared.depth_copies<<'\n';
             need(shared.passes && shared.dispatches && !serial.dispatches &&
-                 shared.color_copies<serial.color_copies && shared.depth_copies<serial.depth_copies,
-                 "native World gather replaces per-draw color and depth snapshots");
+                 shared.color_copies<=serial.color_copies && shared.depth_copies<=serial.depth_copies &&
+                 shared.color_copies+shared.depth_copies<serial.color_copies+serial.depth_copies,
+                 "native World gather reduces total snapshots even when opaque serial draws skip color copies");
             need(shared.imports==1,"independent materials share one sampled import");
         }
         const auto palette_groups=source_run(false,false,false,Domain::palette_import);
@@ -1601,8 +1651,9 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
                  "batched field composition matches hardware GEQUAL with changing palettes");
             need(paired.imports==2 && paired_serial.imports==paired.imports,
                  "one sampled upload per distinct indexed texture across independent materials");
-            need(paired.color_copies+paired.depth_copies<paired_serial.color_copies+paired_serial.depth_copies,
-                 "compatible field materials reduce total attachment copies at identical pixel output");
+            need(!paired.color_copies && !paired.depth_copies &&
+                 !paired_serial.color_copies && !paired_serial.depth_copies,
+                 "proven opaque paired-depth materials need no attachment snapshots at identical pixel output");
             std::cout<<"Canonical paired World "<<(format==PSMZ16 ? "Z16" : "Z16S")<<": uploads="<<paired.imports<<" color copies="<<paired.color_copies<<" depth copies="<<paired.depth_copies
                      <<" resolves="<<paired.dispatches<<" serial color copies="<<paired_serial.color_copies<<'\n';
         }

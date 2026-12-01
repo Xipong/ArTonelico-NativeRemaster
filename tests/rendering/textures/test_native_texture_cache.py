@@ -28,7 +28,7 @@ def texture_cache(tmp_path_factory):
 
 
 @pytest.mark.parametrize("case", ["native-leases", "replacement-leases",
-                                 "oversized-native", "oversized-replacement"])
+                                 "oversized-native", "oversized-replacement", "alpha-bounds", "alpha-proofs"])
 def test_native_texture_cache_consumers(texture_cache, case):
     result = subprocess.run([texture_cache, case], capture_output=True, text=True, timeout=60)
     assert result.returncode == 0 and f"PASS {case}" in result.stdout, result.stdout + result.stderr

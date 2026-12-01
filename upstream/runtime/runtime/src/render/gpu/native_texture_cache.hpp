@@ -14,6 +14,7 @@
 #include <vector>
 #include "at1_hd_textures.hpp"
 #include "native_image_binding.hpp"
+#include "native_material_alpha.hpp"
 
 namespace ps2::renderer::gpu::hw {
 
@@ -40,6 +41,7 @@ struct DecodedTexture {
     At1HalTextureView view{};
     std::shared_ptr<const native_image::Palette> palette;
     std::uint64_t bytes{};
+    material_alpha::Range alpha;
     ~DecodedTexture() {
         if(view)at1HalTextureViewRelease(view);
         if(texture)at1HalTextureRelease(texture);
@@ -228,6 +230,7 @@ public:
         std::array<std::vector<std::uint32_t>,7> pixels;
         std::array<At1HalRgba8MipData,7> mips{};
         std::uint64_t bytes=0;
+        material_alpha::Range alpha{255,0};
         for(unsigned i=0;i<source.levels;++i) {
             const auto w=std::max(1u,(source.width+(1u<<i)-1)>>i);
             const auto h=std::max(1u,(source.height+(1u<<i)-1)>>i);
@@ -237,6 +240,7 @@ public:
                 std::uint64_t(source.texa&255u)|(std::uint64_t((source.texa>>8)&255u)<<32),
                 source.aem,w,h,source.palette_format,source.palette_first);
             if(!decoded)throw std::runtime_error("Incomplete native image resource");
+            alpha.include(material_alpha::rgba(*decoded));
             if(w!=physical_w || h!=physical_h) {
                 // Expand from the last row so later destinations cannot
                 // overwrite the original rows that are still needed.
@@ -258,6 +262,7 @@ public:
         if(!at1HalQueueWriteRgba8MipChain(queue_,value->texture,source.levels,mips.data()))
             throw std::runtime_error("Cannot upload native sampled texture");
         value->bytes=bytes;
+        value->alpha=alpha;
         // The interner only holds weak palette identities. Keep the identity
         // reusable as long as the corresponding sampled result can be reused.
         value->palette=source.palette;
@@ -299,6 +304,7 @@ public:
         auto value=make_sampled_texture(device_,format,width,height,1);
         upload_sampled_texture(queue_,value->texture,0,width,height,words);
         value->bytes=words.size_bytes();
+        if(!compressed || transcode)value->alpha=material_alpha::rgba(words);
         remember(replacements_,key,value);
         return value;
     }

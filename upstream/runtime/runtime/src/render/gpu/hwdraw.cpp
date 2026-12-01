@@ -842,7 +842,12 @@ At1HalRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_o
         fs.entryPoint=sv(gather ? "fs_field_capture" :
             commit ? (color ? "fs_field_write_color" : "fs_field_write_depth") :
             (color ? "fs_field_color" : "fs_field_depth"));
-        fs.constantCount=0; fs.constants=nullptr;
+        // record_world_instance admits only the material contract of this variant.
+        auto field_material=AT1_HAL_CONSTANT_ENTRY_INIT;
+        field_material.key=sv("WORLD_FIELD_MATERIAL");
+        field_material.value=1.0;
+        fs.constantCount=world_gather ? 1u : 0u;
+        fs.constants=world_gather ? &field_material : nullptr;
         d.layout=world_gather ? g_gpu.world_field_pl : commit ? g_gpu.field_write_pl : g_gpu.field_pl;
         d.vertex.entryPoint=sv(world_gather ? "vs_world_field" : gather ? "vs_field" :
             commit ? "vs_field_write" : "vs_field_resolve");
@@ -901,6 +906,7 @@ At1HalBindGroupLayout make_layout(Context &c, std::initializer_list<At1HalBindGr
 
 constexpr unsigned field_batch_max=16;
 constexpr unsigned world_field_wide_max=32;
+static_assert(field_batch_max<=32 && world_field_wide_max<=32); // one ordered candidate bit per field shape
 constexpr std::uint64_t field_sample_bytes=32u<<20;
 constexpr unsigned world_field_clear_group_bytes=128*16; // 128 vec4u stores
 static_assert(field_sample_bytes%world_field_clear_group_bytes==0);
@@ -1347,6 +1353,7 @@ struct WorldMesh {
     std::uint32_t metadata_words{};
     bool normal_prefix{};
     bool byte_fog=true;
+    material_alpha::Range alpha{255,0};
     bool cartesian_strip{};
     std::array<scene_source::Vector,2> bounds{};
     mutable std::shared_ptr<SceneBindings> uv_bindings;
@@ -1356,6 +1363,14 @@ struct WorldImage {
     bool exact_alpha{};
     std::shared_ptr<DecodedTexture> texture;
 };
+struct WorldRasterPacket {
+    WorldPath path=WorldPath::none;
+    std::uint64_t state_key{};
+    std::array<At1HalRenderPipeline,4> pipelines{};
+    unsigned writes{};
+    bool blend_constant{};
+};
+
 struct WorldMaterial {
     std::array<std::uint32_t,kHwSetup> setup{};
     Look look;
@@ -1365,6 +1380,19 @@ struct WorldMaterial {
     std::shared_ptr<SceneBindings> bindings;
     std::shared_ptr<WorldFieldBinding> field_binding, sample_field_binding;
     std::shared_ptr<const WorldImage> replacement;
+    // The device pipeline cache owns the handles. Keep separate packets for
+    // the source vertex path and its sampled translation, each with snapshot
+    // and attachment Z. Fused alpha fail has a distinct source packet.
+    // Every packet also checks the effective material state: a sampled tint
+    // can change a proven alpha specialization without changing the owner.
+    mutable std::array<WorldRasterPacket,5> raster_packets{};
+    // Created once after a proof succeeds; the original descriptor remains
+    // available for a later fade or an interpolated pose with different alpha.
+    struct SourceCopy {
+        std::array<std::uint32_t,kHwSetup> setup;
+        SceneBuffer buffer;
+    };
+    std::unique_ptr<SourceCopy> source_copy;
 };
 // Material descriptors are immutable GPU resources. Instances still own
 // their decoded texture, palette revision and binding caches independently.
@@ -5084,6 +5112,8 @@ std::shared_ptr<const live::WorldMesh> resident_mesh(const scene_source::WorldDr
     for(unsigned i=0;i<geometry.count;++i) {
         const auto fog=geometry.vertices[i].fog;
         mesh->byte_fog &= fog>=0.f && fog<=255.f;
+        const auto alpha=geometry.vertices[i].rgba>>24;
+        mesh->alpha.include({alpha,alpha});
         local[i]=geometry.vertices[i].local;
         local[local_count+i]=geometry.vertices[i].normal;
         local[2*local_count+i]=geometry.vertices[i].extra;
@@ -6811,8 +6841,8 @@ bool world_field_family(const std::uint32_t *s) {
 }
 
 bool field_capture_material(const Look &look,const std::uint32_t *s) {
-    // Shading flags (texture, coordinates, filtering, texture alpha, fog)
-    // are evaluated by the ordinary shader during gather. The fold is an
+    // The gather evaluates the authored coordinates, filtering, texture
+    // alpha and fog before its ordered color/depth fold. The fold is an
     // explicit CT24 source-over equation with GEQUAL 16-bit Z and
     // GEQUAL/FB_ONLY alpha. The gather stores the per-shape alpha reference.
     constexpr unsigned required=0x0a48u, source_flags=0xe016u;
@@ -8116,7 +8146,7 @@ class SceneRenderPass {
                             unsigned minimum=4) {
             Wave wave;
             scene_snapshot_batch::Rect bounds{};
-            std::uint64_t samples=0;
+            std::uint64_t samples=0,tiled_scan=0;
             for (const auto &run:inputs) {
                 const auto area=run.bounds.area();
                 if (area>area_limit-samples) break;
@@ -8125,9 +8155,16 @@ class SceneRenderPass {
                 entry[0]=box.x; entry[1]=box.y; entry[2]=box.w; entry[3]=box.h;
                 entry[4]=static_cast<std::uint32_t>(base+samples);
                 samples+=area;
+                // A rectangle can straddle either edge of an 8x8 tile.
+                // Sum its worst aligned coverage instead of charging every
+                // pixel in the union for every primitive. No CPU bin grid is
+                // built; this bound is independent of the growing origin.
+                tiled_scan+=((std::uint64_t(box.w)+14)&~7ull)*
+                            ((std::uint64_t(box.h)+14)&~7ull);
                 bounds=scene_snapshot_batch::unite(bounds,box);
                 ++wave.fitting;
-                if (wave.fitting>=minimum && bounds.area()<=samples && bounds.area()*wave.fitting<=samples*8u) {
+                if (wave.fitting>=minimum && bounds.area()<=samples &&
+                    std::min(bounds.area()*wave.fitting,tiled_scan)<=samples*8u) {
                     wave.bounds=bounds;
                     wave.samples=samples;
                     wave.count=wave.fitting;
@@ -8173,7 +8210,6 @@ class SceneRenderPass {
         // Both waves have distinct compact sample addresses. The second
         // result rectangle owns only pixels outside the first rectangle.
         metadata[2]=extra.h;
-        metadata[3]=extra.area() ? first.count : 0;
         metadata[4]=admitted.x; metadata[5]=admitted.y; metadata[6]=admitted.w; metadata[7]=admitted.h;
         metadata[13]=extra.x; metadata[14]=extra.y; metadata[15]=extra.w;
         // Each replay metadata slice is uploaded before its first read.
@@ -8467,13 +8503,41 @@ struct WorldPhaseCamera {
     WorldCameraLease binding;
 };
 
-bool world_pipelines_ready(const Look &look,WorldPath path) {
-    const auto cached=[&](const Look &state,bool depth=false,bool alpha=false) {
-        return pipeline_for(state,depth,alpha,nullptr,PipelineUse::Cached,path)!=nullptr;
+const WorldRasterPacket *world_raster_packet(const WorldMaterial &material,const Look &look,
+        WorldPath path,PipelineUse use) {
+    const auto slot=look.fused_afail ? 4u : 2u*unsigned(look.hardware_z)+unsigned(path==WorldPath::translation);
+    // alpha_two changes the ordered pass sequence, but not the primary PSO.
+    const auto key=std::uint64_t(pipe_key(look,false,false))|(std::uint64_t(look.alpha_two)<<32);
+    auto &cached=material.raster_packets[slot];
+    if (cached.path==path && cached.state_key==key) return &cached;
+
+    WorldRasterPacket packet;
+    packet.path=path;
+    packet.state_key=key;
+    packet.blend_constant=look.blend && (look.src==kConst || look.src==kInvConst || look.dst==kConst || look.dst==kInvConst);
+    unsigned count=0;
+    bool valid=true;
+    const auto prepare=[&](At1HalRenderPipeline pipeline,const Look &mode,bool depth_only,bool alpha_only,unsigned,unsigned) {
+        packet.pipelines[count++]=pipeline;
+        valid &= pipeline!=nullptr;
+        // Match every split pass, regardless of how its fragment test may
+        // discard. This is the write mask used by the snapshot frontier.
+        if (!depth_only && (alpha_only || mode.mask)) packet.writes|=scene_snapshot_batch::color;
+        if (writes_depth(mode,depth_only,alpha_only)) packet.writes|=scene_snapshot_batch::depth;
     };
-    return cached(look) && (!look.two_pass || cached(look,true)) &&
-        (!look.alpha_two || cached(look,false,true)) &&
-        (look.pabe_pass!=1 || cached(pabe_unblended(look)));
+    if (!look.fused_afail && split_draws(look)) {
+        // Only the subpass order matters here. Vertex ranges are supplied
+        // later by the mesh or by the active floor clip.
+        Run shape{};
+        shape.shapes=1;
+        record_split_shapes(shape,look,0,prepare,path,use);
+    } else prepare(pipeline_for(look,false,false,nullptr,use,path),look,false,false,0,0);
+    if (!valid) return nullptr;
+
+    // A speculative sample can miss a cold pipeline. Publish only complete
+    // packets so the next required source draw can still build that variant.
+    cached=packet;
+    return &cached;
 }
 
 bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,SceneBindings &transient_bindings,
@@ -8519,15 +8583,69 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
                    (program.info[1] ? WorldPath::model : WorldPath::field);
     const auto use=replay ? replay->pipeline_use : PipelineUse::Draw;
     auto look=node.material->look;
+    const auto *setup=node.material->setup.data();
+    auto material_buffer=node.material->buffer.get();
     if (look.native_compose && look.ztest && !look.storage_depth && exact_attachment_compare && !force_snapshot_z()) {
         auto attachment=look;
         attachment.hardware_z=true;
         // A certified attachment comparison and the immutable integer
         // snapshot make the same depth decision. Keep the resident split
         // passes when a speculative sample would need a cold specialization.
-        if (use!=PipelineUse::Cached || world_pipelines_ready(attachment,path)) look=attachment;
+        if (use!=PipelineUse::Cached ||
+            world_raster_packet(*node.material,attachment,path,use)) look=attachment;
     }
-    const bool destination=(look.native_compose && !node.material->setup[51]) || look.gs_source_over;
+    const auto instances=1u+unsigned(state.parameters[2]!=0.f);
+    // Stock field source shading has byte-range MODULATE/RGBA and fog,
+    // with an ordinary chart or the sprite's independently clipped UVs.
+    constexpr unsigned modulated_rgba=2u|8192u, sprite_chart=4u|262144u;
+    const bool byte_fog=!(setup[0]&4u) ||
+        (node.mesh->byte_fog && sample.object.fog>=0.f && sample.object.fog<=255.f);
+    const bool sprite=node.mesh->source->topology==scene_source::WorldTopology::rectangle;
+    const bool field_chart=setup[41]==0u || (sprite && setup[41]==sprite_chart);
+    const bool field_source=!state.floor_info[0] && instances==1 && !program.info[1] && !particle &&
+        !node.material->replacement && node.texture && (setup[0]&modulated_rgba)==modulated_rgba &&
+        byte_fog && field_chart;
+    // Only the ordinary immutable field vertex author is certified here.
+    // Models, packed particles and clipped floor polygons can author alpha by
+    // other formulas. Re-evaluate the actual pose tint for every visual sample;
+    // a source tick's opaque material is not a proof for its fading successor.
+    if(!program.info[1] && !particle && !state.floor_info[0] && state.xy_kind[3]<2.f) {
+        const auto *image=node.material->replacement ? node.material->replacement->texture.get() : node.texture.get();
+        const auto vertices=material_alpha::tint(node.mesh->alpha,sample.object.tint>>24);
+        const auto alpha=material_alpha::shade(setup,vertices,image ? image->alpha : material_alpha::Range{});
+        // A direct opaque write still needs serial raw-Z snapshots when the
+        // attachment comparison is unavailable. Preserve potential field
+        // gather groups, which resolve that dependency once for the group.
+        const bool keep_field=field_source && !look.hardware_z && scene_copy_exact_depth(look) &&
+            world_pass.can_resolve_field() && field_capture_material(look,setup);
+        unsigned channels{};
+        if(look.native_compose && !look.storage_depth && !keep_field &&
+           material_alpha::source_over_is_copy(setup,alpha,channels)) {
+            auto direct=look;
+            direct.two_pass=direct.alpha_two=direct.alpha_out=direct.blend=false;
+            direct.direct_color=true;direct.mask=channels;
+            direct.src=kOne;direct.dst=kZero;direct.op=direct.premul=0;
+            if(use!=PipelineUse::Cached || (node.material->source_copy &&
+                world_raster_packet(*node.material,direct,path,use))) {
+                auto &copy=node.material->source_copy;
+                if(!copy) {
+                    auto prepared=std::make_unique<WorldMaterial::SourceCopy>();
+                    prepared->setup=node.material->setup;prepared->setup[51]=1;
+                    prepared->buffer=resident_world_material(prepared->setup);
+                    copy=std::move(prepared);
+                }
+                look=direct;setup=copy->setup.data();material_buffer=copy->buffer.get();
+            }
+        } else if(look.two_pass && (!look.native_compose || look.direct_color) &&
+                  material_alpha::always_pass(setup,alpha)) {
+            // Destination-dependent field materials keep their gather route:
+            // removing its admission condition alone would reintroduce serial
+            // destination snapshots and cost more than the saved AFAIL pass.
+            auto single=look;single.two_pass=false;
+            if(use!=PipelineUse::Cached || world_raster_packet(*node.material,single,path,use))look=single;
+        }
+    }
+    const bool destination=(look.native_compose && !setup[51]) || look.gs_source_over;
     const bool exact=scene_copy_exact_depth(look) && !look.hardware_z;
     const auto &sc=node.scissor;
     std::optional<WorldUniform> packed_particle;
@@ -8601,7 +8719,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     const auto camera_offset=static_cast<std::uint32_t>(camera->slice.offset);
     const auto *shadow=replay ? LV.replay_scratch.shadow.get() : scene_shadow(target,destination);
     if (destination && !shadow) return false;
-    SceneBindingKey key{node.material->buffer.get(),node.mesh->local.get(),uniform.buffer,
+    SceneBindingKey key{material_buffer,node.mesh->local.get(),uniform.buffer,
         node.material->replacement ? node.material->replacement->texture->view :
             node.texture ? node.texture->view : LV.dummy_view,
         native_texture_decoder.sampler((node.material->replacement || node.texture) ? node.material->setup.data() : nullptr),LV.dummy_view,
@@ -8621,47 +8739,20 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     paint.camera_offset=camera_offset;
     paint.scissor=sc; paint.bounds=bounds;
     paint.copy_color=destination; paint.copy_depth=exact;
-    paint.blend=look.blend && (look.src==kConst || look.src==kInvConst || look.dst==kConst || look.dst==kInvConst);
     paint.blend_constant=look.constant;
     // A source rectangle has one depth/sample owner across both triangles.
     // General strips/fans retain original triangle order for composition.
     const auto step=(destination || exact || split_draws(look)) ? node.mesh->arity : draw_count;
     paint.count=step;
-    unsigned pipeline_count=0;
-    bool valid=true;
-    const auto prepare=[&](At1HalRenderPipeline pipeline,const Look &mode,bool depth_only,bool alpha_only,unsigned,unsigned) {
-        if (!pipeline) valid=false;
-        else paint.pipelines[pipeline_count++]=pipeline;
-        // Use the same attachment write masks as pipeline creation. Include
-        // every split alpha/Z pass, even if coverage may discard its pixels.
-        if (!depth_only && (alpha_only || mode.mask)) paint.writes|=scene_snapshot_batch::color;
-        if (writes_depth(mode,depth_only,alpha_only)) paint.writes|=scene_snapshot_batch::depth;
-    };
-    Run run{};run.look=look;run.vertices=step;run.shapes=1;
-    const auto instances=1u+unsigned(state.parameters[2]!=0.f);
     const auto run_count=instances*(draw_count/step);
     world_pass.storage_runs+=look.storage_depth ? run_count : 0;
     world_pass.hardware_z_runs+=look.hardware_z ? run_count : 0;
-    const auto *setup=node.material->setup.data();
-    // Resident MODULATE/RGBA clamps channels before the two-word field
-    // sample packs them. A fogged source must also stay in the byte domain.
     // Each decoded texture lease is immutable. The decoder uploads new
     // storage on admission; later publications cannot overwrite this read.
-    constexpr unsigned modulated_rgba=2u|8192u;
-    const bool byte_fog=!(setup[0]&4u) ||
-        (node.mesh->byte_fog && sample.object.fog>=0.f && sample.object.fog<=255.f);
-    constexpr unsigned sprite_chart=4u|262144u;
-    const bool sprite=node.mesh->source->topology==scene_source::WorldTopology::rectangle;
-    // Both the ordinary texture chart and the sprite's independently
-    // clipped UV bounds are evaluated by the same fragment source shader.
-    const bool field_chart=setup[41]==0u || (sprite && setup[41]==sprite_chart);
     // The ordered field resolver reads live color and raw Z once per group.
     // Hardware Z only removes the serial draw's depth copy.
     const bool field_planes=destination && (exact || look.hardware_z) && !look.storage_depth;
-    const bool field_material=!clipped && field_planes && instances==1 &&
-        !program.info[1] && !(unsigned(state.xy_kind[2])&4u) &&
-        !node.material->replacement && node.texture && (setup[0]&modulated_rgba)==modulated_rgba && byte_fog &&
-        field_chart && field_capture_material(look,setup);
+    const bool field_material=field_source && field_planes && field_capture_material(look,setup);
     const auto sprite_box=field_material && sprite ?
         world_sprite_field_bounds(*node.mesh,state,sample_camera,sc) : std::nullopt;
     const bool eligible_field=field_material && (node.mesh->arity==3 || sprite_box.has_value()) &&
@@ -8671,22 +8762,25 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     // Re-emitting matching float Z is valid only on a certified live plane.
     // Defer this specialization to material/geometry already using serial
     // snapshots so a successful field gather cannot pay a cold PSO miss.
+    // Choose the final packet after every pose-dependent alpha/depth proof.
+    // A readiness check above may have inspected a different material state.
+    const WorldRasterPacket *raster=nullptr;
     bool fused=false;
     if (!paint.field && !replay && destination && exact && node.mesh->arity==3 &&
         z.exact_float_view && field_capture_material(look,setup) && !force_split_afail()) {
         auto mode=look;
         mode.fused_afail=true;
         mode.two_pass=false;
-        if (const auto pipeline=pipeline_for(mode,false,false,nullptr,PipelineUse::Draw,path)) {
-            prepare(pipeline,mode,false,false,0,step);
+        if (const auto *packet=world_raster_packet(*node.material,mode,path,PipelineUse::Draw)) {
+            raster=packet;
             fused=true;
         }
     }
-    if (!fused) {
-        if (split_draws(look)) record_split_shapes(run,look,0,prepare,path,use);
-        else prepare(pipeline_for(look,false,false,nullptr,use,path),look,false,false,0,step);
-    }
-    if (!valid) return false;
+    if (!raster) raster=world_raster_packet(*node.material,look,path,use);
+    if (!raster) return false;
+    paint.pipelines=raster->pipelines;
+    paint.writes=raster->writes;
+    paint.blend=raster->blend_constant;
     if (paint.field && sprite_box) paint.bounds=*sprite_box;
     if (world_pass.strip_census && paint.field) world_pass.strip_census->add(sample.object);
     paint.strip_pair=paint.field && world_pass.pair_field_strip(*node.mesh,state,sample_camera);
@@ -9409,7 +9503,7 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
             const auto *setup=node.material->setup.data();
             const bool attachment_compare=replay_depth.z16_range && replay_depth.world_attachment_compare(setup[23]);
             const bool translation_ready=!match.linear_pose || world_pipeline_use!=PipelineUse::Cached ||
-                world_pipelines_ready(node.material->look,WorldPath::translation);
+                world_raster_packet(*node.material,node.material->look,WorldPath::translation,world_pipeline_use);
             if (match.camera_pair<phase_cameras.size() && translation_ready) {
                 auto &phase=phase_cameras[match.camera_pair];
                 const auto &a=node.source.object,&b=match.right->source.object;
