@@ -11,11 +11,14 @@ PaletteViewKey palette_view_key(const owned_image::Image &image,const scene_sour
 }
 
 owned_image::PalettePatch palette_patch(const scene_source::PaletteSource &source) {
+    if(source.first>=512u)return {};
     using Order=scene_source::PaletteSource::Order;
     const auto order=source.order==Order::linear ? owned_image::PaletteOrder::linear :
         source.order==Order::index4 ? owned_image::PaletteOrder::csm1_4 :
         source.order==Order::index8 ? owned_image::PaletteOrder::csm1_8 : static_cast<owned_image::PaletteOrder>(~0u);
-    return {source.first,source.count,source.column,source.row,order};
+    // Each native view owns just the selected colors. The original slot's
+    // starting entry and wrap do not enter the texture's index space.
+    return {0,source.count,source.column,source.row,order};
 }
 
 owned_image::TextureLease bind_native_image(const std::uint32_t *s,const std::uint32_t *mip,scene_source::ImageSource source,
@@ -41,22 +44,17 @@ owned_image::TextureLease bind_native_image(const std::uint32_t *s,const std::ui
     const bool indexed=four || psm==PSMT8 || psm==PSMT8H;
     if(indexed) {
         texture.palette_format=s[16];
-        if(!palette_source)return refuse();
-        texture.palette_first=four ? (s[17]&15u)*16 : 0;
-        if(palette_source) {
-            const auto &key=palette_source.image;
-            const auto source=g_native_images.find({key.object,key.part,key.bank});
-            if(!source || source->format!=texture.palette_format)return refuse();
-            const auto identity=palette_view_key(*source,palette_source);
-            texture.palette=g_palette_views[identity].lock();
-            if(!texture.palette) {
-                texture.palette=g_native_images.load_palette({},*source,palette_patch(palette_source));
-                g_palette_views[identity]=texture.palette;
-            }
+        if(!palette_source || palette_source.count<(four?16u:256u))return refuse();
+        const auto &key=palette_source.image;
+        const auto palette_image=g_native_images.find({key.object,key.part,key.bank});
+        if(!palette_image || palette_image->format!=texture.palette_format)return refuse();
+        const auto identity=palette_view_key(*palette_image,palette_source);
+        texture.palette=g_palette_views[identity].lock();
+        if(!texture.palette) {
+            texture.palette=g_native_images.load_palette({},*palette_image,palette_patch(palette_source));
+            g_palette_views[identity]=texture.palette;
         }
         if(!texture.palette)return refuse();
-        for(unsigned i=0;i<(four?16u:256u);++i)
-            if(!texture.palette->valid[texture.palette_first+i])return refuse();
     }
     for(unsigned i=0;i<texture.levels;++i) {
         const auto w=std::max(1u,(texture.width+(1u<<i)-1)>>i),h=std::max(1u,(texture.height+(1u<<i)-1)>>i);

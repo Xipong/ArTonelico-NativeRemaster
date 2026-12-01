@@ -76,6 +76,7 @@ std::uint64_t tex0(U format,U tw=3,U th=2,U csa=0,U cpsm=0) {
 void image(source::ImageSource id,U format,U x,U y=0,std::uint64_t alpha=0x8000000080ull,
            source::PaletteSource palette={},U csa=0,U cpsm=0) {
     material.ctx[0].tex0=tex0(format,3,2,csa,cpsm);material.texa=alpha;
+    if(palette && palette.order==source::PaletteSource::Order::linear)material.ctx[0].tex0|=1ull<<55;
     ps2::renderer::select_source_texture(0,{material.ctx[0].tex0,id,palette});
     vertices(0x80808080u,x,y,8,4,true);
 }
@@ -181,8 +182,18 @@ void palettes() {
             four?source::PaletteSource::Order::index4:source::PaletteSource::Order::index8};
         need(select_palette(palette),"explicit palette bank unavailable");
         image({object,0,0},format,16,0,0x8000000080ull,palette,four?3:0);
+
+        // A CSM2 owner supplies a full row, independently of the destination
+        // window. The upper CSA and wrap do not change the selected colors.
+        const auto linear=colors(count*2,0x4a97u);
+        const U csa=four?19u:31u;
+        publish({object,1,2},PSMCT16,count,2,linear);
+        palette={{object,1,2},csa*16,count,1,0,source::PaletteSource::Order::linear};
+        need(select_palette(palette),"linear palette row unavailable");
+        constexpr auto alpha=0x730000002dull;
+        image({object,0,0},format,24,0,alpha,palette,csa,PSMCT16);
         // Missing explicit palette selection cannot inherit another draw's bank.
-        bool rejected=false;try{image({object,0,0},format,24);}catch(const std::logic_error &){rejected=true;}
+        bool rejected=false;try{image({object,0,0},format,32);}catch(const std::logic_error &){rejected=true;}
         need(rejected,"indexed draw inherited an unrelated palette");
         const auto got=pixels();
         for(U trial=0;trial<3;++trial){std::vector<U> expected;
@@ -190,6 +201,9 @@ void palettes() {
                 expected.push_back(trial==0?first[stored]:trial==1?second[stored]:third[stored]);}
             rectangle(got,expected,trial*8);
         }
+        std::vector<U> expected;
+        for(U index:indices)expected.push_back(expanded(linear[count+index],PSMCT16,alpha));
+        rectangle(got,expected,24);
     }
 }
 void lifetime() {
