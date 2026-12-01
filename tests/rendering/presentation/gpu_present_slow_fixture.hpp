@@ -549,8 +549,8 @@ void verify_retained_visibility(const ps2::gs::gpu::DisplaySource &src, const ch
     const auto stamp=PresentationClock::now();
     check(present(src,2001,0),"visible source was not ingested"); post::drain();
     check(g_picture.repeat_after==stamp+34ms && fake::events().empty(),"visible source lost repeat grace or ACK ownership");
-    const auto fields=g_field;
-    const auto displays=fake::display_calls;
+    const auto seals=fake::seal_calls;
+    const auto displays=fake::seal_calls;
     const auto acquired=fake::acquisitions;
     fake::acquire=At1HalSurfaceGetCurrentTextureStatus_Timeout;
     check(present_scheduled_picture(false,false)==PictureAdmission::rejected &&
@@ -570,7 +570,7 @@ void verify_retained_visibility(const ps2::gs::gpu::DisplaySource &src, const ch
     fake::time_ns=duration_cast<nanoseconds>((stamp+34ms).time_since_epoch()).count();
     (void)present_scheduled_picture(true,false); post::drain();
     check(fake::acquisitions==acquired+4 && fake::events().size()==1 &&
-          g_field==fields && fake::display_calls==displays,
+          fake::seal_calls==seals && fake::seal_calls==displays,
           "idle repeat advanced source fields, rerasterized or minted an ACK");
     set_scheduled_surface_visible(false);
     check(present(src,2002,0),"hidden source was not ingested"); post::drain();
@@ -580,7 +580,7 @@ void verify_retained_visibility(const ps2::gs::gpu::DisplaySource &src, const ch
     std::puts("retained visibility: source, retry, redraw and idle grace PASS");
 }
 
-void verify_field_history(const ps2::gs::gpu::DisplaySource &src) {
+void verify_source_history(const ps2::gs::gpu::DisplaySource &src) {
     using namespace ps2::gs::gpu;
     using fake::check;
     host_presentation::set_interpolation_hz(0);
@@ -589,11 +589,11 @@ void verify_field_history(const ps2::gs::gpu::DisplaySource &src) {
     set_scheduled_surface_visible(false);
     g_live_submissions.bind_queue();
     auto field=src; field.halved=true;
-    const auto ingest=[&](const DisplaySource &source,std::uint64_t frame,bool blend) {
-        const auto displayed=fake::display_calls;
+    const auto ingest=[&](const DisplaySource &source,std::uint64_t frame,bool) {
+        const auto displayed=fake::seal_calls;
         check(present(source,frame,0),"field source was not ingested"); post::drain();
-        check(g_picture.blit[4]==unsigned(blend) && fake::display_calls==displayed+1,
-              "field history crossed a duplicate, skipped, rewind or progressive source");
+        check(g_picture.frame==frame && g_picture.blit[4]==0 && fake::seal_calls==displayed+1,
+              "native surface seal lost a duplicate, skipped, rewind or progressive source");
     };
     ingest(src,3000,false);
     ingest(field,3001,false);
@@ -609,12 +609,12 @@ void verify_field_history(const ps2::gs::gpu::DisplaySource &src) {
           "source field preparation acknowledged native success");
     (void)present_scheduled_picture(false,false); post::drain();
     fake::expect_ack(before.size()+1,3004,true);
-    const auto fields=g_field;
+    const auto seals=fake::seal_calls;
     (void)present_again(); post::drain();
-    check(g_field==fields && fake::events().size()==before.size()+1,"field repeat advanced or acknowledged source history");
+    check(fake::seal_calls==seals && fake::events().size()==before.size()+1,"field repeat advanced or acknowledged source history");
     reset_presentation();
-    check(!g_have_previous && !g_field && !scheduled_picture_available(),"reset kept old field history");
-    std::puts("field history: duplicate, skipped, rewind, progressive and reset PASS");
+    check(!scheduled_picture_available(),"reset kept old field history");
+    std::puts("source retention: duplicate, skipped, rewind, progressive and reset PASS");
 }
 
 void verify_clocked_originals(const ps2::gs::gpu::DisplaySource &src) {

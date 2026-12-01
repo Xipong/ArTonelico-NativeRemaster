@@ -9,7 +9,6 @@
 #include "vif.hpp"
 #include "vu_micro.hpp"
 #include "gs/gs.hpp"
-#include "gs/readback_profile.hpp"
 #include "gs/queue.hpp"
 #include "hw.hpp"
 #include "iop/iop.hpp"
@@ -387,7 +386,6 @@ void report_load() {
 
 void vblank() {
     ++g_frames;
-    gs::readback_profile::ee_boundary(g_frames);
     crash::test_poll(crash::Thread::Game);
     // Offline EE cache preparation: capture only explicitly requested frames.
     // Disabled for normal runs; the filenames retain the frame and address so
@@ -598,7 +596,7 @@ std::uint32_t video_options() { return g_video_options.load(std::memory_order_re
 namespace {
 
 constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
-constexpr std::uint32_t kStateVersion = 23;
+constexpr std::uint32_t kStateVersion = 24;
 
 enum class TimelineOperation { state, elf, boot };
 
@@ -1098,7 +1096,6 @@ int run() {
         }
     }
     at1_effect_graph_cut::cancel();
-    gs::readback_profile::session_stop();
     if (native_labels_cold_boot()) {
         const auto captions = at1_texture_labels::counters();
         std::fprintf(stderr, "[at1-labels] summary loaded=%llu matched=%llu submitted=%llu refused=%llu layout_refused=%llu\n",
@@ -1214,7 +1211,6 @@ void run_ingress_thread() {
             case gs::queue::kGifNative: {
                 gif::transfer_native_queued(payload,h.arg1,h.bytes,h.arg0==at1::native_packets::kCompactPath3); break;
             }
-            case gs::queue::kScratchUpload: gif::transfer_title_upload_queued(payload,h.bytes,h.arg1); break;
             case gs::queue::kPath3Idle: gif::vif1_idle(); break;
             case gs::queue::kAuthoredScene:
                 // Forward even when blocked, so the render owner can retire
@@ -1223,9 +1219,9 @@ void run_ingress_thread() {
                 break;
             case gs::queue::kWorldScene:
                 // Immutable resources and source-only UV preparation do not
-                // depend on a compatibility packet. Draws and display clears
+                // depend on a pending packet. Draws and display clears
                 // both require the completed material boundary.
-                out.post(gs::queue::kWorldScene,h.arg0 || ((h.arg1==0 || h.arg1==5) && !gif::native_ui_transfer_ready()),h.arg1,payload,h.bytes);
+                out.post(gs::queue::kWorldScene,h.arg0 || ((h.arg1==0 || h.arg1==5 || h.arg1==6) && !gif::native_ui_transfer_ready()),h.arg1,payload,h.bytes);
                 break;
             case gs::queue::kWorldMaterial:
                 // Relay only. No VIF, VU or GIF geometry work belongs to an
@@ -1242,11 +1238,6 @@ void run_ingress_thread() {
             case gs::queue::kNativeDialogue:
                 // PATH3 can still be held behind VIF's mask although its EE
                 // DMA completed. Never let native UI overtake that pending GIF.
-                out.post(static_cast<gs::queue::Type>(h.type), h.arg0 || !gif::native_ui_transfer_ready(), h.arg1, payload, h.bytes);
-                break;
-            case gs::queue::kAuthoredBand:
-                // Preserve blocked markers too: the render owner must retire
-                // their owned work even when PATH3 is not ready.
                 out.post(static_cast<gs::queue::Type>(h.type), h.arg0 || !gif::native_ui_transfer_ready(), h.arg1, payload, h.bytes);
                 break;
             case gs::queue::kGifReset:
@@ -1271,7 +1262,7 @@ void run_ingress_thread() {
             }
             in.pop(h);
             if (batch == 1 || (h.type != gs::queue::kVif1 && h.type != gs::queue::kVif1Write &&
-                h.type != gs::queue::kGif && h.type != gs::queue::kScratchUpload && h.type != gs::queue::kPath3Idle)) {
+                h.type != gs::queue::kGif && h.type != gs::queue::kPath3Idle)) {
                 out.flush();
                 if (batch) out.hold();
             }

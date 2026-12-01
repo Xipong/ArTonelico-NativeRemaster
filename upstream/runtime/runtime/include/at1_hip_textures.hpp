@@ -457,7 +457,7 @@ inline void flush(Cpu &c,const Binding &binding) {
         if (op.retired) { if (!retire) unsupported("HiP native image retirement consumer is not installed"); }
         else {
             const auto &v=op.image;
-            const at1_tim2_transfer::Upload upload{{v.id.object,v.id.part,v.id.bank},v.width,v.height,v.format,0,0,v.pixels,false};
+            const at1_tim2_transfer::Upload upload{{v.id.object,v.id.part,v.id.bank},v.width,v.height,v.format,v.pixels};
             if (!submit || !upload.valid()) unsupported("HiP native image publication has no valid consumer");
         }
     }
@@ -465,7 +465,7 @@ inline void flush(Cpu &c,const Binding &binding) {
         if (op.retired) retire(c,op.retired);
         else {
             const auto &v=op.image;
-            if (!submit(c,0,{{v.id.object,v.id.part,v.id.bank},v.width,v.height,v.format,0,0,v.pixels,false}))
+            if (!submit(c,0,{{v.id.object,v.id.part,v.id.bank},v.width,v.height,v.format,v.pixels}))
                 unsupported("HiP native image publication was not accepted");
         }
     }

@@ -878,10 +878,18 @@ def page_selector_original(source):
 
 
 def page_glyph_original(source):
-    """Recover the exact pinned pre-wide unit, preserving wide output untouched."""
+    """Authenticate the exact predecessor while recovering its wide glyph body."""
     import instrument_widescreen_units as wide
 
     name = 'unit_000C.cpp'
+    # The mandatory menu stage retires the unrelated backdrop IMAGE author in
+    # this same unit. Pin that complete predecessor too; neither arbitrary
+    # includes nor changes outside the glyph body may bypass authentication.
+    backdrop_include = '#include "at1_backdrop_source.hpp"\n'
+    expected = wide.COMPOSITION_UNITS[name]
+    if source.startswith(backdrop_include):
+        source = source[len(backdrop_include):]
+        expected = '1c29cbdc3e9abfe2804f52cbe6a96d3f9034f3d9d711d5fccfbb59bd656e90cb'
     try:
         source = wide.floor_camera_original(source, name)
     except ValueError as error:
@@ -909,7 +917,7 @@ def page_glyph_original(source):
         if raw.count(new) != 1:
             raise ValueError(f'System glyph wide fallback seam drift {pc:08X}')
         raw = raw.replace(new, old, 1)
-    if sha(raw.encode()) != wide.COMPOSITION_UNITS[name]:
+    if sha(raw.encode()) != expected:
         raise ValueError('System glyph complete predecessor unit drift')
     return raw
 

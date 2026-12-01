@@ -202,8 +202,8 @@ inputs separately.
 | Authored immutable scene color, cache leases and vertices | `python -m pytest -q tests/rendering/textures/test_scene_texture_seal.py tests/rendering/materials/test_engine_vertex_reuse.py tests/rendering/textures/test_resident_texture_alias.py` |
 | Effect vertices, material, surface compositing | `python -m pytest -q tests/rendering/effects/test_effect_renderer_wgpu.py tests/rendering/materials/test_engine_scene_material_wgpu.py tests/rendering/effects/test_surface_compositor_wgpu.py` |
 | CPU recipe / geometry / direct HSE and original source | `python -m pytest -q tests/rendering/effects/test_effect_recipe.py tests/rendering/effects/test_effect_projection.py tests/rendering/effects/test_effect_hse_source.py tests/rendering/effects/test_effect_hse_geometry.py tests/rendering/effects/test_effect_projected_hse.py` |
-| Queued upload, ownership, ACK credit and worker modes 0/1/2 | `python -m pytest -q tests/rendering/source_memory/test_gpu_upload_batch.py tests/rendering/presentation/test_gpu_present_ack.py tests/rendering/presentation/test_present_capture.py` |
-| HD resource residency and CPU eviction | `python -m pytest -q tests/test_native_hd.py::NativeHD::test_resident_dds_reuse_across_submits tests/test_native_hd.py::NativeHD::test_gpu_residency_does_not_pin_cpu_cache_or_reuse_expired_identity` |
+| Native resource ownership, ACK credit and worker modes 0/1/2 | `python -m pytest -q tests/rendering/resources/test_native_resource_runtime.py tests/test_live_submission_depth_wgpu.py tests/rendering/presentation/test_gpu_present_ack.py tests/rendering/presentation/test_present_capture.py` |
+| HD resource residency and CPU eviction | `python -m pytest -q tests/test_native_hd.py tests/rendering/textures/test_resident_texture_alias.py` |
 | Native build optimizations and blit | `python -m pytest -q tests/build_tools/test_build_optimization.py`; `python tests/run_native_blit_linux.py --out "$AGENT_OUT_DIR/native-blit"` |
 
 The `engine_vertex_reuse_wgpu` fixture executable accepts

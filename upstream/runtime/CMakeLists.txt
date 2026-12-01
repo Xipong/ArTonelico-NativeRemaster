@@ -145,6 +145,7 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_item_effects.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_scene_registry.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_display_resources.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_backdrop_layout.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_native_capture.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_resource_package.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_resource_identity.hpp"
@@ -301,20 +302,13 @@ endif()
 # which graphics chips get the draw program without wgpu's run-time checks by default (no game, no graphics): ninja ps2trustedtest
 add_executable(ps2trustedtest EXCLUDE_FROM_ALL tests/trusted_shader.cpp)
 target_include_directories(ps2trustedtest PRIVATE runtime/src)
-# the lines of the picture each video mode shows (480p must not be cut like a TV picture): ninja ps2displaylinestest
-add_executable(ps2displaylinestest EXCLUDE_FROM_ALL tests/display_lines.cpp)
-target_include_directories(ps2displaylinestest PRIVATE runtime/src)
-target_link_libraries(ps2displaylinestest PRIVATE ps2runtime)
-if(WIN32)
-    target_link_libraries(ps2displaylinestest PRIVATE synchronization)
-endif()
 
 include(cmake/hal.cmake)
 
-set(PS2_SOURCE_MEMORY_WGSL "${CMAKE_BINARY_DIR}/source_memory_wgsl.cpp")
-add_custom_command(OUTPUT "${PS2_SOURCE_MEMORY_WGSL}"
-    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/source_memory.wgsl -DOUT=${PS2_SOURCE_MEMORY_WGSL} -DNAME=kSourceMemoryShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
-    DEPENDS runtime/src/gs/gpu/source_memory.wgsl cmake/embed.cmake)
+set(PS2_NATIVE_CANVAS_WGSL "${CMAKE_BINARY_DIR}/native_canvas_wgsl.cpp")
+add_custom_command(OUTPUT "${PS2_NATIVE_CANVAS_WGSL}"
+    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/native_canvas.wgsl -DOUT=${PS2_NATIVE_CANVAS_WGSL} -DNAME=kNativeCanvasShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
+    DEPENDS runtime/src/gs/gpu/native_canvas.wgsl cmake/embed.cmake)
 set(PS2_BLIT_WGSL "${CMAKE_BINARY_DIR}/blit_wgsl.cpp")
 add_custom_command(OUTPUT "${PS2_BLIT_WGSL}"
     COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/blit.wgsl -DOUT=${PS2_BLIT_WGSL} -DNAME=kBlitShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
@@ -324,14 +318,14 @@ add_custom_command(OUTPUT "${PS2_WINDOW_UI_WGSL}"
     COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/window_ui.wgsl -DOUT=${PS2_WINDOW_UI_WGSL} -DNAME=kWindowUiShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
     DEPENDS runtime/src/gs/gpu/window_ui.wgsl cmake/embed.cmake)
 # Native hardware drawing and target caches used by the desktop renderer.
-set(PS2_HW_SOURCES runtime/src/gs/gpu/hwdraw.cpp runtime/src/gs/gpu/hwstat.cpp)
+set(PS2_HW_SOURCES runtime/src/gs/gpu/hwdraw.cpp)
 set(PS2_HW_WGSL "${CMAKE_BINARY_DIR}/hw_wgsl.cpp")
 add_custom_command(OUTPUT "${PS2_HW_WGSL}"
     COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/hwdraw.wgsl -DOUT=${PS2_HW_WGSL} -DNAME=kHwShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
     DEPENDS runtime/src/gs/gpu/hwdraw.wgsl cmake/embed.cmake)
 list(APPEND PS2_HW_SOURCES "${PS2_HW_WGSL}" engine/wgpu_scene_playback.cpp engine/motion_presenter.cpp)
 if(NOT PS2_PREBUILT)
-    target_sources(ps2runtime PRIVATE engine/wgpu_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp engine/scene_renderer.cpp engine/wgpu_effect.cpp runtime/src/gs/gpu/authored_painter.cpp runtime/src/gs/gpu/at1_hd_textures.cpp runtime/src/gs/gpu/gpu.cpp "${PS2_SOURCE_MEMORY_WGSL}" "${PS2_BLIT_WGSL}" "${PS2_WINDOW_UI_WGSL}" ${PS2_HW_SOURCES})
+    target_sources(ps2runtime PRIVATE engine/wgpu_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp engine/scene_renderer.cpp engine/wgpu_effect.cpp runtime/src/gs/gpu/authored_painter.cpp runtime/src/gs/gpu/at1_hd_textures.cpp runtime/src/gs/gpu/gpu.cpp "${PS2_NATIVE_CANVAS_WGSL}" "${PS2_BLIT_WGSL}" "${PS2_WINDOW_UI_WGSL}" ${PS2_HW_SOURCES})
 endif()
 target_compile_definitions(ps2runtime ${PS2_API} PS2_GPU)
 target_link_libraries(ps2runtime ${PS2_API} at1_wgpu_hal)
@@ -364,9 +358,6 @@ target_link_libraries(ps2queuestresstest PRIVATE ps2runtime)
 if(WIN32)
     target_link_libraries(ps2queuestresstest PRIVATE synchronization)
 endif()
-# the decode cache's blocks (runtime/src/gs/gpu/gpu.cpp, for_cells) against the drawing program's address tables, no game needed: ninja ps2decodecachetest
-add_executable(ps2decodecachetest EXCLUDE_FROM_ALL tests/decode_cache.cpp)
-target_link_libraries(ps2decodecachetest PRIVATE ps2runtime)
 # the triangle set-up of the drawing thread (vectors, runtime/src/gs/gpu/setup.hpp) against the scalar arithmetic, bit for bit,
 # no game needed: ninja ps2drawsetuptest
 add_executable(ps2drawsetuptest EXCLUDE_FROM_ALL tests/draw_setup.cpp)

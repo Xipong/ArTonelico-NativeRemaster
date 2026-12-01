@@ -1,5 +1,4 @@
 """Controlled CPU + real Win32 embedded player tests. No game, GPU, HWND or input.
-Run through agent-storage with AT1_HD_ISOLATE_CANONICAL=1 before mirrors freeze.
 Fixture keys/artwork do NOT establish translated opening coverage.
 """
 from pathlib import Path
@@ -17,25 +16,21 @@ class TextureLocalizationCPU(unittest.TestCase):
     def setUpClass(cls):
         hd.NativeHD.setUpClass()
         cls.backend = hd.NativeHD()
-        # Reuse the complete existing real-consumer helpers without its entrypoint.
-        helpers = (P/'tests/native_hd_cpu.cpp').read_text().replace('int main(', 'int texture_localization_existing_hd_main(')
-        (hd.NativeHD.out/'texture_localization_hd_helpers.hpp').write_text(helpers)
         cls.binary = hd.NativeHD.compile(P/'tests/texture_localization_cpu.cpp', 'texture-localization')
 
-    def test_real_upload_clut_exact_key_priority_fallback_and_immutable_arena(self):
-        for mode in (0,1,2):
-            with self.subTest(mode=mode):
-                p = self.backend.run_binary(self.binary,[hd.NativeHD.out/f'locale-{mode}'],mode)
-                self.assertIn('TEXTURE_LOCALIZATION_CPU PASS',p.stdout)
+    @classmethod
+    def tearDownClass(cls):
+        hd.NativeHD.tearDownClass()
 
-    def test_unchanged_production_wgsl_sampling_arithmetic(self):
+    def test_native_source_exact_key_priority_and_retained_replacement_owners(self):
+        result = self.backend.run_binary(self.binary, [hd.NativeHD.out/'locale'])
+        self.assertIn('TEXTURE_LOCALIZATION_CPU PASS', result.stdout)
+
+    def test_production_wgsl_sampling_arithmetic(self):
         self.backend.test_production_wgsl_bc_and_fractional_sampling_arithmetic()
 
-    def test_existing_hd_known_masks_hash_abort_palette_and_dds_contracts(self):
-        self.backend.test_real_native_source_palette_key_dds_and_arena_consumer()
-
-    def test_existing_jp_no_pack_upload_and_present_contracts(self):
-        self.backend.test_unchanged_no_pack_upload_copy_readback_and_presentation()
+    def test_owned_sources_keep_frozen_dds_names_and_palette_history(self):
+        self.backend.test_owned_sources_keep_frozen_dds_names_and_palette_history()
 
 class TextureLocalizationLauncher(launcher.LauncherTests):
     @classmethod

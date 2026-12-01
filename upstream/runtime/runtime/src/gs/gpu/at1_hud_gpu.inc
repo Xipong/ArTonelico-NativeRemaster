@@ -55,7 +55,7 @@ bool draw_original_hud(const State &state,const Vertex *vertices,int count) {
             std::uint32_t setup[kSetupWords]{},mip[kMipWords]{};
             make_setup(state,state.prim,setup);make_mip(state,state.prim,mip);
             const auto source_image=scene_sprite_image(state,vertices,count,setup,mip);
-            if(source_image.image && !source_image.texture)return refused();
+            if(!source_image.texture)return refused();
             const auto clamp_axis=[](unsigned mode,unsigned lo,unsigned hi,double a,double b) {
                 if(mode==3)return false; // region-repeat needs a different sampler
                 return mode!=2 || (std::min(a,b)>=lo && std::max(a,b)<=hi+1.0);
@@ -78,9 +78,7 @@ bool draw_original_hud(const State &state,const Vertex *vertices,int count) {
             };
             if(caption) {
                 auto source_request=request;source_request.clamp=0;
-                const auto source=source_image.texture ?
-                    g_battle_probe.source_match_native(source_request,*source_image.texture) :
-                    g_battle_probe.source_match(source_request);
+                const auto source=g_battle_probe.source_match_native(source_request,*source_image.texture);
                 if(source.status==at1::hd::SourceMatch::Status::unique_package_content && battle::owns(slot,*source.asset)) {
                     prepared=use_caption();
                     if(!prepared)return refused();
@@ -93,14 +91,13 @@ bool draw_original_hud(const State &state,const Vertex *vertices,int count) {
                 const auto bottom=std::ceil(std::max(uv.top,uv.bottom));
                 if(left<0 || top<0 || right>1024 || bottom>1024 || left>=right || top>=bottom)return refused();
                 const at1::hd::TextureRect required{unsigned(left),unsigned(top),unsigned(right-left),unsigned(bottom-top)};
-                const auto snapshot=source_image.texture ?
-                    g_hd.snapshot_native(request,*source_image.texture,required) : g_hd.snapshot(request,required);
+                const auto snapshot=g_hd.snapshot_native(request,*source_image.texture,required);
                 if(!snapshot)return refused();
                 if(locale_command && snapshot->source.layer==at1::hd::OverrideLayer::localization &&
                    battle::localized_command_slot(slot,snapshot->source.key,snapshot->source_width,snapshot->source_height)) {
                     // The snapshot has already checked the actual source
                     // texels and selected replacement. Share the caption
-                    // pixels with the packed-GS material lane.
+                    // pixels with the native scene material.
                     if(!use_caption())return refused();
                 } else {
                     const auto &r=snapshot->source_rect;
@@ -119,7 +116,7 @@ bool draw_original_hud(const State &state,const Vertex *vertices,int count) {
 
 // A prepared translation has already been tinted by its original owner.
 // Carry those exact high-density pixels into the same ordered HUD as its
-// frame. The existing source fallback remains available until admission.
+// frame. Admission transfers the owned image into the ordered HUD.
 bool draw_hud_caption(const State &state,const at1::native_ui::Canvas &canvas,const char **reason) {
     const auto fail=[&](const char *why){if(reason)*reason=why;g_hud_refused.fetch_add(1,std::memory_order_relaxed);return false;};
     const auto *proof=at1::hud_packets::active;

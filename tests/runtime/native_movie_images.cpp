@@ -1,0 +1,328 @@
+#include "at1_fmv_hooks.hpp"
+#include "at1_ui_texture_source.hpp"
+#include "ps2/generated.hpp"
+#include "native_image_resources.hpp"
+#include <array>
+#include <cassert>
+#include <cstdio>
+#include <fstream>
+#include <string>
+#include <vector>
+
+namespace ps2 {
+alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
+bool g_watch_on{};unsigned g_watch_base{},g_watch_end{};
+bool preempt(Cpu&){return false;}
+void watch_hit(unsigned,unsigned,const char*){std::abort();}
+std::uint8_t *aliased(unsigned address) {
+    assert((address>>28)==2 && (address&0xfffffff)<kRamSize);
+    return PS2_RAM+(address&0xfffffff);
+}
+#define LOAD(N,T) T slow_ld##N(unsigned address){return load<T>(aliased(address));}
+LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
+#define STORE(N,T) void slow_st##N(unsigned address,T value){store<T>(aliased(address),value);}
+STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
+void slow_ld128(unsigned address,Reg128 &value){value=load<Reg128>(aliased(address));}
+void slow_st128(unsigned address,const Reg128 &value){store(aliased(address),value);}
+void bad_entry(Cpu&,unsigned){std::abort();}
+void breakpoint(Cpu&,unsigned){std::abort();}
+void dispatch(Cpu&,unsigned,unsigned){std::abort();}
+void call(Cpu&,unsigned,unsigned){std::abort();}
+}
+using namespace ps2;
+namespace movie=ps2::gs::at1_fmv;
+namespace resources=ps2::gs::gpu::hw::native_image;
+namespace materials=at1::texture_packets;
+namespace {
+constexpr unsigned gp=0xa7ea70,loop=0x1e10000,object=loop+208,decoded=0x1400000;
+constexpr unsigned display=0xade9c0,chain=0x1600000,descriptor=movie::image_descriptor;
+constexpr unsigned returned=0x14d5f8,paused=0x87654320;
+bool native_execution,decorate,pause_enabled,restore_on_pause,lifecycle_execution;
+unsigned heap_cursor;
+std::vector<std::array<unsigned,5>> lifecycle_events;
+unsigned source_width,source_height,upload_height,source_record,bank,graphics_calls,pubs,flushes;
+resources::Registry registry;
+std::vector<std::shared_ptr<const resources::Image>> retained;
+std::vector<std::vector<std::uint8_t>> rows;
+using Packet=std::array<std::uint8_t,112>;
+std::vector<Packet> packets;
+std::vector<std::uint8_t> current;
+std::vector<std::uint64_t> retirements;
+void callee(Cpu&,unsigned,unsigned,unsigned);
+#include "movie_source.inc"
+
+bool publish(Cpu&,unsigned owner,const at1_tim2_transfer::Upload &value) {
+    assert(owner==display && value.valid() && value.source.object==descriptor && !value.source.part);
+    assert(value.width>=source_width && value.height==std::bit_ceil(upload_height));
+    const auto image=registry.upload({value.source.object,0,0},{value.width,value.height,value.format},value.pixels);
+    assert(image);retained.push_back(image);++pubs;
+    // Defined native padding may never acquire unrelated previous storage.
+    for(unsigned y=0;y<value.height;++y)for(unsigned x=0;x<value.width;++x) {
+        std::uint32_t actual,edge;
+        std::memcpy(&actual,value.pixels.data()+(y*value.width+x)*4,4);
+        std::memcpy(&edge,value.pixels.data()+(std::min(y,upload_height-1)*value.width+
+                    std::min(x,source_width-1))*4,4);
+        assert(actual==edge);
+    }
+    return true;
+}
+void retire(Cpu&,std::uint64_t id) {assert(id==descriptor);registry.release_object(id);retirements.push_back(id);}
+void flush(Cpu &c) {
+    assert(c.r[4].w[0]==display);
+    const auto qwords=ld32(display+48);
+    if(qwords) {
+        assert(qwords==7);
+        if(native_execution) {
+            materials::Claims claims;
+            const auto bytes=std::span<const std::uint8_t>(g_spr+bank,112);
+            materials::seal(bank,bytes,claims);
+            assert(claims.count==1 && claims.bindings[0].offset==32 &&
+                   claims.bindings[0].source.image.object==descriptor);
+            const auto image=registry.find({descriptor,0,0});
+            assert(image==retained.back());
+            const auto tex0=load<std::uint64_t>(bytes.data()+32);
+            assert((1u<<unsigned(tex0>>26&15u))==image->width &&
+                   (1u<<unsigned(tex0>>30&15u))==image->height);
+            const auto column=load<std::uint32_t>(bytes.data()+48)/256;
+            assert(column<source_width/16);
+            current.resize(std::size_t(upload_height)*64);
+            for(unsigned y=0;y<upload_height;++y)
+                std::memcpy(current.data()+y*64,image->samples.data()+y*image->width+column*16,64);
+        }
+        assert(current.size()==std::size_t(upload_height)*64);
+        packets.emplace_back();std::copy_n(g_spr+bank,112,packets.back().begin());
+        rows.push_back(current);++flushes;
+    }
+    bank^=8192;st32(display,kScratchpadBase+bank);st32(display+48,0);
+}
+void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
+    if(lifecycle_execution) {
+        const bool chain=unit==0 && ((entry==69 && c.r[31].w[0]==0x14cdb0) ||
+                                    (entry==73 && c.r[31].w[0]==0x14cf90));
+        if(chain)assert(!native_execution);
+        else lifecycle_events.push_back({unit,entry,c.r[4].w[0],c.r[5].w[0],c.r[6].w[0]});
+        if(unit==0xb5 && entry==158) {
+            assert(c.r[5].w[0]==0);std::fill_n(PS2_RAM+c.r[4].w[0],c.r[6].w[0],0);
+        } else if(unit==0 && entry==69) {
+            assert(c.r[4].w[0]==16 || (chain && c.r[4].w[0]==64));
+            set32(c.r[2],heap_cursor);heap_cursor+=(c.r[5].w[0]+63u)&~63u;
+        } else if(unit==0 && entry==73) {
+            assert(c.r[4].w[0]>=0x1700000 && c.r[4].w[0]<heap_cursor);
+        } else if(unit==0x98 && entry==121)set32(c.r[2],0x4560);
+        else if(unit==0x98 && entry==203)set32(c.r[2],0x1680000);
+        else if(unit==0x9a && entry==95)set32(c.r[2],0x1200);
+        else if((unit==0x98 && (entry==46 || entry==47 || entry==251 || entry==377)) ||
+                (unit==0x99 && entry==139) || (unit==0x9a && entry==64) ||
+                (unit==0xa8 && (entry==92 || entry==93)))set32(c.r[2],0);
+        else {std::fprintf(stderr,"unexpected lifecycle callee %x/%u\n",unit,entry);std::abort();}
+        c.pc=c.r[31].w[0];return;
+    }
+    if(unit==2 && (entry==220 || entry==222)) {
+        assert(!native_execution);retail_dimensions(c,entry==220?0x109f70:0x109fac,depth);return;
+    }
+    if(unit==3 && entry==138) {
+        assert(!native_execution);retail_descriptor(c,0x10d288,depth);return;
+    }
+    if(unit==0x13 && (entry==129 || entry==146)) {
+        (native_execution?native_movie:retail_movie)(c,entry==129?0x14d078:0x14d230,depth);return;
+    }
+    if(unit==4 && entry==119) {
+        (native_execution?native_sprite:retail_sprite)(c,0x111844,depth);return;
+    }
+    if(unit==0x90 && entry>=207 && entry<=222) {
+        assert(!native_execution);++graphics_calls;retail_builder(c,builder_pc(entry),depth);return;
+    }
+    if(unit==0x20) {
+        assert(!native_execution && c.r[4].w[0]==loop);
+        const auto pc=entry==210?0x182cb8:entry==211?0x182ce8:entry==216?0x182e10:0u;
+        assert(pc);++graphics_calls;retail_texture(c,pc,depth);return;
+    } else if(unit==0 && (entry==124 || entry==135)) {
+        assert(!native_execution);++graphics_calls;
+        if(entry==124)set32(c.r[2],0x2800);
+    } else if(unit==1 && entry==259) {
+        flush(c);
+        if(pause_enabled && flushes==2) {pause_enabled=false;c.pc=paused;return;}
+    } else if(unit==0xd && entry==131) {
+        assert(!native_execution && movie::source::physical(c.r[4].w[0])==chain);++graphics_calls;
+        assert(ld32(chain)==0x10000003u && ld32(chain+64)==0x10000004u);
+        const auto shape=ld64(chain+48);
+        const auto w=unsigned(shape&0xfffu),h=unsigned(shape>>32&0xfffu);
+        assert(w==16 && h==upload_height);
+        const auto ref=movie::source::physical(ld32(chain+148));
+        current.assign(PS2_RAM+ref,PS2_RAM+ref+w*h*4);
+    } else if(unit==3 && (entry==175 || entry==199)) {
+        assert(!native_execution);++graphics_calls;
+    } else if((unit==0x8f && (entry==132 || entry==149 || entry==253)) || (unit==0x90 && entry==314) ||
+              (unit==0x8b && entry==123)) {
+        ++graphics_calls;
+    } else {std::fprintf(stderr,"unexpected callee %x/%u\n",unit,entry);std::abort();}
+    c.pc=c.r[31].w[0];
+}
+
+void seed(bool native,unsigned width,unsigned height,bool alternate=false,unsigned record=0) {
+    native_execution=native;source_width=width;source_height=height;upload_height=alternate?height/2:height;
+    source_record=record;lifecycle_execution=false;bank=0;graphics_calls=pubs=flushes=0;rows.clear();retained.clear();retirements.clear();
+    packets.clear();registry.clear();materials::reset();scratch_revision::invalidate();movie::native::image={};
+    std::fill_n(PS2_RAM+loop,8192,0);std::fill_n(PS2_RAM+descriptor,320,0);
+    std::fill_n(PS2_RAM+display,64,0);std::fill_n(g_spr,kScratchpadSize,0xcc);
+    st32(display,kScratchpadBase);st16(0xade9f6,448);st32(gp-28688,width);st32(gp-28684,height);
+    st32(loop+160,0x14cec0);st32(loop+192,0x14d034);st32(0x592ac0,record);
+    st32(object+208,alternate);st32(object+200,9);
+    st32(object+56,decoded);st32(object+68,width);st32(object+72,height);
+    const auto scale=std::bit_cast<std::uint32_t>(width==160?4.f:width==320?2.f:1.f);
+    st32(object+412,scale);st32(object+416,scale);
+    for(unsigned c=0;c<width/16;++c)st32(object+228+c*4,chain);
+    for(unsigned lane=0;lane<4;++lane)st32(object+388+lane*4,128);
+    for(unsigned i=0;i<width*height;++i)st32(decoded+i*4,0x80123456u^(i*0x10307u));
+}
+Cpu execute() {
+    static Cpu c;c={};set32(c.r[29],loop+160);set32(c.r[31],returned);set32(c.r[28],gp);c.budget=1000000;
+    set32(c.r[4],decoded);set32(c.r[5],source_width);set32(c.r[6],source_height);set32(c.r[7],object);
+    for(unsigned i=16;i<=23;++i)c.r[i].d[0]=0x12340000u+i;
+    c.r[30].d[0]=0x13400000u;c.pc=0x14d3d0;
+    for(unsigned i=0;i<100 && c.pc!=returned;++i) {
+        if(c.pc==paused) {
+            if(std::exchange(restore_on_pause,false)) {
+                const auto saved=registry.snapshot();const auto before=retained.back()->samples;
+                const auto id=retained.back()->id;
+                registry.restore(saved);retained.push_back(registry.find({descriptor,0,0}));
+                assert(retained.back()->id!=id && retained.back()->samples==before);
+                movie::native::image={};source_memory_revision::replace_ram(PS2_RAM);
+            }
+            c.pc=c.r[31].w[0];
+        }
+        (native_execution?native_movie:retail_movie)(c,c.pc&~kUnwind,0);
+    }
+    assert(c.pc==returned && c.r[29].w[0]==loop+160 && c.r[30].w[0]==0x13400000);
+    for(unsigned i=16;i<=23;++i)assert(c.r[i].w[0]==0x12340000u+i);
+    return c;
+}
+void compare_packets(std::vector<Packet> expected) {
+    assert(expected.size()==source_width/16 && packets.size()==expected.size());
+    for(unsigned column=0;column<expected.size();++column) {
+        auto &packet=expected[column];
+        for(unsigned at:{48u,80u}) {
+            auto uv=load<std::uint32_t>(packet.data()+at)+column*256;
+            std::memcpy(packet.data()+at,&uv,4);
+        }
+        const auto tex0=(load<std::uint64_t>(packet.data()+32)&~((15ull<<26)|0x3fffull))|
+            (std::uint64_t(std::bit_width(retained.back()->width)-1)<<26);
+        std::memcpy(packet.data()+32,&tex0,8);
+    }
+    // The full original RGBA, XY/Z, V and subtexel phases survive. Only the
+    // source-authored U origin and complete image width have changed; the
+    // retired GS allocation address is zero in the native material.
+    assert(packets==expected);
+}
+void ordinary(bool alternate=false) {
+    for(unsigned width:{16u,160u,320u,640u})for(unsigned height:{224u,448u}) {
+        seed(false,width,height,alternate);execute();const auto reference=rows;
+        const auto expected=packets;
+        assert(reference.size()==width/16);
+        seed(true,width,height,alternate);execute();
+        assert(rows==reference && pubs==1 && !graphics_calls);
+        assert(registry.find({descriptor,0,0})==retained[0]);
+        compare_packets(expected);
+    }
+}
+void lifetime() {
+    seed(true,640,448);execute();const auto old=retained[0];
+    const auto old_samples=old->samples;
+    execute();assert(retained.size()==2 && retained.back()==old);
+    st32(decoded,ld32(decoded)^0x00ffffff);execute();
+    const auto changed=retained.back();
+    assert(changed!=old && changed->id==old->id && changed->revision!=old->revision);
+    assert(old->samples==old_samples && changed->samples[0]==(old_samples[0]^0x00ffffff));
+    // A real descriptor lifetime reset revokes only the next lookup, never
+    // the already retained image from a queued consumer.
+    registry.release_object(descriptor);execute();
+    assert(retained.back()->id!=changed->id && old->samples==old_samples);
+    seed(true,320,224);execute();
+    assert(old->samples==old_samples && old->id!=retained[0]->id);
+}
+void geometry() {
+    const auto change=[] {
+        st32(object+404,47);st32(object+408,17);
+        st32(object+412,std::bit_cast<std::uint32_t>(.5f));
+        st32(object+416,std::bit_cast<std::uint32_t>(2.f));
+        for(unsigned lane=0;lane<4;++lane)st32(object+388+lane*4,lane==3?64:lane+1);
+    };
+    seed(false,320,224);change();execute();const auto expected=packets;const auto reference=rows;
+    seed(true,320,224);change();execute();compare_packets(expected);assert(rows==reference);
+}
+void lifecycle() {
+    for(unsigned width:{160u,320u,640u})for(bool audio:{false,true})for(bool alternate:{false,true}) {
+        std::vector<std::array<unsigned,5>> expected_events;
+        std::array<std::uint8_t,420> expected_object{};
+        for(bool native:{false,true}) {
+            seed(native,width,224,alternate);st32(object+212,audio);st32(object+204,alternate);
+            st32(gp-28680,30);heap_cursor=0x1700000;lifecycle_events.clear();lifecycle_execution=true;
+            Cpu c{};set32(c.r[29],0x1d00000);set32(c.r[28],gp);set32(c.r[31],returned);
+            set32(c.r[4],object);set32(c.r[5],0x414000);c.budget=1000000;
+            (native?native_lifecycle:retail_lifecycle)(c,0x14cc18,0);
+            assert(c.pc==returned && c.r[29].w[0]==0x1d00000 && ld32(object+216)==1 &&
+                   ld32(object+224)==0 && ld32(object+56)==0 && ld32(gp-28692)==1);
+            if(!native)std::copy_n(PS2_RAM+object,420,expected_object.begin());
+            else {
+                assert(std::equal(expected_object.begin(),expected_object.begin()+228,PS2_RAM+object));
+                assert(std::equal(expected_object.begin()+388,expected_object.end(),PS2_RAM+object+388));
+            }
+            // A decoded frame exists when the real owner reaches teardown.
+            st32(object+56,decoded);set32(c.r[4],object);set32(c.r[31],returned);
+            (native?native_lifecycle:retail_lifecycle)(c,0x14cf30,0);
+            assert(c.pc==returned && c.r[29].w[0]==0x1d00000 && ld32(gp-28692)==0);
+            // Volatile call arguments are irrelevant to unary callbacks; retain
+            // only the ABI parameters each selected source function consumes.
+            for(auto &event:lifecycle_events) {
+                if(event[0]==0 && event[1]==73)event[3]=event[4]=0;
+                else if(event[0]==0x98 && (event[1]==121 || event[1]==203 || event[1]==47 || event[1]==251 || event[1]==377))event[3]=event[4]=0;
+                else if((event[0]==0x99 && event[1]==139) || (event[0]==0x9a && event[1]==64))event[4]=0;
+                else if(event[0]==0x9a && event[1]==95)event[2]=event[3]=event[4]=0;
+                else if(event[0]==0xa8)event[2]=event[3]=event[4]=0;
+                else if(event[0]==0 && event[1]==69)event[4]=0;
+            }
+            if(!native)expected_events=lifecycle_events;
+            else assert(lifecycle_events==expected_events);
+            lifecycle_execution=false;
+        }
+    }
+}
+void guards() {
+    seed(true,640,448);st8(0x14d0f0,ld8(0x14d0f0)^1);
+    bool refused=false;try{execute();}catch(const std::runtime_error&){refused=true;}
+    assert(refused && !pubs);st8(0x14d0f0,ld8(0x14d0f0)^1);
+    seed(true,640,448);st8(0x94b538,ld8(0x94b538)^1);
+    refused=false;try{execute();}catch(const std::runtime_error&){refused=true;}
+    assert(refused && rows.empty());st8(0x94b538,ld8(0x94b538)^1);
+}
+}
+namespace ps2::gs::at1_fmv {
+void decorate_native_frame(Frame &frame) {
+    if(decorate) {assert(frame.record==35);frame.pixels[5+7*640]^=0x00ffffff;}
+}
+}
+int main(int argc,char **argv) {
+    assert(argc==3);std::ifstream input(argv[1],std::ios::binary);
+    input.seekg(0x1000);input.read(reinterpret_cast<char *>(PS2_RAM+0x100000),9938616);
+    assert(input);source_memory_revision::replace_ram(PS2_RAM);
+    at1_tim2_transfer::submit.store(publish);at1_tim2_transfer::retire.store(retire);
+    const std::string test=argv[2];
+    if(test=="lifecycle")lifecycle();
+    else if(test=="ordinary")ordinary();
+    else if(test=="alternate")ordinary(true);
+    else if(test=="lifetime")lifetime();
+    else if(test=="geometry")geometry();
+    else if(test=="yield"){seed(true,640,448);pause_enabled=true;execute();assert(rows.size()==40 && !pause_enabled);}
+    else if(test=="restore") {
+        seed(true,640,448);pause_enabled=restore_on_pause=true;execute();
+        assert(rows.size()==40 && pubs==1 && retained.size()==2 && !restore_on_pause);
+    }
+    else if(test=="guards")guards();
+    else if(test=="subtitle") {
+        seed(true,640,448,false,35);decorate=false;execute();const auto original=rows;
+        seed(true,640,448,false,35);decorate=true;execute();
+        std::uint32_t before,after;std::memcpy(&before,original[0].data()+(7*16+5)*4,4);
+        std::memcpy(&after,rows[0].data()+(7*16+5)*4,4);assert((before^after)==0x00ffffff);
+    } else return 2;
+    std::printf("PASS %s\n",argv[2]);
+}

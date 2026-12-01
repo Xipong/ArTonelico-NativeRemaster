@@ -27,7 +27,6 @@ def source():
     system = (RT/'src/system.cpp').read_text()
     gs_slice = gs[gs.index('static inline void kick('):]
     signatures = ('static inline void kick(', 'static inline void vertex(',
-                  'void write_transfer_direction(',
                   'void write(std::uint32_t reg,',
                   'static inline void packed_one(', 'void write_packed(std::uint32_t reg,',
                   'void write_packed_run(const std::uint8_t *data,',
@@ -42,9 +41,10 @@ def source():
                                         +top_level(sig) for sig in signatures)
     cpu = re.sub(r'^struct State .*?\}g_state;$', 'State g_state{};', cpu, flags=re.M)
     cpu = re.sub(r'\btrace\b', 'fixture_trace', cpu)
-    trace = gs[gs.index('namespace trace {\n\nconst char *spec()'):gs.index('\nnamespace at1_title_backdrop {\nnamespace {')]
+    trace = scope(gs, 'namespace trace {\n\nconst char *spec()')
     gs_boundary = (HERE/'battle_hse_gif_gs.inc').read_text().replace('/* ACTUAL_DRAW_TRACE */', trace)
-    cpu = cpu[:cpu.index('void write(unsigned reg,')] + gs_boundary + extracted + '\n' + cpu[cpu.index('std::vector<std::uint8_t> image_bytes;'):]
+    gs_boundary = gs_boundary.replace('/* ACTUAL_MATERIAL_BINDING */', scope(gs, 'struct WorldMaterialBinding {')+';')
+    cpu = cpu[:cpu.index('void write(unsigned reg,')] + gs_boundary + extracted + '\n' + cpu[cpu.index('void signal(unsigned,'):]
     # Use the actual kGif dispatch statements for an ordinary HSE trailer.
     # This fixture doesn't install a backdrop or an ordered particle lease.
     ingress = re.search(r'case gs::queue::kGif: (gif::[^;]+;)', system)
@@ -74,7 +74,7 @@ bool native_sprite_ready(){''')
   else {if(ingress){ps2::gif::drop_held();''')
     for sig in ('std::array<std::uint8_t,80> packet(', 'void stage(unsigned offset,', 'std::vector<std::pair<unsigned,std::uint64_t>> expected('):
         cpu = cpu.replace(sig, '[[maybe_unused]] '+sig)
-    return ('#define AT1_PACKET_TRANSPORT_HELPERS_ONLY\n#include "gs/gs.hpp"\n#include "ps2/os.hpp"\n#include <sstream>\n'
+    return ('#define AT1_PACKET_TRANSPORT_HELPERS_ONLY\n#include "at1_display_resources.hpp"\n#include "gs/gs.hpp"\n#include "ps2/os.hpp"\n#include <sstream>\n'
             +cpu+(HERE/'battle_hse_gif_cpu.inc').read_text())
 
 
@@ -102,12 +102,12 @@ def run(exe, *args):
 
 def test_production_hse_gif(executable):
     cases = run(executable)
-    assert cases.keys() == {'image_first', 'adc3', 'adc34'}
+    assert cases.keys() == {'packed_first', 'adc3', 'adc34'}
     for case, report in cases.items():
         assert report['dma_joined'] == 1 and report['gif_identity_proven'] is False and report['gpu_identity_proven'] is False
         row, = report['packets']
-        assert row['dma']['offset'] == (0 if case == 'image_first' else 176)
-        if case == 'image_first':
+        assert row['dma']['offset'] == (0 if case == 'packed_first' else 176)
+        if case == 'packed_first':
             assert row['gif_cpu'] is None
         else:
             cpu = row['gif_cpu']

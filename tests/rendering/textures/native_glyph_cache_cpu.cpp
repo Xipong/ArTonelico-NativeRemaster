@@ -51,8 +51,8 @@ unsigned graphics_calls{},pause_call{},calls{},current_bank{};
 bool native_execution{},image_failed{},palette_failed{},reject_publication{};
 void callee(Cpu&,unsigned,unsigned,unsigned);
 bool publish(Cpu&,unsigned owner,const at1_tim2_transfer::Upload &value) {
-    assert((!owner || owner==display) && value.valid() && !value.placement);
-    assert(value.source.object==cache::object && !value.source.bank && !value.block && !value.pitch);
+    assert((!owner || owner==display) && value.valid());
+    assert(value.source.object==cache::object && !value.source.bank);
     if(reject_publication)return false;
     images.push_back({bool(value.source.part),value.width,value.height,value.format,
         {value.pixels.begin(),value.pixels.end()}});

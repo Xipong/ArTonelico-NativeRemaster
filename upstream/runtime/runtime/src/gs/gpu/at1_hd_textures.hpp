@@ -17,12 +17,8 @@
 namespace ps2::gs::gpu::hw::native_image { struct Image; struct Palette; struct Texture; }
 
 namespace at1::hd {
-struct Location { std::uint32_t word, shift, mask; };
-using Locate = std::function<Location(std::uint32_t, std::uint32_t, std::uint32_t,
-                                      std::uint32_t, std::uint32_t)>;
 struct Request {
     std::uint64_t tex0 = 0, texa = 0, clamp = 0;
-    std::uint32_t slot = 0;
     bool mipmapped = false;
     bool operator==(const Request &) const = default;
 };
@@ -40,7 +36,7 @@ class OverrideResolver {
 public:
     struct Counts { std::size_t user_hd = 0, native_fix = 0, localization = 0; };
     // Exact-key precedence: localization > native correction > user HD.
-    // An absent key returns to the original compatibility renderer. A selected
+    // An absent key selects the original owned image. A selected
     // corrupt file must NOT fall through to a lower-priority language/artwork.
     // Indexes names only; DDS data remains demand-loaded by Consumer.
     void configure(const std::string &user_hd, const std::string &localization = {},
@@ -99,7 +95,7 @@ struct TextureRect {
 };
 // Immutable, owned material for native UI composition. Pixels are 0xAABBGGRR,
 // with raw GS alpha: 0x80 is unity and values above it remain representable.
-// TEXA/AEM and the latched CLUT have been applied exactly as by gs.wgsl;
+// TEXA/AEM and the selected palette have been applied exactly as by gs.wgsl;
 // TCC/TFX, vertex colour, alpha testing and blending still belong to the draw.
 struct TextureSnapshot {
     std::uint32_t width = 0, height = 0; // actual material resolution
@@ -110,7 +106,7 @@ struct TextureSnapshot {
     ArtProfile art_profile = ArtProfile::original_filter;
 };
 enum class SnapshotStatus : std::uint8_t {
-    ready, tracking_disabled, unsupported_format, unsupported_mipmap,
+    ready, unsupported_format, unsupported_mipmap,
     invalid_dimensions, invalid_region, invalid_palette, unknown_texel,
     unknown_palette, replacement_unavailable, allocation_failure
 };
@@ -120,7 +116,7 @@ inline constexpr std::uint32_t art_nearest_bit = 0x100u;
 inline std::uint32_t art_descriptor_format(ArtProfile profile, std::uint32_t format) {
     return format | (profile == ArtProfile::painted2d ? art_nearest_bit : 0u);
 }
-// This proves exact uploaded image/latched-CLUT content equivalence inside the
+// This proves exact owned image/palette content equivalence inside the
 // selected package, NOT EE pointer lineage or uniqueness across the whole disc.
 struct SourceMatch {
     enum class Status { unresolved, unique_package_content, ambiguous };
@@ -144,17 +140,15 @@ Image parse_dds(std::span<const std::uint8_t> bytes); // throws on corrupt/unsup
 std::uint32_t decode_texel(const Image &, std::uint32_t x, std::uint32_t y); // CPU oracle
 
 class Consumer {
-    static constexpr std::uint32_t page_words = 2048;
 public:
-    static constexpr std::uint32_t memory_words = 1u << 20, slots = 2048;
     static constexpr std::size_t default_budget = 64u << 20;
     enum class UserHdLoading { immediate, background };
-    explicit Consumer(Locate locate);
-    Consumer(Locate locate, std::size_t budget, std::size_t locale_cap = 0);
+    Consumer();
+    explicit Consumer(std::size_t budget, std::size_t locale_cap = 0);
     ~Consumer();
     // Independent roots: locale > native corrections > user HD, by exact key.
-    // A corrupt locale hit falls back to native, never a differently worded HD label.
-    // All empty disables replacements; original/source tracking can continue.
+    // A selected corrupt file is refused; another artwork layer cannot replace it.
+    // Empty roots select the original owned images.
     // Explicit invalid roots are errors, never silent no-pack.
     // Locale root is the DDS directory, NOT its parent/manifest (validated at export).
     void configure(const std::string &absolute_utf8_root, const std::string &locale_utf8_root = {},
@@ -170,106 +164,18 @@ public:
     void publish_ready();
     bool enabled() const { return enabled_; }
     bool source_keys() const { return overrides_.source_keys(); }
-    bool tracking() const { return !memory_.empty(); }
-    // Independent of an installed HD pack or source catalogue. Enabling keeps
-    // an existing shadow; configure/bind_sources preserve it while this is on.
-    // Disabling releases it only when neither of the other consumers needs it.
-    void enable_original_tracking(bool);
-    // Render owner binds an immutable boot snapshot. Failure leaves GS intact.
     void bind_sources(std::shared_ptr<const at1::resources::SourceCatalog>);
-    // Pointer valid until bind_sources; never cached in a replacement Image.
-    SourceMatch source_match(const Request &);
     SourceMatch source_match_native(const Request &, const ps2::gs::gpu::hw::native_image::Texture &);
-    // Read-only comparison for a typed native owner with an already validated
-    // T8 atlas. CLD=1 observes the prospective CSM1/CT32 load from shadow VRAM;
-    // CLD=0 observes the current latched slot. No binding, palette load, memo,
-    // GPU flush or statistics change is allowed during native admission.
-    bool matches_indexed_source(const Request &, std::span<const std::uint8_t> indices,
-                                std::span<const std::uint8_t> palette) const;
     std::uint64_t generation() const { return generation_; }
-    void reset(); // unknown VRAM/CLUT after state load; uploads re-establish validity
-    void upload(const std::uint32_t *rec, std::span<const std::uint8_t> bytes);
-    void palette_load(const std::uint32_t *rec);
-    struct PaletteObservation {
-        std::uint64_t revision, generation, source_binding;
-        bool tracking, original_tracking;
-        bool operator==(const PaletteObservation &) const = default;
-    };
-    // Read-only certificate taken immediately after the real palette_load.
-    // Same slot/record and unchanged stamp imply identical reloaded raw values
-    // AND known bits: every change to memory, validity or slots bumps revision_.
-    PaletteObservation palette_observation() const {
-        return {revision_, generation_, source_binding_, tracking(), original_tracking_};
-    }
-    // Unlike the global observer, these stamps do not advance when another
-    // palette is loaded. Callers must also prove the inherited slot entries.
-    std::uint64_t palette_lifetime() const { return palette_lifetime_; }
-    std::uint64_t palette_source_revision(std::uint16_t page) const { return source_revision(page, ~0u); }
-    // CPU shadow only, not GPU readiness, upload ownership or command order.
-    // A value means every requested 4HL nibble and all 16 raw CT32 entries
-    // at TEX0's own CSM1/CSA0 CBP were known. No latched CLUT or HD lookup.
-    // Caller supplies all normalized taps (including the bilinear/CLAMP halo)
-    // and owns mip/format use, pending or unsupported writers (including
-    // aliasing/copy limits), exact prefix overlap and renderer/resource epochs.
-    // Owner thread, same live Consumer and bounded draw-recording scope only;
-    // do not retain across renderer reset/replacement or reuse of the owner.
-    static constexpr std::uint32_t fringe_shadow_texel_limit = 64u << 10;
-    class FringeShadowObservation {
-        friend class Consumer;
-        using Pages = std::array<std::uint64_t, memory_words / page_words / 64>;
-        const Consumer *owner_;
-        std::uint64_t tex0_, stamp_ = 0;
-        TextureRect rect_;
-        Pages index_pages_{}, clut_pages_{};
-        std::array<std::uint32_t, 16> palette_{};
-        std::uint8_t alpha_max_ = 0;
-        FringeShadowObservation(const Consumer *owner, std::uint64_t tex0, TextureRect rect)
-            : owner_(owner), tex0_(tex0), rect_(rect) {}
-    public:
-        std::uint64_t stamp() const { return stamp_; } // only comparable within this owner and scope
-        const std::array<std::uint32_t, 16> &palette() const { return palette_; }
-        std::uint8_t alpha_max() const { return alpha_max_; }
-    };
-    std::optional<FringeShadowObservation> observe_fringe_shadow(std::uint64_t tex0, TextureRect required) const;
-    // Checks the same TEX0/region and observed physical page bitplanes, without
-    // re-reading texels. Changes to other words in those planes may also refuse.
-    bool fringe_shadow_unchanged(const FringeShadowObservation &, std::uint64_t tex0, TextureRect required) const;
-    bool locale_only_palette_tracking() const {
-        const auto &n = overrides_.counts();
-        return enabled_ && tracking() && n.localization && !n.user_hd && !n.native_fix;
-    }
-    // Unknown writes default to every bit; masks are physical word bitplanes.
-    void invalidate(std::uint64_t lo_byte, std::uint64_t hi_byte, std::uint32_t mask = ~0u);
-    void local_copy(const std::uint32_t *from, const std::uint32_t *to);
-    // Copies preserve only uploaded, fully known source pixels; unknown bits remain invalid.
-    // computed_key is the legacy GS key, possibly empty even on a source-named
-    // success. The selected file's stable key is returned in Image::key.
-    std::shared_ptr<const Image> lookup(const Request &, std::string *computed_key = nullptr);
+    void reset(); // Drop selections tied to a previous source registry.
     // Source-owned materials carry their own immutable pixels and selected
     // palette. Their replacement lookup never reads the address shadow or a
     // mutable CLUT slot; Request supplies only sampling/format interpretation.
     std::shared_ptr<const Image> lookup_native(const Request &,
         const ps2::gs::gpu::hw::native_image::Texture &, std::string *computed_key = nullptr);
-    // Draw planning consumes both the evidence and its selected replacement.
-    std::shared_ptr<const Image> lookup_observed(const Request &, SourceMatch &);
-    // Owner-thread operation, like upload/lookup. No readback and no snapshot
-    // cache: every call revalidates source bits/latched entries. A selected DDS
-    // is decoded by the existing codec; failed selection never falls through to
-    // original pixels or another replacement layer. nullptr leaves the GS draw
-    // responsible for fallback. Returned pixels survive subsequent reset/write.
+    // The source lease supplies pixels, palette selection and TEXA.
+    // DDS crops preserve exact texel density, raw alpha and replacement selection.
     static constexpr std::size_t snapshot_pixel_limit = 4u << 20;
-    std::shared_ptr<const TextureSnapshot> snapshot(const Request &, SnapshotStatus * = nullptr);
-    // required is a nonempty rectangle of already-normalized source texels,
-    // inside TEX0. The caller owns CLAMP/wrap and sampling-footprint decisions.
-    // Original pixels contain exactly this rectangle. A DDS is cropped to the
-    // enclosing integral GS/DDS grid, preserving its exact texel density;
-    // source_rect may therefore be wider than required at fractional scales.
-    // Only required source texels/CLUT entries need to be known. The existing
-    // replacement-key resolver may independently require a wider known region.
-    std::shared_ptr<const TextureSnapshot> snapshot(const Request &, TextureRect required, SnapshotStatus * = nullptr);
-    // The source lease supplies all pixels, palette selection and TEXA. This
-    // route works without a shadow allocation and retains the same DDS crop,
-    // raw-alpha and explicit replacement-refusal contract as snapshot().
     std::shared_ptr<const TextureSnapshot> snapshot_native(const Request &,
         const ps2::gs::gpu::hw::native_image::Texture &, SnapshotStatus * = nullptr);
     std::shared_ptr<const TextureSnapshot> snapshot_native(const Request &,
@@ -282,10 +188,6 @@ public:
     const OverrideSource *override_source(const std::string &key) const { return overrides_.resolve(key); }
     void report() const;
 private:
-    struct Palette {
-        std::array<std::uint32_t,512> value{}, valid{};
-        std::uint64_t revision{}; // actual latched values and validity, not live VRAM
-    };
     struct Cached;
     // Cache residency belongs to immutable bytes, not a filename or layer.
     // Entry addresses are stable in unordered_map; Cached removes its own
@@ -319,23 +221,6 @@ private:
     };
     struct Intake;
     class Worker;
-    struct Memo { std::string key; std::uint64_t revision = 0; };
-    struct RequestHash { std::size_t operator()(const Request &) const noexcept; };
-    struct MatchPage { std::uint32_t page, mask; std::uint64_t revision; };
-    struct MatchMemo {
-        std::uint64_t revision{};
-        SourceMatch match;
-        std::uint64_t palette_revision{};
-        std::vector<MatchPage> pages;
-    };
-    struct SourceKey {
-        std::uint64_t layout;
-        std::uint32_t x, y, width, height;
-        bool operator==(const SourceKey &) const = default;
-    };
-    struct SourceHash { std::size_t operator()(const SourceKey &) const noexcept; };
-    struct SourcePage { std::uint32_t page; std::uint64_t revision; };
-    struct SourceMemo { std::uint64_t digest = 0; std::vector<SourcePage> pages; };
     using NativeKey = std::array<std::uint64_t,23>;
     using NativeSourceKey = std::array<std::uint64_t,4>;
     struct NativeHash {
@@ -353,36 +238,19 @@ private:
         std::weak_ptr<const ps2::gs::gpu::hw::native_image::Image> image;
         std::uint64_t digest{};
     };
-    Locate locate_;
-    bool enabled_ = false, original_tracking_ = false;
+    bool enabled_ = false;
     const std::size_t budget_, locale_cap_;
     std::size_t locale_extra_ = 0; // charged only after atomic startup admission
-    std::uint64_t revision_ = 1, clock_ = 0, generation_ = 0;
+    std::uint64_t clock_ = 0, generation_ = 0;
     // Lookup retries protect the completed frame too: their draw order must
     // not repeatedly queue an image before a visible resident is requested.
     std::uint64_t frame_clock_ = 0, previous_frame_clock_ = 0;
     bool frame_requested_ = false; // empty Vblanks keep the last visible set
-    std::uint64_t source_binding_ = 0; // bind_sources may change matches without bumping revision_
-    std::uint64_t palette_lifetime_ = 0;
-    bool shadow_revision_exhausted_ = false;
-    std::vector<std::uint32_t> memory_, valid_;
-    // Exact count of nonzero word masks in each physical 8 KiB page. Zero
-    // skips an already-unknown write; texture/CLUT admission still uses valid_.
-    std::array<std::uint16_t, memory_words/page_words> known_words_{};
-    // Conservative OR of valid masks: repeated disjoint-plane writes skip pages
-    // without walking their words. Full-page clears refresh the exact OR.
-    std::array<std::uint32_t, memory_words/page_words> known_bits_{};
-    // Physical low24 / high-low-nibble / high-high-nibble content AND validity.
-    // Each changed plane gets the operation's globally increasing revision;
-    // the max of a source's planes detects any change without scanning words.
-    std::array<std::array<std::uint64_t,3>, memory_words/page_words> page_revisions_{};
-    std::vector<Palette> palettes_;
     OverrideResolver overrides_;
     std::unordered_map<std::string,Cached> cache_;
     PayloadIndex payloads_;
     std::uint64_t payload_revision_ = 0;
     std::unique_ptr<Worker> worker_;
-    std::unordered_map<Request,Memo,RequestHash> memo_;
     std::shared_ptr<const at1::resources::SourceCatalog> source_catalog_;
     struct Tim2Candidate {
         const at1::resources::SourceAsset *asset;
@@ -390,33 +258,18 @@ private:
     };
     using Tim2Shortlist=std::unordered_map<std::uint64_t,std::vector<Tim2Candidate>>;
     std::unordered_map<std::uint32_t,Tim2Shortlist> source_shapes_;
-    std::unordered_map<Request,MatchMemo,RequestHash> matches_;
-    // At most 2048 source descriptors, each with at most 512 physical pages.
-    // Palette/TEXA/TCC/slot/file availability do not own source byte lifetime.
-    std::unordered_map<SourceKey,SourceMemo,SourceHash> sources_;
     // No strong image/CLUT references: queued draws own their lifetimes.
     // Pixel digests survive palette changes; complete selections also cache
     // negative and ambiguous source-catalogue evidence for the same leases.
     std::unordered_map<NativeKey,NativeMemo,NativeHash> native_memo_;
     std::unordered_map<NativeSourceKey,NativeSourceMemo,NativeHash> native_sources_;
     Stats stats_;
-    void advance_revision();
-    void touch_page(std::uint32_t page, std::uint32_t changed_bits);
-    std::uint64_t source_revision(std::uint32_t page, std::uint32_t mask) const;
-    std::uint64_t fringe_shadow_stamp(const FringeShadowObservation &) const;
-    std::uint32_t read(Location l, bool &ok) const;
-    std::string hash(const Request &);
-    const std::string &compatible_key(const Request &);
     std::string native_hash(const Request &, const ps2::gs::gpu::hw::native_image::Texture &);
     SourceMatch native_source_match(const Request &, const ps2::gs::gpu::hw::native_image::Texture &) const;
     NativeMemo &native_memo(const Request &, const ps2::gs::gpu::hw::native_image::Texture &);
-    bool ensure_tracking();
-    void clear_tracking();
-    std::shared_ptr<const Image> lookup_selected(const Request &, std::string *, bool *refused, const SourceMatch *observed = nullptr);
     std::shared_ptr<const Image> lookup_native_selected(const Request &,
         const ps2::gs::gpu::hw::native_image::Texture &, std::string *, bool *refused);
     std::shared_ptr<const Image> lookup_resolved(const std::string &, const std::string &, bool *refused);
-    std::shared_ptr<const TextureSnapshot> snapshot_region(const Request &, const TextureRect *, SnapshotStatus *);
     std::shared_ptr<const TextureSnapshot> snapshot_native_region(const Request &,
         const ps2::gs::gpu::hw::native_image::Texture &, const TextureRect *, SnapshotStatus *);
     static std::shared_ptr<Payload> matching_payload(const PayloadIndex &, const BlockPayload &, std::uint64_t digest);

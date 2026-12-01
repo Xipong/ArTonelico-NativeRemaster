@@ -1,7 +1,11 @@
-"""Production HSE attribution at the native scene and queue boundaries (CPU only)."""
+"""Production HSE DMA/GIF attribution through native Vulkan scene and queue.
+
+Completion success/error delivery is controlled after the real queue finishes.
+"""
 import hashlib
 import json
 import os
+from pathlib import Path
 import shlex
 import struct
 import subprocess
@@ -13,36 +17,31 @@ from rendering.presentation.test_gpu_present_ack import scope
 
 
 def build_exe(tmp):
-    sdk = ROOT/'native/hal'
+    sdk = Path(os.environ.get('AT1_LINUX_WGPU_ROOT', '/nonexistent'))
+    if not (sdk/'lib/libat1_wgpu_hal.so').is_file():
+        pytest.skip('set AT1_LINUX_WGPU_ROOT to the native Vulkan HAL SDK')
     gpu = RT/'src/gs/gpu'
     transport = source().split('#include "gpu/setup.hpp"', 1)[0]
     draw_stub = scope(transport, 'void draw(')
     transport = transport.replace(draw_stub, 'void fixture_draw(const State &,const Vertex *,int);', 1)
     transport = transport.replace('gpu::draw(', 'gpu::fixture_draw(')
-    transport = transport.replace('void texflush(){}', 'void texflush();')
-    dummy_read = 'std::uint32_t read_pixel(std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t){std::abort();}'
-    assert transport.count(dummy_read) == 1
-    transport = transport.replace(dummy_read, '')
-    band = 'bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std::uint8_t>,bool)'
-    transport = transport.replace(band+' { std::abort(); }', band+';')
-    gs = (RT/'src/gs/gs.cpp').read_text()
-    begin = gs.index('std::uint32_t g_off32[')
-    tables = gs[begin:gs.index('void raise(std::uint32_t bit)', begin)]
-    (tmp/'hse_scene_memory.inc').write_text(
-        '\nnamespace ps2::gs {\nalignas(64) std::uint8_t g_memory[kMemorySize];\n' + tables + '\n'
-        + '\n'.join(scope(gs, sig) for sig in ('std::uint32_t bits_per_pixel(', 'std::uint8_t *memory(',
-                      'void swizzle_tables(', 'std::uint32_t address32(', 'void mip_levels(',
-                      'std::uint32_t read_pixel(', 'void write_pixel(')) + '\n}\n')
     (tmp/'transport.cpp').write_text(transport + '\n#include "battle_hse_raster_cpu.inc"\n')
     (tmp/'renderer.cpp').write_text('#include "battle_hse_raster_gpu.inc"\n')
+    (tmp/'scene.cpp').write_text('#define scene_batch observed_scene_batch\n#include "gs/gpu/hwdraw.cpp"\n')
+    from wgpu_test_support import painter_sources
+    sources = painter_sources(tmp)
+    sources = [p for p in sources if p.name not in ('boundaries.cpp','hwdraw.cpp')]
+    sources += [gpu/'authored_painter.cpp']
+    sources += [RT.parent/'engine'/f'{name}.cpp' for name in ('wgpu_scene','material_pipeline',
+        'texture_resource_manager','wgpu_effect','scene_renderer','hse_geometry')]
     exe = tmp/'fixture'
-    subprocess.run([*shlex.split(os.environ.get('CXX', 'clang++')), '-std=c++20', '-DPS2_GPU', '-O1', '-g0',
-                    '-no-pie', '-pthread', '-ffunction-sections', '-fdata-sections', '-fsanitize=address,undefined',
-                    '-fno-sanitize-recover=all', '-Wl,--gc-sections',
+    subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-DPS2_GPU', '-O1', '-g0',
+                    '-no-pie', '-pthread', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                     *['-I'+str(p) for p in (tmp, HERE, ROOT/'native', RT/'include', RT/'src', RT/'src/gs',
                                             RT.parent/'engine/include', sdk/'include')],
-                    *map(str, [tmp/'transport.cpp', tmp/'renderer.cpp', gpu/'at1_hd_textures.cpp']),
-                    '-o', str(exe)], check=True, timeout=180)
+                    *map(str, [tmp/'transport.cpp', tmp/'renderer.cpp', tmp/'scene.cpp', *sources]),
+                    str(sdk/'lib/libat1_wgpu_hal.so'), '-Wl,-rpath,'+str(sdk/'lib'),
+                    '-o', str(exe)], check=True, timeout=240)
     return exe
 
 
@@ -53,7 +52,8 @@ def raster_exe(tmp_path_factory):
 
 def run(exe, case, post=0, packet=None, diagnostics=None):
     env = {k:v for k,v in os.environ.items() if not k.startswith('PS2_')}
-    env.update(PS2_GPU_SUBMIT_THREAD=str(post), PS2_TILE_THREAD='0', ASAN_OPTIONS='detect_leaks=0:halt_on_error=1')
+    env.update(PS2_GPU_SUBMIT_THREAD=str(post), PS2_TILE_THREAD='0', PS2_GPU_BACKEND='vulkan',
+               AT1_TEST_SOFTWARE_ADAPTER='1', PS2_RENDER_PERCENT='100')
     env['UBSAN_OPTIONS'] = 'print_stacktrace=1'
     if diagnostics:
         env.update(diagnostics)

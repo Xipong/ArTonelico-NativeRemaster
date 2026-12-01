@@ -1,6 +1,3 @@
-#include "at1_new_game_transition.hpp"
-#include "at1_title_backdrop.hpp"
-#include "at1_fmv_hooks.hpp"
 #include "gif.hpp"
 #include "at1_deferred_enter.hpp"
 #include <stdexcept>
@@ -283,17 +280,17 @@ struct GsSink {
             if(pair && !gs::g_state.count && at1::hud_packets::current(*pair)) {
                 const auto &v=pair->second;
                 const auto attrs=(gs::g_state.prmodecont&1u)?gs::g_state.prim:gs::g_state.prmode;
-                const auto frame=gs::g_state.ctx[(attrs>>9)&1u].frame;
+                const auto &target=gs::g_state.ctx[(attrs>>9)&1u];
                 namespace carry=::at1::encounter_hud_carry;
-                carry::retirements.observe(v.frame,v.epoch,v.owner,v.display,v.reserved,carry::Target::frame(frame));
-                ::at1::encounter_hud_qa::retired(v.frame,v.epoch,v.owner,v.reserved,frame);
+                carry::retirements.observe(v.frame,v.epoch,v.owner,v.display,v.reserved,{target.native_color});
+                ::at1::encounter_hud_qa::retired(v.frame,v.epoch,v.owner,v.reserved,target.frame);
             }
             return;
         }
         if(reg==0 || reg==4 || reg==5 || reg==12 || reg==13)hud.clear();
         reglist(reg,value);
     }
-    void image(const std::uint8_t *data, std::uint32_t qwords) { gs::write_image(data, qwords); }
+    void image(const std::uint8_t *, std::uint32_t) { throw std::logic_error("unowned IMAGE packet reached native renderer"); }
 };
 
 // Separate instantiation: normal GIF tags and PACKED runs have no HSE work.
@@ -379,11 +376,10 @@ void scan(Path &p, const std::uint8_t *data, std::uint32_t qwc) {
     };
     const auto scan_address=[](const std::uint8_t *at) {
         const auto reg=at[8];
-        if (!((reg >= 0x50 && reg <= 0x53) || (reg >= 0x60 && reg <= 0x62))) return;
+        if (reg < 0x60 || reg > 0x62) return;
         std::uint64_t value;
         std::memcpy(&value,at,8);
-        if (reg >= 0x60) gs::signal(reg,value);
-        else gs::note_transfer(reg,value);
+        gs::signal(reg,value);
     };
     std::uint32_t i = 0;
     while (i < qwc) {
@@ -457,29 +453,23 @@ Path g_scan[4];
 
 // PATH3 under VIF1's MSKPATH3: while the mask is up a real GIF leaves channel 2's data
 // waiting, and a mask that comes up while a packet is under way stops PATH3 at the packet's
-// end (the tag with EOP). Games stream textures through a few slots of GS memory this way:
-// the VIF1 list drops the mask and raises it again right away before each draw that needs
-// the next texture, which lets exactly one packet through, and leaves it down at the end of
-// the list, which lets the rest through. Channel 2 finishes at once here, so its data is
+// end (the tag with EOP). The retained VIF1 list releases each ordered material
+// packet before its draw, then releases the remaining packets when the list ends. Channel 2 finishes at once here, so its data is
 // held until then, in the thread that runs VIF1 for real so that it reaches the GS in order
 // with VIF1's own.
 struct Held {
     bool masked = false, mid_packet = false, flowing = false;
     std::uint64_t left = 0;
     bool eop = false;
-    struct Upload {
-        unsigned qwords; // Stored bytes, including the typed receipt.
-        gs::queue::ScratchUpload source;
-    };
     struct Marker {
         std::size_t offset;
-        using Operation=std::variant<Upload,at1::deferred_enter::DrawEvent>;
+        using Operation=at1::deferred_enter::DrawEvent;
         Operation item;
     };
-    std::vector<Marker> uploads;
+    std::vector<Marker> operations;
     std::vector<std::uint8_t> data;
 
-    bool empty() const { return data.empty() && uploads.empty(); }
+    bool empty() const { return data.empty() && operations.empty(); }
     std::array<hse::Claim,hse::kMaxClaims> claims;
     unsigned claim_count=0;
     std::optional<fade::Receipt> fade_claim;
@@ -695,28 +685,16 @@ std::uint32_t packet_length(const std::uint8_t *data, std::uint32_t qwc) {
     return qwc;
 }
 
-void publish_upload(Held &h,const Held::Upload &upload,const std::uint8_t *data) {
-    if (h.left) throw std::logic_error("typed scratch upload split a held PATH3 tag");
-    h.eop=true;
-    h.mid_packet=false;
-    gs::queue::post(gs::queue::kScratchUpload,3,upload.source,data,upload.qwords*16);
-}
-
 // Lets held data out while PATH3 may run; with only_one, just the next packet.
 void release(bool only_one) {
     Held &h = g_held;
     std::size_t done = 0, typed = 0;
     const std::uint32_t total = static_cast<std::uint32_t>(h.data.size() / 16);
-    while ((done < total || typed < h.uploads.size()) && (!h.masked || h.mid_packet)) {
-        const auto next = typed < h.uploads.size() ? h.uploads[typed].offset / 16 : total;
-        if (typed < h.uploads.size() && done==next) {
-            const auto &item=h.uploads[typed++].item;
-            if (const auto *upload=std::get_if<Held::Upload>(&item)) {
-                publish_upload(h,*upload,h.data.data()+done*16);
-                done+=upload->qwords;
-            } else {
-                publish_deferred(h,std::get<at1::deferred_enter::DrawEvent>(item));
-            }
+    while ((done < total || typed < h.operations.size()) && (!h.masked || h.mid_packet)) {
+        const auto next = typed < h.operations.size() ? h.operations[typed].offset / 16 : total;
+        if (typed < h.operations.size() && done==next) {
+            const auto &item=h.operations[typed++].item;
+            publish_deferred(h,item);
         } else {
             const auto *at=h.data.data()+done*16;
             const auto n=packet_length(at,static_cast<std::uint32_t>(next-done));
@@ -736,8 +714,8 @@ void release(bool only_one) {
         else h.fade_claim->at-=static_cast<unsigned>(consumed);
     }
     h.data.erase(h.data.begin(), h.data.begin() + static_cast<std::ptrdiff_t>(consumed));
-    h.uploads.erase(h.uploads.begin(),h.uploads.begin()+static_cast<std::ptrdiff_t>(typed));
-    for (auto &upload:h.uploads) upload.offset-=consumed;
+    h.operations.erase(h.operations.begin(),h.operations.begin()+static_cast<std::ptrdiff_t>(typed));
+    for (auto &operation:h.operations) operation.offset-=consumed;
 }
 
 void release_before_transfer(Held &h) {
@@ -748,94 +726,27 @@ void release_before_transfer(Held &h) {
     }
 }
 
-void hold_operation(Held::Marker::Operation operation,const std::uint8_t *data,unsigned bytes) {
+void hold_operation(at1::deferred_enter::DrawEvent operation) {
     auto &h=g_held;
-    // Allocate both owned ranges before inserting either. A failed admission
-    // cannot leave a marker pointing past its byte payload.
-    h.uploads.reserve(h.uploads.size()+1);
-    h.data.reserve(h.data.size()+bytes);
+    h.operations.reserve(h.operations.size()+1);
     release_before_transfer(h);
     if (h.empty() && (!h.masked || h.mid_packet)) {
-        if (const auto *upload=std::get_if<Held::Upload>(&operation)) publish_upload(h,*upload,data);
-        else publish_deferred(h,std::get<at1::deferred_enter::DrawEvent>(operation));
+        publish_deferred(h,operation);
         return;
     }
-    h.uploads.push_back({h.data.size(),std::move(operation)});
-    if (bytes) h.data.insert(h.data.end(),data,data+bytes);
-}
-void hold_upload(Held::Upload upload,const std::uint8_t *data) {
-    hold_operation(upload,data,upload.qwords*16);
+    h.operations.push_back({h.data.size(),std::move(operation)});
 }
 
 }
 
 static void transfer_typed_deferred(const at1::deferred_enter::DrawEvent &draw) {
     if (!hold_here()) {out_deferred(draw);return;}
-    hold_operation(draw,nullptr,0);
+    hold_operation(draw);
 }
 
 bool native_ui_transfer_ready() {
     return !g_held.masked && !g_held.mid_packet && !g_held.left && !g_held.flowing && g_held.empty();
 }
-static bool try_scratch_upload(gs::queue::ScratchUpload source,const void *data,unsigned bytes,
-                               std::span<const std::uint8_t> tail={}) {
-    if (!data || !bytes || !authored_path3_boundary() || g_scan[3].active) return false;
-    auto &out=gs::queue::outbox();
-    return tail.empty() ? out.try_post(gs::queue::kScratchUpload,3,source,data,bytes) :
-        out.try_post_split(gs::queue::kScratchUpload,3,source,data,bytes,tail.data(),tail.size());
-}
-
-static void complete_scan_image_upload(unsigned qwc) {
-    auto &scan=g_scan[3];
-    scan.nloop=scan.loop=qwc;
-    scan.nreg=16;
-    scan.reg=0;
-    scan.flg=2;
-    scan.regs=0;
-    scan.address_data=false;
-    if (hold_here()) g_held.eop=true;
-}
-
-bool try_title_upload(const gs::at1_title_backdrop::CompactBandDma &band) {
-    using Band=gs::at1_title_backdrop::CompactBandDma;
-    if (!try_scratch_upload(gs::queue::title_upload,&band,sizeof band)) return false;
-    // The authenticated chain writes only H2L setup. No readback or SIGNAL
-    // observes the middle of this STR; preserve its exact terminal scan and
-    // download shadow without re-scanning the earlier seventy-nine tiles.
-    gs::note_transfer(0x50,Band::transfer(band.source.block));
-    gs::note_transfer(0x52,Band::tile_size);
-    gs::note_transfer(0x51,Band::position(Band::tiles-1));
-    gs::note_transfer(0x53,0);
-    complete_scan_image_upload(Band::tile_bytes/16);
-    return true;
-}
-
-bool try_movie_upload(const void *source,std::span<const std::uint8_t> pixels) {
-    using Column=gs::at1_fmv::MovieColumnDma;
-    if (pixels.empty() || !try_scratch_upload(gs::queue::movie_upload,source,sizeof(Column::Source),pixels)) return false;
-    const auto &column=*static_cast<const Column::Source *>(source);
-    gs::note_transfer(0x50,Column::buf(column.block));
-    gs::note_transfer(0x52,Column::reg(column.record));
-    gs::note_transfer(0x51,0);
-    gs::note_transfer(0x53,0);
-    complete_scan_image_upload(Column::qwc(column.record));
-    return true;
-}
-
-void transfer_title_upload_queued(const std::uint8_t *payload,std::uint32_t bytes,unsigned source) {
-    using namespace ps2::gs::queue;
-    using Band=gs::at1_title_backdrop::CompactBandDma;
-    using Column=gs::at1_fmv::MovieColumnDma;
-    if (source==movie_upload) {
-        if (!Column::metadata(payload,bytes)) throw std::logic_error("invalid movie column size");
-        hold_upload({bytes/16,movie_upload},payload);
-        return;
-    }
-    if (source!=title_upload || bytes!=sizeof(Band))
-        throw std::logic_error("invalid native scratch upload size");
-    hold_upload({bytes/16,title_upload},payload);
-}
-
 bool authored_path3_boundary() {
     return gs::queue::role()==gs::queue::Role::Emulation &&
            (hold_here() ? native_ui_transfer_ready() : !g_scan[3].active);
@@ -877,44 +788,6 @@ void render_reset() {
 void render(int path, const std::uint8_t *data, std::uint32_t qwc) {
     GsSink sink{path};
     walk(g_paths[path], data, qwc, sink);
-}
-
-void complete_packed_image_sprite() {
-    auto &path = g_paths[3];
-    assert(!path.active);
-    path.nloop = path.loop = 1;
-    path.nreg = packed_image_sprite_qwc - 1;
-    path.reg = path.flg = 0;
-    path.regs = packed_image_sprite_regs;
-    path.eop = true;
-    ++g_tags[3][0];
-    g_last_tag[3][0] = packed_image_sprite_tag;
-    g_last_tag[3][1] = packed_image_sprite_regs;
-}
-
-static void complete_scratch_upload(unsigned qwc,unsigned packed,unsigned images,std::uint64_t final_tag) {
-    auto &path = g_paths[3];
-    assert(!path.active);
-    path.nloop = path.loop = qwc;
-    path.nreg = 16; // The final IMAGE tag encodes NREG=0.
-    path.reg = 0;
-    path.flg = 2;
-    path.regs = 0;
-    path.eop = true;
-    g_tags[3][0] += packed;
-    g_tags[3][2] += images;
-    g_last_tag[3][0] = final_tag;
-    g_last_tag[3][1] = 0;
-    gs::g_state.q = 1.0f;
-}
-
-void complete_rgb24_upload(unsigned tile_count) {
-    namespace ng=gs::at1_new_game_transition;
-    complete_scratch_upload(ng::image_qwc,tile_count+1,tile_count,ng::image_tag(tile_count-1,tile_count));
-}
-
-void complete_movie_scratch_upload(unsigned qwc) {
-    complete_scratch_upload(qwc,2,1,gs::at1_fmv::MovieColumnDma::image_tag(qwc));
 }
 
 // The metadata message never enters Held: a masked/incomplete stream downgrades
@@ -1128,7 +1001,7 @@ bool transfer_deferred(std::span<const std::uint8_t> packet,
     }
     if (!at1::native_packets::tag_boundaries(packet,operations,[](const auto &op){return op.bytes;})) return false;
     if (hold_here()) try {
-        g_held.uploads.reserve(g_held.uploads.size()+operations.size());
+        g_held.operations.reserve(g_held.operations.size()+operations.size());
         g_held.data.reserve(g_held.data.size()+packet.size());
     } catch (const std::bad_alloc &) {return false;}
     unsigned cursor=0;
@@ -1212,10 +1085,6 @@ static unsigned trailer_count(int path,std::uint32_t qwc,std::uint32_t bytes) {
     if(extra%sizeof(hse::Claim) || extra/sizeof(hse::Claim)>hse::kMaxClaims)return 0;
     return static_cast<unsigned>(extra/sizeof(hse::Claim));
 }
-std::uint32_t stream_bytes(int path,std::uint32_t qwc,std::uint32_t bytes) {
-    return (fade_trailer(path,qwc,bytes)||q38_trailer(path,qwc,bytes)||trailer_count(path,qwc,bytes))?qwc*16:bytes;
-}
-
 [[gnu::noinline]] static void handle_trailer(bool vu,const std::uint8_t *data,std::uint32_t qwc,unsigned count) {
     std::array<hse::Claim,hse::kMaxClaims> local;
     const auto bytes=std::size_t(qwc)*16;

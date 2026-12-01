@@ -19,7 +19,7 @@ import pytest
 
 P = Path(__file__).resolve().parents[2]
 R = Path(os.environ.get('AT1_RUNTIME', P / 'upstream/runtime')) / 'runtime'
-BLOB = P / 'game-data/fonts.at1res'
+BLOB = Path(os.environ.get('AT1_FONT_BLOB', P / 'game-data/fonts.at1res'))
 
 
 def load(name, file):

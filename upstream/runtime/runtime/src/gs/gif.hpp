@@ -19,9 +19,6 @@ namespace ps2::at1_scene_capture::hse_gif { struct Claim; }
 namespace ps2::q38_source { struct Receipt; }
 namespace ps2::gs::scene_fade { struct Receipt; }
 
-namespace ps2::gs::at1_title_backdrop { struct CompactBandDma; }
-namespace ps2::gs::at1_fmv { struct MovieColumnDma; }
-
 namespace ps2::gif {
 
 void state(ps2::state::Stream &s);
@@ -33,17 +30,7 @@ void transfer_hse(const std::uint8_t *data, std::uint32_t qwc, std::span<const a
 void transfer_q38(const std::uint8_t *data, std::uint32_t qwc, const q38_source::Receipt &);
 void transfer_queued(int path, const std::uint8_t *data, std::uint32_t qwc, std::uint32_t bytes);
 void render_queued(int path, const std::uint8_t *data, std::uint32_t qwc, std::uint32_t bytes);
-// Title/FMV see only the original bytes. If either stages this item, HSE metadata is retired.
-std::uint32_t stream_bytes(int path, std::uint32_t qwc, std::uint32_t bytes);
 void render(int path, const std::uint8_t *data, std::uint32_t qwc);
-// Exact PACKED FST sprite envelope shared by the authored image producers.
-inline constexpr unsigned packed_image_sprite_qwc = 7;
-inline constexpr std::uint64_t packed_image_sprite_tag = 0x60ab400000008001ull;
-inline constexpr std::uint64_t packed_image_sprite_regs = 0xffffffffff535361ull;
-void complete_packed_image_sprite();
-// Settle the ordered GIF state of one authenticated New Game scratch band.
-void complete_rgb24_upload(unsigned tile_count);
-void complete_movie_scratch_upload(unsigned qwc);
 void render_reset();
 void transfer_scene(const at1_scene_provenance::Message &message);
 void render_scene(const at1_scene_provenance::Message &message);
@@ -70,12 +57,9 @@ void drop_held();
 // VIF1 has run out of work (its DMA ended), so an unmasked PATH3 has the GIF to itself
 void vif1_idle();
 // Native UI admission probes, read-only on the named owner. A masked/held or
-// incomplete GIF stream must finish through compatibility before native writes.
+// incomplete GIF stream must finish before native writes.
 bool native_ui_transfer_ready(); // GIF transfer owner (EE or ingress)
 bool native_ui_render_ready();   // render owner only
-bool try_title_upload(const gs::at1_title_backdrop::CompactBandDma &);
-bool try_movie_upload(const void *source,std::span<const std::uint8_t> pixels);
-void transfer_title_upload_queued(const std::uint8_t *payload,std::uint32_t bytes,unsigned source=0);
 void transfer_fade(const std::uint8_t *,std::uint32_t,gs::scene_fade::Receipt);
 bool authored_path3_boundary();  // EE before a directly submitted Path3 packet
 

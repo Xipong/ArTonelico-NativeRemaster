@@ -1,11 +1,7 @@
-// Exact production draw_native_ui / Arena / append / parameter / dispatch slice.
-// Hardware/cache notifications and flush are recording boundaries, NOT a GPU.
+// Exact native draw/arena/parameter dispatch; scene admission and flush are recording boundaries.
 #include "gs/gpu/gpu.hpp"
 #include "at1_native_ui_bridge.hpp"
 #include "gs/gpu/hwdraw.hpp"
-#if __has_include("gs/gpu/native_bank_clear.hpp")
-#include "gs/gpu/native_bank_clear.hpp"
-#endif
 #include "at1_hud_packets.hpp"
 #include "gs/gpu/at1_hd_textures.hpp"
 #include "../native_ui_samples.hpp"
@@ -23,21 +19,7 @@ Mode g_mode = Mode::primary;
 bool g_device = true, g_pc_scene = true;
 unsigned g_scale = 1;
 std::vector<std::string> events;
-struct Range { std::uint64_t lo,hi; bool operator==(const Range &) const = default; };
-std::vector<Range> rendered;
-std::vector<Range> materialized;
-void flush_all() { events.push_back("flush"); materialized.clear(); }
-void materialize_images(Range r,bool revoke) {
-    if (!revoke) throw std::runtime_error("canvas must retire aliased image placements");
-    materialized.push_back(r); events.push_back("images");
-}
-void hd_written(Range, unsigned) { events.push_back("hd"); }
-void mark_rendered(Range r) {
-    if (std::find(materialized.begin(),materialized.end(),r)==materialized.end())
-        throw std::runtime_error("canvas wrote an unprepared image range");
-    events.push_back("rendered"); rendered.push_back(r);
-}
-void stamp_pages(Range) { events.push_back("decode"); }
+void flush_all() { events.push_back("flush"); }
 bool draw_hud_caption(const State &, const at1::native_ui::Canvas &, const char **) {
     // This fixture exercises canonical canvases without authenticated HUD
     // ownership; that separate consumer must never be entered here.
@@ -50,8 +32,10 @@ void scene_position(unsigned pos) {
     if (pos != g_commands.size()) throw std::runtime_error("scene command ordering");
     events.push_back("scene-pos");
 }
-SceneCanvas scene_canvas(const native_ui_bridge::Target &, const at1::native_ui::Canvas &,
+SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::native_ui::Canvas &,
                          std::uint32_t offset) {
+    if (target.color_resource!=101 || target.depth_resource!=102)
+        throw std::runtime_error("canvas lost its explicit native surface owner");
     if (offset != g_param_records.size() * kParamStride)
         throw std::runtime_error("scene parameter ownership");
     events.push_back("scene-canvas");
@@ -74,11 +58,12 @@ int main() {
     try {
         State state{}; state.prmodecont = 1;
         state.ctx[0].frame = 2ull << 16;
+        state.ctx[0].native_color=101;state.ctx[0].native_depth=102;
+        state.ctx[0].native_width=640;state.ctx[0].native_height=512;
         state.ctx[0].xyoffset = (1728 * 16ull) | ((1824 * 16ull) << 32);
         state.ctx[0].scissor = 127ull << 16 | 63ull << 48;
         g_pc_scene = true;
-        // The original caller may retire a clipped canvas, without opening
-        // a renderer command or dirtying a physical page in the other bank.
+        // Clipping accepts the source without allocating a render command.
         auto outside=state;
         outside.ctx[0].frame=0x10a0000;
         outside.ctx[0].scissor=639ull<<16 | 447ull<<48;
@@ -88,23 +73,19 @@ int main() {
             clipped.x=520; clipped.y=448;
             const auto before=g_arena.size();
             check(draw_native_ui(outside,clipped));
-            check(events.empty() && rendered.empty() && g_commands.empty() && g_param_records.empty() && g_arena.size()==before);
+            check(events.empty() && g_commands.empty() && g_param_records.empty() && g_arena.size()==before);
         }
         auto partial=native_ui_samples::grid(1,3);
         partial.x=574; partial.y=446;
         auto clip=outside; clip.ctx[0].scissor=575ull<<16 | 447ull<<48;
         check(draw_native_ui(clip,partial));
-        check(rendered==std::vector<Range>{{0x114000,0x116000}});
         check(g_param_records.back()[2]==574 && g_param_records.back()[3]==446 && g_param_records.back()[4]==3 && g_param_records.back()[5]==3);
         check(std::equal(partial.rgba.begin(),partial.rgba.end(),g_arena.data()+g_param_records.back()[6]));
-        // A narrow write crossing two row boundaries must not publish the
-        // untouched intervening horizontal pages to the writer trackers.
+        // Clipped narrow geometry keeps its original source pixels.
         partial.x=62; partial.y=30;
         clip.ctx[0].scissor=63ull<<16 | 447ull<<48;
-        rendered.clear();
         check(draw_native_ui(clip,partial));
-        check(rendered==std::vector<Range>{{0,0x2000},{0x14000,0x16000}});
-        events.clear(); rendered.clear(); g_arena.clear(); g_commands.clear(); g_param_records.clear();
+        events.clear(); g_arena.clear(); g_commands.clear(); g_param_records.clear();
         hw::next_scene = {5, 6, 7, 8, 640, 448, true,62,30,0.75f};
         auto scene_input = native_ui_samples::grid(1, 3);
         check(draw_native_ui(state, scene_input));
@@ -113,7 +94,7 @@ int main() {
               scene_params[17] == 640 && scene_params[18] == 448 && scene_params[19] == 5 &&
               scene_params[20] == 6 && scene_params[21] == 7 && scene_params[22] == 8 && scene_params[23] == 1 &&
               scene_params[24] == 0 && scene_params[25] == 62 && scene_params[26] == 30 && scene_params[27] == 1);
-        check(events == std::vector<std::string>({"flush", "images", "images", "scene-pos", "scene-canvas", "hd", "rendered", "decode", "hd", "rendered", "decode"}));
+        check(events == std::vector<std::string>({"flush", "scene-pos", "scene-canvas"}));
         // Independent source origin only enters the PC scene parameters.
         // Canonical dispatch and copied pixels retain the original coordinates.
         scene_input.wide_origin=std::array{100,42};
@@ -131,14 +112,14 @@ int main() {
         check(unavailable && !std::strcmp(unavailable, "native-canvas-target-unavailable"));
         check(g_commands.size() == queued && g_param_records.size() == parameters &&
               g_arena.size() == words_before_refusal &&
-              events == std::vector<std::string>({"flush", "images", "images", "scene-pos", "scene-canvas"}));
+              events == std::vector<std::string>({"flush", "scene-pos", "scene-canvas"}));
         // Empty projected bounds do not revoke the canonical source write.
         hw::next_scene = {0,0,0,0,128,64,false,0,0};
         events.clear();
         check(draw_native_ui(state, scene_input));
         check(g_param_records.back()[23] == 0 && g_param_records.back()[24] == 0 &&
               g_param_records.back()[25] == 0 && g_param_records.back()[26] == 0 && g_param_records.back()[27] == 1);
-        const std::vector<std::string> written_events{"flush", "images", "images", "scene-pos", "scene-canvas", "hd", "rendered", "decode", "hd", "rendered", "decode"};
+        const std::vector<std::string> written_events{"flush", "scene-pos", "scene-canvas"};
         check(events == written_events);
         // A sparse producer with a nonempty projection still publishes the
         // complete dense grid, including the last (lowest-alpha) texel.
@@ -167,7 +148,6 @@ int main() {
             check(std::equal(c.rgba.begin(), c.rgba.end(), g_arena.data() + p[6]));
             const auto command = g_commands.back();
             check(command.pipeline == kNativeUi && command.x == (9 * scale * scale + 63) / 64 && command.y == 1);
-            check(rendered[rendered.size()-2] == Range{0,0x4000} && rendered.back() == Range{0x4000,0x8000});
             const auto owned = c.rgba;
             c.rgba.assign(c.rgba.size(), 0xdeadbeef);
             check(std::equal(owned.begin(), owned.end(), g_arena.data() + p[6]));
@@ -203,32 +183,6 @@ int main() {
         g_arena.clear(); g_commands.clear(); g_param_records.clear();
         c = native_ui_samples::grid(1, 3); g_scale = 1;
         check(draw_native_ui(state, c)); check(g_param_records[0][6] == 0 && g_param_records[0][12] == 1);
-        // Sparse pages own complete source blocks and dispatch just their live
-        // logical pixels. Mutating the producer cannot alter queued records.
-        for (unsigned density : {1u, 2u, 4u}) for (unsigned scale = 1; scale <= 6; ++scale) {
-            g_scale = scale;
-            c = {62, 30, 3, 3, std::vector<std::uint32_t>(9 * density * density, 0x00123456), density};
-            c.rgba[density * density * 3 + density] = 0x8044aabb; // logical pixel (1,1)
-            c.rgba.back() = 0x0177bb11; // low-alpha coverage on the last logical pixel
-            const auto words = g_arena.size(), commands = g_commands.size();
-            events.clear(); check(draw_native_ui(state, c));
-            check(events == written_events);
-            const auto &p = g_param_records.back();
-            const auto record = 1 + density * density;
-            check(p[13] == 1 && p[14] == 2 && p[12] == density && p[6] == words);
-            check(g_arena.size() == words + 2 * record + 1);
-            check(g_arena[p[6]] == 4 && g_arena[p[6] + record] == 8 && g_arena[p[6] + 2 * record] == 0);
-            check(g_commands.size() == commands + 1 && g_commands.back().x == (2 * scale * scale + 63) / 64);
-            for (unsigned n = 0; n < 2; ++n) for (unsigned y = 0; y < density; ++y)
-            for (unsigned x = 0; x < density; ++x) {
-                const auto pixel = n ? 8 : 4;
-                const auto source = ((pixel / 3) * density + y) * 3 * density + (pixel % 3) * density + x;
-                check(g_arena[p[6] + n * record + 1 + y * density + x] == c.rgba[source]);
-            }
-            std::vector<unsigned> owned(g_arena.data() + words, g_arena.data() + g_arena.size());
-            std::fill(c.rgba.begin(), c.rgba.end(), 0xdeadbeef);
-            check(std::equal(owned.begin(), owned.end(), g_arena.data() + words));
-        }
         // A transparent native page is accepted without invalidating caches
         // or flushing unrelated preceding draws.
         c = {62, 30, 3, 3, std::vector<std::uint32_t>(9 * 16, 0x00ffffff), 4};
@@ -254,7 +208,7 @@ int main() {
         c.glyph_opacity=0; events.clear(); check(draw_native_ui(state,c)); check(events.empty());
         c = native_ui_samples::glyph_grid(2,3); c.x=3;
         events.clear(); check(draw_native_ui(state,c));
-        // The GS write uses the authored span, not its later presentation affine.
+        // The queued canvas retains its authored span independently of presentation.
         const auto &canonical=g_param_records.back();
         check(canonical[2]==3 && canonical[4]==29 && canonical[13]==2 && canonical[15]==29 && canonical[16]==3);
         c=native_ui_samples::glyph_grid(4,3);

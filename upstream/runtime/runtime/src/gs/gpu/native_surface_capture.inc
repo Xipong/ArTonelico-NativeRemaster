@@ -129,7 +129,7 @@ void surface_state(ps2::state::Stream &state) {
                    values[bank].depth_resource!=g_native_display->resources->depth.value))
                     throw std::runtime_error("native display state has a different source owner");
                 bindings[bank]={values[bank].color_resource,values[bank].depth_resource,
-                    bank ? 0u : 140u*32u,10,PSMCT24,280*32,PSMZ16S,
+                    PSMCT24,PSMZ16S,
                     values[bank].logical_w,values[bank].logical_h};
             }
         }

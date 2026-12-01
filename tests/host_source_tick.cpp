@@ -26,7 +26,6 @@ std::string env(const char *){return {};}
 std::FILE *open(const std::string &,const char *){std::abort();}
 }
 namespace gs {
-namespace readback_profile { void ee_boundary(std::uint64_t){} }
 std::uint64_t primitives_drawn(){return 0;}
 }
 namespace crash {enum class Thread {Game};void test_poll(Thread){} }

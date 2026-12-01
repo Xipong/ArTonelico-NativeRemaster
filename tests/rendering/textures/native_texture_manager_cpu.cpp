@@ -30,7 +30,7 @@ bool yielding{},native_execution{};
 unsigned graphics_calls{};
 struct Image {
     at1_tim2_transfer::SourceIdentity source;
-    unsigned width,height,format,block,pitch;
+    unsigned width,height,format;
     std::vector<std::uint8_t> pixels;
     bool operator==(const Image &) const = default;
 };
@@ -42,7 +42,7 @@ void callee(Cpu&,unsigned,unsigned,unsigned);
 void retail_residency(Cpu&,unsigned,unsigned);
 bool publish(Cpu&,unsigned owner,const at1_tim2_transfer::Upload &value) {
     assert(value.valid() && owner==display && !ld32(display+48));
-    images.push_back({value.source,value.width,value.height,value.format,value.block,value.pitch,
+    images.push_back({value.source,value.width,value.height,value.format,
         {value.pixels.begin(),value.pixels.end()}});
     events.push_back(Event::publish);return true;
 }
@@ -77,9 +77,9 @@ void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
         const bool palette=c.r[4].w[0]==descriptor+208;
         const auto count=(std::uint64_t(width)*height*at1_tim2_transfer::transfer_bits(format)+7)/8;
         images.push_back({{descriptor,unsigned(palette),palette ? unsigned(ld16(descriptor+304)) : 0u},
-            width,height,format,unsigned(buf>>32)&0x3fff,unsigned(buf>>48)&0x3f,
+            width,height,format,
             {PS2_RAM+c.r[5].w[0],PS2_RAM+c.r[5].w[0]+count}});
-        images.back().pitch*=64;events.push_back(Event::publish);set32(c.r[2],0);
+        events.push_back(Event::publish);set32(c.r[2],0);
     } else if(unit==3 && entry==65) {st32(descriptor,~0u);st32(descriptor+4,~0u);}
     else if(unit==0 && entry==73) {set32(c.r[2],0);}
     else if(unit==0xb5 && entry==250) {set32(c.r[2],0);}

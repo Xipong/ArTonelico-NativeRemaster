@@ -1738,8 +1738,8 @@ fn fs(raw: VOut) -> NativeOut {
 
 fn sample_depth(z: u32) -> f32 {
     // Float depth is only the hardware specialization and authored-effect
-    // interoperability view. Its 24-bit contract matches native memory
-    // import and authored-depth reconciliation even when integer Z is Z32.
+    // interoperability view. Its 24-bit contract matches native checkpoints
+    // and authored-depth reconciliation even when integer Z is Z32.
     return f32(min(z,0xffffffu))/16777216.0;
 }
 

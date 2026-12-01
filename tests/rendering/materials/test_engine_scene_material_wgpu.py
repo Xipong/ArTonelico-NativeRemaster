@@ -9,8 +9,7 @@ ROOT = Path(__file__).resolve().parents[3]
 ENGINE = ROOT / 'upstream' / 'runtime' / 'engine'
 
 
-@pytest.mark.parametrize('fixture', ['engine_scene_material_wgpu', 'rgb24_scene_publication_wgpu'])
-def test_engine_scene_material_wgpu(tmp_path, fixture):
+def test_engine_scene_material_wgpu(tmp_path):
     sdk_root = os.environ.get('AT1_LINUX_WGPU_ROOT')
     if not sdk_root:
         return pytest.skip('set AT1_LINUX_WGPU_ROOT to the pinned WGPU SDK for native Vulkan readback')
@@ -24,8 +23,8 @@ def test_engine_scene_material_wgpu(tmp_path, fixture):
     subprocess.run([
         os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
         '-I', ENGINE / 'include', '-I', sdk / 'include',
-        *(['-DAT1_COUNT_NATIVE_DRAWS','-Wl,--wrap=at1HalRenderPassDraw'] if fixture=='engine_scene_material_wgpu' else []),
-        ROOT / 'tests' / f'{fixture}.cpp', ENGINE / 'wgpu_scene.cpp', ENGINE / 'material_pipeline.cpp', ENGINE / 'texture_resource_manager.cpp',
+        '-DAT1_COUNT_NATIVE_DRAWS','-Wl,--wrap=at1HalRenderPassDraw',
+        ROOT / 'tests' / 'engine_scene_material_wgpu.cpp', ENGINE / 'wgpu_scene.cpp', ENGINE / 'material_pipeline.cpp', ENGINE / 'texture_resource_manager.cpp',
         library, f'-Wl,-rpath,{library.parent}', '-pthread', '-o', binary,
     ], check=True, timeout=90)
     subprocess.run([binary], check=True, timeout=60,

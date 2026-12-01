@@ -2,7 +2,7 @@
 from pathlib import Path
 import os
 import subprocess
-from test_pc_scene_sprite_owner import scope
+from cpp_fixture_support import scope
 
 ROOT = Path(__file__).resolve().parents[1]
 GPU = ROOT / 'upstream/runtime/runtime/src/gs/gpu'

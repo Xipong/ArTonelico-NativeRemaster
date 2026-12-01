@@ -13,6 +13,7 @@ from wgpu_test_support import G, R, ROOT, painter_sources
 
 def main():
     obj = Path(os.environ['AGENT_OBJ_DIR'])
+    obj.mkdir(parents=True, exist_ok=True)
     sdk = Path(os.environ['AT1_LINUX_WGPU_ROOT'])
     library = (sdk / 'lib/libat1_wgpu_hal.so').resolve(strict=True)
     engine = R.parent / 'engine'
@@ -36,14 +37,12 @@ def main():
     wraps = ('at1HalEncoderBeginRenderPass', 'at1HalRenderPassDraw', 'at1HalSubmit', 'at1HalDeviceCreateTexture', 'at1HalEncoderCopyTextureToTexture',
              'at1HalDeviceCreateBindGroup', 'at1HalEncoderClearBuffer', 'at1HalDeviceCreateBuffer',
              'at1HalQueueWriteBuffer', 'at1HalEncoderCopyBufferToBuffer',
-             'at1HalComputePassDispatchWorkgroups', 'at1HalEncoderBeginComputePass',
-             'at1HalDeviceCreateRenderPipeline', 'at1HalDeviceCreateComputePipeline',
-             'at1HalRenderPassSetPipeline', 'at1HalComputePassSetPipeline')
+             'at1HalComputePassDispatchWorkgroups', 'at1HalEncoderBeginComputePass')
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap=' + name for name in wraps],
                     '-pthread', library, '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'), PS2_GPU_BACKEND='vulkan',
-               PS2_GPU_FALLBACK='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0')
+               AT1_TEST_SOFTWARE_ADAPTER='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0')
     for fixture in (sys.argv[1:] or [None]):
         args = [binary, fixture] if fixture is not None else [binary]
         selected = env | {'PS2_SCALE': '2'} if fixture == 'native-surface-capture-2x' else env

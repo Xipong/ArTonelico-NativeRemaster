@@ -35,16 +35,12 @@ def run_fixture(tmp_path, name, extra=()):
 
 
 def test_typed_battle_number_consumer(tmp_path):
-    from test_native_hud_gpu import prepare_dependencies, scope
-    prepare_dependencies(ROOT, tmp_path)
+    from cpp_fixture_support import scope
     source = (GPU / 'gpu.cpp').read_text()
     hd = (GPU / 'at1_hd_gpu.inc').read_text()
-    helpers = [scope(source, 'struct Range {') + ';', scope(source, 'void page_size('),
-               scope(source, 'Range pages('), scope(hd, 'std::uint32_t hd_read_mask('),
-               scope(hd, 'std::uint32_t hd_write_mask('), scope(hd, 'bool compose_battle_numbers(')]
-    (tmp_path / 'number_helpers.inc').write_text('\n'.join(helpers))
+    (tmp_path / 'number_helpers.inc').write_text(scope(hd, 'bool compose_battle_numbers('))
     (tmp_path / 'number_consumer.inc').write_text(scope(source, 'bool draw_battle_numbers('))
-    result = run_fixture(tmp_path, 'native_battle_numbers_renderer_cpu', (GPU / 'at1_hd_textures.cpp',))
+    result = run_fixture(tmp_path, 'native_battle_numbers_renderer_cpu')
     assert result['checks'] >= 100
     assert not result['game_launched']
 

@@ -10,15 +10,22 @@
 #include <string_view>
 #include <vector>
 
-namespace ps2::gs { void fixture_build_tables(); }
+namespace ps2::gs {
+std::uint32_t g_setup_generation{};
+at1::hud_packets::TextureSource benchmark_texture;
+std::uint64_t input_source_frame() noexcept { return frame_count()+1; }
+at1::hud_packets::TextureSource source_texture(unsigned) {return benchmark_texture;}
+std::array<scene_source::ImageSource,6> source_texture_mips(unsigned) {return {};}
+}
 
 namespace {
+using namespace ps2;
 using namespace ps2::gs;
 using namespace ps2::gs::gpu;
 using U = std::uint32_t;
 using Clock = std::chrono::steady_clock;
 constexpr U qhd_w = 2560, qhd_h = 1440, gs_w = 640, gs_h = 448;
-constexpr U tex_w = 64, tex_h = 64, first_page = 416, texture_count = 8;
+constexpr U tex_w = 64, tex_h = 64, first_texture = 1, texture_count = 8;
 constexpr U background = 0xff182c41, check_a = 0xff9b6b33, check_b = 0xff26bd6d;
 constexpr U batch_size = 8;
 
@@ -32,12 +39,12 @@ void primitive(U kind, const std::array<std::array<int, 2>, N> &positions, U col
     state.prmodecont = state.colclamp = 1;
     auto &c = state.ctx[0];
     c.frame = 10ull << 16;
-    // Separate display (pages 0..139), Z (168..307) and texture pages.
+    c.native_color=101;c.native_depth=103;c.native_width=gs_w;c.native_height=gs_h;
     c.zbuf = 168u | (z < 0 ? 1ull << 32 : 0);
     c.test = z < 0 ? 0 : z == 0 ? 0x30000u : 0x50000u; // ZTE | ALWAYS/GEQUAL
     if (blend) c.alpha = 0x68u | (64ull << 32); // Cd + Cs * 0.5 (exact destination)
     if (texture) {
-        c.tex0 = texture * 32u | (1ull << 14) | (6ull << 26) | (6ull << 30) |
+        c.tex0 = (1ull << 14) | (6ull << 26) | (6ull << 30) |
                  (1ull << 34) | (1ull << 35); // PSMCT32 RGBA DECAL
     }
     constexpr int ox = 1728, oy = 1824;
@@ -53,6 +60,7 @@ void primitive(U kind, const std::array<std::array<int, 2>, N> &positions, U col
         v.u = i == 1 ? tex_w * 16 - 8 : 8;
         v.v = i == N - 1 ? tex_h * 16 - 8 : 8;
     }
+    benchmark_texture={c.tex0,texture?scene_source::ImageSource{at1_tim2_transfer::kNativeSourceBit|texture,0,0}:scene_source::ImageSource{}, {}};
     ++g_setup_generation;
     draw(state, vertices.data(), vertices.size());
 }
@@ -61,14 +69,10 @@ void rect(int x, int y, int w, int h, U color, U texture = 0, bool blend = false
     primitive(6, std::array{std::array{x,y}, std::array{x+w,y+h}}, color, texture, -1, blend);
 }
 
-// Real host GS transfer, not a direct write into a GPU texture. Reserve two
-// GS pages per texture (one 64x32 PSMCT32 page per 32 rows).
+// Publish the source value through the shipping immutable image registry.
 void upload(U texture, const std::array<U, tex_w * tex_h> &pixels) {
-    State state{};
-    state.bitbltbuf = (std::uint64_t(texture * 32) << 32) | (1ull << 48);
-    state.trxreg = tex_w | (std::uint64_t(tex_h) << 32);
-    image_begin(state);
-    image_data(reinterpret_cast<const std::uint8_t *>(pixels.data()), sizeof pixels);
+    publish_image({{at1_tim2_transfer::kNativeSourceBit|texture,0,0},tex_w,tex_h,PSMCT32,
+        {reinterpret_cast<const std::uint8_t *>(pixels.data()),sizeof pixels}});
 }
 
 const auto textures = [] {
@@ -99,32 +103,33 @@ void fence() {
 
 hw::SceneTexture frame(U phase, bool stream, std::uint64_t id) {
     ps2::tail_trace::source_frame = id;
-    if (stream) upload(first_page + 4, textures[2 + (phase & 1)]);
+    if (stream) upload(first_texture + 4, textures[2 + (phase & 1)]);
     // Background, depth-tested textured triangles at overlapping depths,
     // sprites alternating material, and two fractional exact blend regions.
     primitive(6, std::array{std::array{-112,0}, std::array{752,int(gs_h)}}, background, 0, 0);
     for (int i = 0; i < 96; ++i) {
         const int x = (i * 43 + phase * 3) % 605 - 24;
         const int y = 54 + (i * 61 + phase * 5) % 250;
-        const U tex = first_page + 2 * (2 + (i / 4) % 6);
+        const U tex = first_texture + 2 * (2 + (i / 4) % 6);
         primitive(3, std::array{std::array{x,y}, std::array{x+83,y+17}, std::array{x+31,y+67}},
                   0xff808080u, tex, 0x40000000 + (i % 5) * 0x01000000);
     }
     for (int i = 0; i < 24; ++i)
         rect(12 + i % 12 * 50, 315 + i / 12 * 41, 42, 33, 0xff808080u,
-             first_page + 2 * (2 + (i + phase) % 6));
+             first_texture + 2 * (2 + (i + phase) % 6));
     rect(120, 100, 168, 119, 0x7f603820u, 0, true);
     rect(275, 189, 127, 93, 0x60402818u, 0, true);
     // These boundary cells have an independent exact-color oracle; choose
     // colors from actual resident texture reads, not the vertices.
-    rect(-96, 12, 64, 28, 0, first_page + (phase & 1) * 2);
-    rect(672, 12, 64, 28, 0, first_page + ((phase + 1) & 1) * 2);
+    rect(-96, 12, 64, 28, 0, first_texture + (phase & 1) * 2);
+    rect(672, 12, 64, 28, 0, first_texture + ((phase + 1) & 1) * 2);
     flush_all();
-    const auto picture = hw::scene_picture({0, 10, PSMCT32, 0, 0, gs_w, gs_h, 0, false, false, id}, true);
+    hw::SceneDisplay display{};display.color_resource=101;display.width=gs_w;display.height=gs_h;display.source_frame=id;
+    const auto picture = hw::scene_picture(display, true);
     if (picture.width != qhd_w || picture.height != qhd_h || picture.triangles < 96 || picture.sprites < 24)
         std::fprintf(stderr, "native picture: %ux%u, triangles=%u sprites=%u (%s)\n", picture.width,
                      picture.height, picture.triangles, picture.sprites,
-                     hw::scene_picture({0, 10, PSMCT32, 0, 0, gs_w, gs_h, 0, false, false, id}, true, true).reason);
+                     hw::scene_picture(display, true, true).reason);
     need(picture.width == qhd_w && picture.height == qhd_h && picture.triangles >= 96 && picture.sprites >= 24,
          "expected native QHD triangle/sprite attachment");
     hw::scene_position(static_cast<U>(g_commands.size()));
@@ -208,7 +213,7 @@ void prove_adapter(std::string_view backend) {
 }
 } // namespace
 
-// The pinned fixture boundary stubs use this instead of running the scheduler.
+// Fixture host boundaries use this without running the scheduler.
 std::uint64_t benchmark_source_id = 0;
 
 int main(int argc, char **argv) try {
@@ -218,11 +223,17 @@ int main(int argc, char **argv) try {
     need(workload == "resident" || workload == "stream", "invalid workload");
     const auto warmup = count(argv[3]), samples = count(argv[4]);
     const bool stream = workload == "stream";
-    fixture_build_tables();
     need(init(Mode::primary, nullptr), "headless GPU init failed");
     prove_adapter(backend);
     native_scene_extent(qhd_w, qhd_h, gs_w, gs_h, true);
-    for (U i = 0; i < texture_count; ++i) upload(first_page + 2 * i, textures[i]);
+    hw::scene_surface_bindings({hw::SceneSurfaceBinding{101,103,PSMCT32,PSMZ32,gs_w,gs_h},
+        hw::SceneSurfaceBinding{102,103,PSMCT32,PSMZ32,gs_w,gs_h}});
+    for(auto color:{101u,102u}) {
+        hw::SceneBatch target{};target.color_resource=color;target.depth_resource=103;
+        target.fbw=10;target.fpsm=PSMCT32;target.zpsm=PSMZ32;target.initialize_surfaces=true;
+        hw::scene_display_target(target);
+    }
+    for (U i = 0; i < texture_count; ++i) upload(first_texture + 2 * i, textures[i]);
     wait_idle();
     hw::SceneTexture seal;
     const auto render = [&](U phase) { seal = frame(phase, stream, ++benchmark_source_id); };

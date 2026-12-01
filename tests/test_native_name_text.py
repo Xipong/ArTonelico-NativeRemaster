@@ -49,7 +49,7 @@ def name_transport_source():
     source=source.replace('int count=0;', 'int count=0; unsigned scanmsk=0;')
     gs=(RUNTIME_SRC/'gs/gs.cpp').read_text()
     system=(RUNTIME_SRC/'system.cpp').read_text()
-    request=gs[gs.index('enum class TitleOp'):gs.index('std::uint64_t g_native_ui_accepted')]
+    request=scope(gs,'struct NativeUiRequest :')+';\n'
     ingress_arm=system.split('            case gs::queue::kNativeUi:\n',1)[1].split('                break;\n',1)[0]
     render_arm=scope(gs,'case queue::kNativeUi: {').split('{',1)[1].rsplit('break;',1)[0]
     native=scope(gs,'bool render_native_ui(')+'\n'+scope(gs,'bool submit_native_ui(')

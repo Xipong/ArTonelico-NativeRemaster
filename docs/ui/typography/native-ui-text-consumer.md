@@ -139,14 +139,13 @@ projection and keeps the source glyph positions, coverage and clipping.
 Measure synchronization cost in a separate Windows run with identical
 source-ACK conditions and readback disabled.
 
-The [offscreen dialogue check](../../../tests/run_pc_scene_ct24_batch_wgpu.py)
-reads the real AOT test canvases and compares the current and retained WGPU
-attachments pixel by pixel at 4:3, 16:9, 21:9 and 16:10. Set
-`AT1_DIALOGUE_CANVASES` to a scratch file when running the AOT recovery test,
-then pass that file as `--dialogue-canvases`. In Windows, collect
+The [native dialogue check](../../../tests/rendering/presentation/run_native_motion_prefix_wgpu.py)
+checks the current and retained WGPU attachments through explicit native
+surface owners. The `qhd-portrait-dialogue` case verifies both dialogue sides,
+retained pixels and pointer geometry. In Windows, collect
 `--scene-audit FIRST,LAST` and `--present-frame` across the displayed dialogue
-and its neighboring source frames. Check the actual `fitted=` aperture and
-`canvases=` on the selected bank alongside the lossless captures.
+and its neighboring source frames. Check the actual fitted aperture and
+lossless captures from the same source token.
 
 An interpolated scene composites the dialogue at the same point in its draw
 order as the ordinary source. The source encoder retains the clipped ink and
@@ -159,15 +158,13 @@ is unavailable for that source.
 
 `tests/run_qmap_apron_wgpu.py --dialogue-motion-only` compares all five
 interior poses with separately drawn controls in CT24 and CT32, including a
-later foreground draw and forced ink-allocation refusal. The AOT canvas
-check also replays the actual ink against an independent background in each
-aspect ratio. Windows presentation timing is measured separately.
+later foreground draw and forced ink-allocation refusal. Windows presentation timing is measured separately.
 
 #### Визуальная регрессия: кристалл и люк после первого боя
 
 - `Event/1.evd:dialogue/145` — Шурелия, «Говорят, он находится на парящем материке Крылья Хоруса, на несколько тысяч стонов ниже нас». Проверить четыре строки исходного диалога. Кроп без ресайза сохраняет пиксели декодированного видео, но не восстанавливает lossless drawable. Для установления причины сравнивать полную реплику до подтверждения и соседние `144`/`146` в исходных `present_*.png`: тонкие штрихи, контраст, стабильность строк и рамки на соседних source кадрах. Не считать проверку CPU-дискретизации доказательством устранения всей видимой мягкости.
 - `Event/1.evd:dialogue/159` — Лайнер, «А вы, госпожа Шурелия…». Проверить счётчик reveal на последовательности кадров, а не только полную реплику. В оригинале `シュレリア様は…`, без команды разрыва или задержки внутри строки. Это не отдельная однобуквенная страница. Проверить 0/1/полное раскрытие **без подтверждения после открытия**, затем подтвердить и получить `160` («Я… администратор.»). Отдельно повторить с «Сразу» вместо «По буквам». Не ускорять анимацию и не менять перевод, чтобы скрыть первый глиф.
-- Для проверки скачка имени сравнивать края текста относительно **той же рамки**, а не относительно экрана: `144 → 145` (Шурелия, окно меняет размер), `158 → 159` (Лайнер у люка), правая подпись Шурелии у люка `147 → 149`. Фиксировать ID, сторону, ширину и позицию бокса и фактический native/compat путь. Сравнивать растровые границы обоих шрифтов: одинаковый логический якорь не гарантирует одинаковый видимый край.
+- Для проверки скачка имени сравнивать края текста относительно **той же рамки**, а не относительно экрана: `144 → 145` (Шурелия, окно меняет размер), `158 → 159` (Лайнер у люка), правая подпись Шурелии у люка `147 → 149`. Фиксировать ID, сторону, ширину и позицию бокса и фактического владельца native canvas. Сравнивать растровые границы обоих шрифтов: одинаковый логический якорь не гарантирует одинаковый видимый край.
 
 Verify these two source-bound dialogues and speaker anchors on the cold
 [Russian campaign route](../../testing/qa-ru-nemo-route.md). Use exact

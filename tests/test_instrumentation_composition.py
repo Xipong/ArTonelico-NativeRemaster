@@ -344,19 +344,11 @@ def test_fmv_stage_authenticates_and_preserves_the_complete_production_unit(comp
     assert receipts['fmv']['input']['elf']['sha256'] == report['elf_sha256']
     assert (stages['texture_label']/fmv.RECEIPT_NAME).read_bytes() == (stages['fmv']/fmv.RECEIPT_NAME).read_bytes()
 
-    # Undo only the three authenticated labels and the bounded DMA call scope. The
-    # complete predecessor (including fastboot, model visibility and the legacy
-    # movie_packet observer at the original GIF submission) must be unchanged.
-    stripped = fmv_source.removeprefix('#include "at1_fmv_hooks.hpp"\n')
-    for pc, hook, word in (('0014D514', 'arm', '0C04D46B'), ('0014D554', 'ready', '0C041A53'),
-                           ('0014D598', 'finish', '0C060B84')):
-        assert receipts['fmv']['input']['elf']['words'][pc] == word
-        label = f'L_{pc}:\n'
-        call = f'    ps2::gs::at1_fmv::{hook}(c);\n'
-        stripped = stripped.replace(label + call, label, 1)
-    leaf = 'unit_000D(c, 131u, depth + 1u);'
-    scoped = '{ ps2::gs::at1_fmv::RollDmaScope source(c); ' + leaf + ' }'
-    assert stripped.replace(scoped, leaf, 1) == prior
+    # The replacement's runtime behavior is exercised against the original
+    # author by test_native_movie_images. Here the delivery boundary binds the
+    # actual transformed candidate and preserves later source composition.
+    for pc,(_,word) in fmv.SITES.items():
+        assert receipts['fmv']['input']['elf']['words'][f'{pc:08X}'] == f'{word:08X}'
     assert model.inverse(final, unit) == fmv_source
     from native_header_delivery import check_resource_header
     for name in ('at1_fmv_hooks.hpp', 'at1_fmv_frame.hpp', 'at1_fmv_subtitles.hpp'):
@@ -572,11 +564,16 @@ def test_page_glyph_pins_authenticate_wide_predecessor_without_rewriting_output(
     sources = {path.name: path.read_text() for path in stages['raw'].glob('unit_*.cpp')}
     name = 'unit_000C.cpp'
     predecessor = (stages['fastboot']/name).read_text()
+    native_backdrop = {unit: (stages['fastboot']/unit).read_bytes()
+                       for unit in (name, 'unit_000D.cpp')}
+    modules['menu_keyboard'].retire_backdrop_transfers(native_backdrop)
+    backdrop_include = '#include "at1_backdrop_source.hpp"\n'
+    native_predecessor = native_backdrop[name].decode().removeprefix(backdrop_include)
     for stage in ('raw', 'text', 'fastboot', 'widescreen', 'recipe_pointer', 'battle_pointer'):
         source = (stages[stage]/name).read_text()
         ui.validate_page_aot(profile, {**sources, name: source})
         if stage in ('widescreen', 'recipe_pointer', 'battle_pointer'):
-            assert ui.page_glyph_original(source) == predecessor
+            assert ui.page_glyph_original(source) == (native_predecessor if stage == 'battle_pointer' else predecessor)
     wide_source = (stages['battle_pointer']/name).read_text()
     seam = 'text_xyz(c.r[14].d[0])'
     text_pc = next(pc for pc, owner in receipts['text']['hooks'].items() if owner == name)
@@ -588,7 +585,9 @@ def test_page_glyph_pins_authenticate_wide_predecessor_without_rewriting_output(
             wide_source.replace(wide.INCLUDE, '', 1),
             wide_source.replace(wide.FLOOR_CAMERA_CALL, wide.FLOOR_CAMERA_CALL * 2, 1),
             wide_source.replace(wide.FLOOR_CAMERA_INCLUDE, '', 1),
-            wide.floor_camera_original(wide_source, name)):
+            backdrop_include + wide.floor_camera_original(wide_source.removeprefix(backdrop_include), name),
+            wide_source.replace('at1_backdrop_source::require_source();', 'at1_backdrop_source::require_source(); /* foreign edit */', 1),
+            wide_source.replace('retired IMAGE transfer continuation', 'foreign retired continuation', 1)):
         assert bad != wide_source
         with pytest.raises(ValueError, match='System glyph'):
             ui.page_glyph_original(bad)

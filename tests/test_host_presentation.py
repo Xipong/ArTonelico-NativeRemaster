@@ -114,28 +114,40 @@ int main() {
         fixture = r"""
 #include <cassert>
 #include <cstdint>
+#include <stdexcept>
 #include <vector>
-struct DisplaySource { unsigned width, height; };
-constexpr unsigned g_scale=1, g_scratch=4;
+struct DisplaySource { std::uint64_t native_color; };
+constexpr unsigned At1HalTextureAspect_All=1;
 bool ready=true;
 unsigned phase=0;
 void flush_all() { assert(phase++==0); }
-unsigned display_params(const DisplaySource &,unsigned mode) { assert(phase++==1 && !mode); return 19; }
-void push_display(const DisplaySource &,unsigned param) { assert(phase++==2 && param==19); }
-void submit() { assert(phase++==3); }
-bool read_back(unsigned src,unsigned bytes,void *out) {
-    assert(phase++==4 && src==g_scratch && bytes==24);
+namespace hw {
+struct Picture {
+    unsigned color,width,height;
+    explicit operator bool() const {return color!=0;}
+};
+Picture scene_read_color(std::uint64_t source) {
+    assert(phase++==1);
+    return source==17 ? Picture{23,3,2} : Picture{};
+}
+}
+bool read_native_surface_pixels(unsigned color,unsigned width,unsigned height,
+                                unsigned aspect,std::vector<std::uint32_t> &out) {
+    assert(phase++==2 && color==23 && width==3 && height==2 && aspect==At1HalTextureAspect_All);
     if (!ready) return false;
-    for (unsigned i=0;i<6;++i) static_cast<unsigned *>(out)[i]=i+1;
+    out={1,2,3,4,5,6};
     return true;
 }
 """ + display + r"""
 int main() {
     std::vector<std::uint32_t> pixels;
     std::uint32_t w=0,h=0;
-    assert(display({3,2},pixels,w,h) && phase==5 && w==3 && h==2 && pixels.back()==6);
+    assert(display({17},pixels,w,h) && phase==3 && w==3 && h==2 && pixels.back()==6);
     ready=false;phase=0;
-    assert(!display({3,2},pixels,w,h) && phase==5 && !w && !h && pixels.empty());
+    assert(!display({17},pixels,w,h) && phase==3 && !w && !h && pixels.empty());
+    phase=0;bool refused=false;
+    try {display({18},pixels,w,h);}catch(const std::logic_error &){refused=true;}
+    assert(refused && phase==2);
 }
 """
         unit = self.out / 'native-display-readback.cpp'

@@ -9,7 +9,7 @@
 #include <cstdlib>
 #include <string_view>
 
-namespace ng = ps2::gs::at1_new_game_transition;
+namespace ng = ps2::at1_native_capture_source;
 using namespace ps2;
 static constexpr unsigned base=0x200000, sp0=0x1e00000, saved=0x58e058;
 static constexpr unsigned current=base+ng::current_offset, old=base+ng::old_offset;
@@ -145,7 +145,7 @@ int main(int argc,char **argv) {
     std::memcpy(g_ram+0x134420,gen::native_capture_code,sizeof(gen::native_capture_code));
     ps2::source_memory_revision::replace_ram(g_ram);
     if(native) {
-        ps2::at1_display_source::owner.initialize(ng::packet_owner,
+        ps2::at1_display_source::owner.initialize(ng::display,
             ps2::scene_source::world_epoch.load(),{640,448,at1::display_resources::ColorFormat::rgb8,
             at1::display_resources::DepthFormat::unsigned16},{640,448,true,false});
         ng::capture.store(native_capture);

@@ -30,13 +30,13 @@ def main():
     with ThreadPoolExecutor(3) as pool:
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'native-afail'
-    wraps = ('at1HalEncoderBeginRenderPass', 'at1HalRenderPassDraw', 'at1HalSubmit', 'at1HalDeviceCreateTexture')
+    wraps = ('at1HalEncoderBeginRenderPass', 'at1HalSubmit')
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap=' + name for name in wraps],
                     '-pthread', library, '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
 
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'), PS2_GPU_BACKEND='vulkan',
-               PS2_GPU_FALLBACK='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0', PS2_DECODE_CACHE='0',
+               AT1_TEST_SOFTWARE_ADAPTER='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0', PS2_DECODE_CACHE='0',
                AT1_NATIVE_SNAPSHOT_COMPARE_QA='1')  # compare the two snapshot pipelines, not attachment depth
     reference, optimized = out / 'split.rgba-z32-f32', out / 'fused.rgba-z32-f32'
     for image, settings in ((reference, {'AT1_NATIVE_SPLIT_AFAIL_QA': '1'}), (optimized, {})):

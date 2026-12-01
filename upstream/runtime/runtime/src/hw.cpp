@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include "hw.hpp"
 
 #include "dmac.hpp"
@@ -367,8 +368,7 @@ void write64(std::uint32_t a, std::uint64_t v) {
 void read128(std::uint32_t a, Reg128 &out) {
     std::memset(&out, 0, sizeof out);
     if (a >= 0x10005000u && a < 0x10006000u) {
-        gs::read_image(reinterpret_cast<std::uint8_t *>(&out), 1);
-        return;
+        throw std::logic_error("unowned graphics FIFO read reached native runtime");
     }
     if (a >= 0x10007000u && a < 0x10007010u) {
         ipu::read_fifo(reinterpret_cast<std::uint8_t *>(&out));

@@ -3,7 +3,7 @@
 
 Run via agent-storage. Default Windows/Vulkan refuses all hardware besides
 RX 6800 XT. --platform linux --backend vulkan is an explicit, noncomparable
-fallback (may use software). No client, SDL, game data, surface or window.
+software adapter run. No client, SDL, game data, surface or window.
 --compare REF alternates fresh baseline and candidate processes on one adapter.
 """
 import argparse
@@ -22,12 +22,11 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT.parents[1] / 'toolchains'
-BASELINE = '87b6d2523f80c512e8f6bc0571a51e67eb7b79c9'
 RUNTIME = Path('upstream/runtime')
 GPU = RUNTIME / 'runtime/src/gs/gpu'
 SOURCE_DIRS = (RUNTIME / 'runtime/src', RUNTIME / 'runtime/include', RUNTIME / 'engine',
                RUNTIME / 'host', Path('native'))
-SHADERS = {'kSourceMemoryShader': 'source_memory.wgsl', 'kHwShader': 'hwdraw.wgsl',
+SHADERS = {'kNativeCanvasShader': 'native_canvas.wgsl', 'kHwShader': 'hwdraw.wgsl',
            'kBlitShader': 'blit.wgsl', 'kWindowUiShader': 'window_ui.wgsl'}
 PROGRAM = Path(__file__).with_name('native_qhd_draw_bench.cpp')
 PS = '/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe'
@@ -58,21 +57,6 @@ def ps_quote(value):
     return "'" + str(value).replace("'", "''") + "'"
 
 
-def gs_tables(gs):
-    # Same renderer-only projection as wgpu_test_support.painter_sources:
-    # MinGW retains exported GS entrypoints if the whole scheduler TU is linked.
-    def function(signature):
-        start = gs.index(signature)
-        return gs[start:gs.index('\n}', start) + 2] + '\n'
-
-    return ('#include "gs/gs.hpp"\n#include <algorithm>\n#include <cstring>\nnamespace ps2::gs {\n'
-            'alignas(64) std::uint8_t g_memory[kMemorySize];\nstd::uint32_t g_setup_generation = 0;\n'
-            + gs[gs.index('std::uint32_t g_off32['):gs.index('void raise(std::uint32_t bit)')]
-            + ''.join(function(name) for name in ('std::uint32_t bits_per_pixel(', 'void swizzle_tables(',
-                                                   'std::uint32_t address32(', 'void mip_levels('))
-            + 'void fixture_build_tables() { build_tables(); }\n}\n')
-
-
 def build(ref, data, args, work, bench, boundary):
     work.mkdir()
     bound = work / 'bound'
@@ -87,12 +71,10 @@ def build(ref, data, args, work, bench, boundary):
     shader = work / 'shaders.cpp'
     shader.write_bytes(b'\n'.join(f'extern const char {sym}[]=R"AT1('.encode() + (bound / GPU / name).read_bytes()
                                  + b')AT1";' for sym, name in SHADERS.items()))
-    memory = work / 'memory.cpp'
-    memory.write_text(gs_tables((bound / RUNTIME / 'runtime/src/gs/gs.cpp').read_text()))
     engine = bound / RUNTIME / 'engine'
     runtime = bound / RUNTIME / 'runtime'
-    sources = [source, bounds, shader, memory,
-               *(bound / GPU / f'{name}.cpp' for name in ('hwdraw', 'hwstat', 'at1_hd_textures', 'authored_painter')),
+    sources = [source, bounds, shader,
+               *(bound / GPU / f'{name}.cpp' for name in ('hwdraw', 'at1_hd_textures', 'authored_painter')),
                *(engine / f'{name}.cpp' for name in ('wgpu_scene', 'material_pipeline', 'texture_resource_manager',
                                                      'wgpu_effect', 'scene_renderer', 'hse_geometry', 'scene_motion', 'wgpu_scene_playback', 'motion_presenter'))]
     windows = args.platform == 'windows'
@@ -151,7 +133,9 @@ def run(binary, args, workload):
     else:
         env.update(settings, XDG_RUNTIME_DIR=str(runtime), XDG_CACHE_HOME=str(runtime / 'cache'))
         if args.software_vulkan:
-            env['PS2_GPU_FALLBACK'] = '1'
+            env['AT1_TEST_SOFTWARE_ADAPTER'] = '1'
+        if args.vulkan_icd:
+            env['VK_ICD_FILENAMES'] = args.vulkan_icd
         command = [binary, *argv]
     res = subprocess.run(command, cwd=runtime, env=env, capture_output=True, timeout=180)
     stdout = res.stdout.decode(errors='replace')
@@ -160,7 +144,8 @@ def run(binary, args, workload):
         raise RuntimeError(f'benchmark ({res.returncode}):\n{stdout}\n{stderr}')
     adapter, texture = [next(line for line in stdout.splitlines() if line.startswith(prefix))
                         for prefix in ('ADAPTER ', 'TEXTURE ')]
-    settings_proof = [line for line in stderr.splitlines() if 'shader compiler:' in line]
+    settings_proof = [line for line in stderr.splitlines()
+                      if 'shader route:' in line or 'shader compiler:' in line]
     texture_hashes = re.findall(r'hash[07]=([0-9a-f]{16})', texture)
     rows = [list(map(float, line.split()[1:])) for line in stdout.splitlines() if line.startswith('SAMPLE ')]
     if len(texture_hashes) != 2 or len(rows) != args.samples or any(not 0 < a <= b for a, b in rows):
@@ -178,15 +163,15 @@ def metrics(rows):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    group = p.add_mutually_exclusive_group()
-    group.add_argument('--ref', default=BASELINE, help='one Git revision (default: #78)')
-    group.add_argument('--compare', metavar='REF', help='alternate #78 and this candidate Git revision')
+    p.add_argument('--ref', default='HEAD', help='native renderer Git revision (default: HEAD)')
+    p.add_argument('--compare', metavar='REF', help='alternate --ref and this native candidate revision')
 
     p.add_argument('--platform', choices=('windows', 'linux'), default='windows')
     p.add_argument('--backend', choices=('vulkan', 'dx12'), default='vulkan')
     p.add_argument('--sdk', type=Path)
     p.add_argument('--cxx')
-    p.add_argument('--software-vulkan', action='store_true', help='explicit Linux software fallback, not Windows evidence')
+    p.add_argument('--software-vulkan', action='store_true', help='explicit Linux software adapter run')
+    p.add_argument('--vulkan-icd', default=os.environ.get('VK_ICD_FILENAMES'), help='explicit Vulkan driver manifest')
     p.add_argument('--warmup', type=int, default=8, help='untimed 8-iteration batches in each process')
     p.add_argument('--samples', type=int, default=20, help='timed 8-iteration batches in each process')
     p.add_argument('--repeats', type=int, default=3, help='fresh processes per workload/ref; A/B then B/A')
@@ -202,21 +187,18 @@ def main():
     args.sdk = (args.sdk or TOOLS / 'ps2-native-deps' / ('windows-x64/at1-wgpu-hal' if windows else
                                                        'linux-x64/at1-wgpu-hal')).resolve(strict=True)
     args.cxx = args.cxx or (str(TOOLS / 'llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe')
-                            if windows else 'clang++')
+                            if windows else 'g++')
 
     resolve = lambda s: read_cmd('git', 'rev-parse', '--verify', '--end-of-options', s + '^{commit}').decode().strip()
-    revisions = ([BASELINE, resolve(args.compare)] if args.compare else [resolve(args.ref)])
+    revisions = ([resolve(args.ref), resolve(args.compare)] if args.compare else [resolve(args.ref)])
     if len(revisions) != len(set(revisions)):
         p.error('candidate is identical to the baseline revision')
     archives = {ref: archive(ref) for ref in revisions}
 
     bench = PROGRAM.read_bytes()
-    # Snapshot only unrelated host boundaries from #78. Do not import the
-    # mutable pytest harness or freeze any production C++/WGSL for candidate.
-    boundary = read_cmd('git', 'show', f'{BASELINE}:tests/tim1_gs_gpu_boundaries.cpp')
-    boundary = boundary.split(b'// Experimental hardware raster route')[0]
+    boundary = (ROOT / 'tests/native_wgpu_boundaries.cpp').read_bytes()
     assert boundary.count(b'frame_count(){return 0;}') == 1
-    boundary = (b'#include <cstdint>\nextern std::uint64_t benchmark_source_id;\n' +
+    boundary = (b'#define AT1_NATIVE_WGPU_WITH_GS\n#include <cstdint>\nextern std::uint64_t benchmark_source_id;\n' +
                 boundary.replace(b'frame_count(){return 0;}', b'frame_count(){return benchmark_source_id;}') +
                 b'\nnamespace ps2 { unsigned video_options(){return 0;} namespace hitch { double thread_cpu_ms(){return 0;} } }\n')
     report: dict[str, Any] = dict(revisions=revisions, platform=args.platform, backend=args.backend, settings=SETTINGS,

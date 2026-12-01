@@ -5,7 +5,7 @@
 
 namespace ps2::gs::gpu::hw {
 
-// Ordered provenance, not a replay ticket. A legacy clear, feedback write
+// Ordered provenance, not a replay ticket. A surface clear, feedback write
 // or unrepresented operation prevents this suffix from proving full coverage.
 // Kept on the actual target, not in the transient submit command tape.
 class SceneAuthoredHistory {

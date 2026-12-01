@@ -1,6 +1,7 @@
 #define PS2_GPU 1
 #include "at1_scene_source.hpp"
 #include "at1_tim2_transfer.hpp"
+#include "at1_backdrop_source.hpp"
 #include "at1_display_resources.hpp"
 #include "at1_native_capture.hpp"
 #include "authored_scene.hpp"
@@ -28,7 +29,7 @@ namespace {
 namespace bus = queue;
 namespace display = ::at1::display_resources;
 
-enum class Operation { prepare, uv, material, draw, retire, present, image, palette, image_retire, display, pure_image, pure_palette, pure_image_retire, capture };
+enum class Operation { prepare, uv, material, draw, retire, present, image, palette, image_retire, display, pure_image, pure_palette, pure_image_retire, capture, surface };
 struct Observation {
     Operation operation;
     unsigned id;
@@ -45,6 +46,8 @@ std::optional<display::Turn> display_control;
 unsigned display_control_updates{};
 display::DisplayResources capture_resources;
 unsigned capture_mode{},capture_x{},capture_y{},capture_bank{};
+std::uint64_t surface_target{};
+std::vector<std::uint8_t> surface_pixels;
 constexpr scene_source::ImageSource image_source{0xadeae0+320*7,0,0};
 constexpr scene_source::ImageSource material_image_source{0xadeae0+320*9,0,0};
 constexpr scene_source::ImageSource pure_image_source{at1_tim2_transfer::kNativeSourceBit|0x10001u,0,0};
@@ -96,19 +99,23 @@ bool capture_tile(const display::CaptureTile &source,std::span<std::uint8_t,768>
 }
 void publish_image(const at1_tim2_transfer::Upload &source) {
     assert(source.valid() && source.width==4 && source.height==2 && source.format==0);
-    assert(source.source.object==(source.placement ? image_source.object : pure_image_source.object) && source.source.part<=1);
+    const bool direct=source.source.object==pure_image_source.object;
+    assert((direct || source.source.object==image_source.object) && source.source.part<=1);
     const auto part=source.source.part;
-    if(source.placement) assert(source.pitch==64 && source.block==0x200u+part*16u);
-    else assert(source.pitch==0 && source.block==0xdeadbeefu);
     unsigned id;
     std::memcpy(&id, source.pixels.data(), sizeof id);
     const auto expected=image_pixels(id);
     assert(source.pixels.size()==expected.size() &&
            std::equal(source.pixels.begin(), source.pixels.end(), expected.begin()));
     assert(source.source.bank==(part ? id%7u : 0u));
-    (source.placement ? resident_images : resident_pure_images)[part]=id;
-    record(source.placement ? (part ? Operation::palette : Operation::image) :
-        (part ? Operation::pure_palette : Operation::pure_image), id);
+    (direct ? resident_pure_images : resident_images)[part]=id;
+    record(direct ? (part ? Operation::pure_palette : Operation::pure_image) :
+        (part ? Operation::palette : Operation::image), id);
+}
+void upload_surface_rgb24(std::uint64_t target,unsigned width,unsigned height,std::span<const std::uint8_t> pixels) {
+    assert(target==surface_target && width==640 && height==448);
+    assert(std::ranges::equal(pixels,surface_pixels));
+    record(Operation::surface,1);
 }
 void retire_images(std::uint64_t object) {
     assert(!object || object==image_source.object || object==pure_image_source.object);
@@ -326,13 +333,13 @@ void backlog(bool relay) {
 void publish_pixels(unsigned id, bool palette=false, bool pure=false) {
     auto pixels=image_pixels(id);
     at1_tim2_transfer::Upload source{{pure ? pure_image_source.object : image_source.object, unsigned(palette), palette ? id%7u : 0u},
-        4,2,0,pure ? 0xdeadbeefu : 0x200u+unsigned(palette)*16u,pure ? 0u : 64u,pixels,!pure};
+        4,2,0,pixels};
     Cpu cpu{};
     assert(submit_source_image(cpu,0,source));
     // The guest reuses its RAM and descriptor before the render thread sees
     // the marker. It must still receive the value published at this turn.
     pixels.fill(0xec);
-    source.source={};source.width=source.height=source.block=0;source.placement=!source.placement;
+    source.source={};source.width=source.height=0;
 }
 
 void image_order(bool relay) {
@@ -392,6 +399,32 @@ void pure_image_order(bool relay) {
         consume(Operation::pure_image_retire,unsigned(pure_image_source.object));
     }
     require_pure_images=false;
+    assert(bus::render().empty() && (!relay || bus::ingress().empty()));
+}
+
+void surface_order(bool relay) {
+    bus::role()=bus::Role::Emulation;
+    display::Owner owner;
+    display_resources[0]=*owner.initialize(0xade000,scene_source::world_epoch.load(),
+        {640,448,display::ColorFormat::rgb8,display::DepthFormat::unsigned16},{640,448,true,false});
+    std::weak_ptr<const display::DisplayResources> lifetime=owner.current();
+    assert(submit_native_display(owner.turn(0,{true,0x80123400u,0},true)));
+    surface_target=owner.current()->colors[1].value;
+    surface_pixels.resize(640*448*3);
+    for(unsigned i=0;i<surface_pixels.size();++i)surface_pixels[i]=std::uint8_t(i*71+29);
+    auto mutable_pixels=surface_pixels;
+    at1_backdrop_source::SurfaceImage source{owner.current(),owner.current()->colors[1],640,448,mutable_pixels};
+    Cpu cpu{};
+    assert(submit_surface_image(cpu,source));
+    publish_pixels(31);
+    std::fill(mutable_pixels.begin(),mutable_pixels.end(),0xec);
+    source.resources.reset();source.width=source.height=0;owner.reset();
+    if(relay)relay_world();
+    consume(Operation::display,0);display_control.reset();
+    assert(!lifetime.expired());
+    consume(Operation::surface,1);
+    assert(lifetime.expired());
+    consume(Operation::image,31);
     assert(bus::render().empty() && (!relay || bus::ingress().empty()));
 }
 
@@ -579,6 +612,7 @@ int main() {
     ps2::gs::backlog(false);
     ps2::gs::image_order(false);
     ps2::gs::pure_image_order(false);
+    ps2::gs::surface_order(false);
     ps2::gs::capture_order(false);
     ps2::gs::display_order(false);
     ps2::gs::image_backpressure(false);
@@ -586,6 +620,7 @@ int main() {
     ps2::gs::backlog(true);
     ps2::gs::image_order(true);
     ps2::gs::pure_image_order(true);
+    ps2::gs::surface_order(true);
     ps2::gs::capture_order(true);
     ps2::gs::display_order(true);
     ps2::gs::image_backpressure(true);

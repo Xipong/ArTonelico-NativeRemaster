@@ -5,8 +5,8 @@
 
 namespace ps2::gs::gpu::hw::scene_bank_copy {
 
-// COLOR provenance is supplied by the ordered scene owner, not the GS address
-// alone. This predicate proves exactly the half-texel-centered 1x copy lane;
+// Both color owners are explicit native resources. This predicate proves
+// the half-texel-centered copy lane;
 // the result can read the corresponding physical sample of the *same* chart.
 struct Chart {
     std::uint32_t logical_w{}, logical_h{}, raster_w{}, raster_h{};
@@ -15,11 +15,11 @@ struct Chart {
     bool operator==(const Chart &) const = default;
 };
 struct Source {
-    std::uint32_t bp{}, bw{}, psm{};
+    std::uint32_t psm{};
     Chart chart{};
     bool color_owned{};
     bool write_disjoint{}; // actual RGB/Z writers, including a frozen batch
-    std::uint64_t resource{}; // explicit native color identity, zero for an address consumer
+    std::uint64_t resource{}; // explicit native color identity
 };
 struct Plan {
     bool admit{};
@@ -28,7 +28,7 @@ struct Plan {
 
 inline Plan plan(const std::uint32_t *r, const std::uint32_t *s, Chart target,
                  const Source &source, bool existing_color, bool mip_selection,
-                 bool replacement, unsigned compatibility_scale, std::uint32_t native_rendered_tag = 0,
+                 bool replacement, std::uint32_t native_rendered_tag = 0,
                  bool exact_material = false,std::uint64_t target_resource = 0) noexcept {
     using U = std::uint32_t;
     const auto f = [](U bits) { return std::bit_cast<float>(bits); };
@@ -36,7 +36,7 @@ inline Plan plan(const std::uint32_t *r, const std::uint32_t *s, Chart target,
     constexpr U conflicting = fog | 64u | 128u | 1024u | 4096u; // fog, TEST alpha/DATE, PABE, FBA
     constexpr U tcc = 8192u, aem = 32768u;
     const U flags = s[0], modes = s[7];
-    if (compatibility_scale != 1 || mip_selection || replacement || (r[1] & ~native_rendered_tag) != 1 ||
+    if (mip_selection || replacement || (r[1] & ~native_rendered_tag) != 1 ||
         !(source.chart == target) || !source.color_owned || !source.write_disjoint ||
         !target.logical_w || !target.logical_h || !target.raster_w || !target.raster_h ||
         target.logical_w > 1023 || target.logical_h > 1023 ||
@@ -45,11 +45,7 @@ inline Plan plan(const std::uint32_t *r, const std::uint32_t *s, Chart target,
          ((modes >> 20) & 3u) != 0u || (s[4] & 0x00ffffffu))) ||
         s[24] != ~0u ||
         s[3] != 1 || s[14] != 1 || source.psm != 1) return {};
-    if(source.resource && target_resource) {
-        if(source.resource==target_resource)return {};
-    } else if(source.bp != s[12] || source.bw != s[13] || source.bp == s[1] ||
-        (source.bp & 31u) || (s[1] & 31u) || s[2] != source.bw ||
-        source.bw * 64u != target.logical_w) return {};
+    if(!source.resource || !target_resource || source.resource==target_resource)return {};
     const U w = target.logical_w, h = target.logical_h;
     if (r[2] || r[3] != ((h - 1) << 16 | (w - 1)) ||
         f(r[4]) != 0 || f(r[5]) != 0 || f(r[6]) != float(w) || f(r[7]) != float(h) ||
@@ -63,7 +59,7 @@ inline Plan plan(const std::uint32_t *r, const std::uint32_t *s, Chart target,
         if (lg>10 || (1u<<lg)<length || mode>1) return {};
     }
     // With separate native source and destination bindings, material state
-    // does not change the source address proof. Require a fully initialized
+    // does not change the named source owner. Require a fully initialized
     // destination for any newly admitted material, including masked writes.
     if (exact_material) return {existing_color, true};
     bool reads_old_color = false;

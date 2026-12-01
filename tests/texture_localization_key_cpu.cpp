@@ -1,15 +1,11 @@
-// CPU-only source-upload witness through the actual native shadow/CLUT/hash.
+// CPU-only source-owned image/palette witness through the native HD consumer.
 // This executes no game/GPU. A full-level/header upload is not draw-state proof:
 // unknown current CLAMP, alternate CLUT banks or caller modifications stay open.
-#define main upload_fixture_main
-#include "gpu_upload_batch_cpu.cpp"
-#undef main
-#include "at1_hd_textures.hpp"
+#include "native_hd_fixture.hpp"
 #include <fstream>
 #include <iostream>
 int main(int argc,char **argv) {
-    using namespace fake;
-    using namespace ps2::gs::gpu;
+    using namespace hdtest;
     try {
         check(argc==3 || (argc==4 && std::string(argv[3])=="--locale"),"source TIM2 and exact-key directory required");
         const bool locale=argc==4;
@@ -23,19 +19,17 @@ int main(int argc,char **argv) {
         check(16u+hs+ims+cs==b.size() && ims==w*h/2,"exact TIM2 extents");
         std::uint64_t tex0=std::uint64_t(u32(40))|(std::uint64_t(u32(44))<<32);
         check(((tex0>>20)&63)==PSMT4 && (1u<<((tex0>>26)&15))==w && (1u<<((tex0>>30)&15))==h,"source TEX0 dimensions/PSM");
-        const unsigned bp=256,bw=(tex0>>14)&63,cbp=4096;
-        // Relocation modifies only physical addresses; key is pixel/CLUT based.
-        tex0=(tex0&~(16383ull|(16383ull<<37)))|bp|(std::uint64_t(cbp)<<37);
         check(((tex0>>51)&63)==0 && ((tex0>>56)&31)==0,"source CPSM/CSA must be explicit zero");
-        fake::init();
-        if(locale)g_hd.configure("",argv[2]);else g_hd.configure(argv[2]);
-        std::vector<std::uint8_t>raw(b.begin()+16+hs,b.begin()+16+hs+ims);
-        std::vector<std::uint8_t>pal(b.begin()+16+hs+ims,b.end());
-        feed(state(PSMT4,bp,bw,0,0,w,h),raw,true);
-        feed(state(PSMCT32,cbp,1,0,0,8,2),pal,true);
-        load_clut(tex0,0);finish();
-        at1::hd::Request req;req.tex0=tex0;req.texa=0x8000000080ull;req.clamp=0;req.slot=g_clut_slot;
-        std::string key;auto im=g_hd.lookup(req,&key);
+        at1::hd::Consumer consumer;owned::Registry registry;
+        if(locale)consumer.configure("",argv[2]);else consumer.configure(argv[2]);
+        const Bytes raw(b.begin()+16+hs,b.begin()+16+hs+ims);
+        const Bytes pal(b.begin()+16+hs+ims,b.end());
+        at1::hd::Request req{tex0,0x8000000080ull,0,false};
+        auto texture=image(registry,req,raw);
+        const auto palette_source=registry.upload({1,1,0},{8,2,PSMCT32},pal);
+        check(bool(palette_source),"TIM2 palette publication failed");
+        texture.palette=registry.load_palette({},*palette_source,{0,16,0,0,owned::PaletteOrder::csm1_4});
+        std::string key;auto im=consumer.lookup_native(req,texture,&key);
         check(!key.empty(),"actual native source key is empty");
         std::cout<<"SOURCE_UPLOAD_KEY "<<key<<" indexed_match="<<bool(im)<<" source="<<w<<'x'<<h<<"\n";
         if(im)std::cout<<"DDS_READBACK "<<im->width<<'x'<<im->height<<" format="<<im->format<<"\n";

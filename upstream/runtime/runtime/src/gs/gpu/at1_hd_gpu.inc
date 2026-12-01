@@ -1,16 +1,7 @@
-// Included inside gpu.cpp's private namespace after fmt_words/arena helpers.
-// Uses the native addr format/table owner, never a sibling GS or gs::memory().
-at1::hd::Location hd_locate(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uint32_t x, std::uint32_t y) {
-    std::uint32_t f[5]; fmt_words(psm,bp,bw,f);
-    const auto pws=f[3]&15u, phs=(f[3]>>4)&15u, nbit=(f[3]>>10)&1u;
-    const auto n=g_swizzle[f[2]+((y&((1u<<phs)-1u))<<pws)+(x&((1u<<pws)-1u))];
-    const auto a=f[0]+((x>>pws)+(y>>phs)*f[1])*8192u+(n>>nbit);
-    return {(a&0x3fffffu)>>2,(f[3]>>11)+(a&((f[3]>>8)&3u))*8u+(n&nbit)*4u,f[4]};
-}
-at1::hd::Consumer g_hd(hd_locate), g_battle_probe(hd_locate);
+// Native replacement planning uses immutable source image and palette leases.
+at1::hd::Consumer g_hd, g_battle_probe;
 namespace battle = ::at1::battle_materials;
 namespace battle_numbers = ::at1::battle_numbers;
-bool hd_tracking() { return g_hd.tracking() || g_battle_probe.tracking(); }
 bool source_material_trace() {
     static const bool enabled = os::env("PS2_AT1_SOURCE_TRACE")=="1";
     return enabled;
@@ -18,7 +9,7 @@ bool source_material_trace() {
 // Original HUD snapshots need upload/write coherence, but must not turn every
 // ordinary GS batch into a replacement/source-catalogue planning job.
 bool hd_material_tracking() {
-    return (g_hd.tracking() && (g_hd.enabled() || source_material_trace())) || (battle::active && g_battle_probe.tracking());
+    return g_hd.enabled() || source_material_trace() || battle::active;
 }
 bool battle_material_trace() {
     static const bool enabled = os::env("PS2_AT1_BATTLE_MATERIAL_TRACE")=="1";
@@ -28,20 +19,17 @@ void hd_bind_sources() {
     // No extra shadow/scan for ordinary no-pack or GS-key-only configurations.
     g_hd.bind_sources(source_material_trace() || g_hd.source_keys()?std::atomic_load(&at1::resources::source_catalog):nullptr);
     if (battle::battle_resource_served) {
-        const bool previously_tracking = g_battle_probe.tracking();
         g_battle_probe.bind_sources(std::atomic_load(&battle::sources));
-        if (!previously_tracking && g_battle_probe.tracking() && battle_material_trace())
-            std::fprintf(stderr, "[at1-battle-material] tracking armed frame=%llu\n",
-                static_cast<unsigned long long>(frame_count()));
+
     }
 }
 at1::hd::Request hd_request(const State &st,std::uint64_t attr) {
     const auto &c=st.ctx[(attr>>9)&1u];
     // Preserve the actual TEX1 even when a diagnostic PS2_MIPMAP=0 masks it.
-    return {c.tex0,st.texa,c.clamp,g_clut_slot,((c.tex1>>2)&7u)!=0 && ((c.tex1>>6)&7u)>=2};
+    return {c.tex0,st.texa,c.clamp,((c.tex1>>2)&7u)!=0 && ((c.tex1>>6)&7u)>=2};
 }
 bool hd_same(const at1::hd::Request &a,const at1::hd::Request &b) {
-    return a.tex0==b.tex0 && a.texa==b.texa && a.clamp==b.clamp && a.slot==b.slot && a.mipmapped==b.mipmapped;
+    return a.tex0==b.tex0 && a.texa==b.texa && a.clamp==b.clamp && a.mipmapped==b.mipmapped;
 }
 std::uint64_t g_hd_submit=~0ull, g_hd_generation=0;
 std::size_t g_hd_submit_bytes=0;
@@ -56,21 +44,6 @@ std::uint32_t material_payload(std::span<const std::uint32_t> words) {
     const auto at=arena_append(words.data(),bytes);
     g_hd_submit_bytes+=bytes;
     return at;
-}
-// Masks describe all physical word bits a source key may read / a raster may write.
-// Ordinary T4/T8 keys can stream complete raw blocks, not just pixel index bits.
-std::uint32_t hd_read_mask(std::uint32_t psm) {
-    switch (psm) {
-    case 0x1b: return 0xff000000u; // T8H
-    case 0x24: return 0x0f000000u; // T4HL
-    case 0x2c: return 0xf0000000u; // T4HH
-    default: return ~0u;
-    }
-}
-std::uint32_t hd_write_mask(std::uint32_t psm) {
-    // gs.wgsl write_frame preserves CT24 alpha; addr/store masks Z24 to low24.
-    // No FBMSK refinement: every other/unknown format remains conservative.
-    return psm==0x01 || psm==0x31 ? 0x00ffffffu : ~0u;
 }
 const ::at1::battle_text::Formats &battle_number_formats() {
     static const auto formats = [] {
@@ -156,7 +129,7 @@ std::uint32_t plan_hd(std::uint32_t prims) try {
     // exact key. Keep prior arena allocations alive but never alias their payload.
     if (g_hd_generation!=g_hd.generation()) { g_hd_generation=g_hd.generation(); g_hd_payload.clear(); }
     const auto captions = !b.battle_caption.empty() ? std::atomic_load(&battle::materials) : nullptr;
-    const bool other_textures = g_hd.tracking() && (g_hd.enabled() || source_material_trace());
+    const bool other_textures = g_hd.enabled() || source_material_trace();
     if (!captions && !other_textures) return ~0u;
 
     // GPU descriptor rows still have exactly eight words. The small-batch
@@ -177,8 +150,6 @@ std::uint32_t plan_hd(std::uint32_t prims) try {
         table=table.first(setups); provenance=provenance.first(setups);
     }
     for (auto &t:table) t[0]=~0u;
-    const auto fb=pages(b.fbp,b.fbw,b.fpsm,b.minx,b.miny,b.maxx,b.maxy);
-    const auto z=pages(b.zbp,b.fbw,b.zpsm,b.minx,b.miny,b.maxx,b.maxy);
     bool any=false;
     for (std::size_t i=0;i<b.hd.size();++i) {
         const auto *w=b.setups.data()+i*kSetupWords;
@@ -190,17 +161,7 @@ std::uint32_t plan_hd(std::uint32_t prims) try {
         const auto native=i<b.images.size() ? b.images[i].texture : owned_image::TextureLease{};
         const auto sr=ps2::gs::gpu::replacement::source_region(r.tex0,r.clamp);
         const auto sw=sr.width?sr.width:1u<<((r.tex0>>26)&15u), sh=sr.height?sr.height:1u<<((r.tex0>>30)&15u);
-        // Feedback may occur INSIDE the batch, after the coherent lookup point.
-        // Refuse physical page AND bitplane overlap. Unknown/wrapped ranges
-        // still fail closed, even when the formats otherwise look disjoint.
-        if(!native) {
-            const auto used=pages(w[12],w[13],w[14],int(sr.x),int(sr.y),int(sr.x+sw-1),int(sr.y+sh-1));
-            const auto read_mask=hd_read_mask(w[14]);
-            const auto unsafe=[](const Range &p) { return p.lo>=p.hi || p.hi>kMemorySize; };
-            if (unsafe(used) || unsafe(fb) || (b.zwrite && unsafe(z)) ||
-                (used.overlaps(fb.lo,fb.hi) && (read_mask&hd_write_mask(b.fpsm))) ||
-                (b.zwrite && used.overlaps(z.lo,z.hi) && (read_mask&hd_write_mask(b.zpsm)))) { g_hd.refuse(); continue; }
-        }
+        if (!native) continue;
         const auto use_caption=[&](const char *evidence) {
             auto &at=g_battle_payload[slot];
             if(at==~0u)at=material_payload(canvas->rgba);
@@ -223,8 +184,7 @@ std::uint32_t plan_hd(std::uint32_t prims) try {
             // restricted CLAMP. Original wrapping/filtering stays in the draw.
             auto source_request=r;
             source_request.clamp=0;
-            const auto source=native ? g_battle_probe.source_match_native(source_request,*native) :
-                g_battle_probe.source_match(source_request);
+            const auto source=g_battle_probe.source_match_native(source_request,*native);
             if(source.status==at1::hd::SourceMatch::Status::unique_package_content &&
                battle::owns(slot,*source.asset)) {
                 if(use_caption(source.asset->original_name.c_str()))continue;
@@ -240,15 +200,15 @@ std::uint32_t plan_hd(std::uint32_t prims) try {
         }
         if (!other_textures) continue;
         at1::hd::SourceMatch source;
-        const auto im=native ? (source=g_hd.source_match_native(r,*native),g_hd.lookup_native(r,*native)) :
-            g_hd.lookup_observed(r,source);
+        source=g_hd.source_match_native(r,*native);
+        const auto im=g_hd.lookup_native(r,*native);
         if (source.status==at1::hd::SourceMatch::Status::unique_package_content) {
             provenance[i]=1;
             if (g_source_messages<16) {
                 ++g_source_messages;
-                std::fprintf(stderr,"[native-source] evidence=unique-package-content asset=%s container=%s original=%s picture=%u tex0=%016llx slot=%u direct2d=0\n",
+                std::fprintf(stderr,"[native-source] evidence=unique-package-content asset=%s container=%s original=%s picture=%u tex0=%016llx direct2d=0\n",
                     source.asset->asset_id.c_str(),source.asset->container.c_str(),source.asset->original_name.c_str(),source.picture,
-                    static_cast<unsigned long long>(r.tex0),r.slot);
+                    static_cast<unsigned long long>(r.tex0));
             }
         } else if (source.status==at1::hd::SourceMatch::Status::ambiguous) provenance[i]=2;
         if (!im) continue;
@@ -285,9 +245,4 @@ std::uint32_t plan_hd(std::uint32_t prims) try {
     return at;
 } catch (const std::bad_alloc &) {
     g_hd.refuse(); return ~0u; // evidence/replacement allocation is not needed by GS
-}
-void hd_written(const Range &r,std::uint32_t psm) {
-    const auto mask = hd_write_mask(psm);
-    g_hd.invalidate(r.lo,r.hi,mask);
-    if (g_battle_probe.tracking()) g_battle_probe.invalidate(r.lo,r.hi,mask);
 }

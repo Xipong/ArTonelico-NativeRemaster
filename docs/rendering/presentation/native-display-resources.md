@@ -95,7 +95,7 @@ lifetime; surface-only материал допускается тем же sourc
 адреса. Оба GS context переносят явный материал через `write_source_texture`;
 очередные draw сохраняют свои IDs при последующей смене source binding.
 
-Регрессия `native-surface-material` исполняет полный GS/GPU runtime: два
+Регрессия `surfaces` исполняет полный GS/GPU runtime: два
 context читают разные именованные поверхности с одинаковым TEX0, выполняют
 self-feedback и читают обновлённую поверхность после ранее поставленных draw.
 Native capture сверяет фактические пиксели при плотности 1 и 2. Этот контракт
@@ -210,6 +210,6 @@ depth сверяются с заданными значениями, включ�
 `native-surface-capture` и вариант `native-surface-capture-2x` проверяют
 оба банка, изменение между тайлами, удержание прежней версии и чтение после
 смены extent или восстановления состояния. Проверка сохранения задаёт
-независимые integer/float depth, обнуляет packed VRAM перед загрузкой и
+независимые integer/float depth, восстанавливает image/surface state и
 сверяет полные нативные плоскости, включая внешний widescreen apron.
 Общий контракт времени: [presentation-timing.md](presentation-timing.md).

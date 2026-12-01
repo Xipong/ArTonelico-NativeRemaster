@@ -1,18 +1,18 @@
 namespace ps2::gs::gpu {
 namespace {
 void native_snapshot_batch_order() {
-    constexpr unsigned w=2560,h=1440,zbp=0x80u*32,depth_bytes=2u*8192;
+    constexpr unsigned w=2560,h=1440;
     constexpr unsigned base=0xa0000123u,bg=0x71302010u;
     constexpr unsigned src[2]{0xa0201808u,0x302c1420u};
     struct Result {
         std::vector<unsigned> rgba;
-        std::array<unsigned,depth_bytes/4> depth;
+        std::vector<unsigned> depth;
         std::array<unsigned,2> copies;
         std::array<std::uint64_t,2> bytes;
         unsigned passes,draws;
     };
     const auto run=[&](bool serial) {
-        hw::scene_reset(true);
+        seal_reset();
         hw::scene_extent(w,h,width,height);
         auto s=state(0,PSMCT32);
         s.ctx[0].zbuf=0x80u;
@@ -33,13 +33,7 @@ void native_snapshot_batch_order() {
                 v[i].r=rgba;v[i].g=rgba>>8;v[i].b=rgba>>16;v[i].a=rgba>>24;
                 v[i].z=z;v[i].q=1.0f;
             }
-            ++g_setup_generation;
-            draw(s,v.data(),v.size());
-            auto &b=g_batch;
-            hw::scene_position(at);
-            hw::scene_batch({b.prims.data(),unsigned(b.prims.size()/kPrimWords),b.setups.data(),unsigned(b.setups.size()/kSetupWords),b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm,b.zte,b.zwrite,
-                b.minx,b.miny,b.maxx,b.maxy,nullptr,0,1},false);
-            reset_batch();
+            queue_vertices(s,v,at);
         };
         unsigned ordinal=0;
         const auto record=[&](unsigned x,unsigned y,bool lower,unsigned rgba,unsigned z,unsigned at) {
@@ -59,7 +53,7 @@ void native_snapshot_batch_order() {
         record(3,4,false,src[1],base+2,76); // blends, doesn't modify Z
         record(3,4,false,src[1],base+2,76); // blends using previous draw's new color
         hw::scene_position(serial ? ordinal+1 : 77);
-        need(hw::scene_picture({0,1,PSMCT32,0,0,width,height,0,false,false,660},true).width==w,
+        need(hw::scene_picture({fixture_color,width,height,660},true).width==w,
             "exact composition fixture didn't reach QHD");
         const auto image=hw::scene_seal_texture();
         need(bool(image),"exact composition seal");
@@ -71,7 +65,7 @@ void native_snapshot_batch_order() {
         count_seal_work=true;
         if(auto pass=hw::scene_encode(encoder,~0u,nullptr,nullptr)){at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
         count_seal_work=false;
-        hw::export_dirty_surfaces(encoder);
+
         const auto commands=at1HalEncoderFinish(encoder,nullptr);
         at1HalSubmit(g_queue,1,&commands);
         at1HalCommandBufferRelease(commands);
@@ -79,7 +73,7 @@ void native_snapshot_batch_order() {
         hw::scene_submitted();
         Result result;
         result.rgba=seal_read(image);
-        need(read_back(g_vram,depth_bytes,result.depth.data(),zbp*256),"exact composition packed Z32 readback");
+        result.depth=seal_depth_read();
         for (unsigned i=0;i<2;++i) {
             result.copies[i]=seal_copy_planes[i]-before_copies[i];
             result.bytes[i]=seal_copy_plane_bytes[i]-before_bytes[i];
@@ -91,14 +85,14 @@ void native_snapshot_batch_order() {
     const auto joined=run(false), reference=run(true);
     need(joined.rgba==reference.rgba && joined.depth==reference.depth,"snapshot batching changed RGBA or exact Z32");
     const auto rgb=[&](unsigned x,unsigned y) {return joined.rgba[(2*y+1)*h/(2*height)*w+(2*x+1)*w/(2*width)];};
-    const auto z=[&](unsigned x,unsigned y) {return joined.depth[((y/32)*8192+g_offz32[y%32][x])/4];};
+    const auto z=[&](unsigned x,unsigned y) {return joined.depth[seal_sample(x,y,w,h)];};
     need(rgb(4,5)==0x307c4c38u && z(4,5)==base+2,"overlap must observe the last visible RGBA/exact Z32");
     need(rgb(19,5)==0xa0402c14u && z(19,5)==base+1,"failed depth must leave color and Z intact");
     need(rgb(11,14)==0x30ffffffu && z(11,14)==base,"FB_ONLY must blend without updating depth");
     std::cout<<"PASS QHD exact snapshot batching: copies RGBA "<<reference.copies[0]<<" -> "<<joined.copies[0]
              <<", Z "<<reference.copies[1]<<" -> "<<joined.copies[1]<<", bytes "<<reference.bytes[0]+reference.bytes[1]
              <<" -> "<<joined.bytes[0]+joined.bytes[1]<<", passes "<<reference.passes<<" -> "<<joined.passes
-             <<", draws "<<joined.draws<<", exact RGBA and packed Z32\n";
+             <<", draws "<<joined.draws<<", exact RGBA and native Z32\n";
 }
 }
 }

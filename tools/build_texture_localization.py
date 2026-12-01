@@ -368,10 +368,9 @@ def build_format_variants(source_dir, inventory_path, witness_path, base_deliver
     project = Path(__file__).resolve().parents[1]
     helper = project/'tools/texture_localization_variants_cpu.cpp'
     gpu = runtime_dir/'runtime/src/gs/gpu'
-    includes = (gpu, runtime_dir/'runtime/src', runtime_dir/'runtime/include', project/'src', project/'tests',
-                project/'native/hal/include')
+    includes = (gpu, project/'native', project/'tests')
     binary = obj/'texture-format-keys'
-    cmd = [*shlex.split(os.environ.get('CXX', 'clang++')), '-std=c++20', '-O1', '-DPS2_GPU',
+    cmd = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1',
            '-ffp-contract=off', '-pthread', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
            '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-unused-label',
            '-Wno-missing-field-initializers', *('-I'+str(p) for p in includes), str(helper),
@@ -445,14 +444,14 @@ def build_format_variants(source_dir, inventory_path, witness_path, base_deliver
                     scope='source-bound authored atlases; content-derived T4/T4HL/T4HH or T8/T8H variants; RGBA32 CSM0 CSA0 CLUT, full level CLAMP0, no mips; 90-minute coverage unknown')
     manifest['source_identities'] = dict(manifest['source_identities'],
         base_manifest_sha256=sha((base_delivery/'texture-localization.json').read_bytes()),
-        format_witness='native CPU upload/CLUT/hash; see authoring-root native-format-witness.json')
+        format_witness='immutable image/palette content key; see authoring-root native-format-witness.json')
     (delivery/'texture-localization.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2)+'\n')
     report = dict(format='at1-texture-native-format-witness-v1', counts=counts, coverage_verified=False,
-                  method='production native CPU upload -> coherent shadow -> CLUT -> key -> locale-only DDS readback; no GPU/game',
+                  method='source-owned image and palette -> native content key -> locale-only DDS pixels; no GPU/game',
                   limitations='no unsupported CPSM16 conversion, CLAMP regions or mip guesses; only help-header draw is separately runtime-observed',
                   pipeline_sha256={str(p):sha(p.read_bytes()) for p in (
-                      Path(__file__), helper, project/'tests/gpu_upload_batch_cpu.cpp',
-                      gpu/'gpu.cpp', gpu/'at1_hd_textures.cpp', gpu/'replacement_stream.hpp')},
+                      Path(__file__), helper, project/'tests/native_hd_fixture.hpp',
+                      gpu/'native_image_binding.hpp', gpu/'native_image_resources.hpp', gpu/'at1_hd_textures.cpp', gpu/'replacement_stream.hpp')},
                   assets=assets, rows=records)
     output.mkdir()
     shutil.copytree(delivery, output/'delivery')

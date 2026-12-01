@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import unittest
 
-from test_pc_scene_sprite_owner import scope
+from cpp_fixture_support import scope
 
 ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location("scene_audit", ROOT / "tools/summarize_pc_scene_audit.py")

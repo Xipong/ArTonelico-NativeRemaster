@@ -30,22 +30,16 @@ def main():
     binary = obj / 'scene-texture-seal'
     wraps = ('at1HalEncoderBeginRenderPass', 'at1HalRenderPassDraw', 'at1HalSubmit',
              'at1HalEncoderCopyTextureToTexture', 'at1HalEncoderCopyTextureToBuffer', 'at1HalDeviceCreateTexture',
-             'at1HalEncoderBeginComputePass', 'at1HalTextureRelease')
+             'at1HalTextureRelease')
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap='+name for name in wraps],
                     '-pthread', str(library), '-Wl,-rpath,'+str(library.parent), '-o', binary], check=True, timeout=120)
     env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj/'cache'), PS2_GPU_BACKEND='vulkan',
-               PS2_GPU_FALLBACK='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0', PS2_DECODE_CACHE='0')
+               AT1_TEST_SOFTWARE_ADAPTER='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0', PS2_DECODE_CACHE='0')
     result = subprocess.run([binary], env=env, capture_output=True, text=True, timeout=120)
     if result.returncode or 'Validation Error' in result.stderr:
         raise RuntimeError(f'WGPU native source exit {result.returncode}\n{result.stdout}{result.stderr}')
     print(result.stdout, end='', flush=True)
-    for eager in ('0', '1'):
-        result = subprocess.run([binary, '--packed-export'], env=env | {'AT1_PACKED_EXPORT_EAGER_QA': eager},
-                                capture_output=True, text=True, timeout=120)
-        if result.returncode or 'Validation Error' in result.stderr:
-            raise RuntimeError(f'packed export witness ({eager}) exit {result.returncode}\n{result.stdout}{result.stderr}')
-        print(result.stdout, end='', flush=True)
 
 
 if __name__ == '__main__':

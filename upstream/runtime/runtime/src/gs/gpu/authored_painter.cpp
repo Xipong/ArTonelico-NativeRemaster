@@ -15,7 +15,6 @@ bool authored_scene_init(At1HalDevice device,At1HalQueue queue) {
 ::at1::wgpu_scene::EffectRenderer &scene_motion_renderer() noexcept { return authored_renderer; }
 void authored_scene_device_reset() {
     scene_motion_capture(false);
-    scene_title_device_reset();
     authored_renderer.reset();
 }
 

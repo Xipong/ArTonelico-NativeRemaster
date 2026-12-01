@@ -25,8 +25,8 @@ std::array<std::uint8_t,176> quad(bool adc3,bool adc4){
  }
  return x;
 }
-enum Kind { plain, masked, image_first, image_second_owned, held_image_gate, reset_queue, reset_held, guest_reset_queue, unwind_queue, aba, unsupported, adc_first,adc_last,adc_both, two_owned };
-constexpr const char* names[]={"plain","masked","image_first","image_later_owned","held_image_gate","reset_queue","reset_held","guest_reset_queue","unwind_queue","aba","unsupported","adc3","adc4","adc34","two_owned"};
+enum Kind { plain, masked, packed_first, packed_second_owned, held_packed_gate, reset_queue, reset_held, guest_reset_queue, unwind_queue, aba, unsupported, adc_first,adc_last,adc_both, two_owned };
+constexpr const char* names[]={"plain","masked","packed_first","packed_later_owned","held_packed_gate","reset_queue","reset_held","guest_reset_queue","unwind_queue","aba","unsupported","adc3","adc4","adc34","two_owned"};
 void mask(unsigned mode,bool on){
  if(mode==2){gs::queue::who=gs::queue::Role::Ingress;gif::set_path3_masked(on);gs::queue::who=gs::queue::Role::Emulation;}
  else gif::set_path3_masked(on);
@@ -34,16 +34,16 @@ void mask(unsigned mode,bool on){
 void ctl_reset(){gif::reset();}
 std::pair<unsigned,unsigned> check_case(unsigned mode,unsigned bank,Kind kind){
  const auto x=quad(kind==adc_first||kind==adc_both,kind==adc_last||kind==adc_both);
- std::array<std::uint64_t,4> image{12ull|0x8000ull|(2ull<<58),0,0xffff,0xeeee}; // tag + 1 payload leaves 11
+ std::array<std::uint64_t,4> predecessor{12ull|0x8000ull|(1ull<<60),15,0xffff,0xeeee}; // tag + 1 payload leaves 11
  auto run=[&](bool on){
   fresh(mode);cap::configure(on,+[]{return std::uint64_t(77);});
   gs::g_primitives=0;gs::g_setup_generation=0;std::fill_n(gs::g_writes,128,0u);
   gs::gpu::triangles.clear();
-  const bool is_masked=kind==masked||kind==held_image_gate||kind==reset_held;
-  const bool has_image=kind==image_first||kind==image_second_owned||kind==held_image_gate;
+  const bool is_masked=kind==masked||kind==held_packed_gate||kind==reset_held;
+  const bool has_predecessor=kind==packed_first||kind==packed_second_owned||kind==held_packed_gate;
   if(is_masked)mask(mode,true);
-  if(has_image)gif::transfer(3,reinterpret_cast<const std::uint8_t*>(image.data()),2);
-  if(kind!=held_image_gate)flush();
+  if(has_predecessor)gif::transfer(3,reinterpret_cast<const std::uint8_t*>(predecessor.data()),2);
+  if(kind!=held_packed_gate)flush();
   Bytes bytes(x.begin(),x.end());bytes.insert(bytes.end(),x.begin(),x.end());
   scratch_revision::written(bank,bytes.size());std::memcpy(g_spr+bank,bytes.data(),bytes.size());
   auto remember=[&](unsigned offset,unsigned part){
@@ -51,7 +51,7 @@ std::pair<unsigned,unsigned> check_case(unsigned mode,unsigned bank,Kind kind){
    w.completed_writes={scratch_revision::snapshot80(w.scratch_offset),scratch_revision::snapshot80(w.scratch_offset+80),scratch_revision::snapshot80(w.scratch_offset+96)};
    if(on)cap::battle_hse.remember(w);
   };
-  if(kind==image_first)remember(0,17);
+  if(kind==packed_first)remember(0,17);
   else {
    remember(176,18);
    if(kind==two_owned)remember(0,17); // reverse staging order; render order wins
@@ -64,9 +64,8 @@ std::pair<unsigned,unsigned> check_case(unsigned mode,unsigned bank,Kind kind){
    if(!is_masked || mode==2){
      const auto &q=queue.back();check(q.type==gs::queue::kGif&&q.arg0==3&&q.arg1==22);
      const bool sealed=on&&kind!=aba&&kind!=unsupported;
-      check(queue.size()==(kind==held_image_gate?2u:1u)&&q.bytes.size()==bytes.size()+(sealed?(kind==two_owned?2:1)*sizeof(b::Claim):0));
+      check(queue.size()==(kind==held_packed_gate?2u:1u)&&q.bytes.size()==bytes.size()+(sealed?(kind==two_owned?2:1)*sizeof(b::Claim):0));
       check(std::equal(bytes.begin(),bytes.end(),q.bytes.begin()));
-      check(gif::stream_bytes(3,22,q.bytes.size())==bytes.size());
    }
   }
   auto ee_scan=scan_state(gif::g_scan[3]);
@@ -77,10 +76,10 @@ std::pair<unsigned,unsigned> check_case(unsigned mode,unsigned bank,Kind kind){
   flush();
   if(is_masked){
    check(gs::gpu::triangles.empty()&&results().empty());
-   check(gif::g_held.data.size()==bytes.size()+(has_image?32:0));
+   check(gif::g_held.data.size()==bytes.size()+(has_predecessor?32:0));
    if(kind==reset_held){ctl_reset();flush();check(gif::g_held.data.empty()&&!gif::g_held.claim_count);}
    mask(mode,false);flush();
-   if(kind==held_image_gate) {
+   if(kind==held_packed_gate) {
      check(gs::gpu::triangles.empty()&&results().empty()&&gif::g_held.data.size()==176);
      mask(mode,true);mask(mode,false);flush();
    }else if(kind==masked){
@@ -89,10 +88,9 @@ std::pair<unsigned,unsigned> check_case(unsigned mode,unsigned bank,Kind kind){
    }
   }
   const unsigned draw_per=kind==adc_both?0:kind==adc_first||kind==adc_last?1:2;
-  const unsigned n_packets=kind==reset_held?0:has_image?1:2;
+  const unsigned n_packets=kind==reset_held?0:has_predecessor?1:2;
   check(gs::g_primitives==n_packets*draw_per&&gs::gpu::triangles.size()==gs::g_primitives);
-  check(gs::image_qwords==(has_image?12u:0u));
-  const unsigned expected=on&&(kind!=image_first&&kind!=reset_queue&&kind!=reset_held&&kind!=guest_reset_queue&&kind!=aba&&kind!=unsupported)?(kind==two_owned?2:1):0;
+  const unsigned expected=on&&(kind!=packed_first&&kind!=reset_queue&&kind!=reset_held&&kind!=guest_reset_queue&&kind!=aba&&kind!=unsupported)?(kind==two_owned?2:1):0;
   check(results().size()==expected);
   for(unsigned i=0;i<expected;++i){
    const auto g=results()[i];const unsigned part=kind==two_owned?17+i:18;
@@ -109,11 +107,11 @@ std::pair<unsigned,unsigned> check_case(unsigned mode,unsigned bank,Kind kind){
    }
   }
   check(!b::active);
-  if(on && mode==2 && bank==8192 && (kind==image_first || kind==adc_first || kind==adc_both)){
+  if(on && mode==2 && bank==8192 && (kind==packed_first || kind==adc_first || kind==adc_both)){
     std::printf("{\"scenario\":\"%s\"",names[kind]);cap::battle_hse.report(stdout);std::puts("}");
   }
   std::array<std::uint64_t,128> reg{};std::copy_n(gs::g_writes,128,reg.begin());
-  return std::tuple(gs::gpu::triangles,gs::g_primitives,gs::image_qwords,gs::g_setup_generation,reg,ee_scan,scan_state(gif::g_scan[3]),scan_state(gif::g_paths[3]),held_state());
+  return std::tuple(gs::gpu::triangles,gs::g_primitives,gs::g_setup_generation,reg,ee_scan,scan_state(gif::g_scan[3]),scan_state(gif::g_paths[3]),held_state());
  };
  const auto off=run(false);check(run(true)==off);
  unsigned owned=0;for(const auto &x:results())owned+=x.result.count;

@@ -18,7 +18,7 @@ Packet quad(bool adc3,bool adc4,bool culled) {
     Packet p{};
     store<std::uint64_t>(p.data(),0xa0aa400000008001ull);
     store<std::uint64_t>(p.data()+8,0xffffff5353535316ull);
-    store<std::uint64_t>(p.data()+16,0x191003000ull); // controlled CT32 texture, away from framebuffer
+    store<std::uint64_t>(p.data()+16,(1ull<<14)|(4ull<<26)|(6ull<<30)); // controlled 16x64 CT32 view
     for(unsigned i=0;i<4;++i){
         store<unsigned>(p.data()+32+4*i,0x80+i);
         auto *q=p.data()+48+32*i;

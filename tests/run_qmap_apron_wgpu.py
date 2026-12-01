@@ -35,7 +35,7 @@ def main():
                *(engine / name for name in ('wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp',
                    'wgpu_effect.cpp', 'scene_renderer.cpp', 'hse_geometry.cpp'))]
     cxx = os.environ.get('CXX', 'clang++')
-    flags = ['-std=c++20', '-O1', '-ffp-contract=off', '-DPS2_GPU', '-ffunction-sections', '-fdata-sections', '-pthread',
+    flags = ['-std=c++20', '-O1', '-ffp-contract=off', '-DPS2_GPU', '-DAT1_NATIVE_WGPU_WITH_GS', '-ffunction-sections', '-fdata-sections', '-pthread',
              *['-I' + str(p) for p in (obj, G, R/'src', R/'include', ROOT/'native', engine/'include', sdk/'include')]]
 
     def compile_one(src):
@@ -49,16 +49,16 @@ def main():
     subprocess.run([cxx, *objects, '-Wl,--gc-sections,--wrap=at1HalEncoderBeginRenderPass,--wrap=at1HalEncoderBeginComputePass',
                     '-Wl,--wrap=at1HalSubmit',
                     '-Wl,--wrap=at1HalDeviceCreateBuffer,--wrap=at1HalQueueWriteBuffer,--wrap=at1HalEncoderCopyBufferToBuffer',
-                    '-Wl,--wrap=at1HalDeviceCreateTexture,--wrap=at1HalTextureAddRef,--wrap=at1HalTextureRelease',
+                    '-Wl,--wrap=at1HalDeviceCreateTexture',
                     '-pthread',
                     str(lib), '-Wl,-rpath,' + str(lib.parent), '-o', binary], check=True, timeout=120)
     env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj/'cache'), PS2_GPU_BACKEND='vulkan',
-               PS2_GPU_FALLBACK='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0', PS2_DECODE_CACHE='0')
+               AT1_TEST_SOFTWARE_ADAPTER='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0')
     cases = ['stock-stream', 'world-qmap-motion', 'world-uv-motion', 'particle-motion', 'complete-motion', 'actor-cel-motion', 'ordinary-actor-cel-motion']
     cases += ['dialogue-motion', 'ordinary-dialogue-motion']
     if not args.complete_motion_only:
-        cases += ['center-clip', 'alpha-edge', 'depth-layers', 'ordinary-discrete', 'ordinary-feedback', 'target-pressure']
+        cases += ['center-clip', 'alpha-edge', 'depth-layers', 'ordinary-discrete', 'ordinary-feedback']
     if args.world_motion_only:
         cases = ['world-qmap-motion']
     if args.particle_motion_only:
@@ -75,7 +75,7 @@ def main():
     for case in cases:
         settings = {'AT1_MOTION_INGRESS_TRACE': '52601:52607'} if case == 'ordinary-actor-cel-motion' else {}
         if case == 'world-qmap-motion':
-            settings = {'AT1_MOTION_INGRESS_TRACE': '69801:69856', 'PS2_DECODE_CACHE': '1'}
+            settings = {'AT1_MOTION_INGRESS_TRACE': '69801:69856'}
         run = subprocess.run([binary, case], env=env | settings, capture_output=True, text=True, timeout=120)
         if run.returncode or 'Validation Error' in run.stderr:
             failures.append(f'offscreen ordinary field {case} exit {run.returncode}\n{run.stdout}{run.stderr}')

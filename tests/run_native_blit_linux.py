@@ -89,16 +89,12 @@ class HalBlit:
     def close(self):
         self.lib.blit_close(self.handle)
 
-    def __call__(self, a, w, h, blend=0, old=False, scissor=None, texture=False):
-        # The distinct prior field checks field addressing as well as blending.
-        previous = a.copy()
-        previous[:, :, :3] = 255 - a[:, :, :3]
-        fields = np.concatenate((a, previous))
+    def __call__(self, a, w, h, reference=False, scissor=None):
         sh, sw, _ = a.shape
-        params = self.Params(sw, sh, 0, sw * sh, blend, w, h, 0x20000000 if texture else 0)
+        params = self.Params(sw, sh, 0, 0, 0, w, h, 0)
         crop = self.Scissor(*scissor) if scissor else None
         pixels = np.empty((h, w, 4), dtype=np.uint8)
-        if not self.lib.blit_read(self.handle, fields.ctypes.data, ctypes.byref(params), int(old), crop,
+        if not self.lib.blit_read(self.handle, a.ctypes.data, ctypes.byref(params), int(reference), crop,
                                   pixels.ctypes.data):
             raise RuntimeError(self.lib.blit_error().decode())
         return pixels
@@ -109,36 +105,30 @@ def check_pixels(render, args):
     a=fixture(3840,2688,args.names)
     for w,h in [(2560,1440),(3840,2160)]:
         expected=oracle(a,w,h)
-        for blend in [0,1]:
-            got=render(a,w,h,blend)
-            wanted=expected if not blend else np.full_like(expected,127.5)
-            err=np.abs(got[:,:,:3].astype(float)-wanted)
-            assert err.max()<=1.001,(w,h,blend,err.max())
-            assert np.all(got[:,:,3]==255)
-            records.append({'output':[w,h],'blend':blend,'max_error_lsb':float(err.max())})
-            if blend==0:
-                assert np.array_equal(got,render(a,w,h,texture=True)), 'direct native source differs from packed seal'
-                old=render(a,w,h,old=True)
-                olderr=np.abs(old[:,:,:3].astype(float)-wanted)
-                assert olderr.max()>10
-                records[-1]['legacy_max_error_lsb']=float(olderr.max())
-                if w==3840:
-                    assert np.all(got[20:70,50,:3]==255)
-                    assert np.all(got[20:70,49,:3]==0)
-                    assert np.any(old[20:70,49,:3]!=0), 'Legacy must blur unity-X bar'
-                if w==2560 and args.names:
-                    # Raw crop only: optional preview tools do not gate GPU correctness.
-                    old[150:220,190:390].tofile(args.out/'qhd-name-before.rgba')
-                    got[150:220,190:390].tofile(args.out/'qhd-name-after.rgba')
+        got=render(a,w,h)
+        err=np.abs(got[:,:,:3].astype(float)-expected)
+        assert err.max()<=1.001,(w,h,err.max())
+        assert np.all(got[:,:,3]==255)
+        records.append({'output':[w,h],'max_error_lsb':float(err.max())})
+        reference=render(a,w,h,reference=True)
+        reference_error=np.abs(reference[:,:,:3].astype(float)-expected)
+        assert reference_error.max()>10
+        records[-1]['non_area_reference_max_error_lsb']=float(reference_error.max())
+        if w==3840:
+            assert np.all(got[20:70,50,:3]==255)
+            assert np.all(got[20:70,49,:3]==0)
+            assert np.any(reference[20:70,49,:3]!=0), 'Point reconstruction must blur unity-X bar'
+        if w==2560 and args.names:
+            reference[150:220,190:390].tofile(args.out/'qhd-name-before.rgba')
+            got[150:220,190:390].tofile(args.out/'qhd-name-after.rgba')
         print('PASS full frame',w,h,flush=True)
     # Exact 8:1 limit, odd integer edges, unchanged >8 and mixed-axis fallback.
     rng=np.random.default_rng(17)
     for sw,sh,w,h,area in [(64,56,8,7,True),(39,33,17,13,True),(81,79,8,7,False),(37,17,19,29,False)]:
         a=rng.integers(0,256,(sh,sw,4),dtype=np.uint8);a[:,:,3]=255
         got=render(a,w,h)
-        assert np.array_equal(got,render(a,w,h,texture=True))
         if area: assert np.max(np.abs(got[:,:,:3]-oracle(a,w,h)))<=1.001
-        else: assert np.array_equal(got,render(a,w,h,old=True))
+        else: assert np.array_equal(got,render(a,w,h,reference=True))
         crop=render(a,w,h,scissor=(1,1,w-2,h-2));assert np.array_equal(crop[1:-1,1:-1],got[1:-1,1:-1]);assert np.all(crop[0]==0) and np.all(crop[-1]==0)
         records.append({'source':[sw,sh],'output':[w,h],'area':area,'scissor':'PASS'})
     return records
@@ -159,6 +149,6 @@ def main():
         records = check_pixels(render, args)
     finally:
         render.close()
-    report={'adapter':render.adapter,'graphics':'direct-wgpu-hal','shader_sha256':hashlib.sha256(shader.encode()).hexdigest(),'legacy':'production shader with the exact-area branch removed','private_names':bool(args.names),'results':records,'native_texture':'all pixels equal to the packed source path for each unblended case','scope':'Offscreen production vertex and fragment shaders'}
+    report={'adapter':render.adapter,'graphics':'direct-wgpu-hal','shader_sha256':hashlib.sha256(shader.encode()).hexdigest(),'comparison':'production shader with the exact-area branch removed','private_names':bool(args.names),'results':records,'native_texture':'all cases read the independent source texture','scope':'Offscreen production vertex and fragment shaders'}
     (args.out/'report.json').write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2))
 if __name__=='__main__':main()

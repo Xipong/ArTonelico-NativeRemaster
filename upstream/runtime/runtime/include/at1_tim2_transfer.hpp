@@ -43,22 +43,15 @@ inline unsigned transfer_bits(unsigned format) {
 
 // A source upload is an image value, not a graphics command. The receiver
 // copies pixels before returning; a guest pointer cannot retain a revision.
-// block and pitch (in texels) describe only the remaining address-based
-// consumers at the compatibility boundary and never identify the resource.
 struct Upload {
     SourceIdentity source{};
     std::uint32_t width{},height{},format{};
-    std::uint32_t block{},pitch{};
     std::span<const std::uint8_t> pixels;
-    // Native source owners publish no emulated address or placement. The
-    // default retains the manager's temporary address-consumer boundary.
-    bool placement{true};
     bool valid() const {
         const auto bits=transfer_bits(format);
         const auto bytes=(std::uint64_t(width)*height*bits+7u)/8u;
         return source && source.valid() && width && height && width<=4095 && height<=4095 &&
-            bits && (placement ? !source.native() && block<0x4000 && pitch && !(pitch&63u) &&
-                pitch<=4032 && width<=pitch : source.native()) &&
+            bits &&
             bytes==pixels.size() && (!source.part || format==0 || format==1 || format==2 || format==0x0a);
     }
 };

@@ -12,9 +12,6 @@
 #include "at1_deferred_enter.hpp"
 #include "at1_scene_provenance.hpp"
 #include "at1_scene_capture.hpp"
-#include "at1_new_game_transition.hpp"
-#include "at1_title_backdrop.hpp"
-#include "at1_fmv_hooks.hpp"
 #include "at1_hse_dma_hooks.hpp"
 #include "at1_q38_source.hpp"
 #include "at1_scene_fade.hpp"
@@ -375,11 +372,7 @@ void run_normal(int ch) {
     } else if ((c.chcr & 1u) || ch == 2 || ch == 0 || ch == 9) {
         deliver(ch, c.madr, c.qwc);
     } else if (ch == 1) {
-        for (std::uint32_t i = 0, n = 1; i < c.qwc; i += n, n = 1) {
-            while (i + n < c.qwc && target(c.madr + (i + n) * 16,0) == target(c.madr + i * 16,0) + n * 16) ++n;
-            gs::read_image(target(c.madr + i * 16,n*16), n);
-            watch_span(c.madr + i * 16, n * 16, "dma:gs_read_image");
-        }
+        throw std::logic_error("unowned graphics FIFO read reached native runtime");
     } else {
         std::fprintf(stderr, "[dma] channel %d reads from a device (not emulated)\n", ch);
     }
@@ -400,31 +393,6 @@ bool chain_ends_after_current(const Channel &c) {
 void run_chain(int ch) {
     Channel &c = g_ch[ch];
     const bool mfifo = ch == 1 && mfifo_vif1();
-#ifdef PS2_GPU
-    unsigned authored_end{};
-    static const bool trace_gif_dma=std::getenv("PS2_TRACE_DMA")!=nullptr;
-    // The SDK preserves the previous tag's high CHCR half when setting STR.
-    if (ch==2 && !c.qwc && (c.chcr&0xffffu)==0x105u &&
-        !trace_gif_dma && !q38_source::pending.receipt.invocation && !at1_hse_dma_hooks::active &&
-        !at1_scene_provenance::enabled.load(std::memory_order_relaxed) &&
-        !at1_scene_capture::enabled.load(std::memory_order_relaxed)) {
-        if (gs::at1_title_backdrop::offer_strip_dma(c.tadr,authored_end)) {
-            c.tadr=authored_end;
-            c.madr=authored_end+16;
-            c.chcr=(c.chcr&0xffffu)|0x70000000u;
-            finish(ch); // original IRQ, after ordered publication
-            return;
-        }
-        unsigned madr{};
-        if (gs::at1_fmv::offer_roll_dma(c.tadr,madr)) {
-            c.tadr+=gs::at1_fmv::MovieColumnDma::extent;
-            c.madr=madr;
-            c.chcr&=0xffffu; // terminal REFE has tag id zero
-            finish(ch);
-            return;
-        }
-    }
-#endif
     if (c.qwc) {
         const bool end = chain_ends_after_current(c);
         if (mfifo && tag_data_in_ring(c.chcr)) {

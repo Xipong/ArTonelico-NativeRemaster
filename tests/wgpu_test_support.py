@@ -37,21 +37,12 @@ def function(source, signature):
 def painter_sources(obj):
     bounds = obj/'boundaries.cpp'
     existing = (ROOT/'tests/native_wgpu_boundaries.cpp').read_text()
-    bounds.write_text(existing + 'namespace ps2 { unsigned video_options(){return 0;} namespace hitch { double thread_cpu_ms(){return 0;} } }\n')
-    # Link real address tables without pulling the EE scheduler/window glue
-    # into a renderer-only executable (MinGW keeps exported GS entrypoints).
-    gs = (R/'src/gs/gs.cpp').read_text()
-    memory = obj/'memory.cpp'
-    memory.write_text('#include "gs/gs.hpp"\n#include <algorithm>\n#include <cstring>\nnamespace ps2::gs {\n'
-                      'alignas(64) std::uint8_t g_memory[kMemorySize];\nstd::uint32_t g_setup_generation = 0;\n'
-                      + gs[gs.index('std::uint32_t g_off32['):gs.index('void raise(std::uint32_t bit)')]
-                      + function(gs,'std::uint32_t bits_per_pixel(') + function(gs,'void swizzle_tables(')
-                      + function(gs,'std::uint32_t address32(') + function(gs,'void mip_levels(') + '}\n')
+    bounds.write_text(existing + 'namespace ps2::gs {std::uint32_t g_setup_generation=0;}\nnamespace ps2 { unsigned video_options(){return 0;} namespace hitch { double thread_cpu_ms(){return 0;} } }\n')
     shaders = obj/'shaders.cpp'
-    symbols = [('kHwShader','hwdraw.wgsl'), ('kSourceMemoryShader','source_memory.wgsl'),
+    symbols = [('kHwShader','hwdraw.wgsl'), ('kNativeCanvasShader','native_canvas.wgsl'),
                ('kBlitShader','blit.wgsl'), ('kWindowUiShader','window_ui.wgsl')]
     shaders.write_text('\n'.join(f'extern const char {sym}[]=R"PCSCENE({(G/name).read_text()})PCSCENE";' for sym,name in symbols))
-    sources = [bounds, shaders, memory]
-    sources += [G/(name+'.cpp') for name in ('hwdraw','hwstat','at1_hd_textures')]
+    sources = [bounds, shaders]
+    sources += [G/(name+'.cpp') for name in ('hwdraw','at1_hd_textures')]
     sources += [R.parent/'engine'/name for name in ('scene_motion.cpp', 'wgpu_scene_playback.cpp', 'motion_presenter.cpp')]
     return sources

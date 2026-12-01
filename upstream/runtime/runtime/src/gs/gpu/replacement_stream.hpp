@@ -1,11 +1,10 @@
 #pragma once
 
-// CPU-only input to the existing XXH3 implementation, not a GS renderer or a
-// replacement cache. Contract: GSTextureCache.cpp HashTextureLevel/Create and
-// SourceRegion::Create in the pinned GS source (docs/content/textures/hd-textures.md).
-// The caller binds read_index/read_block to one coherent logical VRAM snapshot,
-// with this texture's TBP0/TBW/PSM. Never use upload packets, decoded RGBA, or the
-// stale software memory() when the GPU is primary. No GPU readback is done here.
+// Serializer for the existing external DDS filename hash schema. The caller
+// supplies immutable logical image samples and encodes local 256-byte blocks.
+// This format codec has no renderer memory, page addressing or GPU readback.
+// Contract: GSTextureCache.cpp HashTextureLevel/Create and SourceRegion::Create
+// in the pinned source documented in docs/content/textures/hd-textures.md.
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -52,10 +51,10 @@ inline std::uint32_t palette_entries(std::uint32_t psm) {
 // Append ONE level to an already reset streaming XXH3-64 state. Append further
 // applicable game mip levels to the SAME state before digesting; a pack without
 // DDS mips does not imply that the game hash has no mip levels. The caller must
-// supply per-level TBP/TBW and region.AdjustForMipmap equivalents if needed.
+// supply each owned level and its adjusted region if needed.
 //
 // read_index(x,y) -> native GS index (not palette-expanded RGBA).
-// read_block(x,y) -> span<const uint8_t,256> for the raw GS block containing (x,y).
+// read_block(x,y) -> span<const uint8_t,256> for the encoded block whose logical origin is (x,y).
 // update(span<const uint8_t>) must consume its input synchronously, e.g. call
 // XXH3_64bits_update; row/palette scratch storage is reused immediately.
 // Unsupported inputs are rejected BEFORE any callback is invoked.
@@ -86,7 +85,7 @@ Result stream_indexed_level(std::uint32_t psm, std::uint32_t tw, std::uint32_t t
             update(std::span<const std::uint8_t>(row.data(), width));
         }
     } else {
-        // GS block order is coordinate order, NOT ascending VRAM address.
+        // Filename block order follows logical coordinates.
         // PSMT4's normal-size branch hashes packed raw blocks, not one byte per
         // index; its small/region branch above deliberately does the opposite.
         for (std::uint32_t y = 0; y < height; y += block_height)
@@ -133,9 +132,8 @@ Result stream_color32_level(std::uint32_t tw, std::uint32_t th, Region region,
 }
 
 // The palette MUST already be the active 16/256 entries in index order, expanded
-// to 32-bit GS RGBA with CPSM/CSA/CSM/TEXA applied, for this setup's CLUT SLOT.
-// Raw CBP memory, the latest global CLUT, and an arbitrary 512-entry slot are not
-// substitutes. This serializes little-endian explicitly, including raw alpha.
+// to 32-bit GS RGBA with CPSM/CSA/CSM/TEXA applied, for this material.
+// An unrelated palette is not a substitute. This serializes little-endian explicitly, including raw alpha.
 template <class Update>
 Result stream_palette(std::uint32_t psm, std::span<const std::uint32_t> expanded, Update update) {
     const std::uint32_t entries = palette_entries(psm);

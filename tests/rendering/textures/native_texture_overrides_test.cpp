@@ -1,5 +1,5 @@
-// Production resolver, DDS parser and Consumer ownership tests. Synthetic 4x4
-// uploads use a linear locator; this is not evidence for GS/GPU/game rendering.
+// Production resolver, DDS parser and immutable source ownership tests.
+// Synthetic pixels and palettes exercise public Consumer operations.
 #include "at1_hd_textures.hpp"
 #include "at1_model_sha256.hpp"
 #include "native_image_binding.hpp"
@@ -115,27 +115,21 @@ void save(const Path &p,const Bytes &bytes) {
     f.write(reinterpret_cast<const char *>(bytes.data()),std::streamsize(bytes.size()));
     check(bool(f),"could not write isolated texture fixture");
 }
-Location locate(std::uint32_t psm,std::uint32_t bp,std::uint32_t,
-                std::uint32_t x,std::uint32_t y) {
-    if (psm==0x13) {
-        const auto byte=y*16+x;
-        return {bp*64+byte/4,(byte%4)*8,255u};
-    }
-    check(psm==0,"fixture supports CT32 and T8 only");
-    return {bp*64+y*16+x,0,~0u};
-}
+namespace owned=ps2::gs::gpu::hw::native_image;
 struct Source {
     Bytes bytes=Bytes(64);
-    Request request{256u|(1ull<<14)|(2ull<<26)|(2ull<<30),0,0,0,false};
-    explicit Source(unsigned seed) { for (unsigned i=0;i<bytes.size();++i) bytes[i]=std::uint8_t(i+seed); }
-    void feed(Consumer &c) const {
-        const std::uint32_t rec[11]={256,1,0,0,0,4,0,16,0,0,32};
-        c.upload(rec,bytes);
+    Request request{256u|(1ull<<14)|(2ull<<26)|(2ull<<30),0,0,false};
+    owned::Texture texture;
+    explicit Source(unsigned seed) {
+        for (unsigned i=0;i<bytes.size();++i) bytes[i]=std::uint8_t(i+seed);
+        owned::Registry owner;
+        texture.images[0]=owner.upload({seed+1,0,0},{4,4,0},bytes);
+        texture.width=texture.height=4;
     }
-    std::string key(Consumer &c) const {
-        feed(c); std::string key; c.lookup(request,&key);
-        check(!key.empty(),"coherent fixture did not produce content key");
-        return key;
+    std::string key(Consumer &consumer) const {
+        std::string result;consumer.lookup_native(request,texture,&result);
+        check(!result.empty(),"owned fixture did not produce a content key");
+        return result;
     }
 };
 struct Fixture {
@@ -144,7 +138,7 @@ struct Fixture {
     std::string ka,kb,kc;
     explicit Fixture(const Path &root):hd(root/"hd"),ru(root/"ru"),fix(root/"fixes") {
         save(hd/"1-00000000.dds",dds(0));
-        Consumer reader(locate);reader.configure(hd.string());
+        Consumer reader;reader.configure(hd.string());
         ka=a.key(reader);kb=b.key(reader);kc=c.key(reader);
         check(ka!=kb && kb!=kc && ka!=kc,"source fixture content keys collided");
         std::filesystem::remove(hd/"1-00000000.dds");
@@ -164,7 +158,7 @@ void bounded(const Consumer &consumer,std::size_t budget) {
     check(consumer.stats().cachebytes<=budget,"replacement payload exceeded the configured byte budget");
 }
 std::shared_ptr<const Image> selected(Consumer &consumer,const Source &source) {
-    source.feed(consumer);return consumer.lookup(source.request);
+    return consumer.lookup_native(source.request,source.texture);
 }
 std::shared_ptr<const Image> await_image(Consumer &consumer,const Source &source) {
     using namespace std::chrono_literals;
@@ -177,13 +171,13 @@ std::shared_ptr<const Image> await_image(Consumer &consumer,const Source &source
     throw std::runtime_error("background replacement did not become available");
 }
 void verify(Consumer &c,const Source &s,std::uint32_t value,OverrideLayer layer) {
-    s.feed(c);const auto im=c.lookup(s.request);
+    const auto im=c.lookup_native(s.request,s.texture);
     check(im && im->blocks[0]==value && im->source.layer==layer,"wrong override layer/payload");
     const auto *source=c.override_source(im->key);
     check(source && source->layer==layer && source->path==im->source.path,"resolved source lost at lookup");
 }
 void precedence(const Path &root) {
-    Fixture f(root);Consumer c(locate);
+    Fixture f(root);Consumer c;
     for (unsigned bits=0;bits<8;++bits) {
         const auto hd=(bits&1)?f.hd.string():"",fix=(bits&2)?f.fix.string():"",ru=(bits&4)?f.ru.string():"";
         c.configure(hd,ru,fix);
@@ -191,23 +185,23 @@ void precedence(const Path &root) {
         if (bits) verify(c,f.a,(bits&4)?0x31:(bits&2)?0x21:0x11,
                          (bits&4)?OverrideLayer::localization:(bits&2)?OverrideLayer::native_fix:OverrideLayer::user_hd);
         else {
-            f.a.feed(c);std::string stale="previous-key";
-            check(!c.lookup(f.a.request,&stale) && !c.enabled() && stale.empty(),"disabled lookup retained replacement/key");
+            std::string stale="previous-key";
+            check(!c.lookup_native(f.a.request,f.a.texture,&stale) && !c.enabled() && stale.empty(),"disabled lookup retained replacement/key");
         }
     }
     c.configure(f.hd.string(),f.ru.string(),f.fix.string());
     check(c.indexed()==3,"overlapping keys were counted multiple times");
     verify(c,f.b,0x22,OverrideLayer::native_fix);
     verify(c,f.c,0x13,OverrideLayer::user_hd);
-    Source unknown(255);unknown.feed(c);
-    std::string key;check(!c.lookup(unknown.request,&key) && !c.override_source(key),"unmapped source received guessed override");
+    Source unknown(255);
+    std::string key;check(!c.lookup_native(unknown.request,unknown.texture,&key) && !c.override_source(key),"unmapped source received guessed override");
     // The familiar PCSX2 pack parent remains an accepted user-HD root.
     const auto pack=root/"pack";save(pack/"replacements"/(f.ka+".dds"),dds(0x41));
     c.configure(pack.string());verify(c,f.a,0x41,OverrideLayer::user_hd);
 }
 void native_owned(const Path &root) {
     namespace owned=ps2::gs::gpu::hw::native_image;
-    Fixture f(root); Consumer c(locate); owned::Registry registry;
+    Fixture f(root); Consumer c; owned::Registry registry;
     const auto publish=[&](owned::Registry &owner,const Source &source) {
         owned::Texture texture;
         texture.images[0]=owner.upload({0xc800000000000001ull,0,0},{4,4,0},source.bytes);
@@ -217,24 +211,22 @@ void native_owned(const Path &root) {
     auto a=publish(registry,f.a);
     for (unsigned layers=1;layers<8;++layers) {
         c.configure((layers&1)?f.hd.string():"",(layers&4)?f.ru.string():"",(layers&2)?f.fix.string():"");
-        f.b.feed(c); // Reused legacy placement deliberately contains another asset.
+        // A different owned asset cannot change this material.
         std::string key;
         auto image=c.lookup_native(f.a.request,a,&key);
         check(key==f.ka && image && image->blocks[0]==((layers&4)?0x31u:(layers&2)?0x21u:0x11u),
-              "native source selected the foreign address shadow or changed layer priority");
+              "native source selected another owner or changed layer priority");
     }
     c.configure(f.hd.string(),f.ru.string(),f.fix.string());
-    f.b.feed(c);
+
     const auto original=c.lookup_native(f.a.request,a);
     check(original && original->source.layer==OverrideLayer::localization,"native source lost localized replacement");
-    check(c.lookup(f.a.request)->key==f.kb,"foreign-shadow fixture did not establish its independent selection");
     auto relocated=f.a.request;
     relocated.tex0^=0x5a5aull | (17ull<<14) | (1234ull<<37) | (3ull<<56);
-    relocated.slot=1777;
-    check(c.lookup_native(relocated,a)==original,"native source key depended on TBP/TBW/CBP/CSA or mutable slot");
+    check(c.lookup_native(relocated,a)==original,"native source key depended on historical placement bits");
     c.reset();
-    check(!c.lookup(f.a.request) && c.lookup_native(f.a.request,a)==original,
-          "shadow reset invalidated immutable native replacement selection");
+    check(c.lookup_native(f.a.request,a)==original,
+          "cache reset invalidated immutable native replacement selection");
     {
         cache_probe::Scope no_allocation(1);
         check(c.lookup_native(relocated,a)==original,"warm immutable native lookup required a new allocation");
@@ -261,7 +253,7 @@ void native_owned(const Path &root) {
     c.bind_sources(catalog);c.configure(f.hd.string(),f.ru.string(),f.fix.string());
     const auto match=c.source_match_native(relocated,a);
     check(match.status==SourceMatch::Status::unique_package_content && match.asset==&catalog->assets.front(),
-          "native caption source matching used foreign shadow content");
+          "native caption source matching used another image owner");
     {
         cache_probe::Scope no_allocation(1);
         check(c.source_match_native(relocated,a).asset==match.asset,"warm native source match allocated or lost its lease");
@@ -269,7 +261,7 @@ void native_owned(const Path &root) {
     check(c.lookup_native(relocated,a)->key==f.ka,"native source naming changed same-layer exact-key precedence");
     std::filesystem::remove(f.ru/(f.ka+".dds"));
     c.configure(f.hd.string(),f.ru.string(),f.fix.string());
-    f.b.feed(c);
+
     const auto selected_source=c.lookup_native(relocated,a);
     check(selected_source && selected_source->key==source_key && selected_source->blocks[0]==0x71,
           "native source catalogue proof did not select its own localized asset");
@@ -300,7 +292,7 @@ void native_owned(const Path &root) {
         c.bind_sources(source);c.configure(f.hd.string(),f.ru.string(),f.fix.string());
         std::string compatible;const auto replacement=c.lookup_native(request,colour,&compatible);
         check(compatible.empty() && replacement && replacement->key==key && replacement->blocks[0]==0x80+format,
-              "native direct-colour asset was blocked by unsupported legacy compatible hashing");
+              "native direct-colour asset was blocked by unsupported external filename hashing");
     }
     const auto weak=std::weak_ptr(a.images[0]);
     a.images[0].reset();updated.images[0].reset();registry.clear();
@@ -309,12 +301,9 @@ void native_owned(const Path &root) {
 void native_snapshots(const Path &root) {
     namespace owned=ps2::gs::gpu::hw::native_image;
     Fixture f(root);owned::Registry registry;
-    Consumer raw([](auto,auto,auto,auto,auto)->Location {
-        throw std::runtime_error("native snapshot consulted the legacy address locator");
-    });
+    Consumer raw;
     owned::Texture texture;texture.width=texture.height=4;
     texture.images[0]=registry.upload({0xc800000000000001ull,0,0},{4,4,0},f.a.bytes);
-    check(!raw.tracking(),"native-only snapshot fixture allocated a shadow");
     const auto retained=raw.snapshot_native(f.a.request,texture,TextureRect{1,1,2,2});
     check(retained && retained->source_rect==TextureRect{1,1,2,2} && retained->pixels.size()==4 &&
           retained->pixels.front()==u32(f.a.bytes,20),"native snapshot did not crop exact original samples");
@@ -323,7 +312,7 @@ void native_snapshots(const Path &root) {
     registry.clear();raw.reset();
     check(retained->pixels.front()==u32(f.a.bytes,20) &&
           raw.snapshot_native(f.a.request,texture)->pixels.front()==0x83838383,
-          "native snapshot did not survive update/retirement/reset independently of the shadow");
+          "native snapshot did not survive update/retirement/reset as an immutable value");
     for (unsigned format:{1u,2u,10u}) {
         Bytes bytes(16*(format==1?3u:2u));bytes[format==1?3:2]=0x1f;
         owned::Texture colour;colour.width=colour.height=4;colour.texa=0xc031;colour.aem=true;
@@ -341,7 +330,7 @@ void native_snapshots(const Path &root) {
     std::array<std::uint32_t,512> entries{};std::bitset<512> valid;
     entries[65]=0x8000|0x1f;valid.set(65);
     indexed.palette=registry.intern_palette(entries,valid);
-    auto request=f.a.request;request.tex0|=0x14ull<<20;request.slot=65535;
+    auto request=f.a.request;request.tex0|=0x14ull<<20;
     SnapshotStatus status{};
     const auto crop=raw.snapshot_native(request,indexed,TextureRect{0,0,1,1},&status);
     check(crop && status==SnapshotStatus::ready && crop->pixels.front()==0xc00000f8u,
@@ -351,7 +340,7 @@ void native_snapshots(const Path &root) {
     request.mipmapped=true;
     check(!raw.snapshot_native(request,indexed,&status) && status==SnapshotStatus::unsupported_mipmap,
           "native snapshot silently sampled base level of an unsupported mip request");
-    Consumer replacements(locate);
+    Consumer replacements;
     texture.images[0]=registry.upload({0xc800000000000300ull,0,0},{4,4,0},f.a.bytes);
     save(f.ru/(f.ka+".dds"),dds(0x71,6));replacements.configure(f.hd.string(),f.ru.string());
     const auto image=replacements.lookup_native(f.a.request,texture);
@@ -367,7 +356,7 @@ void native_snapshots(const Path &root) {
 void localization_startup(const Path &root) {
     Fixture f(root);
     constexpr auto locale=OverrideLayer::localization, hd=OverrideLayer::user_hd;
-    Consumer c(locate,32); // One pinned BC3 block; enough room to churn one HD block.
+    Consumer c(32); // One pinned BC3 block; enough room to churn one HD block.
     c.configure(f.hd.string(),f.ru.string());
 
     c.prepare_localization();
@@ -388,7 +377,7 @@ void localization_startup(const Path &root) {
     verify(c,f.a,0x61,locale);
     verify(c,f.b,0x62,locale);
 
-    Consumer campaign(locate,32,32);
+    Consumer campaign(32,32);
     campaign.configure(f.hd.string(),f.ru.string());
     campaign.prepare_localization();
 
@@ -399,13 +388,13 @@ void localization_startup(const Path &root) {
     campaign.configure(f.hd.string());
     verify(campaign,f.a,0x11,hd); verify(campaign,f.b,0x12,hd); verify(campaign,f.c,0x13,hd);bounded(campaign,32);
 
-    Consumer larger(locate,64);
+    Consumer larger(64);
     save(ru_b,Bytes(3));
     larger.configure(f.hd.string(),f.ru.string());
     larger.prepare_localization();
 
-    f.b.feed(larger);
-    check(!larger.lookup(f.b.request),"corrupt locale must not select the lower HD layer");
+
+    check(!larger.lookup_native(f.b.request,f.b.texture),"corrupt locale must not select the lower HD layer");
     verify(larger,f.a,0x61,locale);
 
     c.configure(f.hd.string());
@@ -451,7 +440,7 @@ void localization_aliases(const Path &root) {
     const auto style="AT1STYLE1 "+b+" 512 512 2 "+hex+" painted2d\n";
     save(profile,Bytes(style.begin(),style.end()));
 
-    Consumer c(locate,base,2*base);
+    Consumer c(base,2*base);
     c.bind_sources(catalog);
     const auto configure=[&] {c.configure(f.hd.string(),ru.string());};
     configure();
@@ -462,7 +451,7 @@ void localization_aliases(const Path &root) {
         bounded(c,3*base);
     }
 
-    const auto lookup=[&](const Source &source) {source.feed(c);return c.lookup(source.request);};
+    const auto lookup=[&](const Source &source) {return c.lookup_native(source.request,source.texture);};
     const auto ia=lookup(f.a),ib=lookup(f.b);
     check(ia && ib && ia->blocks==ib->blocks,"alias changed immutable payload bytes");
     check(ia->key==a &&
@@ -479,7 +468,7 @@ void localization_aliases(const Path &root) {
           ib->art_profile==ArtProfile::painted2d,"aliases lost their independently selected key, source, format or style");
 
     c.reset();
-    check(!c.lookup(f.b.request) && equivalent(lookup(f.b),ib),"reset reused stale selector evidence or lost alias bytes");
+    check(equivalent(lookup(f.b),ib),"reset reused stale selector evidence or lost alias bytes");
     // An otherwise identical asset with a changed final byte must refuse the
     // whole warm set, never resolve to the previous generation's payload.
     std::filesystem::remove(profile);distinct.back()^=2;save(pb,distinct);configure();
@@ -515,16 +504,16 @@ void payload_layers(const Path &root, bool background) {
     // This fourth source has exactly the same bytes but invalid own metadata.
     // A resident alias must never bypass its selected file's validation.
     Source invalid{211};
-    Consumer keys(locate);keys.configure(f.hd.string());
+    Consumer keys;keys.configure(f.hd.string());
     const auto invalid_key=invalid.key(keys);
     save(f.fix/(invalid_key+".dds"),original);
     save(Path((f.fix/(invalid_key+".dds")).string()+".at1style"),Bytes{'b','a','d'});
     for (bool warm:{false,true}) {
-        Consumer c(locate,base,base);
+        Consumer c(base,base);
         c.configure(f.hd.string(),f.ru.string(),f.fix.string(),
                     background?Consumer::UserHdLoading::background:Consumer::UserHdLoading::immediate);
         if (warm) c.prepare_localization();
-        const auto lookup=[&](const Source &source) {source.feed(c);return c.lookup(source.request);};
+        const auto lookup=[&](const Source &source) {return c.lookup_native(source.request,source.texture);};
         const auto a=lookup(f.a),b=lookup(f.b);
         check(a && b,"full budget rejected a native-fix alias of localized bytes");
         auto hd=lookup(f.c);
@@ -558,8 +547,7 @@ void payload_layers(const Path &root, bool background) {
         bounded(c,2*base);
 
         c.reset();
-        check(!c.lookup(f.c.request) &&
-              equivalent(lookup(f.a),a) &&
+        check(equivalent(lookup(f.a),a) &&
               equivalent(lookup(f.b),b) &&
               equivalent(lookup(f.c),hd),"reset broke selector invalidation or retained alias data");
         check(!lookup(invalid),"payload alias bypassed selected style validation");
@@ -584,11 +572,11 @@ void payload_eviction(const Path &root) {
     constexpr std::size_t base=16;
     for (const auto &key:{f.ka,f.kb,f.kc}) save(f.hd/(key+".dds"),dds(0x51));
     Source next{211};
-    Consumer keys(locate);keys.configure(f.hd.string());
+    Consumer keys;keys.configure(f.hd.string());
     const auto next_key=next.key(keys);
     save(f.hd/(next_key+".dds"),dds(0x61));
-    Consumer c(locate,base);c.configure(f.hd.string());
-    const auto lookup=[&](const Source &source) {source.feed(c);return c.lookup(source.request);};
+    Consumer c(base);c.configure(f.hd.string());
+    const auto lookup=[&](const Source &source) {return c.lookup_native(source.request,source.texture);};
     auto a=lookup(f.a),b=lookup(f.b),alias=lookup(f.c);
     check(a && b && alias && a->blocks==b->blocks && b->blocks==alias->blocks,"aliases lost their equal payload bytes");
     bounded(c,base);
@@ -608,8 +596,8 @@ void payload_eviction(const Path &root) {
     // C was refused while X filled the cache. B subsequently brings in Y,
     // then pins it: C must retry as Y's alias even though no free bytes exist.
     save(f.hd/(f.kb+".dds"),dds(0x81));save(f.hd/(f.kc+".dds"),dds(0x81));
-    Consumer pending(locate,base);pending.configure(f.hd.string());
-    const auto get=[&](const Source &source) {source.feed(pending);return pending.lookup(source.request);};
+    Consumer pending(base);pending.configure(f.hd.string());
+    const auto get=[&](const Source &source) {return pending.lookup_native(source.request,source.texture);};
     auto x=get(f.a);
     check(x && !get(f.c),"waiting alias fixture did not encounter real pin pressure");
     x.reset();
@@ -622,7 +610,7 @@ void payload_eviction(const Path &root) {
 }
 void background(const Path &root) {
     using namespace std::chrono_literals;
-    Fixture f(root);Consumer c(locate);
+    Fixture f(root);Consumer c;
     save(f.hd/(f.kb+".dds"),dds(0x51,2048));
     save(f.hd/(f.kc+".dds"),dds(0x53,1024));
     c.configure(f.hd.string(),f.ru.string(),{},Consumer::UserHdLoading::background);
@@ -633,7 +621,7 @@ void background(const Path &root) {
         for (const auto *source:{&f.b,&f.c})
             check(!selected(c,*source),"replacement appeared in the middle of a source frame");
     }
-    f.c.feed(c);const auto original=c.snapshot(f.c.request);
+    const auto original=c.snapshot_native(f.c.request,f.c.texture);
     check(original && original->source.layer==OverrideLayer::none,"pending HD displaced coherent original pixels");
     verify(c,f.a,0x31,OverrideLayer::localization);
     const auto b=await_image(c,f.b),other=await_image(c,f.c);
@@ -666,7 +654,7 @@ void background_pressure(const Path &root) {
     using namespace std::chrono_literals;
     Fixture f(root);constexpr std::size_t payload=256*256;
     save(f.hd/(f.ka+".dds"),dds(0x51,256));save(f.hd/(f.kb+".dds"),dds(0x52,256));
-    Consumer c(locate,payload);c.configure(f.hd.string(),{},{},Consumer::UserHdLoading::background);
+    Consumer c(payload);c.configure(f.hd.string(),{},{},Consumer::UserHdLoading::background);
     check(!selected(c,f.a),"cold image did not defer file intake");
     check(await_image(c,f.a)->blocks[0]==0x51,"initial visible image was lost");
     const auto visible=[&] {
@@ -675,7 +663,7 @@ void background_pressure(const Path &root) {
     };
     const auto deferred=[&] {
         check(!selected(c,f.b),"working set exceeded its configured byte budget");
-        const auto original=c.snapshot(f.b.request);
+        const auto original=c.snapshot_native(f.b.request,f.b.texture);
         check(original && original->source.layer==OverrideLayer::none,"deferred art lost coherent original pixels");
     };
     const auto deadline=std::chrono::steady_clock::now()+3s;
@@ -695,32 +683,32 @@ void background_pressure(const Path &root) {
     check(second->blocks[0]==0x52,"unused prior scene blocked replacement recovery");bounded(c,payload);
 }
 void corrupt(const Path &root) {
-    Fixture f(root);Consumer c(locate);
+    Fixture f(root);Consumer c;
     save(f.ru/(f.ka+".dds"),Bytes{1,2,3});
     c.configure(f.hd.string(),f.ru.string(),f.fix.string());
 
-    f.a.feed(c);check(!c.lookup(f.a.request),"corrupt locale fell through to untranslated art");
-    check(!c.lookup(f.a.request),"repeated lookup admitted corrupt DDS");
+    check(!c.lookup_native(f.a.request,f.a.texture),"corrupt locale fell through to untranslated art");
+    check(!c.lookup_native(f.a.request,f.a.texture),"repeated lookup admitted corrupt DDS");
     save(f.ru/(f.ka+".dds"),dds(0x32));
-    check(!c.lookup(f.a.request),"file mutation bypassed configured negative-cache lifetime");
+    check(!c.lookup_native(f.a.request,f.a.texture),"file mutation bypassed configured negative-cache lifetime");
     c.configure(f.hd.string(),f.ru.string(),f.fix.string());verify(c,f.a,0x32,OverrideLayer::localization);
     save(f.fix/(f.ka+".dds"),Bytes{});
-    c.configure(f.hd.string(),"",f.fix.string());f.a.feed(c);
-    check(!c.lookup(f.a.request),"corrupt native correction silently used lower layer");
+    c.configure(f.hd.string(),"",f.fix.string());
+    check(!c.lookup_native(f.a.request,f.a.texture),"corrupt native correction silently used lower layer");
     c.configure(f.hd.string());verify(c,f.a,0x11,OverrideLayer::user_hd);
 }
 void pressure(const Path &root) {
-    Fixture f(root);Consumer c(locate,16);
+    Fixture f(root);Consumer c(16);
     c.configure(f.hd.string(),f.ru.string(),f.fix.string());
-    f.c.feed(c);auto pinned=c.lookup(f.c.request);
+    auto pinned=c.lookup_native(f.c.request,f.c.texture);
     check(pinned && pinned->blocks[0]==0x13,"first compressed image not retained");bounded(c,16);
-    f.a.feed(c);check(!c.lookup(f.a.request) && pinned->blocks[0]==0x13,"pinned cache exceeded budget or changed live bytes");bounded(c,16);
+    check(!c.lookup_native(f.a.request,f.a.texture) && pinned->blocks[0]==0x13,"pinned cache exceeded budget or changed live bytes");bounded(c,16);
 
     // While blocked, metadata alone must reject without reopening/decoding.
     std::filesystem::remove(f.ru/(f.ka+".dds"));
-    check(!c.lookup(f.a.request),"same pin pressure retried file I/O or invalidated the selected layer");
+    check(!c.lookup_native(f.a.request,f.a.texture),"same pin pressure retried file I/O or invalidated the selected layer");
     save(f.ru/(f.ka+".dds"),dds(0x31));pinned.reset();
-    auto recovered=c.lookup(f.a.request);
+    auto recovered=c.lookup_native(f.a.request,f.a.texture);
     check(recovered &&
           recovered->blocks[0]==0x31 &&
           recovered->source.layer==OverrideLayer::localization,"valid localized texture stayed blacklisted after pins released");bounded(c,16);
@@ -728,60 +716,60 @@ void pressure(const Path &root) {
     recovered.reset();verify(c,f.c,0x13,OverrideLayer::user_hd);
 
     // Impossible admission must not evict anything before detecting live pins.
-    Consumer d(locate,32);d.configure(f.hd.string());
-    f.a.feed(d);auto held=d.lookup(f.a.request);f.b.feed(d);check(bool(d.lookup(f.b.request)),"second cache slot did not load");
+    Consumer d(32);d.configure(f.hd.string());
+    auto held=d.lookup_native(f.a.request,f.a.texture);check(bool(d.lookup_native(f.b.request,f.b.texture)),"second cache slot did not load");
     save(f.hd/(f.kc+".dds"),dds(0x13,8)); // 64 bytes exceeds this fixed budget
-    f.c.feed(d);check(!d.lookup(f.c.request) && held->blocks[0]==0x11,"over-budget DDS admitted or damaged a held image");bounded(d,32);
+    check(!d.lookup_native(f.c.request,f.c.texture) && held->blocks[0]==0x11,"over-budget DDS admitted or damaged a held image");bounded(d,32);
 
-    check(!d.lookup(f.c.request),"repeated lookup bypassed the byte budget");
+    check(!d.lookup_native(f.c.request,f.c.texture),"repeated lookup bypassed the byte budget");
 
     // Some images are reclaimable, but reclaiming them cannot admit this image
     // while one owner stays pinned. Do not evict them before checking feasibility.
-    Consumer e(locate,64);e.configure(f.hd.string());
-    f.a.feed(e);auto held_a=e.lookup(f.a.request);
-    f.b.feed(e);check(bool(e.lookup(f.b.request)),"reclaimable cache slot did not load");
-    f.c.feed(e);check(!e.lookup(f.c.request) && held_a->blocks[0]==0x11,"partly pinned cache exceeded budget or damaged live bytes");bounded(e,64);
+    Consumer e(64);e.configure(f.hd.string());
+    auto held_a=e.lookup_native(f.a.request,f.a.texture);
+    check(bool(e.lookup_native(f.b.request,f.b.texture)),"reclaimable cache slot did not load");
+    check(!e.lookup_native(f.c.request,f.c.texture) && held_a->blocks[0]==0x11,"partly pinned cache exceeded budget or damaged live bytes");bounded(e,64);
 
     held_a.reset();
-    check(bool(e.lookup(f.c.request)),"pin release did not admit the waiting image");bounded(e,64);
+    check(bool(e.lookup_native(f.c.request,f.c.texture)),"pin release did not admit the waiting image");bounded(e,64);
 }
 void palette(const Path &root) {
     const auto hd=root/"hd",ru=root/"ru",fix=root/"fixes";
     save(hd/"1-00000000.dds",dds(0));
-    Consumer c(locate);c.configure(hd.string());
-    // Linear fixture layout, with complete T8 blocks and a 256-entry CT32
-    // palette. Production upload, CLUT lifetime and key logic remain under test.
-    Bytes indices(256),colors(1024);
+    Consumer consumer;consumer.configure(hd.string());
+    owned::Registry owner;
+    Bytes indices(256);
     for (unsigned i=0;i<indices.size();++i) indices[i]=std::uint8_t(i);
-    const std::uint32_t source[11]={256,1,0x13,0,0,16,0,256,0,0,8};
-    const std::uint32_t pal_upload[11]={512,1,0,0,0,16,0,256,0,0,32};
-    const std::uint32_t pal_load[10]={0,1,512,0,0,0,1,0,0,0};
-    const Request request{256u|(1ull<<14)|(0x13ull<<20)|(4ull<<26)|(4ull<<30),0,0,1,false};
+    owned::Texture texture;texture.width=texture.height=16;
+    texture.images[0]=owner.upload({1,0,0},{16,16,0x13},indices);
+    const Request request{256u|(1ull<<14)|(0x13ull<<20)|(4ull<<26)|(4ull<<30),0,0,false};
     const auto set_palette=[&](unsigned seed) {
-        for (unsigned i=0;i<256;++i) put(colors,i*4,0x80000000u|((i+seed)&0xffffffu));
-        c.upload(pal_upload,colors);c.palette_load(pal_load);
+        std::array<std::uint32_t,512> entries{};std::bitset<512> valid;
+        for (unsigned i=0;i<256;++i) {entries[i]=0x80000000u|((i+seed)&0xffffffu);valid.set(i);}
+        texture.palette=owner.intern_palette(entries,valid);
     };
-    c.upload(source,indices);set_palette(17);
-    std::string ka,kb;c.lookup(request,&ka);
-    set_palette(81);c.lookup(request,&kb);
-    check(!ka.empty() && !kb.empty() && ka!=kb,"historical CLUT was missing from content identity");
+    set_palette(17);const auto first_material=texture;
+    std::string ka,kb;consumer.lookup_native(request,texture,&ka);
+    set_palette(81);consumer.lookup_native(request,texture,&kb);
+    check(!ka.empty() && !kb.empty() && ka!=kb,"palette revision was missing from content identity");
     std::filesystem::remove(hd/"1-00000000.dds");
     save(hd/(ka+".dds"),dds(0x11,16));save(hd/(kb+".dds"),dds(0x12,16));
     save(fix/(ka+".dds"),dds(0x21,16));save(ru/(kb+".dds"),dds(0x31,16));
-    c.configure(hd.string(),ru.string(),fix.string());c.upload(source,indices);
-    set_palette(17);auto first=c.lookup(request);
+    consumer.configure(hd.string(),ru.string(),fix.string());
+    const auto first=consumer.lookup_native(request,first_material),second=consumer.lookup_native(request,texture);
     check(first && first->key==ka && first->source.layer==OverrideLayer::native_fix,"T8 source selected override with wrong palette identity");
-    set_palette(81);auto second=c.lookup(request);
     check(second && second->key==kb && second->source.layer==OverrideLayer::localization,"palette change reused stale replacement or lost locale precedence");
-    c.invalidate(std::uint64_t(512)*64*4,(std::uint64_t(512)*64+256)*4);
-    check(equivalent(c.lookup(request),second),"VRAM overwrite invalidated already loaded historical CLUT");
-    c.palette_load(pal_load);
+    owner.clear();consumer.reset();
+    check(equivalent(consumer.lookup_native(request,texture),second) &&
+          equivalent(consumer.lookup_native(request,first_material),first),"retirement lost retained palette choices");
+    auto valid=texture.palette->valid;valid.reset(0);
+    texture.palette=owner.intern_palette(texture.palette->entries,valid);
     std::string unknown="stale-key";
-    check(!c.lookup(request,&unknown) && unknown.empty(),"unknown palette bytes admitted stale HD artwork");
-    check(first->key==ka && first->blocks[0]==0x21,"later CLUT choice mutated retained image");
+    check(!consumer.lookup_native(request,texture,&unknown) && unknown.empty(),"unknown palette entry admitted stale HD artwork");
+    check(first->key==ka && first->blocks[0]==0x21,"later palette choice mutated retained image");
 }
 void validation(const Path &root) {
-    Fixture f(root);Consumer c(locate);
+    Fixture f(root);Consumer c;
     auto fail=[&](const std::string &hd,const std::string &ru,const std::string &fix){
         c.configure(f.hd.string());bool rejected=false;
         try { c.configure(hd,ru,fix); } catch (const std::exception &) { rejected=true; }
@@ -799,16 +787,15 @@ void validation(const Path &root) {
     save(f.fix/"asset-provenance.json",Bytes{'{','}'});
     c.configure(f.hd.string(),f.ru.string(),f.fix.string());check(c.indexed()==3,"provenance JSON became a texture key");
     // Same exact key changes selection only through configure, keeping old image owners valid.
-    f.a.feed(c);auto old=c.lookup(f.a.request);const auto generation=c.generation();
+    auto old=c.lookup_native(f.a.request,f.a.texture);const auto generation=c.generation();
     c.configure(f.hd.string());check(c.generation()!=generation,"layer switch failed to advance renderer generation");
     check(old && old->blocks[0]==0x31 && old->source.layer==OverrideLayer::localization,"reconfigure mutated retained image");
-    check(!c.lookup(f.a.request),"reconfigure retained source/VRAM validity");
     verify(c,f.a,0x11,OverrideLayer::user_hd);
     check(old->blocks[0]==0x31,"new layer aliased retained image data");
 }
 void descriptors(const Path &root) {
-    Fixture f(root);Consumer c(locate);
-    c.configure(f.hd.string());f.a.feed(c);
+    Fixture f(root);Consumer c;
+    c.configure(f.hd.string());
     const auto base=f.a.request;
     std::vector<Request> variants{base};
     for (const unsigned bit:{0u,14u,20u,26u,30u,34u,51u,56u,63u}) {
@@ -822,32 +809,31 @@ void descriptors(const Path &root) {
                           2ull|(3ull<<14)|(2ull<<2)|(3ull<<34)}) {
         auto r=base;r.clamp=clamp;variants.push_back(r);
     }
-    auto r=base;r.slot=0xffffffffu;variants.push_back(r);
-    r=base;r.mipmapped=true;variants.push_back(r);
+    auto r=base;r.mipmapped=true;variants.push_back(r);
     // Compare a cache containing every descriptor against independently cold
     // consumers. Changes to layout, region and refusal fields cannot alias.
     std::vector<std::string> expected;
     for (const auto &request:variants) {
-        Consumer oracle(locate);oracle.configure(f.hd.string());f.a.feed(oracle);
-        std::string key;oracle.lookup(request,&key);expected.push_back(key);
+        Consumer oracle;oracle.configure(f.hd.string());
+        std::string key;oracle.lookup_native(request,f.a.texture,&key);expected.push_back(key);
     }
     for (unsigned pass=0;pass<3;++pass) {
         for (std::size_t i=variants.size();i>0;--i) {
-            std::string key;c.lookup(variants[i-1],&key);
+            std::string key;c.lookup_native(variants[i-1],f.a.texture,&key);
             check(key==expected[i-1],"memo descriptor aliased a different layout/region/request");
         }
     }
     c.configure(f.hd.string());r=base;r.mipmapped=true;
     for (const unsigned population:{127u,4099u,8193u}) {
         for (unsigned i=0;i<population;++i) {
-            r.slot=i;std::string key="stale";
-            check(!c.lookup(r,&key) && key.empty(),"unsupported descriptor leaked a cached replacement");
+            r.tex0=(base.tex0&~16383ull)|i;std::string key="stale";
+            check(!c.lookup_native(r,f.a.texture,&key) && key.empty(),"unsupported descriptor leaked a cached replacement");
         }
         verify(c,f.a,0x11,OverrideLayer::user_hd);
     }
 
 }
-void compatibility_filter(const Path &root) {
+void filename_filter(const Path &root) {
     Fixture f(root);
     const auto pack=root/"unrelated-pack";
     // The fixture is CT32, TW=2, TH=2. Each admitted filename differs in
@@ -855,44 +841,41 @@ void compatibility_filter(const Path &root) {
     save(pack/"replacements"/"1-2-00000893.dds",dds(0)); // T8
     save(pack/"replacements"/"1-000008c0.dds",dds(0));   // TW=3
     save(pack/"replacements"/"1-00000c80.dds",dds(0));   // TH=3
-    std::size_t reads=0;
-    Consumer c([&](auto p,auto bp,auto bw,auto x,auto y) { ++reads;return locate(p,bp,bw,x,y); });
-    c.enable_original_tracking(true);
+    Consumer c;
     c.configure(pack.string());
     check(c.indexed()==3,"unrelated external pack filenames were not indexed");
     for (const auto *s:{&f.a,&f.b}) {
-        s->feed(c);reads=0;
-        const auto image=c.lookup(s->request);
-        std::printf("HD_COMPATIBILITY_FILTER normal_locator_reads=%zu\n",reads);
+
+        const auto image=c.lookup_native(s->request,s->texture);
         check(!image,"incompatible filename selected an unrelated replacement");
         std::string key="previous-key";
-        check(!c.lookup(s->request,&key) && key==(s==&f.a?f.ka:f.kb),"diagnostic lookup skipped or reused an incomplete/stale content key");
+        check(!c.lookup_native(s->request,s->texture,&key) && key==(s==&f.a?f.ka:f.kb),"diagnostic lookup skipped or reused an incomplete/stale content key");
     }
 
-    reads=0;SnapshotStatus status;
-    const auto original=c.snapshot(f.b.request,&status);
+    SnapshotStatus status;
+    const auto original=c.snapshot_native(f.b.request,f.b.texture,&status);
     check(original &&
           status==SnapshotStatus::ready &&
           original->source.layer==OverrideLayer::none &&
           original->pixels.front()==0x5c5b5a59u,"filename miss did not leave the original native snapshot available");
 
-    // Refresh the index without changing the valid GS shadow. Old TCC and a
+    // Refresh the index without changing the owned source image. Old TCC and a
     // case-insensitive extension must not mask a real filename candidate.
     const auto old_name=f.kb.substr(0,f.kb.size()-8)+"00004880.DDS";
     const auto matching_pack=root/"matching-pack";
     save(matching_pack/"replacements"/old_name,dds(0x71));
-    c.configure(matching_pack.string());reads=0;
-    const auto exact=c.lookup(f.b.request);
+    c.configure(matching_pack.string());
+    const auto exact=c.lookup_native(f.b.request,f.b.texture);
     check(exact && exact->key==f.kb && exact->blocks[0]==0x71,"matching normalized filename no longer selected its exact DDS");
-    c.configure(pack.string());reads=0;
-    check(!c.lookup(f.b.request),"reconfigure retained an obsolete candidate signature");
+    c.configure(pack.string());
+    check(!c.lookup_native(f.b.request,f.b.texture),"reconfigure retained an obsolete candidate signature");
 }
 void dds_stream(const Path &root) {
-    Fixture f(root);Consumer c(locate);
+    Fixture f(root);Consumer c;
     const auto path=f.hd/(f.ka+".dds");
     const auto file_image=[&](const Bytes &bytes) {
-        save(path,bytes); c.configure(f.hd.string()); f.a.feed(c);
-        return c.lookup(f.a.request);
+        save(path,bytes); c.configure(f.hd.string());
+        return c.lookup_native(f.a.request,f.a.texture);
     };
     for (const bool dx10:{false,true}) for (const unsigned format:{1u,2u,3u}) {
         for (const auto dims:{std::array<unsigned,3>{1,1,1},
@@ -958,15 +941,15 @@ void dds_stream(const Path &root) {
     }
     // Intake checks the selected path at lookup time, not stale configure-time
     // metadata. Sparse oversize files must fail before any payload allocation.
-    save(path,dds(0x11));c.configure(f.hd.string());f.a.feed(c);
+    save(path,dds(0x11));c.configure(f.hd.string());
     std::filesystem::resize_file(path,(128u<<20)+1u);
-    check(!c.lookup(f.a.request),"unbounded DDS intake accepted an oversize file");
-    save(path,dds(0x11));c.configure(f.hd.string());f.a.feed(c);
+    check(!c.lookup_native(f.a.request,f.a.texture),"unbounded DDS intake accepted an oversize file");
+    save(path,dds(0x11));c.configure(f.hd.string());
     std::filesystem::remove(path);
-    check(!c.lookup(f.a.request),"missing configured DDS published an image");
+    check(!c.lookup_native(f.a.request,f.a.texture),"missing configured DDS published an image");
 }
 void intake(const Path &root) {
-    Fixture f(root);Consumer c(locate);
+    Fixture f(root);Consumer c;
     const auto target=f.ru/(f.ka+".dds");
     for (const bool dx10:{false,true}) for (unsigned format:{1u,2u,3u}) {
         const auto bytes=mip_dds(17,9,format,dx10);
@@ -985,16 +968,16 @@ void intake(const Path &root) {
         check(equivalent(selected(c,f.a),image),"resident image depended on a later file read");
     }
     const auto large=mip_dds(1024,1024);constexpr std::size_t base=1024u*1024u;
-    save(target,large);c.configure(f.hd.string(),f.ru.string());f.a.feed(c);
+    save(target,large);c.configure(f.hd.string(),f.ru.string());
     std::shared_ptr<const Image> image;
     {
-        intake_probe::Scope measure(base);image=c.lookup(f.a.request);
+        intake_probe::Scope measure(base);image=c.lookup_native(f.a.request,f.a.texture);
         check(image && intake_probe::largest<=base+(64u<<10),"DDS intake allocated an unbounded whole mip chain");
     }
     check(image->blocks.size()*4==base && image->blocks==parse_dds(large).blocks,"large replacement changed its base payload");
-    Consumer small(locate,base-1);small.configure(f.hd.string(),f.ru.string());
+    Consumer small(base-1);small.configure(f.hd.string(),f.ru.string());
     check(!selected(small,f.a),"oversized replacement exceeded the caller's budget");bounded(small,base-1);
-    Consumer pinned(locate,base);pinned.configure(f.hd.string(),f.ru.string());
+    Consumer pinned(base);pinned.configure(f.hd.string(),f.ru.string());
     auto owner=selected(pinned,f.b);check(owner && owner->blocks[0]==0x12,"pin fixture did not load");
     check(!selected(pinned,f.a) && owner->blocks[0]==0x12,"failed admission damaged a live image");bounded(pinned,base);
     owner.reset();const auto recovered=selected(pinned,f.a);
@@ -1040,22 +1023,22 @@ void allocation(const Path &root) {
             // absent inputs cannot conceal the lost usable results.
             std::filesystem::remove(f.ru/(f.ka+".dds"));std::filesystem::remove(f.fix/(f.kb+".dds"));
         }
-        f.c.feed(consumer);
+
     };
     for (const bool populated:{false,true}) {
         std::size_t allocations=0;
         {
-            Consumer consumer(locate,64);prepare(consumer,populated);
+            Consumer consumer(64);prepare(consumer,populated);
             std::shared_ptr<const Image> image;
-            {cache_probe::Scope observe(0);image=consumer.lookup(f.c.request);allocations=cache_probe::calls;}
+            {cache_probe::Scope observe(0);image=consumer.lookup_native(f.c.request,f.c.texture);allocations=cache_probe::calls;}
             check(image && image->blocks[0]==0x33 && allocations>0,"allocation control did not produce the selected image");bounded(consumer,64);
         }
         for (std::size_t failure=1;failure<=allocations;++failure) {
-            Consumer consumer(locate,64);prepare(consumer,populated);
+            Consumer consumer(64);prepare(consumer,populated);
             std::shared_ptr<const Image> image;bool injected=false;
             {
                 cache_probe::Scope inject(failure);
-                try {image=consumer.lookup(f.c.request);} catch (const std::bad_alloc &) {}
+                try {image=consumer.lookup_native(f.c.request,f.c.texture);} catch (const std::bad_alloc &) {}
                 injected=cache_probe::failed;
             }
             check(injected,"allocation failure sweep missed its controlled dependency");
@@ -1092,7 +1075,7 @@ int main(int argc,char **argv) {
         else if (mode=="palette") palette(root);
         else if (mode=="validation") validation(root);
         else if (mode=="descriptors") descriptors(root);
-        else if (mode=="compatibility-filter") compatibility_filter(root);
+        else if (mode=="filename-filter") filename_filter(root);
         else if (mode=="dds-stream") dds_stream(root);
         else if (mode=="intake") intake(root);
         else if (mode=="allocation") allocation(root);

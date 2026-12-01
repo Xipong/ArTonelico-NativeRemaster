@@ -122,10 +122,13 @@ int main(){try{
     reject([](auto &v){v.texture_tail.xyz1=v.texture_tail.xyz0;});
     reject([](auto &v){v.texture_tail.xyz1^=1ull<<32;});
     g_state={};g_state.prmodecont=1;auto &ctx=g_state.ctx[0];ctx.alpha=0x44;ctx.zbuf=1ull<<32;
+    ctx.native_color=51;ctx.native_depth=52;ctx.native_width=640;ctx.native_height=448;
     ctx.frame=10ull<<16;ctx.xyoffset=1728*16ull|(1824*16ull<<32);ctx.scissor=639ull<<16|447ull<<48;ctx.tex0=c.texture_tail.tex0;
     gpu::native_ui_bridge::Target target;check(gpu::native_ui_bridge::admit(g_state,c,target));
     auto safe=g_state;
     auto reject_state=[&](auto mutate){auto bad=safe;mutate(bad);check(!gpu::native_ui_bridge::admit(bad,c,target));};
+    reject_state([](auto &s){s.ctx[0].native_color=0;});
+    reject_state([&](auto &s){s.ctx[0].native_width=unsigned(c.x+c.width-1);});
     reject_state([](auto &s){s.ctx[0].alpha=0;});
     reject_state([](auto &s){s.pabe=1;});reject_state([](auto &s){s.ctx[0].fba=1;});
     reject_state([](auto &s){s.ctx[0].test=1;});reject_state([](auto &s){s.ctx[0].test=0x4000;});
@@ -156,101 +159,41 @@ int main(){try{
         check(std::equal(writes.begin(),writes.end(),g_writes));check(g_setup_generation==generation&&g_primitives==primitives);
         for(unsigned cld=2;cld<8;++cld){auto bad=c;bad.texture_tail.tex0|=std::uint64_t(cld)<<61;auto same=safe;same.ctx[0].tex0=bad.texture_tail.tex0;check(!gpu::native_ui_bridge::admit(same,bad,target));}
     }
-    // Captured retail AT_BATTLE state, including the original CLD=1
-    // PSMT8H palette load and fractional 16:9 HP geometry.
-    auto retail = safe;
+    // Captured retail AT_BATTLE geometry uses the explicitly owned display.
+    // Texture placement bits cannot redirect or alias that surface: the ink
+    // is an owned Canvas, and retirement preserves only the source registers.
+    auto retail=safe;
     retail.ctx[0].frame=0x10a008c;
     retail.ctx[0].test=0x30000;
     retail.ctx[0].zbuf=0x10a000118ull;
-    auto hp = at1::native_ui::Canvas{541,355,20,14,std::vector<std::uint32_t>(20*14,0x80ffffff)};
-    hp.textured_state = true;
+    auto hp=at1::native_ui::Canvas{541,355,20,14,std::vector<std::uint32_t>(20*14,0x80ffffff)};
+    hp.textured_state=true;
     hp.texture_tail={0x20058505e1b12000ull,0x80808080ull,3080ull|(1368ull<<16),
         3496ull|(1592ull<<16),xyz(36316,34864,0),xyz(36628,35088,0)};
-    check(gpu::native_ui_bridge::admit(retail,hp,target));
-    const auto alias_bp = target.bp + ((unsigned(hp.y)/32)*target.bw + unsigned(hp.x)/64)*32;
-    auto bad = hp;
-    bad.texture_tail.tex0=(hp.texture_tail.tex0 & ~(0x3fffull<<37)) | (std::uint64_t(alias_bp)<<37);
-    const char *reason = nullptr;
-    check(!gpu::native_ui_bridge::admit(retail,bad,target,&reason) && std::string_view(reason)=="source-clut-alias");
-    bad=hp;bad.texture_tail.tex0|=1ull<<55;
-    check(!gpu::native_ui_bridge::admit(retail,bad,target,&reason) && std::string_view(reason)=="source-clut-layout");
-    bad=hp;bad.texture_tail.tex0|=0x3fffull<<37;
-    check(!gpu::native_ui_bridge::admit(retail,bad,target,&reason) && std::string_view(reason)=="source-clut-wrap");
-    g_state=retail;palette_reads=0;retire_native_texture(hp);
-    check(palette_reads==1 && last_tex0==hp.texture_tail.tex0 && last_texclut==retail.texclut && g_state.ctx[0].tex0==last_tex0);
-    // The CT32 CSM1 CLUT16 and the preceding CLUT256 must each submit
-    // their original format to the GPU owner, not an emulated CPU palette.
-    auto ring = at1::native_ui::Canvas{197,163,91,23,std::vector<std::uint32_t>(91*23,0x80ffffff)};
-    ring.textured_state = true;
-    ring.texture_tail = {0x20057a461e408900ull,0x80808080ull,8ull|(8ull<<16),1464ull|(376ull<<16),
-        xyz(30800,31792,0),xyz(32256,32160,0)};
-    check(gpu::native_ui_bridge::admit(retail,ring,target));
-    g_state=retail;
-    palette_reads=0;
-    retire_native_texture(ring);
-    check(palette_reads==1 && last_tex0==ring.texture_tail.tex0 && last_texclut==retail.texclut && g_state.ctx[0].tex0==last_tex0);
-    const auto ring_alias_bp = target.bp + ((unsigned(ring.y)/32)*target.bw + unsigned(ring.x)/64)*32;
-    ring.texture_tail.tex0 = (ring.texture_tail.tex0 & ~(0x3fffull<<37)) | (std::uint64_t(ring_alias_bp)<<37);
-    check(!gpu::native_ui_bridge::admit(retail,ring,target,&reason) && std::string_view(reason)=="source-clut-alias");
-
-    // The palette read stays original when an authenticated caption replaces
-    // only the draw. Exercise distinct texture PSM and palette CPSM fields.
-    for (auto format : {PSMCT32, PSMCT16, PSMCT16S}) {
-        auto caption = hp;
-        caption.texture_tail.tex0 = (hp.texture_tail.tex0 & ~((63ull<<20)|(15ull<<51))) |
-            (std::uint64_t(PSMT4HH)<<20) | (std::uint64_t(format)<<51);
+    for(auto format:{PSMCT32,PSMCT16,PSMCT16S})for(unsigned placement:{0u,0x118u,0x3fffu}) {
+        auto caption=hp;
+        auto &t=caption.texture_tail;
+        t.tex0=(t.tex0&~(0x3fffull|(63ull<<20)|(0x3fffull<<37)|(15ull<<51)))|
+            placement|(std::uint64_t(PSMT4HH)<<20)|(std::uint64_t(placement)<<37)|
+            (std::uint64_t(format)<<51);
         check(gpu::native_ui_bridge::admit(retail,caption,target));
-        const auto saved = caption.texture_tail.tex0;
-        caption.texture_tail.tex0 = (saved & ~(0x3fffull<<37)) | (std::uint64_t(alias_bp)<<37);
-        check(!gpu::native_ui_bridge::admit(retail,caption,target,&reason) && std::string_view(reason)=="source-clut-alias");
-        caption.texture_tail.tex0 = saved;
-        // CSM2: a row on the following palette page, with a different CSA.
-        // Nothing in the native caption itself consumes the palette.
-        auto linear = retail;
-        const unsigned row = format == PSMCT32 ? 32u : 64u;
-        linear.texclut = 4ull | (4ull<<6) | (std::uint64_t(row)<<12);
-        caption.texture_tail.tex0 |= (1ull<<55) | (7ull<<56);
-        check(gpu::native_ui_bridge::admit(linear,caption,target));
-        const auto save_linear = caption.texture_tail.tex0;
-        caption.texture_tail.tex0 = (save_linear & ~(0x3fffull<<37)) | (std::uint64_t(alias_bp-5*32)<<37);
-        check(!gpu::native_ui_bridge::admit(linear,caption,target,&reason) && std::string_view(reason)=="source-clut-alias");
-        caption.texture_tail.tex0 = save_linear | (0x3fffull<<37);
-        check(!gpu::native_ui_bridge::admit(linear,caption,target,&reason) && std::string_view(reason)=="source-clut-wrap");
-        caption.texture_tail.tex0 = save_linear;
-        g_state = linear;
-        palette_reads = 0;
-        retire_native_texture(caption);
-        check(palette_reads == 1 && last_tex0 == save_linear && last_texclut == linear.texclut);
-    }
-
-    // Send the T4HH sidecar through actual GIF consumption on both sides of
-    // the alias guard. Both paths keep the exact load and GS state; only the
-    // disjoint case may retire the original raster kick.
-    for (bool alias : {false, true}) {
-        auto high = hp;
-        auto &t = high.texture_tail;
-        t.tex0 = (t.tex0 & ~(63ull<<20)) | (std::uint64_t(PSMT4HH)<<20);
-        if (alias) t.tex0 = (t.tex0 & ~(0x3fffull<<37)) | (std::uint64_t(alias_bp)<<37);
+        check(target.color_resource==51 && target.depth_resource==52 && target.width==640 && target.height==448);
         const std::array<std::uint64_t,10> packet{0x8400000000008001ull,0xf5353160ull,0x156,t.tex0,t.rgbaq,t.uv0,t.xyz0,t.uv1,t.xyz1,0};
-        const auto *bytes = reinterpret_cast<const std::uint8_t *>(packet.data());
-        const auto reset = [&] { g_state = retail; palette_reads = legacy_draws = 0; };
+        const auto *bytes=reinterpret_cast<const std::uint8_t *>(packet.data());
+        const auto reset=[&] {g_state=retail;palette_reads=legacy_draws=0;};
         reset();
-        ps2::gif::Path plain;
-        ps2::gif::Sink original;
+        ps2::gif::Path plain;ps2::gif::Sink original;
         ps2::gif::walk(plain,bytes,5,original);
-        const auto expected = g_state;
-        check(legacy_draws == 1 && palette_reads == 1 && last_tex0 == t.tex0);
-        reset();
-        gpu::before = retail; gpu::before.q = 1;
-        at1::native_packets::reset();
-        at1::native_packets::Message message;
-        check(at1::native_packets::stage(0,std::span<const std::uint8_t,80>(bytes,80),high));
-        check(at1::native_packets::seal(0,std::span<const std::uint8_t>(bytes,80),message) && message.claim_count == 1);
-        ps2::gif::Path claimed;
-        ps2::gif::NativeSink sink;
-        sink.path = 3; sink.native_batch = message.packet.data(); sink.native_claims = std::span(message.claims).first(1);
+        const auto expected=g_state;
+        check(legacy_draws==1 && palette_reads==0 && g_state.ctx[0].tex0==t.tex0);
+        reset();gpu::before=retail;gpu::before.q=1;
+        at1::native_packets::reset();at1::native_packets::Message message;
+        check(at1::native_packets::stage(0,std::span<const std::uint8_t,80>(bytes,80),caption));
+        check(at1::native_packets::seal(0,std::span<const std::uint8_t>(bytes,80),message) && message.claim_count==1);
+        ps2::gif::Path claimed;ps2::gif::NativeSink sink;
+        sink.path=3;sink.native_batch=message.packet.data();sink.native_claims=std::span(message.claims).first(1);
         ps2::gif::walk(claimed,message.packet.data(),5,sink);
-        check(legacy_draws == unsigned(alias) && palette_reads == 1 && last_tex0 == t.tex0);
+        check(legacy_draws==0 && palette_reads==0);
         check(!std::memcmp(&g_state,&expected,sizeof expected));
     }
 

@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[3]
 GPU = ROOT / 'upstream/runtime/runtime/src/gs/gpu'
 
 
-def test_same_submit_resident_aliases_and_fallback(tmp_path):
+def test_same_submit_resident_aliases_and_allocation_pressure(tmp_path):
     sdk_root = os.environ.get('AT1_LINUX_WGPU_ROOT')
     if not sdk_root:
         pytest.skip('set AT1_LINUX_WGPU_ROOT for the pinned native Vulkan readback')
@@ -20,14 +20,11 @@ def test_same_submit_resident_aliases_and_fallback(tmp_path):
     source = (GPU / 'gpu.cpp').read_text()
     # Compile these production definitions verbatim; the surrounding GS
     # scheduler/window and fake API are deliberately absent from this fixture.
-    sections = [source[source.index('struct Arena {'):source.index('// Private whole-image material:')],
-                source[source.index('struct TitleIoCounters {'):source.index('struct TitleBackdrop {')],
-                'At1HalBuffer g_data{};\n',
-                source[source.index('template<class Write>\nvoid upload_arena('):
-                       source.index('std::uint32_t g_clut_slot =')]]
+    sections = ['At1HalBuffer g_data{};\n',
+                source[source.index('struct Arena {'):source.index('std::uint32_t g_setup_serials =')]]
     (tmp_path / 'resident_texture_production.hpp').write_text('\n'.join(sections))
     binary = tmp_path / 'resident-alias'
-    subprocess.run([*shlex.split(os.environ.get('CXX', 'clang++')),
+    subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')),
                     '-std=c++20', '-O2', '-UNDEBUG', '-Wall', '-Wextra', '-Werror', '-pthread',
                     '-I'+str(tmp_path), '-I'+str(GPU), '-I'+str(ROOT / 'native'), '-I'+str(sdk / 'include'),
                     str(ROOT / 'tests/rendering/textures/resident_texture_alias_wgpu.cpp'), str(library),

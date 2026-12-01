@@ -16,7 +16,7 @@ GPU-резидентность не закрепляет CPU-копию DDS: п�
 
 ### Байты ключа замены
 
-Ключ вычисляется по TEX0/CLAMP и состоянию логической VRAM для конкретного draw.
+Ключ вычисляется по TEX0/CLAMP и immutable image/palette snapshots конкретного draw.
 [Поток ключа](../../../upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp)
 берёт сырые блоки по 256 байт для полного PSMT8/4 либо индексы полезных строк
 для региона и high-lane форматов. Узкий регион CT32 использует смещение
@@ -46,28 +46,23 @@ GPU-резидентность не закрепляет CPU-копию DDS: п�
 на каждом кадре. Проверки этого контракта находятся в
 [`tests/rendering/textures/test_texture_overrides.py`](../../../tests/rendering/textures/test_texture_overrides.py).
 
-## Достоверность копии VRAM
+## Владение исходным изображением
 
-CPU-копии `g_hd` и `g_battle_probe` подтверждают содержимое для замен и
-нативных материалов. Если одна IMAGE-передача или local copy несколько раз
-пишет в один физический адрес, порядок CPU-цикла не доказывает итог GPU.
-Оба владельца сбрасывают достоверность возможных диапазонов записи, даже
-когда native scene выключена. То же относится к local copy, которая не
-помещается в scratch. Неизвестное содержимое оставляет оригинальный путь;
-следующая однозначная загрузка снова может подтвердить записанные данные.
+`Consumer` получает неизменяемые image/palette leases из нативного registry.
+Ключ и decoded pixels вычисляются из этих значений. Теневой массив GS,
+достоверность физических страниц и IMAGE/local-copy обработчики удалены.
+Новая публикация создаёт revision; уже принятый draw сохраняет свои pixels,
+палитру и выбранную замену после освобождения исходного объекта.
 
-Сброс учитывает физические страницы, оборачивание координат и маску записи:
-`CT24` затрагивает младшие 24 бита, `T8H` — старший байт, `T4HL` и `T4HH` —
-соответствующую половину старшего байта, `CT32` — всё слово. Остальные
-битовые плоскости и независимые страницы сохраняют свою достоверность.
-Это правило не меняет команды GPU или порядок обычных копирований.
-
-[`tests/rendering/source_memory/test_gpu_upload_batch.py`](../../../tests/rendering/source_memory/test_gpu_upload_batch.py) проверяет
-обоих владельцев при включённой и выключенной native scene, трёх режимах
-submit thread, алиасинге строк и оборачивании координат, а также восстановление
-после корректной загрузки. Для проверки CLUT создаются два синтетических DDS;
-авторский пак и retail-данные не нужны. GPU-вызовы в этой проверке подставные;
-для видимого результата нужен PLAYER.
+[`test_native_hd.py`](../../../tests/test_native_hd.py) сверяет source-owned
+images и исторические палитры с закреплёнными именами существующих DDS.
+[`test_native_hd_snapshot.py`](../../../tests/rendering/textures/test_native_hd_snapshot.py)
+проверяет независимые snapshots и decoded pixels;
+[`test_resident_texture_alias.py`](../../../tests/rendering/textures/test_resident_texture_alias.py)
+исполняет actual GPU residency и проверяет arena readbacks, lifetime,
+совместное использование payload и отказы выделения памяти.
+Полный GS material writer → native GPU проверяет
+[`test_native_resource_runtime.py`](../../../tests/rendering/resources/test_native_resource_runtime.py).
 
 ## Проверить сторонний пак
 

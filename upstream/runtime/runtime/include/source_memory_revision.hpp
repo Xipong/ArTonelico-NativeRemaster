@@ -17,9 +17,9 @@ enum class Proof : unsigned {
     shop_list, shop_preview, shop_footer, battle_stats_font, battle_burst_font,
     adx_pair, adx_stereo_pair, adx_mono_block, adx_stereo_block, display_source, hip_textures, native_capture, ui_texture,
     ui_mirrored_texture, ui_stretched_texture, ui_tiled_texture, ui_burst_texture, texture_upload, display_texture,
-    ui_quad_texture, glyph_upload, glyph_text, glyph_record, count,
+    ui_quad_texture, glyph_upload, glyph_text, glyph_record, backdrop_source, movie_source, ui_record_texture, count,
 };
-static_assert(static_cast<unsigned>(Proof::count) <= 32);
+static_assert(static_cast<unsigned>(Proof::count) <= 64);
 struct BoundRange {
     Range span;
     Proof proof;
@@ -39,6 +39,7 @@ inline constexpr BoundRange code_ranges[] = {
     {{0x106320, 0x10694c}, Proof::display_source},
     {{0x10694c, 0x106a0c}, Proof::hse_dma},
     {{0x10d1ec, 0x10d3b4}, Proof::display_texture},
+    {{0x111844, 0x1119f0}, Proof::ui_record_texture},
     {{0x113e98, 0x11449c}, Proof::ui_quad_texture},
     {{0x11449c, 0x114720}, Proof::ui_mirrored_texture},
     {{0x1147e8, 0x114a28}, Proof::ui_texture},
@@ -56,7 +57,13 @@ inline constexpr BoundRange code_ranges[] = {
     {{0x12cd90, 0x12d158}, Proof::glyph_record},
     {{0x131708, 0x131a8c}, Proof::glyph_upload},
     {{0x131c2c, 0x131f14}, Proof::glyph_text},
+    {{0x133bf8, 0x133e94}, Proof::backdrop_source},
     {{0x134420, 0x134590}, Proof::native_capture},
+    {{0x134590, 0x1348d0}, Proof::backdrop_source},
+    {{0x14cc18, 0x14d5d8}, Proof::movie_source},
+    {{0x109f70, 0x10a064}, Proof::movie_source},
+    {{0x10d288, 0x10d3b4}, Proof::movie_source},
+    {{0x182cb8, 0x182e68}, Proof::movie_source},
     {{0x183cfc, 0x183d30}, Proof::display_source},
     {{0x18bb2c, 0x18bb80}, Proof::portrait},
     {{0x1af380, 0x1af3ec}, Proof::actor},
@@ -86,6 +93,7 @@ inline constexpr bool covers_code(Proof proof, unsigned address, unsigned bytes)
 // Exact immutable data bytes used by a native owner. Keep mutable font fields,
 // scales, audio histories and output buffers out of these subscriptions.
 inline constexpr BoundRange data_ranges[] = {
+    {{0x94b530, 0x94b540}, Proof::ui_record_texture},
     {{0x968090, 0x9680a0}, Proof::ui_quad_texture},
     {{0x40bee0, 0x40bef2}, Proof::battle_stats_font},
     {{0x40bee0, 0x40bef2}, Proof::battle_burst_font},
@@ -167,22 +175,22 @@ inline std::uint64_t revision(const void *ram, Proof proof) noexcept {
 inline void written(unsigned address, unsigned bytes) noexcept {
     if (!bytes) return;
     const std::uint64_t last = std::uint64_t(address) + bytes;
-    unsigned touched = 0;
+    std::uint64_t touched = 0;
     constexpr auto code_bound=envelope(code_ranges),data_bound=envelope(data_ranges);
     if (code_bound.overlaps(address, last)) {
         for (const auto &range : code_ranges)
             if (range.span.overlaps(address, last))
-                touched |= 1u << static_cast<unsigned>(range.proof);
+                touched |= 1ull << static_cast<unsigned>(range.proof);
     }
     if (data_bound.overlaps(address, last)) {
         for (const auto &range : data_ranges)
             if (range.span.overlaps(address, last))
-                touched |= 1u << static_cast<unsigned>(range.proof);
+                touched |= 1ull << static_cast<unsigned>(range.proof);
     }
     if (Range{descriptor_tables[0].base, descriptor_tables[std::size(descriptor_tables)-1].span().end}.overlaps(address, last)) {
         for (const auto &table : descriptor_tables)
             if (table.structure_written(address, last))
-                touched |= 1u << static_cast<unsigned>(table.proof);
+                touched |= 1ull << static_cast<unsigned>(table.proof);
     }
     while (touched) {
         advance(revisions[std::countr_zero(touched)]);

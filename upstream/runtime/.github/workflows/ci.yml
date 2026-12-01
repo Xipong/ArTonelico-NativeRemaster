@@ -54,12 +54,6 @@ jobs:
         with:
           node-version: 22   # scripts/test_vu_codegen.py runs WebAssembly SIMD cases
 
-      - name: Cache wgpu-native
-        uses: actions/cache@v4
-        with:
-          path: third_party/wgpu-native
-          key: wgpu-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch_wgpu.sh') }}
-
       - name: Cache compiler output
         uses: actions/cache@v4
         with:

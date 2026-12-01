@@ -1,7 +1,6 @@
 #pragma once
-// These fixtures run production DMA without deferred draw leases or a new-game capture scope.
+// These fixtures run production DMA without deferred draw leases.
 #include "at1_deferred_enter.hpp"
-#include "at1_new_game_transition.hpp"
 #include "at1_scene_fade.hpp"
 #include <cstdlib>
 

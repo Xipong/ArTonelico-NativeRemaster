@@ -35,8 +35,8 @@ void render_scene(const at1_scene_provenance::Message&);void transfer_scene(cons
 void render_reset();bool native_packet_render_ready(bool);bool native_ui_render_ready();
 }
 namespace gs {
-struct State {float q=0;std::uint64_t prim=0,prmode=0,prmodecont=0,fog=0,rgbaq=0,uv=0;int count=0; struct Context {std::uint64_t frame{},test{},alpha{},zbuf{};} ctx[2];}g_state;
-unsigned native_draws=0,image_qwords=0;bool reject_gpu=false,trace=false;
+struct State {float q=0;std::uint64_t prim=0,prmode=0,prmodecont=0,fog=0,rgbaq=0,uv=0;int count=0; struct Context {std::uint64_t frame{},test{},alpha{},zbuf{},native_color{};} ctx[2];}g_state;
+unsigned native_draws=0;bool reject_gpu=false,trace=false;
 std::vector<std::pair<unsigned,std::uint64_t>> writes;
 std::vector<std::pair<unsigned,at1::hud_packets::TextureSource>> source_materials;
 std::vector<std::size_t> native_positions;
@@ -91,8 +91,6 @@ bool render() {
  return true;
 }
 }
-std::vector<std::uint8_t> image_bytes;
-void write_image(const std::uint8_t *data,unsigned n){image_qwords+=n;image_bytes.insert(image_bytes.end(),data,data+n*16);}
 void signal(unsigned,std::uint64_t){}void note_transfer(unsigned,std::uint64_t){}
 namespace queue {
 /* ACTUAL_QUEUE_TYPES */
@@ -134,8 +132,6 @@ void post(Type type,unsigned a,unsigned b,const void*data,unsigned bytes){
  Outbox outbox(){return {};}
  }
 bool native_sprite_ready(){return !trace;}
-struct CaptureFlag {unsigned id{};bool image{};};
-CaptureFlag g_title_capture,g_new_game_scratch,g_new_game_band,g_new_game_capture,g_fmv_capture;
 namespace gpu {bool draw_native_ui(State&,const at1::native_ui::Canvas&c,const char ** = nullptr){if(reject_gpu||!at1::native_ui::valid(c))return false;if(at1::hud_packets::active)caption_hud.push_back(*at1::hud_packets::active);native_positions.push_back(writes.size());++native_draws;return true;}}
 void retire_native_texture(const at1::native_ui::Canvas&c){
  // Production retires with XYZ3 (draw=false), then accounts these as the two
@@ -189,9 +185,7 @@ auto held_state(){
 void fresh(unsigned mode){
  ++cases;at1::native_packets::reset();ps2::scratch_revision::invalidate();
  ps2::gs::source_materials.clear();
- ps2::gs::writes.clear();ps2::gs::native_positions.clear();ps2::gs::hud_writes.clear();ps2::gs::caption_hud.clear();ps2::gs::g_state={};ps2::gs::native_draws=0;ps2::gs::image_qwords=0;ps2::gs::image_bytes.clear();ps2::gs::reject_gpu=false;ps2::gs::trace=false;
- ps2::gs::g_title_capture={};ps2::gs::g_new_game_scratch={};ps2::gs::g_new_game_band={};
- ps2::gs::g_new_game_capture={};ps2::gs::g_fmv_capture={};
+ ps2::gs::writes.clear();ps2::gs::native_positions.clear();ps2::gs::hud_writes.clear();ps2::gs::caption_hud.clear();ps2::gs::g_state={};ps2::gs::native_draws=0;ps2::gs::reject_gpu=false;ps2::gs::trace=false;
  ps2::gs::queue::on=mode!=0;ps2::gs::queue::ingress_on=mode==2;ps2::gs::queue::who=ps2::gs::queue::Role::Emulation;
  ps2::gs::queue::ingress_messages.clear();ps2::gs::queue::render_messages.clear();
  for(auto&p:ps2::gif::g_paths)p={};
@@ -212,13 +206,6 @@ void drain(bool ingress){
   const struct {unsigned arg0,arg1,bytes;} h{item.arg0,item.arg1,unsigned(item.bytes.size())};
   const auto *payload=item.bytes.data();
   if(ingress){/* ACTUAL_INGRESS_READER */}else{/* ACTUAL_GS_READER */}
- }
- else if(item.type==ps2::gs::queue::kScratchUpload){
-  namespace gif=ps2::gif;
-  const auto *data=item.bytes.data();
-  check(item.arg1==ps2::gs::queue::movie_upload);
-  if(ingress)gif::hold_upload({unsigned(item.bytes.size()/16),ps2::gs::queue::movie_upload},data);
-  else {check(item.bytes.front()==55);ps2::gs::writes.emplace_back(127,55);}
  }
  else if(item.type==ps2::gs::queue::kGifScene){check(item.bytes.size()==sizeof(ps2::at1_scene_provenance::Message));ps2::at1_scene_provenance::Message m;std::memcpy(&m,item.bytes.data(),sizeof m);
  if(ingress)ps2::gif::transfer_scene(m);else ps2::gif::render_scene(m);}
@@ -273,7 +260,6 @@ static void ordered_frame_fade() {
   if(aba) scratch_revision::written(f::bytes,1);
   dma_fixture::deliver(2,0x80000000u,2*f::qwords);
   check(q::ingress_messages.size()==1 && q::render_messages.empty());
-  check(gif::stream_bytes(3,2*f::qwords,q::ingress_messages.front().bytes.size())==2*f::bytes);
   drain(true);
   check(q::render_messages.empty() && gif::g_held.data.size()==2*f::bytes);
   gif::set_path3_masked(false); // first, identical but unowned packet
@@ -383,7 +369,7 @@ void compact_hse_pair() {
  }
 }
 
-void mixed_enter_image() {
+void mixed_enter_operations() {
  using namespace ps2;
  namespace q=ps2::gs::queue;
  namespace enter=at1::deferred_enter;
@@ -420,25 +406,19 @@ void mixed_enter_image() {
  const auto one=[&] {mask(false);mask(true);drain(false);q::who=q::Role::Emulation;};
  mask(true);
  check(submit({},*a,{}));
- // The remaining generic IMAGE path shares ordering with native draws and
- // movies; source-owned TIM2 publications no longer pass through this queue.
- const auto qw=[](std::uint64_t lo,std::uint64_t hi) {Reg128 v{};v.d[0]=lo;v.d[1]=hi;return v;};
- const std::array image{qw(0x1000000000000004ull,0xe),qw(0x0201001000000000ull,0x50),
-     qw(0,0x51),qw(8ull|(2ull<<32),0x52),qw(0,0x53),qw((2ull<<58)|0x8002u,0),qw(0,0),qw(0,0)};
- gif::transfer(3,reinterpret_cast<const std::uint8_t *>(image.data()),image.size());
+ // Native typed draws and ordinary register packets share one ordered
+ // held PATH3 sequence; image values use the source resource stream.
+ const std::array<std::uint64_t,4> middle{0x1400000000008001ull,1,55,0};
+ gif::transfer(3,reinterpret_cast<const std::uint8_t *>(middle.data()),2);
  check(submit({},*b,{}));
- std::array<std::uint8_t,48> movie{};
- movie.front()=55;
- q::post(q::kScratchUpload,3,q::movie_upload,movie.data(),movie.size());
  const std::array<std::uint64_t,4> raw{0x1400000000008001ull,1,71,0};
  gif::transfer(3,reinterpret_cast<const std::uint8_t *>(raw.data()),2);
  drain(true);q::who=q::Role::Emulation;
  const auto &held=gif::g_held;
- check(gs::writes.empty() && gs::image_qwords==0);
- one();check(gs::writes==stock && gs::image_qwords==0);
- one();check(gs::writes.size()==stock.size()+4 && gs::image_qwords==2);
- one();check(gs::writes.size()==2*stock.size()+4 && gs::image_qwords==2);
- one();check(gs::writes.back()==std::pair<unsigned,std::uint64_t>{127,55} && gs::image_qwords==2);
+ check(gs::writes.empty());
+ one();check(gs::writes==stock);
+ one();check(gs::writes.size()==stock.size()+1 && gs::writes.back()==std::pair<unsigned,std::uint64_t>{1,55});
+ one();check(gs::writes.size()==2*stock.size()+1);
  one();check(gs::writes.back()==std::pair<unsigned,std::uint64_t>{1,71} && held.empty());
 
  // A partial predecessor cannot publish Enter. A real one-byte read copies
@@ -608,14 +588,54 @@ void source_texture_with_typed_packets() {
  }
 }
 
+void mandatory_native_failure() {
+ using namespace ps2;
+ const std::array<std::uint64_t,4> prior{0x1400000000008001ull,1,71,0};
+ const auto xy=[](unsigned x,unsigned y) {
+  return std::uint64_t(1728*16+x*16)|(std::uint64_t(1824*16+y*16)<<16)|(37ull<<32);
+ };
+ const std::array<std::uint64_t,6> prompt{1ull|(1ull<<15)|(1ull<<58)|(4ull<<60),0x5510,
+  0x146,0x40ffffff,xy(0,0),xy(1,1)};
+ for(unsigned mode:{0u,1u,2u})for(unsigned refusal:{0u,1u,2u})for(bool sprite:{false,true}) {
+  fresh(mode);
+  const auto caption=packet();
+  auto owned=canvas(caption);
+  auto body=std::span<const std::uint8_t>(caption);
+  if(sprite) {
+   body={reinterpret_cast<const std::uint8_t *>(prompt.data()),sizeof prompt};
+   owned=at1::native_ui::Canvas{0,0,1,1,std::vector<std::uint32_t>(1,0x40ffffff)};
+   owned.sprite_state=true;owned.sprite_tail={0,0,16,16,37,1,64};
+  }
+  const auto extent=unsigned(2*sizeof prior+body.size());
+  scratch_revision::written(0,extent);
+  std::memcpy(g_spr,prior.data(),sizeof prior);
+  std::memcpy(g_spr+sizeof prior,body.data(),body.size());
+  std::memcpy(g_spr+sizeof prior+body.size(),prior.data(),sizeof prior);
+  check(at1::native_packets::stage(sizeof prior,body,std::move(owned)));
+  if(refusal==0)gs::reject_gpu=true;
+  if(refusal==1)gs::trace=true;
+  if(refusal==2)gif::g_paths[1].active=true;
+  bool rejected=false;
+  try {dma_fixture::deliver(2,0x80000000,extent/16);flush();}
+  catch(const std::runtime_error &error) {
+   const auto reason=std::string_view(error.what());
+   rejected=reason.starts_with(sprite?"Native prompt request":"Native caption request");
+  }
+  check(rejected && !gs::native_draws);
+  check(gs::writes==std::vector<std::pair<unsigned,std::uint64_t>>{{1,71}});
+ }
+ std::cout<<"Native packet refusal is terminal: no claimed draw or following packet replayed.\n";
+}
+
 int main(){try{
  source_texture_banks();
  mixed_deferred_ranges();
- mixed_enter_image();
+ mixed_enter_operations();
  ordered_frame_fade();
  gif_state_continuation();
  at1::native_ui::packet_consumer::consume.store(ps2::gs::consume_native_packet);
  at1::native_ui::packet_consumer::invalidate_claims.store(at1::native_packets::reset);
+ mandatory_native_failure();
  source_texture_with_typed_packets();
  compact_hse_pair();
  for(unsigned mode=0;mode<3;++mode)for(unsigned offset:{0u,8192u})for(unsigned seed=0;seed<16;++seed){
@@ -652,12 +672,11 @@ int main(){try{
  }
  // One selected identical packet INSIDE a batch. Earlier/later identical
  // tags cannot steal its token; the original queue message remains indivisible.
- for(unsigned mode=0;mode<3;++mode)for(unsigned bank:{0u,8192u})for(unsigned qwc:{15u,512u})for(unsigned why=0;why<5;++why){
+ for(unsigned mode=0;mode<3;++mode)for(unsigned bank:{0u,8192u})for(unsigned qwc:{15u,512u})for(unsigned why:{0u,1u,3u,4u}){
   fresh(mode);auto p=packet(42);std::array<std::uint8_t,8192> bytes{};
   for(unsigned i=0;i<3;++i)std::copy(p.begin(),p.end(),bytes.begin()+i*80);
   std::memcpy(ps2::g_spr+bank,bytes.data(),qwc*16);stage(bank+80,p);
   if(why==1)ps2::scratch_revision::written(bank+81,1); // ABA
-  if(why==2)ps2::gs::reject_gpu=true;
   if(why==3)ps2::gif::g_held.masked=true;
   if(why==4)at1::native_packets::discard_pending();
   ps2::dma_fixture::deliver(2,0x80000000|bank,qwc);
@@ -674,10 +693,10 @@ int main(){try{
   drain(true);if(why==3){ps2::gif::g_held.masked=false;ps2::gif::release(false);}flush();
   check(ps2::gs::writes==actual);check(scan_state(ps2::gif::g_paths[3])==final_path);check(scan_state(ps2::gif::g_scan[3])==final_scan);
  }
- // A DMA suffix may end inside PACKED, REGLIST or IMAGE. Compare every
+ // A DMA suffix may end inside PACKED or REGLIST. Compare every
  // Held field before/after queue pumps, then mask PATH3 during continuation:
  // finish the in-flight tag, hold the following caption, and release later.
- for(unsigned mode=0;mode<3;++mode)for(unsigned flg=0;flg<3;++flg){
+ for(unsigned mode=0;mode<3;++mode)for(unsigned flg=0;flg<2;++flg){
   const auto p=packet(75);std::array<std::uint8_t,112> bytes{};
   std::copy(p.begin(),p.end(),bytes.begin());
   ps2::store<std::uint64_t>(bytes.data()+80,3ull|0x8000ull|(std::uint64_t(flg)<<58)|(1ull<<60));
@@ -700,7 +719,7 @@ int main(){try{
    ps2::gs::queue::who=mode==2?ps2::gs::queue::Role::Ingress:ps2::gs::queue::Role::Emulation;
    ps2::gif::g_held.masked=false;ps2::gif::release(false);flush();history.push_back(held_state());
    check(ps2::gs::native_draws==(native?1u:0u));
-   return std::tuple(history,ps2::gs::writes,ps2::gs::image_qwords,scan_state(ps2::gif::g_paths[3]),scan_state(ps2::gif::g_scan[3]));
+   return std::tuple(history,ps2::gs::writes,scan_state(ps2::gif::g_paths[3]),scan_state(ps2::gif::g_scan[3]));
   };
   const auto original=run(false);check(run(true)==original);
  }
@@ -732,7 +751,7 @@ int main(){try{
  }
  // Multi-claim batch: every caption may retire, in original order. Reverse
  // staging cannot reorder GIF execution, and one stale claim cannot kill peers.
- for(unsigned mode=0;mode<3;++mode)for(unsigned count:{3u,26u,64u})for(unsigned why=0;why<3;++why){
+ for(unsigned mode=0;mode<3;++mode)for(unsigned count:{3u,26u,64u})for(unsigned why:{0u,1u}){
   fresh(mode);auto p=packet(101);std::array<std::uint8_t,8192> bytes{};
   const unsigned qwc=(count+2)*5;
   for(unsigned i=0;i<count+2;++i)std::copy(p.begin(),p.end(),bytes.begin()+i*80);
@@ -740,13 +759,12 @@ int main(){try{
   for(unsigned i=count;i>0;--i)stage(i*80,p);
   const unsigned stale=count/2+1;
   if(why==1)ps2::scratch_revision::written(stale*80,1);
-  if(why==2)ps2::gs::reject_gpu=true;
   ps2::dma_fixture::deliver(2,0x80000000,qwc);
   if(mode==2)check(ps2::gs::queue::ingress_messages.size()==1);
   std::memset(ps2::g_spr,0,qwc*16);flush();
-  check(ps2::gs::native_draws==(why==2?0:count-(why==1)));
+  check(ps2::gs::native_draws==count-(why==1));
   std::vector<std::size_t> positions;
-  if(why!=2)for(unsigned i=1;i<=count;++i)if(why!=1||i!=stale)positions.push_back(i*8);
+  for(unsigned i=1;i<=count;++i)if(why!=1||i!=stale)positions.push_back(i*8);
   check(ps2::gs::native_positions==positions);
   const auto actual=ps2::gs::writes;fresh(mode);ps2::gif::transfer(3,bytes.data(),qwc);flush();check(ps2::gs::writes==actual);
  }
@@ -755,25 +773,18 @@ int main(){try{
   ps2::dma_fixture::deliver(2,0x80000000,5);drain(true);check(ps2::gif::g_held.data==std::vector<std::uint8_t>(p.begin(),p.end()));
   check(ps2::gs::native_draws==0);check(ps2::gs::writes.empty());ps2::gif::g_held.masked=false;ps2::gif::release(false);flush();check(ps2::gs::writes==expected(p));check(ps2::gs::native_draws==0);
  }
- // Actual callback refusal and active predecessor paths never lose the packet.
- for(unsigned mode=0;mode<3;++mode)for(unsigned why=0;why<4;++why){fresh(mode);auto p=packet();stage(0,p);
-  if(why==0)ps2::gs::reject_gpu=true;
- if(why==1)ps2::gs::trace=true;
- if(why==2)ps2::gif::g_paths[1].active=true;
-  ps2::dma_fixture::deliver(2,0x80000000,5);
- if(why==3){if(mode==0)continue;at1::native_packets::reset();}flush();
-  check(ps2::gs::native_draws==0);check(ps2::gs::writes==expected(p));
- }
  // Held-flowing stream must downgrade before entering the ordinary owner.
  for(unsigned mode=0;mode<3;++mode){fresh(mode);auto p=packet(12);stage(0,p);ps2::gif::g_held.flowing=true;
   ps2::dma_fixture::deliver(2,0x80000000,5);flush();check(ps2::gs::native_draws==0);check(ps2::gs::writes==expected(p));check(!ps2::gif::g_held.flowing);
  }
- // An incomplete PATH3 predecessor consumes these bytes as original IMAGE
- // data, never as a new native tag; its metadata must still be dropped once.
+ // Unowned IMAGE commands cannot execute a retired transfer path, even
+ // when the bytes also resemble a valid native draw. Failure precedes raster.
  for(unsigned mode=0;mode<3;++mode){fresh(mode);auto p=packet();stage(0,p);
   auto &path=ps2::gif::g_paths[3];path.active=true;path.flg=2;path.nloop=5;
-  ps2::dma_fixture::deliver(2,0x80000000,5);flush();check(ps2::gs::native_draws==0);check(ps2::gs::image_qwords==5);check(ps2::gs::writes.empty());
-  ps2::dma_fixture::deliver(2,0x80000000,5);flush();check(ps2::gs::native_draws==0);check(ps2::gs::writes==expected(p));
+  bool rejected=false;
+  try {ps2::dma_fixture::deliver(2,0x80000000,5);flush();}
+  catch(const std::logic_error &){rejected=true;}
+  check(rejected && ps2::gs::native_draws==0 && ps2::gs::writes.empty());
  }
  // Actual DMA unsupported batch is terminal even if byte-identical data is
  // subsequently sent as one supported packet without another producer stage.
@@ -786,7 +797,7 @@ int main(){try{
  // Different prompt lengths, every queue mode and both original banks.
  // Queue one earlier draw, then caption -> prompt -> caption in one DMA.
  for(unsigned mode=0;mode<3;++mode)for(unsigned bank:{0u,8192u})for(unsigned spans:{1u,2u,36u,255u})
- for(unsigned refusal=0;refusal<5;++refusal){
+ for(unsigned refusal:{0u,1u}){
   fresh(mode);
   const auto p=packet(41), next=packet(42);
   const auto xy=[](unsigned x,unsigned y){return std::uint64_t(1728*16+x*16)|
@@ -810,10 +821,6 @@ int main(){try{
   ps2::scratch_revision::written(bank+start,size);
   check(at1::native_packets::stage(bank+start,prompt,c));
   if(refusal==1)ps2::scratch_revision::written(bank+start+size-1,1); // identical rewrite, last lane
-  if(refusal==2)ps2::gs::reject_gpu=true;
-  if(refusal==3)ps2::gs::trace=true;
-  // An already open other path forbids native admission even at a valid tag.
-  if(refusal==4)ps2::gif::g_paths[1].active=true;
   ps2::gif::transfer(3,p.data(),5);
   ps2::dma_fixture::deliver(2,0x80000000u|bank,(size+(fitting?160:0))/16);
   flush();
@@ -871,8 +878,8 @@ int main(){try{
    ps2::scratch_revision::written(test.bank,unsigned(bytes.size()));
    std::memcpy(ps2::g_spr+test.bank,bytes.data(),bytes.size());
    if(test.kind==HseCase::predecessor){
-    const std::array<std::uint64_t,2> image{11ull|0x8000ull|(2ull<<58),0};
-    ps2::gif::transfer(3,reinterpret_cast<const std::uint8_t*>(image.data()),1);flush();
+    const std::array<std::uint64_t,2> prefix{11ull|0x8000ull|(1ull<<60),15};
+    ps2::gif::transfer(3,reinterpret_cast<const std::uint8_t*>(prefix.data()),1);flush();
     check(ps2::gif::g_held.mid_packet&&ps2::gif::g_paths[3].active);
    }
    capture::BattleHsePacket witness{};
@@ -898,7 +905,6 @@ int main(){try{
     check(queue.size()==1);
     check(queue.front().type==ps2::gs::queue::kGif&&queue.front().arg0==3&&queue.front().arg1==22);
     const auto &msg=queue.front();
-    check(ps2::gif::stream_bytes(3,22,msg.bytes.size())==bytes.size());
     check(std::equal(bytes.begin(),bytes.end(),msg.bytes.begin()));
    }
    // The EE may reuse the whole bank before either consumer runs. The actual
@@ -913,14 +919,14 @@ int main(){try{
    }
    const unsigned regs[]={6,1,3,5,3,5,3,5,3,5};
    std::vector<std::pair<unsigned,std::uint64_t>> expected_writes;
+   if(test.kind==HseCase::predecessor)expected_writes.assign(11,{15,0});
    for(unsigned part=0;part<(test.kind==HseCase::predecessor?1u:2u);++part){
     expected_writes.emplace_back(0,0x154);
     for(unsigned i=0;i<10;++i)expected_writes.emplace_back(regs[i],0x1001ull+i);
    }
    check(ps2::gs::writes==expected_writes);
-   check(ps2::gs::image_qwords==(test.kind==HseCase::predecessor?11u:0u));
    check(ps2::gs::native_draws==0&&!ps2::gif::g_paths[3].active);
-   // Even a byte-identical DMA match can be swallowed by an IMAGE predecessor.
+   // Even a byte-identical DMA match can be swallowed by a PACKED predecessor.
    // The report must keep the DMA/GIF/GPU boundaries separate in that case.
    auto *report=std::tmpfile();check(report!=nullptr);
    capture::battle_hse.report(report);check(!std::ferror(report));std::rewind(report);
@@ -936,7 +942,7 @@ int main(){try{
     check(text.find(identity)!=std::string::npos);
    }
    capture::configure(false);ps2::dma_fixture::g_ch[2].chcr=1;
-   return std::tuple(ps2::gs::writes,ps2::gs::image_qwords,scan_before,held_before,
+   return std::tuple(ps2::gs::writes,scan_before,held_before,
        scan_state(ps2::gif::g_scan[3]),scan_state(ps2::gif::g_paths[3]),held_state());
   };
   const auto original=run(false);check(run(true)==original);

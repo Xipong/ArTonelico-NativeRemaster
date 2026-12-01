@@ -141,7 +141,7 @@ void sparse_bank_boundaries() {
         expect(!native::has_staged(0),"seal did not consume its bank");
     }
 }
-void terminal_fallback() {
+void discarded_witness() {
     const auto p=bar();
     for(unsigned mode=0;mode<3;++mode)for(unsigned reason=0;reason<5;++reason) {
         fresh_hud(mode);copy_source(0,p);stage_pair(0,p,32,40);
@@ -149,14 +149,14 @@ void terminal_fallback() {
         if(reason==1)ps2::gif::g_held.flowing=true;
         if(reason==2)ps2::gif::g_paths[1].active=true;
         if(reason==3)ps2::gif::g_paths[2].active=true;
-        if(reason==4){auto &path=ps2::gif::g_paths[3];path.active=true;path.flg=2;path.nloop=3;}
+        if(reason==4){auto &path=ps2::gif::g_paths[3];path.active=true;path.flg=0;path.nloop=3;path.nreg=1;path.regs=15;}
         ps2::dma_fixture::deliver(2,0x80000000u,3);drain(true);
         if(reason==0) {
-            expect(ps2::gif::g_held.data==p,"masked fallback lost exact original bytes");
+            expect(ps2::gif::g_held.data==p,"masked packet lost its original bytes");
             ps2::gif::g_held.masked=false;ps2::gif::release(false);
         }
         flush();assert_no_scope();
-        expect(reason==4?ps2::gs::image_qwords==3:ps2::gs::writes.size()==4,"fallback changed original path consumption");
+        expect(ps2::gs::writes.size()==(reason==4?3u:4u),"discarded witness changed ordinary path consumption");
         // A second ordinary DMA cannot recover the discarded producer metadata.
         for(auto &path:ps2::gif::g_paths)path={};
         ps2::dma_fixture::deliver(2,0x80000000u,3);flush();assert_no_scope();
@@ -225,12 +225,25 @@ void caption_coexistence() {
         Message m;expect(native::seal(0,p,m) && m.claim_count==1 && m.hud.count==2,"envelope dropped one metadata family");
         if(variant==1)ps2::gs::reject_gpu=true;
         if(variant==2)m.hud.vertices[0].actual^=1;
-        ps2::gif::transfer_native(m);flush();
-        expect(ps2::gs::writes==expected(p),"HUD changed caption replacement/fallback retirement");
-        expect(ps2::gs::native_draws==(variant==1?0u:1u),"HUD changed legacy caption admission");
+        bool refused=false;
+        try {ps2::gif::transfer_native(m);flush();}
+        catch(const std::runtime_error &error) {
+            expect(std::string_view(error.what()).starts_with("Native caption request:"),"unexpected caption refusal");
+            refused=true;
+        }
+        expect(refused==(variant==1),"accepted caption did not require its native owner");
+        if(refused) {
+            expect(ps2::gs::writes.empty() && ps2::gs::native_draws==0 &&
+                   ordinary_pairs().empty() && ps2::gs::caption_hud.empty(),
+                   "refused native caption replayed source geometry");
+            expect(hud::active==nullptr,"caption scope escaped its exception");
+            continue;
+        }
+        expect(ps2::gs::writes==expected(p),"HUD changed caption retirement");
+        expect(ps2::gs::native_draws==1,"HUD changed native caption admission");
         const bool window_owned=family!=hud::Family::party;
         expect(ps2::gs::caption_hud.size()==(window_owned && variant==0?1u:0u),"caption used the wrong HUD target");
-        expect(ordinary_pairs().size()==(window_owned && variant==1?1u:0u),"caption fallback used the wrong HUD target");
+        expect(ordinary_pairs().empty(),"native caption replayed an ordinary HUD pair");
         expect(hud::active==nullptr,"caption scope escaped its callback");
     }
 }
@@ -309,7 +322,7 @@ int main(){try{
     at1::native_ui::packet_consumer::consume.store(ps2::gs::consume_native_packet);
     at1::native_ui::packet_consumer::invalidate_claims.store(at1::native_packets::reset);
     hud_test::immutable_and_short_packets();hud_test::coherence_and_lane_revisions();hud_test::sparse_bank_boundaries();
-    hud_test::terminal_fallback();hud_test::reset_replay_and_rejected_envelopes();
+    hud_test::discarded_witness();hud_test::reset_replay_and_rejected_envelopes();
     hud_test::caption_coexistence();hud_test::packed_primitive_barrier();hud_test::portrait_rollover();
     std::cout<<"NATIVE_HUD_TRANSPORT PASS "<<hud_test::assertions<<" checks / "<<hud_test::scenarios
              <<" scenarios; actual DMA/GIF/GsSink; immutable EE-ingress-render; GS PRIM/count/XYZ2 boundary; no GPU/game claim\n";

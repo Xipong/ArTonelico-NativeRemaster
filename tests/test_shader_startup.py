@@ -10,9 +10,9 @@ from pathlib import Path
 import shlex
 import subprocess
 import unittest
+import tempfile
 
 PROJECT = Path(__file__).resolve().parents[1]
-WORK = Path('/home/xipong/agent-work-main')
 RUNTIME = Path(os.environ.get('AT1_RUNTIME_ROOT', PROJECT / 'upstream/runtime'))
 WGPU = Path(os.environ.get('AT1_WGPU_ROOT', PROJECT / 'native/hal'))
 
@@ -51,6 +51,9 @@ def integration_source() -> str:
 #include "at1_window_ui.hpp"
 #include "at1_hud_packets.hpp"
 #include "at1_battle_numbers.hpp"
+#include "at1_tim2_transfer.hpp"
+#include "at1_backdrop_source.hpp"
+#include "at1_native_capture_source.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -92,7 +95,11 @@ bool rasterize_pc_glyph(char32_t ch, ::at1::native_ui::Glyph &out) {
 }
 }
 namespace ps2::gs {
-void build_tables() { ++fake::tables; }
+bool submit_source_image(Cpu &,unsigned,const at1_tim2_transfer::Upload &) { throw std::runtime_error("unexpected startup image publication"); }
+void retire_source_images(Cpu &,std::uint64_t) { throw std::runtime_error("unexpected startup image retirement"); }
+bool submit_surface_image(Cpu &,const at1_backdrop_source::SurfaceImage &) { throw std::runtime_error("unexpected startup surface publication"); }
+bool submit_native_display(const ::at1::display_resources::Turn &) { throw std::runtime_error("unexpected startup display publication"); }
+bool capture_native_color(Cpu &,const ::at1::display_resources::CaptureTile &,std::span<std::uint8_t,::at1::backdrop::tile_bytes>) { throw std::runtime_error("unexpected startup surface capture"); }
 bool consume_native_packet(std::uint64_t frame, std::span<const std::uint8_t> packet) {
     fake::action("packet");fake::check(frame==97 && packet.size()==3 && packet[2]==73,"native packet input changed");return true;
 }
@@ -216,6 +223,11 @@ int main(int argc, char **argv) {
         check(bool(world::world_submit.load())==native_ink && bool(world::world_material.load())==native_ink &&
               bool(world::world_retire.load())==native_ink && bool(world::world_uv_prepare.load())==native_ink &&
               bool(world::world_uv_resolve.load())==native_ink && bool(world::world_mesh_prepare.load())==native_ink &&
+              bool(ps2::at1_tim2_transfer::submit.load())==native_ink &&
+              bool(ps2::at1_tim2_transfer::retire.load())==native_ink &&
+              bool(ps2::at1_backdrop_source::surface_submit.load())==native_ink &&
+              bool(::at1::display_resources::consumer.load())==native_ink &&
+              bool(ps2::at1_native_capture_source::capture.load())==native_ink &&
               ::at1::native_ui::available()==native_ink && ::at1::window_ui::available()==native_ink &&
               bool(::at1::battle_numbers::submitter.load())==native_ink &&
               bool(::at1::native_ui::packet_consumer::consume.load())==native_ink,
@@ -263,9 +275,9 @@ int main(int argc, char **argv) {
 class ShaderStartupCPU(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        out = os.environ.get('AGENT_OUT_DIR')
-        if not out:
-            raise RuntimeError('Run through scripts/agent-storage: AGENT_OUT_DIR required')
+        cls.temporary = tempfile.TemporaryDirectory(prefix='shader-startup-')
+        cls.addClassCleanup(cls.temporary.cleanup)
+        out = os.environ.get('AGENT_OUT_DIR', cls.temporary.name)
         Path(out).mkdir(parents=True,exist_ok=True)
         cls.binary = Path(out) / 'shader-startup-cpu'
         flags = ['-std=c++20', '-O1', '-g', '-ffp-contract=off', '-DPS2_GPU',
@@ -277,11 +289,6 @@ class ShaderStartupCPU(unittest.TestCase):
         from cpp_source import scope
         gpu = RUNTIME / 'runtime/src/gs/gpu/gpu.cpp'
         production = gpu.read_text()
-        # The registered scratch upload callback likewise retains IMAGE and
-        # submit code. Stub only its gameplay body; keep registration and the
-        # RGB24 compute/render pipeline startup under test.
-        scratch = scope(production, 'upload_authored_rgb24_scratch = [](')
-        scratch_stub = 'upload_authored_rgb24_scratch = [](std::uint32_t, std::span<const std::uint8_t>) -> bool { std::abort(); }'
         # Model only discovery of a side-by-side Windows compiler DLL. Backend
         # selection, descriptor configuration, and scheduling still use gpu.cpp.
         dxc = scope(production, 'static std::string find_dxc()')
@@ -291,10 +298,10 @@ class ShaderStartupCPU(unittest.TestCase):
         resolver = scope((gpu.parent / 'at1_hd_textures.cpp').read_text(),
                          'const OverrideSource *OverrideResolver::resolve(')
         (Path(out) / 'shader_startup_gpu.inc').write_text(
-            production.replace(scratch, scratch_stub, 1).replace(dxc,
+            production.replace(dxc,
                 'static std::string find_dxc() { return std::getenv("AT1_FAKE_DXC") ? "fake-dxcompiler.dll" : ""; }', 1)
             + '\nnamespace at1::hd {\n' + resolver + '\n}\n')
-        cmd = [*shlex.split(os.environ.get('CXX', 'clang++')), *flags,
+        cmd = [*shlex.split(os.environ.get('CXX', 'g++')), *flags,
                '-I' + str(RUNTIME / 'runtime/src'), '-I' + str(RUNTIME / 'runtime/include'),
                '-I' + str(PROJECT / 'native'), '-I' + str(RUNTIME / 'engine/include'),
                '-I' + str(Path(out)), '-I' + str(gpu.parent),
@@ -325,8 +332,8 @@ class ShaderStartupCPU(unittest.TestCase):
 
     def test_synchronous_production_init_returns_to_launcher_and_joins_failed_shader_work(self):
         for failure in ('render', 'unavailable', 'capacity', 'drawable', 'buffer', 'hd', 'module',
-                        'source-null', 'success', 'dxc-default',
-                        'authored-material', 'pair-pipeline', 'blocked-scene-boundary', 'allowed-scene-boundary'):
+                        'canvas-null', 'success', 'dxc-default',
+                        'authored-material', 'blocked-scene-boundary', 'allowed-scene-boundary'):
             with self.subTest(failure=failure):
                 proc = self.run_case('init-' + failure)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -334,23 +341,13 @@ class ShaderStartupCPU(unittest.TestCase):
                 if failure == 'blocked-scene-boundary':
                     self.assertIn('initial drawable 4096x2304 at 200% exceeds native scene GPU limits', proc.stderr)
 
-    def test_native_density_and_gs_compatibility_grid_are_independent(self):
+    def test_native_density_controls_draw_extent(self):
         for mode in ('100', '125', '125-classic', 'headless-default', 'headless-4', 'headless-invalid'):
             with self.subTest(mode=mode):
                 proc = self.run_case('density-' + mode)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                if not mode.startswith('headless-'):
-                    self.assertIn('[video] GS compatibility grid 1x (canonical)', proc.stderr)
+                if mode != 'headless-invalid':
                     self.assertIn('[video] native PC scene: render ', proc.stderr)
-                    self.assertIn('source-memory scanout import: 640x448 distinct samples -> 1918x1439 fitted output', proc.stderr)
-                    self.assertIn('source-memory scanout import: 640x224 distinct samples/field -> 1918x1439 fitted output', proc.stderr)
-                else:
-                    if mode != 'headless-invalid':
-                        self.assertIn('[video] native PC scene: render 125%, fitted 640x360, raster target 800x450', proc.stderr)
-                    if mode == 'headless-4':
-                        self.assertIn('GS compatibility grid 4x (headless PS2_SCALE)', proc.stderr)
-                    if mode == 'headless-invalid':
-                        self.assertIn('headless PS2_SCALE must be an integer in 1..6', proc.stderr)
 
     def test_production_selection_cleanup_and_features(self):
         proc = self.run_case()
@@ -398,11 +395,19 @@ class ShaderStartupCPU(unittest.TestCase):
     def test_explicit_backend_does_not_silently_accept_software_adapter(self):
         self.assert_refusal('software-only', 'requested PS2_GPU_BACKEND=Vulkan is unavailable')
 
-    def test_missing_required_source_conversion_refuses_renderer(self):
-        proc = self.run_case('init-source-null')
+    def test_missing_required_native_canvas_refuses_renderer(self):
+        proc = self.run_case('init-canvas-null')
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn('production initialization returned to launcher: PASS', proc.stdout)
-        self.assertRegex(proc.stderr, r'required source conversion \w+ failed')
+
+    def test_terminal_device_loss_from_driver_thread_stops_native_work(self):
+        for mode in ('device-loss', 'device-loss-configure'):
+            with self.subTest(mode=mode):
+                result = self.run_case(mode)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn('device lost reason=', result.stderr)
+                self.assertIn('terminal device loss: refusing further native GPU work', result.stderr)
+                self.assertNotIn('terminal device loss returned to caller', result.stderr)
 
     def test_uncaptured_validation_error_is_fatal(self):
         proc = self.assert_refusal('uncaptured-error', 'injected validation error')

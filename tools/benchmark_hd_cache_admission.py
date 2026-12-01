@@ -13,10 +13,14 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = 'upstream/runtime/runtime/src/gs/gpu/'
-FILES = ('at1_hd_textures.cpp', 'at1_hd_textures.hpp', 'at1_hd_xxhash.h',
-         'replacement_stream.hpp', 'pcsx2_replacement_key.hpp')
+FILES = tuple(SOURCE + name for name in (
+    'at1_hd_textures.cpp', 'at1_hd_textures.hpp', 'at1_hd_xxhash.h', 'at1_dds.hpp', 'at1_dds_file.hpp',
+    'replacement_stream.hpp', 'pcsx2_replacement_key.hpp', 'native_image_binding.hpp', 'native_image_resources.hpp'))
+FILES += tuple('native/' + name for name in (
+    'at1_resource_identity.hpp', 'at1_resource_selection.hpp', 'at1_model_sha256.hpp',
+    'at1_sha256.hpp', 'at1_utf8.hpp'))
 FIXTURE = 'tests/native_hd_cache_admission_bench.cpp'
-FLAGS = ['-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror']
+FLAGS = ['-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread']
 
 
 def digest(data):
@@ -79,8 +83,8 @@ def main():
             dest = output / 'sources' / label; dest.mkdir(parents=True)
             hashes = {}
             for name in FILES:
-                data = git('show', commit + ':' + SOURCE + name)
-                (dest / name).write_bytes(data); hashes[SOURCE + name] = digest(data)
+                data = git('show', commit + ':' + name)
+                (dest / Path(name).name).write_bytes(data); hashes[name] = digest(data)
             report['versions'][label] = {'commit': commit, 'requested_ref': getattr(args, label), 'source_sha256': hashes}
             command = [compiler, *FLAGS, '-Isources/' + label, 'fixture.cpp',
                        'sources/' + label + '/at1_hd_textures.cpp', '-o', 'build/' + label]

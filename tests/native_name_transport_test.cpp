@@ -1,17 +1,12 @@
 // Appended to the CPU projection of the real DMA/GIF transport. Only the
 // terminal GS writes and GPU acceptance are controlled; the ring is production.
 #include "at1_battle_numbers.hpp"
-#include "at1_fmv_hooks.hpp"
-#include "at1_title_backdrop.hpp"
 #include "at1_window_ui.hpp"
 #include <thread>
 
 namespace ps2::gs {
 /* ACTUAL_REQUEST */
 std::uint64_t g_native_ui_refused=0;
-bool render_new_game(NativeUiRequest&,bool){std::abort();}
-bool render_fmv(NativeUiRequest&,bool){std::abort();}
-bool render_title(NativeUiRequest&,bool){std::abort();}
 bool render_battle_numbers(const at1::battle_numbers::Draw&){std::abort();}
 bool render_window_ui(const at1::window_ui::Canvas&){std::abort();}
 /* ACTUAL_NATIVE */
@@ -99,16 +94,16 @@ void speaker_transport_check(void (*produce)(bool,bool)) {
     for(bool ingress:{false,true}) {
         if(ingress)q::ingress().start(1<<20);
         for(bool right:{false,true}) {
-            const auto compat=run_transport(produce,right,false);
+            const auto original=run_transport(produce,right,false);
             const auto admitted=run_transport(produce,right,true);
-            verify(compat.messages==std::vector{q::kGif,q::kPresent} && compat.native_at.empty(),"compatibility transport topology");
+            verify(original.messages==std::vector{q::kGif,q::kPresent} && original.native_at.empty(),"original source transport topology");
             verify(admitted.messages==std::vector{q::kGif,q::kNativeUi,q::kGif,q::kPresent},
                    "owned native text must remain between preceding and subsequent GIF");
             verify(admitted.native_at==std::vector{admitted.receipt_at} && admitted.receipt_at>0,
                    "queued native text must draw once after the chrome");
             verify(admitted.gif[1].size()==80 &&
-                   std::equal(admitted.gif[0].begin(),admitted.gif[0].end(),compat.gif[0].begin()) &&
-                   std::equal(admitted.gif[1].rbegin(),admitted.gif[1].rend(),compat.gif[0].rbegin()),
+                   std::equal(admitted.gif[0].begin(),admitted.gif[0].end(),original.gif[0].begin()) &&
+                   std::equal(admitted.gif[1].rbegin(),admitted.gif[1].rend(),original.gif[0].rbegin()),
                    "native text changed adjacent chrome/tail bytes");
             std::cout<<"PASS owned asynchronous speaker transport "<<(ingress?"EE→ingress→GS":"EE→GS")
                      <<(right?" right":" left")<<": prefix="<<admitted.gif[0].size()

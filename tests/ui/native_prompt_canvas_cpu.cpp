@@ -251,8 +251,14 @@ int main(int argc,char**argv){try{
     check(!ip::observe(prompts,0x133400));
     using namespace ps2::gs;namespace bridge=ps2::gs::gpu::native_ui_bridge;
     State state{};state.prmodecont=1;state.ctx[0].frame=2ull<<16;state.ctx[0].xyoffset=1728*16ull|(1824*16ull<<32);state.ctx[0].scissor=127ull<<16|63ull<<48;
-    state.ctx[0].alpha=0x44;state.ctx[0].zbuf=1ull<<32;bridge::Target target;
-    check(bridge::admit(state,captured,target));const auto good=state;
+    state.ctx[0].alpha=0x44;state.ctx[0].zbuf=1ull<<32;
+    state.ctx[0].native_color=41;state.ctx[0].native_depth=42;state.ctx[0].native_width=128;state.ctx[0].native_height=64;
+    bridge::Target target;
+    check(bridge::admit(state,captured,target));
+    check(target.color_resource==41 && target.depth_resource==42 && target.width==128 && target.height==64);
+    const auto good=state;
+    state.ctx[0].native_color=0;check(!bridge::admit(state,captured,target));state=good;
+    state.ctx[0].native_width=unsigned(captured.x+captured.width-1);check(!bridge::admit(state,captured,target));
     for(unsigned fault=0;fault<6;++fault){state=good;
         if(fault==0)state.ctx[0].alpha=0;
         if(fault==1)state.ctx[0].test=1;

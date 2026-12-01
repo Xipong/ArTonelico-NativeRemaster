@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ps2/scratch_revision.hpp"
+#include "at1_scene_source.hpp"
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -36,6 +37,8 @@ struct Revisions {
 struct Vertex { std::uint32_t x,y,z,u,v; };
 struct Receipt {
     std::uint64_t invocation{}, epoch{}, tex0{};
+    scene_source::ImageSource image_source;
+    scene_source::PaletteSource palette_source;
     std::uint32_t ordinal{}, bank{}, at{}, offset{};
     std::array<Vertex,2> lower{};
     std::array<std::uint32_t,4> pack_rgba{}; // original writer inputs, not a palette/alpha receipt

@@ -13,7 +13,6 @@
 #include <vector>
 #include "at1_native_ui.hpp"
 #include "at1_window_ui.hpp"
-#include "at1_title_backdrop.hpp"
 #include "../../../../engine/include/at1/scene_motion.hpp"
 
 namespace at1::hd { struct Image; }
@@ -28,7 +27,7 @@ namespace ps2::gs::gpu {
 enum class Mode { off, primary };
 
 struct DisplaySource {
-    std::uint32_t fbp, fbw, psm, dbx, dby, width, height;
+    std::uint32_t dbx, dby, width, height;
     bool halved;
     DisplayOverlay overlay;
     bool movie_observed = false;
@@ -55,23 +54,9 @@ void prepare_world_geometry(const scene_source::WorldMeshResource &);
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &);
 bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue>>,
                       std::span<std::array<std::uint32_t,2>>);
-// Caller proves the authored RGB bytes and exact position of this sprite in
-// the original stream. False means the caller must draw the original sprite.
-bool draw_authored_rgb24_band(const State &,const Vertex *,std::span<const std::uint8_t> rgb,bool owning_cell=false);
-bool prepare_title(const State &, const at1_title_backdrop::Plan &);
-inline bool title_pending = false; // owned by the GS render thread
-bool draw_title_sprite(const State &, const Vertex *, int);
-// Only the fully validated, immutable title GIF replay may consume this.
-void consume_title_sprite(const State &, const Vertex *);
-bool can_draw_fmv();
-void draw_fmv(const State &, const Vertex (&)[2], std::shared_ptr<const ::at1::hd::Image>,
-              bool native_presentation);
-void reset_title();
 // Append an already authored group to this native scene position. This
 // returns staging success, not permission to replace calls to the old author.
 bool draw_authored_scene(const ::at1::effect_author::Group &);
-// A cut that reads scene depth must bind the original FRAME/ZBUF owner.
-bool draw_authored_scene_for_target(const ::at1::effect_author::Group &,std::uint64_t frame,std::uint64_t zbuf);
 // Render owner: atomic admission, owned canvas copy, ordered framebuffer write.
 bool dialogue_scope(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ticket &ticket);
 bool draw_native_ui(const State &, const at1::native_ui::Canvas &, const char **reason = nullptr);
@@ -79,8 +64,9 @@ bool draw_battle_numbers(const State &, const at1::battle_numbers::Draw &, const
 // Render owner: owned full-window layer, sealed only with its exact source frame.
 bool draw_window_ui(const at1::window_ui::Canvas &, const char **reason = nullptr);
 bool prepend_authored_hud(const at1::window_ui::Canvas &);
-void image_begin(const State &s);
 void publish_image(const at1_tim2_transfer::Upload &);
+// Full logical surface update; the native owner preserves its alpha and depth.
+void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,std::span<const std::uint8_t> rgb);
 void retire_images(std::uint64_t object);
 void publish_display(const ::at1::display_resources::Turn &);
 void restore_display(const ::at1::display_resources::Turn *);
@@ -88,26 +74,8 @@ bool capture_tile(const ::at1::display_resources::CaptureTile &,std::span<std::u
 bool select_palette(const scene_source::PaletteSource &);
 void image_state(ps2::state::Stream &);
 void surface_state(ps2::state::Stream &);
-void image_data(const std::uint8_t *data, std::size_t bytes);
-// The complete, source-certified CT24 image may enter the existing upload cache
-// on its first use. Destination writes still happen on every invocation.
-void image_data_resident(const std::uint8_t *data, std::size_t bytes);
-// Render-owner admission for a complete checked scratch upload. A refusal
-// does not write RGB and leaves original host-to-local replay available.
-inline bool (*upload_authored_rgb24_scratch)(std::uint32_t block, std::span<const std::uint8_t> rgb){};
-void local_copy(const State &s);
-void load_clut(std::uint64_t tex0, std::uint64_t texclut);
 void flush();
-void texflush();
 void wait_idle();
-void download(std::uint8_t *memory, std::uint32_t offset = 0, std::uint32_t bytes = kMemorySize);
-bool download_async(std::uint8_t *memory, std::uint32_t offset, std::uint32_t bytes, std::uint32_t serial);
-bool finish_download(std::uint32_t serial);
-// Render owner only. Hard reset/load cancel the existing ticket; soft reset
-// invalidates reuse but preserves an already admitted transfer snapshot.
-void reset_downloads(bool cancel_pending);
-void read_state(std::vector<std::uint32_t> &vram, std::uint32_t &scale, std::vector<std::uint32_t> &clut);
-void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, const std::vector<std::uint32_t> &clut);
 bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
 bool attach_surface(const SurfaceTarget &target);
 void resize_surface(std::uint32_t width, std::uint32_t height);

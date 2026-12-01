@@ -114,27 +114,7 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path,d
     # replacement is an explicit fixture boundary, not the subject of this
     # coordinator test; allow only its one exercised draw-site observer.
     source=source.replace('using namespace ps2;', 'using namespace ps2;\nnamespace ps2::at1_text { bool observe(Cpu&,std::uint32_t pc){if(pc!=0x1401e0)throw std::runtime_error("unexpected text observer");return false;} }', 1)
-    # Shared GS leaves also carry title hooks. Run their real source guard:
-    # a menu is not the title owner. With no title lease, finish/end are idle.
     source+='''
-#include "at1_title_backdrop.hpp"
-#include "at1_new_game_transition.hpp" // real inline observers with no renderer attached
-namespace ps2::gs::at1_title_backdrop {
-bool arm(Cpu &c,std::uint32_t packet,bool transition,bool direct){
-    SourceCheck result;
-    from_source({PS2_RAM,kRamSize},c.r[29].w[0],packet,transition,direct,&result);
-    if(result!=SourceCheck::unrelated)throw std::runtime_error("pointer fixture reached the title owner");
-    return false;
-}
-bool finish(const Cpu&){return false;}
-void end(const Cpu&){}
-// No GPU queue is attached to this input fixture. Strip arming is inert at
-// the real renderer's admission boundary; the gallery packets still execute.
-void arm_strips(Cpu&,std::uint32_t){}
-void end_strips(const Cpu&,bool){}
-StripDmaScope::StripDmaScope(const Cpu&,unsigned,unsigned){}
-StripDmaScope::~StripDmaScope(){if(armed_)std::abort();}
-}
 namespace ps2 { void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error("unexpected vector MMIO");} }
 '''
     # Shared selector must execute the real transformed function, not the old

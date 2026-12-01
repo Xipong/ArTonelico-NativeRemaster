@@ -19,6 +19,8 @@ class SurfaceResampler {
     At1HalDevice device_{};
     At1HalRenderPipeline pipeline_{};
     At1HalBindGroupLayout layout_{};
+    At1HalRenderPipeline rgb_pipeline_{};
+    At1HalBindGroupLayout rgb_layout_{};
     At1HalRenderPipeline restore_pipeline_{};
     At1HalBindGroupLayout restore_layout_{};
     std::uint64_t restore_buffer_limit_{};
@@ -60,6 +62,43 @@ struct Planes { @location(0) color:vec4f, @location(1) integer:u32, @builtin(fra
                   bitcast<f32>(source.samples[source.count*2u+index]));
 }
 )WGSL";
+    static constexpr char rgb_shader_[]=R"WGSL(
+struct Image { size:vec4u, chart:vec4f, samples:array<u32>, }
+@group(0) @binding(0) var<storage,read> source:Image;
+@vertex fn vertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
+    let positions=array<vec2f,3>(vec2f(-1.0,-1.0),vec2f(3.0,-1.0),vec2f(-1.0,3.0));
+    return vec4f(positions[i],0.0,1.0);
+}
+@fragment fn fragment(@builtin(position) position:vec4f)->@location(0) vec4f {
+    let normalized=position.xy/vec2f(source.size.zw);
+    let canonical=vec2f((normalized.x-0.5*(1.0-source.chart.x))/source.chart.x,normalized.y);
+    if(any(canonical<vec2f(0.0)) || any(canonical>=vec2f(1.0))) { discard; }
+    let pixel=min(vec2u(canonical*vec2f(source.size.xy)),source.size.xy-vec2u(1u));
+    let value=source.samples[pixel.y*source.size.x+pixel.x];
+    return vec4f(vec3f(vec3u(value,value>>8u,value>>16u)&vec3u(255u))/255.0,0.0);
+}
+)WGSL";
+    void initialize_rgb(At1HalDevice device) {
+        if(device_!=device) {reset();device_=device;}
+        if(rgb_pipeline_ && rgb_layout_)return;
+        auto module_desc=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+        module_desc.code={rgb_shader_,sizeof(rgb_shader_)-1};
+        const auto module=at1HalCompileShader(device,&module_desc);
+        if(!module)throw std::runtime_error("Cannot compile native RGB surface upload");
+        auto descriptor=AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
+        descriptor.vertex.module=module;descriptor.vertex.entryPoint={"vertex",6};
+        auto target=AT1_HAL_COLOR_TARGET_STATE_INIT;
+        target.format=At1HalTextureFormat_RGBA8Unorm;
+        target.writeMask=At1HalColorWriteMask_Red|At1HalColorWriteMask_Green|At1HalColorWriteMask_Blue;
+        auto fragment=AT1_HAL_FRAGMENT_STATE_INIT;
+        fragment.module=module;fragment.entryPoint={"fragment",8};
+        fragment.targetCount=1;fragment.targets=&target;descriptor.fragment=&fragment;
+        rgb_pipeline_=at1HalDeviceCreateRenderPipeline(device,&descriptor);
+        at1HalShaderModuleRelease(module);
+        if(!rgb_pipeline_)throw std::runtime_error("Cannot create native RGB surface pipeline");
+        rgb_layout_=at1HalRenderPipelineGetBindGroupLayout(rgb_pipeline_,0);
+        if(!rgb_layout_)throw std::runtime_error("Cannot create native RGB surface layout");
+    }
     void initialize(At1HalDevice device) {
         if(device_!=device) {reset();device_=device;}
         if(pipeline_)return;
@@ -123,8 +162,11 @@ public:
         if(pipeline_)at1HalRenderPipelineRelease(pipeline_);
         if(restore_layout_)at1HalBindGroupLayoutRelease(restore_layout_);
         if(restore_pipeline_)at1HalRenderPipelineRelease(restore_pipeline_);
+        if(rgb_layout_)at1HalBindGroupLayoutRelease(rgb_layout_);
+        if(rgb_pipeline_)at1HalRenderPipelineRelease(rgb_pipeline_);
         layout_=nullptr;pipeline_=nullptr;device_=nullptr;
         restore_layout_=nullptr;restore_pipeline_=nullptr;restore_buffer_limit_=0;
+        rgb_layout_=nullptr;rgb_pipeline_=nullptr;
     }
     void draw(At1HalDevice device,At1HalQueue queue,At1HalEncoder encoder,
               Attachments source,Chart from,Attachments destination,Chart to) {
@@ -157,6 +199,53 @@ public:
         pass_descriptor.depthStencilAttachment=&depth;
         const auto pass=at1HalEncoderBeginRenderPass(encoder,&pass_descriptor);
         at1HalRenderPassSetPipeline(pass,pipeline_);
+        at1HalRenderPassSetBindGroup(pass,0,group,0,nullptr);
+        at1HalRenderPassDraw(pass,3,1,0,0);
+        at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);at1HalBindGroupRelease(group);
+    }
+    // A logical image overwrites only RGB in its native projection. The
+    // render attachment mask preserves alpha, and no depth plane is bound.
+    // Each recording retains a separate immutable upload allocation.
+    void rgb24(At1HalDevice device,At1HalEncoder encoder,At1HalTextureView destination,
+               Chart target,std::uint32_t width,std::uint32_t height,std::span<const std::uint32_t> pixels) {
+        if(!device || !encoder || !destination || !width || !height || !target.width || !target.height ||
+           !(target.x_scale>0.f && target.x_scale<=1.f) || pixels.size()!=std::uint64_t(width)*height)
+            throw std::invalid_argument("Invalid native RGB surface upload");
+        initialize_rgb(device);
+        constexpr auto header_words=8u;
+        const auto bytes=(header_words+pixels.size())*sizeof(std::uint32_t);
+        auto descriptor=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
+        descriptor.label={"native RGB surface image",24};descriptor.size=bytes;
+        descriptor.usage=At1HalBufferUsage_Storage;descriptor.mappedAtCreation=true;
+        const auto buffer=at1HalDeviceCreateBuffer(device,&descriptor);
+        if(!buffer)throw std::runtime_error("Cannot allocate native RGB surface image");
+        auto *mapped=static_cast<std::uint32_t *>(at1HalBufferGetMappedRange(buffer,0,bytes));
+        if(!mapped) {
+            at1HalBufferRelease(buffer);
+            throw std::runtime_error("Cannot map native RGB surface image");
+        }
+        const std::array<std::uint32_t,header_words> header{
+            width,height,target.width,target.height,std::bit_cast<std::uint32_t>(target.x_scale),0,0,0};
+        std::memcpy(mapped,header.data(),sizeof(header));
+        std::memcpy(mapped+header_words,pixels.data(),pixels.size_bytes());
+        at1HalBufferUnmap(buffer);
+        auto entry=AT1_HAL_BIND_GROUP_ENTRY_INIT;entry.buffer=buffer;entry.size=bytes;
+        auto binding=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+        binding.layout=rgb_layout_;binding.entryCount=1;binding.entries=&entry;
+        const auto group=at1HalDeviceCreateBindGroup(device,&binding);
+        at1HalBufferRelease(buffer);
+        if(!group)throw std::runtime_error("Cannot bind native RGB surface image");
+        auto color=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        color.view=destination;color.loadOp=At1HalLoadOp_Load;color.storeOp=At1HalStoreOp_Store;
+        auto pass_descriptor=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
+        pass_descriptor.label={"native RGB surface upload",25};
+        pass_descriptor.colorAttachmentCount=1;pass_descriptor.colorAttachments=&color;
+        const auto pass=at1HalEncoderBeginRenderPass(encoder,&pass_descriptor);
+        if(!pass) {
+            at1HalBindGroupRelease(group);
+            throw std::runtime_error("Cannot begin native RGB surface upload");
+        }
+        at1HalRenderPassSetPipeline(pass,rgb_pipeline_);
         at1HalRenderPassSetBindGroup(pass,0,group,0,nullptr);
         at1HalRenderPassDraw(pass,3,1,0,0);
         at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);at1HalBindGroupRelease(group);

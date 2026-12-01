@@ -14,7 +14,6 @@ def test_native_display_control_and_material_state(tmp_path):
     source=(runtime/'src/gs/gs.cpp').read_text()
     definitions=scope(source,'struct WorldMaterialBinding {')+';\n'
     definitions+='std::array<WorldMaterialBinding,2> g_world_material_bindings{};\n'
-    definitions+=scope(source,'struct Transfer {')+' g_transfer;\n'
     signatures=(
         'bool valid_native_display(', 'void update_native_display_control(',
         'void apply_native_display(const ::at1::display_resources::Turn &turn)',

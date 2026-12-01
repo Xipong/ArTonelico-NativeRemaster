@@ -284,6 +284,9 @@ void verify_surface_sources() {
 
 void verify_motion() {
     namespace scene=at1_scene_capture::actor_scene;
+    // Slot zero belongs to the singleton glyph cache; this actor owns a
+    // normal texture-manager image and its independently uploaded palette.
+    constexpr unsigned image_slot=23,image_descriptor=0xadeae0+320*image_slot;
     at1_scene_capture::configure(false,motion_number);
     at1_geometry::world_submit.store(world_submit);at1_geometry::world_retire.store(world_retire);
     std::memcpy(g_ram,initial.data(),kRamSize);
@@ -297,6 +300,7 @@ void verify_motion() {
     store(g_ram+context,command);store(g_ram+context+1156,1u);
     std::memset(g_ram+actor+64,0,160);
     store(g_ram+actor+64+8,0x1c00000u);
+    st16(actor+64+52,image_slot);
     store(g_ram+actor+64+116,0x80808080u);
     store(g_ram+actor+64+140,bits(1));store(g_ram+actor+64+144,bits(1));
     std::memset(g_ram+component,0,28);
@@ -304,8 +308,8 @@ void verify_motion() {
     store(g_ram+component+4,std::int16_t(128));store(g_ram+component+6,std::int16_t(128));
     store(g_ram+component+12,std::uint16_t(32));store(g_ram+component+14,std::uint16_t(48));
     store(g_ram+component+24,std::int16_t(4096));store(g_ram+component+26,std::int16_t(4096));
-    std::memset(g_ram+0xadeae0,0,320);store(g_ram+0xadeae0+32,0x20157c85ddb09d00ull);
-    st16(0xadeae0+16,4);st16(0xadeae0+304,2);st16(0xadeae0+306,2);
+    std::memset(g_ram+image_descriptor,0,320);store(g_ram+image_descriptor+32,0x20157c85ddb09d00ull);
+    st16(image_descriptor+16,4);st16(image_descriptor+304,2);st16(image_descriptor+306,2);
     scene_source::Camera camera;
     camera.identity=1;camera.generation=1;camera.sample=1;
     camera.view={{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
@@ -349,12 +353,12 @@ void verify_motion() {
     check(first.source.anchor[0]+3==moved.source.anchor[0] && first.model==moved.model &&
           first.uv_transform==moved.uv_transform,"movement changes only instance placement");
     check(first.tex0==0x20157c85ddb09d00ull && first.prim==0x156,"original HSE material and primitive");
-    check(first.image_source==scene_source::ImageSource{0xadeae0,0,0} && moved.image_source==first.image_source,
+    check(first.image_source==scene_source::ImageSource{image_descriptor,0,0} && moved.image_source==first.image_source,
           "actor movement must retain the manager-owned image resource");
-    check(first.palette_source.image==scene_source::ImageSource{0xadeae0,1,2} &&
+    check(first.palette_source.image==scene_source::ImageSource{image_descriptor,1,2} &&
           first.palette_source.count==256 && first.palette_source.order==scene_source::PaletteSource::Order::index8 &&
           moved.palette_source==first.palette_source,"actor movement retains its selected palette asset");
-    store(g_ram+0xadeae0+32,0x20157c85ddb09c00ull);
+    store(g_ram+image_descriptor+32,0x20157c85ddb09c00ull);
     const auto relocated=run(83);
     check(relocated.image_source==first.image_source && relocated.tex0!=first.tex0 &&
           first.tex0==0x20157c85ddb09d00ull,

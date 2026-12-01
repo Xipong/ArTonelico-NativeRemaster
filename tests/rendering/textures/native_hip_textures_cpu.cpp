@@ -40,7 +40,7 @@ struct Image { scene_source::ImageSource id;unsigned width{},height{},format{};s
 std::vector<Image> published;
 std::vector<std::uint64_t> retired;
 bool submit(Cpu &,unsigned,const at1_tim2_transfer::Upload &value) {
-    check(value.valid() && !value.placement && value.source.native(),"source publication still requires graphics placement");
+    check(value.valid() && value.source.native(),"invalid native HiP source publication");
     published.push_back({{value.source.object,value.source.part,value.source.bank},value.width,value.height,value.format,
                          {value.pixels.begin(),value.pixels.end()}});return true;
 }

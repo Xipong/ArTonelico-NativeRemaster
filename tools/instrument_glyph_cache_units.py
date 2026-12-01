@@ -5,7 +5,7 @@ import re
 from instrument_effect_asset_units import body
 from resource_profile import load_profile, validate_elf
 
-UNITS={'unit_000B.cpp','unit_000C.cpp'}
+UNITS={'unit_0004.cpp','unit_000B.cpp','unit_000C.cpp'}
 SOURCES=(
     (0x131708,0x131a8c,'dbb7b9c81cce3ea7f296cd56fa5600fe1a1fe3f372cf9eda0b62c40e2140dee3'),
     (0x131c2c,0x131f14,'ccc0b207028494184c80d29c90a004c1743480456ad6afe18a150fa1bb24c462'),
@@ -55,7 +55,19 @@ def retired(old,keep):
 
 def instrument_unit(name,text,elf):
     if name not in UNITS:return text
-    authenticate_elf(elf)
+    image=authenticate_elf(elf)
+    if name=='unit_0004.cpp':
+        lo,hi=0x111844,0x1119f0
+        block=body(text,lo,hi)
+        if sha256(image.read(lo,hi-lo)).hexdigest()!='cea3991f32cf44bc20b8b3aaa05ea6fdec2d01ad1bf0d391f390d6ac247826bc' or image.read(0x94b530,16).hex()!='018000000040ab60615353ffffffffff':
+            raise ValueError('record sprite source ELF drift')
+        if sha256(block.encode('ascii')).hexdigest()!='bd14770a7aeaff84cd2c93af7a68a7ac2945213b2ff7cdc60bfbb1d2dc4c5e4f':
+            raise ValueError('record sprite complete source AOT body drift')
+        store='    st64((c.r[13].w[0] + 16u), c.r[15].d[0]);\n'
+        changed=exact(block,store,store+'    ps2::at1_ui_texture_source::stage_record_sprite(c);\n')
+        changed=exact(changed,'L_00111880:\n','L_00111880:\n'
+            '    if (ps2::at1_ui_texture_source::prepare_record_sprite(c)) goto L_00111900;\n')
+        return '#include "at1_ui_texture_source.hpp"\n'+exact(text,block,changed)
     for lo,hi,pin in (AOT[:2] if name=='unit_000C.cpp' else AOT[2:]):
         if sha256(original(body(text,lo,hi)).encode('ascii')).hexdigest()!=pin:
             raise ValueError(f'glyph complete source AOT body drift: {lo:#x}')

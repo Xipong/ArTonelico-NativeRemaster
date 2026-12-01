@@ -55,7 +55,7 @@ inline at1_tim2_transfer::Upload image(bool palette,unsigned address=0) {
     if(!address || address>kRamSize-bytes)
         throw std::runtime_error("Native glyph image exceeds RAM");
     return {{object,unsigned(palette),0},palette?16u:512u,palette?4u:512u,
-        palette?0u:20u,0,0,{PS2_RAM+address,bytes},false};
+        palette?0u:20u,{PS2_RAM+address,bytes}};
 }
 inline void publish(Cpu &c,unsigned display,bool palette,unsigned address) {
     const auto value=image(palette,address);

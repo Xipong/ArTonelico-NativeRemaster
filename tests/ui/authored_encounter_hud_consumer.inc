@@ -20,6 +20,7 @@ int main(int argc,char **argv) {
                 fresh(mode);
                 gs::g_primitives=0;gs::g_setup_generation=0;
                 gs::g_state.ctx[0].frame=gs::g_state.ctx[1].frame=0x10a0000;
+                gs::g_state.ctx[0].native_color=gs::g_state.ctx[1].native_color=0x123001u;
                 std::fill_n(gs::g_writes,128,0u);gs::clut_calls.clear();
                 scratch_revision::written(0,packets.size());
                 std::memcpy(g_spr,packets.data(),packets.size());
@@ -39,6 +40,7 @@ int main(int argc,char **argv) {
                 namespace carry=::at1::encounter_hud_carry;
                 const auto encounter_retired=carry::retirements.take(marks.front().frame);
                 check(encounter_retired.count==(marked ? count : 0));
+                check(encounter_retired.target.color_resource==(marked ? 0x123001u : 0u));
                 auto state=gs::g_state;
                 auto clut=gs::clut_calls;
                 const auto setup=gs::g_setup_generation;

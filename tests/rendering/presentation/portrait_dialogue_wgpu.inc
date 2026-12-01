@@ -2,7 +2,7 @@
 void qhd_portrait_dialogue_pixels() {
     using namespace live;
     namespace hud=at1::hud_packets;
-    constexpr unsigned tex_bp=0x2000,tex_rgba=0x40d05010u, base_rgb=0x003c2814u, mix_rgb=0x00863c12u;
+    constexpr unsigned tex_rgba=0x40d05010u, base_rgb=0x003c2814u, mix_rgb=0x00863c12u;
     const auto make_sprite=[](unsigned *r,float x,float y,float w,float h,unsigned rgba) {
         r[1]=1; r[4]=std::bit_cast<unsigned>(x);r[5]=std::bit_cast<unsigned>(y);
         r[6]=std::bit_cast<unsigned>(w);r[7]=std::bit_cast<unsigned>(h);
@@ -11,22 +11,21 @@ void qhd_portrait_dialogue_pixels() {
         r[18]=std::bit_cast<unsigned>(88.0f);r[19]=r[18];
         r[20]=std::bit_cast<unsigned>(1.0f);
     };
-    std::array<unsigned,8192/4> texels;
-    texels.fill(tex_rgba);
-    at1HalQueueWriteBuffer(g_queue,g_vram,256u*tex_bp,texels.data(),sizeof texels);
-    // Plate selector 43 shares the native packed color target. Sample two
-    // distinct CLUT entries to prove the original direction of the UVs.
-    constexpr unsigned tail_bp=1024, tail_bw=4;
-    constexpr unsigned tail_l=0x0020e9c7u, tail_r=0x00d124ddu;
-    std::vector<unsigned> atlas(256*256);
-    for (unsigned v=0;v<256;++v)for (unsigned u=0;u<256;++u) {
-        const auto byte=ps2::gs::address32(tail_bp,tail_bw,u,v)-256u*tail_bp;
-        atlas[byte/4]=((u<94 ? 3u : 4u)<<24)|0x00edede0u;
-    }
-    const unsigned entries[]{0x80000000u|tail_l,0x80000000u|tail_r};
-    at1HalQueueWriteBuffer(g_queue,g_vram,256u*tail_bp,atlas.data(),atlas.size()*4);
-    at1HalQueueWriteBuffer(g_queue,g_clut,(g_clut_slot*kClutEntries+3)*4,entries,sizeof entries);
-    hw::source_memory_written();
+    constexpr std::uint64_t portrait_image=at1_tim2_transfer::kNativeSourceBit|0xf30100u,
+        tail_image=at1_tim2_transfer::kNativeSourceBit|0xf30101u,tail_palette=at1_tim2_transfer::kNativeSourceBit|0xf30102u;
+    std::array<unsigned,16*16> texels;texels.fill(tex_rgba);
+    gpu::publish_image({{portrait_image,0,0},16,16,PSMCT32,
+        {reinterpret_cast<const std::uint8_t *>(texels.data()),sizeof texels}});
+    // The original T4HL tail has two palette entries. Its UV orientation is
+    // tested independently on both sides of the dialogue bubble.
+    constexpr unsigned tail_l=0x0020e9c7u,tail_r=0x00d124ddu;
+    std::vector<std::uint8_t> atlas(256*256/2);
+    for(unsigned v=0;v<256;++v)for(unsigned u=0;u<256;++u)
+        atlas[(v*256+u)/2]|=std::uint8_t((u<94?3u:4u)<<((u&1u)*4));
+    std::array<unsigned,16> entries{};entries[3]=0x80000000u|tail_l;entries[4]=0x80000000u|tail_r;
+    gpu::publish_image({{tail_image,0,0},256,256,PSMT4HL,atlas});
+    gpu::publish_image({{tail_palette,0,0},8,2,PSMCT32,
+        {reinterpret_cast<const std::uint8_t *>(entries.data()),sizeof entries}});
     const auto scale = at1::camera::x_scale({16, 9});
     constexpr unsigned width = 3200, height = 1800;
     constexpr unsigned pitch = (width * 4u + 255u) & ~255u;
@@ -42,12 +41,15 @@ void qhd_portrait_dialogue_pixels() {
         auto &c=s.ctx[0];
         c.frame=0x10a0000;c.scissor=639ull<<16 | 447ull<<48;
         c.zbuf=0x10a000118ull;
+        c.native_color=fixture_color;c.native_depth=fixture_depth;c.native_width=640;c.native_height=448;
+        initialize_fixture_target(s);
         std::array<unsigned,80> setup{};
         make_setup(s,6,setup.data());
-        c.tex0=tex_bp | 1ull<<14 | 4ull<<26 | 4ull<<30 | 1ull<<34;
+        c.tex0=1ull<<14 | 4ull<<26 | 4ull<<30 | 1ull<<34;
         c.alpha=0x8000000044ull;
         c.test=0x30000u;
         make_setup(s,0x156u,setup.data()+40);
+        const std::array<owned_image::TextureLease,2> images{{{},bind_native_image(setup.data()+40,nullptr,{portrait_image,0,0})}};
         std::array<unsigned,3*kPrimWords> prim{};
         make_sprite(prim.data(),0,0,640,448,base_rgb);
         const bool left=family==hud::Family::portrait_left;
@@ -67,6 +69,7 @@ void qhd_portrait_dialogue_pixels() {
         b.prims=prim.data();b.prim_count=3;b.setups=setup.data();b.setup_count=2;
         b.fbw=10;b.fpsm=1;b.zbp=0x118u*32;b.zpsm=0x3a;b.maxx=639;b.maxy=447;
         b.portraits=parts;b.portrait_ordinals_valid=true;
+        b.color_resource=fixture_color;b.depth_resource=fixture_depth;b.native_images=images;
         scene_position(0);
         scene_batch(b,false);
         constexpr int body_x = 244, body_y = 272;
@@ -121,11 +124,13 @@ void qhd_portrait_dialogue_pixels() {
         quad[19]=std::bit_cast<unsigned>(227.f*16.f+8.f);
         std::array<unsigned,kSetupWords> tail_setup{};
         auto pal=s;
-        pal.ctx[0].tex0=tail_bp | (std::uint64_t(tail_bw)<<14) | 0x24ull<<20 |
+        pal.ctx[0].tex0=4ull<<14 | 0x24ull<<20 |
             8ull<<26 | 8ull<<30 | 1ull<<34 | 1ull<<35;
         make_setup(pal,0x156,tail_setup.data());
         tail.prims=quad.data();tail.prim_count=1;tail.setups=tail_setup.data();
-        tail.frozen_snapshot=true;
+        const std::array tail_images{bind_native_image(tail_setup.data(),nullptr,{tail_image,0,0},
+            {{tail_palette,0,0},0,16,0,0,scene_source::PaletteSource::Order::index4})};
+        tail.native_images=tail_images;tail.frozen_snapshot=true;
         scene_position(g_commands.size());
         scene_batch(tail,false);
         dispatch_linear(kSceneDraw,1,0); // position of the ordinary native tail draw
@@ -145,13 +150,18 @@ void qhd_portrait_dialogue_pixels() {
         scene_dialogue=proven;
         need(dialogue_scope(at1::dialogue_scene::Edge::finish,ticket),
              "same-source portrait authorizes dialogue with a late frozen tail");
-        const auto selected=scene_picture({0,10,1,0,0,640,448,0,false,false,invocation},true,true);
+        const auto selected=scene_picture({fixture_color,640,448,invocation},true,true);
         need(selected.width==width,"selected portrait source");
         const auto buffer=ps2::gs::gpu::make_buffer(std::uint64_t(pitch)*height,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
-        scene_seal(buffer,pitch);
+        need(bool(scene_seal_texture()),"seal selected portrait texture");
         const auto painted = scene_dialogue_selected();
         need(painted.shown_at(invocation) && painted.dx == shift, "exact source bank receipt");
         ps2::gs::gpu::submit();
+        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        copy_scene_color(encoder,buffer,pitch);
+        const auto command=at1HalEncoderFinish(encoder,nullptr);
+        need(command && at1HalSubmit(g_queue,1,&command),"copy selected portrait color");
+        at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
 
         std::vector<unsigned> pixels(pitch * height / 4);
         need(read_replay_buffer(buffer, pitch * height, pixels.data()), "portrait color readback");
@@ -197,6 +207,9 @@ void retained_pointer_geometry_pixels() {
     State s{};s.prim=6;s.colclamp=1;
     s.ctx[0].frame=0x10a0000;s.ctx[0].scissor=639ull<<16|447ull<<48;
     s.ctx[0].zbuf=0x10a000118ull;
+    s.ctx[0].native_color=fixture_color;s.ctx[0].native_depth=fixture_depth;
+    s.ctx[0].native_width=640;s.ctx[0].native_height=448;
+    initialize_fixture_target(s);
     std::array<unsigned,kSetupWords> setup{};
     make_setup(s,6,setup.data());
     const auto sprite=[](unsigned *r,float x,float y,float w,float h,unsigned color) {
@@ -209,9 +222,10 @@ void retained_pointer_geometry_pixels() {
     sprite(prim.data()+kPrimWords,160,112,80,48,fill);
     SceneBatch batch{};
     batch.prims=prim.data();batch.prim_count=2;batch.setups=setup.data();batch.setup_count=1;
+    batch.color_resource=fixture_color;batch.depth_resource=fixture_depth;
     batch.fbw=10;batch.fpsm=1;batch.zbp=0x118u*32;batch.zpsm=0x3a;batch.maxx=639;batch.maxy=447;
     const auto select=[&](std::uint64_t source) {
-        need(scene_picture({0,10,1,0,0,640,448,0,false,false,source},true,true).width==width,
+        need(scene_picture({fixture_color,640,448,source},true,true).width==width,
              "pointer source selects a native color");
         auto sealed=scene_seal_texture(nullptr,nullptr);
         need(bool(sealed),"pointer source has an immutable texture lease");
@@ -277,21 +291,23 @@ void retained_pointer_geometry_pixels() {
     auto depth=batch;depth.setups=depth_setup.data();depth.frame=frame+7;depth.input_source=frame+7;
     scene_position(static_cast<unsigned>(g_commands.size()));scene_batch(depth,false);dispatch_linear(kSceneDraw,1,0);
     const auto depth_only=select(frame+7);
-    need(depth_only.generation!=first.generation && depth_only.geometry &&
+    need(depth_only.geometry &&
          depth_only.geometry->identity==original->identity && depth_only.geometry->image==depth_only.generation &&
          depth_only.geometry->actions==original->actions && pixel(depth_only)==fill,
-         "depth-only fork retains the exact input of copied color after source eviction");
+         "depth-only write retains the exact input of unchanged color after source eviction");
 
     const auto missing=draw(frame+8,2);
     need(!missing.geometry,"an omitted original sprite cannot inherit a complete action map");
     const auto fresh=draw(frame+9);
     need(bool(fresh.geometry),"fresh complete source restores pointer geometry");
-    const auto at=ps2::gs::address32(0,10,200,136);
-    const unsigned replacement=0x0088bb22u;
-    at1HalQueueWriteBuffer(g_queue,g_vram,at,&replacement,sizeof replacement);
-    scene_position(static_cast<unsigned>(g_commands.size()));scene_writer(at,at+4,1,nullptr);
-    const auto imported=select(frame+10);
-    need(!imported.geometry && pixel(fresh)==fill,"unproved color import revokes only the new image receipt");
+    constexpr unsigned replacement=0x0088bb22u;
+    auto image=std::make_shared<at1::hd::Image>();image->width=640;image->height=448;image->format=4;
+    image->blocks=std::vector<std::uint32_t>(std::size_t(image->width)*image->height,replacement);
+    scene_position(static_cast<unsigned>(g_commands.size()));
+    scene_surface_rgb24(fixture_color,640,448,std::move(image));dispatch_linear(kSceneDraw,1,0);
+    const auto replaced=select(frame+10);
+    need(!replaced.geometry && pixel(replaced)==replacement && pixel(fresh)==fill,
+         "new RGB producer revokes only the new image receipt and keeps the held pixels");
     pg::cancel();
     std::puts("PASS retained pointer geometry: six held sources, source eviction, exact pixels, depth fork and color-write revoke");
 }

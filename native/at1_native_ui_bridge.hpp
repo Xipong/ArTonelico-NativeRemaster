@@ -6,7 +6,8 @@
 
 namespace ps2::gs::gpu::native_ui_bridge {
 struct Target {
-    std::uint32_t bp{}, bw{}, left{}, top{}, right{}, bottom{};
+    std::uint64_t color_resource{}, depth_resource{};
+    std::uint32_t width{}, height{}, left{}, top{}, right{}, bottom{};
     std::uint32_t psm = PSMCT32;
 };
 struct WriteRect {
@@ -14,7 +15,7 @@ struct WriteRect {
     explicit operator bool() const { return left<=right && top<=bottom; }
 };
 // The canonical shader applies this scissor before sampling ink or touching
-// VRAM, independently of how the source pixels are encoded. Use after admit.
+// the native surface, independently of the source pixel encoding. Use after admit.
 inline WriteRect write_rect(const Target &target, const at1::native_ui::Canvas &canvas) {
     const auto x=unsigned(at1::native_ui::target_x(canvas)), y=unsigned(canvas.y);
     return {std::max(x,target.left),std::max(y,target.top),
@@ -22,14 +23,6 @@ inline WriteRect write_rect(const Target &target, const at1::native_ui::Canvas &
             std::min(y+canvas.height-1,target.bottom)};
 }
 
-template<class Visit> void for_each_write_page_run(const Target &target, WriteRect rect, Visit visit) {
-    // Admitted CT24/32 share 64x32 pages and have page-aligned, nonwrapping bases.
-    if (!rect) return;
-    for (unsigned row=rect.top/32; row<=rect.bottom/32; ++row) {
-        const auto base=std::uint64_t(target.bp)*256 + std::uint64_t(row*target.bw)*8192;
-        visit(base+std::uint64_t(rect.left/64)*8192,base+std::uint64_t(rect.right/64+1)*8192);
-    }
-}
 // Hardware adaptation stays here. The source's standalone PC UI owns white
 // source-over ink and no depth write, not the previous primitive's texture,
 // alpha-test, Z or blend state. Unknown target storage/masks/offsets refuse.
@@ -53,48 +46,13 @@ inline bool admit(const State &state, const at1::native_ui::Canvas &canvas, Targ
     if ((c.xyoffset & 0xffff) != 1728 * 16 || (c.xyoffset >> 32 & 0xffff) != 1824 * 16) return refuse("coordinate-origin");
     const auto x = at1::native_ui::target_x(canvas);
     const auto width = at1::native_ui::target_width(canvas);
-    const auto bw = std::uint32_t(c.frame >> 16) & 63;
-    if (!bw || x + width > bw * 64) return refuse("framebuffer-pitch");
-    Target next{(std::uint32_t(c.frame) & 511) * 32, bw,
+    if (!c.native_color || !c.native_width || !c.native_height) return refuse("missing-native-surface");
+    if (x + width > c.native_width || canvas.y + canvas.height > c.native_height)
+        return refuse("surface-bounds");
+    Target next{c.native_color,c.native_depth,c.native_width,c.native_height,
         std::uint32_t(c.scissor) & 2047, std::uint32_t(c.scissor >> 32) & 2047,
         std::uint32_t(c.scissor >> 16) & 2047, std::uint32_t(c.scissor >> 48) & 2047, psm};
-    // Non-wrapping, non-aliased CT32 pages only. No inference from TBP/name.
-    const auto last_page = (canvas.y + canvas.height - 1) / 32 * bw + (x + width - 1) / 64;
     if (next.left > next.right || next.top > next.bottom) return refuse("empty-scissor");
-    if (std::uint64_t(next.bp) * 256 + (last_page + 1) * 8192 > kMemorySize) return refuse("framebuffer-wrap");
-    // The canvas does not sample the original palette. Its TEX0 write still
-    // performs the original CLD=1 load, after the canvas, so the full read
-    // footprint must be disjoint from the destination. Match gs.wgsl's
-    // clut_read: CSM1 stays within one page in all admitted CPSMs, while
-    // CSM2 reads one TEXCLUT row. CSA selects slot entries, not source pages.
-    if (canvas.textured_state && (canvas.texture_tail.tex0 >> 61) == 1u) {
-        const auto tex0 = canvas.texture_tail.tex0;
-        const auto tex_psm = (tex0 >> 20) & 63u;
-        const auto cpsm = (tex0 >> 51) & 15u;
-        const bool eight = tex_psm == PSMT8 || tex_psm == PSMT8H;
-        if ((!eight && tex_psm != PSMT4 && tex_psm != PSMT4HL && tex_psm != PSMT4HH) ||
-            (cpsm != PSMCT32 && cpsm != PSMCT16 && cpsm != PSMCT16S))
-            return refuse("source-clut-layout");
-        const std::uint64_t base = ((tex0 >> 37) & 0x3fffu) * 256;
-        std::uint64_t first_page = 0, last_page = 0;
-        if (tex0 & (1ull << 55)) {
-            const auto cbw = state.texclut & 63u;
-            if (!cbw) return refuse("source-clut-layout");
-            const auto u = ((state.texclut >> 6) & 63u) * 16;
-            const auto v = (state.texclut >> 12) & 1023u;
-            const auto row = (v / (cpsm == PSMCT32 ? 32 : 64)) * cbw;
-            first_page = row + u / 64;
-            last_page = row + (u + (eight ? 255 : 15)) / 64;
-        }
-        const auto clut_start = base + first_page * 8192;
-        const auto clut_end = base + (last_page + 1) * 8192;
-        if (clut_end > kMemorySize) return refuse("source-clut-wrap");
-        bool aliases=false;
-        for_each_write_page_run(next,write_rect(next,canvas),[&](auto first,auto end) {
-            aliases |= first<clut_end && clut_start<end;
-        });
-        if (aliases) return refuse("source-clut-alias");
-    }
     for (auto pixel : canvas.rgba) if ((pixel >> 24) > 128) return refuse("opacity-domain");
     out = next; return true;
 }

@@ -19,6 +19,9 @@ def main():
     (obj/'geometry_gpu.cpp').write_text(native)
     sources=[Path(__file__).resolve().with_name('native_geometry_wgpu.cpp'),*painter_sources(obj),G/'authored_painter.cpp',
         *(R.parent/'engine'/name for name in ('wgpu_scene.cpp','material_pipeline.cpp','texture_resource_manager.cpp','wgpu_effect.cpp','scene_renderer.cpp','hse_geometry.cpp'))]
+    # This fixture supplies explicit material sources for both GS contexts.
+    boundaries=obj/'boundaries.cpp'
+    boundaries.write_text('#define AT1_NATIVE_WGPU_WITH_GS\n'+boundaries.read_text())
     cxx=shlex.split(os.getenv('CXX','clang++'))
     flags=['-std=c++20','-O1','-ffp-contract=off','-DPS2_GPU','-ffunction-sections','-fdata-sections','-pthread',
         *('-I'+str(q) for q in (obj,G,R/'src',R/'include',R.parent/'engine/include',ROOT/'native',HEADERS))]
@@ -30,14 +33,13 @@ def main():
     binary=obj/'native-geometry'
     subprocess.run([*cxx,*objects,'-Wl,--gc-sections','-pthread',str(lib),'-Wl,-rpath,'+str(resources),'-o',str(binary)],check=True,timeout=120)
     env={k:v for k,v in os.environ.items() if not k.startswith(('PS2_','AT1_'))}
-    env.update(PS2_SCALE='1',PS2_GPU_FALLBACK='1',PS2_GPU_SUBMIT_THREAD='0',PS2_TILE_THREAD='0',
+    env.update(PS2_SCALE='1',AT1_TEST_SOFTWARE_ADAPTER='1',PS2_GPU_SUBMIT_THREAD='0',PS2_TILE_THREAD='0',
         LIBGL_ALWAYS_SOFTWARE='1',EGL_PLATFORM='surfaceless',XDG_RUNTIME_DIR=str(obj),XDG_CACHE_HOME=str(obj/'cache'))
     if a.backend=='vulkan':env['PS2_GPU_BACKEND']='vulkan'
     run=subprocess.run([str(binary),str(obj)],capture_output=True,text=True,env=env,timeout=180)
     print(run.stdout,flush=True);print(run.stderr,flush=True)
     result={'scope':__doc__,'backend':a.backend,'exit':run.returncode,'output':run.stdout+run.stderr,
-        'gpu_source_sha256':hashlib.sha256(source.encode()).hexdigest(),
-        'native_adapter_only_override':a.backend=='opengl'}
+        'gpu_source_sha256':hashlib.sha256(source.encode()).hexdigest()}
     (obj/'result.json').write_text(json.dumps(result,indent=2)+'\n')
     if run.returncode or 'Validation Error' in run.stderr:raise RuntimeError('resident world WGPU pixel gate failed')
 

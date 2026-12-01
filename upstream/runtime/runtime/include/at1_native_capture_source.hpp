@@ -1,11 +1,12 @@
 #pragma once
 #include "at1_display_source.hpp"
 #include "at1_native_capture.hpp"
-#include "at1_new_game_transition.hpp"
+#include "at1_backdrop_layout.hpp"
 #include <atomic>
 #include <span>
 
-namespace ps2::gs::at1_new_game_transition {
+namespace ps2::at1_native_capture_source {
+using namespace ::at1::backdrop;
 struct CaptureGuard { unsigned address;std::span<const std::uint8_t> bytes; };
 struct CaptureBinding { std::span<const CaptureGuard> guards; };
 using Capture=bool (*)(Cpu &,const ::at1::display_resources::CaptureTile &,
@@ -40,11 +41,11 @@ inline void capture_native_tile(Cpu &c,const CaptureBinding &binding) {
     if(column>=columns || row>=height/tile || !base || (base&15u) ||
        base>kRamSize-old_offset-rgb_bytes || destination!=base+current_offset+(row*columns+column)*tile_bytes ||
        !sp || (sp&15u) || sp>kRamSize-176 || c.r[19].d[0]!=0xade670 ||
-       c.r[20].d[0]!=packet_owner || c.r[21].d[0]!=0xade670 || c.r[22].d[0]!=0xade670)
+       c.r[20].d[0]!=display || c.r[21].d[0]!=0xade670 || c.r[22].d[0]!=0xade670)
         throw std::runtime_error("native capture source operands changed");
     const auto resources=at1_display_source::owner.current();
-    const auto bank=ld32(packet_owner+32)&1u;
-    if(!resources || resources->object!=packet_owner ||
+    const auto bank=ld32(display+32)&1u;
+    if(!resources || resources->object!=display ||
        resources->epoch!=scene_source::world_epoch.load(std::memory_order_acquire))
         throw std::runtime_error("native capture has no display resource lifetime");
     const ::at1::display_resources::CaptureTile request{resources,resources->colors[bank],column*tile,row*tile};

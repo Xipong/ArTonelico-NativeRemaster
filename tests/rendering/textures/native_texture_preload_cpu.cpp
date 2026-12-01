@@ -32,7 +32,7 @@ constexpr unsigned returned=0x12345678,paused=0x87654321;
 constexpr unsigned image_block=0x2000,palette_block=0x2807;
 struct Image {
     at1_tim2_transfer::SourceIdentity source;
-    unsigned width,height,format,block,pitch;
+    unsigned width,height,format;
     std::vector<std::uint8_t> pixels;
     bool operator==(const Image&)const=default;
 };
@@ -44,7 +44,7 @@ void callee(Cpu&,unsigned,unsigned,unsigned);
 void retail_residency(Cpu&,unsigned,unsigned);
 bool publish(Cpu&,unsigned display,const at1_tim2_transfer::Upload &value) {
     assert(!display && value.valid());
-    images.push_back({value.source,value.width,value.height,value.format,value.block,value.pitch,
+    images.push_back({value.source,value.width,value.height,value.format,
         {value.pixels.begin(),value.pixels.end()}});
     events.push_back(value.source.part ? "palette" : "image");return true;
 }
@@ -75,7 +75,6 @@ void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
         const auto count=std::size_t(ld64(header+80)&0x7fff)*16;
         const bool palette=header==descriptor+208;
         images.push_back({{descriptor,unsigned(palette),0},width,height,format,
-            unsigned(buf>>32)&0x3fff,(unsigned(buf>>48)&0x3f)*64,
             {PS2_RAM+c.r[5].w[0],PS2_RAM+c.r[5].w[0]+count}});
         events.push_back(palette ? "palette" : "image");set32(c.r[2],0);
     } else if((unit==3 && entry==72) || (unit==0x90 && entry==314) ||

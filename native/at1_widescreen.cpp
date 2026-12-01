@@ -15,6 +15,7 @@
 #include "ps2/fpu.hpp"
 #include "ps2/mmi.hpp"
 #include "at1_q38_source.hpp"
+#include "at1_texture_manager.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -187,6 +188,8 @@ struct Q38Attempt {
     std::uint64_t tex0{};
     std::array<q38::Vertex,2> xyuv{};
     std::array<std::uint32_t,4> pack_rgba{};
+    scene_source::ImageSource image_source;
+    scene_source::PaletteSource palette_source;
     q38::Revisions before{};
 };
 thread_local struct {
@@ -204,10 +207,8 @@ std::uint64_t q38_tex0(unsigned flat) noexcept {
     const auto handle=ld16(flat+32);
     if (handle>=0x8000) return 0;
     const unsigned mat=0xadeae0u+320u*handle;
-    const auto page=ld32(mat), clut=ld32(mat+4);
     const auto tex0=ld64(mat+32);
-    if (ld16(mat+16)!=1 || ((page|clut)&0x80000000u) || ld16(mat+304)!=ld16(mat+306) ||
-        ((page&0xffffu)>>5)+(ld16(mat+26)+31u)/32u>512u || ((tex0>>20)&63u)!=0x24 ||
+    if (ld16(mat+16)!=1 || ld16(mat+304)!=ld16(mat+306) || ((tex0>>20)&63u)!=0x24 ||
         ((tex0>>34)&7u)!=1u || (tex0>>51)!=(1u<<10)) return 0;
     return tex0;
 }
@@ -270,6 +271,12 @@ void Patch::observe_q38(const Cpu &c,Q38Step step) noexcept {
         a.bank=base-kScratchpadBase; a.at=cursor-kScratchpadBase;
         a.tex0=q38_tex0(c.r[16].w[0]);
         if (!a.tex0) return;
+        const auto material=0xadeae0u+320u*ld16(c.r[16].w[0]+32);
+        try {
+            a.image_source=ps2::at1_texture_manager::image_source(material);
+            a.palette_source=ps2::at1_texture_manager::palette_source(material,a.tex0);
+        } catch (const std::exception &) { return; }
+        if(!a.image_source || !a.palette_source)return;
         for (unsigned i=0;i<4;++i) {
             a.pack_rgba[i]=ld32(sp+128+4*i);
             if (a.pack_rgba[i]>255u) return;
@@ -316,6 +323,7 @@ void Patch::observe_q38(const Cpu &c,Q38Step step) noexcept {
     r.invocation=loop.invocation; r.epoch=loop.epoch; r.ordinal=loop.ordinal;
     r.bank=a.bank; r.at=a.at; r.tex0=lower.tex0; r.lower=lower.xyuv;
     r.pack_rgba=lower.pack_rgba;
+    r.image_source=lower.image_source;r.palette_source=lower.palette_source;
     loop.sealed=true;
     q38::pending=q38::current(q38::pending.receipt)?q38::Pending{}:completed;
 }

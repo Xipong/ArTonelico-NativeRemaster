@@ -79,8 +79,6 @@ inline at1_tim2_transfer::Upload image(unsigned address,bool palette,unsigned ba
     Upload upload;
     upload.source={address,unsigned(palette),palette ? bank : 0u};
     upload.format=ld16(address+(palette ? 10 : 8));
-    upload.block=ld32(address+(palette ? 4 : 0));
-    upload.pitch=palette ? 64 : unsigned(ld16(address+14))*64;
     auto pixels=std::uint64_t(ram_address::offset(ld32(address+(palette ? 100 : 96))));
     if(palette) {
         const auto indexed=ld16(address+8);
@@ -157,7 +155,7 @@ inline void normalize_palette(Cpu &c,const UploadBinding &binding) {
     const auto height=ld16(address+16);
     const auto bytes=std::size_t(height)*32;
     if(!span(pixels,bytes))throw std::runtime_error("Source normalized palette exceeds RAM");
-    const at1_tim2_transfer::Upload value{{address,1,0},16,height,2,block,64,
+    const at1_tim2_transfer::Upload value{{address,1,0},16,height,2,
         {PS2_RAM+pixels,bytes}};
     const auto consume=at1_tim2_transfer::submit.load(std::memory_order_acquire);
     if(!value.valid() || !consume || !consume(c,0,value))

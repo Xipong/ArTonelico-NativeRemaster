@@ -6,7 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import os
 import subprocess
-from test_pc_scene_sprite_owner import scope
+from cpp_fixture_support import scope
 
 ROOT = Path(__file__).resolve().parents[3]
 GPU = ROOT / 'upstream/runtime/runtime/src/gs/gpu'

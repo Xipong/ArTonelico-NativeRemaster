@@ -1,4 +1,3 @@
-#include "rt_nearest_compat.hpp"
 #include "at1_scene_provenance.hpp"
 #include "at1_scene_capture.hpp"
 #include "at1_scene_epoch.hpp"
@@ -7,11 +6,9 @@
 #include "sprite_texture_bounds.hpp"
 #include "gpu.hpp"
 #include "ps2/at1_tail_trace.hpp"
-#include "../readback_profile.hpp"
 #include "hwdraw.hpp"
 #include "scene_motion_output.hpp"
 #include "scene_motion_witness.hpp"
-#include "native_texture_versions.hpp"
 #include "native_image_binding.hpp"
 #include "at1_tim2_transfer.hpp"
 #include "at1_display_resources.hpp"
@@ -21,7 +18,6 @@
 #include "setup.hpp"
 #include "native_shape_buffer.hpp"
 #include "at1_hd_textures.hpp"
-#include "at1_fmv_frame.hpp"
 #include "at1_battle_materials.hpp"
 #include "at1_battle_numbers.hpp"
 #include "at1_hud_canvas.hpp"
@@ -40,7 +36,6 @@
 #include "ps2/native_pointer.hpp"
 #include "../../../../host/desktop_pointer.hpp"
 #include "../../../../host/presentation.hpp"
-#include "../../../../engine/include/at1/wgpu_rgb24_compositor.hpp"
 
 #include <at1/hal.h>
 #include "present_capture.hpp"
@@ -77,19 +72,13 @@
 #endif
 
 #include "trusted.hpp"
-#include "hwstat.hpp"
 
-extern const char kSourceMemoryShader[];
+extern const char kNativeCanvasShader[];
 extern const char kBlitShader[];
 extern const char kWindowUiShader[];
 
-namespace ps2::gs {
-void swizzle_tables(std::vector<std::uint32_t> &out);
-}
-
 namespace ps2::gs::gpu {
 using GifWork = ps2::hitch::GifWork;
-namespace rb = ::ps2::gs::readback_profile;
 namespace hse = ::ps2::at1_scene_capture::hse_gif;
 
 namespace {
@@ -283,33 +272,15 @@ void fail_lost_presentation() {
         if (const auto token=pending.exchange(0)) native_pointer_presented(token,false);
 }
 
-enum Pipeline { kUpload, kCopyRead, kCopyWrite, kLoadClut, kDisplay, kSceneDraw, kResolve, kNativeUi, kPipelines };
-const char *const kEntryPoints[kPipelines] = {"upload", "copy_read", "copy_write", "load_clut", "display", "scene_draw", "resolve", "scene_canvas"};
+enum Pipeline { kSceneDraw, kNativeUi, kPipelines };
+const char *const kEntryPoints[kPipelines] = {"scene_draw", "scene_canvas"};
 constexpr bool native_command(Pipeline pipeline) { return pipeline==kSceneDraw || pipeline==kNativeUi; }
 
 constexpr std::uint32_t kParamStride = 256;
-constexpr std::uint32_t kClutSlots = hw::texture_import::clut_slots;
-constexpr std::uint32_t kClutSubmitLoads = hw::texture_import::clut_submit_capacity;
-std::uint32_t clut_submit_load_limit() {
-    static const auto limit = [] {
-        const auto value = os::env("AT1_CLUT_SUBMIT_LOADS_QA");
-        if (value.empty()) return kClutSubmitLoads;
-        std::uint32_t parsed = 0;
-        const auto end = value.data() + value.size();
-        const auto [next, error] = std::from_chars(value.data(), end, parsed);
-        if (next != end || error != std::errc{} || parsed < 64 || parsed > kClutSubmitLoads)
-            return kClutSubmitLoads;
-        std::fprintf(stderr, "[gpu] qualification: max palette loads per submission=%u\n", parsed);
-        return parsed;
-    }();
-    return limit;
-}
-constexpr std::uint32_t kClutEntries = 512;
 constexpr std::uint32_t kPrimWords = 28;
-// word 1 of a shape: its kind (0 triangle, 1 sprite, 2 line, 3 point) in the low byte, and kUpscaledSource when its texture is an
-// upscaled picture the GS drew (source_memory.wgsl reads both)
-constexpr std::uint32_t kKindMask = 0xFFu, kUpscaledSource = 0x100u, kExactRtNearest = 0x200u;
-constexpr std::uint32_t kSetupWords = 40;  // 25 fields, then the texture, frame and depth formats as the shader needs them (fmt_words)
+// Shape kind occupies the low byte; the native surface sampling hint uses bit 8.
+constexpr std::uint32_t kKindMask = 0xFFu, kUpscaledSource = 0x100u;
+constexpr std::uint32_t kSetupWords = 40; // native material record; words 25..39 are reserved
 static_assert(kPrimWords==hse::kShapeWords && kSetupWords==hse::kSetupWords && kParamStride/4==hse::kParamWords);
 constexpr std::uint32_t kMipWords = 8;     // the mipmap words of a setup, in a table beside the setups (Batch::mips, make_mip)
 
@@ -368,15 +339,9 @@ int g_boot_present_request = 0;
 std::uint32_t g_frame_latency = 0;  // pictures the swap chain may keep in flight; 0 = the library's default (2)
 std::uint32_t g_surface_width = 0, g_surface_height = 0;
 At1HalRenderPipeline g_blit = nullptr;
-At1HalBindGroup g_blit_group = nullptr;
 At1HalBuffer g_blit_params = nullptr;
-constexpr std::uint32_t kBlitScene = 0x40000000u; // previous is the row pitch, not another field
-constexpr std::uint32_t kBlitTexture = 0x20000000u;
 bool g_pc_scene = false;
 At1HalBindGroupLayout g_blit_layout = nullptr;
-At1HalBindGroup g_scene_group = nullptr;
-At1HalTexture g_blit_dummy = nullptr;
-At1HalTextureView g_blit_dummy_view = nullptr;
 struct RetainedSceneTexture {
     hw::SceneTexture texture;
     At1HalBindGroup group{};
@@ -447,8 +412,6 @@ bool begin_source_surface(const RetainedPicture &picture,bool original) {
     const auto &timing=picture.original_timing;
     return host_presentation::boundary.begin_original(timing.deadline,timing.nominal_period,timing.epoch);
 }
-At1HalBuffer g_scene_pixels = nullptr;
-std::uint64_t g_scene_capacity = 0;
 // The overlay (overlay.hpp): the quick menu's panel, drawn over the game's picture in the present pass with alpha blending. Its pixels
 // sit in a storage buffer like everything else here (no texture: the same code on every native backend).
 struct Overlay {
@@ -484,13 +447,9 @@ At1HalBindGroupLayout g_window_layout=nullptr;
 WindowReceipts encode_window_ui(At1HalRenderPass pass,const WindowPicture &window,
                                 at1::window_ui::FittedViewport fitted,bool canonical);
 WindowReceipts g_encoded_window_receipts{}; // sync completion only; async copies into its job
-std::uint32_t g_field = 0, g_last_width = 0, g_last_height = 0;
-bool g_have_previous = false;
-std::uint32_t g_scale = 1, g_copy_words = 1u << 20, g_field_words = 1u << 19;
+std::uint32_t g_scale = 1;
 int g_render_percent = 0; // nonzero only for output-driven primary startup with a drawable
 std::uint32_t g_sharp_2d = 1;
-
-std::uint32_t field_base(std::uint32_t field) { return g_copy_words + (field & 1u) * g_field_words; }
 
 bool g_timestamps = false;
 bool g_discrete_adapter = false;
@@ -502,53 +461,15 @@ std::uint64_t g_measured_ns = 0, g_measured = 0, g_total_passes = 0;
 At1HalDevice g_device = nullptr;
 At1HalLimits g_video_limits = AT1_HAL_LIMITS_INIT;
 At1HalQueue g_queue = nullptr;
-At1HalBuffer g_vram = nullptr, g_tables = nullptr, g_params = nullptr, g_data = nullptr, g_clut = nullptr, g_scratch = nullptr, g_readback = nullptr;
-bool g_rendered[512] = {};
-
-// CT24 host uploads replace RGB at every raster sample but preserve the high
-// byte. Keep g_rendered for CT32/T8H/T4H consumers; this independent certificate
-// is usable only by the native scene's bounded direct-color sprite admission.
-struct SceneRgbUploads {
-    std::array<std::uint32_t,512> blocks{}; // 32 physical 256-byte blocks per page
-    std::array<std::uint32_t,512> rgba{}; // CT32 additionally requires a uniform high byte
-    void reset() { blocks.fill(0); rgba.fill(0); }
-    void uploaded_block(std::uint32_t block, bool whole_word) {
-        if (block < blocks.size()*32u) {
-            blocks[block>>5] |= 1u<<(block&31u);
-            if (whole_word) rgba[block>>5] |= 1u<<(block&31u);
-        }
-    }
-    void invalidate(std::uint64_t lo, std::uint64_t hi) {
-        if (hi<=lo) return;
-        const auto first=lo>>13, last=(hi-1)>>13;
-        if (last-first>=512) { reset(); return; }
-        for (auto page=first; page<=last; ++page) blocks[page&511u]=rgba[page&511u]=0;
-    }
-    bool covers(std::uint64_t lo, std::uint64_t hi, bool whole_word=false) const {
-        if (hi<=lo || hi>kMemorySize) return false;
-        const auto &proof=whole_word ? rgba : blocks;
-        const auto first=lo>>8, last=(hi-1)>>8;
-        for (auto page=first>>5; page<=last>>5; ++page) {
-            auto mask=~0u;
-            if (page==first>>5) mask&=~0u<<(first&31u);
-            if (page==last>>5) mask&=~0u>>(31u-(last&31u));
-            if ((proof[page]&mask)!=mask) return false;
-        }
-        return true;
-    }
-} g_scene_rgb_uploads;
+At1HalBuffer g_params = nullptr, g_data = nullptr;
 std::uint64_t g_params_size = 0, g_data_size = 0;
 At1HalBindGroupLayout g_layout = nullptr;
-At1HalPipelineLayout g_pipeline_layout = nullptr;
 At1HalBindGroup g_group = nullptr;
-At1HalComputePipeline g_pipelines[kPipelines] = {};
-At1HalComputePipeline g_native_clut_pipeline = nullptr;
 struct Command {
     Pipeline pipeline;
     std::uint32_t x, y;
     std::uint32_t param;
     bool mip = false;  // source mip metadata is consumed by the native material owner
-    bool covered_clut = false; // keep the command index for native interleaving
     std::uint32_t primitives{};
 };
 
@@ -563,10 +484,8 @@ struct HitchWork {
 HitchWork g_hitch_now, g_hitch_before[3];
 
 // PS2_BATCH_LOG=1: once per frame, why the drawing batches ended (docs/speed.md, "The arena dip")
-enum Why { kWhyKey, kWhyTexel, kWhyUnder, kWhyOverlap, kWhyZ, kWhyUpload, kWhyClut, kWhyCopy, kWhySize, kWhyFlush,
-kWhys };
-const char *const kWhyName[kWhys] = {"buffers", "texel", "drawn-under", "overlap", "depth", "upload", "palette", "copy", "size", "other"
-};
+enum Why { kWhyKey, kWhySize, kWhyFlush, kWhys };
+const char *const kWhyName[kWhys] = {"target", "size", "other"};
 Why g_why = kWhyFlush;
 std::uint32_t g_why_runs[kWhys] = {}, g_why_prims[kWhys] = {};
 const bool g_batch_log = std::getenv("PS2_BATCH_LOG") != nullptr;
@@ -685,8 +604,6 @@ inline void write(At1HalQueue queue, At1HalBuffer buffer, std::uint64_t offset, 
 std::vector<Command> g_commands;
 std::vector<std::array<std::uint32_t, kParamStride / 4>> g_param_records;
 struct Arena {
-    struct TitlePayload { std::uint64_t offset, bytes; unsigned id; };
-    std::vector<TitlePayload> title_payloads;
     std::unique_ptr<std::uint32_t[]> words;
     std::size_t used = 0, capacity = 0;
 
@@ -705,7 +622,7 @@ struct Arena {
     }
     std::size_t size() const { return used; }
     bool empty() const { return !used; }
-    void clear() { used = 0; title_payloads.clear(); }
+    void clear() { used = 0; }
     std::uint32_t *data() { return words.get(); }
     std::uint32_t &operator[](std::size_t i) { return words[i]; }
 } g_arena;
@@ -717,7 +634,6 @@ struct Arena {
 struct ResidentTransfer {
     std::uint64_t arena{}, resident{}, bytes{};
     bool warming{};  // arena -> resident on the first submission
-    unsigned title_id{};
 };
 struct ResidentTextures {
     struct Entry {
@@ -752,7 +668,7 @@ struct ResidentTextures {
     }
     void admit_payload(std::uint32_t arena_word,const std::shared_ptr<const void> &owner,
                        std::span<const std::uint32_t> payload,const std::string &key,
-                       std::uint64_t generation,std::uint64_t serial,unsigned title_id=0,
+                       std::uint64_t generation,std::uint64_t serial,
                        const std::shared_ptr<const at1::hd::Image> &image={}) try {
         if(!buffer || !owner || payload.empty())return;
         const auto bytes=std::uint64_t(payload.size())*4;
@@ -787,7 +703,7 @@ struct ResidentTextures {
                 (old->width==image->width && old->height==image->height && old->format==image->format &&
                  old->art_profile==image->art_profile && old->blocks==image->blocks)));
             if(exact) {
-                if(initialized(e))transfers.push_back({at,e.offset,bytes,false,title_id});
+                if(initialized(e))transfers.push_back({at,e.offset,bytes,false});
                 return;
             }
         }
@@ -802,7 +718,7 @@ struct ResidentTextures {
                     // owns its descriptor, but consumes no additional GPU bytes.
                     const Entry shared{image,owner,payload.data(),payload.size(),generation,e.serial,e.offset,e.warm_transfer};
                     entries.insert_or_assign(key,shared);
-                    if(initialized(shared))transfers.push_back({at,shared.offset,bytes,false,title_id});
+                    if(initialized(shared))transfers.push_back({at,shared.offset,bytes,false});
                     return;
                 }
             }
@@ -812,7 +728,7 @@ struct ResidentTextures {
         if(transfers.size()==transfers.capacity())
             transfers.reserve(std::max<std::size_t>(16,transfers.capacity()*2));
         entries.insert_or_assign(key,Entry{image,owner,payload.data(),payload.size(),generation,serial,used,transfers.size()});
-        transfers.push_back({at,used,bytes,true,title_id});
+        transfers.push_back({at,used,bytes,true});
         used+=bytes;
         // This optional index may allocate. Publish it only after the cold
         // transfer owns the bytes, so a failed insertion cannot expose an
@@ -823,9 +739,9 @@ struct ResidentTextures {
         // must not affect draw admission or its replacement precedence.
     }
     void admit(std::uint32_t arena_word,const std::shared_ptr<const at1::hd::Image> &image,
-               std::uint64_t generation,std::uint64_t serial,unsigned title_id=0) try {
+               std::uint64_t generation,std::uint64_t serial) try {
         if(image)admit_payload(arena_word,image,{image->blocks.data(),image->blocks.size()},
-                              "image:"+image->key,generation,serial,title_id,image);
+                              "image:"+image->key,generation,serial,image);
     } catch(const std::bad_alloc &) {}
     template<class T> void admit_immutable(std::uint32_t arena_word,const std::shared_ptr<const T> &owner,
                                           std::span<const std::uint32_t> payload,std::uint64_t serial) try {
@@ -836,92 +752,10 @@ struct ResidentTextures {
     } catch(const std::bad_alloc &) {}
 } g_texture_resident;
 
-// Private whole-image material: content ownership is unrelated to guest
-// pointers, VRAM page stamps, DDS lookup, and playhead/tint/opacity changes.
-struct TitleIoCounters {
-    std::atomic<std::uint64_t> host{}, fills{}, reads{};
-};
-// Five retail images fit comfortably; bound diagnostic cardinality even
-// if a debugger or savestate keeps modifying the authenticated buffers.
-std::array<TitleIoCounters, 18> g_title_io;
-struct TitleBackdrop {
-    struct Entry {
-        std::vector<std::uint8_t> rgb;
-        std::shared_ptr<const at1::hd::Image> image;
-    };
-    std::array<Entry, 8> cache;
-    unsigned next{}, cursor{}, count{};
-    std::uint64_t version{}, backdrop_version{};
-    std::uint64_t tex0{};
-    std::uint32_t x{}, y{};
-    std::array<std::uint32_t, 2> rgba{};
-    std::array<std::shared_ptr<const at1::hd::Image>, 2> images;
-    std::shared_ptr<const at1::hd::Image> batch;
-    const State *batch_state{}; // valid only inside synchronous emit_title/flush_batch
-    const Vertex *batch_vertices{};
-    hw::TitleLayer batch_layer{};
-    std::uint32_t batch_material = hw::kOwnedRgba;
-    bool title_lease = false; // excludes the generic strip producer, which uses the same material path
-    std::uint64_t payload_serial{};
-    std::vector<std::pair<std::shared_ptr<const at1::hd::Image>, std::uint32_t>> payloads;
-    std::atomic<std::uint64_t> one{}, two{}, direct{}, layers{}, hit{}, miss{};
-
-    std::shared_ptr<const at1::hd::Image> image(std::span<const std::uint8_t> rgb, bool draw_only) {
-        using namespace at1_title_backdrop;
-        if (rgb.size() != rgb_bytes) return {};
-        for (const auto &e : cache)
-            if (e.rgb.size() == rgb.size() && e.image->key.starts_with("at1-title/") != draw_only &&
-                std::memcmp(e.rgb.data(), rgb.data(), rgb.size()) == 0) {
-                if (!draw_only) hit.fetch_add(1, std::memory_order_relaxed);
-                return e.image;
-            }
-        auto im = std::make_shared<at1::hd::Image>();
-        im->key = draw_only ? "at1-backdrop/" + std::to_string(++backdrop_version) : "at1-title/" + std::to_string(++version);
-        im->width = width; im->height = height; im->format = 4;
-        std::vector<std::uint32_t> blocks(width * height);
-        for (unsigned y = 0; y < height; ++y) for (unsigned x = 0; x < width; ++x) {
-            const auto i = rgb_offset(x,y);
-            blocks[y*width+x] = rgb[i] | (std::uint32_t(rgb[i+1]) << 8) | (std::uint32_t(rgb[i+2]) << 16);
-        }
-        im->blocks = std::move(blocks);
-        cache[next] = {std::vector<std::uint8_t>(rgb.begin(), rgb.end()), im};
-        next = (next + 1) % cache.size();
-        if (!draw_only) miss.fetch_add(1, std::memory_order_relaxed);
-        return im;
-    }
-} g_title_backdrop;
-
-std::uint32_t title_material(std::uint64_t serial) {
-    auto &title = g_title_backdrop;
-    const auto &image = title.batch;
-    const bool is_title = image->key.starts_with("at1-title/");
-    if (title.payload_serial != serial) { title.payloads.clear(); title.payload_serial = serial; }
-    const auto found = std::find_if(title.payloads.begin(), title.payloads.end(), [&](const auto &p) { return p.first == image; });
-    std::uint32_t at;
-    if (found != title.payloads.end()) at = found->second;
-    else {
-        at = static_cast<std::uint32_t>(g_arena.size());
-        const auto bytes = image->blocks.size() * 4;
-        const auto id = is_title ? static_cast<unsigned>(std::min<unsigned long>(17, std::strtoul(image->key.c_str() + 10, nullptr, 10))) : 0u;
-        std::memcpy(g_arena.grow(image->blocks.size()), image->blocks.data(), bytes);
-        title.payloads.emplace_back(image, at);
-        if (id) g_arena.title_payloads.push_back({std::uint64_t(at)*4, bytes, id});
-        g_texture_resident.admit(at, image, 0, serial, id);
-    }
-    if (is_title) title.layers.fetch_add(1, std::memory_order_relaxed);
-    const std::uint32_t table[] = {at, image->width, image->height, 0, 0, image->width, image->height, title.batch_material};
-    const auto offset = static_cast<std::uint32_t>(g_arena.size());
-    std::memcpy(g_arena.grow(std::size(table)), table, sizeof table);
-    return offset;
-}
-
 template<class Write>
 void upload_arena(Arena &arena,std::span<const ResidentTransfer> transfers,Write write) {
     const auto write_part = [&](std::uint64_t offset,std::uint64_t bytes) {
         write(offset,arena.data()+offset/4,bytes);
-        for(const auto &p:arena.title_payloads)
-            if(p.offset>=offset && p.offset+p.bytes<=offset+bytes)
-                g_title_io[p.id].host.fetch_add(1,std::memory_order_relaxed);
     };
     std::uint64_t begin=0;
     for(const auto &copy:transfers)if(!copy.warming) {
@@ -941,11 +775,9 @@ std::uint64_t encode_resident_textures(At1HalEncoder enc) {
     for(const auto &copy:g_texture_resident.transfers) {
         if(copy.warming) {
             at1HalEncoderCopyBufferToBuffer(enc,g_data,copy.arena,g_texture_resident.buffer,copy.resident,copy.bytes);
-            if(copy.title_id)g_title_io[copy.title_id].fills.fetch_add(1,std::memory_order_relaxed);
             ++cold;
         } else {
             at1HalEncoderCopyBufferToBuffer(enc,g_texture_resident.buffer,copy.resident,g_data,copy.arena,copy.bytes);
-            if(copy.title_id)g_title_io[copy.title_id].reads.fetch_add(1,std::memory_order_relaxed);
             ++hits;skipped+=copy.bytes;
         }
     }
@@ -956,17 +788,7 @@ std::uint64_t encode_resident_textures(At1HalEncoder enc) {
     if(cold)g_resident_cold.fetch_add(cold,std::memory_order_relaxed);
     return skipped;
 }
-std::uint32_t g_clut_slot = 0, g_clut_cursor = 0, g_clut_loads = 0, g_texflushes = 0;
 std::uint32_t g_setup_serials = 0;  // numbers the rebuilds of g_setup_cache
-
-struct Image {
-    bool active = false;
-    bool rgb_uninterrupted = true;
-    bool authored_scratch = false;
-    std::uint32_t dbp = 0, dbw = 0, dpsm = 0, dsax = 0, dsay = 0, rrw = 0, total = 0, done = 0, bpp = 32, lead_bits = 0, id = 0;
-    std::vector<std::uint8_t> pending;
-} g_image;
-std::uint32_t g_image_ids = 0;
 
 struct Range {
     std::uint64_t lo = ~0ull, hi = 0;
@@ -977,35 +799,14 @@ struct Range {
     }
 };
 
-// Transfer and texture addresses wrap in the same 4 MiB VRAM. Range also
-// describes non-VRAM arenas, so keep its ordinary interval predicate intact.
-bool vram_overlaps(const Range &a, const Range &b) {
-    if (a.hi<=a.lo || b.hi<=b.lo) return false;
-    const auto na=a.hi-a.lo, nb=b.hi-b.lo;
-    if (na>=kMemorySize || nb>=kMemorySize) return true;
-    constexpr auto mask=std::uint64_t(kMemorySize-1);
-    return ((b.lo-a.lo)&mask)<na || ((a.lo-b.lo)&mask)<nb;
-}
-
 namespace owned_image=hw::native_image;
-// Only the ingress adapter knows where an old guest handle currently names
-// an asset. Native materials retain the immutable value, not this placement.
-struct ImagePlacement {
-    owned_image::SourceKey key;
-    std::shared_ptr<const owned_image::Image> image;
-    std::uint32_t bp{},bw{};
-    Range range;
-    bool packed{};
-};
 owned_image::Registry g_native_images;
-std::vector<ImagePlacement> g_image_placements;
 std::map<owned_image::Texture::Key,std::weak_ptr<const owned_image::Texture>> g_image_bindings;
 using PaletteViewKey=std::array<std::uint64_t,7>;
 std::map<PaletteViewKey,std::weak_ptr<const owned_image::Palette>> g_palette_views;
 std::optional<PaletteViewKey> g_palette_selection;
 unsigned g_image_publications{};
 std::shared_ptr<const owned_image::Palette> g_image_palette;
-bool g_image_palette_dirty{},g_image_materializing{};
 std::optional<::at1::display_resources::Turn> g_native_display;
 struct SurfaceReadback {
     hw::SceneColorRead image;
@@ -1013,80 +814,10 @@ struct SurfaceReadback {
 };
 std::array<SurfaceReadback,2> g_surface_readbacks;
 
-std::uint64_t native_display_color(unsigned bp,unsigned bw,unsigned format) {
-    if(!g_native_display || bw!=10 || format>1)return 0;
-    if(bp==140*32)return g_native_display->resources->colors[0].value;
-    if(!bp)return g_native_display->resources->colors[1].value;
-    return 0;
-}
-void materialize_images(const Range &range={0,kMemorySize},bool revoke=false);
-void materialize_palette();
 void reset_native_images();
-bool load_native_palette(std::uint64_t,std::uint64_t);
-void invalidate_native_palette(const std::uint32_t *);
 owned_image::TextureLease bind_native_image(const std::uint32_t *,const std::uint32_t *,scene_source::ImageSource={},
                                           const scene_source::PaletteSource & = {},
                                           std::span<const scene_source::ImageSource> = {});
-void prepare_image_reader(const std::uint32_t *,const std::uint32_t *);
-
-// One authenticated movie generation per physical bank. The guest can scan
-// the previous bank while the next complete kick writes the other bank.
-struct FmvPicture {
-    std::shared_ptr<const at1::hd::Image> image;
-    Range color;
-    std::uint32_t bp = 0, psm = 0;
-    bool linear = false;
-    std::uint64_t after_wide_seal = 0; // exact still-owned source at this certified movie kick
-};
-constexpr std::uint32_t kFmvBankB=(at1_fmv::height/32)*(at1_fmv::width/64)*32;
-std::array<FmvPicture,2> g_fmv_banks;
-FmvPicture *fmv_bank(std::uint32_t bp) {
-    return bp==0 ? &g_fmv_banks[0] : bp==kFmvBankB ? &g_fmv_banks[1] : nullptr;
-}
-struct FmvRaster {
-    std::shared_ptr<const at1::hd::Image> image;
-    At1HalBuffer target = nullptr;
-    std::uint32_t width = 0, height = 0, pitch = 0;
-    bool linear = false;
-    bool operator==(const FmvRaster &) const = default;
-};
-FmvRaster g_fmv_raster;
-struct FmvSeal {
-    At1HalBindGroup group = nullptr;
-    FmvRaster raster;
-} g_fmv_seal;
-void fmv_scene_encode(At1HalEncoder enc);
-
-// A seal is a content generation, not a native attachment's reusable ID.
-// Only this one source can own the current resolved pixels. A physical
-// write retires this proof even when hwdraw correctly mirrors that write.
-struct RasterSeal {
-    std::uint64_t frame = 0;
-    At1HalBuffer pixels = nullptr;
-    Range color;
-    std::uint32_t bp = 0, psm = 0, surface_w = 0, surface_h = 0;
-    int render_percent = 0;
-    native_video::Rect fitted{};
-    native_video::SceneExtent raster{};
-    bool wide = false;
-    bool classic_raster = false;
-    // A content generation can survive several scanout tokens before a bank
-    // flip. Keep its original frame for the certified movie's ownership link,
-    // and track token continuity separately while its exact RGB stays intact.
-    std::uint64_t last_source_frame = 0;
-    std::uint64_t texture_generation = 0;
-    ::at1::camera::AspectRatio aspect = ::at1::camera::classic_aspect;
-} g_raster_seal;
-
-void fmv_written(const Range &r) {
-    // GS VRAM wraps at 4 MiB. Refuse a potentially wrapped write rather
-    // than trusting a linear non-overlap with the certified physical bank.
-    if (r.hi<=r.lo) return;
-    if (g_raster_seal.frame && (r.hi>kMemorySize || g_raster_seal.color.overlaps(r.lo,r.hi)))
-        g_raster_seal = {};
-    for (auto &bank:g_fmv_banks)
-        if (bank.image && (r.hi>kMemorySize || bank.color.overlaps(r.lo,r.hi))) bank = {};
-}
 
 std::uint32_t g_dense_scene_w = 0, g_dense_scene_h = 0, g_dense_logical_w = 0, g_dense_logical_h = 0;
 bool g_scene_target_wide = false;
@@ -1174,7 +905,7 @@ struct Job {
     at1::dialogue_scene::Receipt side_balloon;
     desktop_input::GeometryReceipt pointer_geometry;
     void (*render_wake)(){}; // captured before handing off this job
-    rb::Token readback_profile;  // diagnostic identity only; no guest/scheduling state
+
     At1HalBuffer data = nullptr, params = nullptr;
     bool measure = false, writes = false;  // writes: the job writes the arena and parameter records first
     bool blit = false;                     // and before them present()'s picture parameters
@@ -1234,12 +965,8 @@ struct BatchFringe {
 struct FringeProof {
     std::uint64_t epoch, invocation, serial;
     std::size_t commands, prefix;
-    at1::hd::TextureRect rect;
-    Range indices, palette;
-    at1::hd::Consumer::FringeShadowObservation shadow;
     hw::FringePosition position;
 };
-std::optional<FringeProof> g_fringe_at_tag;
 struct SpriteImageMaterial {
     scene_source::ImageSource image;
     scene_source::PaletteSource palette;
@@ -1254,7 +981,6 @@ struct Batch {
         std::array<std::uint32_t,kPrimWords> shape;
     };
     std::vector<SceneOnlySprite> scene_only;
-    bool across_clut = false;
     std::vector<std::uint32_t> setups;
     std::vector<SpriteImageMaterial> images; // immutable source selection at the draw, one per setup
     std::vector<at1::hd::Request> hd; // raw source registers, not clamped setup fields
@@ -1278,350 +1004,24 @@ struct Batch {
     bool any_mip = false;             // a setup of the batch has mipmap words that are not zero: the table goes to the chip
     std::uint32_t setup_serial = 0;  // the cache serial of the setup that is the last one of `setups`; 0: none (see draw)
     std::uint64_t key = ~0ull;
+    std::uint64_t color_resource{},depth_resource{};
     int minx = 1 << 30, miny = 1 << 30, maxx = -1, maxy = -1;
     std::uint32_t fbp = 0, fbw = 0, fpsm = 0, zbp = 0, zpsm = 0;
     bool zte = false, zwrite = false;
-    std::uint32_t texflushes = 0;
-    int rx0 = 0, ry0 = 0, rx1 = -2, ry1 = -2;
-    Range fb_range, z_range;
 } g_batch;
 
 struct SetupCache {
-    std::uint32_t generation = ~0u, clut = ~0u, serial = 0;
+    std::uint32_t generation = ~0u, serial = 0;
+    std::uint64_t color_resource{},depth_resource{};
     std::uint64_t attr = ~0ull;
     std::uint32_t setup[kSetupWords] = {};
     std::uint32_t mip[kMipWords] = {};
     std::uint32_t mip_top = 0;  // the highest mip level a pixel of this setup can read (make_mip); 0: only the base texture
     std::uint32_t flags = 0;
     std::uint64_t key = 0;
-    Range tex;
 } g_setup_cache;
 
-struct PreOp {
-    bool clut = false;
-    bool rect_unaliased = false;  // upload: coordinates/page pitch/4 MiB wrapping do not alias disjoint rectangles
-    bool authored_scratch = false;
-    std::uint32_t rec[12] = {};
-    Range range;
-    std::uint32_t x0 = 0, y0 = 0, x1 = 0, y1 = 0, image = 0;
-};
-
-bool uploads_overlap(const PreOp &a, const PreOp &b) {
-    // The rectangle shortcut (including chunks of one IMAGE) is valid only
-    // without physical/coordinate wrapping or x spilling past the page pitch.
-    // Otherwise keep dispatch order even when the unwrapped byte ranges differ.
-    if (!a.rect_unaliased || !b.rect_unaliased) return true;
-    if (a.image && a.image == b.image) return false;
-    if (!a.range.overlaps(b.range.lo, b.range.hi)) return false;
-    if (a.rec[0] != b.rec[0] || a.rec[1] != b.rec[1] || a.rec[2] != b.rec[2]) return true;
-    return a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1;
-}
-
-// A broad-phase for a homogeneous, unaliased upload run. Disjoint 16x16
-// coordinate cells prove uploads_overlap false for the same base/pitch/format;
-// a shared cell is NOT a conflict proof and still takes the exact predicate.
-// Fixed 2 KiB scratch, no allocations or state retained across emit_pre groups.
-struct UploadCoverage {
-    std::array<std::uint64_t, 256> cells;
-    void clear() { cells.fill(0); }
-    bool add(const PreOp &op) {
-        const std::uint32_t first = op.x0 / 16, last = op.x1 / 16;
-        bool separate = true;
-        for (std::uint32_t word = first / 64; word <= last / 64; ++word) {
-            std::uint64_t mask = ~std::uint64_t{0};
-            if (word == first / 64) mask &= mask << (first % 64);
-            if (word == last / 64) mask &= ~std::uint64_t{0} >> (63 - last % 64);
-            for (std::uint32_t row = op.y0 / 16; row <= op.y1 / 16; ++row) {
-                auto &used = cells[row * 2 + word];
-                separate = separate && !(used & mask);
-                used |= mask;
-            }
-        }
-        return separate;
-    }
-};
-
-// Uploads and CLUT loads run before the pending primitive batch unless they touch memory it reads or writes.
-std::vector<PreOp> g_pre;
-// Every PreOp is queued by queue_pre() and the queue is drained by emit_pre().
-// A slot-only CLUT queue has no canonical memory writes.
-bool g_pre_has_upload = false;
-std::vector<Range> g_batch_reads;
-
-// The words of graphics memory that the sprites of the open batch write, one bit per 32-bit word. The page and box tests that cut a batch
-// before a shape that reads what the batch draws are all that most shapes need, but a sprite that reads memory in another layout than the frame (Metal
-// Gear Solid 3 expands 8-bit indices in place into 32-bit pixels, 7,168 sprites of 16 pixels per frame) touches the same pages as the sprites before it
-// and almost never the same words. The set is built when the first such sprite asks (from every shape of the batch, which must all be small sprites)
-// and then grows with each sprite that joins; state 2 means a shape the set cannot hold is in the batch, and then the old tests decide alone.
-struct Exact {
-    std::vector<std::uint64_t> written;
-    std::vector<std::uint32_t> dirty;  // the parts of `written` that are not zero, so a reset does not clear 128 KB
-    int state = 0;                     // 0 not built, 1 holds every shape of the batch, 2 cannot
-    Range reads;                       // state 1: the range of bytes that the reads of the region-repeat sprites of the batch span (what their snapshot has to cover)
-    bool reads_ok = true;              // false when one of those sprites cannot be listed: the snapshot then takes the whole texture
-    Range pending;                     // the reads of the sprite exact_clear just allowed, until exact_follow has seen it appended
-    bool pending_valid = false;
-    std::uint32_t tests = 0, merged = 0, hazards = 0, refused = 0;  // PS2_BATCH_LOG: sprites asked, joined, kept out by a real overlap, kept out because no exact set could be made
-    std::uint64_t ns[2] = {};                                         // PS2_BATCH_LOG: processor time spent asking (exact_clear) and following (exact_follow)
-} g_exact;
-
-// Adds the time of its scope to g_exact.ns[which] when PS2_BATCH_LOG is on.
-struct ExactTimer {
-    bool on;
-    int which;
-    std::chrono::steady_clock::time_point start;
-    explicit ExactTimer(int w);
-    ~ExactTimer();
-};
-std::vector<std::uint32_t> g_swizzle;  // the processor's copy of the shader's address tables (swizzle_tables)
-
-ExactTimer::ExactTimer(int w) : on(g_batch_log), which(w), start(g_batch_log ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{}) {}
-ExactTimer::~ExactTimer() {
-    if (on) {
-        const auto d = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count());
-        g_exact.ns[which] += d;
-    }
-}
-
-void exact_reset() {
-    for (const std::uint32_t i : g_exact.dirty) g_exact.written[i] = 0;
-    g_exact.dirty.clear();
-    g_exact.state = 0;
-    g_exact.reads = Range{};
-    g_exact.reads_ok = true;
-    g_exact.pending_valid = false;
-}
-
-// The shader's addr() (source_memory.wgsl) for the format words `f` of a setup (fmt_words): the word of graphics memory that texel or pixel (x, y) lives in.
-std::uint32_t word_at(const std::uint32_t *f, std::uint32_t x, std::uint32_t y) {
-    const std::uint32_t pws = f[3] & 15u, phs = (f[3] >> 4) & 15u, nbit = (f[3] >> 10) & 1u;
-    const std::uint32_t n = g_swizzle[f[2] + ((y & ((1u << phs) - 1u)) << pws) + (x & ((1u << pws) - 1u))];
-    const std::uint32_t a = f[0] + ((x >> pws) + (y >> phs) * f[1]) * 8192u + (n >> nbit);
-    return (a & 0x3FFFFFu) >> 2;
-}
-
-constexpr std::uint32_t kExactPixels = 1024;  // the largest sprite whose pixels are listed word by word, and the most texels one sprite is asked about
-
-// The whole texel coordinates (before the wrap mode, `lo` to `hi` on each axis) that the pixels of a sprite can read, worked out the way the draw program does it
-// (shade_at, sample in source_memory.wgsl): a pixel's position is x + j / SCALE (upscaled, moved back by (1 - 1 / SCALE) / 2), the texture coordinate is linear in it, a nearest read takes floor(u) and a bilinear one the
-// four texels from floor(u - 0.5) on. A texel more on each side only where the 32-bit float arithmetic of the draw program may not give exactly the number worked out here: in
-// the plain case (texture coordinates in 12.4 fixed point, a sprite whose width in pixels is a power of two) every step is exact and a coordinate that lies on a texel edge
-// (the usual half-texel offset of a bilinear sprite) is not widened, so the sprite does not touch the row above it.
-bool sprite_taps(const std::uint32_t *rec, const std::uint32_t *setup, int minx, int miny, int maxx, int maxy, int lo[2], int hi[2]) {
-    if ((rec[1] & kKindMask) != 1 || !(setup[0] & 2u)) return false;
-    const bool fst = setup[0] & 16u, bilinear = setup[0] & 16384u;
-    float f[4], uv[6];
-    std::memcpy(f, rec + 4, sizeof f);
-    std::memcpy(uv, rec + 15, sizeof uv);
-    const double samples = static_cast<double>(g_scale);
-    for (int axis = 0; axis < 2; ++axis) {
-        const double origin = f[axis], d = f[2 + axis], a = uv[axis], b = uv[3 + axis];
-        const int from = axis ? miny : minx, to = axis ? maxy : maxx;
-        double k = 1.0 / 16.0;
-        bool exact = true;
-        if (!fst) {
-            double q = uv[5];
-            if (q == 0.0) q = 1.0;
-            k = static_cast<double>(1u << (axis ? (setup[15] >> 8) : (setup[15] & 0xFFu))) / q;
-            exact = false;
-        }
-        int exponent;
-        if (!(std::fabs(d) < 4096.0) || (d != 0.0 && std::frexp(std::fabs(d), &exponent) != 0.5) || to - from > 63 || !(std::fabs(a) < 32768.0) || !(std::fabs(b) < 32768.0) || (g_scale != 1 && g_scale != 2)) exact = false;
-        const auto at = [&](double p) { return (a + (b - a) * (d != 0.0 ? (p - origin) / d : 0.0)) * k; };
-        // upscaled, a sample stands for the centre of its place less half a pixel (shade_at), up to (1 - 1 / SCALE) / 2 before x
-        const double centre = g_scale > 1 ? 0.5 / samples - 0.5 : 0.0;
-        double u0 = at(static_cast<double>(from) + centre), u1 = at(static_cast<double>(to) + (samples - 1.0) / samples);
-        if (u0 > u1) std::swap(u0, u1);
-        const double m = exact ? 0.0 : 1.0 / 64.0;
-        if (!(std::fabs(u0) < 1e6) || !(std::fabs(u1) < 1e6)) return false;
-        int l = static_cast<int>(std::floor(u0 - m)), h = static_cast<int>(std::floor(u1 + m));
-        if (bilinear) {
-            l = std::min(l, static_cast<int>(std::floor(u0 - 0.5 - m)));
-            h = std::max(h, static_cast<int>(std::floor(u1 - 0.5 + m)) + 1);
-        }
-        lo[axis] = l;
-        hi[axis] = h;
-    }
-    return true;
-}
-
-// The coordinates one axis reaches through the wrap mode (the shader's wrap_coord) when the whole coordinates `a` to `b` are asked for. False when there would be more than 32.
-bool tap_axis(std::uint32_t mode, int a, int b, int size, std::uint32_t minv, std::uint32_t maxv, int *out, int &n) {
-    n = 0;
-    if (b - a > 31 || (mode == 2 && maxv < minv)) return false;
-    for (int t = a; t <= b; ++t) {
-        int r;
-        switch (mode) {
-        case 0: r = t & (size - 1); break;
-        case 1: r = std::clamp(t, 0, size - 1); break;
-        case 2: r = std::clamp(t, static_cast<int>(minv), static_cast<int>(maxv)); break;
-        default: r = static_cast<int>((static_cast<std::uint32_t>(t) & minv) | maxv); break;
-        }
-        bool seen = false;
-        for (int i = 0; i < n && !seen; ++i) seen = out[i] == r;
-        if (!seen) out[n++] = r;
-    }
-    return true;
-}
-
-// Calls visit(word) for every word of graphics memory that the texture reads of a sprite can touch (the same word may come more than once). False, with nothing
-// visited, when they cannot be listed: not a sprite, not textured, or more than kExactPixels texels.
-template <typename Visit>
-bool sprite_reads(const std::uint32_t *rec, const std::uint32_t *setup, int minx, int miny, int maxx, int maxy, Visit visit) {
-    if (g_swizzle.empty()) return false;
-    int lo[2], hi[2], us[32], vs[32], nu, nv;
-    if (!sprite_taps(rec, setup, minx, miny, maxx, maxy, lo, hi) ||
-        !tap_axis((setup[7] >> 24) & 3u, lo[0], hi[0], 1 << (setup[15] & 0xFFu), setup[18] & 0xFFFFu, setup[18] >> 16, us, nu) ||
-        !tap_axis((setup[7] >> 26) & 3u, lo[1], hi[1], 1 << (setup[15] >> 8), setup[19] & 0xFFFFu, setup[19] >> 16, vs, nv) || nu * nv > static_cast<int>(kExactPixels))
-        return false;
-    for (int j = 0; j < nv; ++j)
-        for (int i = 0; i < nu; ++i) visit(word_at(setup + 25, static_cast<std::uint32_t>(us[i]), static_cast<std::uint32_t>(vs[j])));
-    return true;
-}
-
-// A textured sprite whose draw program reads (u & MINU) | MAXU on an axis: the range its reads span is not the range of its corners.
-bool region_repeat(const std::uint32_t *setup) { return (setup[0] & 2u) && ((((setup[7] >> 24) & 3u) == 3u) || (((setup[7] >> 26) & 3u) == 3u)); }
-
-// The words from the first to the last that the texture reads of a sprite can touch, as a range of bytes; false when they cannot be listed.
-bool sprite_read_range(const std::uint32_t *rec, const std::uint32_t *setup, int minx, int miny, int maxx, int maxy, Range &out) {
-    std::uint32_t first = ~0u, last = 0;
-    if (!sprite_reads(rec, setup, minx, miny, maxx, maxy, [&](std::uint32_t word) {
-            first = std::min(first, word);
-            last = std::max(last, word);
-        }))
-        return false;
-    out = Range{};
-    out.add(static_cast<std::uint64_t>(first) * 4, static_cast<std::uint64_t>(last) * 4 + 4);
-    return true;
-}
-
-// Adds the words a sprite of the batch writes in the frame (every pixel of its box). False when the shape is no sprite, is larger than kExactPixels, or the frame is not a
-// colour format. The depth buffer is not listed: a read that comes near it cuts the batch by pages (draw).
-bool exact_add(const std::uint32_t *rec, const std::uint32_t *setup) {
-    const std::uint32_t fpsm = setup[3];
-    if ((rec[1] & kKindMask) != 1 || (fpsm != PSMCT32 && fpsm != PSMCT24 && fpsm != PSMCT16 && fpsm != PSMCT16S)) return false;
-    const std::uint32_t x0 = rec[2] & 0xFFFFu, y0 = rec[2] >> 16, x1 = rec[3] & 0xFFFFu, y1 = rec[3] >> 16;
-    if (x1 < x0 || y1 < y0 || static_cast<std::uint64_t>(x1 - x0 + 1) * (y1 - y0 + 1) > kExactPixels) return false;
-    Exact &e = g_exact;
-    for (std::uint32_t y = y0; y <= y1; ++y)
-        for (std::uint32_t x = x0; x <= x1; ++x) {
-            const std::uint32_t word = word_at(setup + 30, x, y);
-            std::uint64_t &part = e.written[word >> 6];
-            if (!part) e.dirty.push_back(word >> 6);
-            part |= 1ull << (word & 63u);
-        }
-    return true;
-}
-
-void exact_fail() {
-    exact_reset();
-    g_exact.state = 2;
-}
-
-// Adds a region-repeat sprite's reads to the range the batch's snapshot has to cover; with `known` the range was just worked out by exact_clear.
-void exact_reads(const std::uint32_t *rec, const std::uint32_t *setup, bool known) {
-    Exact &e = g_exact;
-    if (!region_repeat(setup)) return;
-    Range r;
-    if (known) r = e.pending;
-    else if (!sprite_read_range(rec, setup, static_cast<int>(rec[2] & 0xFFFFu), static_cast<int>(rec[2] >> 16), static_cast<int>(rec[3] & 0xFFFFu), static_cast<int>(rec[3] >> 16), r)) {
-        e.reads_ok = false;
-        return;
-    }
-    e.reads.add(r.lo, r.hi);
-}
-
-// Called after a shape joined the batch: the set follows it, or is given up for this batch.
-void exact_follow(const std::uint32_t *rec, const std::uint32_t *setup) {
-    Exact &e = g_exact;
-    const bool known = e.pending_valid;
-    e.pending_valid = false;
-    if (e.state != 1) return;
-    const ExactTimer timer(1);
-    if (!exact_add(rec, setup)) exact_fail();
-    else exact_reads(rec, setup, known);
-}
-
-// True when the sprite about to join the batch (`rec` with its box, before it is appended) reads no word that a shape of the batch writes in the frame, so that every read of
-// the batch copy is also what the shapes in drawing order would have read; `reads` is the range of bytes its reads span. False means a word is shared, or "cannot say": the old
-// tests decide. (The depth buffer is judged by pages by the caller.)
-bool exact_clear(const std::uint32_t *rec, const std::uint32_t *setup, int minx, int miny, int maxx, int maxy, Range &reads) {
-    const GifWork::Scope sample(GifWork::hazards);
-    Exact &e = g_exact;
-    const ExactTimer timer(0);
-    ++e.tests;
-    e.pending_valid = false;
-    if (g_swizzle.empty()) {
-        ++e.refused;
-        return false;
-    }
-    if (e.state == 0) {
-        Batch &b = g_batch;
-        if (e.written.empty()) e.written.assign(kMemorySize / 4 / 64, 0);
-        e.state = 1;
-        const std::size_t prims = b.prims.size() / kPrimWords;
-        for (std::size_t i = 0; i < prims && e.state == 1; ++i) {
-            const std::uint32_t *r = b.prims.data() + i * kPrimWords;
-            const std::uint32_t *rs = b.setups.data() + r[0] * kSetupWords;
-            if (!exact_add(r, rs)) exact_fail();
-            else exact_reads(r, rs, false);
-        }
-    }
-    bool shared = false;
-    std::uint32_t first = ~0u, last = 0;
-    if (e.state != 1 || !sprite_reads(rec, setup, minx, miny, maxx, maxy, [&](std::uint32_t word) {
-            shared = shared || (e.written[word >> 6] >> (word & 63u)) & 1u;
-            first = std::min(first, word);
-            last = std::max(last, word);
-        })) {
-        ++e.refused;
-        return false;
-    }
-    if (shared) {
-        ++e.hazards;
-        return false;
-    }
-    reads = Range{};
-    reads.add(static_cast<std::uint64_t>(first) * 4, static_cast<std::uint64_t>(last) * 4 + 4);
-    e.pending = reads;
-    e.pending_valid = true;
-    ++e.merged;
-    return true;
-}
-
-
 At1HalStringView view(const char *s) { return At1HalStringView{s, AT1_HAL_STRLEN}; }
-
-std::uint32_t bits_per_pixel(std::uint32_t psm) {
-    switch (psm) {
-    case PSMCT24: case PSMZ24: return 24;
-    case PSMCT16: case PSMCT16S: case PSMZ16: case PSMZ16S: return 16;
-    case PSMT8: case PSMT8H: return 8;
-    case PSMT4: case PSMT4HL: case PSMT4HH: return 4;
-    default: return 32;
-    }
-}
-
-void page_size(std::uint32_t psm, std::uint32_t &pw, std::uint32_t &ph) {
-    switch (psm) {
-    case PSMCT16: case PSMCT16S: case PSMZ16: case PSMZ16S: pw = 64; ph = 64; break;
-    case PSMT8: pw = 128; ph = 64; break;
-    case PSMT4: pw = 128; ph = 128; break;
-    default: pw = 64; ph = 32; break;
-    }
-}
-
-Range region(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, int x0, int y0, int x1, int y1) {
-    std::uint32_t pw, ph;
-    page_size(psm, pw, ph);
-    const std::uint64_t per_row = std::max<std::uint32_t>(1, bw * 64 / pw);
-    const auto page = [&](int x, int y) {
-        return static_cast<std::uint64_t>(bp) * 256 + (static_cast<std::uint64_t>(std::max(x, 0)) / pw + static_cast<std::uint64_t>(std::max(y, 0)) / ph * per_row) * 8192;
-    };
-    Range r;
-    r.add(std::min(page(x0, y0), static_cast<std::uint64_t>(bp) * 256), page(x1, y1) + 8192);
-    return r;
-}
 
 std::uint32_t z_max(std::uint32_t psm) {
     switch (psm) {
@@ -1784,325 +1184,8 @@ float u2f(std::uint32_t u) {
     return f;
 }
 
-bool reads_own_word(const std::uint32_t *rec, const std::uint32_t *setup) {
-    const std::uint32_t fpsm = setup[3], tpsm = setup[14];
-    if ((rec[1] & kKindMask) != 1 || (setup[0] & (16u | 16384u)) != 16u || setup[12] != setup[1] || setup[13] != setup[2]) return false;
-    float f[6], uv[6];
-    std::memcpy(f, rec + 4, sizeof f);
-    std::memcpy(uv, rec + 15, sizeof uv);
-    const float du = (uv[3] - uv[0]) / 16.0f, dv = (uv[4] - uv[1]) / 16.0f;
-    if (f[2] == 0.0f || f[3] == 0.0f || std::fabs(du - f[2]) > 0.0005f * std::fabs(f[2]) || std::fabs(dv - f[3]) > 0.0005f * std::fabs(f[3])) return false;
-    const int x0 = static_cast<int>(rec[2] & 0xFFFFu), y0 = static_cast<int>(rec[2] >> 16), x1 = static_cast<int>(rec[3] & 0xFFFFu), y1 = static_cast<int>(rec[3] >> 16);
-    const auto texel = [](float a, float b, float origin, float span, int p) {
-        return static_cast<int>(std::floor((a + (b - a) * ((static_cast<float>(p) - origin) / span)) / 16.0f));
-    };
-    for (const int y : {y0, y1})
-        if (texel(uv[1], uv[4], f[1], f[3], y) != y) return false;
-    const int ox = texel(uv[0], uv[3], f[0], f[2], x0) - x0;
-    if (texel(uv[0], uv[3], f[0], f[2], x1) - x1 != ox) return false;
-    const auto wide = [](std::uint32_t psm) { return psm == PSMCT32 || psm == PSMCT24 || psm == PSMT8H || psm == PSMT4HL || psm == PSMT4HH; };
-    if (ox == 0) return tpsm == fpsm || (wide(fpsm) && wide(tpsm));
-    const bool half = fpsm == PSMCT16 || fpsm == PSMCT16S;
-    return half && tpsm == fpsm && (ox == 8 || ox == -8) && x1 - x0 < 8 && (x0 & 8) == (x1 & 8) && ((x0 ^ 8) == x0 + ox);
-}
-
-Range read_range(const std::uint32_t *rec, const std::uint32_t *setup, const Range &whole) {
-    if ((rec[1] & kKindMask) != 1 || !(setup[0] & 16u)) return whole;
-    // Wrap mode 3 (region repeat) reads (u & MINU) | MAXU, which need not lie between the corners of the sprite: the range is that of the words it can touch, else the whole texture.
-    if (region_repeat(setup)) {
-        Range r;
-        return sprite_read_range(rec, setup, static_cast<int>(rec[2] & 0xFFFFu), static_cast<int>(rec[2] >> 16), static_cast<int>(rec[3] & 0xFFFFu), static_cast<int>(rec[3] >> 16), r) ? r : whole;
-    }
-    float uv[6];
-    std::memcpy(uv, rec + 15, sizeof uv);
-    const int u0 = static_cast<int>(std::floor(std::min(uv[0], uv[3]) / 16.0f)) - 1, u1 = static_cast<int>(std::ceil(std::max(uv[0], uv[3]) / 16.0f)) + 1;
-    const int v0 = static_cast<int>(std::floor(std::min(uv[1], uv[4]) / 16.0f)) - 1, v1 = static_cast<int>(std::ceil(std::max(uv[1], uv[4]) / 16.0f)) + 1;
-    const int tw = std::max(1 << (setup[15] & 0xFFu), static_cast<int>(setup[18] >> 16) + 1), th = std::max(1 << (setup[15] >> 8), static_cast<int>(setup[19] >> 16) + 1);
-    if (u0 < 0 || v0 < 0 || u1 >= tw || v1 >= th) return whole;
-    return region(setup[12], setup[13], setup[14], u0, v0, u1, v1);
-}
-
-Range pages(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, int x0, int y0, int x1, int y1) {
-    std::uint32_t pw, ph;
-    page_size(psm, pw, ph);
-    const std::uint64_t per_row = std::max<std::uint32_t>(1, bw * 64 / pw);
-    const auto page = [&](int x, int y) {
-        return static_cast<std::uint64_t>(bp) * 256 + (static_cast<std::uint64_t>(std::max(x, 0)) / pw + static_cast<std::uint64_t>(std::max(y, 0)) / ph * per_row) * 8192;
-    };
-    Range r;
-    r.add(page(x0, y0), page(x1, y1) + 8192);
-    return r;
-}
-
-// source_memory.wgsl::copy_write wraps destination coordinates independently at 2048.
-// Keep the same conservative page ranges, but for the rectangles it can
-// actually address. One unwrapped range can miss an already displayed bank.
-template<class Visitor>
-void for_each_copy_write_range(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm,
-                               int x, int y, int width, int height, Visitor visit) {
-    constexpr int span = 2048;
-    const auto axis = [](int first, int count) {
-        if (count >= span) return std::array{0, span - 1, 0, -1};
-        const int end = first + count;
-        return std::array{first, end < span ? end - 1 : span - 1, 0, end - span - 1};
-    };
-    const auto xs = axis(x, width), ys = axis(y, height);
-    for (int j : {0, 2}) for (int i : {0, 2})
-        if (xs[i] <= xs[i+1] && ys[j] <= ys[j+1])
-            visit(pages(bp, bw, psm, xs[i], ys[j], xs[i+1], ys[j+1]));
-}
-
-bool scene_rgb_image_range(const Image &im, Range &range) {
-    if ((im.dpsm!=PSMCT24 && im.dpsm!=PSMCT32) || !im.rrw || !im.total || im.total%im.rrw) return false;
-    const auto rows=im.total/im.rrw;
-    // Only ordinary, unaliased rectangles. Unknown wrapping keeps the original
-    // rendered-source policy; the title's 16x16 IMAGE tiles satisfy these gates.
-    if (im.dsax+im.rrw>std::min(2048u,std::max(1u,im.dbw)*64u) || im.dsay+rows>2048u)
-        return false;
-    range=pages(im.dbp,im.dbw,im.dpsm,im.dsax,im.dsay,im.dsax+im.rrw-1,im.dsay+rows-1);
-    return range.lo<range.hi && range.hi<=kMemorySize;
-}
-
-void scene_rgb_reset() {
-    g_scene_rgb_uploads.reset();
-    // A partially received IMAGE must not certify bytes from before a state load.
-    g_image.rgb_uninterrupted=false;
-}
-
-void mark_rendered(const Range &r) {
-    if (r.hi<=r.lo) return;
-    fmv_written(r);
-    // TBP/DBP can start between page boundaries. Include the trailing partial
-    // page as well, including a physical 4 MiB wrap.
-    const auto first=r.lo>>13, last=(r.hi-1)>>13;
-    for (auto page=first; page<=last && page-first<512; ++page) g_rendered[page&511u] = true;
-    if (!g_pc_scene) return;
-    g_scene_rgb_uploads.invalidate(r.lo,r.hi);
-    // IMAGE data can arrive in chunks. If a writer intervenes after a prefix,
-    // completion cannot certify that prefix again. Earlier queued writers may
-    // flush before the first chunk and are safely replaced by the whole IMAGE.
-    if (g_image.active && g_image.done && g_image.rgb_uninterrupted) {
-        Range image;
-        if (scene_rgb_image_range(g_image,image)) {
-            const auto first=r.lo>>13, span=((r.hi-1)>>13)-first;
-            for (auto page=image.lo>>13; page<=(image.hi-1)>>13; ++page)
-                if (((page-first)&511u)<=span) { g_image.rgb_uninterrupted=false; break; }
-        }
-    }
-}
-
-bool rendered(const Range &r) {
-    if (r.hi<=r.lo) return false;
-    const auto first=r.lo>>13, last=(r.hi-1)>>13;
-    for (auto page=first; page<=last && page-first<512; ++page)
-        if (g_rendered[page&511u]) return true;
-    return false;
-}
-
-void fmt_words(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uint32_t *out);
 #include "at1_hd_gpu.inc"
 
-// Producer-side write epochs only certify resident uploads and palette reuse.
-// Native decoded textures own their packed and latched versions at the ordered
-// encoder boundary (native_texture_versions.hpp); no content hashes live here.
-struct SourceWrites {
-    std::array<std::uint64_t, 512> touched{};
-    std::uint64_t seq{};
-} g_source_writes;
-
-// Every physical page the bytes lo .. hi - 1 lie in gets the next write epoch.
-void stamp_pages(const Range &r) {
-    if (r.hi <= r.lo) return;
-    const auto seq = ++g_source_writes.seq;
-    const std::uint64_t first = r.lo >> 13, last = (r.hi - 1) >> 13;
-    for (std::uint64_t q = first; q <= last && q - first < 512; ++q)
-        g_source_writes.touched[q & 511u] = seq;
-}
-
-// The blocks of the rectangle x0..x1, y0..y1 of a format (fmt_words `f`), one call per block-sized cell: fn(block, cell x0, y0, x1, y1). A block of
-// the GS holds a whole aligned cell of 8 x 8 (32-bit), 16 x 8 (16-bit), 16 x 16 (8-bit) or 32 x 16 (4-bit) pixels.
-template <typename Fn> void for_cells(const std::uint32_t *f, std::uint32_t x0, std::uint32_t y0, std::uint32_t x1, std::uint32_t y1, Fn &&fn) {
-    const std::uint32_t pws = f[3] & 15u, phs = (f[3] >> 4) & 15u;
-    const std::uint32_t bw = pws == 7 ? (phs == 7 ? 32u : 16u) : (phs == 6 ? 16u : 8u), bh = pws == 7 ? 16u : 8u;
-    for (std::uint32_t cy = y0 / bh; cy <= y1 / bh; ++cy)
-        for (std::uint32_t cx = x0 / bw; cx <= x1 / bw; ++cx) fn(word_at(f, cx * bw, cy * bh) >> 6, cx * bw, cy * bh, cx * bw + bw - 1, cy * bh + bh - 1);
-}
-
-void scene_rgb_completed_image(const Image &im) {
-    Range range;
-    if (!g_pc_scene || !im.rgb_uninterrupted || im.done<im.total || !scene_rgb_image_range(im,range)) return;
-    const auto x1=im.dsax+im.rrw-1, y1=im.dsay+im.total/im.rrw-1;
-    std::uint32_t format[5];
-    fmt_words(im.dpsm,im.dbp,im.dbw,format);
-    for_cells(format,im.dsax,im.dsay,x1,y1,
-              [&](std::uint32_t block,std::uint32_t x0,std::uint32_t y0,std::uint32_t xend,std::uint32_t yend) {
-        if (x0>=im.dsax && y0>=im.dsay && xend<=x1 && yend<=y1)
-            g_scene_rgb_uploads.uploaded_block(block,im.dpsm==PSMCT32);
-    });
-}
-
-// Keep the producer's exact swizzle-block footprint for reuse certificates.
-// The payload and per-block content hashes had no native consumer; each real
-// write needs only the epoch of the physical pages it can change.
-void stamp_upload(const std::uint32_t *rec) {
-    const std::uint32_t rrw = rec[5], done = rec[6], pixels = rec[7];
-    if (!rrw || !pixels) return;
-    const std::uint32_t x0 = rec[3], x1 = rec[3] + rrw - 1;
-    const std::uint32_t y0 = rec[4] + done / rrw, y1 = rec[4] + (done + pixels - 1) / rrw;
-    if (x1 > 2047 || y1 > 2047) {
-        stamp_pages(Range{0, kMemorySize});
-        return;
-    }
-    const auto seq = ++g_source_writes.seq;
-    std::uint32_t format[5];
-    fmt_words(rec[2], rec[0], rec[1], format);
-    for_cells(format, x0, y0, x1, y1, [&](std::uint32_t block, auto, auto, auto, auto) {
-        g_source_writes.touched[block >> 5] = seq;
-    });
-}
-
-// One certificate for the CURRENT raw slot, not a content-hash palette cache.
-// Only an identical last effective load can be idempotent: every other load
-// still copies all 512 entries and preserves the inherited historical tail.
-struct CurrentClut {
-    std::array<std::uint32_t, 8> source{};
-    std::array<std::uint16_t, 32> pages{};
-    std::uint32_t count = 0, slot = ~0u;
-    std::uint64_t seq = 0;
-    bool valid = false, legacy = false;
-    at1::hd::Consumer::PaletteObservation hd{}, battle{};
-} g_current_clut;
-std::uint64_t g_clut_requests = 0, g_clut_reused = 0;
-
-bool clut_batch_reference() {
-    static const bool reference = os::env("AT1_CLUT_BATCH_REFERENCE") == "1";
-    return reference;
-}
-
-struct ClutObservationEpoch {
-    std::uint64_t serial = 0;
-    std::uint32_t would_reuse = 0;
-} g_clut_observation;
-
-bool observe_locale_clut() {
-    static const bool enabled = os::env("PS2_CLUT_OBSERVE_REUSE") == "1" && ps2::hitch::on();
-    return enabled && g_hd.locale_only_palette_tracking();
-}
-
-bool clut_source_trackable(const std::uint32_t *rec) {
-    return !g_swizzle.empty() &&
-           (rec[3] == PSMCT32 || rec[3] == PSMCT16 || rec[3] == PSMCT16S);
-}
-
-bool clut_pages_unchanged(std::span<const std::uint16_t> pages_read, std::uint64_t seq) {
-    Range fb, z;
-    if (!g_batch.prims.empty()) {
-        const auto &b = g_batch;
-        fb = pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
-        if (b.zwrite || (clut_batch_reference() && b.zte))
-            z = pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
-    }
-    const auto contains_page = [](const Range &r, std::uint16_t p) {
-        // Physical pages, including unaligned bases and 4 MiB wrap.
-        return r.hi > r.lo && ((std::uint64_t(p) - (r.lo >> 13)) & 511u) <= ((r.hi - 1) >> 13) - (r.lo >> 13);
-    };
-    for (const auto p : pages_read) {
-        // Upload/copy/flushed-draw/state writes are already stamped. An OPEN
-        // batch is not: reject its possible writes before avoiding queue_pre.
-        if (g_source_writes.touched[p] > seq || contains_page(fb, p) || contains_page(z, p)) return false;
-    }
-    return true;
-}
-
-bool current_clut_source_unchanged(const std::uint32_t *rec) {
-    const auto &m = g_current_clut;
-    return m.valid && clut_source_trackable(rec) && m.slot == g_clut_slot &&
-           std::equal(rec + 2, rec + 10, m.source.begin()) &&
-           clut_pages_unchanged({m.pages.data(), m.count}, m.seq);
-}
-
-bool current_clut_reusable(const std::uint32_t *rec) {
-    return g_current_clut.legacy && !g_hd.enabled() && current_clut_source_unchanged(rec);
-}
-
-void remember_current_clut(const std::uint32_t *rec, bool observe) {
-    auto &m = g_current_clut;
-    m.legacy = !g_hd.enabled();
-    m.valid = (m.legacy || observe) && clut_source_trackable(rec);
-    if (!m.valid) return;
-    if (observe) {
-        m.hd = g_hd.palette_observation();
-        m.battle = g_battle_probe.palette_observation();
-    }
-    std::copy(rec + 2, rec + 10, m.source.begin());
-    m.slot = rec[1]; m.seq = g_source_writes.seq; m.count = 0;
-    std::uint32_t f[5];
-    fmt_words(rec[3], rec[2], rec[4] ? rec[7] : 1u, f);
-    const auto visit = [&](std::uint32_t block, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {
-        const auto p = static_cast<std::uint16_t>(block >> 5);
-        if (std::find(m.pages.begin(), m.pages.begin() + m.count, p) != m.pages.begin() + m.count) return;
-        if (m.count == m.pages.size()) { m.valid = false; return; }
-        m.pages[m.count++] = p;
-    };
-    // Same source cells as WGSL clut_read, not just CBP's page.
-    const auto entries = rec[6] ? 256u : 16u;
-    if (rec[4]) for_cells(f, rec[8] * 16, rec[9], rec[8] * 16 + entries - 1, rec[9], visit);
-    else if (rec[6]) for_cells(f, 0, 0, 15, 15, visit);
-    else for_cells(f, 0, 0, 7, 1, visit);
-}
-
-// Native latch interning for the complete lower half written by CT32 CSM1
-// 8-bit loads. GS intake still owns the game's TEX0/CLD effects. Published
-// slots are immutable for this submit and all readers use the selected slot.
-// The upper half is inherited, not part of the TEX0 source identity.
-struct NativeClutLatch {
-    std::uint64_t serial = 0, inheritance = 0, seq = 0;
-    std::uint32_t cbp = 0, slot = 0, count = 0;
-    std::array<std::uint16_t, 4> pages{}; // 16x16 CT32 spans four swizzle blocks
-    struct Shadow {
-        std::uint64_t lifetime, source;
-        bool operator==(const Shadow &) const = default;
-    } hd{}, battle{};
-
-    std::span<const std::uint16_t> source_pages() const { return {pages.data(), count}; }
-    Shadow shadow(const at1::hd::Consumer &consumer) const {
-        std::uint64_t rev = 0;
-        for (const auto p : source_pages()) rev = std::max(rev, consumer.palette_source_revision(p));
-        return {consumer.palette_lifetime(), rev};
-    }
-};
-std::array<NativeClutLatch, 32> g_native_clut_latches;
-std::uint64_t g_clut_inheritance = 0, g_clut_native_rebound = 0;
-
-NativeClutLatch &native_clut_latch(std::uint32_t cbp) {
-    return g_native_clut_latches[(cbp ^ (cbp >> 5) ^ (cbp >> 10)) & (g_native_clut_latches.size() - 1)];
-}
-
-void remember_native_clut(std::uint32_t cbp, std::uint32_t slot) {
-    auto &l = native_clut_latch(cbp);
-    l = {g_serial, g_clut_inheritance, g_source_writes.seq, cbp, slot};
-    std::uint32_t f[5];
-    fmt_words(PSMCT32, cbp, 1, f);
-    for_cells(f, 0, 0, 15, 15, [&](std::uint32_t block, auto, auto, auto, auto) {
-        const auto p = static_cast<std::uint16_t>(block >> 5);
-        const auto end = l.pages.begin() + l.count;
-        if (std::find(l.pages.begin(), end, p) == end) l.pages[l.count++] = p;
-    });
-    l.hd = l.shadow(g_hd);
-    l.battle = l.shadow(g_battle_probe);
-}
-
-// A replaced memory allocation or loaded state invalidates every certificate.
-void reset_source_writes() {
-    stamp_pages(Range{0, kMemorySize});
-}
-
-std::uint32_t mip_top_of(const std::uint32_t *mip);
-Range mip_range(const std::uint32_t *setup, const std::uint32_t *mip, std::uint32_t top);
-
-// TEX1 metadata does not necessarily select another level or another filter.
-// Admit only setups for which the GS mip shader always takes the same base
-// path as the PC shader. The compatibility path still receives its whole table.
 bool scene_requires_mip_selection(std::span<const std::uint32_t> setups,
                                   std::span<const std::uint32_t> mips) {
     const auto count = setups.size() / kSetupWords;
@@ -2122,90 +1205,9 @@ bool scene_requires_mip_selection(std::span<const std::uint32_t> setups,
     return false;
 }
 
-bool scene_static_sprite_texture(const std::uint32_t *setup, const std::uint32_t *rec) {
-    std::array<std::uint32_t,2> bounds;
-    if (!native_sprite_sampling::unit_texel_centers(setup,rec,bounds) &&
-        !native_sprite_sampling::doubled_point_texel_centers(setup,rec,bounds)) return false;
-    // Title strips upload 640x32 pixels into a nominal 1024x32 texture. The
-    // unused allocation tail is not sampled, and may belong to another target.
-    const auto source=pages(setup[12],setup[13],setup[14],bounds[0]&65535u,bounds[1]&65535u,
-                            bounds[0]>>16,bounds[1]>>16);
-    if (source.lo>=source.hi || source.hi>kMemorySize) return false;
-    // Positive upload provenance is stronger than the legacy page heuristic:
-    // partial uploads may clear g_rendered, while CT24 preserves native alpha.
-    // Check the sampled blocks, not all padding in their swizzled pages.
-    // A 16-texel film strip in a 64-texel-pitch allocation never writes
-    // the other 48 columns. CT32 must prove all lanes of the sampled words.
-    bool uploaded=true;
-    for_cells(setup+25,bounds[0]&65535u,bounds[1]&65535u,bounds[0]>>16,bounds[1]>>16,
-              [&](std::uint32_t block,auto...) {
-        const auto at=std::uint64_t(block)*256;
-        uploaded &= g_scene_rgb_uploads.covers(at,at+256,setup[14]==PSMCT32);
-    });
-    return uploaded;
-}
-
-std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32_t &hi) {
-    Batch &b = g_batch;
-    lo = hi = 0;
-    if (g_title_backdrop.batch || g_batch_reads.empty()) return 0;
-    const Range fb = pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
-    const Range z = pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
-    const auto written = [&](const Range &t) { return vram_overlaps(t, fb) || (b.zwrite && vram_overlaps(t, z)); };
-    bool any = false;
-    for (const Range &t : g_batch_reads) any = any || written(t);
-    if (!any) return 0;
-    Range shared;
-    const auto physical = [](const Range &r) {
-        std::array<Range,2> parts{};
-        if (r.hi<=r.lo) return parts;
-        const auto bytes=r.hi-r.lo;
-        if (bytes>=kMemorySize) { parts[0]={0,kMemorySize}; return parts; }
-        const auto lo=r.lo&(kMemorySize-1u), hi=lo+bytes;
-        parts[0]={lo,std::min<std::uint64_t>(hi,kMemorySize)};
-        if (hi>kMemorySize) parts[1]={0,hi-kMemorySize};
-        return parts;
-    };
-    for (std::uint32_t i = 0; i < prims; ++i) {
-        const std::uint32_t *rec = b.prims.data() + i * kPrimWords;
-        if(rec[0]<b.images.size() && b.images[rec[0]].texture)continue;
-        const std::uint32_t *setup = b.setups.data() + rec[0] * kSetupWords;
-        const std::uint32_t *mip = b.any_mip && (rec[0] + 1) * kMipWords <= b.mips.size() ? b.mips.data() + rec[0] * kMipWords : nullptr;
-        const std::uint32_t top = mip ? mip_top_of(mip) : 0u;
-        if (!(setup[0] & 2u) || (!top && reads_own_word(rec, setup))) continue;
-        const int tw = std::max(1 << (setup[15] & 0xFFu), static_cast<int>(setup[18] >> 16) + 1), th = std::max(1 << (setup[15] >> 8), static_cast<int>(setup[19] >> 16) + 1);
-        const Range whole = region(setup[12], setup[13], setup[14], 0, 0, tw - 1, th - 1);
-        const bool listed = !top && (rec[1] & kKindMask) == 1 && region_repeat(setup) && g_exact.state == 1 && g_exact.reads_ok;  // the word sets know what such sprites read (exact_reads)
-        Range t = top ? whole : listed ? g_exact.reads : read_range(rec, setup, whole);
-        if (top) {  // a shape that reads mip levels: the whole of every level it can reach (mip_range)
-            const Range levels = mip_range(setup, mip, top);
-            t.add(levels.lo, levels.hi);
-        }
-        for (const Range *w : {&fb, b.zwrite ? &z : nullptr}) {
-            if (!w || !vram_overlaps(t,*w)) continue;
-            if (t.hi<=kMemorySize && w->hi<=kMemorySize) {
-                shared.add(std::max(t.lo,w->lo),std::min(t.hi,w->hi));
-                continue;
-            }
-            // The shader snapshots physical word offsets. Intersect both
-            // wrapped pieces before joining their bounded copy envelope.
-            for (const auto &read:physical(t)) for (const auto &write:physical(*w))
-                if (read.overlaps(write.lo,write.hi))
-                    shared.add(std::max(read.lo,write.lo),std::min(read.hi,write.hi));
-        }
-    }
-    if (shared.lo >= shared.hi) return 0;
-    lo = static_cast<std::uint32_t>(std::min<std::uint64_t>(shared.lo, kMemorySize) / 4);
-    hi = static_cast<std::uint32_t>(std::min<std::uint64_t>(shared.hi, kMemorySize) / 4);
-    if (hi <= lo) return 0;
-    const std::uint32_t words = (hi - lo) * g_scale * g_scale;
-    return words;
-}
-
 void reset_batch() {
     if(hse::raster_count && !g_shapes.empty())hse::raster_discard_open(g_serial,g_shapes.begin);
     Batch &b = g_batch;
-    exact_reset();
     b.prims.clear();
     b.portrait_count = 0;
     b.pointer_count=0;b.pointer_overflow=false;
@@ -2213,7 +1215,6 @@ void reset_batch() {
     b.actor_tip={};
     b.party_overflow = false;
     b.scene_only.clear();
-    b.across_clut = false;
     b.portrait_overflow = false;
     b.fringe.present = b.fringe.refused = false;
     b.fringe_proof.reset();
@@ -2224,7 +1225,6 @@ void reset_batch() {
     b.mips.clear();
     b.any_mip = false;
     b.setup_serial = 0;
-    g_batch_reads.clear();
     b.key = ~0ull;
     b.minx = b.miny = 1 << 30;
     b.maxx = b.maxy = -1;
@@ -2276,66 +1276,7 @@ static const hw::SceneFringe *planned_batch_fringe(const Batch &b, std::uint32_t
     return mark && (!mark->source.invocation || mark->scene.candidate.current.ready) ? &mark->scene : nullptr;
 }
 
-// These intervals enclose real swizzled words. Compare after the 4 MiB
-// physical wrap, and in the lanes actually read (4HL indices, full CT32 CBP).
-static bool fringe_write_overlap(const FringeProof &proof, const Range &write, std::uint32_t mask) {
-    if (!mask || write.hi <= write.lo) return false;
-    const auto overlaps = [&](const Range &read) {
-        const auto length = write.hi - write.lo;
-        const auto lo = write.lo % kMemorySize, hi = lo + length;
-        return length >= kMemorySize || read.overlaps(lo,hi) ||
-            (hi > kMemorySize && read.overlaps(0,hi-kMemorySize));
-    };
-    return overlaps(proof.palette) || ((mask & 0x0f000000u) && overlaps(proof.indices));
-}
-
-static std::uint32_t fringe_transfer_mask(std::uint32_t psm) {
-    if (psm == PSMT4HL) return 0x0f000000u;
-    if (psm == PSMT4HH) return 0xf0000000u;
-    if (psm == PSMT8H) return 0xff000000u;
-    return hd_write_mask(psm);
-}
-
-static bool fringe_pre_overlap(const FringeProof &proof, const PreOp &op) {
-    if (op.clut) return false; // slot write only; fringe reads its own CBP
-    const auto mask = fringe_transfer_mask(op.rec[2]);
-    if (op.rect_unaliased) return fringe_write_overlap(proof,op.range,mask);
-    bool hit = false;
-    for_each_copy_write_range(op.rec[0],op.rec[1],op.rec[2],int(op.x0),int(op.y0&2047u),
-        int(op.x1-op.x0+1),int(op.y1-op.y0+1),[&](const Range &r) { hit |= fringe_write_overlap(proof,r,mask); });
-    return hit;
-}
-
-static bool fringe_pending_clear(const FringeProof &proof) {
-    const auto &im = g_image;
-    bool hit = false;
-    // Active IMAGE may hold a suffix not represented by PreOp. Enclose the
-    // full destination, including coordinate and physical wraps.
-    if (im.active && im.rrw)
-        for_each_copy_write_range(im.dbp,im.dbw,im.dpsm,im.dsax,im.dsay,im.rrw,im.total/im.rrw,
-            [&](const Range &r) { hit |= fringe_write_overlap(proof,r,fringe_transfer_mask(im.dpsm)); });
-    return !hit && (!g_pre_has_upload ||
-        std::none_of(g_pre.begin(), g_pre.end(), [&](const PreOp &op) { return fringe_pre_overlap(proof,op); }));
-}
-
-static bool fringe_prefix_clear(const FringeProof &proof, const Batch &b, std::size_t count) {
-    if (count > b.prims.size()/kPrimWords) return false;
-    for (std::size_t i=0; i<count; ++i) {
-        const auto *r = b.prims.data()+i*kPrimWords;
-        if (r[0] >= b.setups.size()/kSetupWords) return false;
-        const auto *s = b.setups.data()+r[0]*kSetupWords;
-        const auto written = [&](unsigned bp,unsigned psm) {
-            return pages(bp,s[2],psm,r[2]&65535u,r[2]>>16,r[3]&65535u,r[3]>>16);
-        };
-        auto color = hd_write_mask(s[3]);
-        if (s[3] == PSMCT32 || s[3] == PSMCT24) color &= ~s[4];
-        if (fringe_write_overlap(proof,written(s[1],s[3]),color) ||
-            ((s[0] & (512u|32u)) == 512u && fringe_write_overlap(proof,written(s[5],s[6]),hd_write_mask(s[6]))))
-            return false;
-    }
-    return true;
-}
-
+// The immutable texture lease preserves pixels across subsequent native draws.
 static const std::uint32_t *fringe_prefix_setup(const Batch &b) {
     if (b.prims.empty()) return nullptr;
     const auto si = b.prims.data()[0];
@@ -2346,9 +1287,7 @@ static bool fringe_proof_current(const FringeProof &proof, const Batch &b, std::
     const auto &position = proof.position;
     return proof.serial == g_serial && position.lifetime &&
         (!position.awaiting_clear || prefix == proof.prefix) &&
-        position == hw::scene_fringe_position(position.material,fringe_prefix_setup(b)) &&
-        g_hd.fringe_shadow_unchanged(proof.shadow,position.material.tex0,proof.rect) &&
-        fringe_pending_clear(proof) && fringe_prefix_clear(proof,b,prefix);
+        position == hw::scene_fringe_position(position.material,fringe_prefix_setup(b));
 }
 
 static void revalidate_batch_fringe(Batch &b, std::uint32_t original_prims, std::size_t original_setup_words,
@@ -2366,15 +1305,6 @@ static void revalidate_batch_fringe(Batch &b, std::uint32_t original_prims, std:
 // later culled. In particular an indexed reader keeps its slot even if its
 // palette address aliases a framebuffer being faded.
 // The CLUT ring cannot wrap back to a live destination within this submit.
-enum ClutUse : std::uint8_t { clut_unseen, clut_direct, clut_keep };
-std::array<ClutUse,kClutSlots> g_clut_use{};
-void note_clut_setup(const std::uint32_t *s) {
-    auto &use = g_clut_use[s[22] % kClutSlots];
-    const bool backdrop = s[14] == PSMCT24 && s[13] == 10u && s[15] == (10u | 5u << 8);
-    if (!(s[0] & 2u) || (s[14] != PSMCT16 && !backdrop)) use = clut_keep;
-    else if (use == clut_unseen) use = clut_direct;
-}
-
 enum class WaveProbe { none, audit, reference, off };
 static bool scene_audit_includes(std::uint64_t frame);
 static WaveProbe wave_probe() {
@@ -2448,64 +1378,23 @@ static bool wave_batch(const Batch &b, unsigned count, unsigned hd) {
     return true;
 }
 
-static std::optional<::at1::wgpu_scene::RGB24WholeLayer> title_whole_coat() {
-    const auto &title=g_title_backdrop;
-    if ((title.batch_layer!=hw::TitleLayer::begin && title.batch_layer!=hw::TitleLayer::end) ||
-        !title.batch_state || !title.batch_vertices || !title.batch || title.batch_material!=hw::kOwnedRgba ||
-        title.batch->format!=4 || title.batch->width!=640 || title.batch->height!=448 ||
-        title.batch->blocks.size()!=640u*448u) return {};
-    const auto &s=*title.batch_state;
-    const auto &c=s.ctx[0];
-    const auto *v=title.batch_vertices;
-    const auto a=c.test;
-    const auto fbp=c.frame&511u;
-    const bool tcc=(c.tex0>>34)&1u;
-    const bool linear=(c.tex1>>5)&1u;
-    // Authenticate the effective state of the original whole-image kick,
-    // not just the title input transaction. Adjacent LOp/reader proof belongs
-    // to hwdraw. Unsupported sampler, target or gamma/tint tests stay there.
-    if (!(s.prmodecont&1u) || (s.prim&0x7ffu)!=0x156u || s.dthe || s.pabe || s.scanmsk || !(s.colclamp&1u) ||
-        (fbp!=0 && fbp!=140) || c.frame!=(fbp|(10ull<<16)|(1ull<<24)) ||
-        (c.alpha&255u)!=0x44u || c.fba || (a&0x4001u) || ((a&0x10000u) && ((a>>17)&3u)!=1u) ||
-        !((c.zbuf>>32)&1u) || (c.clamp&0xau) || ((c.tex1>>2)&7u) ||
-        ((c.tex0>>20)&63u)!=PSMCT24 || ((c.tex0>>35)&3u)!=0u ||
-        (tcc && ((s.texa&255u)!=128u || (s.texa&0x8000u))) ||
-        (c.scissor&0x07ff07ff07ff07ffull)!=((639ull<<16)|(447ull<<48)) ||
-        v[0].x!=(c.xyoffset&0xffffu) || v[0].y!=((c.xyoffset>>32)&0xffffu) ||
-        v[1].x!=v[0].x+640*16 || v[1].y!=v[0].y+448*16 ||
-        v[0].u!=8 || v[0].v!=8 || v[1].u!=640*16+8 || v[1].v!=448*16+8) return {};
-    const auto rgba=[](const auto &p) { return p.r|(std::uint32_t(p.g)<<8)|(std::uint32_t(p.b)<<16)|(std::uint32_t(p.a)<<24); };
-    if (rgba(v[0])!=rgba(v[1]) || (title.batch_layer==hw::TitleLayer::begin ? rgba(v[0])!=0x80808080u : v[0].a>=128u)) return {};
-    return ::at1::wgpu_scene::RGB24WholeLayer{
-        {{title.batch,title.batch->blocks.data()},title.batch->blocks.size()},
-        {rgba(v[0]),static_cast<std::uint32_t>(c.alpha),static_cast<std::uint32_t>(a),0},linear};
-}
-
 static hw::SceneBatch scene_input(const Batch &b,const std::uint32_t *shapes,std::uint32_t count) {
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
     return {shapes,count,b.setups.data(),static_cast<std::uint32_t>(b.setups.size()/kSetupWords),
         b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm,b.zte,b.zwrite,
-        b.minx,b.miny,b.maxx,b.maxy,nullptr,0,frame_count()};
+        b.minx,b.miny,b.maxx,b.maxy,frame_count()};
 }
 
 static void record_scene_input(const Batch &b,hw::SceneBatch batch,std::uint32_t material) {
     batch.input_source=ps2::gs::input_source_frame();
+    batch.color_resource=b.color_resource;batch.depth_resource=b.depth_resource;
     batch.audit_wide=batch.wide_only && scene_audit_includes(batch.frame);
     batch.mipmaps={b.mips.data(),b.mips.size()};
     static std::vector<owned_image::TextureLease> images;
     images.clear();
-    if(!g_image_placements.empty() || !b.images.empty()) {
-        images.reserve(batch.setup_count);
-        for(unsigned i=0;i<batch.setup_count;++i) {
-            // A refused explicit view must not acquire a different asset from
-            // a recycled placement. Its ordered address reader is prepared
-            // below; source-only resources refuse before reaching this point.
-            if(i<b.images.size() && (b.images[i].image || b.images[i].surface))images.push_back(b.images[i].texture);
-            else images.push_back(bind_native_image(batch.setups+i*kSetupWords,
-                b.mips.size()>=(i+1)*kMipWords ? b.mips.data()+i*kMipWords : nullptr));
-        }
-        batch.native_images=images;
-    }
+    images.resize(batch.setup_count);
+    for(unsigned i=0;i<batch.setup_count && i<b.images.size();++i) images[i]=b.images[i].texture;
+    batch.native_images=images;
     static std::vector<std::uint64_t> surfaces;
     surfaces.assign(batch.setup_count,0);
     for(unsigned i=0;i<batch.setup_count && i<b.images.size();++i)
@@ -2521,45 +1410,19 @@ void flush_batch() {
         b.key = ~0ull;
         return;
     }
-    // Targets may acquire a previously uploaded asset's address. Resolve the
-    // entire initial attachment contents before the new surface takes over.
-    if(!g_image_placements.empty()) {
-        auto target=scene_input(b,b.prims.data(),unsigned(b.prims.size()/kPrimWords));
-        const auto extent=hw::scene_target_extent(target);
-        materialize_images(pages(b.fbp,b.fbw,b.fpsm,0,0,int(extent[0])-1,int(extent[1])-1),true);
-        materialize_images(pages(b.zbp,b.fbw,b.zpsm,0,0,int(extent[0])-1,int(extent[1])-1),true);
-    }
-    for(unsigned i=0;i<b.setups.size()/kSetupWords;++i) {
-        if(i<b.images.size() && b.images[i].surface)continue;
-        if(i<b.images.size() && b.images[i].image) {
-            if(!b.images[i].texture) {materialize_images();materialize_palette();}
-        } else prepare_image_reader(b.setups.data()+i*kSetupWords,
-            b.mips.size()>=(i+1)*kMipWords ? b.mips.data()+i*kMipWords : nullptr);
-    }
-    if(b.fringe.present) {
-        // The recovered border reads its own unlatched palette. Resolve
-        // these two inputs even if its neighbour already owns a native lease.
-        const auto &c=b.fringe.scene.candidate;
-        const auto *s=c.setup.data();
-        materialize_images(pages(s[12],s[13],s[14],0,0,(1u<<(s[15]&255u))-1,(1u<<(s[15]>>8))-1));
-        materialize_images(pages(unsigned(c.current.tex0>>37)&16383u,1,PSMCT32,0,0,7,1));
-    }
     std::uint32_t prims = static_cast<std::uint32_t>(b.prims.size() / kPrimWords);
     const auto original_prims=prims;
     const auto original_setup_words=b.setups.size();
     const std::uint32_t hd_offset = [&]{
         const GifWork::Scope sample(GifWork::hd);
-        if (g_title_backdrop.batch) return title_material(g_serial);
         return plan_hd(prims);
     }();
     const std::uint32_t prim_offset = static_cast<std::uint32_t>(b.prims.begin);  // the records stay where draw() wrote them (g_shapes, kept by commit() below); place_shapes adds the arena's size at submit
-    for (std::size_t i = 0; i < b.setups.size(); i += kSetupWords) note_clut_setup(b.setups.data()+i);
     const std::uint32_t setup_offset = arena_append(b.setups.data(), b.setups.size() * 4);
     // The mipmap table only when a setup of the batch has one (the draw program then reads it for every setup; prm 9 is ~0 otherwise)
     const std::uint32_t mip_offset = b.any_mip && b.mips.size() / kMipWords == b.setups.size() / kSetupWords ? arena_append(b.mips.data(), b.mips.size() * 4) : 0xFFFFFFFFu;
-    std::uint32_t snapshot_lo, snapshot_hi;
+    const std::uint32_t snapshot_lo=0,snapshot_hi=0;
     revalidate_batch_fringe(b,original_prims,original_setup_words,prims,hd_offset);
-    snapshot_batch(prims, snapshot_lo, snapshot_hi);
     if (g_pc_scene) {
         const GifWork::Scope sample(GifWork::scene);
         const auto *scene_prims=b.prims.data();
@@ -2588,8 +1451,6 @@ void flush_batch() {
         lb.pointer_parts={b.pointer_parts.data(),b.pointer_count};
         lb.pointer_ordinals_valid=!b.pointer_overflow && same_ordinals;
         lb.fringe=same_ordinals ? planned_batch_fringe(b,original_prims,original_setup_words,prims,hd_offset) : nullptr;
-        lb.title_layer=g_title_backdrop.batch_layer;
-        if (same_ordinals && scene_count==1 && !lb.frozen_snapshot) lb.title_coat=title_whole_coat();
         lb.party={b.party.data(),b.party_count};
         lb.party_ordinals_valid=!b.party_overflow && same_ordinals;
         if (same_ordinals && b.actor_tip.serial) {
@@ -2602,10 +1463,6 @@ void flush_batch() {
     }
     const std::uint32_t param = push_params({0u,prim_offset,setup_offset,prims,0u,
         snapshot_lo,snapshot_hi,1u,0u,mip_offset,hd_offset});
-    if (stat::g_on) {
-        stat::batch(prims, kWhyName[g_why]);
-        if (!g_batch_log) g_why = kWhyFlush;
-    }
     if (g_batch_log) {
         if (g_batch_log_frame > 1 && frame_count() == g_batch_log_frame) std::fprintf(stderr, "[break] %s %u\n", kWhyName[g_why], prims);
         ++g_why_runs[g_why];
@@ -2618,566 +1475,19 @@ void flush_batch() {
     if(hse::raster_count)hse::raster_batch(g_serial,prim_offset,prims,static_cast<unsigned>(g_commands.size()-1),param,
         static_cast<unsigned>(b.setups.size()/kSetupWords),prims!=original_prims);
     g_shape_params.push_back(param);
-    hd_written(pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy), b.fpsm);
-    if (b.zwrite) hd_written(pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy), b.zpsm);
-    mark_rendered(pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy));
-    if (b.zwrite) mark_rendered(pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy));
-    // Reuse certificates advance after this batch's readers.
-    stamp_pages(pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy));
-    if (b.zwrite) stamp_pages(pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy));
-
     b.prims.commit();
     reset_batch();
 }
 
-[[gnu::noinline]] void batch_ranges_now() {
-    Batch &b = g_batch;
-    b.rx0 = b.minx;
-    b.ry0 = b.miny;
-    b.rx1 = b.maxx;
-    b.ry1 = b.maxy;
-    b.fb_range = region(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
-    b.z_range = region(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
-}
-
 // The ranges are made again only when the batch's box grew; the check is inlined, as draw() asks for every textured shape.
-[[gnu::always_inline]] inline void batch_ranges() {
-    const Batch &b = g_batch;
-    if (b.rx0 == b.minx && b.ry0 == b.miny && b.rx1 == b.maxx && b.ry1 == b.maxy) return;
-    batch_ranges_now();
-}
-
-bool batch_conflict(const Range &r, bool clut) {
-    Batch &b = g_batch;
-    if (b.prims.empty()) return false;
-    if (clut && !clut_batch_reference()) {
-        // A palette load only reads VRAM and writes a new, unreferenced CLUT
-        // slot. Its dependencies on pending primitives are color/depth
-        // writes, not depth or texture reads. The usual region()
-        // includes all pages from the buffer base; use the actual covered
-        // page envelope instead. Leave physical wrapping to the ordered path.
-        const auto writes_source = [&](std::uint32_t bp, std::uint32_t psm) {
-            const auto dst = pages(bp, b.fbw, psm, b.minx, b.miny, b.maxx, b.maxy);
-            return dst.hi > kMemorySize || dst.overlaps(r.lo, r.hi);
-        };
-        return writes_source(b.fbp, b.fpsm) || (b.zwrite && writes_source(b.zbp, b.zpsm));
-    }
-    batch_ranges();
-    if (vram_overlaps(b.fb_range, r)) return true;
-    if (b.zte && vram_overlaps(b.z_range, r)) return true;
-    if (!clut)
-        for (const Range &t : g_batch_reads)
-            if (vram_overlaps(t, r)) return true;
-    return false;
-}
-
-void emit_pre() {
-    const GifWork::Scope sample(GifWork::upload);
-    UploadCoverage coverage;
-    constexpr std::size_t kCoverageFrom = 32; // small groups keep the cheap original loop
-    std::size_t i = 0;
-    while (i < g_pre.size()) {
-        const PreOp &first = g_pre[i];
-        const bool clut = first.clut;
-        bool covered = !clut && first.rect_unaliased;
-        bool coverage_initialized = false;
-        // Unaliased chunks of one IMAGE advance through disjoint pixels even
-        // when their enclosing rectangles (and coverage cells) overlap.
-        // Defer building coverage until a different transfer joins this run.
-        bool same_image = covered && first.image;
-        std::size_t j = i + 1;
-        while (j < g_pre.size() && g_pre[j].clut == clut) {
-            bool overlap = false;
-            if (clut) {
-                // WGSL reconstructs a run by walking its preceding loads.
-                // A rebound to an older latch starts a different chain.
-                if (g_pre[j - 1].rec[1] != g_pre[j].rec[0]) break;
-            } else {
-                const PreOp &op = g_pre[j];
-                same_image = same_image && op.rect_unaliased && op.image == first.image;
-                if (same_image) {
-                    ++j;
-                    continue;
-                }
-                covered = covered && op.rect_unaliased && first.rec[0] == op.rec[0] &&
-                    first.rec[1] == op.rec[1] && first.rec[2] == op.rec[2];
-                if (covered && j - i >= kCoverageFrom && !coverage_initialized) {
-                    coverage_initialized = true;
-                    coverage.clear();
-                    for (std::size_t k = i; k < j; ++k) coverage.add(g_pre[k]);
-                }
-                const bool separate = covered && j - i >= kCoverageFrom && coverage.add(op);
-                if (!separate)
-                    for (std::size_t k = i; k < j && !overlap; ++k) overlap = uploads_overlap(g_pre[k], op);
-            }
-            if (overlap) break;
-            ++j;
-        }
-        const std::uint32_t count = static_cast<std::uint32_t>(j - i);
-        std::uint32_t *records = g_arena.grow(count * 12u);
-        const std::uint32_t offset = static_cast<std::uint32_t>(records - g_arena.data());
-        std::uint32_t total = 0;
-        for (std::size_t k = i; k < j; ++k) {
-            std::memcpy(records + (k - i) * 12, g_pre[k].rec, sizeof g_pre[k].rec);
-            if (!clut) {
-                records[(k - i) * 12 + 11] = total;
-                total += g_pre[k].rec[7];
-            }
-        }
-
-        if (clut) g_commands.push_back({kLoadClut, (count + 15) / 16, 1, push_params({offset, count})});  // one workgroup per 16 palette loads (CLUT_CHUNK in source_memory.wgsl)
-        else {
-            if (count == 1 && first.authored_scratch) {
-                auto &plan=g_rgb24_scratch_plan;
-                if (plan.serial!=g_serial) { plan.serial=g_serial; plan.count=0; }
-                if (plan.count<plan.uploads.size()) plan.uploads[plan.count]=static_cast<unsigned>(g_commands.size());
-                ++plan.count;
-            }
-            dispatch_linear(kUpload, total, push_params({offset, count, total}));
-        }
-        if (g_pc_scene && !clut) {
-            // This group has disjoint writes. Mirror admitted color edits at
-            // its boundary, before either the next draw or a scene seal.
-            hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-            hw::scene_begin_uploads();
-            for (std::size_t k = i; k < j; ++k) {
-                const auto &write = g_pre[k];
-                // region() includes the texture base even for a transfer
-                // starting many rows past it. Use the unaliased write pages
-                // to distinguish base 0 + Y=448 from a write to bank A.
-                if (write.rect_unaliased)
-                    fmv_written(pages(write.rec[0],write.rec[1],write.rec[2],write.x0,write.y0,write.x1,write.y1));
-                else fmv_written({0,kMemorySize});
-                hw::scene_writer(g_pre[k].range.lo, g_pre[k].range.hi, g_pre[k].rec[2], g_pre[k].rec,
-                    [](const std::initializer_list<std::uint32_t> &p) { return push_params(p) * kParamStride; },
-                    hw::SceneUploadOrigin::host_bytes);
-            }
-            hw::scene_end_uploads();
-        }
-
-        i = j;
-    }
-    g_pre.clear();
-    g_pre_has_upload = false;
-}
-
 void emit_all() {
-    emit_pre();
     flush_batch();
 }
 
-void queue_pre(const PreOp &op) {
-    g_why = op.clut ? kWhyClut : kWhyUpload;
-    if (!op.clut && !g_batch.scene_only.empty()) emit_all();
-    if ((!op.clut && !op.rect_unaliased) || op.range.hi > kMemorySize || batch_conflict(op.range, op.clut)) emit_all();
-    if (op.clut && !clut_batch_reference() && !g_batch.prims.empty()) g_batch.across_clut = true;
-    g_why = kWhyFlush;
-    // An upload can move before the still-open native Draw. Remember that
-    // conflict even after emit_pre drains the queue or for identical bytes.
-    if (g_batch.fringe_proof && fringe_pre_overlap(*g_batch.fringe_proof,op)) g_batch.fringe.refused = true;
-    g_pre.push_back(op);
-    g_pre_has_upload |= !op.clut;
-}
-
-// Encoded after the compute passes, before this encoder is finished/submitted.
-// Only handles/values are used here: the post job owns the recorded encoder,
-// never a pointer to the caller's temporary copy description.
-struct ReadbackCopy {
-    At1HalBuffer source = nullptr, target = nullptr;
-    std::uint64_t offset = 0, bytes = 0;
-    void encode(At1HalEncoder enc) const {
-        if (!source) return;
-        wt::Scope s(wt::kCopy);
-        at1HalEncoderCopyBufferToBuffer(enc, source, offset, target, 0, bytes);
-    }
-};
-void submit(At1HalTextureView present_view = nullptr, std::uint64_t present_frame = 0, ReadbackCopy readback = {});
-
-std::atomic<std::uint64_t> g_whole_upload_hits{}, g_whole_upload_fills{}, g_whole_upload_fallbacks{};
-// Count the final FMV draw decision, not the earlier acceptance of a decoded frame.
-std::atomic<std::uint64_t> g_fmv_native_draws{};
-
-std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uint32_t lead_bits,
-                           bool prefer_resident = false) {
-    Image &im = g_image;
-    const std::uint64_t bits = static_cast<std::uint64_t>(size) * 8;
-    if (bits <= lead_bits) return 0;
-    const std::uint32_t pixels = static_cast<std::uint32_t>(std::min<std::uint64_t>((bits - lead_bits) / im.bpp, im.total - im.done));
-    if (!pixels) return 0;
-    const std::uint64_t used = lead_bits + static_cast<std::uint64_t>(pixels) * im.bpp;
-    PreOp op;
-    const auto n = static_cast<std::size_t>((used + 7) / 8);
-    if(!g_image_materializing && !g_image_placements.empty()) {
-        emit_all();
-        materialize_images(pages(im.dbp,im.dbw,im.dpsm,int(im.dsax),int(im.dsay),
-            int(im.dsax+im.rrw-1),int(im.dsay+(im.total-1)/im.rrw)),true);
-    }
-    std::uint32_t offset = 0, source = 0;
-    g_cache_entry = nullptr;
-    if (n >= kCacheMinBytes) {
-        const std::uint64_t key = content_key(bytes, n);
-        bool cached = cache_find(key, bytes, n, offset);
-        const bool reused = cached;
-        const auto image_pages=pages(im.dbp,im.dbw,im.dpsm,int(im.dsax),int(im.dsay),
-            int(im.dsax+im.rrw-1),int(im.dsay+(im.total-1)/im.rrw));
-        const bool resource_image=g_pc_scene && !im.authored_scratch &&
-            image_pages.lo<image_pages.hi && image_pages.hi<=kMemorySize && !rendered(image_pages);
-        if (!cached && (prefer_resident || resource_image || ++g_cache_seen[key] >= 2)) {
-            cached = cache_insert(key, bytes, n, offset);
-            // The ring cannot evict its oldest entry while the pending submit reads it. A texture drawn every frame
-            // is read again before the next insert, so without a submit here the cache would take nothing new
-            // once it wraps, and every upload from then on goes through the per-submit buffer.
-            if (!prefer_resident && !cached && !g_cache_ring.empty() && g_cache_ring.front().used == g_serial) {
-                emit_all();
-                submit(nullptr);
-                cached = cache_insert(key, bytes, n, offset);
-            }
-        }
-        if (cached) source = 0x80000000u;
-        if (prefer_resident) {
-            auto &counter = reused ? g_whole_upload_hits : cached ? g_whole_upload_fills : g_whole_upload_fallbacks;
-            counter.fetch_add(1, std::memory_order_relaxed);
-        }
-        if (g_cache_seen.size() > 65536) g_cache_seen.clear();
-    }
-    if (!source) offset = arena_append(bytes, n);
-    const std::uint32_t rec[11] = {im.dbp, im.dbw, im.dpsm, im.dsax, im.dsay, im.rrw, im.done, pixels, offset, lead_bits, im.bpp | source};
-    std::memcpy(op.rec, rec, sizeof rec);
-    const std::uint32_t first = im.done / im.rrw, last = (im.done + pixels - 1) / im.rrw;
-    op.range = region(im.dbp, im.dbw, im.dpsm, static_cast<int>(im.dsax), static_cast<int>(im.dsay + first), static_cast<int>(im.dsax + im.rrw - 1),
-                      static_cast<int>(im.dsay + last));
-    op.x0 = im.dsax;
-    op.x1 = im.dsax + im.rrw - 1;
-    op.y0 = im.dsay + first;
-    op.y1 = im.dsay + last;
-    op.image = im.id;
-    op.authored_scratch = im.authored_scratch;
-    std::uint32_t pw, ph;
-    page_size(im.dpsm, pw, ph);
-    const std::uint32_t pitch = std::max(1u, im.dbw * 64 / pw) * pw;
-    const bool coordinates_unaliased = op.x1 < std::min(pitch, 2048u) && op.y1 < 2048u;
-    op.rect_unaliased = op.range.hi <= kMemorySize && coordinates_unaliased;
-    // A physical wrap still maps each source texel to a distinct destination
-    // when this bounded rectangle spans at most one VRAM revolution. It can
-    // therefore certify CPU texture bytes. Dispatch grouping needs the stricter
-    // no-wrap predicate above: different rectangles may still alias each other.
-    const bool shadow_unaliased = coordinates_unaliased && op.range.hi - op.range.lo <= kMemorySize;
-    // The byte-checked payload already has a resident destination. Repeating
-    // that exact write cannot dirty its decoded image. Use the existing
-    // destination write sequence, not a pixel hash, as the ownership test.
-    // Partial, masked and full images are safe only at the identical offset
-    // and format and while every enclosing physical page is unchanged.
-    auto *resident=source ? g_cache_entry : nullptr;
-    const std::array<std::uint32_t,10> destination{
-        rec[0],rec[1],rec[2],rec[3],rec[4],rec[5],rec[6],rec[7],rec[9],rec[10]&0x7fffffffu};
-    hd_bind_sources();
-    if (resident && g_pc_scene && !im.authored_scratch && op.rect_unaliased &&
-        resident->written_after && resident->written_after<=g_source_writes.seq && resident->destination==destination &&
-        resident->hd_lifetime==g_hd.palette_lifetime() && resident->battle_lifetime==g_battle_probe.palette_lifetime()) {
-        if (batch_conflict(op.range,false)) emit_all();
-        bool unchanged=!rendered(op.range);
-        hw::texture_import::Pages written;
-        hw::texture_import::write_upload(written,op.rec,pw,ph);
-        unchanged=unchanged && (!hw::has_dirty_surfaces() || !hw::dirty_surfaces_touch(written));
-        for (auto page=op.range.lo>>13;unchanged && page<=(op.range.hi-1)>>13;++page)
-            unchanged=g_source_writes.touched[page]<=resident->written_after;
-        if (unchanged) { im.done+=pixels; return used; }
-    }
-    queue_pre(op);
-    if (hd_tracking()) {
-        const auto uploaded = std::span<const std::uint8_t>(bytes, n);
-        if (!shadow_unaliased) {
-            // A single GPU dispatch can alias itself; the CPU loop's last value
-            // is not authoritative for either texture witness, with or without a
-            // native scene. Invalidate only its possible physical write bitplanes.
-            for_each_copy_write_range(im.dbp,im.dbw,im.dpsm,int(op.x0),int(op.y0&2047u),
-                int(op.x1-op.x0+1),int(op.y1-op.y0+1),[&](const Range &r) {
-                    const auto mask=fringe_transfer_mask(im.dpsm);
-                    g_hd.invalidate(r.lo,r.hi,mask);
-                    g_battle_probe.invalidate(r.lo,r.hi,mask);
-                });
-        } else {
-            g_hd.upload(op.rec, uploaded);
-            if (g_battle_probe.tracking()) g_battle_probe.upload(op.rec, uploaded);
-        }
-    }
-    stamp_upload(op.rec);  // after queue_pre flushed readers of the old bytes
-    if (resident && op.rect_unaliased) {
-        resident->destination=destination;
-        resident->written_after=g_source_writes.seq;
-        resident->hd_lifetime=g_hd.palette_lifetime();
-        resident->battle_lifetime=g_battle_probe.palette_lifetime();
-    }
-    im.done += pixels;
-    return used;
-}
-
-void finish_image_if_done() {
-    Image &im = g_image;
-    if (im.done < im.total) return;
-    im.active = false;
-    im.pending.clear();
-    scene_rgb_completed_image(im);
-    const std::uint32_t psm = im.dpsm;
-    if (psm != PSMCT32 && psm != PSMCT16 && psm != PSMCT16S && psm != PSMT8 && psm != PSMT4 && psm != PSMZ32 && psm != PSMZ16 && psm != PSMZ16S) return;
-    // every page the upload touches, even in part: a texture sheet smaller than a page (Urban Reign's 128 x 64 4-bit button icons, put
-    // where the fights draw their glow) must not be read as an upscaled picture (kUpscaledSource)
-    const std::uint32_t rows = im.rrw ? im.total / im.rrw : 0;
-    if (!rows) return;
-    std::uint32_t format[5];
-    fmt_words(psm, im.dbp, im.dbw, format);
-    // Clear only physical pages containing uploaded cells. Expanding an
-    // unaligned logical page would also erase provenance of untouched nearby
-    // render targets. Transfer coordinates wrap independently at 2048.
-    for (std::uint32_t row = 0; row < rows;) {
-        const auto y = (im.dsay + row) & 2047u, height = std::min(rows - row, 2048u - y);
-        for (std::uint32_t col = 0; col < im.rrw;) {
-            const auto x = (im.dsax + col) & 2047u, width = std::min(im.rrw - col, 2048u - x);
-            for_cells(format, x, y, x + width - 1, y + height - 1,
-                      [](std::uint32_t block, auto, auto, auto, auto) { g_rendered[block >> 5] = false; });
-            col += width;
-        }
-        row += height;
-    }
-}
-
-void flush_image() {
-    Image &im = g_image;
-    if (!im.active || im.pending.empty()) return;
-    const std::uint64_t used = queue_upload(im.pending.data(), im.pending.size(), im.lead_bits);
-    if (!used) return;
-    im.pending.erase(im.pending.begin(), im.pending.begin() + static_cast<std::ptrdiff_t>(used / 8));
-    im.lead_bits = static_cast<std::uint32_t>(used % 8);
-    finish_image_if_done();
-}
+void submit(At1HalTextureView present_view = nullptr, std::uint64_t present_frame = 0);
 
 void flush_all() {
-    flush_image();
     emit_all();
-}
-
-// Engine-backed RGB24 writes belong to the same command order as resource
-// consumers. The source transaction owns admission and VRAM/scene stamps;
-// this queue only retains prepared jobs at the acknowledged render frontier.
-using Rgb24Compositor = ::at1::wgpu_scene::RGB24Compositor;
-struct OrderedRgb24 {
-    Rgb24Compositor painter;
-    struct BandMap {
-        hw::SceneColorTarget target{};
-        unsigned width{}, height{};
-        At1HalBuffer buffer{};
-        ~BandMap() { reset(); }
-        void reset() {
-            if (buffer) at1HalBufferRelease(std::exchange(buffer,nullptr));
-        }
-    } band_maps[2];
-    unsigned next_band_map{};
-
-    At1HalBuffer band_map(hw::SceneColorTarget target, unsigned w, unsigned h) {
-        // This describes the immutable scale-1 address permutation, never
-        // the current framebuffer contents, layout epoch or scene lease.
-        if (!g_device || g_scale!=1 || target.psm!=PSMCT24 || !w || !h || w>2048 || h>448) return {};
-        for (const auto &cached:band_maps)
-            if (cached.buffer && cached.target==target && cached.width==w && cached.height==h) return cached.buffer;
-        auto bd=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
-        bd.size=std::size_t(w)*h*sizeof(std::uint32_t);
-        bd.usage=At1HalBufferUsage_Storage;
-        bd.mappedAtCreation=true;
-        const auto buffer=at1HalDeviceCreateBuffer(g_device,&bd);
-        if (!buffer) return {};
-        auto *addresses=static_cast<std::uint32_t *>(at1HalBufferGetMappedRange(buffer,0,bd.size));
-        if (!addresses) { at1HalBufferRelease(buffer); return {}; }
-        for (unsigned y=0; y<h; ++y) for (unsigned x=0; x<w; ++x)
-            addresses[std::size_t(y)*w+x]=address32(target.bp,target.bw,x,y)/4;
-        at1HalBufferUnmap(buffer);
-        // Encoded jobs retain bindings, so retiring the cache reference does
-        // not change an already admitted publication.
-        auto &cached=band_maps[next_band_map++ % std::size(band_maps)];
-        cached.reset();
-        cached.target=target; cached.width=w; cached.height=h; cached.buffer=buffer;
-        return buffer;
-    }
-
-    void reset_device() {
-        for (auto &map:band_maps) map.reset();
-        next_band_map=0;
-        painter.reset();
-    }
-    struct Item { std::size_t before{}; std::unique_ptr<Rgb24Compositor::Recording> job; };
-    std::array<Item,4> items;
-    std::size_t size{};
-
-    struct BandFrontier {
-        hw::SceneColorTarget owner;
-        hw::SceneAttachment scene;
-        At1HalBuffer packed{};
-        std::uint64_t serial{}, layout{};
-        std::uint32_t command{};
-    };
-
-    // Capture after materializing the prefix, requiring the color owner
-    // from the authenticated incoming draw rather than guessing by its size.
-    BandFrontier band_frontier(hw::SceneColorTarget owner) const {
-        if (g_mode!=Mode::primary || g_scale!=1 || !g_pc_scene || !g_vram ||
-            g_device_lost.load(std::memory_order_acquire) ||
-            g_commands.size()>UINT32_MAX) return {};
-        const auto scene=hw::scene_attachment_for_color(owner);
-        if (!scene.generation) return {};
-        return {owner,scene,g_vram,g_serial,authored_scene::layout.load(std::memory_order_acquire),
-                static_cast<std::uint32_t>(g_commands.size())};
-    }
-
-    bool append_band(const BandFrontier &expected,std::unique_ptr<Rgb24Compositor::BandPublication> work,const Range &written) const try {
-        const auto current=band_frontier(expected.owner);
-        if (!work || !current.scene.generation || expected.scene.generation!=current.scene.generation ||
-            expected.scene.color!=current.scene.color || expected.scene.depth!=current.scene.depth ||
-            expected.scene.width!=current.scene.width || expected.scene.height!=current.scene.height ||
-            expected.scene.x_scale!=current.scene.x_scale ||
-            expected.scene.logical_w!=current.scene.logical_w || expected.scene.logical_h!=current.scene.logical_h ||
-            expected.packed!=current.packed || expected.serial!=current.serial || expected.layout!=current.layout ||
-            expected.command!=current.command || !painter.band_ready(*work,current.packed,current.scene.color)) return false;
-        struct PackedBand {
-            std::unique_ptr<Rgb24Compositor::BandPublication> job;
-            hw::texture_import::Pages pages;
-        };
-        hw::texture_import::Pages pages;
-        for(auto p=written.lo/8192;p<(written.hi+8191)/8192;++p)
-            pages.set(p&511u);
-        auto owned=std::make_shared<PackedBand>(PackedBand{std::move(work),pages});
-        hw::scene_position(current.command);
-        // Numeric command index alone cannot order operations within a
-        // frontier. Inserting both writes into this tape avoids even a
-        // same-index native read overtaking the packed publication.
-        return hw::scene_append(current.scene.generation,std::move(owned),[](At1HalEncoder enc,
-            std::span<const void *const> jobs) noexcept {
-            for (const auto *job : jobs) {
-                const auto &band=*static_cast<const PackedBand *>(job);
-                if (!Rgb24Compositor::record_committed_band(enc,*band.job)) {
-                    std::fputs("[gpu] committed native RGB24 band failed to encode\n",stderr);
-                    std::abort();
-                }
-                hw::source_memory_written(band.pages);
-            }
-        },hw::SceneDepthAccess::read_only);
-    } catch (const std::bad_alloc &) { return false; }
-
-    bool append(std::unique_ptr<Rgb24Compositor::Recording> work) {
-        const auto before=g_commands.size();
-        // Those observers replay only the original raster tape. The source
-        // must leave it intact if they own this frame.
-        if (!work || size == items.size() ||
-            (size && before < items[size-1].before)) return false;
-        items[size++]={before,std::move(work)};
-        return true;
-    }
-
-    void encode(At1HalComputePass pass, std::size_t before, std::size_t &cursor) {
-        while (cursor<size && items[cursor].before==before) {
-            auto &item=items[cursor++];
-            if (!painter.record_in_pass(pass,*item.job)) {
-                std::fputs("[gpu] committed native RGB24 work lost its renderer epoch\n",stderr);
-                std::abort();
-            }
-            item.job.reset(); // the pass owns the recorded bindings and buffers
-        }
-    }
-} g_ordered_rgb24;
-
-// One completed native_sample0 raw page. Render-owner only; neither scratch,
-// staging handles nor the CPU GS mirror are certificates. The ordered encoder's
-// physical-page revisions cover packed writes; dirty native planes refuse reuse
-// until their export receives the same revision. Unrelated work preserves bytes.
-constexpr std::uint32_t kDownloadPageBytes = 8192;
-struct PageKey {
-    std::uint64_t lifecycle = 0, resource = 0, epoch = 0, revision = 0;
-    std::uint32_t scale = 0, offset = 0, bytes = 0;
-    At1HalBuffer vram = nullptr;
-    bool operator==(const PageKey &) const = default;
-};
-struct DownloadPage {
-    std::uint64_t lifecycle = 1, resource = 1, observed_epoch = 0;
-    bool valid = false, exhausted = false;
-    PageKey key;
-    std::array<std::uint8_t, kDownloadPageBytes> bytes{};
-    std::thread::id owner;
-} g_download_page;
-
-bool page_cache_enabled() {
-    static const bool enabled = [] {
-        const char *v = std::getenv("PS2_READBACK_PAGE_CACHE");
-        if (!v || std::strcmp(v, "1") == 0) return true;
-        if (std::strcmp(v, "0") != 0)
-            std::fprintf(stderr, "[gpu] invalid PS2_READBACK_PAGE_CACHE: expected 0 or 1; disabled\n");
-        return false;
-    }();
-    return enabled;
-}
-void page_cache_advance(std::uint64_t &value) {
-    g_download_page.valid = false;
-    // Never wrap any identity, including a ticket's captured revision. Exhaustion
-    // permanently refuses reuse for this process rather than introducing ABA.
-    if (value == std::numeric_limits<std::uint64_t>::max()) g_download_page.exhausted = true;
-    else ++value;
-}
-void page_cache_resource_changed() { page_cache_advance(g_download_page.resource); }
-hw::texture_import::Pages readback_pages(std::uint32_t offset, std::uint32_t bytes) {
-    hw::texture_import::Pages pages;
-    const auto end = std::min<std::uint64_t>(std::uint64_t(offset) + bytes, kMemorySize);
-    for (auto page = offset / kDownloadPageBytes; std::uint64_t(page) * kDownloadPageBytes < end; ++page)
-        pages.set(page);
-    return pages;
-}
-PageKey page_key(std::uint32_t offset, std::uint32_t bytes = kDownloadPageBytes) {
-    const auto epoch = hw::texture_import::epoch;
-    // The texture owner restarts page serials in a new epoch. Refuse reuse
-    // permanently if even that epoch wraps, just as for lifecycle identities.
-    if (epoch < g_download_page.observed_epoch) {
-        g_download_page.exhausted = true;
-        g_download_page.valid = false;
-    }
-    g_download_page.observed_epoch = epoch;
-    return {g_download_page.lifecycle, g_download_page.resource, epoch,
-            hw::texture_import::versions.revision(readback_pages(offset, bytes)),
-            g_scale, offset, bytes, g_vram};
-}
-bool page_key_current(const PageKey &key) {
-    return key == page_key(key.offset, key.bytes) && !g_download_page.exhausted &&
-        !hw::dirty_surfaces_touch(readback_pages(key.offset, key.bytes));
-}
-bool readback_page_scope(std::uint32_t offset, std::uint32_t bytes) {
-    return !g_download_page.exhausted &&
-        g_download_page.owner == std::this_thread::get_id() &&
-        g_mode == Mode::primary && g_device && g_queue && g_vram && g_scratch &&
-        !g_device_lost.load(std::memory_order_acquire) && g_scale >= 1 &&
-        bytes == kDownloadPageBytes && offset % kDownloadPageBytes == 0 &&
-        static_cast<std::uint64_t>(offset) + bytes <= kMemorySize;
-}
-bool page_cache_scope(std::uint32_t offset, std::uint32_t bytes) {
-    return page_cache_enabled() && readback_page_scope(offset, bytes);
-}
-bool page_cache_empty_work() {
-    return !hw::scene_pending() && g_commands.empty() && g_pre.empty() && g_batch.prims.empty() &&
-        g_image.pending.empty() && !g_image.lead_bits &&
-        !post::g_blit_pending;
-}
-bool page_cache_lookup(std::uint32_t offset, std::uint32_t bytes, rb::Token profile) {
-    if (!page_cache_scope(offset, bytes) || !page_cache_empty_work()) {
-        rb::add(profile, rb::page_cache_refused);
-        return false;
-    }
-    if (!g_download_page.valid || g_download_page.key.offset != offset ||
-        !page_key_current(g_download_page.key)) {
-        rb::add(profile, rb::page_cache_miss);
-        return false;
-    }
-    return true;
-}
-void page_cache_promote(const PageKey &key, const void *bytes, rb::Token profile) {
-    if (!page_cache_scope(key.offset, key.bytes) || !page_key_current(key)) return;
-    std::memcpy(g_download_page.bytes.data(), bytes, kDownloadPageBytes);
-    g_download_page.key = key;
-    g_download_page.valid = true;
-    rb::add(profile, rb::page_cache_insert);
 }
 
 void on_error(At1HalDevice const *, At1HalErrorType type, At1HalStringView message, void *) {
@@ -3378,7 +1688,7 @@ void poll_finished_present() {
         wt::Scope scope(wt::kPoll);
         g_live_submissions.poll();
     } else {
-        g_live_submissions.poll(); // worker diagnostics stay in rb::post_poll_ns
+        g_live_submissions.poll();
     }
 }
 
@@ -3421,11 +1731,11 @@ void write_picture_uniform(const std::uint32_t (&words)[8], bool worker) {
 // present/release. Deliver opportunistic GPU receipts before CPU handoff;
 // for a surface job they are not a dependency of the actual present.
 void run(Job &j) {
-    const auto profile = j.readback_profile;
-    rb::Scope job_time(profile, rb::post_job_ns);
+
+
     require_live_device();
     const auto from = std::chrono::steady_clock::now();
-    const auto writes_from = rb::clock_ns(profile);
+
     if (j.blit) write_picture_uniform(j.blit_words, true);
     j.blit = false;
     if (j.writes) {
@@ -3434,8 +1744,8 @@ void run(Job &j) {
         });
         at1HalQueueWriteBuffer(g_queue, j.params, 0, j.records.data(), j.records.size() * kParamStride);
     }
-    rb::elapsed(profile, rb::post_writes_ns, writes_from);
-    const auto finish_from = rb::clock_ns(profile);
+
+
     const auto frontier_begin = j.frontier_frame ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     At1HalCommandBuffer cmd;
     {
@@ -3449,17 +1759,17 @@ void run(Job &j) {
     j.motion_seal=0;
     hse_submitted(j.hse_submission);
     j.hse_submission=0;
-    rb::add(profile, rb::queue_submit);
+
     at1HalCommandBufferRelease(cmd);
     if (j.enc) at1HalEncoderRelease(j.enc);
-    rb::elapsed(profile, rb::finish_submit_ns, finish_from);
+
     if (j.measure) {
         At1HalBufferMapCallbackInfo cb = AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
         cb.callback = query_mapped;
         at1HalBufferMapAsync(g_query_read, At1HalMapMode_Read, 0, 16, cb);
     }
     if (!j.view) {
-        rb::Scope polling(profile, rb::post_poll_ns);
+
         g_live_submissions.poll();
     }
     if (j.view) {
@@ -3475,7 +1785,7 @@ void run(Job &j) {
         if (g_present_capture.pending()) g_present_capture.complete(g_device, true);
         at1HalTextureViewRelease(j.view);
         at1HalTextureRelease(j.texture);
-        rb::Scope polling(profile, rb::post_poll_ns);
+
         poll_finished_present();
     } else if (j.present_frame) {
         // A tracked presentation that lost its view must retire negatively;
@@ -3635,20 +1945,14 @@ At1HalBuffer make_buffer(std::uint64_t size, At1HalBufferUsage usage) {
     return buffer;
 }
 
-At1HalBindGroup make_group(At1HalBuffer params, At1HalBuffer data, At1HalBuffer scratch = nullptr) {
-    At1HalBindGroupEntry e[7] = {};
-    At1HalBuffer buffers[7] = {g_vram, g_tables, params, data, g_clut, scratch ? scratch : g_scratch, g_cache};
-    for (int i = 0; i < 7; ++i) {
-        e[i] = AT1_HAL_BIND_GROUP_ENTRY_INIT;
-        e[i].binding = static_cast<std::uint32_t>(i);
-        e[i].buffer = buffers[i];
-        e[i].size = i == 2 ? kParamStride : AT1_HAL_WHOLE_SIZE;
-    }
-    At1HalBindGroupDescriptor d = AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
-    d.layout = g_layout;
-    d.entryCount = 7;
-    d.entries = e;
-    return at1HalDeviceCreateBindGroup(g_device, &d);
+At1HalBindGroup make_group(At1HalBuffer params, At1HalBuffer data) {
+    At1HalBindGroupEntry entries[3]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+    entries[0].binding=2;entries[0].buffer=params;entries[0].size=kParamStride;
+    entries[1].binding=3;entries[1].buffer=data;entries[1].size=AT1_HAL_WHOLE_SIZE;
+    At1HalBindGroupDescriptor descriptor=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+    entries[2].binding=6;entries[2].buffer=g_cache;entries[2].size=AT1_HAL_WHOLE_SIZE;
+    descriptor.layout=g_layout;descriptor.entryCount=3;descriptor.entries=entries;
+    return at1HalDeviceCreateBindGroup(g_device,&descriptor);
 }
 
 void rebuild_group() {
@@ -3691,15 +1995,14 @@ void ensure_capacity() {
     if (changed || !g_group) rebuild_group();
 }
 
-At1HalBindGroup make_blit_group(At1HalBuffer pixels, std::uint64_t offset = 0,
-                             std::uint64_t bytes = AT1_HAL_WHOLE_SIZE, At1HalTextureView texture = nullptr) {
-    At1HalBindGroupEntry entries[]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
-    entries[0].binding = 0; entries[0].buffer = pixels; entries[0].offset = offset; entries[0].size = bytes;
-    entries[1].binding = 1; entries[1].buffer = g_blit_params; entries[1].size = 32;
-    entries[2].binding = 2; entries[2].textureView = texture ? texture : g_blit_dummy_view;
-    auto desc = AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
-    desc.layout = g_blit_layout; desc.entryCount = std::size(entries); desc.entries = entries;
-    return at1HalDeviceCreateBindGroup(g_device,&desc);
+At1HalBindGroup make_blit_group(At1HalTextureView texture) {
+    if (!texture) return nullptr;
+    At1HalBindGroupEntry entries[]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+    entries[0].binding=1;entries[0].buffer=g_blit_params;entries[0].size=32;
+    entries[1].binding=2;entries[1].textureView=texture;
+    auto descriptor=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+    descriptor.layout=g_blit_layout;descriptor.entryCount=2;descriptor.entries=entries;
+    return at1HalDeviceCreateBindGroup(g_device,&descriptor);
 }
 
 using MotionFence = ::at1::wgpu_scene::MotionFence;
@@ -4361,7 +2664,7 @@ void publish() try {
             const auto warming=ledger_due!=PresentationClock::time_point{}
                 ? PresentationClock::now() : PresentationClock::time_point{};
             output->warm_banks(ordinals,completed(),[](At1HalTextureView view) {
-                return make_blit_group(g_scratch,0,AT1_HAL_WHOLE_SIZE,view);
+                return make_blit_group(view);
             },hw::try_motion_allocation);
             if (warming!=PresentationClock::time_point{})
                 source_ledger.record("optional-warm",ledger_front,sealed.picture,ledger_due,ordinals,warming);
@@ -4451,7 +2754,7 @@ WindowReceipts encode_picture(At1HalEncoder enc,At1HalTextureView present_view,c
                                     static_cast<float>(rect.width), static_cast<float>(rect.height), 0.0f, 1.0f);
     at1HalRenderPassSetPipeline(rp, g_blit);
     at1HalRenderPassSetBindGroup(rp, 0, retained_group ? retained_group :
-        picture.texture_scene ? g_scene_texture.group : picture.pc_scene ? g_scene_group : g_blit_group, 0, nullptr);
+        g_scene_texture.group, 0, nullptr);
     at1HalRenderPassDraw(rp, 3, 1, 0, 0);
     const auto receipts=encode_window_ui(rp,picture.window,rect,canonical);
     if (canonical && g_overlay.on && g_overlay.group && g_surface_width && g_surface_height) {
@@ -4509,17 +2812,17 @@ void write_blit() {
     post::g_blit_pending = false;
 }
 
-// Present an already sealed source. Its field data (or the native scene copy)
-// precedes this submit on the same queue; pending GS/native recording belongs
+// Present an already sealed source. Its scene copy precedes this submit on
+// the same queue; pending native recording belongs
 // to the next source. Do not stage it or make it share the swapchain command
-// buffer, or retire its arena, CLUT or decode epoch here.
+// buffer, or retire its source and image leases here.
 void submit_retained_picture(At1HalTextureView view,std::uint64_t frame,const RetainedPicture &picture,
                              At1HalBindGroup retained_group) {
     // The caller owns the last handoff and admitted this slot before
     // acquire. Never wait on a GPU submission while holding its surface image.
     require_live_device();
-    // This job writes the swapchain/UI (and optionally the host capture),
-    // not guest VRAM. Do not revoke readback leases merely for presenting.
+    // This job writes the swapchain/UI and optionally the host capture.
+    // Presenting retains the source surface and its readback leases.
     const bool async = can_post() && !hw::scene_pending();
     const bool post_blit = async && post::mode() == 1;
     if (!post_blit) write_blit();
@@ -4535,7 +2838,7 @@ void submit_retained_picture(At1HalTextureView view,std::uint64_t frame,const Re
     if (async) {
         auto &j = post::slot();
         j.enc = enc;
-        j.readback_profile = {};
+
         j.hse_submission = 0;
         j.motion_seal = 0;
         j.trace_route = "retained-post";
@@ -4567,154 +2870,6 @@ void submit_retained_picture(At1HalTextureView view,std::uint64_t frame,const Re
     }
     hw::memlog_tick(g_device, g_queue, frame_count());
     // The inline caller polls after completing the acquired surface image.
-}
-
-// A direct-color draw does not read a palette. If the next load writes the
-// same entries, it entirely supersedes that singleton's contribution, even
-// if VRAM (or the requested source) changed in between. Inherit the older
-// base, and leave the surviving read exactly where it was. The last slot is
-// always produced; CPU palette/identity observers follow every guest load.
-std::uint64_t g_clut_dispatches_covered = 0;
-unsigned cover_direct_clut_loads() {
-    if (g_clut_loads < 2 || !g_pre.empty() || !g_batch.prims.empty() ||
-        hse::raster_count ||
-        at1_scene_provenance::enabled.load(std::memory_order_relaxed)) return 0;
-    Command *previous = nullptr;
-    unsigned covered = 0;
-    for (auto &c : g_commands) {
-        if (c.pipeline != kLoadClut) continue;
-        const auto &p = g_param_records[c.param];
-        auto *next = g_arena.data() + p[0];
-        if(next[3]&0x80000000u) {previous=nullptr;continue;}
-        if (previous) {
-            const auto *old = g_arena.data() + g_param_records[previous->param][0];
-            if (old[1] == next[0] && old[10] == next[10] && g_clut_use[old[1]] == clut_direct) {
-                previous->covered_clut = true;
-                next[0] = old[0]; // WGSL's base for untouched entries in every chunk
-                ++covered;
-            }
-        }
-        previous = p[1] == 1 ? &c : nullptr;
-    }
-    g_clut_dispatches_covered += covered;
-    return covered;
-}
-
-std::uint64_t g_clut_export_deferred{}, g_clut_source_native{}, g_upload_export_deferred{}, g_copy_export_deferred{}, g_copy_source_native{}, g_copy_resident{};
-
-static hw::texture_import::Pages transfer_rectangle_pages(const std::uint32_t *p) {
-    hw::texture_import::Pages pages;
-    unsigned pw,ph;
-    page_size(p[2],pw,ph);
-    hw::texture_import::write_rectangle(pages,p[0],p[1],pw,ph,p[3],p[4],p[5],p[6]);
-    return pages;
-}
-
-static bool copy_format_known(unsigned psm) {
-    // Match source_memory.wgsl::locate. Do not infer a footprint for other
-    // formats from page_size's default or from the other side of the copy.
-    switch(psm) {
-    case PSMCT32: case PSMCT24: case PSMCT16: case PSMCT16S:
-    case PSMT8: case PSMT4: case PSMT8H: case PSMT4HL: case PSMT4HH:
-    case PSMZ32: case PSMZ24: case PSMZ16: case PSMZ16S:
-        return true;
-    default:
-        return false;
-    }
-}
-
-hw::texture_import::Pages transfer_write_pages(const Command &c) {
-    const auto &p=g_param_records[c.param];
-    if (c.pipeline!=kUpload) return transfer_rectangle_pages(p.data());
-    hw::texture_import::Pages writes;
-    const auto *record=g_arena.data()+p[0];
-    for (unsigned i=0;i<p[1];++i,record+=12) {
-        unsigned pw,ph;
-        page_size(record[2],pw,ph);
-        hw::texture_import::write_upload(writes,record,pw,ph);
-    }
-    return writes;
-}
-
-// Match clut_read's CSM1 permutation (rectangular extent) and CSM2 row,
-// covering every physical page of every record, including unaligned CBP
-// and VRAM wrap. Unclassified CPSM uses the original export boundary.
-hw::texture_import::Pages palette_read_pages(const Command &c) {
-    hw::texture_import::Pages reads;
-    const auto &p=g_param_records[c.param];
-    const auto *r=g_arena.data()+p[0];
-    for (unsigned i=0;i<p[1];++i,r+=12) {
-        if(r[3]&0x80000000u)continue; // immutable host palette has no memory footprint
-        switch (r[3]) {
-        case PSMCT32: case PSMCT24: case PSMCT16: case PSMCT16S: break;
-        default: return reads.set();
-        }
-        unsigned pw,ph;
-        page_size(r[3],pw,ph);
-        if (r[4]) hw::texture_import::write_rectangle(reads,r[2],r[7],pw,ph,r[8]*16,r[9],r[6]?256:16,1);
-        else hw::texture_import::write_rectangle(reads,r[2],1,pw,ph,0,0,r[6]?16:8,r[6]?16:2);
-    }
-    return reads;
-}
-
-struct PackedClutBatch {
-    static constexpr unsigned max_loads=16;
-    unsigned first{}, end{}, param{};
-    hw::texture_import::Pages reads;
-};
-
-static PackedClutBatch plan_packed_clut_batch(unsigned first,unsigned end) {
-    const unsigned count=end-first;
-    if (count<2 || count>PackedClutBatch::max_loads) return {};
-    PackedClutBatch batch{first,end,static_cast<unsigned>(g_param_records.size()),{}};
-    std::array<std::uint32_t,kParamStride/4> params{};
-    constexpr unsigned roots=3+PackedClutBatch::max_loads;
-    static_assert(roots+PackedClutBatch::max_loads<=params.size());
-    params[1]=count;
-    unsigned first_out=0,band=0;
-    for (unsigned i=0;i<count;++i) {
-        const auto &c=g_commands[first+i];
-        const auto &p=g_param_records[c.param];
-        if (c.covered_clut || p[1]!=1 || p[0]>g_arena.size() || g_arena.size()-p[0]<12) return {};
-        const auto *r=g_arena.data()+p[0];
-        if (r[2]>0x3fffu || r[3]!=PSMCT32 || r[4] || (r[10]&65535u)>=512 ||
-            (r[10]>>16)!=(r[6] ? 256u : 16u)) return {};
-        if (!i) {
-            first_out=r[1];band=r[10];
-            if (!first_out || first_out>kClutSlots-count) return {};
-            params[2]=band==(256u<<16) ? 1u : 2u;
-        }
-        if (r[1]!=first_out+i || r[10]!=band || r[0]>=kClutSlots) return {};
-        // Every load in this group replaces the same entries. Trace the
-        // untouched entries to the first ancestor outside the output slots.
-        unsigned root=r[0];
-        if (root>=first_out && root<first_out+count) {
-            if (root>=first_out+i) return {};
-            root=params[roots+root-first_out];
-        }
-        params[roots+i]=root;params[3+i]=p[0];
-        batch.reads|=palette_read_pages(c);
-    }
-    g_param_records.push_back(params);
-    return batch;
-}
-
-static std::vector<PackedClutBatch> plan_packed_clut_batches() {
-    static const bool enabled=os::env("AT1_PACKED_CLUT_FRONT_QA")!="0";
-    static const bool eager=os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
-    std::vector<PackedClutBatch> batches;
-    if (!enabled || eager || g_clut_loads<2 || !hw::scene_pending() || g_ordered_rgb24.size ||
-        g_fmv_seal.group || hse::raster_count || at1_scene_provenance::enabled.load(std::memory_order_relaxed))
-        return batches;
-    const unsigned size=static_cast<unsigned>(g_commands.size());
-    for (unsigned first=0;first<size;) {
-        if (g_commands[first].pipeline!=kLoadClut) {++first;continue;}
-        unsigned end=first+1;
-        while (end<size && end-first<PackedClutBatch::max_loads && g_commands[end].pipeline==kLoadClut) ++end;
-        if (auto batch=plan_packed_clut_batch(first,end);batch.end) batches.push_back(batch);
-        first=end;
-    }
-    return batches;
 }
 
 // Opt-in CPU wall-clock census for at most three adjacent GS source markers.
@@ -4792,12 +2947,11 @@ struct EncodeFrontierTrace {
     }
 };
 
-void submit(At1HalTextureView present_view, std::uint64_t present_frame, ReadbackCopy readback) {
+void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
     const GifWork::Scope sample(GifWork::submit);
-    const auto profile = readback.source ? rb::render_token() : rb::Token{};
     require_live_device();
-    if (g_commands.empty() && !present_view && !readback.source && !g_fmv_seal.group
-        && !hw::scene_pending() && !g_ordered_rgb24.size
+    if (g_commands.empty() && !present_view
+        && !hw::scene_pending()
         ) {
         post::g_blit_pending = false;
         return;
@@ -4807,27 +2961,22 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame, Readbac
     const tail_trace::Scope source_submit("host-submit",trace_frame,g_commands.size(),present_view != nullptr);
     if (gif_work) {
         ++gif_work->submits;
-        gif_work->clut_loads += g_clut_loads;
     }
     // The prior worker owns its command buffer and its own arena/records
     // (swapped into Job in mode 1). Prepare this source's CPU stream before
     // waiting; shared GPU buffers and indexed admission still follow drain.
-    unsigned covered_cluts{};
-    std::vector<PackedClutBatch> palette_batches;
     {
-        const tail_trace::Scope prepare("source-cpu-prepare",trace_frame,g_commands.size(),g_clut_loads);
+        const tail_trace::Scope prepare("source-cpu-prepare",trace_frame,g_commands.size(),0);
         place_shapes();
         if(at1_scene_provenance::enabled.load(std::memory_order_relaxed))
             at1_scene_provenance::gpu_capture(g_serial,g_commands,g_param_records,
                 std::span<const std::uint32_t>(g_arena.data(),g_arena.size()),
                 std::span<const std::uint32_t>(g_shapes.words.data(),g_shapes.begin),
                 [](const Command &c){return c.pipeline==kSceneDraw;});
-        covered_cluts=cover_direct_clut_loads();
-        palette_batches=plan_packed_clut_batches();
     }
     {
         const GifWork::Scope sample(GifWork::drain);
-        rb::Scope draining(profile, rb::submit_drain_ns);
+
         post::drain(); // reuse shared GPU command and surface state only after handoff
     }
     { // before cache/arena writes, encoder creation, or post handoff
@@ -4850,11 +2999,8 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame, Readbac
             // Cross an ordinary canonical dispatch only at the exact index
             // of a mirror certified by the scene owner. Replaced commands and
             // aliased snapshots can have their own native side effects.
-            if (index >= g_commands.size() || std::ranges::any_of(
-                    std::span(g_ordered_rgb24.items).first(g_ordered_rgb24.size),
-                    [index](const auto &item) { return item.before==index; })) return hw::SceneCommand::barrier;
+            if(index>=g_commands.size())return hw::SceneCommand::barrier;
             const auto &cmd = g_commands[index];
-            if (cmd.pipeline == kLoadClut) return hw::SceneCommand::palette;
             if (cmd.pipeline != kSceneDraw || cmd.mip) return hw::SceneCommand::barrier;
             const auto &p = g_param_records[cmd.param];
             return p[5]==p[6] ? hw::SceneCommand::raster : hw::SceneCommand::frozen_raster;
@@ -4862,32 +3008,19 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame, Readbac
     }
     if (ps2::hitch::on()) {
         for (const Command &c : g_commands) {
-            if (c.covered_clut) continue;
             ++g_hitch_now.commands[c.pipeline];
             g_hitch_now.groups[c.pipeline] += static_cast<std::uint64_t>(c.x) * c.y;
-            if (gif_work) gif_work->clut_dispatches += c.pipeline == kLoadClut;
         }
         g_hitch_now.arena_bytes += g_arena.size() * 4;
         ++g_hitch_now.submits;
         if (gif_work) {
             gif_work->arena_bytes += g_arena.size()*4;
-            gif_work->commands += g_commands.size() - covered_cluts;
+            gif_work->commands += g_commands.size();
         }
-    }
-    if (tail_trace::includes(trace_frame) && g_commands.size() >= 128) {
-        std::array<unsigned,kPipelines> records{}, dispatched{};
-        for (const auto &c : g_commands) {
-            ++records[c.pipeline];
-            if (!c.covered_clut) ++dispatched[c.pipeline];
-        }
-        std::fprintf(stderr,"[at1-tail-work] source=%llu serial=%llu raw=%zu raster=%u/%u clut=%u/%u upload=%u/%u pc_scene=%u\n",
-            static_cast<unsigned long long>(trace_frame),static_cast<unsigned long long>(g_serial),g_commands.size(),
-            dispatched[kSceneDraw],records[kSceneDraw],dispatched[kLoadClut],records[kLoadClut],
-            dispatched[kUpload],records[kUpload],unsigned(card_work));
     }
     // the submit thread takes the writes, finish, submit and present (post above); a present only with its surface texture (present())
     const bool async = can_post() && (!present_view || post::g_present_texture);
-    rb::add(profile, rb::submit_posted, async ? 1 : 0);
+
     post::g_presented_async = false;
     const bool post_writes = async && post::mode() == 1;
     const bool post_blit = post::g_blit_pending && post_writes && present_view;
@@ -4919,7 +3052,7 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame, Readbac
         at1HalBufferUnmap(g_query_read);
         g_query_ready = g_query_pending = false;
     }
-    const bool measure = g_timestamps && !g_query_pending && !card_work;
+    const bool measure=g_timestamps && !g_query_pending && card_work;
     if (wt::g_on) ++wt::g_submits;
     At1HalEncoder enc;
     std::optional<GifWork::Scope> encoding;
@@ -4931,254 +3064,35 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame, Readbac
     const auto resident_skipped=encode_resident_textures(enc);
     const auto tail_encode_from = tail_trace::includes(trace_frame) ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     if (trace) { trace->async=async; trace->begin=EncodeFrontierTrace::Clock::now(); }
-    At1HalPassTimestampWrites writes = AT1_HAL_PASS_TIMESTAMP_WRITES_INIT;
-    writes.querySet = g_queries;
-    writes.beginningOfPassWriteIndex = 0;
-    writes.endOfPassWriteIndex = 1;
-    At1HalComputePassDescriptor cd = AT1_HAL_COMPUTE_PASS_DESCRIPTOR_INIT;
-    // The AT1 HAL archive records eligible buffer-only transfer streams in-place.
-    cd.label = view("AT1 packed source transfers");
-    if (measure) cd.timestampWrites = &writes;
-    At1HalComputePass pass = nullptr;
-    const auto open_transfer_pass = [&] {
-        wt::Scope s(wt::kBeginPass);
-        pass = at1HalEncoderBeginComputePass(enc, &cd);
-    };
-    // A mixed source can start with a native render pass or contain covered
-    // memory commands. Open a conversion pass only for actual source transfers.
-    if (!card_work) open_transfer_pass();
-    Pipeline current = kPipelines;
-    bool current_mip = false;
     ++g_submits;
-    ++g_total_passes;
+    if(card_work)++g_total_passes;
     const auto hse_submission=prepare_hse(false)?g_serial:0;
-    std::uint32_t command_index = 0;
-    std::size_t next_rgb24 = 0;
-    const auto record_rgb24 = [&] {
-        if (next_rgb24 == g_ordered_rgb24.size || g_ordered_rgb24.items[next_rgb24].before != command_index) return;
-        const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::rgb24);
-        if (!pass) open_transfer_pass();
-        g_ordered_rgb24.encode(pass,command_index,next_rgb24);
-        current=kPipelines; // the next original dispatch must restore its bindings
-    };
-    const auto record_scene = [&](std::uint32_t upto,std::span<const hw::ScenePaletteLatch> latches = {}) {
-        const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::scene);
-        pass = hw::scene_encode(enc,upto,pass,g_group,&world_field_tag,latches);
-    };
-    static const bool join_palette_scene=os::env("AT1_PACKED_CLUT_SCENE_QA")!="0";
-    std::uint32_t resident_write_index=0;
-    std::size_t next_palette_batch=0;
-    unsigned palette_recorded_end=0,scene_encoded_end=0;
-    const auto publish_palette=[](const Command &c) {
-        const auto &p=g_param_records[c.param];
-        for (unsigned i=0;i<p[1];++i)
-            hw::source_palette_written(g_arena.data()+p[0]+i*12);
-    };
-    for (const Command &c : g_commands) {
-        if (trace) ++trace->records[c.pipeline];
-        if (command_index<scene_encoded_end) { ++command_index; continue; }
-        if (card_work && hw::scene_before(command_index)) {
-            // A native marker has no packed GPU dispatch. Let the scene
-            // renderer keep its pass across adjacent markers, up to the first
-            // real transfer or separately ordered RGB24 operation.
-            auto frontier=command_index;
-            const auto rgb_frontier=next_rgb24<g_ordered_rgb24.size ?
-                g_ordered_rgb24.items[next_rgb24].before : g_commands.size();
-            while (frontier<rgb_frontier && frontier<g_commands.size() &&
-                   native_command(g_commands[frontier].pipeline))
-                ++frontier;
-            record_scene(frontier);
-            current = kPipelines;
-        }
-        record_rgb24();
-        ++command_index;
-        if(command_index==resident_write_index) {
-            hw::source_memory_written(transfer_write_pages(c));
-            continue;
-        }
-        if (native_command(c.pipeline)) continue;
-        if (c.covered_clut) continue; // still service native operations at this index
-        if (next_palette_batch<palette_batches.size() && palette_batches[next_palette_batch].first+1==command_index) {
-            const auto &packed_cluts=palette_batches[next_palette_batch++];
-            if (!hw::dirty_surfaces_touch(packed_cluts.reads) &&
-                hw::scene_palette_batch_disjoint(packed_cluts.end-1,packed_cluts.reads)) {
-                const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::dispatch);
-                if (!pass) open_transfer_pass();
-                if (current!=kLoadClut) at1HalComputePassSetPipeline(pass,g_pipelines[kLoadClut]);
-                current=kLoadClut;
-                current_mip=false;
-                const std::uint32_t offset=packed_cluts.param*kParamStride;
-                const auto loads=packed_cluts.end-packed_cluts.first;
-                at1HalComputePassSetBindGroup(pass,0,g_group,1,&offset);
-                at1HalComputePassDispatchWorkgroups(pass,loads,1,1);
-                ++g_dispatches[kLoadClut];
-                if (trace) ++trace->transfers[kLoadClut];
-                palette_recorded_end=packed_cluts.end;
-                if (tail_trace::includes(trace_frame))
-                    std::fprintf(stderr,"[packed-clut-batch] frame=%llu first=%u end=%u loads=%u\n",
-                                 static_cast<unsigned long long>(trace_frame),packed_cluts.first,packed_cluts.end,loads);
-            }
-        }
-        if (command_index<=palette_recorded_end) {
-            {
-                const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::publish);
-                publish_palette(c);
-            }
-            if (join_palette_scene) {
-                std::array<hw::ScenePaletteLatch,PackedClutBatch::max_loads-1> latches{};
-                const unsigned count=palette_recorded_end-command_index;
-                for (unsigned i=0;i<count;++i) {
-                    const unsigned frontier=command_index+i;
-                    const auto &p=g_param_records[g_commands[frontier].param];
-                    latches[i]={frontier,g_arena.data()+p[0]};
-                }
-                // Replay original palette revisions at each intervening scene frontier.
-                record_scene(palette_recorded_end-1,std::span(latches).first(count));
-                current=kPipelines;
-                scene_encoded_end=palette_recorded_end;
-            }
-            continue;
-        }
-        if (trace) ++trace->transfers[c.pipeline];
-        hw::texture_import::Pages writes;
-        // Ordered dispatches in a compute pass preserve storage dependencies.
-        // For a classified packed footprint, only its dirty alias components
-        // become packed. CPU readbacks and unclassified commands still export
-        // the whole native frontier.
-        std::optional<hw::texture_import::Pages> required;
-        bool needs_export = [&] {
-            const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::proof);
-            if(c.pipeline==kLoadClut) {
-                const auto &p=g_param_records[c.param];
-                if(p[1]==1 && (g_arena[p[0]+3]&0x80000000u))return false;
-            }
-            if (c.pipeline==kUpload || c.pipeline==kCopyWrite) writes=transfer_write_pages(c);
-            if (!hw::has_dirty_surfaces()) return false;
-            static const bool eager_reference=os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
-            if (eager_reference) return true;
-            if (c.pipeline==kLoadClut) required=palette_read_pages(c);
-            else if (c.pipeline==kUpload) required=writes;
-            else if ((c.pipeline==kCopyRead || c.pipeline==kCopyWrite) &&
-                     copy_format_known(g_param_records[c.param][2])) {
-                // The two copy dispatches communicate through their
-                // ordered scratch buffer. The write includes masked reads
-                // of the very same packed pages.
-                required=c.pipeline==kCopyWrite ? writes : transfer_rectangle_pages(g_param_records[c.param].data());
-            }
-            if (!required || hw::dirty_surfaces_touch(*required)) return true;
-            if(c.pipeline==kLoadClut) ++g_clut_export_deferred;
-            else if(c.pipeline==kUpload) ++g_upload_export_deferred;
-            else ++g_copy_export_deferred;
-            return false;
-        }();
-        At1HalBindGroup palette_group=nullptr;
-        if(needs_export && required && c.pipeline==kLoadClut && g_native_clut_pipeline) {
-            const auto &p=g_param_records[c.param];
-            const auto *r=g_arena.data()+p[0];
-            bool known=p[1]>0 && p[1]<=kClutSubmitLoads;
-            for(unsigned i=0;known && i<p[1];++i) {
-                const auto cpsm=r[i*12+3];
-                known=cpsm==PSMCT32 || cpsm==PSMCT24 || cpsm==PSMCT16 || cpsm==PSMCT16S;
-            }
-            if(known) if(const auto raw=hw::gather_native_palette(enc,pass,g_data,p[0],p[1],g_scale,*required)) {
-                palette_group=make_group(g_params,g_data,raw);
-                if(!palette_group) throw std::runtime_error("Cannot bind gathered native palette");
-                needs_export=false;
-                ++g_clut_source_native;
-                current=kPipelines; // gather used its own compute pipeline
-            }
-        }
-        if(needs_export && required && c.pipeline==kCopyRead && command_index<g_commands.size() &&
-           g_commands[command_index].pipeline==kCopyWrite) {
-            const auto &pair=g_commands[command_index];
-            const auto &read=g_param_records[c.param];
-            const auto &write=g_param_records[pair.param];
-            if(read[5]==write[5] && read[6]==write[6] &&
-               hw::copy_resident_attachment(enc,pass,command_index+1,true,
-                                            g_scratch,std::uint64_t(g_copy_words)*4,
-                                       read.data(),write.data(),g_scale,*required,transfer_write_pages(pair))) {
-                resident_write_index=command_index+1;
-                ++g_copy_resident;
-                current=kPipelines;
-                continue;
-            }
-        }
-        if (needs_export && required && c.pipeline==kCopyRead &&
-            hw::copy_native_attachment(enc,pass,g_scratch,g_param_records[c.param].data(),g_scale,*required)) {
-            ++g_copy_source_native;
-            current=kPipelines; // restore packed bindings for the following write
-            continue;
-        }
-        if (needs_export) {
-            const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::export_planes);
-            if (trace) ++trace->exports[c.pipeline];
-            if (pass) {
-                at1HalComputePassEnd(pass);
-                at1HalComputePassRelease(pass);
-                pass=nullptr;
-            }
-            hw::export_dirty_surfaces(enc,required ? &*required : nullptr);
-            current=kPipelines;
-        }
-        ++g_dispatches[c.pipeline];
-        const std::uint32_t offset = c.param * kParamStride;
-        {
-            const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::dispatch);
-            if (!pass) open_transfer_pass();
-            if (palette_group || c.pipeline != current || c.mip != current_mip) {
-                wt::Scope s(wt::kSetPipeline);
-                at1HalComputePassSetPipeline(pass, palette_group ? g_native_clut_pipeline : g_pipelines[c.pipeline]);
-                current = c.pipeline;
-                current_mip = c.mip;
-            }
-            {
-                wt::Scope s(wt::kSetGroup);
-                at1HalComputePassSetBindGroup(pass, 0, palette_group ? palette_group : g_group, 1, &offset);
-            }
-            wt::Scope s(wt::kDispatch);
-            at1HalComputePassDispatchWorkgroups(pass, c.x, c.y, 1);
-        }
-        if(palette_group) {
-            at1HalBindGroupRelease(palette_group);
-            current=kPipelines; // the next command restores the ordinary specialization
-        }
-        {
-            const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::publish);
-            if (c.pipeline==kUpload || c.pipeline==kCopyWrite) {
-                hw::source_memory_written(writes);
-            } else if (c.pipeline==kLoadClut) {
-                publish_palette(c);
-            }
-        }
+    const auto scene_begin=trace ? EncodeFrontierTrace::Clock::now() : EncodeFrontierTrace::Clock::time_point{};
+    if(measure)at1HalEncoderWriteTimestamp(enc,g_queries,0);
+    if(card_work) {
+        auto pass=hw::scene_encode(enc,~0u,nullptr,g_group,&world_field_tag);
+        if(pass) {at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
     }
-    if (card_work) record_scene(~0u);
-    const auto suffix_begin = trace ? EncodeFrontierTrace::Clock::now() : EncodeFrontierTrace::Clock::time_point{};
-    const auto rgb24_before_suffix = trace ? trace->phases[EncodeFrontierTrace::rgb24].wall : EncodeFrontierTrace::Clock::duration{};
+    if(measure) {
+        at1HalEncoderWriteTimestamp(enc,g_queries,1);
+        at1HalEncoderResolveQuerySet(enc,g_queries,0,2,g_query_read,0);
+    }
+    for(const auto &command:g_commands) {
+        ++g_dispatches[command.pipeline];
+        if(trace)++trace->records[command.pipeline];
+    }
+    if(trace) {trace->phases[EncodeFrontierTrace::scene].wall=EncodeFrontierTrace::Clock::now()-scene_begin;trace->phases[EncodeFrontierTrace::scene].calls=1;}
+    const auto suffix_begin=trace ? EncodeFrontierTrace::Clock::now() : EncodeFrontierTrace::Clock::time_point{};
     std::uint64_t motion_seal{};
-    if (const auto requested=std::exchange(motion::request,0)) {
-        if (card_work) motion::recipe=hw::take_scene_motion(requested,motion::layout);
-        if (motion::recipe) motion_seal=requested;
-        else { ++motion::refused; ++motion::seal_refused; g_picture.motion_deadline={}; }
+    if(const auto requested=std::exchange(motion::request,0)) {
+        if(card_work)motion::recipe=hw::take_scene_motion(requested,motion::layout);
+        if(motion::recipe)motion_seal=requested;
+        else {++motion::refused;++motion::seal_refused;g_picture.motion_deadline={};}
     }
-    record_rgb24();
-    if (next_rgb24 != g_ordered_rgb24.size) {
-        std::fputs("[gpu] committed native RGB24 work missed its command frontier\n",stderr);
-        std::abort();
-    }
-    g_ordered_rgb24.size=0;
-    if (pass) {
-        wt::Scope s(wt::kEndPass);
-        at1HalComputePassEnd(pass);
-        at1HalComputePassRelease(pass);
-    }
-    if (g_fmv_seal.group) fmv_scene_encode(enc);
-    if (readback.source) hw::export_dirty_surfaces(enc);
-    readback.encode(enc);
-    if (measure) at1HalEncoderResolveQuerySet(enc, g_queries, 0, 2, g_query_read, 0);
     g_encoded_window_receipts=present_view ? encode_picture(enc,present_view,g_picture,post::g_blit) : WindowReceipts{};
     if (trace)
         trace->phases[EncodeFrontierTrace::suffix].wall=EncodeFrontierTrace::Clock::now()-suffix_begin
-            -(trace->phases[EncodeFrontierTrace::rgb24].wall-rgb24_before_suffix);
+;
     if (trace) trace->end=EncodeFrontierTrace::Clock::now();
     if (tail_encode_from != tail_trace::Clock::time_point{}) {
         const auto end=tail_trace::Clock::now();
@@ -5199,7 +3113,7 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame, Readbac
         j.frontier_serial = trace ? trace->serial : 0;
         j.hse_submission=hse_submission;
         j.motion_seal=motion_seal;
-        j.readback_profile = rb::post_token(profile);
+
         j.measure = measure;
         j.data = g_data;
         j.params = g_params;
@@ -5219,7 +3133,7 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame, Readbac
         post::go();
         post::g_presented_async = present_view != nullptr;
     } else {
-    const auto finish_from = rb::clock_ns(profile);
+
     At1HalCommandBuffer cmd;
     {
         const LiveStep step{LiveStep::finish, "source", trace_frame, g_commands.size(), g_live_submissions.size};
@@ -5233,7 +3147,7 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame, Readbac
         require_live_device();
         g_live_submissions.submit(cmd, "source", trace_frame, g_commands.size(), motion_seal);
         hse_submitted(hse_submission);
-        rb::add(profile, rb::queue_submit);
+
     }
     {
         const GifWork::Scope detail(GifWork::release);
@@ -5241,7 +3155,7 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame, Readbac
         at1HalCommandBufferRelease(cmd);
         at1HalEncoderRelease(enc);
     }
-    rb::elapsed(profile, rb::finish_submit_ns, finish_from);
+
     if (wt::g_on) --wt::g_calls[wt::kSubmit];
     if (card_work) hw::scene_submitted();
     hw::memlog_tick(g_device, g_queue, frame_count());  // PS2_GPU_MEMLOG=<n>
@@ -5264,81 +3178,6 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame, Readbac
     g_arena.clear();
     g_texture_resident.finish_submit();
     g_shapes.restart();
-    g_clut_loads = 0;
-}
-
-bool readback_log_enabled() {
-    static const bool enabled = std::getenv("PS2_READBACK_LOG") != nullptr;
-    return enabled;
-}
-
-bool log_slow_readback(double ms) {
-    if (ms < 10.0) return false;
-    static std::uint64_t slow_reads = 0;
-    ++slow_reads;
-    return slow_reads <= 20 || slow_reads % 100 == 0;
-}
-
-bool read_back(At1HalBuffer source, std::uint64_t bytes, void *out, std::uint64_t offset = 0, bool pending_commands = false, rb::Token profile = {}, PageKey *copy_key = nullptr) {
-    if(source==g_vram) {
-        materialize_images({offset,offset+bytes});
-        pending_commands |= !g_commands.empty() || hw::scene_pending();
-    }
-    { rb::Scope draining(profile, rb::gpu_drain_before_ns); post::drain(); }
-    const bool diagnose = readback_log_enabled();
-    const auto started = diagnose ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    const auto stamp_revision = [&] {
-        if (!copy_key) return;
-        const auto encoded = page_key(copy_key->offset, copy_key->bytes);
-        copy_key->epoch = encoded.epoch;
-        copy_key->revision = encoded.revision;
-    };
-    if (pending_commands) {
-        { rb::Scope submitting(profile, rb::gpu_submit_ns); submit(nullptr, 0, {source, g_readback, offset, bytes}); }
-        stamp_revision(); // encoded copy, before waiting/pumping the submitted job
-        { rb::Scope draining(profile, rb::gpu_drain_after_ns); post::drain(); } // still precedes MapAsync
-    } else {
-        g_live_submissions.admit();
-        At1HalEncoder enc = at1HalBeginEncoding(g_device, nullptr);
-        if (source == g_vram) hw::export_dirty_surfaces(enc);
-        at1HalEncoderCopyBufferToBuffer(enc, source, offset, g_readback, 0, bytes);
-        At1HalCommandBuffer cmd = at1HalEncoderFinish(enc, nullptr);
-        require_live_device();
-        stamp_revision();
-        g_live_submissions.submit(cmd);
-        at1HalCommandBufferRelease(cmd);
-        at1HalEncoderRelease(enc);
-    }
-    struct Result { bool done = false, success = false; } result;
-    At1HalBufferMapCallbackInfo cb = AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
-    cb.callback = [](At1HalMapAsyncStatus status, At1HalStringView, void *flag) {
-        auto &r = *static_cast<Result *>(flag);
-        r.success = status == At1HalMapAsyncStatus_Success;
-        if (!r.success) std::fprintf(stderr, "[gpu] map failed %d\n", static_cast<int>(status));
-        r.done = true;
-    };
-    const auto submitted = diagnose ? std::chrono::steady_clock::now() : started;
-    cb.userdata1 = &result;
-    wt::Scope s(wt::kWait);
-    const auto map_from = rb::clock_ns(profile);
-    rb::add(profile, rb::physical_maps);
-    rb::add(profile, rb::physical_map_bytes, bytes);
-    at1HalBufferMapAsync(g_readback, At1HalMapMode_Read, 0, bytes, cb);
-    while (!result.done) { rb::Scope polling(profile, rb::pump_ns); pump(); }
-    rb::elapsed(profile, rb::sync_map_wait_ns, map_from);
-    const auto copy_from = rb::clock_ns(profile);
-    const auto ready = diagnose ? std::chrono::steady_clock::now() : started;
-    const void *mapped = result.success ? at1HalBufferGetConstMappedRange(g_readback, 0, bytes) : nullptr;
-    if (mapped) std::memcpy(out, mapped, bytes);
-    else rb::add(profile, result.success ? rb::sync_null_map : rb::sync_map_failure);
-    if (result.success) at1HalBufferUnmap(g_readback);
-    rb::elapsed(profile, rb::copy_unmap_ns, copy_from);
-    if (diagnose && log_slow_readback(std::chrono::duration<double, std::milli>(ready - started).count())) std::fprintf(stderr, "[readback] sync frame %llu bytes %llu: encode/submit %.3f ms, map-wait %.3f ms, copy %.3f ms\n",
-        static_cast<unsigned long long>(frame_count()), static_cast<unsigned long long>(bytes),
-        std::chrono::duration<double, std::milli>(submitted - started).count(),
-        std::chrono::duration<double, std::milli>(ready - submitted).count(),
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ready).count());
-    return mapped != nullptr;
 }
 
 // The highest mip level the mipmap words `mip` (make_mip) let a pixel read: 0 when only the base texture is read. With LCM = 1 the level of
@@ -5353,32 +3192,6 @@ std::uint32_t mip_top_of(const std::uint32_t *mip) {
         return std::min(static_cast<std::uint32_t>(std::floor(lod)) + 1u, mxl);
     }
     return mxl;
-}
-
-// The shader's picture of a memory format: base address, pages per row, swizzle table, packed layout bits, pixel mask (what fmt_of in source_memory.wgsl used to compute per tile pass).
-void fmt_words(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uint32_t *out) {
-    constexpr std::uint32_t kOff32 = 0, kOffZ32 = 2048, kOff16 = 4096, kOff16S = 8192, kOffZ16 = 12288, kOffZ16S = 16384, kOff8 = 20480, kOff4 = 28672;
-    std::uint32_t pws = 6, phs = 5, table = kOff32, amask = 0, nbit = 0, fixed = 0, mask = 0xFFFFFFFFu;
-    switch (psm) {
-    case 0x30: table = kOffZ32; break;
-    case 0x31: table = kOffZ32; mask = 0xFFFFFFu; break;
-    case 0x01: mask = 0xFFFFFFu; break;
-    case 0x02: phs = 6; table = kOff16; amask = 2; mask = 0xFFFFu; break;
-    case 0x0A: phs = 6; table = kOff16S; amask = 2; mask = 0xFFFFu; break;
-    case 0x32: phs = 6; table = kOffZ16; amask = 2; mask = 0xFFFFu; break;
-    case 0x3A: phs = 6; table = kOffZ16S; amask = 2; mask = 0xFFFFu; break;
-    case 0x13: pws = 7; phs = 6; table = kOff8; amask = 3; mask = 0xFFu; break;
-    case 0x14: pws = 7; phs = 7; table = kOff4; amask = 3; nbit = 1; mask = 0xFu; break;
-    case 0x1B: fixed = 24; mask = 0xFFu; break;
-    case 0x24: fixed = 24; mask = 0xFu; break;
-    case 0x2C: fixed = 28; mask = 0xFu; break;
-    default: break;
-    }
-    out[0] = bp * 256u;
-    out[1] = std::max(1u, (bw * 64u) >> pws);
-    out[2] = table;
-    out[3] = pws | (phs << 4) | (amask << 8) | (nbit << 10) | (fixed << 11);
-    out[4] = mask;
 }
 
 static std::uint32_t scissor_pair(std::uint64_t pair) {
@@ -5436,12 +3249,9 @@ std::uint32_t make_setup(const State &st, std::uint64_t attr, std::uint32_t *w, 
     w[19] = (static_cast<std::uint32_t>(c.clamp >> 24) & 0x3FFu) | ((static_cast<std::uint32_t>(c.clamp >> 34) & 0x3FFu) << 16);
     w[20] = (static_cast<std::uint32_t>(st.texa) & 0xFFu) | ((static_cast<std::uint32_t>(st.texa >> 32) & 0xFFu) << 8);
     w[21] = static_cast<std::uint32_t>(st.fogcol) & 0xFFFFFFu;
-    w[22] = g_clut_slot;
+    w[22] = 0;
     w[23] = z_max(zpsm);
     w[24] = 0xFFFFFFFFu;
-    fmt_words(w[14], w[12], w[13], w + 25);
-    fmt_words(w[3], w[1], w[2], w + 30);
-    fmt_words(w[6], w[5], w[2], w + 35);
     return flags;
 }
 
@@ -5459,25 +3269,10 @@ std::uint32_t make_mip(const State &st, std::uint64_t attr, std::uint32_t *m, co
     const bool min_linear = mmin == 1 || mmin >= 4, levels = mxl > 0 && mmin >= 2;
     if (mmag == (min_linear ? 1u : 0u) && !levels) return 0;
     m[0] = 0x80000000u | lcm | (mxl << 1) | (mmag << 4) | (mmin << 5) | (l << 8) | (kraw << 16);
-    std::uint32_t bp[7], bw[7];
-    mip_levels(c, bp, bw);
-    for (int n = 1; n <= 6; ++n) m[n] = bp[n] | (bw[n] << 14);
     return mip_top_of(m);
 }
 
 // The bytes the mip levels 1 to `top` of a setup span (the base texture is cache.tex, the region of setup words 12 to 14).
-Range mip_range(const std::uint32_t *setup, const std::uint32_t *mip, std::uint32_t top) {
-    Range r;
-    const std::uint32_t tw = setup[15] & 0xFFu, th = setup[15] >> 8;
-    for (std::uint32_t n = 1; n <= top; ++n) {
-        const std::uint32_t lw = tw > n ? tw - n : 0u, lh = th > n ? th - n : 0u;
-        const int w = std::max(1 << lw, static_cast<int>((setup[18] >> 16) >> n) + 1), h = std::max(1 << lh, static_cast<int>((setup[19] >> 16) >> n) + 1);
-        const Range level = region(mip[n] & 0x3FFFu, (mip[n] >> 14) & 0x3Fu, setup[14], 0, 0, w - 1, h - 1);
-        r.add(level.lo, level.hi);
-    }
-    return r;
-}
-
 // The smallest and largest texel position (u0, v0, u1, v1, in texels, before any wrap mode) that the corners of a shape name; false when they cannot be said.
 bool texel_extent(const std::uint32_t *setup, const Vertex *v, int count, std::uint32_t prim, bool fst, float &u0, float &v0, float &u1, float &v1) {
     const int tw = 1 << (setup[15] & 0xFFu), th = 1 << (setup[15] >> 8);
@@ -5559,143 +3354,6 @@ bool drawn_under(const Batch &b, const int rect[4]) {
 // look at every pixel, the way the draw program samples (the float arithmetic of shade_at with and without a fused multiply-add, every sub-sample of the pixel, every tap of
 // the bilinear filter, the wrap modes) and the addresses of ps2::gs::address32, which this code does not share. A sprite that the word sets let join although a pixel reads a word
 // an earlier sprite of the batch wrote, or a tap outside the range sprite_taps gives, is a failure; a sprite kept out without a shared word is only counted.
-void exact_selftest() {
-    std::uint64_t seed = 0x9E3779B97F4A7C15ull;
-    const auto rnd = [&seed](std::uint32_t n) {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        return static_cast<std::uint32_t>((seed >> 11) % n);
-    };
-    const std::uint32_t saved_scale = g_scale;
-    int failures = 0, sprites = 0, joined = 0, kept_out = 0, false_alarms = 0;
-    for (int round = 0; round < 6000; ++round) {
-        g_scale = 1 + rnd(3);
-        reset_batch();
-        std::uint32_t setup[kSetupWords] = {};
-        const std::uint32_t tw = 5 + rnd(4), th = 5 + rnd(4), wms = rnd(4), wmt = rnd(4);
-        const bool bilinear = rnd(2) != 0;
-        setup[0] = 2u | 16u | (bilinear ? 16384u : 0u);
-        setup[1] = 32u * rnd(3);
-        setup[2] = 1u << (1 + rnd(3));
-        setup[3] = PSMCT32;
-        setup[7] = (wms << 24) | (wmt << 26);
-        setup[12] = setup[1] + 32u * rnd(4);
-        setup[13] = 1u << rnd(4);
-        setup[14] = PSMCT32;
-        setup[15] = tw | (th << 8);
-        const auto bounds = [&](std::uint32_t mode, std::uint32_t bits, std::uint32_t &lo, std::uint32_t &hi) {
-            const std::uint32_t size = 1u << bits;
-            if (mode == 2) {
-                lo = rnd(size / 2);
-                hi = lo + rnd(size / 2);
-            } else {
-                lo = rnd(size);
-                hi = rnd(size);
-            }
-        };
-        std::uint32_t minu, maxu, minv, maxv;
-        bounds(wms, tw, minu, maxu);
-        bounds(wmt, th, minv, maxv);
-        setup[18] = minu | (maxu << 16);
-        setup[19] = minv | (maxv << 16);
-        fmt_words(setup[14], setup[12], setup[13], setup + 25);
-        fmt_words(setup[3], setup[1], setup[2], setup + 30);
-        Batch &b = g_batch;
-        b.setups.assign(setup, setup + kSetupWords);
-        std::vector<std::uint32_t> written;
-        const auto wrap = [&](std::uint32_t mode, int t, int size, std::uint32_t lo, std::uint32_t hi) {
-            switch (mode) {
-            case 0: return t & (size - 1);
-            case 1: return std::clamp(t, 0, size - 1);
-            case 2: return std::clamp(t, static_cast<int>(lo), static_cast<int>(hi));
-            default: return static_cast<int>((static_cast<std::uint32_t>(t) & lo) | hi);
-            }
-        };
-        const int count = 2 + static_cast<int>(rnd(6));
-        for (int n = 0; n < count; ++n) {
-            const int w = 1 + static_cast<int>(rnd(12)), h = 1 + static_cast<int>(rnd(6));
-            const float x0 = static_cast<float>(rnd(100)) + 0.25f * static_cast<float>(rnd(4)), y0 = static_cast<float>(rnd(50)) + 0.25f * static_cast<float>(rnd(4));
-            const float ratios[] = {1.0f, 1.0f, 2.0f, 0.5f, 1.5f, 0.75f, 3.0f};
-            const float rw = ratios[rnd(7)], rh = ratios[rnd(7)];
-            const float u0 = static_cast<float>(rnd((1u << tw) * 16u)) + (rnd(2) ? 8.0f : 0.0f), v0 = static_cast<float>(rnd((1u << th) * 16u)) + (rnd(2) ? 8.0f : 0.0f);
-            const float u1 = u0 + std::floor(static_cast<float>(w) * rw * 16.0f), v1 = v0 + std::floor(static_cast<float>(h) * rh * 16.0f);
-            const int minx = static_cast<int>(std::ceil(x0)), miny = static_cast<int>(std::ceil(y0)), maxx = static_cast<int>(std::ceil(x0 + static_cast<float>(w))) - 1, maxy = static_cast<int>(std::ceil(y0 + static_cast<float>(h))) - 1;
-            if (minx > maxx || miny > maxy) continue;
-            std::uint32_t rec[kPrimWords] = {};
-            const float geometry[4] = {x0, y0, static_cast<float>(w), static_cast<float>(h)}, uv[6] = {u0, v0, 1.0f, u1, v1, 1.0f};
-            rec[1] = 1;
-            std::memcpy(rec + 4, geometry, sizeof geometry);
-            std::memcpy(rec + 15, uv, sizeof uv);
-            // what the draw program reads: floats as in shade_at, every sub-sample position and the whole position of the pixel (the nearest read of a sprite that is not scaled)
-            std::vector<int> us[2];
-            int actual_lo[2] = {1 << 30, 1 << 30}, actual_hi[2] = {-(1 << 30), -(1 << 30)};
-            for (int axis = 0; axis < 2; ++axis) {
-                const float origin = geometry[axis], d = geometry[2 + axis], a = uv[axis], bb = uv[3 + axis];
-                for (int p = axis ? miny : minx; p <= (axis ? maxy : maxx); ++p)
-                    for (std::uint32_t j = 0; j <= g_scale; ++j) {
-                        const float centre = g_scale > 1 ? 0.5f / static_cast<float>(g_scale) - 0.5f : 0.0f;
-                        const float position = j == g_scale ? static_cast<float>(p) : static_cast<float>(p) + static_cast<float>(j) / static_cast<float>(g_scale) + centre;
-                        const float t = d != 0.0f ? (position - origin) / d : 0.0f;
-                        for (const bool fused : {false, true}) {
-                            const float u = (fused ? std::fma(bb - a, t, a) : a + (bb - a) * t) / 16.0f;
-                            const int first = static_cast<int>(std::floor(bilinear ? u - 0.5f : u));
-                            for (const int tap : {first, first + (bilinear ? 1 : 0)}) {
-                                us[axis].push_back(tap);
-                                actual_lo[axis] = std::min(actual_lo[axis], tap);
-                                actual_hi[axis] = std::max(actual_hi[axis], tap);
-                            }
-                        }
-                    }
-            }
-            int lo[2], hi[2];
-            if (!sprite_taps(rec, setup, minx, miny, maxx, maxy, lo, hi)) {
-                ++failures;
-                std::fprintf(stderr, "[exact-selftest] FAIL: sprite_taps gives nothing for a textured sprite\n");
-                continue;
-            }
-            for (int axis = 0; axis < 2; ++axis)
-                if (actual_lo[axis] < lo[axis] || actual_hi[axis] > hi[axis]) {
-                    ++failures;
-                    std::fprintf(stderr, "[exact-selftest] FAIL: axis %d reads %d..%d, sprite_taps says %d..%d (scale %u, bilinear %d, d %g, u %g..%g)\n", axis, actual_lo[axis], actual_hi[axis], lo[axis], hi[axis], g_scale, bilinear, geometry[2 + axis], uv[axis], uv[3 + axis]);
-                }
-            std::vector<std::uint32_t> reads;
-            for (const int v : us[1])
-                for (const int u : us[0])
-                    reads.push_back(address32(setup[12], setup[13], static_cast<std::uint32_t>(wrap(wms, u, 1 << tw, minu, maxu)), static_cast<std::uint32_t>(wrap(wmt, v, 1 << th, minv, maxv))) / 4);
-            bool hazard = false;
-            for (const std::uint32_t word : reads) hazard = hazard || std::find(written.begin(), written.end(), word) != written.end();
-            ++sprites;
-            if (!b.prims.empty()) {
-                Range span;
-                if (exact_clear(rec, setup, minx, miny, maxx, maxy, span)) {
-                    ++joined;
-                    if (hazard) {
-                        ++failures;
-                        std::fprintf(stderr, "[exact-selftest] FAIL: a sprite joined the batch although it reads a word an earlier sprite writes (round %d)\n", round);
-                    }
-                } else {
-                    ++kept_out;
-                    if (!hazard) ++false_alarms;
-                    reset_batch();
-                    b.setups.assign(setup, setup + kSetupWords);
-                    written.clear();
-                }
-            }
-            rec[0] = 0;
-            rec[2] = static_cast<std::uint32_t>(minx) | (static_cast<std::uint32_t>(miny) << 16);
-            rec[3] = static_cast<std::uint32_t>(maxx) | (static_cast<std::uint32_t>(maxy) << 16);
-            b.prims.append(rec, kPrimWords);
-            exact_follow(rec, setup);
-            for (int y = miny; y <= maxy; ++y)
-                for (int x = minx; x <= maxx; ++x) written.push_back(address32(setup[1], setup[2], static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y)) / 4);
-        }
-    }
-    reset_batch();
-    g_scale = saved_scale;
-    std::fprintf(stderr, "[exact-selftest] %s: %d sprites asked about, %d joined, %d kept out (%d of them with no shared word), %d failures\n", failures ? "FAIL" : "PASS", sprites, joined, kept_out, false_alarms, failures);
-}
-
 void attrs(std::uint32_t *rec, int n, const Vertex &v, bool fst, const Vertex *color) {
     const Vertex &c = color ? *color : v;
     rec[12 + n] = c.r | (static_cast<std::uint32_t>(c.g) << 8) | (static_cast<std::uint32_t>(c.b) << 16) | (static_cast<std::uint32_t>(c.a) << 24);
@@ -5792,7 +3450,7 @@ static bool surface_capabilities(At1HalAdapter adapter, At1HalSurfaceCapabilitie
 // A failed graphics API candidate releases all of its startup resources.
 // Headless renderer tests can explicitly request a CPU WGPU device.
 static bool open_backend(std::uint32_t backends, const char *name, const std::string &dxc_dll, const SurfaceTarget *target = nullptr) {
-    const bool software_probe = !target && std::getenv("PS2_GPU_FALLBACK") != nullptr;
+    const bool software_probe = !target && std::getenv("AT1_TEST_SOFTWARE_ADAPTER") != nullptr;
     auto id = AT1_HAL_CONTEXT_DESCRIPTOR_INIT;
     id.backends = backends;
     // Direct3D 12 turns the WGSL into HLSL and compiles that: with Microsoft's DXC (dxcompiler.dll + dxil.dll) or, without it, with the
@@ -5888,9 +3546,13 @@ static bool open_backend(std::uint32_t backends, const char *name, const std::st
     limits.maxTextureDimension2D = supported.maxTextureDimension2D;
     At1HalDeviceDescriptor dd = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
     dd.requiredLimits = &limits;
-    At1HalFeatureName features[2];
-    g_timestamps = at1HalAdapterHasFeature(adapter, At1HalFeatureName_TimestampQuery);
-    if (g_timestamps) features[dd.requiredFeatureCount++] = At1HalFeatureName_TimestampQuery;
+    At1HalFeatureName features[3];
+    g_timestamps = at1HalAdapterHasFeature(adapter, At1HalFeatureName_TimestampQuery) &&
+        at1HalAdapterHasFeature(adapter, At1HalFeatureName_TimestampQueryInsideEncoders);
+    if (g_timestamps) {
+        features[dd.requiredFeatureCount++] = At1HalFeatureName_TimestampQuery;
+        features[dd.requiredFeatureCount++] = At1HalFeatureName_TimestampQueryInsideEncoders;
+    }
     if (at1HalAdapterHasFeature(adapter, At1HalFeatureName_DualSourceBlending)) features[dd.requiredFeatureCount++] = At1HalFeatureName_DualSourceBlending;  // exact native scene alpha when the adapter provides it
     dd.requiredFeatures = features;
     dd.uncapturedErrorCallbackInfo.callback = on_error;
@@ -5951,27 +3613,12 @@ static bool select_backend([[maybe_unused]] bool windows, const SurfaceTarget *t
     return true;
 }
 
-static bool prepare_rgb24_band_pipelines() {
-    auto &painter=g_ordered_rgb24.painter;
-    if (painter.band_pipelines_ready(g_device)) return true;
-    const auto start=hitch::Clock::now();
-    bool ready = false;
-    try { ready=painter.init(g_device) && painter.init_scene_pipeline(); }
-    catch (const std::bad_alloc &) {}
-    if (!ready) painter.reset();
-    std::fprintf(stderr,"[native-rgb24-pipelines] owner=first-band result=%s ms=%.3f\n",
-        ready ? "ready" : "fallback",hitch::ms_since(start));
-    return ready;
-}
-
 bool init(Mode m, const SurfaceTarget *target) {
     authored_scene::wide_geometry_owner.store(false,std::memory_order_release);
     if (m == Mode::off) return false;
-    scene_rgb_reset();
     reset_native_images();
     g_native_display.reset();hw::scene_surface_bindings({});
     g_surface_readbacks={};
-    g_ordered_rgb24.reset_device();
     struct Startup {
         bool completed = false;
         Startup() { g_initializing = true; }
@@ -5990,11 +3637,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         return false;
     }
     g_render_percent = render_percent;
-    reset_downloads(true);
-    page_cache_resource_changed();
-    g_download_page.owner = std::this_thread::get_id();
-    (void)page_cache_enabled(); // validate once, including unsupported native routes
-    stat::init();
+
     const auto locale_root = os::env("PS2_AT1_TEXTURE_LOCALE_ROOT");
     std::future<void> locale_ready;
     const auto configure_hd = [&](at1::hd::Consumer::UserHdLoading loading) {
@@ -6005,7 +3648,6 @@ bool init(Mode m, const SurfaceTarget *target) {
             std::fprintf(stderr, "[native-hd] config error: %s\n", e.what());
             throw;
         }
-        g_hd.enable_original_tracking(true);
         // Only the preload touches the cache until it is joined. Backend
         // selection can run alongside these CPU-only, bounded file reads.
         if (target && !locale_root.empty()) {
@@ -6048,53 +3690,19 @@ bool init(Mode m, const SurfaceTarget *target) {
                      static_cast<unsigned long long>(g_video_limits.maxBufferSize), g_video_limits.maxTextureDimension2D);
         return false;
     }
-    // SCALE is the cold GS VRAM/scratch layout and shader specialization, not
-    // the native raster density. Only an explicit headless diagnostic can change it.
-    int requested_scale = 1;
-    const char *explicit_scale = target ? nullptr : std::getenv("PS2_SCALE");
-    if (explicit_scale && !native_video::decimal(explicit_scale, native_video::kMaxScale, requested_scale)) {
-        std::fprintf(stderr, "[video] headless PS2_SCALE must be an integer in 1..%d\n", native_video::kMaxScale);
-        return false;
-    }
-    const int limit = native_video::supported_scale(g_video_limits.maxStorageBufferBindingSize, g_video_limits.maxBufferSize);
-    g_scale = static_cast<std::uint32_t>(requested_scale);
-    static_assert(kMemorySize == (4u << 20), "native_video resource math follows GS memory size");
-    const auto required = native_video::resources(requested_scale);
-    if (!native_video::supports_scale(requested_scale, g_video_limits.maxStorageBufferBindingSize, g_video_limits.maxBufferSize)) {
-        std::fprintf(stderr, "[video] GS compatibility grid %dx requires scratch %llu bytes and VRAM/readback %llu bytes each; granted storage %llu, max buffer %llu. Highest GS scale fitting these bounds: %dx; refusing silent fallback\n",
-                     requested_scale, static_cast<unsigned long long>(required.scratch), static_cast<unsigned long long>(required.vram),
-                     static_cast<unsigned long long>(g_video_limits.maxStorageBufferBindingSize), static_cast<unsigned long long>(g_video_limits.maxBufferSize),
-                     limit);
-        return false;
-    }
-    std::fprintf(stderr, "[video] GS compatibility grid %ux (%s); VRAM %llu, scratch %llu bytes; granted storage %llu, buffer %llu, texture2D %u\n",
-                 g_scale, explicit_scale ? "headless PS2_SCALE" : "canonical", static_cast<unsigned long long>(required.vram),
-                 static_cast<unsigned long long>(required.scratch),
-                 static_cast<unsigned long long>(g_video_limits.maxStorageBufferBindingSize), static_cast<unsigned long long>(g_video_limits.maxBufferSize),
-                 g_video_limits.maxTextureDimension2D);
-    // PS2_SHARP_2D: how upscaled 2D art (text, icons, menus) is filtered, see SHARP in source_memory.wgsl: 0 plain bilinear, 1 sharp (the
-    // default), 2 sharpest
-    if (const char *sharp = std::getenv("PS2_SHARP_2D")) g_sharp_2d = std::clamp<std::uint32_t>(static_cast<std::uint32_t>(std::atoi(sharp)), 0u, 2u);
-    g_copy_words = (1u << 20) * g_scale * g_scale;
-    g_field_words = (1u << 19) * g_scale * g_scale;
-    g_vram = make_buffer(static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale, At1HalBufferUsage_Storage | At1HalBufferUsage_CopySrc | At1HalBufferUsage_CopyDst);
-    swizzle_tables(g_swizzle);
+    int requested_scale=1;
+    if(const auto *scale=target ? nullptr : std::getenv("PS2_SCALE"))
+        if(!native_video::decimal(scale,native_video::kMaxScale,requested_scale))
+            throw std::runtime_error("invalid native sample density");
+    g_scale=unsigned(requested_scale);
+    if(const char *sharp=std::getenv("PS2_SHARP_2D"))g_sharp_2d=std::clamp(std::atoi(sharp),0,2);
     // Fixed-frame diagnostics retain synchronous replacement timing. The
     // windowed player can display original art while optional HD files arrive.
     const auto hd_loading = target ? at1::hd::Consumer::UserHdLoading::background :
                                                            at1::hd::Consumer::UserHdLoading::immediate;
     if (!early_locale) configure_hd(hd_loading);
-    if (!os::env("PS2_EXACT_SELFTEST").empty()) exact_selftest();
-    g_tables = make_buffer(g_swizzle.size() * 4, At1HalBufferUsage_Storage | At1HalBufferUsage_CopyDst);
-    at1HalQueueWriteBuffer(g_queue, g_tables, 0, g_swizzle.data(), g_swizzle.size() * 4);
-    g_clut = make_buffer(static_cast<std::uint64_t>(kClutSlots) * kClutEntries * 4, At1HalBufferUsage_Storage | At1HalBufferUsage_CopySrc | At1HalBufferUsage_CopyDst);
-    hw::source_memory_written(); // new physical palette/packed allocation; old latch proofs are not transferable
-    g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words) * 4,
-                            At1HalBufferUsage_Storage | At1HalBufferUsage_CopySrc | At1HalBufferUsage_CopyDst);
-    g_cache = make_buffer(static_cast<std::uint64_t>(kCacheWords) * 4, At1HalBufferUsage_Storage | At1HalBufferUsage_CopyDst);
-    reset_source_writes();
-    g_cache_copy.assign(kCacheWords, 0);
-    g_readback = make_buffer(static_cast<std::uint64_t>(g_copy_words) * 4, At1HalBufferUsage_MapRead | At1HalBufferUsage_CopyDst);
+    g_cache=make_buffer(std::uint64_t(kCacheWords)*4,At1HalBufferUsage_Storage|At1HalBufferUsage_CopyDst);
+    g_cache_copy.assign(kCacheWords,0);
     if (g_timestamps) {
         At1HalQuerySetDescriptor qd = AT1_HAL_QUERY_SET_DESCRIPTOR_INIT;
         qd.type = At1HalQueryType_Timestamp;
@@ -6103,34 +3711,22 @@ bool init(Mode m, const SurfaceTarget *target) {
         g_query_read = make_buffer(16, At1HalBufferUsage_MapRead | At1HalBufferUsage_CopyDst);
     }
 
-    At1HalBindGroupLayoutEntry le[7] = {};
-    const At1HalBufferBindingType types[7] = {At1HalBufferBindingType_Storage, At1HalBufferBindingType_ReadOnlyStorage, At1HalBufferBindingType_Uniform,
-                                            At1HalBufferBindingType_ReadOnlyStorage, At1HalBufferBindingType_Storage, At1HalBufferBindingType_Storage,
-                                            At1HalBufferBindingType_ReadOnlyStorage};
-    for (int i = 0; i < 7; ++i) {
-        le[i] = AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
-        le[i].binding = static_cast<std::uint32_t>(i);
-        le[i].visibility = At1HalShaderStage_Compute;
-        le[i].buffer.type = types[i];
-        le[i].buffer.hasDynamicOffset = i == 2;
-        le[i].buffer.minBindingSize = i == 2 ? kParamStride : 0;
+    At1HalBindGroupLayoutEntry le[3]{AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT,AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT,AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT};
+    constexpr unsigned binding[]{2,3,6};
+    for(unsigned i=0;i<3;++i) {
+        le[i].binding=binding[i];le[i].visibility=At1HalShaderStage_Compute;
+        le[i].buffer.type=i ? At1HalBufferBindingType_ReadOnlyStorage : At1HalBufferBindingType_Uniform;
+        le[i].buffer.hasDynamicOffset=i==0;le[i].buffer.minBindingSize=i==0 ? kParamStride : 0;
     }
-    At1HalBindGroupLayoutDescriptor ld = AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-    ld.entryCount = 7;
-    ld.entries = le;
-    g_layout = at1HalDeviceCreateBindGroupLayout(g_device, &ld);
-    At1HalPipelineLayoutDescriptor pld = AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-    pld.bindGroupLayoutCount = 1;
-    pld.bindGroupLayouts = &g_layout;
-    g_pipeline_layout = at1HalDeviceCreatePipelineLayout(g_device, &pld);
+    At1HalBindGroupLayoutDescriptor ld=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    ld.entryCount=3;ld.entries=le;g_layout=at1HalDeviceCreateBindGroupLayout(g_device,&ld);
 
-    // Source transfers and native canvas composition share a conversion ABI.
+    // Native text coverage has its own immutable-buffer composition program.
     At1HalShaderModuleDescriptor md = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
-    md.code = view(kSourceMemoryShader);
-    const bool uses_dxc = g_dx12_compiler && std::strcmp(g_dx12_compiler, "DXC") == 0;
+    md.code = view(kNativeCanvasShader);
     const auto compile_start = std::chrono::steady_clock::now();
     // wgpu normally adds its own run-time checks to the shader: every buffer index clamped where the graphics API does not
-    // bound it already, and a counter in every loop that breaks out after very many rounds. source_memory.wgsl keeps its indices inside
+    // bound it already, and a counter in every loop that breaks out after very many rounds. native_canvas.wgsl keeps its indices inside
     // its buffers itself (the explicit bounds there) and all its loops end, so PS2_GPU_TRUSTED=1 makes
     // the built-in draw program without them (the HAL adapter's at1HalCompileTrustedShader). On by default only for Intel graphics on Windows (trusted.hpp), where it was measured (a laptop).
 #ifdef _WIN32
@@ -6166,90 +3762,7 @@ bool init(Mode m, const SurfaceTarget *target) {
     battle::active = battle::requested(os::env("PS2_AT1_NATIVE_LABELS"),os::env("PS2_AT1_BATTLE_TEXT"),
         os::env("PS2_AT1_NATIVE_BATTLE_NAMES"),os::env("PS2_AT1_NATIVE_BATTLE_COMMANDS"),
         os::env("PS2_AT1_NATIVE_BATTLE_HEADINGS"),os::env("PS2_AT1_NATIVE_BATTLE_STATS"));
-    const int scale=static_cast<int>(g_scale);
-    const auto make_pipeline = [&module,scale](int entry,bool native_clut=false) {
-        At1HalComputePipelineDescriptor cd = AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
-        const char *name=kEntryPoints[entry];
-        cd.label = view(name);
-        cd.layout = g_pipeline_layout;
-        cd.compute.module = module.get();
-        cd.compute.entryPoint = view(name);
-        At1HalConstantEntry constants[2];
-        std::size_t count = 0;
-        const auto set = [&](const char *key, double value) {
-            constants[count] = AT1_HAL_CONSTANT_ENTRY_INIT;
-            constants[count].key = view(key);
-            constants[count].value = value;
-            ++count;
-        };
-        set("SCALE", static_cast<double>(scale));
-        if(native_clut)set("NATIVE_CLUT",1.0);
-        cd.compute.constantCount = count;
-        cd.compute.constants = constants;
-        const auto start = std::chrono::steady_clock::now();
-        At1HalComputePipeline pipeline = at1HalDeviceCreateComputePipeline(g_device, &cd);
-        const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-        std::fprintf(stderr, "[shader-startup] backend=%s compiler=%s entry=%s mip=%d ms=%.0f result=%s\n",
-                     g_shader_backend, g_dx12_compiler ? g_dx12_compiler : "native", name, 0, ms, pipeline ? "ok" : "failed");
-        if (!pipeline)
-            std::fprintf(stderr,"[gpu] required source conversion %s failed\n",name);
-        return pipeline;
-    };
-
-    struct PendingPipelines {
-        std::array<At1HalComputePipeline,kPipelines> handles{};
-        At1HalComputePipeline native_clut{};
-        ~PendingPipelines() {
-            for (auto handle:handles) if(handle) at1HalComputePipelineRelease(handle);
-            if(native_clut)at1HalComputePipelineRelease(native_clut);
-        }
-    } pending;
     const bool vulkan=std::strcmp(g_shader_backend,"vulkan")==0;
-    std::array<int,kPipelines> jobs{};
-    int job_count=0;
-    for(int i=0;i<kPipelines;++i)
-        if(!native_command(static_cast<Pipeline>(i)))jobs[job_count++]=i;
-    std::atomic<int> next_job{0};
-    const auto compile = [&] {
-        for (int n; (n = next_job.fetch_add(1, std::memory_order_relaxed)) < job_count+1;) {
-            // The final independent CLUT variant need not wait for all
-            // Vulkan workers to join. DXC still compiles on the owner thread.
-            if (n==job_count) {
-                pending.native_clut=make_pipeline(kLoadClut,true);
-                continue;
-            }
-            const int entry = jobs[n];
-            pending.handles[entry]=make_pipeline(entry);
-        }
-    };
-    {
-        struct CompileWorker {
-            std::thread thread;
-            ~CompileWorker() { if (thread.joinable()) thread.join(); }
-        } workers[2];
-        // wgpu-hal 29.0.3 keeps one DXC compiler object per device. Microsoft
-        // requires creation and use on the same thread, so do not use even the
-        // mip worker for DXC. The Vulkan HAL has no shared compiler object or
-        // application cache to serialize over. Other backends retain two lanes
-        // at most, and only when the mip variant is requested.
-        const int worker_count=uses_dxc ? 0 : (vulkan ? 2 : 1);
-        for (int i = 0; i < worker_count; ++i) {
-            try { workers[i].thread = std::thread(compile); }
-            catch (const std::system_error &) {
-                std::fprintf(stderr, "[gpu] shader worker unavailable; compiling on remaining startup lanes\n");
-                break;
-            }
-        }
-        compile();
-    }
-    const auto has_pipeline = [&](int entry) { return pending.handles[entry] != nullptr; };
-    if (!pending.native_clut || !std::all_of(jobs.begin(), jobs.begin() + job_count, has_pipeline))
-        throw std::runtime_error("Required source conversion shader compilation failed");
-
-    for (int i = 0; i < kPipelines; ++i) g_pipelines[i] = std::exchange(pending.handles[i], nullptr);
-    if(g_native_clut_pipeline)at1HalComputePipelineRelease(g_native_clut_pipeline);
-    g_native_clut_pipeline=std::exchange(pending.native_clut,nullptr);
-    std::fprintf(stderr, "[gpu] %d source-memory pipelines compiled in %.0f ms\n", job_count+1, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_start).count());
     ensure_capacity();
 
     if (window_scene) {
@@ -6258,24 +3771,16 @@ bool init(Mode m, const SurfaceTarget *target) {
         // plan startup; draw admission still verifies live texels and CLUT.
         const auto *title_locale=g_hd.override_source("6a18a63fd2d34991-4d389934a77c9229-00001e24");
         const bool localized_title=title_locale && title_locale->layer==at1::hd::OverrideLayer::localization;
-        hw::Context hc{g_device, g_queue, g_vram, g_tables, g_clut, g_layout, g_scale, kSourceMemoryShader, vulkan, localized_title, post::drain, g_discrete_adapter,
+        hw::Context hc{g_device, g_queue, g_layout, g_scale, kNativeCanvasShader, vulkan, localized_title, post::drain, g_discrete_adapter,
             [] { return motion::optional_finish.idle(); }};
-        // The canvas uses the checked source-memory shader. A trusted
+        // The canvas uses the checked native canvas shader. A trusted
         // transfer module must never silently relax canvas runtime checks.
-        hc.startup_source_module=trusted ? nullptr : module.get();
-        hc.startup_swizzle=g_swizzle;
+        hc.startup_canvas_module=trusted ? nullptr : module.get();
         g_pc_scene = hw::scene_init(hc);
         if (!g_pc_scene) throw std::runtime_error("native PC scene initialization failed");
         const auto authored_ready=hw::authored_scene_init(g_device,g_queue);
         if (!authored_ready)
             throw std::runtime_error("native scene material pipeline initialization failed");
-        if (g_scale==1) {
-            auto &pair=g_ordered_rgb24.painter;
-            bool ready=false;
-            try { ready=pair.init(g_device) && pair.init_scene_pair_pipeline(); }
-            catch (const std::bad_alloc &) {}
-            if (!ready) pair.reset(); // optional: keep original tape
-        }
         const auto aspect = ::at1::camera::drawable_aspect(target ? int(target->width) : 0, target ? int(target->height) : 0, g_options.widescreen);
         ::at1::camera::request_aspect(aspect);
         ::at1::camera::latch_aspect(); // no EE producer is running during cold init
@@ -6288,31 +3793,9 @@ bool init(Mode m, const SurfaceTarget *target) {
     if (locale_ready.valid()) locale_ready.get();
     {
         std::lock_guard lock(at1::hud_packets::mutex);
-        at1::hud_packets::enabled.store(g_hd.tracking(),std::memory_order_release);
+        at1::hud_packets::enabled.store(true,std::memory_order_release);
     }
-    if (!g_hd.tracking()) std::fprintf(stderr,"[native-hud] source shadow unavailable; original HUD retained\n");
     g_mode = m;
-    upload_authored_rgb24_scratch = [](std::uint32_t block, std::span<const std::uint8_t> rgb) {
-        constexpr unsigned width = 640, height = 32, pitch = width / 64, blocks = pitch * 32;
-        if (!g_device || !block || (block & 31u) || block > kMemorySize / 256u - blocks ||
-            rgb.size() != width * height * 3 || g_battle_probe.tracking() ||
-            (g_hd.enabled() && !g_hd.locale_only_palette_tracking())) return false;
-        if (g_pc_scene) {
-            // A still-open earlier batch can establish a PC attachment.
-            // Resolve it before asking the render owner about this footprint.
-            // In particular, don't replace a set of mirrors with an unsupported
-            // 640-wide mirror if the scratch bank intersects color or depth.
-            flush_all();
-            if (!hw::scene_scratch_write_isolated(block * 256u, (block + blocks) * 256u)) return false;
-        }
-        State transfer{};
-        transfer.bitbltbuf = (std::uint64_t(PSMCT24) << 56) | (std::uint64_t(pitch) << 48) | (std::uint64_t(block) << 32);
-        transfer.trxreg = width | (std::uint64_t(height) << 32);
-        image_begin(transfer);
-        g_image.authored_scratch = true;
-        image_data_resident(rgb.data(), rgb.size());
-        return true;
-    };
     g_current_mode = m;
     if (m == Mode::primary) {
         // Production geometry uses the ordinary source writer and scene_batch.
@@ -6336,8 +3819,6 @@ bool dialogue_scope(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ti
         const auto end=g_commands.size();
         auto first=end;
         while (first && native_command(g_commands[first-1].pipeline)) --first;
-        for (const auto &item:std::span(g_ordered_rgb24.items).first(g_ordered_rgb24.size))
-            first=std::max(first,item.before+1);
         commands={static_cast<std::uint32_t>(first),static_cast<std::uint32_t>(end)};
     }
     return bool(hw::scene_dialogue_end(ticket,g_param_records,commands));
@@ -6409,9 +3890,6 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
     const auto x = at1::native_ui::target_x(canvas);
     const auto width = at1::native_ui::target_width(canvas);
     flush_all(); // retire preceding uploads/batch BEFORE our independent canvas
-    native_ui_bridge::for_each_write_page_run(target,writes,[&](auto lo,auto hi) {
-        materialize_images({lo,hi},true);
-    });
     if(canvas.ink) {
         try {if(!resident_ink_stream(canvas,glyph_words))return refuse("resident-ink-atlas-capacity");}
         catch(const std::bad_alloc &){return refuse("resident-ink-allocation");}
@@ -6420,20 +3898,9 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
     const auto scene = hw::scene_canvas(target, canvas, static_cast<std::uint32_t>(g_param_records.size() * kParamStride));
     if (!scene.logical_w) return refuse("native-canvas-target-unavailable");
 
-    auto count = width * canvas.height;
-    bool compact = false;
-    auto pixels = static_cast<std::uint32_t>(g_arena.size());
-    // Only an empty native projection can use packed source-memory records.
-    // Encode those straight into the existing arena; no late staging
-    // allocation that would need to refuse a canvas after scene publication.
-    if (!canvas.ink && !canvas.glyph_mode && canvas.ink_layers.empty() && !scene.width) {
-        std::uint32_t *out = nullptr;
-        const auto sparse = at1::native_ui::encode_pixel_stream(canvas,
-            [&](std::size_t words) { out = g_arena.grow(words + 1); out[words] = 0; },
-            [&](std::span<const std::uint32_t> words) { out = std::copy(words.begin(), words.end(), out); });
-        if (sparse) { count = *sparse; compact = true; }
-    }
-    if (!compact) {
+    const auto count=width*canvas.height;
+    auto pixels=static_cast<std::uint32_t>(g_arena.size());
+    {
         if(!canvas.ink_layers.empty()) {
             pixels=std::uint32_t(g_arena.size());
             auto *out=g_arena.grow(std::size_t(ink_stream.total_words)+1);
@@ -6448,18 +3915,12 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
             pixels=arena_append(payload.data(),payload.size()*4);
         }
     }
-    const auto param = push_params({target.bp, target.bw, std::uint32_t(x), std::uint32_t(canvas.y),
+    const auto param = push_params({0, 0, std::uint32_t(x), std::uint32_t(canvas.y),
         width, canvas.height, pixels, target.left, target.right, target.top, target.bottom, target.psm,
-        canvas.raster_scale, canvas.ink ? 9u : !canvas.ink_layers.empty() ? 8u : direct_high ? 6u : at1::native_ui::high_glyphs(canvas) ? 4u : canvas.glyph_mode ? 2u : std::uint32_t(compact), count, canvas.width, std::uint32_t(canvas.x),
+        canvas.raster_scale, canvas.ink ? 9u : !canvas.ink_layers.empty() ? 8u : direct_high ? 6u : at1::native_ui::high_glyphs(canvas) ? 4u : canvas.glyph_mode ? 2u : 0u, count, canvas.width, std::uint32_t(canvas.x),
         scene.logical_w, scene.logical_h, scene.x, scene.y, scene.width, scene.height, hw::scene_x_projection(scene.x_scale),
         0,scene.source_x,scene.source_y,std::uint32_t(scene.logical_w!=0)});
     dispatch_linear(kNativeUi, count * g_scale * g_scale, param);
-    native_ui_bridge::for_each_write_page_run(target,writes,[&](auto lo,auto hi) {
-        const Range r{lo,hi};
-        hd_written(r, target.psm);
-        mark_rendered(r);
-        stamp_pages(r);
-    });
     return true;
 }
 
@@ -6470,27 +3931,9 @@ bool draw_battle_numbers(const State &state, const at1::battle_numbers::Draw &dr
     if (draw.frame!=frame_count()+1 || draw.epoch!=at1::hud_packets::epoch.load(std::memory_order_acquire))
         return refuse("number-frame-or-epoch");
     if (!battle_numbers_bridge::state(state,draw)) return refuse("number-material-state");
-    if (g_image.active || at1::hud_packets::active) return refuse("number-transfer-active");
-    const auto tex0=draw.runs[0].tex0;
-    const auto psm=unsigned(tex0>>20)&63u;
-    const auto image=pages(unsigned(tex0)&16383u,unsigned(tex0>>14)&63u,psm,0,0,255,127);
-    const Range palette{((tex0>>37)&16383u)*256,((tex0>>37)&16383u)*256+8192};
-    if (image.lo>=image.hi || image.hi>kMemorySize || ((tex0>>61) && palette.hi>kMemorySize))
-        return refuse("number-source-wrap");
-    // Open batches have not invalidated the source shadow yet. Refuse an
-    // overlapping writer before flush_all can materialize it or alter CLUT.
-    const auto overlaps=[&](const Range &writes,unsigned format) {
-        return (image.overlaps(writes.lo,writes.hi) && (hd_read_mask(psm)&hd_write_mask(format))) ||
-            ((tex0>>61) && palette.overlaps(writes.lo,writes.hi));
-    };
-    if (!g_batch.prims.empty() &&
-        (overlaps(pages(g_batch.fbp,g_batch.fbw,g_batch.fpsm,g_batch.minx,g_batch.miny,g_batch.maxx,g_batch.maxy),g_batch.fpsm) ||
-         (g_batch.zwrite && overlaps(pages(g_batch.zbp,g_batch.fbw,g_batch.zpsm,g_batch.minx,g_batch.miny,g_batch.maxx,g_batch.maxy),g_batch.zpsm))))
-        return refuse("number-source-pending-writer");
+    if (at1::hud_packets::active) return refuse("number-transfer-active");
     const auto atlas=at1::battle_glyphs::find_atlas(*draw.owner);
-    const at1::hd::Request request{tex0,state.texa,0,g_clut_slot,false};
-    if (!atlas || !g_battle_probe.matches_indexed_source(request,atlas->indices,atlas->palette))
-        return refuse("number-source-content");
+    if (!atlas) return refuse("number-source-content");
     at1::native_ui::Canvas canvas;
     State effective=state;
     effective.ctx[0].alpha=0x44; // first digit run owns it; Burst was checked above
@@ -6499,10 +3942,6 @@ bool draw_battle_numbers(const State &state, const at1::battle_numbers::Draw &dr
         if (!compose_battle_numbers(draw,canvas)) return refuse("number-canvas");
         if (!native_ui_bridge::admit(effective,canvas,target,reason)) return false;
     } catch (const std::bad_alloc &) { return refuse("number-allocation"); }
-    bool aliases=false;
-    native_ui_bridge::for_each_write_page_run(target,native_ui_bridge::write_rect(target,canvas),
-        [&](auto lo,auto hi){aliases|=overlaps({lo,hi},target.psm);});
-    if (aliases) return refuse("number-source-target-alias");
     // Every fallible source check is complete. The ordinary native canvas
     // owner copies pixels to its submit arena before this call returns.
     const auto &ticket=draw.party;
@@ -6517,58 +3956,6 @@ bool draw_battle_numbers(const State &state, const at1::battle_numbers::Draw &dr
             draw.row.kind==at1::battle_numbers::Kind::burst?'%':'/',int(b.size()),b.data(),
             canvas.x,canvas.y,draw.row.glyphs());
     }
-    return true;
-}
-
-bool draw_authored_rgb24_band(const State &s,const Vertex *v,std::span<const std::uint8_t> rgb,bool owning_cell) {
-    // Only a neutral RGB overwrite is supported: neither destination RGB
-    // nor depth participates. TEX0/CLD and IMAGE remain under the producer.
-    if (!v || !g_device || (g_hd.enabled() && !g_hd.locale_only_palette_tracking()) || s.prim!=0x156 || s.prmodecont!=1 ||
-        s.dthe || s.scanmsk || s.texa!=0x8000000080ull) return false;
-    const auto &c=s.ctx[0];
-    const auto bp=unsigned(c.frame&511u)*32u, bw=unsigned(c.frame>>16&63u);
-    const auto psm=unsigned(c.frame>>24&63u);
-    const auto tint=[](const Vertex &a) { return unsigned(a.r)|unsigned(a.g)<<8|unsigned(a.b)<<16|unsigned(a.a)<<24; };
-    const auto xoff=unsigned(c.xyoffset&65535u), yoff=unsigned(c.xyoffset>>32&65535u);
-    if (!bw || psm!=PSMCT24 || (c.test&~0x8000ull)!=0x30000 || !(c.zbuf&(1ull<<32)) || c.fba || (c.frame>>32&0xffffffu) ||
-        c.alpha!=0x8000000044ull || tint(v[0])!=0x80808080u || tint(v[1])!=0x80808080u ||
-        v[0].x!=xoff || v[0].y!=yoff || v[1].x<=v[0].x || v[1].y<=v[0].y ||
-        (((v[1].x-v[0].x)|(v[1].y-v[0].y))&15)) return false;
-    const auto w=unsigned(v[1].x-v[0].x)/16, h=unsigned(v[1].y-v[0].y)/16;
-    if (w!=bw*64 || h>32 || rgb.size()!=std::size_t(w)*h*3 || v[0].u!=8 || v[0].v!=8 ||
-        v[1].u!=w*16+8 || v[1].v!=h*16+8 || c.tex1 || c.clamp) return false;
-    const auto target=hw::SceneColorTarget{bp,bw,psm};
-    const auto written=pages(bp,bw,psm,0,0,w-1,h-1);
-    // Earlier pending uploads and draws must become visible before the new
-    // operation. Even if later admission fails the original kick is intact.
-    if (!g_ordered_rgb24.band_frontier(target).scene.generation) return false;
-    flush_all();
-    const auto frontier=g_ordered_rgb24.band_frontier(target);
-    const auto &scene=frontier.scene;
-    if (!scene.generation || scene.logical_w!=w || scene.logical_h<h ||
-        c.scissor!=((w-1ull)<<16 | (scene.logical_h-1ull)<<48) ||
-        !hw::scene_color_write_isolated(target,written.lo,written.hi)) return false;
-    // This shortcut's integer destination chart can represent only integral
-    // aperture edges. Other sample phases use the ordinary native material.
-    const double inset = ::at1::camera::project_x(0, scene.width, scene.x_scale);
-    const auto left = std::lround(inset);
-    if (left < 0 || 2*left >= scene.width || std::abs(inset-left) > 1e-6) return false;
-    const auto viewport = scene.width - 2*static_cast<std::uint32_t>(left);
-    try {
-        auto &painter=g_ordered_rgb24.painter;
-        if (!prepare_rgb24_band_pipelines()) return false;
-        auto source=painter.prepare_band_source(rgb,w,h);
-        if (!source) return false;
-        const auto map=g_ordered_rgb24.band_map(target,w,h);
-        if (!map) return false;
-        auto job=painter.prepare_band_publication(*source,{0x80808080u,0x80000044u,unsigned(c.test),
-            unsigned(c.frame>>32),128,false,bool(s.colclamp),bool(s.pabe)},g_vram,map,scene.color,
-            {scene.width,scene.height,w,scene.logical_h,0,0,static_cast<std::uint32_t>(left),viewport,owning_cell});
-        if (!g_ordered_rgb24.append_band(frontier,std::move(job),written)) return false;
-    } catch (const std::bad_alloc &) { return false; }
-    hd_written(written,psm);
-    mark_rendered(written);
-    stamp_pages(written);
     return true;
 }
 
@@ -6726,59 +4113,18 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
 
 #include "at1_hud_gpu.inc"
 
-namespace native_rt_nearest = ::ps2::gs::compat::rt_nearest;
-
-namespace rt_trace {
-// Opt-in evidence only. Bounded window/work/logging; never changes GS state.
-struct Window {
-    std::uint64_t first{}, last{};
-    unsigned scans{}, reports{};
-    bool enabled{};
-    explicit Window(const char *text) {
-        if (!text || !*text) return;
-        auto number = [&](std::uint64_t &out) {
-            if (*text < '0' || *text > '9') return false;
-            while (*text >= '0' && *text <= '9') {
-                const unsigned digit = unsigned(*text++ - '0');
-                if (out > (UINT64_MAX - digit)/10) return false;
-                out = out*10 + digit;
-            }
-            return true;
-        };
-        enabled = number(first) && *text++ == ',' && number(last) && !*text &&
-            first > 0 && last >= first && last-first < 600;
-    }
-    bool scan(std::uint64_t frame) {
-        if (!enabled || frame < first || frame > last || scans >= 4096 || reports >= 32) return false;
-        ++scans; return true;
-    }
-};
-}
-// end rt_trace
-
 // Material provenance is a property of the real primitive and its
 // effective setup, not whether the canonical tile raster has any samples.
 // Call after prior conflicting uploads/draws have been ordered in either route.
 static void mark_scene_static_material(const std::uint32_t *setup,std::uint32_t *rec,
                                        int count,bool owned=false) {
-    if (!g_pc_scene) return;
+    if (!g_pc_scene || !owned) return;
     const auto flags=setup[0];
-    // AF can leave the original texel footprint. Prove the entire stock
-    // texture has no rendered subpixels; scene_batch checks final write pages.
     if ((rec[1]&255u)==0 && (flags&(2u|8u|64u|512u|16384u))==(2u|512u|16384u) &&
-        ((setup[7]>>8)&2u) && (setup[14]<=2 || setup[14]==0x0au)) {
-        if(owned)rec[1]|=hw::kSceneStaticTexture;
-        else {
-            const auto source=pages(setup[12],setup[13],setup[14],0,0,
-                                    (1u<<(setup[15]&255u))-1,(1u<<(setup[15]>>8))-1);
-            if (source.lo<source.hi && source.hi<=kMemorySize && !rendered(source)) rec[1]|=hw::kSceneStaticTexture;
-        }
-    }
+        ((setup[7]>>8)&2u) && (setup[14]<=2 || setup[14]==0x0au))rec[1]|=hw::kSceneStaticTexture;
     std::array<std::uint32_t,2> bounds{};
-    if(count>=2 && (owned ?
-        native_sprite_sampling::unit_texel_centers(setup,rec,bounds) ||
-        native_sprite_sampling::doubled_point_texel_centers(setup,rec,bounds) :
-        scene_static_sprite_texture(setup,rec)))rec[1]|=hw::kSceneStaticSprite;
+    if(count>=2 && (native_sprite_sampling::unit_texel_centers(setup,rec,bounds) ||
+        native_sprite_sampling::doubled_point_texel_centers(setup,rec,bounds)))rec[1]|=hw::kSceneStaticSprite;
 }
 
 static unsigned scene_battle_caption(const at1::hd::Request &request,
@@ -6789,8 +4135,8 @@ static unsigned scene_battle_caption(const at1::hd::Request &request,
 }
 
 // Preserve real source geometry before the fixed GS scissor discards it.
-// It shares the existing material resolver and immutable command ordering,
-// but never dispatches a GS raster or marks canonical VRAM as written.
+// It shares the material resolver and immutable command ordering, retaining
+// source-owned images and explicit surface identities throughout the draw.
 static bool draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache &cache,
                            std::uint32_t (&record)[kPrimWords],const hse::RasterKey *hse_key,
                            const std::uint32_t *s,const Vertex *vertices,int vertex_count,
@@ -6807,9 +4153,8 @@ static bool draw_native_unclipped(const State &st, std::uint64_t attr, const Set
     hse::raster_decline(hse_key,hse::RasterStage::hw_only);
     auto &b=g_batch;
     const auto count=static_cast<unsigned>(b.prims.size()/kPrimWords);
-    if (!clut_batch_reference() && wave_probe()!=WaveProbe::reference && wave_strip_shape(record) &&
+    if (wave_probe()!=WaveProbe::reference && wave_strip_shape(record) &&
         count && b.scene_only.size()+count<kWaveBatchLimit && !cache.mip[0] &&
-        !g_pre_has_upload &&
         (!b.scene_only.empty() || wave_batch(b,count,~0u))) {
         const auto si=b.prims[0];
         const auto *base=b.setups.data()+si*kSetupWords;
@@ -6822,7 +4167,7 @@ static bool draw_native_unclipped(const State &st, std::uint64_t attr, const Set
             entry.shape[0]=si;
             entry.shape[2]=0;
             entry.shape[3]=((native_video::kAt1RasterHeight-1u)<<16)|(b.fbw*64u-1u);
-            b.across_clut = true;
+
             ++g_wave_native_only_joined;
             return true;
         }
@@ -6830,6 +4175,8 @@ static bool draw_native_unclipped(const State &st, std::uint64_t attr, const Set
     emit_all();
 
     b.fbp=s[1]; b.fbw=s[2]; b.fpsm=s[3]; b.zbp=s[5]; b.zpsm=s[6];
+    const auto &target=st.ctx[(attr>>9)&1u];
+    b.color_resource=target.native_color;b.depth_resource=target.native_depth;
     b.zte=(s[0]&512u)!=0; b.zwrite=b.zte && !(s[0]&32u);
     // Material hazards conservatively cover the source target. These bounds
     // are planner metadata only; native vertex/scissor selection uses raw XY.
@@ -6848,12 +4195,53 @@ static bool draw_native_unclipped(const State &st, std::uint64_t attr, const Set
     b.prims.append(record,kPrimWords);
 
     const auto material=plan_hd(1);
-    note_clut_setup(b.setups.data()); // native-only off-scissor draw has no canonical raster
     auto batch=scene_input(b,b.prims.data(),1);
     batch.wide_only=true;
     record_scene_input(b,batch,material);
     reset_batch(); // discard the temporary shape; canonical queue is unchanged
     return true;
+}
+
+static std::optional<FringeProof> fringe_native_proof(const State &state,const q38_source::Receipt &source) {
+    if (!g_pc_scene || !q38_source::current(source) || !source.image_source || !source.palette_source ||
+        (source.tex0>>51)!=(1u<<10)) return {};
+    const auto &c=state.ctx[0];
+    const auto tw=unsigned(source.tex0>>26)&15u,th=unsigned(source.tex0>>30)&15u;
+    const auto &a=source.lower[0],&b=source.lower[1];
+    if (tw>10 || th>10 || a.x>=b.x || a.y>=b.y || b.x>65535 || b.y>65535 ||
+        a.z>0xffffff || b.z>0xffffff || std::max({a.u,a.v,b.u,b.v})>0x3fff ||
+        std::ranges::any_of(source.pack_rgba,[](unsigned value){return value>255;}) ||
+        (c.clamp&15u)!=5u || ((c.tex1>>2)&7u) || ((c.tex1>>5)&15u)!=3u) return {};
+    State lower=state;lower.ctx[0].tex0=source.tex0;
+    std::array<std::uint32_t,kSetupWords> setup{};
+    make_setup(lower,state.prim,setup.data());
+    auto image=bind_native_image(setup.data(),nullptr,source.image_source,source.palette_source);
+    if (!image || !image->palette || image->palette_format!=PSMCT32 || image->images[0]->format!=PSMT4HL) return {};
+    const auto taps=[](unsigned first,unsigned last,unsigned size) {
+        return std::pair{unsigned(std::clamp(int(std::min(first,last)/16)-1,0,int(size)-1)),
+                         unsigned(std::clamp(int(std::max(first,last)/16)+1,0,int(size)-1))};
+    };
+    const auto [x0,x1]=taps(a.u,b.u,1u<<tw);const auto [y0,y1]=taps(a.v,b.v,1u<<th);
+    unsigned alpha_max=0;
+    const auto &pixels=*image->images[0];
+    for (unsigned y=y0;y<=y1;++y) for (unsigned x=x0;x<=x1;++x) {
+        const auto index=image->palette_first+(pixels.samples[std::size_t(y)*pixels.width+x]&15u);
+        alpha_max=std::max(alpha_max,image->palette->entries[index]>>24);
+    }
+    if (alpha_max>128) return {};
+    hw::FringeMaterial material{};
+    material.owner=source.epoch;material.revision=image->images[0]->revision;
+    material.tex0=source.tex0;material.tex1=c.tex1;material.alpha_max=alpha_max;material.ready=true;
+    material.image=std::move(image);material.color_resource=c.native_color;material.depth_resource=c.native_depth;
+    hw::SceneBatch target{};
+    target.setups=setup.data();target.setup_count=1;
+    target.fbp=setup[1];target.fbw=setup[2];target.fpsm=setup[3];target.zbp=setup[5];target.zpsm=setup[6];
+    target.maxx=int(c.native_width)-1;target.maxy=int(c.native_height)-1;
+    target.color_resource=c.native_color;target.depth_resource=c.native_depth;
+    hw::scene_display_target(target);
+    const auto position=hw::scene_fringe_position(material,fringe_prefix_setup(g_batch));
+    if (!position.lifetime) return {};
+    return FringeProof{source.epoch,source.invocation,g_serial,g_commands.size(),g_batch.prims.size()/kPrimWords,position};
 }
 
 static void append_fringe_neighbour(Batch &b, const std::uint32_t (&shape)[kPrimWords],
@@ -6902,35 +4290,25 @@ static std::optional<hw::ScenePartySprite> scene_party_sprite(const Vertex *v,un
 
 static bool draw_impl(const State &st, const Vertex *v, int count) {
     const auto *q38_neighbour=q38_source::neighbour(st,v,count);
-    auto fringe_proof = q38_neighbour ? std::exchange(g_fringe_at_tag,{}) : std::nullopt;
+    auto fringe_proof = q38_neighbour ? fringe_native_proof(st,*q38_neighbour) : std::nullopt;
     const auto *const hse_key=hse::raster_scope?hse::take_raster(&st,v,count):nullptr;
-    if (g_image.active && !g_image.pending.empty()) flush_image();
     if (draw_original_hud(st,v,count))return true;
     std::uint64_t attr = st.prim;
     if (!(st.prmodecont & 1u)) attr = (st.prim & 7u) | (st.prmode & ~7ull);
     const std::uint32_t prim = static_cast<std::uint32_t>(st.prim) & 7u;
     const Context &c = st.ctx[(attr >> 9) & 1u];
     SetupCache &cache = g_setup_cache;
-    if (cache.generation != g_setup_generation || cache.attr != attr || cache.clut != g_clut_slot
+    if (cache.generation != g_setup_generation || cache.attr != attr || cache.color_resource!=c.native_color || cache.depth_resource!=c.native_depth
         ) {
         cache.generation = g_setup_generation;
         cache.attr = attr;
-        cache.clut = g_clut_slot;
+        cache.color_resource=c.native_color;cache.depth_resource=c.native_depth;
         cache.serial = ++g_setup_serials;
         const std::uint32_t *w = cache.setup;
         cache.flags = make_setup(st, attr, cache.setup);
         cache.key = static_cast<std::uint64_t>(w[1]) | (static_cast<std::uint64_t>(w[2]) << 14) | (static_cast<std::uint64_t>(w[3]) << 20) |
                     (static_cast<std::uint64_t>(w[5]) << 26) | (static_cast<std::uint64_t>(w[6]) << 40);
         cache.mip_top = make_mip(st, attr, cache.mip);
-        if (cache.flags & 2u) {
-            const std::uint32_t tw = w[15] & 0xFFu, th = w[15] >> 8;
-            const int tex_w = std::max(1 << tw, static_cast<int>(w[18] >> 16) + 1), tex_h = std::max(1 << th, static_cast<int>(w[19] >> 16) + 1);
-            cache.tex = region(w[12], w[13], w[14], 0, 0, tex_w - 1, tex_h - 1);
-            if (cache.mip_top) {  // the other levels are read too: uploads, palette loads and the cuts below must see their memory as well
-                const Range levels = mip_range(w, cache.mip, cache.mip_top);
-                cache.tex.add(levels.lo, levels.hi);
-            }
-        }
     }
     const std::uint32_t *setup = cache.setup;
     const std::uint32_t flags = cache.flags;
@@ -7020,7 +4398,7 @@ static bool draw_impl(const State &st, const Vertex *v, int count) {
         hse::raster_decline(hse_key,hse::RasterStage::culled);
         return admitted;
     }
-    if (stat::g_on) stat::shape(st, attr, v, count, flags, minx, miny, maxx, maxy, cache.tex.lo, cache.tex.hi);
+
     if (g_batch_log_frame > 1 && frame_count() == g_batch_log_frame) {  // PS2_BATCH_LOG=<frame>: every shape of that frame, for working out how the batches could be cut differently offline
         int r[4] = {0, 0, 0, 0};
         const bool ok = (flags & 2u) && texel_rect(setup, v, count, prim, fst, r);
@@ -7033,82 +4411,14 @@ static bool draw_impl(const State &st, const Vertex *v, int count) {
     const std::uint64_t key = cache.key;
     if (!b.scene_only.empty() && (!wave_strip_shape(rec) || !same_strip_material(setup,b.setups.data()+b.prims[0]*kSetupWords) ||
         cache.mip[0] || q38_neighbour || at1::hud_packets::active_portrait || b.prims.size()/kPrimWords+b.scene_only.size()>=kWaveBatchLimit)) emit_all();
-    if (b.key != ~0ull && b.key != key) {
+    if (b.key != ~0ull && (b.key != key || b.color_resource!=c.native_color || b.depth_resource!=c.native_depth)) {
         g_why = kWhyKey;
         emit_all();
     }
 
-    if (b.across_clut && (b.zte || zte)) {
-        // Different tiles must not see a reordering of aliased FRAME/Z.
-        const auto covered = [&](const auto bp, const auto psm) {
-            return pages(bp,b.fbw,psm,std::min(b.minx,minx),std::min(b.miny,miny),std::max(b.maxx,maxx),std::max(b.maxy,maxy));
-        };
-        const auto color=covered(b.fbp,b.fpsm), depth=covered(b.zbp,b.zpsm);
-        if (color.hi>kMemorySize || depth.hi>kMemorySize || color.overlaps(depth.lo,depth.hi)) emit_all();
-    }
-
-    const Range &tex = cache.tex;
-    if ((flags & 2u) && !source_image.texture && !source_image.surface) {
-        if (!b.prims.empty()) {
-            batch_ranges();
-            // A texture made of the upper byte of 32-bit words (PSMT8H, PSMT4HL, PSMT4HH) is not changed by a 24-bit depth buffer: the drawing
-            // program writes a PSMZ24 depth value with a 24-bit mask (and/or on the word), so bits 24 to 31 stay as they were. God of War I
-            // keeps such a texture in the upper byte of its depth buffer and reads it in hundreds of small draws below deck (docs/gow1.md).
-            const std::uint32_t tpsm = setup[14];
-            const bool upper_byte = tpsm == PSMT8H || tpsm == PSMT4HL || tpsm == PSMT4HH;
-            const bool z_untouched = upper_byte && b.zpsm == PSMZ24;
-            // The same holds for a 24-bit colour buffer: write_frame (source_memory.wgsl) keeps bits 24 to 31 of a PSMCT24 word. Gundam vs. Zeta Gundam
-            // keeps its font in the upper byte of its 24-bit colour buffer and reads it in thousands of small draws per menu frame (docs/gvz.md).
-            const bool fb_untouched = upper_byte && b.fpsm == PSMCT24;
-            // A later reader needs the preceding physical VRAM version even
-            // when either logical range crosses the end of memory.
-            const auto written = [&](const Range &t) { return (!fb_untouched && vram_overlaps(t, b.fb_range)) || (b.zwrite && !z_untouched && vram_overlaps(t, b.z_range)); };
-            int rect[4];
-            if (written(tex) && cache.mip_top) {
-                // The rectangle and word-set tests below know only the base level: a shape that reads other levels too is cut off whenever any level was drawn on.
-                g_why = kWhyTexel;
-                emit_all();
-            } else if (written(tex)) {
-                // The tests below are page and box tests. A sprite that reads the memory of the frame in another layout (indices of 8 bits read as the pixels of 32 bits, a
-                // texture window with wrap mode 3) is cut off by them although it often touches no word that an earlier shape wrote: exact_clear looks at the words.
-                const bool exact_ok = prim == 6 && !shares_frame(setup, b);
-                const auto exact_join = [&]() {
-                    Range reads;
-                    return exact_clear(rec, setup, minx, miny, maxx, maxy, reads) && !(b.zwrite && !z_untouched && vram_overlaps(reads, b.z_range));
-                };
-                if (!texel_rect(setup, v, count, prim, fst, rect)) {
-                    if (!exact_ok || !exact_join()) {
-                        g_why = kWhyTexel;
-                        emit_all();
-                    }
-                } else {
-                    const Range used = region(setup[12], setup[13], setup[14], rect[0], rect[1], rect[2], rect[3]);
-                    const bool small = rect[2] - rect[0] < 64 && rect[3] - rect[1] < 64;
-                    const bool cached = b.texflushes == g_texflushes && small && shares_frame(setup, b);
-                    const bool same = shares_frame(setup, b);
-                    const bool frame = !cached && (same ? drawn_under(b, rect) : vram_overlaps(used, b.fb_range));
-                    const bool zhit = b.zwrite && !z_untouched && vram_overlaps(used, b.z_range);
-                    if ((frame || zhit) && !(frame && !zhit && exact_ok && exact_join())) {
-                        if (g_batch_log_frame > 1 && frame_count() == g_batch_log_frame) {
-                            int hit = -1;
-                            const std::size_t n = b.prims.size() / kPrimWords;
-                            for (std::size_t i = 0; i < n && hit < 0; ++i) {
-                                const std::uint32_t lo = b.prims.data()[i * kPrimWords + 2], hi = b.prims.data()[i * kPrimWords + 3];
-                                if (rect[0] <= static_cast<int>(hi & 0xFFFFu) && static_cast<int>(lo & 0xFFFFu) <= rect[2] && rect[1] <= static_cast<int>(hi >> 16) && static_cast<int>(lo >> 16) <= rect[3]) hit = static_cast<int>(i);
-                            }
-                            const std::uint32_t hl = hit >= 0 ? b.prims.data()[hit * kPrimWords + 2] : 0, hh = hit >= 0 ? b.prims.data()[hit * kPrimWords + 3] : 0;
-                            std::fprintf(stderr, "[why] prim %d of batch (%zu shapes) type %u: texel rect %d,%d-%d,%d tex bp %u psm %u fb bp %u psm %u same %d cached %d small %d hit shape %d box %u,%u-%u,%u zwrite %d\n", count, n, prim, rect[0], rect[1], rect[2], rect[3],
-                                         setup[12], setup[14], setup[1], setup[3], same, cached, small, hit, hl & 0xFFFFu, hl >> 16, hh & 0xFFFFu, hh >> 16, b.zwrite);
-                        }
-                        g_why = frame ? (same ? kWhyUnder : kWhyOverlap) : kWhyZ;
-                        emit_all();
-                    }
-                }
-            }
-        }
-    }
     if (b.prims.empty()) {
-        b.texflushes = g_texflushes;
+        b.color_resource=c.native_color;b.depth_resource=c.native_depth;
+
         b.key = key;
         b.fbp = setup[1];
         b.fbw = setup[2];
@@ -7117,7 +4427,7 @@ static bool draw_impl(const State &st, const Vertex *v, int count) {
         b.zpsm = setup[6];
         b.zte = false;
         b.zwrite = false;
-        b.rx1 = -2;
+
     }
     b.zte = b.zte || zte;
     b.zwrite = b.zwrite || (zte && !(flags & 32u));
@@ -7159,66 +4469,6 @@ static bool draw_impl(const State &st, const Vertex *v, int count) {
         b.setup_serial = cache.serial;
     }
     if (cache.mip[0]) ++(cache.mip_top ? g_mip_shapes : g_filter_shapes);
-    if ((flags & 2u) && !source_image.texture && !source_image.surface) {
-        if (g_batch_reads.empty() || g_batch_reads.back().lo != tex.lo || g_batch_reads.back().hi != tex.hi) {
-            bool known = false;
-            for (const Range &t : g_batch_reads) known = known || (t.lo <= tex.lo && tex.hi <= t.hi);
-            if (!known) g_batch_reads.push_back(tex);
-        }
-    }
-    // Upscaled, a bilinear texture the GS drew itself (a copy of the picture for an effect) holds SCALE x SCALE samples per texel: the
-    // shader then filters between those samples instead of between whole texels (kUpscaledSource, sample_upscaled in source_memory.wgsl). Only
-    // the texels this shape reads count: a big texture may reach round to the frame buffer without reading it.
-    static rt_trace::Window rt_window(std::getenv("PS2_GPU_RT_TRACE"));
-    // This is deliberately not a general nearest-texture replacement. The
-    // experimental sprite must reuse the original tracked read footprint.
-    const bool exact_candidate = g_mode==Mode::primary &&
-        !g_hd.enabled() &&
-        prim==6 && count==2 && fst && g_scale>1 && (flags&2u) && !(flags&16384u) &&
-        cache.mip[0]==0 && (setup[15]&255u)<=11 && (setup[15]>>8)<=11 && setup[14]==PSMCT32 && setup[3]==PSMCT32 && !(setup[12]&31u);
-    const bool nearest_probe = g_scale > 1 && (flags & 2u) && !(flags & 16384u) &&
-        rt_window.scan(frame_count());
-    const bool native_rendered = g_scale == 1 && g_pc_scene && prim == 6 && count == 2 && fst &&
-        (flags & 16384u) && setup[3] <= PSMCT24 && (setup[14] <= PSMCT16 || setup[14] == PSMCT16S);
-    if (!source_image.texture && !source_image.surface && !g_title_backdrop.batch && (flags & 2u) &&
-        ((g_scale > 1 && ((flags & 16384u) || nearest_probe || exact_candidate)) || native_rendered)) {
-        int rect[4];
-        if (texel_rect(setup, v, count, prim, fst, rect)) {
-            const Range used = region(setup[12], setup[13], setup[14], rect[0], rect[1], rect[2], rect[3]);
-            const bool drawn = rendered(pages(setup[12], setup[13], setup[14], rect[0], rect[1], rect[2], rect[3]));
-            const bool pending = !b.prims.empty() && vram_overlaps(used, b.fb_range);
-            if(exact_candidate && drawn && !pending && used.hi<=kMemorySize &&
-                !vram_overlaps(used,b.fb_range)) {
-                const auto source_pages=pages(setup[12],setup[13],setup[14],rect[0],rect[1],rect[2],rect[3]);
-                bool owned=source_pages.lo<source_pages.hi && source_pages.hi<=kMemorySize;
-                for(auto at=source_pages.lo;owned && at<source_pages.hi;at+=8192) owned=g_rendered[at>>13];
-                native_rt_nearest::Axis ax,ay;
-                if(owned && native_rt_nearest::axis(int(v[0].x)-ofx,int(v[1].x)-ofx,v[0].u,v[1].u,minx,maxx,g_scale,ax) &&
-                    native_rt_nearest::axis(int(v[0].y)-ofy,int(v[1].y)-ofy,v[0].v,v[1].v,miny,maxy,g_scale,ay) &&
-                    native_rt_nearest::source_inside(ax,maxx-minx,g_scale,1u<<(setup[15]&255u),rect[0],rect[2]) &&
-                    native_rt_nearest::source_inside(ay,maxy-miny,g_scale,1u<<(setup[15]>>8),rect[1],rect[3])) {
-                    rec[8]=std::uint32_t(ax.base);rec[9]=std::uint32_t(ax.pixel);rec[10]=std::uint32_t(ax.sample);rec[14]=std::uint32_t(ax.denominator);
-                    rec[21]=std::uint32_t(ay.base);rec[22]=std::uint32_t(ay.pixel);rec[23]=std::uint32_t(ay.sample);rec[25]=std::uint32_t(ay.denominator);
-                    rec[1]|=kExactRtNearest;
-                }
-            }
-            if (drawn || pending) {
-                if (flags & 16384u) rec[1] |= native_rendered ? hw::kSceneRenderedTexture : kUpscaledSource;
-                if (nearest_probe) {
-                    ++rt_window.reports;
-                    std::fprintf(stderr, "[rt-nearest-candidate] frame=%llu scale=%u primitive=%u fst=%u flags=%08x source=%u/%u/%u target=%u/%u/%u texrect=%d,%d,%d,%d box=%d,%d,%d,%d drawn=%d pending=%d mip=%08x scan=%u report=%u",
-                        static_cast<unsigned long long>(frame_count()), g_scale, prim, unsigned(fst), flags,
-                        setup[12], setup[13], setup[14], setup[1], setup[2], setup[3],
-                        rect[0], rect[1], rect[2], rect[3], minx, miny, maxx, maxy,
-                        int(drawn), int(pending), cache.mip[0], rt_window.scans, rt_window.reports);
-                    for (int i=0; i<std::min(count,3); ++i)
-                        std::fprintf(stderr, " v%d=%u,%u,%u uv=%u,%u stq=%a,%a,%a", i,
-                            v[i].x,v[i].y,v[i].z,v[i].u,v[i].v,double(v[i].s),double(v[i].t),double(v[i].q));
-                    std::fprintf(stderr, "\n");
-                }
-            }
-        }
-    }
     mark_scene_static_material(setup,rec,count,bool(source_image.texture));
     rec[0] = setup_index;
     rec[2] = static_cast<std::uint32_t>(minx) | (static_cast<std::uint32_t>(miny) << 16);
@@ -7261,7 +4511,6 @@ static bool draw_impl(const State &st, const Vertex *v, int count) {
         at1_scene_provenance::gpu_shape(g_serial,b.prims.begin+b.prims.size()-kPrimWords,rec[1]&kKindMask);
     if(hse_key)
         hse::raster_append(*hse_key,g_serial,b.prims.begin+b.prims.size()-kPrimWords,rec[1]&kKindMask);
-    if (g_exact.pending_valid || g_exact.state == 1) exact_follow(rec, setup);  // it does nothing else (most shapes: a call saved)
     b.minx = std::min(b.minx, minx);
     b.miny = std::min(b.miny, miny);
     b.maxx = std::max(b.maxx, maxx);
@@ -7281,9 +4530,7 @@ void draw(const State &st, const Vertex *v, int count) {
 void draw_world_geometry(const State &state,const scene_source::WorldDraw &source) {
     if (!g_pc_scene || !scene_source::valid(source))
         throw std::logic_error("invalid persistent scene submission");
-    // Retain the existing source-memory/material boundary, but never feed
-    // world vertices into its projected-primitive or GIF planners.
-    if (g_image.active && !g_image.pending.empty()) flush_image();
+    // Bind the current native target and immutable source material before drawing.
     emit_all();
     hw::SceneWorldDraw draw;
     draw.object=source;
@@ -7291,18 +4538,9 @@ void draw_world_geometry(const State &state,const scene_source::WorldDraw &sourc
     const auto &material=state.ctx[(attr>>9)&1u];
     make_setup(state,attr,draw.setup.data(),&material);
     make_mip(state,attr,draw.mipmaps.data(),&material);
-    draw.color_resource=native_display_color(draw.setup[1],draw.setup[2],draw.setup[3]);
-    if(draw.color_resource && draw.setup[5]==280*32 && draw.setup[6]==PSMZ16S)
-        draw.depth_resource=g_native_display->resources->depth.value;
+    draw.color_resource=material.native_color;draw.depth_resource=material.native_depth;
     {
-        hw::SceneBatch target{};
-        const auto *s=draw.setup.data();target.setups=s;target.setup_count=1;
-        target.fbp=s[1];target.fbw=s[2];target.fpsm=s[3];target.zbp=s[5];target.zpsm=s[6];target.maxy=s[11]>>16;
-        if(!g_image_placements.empty()) {
-            const auto extent=hw::scene_target_extent(target);
-            materialize_images(pages(s[1],s[2],s[3],0,0,int(extent[0])-1,int(extent[1])-1),true);
-            materialize_images(pages(s[5],s[2],s[6],0,0,int(extent[0])-1,int(extent[1])-1),true);
-        }
+        const auto *s=draw.setup.data();
         const auto image=source.image_source ? source.image_source :
             source.material ? source.material->image_source : scene_source::ImageSource{};
         const auto palette=source.palette_source ? source.palette_source :
@@ -7310,54 +4548,27 @@ void draw_world_geometry(const State &state,const scene_source::WorldDraw &sourc
         const auto &mips=source.image_source ? source.mip_sources :
             source.material ? source.material->mip_sources : source.mip_sources;
         draw.native_image=bind_native_image(s,draw.mipmaps.data(),image,palette,mips);
-        if(!draw.native_image && (s[0]&2u)) {
-            // The explicit owner's view may have been refused above. Trying
-            // again without that identity could accept a foreign placement
-            // and leave packed memory uninitialized for this address reader.
-            materialize_images();materialize_palette();
-        }
+        if(!draw.native_image && (s[0]&2u))
+            throw std::logic_error("textured world draw has no native image resource");
     }
     draw.xy_offset={std::uint32_t(material.xyoffset)&65535u,
                     std::uint32_t(material.xyoffset>>32)&65535u};
-    note_clut_setup(draw.setup.data());
     const auto flags=draw.setup[0];
     if ((source.geometry->topology==scene_source::WorldTopology::triangles ||
          source.geometry->topology==scene_source::WorldTopology::strip ||
          source.geometry->topology==scene_source::WorldTopology::fan) &&
         (flags&(2u|8u|64u|512u|16384u))==(2u|512u|16384u) &&
         ((draw.setup[7]>>8)&2u) && (draw.setup[14]<=2 || draw.setup[14]==0x0au)) {
-        if(draw.native_image)draw.static_texture=true;
-        else {
-            const auto texture=pages(draw.setup[12],draw.setup[13],draw.setup[14],0,0,
-                (1u<<(draw.setup[15]&255u))-1,(1u<<(draw.setup[15]>>8))-1);
-            draw.static_texture=texture.lo<texture.hi && texture.hi<=kMemorySize && !rendered(texture);
-        }
+        draw.static_texture=bool(draw.native_image);
     }
     if ((attr&16u) && g_hd.enabled()) try {
         hd_bind_sources();
-        const at1::hd::Request request{material.tex0,state.texa,material.clamp,g_clut_slot,
+        const at1::hd::Request request{material.tex0,state.texa,material.clamp,
             ((material.tex1>>2)&7u)!=0 && ((material.tex1>>6)&7u)>=2};
         const auto region=replacement::source_region(request.tex0,request.clamp);
         const auto width=region.width?region.width:1u<<((request.tex0>>26)&15u);
         const auto height=region.height?region.height:1u<<((request.tex0>>30)&15u);
-        const bool feedback=[&] {
-          if(draw.native_image)return false;
-          const auto &w=draw.setup;
-          const auto texture=pages(w[12],w[13],w[14],int(region.x),int(region.y),
-            int(region.x+width-1),int(region.y+height-1));
-        const auto color=pages(w[1],w[2],w[3],int(w[10]&65535u),int(w[11]&65535u),
-            int(w[10]>>16),int(w[11]>>16));
-        const auto depth=pages(w[5],w[2],w[6],int(w[10]&65535u),int(w[11]&65535u),
-            int(w[10]>>16),int(w[11]>>16));
-        const auto invalid=[](const Range &r){return r.lo>=r.hi || r.hi>kMemorySize;};
-        const bool writes_depth=(w[0]&(512u|32u))==512u;
-        const auto read_mask=hd_read_mask(w[14]);
-          return invalid(texture) || invalid(color) || (writes_depth && invalid(depth)) ||
-            (texture.overlaps(color.lo,color.hi) && (read_mask&hd_write_mask(w[3]))) ||
-            (writes_depth && texture.overlaps(depth.lo,depth.hi) && (read_mask&hd_write_mask(w[6])));
-        }();
-        if (feedback) g_hd.refuse();
-        else if (auto image=draw.native_image ? g_hd.lookup_native(request,*draw.native_image) : g_hd.lookup(request)) {
+        if (draw.native_image) if (auto image=g_hd.lookup_native(request,*draw.native_image)) {
             if (image->width<width || image->height<height || image->width%width || image->height%height)
                 g_hd.refuse();
             else {
@@ -7372,19 +4583,7 @@ void draw_world_geometry(const State &state,const scene_source::WorldDraw &sourc
     }
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
     hw::scene_world_draw(draw);
-    // Native world geometry owns these writes even though it never creates a
-    // packed vertex batch. Keep texture/HD provenance in the same source
-    // order; conservative scissor bounds require no CPU vertex projection.
-    const auto &w=draw.setup;
-    const auto written=[&](unsigned bp,unsigned psm) {
-        const auto range=pages(bp,w[2],psm,int(w[10]&65535u),int(w[11]&65535u),
-                               int(w[10]>>16),int(w[11]>>16));
-        hd_written(range,psm);
-        mark_rendered(range);
-        stamp_pages(range);
-    };
-    written(w[1],w[3]);
-    if ((w[0]&(512u|32u))==512u) written(w[5],w[6]);
+
 }
 
 void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes) {
@@ -7399,7 +4598,6 @@ void prepare_world_geometry(const scene_source::WorldMeshResource &source) {
 }
 
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &value) {
-    if (g_image.active && !g_image.pending.empty()) flush_image();
     emit_all();
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
     hw::scene_world_uv_prepare(value);
@@ -7415,583 +4613,40 @@ bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue
 }
 
 namespace {
-using SpritePair = std::array<Vertex,2>;
-
-// Source-side adapter: one effective material and an explicit ordered list
-// of complete quads. No GIF interpretation, owner IDs, tile expansion or
-// later alternate-list replay. The render owner inserts the typed transfer
-// and the existing hardware draw at the next canonical command boundary.
-void emit_title(const State &s, const Vertex (&v)[2], std::shared_ptr<const at1::hd::Image> image,
-                hw::TitleLayer layer = hw::TitleLayer::none, std::uint32_t material = hw::kOwnedRgba) {
-    emit_all();
-    g_title_backdrop.batch = std::move(image);
-    g_title_backdrop.batch_state = &s;
-    g_title_backdrop.batch_vertices = v;
-    g_title_backdrop.batch_layer = layer;
-    g_title_backdrop.batch_material = material;
-    ++g_setup_generation;
-    draw(s, v, 2);
-    emit_all();
-    ++g_setup_generation;
-    g_title_backdrop.batch.reset();
-    g_title_backdrop.batch_state = nullptr;
-    g_title_backdrop.batch_vertices = nullptr;
-    g_title_backdrop.batch_layer = hw::TitleLayer::none;
-    g_title_backdrop.batch_material = hw::kOwnedRgba;
-}
-
-FmvPicture certify_fmv_picture(const State &s, const Vertex (&v)[2],
-                               const std::shared_ptr<const at1::hd::Image> &image, const char *&stage) {
-    // The FMV transaction authenticates every source strip before its decoded
-    // frame is submitted. Scanout eligibility also requires a complete overwrite.
-    using at1_fmv::width;
-    using at1_fmv::height;
-    stage="producer/primitive";
-    if (!g_pc_scene || !image || image->format != 4 || !(s.prmodecont & 1u) ||
-        (s.prim & 0x7ffu) != 0x156u || (s.dthe & 1u) || (s.pabe & 1u) || (s.scanmsk & 3u)) return {};
-    const bool doubled = image->width == width/2 && image->height == height/2;
-    stage="decoded extent";
-    if ((!doubled && (image->width != width || image->height != height)) ||
-        image->blocks.size() != std::size_t(image->width)*image->height) return {};
-    const auto &c = s.ctx[0];
-    const std::uint32_t bp = (c.frame & 511u)*32u, psm = (c.frame>>24) & 63u;
-    const bool linear = (c.tex1 & 0x1fcu) == 0x60u;
-    stage="effective material";
-    if (((c.frame>>16)&63u) != width/64 || psm > PSMCT24 || (c.frame>>32) ||
-        (c.test & 0x4001u) || ((c.test & 0x10000u) && ((c.test>>17)&3u) != 1u) ||
-        (c.alpha & 255u) != 0x44 || (c.clamp & 0xau) || ((c.tex0>>20)&63u) != PSMCT32 ||
-        ((c.tex0>>35)&3u) || (linear ? doubled : (c.tex1 & 0x1fcu) != 0)) return {};
-    stage="full clip";
-    if ((c.scissor & 0x07ff07ff07ff07ffull) != ((std::uint64_t(width-1)<<16)|(std::uint64_t(height-1)<<48)) ||
-        v[0].x != (c.xyoffset & 65535u) || v[0].y != ((c.xyoffset>>32)&65535u) ||
-        v[1].x != v[0].x+width*16 || v[1].y != v[0].y+height*16) return {};
-    const auto phase = doubled ? 4u : 8u;
-    stage="authored UV/tint";
-    if (v[0].u != phase || v[0].v != phase || v[1].u != image->width*16+phase || v[1].v != image->height*16+phase ||
-        std::any_of(std::begin(v), std::end(v), [](const Vertex &p) { return p.r!=128 || p.g!=128 || p.b!=128 || p.a!=128; })) return {};
-    stage="decoded alpha not opaque";
-    if (((c.tex0>>34)&1u) && std::any_of(image->blocks.begin(),image->blocks.end(),
-                                      [](std::uint32_t p) { return (p>>24)!=128; })) return {};
-    const auto color=pages(bp,width/64,psm,0,0,width-1,height-1);
-    stage="unaliased color extent";
-    if (color.hi>kMemorySize) return {};
-    stage="certified";
-    return {image,color,bp,psm,linear};
-}
-
-struct FmvPainter {
-    At1HalDevice device = nullptr;
-    At1HalComputePipeline pipeline = nullptr;
-    At1HalBindGroupLayout layout = nullptr;
-    At1HalBuffer source = nullptr;
-    std::shared_ptr<const at1::hd::Image> uploaded;
-    ~FmvPainter() { clear(); }
-    void clear() {
-        g_fmv_raster = {};
-        if (source) at1HalBufferRelease(source);
-        if (layout) at1HalBindGroupLayoutRelease(layout);
-        if (pipeline) at1HalComputePipelineRelease(pipeline);
-        source = nullptr; layout = nullptr; pipeline = nullptr; uploaded.reset();
-    }
-    bool ready() {
-        if (device == g_device) return source != nullptr;
-        clear();
-        device = g_device;
-        // Source is decoded CT32, not either GS bank. Remove exactly the
-        // half-destination-pixel UV bias certified above and sample at the
-        // native target centres, clamping to the immutable decoded extent.
-        static constexpr char shader[] = R"WGSL(
-@group(0) @binding(0) var<storage,read> src: array<u32>;
-@group(0) @binding(1) var<storage,read_write> dst: array<u32>;
-fn texel(p: vec2<i32>, size: vec2<u32>) -> vec4<f32> {
-    let xy = vec2<u32>(clamp(p,vec2<i32>(0),vec2<i32>(size)-1));
-    return unpack4x8unorm(src[8u+xy.y*size.x+xy.x]);
-}
-@compute @workgroup_size(8,8)
-fn movie(@builtin(global_invocation_id) id: vec3<u32>) {
-    let extent=vec2(src[0],src[1]);
-    if (any(id.xy>=extent)) { return; }
-    let size=vec2(src[3],src[4]);
-    let at=id.y*src[2]+id.x;
-    if (src[5]==0u) {
-        let xy=((id.xy*2u+1u)*size)/(2u*extent);
-        dst[at]=src[8u+xy.y*size.x+xy.x]|0xff000000u;
-    } else {
-        let q=(vec2<f32>(id.xy)+0.5)*vec2<f32>(size)/vec2<f32>(extent)-0.5;
-        let p=vec2<i32>(floor(q)); let f=fract(q);
-        let a=mix(texel(p,size),texel(p+vec2(1,0),size),f.x);
-        let b=mix(texel(p+vec2(0,1),size),texel(p+vec2(1,1),size),f.x);
-        dst[at]=pack4x8unorm(vec4(mix(a,b,f.y).rgb,1.0));
-    }
-})WGSL";
-        auto md=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
-        md.code = view(shader);
-        auto module=at1HalCompileShader(device,&md);
-        if (module) {
-            auto pd=AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
-            pd.compute.module=module; pd.compute.entryPoint=view("movie");
-            pipeline=at1HalDeviceCreateComputePipeline(device,&pd);
-            at1HalShaderModuleRelease(module);
-            if (pipeline) layout=at1HalComputePipelineGetBindGroupLayout(pipeline,0);
-            if (layout) source=make_buffer((8u+at1_fmv::width*at1_fmv::height)*4u,At1HalBufferUsage_Storage|At1HalBufferUsage_CopyDst);
-        }
-        if (!source) clear();
-        return source != nullptr;
-    }
-} g_fmv_painter;
-
-bool queue_fmv_seal(const FmvPicture &picture, native_video::SceneExtent size, std::uint32_t pitch) {
-    if (!g_fmv_painter.ready()) return false;
-    auto &painter=g_fmv_painter;
-    const auto &image=picture.image;
-    FmvRaster raster{image,g_scene_pixels,size.width,size.height,pitch,picture.linear};
-    // The output is already ordered on the same queue. Another token can
-    // present it without rewriting its source or re-recording the scaling pass.
-    if (!g_fmv_seal.group && raster == g_fmv_raster) return true;
-    At1HalBindGroupEntry entries[]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
-    entries[0].buffer=painter.source;
-    entries[1].binding=1; entries[1].buffer=g_scene_pixels;
-    auto bd=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
-    bd.layout=painter.layout; bd.entryCount=std::size(entries); bd.entries=entries;
-    auto group=at1HalDeviceCreateBindGroup(g_device,&bd);
-    if (!group) return false;
-    const std::uint32_t info[8]{size.width,size.height,pitch,image->width,image->height,picture.linear};
-    post::drain(); // previous submitted source owns both buffers until queued
-    at1HalQueueWriteBuffer(g_queue,painter.source,0,info,sizeof info);
-    if (painter.uploaded != image) {
-        at1HalQueueWriteBuffer(g_queue,painter.source,sizeof info,image->blocks.data(),image->blocks.size()*4);
-        painter.uploaded=image;
-    }
-    g_fmv_seal={group,std::move(raster)};
-    return true;
-}
-
-void fmv_scene_encode(At1HalEncoder enc) {
-    auto seal=std::exchange(g_fmv_seal,{});
-    auto pass=at1HalEncoderBeginComputePass(enc,nullptr);
-    at1HalComputePassSetPipeline(pass,g_fmv_painter.pipeline);
-    at1HalComputePassSetBindGroup(pass,0,seal.group,0,nullptr);
-    at1HalComputePassDispatchWorkgroups(pass,(seal.raster.width+7)/8,(seal.raster.height+7)/8,1);
-    at1HalComputePassEnd(pass);
-    at1HalComputePassRelease(pass);
-    at1HalBindGroupRelease(seal.group);
-    g_fmv_raster = std::move(seal.raster);
-}
-}
-
-bool can_draw_fmv() {
-    return g_mode == Mode::primary && g_device &&
-        !g_title_backdrop.count && !g_title_backdrop.batch && !g_image.active;
-}
-
-void draw_fmv(const State &s, const Vertex (&v)[2], std::shared_ptr<const ::at1::hd::Image> image,
-              bool native_presentation) {
-    const auto bp=(s.ctx[0].frame&511u)*32u;
-    auto *bank=g_pc_scene ? fmv_bank(bp) : nullptr;
-    const char *stage=nullptr;
-    State draw=s;
-    if (!native_presentation && bank && certify_fmv_picture(s,v,image,stage).image) {
-        // Complete overwrite with GS alpha exactly 128. The certified
-        // source-over equation reduces to Cs on every pixel.
-        draw.prim&=~0x40u; // ABE, local to the native draw
-    }
-    emit_title(draw,v,image,hw::TitleLayer::none,hw::kOwnedFmvRgba);
-    if (bank && g_pc_scene) {
-        // Stock AVAN still uses the normal GS presentation sampling.
-        *bank=native_presentation ? certify_fmv_picture(s,v,image,stage) : FmvPicture{};
-        if(bank->image && g_raster_seal.wide)bank->after_wide_seal=g_raster_seal.frame;
-    }
-    g_fmv_native_draws.fetch_add(1,std::memory_order_relaxed);
-}
-
-bool prepare_title(const State &s, const at1_title_backdrop::Plan &plan) {
-    auto &title = g_title_backdrop;
-    if (g_mode != Mode::primary || !g_device || title.count || g_image.active ||
-        (plan.draw_only && (g_hd.enabled() || plan.direct || plan.count != 1)) ||
-        !plan.count || plan.count > 2 || plan.x > 65535u - 640u*16 || plan.y > 65535u - 448u*16 ||
-        (!plan.direct && ((s.ctx[0].clamp & 0xau) || ((s.ctx[0].tex1 >> 2) & 7u)))) return false;
-    std::array<std::shared_ptr<const at1::hd::Image>, 2> images;
-    try {
-        for (unsigned i = 0; i < plan.count; ++i) {
-            images[i] = title.image(plan.layers[i].rgb, plan.draw_only);
-            if (!images[i]) return false;
-        }
-    } catch (const std::bad_alloc &) { return false; }
-    if (plan.direct) {
-        if (plan.count != 1 || (plan.frame_page != 0 && plan.frame_page != 140)) return false;
-        State copy{};
-        copy.prmodecont = copy.colclamp = 1;
-        copy.prim = 0x116; // sprite, TME, FST, no ABE or fog
-        auto &c = copy.ctx[0];
-        c.frame = plan.frame_page | (10ull << 16) | (1ull << 24);
-        c.scissor = (639ull << 16) | (447ull << 48);
-        c.tex0 = (10ull << 14) | (1ull << 20) | (10ull << 26) | (9ull << 30) | (1ull << 35); // CT24 DECAL/RGB
-        Vertex vertices[2]{};
-        vertices[0].a = vertices[1].a = 128;
-        vertices[1].u = vertices[1].x = 640u*16;
-        vertices[1].v = vertices[1].y = 448u*16;
-        emit_title(copy, vertices, std::move(images[0]), hw::TitleLayer::whole);
-        title.direct.fetch_add(1,std::memory_order_relaxed);
-        return true;
-    }
-    title.images = std::move(images);
-    title.x = plan.x; title.y = plan.y; title.tex0 = plan.tex0;
-    for (unsigned i = 0; i < plan.count; ++i) title.rgba[i] = plan.layers[i].rgba;
-    title.cursor = 0;
-    title.count = plan.count;
-    title.title_lease = !plan.draw_only;
-    title_pending = true;
-    if (!plan.draw_only) (plan.count == 1 ? title.one : title.two).fetch_add(1,std::memory_order_relaxed);
-    return true;
-}
-
-void reset_title() {
-    auto &title = g_title_backdrop;
-    title.cursor = title.count = 0;
-    title.title_lease = false;
-    title.images = {};
-    title_pending = false;
-}
-
-void consume_title_sprite(const State &s, const Vertex *v) {
-    auto &title = g_title_backdrop;
-    // Use the actual packet state for TEST, ALPHA, TEXA, FRAME, XYOFFSET,
-    // SCISSOR and TEX1; only the image extent/UV endpoints change.
-    State whole = s;
-    whole.ctx[0].tex0 = (s.ctx[0].tex0 & ~(15ull << 30)) | (9ull << 30);
-    Vertex expanded[] = {v[0], v[1]};
-    expanded[1].y += (at1_title_backdrop::height - 32) * 16;
-    expanded[1].v += (at1_title_backdrop::height - 32) * 16;
-    const auto layer = !title.title_lease ? hw::TitleLayer::none : title.count == 1 ? hw::TitleLayer::whole :
-        title.cursor == 0 ? hw::TitleLayer::begin : hw::TitleLayer::end;
-    emit_title(whole, expanded, title.images[title.cursor++], layer);
-    if (title.cursor == title.count) reset_title();
-}
-
-bool draw_title_sprite(const State &s, const Vertex *v, int count) {
-    auto &title = g_title_backdrop;
-    if (!title.count || count != 2 || (s.prim & 0x7ffu) != 0x156u || !(s.prmodecont & 1u) || s.ctx[0].tex0 != title.tex0) return false;
-    const auto color = [](const Vertex &a) { return a.r | (std::uint32_t(a.g) << 8) | (std::uint32_t(a.b) << 16) | (std::uint32_t(a.a) << 24); };
-    if (v[0].x != title.x || v[1].x != title.x + 640u*16 || v[0].y != title.y || v[1].y != title.y + 32u*16 ||
-        v[0].u != 8 || v[1].u != 640u*16 + 8 || v[0].v != 8 || v[1].v != 32u*16 + 8 ||
-        color(v[0]) != title.rgba[title.cursor] || color(v[1]) != title.rgba[title.cursor]) return false;
-    consume_title_sprite(s, v);
-    return true;
-}
-
-void image_begin(const State &s) {
-    flush_image();
-    Image &im = g_image;
-    const std::uint64_t buf = s.bitbltbuf, pos = s.trxpos, reg = s.trxreg;
-    im = Image{};
-    im.dbp = static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu;
-    im.dbw = static_cast<std::uint32_t>(buf >> 48) & 0x3Fu;
-    im.dpsm = static_cast<std::uint32_t>(buf >> 56) & 0x3Fu;
-    im.dsax = static_cast<std::uint32_t>(pos >> 32) & 0x7FFu;
-    im.dsay = static_cast<std::uint32_t>(pos >> 48) & 0x7FFu;
-    im.rrw = static_cast<std::uint32_t>(reg) & 0xFFFu;
-    im.total = im.rrw * (static_cast<std::uint32_t>(reg >> 32) & 0xFFFu);
-    im.bpp = bits_per_pixel(im.dpsm);
-    im.id = ++g_image_ids ? g_image_ids : ++g_image_ids;
-    im.active = im.total != 0;
-    if (stat::g_on && im.active) stat::upload(im.dbp, im.dbw, im.dpsm, static_cast<int>(im.dsax), static_cast<int>(im.dsay), im.rrw, im.total / im.rrw, static_cast<std::uint64_t>(im.total) * im.bpp / 8);
-}
-
-void image_data(const std::uint8_t *data, std::size_t bytes) {
-    Image &im = g_image;
-    if (!im.active) return;
-    if (im.pending.empty() && !im.lead_bits) {
-        const std::uint64_t used = queue_upload(data, bytes, 0);
-        const std::size_t whole = static_cast<std::size_t>(used / 8);
-        if (im.done < im.total && whole < bytes) im.pending.assign(data + whole, data + bytes);
-        im.lead_bits = static_cast<std::uint32_t>(used % 8);
-        finish_image_if_done();
-        return;
-    }
-    im.pending.insert(im.pending.end(), data, data + bytes);
-}
-
-void image_data_resident(const std::uint8_t *data, std::size_t bytes) {
-    const Image &im = g_image;
-    if (!im.active || im.dpsm != PSMCT24 || im.done || im.lead_bits || !im.pending.empty() ||
-        bytes != std::uint64_t(im.total) * 3) {
-        image_data(data, bytes);
-        return;
-    }
-    // Reuse source bytes across destination banks/fades; the GPU still writes
-    // RGB to the current bank and preserves its alpha. A pinned/full cache
-    // falls back to the ordinary arena instead of forcing another submit.
-    queue_upload(data, bytes, 0, true);
-    finish_image_if_done();
-}
-
-void local_copy(const State &s) {
-    g_why = kWhyCopy;
-    flush_all();
-    g_why = kWhyFlush;
-    const std::uint64_t buf = s.bitbltbuf, pos = s.trxpos, reg = s.trxreg;
-    const std::uint32_t w = static_cast<std::uint32_t>(reg) & 0xFFFu, h = static_cast<std::uint32_t>(reg >> 32) & 0xFFFu;
-    if (!w || !h) return;
-    materialize_images();
-    const auto dbp = std::uint32_t(buf >> 32) & 0x3FFFu, dbw = std::uint32_t(buf >> 48) & 0x3Fu,
-               dpsm = std::uint32_t(buf >> 56) & 0x3Fu;
-    const auto dx = std::uint32_t(pos >> 32) & 0x7FFu, dy = std::uint32_t(pos >> 48) & 0x7FFu;
-    if (stat::g_on) stat::local_copy(dbp, dbw, dpsm, dx, dy, w, h);
-    const auto destination = [&](auto visit) { for_each_copy_write_range(dbp, dbw, dpsm, dx, dy, w, h, visit); };
-    destination([&](const Range &to){materialize_images(to,true);});
-    destination([&](const Range &to) {
-        mark_rendered(to);
-    });
-    if (hd_tracking()) {
-        const std::uint32_t from[7] = {std::uint32_t(buf)&16383u,std::uint32_t(buf>>16)&63u,std::uint32_t(buf>>24)&63u,
-                                      std::uint32_t(pos)&2047u,std::uint32_t(pos>>16)&2047u,w,h};
-        const std::uint32_t to[8] = {std::uint32_t(buf>>32)&16383u,std::uint32_t(buf>>48)&63u,std::uint32_t(buf>>56)&63u,
-                                    std::uint32_t(pos>>32)&2047u,std::uint32_t(pos>>48)&2047u,w,h,std::uint32_t(pos>>59)&3u};
-        std::uint32_t pw, ph;
-        page_size(dpsm,pw,ph);
-        const auto pitch = std::max(1u,dbw*64/pw)*pw;
-        const auto bytes = pages(dbp,dbw,dpsm,dx,dy,dx+w-1,dy+h-1);
-        // Copy dispatches are ordered, but duplicate destinations are not,
-        // and a copy clipped by scratch has no full CPU witness. Both shadow
-        // owners must refuse it independently of the chosen scene route.
-        const auto pixels = std::uint64_t(w)*h;
-        if (dx+w > std::min(2048u,pitch) || dy+h > 2048u || bytes.hi > kMemorySize ||
-            pixels > (2u<<20) || pixels*g_scale*g_scale > std::uint64_t(g_copy_words)+2ull*g_field_words) {
-            destination([&](const Range &r) {
-                const auto mask=fringe_transfer_mask(dpsm);
-                g_hd.invalidate(r.lo,r.hi,mask);
-                g_battle_probe.invalidate(r.lo,r.hi,mask);
-            });
-        } else {
-            g_hd.local_copy(from,to);
-            g_battle_probe.local_copy(from,to);
-        }
-    }
-    destination([](const Range &to) { stamp_pages(to); });
-    const std::uint32_t read = push_params({static_cast<std::uint32_t>(buf) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 16) & 0x3Fu, static_cast<std::uint32_t>(buf >> 24) & 0x3Fu,
-                                            static_cast<std::uint32_t>(pos) & 0x7FFu, static_cast<std::uint32_t>(pos >> 16) & 0x7FFu, w, h});
-    const std::uint32_t write = push_params({static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu,
-                                             static_cast<std::uint32_t>(pos >> 32) & 0x7FFu, static_cast<std::uint32_t>(pos >> 48) & 0x7FFu, w, h,
-                                             static_cast<std::uint32_t>(pos >> 59) & 3u});
-    dispatch_linear(kCopyRead, w * h * g_scale * g_scale, read);
-    dispatch_linear(kCopyWrite, w * h * g_scale * g_scale, write);
-    if (g_pc_scene) {
-        // Native imports observe the completed copy, including exact wrapped
-        // destination cells, before the next native draw at this frontier.
-        const std::uint32_t upload[11]{dbp,dbw,dpsm,dx,dy,w,0,w*h,0,0,0};
-        hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-        hw::scene_begin_uploads();
-        hw::scene_writer(0,kMemorySize,dpsm,upload);
-        hw::scene_end_uploads();
-    }
-}
-
-static void fringe_before_neighbour_clut(const q38_source::Receipt &source, std::uint64_t upper) {
-    g_fringe_at_tag.reset();
-    const auto tex0 = source.tex0;
-    if (!g_pc_scene || g_mode != Mode::primary ||
-        !q38_source::current(source) || upper != q38_source::word<std::uint64_t>(source.packet.data()+32) ||
-        (upper >> 61) != 1 || (tex0 >> 51) != (1u << 10)) return;
-    const auto tw = unsigned(tex0 >> 26)&15u, th = unsigned(tex0 >> 30)&15u;
-    if (tw > 10 || th > 10) return;
-    const auto taps = [](unsigned a, unsigned b, unsigned size) {
-        // Convex interpolation of FST endpoints. Include both bilinear
-        // taps plus rounding at integer endpoints, then ordinary CLAMP.
-        const auto lo = std::clamp(int(std::min(a,b)/16)-1,0,int(size)-1);
-        const auto hi = std::clamp(int(std::max(a,b)/16)+1,0,int(size)-1);
-        return std::pair{unsigned(lo),unsigned(hi)};
-    };
-    const auto &a = source.lower[0], &b = source.lower[1];
-    if (a.x >= b.x || a.y >= b.y || b.x > 65535 || b.y > 65535 || a.z > 0xffffff || b.z > 0xffffff ||
-        std::max({a.u,a.v,b.u,b.v}) > 0x3fff ||
-        std::ranges::any_of(source.pack_rgba,[](unsigned c) { return c>255; })) return;
-    const auto [x0,x1] = taps(a.u,b.u,1u<<tw);
-    const auto [y0,y1] = taps(a.v,b.v,1u<<th);
-    const at1::hd::TextureRect rect{x0,y0,x1-x0+1,y1-y0+1};
-    const auto indices = pages(unsigned(tex0)&0x3fff, unsigned(tex0>>14)&63u, PSMT4HL, x0,y0,x1,y1);
-    const auto palette = pages(unsigned(tex0>>37)&0x3fff, 1, PSMCT32, 0,0,7,1);
-    if (indices.hi > kMemorySize || palette.hi > kMemorySize) return; // no source wrap/alias
-    auto shadow = g_hd.observe_fringe_shadow(tex0,rect);
-    if (!shadow || shadow->alpha_max() > 128) return;
-    const auto position = hw::scene_fringe_position({source.epoch,shadow->stamp(),tex0,0,shadow->alpha_max(),true},
-                                                   fringe_prefix_setup(g_batch));
-    const auto prefix = g_batch.prims.size()/kPrimWords;
-    FringeProof proof{source.epoch,source.invocation,g_serial,g_commands.size(),prefix,rect,indices,palette,*shadow,position};
-    if (position.lifetime && fringe_pending_clear(proof) && fringe_prefix_clear(proof,g_batch,prefix))
-        g_fringe_at_tag = std::move(proof);
-}
-
-void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
-    // Exact scope: PRE only sets PRIM/Q, then PACKED RGBAQ, TEX0_1,
-    // UV/XYZF2, UV/XYZF2 (one kick). This is the first GPU side effect,
-    // before the original CLD can flush pending IMAGE or cut the batch.
-    if (const auto *source = q38_source::next_kick) fringe_before_neighbour_clut(*source,tex0);
-    const GifWork::Scope sample(GifWork::clut);
-    const bool observe = observe_locale_clut();
-    const bool locale_reuse = !observe && !clut_batch_reference() && g_hd.locale_only_palette_tracking();
-    const bool pending_image = observe && g_image.active;
-    flush_image();
-    if(load_native_palette(tex0,texclut))return;
-    if(g_image_palette_dirty || !g_image_placements.empty()) {
-        emit_all();
-        materialize_palette();
-        const auto bp=unsigned(tex0>>37)&16383u,format=unsigned(tex0>>51)&15u;
-        const bool csm=(tex0>>55)&1u;
-        const auto x=csm ? unsigned(texclut>>6&63u)*16 : 0u,y=csm ? unsigned(texclut>>12)&1023u : 0u;
-        materialize_images(pages(bp,csm ? unsigned(texclut)&63u : 1u,format,int(x),int(y),
-            int(x+(csm?255u:15u)),int(y+(csm?0u:15u))));
-    }
-    const std::uint32_t psm = static_cast<std::uint32_t>(tex0 >> 20) & 0x3Fu;
-    const std::uint32_t cpsm = (static_cast<std::uint32_t>(tex0 >> 51) & 0xFu) == 0 ? PSMCT32 : static_cast<std::uint32_t>(tex0 >> 51) & 0xFu;
-    const std::uint32_t next = (g_clut_cursor + 1) % kClutSlots;
-    const std::uint32_t tc = static_cast<std::uint32_t>(texclut);
-    const std::uint32_t cbp = static_cast<std::uint32_t>(tex0 >> 37) & 0x3FFFu, csm = static_cast<std::uint32_t>(tex0 >> 55) & 1u;
-    const std::uint32_t cbw = tc & 0x3Fu, cou = (tc >> 6) & 0x3Fu, cov = (tc >> 12) & 0x3FFu;
-    if (stat::g_on) stat::clut_load();
-    PreOp op;
-    op.clut = true;
-    const std::uint32_t rec[10] = {g_clut_slot, next, cbp, cpsm, csm, static_cast<std::uint32_t>(tex0 >> 56) & 0x1Fu, (psm == PSMT8 || psm == PSMT8H) ? 1u : 0u, cbw, cou, cov};
-    ++g_clut_requests;
-    const auto reuse_current = [] {
-        if (!clut_batch_reference() && !g_batch.prims.empty()) g_batch.across_clut = true;
-        ++g_clut_reused;
-    };
-    if (current_clut_reusable(rec)) { reuse_current(); return; }
-    // Unlike legacy slot reuse, both mirror-aware paths can publish a new
-    // catalogue. At the cap, hand off the old epoch before binding it; a
-    // native latch certified for that epoch cannot cross this boundary.
-    const bool full_budget = g_clut_loads >= clut_submit_load_limit();
-    const auto mirrors_unchanged = [] {
-        return g_current_clut.hd == g_hd.palette_observation() &&
-               g_current_clut.battle == g_battle_probe.palette_observation();
-    };
-    if (!full_budget && locale_reuse && !g_current_clut.legacy && current_clut_source_unchanged(rec) && mirrors_unchanged()) {
-        // The catalog can be published between palette requests. Bind it just
-        // as on the physical load path, then recheck both CPU shadow owners.
-        hd_bind_sources();
-        if (mirrors_unchanged()) { reuse_current(); return; }
-    }
-    const bool native_latch = cpsm == PSMCT32 && !csm && rec[6] && !observe &&
-                              !clut_batch_reference() && clut_source_trackable(rec);
-    if (native_latch && !full_budget) {
-        const auto &l = native_clut_latch(cbp);
-        // Pending palette records are encoded by one parallel dispatch. A
-        // historical parent in its middle would split the chain at the next
-        // physical load (including a partial load inheriting either half).
-        // Prefer the batched write here; reuse freely across real boundaries.
-        if ((g_pre.empty() || !g_pre.back().clut || l.slot == g_clut_slot) &&
-            l.cbp == cbp && l.serial == g_serial && l.inheritance == g_clut_inheritance &&
-            clut_pages_unchanged(l.source_pages(), l.seq)) {
-            hd_bind_sources(); // keep publication/lazy tracking at the original request
-            if (l.hd == l.shadow(g_hd) && l.battle == l.shadow(g_battle_probe)) {
-                g_clut_slot = l.slot;
-                // This slot is now live even if all earlier draws used direct
-                // color. Don't let the end-of-submit cover pass remove it.
-                g_clut_use[l.slot] = clut_keep;
-                g_current_clut.valid = false;
-                reuse_current();
-                ++g_clut_native_rebound;
-                return;
-            }
-        }
-    }
-    if (observe && g_clut_observation.serial != g_serial) g_clut_observation = {g_serial, 0};
-    op.range = csm ? region(cbp, cbw, cpsm, static_cast<int>(cou * 16), static_cast<int>(cov), static_cast<int>(cou * 16 + 255), static_cast<int>(cov))
-                   : region(cbp, 1, cpsm, 0, 0, 15, 15);
-    bool candidate = observe && !pending_image && !g_image.active && !g_current_clut.legacy &&
-                     current_clut_source_unchanged(rec) && op.range.hi <= kMemorySize;
-    // Even a broader queue_pre range must not require a pending draw to flush.
-    // Do not use the mutating batch_conflict() for this diagnostic check.
-    if (candidate && !g_batch.prims.empty()) {
-        const auto &b = g_batch;
-        const auto overlaps = [&](auto bp, auto psm) {
-            return region(bp, b.fbw, psm, b.minx, b.miny, b.maxx, b.maxy).overlaps(op.range.lo, op.range.hi);
-        };
-        candidate = !overlaps(b.fbp, b.fpsm) && !(b.zte && overlaps(b.zbp, b.zpsm));
-    }
-    bool full = false;
-    std::uint32_t full_loads = 0;
-    double full_ms = 0;
-    // Reused requests returned above. Before the next real load, submit the
-    // older slot's dependent draws and any staged native scene work in order.
-    // The slot itself survives; the triggering load inherits it on the queue.
-    if (full_budget) {
-        full = true;
-        if (auto *work=GifWork::active) ++work->clut_full;
-        const bool time_full = observe && GifWork::active;
-        full_loads = g_clut_loads;
-        const auto start = time_full ? ps2::hitch::Clock::now() : ps2::hitch::Clock::time_point{};
-        emit_all();
-        submit();
-        if (time_full) full_ms = ps2::hitch::ms_since(start);
-    }
-    std::memcpy(op.rec, rec, sizeof rec);
-    {  // word 10: the slot entries the load writes, for load_clut in source_memory.wgsl (clut_entry): the first, and how many from there (wrapping at 512)
-        const bool eight = rec[6] != 0;
-        const std::uint32_t csa = rec[5], start = csm ? (csa * 16u) & 511u : eight ? 0u : (csa & 15u) * 16u;
-        op.rec[10] = start | (eight ? 256u : 16u) << 16;
-    }
-    queue_pre(op);
-    hd_bind_sources();
-    // Check after the real bind to catch a newly published source catalog or
-    // tracking allocation. A partial load inherits every non-written entry;
-    // the two unchanged stamps prove the written values and validity as well.
-    const bool would_reuse = candidate && g_current_clut.hd == g_hd.palette_observation() &&
-                            g_current_clut.battle == g_battle_probe.palette_observation();
-    if (observe) {
-        if (!full) g_clut_observation.would_reuse += would_reuse;
-        else if (full_ms > ps2::hitch::threshold_ms()) {
-            // This request actually allocates in the next epoch. Report its
-            // counterfactual separately from the loads that filled this one.
-            std::fprintf(stderr, "[hitch-clut] frame=%llu submit_epoch=%llu clut_loads=%u would_reuse=%u trigger_would_reuse=%u full_ms=%.2f\n",
-                static_cast<unsigned long long>(frame_count()), static_cast<unsigned long long>(g_clut_observation.serial),
-                full_loads, g_clut_observation.would_reuse, unsigned(would_reuse), full_ms);
-        }
-    }
-    g_hd.palette_load(op.rec);
-    if (g_battle_probe.tracking()) g_battle_probe.palette_load(op.rec);
-    invalidate_native_palette(op.rec);
-    remember_current_clut(op.rec, observe || locale_reuse);  // after queue_pre flushed any pending source writer
-    // Even a wrapping write must cross 256 before wrapping at 512. Unknown
-    // CPSM can reset a CPU shadow even when the GPU preserves the upper half.
-    if ((op.rec[10] & 0xffffu) + (op.rec[10] >> 16) > 256 ||
-        (cpsm != PSMCT32 && cpsm != PSMCT24 && cpsm != PSMCT16 && cpsm != PSMCT16S))
-        ++g_clut_inheritance;
-    if (native_latch) remember_native_clut(cbp, next);
-    g_clut_use[next] = clut_unseen;
-    g_clut_slot = g_clut_cursor = next;
-    ++g_clut_loads;
-}
-
-namespace {
 #include "native_image_ingress.inc"
+}
+
+void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,std::span<const std::uint8_t> rgb) {
+    if (!resource || !width || !height || width>2048 || height>2048 || rgb.size()!=std::size_t(width)*height*3)
+        throw std::invalid_argument("invalid native surface RGB image");
+    auto image=std::make_shared<at1::hd::Image>();
+    image->width=width;image->height=height;image->format=4;
+    std::vector<std::uint32_t> pixels(std::size_t(width)*height);
+    for (std::size_t i=0;i<pixels.size();++i)
+        pixels[i]=std::uint32_t(rgb[3*i])|(std::uint32_t(rgb[3*i+1])<<8)|(std::uint32_t(rgb[3*i+2])<<16);
+    image->blocks=std::move(pixels);
+    flush_all();
+    hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
+    hw::scene_surface_rgb24(resource,width,height,std::move(image));
 }
 
 void publish_image(const at1_tim2_transfer::Upload &source) {
     if(!source.valid())throw std::logic_error("invalid authored image resource");
     flush_all();
-    if(!source.placement) {
-        // This author supplies resource identity and complete linear samples.
-        // It has no packed-memory shadow, page revisions or address alias.
-        if(!g_pc_scene || source.width>2048 || source.height>2048 ||
-           !g_native_images.upload({source.source.object,source.source.part,source.source.bank},
-                                   {source.width,source.height,source.format},source.pixels))
-            throw std::runtime_error("Cannot publish native image resource");
-        if(++g_image_publications==64) {
-            std::erase_if(g_image_bindings,[](const auto &entry){return entry.second.expired();});
-            std::erase_if(g_palette_views,[](const auto &entry){return entry.second.expired();});
-            g_image_publications=0;
-        }
-        return;
+    if(!g_pc_scene || source.width>2048 || source.height>2048 ||
+       !g_native_images.upload({source.source.object,source.source.part,source.source.bank},
+                              {source.width,source.height,source.format},source.pixels))
+        throw std::runtime_error("Cannot publish native image resource");
+    if(++g_image_publications==64) {
+        std::erase_if(g_image_bindings,[](const auto &entry){return entry.second.expired();});
+        std::erase_if(g_palette_views,[](const auto &entry){return entry.second.expired();});
+        g_image_publications=0;
     }
-    if(!record_native_image(source.source,source.width,source.height,source.format,
-                            source.block,source.pitch/64,source.pixels))
-        throw std::runtime_error("Cannot publish authored image resource");
 }
 
 void retire_images(std::uint64_t object) {
-    // Queued draws capture their immutable leases before the source slot can
-    // be reused. Address consumers retain their old placement until a write.
+    // Queued draws capture their immutable leases before the source object
+    // can be retired or published again with a new revision.
     flush_all();
     if(object)g_native_images.release_object(object);
     else g_native_images.release_if([](const auto &key){return !(key.object&at1_tim2_transfer::kNativeSourceBit);});
@@ -8008,21 +4663,9 @@ bool select_palette(const scene_source::PaletteSource &source) {
     auto palette=g_native_images.load_palette(g_image_palette,*image,palette_patch(source));
     if(!palette)return false;
     if(palette!=g_image_palette) {
-        emit_all();g_image_palette=std::move(palette);g_image_palette_dirty=true;
+        emit_all();g_image_palette=std::move(palette);
     }
     g_palette_selection=identity;
-    const auto placement=std::find_if(g_image_placements.begin(),g_image_placements.end(),[&](const auto &entry) {
-        return entry.key==owned_image::SourceKey{key.object,key.part,key.bank} && entry.image==image;
-    });
-    if(placement!=g_image_placements.end()) {
-        const bool linear=source.order==scene_source::PaletteSource::Order::linear;
-        const std::uint32_t record[]{g_clut_slot,g_clut_slot,placement->bp,image->format,unsigned(linear),
-            source.first/16,unsigned(source.count==256),placement->bw,source.column/16,source.row,
-            source.first|(source.count<<16)};
-        hd_bind_sources();g_hd.palette_load(record);
-        if(g_battle_probe.tracking())g_battle_probe.palette_load(record);
-    }
-    g_current_clut.valid=false;g_native_clut_latches={};
     return true;
 }
 
@@ -8053,14 +4696,11 @@ void image_state(ps2::state::Stream &state) {
     if(has_palette) {state.pod(palette);state.pod(valid);}
     if(state.loading()) {
         g_native_images.restore(images);g_image_bindings.clear();g_palette_views.clear();g_palette_selection.reset();
-        g_image_palette.reset();g_image_palette_dirty=false;
+        g_image_palette.reset();
         if(has_palette) {
             std::bitset<512> mask;
             for(unsigned i=0;i<512;++i)mask[i]=bool(valid[i/32]&(1u<<(i%32)));
             g_image_palette=g_native_images.intern_palette(palette,mask);
-            // Only a subsequent unmigrated address consumer needs to copy
-            // these entries into the physical CLUT. Native views use the lease.
-            g_image_palette_dirty=true;
         }
     }
 }
@@ -8070,7 +4710,7 @@ void restore_display(const ::at1::display_resources::Turn *turn) {
     std::array<hw::SceneSurfaceBinding,2> bindings{};
     if(turn)for(unsigned bank=0;bank<2;++bank)
         bindings[bank]={turn->resources->colors[bank].value,turn->resources->depth.value,
-            bank ? 0u : 140u*32u,10,PSMCT24,280*32,PSMZ16S,
+            PSMCT24,PSMZ16S,
             turn->resources->spec.width,turn->resources->spec.height};
     hw::scene_surface_bindings(bindings);
 }
@@ -8089,47 +4729,32 @@ void publish_display(const ::at1::display_resources::Turn &turn) {
     std::array<std::uint32_t,kSetupWords> setup{};
     std::array<std::uint32_t,kPrimWords> rectangle{};
     setup[0]=512u|2048u; // depth write, clamped unblended color
-    setup[1]=target.bp;setup[2]=target.bw;setup[3]=target.psm;
-    setup[5]=target.zbp;setup[6]=target.zpsm;setup[7]=1u<<8; // always pass depth
+    setup[2]=(target.width+63)/64;setup[3]=target.psm;
+    setup[6]=target.zpsm;setup[7]=1u<<8; // always pass depth
     setup[10]=639u<<16;setup[11]=447u<<16;setup[23]=65535u;setup[24]=~0u;
-    fmt_words(setup[3],setup[1],setup[2],setup.data()+30);
-    fmt_words(setup[6],setup[5],setup[2],setup.data()+35);
     rectangle[1]=1;rectangle[3]=639u|(447u<<16);
     rectangle[6]=f2u(640.0f);rectangle[7]=f2u(448.0f);
     rectangle[11]=255u<<8;rectangle[13]=turn.clear.rgba;
     rectangle[20]=f2u(1.0f);rectangle[24]=turn.clear.depth;
     clear.prims=rectangle.data();clear.prim_count=turn.clear.enabled ? 1 : 0;
     clear.setups=setup.data();clear.setup_count=1;
-    clear.fbp=target.bp;clear.fbw=10;clear.fpsm=PSMCT24;clear.zbp=target.zbp;clear.zpsm=PSMZ16S;
+    clear.fbw=setup[2];clear.fpsm=target.psm;clear.zpsm=target.zpsm;
     clear.zte=clear.zwrite=true;clear.maxx=639;clear.maxy=447;
     clear.frame=frame_count();clear.input_source=ps2::gs::input_source_frame();
     clear.color_resource=target.color;clear.depth_resource=target.depth;
     clear.initialize_surfaces=turn.initializing;
-    for(const auto &[bp,format]:{std::pair{target.bp,target.psm},std::pair{target.zbp,target.zpsm}})
-        materialize_images(pages(bp,10,format,0,0,639,447),true);
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
     hw::scene_display_target(clear);
     if(!turn.clear.enabled)return;
     hw::scene_batch(clear,false);
-    for(const auto &[bp,format]:{std::pair{target.bp,target.psm},std::pair{target.zbp,target.zpsm}}) {
-        const auto written=pages(bp,10,format,0,0,639,447);
-        hd_written(written,format);mark_rendered(written);stamp_pages(written);
-    }
-}
 
-void texflush() { ++g_texflushes; }
+}
 
 static bool authored_scene_frontier() {
     if (!g_pc_scene || g_mode==Mode::off || !hw::scene_authored_room()) return false;
-    // The authored painter uses its own immutable images and only the PC
-    // target. Pending palette-only work neither reads nor writes that target.
-    // Leave it available for the next physical CLUT dispatch, with the same
-    // slot order. Packed draws and uploads can feed the PC target (or its
-    // admission), so they still have to be materialized before appending.
-    if (g_image.active || !g_batch.prims.empty() || !g_batch.scene_only.empty() ||
-        g_pre_has_upload)
+    // Complete preceding native batches before appending the authored group.
+    if (!g_batch.prims.empty() || !g_batch.scene_only.empty())
         flush_all();
-    if (g_image.active) return false;
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
     return true;
 }
@@ -8139,28 +4764,13 @@ bool draw_authored_scene(const ::at1::effect_author::Group &group) {
     return hw::append_authored_scene(hw::scene_attachment(),group);
 }
 
-bool draw_authored_scene_for_target(const ::at1::effect_author::Group &group,std::uint64_t frame,std::uint64_t zbuf) {
-    // Same address and format units as make_setup, including PSMZ's high bits.
-    const hw::SceneColorTarget color{std::uint32_t(frame&0x1ffu)*32u,std::uint32_t(frame>>16&63u),std::uint32_t(frame>>24&63u)};
-    const auto zbp=std::uint32_t(zbuf&0x1ffu)*32u, zpsm=0x30u|std::uint32_t(zbuf>>24&15u);
-    // Only a pending draw to this color bank can establish a missing
-    // attachment. An IMAGE can update or invalidate one, but cannot open
-    // it. Refuse an impossible target before splitting unrelated GS work.
-    const auto &b=g_batch;
-    const bool may_open=!b.prims.empty() && color==hw::SceneColorTarget{b.fbp,b.fbw,b.fpsm};
-    if (!may_open && !hw::scene_has_attachment_for_buffers(color,zbp,zpsm)) return false;
-    if (!authored_scene_frontier()) return false;
-    const auto target=hw::scene_resume_attachment_for_buffers(color,zbp,zpsm);
-    return target.generation && hw::append_authored_scene(target,group);
-}
-
 void flush() {
     if (g_mode == Mode::off) return;
     flush_all();
     submit();
     g_hd.publish_ready();
     wt::frame();
-    if (stat::g_on) stat::frame_end();
+
     if (g_hd.enabled() && frame_count() % 300 == 0) g_hd.report();
 
     if (g_batch_log) {
@@ -8170,12 +4780,9 @@ void flush() {
             std::fprintf(stderr, "[batch] frame %llu: %u runs, %u shapes, ended by:", static_cast<unsigned long long>(frame_count()), runs, prims);
             for (int w = 0; w < kWhys; ++w)
                 if (g_why_runs[w]) std::fprintf(stderr, " %s %u (%u shapes)", kWhyName[w], g_why_runs[w], g_why_prims[w]);
-            std::fprintf(stderr, "; word test: %u asked, %u joined, %u real overlaps, %u not possible, processor time %.3f ms (asking %.3f, following %.3f)", g_exact.tests, g_exact.merged, g_exact.hazards, g_exact.refused, static_cast<double>(g_exact.ns[0] + g_exact.ns[1]) / 1e6, static_cast<double>(g_exact.ns[0]) / 1e6, static_cast<double>(g_exact.ns[1]) / 1e6);
             std::fprintf(stderr, "\n");
         }
         for (int w = 0; w < kWhys; ++w) g_why_runs[w] = g_why_prims[w] = 0;
-        g_exact.tests = g_exact.merged = g_exact.hazards = g_exact.refused = 0;
-        g_exact.ns[0] = g_exact.ns[1] = 0;
     }
 
 }
@@ -8192,265 +4799,19 @@ void wait_idle() {
     wait_until(done);
 }
 
-namespace {
-struct PendingDownload {
-    At1HalBuffer buffer = nullptr;
-    std::uint64_t capacity = 0;
-    std::uint8_t *memory = nullptr;
-    std::uint32_t offset = 0, bytes = 0, serial = 0;
-    bool busy = false, ready = false;
-    bool cpu_snapshot = false, candidate = false;
-    PageKey copy_key;
-    std::array<std::uint8_t, kDownloadPageBytes> snapshot{};
-    rb::Token profile;
-    std::uint64_t map_from = 0;
-    bool profile_map_open = false;
-} g_pending;
-} // namespace
-
-void observe_download_profile() {
-    if (!g_pending.profile_map_open || (g_pending.busy && !g_pending.ready)) return;
-    rb::elapsed(g_pending.profile, rb::map_observed_ns, g_pending.map_from);
-    if (!g_pending.ready) rb::add(g_pending.profile, rb::async_map_failure);
-    g_pending.profile_map_open = false;
-}
-
-bool collect_download() {
-    observe_download_profile();
-    if (!g_pending.busy || !g_pending.ready) return false;
-    rb::Scope copying(g_pending.profile, rb::copy_unmap_ns);
-    const void *mapped = g_pending.cpu_snapshot ? g_pending.snapshot.data() :
-        at1HalBufferGetConstMappedRange(g_pending.buffer, 0, g_pending.bytes);
-    const bool copied = mapped && g_pending.memory;
-    if (copied) {
-        std::memcpy(g_pending.memory + g_pending.offset, mapped, g_pending.bytes);
-        if (g_pending.candidate) page_cache_promote(g_pending.copy_key, mapped, g_pending.profile);
-    } else if (!mapped) rb::add(g_pending.profile, rb::async_null_map);
-    if (!g_pending.cpu_snapshot) at1HalBufferUnmap(g_pending.buffer);
-    g_pending.busy = g_pending.ready = g_pending.cpu_snapshot = g_pending.candidate = false;
-    g_pending.memory = nullptr;
-    return copied;
-}
-
-void reset_downloads(bool cancel_pending) {
-    g_surface_readbacks={};
-    g_current_clut.valid = false;
-    g_native_clut_latches = {};
-    reset_presentation(); // hard/soft GS reset and load invalidate fields as well as the source token
-    page_cache_advance(g_download_page.lifecycle);
-    if (!cancel_pending) return;
-    // Retire the existing slot before its buffer/callback can be reused. Do not
-    // deliver it into a reset/loaded mirror, even if MapAsync was already ready.
-    g_pending.memory = nullptr;
-    g_pending.candidate = false;
-    while (g_pending.busy && !g_pending.ready) pump();
-    collect_download();
-}
-
-bool download_async(std::uint8_t *memory, std::uint32_t offset, std::uint32_t bytes, std::uint32_t serial) {
-    const auto profile = rb::render_token();
-    rb::add(profile, rb::gpu_async_attempt);
-    rb::add(profile, rb::serial, serial);
-    collect_download();
-    if (g_pending.busy) { rb::add(profile, rb::gpu_async_busy); return false; }
-    rb::add(profile, rb::gpu_async_accept);
-    rb::add(profile, rb::gpu_bytes, bytes);
-    rb::add(profile, rb::gpu_offset, offset);
-    rb::add(profile, rb::gpu_scale, g_scale);
-    if (profile) rb::add(profile, rb::submit_mode, post::mode());
-    const auto prepare_from = rb::clock_ns(profile);
-    flush_all();
-    materialize_images({offset,std::uint64_t(offset)+bytes});
-    if (page_cache_lookup(offset, bytes, profile)) {
-        g_pending.memory = memory;
-        g_pending.offset = offset;
-        g_pending.bytes = bytes;
-        g_pending.serial = serial;
-        g_pending.profile = profile;
-        g_pending.busy = g_pending.ready = g_pending.cpu_snapshot = true;
-        g_pending.candidate = false;
-        g_pending.snapshot = g_download_page.bytes; // independent until matching finish/collect
-        rb::add(profile, rb::page_cache_hit_async);
-        rb::elapsed(profile, rb::gpu_prepare_ns, prepare_from);
-        return true;
-    }
-    // The cached page is an immutable completed copy. A presentation-only
-    // worker cannot change its source version and need not finish first.
-    { rb::Scope draining(profile, rb::gpu_drain_before_ns); post::drain(); }
-    const bool candidate = page_cache_scope(offset, bytes);
-    if (g_pending.capacity < bytes) {
-        if (g_pending.buffer) at1HalBufferRelease(g_pending.buffer);
-        g_pending.capacity = bytes;
-        g_pending.buffer = make_buffer(bytes, At1HalBufferUsage_MapRead | At1HalBufferUsage_CopyDst);
-    }
-    if (g_scale != 1) dispatch_linear(kResolve, bytes / 4, push_params({offset / 4}));
-    if (g_scale != 1) rb::add(profile, rb::resolve_words, bytes / 4);
-    rb::elapsed(profile, rb::gpu_prepare_ns, prepare_from);
-    { rb::Scope submitting(profile, rb::gpu_submit_ns); submit(nullptr, 0, {g_scale == 1 ? g_vram : g_scratch, g_pending.buffer, offset, bytes}); }
-    g_pending.copy_key = page_key(offset); // copy admission, never completion-time revision
-    g_pending.candidate = candidate;
-    g_pending.cpu_snapshot = false;
-    { rb::Scope draining(profile, rb::gpu_drain_after_ns); post::drain(); } // same fused encoder
-    wt::Scope s(wt::kCopy);
-    g_pending.memory = memory;
-    g_pending.offset = offset;
-    g_pending.bytes = bytes;
-    g_pending.serial = serial;
-    g_pending.busy = true;
-    g_pending.ready = false;
-    g_pending.profile = profile;
-    g_pending.map_from = rb::clock_ns(profile);
-    g_pending.profile_map_open = bool(profile);
-    At1HalBufferMapCallbackInfo cb = AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
-    cb.callback = [](At1HalMapAsyncStatus status, At1HalStringView, void *) {
-        if (status == At1HalMapAsyncStatus_Success) g_pending.ready = true;
-        else g_pending.busy = false;
-    };
-    rb::add(profile, rb::physical_maps);
-    rb::add(profile, rb::physical_map_bytes, bytes);
-    at1HalBufferMapAsync(g_pending.buffer, At1HalMapMode_Read, 0, bytes, cb);
-    return true;
-}
-
-bool finish_download(std::uint32_t serial) {
-    observe_download_profile();
-    if (!g_pending.busy) { rb::add(rb::render_token(), rb::finish_missing); return false; }
-    if (g_pending.serial != serial) { rb::add(rb::render_token(), rb::finish_serial_mismatch); return false; }
-    const auto profile = g_pending.profile;
-    const auto wait_from = rb::clock_ns(profile);
-    const bool diagnose = readback_log_enabled();
-    const auto started = diagnose ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    wt::Scope s(wt::kWait);
-    while (g_pending.busy && !g_pending.ready) { rb::Scope polling(profile, rb::pump_ns); pump(); }
-    rb::elapsed(profile, rb::async_wait_ns, wait_from);
-    observe_download_profile();
-    if (diagnose && log_slow_readback(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count())) std::fprintf(stderr, "[readback] async frame %llu serial %u bytes %u: wait %.3f ms\n",
-        static_cast<unsigned long long>(frame_count()), serial, g_pending.bytes,
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
-    const bool copied = collect_download();
-    if (copied) rb::add(profile, rb::async_finish_success);
-    return copied;
-}
-
-void download(std::uint8_t *memory, std::uint32_t offset, std::uint32_t bytes) {
-    const auto profile = rb::render_token();
-    rb::add(profile, rb::gpu_sync);
-    rb::add(profile, rb::gpu_bytes, bytes);
-    rb::add(profile, rb::gpu_offset, offset);
-    rb::add(profile, rb::gpu_scale, g_scale);
-    if (profile) rb::add(profile, rb::submit_mode, post::mode());
-    const auto prepare_from = rb::clock_ns(profile);
-    flush_all();
-    materialize_images({offset,std::uint64_t(offset)+bytes});
-    if (!g_pending.busy && page_cache_lookup(offset, bytes, profile)) {
-        std::memcpy(memory + offset, g_download_page.bytes.data(), kDownloadPageBytes);
-        rb::add(profile, rb::page_cache_hit_sync);
-        rb::elapsed(profile, rb::gpu_prepare_ns, prepare_from);
-        return;
-    }
-    // read_back owns the drain on a miss; a completed CPU snapshot needs none.
-    const bool candidate = !g_pending.busy && page_cache_scope(offset, bytes);
-    auto copy_key = page_key(offset);
-    if (g_scale != 1) dispatch_linear(kResolve, bytes / 4, push_params({offset / 4}));
-    if (g_scale != 1) rb::add(profile, rb::resolve_words, bytes / 4);
-    rb::elapsed(profile, rb::gpu_prepare_ns, prepare_from);
-    const bool copied = read_back(g_scale == 1 ? g_vram : g_scratch, bytes, memory + offset, offset, true, profile, &copy_key);
-    if (candidate && copied) page_cache_promote(copy_key, memory + offset, profile);
-}
-
 #include "native_surface_capture.inc"
 
-void read_state(std::vector<std::uint32_t> &vram, std::uint32_t &scale, std::vector<std::uint32_t> &clut) {
-    flush_all();
-    materialize_images();materialize_palette();
-    submit();
-    scale = g_scale;
-    vram.resize(static_cast<std::size_t>(kMemorySize / 4) * g_scale * g_scale);
-    read_back(g_vram, vram.size() * 4, vram.data());
-    clut.resize(kClutEntries);
-    read_back(g_clut, kClutEntries * 4, clut.data(), static_cast<std::uint64_t>(g_clut_slot) * kClutEntries * 4);
-}
-
-void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, const std::vector<std::uint32_t> &clut) {
-    reset_downloads(true); // before direct queue writes; canceled maps cannot deliver/promote
-    wait_idle();
-    scene_rgb_reset();
-    reset_native_images();
-    if(clut.size()>=512) {
-        std::array<std::uint32_t,512> palette;std::copy_n(clut.data(),512,palette.data());
-        g_image_palette=g_native_images.intern_palette(palette,std::bitset<512>{}.set());
-    }
-    if (stat::g_on) stat::state_loaded();
-    reset_source_writes();  // memory and palette are new: nothing kept is valid
-    g_hd.reset(); // states retain native pixels, but do not certify uploaded-only source materials
-    g_texture_resident.transfers.clear(); // if idle had no commands, the full CPU arena remains usable
-    g_texture_resident.clear_entries();
-    g_battle_probe.reset();
-    const std::size_t words = kMemorySize / 4;
-    const std::uint32_t from = scale * scale, to = g_scale * g_scale;
-    // A page counts as drawn by the GS when its samples differ within a texel; one that is the same in all of them was uploaded (or
-    // is flat, which reads the same either way).
-    std::fill(std::begin(g_rendered), std::end(g_rendered), false);
-    if (from == to && to > 1 && vram.size() == words * to)
-        for (std::size_t page = 0; page < 512; ++page)
-            for (std::size_t w = page * 2048; w < (page + 1) * 2048 && !g_rendered[page]; ++w)
-                for (std::uint32_t k = 1; k < to; ++k)
-                    if (vram[w * to + k] != vram[w * to]) {
-                        g_rendered[page] = true;
-                        break;
-                    }
-    if (from == to && vram.size() == words * to) {
-        at1HalQueueWriteBuffer(g_queue, g_vram, 0, vram.data(), vram.size() * 4);
-    } else {
-        std::vector<std::uint32_t> layers(words * to);
-        for (std::size_t w = 0; w < words; ++w)
-            for (std::uint32_t k = 0; k < to; ++k) layers[w * to + k] = vram[w * from];
-        at1HalQueueWriteBuffer(g_queue, g_vram, 0, layers.data(), layers.size() * 4);
-    }
-    if (clut.size() >= kClutEntries) at1HalQueueWriteBuffer(g_queue, g_clut, static_cast<std::uint64_t>(g_clut_slot) * kClutEntries * 4, clut.data(), kClutEntries * 4);
-    hw::source_memory_written();
-    fmv_written({0,kMemorySize});
-    if (g_pc_scene) hw::scene_reset(true);
-    wait_idle();
-}
-
 void stats() {
-    const auto load = [](const auto &value) { return static_cast<unsigned long long>(value.load(std::memory_order_relaxed)); };
-    const auto whole_hits=load(g_whole_upload_hits), whole_fills=load(g_whole_upload_fills), whole_fallbacks=load(g_whole_upload_fallbacks);
-    if (const auto movies=load(g_fmv_native_draws))
-        std::fprintf(stderr,"[native-fmv-render] admitted=%llu\n",movies);
-    if (whole_hits || whole_fills || whole_fallbacks)
-        std::fprintf(stderr,"[native-new-game-io] resident_reads=%llu host_uploads=%llu arena_fallback=%llu\n",
-                     whole_hits, whole_fills, whole_fallbacks);
-    std::fprintf(stderr,"[gpu] CLUT: %llu superseded direct-color dispatches omitted\n",
-                 static_cast<unsigned long long>(g_clut_dispatches_covered));
-    std::fprintf(stderr,"[gpu] CLUT: %llu loads replaced by native latch reuse\n",
-                 static_cast<unsigned long long>(g_clut_native_rebound));
-    if (g_clut_export_deferred || g_upload_export_deferred || g_copy_export_deferred)
-        std::fprintf(stderr,"[gpu] native memory export deferred at %llu palette / %llu upload / %llu copy dispatches (disjoint physical pages)\n",
-                     static_cast<unsigned long long>(g_clut_export_deferred), static_cast<unsigned long long>(g_upload_export_deferred),
-                     static_cast<unsigned long long>(g_copy_export_deferred));
     if (g_wave_native_only_joined)
         std::fprintf(stderr,"[gpu] grouped %llu native-only surface strips without GS raster cuts\n",
                      static_cast<unsigned long long>(g_wave_native_only_joined));
-    const auto &title=g_title_backdrop;
-    if(load(title.one)||load(title.two)||load(title.direct)) {
-        std::fprintf(stderr,"[native-title] admitted_one=%llu admitted_two=%llu admitted_direct=%llu layers=%llu content_hits=%llu content_misses=%llu\n",
-                     load(title.one),load(title.two),load(title.direct),load(title.layers),load(title.hit),load(title.miss));
-        for(unsigned i=1;i<g_title_io.size();++i) {
-            const auto &io=g_title_io[i];
-            if(load(io.host)||load(io.fills)||load(io.reads))
-                std::fprintf(stderr,"[native-title-io] material=%u%s host_uploads=%llu resident_fills=%llu resident_reads=%llu\n",
-                             i,i==17?"+":"",load(io.host),load(io.fills),load(io.reads));
-        }
-    }
     const auto hud_accepted = g_hud_accepted.load(std::memory_order_relaxed);
     const auto hud_refused = g_hud_refused.load(std::memory_order_relaxed);
     if(hud_accepted || hud_refused)
-        std::fprintf(stderr,"[native-hud] admitted=%llu fallback=%llu (draw admission, not present count)\n",
+        std::fprintf(stderr,"[native-hud] admitted=%llu refused=%llu (draw admission, not present count)\n",
             static_cast<unsigned long long>(hud_accepted),static_cast<unsigned long long>(hud_refused));
     if (g_mode == Mode::off) return;
-    stat::report();
+
     g_hd.report();
     const auto resident_hits=g_resident_hits.load(std::memory_order_relaxed);
     const auto resident_cold=g_resident_cold.load(std::memory_order_relaxed);
@@ -8466,9 +4827,6 @@ void stats() {
                  LiveSubmissions::limit(), LiveSubmissions::capture_limit,
                  static_cast<unsigned long long>(g_live_submissions.waits.load(std::memory_order_relaxed)),
                  static_cast<unsigned long long>(g_live_submissions.partial_retirements.load(std::memory_order_relaxed)));
-    std::fprintf(stderr,"[gpu] CLUT: %llu requests, %llu current-slot reuses (generation-checked, no-HD/locale-only)\n",
-                 static_cast<unsigned long long>(g_clut_requests),
-                 static_cast<unsigned long long>(g_clut_reused - g_clut_native_rebound));
     std::fprintf(stderr, "[gpu] mipmaps: %llu setups (%llu shapes) read levels above 0, %llu setups (%llu shapes) only pick the filter per pixel\n",
                  static_cast<unsigned long long>(g_mip_setups), static_cast<unsigned long long>(g_mip_shapes), static_cast<unsigned long long>(g_filter_setups),
                  static_cast<unsigned long long>(g_filter_shapes));
@@ -8478,7 +4836,6 @@ void configure_surface() {
     require_live_device();
     post::drain();  // no present of the old swap chain may be in flight
     motion::clear();
-    g_raster_seal = {};
     g_retained_presented.store(false, std::memory_order_relaxed);
     if (g_surface_width > g_video_limits.maxTextureDimension2D || g_surface_height > g_video_limits.maxTextureDimension2D) {
         std::fprintf(stderr, "[video] drawable %ux%u exceeds granted maxTextureDimension2D=%u; choose a smaller client size/desktop mode\n",
@@ -8647,21 +5004,14 @@ bool attach_surface(const SurfaceTarget &target) {
     At1HalShaderModuleDescriptor md = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
     md.code = view(kBlitShader);
     At1HalShaderModule module = at1HalCompileShader(g_device, &md);
-    At1HalBindGroupLayoutEntry le[3] = {AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT, AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT, AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT};
-    le[0].binding = 0;
-    le[0].visibility = At1HalShaderStage_Fragment;
-    le[0].buffer.type = At1HalBufferBindingType_ReadOnlyStorage;
-    le[1].binding = 1;
-    le[1].visibility = At1HalShaderStage_Fragment;
-    le[1].buffer.type = At1HalBufferBindingType_Uniform;
-    le[2].binding = 2;
-    le[2].visibility = At1HalShaderStage_Fragment;
-    le[2].texture.sampleType = At1HalTextureSampleType_UnfilterableFloat;
-    le[2].texture.viewDimension = At1HalTextureViewDimension_2D;
-    At1HalBindGroupLayoutDescriptor ld = AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-    ld.entryCount = 3;
-    ld.entries = le;
-    At1HalBindGroupLayout layout = at1HalDeviceCreateBindGroupLayout(g_device, &ld);
+    At1HalBindGroupLayoutEntry le[2] = {AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT, AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT};
+    le[0].binding=1;le[0].visibility=At1HalShaderStage_Fragment;le[0].buffer.type=At1HalBufferBindingType_Uniform;
+    le[1].binding=2;le[1].visibility=At1HalShaderStage_Fragment;
+    le[1].texture.sampleType=At1HalTextureSampleType_UnfilterableFloat;
+    le[1].texture.viewDimension=At1HalTextureViewDimension_2D;
+    At1HalBindGroupLayoutDescriptor ld=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    ld.entryCount=2;ld.entries=le;
+    At1HalBindGroupLayout layout=at1HalDeviceCreateBindGroupLayout(g_device,&ld);
     At1HalPipelineLayoutDescriptor pld = AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
     pld.bindGroupLayoutCount = 1;
     pld.bindGroupLayouts = &layout;
@@ -8685,23 +5035,8 @@ bool attach_surface(const SurfaceTarget &target) {
     post::g_blit_valid = false;
     if (g_blit_layout) at1HalBindGroupLayoutRelease(g_blit_layout);
     g_blit_layout = layout;
-    // Surface attachment can follow device recreation. Dummy resources are
-    // cheap cold-path objects and must belong to this exact device/layout.
-    if (g_blit_dummy_view) at1HalTextureViewRelease(g_blit_dummy_view);
-    if (g_blit_dummy) at1HalTextureRelease(g_blit_dummy);
-    g_blit_dummy_view = nullptr;
-    g_blit_dummy = nullptr;
-    {
-        auto dummy = AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
-        dummy.size = {1,1,1};
-        dummy.format = At1HalTextureFormat_RGBA8Unorm; dummy.mipLevelCount = dummy.sampleCount = 1;
-        dummy.usage = At1HalTextureUsage_TextureBinding;
-        g_blit_dummy = at1HalDeviceCreateTexture(g_device,&dummy);
-        if (g_blit_dummy) g_blit_dummy_view = at1HalTextureCreateView(g_blit_dummy,nullptr);
-    }
-    g_blit_group = g_blit_dummy_view ? make_blit_group(g_scratch) : nullptr;
-    if (!g_blit || !g_blit_group) {
-        std::fprintf(stderr, "[gpu] surface attach refused: blit pipeline creation failed\n");
+    if (!g_blit || !g_blit_params) {
+        std::fprintf(stderr,"[gpu] surface attach refused: blit pipeline creation failed\n");
         return false;
     }
     // The first authored HUD must not compile shaders inside a queue message.
@@ -8739,7 +5074,7 @@ void resize_surface(std::uint32_t width, std::uint32_t height) {
 
 const char *configure_window_video(std::uint32_t width, std::uint32_t height,
                                    int render_percent, int present_mode, int frame_latency) {
-    if (!g_surface || !g_blit || !g_pc_scene || g_device_lost.load(std::memory_order_acquire) || g_download_page.owner != std::this_thread::get_id())
+    if (!g_surface || !g_blit || !g_pc_scene || g_device_lost.load(std::memory_order_acquire))
         return "Native renderer unavailable";
     if (!width || !height || width>g_video_limits.maxTextureDimension2D || height>g_video_limits.maxTextureDimension2D)
         return "Drawable exceeds GPU limits";
@@ -8757,7 +5092,6 @@ const char *configure_window_video(std::uint32_t width, std::uint32_t height,
     const bool reconfigure=width!=g_surface_width || height!=g_surface_height || mode!=g_present_mode || latency!=g_frame_latency;
     if (!reconfigure && checked==g_render_percent) return nullptr;
     motion::clear();
-    g_raster_seal = {};
     // Retire the old submission before configuring the swapchain. A scale-only
     // edit never reallocates swapchain images or touches the current picture.
     if (reconfigure) {
@@ -8861,40 +5195,6 @@ struct FakeStatus {
     bool hit() { return every && ++count % every == 0; }
 };
 
-// The parameters of the display kernel (source_memory.wgsl): the picture of the main read circuit, where to put it in the scratch buffer, and the
-// rectangle of the second read circuit that goes over it (all zero when there is none).
-// Read scanout from canonical graphics memory.
-void push_display(const DisplaySource &src, std::uint32_t param) {
-    materialize_images(pages(src.fbp,src.fbw,src.psm,src.dbx,src.dby,
-        src.dbx+src.width-1,src.dby+src.height-1));
-    if(src.overlay.active) {
-        const auto &o=src.overlay;
-        materialize_images(pages(o.fbp,o.fbw,o.psm,o.dbx,o.dby,o.dbx+o.width-1,o.dby+o.height-1));
-    }
-    g_commands.push_back({kDisplay, (src.width * g_scale + 7) / 8, (src.height * g_scale + 7) / 8, param});
-}
-
-std::uint32_t display_params(const DisplaySource &src, std::uint32_t scratch_at) {
-    const DisplayOverlay &o = src.overlay;
-    return push_params({src.fbp, src.fbw, src.psm, src.dbx, src.dby, src.width, src.height, src.halved ? 1u : 0u, scratch_at,
-                        o.active ? 1u : 0u, o.fbp, o.fbw, o.psm, o.dbx, o.dby, static_cast<std::uint32_t>(o.x), static_cast<std::uint32_t>(o.y), o.width, o.height});
-}
-
-static void report_raster(const DisplaySource &src, native_video::Rect rect) {
-    // Only called when the native scene wasn't selected. Don't compare the
-    // compatibility samples to a target they don't render, or count doubled field rows.
-    static unsigned budget = 8;
-    if (!g_render_percent || !budget || rect.width <= 0 || rect.height <= 0) return;
-    const std::uint32_t rows = src.halved ? (src.height * g_scale + 1) / 2 : src.height * g_scale;
-    const std::array key{src.width * g_scale, rows, static_cast<unsigned>(rect.width), static_cast<unsigned>(rect.height), unsigned(src.halved)};
-    static std::array<std::uint32_t, 5> last{};
-    if (key == last) return;
-    last = key;
-    --budget;
-    std::fprintf(stderr, "[video] source-memory scanout import: %ux%u distinct samples%s -> %dx%d fitted output\n",
-                 key[0], key[1], src.halved ? "/field" : "", rect.width, rect.height);
-}
-
 // Small, deterministic source-frame trace for retail effect QA. It records
 // the final source choice, not the candidate gate or a successful swap.
 struct SceneAudit {
@@ -8957,175 +5257,48 @@ void advance_blank_source(::at1::camera::AspectRatio next_aspect) {
     native_scene_extent(0,0,g_dense_logical_w,g_dense_logical_h,g_scene_target_wide,hardware,g_options.widescreen,next_aspect);
 }
 
-bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint32_t (&blit)[8],
-                   std::uint64_t source_frame, bool non_movie_source, bool &target_wide, bool classic_stamp = false,
-                   std::optional<::at1::camera::AspectRatio> next_scene_aspect = std::nullopt) {
-    const auto prior = std::exchange(g_raster_seal,{});
-    g_picture.texture_scene = false;
-    g_picture.side_balloon={};
-    g_picture.pointer_geometry.reset();
-    const bool audit = capture_scene_audit(source_frame);
-    if (!g_pc_scene) {
-        retire_scene_texture();
-        if (audit) {
-            const std::uint32_t detail[6]{};
-            audit_scene(source_frame, false, non_movie_source, blit, "PC scene disabled", detail, rect);
-        }
-        return false;
-    }
-    // `present` already flushed the draw batch. EE Return only publishes
-    // the roster; the exact source can finish it after native intake.
+bool seal_pc_scene(const DisplaySource &src,native_video::Rect rect,std::uint32_t (&blit)[8],
+                   std::uint64_t source_frame,bool non_movie_source,bool &target_wide,bool,
+                   std::optional<::at1::camera::AspectRatio> next_scene_aspect) {
+    g_picture.texture_scene=false;g_picture.side_balloon={};g_picture.pointer_geometry.reset();
+    const bool audit=capture_scene_audit(source_frame);
+    if (!g_pc_scene || !src.native_color) return false;
     hw::scene_party_finish_source(source_frame,target_wide);
-    bool sealed = false;
-    const bool same_projection = g_hardware_scene_wide == target_wide;
-    const auto *movie_bank=fmv_bank(src.fbp);
-    const bool bank_layout = movie_bank && !src.halved && !src.overlay.active && !src.dbx && !src.dby &&
-        src.fbw==at1_fmv::width/64 && (src.psm==PSMCT24 || src.psm==PSMCT32) &&
-        src.width==at1_fmv::width && src.height==at1_fmv::height;
-    const bool movie_layout = bank_layout && !target_wide && !non_movie_source;
-    const bool movie=movie_layout && movie_bank->image && movie_bank->psm==src.psm;
-    // A generic 4:3 stamp does not authorize a hold: the render owner must
-    // see a fresh, certified FMV kick to the OTHER bank after the prior seal.
-    // Reuse only the immutable seal, not working color/depth or the new film.
-    const auto *other_bank=movie_layout ? fmv_bank(src.fbp==0 ? kFmvBankB : 0) : nullptr;
-    const bool same_seal = bank_layout &&
-        prior.frame && source_frame > prior.last_source_frame && source_frame - prior.last_source_frame == 1 &&
-        src.fbp==prior.bp && src.psm==prior.psm && g_blit_layout &&
-        (prior.texture_generation ? g_scene_texture.group && prior.texture_generation==g_scene_texture.texture.generation :
-            prior.pixels==g_scene_pixels && g_scene_group) &&
-        !g_fmv_seal.group &&
-        g_surface_width==prior.surface_w && g_surface_height==prior.surface_h &&
-        g_render_percent==prior.render_percent;
-    const bool movie_hold = same_seal && prior.wide && g_options.widescreen && g_hardware_scene_wide && classic_stamp && other_bank &&
-        !movie_bank->image && other_bank->image && other_bank->after_wide_seal==prior.frame;
-    if (movie_hold) rect = prior.fitted;
-    const auto size = native_video::scene_extent(rect.width, rect.height, g_render_percent);
-    const bool fits = scene_extent_fits(size);
-    const bool classic_gameplay = bank_layout && same_projection && !target_wide && !g_options.widescreen &&
-        !classic_stamp && !src.movie_observed && !movie && (!other_bank || !other_bank->image);
-    // Real progressive 4:3 scanout can also select a complete, clear-owned
-    // sprite raster. Retained film data vetoes it even without a fresh kick.
-    const bool classic_raster = src.gs_scanout && classic_gameplay && src.psm == PSMCT24 &&
-        !movie_bank->image && wave_probe() != WaveProbe::off;
-    // Retire working-scene continuity normally. The held seal needs no
-    // live attachment; losing its working depth is not a scanout refusal.
-    const auto scene = hw::scene_picture({src.fbp, src.fbw, src.psm, src.dbx, src.dby, src.width, src.height, 0,
-                                         src.halved, src.overlay.active, source_frame, src.movie_observed, classic_gameplay, classic_raster,
-                                         src.native_color ? src.native_color : native_display_color(src.fbp,src.fbw,src.psm)},
-                                         non_movie_source, audit && !movie_hold);
-    const bool movie_waiting=audit && movie_layout && !movie && std::any_of(g_fmv_banks.begin(),g_fmv_banks.end(),
-                                [](const FmvPicture &p) { return bool(p.image); });
-    if (!movie_layout || (movie_bank->image && movie_bank->psm!=src.psm)) g_fmv_banks = {};
-    // No new native writer owns this source. The original 4:3 bank can
-    // stay on its already-rendered pixels only while that exact color is
-    // unchanged. Revoke on guest writes even if a working shadow mirrors them.
-    const bool classic_hold = same_seal && !prior.wide && !target_wide && !g_options.widescreen && !src.movie_observed &&
-        !classic_stamp && !movie && !scene.width && (!prior.classic_raster || classic_raster);
-    const bool hold = movie_hold || classic_hold;
-    const native_video::SceneExtent produced=hold ? prior.raster : movie ? size :
-        native_video::SceneExtent{scene.width,scene.height};
-    // Extent changes belong to the next source. Seal the already completed
-    // picture at its own resolution instead of dropping it during the switch.
-    if ((hold || movie || same_projection) && scene_extent_fits(produced) && g_blit_layout) {
-        const auto pitch=scene_copy_pitch(produced);
-        const auto bytes = pitch * produced.height;
-        bool texture = hold && prior.texture_generation && g_scene_texture.group;
-        if (!hold && !movie) {
-            hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-            At1HalBindGroup group = nullptr;
-            auto owned = hw::scene_seal_texture([](At1HalTextureView view, void *out) {
-                auto &result = *static_cast<At1HalBindGroup *>(out);
-                if (g_scene_texture.group && g_scene_texture.texture.view==view) {
-                    at1HalBindGroupAddRef(g_scene_texture.group);
-                    result=g_scene_texture.group;
-                } else {
-                    result=make_blit_group(g_scratch,0,AT1_HAL_WHOLE_SIZE,view);
-                }
-                return result!=nullptr;
-            }, &group);
-            if (owned) {
-                retire_scene_texture();
-                g_picture.side_balloon=owned.dialogue;
-                g_picture.pointer_geometry=owned.geometry;
-                g_scene_texture = {std::move(owned),group};
-                texture = true;
-            } else if (group) at1HalBindGroupRelease(group);
-        }
-        if (!texture && !hold && bytes > g_scene_capacity) {
-            g_fmv_raster = {};
-            if (g_scene_group) at1HalBindGroupRelease(g_scene_group);
-            if (g_scene_pixels) at1HalBufferRelease(g_scene_pixels);
-            g_scene_pixels = make_buffer(bytes, At1HalBufferUsage_CopyDst | At1HalBufferUsage_Storage | At1HalBufferUsage_CopySrc);
-            g_scene_group = g_scene_pixels ? make_blit_group(g_scene_pixels,0,bytes) : nullptr;
-            g_scene_capacity = g_scene_group ? bytes : 0;
-        }
-        if ((texture || g_scene_group) && (!movie || queue_fmv_seal(*movie_bank,produced,static_cast<std::uint32_t>(pitch/4)))) {
-            if (movie_hold) {
-                g_picture.aspect = prior.aspect;
-                target_wide = true;
-                blit[5] = static_cast<std::uint32_t>(rect.width);
-                blit[6] = static_cast<std::uint32_t>(rect.height);
-            } else if (!hold && !movie) {
-                if (!texture) {
-                    g_fmv_raster = {};
-                    hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-                    hw::scene_seal(g_scene_pixels, static_cast<std::uint32_t>(pitch));
-                }
-            }
-            if (movie_hold) {
-                // The movie writer owns the other bank. Until scanout really
-                // flips, retain this exact immutable generation across every
-                // adjacent source. fmv_written still revokes it on any physical
-                // overlap; no render failure can turn an old frame into a hold.
-                g_raster_seal = prior;
-                g_raster_seal.last_source_frame = source_frame;
-            } else if (bank_layout && !movie && source_frame && !src.movie_observed &&
-                ((target_wide && non_movie_source) || (!target_wide && !g_options.widescreen && !classic_stamp)))
-                g_raster_seal = {source_frame,texture ? nullptr : g_scene_pixels,pages(src.fbp,src.fbw,src.psm,0,0,src.width-1,src.height-1),
-                    src.fbp,src.psm,g_surface_width,g_surface_height,g_render_percent,rect,produced,target_wide,classic_raster,source_frame,
-                    texture ? g_scene_texture.texture.generation : 0,g_picture.aspect};
-            blit[0] = produced.width; blit[1] = produced.height; blit[2] = 0;
-            blit[3] = static_cast<std::uint32_t>(pitch / 4); blit[4] = 0; blit[7] |= kBlitScene;
-            if (texture) blit[7] |= kBlitTexture;
-            g_picture.texture_scene = texture;
-            sealed = true;
-            static unsigned budget = 8;
-            if (budget) {
-                --budget;
-                std::fprintf(stderr, "[pc-scene] frame %llu raster %ux%u -> %dx%d, %u guest triangles, %u RGBA8 replacements, %u sprites, %u native canvases\n",
-                             static_cast<unsigned long long>(source_frame), produced.width, produced.height, rect.width, rect.height,
-                             scene.triangles, scene.rgba8_draws, scene.sprites, scene.canvases);
-            }
-        }
+    const auto scene=hw::scene_picture({src.native_color,src.width,src.height,source_frame,src.dbx,src.dby,src.halved,src.overlay.active},
+        non_movie_source,audit);
+    const native_video::SceneExtent produced{scene.width,scene.height};
+    bool sealed=false;
+    if (scene_extent_fits(produced) && g_blit_layout) {
+        hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
+        At1HalBindGroup group=nullptr;
+        auto owned=hw::scene_seal_texture([](At1HalTextureView view,void *out) {
+            auto &result=*static_cast<At1HalBindGroup *>(out);
+            if (g_scene_texture.group && g_scene_texture.texture.view==view) {
+                at1HalBindGroupAddRef(g_scene_texture.group);result=g_scene_texture.group;
+            } else result=make_blit_group(view);
+            return result!=nullptr;
+        },&group);
+        if (owned) {
+            retire_scene_texture();
+            g_picture.side_balloon=owned.dialogue;g_picture.pointer_geometry=owned.geometry;
+            g_scene_texture={std::move(owned),group};
+            blit[0]=produced.width;blit[1]=produced.height;blit[2]=blit[3]=blit[4]=0;
+            g_picture.texture_scene=true;sealed=true;
+        } else if (group) at1HalBindGroupRelease(group);
     }
-    if (!g_picture.texture_scene) retire_scene_texture();
-    if (audit) {
-        const char *reason = sealed ? (movie_hold ? "exact wide bank before FMV flip" : classic_hold ? "unchanged native 4:3 bank" : movie ? "certified native FMV" : scene.reason) : movie ? "native FMV seal unavailable" : movie_waiting ? "FMV scanout bank not certified" : !same_projection ? "source projection changed" : !fits ? "PC target exceeds limits" :
-                             !scene.width ? scene.reason : "PC seal resources unavailable";
-        audit_scene(source_frame, sealed, non_movie_source || (movie_hold && sealed), blit, reason, scene.detail, rect);
-        const char *owner = !sealed ? "source-import" : movie_hold ? "fmv-hold" : classic_hold ? "classic-hold" :
-                            movie ? "fmv" : g_picture.texture_scene ? "texture" : "packed";
-        std::fprintf(stderr, "[at1-scene-bank] frame=%llu owner=%s fbp=%x fbw=%u psm=%02x candidate=%llu triangles=%u rgba8=%u sprites=%u canvases=%u\n",
-                     static_cast<unsigned long long>(source_frame), owner, src.fbp, src.fbw, src.psm,
-                     static_cast<unsigned long long>(scene.audit_bank), scene.triangles,
-                     scene.rgba8_draws, scene.sprites, scene.canvases);
-        if (sealed && scene.ct16_effects)
-            std::fprintf(stderr, "[at1-scene-ct16] frame=%llu draws=%u\n",
-                         static_cast<unsigned long long>(source_frame), scene.ct16_effects);
-    }
-    // Only source ingest ends a sequence; a timer repeat uses the sealed copy,
-    // never the mutable color/depth attachments. Resize takes effect next source.
-    const bool logical = !src.halved && !src.overlay.active && !src.dbx && !src.dby && src.width && src.width == src.fbw * 64u && src.height && src.height <= 2048;
-    // Widescreen owners keep drawing at their configured projection during a
-    // classic source. A movie cannot select that attachment, but the first
-    // complete wide source after it doesn't inherit the movie's projection.
-    const auto next_aspect = next_scene_aspect.value_or(g_options.widescreen ? ::at1::camera::wide_aspect : ::at1::camera::classic_aspect);
+    if (!sealed) retire_scene_texture();
+    if (audit) audit_scene(source_frame,sealed,non_movie_source,blit,
+        sealed ? scene.reason : "native scanout texture unavailable",scene.detail,rect);
+    // The completed source retains its chart. The next draw takes the next
+    // source's projection and the current host drawable extent.
+    const auto next_aspect=next_scene_aspect.value_or(g_options.widescreen ? ::at1::camera::wide_aspect : ::at1::camera::classic_aspect);
     const auto hardware_rect=native_video::fit(int(g_surface_width),int(g_surface_height),next_aspect);
     auto hardware=native_video::scene_extent(hardware_rect.width,hardware_rect.height,g_render_percent);
     if (!scene_extent_fits(hardware)) hardware={};
-    native_scene_extent(fits ? size.width : 0, fits ? size.height : 0,
-                     logical ? src.width : native_video::kAt1RasterWidth, logical ? src.height : native_video::kAt1RasterHeight,
-                     target_wide,hardware,g_options.widescreen,next_aspect);
+    const auto size=native_video::scene_extent(rect.width,rect.height,g_render_percent);
+    const bool fits=scene_extent_fits(size);
+    native_scene_extent(fits?size.width:0,fits?size.height:0,src.width,src.height,
+                        target_wide,hardware,g_options.widescreen,next_aspect);
     return sealed;
 }
 
@@ -9137,7 +5310,7 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
              std::optional<::at1::camera::AspectRatio> next_scene_aspect, std::int64_t ee_time_ns) {
     const auto frame=std::uint64_t(native_pointer_source_frame(source));
     require_live_device();
-    if (!g_surface) return false; // unhandled: the fallback caller still owns this source token
+    if (!g_surface) return false; // headless renderers have no presentation target
     post::drain(); // complete the old blit and surface attempt before reusing its fields
     refresh_motion_receipt();
     hw::scene_motion_audit(motion::trace(frame) ? frame : 0);
@@ -9168,48 +5341,26 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
     flush_all();
     if (log.on) log.lap(log.flush);
     const auto encounter_retired=same_picture ? encounter::Retirement{} : encounter::retirements.take(frame);
-    const auto &encounter_target=encounter_retired.target;
     const auto encounter_field=encounter_retired.count>=2 && encounter_retired.count<=3
-        ? hw::scene_encounter_field({encounter_target.bp,encounter_target.bw,encounter_target.psm}) : 0;
-    const std::uint32_t current = field_base(g_field), previous = field_base(g_field + 1);
-    static const bool weave_off = std::getenv("PS2_NO_DEINTERLACE") != nullptr;
-    const auto prior_frame = g_picture.frame;
-    const bool adjacent = (!frame && !prior_frame) || (frame > prior_frame && prior_frame && frame - prior_frame == 1);
-    const bool blend = src.halved && g_have_previous && adjacent &&
-                       native_pointer_source_timeline(source)==native_pointer_source_timeline(g_picture.pointer_source) &&
-                       g_last_width == src.width && g_last_height == src.height && !weave_off;
-    // An admitted native progressive picture owns a sealed color texture or
-    // the packed scene buffer. Keep the original dispatch for field scanout
-    // and explicit replay/benchmark observers; otherwise queue it only if
-    // scene admission fails. The fallback still sees the current GS image.
-    const bool keep_gs_display = src.halved;
-    if (keep_gs_display) push_display(src, display_params(src, current));
+        ? hw::scene_encounter_field(encounter_retired.target.color_resource) : 0;
     const bool requested_wide = aspect_override < 0 ? g_options.widescreen : aspect_override != 0;
     // The current scene was already recorded in this chart. Resizes fit it
     // without changing its projection; only the next scene takes the new chart.
     const auto world_aspect = g_hardware_scene_wide ? g_hardware_scene_aspect : ::at1::camera::wide_aspect;
     const auto source_aspect = requested_wide ? world_aspect : ::at1::camera::classic_aspect;
     auto rect = native_video::fit(int(g_surface_width), int(g_surface_height), source_aspect);
-    std::uint32_t blit[8] = {src.width * g_scale, src.height * g_scale, current, previous, blend ? 1u : 0u,
+    std::uint32_t blit[8] = {src.width * g_scale, src.height * g_scale, 0u, 0u, 0u,
                                   static_cast<std::uint32_t>(rect.width), static_cast<std::uint32_t>(rect.height),
                                   native_video::presentation_options(ps2::video_options(), g_render_percent != 0)};
     bool resolved_wide = requested_wide;
     g_picture.aspect = source_aspect;
     g_picture.pc_scene = seal_pc_scene(src, rect, blit, frame, aspect_override == 1, resolved_wide, aspect_override == 0, next_scene_aspect);
-    const bool gs_display = keep_gs_display || !g_picture.pc_scene;
-    if (!keep_gs_display && gs_display) push_display(src, display_params(src, current));
-    // The canonical source is still original 4:3. Only a complete native
-    // scene may fill the wide view; a refused/unsupported frame is pillarboxed.
-    const bool widescreen = resolved_wide && g_picture.pc_scene;
+    if(!g_picture.pc_scene)throw std::runtime_error("source scanout has no native surface picture");
+    // The native scene owns its presentation chart; original source coordinates remain 4:3.
+    const bool widescreen = resolved_wide;
     if (!widescreen) g_picture.aspect = ::at1::camera::classic_aspect;
     g_picture.source_viewport_matches = requested_wide == widescreen &&
         (!widescreen || !next_scene_aspect || g_picture.aspect == ::at1::camera::requested_aspect());
-    if (!g_picture.pc_scene) {
-        rect = original_output_rect();
-        blit[5] = static_cast<std::uint32_t>(rect.width);
-        blit[6] = static_cast<std::uint32_t>(rect.height);
-        report_raster(src,rect);
-    }
     post::drain(); // a flush above may itself have passed new commands to the worker
     std::memcpy(post::g_blit, blit, sizeof blit);  // written by the next submit (its job with the submit thread), before the frame's other writes
     post::g_blit_pending = true;
@@ -9238,7 +5389,7 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
         const auto epoch=at1::hud_packets::epoch.load(std::memory_order_acquire);
         const encounter::Source field{
             frame,native_pointer_source_timeline(source),epoch,g_scene_texture.texture.encounter_field,
-            display,{rect.x,rect.y,int(blit[5]),int(blit[6])},{src.fbp,src.fbw,src.psm},
+            display,{rect.x,rect.y,int(blit[5]),int(blit[6])},{src.native_color},
             g_picture.texture_scene && g_picture.source_viewport_matches && !src.halved && !src.movie_observed &&
                 !src.overlay.active && !g_overlay.on && !g_picture.window.layers[1] && !g_picture.side_balloon &&
                 !src.dbx && !src.dby};
@@ -9252,8 +5403,8 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
     }
     if (!same_picture && scene_audit_includes(frame)) {
         const auto &hud=g_picture.window.layers[0];
-        std::fprintf(stderr,"[at1-native-hud-seal] frame=%llu scanout=%x/%u/%u scene=%u wide=%u hud_frame=%llu hud_epoch=%llu encounter_frame=%llu\n",
-            static_cast<unsigned long long>(frame),src.fbp,src.fbw,src.psm,
+        std::fprintf(stderr,"[at1-native-hud-seal] frame=%llu scanout=%llu scene=%u wide=%u hud_frame=%llu hud_epoch=%llu encounter_frame=%llu\n",
+            static_cast<unsigned long long>(frame),static_cast<unsigned long long>(src.native_color),
             unsigned(g_picture.pc_scene),unsigned(widescreen),
             static_cast<unsigned long long>(hud?hud->packet.frame:0),
             static_cast<unsigned long long>(hud?hud->packet.owner_epoch:0),
@@ -9307,13 +5458,7 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
             (unsigned long long)g_picture.held_world_of,(unsigned long long)(hud ? hud->packet.owner_epoch : 0),
             unsigned(bool(g_picture.window.layers[1])),(long long)motion::ns(g_picture.motion_deadline),(long long)ee_time_ns);
     }
-    ++g_field;
-    // A progressive fallback or diagnostic display also writes scratch, but
-    // does not provide an interlaced field for the next picture to blend.
-    g_have_previous = gs_display && src.halved;
-    g_last_width = src.width;
-    g_last_height = src.height;
-    if (log.on) log.lap(log.flush);
+        if (log.on) log.lap(log.flush);
     const bool original=g_scheduled_presentation && !same_picture && clocked_original(g_picture);
     if (g_scheduled_presentation) {
         if (!same_picture) g_pending_present_source.store(source);
@@ -9584,12 +5729,10 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
 void suspend_presentation() {
     g_canonical_worker_source = 0;
     post::drain(); // completion must retire its own immutable token first
-    g_fmv_raster = {};
     at1::window_ui::reset_presented();
     encounter::retirements={};
     g_pending_encounter_base={};
     g_picture.window.encounter_base.reset();
-    g_raster_seal = {};
     g_retained_presented.store(false, std::memory_order_relaxed); // restore needs a redraw
     g_present_capture.discard(g_picture.capture_frame, "presentation suspended");
     g_picture.capture_deadline = {};
@@ -9602,16 +5745,12 @@ void suspend_presentation() {
 }
 
 void reset_presentation() {
-    g_fmv_banks = {};
-    if (auto seal=std::exchange(g_fmv_seal,{}); seal.group) at1HalBindGroupRelease(seal.group);
     suspend_presentation();
     g_picture = {};
     retire_scene_texture();
     g_window_pictures.reset();
     g_hud_builder.reset();
     if (g_pc_scene) hw::scene_reset();
-    g_field = g_last_width = g_last_height = 0;
-    g_have_previous = false;
     post::g_blit_pending = false;
 }
 
@@ -9834,8 +5973,7 @@ void retained_blit_words(const RetainedPicture &picture,std::uint32_t (&words)[8
     std::memcpy(words,picture.blit,sizeof words);
     words[5]=static_cast<std::uint32_t>(rect.width);
     words[6]=static_cast<std::uint32_t>(rect.height);
-    words[7]=native_video::presentation_options(ps2::video_options(),g_render_percent!=0) |
-        (picture.pc_scene ? kBlitScene : 0u) | (picture.texture_scene ? kBlitTexture : 0u);
+    words[7]=native_video::presentation_options(ps2::video_options(),g_render_percent!=0);
 }
 PictureAdmission present_retained(bool handoff_idle) {
     require_live_device();
@@ -10422,8 +6560,8 @@ bool present_overlay_change() {
 }
 
 bool present_again() {
-    // Legacy callers ask whether this invocation saw native success, not
-    // whether a worker acquired the picture.
+    // Report completion of this invocation; acquiring a picture only admits
+    // its later presentation to the worker.
     return present_retained()==PictureAdmission::completed;
 }
 
@@ -10432,19 +6570,15 @@ double busy_ms() {
     return static_cast<double>(g_measured_ns) / static_cast<double>(g_measured) * static_cast<double>(g_total_passes) / 1e6;
 }
 
-bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
+bool display(const DisplaySource &src,std::vector<std::uint32_t> &rgba,std::uint32_t &width,std::uint32_t &height) {
     flush_all();
-    const std::uint32_t param = display_params(src, 0);
-    push_display(src, param);
-    submit();
-    width = src.width * g_scale;
-    height = src.height * g_scale;
-    rgba.resize(static_cast<std::size_t>(width) * height);
-    if (read_back(g_scratch, rgba.size() * 4, rgba.data())) return true;
-    rgba.clear();
-    width = height = 0;
-    return false;
+    const auto picture=hw::scene_read_color(src.native_color);
+    if(!picture)throw std::logic_error("display requires a source-owned native surface");
+    width=picture.width;height=picture.height;
+    if(read_native_surface_pixels(picture.color,width,height,At1HalTextureAspect_All,rgba))return true;
+    rgba.clear();width=height=0;return false;
 }
+
 
 }
 

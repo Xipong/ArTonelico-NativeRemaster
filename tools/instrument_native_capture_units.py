@@ -14,9 +14,9 @@ def binding(elf):
     words = ','.join(str(byte) for byte in code)
     return ('namespace {\n'
             f'const std::uint8_t native_capture_code[]{{{words}}};\n'
-            'const ps2::gs::at1_new_game_transition::CaptureGuard native_capture_guards[]{'
+            'const ps2::at1_native_capture_source::CaptureGuard native_capture_guards[]{'
             '{0x134420u,native_capture_code}};\n'
-            'const ps2::gs::at1_new_game_transition::CaptureBinding native_capture_binding{native_capture_guards};\n'
+            'const ps2::at1_native_capture_source::CaptureBinding native_capture_binding{native_capture_guards};\n'
             '}\n')
 
 
@@ -26,7 +26,7 @@ def instrument_unit(source, elf):
         raise ValueError('native capture AOT source drift')
     first, last = source.index('L_001344AC:\n', a), source.index('L_00134538:\n', a)
     labels = re.findall(r'^(L_[0-9A-F]{8}):$', source[first:last], re.M)
-    ns = 'ps2::gs::at1_new_game_transition'
+    ns = 'ps2::at1_native_capture_source'
     body = ('L_001344AC:\n'
             f'    {ns}::capture_native_tile(c,native_capture_binding);\n'
             '    goto L_00134538;\n')
