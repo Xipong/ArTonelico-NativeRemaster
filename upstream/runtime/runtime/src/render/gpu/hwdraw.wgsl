@@ -1865,6 +1865,14 @@ fn fs(raw: VOut) -> NativeOut {
 }
 
 @fragment
+fn fs_ct24_fork(raw: VOut) -> NativeOut {
+    let in=discrete_fragment(raw);
+    let rgb=color(in,shade(in)).rgb;
+    let alpha=textureLoad(dst_tex,vec2i(in.pos.xy),0).a;
+    return NativeOut(vec4f(rgb,alpha),source_depth(in));
+}
+
+@fragment
 fn fs_color(raw: VOut) -> @location(0) vec4f {
     let in=discrete_fragment(raw);
     return color(in,shade(in));
