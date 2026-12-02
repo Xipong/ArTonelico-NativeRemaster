@@ -1011,8 +1011,14 @@ struct SceneTexture {
     mx: vec2<u32>,
 }
 
+fn source_texel_channels(value: vec4f) -> vec4f {
+    let channels=value*255.0;
+    if (PC_MATERIAL) { return vec4f(channels.rgb,round(channels.a)); }
+    return round(channels);
+}
+
 fn pc_hd_load(xy: vec2u) -> vec4f {
-    return round(textureLoad(decoded_tex,vec2i(xy),0)*255.0);
+    return source_texel_channels(textureLoad(decoded_tex,vec2i(xy),0));
 }
 
 fn pc_hd_tap(t: SceneTexture, p: vec2<i32>) -> vec4<f32> {
@@ -1072,8 +1078,11 @@ fn pc_hd_linear(t: SceneTexture, p: vec2<f32>, direct: bool) -> vec4<f32> {
     return top + (bottom-top)*f.y;
 }
 
-fn pc_round_sample(c: vec4<f32>) -> vec4<f32> {
-    return floor(clamp(c + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
+fn source_filtered_channels(c: vec4f) -> vec4f {
+    // Material RGB stays continuous until the render attachment quantizes it.
+    // Opacity still supplies byte-exact coverage, stored alpha and blend weight.
+    if (PC_MATERIAL) { return vec4f(c.rgb,floor(clamp(c.a+0.5,0.0,255.0))); }
+    return floor(clamp(c + vec4f(0.5), vec4f(0.0), vec4f(255.0)));
 }
 
 struct Footprint {
@@ -1149,7 +1158,7 @@ fn pc_hd_sample(b: u32, uv: vec2<f32>, linear: bool,world_bounds: vec4f) -> vec4
         }
         return pc_hd_tap(t, tap);
     }
-    return pc_round_sample(pc_hd_linear(t,p,!source_texture_needs_exact_filter(b) && pc_hd_direct(t)));
+    return source_filtered_channels(pc_hd_linear(t,p,!source_texture_needs_exact_filter(b) && pc_hd_direct(t)));
 }
 
 fn pc_hd_material(b: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
@@ -1158,18 +1167,18 @@ fn pc_hd_material(b: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f
     let p = (uv - vec2<f32>(t.origin)) * scale;
     let direct=!source_texture_needs_exact_filter(b) && pc_hd_direct(t);
     let footprint = pc_material_footprint(dx * scale, dy * scale);
-    if (footprint.count == 1u) { return pc_round_sample(pc_hd_linear(t,p,direct)); }
+    if (footprint.count == 1u) { return source_filtered_channels(pc_hd_linear(t,p,direct)); }
     var sum = vec4<f32>(0.0);
     for (var i = 0u; i < footprint.count; i++) {
         sum += pc_hd_linear(t,p+pc_material_offset(footprint,i),direct);
     }
-    return pc_round_sample(sum / f32(footprint.count));
+    return source_filtered_channels(sum / f32(footprint.count));
 }
 // END HD SAMPLING
 
 fn decoded_tap(xy: vec2i,mip: u32,extent: vec2i) -> vec4f {
     let p=clamp(xy,vec2i(0),extent-vec2i(1));
-    return round(textureLoad(decoded_tex,p,i32(mip))*255.0);
+    return source_texel_channels(textureLoad(decoded_tex,p,i32(mip)));
 }
 fn native_decoded_tap(level: u32, xy: vec2i) -> vec4f {
     let mip=min(level,textureNumLevels(decoded_tex)-1u);
@@ -1232,7 +1241,7 @@ fn native_mip_sample(level: u32,uv: vec2f,size: vec2i,mode: vec2u,mn: vec2u,mx: 
     // STQ remains normalized after an axis has reached one texel. FST
     // coordinates retain their explicit level divisor on both axes.
     let p=select(uv*vec2f(extent)/vec2f(size),uv/f32(1u<<level),fixed_uv);
-    if(linear) { return pc_round_sample(native_decoded_linear(level,p,extent,mode,lo,hi,exact)); }
+    if(linear) { return source_filtered_channels(native_decoded_linear(level,p,extent,mode,lo,hi,exact)); }
     let cell=vec2i(floor(p));
     return native_decoded_tap(level,vec2i(wrap_coord(cell.x,extent.x,mode.x,lo.x,hi.x),wrap_coord(cell.y,extent.y,mode.y,lo.y,hi.y)));
 }
@@ -1275,7 +1284,7 @@ fn pc_native_effect_sample(t: Tex, uv: vec2<f32>, logical: vec2<i32>, mode: vec2
     let c11 = unpack(convert(t,target_raw(x1,y1)&0xffffu));
     let top = c00+(c10-c00)*f.x;
     let bottom = c01+(c11-c01)*f.x;
-    return pc_round_sample(top+(bottom-top)*f.y);
+    return source_filtered_channels(top+(bottom-top)*f.y);
 }
 
 // The integer origin is transported separately from interpolated deltas. No
@@ -1396,15 +1405,23 @@ fn native_surface_sample(tex: Tex,b: u32,uv: vec2f,size: vec2i,mode: vec2u,mn: v
     let c=native_surface_wrapped_tap(tex,b,cell+vec2i(0,1),size,mode,mn,mx);
     let top=a+(native_surface_wrapped_tap(tex,b,cell+vec2i(1,0),size,mode,mn,mx)-a)*f.x;
     let bottom=c+(native_surface_wrapped_tap(tex,b,cell+vec2i(1,1),size,mode,mn,mx)-c)*f.x;
-    return pc_round_sample(top+(bottom-top)*f.y);
+    return source_filtered_channels(top+(bottom-top)*f.y);
 }
 
-fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
+struct SourceColor {
+    rgb: vec3f,
+    exact_rgb: vec3i,
+    alpha: i32,
+}
+
+fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> SourceColor {
     let flags = setups[b];
     let modes = setups[b + 7u];
-    var r = i32(in.col.x + 0.001);
-    var g = i32(in.col.y + 0.001);
-    var bl = i32(in.col.z + 0.001);
+    var rgb=in.col.rgb;
+    var exact_rgb=vec3i(0);
+    // The compile-time material specialization removes the unused RGB lane.
+    // Destination effects retain integer arithmetic, including its bit result.
+    if (!PC_MATERIAL) { exact_rgb=vec3i(rgb+vec3f(0.001)); }
     // The flat-channel interpolation guard must not push a genuinely
     // fractional vertex alpha across a GS material's coverage threshold.
     let alpha_bias = select(0.001, 0.0, (in.si & TRUNCATE_TEST_ALPHA) != 0u);
@@ -1482,7 +1499,7 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
             t=native_mip_sample(mip.level,uv,size,mode,mn,mx,mip.linear,(flags&F_FST)!=0u,exact_texel_filter);
             if(mip.fraction>0.0) {
                 let next=native_mip_sample(mip.level+1u,uv,size,mode,mn,mx,mip.linear,(flags&F_FST)!=0u,exact_texel_filter);
-                t=pc_round_sample(t+(next-t)*mip.fraction);
+                t=source_filtered_channels(t+(next-t)*mip.fraction);
             }
         } else if ((source & 4096u) != 0u) {
             t=native_surface_sample(tex,b,vec2f(u,vv),vec2i(sw,sh),vec2u(mu,mv),vec2u(minu,minv),vec2u(maxu,maxv),mip.linear);
@@ -1518,7 +1535,7 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
             if ((source & 256u) != 0u) {
                 t = pc_native_effect_sample(tex,uv,size,mode,mn,mx);
             } else {
-                t = pc_round_sample(native_decoded_linear(0u,uv,size,mode,mn,mx,true));
+                t = source_filtered_channels(native_decoded_linear(0u,uv,size,mode,mn,mx,true));
             }
         } else if (PC_SCENE_RGBA8) {
             let format=setups[b+59u];
@@ -1550,63 +1567,61 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
             var footprint = Footprint(1u, vec2<f32>(0.0));
             if (material) { footprint = pc_material_footprint(dx, dy); }
             if (footprint.count == 1u) {
-                t = pc_round_sample(native_decoded_linear(0u, uv, size, mode, mn, mx,exact_texel_filter));
+                t = source_filtered_channels(native_decoded_linear(0u, uv, size, mode, mn, mx,exact_texel_filter));
             } else {
                 var sum = vec4<f32>(0.0);
                 for (var i = 0u; i < footprint.count; i++) {
                     sum += native_decoded_linear(0u, uv + pc_material_offset(footprint, i), size, mode, mn, mx,exact_texel_filter);
                 }
-                t = pc_round_sample(sum / f32(footprint.count));
+                t = source_filtered_channels(sum / f32(footprint.count));
             }
         }
-        let tr = i32(t.x);
-        let tg = i32(t.y);
-        let tb = i32(t.z);
         let ta = i32(t.w);
         let tcc = (flags & F_TCC) != 0u;
         switch ((modes >> 20u) & 3u) {
             case 0u {
-                r = clamp((tr * r) >> 7u, 0, 255);
-                g = clamp((tg * g) >> 7u, 0, 255);
-                bl = clamp((tb * bl) >> 7u, 0, 255);
+                if (PC_MATERIAL) {
+                    rgb=clamp(t.rgb*rgb*(1.0/128.0),vec3f(0.0),vec3f(255.0));
+                } else {
+                    exact_rgb=clamp((vec3i(t.rgb)*exact_rgb)>>vec3u(7u),vec3i(0),vec3i(255));
+                }
                 if (tcc) {
                     a = clamp((ta * a) >> 7u, 0, 255);
                 }
             }
             case 1u {
-                r = tr;
-                g = tg;
-                bl = tb;
+                if (PC_MATERIAL) { rgb=t.rgb; }
+                else { exact_rgb=vec3i(t.rgb); }
                 if (tcc) {
                     a = ta;
-                }
-            }
-            case 2u {
-                r = clamp(((tr * r) >> 7u) + a, 0, 255);
-                g = clamp(((tg * g) >> 7u) + a, 0, 255);
-                bl = clamp(((tb * bl) >> 7u) + a, 0, 255);
-                if (tcc) {
-                    a = clamp(ta + a, 0, 255);
                 }
             }
             default {
-                r = clamp(((tr * r) >> 7u) + a, 0, 255);
-                g = clamp(((tg * g) >> 7u) + a, 0, 255);
-                bl = clamp(((tb * bl) >> 7u) + a, 0, 255);
+                if (PC_MATERIAL) {
+                    rgb=clamp(t.rgb*rgb*(1.0/128.0)+vec3f(f32(a)),vec3f(0.0),vec3f(255.0));
+                } else {
+                    exact_rgb=clamp(((vec3i(t.rgb)*exact_rgb)>>vec3u(7u))+vec3i(a),vec3i(0),vec3i(255));
+                }
                 if (tcc) {
-                    a = ta;
+                    if (((modes>>20u)&3u)==2u) { a=clamp(ta+a,0,255); }
+                    else { a=ta; }
                 }
             }
         }
     }
     if ((flags & F_FGE) != 0u) {
-        let f = i32(in.fog + 0.001);
-        let fc = setups[b + 21u];
-        r = (f * r + (255 - f) * i32(fc & 0xFFu)) >> 8u;
-        g = (f * g + (255 - f) * i32((fc >> 8u) & 0xFFu)) >> 8u;
-        bl = (f * bl + (255 - f) * i32((fc >> 16u) & 0xFFu)) >> 8u;
+        let packed=setups[b+21u];
+        let color=vec3u(packed,packed>>8u,packed>>16u)&vec3u(255u);
+        if (PC_MATERIAL) {
+            // Preserve the authored 255/256 fog scale without intermediate
+            // byte floors in native RGB interpolation and modulation.
+            rgb=(in.fog*rgb+(255.0-in.fog)*vec3f(color))*(1.0/256.0);
+        } else {
+            let f=i32(in.fog+0.001);
+            exact_rgb=(f*exact_rgb+(255-f)*vec3i(color))>>vec3u(8u);
+        }
     }
-    return vec4i(r,g,bl,a);
+    return SourceColor(rgb,exact_rgb,a);
 }
 
 fn discrete_fragment(raw: VOut) -> VOut {
@@ -1696,8 +1711,9 @@ fn shade(in: VOut) -> Shaded {
         let row=((2u*u32(in.pos.y)+1u)*u32(view.y))/(2u*u32(view.z));
         if ((row&1u)==(scan_mask&1u)) { discard; }
     }
-    let rgba=shade_source(in,b,dsx,dsy);
-    let r=rgba.r; let g=rgba.g; let bl=rgba.b; let a=rgba.a;
+    let source=shade_source(in,b,dsx,dsy);
+    let rgb=source.exact_rgb;
+    let r=rgb.r; let g=rgb.g; let bl=rgb.b; let a=source.alpha;
     // Test the shaded alpha, AFTER texture function and BEFORE FBA writes
     // its forced bit. For split AFAIL draws, only the colour passes use
     // this gate; the depth pass must also see samples from the plain gate.
@@ -1908,15 +1924,15 @@ fn pc_material_source(in: VOut) -> PcSource {
     let dsy=dpdyFine(in.st);
     if (in.line_info.x<0.0) { discard; }
     let source=shade_source(in,b,dsx,dsy);
-    let accepted=pc_coverage(u32(source.a),b);
+    let accepted=pc_coverage(u32(source.alpha),b);
     if ((PC_COVERAGE==1u && !accepted) || (PC_COVERAGE==2u && accepted)) { discard; }
     if (PC_COLOR_COVERAGE && !accepted) { return PcSource(vec4f(0.0),0.0,0.0); }
-    let alpha=u32(source.a)&255u;
+    let alpha=u32(source.alpha)&255u;
     let factor=(setups[b+7u]>>16u)&3u;
     var weight=1.0; // the RGB24 destination has opaque coverage
-    if (factor==0u) { weight=f32(source.a)/128.0; }
+    if (factor==0u) { weight=f32(source.alpha)/128.0; }
     if (factor==2u) { weight=f32(setups[b+9u]&255u)/128.0; }
-    var rgb=vec3f(source.rgb)/255.0;
+    var rgb=source.rgb/255.0;
     // Apply the source contribution before RGBA8 clamps fragment outputs.
     // Untextured tint may exceed 255 even with ordinary [0,1] opacity.
     if (PC_PREMULTIPLY==1u) { rgb*=weight; }
@@ -1973,7 +1989,8 @@ fn fs_field_capture(in: VOut) -> @location(0) vec4f {
     if (at!=0xffffffffu) {
         // Gather keeps the source shader and the original alpha reference.
         let b=setup_base(in.si);
-        let c=vec4u(shade_source(in,b,dsx,dsy));
+        let source=shade_source(in,b,dsx,dsy);
+        let c=vec4u(vec4i(source.exact_rgb,source.alpha));
         let packed=c.r|(c.g<<8u)|(c.b<<16u)|(c.a<<24u);
         // 16-bit Z, validity bit, 8-bit AREF.
         let depth_and_gate=source_depth(in)|65536u|((setups[b+8u]&255u)<<24u);

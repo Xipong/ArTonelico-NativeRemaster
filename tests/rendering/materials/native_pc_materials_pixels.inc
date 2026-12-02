@@ -616,6 +616,107 @@ void overlapping_coverage_pixels() {
     std::puts("PASS PC coverage: overlapping triangles preserve ordered RGBA and strict D32.");
 }
 
+// Continuous material color has its own independent reference. Alpha stays
+// discrete next to AREF even when color, tint, texture and fog are fractional.
+void continuous_color_pixels() {
+    struct Case { bool textured,linear,fog,conditional;unsigned function; };
+    constexpr std::array cases{Case{false,false,false,false,0},Case{false,false,true,false,0},
+        Case{true,false,false,false,0},Case{true,true,false,false,0},
+        Case{true,true,true,true,0},Case{true,true,true,true,1},
+        Case{true,true,true,true,2},Case{true,true,true,true,3}};
+    constexpr std::array<unsigned,3> left{19,73,137},right{211,163,53},tint{201,173,149},fog_color{61,29,101};
+    constexpr unsigned texture_rgb[4]={0x0065b33du,0x003217c1u,0x00a17b6bu,0x00d3a51fu};
+    unsigned checked=0;
+    for (unsigned format:{PSMCT24,PSMCT32}) for (unsigned index=0;index<cases.size();++index) {
+        const auto test=cases[index];
+        // Isolate hardware UNORM filtering from color-gain rounding. The
+        // conditional cases below exercise modulation/fog with exact taps.
+        const bool filter_only=test.textured && test.linear && !test.conditional;
+        const auto low=filter_only ? std::array<unsigned,3>{128,128,128} : left;
+        const auto high=filter_only ? low : right;
+        const auto gain=filter_only ? low : tint;
+        initialize(format);
+        Layer layer;layer.w=32;layer.z=200;layer.blend=Blend::over;
+        layer.alpha_test=true;layer.alpha_fail=2;
+        layer.reference=test.conditional ? (test.function==2 ? 80u : 64u) : 0u;
+        layer.linear=test.linear;
+        const unsigned vertex_alpha=!test.textured ? 64u : test.function>=2 ? 16u : 128u;
+        if(test.textured) {
+            layer.image=at1_tim2_transfer::kNativeSourceBit|(0x50434d5800ull+index);
+            for(unsigned i=0;i<4;++i)layer.texels[i]=texture_rgb[i]|((filter_only ? 128u : i&1 ? 65u : 63u)<<24);
+        }
+        auto item=recipe(layer,format,0x5801);
+        item.source.tint=0x80000000u|gain[0]|(gain[1]<<8)|(gain[2]<<16);
+        item.source.fog=201.3f;
+        item.state.fogcol=fog_color[0]|(fog_color[1]<<8)|(fog_color[2]<<16);
+        if(test.textured)item.state.ctx[0].tex0|=std::uint64_t(test.function)<<35;
+        if(test.fog)item.source.prim|=32u;
+        item.state.prim=item.source.prim;
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        for(auto &vertex:std::span(mesh->vertices).first(mesh->count)) {
+            const bool at_right=vertex.uv[0]!=0;
+            const auto &rgb=at_right ? high : low;
+            vertex.rgba=rgb[0]|(rgb[1]<<8)|(rgb[2]<<16)|(vertex_alpha<<24);
+            vertex.fog=at_right ? 243.75f : 27.25f;
+        }
+        item.source.geometry=std::move(mesh);
+        queue(item);const auto encoder=encode();
+        const auto actual=read(encoder,SC.gen->color,SC.gen->depth);
+        unsigned rejected=0,accepted=0;
+        for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
+            const double u=(x+.5-layer.x)/layer.w,v=(y+.5-layer.y)/layer.h;
+            const bool inside=u>=0 && u<1 && v>=0 && v<1;
+            unsigned expected=background;
+            if(inside) {
+                std::array<double,4> sample{};
+                if(test.textured)for(unsigned channel=0;channel<4;++channel) {
+                    const auto tap=[&](unsigned i){return double((layer.texels[i]>>(8*channel))&255u);};
+                    if(test.linear) {
+                        const double fu=std::clamp(u*2-.5,0.,1.),fv=std::clamp(v*2-.5,0.,1.);
+                        sample[channel]=std::lerp(std::lerp(tap(0),tap(1),fu),std::lerp(tap(2),tap(3),fu),fv);
+                    } else sample[channel]=tap(unsigned(v*2)*2+unsigned(u*2));
+                }
+                const unsigned texture_alpha=unsigned(std::lround(sample[3]));
+                unsigned alpha=vertex_alpha;
+                if(test.textured)alpha=test.function==0 ? std::min(texture_alpha*vertex_alpha/128,255u) :
+                    test.function==2 ? std::min(texture_alpha+vertex_alpha,255u) : texture_alpha;
+                const bool pass=alpha>=layer.reference;
+                if(pass) {
+                    ++accepted;
+                    expected=format==PSMCT24 ? background&0xff000000u : alpha<<24;
+                    for(unsigned channel=0;channel<3;++channel) {
+                        double color=std::lerp(double(low[channel]),double(high[channel]),u)*gain[channel]/128.;
+                        if(test.textured)color=test.function==1 ? sample[channel] :
+                            std::clamp(color*sample[channel]/128.+(test.function>=2 ? vertex_alpha : 0u),0.,255.);
+                        if(test.fog) {
+                            const double fog=std::lerp(27.25,243.75,u)*double(item.source.fog)/255.;
+                            color=(fog*color+(255.-fog)*fog_color[channel])/256.;
+                        }
+                        const double opacity=double(alpha)/128.,destination=(background>>(8*channel))&255u;
+                        const auto stored=std::clamp(std::lround(color*opacity+destination*(1.-opacity)),0l,255l);
+                        expected|=unsigned(stored)<<(8*channel);
+                    }
+                } else ++rejected;
+            }
+            const auto at=y*width+x;
+            for(unsigned channel=0;channel<4;++channel) {
+                const int got=(actual.color[at]>>(8*channel))&255u,wanted=(expected>>(8*channel))&255u;
+                if(std::abs(got-wanted)>(channel==3 ? 0 : 1)) {
+                    std::cerr<<"continuous PC color: format="<<format<<" case="<<index<<" pixel="<<x<<','<<y
+                        <<" got="<<std::hex<<actual.color[at]<<" expected="<<expected<<std::dec<<'\n';
+                    throw std::runtime_error("continuous native color differs from independent material equation");
+                }
+            }
+            need(actual.depth[at]==(inside ? 200.f/16777216.f : 0.f),
+                "continuous RGB changed native depth, including rejected ZB_ONLY coverage");
+        }
+        need(accepted && (!test.conditional || rejected),"continuous material exercised both sides of its alpha gate");
+        ++checked;
+    }
+    std::cout<<"PASS PC continuous RGB: "<<checked
+        <<" CT24/CT32 tint, point/linear TFX and authored fog cases preserve discrete alpha and depth.\n";
+}
+
 void pixels() {
     pc_track_materials=true;pc_material_draws=0;
     unsigned cases=0;
@@ -670,6 +771,7 @@ void pixels() {
     model_pixels();
     std::cout<<"PC_ROUTE native_material_draws="<<pc_material_draws<<'\n';
     std::cout<<"PASS PC materials: "<<cases<<" CT24/CT32 source-over/reverse, additive/subtractive/difference, cutout, FB_ONLY/ZB_ONLY/RGB_ONLY, zero-alpha depth, crossing depth and bounded layer accumulation cases.\n";
+    continuous_color_pixels();
 }
 
 #ifndef AT1_NATIVE_PC_ONLY

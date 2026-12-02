@@ -195,6 +195,15 @@ HD repeat/clamp и помещённые в изображение region-clamp c
 alpha не участвует в тесте. Реальная смешанная alpha coverage и region-repeat
 сохраняют необходимую точную выборку.
 
+У PC materials RGB остаётся вещественным после выборки, интерполяции
+вершин, texture function, tint и fog до преобразования render attachment.
+Промежуточные округления каналов к байтам не участвуют в этом пути.
+Исходный масштаб fog `255/256` и усиленный tint сохраняются. Alpha
+вычисляется отдельно в целых значениях: coverage, blend weight, FBA и
+сохраняемый alpha byte не зависят от округления RGB. Упорядоченные эффекты
+используют ту же функцию выборки и shading с целочисленной специализацией
+RGB; выбор специализации закреплён в pipeline.
+
 В ограниченном окне `AT1_RENDER_TAIL_TRACE=FIRST:LAST` источник печатает
 `world-material-census` и `world-material-state`: фактические alpha test/fail,
 blend, masks, depth domain и готовые coverage passes. Строки имеют scope
