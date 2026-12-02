@@ -58,6 +58,11 @@ def test_persistent_qmap_sources(tmp_path):
     oracle+='template<unsigned Kind> static void retail_qmap(ps2::Cpu &c){\n'
     for kind in range(5):oracle+=f'if constexpr(Kind=={kind})retail_{kind}(c);\n'
     oracle+='}\n'
+    oracle+=wrap('retail_local_bounds',scene.block(old,0x15f5c4,0x15f63c))
+    roster=scene.block(old,0x15f63c,0x15f730)
+    roster=roster.replace('unit_0017(c, 126u, depth + 1u)','retail_local_bounds(c,depth+1)')
+    roster=roster.replace('unit_0017(c, 132u, depth + 1u)','admitted_local_item(c)')
+    oracle+=wrap('retail_local_roster',roster)
     (tmp_path/'retail_qmap_world_oracle.inc').write_text(oracle)
     exe=tmp_path/'qmap-world'
     command=shlex.split(os.environ.get('CXX','clang++'))+[

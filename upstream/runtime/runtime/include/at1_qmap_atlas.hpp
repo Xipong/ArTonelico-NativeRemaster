@@ -476,12 +476,60 @@ inline void test_local_list_bounds(Cpu &c) { // 0x15F5C4
     ret();
 }
 
+// The pure admission routine can reject a static prefix without calling an
+// item author. Leave one rejected slot to reproduce the final guest scratch
+// registers, and use the exact missed branch cost for scheduler accounting.
+struct LocalRejectedPrefix {
+    struct Page {
+        unsigned address{};
+        std::uint64_t revision{};
+    };
+    static constexpr unsigned record_bytes=48;
+    unsigned first{},last{},center_x{},center_y{};
+    int elapsed{};
+    std::uint64_t epoch{};
+    std::array<Page,8> pages{};
+    unsigned page_count{};
+
+    bool watch(unsigned address,unsigned bytes) {
+        if(!field_camera::span(address,bytes))return false;
+        constexpr unsigned page_size=1u<<ram_revision::page_shift;
+        for(auto page=address&~(page_size-1);page<address+bytes;page+=page_size) {
+            const auto used=std::span(pages).first(page_count);
+            if(std::ranges::any_of(used,[&](const auto &item){return item.address==page;}))continue;
+            if(page_count==pages.size())return false;
+            pages[page_count++]={page,ram_revision::stamp(page,1,true)};
+        }
+        return true;
+    }
+
+    bool current() const {
+        return epoch==scene_source::world_epoch.load(std::memory_order_acquire) &&
+            std::ranges::all_of(std::span(pages).first(page_count),[](const auto &item) {
+                return ram_revision::stamp(item.address,1,false)==item.revision;
+            });
+    }
+};
+inline std::array<LocalRejectedPrefix,32> local_rejected_prefixes{};
+
 // Authenticated local Qmap roster, before any perspective projection. The
 // sentinel and slot reads occur after callbacks; the list is not immutable.
 template<UnitFn Unit>
 inline void route_local_list(Cpu &c,unsigned pc,unsigned depth) {
     const LocalPlacementRun placements;
     auto &r=c.r;auto &f=c.f;auto &v=c.vu0;
+    std::optional<LocalRejectedPrefix> prefix;
+    bool first_test=false;
+    int first_budget=0,test_budget=0;
+    const auto cache=[](unsigned first) -> LocalRejectedPrefix & {
+        return local_rejected_prefixes[((first>>4)^(first>>12))%local_rejected_prefixes.size()];
+    };
+    const auto finish_prefix=[&] {
+        constexpr unsigned minimum_skip=4*LocalRejectedPrefix::record_bytes;
+        if(prefix && prefix->last>=prefix->first+minimum_skip && prefix->current())
+            cache(prefix->first)=*prefix;
+        prefix.reset();
+    };
     const auto call=[&](unsigned entry,unsigned target,unsigned resume) {
         r[31].sd[0]=static_cast<std::int32_t>(resume);
         if(depth>=kMaxDepth){c.pc=target;return false;}
@@ -516,29 +564,65 @@ inline void route_local_list(Cpu &c,unsigned pc,unsigned depth) {
         c.budget-=39;f[20]=f[0]^fp::kSign;
         if(!r[15].d[0])goto done;
         f[0]=fp::cvt_w_s(f[21]);--c.budget;
+        first_test=depth<kMaxDepth;
         goto test;
     }
     case 0x15F6DC:test:
+        test_budget=c.budget;
+        if(prefix && !(prefix->watch(r[16].w[0],40) &&
+           prefix->watch(ld32(r[16].w[0]+36),20)))
+            finish_prefix();
         set32(r[4],f[0]);f[0]=fp::cvt_w_s(f[20]);set32(r[5],f[0]);
         c.budget-=5;r[6].d[0]=r[16].d[0];
         if(!call(126,0x15F5C4,0x15F6F0))return;
         [[fallthrough]];
     case 0x15F6F0:
         c.budget-=2;
-        if(!r[2].d[0]){set32(r[16],r[16].w[0]+48);goto next;}
+        if(!r[2].d[0]) {
+            if(prefix) {
+                prefix->last=r[16].w[0];
+                prefix->elapsed=first_budget-test_budget;
+            }
+            set32(r[16],r[16].w[0]+LocalRejectedPrefix::record_bytes);
+            goto next;
+        }
+        first_test=false;
+        finish_prefix();
         r[4].d[0]=r[17].d[0];c.budget-=3;
         r[5].d[0]=r[16].d[0];
         if(!call(132,0x15F730,0x15F704))return;
         [[fallthrough]];
     case 0x15F704:
-        set32(r[16],r[16].w[0]+48);--c.budget;
+        set32(r[16],r[16].w[0]+LocalRejectedPrefix::record_bytes);--c.budget;
     next:
         set32(r[15],ld32(r[16].w[0]));c.budget-=3;
         if(r[15].d[0]) {
             f[0]=fp::cvt_w_s(f[21]);
-            if(c.budget<0 && preempt(c)){c.pc=0x15F6DC|kUnwind;return;}
+            if(c.budget<0) {
+                finish_prefix();
+                first_test=false;
+                if(preempt(c)){c.pc=0x15F6DC|kUnwind;return;}
+            }
+            // The first rejection is always live. A run beginning with an
+            // admitted item pays no residency cache probe or page subscription.
+            if(std::exchange(first_test,false)) {
+                const auto first=r[16].w[0];
+                const auto &prior=cache(first);
+                if(prior.first==first && prior.center_x==f[0] && prior.center_y==f[20] &&
+                   c.budget>=prior.elapsed && prior.current()) {
+                    c.budget-=prior.elapsed;
+                    set32(r[16],prior.last);
+                } else {
+                    auto &candidate=prefix.emplace();
+                    candidate.first=first;
+                    candidate.center_x=f[0];candidate.center_y=f[20];
+                    candidate.epoch=scene_source::world_epoch.load(std::memory_order_acquire);
+                    first_budget=c.budget;
+                }
+            }
             goto test;
         }
+        finish_prefix();
         goto done;
     case 0x15F710:
         f[0]=fp::cvt_w_s(f[21]);--c.budget;
