@@ -139,7 +139,8 @@ def verify_draw_frame(stdout, stderr):
 
 
 def verify_world_pso_diagnostics(stdout, stderr, enabled):
-    witness = records(stdout, 'world-pso-diagnostic-input')
+    site = ('frame', 'command', 'primitive', 'setup', 'color')
+    witness = trace_records(stdout, 'world-pso-diagnostic-input', numbers=site + ('attempts',))
     lines = [line for line in stderr.splitlines() if line.startswith('[hw-pipeline] site=')]
     if len(witness) != 1:
         raise RuntimeError(f'expected one world PSO diagnostic workload receipt\n{stdout}{stderr}')
@@ -149,13 +150,12 @@ def verify_world_pso_diagnostics(stdout, stderr, enabled):
         return
 
     expected = witness[0]
-    rows = records('\n'.join(lines), 'hw-pipeline')
+    rows = trace_records('\n'.join(lines), 'hw-pipeline', numbers=site, strings=('create_ms', 'result'))
     scoped = [row for row in rows if row['frame'] == expected['frame']]
-    site = ('frame', 'command', 'primitive', 'setup', 'color')
-    if not 2 <= len(scoped) <= len(rows) < int(expected['attempts']):
+    if not 2 <= len(scoped) <= len(rows) < expected['attempts']:
         raise RuntimeError(f'world PSO diagnostics did not report both outcomes within a bounded log\n{stdout}{stderr}')
     if (any(row[key] != expected[key] for row in scoped for key in site) or
-            any(float(row['create_ms']) < 0 for row in scoped) or
+            any(not 0 <= float(row['create_ms']) < float('inf') for row in scoped) or
             [row['result'] for row in scoped[:2]] != ['failed', 'ok'] or
             any(row['result'] != 'failed' for row in scoped[2:])):
         raise RuntimeError(f'world PSO diagnostic attribution or retry outcomes do not match the caller\n{stdout}{stderr}')
