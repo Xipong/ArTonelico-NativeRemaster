@@ -3626,11 +3626,12 @@ int run_window(const std::function<int()> &emulate) {
             }
         }
     }
+    // Read the native display while the scene still owns its selected surface.
+    if (!write_closing_native_snapshot() && result == 0) result = 1;
 #ifdef PS2_GPU
     if (g_scheduled_gpu) ps2::renderer::gpu::set_scheduled_presentation(false); // drain before stats/SDL teardown
     ps2::renderer::gpu::finish_motion_output();
 #endif
-    if (!write_closing_native_snapshot() && result == 0) result = 1;
     ps2::report_render_statistics();
 
     ps2::flush_memory_card();
