@@ -430,3 +430,60 @@ def test_offline_validator_rejects_noncanonical_or_tampered_tree(disc, tmp_path,
         manifest_path.write_text(json.dumps(manifest))
     with pytest.raises(ValueError, match=message):
         cd.validate_component_data_dir(out)
+
+
+def _validate_cli(root, monkeypatch, capsys):
+    monkeypatch.setattr(sys, 'argv', ['build_component_data.py', '--validate', str(root)])
+    with pytest.raises(SystemExit) as result:
+        cd.main()
+    assert result.value.code == 1
+    output = capsys.readouterr()
+    assert not output.out
+    return output.err
+
+
+@pytest.mark.parametrize('disc', ['split-both'], indirect=True)
+def test_validate_cli_points_out_installation_structure_problems(disc, tmp_path, monkeypatch, capsys):
+    source, _, _ = disc
+    out = tmp_path / 'game data'
+    cd.build_component_data(source, out)
+    # Cover missing STREAM.AFS too (before the roster, the old probe failed
+    # here prematurely), wrong case, and an unsafe substitution for a file.
+    (out / cd.streams.COMPONENT_PATH).unlink()
+    (out / 'movies/OPENING.SFD').rename(out / 'movies/opening.sfd')
+    module = out / 'system/MODULES/IOPRP.IMG'
+    module.unlink()
+    module.symlink_to(source)
+    (out / 'assets/unrelated.dds').write_bytes(b'leave in place')
+    error = _validate_cli(out, monkeypatch, capsys)
+    assert 'missing' in error and repr(cd.streams.COMPONENT_PATH) in error
+    assert 'case' in error and "'movies/opening.sfd'" in error and "'movies/OPENING.SFD'" in error
+    assert 'regular file' in error and "'system/MODULES/IOPRP.IMG'" in error
+    assert 'unexpected' in error and "'assets/unrelated.dds'" in error
+    assert str(out) in error and 'extract' in error and 'import' in error
+    assert module.is_symlink() and (out / 'assets/unrelated.dds').read_bytes() == b'leave in place'
+
+
+def test_validate_cli_reports_truncated_component_with_sizes(disc, tmp_path, monkeypatch, capsys):
+    source, _, _ = disc
+    out = tmp_path / 'game-data'
+    cd.build_component_data(source, out)
+    component = out / 'movies/OPENING.SFD'
+    original = component.read_bytes()
+    component.write_bytes(original[:1])
+    error = _validate_cli(out, monkeypatch, capsys)
+    assert "'movies/OPENING.SFD'" in error
+    assert f'bytes: expected {len(original)}, found 1' in error
+    assert component.read_bytes() == original[:1]
+
+
+def test_validate_cli_bounds_the_number_of_installation_problems(disc, tmp_path, monkeypatch, capsys):
+    source, _, _ = disc
+    out = tmp_path / 'game-data'
+    cd.build_component_data(source, out)
+    extras = [out / f'unrelated-{i}.bin' for i in range(10)]
+    for extra in extras:
+        extra.touch()
+    error = _validate_cli(out, monkeypatch, capsys)
+    assert 0 < error.count('unexpected component') < len(extras)
+    assert 'more' in error and all(extra.is_file() for extra in extras)
