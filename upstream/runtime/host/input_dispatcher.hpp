@@ -110,9 +110,13 @@ public:
         active_[unsigned(source)][port]=false;
         if(source==Source::desktop) { desktop_.reset(); revoke(Source::navigation,port,time); }
         std::size_t keep=0;
-        for(std::size_t i=0;i<size_;++i)
-            if((queue_[i].target!=Target::game && queue_[i].target!=Target::pointer) || queue_[i].event.source!=source || queue_[i].event.port!=port)
-                queue_[keep++]=queue_[i];
+        for(std::size_t i=0;i<size_;++i) {
+            const auto &entry=queued(i);
+            if((entry.target==Target::game || entry.target==Target::pointer) &&
+                entry.event.source==source && entry.event.port==port) continue;
+            if(keep!=i) queued(keep)=entry;
+            ++keep;
+        }
         size_=keep;
         if(!active)return;
         enqueue({{Action{},Edge::reset,source,std::uint8_t(port),0,time},Target::game});
@@ -121,8 +125,8 @@ public:
         // Consumers may revoke a game owner when a menu event opens a page.
         // Pop before dispatch so those barriers also retire the remaining batch.
         while(size_) {
-            const auto event=queue_[0];
-            for(std::size_t i=1;i<size_;++i) queue_[i-1]=queue_[i];
+            const auto event=queue_[head_];
+            head_=(head_+1)%queue_.size();
             --size_; consume(event);
         }
     }
@@ -171,15 +175,16 @@ private:
             if(!enqueue({{Action(a),(actions&(1u<<a))?Edge::press:Edge::release,source,std::uint8_t(port),0,time},Target::game,false,{},activity})) return false;
         return true;
     }
+    RoutedAction &queued(std::size_t offset) { return queue_[(head_+offset)%queue_.size()]; }
     bool enqueue(RoutedAction event) {
         if(size_==queue_.size()) {
             // No lost release and no partial click replay after a consumer stall.
-            size_=0; held_={}; active_={}; desktop_.reset();
+            head_=size_=0; held_={}; active_={}; desktop_.reset();
             for(unsigned s=0;s<unsigned(Source::count);++s)for(unsigned p=0;p<2;++p)
                 queue_[size_++]={{{},Edge::reset,Source(s),std::uint8_t(p),++sequence_,event.event.timestamp},Target::game};
             return false;
         }
-        event.event.sequence=++sequence_; queue_[size_++]=event;
+        event.event.sequence=++sequence_; queued(size_++)=event;
         return true;
     }
     desktop_input::Snapshot desktop_{};
@@ -188,7 +193,7 @@ private:
     std::array<std::array<std::uint32_t,2>,unsigned(Source::count)> held_{};
     std::array<std::array<bool,2>,unsigned(Source::count)> active_{};
     std::array<RoutedAction,256> queue_{};
-    std::size_t size_{};
+    std::size_t head_{},size_{};
     std::uint64_t sequence_{};
 };
 } // namespace at1_host_input

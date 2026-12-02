@@ -51,8 +51,40 @@ static void verify_dispatch_ownership() {
     assert(game.latch().buttons(1)==(1u<<13));
 }
 
+static void verify_wrapped_revoke() {
+    InputDispatcher queue;
+    for(unsigned t=0;t<253;++t) queue.menu(Action::up,Edge::press,t);
+    std::uint32_t t=0;
+    queue.drain([&](const RoutedAction &e) { assert(e.event.timestamp==t++); });
+    assert(t==253);
+
+    // With only three slots left before physical wrap, interleave targets.
+    // The first consumer can revoke already-queued pointer work, and append
+    // more menu work. All surviving events keep their original sequence.
+    queue.menu(Action::menu,Edge::press,253);
+    queue.pointer({},254);
+    queue.menu(Action::confirm,Edge::release,255);
+    queue.controller(1,1u<<13,256);
+    queue.pointer({},257);
+    queue.menu(Action::up,Edge::press,258);
+    std::vector<std::uint32_t> seen;
+    std::uint64_t sequence=0;
+    queue.drain([&](const RoutedAction &e) {
+        seen.push_back(e.event.timestamp);
+        assert(e.event.sequence>sequence); sequence=e.event.sequence;
+        if(e.event.timestamp==253) {
+            queue.revoke(Source::pointer,0,259);
+            queue.menu(Action::up,Edge::release,260);
+            assert(e.event.timestamp==253); // callback still owns its popped event
+        } else if(e.event.timestamp==259) {
+            assert(e.event.source==Source::pointer && e.event.edge==Edge::reset);
+        }
+    });
+    assert((seen==std::vector<std::uint32_t>{253,255,256,258,259,260}));
+}
 int main() {
     verify_dispatch_ownership();
+    verify_wrapped_revoke();
     InputDispatcher queue;
     at1::input::Timeline<> game;
     std::vector<RoutedAction> menu;
