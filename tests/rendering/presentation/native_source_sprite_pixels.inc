@@ -91,15 +91,16 @@ void native_source_sprite_pixels() {
         };
         publish(image_a,1,0);publish(image_b,2,1);
         draw(0,image_a,0);draw(1,image_b,1);draw(2,image_a,0);
-        // Queued earlier draws must keep the previous image and selected
-        // palette when the owner replaces its current value.
-        publish(image_a,3,0);draw(3,image_a,0);
+        // The clipped and unclipped atlas draws share the same resident
+        // binding and setup. Other cases exercise image revision retention.
+        if(!atlas_edges)publish(image_a,3,0);
+        draw(3,image_a,0);
         gpu::retire_images(image_a);gpu::retire_images(image_b);gpu::retire_images(palette_id);
         for(unsigned ordinal=0;ordinal<4;++ordinal) {
             const auto actual=gpu::capture_span({resources,resources->colors[0],ordinal*2,1});
             need(actual.size()==768,
                 "capture source-owned sprite after image retirement");
-            const auto version=ordinal==1?2u:ordinal==3?3u:1u;
+            const auto version=ordinal==1 ? 2u : ordinal==3 && !atlas_edges ? 3u : 1u;
             for(unsigned y=0;y<16;++y)for(unsigned x=0;x<16;++x) {
                 // The stretched rectangle keeps its existing continuous
                 // chart: floor(.5 + (pixel + .5)/2). Unit sprites own
