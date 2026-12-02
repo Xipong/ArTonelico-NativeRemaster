@@ -67,8 +67,11 @@ def verify_draw_frame(stdout, stderr):
     differences = {name: (value, actual[name]) for name, value in expected.items() if actual[name] != value}
     if differences:
         raise RuntimeError(f'frame telemetry disagrees with renderer inputs and HAL calls: {differences}')
-    if not 0 < actual['coverage_passes'] <= expected['direct_draw_calls']:
-        raise RuntimeError('fixture needs observable coverage draw calls within the observed direct HAL work')
+    # Only the mixed-alpha leaves are authored for direct drawing. Count their
+    # coverage work from HAL calls independently of how each leaf was split.
+    if actual['coverage_passes'] != expected['direct_draw_calls']:
+        raise RuntimeError(f"coverage telemetry reports {actual['coverage_passes']} draws, "
+                           f"HAL received {expected['direct_draw_calls']} coverage draws")
 
     authored = unique_records(trace_records(stdout, 'draw-object-witness', numbers=OBJECT_KEY + ('visible',)), OBJECT_KEY)
     if (len(authored) != expected['source_objects'] or any(row['visible'] not in (0, 1) for row in authored.values()) or
