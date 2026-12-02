@@ -352,9 +352,12 @@ constexpr Material compile_proven(const AuthoredRaster &raster,Proof proof) {
     }
     if (result.intent==Intent::opaque && count==1 && coverage_passes[0].gate==Gate::passed)
         result.intent=Intent::cutout;
-    // With no writable alpha, a rejected ZB_ONLY fragment can preserve
-    // RGB using the source-over blend identity and still write its depth.
-    if (count==2 && fail==2 && !(color_mask&8u) && result.intent==Intent::source_over && result.source_weight) {
+    // A rejected ZB_ONLY fragment still writes depth. Zero shader color
+    // and weight preserve RGB for source-over, additive and subtractive
+    // blending when the attachment does not write physical alpha.
+    const bool preserves_rgb_at_zero=(result.intent==Intent::source_over && result.source_weight) ||
+        result.intent==Intent::additive || result.intent==Intent::subtractive;
+    if (count==2 && fail==2 && !(color_mask&8u) && preserves_rgb_at_zero) {
         coverage_passes[0].gate=Gate::color_or_depth;
         count=1;
     }
