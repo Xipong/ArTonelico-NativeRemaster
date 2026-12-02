@@ -346,6 +346,22 @@ void field_source_input(){
  bridge.shown_scene(0,retired_source,false,{},playout);
  check(!field.on_frame_presented(retired_source,true) && !bridge.original_playout_ticks(retired_source),
        "old timeline reused a delayed input receipt after restore");
+
+ // Aim at the floor near X=18. It is beyond the classic left clip,
+ // but it projects to window X=33 with the native 16:9 chart.
+ ps2::st32(camera+1008,std::bit_cast<std::uint32_t>(matrix[12]-116.f*512.f));
+ at1::camera::publish_x_scale(at1::camera::wide_x_scale);
+ bridge.publish_environment({true,true,true,55,1280,720,1280,720});
+ begin(retired_source);draw();
+ const auto wide_frame=retired_source+1;
+ seal(wide_frame);bridge.shown_scene(7,wide_frame,false);
+ check(field.on_frame_presented(wide_frame,true,true,7),"wide field ACK");
+ begin(wide_frame);
+ const auto side=bridge.click_window(wide_frame,33,523,{0,0,1280,720},55,false);
+ check(side.generation&&!side.buttons,"shown 16:9 field did not admit its side");
+ c=selector();move(c);
+ check(c.pc==0x1a3b4c && position(ram,sp-112)[0]<start[0] && position(ram,actor+96)==start,
+       "16:9 side click did not drive the original collision sweep");
  field.cancel();
 }
 // Invalid dispatch keys and drifted source instructions must retire an admitted

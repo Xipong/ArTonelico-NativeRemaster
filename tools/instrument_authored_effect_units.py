@@ -214,13 +214,8 @@ def original_projected_hse(block):
     # Invert only the established read-only observations at their exact
     # source labels. Keep them in the emitted code and reject duplicates,
     # moved hooks, changed arguments or any other predecessor edits.
-    hooks=(
-        (0x128728,'ps2::at1_scene_capture::actor_scene::finish_part(c);'),
-        (0x128728,'ps2::at1_battle_pointer::notify(c, ps2::at1_battle_pointer::Seam::body_drawn);'),
-    )
-    for pc,hook in hooks:
-        label=f'\nL_{pc:08X}:\n'
-        block=known_optional(block,label+'    '+hook+'\n',label)
+    label='\nL_00128728:\n'
+    block=known_optional(block,label+'    ps2::at1_scene_capture::actor_scene::finish_part(c);\n',label)
     from instrument_scene_units import ACTOR_SCENE_HOOKS
     for pc,hook in ACTOR_SCENE_HOOKS.items():
         label=f'\nL_{pc:08X}:\n'

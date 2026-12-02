@@ -81,7 +81,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         surface.geometry_serial=geometry ? geometry->identity.serial : 0;
         surface.geometry_image=geometry ? geometry->image : 0;
-        if(surface.space!=surface_.space) {capture_={};size_=0;++epoch_;}
+        if(surface.space!=surface_.space || surface.scene_pointer!=surface_.scene_pointer) {capture_={};size_=0;++epoch_;}
         const bool same_drag=surface.drag_owner && surface.drag_owner==surface_.drag_owner &&
             surface.drag_regions==surface_.drag_regions && surface.kind==SurfaceKind::menu && surface.space==surface_.space;
         if(surface.generation!=surface_.generation || surface.kind!=surface_.kind) {
@@ -144,7 +144,7 @@ public:
         std::lock_guard lock(mutex_);
         scene_timeline_=timeline;
         shown_scene_=original_scene_=world_right_frame_=0;
-        if (surface_.world_pick) {size_=0;surface_admitted_=false;++epoch_;}
+        if (surface_.scene_pointer!=ScenePointer::none) {size_=0;surface_admitted_=false;++epoch_;}
         surface_playout_ticks_=original_playout_ticks_=0;
         mixed_scene_=false;
         shown_geometry_.reset();
@@ -169,6 +169,10 @@ public:
     // The supplied scene rectangle belongs to the host publication revision.
     PointerResult click_window(std::uint64_t frame,int x,int y,ClientViewport scene,std::uint64_t revision,bool right) {
         std::lock_guard lock(mutex_);
+        // The entire focused client can stop a field route, including the bars.
+        if (right && revision==environment_.viewport_revision && field_cancel_available() &&
+            x>=0 && y>=0 && x<environment_.client_width && y<environment_.client_height)
+            return click_locked(frame,0,0,true);
         int nx=0,ny=0;
         if(!window_point(x,y,scene,revision,nx,ny))return {true,0,0};
         return click_locked(frame,nx,ny,right);
@@ -213,16 +217,8 @@ private:
         PointerResult result{true, 0, surface_.generation};
         if (x < 0 || y < 0 || x >= 65536 || y >= 65536) return result;
         if (!right && surface_geometry_ && !contains_geometry(x,y)) return result;
-        if (!right && surface_.world_pick) {
-            // An exact original seen before EE has published it keeps that
-            // image ID. A mixed image waits for the right original so the
-            // field owner can compare the two endpoint picks.
-            const auto shown=shown_scene_ ? shown_scene_ : surface_.frame;
-            if (mixed_scene_ && !world_right_frame_) return result;
-            const auto target=mixed_scene_ ? world_right_frame_ : shown;
-            PointerCommand command{PointerAction::activate,surface_.generation,frame,x,y,target};
-            if (mixed_scene_) command.world_left_frame=shown;
-            emit(command);
+        if (!right && uses_scene_picture(PointerAction::activate)) {
+            emit_scene_pick(PointerAction::activate,frame,x,y);
             return result;
         }
         if(!right && surface_.kind==SurfaceKind::menu && surface_.drag_owner && allowed()) {
@@ -242,12 +238,12 @@ private:
         return result;
     }
     PointerResult wheel_locked(std::uint64_t frame,int x,int y,int direction) {
-        // Only an explicitly admitted settings owner consumes wheel bindings.
         if(surface_.kind!=SurfaceKind::menu || !surface_.can_adjust)return {};
         PointerResult result{true,0,surface_.generation};
-        if(!fresh(frame) || !direction || x<0 || y<0 || x>=65536 || y>=65536)return result;
-        if(size_<commands_.size())emit({direction>0?PointerAction::increment:PointerAction::decrement,
-            surface_.generation,frame,x,y,surface_.frame});
+        if(!fresh(frame) || !direction || x<0 || y<0 || x>=65536 || y>=65536 || size_==commands_.size())return result;
+        const auto action=direction>0 ? PointerAction::increment : PointerAction::decrement;
+        if (uses_scene_picture(action)) emit_scene_pick(action,frame,x,y);
+        else emit({action,surface_.generation,frame,x,y,surface_.frame});
         return result;
     }
 public:
@@ -263,7 +259,7 @@ public:
         while (size_) {
             const auto command = commands_[0];
             const bool live=command.generation==generation && command.frame<=frame && frame-command.frame<=2;
-            if (surface_.world_pick && command.action==PointerAction::activate && live &&
+            if (live && uses_scene_picture(command.action) &&
                 (!current || command.presented_frame>surface_.frame)) return false;
             // An earlier source hook may consume wheel only. Preserve a valid
             // click/cancel at the head for its established original handler.
@@ -301,10 +297,28 @@ private:
         // Position owns the queue for the duration of one physical gesture.
         emit({PointerAction::position,surface_.generation,frame,x,y,surface_.frame,capture_.gesture,capture_.target});
     }
+    bool uses_scene_picture(PointerAction action) const {
+        if (surface_.scene_pointer==ScenePointer::none) return false;
+        return action==PointerAction::activate ||
+            (surface_.scene_pointer==ScenePointer::battle_commands &&
+             (action==PointerAction::increment || action==PointerAction::decrement));
+    }
+    void emit_scene_pick(PointerAction action,std::uint64_t frame,int x,int y) {
+        const auto shown=shown_scene_ ? shown_scene_ : surface_.frame;
+        PointerCommand command{action,surface_.generation,frame,x,y,shown};
+        if (mixed_scene_) {
+            // The field can compare two endpoint floor picks. Battle hit
+            // geometry is available for original pictures only.
+            if (surface_.scene_pointer!=ScenePointer::field || !world_right_frame_) return;
+            command.world_left_frame=shown;
+            command.presented_frame=world_right_frame_;
+        }
+        emit(command);
+    }
     bool queue_command(const PointerCommand &command) {
-        // A field click replaces the destination, including a click that is
-        // still waiting for its camera. Other surfaces keep discrete actions.
-        if(command.action==PointerAction::position || (surface_.world_pick && command.action==PointerAction::activate)) {
+        // A field click replaces the current destination or an awaiting pick.
+        if(command.action==PointerAction::position ||
+           (surface_.scene_pointer==ScenePointer::field && command.action==PointerAction::activate)) {
             size_=1;commands_[0]=command;return true;
         }
         if(size_==commands_.size())return false;
@@ -322,7 +336,7 @@ private:
     }
     bool field_cancel_available() const {
         // Stopping a current walk has no spatial hit to prove.
-        return surface_.world_pick && surface_.can_cancel && admitted();
+        return surface_.scene_pointer==ScenePointer::field && surface_.can_cancel && admitted();
     }
     bool fresh(std::uint64_t frame) const {
         if (!admitted() || frame<surface_.frame) return false;
@@ -332,7 +346,7 @@ private:
                 surface_geometry_->identity.viewport==environment_.viewport_revision &&
                 surface_geometry_->identity.source==surface_.frame;
         return frame-surface_.frame<=2+surface_playout_ticks_ ||
-            (surface_.world_pick && original_scene_>surface_.frame && frame>=original_scene_ &&
+            (surface_.scene_pointer!=ScenePointer::none && original_scene_>surface_.frame && frame>=original_scene_ &&
              frame-original_scene_<=2+original_playout_ticks_);
     }
     bool contains_geometry(int x,int y) const {

@@ -151,7 +151,6 @@ public:
     bool click(Ram ram,std::uint64_t event_image,std::uint64_t viewport,bool wide,int x,int y,
                std::uint64_t world_left_frame=0){
         stop(); // a new click, including an unwalkable click, supersedes a goal
-        if(x<0||x>=65536||y<0||y>=65536)return false;
         const auto image_at=[&](std::uint64_t frame) {
             return history_.find([&](const Image&v){
                 return v.frame==frame&&v.viewport==viewport&&v.wide==wide&&matches(v,ram);
@@ -160,13 +159,9 @@ public:
         const auto* image=image_at(event_image);
         if(!image||last_<image->frame||last_-image->frame>3+image->playout_ticks)return false;
         const auto p=position(ram,actor+96);
-        if(!finite(p))return false;
-        const double sx=double(x)*640/65536,sy=double(y)*448/65536;
-        const int gy=static_cast<int>(std::lround(16*(1824+sy)));
         const auto pick=[&](const Image& picture) {
             // Invert the chart captured with the picture's own projection.
-            const int gx=static_cast<int>(std::lround(16*(1728+::at1::camera::unproject_x(sx,640,picture.x_scale))));
-            return ::at1::field_grid::pick(ram,grid,picture.matrix,gx,gy,p);
+            return ::at1::field_grid::pick(ram,grid,picture.matrix,x,y,picture.x_scale,p);
         };
         auto destination=pick(*image);
         if(world_left_frame) {

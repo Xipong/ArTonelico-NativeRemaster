@@ -1,6 +1,7 @@
 #pragma once
 
 #include "at1_field_grid.hpp"
+#include "at1_scene_visibility.hpp"
 
 #include <algorithm>
 #include <array>
@@ -59,23 +60,22 @@ struct Plane { double y, dx, dz; };
 
 } // namespace floor_picker_detail
 
-// Pick a unique, nearby geometric floor, not a route. Caller is responsible
-// for proving the map/camera lifetimes and feeding canonical, already-biased
-// GS XY 12.4 coordinates from the same presented viewport as the click.
+// Input is normalized in the displayed viewport. The source chart can
+// extend beyond the classic horizontal bounds after inverse projection.
 [[nodiscard]] inline std::optional<std::array<float, 3>> pick(
     std::span<const std::uint8_t> ram, std::uint32_t map,
-    const std::array<float, 16>& clip_columns, int screen_x16, int screen_y16,
-    std::array<float, 3> start) {
+    const std::array<float, 16>& clip_columns, int viewport_x, int viewport_y,
+    float x_scale, std::array<float, 3> start) {
     using namespace floor_picker_detail;
+    namespace scene = ps2::at1_scene_visibility;
     constexpr int radius_cells = 4;
     constexpr unsigned record_budget = 4096;
     constexpr double radius = radius_cells * double(kCellSize);
     constexpr double epsilon = 0.005;
-    // The canonical source rectangle in original GS 12.4 units.
-    constexpr int x_min = 1728 * 16, x_end = (1728 + 640) * 16;
-    constexpr int y_min = 1824 * 16, y_end = (1824 + 448) * 16;
+    constexpr int viewport_units = 65536;
     if (!map || (map & 3u) || !has(ram, map, 16) ||
-        screen_x16 < x_min || screen_x16 >= x_end || screen_y16 < y_min || screen_y16 >= y_end ||
+        viewport_x < 0 || viewport_x >= viewport_units || viewport_y < 0 || viewport_y >= viewport_units ||
+        !(x_scale > 0.f && x_scale <= camera::classic_x_scale) ||
         !std::all_of(start.begin(), start.end(), [](float v) { return std::isfinite(v); }) ||
         !std::all_of(clip_columns.begin(), clip_columns.end(), [](float v) { return std::isfinite(v); }))
         return {};
@@ -95,11 +95,16 @@ struct Plane { double y, dx, dz; };
 
     const int sx = static_cast<int>(start[0] / double(kCellSize));
     const int sz = static_cast<int>(start[2] / double(kCellSize));
+    const double x = double(viewport_x) * scene::logical_width / viewport_units;
+    const double y = double(viewport_y) * scene::logical_height / viewport_units;
+    const std::array screen{
+        scene::source_origin_x16 / 16.0 + camera::unproject_x(x, scene::logical_width, x_scale),
+        scene::source_origin_y16 / 16.0 + y,
+    };
     std::array<std::array<double, 4>, 2> equations{};
-    for (unsigned r = 0; r < 2; ++r) {
-        const double screen = (r ? screen_y16 : screen_x16) / 16.0;
+    for (unsigned r = 0; r < screen.size(); ++r) {
         for (unsigned c = 0; c < 4; ++c)
-            equations[r][c] = m[c * 4 + r] - screen * m[c * 4 + 3];
+            equations[r][c] = m[c * 4 + r] - screen[r] * m[c * 4 + 3];
     }
 
     std::optional<World> candidate;

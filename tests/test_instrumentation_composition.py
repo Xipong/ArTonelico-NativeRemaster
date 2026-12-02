@@ -526,32 +526,24 @@ def test_selector_inverse_requires_complete_recipe_and_battle_replay(composed):
     report['selector_complete_recipe_and_battle_replay'] = 'PASS'
 
 
-def test_scene_sprite_preserves_the_authenticated_battle_observer(composed):
+def test_scene_sprite_preserves_the_authenticated_wide_visibility(composed):
     modules, _, stages, report = composed
-    battle, resource = modules['battle_pointer'], modules['resource']
+    wide, resource = modules['widescreen'], modules['resource']
     name = 'unit_000A.cpp'
     raw = (stages['raw']/name).read_text()
     predecessor = (stages['name_text']/name).read_text()
     current = (stages['resource']/name).read_text()
-    # The battle inverse preserves the earlier native visibility predicate.
-    # Its separate strict inverse must still recover the complete raw unit.
-    wide = modules['widescreen']
-    native_predecessor = battle.observer_original(name, predecessor)
-    assert wide.visibility_original(native_predecessor, name) == raw
-    assert native_predecessor == (stages['widescreen']/name).read_text()
+    assert wide.visibility_original(predecessor, name) == raw
     assert resource.instrument_sprite_capture(predecessor, name) == current
     assert resource.inverse_sprite_capture(current) == predecessor
-    observer = '    ps2::at1_battle_pointer::notify(c, ps2::at1_battle_pointer::Seam::body_drawn);\n'
-    for bad in (predecessor.replace(observer, '', 1),
-                predecessor.replace(observer, observer+observer, 1),
-                predecessor.replace(observer, observer.replace('body_drawn', 'actor_reset'), 1),
-                predecessor+'// foreign battle predecessor edit\n',
-                predecessor.replace(battle.INCLUDE, '', 1)):
+    predicate = wide.sprite_visibility_rejection(0x128144)
+    for bad in (predecessor.replace(predicate, wide.sprite_visibility_rejection(0x1284f8), 1),
+                predecessor.replace(predicate, 'const bool t = c.r[2].d[0] != 0ull;', 1),
+                predecessor+'// foreign sprite predecessor edit\n'):
         assert bad != predecessor
         with pytest.raises(ValueError, match='drift'):
             resource.instrument_sprite_capture(bad, name)
-    assert (stages['name_text']/name).read_text() == predecessor
-    report['scene_sprite_authenticated_battle_observer'] = 'PASS'
+    report['scene_sprite_authenticated_wide_visibility'] = 'PASS'
 
 
 def test_page_glyph_pins_authenticate_wide_predecessor_without_rewriting_output(composed):

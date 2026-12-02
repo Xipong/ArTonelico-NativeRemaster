@@ -129,7 +129,7 @@ int main() {
     PointerBridge field;
     field.publish_environment({true,true,true,33,1920,1080,1920,1080});
     field.reset_scene_timeline(2);
-    Surface ground{SurfaceKind::menu,91,20,false,true}; ground.world_pick=true;
+    Surface ground{SurfaceKind::menu,91,20,false,true}; ground.scene_pointer=ScenePointer::field;
     field.shown_scene(2,20,false);
     field.publish(ground);
     check(field.click(20,100,100,false).owned);
@@ -188,13 +188,59 @@ int main() {
     ground.frame=31;field.publish(ground);
     check(field.take(31,91,command) && command.presented_frame==31 && command.x==351);
     field.shown_optional_scene(2,31,true);
-    ground.world_pick=false;field.publish(ground); // does not gate HUD/modal actions
+    ground.scene_pointer=ScenePointer::none;field.publish(ground); // does not gate HUD/modal actions
     field.click(31,300,300,false); check(field.take(31,91,command));
     field.clear();field.reset_scene_timeline(3);
-    ground.frame=20;ground.world_pick=true;field.publish(ground);
+    ground.frame=20;ground.scene_pointer=ScenePointer::field;field.publish(ground);
     field.shown_scene(2,21,true);
     field.shown_scene(3,20,false);
     field.click(20,400,400,false); check(field.take(20,91,command) && command.x==400);
+
+    const ClientViewport field_picture{240,0,1440,1080};
+    field.click_window(20,25,540,field_picture,33,false);
+    check(!field.take(20,91,command));
+    field.click_window(20,25,540,field_picture,32,true);
+    check(!field.take(20,91,command)); // a stale viewport cannot stop a live route
+    field.click_window(20,-1,540,field_picture,33,true);
+    check(!field.take(20,91,command)); // outside the client window
+    field.click_window(21,25,540,field_picture,33,true);
+    check(field.take(21,91,command) && command.action==PointerAction::cancel);
+    field.publish_environment({true,false,true,33,1920,1080,1920,1080});
+    field.click_window(21,25,540,field_picture,33,true);
+    check(!field.take(21,91,command));
+
+    PointerBridge battle;
+    battle.publish_environment({true,true,true,34,1920,1080,1920,1080});
+    battle.reset_scene_timeline(4);
+    Surface ring{SurfaceKind::menu,92,40,false,false,true};
+    ring.scene_pointer=ScenePointer::battle_commands;
+    battle.shown_scene(4,40,false);
+    battle.publish(ring);
+    battle.shown_scene(4,41,false); // the visible frame reaches SDL before the EE surface
+    battle.click(41,210,310,false);
+    battle.wheel(41,280,360,1);
+    check(!battle.take(41,92,command));
+    ring.frame=41;battle.publish(ring);
+    check(battle.take(42,92,command) && command.presented_frame==41 && command.action==PointerAction::activate);
+    check(battle.take(42,92,command) && command.presented_frame==41 && command.action==PointerAction::increment);
+    battle.shown_optional_scene(4,41,true,{},42);
+    battle.click(42,210,310,false);
+    battle.wheel(42,280,360,1);
+    check(!battle.take(42,92,command)); // a mixed world has no proven command hit
+    Surface targets{SurfaceKind::menu,93,42,false,true,true};
+    targets.scene_pointer=ScenePointer::battle_targets;
+    battle.shown_scene(4,42,false);battle.publish(targets);
+    battle.shown_optional_scene(4,42,true,{},43);
+    battle.click(43,210,310,false);
+    battle.wheel(43,280,360,1);
+    check(battle.take(43,93,command) && command.action==PointerAction::increment);
+    battle.click(43,210,310,true);
+    check(battle.take(43,93,command) && command.action==PointerAction::cancel);
+    battle.shown_scene(4,43,false); // an original can accept a target
+    battle.click(43,210,310,false);
+    check(!battle.take(43,93,command));
+    targets.frame=43;battle.publish(targets);
+    check(battle.take(43,93,command) && command.presented_frame==43 && command.action==PointerAction::activate);
 
     // Controlled renderer receipts exercise the real host transport. Source
     // roster authentication and semantic actions have separate integration
@@ -248,9 +294,9 @@ int main() {
         check(ui.image_current(a) && ui.image_fresh(111,100));
         ui.click_window(111,px,py,fitted,45,false);
         check(ui.take(111,90,command) && command.presented_frame==100); // optional frame creates no source ACK
-        menu_image.world_pick=true;ui.publish(menu_image,a);
+        menu_image.scene_pointer=ScenePointer::field;ui.publish(menu_image,a);
         ui.click_window(111,px,py,fitted,45,false);check(!ui.take(111,90,command)); // unchanged UI proves no world camera
-        menu_image.world_pick=false;ui.publish(menu_image,a);
+        menu_image.scene_pointer=ScenePointer::none;ui.publish(menu_image,a);
 
         for(unsigned fault=0;fault<7;++fault) {
             auto changed=std::make_shared<PresentedGeometry>(*unchanged);

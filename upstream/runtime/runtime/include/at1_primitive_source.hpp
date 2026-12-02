@@ -211,6 +211,8 @@ inline void projected_hse(Cpu &c,HseShape shape) {
     }
     material(draw,rectangle?0x156:0x154,std::uint64_t(rgba)|(std::uint64_t(fp::kOne)<<32));
     const bool complete=publish_projected(c,draw,emit);
+    const unsigned triangles=rectangle ? (complete ? 3u : 0u) : unsigned(emit[2])|(unsigned(emit[3])<<1);
+    if(triangles)at1_battle_pointer::observe_body_draw({stack,sprite,part,draw.count,triangles});
     if(complete)at1_art_trace::write(c,draw,draw.frame);
     set32(c.r[14],ld32(stack+208));c.budget-=rectangle?78:94;
 }

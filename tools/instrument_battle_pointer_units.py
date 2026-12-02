@@ -36,7 +36,6 @@ UNIT_SHA256 = {
     'unit_0033.cpp': 'd36526c68f08a6fa264dcddd356117d9a25625274070050664c96ffd548d078b',
     'unit_0035.cpp': 'dc342138f76425e453549200051cddc51e5cf3d8577c8675bc79d77db32a3de1',
     'unit_0036.cpp': '5073b1f76cbe0db20c36061bc168e342486328bd4add3d5a86496b62193d44f9',
-    'unit_000A.cpp': '8d528cccc6833abaae878ccb6eeadb0a86068796f5fef5a7930f662890de675b',
     'unit_0038.cpp': 'fe9f8ac217a5fc2424b60f37f4f02ee20b5b185873bb792acc671ed5d9ceee98',
 
     'unit_000B.cpp': 'b0e6a28749830c236883a1c58ee27d0d05a161338bd8b0cb74bc99532aba1aa6',
@@ -49,7 +48,6 @@ SITES = {
     'unit_0033.cpp': [(0x1ced54, 'target_draw_begin'), (0x1cf648, 'target_draw_end')],
     'unit_0035.cpp': [(0x1d573c, 'body_enter'), (0x1d5104, 'actor_reset')],
     'unit_0036.cpp': [(0x1db800, 'body_renderer')],
-    'unit_000A.cpp': [(0x128728, 'body_drawn')],
     'unit_0038.cpp': [(0x1e2704, 'before_target_selector')],
 
     'unit_0034.cpp': [(0x1d04c8, 'command_enter'), (0x1d0698, 'command_ready'),
@@ -69,7 +67,6 @@ WORDS.update({0x2b9da8:0xde0f0430,0x2b9dc0:0x8defea28,0x2b9ddc:0x8defea28,0x11ed
     0x1d573c: 0x27bdffa0,
     0x1d5104: 0x27bdfff0,
     0x1db800: 0x27bdffe0,
-    0x128728: 0x25ce0001,
     0x1e2704: 0x27bdfff0,
     0x1e2730: 0x8defea30,
     0x1e2754: 0x8dcf0008,
@@ -98,10 +95,6 @@ def authenticate(name, text):
     digest = sha(text.encode())
     if digest == UNIT_SHA256.get(name):
         return
-    if name == 'unit_000A.cpp':
-        import instrument_widescreen_units as wide
-        if sha(wide.visibility_original(text, name).encode()) == UNIT_SHA256[name]:
-            return
     if name == 'unit_0033.cpp':
         import instrument_widescreen_units as wide
         if sha(wide.battle_burst_original(text).encode()) == UNIT_SHA256[name]:
@@ -123,25 +116,6 @@ def authenticate(name, text):
             if sha(raw.encode()) == UNIT_SHA256[name] and recipe.transform_unit(name, raw) == text:
                 return
     raise ValueError('pinned complete AOT unit drift: '+name)
-
-
-def observer_original(name, current):
-    """Recover a complete unit whose battle producer adds only notifications."""
-    if name not in SITES:
-        raise ValueError('unsupported battle observer unit')
-    if sha(current.encode()) == UNIT_SHA256[name]:
-        return current
-    if not current.startswith(INCLUDE):
-        raise ValueError('battle observer prefix drift')
-    raw = current[len(INCLUDE):]
-    for pc, seam in SITES[name]:
-        label = f'L_{pc:08X}:\n'
-        call = f'    {SESSION}::notify(c, {SESSION}::Seam::{seam});\n'
-        raw = raw.replace(label + call, label, 1)
-    authenticate(name, raw)
-    if transform_unit(name, raw) != current:
-        raise ValueError('pinned complete battle observer unit drift')
-    return raw
 
 
 def transform_unit(name, text):
