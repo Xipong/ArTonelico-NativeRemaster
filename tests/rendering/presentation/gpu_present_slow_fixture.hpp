@@ -1343,6 +1343,10 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
                 fake::complete_work(source_fence);
                 check(g_live_submissions.last==draw_fence && draw_fence>source_fence,
                       "fixture did not retain the exact unfinished motion draw");
+                check(reserve_original_submission(pending,{right_frame+1,right_epoch})==(LiveSubmissions::limit()==2) &&
+                      !reserve_original_submission(pending,{right_frame+1,right_epoch+1}) &&
+                      !reserve_original_submission(pending,{right_frame+2,right_epoch}),
+                      "a future source did not preserve the earlier original's exact queue credit");
                 if (LiveSubmissions::limit()==2) {
                     check(attempt()==PictureAdmission::deferred && fake::acquisitions==initial_acquires,
                           "the ordered motion blit took the original's submission credit");

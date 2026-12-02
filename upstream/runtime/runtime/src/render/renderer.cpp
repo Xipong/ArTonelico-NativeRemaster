@@ -1331,6 +1331,7 @@ struct QueuedPicture {
     DisplayPicture scanout;
     ::at1::camera::AspectRatio next_scene_aspect;
 };
+static_assert(offsetof(QueuedPicture, source)==0);
 // Decompose the conversion so the EE cycle count can never overflow a
 // multiplication by one billion. Unrepresentable time disables motion only.
 std::int64_t source_time_ns(std::uint64_t cycles) noexcept {
@@ -1473,8 +1474,15 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
             const auto &original = *original_before_work;
             if (original.token) {
                 using Turn = host_presentation::SourceTurn::WorkTurn;
+                bool reserve_submission=false;
+                if (motion && h.type==queue::kPresent && now<original.deadline &&
+                    h.arg0>native_pointer_source_frame(original.token) && !(h.arg1&4u)) {
+                    scene_source::Frame future;
+                    std::memcpy(&future,payload,sizeof future);
+                    reserve_submission=gpu::reserve_original_submission(original.token,future);
+                }
                 const auto turn = source_turn.before_work(original.token, original.deadline, now,
-                    queue::render().producer_waiting_for_space());
+                    queue::render().producer_waiting_for_space(),reserve_submission);
                 if (turn == Turn::wait) return Rendered::source_turn;
                 if (turn == Turn::present) return Rendered::busy;
             }

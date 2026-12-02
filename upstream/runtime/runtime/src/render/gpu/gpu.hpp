@@ -110,6 +110,8 @@ struct PreparedOriginal {
     PresentationClock::time_point deadline{};
 };
 PreparedOriginal prepared_original(); // oldest retained exact source, before its admission opens
+// A same-timeline future seal must preserve the prepared original's last credit.
+bool reserve_original_submission(std::uint64_t source, const scene_source::Frame &future);
 struct ScheduledMotionPair {
     std::uint64_t before{}, after{};
     PresentationClock::time_point before_deadline{}, after_deadline{}, shown{};

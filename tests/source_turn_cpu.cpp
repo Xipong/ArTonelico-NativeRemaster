@@ -4,6 +4,7 @@
 #include "ps2/at1_tail_trace.hpp"
 #include "render/gpu/gpu.hpp"
 #include <cassert>
+#include <cstring>
 #include <deque>
 #include <iostream>
 #include <utility>
@@ -19,10 +20,12 @@ unsigned SDL_GetWindowFlags(bool){return 0;}
 
 namespace ps2 {
 Options g_options;
+std::uint32_t native_pointer_source_frame(std::uint64_t token){return static_cast<std::uint32_t>(token);}
+std::uint32_t native_pointer_source_timeline(std::uint64_t token){return static_cast<std::uint32_t>(token>>32);}
 namespace renderer {
 namespace queue {
 #include "source_queue_types.hpp"
-struct Header { unsigned type,arg0; };
+struct Header { unsigned type,arg0,arg1{},epoch{}; };
 struct Ring {
     std::deque<Header> pending;
     unsigned pops=0, wakes=0;
@@ -30,9 +33,13 @@ struct Ring {
     std::size_t world_draws{};
     bool producer_waiting_for_space() const { return pressure; }
     bool pressure{};
-    bool peek(Header &h,const std::uint8_t *&) {
+    scene_source::Frame packet{};
+    bool peek(Header &h,const std::uint8_t *&payload) {
         if (pending.empty()) return false;
-        h=pending.front(); return true;
+        h=pending.front();
+        packet={h.arg0,h.epoch,0};
+        payload=reinterpret_cast<const std::uint8_t *>(&packet);
+        return true;
     }
     void pop(Header h) {
         assert(pending.front().type==h.type && pending.front().arg0==h.arg0);
@@ -53,7 +60,16 @@ std::uint64_t g_canonical_worker_source{};
 std::size_t pending_world_draws(){return queue::render().world_draws;}
 std::uint64_t pending_original_token(){return g_pending_present_source.load();}
 std::uint64_t pending_original_frame(){return g_pending_present_frame.load();}
-std::uint64_t native_pointer_source_frame(std::uint64_t token){return token;}
+namespace post {
+bool busy{};
+unsigned armed{};
+bool try_idle(){return !busy;}
+void request_idle_wake(){++armed;}
+}
+struct {
+    unsigned indexed{}, polls{};
+    bool try_spare(){++polls; return indexed<1;}
+} g_live_submissions;
 struct RetainedPicture {
     bool available{};
     std::uint64_t frame{},revision{};
@@ -124,9 +140,11 @@ struct Fixture {
         hp::source_edge.release(11);
         hp::boundary.configure(0);hp::boundary.configure(cap);
         gpu::g_scheduled_presentation=gpu::g_scheduled_window_visible=gpu::g_surface=gpu::allow_submit=true;
+        gpu::g_surface_width=gpu::g_surface_height=1;
         gpu::g_device_lost=gpu::g_present_inflight=false;
         gpu::g_picture={};gpu::g_pending_present_frame=0;gpu::midpoint_drawable=false;gpu::canonical_worker_wait=false;
         gpu::g_motion_shown_successor_revision=0;
+        gpu::g_live_submissions={};gpu::post::busy=false;gpu::post::armed=0;
         shown.clear();retired.clear();q::ring={};renderer::g_received_sources=0;
         assert(hp::boundary.begin(now)); // f9 uses the slot before f10 is sealed
         now+=3ms;
@@ -194,7 +212,40 @@ int main(int argc,char **){
         now+=5ms;
         service_gpu_presentation(false);
         assert((shown==Frames{10,11}) && retired.empty());
-        return 0;
+        for (unsigned veto=0;veto<=7;++veto) {
+        Fixture f;
+        const auto due=now+9ms; // well outside the ordinary 2 ms work guard
+        if (veto!=5) hp::source_edge.configure_motion(240);
+        constexpr auto period=16'666'666ns;
+        hp::source_edge.time_motion_source(hp::source_edge.timing_epoch(),10,due-period,period);
+        if (veto!=3) gpu::g_picture.motion_deadline=due;
+        assert(hp::source_edge.release(11));
+        q::ring.pressure=true;
+        gpu::g_live_submissions.indexed=veto==1 ? 0u : 1u;
+        if (veto==2) q::ring.pending.front().epoch=1; // source cut
+        if (veto==4) q::ring.pending.front().arg1=4; // movie cut
+        if (veto==6) q::ring.pending.front().arg0=12; // nonconsecutive publication
+        if (veto==7) gpu::g_surface_width=0; // drawable unavailable during resize
+        if (veto) {
+            assert(f.render()==Rendered::presented && q::ring.pending.empty());
+            assert(gpu::g_live_submissions.polls==unsigned(veto==1));
+            continue;
+        }
+        gpu::post::busy=true; // the worker may still own the last credit
+        assert(f.render()==Rendered::source_turn && gpu::post::armed==1 && !gpu::g_live_submissions.polls);
+        gpu::post::busy=false;
+        assert(f.render()==Rendered::source_turn && gpu::g_live_submissions.polls==1);
+        assert(q::ring.pending.front().arg0==11 && renderer::g_received_sources==1);
+        service_gpu_presentation(false);
+        assert(shown.empty() && retired.empty());
+        now=due;
+        assert(f.render()==Rendered::busy); // offer the exact original first
+        service_gpu_presentation(false);
+        assert(shown==Frames{10} && retired.empty());
+        assert(f.render()==Rendered::presented && q::ring.pending.empty() &&
+               renderer::g_received_sources==2);
+    }
+    return 0;
     }
     {
         Fixture f;

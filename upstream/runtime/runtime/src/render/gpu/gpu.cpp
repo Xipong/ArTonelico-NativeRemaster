@@ -5366,6 +5366,18 @@ PreparedOriginal prepared_original() {
     return {token,std::max(picture.motion_deadline,hp::boundary.deadline())};
 }
 
+bool reserve_original_submission(std::uint64_t source, const scene_source::Frame &future) {
+    if (!g_surface_width || !g_surface_height ||
+        native_pointer_source_timeline(source)!=future.epoch || future.token!=g_picture.frame+1) return false;
+    // The post worker may still be submitting or retiring the last slot.
+    // Wait through the ordinary render pump before reading its queue state.
+    if (!post::try_idle()) {
+        post::request_idle_wake();
+        return true;
+    }
+    return !g_live_submissions.try_spare();
+}
+
 bool scheduled_picture_available() {
     if (!g_scheduled_presentation || !g_picture.available || !g_surface || !g_surface_width || !g_surface_height ||
         g_device_lost.load(std::memory_order_acquire)) return false;
