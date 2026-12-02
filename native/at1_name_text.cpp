@@ -274,14 +274,15 @@ bool resident() {
     return immutable;
 }
 }
-bool configure(const std::filesystem::path &package,std::span<const std::uint8_t> elf,
+bool configure(const std::filesystem::path &package,const at1_text::ColdTextElf &source_elf,
                at1_text::Mode mode,const at1_text::NativeFontConfig &font,std::string &error,bool campaign) {
+    const auto elf=source_elf.bytes();
     error.clear();if(state.attempted){error="name configure is process-once/cold-boot";return false;}
     state.attempted=true;
     try {
         if(package.empty())return true;
         require(mode==at1_text::Mode::present || mode==at1_text::Mode::observe_only,"name mode");
-        require(at1_text::supports_elf(elf),"actual name ELF hash drift");
+        require(source_elf.supported(),"actual name ELF hash drift");
         require(at1_ui_text::cold_name_source(package,mode,font),"configure the same UI package before names");
         for(const auto &w:words)require(word(elf,elf_offset(elf,w[0],4))==w[1],"name source instruction/data drift");
         const auto append=[&](Name row) {

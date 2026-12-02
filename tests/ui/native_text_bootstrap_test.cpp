@@ -86,9 +86,11 @@ bool supports_elf(std::span<const std::uint8_t> elf) {
     ++supports_calls;
     return std::equal(elf.begin(), elf.end(), supported_elf.begin(), supported_elf.end());
 }
-bool configure(const std::filesystem::path &package, std::span<const std::uint8_t> elf,
+bool configure(const std::filesystem::path &package, const ps2::at1_text::ColdTextElf &source_elf,
                const SourceReader &rpk, Mode mode, const NativeFontConfig &font, std::string &error,
                const std::filesystem::path &edits) {
+    check(source_elf.supported(), "stage was not given the supported boot input");
+    const auto elf = source_elf.bytes();
     check(edits.empty(), "unexpected editable input");
     ++source_calls;
     stages.push_back("core");
@@ -134,8 +136,10 @@ void set_dialogue_font(const at1_text::NativeFontConfig &font) {
     check(expected_mode == Mode::present, "observe-only session changed the dialogue font");
     check_common(ps2::os::path("/fixture/перевод/opening.at1ru"), expected_mode, font);
 }
-bool configure(const std::filesystem::path &package, std::span<const std::uint8_t> elf,
+bool configure(const std::filesystem::path &package, const ps2::at1_text::ColdTextElf &source_elf,
                at1_text::Mode mode, const at1_text::NativeFontConfig &font, std::string &error) {
+    check(source_elf.supported(), "stage was not given the supported boot input");
+    const auto elf = source_elf.bytes();
     ++ui_calls; stages.push_back("ui"); check_ui_profile(package, mode, font);
     check(elf.data() == actual_elf && elf.size() == supported_elf.size(), "UI not using actual loaded ELF span");
     check(source_calls == 1 && !fail_core && !fail_read, "UI before accepted core");
@@ -144,9 +148,11 @@ bool configure(const std::filesystem::path &package, std::span<const std::uint8_
 }
 }
 namespace ps2::at1_name_text {
-bool configure(const std::filesystem::path &package, std::span<const std::uint8_t> elf,
+bool configure(const std::filesystem::path &package, const ps2::at1_text::ColdTextElf &source_elf,
                at1_text::Mode mode, const at1_text::NativeFontConfig &font, std::string &error,
                bool campaign) {
+    check(source_elf.supported(), "stage was not given the supported boot input");
+    const auto elf = source_elf.bytes();
     ++name_calls; stages.push_back("names"); check_ui_profile(package, mode, font);
     check(ui_ready && ui_calls == 1, "names before accepted UI");
     check(elf.data() == actual_elf && elf.size() == supported_elf.size(), "names not using actual loaded ELF span");
@@ -252,6 +258,16 @@ int main(int argc, char **argv) {
         if (reached_names) expected_stages.push_back("names");
         if (reached_dialogue) expected_stages.push_back("dialogue-font");
         check(stages == expected_stages, "core/UI/name/dialogue font order changed or retried");
+        if (name == "ui") {
+            // New boot, same storage address. Never accept bytes using an old
+            // digest; reject the changed input before opening an RPK or a stage.
+            const auto checked = supports_calls, found = searches;
+            boot.back() ^= 1;
+            check(!configure_from_environment(boot, error) &&
+                  error.find("does not match") != std::string::npos, "stale ELF proof accepted");
+            check(supports_calls == checked + 1 && searches == found && name_calls == 1,
+                  "changed boot reused or bypassed ELF authentication");
+        }
         std::cout << name << " PASS\n";
         return 0;
     } catch (const std::exception &e) {

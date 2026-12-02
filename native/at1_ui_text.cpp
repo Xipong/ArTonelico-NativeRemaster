@@ -2023,14 +2023,15 @@ void size_attack_caption(Cpu &c) {
         c.r[16].d[0]=layout.plate_width;
 }
 
-bool configure(const std::filesystem::path &package,std::span<const std::uint8_t> elf,
+bool configure(const std::filesystem::path &package,const at1_text::ColdTextElf &source_elf,
                at1_text::Mode mode,const at1_text::NativeFontConfig &font,std::string &error) {
+    const auto elf=source_elf.bytes();
     error.clear();if(state.attempted){error="UI configure is process-once/cold-boot";return false;}
     state.attempted=true;
     try {
         if(package.empty())return true;
         require(mode==at1_text::Mode::present || mode==at1_text::Mode::observe_only,"UI mode");
-        require(at1_text::supports_elf(elf),"actual UI ELF hash drift");
+        require(source_elf.supported(),"actual UI ELF hash drift");
         require(elf.size()>=52 && elf[4]==1 && elf[5]==1,"UI ELF32 little endian");
         auto ph=word(elf,28);auto entsize=elf[42]|(unsigned(elf[43])<<8),count=elf[44]|(unsigned(elf[45])<<8);
         require(entsize==32 && count>0 && count<=64,"UI ELF program headers");

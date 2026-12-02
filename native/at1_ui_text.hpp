@@ -41,8 +41,12 @@ int draw_menu_label(Cpu &, std::span<const MenuLabel> main, std::span<const Menu
 // path disables this module; it never allocates a second guest heap block.
 // The existing at1_text provider owns all tiles/cache fills; UI only obtains
 // advances through its public rasterizer. Japanese/unknown pairs stay native.
-bool configure(const std::filesystem::path &package, std::span<const std::uint8_t> elf,
+bool configure(const std::filesystem::path &package, const at1_text::ColdTextElf &source_elf,
                at1_text::Mode mode, const at1_text::NativeFontConfig &font, std::string &error);
+inline bool configure(const std::filesystem::path &package, std::span<const std::uint8_t> elf,
+               at1_text::Mode mode, const at1_text::NativeFontConfig &font, std::string &error) {
+    return configure(package, at1_text::ColdTextElf(elf), mode, font, error);
+}
 bool configure(const std::filesystem::path &package, const std::filesystem::path &elf,
                at1_text::Mode mode, const at1_text::NativeFontConfig &font, std::string &error);
 // Diagnostics/controlled observers may inspect the padded payload or explicitly
