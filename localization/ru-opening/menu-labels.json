@@ -143,6 +143,36 @@
           "minimum_font_size": 16,
           "align": "center",
           "padding": 0
+        },
+        {
+          "ja": "Talk",
+          "ru": "Беседы",
+          "rect": [
+            208,
+            21,
+            48,
+            18
+          ],
+          "native_layout": "original",
+          "font_size": 17,
+          "minimum_font_size": 12,
+          "align": "left",
+          "padding": 0
+        },
+        {
+          "ja": "Money",
+          "ru": "Деньги",
+          "rect": [
+            185,
+            0,
+            71,
+            21
+          ],
+          "native_layout": "original",
+          "font_size": 18,
+          "minimum_font_size": 14,
+          "align": "left",
+          "padding": 0
         }
       ]
     },
@@ -855,6 +885,28 @@
           "minimum_font_size": 13,
           "padding": 0,
           "align": "center"
+        }
+      ]
+    },
+    {
+      "id": "r2269-m16",
+      "style": "menu",
+      "native_preset": "menu-gradient",
+      "text_regions": [
+        {
+          "ja": "NEXT",
+          "ru": "До ур.",
+          "rect": [
+            26,
+            8,
+            47,
+            14
+          ],
+          "native_layout": "original",
+          "font_size": 14,
+          "minimum_font_size": 10,
+          "align": "left",
+          "padding": 0
         }
       ]
     }
