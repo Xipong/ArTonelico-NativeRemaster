@@ -628,6 +628,11 @@ static_assert(sizeof(WorldIndirectCandidate)==80);
 static_assert(sizeof(WorldIndirectBlock)==16+world_indirect_limit*96);
 constexpr std::uint64_t world_indirect_bytes=world_indirect_limit*32;
 
+// The four World paths mirror WORLD_PATH in hwdraw.wgsl.
+enum class WorldPath : unsigned { field, model, particle, particle_model, none };
+constexpr auto world_path_count=static_cast<unsigned>(WorldPath::none);
+constexpr std::array pipeline_path_names{"field", "model", "particle", "particle_model", "screen"};
+
 struct Gpu {
     Context *ctx = nullptr;
     At1HalBindGroupLayout render_layout = nullptr;
@@ -663,7 +668,7 @@ struct Gpu {
     At1HalBindGroup field_write_group{};
     bool field_direct_attempted{};
     std::unordered_map<std::uint32_t,At1HalRenderPipeline> pipelines;
-    std::array<std::unordered_map<std::uint32_t,At1HalRenderPipeline>,5> world_pipelines;
+    std::array<std::unordered_map<std::uint32_t,At1HalRenderPipeline>,world_path_count> world_pipelines;
     At1HalShaderModule pc_dual_module{};
     std::unordered_map<std::uint64_t,At1HalRenderPipeline> pc_pipelines;
     bool pc_dual_source{};
@@ -724,11 +729,6 @@ bool trace_pipeline_miss() {
     if (n == 1) std::fputs("[hw-pipeline] budget exhausted after the next miss record\n", stderr);
     return true;
 }
-
-// Values 0..4 mirror WORLD_PATH in hwdraw.wgsl. Keep the screen
-// vertex layout separate from every native world pipeline.
-enum class WorldPath : unsigned { field, model, particle, particle_model, translation, none };
-constexpr std::array pipeline_path_names{"field", "model", "particle", "particle_model", "translation", "screen"};
 
 auto &pipeline_cache(WorldPath path) {
     return path==WorldPath::none ? g_gpu.pipelines : g_gpu.world_pipelines[static_cast<unsigned>(path)];
@@ -1434,8 +1434,8 @@ struct WorldMaterial {
     pc_material::Proof pc_proof{};
     pc_material::Material pc;
     bool pc_ready{};
-    std::array<std::array<At1HalRenderPipeline,4>,5> pc_pipeline{};
-    std::array<bool,5> pc_pipeline_ready{};
+    std::array<std::array<At1HalRenderPipeline,4>,world_path_count> pc_pipeline{};
+    std::array<bool,world_path_count> pc_pipeline_ready{};
 };
 // Material descriptors are immutable GPU resources. Instances still own
 // their decoded texture, palette revision and binding caches independently.
@@ -1451,7 +1451,7 @@ struct WorldUniform {
     std::array<float,3> parameters{};
     std::uint32_t metadata_words{};
     std::array<std::uint32_t,4> floor_info{}; // active planes, source corners, clipped vec4 offset
-    scene_source::Vector translation_end{};
+    scene_source::Vector translation_end{}; // w is 1 for an affine endpoint and 0 for a source pose
     bool operator==(const WorldUniform &other) const {return !std::memcmp(this,&other,sizeof(*this));}
 };
 static_assert(sizeof(WorldUniform)==kWorldUniformBytes);
@@ -7536,7 +7536,6 @@ struct WorldPaint {
     unsigned writes{};
     scene_snapshot_batch::Rect bounds{};
     bool indirect{},cull{};
-    unsigned indirect_path{};
     At1HalBuffer pose_page{},camera_page{};
     std::array<scene_source::Vector,2> mesh_bounds{};
     SceneBindingKey indirect_key{};
@@ -7551,7 +7550,7 @@ struct WorldPaint {
     }
     WorldIndirectCandidate candidate() const {
         return {mesh_bounds[0],mesh_bounds[1],scissor,{count,first,instance,unsigned(cull)},
-            {material_offsets[0]/4,camera_offset/4,indirect_path,0}};
+            {material_offsets[0]/4,camera_offset/4,0,0}};
     }
     void paint_indirect(NativePassCommands &commands,At1HalBindGroup input,std::uint32_t offset,
                         unsigned first_candidate,unsigned capacity,unsigned bucket) const {
@@ -8095,8 +8094,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         }
     }
     const bool particle=(unsigned(state.xy_kind[2])&4u)!=0;
-    const auto path=linear_pose ? WorldPath::translation :
-        particle ? (program.info[1] ? WorldPath::particle_model : WorldPath::particle) :
+    const auto path=particle ? (program.info[1] ? WorldPath::particle_model : WorldPath::particle) :
                    (program.info[1] ? WorldPath::model : WorldPath::field);
     const auto use=replay ? replay->pipeline_use : PipelineUse::Draw;
     auto look=node.material->look;
@@ -8234,12 +8232,12 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         paint.indirect=g_gpu.world_indirect && pc.pass_count==1;
         if (paint.indirect) {
             paint.pose_page=uniform.buffer;paint.camera_page=camera->slice.buffer;
-            paint.indirect_key=key;paint.indirect_path=unsigned(path);paint.mesh_bounds=node.mesh->bounds;
+            paint.indirect_key=key;paint.mesh_bounds=node.mesh->bounds;
             // Rejecting a whole projected AABB is proven only for the
             // ordinary affine field chart. All other candidates remain
             // GPU-generated but conservatively visible.
             paint.cull=node.mesh->unit_w && !clipped && !state.parameters[2] &&
-                state.xy_kind[3]<2.f && (path==WorldPath::field || path==WorldPath::translation);
+                state.xy_kind[3]<2.f && path==WorldPath::field;
         }
         bool hit=false;
         auto &recording_bindings=replay_dirty ? replay->materials : transient_bindings;
@@ -8259,12 +8257,6 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
             for(paint.first=0;paint.first<draw_count;paint.first+=paint.count)
                 if(!world_pass.record(encoder,attachments,paint))return false;
         if(paint.writes&scene_snapshot_batch::depth)depth.mark_native_depth_write(depth_mask,true);
-        // Prepare the shared GPU-translation variant on the source turn.
-        // Optional interpolation only consumes cached pipelines.
-        if(use==PipelineUse::Draw && path==WorldPath::field) {
-            std::array<At1HalRenderPipeline,4> translation;
-            if(!world_pc_pipelines(node,pc,WorldPath::translation,PipelineUse::Draw,translation))return false;
-        }
         return true;
     }
     // A source rectangle has one depth/sample owner across both triangles.
@@ -8599,6 +8591,7 @@ bool OrderedSceneFrame::prepare_pair(const OrderedSceneFrame &right,At1HalEncode
                 WorldUniform endpoints=(*world)->state;
                 endpoints.translation_end=*translation_end;
                 match.linear_pose=upload_world_parameters(endpoints);
+                if (!match.linear_pose) match.camera_pair=camera_pair_limit;
             }
         }
         endpoints.push_back(std::move(match));
@@ -8972,7 +8965,7 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
                 // and its current snapshot bounds, never a stale source box.
                 if (!world_uses_pc_material(material,replay_depth,setup[23])) return false;
                 std::array<At1HalRenderPipeline,4> pipelines{};
-                return world_pc_pipelines(node,material,WorldPath::translation,world_pipeline_use,pipelines);
+                return world_pc_pipelines(node,material,WorldPath::field,world_pipeline_use,pipelines);
             }();
             if (match.camera_pair<phase_cameras.size() && translation_ready) {
                 auto &phase=phase_cameras[match.camera_pair];
