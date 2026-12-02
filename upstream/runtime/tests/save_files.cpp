@@ -650,6 +650,33 @@ void pc_card_cases() {
         const auto damaged = files_starting(dir, "card.damaged-");
         check(damaged.size() == 1 && read_file(damaged.front()) == Bytes({1, 2, 3}), "PC: damaged original is kept");
     }
+    for (bool cut : {false, true}) {
+        const fs::path dir = fresh_folder(), card = dir / "card.ps2", stage = dir / "card.ps2.tmp";
+        const Bytes damaged{4, 8, 15, 16, 23, 42}, good = valid_card(82);
+        fs::create_directory(dir / "card.backups");
+        write_file(dir / "card.backups/card_latest.ps2", good);
+        write_file(card, damaged);
+        if (cut) {
+            check(child("pc-card-cut", card) == 3 && read_file(card) == damaged,
+                  "PC recovery: interruption before publishing the replacement keeps the current card live");
+        } else {
+            fs::create_directory(stage);  // the restored card cannot be published yet
+            check(child("pc-card-init", card) == 0 && read_file(card) == damaged,
+                  "PC recovery: mount the good backup without removing the current card on publish failure");
+            fs::remove(stage);
+        }
+        const auto asides = files_starting(dir, "card.damaged-");
+        const Bytes earlier{9, 8, 7};
+        check(asides.size() == 1 && read_file(asides.front()) == damaged &&
+              ps2::os::replace_file(ps2::os::utf8(asides.front()), earlier.data(), earlier.size()),
+              "PC recovery: preserve the evidence before publication");
+        check(child("pc-card-init", card) == 0 && read_file(card) == good,
+              "PC recovery: relaunch retries and publishes the good backup once storage is writable");
+        const auto after = files_starting(dir, "card.damaged-");
+        check(asides.size() == 1 && read_file(asides.front()) == earlier &&
+              std::any_of(after.begin(), after.end(), [&](const auto &p){ return read_file(p) == damaged; }),
+              "PC recovery: a retry cannot overwrite a different damaged archive");
+    }
     for (const char *name : {"card.backups", "card.crash.ps2", "card.fresh.ps2", "card.ps2.tmp", "card.damaged-observed.ps2"}) {
         const fs::path dir = fresh_folder(), card = dir / "card.ps2", artifact = dir / name;
         const Bytes old{10, 20, 30};
