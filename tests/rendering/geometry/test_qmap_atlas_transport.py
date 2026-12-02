@@ -63,6 +63,22 @@ def test_persistent_qmap_sources(tmp_path):
     roster=roster.replace('unit_0017(c, 126u, depth + 1u)','retail_local_bounds(c,depth+1)')
     roster=roster.replace('unit_0017(c, 132u, depth + 1u)','admitted_local_item(c)')
     oracle+=wrap('retail_local_roster',roster)
+    setup=scene.block((raw/'unit_0016.cpp').read_text(),0x159e0c,0x159fb4)
+    start=setup.index('    { const std::uint32_t t = c.r[15].w[0];')
+    end=setup.index('\n',start)
+    setup=setup[:start]+'''    if(c.r[15].w[0]!=0x159f38u)throw std::runtime_error("Qmap static mode target");
+    c.pc=c.r[15].w[0]; goto L_00159F38;'''+setup[end:]
+    oracle+=wrap('retail_static_mode',setup)
+    oracle+=wrap('retail_static_descriptor_tail',
+                 scene.block((raw/'unit_0018.cpp').read_text(),0x160ccc,0x160d38))
+    setup=scene.block(old,0x15f840,0x15f8a0).replace(
+        '[[clang::musttail]] return unit_0018(c, 47u, depth);',
+        'throw std::runtime_error("Qmap static descriptor type");')
+    start=setup.index('    { const std::uint32_t t = c.r[15].w[0];')
+    setup=setup[:start]+'''    if(c.r[15].w[0]!=0x160cccu)throw std::runtime_error("Qmap static descriptor target");
+    c.pc=c.r[15].w[0]; return retail_static_descriptor_tail(c,depth);
+'''
+    oracle+=wrap('retail_static_descriptor',setup)
     (tmp_path/'retail_qmap_world_oracle.inc').write_text(oracle)
     exe=tmp_path/'qmap-world'
     command=shlex.split(os.environ.get('CXX','clang++'))+[

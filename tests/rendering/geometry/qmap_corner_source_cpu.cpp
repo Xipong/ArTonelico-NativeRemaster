@@ -242,16 +242,157 @@ static Cpu seed(unsigned kind,bool fog_callback=true) {
     calls.clear();draws.clear();callback_count=0;return c;
 }
 static std::shared_ptr<const scene_source::WorldDraw> last_placement;
+static bool static_roster_test;
+static unsigned static_batches;
+static std::shared_ptr<const at1_geometry::WorldPlacementRoster> static_roster;
 static bool placed(Cpu &cpu,unsigned display_id,
                    const std::shared_ptr<const scene_source::WorldDraw> &placement,
                    const std::shared_ptr<const scene_source::Camera> &camera,bool grouped) {
-    check(!grouped,"standalone Qmap writer must publish before return");
+    check(grouped==static_roster_test,"Qmap ordered publication scope");
     check(placement && camera && !placement->source.camera.sample && !placement->frame,
           "Qmap placement must not embed the camera sample");
     last_placement=placement;
     auto sampled=*placement;
     sampled.source.camera=*camera;sampled.frame=camera->sample;
     return submitted(cpu,display_id,sampled);
+}
+
+static bool static_section_submitted(Cpu &cpu,unsigned display_id,
+    const std::shared_ptr<const at1_geometry::WorldPlacementRoster> &roster,
+    const std::shared_ptr<const scene_source::Camera> &camera,std::uint64_t frame) {
+    check(static_roster_test && roster && camera && camera->sample==frame,"static section camera lease");
+    ++static_batches;
+    static_roster=roster;
+    for(const auto &member:*roster)placed(cpu,display_id,member,camera,true);
+    return true;
+}
+static void static_units16(Cpu &c,unsigned entry,unsigned depth) {
+    check(entry==67,"static Qmap context mode");
+    retail_static_mode(c,depth);
+}
+static void static_units05(Cpu &,unsigned,unsigned) {
+    throw std::runtime_error("static Qmap invoked a resource owner");
+}
+static unsigned static_callbacks;
+static void static_units17(Cpu &c,unsigned entry,unsigned depth) {
+    switch(entry) {
+    case 126: at1_qmap_atlas::test_local_list_bounds(c);return;
+    case 132: {
+        ++static_callbacks;
+        constexpr auto route=at1_qmap_atlas::route_item<static_units16,static_units17,static_units05>;
+        if(route(c,0x15f730,depth)) {
+            check(c.pc==0x15f7cc,"static Qmap kind dispatch");
+            route(c,c.pc,depth);
+        }
+        return;
+    }
+    case 146: retail_static_descriptor(c,depth);return;
+    case 56: at1_qmap_atlas::render_world<3>(c,0x15d848,depth);return;
+    default: throw std::runtime_error("unexpected static Qmap entry");
+    }
+}
+
+static void exercise_static_qmap_section() {
+    constexpr unsigned roster=0x18b0000, records=0x18c0000, asset=0x18d0000;
+    constexpr unsigned rows=0x18e0000, setup=0x18f0000, count=8;
+    constexpr unsigned handle=11,texture=0xadeae0+320*handle;
+    auto initial=seed(3,false);
+    yield_at=0;static_roster_test=true;
+    st32(context+656,1);st32(context+660,1);
+    st32(setup+22944,std::bit_cast<unsigned>(1.f));
+    st32(asset,rows);st16(asset+8,0);st32(asset+12,50);
+    st32(asset+16,rows);st16(asset+24,0);st32(asset+28,51);
+    st16(rows,handle);st16(rows+14,0);
+    for(unsigned i=0;i<count;++i) {
+        const auto placement=roster+48*i, mesh=records+64*i;
+        st32(placement,asset+16*(i&1));st8(placement+32,3);st32(placement+36,mesh);
+        st32(placement+16,std::bit_cast<unsigned>(float(i)));
+        st32(placement+28,std::bit_cast<unsigned>(1.f));
+        st16(mesh+40,handle);st8(mesh+43,1);st8(mesh+54,255);
+    }
+    st32(roster+48*count,0);
+    st16(texture+16,0);st64(texture+32,0);
+    oracle=false;publish(texture,false);
+    set32(initial.r[4],context);set32(initial.r[5],roster);set32(initial.r[6],setup);
+
+    const auto run=[&](Cpu &cpu,bool enabled) {
+        draws.clear();calls.clear();static_callbacks=static_batches=0;
+        at1_geometry::world_placement_batch_submit.store(enabled ? static_section_submitted : nullptr);
+        at1_qmap_atlas::route_local_list<static_units17>(cpu,0x15f63c,0);
+        check(cpu.pc==returned,"static Qmap roster returns");
+    };
+    unsigned step=0;
+    const auto compare=[&](bool batch,int budget=10000) {
+        ++step;
+        auto expected=initial,actual=initial;expected.budget=actual.budget=budget;
+        run(expected,false);
+        const auto expected_draws=draws;
+        const auto expected_callbacks=static_callbacks;
+        std::array<std::uint8_t,640> expected_frame;
+        std::memcpy(expected_frame.data(),PS2_RAM+stack-expected_frame.size(),expected_frame.size());
+        run(actual,true);
+        if(static_batches!=unsigned(batch))
+            throw std::runtime_error("unexpected Qmap section count at step "+std::to_string(step)+
+                " (expected "+std::to_string(batch)+", observed "+std::to_string(static_batches)+")");
+        check(static_callbacks==(batch ? 1u : expected_callbacks),"live Qmap callbacks after section submission");
+        check(std::memcmp(&actual,&expected,sizeof actual)==0,"static section preserves EE register state and budget");
+        check(!std::memcmp(expected_frame.data(),PS2_RAM+stack-expected_frame.size(),expected_frame.size()),
+              "static section preserves the source call frame");
+        check(draws.size()==expected_draws.size(),"static section preserves draw count");
+        for(unsigned i=0;i<draws.size();++i) {
+            check(draws[i].instance==expected_draws[i].instance &&
+                  draws[i].source==expected_draws[i].source &&
+                  draws[i].geometry==expected_draws[i].geometry &&
+                  draws[i].tex0==expected_draws[i].tex0 && draws[i].tint==expected_draws[i].tint,
+                  "static section preserves order, placement and material");
+        }
+    };
+    compare(false);
+    compare(true);
+    const auto held=static_roster;
+    const auto previous_camera=draws.front().source.camera;
+    st32(setup+22784,std::bit_cast<unsigned>(8.f));
+    st32(context+128,std::bit_cast<unsigned>(4.f));
+    compare(true);
+    check(static_roster==held && draws.front().source.camera!=previous_camera,
+          "another camera publication reuses the same native section");
+    st32(roster+16,std::bit_cast<unsigned>(4.f));
+    compare(false);
+    compare(true);
+    check(static_roster!=held && held->front()->source.anchor[0]==0.f &&
+          static_roster->front()->source.anchor[0]==4.f && static_roster->at(1)==held->at(1),
+          "static transform mutation updates the affected member and preserves other versions");
+    compare(false,950);
+    const auto indexed=0x13ull<<20;
+    st16(texture+16,1);st16(texture+304,2);st16(texture+306,2);st64(texture+32,indexed);
+    publish(texture,true,2);
+    compare(false);
+    compare(true);
+    st64(texture+32,indexed|(1ull<<55));
+    compare(false);
+    compare(false);
+    st64(texture+32,indexed);
+    compare(false);
+    compare(true);
+    at1_tim2_transfer::invalidate(texture,0);
+    publish(texture,false);
+    compare(false);
+    compare(true);
+    const auto old_room=static_roster;
+    store(PS2_RAM+roster-4,((count+1)*48+8)|1u);
+    at1_geometry::world_allocation_freed(roster,std::span<const std::uint8_t>(PS2_RAM,kRamSize));
+    compare(false);
+    compare(true);
+    check(static_roster!=old_room && old_room->front()->source.anchor[0]==4.f,
+          "reusing a room address creates a section while recorded draws keep their leases");
+    scene_source::world_epoch.fetch_add(1);
+    compare(false);
+    compare(true);
+    st32(setup+22784,std::bit_cast<unsigned>(480.f));
+    compare(false);
+    check(draws.empty(),"leaving the authored aperture drops the static section");
+    at1_geometry::world_placement_batch_submit.store(nullptr);
+    static_roster_test=false;
 }
 
 template<unsigned Kind> static void native(Cpu &cpu) {
@@ -490,6 +631,7 @@ int main(int argc,char **argv) {try {
     at1_geometry::world_submit.store(submitted);
     at1_geometry::world_placement_submit.store(placed);
     exercise_local_roster();
+    exercise_static_qmap_section();
     exercise<0>();exercise<1>();exercise<2>();exercise<3>();exercise<4>();
     std::puts("persistent Qmap: five source formats, callbacks, checkpoints, 20 capture policies, 40 display aliases, camera reuse, dirty geometry and allocation lifetimes passed");
     return 0;

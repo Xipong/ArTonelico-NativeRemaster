@@ -476,19 +476,13 @@ inline void test_local_list_bounds(Cpu &c) { // 0x15F5C4
     ret();
 }
 
-// A stable off-screen prefix can be admitted once. Its last rejection runs
-// live to reproduce guest scratch registers. The recorded instruction cost
-// accounts for each earlier test and its roster step.
-struct LocalRejectedPrefix {
+template<unsigned Capacity>
+struct RosterPages {
     struct Page {
         unsigned address{};
         std::uint64_t revision{};
     };
-    static constexpr unsigned record_bytes=48;
-    unsigned first{},last{},center_x{},center_y{};
-    int elapsed{};
-    std::uint64_t epoch{};
-    std::array<Page,8> pages{};
+    std::array<Page,Capacity> pages{};
     unsigned page_count{};
 
     bool watch(unsigned address,unsigned bytes) {
@@ -508,6 +502,16 @@ struct LocalRejectedPrefix {
             return ram_revision::stamp(item.address,1,false)==item.revision;
         });
     }
+};
+
+// A stable off-screen prefix can be admitted once. Its last rejection runs
+// live to reproduce guest scratch registers. The recorded instruction cost
+// accounts for each earlier test and its roster step.
+struct LocalRejectedPrefix : RosterPages<8> {
+    static constexpr unsigned record_bytes=48;
+    unsigned first{},last{},center_x{},center_y{};
+    int elapsed{};
+    std::uint64_t epoch{};
 };
 
 [[gnu::noinline]] inline void learn_local_rejected_prefix(LocalRejectedPrefix &prefix,int budget) {
@@ -558,6 +562,161 @@ struct LocalRejectedPrefix {
     }
 }
 
+// Kind-3 type-50/51 map quads with a resident, single-bank image have no
+// fog, lighting, resource or palette-window callback. The leading sequence
+// can be owned by one native raster roster. Its final member still executes
+// the authenticated source epilogue for the guest scratch state.
+struct LocalStaticQuads {
+    using Roster=at1_geometry::WorldPlacementRoster;
+    static constexpr unsigned kind=3;
+    static constexpr unsigned record_bytes=LocalRejectedPrefix::record_bytes;
+    static constexpr unsigned kind_table=0x992ea8, type_table=0x992ebc;
+    static constexpr unsigned context_mode_table=0x992a80;
+    static constexpr unsigned fog_callback=0x58eba8;
+    static constexpr unsigned tint_address=0xc265d0;
+    // 43 for admitted list routing. 136 for the item including the
+    // mode-match no-op, descriptor no-op, kind dispatch and native writer.
+    static constexpr int item_cost=179;
+
+    unsigned first{},last{},context{};
+    std::uint64_t epoch{},device{},textures{};
+    bool examined{};
+    RosterPages<32> source;
+    scene_source::Basis billboard;
+    unsigned tint{};
+    int examined_x{},examined_y{};
+    std::array<int,4> aperture{-1000000,-1000000,1000000,1000000};
+    std::shared_ptr<const Roster> roster;
+
+    bool admits(int x,int y) const noexcept {
+        return x>=aperture[0] && y>=aperture[1] && x<=aperture[2] && y<=aperture[3];
+    }
+
+    bool narrow_aperture(unsigned data,int x,int y) {
+        const auto axis=[](unsigned at){return double(std::bit_cast<float>(ld32(at)));};
+        const auto left=axis(data),top=axis(data+4),right=axis(data+12),bottom=axis(data+16);
+        const auto bounded=[](double value){return std::isfinite(value) && std::abs(value)<1000000.;};
+        if(!bounded(left)||!bounded(top)||!bounded(right)||!bounded(bottom))return false;
+        auto limited=aperture;
+        // Exact integer-to-single conversion holds over this interval.
+        // Leave the equality edges to the ordinary EE admission predicate.
+        limited[0]=std::max(limited[0],int(std::floor(left-320))+1);
+        limited[1]=std::max(limited[1],int(std::floor(top-224))+1);
+        limited[2]=std::min(limited[2],int(std::ceil(right+320))-1);
+        limited[3]=std::min(limited[3],int(std::ceil(bottom+224))-1);
+        if(x<limited[0] || y<limited[1] || x>limited[2] || y>limited[3])return false;
+        aperture=limited;
+        return true;
+    }
+
+    std::shared_ptr<const scene_source::WorldDraw> existing_quad(unsigned slot,int x,int y) {
+        if(!source.watch(slot,40) || ld8(slot+32)!=kind)return {};
+        const auto descriptor=ld32(slot),data=ld32(slot+36);
+        if(!source.watch(descriptor,16) || !source.watch(data,59))return {};
+        const auto type=ld32(descriptor+12);
+        if((type!=50 && type!=51) || ld32(type_table+4*type)!=0x160ccc ||
+           ld32(context_mode_table+4*(type-43))!=0x159f38)return {};
+        const auto index=std::int16_t(ld16(descriptor+8));
+        const auto base=ld32(descriptor);
+        if(index<0 || !field_camera::span(base,20))return {};
+        const auto row=base+20*unsigned(index);
+        if(!source.watch(row,20) || std::int16_t(ld16(row+14))>=256)return {};
+        const auto handle=std::int16_t(ld16(data+40));
+        const auto ctx=ld8(data+43);
+        const auto texture=at1_texture_manager::descriptors+unsigned(handle)*at1_texture_manager::stride;
+        if(handle<5 || ctx>1 || !source.watch(texture,at1_texture_manager::stride) ||
+           ld16(texture+16)>1 || !at1_texture_manager::image_ready(texture) ||
+           (ld16(texture+16) && (ld16(texture+304)!=ld16(texture+306) ||
+                                !at1_texture_manager::palette_ready(texture))))return {};
+        const auto color=data+51+((ld16(data+50)&1u) ? 4u : 0u);
+        if(ld8(color+3)!=255)return {};
+        const auto instance=(0x51ull<<56)|(std::uint64_t(context&0x1ffffffu)<<25)|slot;
+        const auto key=(std::uint64_t(kind)<<56)|(instance&0x00ffffffffffffffull);
+        const auto [attachment,lifetime]=at1_geometry::world_resources.get_attachment<Placement>(data,key);
+        if(!attachment || !attachment->value)return {};
+        const auto &draw=attachment->value;
+        const auto tex0=ld64(texture+32);
+        const auto primitive=unsigned((ld64(0x992cd8+16*ctx)>>47)&0x7ff);
+        const auto owner=at1_qmap_atlas::source(slot,data,false,kind);
+        const auto cell=owner ? source_cell(*owner) : std::nullopt;
+        if(draw->lifetime!=lifetime || draw->instance!=instance || draw->tint!=tint ||
+           draw->fog!=255.f || draw->prim!=primitive || draw->tex0!=tex0 || draw->material ||
+           (draw->palette_source && draw->palette_source.order==scene_source::PaletteSource::Order::linear) ||
+           draw->image_source!=at1_texture_manager::image_source(texture) ||
+           draw->palette_source!=at1_texture_manager::palette_source(texture,tex0) ||
+           attachment->atlas_input!=cell ||
+           std::memcmp(draw->source.anchor.data(),PS2_RAM+slot+16,sizeof draw->source.anchor) ||
+           std::memcmp(draw->source.billboard.data(),billboard.data(),sizeof billboard) ||
+           draw->geometry!=world_geometry<kind>(data) || !narrow_aperture(data,x,y))return {};
+        return draw;
+    }
+
+    [[gnu::noinline]] void examine(int x,int y) {
+        examined=true;examined_x=x;examined_y=y;
+        if(!source.watch(0x992cd8,32) || !source.watch(kind_table,4*(kind+1)) ||
+           !source.watch(type_table+50*4,8) || !source.watch(context_mode_table+4*(50-43),8) ||
+           ld32(kind_table+kind*4)!=0x15f7cc)return;
+        Roster entries;
+        for(auto slot=first;field_camera::span(slot,40) && ld32(slot);
+            slot+=record_bytes) {
+            auto member=existing_quad(slot,x,y);
+            if(!member)break;
+            entries.push_back(std::move(member));last=slot;
+        }
+        if(entries.size()<5 || !source.current())return;
+        entries.pop_back();
+        roster=std::make_shared<const Roster>(std::move(entries));
+    }
+};
+
+struct LocalStaticRoomOwner {
+    mutable LocalStaticQuads section;
+};
+
+[[gnu::noinline]] inline bool publish_local_static_quads(Cpu &c,unsigned depth) {
+    constexpr auto max_direct_depth=kMaxDepth-2;
+    const auto publish=at1_geometry::world_placement_batch_submit.load(std::memory_order_acquire);
+    const auto context=c.r[17].w[0],first=c.r[16].w[0];
+    if(!publish || depth>=max_direct_depth || c.budget<4*LocalStaticQuads::item_cost ||
+       !field_camera::span(first,40) || ld8(first+32)!=LocalStaticQuads::kind ||
+       !field_camera::span(context,664) || ld32(context+656)!=1 || ld32(context+660)!=1 ||
+       ld32(LocalStaticQuads::fog_callback))return false;
+    const int x=std::int32_t(c.f[0]),y=std::int32_t(fp::cvt_w_s(c.f[20]));
+    const auto epoch=scene_source::world_epoch.load(std::memory_order_acquire);
+    const auto device=at1_tim2_transfer::publication_epoch.load(std::memory_order_acquire);
+    const auto textures=at1_tim2_transfer::descriptor_revision;
+    unsigned tint=0;
+    for(unsigned i=0;i<4;++i)tint|=(ld32(LocalStaticQuads::tint_address+4*i)&255u)<<(8*i);
+    const auto owner=at1_geometry::world_resources.get_object<LocalStaticRoomOwner>(first,4,
+        [=]{return std::span<const std::uint8_t>(PS2_RAM+first,4);},
+        [](LocalStaticRoomOwner &,std::span<const std::uint8_t>){return true;},context);
+    auto &section=owner->section;
+    if(section.first!=first || section.context!=context || section.epoch!=epoch ||
+       section.device!=device || section.textures!=textures || section.tint!=tint ||
+       std::memcmp(section.billboard.data(),PS2_RAM+context+336,sizeof section.billboard) ||
+       (section.examined && !section.source.current()) ||
+       (section.roster ? !section.admits(x,y) : section.examined_x!=x || section.examined_y!=y)) {
+        section={};
+        section.first=first;section.context=context;section.epoch=epoch;section.device=device;
+        section.textures=textures;section.tint=tint;
+        section.examined_x=x;section.examined_y=y;
+        std::memcpy(section.billboard.data(),PS2_RAM+context+336,sizeof section.billboard);
+        // Existing placement versions are prepared by the ordinary resource
+        // owners before the first registration of a section.
+        return false;
+    }
+    if(!section.examined)section.examine(x,y);
+    if(!section.roster || !device ||
+       section.roster->size()>unsigned(c.budget)/LocalStaticQuads::item_cost)return false;
+    const auto *camera=field_camera::resolve_lease(context);
+    if(!camera)throw std::runtime_error("Qmap static section camera is not published");
+    if(!publish(c,ld32(context),section.roster,*camera,(*camera)->sample))
+        throw std::runtime_error("Qmap static section publication failed");
+    c.budget-=int(section.roster->size()*LocalStaticQuads::item_cost);
+    set32(c.r[16],section.last);
+    return true;
+}
+
 // Authenticated local Qmap roster, before any perspective projection. The
 // sentinel and slot reads occur after callbacks; the list is not immutable.
 template<UnitFn Unit>
@@ -598,7 +757,8 @@ inline void route_local_list(Cpu &c,unsigned pc,unsigned depth) {
         c.budget-=39;f[20]=f[0]^fp::kSign;
         if(!r[15].d[0])goto done;
         f[0]=fp::cvt_w_s(f[21]);--c.budget;
-        if(depth<kMaxDepth && c.budget>0)skip_local_rejected_prefix(c);
+        if(depth<kMaxDepth && c.budget>0 && !publish_local_static_quads(c,depth))
+            skip_local_rejected_prefix(c);
         goto test;
     }
     case 0x15F6DC:test:
