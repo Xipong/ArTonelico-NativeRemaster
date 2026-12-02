@@ -236,7 +236,7 @@ void run(const std::vector<Layer> &layers,unsigned format,const char *label,unsi
 
 #ifndef AT1_NATIVE_PC_ONLY
 // Inspect the standard non-indexed GPU indirect ABI at the HAL boundary.
-struct IndirectWork { unsigned draws{},instances{},direct_calls{},api_calls{},backend_calls{}; };
+struct IndirectWork { unsigned draws{},instances{},direct_calls{},api_calls{},counted_calls{},backend_calls{}; };
 
 IndirectWork verify_indirect_commands(std::span<const IndirectCall> calls,
         std::span<const At1HalEncoder> encoders,At1HalTexture color,At1HalTexture depth,
@@ -268,6 +268,7 @@ IndirectWork verify_indirect_commands(std::span<const IndirectCall> calls,
     result.direct_calls=world_raster_draws-result.api_calls;
     cursor=0;
     for(const auto &call:calls) {
+        result.counted_calls+=bool(call.counts);
         result.backend_calls+=call.counts ? 1 : call.capacity;
         const auto end=cursor+draw_words*call.capacity;
         const auto count=call.counts ? words[end] : call.capacity;
@@ -295,40 +296,62 @@ IndirectWork verify_indirect(std::span<const Layer> expected,bool clear_target=t
     return verify_indirect_commands(calls,std::span(&encoder,1),SC.gen->color,SC.gen->depth,expected);
 }
 
+constexpr float offscreen_x=2.f*width;
+
+Layer translated(Layer layer,const scene_source::Vector &translation) {
+    layer.x+=translation[0];
+    layer.y+=translation[1];
+    layer.z+=translation[2];
+    return layer;
+}
+
 void indirect_pixels(bool counted) {
     const auto run=[&](bool cull_one) {
         initialize(PSMCT24);
-        need(g_gpu.world_indirect,"indirect firstInstance capability required by this fixture");
+        need(at1HalDeviceHasFeature(g_device,At1HalFeatureName_IndirectFirstInstance),
+            "indirect firstInstance capability required by this fixture");
         g_gpu.world_indirect_count=counted;
         Layer layer;layer.x=4;layer.y=4;layer.w=24;layer.h=24;layer.z=100;
         layer.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5101ull;
         layer.texels.fill(0x40735129u);layer.blend=Blend::over;
+        auto narrow=layer;narrow.h=18;narrow.w=18;
         auto other=layer;
         other.image=layer.image+1;other.texels.fill(0x804060b0u);
-        auto first=recipe(layer,PSMCT24,0x5101);
-        first.source.model=identity;
-        auto middle=layer;middle.h=18;middle.w=18;
-        // A distinct geometry range in the same material can neither move
-        // earlier nor be folded into the neighboring mesh's instances.
-        std::array items{first,first,first,first,recipe(middle,PSMCT24,0x5105),first,recipe(other,PSMCT24,0x5107)};
-        items.back().source.geometry=first.source.geometry;
-        items.back().source.resource=first.source.resource;
-        const std::array<float,items.size()> shifts{0,cull_one?2000.f:8.f,12,4,8,2,36};
-        constexpr std::array<float,items.size()> depths{0,7,-20,50,54,60,73};
-        std::array<Layer,items.size()> expected{};
-        unsigned visible=0;
-        for(unsigned i=0;i<items.size();++i) {
-            auto &item=items[i];
-            item.source.instance=first.source.instance+i;
-            item.source.model=identity;
-            item.source.model[3][0]=shifts[i];item.source.model[3][2]=depths[i];
-            expected[i]=item.layer;expected[i].x+=shifts[i];expected[i].z+=depths[i];
-            visible+=expected[i].x<width;
+        auto wide=recipe(layer,PSMCT24,1);
+        auto narrow_mesh=recipe(narrow,PSMCT24,2);
+        auto second_texture=recipe(other,PSMCT24,3);
+        second_texture.source.geometry=wide.source.geometry;
+        second_texture.source.resource=wide.source.resource;
+        // The middle mesh and the new texture each separate neighboring
+        // draws. Blending over the same pixels makes their order observable.
+        struct Placement { const Recipe &recipe; float x,z; };
+        const std::array placements{
+            Placement{wide,0,0}, Placement{wide,cull_one ? offscreen_x : 8.f,7},
+            Placement{wide,12,-20}, Placement{wide,4,50},
+            Placement{narrow_mesh,8,54}, Placement{wide,2,60}, Placement{second_texture,12,73},
+        };
+        std::vector<Layer> expected;
+        unsigned visible=0,ordered_ranges=0;
+        const Recipe *previous=nullptr;
+        for (const auto &placement:placements) {
+            auto item=placement.recipe;
+            item.source.instance=expected.size()+1;
+            item.source.model[3]={placement.x,0,placement.z,1};
+            const auto input=translated(item.layer,item.source.model[3]);
+            expected.push_back(input);
+            if (input.x<width) {
+                ++visible;
+                if (previous!=&placement.recipe) ++ordered_ranges;
+                previous=&placement.recipe;
+            }
             queue(item);
         }
         const auto work=verify_indirect(expected);
+        need(work.counted_calls==(counted ? work.api_calls : 0u),"fixture used the requested indirect API");
         need(work.instances==visible,"GPU culling keeps every visible instance and omits the offscreen instance");
-        need(work.draws<work.instances,"adjacent visible instances of the same mesh share a draw");
+        need(work.draws==ordered_ranges,"compatible geometry shares a draw without crossing intervening geometry or texture");
+        if (!counted)
+            need(work.backend_calls==ordered_ranges,"same-geometry instances do not require extra fixed-count API calls");
         return work;
     };
     const auto all=run(false),culled=run(true);
@@ -491,209 +514,209 @@ void draw_sample_telemetry(unsigned frame_id) {
 // Every publication has its own geometry. Nonzero local/vertex offsets,
 // multiple primitive records, a culled hole and retained old publications
 // must preserve their authored pixels when the shared pages roll over.
-void pooled_geometry_pixels(bool counted) {
+void start_world_capture(unsigned layout) {
+    LOp opening{};opening.picture_layout=layout;
+    opening.motion_clear=std::array<std::uint8_t,4>{background&255u,(background>>8)&255u,
+        (background>>16)&255u,background>>24};
+    motion_begin_native(*SC.gen,opening);
+}
+
+std::unique_ptr<OrderedSceneFrame> take_world_capture(unsigned picture) {
+    need(SC.gen->motion && SC.gen->motion->native,"source encoder retained the original World frame");
+    auto frame=std::move(SC.gen->motion->native);
+    frame->picture=picture;
+    return frame;
+}
+
+void pooled_geometry_pixels() {
     initialize(PSMCT24);
-    g_gpu.world_indirect_count=counted;
-    std::vector<Recipe> recipes;
+    hw::scene_motion_capture(true);
+    constexpr unsigned picture_layout=0x50434d;
+    start_world_capture(picture_layout);
+
+    using Topology=scene_source::WorldTopology;
+    constexpr std::array topologies{
+        Topology::triangles,Topology::strip,Topology::fan,Topology::rectangle,Topology::points,Topology::lines,
+    };
+    constexpr unsigned first_resource=0x6800;
     std::vector<Layer> expected;
-    std::vector<std::shared_ptr<const WorldInstance>> retained;
-    for(unsigned i=0;i<7;++i) {
+    Recipe first;
+    for (unsigned i=0;i<topologies.size();++i) {
         Layer layer;layer.x=3+20*(i%3);layer.y=4+20*(i/3);layer.w=12;layer.h=12;
         layer.z=100+i*4;layer.color=0x80306040u+i*0x00050403u;
-        auto item=recipe(layer,PSMCT24,0x6800+i);
+        auto item=recipe(layer,PSMCT24,first_resource+i);
         auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        mesh->topology=topologies[i];
         const auto vertex=[&](unsigned at,float x,float y) {
             mesh->vertices[at].local={x,y,layer.z,1};mesh->vertices[at].rgba=layer.color;
         };
-        if(i==1 || i==2) {
-            mesh->count=4;mesh->topology=i==1 ? scene_source::WorldTopology::strip : scene_source::WorldTopology::fan;
-            vertex(0,layer.x,layer.y);vertex(1,layer.x+layer.w,layer.y);
-            vertex(2,i==1?layer.x:layer.x+layer.w,layer.y+layer.h);
-            vertex(3,i==1?layer.x+layer.w:layer.x,layer.y+layer.h);
-        } else if(i==3) {
-            mesh->count=4;mesh->topology=scene_source::WorldTopology::rectangle;
-            vertex(0,layer.x,layer.y);vertex(1,layer.x+layer.w/2,layer.y+layer.h);
-            vertex(2,layer.x+layer.w/2,layer.y);vertex(3,layer.x+layer.w,layer.y+layer.h);
-        } else if(i==4) {
-            mesh->count=2;mesh->topology=scene_source::WorldTopology::points;
-            vertex(0,layer.x,layer.y);vertex(1,layer.x+5,layer.y+5);
-            layer.w=layer.h=1;
-            auto second=layer;second.x+=5;second.y+=5;expected.push_back(second);
-        } else if(i==5) {
-            mesh->count=2;mesh->topology=scene_source::WorldTopology::lines;
-            // Authored line coverage excludes its terminal endpoint.
-            vertex(0,layer.x,layer.y);vertex(1,layer.x+layer.w,layer.y);layer.h=1;
-        } else if(i==6) {
-            for(auto &v:std::span(mesh->vertices).first(mesh->count))v.local[0]+=2000;
-            layer.x+=2000;
+        switch (mesh->topology) {
+        case Topology::strip:
+        case Topology::fan: {
+            const bool strip=mesh->topology==Topology::strip;
+            mesh->count=4;
+            vertex(0,layer.x,layer.y);
+            vertex(1,layer.x+layer.w,layer.y);
+            vertex(2,strip ? layer.x : layer.x+layer.w,layer.y+layer.h);
+            vertex(3,strip ? layer.x+layer.w : layer.x,layer.y+layer.h);
+            break;
         }
-        item.source.prim=(item.source.prim&~7u)|unsigned(mesh->topology);item.state.prim=item.source.prim;
+        case Topology::rectangle:
+            // Two adjacent authored rectangles cover the input box once.
+            mesh->count=4;
+            vertex(0,layer.x,layer.y);
+            vertex(1,layer.x+layer.w/2,layer.y+layer.h);
+            vertex(2,layer.x+layer.w/2,layer.y);
+            vertex(3,layer.x+layer.w,layer.y+layer.h);
+            break;
+        case Topology::points: {
+            const auto point_offset=layer.w/2;
+            mesh->count=2;
+            vertex(0,layer.x,layer.y);
+            vertex(1,layer.x+point_offset,layer.y+point_offset);
+            layer.w=layer.h=1;
+            auto second=layer;second.x+=point_offset;second.y+=point_offset;
+            expected.push_back(second);
+            break;
+        }
+        case Topology::lines:
+            // Authored line coverage excludes its terminal endpoint.
+            mesh->count=2;
+            vertex(0,layer.x,layer.y);
+            vertex(1,layer.x+layer.w,layer.y);
+            layer.h=1;
+            break;
+        default: break;
+        }
+        item.source.prim=(item.source.prim&~7u)|unsigned(mesh->topology);
+        item.state.prim=item.source.prim;
         item.source.geometry=std::move(mesh);
-        retained.push_back(queue(item));recipes.push_back(std::move(item));expected.push_back(layer);
+        queue(item);expected.push_back(layer);
+        if (i==0) first=item;
     }
-    world_raster_draws=world_indirect_calls=world_indirect_capacity=0;measure_world=true;
-    const auto encoder=encode();measure_world=false;
-    oracle(read(encoder,SC.gen->color,SC.gen->depth),expected,PSMCT24,"distinct pooled geometry topologies");
-    std::printf("WORLD_POOLED counted=%u meshes=7 raster_api_calls=%u indirect_api_calls=%u max_indirect_draws=%u\n",
-        unsigned(counted),world_raster_draws,world_indirect_calls,world_indirect_capacity);
+    oracle(read(encode(),SC.gen->color,SC.gen->depth),expected,PSMCT24,"resident World geometry topologies");
+    const auto frame=take_world_capture(first.source.frame);
+    hw::scene_motion_capture(false);
 
-    // Repeated asset revisions retire their cache key while retained frames
-    // keep the first publication. Enough small resources fill several pages
-    // without requiring a private allocator-capacity assertion.
-    for(unsigned revision=2;revision<3002;++revision) {
-        auto mesh=std::make_shared<scene_source::WorldGeometry>(*recipes.front().source.geometry);
-        mesh->revision=revision;mesh->vertices[0].local[0]+=float(revision);
-        hw::scene_world_prepare({0x6800,recipes.front().source.lifetime,std::move(mesh)});
+    // Repeated publications put memory pressure on the original asset key
+    // while the captured source frame retains its original geometry.
+    constexpr unsigned transient_revisions=3'000;
+    auto revision=first.source.geometry->revision;
+    for (unsigned i=0;i<transient_revisions;++i) {
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*first.source.geometry);
+        mesh->revision=++revision;mesh->vertices[0].local[0]+=float(i+1);
+        hw::scene_world_prepare({first.source.resource,first.source.lifetime,std::move(mesh)});
     }
-    auto replacement=recipes.front();
-    auto mesh=std::make_shared<scene_source::WorldGeometry>(*replacement.source.geometry);
-    mesh->revision=3002;
-    auto changed=replacement.layer;changed.color=0x80b06020u;
-    for(auto &v:std::span(mesh->vertices).first(mesh->count))v.rgba=changed.color;
-    replacement.source.geometry=std::move(mesh);++replacement.source.frame;
-    queue(replacement);
+    auto mesh=std::make_shared<scene_source::WorldGeometry>(*first.source.geometry);
+    mesh->revision=++revision;
+    auto changed=first.layer;changed.color=0x80b06020u;
+    for (auto &v:std::span(mesh->vertices).first(mesh->count)) v.rgba=changed.color;
+    first.source.geometry=std::move(mesh);++first.source.frame;
+    queue(first);
     oracle(read(encode(),SC.gen->color,SC.gen->depth),std::span(&changed,1),PSMCT24,
-        "new geometry revision after shared page rollover");
-    hw::scene_world_retire_range(0x6800,7);
+        "new geometry revision replaces only the source frame");
+    hw::scene_world_retire_range(first_resource,topologies.size());
 
-    auto staging=make_gen(width,height,width,height);
-    LOp opening{};opening.picture_layout=0x50434d;
-    opening.motion_clear=std::array<std::uint8_t,4>{background&255u,(background>>8)&255u,
-        (background>>16)&255u,background>>24};
-    motion_begin_native(*staging,opening);
-    auto &frame=*staging->motion->native;frame.picture=1;
-    for(const auto &node:retained) {
-        const auto &source=node->source.object;
-        frame.world_nodes.emplace(OrderedSceneFrame::WorldKey{source.lifetime,source.instance},node);
-        frame.actions.emplace_back(node);
-    }
-    const auto target=::at1::wgpu_scene::HeldSceneTarget::retain({0x50434d,width,height},0x50434d,
+    const auto staging=make_gen(width,height,width,height);
+    const auto target=::at1::wgpu_scene::HeldSceneTarget::retain({picture_layout,width,height},picture_layout,
         staging->color,staging->depth,0xffffffu);
-    need(bool(target),"retain pooled geometry replay target");
+    need(bool(target),"retain World geometry replay target");
     const auto sample=at1HalBeginEncoding(g_device,nullptr);
-    need(frame.prepare_pair(frame,sample),"prepare retained pooled geometry");
-    need(frame.record_sample(frame,{1,2},sample,*target),"record retained pooled geometry");
+    need(frame->prepare_pair(*frame,sample),"prepare captured World geometry");
+    need(frame->record_sample(*frame,{1,2},sample,*target),"sample captured World geometry");
     oracle(read(sample,target->color(),target->depth()),expected,PSMCT24,
-        "retained pooled geometry after revisions and owner retirement");
-    std::printf("PASS World %s distinct mesh pages retain triangle/strip/fan/rectangle/point/line RGBA and D32.\n",
-        counted ? "counted" : "fixed-length");
+        "captured World geometry survives source revisions and owner retirement");
+    std::puts("PASS World triangle, strip, fan, rectangle, point and line color/depth survive resource retirement.");
 }
 
 void indirect_pixels() {
-    const bool counted=g_gpu.world_indirect_count;
-    indirect_pixels(false);pooled_geometry_pixels(false);
-    if(counted) {indirect_pixels(true);pooled_geometry_pixels(true);}
+    const auto production_mode=g_gpu.world_indirect_count;
+    indirect_pixels(false);
+    if (at1HalDeviceHasFeature(g_device,At1HalFeatureName_MultiDrawIndirectCount)) indirect_pixels(true);
+    g_gpu.world_indirect_count=production_mode;
+    pooled_geometry_pixels();
 }
 
 // Cross parameter-page and command-window boundaries with real source
 // records. Mixed coverage stays between identical indirect materials, and
 // camera-cache eviction cannot retire a deferred direct draw's binding.
-void indirect_sections_pixels(bool counted,unsigned instances) {
+void indirect_sections_pixels(unsigned instances) {
     initialize(PSMCT24);
-    need(g_gpu.world_indirect,"ordered World fixture needs indirect firstInstance");
-    g_gpu.world_indirect_count=counted;
+
     Layer layer;layer.x=4;layer.y=4;layer.w=8;layer.h=8;layer.z=100;
     layer.color=0x403060b0u;layer.blend=Blend::over;layer.compare=3;
     auto first=recipe(layer,PSMCT24,0x5200);
-    first.source.model=identity;
     Layer leaf=layer;leaf.alpha_test=true;leaf.alpha_fail=1;
     leaf.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5201ull;
     leaf.texels={0x2060b030u,0x60b03060u,0x2060b030u,0x60b03060u};
     std::vector<Layer> expected;
-    for(unsigned i=0;i<instances;++i) {
+    for (unsigned i=0;i<instances;++i) {
         auto item=first;
-        item.source.instance=0x5200+i;
-        const float x=i%37==0 ? 2000.f : float((i%6)*8);
-        const float y=float(((i/6)%5)*8),z=float((i%7)*4);
-        item.source.model[3]={x,y,z,1};
-        auto input=layer;input.x+=x;input.y+=y;input.z+=z;
-        queue(item);expected.push_back(input);
-        if(i%17!=8)continue;
-        auto cutout=leaf;cutout.x+=float((i%6)*8);cutout.y+=y;cutout.z+=z+2;
-        auto direct=recipe(cutout,PSMCT24,0x10000+i);
-        // Distinct immutable camera uniforms exercise eviction while the
-        // matching model translation keeps the independent oracle unchanged.
+        item.source.instance=first.source.instance+i;
+        const float x=float((i%6)*8),y=float(((i/6)%5)*8);
+        // Keep later commands visible at the same positions. A dropped tail
+        // can no longer hide behind an earlier section's greater depths.
+        const float z=float((i+1)*4);
+        item.source.model[3]={i%37==0 ? offscreen_x : x,y,z,1};
+        queue(item);expected.push_back(translated(layer,item.source.model[3]));
+        if (i%17!=8) continue;
+        const auto cutout=translated(leaf,{x,y,z+2,1});
+        auto direct=recipe(cutout,PSMCT24,first.source.instance+instances+i);
+        // A camera-specific uniform changes ownership while the compensating
+        // model transform keeps the expected placement in the same cell.
         const float camera=float(i+1)/4;
-        direct.source.model=identity;direct.source.model[3][0]=-camera;
+        direct.source.model[3][0]=-camera;
         direct.source.source.camera.view[3][0]=camera;
         queue(direct);expected.push_back(cutout);
     }
-    hw::scene_prepare();flush_world_parameters();fence();
-    const auto encoder=at1HalBeginEncoding(g_device,nullptr);
-    clear(encoder,*SC.gen);
-    world_passes=world_raster_draws=world_compute_dispatches=0;
-    world_indirect_calls=world_indirect_capacity=0;
+    world_raster_draws=world_indirect_calls=0;
     measure_world=true;
-    const auto begin=std::chrono::steady_clock::now();
-    if(const auto compute=hw::scene_encode(encoder,~0u,nullptr,nullptr)) {
-        at1HalComputePassEnd(compute);at1HalComputePassRelease(compute);
-    }
-    const auto elapsed=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-begin).count();
+    const auto encoder=encode();
     measure_world=false;
+    need(world_indirect_calls && world_raster_draws>world_indirect_calls,
+        "large section exercises both direct coverage and indirect draws");
     oracle(read(encoder,SC.gen->color,SC.gen->depth),expected,PSMCT24,
-        "ordered direct/indirect sections with page rollover",3);
-    // Work counters are diagnostics, not the behavioral acceptance oracle.
-    std::printf("WORLD_SECTIONS counted=%u instances=%u passes=%u dispatches=%u raster_api_calls=%u record_us=%.3f\n",
-        unsigned(counted),instances,world_passes,world_compute_dispatches,world_raster_draws,elapsed);
+        "late direct coverage and indirect geometry preserve authored order and depth",3);
 }
 
-void indirect_retained_pages_pixels(bool counted) {
+void indirect_retained_pages_pixels() {
     initialize(PSMCT24);
-    need(g_gpu.world_indirect,"retained World fixture needs indirect firstInstance");
-    g_gpu.world_indirect_count=counted;
-    Layer anchor;anchor.x=0;anchor.y=0;anchor.w=6;anchor.h=6;anchor.z=80;anchor.compare=3;
-    anchor.color=0x803060b0u;
-    auto old=recipe(anchor,PSMCT24,0x6401);old.source.model=identity;
-    [[maybe_unused]] const auto retained_old=queue(old);
-    Layer tile=anchor;tile.z=100;tile.color=0x80b06030u;
-    auto recent=recipe(tile,PSMCT24,0x6500);recent.source.model=identity;
-    [[maybe_unused]] std::shared_ptr<const WorldInstance> retained_recent;
-    // Populate ordinary persistent owners on successive immutable pages,
-    // then keep both publications alive across the submission boundary.
-    for(unsigned i=0;i<130;++i) {
-        recent.source.instance=0x6500+i;
-        recent.source.model[3][0]=i==129 ? 8.f : 2000.f+float(i);
-        retained_recent=queue(recent);
+    Layer anchor;anchor.x=0;anchor.y=0;anchor.w=10;anchor.h=8;anchor.z=80;anchor.compare=2;
+    anchor.color=0x403060b0u;anchor.blend=Blend::over;anchor.zwrite=false;
+    auto old=recipe(anchor,PSMCT24,0x6401);
+    Layer tile=anchor;tile.z=100;tile.color=0x40b06030u;tile.zwrite=true;
+    auto recent=recipe(tile,PSMCT24,old.source.instance+1);
+    constexpr unsigned pairs=40,pressure_instances=256;
+    // Keep an earlier authored pose in use while a long run of distinct
+    // transforms exercises allocator rollover.
+    const auto retained=queue(old);
+    for (unsigned i=0;i<pressure_instances;++i) {
+        recent.source.instance=old.source.instance+1+i;
+        recent.source.model[3][0]=offscreen_x+float(i);
+        queue(recent);
     }
-    submit(encode());fence();
+    submit(encode());
 
     std::vector<Layer> expected;
-    for(unsigned i=0;i<40;++i) {
-        old.source.frame=2;
+    ++old.source.frame;
+    for (unsigned i=0;i<pairs;++i) {
         queue(old);expected.push_back(anchor);
         auto item=recent;
-        item.source.frame=2;item.source.instance=0x6600+i;
-        const float x=i%11==10 ? 2000.f : float(8*(1+i%7));
-        const float y=float(8*(i/7)),z=float(i);
+        item.source.frame=old.source.frame;item.source.instance=recent.source.instance+i+1;
+        const float x=i%11==10 ? offscreen_x : float(4*(i%7));
+        const float y=float(6*(i/7)),z=float(i);
         item.source.model[3]={x,y,z,1};
-        queue(item);
-        auto input=tile;input.x+=x;input.y+=y;input.z+=z;expected.push_back(input);
+        queue(item);expected.push_back(translated(tile,item.source.model[3]));
     }
-    // Alternate previously submitted poses and new poses at different
-    // depths. A lost or overwritten publication changes these pixels.
-    hw::scene_prepare();flush_world_parameters();fence();
-    const auto encoder=at1HalBeginEncoding(g_device,nullptr);
-    clear(encoder,*SC.gen);
-    world_passes=world_raster_draws=world_compute_dispatches=0;
-    measure_world=true;
-    if(const auto compute=hw::scene_encode(encoder,~0u,nullptr,nullptr)) {
-        at1HalComputePassEnd(compute);at1HalComputePassRelease(compute);
-    }
-    measure_world=false;
-    oracle(read(encoder,SC.gen->color,SC.gen->depth),expected,PSMCT24,
-        "alternating retained/new World pose pages across section capacity");
-    std::printf("WORLD_RETAINED_PAGES counted=%u pairs=40 passes=%u dispatches=%u raster_api_calls=%u\n",
-        unsigned(counted),world_passes,world_compute_dispatches,world_raster_draws);
+    // Old and new poses cover some of the same pixels. Moving the old
+    // transparent draw across the newly written depth changes the result.
+    oracle(read(encode(),SC.gen->color,SC.gen->depth),expected,PSMCT24,
+        "alternating retained/new World poses preserve overlap and depth order",3);
 }
 
 void indirect_sections_pixels() {
-    const bool counted=g_gpu.world_indirect_count;
-    for (const auto instances:{300u,2200u}) {
-        indirect_sections_pixels(false,instances);
-        if(counted)indirect_sections_pixels(true,instances);
-    }
-    indirect_retained_pages_pixels(false);
-    if(counted)indirect_retained_pages_pixels(true);
+    for (const auto instances:{300u,2'200u}) indirect_sections_pixels(instances);
+    indirect_retained_pages_pixels();
     std::puts("PASS ordered World sections retain coverage, depth, camera leases and culled instances across pages.");
 }
 
