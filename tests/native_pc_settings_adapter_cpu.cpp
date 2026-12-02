@@ -108,16 +108,16 @@ int main() {
     menu::host_publish(host);menu::decorate_page(c,binding);assert(line(8)=="REVERT FAILED: error");
     const auto chrome=h+menu::child_offset;
     host.widescreen=true;menu::host_publish(host);menu::decorate_page(c,binding);
-    // Wide preserves the retail width and a shallower staircase in the
-    // source domain. Both halves of the original chrome share the step.
+    // Wide fits long values with more space and a shallower staircase.
+    // The chrome and its bezel still share the same source position and width.
     for(unsigned i=0;i<7;++i) {
-        assert(ld16(chrome+i*48+4)==43+4*i && ld32(chrome+i*48+16)==322);
-        assert(ld16(chrome+(9+i)*48+4)==43+4*i && ld32(chrome+(9+i)*48+16)==322);
+        assert(ld16(chrome+i*48+4)==43+4*i && ld32(chrome+i*48+16)==384);
+        assert(ld16(chrome+(9+i)*48+4)==43+4*i && ld32(chrome+(9+i)*48+16)==384);
     }
-    assert(ld16(chrome+7*48+4)==142 && ld16(chrome+7*48+6)==236 && ld32(chrome+7*48+16)==262);
+    assert(ld16(chrome+7*48+4)==67 && ld16(chrome+7*48+6)==236 && ld32(chrome+7*48+16)==384);
     assert(ld16(chrome+16*48+8)==0xffff); // no source frame bytes in this fixture
-    assert(ld16(chrome+8*48+4)==51 && ld32(chrome+8*48+16)==322);
-    assert(ld16(chrome+17*48+4)==31 && ld16(chrome+18*48+4)==377);
+    assert(ld16(chrome+8*48+4)==51 && ld32(chrome+8*48+16)==384);
+    assert(ld16(chrome+17*48+4)==31 && ld16(chrome+18*48+4)==439);
     const auto title=h+menu::child_text_offset;
     assert(ld16(title+4)==53 && ld16(title+6)==4 && ld32(title+20)==14);
     assert(ld16(title+48+4)==53 && ld16(title+48+6)==33 && ld32(title+48+20)==14);
@@ -128,7 +128,15 @@ int main() {
     host.widescreen=false;menu::host_publish(host);menu::decorate_page(c,binding);
     assert(ld16(chrome+4)==56 && ld32(chrome+16)==322);
     assert(ld32(chrome)==arts[0] && ld32(chrome+17*48)==arts[3] && ld16(title+4)==ld16(title+48+4));
-    g_ram[owner+20]=6;put32(h+12,1);menu::decorate_page(c,binding);assert(line(9)=="> PC settings");
+    binding.widget_bytes=47*48;
+    menu::string(h,9,"  PC settings");
+    g_ram[owner+20]=6;put32(h+12,1);menu::decorate_page(c,binding);
+    const auto button=h+menu::root_offset+binding.widget_bytes;
+    assert(ld32(button)==arts[1] && ld16(button+8)==0);
+    assert(ld32(button+16)==132 && ld32(button+20)==26 && line(9)=="  PC settings");
+    g_ram[owner+20]=5;menu::decorate_page(c,binding);
+    assert(ld32(button)==arts[0] && ld16(button+8)==0 && line(9)=="  PC settings");
+    g_ram[owner+20]=6;menu::decorate_page(c,binding);
     const auto before=std::vector<std::uint8_t>(g_ram+h,g_ram+h+menu::extra_bytes);
     c.r[31].d[0]^=4;menu::decorate_page(c,binding);assert(std::equal(before.begin(),before.end(),g_ram+h));
 
