@@ -1232,7 +1232,9 @@ void scene_fork_liveness_fixture() {
         need(bool(current),"select CT24 Screen color and depth");
         scene_prepare({});
         const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto previous_trace=std::exchange(tail_trace::source_frame,22);
         encode(encoder);
+        tail_trace::source_frame=previous_trace;
         scene_export_depth(encoder,fixture_color);
         copy_plane(encoder,output,held.color,0);
         copy_plane(encoder,output,selected.color,1);
