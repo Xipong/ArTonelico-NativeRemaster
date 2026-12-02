@@ -10,6 +10,7 @@ import argparse
 import ast
 from contextlib import ExitStack
 
+import errno
 import hashlib
 import importlib.util
 import json
@@ -17,11 +18,11 @@ import os
 from pathlib import Path
 import posixpath
 import re
+import secrets
 import shutil
 import struct
 import subprocess
 import sys
-import tempfile
 import time
 
 
@@ -1348,7 +1349,12 @@ def publish_player_directory(stage: Path, destination: Path) -> None:
     spec.loader.exec_module(fs)
     parent = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        fs.rename_new(parent, stage.relative_to(destination.parent), destination.name)
+        fs.rename_new(parent, stage.name, destination.name)
+    except OSError as error:
+        if error.errno in (errno.ENOSYS, errno.EOPNOTSUPP, errno.EINVAL):
+            raise OSError(error.errno, 'Windows build output needs atomic no-replace directory rename; '
+                          'choose a destination on the WSL Linux filesystem', str(destination)) from error
+        raise
     finally:
         os.close(parent)
 
@@ -1833,10 +1839,12 @@ def main() -> int:
         if len(links) != 1 or 'port_launcher.cpp.obj' not in links[0]:
             raise RuntimeError('embedded entrypoint is absent from the engine link')
         destination.parent.mkdir(parents=True, exist_ok=True)
-        scratch = workspace_stack.enter_context(tempfile.TemporaryDirectory(
-            dir=destination.parent, prefix='.at1-build-publish-'))
-        payload = Path(scratch) / 'payload'
+        # A sibling directory gives us one same-volume rename and the same
+        # permissions as a normal build output. Never clean a renamed path.
+        payload = destination.parent / ('.at1-build-publish-' + secrets.token_hex(16))
         payload.mkdir()
+        publication = workspace_stack.enter_context(ExitStack())
+        publication.callback(shutil.rmtree, payload)
         shutil.copy2(build / 'ps2run.exe', payload / 'ArTonelico.exe')
         (payload / 'ArTonelico.exe').chmod(0o755)
         for dll in runtime_dlls:
@@ -1861,6 +1869,7 @@ def main() -> int:
         write_run_receipt()
         shutil.copy2(out / 'build-receipt.json', payload / 'build-receipt.json')
         publish_player_directory(payload, destination)
+        publication.pop_all()  # transferred; no scratch directory remains to remove
     except BaseException as error:
         receipt['status'] = 'failed'
         receipt['error'] = str(error)
