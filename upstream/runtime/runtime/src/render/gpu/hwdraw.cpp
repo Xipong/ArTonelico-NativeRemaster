@@ -5647,22 +5647,34 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         bool depth_snapshot_only=plain_material && l.native_compose && !l.mask && !(s[0]&128u);
         const auto modes=s[7];
         const auto a=(modes>>12)&3u,b_op=(modes>>14)&3u,c=(modes>>16)&3u,d=(modes>>18)&3u;
-        const bool source_rgb=!(s[0]&8u) || (a<3u && b_op<3u && c<3u && d==0u &&
-            (a==b_op || (c==2u && (s[9]&255u)==0u)));
-        // CT24 never writes physical alpha, even for RGB_ONLY. CT32
-        // alpha may need the old byte on an AFAIL branch; keep alpha-tested
-        // CT32 and the existing DIMX reference control on their ordered path.
-        const bool ct32=s[3]==0u && !(s[0]&(64u|65536u));
-        const bool ct24=s[3]==1u && !force_snapshot_z();
-        if (plain_material && l.native_compose && (ct32 || ct24) && !(s[0]&128u) && source_rgb) {
-            unsigned channels=0;
-            bool whole_bytes=true;
-            for (unsigned i=0;i<(ct32 ? 4u : 3u);++i) {
-                const auto lane=(s[4]>>(i*8))&255u;
-                whole_bytes &= lane==0u || lane==255u;
-                if (!lane) channels|=1u<<i;
+        // Every vertex of an untextured rectangle uses the second endpoint's
+        // alpha. The ordinary source-over equation reduces to Cs at 0x80.
+        const bool unit_source_over=primitive_kind==1 && !(s[0]&2u) && (r[13]>>24)==128u &&
+            ((modes>>12)&0x3ffu)==0x44u;
+        const bool source_rgb=!(s[0]&8u) || unit_source_over ||
+            (a<3u && b_op<3u && c<3u && d==0u && (a==b_op || (c==2u && (s[9]&255u)==0u)));
+        if (plain_material && l.native_compose && !(s[0]&128u) && source_rgb) {
+            // CT24 preserves physical alpha with its attachment write mask.
+            // Alpha-tested CT32 can still preserve alpha within the shader.
+            const bool ct32=s[3]==0u && !(s[0]&(64u|65536u));
+            const bool ct24=s[3]==1u && !force_snapshot_z();
+            if (ct32 || ct24) {
+                unsigned channels=0;
+                bool whole_bytes=true;
+                for (unsigned i=0;i<(ct32 ? 4u : 3u);++i) {
+                    const auto lane=(s[4]>>(i*8))&255u;
+                    whole_bytes &= lane==0u || lane==255u;
+                    if (!lane) channels|=1u<<i;
+                }
+                if (whole_bytes) { l.mask &= channels; depth_snapshot_only=true; }
+            } else if ((s[3]==2u || s[3]==10u) && !force_snapshot_z()) {
+                // Both packed color formats retain only these mask bits.
+                // RGB_ONLY may preserve the packed alpha bit, and DIMX
+                // currently uses the snapshot extent as its physical chart.
+                const bool keep_alpha=(s[0]&64u) && (modes&7u)!=1u && (modes&0x30u)==0x30u;
+                if (!(s[4]&0x80f8f8f8u) && !keep_alpha && !(s[0]&65536u))
+                    depth_snapshot_only=true;
             }
-            if (whole_bytes) { l.mask &= channels; depth_snapshot_only=true; }
         }
         const unsigned attachment_color=plain_material && (triangle || primitive_kind==1) && !force_snapshot_z()
             ? native_attachment_blend(s,l) : 0;
