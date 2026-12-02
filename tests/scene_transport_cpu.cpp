@@ -317,19 +317,19 @@ void wake_between_poll_and_wait() {
     ring.wait_for_work(-1,before_poll);
 }
 
-void wake_aware_deadline() {
+void wake_aware_deadline([[maybe_unused]] bool passive) {
 #if defined(__linux__) || defined(_WIN32)
     using Clock=std::chrono::steady_clock;
     using namespace std::chrono_literals;
     bus::Ring ring;
     ring.start(128);
     const auto expired=Clock::now();
-    assert(ring.wait_for_deadline(expired,ring.wake_ticket(),false));
+    assert(ring.wait_for_deadline(expired,ring.wake_ticket(),false,passive));
     // A notification already observed by the caller's external-work poll
     // must not be replaced by a fresh ticket when entering the timer wait.
     const auto old=ring.wake_ticket();
     ring.wake();
-    assert(ring.wait_for_deadline(Clock::now()+2s,old,false));
+    assert(ring.wait_for_deadline(Clock::now()+2s,old,false,passive));
     // Waiting on an empty ring and waiting behind an owned source marker
     // use the same external wake. A marker remains byte-for-byte queued.
     for (const bool held : {false,true}) {
@@ -340,7 +340,7 @@ void wake_aware_deadline() {
             std::this_thread::sleep_for(2ms);
             ring.wake();
         });
-        assert(ring.wait_for_deadline(begin+2s,seen,held));
+        assert(ring.wait_for_deadline(begin+2s,seen,held,passive));
         worker.join();
         assert(Clock::now()-begin<1s); // notification, not the two-second timer
         if (held) {
@@ -353,14 +353,14 @@ void wake_aware_deadline() {
     // Available queued work cannot be hidden behind a precise idle wait.
     ring.post(bus::kVblank,90,0,nullptr,0);
     const auto begin=Clock::now();
-    assert(ring.wait_for_deadline(begin+2s,ring.wake_ticket(),false));
+    assert(ring.wait_for_deadline(begin+2s,ring.wake_ticket(),false,passive));
     assert(Clock::now()-begin<1s);
     bus::Header h;
     const std::uint8_t *bytes;
     assert(ring.peek(h,bytes) && h.arg0==90);
     ring.pop(h);
     const auto due=Clock::now()+2ms;
-    assert(ring.wait_for_deadline(due,ring.wake_ticket(),false));
+    assert(ring.wait_for_deadline(due,ring.wake_ticket(),false,passive));
     assert(Clock::now()>=due && ring.empty());
 #endif
 }
@@ -376,5 +376,6 @@ int main() {
     bus_order();
     cutover_admission();
     wake_between_poll_and_wait();
-    wake_aware_deadline();
+    wake_aware_deadline(false);
+    wake_aware_deadline(true);
 }
