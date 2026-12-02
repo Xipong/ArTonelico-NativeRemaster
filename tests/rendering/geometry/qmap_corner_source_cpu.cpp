@@ -164,6 +164,7 @@ static void exercise_local_roster() {
               "Qmap roster must preserve the retail state, items and scheduler boundary");
     };
     compare(10000);check(roster_items.empty(),"cold roster has no admitted items");
+    compare(10000);
     compare(10000);check(roster_items.empty() && native_bounds_calls<count,
         "unchanged rejected Qmap prefix should skip repeated bounds");
     pause_roster=true;
@@ -183,9 +184,12 @@ static void exercise_local_roster() {
     compare(10000);check(roster_items.size()==count-3,"camera movement makes the other slots visible");
     st32(setup+22784,0);
     compare(10000);check(roster_items.empty(),"moving back restores the original admission");
+    compare(10000);
+    // A replacement installs bytes independently of ordinary store watches.
+    store(PS2_RAM+bounds+bound_bytes*5+12,bits(1024.f));
     scene_source::world_epoch.fetch_add(1);
-    compare(10000);check(roster_items.empty() && native_bounds_calls==count,
-        "replaced RAM establishes the roster again");
+    compare(10000);check(roster_items==std::vector{roster+row_bytes*5},
+        "replacement RAM exposes newly admitted records at the same address");
 }
 
 static Cpu seed(unsigned kind,bool fog_callback=true) {
