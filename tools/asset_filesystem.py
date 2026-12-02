@@ -53,6 +53,28 @@ def regular_at(root, relative):
         os.close(fd);raise ValueError('regular file required')
     return os.fdopen(fd,'rb')
 
+def sync_directory(fd, *, recursive=False):
+    """Flush directory entries, children before parents in a private stage.
+
+    Some mounted filesystems do not support directory fsync. File writeback
+    remains mandatory; never treat an actual storage error as unsupported.
+    """
+    if recursive:
+        with os.scandir(fd) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    child = os.open(entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                    try:
+                        sync_directory(child, recursive=True)
+                    finally:
+                        os.close(child)
+    try:
+        os.fsync(fd)
+    except OSError as error:
+        if error.errno not in (errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP):
+            raise
+
+
 def rename_new(parent, old, new):
     # Same securely opened parent, atomic no-overwrite for files/directories.
     libc=ctypes.CDLL(None,use_errno=True)

@@ -169,7 +169,7 @@ def install(source_path, destination):
 
 
 def publish(source, parent, name):
-    from asset_filesystem import rename_new
+    from asset_filesystem import rename_new, sync_directory
 
     try:
         os.stat(name, dir_fd=parent, follow_symlinks=False)
@@ -184,14 +184,14 @@ def publish(source, parent, name):
     published = False
     try:
         _, answer = scan_original(source, lambda filename: create_file(stage, filename, created))
-        os.fsync(stage)
+        sync_directory(stage)
         if not os.path.samestat(os.stat(stage_name, dir_fd=parent, follow_symlinks=False), os.fstat(stage)):
             raise ValueError('stream staging identity changed')
         rename_new(parent, stage_name, name)
         published = True
         if not os.path.samestat(os.stat(name, dir_fd=parent, follow_symlinks=False), os.fstat(stage)):
             raise ValueError('stream publication identity changed')
-        os.fsync(parent)
+        sync_directory(parent)
         return answer
     finally:
         try:

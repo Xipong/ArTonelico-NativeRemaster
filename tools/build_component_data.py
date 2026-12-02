@@ -19,7 +19,7 @@ import shutil
 import stat
 from typing import Callable, NamedTuple, cast
 
-from asset_filesystem import directory_fd, parent_fd, regular_at, rename_new, write_new
+from asset_filesystem import directory_fd, parent_fd, regular_at, rename_new, sync_directory, write_new
 from at1_pak import MAGIC as PAK_MAGIC, MAX_LOGICAL, SECTOR, PakReader, read_exact
 from build_game_data import BOOT_PROGRAM, ELF_SHA256, ISO_BYTES, ISO_SHA256
 import install_rpk_assets as rpk
@@ -594,11 +594,13 @@ def build_component_data(source: Path, destination: Path) -> dict:
                 try:
                     _write_components(fd, plan, read)
                     result = _validate(fd)
+                    sync_directory(fd, recursive=True)
                     unchanged()
                     if _stamp(os.fstat(fd)) != _stamp(os.stat(stage, dir_fd=parent, follow_symlinks=False)):
                         raise ValueError('staging directory changed before publication')
                     rename_new(parent, stage, name)
                     published = True
+                    sync_directory(parent)
                 finally:
                     os.close(fd)
             finally:
