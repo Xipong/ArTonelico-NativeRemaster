@@ -498,11 +498,15 @@ void verify_optional_finish(const ps2::renderer::gpu::DisplaySource &src) {
           "completed source did not admit its already prepared optional command");
     const auto drawing=g_live_submissions.last;
     set_time(overlap.midpoint);
+    check(present_scheduled_picture(false,false,&overlap_slot)==PictureAdmission::deferred &&
+          fake::acquisitions==source_acquisitions && g_live_submissions.completed==source_fence,
+          "overlapped pose took the original credit while its draw was still in flight");
+    fake::poll_completed_index=drawing;
     check(present_scheduled_picture(false,false,&overlap_slot)==PictureAdmission::completed &&
-          g_live_submissions.completed==source_fence && g_live_submissions.last>drawing,
-          "exact optional draw did not order its blit without advancing physical completion");
+          g_live_submissions.completed==drawing && g_live_submissions.last>drawing,
+          "overlapped pose missed its turn after its exact draw completed");
     check(fake::acquisitions==source_acquisitions+1 && fake::events().size()==4,
-          "ordered overlapped pose was not presented exactly once without source ACK");
+          "overlapped pose was not presented exactly once without source ACK");
     fake::complete_work(g_live_submissions.last);
     g_live_submissions.collect();
     check(scheduled_source_deadline()==origin+180ms,"overlapped preparation moved the source deadline");
@@ -1282,6 +1286,12 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
         check(fake::submissions==submissions+1 && fake::acquisitions==acquisitions,
               "prepared optional draw did not enter the queue before acquiring");
         advance(request.deadline);
+        if (LiveSubmissions::limit()==2) {
+            check(attempt()==PictureAdmission::deferred && fake::acquisitions==acquisitions,
+                  "unfinished motion acquired the drawable while only the original credit remained");
+            fake::poll_completed_index=g_live_submissions.last;
+            advance(request.deadline+100us);
+        }
         check(attempt()==PictureAdmission::completed && motion::shown==1 &&
               fake::sampled_alphas==std::vector{0.25},"prepared native pose missed its exact grid turn");
         untouched();
@@ -1333,6 +1343,22 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
                 fake::complete_work(source_fence);
                 check(g_live_submissions.last==draw_fence && draw_fence>source_fence,
                       "fixture did not retain the exact unfinished motion draw");
+                if (LiveSubmissions::limit()==2) {
+                    check(attempt()==PictureAdmission::deferred && fake::acquisitions==initial_acquires,
+                          "the ordered motion blit took the original's submission credit");
+                    untouched();
+                    advance(last);
+                    service_gpu_presentation(false,nullptr,true);
+                    post::drain();
+                    fake::expect_ack(2,pending,true);
+                    check(fake::waited.empty() && g_live_submissions.completed<draw_fence &&
+                          fake::acquisitions==initial_acquires+1 && !fake::outstanding_image,
+                          "the original did not present on time while the optional draw was still in flight");
+                    fake::queue_empty=true;
+                    finish_motion_output();
+                    std::printf("native runtime motion %.*s: PASS\n",int(scenario.size()),scenario.data());
+                    return;
+                }
             }
             if (scenario=="reset") {
                 const auto shown=fake::presents;

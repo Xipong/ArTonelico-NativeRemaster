@@ -5642,12 +5642,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
     if (!spare) queue_report(motion::PreparationResult::queue_credit,g_live_submissions.size,g_live_submissions.limit()-1);
     if (!sources_ready) queue_report(motion::PreparationResult::queue_source,slot.completed.index,
         std::max(motion::output->left().sealed.index,motion::output->right().sealed.index));
-    const auto draw=motion::output->queued_draw(slot);
-    const MotionFence tail{g_live_submissions.epoch,g_live_submissions.last};
-    // Only the blit of the sole outstanding motion draw may use the
-    // otherwise reserved credit. Its bank stays owned through that reader.
-    const bool ordered=g_live_submissions.size==1 && draw.index && draw==tail && !draw.reached_by(slot.completed);
-    if (!prepare_only && !spare && !ordered) count(motion::ReceiptTotals::queue_blocked);
+    if (!prepare_only && !spare) count(motion::ReceiptTotals::queue_blocked);
     if (!prepare_only && !sources_ready) count(motion::ReceiptTotals::source_fence);
     now=PresentationClock::now();
     slot.now_ns=motion::ns(now);
@@ -5660,7 +5655,8 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
         return MotionFence{g_live_submissions.epoch,index};
     };
     const bool early=!adaptive || now<requested.deadline;
-    if (!motion::output->queued_draw(slot).index && motion::async_finish) {
+    const auto draw=motion::output->queued_draw(slot);
+    if (!draw.index && motion::async_finish) {
         auto &finish=motion::optional_finish;
         if (spare && sources_ready && (!nominal_prepare || ready)) {
             if (auto result=finish.take(key); result) {
@@ -5738,7 +5734,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
         return PictureAdmission::deferred;
     }
     if (prepare_only) return PictureAdmission::no_work;
-    if ((!spare && !ordered) || !sources_ready) return PictureAdmission::deferred;
+    if (!spare || !sources_ready) return PictureAdmission::deferred;
     if (spare && early && motion::output->can_record(slot)) {
         ++motion::totals.record_attempted;
         if (motion::output->record(slot,hw::scene_motion_renderer(),[&](At1HalCommandBuffer cmd) {
@@ -5747,6 +5743,10 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
             return PictureAdmission::deferred;
     }
     if (preview(now)!=now) return PictureAdmission::deferred;
+    // A same-queue draw orders the blit, but each still occupies its own
+    // submission credit. Keep a credit for the sealed original.
+    const MotionFence tail{g_live_submissions.epoch,g_live_submissions.last};
+    const bool ordered=g_live_submissions.size==1 && draw==tail && !draw.reached_by(slot.completed);
     auto bank=ordered ? motion::output->claim_ordered(slot,tail) : motion::output->claim(slot);
     if (!bank) {
         count(motion::ReceiptTotals::draw_fence);
