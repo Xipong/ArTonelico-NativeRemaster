@@ -1262,6 +1262,10 @@ int main(int argc,char **argv) try {
         hw::pc_material_test::indirect_pixels();
         return 0;
     }
+    if (argc == 2 && std::string_view(argv[1]) == "native-pc-sections") {
+        hw::pc_material_test::indirect_sections_pixels();
+        return 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "native-pc-depth-domain") {
         hw::pc_material_test::depth_domain();
         hw::pc_material_test::narrow_depth_pixels();
