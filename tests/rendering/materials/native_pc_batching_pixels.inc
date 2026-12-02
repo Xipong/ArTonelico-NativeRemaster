@@ -140,7 +140,7 @@ void retained_descriptors() {
     opening.motion_clear=std::array<std::uint8_t,4>{
         background&255u,(background>>8)&255u,(background>>16)&255u,background>>24};
     motion_begin_native(*staging,opening);
-    auto &frame=*staging->motion->native;frame.picture=1;
+    auto &frame=*staging->motion->native;frame.picture=1;frame.trace=true;
     for(const auto &node:left) {
         frame.world_nodes.emplace(OrderedSceneFrame::WorldKey{
             node->source.object.lifetime,node->source.object.instance},node);
@@ -163,6 +163,19 @@ void retained_descriptors() {
         oracle(read(encoder,output->color(),output->depth()),expected,PSMCT32,
             "retained descriptor motion",3,shift);
     };
+    const auto preparation=at1HalBeginEncoding(g_device,nullptr);
+    need(frame.prepare_pair(next,preparation),"prepare retained roster before optional recording");
+    submit(preparation);
+    const auto cancelled=at1HalBeginEncoding(g_device,nullptr);
+    need(frame.record_sample(next,{1,2},cancelled,*output),"record discarded material roster");
+    at1HalEncoderRelease(cancelled);
+    // Keep an earlier roster reservation alive while another phase records
+    // and submits. Each result must still use its own camera offsets.
+    const auto delayed=at1HalBeginEncoding(g_device,nullptr);
+    need(frame.record_sample(next,{1,4},delayed,*output),"record delayed material roster");
+    sample({3,4},6);
+    oracle(read(delayed,output->color(),output->depth()),expected,PSMCT32,
+        "delayed retained descriptor motion",3,2);
     sample({1,4},2);sample({1,2},4);
 
     // Later source-only publications reuse the authored identities with
@@ -174,6 +187,11 @@ void retained_descriptors() {
     for(unsigned i=0;i<1100;++i) {
         auto item=base;item.source.instance=0x10000+i;item.source.frame=3;
         item.source.model[3][0]=2000;
+        // Independent source cameras retire the sampled camera page as
+        // well as rolling the material/pose arenas. All pressure stays offscreen.
+        auto &camera=item.source.source.camera;
+        camera.sample=3;camera.eye={-float(i),0,0,1};
+        camera.view=scene_camera::view_from_pose(camera.axes,camera.eye,camera.bias_zoom);
         describe(item,1000+i,2,replacement);pressure.push_back(queue(item));
     }
     std::vector<Layer> changed;

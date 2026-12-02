@@ -390,6 +390,7 @@ void indirect_pixels() {
 // camera-cache eviction cannot retire a deferred direct draw's binding.
 void indirect_sections_pixels(bool counted,unsigned instances) {
     initialize(PSMCT24);
+    hw::scene_motion_capture(true);
     need(g_gpu.world_indirect,"ordered World fixture needs indirect firstInstance");
     g_gpu.world_indirect_count=counted;
     Layer layer;layer.x=4;layer.y=4;layer.w=8;layer.h=8;layer.z=100;
@@ -400,6 +401,7 @@ void indirect_sections_pixels(bool counted,unsigned instances) {
     leaf.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5201ull;
     leaf.texels={0x2060b030u,0x60b03060u,0x2060b030u,0x60b03060u};
     std::vector<Layer> expected;
+    std::vector<std::shared_ptr<const WorldInstance>> held;
     for(unsigned i=0;i<instances;++i) {
         auto item=first;
         item.source.instance=0x5200+i;
@@ -407,7 +409,7 @@ void indirect_sections_pixels(bool counted,unsigned instances) {
         const float y=float(((i/6)%5)*8),z=float((i%7)*4);
         item.source.model[3]={x,y,z,1};
         auto input=layer;input.x+=x;input.y+=y;input.z+=z;
-        queue(item);expected.push_back(input);
+        held.push_back(queue(item));expected.push_back(input);
         if(i%17!=8)continue;
         auto cutout=leaf;cutout.x+=float((i%6)*8);cutout.y+=y;cutout.z+=z+2;
         auto direct=recipe(cutout,PSMCT24,0x10000+i);
@@ -416,7 +418,7 @@ void indirect_sections_pixels(bool counted,unsigned instances) {
         const float camera=float(i+1)/4;
         direct.source.model=identity;direct.source.model[3][0]=-camera;
         direct.source.source.camera.view[3][0]=camera;
-        queue(direct);expected.push_back(cutout);
+        held.push_back(queue(direct));expected.push_back(cutout);
     }
     hw::scene_prepare();flush_world_parameters();fence();
     const auto encoder=at1HalBeginEncoding(g_device,nullptr);
@@ -435,6 +437,28 @@ void indirect_sections_pixels(bool counted,unsigned instances) {
     // Work counters are diagnostics, not the behavioral acceptance oracle.
     std::printf("WORLD_SECTIONS counted=%u instances=%u passes=%u dispatches=%u draws=%u record_us=%.3f\n",
         unsigned(counted),instances,world_passes,world_compute_dispatches,world_raster_draws,elapsed);
+
+    auto staging=make_gen(width,height,width,height);
+    LOp opening{};opening.picture_layout=0x504352;
+    opening.motion_clear=std::array<std::uint8_t,4>{background&255u,(background>>8)&255u,
+        (background>>16)&255u,background>>24};
+    motion_begin_native(*staging,opening);
+    auto &frame=*staging->motion->native;frame.picture=1;frame.trace=true;
+    for (const auto &node:held) {
+        frame.world_nodes.emplace(OrderedSceneFrame::WorldKey{
+            node->source.object.lifetime,node->source.object.instance},node);
+        frame.actions.emplace_back(node);
+    }
+    const auto output=::at1::wgpu_scene::HeldSceneTarget::retain({0x504352,width,height},0x504352,
+        staging->color,staging->depth,0xffffffu);
+    need(bool(output),"retain ordered World section target");
+    for (const auto phase:std::array<::at1::scene_motion::Sample,4>{{{1,4},{3,4},{1,2},{1,4}}}) {
+        const auto sample=at1HalBeginEncoding(g_device,nullptr);
+        need(frame.prepare_pair(frame,sample),"prepare held ordered World sections");
+        need(frame.record_sample(frame,phase,sample,*output),"record held ordered World sections");
+        oracle(read(sample,output->color(),output->depth()),expected,PSMCT24,
+            "retained section topology with direct coverage and page rollover",3);
+    }
 }
 
 void indirect_retained_pages_pixels(bool counted) {
