@@ -293,7 +293,10 @@ void Patch::fit_battle_camera(const Cpu &c) {
         if (side>1 || !ld8(actor+8) || !ld8(actor+35817) || !ld8(sprite+119) ||
             read<std::int16_t>(sprite+124)<0 || (ld8(actor+35803) && !ld8(actor+35804))) continue;
         const auto hse=actor+28064;
-        if ((ld64(hse+184)&(1ull<<48)) && ld8(hse+135)) return; // alternate effect body
+        // The 1DB800 owner requires bit 48 before entering the sprite path.
+        // Bound effect handles choose a different draw from the ordinary HSE cel.
+        if (!(ld64(hse+184)&(1ull<<48))) continue;
+        if (ld32(hse+176) || ld32(hse+180)) return;
         const auto *bounds=body_bounds(sprite,cache[slot]);
         if (!bounds) return;
         const auto anchor=body_anchor(actor);

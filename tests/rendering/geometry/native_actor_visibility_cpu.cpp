@@ -164,6 +164,7 @@ void verify_battle_camera_fit() {
         for(unsigned offset:{12u,16u,20u,24u}) st32(a+offset,bits(1));
         st32(a+29976,bits(1024));st32(a+29980,bits(1));
         const auto sprite=a+body::sprite_at;
+        st64(sprite-16+184,1ull<<48);
         st32(sprite+8,animations);st16(sprite+52,21);st32(sprite+116,0x80808080);st16(sprite+122,2);
     }
     Cpu c{};set32(c.r[20],view_at);set32(c.r[23],owner);set32(c.r[29],sp);set32(c.r[30],context);
@@ -199,6 +200,13 @@ void verify_battle_camera_fit() {
     compare(16,10,240,-394,27.2f);
     compare(16,10,408,-394,0);
     compare(16,10,408,-365,0); // Keep the authored view when only the party reaches an edge.
+    constexpr auto enemy_body=enemy+body::sprite_at-16;
+    st64(enemy_body+184,0);
+    compare(16,10,240,-394,0); // Body disabled by the same draw owner.
+    st64(enemy_body+184,1ull<<48);
+    st32(enemy_body+180,1);
+    compare(16,10,240,-394,0); // The actor is drawing an effect through a different owner.
+    st32(enemy_body+180,0);
     st16(part+4,144);
     compare(16,10,240,-394,0); // A changed source lease no longer crosses the edge.
     ::at1::camera::publish_x_scale(.75f);
