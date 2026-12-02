@@ -4,6 +4,10 @@
 
 #include <iostream>
 
+#ifdef AT1_PROJECTED_HSE_WGPU
+bool compare_projected_hse_world(const at1::effect_author::Group &,const at1::effect_author::Group &,bool);
+#endif
+
 namespace {
 using namespace ps2;
 namespace recipe=at1::effect_recipe;
@@ -175,6 +179,66 @@ unsigned compare(const recipe::Actor &actor,const hse::Pose &pose,bool sprites,M
     return group.passes.size();
 }
 
+#ifdef AT1_PROJECTED_HSE_WGPU
+bool compare_world(const Matrix &model, float scale_x, float scale_y, bool depth_tie) {
+    constexpr unsigned owner=0x1e00000;
+    const Matrix view{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    const Matrix projection{{{900,0,0,0},{0,1150,0,0},{2048,2048,61000,1},{0,0,-7000000,0}}};
+    recipe::Actor actor;
+    actor.image_slots.fill(17);
+    actor.material={{128,128,128,128},1,0};
+    actor.flags=32;actor.sx=scale_x;actor.sy=scale_y;
+    const hse::Pose pose{1,0,1,0,0,{{28,0,0,17,0,0,64,64,0,94,121,4096,4096}}};
+    install(actor,pose,true);
+    const auto write_matrix=[](unsigned address,const Matrix &matrix) {
+        for (unsigned col=0;col<4;++col) for (unsigned row=0;row<4;++row)
+            st32(address+16*col+4*row,std::bit_cast<std::uint32_t>(matrix[col][row]));
+    };
+    write_matrix(context+80,view);
+    write_matrix(context+144,projection);
+    write_matrix(context+336,model);
+    for (unsigned i=0;i<4;++i) st32(owner+64+4*i,std::bit_cast<std::uint32_t>(model[3][i]));
+
+    Cpu c{};
+    c.vu0.vf[0].w[3]=0x3f800000;
+    set32(c.r[17],context);set32(c.r[14],context+64);set32(c.r[15],owner+64);
+    gen::prepare_world(c);
+    Matrix authored{};
+    for (unsigned col=0;col<4;++col) for (unsigned row=0;row<4;++row)
+        authored[col][row]=std::bit_cast<float>(c.vu0.vf[20+col].w[row]);
+
+    set32(c.r[4],context);set32(c.r[5],actor_address);set32(c.r[6],0);
+    set32(c.r[29],stack);set32(c.r[31],returned);
+    c.budget=1000000;
+    gen::locals.clear();gen::packets.clear();
+    gen::unit_0009(c,200,0);
+    assert(c.pc==returned && c.r[29].w[0]==stack && gen::packets.size()==1);
+    const auto [packet,count]=gen::packets.front();
+    assert(count==2);
+
+    Resources resources;resources.pose=pose;resources.image->palette[0]=0xffff;
+    recipe::Source source{{1728*16,1824*16,640,448},true,{},authored,&resources,
+                          Resources::get_pose,Resources::get_image};
+    const recipe::Source::HseProjection::World world{model,view,projection,true};
+    source.hse_projection=recipe::Source::HseProjection{authored,true,world};
+    recipe::PlainInput input;
+    input.mode=0;input.flags=(1u<<8)|(1u<<10);input.actor=actor;
+    const auto native=recipe::compile_plain(input,source);
+    assert(native && native->passes.size()==1);
+    auto retail=*native;
+    auto &quad=std::get<model::ImageQuad>(retail.passes.front());
+    quad.source.reset();
+    for (unsigned i=0;i<4;++i) {
+        const auto x=32*(i&1),y=32*(i>>1);
+        quad.vertices[i]={int(ld32(packet+64+x)),int(ld32(packet+68+y)),int(ld32(packet+104)),
+                          int(ld32(packet+48+x)),int(ld32(packet+52+y))};
+    }
+    if (depth_tie) assert(quad.vertices[0].z==38712);
+    else assert(quad.vertices[0].x16<1728*16 && quad.vertices[0].y16==32505);
+    return compare_projected_hse_world(retail,*native,depth_tie);
+}
+#endif
+
 unsigned compare_2d(const recipe::Actor &actor,const hse::Pose &pose) {
     install(actor,pose,false);
     Cpu c{};
@@ -212,6 +276,22 @@ int main(int argc,char **argv) {
     std::vector<unsigned char> elf{std::istreambuf_iterator<char>(f),{}};
     assert(elf.size()>=0x1000+9938616);
     std::copy_n(elf.begin()+0x1000,9938616,ram.begin()+0x100000);
+#ifdef AT1_PROJECTED_HSE_WGPU
+    // Crosses the left aperture; retail's top reaches 207.5625 local Y.
+    const auto viewport=compare_world({{{0x1.5d5326p-1f,-0x1.dde458p-3f,0x1.62be22p-1f,0},
+                    {0x1.240fb4p-1f,0x1.867cbcp-1f,-0x1.382dcap-2f,0},
+                    {-0x1.d44204p-2f,0x1.34da44p-1f,0x1.4e9228p-1f,0},
+                    {-0x1.c47888p+6f,-0x1.29b984p+3f,0x1.6b4b48p+8f,1}}},
+                  0x1.09764cp+1f,0x1.18ca46p+1f,false);
+    // Retail Z reaches the depth test's equality boundary at 38712.
+    const auto depth=compare_world({{{0x1.d6d9d4p-1f,-0x1.22e722p-3f,0x1.76fd8p-2f,0},
+                    {-0x1.298bcp-7f,0x1.d948eap-1f,0x1.8681b2p-2f,0},
+                    {-0x1.921a88p-2f,-0x1.6a86e4p-2f,0x1.b2963cp-1f,0},
+                    {0x1.085442p+6f,-0x1.6f44aep+5f,0x1.13889p+8f,1}}},
+                  0x1.76ff8cp+0f,0x1.085398p+0f,true);
+    assert(viewport && depth);
+    return 0;
+#endif
     // Exhaust the entire source integer-angle domain, including the actor
     // pivot rotation and mirrored part rotation plus quarter-turn bias.
     for (int units=-100000;units<=100000;++units) {

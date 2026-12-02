@@ -356,6 +356,8 @@ bool EffectRenderer::record_sample(At1HalEncoder encoder,const Recording &left,c
         const auto state=sample_sprite(sampled.state,right->sprites_[j].state,alpha);
         if (!state) continue;
         sampled.state=*state;
+        // Only an original source tick has a chart authored at that pose.
+        sampled.authored_clip=false;sampled.state.clip={};
         if (sprites.empty()) sprites.resize(left.sprites_.size());
         sprites[i]=owner->geometry.sprite(owner->painter.materials(),sampled,true);
         if (!sprites[i]) return false;

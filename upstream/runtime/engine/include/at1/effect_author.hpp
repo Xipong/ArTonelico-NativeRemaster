@@ -152,6 +152,8 @@ struct ImageQuad {
         using Matrix=std::array<std::array<float,4>,4>;
         Matrix model{},view{},projection{};
         bool rectangle{},billboard{};
+        // Exact chart for a source tick, after the author's actor scale.
+        std::optional<Matrix> authored_clip{};
     };
     std::optional<Source> source{};
 };
