@@ -5737,7 +5737,12 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
     }
     // No source reservation, source pointer ACK, upload or guest render work here.
     At1HalSurfaceTexture drawable=AT1_HAL_SURFACE_TEXTURE_INIT;
+    const bool trace_surface=tail_trace::includes(pair.after);
+    const auto acquire_begin=trace_surface ? PresentationClock::now() : PresentationClock::time_point{};
     at1HalSurfaceGetCurrentTexture(g_surface,false,&drawable);
+    if (trace_surface)
+        tail_trace::event("motion-surface-acquire",pair.after,requested.ordinal,drawable.status,
+                          acquire_begin,PresentationClock::now());
     require_live_device();
     if (!drawable.texture || (drawable.status!=At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal &&
                               drawable.status!=At1HalSurfaceGetCurrentTextureStatus_SuccessSuboptimal)) {
@@ -5798,7 +5803,11 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
     else if (use_last) motion::output->consumed(motion::last_interior_target,{g_live_submissions.epoch,index});
     at1HalCommandBufferRelease(cmd);
     at1HalEncoderRelease(enc);
+    const auto present_begin=trace_surface ? PresentationClock::now() : PresentationClock::time_point{};
     const auto result=at1HalSurfacePresent(g_surface);
+    if (trace_surface)
+        tail_trace::event("motion-surface-present",pair.after,requested.ordinal,result,
+                          present_begin,PresentationClock::now());
     require_presented(result,"motion-blit",pair.after);
     // The mixed replay does not attest a scene-wide camera. Only a genuinely
     // shown interior suppresses new world picks; an expired-acquire fallback
