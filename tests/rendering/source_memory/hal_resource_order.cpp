@@ -622,7 +622,7 @@ static void surface_acquisition(Context &c) {
     at1HalSurfaceConfigure(surface,&config);
     const auto next = [&] {
         auto result = AT1_HAL_SURFACE_TEXTURE_INIT;
-        at1HalSurfaceGetCurrentTexture(surface,&result);
+        at1HalSurfaceGetCurrentTexture(surface,true,&result);
         return result;
     };
     const auto acquire = [&] {

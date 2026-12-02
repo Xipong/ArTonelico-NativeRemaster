@@ -162,7 +162,7 @@ void native_pointer_presented(std::uint64_t frame,bool success,bool source_viewp
 }
 
 extern "C" {
-void at1HalSurfaceGetCurrentTexture(At1HalSurface, At1HalSurfaceTexture *out) {
+void at1HalSurfaceGetCurrentTexture(At1HalSurface, At1HalBool, At1HalSurfaceTexture *out) {
     fake::check(!fake::outstanding_image, "next acquire while previous image is outstanding");
     ++fake::acquisitions;
     out->status = fake::acquire;
