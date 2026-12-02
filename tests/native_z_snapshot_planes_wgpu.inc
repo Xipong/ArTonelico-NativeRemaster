@@ -153,6 +153,83 @@ void native_z_only_snapshot_order() {
              <<" RGB bytes skipped, exact RGBA and native Z32\n";
 }
 
+void screen_source_color_dependencies() {
+    constexpr unsigned base=7000u,bg=0x80586848u;
+    constexpr unsigned source=0x0053b123u;
+    constexpr unsigned packed=source&0x80f8f8f8u;
+    const auto test_alpha=(5u<<1)|(64u<<4)|1u;
+    const auto paint=[](const State &material,Quad box,unsigned rgba,unsigned z,unsigned at) {
+        auto sprite=make_sprite(box,rgba);
+        for (auto &point:sprite) {point.a=rgba>>24;point.z=z;}
+        queue_state(material,sprite,at);
+    };
+    for (unsigned format:{PSMCT24,PSMCT16,PSMCT16S}) {
+        seal_reset();
+        hw::scene_extent(width,height,width,height);
+        const bool packed_target=format!=PSMCT24;
+        auto seed=state(0,packed_target ? format : PSMCT32);
+        seed.ctx[0].zbuf=0x02000080u;
+        seed.ctx[0].test=0x30000u;
+        paint(seed,{0,0,width,height},bg,base,0);
+        seal_submit();
+
+        auto material=state(0,format);
+        material.ctx[0].zbuf=seed.ctx[0].zbuf;
+        if (packed_target) {
+            material.ctx[0].frame|=0x01070707ull<<32; // bits outside RGBA5551
+            material.ctx[0].zbuf|=1ull<<32;
+        } else {
+            material.prim|=0x40u;
+            material.ctx[0].alpha=0x44u;
+            material.ctx[0].test=0x50000u|(1u<<12)|test_alpha;
+        }
+        const auto copied=seal_copy_plane_bytes[0];
+        count_seal_work=true;
+        paint(material,{1,1,7,10},packed_target ? source : source|0x80000000u,base+1,1);
+        seal_submit();
+        count_seal_work=false;
+        need(seal_copy_plane_bytes[0]==copied,"source-only color should submit without copying destination RGBA");
+
+        if (packed_target) {
+            auto masked=material;
+            masked.ctx[0].frame|=0x08ull<<32; // keep the previous low packed red bit
+            paint(masked,{10,1,7,10},source,base+1,2);
+            auto rgb_only=material;
+            rgb_only.ctx[0].test=(3u<<12)|test_alpha;
+            paint(rgb_only,{20,1,7,10},source,base+1,3);
+        } else {
+            // With a fractional factor the same equation still reads Cd.
+            paint(material,{20,1,7,10},source|0x40000000u,base+1,3);
+        }
+        hw::scene_position(4);
+        const auto picture=hw::scene_picture({fixture_color,width,height,654},true);
+        const auto image=hw::scene_seal_texture();
+        need(bool(image) && picture.width==width && picture.height==height,"read screen material fixture");
+        seal_submit();
+        const auto rgba=seal_read(image);
+        const auto raw=seal_depth_read();
+        const auto floating=seal_depth_read(fixture_color,true);
+        const auto pixel=[](unsigned x) {return 2*width+x;};
+        need(rgba[pixel(2)]==(packed_target ? packed : source|0x80000000u),
+            "source-only color preserves packed encoding or CT24 alpha");
+        if (packed_target) {
+            need(rgba[pixel(11)]==(packed|0x08u) && rgba[pixel(21)]==(packed|0x80000000u),
+                "packed color must retain masked red and failed RGB_ONLY alpha");
+        } else {
+            need(rgba[pixel(21)]==0x80558c35u,"fractional source-over must observe destination RGB");
+        }
+        for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
+            const bool written=!packed_target && y>=1 && y<11 &&
+                ((x>=1 && x<8) || (x>=20 && x<27));
+            const auto expected=base+unsigned(written);
+            const auto at=y*width+x;
+            need(raw[at]==expected && floating[at]==std::bit_cast<unsigned>(float(expected)/16777216.f),
+                "source-only color changed exact or floating depth");
+        }
+    }
+    std::puts("PASS packed Screen and unit source-over skip unused RGBA copies and preserve RGBA, R32, and D32.");
+}
+
 void native_compose_without_snapshot_order() {
     constexpr unsigned w=3200,h=1800,count=96;
     constexpr unsigned texel=0x983c2840u,bg=0x712f1b0du,base=0xa0000123u;
