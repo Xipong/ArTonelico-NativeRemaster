@@ -8346,7 +8346,8 @@ class SceneRenderPass {
                        run.camera_page==pending_[end].camera_page) ++end;
                 if (end-at<g_gpu.world_indirect_min_batch) {
                     demoted+=static_cast<unsigned>(end-at);
-                } else for (auto i=at;i<end;++i) {
+                    if (!schedule_) for (auto i=at;i<end;++i) pending_[i].indirect=false;
+                } else if (schedule_) for (auto i=at;i<end;++i) {
                     selected.set(i);
                     const auto &paint=pending_[i];
                     if (!candidates || candidates==world_indirect_limit ||
@@ -8358,11 +8359,13 @@ class SceneRenderPass {
                 }
                 at=end;
             }
-            if (schedule_) retained=schedule_->create(section,pending_,selected_blocks);
-            if (retained) retained->direct_candidates=demoted;
-            else if (schedule_) ++schedule_uncached;
+            if (schedule_) {
+                retained=schedule_->create(section,pending_,selected_blocks);
+                if (retained) retained->direct_candidates=demoted;
+                else ++schedule_uncached;
+                for (std::size_t i=0;i<pending_.size();++i) pending_[i].indirect=selected[i];
+            }
             direct_candidates+=demoted;
-            for (std::size_t i=0;i<pending_.size();++i) pending_[i].indirect=selected[i];
         }
         std::array<PreparedIndirect,world_indirect_block_limit> prepared;
         unsigned blocks=0;
