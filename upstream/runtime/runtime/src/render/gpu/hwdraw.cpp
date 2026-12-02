@@ -1449,6 +1449,7 @@ struct WorldMaterial {
     std::array<std::uint32_t,kHwSetup> setup{};
     Look look;
     SceneBuffer buffer;
+    std::uint32_t setup_words{};
     std::shared_ptr<DecodedTexture> texture;
     native_image::TextureLease native_image;
     std::shared_ptr<SceneBindings> bindings;
@@ -1459,11 +1460,17 @@ struct WorldMaterial {
     std::array<std::array<At1HalRenderPipeline,4>,world_path_count> pc_pipeline{};
     std::array<bool,world_path_count> pc_pipeline_ready{};
 };
-// Material descriptors are immutable GPU resources. Instances still own
-// their decoded texture, palette revision and binding caches independently.
-// A weak index cannot keep an old scene/device alive.
+// Immutable descriptors share an append-only storage page. An indirect
+// candidate selects its own descriptor; equivalent raster state does not
+// require a new bucket just because source sampling/coverage data differ.
+// Instances retain the page independently of this bounded weak index.
 using WorldMaterialWords=std::array<std::uint32_t,kHwSetup>;
-std::map<WorldMaterialWords,std::weak_ptr<std::remove_pointer_t<At1HalBuffer>>> world_material_buffers;
+struct WorldMaterialSlot {
+    std::weak_ptr<std::remove_pointer_t<At1HalBuffer>> buffer;
+    std::uint32_t words{};
+};
+std::map<WorldMaterialWords,WorldMaterialSlot> world_material_buffers;
+NativeParameterArena<kHwSetup,At1HalBufferUsage_Storage,true,1024> world_materials{"world material descriptors"};
 WorldMaterialWords world_material_cursor{};
 At1HalDevice world_material_device{};
 struct WorldUniform {
@@ -1529,6 +1536,7 @@ SceneBuffer world_floor_indices;
 // produced by compute and must not be overwritten by a deferred upload.
 NativeParameterArena<4,At1HalBufferUsage_Uniform,true> world_uv_operations;
 void flush_world_parameters() {
+    world_materials.flush();
     world_parameters.flush();world_models.flush();world_cameras.flush();world_floor_polygons.flush();
     world_uv_operations.flush();
 }
@@ -4000,6 +4008,7 @@ void scene_reset(bool source_replaced) {
         live::LV.world_resources.clear();live::LV.world_states.clear();
         live::LV.world_images.clear();live::LV.world_image_cursor={};
         live::world_material_buffers.clear();live::world_material_cursor={};live::world_material_device=nullptr;
+        live::world_materials.reset();
         live::LV.world_sample_pose_pages={};live::LV.world_indirect_input_pages={};
         live::world_parameters.reset();
         live::world_floor_polygons.reset();live::world_floor_indices.reset();
@@ -4784,22 +4793,26 @@ live::SceneBuffer resident_buffer(std::span<const T> bytes,At1HalBufferUsage usa
     return buffer;
 }
 
-live::SceneBuffer resident_world_material(const live::WorldMaterialWords &words) {
+std::pair<live::SceneBuffer,std::uint32_t> resident_world_material(const live::WorldMaterialWords &words) {
     using namespace live;
     if(world_material_device!=LV.ctx.device) {
         world_material_buffers.clear();world_material_cursor={};
+        world_materials.reset();
         world_material_device=LV.ctx.device;
     }
     if(const auto found=world_material_buffers.find(words);found!=world_material_buffers.end())
-        if(auto buffer=found->second.lock())return buffer;
-    auto buffer=resident_buffer(std::span<const std::uint32_t>(words),At1HalBufferUsage_Storage);
+        if(auto buffer=found->second.buffer.lock())return {std::move(buffer),found->second.words};
+    const auto slice=world_materials.upload(LV.ctx.device,LV.ctx.queue,words);
+    at1HalBufferAddRef(slice.buffer);
+    auto buffer=SceneBuffer(slice.buffer,at1HalBufferRelease);
+    const auto offset=static_cast<std::uint32_t>(slice.offset/sizeof(std::uint32_t));
     // New/revised material activation amortizes retirement. Unchanged
     // instance draws do not hash, allocate, or probe this index at all.
     for(unsigned i=0;i<8 && !world_material_buffers.empty();++i) {
         auto old=world_material_buffers.upper_bound(world_material_cursor);
         if(old==world_material_buffers.end())old=world_material_buffers.begin();
         world_material_cursor=old->first;
-        if(old->second.expired())world_material_buffers.erase(old);
+        if(old->second.buffer.expired())world_material_buffers.erase(old);
     }
     constexpr std::size_t key_limit=1024;
     if(world_material_buffers.size()>=key_limit) {
@@ -4808,8 +4821,8 @@ live::SceneBuffer resident_world_material(const live::WorldMaterialWords &words)
         world_material_cursor=victim->first;
         world_material_buffers.erase(victim); // instances/bindings retain their independent resource owners
     }
-    world_material_buffers[words]=buffer;
-    return buffer;
+    world_material_buffers[words]={buffer,offset};
+    return {std::move(buffer),offset};
 }
 
 scene_source::Vector world_matrix_vector(const scene_source::Matrix &matrix,const scene_source::Vector &v) {
@@ -5435,7 +5448,7 @@ void scene_world_draw(const SceneWorldDraw &draw) {
             auto material=std::make_shared<WorldMaterial>();
             material->setup=words; material->look=look;
             material->native_image=draw.native_image;
-            material->buffer=resident_world_material(words);
+            std::tie(material->buffer,material->setup_words)=resident_world_material(words);
             material->replacement=same_image ? parameters.material->replacement : resident_world_image(draw);
             parameters.material=std::move(material);
         }
@@ -7146,6 +7159,7 @@ struct SceneBindingKey {
     bool world{};
     At1HalBuffer program{};
     At1HalBuffer uv_left{},uv_right{};
+    std::uint64_t setup_offset{},setup_size{AT1_HAL_WHOLE_SIZE};
     bool operator==(const SceneBindingKey &) const = default;
 };
 
@@ -7167,6 +7181,8 @@ struct SceneBindingKeyHash {
         h = mix(h, reinterpret_cast<std::uintptr_t>(k.program));
         h = mix(h, reinterpret_cast<std::uintptr_t>(k.uv_left));
         h = mix(h, reinterpret_cast<std::uintptr_t>(k.uv_right));
+        h = mix(h,k.setup_offset);
+        h = mix(h,k.setup_size);
         return h;
     }
 };
@@ -7281,6 +7297,7 @@ At1HalBindGroup create_scene_material_group(const SceneBindingKey &key) {
         entries[i].binding=bindings[i];entries[i].size=AT1_HAL_WHOLE_SIZE;
     }
     entries[0].buffer=key.setup; entries[1].buffer=key.arena; entries[2].buffer=key.view;
+    entries[0].offset=key.setup_offset;entries[0].size=key.setup_size;
     if(key.world) entries[2].size=sizeof(WorldUniform);
     entries[3].textureView=key.image; entries[4].sampler=key.sampler;
     entries[5].textureView=key.source; entries[6].textureView=key.destination; entries[7].textureView=key.depth;
@@ -7678,6 +7695,7 @@ struct WorldPaint {
     At1HalBuffer pose_page{},camera_page{};
     std::array<scene_source::Vector,2> mesh_bounds{};
     SceneBindingKey indirect_key{};
+    std::uint32_t setup_words{};
 
     bool same_bucket(const WorldPaint &other) const {
         // Vertex and instance ranges live in the GPU roster. The bound
@@ -7688,9 +7706,8 @@ struct WorldPaint {
             scissor==other.scissor && blend==other.blend && (!blend || blend_constant==other.blend_constant);
     }
     WorldIndirectCandidate candidate() const {
-        assert(first==0); // indirect paints always consume the complete vertex stream
-        return {mesh_bounds[0],mesh_bounds[1],scissor,{count,0,instance,unsigned(cull)},
-            {material_offsets[0]/4,camera_offset/4,0,0}};
+        return {mesh_bounds[0],mesh_bounds[1],scissor,{count,first,instance,unsigned(cull)},
+            {material_offsets[0]/4,camera_offset/4,setup_words,0}};
     }
     void paint_indirect(NativePassCommands &commands,At1HalBindGroup input,std::uint32_t offset,
                         unsigned first_candidate,unsigned capacity,unsigned bucket,std::uint64_t command_base=0) const {
@@ -8433,6 +8450,11 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         uv ? uv->value.slice.buffer : LV.dummy_buf,
         // A clipped floor takes the fan path before any model UV reads.
         floor_corners ? floor_corners->buffer : uv ? uv->value.slice.buffer : LV.dummy_buf};
+    const bool indirect=native && g_gpu.world_indirect && pc.pass_count==1;
+    if (!indirect) {
+        key.setup_offset=std::uint64_t(node.material->setup_words)*sizeof(std::uint32_t);
+        key.setup_size=sizeof(node.material->setup);
+    }
     const auto &z=depth;
     const WorldAttachments attachments{color,native ? nullptr : z.integer,shadow ? shadow->texture : nullptr,z.snapshot,
         color_view,native ? nullptr : z.integer_view,
@@ -8462,8 +8484,9 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
             !pc.passes[0].alpha_only && !pc.passes[1].alpha_only &&
             pc.passes[0].dual_source==pc.passes[1].dual_source;
         paint.count=pc.pass_count==1 || paint.paired_coverage ? draw_count : node.mesh->arity;
-        paint.indirect=g_gpu.world_indirect && pc.pass_count==1;
+        paint.indirect=indirect;
         if (paint.indirect) {
+            paint.setup_words=node.material->setup_words;
             paint.pose_page=uniform.buffer;paint.camera_page=camera->slice.buffer;
             paint.indirect_key=key;paint.mesh_bounds=node.mesh->bounds;
             // Rejecting a whole projected AABB is proven only for the

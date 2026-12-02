@@ -119,8 +119,18 @@ const F_DTHE: u32 = 65536u;
 // The host opts in per primitive, not per GS setup (which sprites can share).
 const MATERIAL_AF: u32 = 0x80000000u;
 const TRUNCATE_TEST_ALPHA: u32 = 0x40000000u;
-const VERTEX_SETUP_FLAGS: u32 = MATERIAL_AF | TRUNCATE_TEST_ALPHA;
+// Storage-page descriptors have aligned word offsets, while Screen keeps
+// its packed setup indices. Carry the World offset through the flat varying
+// so every primitive in a shared material bucket reads its own descriptor.
+const WORLD_SETUP_WORDS: u32 = 0x20000000u;
+const VERTEX_SETUP_FLAGS: u32 = MATERIAL_AF | TRUNCATE_TEST_ALPHA | WORLD_SETUP_WORDS;
 const AF_MAX_TAPS: u32 = 8u;
+var<private> world_setup_base: u32;
+
+fn setup_base(si: u32) -> u32 {
+    let value=si&~VERTEX_SETUP_FLAGS;
+    return select(value*STRIDE,value,(si&WORLD_SETUP_WORDS)!=0u);
+}
 
 fn vertex_in_rect(v: VIn, clip_z: f32, size: vec2f) -> VOut {
     var o: VOut;
@@ -431,7 +441,7 @@ fn world_vertex(index: u32) -> WorldVertexResult {
         let source=world_local_vec4(count*12u+index*4u);
         let uv=source.xy*world_view.uv_transform.xy+world_view.uv_transform.zw;
         result.stq=vec3f(uv*16.0,1.0);
-        if((setups[0]&16u)==0u) {
+        if((setups[world_setup_base]&16u)==0u) {
             // The field writer takes this reciprocal after truncating W.
             let inverse=model_reciprocal(trunc(result.clip.w));
             result.stq=vec3f(uv*inverse,source.z*inverse);
@@ -545,7 +555,7 @@ fn world_discrete_vertex(corner_index: u32,vertex_index: u32) -> VOut {
     let primitive=world_view.metadata_words+(vertex_index/6u)*6u;
     var a=world_vertex(world_geometry[primitive]);
     let b=world_vertex(world_geometry[primitive+1u]);
-    if((setups[0]&1u)==0u) {a.color=b.color;}
+    if((setups[world_setup_base]&1u)==0u) {a.color=b.color;}
     var start=world_logical_xy(a.clip);
     var end=world_logical_xy(b.clip);
     let point=world_view.xy_kind.w==3.0;
@@ -599,8 +609,8 @@ fn floor_vertex(vertex_index: u32) -> VOut {
     let uv=stq.xy*world_view.uv_transform.xy+world_view.uv_transform.zw;
     let q=model_reciprocal(trunc(clip.w));
     pose.st=vec3f(uv*q,stq.z*q);
-    if((setups[0]&F_FST)!=0u) {pose.st=vec3f(uv*16.0,1.0);}
-    pose.si=select(0u,MATERIAL_AF,(setups[41u]&1048576u)!=0u);
+    if((setups[world_setup_base]&F_FST)!=0u) {pose.st=vec3f(uv*16.0,1.0);}
+    pose.si=select(0u,MATERIAL_AF,(setups[world_setup_base+41u]&1048576u)!=0u);
     out=vertex_in_rect(pose,0.5,world_view.rect.xy);
     out.world_depth_origin_plus_one=origin+1u;
     return out;
@@ -627,7 +637,7 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32) -> VOut {
         first=a.clip;
         let corner=vec2u(v.source)&vec2u(1u,2u);
         xy=select(world_xy(first),world_xy(second),corner!=vec2u(0u));
-        if((setups[0]&16u)!=0u) {
+        if((setups[world_setup_base]&16u)!=0u) {
             let ua=a.stq.xy/16.0;let ub=source.stq.xy/16.0;
             let low=floor(min(ua,ub));
             uv_bounds=vec4f(low,max(low,ceil(max(ua,ub))-1.0));
@@ -639,7 +649,7 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32) -> VOut {
             if(source_index!=second_index) {second=world_clip_index(second_index);}
             if(source_index!=third_index) {third=world_clip_index(third_index);}
         }
-        if((setups[0]&1u)==0u && source_index!=third_index) {source.color=world_vertex(third_index).color;}
+        if((setups[world_setup_base]&1u)==0u && source_index!=third_index) {source.color=world_vertex(third_index).color;}
     }
     // Sprites use the second corner's depth. Particles retain each
     // vertex's depth origin even if model clipping uses other vertices.
@@ -648,8 +658,8 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32) -> VOut {
     pose.pos=xy;
     pose.z=f32(i32(world_depth(source.clip))-i32(z_origin));
     pose.col=source.color;pose.fog=source.fog;pose.st=source.stq;
-    pose.si=select(0u,MATERIAL_AF,(setups[41u]&1048576u)!=0u);
-    if(!rectangle && (setups[0]&(F_ATE|1u))==(F_ATE|1u) && (setups[7u]&7u)>1u) {
+    pose.si=select(0u,MATERIAL_AF,(setups[world_setup_base+41u]&1048576u)!=0u);
+    if(!rectangle && (setups[world_setup_base]&(F_ATE|1u))==(F_ATE|1u) && (setups[world_setup_base+7u]&7u)>1u) {
         let a=world_vertex_alpha(first_index);
         let b=world_vertex_alpha(second_index);
         let c=world_vertex_alpha(third_index);
@@ -678,6 +688,7 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32) -> VOut {
 
 @vertex
 fn vs_world(v: WorldIndex,@builtin(instance_index) instance: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
+    world_setup_base=0u;
     world_view=world_view_uniform;
     world_camera=world_camera_uniform;
     return world_vertex_output(v,instance,vertex_index);
@@ -693,7 +704,7 @@ struct WorldIndirectCandidate {
     high: vec4f,
     scissor: vec4u,
     geometry: vec4u, // vertex count, first vertex, authored instance, cull proof
-    offsets: vec4u, // pose and camera word offsets
+    offsets: vec4u, // pose, camera and material word offsets
 }
 struct WorldIndirectBlock {
     header: vec4u,
@@ -731,7 +742,10 @@ fn indirect_load_pose(candidate: WorldIndirectCandidate) {
 fn vs_world_indirect(v: WorldIndex,@location(1) candidate_id: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
     let candidate=indirect_input.candidates[candidate_id];
     indirect_load_pose(candidate);
-    return world_vertex_output(v,candidate.geometry.z,vertex_index);
+    world_setup_base=candidate.offsets.z;
+    var out=world_vertex_output(v,candidate.geometry.z,vertex_index);
+    out.si|=WORLD_SETUP_WORDS|world_setup_base;
+    return out;
 }
 
 fn indirect_abs_matrix(m: mat4x4f) -> mat4x4f {
@@ -1234,7 +1248,7 @@ fn pc_native_effect_sample(t: Tex, uv: vec2<f32>, logical: vec2<i32>, mode: vec2
 // The integer origin is transported separately from interpolated deltas. No
 // float conversion of the 32-bit origin is permitted before the comparison.
 fn source_depth(in: VOut) -> u32 {
-    let setup=(in.si & ~VERTEX_SETUP_FLAGS)*STRIDE;
+    let setup=setup_base(in.si);
     let sampled_qmap=in.world_depth_origin_plus_one!=0u;
     let origin=select(setups[setup+48u],in.world_depth_origin_plus_one-1u,sampled_qmap);
     var z=origin;
@@ -1576,7 +1590,8 @@ fn discrete_fragment(raw: VOut) -> VOut {
     // native sample centers. Invert that same ownership chart, including
     // cells collapsed by the authored aperture.
     let cell=vec2f(ceil((f32(owned.x+1u)-center)/scale+center)-1.0,f32(owned.y));
-    let clip=vec4u(setups[10u]&65535u,setups[11u]&65535u,setups[10u]>>16u,setups[11u]>>16u);
+    let b=setup_base(raw.si);
+    let clip=vec4u(setups[b+10u]&65535u,setups[b+11u]&65535u,setups[b+10u]>>16u,setups[b+11u]>>16u);
     result.line_info.x=-1.0;
     let start=raw.line_xy.xy;let delta=raw.line_xy.zw-start;
     let steps=raw.line_info.x-1.0;
@@ -1615,7 +1630,7 @@ fn shade(in: VOut) -> Shaded {
     let dsx=dpdxFine(in.st);
     let dsy=dpdyFine(in.st);
     if(in.line_info.x<0.0) {discard;}
-    let b=(in.si & ~VERTEX_SETUP_FLAGS)*STRIDE;
+    let b=setup_base(in.si);
     let flags=setups[b];
     let modes=setups[b+7u];
     // 0: exact ordered destination read; 1: destination-independent
@@ -1794,7 +1809,7 @@ fn color(in: VOut, s: Shaded) -> vec4<f32> {
     // the output alpha: the card's blend factor when the draw blends with the shape's alpha (the chip counts 0x80 as 1.0), else the alpha itself
 
     var out_a = s.alpha;
-    if ((setups[(in.si & ~VERTEX_SETUP_FLAGS) * STRIDE + 40u] & 1u) != 0u && !ALPHA_ONLY) {
+    if ((setups[setup_base(in.si) + 40u] & 1u) != 0u && !ALPHA_ONLY) {
         out_a = s.factor;
     }
     return vec4<f32>(s.rgb, out_a);
@@ -1855,7 +1870,7 @@ struct PcSource {
     weight: f32,
 }
 fn pc_material_source(in: VOut) -> PcSource {
-    let b=(in.si&~VERTEX_SETUP_FLAGS)*STRIDE;
+    let b=setup_base(in.si);
     let dsx=dpdxFine(in.st);
     let dsy=dpdyFine(in.st);
     if (in.line_info.x<0.0) { discard; }
@@ -1923,7 +1938,7 @@ fn fs_field_capture(in: VOut) -> @location(0) vec4f {
     let at=field_address(in.field_index,vec2u(in.pos.xy));
     if (at!=0xffffffffu) {
         // Gather keeps the source shader and the original alpha reference.
-        let b=(in.si & ~VERTEX_SETUP_FLAGS)*STRIDE;
+        let b=setup_base(in.si);
         let c=vec4u(shade_source(in,b,dsx,dsy));
         let packed=c.r|(c.g<<8u)|(c.b<<16u)|(c.a<<24u);
         // 16-bit Z, validity bit, 8-bit AREF.
