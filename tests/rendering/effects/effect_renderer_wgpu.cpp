@@ -610,6 +610,16 @@ void exercise_sprite_publication(At1HalDevice device,At1HalQueue queue) {
     assert(renderer.record_sample(sample_encoder,*left,transition,.5,sample));
     observe_vertices=false;
     const auto sample_writes=writes.size();
+    // Cancel a repeated phase, then retry it against a different output.
+    // Its immutable pose must survive both cancellation and later originals.
+    const auto canceled=begin(sample);
+    writes.clear();observe_vertices=true;
+    assert(renderer.record_sample(canceled,*left,transition,.5,sample));
+    at1HalEncoderRelease(canceled);
+    const auto retry_encoder=begin(current);
+    assert(renderer.record_sample(retry_encoder,*left,transition,.5,current));
+    observe_vertices=false;
+    const auto retry_writes=writes.size();
     const auto unchanged=prepare();assert(unchanged);
     const auto unchanged_writes=writes.size();
 
@@ -626,10 +636,12 @@ void exercise_sprite_publication(At1HalDevice device,At1HalQueue queue) {
     read_pixels(device,queue,original_color,old_encoder,{}, {},nullptr,{}, {},expected(0));
     read_pixels(device,queue,current_color,new_encoder,{}, {},nullptr,{}, {},expected(2));
     read_pixels(device,queue,sample_color,sample_encoder,{}, {},nullptr,{}, {},expected(1));
+    read_pixels(device,queue,current_color,retry_encoder,{}, {},nullptr,{}, {},expected(1));
     read_pixels(device,queue,original_color,recovered_encoder,{}, {},nullptr,{}, {},expected(2));
-    for (const auto encoder:{old_encoder,new_encoder,sample_encoder,recovered_encoder}) at1HalEncoderRelease(encoder);
+    for (const auto encoder:{old_encoder,new_encoder,sample_encoder,retry_encoder,recovered_encoder}) at1HalEncoderRelease(encoder);
     std::cout<<"resident sprites: 762 original/current/sample parameters preserve independent pixels; source writes="
-             <<source_writes<<" sample writes="<<sample_writes<<" unchanged writes="<<unchanged_writes<<'\n';
+             <<source_writes<<" sample writes="<<sample_writes<<" retry writes="<<retry_writes
+             <<" unchanged writes="<<unchanged_writes<<'\n';
 }
 
 void exercise_sprite_identity(At1HalDevice device,At1HalQueue queue) {

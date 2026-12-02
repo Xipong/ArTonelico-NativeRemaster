@@ -380,20 +380,27 @@ bool EffectRenderer::record_sample(At1HalEncoder encoder,const Recording &left,c
     }
     // The source recording owns the pass order and draw ranges. A sample
     // provides new attachments and only the sprite parameters that changed.
-    std::vector<std::shared_ptr<const SpriteParameters>> sprites;
-    if (alpha>0) {
-        auto upload=owner->geometry.sprite_batch(owner->painter.materials());
-        for (const auto &[i,j]:transition.moving_sprites_) {
-            auto sampled=left.sprites_[i];
-            const auto state=sample_sprite(sampled.state,right->sprites_[j].state,alpha);
-            if (!state) continue;
-            sampled.state=*state;
-            // Only an original source tick has a chart authored at that pose.
-            sampled.authored_clip=false;sampled.state.clip={};
-            if (sprites.empty()) sprites.resize(left.sprites_.size());
-            sprites[i]=upload.prepare(sampled,true);
-            if (!sprites[i]) return false;
+    std::span<const std::shared_ptr<const SpriteParameters>> sprites;
+    if (alpha>0 && !transition.moving_sprites_.empty()) {
+        auto &prepared=transition.sampled_sprites_;
+        if (transition.sampled_alpha_!=alpha) {
+            transition.sampled_alpha_=-1;
+            prepared.clear();
+            auto upload=owner->geometry.sprite_batch(owner->painter.materials());
+            for (const auto &[i,j]:transition.moving_sprites_) {
+                auto sampled=left.sprites_[i];
+                const auto state=sample_sprite(sampled.state,right->sprites_[j].state,alpha);
+                if (!state) continue;
+                sampled.state=*state;
+                // Only an original source tick has a chart authored at that pose.
+                sampled.authored_clip=false;sampled.state.clip={};
+                if (prepared.empty()) prepared.resize(left.sprites_.size());
+                prepared[i]=upload.prepare(sampled,true);
+                if (!prepared[i]) return false;
+            }
+            transition.sampled_alpha_=alpha;
         }
+        sprites=prepared;
     }
     const Painter::DrawSubstitutions substitutions{scene_material ? left.scene_sample_ : nullptr,scene_material,sprites};
     const Painter::RecordingView view{
