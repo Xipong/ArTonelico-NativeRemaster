@@ -388,7 +388,7 @@ void shifted_dialogue_input() {
         side::begin(SLOT,SP,0,{{102,203,224,259},-190,102});
         draw_dialogue();
         const auto ticket=side::producer::open.ticket;
-        side::admit_body(SLOT,SP,0);side::leave(SP,SLOT,0,true);
+        side::admit_body(SLOT,SP,0,true);side::leave(SP,SLOT,0,true);
         submit(frame);
         check(ticket.source==frame && ticket.serial,"native draw lost relocation identity");
         return side::Receipt{frame,ticket.serial,SLOT,ticket.placement.shift(scale).value(),scale,100+frame,frame};

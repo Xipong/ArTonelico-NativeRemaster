@@ -44,6 +44,12 @@ bool draw_native_ui(const State &s,const at1::native_ui::Canvas &c,const char **
 }
 #include "number_consumer.inc"
 unsigned window_commits{};
+unsigned cancelled_dialogues{};
+bool dialogue_scope(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ticket &) {
+    if (edge!=at1::dialogue_scene::Edge::cancel)throw std::runtime_error("unexpected dialogue boundary");
+    ++cancelled_dialogues;
+    return false;
+}
 bool resize_in_stage{};
 bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **) {
     if(resize_in_stage)at1::window_ui::publish_display({1280,720,1280,720,9});
@@ -172,12 +178,14 @@ void queued_ui() {
     check(submit_window_ui(window()),"window publication before resizing");
     resize_in_stage=true;
     consume();
-    check(window_commits==1,"obsolete window canvas staged across resize");
+    check(window_commits==1 && !cancelled_dialogues,
+          "window-only resize staged an obsolete canvas or abandoned a dialogue scope");
     check(submit_battle_numbers(draw()),"numeric publication before timeline reset");
     ps2::scene_source::world_epoch.fetch_add(1,std::memory_order_acq_rel);
     consume();
     check(commits==prior+2 && retired_numbers==1 && q::render().empty(),
           "obsolete timeline wrote numeric pixels or retired source material");
+    check(cancelled_dialogues==1,"dropped native UI left an incomplete dialogue scope open");
 }
 }
 
