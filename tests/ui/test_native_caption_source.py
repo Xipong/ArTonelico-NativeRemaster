@@ -53,7 +53,8 @@ def caption_fixture(tmp_path_factory):
         '-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-Wno-unused-label',
         '-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-pthread',
         '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
-        *['-I'+str(p) for p in (tmp,ROOT/'native',ROOT/'upstream/runtime/runtime/include',ROOT/'upstream/runtime/host')],
+        *['-I'+str(p) for p in (tmp,ROOT/'native',ROOT/'upstream/runtime/runtime/include',
+                               ROOT/'upstream/runtime/host',ROOT/'upstream/runtime/engine/include')],
         str(ROOT/'tests/ui/native_caption_source_cpu.cpp'),str(ROOT/'native/at1_texture_labels.cpp'),
         str(ROOT/'native/at1_widescreen.cpp'),str(ROOT/'native/at1_system_menu.cpp'),str(ROOT/'native/at1_text_overlay.cpp'),
         '-o',str(binary)]
@@ -73,4 +74,4 @@ def test_native_caption_source_retail_catalog(caption_fixture):
     catalog=os.environ.get('AT1_CAPTION_CATALOG')
     if not catalog:pytest.skip('production font/caption acceptance additionally requires AT1_CAPTION_CATALOG')
     binary,elf,_,env=caption_fixture
-    subprocess.run([str(binary),str(elf),catalog],env=env,check=True,timeout=60)
+    subprocess.run([str(binary),str(elf),catalog,'menu-panels'],env=env,check=True,timeout=60)

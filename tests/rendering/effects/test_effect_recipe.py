@@ -146,7 +146,7 @@ def prepare_mode17_retail(tmp_path, *, family=False, mode=17, plain=False):
         return source[first:last]
 
     def emit(n, source, entries, blocks):
-        if plain:
+        if plain or mode==5 and n in (9,10):
             # These source helpers select their internal entries through the
             # actual retail jump table. Include every reachable sliced label,
             # rather than a hand-picked subset of the prior wave branches.
@@ -201,6 +201,25 @@ def prepare_mode17_retail(tmp_path, *, family=False, mode=17, plain=False):
         dispatch_entries.append((150, 0x17e110))
         dispatcher = body(f, 0x17e110, 0x17e5f0) + dispatcher
     wave = body(f,0x17c000,0x17c35c)
+    actor_bodies = [body(hse_writer,0x126328,0x126410)+hse_tail]
+    actor_projection = ''
+    if mode==5:
+        # Execute the direct projected HSE writer selected by the real type-0
+        # mode-5 continuation. Read its packed vertices after the author runs.
+        unit_9 = (units/'unit_0009.cpp').read_text('ascii')
+        unit_a = (units/'unit_000A.cpp').read_bytes()
+        assert sha256(unit_a).hexdigest() == '8d528cccc6833abaae878ccb6eeadb0a86068796f5fef5a7930f662890de675b'
+        unit_a = unit_a.decode('ascii')
+        actor = body(unit_9,0x127a0c).replace('L_00127A58:\n','L_00127A58:\n    collect_projected_hse();\n')
+        actor = actor.replace('L_00127F08:\n','L_00127F08:\n    capture_projected_hse(c,2);\n')
+        actor_bodies.append(actor)
+        writers = body(unit_a,0x128000,0x1287d8)
+        for pc in (0x128210,0x1285c0):
+            label=f'L_{pc:08X}:\n'
+            writers=writers.replace(label,label+'    capture_projected_hse(c,4);\n')
+        actor_projection = emit(10,unit_a,[],[writers,body(unit_a,0x128f2c,0x12903c)])
+        harness = harness.replace('#include "effect_source_slices.inc"',
+            '#include "effect_mode5_projected_capture.inc"\n#include "effect_source_slices.inc"')
     (tmp_path/'effect_recipe_retail_harness.inc').write_text(harness, encoding='ascii')
     (tmp_path/'effect_source_slices.inc').write_text(extra+''.join([
         emit(4, writer, [(127,0x1119f0)]+([(145,0x111f58)] if plain else []),
@@ -215,6 +234,6 @@ def prepare_mode17_retail(tmp_path, *, family=False, mode=17, plain=False):
         emit(0x15, producer, [(258,0x157fc8)], [projection_entry]),
         emit(0x16, projected, [(1,0x158000),(25,0x15873c)]+([(8,0x15811c)] if plain else []),
              [body(projected,0x158000,0x1582e4 if plain else 0x15811c),body(projected,0x15873c,0x15884c)]),
-        emit(9, hse_writer, [(146,0x126328)], [body(hse_writer,0x126328,0x126410)+hse_tail]),
+        emit(9, hse_writer, [(146,0x126328)], actor_bodies), actor_projection,
     ]), encoding='ascii')
     return elf

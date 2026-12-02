@@ -1,13 +1,13 @@
-// Original AOT sprite packets and System actions with controlled RAM/font/sink.
+// Native screen draws and original System actions with controlled RAM/font/sink.
 // No live game, GDI or GPU.
 #include "../../native/at1_system_menu.cpp"
 #include <iostream>
 #include "../../native/at1_desktop_pointer.cpp"
-#include <thread>
 #include <source_location>
 #include <fstream>
 #include "ps2/mmi.hpp"
 #include "ps2/fpu.hpp"
+#include "native_image_source_fixture.hpp"
 #ifdef AT1_SYSTEM_KEYBOARD_SDL
 #include "at1_host_input.hpp"
 #endif
@@ -28,18 +28,18 @@ void dispatch(Cpu &, std::uint32_t, std::uint32_t) { throw std::runtime_error("u
 }
 namespace {
 unsigned checks = 0, submissions = 0;
-bool accept = true;
-at1::native_ui::Canvas captured;
+std::vector<ps2::screen_source::Draw> screen_draws;
 void check(bool ok, const std::source_location where=std::source_location::current()) { ++checks; if (!ok) throw std::runtime_error("PC mouse check " + std::to_string(checks)+" line "+std::to_string(where.line())); }
 bool raster(char32_t scalar, at1::native_ui::Glyph &glyph) {
     glyph.advance = 12;
-    // Column 2 exists in the actual 24px glyph ABI but is skipped by the
-    // old floor(x*24/14) sampling. A 28px target must retain it.
     if (scalar != U' ') for (unsigned y = 0; y < 24; ++y) glyph.alpha4[y * 12 + 1] = 15;
     return true;
 }
-bool submit(at1::native_ui::Canvas canvas) {
-    ++submissions; captured = canvas; return accept;
+bool submit(at1::native_ui::Canvas) {
+    ++submissions; return true;
+}
+bool submit_screen(ps2::Cpu &, const ps2::screen_source::Draw &draw) {
+    screen_draws.push_back(draw); return true;
 }
 }
 #include "at1_widescreen.hpp"
@@ -56,6 +56,7 @@ void fixture_external(Cpu &c,unsigned unit,unsigned entry,unsigned){
 int main(int argc,char **argv){try{
     check(argc==2);std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
     check(elf.size()>0x1000+9938616);std::memcpy(ps2::g_ram+0x100000,elf.data()+0x1000,9938616);
+    ps2::source_memory_revision::replace_ram(ps2::g_ram);
     namespace page=ps2::at1_system_menu;namespace ui=at1::native_ui;
     std::string wide_error;check(ps2::at1_widescreen::session().bind_cold_boot(
         std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(elf.data()),elf.size()),wide_error));
@@ -70,12 +71,22 @@ int main(int argc,char **argv){try{
     page::text_widget(entry,h,9,b);page::string(h,9,"  PC settings");page::write(entry+48,0u);
     page::write<std::uint8_t>(b.fade,128);page::write<std::uint64_t>(stack+32,b.native_list_caller);
     page::write<std::uint64_t>(0xa80000-22664,0x80808080);page::write(0xa80000-22632,0u);
+    for (unsigned index : b.root_label_indices) {
+        const auto sprite=page::read<std::uint32_t>(root+index*48);
+        const auto image=ps2::at1_texture_manager::indexed_descriptor(page::read<std::uint16_t>(sprite));
+        page::write<std::uint16_t>(image+16,1);
+        page::write<std::uint16_t>(image+304,7);page::write<std::uint16_t>(image+306,7);
+        page::write<std::uint64_t>(image+32,0x1001ull);
+        native_image_fixture::publish(image,0);
+        native_image_fixture::publish(image,1,7);
+    }
     page::HostView host;host.available=true;page::host_publish(host);ui::install(submit,raster);
+    ps2::screen_source::submit=submit_screen;
     auto &transport=desktop_input::pointer_bridge();transport.publish_environment({true,true,false,1});
     auto &co=ps2::at1_desktop_pointer::session();
     check(co.bind_cold_boot("2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15"));
     co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
-    auto draw=[&](bool packets=true,int shift=0,bool alpha=true){
+    auto draw=[&](bool labels=true,int shift=0,bool alpha=true){
         if(host.widescreen)check(ps2::at1_widescreen::session().begin_frame(ps2::pc_frame+1));
         page::write<std::uint64_t>(0xa80000-22664,alpha?0x80808080:0x00808080);
         ps2::Cpu c{};c.budget=100000;c.r[16].d[0]=root;c.r[19].d[0]=context;c.r[29].d[0]=stack;
@@ -83,22 +94,28 @@ int main(int argc,char **argv){try{
 
         page::write(context,ps2::kScratchpadBase);page::write(context+4,ps2::kScratchpadBase+0x2000);
         page::write(context+48,0u);page::write(context+100,0u);
+        screen_draws.clear();
         check(page::draw_native_list(c,b)==0);
-        if(packets)for(unsigned row=0;row<6;++row){
+        if(labels)for(unsigned row=0;row<6;++row){
             c.r[16].d[0]=root+b.root_label_indices[row]*48;check(page::draw_native_list(c,b)==0);
             const auto widget=c.r[16].w[0],sprite=page::read<std::uint32_t>(widget);
-            const auto registry=0xae0000-5408+320*page::read<std::uint16_t>(sprite);
-            page::write(registry,1u);page::write(registry+4,1u);page::write<std::uint16_t>(registry+16,1);
-            page::write<std::uint16_t>(registry+304,7);page::write<std::uint16_t>(registry+306,7);
-            page::write<std::uint64_t>(registry+32,0x1001ull);
             ps2::Cpu p{};p.budget=100000;p.r[29].d[0]=stack-2256;p.r[28].d[0]=b.global_pointer;
             p.r[31].d[0]=0x114a70;p.r[4].d[0]=context;p.r[5].d[0]=sprite;
-            p.r[6].d[0]=c.r[18].d[0]+16*(page::read<std::int16_t>(widget+4)+page::read<std::int16_t>(sprite+16));
-            p.r[7].d[0]=c.r[17].d[0]+16*(page::read<std::int16_t>(widget+6)+page::read<std::int16_t>(sprite+18));
+            const auto x=c.r[18].d[0]+16*(page::read<std::int16_t>(widget+4)+page::read<std::int16_t>(sprite+16));
+            const auto y=c.r[17].d[0]+16*(page::read<std::int16_t>(widget+6)+page::read<std::int16_t>(sprite+18));
+            p.r[6].d[0]=x;p.r[7].d[0]=y;
             gen::unit_0005(p,gen::entries_0005[(0x1147e8-0x114000)/4],0);
-            check(p.pc==0x114a70);check(page::root_draw.snapshot.original[row].shown==alpha);
+            check(p.pc==0x114a70 && screen_draws.size()==row+1);
+            const auto &emission=screen_draws.back();
+            check(emission.count==2 && emission.vertices[0].x==x && emission.vertices[0].y==y);
+            check(emission.vertices[1].x==x+16u*page::read<std::uint16_t>(sprite+10) &&
+                  emission.vertices[1].y==y+16u*page::read<std::uint16_t>(sprite+12));
+            check((emission.vertices[0].rgba>>24)==(alpha?128u:0u));
+            check(page::root_draw.snapshot.original[row].shown==alpha);
         }
-        c.r[16].d[0]=entry;check(page::draw_native_list(c,b)==2);
+        check(screen_draws.size()==(labels?6u:0u));
+        const auto before=submissions;
+        c.r[16].d[0]=entry;check(page::draw_native_list(c,b)==2 && submissions==before+1);
         if(host.widescreen)ps2::at1_widescreen::session().finish_frame(ps2::pc_frame+1);
         ++ps2::pc_frame;co.on_frame_submitted(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize),ps2::pc_frame);
         check(co.on_frame_presented(ps2::pc_frame,true));co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
@@ -199,6 +216,6 @@ int main(int argc,char **argv){try{
 #endif
     co.cancel();check(!desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
     update();check(!desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
-    std::cout<<"PASS original System sprite packet -> presentation ACK -> label/wheel -> original six handlers; actions="<<actions<<" checks="<<checks<<"; NO GAME\n";
+    std::cout<<"PASS native System sprite draw -> presentation ACK -> label/wheel -> original six handlers; actions="<<actions<<" checks="<<checks<<"; NO GAME\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
 

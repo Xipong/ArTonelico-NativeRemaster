@@ -70,9 +70,9 @@ namespace ps2 {
 Cpu g_cpu;
 Options g_options;
 
-void native_pointer_submitted(std::uint64_t frame, bool viewport_matches) {
+void native_pointer_submitted(std::uint64_t frame,bool viewport_matches,unsigned playout_ticks) {
     auto &pointer = at1_desktop_pointer::session();
-    pointer.on_frame_submitted({g_ram, kRamSize}, frame, viewport_matches);
+    pointer.on_frame_submitted({g_ram, kRamSize},frame,viewport_matches,playout_ticks);
     pointer.frame_boundary({g_ram, kRamSize});
 }
 void native_pointer_presented(std::uint64_t source, bool success) {
@@ -1171,8 +1171,8 @@ void wait_render_work(int timeout_ms) { renderer::queue::render().wait_for_work(
 std::uint32_t render_wake_ticket() { return renderer::queue::render().wake_ticket(); }
 void wait_render_work(int timeout_ms, std::uint32_t observed_wake) { renderer::queue::render().wait_for_work(timeout_ms, observed_wake); }
 bool wait_render_deadline(std::chrono::steady_clock::time_point deadline,
-                          std::uint32_t observed_wake, bool held_marker) {
-    return renderer::queue::render().wait_for_deadline(deadline,observed_wake,held_marker);
+                          std::uint32_t observed_wake, bool held_marker, bool passive) {
+    return renderer::queue::render().wait_for_deadline(deadline,observed_wake,held_marker,passive);
 }
 void wake_render_thread() { renderer::queue::render().wake(); }
 

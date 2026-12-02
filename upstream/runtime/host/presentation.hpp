@@ -13,6 +13,7 @@
 #include <string_view>
 #include <vector>
 #include "../engine/include/at1/scene_motion.hpp"
+#include "../runtime/include/at1_source_playout.hpp"
 
 namespace host_presentation {
 using Clock = std::chrono::steady_clock;
@@ -318,6 +319,9 @@ inline bool begin() { return boundary.begin(); }
 // One simulation producer may give the renderer an exact future source to
 // prepare. This gate controls acquisition only: preparation and retirement
 // remain owned by the render thread, and this never counts an ACK.
+using ::at1::scene_motion::max_motion_playout_ticks;
+using ::at1::scene_motion::retained_source_capacity;
+
 class SourceEdge {
 public:
     struct MotionTiming {
@@ -325,6 +329,7 @@ public:
         Clock::duration nominal_period{};
         Clock::time_point natural{};
         std::uint64_t epoch{};
+        unsigned playout_ticks{};
     };
     void defer(std::uint64_t source) noexcept { held_.store(source,std::memory_order_release); }
     bool eligible(std::uint64_t source) const noexcept {
@@ -337,7 +342,7 @@ public:
     // changing when simulation ticks or publishes any source.
     void configure_motion(int hz,unsigned playout_ticks=1,bool clock_originals=false) {
         const bool motion=hz>0 && hz<=::at1::scene_motion::max_rate_hz;
-        const auto delay=std::clamp(playout_ticks,motion ? 1u : 0u,3u)<<16;
+        const auto delay=std::clamp(playout_ticks,motion ? 1u : 0u,max_motion_playout_ticks)<<16;
         const unsigned config=motion ? unsigned(hz)|delay : clock_originals ? original_clock|delay : 0u;
         if (motion_config_.load(std::memory_order_relaxed)==config) return;
         std::lock_guard lock(motion_mutex_);
@@ -369,7 +374,7 @@ public:
         if (!config || epoch!=motion_epoch_ ||
             (delay_ticks && nominal_source_period>(Clock::time_point::max()-natural)/delay_ticks)) return;
         timings_[source % timings_.size()] = {
-            source,{natural+nominal_source_period*delay_ticks,nominal_source_period,natural,epoch}};
+            source,{natural+nominal_source_period*delay_ticks,nominal_source_period,natural,epoch,delay_ticks}};
         // Only observe the producer here. Compare both actual spacing and
         // the stamp, since the EE clock can legitimately reset after a stall.
         if ((config&0xffffu) && observed>Clock::time_point{} && observed>last_post_) {

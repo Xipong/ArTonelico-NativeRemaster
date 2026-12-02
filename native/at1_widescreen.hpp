@@ -14,9 +14,9 @@
 #include <span>
 #include <string>
 
-// JP retail source observations and selected UI producer attribution. Camera
-// projection and the wide viewport belong to the native renderer. These hooks
-// never change the original projection matrices, registers or clipping planes.
+// Native wide scene and UI composition for the authenticated JP retail source.
+// The wide viewport is owned by the renderer. The ordinary battle draw may
+// fit its derived view before either copy is composed for rendering.
 namespace ps2::at1_widescreen {
 inline constexpr char kElfSha256[] = "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15";
 inline constexpr std::uint32_t kProjection3dObservationPc = 0x003424c0;
@@ -108,6 +108,7 @@ public:
     // Native presentation uses frame-owned activity to leave a completed FMV.
     void observe_projection_3d(const Cpu &cpu) noexcept;
     void observe_projection_2d(const Cpu &cpu) noexcept;
+    void fit_battle_camera(const Cpu &cpu);
 
     // Native horizontal admission for all three authenticated actor arms.
     // Unknown/incomplete source projections retain the stock decision.

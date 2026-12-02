@@ -75,9 +75,8 @@ const ::at1::battle_text::Formats &battle_number_formats() {
 }
 // The complete typed row owns its resource; no remembered source values or
 // GS primitive search participates in admission.
-bool compose_battle_numbers(const battle_numbers::Draw &draw, at1::native_ui::Canvas &canvas) {
-    const auto atlas=::at1::battle_glyphs::find_atlas(*draw.owner);
-    if (!atlas) return false;
+bool compose_battle_numbers(const battle_numbers::Draw &draw,const owned_image::Image &atlas,
+                            const owned_image::Palette &palette,at1::native_ui::Canvas &canvas) {
     const auto &row=draw.row;
     canvas.x=row.current.x/16; canvas.y=row.current.y/16;
     canvas.width=row.width(); canvas.height=row.height();
@@ -85,7 +84,7 @@ bool compose_battle_numbers(const battle_numbers::Draw &draw, at1::native_ui::Ca
     const auto slot=row.kind==battle_numbers::Kind::burst ? ::at1::battle_text::burst_format : ::at1::battle_text::stats_format;
     const auto &format=battle_number_formats()[slot];
     if (!battle_numbers::paint_display(row,format ? &*format : nullptr,
-            [&](unsigned x,unsigned y){return atlas->pixel(x,y);},canvas.rgba)) return false;
+            [&](unsigned x,unsigned y){return palette.entries[atlas.samples[y*atlas.width+x]];},canvas.rgba)) return false;
     // TFX=MODULATE with TCC=1, exactly the admitted original numeric material.
     const auto rgba=std::uint32_t(draw.runs[0].rgbaq);
     for (auto &pixel:canvas.rgba) {
@@ -99,7 +98,7 @@ bool compose_battle_numbers(const battle_numbers::Draw &draw, at1::native_ui::Ca
     canvas.source_paint=at1::native_ui::SourcePaint{
         int(tail.xyz0&65535u)-1728*16,int((tail.xyz0>>16)&65535u)-1824*16,
         int(tail.xyz1&65535u)-1728*16,int((tail.xyz1>>16)&65535u)-1824*16,
-        unsigned(tail.xyz0>>32),unsigned(last.rgbaq>>24)&255u};
+        unsigned(tail.xyz0>>32),unsigned(last.rgbaq>>24)&255u,row.end_x()>16*640};
     if (draw.wide && row.placement.frame==draw.frame && row.placement.epoch==draw.epoch &&
         at1::hud_source::enabled.load(std::memory_order_acquire))
         if (const auto origin=battle_numbers::percent_origin(row))

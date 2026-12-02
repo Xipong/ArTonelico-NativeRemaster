@@ -254,7 +254,7 @@ void field_source_input(){
    ps2::st32(sp-16,draw_done_pc);field.field_observe(c,camera_pc,ram);
    c.r[29].w[0]=sp;c.r[31].w[0]=draw_done_pc;field.field_observe(c,draw_done_pc,ram);
  };
- const auto seal=[&](unsigned frame){clock_at(frame);field.on_frame_submitted(ram,frame);};
+ const auto seal=[&](unsigned frame,unsigned playout=0){clock_at(frame);field.on_frame_submitted(ram,frame,true,playout);};
  begin(1000);draw();seal(1001);
  begin(1001);draw();seal(1002);
  check(field.on_frame_presented(1001,false),"field superseded ACK");
@@ -320,6 +320,31 @@ void field_source_input(){
  click(static_cast<unsigned>(ps2::test_frame));
  c=selector();move(c);
  check(c.pc==0x1a3b4c,"fresh click refused after source event lockout ended");
+
+ constexpr unsigned playout=::at1::scene_motion::max_motion_playout_ticks;
+ for(const unsigned age:{playout,playout+1}) {
+   const auto source=static_cast<unsigned>(ps2::test_frame+1);
+   const auto now=source+age;
+   for(unsigned frame=source;frame<=now;++frame) {draw();seal(frame,playout);begin(frame);}
+   check(!bridge.click_window(now,421,300,fit,54,false).generation,"unacknowledged delayed source admitted input");
+   bridge.shown_scene(0,source,false,{},playout);
+   check(field.on_frame_presented(source,true),"playout plus scheduling jitter overflowed the input exchange");
+   field.frame_boundary(ram);
+   click(now);
+   c=selector();move(c);
+   check(c.pc==0x1a3b4c && position(ram,sp-112)[2]>24 && position(ram,actor+96)==start,
+         "exact delayed camera could not drive the original field sweep");
+   check(!bridge.click_window(source+playout+3,421,300,fit,54,false).generation,
+         "delayed receipt did not time out without a newer ACK");
+   for(unsigned frame=source+1;frame<=now;++frame)
+     check(field.on_frame_presented(frame,false),"successor retirement lost its pending input source");
+   field.frame_boundary(ram);
+ }
+ const auto retired_source=static_cast<unsigned>(ps2::test_frame+1);
+ draw();seal(retired_source);field.reset_timeline(7);
+ bridge.shown_scene(0,retired_source,false,{},playout);
+ check(!field.on_frame_presented(retired_source,true) && !bridge.original_playout_ticks(retired_source),
+       "old timeline reused a delayed input receipt after restore");
  field.cancel();
 }
 // Invalid dispatch keys and drifted source instructions must retire an admitted

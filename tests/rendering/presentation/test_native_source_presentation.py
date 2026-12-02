@@ -41,6 +41,7 @@ class NativeSourcePresentation(unittest.TestCase):
                 "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
                 "-fno-sanitize-recover=all", "-no-pie",
                 "-I" + str(ROOT / "native"),
+                "-I" + str(ROOT / "upstream/runtime/host"),
                 "-I" + str(ROOT / "upstream/runtime/runtime/include"),
                 "-I" + str(ROOT / "upstream/runtime/runtime/src"),
                 str(source), str(ROOT / "upstream/runtime/runtime/src/graphics_sync.cpp"),

@@ -39,6 +39,8 @@ void check(bool yes,const char *message) {++checks;if(!yes)throw std::runtime_er
 struct Scenario {
     bool burst{}; unsigned list=0x4a2f28,row=3,current=1234,maximum=5678,bank{},prior{};
     std::uint32_t override{},encoded{};
+    unsigned burst_x=530;
+    bool party_ticket{};
     unsigned first()const{return burst?0x4a2c28+4*48:list+row*48;}
     unsigned count()const{return burst?2:3;}
     unsigned end()const{return burst?0x4a2c28+6*48:list+(list==0x4a2f28?14:8)*48;}
@@ -51,7 +53,6 @@ std::vector<std::uint64_t> packet_stream;
 std::vector<std::string> events;
 num::Draw captured;
 std::vector<std::uint8_t> baseline,ready_ram;
-std::shared_ptr<const at1::resources::SourceCatalog> owner;
 
 namespace ps2 {
 bool preempt(Cpu&) {++preempt_calls;return want_preempt;}
@@ -69,6 +70,12 @@ constexpr int at1_system_page_binding=0;
 void fixture_list_entry(const Cpu &c) {
     if(c.r[16].w[0]==scenario.first() && !ready_captured) {
         ready_ram.assign(g_ram,g_ram+kRamSize);ready_captured=true;
+        if (scenario.burst && scenario.party_ticket) {
+            const auto sp=c.r[29].w[0]+112;
+            const auto display=at1::ui_coordinates::DisplayMetrics{2304,1440,2304,1440,1};
+            at1_battle_hud::detail::burst_fills={&c,17,42,7,ld64(sp+184),sp,
+                party-at1_battle_hud::party_offset,context,4,display,1};
+        }
     }
 }
 bool fixture_widget(Cpu&c) {
@@ -134,24 +141,15 @@ bool submit(const num::Draw&draw) {
     check(ps2::renderer::gpu::battle_numbers_bridge::valid(draw),"real consumer must accept the produced typed contract");
     // Preparation may not mutate live numeric state before native acceptance.
     same_live_ram(ready_ram,"numeric side effect before renderer ACK");
-    check(draw.owner==owner && draw.asset==0,"owned source lineage");
+
+    check(draw.texture.image==scene_source::ImageSource{num::texture_descriptor,0,0} &&
+          draw.texture.palette.image==scene_source::ImageSource{num::texture_descriptor,1,7},
+          "native TIM2 image and latched palette lineage");
+    check(bool(draw.party.invocation)==scenario.party_ticket,"exact issued HUD ticket");
+    if (scenario.party_ticket) check(draw.party_ordinal==4,"one native ratio owns Burst ordinal four");
     if(throw_native)throw std::bad_alloc();
     if(!accept_native)return false;
     captured=draw;events.push_back("native");return true;
-}
-void make_owner() {
-    auto catalog=std::make_shared<at1::resources::SourceCatalog>();
-    at1::resources::SourceAsset sheet{"fixture","fpack/battle.fp","res/TIM/battle/AT_BATTLE.tm2.lzr",0,0,0,{}};
-    sheet.tim2.resize(64+32768+1024);
-    auto &data=sheet.tim2;
-    const auto put=[&](unsigned p,unsigned v){for(unsigned i=0;i<4;++i)data[p+i]=std::uint8_t(v>>(8*i));};
-    std::memcpy(data.data(),"TIM2",4);data[4]=4;data[6]=1;
-    put(16,48+32768+1024);put(20,1024);put(24,32768);put(28,48|(256u<<16));
-    data[33]=1;data[34]=3;data[35]=5;put(36,256|(128u<<16));put(40,0x13u<<20);
-    for(unsigned i=0;i<32768;++i)data[64+i]=std::uint8_t(i);
-    for(unsigned i=0;i<256;++i)put(64+32768+i*4,(i?0x80000000u:0u)|(i*0x010101));
-    catalog->assets.push_back(std::move(sheet));owner=std::move(catalog);
-    check(bool(at1::battle_glyphs::find_atlas(*owner)),"synthetic owned TIM2 shape");
 }
 Cpu seed(Scenario s) {
     scenario=s;std::memcpy(g_ram,baseline.data(),baseline.size());std::memset(g_spr,0x3c,sizeof(g_spr));
@@ -159,7 +157,7 @@ Cpu seed(Scenario s) {
     fixture_native=false;accept_native=true;throw_native=false;yield_dma=false;mutate_flush=false;want_preempt=false;ready_captured=false;
     stock_widgets=formatter_calls=native_calls=sibling_calls=preempt_calls=0;
     packet_stream.clear();events.clear();captured={};
-    std::atomic_store(&at1::battle_materials::sources,owner);
+    at1_battle_hud::detail::burst_fills={};
     num::submitter=submit;hud::enabled=true;hud::frame_provider=+[]()->std::uint64_t{return 42;};hud::epoch=7;
     const auto base=kScratchpadBase+8192*s.bank;
     st32(context,base+16*s.prior);st32(context+4,base);st32(context+48,s.prior);st32(context+64,s.bank);st32(context+100,0);
@@ -170,7 +168,10 @@ Cpu seed(Scenario s) {
     const auto texture=source::detail::texture;
     st32(texture,1024);st32(texture+4,128);st16(texture+16,1);st16(texture+26,64);st16(texture+304,7);st16(texture+306,7);
     st64(texture+32,1024u|(4ull<<14)|(0x13ull<<20)|(8ull<<26)|(7ull<<30)|(1ull<<34)|(32ull<<37)|(1ull<<61));
-    native_image_fixture::publish(texture,0);native_image_fixture::publish(texture,1,7);
+    static constexpr std::array<std::uint8_t,256*128> pixels{};
+    static constexpr std::array<std::uint8_t,16*16*4> palette{};
+    native_image_fixture::publish({{texture,0,0},256,128,0x13,pixels});
+    native_image_fixture::publish({{texture,1,7},16,16,0,palette});
     constexpr auto path=at1::battle_materials::sheets[0].path;
     std::memcpy(g_ram+texture+40,path.data(),path.size());st8(texture+40+path.size(),0);
     st32(s.first()+(s.burst?48:0)+16,s.current);
@@ -188,7 +189,7 @@ Cpu seed(Scenario s) {
     Cpu c{};
     for(unsigned i=1;i<32;++i){c.r[i].d[0]=0x12340000+i;c.r[i].d[1]=0x56780000+i;}
     c.r[28].d[0]=0xa7ea70;c.r[29].d[0]=stack_top;c.r[31].d[0]=s.resume();c.budget=1000000;
-    c.r[4].d[0]=context;c.r[5].d[0]=s.first();c.r[6].d[0]=s.burst?530:470;c.r[7].d[0]=s.burst?170:40;
+    c.r[4].d[0]=context;c.r[5].d[0]=s.first();c.r[6].d[0]=s.burst?s.burst_x:470;c.r[7].d[0]=s.burst?170:40;
     c.pc=0x119060;
     ready_ram.assign(g_ram,g_ram+kRamSize);
     return c;
@@ -306,7 +307,20 @@ void refusal_guards() {
         +[](Cpu&){st32(context+100,unsigned(-1));},
         +[](Cpu&){st32(ld32(0x8fb7f8)+56,0);},+[](Cpu&){st32(0x8fb7f8,kRamSize-20);},
         +[](Cpu&){hud::frame_provider=nullptr;},+[](Cpu&){hud::epoch=0;},
-        +[](Cpu&){std::atomic_store(&at1::battle_materials::sources,std::shared_ptr<const at1::resources::SourceCatalog>{});},
+        +[](Cpu&){at1_tim2_transfer::invalidate(source::detail::texture,1);},
+        +[](Cpu&){native_image_fixture::publish(source::detail::texture,0);},
+        +[](Cpu&){
+            std::array<std::uint8_t,16*16*4> wrong{};
+            wrong[3]=129;
+            native_image_fixture::publish({{source::detail::texture,1,7},16,16,0,wrong});
+        },
+        +[](Cpu&){
+            std::array<std::uint8_t,16*16*4> wrong{};
+            // The seeded image maps the slash and first digit columns to 0.
+            // A legal CT32 color here cannot merge their paint unless neutral.
+            wrong[0]=64;wrong[3]=128;
+            native_image_fixture::publish({{source::detail::texture,1,7},16,16,0,wrong});
+        },
         +[](Cpu&){st32(scenario.first()+28,0x80404040);},
     };
     for(auto change:changes) {
@@ -357,7 +371,6 @@ int main(int argc,char**argv) {try {
     check(argc==2,"retail ELF input");
     std::ifstream input(argv[1],std::ios::binary);const std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
     check(elf.size()==9974324,"pinned ELF size");baseline.resize(kRamSize);std::copy(elf.begin()+0x1000,elf.end(),baseline.begin()+0x100000);
-    make_owner();
     std::memcpy(g_ram,baseline.data(),kRamSize);
     std::string error;auto &wide=ps2::at1_widescreen::session();
     check(wide.bind_cold_boot(elf,error),error.c_str());check(wide.begin_frame(42),"source wide frame");
@@ -368,6 +381,10 @@ int main(int argc,char**argv) {try {
     for(unsigned value:{0u,1u,99u,999999u}){Scenario s;s.list=0x4a2d78;s.current=value;s.maximum=9999;differential(s);s.burst=true;differential(s);}
     Scenario tinted;tinted.override=0x60201030;differential(tinted);tinted.burst=true;differential(tinted);
     Scenario encoded;encoded.encoded=1016032064;differential(encoded);encoded.burst=true;differential(encoded);
+    Scenario overhang;overhang.burst=true;overhang.current=2080;overhang.burst_x=617;overhang.party_ticket=true;
+    differential(overhang);
+    const auto c=list_entry(Scenario{.burst=true,.current=2080,.burst_x=617});
+    check(!source::detail::prepare(c),"classic overhang needs the authenticated wide roster");
     refusal_guards();continuation_cases();placement_refusals();
     std::cout<<"PASS "<<checks<<" checks: actual list/formatter geometry oracle, native numbers, live RAM/ABI, ordered prefix, fatal refusal, state/list continuation\n";
 } catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

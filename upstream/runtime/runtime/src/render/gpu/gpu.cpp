@@ -22,7 +22,6 @@
 #include "at1_encounter_hud_carry.hpp"
 #include "at1_hud_bridge.hpp"
 #include "at1_battle_text.hpp"
-#include "at1_battle_glyphs.hpp"
 #include "at1_native_ui_bridge.hpp"
 #include "replacement_stream.hpp"
 #include "ps2/hitch.hpp"
@@ -119,7 +118,7 @@ struct RetainedPicture {
     std::uint32_t blit[8] = {};
     WindowPicture window;
 } g_picture;
-constexpr std::size_t delayed_source_capacity=4;
+constexpr auto delayed_source_capacity=host_presentation::retained_source_capacity;
 bool g_scheduled_presentation = false;
 bool g_scheduled_window_visible = false;
 bool g_scheduled_surface_visible = false;
@@ -191,6 +190,7 @@ std::atomic<bool> g_present_inflight{false};
 // Render owner only. The due source keeps its turn across a busy post handoff.
 std::uint64_t g_canonical_worker_source = 0;
 std::uint64_t g_inflight_retained_revision = 0;
+unsigned g_inflight_playout_ticks = 0;
 std::uint64_t g_overlay_revision = 0, g_inflight_overlay_revision = 0;
 std::atomic<std::uint64_t> g_presented_overlay_revision{0};
 std::atomic<std::uint64_t> g_retained_revision{0}, g_retained_presented{0}, g_retained_unique{0}, g_unseen_retired{0};
@@ -214,8 +214,10 @@ void retire_pending_picture(std::uint64_t replacing = 0) {
         native_pointer_presented(source, false);
     }
 }
-void start_present(std::uint64_t source, bool retained_source = false, std::uint64_t older_revision = 0) {
+void start_present(std::uint64_t source, bool retained_source = false, std::uint64_t older_revision = 0,
+                   unsigned playout_ticks = 0) {
     g_inflight_retained_revision = older_revision ? older_revision : retained_source ? g_picture.revision : 0;
+    g_inflight_playout_ticks = playout_ticks;
     g_inflight_overlay_revision = g_overlay_revision;
     g_inflight_present_source.store(source);
     g_present_inflight.store(true);
@@ -233,7 +235,8 @@ void acknowledge_present(std::uint64_t frame,bool success,WindowReceipts receipt
     }
     if (success) {
         if (source) desktop_input::pointer_bridge().shown_scene(
-            native_pointer_source_timeline(source),native_pointer_source_frame(source),false,geometry);
+            native_pointer_source_timeline(source),native_pointer_source_frame(source),false,geometry,
+            source_viewport_matches ? g_inflight_playout_ticks : 0);
         g_presented_overlay_revision.store(g_inflight_overlay_revision,std::memory_order_release);
         if (frame && source && host_presentation::interpolation_hz()) {
             g_last_native_source = frame;
@@ -2686,7 +2689,7 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
     if(const auto requested=std::exchange(motion::request,0)) {
         if(card_work)motion::recipe=hw::take_scene_motion(requested,motion::layout);
         if(motion::recipe)motion_seal=requested;
-        else {++motion::refused;++motion::seal_refused;g_picture.motion_deadline={};}
+        else {++motion::refused;++motion::seal_refused;}
     }
     g_encoded_window_receipts=present_view ? encode_picture(enc,present_view,g_picture,post::g_blit) : WindowReceipts{};
     if (trace)
@@ -3461,6 +3464,27 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
     return true;
 }
 
+namespace {
+std::shared_ptr<const owned_image::Palette> native_palette_view(
+    const std::shared_ptr<const owned_image::Image> &,const scene_source::PaletteSource &);
+
+struct BattleNumberAtlas {
+    std::shared_ptr<const owned_image::Image> image;
+    std::shared_ptr<const owned_image::Palette> palette;
+};
+
+std::optional<BattleNumberAtlas> battle_number_atlas(const at1::hud_source::TextureSource &source) {
+    const auto &key=source.palette.image;
+    const auto image=g_native_images.find({source.image.object,source.image.part,source.image.bank});
+    const auto clut=g_native_images.find({key.object,key.part,key.bank});
+    if (!image || !clut || image->width!=256 || image->height!=128 ||
+        (image->format!=PSMT8 && image->format!=PSMT8H) || clut->format!=PSMCT32) return {};
+    const auto palette=native_palette_view(clut,source.palette);
+    if (!palette) return {};
+    return BattleNumberAtlas{image,palette};
+}
+}
+
 bool draw_battle_numbers(const State &state, const at1::battle_numbers::Draw &draw, const char **reason) {
     if (reason) *reason=nullptr;
     const auto refuse=[&](const char *why){if(reason)*reason=why;return false;};
@@ -3469,14 +3493,14 @@ bool draw_battle_numbers(const State &state, const at1::battle_numbers::Draw &dr
         return refuse("number-frame-or-epoch");
     if (!battle_numbers_bridge::state(state,draw)) return refuse("number-material-state");
     if (at1::hud_source::active) return refuse("number-transfer-active");
-    const auto atlas=at1::battle_glyphs::find_atlas(*draw.owner);
+    const auto atlas=battle_number_atlas(draw.texture);
     if (!atlas) return refuse("number-source-content");
     at1::native_ui::Canvas canvas;
     State effective=state;
     effective.ctx[0].alpha=0x44; // first digit run owns it; Burst was checked above
     native_ui_bridge::Target target;
     try {
-        if (!compose_battle_numbers(draw,canvas)) return refuse("number-canvas");
+        if (!compose_battle_numbers(draw,*atlas->image,*atlas->palette,canvas)) return refuse("number-canvas");
         if (!native_ui_bridge::admit(effective,canvas,target,reason)) return false;
     } catch (const std::bad_alloc &) { return refuse("number-allocation"); }
     // Every fallible source check is complete. The ordinary native canvas
@@ -4765,18 +4789,20 @@ bool present(const DisplaySource &src, scene_source::Frame publication, int aspe
     const bool same_picture = g_scheduled_presentation && g_picture.available && source && g_picture.pointer_source == source;
     const auto prior_picture=g_picture.frame;
     const auto prior_timeline=native_pointer_source_timeline(g_picture.pointer_source);
+    const auto prior_motion_deadline=g_picture.motion_deadline;
+    const auto prior_aspect=g_picture.aspect;
+    const bool continuous=prior_picture && frame>prior_picture && frame-prior_picture==1 && source_epoch==prior_timeline;
+    const bool motion_cut=src.movie_observed && motion::enabled();
     const auto prior_scene_color=g_scene_texture.texture.color;
     const auto prior_scene_generation=g_scene_texture.texture.generation;
     if (!same_picture) {
         // The scheduled queue barrier normally completes a requested capture
         // first. Direct/non-scheduled callers may still supersede a source.
         g_present_capture.discard(g_picture.capture_frame, "source replaced before capture");
-        // Only the exact certified native texture can be held across source
-        // ingestion. No second queue of mutable GS scratch, or delayed ACK.
-        const bool continuous=g_picture.frame && frame>g_picture.frame && frame-g_picture.frame==1 &&
-            source_epoch==prior_timeline;
-        if (!continuous) retire_delayed_sources("retire-cut");
-        const bool motion_pending=g_picture.motion_deadline!=PresentationClock::time_point{} && motion::enabled() &&
+        // The FIFO owns only immutable color leases. Movie scanout and a
+        // changed source epoch cut the existing presentation interval.
+        if (!continuous || motion_cut) retire_delayed_sources("retire-cut");
+        const bool motion_pending=!motion_cut && g_picture.motion_deadline!=PresentationClock::time_point{} && motion::enabled() &&
             host_presentation::source_edge.motion_deadline(g_picture.frame)==g_picture.motion_deadline;
         if (continuous && g_scene_texture.group && g_pending_present_source.load() &&
             (motion_pending || clocked_original(g_picture))) {
@@ -4871,25 +4897,33 @@ bool present(const DisplaySource &src, scene_source::Frame publication, int aspe
         g_picture.source_viewport_matches && !g_present_capture.armed() && !g_overlay.on) {
         g_picture.original_timing=host_presentation::source_edge.original_timing(frame);
     }
+    const auto motion_deadline=motion::enabled() ? host_presentation::source_edge.motion_deadline(frame)
+                                                : PresentationClock::time_point{};
     if (!same_picture && frame && g_picture.texture_scene && !src.movie_observed &&
-        g_picture.motion_timeline.time_ns>=0 && g_picture.source_viewport_matches && motion::enabled() &&
-        host_presentation::source_edge.motion_deadline(frame)!=PresentationClock::time_point{} &&
+        g_picture.motion_timeline.time_ns>=0 && g_picture.source_viewport_matches &&
+        motion_deadline!=PresentationClock::time_point{} &&
         motion_window_endpoint(g_picture,at1::window_ui::display())) {
         // The renderer proves only the scene below the window HUD. The
         // window owner separately admits the sample-held layer per pair.
         ++motion::offered;
         if (g_scene_texture.texture.motion_candidate==frame) {
-            g_picture.motion_deadline=host_presentation::source_edge.motion_deadline(frame);
+            g_picture.motion_deadline=motion_deadline;
             motion::request=frame;
             motion::layout=ps2::renderer::authored_scene::layout.load(std::memory_order_acquire);
         } else {
             ++motion::no_candidate;
-            if (prior_picture && frame>prior_picture && frame-prior_picture==1 && prior_timeline==g_picture.motion_timeline.epoch &&
-                prior_scene_color && prior_scene_color==g_scene_texture.texture.color &&
+            if (continuous && prior_scene_color && prior_scene_color==g_scene_texture.texture.color &&
                 prior_scene_generation==g_scene_texture.texture.generation) {
-                g_picture.motion_deadline=host_presentation::source_edge.motion_deadline(frame);
+                g_picture.motion_deadline=motion_deadline;
                 g_picture.held_world_of=prior_picture;
                 g_picture.held_world_color=prior_scene_color;
+            } else if (continuous && prior_aspect==g_picture.aspect &&
+                       prior_motion_deadline!=PresentationClock::time_point{} &&
+                       prior_motion_deadline==host_presentation::source_edge.motion_deadline(prior_picture)) {
+                // A failed prefix capture still has exact new color. Keep its
+                // original in the same playout FIFO as the previous frame.
+                // Only an actual seal or held-world proof may offer a pose.
+                g_picture.motion_deadline=motion_deadline;
             }
         }
     }
@@ -5313,10 +5347,15 @@ PreparedOriginal prepared_original() {
         return {};
     const auto &picture = scheduled_picture();
     const auto token = pending_original_token();
-    if (!token || token == g_canonical_worker_source ||
-        native_pointer_source_frame(token) != picture.frame || !clocked_original(picture))
+    if (!token || token == g_canonical_worker_source || native_pointer_source_frame(token) != picture.frame)
         return {};
-    return {token, original_surface_deadline(picture)};
+    if (clocked_original(picture)) return {token, original_surface_deadline(picture)};
+    namespace hp=host_presentation;
+    if (picture.motion_deadline==PresentationClock::time_point{} || !motion::enabled() ||
+        !hp::source_edge.eligible(picture.frame) ||
+        hp::source_edge.motion_deadline(picture.frame)!=picture.motion_deadline ||
+        motion::owns_held_source(picture.frame,PresentationClock::now())) return {};
+    return {token,std::max(picture.motion_deadline,hp::boundary.deadline())};
 }
 
 bool scheduled_picture_available() {
@@ -5453,7 +5492,12 @@ PictureAdmission present_retained(bool handoff_idle) {
     retained_blit_words(picture,post::g_blit);
     const auto pending = (older ? g_delayed_tokens[g_delayed_head] : g_pending_present_source).exchange(0);
     const auto frame = std::uint64_t(native_pointer_source_frame(pending));
-    start_present(pending, true,older ? picture.revision : 0);
+    unsigned playout_ticks=0;
+    if (frame==picture.frame && picture.motion_deadline!=PresentationClock::time_point{} && motion::enabled()) {
+        const auto timing=host_presentation::source_edge.motion_timing(frame);
+        if (timing.deadline==picture.motion_deadline) playout_ticks=timing.playout_ticks;
+    }
+    start_present(pending,true,older ? picture.revision : 0,playout_ticks);
     source_ledger.record("retained-attempt",frame,picture.held_world_of,picture.motion_deadline,older);
     static FakeStatus fake;
     At1HalSurfaceTexture st = AT1_HAL_SURFACE_TEXTURE_INIT;

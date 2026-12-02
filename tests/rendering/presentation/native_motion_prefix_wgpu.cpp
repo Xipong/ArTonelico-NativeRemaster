@@ -22,7 +22,7 @@ bool measure_seed_init{};
 unsigned seed_init_copies{},seed_init_clears{};
 bool measure_world{};
 bool pc_track_materials{};
-unsigned pc_material_draws{};
+unsigned pc_material_draws{},pc_material_creations{};
 std::unordered_set<At1HalRenderPipeline> pc_material_pipelines;
 unsigned world_color_copies{},world_depth_copies{},world_passes{},world_field_passes{};
 unsigned world_raster_draws{};
@@ -96,7 +96,10 @@ extern "C" At1HalRenderPipeline __wrap_at1HalDeviceCreateRenderPipeline(At1HalDe
         const auto &entry=desc->fragment->entryPoint;
         const auto name=entry.data ? std::string_view(entry.data,entry.length==AT1_HAL_STRLEN ?
             std::strlen(entry.data) : entry.length) : std::string_view{};
-        if(name.starts_with("fs_pc_"))pc_material_pipelines.insert(pipeline);
+        if(name.starts_with("fs_pc_")) {
+            pc_material_pipelines.insert(pipeline);
+            ++pc_material_creations;
+        }
         else pc_material_pipelines.erase(pipeline);
     }
     return pipeline;
@@ -757,6 +760,9 @@ void split_z16s_seed_fixture() {
     auto unknown=capture(1,{});
     const auto endpoint=capture(2,SeedDepthValue{517,true});
     const auto unused=capture(3,SeedDepthValue{109,false});
+    std::vector<Captured> future;
+    for (unsigned i=1;i<host_presentation::retained_source_capacity;++i)
+        future.push_back(capture(10+i,SeedDepthValue{std::uint16_t(200+i),true}));
     const auto before_overflow=seed_allocations;
     const auto overflow=capture(4,SeedDepthValue{63,true},true,false);
     need(!overflow.seed && seed_allocations==before_overflow,
@@ -765,6 +771,7 @@ void split_z16s_seed_fixture() {
     // This endpoint had no reader before the pool filled. Its first reader
     // still sees the original raw and independently copied float Z.
     replay(unused);
+    replay(future.back());
     unknown.seed.reset();
     auto pair=capture(5,SeedDepthValue{0,true});
 
@@ -825,7 +832,7 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
         const auto lease=std::make_shared<int>();
         g.sealed_color=lease;
         const auto op=begin_prefix(encoder,g,token,layout);
-        live::seal_motion(encoder,op,true);
+        live::seal_motion(encoder,op);
         auto frame=hw::take_scene_motion(token,layout);
         need(frame && frame->scene && frame->target,"real sealed native endpoint");
         return std::move(*frame);
@@ -840,11 +847,7 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
         auto abandoned=make_gen(w,h,w,h), retained=make_gen(w,h,w,h);
         const auto encoder=at1HalBeginEncoding(g_device,nullptr);
         begin_prefix(encoder,*abandoned,17,51);
-        motion_track_depth(*abandoned);
         auto &history=*abandoned->motion;
-        need(bool(history.depth_claim),"abandoned prefix owns a depth claim");
-        history.depth_claim->frozen=motion_copy_depth(encoder,*abandoned);
-        need(bool(history.depth_claim->frozen),"abandoned exact frozen depth");
         const auto sealed=capture(encoder,*retained,18,52); // move the seed pool to the next chart
 
         constexpr unsigned plane_bytes=words*sizeof(unsigned);
@@ -887,10 +890,6 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
         std::cout<<"recycled motion history covered "<<4*plane_bytes
                  <<" logical bytes; all old and independently sealed RGBA/raw/float Z pixels exact\n";
     }
-    if (recycled_motion_only) {
-        hw::scene_motion_capture(false);
-        return;
-    }
     {
         auto a=live::make_gen(64,8,64,8), b=live::make_gen(64,8,64,8), c=live::make_gen(64,8,64,8);
         auto enc=at1HalBeginEncoding(g_device,nullptr);
@@ -916,14 +915,19 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
         submit(enc);
         left.reset();
         enc=at1HalBeginEncoding(g_device,nullptr);
-        std::optional fourth=capture(enc,*a,20,53);
+        // Fill the transport lookahead alongside the two visible endpoints.
+        std::vector<SceneMotionFrame> queued;
+        unsigned next=20;
+        for (unsigned i=3;i<host_presentation::retained_source_capacity+2;++i)
+            queued.push_back(capture(enc,*a,next++,53));
+        std::optional pending=capture(enc,*a,next++,53);
 
-        fourth.reset();
+        pending.reset();
         // This capture has not reached scene_submitted: even without a CPU
-        // lease its encoder may still need this storage. All slots are busy.
-        const auto refused=begin_prefix(enc,*a,21,53,false);
-        live::seal_motion(enc,refused,true);
-        need(!hw::take_scene_motion(21,53),"pending and leased seeds refuse another capture");
+        // lease its encoder may still need this storage.
+        const auto refused=begin_prefix(enc,*a,next,53,false);
+        live::seal_motion(enc,refused);
+        need(!hw::take_scene_motion(next++,53),"pending and leased seeds refuse another capture");
         submit(enc);
         std::array<unsigned,64*8*3> pixels{};
         need(read_replay_buffer(read,sizeof pixels,pixels.data()),"read exact old prefix");
@@ -931,9 +935,15 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
              "old RGBA, integer Z and float Z remain exact across reuse");
         at1HalBufferRelease(read);
         third.reset();
+        queued.clear();
         enc=at1HalBeginEncoding(g_device,nullptr);
-        capture(enc,*c,22,54);
+        capture(enc,*c,next,54);
         submit(enc);
+    }
+
+    if (recycled_motion_only) {
+        hw::scene_motion_capture(false);
+        return;
     }
 
     std::array<std::unique_ptr<live::Gen>,3> banks;

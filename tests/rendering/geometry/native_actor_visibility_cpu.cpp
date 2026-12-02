@@ -129,6 +129,90 @@ std::vector<std::uint8_t> packet(unsigned continuation) {
     return {g_spr+256,g_spr+256+size};
 }
 
+void verify_battle_camera_fit() {
+    namespace body=at1_scene_capture::battle_body;
+    constexpr unsigned owner=0x1400000, registry=0xc265e0, animations=0x1680000;
+    constexpr unsigned rows=0x1690000, allocations=0x16a0000, source=0x16b0000;
+    constexpr unsigned view_at=context+80, model_view=0xc268b0, model_projection=0xc26870;
+    constexpr unsigned ally=owner+body::first, enemy=ally+body::stride;
+    constexpr scene_source::Matrix view{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    constexpr scene_source::Matrix projection{{{1024,0,0,0},{0,1024,0,0},{2048,2048,-126,1},{0,0,4168076,0}}};
+    auto &wide=at1_widescreen::session();
+    const auto write_scene=[&](float ally_x,float enemy_x) {
+        std::memcpy(g_ram+view_at,view.data(),sizeof view);
+        std::memcpy(g_ram+context+144,projection.data(),sizeof projection);
+        std::memcpy(g_ram+model_projection,projection.data(),sizeof projection);
+        st32(ally+29968,bits(ally_x));
+        st32(enemy+29968,bits(enemy_x));
+    };
+    st32(0x863dd0,owner);
+    st32(owner,context);
+    st64(sp+184,0x1cf6b0);
+    st16(registry,2);
+    st32(registry+4,animations);st32(registry+8,rows);st32(registry+12,allocations);st16(registry+16,1);
+    st8(animations,1);st32(animations+4,source+12);st8(animations+8,1);
+    st32(animations+12,rows+516);st32(animations+16,rows+4);
+    st32(allocations,source);
+    st32(rows+4,source+28);st8(rows+516,1);
+    std::memcpy(g_ram+source,"HSE",3);
+    st8(source+3,1);st8(source+4,1);st16(source+8,1);st8(source+24,1);
+    constexpr unsigned part=source+28;
+    st16(part+4,112);st16(part+6,104);st16(part+12,32);st16(part+14,48);
+    st16(part+24,4096);st16(part+26,4096);
+    for(const auto a:{ally,enemy}) {
+        st32(a+32,a==enemy);st8(a+8,1);st8(a+35817,1);
+        for(unsigned offset:{12u,16u,20u,24u}) st32(a+offset,bits(1));
+        st32(a+29976,bits(1024));st32(a+29980,bits(1));
+        const auto sprite=a+body::sprite_at;
+        st64(sprite-16+184,1ull<<48);
+        st32(sprite+8,animations);st16(sprite+52,21);st32(sprite+116,0x80808080);st16(sprite+122,2);
+    }
+    Cpu c{};set32(c.r[20],view_at);set32(c.r[23],owner);set32(c.r[29],sp);set32(c.r[30],context);
+    set32(c.r[18],0x1780000);
+    const auto compare=[&](int w,int h,float ally_x,float enemy_x,float expected) {
+        ::at1::camera::publish_x_scale(::at1::camera::x_scale({w,h}));
+        check(wide.begin_frame(++frame),"battle camera frame");
+        write_scene(ally_x,enemy_x);
+        const std::vector<std::uint8_t> before(g_ram,g_ram+kRamSize);
+        auto original=c,native=c;
+        original_battle_view::run(original);
+        const std::vector<std::uint8_t> stock(g_ram,g_ram+kRamSize);
+        std::memcpy(g_ram,before.data(),kRamSize);
+        native_battle_view::run(native);
+        const auto x=std::bit_cast<float>(ld32(view_at+48));
+        check(std::abs(x-expected)<0.001f,"battle camera did not produce the smallest safe pan");
+        check(ld32(model_view+48)==bits(x),"battle actors and arena received different view translations");
+        check(ld32(context+960+12*4)==ld32(0xc26930+12*4),"body and arena projected to different X");
+        check(ld32(enemy+29968)==bits(enemy_x) && ld32(ally+29968)==bits(ally_x),"battle camera altered positions");
+        if(expected==0)
+            check(!std::memcmp(stock.data(),g_ram,kRamSize)&&!std::memcmp(&original,&native,sizeof native),
+                  "already-safe/authored battle camera did not preserve the exact source result");
+        else {
+            const auto view_x=std::bit_cast<float>(ld32(context+960+48));
+            const auto left=::at1::camera::project_x(320.+enemy_x-16+view_x/1024,640,
+                                                     ::at1::camera::active_x_scale());
+            check(left>=0.99 && left<=1.01,"corrected source projection still clips the enemy");
+        }
+        wide.finish_frame(frame);
+    };
+    compare(4,3,240,-394,0);
+    compare(16,9,240,-394,0);
+    compare(16,10,240,-394,27.2f);
+    compare(16,10,240,-446,79.2f); // Camera travel follows the roster, beyond the render side apron.
+    compare(16,10,408,-394,0);
+    compare(16,10,408,-365,0); // Keep the authored view when only the party reaches an edge.
+    constexpr auto enemy_body=enemy+body::sprite_at-16;
+    st64(enemy_body+184,0);
+    compare(16,10,240,-394,0); // Body disabled by the same draw owner.
+    st64(enemy_body+184,1ull<<48);
+    st32(enemy_body+180,1);
+    compare(16,10,240,-394,0); // The actor is drawing an effect through a different owner.
+    st32(enemy_body+180,0);
+    st16(part+4,144);
+    compare(16,10,240,-394,0); // A changed source lease no longer crosses the edge.
+    ::at1::camera::publish_x_scale(.75f);
+}
+
 void verify_effect_sources() {
     namespace cut=at1_effect_graph_cut;
     constexpr unsigned object=actor+64,writer=0xade9c0,resource=0x1680000,slot=17,owner=0x1660000;
@@ -577,6 +661,7 @@ int main(int argc,char **argv) { try {
     }
     at1_geometry::world_submit.store(nullptr);
     at1_scene_capture::configure(false);
+    verify_battle_camera_fit();
     verify_effect_sources();
     verify_surface_sources();
     verify_motion();

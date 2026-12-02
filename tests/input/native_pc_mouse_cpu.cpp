@@ -387,8 +387,10 @@ int main() {
         page::write<std::uint16_t>(owner+b.selected_offset,2);
         c.r[31].d[0]=b.native_list_caller;
         const auto before=submissions;
-        check(page::draw_native_list(c,b)==1 && submissions==before); // real flush required
-        draw();seal();
+        draw();
+        check(submissions==before+1);
+        check(!transport.click(ps2::pc_frame,30000,40000,false).owned);
+        seal();
         check(page::pointer_shown.root && captured.glyphs.size()==14);
         check(page::pointer_shown.bounds[0][0]==24*(wide?320+3*(179+20):4*(179+20)));
         // Root right-click is deliberately not advertised as Back.
@@ -414,7 +416,8 @@ int main() {
         draw();seal();
         // A non-null suffix must preserve the complete original list.
         page::write<std::uint32_t>(rootlabel+48,15);
-        check(page::draw_native_list(c,b)==0);
+        const auto before_sentinel=submissions;
+        check(page::draw_native_list(c,b)==0 && submissions==before_sentinel);
         page::write<std::uint32_t>(rootlabel+48,0);
         seal();check(!transport.click(ps2::pc_frame,30000,40000,false).owned);
         draw();seal();

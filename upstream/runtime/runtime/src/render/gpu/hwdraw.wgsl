@@ -309,13 +309,13 @@ fn model_vertex(vertex: ModelVertex,model: mat4x4f,p: ModelParameters) -> ModelR
 
 // Unspecified for standalone callers. Production vertex pipelines specialize
 // on the same two flags already known when binding the pose.
-override WORLD_PATH: u32 = 5u;
+override WORLD_PATH: u32 = 4u;
 fn world_has_model() -> bool {
-    if(WORLD_PATH==5u) {return world_model.info.y!=0u;}
+    if(WORLD_PATH==4u) {return world_model.info.y!=0u;}
     return (WORLD_PATH&1u)!=0u;
 }
 fn world_is_particle() -> bool {
-    if(WORLD_PATH==5u) {return (u32(world_view.xy_kind.z)&4u)!=0u;}
+    if(WORLD_PATH==4u) {return (u32(world_view.xy_kind.z)&4u)!=0u;}
     return (WORLD_PATH&2u)!=0u;
 }
 
@@ -330,16 +330,17 @@ fn world_translation(source: vec4f) -> vec4f {
 
 fn world_clip(local: vec4f) -> vec4f {
     if(world_is_particle()) {return particle_clip(local);}
+    let translate=WORLD_PATH==0u && world_view.translation_end.w!=0.0;
     if ((u32(world_view.xy_kind.z)&1u)==0u) {
         var anchor=world_view.billboard[3];
-        if (WORLD_PATH==4u) {anchor=world_translation(anchor);}
+        if (translate) {anchor=world_translation(anchor);}
         let camera_anchor=model_product(world_camera.view,anchor);
         let basis=mat4x4f(world_view.billboard[0],world_view.billboard[1],world_view.billboard[2],camera_anchor);
         let chart=model_compose(world_camera.projection,basis);
         return model_product(chart,model_product(world_view.model,local));
     }
     var model=world_view.model;
-    if (WORLD_PATH==4u) {model[3]=world_translation(model[3]);}
+    if (translate) {model[3]=world_translation(model[3]);}
     if (world_view.floor_info.y!=0u) {
         // The source floor transforms by model before clipping/projecting.
         return model_product(model_compose(world_camera.projection,world_camera.view),model_product(model,local));
@@ -684,14 +685,15 @@ fn vs_world(v: WorldIndex,@builtin(instance_index) instance: u32,@builtin(vertex
 
 // The input is an ordered candidate roster, not executable draw arguments.
 // One GPU invocation owns one homogeneous state bucket and writes its
-// visible list in authored order. firstInstance is the immutable roster ID.
+// visible list in authored order. firstInstance selects the roster ID in
+// the instance-rate vertex stream, including with D3D12 ExecuteIndirect.
 const WORLD_INDIRECT_LIMIT: u32 = 128u;
 struct WorldIndirectCandidate {
     low: vec4f,
     high: vec4f,
     scissor: vec4u,
     geometry: vec4u, // vertex count, first vertex, authored instance, cull proof
-    offsets: vec4u, // pose/camera word offsets, WorldPath, reserved
+    offsets: vec4u, // pose and camera word offsets
 }
 struct WorldIndirectBlock {
     header: vec4u,
@@ -726,8 +728,8 @@ fn indirect_load_pose(candidate: WorldIndirectCandidate) {
 }
 
 @vertex
-fn vs_world_indirect(v: WorldIndex,@builtin(instance_index) instance: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
-    let candidate=indirect_input.candidates[instance];
+fn vs_world_indirect(v: WorldIndex,@location(1) candidate_id: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
+    let candidate=indirect_input.candidates[candidate_id];
     indirect_load_pose(candidate);
     return world_vertex_output(v,candidate.geometry.z,vertex_index);
 }
@@ -750,7 +752,7 @@ fn indirect_visible(candidate: WorldIndirectCandidate) -> bool {
     var basis=world_view.billboard;
     var magnitude_basis=indirect_abs_matrix(basis);
     let billboard=(u32(world_view.xy_kind.z)&1u)==0u;
-    if (candidate.offsets.z==4u) {
+    if (world_view.translation_end.w!=0.0) {
         if (billboard) {
             magnitude_basis[3]+=abs(world_view.translation_end);
             basis[3]=world_translation(basis[3]);

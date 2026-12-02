@@ -75,6 +75,7 @@ struct Image {
     bool wide{};
     Matrix matrix{};
     float x_scale = ::at1::camera::classic_x_scale;
+    unsigned playout_ticks{};
 };
 inline bool camera_capture(const Cpu&c,Ram ram,Image& out,const Matrix *qualified=nullptr){
     const View r(ram);
@@ -142,7 +143,13 @@ public:
     bool matches(const Image&i,Ram ram)const{
         return i.frame&&i.area==area_&&i.area==area(ram)&&i.camera==View(ram).u32(camera_slot);
     }
-    void remember(const Image& i){history_.remember(i);last_presented_=std::max(last_presented_,i.frame);}
+    void remember(const Image& image){
+        history_.remember(image);
+        if (image.frame>=last_presented_) {
+            last_presented_=image.frame;
+            last_playout_ticks_=image.playout_ticks;
+        }
+    }
     // A displayed picture with no valid camera retires input to the old
     // image, not the current field update or the next camera collection.
     void revoke_picture(){history_.clear();last_presented_=0;stop();}
@@ -153,7 +160,7 @@ public:
         const auto* i=history_.find([&](const Image&v){
             return v.frame==event_image&&v.viewport==viewport&&v.wide==wide&&matches(v,ram);
         });
-        if(!i||last_<i->frame||last_-i->frame>3)return false;
+        if(!i||last_<i->frame||last_-i->frame>3+i->playout_ticks)return false;
         const auto p=position(ram,actor+96);
         if(!finite(p))return false;
         const double sx=double(x)*640/65536,sy=double(y)*448/65536;
@@ -169,7 +176,7 @@ public:
         if(accepted_||!on_source_frame(ram,frame)||!motion_owner(c,ram,stack_,drive_pc))return false;
         accepted_=true;
         if(manual(c,ram)||!goal_||frame>expires_||!last_presented_||
-           frame<last_presented_||frame-last_presented_>3){stop();return false;}
+           frame<last_presented_||frame-last_presented_>3+last_playout_ticks_){stop();return false;}
         const auto sp=c.r[29].w[0];
         const auto p=position(ram,actor+96),candidate=position(ram,sp);
         if(!finite(p)||!finite(*goal_)||!finite(candidate)||candidate[0]!=p[0]||candidate[2]!=p[2]){
@@ -207,6 +214,7 @@ private:
     Area area_{};
     std::uint64_t last_{},expires_{},last_presented_{};
     std::uint32_t stack_{},capture_sp_{};
+    unsigned last_playout_ticks_{};
     bool accepted_{},attempt_{};
     double attempt_distance_{};
     std::optional<Position> goal_;

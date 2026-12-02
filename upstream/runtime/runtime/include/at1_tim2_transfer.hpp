@@ -4,14 +4,17 @@
 #include "ps2/memory.hpp"
 #include "source_memory_revision.hpp"
 #include <array>
+#include <bitset>
 #include <atomic>
 #include <cstring>
 #include <span>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace ps2::at1_tim2_transfer {
 
 inline constexpr std::uint64_t kNativeSourceBit=std::uint64_t{1}<<63;
+inline constexpr unsigned battle_atlas_descriptor=0xadeae0+785*320;
 
 // The authenticated descriptor is the source object's handle, independent of
 // render-side texture placement. A descriptor can be reused by the game:
@@ -76,45 +79,125 @@ inline void reset_publications() noexcept {
     while(epoch && !publication_epoch.compare_exchange_weak(epoch,epoch+1,
         std::memory_order_release,std::memory_order_relaxed)) {}
 }
-// This producer cache records successful native publications, never physical
-// placement. Reads allocate nothing and do not examine the source pixels.
-// RAM replacement discards the cache, so the next real consumer republishes
-// its restored source. Previously queued consumers retain immutable payloads.
+// The stock stats formatter allows the final slash column to overlap the
+// first column of the maximum. Its one-pass native blend can combine them
+// only where both contributing samples share the neutral outline.
+inline constexpr unsigned battle_stats_slash_u=210, battle_stats_slash_v=71;
+inline constexpr std::array<unsigned,2> battle_stats_digit_uv(unsigned index) {
+    return {183+9*(index%7),58+13*(index/7)};
+}
+struct BattleAtlasProof {
+    struct Palette {
+        std::bitset<256> covered, non_outline;
+        bool compatible{};
+    };
+    std::array<std::array<std::uint8_t,11>,13> columns{};
+    bool image_ready{};
+    std::unordered_map<unsigned,Palette> palettes;
+
+    bool accepts(const Palette &palette) const {
+        if (!image_ready) return false;
+        for (const auto &row:columns) {
+            const unsigned slash=row[0];
+            if (!palette.covered.test(slash)) continue;
+            for (unsigned index:std::span(row).subspan(1))
+                if (palette.covered.test(index) &&
+                    (palette.non_outline.test(slash) || palette.non_outline.test(index))) return false;
+        }
+        return true;
+    }
+    void publish(const Upload &value) {
+        if (!value.source.part) {
+            image_ready=value.width==256 && value.height==128 &&
+                (value.format==0x13 || value.format==0x1b);
+            if (image_ready)
+                for (unsigned y=0;y<columns.size();++y) {
+                    auto &row=columns[y];
+                    row[0]=value.pixels[(battle_stats_slash_v+y)*256+battle_stats_slash_u+8];
+                    for (unsigned digit=0;digit<10;++digit) {
+                        const auto [u,v]=battle_stats_digit_uv(digit);
+                        row[digit+1]=value.pixels[(v+y)*256+u];
+                    }
+                }
+            for (auto &[bank,palette]:palettes) palette.compatible=accepts(palette);
+            return;
+        }
+        palettes.erase(value.source.bank);
+        if (value.width!=16 || value.height!=16 || value.format!=0) return;
+        Palette palette;
+        for (unsigned index=0;index<256;++index) {
+            // Texture manager uploads a 16x16 physical CSM1 CLUT bank.
+            const auto phys=(index&~0x18u)|((index&8u)<<1u)|((index&16u)>>1u);
+            const auto sample=value.pixels.subspan(4*phys,4);
+            if (sample[3]>128) return;
+            palette.covered.set(index,sample[3]!=0);
+            palette.non_outline.set(index,sample[0]!=50 || sample[1]!=50 || sample[2]!=50);
+        }
+        palette.compatible=accepts(palette);
+        palettes.emplace(value.source.bank,palette);
+    }
+};
+// Successful publications identify exact immutable source payloads. RAM
+// replacement discards producer receipts, while already ordered draws keep
+// their render-owner leases.
+struct Publications {
+    std::unordered_set<SourceIdentity,SourceHash> sources;
+    BattleAtlasProof battle_atlas;
+};
 inline auto &publications() {
-    static std::unordered_set<SourceIdentity,SourceHash> values;
+    static Publications values;
     static const void *ram{};
     static std::uint64_t generation{},renderer_epoch{};
     const auto epoch=publication_epoch.load(std::memory_order_acquire);
     if(ram!=PS2_RAM || generation!=source_memory_revision::ram_generation || renderer_epoch!=epoch) {
-        values.clear();ram=PS2_RAM;generation=source_memory_revision::ram_generation;
+        values={};ram=PS2_RAM;generation=source_memory_revision::ram_generation;
         renderer_epoch=epoch;
     }
     return values;
 }
 inline bool published(SourceIdentity source) {
     return source_memory_revision::ram_generation && publication_epoch.load(std::memory_order_acquire) &&
-        publications().contains(source);
+        publications().sources.contains(source);
+}
+inline bool battle_atlas_ready(SourceIdentity image,SourceIdentity palette) {
+    if (image!=SourceIdentity{battle_atlas_descriptor,0,0} ||
+        palette.object!=image.object || palette.part!=1 || !source_memory_revision::ram_generation ||
+        !publication_epoch.load(std::memory_order_acquire)) return false;
+    const auto &palettes=publications().battle_atlas.palettes;
+    const auto proof=palettes.find(palette.bank);
+    return proof!=palettes.end() && proof->second.compatible;
 }
 inline bool publish(Cpu &c,unsigned display,const Upload &value) {
     const auto consume=submit.load(std::memory_order_acquire);
     const auto epoch=publication_epoch.load(std::memory_order_acquire);
     if(!value.valid() || !consume || !consume(c,display,value))return false;
     auto &values=publications();
-    if(source_memory_revision::ram_generation && epoch && epoch==publication_epoch.load(std::memory_order_acquire))
-        values.insert(value.source);
+    if(source_memory_revision::ram_generation && epoch && epoch==publication_epoch.load(std::memory_order_acquire)) {
+        values.sources.insert(value.source);
+        if(value.source.object==battle_atlas_descriptor) values.battle_atlas.publish(value);
+    }
     return true;
 }
 inline void invalidate(std::uint64_t object,unsigned part=2) {
     auto &values=publications();
-    std::erase_if(values,[=](const auto &source) {
+    std::erase_if(values.sources,[=](const auto &source) {
         return (!object || source.object==object) && (part>1 || source.part==part);
     });
+    if (!object || object==battle_atlas_descriptor) {
+        if (part!=1) {
+            values.battle_atlas.image_ready=false;
+            for (auto &[bank,palette]:values.battle_atlas.palettes) palette.compatible=false;
+        }
+        if (part!=0) values.battle_atlas.palettes.clear();
+    }
 }
 // The texture-manager table owns descriptor sources only. A table reset must
 // not revoke independently owned HiP images which the renderer keeps alive.
 // RAM/device replacement still revokes all families through their epochs.
 inline void invalidate_descriptors() {
-    std::erase_if(publications(),[](const auto &source) {return !source.native();});
+    auto &values=publications();
+    std::erase_if(values.sources,[](const auto &source) {return !source.native();});
+    values.battle_atlas={};
 }
 // Retire every image/palette bank for an authored descriptor. Zero is the
 // texture-manager table reset. Already recorded consumers retain their leases.

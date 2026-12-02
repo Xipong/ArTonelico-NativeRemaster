@@ -243,7 +243,8 @@ struct Resources {
     std::shared_ptr<const HseAsset> hse;
     Refusal refusal{};
 
-    bool snapshot_hse(std::uint32_t owner) {
+    static bool snapshot_hse(std::uint32_t owner,std::uint32_t table,std::int16_t animation,
+                             std::shared_ptr<const HseAsset> &hse,Refusal &refusal) {
         // The loader's descriptor, relocation row and immutable HSE allocation
         // use the same selective write/free owner as Qmap and HiP. Warm draws
         // only acquire their existing leases and select a cel; source scans,
@@ -405,12 +406,21 @@ template<Author Kind> inline auto bind_author(const Cpu &c, SceneClip scene, con
         detail::Resources res{session,input->actor.animation_table,input->actor.animation,
                               resource_id,{},Refusal::hse_owner};
         const bool direct_hse=[&] {
-            if constexpr (Kind==Author::plain || Kind==Author::layered) {
+            if constexpr (Kind==Author::mode5) {
+                return std::ranges::any_of(plan->trailing.draws,recipe::mode5_direct_hse);
+            } else if constexpr (Kind==Author::plain || Kind==Author::layered) {
                 for (const auto *gen:{&plan->leading,&plan->middle,&plan->trailing})
                     if (std::ranges::any_of(gen->draws,[](const auto &draw){return draw.direct_hse;})) return true;
             }
             return false;
         }();
+        if constexpr (Kind==Author::mode5) {
+            // Direct HSE keeps the wrapper's source atlas alpha policy.
+            constexpr auto opacity=0x00c26520u;
+            if (direct_hse && (detail::read<std::uint32_t>(opacity)!=128 ||
+                               detail::read<std::uint32_t>(opacity+4)!=128 || detail::read<std::uint32_t>(opacity+8)!=1))
+                return reject(Refusal::opacity);
+        }
         const bool painted=[&] {
             if constexpr (Kind==Author::mode5) return plan->leading.paint || plan->trailing.paint;
             else return plan->leading.paint || plan->middle.paint || plan->trailing.paint;
@@ -418,7 +428,8 @@ template<Author Kind> inline auto bind_author(const Cpu &c, SceneClip scene, con
         std::uint32_t resolved_registry=0;
         if ((painted || direct_hse) && input->actor.animation>=0) {
             resolved_registry=detail::hse_owner(res.table,res.resource_id);
-            if (!resolved_registry || !res.snapshot_hse(resolved_registry)) return reject(res.refusal);
+            if (!resolved_registry || !detail::Resources::snapshot_hse(
+                    resolved_registry,res.table,res.animation,res.hse,res.refusal)) return reject(res.refusal);
         }
         res.refusal=Refusal::none;
         recipe::Source source{scene.chart,true,clip,matrix,&res,detail::Resources::pose,detail::Resources::image};

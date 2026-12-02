@@ -63,7 +63,7 @@ enum class Route { none, horizontal, vertical, mode5, plain, layered };
             if (c.r[5].d[0]==(vertical ? 0u : 1u)) route=vertical ? Route::vertical : Route::horizontal;
         }
     }
-    if ((route==Route::plain || route==Route::layered) &&
+    if ((route==Route::plain || route==Route::layered || route==Route::mode5) &&
         (ld64(0xa76e28)!=wave_tag || ld64(0xa76e30)!=0xa0aa400000008001ULL ||
          ld64(0xa76e38)!=projected_hse_quad_regs)) return Route::none;
     return route!=Route::none && ld64(0x992a50)==wave_tag && ld64(0x992a58)==wave_regs &&
@@ -267,8 +267,11 @@ inline void projected_hse_entry(const Cpu &c) {
 }
 [[nodiscard]] inline bool projected_hse_owned(const Cpu &c) noexcept {
     const auto route=detail::synchronous() ? detail::armed : detail::continuation.route;
-    if((route!=detail::Route::plain && route!=detail::Route::layered) || detail::saved(c,296)!=0x127a58)return false;
+    if(detail::saved(c,296)!=0x127a58)return false;
     const auto caller=detail::saved(c,352+72);
+    if(route==detail::Route::mode5)
+        return caller==0x17aff8 && detail::saved(c,352+80+104)==0x17f030 && detail::resuming(c,352+80,false);
+    if(route!=detail::Route::plain && route!=detail::Route::layered)return false;
     const bool middle=caller==0x179a80;
     return (middle || (route==detail::Route::layered && caller==0x17aff8)) && detail::resuming(c,352+80,middle);
 }

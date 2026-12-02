@@ -1,6 +1,6 @@
 #pragma once
 
-#include "at1_battle_glyphs.hpp"
+#include "at1_battle_materials.hpp"
 #include "at1_battle_hud.hpp"
 #include "at1_battle_numbers.hpp"
 #include "at1_hud_source.hpp"
@@ -15,7 +15,7 @@
 namespace ps2::at1_battle_numbers_source {
 namespace numbers = ::at1::battle_numbers;
 namespace detail {
-inline constexpr std::uint32_t texture = 0xadeae0+785*320;
+inline constexpr std::uint32_t texture = numbers::texture_descriptor;
 inline constexpr std::uint32_t font = 0x40c030, alphabet = 0x40bee0;
 inline constexpr std::uint32_t rgba = 0xa7a778, fade = 0xc265dc;
 
@@ -198,6 +198,7 @@ inline numbers::Sprite sprite(numbers::Glyph g,int x,int y) noexcept {
 struct Plan {
     numbers::Draw draw;
     unsigned descriptors{}, atlas{};
+    at1_battle_hud::TypedPartyPart party;
 };
 
 inline std::optional<Plan> prepare(const Cpu &c) {
@@ -227,24 +228,21 @@ inline std::optional<Plan> prepare(const Cpu &c) {
     draw.epoch=::at1::hud_source::epoch.load(std::memory_order_acquire);
     if (!draw.frame || !draw.epoch) return {};
     draw.wide=at1_widescreen::session().native_ui_active();
-    draw.owner=std::atomic_load(&::at1::battle_materials::sources);
-    if (!draw.owner || !::at1::battle_glyphs::find_atlas(*draw.owner)) return {};
-    draw.asset=unsigned(draw.owner->assets.size());
-    for (unsigned i=0;i<draw.owner->assets.size();++i)
-        if (::at1::battle_materials::owns(::at1::battle_materials::stats,draw.owner->assets[i])) draw.asset=i;
-    if (draw.asset==draw.owner->assets.size()) return {};
-
     // The list's exact sprite descriptors select texture-manager record 785.
     // Its named image and versioned palette must already be published. A
     // replacement or palette animation passes through its native image owner.
     constexpr auto name=::at1::battle_materials::sheets[0].path;
     if (std::memcmp(PS2_RAM+texture+40,name.data(),name.size()) || ld8(texture+40+name.size()) ||
-        !at1_texture_manager::image_ready(texture) || ld16(texture+16)>1 ||
-        (ld16(texture+16) && (!at1_texture_manager::palette_ready(texture) || ld16(texture+304)!=ld16(texture+306)))) return {};
+        ld16(texture+16)!=1 || ld16(texture+304)!=ld16(texture+306)) return {};
     const auto tex0=ld64(texture+32)&scene_source::material_texture_fields;
     const auto psm=unsigned(tex0>>20)&63u;
     if ((psm!=0x13 && psm!=0x1b) || ((tex0>>26)&15)!=8 || ((tex0>>30)&15)!=7 ||
         ((tex0>>34)&7)!=1 || ((tex0>>51)&1023)) return {};
+    const auto image=at1_texture_manager::image_source(texture);
+    const auto palette=at1_texture_manager::palette_source(texture,tex0);
+    if (!at1_tim2_transfer::battle_atlas_ready({image.object,image.part,image.bank},
+        {palette.image.object,palette.image.part,palette.image.bank})) return {};
+    draw.texture={tex0,image,palette};
     plan.descriptors=burst?2:3;
     plan.atlas=burst?0x49d6d8:0x49da60;
     const auto field=[&](std::uint32_t at) -> std::optional<numbers::Field> {
@@ -257,9 +255,16 @@ inline std::optional<Plan> prepare(const Cpu &c) {
     };
     const auto current=field(d+(burst?48:0));
     if (!current) return {};
+    plan.party=at1_battle_hud::party_number(c);
     std::optional<numbers::Row> row;
-    if (burst) row=numbers::percentage(*current);
-    else {
+    if (burst) {
+        numbers::PercentAnchor placement{};
+        if (draw.wide && ::at1::hud_source::enabled.load(std::memory_order_acquire))
+            if (const auto party=at1_battle_hud::burst_list_party_anchor(sp))
+                placement={*party,draw.frame,draw.epoch};
+        row=numbers::percentage(*current,placement);
+        if (row && row->end_x()>16*640 && !plan.party.ticket.invocation) return {};
+    } else {
         const auto maximum=field(d+96);
         if (!maximum) return {};
         row=numbers::pair(*current,*maximum);
@@ -268,10 +273,6 @@ inline std::optional<Plan> prepare(const Cpu &c) {
     const auto sign=d+(burst?0:48);
     if (!descriptor(sign,false) || int(x)-1728*16+half(sign+4)*16!=row->delimiter_x() ||
         int(y)-1824*16+half(sign+6)*16!=row->current.y) return {};
-    if (burst && draw.wide && ::at1::hud_source::enabled.load(std::memory_order_acquire))
-        if (const auto party=at1_battle_hud::burst_list_party_anchor(sp))
-            row->placement={*party,draw.frame,draw.epoch};
-    draw.texture={tex0,at1_texture_manager::image_source(texture),at1_texture_manager::palette_source(texture,tex0)};
     draw.row=*row;
     draw.run_count=plan.descriptors;
     unsigned common_rgba=0;
@@ -319,11 +320,10 @@ inline unsigned draw_list(Cpu &c) {
     if (!plan) return 0;
     const auto submit=numbers::submitter.load(std::memory_order_acquire);
     if (!submit) throw std::runtime_error("owned native battle numbers renderer is unavailable");
-    const auto party=at1_battle_hud::party_number(c);
-    plan->draw.party=party.ticket;
-    plan->draw.party_ordinal=party.ordinal;
+    plan->draw.party=plan->party.ticket;
+    plan->draw.party_ordinal=plan->party.ordinal;
     if (!submit(plan->draw)) throw std::runtime_error("owned native battle numbers submission refused");
-    at1_battle_hud::accept_party_number(c,party);
+    at1_battle_hud::accept_party_number(c,plan->party);
     detail::remember_docked_burst(c,plan->draw);
     detail::commit(*plan);
     return plan->descriptors;

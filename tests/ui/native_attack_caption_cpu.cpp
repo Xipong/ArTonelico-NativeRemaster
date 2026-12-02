@@ -103,11 +103,18 @@ struct Draw {
 };
 static std::vector<Draw> draws;
 static std::vector<std::pair<unsigned,unsigned>> chrome;
+struct PublishedAttackPass { unsigned stock, paint, widget, x, alpha; };
+static std::vector<PublishedAttackPass> chain_passes;
+static bool chain_capture=false;
 
 namespace gen {
 void chrome_sink(Cpu &c) {
     check(c.r[21].w[0]==template_addr,"unexpected plate raster");
     const auto shape=c.r[5].w[0];
+    if(chain_capture) {
+        chrome.emplace_back(ld32(shape),ld32(shape+8));
+        c.pc=c.r[31].w[0];return;
+    }
     if(ld32(template_addr+16)==74 && ld32(plate+0x7c)==119) {c.pc=c.r[31].w[0];return;}
     chrome.emplace_back(ld32(shape),ld32(shape+8));
     check(ld32(shape+24)==0x49df60 && ld32(shape+8)==ld32(plate+0x68)*16,"authored plate did not consume the producer width");
@@ -117,6 +124,16 @@ void caption_sink(Cpu &c,unsigned depth) {
     const auto input=c;
     const auto p=c.r[29].w[0], o=c.r[5].w[0], anchor=ld32(o+8);
     const auto saved=ld16(o+22);
+    if(chain_capture) {
+        const auto stock=ld32(o);
+        ui::observe(c,0x13233c);
+        chain_passes.push_back({stock,ld32(o),c.r[21].w[0],anchor,ld8(o+19)});
+        c.r[29].w[0]=p-2160;c.r[16].w[0]=o;
+        ui::observe(c,0x1324fc);
+        check(ld32(o)==stock && ld32(o+8)==anchor && ld16(o+22)==saved,
+              "chained attack did not restore the authored object");
+        c=input;c.pc=c.r[31].w[0];return;
+    }
     if(ld32(template_addr+16)==74 && ld32(plate+0x7c)==119) {
         check(ld32(o)!=source,"early caption identity");
         ui::observe(c,0x13233c);
@@ -183,6 +200,95 @@ auto authored_route(at1_text::Mode mode) {
     check(!chrome.empty() && draws.size()==2*chrome.size() && ld32(plate+0x7c)==0,"retail caption did not animate and expire");
     result.draws=draws;result.chrome=chrome;
     return result;
+}
+
+void prove_action_catalog(const std::filesystem::path &catalog,std::span<const std::uint8_t> elf) {
+    std::string error;
+    const auto configured=ui::configure(catalog,elf,at1_text::Mode::observe_only,{},error);
+    check(configured,error.c_str());
+    constexpr unsigned end=309, exit_pc=0x1fff000;
+    unsigned named=0, new_titles=0;
+    for(unsigned index=0;index<=end;++index) {
+        Cpu c{};
+        c.r[4].w[0]=index;
+        c.r[31].w[0]=exit_pc;
+        gen::unit_0020(c,302,0); // 183dec, select the actual retail action descriptor
+        check(c.pc==exit_pc,"action descriptor selector did not return");
+        const auto row=c.r[2].w[0];
+        if(index==end) {
+            check(!row,"out-of-range action unexpectedly selected");
+            break;
+        }
+        check(row,"in-range retail action descriptor missing");
+        c.r[4].w[0]=row;
+        gen::unit_0020(c,303,0); // 183e14, exact source used by 1f4318's banner
+        check(c.pc==exit_pc && c.r[2].w[0],"action title selector did not return a source");
+        const auto title=c.r[2].w[0];
+        if(!ld8(title))continue;
+        ++named;
+        const auto target_index=ui::find_source(title);
+        if(target_index==ui::state.targets.size())
+            throw std::runtime_error("untranslated retail action slot "+std::to_string(index));
+        if(index<232 || index>263)continue;
+        ++new_titles;
+        const auto &target=ui::state.targets[target_index];
+        const auto layout=ui::attack_caption_layout(target);
+        // No font metrics are supplied, so every glyph consumes the entire
+        // stock cell. The real proportional run can only get narrower.
+        check(target.target!=target.original && layout.cell==cell &&
+              layout.ink_width && layout.plate_width<=640,"new action lettering outside the stock banner envelope");
+    }
+    check(named==298 && new_titles==32,"retail nonempty action selector coverage drift");
+
+    chain_capture=true;
+    ui::state.mode=at1_text::Mode::present;
+    std::copy(ui::state.blob.begin(),ui::state.blob.end(),g_ram+translated);
+    const auto published=ui::publish(translated,error);
+    check(published,error.c_str());
+    std::fill_n(g_ram+plate,128,0);
+    st8(plate+47,128);
+    constexpr struct {unsigned index, source;} actions[]{
+        {181,0x9a1d30},{300,0x9a2e90},{264,0x9a2550},{181,0x9a1d30},
+    };
+    for(const auto &[index,source]:actions) {
+        Cpu c{};
+        c.r[28].w[0]=0xa7ea70;c.r[29].w[0]=sp;c.r[31].w[0]=exit_pc;c.budget=5000000;
+        c.r[4].w[0]=plate-0xdfe60;c.r[5].w[0]=index;
+        gen::unit_003D(c,35,0);
+        check(c.pc==exit_pc && ld32(plate+0x7c)==120,"retail chained attack did not start");
+        const auto target=ui::state.targets[ui::find_source(source)].pointer;
+        chain_passes.clear();chrome.clear();
+        unsigned frames_drawn=0;
+        for(unsigned tick=0;tick<123;++tick) {
+            c.r[4].w[0]=ctx;c.r[5].w[0]=plate;c.r[31].w[0]=exit_pc;
+            gen::unit_006E(c,122,0);
+            check(c.pc==exit_pc && c.r[29].w[0]==sp,"retail chained attack update did not unwind");
+            if(!chain_passes.empty()) {
+                const auto center=(1728+320)*16;
+                check(chain_passes.size()==2 && chrome.size()==1,"attack did not draw both title passes over one plate");
+                check(chrome.front().second==ld32(plate+0x68)*16 &&
+                      chrome.front().first+chrome.front().second/2==center,"new plate lost its centered author bounds");
+                check(chain_passes[0].x==center && chain_passes[1].x==center+32 &&
+                      chain_passes[0].alpha==chain_passes[1].alpha,
+                      "plate face and shadow changed their source anchors or opacity");
+                ++frames_drawn;
+            }
+            for(const auto &pass:chain_passes) {
+                if(pass.stock!=source || pass.paint!=target) {
+                    std::ostringstream message;
+                    message<<"chained action "<<index<<" tick "<<tick<<" widget "<<std::hex<<pass.widget
+                           <<" stock "<<pass.stock<<" paint "<<pass.paint<<" expected "<<source;
+                    throw std::runtime_error(message.str());
+                }
+            }
+            chain_passes.clear();chrome.clear();
+        }
+        check(frames_drawn>100 && !ld32(plate+0x7c),"chained attack did not fade through expiry");
+    }
+    check(!ui::counters().refusals && ui::state.scopes.empty(),"chained original attack draw refused");
+    chain_capture=false;
+    std::cout<<"PASS "<<named<<" retail action titles, "<<new_titles
+             <<" newly localized titles fit at stock cell size\n";
 }
 
 void prove_generic_centering() {
@@ -257,9 +363,18 @@ void prove_original_chain() {
 #endif
 
 int main(int argc,char **argv) try {
-    check(argc==2,"expected retail ELF");
+    const bool catalog=argc==3;
+    check(argc==2 || catalog,"expected retail ELF and optional campaign UI package");
     const auto elf=ui::read(argv[1],16u<<20);
     std::copy(elf.begin()+0x1000,elf.begin()+0x1000+0x97a6b8,g_ram+0x100000);
+#ifdef CAPTION_AOT
+    if(catalog) {
+        prove_action_catalog(argv[2],elf);
+        return 0;
+    }
+#else
+    check(!catalog,"campaign action catalog requires retail selectors");
+#endif
     check(ld32(0x6e7d60)==source && ld32(0x6e7d64)==source,"retail action row");
     ui::state.configured=true;ui::state.mode=at1_text::Mode::present;ui::state.proportional=true;ui::state.base=translated;
     ui::Target row;row.source=source;row.pointer=translated;row.original.assign(g_ram+source,g_ram+source+17);

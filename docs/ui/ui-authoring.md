@@ -11,7 +11,7 @@
 | Текст команд, имён, заголовков и HP/MP | `localization/ru-opening/battle.at1text` | UTF-8, ID слева, текст справа; перезапуск русского режима |
 | Размер, baseline, интервалы и размещение боевых надписей внутри исходной ячейки | `config/ui-layout.json`, раздел `typography` | `ui_layout.py set` → пересборка PLAYER |
 | Привязка и сдвиг нативной шкалы встреч / индикатора диалога | `config/ui-layout.json`, раздел `placements` | `ui_layout.py set` → пересборка PLAYER |
-| Привязка всей группы HP/MP + Burst и зазор процентов | `config/ui-layout.json`, `scene_groups.battle.party` | Один профиль для рамок, текста, цифр и полос; `ui_layout.py set` → пересборка |
+| Привязка всей группы HP/MP + Burst, верхний отступ и зазор процентов | `config/ui-layout.json`, `scene_groups.battle.party` | Один профиль для рамок, текста, цифр и полос; `ui_layout.py set` → пересборка |
 | Текст и оформление надписей, запекаемых в DDS или native menu labels | Существующий `recipes.json`, `tools/texture_label_editor.html` | Сборщик соответствующего рецепта; [редактор](../localization/editing-texture-labels.md) |
 | Диалоги | `localization/ru-opening/opening.at1text` | [Редактирование диалогов](../../localization/EDITABLE_DIALOGUE.md) |
 | Какой участок исходного атласа принадлежит спрайту | `native/at1_battle_materials.hpp`, source bindings и записи исходного ресурса | Меняется вместе с доказательством источника; для просмотра используйте сетку редактора |
@@ -29,7 +29,7 @@ python tools/ui_layout.py show battle.commands
 # Одна операция обновляет JSON и канонический заголовок.
 python tools/ui_layout.py set battle.commands font_px=16 baseline_px=17.5
 python tools/ui_layout.py set field.encounter anchor=right offset_x=-24 offset_y=12
-python tools/ui_layout.py set battle.party anchor=right extra_inset_px=6 burst_gap_px=3
+python tools/ui_layout.py set battle.party anchor=right extra_inset_px=6 top_inset_px=16 burst_gap_px=3
 
 # После ручной правки JSON: обновить канонический заголовок.
 python tools/ui_layout.py generate
@@ -84,11 +84,10 @@ y = offset_y + source_y × 1080 / 448
 
 ### Боевые подписи
 
-`battle.party` привязывает полный список к правой границе широкой сцены,
-сохраняя исходный отступ карточки и учитывая ширину Burst. `extra_inset_px`
-увеличивает этот отступ; перенос округляется один раз с шагом двух исходных
-пикселей для всех участников. `anchor=authored` отключает перенос группы, не
-меняя отрисовку. В 4:3 группа остаётся на исходной позиции. `burst_gap_px`
+`battle.party` размещает полный список в верхнем правом углу широкой сцены.
+`top_inset_px` задаёт отступ всей группы сверху, а `extra_inset_px` увеличивает
+исходный отступ карточки справа. Внешние границы учитывают и шкалу Burst.
+`anchor=authored` сохраняет исходную позицию, как и режим 4:3. `burst_gap_px`
 задаёт зазор белого процента над карточкой и при его пересечении с фиолетовым
 множителем. Эти поля измеряются в **исходных**, а не оконных пикселях.
 Предпросмотр показывает направляющую, а точные габариты даёт игровой список.

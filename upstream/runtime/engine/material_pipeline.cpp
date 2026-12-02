@@ -425,26 +425,41 @@ bool MaterialPipeline::init(At1HalDevice device, NearDepth depth, Interpolation 
         samplers_[i] = at1HalDeviceCreateSampler(device, &sampler);
         if (!samplers_[i]) { reset(); return false; }
     }
-    auto layout_desc = AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-    layout_desc.bindGroupLayoutCount = 1;
-    layout_desc.bindGroupLayouts = &materials_;
-    const auto layout = at1HalDeviceCreatePipelineLayout(device, &layout_desc);
-    if (!layout) { reset(); return false; }
-    const At1HalBindGroupLayout groups[]{materials_,materials_};
-    layout_desc.bindGroupLayouts = groups;
-    layout_desc.bindGroupLayoutCount = 2;
-    const auto coverage_layout=at1HalDeviceCreatePipelineLayout(device,&layout_desc);
-    if (!coverage_layout) { at1HalPipelineLayoutRelease(layout); reset(); return false; }
     auto sprite_entry=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
     sprite_entry.visibility=At1HalShaderStage_Vertex;sprite_entry.buffer.type=At1HalBufferBindingType_Uniform;
     sprite_entry.buffer.hasDynamicOffset=true;sprite_entry.buffer.minBindingSize=sizeof(SpriteState);
     auto sprite_desc=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
     sprite_desc.entryCount=1;sprite_desc.entries=&sprite_entry;
     sprites_=at1HalDeviceCreateBindGroupLayout(device,&sprite_desc);
-    const At1HalBindGroupLayout sprite_groups[]{materials_,materials_,sprites_};
-    layout_desc.bindGroupLayouts=sprite_groups;layout_desc.bindGroupLayoutCount=3;
-    const auto sprite_layout=sprites_ ? at1HalDeviceCreatePipelineLayout(device,&layout_desc) : nullptr;
-    if(!sprite_layout) { at1HalPipelineLayoutRelease(layout);at1HalPipelineLayoutRelease(coverage_layout);reset();return false; }
+    auto empty_desc=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    const auto empty=at1HalDeviceCreateBindGroupLayout(device,&empty_desc);
+    if (!sprites_ || !empty) {
+        if (empty) at1HalBindGroupLayoutRelease(empty);
+        reset();
+        return false;
+    }
+    const auto make_layout=[&](std::span<const At1HalBindGroupLayout> groups) {
+        auto desc=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+        desc.bindGroupLayouts=groups.data();
+        desc.bindGroupLayoutCount=groups.size();
+        return at1HalDeviceCreatePipelineLayout(device,&desc);
+    };
+    const auto layout=make_layout(std::array{materials_});
+    const auto coverage_layout=make_layout(std::array{materials_,materials_});
+    // The sprite uniform keeps its group 2 shader slot. Ordinary sprite
+    // entry points do not read group 1 and need no DX12 root table there.
+    const auto sprite_layout=make_layout(std::array{materials_,empty,sprites_});
+    const auto sprite_coverage_layout=make_layout(std::array{materials_,materials_,sprites_});
+    at1HalBindGroupLayoutRelease(empty);
+    const auto release_layouts=[&] {
+        for (auto handle:{layout,coverage_layout,sprite_layout,sprite_coverage_layout})
+            if (handle) at1HalPipelineLayoutRelease(handle);
+    };
+    if (!layout || !coverage_layout || !sprite_layout || !sprite_coverage_layout) {
+        release_layouts();
+        reset();
+        return false;
+    }
     const auto create = [&](Pipelines &set, std::string_view code, bool interpolate,bool sprite=false) {
         auto module_desc = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
         module_desc.code = name(code);
@@ -455,8 +470,9 @@ bool MaterialPipeline::init(At1HalDevice device, NearDepth depth, Interpolation 
                 for (unsigned write = 0; ready && write < set[i].size(); ++write) {
                     auto &variant = set[i][write];
                     const auto paint=static_cast<Paint>(i);
-                    variant = pipeline(device, module, sprite ? sprite_layout : reads_backdrop(paint) ? coverage_layout : layout,
-                                       paint, depth_, write != 0, interpolate,sprite);
+                    const auto bindings=reads_backdrop(paint)
+                        ? (sprite ? sprite_coverage_layout : coverage_layout) : (sprite ? sprite_layout : layout);
+                    variant=pipeline(device,module,bindings,paint,depth_,write!=0,interpolate,sprite);
                     ready = variant != nullptr;
                 }
             }
@@ -479,9 +495,7 @@ bool MaterialPipeline::init(At1HalDevice device, NearDepth depth, Interpolation 
         ready = create(interpolated_, motion, true);
     }
     if(ready) { std::string code(shader);code.append(sprite_vertex);ready=create(sprite_pipelines_,code,false,true); }
-    at1HalPipelineLayoutRelease(layout);
-    at1HalPipelineLayoutRelease(coverage_layout);
-    at1HalPipelineLayoutRelease(sprite_layout);
+    release_layouts();
     if (!ready) reset();
     return ready;
 }

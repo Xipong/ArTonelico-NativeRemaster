@@ -233,46 +233,63 @@ void run(const std::vector<Layer> &layers,unsigned format,const char *label,unsi
 #ifndef AT1_NATIVE_PC_ONLY
 // Read the actual GPU argument/count buffer after the production encoder.
 // No CPU-generated expected argument buffer is ever fed into the draw.
-void indirect_pixels() {
+void indirect_pixels(bool counted) {
     initialize(PSMCT24);
     need(g_gpu.world_indirect,"indirect firstInstance capability required by this fixture");
+    g_gpu.world_indirect_count=counted;
     Layer layer;layer.x=4;layer.y=4;layer.w=24;layer.h=24;layer.z=100;
-    layer.color=0x40735129u;layer.blend=Blend::over;
+    layer.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5101ull;
+    layer.texels.fill(0x40735129u);layer.blend=Blend::over;
+    auto other=layer;
+    other.image=layer.image+1;other.texels.fill(0x804060b0u);
     auto first=recipe(layer,PSMCT24,0x5101);
     first.source.model=identity;
-    std::array<Recipe,4> items{first,first,first,first};
-    constexpr std::array<float,4> shifts{0,2000,12,4};
-    constexpr std::array<float,4> depths{0,0,-20,50};
-    std::array<Layer,4> expected{};
+    std::array<Recipe,5> items{first,first,first,first,recipe(other,PSMCT24,0x5105)};
+    items.back().source.geometry=first.source.geometry;
+    items.back().source.resource=first.source.resource;
+    items.back().source.model=first.source.model;
+    constexpr std::array<float,5> shifts{0,2000,12,4,36};
+    constexpr std::array<float,5> depths{0,0,-20,50,73};
+    std::array<Layer,5> expected{};
     for(unsigned i=0;i<items.size();++i) {
         auto &item=items[i];
         item.source.instance=0x5101+i;
         item.source.model[3][0]=shifts[i];item.source.model[3][2]=depths[i];
-        expected[i]=layer;expected[i].x+=shifts[i];expected[i].z+=depths[i];
-        const auto node=queue(item);
-        need(node->source.object.instance==item.source.instance,"all candidates admitted in source order");
+        expected[i]=item.layer;expected[i].x+=shifts[i];expected[i].z+=depths[i];
+        queue(item);
     }
     world_indirect_calls=world_indirect_capacity=0;
     measure_world=true;
     const auto encoder=encode();
     measure_world=false;
-    need(world_indirect_calls==1 && world_indirect_capacity==4,
-         "four compatible instances share one GPU indirect bucket");
+    need(world_indirect_calls==2 && world_indirect_capacity==5,
+         "same-texture World nodes share a bucket and the other image starts a second bucket");
     const auto output=gpu::make_buffer(world_indirect_bytes,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
     at1HalEncoderCopyBufferToBuffer(encoder,g_gpu.world_indirect_commands,0,output,0,world_indirect_bytes);
-    oracle(read(encoder,SC.gen->color,SC.gen->depth),expected,PSMCT24,"indirect ordered instance coverage",3);
+    oracle(read(encoder,SC.gen->color,SC.gen->depth),expected,PSMCT24,"indirect textured instance coverage",3);
     std::array<std::uint32_t,world_indirect_limit*8> words{};
     need(read_replay_buffer(output,sizeof words,words.data()),"read GPU generated draw list");
     at1HalBufferRelease(output);
-    need(words[world_indirect_limit*4]==3,"GPU count excludes the offscreen instance");
+    need(words[world_indirect_limit*4]==3 && words[(world_indirect_limit+1)*4]==1,
+         "GPU count excludes the offscreen instance and preserves the second bucket");
     constexpr std::array<unsigned,3> visible{0,2,3};
     for(unsigned i=0;i<visible.size();++i)
         need(words[i*4]==6 && words[i*4+1]==1 && words[i*4+2]==0 && words[i*4+3]==visible[i],
              "GPU compacts arguments in original order with correct firstInstance");
     need(words[12]==0 && words[13]==0 && words[14]==0 && words[15]==0,
          "unused indirect records are cleared");
-    std::puts("PASS World GPU-generated indirect count, stable order, offscreen rejection and RGBA/D32.");
+    need(words[16]==6 && words[17]==1 && words[18]==0 && words[19]==4,
+         "second texture bucket selects its nonzero roster ID");
+    std::printf("PASS World %s indirect with distinct texture buckets, stable poses and color/depth.\n",
+        counted ? "counted" : "fixed-length");
 }
+
+void indirect_pixels() {
+    const bool counted=g_gpu.world_indirect_count;
+    indirect_pixels(false);
+    if(counted) indirect_pixels(true);
+}
+
 #endif
 
 void model_pixels() {
@@ -494,6 +511,37 @@ void texture_motion() {
     oracle(read(encoded,SC.gen->color,SC.gen->depth),std::span(&changed,1),PSMCT32,"replacement image",1,12);
     gpu::retire_images(layer.image);hw::scene_world_retire_range(unsigned(recipe0.source.resource),1);
     oracle(sample({1,2}),std::span(&layer,1),PSMCT32,"retained pair after image replacement and owner retirement",1,6);
+
+    // At a fixed pose, a one-texel phase shift selects another column of
+    // the same atlas. Coverage and depth are identical on both source turns.
+    Layer atlas=layer;
+    atlas.image=at1_tim2_transfer::kNativeSourceBit|0x50434d2100ull;
+    atlas.blend=Blend::replace;
+    atlas.texels={0x80473129u,0x80651975u,0x803e5c27u,0x803b2f6au};
+    auto stationary=recipe(atlas,PSMCT32,0x3002);
+    const auto original=queue(stationary);
+    const auto original_pixels=read(encode(),SC.gen->color,SC.gen->depth);
+    oracle(original_pixels,std::span(&atlas,1),PSMCT32,"original stationary atlas phase",0);
+
+    auto phase=std::make_shared<scene_source::WorldGeometry>(*stationary.source.geometry);
+    ++phase->revision;
+    for (auto &vertex:std::span(phase->vertices).first(phase->count)) vertex.uv[0]+=.5f;
+    stationary.source.geometry=std::move(phase);
+    ++stationary.source.frame;
+    const auto advanced=queue(stationary);
+    const auto advanced_pixels=read(encode(),SC.gen->color,SC.gen->depth);
+    atlas.texels[0]=atlas.texels[1];atlas.texels[2]=atlas.texels[3];
+    oracle(advanced_pixels,std::span(&atlas,1),PSMCT32,"advanced stationary atlas phase",0);
+    need(advanced_pixels.color!=original_pixels.color && advanced_pixels.depth==original_pixels.depth,
+         "switching a stationary atlas phase changes RGBA and preserves depth");
+
+    const OrderedSceneFrame::WorldKey atlas_key{stationary.source.lifetime,stationary.source.instance};
+    auto before=frame;before.identity=std::make_shared<const unsigned>(0);
+    before.world_nodes={{atlas_key,original}};before.actions={original};
+    auto after=before;after.identity=std::make_shared<const unsigned>(0);++after.picture;
+    after.world_nodes.at(atlas_key)=advanced;after.actions={advanced};
+    need(!before.moves_to(after),"a stationary atlas phase switch requested an interpolated frame");
+    std::cout<<"PASS stationary Qmap atlas phase switches exact RGBA, preserves Z and refuses interpolation.\n";
     std::cout<<"PASS PC materials: camera endpoints/quarter/midpoint, immutable image replacement and retained interpolation resource lifetime.\n";
 }
 

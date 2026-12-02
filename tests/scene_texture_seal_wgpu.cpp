@@ -69,13 +69,15 @@ owned_image::TextureLease seal_texture_source(std::uint64_t object,unsigned rgba
     std::array<unsigned,kSetupWords> setup{};make_setup(s,0x116,setup.data());
     return bind_native_image(setup.data(),nullptr,{object,0,0});
 }
-std::vector<unsigned> seal_depth_read(std::uint64_t resource=fixture_color) {
+std::vector<unsigned> seal_depth_read(std::uint64_t resource=fixture_color,bool floating=false) {
     const auto source=hw::scene_read_surface(resource);need(bool(source),"read native exact depth");
     const auto row=(source.color.width*4+255u)&~255u,bytes=row*source.color.height;
     auto output=make_buffer(bytes,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
     const auto encoder=at1HalBeginEncoding(g_device,nullptr);
-    hw::scene_export_depth(encoder,resource);
-    auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=hw::scene_read_surface(resource).integer;
+    if (!floating) hw::scene_export_depth(encoder,resource);
+    auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
+    from.texture=floating ? source.depth : hw::scene_read_surface(resource).integer;
+    if (floating) from.aspect=At1HalTextureAspect_DepthOnly;
     auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;to.layout={0,row,source.color.height};
     const At1HalExtent3D size{source.color.width,source.color.height,1};
     at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
@@ -432,6 +434,9 @@ int seal_run() {
     scale_preview_retires_attachments();
     native_backdrop_no_copies();
     native_z_only_snapshot_order();
+    screen_source_color_dependencies();
+    native_live_exact_depth();
+    native_alpha_tested_reverse_subtract();
     native_compose_without_snapshot_order();
     native_snapshot_batch_order();
     return 0;

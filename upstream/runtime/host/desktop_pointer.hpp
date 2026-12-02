@@ -4,6 +4,7 @@
 // selection belong to the EE/native pointer consumer, never to this header.
 #include "native_input_protocol.hpp"
 #include "native_input_coordinates.hpp"
+#include "../runtime/include/at1_source_playout.hpp"
 #include <array>
 #include <cstdint>
 #include <mutex>
@@ -95,6 +96,7 @@ public:
         if(capture_.gesture && (surface.kind!=SurfaceKind::menu || !surface.generation || surface.drag_owner!=capture_.owner ||
             surface.drag_regions!=surface_.drag_regions)) { capture_={};size_=0; }
         surface_ = surface;
+        surface_playout_ticks_=playout_ticks_locked(surface.frame);
         surface_geometry_=std::move(geometry);
         // A surface is usable only in the host context in which it was
         // published. Regaining focus or restoring a viewport cannot revive the
@@ -112,12 +114,22 @@ public:
     // surface. A mixed motion image has no complete field camera receipt.
     // Do not enqueue a new world click against the last original. Cancel and
     // already queued source clicks retain their original input authority.
-    void shown_scene(std::uint32_t timeline, std::uint64_t source, bool mixed_motion,GeometryReceipt geometry={}) {
+    void shown_scene(std::uint32_t timeline, std::uint64_t source, bool mixed_motion, GeometryReceipt geometry={},
+                     unsigned playout_ticks=0) {
         std::lock_guard lock(mutex_);
         if (!source || timeline!=scene_timeline_ || source<shown_scene_) return;
         shown_scene_=source;
         mixed_scene_=mixed_motion;
         shown_geometry_=std::move(geometry);
+        if (!mixed_motion) {
+            original_scene_=source;
+            original_playout_ticks_=playout_ticks<=::at1::scene_motion::max_motion_playout_ticks ? playout_ticks : 0;
+        }
+    }
+    // Strictly the successful original, never a prepared or synthetic pose.
+    unsigned original_playout_ticks(std::uint64_t source) {
+        std::lock_guard lock(mutex_);
+        return playout_ticks_locked(source);
     }
     // Actual optional display, with no new source acknowledgement. It may
     // show an older retained original or a mixed world with unchanged UI.
@@ -129,11 +141,16 @@ public:
     void reset_scene_timeline(std::uint32_t timeline) {
         std::lock_guard lock(mutex_);
         scene_timeline_=timeline;
-        shown_scene_=0;
+        shown_scene_=original_scene_=0;
+        surface_playout_ticks_=original_playout_ticks_=0;
         mixed_scene_=false;
         shown_geometry_.reset();
     }
-    void forget_scene() {std::lock_guard lock(mutex_);shown_geometry_.reset();surface_admitted_=false;size_=0;capture_={};++epoch_;}
+    void forget_scene() {
+        std::lock_guard lock(mutex_);
+        shown_geometry_.reset();original_scene_=0;surface_playout_ticks_=original_playout_ticks_=0;
+        surface_admitted_=false;size_=0;capture_={};++epoch_;
+    }
     bool image_current(const GeometryReceipt &image) {
         std::lock_guard lock(mutex_);
         return image && (image==shown_geometry_ || same_visible_ui(image,shown_geometry_)) && allowed() &&
@@ -276,13 +293,16 @@ private:
         if(event_sink_)event_sink_({command,epoch_,environment_.viewport_revision,surface_.drag_owner,
             environment_.widescreen,surface_.drag_regions,surface_.space});else queue_command(command);
     }
+    unsigned playout_ticks_locked(std::uint64_t source) const {
+        return source && source==original_scene_ ? original_playout_ticks_ : 0;
+    }
     bool fresh(std::uint64_t frame) const {
         return surface_admitted_ && allowed() && space_available() && surface_.kind != SurfaceKind::none && surface_.generation &&
             frame >= surface_.frame && (surface_geometry_ ?
                 surface_.geometry_serial==surface_geometry_->identity.serial && surface_.geometry_image==surface_geometry_->image &&
                 (surface_geometry_==shown_geometry_ || same_visible_ui(surface_geometry_,shown_geometry_)) &&
                 surface_geometry_->identity.viewport==environment_.viewport_revision &&
-                surface_geometry_->identity.source==surface_.frame : frame-surface_.frame<=2);
+                surface_geometry_->identity.source==surface_.frame : frame-surface_.frame<=2+surface_playout_ticks_);
     }
     bool contains_geometry(int x,int y) const {
         const auto &g=*surface_geometry_;
@@ -295,7 +315,8 @@ private:
     Surface surface_{};
     HostEnvironment environment_{};
     std::uint32_t scene_timeline_{};
-    std::uint64_t shown_scene_{};
+    std::uint64_t shown_scene_{},original_scene_{};
+    unsigned surface_playout_ticks_{},original_playout_ticks_{};
     bool mixed_scene_{};
     GeometryReceipt shown_geometry_;
     GeometryReceipt surface_geometry_;

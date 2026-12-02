@@ -79,7 +79,7 @@ public:
     // ordinary work. A held marker may stay in the ring until its source turn.
     // False means no precise native wait is available; no message is consumed.
     bool wait_for_deadline(std::chrono::steady_clock::time_point deadline,
-                           std::uint32_t observed_wake, bool held_marker);
+                           std::uint32_t observed_wake, bool held_marker, bool passive);
     void wake();
 
     static constexpr std::uint64_t kBatchBytes = 16u << 10;

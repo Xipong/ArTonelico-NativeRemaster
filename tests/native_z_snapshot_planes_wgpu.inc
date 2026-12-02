@@ -153,6 +153,216 @@ void native_z_only_snapshot_order() {
              <<" RGB bytes skipped, exact RGBA and native Z32\n";
 }
 
+void screen_source_color_dependencies() {
+    constexpr unsigned base=7000u,bg=0x80586848u;
+    constexpr unsigned source=0x0053b123u;
+    constexpr unsigned packed=source&0x80f8f8f8u;
+    const auto test_alpha=(5u<<1)|(64u<<4)|1u;
+    const auto paint=[](const State &material,Quad box,unsigned rgba,unsigned z,unsigned at) {
+        auto sprite=make_sprite(box,rgba);
+        for (auto &point:sprite) {point.a=rgba>>24;point.z=z;}
+        queue_state(material,sprite,at);
+    };
+    for (unsigned format:{PSMCT24,PSMCT16,PSMCT16S}) {
+        seal_reset();
+        hw::scene_extent(width,height,width,height);
+        const bool packed_target=format!=PSMCT24;
+        auto seed=state(0,packed_target ? format : PSMCT32);
+        seed.ctx[0].zbuf=0x02000080u;
+        seed.ctx[0].test=0x30000u;
+        paint(seed,{0,0,width,height},bg,base,0);
+        seal_submit();
+
+        auto material=state(0,format);
+        material.ctx[0].zbuf=seed.ctx[0].zbuf;
+        if (packed_target) {
+            material.ctx[0].frame|=0x01070707ull<<32; // bits outside RGBA5551
+            material.ctx[0].zbuf|=1ull<<32;
+        } else {
+            material.prim|=0x40u;
+            material.ctx[0].alpha=0x44u;
+            material.ctx[0].test=0x50000u|(1u<<12)|test_alpha;
+        }
+        const auto copied=seal_copy_plane_bytes[0];
+        count_seal_work=true;
+        paint(material,{1,1,7,10},packed_target ? source : source|0x80000000u,base+1,1);
+        seal_submit();
+        count_seal_work=false;
+        need(seal_copy_plane_bytes[0]==copied,"source-only color should submit without copying destination RGBA");
+
+        if (packed_target) {
+            auto masked=material;
+            masked.ctx[0].frame|=0x08ull<<32; // keep the previous low packed red bit
+            paint(masked,{10,1,7,10},source,base+1,2);
+            auto rgb_only=material;
+            rgb_only.ctx[0].test=(3u<<12)|test_alpha;
+            paint(rgb_only,{20,1,7,10},source,base+1,3);
+        } else {
+            // With a fractional factor the same equation still reads Cd.
+            paint(material,{20,1,7,10},source|0x40000000u,base+1,3);
+        }
+        hw::scene_position(4);
+        const auto picture=hw::scene_picture({fixture_color,width,height,654},true);
+        const auto image=hw::scene_seal_texture();
+        need(bool(image) && picture.width==width && picture.height==height,"read screen material fixture");
+        seal_submit();
+        const auto rgba=seal_read(image);
+        const auto raw=seal_depth_read();
+        const auto floating=seal_depth_read(fixture_color,true);
+        const auto pixel=[](unsigned x) {return 2*width+x;};
+        need(rgba[pixel(2)]==(packed_target ? packed : source|0x80000000u),
+            "source-only color preserves packed encoding or CT24 alpha");
+        if (packed_target) {
+            need(rgba[pixel(11)]==(packed|0x08u) && rgba[pixel(21)]==(packed|0x80000000u),
+                "packed color must retain masked red and failed RGB_ONLY alpha");
+        } else {
+            need(rgba[pixel(21)]==0x80558c35u,"fractional source-over must observe destination RGB");
+        }
+        for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
+            const bool written=!packed_target && y>=1 && y<11 &&
+                ((x>=1 && x<8) || (x>=20 && x<27));
+            const auto expected=base+unsigned(written);
+            const auto at=y*width+x;
+            need(raw[at]==expected && floating[at]==std::bit_cast<unsigned>(float(expected)/16777216.f),
+                "source-only color changed exact or floating depth");
+        }
+    }
+    std::puts("PASS packed Screen and unit source-over skip unused RGBA copies and preserve RGBA, R32, and D32.");
+}
+
+void native_live_exact_depth() {
+    constexpr unsigned bg=0x80586848u,red=0x800000ffu,green=0x8000ff00u,blue=0x80ff0000u;
+    constexpr float fractional=0.25f/16777216.f;
+    const auto paint=[](const State &material,Quad box,unsigned rgba,unsigned z,unsigned at) {
+        auto sprite=make_sprite(box,rgba);
+        for (auto &point:sprite) {point.a=rgba>>24;point.z=z;}
+        queue_state(material,sprite,at);
+    };
+    for (bool wider_raw:{false,true}) {
+        seal_reset();
+        hw::scene_extent(width,height,width,height);
+        auto material=state(0,PSMCT24);
+        material.prim|=0x40u;
+        material.ctx[0].zbuf=0x02000080u;
+        material.ctx[0].alpha=0x44u;
+        material.ctx[0].test=0x50000u|(1u<<12)|(64u<<4)|(5u<<1)|1u;
+        initialize_fixture_target(material);
+
+        const unsigned initial_left=wider_raw ? 0x10000u : 0u;
+        hw::SceneSurfaceValue seed;
+        seed.color_resource=fixture_color;seed.depth_resource=fixture_depth;
+        seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=1;
+        seed.color.resize(width*height,bg);
+        seed.depth.resize(width*height,std::bit_cast<unsigned>(fractional));
+        for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x)
+            seed.integer.push_back(x<width/2 ? initial_left : 1u);
+        hw::scene_restore_surface_values({std::move(seed)});
+        seal_submit();
+
+        auto before=seal_copy_plane_bytes[1];
+        count_seal_work=true;
+        paint(material,{0,0,width,height/2},red,0,1);
+        seal_submit();
+        count_seal_work=false;
+        need((seal_copy_plane_bytes[1]>before)==wider_raw,
+             "zero GEQUAL can avoid the raw Z copy only when the owner excludes higher bits");
+
+        auto writer=material;
+        writer.prim=6u;writer.ctx[0].test=0x30000u;
+        paint(writer,{8,28,8,4},blue,7,2);
+        auto read_only=material;
+        read_only.ctx[0].zbuf|=1ull<<32;
+        paint(read_only,{0,height/2,width,height/2},green,0,3);
+        hw::scene_position(4);
+        const auto picture=hw::scene_picture({fixture_color,width,height,655},true);
+        const auto image=hw::scene_seal_texture();
+        need(bool(image) && picture.width==width && picture.height==height,"read live raw Z fixture");
+        before=seal_copy_plane_bytes[1];
+        count_seal_work=true;seal_submit();count_seal_work=false;
+        need(seal_copy_plane_bytes[1]==before,"read-only Z compare should borrow the current plane");
+
+        const auto rgba=seal_read(image);
+        const auto raw=seal_depth_read();
+        const auto floating=seal_depth_read(fixture_color,true);
+        for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
+            const bool intervening=x>=8 && x<16 && y>=28 && y<32;
+            const bool left=x<width/2, top=y<height/2;
+            const auto color=intervening ? blue : !left ? bg : top ? red : green;
+            const auto exact=intervening ? 7u : !left ? 1u : top ? 0u : initial_left;
+            const auto depth=intervening ? 7.f/16777216.f : left && top ? 0.f : fractional;
+            const auto at=y*width+x;
+            need(rgba[at]==color && raw[at]==exact && floating[at]==std::bit_cast<unsigned>(depth),
+                 "live raw Z comparison must preserve RGBA, raw Z, and D32 after ordered writes");
+        }
+    }
+    std::puts("PASS live exact Z: zero GEQUAL and read-only tests preserve all RGBA, R32, and D32 pixels without unnecessary copies.");
+}
+
+void native_alpha_tested_reverse_subtract() {
+    constexpr unsigned bg=0x712f1b0du, raw_z=300u, rejected_z=600u;
+    constexpr unsigned float_z=std::bit_cast<unsigned>(300.25f/16777216.f);
+    struct Result {
+        std::vector<unsigned> rgba, depth, floating;
+    };
+    const auto run=[&](bool serial) {
+        seal_reset();
+        hw::scene_extent(width,height,width,height);
+        auto material=state(0,PSMCT24);
+        material.prim=0x15bu; // IIP, texture, blend, fixed UV
+        material.texa=1u<<15;
+        material.dthe=serial; // CT24 ignores dither, but DIMX declines the attachment blend
+        auto &c=material.ctx[0];
+        c.zbuf=0x102000080ull; // Z16, masked
+        c.tex0=(1ull<<14)|(1ull<<34); // MODULATE RGBA
+        c.tex1=1u<<5; // linear
+        c.alpha=0x62u|(25ull<<32); // Cd - ceil(Cs * 25/128)
+        c.test=0x50000u|(1u<<12)|(64u<<4)|(5u<<1)|1u; // Z GEQUAL, alpha GEQUAL / FB_ONLY
+        initialize_fixture_target(material);
+
+        hw::SceneSurfaceValue seed;
+        seed.color_resource=fixture_color;seed.depth_resource=fixture_depth;
+        seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=1;
+        seed.color.resize(width*height,bg);
+        seed.depth.resize(width*height,float_z);
+        for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x)
+            seed.integer.push_back(x<38 ? raw_z : rejected_z);
+        hw::scene_restore_surface_values({std::move(seed)});
+        seal_submit();
+
+        const auto texture=seal_texture_source(0xf40311u,0x803c2864u);
+        for (const auto &[left,alpha]:{std::pair{4u,64u},std::pair{12u,63u},std::pair{39u,64u}}) {
+            std::array<Vertex,3> vertices{};
+            for (unsigned i=0;i<vertices.size();++i) {
+                auto &v=vertices[i];
+                v.x=16*(left+(i==1 ? 24u : 0u));
+                v.y=16*(4u+(i==2 ? 24u : 0u));
+                v.u=v.v=8;v.q=1.f;v.z=raw_z+(i==1 ? 24u : 0u);
+                v.r=v.g=v.b=128;
+                v.a=alpha;
+            }
+            queue_vertices(material,vertices,1,texture);
+        }
+        hw::scene_position(2);
+        need(hw::scene_picture({fixture_color,width,height,656},true).width==width,"seal Screen subtract scene");
+        const auto image=hw::scene_seal_texture();
+        need(bool(image),"read Screen subtract scene");
+        seal_submit();
+        return Result{seal_read(image),seal_depth_read(),seal_depth_read(fixture_color,true)};
+    };
+    const auto direct=run(false),serial=run(true);
+    need(direct.rgba==serial.rgba && direct.depth==serial.depth && direct.floating==serial.floating,
+         "alpha-tested attachment reverse subtract must match all three snapshot planes");
+    const auto pixel=[&](unsigned x) {return direct.rgba[7*width+x];};
+    need(pixel(5)==0x71231300u && pixel(14)==0x71170b00u && pixel(30)==0x71231300u && pixel(41)==bg,
+         "alpha pass/failure, overlap, clamp, and rejected depth match the expected CT24 pixels");
+    for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
+        const auto at=y*width+x;
+        need(direct.depth[at]==(x<38 ? raw_z : rejected_z) && direct.floating[at]==float_z,
+             "masked Screen draws must preserve independent raw and fractional Z");
+    }
+    std::puts("PASS CT24 alpha-tested reverse subtract with exact RGBA, R32, and D32.");
+}
+
 void native_compose_without_snapshot_order() {
     constexpr unsigned w=3200,h=1800,count=96;
     constexpr unsigned texel=0x983c2840u,bg=0x712f1b0du,base=0xa0000123u;
