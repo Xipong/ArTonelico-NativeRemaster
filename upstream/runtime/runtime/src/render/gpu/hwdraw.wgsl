@@ -98,6 +98,8 @@ override PC_MATERIAL: bool = false;
 override PC_COVERAGE: u32 = 0u; // all, accepted coverage, rejected coverage
 override PC_PREMULTIPLY: u32 = 0u; // none, weight, inverse weight
 override PC_FACTOR_ALPHA: bool = false;
+override PC_COLOR_COVERAGE: bool = false; // rejected alpha keeps RGB while still writing depth
+override PC_ALPHA_COVERAGE: bool = false; // RGB and stored opacity have independent coverage
 
 const STRIDE: u32 = 60u;
 const F_TME: u32 = 2u;
@@ -1450,7 +1452,7 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
         // Leave proven all-pass/all-fail PC draws and RGB-only textures on
         // hardware filtering; retain exact taps for the actual coverage gate.
         let exact_texel_filter=source_texture_has_alpha_test(b) &&
-            (!PC_MATERIAL || (PC_COVERAGE!=0u && (flags&F_TCC)!=0u));
+            (!PC_MATERIAL || ((PC_COVERAGE!=0u || PC_COLOR_COVERAGE || PC_ALPHA_COVERAGE) && (flags&F_TCC)!=0u));
         let mip=native_mip_pick(b,select(in.st.z,1.0,(flags&F_FST)!=0u),linear);
         if (!PC_SCENE_RGBA8 && setups[b+52u]!=0u && (mip.level!=0u || mip.fraction!=0.0 || (source&4096u)==0u)) {
             let uv=vec2f(u,vv);
@@ -1879,6 +1881,7 @@ fn pc_coverage(alpha: u32, b: u32) -> bool {
 struct PcSource {
     color: vec4f,
     weight: f32,
+    alpha_write: f32,
 }
 fn pc_material_source(in: VOut) -> PcSource {
     let b=setup_base(in.si);
@@ -1888,6 +1891,7 @@ fn pc_material_source(in: VOut) -> PcSource {
     let source=shade_source(in,b,dsx,dsy);
     let accepted=pc_coverage(u32(source.a),b);
     if ((PC_COVERAGE==1u && !accepted) || (PC_COVERAGE==2u && accepted)) { discard; }
+    if (PC_COLOR_COVERAGE && !accepted) { return PcSource(vec4f(0.0),0.0,0.0); }
     let alpha=u32(source.a)&255u;
     let factor=(setups[b+7u]>>16u)&3u;
     var weight=1.0; // the RGB24 destination has opaque coverage
@@ -1899,7 +1903,7 @@ fn pc_material_source(in: VOut) -> PcSource {
     if (PC_PREMULTIPLY==1u) { rgb*=weight; }
     if (PC_PREMULTIPLY==2u) { rgb*=1.0-weight; }
     let stored=alpha|select(0u,128u,(setups[b]&F_FBA)!=0u);
-    return PcSource(vec4f(rgb,f32(stored)/255.0),weight);
+    return PcSource(vec4f(rgb,f32(stored)/255.0),weight,select(1.0,0.0,PC_ALPHA_COVERAGE && !accepted));
 }
 
 @fragment

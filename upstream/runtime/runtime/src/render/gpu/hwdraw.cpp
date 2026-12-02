@@ -934,8 +934,8 @@ At1HalBlendFactor pc_factor(pc_material::Factor factor,bool dual) {
     switch(factor) {
     case F::zero:return At1HalBlendFactor_Zero;
     case F::one:return At1HalBlendFactor_One;
-    case F::source_alpha:return dual ? At1HalBlendFactor_Src1Alpha : At1HalBlendFactor_SrcAlpha;
-    case F::inverse_source_alpha:return dual ? At1HalBlendFactor_OneMinusSrc1Alpha : At1HalBlendFactor_OneMinusSrcAlpha;
+    case F::source_alpha:return dual ? At1HalBlendFactor_Src1 : At1HalBlendFactor_SrcAlpha;
+    case F::inverse_source_alpha:return dual ? At1HalBlendFactor_OneMinusSrc1 : At1HalBlendFactor_OneMinusSrcAlpha;
     case F::constant:return At1HalBlendFactor_Constant;
     case F::inverse_constant:return At1HalBlendFactor_OneMinusConstant;
     }
@@ -952,7 +952,8 @@ std::uint64_t pc_pipeline_key(const pc_material::Material &material,
         (std::uint64_t(pass.depth_write)<<16) | (std::uint64_t(pass.alpha_only)<<17) |
         (std::uint64_t(pass.dual_source)<<18) | (std::uint64_t(material.premultiply)<<19) |
         (std::uint64_t(material.uses_alpha_factor())<<21) | (std::uint64_t(replacement)<<22) |
-        (std::uint64_t(path)<<23);
+        (std::uint64_t(path)<<23) | (std::uint64_t(pass.conditional_color)<<27) |
+        (std::uint64_t(pass.conditional_alpha)<<28);
 }
 
 At1HalShaderModule pc_dual_module() {
@@ -968,7 +969,7 @@ struct PcDualOutput {
 @fragment fn fs_pc_dual(raw: VOut) -> PcDualOutput {
     let in=discrete_fragment(raw);
     let source=pc_material_source(in);
-    return PcDualOutput(source.color,vec4f(source.weight),sample_depth(source_depth(in)));
+    return PcDualOutput(source.color,vec4f(vec3f(source.weight),source.alpha_write),sample_depth(source_depth(in)));
 }
 )WGSL";
     auto desc=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
@@ -993,12 +994,12 @@ At1HalRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         material.operation==Op::reverse_subtract ? At1HalBlendOperation_ReverseSubtract : At1HalBlendOperation_Add;
     blend.color.srcFactor=pc_factor(material.source,pass.dual_source);
     blend.color.dstFactor=pc_factor(material.destination,pass.dual_source);
-    blend.alpha.srcFactor=At1HalBlendFactor_One;
-    blend.alpha.dstFactor=At1HalBlendFactor_Zero;
+    blend.alpha.srcFactor=pass.conditional_alpha ? At1HalBlendFactor_Src1Alpha : At1HalBlendFactor_One;
+    blend.alpha.dstFactor=pass.conditional_alpha ? At1HalBlendFactor_OneMinusSrc1Alpha : At1HalBlendFactor_Zero;
     auto color=AT1_HAL_COLOR_TARGET_STATE_INIT;
     color.format=At1HalTextureFormat_RGBA8Unorm;
     color.writeMask=pass.color_mask;
-    color.blend=material.blended() && !pass.alpha_only && (pass.color_mask&7u) ? &blend : nullptr;
+    color.blend=((material.blended() && !pass.alpha_only && (pass.color_mask&7u)) || pass.conditional_alpha) ? &blend : nullptr;
     auto depth=AT1_HAL_DEPTH_STENCIL_STATE_INIT;
     depth.format=At1HalTextureFormat_Depth32Float;
     depth.depthWriteEnabled=pass.depth_write ? At1HalOptionalBool_True : At1HalOptionalBool_False;
@@ -1009,6 +1010,8 @@ At1HalRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         {sv("PC_COVERAGE"),double(pass.gate)},
         {sv("PC_PREMULTIPLY"),pass.alpha_only ? 0.0 : double(material.premultiply)},
         {sv("PC_FACTOR_ALPHA"),double(material.uses_alpha_factor() && !pass.alpha_only && !pass.dual_source)},
+        {sv("PC_COLOR_COVERAGE"),double(pass.conditional_color)},
+        {sv("PC_ALPHA_COVERAGE"),double(pass.conditional_alpha)},
         {sv("PC_SCENE_RGBA8"),double(replacement)},
     };
     auto fragment=AT1_HAL_FRAGMENT_STATE_INIT;

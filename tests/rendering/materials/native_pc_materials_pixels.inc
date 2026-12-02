@@ -534,19 +534,21 @@ void model_pixels() {
 }
 
 void overlapping_coverage_pixels() {
+    for (unsigned format:{PSMCT24,PSMCT32}) for (unsigned fail:{1u,2u,3u}) {
     std::array<Layer,3> layers{};
     for (auto &layer:layers) {
         layer.blend=Blend::over;
-        layer.alpha_test=true;layer.alpha_fail=1;layer.compare=3;
+        layer.alpha_test=true;layer.alpha_fail=fail;layer.compare=3;
+        layer.zwrite=fail!=3;
     }
     layers[0].color=0x303060c0u;layers[0].z=200;
     layers[1].color=0x60b05020u;layers[1].z=240;
     layers[2].color=0x30a0d010u;layers[2].z=240;
     const auto run=[&](unsigned triangles,bool joined) {
-        initialize(PSMCT24);
+        initialize(format);
         std::vector<Recipe> draws;
         for (unsigned i=0;i<triangles;++i) {
-            auto draw=recipe(layers[i],PSMCT24,i+1);
+            auto draw=recipe(layers[i],format,i+1);
             auto mesh=std::make_shared<scene_source::WorldGeometry>(*draw.source.geometry);
             mesh->count=3;
             draw.source.geometry=std::move(mesh);
@@ -567,17 +569,25 @@ void overlapping_coverage_pixels() {
         const auto joined=run(triangles,true),ordered=run(triangles,false);
         need(joined.color==ordered.color && joined.depth==ordered.depth,
             "overlapping mixed coverage matches ordered triangle RGBA and depth");
-        // The rejected alpha of triangle 0 blends before triangle 1 updates Z.
-        // Triangle 2's tied depth rejects its failed gate even though it has color.
+        // The first and last triangles reject alpha. ZB_ONLY still occludes,
+        // FB_ONLY contributes color before the middle triangle writes Z, and
+        // read-only RGB_ONLY retains the middle triangle's stored opacity.
         constexpr unsigned at=12*width+16;
-        const auto expected=compose(compose(background,layers[0].color,Blend::over,PSMCT24),
-            layers[1].color,Blend::over,PSMCT24);
+        auto expected=background;
+        for(unsigned i=0;i<triangles;++i) {
+            if (i==2 && fail!=3) continue;
+            if (i!=1 && fail==2) continue;
+            const auto prior_alpha=expected&0xff000000u;
+            expected=compose(expected,layers[i].color,Blend::over,format);
+            if(i!=1 && fail==3)expected=(expected&0xffffffu)|prior_alpha;
+        }
         for (unsigned shift=0;shift<32;shift+=8) {
             const auto actual=int((joined.color[at]>>shift)&255u);
             const auto channel=int((expected>>shift)&255u);
             need(std::abs(actual-channel)<=(shift==24 ? 0 : 1),"mixed coverage blended in triangle order");
         }
-        need(joined.depth[at]==240.f/16777216.f,"mixed coverage kept the successful triangle depth");
+        need(joined.depth[at]==(fail==3 ? 0.f : 240.f/16777216.f),"mixed coverage kept the successful triangle depth");
+    }
     }
     std::puts("PASS PC coverage: overlapping triangles preserve ordered RGBA and strict D32.");
 }
@@ -601,6 +611,14 @@ void pixels() {
             leaf.texels={0x802060a0u,0x202060a0u,0x802060a0u,0x202060a0u};
             Layer behind;behind.y=24;behind.h=20;behind.z=150;behind.color=0x806b2517u;
             run({leaf,behind},format,fail==0?"cutout":fail==1?"FB_ONLY core/fringe":fail==2?"ZB_ONLY core/fringe":"RGB_ONLY core/fringe");++cases;
+        }
+        for(auto blend:{Blend::replace,Blend::over,Blend::add,Blend::reverse,Blend::reverse_over,Blend::difference}) {
+            Layer leaf;leaf.z=200;leaf.zwrite=false;leaf.blend=blend;
+            leaf.alpha_test=true;leaf.alpha_fail=3;
+            leaf.image=at1_tim2_transfer::kNativeSourceBit|0x50434d1600ull;
+            leaf.texels={0x802060a0u,0x202060a0u,0x802060a0u,0x202060a0u};
+            Layer behind;behind.y=24;behind.h=20;behind.z=150;behind.color=0x806b2517u;
+            run({leaf,behind},format,"RGB_ONLY independent alpha with read-only depth");++cases;
         }
         // Port the zero-alpha depth hazard from the ordered-field experiment.
         // RGB source-over is a no-op, but passing alpha=0 still writes Z.
