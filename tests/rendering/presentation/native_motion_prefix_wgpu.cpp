@@ -265,7 +265,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
     // The odd and even leg lengths keep pixel centers off the diagonal.
     // Derive every pixel directly from the authored triangle and color.
     using Pixels=std::array<unsigned,plane*3>;
-    const auto paint_expected=[](Pixels &pixels,unsigned color,float offset,unsigned mask=0) {
+    const auto paint_expected=[shape](Pixels &pixels,unsigned color,float offset,unsigned mask=0) {
         for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
             const auto dx=x+.5-shape.x-offset,dy=y+.5-shape.y;
             if (dx<0 || dy<0 || dx*shape.h+dy*shape.w>=shape.w*shape.h) continue;
@@ -1049,6 +1049,15 @@ void scene_fork_liveness_fixture() {
         for(auto &vertex:sprite) {vertex.a=color>>24;vertex.z=z;}
         scene_position(at);queue_state(state,sprite,at);
     };
+    const auto copy_plane=[](At1HalEncoder encoder,At1HalBuffer output,At1HalTexture texture,
+                             unsigned slot,bool depth=false) {
+        auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=texture;
+        if(depth)src.aspect=At1HalTextureAspect_DepthOnly;
+        auto dst=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=output;
+        dst.layout={slot*plane*4ull,width*4,height};
+        const At1HalExtent3D size{width,height,1};
+        at1HalEncoderCopyTextureToBuffer(encoder,&src,&dst,&size);
+    };
     for(bool capture:{false,true}) for(const auto mode:{Case::opaque,Case::rebound,Case::prefix,Case::rgb24,Case::depth}) {
         scene_reset(true);
         scene_surface_bindings({});
@@ -1106,25 +1115,20 @@ void scene_fork_liveness_fixture() {
         scene_prepare({});
         const auto encoder=at1HalBeginEncoding(g_device,nullptr);
         const auto output=gpu::make_buffer(5*plane*4,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-        const auto copy=[&](At1HalTexture texture,unsigned slot,bool depth=false) {
-            auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=texture;
-            if(depth)src.aspect=At1HalTextureAspect_DepthOnly;
-            auto dst=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=output;
-            dst.layout={slot*plane*4ull,width*4,height};
-            const At1HalExtent3D size{width,height,1};
-            at1HalEncoderCopyTextureToBuffer(encoder,&src,&dst,&size);
-        };
         watched_fork_source=held.color;watched_fork_copies=0;
         if(mode==Case::prefix) {
             encode(encoder,1);
-            copy(selected.color,4);
+            copy_plane(encoder,output,selected.color,4);
         }
         encode(encoder);
         watched_fork_source=nullptr;
         if (mode==Case::opaque || mode==Case::rebound || (mode==Case::depth && !capture))
             need(watched_fork_copies==0,"a source update without an old-color dependency copied retained color");
         scene_export_depth(encoder,fixture_color);
-        copy(held.color,0);copy(selected.color,1);copy(scene_read_surface(fixture_color).integer,2);copy(current.depth,3,true);
+        copy_plane(encoder,output,held.color,0);
+        copy_plane(encoder,output,selected.color,1);
+        copy_plane(encoder,output,scene_read_surface(fixture_color).integer,2);
+        copy_plane(encoder,output,current.depth,3,true);
         finish(encoder);
         std::array<unsigned,5*plane> pixels{};
         need(read_replay_buffer(output,sizeof pixels,pixels.data()),"read held and overwritten images and exact depth");
@@ -1156,8 +1160,122 @@ void scene_fork_liveness_fixture() {
             check(2,z);check(3,std::bit_cast<unsigned>(float(z)/16777216.f));
         }
     }
+    enum class ScreenCase { full, clipped, prefix, following };
+    constexpr unsigned clip_left=9,clip_top=7,clip_right=width-5,clip_bottom=height-6;
+    constexpr unsigned follow_color=0x1101feffu,follow_z=0u;
+    const auto color_at=[](unsigned x,unsigned y) {
+        const auto alpha=(73*x+91*y+17)&255u;
+        return (alpha<<24)|(0x291e00u+(y<<8)+x);
+    };
+    const auto z_at=[](unsigned x,unsigned y) { return old_z+3*x+17*y; };
+    const auto z_bits=[](unsigned z) { return std::bit_cast<unsigned>(float(z)/16777216.f); };
+    struct PrefixRead {
+        decltype(copy_plane) copy;
+        At1HalBuffer output;
+        std::array<At1HalTexture,3> planes;
+    };
+    for(bool capture:{false,true}) for(auto mode:{ScreenCase::full,ScreenCase::clipped,ScreenCase::prefix,ScreenCase::following}) {
+        // Use the entire Z16 and byte RGB range in the consecutive-writer
+        // case. Its second sprite must use the ordinary material layout.
+        const unsigned screen_color=mode==ScreenCase::following ? 0x7f00ff80u : next_color;
+        const unsigned screen_z=mode==ScreenCase::following ? 0xffffu : 0x345u;
+        scene_reset(true);
+        scene_extent(width,height,width,height);
+        scene_surface_bindings({SceneSurfaceBinding{fixture_color,fixture_depth,PSMCT24,PSMZ16S,width,height},{}});
+        SceneSurfaceValue seed;
+        seed.color_resource=fixture_color;seed.depth_resource=fixture_depth;
+        seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=seed.exact_float=1;
+        for(unsigned y=0;y<height;++y) for(unsigned x=0;x<width;++x) {
+            seed.color.push_back(color_at(x,y));
+            seed.integer.push_back(z_at(x,y));
+            seed.depth.push_back(z_bits(z_at(x,y)));
+        }
+        scene_restore_surface_values({std::move(seed)});
+        scene_motion_capture(capture);
+        auto draw=gpu::state(0,PSMCT24,width,height);
+        draw.ctx[0].zbuf=0x80u|(std::uint64_t(PSMZ16S&15u)<<24);
+        draw.ctx[0].test=0x30000u; // depth test always passes and writes
+        initialize_fixture_target(draw);
+        const auto held=select(21);
+        scene_prepare({});
+        const auto initial=at1HalBeginEncoding(g_device,nullptr);
+        encode(initial);finish(initial);
+        scene_extent(width,height,width,height);
+
+        constexpr unsigned planes=7;
+        const auto output=gpu::make_buffer(planes*plane*4,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+        if(mode==ScreenCase::clipped) {
+            draw.ctx[0].scissor=clip_left|(std::uint64_t(clip_right-1)<<16)|
+                (std::uint64_t(clip_top)<<32)|(std::uint64_t(clip_bottom-1)<<48);
+        }
+        if(mode==ScreenCase::prefix) {
+            scene_position(1);
+            const auto attachment=scene_attachment_for_color(fixture_color);
+            need(bool(attachment.color),"open the CT24 prefix for an ordered reader");
+            std::shared_ptr<PrefixRead> read;
+            {
+                const auto source=scene_read_surface(fixture_color);
+                need(bool(source),"borrow the prefix planes");
+                // The authored operation uses the active generation at its
+                // position. Release the temporary present lease before the draw.
+                read=std::make_shared<PrefixRead>(PrefixRead{copy_plane,output,
+                    {source.color.color,source.integer,source.depth}});
+            }
+            need(scene_append(attachment.generation,std::move(read),
+                +[](At1HalEncoder encoder,std::span<const void *const> work) noexcept {
+                    for(auto entry:work) {
+                        const auto &read=*static_cast<const PrefixRead *>(entry);
+                        for(unsigned i=0;i<read.planes.size();++i)
+                            read.copy(encoder,read.output,read.planes[i],4+i,i==2);
+                    }
+                },SceneDepthAccess::read_only),"record the ordered CT24 prefix read");
+        }
+
+        emit(draw,{0,0,width,height},screen_color,screen_z,mode==ScreenCase::prefix ? 2 : 1);
+        if(mode==ScreenCase::following)
+            emit(draw,{clip_left,clip_top,clip_right-clip_left,clip_bottom-clip_top},follow_color,follow_z,1);
+        const auto selected=select(22);
+        const auto current=scene_read_surface(fixture_color);
+        need(bool(current),"select CT24 Screen color and depth");
+        scene_prepare({});
+        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto previous_trace=std::exchange(tail_trace::source_frame,mode==ScreenCase::following ? 23u : 22u);
+        watched_fork_source=held.color;watched_fork_copies=0;
+        encode(encoder);
+        watched_fork_source=nullptr;
+        tail_trace::source_frame=previous_trace;
+        // A correct image alone can hide a regression to the preserving copy.
+        if(!capture && (mode==ScreenCase::full || mode==ScreenCase::following))
+            need(watched_fork_copies==0,"a proven full CT24 write copied the retained RGBA image");
+        scene_export_depth(encoder,fixture_color);
+        copy_plane(encoder,output,held.color,0);
+        copy_plane(encoder,output,selected.color,1);
+        copy_plane(encoder,output,current.integer,2);
+        copy_plane(encoder,output,current.depth,3,true);
+        finish(encoder);
+
+        std::array<unsigned,planes*plane> pixels{};
+        need(read_replay_buffer(output,sizeof pixels,pixels.data()),"read CT24 Screen, retained source and prefix checkpoints");
+        at1HalBufferRelease(output);
+        for(unsigned y=0;y<height;++y) for(unsigned x=0;x<width;++x) {
+            const unsigned i=y*width+x;
+            const auto original=color_at(x,y);
+            const bool inside=x>=clip_left && x<clip_right && y>=clip_top && y<clip_bottom;
+            const bool covered=mode!=ScreenCase::clipped || inside;
+            const bool following=mode==ScreenCase::following && inside;
+            const auto rgb=following ? follow_color : screen_color;
+            const auto expected=covered ? (original&0xff000000u)|(rgb&0xffffffu) : original;
+            const auto z=following ? follow_z : covered ? screen_z : z_at(x,y);
+            need(pixels[i]==original,"later present changed the held CT24 source");
+            need(pixels[plane+i]==expected,"CT24 Screen coverage changed RGB or stored alpha");
+            need(pixels[2*plane+i]==z && pixels[3*plane+i]==z_bits(z),"CT24 Screen changed either Z plane");
+            if(mode==ScreenCase::prefix)
+                need(pixels[4*plane+i]==original && pixels[5*plane+i]==z_at(x,y) &&
+                     pixels[6*plane+i]==z_bits(z_at(x,y)),"earlier CT24 reader did not see the original planes");
+        }
+    }
     scene_motion_capture(false);
-    std::puts("PASS SceneFork: dead RGBA forks removed; prefix readers, RGB24 alpha, disjoint motion color, old presents, and both depth planes preserved");
+    std::puts("PASS SceneFork: full and clipped CT24 Screen preserve stored alpha, both Z planes, ordered readers, and held color");
 }
 
 #include "portrait_dialogue_wgpu.inc"

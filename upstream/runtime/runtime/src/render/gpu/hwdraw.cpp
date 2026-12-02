@@ -271,11 +271,22 @@ struct Look {
     bool fused_afail = false; // pipeline variant selected only while encoding a proven snapshot pair
     bool hardware_z = false; // exact Z32 compare via the certified Depth32Float view
     bool live_exact_depth = false; // integer Z sampled without an integer render attachment
+    bool reads_fork_alpha = false; // first CT24 draw reads alpha from the preceding generation
     unsigned pabe_pass = 0; // 1: blended alpha-bit7, 2: unblended complement; exact scene only
     bool operator==(const Look &o) const {
         return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && ztest == o.ztest && mask == o.mask && constant == o.constant && scene_rgba8 == o.scene_rgba8 && pabe_pass == o.pabe_pass && gs_source_over == o.gs_source_over && native_compose == o.native_compose && direct_color == o.direct_color && storage_depth == o.storage_depth && sloped_depth == o.sloped_depth;
     }
 };
+
+// One pipeline for the proven opaque, flat, untextured Screen replacement.
+Look fork_alpha_look() {
+    Look look;
+    look.ok=true;
+    look.zwrite=true;
+    look.reads_fork_alpha=true;
+    look.mask=At1HalColorWriteMask_All;
+    return look;
+}
 
 // The chip's blend equation is ((A - B) * C >> 7) + D with A, B, D one of Cs (shape colour), Cd (colour already there), 0 and C one of As, Ad, FIX
 // (0x80 counts as 1.0). The card's is src * srcFactor (op) dst * dstFactor. These are the cases that reduce to it directly (worked out on paper
@@ -649,6 +660,8 @@ struct Gpu {
     Context *ctx = nullptr;
     At1HalBindGroupLayout render_layout = nullptr;
     At1HalPipelineLayout render_pl = nullptr;
+    At1HalBindGroupLayout fork_alpha_layout = nullptr;
+    At1HalPipelineLayout fork_alpha_pl = nullptr;
     At1HalBindGroupLayout world_layout = nullptr;
     At1HalBindGroupLayout world_camera_layout = nullptr;
     At1HalPipelineLayout world_pl = nullptr;
@@ -705,7 +718,8 @@ At1HalBlendFactor factor_of(std::uint32_t f) {
 }
 
 std::uint64_t pipe_key(const Look &l, bool depth_only, bool alpha_only) {
-    return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | (std::uint32_t(l.direct_color)<<19) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22) | ((l.scene_rgba8 ? 1u : 0u) << 23) | (l.pabe_pass << 24) | ((l.gs_source_over ? 1u : 0u) << 26) | (std::uint32_t(l.storage_depth) << 27) | (std::uint32_t(l.sloped_depth) << 28) | (std::uint32_t(l.native_compose)<<29) | (std::uint32_t(l.fused_afail)<<30) | (std::uint32_t(l.hardware_z)<<31) | (std::uint64_t(l.live_exact_depth)<<32);
+    return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | (std::uint32_t(l.direct_color)<<19) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22) | ((l.scene_rgba8 ? 1u : 0u) << 23) | (l.pabe_pass << 24) | ((l.gs_source_over ? 1u : 0u) << 26) | (std::uint32_t(l.storage_depth) << 27) | (std::uint32_t(l.sloped_depth) << 28) | (std::uint32_t(l.native_compose)<<29) | (std::uint32_t(l.fused_afail)<<30) | (std::uint32_t(l.hardware_z)<<31) | (std::uint64_t(l.live_exact_depth)<<32) |
+        (std::uint64_t(l.reads_fork_alpha)<<33);
 }
 
 bool writes_depth(const Look &l, bool depth_only, bool alpha_only) {
@@ -833,15 +847,16 @@ At1HalRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_o
     const bool write_integer_depth=write_depth && !l.live_exact_depth;
     const char *fragment = write_integer_depth ? (fragment_depth ? "fs_depth" : "fs") :
         (fragment_depth ? "fs_color_depth" : "fs_color");
+    if (l.reads_fork_alpha) fragment="fs_ct24_fork";
     fs.entryPoint = sv(fragment);
-    fs.constantCount = std::size(k);
-    fs.constants = k;
+    fs.constantCount = l.reads_fork_alpha ? 0u : std::size(k);
+    fs.constants = l.reads_fork_alpha ? nullptr : k;
     fs.targetCount = l.live_exact_depth ? 1u : std::size(targets);
     fs.targets = targets;
     At1HalRenderPipelineDescriptor d = AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
-    d.layout = world ? g_gpu.world_pl : g_gpu.render_pl;
+    d.layout = world ? g_gpu.world_pl : l.reads_fork_alpha ? g_gpu.fork_alpha_pl : g_gpu.render_pl;
     d.vertex.module = g_gpu.render_module;
-    d.vertex.entryPoint = sv(l.sloped_depth ? "vs_depth" : "vs");
+    d.vertex.entryPoint = sv(l.reads_fork_alpha ? "vs_ct24_fork" : l.sloped_depth ? "vs_depth" : "vs");
     d.vertex.bufferCount = 1;
     d.vertex.buffers = &vbl;
     At1HalConstantEntry world_path=AT1_HAL_CONSTANT_ENTRY_INIT;
@@ -1251,6 +1266,18 @@ bool build_layouts(Context &c) {
         return at1HalDeviceCreatePipelineLayout(c.device, &d);
     };
     G.render_pl = pipeline_layout({G.render_layout});
+    // The full CT24 raster needs only its flat setup, view and retained
+    // alpha. Do not expand the general Screen layout or bind unused images,
+    // a sampler, geometry arena or destination-depth snapshot.
+    auto fork_setup=rl[0],fork_view=rl[2];
+    fork_setup.visibility=fork_view.visibility=At1HalShaderStage_Vertex;
+    G.fork_alpha_layout=make_layout(c,{fork_setup,fork_view,rl[7]});
+    if (!G.fork_alpha_layout) return false;
+    G.fork_alpha_pl=pipeline_layout({G.fork_alpha_layout});
+    if (!G.fork_alpha_pl) {
+        at1HalBindGroupLayoutRelease(std::exchange(G.fork_alpha_layout,nullptr));
+        return false;
+    }
     rl[0].visibility=At1HalShaderStage_Vertex|At1HalShaderStage_Fragment;
     rl[2].buffer.hasDynamicOffset=true;
     auto model=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
@@ -1979,7 +2006,8 @@ struct LOp {
     Gen *g = nullptr, *src = nullptr;
     SurfaceLayout surface_layout{};
     SceneForkReason fork_reason{};
-    bool full_color_overwrite = false;
+    bool full_color_overwrite = false, full_rgb_overwrite = false;
+    bool reads_fork_alpha = false;
     bool initialize_replaced_color = false;
     std::uint64_t picture{}, picture_layout{}; // only SceneSeal, before scene_extent
     std::uint64_t motion_epoch{};
@@ -2011,6 +2039,7 @@ struct LOp {
 struct SceneForkReplacement {
     LOp *initialize{};
     const LOp *barrier{};
+    bool inherit_alpha{};
 };
 
 // Inspect only operations this encode call can execute. A seal, new source
@@ -2028,6 +2057,10 @@ SceneForkReplacement fork_replacement(std::span<LOp> suffix,std::uint32_t upto,c
         if (op.clear || op.clear_color ||
             (op.full_color_overwrite && (!op.motion_marked || op.motion_seed || op.motion_clear)))
             return {first_draw ? first_draw : &op,nullptr};
+        // An RGB replacement must directly initialize the new attachment.
+        // Keep any earlier operation or motion reader in its original order.
+        if (!first_draw && op.full_rgb_overwrite && op.run_count==1 && !op.motion_marked)
+            return {&op,&op,true};
         if (!op.clear_depth || op.run_count || op.surface_layout.color || op.motion_marked)
             return {nullptr,&op};
         if (!first_draw) first_draw=&op;
@@ -3794,6 +3827,7 @@ static bool warm_pipeline_key(std::uint64_t key, Look &l, bool &depth_only, bool
     l.fused_afail=(key&(1u<<30))!=0;
     l.hardware_z=(key&(1u<<31))!=0;
     l.live_exact_depth=(key&(1ull<<32))!=0;
+    l.reads_fork_alpha=(key&(1ull<<33))!=0;
     return l.src<=kInvConst && l.dst<=kInvConst && l.op<=2 && l.ztest<=2 && l.premul<=2 &&
         (!l.hardware_z || (l.native_compose && (l.sloped_depth || !l.zwrite) && l.ztest && !l.storage_depth &&
                           !l.pabe_pass && !l.gs_source_over && !alpha_only)) &&
@@ -3801,6 +3835,8 @@ static bool warm_pipeline_key(std::uint64_t key, Look &l, bool &depth_only, bool
         (!l.live_exact_depth || (l.native_compose && l.ztest && !l.hardware_z && !l.storage_depth && !l.fused_afail)) &&
         (!l.fused_afail || (l.native_compose && !l.direct_color && l.zwrite && l.ztest && !l.two_pass && !l.storage_depth &&
                            !l.pabe_pass && !l.gs_source_over && !depth_only && !alpha_only)) &&
+        (!l.reads_fork_alpha || (!depth_only && !alpha_only &&
+          key==pipe_key(fork_alpha_look(),false,false))) &&
         l.pabe_pass<=2 && !(depth_only && alpha_only) && pipe_key(l,depth_only,alpha_only)==key;
 }
 
@@ -3877,6 +3913,9 @@ static void prepare_scene_pipelines(bool parallel) {
         }
         if (m.source == Source::SnapshotRgba8) use_gs_source_over(look);
         add(look, WorldPath::none, false);
+        if (m.blend==Blend::Opaque && m.source==Source::Stock && m.write==WriteZ::Always &&
+            !look.native_compose && !look.sloped_depth)
+            add(fork_alpha_look(),WorldPath::none,false);
         if (look.two_pass) add(look, WorldPath::none, true);
         if (m.blend == Blend::AddSource && m.source == Source::Stock) {
             look.storage_depth = true;
@@ -4642,13 +4681,14 @@ static SceneWrites scene_batch_writes(const SceneBatch &b) noexcept {
     return result;
 }
 
-static bool scene_full_ct32_opaque_rect(const live::Gen &g, const std::uint32_t *r, const std::uint32_t *s) {
+static bool scene_full_opaque_rect(const live::Gen &g, const std::uint32_t *r,
+                                   const std::uint32_t *s, unsigned color_format) {
     using namespace live;
     constexpr unsigned allowed=32u|512u|2048u; // depth mask/test, color clamp
     const auto test=s[7];
     if (r[1]!=1u || (s[0]&~allowed) || (test&(3u<<28)) ||
         ((s[0]&512u) && ((test>>8)&3u)!=1u) ||
-        s[2]!=SC.logical_w || s[3]!=0u || SC.color_format!=0u || s[4] ||
+        s[2]!=SC.logical_w || s[3]!=color_format || SC.color_format!=color_format || s[4] ||
         !SC.width || !SC.height || !SC.logical_w || !SC.logical_h || !scene_full_x_scissor(s[10]) ||
         (s[11]&65535u) || (s[11]>>16)<SC.logical_h-1) return false;
     // Same f32 endpoints as scene_shape_vertices. This exact full-surface
@@ -4672,7 +4712,7 @@ static bool scene_full_ct32_backdrop(const live::Gen &g,const std::uint32_t *r,c
     return s[0]==(512u|2048u) && s[6]==0x30u && SC.depth_format==0x30u && SC.depth &&
         g.depth_owner && g.depth && g.depth_view && g.depth==g.depth_owner->texture &&
         g.depth_view==g.depth_owner->view && g.depth_owner->integer && g.depth_owner->integer_view &&
-        scene_full_ct32_opaque_rect(g,r,s);
+        scene_full_opaque_rect(g,r,s,0u);
 }
 
 static bool scene_color_fork_compatible(const live::Gen *g,std::uint32_t logical_w,
@@ -5667,7 +5707,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         refuse(why);
     };
     std::size_t pending = r0;
-    bool pending_backdrop = false, pending_color_overwrite=false;
+    bool pending_backdrop = false, pending_color_overwrite=false, pending_rgb_overwrite=false;
     std::size_t backdrop_at=~std::size_t(0);
     const auto emit = [&](bool snapshot, Gen *bank = nullptr) {
         if (pending == LV.runs.size()) return;
@@ -5681,6 +5721,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         o.clear = opened;
         o.backdrop = pending_backdrop;
         o.full_color_overwrite=pending_color_overwrite;
+        o.full_rgb_overwrite=pending_rgb_overwrite;
         // Only the one actual constant-color draw with proven full RGBA
         // coverage and Z=0 can stand for a native attachment clear. Never
         // reinterpret positions, materials or arbitrary GIF/GS primitives.
@@ -5699,7 +5740,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
 
         o.run_first = static_cast<std::uint32_t>(pending);
         o.run_count = static_cast<std::uint32_t>(LV.runs.size() - pending);
-        pending = LV.runs.size(); opened = false; pending_backdrop = pending_color_overwrite = false;
+        pending = LV.runs.size(); opened = false;
+        pending_backdrop = pending_color_overwrite = pending_rgb_overwrite = false;
     };
     std::uint32_t rgba8_draws = 0;
     bool color_initialized = !opened;
@@ -6211,12 +6253,20 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         }
         pending_backdrop |= backdrop_draw;
         if (LV.runs.size()==pending+1 && run.shapes==1) {
-            // The first actual raster in this op must cover RGBA without
-            // sampling either old color view. Later runs may use its output.
-            pending_color_overwrite=ordinary && !b.wide_only &&
-                !snapshot && !bank_copy && full_surface && !l.storage_depth && !l.ztest && l.mask==15u &&
-                !split_draws(l) && !sc[0] && !sc[1] && sc[2]==SC.width && sc[3]==SC.height &&
-                LV.vertices.size()==vertex_begin+6 && scene_full_ct32_opaque_rect(*SC.gen,r,s);
+            // The first raster must cover the entire physical target without
+            // reading old RGB. CT24 still owns only the three color channels.
+            const bool fills_target=ordinary && !b.wide_only && !snapshot && !bank_copy &&
+                full_surface && !l.storage_depth && !l.ztest && !split_draws(l) &&
+                !sc[0] && !sc[1] && sc[2]==SC.width && sc[3]==SC.height && LV.vertices.size()==vertex_begin+6;
+            if (fills_target && l.mask==15u)
+                pending_color_overwrite=scene_full_opaque_rect(*SC.gen,r,s,0u);
+            // The specialized vertex/fragment pair consumes only constant
+            // byte RGB, flat Z and the previous alpha. Reject every material
+            // variant that could require shading, coverage or composition.
+            if (fills_target && l.mask==7u && l.zwrite && !l.blend && !l.native_compose &&
+                !l.sloped_depth && !l.scene_rgba8 && !l.gs_source_over && !l.direct_color &&
+                !l.premul && !l.fix && !l.pabe_pass && !l.fused_afail && !l.hardware_z && !l.live_exact_depth)
+                pending_rgb_overwrite=scene_full_opaque_rect(*SC.gen,r,s,1u);
         }
         const bool motion_seed=LV.motion_capture && !backdrop_draw && full_surface && primitive_kind==1 &&
             !feedback && !bank_copy && !l.storage_depth &&
@@ -7411,6 +7461,20 @@ At1HalBindGroup create_scene_material_group(const SceneBindingKey &key) {
     auto desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
     desc.layout=key.world ? g_gpu.world_layout : g_gpu.render_layout;
     desc.entryCount=key.world ? 11u : 8u; desc.entries=entries;
+    return memlog::new_group(g_gpu.ctx->device,&desc);
+}
+
+At1HalBindGroup create_fork_alpha_group(At1HalBuffer view,At1HalTextureView retained) {
+    auto setup=AT1_HAL_BIND_GROUP_ENTRY_INIT;
+    setup.binding=0;setup.buffer=LV.sbuf;setup.size=AT1_HAL_WHOLE_SIZE;
+    auto viewport=AT1_HAL_BIND_GROUP_ENTRY_INIT;
+    viewport.binding=2;viewport.buffer=view;viewport.size=AT1_HAL_WHOLE_SIZE;
+    auto alpha=AT1_HAL_BIND_GROUP_ENTRY_INIT;
+    alpha.binding=7;alpha.textureView=retained;
+    const At1HalBindGroupEntry entries[]{setup,viewport,alpha};
+    auto desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+    desc.layout=g_gpu.fork_alpha_layout;
+    desc.entryCount=std::size(entries);desc.entries=entries;
     return memlog::new_group(g_gpu.ctx->device,&desc);
 }
 
@@ -10109,9 +10173,10 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
     std::uint64_t copy_count[6]{}, copy_bytes[6]{};
     constexpr const char *fork_event_names[]{"scene-fork-target-rebind","scene-fork-world-color","scene-fork-world-motion-depth",
         "scene-fork-raster-color","scene-fork-raster-auxiliary","scene-fork-raster-motion-depth","scene-fork-canvas",
-        "scene-fork-rgb24","scene-fork-authored","scene-fork-dead-color"};
+        "scene-fork-rgb24","scene-fork-authored","scene-fork-dead-color","scene-fork-ct24-elided"};
     constexpr auto dead_color_event=static_cast<unsigned>(SceneForkReason::count);
-    static_assert(std::size(fork_event_names)==dead_color_event+1);
+    constexpr auto ct24_elided_event=dead_color_event+1;
+    static_assert(std::size(fork_event_names)==ct24_elided_event+1);
     std::array<std::uint64_t,std::size(fork_event_names)> fork_calls{},fork_bytes{};
     constexpr const char *fork_barrier_names[]{"scene-fork-before-encode-end","scene-fork-before-encode-boundary",
         "scene-fork-before-reader","scene-fork-before-snapshot","scene-fork-before-raster-rgb24",
@@ -10127,6 +10192,10 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
     std::uint64_t field_groups=0,field_shapes=0,field_elided_bytes=0;
     std::uint64_t field_direct_groups=0,field_direct_bytes=0;
     SceneBindings bindings;
+    // The proven writer is the next color operation within this encode.
+    // Hold its group until then, even if an intervening operation aborts.
+    std::unique_ptr<std::remove_pointer_t<At1HalBindGroup>,decltype(&memlog::del_group)>
+        fork_alpha_group(nullptr,&memlog::del_group);
     auto &source_bindings=source_scene_bindings();
     source_bindings.begin_source(LV.render_gen);
     FieldBatch field;
@@ -10595,10 +10664,20 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
         }
         case LOp::SceneFork: {
             close();
-            const auto [initialize,barrier]=fork_replacement(std::span(LV.ops).subspan(LV.cursor),upto,*op.g);
+            auto [initialize,barrier,inherit_alpha]=fork_replacement(std::span(LV.ops).subspan(LV.cursor),upto,*op.g);
+            if (inherit_alpha) {
+                const auto look=fork_alpha_look();
+                if (op.src->color!=op.g->color && pipeline_for(look,false,false)) {
+                    const SceneEncodeTime::Scope timed(scene_time,SceneEncodeTime::material_bind);
+                    fork_alpha_group.reset(create_fork_alpha_group(op.g->view_buf,op.src->color_view));
+                }
+                if (fork_alpha_group) initialize->reads_fork_alpha=true;
+                else initialize=nullptr;
+            }
             const auto pixels=std::uint64_t(op.g->w)*op.g->h;
             if (trace_copies) {
-                const auto reason=initialize ? dead_color_event : static_cast<unsigned>(op.fork_reason);
+                const auto reason=initialize ? (inherit_alpha ? ct24_elided_event : dead_color_event) :
+                    static_cast<unsigned>(op.fork_reason);
                 ++fork_calls[reason];fork_bytes[reason]+=pixels*4;
                 if (!initialize) {
                     const auto stop=static_cast<unsigned>(scene_fork_barrier(barrier,upto,*op.g));
@@ -10747,6 +10826,18 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                 for (unsigned n=0;n<draw.run_count;++n) {
                     const auto &run=LV.runs[draw.run_first+n];
                     const auto [si,setup]=texture_setup(run);
+                    auto &binding=items[prepared++];
+                    binding.op=&draw;
+                    binding.run=&run;
+                    binding.depth_write_bound=screen_depth_upper_bound(setup);
+                    if (draw.reads_fork_alpha) {
+                        binding.group=fork_alpha_group.release();
+                        binding.owned=true;
+                        previous.reset();
+                        if (trace_copies) ++binding_creates;
+                        continue;
+                    }
+                    if (compare_group==&op) binding.compare=z_compare[oi];
                     std::shared_ptr<DecodedTexture> texture;
                     if (run.look.scene_rgba8) {
                         const auto &replacement=std::get<std::shared_ptr<const ::at1::hd::Image>>(LV.material_sources[si]);
@@ -10766,11 +10857,6 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                     const bool destination_read=(run.look.native_compose && !setup[51]) || run.look.gs_source_over;
                     const auto *shadow=destination_read ? scene_shadow(g) : nullptr;
                     if (destination_read && !shadow) throw std::runtime_error("Native destination snapshot unavailable");
-                    auto &binding=items[prepared++];
-                    binding.op=&draw;
-                    binding.run=&run;
-                    if (compare_group==&op) binding.compare=z_compare[oi];
-                    binding.depth_write_bound=screen_depth_upper_bound(setup);
                     if (LV.motion_capture) binding.motion_texture=texture;
                     bool hit=false;
                     const SceneBindingKey key{LV.sbuf,LV.dummy_buf,g.view_buf,
@@ -10887,6 +10973,11 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                     return false;
                 };
                 Look look=r.look;
+                if (item.op->reads_fork_alpha) {
+                    look=fork_alpha_look();
+                    draw(pipeline_for(look,false,false),look,false,false,r.first_vertex,r.vertices);
+                    continue;
+                }
                 look.live_exact_depth=live_exact_depth;
                 look.hardware_z=item.compare==ZCompare::attachment || item.compare==ZCompare::attachment_fused;
                 if (item.compare==ZCompare::attachment_fused ||

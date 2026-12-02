@@ -1864,6 +1864,29 @@ fn fs(raw: VOut) -> NativeOut {
     return NativeOut(color(in,shade(in)),source_depth(in));
 }
 
+// Admission proves one full opaque sprite: all six authored vertices
+// share the byte RGB and the flat integer Z. Keep the same clip position
+// and D32 depth as vs, but load exact Z only at vertices, not per pixel.
+struct ForkScreenOut {
+    @invariant @builtin(position) pos: vec4f,
+    @location(0) @interpolate(flat) rgb: vec3f,
+    @location(1) @interpolate(flat) integer_depth: u32,
+}
+
+@vertex
+fn vs_ct24_fork(v: VIn) -> ForkScreenOut {
+    let b=setup_base(v.si);
+    let p=v.pos/view.xy;
+    return ForkScreenOut(vec4f(p.x*2.0-1.0,1.0-p.y*2.0,v.z,1.0),
+        v.col.rgb/255.0,min(setups[b+48u],setups[b+23u]));
+}
+
+@fragment
+fn fs_ct24_fork(in: ForkScreenOut) -> NativeOut {
+    let alpha=textureLoad(dst_tex,vec2i(in.pos.xy),0).a;
+    return NativeOut(vec4f(in.rgb,alpha),in.integer_depth);
+}
+
 @fragment
 fn fs_color(raw: VOut) -> @location(0) vec4f {
     let in=discrete_fragment(raw);
