@@ -41,6 +41,7 @@ template<class Handle> void release_overlay(Handle handle) {
 }
 bool block = false, inside_present = false, release = false;
 int presents = 0, texture_releases = 0, view_releases = 0, acquisitions = 0, submissions = 0;
+unsigned surface_configures = 0;
 std::vector<At1HalCommandBuffer> submitted_commands;
 // Hold only the optional command encoder handed to Finish. Canonical
 // command buffers stay independent and their queue/ACKs remain observable.
@@ -196,7 +197,7 @@ At1HalStatus at1HalSurfacePresent(At1HalSurface) {
         ps2::renderer::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
     return fake::present_status;
 }
-void at1HalSurfaceConfigure(At1HalSurface, const At1HalSurfaceConfiguration *) {}
+void at1HalSurfaceConfigure(At1HalSurface, const At1HalSurfaceConfiguration *) { ++fake::surface_configures; }
 void at1HalTextureViewRelease(At1HalTextureView) { ++fake::view_releases; }
 void at1HalBindGroupAddRef(At1HalBindGroup) {}
 void at1HalBindGroupRelease(At1HalBindGroup handle) { if (reinterpret_cast<std::uintptr_t>(handle)>1000) fake::release_overlay(handle); }

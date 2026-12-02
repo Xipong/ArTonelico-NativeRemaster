@@ -32,7 +32,7 @@ namespace ps2::renderer::gpu::hw {
 namespace fake {
 using namespace ps2::renderer::gpu;
 namespace scene=at1::wgpu_scene;
-std::uintptr_t next_texture=100;
+std::uintptr_t next_texture=100, scene_group=81;
 bool slow_fixture=false;
 std::vector<double> sampled_alphas;
 std::vector<at1::scene_motion::Sample> sampled_times;
@@ -98,7 +98,7 @@ bool stage_scene(std::uint64_t source) {
     g_scene_texture.texture.color=color;
     g_scene_texture.texture.generation=source;
     g_scene_texture.texture.motion_candidate=has_pose ? source : 0;
-    g_scene_texture.group=reinterpret_cast<At1HalBindGroup>(81);
+    g_scene_texture.group=reinterpret_cast<At1HalBindGroup>(scene_group);
     g_picture.texture_scene=true;
     return true;
 }
@@ -1294,6 +1294,8 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
     g_shader_backend="vulkan";
     const bool scheduled_rate=scenario.starts_with("hz");
     const bool phase_offset=scenario=="hz360-phase-offset";
+    const bool cross_source=scenario=="acquire-cross-source";
+    const bool cross_capped=scenario=="acquire-cross-capped";
     const auto hz=scheduled_rate ? std::atoi(scenario.data()+2) : 240;
     hp::set_interpolation_hz(hz);
     at1::window_ui::publish_display({1280,720,1280,720,1});
@@ -1333,7 +1335,11 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
     fake::expect_ack(1,ps2::native_pointer_source(7,left_frame),true);
     if (scenario=="source-fence") fake::queue_empty=false;
     if (scenario=="cut") ++fake::scene_lifetime;
+    if (cross_source || cross_capped) fake::scene_group=82;
     submit(right_frame,first+1ms,last,52,right_epoch,ee_a+ee_span);
+    auto successor_geometry=std::make_shared<desktop_input::PresentedGeometry>();
+    successor_geometry->identity={right_frame,right_epoch,1,right_frame,3};
+    if (cross_source || cross_capped) g_picture.pointer_geometry=successor_geometry;
     const auto pair=scheduled_motion_pair();
     const auto pending=ps2::native_pointer_source(right_epoch,right_frame);
     const auto source_fence=g_live_submissions.seal_index;
@@ -1390,14 +1396,14 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
                       "source fence was replaced by CPU handoff completion");
                 fake::poll_completed_index=source_fence;
             }
-            if (scenario=="draw-fence" || scenario=="completion-poll") fake::queue_empty=false;
+            if (scenario=="draw-fence" || scenario=="completion-poll" || cross_source) fake::queue_empty=false;
             check(attempt()==PictureAdmission::deferred && fake::midpoint_draws==1,
                   "native pose was not recorded before its visual deadline");
             check(fake::acquisitions==initial_acquires,"motion recording acquired a drawable before its deadline");
             const auto draw_fence=g_live_submissions.last;
             advance(request.deadline);
             if (scenario=="source-fence") fake::poll_completed_index=draw_fence;
-            if (scenario=="draw-fence") {
+            if (scenario=="draw-fence" || cross_source) {
                 fake::complete_work(source_fence);
                 check(g_live_submissions.last==draw_fence && draw_fence>source_fence,
                       "fixture did not retain the exact unfinished motion draw");
@@ -1416,12 +1422,24 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
             }
             if (scenario=="acquire-failure") fake::acquire=At1HalSurfaceGetCurrentTextureStatus_Timeout;
             if (scenario=="acquire-expiry") fake::after_acquire=[&] { advance(request.expires); };
+            if (cross_source || cross_capped) fake::after_acquire=[&] {
+                if (cross_capped) {
+                    advance(last-1ms);
+                    check(hp::boundary.begin(last-1ms) && hp::boundary.deadline()>last,
+                          "fixture did not leave the original gated by the display cap");
+                }
+                advance(last);
+            };
             if (scenario=="acquire-resize") fake::after_acquire=[] {
                 at1::window_ui::publish_display({1280,720,1280,720,2});
             };
             const auto shown=fake::presents;
             const auto unique=motion::shown;
             const auto original_group=motion::left.binding();
+            const auto acquisitions=fake::acquisitions, submissions=fake::submissions;
+            const auto texture_releases=fake::texture_releases, view_releases=fake::view_releases;
+            const auto configurations=fake::surface_configures;
+            const auto waits=fake::waited.size();
             if (scenario=="completion-poll") {
                 // The recorded pose is complete, but its new presentation
                 // reader will be delivered only by the post-release poll.
@@ -1433,7 +1451,8 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
                 fake::trace_present_completion=true;
             }
             const auto result=attempt();
-            if (scenario=="draw-fence") {
+            if (cross_source) post::drain();
+            if (scenario=="draw-fence" || cross_source) {
                 check(g_live_submissions.completed==source_fence && g_live_submissions.last>draw_fence,
                       "same-queue blit did not follow the exact draw without pretending completion");
                 fake::complete_work(g_live_submissions.last);
@@ -1451,7 +1470,22 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
                 check(result==PictureAdmission::rejected && fake::presents==shown && motion::shown==unique,
                       "failed acquire became a successful motion present");
                 fake::acquire=At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal;
-            } else if (scenario=="acquire-expiry" || scenario=="acquire-resize") {
+            } else if (cross_source) {
+                check(result==PictureAdmission::pending || result==PictureAdmission::completed,
+                      "due successor did not accept the acquired drawable");
+                fake::expect_ack(2,pending,true);
+                check(fake::events().back().geometry==successor_geometry,
+                      "forwarded drawable did not carry the original pointer receipt");
+                check(fake::acquisitions==acquisitions+1 && fake::submissions==submissions+1 &&
+                      fake::presents==shown+1 && fake::texture_releases==texture_releases+1 &&
+                      fake::view_releases==view_releases+1 && !fake::outstanding_image &&
+                      fake::surface_configures==configurations && fake::waited.size()==waits &&
+                      motion::shown==unique,
+                      "forwarded drawable repeated work, lost ownership or counted motion");
+                check(original_group!=g_scene_texture.group && fake::encoded_draws.size()==1 &&
+                      fake::encoded_draws.front().group==g_scene_texture.group,
+                      "due successor did not sample its native picture");
+            } else if (scenario=="acquire-expiry" || scenario=="acquire-resize" || cross_capped) {
                 check(result==PictureAdmission::completed && fake::presents==shown+1 && motion::shown==unique,
                       "invalidated drawable was abandoned or counted as motion");
                 check(fake::encoded_draws.size()==1 && fake::encoded_draws.front().group==original_group,
@@ -1479,12 +1513,16 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
             }
         }
     }
-    untouched();
+    if (!cross_source && !cross_capped) untouched();
     fake::queue_empty=true;
     // Restore the display descriptor after testing an acquired image's stale epoch.
     if (scenario=="acquire-resize") at1::window_ui::publish_display({1280,720,1280,720,1});
+    const auto acquisitions=fake::acquisitions, shows=fake::presents;
     advance(last); service_gpu_presentation(false,nullptr,true); post::drain();
-    if (phase_offset) {
+    if (cross_source)
+        check(fake::acquisitions==acquisitions && fake::presents==shows,
+              "native service presented the forwarded successor twice");
+    if (phase_offset || cross_capped) {
         check(fake::events().size()==1 && hp::boundary.deadline()>last,"source bypassed the live cap");
         advance(hp::boundary.deadline());
         service_gpu_presentation(false,nullptr,true); post::drain();
