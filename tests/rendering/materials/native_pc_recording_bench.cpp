@@ -11,11 +11,22 @@ int recording_benchmark(int argc,char **argv) {
     const unsigned samples=argc>1 ? unsigned(std::stoul(argv[1])) : 50;
     const unsigned warmup=argc>2 ? unsigned(std::stoul(argv[2])) : 16;
     const unsigned instances=argc>3 ? unsigned(std::stoul(argv[3])) : 1100;
+    const std::string_view mode=argc>4 ? argv[4] : "adaptive";
+    const std::string_view grouping=argc>5 ? argv[5] : "coherent";
     need(samples && samples<=1000 && warmup<=100 && instances && instances<=2200,"bounded recording benchmark inputs");
+    need(mode=="direct" || mode=="indirect" || mode=="adaptive","known dispatch benchmark mode");
+    need(grouping=="coherent" || grouping=="fragmented","known benchmark material grouping");
     need(gpu::init(Mode::primary) && g_pc_scene,"headless benchmark renderer initialization");
     initialize(PSMCT32);
     hw::scene_motion_capture(true);
     need(g_gpu.world_indirect && g_gpu.world_indirect_count,"counted indirect benchmark capabilities");
+    g_gpu.world_indirect=mode!="direct";
+    // Keep one benchmark source usable against older production revisions
+    // which generated every eligible draw unconditionally.
+    [&]<class GpuState>(GpuState &gpu) {
+        if constexpr(requires {gpu.world_indirect_min_batch;})
+            gpu.world_indirect_min_batch=mode=="indirect" ? 1u : 2u;
+    }(g_gpu);
     auto base=shared_recipe(PSMCT32,0x8101,at1_tim2_transfer::kNativeSourceBit|0x50434d8101ull);
     std::vector<Recipe> recipes;
     std::vector<Layer> expected;
@@ -24,7 +35,7 @@ int recording_benchmark(int argc,char **argv) {
         auto item=base;item.source.instance=0x10000+i;
         item.source.model[3]={i%37==0 ? 2000.f : float(4+(i%5)*8),
             float(4+((i/5)%3)*12),float((i%3)*8),1};
-        expected.push_back(describe(item,i,2));
+        expected.push_back(describe(item,i,grouping=="fragmented" ? 2+(i&1u) : 2));
         left.push_back(queue(item));recipes.push_back(std::move(item));
     }
     oracle(read(encode(),SC.gen->color,SC.gen->depth),expected,PSMCT32,"benchmark original",3);
@@ -86,8 +97,9 @@ int recording_benchmark(int argc,char **argv) {
     measure_world=true;frame.trace=true;
     record(1,false);
     measure_world=false;frame.trace=false;
-    std::printf("BENCH_COUNTS instances=%u buckets=%u passes=%u dispatches=%u draws=%u\n",
-        instances,world_indirect_calls,world_passes,world_compute_dispatches,world_raster_draws);
+    std::printf("BENCH_COUNTS instances=%u buckets=%u passes=%u dispatches=%u draws=%u mode=%.*s grouping=%.*s\n",
+        instances,world_indirect_calls,world_passes,world_compute_dispatches,world_raster_draws,
+        int(mode.size()),mode.data(),int(grouping.size()),grouping.data());
     for(unsigned i=0;i<samples;++i)record(i,true);
     verify();
     std::printf("BENCH_ACCEPT samples=%u warmup=%u original_oracles=2 sampled_oracles=6 dimensions=%ux%u\n",

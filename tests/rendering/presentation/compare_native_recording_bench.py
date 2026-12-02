@@ -35,6 +35,10 @@ def main():
     parser.add_argument('--samples', type=int, default=50)
     parser.add_argument('--warmup', type=int, default=16)
     parser.add_argument('--instances', type=int, default=1100)
+    parser.add_argument('--baseline-mode', choices=('direct', 'indirect', 'adaptive'), default='adaptive')
+    parser.add_argument('--candidate-mode', choices=('direct', 'indirect', 'adaptive'), default='adaptive')
+    parser.add_argument('--grouping', choices=('coherent', 'fragmented'), default='coherent',
+                        help='shared depth state or alternating strict/non-strict depth singleton buckets')
     args = parser.parse_args()
     if not (1 <= args.pairs <= 20 and 1 <= args.samples <= 1000 and
             0 <= args.warmup <= 100 and 1 <= args.instances <= 2200):
@@ -42,6 +46,7 @@ def main():
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     binaries = {side: getattr(args, side).resolve(strict=True) for side in ('baseline', 'candidate')}
+    modes = {side: getattr(args, side + '_mode') for side in binaries}
     common = {key: value for key, value in os.environ.items() if not key.startswith(('PS2_', 'AT1_'))}
     common.update(PS2_GPU_BACKEND='vulkan', AT1_TEST_SOFTWARE_ADAPTER='1',
                   PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0', LP_NUM_THREADS='4')
@@ -52,7 +57,8 @@ def main():
             work = output / side
             (work / 'run').mkdir(parents=True, exist_ok=True)
             env = common | dict(XDG_RUNTIME_DIR=str(work / 'run'), XDG_CACHE_HOME=str(work / 'cache'))
-            command = [str(binaries[side]), str(args.samples), str(args.warmup), str(args.instances)]
+            command = [str(binaries[side]), str(args.samples), str(args.warmup), str(args.instances),
+                       modes[side], args.grouping]
             begin = time.monotonic()
             run = subprocess.run(command, env=env, capture_output=True, text=True,
                                  timeout=max(180, args.samples * 3))
@@ -75,7 +81,8 @@ def main():
         writer = csv.DictWriter(stream, fieldnames=['pair', 'side', 'index', 'quarter', 'us'])
         writer.writeheader(); writer.writerows(rows)
     summary = dict(pairs=args.pairs, samples_per_process=args.samples, warmup_per_process=args.warmup,
-                   instances=args.instances, lp_num_threads=4, percentile='linear interpolation; no samples dropped',
+                   instances=args.instances, modes=modes, grouping=args.grouping,
+                   lp_num_threads=4, percentile='linear interpolation; no samples dropped',
                    scope='CPU record_sample only; encoder creation/finish, submit, waits and readbacks excluded',
                    statistics={side: distribution([row['us'] for row in rows if row['side'] == side]) for side in binaries},
                    runs=runs)
