@@ -1171,7 +1171,9 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         if(model_program==1)geometry->vertices[3].local={-15,-8,0,1};
     }
     reset_apron_scene(); hw::scene_extent(w,h,w,h,true,x_scale);
-    const std::array<unsigned,4> texels{0x80487c1fu,0x80675492u,0x80309f52u,0x80f04b82u};
+    const std::array<unsigned,4> texels=right_panorama
+        ? std::array{0x60487c1fu,0x60487c1fu,0x60487c1fu,0x60487c1fu}
+        : std::array{0x80487c1fu,0x80675492u,0x80309f52u,0x80f04b82u};
     std::shared_ptr<::at1::hd::Image> image;
     if(replacement) {
         image=std::make_shared<::at1::hd::Image>();
@@ -1184,8 +1186,9 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     const auto layout=authored_scene::layout.load();
     const auto frame=[&](std::uint64_t token,const Qmap &q,bool claimed,double time=0) {
         hw::scene_motion_audit(token);
-        auto ground=state(0,PSMCT24,w,h);
-        ground.ctx[0].frame=std::uint64_t(w/64)<<16|std::uint64_t(PSMCT24)<<24;
+        const unsigned color_psm=right_panorama ? PSMCT32 : PSMCT24;
+        auto ground=state(0,color_psm,w,h);
+        ground.ctx[0].frame=std::uint64_t(w/64)<<16|std::uint64_t(color_psm)<<24;
         ground.ctx[0].scissor=(std::uint64_t(w-1)<<16)|(std::uint64_t(h-1)<<48);
         ground.ctx[0].zbuf=0x0a000080u;
         ground.ctx[0].test=0x30000;
@@ -1195,7 +1198,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         queue_state(back,bg,0); submit();
         queue_state(ground,bg,0); submit();
         auto field=ground;
-        field.prim=world_fan ? 0x75u : 0x174u;
+        field.prim=right_panorama ? 0x15u : world_fan ? 0x75u : 0x174u;
         if(particle==1)field.prim=0x176u;
         if(discrete)field.prim=0x178u+(discrete-1u);
         if(modeled)field.prim=discrete ? 0x58u+discrete-1u : 0x5cu; // lit, textured Gouraud; these banks have no FGE
@@ -1203,7 +1206,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         auto &c=field.ctx[0];
         c.xyoffset=(std::uint64_t(2048-h/2)<<36)|(std::uint64_t(2048-w/2)<<4);
         c.tex0=tbp|(1ull<<14)|(1ull<<26)|(1ull<<30)|(1ull<<34);
-        c.tex1=1u<<5;
+        c.tex1=right_panorama ? 0u : 1u<<5;
         c.alpha=0x44u|(128ull<<32);
         c.test=0x50000u;
         std::array<Reg128,4> corners{};
@@ -1539,6 +1542,14 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         at1HalSubmit(g_queue,1,&cmd);at1HalCommandBufferRelease(cmd);at1HalEncoderRelease(enc);
         const auto rgba=read_color(out);
         const auto depth=probe.read(target->views().depth,w,h);
+        if(right_panorama) {
+            const unsigned center=(h/2)*w;
+            const auto body=center+560, edge=center+639, ground=center+400;
+            need(depth[body]==depth[edge] && depth[body]!=depth[ground],
+                 "panorama side must cover the last column at source depth");
+            need((rgba[body]>>24)==(rgba[edge]>>24) && (rgba[body]>>24)!=(rgba[ground]>>24),
+                 "panorama side must write the source alpha through the last column");
+        }
         const auto [reference,unused,expected_z]=frame(right_token+1+n++,source(sample.alpha()),false,sample.alpha());
         const auto expected_rgba=read_color(reference.color);
         if(rgba!=expected_rgba || depth!=expected_z) {
