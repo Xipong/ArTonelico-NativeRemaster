@@ -1314,6 +1314,8 @@ struct LiveSubmissions {
             require_live_device();
             collect();
             waits.fetch_add(1, std::memory_order_relaxed);
+            if (step.tail.begin != tail_trace::Clock::time_point{})
+                tail_trace::event("oldest-fence-index",frame,oldest,epoch,step.tail.begin,tail_trace::Clock::now());
         }
     }
     // Render owner only after a nonblocking CPU handoff check. Reserve one
@@ -1349,6 +1351,8 @@ struct LiveSubmissions {
                 static_cast<unsigned long long>(frame));
             exit_failed_presentation();
         }
+        if (step.tail.begin != tail_trace::Clock::time_point{})
+            tail_trace::event("submission-index",frame,fence,epoch,step.tail.begin,tail_trace::Clock::now());
         last=fence;
         g_window_payload_pool.submitted(fence);
         if (motion_seal) { seal_frame=motion_seal; seal_index=fence; seal_produced=host_presentation::Clock::now(); }
@@ -1397,7 +1401,7 @@ void run(Job &j) {
 
 
     require_live_device();
-    const auto from = std::chrono::steady_clock::now();
+    const auto from = wt::g_on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 
     if (j.blit) write_picture_uniform(j.blit_words, true);
     j.blit = false;
@@ -1466,8 +1470,12 @@ void run(Job &j) {
             ns(frontier_queue-frontier_begin),ns(frontier_end-frontier_queue));
         j.frontier_frame=j.frontier_serial=0;
     }
-    g_state->ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - from).count());
-    ++g_state->jobs;
+    if (wt::g_on) {
+        const auto elapsed=std::chrono::steady_clock::now()-from;
+        g_state->ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count(),
+                              std::memory_order_relaxed);
+        g_state->jobs.fetch_add(1,std::memory_order_relaxed);
+    }
 }
 
 #ifdef _WIN32
@@ -1580,8 +1588,8 @@ void go() {
 
 bool wt::post_totals(std::uint64_t &ns, std::uint64_t &jobs) {
     if (!post::g_state) return false;
-    ns = post::g_state->ns;
-    jobs = post::g_state->jobs;
+    ns = post::g_state->ns.load(std::memory_order_relaxed);
+    jobs = post::g_state->jobs.load(std::memory_order_relaxed);
     return true;
 }
 
