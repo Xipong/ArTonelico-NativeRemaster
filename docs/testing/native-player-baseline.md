@@ -244,9 +244,10 @@ The trace records EE World lease waits of 50 microseconds or longer.
 | `scene-pipeline-miss` | exact PSO key | success |
 | `scene-native-pipeline-miss` | native blend/coverage/depth PSO key | success |
 | `scene-depth-export` | pure D32 export (1) or preserve-high-bits export (0) | pixels |
+| `scene-depth-export-*` | same export, attributed to its actual consumer | same pixels; do not add to the total row |
 | `scene-pipeline-validation` | same key | blocking poll count |
 | `scene-fork-copy` | copies preserving leased color | bytes |
-| `scene-fork-{target-rebind,world-color,world-motion-depth,raster-color,raster-auxiliary,raster-motion-depth,canvas,rgb24,authored}` | actual color forks by the operation that requested the new generation | bytes |
+| `scene-fork-{target-rebind,world-color,raster-color,raster-auxiliary,canvas,rgb24,authored}` | actual color forks by the operation that requested the new generation | bytes |
 | `scene-fork-dead-color` | color forks skipped before a complete RGBA overwrite in the same encode | bytes avoided |
 | `scene-fork-before-*` | actual color forks by the first reader, snapshot, unproven writer or encode boundary that kept the copy | bytes |
 | `scene-masked-import-copy` | ordered partial import copies | bytes |
@@ -257,6 +258,9 @@ The trace records EE World lease waits of 50 microseconds or longer.
 | `motion-record`, `motion-finish` | optional slot ordinal | slot expiry in steady-clock nanoseconds |
 | `submission-index` | submitted fence index | queue epoch |
 | `oldest-fence-index` | fence index the render owner waited for | queue epoch |
+
+Depth-only source publications share their immutable color lease and do not
+request a color fork. The remaining fork reasons name actual color writers.
 
 Join both fields to attribute an oldest-fence wait to the earlier submission's
 source frame. Include preceding source frames in the trace range. Measure frame
