@@ -6,12 +6,15 @@
 #include <filesystem>
 #include <span>
 #include <string>
+#include <vector>
+
+namespace ps2::at1_tim2_transfer { struct Upload; }
 
 namespace ps2::at1_texture_labels {
 enum class CaptionStyle : std::uint8_t {
     menu, status_gradient, status_neutral, system_option, save_empty, formation, shop_category,
     command, heading, stat, map_place, map_selected, map_town, result_name, result_recovery, enemy_name,
-    charge_harmony, charge_boost, charge_level,
+    charge_harmony, charge_boost, charge_level, turn_marker,
 };
 struct Source {
     std::uint32_t sprite;
@@ -45,6 +48,7 @@ bool state_requires_cold_boot();
 // prepared replacement occupies this draw's ordered renderer slot.
 bool draw_source(Cpu &,const Binding &,screen_source::Draw &);
 bool draw_stretched_source(Cpu &,const Binding &,screen_source::Draw &);
+std::vector<std::uint8_t> localize_battle_turn_image(const at1_tim2_transfer::Upload &);
 struct Counters { std::uint64_t loaded{}, matched{}, submitted{}, refused{}, layout_refused{}, font_glyphs{}, prepared{}; };
 Counters counters();
 }

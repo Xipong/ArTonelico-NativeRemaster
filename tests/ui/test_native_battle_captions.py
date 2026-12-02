@@ -123,6 +123,43 @@ class BattleCaptions(unittest.TestCase):
             self.assertEqual(len(modified),21)
             self.assertEqual([i for i,pair in enumerate(zip(default, modified)) if pair[0]!=pair[1]],[0,10,17,19,20])
 
+    def test_turn_queue_source_pixels(self):
+        elf = os.environ.get('AT1_ELF')
+        catalog = os.environ.get('AT1_LABEL_CATALOG')
+        rpk = os.environ.get('AT1_BATTLE_RPK')
+        if not (elf and catalog and rpk):
+            self.skipTest('AT1_ELF + AT1_LABEL_CATALOG + AT1_BATTLE_RPK required for TURNICON2')
+        from artonelico_resources import decompress_lzr
+        from struct import unpack_from
+        with Path(rpk).open('rb') as f:
+            f.seek(1257312256)
+            extent = f.read(3982)
+        self.assertEqual(hashlib.sha256(extent).hexdigest(),
+                         '4ef37e997338ac849b2791efe7d0f8631725f1e6a96529d517b23aa3daff7d0b')
+        tim = decompress_lzr(extent, maximum_size=32768)
+        self.assertEqual(unpack_from('<II', tim), (0x10, 9))
+        palette_bytes = unpack_from('<I', tim, 8)[0]
+        self.assertEqual(unpack_from('<HH', tim, 16), (256, 1))
+        palette = unpack_from('<256H', tim, 20)
+        self.assertEqual([palette[index] for index in (0, 15, 20, 47, 54)],
+                         [0, 0xAD6B, 0xB9CE, 0xDEF7, 0xFFFF])
+        self.assertEqual([palette[index] for index in (1, 55, 59, 65, 70)],
+                         [0, 0x8802, 0xAC0B, 0xDC17, 0xFC1F])
+        self.assertEqual(unpack_from('<HH', tim, 8 + palette_bytes + 8), (64, 128))
+        pixels = tim[8 + palette_bytes + 12:]
+        self.assertEqual(len(pixels), 128 * 128)
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / 'battle-turn'
+            self.build_consumer(binary, elf)
+            image = Path(tmp) / 'turn-indexed.bin'
+            image.write_bytes(pixels)
+            env = dict(os.environ, AT1_TEST_TURN_INDEXED_IMAGE=str(image))
+            for locale in ('JP', 'RU'):
+                result = subprocess.run([str(binary), elf, catalog, 'turn-' + locale.lower()],
+                                        env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f'PASS {locale} turn queue', result.stdout)
+
     def test_installed_editable_table(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary=Path(tmp)/'battle-text'

@@ -13,6 +13,8 @@
 #include "at1_map_captions.hpp"
 #include "at1_pc_caption_font.hpp"
 #include "at1_result_captions.hpp"
+#include "at1_sha256.hpp"
+#include "at1_texture_manager.hpp"
 #include "at1_ui_layout_data.hpp"
 #include "at1_utf8.hpp"
 #include "ps2/memory.hpp"
@@ -157,6 +159,7 @@ constexpr CaptionMetrics caption_metrics(CaptionStyle style) {
     case CaptionStyle::formation: return {12, 8, true};
     case CaptionStyle::shop_category: return {8, 6, true};
     case CaptionStyle::command: return {16, 3, false};
+    case CaptionStyle::turn_marker: return {0, 3, false};
     case CaptionStyle::result_name: case CaptionStyle::result_recovery: return {4, 6, false};
     case CaptionStyle::charge_harmony: case CaptionStyle::charge_boost: return {16, 8, true};
     case CaptionStyle::charge_level: return {8, 6, true};
@@ -260,7 +263,8 @@ bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canva
             (style == CaptionStyle::map_selected || style == CaptionStyle::system_option ||
              style == CaptionStyle::enemy_name) ? 6 :
             style == CaptionStyle::shop_category ? 5 : 4;
-        const auto rim=style == CaptionStyle::save_empty || is_result_style(style) ? Mask{} : dilate(ink,w,h,radius);
+        const bool plain=style == CaptionStyle::turn_marker || is_result_style(style);
+        const auto rim=style == CaptionStyle::save_empty || plain ? Mask{} : dilate(ink,w,h,radius);
         const auto dark=(style == CaptionStyle::formation || style == CaptionStyle::enemy_name) ? dilate(ink,w,h,8) :
             blue_gradient ? dilate(ink,w,h,5) : Mask{};
         const auto shade=blue_gradient || style == CaptionStyle::heading ||
@@ -319,8 +323,8 @@ bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canva
             } else if (style == CaptionStyle::map_place) {
                 pixel=over(0,{74,34,182},rim[i]);
                 pixel=over(pixel,{255,255,255},ink[i]);
-            } else if (is_result_style(style)) {
-                const auto color=style==CaptionStyle::result_name ? std::array{255,255,255} : std::array{52,229,180};
+            } else if (plain) {
+                const auto color=style==CaptionStyle::result_recovery ? std::array{52,229,180} : std::array{255,255,255};
                 pixel=over(0,color,ink[i]);
             } else if (style == CaptionStyle::map_selected || style == CaptionStyle::map_town) {
                 const bool town=style==CaptionStyle::map_town;
@@ -1315,6 +1319,71 @@ bool draw_stretched_source(Cpu &c,const Binding &b,screen_source::Draw &draw) {
     prepare_catalog(b);
     return draw_result_caption(c,b,draw,true) || draw_charge_caption(c,b,draw);
 }
+std::vector<std::uint8_t> localize_battle_turn_image(const at1_tim2_transfer::Upload &source) {
+    // Retail registry 810 names fpack/battle.fp member 56, TURNICON2.tim.
+    // 108e58 copies its power-of-two T8 rows unchanged into the upload.
+    constexpr auto descriptor=at1_texture_manager::descriptors+810u*at1_texture_manager::stride;
+    constexpr unsigned size=128;
+    constexpr at1::identity::Hash original{
+        0xdc,0x90,0x06,0x14,0x16,0xef,0x53,0xbd,0x4c,0x74,0xec,0x06,0x2a,0x9d,0xc1,0x3d,
+        0x39,0x8d,0x45,0xed,0x48,0xa0,0xa5,0x46,0x14,0x60,0x6e,0x48,0xb0,0x56,0x36,0xd0
+    };
+    if (source.source!=at1_tim2_transfer::SourceIdentity{descriptor,0,0} ||
+        !state.ready || state.faces.empty() ||
+        source.width!=size || source.height!=size || source.pixels.size()!=size*size ||
+        (source.format!=0x13 && source.format!=0x1b) || at1::identity::sha256(source.pixels)!=original)
+        return {};
+
+    struct Marker {
+        unsigned x,y,width,height;
+        std::uint8_t last_ink_index;
+        std::array<std::uint8_t,5> palette;
+        std::u32string_view text;
+    };
+    // These are glyph bounds inside descriptors 4a11ec and 4a122c.
+    // The white BOSS ink shares a narrow strip with the magenta enemy icon.
+    // Only its grayscale indices belong to the label. ACTION is outside its frame.
+    // The pinned TIM has one CLUT: its entries 0 and 1 are transparent and
+    // both labels reuse the existing grayscale/magenta ramps from that bank.
+    static constexpr std::array markers{
+        Marker{0,48,10,36,54,{0,15,20,47,54},U"БОСС"},
+        Marker{119,47,9,47,255,{1,55,59,65,70},U"ХОД"},
+    };
+    static const auto ink=[] {
+        std::array<ui::Canvas,markers.size()> result;
+        for (std::size_t i=0;i<markers.size();++i) {
+            const auto &marker=markers[i];
+            Label label;
+            label.text=marker.text;
+            label.width=int(marker.height);
+            label.height=int(marker.width);
+            label.preferred=label.minimum=11;
+            label.align=1;
+            require(outline_a(label,state.faces,result[i],nullptr,CaptionStyle::turn_marker),
+                    "Native turn queue label exceeds its source glyph bounds");
+        }
+        return result;
+    }();
+
+    std::vector<std::uint8_t> pixels(source.pixels.begin(),source.pixels.end());
+    for (std::size_t i=0;i<markers.size();++i) {
+        const auto &marker=markers[i];
+        const auto &canvas=ink[i];
+        constexpr unsigned density=4, max_coverage=128*density*density;
+        for (unsigned y=0;y<marker.height;++y) for (unsigned x=0;x<marker.width;++x) {
+            auto &index=pixels[(marker.y+y)*size+marker.x+x];
+            if (index>marker.last_ink_index) continue;
+            // Keep the source orientation (baseline points up the turn rail).
+            const auto row=x*density, column=(marker.height-1-y)*density;
+            unsigned coverage=0;
+            for (unsigned sy=0;sy<density;++sy) for (unsigned sx=0;sx<density;++sx)
+                coverage+=canvas.rgba[(row+sy)*marker.height*density+column+sx]>>24;
+            index=marker.palette[(4*coverage+max_coverage/2)/max_coverage];
+        }
+    }
+    return pixels;
+}
+
 Counters counters() { return stats; }
 }
 

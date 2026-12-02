@@ -6,6 +6,7 @@
 #include "at1_fmv_hooks.hpp"
 #include "at1_screen_source.hpp"
 #include "at1_tim2_transfer.hpp"
+#include "at1_texture_labels.hpp"
 #include "at1_display_resources.hpp"
 #include "renderer.hpp"
 #include "at1_surface_resources.hpp"
@@ -149,9 +150,11 @@ struct ImageUploadWork {
     at1_tim2_transfer::SourceIdentity source;
     std::uint32_t width,height,format;
     std::vector<std::uint8_t> pixels;
-    explicit ImageUploadWork(const at1_tim2_transfer::Upload &value)
+    explicit ImageUploadWork(const at1_tim2_transfer::Upload &value,std::vector<std::uint8_t> owned={})
         :source(value.source),width(value.width),height(value.height),format(value.format),
-         pixels(value.pixels.begin(),value.pixels.end()) {}
+         pixels(std::move(owned)) {
+        if(pixels.empty())pixels.assign(value.pixels.begin(),value.pixels.end());
+    }
     at1_tim2_transfer::Upload view() const {return {source,width,height,format,pixels};}
 };
 struct ImageRetirement {std::uint64_t object;};
@@ -349,8 +352,14 @@ bool prepare_world_geometry(const scene_source::WorldMeshResource &source) {
 
 bool submit_source_image(Cpu &,unsigned,const at1_tim2_transfer::Upload &source) {
     if(!gpu_on() || !source.valid())return false;
-    if(!queue::active()) {gpu::publish_image(source);return true;}
-    return submit_world_work(g_world_preparations,3,WorldPreparation{ImageUploadWork{source}});
+    auto localized=at1_texture_labels::localize_battle_turn_image(source);
+    if(!queue::active()) {
+        auto image=source;
+        if(!localized.empty())image.pixels=localized;
+        gpu::publish_image(image);
+        return true;
+    }
+    return submit_world_work(g_world_preparations,3,WorldPreparation{ImageUploadWork{source,std::move(localized)}});
 }
 
 void retire_source_images(Cpu &,std::uint64_t object) {
