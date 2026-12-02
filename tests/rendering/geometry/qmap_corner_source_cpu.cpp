@@ -155,6 +155,19 @@ static Cpu seed(unsigned kind,bool fog_callback=true) {
     std::memcpy(c.vu0.vf+20,projection.data(),64);c.budget=1000000;
     calls.clear();draws.clear();callback_count=0;return c;
 }
+static std::shared_ptr<const scene_source::WorldDraw> last_placement;
+static bool placed(Cpu &cpu,unsigned display_id,
+                   const std::shared_ptr<const scene_source::WorldDraw> &placement,
+                   const std::shared_ptr<const scene_source::Camera> &camera,bool grouped) {
+    check(!grouped,"standalone Qmap writer must publish before return");
+    check(placement && camera && !placement->source.camera.sample && !placement->frame,
+          "Qmap placement must not embed the camera sample");
+    last_placement=placement;
+    auto sampled=*placement;
+    sampled.source.camera=*camera;sampled.frame=camera->sample;
+    return submitted(cpu,display_id,sampled);
+}
+
 template<unsigned Kind> static void native(Cpu &cpu) {
     at1_qmap_atlas::render_world<Kind>(cpu,at1_qmap_atlas::world_writers[Kind].entry,0);
     if(cpu.pc==0xfeed0000u) {
@@ -186,6 +199,13 @@ template<unsigned Kind> static void exercise() {
     check(std::memcmp(&untouched,&cpu.vu0,sizeof untouched)==0,"native geometry does no VU work");
     check(calls==expected_calls,"original ordered material and fog side effects");
     const auto first=draws.front();check(first.geometry->count==count,"source vertex count");
+    const auto first_placement=last_placement;
+    check(bool(first_placement),"source published its persistent placement");
+    cpu=seed(Kind);native<Kind>(cpu);
+    check(last_placement==first_placement,"unchanged source keeps the placement version");
+    cpu=seed(Kind);st32(context+80+48,std::bit_cast<unsigned>(6.f));native<Kind>(cpu);
+    check(last_placement==first_placement && draws.front().source.camera!=first.source.camera,
+          "new camera publication reuses the whole persistent placement");
     check(first.image_source==scene_source::ImageSource{0xadeae0+320*7,0,0},"source image owner matches the texture-manager descriptor");
     check(first.palette_source.image==scene_source::ImageSource{0xadeae0+320*7,1,1} &&
           first.palette_source.count==256 && first.palette_source.first==0 &&
@@ -293,6 +313,12 @@ template<unsigned Kind> static void exercise() {
     const auto life=changed.lifetime;
     st32(data-4,136u|1u);at1_geometry::world_allocation_freed(data,std::span<const std::uint8_t>(PS2_RAM,kRamSize));
     cpu=seed(Kind);native<Kind>(cpu);check(draws.front().lifetime!=life,"allocation reuse owns a new lifetime");
+    const auto last_life=draws.front().lifetime;
+    at1_geometry::world_epoch.fetch_add(1);
+    cpu=seed(Kind);native<Kind>(cpu);
+    check(draws.front().lifetime!=last_life && last_placement!=first_placement &&
+          first_placement->geometry==first.geometry,
+          "timeline replacement retires the owner without rewriting old placements");
 
     // Slot 4 is an explicitly selected color surface. Poison every old
     // descriptor field and reject its resource callbacks; geometry, game
@@ -376,6 +402,7 @@ int main(int argc,char **argv) {try {
     check(argc==2,"retail ELF argument");std::ifstream file(argv[1],std::ios::binary);
     file.seekg(0x1000);file.read(reinterpret_cast<char *>(PS2_RAM+0x100000),9938616);check(bool(file),"retail constants");
     at1_geometry::world_submit.store(submitted);
+    at1_geometry::world_placement_submit.store(placed);
     exercise<0>();exercise<1>();exercise<2>();exercise<3>();exercise<4>();
     std::puts("persistent Qmap: five source formats, callbacks, checkpoints, 20 capture policies, 40 display aliases, camera reuse, dirty geometry and allocation lifetimes passed");
     return 0;
