@@ -568,9 +568,10 @@ void verify_motion() {
     st16(component+2*part_size,15);
     run_actor(true);
     const auto advanced=actor_rosters.back();
-    check(advanced!=warm_pose && advanced->at(1)->uv_transform[2]==15 &&
-          warm_pose->at(1)->uv_transform[2]==13 && advanced->at(1)->instance==warm_pose->at(1)->instance,
-          "changing one cel must publish an independent pose with stable identities");
+    check(advanced!=warm_pose && advanced->at(0)==warm_pose->at(0) && advanced->at(1)!=warm_pose->at(1) &&
+          advanced->at(1)->uv_transform[2]==15 && warm_pose->at(1)->uv_transform[2]==13 &&
+          advanced->at(1)->instance==warm_pose->at(1)->instance,
+          "changing one cel must replace only the changed part and keep its identity");
     st16(other+304,4);
     run_actor(false,{0x127ee0,0x10cd80,0x127ee0,0x10ecdc});
     st16(other+304,3);
