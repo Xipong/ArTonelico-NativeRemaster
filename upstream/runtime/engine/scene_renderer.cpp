@@ -139,9 +139,9 @@ std::shared_ptr<const SpriteParameters> SceneRenderer::sprite(const MaterialPipe
     if(source.lifetime && source.lifetime!=sprite_epoch_) { sprites_.clear();sprite_epoch_=source.lifetime; }
     const SpriteKey key{source.owner,source.author,source.part};
     if(const auto it=sprites_.find(key);it!=sprites_.end() && it->second.lifetime==source.lifetime &&
-       it->second.state==source.state)return it->second.parameters;
+       it->second.authored_clip==source.authored_clip && it->second.state==source.state)return it->second.parameters;
     auto state=source.state;
-    if(state.params[3]>=2 && state.params[3]<10) {
+    if(!source.authored_clip && state.params[3]>=2 && state.params[3]<10) {
         const auto product=[](const auto &matrix,const auto &vector) {
             std::array<float,4> result{};
             for(unsigned row=0;row<4;++row) {
@@ -193,7 +193,7 @@ std::shared_ptr<const SpriteParameters> SceneRenderer::sprite(const MaterialPipe
     sprite_tail_+=sprite_stride;
     // A visual sample owns its transient parameters. Preserve the source
     // state's lease so an unchanged next original frame stays zero-write.
-    if(!sampled)sprites_[key]={source.state,source.lifetime,lease};
+    if(!sampled)sprites_[key]={source.state,source.lifetime,source.authored_clip,lease};
     return lease;
 }
 
@@ -515,9 +515,13 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
                 state.params={dest.x_scale,float(1.0/(1.0+dest.depth_max)),0,
                     float(2+unsigned(instance.rectangle)+2*unsigned(instance.billboard))};
                 state.model=instance.model;state.view=instance.view;state.projection=instance.projection;
+                if(instance.authored_clip) {
+                    if(!std::ranges::all_of(*instance.authored_clip,finite))return {};
+                    state.clip=*instance.authored_clip;
+                }
                 const auto slot=static_cast<std::uint32_t>(plan.sprites.size());
                 plan.sprites.push_back({state,source.owner,source.lifetime,static_cast<std::uint32_t>(author_index),
-                    static_cast<std::uint32_t>(draw->motion_part)});
+                    static_cast<std::uint32_t>(draw->motion_part),instance.authored_clip.has_value()});
                 if(previous!=index || (plan.batches.back().target.scissor!=*clipped && !plan.batches.back().draws.empty()))
                     push(index,*clipped,At1HalLoadOp_Load,{});
                 auto &batch=plan.batches.back();if(batch.draws.empty())batch.target.scissor=*clipped;

@@ -36,6 +36,7 @@ struct EffectPlan {
         SpriteState state;
         std::uint64_t owner{},lifetime{};
         std::uint32_t author{},part{};
+        bool authored_clip{};
     };
     std::vector<Vertex> vertices;
     std::vector<Sprite> sprites;
@@ -131,6 +132,7 @@ private:
     struct ResidentSprite {
         SpriteState state;
         std::uint64_t lifetime{};
+        bool authored_clip{};
         std::shared_ptr<const SpriteParameters> parameters;
     };
     std::map<SpriteKey,ResidentSprite> sprites_;

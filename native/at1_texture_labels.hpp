@@ -11,7 +11,7 @@ namespace ps2::at1_texture_labels {
 enum class CaptionStyle : std::uint8_t {
     menu, status_gradient, status_neutral, system_option, save_empty, formation, shop_category,
     command, heading, stat, map_place, map_selected, map_town, result_name, result_recovery, enemy_name,
-    charge_harmony, charge_boost, charge_level,
+    charge_harmony, charge_boost, charge_level, turn_marker,
 };
 struct Source {
     std::uint32_t sprite;

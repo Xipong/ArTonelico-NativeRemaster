@@ -477,24 +477,31 @@ void exercise_typed_material(At1HalDevice device,At1HalQueue queue) {
     resident.generation=12;
     const auto reused=renderer.prepare(resident,target,{0,255,255});assert(reused && !renderer.moves_to(*left,*reused));
 
-    // A source world billboard projects on GPU with a 90-degree local part.
-    // No ImageQuad screen vertices or CPU projection are supplied.
+    // A 90-degree world billboard uses its authored source charts at both
+    // endpoints and moves through the independently expected screen rows.
     author::ImageQuad projected{0,8,{},{{1,0,0,1}}, {}};
     projected.source.emplace(author::ImageQuad::Source{});auto &world=*projected.source;
     world.x={4,0,-4,0};world.y={4,2,0,0};world.uv16={0,0,64,128};world.billboard=true;
     for(unsigned i=0;i<4;++i)world.model[i][i]=world.view[i][i]=world.projection[i][i]=1;
     world.projection[3][2]=100;
+    world.authored_clip=world.projection;
     resident.passes={projected};
-    const auto billboard=renderer.prepare(resident,target,{0,255,255});assert(billboard);
-    const auto encoder=at1HalBeginEncoding(device,nullptr);assert(encoder);
-    assert(clear.encode(encoder,{target.color,target.depth,At1HalLoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
-    writes.clear();bindings.clear();observe_vertices=true;
-    assert(renderer.record(encoder,*billboard));observe_vertices=false;
-
+    const auto billboard_left=renderer.prepare(resident,target,{0,255,255});assert(billboard_left);
+    world.model[3][1]=4;
+    (*world.authored_clip)[3][1]=4;
+    resident.passes={projected};
+    const auto billboard_right=renderer.prepare(resident,target,{0,255,255});assert(billboard_right);
+    const auto billboard_transition=renderer.match(*billboard_left,billboard_right.get());
     std::array<Pixel,side*side> expected;
-    for(unsigned y=0;y<side;++y)for(unsigned x=0;x<side;++x)expected[y*side+x]=y>=2 && y<6 ? indexed_red : black;
-    read_pixels(device,queue,color,encoder,indexed_red,indexed_red,nullptr,{}, {},expected);
-    at1HalEncoderRelease(encoder);
+    for(unsigned step=0;step<=4;++step) {
+        const auto encoder=at1HalBeginEncoding(device,nullptr);assert(encoder);
+        assert(clear.encode(encoder,{sampled.color,sampled.depth,At1HalLoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
+        assert(renderer.record_sample(encoder,*billboard_left,billboard_transition,step/4.,sampled));
+        for(unsigned y=0;y<side;++y)for(unsigned x=0;x<side;++x)
+            expected[y*side+x]=y>=2+step && y<6+step ? indexed_red : black;
+        read_pixels(device,queue,sampled_color,encoder,indexed_red,indexed_red,nullptr,{}, {},expected);
+        at1HalEncoderRelease(encoder);
+    }
 
     author::Group waving;waving.owner=0xfeed;waving.lifetime=7;waving.generation=13;
     waving.surfaces={{{0,0,side,side}},{{0,0,256,256}}};

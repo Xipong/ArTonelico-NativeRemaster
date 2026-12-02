@@ -14,6 +14,7 @@ import sys
 import unittest
 
 import test_native_ui_text as shared
+import compile_campaign_targets as campaign
 
 # NUL-inclusive identities independently pinned to the actual ELF, not generated
 # from the implementation's allowlist. This is not a bulk game-data fixture.
@@ -40,6 +41,12 @@ PRODUCERS = (
     (0xa3b620,'0075',0x2d6b30,0x2d6b44), (0xa3b8d0,'0075',0x2d6eec,0x2d6f00),
     (0xa5f980,'0084',0x312ee8,0x312efc), (0xa5fa18,'0085',0x314384,0x314398),
 )
+EXTRA_FOOTERS = (
+    (0xa3ad60,'0075',0x2d4fbc,0x2d4fcc), (0xa3ad80,'0075',0x2d514c,0x2d515c),
+    (0xa3adc8,'0075',0x2d52a0,0x2d52b0), (0xa3ae10,'0075',0x2d55d8,0x2d55e8),
+    (0xa3ae58,'0075',0x2d56f0,0x2d5700), (0xa3aeb0,'0075',0x2d640c,0x2d6420),
+    (0xa3aef8,'0075',0x2d66cc,0x2d66e0), (0xa3bcd0,'0075',0x2d73f8,0x2d7408),
+)
 
 
 def add_producer_witnesses(staged, output):
@@ -49,7 +56,7 @@ def add_producer_witnesses(staged, output):
         '0007': [(0x11e504,0x11e530)],
         '0071': [(0x2c5554,0x2c5570),(0x2c55a8,0x2c55c8),(0x2c568c,0x2c56a8)],
     }
-    for _,unit,lo,hi in PRODUCERS:
+    for _,unit,lo,hi in (*PRODUCERS, *EXTRA_FOOTERS):
         spans.setdefault(unit,[]).append((lo,hi))
     parts = ['\nnamespace prompt_native { using namespace ps2;\n']
     parts += [f'void unit_{u}(Cpu&,std::uint32_t,std::uint32_t);\n' for u in spans]
@@ -75,7 +82,7 @@ def add_producer_witnesses(staged, output):
                   ''.join(f'case {n}u:goto {l};\n' for n,l in cases),
                   'default:throw std::runtime_error("unexecuted prompt producer edge");}\n',body,'}\n']
     parts += ['}\nvoid prompt_witness_dispatch(ps2::Cpu &c,unsigned source){switch(source){\n']
-    for source,unit,lo,_ in PRODUCERS:
+    for source,unit,lo,_ in (*PRODUCERS, *EXTRA_FOOTERS):
         parts += [f'case 0x{source:x}:prompt_native::unit_{unit}(c,{entries[unit][lo]},0);return;\n']
     parts += ['default:throw std::runtime_error("unknown prompt source witness");}}\n',
               f'void prompt_witness_publish(ps2::Cpu &c){{prompt_native::unit_0071(c,{entries["0071"][0x2c55a8]},0);}}\n']
@@ -128,6 +135,24 @@ class PromptTests(unittest.TestCase):
         self.assertEqual(result.stdout.count('PROMPT_CONTEXT '),len(SOURCES)-1)
         self.assertEqual(result.stdout.count('PROMPT_PRODUCER '),len(PRODUCERS))
         self.assertIn('PASS focused prompt contexts',result.stdout)
+
+        # The installed campaign is compiled from this catalog. Pair it against
+        # an otherwise identical package with only the Extra footers removed.
+        authored = json.loads((project/'localization/ru-campaign/ui.targets.json').read_bytes())
+        footer_ids = {f'SLPS_256.04:ui/cstr/{source-0xff000:08x}' for source, *_ in EXTRA_FOOTERS}
+        self.assertLessEqual(footer_ids, authored['targets'].keys())
+        campaign_package = out/'campaign-ui.at1ui'
+        campaign_package.write_bytes(shared.comp.compile_package(elf, campaign.ui_catalog(elf, authored))[0])
+        extra_result = shared.command([exe, shared.ELF, campaign_package, '--extra-footers'])
+        self.assertEqual(extra_result.stdout.count('EXTRA_FOOTER '), len(EXTRA_FOOTERS))
+        (out/'extra-footer-result.txt').write_text(extra_result.stdout+extra_result.stderr)
+        control_authored = {**authored, 'targets': {k: v for k, v in authored['targets'].items() if k not in footer_ids}}
+        control_package = out/'campaign-ui-no-extra-footers.at1ui'
+        control_package.write_bytes(shared.comp.compile_package(elf, campaign.ui_catalog(elf, control_authored))[0])
+        control_result = shared.subprocess.run([str(exe), str(shared.ELF), str(control_package), '--extra-footers'],
+                                               capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(control_result.returncode,0)
+        self.assertIn('missing Russian Extra footer',control_result.stderr)
         self.assertEqual(hashes,{p:hashlib.sha256((project/p).read_bytes()).hexdigest() for p in modules})
         # A bounded old-behavior control removes only the five later gameplay
         # rows. Existing help/shop/equipment must work before the new case fails.
@@ -147,7 +172,7 @@ class PromptTests(unittest.TestCase):
                      old_six_context_control=dict(returncode=p.returncode,expected_error=p.stderr.strip()),
                      limits='CPU-only controlled RAM/font/cache and native screen sink; no game/GPU/visible input')
         (out/'source-receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
-        print(result.stdout)
+        print(result.stdout+extra_result.stdout)
 
 
 if __name__=='__main__':unittest.main()

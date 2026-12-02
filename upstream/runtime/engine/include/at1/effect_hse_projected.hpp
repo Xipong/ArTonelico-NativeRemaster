@@ -125,6 +125,7 @@ inline bool append_projected_hse(model::Group &group,const Actor &actor,Source &
         if(const auto &world=source.hse_projection->world) {
             instance.model=world->model;instance.view=world->view;instance.projection=world->projection;
             instance.billboard=world->billboard;
+            instance.authored_clip=source.hse_projection->matrix;
         } else {
             // Standalone source users may supply a complete authored chart;
             // runtime owners always publish the separate world camera above.
