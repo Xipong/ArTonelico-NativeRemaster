@@ -11,10 +11,16 @@ alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 std::uint16_t slow_ld16(unsigned){throw std::runtime_error("unexpected caption source read16");}
 std::uint32_t slow_ld32(unsigned){throw std::runtime_error("unexpected caption source read32");}
 std::uint64_t slow_ld64(unsigned){throw std::runtime_error("unexpected caption source read64");}
+void slow_st64(unsigned,std::uint64_t){throw std::runtime_error("unexpected caption source write64");}
 }
 namespace {
 std::vector<std::uint8_t> file(const char*p){std::ifstream f(p,std::ios::binary);return {(std::istreambuf_iterator<char>(f)),{}};}
 template<class T> void put(unsigned a,T v){ps2::store(ps2::g_ram+a,v);}
+std::vector<std::uint8_t> turn_upload;
+bool capture_turn_upload(ps2::Cpu &,unsigned,const ps2::at1_tim2_transfer::Upload &source) {
+ turn_upload.assign(source.pixels.begin(),source.pixels.end());
+ return true;
+}
 }
 int main(int argc,char**argv){
  assert(argc==4);const auto elf=file(argv[1]);
@@ -22,16 +28,92 @@ int main(int argc,char**argv){
  std::memcpy(ps2::g_ram+0x100000,elf.data()+4096,elf.size()-4096);
  using namespace ps2::at1_texture_labels;
  const auto &binding=at1_texture_label_binding;
+ const std::string mode=argv[3];
  std::string error;
- if (!load_catalog(argv[2],binding,error)) {
+ if (mode!="turn-jp" && !load_catalog(argv[2],binding,error)) {
   std::cerr << error << '\n';
   return 1;
+ }
+ if (mode=="turn-jp" || mode=="turn-ru") {
+  const auto original=file(std::getenv("AT1_TEST_TURN_INDEXED_IMAGE"));
+  assert(original.size()==128*128);
+  namespace manager=ps2::at1_texture_manager;
+  namespace transfer=ps2::at1_tim2_transfer;
+  constexpr unsigned turn=0xadeae0+810*320,pixels=0x1850000,clut=0x1854000;
+  ps2::Cpu cpu{};
+  transfer::submit.store(capture_turn_upload);
+  const auto publish=[&](unsigned address,unsigned format,const std::vector<std::uint8_t> &input) {
+   put(address+8,std::uint16_t(format));
+   put(address+22,std::uint16_t(128));
+   put(address+24,std::uint16_t(128));
+   put(address+96,pixels);
+   std::copy(input.begin(),input.end(),ps2::g_ram+pixels);
+   transfer::invalidate(address,0);
+   manager::ensure(cpu,address,false,0);
+   assert(std::equal(input.begin(),input.end(),ps2::g_ram+pixels));
+   return turn_upload;
+  };
+  const auto localized=publish(turn,0x13,original);
+  if (mode=="turn-jp") {
+   assert(localized==original);
+   std::cout << "PASS JP turn queue retains the retail indexed image\n";
+   return 0;
+  }
+  assert(localized.size()==original.size());
+  assert(publish(turn-320,0x13,original)==original);
+  auto foreign=original;
+  ++foreign.back();
+  assert(publish(turn,0x13,foreign)==foreign);
+  assert(publish(turn,0x1b,original)==localized);
+  put(turn+10,std::uint16_t(0));
+  put(turn+100,clut);
+  const std::vector<std::uint8_t> palette(original.begin(),original.begin()+1024);
+  std::copy(palette.begin(),palette.end(),ps2::g_ram+clut);
+  manager::ensure(cpu,turn,true,0);
+  assert(turn_upload==palette);
+  // Compare every pixel with the exact original that feeds the same
+  // authored descriptors. The translucent frame and magenta arrow are not ink.
+  unsigned boss=0,action=0,boss_white=0,action_pink=0;
+  for (unsigned y=0;y<128;++y) for (unsigned x=0;x<128;++x) {
+   const unsigned at=y*128+x;
+   const bool boss_region=x<10 && y>=48 && y<84 && original[at]<=54;
+   const bool action_region=x>=119 && y>=47 && y<94;
+   if (boss_region) {
+    boss+=localized[at]!=original[at];
+    boss_white+=localized[at]==54;
+   } else if (action_region) {
+    action+=localized[at]!=original[at];
+    action_pink+=localized[at]==70;
+   } else {
+    assert(localized[at]==original[at]);
+   }
+  }
+  assert(boss>100 && action>100 && boss_white>20 && action_pink>20);
+  // Pin the reviewed «БОСС» and «ХОД» index masks, including their counters
+  // and rotated orientation, when rendered with the authenticated Days One face.
+  const auto region=[&](unsigned x,unsigned y,unsigned w,unsigned h) {
+   std::vector<std::uint8_t> pixels;
+   for (unsigned row=y;row<y+h;++row) {
+    const auto first=localized.begin()+row*128+x;
+    pixels.insert(pixels.end(),first,first+w);
+   }
+   return at1::identity::sha256(pixels);
+  };
+  constexpr at1::identity::Hash boss_label{
+   0x7e,0xc4,0x7a,0xfc,0x69,0x76,0x86,0xc3,0x20,0x4f,0x8f,0x8d,0x11,0xbf,0xd6,0xc2,
+   0x9e,0x54,0xfc,0xcb,0x9f,0x39,0x0c,0x1e,0x10,0x39,0x90,0xc9,0xb3,0x2d,0x84,0xad
+  }, action_label{
+   0x51,0xfb,0x28,0xa1,0xf9,0x3e,0x60,0x98,0xd8,0x5a,0xcc,0x24,0x48,0x38,0xfa,0x54,
+   0x25,0x91,0xfb,0xe1,0xc0,0x1e,0xe6,0x68,0xdb,0xc3,0x51,0x54,0x7b,0x3c,0x7b,0xdf
+  };
+  assert(region(0,48,10,36)==boss_label && region(119,47,9,47)==action_label);
+  std::cout << "PASS RU turn queue changes only the two glyph regions\n";
+  return 0;
  }
  const unsigned sp=0x1800000,ctx=0x1700000;ps2::Cpu c{};c.budget=100000;
  c.r[28].d[0]=binding.global_pointer;c.r[23].d[0]=ctx;c.r[29].d[0]=sp;c.r[22].d[0]=1828*16;c.r[30].d[0]=1924*16;
  put(0x56e288,0x3f800000u);put(0x56e28c,0x3f800000u);put(0xa7a778,std::uint64_t(0x3f80000080808080ull));
  put(sp+2216,std::uint64_t(0x1163f4));put(sp+2256,std::uint64_t(0x11907c));
- const std::string mode=argv[3];
  if (mode.starts_with("material-")) {
   namespace bm = at1::battle_materials;
   bm::active = mode=="material-ru" || mode=="material-original-edit";
