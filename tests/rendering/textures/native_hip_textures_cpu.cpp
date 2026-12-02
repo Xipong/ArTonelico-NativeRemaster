@@ -317,6 +317,85 @@ void compare_one(bool tim2,unsigned levels) {
     callback(true,tim2,4);check(!ld32(object+24) && !ld32(object+28),"native callback did not retire plugin state");
     native_flush();check(!proof::retired.empty() && material->image_source==held,"retirement mutated a retained native material");
 }
+void section_material_case() {
+    setup_embedded(19,2,true);
+    constexpr unsigned shape=object+0x100,plain_shape=object+0x180,section=object+0x200;
+    constexpr unsigned test_coverage=1u|(6u<<1)|(64u<<4)|(1u<<16)|(2u<<17);
+    constexpr unsigned deeper_coverage=(test_coverage&~0xff0u)|(96u<<4);
+    st32(shape+4,records);st32(shape+8,packets);st32(plain_shape+4,records);
+    st32(section+12,1);
+    st64(section+32,(1ull<<60)|1);st64(section+40,14);
+    st64(section+48,test_coverage);st64(section+56,0x47);
+
+    hip_scene::Part part;
+    part.sections.push_back({section});
+    const auto selected=[&](unsigned state) {
+        return hip_scene::part_materials(part,state).get(0,section);
+    };
+    const auto before_attachment=selected(shape);
+    check(before_attachment && !before_attachment->image_source &&
+          before_attachment->values.contexts[0].test_value==test_coverage,
+          "HiP packet selection did not preserve the section-authored alpha/depth rule");
+
+    callback(true,false,1);
+    callback(true,false,3);
+    native_flush();
+    check(proof::published.size()==4,"indexed source fixture needs two images and their palettes");
+    const auto packet=selected(shape),plain=selected(plain_shape);
+    check(packet->image_source==proof::published[2].id && packet->palette_source.image==proof::published[3].id,
+          "HiP packet material did not attach the selected image and palette");
+    check(plain->image_source==proof::published[0].id && plain->palette_source.image==proof::published[1].id,
+          "a different Shape did not retain its plain source image and palette");
+    check(packet->values.contexts[0].test_value==test_coverage &&
+          !(plain->values.contexts[0].fields&scene_source::WorldMaterialContext::test),
+          "plain and packet Shapes incorrectly shared a coverage author");
+
+    st32(shape+16,31); // matrix/animation state outside the material selectors
+    check(selected(shape)==packet && selected(plain_shape)==plain,
+          "unrelated Shape state republished its resident material");
+    st64(section+48,deeper_coverage);
+    const auto revised=selected(shape);
+    check(revised->values.contexts[0].test_value==deeper_coverage &&
+          packet->values.contexts[0].test_value==test_coverage &&
+          revised->image_source==packet->image_source && selected(plain_shape)==plain,
+          "a coverage edit updated another Shape or rewrote a retained material");
+
+    st32(shape+8,0);
+    check(selected(shape)==plain,"changing the Shape texture table did not select the plain material");
+    st32(section+8,1);
+    const auto plain_second=selected(shape);
+    check(plain_second->image_source==packet->image_source &&
+          selected(plain_shape)==plain_second,"shared authored selector did not pick the second image");
+    st32(section+12,0);
+    check(!selected(shape) && !selected(plain_shape),"disabled section retained visible material state");
+    st32(section+12,1);
+    check(selected(shape)==plain_second,"reenabled section lost its material");
+
+    // The total index extent can stay the same while one source record grows
+    // and its successor moves. Later writes must watch the new header.
+    constexpr auto table=object+0x800;
+    const auto write_blend=[](unsigned at,unsigned loops,unsigned equation) {
+        st64(at,(1ull<<60)|loops);st64(at+8,14);
+        st64(at+16,equation);st64(at+24,0x42);
+        if (loops==2) { st64(at+32,0);st64(at+40,0xf); }
+    };
+    write_blend(table+16,1,0x44);write_blend(table+48,2,0x48);
+    st32(shape+8,table);
+    check(selected(shape)->values.contexts[0].blend_value==0x48,"HiP skipped the second source packet");
+    write_blend(table+16,2,0x44);write_blend(table+64,1,0x42);
+    check(selected(shape)->values.contexts[0].blend_value==0x42,"HiP reused an old index with the same extent");
+    st64(table+64+16,0x54);
+    check(selected(shape)->values.contexts[0].blend_value==0x54,"HiP did not observe the selected packet's new range");
+    st32(shape+8,0);
+    check(selected(shape)==plain_second,"HiP did not restore the authored plain selection");
+
+    callback(true,false,4);
+    native_flush();
+    const auto released=selected(shape);
+    check(released && !released->image_source && plain_second->image_source==packet->image_source,
+          "texture retirement failed to revoke the source binding while preserving held frames");
+}
+
 void embedded_case() {
     for (const auto format:{0u,1u,2u,10u,19u,20u,27u,36u,44u}) {
         for (const auto palette:{0u,1u,2u,10u}) {
@@ -561,7 +640,7 @@ int main(int argc,char **argv) {
         source_memory_revision::replace_ram(PS2_RAM);
         const std::string name=argv[2];
         if (name=="embedded") embedded_case();else if (name=="tim2") tim2_case();else if (name=="ordering") ordering_case();
-        else if (name=="submission") submission_case();
+        else if (name=="submission") submission_case();else if (name=="section-material") section_material_case();
         else if (name=="lifetime") lifetime_case();else if (name=="restore") restore_case();else if (name=="guards") guards_case();
         else if (name=="producers") producers_case();else if (name=="continuations") continuations_case();
         else if (name=="invalid") invalid_case();else throw std::runtime_error("unknown source fixture");

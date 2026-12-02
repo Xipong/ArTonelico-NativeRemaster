@@ -164,11 +164,11 @@ void texture_index_modes() {
     const auto put=[](unsigned at,std::uint32_t value){std::memcpy(hip::PS2_RAM+at,&value,4);};
     // Same bytes/extent, distinct valid record walks: 32+48 versus 48+32.
     put(chunk+16,1);put(chunk+32,4);put(chunk+48,2);
-    assert(hip::indexed_texture(chunk,1,true)==chunk+48);
-    assert(hip::indexed_texture(chunk,1,false)==chunk+64);
-    assert(hip::indexed_texture(chunk,1,true)==chunk+48);
+    assert(hip::indexed_texture(chunk,1,true).address==chunk+48);
+    assert(hip::indexed_texture(chunk,1,false).address==chunk+64);
+    assert(hip::indexed_texture(chunk,1,true).address==chunk+48);
     world_resources.written(chunk,96); // equal bytes retain each own view
-    assert(hip::indexed_texture(chunk,1,false)==chunk+64);
+    assert(hip::indexed_texture(chunk,1,false).address==chunk+64);
     world_resources.clear();
 }
 void persistent_resources() {
