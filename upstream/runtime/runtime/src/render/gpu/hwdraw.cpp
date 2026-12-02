@@ -632,6 +632,10 @@ struct WorldIndirectBlock {
 static_assert(sizeof(WorldIndirectCandidate)==80);
 static_assert(sizeof(WorldIndirectBlock)==16+world_indirect_limit*96);
 constexpr std::uint64_t world_indirect_bytes=world_indirect_limit*32;
+// Independent command windows let visibility for a whole ordered World
+// section finish before rasterization consumes any of its chunks.
+constexpr unsigned world_indirect_block_limit=64;
+constexpr std::uint64_t world_indirect_storage_bytes=world_indirect_bytes*world_indirect_block_limit;
 constexpr auto world_indirect_roster=[] {
     std::array<std::uint32_t,world_indirect_limit> ids{};
     for (unsigned i=0;i<ids.size();++i) ids[i]=i;
@@ -3870,15 +3874,15 @@ static bool init_scene(Context &ctx) {
         compute.compute.module=g_gpu.render_module;
         compute.compute.entryPoint=sv("generate_world_indirect");
         g_gpu.world_indirect_compute=at1HalDeviceCreateComputePipeline(ctx.device,&compute);
-        g_gpu.world_indirect_commands=make_buffer(ctx,world_indirect_bytes+sizeof(world_indirect_roster),
+        g_gpu.world_indirect_commands=make_buffer(ctx,world_indirect_storage_bytes+sizeof(world_indirect_roster),
             At1HalBufferUsage_Storage|At1HalBufferUsage_Indirect|At1HalBufferUsage_Vertex|
             At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
         if (!g_gpu.world_indirect_compute || !g_gpu.world_indirect_commands) return false;
         // Upload immutable IDs beyond the compute shader's writable command range.
-        at1HalQueueWriteBuffer(ctx.queue,g_gpu.world_indirect_commands,world_indirect_bytes,
+        at1HalQueueWriteBuffer(ctx.queue,g_gpu.world_indirect_commands,world_indirect_storage_bytes,
             world_indirect_roster.data(),sizeof(world_indirect_roster));
         auto entry=AT1_HAL_BIND_GROUP_ENTRY_INIT;
-        entry.binding=12;entry.buffer=g_gpu.world_indirect_commands;entry.size=world_indirect_bytes;
+        entry.binding=12;entry.buffer=g_gpu.world_indirect_commands;entry.size=world_indirect_storage_bytes;
         auto group=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
         group.layout=g_gpu.world_indirect_output;group.entryCount=1;group.entries=&entry;
         g_gpu.world_indirect_output_group=memlog::new_group(ctx.device,&group);
@@ -7656,16 +7660,16 @@ struct WorldPaint {
             {material_offsets[0]/4,camera_offset/4,0,0}};
     }
     void paint_indirect(NativePassCommands &commands,At1HalBindGroup input,std::uint32_t offset,
-                        unsigned first_candidate,unsigned capacity,unsigned bucket) const {
+                        unsigned first_candidate,unsigned capacity,unsigned bucket,std::uint64_t command_base=0) const {
         commands.vertices(0,vertices);
-        commands.vertices(1,g_gpu.world_indirect_commands,world_indirect_bytes,sizeof(world_indirect_roster));
+        commands.vertices(1,g_gpu.world_indirect_commands,world_indirect_storage_bytes,sizeof(world_indirect_roster));
         commands.binding(0,material,material_offsets.data(),material_offsets.size());
         commands.binding(1,input,&offset);
         commands.scissor(scissor.data());
         if (blend) commands.blend(blend_constant);
         commands.pipeline(pipelines[0]);
-        commands.draw_indirect(g_gpu.world_indirect_commands,16ull*first_candidate,capacity,
-                               16ull*(world_indirect_limit+bucket));
+        commands.draw_indirect(g_gpu.world_indirect_commands,command_base+16ull*first_candidate,capacity,
+                               command_base+16ull*(world_indirect_limit+bucket));
     }
 
     unsigned paint(NativePassCommands &commands) const {

@@ -809,20 +809,21 @@ fn indirect_visible(candidate: WorldIndirectCandidate) -> bool {
 fn generate_world_indirect(@builtin(global_invocation_id) id: vec3u) {
     let bucket=id.x;
     if (bucket>=indirect_input.header.x) {return;}
+    let command_base=indirect_input.header.y;
     let range=indirect_input.buckets[bucket];
     var written=0u;
     for (var n=0u;n<range.y;n++) {
         let index=range.x+n;
         let candidate=indirect_input.candidates[index];
         if (indirect_visible(candidate)) {
-            indirect_commands[range.x+written]=vec4u(candidate.geometry.x,1u,candidate.geometry.y,index);
+            indirect_commands[command_base+range.x+written]=vec4u(candidate.geometry.x,1u,candidate.geometry.y,index);
             written++;
         }
     }
     // Zero unused records for devices with indirect firstInstance but no
     // indirect-count support. Both execution modes use this GPU roster.
-    for (var n=written;n<range.y;n++) {indirect_commands[range.x+n]=vec4u(0u);}
-    indirect_commands[WORLD_INDIRECT_LIMIT+bucket]=vec4u(written,0u,0u,0u);
+    for (var n=written;n<range.y;n++) {indirect_commands[command_base+range.x+n]=vec4u(0u);}
+    indirect_commands[command_base+WORLD_INDIRECT_LIMIT+bucket]=vec4u(written,0u,0u,0u);
 }
 
 @vertex
