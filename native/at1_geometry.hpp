@@ -518,6 +518,7 @@ inline void world_allocation_freed(std::uint32_t allocation,std::span<const std:
     if(address==ram_address::kSize || address<8 || address>ram.size() || ram.size()-address<4)return;
     std::uint32_t bytes;std::memcpy(&bytes,ram.data()+address-4,4);bytes&=~1u;
     if(bytes<8 || bytes>ram.size()-(address-8))return;
+    ram_revision::written(address-8,bytes);
     world_resources.release(address-8,bytes);
 }
 } // namespace ps2::at1_geometry
