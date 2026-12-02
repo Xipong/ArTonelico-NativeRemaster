@@ -45,6 +45,14 @@ struct Placement {
 };
 std::vector<Placement> observed_placements;
 std::vector<Observation> *world_batch_draws{};
+struct RetainedObservation {
+    unsigned id,material;
+    std::uint64_t camera,frame;
+    bool raster,material_only;
+    bool operator==(const RetainedObservation &) const = default;
+};
+std::vector<RetainedObservation> retained_draws;
+
 unsigned material_id;
 std::array<unsigned, 2> resident_images{}, resident_pure_images{};
 bool require_images{}, require_pure_images{};
@@ -148,7 +156,14 @@ void retire_world_geometry(std::uint32_t begin, unsigned bytes) {
 }
 } // namespace gpu
 
-void draw_world(const scene_source::WorldDraw &source,bool raster) {
+void draw_world(const scene_source::WorldDraw &source,bool raster,const scene_source::Camera *camera,
+                std::optional<std::uint64_t> frame) {
+    if(camera) {
+        assert(frame);
+        if(source.material)material_id=source.material->values.fog_color_value;
+        retained_draws.push_back({unsigned(source.instance),material_id,camera->sample,*frame,raster,source.material_only});
+        return;
+    }
     if (world_batch_draws) {
         assert(source.geometry && source.geometry->revision==7);
         world_batch_draws->push_back({Operation::draw,unsigned(source.instance),raster});
@@ -184,7 +199,7 @@ void draw_field_placement(const scene_source::WorldDraw &instance,const scene_so
     auto sampled=instance;
     sampled.frame=frame;
     sampled.source.camera=camera;
-    draw_world(sampled,raster);
+    draw_world(sampled,raster,nullptr,{});
 }
 
 void draw_screen(const screen_source::Draw &,bool) {std::abort();}
@@ -473,6 +488,53 @@ void owned_world_batches() {
     assert(ring.empty());
 }
 
+void retained_world_batches() {
+    scene_source::Camera camera;
+    camera.identity=1;camera.generation=1;camera.sample=8;
+    auto mesh=std::make_shared<scene_source::WorldGeometry>();
+    mesh->revision=7;mesh->count=1;
+    auto material=std::make_shared<scene_source::WorldMaterial>();
+    material->values.fields=scene_source::WorldMaterialValues::fog_color;
+    material->values.fog_color_value=25;
+    scene_source::WorldDraw transition;
+    transition.resource=transition.lifetime=1;transition.instance=3;
+    transition.material_only=true;transition.material=material;
+    scene_source::WorldDraw inherited;
+    inherited.resource=inherited.lifetime=1;inherited.instance=5;inherited.geometry=mesh;
+    inherited.source.version=scene_source::qmap_version;inherited.source.kind=scene_source::qmap_quad;
+    inherited.source.camera=camera;inherited.frame=11;
+    auto roster=std::make_shared<const at1_geometry::WorldBatchLease>(at1_geometry::WorldBatchLease::Draws{
+        std::make_shared<const scene_source::WorldDraw>(std::move(transition)),
+        std::make_shared<const scene_source::WorldDraw>(std::move(inherited))});
+    const std::weak_ptr<const at1_geometry::WorldBatchLease> lifetime=roster;
+    auto &ring=bus::render();
+    bus::role()=bus::Role::Emulation;
+    Cpu cpu{};
+    assert(submit_world_retained(cpu,0,roster,camera,140));
+    bus::post(bus::kPresent,17,0,nullptr,0);
+    ++authored_scene::layout;
+    camera.sample=9;
+    assert(submit_world_retained(cpu,0,roster,camera,141));
+    roster.reset();
+    const auto consume_batch=[&] {
+        bus::role()=bus::Role::Render;
+        bus::Header header{};
+        const std::uint8_t *payload{};
+        assert(ring.peek(header,payload) && header.type==bus::kWorldScene);
+        consume_world_geometry(header,payload);
+        ring.pop(header);
+    };
+    consume_batch();
+    assert(!lifetime.expired());
+    consume(Operation::present,17);
+    consume_batch();
+    assert(lifetime.expired() && ring.empty());
+    assert((retained_draws==std::vector{RetainedObservation{3,25,8,140,false,true},
+        RetainedObservation{5,25,8,140,false,false},RetainedObservation{3,25,9,141,true,true},
+        RetainedObservation{5,25,9,141,true,false}}));
+    retained_draws.clear();
+}
+
 void placement_surface_lifetime() {
     for(const bool surface_first : {true,false}) {
         bus::role()=bus::Role::Emulation;
@@ -752,6 +814,7 @@ int main() {
     ps2::renderer::consecutive_placements();
     ps2::renderer::ordered_battle_parts();
     ps2::renderer::owned_world_batches();
+    ps2::renderer::retained_world_batches();
     ps2::renderer::placement_surface_lifetime();
     ps2::renderer::image_order();
     ps2::renderer::pure_image_order();

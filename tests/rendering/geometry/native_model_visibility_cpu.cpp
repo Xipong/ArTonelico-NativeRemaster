@@ -442,6 +442,7 @@ void long_mixed_model_sections() {
     st32(program_table,hip_scene::programs[8]);hip_scene::bind_micro(micro_state);
     at1_geometry::world_submit.store(collect_resident);
     at1_geometry::world_batch_submit.store(collect_model_group);
+    at1_geometry::world_retained_submit.store(collect_model_roster);
     at1_geometry::world_uv_prepare.store(+[](Cpu&,unsigned,const std::shared_ptr<scene_source::WorldUvValue> &value) {
         uv_preparations.emplace_back(resident_draws.size(),value);
         return value&&value->source;
@@ -558,6 +559,7 @@ void long_mixed_model_sections() {
     at1_geometry::world_uv_resolve.store(previous_resolve);
     at1_geometry::world_submit.store(nullptr);at1_geometry::world_material.store(nullptr);
     at1_geometry::world_batch_submit.store(nullptr);
+    at1_geometry::world_retained_submit.store(nullptr);
     at1_geometry::world_uv_prepare.store(nullptr);
     uv_preparations.clear();
 }
