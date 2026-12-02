@@ -1933,12 +1933,20 @@ void world_uv_history_regression() {
     }
     auto raw=std::make_shared<WorldUvExpression>();raw->literal={0x80000000u,0x7fc01234u};append(raw);
     std::vector<std::array<unsigned,2>> output(values.size());
-    flush_all();submit();
-    need(hw::scene_world_uv_resolve(values,output),"native UV history save capture");
     const auto bits=[](float value){return std::bit_cast<unsigned>(value);};
     const std::vector<std::array<unsigned,2>> expected{{bits(.25f),bits(.125f)},
         {bits(.375f),bits(.4375f)},{257u,0xfffffffeu},{130u,0xffffffe4u},{bits(8.125f),bits(-1.75f)},
         {bits(.4375f),bits(.59375f)},{bits(.25f),0xfeffffffu},{0x80000000u,0x7fc01234u}};
+    flush_all();submit();
+    // Request the recursive consumer before its predecessor has ever been
+    // resolved. Both GPU producers must finish in dependency order before
+    // the same public resolver copies out the final numeric value.
+    const std::array fresh_request{values[6]};
+    std::array<std::array<unsigned,2>,1> fresh_output{};
+    need(hw::scene_world_uv_resolve(fresh_request,fresh_output),"fresh recursive UV capture");
+    need(fresh_output.front()==expected[6],"fresh UV consumer lost its predecessor's raw bits");
+    std::cout<<"Fresh recursive UV: unresolved predecessor and consumer preserve exact source bits.\n";
+    need(hw::scene_world_uv_resolve(values,output),"native UV history save capture");
     if(output!=expected)for(unsigned i=0;i<output.size();++i)if(output[i]!=expected[i])
         std::cerr<<"UV value "<<i<<" actual="<<std::hex<<output[i][0]<<','<<output[i][1]
             <<" expected="<<expected[i][0]<<','<<expected[i][1]<<std::dec<<'\n';
@@ -2044,9 +2052,9 @@ int field_regression(std::string_view test) {
         world_pass_join_regression(34,640,448,reference,true);return 0;
     }
     if (test=="complete-motion") { complete_motion_regression(); return 0; }
-    if(test=="world-uv-motion") {
+    if(test=="world-uv-history" || test=="world-uv-motion") {
         world_uv_history_regression();
-        world_qmap_motion_regression(3.f/4,70101,false,false,false,false,0,8);
+        if(test=="world-uv-motion")world_qmap_motion_regression(3.f/4,70101,false,false,false,false,0,8);
         return 0;
     }
     if (test=="particle-motion") {
