@@ -938,6 +938,11 @@ pub unsafe extern "C" fn at1HalSurfaceGetCurrentTexture(
                 hal::SurfaceError::Outdated => At1HalSurfaceGetCurrentTextureStatus_Outdated,
                 hal::SurfaceError::Lost => At1HalSurfaceGetCurrentTextureStatus_Lost,
                 hal::SurfaceError::Occluded => At1HalSurfaceGetCurrentTextureStatus_Occluded,
+                hal::SurfaceError::Device(hal::DeviceError::Lost) => {
+                    drop(guard);
+                    device.device_lost("HAL device lost during surface acquisition");
+                    At1HalSurfaceGetCurrentTextureStatus_Error
+                }
                 _ => At1HalSurfaceGetCurrentTextureStatus_Error,
             };
         }

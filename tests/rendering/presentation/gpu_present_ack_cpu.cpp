@@ -65,6 +65,12 @@ struct NativeFinish {
     At1HalEncoder encoder{};
     bool entered{},released{};
 } native_finish;
+struct NativeAcquire {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool block{},entered{},release{};
+} native_acquire;
+bool discard_for_resize{};
 std::size_t world_pending_draws{};
 std::uintptr_t encoder_id=20000;
 bool queue_empty = true;
@@ -164,6 +170,15 @@ void native_pointer_presented(std::uint64_t frame,bool success,bool source_viewp
 
 extern "C" {
 void at1HalSurfaceGetCurrentTexture(At1HalSurface, At1HalBool, At1HalSurfaceTexture *out) {
+    {
+        auto &gate=fake::native_acquire;
+        std::unique_lock lock(gate.mutex);
+        if (gate.block) {
+            gate.entered=true;
+            gate.cv.notify_all();
+            if (!gate.cv.wait_for(lock,std::chrono::seconds(3),[&] { return gate.release; })) std::abort();
+        }
+    }
     fake::check(!fake::outstanding_image, "next acquire while previous image is outstanding");
     ++fake::acquisitions;
     out->status = fake::acquire;
@@ -197,7 +212,10 @@ At1HalStatus at1HalSurfacePresent(At1HalSurface) {
         ps2::renderer::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
     return fake::present_status;
 }
-void at1HalSurfaceConfigure(At1HalSurface, const At1HalSurfaceConfiguration *) { ++fake::surface_configures; }
+void at1HalSurfaceConfigure(At1HalSurface, const At1HalSurfaceConfiguration *) {
+    fake::check(!fake::outstanding_image,"reconfigured before retiring an acquired texture");
+    ++fake::surface_configures;
+}
 void at1HalTextureViewRelease(At1HalTextureView) { ++fake::view_releases; }
 void at1HalBindGroupAddRef(At1HalBindGroup) {}
 void at1HalBindGroupRelease(At1HalBindGroup handle) { if (reinterpret_cast<std::uintptr_t>(handle)>1000) fake::release_overlay(handle); }
@@ -212,7 +230,8 @@ void at1HalTextureRelease(At1HalTexture texture) {
     fake::check(!fake::lose_on_view && fake::present_status!=At1HalStatus_Error, "invalid post-error discard crossed the C ABI");
     // A failed view is an explicit discard in this fixture; a successful view
     // must reach native present, not be abandoned by a late cap veto.
-    fake::check(!fake::outstanding_image || fake::missing_view, "acquired image released without present/discard");
+    fake::check(!fake::outstanding_image || fake::missing_view || fake::discard_for_resize,
+                "acquired image released without present/discard");
     fake::outstanding_image = false;
     ++fake::texture_releases;
     if (fake::trace_present_completion) fake::present_completion_steps.push_back("release");
@@ -550,6 +569,116 @@ int main(int argc, char **argv) {
             }
             if (std::string_view(argv[1]) == "source-history") { verify_source_history(src); return 0; }
             if (std::string_view(argv[1]) == "clocked-originals") { verify_clocked_originals(src); return 0; }
+            if (const std::string_view scenario=argv[1]; scenario.starts_with("vulkan-fifo-acquire")) {
+                using namespace std::chrono_literals;
+                constexpr std::uint64_t frame=140;
+                static std::atomic<unsigned> wakes{};
+                auto &edge=host_presentation::source_edge;
+                const bool resized=scenario=="vulkan-fifo-acquire-resize";
+                const bool older=scenario=="vulkan-fifo-acquire-older";
+                const bool reset=scenario=="vulkan-fifo-acquire-reset";
+                const bool device_lost=scenario=="vulkan-fifo-acquire-device-lost";
+                constexpr auto period=16'666'666ns;
+                const auto first=PresentationClock::time_point(10s);
+                g_shader_backend="vulkan";
+                g_present_mode=At1HalPresentMode_Fifo;
+                g_surface_target.kind=SurfaceTarget::Win32;
+                check(post::mode()==0,"fixture must exercise the independent acquire owner");
+                set_scheduled_presentation(true,+[] { ++wakes; });
+                set_scheduled_surface_visible(true);
+                host_presentation::boundary.configure(older ? 60 : 0);
+                if (older) {
+                    fake::slow_fixture=true;
+                    fake::time_ns=first.time_since_epoch().count();
+                    edge.configure_motion(0,1,true);
+                }
+                const auto stamp=[&](std::uint64_t source,PresentationClock::time_point at) {
+                    edge.defer(source);
+                    if (older) edge.time_motion_source(edge.timing_epoch(),source,at,period);
+                    check(present(src,published_frame(source)),"source was not sealed");
+                    check(edge.release(source),"source turn was not eligible");
+                };
+                stamp(frame,first);
+                if (older) {
+                    fake::time_ns=(first+period-500us).time_since_epoch().count();
+                    stamp(frame+1,first+period);
+                    fake::time_ns=(first+period+100us).time_since_epoch().count();
+                    check(pending_original_frame()==frame && g_picture.frame==frame+1,
+                          "fixture did not create an older retained original");
+                }
+                auto &gate=fake::native_acquire;
+                gate.block=true;
+                fake::lose_on_acquire=device_lost;
+                check(present_scheduled_picture(false,false)==PictureAdmission::pending,
+                      "driver acquire parked the render owner");
+                {
+                    std::unique_lock lock(gate.mutex);
+                    check(gate.cv.wait_for(lock,std::chrono::seconds(3),[&] { return gate.entered; }),
+                          "worker did not enter acquire");
+                }
+                if (older) fake::time_ns=(first+period*4).time_since_epoch().count();
+                check(!prepared_original().token && hold_for_canonical_present() &&
+                          pending_original_frame()==frame && !scheduled_picture_available(),
+                      "pending acquire did not preserve the exact original for its drawable");
+                const auto before=fake::submissions;
+                submit(); // same queue remains available to non-surface native work
+                check(fake::submissions==before+1 && fake::events().empty(),
+                      "queue credit or ACK crossed the unresolved surface call");
+                {
+                    std::lock_guard lock(gate.mutex);
+                    gate.release=true;
+                    gate.block=false;
+                    gate.cv.notify_all();
+                }
+                if (resized) {
+                    fake::discard_for_resize=true;
+                    resize_surface(1024,768);
+                    fake::discard_for_resize=false;
+                    check(fake::surface_configures==1 && fake::texture_releases==1 &&
+                              !fake::outstanding_image && pending_original_frame()==frame &&
+                              fake::events().empty(),
+                          "resize lost the pending source or kept the obsolete drawable");
+                    check(present_scheduled_picture(false,false)==PictureAdmission::pending,
+                          "source on new surface could not retry its exact acquire");
+                }
+                if (reset) {
+                    fake::discard_for_resize=true;
+                    reset_presentation();
+                    fake::discard_for_resize=false;
+                    fake::expect_ack(1,frame,false);
+                    check(!fake::outstanding_image && !hold_for_canonical_present(),
+                          "reset left an obsolete drawable or held original");
+                    stamp(frame+1,first+period);
+                    wakes.store(0);
+                    check(present_scheduled_picture(false,false)==PictureAdmission::pending && fake::surface_configures==1,
+                          "first source after reset attempted to reuse the abandoned swapchain");
+                }
+                const auto until=std::chrono::high_resolution_clock::now()+std::chrono::seconds(3);
+                const auto wake_count=unsigned(resized ? 2 : 1);
+                while ((!scheduled_picture_available() || wakes<wake_count) &&
+                       std::chrono::high_resolution_clock::now()<until) std::this_thread::yield();
+                check(wakes>=wake_count &&
+                          present_scheduled_picture(false,false)==PictureAdmission::completed,
+                      "ready drawable did not wake and complete its exact presentation");
+                fake::expect_ack(1+unsigned(reset),frame+unsigned(reset),true);
+                if (older) {
+                    fake::time_ns=(first+period*5).time_since_epoch().count();
+                    check(scheduled_picture_available() && pending_original_frame()==frame+1 &&
+                              present_scheduled_picture(false,false)==PictureAdmission::pending,
+                          "old acquire did not leave the successor its own turn");
+                    while ((!scheduled_picture_available() || wakes<2) &&
+                           std::chrono::high_resolution_clock::now()<until) std::this_thread::yield();
+                    check(present_scheduled_picture(false,false)==PictureAdmission::completed,
+                          "successor needed a second surface turn");
+                    fake::expect_ack(2,frame+1,true);
+                }
+                check(fake::presents==1+int(older) && fake::acquisitions==1+int(resized || older || reset) &&
+                          fake::texture_releases==fake::acquisitions && !hold_for_canonical_present(),
+                      "surface acquire leaked or used an extra present turn");
+                set_scheduled_presentation(false);
+                std::puts("Vulkan FIFO canonical acquire: independent queue, exact ACK and drawable retirement PASS");
+                return 0;
+            }
             if (std::string_view(argv[1]) == "canonical-worker-turn") {
                 constexpr std::uint64_t frame = 140;
                 static std::atomic<unsigned> wakes{};
