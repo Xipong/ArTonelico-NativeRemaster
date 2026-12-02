@@ -3,7 +3,69 @@
 namespace pc_translation_test {
 using namespace pc_material_test;
 
+void shared_actor_placement() {
+    for(unsigned format:{PSMCT24,PSMCT32}) {
+        initialize_material_motion(format);
+        Layer front;front.x=6;front.y=8;front.w=16;front.h=22;front.z=122;
+        front.blend=Blend::over;
+        front.image=at1_tim2_transfer::kNativeSourceBit|0x504348534501ull;
+        front.texels.fill(0x40735129u);
+        auto back=front;
+        back.x=13;back.z=120;back.image++;
+        back.texels.fill(0x40577540u);
+        std::array parts{recipe(back,format,1),recipe(front,format,2)};
+        parts[0].source.actor_opacity=96;parts[1].source.actor_opacity=60;
+        for(auto &part:parts) {
+            part.source.space=scene_source::WorldSpace::billboard;
+            part.source.source.kind=scene_source::actor_strip;
+        }
+        auto camera=parts[0].source.source.camera;
+        camera.sample=47;
+        scene_source::WorldActorPose pose;
+        pose.anchor={8,0,0,1};
+        pose.billboard=camera.axes;
+        pose.rgba=0x7f808080u;
+        std::uint64_t picture=100;
+        const auto endpoint=[&](const scene_source::WorldActorPose &sample,bool shared_pose) {
+            scene_extent(width,height,width,height);
+            screen_prefix(format,background,0);
+            ++picture;
+            for(const auto &part:parts) {
+                if(shared_pose) {
+                    gpu::draw_world_geometry(part.state,part.source,&camera,picture,&sample);
+                } else {
+                    auto explicit_part=part.source;
+                    explicit_part.frame=picture;
+                    explicit_part.source.camera=camera;
+                    explicit_part.source.anchor=sample.anchor;
+                    explicit_part.source.billboard=sample.billboard;
+                    explicit_part.tint=(sample.rgba&0xffffffu)|
+                        ((((sample.rgba>>24)*part.source.actor_opacity)/128u)<<24);
+                    gpu::draw_world_geometry(part.state,explicit_part);
+                }
+            }
+            return seal_material_endpoint(picture).pixels;
+        };
+        const auto first=endpoint(pose,false), shared_first=endpoint(pose,true);
+        need(first.color==shared_first.color && first.depth==shared_first.depth,
+             "shared actor placement changed RGBA or depth on the first source");
+        need(std::ranges::any_of(first.depth,[](float depth){return depth!=0.f;}),
+             "actor source test has no depth coverage");
+        pose.anchor={42,3,0,1};
+        pose.billboard[0][0]=-1.f;
+        pose.rgba=0x609fa080u;
+        const auto moved=endpoint(pose,false), shared_moved=endpoint(pose,true);
+        need(moved.color==shared_moved.color && moved.depth==shared_moved.depth,
+             "shared actor movement, billboard and fade changed RGBA or depth");
+        need(moved.color!=first.color && moved.depth!=first.depth,
+             "actor update must change both typed attachments");
+        scene_motion_capture(false);
+    }
+    std::puts("PASS PC actor placement: source RGBA and depth match explicit parts after translation, mirroring and fade.");
+}
+
 void instance_motion() {
+    shared_actor_placement();
     constexpr float displacement=12.f;
     constexpr unsigned normal_alpha=128,faded_alpha=64;
     constexpr ::at1::scene_motion::Sample midpoint{1,2};

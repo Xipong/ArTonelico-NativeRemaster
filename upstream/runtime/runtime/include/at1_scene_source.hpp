@@ -283,6 +283,16 @@ struct WorldParticleState {
     Matrix camera_transform{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     bool operator==(const WorldParticleState &) const = default;
 };
+// Shared placement of an ordered field actor. Local part transforms,
+// image selections and authored opacity belong to the immutable roster.
+struct WorldActorPose {
+    Vector anchor{};
+    Basis billboard{};
+    std::uint32_t rgba{};
+};
+inline bool valid(const WorldActorPose &pose) noexcept {
+    return finite(pose.anchor) && finite(pose.billboard);
+}
 inline constexpr unsigned floor_clip_capacity=8;
 inline constexpr unsigned floor_corner_capacity=10;
 struct WorldDraw {
@@ -291,6 +301,7 @@ struct WorldDraw {
     std::shared_ptr<const WorldMaterial> material;
     std::shared_ptr<const WorldModelState> program;
     bool material_only{};
+    std::uint8_t actor_opacity{128}; // HSE part opacity in /128 units
     Qmap source{}; // authored camera and billboard pose; never a projected quad
     Matrix model{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     // Explicit source write before sampling. Models with a material record
@@ -312,6 +323,13 @@ struct WorldDraw {
     std::array<Vector,floor_clip_capacity> floor_planes{};
     unsigned floor_plane_count{};
 };
+inline void apply_actor_pose(WorldDraw &draw,const WorldActorPose &pose) noexcept {
+    draw.source.anchor=pose.anchor;
+    draw.source.billboard=pose.billboard;
+    const auto alpha=((pose.rgba>>24)*draw.actor_opacity)/128u;
+    draw.tint=(pose.rgba&0xffffffu)|(alpha<<24);
+}
+
 inline bool valid_lease(const WorldGeometry &geometry) noexcept {
     if(!geometry.revision || !geometry.count || geometry.count>geometry.vertices.size() ||
        geometry.count>(1u<<20) || geometry.guard_count>2)return false;

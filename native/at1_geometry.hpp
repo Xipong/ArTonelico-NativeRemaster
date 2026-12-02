@@ -42,6 +42,9 @@ using WorldPlacementBatchSubmit=bool (*)(Cpu &,unsigned,
     const std::shared_ptr<const WorldPlacementRoster> &,
     const std::shared_ptr<const scene_source::Camera> &,std::uint64_t frame);
 inline std::atomic<WorldPlacementBatchSubmit> world_placement_batch_submit{};
+using WorldActorSubmit=bool (*)(Cpu &,unsigned,const std::shared_ptr<const WorldPlacementRoster> &,
+    const std::shared_ptr<const scene_source::Camera> &,std::uint64_t frame,const scene_source::WorldActorPose &);
+inline std::atomic<WorldActorSubmit> world_actor_submit{};
 using FinishWorldPlacements=void (*)();
 inline std::atomic<FinishWorldPlacements> finish_world_placements{};
 using WorldMaterial=bool (*)(Cpu &,unsigned,const scene_source::WorldMaterial &);
