@@ -189,6 +189,49 @@ void retained_descriptors() {
     std::puts("PASS retained material descriptors: source/quarter/half/three-quarter preserve independent RGBA/D32 after image and owner replacement.");
 }
 
+void dispatch_paths() {
+    const bool available=g_gpu.world_indirect,counted=g_gpu.world_indirect_count;
+    need(available,"dispatch comparison needs indirect firstInstance");
+    std::array<Pixels,2> direct;
+    for(unsigned route=0;route<3;++route) for(unsigned fragmented=0;fragmented<2;++fragmented) {
+        initialize(PSMCT32);
+        g_gpu.world_indirect=route!=0;
+        g_gpu.world_indirect_min_batch=route==2 ? 1u : 2u;
+        auto base=shared_recipe(PSMCT32,0x7a01,at1_tim2_transfer::kNativeSourceBit|0x50434d7a01ull);
+        std::vector<Layer> expected;
+        // Alternating strict/non-strict depth deliberately produces singleton
+        // buckets. Both recipes include distinct descriptor offsets, overlaps,
+        // nonzero pooled geometry/pose offsets and an offscreen object.
+        for(unsigned i=0;i<19;++i) {
+            auto item=base;item.source.instance=0x7a00+i;
+            item.source.model[3]={i==7 ? 2000.f : float(4+(i%5)*8),
+                float(4+((i/5)%3)*12),float((i%3)*8),1};
+            expected.push_back(describe(item,40+i,fragmented ? 2+(i&1u) : 2));
+            queue(item);
+        }
+        world_indirect_calls=world_indirect_capacity=0;
+        world_raster_draws=world_passes=world_compute_dispatches=0;
+        measure_world=true;
+        const auto encoder=encode();
+        measure_world=false;
+        auto actual=read(encoder,SC.gen->color,SC.gen->depth);
+        oracle(actual,expected,PSMCT32,"direct and generated descriptor addressing",3);
+        if(!route) direct[fragmented]=actual;
+        else need(actual.color==direct[fragmented].color && actual.depth==direct[fragmented].depth,
+            "direct, adaptive and always-indirect preserve identical color/depth");
+        std::printf("WORLD_DISPATCH route=%s grouping=%s instances=%zu buckets=%u candidates=%u passes=%u dispatches=%u draws=%u\n",
+            route==0 ? "direct" : route==1 ? "adaptive" : "indirect",fragmented ? "fragmented" : "coherent",
+            expected.size(),world_indirect_calls,world_indirect_capacity,world_passes,world_compute_dispatches,world_raster_draws);
+    }
+    // The same whole-page direct bindings survive descriptor rollover and
+    // later image publication in a retained camera pair.
+    g_gpu.world_indirect=false;
+    retained_descriptors();
+    g_gpu.world_indirect=available;g_gpu.world_indirect_count=counted;g_gpu.world_indirect_min_batch=2;
+    retained_descriptors();
+    std::puts("PASS direct/indirect source and retained descriptor paths preserve independent RGBA/D32.");
+}
+
 void pixels() {
     const bool counted=g_gpu.world_indirect_count;
     for(unsigned format:{PSMCT24,PSMCT32}) {
@@ -198,6 +241,7 @@ void pixels() {
     descriptor_depth(false);
     if(counted)descriptor_depth(true);
     retained_descriptors();
+    dispatch_paths();
     std::puts("PASS compatible material batches preserve fog, region clamp, alpha references, strict depth ties and source order.");
 }
 } // namespace pc_batching_test

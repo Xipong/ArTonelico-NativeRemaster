@@ -695,10 +695,14 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32) -> VOut {
 
 @vertex
 fn vs_world(v: WorldIndex,@builtin(instance_index) instance: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
-    world_setup_base=0u;
+    // Direct native draws use the same descriptor page as indirect buckets.
+    // Only the low bit belongs to the authored normal/reflected instance.
+    world_setup_base=instance>>1u;
     world_view=world_view_uniform;
     world_camera=world_camera_uniform;
-    return world_vertex_output(v,instance,vertex_index);
+    var out=world_vertex_output(v,instance&1u,vertex_index);
+    out.si|=WORLD_SETUP_WORDS|world_setup_base;
+    return out;
 }
 
 // The input is an ordered candidate roster, not executable draw arguments.

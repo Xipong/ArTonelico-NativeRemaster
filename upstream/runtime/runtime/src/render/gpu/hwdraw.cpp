@@ -660,6 +660,9 @@ struct Gpu {
     At1HalBuffer world_indirect_commands{};
     At1HalBindGroup world_indirect_output_group{};
     bool world_indirect{},world_indirect_count{};
+    // One compatible draw cannot save a draw command. Diagnostic fixtures
+    // can lower this to one to compare the unconditionally indirect path.
+    unsigned world_indirect_min_batch=2;
     At1HalBindGroupLayout world_uv_inputs{},world_uv_outputs{};
     At1HalPipelineLayout world_uv_pl{};
     At1HalComputePipeline world_uv_pipeline{};
@@ -1511,10 +1514,11 @@ struct WorldMaterial {
     pc_material::Material pc;
     bool pc_ready{};
     std::array<std::array<At1HalRenderPipeline,4>,world_path_count> pc_pipeline{};
+    std::array<At1HalRenderPipeline,world_path_count> pc_indirect_pipeline{};
     std::array<bool,world_path_count> pc_pipeline_ready{};
 };
-// Immutable descriptors share an append-only storage page. An indirect
-// candidate selects its own descriptor; equivalent raster state does not
+// Immutable descriptors share an append-only storage page. Both direct
+// draws and indirect candidates select their descriptor; equal raster state does not
 // require a new bucket just because source sampling/coverage data differ.
 // Instances retain the page independently of this bounded weak index.
 using WorldMaterialWords=std::array<std::uint32_t,kHwSetup>;
@@ -4862,6 +4866,10 @@ std::pair<live::SceneBuffer,std::uint32_t> resident_world_material(const live::W
     if(const auto found=world_material_buffers.find(words);found!=world_material_buffers.end())
         if(auto buffer=found->second.buffer.lock())return {std::move(buffer),found->second.words};
     const auto slice=world_materials.upload(LV.ctx.device,LV.ctx.queue,words);
+    // Both the flat varying and the direct firstInstance carry the word
+    // offset. Reject an unrepresentable page at publication, not per draw.
+    if(slice.offset/sizeof(std::uint32_t)>=0x20000000ull)
+        throw std::runtime_error("World material descriptor offset exceeds draw addressing");
     at1HalBufferAddRef(slice.buffer);
     auto buffer=SceneBuffer(slice.buffer,at1HalBufferRelease);
     const auto offset=static_cast<std::uint32_t>(slice.offset/sizeof(std::uint32_t));
@@ -7755,6 +7763,7 @@ struct WorldPaint {
     std::uint32_t camera_offset{};
     std::array<std::uint32_t,4> scissor{};
     std::array<At1HalRenderPipeline,4> pipelines{};
+    At1HalRenderPipeline indirect_pipeline{};
     unsigned count{},first{},instance{};
     double blend_constant{};
     bool blend{},native{};
@@ -7771,7 +7780,7 @@ struct WorldPaint {
         // Vertex and instance ranges live in the GPU roster. The bound
         // program and fragment material stay fixed; the common target gives
         // every pose the same fragment raster chart.
-        return pipelines[0]==other.pipelines[0] && vertices==other.vertices &&
+        return indirect_pipeline==other.indirect_pipeline && vertices==other.vertices &&
             indirect_key==other.indirect_key && material_offsets[1]==other.material_offsets[1] &&
             scissor==other.scissor && blend==other.blend && (!blend || blend_constant==other.blend_constant);
     }
@@ -7787,7 +7796,7 @@ struct WorldPaint {
         commands.binding(1,input,&offset);
         commands.scissor(scissor.data());
         if (blend) commands.blend(blend_constant);
-        commands.pipeline(pipelines[0]);
+        commands.pipeline(indirect_pipeline);
         commands.draw_indirect(g_gpu.world_indirect_commands,command_base+16ull*first_candidate,capacity,
                                command_base+16ull*(world_indirect_limit+bucket));
     }
@@ -7798,6 +7807,9 @@ struct WorldPaint {
         commands.binding(1,camera,&camera_offset);
         commands.scissor(scissor.data());
         if (blend) commands.blend(blend_constant);
+        // A shared descriptor page needs no per-material binding on either
+        // path. The low bit remains the authored normal/reflected instance.
+        const auto first_instance=instance | (native ? setup_words<<1 : 0u);
         if (paired_coverage) {
             // The passed and failed gates cannot write the same sample of
             // one triangle. Alternate their local order so adjacent equal
@@ -7806,7 +7818,7 @@ struct WorldPaint {
             unsigned gate=0;
             const auto draw_gate=[&](unsigned size,unsigned start) {
                 commands.pipeline(pipelines[gate]);
-                commands.draw(size,start,instance);
+                commands.draw(size,start,first_instance);
                 gate^=1;
             };
             const auto last=first+count-triangle;
@@ -7820,7 +7832,7 @@ struct WorldPaint {
         for (const auto pipeline:pipelines) {
             if (!pipeline) break;
             commands.pipeline(pipeline);
-            commands.draw(count,first,instance);
+            commands.draw(count,first,first_instance);
             ++draws;
         }
         return draws;
@@ -8098,6 +8110,22 @@ class SceneRenderPass {
     bool flush_pending() {
         if (pending_.empty()) return true;
         const auto encoder=pending_encoder_;
+        // Material identity is known only after ordered preparation. Select
+        // direct draws here, before uploading a roster or opening compute.
+        // Never join matching paints across a direct coverage operation.
+        for (std::size_t at=0;at<pending_.size();) {
+            auto &run=pending_[at];
+            if (!run.indirect) { ++at;continue; }
+            auto end=at+1;
+            while (end<pending_.size() && pending_[end].indirect &&
+                   run.same_bucket(pending_[end]) && run.pose_page==pending_[end].pose_page &&
+                   run.camera_page==pending_[end].camera_page) ++end;
+            if (end-at<g_gpu.world_indirect_min_batch) {
+                for (auto i=at;i<end;++i) pending_[i].indirect=false;
+                direct_candidates+=static_cast<unsigned>(end-at);
+            }
+            at=end;
+        }
         std::array<PreparedIndirect,world_indirect_block_limit> prepared;
         unsigned blocks=0;
         // Upload and prepare all immutable inputs before opening either GPU
@@ -8177,7 +8205,7 @@ class SceneRenderPass {
     }
 public:
     unsigned pass_count{},draw_count{},native_draws{},effect_draws{},color_copies{},depth_copies{},mixed_passes{};
-    unsigned indirect_candidates{},indirect_buckets{},indirect_dispatches{};
+    unsigned indirect_candidates{},indirect_buckets{},indirect_dispatches{},direct_candidates{};
     unsigned depth_snapshot_reuses{};
     std::uint64_t copied_bytes{};
     WorldBindingTelemetry binding_audit;
@@ -8279,6 +8307,8 @@ struct WorldPreparedNative {
         if (sample_group) at1HalBindGroupRelease(std::exchange(sample_group,nullptr));
         for (auto &pipeline:paint.pipelines)
             if (pipeline) at1HalRenderPipelineRelease(std::exchange(pipeline,nullptr));
+        if (paint.indirect_pipeline)
+            at1HalRenderPipelineRelease(std::exchange(paint.indirect_pipeline,nullptr));
         camera={};sample_pose_page=nullptr;ready=false;
     }
     void prepare(const WorldPaint &source,const pc_material::Material &contract,
@@ -8290,6 +8320,7 @@ struct WorldPreparedNative {
         source_group=source.material;
         at1HalBindGroupAddRef(source_group);
         for (const auto pipeline:paint.pipelines) if(pipeline) at1HalRenderPipelineAddRef(pipeline);
+        if(paint.indirect_pipeline)at1HalRenderPipelineAddRef(paint.indirect_pipeline);
         ready=true;
     }
 };
@@ -8389,20 +8420,27 @@ bool record_prepared_world(At1HalEncoder encoder,SceneRenderPass &world_pass,
 }
 
 bool world_pc_pipelines(const WorldInstance &node,const pc_material::Material &material,
-        WorldPath path,PipelineUse use,std::array<At1HalRenderPipeline,4> &out) {
+        WorldPath path,PipelineUse use,std::array<At1HalRenderPipeline,4> &out,
+        At1HalRenderPipeline *indirect=nullptr) {
     const auto index=static_cast<unsigned>(path);
     auto &owner=*node.material;
     if(!owner.pc_pipeline_ready[index]) {
         std::array<At1HalRenderPipeline,4> pipelines{};
         for(unsigned i=0;i<material.pass_count;++i) {
-            pipelines[i]=pc_pipeline_for(material,material.passes[i],path,bool(owner.replacement),use,
-                g_gpu.world_indirect && material.pass_count==1);
+            pipelines[i]=pc_pipeline_for(material,material.passes[i],path,bool(owner.replacement),use);
             if(!pipelines[i])return false;
         }
+        At1HalRenderPipeline generated{};
+        if(g_gpu.world_indirect && material.pass_count==1) {
+            generated=pc_pipeline_for(material,material.passes[0],path,bool(owner.replacement),use,true);
+            if(!generated)return false;
+        }
         owner.pc_pipeline[index]=pipelines;
+        owner.pc_indirect_pipeline[index]=generated;
         owner.pc_pipeline_ready[index]=true;
     }
     out=owner.pc_pipeline[index];
+    if(indirect)*indirect=owner.pc_indirect_pipeline[index];
     return true;
 }
 
@@ -8448,8 +8486,9 @@ bool prepare_world_coverage(const WorldInstance &node,const WorldInstance &right
     const auto prepare=[&](const pc_material::Material &plan) {
         if (!plan.hardware()) return true;
         for (unsigned i=0;i<plan.pass_count;++i)
-            if (!pc_pipeline_for(plan,plan.passes[i],path,bool(owner.replacement),PipelineUse::Draw,
-                    g_gpu.world_indirect && plan.pass_count==1)) return false;
+            if (!pc_pipeline_for(plan,plan.passes[i],path,bool(owner.replacement),PipelineUse::Draw)) return false;
+        if (g_gpu.world_indirect && plan.pass_count==1 &&
+            !pc_pipeline_for(plan,plan.passes[0],path,bool(owner.replacement),PipelineUse::Draw,true)) return false;
         return true;
     };
     if (!prepare(mixed) || !prepare(material(pc_material::AlphaRange::constant(interval.minimum))) ||
@@ -8617,7 +8656,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         // A clipped floor takes the fan path before any model UV reads.
         floor_corners ? floor_corners->buffer : uv ? uv->value.slice.buffer : LV.dummy_buf};
     const bool indirect=native && g_gpu.world_indirect && pc.pass_count==1;
-    if (!indirect) {
+    if (!native) {
         key.setup_offset=std::uint64_t(node.material->setup_words)*sizeof(std::uint32_t);
         key.setup_size=sizeof(node.material->setup);
     }
@@ -8637,7 +8676,8 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     paint.blend=look.blend && (look.src==kConst || look.src==kInvConst || look.dst==kConst || look.dst==kInvConst);
     paint.blend_constant=look.constant;
     if(native) {
-        if(!world_pc_pipelines(node,pc,path,use,paint.pipelines))return false;
+        if(!world_pc_pipelines(node,pc,path,use,paint.pipelines,&paint.indirect_pipeline))return false;
+        paint.setup_words=node.material->setup_words;
         using Factor=pc_material::Factor;
         paint.blend=pc.source==Factor::constant || pc.source==Factor::inverse_constant ||
             pc.destination==Factor::constant || pc.destination==Factor::inverse_constant;
@@ -8654,7 +8694,6 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         paint.count=pc.pass_count==1 || paint.paired_coverage ? draw_count : node.mesh->arity;
         paint.indirect=indirect;
         if (paint.indirect) {
-            paint.setup_words=node.material->setup_words;
             paint.pose_page=uniform.buffer;paint.camera_page=camera->slice.buffer;
             paint.indirect_key=key;paint.mesh_bounds=node.mesh->bounds;
             // Rejecting a whole projected AABB is proven only for the
@@ -9612,9 +9651,9 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
             std::fprintf(stderr,"[motion-authored-depth] left=%llu right=%llu deferred=%u shared_passes=%u\n",
                 static_cast<unsigned long long>(picture),static_cast<unsigned long long>(right->picture),
                 authored_depth_deferred,world_pass.mixed_passes);
-        std::fprintf(stderr,"[world-indirect] route=sample frame=%llu candidates=%u buckets=%u dispatches=%u count=%u\n",
+        std::fprintf(stderr,"[world-indirect] route=sample frame=%llu candidates=%u buckets=%u dispatches=%u count=%u unbatched_direct=%u\n",
             static_cast<unsigned long long>(picture),world_pass.indirect_candidates,world_pass.indirect_buckets,
-            world_pass.indirect_dispatches,unsigned(g_gpu.world_indirect_count));
+            world_pass.indirect_dispatches,unsigned(g_gpu.world_indirect_count),world_pass.direct_candidates);
         world_pass.binding_audit.trace("sample",picture);
     }
     field_params.flush();
@@ -10706,9 +10745,9 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
         std::fprintf(stderr,"[world-materials] route=source frame=%llu native_draws=%u effect_draws=%u color_copies=%u depth_copies=%u copy_bytes=%llu\n",
             static_cast<unsigned long long>(trace_frame),world_pass.native_draws,world_pass.effect_draws,
             world_pass.color_copies,world_pass.depth_copies,static_cast<unsigned long long>(world_pass.copied_bytes));
-        std::fprintf(stderr,"[world-indirect] route=source frame=%llu candidates=%u buckets=%u dispatches=%u count=%u\n",
+        std::fprintf(stderr,"[world-indirect] route=source frame=%llu candidates=%u buckets=%u dispatches=%u count=%u unbatched_direct=%u\n",
             static_cast<unsigned long long>(trace_frame),world_pass.indirect_candidates,world_pass.indirect_buckets,
-            world_pass.indirect_dispatches,unsigned(g_gpu.world_indirect_count));
+            world_pass.indirect_dispatches,unsigned(g_gpu.world_indirect_count),world_pass.direct_candidates);
         world_pass.binding_audit.trace("source",trace_frame);
     }
 

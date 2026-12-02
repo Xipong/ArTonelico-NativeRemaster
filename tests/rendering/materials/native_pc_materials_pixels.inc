@@ -244,13 +244,15 @@ void indirect_pixels(bool counted) {
     other.image=layer.image+1;other.texels.fill(0x804060b0u);
     auto first=recipe(layer,PSMCT24,0x5101);
     first.source.model=identity;
-    std::array<Recipe,5> items{first,first,first,first,recipe(other,PSMCT24,0x5105)};
-    items.back().source.geometry=first.source.geometry;
-    items.back().source.resource=first.source.resource;
-    items.back().source.model=first.source.model;
-    constexpr std::array<float,5> shifts{0,2000,12,4,36};
-    constexpr std::array<float,5> depths{0,0,-20,50,73};
-    std::array<Layer,5> expected{};
+    std::array<Recipe,6> items{first,first,first,first,recipe(other,PSMCT24,0x5105),recipe(other,PSMCT24,0x5106)};
+    for(unsigned i=4;i<items.size();++i) {
+        items[i].source.geometry=first.source.geometry;
+        items[i].source.resource=first.source.resource;
+        items[i].source.model=first.source.model;
+    }
+    constexpr std::array<float,6> shifts{0,2000,12,4,36,32};
+    constexpr std::array<float,6> depths{0,0,-20,50,73,71};
+    std::array<Layer,6> expected{};
     for(unsigned i=0;i<items.size();++i) {
         auto &item=items[i];
         item.source.instance=0x5101+i;
@@ -262,7 +264,7 @@ void indirect_pixels(bool counted) {
     measure_world=true;
     const auto encoder=encode();
     measure_world=false;
-    need(world_indirect_calls==2 && world_indirect_capacity==5,
+    need(world_indirect_calls==2 && world_indirect_capacity==6,
          "same-texture World nodes share a bucket and the other image starts a second bucket");
     const auto output=gpu::make_buffer(world_indirect_bytes,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
     at1HalEncoderCopyBufferToBuffer(encoder,g_gpu.world_indirect_commands,0,output,0,world_indirect_bytes);
@@ -270,7 +272,7 @@ void indirect_pixels(bool counted) {
     std::array<std::uint32_t,world_indirect_limit*8> words{};
     need(read_replay_buffer(output,sizeof words,words.data()),"read GPU generated draw list");
     at1HalBufferRelease(output);
-    need(words[world_indirect_limit*4]==3 && words[(world_indirect_limit+1)*4]==1,
+    need(words[world_indirect_limit*4]==3 && words[(world_indirect_limit+1)*4]==2,
          "GPU count excludes the offscreen instance and preserves the second bucket");
     constexpr std::array<unsigned,3> visible{0,2,3};
     for(unsigned i=0;i<visible.size();++i)
@@ -280,6 +282,8 @@ void indirect_pixels(bool counted) {
          "unused indirect records are cleared");
     need(words[16]==6 && words[17]==1 && words[19]==4,
          "second texture bucket selects its nonzero roster ID");
+    need(words[20]==6 && words[21]==1 && words[23]==5,
+         "second texture bucket retains both authored instances");
     std::printf("PASS World %s indirect with distinct texture buckets, stable poses and color/depth.\n",
         counted ? "counted" : "fixed-length");
 }
