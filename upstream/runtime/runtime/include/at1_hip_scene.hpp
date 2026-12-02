@@ -12,8 +12,10 @@
 #include "ps2/state.hpp"
 #include <bitset>
 #include <cstdio>
+#include <future>
 #include <limits>
 #include <stdexcept>
+#include <thread>
 
 namespace ps2::hip_scene {
 inline unsigned physical(unsigned address) noexcept {return address&0x1fffffffu;}
@@ -289,8 +291,8 @@ struct Part {
 // writes backwards, retaining their last writer and the producers reached
 // by those reads. Both initial banks are known here; neither dynamic
 // parameters nor vertex results need to be evaluated to compile the plan.
-inline void compile_uv_plan(Part &part) {
-    for(unsigned variant=0;variant<unsigned(UvMode::count);++variant)for(unsigned bank=0;bank<2;++bank) {
+inline void compile_uv_bank(Part &part,unsigned bank) {
+    for(unsigned variant=0;variant<unsigned(UvMode::count);++variant) {
         const auto mode=UvMode(variant);
         auto &steps=part.uv[variant][bank];steps.resize(part.meshes.size());
         std::bitset<uv_slots> live;live.set();
@@ -326,6 +328,24 @@ inline void compile_uv_plan(Part &part) {
                 write(24+j,1,1u<<j);
         }
     }
+}
+inline void compile_uv_plan(Part &part) {
+    // The two cold plans read the same completed geometry but each owns
+    // disjoint output vectors. Guest reads, registration and UV history
+    // still belong to the calling EE owner.
+    std::size_t vertices=0;
+    for(const auto &mesh:part.meshes)if(mesh.source_geometry)vertices+=mesh.source_geometry->count;
+    std::future<void> second_bank;
+    if(vertices>=8192 && std::thread::hardware_concurrency()>1) {
+        try {
+            second_bank=std::async(std::launch::async,[&part]{compile_uv_bank(part,1);});
+        } catch(const std::system_error &) {
+            // Even a process at its thread limit can prepare a valid asset.
+        }
+    }
+    compile_uv_bank(part,0);
+    if(second_bank.valid())second_bank.get();
+    else compile_uv_bank(part,1);
 }
 inline unsigned render_attributes() {
     return graphics_boot_source::model_attributes();
