@@ -1733,9 +1733,19 @@ struct HeldCanvasInk {
     At1HalTextureView view{};
     At1HalBuffer header{};
     At1HalBindGroup capture{};
+    struct ReplayBinding {
+        At1HalTextureView color{},scratch{};
+        At1HalBindGroup group{};
+    };
+    // The presenter rotates three output images. A group owns the exact
+    // views in its key; no cached address can outlive that GPU resource.
+    // Ink/header identity belongs to this tile, including pool reuse.
+    mutable std::array<ReplayBinding,3> replay_bindings{};
+    mutable unsigned next_replay_binding{};
     std::uint32_t width{},height{};
     std::uint64_t bytes() const noexcept { return std::uint64_t(width)*height*4; }
     ~HeldCanvasInk() {
+        for (const auto &binding:replay_bindings) if (binding.group) memlog::del_group(binding.group);
         if (capture) memlog::del_group(capture);
         if (header) memlog::del_buffer(header);
         if (view) at1HalTextureViewRelease(view);
@@ -9299,23 +9309,33 @@ static bool replay_held_canvas(At1HalEncoder encoder,At1HalTexture color,At1HalT
     const auto &ink=*canvas.ink;
     const auto &r=canvas.bounds;
     if (!g_gpu.canvas_replay || !SC.canvas_view || r.w>SC.canvas_w || r.h>SC.canvas_h) return false;
-    At1HalBindGroupEntry entries[]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT,
-                                AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
-    entries[0].binding=7;entries[0].textureView=color_view;
-    entries[1].binding=8;entries[1].textureView=ink.view;
-    entries[2].binding=9;entries[2].textureView=SC.canvas_view;
-    entries[3].binding=10;entries[3].buffer=ink.header;entries[3].size=32;
-    auto desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
-    desc.layout=g_gpu.canvas_replay_layout;desc.entryCount=std::size(entries);desc.entries=entries;
-    const auto group=memlog::new_group(LV.ctx.device,&desc);
-    if (!group) return false;
+    At1HalBindGroup group{};
+    for (const auto &binding:ink.replay_bindings)
+        if (binding.color==color_view && binding.scratch==SC.canvas_view) { group=binding.group;break; }
+    if (!group) {
+        At1HalBindGroupEntry entries[]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT,
+                                    AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+        entries[0].binding=7;entries[0].textureView=color_view;
+        entries[1].binding=8;entries[1].textureView=ink.view;
+        entries[2].binding=9;entries[2].textureView=SC.canvas_view;
+        entries[3].binding=10;entries[3].buffer=ink.header;entries[3].size=32;
+        auto desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+        desc.label=sv("held canvas replay");
+        desc.layout=g_gpu.canvas_replay_layout;desc.entryCount=std::size(entries);desc.entries=entries;
+        group=memlog::new_group(LV.ctx.device,&desc);
+        if (!group) return false;
+        auto &binding=ink.replay_bindings[ink.next_replay_binding];
+        if (binding.group) memlog::del_group(binding.group);
+        binding={color_view,SC.canvas_view,group};
+        ink.next_replay_binding=(ink.next_replay_binding+1)%ink.replay_bindings.size();
+    }
     const auto pass=memlog::begin_compute(encoder,nullptr);
+    if (!pass) return false;
     at1HalComputePassSetPipeline(pass,g_gpu.canvas_replay);
     at1HalComputePassSetBindGroup(pass,0,group,0,nullptr);
     at1HalComputePassDispatchWorkgroups(pass,(r.w+7)/8,(r.h+7)/8,1);
     at1HalComputePassEnd(pass);
     at1HalComputePassRelease(pass);
-    memlog::del_group(group);
     auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT,to=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
     from.texture=SC.canvas_scratch;to.texture=color;to.origin={r.x,r.y,0};
     const At1HalExtent3D extent{r.w,r.h,1};

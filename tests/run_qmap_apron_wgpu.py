@@ -51,7 +51,7 @@ def main():
     subprocess.run([cxx, *objects, '-Wl,--gc-sections,--wrap=at1HalEncoderBeginRenderPass,--wrap=at1HalEncoderBeginComputePass',
                     '-Wl,--wrap=at1HalSubmit',
                     '-Wl,--wrap=at1HalDeviceCreateBuffer,--wrap=at1HalQueueWriteBuffer,--wrap=at1HalEncoderSealBufferPrefix',
-                    '-Wl,--wrap=at1HalDeviceCreateTexture',
+                    '-Wl,--wrap=at1HalDeviceCreateTexture,--wrap=at1HalDeviceCreateBindGroup',
                     '-pthread',
                     str(lib), '-Wl,-rpath,' + str(lib.parent), '-o', binary], check=True, timeout=120)
     env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
