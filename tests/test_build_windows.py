@@ -280,6 +280,21 @@ def test_reuse_allows_runtime_gs_and_unrelated_header_edits_without_changing_pri
     assert {p: p.read_bytes() for p in before} == before
 
 
+@pytest.mark.parametrize('prior_tree,delta_error', [
+    ('missing', 'missing generated input'), ('drifted', 'recorded game input'),
+])
+def test_exact_cache_reuses_archive_after_the_old_generated_tree_is_lost(game_cache, prior_tree, delta_error):
+    if prior_tree == 'missing':
+        shutil.rmtree(game_cache['old'])
+    else:
+        (game_cache['old'] / 'unit.cpp').write_text('// another build overwrote this unit\n')
+    result = admit(game_cache)
+    assert result['inputs'] == game_cache['receipt']['game_inputs']
+    assert result['archive_binding'] == game_cache['receipt']['build_cache']['libps2game.a']
+    with pytest.raises(ValueError, match=delta_error):
+        admit(game_cache, patch=True)
+
+
 @pytest.mark.parametrize('field,value,message', [
     ('status', 'failed', 'status=built'), ('platform', 'linux-x64', 'platform=windows-x64'),
     ('elf_sha256', '0' * 64, 'ELF'), ('bootstrap_entries', {}, 'bootstrap'),
@@ -297,7 +312,7 @@ def test_cache_rejects_receipt_binding_drift(game_cache, field, value, message):
 
 @pytest.mark.parametrize('change,message', [
     ('archive', 'archive bytes'), ('compiler', 'compiler digest'), ('elf', 'ELF'),
-    ('new_cpp', 'generated source/header'), ('old_cpp', 'generated source/header'),
+    ('new_cpp', 'generated source/header'),
     ('generated_header', 'generated source/header'), ('extra_cpp', 'generated source/header'),
     ('extra_header', 'generated source/header'), ('missing_cpp', 'generated source/header'),
     ('cpu', 'original compile-time runtime header'), ('transitive', 'original compile-time runtime header'),
@@ -309,7 +324,7 @@ def test_cache_rejects_tampered_and_missing_inputs(game_cache, change, message):
     cache = game_cache
     paths = {
         'archive': cache['prior'] / 'build-cache/libps2game.a', 'compiler': cache['compiler'], 'elf': cache['elf'],
-        'new_cpp': cache['generated'] / 'unit.cpp', 'old_cpp': cache['old'] / 'unit.cpp',
+        'new_cpp': cache['generated'] / 'unit.cpp',
         'generated_header': cache['generated'] / 'units.hpp', 'extra_cpp': cache['generated'] / 'extra.cpp',
         'extra_header': cache['generated'] / 'extra.hpp', 'missing_cpp': cache['generated'] / 'unit.cpp',
         'cpu': cache['runtime'] / 'runtime/include/ps2/cpu.hpp',
@@ -319,7 +334,7 @@ def test_cache_rejects_tampered_and_missing_inputs(game_cache, change, message):
         'missing_elf': cache['elf'], 'missing_receipt': cache['prior'] / 'build-receipt.json',
     }
     if change == 'missing_generated':
-        shutil.rmtree(cache['old'])
+        shutil.rmtree(cache['generated'])
     elif change.startswith('missing_'):
         paths[change].unlink()
     else:
@@ -335,8 +350,9 @@ def test_cache_compares_original_git_header_bytes_not_two_current_worktree_reads
     header.write_text('// changed after game was compiled\n')
     # Even replacing metadata with today's self-consistent closure cannot make
     # today's bytes the original compile-time bytes from the old Git base.
-    cache['receipt']['game_inputs'] = module.game_inputs(cache['old'], cache['runtime'])
+    cache['receipt']['game_inputs'] = module.game_inputs(cache['generated'], cache['runtime'])
     save_receipt(cache)
+    shutil.rmtree(cache['old'])
     with pytest.raises(ValueError, match='original compile-time runtime header'):
         admit(cache)
 
@@ -809,8 +825,10 @@ def test_persistent_workspace_stages_current_inputs_and_separates_compilers(game
 def test_main_producer_to_cmake_consumer_and_successive_cache_reuse(game_cache, tmp_path, monkeypatch, reuse):
     cache = game_cache
     old_receipt = (cache['prior'] / 'build-receipt.json').read_bytes()
-    argv, events, destination, out = install_fake_windows_boundary(cache, tmp_path, monkeypatch)
+    argv, events, destination, out = install_fake_windows_boundary(
+        cache, tmp_path, monkeypatch, translation_source=cache['generated'])
     if reuse:
+        shutil.rmtree(cache['old'])
         argv.extend(['--game-cache', str(cache['prior'])])
     assert module.main() == 0
     receipt = json.loads((destination / 'build-receipt.json').read_text())
@@ -831,6 +849,7 @@ def test_main_producer_to_cmake_consumer_and_successive_cache_reuse(game_cache, 
         staged = tmp_path / 'obj/w/validated-libps2game.a'
         assert '-DPS2_GAME_LIB=' + str(staged) in receipt['mapped_configure']
         assert not (tmp_path / 'obj/w/libps2game.a').exists()  # imported target creates no output archive
+    shutil.rmtree(tmp_path / 'produced-generated')
     assert module.validate_game_cache(destination, cache['runtime'], cache['elf'], cache['generated'],
                                       cache['compiler'], cache['compile'])['archive_binding'] == receipt['build_cache']['libps2game.a']
     assert (cache['prior'] / 'build-receipt.json').read_bytes() == old_receipt
