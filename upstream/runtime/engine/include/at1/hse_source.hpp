@@ -103,7 +103,8 @@ inline bool expand(const IndexedImage &source, Opacity opacity, std::span<Pixel>
     std::array<Pixel,256> colors;
     const auto expand5=[](unsigned value) {
         value &= 31;
-        return static_cast<std::uint8_t>((value<<3)|(value>>2));
+        // A PSMCT16 CLUT supplies the high five bits of each RGB channel.
+        return static_cast<std::uint8_t>(value<<3);
     };
     for (unsigned i=0;i<colors.size();++i) {
         const auto value=source.palette[i];

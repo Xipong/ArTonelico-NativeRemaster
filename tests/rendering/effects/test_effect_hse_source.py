@@ -138,6 +138,7 @@ def test_native_hse_effect_sources(tmp_path):
     subprocess.run([os.environ.get('CXX','clang++'),'-std=c++20','-O1','-Wall','-Wextra','-Werror',
                     '-fsanitize=address,undefined','-fno-sanitize-recover=all',
                     '-I'+str(ROOT/'upstream/runtime/engine/include'),
+                    '-I'+str(ROOT/'upstream/runtime/runtime/src/render/gpu'),
                     str(ROOT/'tests/rendering/effects/effect_hse_source_cpu.cpp'),'-o',str(exe)],check=True)
     subprocess.run([exe,*assets],check=True)
 
@@ -147,5 +148,6 @@ def test_indexed_palette_encoding(tmp_path):
     subprocess.run([os.environ.get('CXX','clang++'),'-std=c++20','-O1','-UNDEBUG','-Wall','-Wextra','-Werror',
                     '-fsanitize=address,undefined','-fno-sanitize-recover=all',
                     '-I'+str(ROOT/'upstream/runtime/engine/include'),
+                    '-I'+str(ROOT/'upstream/runtime/runtime/src/render/gpu'),
                     str(ROOT/'tests/rendering/effects/effect_hse_source_cpu.cpp'),'-o',str(exe)],check=True)
     subprocess.run([exe],check=True)
