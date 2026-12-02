@@ -38,6 +38,8 @@ struct ModelSource { unsigned address,size,hash; Proof proof=Proof::actor; };
 constexpr ModelSource portrait_code{0x18bb2c,0x54,0xf4108ad7u,Proof::portrait};
 constexpr ModelSource encounter_tint_code{0x11660c,0x5c,0x5e744ab7u,Proof::encounter_tint};
 constexpr ModelSource encounter_layout_code{0x118b58,0x30,0xda0ee52du,Proof::encounter_layout};
+constexpr ModelSource field_menu_encounter_code{0x2bf62c,0x18,0x6f1700b6u,Proof::encounter_layout};
+constexpr unsigned encounter_tail_frame_bytes=2384;
 constexpr ModelSource actor_projector_spans[]{
     {0x127a88,0x34,0x129902c6}, {0x127abc,0xd1c,0x24e95b9d},
     {0x128f2c,0x110,0x45e4394c}, {0x1af380,0x6c,0x63fc564b},
@@ -46,7 +48,7 @@ constexpr ModelSource actor_projector_spans[]{
 static_assert([] {
     for (const auto span:actor_projector_spans)
         if (!source_memory_revision::covers_code(span.proof,span.address,span.size)) return false;
-    for (const auto span:{portrait_code,encounter_tint_code,encounter_layout_code})
+    for (const auto span:{portrait_code,encounter_tint_code,encounter_layout_code,field_menu_encounter_code})
         if (!source_memory_revision::covers_code(span.proof,span.address,span.size)) return false;
     return true;
 }());
@@ -490,6 +492,22 @@ bool dialogue_advance_sprite(std::uint32_t sp, std::uint32_t sprite) noexcept {
         ld32(descriptor+32)==(sprite-atlas)/stride;
 }
 
+bool memory_card_advance(std::uint32_t sp) noexcept {
+    // The established 13E918 arrow comes through 13E7BC and 13E954.
+    // Save/Load draws that message just above its retained 4:3 slot chart.
+    constexpr unsigned message_return=2400,group_return=2480,card_return=2544;
+    if(!stack_fits(sp,card_return+8) || ld64(sp+message_return)!=0x13e904 ||
+       ld64(sp+group_return)!=0x13e9c0)return false;
+    constexpr Witness calls[]{
+        {0x30c32c,0x0240202d}, {0x30c3b0,0x0200202d}, {0x30c764,0x02e0202d},
+        {0x30c8f8,0x0220202d}, {0x30c988,0x0200202d},
+    };
+    const auto caller=ld64(sp+card_return);
+    return std::any_of(std::begin(calls),std::end(calls),[caller](const Witness &where) {
+        return caller==where.pc+8 && ld64(where.pc)==(std::uint64_t(where.word)<<32|0x0c04fa55u);
+    });
+}
+
 std::uint64_t right_anchored_xyz(std::uint64_t xyz) noexcept {
     // Scale width and distance from the right edge with the same chart.
     // Anchor at guest X=640, not centre 320 or the quad edge.
@@ -509,6 +527,15 @@ bool encounter_gauge_sprite(std::uint32_t sp, std::uint32_t descriptor,
     return stack_fits(sp,2384) && ld32(sp+2312)==0x1163f4 &&
         ld32(sp+2352)==0x11907c && ld32(sp+2368)==kDrawReturn &&
         ld32(descriptor)==sprite && ld16(descriptor+8)==0 && ld16(descriptor+12)==0;
+}
+
+bool field_menu_encounter(std::uint32_t wrapper_stack) noexcept {
+    // 1CAD24 saves 48 bytes below 1995EC. The field-menu arm returns from
+    // 1995EC at 2BF634 and draws the play-time strip on the same target next.
+    constexpr unsigned field_return=48+32;
+    if(!stack_fits(wrapper_stack,field_return+8) || ld64(wrapper_stack+field_return)!=0x2bf634) return false;
+    static source_memory_revision::CachedCheck witness;
+    return match_model_source(field_menu_encounter_code,witness);
 }
 
 bool title_sprite(std::uint32_t sp, std::uint32_t record, std::uint32_t sprite) noexcept {
@@ -587,12 +614,12 @@ std::uint64_t Patch::panel_xyz(std::uint32_t sp,std::uint32_t descriptor,
     }
     if (dialogue_advance_sprite(sp,sprite)) {
         ++frame_ui_;
-        return right_anchored_xyz(xyz);
+        return memory_card_advance(sp)?xyz:right_anchored_xyz(xyz);
     }
     if (descriptor) {
         if (encounter_gauge_sprite(sp,descriptor,sprite)) {
             ++frame_ui_;
-            return right_anchored_xyz(xyz);
+            return field_menu_encounter(sp+encounter_tail_frame_bytes)?xyz:right_anchored_xyz(xyz);
         }
         // Preserve the authored 4:3 title inside the wide viewport without
         // changing the whole frame's DAR, guest layout, or click mapping.
@@ -1065,7 +1092,6 @@ void Patch::portrait_pair(const PortraitInput &p,unsigned ordinal,screen_source:
 
 namespace {
 constexpr unsigned encounter_texture=0xae08e0u;
-constexpr unsigned encounter_tail_frame_bytes=2384;
 }
 
 void Patch::bind_prepared_encounter(const Cpu &c,
@@ -1084,6 +1110,10 @@ void Patch::bind_prepared_encounter(const Cpu &c,
     if(!frame || !stack_fits(sp,16) || sp<encounter_tail_frame_bytes || c.r[5].w[0]!=at1_encounter_gauge::kList)
         return refuse("source_ticket_or_stack");
     encounter_input_={*draw,sp,frame,hud::epoch.load(std::memory_order_acquire)};
+
+    // The menu's footer and the encounter gauge share the scene's authored
+    // coordinates and draw order. Only exploration owns the window gauge.
+    if(field_menu_encounter(sp))return;
 
     // In the sole retail field wrapper, keep 119060 and all its material
     // bookkeeping. Admit only its published non-allocating texture branch:
@@ -1288,6 +1318,19 @@ void Patch::screen_draw(Cpu &c,std::uint32_t sprite,unsigned kind,screen_source:
     if(!draw.hud)return;
     const auto sp=c.r[29].w[0];
     auto &pair=*draw.hud;
+    if(stack_fits(sp,96) && ld64(sp+48)==0x114a70 && ld64(sp+80)==0x118b90 &&
+       encounter_gauge_sprite(sp,ld32(sp+40),sprite)) {
+        // The gauge belongs to the field author even inside a menu. Claim
+        // it before issuing pointer parts, whose ordinal and invocation
+        // would invalidate the encounter proof if only the family changed.
+        if(!field_menu_encounter(sp+encounter_tail_frame_bytes))
+            pair.first.family=pair.second.family=hp::Family::encounter;
+        return;
+    }
+    const bool advance=dialogue_advance_sprite(sp,sprite);
+    // The slot list owns its continuation sprite. It is not interactive
+    // geometry for a menu pointer roster or a window-edge HUD image.
+    if(advance && memory_card_advance(sp))return;
     if(pg::active && pg::active.identity.source==draw.frame) {
         const auto ordinal=pg::issue();
         if(ordinal>=hp::capacity) {pg::reject();draw.hud.reset();return;}
@@ -1297,9 +1340,7 @@ void Patch::screen_draw(Cpu &c,std::uint32_t sprite,unsigned kind,screen_source:
         }
     }
     if(at1_battle_hud::panel(sp,sprite))pair.first.family=pair.second.family=hp::Family::party;
-    else if(dialogue_advance_sprite(sp,sprite))pair.first.family=pair.second.family=hp::Family::dialogue_advance;
-    else if(stack_fits(sp,96) && ld64(sp+48)==0x114a70 && ld64(sp+80)==0x118b90 &&
-            encounter_gauge_sprite(sp,ld32(sp+40),sprite))pair.first.family=pair.second.family=hp::Family::encounter;
+    else if(advance)pair.first.family=pair.second.family=hp::Family::dialogue_advance;
     if(kind==0 || kind==3)portrait_draw(c,kind,draw);
     if(kind==0 || kind==1)at1_battle_hud::record_party_sprite(c,kind==1,draw);
     if(kind==6)at1_battle_hud::record_burst_fill(c,draw);

@@ -134,6 +134,7 @@ inline constexpr BoundRange code_ranges[] = {
     {{0x115a28, 0x115cbc}, Proof::ui_burst_texture},
     {{0x11660c, 0x116668}, Proof::encounter_tint},
     {{0x118b58, 0x118b88}, Proof::encounter_layout},
+    {{0x2bf62c, 0x2bf644}, Proof::encounter_layout},
     {{0x119a94, 0x11a22c}, Proof::font_numbers},
     {{0x11fdd0, 0x120f24}, Proof::ui_tiled_texture},
     {{0x127a88, 0x1287d8}, Proof::actor},

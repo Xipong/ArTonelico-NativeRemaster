@@ -16,6 +16,7 @@ def test_native_hud_source(tmp_path):
         '-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-pthread',
         '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
         '-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),
+        '-I'+str(ROOT/'upstream/runtime/engine/include'),
         str(ROOT/'tests/ui/native_hud_source_cpu.cpp'),str(ROOT/'native/at1_widescreen.cpp'),
         '-o',str(binary)],check=True,timeout=120)
     subprocess.run([str(binary)],check=True,env=os.environ|{'ASAN_OPTIONS':'detect_leaks=0'},timeout=90)

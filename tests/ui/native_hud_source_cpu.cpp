@@ -112,19 +112,27 @@ Source bar(unsigned base,unsigned row,unsigned route) {
 Source encounter(unsigned row) {
     constexpr unsigned base=0x42d470;
     constexpr std::array sprites{0x415c4cu,0x415c60u,0x415c38u};
-    std::memset(g_ram+base,0,4*48);std::memset(g_ram+encounter_sp,0,2400);
+    std::memset(g_ram+base,0,4*48);
+    std::memset(g_ram+encounter_sp,0,2384+48+48);
     for(unsigned i=0;i<3;++i)st32(base+48*i,sprites[i]);
     st64(encounter_sp+48,0x114a70);st64(encounter_sp+80,0x118b90);st32(encounter_sp+40,base+row*48);
     st32(encounter_sp+2312,0x1163f4);st32(encounter_sp+2352,0x11907c);st32(encounter_sp+2368,0x1cae58);
     return {registers(encounter_sp),Kind::panel,sprites[row]};
 }
 Source dialogue_advance(unsigned phase) {
-    std::memset(g_ram+advance_sp,0,2400);std::memset(g_ram+advance_descriptor,0,48);
+    std::memset(g_ram+advance_sp,0,2560);std::memset(g_ram+advance_descriptor,0,48);
     st32(advance_descriptor,advance_atlas);st16(advance_descriptor+12,30);st32(advance_descriptor+32,phase);
     st32(advance_sp+40,advance_descriptor);st32(advance_sp+48,0x114a70);st32(advance_sp+80,0x118290);
     st32(advance_sp+2312,0x1163f4);st32(advance_sp+2352,0x11907c);
     st32(advance_sp+2368,0x143110);st32(advance_sp+2384,0x13e940);
     return {registers(advance_sp),Kind::panel,advance_atlas+20*phase};
+}
+void dialogue_card_caller(unsigned site,unsigned delay) {
+    st64(advance_sp+2400,0x13e904);
+    st64(advance_sp+2480,0x13e9c0);
+    st64(advance_sp+2544,site);
+    st32(site-8,0x0c04fa55);
+    st32(site-4,delay);
 }
 screen_source::Draw draw_values(bool textured=true) {
     screen_source::Draw draw;draw.frame=42;draw.count=2;draw.textured=textured;
@@ -165,7 +173,8 @@ void pair(Source s,hud::Family family=hud::Family::party) {
     st64(listsp+2216,0);std::memset(g_spr,0,kScratchpadSize);
     check(hud::current(p) && p.first.actual==copy.first.actual && p.second.actual==copy.second.actual);
     {hud::Scope scope(&p);check(hud::active_source==&p);
-        check((hud::active!=nullptr)==(family!=hud::Family::party));}
+        const bool window_layer=family==hud::Family::encounter || family==hud::Family::dialogue_advance;
+        check((hud::active!=nullptr)==window_layer);}
     check(!hud::active && !hud::active_source);hud::reset();check(!hud::current(p));++primitives;
 }
 void reject(Source s,hud::Family family=hud::Family::party) {
@@ -262,12 +271,53 @@ int main() try {
         }
     }
     for(unsigned name:{0u,1u,2u,3u,4u,5u,6u,7u,10u}){begin();pair(panel(hp,1,name));}
+    // The field's mode-1/2 menu draws the play-time strip after the field.
+    // Its gauge and footer must both render in the composed source scene.
+    constexpr std::array field_menu_call{0x0c06657bu,0x0220202du,0x0220202du,
+        0x3405ae84u,0x0c0b155cu,0x02452821u};
+    constexpr unsigned field_return=encounter_sp+2384+48+32;
+    namespace pg=at1::presented_geometry;
+    for(unsigned i=0;i<field_menu_call.size();++i)st32(0x2bf62c+i*4,field_menu_call[i]);
     for(bool wide:{false,true})for(unsigned row=0;row<3;++row) {
         begin(wide);pair(encounter(row),hud::Family::encounter);
+        begin(wide);auto menu=encounter(row);
+        pg::begin({42,90,7,0,13},hud::epoch.load());
+        st64(field_return,0x2bf634);
+        pair(menu,hud::Family::source_sprite);
+        check(pg::active && pg::parts==0);
+        pg::cancel();
+        begin(wide);pg::begin({42,91,7,0,13},hud::epoch.load());
+        pair(encounter(row),hud::Family::encounter);
+        check(pg::active && pg::parts==0);
+        pg::cancel();
     }
+    begin(true);auto foreign=encounter(1);
+    st64(field_return,0x1002bf634ull);
+    pair(foreign,hud::Family::encounter);
+    begin(true);auto changed=encounter(1);
+    st64(field_return,0x2bf634);st32(0x2bf63c,0);
+    pair(changed,hud::Family::encounter);
     for(bool wide:{false,true})for(unsigned phase=0;phase<6;++phase) {
         begin(wide);pair(dialogue_advance(phase),hud::Family::dialogue_advance);
     }
+    // The memory-card dialog is composed with the original 4:3 slot list.
+    // Its continuation sprite follows that source rather than the window.
+    constexpr std::array card_calls{
+        std::pair{0x30c334u,0x0240202du}, std::pair{0x30c3b8u,0x0200202du},
+        std::pair{0x30c76cu,0x02e0202du}, std::pair{0x30c900u,0x0220202du},
+        std::pair{0x30c990u,0x0200202du},
+    };
+    for(bool wide:{false,true})for(auto [site,delay]:card_calls) {
+        begin(wide);auto card=dialogue_advance(3);
+        dialogue_card_caller(site,delay);
+        pair(card,hud::Family::source_sprite);
+    }
+    begin(true);auto unrelated=dialogue_advance(1);
+    dialogue_card_caller(0x30dc90,0x0240202d);
+    pair(unrelated,hud::Family::dialogue_advance);
+    begin(true);auto changed_card=dialogue_advance(2);
+    dialogue_card_caller(0x30c334,0);
+    pair(changed_card,hud::Family::dialogue_advance);
     for(unsigned offset:{2216u,2256u,2272u,2296u,2368u}) {
         begin();auto s=panel(hp,2);st64(listsp+offset,ld64(listsp+offset)^0x100000000ull);reject(s);
     }
