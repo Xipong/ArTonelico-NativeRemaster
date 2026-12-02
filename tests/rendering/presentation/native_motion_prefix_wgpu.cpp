@@ -394,9 +394,8 @@ void native_depth_writers_fixture() {
     measure_world=false;
     read(encoder,target.color,target.depth,*target.depth_owner,target.depth_view,"source");
 
-    auto next=frame;next.picture=2;next.identity=std::make_shared<const unsigned>(0);
     encoder=at1HalBeginEncoding(g_device,nullptr);
-    need(frame.prepare_pair(next,encoder),"prepare retained Screen depth writers");submit(encoder);
+    need(frame.prepare_pair(frame,encoder),"prepare retained static Screen depth writers");submit(encoder);
     auto storage=make_gen(width,height,width,height);
     const auto output=::at1::wgpu_scene::HeldSceneTarget::retain({0x445752,width,height},0x445752,
         storage->color,storage->depth,0xffffffu);
@@ -405,7 +404,7 @@ void native_depth_writers_fixture() {
     for(unsigned phase:{1u,3u,1u}) {
         encoder=at1HalBeginEncoding(g_device,nullptr);
         world_compute_dispatches=0;measure_world=true;
-        need(frame.record_sample(next,{phase,4},encoder,*output),"replay retained mixed depth writers");
+        need(frame.record_sample(frame,{phase,4},encoder,*output),"replay retained mixed depth writers");
         measure_world=false;replay_exports+=world_compute_dispatches;
         auto &scratch=*native_replay_scratch(width,height)->depth_owner;
         read(encoder,output->color(),output->depth(),scratch,output->views().depth,"sample");
@@ -1327,8 +1326,8 @@ void scene_fork_liveness_fixture() {
         }
         const auto selected=select(22);
         const auto current=scene_read_surface(fixture_color);
-        need(bool(current) && (selected.color==held.color)==(mode==Case::depth && !capture),
-             "a depth-only source detaches color only for a disjoint motion endpoint");
+        need(bool(current) && (selected.color==held.color)==(mode==Case::depth),
+             "depth-only sources share their unchanged immutable color");
         scene_prepare({});
         const auto encoder=at1HalBeginEncoding(g_device,nullptr);
         const auto output=gpu::make_buffer(5*plane*4,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
@@ -1349,7 +1348,7 @@ void scene_fork_liveness_fixture() {
         encode(encoder);
         tail_trace::source_frame=previous_trace;
         watched_fork_source=nullptr;
-        need(watched_fork_copies==unsigned(mode==Case::prefix || mode==Case::rgb24 || (mode==Case::depth && capture)),
+        need(watched_fork_copies==unsigned(mode==Case::prefix || mode==Case::rgb24),
              "only observable old-color forks should copy");
         scene_export_depth(encoder,fixture_color);
         copy(held.color,0);copy(selected.color,1);copy(scene_read_surface(fixture_color).integer,2);copy(current.depth,3,true);
@@ -1375,7 +1374,7 @@ void scene_fork_liveness_fixture() {
         }
     }
     scene_motion_capture(false);
-    std::puts("PASS SceneFork: dead RGBA forks removed; prefix readers, RGB24 alpha, disjoint motion color, old presents, and both depth planes preserved");
+    std::puts("PASS SceneFork: dead RGBA forks removed; prefix readers, RGB24 alpha, shared depth-only motion color, old presents, and both depth planes preserved");
 }
 
 #include "portrait_dialogue_wgpu.inc"

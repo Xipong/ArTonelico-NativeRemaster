@@ -1980,8 +1980,8 @@ void pointer_color_revoke(Gen &g) {
     g.pointer_geometry.reset();g.pointer_roster={};g.pointer_write_frame=0;g.dialogue_paint={};
 }
 
-enum class SceneForkReason : std::uint8_t { target_rebind, world_color, world_motion_depth,
-    raster_color, raster_auxiliary, raster_motion_depth, canvas, rgb24, authored, count };
+enum class SceneForkReason : std::uint8_t { target_rebind, world_color,
+    raster_color, raster_auxiliary, canvas, rgb24, authored, count };
 
 struct LOp {
     enum Kind { Draw, World, WorldUv, Copy, SourceCopy, SceneSeal, SceneFork, SurfaceResize, SurfaceRestore, SceneCanvas, Authored, Absorbed, SurfaceRgb24 } kind = Draw;
@@ -5433,8 +5433,9 @@ void scene_world_draw(const SceneWorldDraw &draw) {
     scene_bind_target(target);
     // A depth-only motion recipe can become a new source endpoint.
     // MotionPresenter requires that endpoint to own a disjoint color too.
-    const auto fork_reason=access.color ? SceneForkReason::world_color : SceneForkReason::world_motion_depth;
-    if ((access.color || LV.motion_capture) && !writable_scene(SC.gen.get(),fork_reason))
+    // Source endpoints lease immutable color; their replay owns a separate
+    // depth prefix. A depth-only update does not invalidate either lease.
+    if (access.color && !writable_scene(SC.gen.get(),SceneForkReason::world_color))
         throw std::runtime_error("World target lease allocation failed");
     SC.gen->surface_layout.color=access.color; SC.gen->surface_layout.depth=access.depth;
     invalidate_surface_versions(access.color,access.depth);
@@ -5649,9 +5650,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
     // the entire batch, including the solid draw, on any subsequent refusal.
     const auto fork_at=LV.ops.size();
     const bool auxiliary_fork=b.wide_only || !b.pointer_parts.empty();
-    const bool color_fork=effects.color || LV.motion_capture || auxiliary_fork;
-    const auto fork_reason=effects.color ? SceneForkReason::raster_color :
-        auxiliary_fork ? SceneForkReason::raster_auxiliary : SceneForkReason::raster_motion_depth;
+    const bool color_fork=effects.color || auxiliary_fork;
+    const auto fork_reason=effects.color ? SceneForkReason::raster_color : SceneForkReason::raster_auxiliary;
     if(color_fork && !writable_scene(SC.gen.get(),fork_reason)) {refuse("sealed color allocation");return;}
     if (effects.color) pointer_color_write(*SC.gen,b.input_source);
     const bool detach_backdrop=backdrop && LV.ops.size()!=fork_at;
@@ -9864,8 +9864,8 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
     auto *snapshot_census=trace_copies ? SnapshotCensus::for_frame(trace_frame) : nullptr;
     const auto trace_start = trace_copies ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     std::uint64_t copy_count[6]{}, copy_bytes[6]{};
-    constexpr const char *fork_event_names[]{"scene-fork-target-rebind","scene-fork-world-color","scene-fork-world-motion-depth",
-        "scene-fork-raster-color","scene-fork-raster-auxiliary","scene-fork-raster-motion-depth","scene-fork-canvas",
+    constexpr const char *fork_event_names[]{"scene-fork-target-rebind","scene-fork-world-color",
+        "scene-fork-raster-color","scene-fork-raster-auxiliary","scene-fork-canvas",
         "scene-fork-rgb24","scene-fork-authored","scene-fork-dead-color"};
     constexpr auto dead_color_event=static_cast<unsigned>(SceneForkReason::count);
     static_assert(std::size(fork_event_names)==dead_color_event+1);
