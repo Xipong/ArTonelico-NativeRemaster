@@ -299,6 +299,122 @@ void native_depth_owner_fixture() {
     std::cout<<"Native D32 owner: retained prefix, saturated history, scissored snapshots and full integer reads preserve depth.\n";
 }
 
+
+void native_depth_writers_fixture() {
+    using namespace live;
+    constexpr unsigned width=64,height=16,plane=width*height;
+    constexpr unsigned base_color=0x9a32170du,low_color=0x7d6482a5u,high_color=0x6e8ac431u;
+    constexpr unsigned low_z=70004u,high_z=0xfedcba98u;
+    constexpr float prefix=(70000.f+.625f)/16777216.f;
+    scene_reset(true);scene_surface_bindings({});scene_extent(width,height,width,height);
+    scene_motion_capture(false);
+    const auto submit=[](At1HalEncoder encoder) {
+        const auto command=at1HalEncoderFinish(encoder,nullptr);
+        need(command && at1HalSubmit(g_queue,1,&command),"submit native depth writers");
+        at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);scene_submitted();
+    };
+    const auto encode=[](At1HalEncoder encoder,unsigned upto=~0u) {
+        if(auto pass=scene_encode(encoder,upto,nullptr,nullptr)) {
+            at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);
+        }
+    };
+    auto state=gpu::state(0,PSMCT32,width,height);
+    state.ctx[0].zbuf=0;state.ctx[0].test=0x30000u;
+    const auto emit=[&](Quad rect,unsigned color,unsigned z,unsigned at) {
+        auto sprite=make_sprite(rect,color);
+        for(auto &vertex:sprite){vertex.a=color>>24;vertex.z=z;}
+        scene_position(at);queue_state(state,sprite,at);
+    };
+    emit({0,0,width,height},base_color,7,0);
+    scene_prepare();
+    auto encoder=at1HalBeginEncoding(g_device,nullptr);
+    encode(encoder);
+    auto &target=*SC.gen;
+    SceneAuthoredDepth authored(*target.depth_owner,target.depth_view,width,height,true);
+    authored.before(encoder);
+    auto depth=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    depth.view=target.depth_view;depth.depthLoadOp=At1HalLoadOp_Clear;
+    depth.depthStoreOp=At1HalStoreOp_Store;depth.depthClearValue=prefix;
+    auto descriptor=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;descriptor.depthStencilAttachment=&depth;
+    const auto pass=at1HalEncoderBeginRenderPass(encoder,&descriptor);
+    need(pass,"write independent fractional canonical D32");
+    at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);authored.after(encoder);
+    LOp opening{};opening.picture_layout=0x445752;
+    motion_begin_native(target,opening);
+    need(motion_snapshot_seed(encoder,target),"retain fractional depth before Screen writers");
+    auto frame=*target.motion->native;frame.picture=1;
+    submit(encoder);
+
+    state.ctx[0].test=0x50000u;
+    emit({4,3,16,8},low_color,low_z,1);
+    emit({36,3,16,8},high_color,high_z,2);
+    for(const auto &op:LV.ops) if(op.kind==LOp::Draw)for(unsigned i=0;i<op.run_count;++i) {
+        const auto &run=LV.runs[op.run_first+i];
+        const auto si=LV.vertices[run.first_vertex].si&0x3fffffffu;
+        const auto *setup=LV.setups.data()+std::size_t(si)*kHwSetup;
+        const bool destination=(run.look.native_compose && !setup[51]) || run.look.gs_source_over;
+        frame.hold_draw({run,0,{},false,destination},setup,
+            std::span(LV.vertices).subspan(run.first_vertex,run.vertices));
+    }
+    const auto read=[&](At1HalEncoder enc,At1HalTexture color,At1HalTexture depth_texture,
+                        SceneDepth &owner,At1HalTextureView depth_view,const char *label) {
+        owner.ensure_integer(enc,width,height,depth_view);
+        const auto output=gpu::make_buffer(3ull*plane*4,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+        const std::array textures{color,owner.integer,depth_texture};
+        for(unsigned i=0;i<textures.size();++i) {
+            auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=textures[i];
+            if(i==2)from.aspect=At1HalTextureAspect_DepthOnly;
+            auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;to.layout={std::uint64_t(i)*plane*4,width*4,height};
+            const At1HalExtent3D extent{width,height,1};at1HalEncoderCopyTextureToBuffer(enc,&from,&to,&extent);
+        }
+        submit(enc);
+        std::array<unsigned,3*plane> actual{};
+        need(read_replay_buffer(output,sizeof actual,actual.data()),"read mixed Screen depth planes");
+        at1HalBufferRelease(output);
+        for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
+            const bool low=x>=4 && x<20 && y>=3 && y<11;
+            const bool high=x>=36 && x<52 && y>=3 && y<11;
+            const auto color=low?low_color:high?high_color:base_color;
+            const auto raw=low?low_z:high?high_z:70001u;
+            const auto z=low?float(low_z)/16777216.f:high?float(0xffffffu)/16777216.f:prefix;
+            const auto at=y*width+x;
+            if(actual[at]!=color || actual[plane+at]!=raw || actual[2*plane+at]!=std::bit_cast<unsigned>(z)) {
+                std::cerr<<label<<" pixel "<<x<<','<<y<<" rgba/raw/depth mismatch\n";
+                need(false,"mixed native/paired/high-bit writes changed pixels or depth");
+            }
+        }
+    };
+    scene_prepare();encoder=at1HalBeginEncoding(g_device,nullptr);
+    world_compute_dispatches=0;measure_world=true;
+    encode(encoder,1);
+    const auto low_exports=world_compute_dispatches;
+    world_compute_dispatches=0;
+    encode(encoder);
+    const auto high_exports=world_compute_dispatches;
+    measure_world=false;
+    read(encoder,target.color,target.depth,*target.depth_owner,target.depth_view,"source");
+
+    auto next=frame;next.picture=2;next.identity=std::make_shared<const unsigned>(0);
+    encoder=at1HalBeginEncoding(g_device,nullptr);
+    need(frame.prepare_pair(next,encoder),"prepare retained Screen depth writers");submit(encoder);
+    auto storage=make_gen(width,height,width,height);
+    const auto output=::at1::wgpu_scene::HeldSceneTarget::retain({0x445752,width,height},0x445752,
+        storage->color,storage->depth,0xffffffu);
+    need(bool(output),"retain sampled Screen target");
+    unsigned replay_exports=0;
+    for(unsigned phase:{1u,3u,1u}) {
+        encoder=at1HalBeginEncoding(g_device,nullptr);
+        world_compute_dispatches=0;measure_world=true;
+        need(frame.record_sample(next,{phase,4},encoder,*output),"replay retained mixed depth writers");
+        measure_world=false;replay_exports+=world_compute_dispatches;
+        auto &scratch=*native_replay_scratch(width,height)->depth_owner;
+        read(encoder,output->color(),output->depth(),scratch,output->views().depth,"sample");
+    }
+    std::cout<<"Native Screen writers: low-range export dispatches="<<low_exports
+             <<" high-bit export dispatches="<<high_exports<<" replay export dispatches="<<replay_exports
+             <<"; exact RGBA/raw/D32 for source and three retained samples.\n";
+}
+
 void persistent_world_source_fixture(bool native_images=false,unsigned depth_format=0x30u) {
     using namespace live;
     constexpr unsigned width=64,height=32,plane=width*height;
@@ -1378,6 +1494,10 @@ int main(int argc,char **argv) try {
     if(argc==2 && (std::string_view(argv[1])=="native-surface-capture" ||
                   std::string_view(argv[1])=="native-surface-capture-2x")) {
         hw::native_surface_capture_pixels();
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="native-depth-writers") {
+        hw::native_depth_writers_fixture();
         return 0;
     }
     if(argc==2 && (std::string_view(argv[1])=="native-depth-owner" ||

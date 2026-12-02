@@ -578,6 +578,7 @@ struct Run {
     unsigned snapshot_afail = 0; // one shape and both previous planes copied at its raster frontier
     unsigned flat_z_compare_mask = 0; // exact Z32, or Z16S with separately certified raw destination range
     bool flat_zero_depth = false; // ordinary flat zero with GEQUAL
+    std::uint32_t depth_write_bound = ~0u; // source proof, independent of the destination format
     std::uint32_t scissor[4] = {};
     // Split fixed-shape draws use vertices / shapes. Only the general
     // recorder needs a list because it can mix triangles and quads.
@@ -1376,6 +1377,13 @@ struct SceneDepth {
     bool integer_derivable_ = false;
     bool integer_pending() const noexcept { return integer_pending_; }
     bool can_derive_snapshot() const noexcept { return integer_pending_ && integer_derivable_; }
+    bool needs_integer_before_write(bool paired,std::uint32_t bound,bool floating=true) const noexcept {
+        // A paired <=24-bit write replaces both views with the same value.
+        // Untouched cells still derive from canonical D32, so writing a
+        // rectangle cannot make the full raw export necessary. A high-bit
+        // or independently rasterized/raw-only writer must publish it first.
+        return integer_pending_ && (!integer_derivable_ || !paired || !floating || bound>0xffffffu);
+    }
     bool raw_fits_mask(std::uint32_t mask) const noexcept {
         return mask==~0u || (mask==0xffffu && z16_range) || (mask==0xffffffu && z24_range);
     }
@@ -1394,7 +1402,7 @@ struct SceneDepth {
     // The caller must close attachment passes first. Replay supplies its
     // private D32 output; the reusable scratch owner has no float texture.
     void ensure_integer(At1HalEncoder,unsigned width,unsigned height,At1HalTextureView floating=nullptr);
-    void derive_snapshot(At1HalEncoder,std::span<const scene_snapshot_batch::Rect>);
+    void derive_snapshot(At1HalEncoder,std::span<const scene_snapshot_batch::Rect>,At1HalTextureView floating=nullptr);
     bool world_attachment_compare(std::uint32_t mask) const noexcept {
         // Z32 can saturate but still orders above a certified Z16 destination.
         return exact_float_view && supports_native_compare(mask);
@@ -2196,11 +2204,11 @@ void SceneDepth::ensure_integer(At1HalEncoder encoder,unsigned width,unsigned he
     integer_pending_=integer_derivable_=false;
 }
 
-void SceneDepth::derive_snapshot(At1HalEncoder encoder,std::span<const scene_snapshot_batch::Rect> regions) {
+void SceneDepth::derive_snapshot(At1HalEncoder encoder,std::span<const scene_snapshot_batch::Rect> regions,At1HalTextureView floating) {
     // A snapshot reader owns only these boxes. Leave the raw plane pending
-    // so a later writer, alias or save-state read takes its full export.
+    // so an alias, save-state read or nonderivable writer takes its full export.
     assert(can_derive_snapshot());
-    native_depth_sync.derive_snapshot(encoder,view,snapshot_view,regions,snapshot_binding,!snapshot_initialized);
+    native_depth_sync.derive_snapshot(encoder,floating ? floating : view,snapshot_view,regions,snapshot_binding,!snapshot_initialized);
     snapshot_initialized=true;
 }
 
@@ -5983,6 +5991,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             Run &run = LV.runs.emplace_back();
             run.first_vertex = static_cast<std::uint32_t>(LV.vertices.size());
             run.look = l;
+            run.depth_write_bound = flat_source_z ? std::min(r[24],s[23]) : s[23];
             std::memcpy(run.scissor, sc, sizeof sc);
         }
         const auto vertex_begin = LV.vertices.size();
@@ -9292,9 +9301,10 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
     // on each recording. Its range and integer-equivalence certificates
     // come independently from that seed or the paired zero clear above.
     const bool seed_z16=replay_depth.exact_float_view && replay_depth.z16_range;
-    const auto after_draw_depth=[&](const Look &look,const std::uint32_t *setup) {
+    const auto after_draw_depth=[&](const Run &run) {
+        const auto &look=run.look;
         if (look.zwrite || look.two_pass || look.storage_depth)
-            replay_depth.native_write(look.sloped_depth,setup[23],!look.storage_depth);
+            replay_depth.native_write(look.sloped_depth || look.hardware_z,run.depth_write_bound,!look.storage_depth);
     };
     bool storage=false;
     std::size_t n=0, copied_until=0, wave_index=0, batch_index=0;
@@ -9348,6 +9358,11 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
             for (unsigned slot=0;slot<count;++slot)
                 if (planes[slot]&(1u<<plane)) regions[used++]=boxes[slot];
             if (!used) continue;
+            if (plane && replay_depth.can_derive_snapshot()) {
+                replay_depth.derive_snapshot(encoder,std::span(regions).first(used),actual.depth);
+                cached_depth=regions[used-1];
+                continue;
+            }
             if (plane) replay_depth.ensure_integer(encoder,width,height,actual.depth);
             scene_snapshot_batch::emit_copy_regions(std::span(regions).first(used),[&](Box region) {
                 copy_box(plane ? target.depth_owner->integer : output.color(),
@@ -9544,11 +9559,11 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
         const auto &look=run.look;
         const bool snapshots=draw.destination || scene_copy_exact_depth(look);
         if (!sampled[n].area()) { ++n; continue; }
-        // A raw writer may preserve cells and use a raster depth that is
-        // intentionally off the integer grid. Export before that writer,
-        // not afterward when conversion would lose its authoritative bits.
-        if (replay_depth.integer_pending() &&
-            (look.zwrite || look.two_pass || look.storage_depth)) {
+        // Keep D32 authoritative across paired low-range writes. Publish
+        // raw depth before a writer whose integer bits cannot be recovered.
+        if ((look.zwrite || look.two_pass || look.storage_depth) &&
+            replay_depth.needs_integer_before_write(look.sloped_depth || look.hardware_z,
+                run.depth_write_bound,!look.storage_depth)) {
             finish_pass();
             replay_depth.ensure_integer(encoder,width,height,actual.depth);
         }
@@ -9626,7 +9641,7 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
         };
         const auto at=run.first_vertex;
         ++n;
-        after_draw_depth(look,setup_for(draw).data());
+        after_draw_depth(run);
         if (split_draws(look)) {
             record_split_shapes(run,look,at,paint);
         } else {
@@ -9636,7 +9651,7 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
                 if (!next || next->destination || next->self_source || next->texture!=draw.texture ||
                     !(next->run.look==look) || next->run.first_vertex!=at+count ||
                     std::memcmp(run.scissor,next->run.scissor,sizeof run.scissor)) break;
-                after_draw_depth(look,setup_for(*next).data());
+                after_draw_depth(next->run);
                 count+=next->run.vertices;
             }
             paint(pipeline_for(look,false,false),look,false,false,at,count);
@@ -10466,7 +10481,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                 const Run *run{};
                 At1HalBindGroup group{};
                 ZCompare compare=ZCompare::snapshot;
-                unsigned depth_write_mask{};
+                unsigned depth_write_bound{};
                 bool seed_z_write{},seed_fragment_z{};
                 std::shared_ptr<DecodedTexture> motion_texture;
                 bool owned{},retained{};
@@ -10530,7 +10545,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                     binding.op=&draw;
                     binding.run=&run;
                     if (compare_group==&op) binding.compare=z_compare[oi];
-                    binding.depth_write_mask=setup[23];
+                    binding.depth_write_bound=run.depth_write_bound;
                     if (LV.motion_capture) binding.motion_texture=texture;
                     bool hit=false;
                     const SceneBindingKey key{LV.sbuf,LV.dummy_buf,g.view_buf,
@@ -10574,9 +10589,12 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             }
             if (op.motion_marked) motion_prefix_before_draw(enc,op,true);
             if (!(op.clear || op.clear_depth) && g.depth_owner->integer_pending() &&
-                std::any_of(items,items+run_count,[](const DrawItem &item) {
+                std::any_of(items,items+run_count,[&](const DrawItem &item) {
                     const auto &look=item.run->look;
-                    return look.zwrite || look.two_pass || look.storage_depth;
+                    const bool paired=look.sloped_depth || item.compare==ZCompare::attachment ||
+                        item.compare==ZCompare::attachment_fused;
+                    return (look.zwrite || look.two_pass || look.storage_depth) &&
+                        g.depth_owner->needs_integer_before_write(paired,item.depth_write_bound,!look.storage_depth);
                 }))
                 g.depth_owner->ensure_integer(enc,unsigned(g.w),unsigned(g.h));
             At1HalRenderPassColorAttachment colors[2] = {
@@ -10640,7 +10658,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                                 item.seed_z_write=true;
                                 item.seed_fragment_z=look.sloped_depth || look.hardware_z;
                             }
-                            g.depth_owner->native_write(look.sloped_depth,item.depth_write_mask,!look.storage_depth);
+                            g.depth_owner->native_write(look.sloped_depth || look.hardware_z,item.depth_write_bound,!look.storage_depth);
                         }
                         return true;
                     }
