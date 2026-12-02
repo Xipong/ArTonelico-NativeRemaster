@@ -419,11 +419,12 @@ void overlapping_coverage_pixels() {
     layers[0].color=0x303060c0u;layers[0].z=200;
     layers[1].color=0x60b05020u;layers[1].z=240;
     layers[2].color=0x30a0d010u;layers[2].z=240;
-    const auto run=[&](unsigned triangles,bool joined) {
-        initialize(PSMCT24);
+    const auto run=[&](unsigned triangles,bool joined,unsigned format=PSMCT24) {
+        initialize(format);
         std::vector<Recipe> draws;
         for (unsigned i=0;i<triangles;++i) {
-            auto draw=recipe(layers[i],PSMCT24,i+1);
+            auto draw=recipe(layers[i],format,i+1);
+            if (format==PSMCT32) draw.state.ctx[0].frame|=0xffull<<56;
             auto mesh=std::make_shared<scene_source::WorldGeometry>(*draw.source.geometry);
             mesh->count=3;
             draw.source.geometry=std::move(mesh);
@@ -456,7 +457,22 @@ void overlapping_coverage_pixels() {
         }
         need(joined.depth[at]==240.f/16777216.f,"mixed coverage kept the successful triangle depth");
     }
-    std::puts("PASS PC coverage: overlapping triangles preserve ordered RGBA and strict D32.");
+    // A front triangle with rejected color still occludes later accepted
+    // triangles at both smaller and equal Z. Compare against the split gate
+    // path with physical alpha masked.
+    for (auto &layer:layers) layer.alpha_fail=2;
+    std::swap(layers[0].z,layers[1].z);
+    layers[2].color=0x60a0d010u;
+    for (const unsigned triangles:{2u,3u}) {
+        const auto joined=run(triangles,true),split=run(triangles,true,PSMCT32),ordered=run(triangles,false);
+        need(joined.color==ordered.color && joined.depth==ordered.depth &&
+            joined.color==split.color && joined.depth==split.depth,
+            "ZB_ONLY fusion must preserve primitive order against the split coverage gates");
+        constexpr unsigned at=12*width+16;
+        need(joined.color[at]==background && joined.depth[at]==240.f/16777216.f,
+            "a rejected near triangle occludes accepted triangles at smaller and equal depth");
+    }
+    std::puts("PASS PC coverage: overlapping triangles preserve ordered RGBA and strict D32 for FB_ONLY and ZB_ONLY.");
 }
 
 void pixels() {
