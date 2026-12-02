@@ -152,8 +152,12 @@ fn vs(v: VIn) -> VOut { return vertex(v, v.z); }
 @vertex
 fn vs_depth(v: VIn) -> VOut { return vertex(v, 0.5); }
 
+fn world_local_word(i: u32) -> u32 {
+    return world_geometry[world_view.floor_info.w+i];
+}
+
 fn world_local_vec4(i: u32) -> vec4f {
-    return bitcast<vec4f>(vec4u(world_geometry[i],world_geometry[i+1u],world_geometry[i+2u],world_geometry[i+3u]));
+    return bitcast<vec4f>(vec4u(world_local_word(i),world_local_word(i+1u),world_local_word(i+2u),world_local_word(i+3u)));
 }
 
 struct ModelVertex {
@@ -380,7 +384,7 @@ fn world_model_vertex(index: u32) -> ModelResult {
         model.eye=vec4f(offset,model.eye.zw);
     }
     if(model.info.x==5u && (u32(world_view.xy_kind.z)&2u)!=0u) {
-        let residual=bitcast<f32>(world_geometry[count*18u+index]);
+        let residual=bitcast<f32>(world_local_word(count*18u+index));
         let prefix=world_local_vec4(count*19u+index*4u);
         for(var column=0u;column<3u;column++) {
             var prior=model.normal[column]*residual;
@@ -436,8 +440,8 @@ fn world_vertex(index: u32) -> WorldVertexResult {
     } else {
         let count=world_source_count();
         result.clip=world_clip(world_local_vec4(index*4u));
-        result.color=unpack(world_geometry[count*16u+index]);
-        result.fog=bitcast<f32>(world_geometry[count*17u+index]);
+        result.color=unpack(world_local_word(count*16u+index));
+        result.fog=bitcast<f32>(world_local_word(count*17u+index));
         let source=world_local_vec4(count*12u+index*4u);
         let uv=source.xy*world_view.uv_transform.xy+world_view.uv_transform.zw;
         result.stq=vec3f(uv*16.0,1.0);
@@ -454,14 +458,14 @@ fn world_vertex(index: u32) -> WorldVertexResult {
 
 fn world_vertex_alpha(index: u32) -> f32 {
     let count=world_source_count();
-    var alpha=f32(world_geometry[count*16u+index]>>24u);
+    var alpha=f32(world_local_word(count*16u+index)>>24u);
     if(world_has_model()) {
         // Alpha does not need the position, lighting, fog or texture chart.
         let program=world_model.info.x;
         if(program==3u || program==4u) {
             alpha=world_model.coefficients[0].w;
         } else {
-            alpha=bitcast<f32>(world_geometry[count*8u+index*4u+3u]);
+            alpha=bitcast<f32>(world_local_word(count*8u+index*4u+3u));
             if(program==9u || program==10u) {alpha*=world_model.color.w;}
         }
         let stored=f32(model_fixed(alpha,0u)&255u)/255.0;
@@ -489,13 +493,13 @@ fn world_model_inside(screen: vec2f,w: f32) -> bool {
 fn world_model_visible(primitive: u32,first: vec4f,second: vec4f,third: vec4f) -> bool {
     let program=world_model.info.x;
     if(program==0u || program==5u) {return true;}
-    let flags=world_geometry[primitive+5u];let kind=flags&7u;
+    let flags=world_local_word(primitive+5u);let kind=flags&7u;
     var a=first;var b=second;
     if(program==4u) {
         // This source program keeps its three-vertex clip history even
         // across descriptor boundaries and for points, lines and sprites.
-        a=world_clip_index(world_geometry[primitive+4u]);
-        b=world_clip_index(world_geometry[primitive+3u]);
+        a=world_clip_index(world_local_word(primitive+4u));
+        b=world_clip_index(world_local_word(primitive+3u));
     } else if(kind==6u) {
         a=world_clip_index(0u);b=first;
     }
@@ -553,8 +557,8 @@ struct WorldIndex { @location(0) source: u32, }
 
 fn world_discrete_vertex(corner_index: u32,vertex_index: u32) -> VOut {
     let primitive=world_view.metadata_words+(vertex_index/6u)*6u;
-    var a=world_vertex(world_geometry[primitive]);
-    let b=world_vertex(world_geometry[primitive+1u]);
+    var a=world_vertex(world_local_word(primitive));
+    let b=world_vertex(world_local_word(primitive+1u));
     if((setups[world_setup_base]&1u)==0u) {a.color=b.color;}
     var start=world_logical_xy(a.clip);
     var end=world_logical_xy(b.clip);
@@ -618,12 +622,15 @@ fn floor_vertex(vertex_index: u32) -> VOut {
 
 fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32) -> VOut {
     if(world_view.floor_info.x!=0u) {return floor_vertex(vertex_index);}
-    if(world_view.xy_kind.w>=2.0) {return world_discrete_vertex(v.source,vertex_index);}
+    // The bound stream spans many immutable meshes. Primitive ordinals stay
+    // local even though direct and GPU-generated draws use absolute vertices.
+    let local_vertex_index=vertex_index-world_view.floor_info.z;
+    if(world_view.xy_kind.w>=2.0) {return world_discrete_vertex(v.source,local_vertex_index);}
     let rectangle=world_view.xy_kind.w==1.0;
-    let primitive=world_view.metadata_words+(vertex_index/select(3u,6u,rectangle))*6u;
-    let first_index=world_geometry[primitive];
-    let second_index=world_geometry[primitive+1u];
-    let third_index=world_geometry[primitive+2u];
+    let primitive=world_view.metadata_words+(local_vertex_index/select(3u,6u,rectangle))*6u;
+    let first_index=world_local_word(primitive);
+    let second_index=world_local_word(primitive+1u);
+    let third_index=world_local_word(primitive+2u);
     let source_index=select(v.source,second_index,rectangle);
     var source=world_vertex(source_index);
     var first=source.clip;var second=source.clip;var third=source.clip;
