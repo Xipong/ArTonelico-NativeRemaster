@@ -649,6 +649,81 @@ void pixels() {
 }
 
 #ifndef AT1_NATIVE_PC_ONLY
+void replacement_filter_pixels() {
+    struct Chart { unsigned size,origin,mode,minimum,maximum; };
+    const std::array charts{Chart{2,0,0,0,1},Chart{2,0,1,0,1},Chart{4,1,1,0,3},
+        Chart{4,1,2,1,2},Chart{4,1,2,0,1},Chart{4,1,0,0,3}};
+    const std::array texels{0x802a3c4eu,0x80605a32u,0x80324a6au,0x805a3662u};
+    for(unsigned format:{PSMCT24,PSMCT32}) for(unsigned index=0;index<charts.size();++index) {
+        initialize(format);
+        const auto chart=charts[index];
+        Layer layer;layer.linear=true;layer.alpha_test=true;layer.reference=64;
+        layer.image=at1_tim2_transfer::kNativeSourceBit|(0x50434d5700ull+index);
+        layer.texels.fill(0x80808080u);
+        auto item=recipe(layer,format,0x5701);
+        auto &context=item.state.ctx[0];
+        const auto exponent=chart.size==2 ? 1u : 2u;
+        context.tex0=(context.tex0&~(255ull<<26))|(std::uint64_t(exponent)<<26)|(std::uint64_t(exponent)<<30);
+        context.clamp=chart.mode|(chart.mode<<2)|(std::uint64_t(chart.minimum)<<4)|
+            (std::uint64_t(chart.maximum)<<14)|(std::uint64_t(chart.minimum)<<24)|
+            (std::uint64_t(chart.maximum)<<34);
+        auto geometry=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        for(auto &vertex:std::span(geometry->vertices).first(geometry->count))
+            for(auto &coordinate:vertex.uv)coordinate=coordinate*1.5f-.25f;
+        item.source.geometry=std::move(geometry);
+        const std::vector<unsigned> stock(chart.size*chart.size,0x80808080u);
+        gpu::publish_image({{layer.image,0,0},chart.size,chart.size,PSMCT32,
+            {reinterpret_cast<const std::uint8_t *>(stock.data()),stock.size()*4}});
+        auto image=std::make_shared<::at1::hd::Image>();
+        image->width=image->height=2;image->format=4;
+        image->blocks=std::vector<unsigned>(texels.begin(),texels.end());
+        gpu::emit_all();
+        SceneWorldDraw draw;draw.object=item.source;
+        gpu::make_setup(item.state,draw.object.prim,draw.setup.data(),&context);
+        gpu::make_mip(item.state,draw.object.prim,draw.mipmaps.data(),&context);
+        draw.xy_offset={unsigned(context.xyoffset&65535u),unsigned(context.xyoffset>>32)&65535u};
+        draw.color_resource=context.native_color;draw.depth_resource=context.native_depth;
+        draw.width=context.native_width;draw.height=context.native_height;
+        draw.native_image=gpu::bind_native_image(draw.setup.data(),draw.mipmaps.data(),draw.object.image_source);
+        draw.replacement=gpu::hd_replacement(image,chart.origin,chart.origin,2,2);
+        hw::scene_position(static_cast<std::uint32_t>(gpu::g_commands.size()));hw::scene_world_draw(draw);
+        const auto encoder=encode();
+        const auto actual=read(encoder,SC.gen->color,SC.gen->depth);
+        const auto address=[&](int local) {
+            int global=local+int(chart.origin);
+            if(chart.mode==0)global=(global%int(chart.size)+int(chart.size))%int(chart.size);
+            else if(chart.mode==1)global=std::clamp(global,0,int(chart.size)-1);
+            else global=std::clamp(global,int(chart.minimum),int(chart.maximum));
+            return unsigned(std::clamp(global-int(chart.origin),0,1));
+        };
+        for(unsigned y=0;y<height;++y) for(unsigned x=0;x<width;++x) {
+            const bool inside=x+.5f>=layer.x && x+.5f<layer.x+layer.w &&
+                y+.5f>=layer.y && y+.5f<layer.y+layer.h;
+            unsigned expected=background;
+            if(inside) {
+                const double u=((x+.5-layer.x)*1.5/layer.w-.25)*chart.size-chart.origin-.5;
+                const double v=((y+.5-layer.y)*1.5/layer.h-.25)*chart.size-chart.origin-.5;
+                const int ix=int(std::floor(u)),iy=int(std::floor(v));
+                const auto fu=u-ix,fv=v-iy;
+                expected=format==PSMCT24 ? background&0xff000000u : 0x80000000u;
+                for(unsigned channel=0;channel<3;++channel) {
+                    const auto tap=[&](int px,int py) {return double((texels[address(py)*2+address(px)]>>(channel*8))&255u);};
+                    const auto top=std::lerp(tap(ix,iy),tap(ix+1,iy),fu);
+                    const auto bottom=std::lerp(tap(ix,iy+1),tap(ix+1,iy+1),fu);
+                    expected|=unsigned(std::floor(std::lerp(top,bottom,fv)+.5))<<(channel*8);
+                }
+            }
+            const auto at=y*width+x;
+            for(unsigned channel=0;channel<4;++channel)
+                need(std::abs(int((actual.color[at]>>(channel*8))&255u)-int((expected>>(channel*8))&255u))<=
+                    (channel==3 ? 0 : 1),"filtered replacement changed chart edge or stored opacity");
+            need(std::abs(actual.depth[at]-(inside ? layer.z/16777216.f : 0.f))<=1.f/16777216.f,
+                "filtered replacement changed native depth");
+        }
+    }
+    std::puts("PASS replacement filtering: repeat, clamp, cropped and region-clamped charts with proved alpha coverage.");
+}
+
 void narrow_depth_pixels() {
     for(unsigned depth_format:{0x32u,0x3au})for(unsigned format:{PSMCT24,PSMCT32}) {
         initialize(format,width,height,depth_format);
@@ -714,6 +789,7 @@ void filtered_coverage_pixels() {
         oracle(render(recipes),layers,format,"fixed mip LOD uses authored lower-level alpha and color");
     }
     std::puts("PASS PC filtering: CT24/CT32 point, linear threshold and fixed mip LOD.");
+    replacement_filter_pixels();
 }
 #endif
 

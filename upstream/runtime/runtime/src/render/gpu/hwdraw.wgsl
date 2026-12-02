@@ -1038,16 +1038,28 @@ fn pc_hd_texture(b: u32) -> SceneTexture {
 }
 
 fn pc_hd_direct(t: SceneTexture) -> bool {
-    return all(t.mode<vec2u(2)) && all(t.origin==vec2i(0)) &&
-        all(t.size==vec2u(t.source*t.scale)) && all(textureDimensions(decoded_tex)==t.size);
+    let repeat=t.mode==vec2u(0);
+    let region=t.mode==vec2u(2);
+    let whole=select(vec2<bool>(false),t.size==vec2u(t.source*t.scale),t.origin==vec2i(0));
+    let contained=all(t.origin>=vec2i(0)) && all(t.origin*t.scale+vec2i(t.size)<=t.source*t.scale);
+    let valid_region=all(select(vec2<bool>(true),select(vec2<bool>(false),t.mx<vec2u(t.source),t.mn<=t.mx),region));
+    return all(t.mode<vec2u(3)) && contained && valid_region &&
+        all(select(vec2<bool>(true),whole,repeat)) && all(textureDimensions(decoded_tex)==t.size);
 }
 
-fn pc_hd_filtered(p: vec2f,size: vec2u) -> vec4f {
-    return textureSampleLevel(decoded_tex,decoded_sampler,p/vec2f(size),0.0)*255.0;
+fn pc_hd_filtered(t: SceneTexture,p: vec2f) -> vec4f {
+    let region=t.mode==vec2u(2);
+    let last=vec2f(t.size)-vec2f(0.5);
+    // A replacement may contain only an atlas region. Clamp its filtered
+    // center to that region once; the sampler fetches the four neighbors.
+    let lo=clamp(vec2f((vec2i(t.mn)-t.origin)*t.scale)+0.5,vec2f(0.5),last);
+    let hi=clamp(vec2f((vec2i(t.mx)+vec2i(1)-t.origin)*t.scale)-0.5,vec2f(0.5),last);
+    let position=clamp(p,select(vec2f(-1e30),lo,region),select(vec2f(1e30),hi,region));
+    return textureSampleLevel(decoded_tex,decoded_sampler,position/vec2f(t.size),0.0)*255.0;
 }
 
 fn pc_hd_linear(t: SceneTexture, p: vec2<f32>, direct: bool) -> vec4<f32> {
-    if(direct) {return pc_hd_filtered(p,t.size);}
+    if(direct) {return pc_hd_filtered(t,p);}
     let center = p - vec2<f32>(0.5);
     let a = vec2<i32>(floor(center));
     let f = center - vec2<f32>(a);
@@ -1109,6 +1121,14 @@ fn source_texture_has_alpha_test(b: u32) -> bool {
            (flags&(F_PABE|F_ABE))==(F_PABE|F_ABE);
 }
 
+fn source_texture_needs_exact_filter(b: u32) -> bool {
+    // Texture opacity affects a discrete gate only while that gate remains
+    // conditional. An enabled source test alone must not force software
+    // filtering after the native material has proved its whole outcome.
+    return source_texture_has_alpha_test(b) &&
+        (!PC_MATERIAL || ((PC_COVERAGE!=0u || PC_COLOR_COVERAGE || PC_ALPHA_COVERAGE) && (setups[b]&F_TCC)!=0u));
+}
+
 fn pc_hd_sample(b: u32, uv: vec2<f32>, linear: bool,world_bounds: vec4f) -> vec4<f32> {
     let t = pc_hd_texture(b);
     let p = (uv - vec2<f32>(t.origin)) * vec2<f32>(t.scale);
@@ -1129,14 +1149,14 @@ fn pc_hd_sample(b: u32, uv: vec2<f32>, linear: bool,world_bounds: vec4f) -> vec4
         }
         return pc_hd_tap(t, tap);
     }
-    return pc_round_sample(pc_hd_linear(t,p,!source_texture_has_alpha_test(b) && pc_hd_direct(t)));
+    return pc_round_sample(pc_hd_linear(t,p,!source_texture_needs_exact_filter(b) && pc_hd_direct(t)));
 }
 
 fn pc_hd_material(b: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
     let t = pc_hd_texture(b);
     let scale = vec2<f32>(t.scale);
     let p = (uv - vec2<f32>(t.origin)) * scale;
-    let direct=!source_texture_has_alpha_test(b) && pc_hd_direct(t);
+    let direct=!source_texture_needs_exact_filter(b) && pc_hd_direct(t);
     let footprint = pc_material_footprint(dx * scale, dy * scale);
     if (footprint.count == 1u) { return pc_round_sample(pc_hd_linear(t,p,direct)); }
     var sum = vec4<f32>(0.0);
@@ -1451,8 +1471,7 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
         // not cross AREF just because a native UNORM sampler rounds differently.
         // Leave proven all-pass/all-fail PC draws and RGB-only textures on
         // hardware filtering; retain exact taps for the actual coverage gate.
-        let exact_texel_filter=source_texture_has_alpha_test(b) &&
-            (!PC_MATERIAL || ((PC_COVERAGE!=0u || PC_COLOR_COVERAGE || PC_ALPHA_COVERAGE) && (flags&F_TCC)!=0u));
+        let exact_texel_filter=source_texture_needs_exact_filter(b);
         let mip=native_mip_pick(b,select(in.st.z,1.0,(flags&F_FST)!=0u),linear);
         if (!PC_SCENE_RGBA8 && setups[b+52u]!=0u && (mip.level!=0u || mip.fraction!=0.0 || (source&4096u)==0u)) {
             let uv=vec2f(u,vv);
