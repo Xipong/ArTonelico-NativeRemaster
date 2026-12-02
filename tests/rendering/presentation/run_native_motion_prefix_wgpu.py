@@ -12,51 +12,127 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from wgpu_test_support import G, R, ROOT, painter_sources
 
 
-def records(output, kind):
-    return [dict(word.split('=', 1) for word in line.split()[1:])
-            for line in output.splitlines() if line.startswith(f'[{kind}] ')]
+FRAME_KEY = ('route', 'source', 'next', 'serial')
+BUCKET_KEY = ('flush', 'block', 'bucket')
+OBJECT_KEY = ('lifetime', 'instance')
+POSITION = ('stream', 'ordinal')
+FRAME_NUMBERS = ('source', 'next', 'sample_offset', 'sample_span', 'submissions', 'source_objects',
+                 'visible_objects', 'direct_draw_calls', 'indirect_api_calls', 'indirect_backend_calls',
+                 'indirect_draws')
+
+
+def trace_records(output, kind, *, numbers, strings=()):
+    prefix = f'[{kind}]'
+    result = []
+    for line in output.splitlines():
+        if line != prefix and not line.startswith(prefix + ' '):
+            continue
+        row = {}
+        for word in line.split()[1:]:
+            name, separator, value = word.partition('=')
+            if not name or not separator or not value or name in row:
+                raise RuntimeError(f'{prefix} malformed or duplicate field: {word!r}')
+            row[name] = value
+        missing = (set(numbers) | set(strings)) - row.keys()
+        if missing:
+            raise RuntimeError(f'{prefix} missing fields: {sorted(missing)}')
+        for field in numbers:
+            value = row[field]
+            if not value.isascii() or not value.isdecimal():
+                raise RuntimeError(f'{prefix} {field} must be a nonnegative integer: {value!r}')
+            row[field] = int(value)
+        result.append({field: row[field] for field in numbers + strings})
+    return result
+
+
+def unique_records(rows, fields):
+    result = {}
+    for row in rows:
+        key = tuple(row[field] for field in fields)
+        if key in result:
+            raise RuntimeError(f'duplicate draw trace identity {fields}={key}')
+        result[key] = row
+    return result
 
 
 def verify_draw_frame(stdout, stderr):
-    frames = records(stderr, 'draw-frame')
-    witnesses = records(stdout, 'draw-frame-witness')
+    frames = trace_records(stderr, 'draw-frame', numbers=FRAME_NUMBERS +
+                           ('serial', 'indirect_candidates', 'material_buckets', 'coverage_passes'), strings=('route',))
+    witnesses = trace_records(stdout, 'draw-frame-witness', numbers=FRAME_NUMBERS + ('indirect_visible',),
+                              strings=('route',))
     if len(frames) != 1 or len(witnesses) != 1:
-        raise RuntimeError(f'expected one full frame and its independent witness\n{stdout}{stderr}')
+        raise RuntimeError(f'expected one full draw frame and its independent witness, got {len(frames)} and {len(witnesses)}')
     actual, expected = frames[0], witnesses[0]
-    indirect_visible = int(expected.pop('indirect_visible'))
-    differences = {name: (value, actual.get(name)) for name, value in expected.items() if actual.get(name) != value}
-    if differences or int(actual['coverage_passes']) <= 0:
-        raise RuntimeError(f'full-frame draw telemetry disagrees with renderer inputs and HAL calls: {differences}\n'
-                           f'{stdout}{stderr}')
+    indirect_visible = expected.pop('indirect_visible')
+    differences = {name: (value, actual[name]) for name, value in expected.items() if actual[name] != value}
+    if differences:
+        raise RuntimeError(f'frame telemetry disagrees with renderer inputs and HAL calls: {differences}')
+    if not 0 < actual['coverage_passes'] <= expected['direct_draw_calls']:
+        raise RuntimeError('fixture needs observable coverage draw calls within the observed direct HAL work')
 
-    boundaries = records(stderr, 'world-bucket-boundary')
-    gpu_buckets = records(stderr, 'draw-indirect-bucket')
-    frame_key = lambda record: tuple(record[k] for k in ('route', 'source', 'next', 'serial'))
-    bucket_key = lambda record: tuple(record[k] for k in ('flush', 'block', 'bucket'))
-    if len(boundaries) != int(actual['material_buckets']) or any(
-        frame_key(record) != frame_key(actual) for record in boundaries + gpu_buckets
+    authored = unique_records(trace_records(stdout, 'draw-object-witness', numbers=OBJECT_KEY + ('visible',)), OBJECT_KEY)
+    if (len(authored) != expected['source_objects'] or any(row['visible'] not in (0, 1) for row in authored.values()) or
+            sum(row['visible'] for row in authored.values()) != expected['visible_objects']):
+        raise RuntimeError('authored object records disagree with the complete-frame visibility witness')
+
+    identity_numbers = ('source', 'next', 'serial')
+    objects = trace_records(stderr, 'world-object-path',
+                            numbers=identity_numbers + POSITION + OBJECT_KEY + ('indirect',), strings=('route',))
+    boundaries = trace_records(stderr, 'world-bucket-boundary',
+                               numbers=identity_numbers + POSITION + BUCKET_KEY + ('records',), strings=('route', 'kind'))
+    gpu_buckets = trace_records(stderr, 'draw-indirect-bucket',
+                                numbers=identity_numbers + BUCKET_KEY + ('visible', 'draws', 'first_candidate'),
+                                strings=('route', 'visible_candidates'))
+    if len(boundaries) != actual['material_buckets'] or any(
+        any(row[field] != actual[field] for field in FRAME_KEY) for row in objects + boundaries + gpu_buckets
     ):
-        raise RuntimeError(f'bucket records must match their complete frame\n{stdout}{stderr}')
+        raise RuntimeError('object and bucket records must match their complete frame')
+    if unique_records(objects, OBJECT_KEY).keys() != authored.keys() or any(
+        row['indirect'] not in (0, 1) for row in objects
+    ):
+        raise RuntimeError('object trace must cover the authored identities with a valid draw route')
+    if any(row['kind'] not in ('direct', 'indirect') or not row['records'] for row in boundaries):
+        raise RuntimeError('boundary must describe a nonempty direct or indirect material bucket')
 
-    indirect = {bucket_key(row): int(row['records']) for row in boundaries if row['kind'] == 'indirect'}
-    if len(gpu_buckets) != len(indirect) or {bucket_key(row) for row in gpu_buckets} != indirect.keys():
-        raise RuntimeError(f'each submitted indirect bucket must have one GPU result\n{stdout}{stderr}')
-    if sum(indirect.values()) != int(actual['indirect_candidates']):
-        raise RuntimeError(f'indirect buckets must account for the full input roster\n{stdout}{stderr}')
-    if actual['route'] == 'sample' and not any(int(row['block']) > 0 for row in gpu_buckets):
-        raise RuntimeError(f'sampled fixture must exercise more than one GPU block in a flush\n{stdout}{stderr}')
+    candidates = unique_records([row for row in objects if row['indirect']], POSITION)
+    indirect = unique_records([row for row in boundaries if row['kind'] == 'indirect'], BUCKET_KEY)
+    gpu = unique_records(gpu_buckets, BUCKET_KEY)
+    if indirect.keys() != gpu.keys():
+        raise RuntimeError('each submitted indirect bucket must have one GPU result')
+    if not len(candidates) == sum(row['records'] for row in indirect.values()) == actual['indirect_candidates']:
+        raise RuntimeError('indirect buckets must account for the full input roster')
 
-    for bucket in gpu_buckets:
+    covered_positions = set()
+    culled = 0
+    for key, bucket in gpu.items():
+        boundary = indirect[key]
+        first = bucket['first_candidate']
+        wanted = []
+        for offset in range(boundary['records']):
+            position = (boundary['stream'], boundary['ordinal'] + offset)
+            if position not in candidates or position in covered_positions:
+                raise RuntimeError(f'indirect bucket {key} must cover its own candidate positions once')
+            covered_positions.add(position)
+            candidate = candidates[position]
+            identity = tuple(candidate[field] for field in OBJECT_KEY)
+            if authored[identity]['visible']:
+                wanted.append(first + offset)
+            else:
+                culled += 1
         reported = bucket['visible_candidates']
-        roster = [] if reported == '-' else [int(index) for index in reported.split(',')]
-        first = int(bucket['first_candidate'])
-        end = first + indirect[bucket_key(bucket)]
-        if len(set(roster)) != int(bucket['visible']) or not all(first <= index < end for index in roster):
-            raise RuntimeError(f'GPU roster must contain unique members of its own bucket\n{stdout}{stderr}')
+        tokens = [] if reported == '-' else reported.split(',')
+        if any(not token.isascii() or not token.isdecimal() for token in tokens):
+            raise RuntimeError(f'indirect bucket {key} has a malformed visibility roster: {reported!r}')
+        roster = [int(token) for token in tokens]
+        if roster != wanted or bucket['visible'] != len(wanted) or bucket['draws'] > bucket['visible']:
+            raise RuntimeError(f'indirect bucket {key} did not retain the expected visible object order: '
+                               f'expected {wanted}, got {roster}')
+    if not culled or not indirect_visible:
+        raise RuntimeError('fixture must submit both surviving and culled GPU candidates')
 
-    if (sum(int(bucket['draws']) for bucket in gpu_buckets) != int(actual['indirect_draws']) or
-        sum(int(bucket['visible']) for bucket in gpu_buckets) != indirect_visible):
-        raise RuntimeError(f'GPU buckets must aggregate all surviving instances and draws\n{stdout}{stderr}')
+    if (sum(bucket['draws'] for bucket in gpu_buckets) != expected['indirect_draws'] or
+            sum(bucket['visible'] for bucket in gpu_buckets) != indirect_visible):
+        raise RuntimeError('GPU bucket counts must agree with the independent executed HAL arguments')
 
 
 def main():
@@ -125,7 +201,8 @@ def main():
                                    f'exit {run.returncode}\n{run.stdout}{run.stderr}')
             if fixture in ('native-draw-frame', 'native-draw-sample'):
                 verify_draw_frame(run.stdout, run.stderr)
-            output.append(run.stdout)
+            output.extend(line + '\n' for line in run.stdout.splitlines()
+                          if not line.startswith('[draw-object-witness] '))
             output.extend(line + '\n' for line in run.stderr.splitlines()
                           if '[motion-authored-depth]' in line)
         return ''.join(output)

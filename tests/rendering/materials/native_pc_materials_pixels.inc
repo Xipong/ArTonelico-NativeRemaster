@@ -337,25 +337,54 @@ void indirect_pixels(bool counted) {
         counted ? "counted" : "fixed-length");
 }
 
+struct DrawSceneWitness {
+    std::vector<Layer> layers;
+    unsigned visible_objects{};
+
+    void add(const Recipe &item,float sampled_x=0) {
+        auto layer=item.layer;
+        layer.x+=item.source.model[3][0]+sampled_x;
+        layer.y+=item.source.model[3][1];
+        layer.z+=item.source.model[3][2];
+        const bool visible=layer.x<width && layer.y<height && layer.x+layer.w>0 && layer.y+layer.h>0;
+        layers.push_back(layer);
+        visible_objects+=visible;
+        std::cout<<"[draw-object-witness] lifetime="<<item.source.lifetime<<" instance="<<item.source.instance
+                 <<" visible="<<visible<<'\n';
+    }
+
+    void report(const char *route,unsigned frame,unsigned next,::at1::scene_motion::Sample sample,
+                unsigned submissions,const IndirectWork &work) const {
+        need(submissions>1 && work.direct_calls && work.api_calls && work.draws && work.instances,
+             "telemetry fixture needs multiple submissions with direct and executed indirect work");
+        std::cout<<"[draw-frame-witness] route="<<route<<" source="<<frame<<" next="<<next
+                 <<" sample_offset="<<sample.offset_ns<<" sample_span="<<sample.span_ns
+                 <<" submissions="<<submissions<<" source_objects="<<layers.size()<<" visible_objects="<<visible_objects
+                 <<" direct_draw_calls="<<work.direct_calls<<" indirect_api_calls="<<work.api_calls
+                 <<" indirect_backend_calls="<<work.backend_calls<<" indirect_draws="<<work.draws
+                 <<" indirect_visible="<<work.instances<<'\n';
+    }
+};
+
 void draw_frame_telemetry(unsigned frame_id) {
     initialize(PSMCT24);
     need(g_gpu.world_indirect,"telemetry fixture needs GPU indirect firstInstance");
     g_gpu.world_indirect_count=false;
+    need(tail_trace::includes(frame_id),"source telemetry fixture needs a selected trace range");
     draw_trace::begin_source(frame_id);
-    std::vector<Layer> expected;
-    unsigned submitted=0,source_objects=0,visible_objects=0,indirect_candidates=0;
+    DrawSceneWitness scene;
+    unsigned submissions=0;
     IndirectWork work;
     {
         const draw_trace::Current trace(draw_trace::source_frame);
-        // Two separate submissions in the same authored frame, each with
-        // visible/culled indirect candidates and an ordered coverage draw.
+        // Keep one authored frame open across separately encoded regions.
         for(const unsigned origin:{4u,width/2+4u}) {
             Layer layer;layer.x=origin;layer.y=8;layer.w=24;layer.h=24;
             auto visible=recipe(layer,PSMCT24,100+origin);
             visible.source.model=identity;
             auto hidden=visible;
             ++hidden.source.instance;
-            hidden.source.model[3][0]=2000;
+            hidden.source.model[3][0]=2*width;
             Layer leaf=layer;leaf.alpha_test=true;leaf.alpha_fail=1;
             leaf.blend=Blend::over;leaf.compare=3;leaf.z=layer.z+10;
             leaf.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5700ull;
@@ -363,29 +392,21 @@ void draw_frame_telemetry(unsigned frame_id) {
             auto coverage=recipe(leaf,PSMCT24,200+origin);
             for(auto *item:{&visible,&hidden,&coverage}) {
                 item->source.frame=frame_id;
+                scene.add(*item);
                 queue(*item);
-                ++source_objects;
             }
-            expected.push_back(layer);expected.push_back(leaf);
-            visible_objects+=2;
-            indirect_candidates+=2;
-            const auto part=verify_indirect(expected,submitted==0);
+            const auto part=verify_indirect(scene.layers,submissions==0);
             work.draws+=part.draws;
+            work.instances+=part.instances;
             work.direct_calls+=part.direct_calls;
             work.api_calls+=part.api_calls;
             work.backend_calls+=part.backend_calls;
-            ++submitted;
+            ++submissions;
         }
     }
     draw_trace::seal_source(frame_id);
     fence();
-    need(work.direct_calls && work.api_calls && work.draws<indirect_candidates,
-         "full-frame fixture exercised mixed draws and GPU visibility");
-    std::printf("[draw-frame-witness] route=source source=%u submissions=%u source_objects=%u visible_objects=%u "
-        "direct_draw_calls=%u indirect_api_calls=%u indirect_backend_calls=%u indirect_candidates=%u indirect_draws=%u "
-        "indirect_visible=%u\n",
-        frame_id,submitted,source_objects,visible_objects,work.direct_calls,work.api_calls,work.backend_calls,
-        indirect_candidates,work.draws,submitted);
+    scene.report("source",frame_id,0,{0,0},submissions,work);
 }
 
 void draw_sample_telemetry(unsigned frame_id) {
@@ -398,30 +419,31 @@ void draw_sample_telemetry(unsigned frame_id) {
     textured_tile.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5702ull;
     textured_tile.texels.fill(0x80a5683du);
     auto textured=recipe(textured_tile,PSMCT24,1000);
-    auto leaf=tile;leaf.x=12;leaf.y=15;leaf.w=24;leaf.h=8;leaf.z=tile.z+10;
+    auto leaf=tile;leaf.x=12;leaf.y=15;leaf.w=24;leaf.h=8;leaf.z=tile.z+30;
     leaf.alpha_test=true;leaf.alpha_fail=1;leaf.blend=Blend::over;leaf.compare=3;
     leaf.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5701ull;
     leaf.texels={0x302060a0u,0x602060a0u,0x302060a0u,0x602060a0u};
+    constexpr unsigned before=0,after=4;
+    constexpr ::at1::scene_motion::Sample phase{1,2};
+    const auto distance=std::lerp(float(before),float(after),float(phase.offset_ns)/float(phase.span_ns));
     std::vector<Recipe> recipes;
-    std::vector<Layer> expected;
-    unsigned visible_instances=0;
-    // Vary material runs and leave a differently sized tail block in each
-    // chunk. A compacted readback must retain the right roster for each.
-    for(unsigned i=0;i<384;++i) {
-        auto item=i%39<5 ? textured : base;
-        item.source.instance=base.source.instance+i;
-        const bool culled=i%7==0;
-        item.source.model[3][0]=culled ? 2000.f : float(i%8*6);
-        item.source.model[3][1]=float(i/8%5*8);
-        recipes.push_back(item);
-        auto layer=item.layer;
-        layer.x+=item.source.model[3][0]+2;
-        layer.y+=item.source.model[3][1];
-        expected.push_back(layer);
-        visible_instances+=!culled;
+    DrawSceneWitness scene;
+    // Keep distinct texture runs and culled holes in a layered tile grid.
+    // The grid describes the workload independently of GPU page capacities.
+    for(const float depth:{0,8,2,12,4,16,6,20,10}) {
+        for(unsigned y=0;y+tile.y+tile.h<=height;y+=8) {
+            for(unsigned x=0;x+tile.x+tile.w+after<=width;x+=6) {
+                const auto ordinal=recipes.size();
+                auto item=ordinal%39<5 ? textured : base;
+                item.source.instance=base.source.instance+ordinal;
+                item.source.model[3]={float(ordinal%7==0 ? 2*width : x),float(y),depth,1};
+                scene.add(item,distance);
+                recipes.push_back(std::move(item));
+            }
+        }
     }
     recipes.push_back(recipe(leaf,PSMCT24,1001));
-    leaf.x+=2;expected.push_back(leaf);
+    scene.add(recipes.back(),distance);
 
     auto staging=make_gen(width,height,width,height);
     LOp opening{};opening.picture_layout=0x504357;
@@ -431,6 +453,8 @@ void draw_sample_telemetry(unsigned frame_id) {
     auto &left=*staging->motion->native;left.picture=frame_id;
     auto right=left;right.picture=frame_id+1;
     right.identity=std::make_shared<const unsigned>(0);
+    need(tail_trace::includes(left.picture) || tail_trace::includes(right.picture),
+         "sample telemetry fixture needs a selected trace range");
     const auto publish_turn=[&](OrderedSceneFrame &turn,unsigned shift) {
         for(auto item:recipes) {
             item.source.frame=turn.picture;
@@ -442,7 +466,7 @@ void draw_sample_telemetry(unsigned frame_id) {
         }
         submit(encode());
     };
-    publish_turn(left,0);publish_turn(right,4);
+    publish_turn(left,before);publish_turn(right,after);
 
     const auto target=::at1::wgpu_scene::HeldSceneTarget::retain({0x504357,width,height},0x504357,
         staging->color,staging->depth,0xffffffu);
@@ -455,18 +479,13 @@ void draw_sample_telemetry(unsigned frame_id) {
     std::vector<IndirectCall> calls;
     capture_indirect_calls=&calls;
     world_raster_draws=0;measure_world=true;
-    const auto chunks=left.record_ordered(right,{1,2},encoders,*target);
+    const auto chunks=left.record_ordered(right,phase,encoders,*target);
     measure_world=false;capture_indirect_calls=nullptr;
-    need(chunks==encoders.size(),"fixture exercised an interpolated image spanning two encoders");
-    const auto work=verify_indirect_commands(calls,encoders,target->color(),target->depth(),expected);
-    need(work.instances==visible_instances && work.direct_calls && work.api_calls,
-         "full sampled frame exercised mixed draws and GPU visibility");
+    need(chunks>1 && chunks<=encoders.size(),"telemetry fixture configured multiple submitted sample encoders");
+    const auto submitted=std::span(encoders).first(chunks);
+    const auto work=verify_indirect_commands(calls,submitted,target->color(),target->depth(),scene.layers);
     fence();
-    std::printf("[draw-frame-witness] route=sample source=%u next=%u sample_offset=1 sample_span=2 "
-        "submissions=%u source_objects=%u visible_objects=%u direct_draw_calls=%u indirect_api_calls=%u "
-        "indirect_backend_calls=%u indirect_candidates=%u indirect_draws=%u indirect_visible=%u\n",
-        frame_id,frame_id+1,chunks,unsigned(recipes.size()),visible_instances+1,work.direct_calls,work.api_calls,
-        work.backend_calls,unsigned(recipes.size()-1),work.draws,visible_instances);
+    scene.report("sample",left.picture,right.picture,phase,chunks,work);
 }
 
 // Every publication has its own geometry. Nonzero local/vertex offsets,
