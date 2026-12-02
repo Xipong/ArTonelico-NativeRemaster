@@ -201,8 +201,7 @@ int g_stick_step[2] = {};  // the left stick moving the highlight: -1 up, 1 down
 // The filter of upscaled 2D art (PS2_SHARP_2D: 0 soft, 1 sharp, 2 sharpest), the same way: this run's and keys.ini's for the next start.
 int g_sharp_now = 1, g_sharp_next = 1;
 bool g_sharp_locked = false;
-// A short note drawn over the picture for a moment after the menu is closed ("Saved", "Loaded"): the menu asked for a quick save or load
-bool g_note_wanted = false;  // a save or load was asked by the menu: the next message about it is shown over the picture
+// A short, nonmodal result for quick save/load, including in fullscreen.
 std::string g_note_text;  // not empty while the note is up
 Uint32 g_note_until = 0;
 bool g_overlay_on = false;  // g_menu_picture is laid over the game's picture (the menu, or the note)
@@ -689,7 +688,6 @@ void key_card_answer(int chosen) {
     refresh_cursor();
     if (chosen == kCardSave || chosen == kCardLoad) {
         close_menu_if_open("a button of the key card");  // the card was opened from the menu, which still holds the game
-        g_note_wanted = true;
         request_quick(chosen == kCardSave ? ps2::QuickKey::save : ps2::QuickKey::load);
     }
 #ifdef _WIN32
@@ -1831,12 +1829,10 @@ void menu_command(quickmenu::Command c, int step) {
     case Command::resume: close_menu("Resume"); return;
     case Command::save:
         close_menu("Quick save");
-        g_note_wanted = true;  // the answer ("Saved") is shown over the picture
         request_quick(ps2::QuickKey::save);
         return;
     case Command::load:
         close_menu("Quick load");
-        g_note_wanted = true;
         request_quick(ps2::QuickKey::load);
         return;
     case Command::look: cycle_look(step); break;
@@ -2096,13 +2092,12 @@ void show_notice() {
     if (ps2::quick_notice(n)) {
         g_notice_text = n.text;
         g_notice_until = SDL_GetTicks() + (n.kind == 0 ? 5000u : 6000u);
-        if (g_note_wanted && n.kind > 0) {  // the answer to a save or load that the menu asked for: shown over the picture for a moment
-            g_note_wanted = false;
-            if (!g_menu.is_open()) {
-                g_note_text = n.text;
-                g_note_until = SDL_GetTicks() + 2500;
-                menu_paint(false);
-            }
+        // Fullscreen has no title bar. Show a short, nonmodal confirmation
+        // for either the menu or the hotkey, without covering an open menu.
+        if (n.show_on_picture() && !g_menu.is_open()) {
+            g_note_text = n.text;
+            g_note_until = SDL_GetTicks() + 2500;
+            menu_paint(false);
         }
         if (g_beep_on && n.kind > 0) g_beep_request = n.kind;
         refresh_title();

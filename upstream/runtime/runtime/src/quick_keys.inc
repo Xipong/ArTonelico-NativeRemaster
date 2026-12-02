@@ -33,10 +33,10 @@ std::mutex g_notice_lock;
 QuickNotice g_notice;
 bool g_notice_fresh = false;
 
-void notice(int kind, const std::string &text) {
+void notice(QuickKey key, int kind, const std::string &text) {
     {
         std::lock_guard<std::mutex> hold(g_notice_lock);
-        g_notice = {text, kind};
+        g_notice = {text, kind, key};
         g_notice_fresh = true;
     }
     std::fprintf(stderr, "[keys] %s\n", text.c_str());
@@ -578,7 +578,7 @@ void save() {
     std::error_code error;
     fs::create_directories(dir, error);
     if (error) {
-        notice(4, "Could not save: no folder " + os::utf8(dir));
+        notice(QuickKey::save, 4, "Could not save: no folder " + os::utf8(dir));
         return;
     }
     state::Writer w;
@@ -589,7 +589,7 @@ void save() {
         [[fallthrough]];
     case Serialized::failed:
         g_tries[0] = 0;
-        notice(4, "Could not save (F5): " + why);
+        notice(QuickKey::save, 4, "Could not save (F5): " + why);
         return;
     case Serialized::done: break;
     }
@@ -602,13 +602,13 @@ void save() {
     worker().post([file, bytes = std::move(w.out), card = std::move(card), has_card]() {
         std::string why;
         if (!write_whole(file, bytes.data(), bytes.size(), why)) {
-            notice(4, "Could not save (F5): " + why);
+            notice(QuickKey::save, 4, "Could not save (F5): " + why);
             return;
         }
         if (has_card && !write_whole(with_suffix(file, ".ps2"), card.data(), card.size(), why)) std::fprintf(stderr, "[keys] the card copy was not written: %s\n", why.c_str());
         prune();
         std::fprintf(stderr, "[state] quick save %s (%s)\n", os::utf8(file).c_str(), megabytes(bytes.size()).c_str());
-        notice(1, "Saved (F5)");
+        notice(QuickKey::save, 1, "Saved (F5)");
     });
 }
 
@@ -616,13 +616,13 @@ void load() {
     // A just-requested save must finish before choosing the newest file.
     if (!worker().drain(10000)) {
         g_tries[1] = 0;
-        notice(4, "Could not load (F8): a save is still being written");
+        notice(QuickKey::load, 4, "Could not load (F8): a save is still being written");
         return;
     }
     const std::vector<fs::path> all = quick_states();
     if (all.empty()) {
         g_tries[1] = 0;
-        notice(4, "No quick save yet. Press F5 to make one.");
+        notice(QuickKey::load, 4, "No quick save yet. Press F5 to make one.");
         return;
     }
     const fs::path file = all.back();
@@ -635,7 +635,7 @@ void load() {
     }
     if (!error.empty()) {
         g_tries[1] = 0;
-        notice(4, "Could not load " + os::utf8(file.filename()) + ": " + error);
+        notice(QuickKey::load, 4, "Could not load " + os::utf8(file.filename()) + ": " + error);
         return;
     }
     // Admission is read-only. Only an admitted load needs a rollback image;
@@ -646,29 +646,29 @@ void load() {
     if (snapshot == Serialized::busy && retry_later(kLoad, 1)) return;
     g_tries[1] = 0;
     if (snapshot != Serialized::done) {
-        notice(4, "Could not load (F8): " + why);
+        notice(QuickKey::load, 4, "Could not load (F8): " + why);
         return;
     }
     const bool was_resumed = g_resumed;
     bool restore_started = false;
     if (!load_state_data(data.data(), data.size(), restore_started)) {
         if (!restore_started) {
-            notice(4, "Could not load the quick save; the game goes on where it was");
+            notice(QuickKey::load, 4, "Could not load the quick save; the game goes on where it was");
             return;
         }
         if (ps2::load_state(before.out.data(), before.out.size())) {
             g_resumed = was_resumed;
-            notice(4, "Could not load the quick save; the game goes on where it was");
+            notice(QuickKey::load, 4, "Could not load the quick save; the game goes on where it was");
         } else {
             halt("a quick load failed and could not be undone");
-            notice(4, "The quick load failed and the game cannot go on");
+            notice(QuickKey::load, 4, "The quick load failed and the game cannot go on");
         }
         return;
     }
     record_for_state(file, CardAt::own);  // a new recording from this state; the card is the one in use now, not the copy beside the state
     std::fprintf(stderr, "[state] quick load %s (frame %llu)\n", os::utf8(file).c_str(), static_cast<unsigned long long>(g_frames));
     const std::string note = card_note(file);
-    notice(2, note.empty() ? "Loaded (F8)" : "Loaded (F8) - " + note);
+    notice(QuickKey::load, 2, note.empty() ? "Loaded (F8)" : "Loaded (F8) - " + note);
 }
 
 // ---- the picture of a report ----
@@ -867,7 +867,7 @@ void report(bool emergency) {
     std::error_code error;
     fs::create_directories(dir, error);
     if (error) {
-        notice(4, "Could not write the report: no folder " + os::utf8(dir));
+        notice(QuickKey::report, 4, "Could not write the report: no folder " + os::utf8(dir));
         return;
     }
     std::vector<std::uint8_t> card;
@@ -915,7 +915,7 @@ void report(bool emergency) {
             if (!inputs_card.empty() && fs::exists(inputs_card, copy_error)) fs::copy_file(inputs_card, dir / (recording_name + ".ps2"), fs::copy_options::overwrite_existing, copy_error);
         }
         std::fprintf(stderr, "[keys] report written: %s%s\n", os::utf8(dir).c_str(), ok ? "" : (" (a file failed: " + why + ")").c_str());
-        notice(ok ? 3 : 4, ok ? "Problem noted (F9), thank you" : "The report could not be written completely: " + why);
+        notice(QuickKey::report, ok ? 3 : 4, ok ? "Problem noted (F9), thank you" : "The report could not be written completely: " + why);
     });
 }
 
@@ -1030,8 +1030,9 @@ void quick_request(QuickKey key) {
         }
         quick::g_shot_wanted = true;
     }
+    // Publish progress before the EE can post a terminal result for this key.
+    quick::notice(key, 0, text);
     if (quick::g_requests.fetch_or(bit) == 0) quick::g_asked_at.store(quick::now_ms());
-    quick::notice(0, text);
 }
 
 bool quick_notice(QuickNotice &out) {
@@ -1058,7 +1059,9 @@ void quick_watchdog() {
     if (now - quick::g_asked_at.load() < quick::kGiveUpMs) return;
     const unsigned dropped = quick::g_requests.exchange(0);
     if (dropped & quick::kReport) quick::report(true);
-    if (dropped & (quick::kSave | quick::kLoad)) quick::notice(4, "The game does not answer; nothing was saved or loaded");
+    if (dropped & (quick::kSave | quick::kLoad))
+        quick::notice(dropped & quick::kLoad ? QuickKey::load : QuickKey::save, 4,
+                      "The game does not answer; nothing was saved or loaded");
 }
 
 std::string quick_newest_state() {
