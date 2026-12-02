@@ -8,6 +8,7 @@ std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 std::uint8_t slow_ld8(std::uint32_t){std::abort();}
 std::uint16_t slow_ld16(std::uint32_t){std::abort();}
 std::uint32_t slow_ld32(std::uint32_t){std::abort();}
+std::uint64_t slow_ld64(std::uint32_t){std::abort();}
 void slow_st8(std::uint32_t,std::uint8_t){std::abort();}
 void slow_st16(std::uint32_t,std::uint16_t){std::abort();}
 void slow_st32(std::uint32_t,std::uint32_t){std::abort();}
@@ -151,14 +152,64 @@ void icon_witness(){
     if(!ok)check(!pointer&&!kernel::allocations&&!std::memcmp(&before,&c,sizeof c)&&std::equal(ram.begin(),ram.end(),g_ram),"icon refusal was unsafe");
     check(ok,"confirmed regression: actual source-bound copied UI IM08/SP20/IM07/SP80/IM09/SP02/IM08/SP04 row refused by story-only grammar");
 }
+void pc_save_status(const std::filesystem::path &pkg,const Bytes &elf) {
+    reset();
+    NativeFontConfig ui_font;
+    ui_font.proportional=false; // Core still plans copied UI using the fixture's proportional metrics.
+    std::string why;
+    check(at1_ui_text::configure(pkg,elf,Mode::present,ui_font,why),why.c_str());
+    constexpr std::string_view wordmark="IM08SP20IM07SP80IM09SP02IM08SP04";
+    const auto has_wordmark=[&](std::span<const std::uint8_t> bytes) {
+        return std::search(bytes.begin(),bytes.end(),wordmark.begin(),wordmark.end())!=bytes.end();
+    };
+    constexpr std::array sources{0xa40a58u,0xa40bb0u,0xa40c38u,0xa40cc0u,0xa41258u};
+    for (unsigned i=0;i<sources.size();++i) {
+        const auto row=at1_ui_text::cold_name_row(sources[i]);
+        check(row.has_value() && has_wordmark(row->original) && !has_wordmark(row->target),
+              "PC UI static source/token selection");
+        Row status{sources[i],0,Bytes(row->original.begin(),row->original.end()),Bytes(row->target.begin(),row->target.end())};
+        if(i==0) {
+            auto foreign=status;foreign.source=0x1750000;
+            std::copy(foreign.original.begin(),foreign.original.end(),g_ram+foreign.source);
+            auto copy=prepare(foreign);st32(copy.r[29].w[0]+104,0x13f3d8);
+            check(!observe(copy,0x13f2e8) && copy.r[16].w[0]==copy_base+244 && !kernel::allocations,
+                  "foreign source with matching bytes was published");
+            unsigned pointer=0;
+            check(!present_external_dialogue(copy,foreign.source,foreign.original,foreign.target,pointer,why,CopyOrigin::save_status)
+                  && why=="UI save status source identity refused" && !pointer && !kernel::allocations,
+                  "core trusted a foreign save-status source");
+            auto damaged=status;
+            constexpr std::string_view cr="CR";
+            const auto line=std::search(damaged.target.begin(),damaged.target.end(),cr.begin(),cr.end());
+            check(line!=damaged.target.end(),"PC save status has no protected CR");
+            damaged.target.erase(line,line+cr.size());
+            copy=prepare(damaged);
+            check(!present_external_dialogue(copy,damaged.source,damaged.original,damaged.target,pointer,why,CopyOrigin::save_status)
+                  && why=="protected source controls missing" && !pointer && !kernel::allocations,
+                  "core lost protection for non-decorative controls");
+        }
+        auto c=prepare(status,i);st32(c.r[29].w[0]+104,0x13f3d8);
+        const auto original_copy=c.r[16].w[0];
+        check(!observe(c,0x13f2e8) && c.r[16].w[0]!=original_copy && slots[i].pointer==c.r[16].w[0] && slots[i].metric,
+              "native copied PC status did not publish the planned layout");
+        check(equal_guest(status.source,status.original) && equal_guest(original_copy,status.original) &&
+              equal_guest(slots[i].pointer,slots[i].layout) && !has_wordmark(slots[i].layout),
+              "native PC status altered the source or published the wordmark");
+    }
+    check(kernel::allocations==1,"PC save statuses did not reuse the shared text pool");
+    std::cout<<"SAVE_STATUS_COPIED rows=5 protected_CR=PASS foreign_source=PASS source_intact=PASS\n";
+}
 }
 int main(int argc,char **argv){try{
     check(argc==5||argc==6,"CASE ELF UI controlled|gdi [TTF]");
     auto elf=read_file(std::filesystem::u8path(argv[2]),16u<<20);check(supports_elf(elf),"actual ELF hash");load_elf(elf);
     config.mode=Mode::present;config.proportional=true;config.virtual_ascii=true;config.font=Bytes(g_ram+0x644ef0,g_ram+0x644ef0+4558);
     config.blob={0x84,0x50,0};config.blob.resize(32);config.targets.emplace_back();attempted=true;
-    load_rows(read_file(std::filesystem::u8path(argv[3]),32u<<20),elf);
-    for(const auto &r:rows){unsigned offset;std::string why;check(reserve_external_text_blob(r.target,offset,why),why.c_str());}
+    const std::string mode=argv[1];
+    if(mode!="save-status") {
+        load_rows(read_file(std::filesystem::u8path(argv[3]),32u<<20),elf);
+        for(const auto &r:rows){unsigned offset;std::string why;check(reserve_external_text_blob(r.target,offset,why),why.c_str());}
+    }
     if(std::string(argv[4])=="gdi"){
         check(argc==6,"GDI requires TTF");NativeFontConfig font{std::filesystem::u8path(argv[5]),"Rounded Mplus 1c Medium",500,20,19};font.proportional=true;
         for(int i=0;i<kGlyphCount;++i){std::string why;check(rasterize_translated_glyph(glyph_scalar(i),font,config.tiles[i],why,&config.metrics[i]),why.c_str());}
@@ -166,7 +217,8 @@ int main(int argc,char **argv){try{
     }else{for(auto &m:config.metrics)m={10,11};config.metrics[66]={5,0};config.blank={5,0};}
     Cpu binding{};binding.r[28].w[0]=0xa7ea70;check(guest_binding(binding),"actual ELF binding");
     initial_ram.assign(g_ram,g_ram+kRamSize);initial_config=config;
-    const std::string mode=argv[1];
-    if(mode=="positive")positive();else if(mode=="negative")negatives();else if(mode=="icons")icon_witness();else check(false,"unknown case");
+    if(mode=="positive")positive();else if(mode=="negative")negatives();else if(mode=="icons")icon_witness();
+    else if(mode=="save-status")pc_save_status(std::filesystem::u8path(argv[3]),elf);
+    else check(false,"unknown case");
     std::cout<<"METRICS "<<argv[4]<<"; no game/renderer, controlled heap boundary\n";return 0;
 }catch(const std::exception &e){std::cerr<<"FAIL "<<e.what()<<"\n";return 1;}}

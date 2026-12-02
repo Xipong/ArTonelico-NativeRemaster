@@ -236,13 +236,12 @@ void parse(Target &t, bool translated, at1_text::ChoiceLiteral literal={}) {
         require(ordinary.size()<=255,"UI native glyph counter exceeds 255");t.ordinary=std::move(ordinary);
     } else t.controls=std::move(controls);
 }
-void remove_save_console_wordmark(Target &target,unsigned offset) {
-    constexpr std::array statuses{0x941a58u,0x941bb0u,0x941c38u,0x941cc0u,0x942258u};
-    if (!std::binary_search(statuses.begin(),statuses.end(),offset)) return;
+void remove_save_console_wordmark(Target &target) {
+    if (!at1_text::save_console_wordmark_source(target.source)) return;
     // These five retail file-operation messages assemble a decorative
     // PlayStation 2 wordmark out of three atlas images and spacing commands.
     // Keep protected package validation intact, then omit that art on PC.
-    constexpr std::string_view art="IM08SP20IM07SP80IM09SP02IM08SP04";
+    constexpr auto art=at1_text::save_console_wordmark;
     constexpr std::array<std::string_view,8> tags{"IM08","SP20","IM07","SP80","IM09","SP02","IM08","SP04"};
     const auto controls=std::search(target.controls.begin(),target.controls.end(),tags.begin(),tags.end());
     const auto bytes=std::search(target.target.begin(),target.target.end(),art.begin(),art.end());
@@ -687,7 +686,8 @@ void copied_dialogue(Cpu &c) {
     const auto source=c.r[30].w[0];auto i=find_source(source);
     Bytes jp,ru;
     if(i==state.targets.size())i=take_pickup_copy(c,source,jp,ru);
-    const auto origin=i<state.targets.size() && !jp.empty()?at1_text::CopyOrigin::field_pickup:at1_text::CopyOrigin::elf_ui;
+    const auto origin=i<state.targets.size() && !jp.empty()?at1_text::CopyOrigin::field_pickup:
+        at1_text::save_console_wordmark_source(source)?at1_text::CopyOrigin::save_status:at1_text::CopyOrigin::elf_ui;
     if(i==state.targets.size())i=take_recipe_copy(c,source,jp,ru);
     if(i==state.targets.size() || state.targets[i].external || (state.targets[i].format && jp.empty()))return;
     auto &t=state.targets[i];
@@ -2087,7 +2087,7 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
             require(slots?flags==slots:flags<=1,"UI unbound printf template slots");
             require(std::equal(t.original.begin(),t.original.end(),elf.begin()+off),"UI actual ELF C-string drift");
             parse(t,false);parse(t,true);
-            remove_save_console_wordmark(t,off);
+            remove_save_console_wordmark(t);
             for(auto at:t.ordinary)if(auto ch=scalar(std::uint16_t(t.target[at]*256+t.target[at+1])))glyphs.insert(ch);
             if(t.format)++stats.deferred_templates;
             else {

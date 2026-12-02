@@ -984,9 +984,23 @@ bool present_external_dialogue(Cpu &c,std::uint32_t source,std::span<const std::
     Target target;target.version=origin==CopyOrigin::field_pickup?at1_story_controls::kFieldPickupGrammar:4;
     target.original=original;
     target.source_length=std::uint32_t(original.size());target.replacement.assign(replacement.begin(),replacement.end());
+    Bytes controls_source;
     Slot planned;
-    try{validate_target(target,config.font);planned=plan_layout(target,slot+64);}
-    catch(const std::exception &e){error=e.what();return false;}
+    try {
+        if(origin==CopyOrigin::save_status) {
+            require(save_console_wordmark_source(source),"UI save status source identity refused");
+            // The complete retail string and its copied slot were verified
+            // above. Omit only the console wordmark from the control comparison.
+            const auto at=std::search(original.begin(),original.end(),
+                save_console_wordmark.begin(),save_console_wordmark.end());
+            require(at!=original.end(),"UI save status source wordmark drift");
+            controls_source.reserve(original.size()-save_console_wordmark.size());
+            controls_source.insert(controls_source.end(),original.begin(),at);
+            controls_source.insert(controls_source.end(),at+save_console_wordmark.size(),original.end());
+            target.original=controls_source;
+        }
+        validate_target(target,config.font);planned=plan_layout(target,slot+64);
+    } catch(const std::exception &e){error=e.what();return false;}
     // From this point, never catch a fatal partial allocator execution.
     if(!ensure_external_text_blob(c,0x13f2e8,error))return false;
     require(equal_owned(config.blob_proof,config.guest_blob,config.blob),"immutable UI dialogue pool drift; cold process restart required");
