@@ -198,6 +198,7 @@ void verify_battle_camera_fit() {
     compare(4,3,240,-394,0);
     compare(16,9,240,-394,0);
     compare(16,10,240,-394,27.2f);
+    compare(16,10,240,-446,79.2f); // Camera travel follows the roster, beyond the render side apron.
     compare(16,10,408,-394,0);
     compare(16,10,408,-365,0); // Keep the authored view when only the party reaches an edge.
     constexpr auto enemy_body=enemy+body::sprite_at-16;

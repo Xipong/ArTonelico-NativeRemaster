@@ -317,9 +317,8 @@ void Patch::fit_battle_camera(const Cpu &c) {
         if (!std::isfinite(left) || !std::isfinite(right)) return;
         enemy_clipped|=side==1 && (left<0. || right>width);
         player|=side==0;
-        const double limit=chart::side_apron/response;
-        minimum=std::max({minimum,(inset-left)/response,-limit});
-        maximum=std::min({maximum,(width-inset-right)/response,limit});
+        minimum=std::max(minimum,(inset-left)/response);
+        maximum=std::min(maximum,(width-inset-right)/response);
     }
     if (!enemy_clipped || !player || minimum>maximum) return;
     const auto fitted=float(double(view[3][0])+std::clamp(0.,minimum,maximum));
