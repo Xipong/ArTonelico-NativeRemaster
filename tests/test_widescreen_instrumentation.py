@@ -121,7 +121,8 @@ def put_sources(folder):
     (folder / 'producer.json').write_bytes(b'{"unchanged":"metadata"}\n')
     for owner in wide.PORTRAIT_UNIT_PINS:
         (folder / owner).write_text('#include "units.hpp"\n')
-    (folder / wide.BATTLE_BURST_OWNER).write_text('#include "units.hpp"\n' + ''.join(
+    (folder / wide.BATTLE_BURST_OWNER).write_text('#include "units.hpp"\n' +
+        wide.BATTLE_CAMERA_OWNER + wide.BATTLE_CAMERA_BOUNDARY + ''.join(
         f'L_{pc:08X}:\n' for pc, _ in wide.BATTLE_BURST_SITES))
     # Invent complete boundaries for the native corner/basis/projector stages.
     # These are dispatch seams, not retail bodies or a second implementation.

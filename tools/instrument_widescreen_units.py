@@ -389,6 +389,8 @@ def battle_burst_invocation(raw):
         if text.count(label) != 1:
             raise ValueError('battle Burst invocation boundary drift: ' + method)
         text = text.replace(label, label + f'    ps2::at1_battle_hud::{method}(c);\n', 1)
+    if text.count(BATTLE_CAMERA_OWNER) != 1:
+        raise ValueError('battle view publication owner drift')
     before, camera = text.split(BATTLE_CAMERA_OWNER, 1)
     if camera.count(BATTLE_CAMERA_BOUNDARY) != 1:
         raise ValueError('battle view publication boundary drift')
