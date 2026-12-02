@@ -21,7 +21,7 @@ def world_pso_probe(tmp_path_factory):
     # together. The rest of the renderer owns GPU work outside this fixture.
     ranges = [
         ("At1HalStringView sv(", "bool scene_overbright_source_over("),
-        ("struct Gpu {", "At1HalBuffer make_buffer("),
+        ("enum class WorldPath :", "At1HalBuffer make_buffer("),
         ("At1HalBlendFactor factor_of(", "At1HalBlendFactor pc_factor("),
         ("static bool warm_pipeline_key(", "static bool init_scene("),
     ]

@@ -435,6 +435,7 @@ int seal_run() {
     native_backdrop_no_copies();
     native_z_only_snapshot_order();
     screen_source_color_dependencies();
+    native_live_exact_depth();
     native_compose_without_snapshot_order();
     native_snapshot_batch_order();
     return 0;
