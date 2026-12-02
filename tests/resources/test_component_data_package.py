@@ -191,7 +191,8 @@ def test_source_binds_tools_and_readers_without_including_component_tree(compone
         assert 'upstream/runtime/runtime/src/at1_game_data_layout.cpp' not in names
         assert all('upstream/runtime/runtime/include/' + Path(n).name not in names for n in READERS if n.endswith('.hpp'))
         assert not any(Path(n).name.startswith('at1_game_data_pak.') for n in names)
-        assert not any(n.startswith(('docs/import scratch/', 'docs/old import/', 'game-data/')) for n in names)
+        assert not any(n.startswith(('docs/import scratch/', 'docs/old import/')) for n in names)
+        assert {n for n in names if n.startswith('game-data/')} == {'game-data/AGENTS.md'}
         extracted = case.root / 'relocated SOURCE'
         archive.extractall(extracted)
     _, logical, _ = disc

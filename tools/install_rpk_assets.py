@@ -277,7 +277,7 @@ def _new_member(root, path):
 
 
 def install(source_path, elf_path, destination):
-    from asset_filesystem import parent_fd, regular_at, rename_new
+    from asset_filesystem import parent_fd, regular_at, rename_new, sync_directory
 
     @contextmanager
     def source_file(path):
@@ -316,14 +316,14 @@ def install(source_path, elf_path, destination):
 
         with source_file(source_path) as source, source_file(elf_path) as elf:
             _, receipt = scan_original(source, elf.read(ELF_BYTES + 1), output=emit)
-        os.fsync(stage)
+        sync_directory(stage, recursive=True)
         if not os.path.samestat(os.stat(stage_name, dir_fd=parent, follow_symlinks=False), os.fstat(stage)):
             raise ValueError('RPK staging identity changed')
         rename_new(parent, stage_name, name)
         published = True
         if not os.path.samestat(os.stat(name, dir_fd=parent, follow_symlinks=False), os.fstat(stage)):
             raise ValueError('RPK publication identity changed')
-        os.fsync(parent)
+        sync_directory(parent)
         return receipt
     finally:
         try:

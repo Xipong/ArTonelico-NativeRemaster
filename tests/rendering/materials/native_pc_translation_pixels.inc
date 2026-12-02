@@ -7,6 +7,7 @@ void instance_motion() {
     pc_track_materials=true;
     for (unsigned format:{PSMCT24,PSMCT32}) for (bool split:{false,true}) {
         initialize(format);
+        hw::scene_motion_capture(true);
         Layer layer;layer.x=8;layer.y=8;layer.w=16;layer.h=24;layer.z=120;
         layer.blend=Blend::over;
         layer.image=at1_tim2_transfer::kNativeSourceBit|(0x50434d3200ull+split);
@@ -56,7 +57,16 @@ void instance_motion() {
         submit(preparation);
         need(pc_material_creations==source_creations,"unchanged material is ready for first motion");
 
-        for (const auto phase:std::array<::at1::scene_motion::Sample,3>{{{1,4},{1,2},{3,4}}}) {
+        // A refused presentation releases its encoder without submission.
+        // Immutable preparations may be reused, but no cached binding may
+        // depend on GPU initialization that existed only in that encoder.
+        const auto cancelled=at1HalBeginEncoding(g_device,nullptr);
+        const std::array cancelled_encoders{cancelled};
+        need(frame.record_ordered(next,{1,2},cancelled_encoders,*output)==1,
+             "prepare an optional translation that will be cancelled");
+        at1HalEncoderRelease(cancelled);
+
+        for (const auto phase:std::array<::at1::scene_motion::Sample,5>{{{1,4},{3,4},{1,2},{1,2},{1,4}}}) {
             const auto encoder=at1HalBeginEncoding(g_device,nullptr);
             const std::array encoders{encoder};
             const auto prior_draws=pc_material_draws;
@@ -68,7 +78,47 @@ void instance_motion() {
             need(pc_material_draws>prior_draws,"interior pose records a native material draw");
             need(pc_material_creations==source_creations,"interior pose makes no new material pipeline");
         }
+
+        // Replacing the successor changes the retained affine endpoint.
+        // Reusing a material or its pose-buffer page cannot reuse its old
+        // dynamic offset, even when the requested alpha remains the same.
+        item.source.frame=3;item.source.source.camera.sample=3;
+        item.source.model[3][0]=24.f;
+        const auto third=queue(item);
+        oracle(read(encode(),SC.gen->color,SC.gen->depth),std::span(&layer,1),format,
+               "replacement translation endpoint",1,24.f);
+        auto replacement=next;replacement.identity=std::make_shared<const unsigned>(0);replacement.picture=3;
+        replacement.world_nodes.at(key)=third;replacement.actions[0]=third;
+        for(const auto *successor:{&replacement,&next}) {
+            const auto preparation=at1HalBeginEncoding(g_device,nullptr);
+            need(frame.prepare_pair(*successor,preparation),"prepare changed translation successor");
+            submit(preparation);
+            const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+            const std::array encoders{encoder};
+            need(frame.record_ordered(*successor,{1,2},encoders,*output)==1,
+                 "record prepared translation after successor replacement");
+            const float shift=successor==&replacement ? 12.f : 6.f;
+            oracle(read(encoder,output->color(),output->depth()),std::span(&layer,1),format,
+                   "successor replacement updates cached pose ranges",1,shift);
+        }
+
+        // A newer source uses the same descriptor and image but changes
+        // opacity enough to change its native coverage contract. Older
+        // retained preparations must keep their own passes and bindings.
+        item.source.frame=4;item.source.source.camera.sample=4;item.source.tint=0x40808080u;
+        queue(item);
+        const auto faded=pc_transition_test::tinted(layer,64);
+        oracle(read(encode(),SC.gen->color,SC.gen->depth),std::span(&faded,1),format,
+               "new source opacity changes the shared material contract",1,24.f);
+        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        const std::array encoders{encoder};
+        const auto pipelines=pc_material_creations;
+        need(frame.record_ordered(next,{1,2},encoders,*output)==1,
+             "retained preparation survives a later source material contract");
+        oracle(read(encoder,output->color(),output->depth()),std::span(&layer,1),format,
+               "retained native coverage survives later material reuse",1,6.f);
+        need(pc_material_creations==pipelines,"retained native preparation keeps its existing pipelines");
     }
-    std::puts("PASS PC instance translation: single and split coverage on CT24/CT32 preserve shifted RGBA/D32 with no extra pipeline creation.");
+    std::puts("PASS PC instance translation: single/split coverage on CT24/CT32 preserves RGBA/D32 across cancelled recordings, repeated phases and replacement successors.");
 }
 } // namespace pc_translation_test

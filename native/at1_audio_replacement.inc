@@ -118,35 +118,35 @@ ReplacementStats replacement_stats(){return replacement_counters;}
 void replacement_observe(const Cpu &c,std::uint32_t pc) {
     if(!replacement_provider&&!original_cue_witness.enabled)return;
     if(pc==0x3aa378) {
-        const auto h=c.r[4].w[0];
+        ReplacementBinding next{};
+        next.h=c.r[4].w[0];next.archive=c.r[5].w[0];next.member=c.r[6].w[0];
+        const bool valid=ownership(next,true);
         ReplacementBinding *slot=nullptr;
-        for(auto &b:replacement_bindings)if(b.stage!=BindStage::Empty&&b.h==h){slot=&b;break;}
-        if(original_cue_witness.enabled) {
-            // Handle reuse must disarm the prior cue even when the next start
-            // is for another member; those other cues are never counted.
-            if(slot) { *slot={};count_rejection();slot=nullptr; }
-            if(c.r[5].w[0]!=0 || c.r[6].w[0]!=original_cue_witness.member) {
-                ReplacementBinding other{};other.h=h;
-                if(ownership(other,true))
-                    for(auto &b:replacement_bindings)if(b.stage!=BindStage::Empty &&
-                        (b.t==other.t || b.d==other.d || b.j==other.j)) {
-                            b={};count_rejection();
-                        }
-                return;
+        bool shared=false;
+        // A new CRI start revokes the old PCM writer before catalog filtering
+        // or slot allocation, even if the new cue is in another archive.
+        for(auto &b:replacement_bindings) {
+            if(b.stage!=BindStage::Empty) {
+                if(b.h==next.h) {
+                    if(original_cue_witness.enabled)count_rejection();
+                } else if(valid&&(b.t==next.t||b.d==next.d||b.j==next.j)) {
+                    shared=true;count_rejection();
+                } else continue;
+                b={};
             }
+            if(!slot)slot=&b;
+        }
+        if(original_cue_witness.enabled) {
+            if(next.archive!=0||next.member!=original_cue_witness.member)return;
             ++original_cue_witness.starts;
         }
-        if(!slot)for(auto &b:replacement_bindings)if(b.stage==BindStage::Empty){slot=&b;break;}
+        if(!valid||shared||next.archive!=0||next.member>0x7fffffffu){reject(next);return;}
         if(!slot){
             count_rejection();
             if(original_cue_witness.require_native_adx)unsupported_selected_adx("no free ownership slot for the selected native ADX cue");
             return;
         }
-        *slot={};slot->h=h;slot->archive=c.r[5].w[0];slot->member=c.r[6].w[0];
-        if(slot->archive!=0 || slot->member>0x7fffffffu || !ownership(*slot,true)){reject(*slot);return;}
-        for(auto &other:replacement_bindings)if(&other!=slot && other.stage!=BindStage::Empty &&
-            (other.t==slot->t || other.d==slot->d || other.j==slot->j)) {reject(other);reject(*slot);return;}
-        slot->stage=BindStage::Pending;return;
+        next.stage=BindStage::Pending;*slot=next;return;
     }
     for(auto &b:replacement_bindings) {
         if(b.stage==BindStage::Empty)continue;

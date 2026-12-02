@@ -69,7 +69,7 @@ unsigned wide_child_canvases = 0;
 unsigned japanese_pages = 0, japanese_canvases = 0, japanese_ink = 0;
 bool mixed_edit = false, saw_mixed_ink = false;
 unsigned interpolation_commands = 0;
-bool japanese = false, japanese_subpage = false;
+bool japanese = false, japanese_subpage = false, desktop_drawable = false;
 const char *visual_output = nullptr;
 unsigned help_frames = 0, help_slices = 0, pc_entry_plates = 0;
 std::uint32_t active_help_frame = 0;
@@ -141,7 +141,7 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
             constexpr int first_row_y=27+(26-14)/2-4;
             // The Audio page now starts with a navigation action, not a
             // volume. Like Choose textures, its caption is centered in X.
-            const bool first_is_action = japanese_pages==3 || japanese_pages==5;
+            const bool first_is_action = japanese_subpage && (japanese_pages==3 || japanese_pages==5);
             const auto first = std::find_if(canvas.glyphs.begin(),canvas.glyphs.end(),[&](const auto &q){
                 return q.y==first_row_y;
             });
@@ -201,6 +201,7 @@ menu::HostView host_view() {
     }
     v.width = settings.draft.width; v.height = settings.draft.height;
     v.fullscreen = settings.draft.fullscreen; v.fps = settings.draft.fps;
+    if(v.fullscreen && desktop_drawable) { v.desktop_width=2560; v.desktop_height=1440; }
     v.cursor = settings.draft.cursor; v.render_percent = settings.draft.render_percent;
     v.interpolation_hz = settings.draft.interpolation_hz;
     std::snprintf(v.note.data(), v.note.size(), "%s",
@@ -246,9 +247,14 @@ void service() {
             if (settings.preview) ++keeps; else ++applied;
             accepted = settings.apply(frame * 100, setter); break;
         case menu::Command::cancel: accepted = settings.cancel(setter); ++cancels; break;
-        case menu::Command::basic: case menu::Command::packs_back: case menu::Command::controls_back:
-            check(japanese && japanese_subpage,"unexpected page-navigation request");
+        case menu::Command::basic: case menu::Command::display: case menu::Command::audio:
+        case menu::Command::packs_back: case menu::Command::controls_back: {
+            constexpr std::array expected{menu::Command::cancel,menu::Command::basic,menu::Command::display,
+                menu::Command::basic,menu::Command::audio,menu::Command::packs_back,menu::Command::controls_back};
+            check(japanese && japanese_subpage && expected.at(japanese_pages)==request.command,
+                  "Back did not request the immediate parent of the displayed page");
             japanese_subpage=false; break;
+        }
         default: throw std::runtime_error("unexpected host command in scripted witness");
         }
         auto bad = request; ++bad.id;
@@ -641,7 +647,7 @@ int main(int argc, char **argv) {
             widescreen = japanese_pages!=0;
             japanese_subpage=true;
             frames = {{16,6},{8192,0},{0,0},{16384,0},{0,6},{16384,6}};
-            if(japanese_pages==1 || japanese_pages==2 || japanese_pages==6)
+            if(japanese_pages!=0)
                 frames.insert(frames.begin()+4,{{0,0},{16384,0}});
             if (japanese_pages==2) {
                 // Actual selector movement/down then left on the new adjustable row.
@@ -662,6 +668,16 @@ int main(int argc, char **argv) {
         check(saw_mixed_ink,"edited Cyrillic setting never reached the Japanese page's submitted canvas");
         mixed_edit=false;
         ps2::at1_system_menu::host_set_pc_settings_text({},nullptr);
+        // The real selector must not submit an edit for left or confirm on the
+        // read-only row, and both variants must use the retail JP glyph bank.
+        settings.current.fullscreen=true;
+        for(bool drawable:{false,true}) {
+            desktop_drawable=drawable;widescreen=drawable;
+            const auto before=japanese_canvases, sent=requests;
+            frames={{16,6},{8192,0},{0,0},{128,0},{0,0},{8192,0},{0,0},{16384,0},{0,6},{16384,6}};
+            wrapper(true,false,drawable);
+            check(japanese_canvases>before && requests==sent+2,"fullscreen row refused its canvas or submitted a resize");
+        }
         japanese=false;
         widescreen=false;
         at1::native_ui::install(nullptr, nullptr);

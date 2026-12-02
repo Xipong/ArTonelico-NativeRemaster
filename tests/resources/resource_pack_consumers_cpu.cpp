@@ -28,7 +28,7 @@ void read_native_file(const Entry &,std::uint64_t offset,void *out,std::size_t b
 }
 namespace ps2::at1_text {
 bool supports_elf(std::span<const std::uint8_t> elf){return elf.size()==3 && elf[0]==1;}
-bool configure(const fs::path &package,std::span<const std::uint8_t>,const SourceReader &source,
+bool configure(const fs::path &package,const ps2::at1_text::ColdTextElf &,const SourceReader &source,
                Mode mode,const NativeFontConfig &,std::string &,const fs::path &edits){
     assert(package==root/"text/story.at1ru" && edits==root/"text/edit.at1text" && mode==Mode::present);
     std::array<std::uint8_t,1> byte{};assert(source.size==16 && source.read(0,byte) && byte[0]==42);
@@ -41,14 +41,14 @@ namespace ps2::at1_ui_text {
 void set_dialogue_font(const at1_text::NativeFontConfig &font){
     assert(font.proportional && !font.face.empty() && !font.file.empty());font_configured=true;
 }
-bool configure(const fs::path &package,std::span<const std::uint8_t>,at1_text::Mode,
+bool configure(const fs::path &package,const ps2::at1_text::ColdTextElf &,at1_text::Mode,
                const at1_text::NativeFontConfig &,std::string &){assert(package==root/"text/basic.at1ui");ui_configured=true;return true;}
 bool configure(const fs::path &,const fs::path &,at1_text::Mode,const at1_text::NativeFontConfig &,
                std::string &){assert(false);return false;}
 }
 namespace ps2::at1_name_text {
-bool configure(const fs::path &package,std::span<const std::uint8_t>,at1_text::Mode,
-               const at1_text::NativeFontConfig &,std::string &){assert(package==root/"text/basic.at1ui");name_configured=true;return true;}
+bool configure(const fs::path &package,const ps2::at1_text::ColdTextElf &,at1_text::Mode,
+               const at1_text::NativeFontConfig &,std::string &,bool){assert(package==root/"text/basic.at1ui");name_configured=true;return true;}
 bool configure(const fs::path &,const fs::path &,at1_text::Mode,const at1_text::NativeFontConfig &,
                std::string &){assert(false);return false;}
 }

@@ -5,6 +5,7 @@
 // their identity nor their samples depend on an address in graphics memory.
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <bitset>
 #include <compare>
 #include <cstddef>
@@ -46,9 +47,17 @@ struct Image {
     std::uint64_t id{}, revision{};
     std::uint32_t width{}, height{}, format{};
     std::vector<std::uint32_t> samples;
-    // Canonical source bytes belong to this immutable revision, not to an
-    // address-placement shadow. Padding and unused nibbles are excluded.
-    std::vector<std::uint8_t> source_bytes{};
+    // Only formats whose wire bytes differ from the samples need separate
+    // packed storage (for identity/checkpoint). CT32 and Z32 on little-endian
+    // hosts already own those exact bytes in the aligned sample allocation.
+    std::vector<std::uint8_t> packed{};
+    bool raw_rgba() const noexcept { return format == 0 || format == 0x30; }
+    bool word_backed() const noexcept { return std::endian::native == std::endian::little && raw_rgba(); }
+    std::span<const std::uint8_t> source_bytes() const noexcept {
+        if (word_backed())
+            return {reinterpret_cast<const std::uint8_t *>(samples.data()),samples.size()*sizeof(samples[0])};
+        return packed;
+    }
 };
 
 struct Palette {
@@ -94,11 +103,12 @@ class Registry {
     }
     static bool payload_equal(const Image &image, Upload upload,
                               std::span<const std::uint8_t> bytes, bool odd_nibble) {
+        const auto stored = image.source_bytes();
         if (image.width != upload.width || image.height != upload.height || image.format != upload.format ||
-            image.source_bytes.size() != bytes.size()) return false;
+            stored.size() != bytes.size()) return false;
         const auto whole = bytes.size() - unsigned(odd_nibble);
-        return (!whole || !std::memcmp(image.source_bytes.data(), bytes.data(), whole)) &&
-            (!odd_nibble || image.source_bytes.back() == (bytes.back() & 15u));
+        return (!whole || !std::memcmp(stored.data(), bytes.data(), whole)) &&
+            (!odd_nibble || stored.back() == (bytes.back() & 15u));
     }
     void prune_palettes() {
         for (auto it = palettes_.begin(); it != palettes_.end();) {
@@ -143,8 +153,10 @@ public:
     }
     std::vector<SavedImage> snapshot() const {
         std::vector<SavedImage> result;result.reserve(images_.size());
-        for(const auto &[key,image]:images_)
-            result.push_back({key,{image->width,image->height,image->format},image->source_bytes});
+        for(const auto &[key,image]:images_) {
+            const auto bytes=image->source_bytes();
+            result.push_back({key,{image->width,image->height,image->format},{bytes.begin(),bytes.end()}});
+        }
         return result;
     }
     void restore(std::span<const SavedImage> saved) {
@@ -185,18 +197,23 @@ public:
         auto value = std::make_shared<Image>();
         value->width = upload.width; value->height = upload.height; value->format = upload.format;
         value->samples.resize(static_cast<std::size_t>(count));
-        for (std::size_t i = 0; i < value->samples.size(); ++i) {
-            if (bits == 4) {
-                value->samples[i] = (bytes[i / 2] >> ((i & 1u) * 4)) & 15u;
-            } else {
-                std::uint32_t sample = 0;
-                for (unsigned byte = 0; byte < bits / 8; ++byte)
-                    sample |= std::uint32_t(bytes[i * (bits / 8) + byte]) << (byte * 8);
-                value->samples[i] = sample;
+        if (value->word_backed()) {
+            // Transfer payloads need not be aligned. Never cast guest bytes to words.
+            std::memcpy(value->samples.data(),bytes.data(),bytes.size());
+        } else {
+            for (std::size_t i = 0; i < value->samples.size(); ++i) {
+                if (bits == 4) {
+                    value->samples[i] = (bytes[i / 2] >> ((i & 1u) * 4)) & 15u;
+                } else {
+                    std::uint32_t sample = 0;
+                    for (unsigned byte = 0; byte < bits / 8; ++byte)
+                        sample |= std::uint32_t(bytes[i * (bits / 8) + byte]) << (byte * 8);
+                    value->samples[i] = sample;
+                }
             }
+            value->packed.assign(bytes.begin(),bytes.end());
+            if (odd_nibble) value->packed.back() &= 15u;
         }
-        value->source_bytes.assign(bytes.begin(), bytes.end());
-        if (odd_nibble) value->source_bytes.back() &= 15u;
         value->id = previous == images_.end() ? take(next_id_) : previous->second->id;
         value->revision = take(next_revision_);
         images_.insert_or_assign(key, value);
@@ -281,6 +298,28 @@ inline std::optional<std::vector<std::uint32_t>> decode(const Image &image, cons
             (((value >> 10u) & 31u) << 19u) | (alpha << 24u);
     };
     std::vector<std::uint32_t> result(std::size_t(width) * height);
+    const unsigned colors = four ? 16u : 256u;
+    if (indexed && result.size() > colors) {
+        // Prove coverage once for this bank, not once for every texel. Keep
+        // the checked path for tiny crops and for sparse CLUTs: an unused
+        // invalid entry must not reject an otherwise valid crop.
+        unsigned known = 0;
+        while (known < colors && palette->valid[palette_first + known]) ++known;
+        if (known == colors) {
+            const auto *lookup = palette->entries.data() + palette_first;
+            std::array<std::uint32_t, 256> rgba;
+            if (palette_storage_format == 2 || palette_storage_format == 0x0a) {
+                std::transform(lookup, lookup + colors, rgba.begin(), expand16);
+                lookup = rgba.data();
+            }
+            for (unsigned y = 0; y < height; ++y) {
+                const auto *row = image.samples.data() + std::size_t(y) * image.width;
+                std::transform(row, row + width, result.data() + std::size_t(y) * width,
+                    [&](auto index) { return lookup[index & (colors - 1)]; });
+            }
+            return result;
+        }
+    }
     for (unsigned y = 0; y < height; ++y) for (unsigned x = 0; x < width; ++x) {
         auto value = image.samples[std::size_t(y) * image.width + x];
         if (indexed) {

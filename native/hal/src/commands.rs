@@ -695,6 +695,9 @@ pub unsafe extern "C" fn at1HalCommandBufferRelease(h: At1HalCommandBuffer) {
 struct BoundGroup {
     group: Arc<BindGroup>,
     offsets: Vec<u32>,
+    // The encoder needs one lease for this binding, not one for every draw
+    // that changes a dynamic offset or reapplies the same descriptor table.
+    retained: bool,
 }
 fn validate_group(
     device: &Device,
@@ -877,19 +880,26 @@ pub unsafe extern "C" fn at1HalComputePassSetBindGroup(
         state.groups.resize(index + 1, None);
     }
     let slot = &mut state.groups[index];
-    if let Some(current) = slot.as_mut().filter(|current| Arc::as_ptr(&current.group) == group.cast()) {
-        if current.offsets == offsets {
+    if group.is_null() {
+        if slot.take().is_none() {
+            return;
+        }
+        state.dependencies_current = false;
+    } else if let Some(current) = slot {
+        if Arc::as_ptr(&current.group) != group.cast() {
+            current.group = clone_handle::<BindGroup, _>(group);
+            current.retained = false;
+            state.dependencies_current = false;
+        } else if current.offsets == offsets {
             return;
         }
         current.offsets.clear();
         current.offsets.extend_from_slice(offsets);
     } else {
-        if slot.is_none() && group.is_null() {
-            return;
-        }
-        *slot = (!group.is_null()).then(|| BoundGroup {
+        *slot = Some(BoundGroup {
             group: clone_handle::<BindGroup, _>(group),
             offsets: offsets.to_vec(),
+            retained: false,
         });
         state.dependencies_current = false;
     }
@@ -988,14 +998,17 @@ pub unsafe extern "C" fn at1HalComputePassDispatchWorkgroups(
     if bindings_changed != 0 {
         for &(index, _) in &pipeline.used_bindings {
             if bindings_changed & (1 << index) != 0 {
-                let group = groups[index].as_ref().unwrap();
+                let group = groups[index].as_mut().unwrap();
                 encoder.raw.as_mut().unwrap().set_bind_group(
                     pipeline.layout.raw(),
                     index as u32,
                     group.group.raw(),
                     &group.offsets,
                 );
-                encoder.keep.push(Keep::Group(group.group.clone()));
+                if !group.retained {
+                    encoder.keep.push(Keep::Group(group.group.clone()));
+                    group.retained = true;
+                }
             }
         }
         *applied_groups |= bindings_changed;
@@ -1358,6 +1371,7 @@ unsafe fn set_render_bind_group(device: &Device, encoder: &mut EncoderState, sta
     } else if let Some(old) = bound {
         if Arc::as_ptr(&old.group) != group.cast() {
             old.group = clone_handle::<BindGroup, _>(group);
+            old.retained = false;
             state.dependencies_dirty = true;
         } else if old.offsets == offsets {
             return;
@@ -1365,7 +1379,11 @@ unsafe fn set_render_bind_group(device: &Device, encoder: &mut EncoderState, sta
         old.offsets.clear();
         old.offsets.extend_from_slice(offsets);
     } else {
-        *bound = Some(BoundGroup { group: clone_handle::<BindGroup, _>(group), offsets: offsets.to_vec() });
+        *bound = Some(BoundGroup {
+            group: clone_handle::<BindGroup, _>(group),
+            offsets: offsets.to_vec(),
+            retained: false,
+        });
         state.dependencies_dirty = true;
     }
     state.groups_dirty |= 1 << index;
@@ -1787,14 +1805,17 @@ impl RenderState {
             while remaining != 0 {
                 let slot = remaining.trailing_zeros() as usize;
                 remaining &= remaining - 1;
-                let bound = self.groups[slot].as_ref().unwrap();
+                let bound = self.groups[slot].as_mut().unwrap();
                 raw.set_bind_group(
                     pipeline.layout.raw(),
                     slot as u32,
                     bound.group.raw(),
                     &bound.offsets,
                 );
-                encoder.keep.push(Keep::Group(bound.group.clone()));
+                if !bound.retained {
+                    encoder.keep.push(Keep::Group(bound.group.clone()));
+                    bound.retained = true;
+                }
             }
             self.applied_groups |= groups_to_apply;
             self.groups_dirty &= !groups_to_apply;

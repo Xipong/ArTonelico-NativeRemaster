@@ -17,7 +17,7 @@ The [host keyboard policy](../../../upstream/runtime/host/keyboard_policy.hpp) r
 
 On port 0, hold Select then press Start for the PC menu. `SelectGate` delays controller Select 300 ms; a release without the chord produces an 80 ms pulse. A recognized chord revokes pending game actions even if menu opening fails; it cannot undo past ticks. A mapped keyboard Select has no such delay. The physical Select state participates in the return-to-neutral guard.
 
-Each newly opened controller also has its own connection gate. Both ports wait for physically released buttons/triggers and neutral sticks before admitting the new device to gameplay; port 0 applies the same rule to the PC menu and input-activity hints. Polling reconciles missing release events. This gate is independent of the shared focus/menu gate, so a controller held during connection does not suppress a valid keyboard action on port 0. Reconnect resets the Select chord and menu-stick history; the first fresh press after neutral is usable.
+Each newly opened controller also has its own connection gate. Both ports wait for physically released buttons/triggers and neutral sticks before admitting the new device to gameplay; port 0 applies the same rule to the PC menu and input-activity hints. Polling reconciles missing release events. This gate is independent of the shared focus/menu gate, so a controller held during connection does not suppress a valid keyboard action on port 0. Reconnect resets the Select chord and menu-stick history; the first fresh press after neutral is usable. If both ports were occupied, an already connected spare fills a freed port without needing to be unplugged again. A controller already assigned to the other port stays there.
 
 ## Verify and stage a change
 

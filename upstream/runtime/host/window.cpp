@@ -55,6 +55,7 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -200,8 +201,7 @@ int g_stick_step[2] = {};  // the left stick moving the highlight: -1 up, 1 down
 // The filter of upscaled 2D art (PS2_SHARP_2D: 0 soft, 1 sharp, 2 sharpest), the same way: this run's and keys.ini's for the next start.
 int g_sharp_now = 1, g_sharp_next = 1;
 bool g_sharp_locked = false;
-// A short note drawn over the picture for a moment after the menu is closed ("Saved", "Loaded"): the menu asked for a quick save or load
-bool g_note_wanted = false;  // a save or load was asked by the menu: the next message about it is shown over the picture
+// A short, nonmodal result for quick save/load, including in fullscreen.
 std::string g_note_text;  // not empty while the note is up
 Uint32 g_note_until = 0;
 bool g_overlay_on = false;  // g_menu_picture is laid over the game's picture (the menu, or the note)
@@ -355,10 +355,18 @@ void open_pad(int device) {
             else std::fprintf(stderr, "[pad] cannot open controller %d: %s\n", device, SDL_GetError());
             return;
         }
-    std::fprintf(stderr, "[pad] %s is not used: both ports have a controller\n", or_unknown(SDL_GameControllerNameForIndex(device)));
+    std::fprintf(stderr, "[pad] %s is waiting: both ports have a controller\n", or_unknown(SDL_GameControllerNameForIndex(device)));
 }
 
-void close_pad(SDL_JoystickID id) {
+// A controller that arrived with both ports occupied won't emit a second
+// ADDED event when a slot frees up. Recheck attached devices, without moving
+// a controller that already owns a port.
+void open_available_pads() {
+    for (int device=0; device<SDL_NumJoysticks() && (!g_pads[0] || !g_pads[1]); ++device)
+        if (SDL_IsGameController(device)) open_pad(device);
+}
+
+bool close_pad(SDL_JoystickID id) {
     for (int port = 0; port < 2; ++port) {
         SDL_GameController *&pad = g_pads[port];
         if (!pad || SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad)) != id) continue;
@@ -373,7 +381,9 @@ void close_pad(SDL_JoystickID id) {
         g_input_dispatcher.revoke(at1::input::Source::controller,unsigned(port));
         ps2::revoke_native_input(at1::input::Source::controller,port);
         if (port == 0) g_input_activity.disconnected();
+        return true;
     }
+    return false;
 }
 
 void controller_button_event(const SDL_Event &event, bool allowed) {
@@ -679,7 +689,6 @@ void key_card_answer(int chosen) {
     refresh_cursor();
     if (chosen == kCardSave || chosen == kCardLoad) {
         close_menu_if_open("a button of the key card");  // the card was opened from the menu, which still holds the game
-        g_note_wanted = true;
         request_quick(chosen == kCardSave ? ps2::QuickKey::save : ps2::QuickKey::load);
     }
 #ifdef _WIN32
@@ -1040,6 +1049,7 @@ bool edit_player_setting(ps2::at1_system_menu::Command command, int step) {
             if(!g_settings.recovery)g_settings.note = "Keep or cancel the preview before editing.";
             return false;
         }
+        if (!ps2::at1_system_menu::setting_enabled(command, g_settings.draft.fullscreen)) return false;
         if (command == Command::resolution) {
             SDL_DisplayMode mode{};
             const int display=g_window?SDL_GetWindowDisplayIndex(g_window):-1;
@@ -1242,6 +1252,12 @@ ps2::at1_system_menu::HostView system_settings_view() {
     result.render_percent=video.render_percent;
     result.interpolation_hz=video.interpolation_hz;
     result.width=video.width; result.height=video.height; result.fullscreen=video.fullscreen;
+    // Before applying a fullscreen draft there is no fullscreen drawable to
+    // report. Auto is more honest than the windowed restore size or a guessed
+    // conversion from desktop logical units to high-DPI pixels.
+    if (g_system_settings && result.available && result.fullscreen && !result.advanced && !result.audio &&
+        (SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN))
+        SDL_GetWindowSizeInPixels(g_window, &result.desktop_width, &result.desktop_height);
     result.fps=video.fps; result.cursor=video.cursor;result.audio_mode=video.audio_mode;result.audio_background=video.audio_background;result.audio_buffer=video.audio_buffer;
     result.audio_output_default=video.audio_device.empty();
     // Keep exact UTF-8 identity in settings; the source widget gets a numbered,
@@ -1840,12 +1856,10 @@ void menu_command(quickmenu::Command c, int step) {
     case Command::resume: close_menu("Resume"); return;
     case Command::save:
         close_menu("Quick save");
-        g_note_wanted = true;  // the answer ("Saved") is shown over the picture
         request_quick(ps2::QuickKey::save);
         return;
     case Command::load:
         close_menu("Quick load");
-        g_note_wanted = true;
         request_quick(ps2::QuickKey::load);
         return;
     case Command::look: cycle_look(step); break;
@@ -2105,13 +2119,12 @@ void show_notice() {
     if (ps2::quick_notice(n)) {
         g_notice_text = n.text;
         g_notice_until = SDL_GetTicks() + (n.kind == 0 ? 5000u : 6000u);
-        if (g_note_wanted && n.kind > 0) {  // the answer to a save or load that the menu asked for: shown over the picture for a moment
-            g_note_wanted = false;
-            if (!g_menu.is_open()) {
-                g_note_text = n.text;
-                g_note_until = SDL_GetTicks() + 2500;
-                menu_paint(false);
-            }
+        // Fullscreen has no title bar. Show a short, nonmodal confirmation
+        // for either the menu or the hotkey, without covering an open menu.
+        if (n.show_on_picture() && !g_menu.is_open()) {
+            g_note_text = n.text;
+            g_note_until = SDL_GetTicks() + 2500;
+            menu_paint(false);
         }
         if (g_beep_on && n.kind > 0) g_beep_request = n.kind;
         refresh_title();
@@ -2261,7 +2274,7 @@ void poll() {
 
         if (e.type == SDL_AUDIODEVICEADDED || e.type == SDL_AUDIODEVICEREMOVED) audio_device_event(e.adevice);
         if (e.type == SDL_CONTROLLERDEVICEADDED) open_pad(e.cdevice.which);
-        if (e.type == SDL_CONTROLLERDEVICEREMOVED) close_pad(e.cdevice.which);
+        if (e.type == SDL_CONTROLLERDEVICEREMOVED && close_pad(e.cdevice.which)) open_available_pads();
         if (e.type == SDL_JOYDEVICEADDED && !SDL_IsGameController(e.jdevice.which))
             std::fprintf(stderr, "[pad] %s is not used: SDL knows no button layout for it (docs/sound-pad.md: gamecontrollerdb.txt)\n",
                          or_unknown(SDL_JoystickNameForIndex(e.jdevice.which)));
@@ -2758,10 +2771,15 @@ struct AudioOutputOps {
         names.clear();const int count=SDL_GetNumAudioDevices(0);
         if(count<0||count>4096)return false;
         for(int i=0;i<count;++i) {
-            const char* value=SDL_GetAudioDeviceName(i,0);if(!value)return false;
+            const char* value=SDL_GetAudioDeviceName(i,0);
+            if(!value)return false; // incomplete inventory cannot prove uniqueness
             std::string copy(value); // SDL owns/invalidate its returned pointer
-            try{at1_player_settings::valid_audio_device(copy);}catch(...){return false;}
-            if(copy.empty())return false;names.push_back(std::move(copy));
+            // Unselectable names cannot match any valid configured identity.
+            // Keep other endpoints usable without trimming/aliasing their names.
+            if(copy.empty())continue;
+            try{at1_player_settings::valid_audio_device(copy);}
+            catch(const std::runtime_error&){continue;}
+            names.push_back(std::move(copy));
         }
         return true;
     }
@@ -3200,8 +3218,7 @@ bool open_window(bool fullscreen) {
     g_audio_ops.requested_name=ps2::os::env("PS2_AUDIO_DEVICE");
     g_pipe->request_muted(g_live_video.audio_background==1&&!g_desktop.focused());
     start_audio_output();
-    for (int i = 0; i < SDL_NumJoysticks(); ++i)
-        if (SDL_IsGameController(i)) open_pad(i);
+    open_available_pads();
     g_cursor.update(g_window); // keyboard-only startup creates no mouse intent
     g_notice_text = kStartNotice;
     std::fprintf(stderr, "[menu] the quick menu: F1%s on the keyboard, hold Select then press Start (or Guide) on a controller\n",

@@ -95,8 +95,7 @@ int main() {
         # rendering/settings and the game's controller sink are substituted.
         parts = {
             "BUTTON_ENUM": window[window.index("enum Button :"):window.index("at1_host_input::Activity g_input_activity")],
-            "CONTROLLER_OPEN": window[window.index("constexpr int menu_stick_direction("):window.index("void close_pad(")],
-            "CONTROLLER_CLOSE": window[window.index("void close_pad("):window.index("void controller_button_event(")],
+            "CONTROLLER_CONNECTION": window[window.index("constexpr int menu_stick_direction("):window.index("void controller_button_event(")],
             "CONTROLLER_EVENT": window[window.index("void controller_button_event("):window.index("// --- PS2_PAD_SCRIPT")],
             "CONTROLS_ADMISSION": window[window.index("bool system_controls_event(const SDL_Event &e) {"):window.index("    if(g_controls_wait_release)", window.index("bool system_controls_event(const SDL_Event &e) {"))] + "    return false;\n}\n",
             "MENU_ADMISSION": window[window.index("bool menu_event("):window.index("    const auto side =", window.index("bool menu_event("))] + "    return input;\n}\n",
@@ -105,8 +104,8 @@ int main() {
         }
         start = window.index("        g_cursor.event(e,")
         parts["EVENT_ROUTING"] = window[window.index("\n", start)+1:window.index("        if (menu_owned)", start)]
-        start = window.index("        if (e.type == SDL_CONTROLLERDEVICEREMOVED)")
-        parts["DISCONNECT_ROUTING"] = window[start:window.index("\n", start)]
+        start = window.index("        if (e.type == SDL_CONTROLLERDEVICEADDED)")
+        parts["HOTPLUG_ROUTING"] = window[start:window.index("        if (e.type == SDL_JOYDEVICEADDED", start)]
         for name, source in parts.items():
             fixture = fixture.replace("/*" + name + "*/", source)
         with tempfile.TemporaryDirectory() as directory:

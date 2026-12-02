@@ -239,27 +239,39 @@ public:
             const auto h=std::max(1u,(source.height+(1u<<i)-1)>>i);
             const auto physical_w=std::max(1u,width>>i);
             const auto physical_h=std::max(1u,height>>i);
-            auto decoded=native_image::decode(*source.images[i],source.palette.get(),
-                std::uint64_t(source.texa&255u)|(std::uint64_t((source.texa>>8)&255u)<<32),
-                source.aem,w,h,source.palette_format,source.palette_first);
-            if(!decoded)throw std::runtime_error("Incomplete native image resource");
-            const auto level_alpha=pc_material::alpha_range(*decoded);
+            const auto &image=*source.images[i];
+            std::span<const std::uint32_t> words;
+            if(image.raw_rgba() && w==physical_w && h==physical_h && w==image.width &&
+               h<=image.height && std::uint64_t(image.width)*image.height==image.samples.size()) {
+                // Source leases outlive the synchronous HAL copy into queue staging.
+                // A vertical crop is a prefix; a narrower row or padded mip is not.
+                words=std::span(image.samples).first(std::size_t(w)*h);
+            } else {
+                auto decoded=native_image::decode(image,source.palette.get(),
+                    std::uint64_t(source.texa&255u)|(std::uint64_t((source.texa>>8)&255u)<<32),
+                    source.aem,w,h,source.palette_format,source.palette_first);
+                if(!decoded)throw std::runtime_error("Incomplete native image resource");
+                pixels[i]=std::move(*decoded);
+                words=pixels[i];
+            }
+            const auto level_alpha=pc_material::alpha_range(words);
             alpha=i ? pc_material::unite(alpha,level_alpha) : level_alpha;
             if(w!=physical_w || h!=physical_h) {
                 // Expand from the last row so later destinations cannot
                 // overwrite the original rows that are still needed.
-                decoded->resize(std::size_t(physical_w)*physical_h);
+                auto &level=pixels[i];
+                level.resize(std::size_t(physical_w)*physical_h);
                 for(unsigned y=physical_h;y--;) {
-                    auto *row=decoded->data()+std::size_t(std::min(y,h-1))*w;
-                    auto *target=decoded->data()+std::size_t(y)*physical_w;
+                    auto *row=level.data()+std::size_t(std::min(y,h-1))*w;
+                    auto *target=level.data()+std::size_t(y)*physical_w;
                     const auto edge=row[w-1];
                     if(target!=row)std::move_backward(row,row+w,target+w);
                     std::fill(target+w,target+physical_w,edge);
                 }
+                words=level;
             }
-            pixels[i]=std::move(*decoded);
-            mips[i]={pixels[i].data(),pixels[i].size()};
-            bytes+=std::uint64_t(pixels[i].size())*sizeof(std::uint32_t);
+            mips[i]={words.data(),words.size()};
+            bytes+=words.size_bytes();
         }
         make_room(bytes);
         auto value=make_sampled_texture(device_,At1HalTextureFormat_RGBA8Unorm,width,height,source.levels);

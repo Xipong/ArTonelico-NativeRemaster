@@ -59,10 +59,6 @@ bool prepare(Cpu &, const Binding &);
 // an INI. Host takes each request once and completes it after using its existing
 // settings transaction (including preview, keep, cancel and focus-loss rollback).
 // No host publication => the original six-row menu, with no stack extension.
-// Value 34 was the retired PC volume command; never reinterpret it on restore.
-enum class Command : std::uint32_t {
-    begin, resolution, fullscreen, fps, cursor, render_percent, apply, cancel, advanced, basic, present_mode, frame_latency, audio_mode, audio, background_audio, audio_buffer, audio_output, display, aspect, language, wall_textures, soundtrack, controls, key_edit, key_page, key_save, controls_back, packs, packs_back, choose_textures, clear_textures, choose_music, clear_music, audio_levels, interpolation_hz=35
-};
 // One inventory owns host routing and input policy. IDs cross the asynchronous
 // page boundary, so the retired slot stays empty and unknown IDs fail closed.
 enum class CommandRoute : std::uint8_t {
@@ -138,6 +134,10 @@ inline constexpr bool adjustment_command(Command c) {
     const auto *entry=command_descriptor(c);
     return entry && entry->input==CommandInput::adjustment;
 }
+// Borderless desktop mode does not have a selectable display resolution.
+inline constexpr bool setting_enabled(Command c, bool fullscreen) {
+    return c != Command::resolution || !fullscreen;
+}
 enum class CommandPage : std::uint8_t { basic, advanced, audio, display, controls, packs, audio_levels };
 inline constexpr std::array<std::array<Command,5>,7> page_command_dispatch{{
     {Command::resolution,Command::fullscreen,Command::fps,Command::display,Command::audio},
@@ -211,7 +211,7 @@ inline constexpr int pointer_units=96; // fine enough for the source fixed24 gly
 struct PointerSnapshot {
     std::uint64_t generation{}, frame{}, viewport{}, epoch{};
     std::uint32_t owner{}, header{};
-    bool wide{}, root{}, advanced{}, audio{}, audio_levels{}, walls_available{}, soundtrack_available{}, controls{}, packs{}, packs_available{};
+    bool wide{}, root{}, fullscreen{}, advanced{}, audio{}, audio_levels{}, walls_available{}, soundtrack_available{}, controls{}, packs{}, packs_available{};
     unsigned controls_page{};bool key_capture{};
     std::array<RootTarget,20> original{};
     std::array<std::array<int,4>,7> bounds{}; // screen edges in pointer_units per pixel

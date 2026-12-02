@@ -632,6 +632,10 @@ struct WorldIndirectBlock {
 static_assert(sizeof(WorldIndirectCandidate)==80);
 static_assert(sizeof(WorldIndirectBlock)==16+world_indirect_limit*96);
 constexpr std::uint64_t world_indirect_bytes=world_indirect_limit*32;
+// Independent command windows let visibility for a whole ordered World
+// section finish before rasterization consumes any of its chunks.
+constexpr unsigned world_indirect_block_limit=64;
+constexpr std::uint64_t world_indirect_storage_bytes=world_indirect_bytes*world_indirect_block_limit;
 constexpr auto world_indirect_roster=[] {
     std::array<std::uint32_t,world_indirect_limit> ids{};
     for (unsigned i=0;i<ids.size();++i) ids[i]=i;
@@ -1420,10 +1424,64 @@ struct WorldFloorClip;
 
 using SceneBuffer=std::shared_ptr<std::remove_pointer_t<At1HalBuffer>>;
 
+// Published ranges are immutable. A page may acquire a new suffix while old
+// recordings retain its prefix; rollover releases only the writer's owner.
+// Local words and vertex indices share the same page so a material binding
+// can consume many distinct meshes without rebinding either geometry stream.
+class WorldGeometryPages {
+    At1HalDevice device_{};
+    At1HalQueue queue_{};
+    SceneBuffer page_;
+    std::vector<std::uint32_t> words_;
+    std::size_t published_{},capacity_{};
+public:
+    struct Allocation {
+        SceneBuffer storage;
+        std::uint32_t local_words{},first_vertex{};
+    };
+    void reset() {
+        page_.reset();words_.clear();published_=capacity_=0;
+        device_=nullptr;queue_=nullptr;
+    }
+    void flush() {
+        if(published_==words_.size())return;
+        at1HalQueueWriteBuffer(queue_,page_.get(),published_*sizeof(std::uint32_t),
+            words_.data()+published_,(words_.size()-published_)*sizeof(std::uint32_t));
+        published_=words_.size();
+    }
+    Allocation append(At1HalDevice device,At1HalQueue queue,std::span<const std::uint32_t> local,
+                      std::span<const std::uint32_t> vertices) {
+        if(device_!=device || queue_!=queue) {reset();device_=device;queue_=queue;}
+        const auto count=local.size()+vertices.size();
+        if(!page_ || count>capacity_-words_.size()) {
+            flush();
+            auto limits=AT1_HAL_LIMITS_INIT;
+            if(at1HalDeviceGetLimits(device,&limits)!=At1HalStatus_Success)
+                throw std::runtime_error("Cannot query resident world geometry limits");
+            const auto maximum=std::min(limits.maxBufferSize,limits.maxStorageBufferBindingSize)/sizeof(std::uint32_t);
+            if(count>maximum)throw std::runtime_error("Resident world geometry exceeds storage binding limit");
+            const auto capacity=std::max<std::uint64_t>(count,std::min<std::uint64_t>(maximum,1u<<18));
+            auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
+            desc.label=sv("world geometry page");desc.size=capacity*sizeof(std::uint32_t);
+            desc.usage=At1HalBufferUsage_Storage|At1HalBufferUsage_Vertex|At1HalBufferUsage_CopyDst;
+            SceneBuffer page(memlog::new_buffer(device,&desc),memlog::del_buffer);
+            if(!page)throw std::runtime_error("Cannot allocate resident world geometry page");
+            page_=std::move(page);capacity_=static_cast<std::size_t>(capacity);
+            words_.clear();words_.reserve(capacity_);published_=0;
+        }
+        const auto local_begin=static_cast<std::uint32_t>(words_.size());
+        words_.insert(words_.end(),local.begin(),local.end());
+        const auto first_vertex=static_cast<std::uint32_t>(words_.size());
+        words_.insert(words_.end(),vertices.begin(),vertices.end());
+        return {page_,local_begin,first_vertex};
+    }
+};
+WorldGeometryPages world_geometry_pages;
+
 struct WorldMesh {
     std::shared_ptr<const scene_source::WorldGeometry> source;
-    SceneBuffer vertices, local;
-    std::uint32_t count{};
+    SceneBuffer storage;
+    std::uint32_t count{},first_vertex{},local_words{};
     mutable std::array<std::unique_ptr<WorldFloorClip>,2> floor_clips;
     bool unit_w=true;
     std::uint32_t arity{3};
@@ -1445,9 +1503,9 @@ struct WorldMaterial {
     std::array<std::uint32_t,kHwSetup> setup{};
     Look look;
     SceneBuffer buffer;
+    std::uint32_t setup_words{};
     std::shared_ptr<DecodedTexture> texture;
     native_image::TextureLease native_image;
-    std::shared_ptr<SceneBindings> bindings;
     std::shared_ptr<const WorldImage> replacement;
     pc_material::Proof pc_proof{};
     pc_material::Material pc;
@@ -1455,11 +1513,17 @@ struct WorldMaterial {
     std::array<std::array<At1HalRenderPipeline,4>,world_path_count> pc_pipeline{};
     std::array<bool,world_path_count> pc_pipeline_ready{};
 };
-// Material descriptors are immutable GPU resources. Instances still own
-// their decoded texture, palette revision and binding caches independently.
-// A weak index cannot keep an old scene/device alive.
+// Immutable descriptors share an append-only storage page. An indirect
+// candidate selects its own descriptor; equivalent raster state does not
+// require a new bucket just because source sampling/coverage data differ.
+// Instances retain the page independently of this bounded weak index.
 using WorldMaterialWords=std::array<std::uint32_t,kHwSetup>;
-std::map<WorldMaterialWords,std::weak_ptr<std::remove_pointer_t<At1HalBuffer>>> world_material_buffers;
+struct WorldMaterialSlot {
+    std::weak_ptr<std::remove_pointer_t<At1HalBuffer>> buffer;
+    std::uint32_t words{};
+};
+std::map<WorldMaterialWords,WorldMaterialSlot> world_material_buffers;
+NativeParameterArena<kHwSetup,At1HalBufferUsage_Storage,true,1024> world_materials{"world material descriptors"};
 WorldMaterialWords world_material_cursor{};
 At1HalDevice world_material_device{};
 struct WorldUniform {
@@ -1468,7 +1532,9 @@ struct WorldUniform {
     std::array<float,4> xy_kind{},tint{},uv_transform{};
     std::array<float,3> parameters{};
     std::uint32_t metadata_words{};
-    std::array<std::uint32_t,4> floor_info{}; // active planes, source corners, clipped vec4 offset
+    // Active planes, source corners, clipped vec4 offset or first vertex,
+    // and the immutable geometry's local word offset in its shared page.
+    std::array<std::uint32_t,4> floor_info{};
     scene_source::Vector translation_end{}; // w is 1 for an affine endpoint and 0 for a source pose
     bool operator==(const WorldUniform &other) const {return !std::memcmp(this,&other,sizeof(*this));}
 };
@@ -1525,8 +1591,9 @@ SceneBuffer world_floor_indices;
 // produced by compute and must not be overwritten by a deferred upload.
 NativeParameterArena<4,At1HalBufferUsage_Uniform,true> world_uv_operations;
 void flush_world_parameters() {
+    world_materials.flush();
     world_parameters.flush();world_models.flush();world_cameras.flush();world_floor_polygons.flush();
-    world_uv_operations.flush();
+    world_uv_operations.flush();world_geometry_pages.flush();
 }
 std::array<NativeParameterArena<4,At1HalBufferUsage_Storage|At1HalBufferUsage_CopySrc>,2> world_uv_values;
 struct WorldParameters {
@@ -1571,12 +1638,44 @@ struct WorldUvCalculation {
 };
 std::map<std::array<std::uint32_t,2>,std::weak_ptr<const WorldUvNumber>> world_uv_literals;
 std::array<std::uint32_t,2> world_uv_literal_cursor{};
+// UV producers only access immutable geometry/poses and fresh storage
+// slices. Keep their ordered dispatches together; HAL tracks dependencies
+// between dispatches, including a previous UV value used by the next one.
+class WorldUvComputeBatch {
+    At1HalEncoder encoder_{};
+    At1HalComputePass pass_{};
+public:
+    WorldUvComputeBatch()=default;
+    WorldUvComputeBatch(const WorldUvComputeBatch &)=delete;
+    ~WorldUvComputeBatch() { close(); }
+    void close() {
+        if (!pass_) return;
+        at1HalComputePassEnd(pass_);
+        at1HalComputePassRelease(std::exchange(pass_,nullptr));
+        encoder_=nullptr;
+    }
+    At1HalComputePass begin(At1HalEncoder encoder) {
+        if (encoder_!=encoder) close();
+        if (!pass_) {
+            auto desc=AT1_HAL_COMPUTE_PASS_DESCRIPTOR_INIT;
+            desc.label=sv("native UV dependency");
+            pass_=memlog::begin_compute(encoder,&desc);
+            if (!pass_) throw std::runtime_error("Cannot begin native UV dependency pass");
+            encoder_=encoder;
+            at1HalComputePassSetPipeline(pass_,g_gpu.world_uv_pipeline);
+        }
+        return pass_;
+    }
+};
 std::shared_ptr<const WorldUvResident> resolve_world_uv_value(At1HalEncoder,
-    const std::shared_ptr<scene_source::WorldUvValue> &,const std::function<void()> &before_compute={});
+    const std::shared_ptr<scene_source::WorldUvValue> &,const std::function<void()> &before_compute={},
+    WorldUvComputeBatch *batch=nullptr);
 std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1HalEncoder,
     const std::shared_ptr<scene_source::WorldUvValue> &,
-    const std::shared_ptr<scene_source::WorldUvValue> &,double,const std::function<void()> &before_compute);
+    const std::shared_ptr<scene_source::WorldUvValue> &,double,const std::function<void()> &before_compute,
+    WorldUvComputeBatch *batch=nullptr);
 WorldParameters field_model_parameters;
+struct WorldPreparedNative;
 struct WorldInstance {
     SceneWorldDraw source;
     std::shared_ptr<const WorldMesh> mesh;
@@ -1591,7 +1690,9 @@ struct WorldInstance {
     mutable WorldParameters program_uniform;
     mutable WorldModelUniform sampled_program_state;
     mutable WorldParameters sampled_program_uniform;
+    mutable std::shared_ptr<WorldPreparedNative> prepared_native;
 };
+void reset_world_preparation(WorldInstance &);
 
 struct HeldFieldWave {
     using Box=scene_snapshot_batch::Rect;
@@ -3871,15 +3972,15 @@ static bool init_scene(Context &ctx) {
         compute.compute.module=g_gpu.render_module;
         compute.compute.entryPoint=sv("generate_world_indirect");
         g_gpu.world_indirect_compute=at1HalDeviceCreateComputePipeline(ctx.device,&compute);
-        g_gpu.world_indirect_commands=make_buffer(ctx,world_indirect_bytes+sizeof(world_indirect_roster),
+        g_gpu.world_indirect_commands=make_buffer(ctx,world_indirect_storage_bytes+sizeof(world_indirect_roster),
             At1HalBufferUsage_Storage|At1HalBufferUsage_Indirect|At1HalBufferUsage_Vertex|
             At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
         if (!g_gpu.world_indirect_compute || !g_gpu.world_indirect_commands) return false;
         // Upload immutable IDs beyond the compute shader's writable command range.
-        at1HalQueueWriteBuffer(ctx.queue,g_gpu.world_indirect_commands,world_indirect_bytes,
+        at1HalQueueWriteBuffer(ctx.queue,g_gpu.world_indirect_commands,world_indirect_storage_bytes,
             world_indirect_roster.data(),sizeof(world_indirect_roster));
         auto entry=AT1_HAL_BIND_GROUP_ENTRY_INIT;
-        entry.binding=12;entry.buffer=g_gpu.world_indirect_commands;entry.size=world_indirect_bytes;
+        entry.binding=12;entry.buffer=g_gpu.world_indirect_commands;entry.size=world_indirect_storage_bytes;
         auto group=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
         group.layout=g_gpu.world_indirect_output;group.entryCount=1;group.entries=&entry;
         g_gpu.world_indirect_output_group=memlog::new_group(ctx.device,&group);
@@ -3964,8 +4065,10 @@ void scene_reset(bool source_replaced) {
     if(source_replaced) {
         live::source_color_reads.clear();
         live::LV.world_resources.clear();live::LV.world_states.clear();
+        live::world_geometry_pages.reset();
         live::LV.world_images.clear();live::LV.world_image_cursor={};
         live::world_material_buffers.clear();live::world_material_cursor={};live::world_material_device=nullptr;
+        live::world_materials.reset();
         live::LV.world_sample_pose_pages={};live::LV.world_indirect_input_pages={};
         live::world_parameters.reset();
         live::world_floor_polygons.reset();live::world_floor_indices.reset();
@@ -4757,22 +4860,26 @@ live::SceneBuffer resident_buffer(std::span<const T> bytes,At1HalBufferUsage usa
     return buffer;
 }
 
-live::SceneBuffer resident_world_material(const live::WorldMaterialWords &words) {
+std::pair<live::SceneBuffer,std::uint32_t> resident_world_material(const live::WorldMaterialWords &words) {
     using namespace live;
     if(world_material_device!=LV.ctx.device) {
         world_material_buffers.clear();world_material_cursor={};
+        world_materials.reset();
         world_material_device=LV.ctx.device;
     }
     if(const auto found=world_material_buffers.find(words);found!=world_material_buffers.end())
-        if(auto buffer=found->second.lock())return buffer;
-    auto buffer=resident_buffer(std::span<const std::uint32_t>(words),At1HalBufferUsage_Storage);
+        if(auto buffer=found->second.buffer.lock())return {std::move(buffer),found->second.words};
+    const auto slice=world_materials.upload(LV.ctx.device,LV.ctx.queue,words);
+    at1HalBufferAddRef(slice.buffer);
+    auto buffer=SceneBuffer(slice.buffer,at1HalBufferRelease);
+    const auto offset=static_cast<std::uint32_t>(slice.offset/sizeof(std::uint32_t));
     // New/revised material activation amortizes retirement. Unchanged
     // instance draws do not hash, allocate, or probe this index at all.
     for(unsigned i=0;i<8 && !world_material_buffers.empty();++i) {
         auto old=world_material_buffers.upper_bound(world_material_cursor);
         if(old==world_material_buffers.end())old=world_material_buffers.begin();
         world_material_cursor=old->first;
-        if(old->second.expired())world_material_buffers.erase(old);
+        if(old->second.buffer.expired())world_material_buffers.erase(old);
     }
     constexpr std::size_t key_limit=1024;
     if(world_material_buffers.size()>=key_limit) {
@@ -4781,8 +4888,8 @@ live::SceneBuffer resident_world_material(const live::WorldMaterialWords &words)
         world_material_cursor=victim->first;
         world_material_buffers.erase(victim); // instances/bindings retain their independent resource owners
     }
-    world_material_buffers[words]=buffer;
-    return buffer;
+    world_material_buffers[words]={buffer,offset};
+    return {std::move(buffer),offset};
 }
 
 scene_source::Vector world_matrix_vector(const scene_source::Matrix &matrix,const scene_source::Vector &v) {
@@ -4829,6 +4936,7 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::G
         object.geometry->topology==scene_source::WorldTopology::fan && object.geometry->count==4;
     state.parameters={object.fog/255.f,float(target.w),float(extend)};
     state.metadata_words=mesh.metadata_words;
+    state.floor_info[2]=mesh.first_vertex;state.floor_info[3]=mesh.local_words;
     if (object.floor_plane_count) {
         state.floor_info[1]=object.geometry->count;
         for (unsigned i=0;i<object.floor_plane_count;++i) {
@@ -5175,14 +5283,11 @@ std::shared_ptr<const live::WorldMesh> resident_mesh(const scene_source::WorldDr
     } else for(unsigned i=2;i<geometry.count;++i) {
         primitive(geometry.topology==scene_source::WorldTopology::fan ? 0u : i-2,i-1,i,3);
     }
-    {
-        const tail_trace::Scope upload("world-mesh-vertices",source_frame,geometry.count,vertices.size()*sizeof(vertices.front()));
-        mesh->vertices=resident_buffer(std::span<const std::uint32_t>(vertices),At1HalBufferUsage_Vertex,"world mesh vertices");
-    }
-    {
-        const tail_trace::Scope upload("world-mesh-local",source_frame,geometry.count,words.size()*sizeof(words.front()));
-        mesh->local=resident_buffer(std::span<const std::uint32_t>(words),At1HalBufferUsage_Storage,"world mesh local");
-    }
+    const tail_trace::Scope stage("world-mesh-stage",source_frame,geometry.count,
+        (words.size()+vertices.size())*sizeof(std::uint32_t));
+    const auto allocation=world_geometry_pages.append(LV.ctx.device,LV.ctx.queue,words,vertices);
+    mesh->storage=allocation.storage;
+    mesh->first_vertex=allocation.first_vertex;mesh->local_words=allocation.local_words;
     mesh->count=static_cast<std::uint32_t>(vertices.size());
     return mesh;
 }
@@ -5408,7 +5513,7 @@ void scene_world_draw(const SceneWorldDraw &draw) {
             auto material=std::make_shared<WorldMaterial>();
             material->setup=words; material->look=look;
             material->native_image=draw.native_image;
-            material->buffer=resident_world_material(words);
+            std::tie(material->buffer,material->setup_words)=resident_world_material(words);
             material->replacement=same_image ? parameters.material->replacement : resident_world_image(draw);
             parameters.material=std::move(material);
         }
@@ -5432,6 +5537,7 @@ void scene_world_draw(const SceneWorldDraw &draw) {
         instance=std::make_shared<WorldInstance>();
         parameters.instances.push_back(instance);
     }
+    reset_world_preparation(*instance);
     instance->source=draw; instance->mesh=mesh; instance->material=parameters.material;
     // Decoding belongs to this draw's immutable image lease. A
     // reused untextured/replacement pose must not retain its previous texels.
@@ -7123,6 +7229,7 @@ struct SceneBindingKey {
     bool world{};
     At1HalBuffer program{};
     At1HalBuffer uv_left{},uv_right{};
+    std::uint64_t setup_offset{},setup_size{AT1_HAL_WHOLE_SIZE};
     bool operator==(const SceneBindingKey &) const = default;
 };
 
@@ -7144,6 +7251,8 @@ struct SceneBindingKeyHash {
         h = mix(h, reinterpret_cast<std::uintptr_t>(k.program));
         h = mix(h, reinterpret_cast<std::uintptr_t>(k.uv_left));
         h = mix(h, reinterpret_cast<std::uintptr_t>(k.uv_right));
+        h = mix(h,k.setup_offset);
+        h = mix(h,k.setup_size);
         return h;
     }
 };
@@ -7179,8 +7288,8 @@ public:
     }
 };
 
-// Raster bindings that can be shared across partial encodes of one source
-// tape. The texture owner is kept visible to TextureDecoder::cache_usage;
+// Raster bindings shared by compatible immutable inputs. The texture owner
+// is kept visible to TextureDecoder::cache_usage;
 // external feedback/destination snapshots never enter this cache. Clear it
 // before retiring native surface/texture owners, not several frames later.
 // Fixed four-way sets avoid heap churn and a full-cache scan on every miss.
@@ -7239,6 +7348,13 @@ static SourceSceneBindings &source_scene_bindings() {
     static SourceSceneBindings instance;
     return instance;
 }
+static SourceSceneBindings &world_scene_bindings() {
+    // Material/geometry pages make these descriptors independent of the
+    // individual World material owner. Keep one bounded index across source
+    // and interpolated frames, with actual resources retained by the group.
+    static SourceSceneBindings instance;
+    return instance;
+}
 static FieldMetadataGroups &source_field_metadata_groups() {
     // Only the arena page descriptor is persistent; FieldBatch itself
     // contains raw pointers into the current tape and must stay local.
@@ -7247,6 +7363,7 @@ static FieldMetadataGroups &source_field_metadata_groups() {
 }
 void reset_scene_binding_caches() {
     source_scene_bindings().clear();
+    world_scene_bindings().clear();
     source_field_metadata_groups().reset();
 }
 
@@ -7258,6 +7375,7 @@ At1HalBindGroup create_scene_material_group(const SceneBindingKey &key) {
         entries[i].binding=bindings[i];entries[i].size=AT1_HAL_WHOLE_SIZE;
     }
     entries[0].buffer=key.setup; entries[1].buffer=key.arena; entries[2].buffer=key.view;
+    entries[0].offset=key.setup_offset;entries[0].size=key.setup_size;
     if(key.world) entries[2].size=sizeof(WorldUniform);
     entries[3].textureView=key.image; entries[4].sampler=key.sampler;
     entries[5].textureView=key.source; entries[6].textureView=key.destination; entries[7].textureView=key.depth;
@@ -7278,7 +7396,7 @@ WorldParameters own_world_uv_slice(NativeBufferSlice slice) {
 std::shared_ptr<WorldUvResident> materialize_world_uv(At1HalEncoder encoder,
         const scene_source::WorldUvExpression &expression,WorldModelUniform program,
         const scene_source::Matrix &model,const std::shared_ptr<const WorldUvResident> &dependency,
-        const std::function<void()> &before_compute,bool source_value=false) {
+        const std::function<void()> &before_compute,WorldUvComputeBatch &batch,bool source_value=false) {
     auto result=std::make_shared<WorldUvResident>();result->device=LV.ctx.device;
     if(expression.kind==scene_source::WorldUvExpression::Kind::constant) {
         auto &entry=world_uv_literals[expression.literal];
@@ -7312,6 +7430,7 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1HalEncoder encoder,
     const auto resident=LV.world_resources.get(key,object.geometry,[&] { return resident_mesh(object); });
     const auto &mesh=*resident;
     WorldUniform state{};state.model=model;state.metadata_words=mesh.metadata_words;
+    state.floor_info[2]=mesh.first_vertex;state.floor_info[3]=mesh.local_words;
     state.xy_kind[2]=float(1u|(mesh.normal_prefix ? 2u : 0u));
     program.info[2]=program.info[3]=0;
     if(dependency) {
@@ -7349,7 +7468,7 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1HalEncoder encoder,
         if(!g_gpu.world_uv_pipeline)throw std::runtime_error("Cannot create native UV value pipeline");
     }
     if(!mesh.uv_bindings)mesh.uv_bindings=std::make_shared<SceneBindings>();
-    SceneBindingKey input{};input.arena=mesh.local.get();input.view=pose.slice.buffer;
+    SceneBindingKey input{};input.arena=mesh.storage.get();input.view=pose.slice.buffer;
     input.program=parameters.slice.buffer;
     input.uv_left=input.uv_right=dependency ? dependency->value.slice.buffer : LV.dummy_buf;
     bool hit=false;
@@ -7374,15 +7493,12 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1HalEncoder encoder,
         descriptor.entryCount=2;descriptor.entries=entries;
         return memlog::new_group(LV.ctx.device,&descriptor);
     },hit);
-    auto descriptor=AT1_HAL_COMPUTE_PASS_DESCRIPTOR_INIT;descriptor.label=sv("native UV dependency");
-    const auto pass=memlog::begin_compute(encoder,&descriptor);
+    const auto pass=batch.begin(encoder);
     const std::array offsets{unsigned(pose.slice.offset),unsigned(parameters.slice.offset)};
     const auto operation_offset=unsigned(operation.offset);
-    at1HalComputePassSetPipeline(pass,g_gpu.world_uv_pipeline);
     at1HalComputePassSetBindGroup(pass,0,inputs,offsets.size(),offsets.data());
     at1HalComputePassSetBindGroup(pass,1,outputs,1,&operation_offset);
     at1HalComputePassDispatchWorkgroups(pass,1,1,1);
-    at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);
     auto number=std::make_shared<WorldUvNumber>();number->value=result->value;number->arena=result->arena;
     result->number=number;
     if(calculation) {
@@ -7393,7 +7509,8 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1HalEncoder encoder,
 }
 
 std::shared_ptr<const WorldUvResident> resolve_world_uv_value(At1HalEncoder encoder,
-        const std::shared_ptr<scene_source::WorldUvValue> &value,const std::function<void()> &before_compute) {
+        const std::shared_ptr<scene_source::WorldUvValue> &value,const std::function<void()> &before_compute,
+        WorldUvComputeBatch *batch) {
     if(!value)return {};
     std::shared_ptr<const scene_source::WorldUvExpression> expression;
     {
@@ -7405,10 +7522,12 @@ std::shared_ptr<const WorldUvResident> resolve_world_uv_value(At1HalEncoder enco
         expression=value->source;
     }
     if(!expression)throw std::runtime_error("Native UV value has no source or resident lease");
-    const auto dependency=expression->program ? resolve_world_uv_value(encoder,expression->program->uv,before_compute) : nullptr;
+    WorldUvComputeBatch local;
+    if (!batch) batch=&local;
+    const auto dependency=expression->program ? resolve_world_uv_value(encoder,expression->program->uv,before_compute,batch) : nullptr;
     scene_source::WorldDraw object;object.program=expression->program;
     auto result=materialize_world_uv(encoder,*expression,world_model_uniform(object),expression->model,
-        dependency,before_compute,true);
+        dependency,before_compute,*batch,true);
     // Only a producer within this source frame can move with its camera.
     // Older untouched history is a captured numeric value, not another scene.
     if(expression->frame==value->frame)result->sampled_source=expression;
@@ -7432,7 +7551,7 @@ std::shared_ptr<const WorldUvResident> retained_world_uv_value(
 std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1HalEncoder encoder,
         const std::shared_ptr<scene_source::WorldUvValue> &left,
         const std::shared_ptr<scene_source::WorldUvValue> &right,double alpha,
-        const std::function<void()> &before_compute) {
+        const std::function<void()> &before_compute,WorldUvComputeBatch *batch) {
     const auto a=retained_world_uv_value(left);
     if(!a || alpha<=0 || !right)return a;
     const auto b=retained_world_uv_value(right);
@@ -7442,6 +7561,8 @@ std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1HalEncoder encod
     const auto &x=a->sampled_source,&y=b->sampled_source;
     if(!x || !y || x->kind!=y->kind || x->lifetime!=y->lifetime || x->instance!=y->instance ||
        x->geometry!=y->geometry || x->vertex!=y->vertex)return a;
+    WorldUvComputeBatch local;
+    if (!batch) batch=&local;
     std::shared_ptr<WorldUvResident> result;
     if(x->kind==scene_source::WorldUvExpression::Kind::constant) {
         if(!x->interpolate_literal || !y->interpolate_literal || x->resource!=y->resource)return a;
@@ -7451,7 +7572,7 @@ std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1HalEncoder encod
             return std::bit_cast<float>((word&0x80000000u)|(magnitude>=0x00800000u ? magnitude : 0u));
         };
         for(unsigned i=0;i<2;++i)value.literal[i]=std::bit_cast<std::uint32_t>(std::lerp(number(x->literal[i]),number(y->literal[i]),float(alpha)));
-        result=materialize_world_uv(encoder,value,{},value.model,{},before_compute);
+        result=materialize_world_uv(encoder,value,{},value.model,{},before_compute,*batch);
     } else {
         if(!x->program || !y->program || x->program->program!=y->program->program ||
            x->camera.identity!=y->camera.identity || x->camera.generation!=y->camera.generation)return a;
@@ -7460,8 +7581,8 @@ std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1HalEncoder encod
         last.source.camera=y->camera;last.model=y->model;last.program=y->program;
         const auto model=scene_camera::evaluate_transform(x->model,y->model,alpha);
         if(!model)return a;
-        const auto dependency=sample_world_uv_value(encoder,x->program->uv,y->program->uv,alpha,before_compute);
-        result=materialize_world_uv(encoder,*x,sample_world_model(first,last,alpha),*model,dependency,before_compute);
+        const auto dependency=sample_world_uv_value(encoder,x->program->uv,y->program->uv,alpha,before_compute,batch);
+        result=materialize_world_uv(encoder,*x,sample_world_model(first,last,alpha),*model,dependency,before_compute,*batch);
     }
     // A compute result belongs to this optional encoder until submission.
     // Publishing it on the endpoint would let a cancelled recording poison
@@ -7653,6 +7774,7 @@ struct WorldPaint {
     At1HalBuffer pose_page{},camera_page{};
     std::array<scene_source::Vector,2> mesh_bounds{};
     SceneBindingKey indirect_key{};
+    std::uint32_t setup_words{};
 
     bool same_bucket(const WorldPaint &other) const {
         // Vertex and instance ranges live in the GPU roster. The bound
@@ -7663,21 +7785,20 @@ struct WorldPaint {
             scissor==other.scissor && blend==other.blend && (!blend || blend_constant==other.blend_constant);
     }
     WorldIndirectCandidate candidate() const {
-        assert(first==0); // indirect paints always consume the complete vertex stream
-        return {mesh_bounds[0],mesh_bounds[1],scissor,{count,0,instance,unsigned(cull)},
-            {material_offsets[0]/4,camera_offset/4,0,0}};
+        return {mesh_bounds[0],mesh_bounds[1],scissor,{count,first,instance,unsigned(cull)},
+            {material_offsets[0]/4,camera_offset/4,setup_words,0}};
     }
     void paint_indirect(NativePassCommands &commands,At1HalBindGroup input,std::uint32_t offset,
-                        unsigned first_candidate,unsigned capacity,unsigned bucket) const {
+                        unsigned first_candidate,unsigned capacity,unsigned bucket,std::uint64_t command_base=0) const {
         commands.vertices(0,vertices);
-        commands.vertices(1,g_gpu.world_indirect_commands,world_indirect_bytes,sizeof(world_indirect_roster));
+        commands.vertices(1,g_gpu.world_indirect_commands,world_indirect_storage_bytes,sizeof(world_indirect_roster));
         commands.binding(0,material,material_offsets.data(),material_offsets.size());
         commands.binding(1,input,&offset);
         commands.scissor(scissor.data());
         if (blend) commands.blend(blend_constant);
         commands.pipeline(pipelines[0]);
-        commands.draw_indirect(g_gpu.world_indirect_commands,16ull*first_candidate,capacity,
-                               16ull*(world_indirect_limit+bucket));
+        commands.draw_indirect(g_gpu.world_indirect_commands,command_base+16ull*first_candidate,capacity,
+                               command_base+16ull*(world_indirect_limit+bucket));
     }
 
     unsigned paint(NativePassCommands &commands) const {
@@ -7805,6 +7926,7 @@ struct ReplayWorldUploads {
     SceneBindings materials;
     const OrderedSceneFrame::Geometry &geometry;
     PipelineUse pipeline_use;
+    unsigned prepared_worlds{};
 
     ReplayWorldUploads(At1HalDevice device,At1HalEncoder encoder,const OrderedSceneFrame::Geometry &plan,
                        PipelineUse use)
@@ -7824,14 +7946,18 @@ class SceneRenderPass {
     At1HalRenderPass pass_{};
     At1HalEncoder pass_encoder_{};
     NativePassCommands commands_;
+    WorldUvComputeBatch uv_dependencies_;
     std::array<At1HalTextureView,3> views_{};
     bool contains_world_{},contains_effects_{};
     scene_snapshot_batch::AttachmentSnapshot<At1HalEncoder,At1HalTexture> color_snapshot_,exact_snapshot_;
-    // Keep an ordered roster until the next real attachment dependency.
-    // These are candidates, not an executable CPU draw list.
+    // Keep both native direct draws and visibility candidates in authored
+    // order until an attachment dependency. A coverage gate is not a GPU
+    // dependency and must not split visibility preparation into tiny passes.
     std::vector<WorldPaint> pending_;
     WorldAttachments pending_target_{};
     At1HalEncoder pending_encoder_{};
+    unsigned pending_blocks_{},pending_block_candidates_{};
+    At1HalBuffer pending_pose_page_{},pending_camera_page_{};
     std::optional<ReplayParameterSlab> indirect_upload_;
     At1HalEncoder indirect_encoder_{};
     std::array<SceneBuffer,1> spill_page_{};
@@ -7841,10 +7967,13 @@ class SceneRenderPass {
         for (const auto &run:pending_) {
             at1HalBindGroupRelease(run.material);
             at1HalBufferRelease(run.vertices);
-            at1HalBufferRelease(run.pose_page);
-            at1HalBufferRelease(run.camera_page);
+            if (run.camera) at1HalBindGroupRelease(run.camera);
+            if (run.pose_page) at1HalBufferRelease(run.pose_page);
+            if (run.camera_page) at1HalBufferRelease(run.camera_page);
         }
         pending_.clear();pending_encoder_=nullptr;
+        pending_blocks_=pending_block_candidates_=0;
+        pending_pose_page_=pending_camera_page_=nullptr;
     }
     bool seal_indirect_input() {
         const bool ok=!indirect_upload_ || indirect_upload_->finish();
@@ -7905,6 +8034,7 @@ class SceneRenderPass {
         }
     }
     bool begin(At1HalEncoder encoder,const WorldAttachments &target) {
+        uv_dependencies_.close();
         const std::array views{target.color_view,target.exact_view,target.depth_view};
         if (pass_encoder_!=encoder || views_!=views) end_pass();
         if (!pass_) {
@@ -7921,25 +8051,38 @@ class SceneRenderPass {
         return true;
     }
 
-    bool flush_pending() {
-        if (pending_.empty()) return true;
-        // The entire candidate roster is processed in one compute pass,
-        // followed by indirect-count draws in the original bucket order.
-        end_pass();
+    struct PreparedIndirect {
+        std::size_t first{},end{};
+        unsigned candidates{},buckets{};
+        At1HalBindGroup input{};
+        std::uint32_t offset{};
+        ~PreparedIndirect() { if (input) at1HalBindGroupRelease(input); }
+    };
+
+    bool prepare_indirect(At1HalEncoder encoder,std::size_t first,unsigned index,PreparedIndirect &prepared) {
         WorldIndirectBlock block{};
-        unsigned buckets=0;
-        for (unsigned i=0;i<pending_.size();++i) {
-            block.candidates[i]=pending_[i].candidate();
-            if (!i || !pending_[i-1].same_bucket(pending_[i]))
-                block.buckets[buckets++]={i,1,0,0};
+        unsigned buckets=0,candidates=0;
+        const auto &begin=pending_[first];
+        auto end=first;
+        for (;end<pending_.size();++end) {
+            const auto &run=pending_[end];
+            if (!run.indirect) continue;
+            if (candidates==world_indirect_limit || run.pose_page!=begin.pose_page ||
+                run.camera_page!=begin.camera_page) break;
+            block.candidates[candidates]=run.candidate();
+            // Direct coverage between two matching materials still owns its
+            // original position. It always starts a new indirect bucket.
+            if (end==first || !pending_[end-1].indirect || !pending_[end-1].same_bucket(run))
+                block.buckets[buckets++]={candidates,1,0,0};
             else ++block.buckets[buckets-1][1];
+            ++candidates;
         }
         block.header[0]=buckets;
-        const auto encoder=pending_encoder_;
+        block.header[1]=static_cast<std::uint32_t>(index*world_indirect_bytes/16);
         const auto slice=upload_indirect(encoder,block);
         if (!slice.buffer) return false;
         SceneBindingKey key{};
-        key.arena=slice.buffer;key.view=pending_[0].pose_page;key.program=pending_[0].camera_page;
+        key.arena=slice.buffer;key.view=begin.pose_page;key.program=begin.camera_page;
         bool hit=false;
         const auto input=indirect_bindings_.get(key,[&] {
             std::array<At1HalBindGroupEntry,3> entries{
@@ -7952,47 +8095,93 @@ class SceneRenderPass {
             return memlog::new_group(LV.ctx.device,&desc);
         },hit);
         if (!input) return false;
-        const auto offset=static_cast<std::uint32_t>(slice.offset);
-        auto desc=AT1_HAL_COMPUTE_PASS_DESCRIPTOR_INIT;
-        desc.label=sv("native world indirect generation");
-        const auto compute=memlog::begin_compute(encoder,&desc);
-        if (!compute) return false;
-        at1HalComputePassSetPipeline(compute,g_gpu.world_indirect_compute);
-        at1HalComputePassSetBindGroup(compute,0,g_gpu.world_indirect_output_group,0,nullptr);
-        at1HalComputePassSetBindGroup(compute,1,input,1,&offset);
-        at1HalComputePassDispatchWorkgroups(compute,(buckets+63)/64,1,1);
-        at1HalComputePassEnd(compute);at1HalComputePassRelease(compute);
-        if (!begin(encoder,pending_target_)) return false;
-        contains_world_=true;++pass_count;
-        for (unsigned i=0;i<buckets;++i) {
-            const auto &range=block.buckets[i];
-            pending_[range[0]].paint_indirect(commands_,input,offset,range[0],range[1],i);
+        // More than eight pages can be prepared before recording. Pin each
+        // exact descriptor across the small bind-group cache's evictions.
+        at1HalBindGroupAddRef(input);
+        prepared.first=first;prepared.end=end;
+        prepared.candidates=candidates;prepared.buckets=buckets;
+        prepared.input=input;prepared.offset=static_cast<std::uint32_t>(slice.offset);
+        return true;
+    }
+
+    bool flush_pending() {
+        if (pending_.empty()) return true;
+        const auto encoder=pending_encoder_;
+        std::array<PreparedIndirect,world_indirect_block_limit> prepared;
+        unsigned blocks=0;
+        // Upload and prepare all immutable inputs before opening either GPU
+        // pass. Each dispatch owns a separate output window, so none can
+        // overwrite commands that an earlier raster bucket still needs.
+        for (std::size_t at=0;at<pending_.size();) {
+            if (!pending_[at].indirect) { ++at;continue; }
+            if (blocks==prepared.size() || !prepare_indirect(encoder,at,blocks,prepared[blocks])) return false;
+            at=prepared[blocks++].end;
         }
-        indirect_candidates+=static_cast<unsigned>(pending_.size());
-        indirect_buckets+=buckets;++indirect_dispatches;
-        // Visible draw count is intentionally not read back to the CPU.
-        // native_draws counts submitted bucket capacities, not GPU visibility.
-        native_draws+=static_cast<unsigned>(pending_.size());
+        if (blocks) {
+            end_pass();
+            uv_dependencies_.close();
+            auto desc=AT1_HAL_COMPUTE_PASS_DESCRIPTOR_INIT;
+            desc.label=sv("native world indirect generation");
+            const auto compute=memlog::begin_compute(encoder,&desc);
+            if (!compute) return false;
+            at1HalComputePassSetPipeline(compute,g_gpu.world_indirect_compute);
+            at1HalComputePassSetBindGroup(compute,0,g_gpu.world_indirect_output_group,0,nullptr);
+            for (unsigned i=0;i<blocks;++i) {
+                const auto &batch=prepared[i];
+                at1HalComputePassSetBindGroup(compute,1,batch.input,1,&batch.offset);
+                at1HalComputePassDispatchWorkgroups(compute,(batch.buckets+63)/64,1,1);
+                indirect_candidates+=batch.candidates;
+                indirect_buckets+=batch.buckets;++indirect_dispatches;
+            }
+            at1HalComputePassEnd(compute);at1HalComputePassRelease(compute);
+        }
+        if (!begin(encoder,pending_target_)) return false;
+        if (!contains_world_) {
+            contains_world_=true;++pass_count;
+            mixed_passes+=contains_effects_;
+        }
+        unsigned block=0,candidate=0,bucket=0;
+        for (std::size_t at=0;at<pending_.size();) {
+            const auto &run=pending_[at];
+            if (!run.indirect) { native_draws+=run.paint(commands_);++at;continue; }
+            if (at>=prepared[block].end) { ++block;candidate=bucket=0; }
+            const auto &batch=prepared[block];
+            unsigned count=1;
+            while (at+count<batch.end && pending_[at+count].indirect && run.same_bucket(pending_[at+count])) ++count;
+            run.paint_indirect(commands_,batch.input,batch.offset,candidate,count,bucket,
+                block*world_indirect_bytes);
+            // Count submitted capacities without reading visibility back.
+            native_draws+=count;candidate+=count;++bucket;at+=count;
+        }
         discard_pending();
         return true;
     }
-    bool enqueue_indirect(At1HalEncoder encoder,const WorldAttachments &target,const WorldPaint &run) {
+    bool enqueue_native(At1HalEncoder encoder,const WorldAttachments &target,const WorldPaint &run) {
         const auto views=std::array{target.color_view,target.exact_view,target.depth_view};
+        const auto new_block=[&] {
+            return run.indirect && (!pending_block_candidates_ || pending_block_candidates_==world_indirect_limit ||
+                pending_pose_page_!=run.pose_page || pending_camera_page_!=run.camera_page);
+        };
         if (!pending_.empty() &&
             (pending_encoder_!=encoder ||
              std::array{pending_target_.color_view,pending_target_.exact_view,pending_target_.depth_view}!=views ||
-             pending_[0].pose_page!=run.pose_page || pending_[0].camera_page!=run.camera_page ||
-             pending_.size()==world_indirect_limit))
+             pending_.size()==2048 || (new_block() && pending_blocks_==world_indirect_block_limit)))
             if (!flush_pending()) return false;
         if (pending_.empty()) {pending_target_=target;pending_encoder_=encoder;}
         if (!pending_.capacity()) pending_.reserve(world_indirect_limit);
         pending_.push_back(run);
+        if (new_block()) {
+            ++pending_blocks_;pending_block_candidates_=0;
+            pending_pose_page_=run.pose_page;pending_camera_page_=run.camera_page;
+        }
+        if (run.indirect) ++pending_block_candidates_;
         // Bindings and arena pages can be evicted during subsequent source
         // admission. Keep exact resource identities until the encoder owns them.
         at1HalBindGroupAddRef(run.material);
         at1HalBufferAddRef(run.vertices);
-        at1HalBufferAddRef(run.pose_page);
-        at1HalBufferAddRef(run.camera_page);
+        if (run.camera) at1HalBindGroupAddRef(run.camera);
+        if (run.pose_page) at1HalBufferAddRef(run.pose_page);
+        if (run.camera_page) at1HalBufferAddRef(run.camera_page);
         return true;
     }
 public:
@@ -8005,15 +8194,18 @@ public:
     SceneRenderPass() = default;
     SceneRenderPass(const SceneRenderPass &) = delete;
     ~SceneRenderPass() { discard_pending();end_pass(); }
+    WorldUvComputeBatch *uv_dependencies() { return &uv_dependencies_; }
     void interrupt_for_uv_compute() {
         // The UV dependency can only write its own storage buffer. Any
-        // attachment snapshots already taken are still valid after it.
-        const bool ok=flush_pending();
+        // attachment snapshots already taken are still valid after it, and
+        // queued native draws own immutable input slices. Resolve the new
+        // dependency before their shared visibility/raster section instead
+        // of draining that section for every authored UV value.
         end_pass();
-        if (!ok) throw std::runtime_error("Cannot record pending World draws before UV compute");
     }
     bool close() {
         const bool ok=flush_pending();
+        uv_dependencies_.close();
         end_pass();
         // External attachment users are outside this recorder's write proof.
         color_snapshot_.invalidate();
@@ -8043,10 +8235,11 @@ public:
         return pass_;
     }
     bool record(At1HalEncoder encoder,const WorldAttachments &target,const WorldPaint &run) {
-        if (run.indirect) {
-            if (!enqueue_indirect(encoder,target,run)) return false;
+        if (run.native) {
+            if (!enqueue_native(encoder,target,run)) return false;
         } else {
             if (!flush_pending()) return false;
+            uv_dependencies_.close();
             copies(encoder,target,run);
             if (!begin(encoder,target)) return false;
             if (!contains_world_) {
@@ -8060,7 +8253,7 @@ public:
         const scene_snapshot_batch::Rect writes{sc[0],sc[1],sc[2],sc[3]};
         if (run.writes&scene_snapshot_batch::color) color_snapshot_.written(writes);
         if (run.writes&scene_snapshot_batch::depth) exact_snapshot_.written(writes);
-        if (!run.indirect) (run.native ? native_draws : effect_draws)+=run.paint(commands_);
+        if (!run.native) effect_draws+=run.paint(commands_);
         return true;
     }
 };
@@ -8071,6 +8264,48 @@ struct WorldPhaseCamera {
     scene_source::Camera camera;
     WorldCameraLease binding;
 };
+
+// Freeze the source's native raster contract once. Interpolated cameras and
+// affine translations change only two parameter slices; they do not change
+// material proofs, pipeline selection or immutable geometry/texture bindings.
+// Keep this slot when a WorldInstance is recycled, so steady-state source
+// publication does not allocate another preparation object for every draw.
+struct WorldPreparedNative {
+    WorldPaint paint;
+    pc_material::Material material;
+    SceneBindingKey key;
+    WorldCameraLease camera;
+    At1HalBindGroup source_group{},sample_group{};
+    At1HalBuffer sample_pose_page{};
+    unsigned vertices{},instances{};
+    bool ready{};
+
+    WorldPreparedNative()=default;
+    WorldPreparedNative(const WorldPreparedNative &)=delete;
+    ~WorldPreparedNative() { reset(); }
+    void reset() {
+        if (source_group) at1HalBindGroupRelease(std::exchange(source_group,nullptr));
+        if (sample_group) at1HalBindGroupRelease(std::exchange(sample_group,nullptr));
+        for (auto &pipeline:paint.pipelines)
+            if (pipeline) at1HalRenderPipelineRelease(std::exchange(pipeline,nullptr));
+        camera={};sample_pose_page=nullptr;ready=false;
+    }
+    void prepare(const WorldPaint &source,const pc_material::Material &contract,
+                 const SceneBindingKey &binding,const WorldCameraLease &view,
+                 unsigned vertex_count,unsigned instance_count) {
+        reset();
+        paint=source;material=contract;key=binding;camera=view;
+        vertices=vertex_count;instances=instance_count;
+        source_group=source.material;
+        at1HalBindGroupAddRef(source_group);
+        for (const auto pipeline:paint.pipelines) if(pipeline) at1HalRenderPipelineAddRef(pipeline);
+        ready=true;
+    }
+};
+
+void reset_world_preparation(WorldInstance &node) {
+    if(node.prepared_native)node.prepared_native->reset();
+}
 
 bool world_pipelines_ready(const Look &look,WorldPath path) {
     const auto cached=[&](const Look &state,bool depth=false,bool alpha=false) {
@@ -8113,6 +8348,53 @@ bool world_uses_pc_material(const pc_material::Material &material,const SceneDep
         std::uint32_t mask) {
     return material.hardware() && (!material.uses_depth() ||
         (mask<=0xffffffu && depth.supports_native_compare(mask)));
+}
+
+bool record_prepared_world(At1HalEncoder encoder,SceneRenderPass &world_pass,
+        const WorldInstance &node,WorldPreparedNative &prepared,Gen &target,
+        At1HalTexture color,At1HalTextureView color_view,At1HalTextureView depth_view,
+        WorldPhaseCamera *phase_camera,const WorldParameters *linear_pose) {
+    auto paint=prepared.paint;
+    const auto &uniform=linear_pose ? linear_pose->slice : node.uniform.slice;
+    paint.material_offsets[0]=static_cast<std::uint32_t>(uniform.offset);
+    if(paint.indirect) {
+        paint.pose_page=uniform.buffer;
+        paint.indirect_key.view=uniform.buffer;
+    }
+    bool hit=true;
+    if(uniform.buffer!=prepared.key.view) {
+        if(!prepared.sample_group || prepared.sample_pose_page!=uniform.buffer) {
+            auto key=prepared.key;key.view=uniform.buffer;
+            const auto &texture=node.material->replacement ? node.material->replacement->texture : node.texture;
+            const auto group=world_scene_bindings().get(key,texture,[&]{return create_scene_material_group(key);},hit);
+            if(!group)return false;
+            at1HalBindGroupAddRef(group);
+            if(prepared.sample_group)at1HalBindGroupRelease(prepared.sample_group);
+            prepared.sample_group=group;prepared.sample_pose_page=uniform.buffer;
+        }
+        paint.material=prepared.sample_group;
+    }
+    world_pass.binding_audit.record(hit);
+    const auto *camera=&prepared.camera;
+    if(phase_camera) {
+        if(!phase_camera->binding.group) {
+            const auto sampled=world_camera_parameters(phase_camera->camera,phase_camera->alpha);
+            if(!sampled)return false;
+            phase_camera->binding=*sampled;
+        }
+        camera=&phase_camera->binding;
+    }
+    paint.camera=camera->group.get();
+    paint.camera_offset=static_cast<std::uint32_t>(camera->slice.offset);
+    if(paint.indirect)paint.camera_page=camera->slice.buffer;
+    const WorldAttachments attachments{color,nullptr,nullptr,nullptr,color_view,nullptr,depth_view,nullptr,nullptr};
+    const auto first=paint.first;
+    for(paint.instance=0;paint.instance<prepared.instances;++paint.instance)
+        for(paint.first=first;paint.first<first+prepared.vertices;paint.first+=paint.count)
+            if(!world_pass.record(encoder,attachments,paint))return false;
+    if(paint.writes&scene_snapshot_batch::depth)
+        target.depth_owner->mark_native_depth_write(node.material->setup[23],true);
+    return true;
 }
 
 bool world_pc_pipelines(const WorldInstance &node,const pc_material::Material &material,
@@ -8199,6 +8481,12 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     const bool held=&sample==&node.source && (!replay ||
         (node.state.rect==std::array{float(target.logical_w),float(target.logical_h),float(target.h),target.x_scale} &&
          node.state.parameters[1]==float(target.w)));
+    if(replay && held && !sampled_program && !sampled_uv && node.prepared_native && node.prepared_native->ready &&
+       world_uses_pc_material(node.prepared_native->material,*target.depth_owner,node.material->setup[23])) {
+        ++replay->prepared_worlds;
+        return record_prepared_world(encoder,world_pass,node,*node.prepared_native,target,color,color_view,depth_view,
+            phase_camera,linear_pose);
+    }
     const auto &state=phase_camera || held ? node.state : evaluated.emplace(world_uniform(sample,target,*node.mesh));
     const auto &sample_camera=phase_camera ? phase_camera->camera : sample.object.source.camera;
     const auto &base_program=sampled_program ? *sampled_program : node.program_state;
@@ -8207,7 +8495,8 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         if (sampled_uv || !sample.object.program || !sample.object.program->uv) return sampled_uv;
         const auto &value=sample.object.program->uv;
         if (replay) return retained_world_uv_value(value);
-        return resolve_world_uv_value(encoder,value,[&] { world_pass.interrupt_for_uv_compute(); });
+        return resolve_world_uv_value(encoder,value,[&] { world_pass.interrupt_for_uv_compute(); },
+            world_pass.uv_dependencies());
     }();
     if(uv) {
         auto &bound=bound_program.emplace(base_program);
@@ -8327,7 +8616,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     const auto camera_offset=static_cast<std::uint32_t>(camera->slice.offset);
     const auto *shadow=replay ? LV.replay_scratch.shadow.get() : scene_shadow(target,destination);
     if (destination && !shadow) return false;
-    SceneBindingKey key{node.material->buffer.get(),node.mesh->local.get(),uniform.buffer,
+    SceneBindingKey key{node.material->buffer.get(),node.mesh->storage.get(),uniform.buffer,
         node.material->replacement ? node.material->replacement->texture->view :
             node.texture ? node.texture->view : LV.dummy_view,
         native_texture_decoder.sampler((node.material->replacement || node.texture) ? node.material->setup.data() : nullptr),LV.dummy_view,
@@ -8336,12 +8625,19 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         uv ? uv->value.slice.buffer : LV.dummy_buf,
         // A clipped floor takes the fan path before any model UV reads.
         floor_corners ? floor_corners->buffer : uv ? uv->value.slice.buffer : LV.dummy_buf};
+    const bool indirect=native && g_gpu.world_indirect && pc.pass_count==1;
+    if (!indirect) {
+        key.setup_offset=std::uint64_t(node.material->setup_words)*sizeof(std::uint32_t);
+        key.setup_size=sizeof(node.material->setup);
+    }
     const auto &z=depth;
     const WorldAttachments attachments{color,native ? nullptr : z.integer,shadow ? shadow->texture : nullptr,z.snapshot,
         color_view,native ? nullptr : z.integer_view,
         native || !look.storage_depth ? depth_view : nullptr,shadow ? shadow->view : nullptr,z.snapshot_view};
     WorldPaint paint;
-    paint.vertices=clipped ? world_floor_indices.get() : node.mesh->vertices.get();
+    paint.vertices=clipped ? world_floor_indices.get() : node.mesh->storage.get();
+    const auto first_vertex=clipped ? 0u : node.mesh->first_vertex;
+    paint.first=first_vertex;
     paint.material_offsets={static_cast<std::uint32_t>(uniform.offset),static_cast<std::uint32_t>(program_uniform.offset)};
     paint.camera=camera->group.get();
     paint.camera_offset=camera_offset;
@@ -8365,8 +8661,9 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
             !pc.passes[0].alpha_only && !pc.passes[1].alpha_only &&
             pc.passes[0].dual_source==pc.passes[1].dual_source;
         paint.count=pc.pass_count==1 || paint.paired_coverage ? draw_count : node.mesh->arity;
-        paint.indirect=g_gpu.world_indirect && pc.pass_count==1;
+        paint.indirect=indirect;
         if (paint.indirect) {
+            paint.setup_words=node.material->setup_words;
             paint.pose_page=uniform.buffer;paint.camera_page=camera->slice.buffer;
             paint.indirect_key=key;paint.mesh_bounds=node.mesh->bounds;
             // Rejecting a whole projected AABB is proven only for the
@@ -8377,20 +8674,22 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         }
         bool hit=false;
         auto &recording_bindings=replay_dirty ? replay->materials : transient_bindings;
-        auto *bindings=&recording_bindings;
         if(!replay_dirty && node.texture==node.material->texture) {
-            if(!node.material->bindings)node.material->bindings=std::make_shared<SceneBindings>();
-            bindings=node.material->bindings.get();
-        }
-        paint.material=bindings->get(key,[&]{return create_scene_material_group(key);},hit);
+            const auto &texture=node.material->replacement ? node.material->replacement->texture : node.texture;
+            paint.material=world_scene_bindings().get(key,texture,[&]{return create_scene_material_group(key);},hit);
+        } else paint.material=recording_bindings.get(key,[&]{return create_scene_material_group(key);},hit);
         world_pass.binding_audit.record(hit);
         if(!paint.material)return false;
         at1HalBindGroupAddRef(paint.material);
         const std::unique_ptr<std::remove_pointer_t<At1HalBindGroup>,decltype(&at1HalBindGroupRelease)>
             material_lease(paint.material,at1HalBindGroupRelease);
         const auto instances=1u+unsigned(state.parameters[2]!=0.f);
+        if(!replay && LV.motion_capture && held && !sample.object.program && !clipped) {
+            if(!node.prepared_native)node.prepared_native=std::make_shared<WorldPreparedNative>();
+            node.prepared_native->prepare(paint,pc,key,*camera,draw_count,instances);
+        }
         for(paint.instance=0;paint.instance<instances;++paint.instance)
-            for(paint.first=0;paint.first<draw_count;paint.first+=paint.count)
+            for(paint.first=first_vertex;paint.first-first_vertex<draw_count;paint.first+=paint.count)
                 if(!world_pass.record(encoder,attachments,paint))return false;
         if(paint.writes&scene_snapshot_batch::depth)depth.mark_native_depth_write(depth_mask,true);
         return true;
@@ -8432,12 +8731,10 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     if (!valid) return false;
     bool hit=false;
     auto &recording_bindings=replay_dirty ? replay->materials : transient_bindings;
-    auto *bindings=&recording_bindings;
     if (!replay_dirty && !destination && !exact && node.texture==node.material->texture) {
-        if (!node.material->bindings) node.material->bindings=std::make_shared<SceneBindings>();
-        bindings=node.material->bindings.get();
-    }
-    paint.material=bindings->get(key,[&]{return create_scene_material_group(key);},hit);
+        const auto &texture=node.material->replacement ? node.material->replacement->texture : node.texture;
+        paint.material=world_scene_bindings().get(key,texture,[&]{return create_scene_material_group(key);},hit);
+    } else paint.material=recording_bindings.get(key,[&]{return create_scene_material_group(key);},hit);
     world_pass.binding_audit.record(hit);
     if (!paint.material) return false;
     // Keep the exact resource views alive while recording every primitive.
@@ -8445,7 +8742,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     const std::unique_ptr<std::remove_pointer_t<At1HalBindGroup>,decltype(&at1HalBindGroupRelease)>
         material_lease(paint.material,at1HalBindGroupRelease);
     for (paint.instance=0;paint.instance<instances;++paint.instance)
-    for (paint.first=0;paint.first<draw_count;paint.first+=paint.count)
+    for (paint.first=first_vertex;paint.first-first_vertex<draw_count;paint.first+=paint.count)
         if (!world_pass.record(encoder,attachments,paint)) return false;
     if(look.zwrite || look.two_pass || look.storage_depth)
         depth.native_write(look.sloped_depth,depth_mask,!look.storage_depth);
@@ -9095,11 +9392,14 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
             const bool attachment_compare=replay_depth.world_attachment_compare(setup[23]);
             const bool translation_ready=[&] {
                 if (!match.linear_pose) return true;
-                const auto &material=world_pc_material(node,node.source,node.state,node.program_state);
+                const auto prepared=node.prepared_native && node.prepared_native->ready;
+                const auto &material=prepared ? node.prepared_native->material :
+                    world_pc_material(node,node.source,node.state,node.program_state);
                 // An earlier replay effect can change the depth domain after
                 // pair preparation. Such a draw needs the sampled CPU pose
                 // and its current snapshot bounds, never a stale source box.
                 if (!world_uses_pc_material(material,replay_depth,setup[23])) return false;
+                if(prepared)return true;
                 std::array<At1HalRenderPipeline,4> pipelines{};
                 return world_pc_pipelines(node,material,WorldPath::field,world_pipeline_use,pipelines);
             }();
@@ -9188,7 +9488,7 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
                 program=sample_world_model(node.source.object,end,alpha,&cameras);
                 if (end.program && (node.source.object.program->uv || end.program->uv))
                     sampled_uv=sample_world_uv_value(encoder,node.source.object.program->uv,end.program->uv,alpha,
-                        [&] { world_pass.interrupt_for_uv_compute(); });
+                        [&] { world_pass.interrupt_for_uv_compute(); },world_pass.uv_dependencies());
             }
             if (!record_world_instance(encoder,world_pass,*geometry->bindings,node,pose,target,
                     output.color(),actual.color,actual.depth,attachment_compare,program ? &*program : nullptr,sampled_uv,&uploads))
@@ -9309,10 +9609,10 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
             binding_creates,field_groups,field_members,gather_passes,snapshot_groups,joined,world_pass.pass_count,world_pass.draw_count,ms,
             world_pass.native_draws,world_pass.effect_draws,world_pass.color_copies,world_pass.depth_copies,
             static_cast<unsigned long long>(world_pass.copied_bytes),unsigned(seed_z16));
-        std::fprintf(stderr,"[motion-uploads] left=%llu right=%llu pose_slices=%u pose_payload=%llu pose_copy=%llu\n",
+        std::fprintf(stderr,"[motion-uploads] left=%llu right=%llu pose_slices=%u pose_payload=%llu pose_copy=%llu prepared_worlds=%u\n",
             static_cast<unsigned long long>(picture),static_cast<unsigned long long>(right->picture),
             uploads.poses.slices(),static_cast<unsigned long long>(uploads.poses.payload_bytes()),
-            static_cast<unsigned long long>(uploads.poses.copy_bytes()));
+            static_cast<unsigned long long>(uploads.poses.copy_bytes()),uploads.prepared_worlds);
         if (phase_camera_worlds) std::fprintf(stderr,
             "[motion-camera-phase] left=%llu right=%llu shared_worlds=%u shared_camera_pairs=%u gpu_poses=%u\n",
             static_cast<unsigned long long>(picture),static_cast<unsigned long long>(right->picture),
@@ -9566,7 +9866,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             frozen_sources.clear();
             source_frontier=op.after;
         }
-        if (op.kind!=LOp::World && op.kind!=LOp::Authored && op.kind!=LOp::WorldUv) {
+        if (op.kind!=LOp::World && op.kind!=LOp::Authored && op.kind!=LOp::WorldUv && op.kind!=LOp::Absorbed) {
             close_world(); check_world();
         }
         if (LV.motion_capture && op.g) switch (op.kind) {
@@ -9589,7 +9889,8 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
         switch (op.kind) {
         case LOp::Absorbed: break;
         case LOp::WorldUv:
-            resolve_world_uv_value(enc,op.world_uv,[&] { close(); world_pass.interrupt_for_uv_compute(); });
+            resolve_world_uv_value(enc,op.world_uv,[&] { close(); world_pass.interrupt_for_uv_compute(); },
+                world_pass.uv_dependencies());
             break;
         case LOp::Authored: {
             close();

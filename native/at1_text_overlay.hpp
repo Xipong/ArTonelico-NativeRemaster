@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <span>
 #include <string>
 
@@ -31,6 +32,23 @@ bool configure(const std::filesystem::path &package, const std::filesystem::path
 bool state_requires_cold_boot();
 // Bind ISO-only boot bytes to the same retail ELF before enabling presentation.
 bool supports_elf(std::span<const std::uint8_t> elf);
+// Synchronous, thread-confined localization bootstrap. Borrow the exact loaded
+// buffer: its owner must keep it alive and unchanged through the last consumer.
+// Neither an accepted nor a refused identity survives this borrow.
+class ColdTextElf {
+public:
+    explicit ColdTextElf(std::span<const std::uint8_t> bytes) : bytes_(bytes) {}
+    ColdTextElf(const ColdTextElf &) = delete;
+    ColdTextElf &operator=(const ColdTextElf &) = delete;
+    std::span<const std::uint8_t> bytes() const { return bytes_; }
+    bool supported() const {
+        if (!supported_.has_value()) supported_ = supports_elf(bytes_);
+        return *supported_;
+    }
+private:
+    const std::span<const std::uint8_t> bytes_;
+    mutable std::optional<bool> supported_;
+};
 // Compact EE-owner diagnostics; never changes guest state.
 void report();
 // False ALWAYS falls through; true ONLY completes glyph leaf before prologue.

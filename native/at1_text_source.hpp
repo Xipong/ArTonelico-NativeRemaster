@@ -19,7 +19,12 @@ bool configure(const std::filesystem::path &package, const std::filesystem::path
                const std::filesystem::path &rpk, Mode mode, const NativeFontConfig &font,
                std::string &error, const std::filesystem::path &edits);
 // Same binding/byte validation as the file API; no extraction or source writes.
-bool configure(const std::filesystem::path &package, std::span<const std::uint8_t> elf,
+bool configure(const std::filesystem::path &package, const ColdTextElf &source_elf,
                const SourceReader &rpk, Mode mode, const NativeFontConfig &font,
                std::string &error, const std::filesystem::path &edits = {});
+inline bool configure(const std::filesystem::path &package, std::span<const std::uint8_t> elf,
+               const SourceReader &rpk, Mode mode, const NativeFontConfig &font,
+               std::string &error, const std::filesystem::path &edits = {}) {
+    return configure(package, ColdTextElf(elf), rpk, mode, font, error, edits);
+}
 }

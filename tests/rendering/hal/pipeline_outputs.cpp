@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <span>
+#include <vector>
 
 extern "C" std::uint32_t at1HalAbiVersion();
 namespace {
@@ -416,6 +417,125 @@ void aliased_attachments() {
     std::puts("PASS aliased clear attachments are rejected without altering pixels");
 }
 
+void dynamic_binding_lifetime() {
+    auto shader_desc = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+    shader_desc.code = text(R"(
+@group(0) @binding(0) var<uniform> tint: vec4f;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    let positions = array(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
+    return vec4f(positions[i], 0, 1);
+}
+@fragment fn fs() -> @location(0) vec4f { return tint; }
+)");
+    auto module = at1HalCompileShader(device, &shader_desc);
+    assert(module);
+    auto binding = AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    binding.visibility = At1HalShaderStage_Fragment;
+    binding.buffer.type = At1HalBufferBindingType_Uniform;
+    binding.buffer.hasDynamicOffset = true;
+    binding.buffer.minBindingSize = 4 * sizeof(float);
+    auto bindings_desc = AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    bindings_desc.entryCount = 1;
+    bindings_desc.entries = &binding;
+    auto bindings = at1HalDeviceCreateBindGroupLayout(device, &bindings_desc);
+    assert(bindings);
+    auto layout_desc = AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+    layout_desc.bindGroupLayoutCount = 1;
+    layout_desc.bindGroupLayouts = &bindings;
+    auto color_target = AT1_HAL_COLOR_TARGET_STATE_INIT;
+    color_target.format = At1HalTextureFormat_RGBA8Unorm;
+    auto fragment = AT1_HAL_FRAGMENT_STATE_INIT;
+    fragment.module = module;
+    fragment.entryPoint = text("fs");
+    fragment.targetCount = 1;
+    fragment.targets = &color_target;
+    auto pipeline_desc = AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    pipeline_desc.vertex.module = module;
+    pipeline_desc.vertex.entryPoint = text("vs");
+    pipeline_desc.fragment = &fragment;
+    std::array<At1HalRenderPipeline, 2> pipelines{};
+    for (auto &render : pipelines) {
+        // Distinct compatible layouts require descriptor tables to be
+        // reapplied on DX12, without giving the binding a new lifetime.
+        pipeline_desc.layout = at1HalDeviceCreatePipelineLayout(device, &layout_desc);
+        assert(pipeline_desc.layout);
+        render = at1HalDeviceCreateRenderPipeline(device, &pipeline_desc);
+        assert(render);
+        at1HalPipelineLayoutRelease(pipeline_desc.layout);
+    }
+    at1HalShaderModuleRelease(module);
+
+    auto limits = AT1_HAL_LIMITS_INIT;
+    assert(at1HalDeviceGetLimits(device, &limits) == At1HalStatus_Success);
+    const std::uint32_t stride = limits.minUniformBufferOffsetAlignment;
+    assert(stride >= 4 * sizeof(float));
+    constexpr std::array<std::array<float, 4>, 6> palette{{
+        {1, 0, 0, 1}, {0, 1, 0, 1}, {0, 0, 1, 1},
+        {1, 1, 1, 1}, {0, 1, 1, 1}, {1, 0, 1, 1},
+    }};
+    std::vector<std::uint8_t> bytes(palette.size() * stride);
+    for (unsigned i = 0; i < palette.size(); ++i)
+        std::memcpy(bytes.data() + i * stride, palette[i].data(), sizeof(palette[i]));
+    auto uniform = buffer(bytes.size(), At1HalBufferUsage_Uniform, bytes.data());
+    std::array<At1HalBindGroup, 2> groups{};
+    for (unsigned i = 0; i < groups.size(); ++i) {
+        auto entry = AT1_HAL_BIND_GROUP_ENTRY_INIT;
+        entry.buffer = uniform;
+        entry.offset = i * 4 * stride;
+        entry.size = sizeof(palette[0]);
+        auto desc = AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+        desc.layout = bindings;
+        desc.entryCount = 1;
+        desc.entries = &entry;
+        groups[i] = at1HalDeviceCreateBindGroup(device, &desc);
+        assert(groups[i]);
+    }
+    at1HalBufferRelease(uniform);
+    at1HalBindGroupLayoutRelease(bindings);
+    auto target = texture(At1HalTextureFormat_RGBA8Unorm,
+                         At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc);
+    auto view = at1HalTextureCreateView(target, nullptr);
+    assert(view);
+    auto encoder = at1HalBeginEncoding(device, nullptr);
+    auto color = AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    color.view = view;
+    color.loadOp = At1HalLoadOp_Clear;
+    color.storeOp = At1HalStoreOp_Store;
+    auto pass_desc = AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
+    pass_desc.colorAttachmentCount = 1;
+    pass_desc.colorAttachments = &color;
+    auto pass = at1HalEncoderBeginRenderPass(encoder, &pass_desc);
+    assert(pass);
+    constexpr std::array<unsigned, width> choices{0, 1, 1, 2, 4, 5, 3, 0};
+    constexpr std::array<unsigned, width> pipeline_choices{0, 0, 1, 1, 0, 1, 0, 0};
+    for (unsigned x = 0; x < width; ++x) {
+        At1HalRenderDrawState draw{};
+        draw.setPipeline = draw.setScissor = true;
+        draw.pipeline = pipelines[pipeline_choices[x]];
+        draw.groupMask = 1;
+        draw.groups[0].group = groups[choices[x] / 4];
+        draw.groups[0].offsetCount = 1;
+        draw.groups[0].offsets[0] = (choices[x] % 4) * stride;
+        draw.scissor[0] = x;
+        draw.scissor[2] = 1;
+        draw.scissor[3] = height;
+        at1HalRenderPassDrawWithState(pass, &draw, 3, 1, 0, 0);
+    }
+    at1HalRenderPassEnd(pass);
+    at1HalRenderPassRelease(pass);
+    for (auto render : pipelines) at1HalRenderPipelineRelease(render);
+    for (auto group : groups) at1HalBindGroupRelease(group);
+    at1HalTextureViewRelease(view);
+    const auto pixels = readback(encoder, target);
+    for (unsigned y = 0; y < height; ++y) {
+        for (unsigned x = 0; x < width; ++x) {
+            for (unsigned channel = 0; channel < 4; ++channel)
+                assert(pixels[y * width + x][channel] == palette[choices[x]][channel] * 255);
+        }
+    }
+    std::puts("PASS dynamic offsets, compatible layout changes and rebound groups survive caller release");
+}
+
 void unused_attachment_binding() {
     auto shader_desc = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
     shader_desc.code = text(R"(
@@ -561,7 +681,7 @@ int main(int argc, char **argv){
     color_output(false);color_output(false,1);if(dual)color_output(true);else std::puts("SKIP dual-source blend: adapter lacks feature");
     stencil_output();blend_default();stencil_output(true);override_output();
     integer_mask_after_depth(false);integer_mask_after_depth(true);
-    discard_output(false);discard_output(true);aliased_attachments();unused_attachment_binding();whole_mip_chain();
+    discard_output(false);discard_output(true);aliased_attachments();dynamic_binding_lifetime();unused_attachment_binding();whole_mip_chain();
     at1HalDevicePoll(device,true,nullptr);assert(!errors);
     at1HalQueueRelease(queue);at1HalDeviceRelease(device);at1HalAdapterRelease(adapter);at1HalContextRelease(instance);
 }
