@@ -58,12 +58,18 @@ def extract(raw, elf, out):
 
 
 @pytest.fixture(scope='module')
-def hip_source(tmp_path_factory):
+def hip_author():
     raw, elf = os.environ.get('AT1_GENERATED'), os.environ.get('AT1_ELF')
     if not raw or not elf:
         pytest.skip('requires pinned retail AT1_ELF and raw AT1_GENERATED')
+    return Path(raw), Path(elf)
+
+
+@pytest.fixture(scope='module')
+def hip_source(hip_author, tmp_path_factory):
+    raw, elf = hip_author
     directory = tmp_path_factory.mktemp('native-hip-textures')
-    extract(Path(raw), Path(elf), directory/'native_hip_texture_oracle.inc')
+    extract(raw, elf, directory/'native_hip_texture_oracle.inc')
     binary = directory/'native-hip-textures'
     command = [*shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', '-O1',
                '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-Wno-attributes',
@@ -85,14 +91,15 @@ def test_source_hip_texture_result(hip_source, case):
     assert result.returncode == 0 and f'PASS {case}' in result.stdout, result.stdout+result.stderr
 
 
-def test_changed_hip_texture_author_is_rejected(raw_aot):
+def test_changed_hip_texture_author_is_rejected(hip_author):
+    raw, elf = hip_author
     module = instrumenter()
-    data = Path(os.environ['AT1_ELF']).read_bytes()
-    sources = {name: (raw_aot/name).read_text() for name in module.OWNERS}
+    data = elf.read_bytes()
+    sources = {name: (raw/name).read_text() for name in module.OWNERS}
     module.validate(sources, data)
     for name, first, last, *_ in module.SPANS:
         changed = dict(sources)
         body = module.block(sources[name], first, last)
-        changed[name] = sources[name].replace(body, body.replace('c.budget -=', 'c.budget +=', 1), 1)
+        changed[name] = sources[name].replace(body, body + '\n    c.budget -= 1;\n', 1)
         with pytest.raises(ValueError):
             module.validate(changed, data)
