@@ -4183,15 +4183,15 @@ namespace {
 }
 namespace live {
 LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std::uint32_t width,
-                      std::uint32_t height,std::uint32_t reserve_width,At1HalBuffer ink_atlas) {
+                      std::uint32_t height,std::uint32_t reserve_width,std::uint32_t reserve_height,At1HalBuffer ink_atlas) {
     auto *target = writable_scene(&original,SceneForkReason::canvas);
     if (!target) return nullptr;
     auto &g = *target;
     auto &ctx = LV.ctx;
-    const auto required_width=std::max(width,reserve_width);
-    if (required_width > SC.canvas_w || height > SC.canvas_h) {
+    const auto required_width=std::max(width,reserve_width),required_height=std::max(height,reserve_height);
+    if (required_width > SC.canvas_w || required_height > SC.canvas_h) {
         auto td = AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
-        td.size = {std::max(required_width, SC.canvas_w), std::max(height, SC.canvas_h), 1};
+        td.size = {std::max(required_width, SC.canvas_w), std::max(required_height, SC.canvas_h), 1};
         td.mipLevelCount = td.sampleCount = 1;
         td.format = At1HalTextureFormat_RGBA8Unorm;
         // pc_scene_canvas, capture and replay write every invocation within
@@ -4441,7 +4441,9 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
     // the actual original draw rectangle while reserving the moved extent.
     const auto reserve=logical_w==at1::ui_coordinates::source::width
         ? at1::ui_coordinates::source::HorizontalPlacement{physical_w,scale,0}.canvas_capacity(source_width) : 0;
-    auto *op=scene_canvas_op(*gen,x0,y0,width,height,reserve,ink_atlas);
+    const auto reserve_height=party ? unsigned(std::min<std::uint64_t>(physical_h,
+        (std::uint64_t(canvas.height)*physical_h+logical_h-1)/logical_h+1)) : 0u;
+    auto *op=scene_canvas_op(*gen,x0,y0,width,height,reserve,reserve_height,ink_atlas);
     if (!op) return {};
     op->param=param_offset;
     invalidate_aliases();
@@ -6718,7 +6720,8 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
     for (unsigned i=0;i<g.count;++i) {
         const auto &p=g.parts[i];
         const auto &r=p.bounds;
-        if (!visible_y(r)) continue; // an X-only move cannot reveal a vertically clipped card
+        if (!visible_y(r)) continue;
+        if (r.top<0 || r.bottom>source::height*u) return;
         bounds={std::min(bounds.left,r.left),std::min(bounds.top,r.top),
                 std::max(bounds.right,r.right),std::max(bounds.bottom,r.bottom)};
         if (p.card) card_right=std::max(card_right,r.right);
@@ -6735,15 +6738,21 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
     constexpr auto policy=at1::ui_layout::battle_party;
     if (policy.anchor==at1::ui_layout::SceneAnchor::authored) return;
     const auto offset=source::dock_group(bounds,aperture,
-        source::AxisDock{at1::ui_coordinates::Edge::end,source::width*u-card_right+policy.extra_inset16});
-    if (!offset || offset->dx16<=0) return;
+        source::AxisDock{at1::ui_coordinates::Edge::end,source::width*u-card_right+policy.extra_inset16},
+        source::AxisDock{at1::ui_coordinates::Edge::start,policy.top_inset16});
+    if (!offset) return;
     // Preserve the authored even-source-pixel docking grid. Sampling carries
     // the exact resulting phase, including half-projected-pixel displacement.
-    const unsigned dx=unsigned(offset->dx16)/(2*u)*2;
-    if (!dx) return;
-    const source::HorizontalPlacement placement{g.width,x_scale,int(dx)};
+    const int dx=std::max(0,offset->dx16)/(2*u)*2;
+    const int dy=offset->dy16>=0 ? (offset->dy16+u-1)/u : offset->dy16/u;
+    if ((!dx && !dy) || bounds.bottom+dy*u>aperture.bottom) return;
+    const source::HorizontalPlacement placement{g.width,x_scale,dx};
     const float projected=placement.projected_delta();
-    std::array<SceneCanvasX,kScenePartyParts> edits{};
+    struct Edit {
+        SceneCanvasX x{};
+        source::PixelSpan y{};
+    };
+    std::array<Edit,kScenePartyParts> edits{};
     std::size_t last_op=LV.cursor,last_vertex=0;
     const auto owns=[&](const LOp &o,LOp::Kind kind) {return o.kind==kind && o.g==seal.g;};
     for (unsigned i=0;i<g.count;++i) {
@@ -6752,6 +6761,7 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
         const auto &op=LV.ops[member.op];
         const auto &r=member.bounds;
         last_op=member.op;
+        if (!visible_y(r)) continue;
         if (member.canvas) {
             if (!owns(op,LOp::SceneCanvas) || !op.canvas_scratch || op.param%sizeof(ScenePartyParam) ||
                 op.param/sizeof(ScenePartyParam)>=params.size()) return;
@@ -6761,9 +6771,13 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
                 p[19]!=op.rect[0] || p[20]!=op.rect[1] || p[21]!=op.rect[2] || p[22]!=op.rect[3] ||
                 p[25]!=unsigned(r.left/u) || p[26]!=unsigned(r.top/u) ||
                 p[4]!=unsigned((r.right-r.left)/u) || p[5]!=unsigned((r.bottom-r.top)/u)) return;
-            const auto moved=scene_canvas_x(r.left/u+int(dx),unsigned((r.right-r.left)/u),g.width,x_scale);
-            if(!moved || moved->width>at1HalTextureGetWidth(op.canvas_scratch))return;
-            edits[i]=*moved;
+            const int top=r.top/u+dy,bottom=r.bottom/u+dy;
+            if (top<int(p[9]) || bottom>int(p[10])+1) return;
+            const auto x=scene_canvas_x(r.left/u+dx,unsigned((r.right-r.left)/u),g.width,x_scale);
+            const auto y=source::projected_span(top,bottom,source::height,g.height,0,g.height);
+            if (!x || !y || x->width>at1HalTextureGetWidth(op.canvas_scratch) ||
+                y->width>at1HalTextureGetHeight(op.canvas_scratch)) return;
+            edits[i]={*x,*y};
         } else {
             if (!owns(op,LOp::Draw) || op.src ||
                 (op.destination_snapshot && member.copy==no_party_field) ||
@@ -6771,9 +6785,10 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
                 member.vertex<last_vertex || member.vertex+6>LV.vertices.size()) return;
             const auto &run=LV.runs[member.run];
             if (member.vertex<run.first_vertex || member.vertex+6>std::size_t(run.first_vertex)+run.vertices ||
-                run.scissor[0] || run.scissor[2]!=g.width) return;
+                run.scissor[0] || run.scissor[2]!=g.width ||
+                (dy && (run.scissor[1] || run.scissor[3]!=g.height))) return;
             if (member.phase!=no_party_field) {
-                if (member.phase>=LV.setups.size() || LV.setups.size()-member.phase<=3 ||
+                if (member.phase<6 || member.phase>=LV.setups.size() || LV.setups.size()-member.phase<=3 ||
                     LV.setups[member.phase]!=1 || LV.setups[member.phase+3]!=scene_x_projection(x_scale)) return;
                 for (unsigned k=0;k<6;++k) if (std::size_t(LV.vertices[member.vertex+k].si)*kHwSetup+47!=member.phase) return;
             }
@@ -6784,10 +6799,12 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
                 if (member.copy<LV.cursor || member.copy+1!=member.op || op.run_count!=1 ||
                     !owns(LV.ops[member.copy],LOp::Copy) ||
                     LV.ops[member.copy].after!=op.after) return;
-                const auto moved=placement.snapshot(project(std::floor(r.left/double(u))),
+                const auto x=placement.snapshot(project(std::floor(r.left/double(u))),
                     project(std::ceil(r.left/double(u))+(r.right-r.left)/double(u)));
-                if(!moved)return;
-                edits[i]={moved->left,moved->width,0};
+                const auto y=source::projected_span(std::floor(r.top/double(u))+dy,std::ceil(r.bottom/double(u))+dy,
+                    source::height,g.height,run.scissor[1],run.scissor[1]+run.scissor[3],1);
+                if (!x || !y) return;
+                edits[i]={{x->left,x->width,0},*y};
             }
             last_vertex=member.vertex+6;
         }
@@ -6801,16 +6818,31 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
         if (member.canvas) {
             auto &op=LV.ops[member.op];
             auto &p=params[op.param/sizeof(ScenePartyParam)];
-            scene_canvas_apply_x(op,p,e);
+            scene_canvas_apply_x(op,p,e.x);
+            p[20]=op.rect[1]=e.y.left;
+            p[22]=op.rect[3]=e.y.width;
+            p[26]=unsigned(member.bounds.top/u+dy);
         } else {
-            for (unsigned k=0;k<6;++k) LV.vertices[member.vertex+k].x+=projected;
+            for (unsigned k=0;k<6;++k) {
+                auto &vertex=LV.vertices[member.vertex+k];
+                vertex.x+=projected;
+                vertex.y+=dy;
+            }
             if (member.phase!=no_party_field) {
                 const auto phase=placement.phase();
                 LV.setups[member.phase]=phase.offset;
                 LV.setups[member.phase+3]=phase.projection;
+                // The indexed sampler recovers source cells from screen Y.
+                // Undo the integer move before the existing mirror transform.
+                const bool mirror_y=(LV.setups[member.phase-6]&8192u)!=0;
+                LV.setups[member.phase-2]+=std::uint32_t(mirror_y ? dy : -dy);
             }
             if (member.copy!=no_party_field) {
-                auto &copy=LV.ops[member.copy]; copy.rect[0]=e.left; copy.rect[2]=e.width;
+                auto &copy=LV.ops[member.copy];
+                copy.rect[0]=e.x.left;
+                copy.rect[1]=e.y.left;
+                copy.rect[2]=e.x.width;
+                copy.rect[3]=e.y.width;
             }
         }
     }
