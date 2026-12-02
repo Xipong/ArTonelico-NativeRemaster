@@ -11,10 +11,16 @@ alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 std::uint16_t slow_ld16(unsigned){throw std::runtime_error("unexpected caption source read16");}
 std::uint32_t slow_ld32(unsigned){throw std::runtime_error("unexpected caption source read32");}
 std::uint64_t slow_ld64(unsigned){throw std::runtime_error("unexpected caption source read64");}
+void slow_st64(unsigned,std::uint64_t){throw std::runtime_error("unexpected caption source write64");}
 }
 namespace {
 std::vector<std::uint8_t> file(const char*p){std::ifstream f(p,std::ios::binary);return {(std::istreambuf_iterator<char>(f)),{}};}
 template<class T> void put(unsigned a,T v){ps2::store(ps2::g_ram+a,v);}
+std::vector<std::uint8_t> turn_upload;
+bool capture_turn_upload(ps2::Cpu &,unsigned,const ps2::at1_tim2_transfer::Upload &source) {
+ turn_upload.assign(source.pixels.begin(),source.pixels.end());
+ return true;
+}
 }
 int main(int argc,char**argv){
  assert(argc==4);const auto elf=file(argv[1]);
@@ -31,29 +37,40 @@ int main(int argc,char**argv){
  if (mode=="turn-jp" || mode=="turn-ru") {
   const auto original=file(std::getenv("AT1_TEST_TURN_INDEXED_IMAGE"));
   assert(original.size()==128*128);
-  const auto stable=original;
-  const ps2::at1_tim2_transfer::Upload source{{0xadeae0+810*320,0,0},128,128,0x13,original};
-  const auto localized=localize_battle_turn_image(source);
+  namespace manager=ps2::at1_texture_manager;
+  namespace transfer=ps2::at1_tim2_transfer;
+  constexpr unsigned turn=0xadeae0+810*320,pixels=0x1850000,clut=0x1854000;
+  ps2::Cpu cpu{};
+  transfer::submit.store(capture_turn_upload);
+  const auto publish=[&](unsigned address,unsigned format,const std::vector<std::uint8_t> &input) {
+   put(address+8,std::uint16_t(format));
+   put(address+22,std::uint16_t(128));
+   put(address+24,std::uint16_t(128));
+   put(address+96,pixels);
+   std::copy(input.begin(),input.end(),ps2::g_ram+pixels);
+   transfer::invalidate(address,0);
+   manager::ensure(cpu,address,false,0);
+   assert(std::equal(input.begin(),input.end(),ps2::g_ram+pixels));
+   return turn_upload;
+  };
+  const auto localized=publish(turn,0x13,original);
   if (mode=="turn-jp") {
-   assert(localized.empty() && original==stable);
+   assert(localized==original);
    std::cout << "PASS JP turn queue retains the retail indexed image\n";
    return 0;
   }
-  assert(localized.size()==original.size() && original==stable);
-  auto changed=source;
-  ++changed.source.object;
-  assert(localize_battle_turn_image(changed).empty());
-  changed=source;
+  assert(localized.size()==original.size());
+  assert(publish(turn-320,0x13,original)==original);
   auto foreign=original;
   ++foreign.back();
-  changed.pixels=foreign;
-  assert(localize_battle_turn_image(changed).empty());
-  changed=source;
-  changed.source.part=1;
-  assert(localize_battle_turn_image(changed).empty());
-  changed=source;
-  changed.format=0x1b;
-  assert(localize_battle_turn_image(changed)==localized);
+  assert(publish(turn,0x13,foreign)==foreign);
+  assert(publish(turn,0x1b,original)==localized);
+  put(turn+10,std::uint16_t(0));
+  put(turn+100,clut);
+  const std::vector<std::uint8_t> palette(original.begin(),original.begin()+1024);
+  std::copy(palette.begin(),palette.end(),ps2::g_ram+clut);
+  manager::ensure(cpu,turn,true,0);
+  assert(turn_upload==palette);
   // Compare every pixel with the exact original that feeds the same
   // authored descriptors. The translucent frame and magenta arrow are not ink.
   unsigned boss=0,action=0,boss_white=0,action_pink=0;
