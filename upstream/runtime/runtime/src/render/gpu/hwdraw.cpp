@@ -1582,6 +1582,7 @@ struct WorldInstance {
     std::shared_ptr<const WorldMesh> mesh;
     std::shared_ptr<WorldMaterial> material;
     std::shared_ptr<DecodedTexture> texture;
+    mutable std::optional<pc_material::Proof> source_pc_proof;
     std::array<std::uint32_t,4> scissor{};
     WorldDrawParameters state;
     WorldParameters uniform;
@@ -5428,6 +5429,7 @@ void scene_world_draw(const SceneWorldDraw &draw) {
     // Decoding belongs to this draw's immutable image lease. A
     // reused untextured/replacement pose must not retain its previous texels.
     instance->texture.reset();
+    instance->source_pc_proof.reset();
     instance->sampled_uniform={};
     instance->sampled_program_uniform={};
     instance->state=world_uniform(draw,*SC.gen,*mesh);
@@ -8069,10 +8071,15 @@ bool world_pipelines_ready(const Look &look,WorldPath path) {
         (look.pabe_pass!=1 || cached(pabe_unblended(look)));
 }
 
-const pc_material::Material &world_pc_material(const WorldInstance &node,
-        const SceneWorldDraw &sample,const WorldDrawParameters &state,const WorldModelUniform &program) {
-    auto &material=*node.material;
-    const auto texture=material.replacement ? material.replacement->texture : node.texture;
+static pc_material::Proof world_pc_proof(const WorldInstance &node,const SceneWorldDraw &sample,
+        const WorldDrawParameters &state,const WorldModelUniform &program) {
+    // The published node owns the source opacity inputs, including its
+    // decoded image. Camera-only samples keep that exact state even when
+    // newer publications have selected another proof on the shared material.
+    const bool source=&sample==&node.source && &state==&node.state && &program==&node.program_state;
+    if (source && node.source_pc_proof) return *node.source_pc_proof;
+    const auto &material=*node.material;
+    const auto &texture=material.replacement ? material.replacement->texture : node.texture;
     auto vertices=pc_material::AlphaRange{node.mesh->alpha_min,node.mesh->alpha_max,true};
     if (state.floor_info[0]) vertices=pc_material::AlphaRange::constant(128);
     else if (program.info[1]) {
@@ -8088,6 +8095,14 @@ const pc_material::Material &world_pc_material(const WorldInstance &node,
     const auto rgb=pc_material::shaded_rgb(material.setup.data(),state.floor_info[0] ? 128u : 255u,
         sample.object.tint,bounded_fog);
     const auto proof=pc_material::prove(material.setup.data(),{alpha,g_gpu.pc_dual_source,rgb});
+    if (source) node.source_pc_proof=proof;
+    return proof;
+}
+
+const pc_material::Material &world_pc_material(const WorldInstance &node,
+        const SceneWorldDraw &sample,const WorldDrawParameters &state,const WorldModelUniform &program) {
+    auto &material=*node.material;
+    const auto proof=world_pc_proof(node,sample,state,program);
     if(!material.pc_ready || material.pc_proof!=proof) {
         material.pc_proof=proof;
         material.pc=pc_material::compile_proven(material.setup.data(),proof);

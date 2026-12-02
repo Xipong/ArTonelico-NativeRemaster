@@ -528,6 +528,7 @@ void texture_motion() {
     initialize(PSMCT32);
     Layer layer;layer.x=8;layer.w=16;layer.y=8;layer.h=24;layer.z=120;layer.blend=Blend::over;
     layer.image=at1_tim2_transfer::kNativeSourceBit|0x50434d2000ull;layer.texels.fill(0x40735129u);
+    layer.alpha_test=true;layer.alpha_fail=2;layer.reference=64;
     auto recipe0=recipe(layer,PSMCT32,0x3001);
     const auto left=queue(recipe0);auto encoded=encode();
     auto first=read(encoded,SC.gen->color,SC.gen->depth);oracle(first,std::span(&layer,1),PSMCT32,"original texture");
@@ -555,6 +556,18 @@ void texture_motion() {
     };
     const auto midpoint=sample({1,2});oracle(midpoint,std::span(&layer,1),PSMCT32,"camera midpoint",1,6);
     oracle(sample({1,4}),std::span(&layer,1),PSMCT32,"camera quarter",1,3);
+
+    // The next publication shares the image and material but its opacity
+    // fails the test. The retained pair still draws its original RGBA and Z.
+    const auto tint=recipe0.source.tint;
+    recipe0.source.tint=(tint&0x00ffffffu)|0x40000000u;
+    ++recipe0.source.frame;++camera.sample;
+    queue(recipe0);encoded=encode();
+    Layer faded=layer;faded.texels.fill(0x20735129u);
+    oracle(read(encoded,SC.gen->color,SC.gen->depth),std::span(&faded,1),PSMCT32,"new opacity writes only Z",1,12);
+    oracle(sample({1,2}),std::span(&layer,1),PSMCT32,"retained pair after newer opacity fails",1,6);
+    recipe0.source.tint=tint;
+
     Layer changed=layer;changed.texels.fill(0x40672517u);publish(changed);
     ++recipe0.source.frame;++camera.sample;
     queue(recipe0);encoded=encode();
