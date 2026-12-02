@@ -340,6 +340,18 @@ void backlog() {
     assert(bus::render().empty());
 }
 
+void consume_placements(std::span<const Placement> expected) {
+    bus::role()=bus::Role::Render;
+    auto &ring=bus::render();
+    bus::Header header{};
+    const std::uint8_t *payload{};
+    assert(ring.peek(header,payload) && header.type==bus::kWorldScene);
+    consume_world_geometry(header,payload);
+    ring.pop(header);
+    assert(std::ranges::equal(observed_placements,expected));
+    observed_placements.clear();
+}
+
 void consecutive_placements() {
     bus::role()=bus::Role::Emulation;
     auto first_camera=std::make_shared<scene_source::Camera>();
@@ -365,22 +377,39 @@ void consecutive_placements() {
     finish_field_placements();
     retire_world_geometry(third->resource,1);
     first.reset();second.reset();third.reset();edited.reset();first_camera.reset();second_camera.reset();
-    const auto consume_placements=[&](auto expected) {
-        bus::role()=bus::Role::Render;
-        auto &ring=bus::render();
-        bus::Header header{};
-        const std::uint8_t *payload{};
-        assert(ring.peek(header,payload) && header.type==bus::kWorldScene);
-        consume_world_geometry(header,payload);
-        ring.pop(header);
-        assert(std::ranges::equal(observed_placements,expected));
-        observed_placements.clear();
-    };
     consume_placements(std::array{Placement{4,8},Placement{5,8},Placement{6,8}});
     consume(Operation::present,77);
     consume_placements(std::array{Placement{4,9},Placement{5,9}});
     consume_placements(std::array{Placement{4,9},Placement{5,9,0xfeedface},Placement{4,9}});
     consume(Operation::retire,0x30000);
+    assert(bus::render().empty());
+}
+
+void ordered_battle_parts() {
+    bus::role()=bus::Role::Emulation;
+    auto camera=std::make_shared<scene_source::Camera>();
+    camera->identity=1;camera->generation=1;camera->sample=8;
+    auto first=std::make_shared<scene_source::WorldDraw>();first->instance=4;
+    auto second=std::make_shared<scene_source::WorldDraw>();second->instance=5;
+    auto third=std::make_shared<scene_source::WorldDraw>();third->instance=6;
+    auto other=std::make_shared<scene_source::WorldDraw>();other->instance=7;
+    Cpu cpu{};
+    assert(submit_world_ordered_part(cpu,1,first,camera,23));
+    assert(submit_world_ordered_part(cpu,1,second,camera,23));
+    scene_source::WorldMaterial tail;
+    tail.values.fields=scene_source::WorldMaterialValues::fog_color;tail.values.fog_color_value=27;
+    tail.image_source=material_image_source;tail.palette_source=material_palette_source;
+    assert(submit_world_material(cpu,0,tail));
+    assert(submit_world_ordered_part(cpu,1,third,camera,23));
+    assert(submit_world_ordered_part(cpu,2,other,camera,23));
+    assert(submit_world_ordered_part(cpu,2,other,camera,24));
+    finish_field_placements();
+    first.reset();second.reset();third.reset();other.reset();camera.reset();
+    consume_placements(std::array{Placement{4,8,0x80808080,23},Placement{5,8,0x80808080,23}});
+    consume(Operation::material,27);
+    consume_placements(std::array{Placement{6,8,0x80808080,23}});
+    consume_placements(std::array{Placement{7,8,0x80808080,23}});
+    consume_placements(std::array{Placement{7,8,0x80808080,24}});
     assert(bus::render().empty());
 }
 
@@ -721,6 +750,7 @@ int main() {
     bus::render().start(1u << 20);
     ps2::renderer::backlog();
     ps2::renderer::consecutive_placements();
+    ps2::renderer::ordered_battle_parts();
     ps2::renderer::owned_world_batches();
     ps2::renderer::placement_surface_lifetime();
     ps2::renderer::image_order();

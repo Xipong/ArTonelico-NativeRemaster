@@ -528,9 +528,15 @@ enum class Shape : unsigned { strip, rectangle, rotated_strip };
 inline constexpr unsigned stride=35904,first=0xdfee0,slots=23,sprite_at=28080;
 inline constexpr std::uint64_t phase=0x4248424400000000ull;
 inline constexpr std::uint32_t resource_tag=0x42482000u;
+struct PartGeometry {
+    std::array<scene_source::Vector,4> local{};
+    std::array<unsigned,2> u{},v{};
+    unsigned count{};
+    bool operator==(const PartGeometry &) const=default;
+};
 struct Part {
-    std::array<scene_source::WorldVertex,4> source{};
-    std::shared_ptr<const scene_source::WorldGeometry> mesh;
+    PartGeometry geometry;
+    std::shared_ptr<const scene_source::WorldDraw> placement;
 };
 struct Actor {
     unsigned address{};
@@ -538,9 +544,9 @@ struct Actor {
     std::array<Part,actor_scene::max_parts> parts{};
 };
 inline std::array<Actor,slots> actors{};
-inline std::uint32_t battle{};
+inline std::uint32_t battle{},pending_stack{};
 inline std::uint64_t epoch{},serial{};
-inline void reset() noexcept { for(auto &actor:actors) actor={};battle=0; }
+inline void reset() noexcept { for(auto &actor:actors) actor={};battle=0;pending_stack=0; }
 inline void retire(unsigned address) {
     if(!battle || address<battle+first) return;
     const auto offset=address-battle-first;
@@ -563,7 +569,7 @@ inline std::uint64_t cookie(const Cpu &cpu,Shape shape) {
     return phase|(std::uint64_t(shape)<<30)|cpu.r[19].w[0];
 }
 inline bool prepare(Cpu &cpu,Shape shape) {
-    if(!frame_number || !at1_geometry::world_submit.load(std::memory_order_acquire))return false;
+    if(!frame_number || !at1_geometry::world_ordered_part_submit.load(std::memory_order_acquire))return false;
     const auto actor=owner(cpu);
     if(!actor) return false;
     const auto sp=cpu.r[29].w[0],sprite=cpu.r[20].w[0],part=cpu.r[19].w[0],context=cpu.r[30].w[0];
@@ -609,6 +615,32 @@ inline bool prepare(Cpu &cpu,Shape shape) {
     return true;
 }
 
+inline auto texture_interval(unsigned start,unsigned extent,bool flipped) noexcept {
+    // PACKED UV keeps 14 fixed-point bits, including four fractional bits.
+    return flipped ? std::array{(start+extent+255)&1023u,(start+256)&1023u} :
+                     std::array{start&1023u,(start+extent)&1023u};
+}
+
+inline std::shared_ptr<const scene_source::WorldGeometry> make_mesh(const PartGeometry &source) {
+    const bool rectangle=source.count==2;
+    auto mesh=std::make_shared<scene_source::WorldGeometry>();
+    mesh->count=source.count;
+    mesh->topology=rectangle ? scene_source::WorldTopology::rectangle : scene_source::WorldTopology::strip;
+    mesh->revision=at1_geometry::world_resources.next_revision();
+    for(unsigned i=0;i<source.count;++i) {
+        mesh->vertices[i].local=source.local[i];
+        mesh->vertices[i].uv={float(source.u[i&1u]),float(source.v[rectangle ? i : i>>1u])};
+        mesh->vertices[i].rgba=0x80808080u;
+    }
+    return mesh;
+}
+
+inline void finish(const Cpu &cpu) {
+    if(!pending_stack || cpu.r[29].w[0]!=pending_stack)return;
+    pending_stack=0;
+    if(const auto emit=at1_geometry::finish_world_placements.load(std::memory_order_acquire))emit();
+}
+
 inline bool submit(Cpu &cpu) {
     const auto sp=cpu.r[29].w[0],part=cpu.r[19].w[0],context=cpu.r[30].w[0];
     if(!range(sp,352))return false;
@@ -619,7 +651,7 @@ inline bool submit(Cpu &cpu) {
     const bool rectangle=shape==Shape::rectangle,rotated=shape==Shape::rotated_strip;
     const unsigned vertices_count=rectangle ? 2u : 4u;
     const auto actor=owner(cpu),ordinal=ld32(sp+208);
-    const auto emit=at1_geometry::world_submit.load(std::memory_order_acquire);
+    const auto emit=at1_geometry::world_ordered_part_submit.load(std::memory_order_acquire);
     const auto image=cpu.r[18].w[0];
     const auto descriptor=std::uint64_t(0xadeae0)+std::uint64_t(image)*320;
     if(!actor || !emit || !frame_number ||
@@ -628,54 +660,55 @@ inline bool submit(Cpu &cpu) {
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     scene_source::Matrix projection;
     std::memcpy(projection.data(),PS2_RAM+context+144,64);
-    const auto *camera=field_camera::hold_matrices(context|0x20000000u,identity,projection);
+    const auto *camera=field_camera::hold_matrices_lease(context|0x20000000u,identity,projection);
     if(!camera)return false;
     const auto root=ld32(0x863dd0);
     const auto generation=scene_source::world_epoch.load(std::memory_order_acquire);
-    if(battle!=root || epoch!=generation) {reset();battle=root;epoch=generation;}
+    if(battle!=root || epoch!=generation) {
+        if(battle && epoch==generation)
+            for(auto &old:actors) if(old.address)retire(old.address);
+        reset();battle=root;epoch=generation;
+    }
     auto &slot=actors[(actor-root-first)/stride];
-    if(!slot.lifetime) {slot.address=actor;slot.lifetime=++serial;}
+    if(!slot.lifetime) {
+        if(serial==UINT64_MAX)throw std::runtime_error("Battle body instance identity exhausted");
+        slot.address=actor;slot.lifetime=++serial;
+    }
     auto &record=slot.parts[ordinal];
     const auto flags=ld32(part+20),actor_flags=ld32(cpu.r[20].w[0]+148);
-    const auto interval=[](unsigned start,unsigned extent,bool flipped) {
-        // PACKED UV keeps 14 fixed-point bits, including four fractional bits.
-        const auto texel=[](unsigned x) {return float(x&1023u);};
-        return flipped ? std::array{texel(start+extent+255),texel(start+256)} :
-                         std::array{texel(start),texel(start+extent)};
-    };
-    const auto u=interval(ld16(part),cpu.r[22].w[0],bool(flags&1u)!=(!rotated && bool(actor_flags&2u)));
-    const auto v=interval(ld16(part+2),cpu.r[23].w[0],bool(flags&2u)!=(!rotated && bool(actor_flags&4u)));
-    std::array<scene_source::WorldVertex,4> vertices{};
-    for(unsigned i=0;i<vertices_count;++i) {
-        std::memcpy(vertices[i].local.data(),PS2_RAM+sp+64+16*i,16);
-        vertices[i].uv={u[i&1u],v[rectangle ? i : i>>1u]};
-        vertices[i].rgba=0x80808080u;
-    }
-    if(!record.mesh || record.mesh->count!=vertices_count || record.source!=vertices) {
-        auto mesh=std::make_shared<scene_source::WorldGeometry>();
-        mesh->count=vertices_count;
-        mesh->topology=rectangle ? scene_source::WorldTopology::rectangle : scene_source::WorldTopology::strip;
-        mesh->revision=at1_geometry::world_resources.next_revision();
-        std::ranges::copy(vertices,mesh->vertices.begin());
-        record={vertices,std::move(mesh)};
-    }
-    scene_source::WorldDraw draw;
-    draw.resource=draw.instance=(std::uint64_t(resource_tag+ordinal)<<32)|actor;
-    draw.lifetime=slot.lifetime;draw.frame=frame_number();draw.geometry=record.mesh;
-    draw.source.version=scene_source::qmap_version;
-    draw.source.kind=rectangle ? scene_source::qmap_rectangle : scene_source::actor_strip;
-    draw.source.camera=*camera;
-    std::memcpy(draw.source.billboard.data(),PS2_RAM+sp,48);
-    std::memcpy(draw.source.anchor.data(),PS2_RAM+sp+48,16);
+    PartGeometry geometry;
+    geometry.count=vertices_count;
+    std::memcpy(geometry.local.data(),PS2_RAM+sp+64,vertices_count*16);
+    geometry.u=texture_interval(ld16(part),cpu.r[22].w[0],bool(flags&1u)!=(!rotated && bool(actor_flags&2u)));
+    geometry.v=texture_interval(ld16(part+2),cpu.r[23].w[0],bool(flags&2u)!=(!rotated && bool(actor_flags&4u)));
+    scene_source::Basis billboard;
+    scene_source::Vector anchor;
+    std::memcpy(billboard.data(),PS2_RAM+sp,sizeof billboard);
+    std::memcpy(anchor.data(),PS2_RAM+sp+sizeof billboard,sizeof anchor);
     const auto color=ld32(cpu.r[20].w[0]+116);
-    draw.tint=(color&0xffffffu)|((((color>>24)*(128u-((flags&1023u)>>3)))/128u)<<24);
-    draw.prim=rectangle ? 0x156u : 0x154u;
-    draw.tex0=ld64(static_cast<unsigned>(descriptor+32));
-    draw.image_source=at1_texture_manager::image_source(static_cast<unsigned>(descriptor));
-    draw.palette_source=at1_texture_manager::palette_source(static_cast<unsigned>(descriptor),*draw.tex0);
-    const auto writer=cpu.r[16].w[0];
-    // Publication owns the complete shape and its explicit resource values.
-    if(!emit(cpu,writer,draw))return false;
+    const auto tint=(color&0xffffffu)|((((color>>24)*(128u-((flags&1023u)>>3)))/128u)<<24);
+    const auto tex0=ld64(static_cast<unsigned>(descriptor+32));
+    const auto image_source=at1_texture_manager::image_source(static_cast<unsigned>(descriptor));
+    const auto palette=at1_texture_manager::palette_source(static_cast<unsigned>(descriptor),tex0);
+    const auto &prior=record.placement;
+    const bool unchanged=prior && record.geometry==geometry;
+    if(!unchanged || std::memcmp(prior->source.billboard.data(),billboard.data(),sizeof billboard) ||
+       std::memcmp(prior->source.anchor.data(),anchor.data(),sizeof anchor) || prior->tint!=tint ||
+       prior->tex0!=tex0 || prior->image_source!=image_source || prior->palette_source!=palette) {
+        scene_source::WorldDraw draw;
+        draw.resource=draw.instance=(std::uint64_t(resource_tag+ordinal)<<32)|actor;
+        draw.lifetime=slot.lifetime;
+        draw.geometry=unchanged ? prior->geometry : make_mesh(geometry);
+        draw.source.version=scene_source::qmap_version;
+        draw.source.kind=rectangle ? scene_source::qmap_rectangle : scene_source::actor_strip;
+        draw.source.billboard=billboard;draw.source.anchor=anchor;
+        draw.tint=tint;draw.prim=rectangle ? 0x156u : 0x154u;
+        draw.tex0=tex0;draw.image_source=image_source;draw.palette_source=palette;
+        if(!scene_source::valid(draw,camera->get()))return false;
+        record={geometry,std::make_shared<const scene_source::WorldDraw>(std::move(draw))};
+    }
+    if(!emit(cpu,actor,record.placement,*camera,frame_number()))return false;
+    pending_stack=sp;
     at1_battle_pointer::observe_body_draw({sp,cpu.r[20].w[0],part,vertices_count,3});
     set32(cpu.r[14],ordinal);set32(cpu.r[12],0);
     return true;

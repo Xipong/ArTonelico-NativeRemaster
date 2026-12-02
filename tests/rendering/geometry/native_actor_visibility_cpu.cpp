@@ -54,6 +54,17 @@ void dispatch(Cpu &,std::uint32_t,std::uint32_t) {
 bool world_submit(Cpu &,unsigned,const scene_source::WorldDraw &draw) {
     boundaries.push_back(0x127ee0);world_draws.push_back(draw);return true;
 }
+std::vector<std::shared_ptr<const scene_source::WorldDraw>> battle_parts;
+unsigned battle_finishes{};
+bool battle_part_submit(Cpu &cpu,unsigned owner,const std::shared_ptr<const scene_source::WorldDraw> &part,
+                        const std::shared_ptr<const scene_source::Camera> &camera,std::uint64_t frame) {
+    if(std::uint32_t(part->instance)!=owner)throw std::runtime_error("battle part lost its actor identity");
+    battle_parts.push_back(part);
+    auto active=*part;
+    active.source.camera=*camera;active.frame=frame;
+    return world_submit(cpu,owner,active);
+}
+void battle_finish() {++battle_finishes;}
 void material_call(Cpu &c, unsigned address) {
     if (address!=0x10d954 && address!=0x10cbd4 && address!=0x10cd80 && address!=0x10e194 && address!=0x10ecdc && address!=0x33d6e0)
         throw std::runtime_error("unexpected material boundary");
@@ -744,7 +755,9 @@ int main(int argc,char **argv) { try {
     // chart while it is still visible in the wider viewport. Keep that part
     // in the actual body writer, including each retail projection branch.
     at1_scene_capture::configure(false,motion_number);
-    at1_geometry::world_submit.store(world_submit);
+    at1_geometry::world_ordered_part_submit.store(battle_part_submit);
+    at1_geometry::finish_world_placements.store(battle_finish);
+    at1_geometry::world_retire.store(world_retire);
     static std::vector<at1_battle_pointer::BodyDraw> body_draws;
     at1_battle_pointer::body_draw_observer=+[](const at1_battle_pointer::BodyDraw &draw) { body_draws.push_back(draw); };
     for (const auto pc:{0x127e40u,0x128144u,0x1284f8u}) {
@@ -786,7 +799,10 @@ int main(int argc,char **argv) { try {
         st16(image_descriptor+304,2);st16(image_descriptor+306,2);
         st64(image_descriptor+32,0x20157c85ddb09d00ull);
         world_draws.clear();
+        battle_parts.clear();
         body_draws.clear();
+        const auto finishes=battle_finishes;
+        const auto continuation=c;
         resident_effect::run(c);
         check(material_calls==1 && world_draws.size()==1,"wide battle body part disappeared");
         check(body_draws.size()==1 && body_draws[0].stack==sp && body_draws[0].sprite==actor+battle::sprite_at &&
@@ -797,11 +813,36 @@ int main(int argc,char **argv) { try {
               draw.geometry->vertices[0].uv==std::array{9.f,17.f} && draw.tint==0x80808080 &&
               draw.image_source==scene_source::ImageSource{image_descriptor,0,0},
               "restored part changed its position or material");
+        check(draw.frame==motion_frame && battle_finishes==finishes+1,"battle part lost its source frame or close");
         check(ld32(command)==scratch,"restored part entered the retired packet writer");
+        const auto first=battle_parts.back();
+        const auto first_camera=draw.source.camera;
+        ++motion_frame;
+        c=continuation;
+        resident_effect::run(c);
+        check(battle_parts.back()==first && world_draws.back().frame==motion_frame &&
+              world_draws.back().source.camera==first_camera,"unchanged battle pose rebuilt its placement");
+        check(body_draws.size()==2 && body_draws.back().part==component && battle_finishes==finishes+2,
+              "unchanged battle pose skipped the source picking or close");
+        st16(image_descriptor+306,3);
+        c=continuation;
+        resident_effect::run(c);
+        const auto changed=battle_parts.back();
+        check(changed!=first && changed->geometry==first->geometry && changed->palette_source.image.bank==3 &&
+              first->palette_source.image.bank==2,"battle palette update replaced geometry or an earlier placement");
+        retired_actors.clear();
+        battle::retire(actor);
+        c=continuation;
+        resident_effect::run(c);
+        check(retired_actors==std::vector{std::pair{actor,battle::stride}} &&
+              battle_parts.back()->lifetime!=changed->lifetime && battle_parts.back()->instance==changed->instance,
+              "reused battle actor allocation kept the old scene lifetime");
         wide.finish_frame(frame);
     }
     at1_battle_pointer::body_draw_observer=nullptr;
-    at1_geometry::world_submit.store(nullptr);
+    at1_geometry::world_ordered_part_submit.store(nullptr);
+    at1_geometry::finish_world_placements.store(nullptr);
+    at1_geometry::world_retire.store(nullptr);
     at1_scene_capture::configure(false);
     verify_battle_camera_fit();
     verify_effect_sources();

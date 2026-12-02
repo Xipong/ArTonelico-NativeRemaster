@@ -61,9 +61,12 @@ def test_original_actor_visibility_and_packets(tmp_path):
             body += 'L_00128728:\n'
             original_next = next(line for line in raw['unit_000A.cpp'].split('L_00128728:\n',1)[1].splitlines() if line.strip())
             end_prefix = rest.split('L_00128728:\n',1)[1].split(original_next,1)[0]
-            body += end_prefix + '    return;\n'
             if motion_owner:
-                body += 'L_00128740:\n    return;\n'
+                body += end_prefix + '    goto L_00128740;\nL_00128740:\n'
+                if name == 'resident_effect':
+                    assert 'L_00128740:\n' + effects.BATTLE_BODY_FINISH in rest
+                    body += effects.BATTLE_BODY_FINISH
+            body += '    return;\n'
         body = re.sub(r'\[\[clang::musttail\]\] return unit_(\w+)\(c, (\d+)u, depth\);',
                       lambda m: 'goto ' + entries[m[1], int(m[2])] + ';', body)
         body = re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
