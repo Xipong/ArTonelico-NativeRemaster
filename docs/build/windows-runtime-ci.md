@@ -59,10 +59,13 @@ Notices берутся из закреплённых SDK и проверенны
 Публичный workflow
 [`rendering-components.yml`](../../.github/workflows/rendering-components.yml)
 проверяет GPU-контракты отдельно от Windows runtime artifact. Его обычный
-World-набор и полная группа motion-prefix запускают `native-pc-batching`
-через канонический `run_native_motion_prefix_wgpu.py`: общие страницы
-материалов, сохранение исходного порядка и удерживаемые выборки после
-замены ресурсов сравниваются с независимым RGBA/D32-эталоном на Vulkan.
+World-набор и полная группа motion-prefix запускают `native-pc-batching`,
+`native-pc-sections` и `native-depth-writers` через канонический
+`run_native_motion_prefix_wgpu.py`: общие страницы материалов, порядок
+direct/indirect секций и удерживаемые выборки после замены ресурсов
+сравниваются с независимым RGBA/D32-эталоном на Vulkan. Парные Screen-записи
+проверяются по исходному и промежуточным изображениям, raw depth и D32,
+включая настоящий high-bit Z32 после отложенной нативной глубины.
 Сокращение числа material buckets само по себе не подтверждает игровой FPS.
 
 ```sh
