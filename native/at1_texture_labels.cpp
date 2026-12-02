@@ -1018,9 +1018,9 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
         std::array<bool, 33> sizes{};
         for (auto em : {11, 12, 13, 14, 16, 19, 24}) sizes[em] = true;
         std::vector<Label> labels;
-        std::vector<CaptionStyle> paints;
+        std::vector<const Source *> sources;
         labels.reserve(count);
-        paints.reserve(count);
+        sources.reserve(count);
         for (unsigned i = 0; i < count; ++i) {
             Label l;
             l.preset = word();
@@ -1050,7 +1050,7 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
             require(l.text.find(U'\n') == std::u32string::npos, "caption preset line grammar");
             for (int em = l.minimum; em <= l.preferred; ++em) sizes[em] = true;
             labels.push_back(std::move(l));
-            paints.push_back(source->paint);
+            sources.push_back(&*source);
         }
         require(at == bytes.size(), "trailing native label bytes");
 
@@ -1067,9 +1067,11 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
         }
         for (std::size_t i = 0; i < labels.size(); ++i) {
             auto &label = labels[i];
-            if (!outline_a(label, faces, label.prepared, nullptr, paints[i]))
+            const auto &source = *sources[i];
+            if (!outline_a(label, faces, label.prepared, nullptr, source.paint))
                 throw std::runtime_error("caption text exceeds authored bounds for sprite " + std::to_string(label.sprite));
-            if (label.layout || paints[i]==CaptionStyle::save_empty || paints[i]==CaptionStyle::system_option) {
+            if (label.layout || source.resident_ink ||
+                source.paint == CaptionStyle::save_empty || source.paint == CaptionStyle::system_option) {
                 label.source_image=at1_caption_image::prepare(label.prepared);
                 label.prepared={};
             }
@@ -1163,7 +1165,7 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
         const auto height=ps2::load<std::uint16_t>(original->bytes.data()+12);
         const auto paint=original->paint;
         const bool fixed_source=paint==CaptionStyle::system_option || paint==CaptionStyle::save_empty;
-        if (fixed_source || paint==CaptionStyle::status_gradient || paint==CaptionStyle::formation ||
+        if (original->resident_ink || fixed_source || paint==CaptionStyle::status_gradient || paint==CaptionStyle::formation ||
             paint==CaptionStyle::shop_category) {
             const scene_source::ImageSource image{0xadeae0u+unsigned(texture)*320u,0,0};
             if ((fixed_source && (seam!=0x118b58 || index!=0)) || c.r[18].d[0]!=texture || draw.texture.image!=image)

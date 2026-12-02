@@ -282,6 +282,19 @@
       "decoded_sha256": "cac3cb1eaaf37af4e80d888dea7ff36fd0c71c089235500388149fc70765ef6b",
       "registry": "0040f2cc",
       "registry_bytes": "1e0000000163630088b89400"
+    },
+    {
+      "id": "r2269-m16",
+      "root_ordinal": 2269,
+      "member_ordinal": 16,
+      "root_name": "fpack/status.fp",
+      "member_name": "res/TIM/status/WINDOW_MENU.tm2.lzr",
+      "offset": 1239363584,
+      "size": 5749,
+      "extent_sha256": "a968a6b1be65664b751f673cd01c76bc77ea7093ca2225447541359bcb62215f",
+      "decoded_sha256": "272d5a5271417772f038fe639fe718936002f33f2454e5a756dc7a0b0fdd5ea1",
+      "registry": "0040f410",
+      "registry_bytes": "390000000163630098bb9400"
     }
   ],
   "labels": [
@@ -1585,6 +1598,82 @@
         127
       ],
       "paint": "shop-category"
+    },
+    {
+      "asset_id": "r2269-m6",
+      "ja": "Talk",
+      "rect": [
+        208,
+        21,
+        48,
+        18
+      ],
+      "table": "00411a98",
+      "index": 0,
+      "sprite": "00411a98",
+      "sprite_bytes": "3c00d0001500ff00260030001200000000000000",
+      "size": [
+        48,
+        18
+      ],
+      "uv": [
+        208,
+        21,
+        255,
+        38
+      ],
+      "resident_ink": true
+    },
+    {
+      "asset_id": "r2269-m6",
+      "ja": "Money",
+      "rect": [
+        185,
+        0,
+        71,
+        21
+      ],
+      "table": "00411aac",
+      "index": 0,
+      "sprite": "00411aac",
+      "sprite_bytes": "3c00b9000000ff00140047001500000000000000",
+      "size": [
+        71,
+        21
+      ],
+      "uv": [
+        185,
+        0,
+        255,
+        20
+      ],
+      "resident_ink": true
+    },
+    {
+      "asset_id": "r2269-m16",
+      "ja": "NEXT",
+      "rect": [
+        26,
+        8,
+        47,
+        14
+      ],
+      "table": "004119e4",
+      "index": 0,
+      "sprite": "004119e4",
+      "sprite_bytes": "39001a000800480015002f000e00000000000000",
+      "size": [
+        47,
+        14
+      ],
+      "uv": [
+        26,
+        8,
+        72,
+        21
+      ],
+      "paint": "status-neutral",
+      "resident_ink": true
     }
   ],
   "scope": "Localized captions bound to complete retail sprite records and source-specific paint roles.",

@@ -113,7 +113,11 @@ class CaptionFontTests(unittest.TestCase):
             run=subprocess.run(cmd,text=True,capture_output=True,timeout=60)
             self.assertEqual(run.returncode,0,run.stdout+run.stderr)
             report=json.loads(report_path.read_text())
-            self.assertEqual(report['count'],53)
+            self.assertEqual(report['count'],56)
+            self.assertEqual({row['ja']: (row['render'], row['admitted_extent'])
+                              for row in report['labels'] if row['ja'] in {'Talk', 'Money', 'NEXT'}},
+                             {'Talk': ('Беседы', [48, 18]), 'Money': ('Деньги', [71, 21]),
+                              'NEXT': ('До ур.', [47, 14])})
             self.assertEqual(report['font']['sha256'],labels.FONT_SHA)
             raw = payload.read_bytes()
             font = labels.FONT_FILE.read_bytes()
