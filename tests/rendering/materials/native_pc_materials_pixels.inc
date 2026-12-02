@@ -274,20 +274,111 @@ void indirect_pixels(bool counted) {
          "GPU count excludes the offscreen instance and preserves the second bucket");
     constexpr std::array<unsigned,3> visible{0,2,3};
     for(unsigned i=0;i<visible.size();++i)
-        need(words[i*4]==6 && words[i*4+1]==1 && words[i*4+2]==0 && words[i*4+3]==visible[i],
+        need(words[i*4]==6 && words[i*4+1]==1 && words[i*4+3]==visible[i],
              "GPU compacts arguments in original order with correct firstInstance");
     need(words[12]==0 && words[13]==0 && words[14]==0 && words[15]==0,
          "unused indirect records are cleared");
-    need(words[16]==6 && words[17]==1 && words[18]==0 && words[19]==4,
+    need(words[16]==6 && words[17]==1 && words[19]==4,
          "second texture bucket selects its nonzero roster ID");
     std::printf("PASS World %s indirect with distinct texture buckets, stable poses and color/depth.\n",
         counted ? "counted" : "fixed-length");
 }
 
+// Every publication has its own geometry. Nonzero local/vertex offsets,
+// multiple primitive records, a culled hole and retained old publications
+// must preserve their authored pixels when the shared pages roll over.
+void pooled_geometry_pixels(bool counted) {
+    initialize(PSMCT24);
+    g_gpu.world_indirect_count=counted;
+    std::vector<Recipe> recipes;
+    std::vector<Layer> expected;
+    std::vector<std::shared_ptr<const WorldInstance>> retained;
+    for(unsigned i=0;i<7;++i) {
+        Layer layer;layer.x=3+20*(i%3);layer.y=4+20*(i/3);layer.w=12;layer.h=12;
+        layer.z=100+i*4;layer.color=0x80306040u+i*0x00050403u;
+        auto item=recipe(layer,PSMCT24,0x6800+i);
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        const auto vertex=[&](unsigned at,float x,float y) {
+            mesh->vertices[at].local={x,y,layer.z,1};mesh->vertices[at].rgba=layer.color;
+        };
+        if(i==1 || i==2) {
+            mesh->count=4;mesh->topology=i==1 ? scene_source::WorldTopology::strip : scene_source::WorldTopology::fan;
+            vertex(0,layer.x,layer.y);vertex(1,layer.x+layer.w,layer.y);
+            vertex(2,i==1?layer.x:layer.x+layer.w,layer.y+layer.h);
+            vertex(3,i==1?layer.x+layer.w:layer.x,layer.y+layer.h);
+        } else if(i==3) {
+            mesh->count=4;mesh->topology=scene_source::WorldTopology::rectangle;
+            vertex(0,layer.x,layer.y);vertex(1,layer.x+layer.w/2,layer.y+layer.h);
+            vertex(2,layer.x+layer.w/2,layer.y);vertex(3,layer.x+layer.w,layer.y+layer.h);
+        } else if(i==4) {
+            mesh->count=2;mesh->topology=scene_source::WorldTopology::points;
+            vertex(0,layer.x,layer.y);vertex(1,layer.x+5,layer.y+5);
+            layer.w=layer.h=1;
+            auto second=layer;second.x+=5;second.y+=5;expected.push_back(second);
+        } else if(i==5) {
+            mesh->count=2;mesh->topology=scene_source::WorldTopology::lines;
+            // Authored line coverage excludes its terminal endpoint.
+            vertex(0,layer.x,layer.y);vertex(1,layer.x+layer.w,layer.y);layer.h=1;
+        } else if(i==6) {
+            for(auto &v:std::span(mesh->vertices).first(mesh->count))v.local[0]+=2000;
+            layer.x+=2000;
+        }
+        item.source.prim=(item.source.prim&~7u)|unsigned(mesh->topology);item.state.prim=item.source.prim;
+        item.source.geometry=std::move(mesh);
+        retained.push_back(queue(item));recipes.push_back(std::move(item));expected.push_back(layer);
+    }
+    world_raster_draws=world_indirect_calls=world_indirect_capacity=0;measure_world=true;
+    const auto encoder=encode();measure_world=false;
+    oracle(read(encoder,SC.gen->color,SC.gen->depth),expected,PSMCT24,"distinct pooled geometry topologies");
+    std::printf("WORLD_POOLED counted=%u meshes=7 draws=%u buckets=%u candidates=%u\n",
+        unsigned(counted),world_raster_draws,world_indirect_calls,world_indirect_capacity);
+
+    // Repeated asset revisions retire their cache key while retained frames
+    // keep the first publication. Enough small resources fill several pages
+    // without requiring a private allocator-capacity assertion.
+    for(unsigned revision=2;revision<3002;++revision) {
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*recipes.front().source.geometry);
+        mesh->revision=revision;mesh->vertices[0].local[0]+=float(revision);
+        hw::scene_world_prepare({0x6800,recipes.front().source.lifetime,std::move(mesh)});
+    }
+    auto replacement=recipes.front();
+    auto mesh=std::make_shared<scene_source::WorldGeometry>(*replacement.source.geometry);
+    mesh->revision=3002;
+    auto changed=replacement.layer;changed.color=0x80b06020u;
+    for(auto &v:std::span(mesh->vertices).first(mesh->count))v.rgba=changed.color;
+    replacement.source.geometry=std::move(mesh);++replacement.source.frame;
+    queue(replacement);
+    oracle(read(encode(),SC.gen->color,SC.gen->depth),std::span(&changed,1),PSMCT24,
+        "new geometry revision after shared page rollover");
+    hw::scene_world_retire_range(0x6800,7);
+
+    auto staging=make_gen(width,height,width,height);
+    LOp opening{};opening.picture_layout=0x50434d;
+    opening.motion_clear=std::array<std::uint8_t,4>{background&255u,(background>>8)&255u,
+        (background>>16)&255u,background>>24};
+    motion_begin_native(*staging,opening);
+    auto &frame=*staging->motion->native;frame.picture=1;
+    for(const auto &node:retained) {
+        const auto &source=node->source.object;
+        frame.world_nodes.emplace(OrderedSceneFrame::WorldKey{source.lifetime,source.instance},node);
+        frame.actions.emplace_back(node);
+    }
+    const auto target=::at1::wgpu_scene::HeldSceneTarget::retain({0x50434d,width,height},0x50434d,
+        staging->color,staging->depth,0xffffffu);
+    need(bool(target),"retain pooled geometry replay target");
+    const auto sample=at1HalBeginEncoding(g_device,nullptr);
+    need(frame.prepare_pair(frame,sample),"prepare retained pooled geometry");
+    need(frame.record_sample(frame,{1,2},sample,*target),"record retained pooled geometry");
+    oracle(read(sample,target->color(),target->depth()),expected,PSMCT24,
+        "retained pooled geometry after revisions and owner retirement");
+    std::printf("PASS World %s distinct mesh pages retain triangle/strip/fan/rectangle/point/line RGBA and D32.\n",
+        counted ? "counted" : "fixed-length");
+}
+
 void indirect_pixels() {
     const bool counted=g_gpu.world_indirect_count;
-    indirect_pixels(false);
-    if(counted) indirect_pixels(true);
+    indirect_pixels(false);pooled_geometry_pixels(false);
+    if(counted) {indirect_pixels(true);pooled_geometry_pixels(true);}
 }
 
 // Cross parameter-page and command-window boundaries with real source
@@ -643,6 +734,7 @@ void texture_motion() {
     initialize(PSMCT32);
     Layer layer;layer.x=8;layer.w=16;layer.y=8;layer.h=24;layer.z=120;layer.blend=Blend::over;
     layer.image=at1_tim2_transfer::kNativeSourceBit|0x50434d2000ull;layer.texels.fill(0x40735129u);
+    layer.alpha_test=true;layer.alpha_fail=2;layer.reference=64;
     auto recipe0=recipe(layer,PSMCT32,0x3001);
     const auto left=queue(recipe0);auto encoded=encode();
     auto first=read(encoded,SC.gen->color,SC.gen->depth);oracle(first,std::span(&layer,1),PSMCT32,"original texture");
@@ -650,7 +742,8 @@ void texture_motion() {
     auto &camera=recipe0.source.source.camera;
     camera.eye={-12,0,0,1};camera.view=scene_camera::view_from_pose(camera.axes,camera.eye,camera.bias_zoom);
     const auto right=queue(recipe0);encoded=encode();
-    oracle(read(encoded,SC.gen->color,SC.gen->depth),std::span(&layer,1),PSMCT32,"camera endpoint",1,12);
+    const auto right_pixels=read(encoded,SC.gen->color,SC.gen->depth);
+    oracle(right_pixels,std::span(&layer,1),PSMCT32,"camera endpoint",1,12);
     auto staging=make_gen(width,height,width,height);
     LOp opening{};opening.picture_layout=0x50434d;opening.motion_clear=std::array<std::uint8_t,4>{
         background&255u,(background>>8)&255u,(background>>16)&255u,background>>24};
@@ -670,6 +763,24 @@ void texture_motion() {
     };
     const auto midpoint=sample({1,2});oracle(midpoint,std::span(&layer,1),PSMCT32,"camera midpoint",1,6);
     oracle(sample({1,4}),std::span(&layer,1),PSMCT32,"camera quarter",1,3);
+
+    // The image, material setup and pose stay fixed. The new tint crosses
+    // AREF, writing depth while preserving every channel of the clear color.
+    const auto same_d32=[](const Pixels &a,const Pixels &b) {
+        return std::ranges::equal(std::as_bytes(std::span(a.depth)),std::as_bytes(std::span(b.depth)));
+    };
+    const auto tint=recipe0.source.tint;
+    recipe0.source.tint=(tint&0x00ffffffu)|0x40000000u;
+    ++recipe0.source.frame;++camera.sample;
+    queue(recipe0);encoded=encode();
+    const auto depth_only=read(encoded,SC.gen->color,SC.gen->depth);
+    need(std::ranges::all_of(depth_only.color,[](unsigned color) { return color==background; }) &&
+         same_d32(depth_only,right_pixels),"new opacity preserves clear RGBA and writes exact endpoint Z");
+    const auto retained=sample({1,2});
+    need(retained.color==midpoint.color && same_d32(retained,midpoint),
+         "same-image opacity change preserves retained RGBA and D32 bit for bit");
+    recipe0.source.tint=tint;
+
     Layer changed=layer;changed.texels.fill(0x40672517u);publish(changed);
     ++recipe0.source.frame;++camera.sample;
     queue(recipe0);encoded=encode();
@@ -682,6 +793,7 @@ void texture_motion() {
     Layer atlas=layer;
     atlas.image=at1_tim2_transfer::kNativeSourceBit|0x50434d2100ull;
     atlas.blend=Blend::replace;
+    atlas.alpha_test=false;
     atlas.texels={0x80473129u,0x80651975u,0x803e5c27u,0x803b2f6au};
     auto stationary=recipe(atlas,PSMCT32,0x3002);
     const auto original=queue(stationary);

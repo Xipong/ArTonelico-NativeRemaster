@@ -56,6 +56,15 @@ Notices берутся из закреплённых SDK и проверенны
 
 ## Проверка изменения workflow
 
+Публичный workflow
+[`rendering-components.yml`](../../.github/workflows/rendering-components.yml)
+проверяет GPU-контракты отдельно от Windows runtime artifact. Его обычный
+World-набор и полная группа motion-prefix запускают `native-pc-batching`
+через канонический `run_native_motion_prefix_wgpu.py`: общие страницы
+материалов, сохранение исходного порядка и удерживаемые выборки после
+замены ресурсов сравниваются с независимым RGBA/D32-эталоном на Vulkan.
+Сокращение числа material buckets само по себе не подтверждает игровой FPS.
+
 ```sh
 python -m unittest discover -s tests/build_tools -p test_ci_windows_runtime.py
 ```

@@ -1,0 +1,106 @@
+// Standalone benchmark translation unit; the linked support objects must
+// come from the same revision as AT1_BENCH_FIXTURE.
+#define main material_fixture_main
+#include AT1_BENCH_FIXTURE
+#undef main
+
+namespace ps2::renderer::gpu::hw {
+namespace {
+namespace pc_batching_test {
+int recording_benchmark(int argc,char **argv) {
+    const unsigned samples=argc>1 ? unsigned(std::stoul(argv[1])) : 50;
+    const unsigned warmup=argc>2 ? unsigned(std::stoul(argv[2])) : 16;
+    const unsigned instances=argc>3 ? unsigned(std::stoul(argv[3])) : 1100;
+    need(samples && samples<=1000 && warmup<=100 && instances && instances<=2200,"bounded recording benchmark inputs");
+    need(gpu::init(Mode::primary) && g_pc_scene,"headless benchmark renderer initialization");
+    initialize(PSMCT32);
+    hw::scene_motion_capture(true);
+    need(g_gpu.world_indirect && g_gpu.world_indirect_count,"counted indirect benchmark capabilities");
+    auto base=shared_recipe(PSMCT32,0x8101,at1_tim2_transfer::kNativeSourceBit|0x50434d8101ull);
+    std::vector<Recipe> recipes;
+    std::vector<Layer> expected;
+    std::vector<std::shared_ptr<const WorldInstance>> left,right;
+    for(unsigned i=0;i<instances;++i) {
+        auto item=base;item.source.instance=0x10000+i;
+        item.source.model[3]={i%37==0 ? 2000.f : float(4+(i%5)*8),
+            float(4+((i/5)%3)*12),float((i%3)*8),1};
+        expected.push_back(describe(item,i,2));
+        left.push_back(queue(item));recipes.push_back(std::move(item));
+    }
+    oracle(read(encode(),SC.gen->color,SC.gen->depth),expected,PSMCT32,"benchmark original",3);
+    for(auto &item:recipes) {
+        item.source.frame=2;
+        auto &camera=item.source.source.camera;
+        camera.sample=2;camera.eye={-8,0,0,1};
+        camera.view=scene_camera::view_from_pose(camera.axes,camera.eye,camera.bias_zoom);
+        right.push_back(queue(item));
+    }
+    oracle(read(encode(),SC.gen->color,SC.gen->depth),expected,PSMCT32,"benchmark successor",3,8);
+    auto staging=make_gen(width,height,width,height);
+    LOp opening{};opening.picture_layout=0x504342;
+    opening.motion_clear=std::array<std::uint8_t,4>{
+        background&255u,(background>>8)&255u,(background>>16)&255u,background>>24};
+    motion_begin_native(*staging,opening);
+    auto &frame=*staging->motion->native;frame.picture=1;
+    const auto append=[](OrderedSceneFrame &to,const auto &nodes) {
+        for(const auto &node:nodes) {
+            to.world_nodes.emplace(OrderedSceneFrame::WorldKey{
+                node->source.object.lifetime,node->source.object.instance},node);
+            to.actions.emplace_back(node);
+        }
+    };
+    append(frame,left);
+    auto next=frame;next.identity=std::make_shared<const unsigned>(0);next.picture=2;
+    next.world_nodes.clear();next.actions.clear();append(next,right);
+    const auto output=::at1::wgpu_scene::HeldSceneTarget::retain({0x504342,width,height},0x504342,
+        staging->color,staging->depth,0xffffffu);
+    need(bool(output),"benchmark retained target");
+    auto preparation=at1HalBeginEncoding(g_device,nullptr);
+    need(frame.prepare_pair(next,preparation),"benchmark source pair preparation");
+    submit(preparation);fence();
+    const auto verify=[&] {
+        for(unsigned quarter=1;quarter<=3;++quarter) {
+            const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+            need(frame.record_sample(next,{quarter,4},encoder,*output),"benchmark oracle sample");
+            oracle(read(encoder,output->color(),output->depth()),expected,PSMCT32,
+                "benchmark independent sampled color and depth",3,float(quarter)*2);
+        }
+    };
+    verify();
+    const auto record=[&](unsigned index,bool timed) {
+        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        const unsigned quarter=1+index%3;
+        const auto begin=std::chrono::steady_clock::now();
+        const bool ok=frame.record_sample(next,{quarter,4},encoder,*output);
+        const auto end=std::chrono::steady_clock::now();
+        need(ok,"benchmark sample recording");
+        const auto us=std::chrono::duration<double,std::micro>(end-begin).count();
+        // Finish, submit and all GPU retirement are deliberately outside the
+        // timer, with one completed sample before admitting the next one.
+        submit(encoder);fence();
+        if(timed)std::printf("BENCH_RECORD index=%u quarter=%u us=%.3f\n",index,quarter,us);
+    };
+    for(unsigned i=0;i<warmup;++i)record(i,false);
+    world_indirect_calls=world_indirect_capacity=0;
+    world_raster_draws=world_passes=world_compute_dispatches=0;
+    measure_world=true;frame.trace=true;
+    record(1,false);
+    measure_world=false;frame.trace=false;
+    std::printf("BENCH_COUNTS instances=%u buckets=%u passes=%u dispatches=%u draws=%u\n",
+        instances,world_indirect_calls,world_passes,world_compute_dispatches,world_raster_draws);
+    for(unsigned i=0;i<samples;++i)record(i,true);
+    verify();
+    std::printf("BENCH_ACCEPT samples=%u warmup=%u original_oracles=2 sampled_oracles=6 dimensions=%ux%u\n",
+        samples,warmup,width,height);
+    return 0;
+}
+} // namespace pc_batching_test
+} // namespace
+} // namespace ps2::renderer::gpu::hw
+
+int main(int argc,char **argv) try {
+    return ps2::renderer::gpu::hw::pc_batching_test::recording_benchmark(argc,argv);
+} catch(const std::exception &error) {
+    std::fprintf(stderr,"BENCH_FAILURE %s\n",error.what());
+    return 1;
+}
