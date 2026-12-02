@@ -148,7 +148,7 @@ void retire_world_geometry(std::uint32_t begin, unsigned bytes) {
 }
 } // namespace gpu
 
-void draw_world(scene_source::WorldDraw source, bool raster) {
+void draw_world(const scene_source::WorldDraw &source,bool raster) {
     if (world_batch_draws) {
         assert(source.geometry && source.geometry->revision==7);
         world_batch_draws->push_back({Operation::draw,unsigned(source.instance),raster});
@@ -184,7 +184,7 @@ void draw_field_placement(const scene_source::WorldDraw &instance,const scene_so
     auto sampled=instance;
     sampled.frame=frame;
     sampled.source.camera=camera;
-    draw_world(std::move(sampled),raster);
+    draw_world(sampled,raster);
 }
 
 void draw_screen(const screen_source::Draw &,bool) {std::abort();}

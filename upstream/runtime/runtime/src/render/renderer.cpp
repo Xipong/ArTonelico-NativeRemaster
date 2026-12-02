@@ -178,7 +178,7 @@ using WorldPreparation=std::variant<std::shared_ptr<scene_source::WorldUvValue>,
 authored_scene::transport::WorkStream<512,WorldWork> g_world_draws{queue::notify};
 authored_scene::transport::WorkStream<1024,WorldPreparation> g_world_preparations{queue::notify};
 void apply_world_material(const scene_source::WorldMaterial &);
-void draw_world(scene_source::WorldDraw, bool raster=true);
+void draw_world(const scene_source::WorldDraw &,bool raster=true);
 void draw_field_placement(const scene_source::WorldDraw &,const scene_source::Camera &,
                           std::uint64_t frame,bool raster=true);
 void draw_screen(const screen_source::Draw &, bool raster=true);
@@ -247,7 +247,7 @@ bool submit_world_batch(Cpu &cpu,unsigned writer,std::vector<scene_source::World
     if (!queue::active()) {
         if (tail_trace::range().first) draw_trace::begin_source(last_draw_seal+1);
         const draw_trace::Current trace(draw_trace::source_frame);
-        for (auto &draw:draws) draw_world(std::move(draw));
+        for (const auto &draw:draws) draw_world(draw);
         return true;
     }
     return submit_world_work(g_world_draws,0,WorldWork{std::move(draws)});
@@ -899,7 +899,7 @@ void draw_field_placement(const scene_source::WorldDraw &instance,const scene_so
     if (raster) gpu::draw_world_geometry(g_state,instance,&camera,frame);
 }
 
-void draw_world(scene_source::WorldDraw draw, bool raster) {
+void draw_world(const scene_source::WorldDraw &draw,bool raster) {
     if (draw.material) apply_world_material(*draw.material);
     if (draw.material_only) return;
     const auto context=(draw.prim>>9)&1u;
@@ -922,11 +922,15 @@ void draw_world(scene_source::WorldDraw draw, bool raster) {
         else if(std::any_of(mips.begin(),mips.end(),[](const auto &mip){return bool(mip);}))binding.mips=mips;
         if(palette)binding.palette=palette;
     }
-    if(raster) {
-        // The texture lease validates only the palette the draw actually samples.
-        draw.image_source=binding.image;draw.palette_source=binding.palette;draw.mip_sources=binding.mips;
+    if (!raster) return;
+    if (draw.tex0 && !draw.material) {
+        // A complete authored selection already matches the binding above.
         gpu::draw_world_geometry(g_state,draw);
+        return;
     }
+    auto resolved=draw;
+    resolved.image_source=binding.image;resolved.palette_source=binding.palette;resolved.mip_sources=binding.mips;
+    gpu::draw_world_geometry(g_state,resolved);
 }
 
 // Decoded once from the authored material record, separately from local
