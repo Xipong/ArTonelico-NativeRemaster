@@ -317,7 +317,8 @@ void pooled_geometry_pixels(bool counted) {
             auto second=layer;second.x+=5;second.y+=5;expected.push_back(second);
         } else if(i==5) {
             mesh->count=2;mesh->topology=scene_source::WorldTopology::lines;
-            vertex(0,layer.x,layer.y);vertex(1,layer.x+layer.w-1,layer.y);layer.h=1;
+            // Authored line coverage excludes its terminal endpoint.
+            vertex(0,layer.x,layer.y);vertex(1,layer.x+layer.w,layer.y);layer.h=1;
         } else if(i==6) {
             for(auto &v:std::span(mesh->vertices).first(mesh->count))v.local[0]+=2000;
             layer.x+=2000;
