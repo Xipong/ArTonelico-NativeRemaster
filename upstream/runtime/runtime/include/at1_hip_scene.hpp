@@ -558,6 +558,47 @@ inline void prepare(unsigned state) {
     for(unsigned i=0;i<count;++i)(void)prepare_part(state,i);
 }
 
+using ModelStateLease=std::shared_ptr<const scene_source::WorldModelState>;
+// The Clip resource supplies a permanent, ordered array of node addresses.
+// Visibility, the selected Shape part, matrices, and blend references
+// remain live game values at those addresses.
+class ModelNode {
+    mutable std::weak_ptr<const Part> parameter_part_;
+    mutable std::vector<ModelStateLease> parameter_sections_;
+public:
+    const unsigned record;
+    const unsigned blend_offset;
+    ModelNode(unsigned address,unsigned offset) noexcept : record(address),blend_offset(offset) {}
+    std::span<ModelStateLease> sections(const std::shared_ptr<const Part> &part) const {
+        if(parameter_part_.lock()!=part) {
+            parameter_sections_.assign(part->sections.size(),{});
+            parameter_part_=part;
+        }
+        return parameter_sections_;
+    }
+};
+struct ModelHierarchy {
+    std::vector<ModelNode> nodes;
+};
+inline std::shared_ptr<const ModelHierarchy> model_hierarchy(unsigned address) {
+    if(const auto known=at1_geometry::world_resources.find_object<ModelHierarchy>(address))return known;
+    const auto header=source(address,16);
+    const auto hierarchy=at1_geometry::world_resources.get_object<ModelHierarchy>(address,16,
+        [=]{return header;},[=](ModelHierarchy &out,std::span<const std::uint8_t> input) {
+            // The original Shape loop compares the Clip count as signed.
+            std::int32_t authored_count;
+            std::memcpy(&authored_count,input.data()+12,sizeof(authored_count));
+            const auto count=unsigned(std::max(0,authored_count));
+            advance(address,16ull+144ull*count);
+            out.nodes.reserve(count);
+            for(unsigned i=0;i<count;++i)out.nodes.emplace_back(address+16+144*i,4*i);
+            at1_geometry::world_resources.geometry_ranges<ModelHierarchy>(address,{{address+12,4}});
+            return true;
+        });
+    if(!hierarchy)throw std::runtime_error("HiP Clip hierarchy is invalid");
+    return hierarchy;
+}
+
 inline constexpr std::array<unsigned,12> programs{
     0x3df5a0,0x3dfb20,0x3e0740,0x3e1790,0x3e0ff0,0x3e3240,
     0x3e39c0,0x3e4190,0x3e47c0,0x3e4df0,0x3e55d0,0x3e64b0};
@@ -828,6 +869,9 @@ inline void author_part(Cpu &c) {
     const auto part=block(pointer(state),index);
     st32(advance(pointer(state+56),4ull*index),part);
     (void)prepare_part(state,index);
+    if(!index) {
+        if(const auto hierarchy=pointer(state+12))(void)model_hierarchy(hierarchy);
+    }
     c.r[2].d[0]=0;c.budget-=8;c.pc=c.r[31].w[0];
 }
 inline void cached_prepare(Cpu &c) {
@@ -841,12 +885,12 @@ inline void inherit_part(unsigned state,unsigned index) {
     for(unsigned i=0;i<4;++i)if(part->coefficient_sources[i])binding.coefficients[i]=part->coefficient_sources[i];
 }
 inline void inherit_shape(unsigned state) {
-    const auto hierarchy=pointer(state+12),count=read<std::uint32_t>(hierarchy+12);
+    const auto hierarchy=model_hierarchy(pointer(state+12));
     const auto blends=pointer(state+52);
-    for(unsigned i=0;i<count;++i) {
-        const auto record=advance(hierarchy,16ull+144ull*i);
+    for(const auto &node:hierarchy->nodes) {
+        const auto record=node.record;
         if(read<std::uint32_t>(record+8)&1u)continue;
-        const auto blend=read<std::uint32_t>(advance(blends,4ull*i));
+        const auto blend=read<std::uint32_t>(blends+node.blend_offset);
         if(blend!=~0u)binding.blend=physical(blend);
         const auto selected=read<std::int32_t>(record+12);
         if(selected!=-1)inherit_part(state,unsigned(selected));
@@ -909,17 +953,26 @@ inline scene_source::WorldModelState model_state(unsigned record,
     else if(result.program==5)throw std::runtime_error("HiP weighted model has no restored blend parameters");
     return result;
 }
-// One source hierarchy instance owns its matrices, lighting and blend state
-// for the whole native submission. No guest callbacks execute between meshes.
-// Publish these parameters once per coefficient/UV binding, sharing that
-// immutable lease across all its meshes. A later instance starts a new owner,
-// so same-address RAM updates are always sampled again at the source boundary.
+// Preserve authored float words, including signed zero and NaN payloads.
+inline bool same_model_state(const scene_source::WorldModelState &a,
+                             const scene_source::WorldModelState &b) noexcept {
+    const auto same=[](const auto &left,const auto &right) {
+        return !std::memcmp(&left,&right,sizeof(left));
+    };
+    return a.program==b.program && a.uv==b.uv && same(a.camera,b.camera) && same(a.normal,b.normal) &&
+        same(a.eye,b.eye) && same(a.fog,b.fog) && same(a.clip,b.clip) && same(a.color,b.color) &&
+        same(a.coefficients,b.coefficients) && same(a.lights,b.lights) && same(a.light_color,b.light_color) &&
+        same(a.blend,b.blend);
+}
+// Sample live game values at each Shape invocation. Meshes share the
+// resulting immutable lease. Reuse an identical section snapshot when the
+// program has no UV expression tied to ordered history.
 class InstanceParameters {
     unsigned record_;
     std::array<unsigned,4> section_coefficients_;
     std::array<unsigned,4> sampled_coefficients_{};
     bool coefficients_changed_{};
-    std::shared_ptr<const scene_source::WorldModelState> current_;
+    ModelStateLease current_;
 public:
     InstanceParameters(unsigned record,const std::array<unsigned,4> &coefficients) noexcept
         : record_(record),section_coefficients_(coefficients) {}
@@ -927,18 +980,20 @@ public:
         section_coefficients_=coefficients;
         coefficients_changed_=sampled_coefficients_!=section_coefficients_;
     }
-    std::shared_ptr<const scene_source::WorldModelState> get(
-            const std::shared_ptr<scene_source::WorldUvValue> &uv) {
+    ModelStateLease get(const std::shared_ptr<scene_source::WorldUvValue> &uv,ModelStateLease *previous=nullptr) {
         if(current_ && !coefficients_changed_ && current_->uv==uv)return current_;
-        auto value=current_ ? std::make_shared<scene_source::WorldModelState>(*current_) :
-            std::make_shared<scene_source::WorldModelState>(model_state(record_,section_coefficients_));
+        auto value=current_ ? *current_ : model_state(record_,section_coefficients_);
         if(current_ && coefficients_changed_)for(unsigned i=0;i<section_coefficients_.size();++i)
             if(section_coefficients_[i]!=sampled_coefficients_[i])
-                value->coefficients[i]=read<scene_source::Vector>(section_coefficients_[i]);
+                value.coefficients[i]=read<scene_source::Vector>(section_coefficients_[i]);
         sampled_coefficients_=section_coefficients_;
         coefficients_changed_=false;
-        value->uv=uv;
-        current_=std::move(value);
+        value.uv=uv;
+        if(previous && *previous && same_model_state(value,**previous))current_=*previous;
+        else {
+            current_=std::make_shared<scene_source::WorldModelState>(std::move(value));
+            if(previous)*previous=current_;
+        }
         return current_;
     }
 };
@@ -951,11 +1006,12 @@ inline void draw(Cpu &c,unsigned state) {
     const auto mode=uv_mode(program_index(binding.program));
     const auto common_attributes=read<std::uint32_t>(binding.common+216);
     const auto prepare_uv=at1_geometry::world_uv_prepare.load(std::memory_order_acquire);
-    const auto hierarchy=pointer(state+12),count=read<std::uint32_t>(hierarchy+12),blends=pointer(state+52);
-    for(unsigned i=0;i<count;++i) {
-        const auto record=advance(hierarchy,16ull+144ull*i);
+    const auto hierarchy=model_hierarchy(pointer(state+12));
+    const auto blends=pointer(state+52);
+    for(const auto &node:hierarchy->nodes) {
+        const auto record=node.record;
         if(read<std::uint32_t>(record+8)&1u)continue;
-        const auto blend=read<std::uint32_t>(advance(blends,4ull*i));
+        const auto blend=read<std::uint32_t>(blends+node.blend_offset);
         if(blend!=~0u)bind_blend(blend);
         const auto selected=read<std::int32_t>(record+12);
         if(selected==-1)continue;
@@ -967,6 +1023,7 @@ inline void draw(Cpu &c,unsigned state) {
         const auto model=read<scene_source::Matrix>(record+16);
         const auto &steps=part->uv[unsigned(mode)][binding.input_side];
         InstanceParameters parameters(record,coefficients);
+        const auto retained=mode==UvMode::animated ? std::span<ModelStateLease>{} : node.sections(part);
         unsigned instance=0,input_base=0;
         std::shared_ptr<scene_source::WorldUvValue> uv;
         constexpr std::size_t group_limit=256;
@@ -981,7 +1038,9 @@ inline void draw(Cpu &c,unsigned state) {
         // Coefficients are bound by the authored section, and slots not
         // assigned there remain inherited from the preceding section or part.
         // Apply its live UV writes once before the section's first input.
-        for(const auto &section:part->sections) {
+        for(std::size_t section_index=0;section_index<part->sections.size();++section_index) {
+            const auto &section=part->sections[section_index];
+            auto *previous=retained.empty() ? nullptr : &retained[section_index];
             const auto first_writes=steps[section.begin].writes;
             for(unsigned j=0;j<section.coefficient_count;++j) {
                 coefficients[j]=section.coefficients+16*j;
@@ -1013,9 +1072,9 @@ inline void draw(Cpu &c,unsigned state) {
                 item.frame=camera.sample;
                 if(m==section.begin)item.material=section_material(state,section.address);
                 const auto primitive=mesh.kind|mesh.attributes|common_attributes;
-                std::shared_ptr<const scene_source::WorldModelState> program;
+                ModelStateLease program;
                 const bool derived=writes&(UvStep::vertices|UvStep::anchor);
-                if(mesh.geometry || derived)program=parameters.get(uv);
+                if(mesh.geometry || derived)program=parameters.get(uv,previous);
                 if(derived || (writes&UvStep::headers)) {
                     const auto output_base=input_base+part->capacity+mesh.output_offset;
                     const std::array headers{binding.headers[0],UvWord{mesh.kind,0},
