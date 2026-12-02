@@ -125,8 +125,16 @@ int main(int argc, char **argv) {
             MSG msg;
             while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
             auto image = AT1_HAL_SURFACE_TEXTURE_INIT;
-            at1HalSurfaceGetCurrentTexture(surface, &image);
-            if (frame == 41) std::cout << "first_acquire=" << image.status << std::endl;
+            at1HalSurfaceGetCurrentTexture(surface, true, &image);
+            if (frame == 41) {
+                std::cout << "first_acquire=" << image.status << std::endl;
+                if (dx12) {
+                    require(image.texture, "first DX12 acquire");
+                    at1HalTextureRelease(image.texture);
+                    // Dropping an unused image leaves its frame slot available.
+                    at1HalSurfaceGetCurrentTexture(surface, false, &image);
+                }
+            }
             require(image.texture && (image.status == At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal ||
                                       image.status == At1HalSurfaceGetCurrentTextureStatus_SuccessSuboptimal), "acquire");
             auto view = at1HalTextureCreateView(image.texture, nullptr);

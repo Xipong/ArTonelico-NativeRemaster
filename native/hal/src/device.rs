@@ -94,6 +94,10 @@ pub(crate) struct SurfaceState {
     pub texture: Option<Arc<Texture>>,
     pub usage: u64,
     needs_reconfigure: bool,
+    // A successful DXGI wait belongs to the configured swapchain until
+    // Present. Releasing an unused image must not wait for another signal.
+    #[cfg(windows)]
+    dxgi_frame_ready: bool,
 }
 impl Surface {
     fn raw(&self) -> &dyn hal::DynSurface {
@@ -104,7 +108,7 @@ impl Surface {
         if state.texture.as_ref().is_some_and(|current| Arc::ptr_eq(current, texture)) {
             discard_acquired(self.raw(), &mut state);
             // Vulkan HAL cannot return an abandoned image to its swapchain.
-            state.needs_reconfigure = self.backend == wgt::Backend::Vulkan;
+            state.needs_reconfigure |= self.backend == wgt::Backend::Vulkan;
         }
     }
 }
@@ -114,6 +118,15 @@ unsafe fn discard_acquired(surface: &dyn hal::DynSurface, state: &mut SurfaceSta
         let _queue = texture.device.state.lock();
         if let TextureStorage::Surface(frame) = &texture.storage {
             if let Some(raw) = frame.take() {
+                #[cfg(windows)]
+                if state.dxgi_frame_ready
+                    && (&*texture.states.get())[0].usage != wgt::TextureUses::UNINITIALIZED
+                {
+                    // This image already entered queue submission. Retire
+                    // the swapchain before granting another image from it.
+                    state.dxgi_frame_ready = false;
+                    state.needs_reconfigure = true;
+                }
                 surface.discard_texture(raw);
             }
         }
@@ -195,6 +208,7 @@ pub unsafe extern "C" fn at1HalCreateContext(desc: *const At1HalContextDescripto
         }
     }
     let mut options = wgt::BackendOptions::default();
+    options.dx12.latency_waitable_object = wgt::Dx12UseFrameLatencyWaitableObject::DontWait;
     options.dx12.shader_compiler = match desc.dx12ShaderCompiler {
         At1HalDx12Compiler_Fxc => wgt::Dx12Compiler::Fxc,
         At1HalDx12Compiler_Dxc => {
@@ -537,6 +551,8 @@ pub unsafe extern "C" fn at1HalCreateSurface(
                         texture: None,
                         usage: 0,
                         needs_reconfigure: false,
+                        #[cfg(windows)]
+                        dxgi_frame_ready: false,
                     }),
                 }));
             }
@@ -586,6 +602,8 @@ pub unsafe extern "C" fn at1HalCreateSurface(
                         texture: None,
                         usage: 0,
                         needs_reconfigure: false,
+                        #[cfg(windows)]
+                        dxgi_frame_ready: false,
                     }),
                 }))
             }
@@ -779,6 +797,10 @@ pub unsafe extern "C" fn at1HalSurfaceConfigure(
     }
     let mut state = surface.state.lock();
     discard_acquired(surface.raw(), &mut state);
+    #[cfg(windows)]
+    {
+        state.dxgi_frame_ready = false;
+    }
     if let Some(old) = old_device.as_ref().filter(|old| !Arc::ptr_eq(old, &device)) {
         surface.raw().unconfigure(&*old.raw);
         state.device = None;
@@ -812,17 +834,37 @@ pub unsafe extern "C" fn at1HalSurfaceUnconfigure(h: At1HalSurface) {
         surface.raw().unconfigure(&*device.raw);
     }
     state.config = None;
+    #[cfg(windows)]
+    {
+        state.dxgi_frame_ready = false;
+    }
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn WaitForSingleObject(handle: *mut std::ffi::c_void, timeout_ms: u32) -> u32;
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn at1HalSurfaceGetCurrentTexture(
     surface: At1HalSurface,
+    wait_for_dx12: At1HalBool,
     out: *mut At1HalSurfaceTexture,
 ) {
     let surface = clone_handle::<Surface, _>(surface);
-    let mut state = surface.state.lock();
     let out = &mut *out;
     out.texture = ptr::null_mut();
+    let mut guard = if cfg!(windows) && surface.backend == wgt::Backend::Dx12 && wait_for_dx12 == 0 {
+        let Some(guard) = surface.state.try_lock() else {
+            out.status = At1HalSurfaceGetCurrentTextureStatus_Timeout;
+            return;
+        };
+        guard
+    } else {
+        surface.state.lock()
+    };
+    let state = &mut *guard;
     let Some(device) = state.device.clone() else {
         out.status = At1HalSurfaceGetCurrentTextureStatus_Error;
         return;
@@ -840,6 +882,33 @@ pub unsafe extern "C" fn at1HalSurfaceGetCurrentTexture(
         out.status = At1HalSurfaceGetCurrentTextureStatus_Error;
         return;
     };
+    #[cfg(windows)]
+    if surface.backend == wgt::Backend::Dx12 && !state.dxgi_frame_ready {
+        const WAIT_OBJECT_0: u32 = 0;
+        const WAIT_TIMEOUT: u32 = 0x102;
+        let Some(waitable) = surface
+            .raw()
+            .as_any()
+            .downcast_ref::<hal::dx12::Surface>()
+            .and_then(|surface| surface.waitable_handle())
+            .filter(|handle| !handle.0.is_null())
+        else {
+            out.status = At1HalSurfaceGetCurrentTextureStatus_Lost;
+            return;
+        };
+        let timeout_ms = if wait_for_dx12 == 0 { 0 } else { 1000 };
+        match WaitForSingleObject(waitable.0, timeout_ms) {
+            WAIT_OBJECT_0 => state.dxgi_frame_ready = true,
+            WAIT_TIMEOUT => {
+                out.status = At1HalSurfaceGetCurrentTextureStatus_Timeout;
+                return;
+            }
+            _ => {
+                out.status = At1HalSurfaceGetCurrentTextureStatus_Lost;
+                return;
+            }
+        }
+    }
     match surface
         .raw()
         .acquire_texture(Some(std::time::Duration::from_secs(1)), device.fence())
@@ -877,7 +946,8 @@ pub unsafe extern "C" fn at1HalSurfaceGetCurrentTexture(
 #[no_mangle]
 pub unsafe extern "C" fn at1HalSurfacePresent(h: At1HalSurface) -> At1HalStatus {
     let surface = ref_handle::<Surface, _>(h);
-    let mut state = surface.state.lock();
+    let mut guard = surface.state.lock();
+    let state = &mut *guard;
     let Some(texture) = state.texture.take() else {
         return At1HalStatus_Error;
     };
@@ -892,6 +962,12 @@ pub unsafe extern "C" fn at1HalSurfacePresent(h: At1HalSurface) -> At1HalStatus 
         return At1HalStatus_Error;
     };
     let result = device.queue.present(surface.raw(), raw);
+    #[cfg(windows)]
+    {
+        // HAL consumes the acquisition on the native Present attempt,
+        // including an error. A later frame needs a new readiness signal.
+        state.dxgi_frame_ready = false;
+    }
     drop(_queue);
     match result {
         Ok(()) => At1HalStatus_Success,

@@ -4988,7 +4988,7 @@ bool present(const DisplaySource &src, scene_source::Frame publication, int aspe
         wt::Scope s(wt::kAcquire);
         require_live_device();
         const LiveStep step{LiveStep::acquire, "source-surface", frame, 0, g_live_submissions.size};
-        at1HalSurfaceGetCurrentTexture(g_surface, &st);
+        at1HalSurfaceGetCurrentTexture(g_surface, true, &st);
     }
     ps2::hitch::enter_present_stage(nullptr);
     require_live_device(); // device loss is not a recoverable stale swapchain image
@@ -5509,7 +5509,7 @@ PictureAdmission present_retained(bool handoff_idle) {
         wt::Scope s(wt::kAcquire);
         require_live_device();
         const LiveStep step{LiveStep::acquire, "retained", picture.frame, 0, g_live_submissions.size};
-        at1HalSurfaceGetCurrentTexture(g_surface, &st);
+        at1HalSurfaceGetCurrentTexture(g_surface, true, &st);
     }
     require_live_device();
     const double acquire_ms = std::chrono::duration<double, std::milli>(PresentLog::Clock::now() - acquire_from).count();
@@ -5737,7 +5737,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
     }
     // No source reservation, source pointer ACK, upload or guest render work here.
     At1HalSurfaceTexture drawable=AT1_HAL_SURFACE_TEXTURE_INIT;
-    at1HalSurfaceGetCurrentTexture(g_surface,&drawable);
+    at1HalSurfaceGetCurrentTexture(g_surface,false,&drawable);
     require_live_device();
     if (!drawable.texture || (drawable.status!=At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal &&
                               drawable.status!=At1HalSurfaceGetCurrentTextureStatus_SuccessSuboptimal)) {
