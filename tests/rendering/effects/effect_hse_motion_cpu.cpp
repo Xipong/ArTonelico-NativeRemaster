@@ -158,12 +158,15 @@ int main() {
     using Resources=binding::detail::Resources;
     Resources source{images,table,0,2,{},binding::Refusal::hse_owner};
     at1::effect_recipe::Actor selection{};selection.animation_table=table;selection.animation=0;selection.cel=0;selection.image_slots[0]=21;
-    assert(source.snapshot_hse(registry));
+    const auto snapshot=[&] {
+        return Resources::snapshot_hse(registry,source.table,source.animation,source.hse,source.refusal);
+    };
+    assert(snapshot());
     const auto old_asset=source.hse;
     const auto old_pose=Resources::pose(&source,selection);
-    assert(old_pose && source.snapshot_hse(registry) && source.hse==old_asset && Resources::pose(&source,selection)==old_pose);
+    assert(old_pose && snapshot() && source.hse==old_asset && Resources::pose(&source,selection)==old_pose);
     const auto old_x=old_pose->parts.front().x;st16(hse+36+4,old_x+3);
-    assert(source.snapshot_hse(registry) && source.hse!=old_asset);
+    assert(snapshot() && source.hse!=old_asset);
     const auto changed_pose=Resources::pose(&source,selection);
     assert(changed_pose && changed_pose!=old_pose && changed_pose->parts.front().x==old_x+3 && old_pose->parts.front().x==old_x);
 }

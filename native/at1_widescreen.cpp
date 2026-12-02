@@ -6,6 +6,8 @@
 #include "at1_battle_numbers.hpp"
 #include "at1_battle_hud.hpp"
 #include "at1_scene_capture.hpp"
+#include "at1_effect_recipe_binding.hpp"
+#include "at1_effect_author.hpp"
 #include "at1_encounter_gauge.hpp"
 #include "at1_hud_source.hpp"
 #include "at1_ui_texture_source.hpp"
@@ -179,6 +181,150 @@ void Patch::observe_projection_2d(const Cpu &) noexcept {
     if (active_frame_) ++frame_scene_;
 }
 
+
+namespace {
+using at1_effect_recipe_binding::detail::Resources;
+using at1_effect_recipe_binding::detail::hse_owner;
+using at1_effect_author::detail::read;
+using at1_effect_recipe_binding::Refusal;
+using scene_source::Matrix;
+using scene_source::Vector;
+
+struct BodyEnvelope {
+    std::uint32_t registry{};
+    std::shared_ptr<const Resources::Pose> pose;
+    std::array<int,4> orientation{};
+    std::array<float,4> bounds{}; // min X/Y, max X/Y before actor scale
+};
+
+const std::array<float,4> *body_bounds(unsigned sprite,BodyEnvelope &cache) {
+    const auto table=ld32(sprite+8);
+    const auto resource=ld16(sprite+122);
+    if (!cache.registry || ld16(cache.registry)!=resource || ld32(cache.registry+4)!=table)
+        cache.registry=hse_owner(table,resource);
+    if (!cache.registry) return nullptr;
+    std::shared_ptr<const Resources::HseAsset> animation;
+    auto refusal=Refusal::hse_owner;
+    if (!Resources::snapshot_hse(cache.registry,table,read<std::int16_t>(sprite+124),animation,refusal)) return nullptr;
+    const auto pose=animation->select(ld16(sprite+126),read<std::array<std::int16_t,32>>(sprite+52));
+    if (!pose || pose->parts.empty()) return nullptr;
+    const std::array orientation{int(read<std::int16_t>(sprite+132)),int(read<std::int16_t>(sprite+134)),
+                             int(read<std::int16_t>(sprite+136)),int(ld32(sprite+148)&6u)};
+    if (pose==cache.pose && orientation==cache.orientation) return &cache.bounds;
+    ::at1::effect_recipe::Actor local;
+    local.rotation=orientation[0];
+    local.pivot_x=orientation[1];
+    local.pivot_y=orientation[2];
+    local.flags=orientation[3];
+    auto minimum=std::array{INFINITY,INFINITY},maximum=std::array{-INFINITY,-INFINITY};
+    for (const auto &part:pose->parts) {
+        const auto shape=::at1::effect_recipe::detail::projected_hse_instance(*pose,part,local,true,::at1::effect_trig::source);
+        if (!shape) return nullptr;
+        for (unsigned axis=0;axis<2;++axis) {
+            const auto &v=axis ? shape->y : shape->x;
+            const auto extent=std::abs(v[1])+std::abs(v[2]);
+            minimum[axis]=std::min(minimum[axis],v[0]-extent);
+            maximum[axis]=std::max(maximum[axis],v[0]+extent);
+        }
+    }
+    if (!(minimum[0]<maximum[0]) || !(minimum[1]<maximum[1])) return nullptr;
+    cache.pose=pose;
+    cache.orientation=orientation;
+    cache.bounds={minimum[0],minimum[1],maximum[0],maximum[1]};
+    return &cache.bounds;
+}
+
+Vector transform_point(const Matrix &matrix,const Vector &point) noexcept {
+    Vector out{};
+    for (unsigned row=0;row<4;++row)
+        out[row]=((matrix[0][row]*point[0]+matrix[1][row]*point[1])+matrix[2][row]*point[2])+matrix[3][row]*point[3];
+    return out;
+}
+
+std::optional<Vector> body_anchor(unsigned actor) {
+    // 1DB504 writes the camera-facing billboard's world translation.
+    constexpr unsigned body_offset=28064;
+    const auto body=actor+body_offset;
+    auto anchor=read<Vector>(actor+29968);
+    const auto link=ld32(body+256);
+    if (link) {
+        if (!at1_scene_capture::range(link,48)) return std::nullopt;
+        const auto offset=read<Vector>(link+32);
+        for (unsigned axis=0;axis<3;++axis) anchor[axis]+=offset[axis];
+    }
+    const auto offset=read<Vector>(body+240);
+    for (unsigned axis=0;axis<3;++axis) anchor[axis]+=offset[axis];
+    return anchor;
+}
+} // namespace
+
+void Patch::fit_battle_camera(const Cpu &c) {
+    namespace body=at1_scene_capture::battle_body;
+    namespace chart=at1_scene_visibility;
+    const auto x_scale=::at1::camera::active_x_scale();
+    if (!enabled_ || !active_frame_ || frame_movies_ || x_scale>=::at1::camera::classic_x_scale) return;
+    constexpr unsigned context=0xd01850,view_address=context+80;
+    const auto battle=c.r[23].w[0],sp=c.r[29].w[0];
+    if (c.r[30].w[0]!=context || c.r[20].w[0]!=view_address || battle!=ld32(0x863dd0) ||
+        !at1_scene_capture::range(battle,body::first+body::slots*body::stride) || ld32(battle)!=context ||
+        !at1_scene_capture::range(sp,192) || ld64(sp+184)!=0x1cf6b0) return;
+    const auto view=read<Matrix>(view_address),projection=read<Matrix>(context+144);
+    if (!scene_source::finite(view) || !scene_source::finite(projection) ||
+        projection[0][0]<=0.f || projection[0][1]!=0.f || projection[1][0]!=0.f ||
+        projection[0][3]!=0.f || projection[1][3]!=0.f) return;
+    static std::array<BodyEnvelope,body::slots> cache;
+    static std::uint64_t epoch{};
+    static unsigned owner{};
+    const auto current=scene_source::world_epoch.load(std::memory_order_relaxed);
+    if (epoch!=current || owner!=battle) {
+        cache={};
+        epoch=current;
+        owner=battle;
+    }
+    double minimum=-INFINITY,maximum=INFINITY;
+    bool player=false,enemy_clipped=false;
+    constexpr auto x_origin=chart::source_origin_x16/16,y_origin=chart::source_origin_y16/16;
+    constexpr auto width=chart::logical_width;
+    constexpr double inset=1.0; // one logical pixel for fixed-point raster rounding
+    for (unsigned slot=0;slot<body::slots;++slot) {
+        const auto actor=battle+body::first+slot*body::stride;
+        const auto sprite=actor+body::sprite_at;
+        const auto side=ld32(actor+32);
+        if (side>1 || !ld8(actor+8) || !ld8(actor+35817) || !ld8(sprite+119) ||
+            read<std::int16_t>(sprite+124)<0 || (ld8(actor+35803) && !ld8(actor+35804))) continue;
+        const auto hse=actor+28064;
+        if ((ld64(hse+184)&(1ull<<48)) && ld8(hse+135)) return; // alternate effect body
+        const auto *bounds=body_bounds(sprite,cache[slot]);
+        if (!bounds) return;
+        const auto anchor=body_anchor(actor);
+        if (!anchor || (*anchor)[3]!=1.f || !scene_source::finite(*anchor)) return;
+        const auto clip=transform_point(projection,transform_point(view,*anchor));
+        if (!scene_source::finite(clip) || !(clip[3]>0.f)) return;
+        std::uint32_t status=c.fcr31;
+        const auto sx=std::bit_cast<float>(fp::ee::mul(status,ld32(actor+12),ld32(actor+20)));
+        const auto sy=std::bit_cast<float>(fp::ee::mul(status,ld32(actor+16),ld32(actor+24)));
+        if (!std::isnormal(sx) || !std::isnormal(sy)) return;
+        const auto y0=(clip[1]+projection[1][1]*sy*(*bounds)[1])/clip[3]-y_origin;
+        const auto y1=(clip[1]+projection[1][1]*sy*(*bounds)[3])/clip[3]-y_origin;
+        if (std::min(y0,y1)>=chart::logical_height || std::max(y0,y1)<=0.f) continue;
+        const auto response=double(x_scale)*projection[0][0]/clip[3];
+        const auto center=::at1::camera::project_x(double(clip[0])/clip[3]-x_origin,width,x_scale);
+        const auto x0=center+response*sx*(*bounds)[0],x1=center+response*sx*(*bounds)[2];
+        const auto left=std::min(x0,x1),right=std::max(x0,x1);
+        if (!std::isfinite(left) || !std::isfinite(right)) return;
+        enemy_clipped|=side==1 && (left<0. || right>width);
+        player|=side==0;
+        const double limit=chart::side_apron/response;
+        minimum=std::max({minimum,(inset-left)/response,-limit});
+        maximum=std::min({maximum,(width-inset-right)/response,limit});
+    }
+    if (!enemy_clipped || !player || minimum>maximum) return;
+    const auto fitted=float(double(view[3][0])+std::clamp(0.,minimum,maximum));
+    if (!std::isfinite(fitted) || fitted==view[3][0]) return;
+    // The source publishes this view to both projection owners. Pointer hits
+    // use the same projected body corners as the renderer.
+    st32(view_address+48,std::bit_cast<unsigned>(fitted));
+}
 
 bool Patch::native_sprite_visible(const Cpu &c, std::uint32_t continuation) noexcept {
     // The original 128f2c projector returns early on negative W or a coordinate

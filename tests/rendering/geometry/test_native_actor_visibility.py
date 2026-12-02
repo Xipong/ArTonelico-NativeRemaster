@@ -90,6 +90,20 @@ def test_original_actor_visibility_and_packets(tmp_path):
     output+=('namespace resident_clear { using namespace ps2; void run(Cpu &c) { switch(c.pc) {'+
              ''.join(f'case 0x{pc:08X}:goto L_{pc:08X};' for pc in (0x17b1dc,))+
              'default:throw std::runtime_error("unknown clear continuation");}\n'+body+'} }\n')
+    battle_source = (Path(generated) / wide.BATTLE_BURST_OWNER).read_text()
+    battle_hooked = wide.battle_burst_invocation(battle_source.encode())
+    assert wide.battle_burst_original(battle_hooked) == battle_source
+    with pytest.raises(ValueError):
+        wide.battle_burst_original(battle_hooked.replace(wide.BATTLE_CAMERA_FIT, '', 1))
+    copy_view = (Path(generated) / 'unit_000B.cpp').read_text()
+    copy_view = copy_view.split('L_0012CA6C:\n', 1)[1].split('\nL_', 1)[0]
+    for name, source in (('original_battle_view', battle_source), ('native_battle_view', battle_hooked)):
+        body = source.split('L_001CEF34:\n', 1)[1].split('L_001CF088:\n', 1)[0]
+        body = re.sub(r'if \(depth < kMaxDepth\) unit_000B\(c, 36u, depth \+ 1u\); else \{ c.pc = 0x0012CA6Cu; return; \}',
+                      'copy_view(c);', body)
+        body = body[:body.rindex('    { c.r[31]')]
+        output += ('namespace ' + name + ' { using namespace ps2; void copy_view(Cpu &c) {\n' +
+                   copy_view + '} void run(Cpu &c) {\n' + body + '} }\n')
     (tmp_path / 'actor_visibility_aot.inc').write_text(output)
     binary = tmp_path / 'actor-visibility'
     compiler = os.environ.get('AT1_VISIBILITY_CXX', os.environ.get('CXX','clang++'))

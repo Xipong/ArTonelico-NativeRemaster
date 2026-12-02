@@ -243,7 +243,8 @@ struct Resources {
     std::shared_ptr<const HseAsset> hse;
     Refusal refusal{};
 
-    bool snapshot_hse(std::uint32_t owner) {
+    static bool snapshot_hse(std::uint32_t owner,std::uint32_t table,std::int16_t animation,
+                             std::shared_ptr<const HseAsset> &hse,Refusal &refusal) {
         // The loader's descriptor, relocation row and immutable HSE allocation
         // use the same selective write/free owner as Qmap and HiP. Warm draws
         // only acquire their existing leases and select a cel; source scans,
@@ -427,7 +428,8 @@ template<Author Kind> inline auto bind_author(const Cpu &c, SceneClip scene, con
         std::uint32_t resolved_registry=0;
         if ((painted || direct_hse) && input->actor.animation>=0) {
             resolved_registry=detail::hse_owner(res.table,res.resource_id);
-            if (!resolved_registry || !res.snapshot_hse(resolved_registry)) return reject(res.refusal);
+            if (!resolved_registry || !detail::Resources::snapshot_hse(
+                    resolved_registry,res.table,res.animation,res.hse,res.refusal)) return reject(res.refusal);
         }
         res.refusal=Refusal::none;
         recipe::Source source{scene.chart,true,clip,matrix,&res,detail::Resources::pose,detail::Resources::image};
