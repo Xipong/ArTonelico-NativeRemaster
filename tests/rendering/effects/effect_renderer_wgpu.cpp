@@ -25,7 +25,7 @@ struct VertexRange {
     std::uint64_t offset, size;
     bool operator==(const VertexRange &) const = default;
 };
-bool observe_vertices{}, reject_next_page{};
+bool observe_vertices{}, reject_next_page{},reject_next_sprite_page{};
 unsigned pages{}, dedicated{};
 std::vector<VertexRange> writes, bindings;
 bool observe_texels{};
@@ -65,6 +65,10 @@ At1HalTextureView __wrap_at1HalTextureCreateView(At1HalTexture t,const At1HalTex
 }
 At1HalBuffer __real_at1HalDeviceCreateBuffer(At1HalDevice, const At1HalBufferDescriptor *);
 At1HalBuffer __wrap_at1HalDeviceCreateBuffer(At1HalDevice d, const At1HalBufferDescriptor *desc) {
+    if (reject_next_sprite_page && (desc->usage & At1HalBufferUsage_Uniform)) {
+        reject_next_sprite_page=false;
+        return nullptr;
+    }
     if (observe_vertices && (desc->usage & At1HalBufferUsage_Vertex)) {
         if (desc->usage & At1HalBufferUsage_CopyDst) {
             if (reject_next_page) { reject_next_page=false; return nullptr; }
@@ -539,6 +543,159 @@ void exercise_typed_material(At1HalDevice device,At1HalQueue queue) {
     const auto held_wave=renderer.prepare(waving,target,{0,255,255});assert(held_wave);
     observe_vertices=false;
     std::cout<<"resident HSE/wave: five sampled poses match independent pixel masks\n";
+}
+
+void exercise_sprite_publication(At1HalDevice device,At1HalQueue queue) {
+    gpu::EffectRenderer renderer;
+    gpu::Painter clear;
+    assert(renderer.init(device,queue,gpu::NearDepth::large));
+    assert(clear.init(device,gpu::NearDepth::large));
+    constexpr Pixel black{0,0,0,255},indexed_red{248,0,0,255},indexed_green{0,248,0,255};
+    const auto usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc;
+    const Texture original_color(device,gpu::Painter::color_format,usage);
+    const Texture original_depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
+    const Texture current_color(device,gpu::Painter::color_format,usage);
+    const Texture current_depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
+    const Texture sample_color(device,gpu::Painter::color_format,usage);
+    const Texture sample_depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
+    const gpu::EffectTarget original{original_color.view,original_depth.view,nullptr,side,side,255};
+    const gpu::EffectTarget current{current_color.view,current_depth.view,nullptr,side,side,255};
+    const gpu::EffectTarget sample{sample_color.view,sample_depth.view,nullptr,side,side,255};
+    author::Group source;
+    source.owner=0xcafe;source.lifetime=71;source.generation=1;
+    source.surfaces.push_back({{0,0,side,side}});
+    const auto atlas=std::make_shared<at1::hse_source::IndexedImage>();
+    atlas->indices.resize(atlas->width*atlas->height,1);
+    atlas->palette[1]=0x7fff;
+    source.images.push_back({8,author::Image::Indexed{atlas},1});
+    auto pose=std::make_shared<at1::hse_source::Pose>();
+    for (unsigned part=0;part<127;++part)
+        pose->parts.push_back({.offset=28+part*28,.image=8,.width=1,.height=side,
+            .x=128,.y=128,.x_scale=4096,.y_scale=4096});
+    for (unsigned author=0;author<6;++author) {
+        const std::array<float,4> tint=author%2 ? std::array{0.f,1.f,0.f,1.f} : std::array{1.f,0.f,0.f,1.f};
+        source.passes.emplace_back(author::HseDraw{0,pose,{{int(author)*16,-8}},100,{tint},0,{}});
+    }
+    const auto prepare=[&] {
+        writes.clear();observe_vertices=true;
+        auto result=renderer.prepare(source,original,{0,255,255});
+        observe_vertices=false;
+        return result;
+    };
+    const auto begin=[&](gpu::EffectTarget target) {
+        const auto encoder=at1HalBeginEncoding(device,nullptr);assert(encoder);
+        assert(clear.encode(encoder,{target.color,target.depth,At1HalLoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
+        return encoder;
+    };
+    const auto expected=[=](unsigned first) {
+        std::array<Pixel,side*side> pixels;
+        for(unsigned y=0;y<side;++y)for(unsigned x=0;x<side;++x)
+            pixels[y*side+x]=x>=first && x<first+6 ? ((x-first)%2 ? indexed_green : indexed_red) : black;
+        return pixels;
+    };
+    // More than one uniform page of independently identified sprites. Keep
+    // their commands unsubmitted while subsequent originals and samples
+    // append new parameters; no published range may be overwritten.
+    const auto left=prepare();assert(left);
+    const auto source_writes=writes.size();
+    const auto old_encoder=begin(original);
+    assert(renderer.record(old_encoder,*left));
+    for (auto &pass:source.passes) std::get<author::HseDraw>(pass).transform.origin.x16+=32;
+    const auto right=prepare();assert(right);
+    const auto new_encoder=begin(current);
+    assert(renderer.record_sample(new_encoder,*right,{},0,current));
+    const auto transition=renderer.match(*left,right.get());
+    const auto sample_encoder=begin(sample);
+    writes.clear();observe_vertices=true;
+    assert(renderer.record_sample(sample_encoder,*left,transition,.5,sample));
+    observe_vertices=false;
+    const auto sample_writes=writes.size();
+    const auto unchanged=prepare();assert(unchanged);
+    const auto unchanged_writes=writes.size();
+
+    // A failed page admission leaves its already cached prefix usable. A
+    // retry must finish the same scene without publishing unwritten states.
+    ++source.lifetime;
+    reject_next_sprite_page=true;
+    assert(!prepare() && !reject_next_sprite_page);
+    const auto recovered=prepare();assert(recovered);
+    const auto recovered_encoder=begin(original);
+    assert(renderer.record(recovered_encoder,*recovered));
+    renderer.reset(); // recorded commands retain the exact ranges after reset
+
+    read_pixels(device,queue,original_color,old_encoder,{}, {},nullptr,{}, {},expected(0));
+    read_pixels(device,queue,current_color,new_encoder,{}, {},nullptr,{}, {},expected(2));
+    read_pixels(device,queue,sample_color,sample_encoder,{}, {},nullptr,{}, {},expected(1));
+    read_pixels(device,queue,original_color,recovered_encoder,{}, {},nullptr,{}, {},expected(2));
+    for (const auto encoder:{old_encoder,new_encoder,sample_encoder,recovered_encoder}) at1HalEncoderRelease(encoder);
+    std::cout<<"resident sprites: 762 original/current/sample parameters preserve independent pixels; source writes="
+             <<source_writes<<" sample writes="<<sample_writes<<" unchanged writes="<<unchanged_writes<<'\n';
+}
+
+void exercise_sprite_identity(At1HalDevice device,At1HalQueue queue) {
+    gpu::EffectRenderer renderer;
+    gpu::Painter clear;
+    assert(renderer.init(device,queue,gpu::NearDepth::large));
+    assert(clear.init(device,gpu::NearDepth::large));
+    const Texture color(device,gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
+    const Texture depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
+    const gpu::EffectTarget target{color.view,depth.view,nullptr,side,side,255};
+    constexpr Pixel black{0,0,0,255},indexed_red{248,0,0,255},indexed_green{0,248,0,255};
+    author::Group source;
+    source.owner=0xf00d;source.lifetime=73;source.generation=1;
+    source.surfaces.push_back({{0,0,side,side}});
+    auto red_atlas=std::make_shared<at1::hse_source::IndexedImage>();
+    red_atlas->indices.resize(red_atlas->width*red_atlas->height,1);red_atlas->palette[1]=0x001f;
+    auto green_atlas=std::make_shared<at1::hse_source::IndexedImage>(*red_atlas);green_atlas->palette[1]=0x03e0;
+    source.images={{8,author::Image::Indexed{red_atlas},1},{9,author::Image::Indexed{green_atlas},1}};
+    const auto left_pose=std::make_shared<at1::hse_source::Pose>();
+    left_pose->parts={{.offset=84,.image=8,.width=2,.height=side,.x=128,.y=128,.x_scale=4096,.y_scale=4096},
+                      {.offset=28,.image=9,.width=2,.height=side,.x=132,.y=128,.x_scale=4096,.y_scale=4096}};
+    source.passes.emplace_back(author::HseDraw{0,left_pose,{{0,-8}},100,{},0,{}});
+    const auto right_pose=std::make_shared<at1::hse_source::Pose>(*left_pose);
+    right_pose->parts[0].x+=2;right_pose->parts[1].x-=2;
+    std::ranges::reverse(right_pose->parts); // different author order, same part identities
+
+    const auto prepare=[&](const std::shared_ptr<const at1::hse_source::Pose> &pose) {
+        std::get<author::HseDraw>(source.passes.front()).pose=pose;
+        return renderer.prepare(source,target,{0,255,255});
+    };
+    const auto verify=[&](const gpu::EffectRenderer::Recording &left,const gpu::EffectRenderer::Recording &right,
+                         unsigned red_first,unsigned green_first,bool moving) {
+        assert(renderer.moves_to(left,right)==moving);
+        const auto transition=renderer.match(left,&right);
+        const auto encoder=at1HalBeginEncoding(device,nullptr);assert(encoder);
+        assert(clear.encode(encoder,{target.color,target.depth,At1HalLoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
+        assert(renderer.record_sample(encoder,left,transition,.5,target));
+        std::array<Pixel,side*side> expected;
+        for(unsigned y=0;y<side;++y)for(unsigned x=0;x<side;++x) {
+            auto pixel=black;
+            if(x>=red_first && x<red_first+2)pixel=indexed_red;
+            if(x>=green_first && x<green_first+2)pixel=indexed_green;
+            expected[y*side+x]=pixel;
+        }
+        read_pixels(device,queue,color,encoder,{}, {},nullptr,{}, {},expected);
+        at1HalEncoderRelease(encoder);
+    };
+    const auto left=prepare(left_pose),right=prepare(right_pose);assert(left && right);
+    verify(*left,*right,1,3,true);
+    auto missing=std::make_shared<at1::hse_source::Pose>(*right_pose);
+    missing->parts.erase(missing->parts.begin()); // only red moves; unmatched green keeps its source pose
+    const auto partial=prepare(missing);assert(partial);
+    verify(*left,*partial,1,4,true);
+    auto duplicate_left=std::make_shared<at1::hse_source::Pose>(*left_pose);
+    duplicate_left->parts[1].offset=duplicate_left->parts[0].offset;
+    const auto ambiguous_left=prepare(duplicate_left);assert(ambiguous_left);
+    verify(*ambiguous_left,*right,1,3,true);
+    auto duplicate_right=std::make_shared<at1::hse_source::Pose>(*right_pose);
+    duplicate_right->parts[0].offset=duplicate_right->parts[1].offset;
+    duplicate_right->parts[0].x=134;
+    const auto ambiguous_right=prepare(duplicate_right);assert(ambiguous_right);
+    verify(*left,*ambiguous_right,3,4,true); // first matching right part in authored order
+    duplicate_right->parts[0].x_scale=-4096;
+    const auto incompatible_first=prepare(duplicate_right);assert(incompatible_first);
+    verify(*left,*incompatible_first,0,4,true); // query finds the second match; recording keeps the first
+    std::cout<<"sprite motion identities: reordered, missing and duplicate parts preserve existing match pixels\n";
 }
 
 void exercise_resident_working_set(At1HalDevice device,At1HalQueue queue) {
@@ -1057,6 +1214,8 @@ int main() {
     const auto queue=at1HalDeviceGetQueue(device); assert(queue);
     exercise(device,queue);
     exercise_typed_material(device,queue);
+    exercise_sprite_publication(device,queue);
+    exercise_sprite_identity(device,queue);
     exercise_internal_coverage_snapshot(device,queue);
     exercise_resident_working_set(device,queue);
     exercise_sampler_images(device,queue);
