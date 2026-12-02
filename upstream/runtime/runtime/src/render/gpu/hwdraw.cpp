@@ -1575,11 +1575,42 @@ struct WorldUvCalculation {
 };
 std::map<std::array<std::uint32_t,2>,std::weak_ptr<const WorldUvNumber>> world_uv_literals;
 std::array<std::uint32_t,2> world_uv_literal_cursor{};
+// UV producers only access immutable geometry/poses and fresh storage
+// slices. Keep their ordered dispatches together; HAL tracks dependencies
+// between dispatches, including a previous UV value used by the next one.
+class WorldUvComputeBatch {
+    At1HalEncoder encoder_{};
+    At1HalComputePass pass_{};
+public:
+    WorldUvComputeBatch()=default;
+    WorldUvComputeBatch(const WorldUvComputeBatch &)=delete;
+    ~WorldUvComputeBatch() { close(); }
+    void close() {
+        if (!pass_) return;
+        at1HalComputePassEnd(pass_);
+        at1HalComputePassRelease(std::exchange(pass_,nullptr));
+        encoder_=nullptr;
+    }
+    At1HalComputePass begin(At1HalEncoder encoder) {
+        if (encoder_!=encoder) close();
+        if (!pass_) {
+            auto desc=AT1_HAL_COMPUTE_PASS_DESCRIPTOR_INIT;
+            desc.label=sv("native UV dependencies");
+            pass_=memlog::begin_compute(encoder,&desc);
+            if (!pass_) throw std::runtime_error("Cannot begin native UV dependency pass");
+            encoder_=encoder;
+            at1HalComputePassSetPipeline(pass_,g_gpu.world_uv_pipeline);
+        }
+        return pass_;
+    }
+};
 std::shared_ptr<const WorldUvResident> resolve_world_uv_value(At1HalEncoder,
-    const std::shared_ptr<scene_source::WorldUvValue> &,const std::function<void()> &before_compute={});
+    const std::shared_ptr<scene_source::WorldUvValue> &,const std::function<void()> &before_compute={},
+    WorldUvComputeBatch *batch=nullptr);
 std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1HalEncoder,
     const std::shared_ptr<scene_source::WorldUvValue> &,
-    const std::shared_ptr<scene_source::WorldUvValue> &,double,const std::function<void()> &before_compute);
+    const std::shared_ptr<scene_source::WorldUvValue> &,double,const std::function<void()> &before_compute,
+    WorldUvComputeBatch *batch=nullptr);
 WorldParameters field_model_parameters;
 struct WorldInstance {
     SceneWorldDraw source;
@@ -7270,7 +7301,7 @@ WorldParameters own_world_uv_slice(NativeBufferSlice slice) {
 std::shared_ptr<WorldUvResident> materialize_world_uv(At1HalEncoder encoder,
         const scene_source::WorldUvExpression &expression,WorldModelUniform program,
         const scene_source::Matrix &model,const std::shared_ptr<const WorldUvResident> &dependency,
-        const std::function<void()> &before_compute,bool source_value=false) {
+        const std::function<void()> &before_compute,WorldUvComputeBatch &batch,bool source_value=false) {
     auto result=std::make_shared<WorldUvResident>();result->device=LV.ctx.device;
     if(expression.kind==scene_source::WorldUvExpression::Kind::constant) {
         auto &entry=world_uv_literals[expression.literal];
@@ -7366,15 +7397,12 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1HalEncoder encoder,
         descriptor.entryCount=2;descriptor.entries=entries;
         return memlog::new_group(LV.ctx.device,&descriptor);
     },hit);
-    auto descriptor=AT1_HAL_COMPUTE_PASS_DESCRIPTOR_INIT;descriptor.label=sv("native UV dependency");
-    const auto pass=memlog::begin_compute(encoder,&descriptor);
+    const auto pass=batch.begin(encoder);
     const std::array offsets{unsigned(pose.slice.offset),unsigned(parameters.slice.offset)};
     const auto operation_offset=unsigned(operation.offset);
-    at1HalComputePassSetPipeline(pass,g_gpu.world_uv_pipeline);
     at1HalComputePassSetBindGroup(pass,0,inputs,offsets.size(),offsets.data());
     at1HalComputePassSetBindGroup(pass,1,outputs,1,&operation_offset);
     at1HalComputePassDispatchWorkgroups(pass,1,1,1);
-    at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);
     auto number=std::make_shared<WorldUvNumber>();number->value=result->value;number->arena=result->arena;
     result->number=number;
     if(calculation) {
@@ -7385,7 +7413,8 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1HalEncoder encoder,
 }
 
 std::shared_ptr<const WorldUvResident> resolve_world_uv_value(At1HalEncoder encoder,
-        const std::shared_ptr<scene_source::WorldUvValue> &value,const std::function<void()> &before_compute) {
+        const std::shared_ptr<scene_source::WorldUvValue> &value,const std::function<void()> &before_compute,
+        WorldUvComputeBatch *batch) {
     if(!value)return {};
     std::shared_ptr<const scene_source::WorldUvExpression> expression;
     {
@@ -7397,10 +7426,12 @@ std::shared_ptr<const WorldUvResident> resolve_world_uv_value(At1HalEncoder enco
         expression=value->source;
     }
     if(!expression)throw std::runtime_error("Native UV value has no source or resident lease");
-    const auto dependency=expression->program ? resolve_world_uv_value(encoder,expression->program->uv,before_compute) : nullptr;
+    WorldUvComputeBatch local;
+    if (!batch) batch=&local;
+    const auto dependency=expression->program ? resolve_world_uv_value(encoder,expression->program->uv,before_compute,batch) : nullptr;
     scene_source::WorldDraw object;object.program=expression->program;
     auto result=materialize_world_uv(encoder,*expression,world_model_uniform(object),expression->model,
-        dependency,before_compute,true);
+        dependency,before_compute,*batch,true);
     // Only a producer within this source frame can move with its camera.
     // Older untouched history is a captured numeric value, not another scene.
     if(expression->frame==value->frame)result->sampled_source=expression;
@@ -7424,7 +7455,7 @@ std::shared_ptr<const WorldUvResident> retained_world_uv_value(
 std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1HalEncoder encoder,
         const std::shared_ptr<scene_source::WorldUvValue> &left,
         const std::shared_ptr<scene_source::WorldUvValue> &right,double alpha,
-        const std::function<void()> &before_compute) {
+        const std::function<void()> &before_compute,WorldUvComputeBatch *batch) {
     const auto a=retained_world_uv_value(left);
     if(!a || alpha<=0 || !right)return a;
     const auto b=retained_world_uv_value(right);
@@ -7434,6 +7465,8 @@ std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1HalEncoder encod
     const auto &x=a->sampled_source,&y=b->sampled_source;
     if(!x || !y || x->kind!=y->kind || x->lifetime!=y->lifetime || x->instance!=y->instance ||
        x->geometry!=y->geometry || x->vertex!=y->vertex)return a;
+    WorldUvComputeBatch local;
+    if (!batch) batch=&local;
     std::shared_ptr<WorldUvResident> result;
     if(x->kind==scene_source::WorldUvExpression::Kind::constant) {
         if(!x->interpolate_literal || !y->interpolate_literal || x->resource!=y->resource)return a;
@@ -7443,7 +7476,7 @@ std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1HalEncoder encod
             return std::bit_cast<float>((word&0x80000000u)|(magnitude>=0x00800000u ? magnitude : 0u));
         };
         for(unsigned i=0;i<2;++i)value.literal[i]=std::bit_cast<std::uint32_t>(std::lerp(number(x->literal[i]),number(y->literal[i]),float(alpha)));
-        result=materialize_world_uv(encoder,value,{},value.model,{},before_compute);
+        result=materialize_world_uv(encoder,value,{},value.model,{},before_compute,*batch);
     } else {
         if(!x->program || !y->program || x->program->program!=y->program->program ||
            x->camera.identity!=y->camera.identity || x->camera.generation!=y->camera.generation)return a;
@@ -7452,8 +7485,8 @@ std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1HalEncoder encod
         last.source.camera=y->camera;last.model=y->model;last.program=y->program;
         const auto model=scene_camera::evaluate_transform(x->model,y->model,alpha);
         if(!model)return a;
-        const auto dependency=sample_world_uv_value(encoder,x->program->uv,y->program->uv,alpha,before_compute);
-        result=materialize_world_uv(encoder,*x,sample_world_model(first,last,alpha),*model,dependency,before_compute);
+        const auto dependency=sample_world_uv_value(encoder,x->program->uv,y->program->uv,alpha,before_compute,batch);
+        result=materialize_world_uv(encoder,*x,sample_world_model(first,last,alpha),*model,dependency,before_compute,*batch);
     }
     // A compute result belongs to this optional encoder until submission.
     // Publishing it on the endpoint would let a cancelled recording poison
@@ -7816,6 +7849,7 @@ class SceneRenderPass {
     At1HalRenderPass pass_{};
     At1HalEncoder pass_encoder_{};
     NativePassCommands commands_;
+    WorldUvComputeBatch uv_dependencies_;
     std::array<At1HalTextureView,3> views_{};
     bool contains_world_{},contains_effects_{};
     scene_snapshot_batch::AttachmentSnapshot<At1HalEncoder,At1HalTexture> color_snapshot_,exact_snapshot_;
@@ -7903,6 +7937,7 @@ class SceneRenderPass {
         }
     }
     bool begin(At1HalEncoder encoder,const WorldAttachments &target) {
+        uv_dependencies_.close();
         const std::array views{target.color_view,target.exact_view,target.depth_view};
         if (pass_encoder_!=encoder || views_!=views) end_pass();
         if (!pass_) {
@@ -7987,6 +8022,7 @@ class SceneRenderPass {
         }
         if (blocks) {
             end_pass();
+            uv_dependencies_.close();
             auto desc=AT1_HAL_COMPUTE_PASS_DESCRIPTOR_INIT;
             desc.label=sv("native world indirect generation");
             const auto compute=memlog::begin_compute(encoder,&desc);
@@ -8061,6 +8097,7 @@ public:
     SceneRenderPass() = default;
     SceneRenderPass(const SceneRenderPass &) = delete;
     ~SceneRenderPass() { discard_pending();end_pass(); }
+    WorldUvComputeBatch *uv_dependencies() { return &uv_dependencies_; }
     void interrupt_for_uv_compute() {
         // The UV dependency can only write its own storage buffer. Any
         // attachment snapshots already taken are still valid after it, and
@@ -8071,6 +8108,7 @@ public:
     }
     bool close() {
         const bool ok=flush_pending();
+        uv_dependencies_.close();
         end_pass();
         // External attachment users are outside this recorder's write proof.
         color_snapshot_.invalidate();
@@ -8104,6 +8142,7 @@ public:
             if (!enqueue_native(encoder,target,run)) return false;
         } else {
             if (!flush_pending()) return false;
+            uv_dependencies_.close();
             copies(encoder,target,run);
             if (!begin(encoder,target)) return false;
             if (!contains_world_) {
@@ -8264,7 +8303,8 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         if (sampled_uv || !sample.object.program || !sample.object.program->uv) return sampled_uv;
         const auto &value=sample.object.program->uv;
         if (replay) return retained_world_uv_value(value);
-        return resolve_world_uv_value(encoder,value,[&] { world_pass.interrupt_for_uv_compute(); });
+        return resolve_world_uv_value(encoder,value,[&] { world_pass.interrupt_for_uv_compute(); },
+            world_pass.uv_dependencies());
     }();
     if(uv) {
         auto &bound=bound_program.emplace(base_program);
@@ -9245,7 +9285,7 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
                 program=sample_world_model(node.source.object,end,alpha,&cameras);
                 if (end.program && (node.source.object.program->uv || end.program->uv))
                     sampled_uv=sample_world_uv_value(encoder,node.source.object.program->uv,end.program->uv,alpha,
-                        [&] { world_pass.interrupt_for_uv_compute(); });
+                        [&] { world_pass.interrupt_for_uv_compute(); },world_pass.uv_dependencies());
             }
             if (!record_world_instance(encoder,world_pass,*geometry->bindings,node,pose,target,
                     output.color(),actual.color,actual.depth,attachment_compare,program ? &*program : nullptr,sampled_uv,&uploads))
@@ -9646,7 +9686,8 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
         switch (op.kind) {
         case LOp::Absorbed: break;
         case LOp::WorldUv:
-            resolve_world_uv_value(enc,op.world_uv,[&] { close(); world_pass.interrupt_for_uv_compute(); });
+            resolve_world_uv_value(enc,op.world_uv,[&] { close(); world_pass.interrupt_for_uv_compute(); },
+                world_pass.uv_dependencies());
             break;
         case LOp::Authored: {
             close();
