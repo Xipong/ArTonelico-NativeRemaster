@@ -112,8 +112,30 @@ SceneRenderer::~SceneRenderer() {
     if(sprite_group_)at1HalBindGroupRelease(sprite_group_);
 }
 
+SceneRenderer::SpriteBatch::SpriteBatch(SceneRenderer &owner,const MaterialPipeline &materials)
+    : owner_(owner),materials_(materials) {}
+
+SceneRenderer::SpriteBatch::~SpriteBatch() { flush(); }
+
+std::shared_ptr<const SpriteParameters> SceneRenderer::SpriteBatch::prepare(const EffectPlan::Sprite &source,bool sampled) {
+    return owner_.sprite(materials_,source,sampled,*this);
+}
+
+void SceneRenderer::SpriteBatch::write(std::uint32_t offset,const SpriteState &state) {
+    if (owner_.sprite_upload_.empty()) owner_.sprite_upload_.resize(sprite_page_bytes);
+    if (!bytes_) first_=offset;
+    std::memcpy(owner_.sprite_upload_.data()+offset-first_,&state,sizeof state);
+    bytes_=offset-first_+sizeof state;
+}
+
+void SceneRenderer::SpriteBatch::flush() {
+    if (!bytes_) return;
+    at1HalQueueWriteBuffer(owner_.queue_,owner_.sprite_page_,first_,owner_.sprite_upload_.data(),bytes_);
+    bytes_=0;
+}
+
 std::shared_ptr<const SpriteParameters> SceneRenderer::sprite(const MaterialPipeline &materials,
-                                                              const EffectPlan::Sprite &source,bool sampled) {
+        const EffectPlan::Sprite &source,bool sampled,SpriteBatch &batch) {
     if(source.lifetime && source.lifetime!=sprite_epoch_) { sprites_.clear();sprite_epoch_=source.lifetime; }
     const SpriteKey key{source.owner,source.author,source.part};
     if(const auto it=sprites_.find(key);it!=sprites_.end() && it->second.lifetime==source.lifetime &&
@@ -150,14 +172,14 @@ std::shared_ptr<const SpriteParameters> SceneRenderer::sprite(const MaterialPipe
     }
     // Each state occupies one immutable aligned range. Old recordings retain
     // the exact lease; advancing animation never overwrites an in-flight pose.
-    constexpr std::uint32_t stride=512,page_bytes=256*1024;
-    static_assert(sizeof(SpriteState)<=stride);
-    if(!sprite_page_ || sprite_tail_>page_bytes-stride) {
-        auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT;desc.size=page_bytes;
+    static_assert(sizeof(SpriteState)<=sprite_stride);
+    if(!sprite_page_ || sprite_tail_>sprite_page_bytes-sprite_stride) {
+        auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT;desc.size=sprite_page_bytes;
         desc.usage=At1HalBufferUsage_Uniform|At1HalBufferUsage_CopyDst;
         const auto page=at1HalDeviceCreateBuffer(device_,&desc);if(!page)return {};
         const auto group=materials.create_sprite(device_,page,sizeof(SpriteState));
         if(!group){at1HalBufferRelease(page);return {};}
+        batch.flush();
         if(sprite_page_)at1HalBufferRelease(sprite_page_);
         if(sprite_group_)at1HalBindGroupRelease(sprite_group_);
         sprite_page_=page;sprite_group_=group;sprite_tail_=0;
@@ -166,8 +188,9 @@ std::shared_ptr<const SpriteParameters> SceneRenderer::sprite(const MaterialPipe
     lease->vertices=unit_quad_;at1HalBufferAddRef(unit_quad_);
     lease->buffer=sprite_page_;at1HalBufferAddRef(sprite_page_);
     lease->group=sprite_group_;at1HalBindGroupAddRef(sprite_group_);
-    lease->offset=sprite_tail_;sprite_tail_+=stride;
-    at1HalQueueWriteBuffer(queue_,sprite_page_,lease->offset,&state,sizeof state);
+    lease->offset=sprite_tail_;
+    batch.write(lease->offset,state);
+    sprite_tail_+=sprite_stride;
     // A visual sample owns its transient parameters. Preserve the source
     // state's lease so an unchanged next original frame stays zero-write.
     if(!sampled)sprites_[key]={source.state,source.lifetime,source.authored_clip,lease};
@@ -175,9 +198,10 @@ std::shared_ptr<const SpriteParameters> SceneRenderer::sprite(const MaterialPipe
 }
 
 bool SceneRenderer::prepare_instances(EffectPlan &plan,const MaterialPipeline &materials) {
+    auto upload=sprite_batch(materials);
     for(auto &batch:plan.batches)for(auto &draw:batch.draws)if(draw.sprite_index!=UINT32_MAX) {
         if(draw.sprite_index>=plan.sprites.size())return false;
-        draw.sprite=sprite(materials,plan.sprites[draw.sprite_index]);
+        draw.sprite=upload.prepare(plan.sprites[draw.sprite_index]);
         if(!draw.sprite)return false;
     }
     return true;

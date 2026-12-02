@@ -1228,6 +1228,7 @@ void scene_fork_liveness_fixture() {
 #endif // AT1_NATIVE_PC_ONLY
 #include "../materials/native_pc_materials_pixels.inc"
 #ifndef AT1_NATIVE_PC_ONLY
+#include "../materials/native_pc_batching_pixels.inc"
 #include "../materials/native_pc_geometry_pixels.inc"
 #include "../materials/native_pc_depth_domain_pixels.inc"
 #include "../materials/native_pc_transition_pixels.inc"
@@ -1258,8 +1259,16 @@ int main(int argc,char **argv) try {
         return 0;
     }
 #ifndef AT1_NATIVE_PC_ONLY
+    if (argc == 2 && std::string_view(argv[1]) == "native-pc-batching") {
+        hw::pc_batching_test::pixels();
+        return 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "native-pc-indirect") {
         hw::pc_material_test::indirect_pixels();
+        return 0;
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "native-pc-sections") {
+        hw::pc_material_test::indirect_sections_pixels();
         return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "native-pc-depth-domain") {

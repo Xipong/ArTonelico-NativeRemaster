@@ -19,10 +19,11 @@ struct NativeBufferSlice {
     }
 };
 
-template<std::size_t Words,At1HalBufferUsage Usage,bool Buffered=false>
+template<std::size_t Words,At1HalBufferUsage Usage,bool Buffered=false,std::size_t Slots=128>
 class NativeParameterArena {
     using Values=std::array<std::uint32_t,Words>;
-    static constexpr std::uint64_t slots_=128;
+    static_assert(Slots>0);
+    static constexpr std::uint64_t slots_=Slots;
     At1HalBuffer page_{};
     std::uint64_t stride_{},next_{};
     Values last_{};

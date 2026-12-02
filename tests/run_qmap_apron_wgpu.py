@@ -21,6 +21,8 @@ def main():
                         help='check held native dialogue with moving meshes and depth')
     parser.add_argument('--world-uv-only', action='store_true',
                         help='check resident HiP UV dependencies and source-state sampling on Vulkan')
+    parser.add_argument('--world-uv-history-only', action='store_true',
+                        help='check exact retained UV values and recursive producers independently of raster sampling')
     parser.add_argument('--stock-stream-only', action='store_true',
                         help='check a 545-draw ordered stock stream, page uploads and exact RGBA/depth')
     parser.add_argument('--ordinary-pixels-only', action='store_true',
@@ -65,6 +67,8 @@ def main():
         cases = ['particle-motion']
     if args.world_uv_only:
         cases = ['world-uv-motion']
+    if args.world_uv_history_only:
+        cases = ['world-uv-history']
     if args.dialogue_motion_only:
         cases = ['dialogue-motion', 'ordinary-dialogue-motion']
     if args.stock_stream_only:

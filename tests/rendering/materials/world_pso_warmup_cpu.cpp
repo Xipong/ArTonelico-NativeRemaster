@@ -1,5 +1,6 @@
 // Execute production startup and material lookup with controlled driver failures.
 #include "render/gpu/hwdraw.hpp"
+#include "render/renderer.hpp"
 #include <at1/hal.h>
 #include <algorithm>
 #include <atomic>

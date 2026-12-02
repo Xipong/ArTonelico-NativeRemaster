@@ -35,6 +35,7 @@ public:
         EffectTarget scene_{};
         At1HalBindGroup scene_sample_{}; // borrowed from the recording's retained draw bindings
         std::vector<EffectPlan::Sprite> sprites_;
+        std::vector<std::uint32_t> sprite_order_; // identity lookup only; draw order stays authored
         std::vector<EffectPlan::Batch> batches_;
         std::vector<ScenePass> passes_;
     };

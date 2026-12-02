@@ -3,11 +3,40 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 
 namespace at1::wgpu_scene {
 namespace {
 using namespace effect_author;
 using Rect = std::array<std::uint32_t,4>;
+
+std::uint64_t sprite_identity(const EffectPlan::Sprite &sprite) noexcept {
+    return (std::uint64_t{sprite.author}<<32)|sprite.part;
+}
+
+template<class Visitor>
+bool matching_sprites(std::span<const EffectPlan::Sprite> left,std::span<const std::uint32_t> left_order,
+                      std::span<const EffectPlan::Sprite> right,std::span<const std::uint32_t> right_order,
+                      bool all_candidates,Visitor visit) {
+    std::size_t i=0,j=0;
+    while (i<left_order.size() && j<right_order.size()) {
+        const auto key=sprite_identity(left[left_order[i]]);
+        const auto other=sprite_identity(right[right_order[j]]);
+        if (key<other) { ++i;continue; }
+        if (other<key) { ++j;continue; }
+        auto end_left=i+1,end_right=j+1;
+        while(end_left<left_order.size() && sprite_identity(left[left_order[end_left]])==key) ++end_left;
+        while(end_right<right_order.size() && sprite_identity(right[right_order[end_right]])==key) ++end_right;
+        // Authored identities are unique. Preserve the existing generic
+        // behavior for duplicates too: matching takes the first right part,
+        // while the movement query can accept any compatible right part.
+        for (auto l=i;l<end_left;++l)
+            for (auto r=j;r<(all_candidates ? end_right : j+1);++r)
+                if (visit(left_order[l],right_order[r]))return true;
+        i=end_left;j=end_right;
+    }
+    return false;
+}
 } // namespace
 
 struct EffectRenderer::Storage {
@@ -207,6 +236,11 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
     out->vertex_count_=static_cast<std::uint32_t>(plan->vertices.size());
     if(!s.geometry.prepare_instances(*plan,s.painter.materials()))return {};
     out->sprites_=std::move(plan->sprites);
+    out->sprite_order_.resize(out->sprites_.size());
+    std::iota(out->sprite_order_.begin(),out->sprite_order_.end(),0u);
+    const auto identity=[&](std::uint32_t i) { return std::pair{sprite_identity(out->sprites_[i]),i}; };
+    if (!std::ranges::is_sorted(out->sprite_order_,{},identity))
+        std::ranges::sort(out->sprite_order_,{},identity);
     out->batches_=std::move(plan->batches);
     out->passes_.reserve(out->batches_.size());
     if(!plan->vertices.empty()) {
@@ -302,10 +336,10 @@ std::optional<SpriteState> sample_sprite(const SpriteState &a,const SpriteState 
 bool EffectRenderer::moves_to(const Recording &a,const Recording &b) const noexcept {
     if(!a.source_owner_ || a.source_owner_!=b.source_owner_ || a.source_lifetime_!=b.source_lifetime_ ||
        a.owner_.expired() || a.owner_.lock()!=b.owner_.lock())return false;
-    for(const auto &left:a.sprites_)for(const auto &right:b.sprites_)
-        if(left.author==right.author && left.part==right.part && sprite_motion(left.state,right.state) &&
-           sample_sprite(left.state,right.state,0.5))return true;
-    return false;
+    return matching_sprites(a.sprites_,a.sprite_order_,b.sprites_,b.sprite_order_,true,[&](auto i,auto j) {
+        const auto &left=a.sprites_[i].state,&right=b.sprites_[j].state;
+        return sprite_motion(left,right) && sample_sprite(left,right,0.5).has_value();
+    });
 }
 
 EffectRenderer::Transition EffectRenderer::match(const Recording &left,const Recording *right) const {
@@ -314,14 +348,10 @@ EffectRenderer::Transition EffectRenderer::match(const Recording &left,const Rec
     result.right_=right;
     if (!right || !left.source_owner_ || left.source_owner_!=right->source_owner_ ||
         left.source_lifetime_!=right->source_lifetime_ || left.owner_.lock()!=right->owner_.lock()) return result;
-    for (std::size_t i=0;i<left.sprites_.size();++i) {
-        const auto &sprite=left.sprites_[i];
-        const auto endpoint=std::ranges::find_if(right->sprites_,[&](const auto &candidate) {
-            return candidate.author==sprite.author && candidate.part==sprite.part;
-        });
-        if (endpoint!=right->sprites_.end() && sprite_motion(sprite.state,endpoint->state))
-            result.moving_sprites_.emplace_back(i,endpoint-right->sprites_.begin());
-    }
+    matching_sprites(left.sprites_,left.sprite_order_,right->sprites_,right->sprite_order_,false,[&](auto i,auto j) {
+        if (sprite_motion(left.sprites_[i].state,right->sprites_[j].state)) result.moving_sprites_.emplace_back(i,j);
+        return false;
+    });
     return result;
 }
 
@@ -351,16 +381,19 @@ bool EffectRenderer::record_sample(At1HalEncoder encoder,const Recording &left,c
     // The source recording owns the pass order and draw ranges. A sample
     // provides new attachments and only the sprite parameters that changed.
     std::vector<std::shared_ptr<const SpriteParameters>> sprites;
-    if (alpha>0) for (const auto &[i,j]:transition.moving_sprites_) {
-        auto sampled=left.sprites_[i];
-        const auto state=sample_sprite(sampled.state,right->sprites_[j].state,alpha);
-        if (!state) continue;
-        sampled.state=*state;
-        // Only an original source tick has a chart authored at that pose.
-        sampled.authored_clip=false;sampled.state.clip={};
-        if (sprites.empty()) sprites.resize(left.sprites_.size());
-        sprites[i]=owner->geometry.sprite(owner->painter.materials(),sampled,true);
-        if (!sprites[i]) return false;
+    if (alpha>0) {
+        auto upload=owner->geometry.sprite_batch(owner->painter.materials());
+        for (const auto &[i,j]:transition.moving_sprites_) {
+            auto sampled=left.sprites_[i];
+            const auto state=sample_sprite(sampled.state,right->sprites_[j].state,alpha);
+            if (!state) continue;
+            sampled.state=*state;
+            // Only an original source tick has a chart authored at that pose.
+            sampled.authored_clip=false;sampled.state.clip={};
+            if (sprites.empty()) sprites.resize(left.sprites_.size());
+            sprites[i]=upload.prepare(sampled,true);
+            if (!sprites[i]) return false;
+        }
     }
     const Painter::DrawSubstitutions substitutions{scene_material ? left.scene_sample_ : nullptr,scene_material,sprites};
     const Painter::RecordingView view{
