@@ -116,8 +116,8 @@ int main(int argc, char **argv) {
     check(refused && submissions==2 && !std::memcmp(&c,&before_wide,sizeof c));
     accept=true;
     check(page::draw_native_list(c,b)==2 && submissions==3);
-    check(ui::target_x(captured)==179 && ui::target_width(captured)==432);
-    check(captured.x==179 && captured.width==432);
+    check(ui::target_x(captured)==179 && ui::target_width(captured)==456);
+    check(captured.x==179 && captured.width==456);
     const auto wide=captured;
     const auto extremes=[](const ui::Canvas &canvas,int y) {
         // Compare submitted source glyph quads in exact 1/96 logical pixels.
@@ -135,8 +135,8 @@ int main(int argc, char **argv) {
     // transform or source-glyph compression. The sprite owners use these
     // same source anchors and are projected together with the text.
     // The 14px tile is centered in the original 26px plate: 27 + 6.
-    check(extremes(wide,4)[0]==232*96 && extremes(wide,33)==std::array{232*96,534*96});
-    check(extremes(wide,62)==std::array{236*96,538*96});
+    check(extremes(wide,4)[0]==232*96 && extremes(wide,33)==std::array{232*96,596*96});
+    check(extremes(wide,62)==std::array{236*96,600*96});
     submissions=0;
     c=before_wide;host.widescreen=false;page::host_publish(host);
     page::decorate_child_chrome(h,b,host,0,false);
@@ -266,8 +266,8 @@ int main(int argc, char **argv) {
         host.packs = false;
         host.controls = true;
         host.controls_page = 3;
-        const char *bindings[] = {"Cross: Keypad Enter", "Circle: Left Ctrl", "Square: Backspace",
-                                  "Triangle: Keyboard Illumination Toggle"};
+        const char *bindings[] = {"Jump/Back: Keypad Enter", "Talk/OK: Left Ctrl", "Square: Backspace",
+                                  "Game menu: Keyboard Illumination Toggle"};
         for (unsigned i = 0; i < host.key_rows.size(); ++i)
             std::snprintf(host.key_rows[i].data(), host.key_rows[i].size(), "%s", bindings[i]);
         views.push_back(host);

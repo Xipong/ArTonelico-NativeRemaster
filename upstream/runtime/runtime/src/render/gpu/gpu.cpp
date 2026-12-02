@@ -190,6 +190,7 @@ std::atomic<bool> g_present_inflight{false};
 // Render owner only. The due source keeps its turn across a busy post handoff.
 std::uint64_t g_canonical_worker_source = 0;
 std::uint64_t g_inflight_retained_revision = 0;
+std::uint64_t g_inflight_visible_source = 0;
 unsigned g_inflight_playout_ticks = 0;
 std::uint64_t g_overlay_revision = 0, g_inflight_overlay_revision = 0;
 std::atomic<std::uint64_t> g_presented_overlay_revision{0};
@@ -215,8 +216,9 @@ void retire_pending_picture(std::uint64_t replacing = 0) {
     }
 }
 void start_present(std::uint64_t source, bool retained_source = false, std::uint64_t older_revision = 0,
-                   unsigned playout_ticks = 0) {
+                   unsigned playout_ticks = 0, std::uint64_t visible_source = 0) {
     g_inflight_retained_revision = older_revision ? older_revision : retained_source ? g_picture.revision : 0;
+    g_inflight_visible_source = visible_source;
     g_inflight_playout_ticks = playout_ticks;
     g_inflight_overlay_revision = g_overlay_revision;
     g_inflight_present_source.store(source);
@@ -237,6 +239,13 @@ void acknowledge_present(std::uint64_t frame,bool success,WindowReceipts receipt
         if (source) desktop_input::pointer_bridge().shown_scene(
             native_pointer_source_timeline(source),native_pointer_source_frame(source),false,geometry,
             source_viewport_matches ? g_inflight_playout_ticks : 0);
+        else if (const auto visible=g_inflight_visible_source) {
+            // A retry can show retained color after its one source ACK failed.
+            // Publish the visible image without reviving that ACK or its credit.
+            desktop_input::pointer_bridge().shown_optional_scene(
+                native_pointer_source_timeline(visible),native_pointer_source_frame(visible),false,
+                source_viewport_matches ? geometry : desktop_input::GeometryReceipt{});
+        }
         g_presented_overlay_revision.store(g_inflight_overlay_revision,std::memory_order_release);
         if (frame && source && host_presentation::interpolation_hz()) {
             g_last_native_source = frame;
@@ -904,6 +913,7 @@ struct SpriteImageMaterial {
     scene_source::PaletteSource palette;
     owned_image::TextureLease texture;
     std::uint64_t surface{};
+    std::uint32_t sample_u{};
     bool operator==(const SpriteImageMaterial &) const = default;
 };
 struct Batch {
@@ -3721,8 +3731,18 @@ static void append_scene_material(Batch &batch, const std::uint32_t *raster,
     material.mip_policy = mipmaps[0];
     material.image = source.texture;
     material.surface = source.surface;
+    material.sample_u = source.sample_u;
     batch.last_source = source;
     batch.any_mip |= material.mip_policy != 0;
+}
+
+static void record_pointer_sprite(Batch &batch,const Vertex *vertices) {
+    const auto *proof=at1::hud_source::active_pointer;
+    if(!proof || !at1::hud_source::current(*proof))return;
+    const auto xyz=[](const Vertex &v) {return std::uint64_t(v.x)|(std::uint64_t(v.y)<<16)|(std::uint64_t(v.z)<<32);};
+    if(xyz(vertices[0])!=proof->first.actual || xyz(vertices[1])!=proof->second.actual)return;
+    if(batch.pointer_count==batch.pointer_parts.size())batch.pointer_overflow=true;
+    else batch.pointer_parts[batch.pointer_count++]={std::uint32_t(batch.prims.size()/kPrimWords),proof->first};
 }
 
 // Preserve real source geometry before the fixed GS scissor discards it.
@@ -3764,6 +3784,7 @@ static bool draw_native_unclipped(const State &st, std::uint64_t attr, const Set
     }
     mark_scene_static_material(s,record,vertex_count,bool(source_image.texture));
     record[0]=0; record[2]=0; record[3]=std::uint32_t(b.maxx)|(std::uint32_t(b.maxy)<<16);
+    if((attr&7u)==6 && vertex_count==2)record_pointer_sprite(b,vertices);
     b.prims.append(record,kPrimWords);
 
     plan_hd(1);
@@ -3791,7 +3812,7 @@ static std::optional<hw::ScenePartySprite> scene_party_sprite(const Vertex *v,un
         source.reserved,packets::scene_party_card(source.family)}};
 }
 
-static bool draw_impl(const State &st, const Vertex *v, int count) {
+static bool draw_impl(const State &st, const Vertex *v, int count, std::uint32_t sample_u) {
     if (draw_original_hud(st,v,count))return true;
     std::uint64_t attr = st.prim;
     const std::uint32_t prim = static_cast<std::uint32_t>(st.prim) & 7u;
@@ -3811,7 +3832,8 @@ static bool draw_impl(const State &st, const Vertex *v, int count) {
     }
     const std::uint32_t *setup = cache.setup;
     const std::uint32_t flags = cache.flags;
-    const auto source_image=scene_sprite_image(st,v,count,setup,cache.mip);
+    auto source_image=scene_sprite_image(st,v,count,setup,cache.mip);
+    source_image.sample_u=sample_u;
     const bool fst = flags & 16u, iip = flags & 1u;
     const int ofx = static_cast<int>(c.xyoffset & 0xFFFFu), ofy = static_cast<int>((c.xyoffset >> 32) & 0xFFFFu);
     const int scax0 = static_cast<int>(setup[10] & 0xFFFFu), scax1 = static_cast<int>(setup[10] >> 16);
@@ -3931,8 +3953,8 @@ static bool draw_impl(const State &st, const Vertex *v, int count) {
         ? scene_battle_caption(request,setup,v,count,prim) : battle::no_caption;
     const bool same_caption = !track_texture || (!b.material_evidence.empty() &&
         b.material_evidence.back().caption == caption);
-    const bool same_image = materials && b.last_source == source_image;
-    const bool same_material = same_image && same_caption &&
+    const bool same_source = materials && b.last_source == source_image;
+    const bool same_material = same_source && same_caption &&
         (b.setup_serial == cache.serial ||
          (std::equal(b.materials.back().raster.words.begin(),b.materials.back().raster.words.end(),setup) &&
           b.materials.back().mip_policy == cache.mip[0] &&
@@ -3950,13 +3972,7 @@ static bool draw_impl(const State &st, const Vertex *v, int count) {
     rec[2] = static_cast<std::uint32_t>(minx) | (static_cast<std::uint32_t>(miny) << 16);
     rec[3] = static_cast<std::uint32_t>(maxx) | (static_cast<std::uint32_t>(maxy) << 16);
     if (g_pc_scene && prim==6 && count==2) {
-        if (const auto *p=at1::hud_source::active_pointer; p && at1::hud_source::current(*p)) {
-            const auto xyz=[](const Vertex &a) {return std::uint64_t(a.x)|(std::uint64_t(a.y)<<16)|(std::uint64_t(a.z)<<32);};
-            if (xyz(v[0])==p->first.actual && xyz(v[1])==p->second.actual) {
-                if (b.pointer_count==b.pointer_parts.size()) b.pointer_overflow=true;
-                else b.pointer_parts[b.pointer_count++]={std::uint32_t(b.prims.size()/kPrimWords),p->first};
-            }
-        }
+        record_pointer_sprite(b,v);
         if (const auto *p=at1::hud_source::active_portrait; p && p->first.portrait.invocation &&
             at1::hud_source::current(*p)) {
             const auto xyz=[](const Vertex &a) {return std::uint64_t(a.x)|(std::uint64_t(a.y)<<16)|(std::uint64_t(a.z)<<32);};
@@ -3993,8 +4009,8 @@ static bool draw_impl(const State &st, const Vertex *v, int count) {
     return true; // the ordered batch owns this primitive
 }
 
-void draw(const State &st, const Vertex *v, int count) {
-    draw_impl(st,v,count);
+void draw(const State &st, const Vertex *v, int count, std::uint32_t sample_u) {
+    draw_impl(st,v,count,sample_u);
 }
 
 
@@ -4091,7 +4107,8 @@ namespace {
 #include "native_image_ingress.inc"
 }
 
-void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,std::span<const std::uint8_t> rgb) {
+void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
+                          std::span<const std::uint8_t> rgb,bool surround) {
     if (!resource || !width || !height || width>2048 || height>2048 || rgb.size()!=std::size_t(width)*height*3)
         throw std::invalid_argument("invalid native surface RGB image");
     auto image=std::make_shared<at1::hd::Image>();
@@ -4102,7 +4119,7 @@ void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
     image->blocks=std::move(pixels);
     flush_all();
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-    hw::scene_surface_rgb24(resource,width,height,std::move(image));
+    hw::scene_surface_rgb24(resource,width,height,std::move(image),surround);
 }
 
 void publish_image(const at1_tim2_transfer::Upload &source) {
@@ -5505,7 +5522,7 @@ PictureAdmission present_retained(bool handoff_idle) {
         const auto timing=host_presentation::source_edge.motion_timing(frame);
         if (timing.deadline==picture.motion_deadline) playout_ticks=timing.playout_ticks;
     }
-    start_present(pending,true,older ? picture.revision : 0,playout_ticks);
+    start_present(pending,true,older ? picture.revision : 0,playout_ticks,picture.pointer_source);
     source_ledger.record("retained-attempt",frame,picture.held_world_of,picture.motion_deadline,older);
     static FakeStatus fake;
     At1HalSurfaceTexture st = AT1_HAL_SURFACE_TEXTURE_INIT;
@@ -5817,17 +5834,21 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
         tail_trace::event("motion-surface-present",pair.after,requested.ordinal,result,
                           present_begin,PresentationClock::now());
     require_presented(result,"motion-blit",pair.after);
-    // The mixed replay does not attest a scene-wide camera. Only a genuinely
-    // shown interior suppresses new world picks; an expired-acquire fallback
-    // actually shows the last original again and restores its exact camera.
+    // A mixed replay can name its endpoint sources. Field input qualifies
+    // both original cameras before using a click made on the replay.
     auto visible_ui=left.pointer_geometry;
     if (fresh) {
         if (!desktop_input::same_visible_ui(left.pointer_geometry,right.pointer_geometry) ||
             (middle && !desktop_input::same_visible_ui(left.pointer_geometry,middle->pointer_geometry))) visible_ui.reset();
     } else if (use_last) visible_ui=last.picture.pointer_geometry;
-    if (left.pointer_source) desktop_input::pointer_bridge().shown_optional_scene(
-        native_pointer_source_timeline(left.pointer_source),
-        native_pointer_source_frame(left.pointer_source),fresh || use_last,visible_ui);
+    if (left.pointer_source) {
+        const auto timeline=native_pointer_source_timeline(left.pointer_source);
+        const auto world_right=(fresh || use_last) && right.pointer_source &&
+            native_pointer_source_timeline(right.pointer_source)==timeline ?
+            native_pointer_source_frame(right.pointer_source) : 0;
+        desktop_input::pointer_bridge().shown_optional_scene(timeline,
+            native_pointer_source_frame(left.pointer_source),fresh || use_last,visible_ui,world_right);
+    }
     host_presentation::completed(true,0); // host present count only, never a world source receipt
     if (sampled) motion_witness().presented(result);
     at1HalTextureViewRelease(view);

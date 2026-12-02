@@ -31,7 +31,7 @@ void fault_after_observe(Cpu &c,bp::Seam seam){
  bp::set_hooks({observe,pressed,kernel::set_battle_target_pointer_focus,
  [](Cpu&c,unsigned p){return co.selector_cancel_pressed(c,{g_ram,kRamSize},p);},
  [](Cpu&c,unsigned p,bool d){return co.battle_navigation_pressed(c,{g_ram,kRamSize},p,d);},
- [](Cpu&c,unsigned p,unsigned pc){return co.battle_ring_read(c,{g_ram,kRamSize},p,pc);}});'''),
+ [](Cpu&c,unsigned p,unsigned pc){return co.battle_ring_read(c,{g_ram,kRamSize},p,pc);},nullptr,primitive_drawn});'''),
  ('for(bool pressed_edge:{false,true})for(unsigned pad:', 'for(bool pressed_edge:{true})for(unsigned pad:'),
  ('st32(0xadea28,pad);const auto before=dispatch_count;accept(pressed_edge?pad:0);', '''present();const auto before=dispatch_count;
  st32(0xadea28,0xffff0000u);
@@ -60,11 +60,21 @@ void fault_after_observe(Cpu &c,bp::Seam seam){
   accepted_native(g_cpu,0,0);check(g_cpu.pc==0x1cf874&&g_cpu.r[2].sw[0]==-1&&ld16(W+1068)==1,"native disabled confirm arbitration");
   st32(0xadea30,0);accept();check(ld16(W+1068)==1,"native confirm left pending wheel");
  }
- for(unsigned mode=0;mode<3;++mode){unsigned initial=0;birth();SETUP
-  transport.publish_environment({true,true,mode==2,7});
+ for(unsigned mode=0;mode<2;++mode){unsigned initial=0;birth();SETUP
+  transport.publish_environment({true,true,false,7});
   if(mode==1){render_sword();submit(false);}else present();
   auto result=transport.wheel(tick,mode==0?1:300*65536/640,mode==0?1:190*65536/448,1);
-  if(mode)check(!result.owned,"failed ACK/wide ring admitted");accept();check(ld16(W+1068)==0,"unproven ring wheel moved");
+  if(mode)check(!result.owned,"failed ACK admitted ring wheel");accept();check(ld16(W+1068)==0,"unproven ring wheel moved");
+ }
+ transport.publish_environment({true,true,true,7});
+ {unsigned initial=0;birth();SETUP
+  // Source x=[410,470] appears at [387.5,432.5] on the wide display.
+  present(130);const auto before=dispatch_count;
+  const auto wheel_wide=[](int x){return transport.wheel_window(tick,2*x,305,{0,0,1280,720},7,-1);};
+  wheel_wide(455);accept();check(ld16(W+1068)==0,"wide wheel navigated at untransformed icon coordinates");
+  check(wheel_wide(400).generation!=0,"wide wheel did not acquire the shown ring");
+  accept();check(ld16(W+1068)==1&&dispatch_count==before&&g_cpu.r[2].sw[0]==-1,
+                 "wide wheel did not select the next command in the original ring");
  }
  transport.publish_environment({true,true,false,7});
 '''.replace('SETUP',setup)

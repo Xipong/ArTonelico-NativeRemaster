@@ -1,4 +1,5 @@
 #pragma once
+#include "at1_input_prompts.hpp"
 #include "at1_screen_source.hpp"
 #include "at1_text_renderer.hpp"
 #include "at1_tim2_transfer.hpp"
@@ -119,16 +120,43 @@ inline Image make_image(const Caption &caption,ui::LabelRaster face) {
     return out;
 }
 
+inline std::u32string keyboard_hint(std::uint64_t packed) {
+    namespace input=at1_input_prompts;
+    if (!packed) return std::u32string(captions.front().text);
+    std::u32string text=U"Нажмите ";
+    switch (packed) {
+    case input::title_key("ENTER"): text+=U"Enter"; break;
+    case input::title_key("SPACE"): text+=U"Пробел"; break;
+    case input::title_key("M1"): text+=U"ЛКМ"; break;
+    case input::title_key("M2"): text+=U"ПКМ"; break;
+    case input::title_key("M3"): text+=U"СКМ"; break;
+    default:
+        for (int shift=56;shift>=0;shift-=8) {
+            const auto ch=char32_t((packed>>shift)&255);
+            if (ch) text+=ch;
+        }
+    }
+    return text;
+}
+
 inline void paint(Cpu &cpu,unsigned index,screen_source::Draw &draw) {
     constexpr std::uint64_t object=0xca00000000000000ull;
     const at1_tim2_transfer::SourceIdentity source{object+index+1,0,0};
     const auto &caption=captions.at(index);
     const unsigned scale=caption.width==256 ? 2 : ui::label_raster_density;
     const unsigned width=std::bit_ceil(caption.width*scale+1),height=std::bit_ceil(caption.height*scale+1);
-    if(!at1_tim2_transfer::published(source)) {
-        const auto image=make_image(caption,raster);
+    static thread_local std::uint64_t previous_title_key=0;
+    namespace input=at1_input_prompts;
+    const auto title_key=index==0 && input::title_device.load(std::memory_order_relaxed)==input::Device::keyboard_mouse
+        ? input::title_keyboard.load(std::memory_order_relaxed) : 0;
+    if(!at1_tim2_transfer::published(source) || (index==0 && title_key!=previous_title_key)) {
+        const auto hint=index==0 ? keyboard_hint(title_key) : std::u32string{};
+        auto current=caption;
+        if (index==0) current.text=hint;
+        const auto image=make_image(current,raster);
         if(!at1_tim2_transfer::publish(cpu,draw.context,{source,image.width,image.height,0,image.pixels}))
             throw std::runtime_error("Native title caption publication failed");
+        if (index==0) previous_title_key=title_key;
     }
     constexpr auto texture_function=(1ull<<34)|(3ull<<35);
     const auto tex0=(draw.texture.tex0&texture_function)|(std::uint64_t((width+63)/64)<<14)|

@@ -35,14 +35,18 @@ struct Fixture {
             ram[r++]=v.tag; ram[r++]=v.height0; ram[r++]=v.height1;
         }
     }
-    std::optional<World> click(World target, Matrix m=perspective, World from=start) const {
+    std::optional<World> click(World target, Matrix m=perspective, World from=start,
+                               float x_scale=at1::camera::classic_x_scale) const {
         const auto v=[&](unsigned i) {
             return m[i]+0.0; // Retain double in the source projection fixture.
         };
         const auto project=[&](unsigned r) {
             return v(r)*target[0]+v(r+4)*target[1]+v(r+8)*target[2]+v(r+12);
         };
-        return pick(ram,map,m,int(16*project(0)/project(3)),int(16*project(1)/project(3)),from);
+        const auto w=project(3);
+        const auto x=at1::camera::project_x(project(0)/w-1728,640,x_scale);
+        const auto y=project(1)/w-1824;
+        return pick(ram,map,m,int(x*65536/640),int(y*65536/448),x_scale,from);
     }
 };
 }
@@ -71,15 +75,16 @@ int main() {
     const auto ramp=f.click(on_ramp);
     check(ramp && std::abs((*ramp)[1]-on_ramp[1])<0.1,"ramp hit");
     f.set(0,0,{{0,0,0}});
-    check(!pick(f.ram,map,perspective,1728*16-1,2010*16,start),"offscreen left");
-    check(!pick(f.ram,map,perspective,2048*16,2272*16,start),"offscreen bottom");
-    check(!pick(f.ram,map,{},2048*16,2010*16,start),"degenerate camera");
+    check(!pick(f.ram,map,perspective,-1,32768,1.f,start),"offscreen left");
+    check(!pick(f.ram,map,perspective,32768,65536,1.f,start),"offscreen bottom");
+    check(!pick(f.ram,map,{},32768,32768,1.f,start),"degenerate camera");
+    check(!pick(f.ram,map,perspective,32768,32768,0.f,start),"invalid display chart");
     auto behind=perspective;
     for (auto& v:behind) v=-v;
     check(!f.click(target,behind),"behind camera");
     auto nonfinite=perspective;
     nonfinite[5]=std::numeric_limits<float>::infinity();
-    check(!pick(f.ram,map,nonfinite,2048*16,2010*16,start),"nonfinite camera");
+    check(!pick(f.ram,map,nonfinite,32768,32768,1.f,start),"nonfinite camera");
     f.set(0,0,{{31,0,0}});
     check(!f.click(target),"unknown shape");
     f.put(f.cell(0,0)+4,0xfffffff8u);
@@ -89,8 +94,28 @@ int main() {
     f.set(4,4,{{0,0,0}});
     f.ram[f.cell(0,0)]=0;
     check(!f.click({320,0,315}),"beyond radial cap");
-    check(!pick(f.ram,map,perspective,2048*16,2010*16,{-1,0,0}),"source actor outside map");
+    check(!pick(f.ram,map,perspective,32768,32768,1.f,{-1,0,0}),"source actor outside map");
     f.put(map+12,0xfffffff8u);
     check(!f.click(target),"cell span out of RAM");
+    Fixture wide;
+    for (unsigned x=0;x<3;++x) wide.set(x,0,{{0,0,0}});
+    auto shifted=perspective;
+    shifted[12]-=105*512;
+    const World center{105,0,20}, left{10,0,20}, right{200,0,20};
+    constexpr auto scale=at1::camera::wide_x_scale;
+    check(!wide.click(left,shifted,center) && !wide.click(right,shifted,center),"side floor is offscreen in 4:3");
+    for (const auto point : {left,right}) {
+        const auto wide_hit=wide.click(point,shifted,center,scale);
+        check(wide_hit && std::hypot((*wide_hit)[0]-point[0],(*wide_hit)[2]-point[2])<0.03,
+              "native 16:9 side floor roundtrip");
+    }
+    const auto viewport_y=int((124+25000./120)*65536/448);
+    const auto edge=[&](int x) {return pick(wide.ram,map,shifted,x,viewport_y,scale,center);};
+    check(edge(0) && edge(65535),"first and last points inside the wide viewport");
+    check(!edge(-1) && !edge(65536),"wide viewport is half-open even when floor continues");
+    wide.set(2,0,{});
+    check(!wide.click(right,shifted,center,scale),"wide viewport does not invent an absent floor");
+    wide.set(2,0,{{0x20,0,0}});
+    check(!wide.click(right,shifted,center,scale),"wide viewport does not accept a blocked collision category");
     std::cout<<"PASS field floor picker bounded projection and refusal fixtures\n";
 }

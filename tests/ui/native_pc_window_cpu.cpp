@@ -50,8 +50,11 @@ int main() {
         for(unsigned i=0;i<page::rows;++i) {
             const auto r=p.bounds[i];assert(r[0]<r[2]&&r[1]<r[3]);
             if (wide) {
-                const int left=179+page::read<std::uint16_t>(f.widget(i)+4);
-                assert(r[0]==display_x96(left,wide) && r[2]==display_x96(left+322,wide));
+                const auto widget=f.widget(i);
+                const int left=179+page::read<std::uint16_t>(widget+4);
+                const auto width=page::read<std::uint32_t>(widget+16);
+                assert(width==384 && page::read<std::uint32_t>(f.widget(page::bezel_slot+i)+16)==width);
+                assert(r[0]==display_x96(left,wide) && r[2]==display_x96(left+width,wide));
                 const auto authored_x=page::read<std::uint16_t>(f.list+(i+1)*48+4);
                 assert(179+authored_x==left+10);
                 const auto q=std::find_if(captured.glyphs.begin(),captured.glyphs.end(),
@@ -62,7 +65,7 @@ int main() {
                 const auto last=std::find_if(captured.glyphs.rbegin(),captured.glyphs.rend(),
                     [&](const auto &g){return g.y==q->y;});
                 assert(last!=captured.glyphs.rend());
-                assert(captured.x*24+ui::right24(*last)<=(left+12+322-10)*24);
+                assert(captured.x*24+ui::right24(*last)<=(left+12+int(width)-10)*24);
             }
             const auto dx=display_x96(12,wide)-display_x96(0,wide);
             assert(moved.bounds[i]==(std::array{r[0]+dx,r[1]+3*page::pointer_units,

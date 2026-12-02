@@ -164,8 +164,9 @@ inline bool valid_ink(const Canvas &c) {
 }
 inline bool valid(const Canvas &c) {
     const bool placement=!c.wide_origin || (c.width<=max_canvas_width && c.height<=max_canvas_height &&
-        (*c.wide_origin)[0]>=0 && (*c.wide_origin)[1]>=0 &&
-        (*c.wide_origin)[0]<=640-int(c.width) && (*c.wide_origin)[1]<=448-int(c.height));
+        (*c.wide_origin)[0]>=-int(max_canvas_width) && (*c.wide_origin)[1]>=0 &&
+        (*c.wide_origin)[0]<=2*int(max_canvas_width)-int(c.width) &&
+        (*c.wide_origin)[1]<=int(max_canvas_height)-int(c.height));
     return placement && valid_source_paint(c) && (c.raster_scale == 1 || c.raster_scale == 2 || c.raster_scale == 4) &&
         c.width && c.width <= max_canvas_width && c.height && c.height <= max_canvas_height &&
         c.x >= 0 && c.y >= 0 && c.x <= 2048 - int(c.width) && c.y <= 2048 - int(c.height) &&

@@ -30,6 +30,7 @@ void check(bool ok, const std::source_location where=std::source_location::curre
 bool raster(char32_t scalar, at1::native_ui::Glyph &glyph) {
     glyph.advance = 12;
     glyph.alpha4[0] = std::uint8_t(scalar);
+    glyph.alpha4[12] = std::uint8_t(scalar >> 8);
     // Column 2 exists in the actual 24px glyph ABI but is skipped by the
     // old floor(x*24/14) sampling. A 28px target must retain it.
     if (scalar != U' ') for (unsigned y = 0; y < 24; ++y) glyph.alpha4[y * 12 + 1] = 15;
@@ -349,29 +350,54 @@ int main() {
     page::create_child(h,b);page::write<std::uint16_t>(owner+b.selected_offset,0);
     page::decorate_child_chrome(h,b,host,0,false);
     draw();seal();check(co.owner()==ps2::at1_desktop_pointer::Owner::pc_page);
-    const auto wide_x=[](int source){return 80*pu+72*source;};
-    check(page::pointer_shown.bounds[0]==std::array{wide_x(222),pu*79,wide_x(544),pu*105});
-    check(page::pointer_shown.arrows[0]==std::array{wide_x(202),pu*82,wide_x(218),pu*102});
-    check(page::pointer_shown.arrows[1]==std::array{wide_x(548),pu*82,wide_x(564),pu*102});
-    const auto tap=[&](int x,int y) {
-        transport.click(ps2::pc_frame,x*65536/640,y*65536/448,false);update();
+    // Use the visible guest sprite records as the geometry oracle. Map their
+    // edges through the fixture's source origin and default 3/4 X scale.
+    const auto widget_box=[&](unsigned widget,bool wide,bool arrow=false) {
+        check(page::read<std::uint16_t>(widget+8)==0);
+        const auto x=179+page::read<std::uint16_t>(widget+4);
+        const auto y=52+page::read<std::uint16_t>(widget+6);
+        const auto sprite=page::read<std::uint32_t>(widget);
+        const int width=arrow ? page::read<std::uint16_t>(sprite+10) : page::read<std::uint32_t>(widget+16);
+        const int height=arrow ? page::read<std::uint16_t>(sprite+12) : page::read<std::uint32_t>(widget+20);
+        const auto project_x=[=](int source){return wide ? (80*pu+72*source) : pu*source;};
+        return std::array{project_x(x),pu*y,project_x(x+width),pu*(y+height)};
     };
-    for(const auto &[x,step]:std::array<std::pair<int,int>,3>{{{238,-1},{497,1},{248,1}}}) {
-        draw();seal();tap(x,90);
+    const auto first_plate=h+page::child_offset;
+    const auto row_box=widget_box(first_plate,true);
+    const auto next_row_box=widget_box(first_plate+48,true);
+    const auto left_arrow_box=widget_box(first_plate+page::arrow_slot*48,true,true);
+    const auto right_arrow_box=widget_box(first_plate+(page::arrow_slot+1)*48,true,true);
+    check(page::read<std::uint32_t>(first_plate+16)==384);
+    check(page::pointer_shown.bounds[0]==row_box);
+    check(page::pointer_shown.arrow_row==0);
+    check(page::pointer_shown.arrows==std::array{left_arrow_box,right_arrow_box});
+    const auto tap=[&](int x,int y) {
+        const int nx=int(std::int64_t(x)*65536/(pu*640));
+        const int ny=int(std::int64_t(y)*65536/(pu*448));
+        const auto result=transport.click(ps2::pc_frame,nx,ny,false);
+        check(result.owned&&!result.buttons);update();
+    };
+    const int row_y=(row_box[1]+row_box[3])/2;
+    const int left_arrow_x=(left_arrow_box[0]+left_arrow_box[2])/2;
+    const int right_arrow_x=(right_arrow_box[0]+right_arrow_box[2])/2;
+    const int row_padding_x=row_box[0]+2*pu;
+    for(const auto &[x,step]:std::array<std::pair<int,int>,3>{{{left_arrow_x,-1},{right_arrow_x,1},{row_padding_x,1}}}) {
+        draw();seal();tap(x,row_y);
         check(page::host_take(request)&&request.command==page::Command::resolution&&request.step==step);
         check(page::host_complete(request,host,true));update();
     }
     draw();seal();page::write(b.input+8,128u); // original pad Left beats mouse increment
-    tap(497,90);check(page::host_take(request)&&request.command==page::Command::resolution&&request.step==-1);
+    tap(right_arrow_x,row_y);check(page::host_take(request)&&request.command==page::Command::resolution&&request.step==-1);
     page::write(b.input+8,0u);
     check(page::host_complete(request,host,true));update();
-    // Arrow gap and row gutter cannot trigger adjacent controls. Drift after
+    // Arrow gaps and row gutter cannot trigger adjacent controls. Drift after
     // ACK also invalidates the target, even with unchanged row text.
-    draw();seal();tap(245,90);check(!page::host_take(request));
-    tap(300,107);check(!page::host_take(request));
-    draw();seal();const auto first_plate=h+page::child_offset;
-    page::write<std::uint16_t>(first_plate+4,44);tap(248,90);check(!page::host_take(request));
-    page::write<std::uint16_t>(first_plate+4,43);draw();seal();
+    draw();seal();tap((left_arrow_box[2]+row_box[0])/2,row_y);check(!page::host_take(request));
+    tap((row_box[2]+right_arrow_box[0])/2,row_y);check(!page::host_take(request));
+    tap((row_box[0]+row_box[2])/2,(row_box[3]+next_row_box[1])/2);check(!page::host_take(request));
+    draw();seal();const auto plate_x=page::read<std::uint16_t>(first_plate+4);
+    page::write<std::uint16_t>(first_plate+4,plate_x+1);tap(row_padding_x,row_y);check(!page::host_take(request));
+    page::write(first_plate+4,plate_x);draw();seal();
     const auto bounds=page::pointer_shown.bounds[2];
     const int midy=int(std::int64_t(bounds[1]+bounds[3])*65536/(2*pu*448));
     for(int edge:{bounds[0]-pu,bounds[2]+pu}){
@@ -390,7 +416,9 @@ int main() {
     // The original list reaches the final appended label after rendering all
     // original rows. Only that suffix is replaced; the sentinel ends the list.
     b.widget_bytes=47*48;
-    const unsigned rootlabel=h+page::root_offset+b.widget_bytes;
+    const unsigned rootplate=h+page::root_offset+b.widget_bytes;
+    const unsigned rootlabel=rootplate+48;
+    page::prepare_root_entry(h,b,false);
     page::text_widget(rootlabel,h,9,b);
     page::write<std::uint32_t>(rootlabel+48,0);
     page::string(h,9,"  PC settings");
@@ -407,8 +435,12 @@ int main() {
         check(submissions==before+1);
         check(!transport.click(ps2::pc_frame,30000,40000,false).owned);
         seal();
-        check(page::pointer_shown.root && captured.glyphs.size()==14);
-        check(page::pointer_shown.bounds[0][0]==24*(wide?320+3*(179+20):4*(179+20)));
+        check(page::pointer_shown.root);
+        std::u32string rendered_label;
+        for(const auto &quad:captured.glyphs)
+            rendered_label.push_back(char32_t(quad.glyph.alpha4[0]) | (char32_t(quad.glyph.alpha4[12]) << 8));
+        check(rendered_label==U"Настройки ПК");
+        check(page::pointer_shown.bounds[0]==widget_box(rootplate,wide));
         // Root right-click is deliberately not advertised as Back.
         const auto &r=page::pointer_shown.bounds[0];
         const auto right=transport.click(ps2::pc_frame,int(std::int64_t(r[0]+r[2])*65536/(2*pu*640)),

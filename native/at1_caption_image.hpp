@@ -26,16 +26,21 @@ inline Image prepare(const ::at1::native_ui::Canvas &canvas) {
     return out;
 }
 
-inline bool paint(Cpu &cpu,const Image &image,at1_tim2_transfer::SourceIdentity source,
-                  std::array<unsigned,4> uv,screen_source::Draw &draw) {
-    if(uv[2]>=image.width*16 || uv[2]>0x3fff || uv[3]>=image.height*16 || uv[3]>0x3fff)return false;
+inline ::at1::hud_source::TextureSource texture(Cpu &cpu,const Image &image,
+        at1_tim2_transfer::SourceIdentity source,const screen_source::Draw &draw) {
     if(!at1_tim2_transfer::published(source) &&
        !at1_tim2_transfer::publish(cpu,draw.context,{source,image.width,image.height,0,image.pixels}))
         throw std::runtime_error("Native caption image publication failed");
     constexpr auto texture_function=(1ull<<34)|(3ull<<35);
     const auto tex0=(draw.texture.tex0&texture_function)|(std::uint64_t((image.width+63)/64)<<14)|
         (std::uint64_t(std::countr_zero(image.width))<<26)|(std::uint64_t(std::countr_zero(image.height))<<30);
-    draw.paint=screen_source::ImagePaint{{tex0,{source.object,source.part,source.bank},{},0},uv};
+    return {tex0,{source.object,source.part,source.bank},{},0};
+}
+
+inline bool paint(Cpu &cpu,const Image &image,at1_tim2_transfer::SourceIdentity source,
+                  std::array<unsigned,4> uv,screen_source::Draw &draw) {
+    if(uv[2]>=image.width*16 || uv[2]>0x3fff || uv[3]>=image.height*16 || uv[3]>0x3fff)return false;
+    draw.paint=screen_source::ImagePaint{texture(cpu,image,source,draw),uv};
     return true;
 }
 

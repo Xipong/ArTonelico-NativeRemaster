@@ -1,5 +1,6 @@
 #pragma once
 #include "at1_pointer.hpp"
+#include "at1_source_ram_view.hpp"
 
 // Source-bound main-menu route, INCLUDING entry to Glassmerk (action 14).
 // Recipe consumers deliberately fail closed: they are NOT the EVD/menu layout.
@@ -10,6 +11,18 @@ using at1_pointer::Event;
 using at1_pointer::EventKind;
 using at1_pointer::ActionKind;
 inline constexpr auto retail_sha256 = at1_pointer::retail_sha256;
+inline constexpr std::uint32_t menu_template=0x417c30;
+
+// The sprite and text writers both reach this 116588 frame from the same
+// row invocation. Other readers of 417C30 keep their original placement.
+inline bool field_menu_row(::at1::source_ui::SourceRamView r,unsigned sp,unsigned descriptor) noexcept {
+    constexpr unsigned widget_frame=2224,list_frame=48,pixel_frame=16;
+    const unsigned menu=sp+widget_frame+list_frame+pixel_frame+96;
+    return !(sp&15) && r.range(sp,widget_frame+list_frame+pixel_frame+96+12) &&
+        descriptor>=menu_template && descriptor<menu_template+4*48 && (descriptor-menu_template)%48==0 &&
+        r.u32(sp+2216)==0x1163f4 && r.u32(sp+2256)==0x11907c && r.u32(sp+2272)==0x2bedf4 &&
+        r.u32(menu-8)==0x2bf688 && r.u32(menu)==menu_template && r.u32(menu+4)==34 && r.u32(menu+8)==50;
+}
 enum class Consumer { unsupported, main_menu, recipe };
 struct Binding {
     std::uint32_t menu{};         // N: actual stack owner of 0x2bf4ec

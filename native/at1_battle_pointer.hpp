@@ -31,11 +31,16 @@ struct Environment {
 struct Point { double x{}, y{}; bool operator==(const Point &) const = default; };
 struct Quad { std::array<Point,4> strip{}; bool valid{}; bool operator==(const Quad &) const = default; };
 struct Target { int id{-1}; std::uint32_t actor{}; bool operator==(const Target &) const = default; };
-struct Body { int ordinal{-1}; Quad quad{}; bool operator==(const Body &) const = default; };
+struct Body {
+    int ordinal{-1};
+    Quad quad{};
+    unsigned triangles{};
+};
 struct Snapshot {
     Binding binding{};
     Viewport viewport{};
     std::uint64_t frame{};
+    unsigned playout_ticks{}; // display delay confirmed for this exact original
     int count{}, selected{}, turn_id{-1}, origin_x{}, origin_y{};
     std::uint32_t phase{};
     std::array<int,10> ids{};
@@ -60,7 +65,11 @@ struct PrimitiveDraw {
 }; // completed native 12CD90 quad, after source publication succeeds
 struct LabelDraw { std::uint32_t pc{}, ring{}, stack{}, return_pc{}, list{}; }; // PRE 2ba510
 struct BodyEnter { std::uint32_t pc{}, actor{}, stack{}; }; // 1d573c / 1db800
-struct BodyDraw { std::uint32_t stack{}, sprite{}, part{}; }; // 128728
+// The native World or Screen writer already accepted these projected corners.
+struct BodyDraw {
+    std::uint32_t stack{}, sprite{}, part{};
+    unsigned vertices{}, triangles{}; // bits for strip triangles; rectangle supplies both
+};
 struct Update { std::uint32_t pc{}, ring{}, stack{}; }; // PRE 2b9df4 r16=W / 1e2704 a0=T
 struct Read {
     std::uint32_t pc{}, selector{}, stack{}, return_pc{};
@@ -83,7 +92,6 @@ public:
     bool primitive_draw(std::span<const std::uint8_t>, const PrimitiveDraw &);
     bool label_draw(std::span<const std::uint8_t>, LabelDraw);
     bool body_enter(std::span<const std::uint8_t>, BodyEnter);
-    bool body_projected(std::span<const std::uint8_t>, const Cpu &);
     bool body_draw(std::span<const std::uint8_t>, BodyDraw);
     bool finish_draw(std::span<const std::uint8_t>, Binding, Snapshot &out);
     // One host activation on button-down, bound to the image it actually hit.
@@ -104,11 +112,7 @@ private:
     bool supported_{}, drawing_{};
     Snapshot staged_{}, pending_{};
     std::uint32_t icon_stack_{}, update_stack_{}, body_actor_{}, body_stack_{}, sprite_stack_{};
-    struct BodyProjection {
-        BodyDraw source;
-        Quad quad;
-    } body_;
-    int icon_ordinal_{-1}, pending_target_{-1};
+    int icon_ordinal_{-1}, body_ordinal_{-1}, pending_target_{-1};
     bool pending_valid_{};
 };
 // Optional direct AOT seams; callbacks installed by parent EE coordinator.
@@ -116,7 +120,7 @@ private:
 enum class Seam { command_enter, command_ready, command_return, draw_begin,
                   draw_end, icon_enter, label_drawn, before_selector,
                   target_enter, target_return, target_ready, target_draw_begin,
-                  target_draw_end, body_enter, body_renderer, body_drawn,
+                  target_draw_end, body_enter, body_renderer,
                   before_target_selector, actor_reset, before_ring_navigation };
 struct Hooks {
     void (*observe)(Cpu &, Seam){};
@@ -126,17 +130,17 @@ struct Hooks {
     std::uint32_t (*cancelled)(Cpu &, std::uint32_t){};
     std::uint32_t (*navigation)(Cpu &, std::uint32_t, bool down){};
     std::uint32_t (*ring_navigation)(Cpu &, std::uint32_t, std::uint32_t pc){};
-    void (*body_projected)(const Cpu &){};
+    void (*body_drawn)(const BodyDraw &){};
     void (*primitive_drawn)(const PrimitiveDraw &){};
 };
 // Installed with the other EE callbacks before the runtime starts.
-inline void (*body_projection_observer)(const Cpu &){};
+inline void (*body_draw_observer)(const BodyDraw &){};
 inline void (*primitive_draw_observer)(const PrimitiveDraw &){};
 inline void observe_primitive_draw(const PrimitiveDraw &draw) {
     if(primitive_draw_observer)primitive_draw_observer(draw);
 }
-inline void observe_body_projection(const Cpu &cpu) {
-    if (body_projection_observer) body_projection_observer(cpu);
+inline void observe_body_draw(const BodyDraw &draw) {
+    if (body_draw_observer) body_draw_observer(draw);
 }
 std::uint32_t scoped_ring_read(Cpu &,std::uint32_t original,std::uint32_t pc);
 void set_hooks(Hooks);

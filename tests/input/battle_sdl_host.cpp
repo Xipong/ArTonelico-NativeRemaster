@@ -90,7 +90,8 @@ void sdl_battle_host() {
     attack_native(c,0,0);
     check(native_stage==6,"original Attack -> native target6 transition");
 
-    target_birth();target_present(0,true);
+    target_birth();
+    target_present(0,true,true,true,true,::at1::scene_motion::max_motion_playout_ticks);
     auto setter_before=target_setters;
     const auto viewport=transport.environment().viewport_revision;
     queue_sdl_window(window,SDL_WINDOWEVENT_ENTER); // SDL may queue this just before a real first click

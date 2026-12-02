@@ -279,6 +279,11 @@ constexpr double original_x(double x, Anchor anchor = Anchor::center,
                             float x_scale = source_x_scale()) noexcept {
     return camera::unproject_x(x,2.0*int(anchor),x_scale);
 }
+// Dock a group at its original left inset in the widened scene. Preserve
+// its logical size and use one integer displacement for sprites, ink and input.
+constexpr int left_dock_delta(float x_scale = source_x_scale()) noexcept {
+    return x_scale>0.f && x_scale<1.f ? int(original_x(0.0,Anchor::center,x_scale)) : 0;
+}
 constexpr std::int64_t floor_div(std::int64_t value, std::int64_t divisor) noexcept {
     const auto quotient = value / divisor, remainder = value % divisor;
     return quotient - (remainder < 0);

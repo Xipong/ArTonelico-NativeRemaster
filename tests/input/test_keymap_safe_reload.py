@@ -15,9 +15,12 @@ def test_actual_key_load_preserves_session_on_io_failure(tmp_path):
 #include <sys/stat.h>
 namespace keymap {
 struct Config{int look=1,binding=10;};
-enum {Circle,Cross,Triangle};
+enum {Circle,Cross,Triangle,R2};
 void parse(const std::string &text,Config &c,std::vector<std::string>&){c.binding=text=="custom keys"?77:10;}
-std::string keys_text(const Config&,int){return "Key";}
+std::string keys_text(const Config &config,int action){
+    if(action==R2)return config.binding==77 ? "K" : "M";
+    return "Key";
+}
 Config defaults(){return {};}
 std::string default_file_text(){return "default keys";}
 }
@@ -37,6 +40,7 @@ int main(int argc,char **argv){
     {std::ofstream file(g_keys_path);file<<"custom keys";}
     load_keys();assert(g_keys.binding==77&&remembered==1&&applied==1);
     assert(g_keys_disk_known&&g_keys_disk.bytes=="custom keys");
+    assert(kStartNotice.starts_with("Map [K]"));
     if(::geteuid()!=0){
     assert(::chmod(g_keys_path.c_str(),0000)==0);
     load_keys();assert(::chmod(g_keys_path.c_str(),0600)==0);
@@ -48,6 +52,7 @@ int main(int argc,char **argv){
     load_keys();assert(g_keys.binding==77&&std::filesystem::is_directory(g_keys_path));
     std::filesystem::remove(g_keys_path);load_keys();
     assert(g_keys.binding==10&&keymap_file::read(g_keys_path).bytes=="default keys");
+    assert(kStartNotice.starts_with("Map [M]"));
     assert(remembered==2&&applied==2&&g_key_note.empty());
     const auto stamp=std::filesystem::last_write_time(g_keys_path);
     {std::ofstream out(g_keys_path);out<<"custom keys";}

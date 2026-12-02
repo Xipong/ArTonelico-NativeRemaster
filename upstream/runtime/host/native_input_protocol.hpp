@@ -9,6 +9,7 @@
 namespace desktop_input {
 enum class SurfaceKind { none, dialogue, menu };
 enum class PointerSpace { source_scene, native_canvas };
+enum class ScenePointer { none, field, battle_commands, battle_targets };
 enum class PointerAction { activate, cancel, increment, decrement, position };
 struct DragRegion {
     std::uint32_t target{};
@@ -22,7 +23,7 @@ struct Surface {
     std::uint64_t drag_owner{}; // source owner lifetime, NOT surface generation
     std::array<DragRegion,2> drag_regions{};
     PointerSpace space{PointerSpace::source_scene};
-    bool world_pick{}; // requires the camera of the actual displayed scene
+    ScenePointer scene_pointer{}; // spatial actions use the displayed scene
     std::uint64_t geometry_serial{}, geometry_image{}; // receipt owned by PointerBridge, not this value ABI
 };
 struct PointerCommand {
@@ -32,6 +33,7 @@ struct PointerCommand {
     std::uint64_t presented_frame{}; // immutable clicked image; frame above stays event clock
     std::uint64_t gesture{};
     std::uint32_t target{};
+    std::uint64_t world_left_frame{}; // left original of a mixed picture, if any
 };
 struct PointerResult { bool owned{}; std::uint16_t buttons{}; std::uint64_t generation{}; };
 struct HostEnvironment {

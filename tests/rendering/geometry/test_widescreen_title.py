@@ -111,7 +111,7 @@ def test_title_packets(tmp_path):
     assert cxx, 'C++20 compiler required'
     subprocess.run([*shlex.split(cxx), '-std=c++20', '-O1', '-g', '-Wno-attributes', '-fsanitize=address,undefined',
                     '-fno-sanitize-recover=all', '-no-pie', '-I' + str(ROOT / 'native'),
-                    '-I' + str(include), str(source),
+                    '-I' + str(include), '-I' + str(ROOT / 'upstream/runtime/engine/include'), str(source),
                     str(ROOT / 'native/at1_widescreen.cpp'),
                     '-o', str(exe)], check=True, timeout=120)
     subprocess.run([str(exe), str(elf)], check=True, timeout=30,

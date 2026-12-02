@@ -496,6 +496,7 @@ inline bool submit(Cpu &cpu) {
     const auto writer=cpu.r[16].w[0];
     // Publication owns the complete shape and its explicit resource values.
     if(!emit(cpu,writer,draw))return false;
+    at1_battle_pointer::observe_body_draw({sp,cpu.r[20].w[0],part,vertices_count,3});
     set32(cpu.r[14],ordinal);set32(cpu.r[12],0);
     return true;
 }

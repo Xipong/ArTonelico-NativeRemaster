@@ -11,10 +11,10 @@
 using namespace ps2;
 namespace source=ps2::at1_backdrop_source;
 namespace layout=at1::backdrop;
-static constexpr unsigned base=0x200000,sp=0x1e00000,globals=0xc3ee20,kMaxDepth=32;
+static constexpr unsigned base=0xd00000,sp=0x1e00000,globals=0xc3ee20,kMaxDepth=32;
 static std::uint64_t digest=1469598103934665603ull;
 static unsigned publications,draws,flushes,barriers,yields,original_transfers;
-static bool yield_requested,mutate_source;
+static bool yield_requested,mutate_source,wide_ui;
 static void check(bool b,const char *reason) {if(!b)throw std::runtime_error(reason);}
 static void bytes(std::span<const std::uint8_t> v) {for(auto b:v)digest=(digest^b)*1099511628211ull;}
 static void word(unsigned n) {bytes({reinterpret_cast<const std::uint8_t *>(&n),sizeof n});}
@@ -34,10 +34,27 @@ static bool publish(Cpu &,unsigned owner,const ps2::at1_tim2_transfer::Upload &u
     check(owner==layout::display && upload.valid() && upload.source.object==layout::descriptor &&
           upload.source.part==0 && upload.source.bank==0 && upload.format==1 && upload.height==32 &&
           upload.width==1024,"band source identity or view changed");
-    image(upload.height,2,upload.pixels,upload.width);return true;
+    if(wide_ui) {
+        ++publications;
+        constexpr unsigned pad=191;
+        const bool old=ld32(globals+8)<128 && publications%2;
+        const unsigned band=(publications-1)/(ld32(globals+8)<128?2:1);
+        for(unsigned row=0;row<upload.height;++row)for(unsigned ch=0;ch<3;++ch) {
+            const unsigned offset=row*upload.width*3+ch,y=band*32+row;
+            const auto sample=[&](unsigned x){return upload.pixels[offset+3*x];};
+            check(sample(0)==layout::surround_color[ch] && sample(upload.width-1)==layout::surround_color[ch],
+                  "outer apron color");
+            check(sample(pad-1)==value(old,0,y,ch) && sample(pad+layout::width)==value(old,639,y,ch),
+                  "band joins the unchanged edge");
+            for(unsigned x=0;x<layout::width;++x)
+                check(sample(pad+x)==value(old,x,y,ch),"wide band changes authored pixels");
+        }
+    } else image(upload.height,2,upload.pixels,upload.width);
+    return true;
 }
 static bool publish_surface(Cpu &,const source::SurfaceImage &upload) {
     check(upload.valid() && upload.resources==ps2::at1_display_source::owner.current(),"surface source owner");
+    check(upload.surround==wide_ui,"RGB surface surround ownership");
     image(upload.height,upload.target==upload.resources->colors[0]?0:1,upload.rgb,upload.width);return true;
 }
 static void transfer(Cpu &c) {
@@ -92,6 +109,18 @@ void unit_0003(Cpu &c,unsigned entry,unsigned) {
 void unit_0004(Cpu &c,unsigned entry,unsigned) {
     check(entry==119 && c.r[4].w[0]==layout::display,"unexpected sprite author");
     event(4);bytes({PS2_RAM+c.r[5].w[0],96});++draws;
+    if(PATCHED) {
+        Cpu writer=c;
+        writer.r[29].w[0]-=48;
+        st64(writer.r[29].w[0]+32,c.r[31].d[0]);
+        const auto record=c.r[5].w[0];
+        const unsigned x0=ld32(record+32),x1=ld32(record+64),u1=ld32(record+48);
+        auto left=x0,right=x1,uv=u1;
+        source::surround_band_sprite(writer,ld32(record+80),left,right,uv);
+        const unsigned pad=wide_ui?191*16:0;
+        check(left==x0-pad && right==x1+pad && uv==u1+2*pad && uv<=16383,
+              "native strip keeps the authored horizontal texel rate");
+    }
     if(draws==4){yield_requested=true;c.budget=-1;}
     c.pc=c.r[31].w[0];
 }
@@ -107,11 +136,15 @@ void unit_0090(Cpu &c,unsigned entry,unsigned) {check(entry==314,"unexpected pat
 }
 
 int main(int argc,char **argv) try {
-    check(argc==6,"ELF, alpha, tint, bank, mode required");
+    check(argc==6 || argc==8,"ELF, alpha, tint, bank, mode, optional caller and wide state required");
     std::ifstream input(argv[1],std::ios::binary);input.seekg(0x1000);
     input.read(reinterpret_cast<char *>(g_ram+0x100000),9938616);check(bool(input),"retail input");
     const auto alpha=unsigned(std::stoul(argv[2])),tint=unsigned(std::stoul(argv[3])),bank=unsigned(std::stoul(argv[4]));
-    const bool native=PATCHED;mutate_source=std::string_view(argv[5])=="drift";
+    const bool native=PATCHED;
+    mutate_source=std::string_view(argv[5])=="drift";
+    const auto caller=argc==8?unsigned(std::stoul(argv[6],nullptr,16)):0u;
+    wide_ui=argc==8 && std::string_view(argv[7])=="1";
+    if(std::string_view(argv[5])=="classic") at1::camera::publish_x_scale(1.f);
     source_memory_revision::replace_ram(g_ram);
     st32(0x58e058,base);st32(0x58e05c,0x3000);st32(layout::display+32,bank);
     st64(layout::descriptor+32,0x3000u|(10ull<<14)|(1ull<<20)|(10ull<<26)|(5ull<<30));
@@ -133,20 +166,22 @@ int main(int argc,char **argv) try {
             {640,448,resources::ColorFormat::rgb8,resources::DepthFormat::unsigned16},{640,448,true,false});
         ps2::at1_tim2_transfer::submit.store(publish);source::surface_submit.store(publish_surface);
     }
-    Cpu c{};c.r[29].w[0]=sp;c.r[31].w[0]=0xf00000;c.r[4].w[0]=layout::display;c.budget=1'000'000;
+    Cpu c{};c.r[29].w[0]=sp;c.r[31].w[0]=caller?0x134ca0:0xf00000;
+    c.r[4].w[0]=layout::display;c.budget=1'000'000;
+    st64(sp+16,caller);
     for(unsigned n=16;n<=23;++n)c.r[n].d[0]=0x1234+n;
     const auto before=c;
     if(mutate_source){check(native,"negative control requires native source");st32(0x1346f4,ld32(0x1346f4)^4u);}
     bool refused=false;
     try {
         gen::unit_000D(c,47,0);
-        while(c.pc!=0xf00000) {
+        while(c.pc!=before.r[31].w[0]) {
             check((c.pc&kUnwind) && yields==1,"caller continuation after yield");c.pc&=~kUnwind;
             gen::resume_backdrop(c);
         }
     } catch(const std::runtime_error &) {if(!mutate_source)throw;refused=true;}
     if(mutate_source) {check(refused && !publications && !draws,"changed source emitted partial native output");std::puts("PASS drift");return 0;}
-    check(c.r[29].w[0]==sp && c.r[31].w[0]==0xf00000,"caller stack/return changed");
+    check(c.r[29].w[0]==sp && c.r[31].d[0]==before.r[31].d[0],"caller stack/return changed");
     for(unsigned n=16;n<=23;++n)check(c.r[n].d[0]==before.r[n].d[0],"callee-saved register changed");
     const auto expected=alpha==128 && !tint?1u:alpha==128?14u:28u;
     check(publications==expected && draws==(expected==1?0u:expected) &&

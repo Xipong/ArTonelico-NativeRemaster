@@ -294,17 +294,17 @@
         },
         {
           "ja": "セーブ",
-          "ru": "Сохранить",
+          "ru": "Сохранение",
           "rect": [
             0,
             69,
             65,
             25
           ],
-          "native_layout": "shared-title-left",
-          "font_size": 24,
-          "minimum_font_size": 16,
-          "align": "center",
+          "native_layout": "original",
+          "font_size": 19,
+          "minimum_font_size": 10,
+          "align": "left",
           "padding": 0
         },
         {

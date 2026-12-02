@@ -2028,6 +2028,7 @@ struct LOp {
     std::shared_ptr<scene_source::WorldUvValue> world_uv;
     std::shared_ptr<const SceneSurfaceValue> surface;
     std::shared_ptr<const ::at1::hd::Image> rgb24;
+    bool rgb24_surround=false;
 };
 
 struct SceneForkReplacement {
@@ -4562,16 +4563,23 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
     };
     auto x = std::uint32_t(canvas.x);
     auto y = std::uint32_t(canvas.y);
-    // Relocation affects only this independent wide scene, never its source
-    // framebuffer coordinates or a later primitive inferred from UVs.
+    // The full wide scissor includes both side regions. A signed authored
+    // origin is only a displacement of this scene's ink, never a bank write.
+    std::optional<at1::ui_coordinates::source::CanvasSpan> placement;
     if (canvas.wide_origin && wide && logical_w==640 && logical_h==448 &&
         target.left==0 && target.right>=639 && (*canvas.wide_origin)[1]>=int(target.top) &&
         (*canvas.wide_origin)[1]+int(canvas.height)<=int(target.bottom)+1) {
-        x=std::uint32_t((*canvas.wide_origin)[0]);
-        y=std::uint32_t((*canvas.wide_origin)[1]);
+        const auto origin=*canvas.wide_origin;
+        placement=at1::ui_coordinates::source::HorizontalPlacement{
+            physical_w,scale,origin[0]-canvas.x}.canvas(canvas.x,canvas.width);
+        if(placement) {
+            x=placement->logical_x;
+            y=std::uint32_t(origin[1]);
+        }
     }
     const auto source_width = canvas.width;
     const auto xbounds = [&] {
+        if(placement)return std::pair{placement->left,placement->left+placement->width};
         if (scale == ::at1::camera::classic_x_scale) return axis(x,x+source_width,target.left,target.right,logical_w,physical_w);
         const auto left = std::max(x,target.left), right = std::min(x+source_width,target.right+1);
         if (left>=right) return std::pair{0u,0u};
@@ -5971,6 +5979,13 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             w[45] = static_cast<std::uint32_t>(feedback_offset[1]);
             w[46] = feedback_phase[0]; // exact bilinear X phase / 256
             w[47] = feedback_phase[1]; // exact bilinear Y phase / 256
+        } else if (material.sample_u) {
+            using namespace native_sprite_sampling;
+            const auto upper_center=(material.sample_u>>16)-1u;
+            const auto centers=(material.sample_u&65535u)|(upper_center<<16);
+            // The producer only supplies this chart for V at or above its
+            // first possible texel center. Keep the existing V sampling.
+            Footprint{{centers,0xffff0000u},Chart::linear_centers}.apply(w);
         } else if (point_cells || atlas_bounds) {
             using namespace native_sprite_sampling;
             Footprint footprint;
@@ -6626,7 +6641,7 @@ std::shared_ptr<const void> color_lease(live::Gen &generation) {
 }
 
 void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
-                         std::shared_ptr<const ::at1::hd::Image> image) {
+                         std::shared_ptr<const ::at1::hd::Image> image,bool surround) {
     using namespace live;
     auto *generation=surface_generation(resource);
     if(!generation || width!=generation->logical_w || height!=generation->logical_h || !image ||
@@ -6638,6 +6653,7 @@ void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
     if(!generation)throw std::runtime_error("Cannot preserve native RGB surface lease");
     auto &op=push_op(LOp::SurfaceRgb24,generation);
     op.rgb24=std::move(image);
+    op.rgb24_surround=surround;
     op.surface_layout.color=true;op.surface_layout.depth=false;
     generation->motion.reset();generation->motion_refusal="native-rgb24-write";
     generation->last_motion_op=0;generation->motion_clean_color={};
@@ -10586,7 +10602,8 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             close();
             surface_resampler.rgb24(LV.ctx.device,enc,op.g->color_view,
                 {std::uint32_t(op.g->w),std::uint32_t(op.g->h),op.g->x_scale},
-                op.rgb24->width,op.rgb24->height,std::span(op.rgb24->blocks.data(),op.rgb24->blocks.size()));
+                op.rgb24->width,op.rgb24->height,std::span(op.rgb24->blocks.data(),op.rgb24->blocks.size()),
+                op.rgb24_surround);
             break;
         }
         case LOp::SurfaceRestore: {

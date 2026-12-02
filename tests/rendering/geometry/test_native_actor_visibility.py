@@ -18,7 +18,6 @@ def test_original_actor_visibility_and_packets(tmp_path):
         pytest.skip('exact original AT1_ELF and raw AT1_GENERATED required')
     sys.path.insert(0, str(ROOT / 'tools'))
     import instrument_widescreen_units as wide
-    import instrument_battle_pointer_units as battle
     import instrument_scene_units as scene
     import instrument_authored_effect_units as effects
     data = elf.read_bytes()
@@ -35,11 +34,8 @@ def test_original_actor_visibility_and_packets(tmp_path):
                        modified[owner].replace('c.budget -=', 'c.budget +=', 1)):
             with pytest.raises(ValueError):
                 wide.visibility_original(change, owner)
-        prior = battle.transform_unit(owner, modified[owner]) if owner in battle.SITES else modified[owner]
-        if owner in battle.SITES:
-            assert battle.observer_original(owner, prior) == modified[owner]
-        assert scene.inverse_sprite_capture(scene.instrument_sprite_capture(prior, owner)) == prior
-        effects.authenticate_projected_hse(owner, scene.instrument_sprite_capture(prior, owner))
+        assert scene.inverse_sprite_capture(motion[owner]) == modified[owner]
+        effects.authenticate_projected_hse(owner, motion[owner])
     entries = {}
     for owner, source in raw.items():
         unit = owner[5:9]

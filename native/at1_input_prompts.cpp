@@ -275,7 +275,14 @@ void end(Cpu &c,std::uint32_t pc) {
 }
 }
 void publish_bindings(const std::array<Label,2> &keys) {std::lock_guard guard(lock);if(published.keyboard!=keys){published.keyboard=keys;++published.revision;}}
-void accepted_input(Device d) {std::lock_guard guard(lock);if(published.device!=d){published.device=d;++published.revision;}}
+void accepted_input(Device d) {
+    std::lock_guard guard(lock);
+    if(published.device!=d) {
+        published.device=d;
+        title_device.store(d,std::memory_order_relaxed);
+        ++published.revision;
+    }
+}
 Snapshot snapshot(){std::lock_guard guard(lock);return published;}
 Label label(const Snapshot &s,unsigned id) {
     if(id>1)return {};
