@@ -900,15 +900,23 @@ void textured_alpha_comparisons() {
 
 void pixels() {
     for(unsigned format:{PSMCT24,PSMCT32}) {
-        for(unsigned alpha:{0u,1u,16u,63u,64u,127u,128u,192u,255u}) {
-            Layer layer;layer.color=(alpha<<24)|0x00a16b35u;layer.blend=Blend::over;
-            run({layer},format,"source-over");
-        }
-        for(auto blend:{Blend::add,Blend::reverse,Blend::reverse_over,Blend::difference})for(unsigned alpha:{32u,64u,127u,128u}) {
-            Layer layer;layer.color=(alpha<<24)|0x00312573u;layer.blend=blend;
-            run({layer},format,blend==Blend::add?"additive":blend==Blend::reverse?"reverse-subtractive":
-                blend==Blend::reverse_over?"reverse source-over":"difference");
-        }
+        // Each blend recipe occupies independent pixels in one target.
+        // Share GPU initialization while retaining the same opacity cases.
+        constexpr unsigned cell_w=8,cell_h=8,columns=width/cell_w;
+        std::vector<Layer> blends;
+        const auto add_blend=[&](Blend equation,unsigned rgb,unsigned alpha) {
+            Layer tile;
+            tile.x=(blends.size()%columns)*cell_w;tile.y=(blends.size()/columns)*cell_h;
+            tile.w=cell_w;tile.h=cell_h;tile.color=(alpha<<24)|rgb;tile.blend=equation;
+            blends.push_back(tile);
+        };
+        for(unsigned alpha:{0u,1u,16u,63u,64u,127u,128u,192u,255u})
+            add_blend(Blend::over,0x00a16b35u,alpha);
+        for(auto blend:{Blend::add,Blend::reverse,Blend::reverse_over,Blend::difference})
+            for(unsigned alpha:{32u,64u,127u,128u})
+                add_blend(blend,0x00312573u,alpha);
+        need(blends.size()<=columns*(height/cell_h),"blend fixture cells fit the render target");
+        run(blends,format,"independent opacity and authored blend equations");
         for(unsigned fail:{0u,1u,2u,3u}) {
             Layer leaf;leaf.z=200;leaf.blend=Blend::over;leaf.alpha_test=true;leaf.alpha_fail=fail;
             leaf.image=at1_tim2_transfer::kNativeSourceBit|(0x50434d1000ull+fail);
