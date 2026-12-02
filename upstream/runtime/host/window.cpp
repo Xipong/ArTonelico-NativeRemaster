@@ -355,10 +355,18 @@ void open_pad(int device) {
             else std::fprintf(stderr, "[pad] cannot open controller %d: %s\n", device, SDL_GetError());
             return;
         }
-    std::fprintf(stderr, "[pad] %s is not used: both ports have a controller\n", or_unknown(SDL_GameControllerNameForIndex(device)));
+    std::fprintf(stderr, "[pad] %s is waiting: both ports have a controller\n", or_unknown(SDL_GameControllerNameForIndex(device)));
 }
 
-void close_pad(SDL_JoystickID id) {
+// A controller that arrived with both ports occupied won't emit a second
+// ADDED event when a slot frees up. Recheck attached devices, without moving
+// a controller that already owns a port.
+void open_available_pads() {
+    for (int device=0; device<SDL_NumJoysticks() && (!g_pads[0] || !g_pads[1]); ++device)
+        if (SDL_IsGameController(device)) open_pad(device);
+}
+
+bool close_pad(SDL_JoystickID id) {
     for (int port = 0; port < 2; ++port) {
         SDL_GameController *&pad = g_pads[port];
         if (!pad || SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad)) != id) continue;
@@ -373,7 +381,9 @@ void close_pad(SDL_JoystickID id) {
         g_input_dispatcher.revoke(at1::input::Source::controller,unsigned(port));
         ps2::revoke_native_input(at1::input::Source::controller,port);
         if (port == 0) g_input_activity.disconnected();
+        return true;
     }
+    return false;
 }
 
 void controller_button_event(const SDL_Event &event, bool allowed) {
@@ -2241,7 +2251,7 @@ void poll() {
 
         if (e.type == SDL_AUDIODEVICEADDED || e.type == SDL_AUDIODEVICEREMOVED) audio_device_event(e.adevice);
         if (e.type == SDL_CONTROLLERDEVICEADDED) open_pad(e.cdevice.which);
-        if (e.type == SDL_CONTROLLERDEVICEREMOVED) close_pad(e.cdevice.which);
+        if (e.type == SDL_CONTROLLERDEVICEREMOVED && close_pad(e.cdevice.which)) open_available_pads();
         if (e.type == SDL_JOYDEVICEADDED && !SDL_IsGameController(e.jdevice.which))
             std::fprintf(stderr, "[pad] %s is not used: SDL knows no button layout for it (docs/sound-pad.md: gamecontrollerdb.txt)\n",
                          or_unknown(SDL_JoystickNameForIndex(e.jdevice.which)));
@@ -3180,8 +3190,7 @@ bool open_window(bool fullscreen) {
     g_audio_ops.requested_name=ps2::os::env("PS2_AUDIO_DEVICE");
     g_pipe->request_muted(g_live_video.audio_background==1&&!g_desktop.focused());
     start_audio_output();
-    for (int i = 0; i < SDL_NumJoysticks(); ++i)
-        if (SDL_IsGameController(i)) open_pad(i);
+    open_available_pads();
     g_cursor.update(g_window); // keyboard-only startup creates no mouse intent
     g_notice_text = kStartNotice;
     std::fprintf(stderr, "[menu] the quick menu: F1%s on the keyboard, hold Select then press Start (or Guide) on a controller\n",

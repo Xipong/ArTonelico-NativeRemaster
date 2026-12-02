@@ -86,8 +86,7 @@ void native_menu_action(const at1_host_input::RoutedAction &action) {
   open_menu("queued action");
 }
 /*ACTION_DRAIN*/
-/*CONTROLLER_OPEN*/
-/*CONTROLLER_CLOSE*/
+/*CONTROLLER_CONNECTION*/
 /*CONTROLLER_EVENT*/
 /*MENU_ADMISSION*/
 /*POLL_PORT*/
@@ -100,7 +99,7 @@ int drain() {
         if (e.type == SDL_CONTROLLERBUTTONDOWN || e.type == SDL_CONTROLLERBUTTONUP) ++edges;
         /*EVENT_ROUTING*/
         if (menu_owned) continue;
-        /*DISCONNECT_ROUTING*/
+        /*HOTPLUG_ROUTING*/
     }
     return edges;
 }
@@ -137,6 +136,47 @@ void chord(int port, bool start_first=false) {
     assert(!SDL_GameControllerGetButton(g_pads[port],SDL_CONTROLLER_BUTTON_START));
     assert(drain() == 4);
 }
+int device_index(SDL_JoystickID id) {
+    for (int device=0; device<SDL_NumJoysticks(); ++device)
+        if (SDL_JoystickGetDeviceInstanceID(device)==id) return device;
+    return -1;
+}
+
+void verify_waiting_controller() {
+    neutral();
+    auto *second=g_pads[1];
+    const auto old_id=SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[0]));
+    edge(0,SDL_CONTROLLER_BUTTON_A,true); drain(); poll_port(0);
+    assert(ps2::delivered[0]==kCircle);
+
+    // All ports are occupied at arrival. Holding confirm on the waiting pad
+    // must not activate it early, or activate a menu after the other pad leaves.
+    const int device=SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,
+        SDL_CONTROLLER_AXIS_MAX,SDL_CONTROLLER_BUTTON_MAX,0);
+    assert(device>=0);
+    auto *waiting=SDL_JoystickOpen(device);
+    assert(waiting);
+    const auto waiting_id=SDL_JoystickInstanceID(waiting);
+    assert(SDL_JoystickSetVirtualButton(waiting,SDL_CONTROLLER_BUTTON_A,true)==0);
+    SDL_JoystickUpdate();drain();
+    assert(SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[0]))==old_id);
+    assert(g_pads[1]==second);
+
+    assert(SDL_JoystickDetachVirtual(device_index(old_id))==0);
+    drain(); ++ps2::frame; poll_port(0); poll_port(1);
+    assert(g_pads[0] && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[0]))==waiting_id);
+    assert(g_pads[1]==second);
+    assert(ps2::delivered[0]==0 && ps2::delivered[1]==0);
+    assert(g_connection_gate[0].blocked());
+
+    edge(0,SDL_CONTROLLER_BUTTON_A,false); drain(); ++ps2::frame; poll_port(0);
+    assert(!g_connection_gate[0].blocked() && ps2::delivered[0]==0);
+    edge(0,SDL_CONTROLLER_BUTTON_A,true); edge(0,SDL_CONTROLLER_BUTTON_A,false); drain();
+    ++ps2::frame; poll_port(0);
+    assert(ps2::delivered[0]==kCircle && ps2::delivered[1]==0);
+    SDL_JoystickClose(waiting);
+}
+
 int main() {
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS,"1");
     assert(SDL_Init(SDL_INIT_GAMECONTROLLER) == 0);
@@ -147,6 +187,7 @@ int main() {
         open_pad(device);
         assert(g_pads[port]);
     }
+    verify_waiting_controller();
     neutral();
     // Regression: all four chord edges arrive during one hitch. Looking at
     // SDL's final snapshot misses the PC menu and leaks the retained Start.
@@ -204,7 +245,8 @@ int main() {
     // Removing Select while held revokes its event history. The replacement
     // controller's first Start must neither open PC settings nor inherit input.
     neutral(); edge(0,SDL_CONTROLLER_BUTTON_BACK,true); drain(); poll_port(0);
-    assert(SDL_JoystickDetachVirtual(0) == 0); drain();
+    const auto old_id=SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[0]));
+    assert(SDL_JoystickDetachVirtual(device_index(old_id)) == 0); drain();
     assert(!g_pads[0]); ++ps2::frame;poll_port(0); assert(ps2::delivered[0] == 0);
     const int replacement = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,
         SDL_CONTROLLER_AXIS_MAX, SDL_CONTROLLER_BUTTON_MAX, 0);
@@ -266,5 +308,5 @@ int main() {
 
     for (auto *pad : g_pads) SDL_GameControllerClose(pad);
     SDL_Quit();
-    std::puts("SDL controller queue PASS: ordered chord, refused menu, pulse, Select and ownership");
+    std::puts("SDL controller queue PASS: ordered chord, refused menu, pulse, Select, ownership and spare hotplug");
 }
