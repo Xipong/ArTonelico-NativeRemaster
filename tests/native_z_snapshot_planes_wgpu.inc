@@ -329,18 +329,18 @@ void native_alpha_tested_reverse_subtract() {
         hw::scene_restore_surface_values({std::move(seed)});
         seal_submit();
 
-        const std::array images{seal_texture_source(0xf40311u,0x403c2864u),
-                                seal_texture_source(0xf40312u,0x3f3c2864u)};
-        for (const auto &[left,bank]:{std::pair{4u,0u},std::pair{12u,1u},std::pair{39u,0u}}) {
+        const auto texture=seal_texture_source(0xf40311u,0x803c2864u);
+        for (const auto &[left,alpha]:{std::pair{4u,64u},std::pair{12u,63u},std::pair{39u,64u}}) {
             std::array<Vertex,3> vertices{};
             for (unsigned i=0;i<vertices.size();++i) {
                 auto &v=vertices[i];
                 v.x=16*(left+(i==1 ? 24u : 0u));
                 v.y=16*(4u+(i==2 ? 24u : 0u));
                 v.u=v.v=8;v.q=1.f;v.z=raw_z+(i==1 ? 24u : 0u);
-                v.r=v.g=v.b=v.a=128;
+                v.r=v.g=v.b=128;
+                v.a=alpha;
             }
-            queue_vertices(material,vertices,1,images[bank]);
+            queue_vertices(material,vertices,1,texture);
         }
         hw::scene_position(2);
         need(hw::scene_picture({fixture_color,width,height,656},true).width==width,"seal Screen subtract scene");
