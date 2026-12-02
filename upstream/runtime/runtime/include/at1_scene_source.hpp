@@ -99,6 +99,7 @@ inline bool valid(const Qmap &q,const Camera *sample=nullptr) noexcept {
 // GPU buffer for the same lifetime, including interpolated presentations.
 enum class WorldTopology : std::uint32_t { points=0, lines=1, line_strip=2, triangles=3, strip=4, fan=5, rectangle=6 };
 enum class WorldSpace : std::uint32_t { billboard, world, particle };
+enum class PanoramaEdge : std::uint8_t { none, left, right };
 inline constexpr unsigned world_vertex_capacity=16;
 // Source memory already has a single write-notification boundary. Native
 // resources subscribe there so unchanged geometry is neither decoded nor
@@ -306,7 +307,7 @@ struct WorldDraw {
     std::uint32_t tint{0x80808080u}; // RGBA /128; fades update instance state only
     float fog{255.f};
     Vector uv_transform{1,1,0,0}; // local UV scale XY and offset ZW
-    bool extend_left{}; // authored panorama coverage policy, evaluated by the GPU
+    PanoramaEdge panorama_edge{}; // source-authenticated panorama continuation
     // Inward source-space half-planes, after the floor's model transform.
     std::array<Vector,floor_clip_capacity> floor_planes{};
     unsigned floor_plane_count{};

@@ -1234,6 +1234,8 @@ struct FieldRecordInput;
 struct FieldPoseInput;
 struct FieldTextureInput;
 struct FieldPaletteInput;
+struct PanoramaRecordsInput;
+struct PanoramaDescriptorsInput;
 
 // This sidecar has the same lifetime as the source mesh. Its version can
 // change at an ordinary store without changing the address or resource ID.
@@ -1276,7 +1278,7 @@ inline auto direct_geometry(unsigned record,bool fixed) {
 }
 
 inline void refresh_field_placement(const FieldPlacement &placement,std::uint64_t lifetime,
-                                    unsigned record,unsigned context,bool fixed,bool extend_left,
+                                    unsigned record,unsigned context,bool fixed,scene_source::PanoramaEdge panorama_edge,
                                     const scene_source::Camera &camera) {
     auto &resources=at1_geometry::world_resources;
     using Proof=source_memory_revision::Proof;
@@ -1299,7 +1301,7 @@ inline void refresh_field_placement(const FieldPlacement &placement,std::uint64_
     if(was_surface && !record_dirty)
         surface=at1_capture_source::world_texture_material(unsigned(placement.slot),(prior->prim>>9)&1u);
     if(prior && !record_dirty && !pose_dirty && !texture_dirty && material_proof &&
-       placement.material_proof==material_proof && extend_left==prior->extend_left && prior->material==surface)
+       placement.material_proof==material_proof && panorama_edge==prior->panorama_edge && prior->material==surface)
         return;
 
     static const scene_source::WorldDraw empty;
@@ -1355,7 +1357,7 @@ inline void refresh_field_placement(const FieldPlacement &placement,std::uint64_
             palette_input=FieldInput(resources.watch_input<FieldPaletteInput>(0xc26534,4));
     }
     if(!prior || pose || geometry!=previous.geometry || tint!=previous.tint || prim!=previous.prim ||
-       extend_left!=previous.extend_left || surface!=previous.material || tex0!=previous.tex0 ||
+       panorama_edge!=previous.panorama_edge || surface!=previous.material || tex0!=previous.tex0 ||
        image!=previous.image_source || palette!=previous.palette_source) {
         auto draw=std::make_shared<scene_source::WorldDraw>(previous);
         draw->geometry=std::move(geometry);
@@ -1364,7 +1366,7 @@ inline void refresh_field_placement(const FieldPlacement &placement,std::uint64_
         draw->lifetime=lifetime;
         draw->source.version=scene_source::qmap_version;
         draw->source.kind=scene_source::qmap_quad;
-        draw->extend_left=extend_left;draw->tint=tint;draw->prim=prim;
+        draw->panorama_edge=panorama_edge;draw->tint=tint;draw->prim=prim;
         draw->material=std::move(surface);draw->tex0=tex0;
         draw->image_source=image;draw->palette_source=palette;
         if(pose)pose->apply(*draw);
@@ -1379,6 +1381,60 @@ inline void refresh_field_placement(const FieldPlacement &placement,std::uint64_
         placement.glyph_proof=slot==0 ? revision(Proof::glyph_upload) : 0;
     }
     placement.material_proof=material_proof;placement.slot=slot;
+}
+
+inline scene_source::PanoramaEdge panorama_edge(unsigned stage,unsigned mesh) {
+    using Edge=scene_source::PanoramaEdge;
+    constexpr unsigned record_bytes=368, descriptor_bytes=48, first_offset=160, maximum=128;
+    if (!field_camera::span(stage,first_offset+record_bytes) || ld16(stage+first_offset+4)!=1)
+        return Edge::none;
+    const auto first=stage+first_offset;
+    if (mesh==first+16) return Edge::left;
+    struct Tail {
+        unsigned stage{},mesh{};
+        FieldInput records,descriptors;
+    };
+    // Both spans are immutable between source writes and allocation changes.
+    // Only the active authored panorama needs a proof.
+    static Tail tail;
+    if (tail.stage==stage && !tail.records.changed() && !tail.descriptors.changed())
+        return mesh==tail.mesh ? Edge::right : Edge::none;
+    if (mesh<first+16 || (mesh-first-16)%record_bytes) return Edge::none;
+    const auto last=(mesh-first-16)/record_bytes;
+    if (last>=maximum || !field_camera::span(first,(last+1)*record_bytes+4) ||
+        ld32(first+(last+1)*record_bytes)) return Edge::none;
+    // The final record must close the same ordered type-50 panorama. A list
+    // containing another material role, discontinuity, or band is ineligible.
+    const auto source=ld32(first);
+    if (!source || !field_camera::span(source,(last+1)*descriptor_bytes+4) ||
+        ld32(source+(last+1)*descriptor_bytes)) return Edge::none;
+    const auto coordinate=[](unsigned vertex,unsigned axis) {
+        return std::bit_cast<float>(ld32(vertex+4*axis));
+    };
+    const auto reference=first+192;
+    const auto top=coordinate(reference,1),bottom=coordinate(reference+32,1),depth=coordinate(reference,2);
+    if (!(top<bottom) || !std::isfinite(top) || !std::isfinite(bottom) || !std::isfinite(depth))
+        return Edge::none;
+    auto right=coordinate(reference,0);
+    for (unsigned index=0;index<=last;++index) {
+        const auto record=first+index*record_bytes, descriptor=source+index*descriptor_bytes;
+        if (ld32(record)!=descriptor || ld16(record+4)!=1 || ld8(record+352)!=4 ||
+            !ld32(descriptor) || ld16(descriptor+12)!=50) return Edge::none;
+        const auto a=record+192,b=a+16,c=a+32,d=a+48;
+        const auto x=coordinate(a,0),next=coordinate(b,0);
+        if (!std::isfinite(x) || !std::isfinite(next) || x!=right || !(x<next) ||
+            coordinate(c,0)!=next || coordinate(d,0)!=x ||
+            coordinate(a,1)!=top || coordinate(b,1)!=top ||
+            coordinate(c,1)!=bottom || coordinate(d,1)!=bottom) return Edge::none;
+        for (const auto vertex:{a,b,c,d})
+            if (coordinate(vertex,2)!=depth || coordinate(vertex,3)!=1.f) return Edge::none;
+        right=next;
+    }
+    auto &resources=at1_geometry::world_resources;
+    tail={stage,mesh,
+        FieldInput(resources.watch_input<PanoramaRecordsInput>(first,(last+1)*record_bytes+4)),
+        FieldInput(resources.watch_input<PanoramaDescriptorsInput>(source,(last+1)*descriptor_bytes+4))};
+    return Edge::right;
 }
 } // namespace detail
 
@@ -1404,13 +1460,14 @@ inline void render_field_direct(Cpu &c,unsigned pc,unsigned depth,FieldDirect fl
         const auto panorama=flow.entry==0x157394 && field_camera::span(sp,656) &&
             ld64(sp+216)==0x15ab60u && ld64(sp+608)==0x15aad4u &&
             ld64(sp+624)==0 && ld64(sp+640)==0x1ddaacu;
-        const auto stage=panorama ? ld32(sp+632) : 0u;
-        st32(sp+4,panorama && field_camera::span(stage,528) && r[5].w[0]==stage+176 && ld16(stage+164)==1);
         r[flow.data_reg].d[0]=r[5].d[0];
         set32(r[flow.display_reg],ld32(r[4].w[0]));
         const auto record=r[flow.data_reg].w[0];
         if(!detail::direct_geometry(record,flow.fixed))
             throw std::runtime_error("Invalid authored environment mesh");
+        const auto edge=panorama
+            ? detail::panorama_edge(ld32(sp+632),record) : scene_source::PanoramaEdge::none;
+        st32(sp+4,unsigned(edge));
         c.budget-=10;goto material;
     }
     if(pc==flow.clut)goto texture;
@@ -1461,7 +1518,8 @@ submit: {
             placement=created.first;lifetime=created.second;
         }
         if(!placement)throw std::runtime_error("Invalid environment placement resource");
-        detail::refresh_field_placement(*placement,lifetime,record,context,flow.fixed,ld32(sp+4)!=0,**camera);
+        detail::refresh_field_placement(*placement,lifetime,record,context,flow.fixed,
+            static_cast<scene_source::PanoramaEdge>(ld32(sp+4)),**camera);
         if(!detail::field_surface(placement->slot))
             (void)select_texture(placement->slot); // Preserve the guest result of the descriptor multiply.
         const auto consumer=at1_geometry::world_placement_submit.load(std::memory_order_acquire);
