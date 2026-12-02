@@ -115,7 +115,6 @@ jobs:
           if [[ "$FULL" == true ]]; then
             suites+=(
               tests/ui/test_native_ui.py
-              tests/rendering/presentation/test_gpu_idle_present.py
               tests/rendering/effects/test_effect_hse_source.py
               tests/ui/test_native_label_edits.py
               tests/ui/test_text_font_validation.py

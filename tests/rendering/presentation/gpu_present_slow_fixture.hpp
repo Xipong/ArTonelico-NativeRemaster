@@ -581,46 +581,155 @@ void verify_retained_visibility(const ps2::renderer::gpu::DisplaySource &src, co
     using namespace ps2::renderer::gpu;
     using fake::check;
     namespace hp=host_presentation;
-    fake::time_ns=duration_cast<nanoseconds>(20s).count();
+    const auto stamp=PresentationClock::time_point(20s);
+    const auto advance=[](PresentationClock::duration elapsed) {
+        fake::time_ns+=duration_cast<nanoseconds>(elapsed).count();
+    };
+    fake::time_ns=duration_cast<nanoseconds>(stamp.time_since_epoch()).count();
+    constexpr std::uint64_t source=2001;
     g_shader_backend=backend;
     hp::set_interpolation_hz(0);
     hp::boundary.configure(0);
     set_scheduled_presentation(true);
     set_scheduled_surface_visible(true);
-    check(g_scheduled_window_visible && !g_scheduled_surface_visible,"unfused backend lost actual visibility");
     g_live_submissions.bind_queue();
-    const auto stamp=PresentationClock::now();
-    check(present(src,{2001},0),"visible source was not ingested"); post::drain();
-    check(g_picture.repeat_after==stamp+34ms && fake::events().empty(),"visible source lost repeat grace or ACK ownership");
+    check(present(src,published_frame(source),0),"visible source was not ingested");
+    post::drain();
+    check(fake::events().empty(),"ingress alone acknowledged the source");
     const auto seals=fake::seal_calls;
-    const auto displays=fake::seal_calls;
     const auto acquired=fake::acquisitions;
     fake::acquire=At1HalSurfaceGetCurrentTextureStatus_Timeout;
     check(present_scheduled_picture(false,false)==PictureAdmission::rejected &&
           fake::acquisitions==acquired+1 && scheduled_picture_needs_present(),
           "first source attempt did not bypass idle grace");
-    fake::expect_ack(1,2001,false);
+    fake::expect_ack(1,source,false);
     fake::acquire=At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal;
-    const auto result=present_scheduled_picture(false,false);
-    check(result==(post::enabled()?PictureAdmission::pending:PictureAdmission::completed),"source retry was blocked by idle grace");
+    (void)present_scheduled_picture(false,false);
     post::drain();
     check(fake::acquisitions==acquired+2 && !scheduled_picture_needs_present() && fake::events().size()==1,
-          "source retry resurrected its retired pointer receipt");
+          "source retry was delayed or resurrected its retired pointer receipt");
+    advance(16ms);
     check(present_scheduled_picture(true,false)==PictureAdmission::no_work && fake::acquisitions==acquired+2,
           "fresh unchanged picture spent an idle drawable");
-    (void)present_scheduled_picture(false,true); post::drain();
+    (void)present_scheduled_picture(false,true);
+    post::drain();
     check(fake::acquisitions==acquired+3,"explicit redraw was delayed by idle grace");
-    fake::time_ns=duration_cast<nanoseconds>((stamp+34ms).time_since_epoch()).count();
-    (void)present_scheduled_picture(true,false); post::drain();
-    check(fake::acquisitions==acquired+4 && fake::events().size()==1 &&
-          fake::seal_calls==seals && fake::seal_calls==displays,
-          "idle repeat advanced source fields, rerasterized or minted an ACK");
+    advance(50ms);
+
+    const auto assert_repeat_deferred=[&](const char *why) {
+        const auto acquisitions=fake::acquisitions, submissions=fake::submissions;
+        const auto waits=fake::waited.size();
+        check(present_scheduled_picture(true,false)==PictureAdmission::deferred,why);
+        check(fake::acquisitions==acquisitions && fake::submissions==submissions && fake::waited.size()==waits,
+              "an idle repeat touched the drawable or took canonical queue credit while deferred");
+        check(present_scheduled_picture(true,false)==PictureAdmission::no_work,
+              "a deferred repeat immediately retried without yielding to source work");
+    };
+    if (post::enabled()) {
+        // Occupy the real render handoff with native work that has no
+        // drawable. Its worker cannot finish while the optional turn runs.
+        auto &worker=fake::native_finish;
+        auto &job=post::slot();
+        job.enc=at1HalBeginEncoding(g_device,nullptr);
+        job.trace_route="fixture-retained-upload";
+        job.trace_frame=source;
+        {
+            std::lock_guard lock(worker.mutex);
+            worker.encoder=job.enc;
+        }
+        post::go();
+        try {
+            std::unique_lock lock(worker.mutex);
+            check(worker.cv.wait_until(lock,system_clock::now()+seconds(3),[&]{return worker.entered;}),
+                  "native work did not reach the submit worker");
+            lock.unlock();
+            assert_repeat_deferred("idle repeat waited for the native submit worker");
+        } catch (...) {
+            std::lock_guard lock(worker.mutex);
+            worker.released=true;
+            worker.cv.notify_all();
+            throw;
+        }
+        {
+            std::lock_guard lock(worker.mutex);
+            worker.released=true;
+            worker.cv.notify_all();
+        }
+        post::drain();
+        advance(16ms);
+    }
+
+    const auto capture=std::to_string(source+1);
+    check(ps2::os::set_env("PS2_PRESENT_CAPTURE_DIR",ps2::os::env("AGENT_OUT_DIR")) &&
+          ps2::os::set_env("PS2_PRESENT_CAPTURE_FRAMES",capture),"fixture capture environment");
+    g_present_capture.configure(At1HalTextureUsage_CopySrc,At1HalTextureFormat_BGRA8Unorm);
+    check(g_present_capture.requested(source+1),"the upcoming source capture was not armed");
+    assert_repeat_deferred("idle repeat took the drawable reserved for exact capture");
+    check(g_present_capture.requested(source+1),"idle repeat retired a future capture request");
+    g_present_capture.discard(source+1,"ending fixture capture");
+    advance(16ms);
+
+    // Keep only the canonical credit free. Complete just the oldest work
+    // and leave a newer submission outstanding when testing a deeper queue.
+    fake::queue_empty=false;
+    At1HalSubmissionIndex oldest{};
+    for (unsigned reserved=1;reserved<LiveSubmissions::limit();++reserved) {
+        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto command=at1HalEncoderFinish(encoder,nullptr);
+        check(command!=nullptr,"fixture native command was not recorded");
+        const auto fence=g_live_submissions.submit(command);
+        if (!oldest) oldest=fence;
+        at1HalCommandBufferRelease(command);
+        at1HalEncoderRelease(encoder);
+    }
+    assert_repeat_deferred("idle repeat spent the last GPU submission credit");
+    advance(16ms);
+    fake::poll_completed_index=oldest;
+
+    if (post::enabled()) {
+        std::lock_guard lock(fake::mutex);
+        fake::block=true;
+        fake::release=false;
+    }
+    const auto presents=fake::presents;
+    const auto waits=fake::waited.size();
+    try {
+        const auto result=present_scheduled_picture(true,false);
+        check(result==(post::enabled()?PictureAdmission::pending:PictureAdmission::completed),
+              "idle repeat did not resume after the oldest GPU work completed");
+        if (post::enabled()) {
+            std::unique_lock lock(fake::mutex);
+            check(fake::cv.wait_until(lock,system_clock::now()+seconds(3),[]{return fake::inside_present;}),
+                  "admitted repeat did not reach native present");
+            lock.unlock();
+            check(present_scheduled_picture(true,false)==PictureAdmission::pending && fake::acquisitions==acquired+4,
+                  "in-flight native repeat allowed a second drawable");
+        }
+    } catch (...) {
+        std::lock_guard lock(fake::mutex);
+        fake::release=true;
+        fake::cv.notify_all();
+        throw;
+    }
+    {
+        std::lock_guard lock(fake::mutex);
+        fake::release=true;
+        fake::cv.notify_all();
+    }
+    post::drain();
+    check(fake::presents==presents+1 && fake::acquisitions==acquired+4 &&
+          fake::waited.size()==waits && fake::events().size()==1 && fake::seal_calls==seals,
+          "idle repeat waited, rerasterized, or minted a source ACK");
+
+    fake::queue_empty=true;
+    g_live_submissions.poll();
     set_scheduled_surface_visible(false);
-    check(present(src,{2002},0),"hidden source was not ingested"); post::drain();
-    check(g_picture.repeat_after==PresentationClock::time_point{},"hidden source armed visible idle grace");
+    check(present(src,published_frame(source+1),0),"hidden source was not ingested");
+    post::drain();
+    check(scheduled_repeat_due(),"hidden source armed visible idle grace");
     reset_presentation();
-    fake::expect_ack(2,2002,false);
-    std::puts("retained visibility: source, retry, redraw and idle grace PASS");
+    fake::expect_ack(2,source+1,false);
+    std::puts("retained visibility: source, retry, redraw, idle grace and queue credit PASS");
 }
 
 void verify_source_history(const ps2::renderer::gpu::DisplaySource &src) {

@@ -158,7 +158,7 @@ def compile_presentation_fixture(source: str, out: Path, name: str, support=None
 def run_presentation_case(binary: Path, mode: int, *args, depth=None):
     env = os.environ.copy()
     for key in ('PS2_PRESENT_FAKE', 'PS2_PRESENT_LOG', 'PS2_HITCH_LOG', 'AT1_FUSE_DX12_SOURCE',
-                'AT1_GPU_SUBMISSION_DEPTH_QA'):
+                'AT1_GPU_SUBMISSION_DEPTH_QA', 'AT1_DX12_REPEAT_GRACE'):
         env.pop(key, None)
     env['PS2_GPU_SUBMIT_THREAD'] = str(mode)
     if depth is not None:
@@ -344,12 +344,12 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
             self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
             self.assertIn('terminal source ACK 99 0', proc.stderr)
 
-    def test_visible_unfused_sources_keep_idle_grace_and_retry_ownership(self):
+    def test_idle_repeats_preserve_source_ownership_and_last_queue_credit(self):
         for mode, backend in RETAINED_VISIBILITY_ROUTES:
-            with self.subTest(submit_thread=mode, backend=backend):
-                proc = self.run_case(self.binary, mode, 'retained-visibility', backend)
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertIn('retained visibility: source, retry, redraw and idle grace PASS', proc.stdout)
+            for depth in (None, 4):
+                with self.subTest(submit_thread=mode, backend=backend, depth=depth):
+                    proc = run_presentation_case(self.binary, mode, 'retained-visibility', backend, depth=depth)
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
     def test_source_retention_handles_duplicate_skipped_and_rewound_frames(self):
         for mode in (0, 1, 2):
