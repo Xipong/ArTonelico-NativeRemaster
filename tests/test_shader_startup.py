@@ -128,6 +128,10 @@ bool submit_world_actor(Cpu &,unsigned,const std::shared_ptr<const at1_geometry:
                         const scene_source::WorldActorPose &) {
     throw std::runtime_error("startup must register, not execute, the actor pose callback");
 }
+bool submit_world_ordered_part(Cpu &,unsigned,const std::shared_ptr<const scene_source::WorldDraw> &,
+                               const std::shared_ptr<const scene_source::Camera> &,std::uint64_t) {
+    throw std::runtime_error("startup must register, not execute, the ordered actor part callback");
+}
 void finish_field_placements() {
     throw std::runtime_error("startup must register, not execute, the field placement finish callback");
 }
@@ -236,6 +240,7 @@ int main(int argc, char **argv) {
         check(bool(world::world_submit.load())==native_ink && bool(world::world_material.load())==native_ink &&
               bool(world::world_batch_submit.load())==native_ink && bool(world::world_placement_batch_submit.load())==native_ink &&
               bool(world::world_actor_submit.load())==native_ink &&
+              bool(world::world_ordered_part_submit.load())==native_ink &&
               bool(world::world_retire.load())==native_ink && bool(world::world_uv_prepare.load())==native_ink &&
               bool(world::world_uv_resolve.load())==native_ink && bool(world::world_mesh_prepare.load())==native_ink &&
               bool(ps2::at1_tim2_transfer::submit.load())==native_ink &&
