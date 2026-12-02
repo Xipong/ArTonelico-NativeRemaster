@@ -70,7 +70,6 @@ public:
     At1HalBuffer upload(std::vector<Vertex> &vertices,std::uint64_t max_buffer_size,
                       std::uint64_t &offset);
 
-    std::shared_ptr<const SpriteParameters> sprite(const MaterialPipeline &,const EffectPlan::Sprite &,bool sampled=false);
     bool prepare_instances(EffectPlan &,const MaterialPipeline &);
 
     // Preparation has no device side effects. A refused group cannot publish
@@ -88,6 +87,29 @@ public:
         std::span<std::size_t> author_indices, hse_geometry::Trig trig = {});
 
 private:
+    friend class EffectRenderer;
+    // One prepare operation owns the append ranges until this batch ends.
+    // Flush before publishing or recording its leases; old ranges are never
+    // rewritten, including when a batch rolls over to another page.
+    class SpriteBatch {
+    public:
+        SpriteBatch(SceneRenderer &,const MaterialPipeline &);
+        ~SpriteBatch();
+        SpriteBatch(const SpriteBatch &)=delete;
+        SpriteBatch &operator=(const SpriteBatch &)=delete;
+        std::shared_ptr<const SpriteParameters> prepare(const EffectPlan::Sprite &,bool sampled=false);
+    private:
+        friend class SceneRenderer;
+        void write(std::uint32_t offset,const SpriteState &);
+        void flush();
+        SceneRenderer &owner_;
+        const MaterialPipeline &materials_;
+        std::uint32_t first_{},bytes_{};
+    };
+    SpriteBatch sprite_batch(const MaterialPipeline &materials) { return {*this,materials}; }
+    std::shared_ptr<const SpriteParameters> sprite(const MaterialPipeline &,const EffectPlan::Sprite &,
+                                                 bool sampled,SpriteBatch &);
+    static constexpr std::uint32_t sprite_stride=512,sprite_page_bytes=256*1024;
     static constexpr std::size_t vertex_cache_slots=8;
     struct CachedVertices {
         std::vector<Vertex> data;
@@ -116,6 +138,7 @@ private:
     At1HalBindGroup sprite_group_{};
     std::uint32_t sprite_tail_{};
     std::uint64_t sprite_epoch_{};
+    std::vector<std::byte> sprite_upload_; // reused staging for one immutable page span
     At1HalDevice device_{};
     At1HalQueue queue_{};
     At1HalBuffer vertex_page{};
