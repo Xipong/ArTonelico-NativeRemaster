@@ -8469,9 +8469,9 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     const bool held=&sample==&node.source && (!replay ||
         (node.state.rect==std::array{float(target.logical_w),float(target.logical_h),float(target.h),target.x_scale} &&
          node.state.parameters[1]==float(target.w)));
-    if(held && !sampled_program && !sampled_uv && node.prepared_native && node.prepared_native->ready &&
+    if(replay && held && !sampled_program && !sampled_uv && node.prepared_native && node.prepared_native->ready &&
        world_uses_pc_material(node.prepared_native->material,*target.depth_owner,node.material->setup[23])) {
-        if(replay)++replay->prepared_worlds;
+        ++replay->prepared_worlds;
         return record_prepared_world(encoder,world_pass,node,*node.prepared_native,target,color,color_view,depth_view,
             phase_camera,linear_pose);
     }
@@ -8672,7 +8672,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         const std::unique_ptr<std::remove_pointer_t<At1HalBindGroup>,decltype(&at1HalBindGroupRelease)>
             material_lease(paint.material,at1HalBindGroupRelease);
         const auto instances=1u+unsigned(state.parameters[2]!=0.f);
-        if(!replay && held && !sample.object.program && !clipped) {
+        if(!replay && LV.motion_capture && held && !sample.object.program && !clipped) {
             if(!node.prepared_native)node.prepared_native=std::make_shared<WorldPreparedNative>();
             node.prepared_native->prepare(paint,pc,key,*camera,draw_count,instances);
         }

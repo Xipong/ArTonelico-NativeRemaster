@@ -112,6 +112,7 @@ void descriptor_depth(bool counted) {
 
 void retained_descriptors() {
     initialize(PSMCT32);
+    hw::scene_motion_capture(true);
     auto base=shared_recipe(PSMCT32,0x7501,at1_tim2_transfer::kNativeSourceBit|0x50434d7501ull);
     std::vector<Recipe> recipes;
     std::vector<Layer> expected;
@@ -164,8 +165,9 @@ void retained_descriptors() {
     };
     sample({1,4},2);sample({1,2},4);
 
-    // Later source publications reuse the authored identities with new
-    // descriptors and texels. Old frames must retain both immutable inputs.
+    // Later source-only publications reuse the authored identities with
+    // new descriptors and texels. The held pair still owns its inputs.
+    hw::scene_motion_capture(false);
     const std::array<unsigned,4> replacement{0x204c1b35u,0x405e6327u,0x60712955u,0x403d6b43u};
     auto image=base.layer;image.texels=replacement;publish(image);
     std::vector<std::shared_ptr<const WorldInstance>> pressure;
