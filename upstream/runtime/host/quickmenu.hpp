@@ -10,6 +10,7 @@
 #include <array>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace quickmenu {
@@ -28,6 +29,7 @@ struct Glyph { std::array<std::uint8_t, 288> tile{}; int advance=12; };
 using GlyphProvider = std::function<bool(char32_t, Glyph &)>;
 bool bitmap_glyph(char32_t scalar, Glyph &out);
 bool configure_font(GlyphProvider provider); // prewarms ASCII + RU, false => honest English bitmap fallback
+std::string_view player_text(std::string_view english, std::string_view russian);
 
 struct Values {
     std::string look;       // "Sharp + smooth edges"

@@ -7,6 +7,7 @@
 #include <chrono>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <span>
 #include <vector>
 
@@ -197,6 +198,7 @@ struct QuickNotice {
     std::string text;
     int kind = 0;
     QuickKey key = QuickKey::report;
+    std::string_view russian_text; // The player message has static storage.
     bool show_on_picture() const { return kind > 0 && key != QuickKey::report; }
 };
 bool quick_notice(QuickNotice &notice);
