@@ -306,6 +306,7 @@ void native_depth_writers_fixture() {
     constexpr unsigned base_color=0x9a32170du,low_color=0x7d6482a5u,high_color=0x6e8ac431u;
     constexpr unsigned low_z=70004u,high_z=0xfedcba98u;
     constexpr float prefix=(70000.f+.625f)/16777216.f;
+    for(bool high_writer:{false,true}) {
     scene_reset(true);scene_surface_bindings({});scene_extent(width,height,width,height);
     scene_motion_capture(false);
     const auto submit=[](At1HalEncoder encoder) {
@@ -347,7 +348,11 @@ void native_depth_writers_fixture() {
 
     state.ctx[0].test=0x50000u;
     emit({4,3,16,8},low_color,low_z,1);
-    emit({36,3,16,8},high_color,high_z,2);
+    state.ctx[0].zbuf|=1ull<<32;
+    emit({0,0,width/2,height},base_color,70002,2);
+    emit({width/2,0,width/2,height},base_color,70002,2);
+    state.ctx[0].zbuf&=~(1ull<<32);
+    if(high_writer)emit({36,3,16,8},high_color,high_z,3);
     for(const auto &op:LV.ops) if(op.kind==LOp::Draw)for(unsigned i=0;i<op.run_count;++i) {
         const auto &run=LV.runs[op.run_first+i];
         const auto si=LV.vertices[run.first_vertex].si&0x3fffffffu;
@@ -373,7 +378,7 @@ void native_depth_writers_fixture() {
         at1HalBufferRelease(output);
         for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
             const bool low=x>=4 && x<20 && y>=3 && y<11;
-            const bool high=x>=36 && x<52 && y>=3 && y<11;
+            const bool high=high_writer && x>=36 && x<52 && y>=3 && y<11;
             const auto color=low?low_color:high?high_color:base_color;
             const auto raw=low?low_z:high?high_z:70001u;
             const auto z=low?float(low_z)/16777216.f:high?float(0xffffffu)/16777216.f:prefix;
@@ -409,9 +414,10 @@ void native_depth_writers_fixture() {
         auto &scratch=*native_replay_scratch(width,height)->depth_owner;
         read(encoder,output->color(),output->depth(),scratch,output->views().depth,"sample");
     }
-    std::cout<<"Native Screen writers: low-range export dispatches="<<low_exports
+    std::cout<<"Native Screen writers (high-bit writer="<<high_writer<<"): low-range export dispatches="<<low_exports
              <<" high-bit export dispatches="<<high_exports<<" replay export dispatches="<<replay_exports
              <<"; exact RGBA/raw/D32 for source and three retained samples.\n";
+    }
 }
 
 void persistent_world_source_fixture(bool native_images=false,unsigned depth_format=0x30u) {

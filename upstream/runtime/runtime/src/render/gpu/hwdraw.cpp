@@ -10077,7 +10077,8 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                     copy.copy_exact_depth && !copy.copy_color;
             };
             if (op.kind==LOp::Copy && LV.ops.size()-begin>=4 &&
-                op.surface_layout.valid() && !force_snapshot_z() && reads_live_depth(begin)) {
+                op.surface_layout.valid() && !force_snapshot_z() && !g.depth_owner->can_derive_snapshot() &&
+                reads_live_depth(begin)) {
                 for (auto at=begin+2; count<max_group_ops && at+1<LV.ops.size() && reads_live_depth(at); at+=2)
                     ++count;
             }
@@ -10153,8 +10154,12 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                         meta[0]=admitted;
                         meta[4]=admitted_bounds.x; meta[5]=admitted_bounds.y;
                         meta[6]=admitted_bounds.w; meta[7]=admitted_bounds.h;
-                        g.depth_owner->ensure_integer(enc,unsigned(g.w),unsigned(g.h));
-                        const bool direct=field.bind_live(g.color_view,g.depth_owner->integer_view);
+                        // A pending canonical plane can supply this field's
+                        // bounded snapshot directly. Do not materialize the
+                        // whole raw image just to select live field storage.
+                        const bool derive=g.depth_owner->can_derive_snapshot();
+                        if (!derive) g.depth_owner->ensure_integer(enc,unsigned(g.w),unsigned(g.h));
+                        const bool direct=!derive && field.bind_live(g.color_view,g.depth_owner->integer_view);
                         auto group=source_field_metadata_groups().bind(meta);
                         if (group) {
                             field.metadata=group; field.first=&LV.ops[begin+1];
@@ -10216,7 +10221,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                     // GEQUAL with a zero candidate accepts only raw zero if
                     // the owner certifies the compared range. An identical
                     // integer write may still have to reset fractional D32.
-                    if (run.shapes==1 && (read_only ||
+                    if (run.shapes==1 && !owner.can_derive_snapshot() && (read_only ||
                         (run.flat_zero_depth && owner.raw_fits_mask(texture_setup(run).second[23])))) {
                         owner.ensure_integer(enc,unsigned(draw.g->w),unsigned(draw.g->h));
                         z_compare[0]=ZCompare::live_integer;
