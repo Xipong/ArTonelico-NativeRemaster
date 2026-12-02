@@ -106,6 +106,10 @@ BATTLE_BURST_OWNER = 'unit_0033.cpp' # already fully pinned by PORTRAIT_UNIT_PIN
 BATTLE_BURST_SITES = ((0x1cf408, 'begin_burst_fills'), (0x1cf414, 'end_burst_fills'),
                       (0x1cf48c, 'begin_party_cards'), (0x1cf4a0, 'end_party_cards'))
 BATTLE_HUD_INCLUDE = '#include "at1_battle_hud.hpp"\n'
+BATTLE_CAMERA_OWNER = 'L_001CEF34:\n'
+BATTLE_CAMERA_BOUNDARY = ('    st32((c.r[20].w[0] + 52u), c.f[0]);\n'
+                          '    set32(c.r[14], c.r[30].w[0] + 16u);\n')
+BATTLE_CAMERA_FIT = '    ps2::at1_widescreen::session().fit_battle_camera(c);\n'
 BATTLE_BURST_STORE = '    ps2::at1_battle_hud::record_burst_fill(c);\n'
 BATTLE_SPRITE_STORES = {
     0x115c8c: BATTLE_BURST_STORE,
@@ -371,7 +375,9 @@ def sites(files):
         floor_camera_transform(texts[owner], owner)
         hooks[f'{pc:08X}'] = {'unit': owner, 'kind': 'authored field floor camera basis',
                              'statement_sha256': FLOOR_CAMERA_LOADS}
-    return dict(hooks, **composition, **visibility, **portrait, **scene_clip, **q38, **burst)
+    battle_camera = {'001CEF54': {'unit': BATTLE_BURST_OWNER, 'kind': 'native battle view fit',
+                                  'original_instructions_preserved': True}}
+    return dict(hooks, **composition, **visibility, **portrait, **scene_clip, **q38, **burst, **battle_camera)
 
 
 def battle_burst_invocation(raw):
@@ -383,13 +389,21 @@ def battle_burst_invocation(raw):
         if text.count(label) != 1:
             raise ValueError('battle Burst invocation boundary drift: ' + method)
         text = text.replace(label, label + f'    ps2::at1_battle_hud::{method}(c);\n', 1)
-    return BATTLE_HUD_INCLUDE + text
+    if text.count(BATTLE_CAMERA_OWNER) != 1:
+        raise ValueError('battle view publication owner drift')
+    before, camera = text.split(BATTLE_CAMERA_OWNER, 1)
+    if camera.count(BATTLE_CAMERA_BOUNDARY) != 1:
+        raise ValueError('battle view publication boundary drift')
+    store_y, next_instruction = BATTLE_CAMERA_BOUNDARY.splitlines(keepends=True)
+    camera = camera.replace(BATTLE_CAMERA_BOUNDARY, store_y + BATTLE_CAMERA_FIT + next_instruction, 1)
+    return BATTLE_HUD_INCLUDE + INCLUDE + before + BATTLE_CAMERA_OWNER + camera
 
 
 def battle_burst_original(current):
-    if not current.startswith(BATTLE_HUD_INCLUDE):
-        raise ValueError('missing battle Burst invocation prefix')
-    raw = current[len(BATTLE_HUD_INCLUDE):]
+    prefix = BATTLE_HUD_INCLUDE + INCLUDE
+    if not current.startswith(prefix):
+        raise ValueError('missing battle draw hook includes')
+    raw = current[len(prefix):].replace(BATTLE_CAMERA_FIT, '', 1)
     for pc, method in BATTLE_BURST_SITES:
         label = f'L_{pc:08X}:\n'
         raw = raw.replace(label + f'    ps2::at1_battle_hud::{method}(c);\n', label, 1)
