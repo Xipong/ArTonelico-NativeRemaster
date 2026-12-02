@@ -549,17 +549,17 @@ void verify_optional_finish(const ps2::renderer::gpu::DisplaySource &src) {
     permit_finish();
     wait_count(gate.wakes,1,"nominal finish was not published and did not wake the window");
     set_time(nominal_due-hp::motion_record_lead);
-    const auto nominal_bound=real_now()+seconds(2);
-    do {
-        service_gpu_presentation(false);
-        std::this_thread::yield();
-    } while (fake::submissions==nominal_submissions && real_now()<nominal_bound);
-    check(fake::submissions==nominal_submissions+1 && fake::acquisitions==nominal_acquires,
-          "exact nominal finish was not submitted within its original slot");
+    service_gpu_presentation(false);
+    check(fake::submissions==nominal_submissions && fake::acquisitions==nominal_acquires,
+          "nominal Finish spent a submission or drawable before its exact slot");
+    const auto nominal_commands=fake::submitted_commands.size();
     set_time(nominal_due);
     service_gpu_presentation(false);post::drain();
-    check(fake::acquisitions==nominal_acquires+1 && fake::events().size()==7,
-          "nominal pose did not present at its own turn independently of source ACK");
+    check(fake::acquisitions==nominal_acquires+1 && fake::events().size()==7 &&
+          fake::submissions==nominal_submissions+1 && fake::submitted_commands.size()==nominal_commands+2 &&
+          fake::submitted_commands[nominal_commands]==reinterpret_cast<At1HalCommandBuffer>(gate.encoder) &&
+          fake::submitted_commands.back()==reinterpret_cast<At1HalCommandBuffer>(12),
+          "nominal pose did not present in the same submission, draw before blit, without a source ACK");
     pump(nominal.after_deadline);ack(8);
 
     set_time(origin+600ms);
@@ -1236,9 +1236,12 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
             return motion::optional_finish.ready_to_submit(motion::finish_key(slot));
         }),"optional recording did not finish in its controlled window");
     };
-    const auto prequeue=[&](const ScheduledMotionSlot &slot) {
+    const auto prepare=[&](const ScheduledMotionSlot &slot) {
+        const auto submits=fake::submissions,acquires=fake::acquisitions;
         ready_for_submit(slot);
         prepare_nominal_motion(slot);
+        check(fake::submissions==submits && fake::acquisitions==acquires,
+              "nominal preparation spent a GPU submission or an image before its slot");
     };
     const auto untouched=[&] {
         check(fake::events().size()==1 && g_pending_present_source==pending,
@@ -1259,7 +1262,7 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
             service_gpu_presentation(false); post::drain();
             check(fake::midpoint_draws==i && fake::presents==shown+int(i)-1,"scheduled lead did not record without presenting");
             const auto expires=std::min(first+hp::motion_grid(hz,i+1),last);
-            prequeue({left_frame,right_frame,due,expires,unsigned(hz),i});
+            prepare({left_frame,right_frame,due,expires,unsigned(hz),i});
             // Positive cap phase skew does not waste a prefinished draw.
             // Poll jitter must still use this exact scheduled visual sample.
             advance(std::max(due+100ns,hp::boundary.deadline()));
@@ -1278,22 +1281,15 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
         prepare_nominal_motion(request);
         check(PresentationClock::now()<request.deadline && fake::midpoint_draws==1,
               "native encoding did not finish before the grid deadline");
-        prequeue(request);
-        check(fake::submissions==submissions && fake::acquisitions==acquisitions,
-              "an in-flight B source failed to reserve submission and surface credit");
-        fake::poll_completed_index=source_fence;
-        prepare_nominal_motion(request);
-        check(fake::submissions==submissions+1 && fake::acquisitions==acquisitions,
-              "prepared optional draw did not enter the queue before acquiring");
+        prepare(request);
         advance(request.deadline);
-        if (LiveSubmissions::limit()==2) {
-            check(attempt()==PictureAdmission::deferred && fake::acquisitions==acquisitions,
-                  "unfinished motion acquired the drawable while only the original credit remained");
-            fake::poll_completed_index=g_live_submissions.last;
-            advance(request.deadline+100us);
-        }
+        check(attempt()==PictureAdmission::deferred && fake::submissions==submissions &&
+              fake::acquisitions==acquisitions,"unfinished B let the optional batch acquire or submit");
+        fake::poll_completed_index=source_fence;
+        advance(request.deadline+100us);
         check(attempt()==PictureAdmission::completed && motion::shown==1 &&
-              fake::sampled_alphas==std::vector{0.25},"prepared native pose missed its exact grid turn");
+              fake::submissions==submissions+1 && fake::sampled_alphas==std::vector{0.25},
+              "prepared draw and blit missed their exact grid turn");
         untouched();
 
         request.ordinal=2;
@@ -1304,7 +1300,7 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
         check(PresentationClock::now()<request.deadline && fake::midpoint_draws==2,
               "observed recording duration did not leave time for the second grid turn");
         fake::poll_completed_index=g_live_submissions.last;
-        prequeue(request);
+        prepare(request);
         advance(request.deadline);
         const auto remaining=g_window_motion.consumed;
         service_gpu_presentation(false,nullptr,true);
@@ -1327,42 +1323,14 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
             if (scenario=="draw-fence" || scenario=="completion-poll") fake::queue_empty=false;
             check(attempt()==PictureAdmission::deferred && fake::midpoint_draws==1,
                   "native pose was not recorded before its visual deadline");
+            prepare(request);
+            const auto first_command=fake::submitted_commands.size();
+            advance(request.deadline);
             if (scenario=="source-fence") {
-                prequeue(request);
-                check(fake::submissions==submitted && fake::acquisitions==initial_acquires,
+                check(attempt()==PictureAdmission::deferred && fake::submissions==submitted &&
+                      fake::acquisitions==initial_acquires,
                       "source fence was replaced by CPU handoff completion");
                 fake::poll_completed_index=source_fence;
-            }
-            prequeue(request);
-            check(fake::submissions==submitted+1 && fake::acquisitions==initial_acquires,
-                  "motion recording failed to queue or acquired a drawable before its deadline");
-            const auto draw_fence=g_live_submissions.last;
-            advance(request.deadline);
-            if (scenario=="source-fence") fake::poll_completed_index=draw_fence;
-            if (scenario=="draw-fence") {
-                fake::complete_work(source_fence);
-                check(g_live_submissions.last==draw_fence && draw_fence>source_fence,
-                      "fixture did not retain the exact unfinished motion draw");
-                check(reserve_original_submission(pending,{right_frame+1,right_epoch})==(LiveSubmissions::limit()==2) &&
-                      !reserve_original_submission(pending,{right_frame+1,right_epoch+1}) &&
-                      !reserve_original_submission(pending,{right_frame+2,right_epoch}),
-                      "a future source did not preserve the earlier original's exact queue credit");
-                if (LiveSubmissions::limit()==2) {
-                    check(attempt()==PictureAdmission::deferred && fake::acquisitions==initial_acquires,
-                          "the ordered motion blit took the original's submission credit");
-                    untouched();
-                    advance(last);
-                    service_gpu_presentation(false,nullptr,true);
-                    post::drain();
-                    fake::expect_ack(2,pending,true);
-                    check(fake::waited.empty() && g_live_submissions.completed<draw_fence &&
-                          fake::acquisitions==initial_acquires+1 && !fake::outstanding_image,
-                          "the original did not present on time while the optional draw was still in flight");
-                    fake::queue_empty=true;
-                    finish_motion_output();
-                    std::printf("native runtime motion %.*s: PASS\n",int(scenario.size()),scenario.data());
-                    return;
-                }
             }
             if (scenario=="reset") {
                 const auto shown=fake::presents;
@@ -1389,17 +1357,34 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
                 // reader will be delivered only by the post-release poll.
                 // Returning false from the poll must still collect that
                 // exact callback instead of waiting for a whole empty queue.
-                fake::complete_work(draw_fence);
-                g_live_submissions.collect();
                 fake::poll_completed_index=At1HalSubmissionIndex(fake::submissions+1);
                 fake::trace_present_completion=true;
             }
             const auto result=attempt();
             if (scenario=="draw-fence") {
-                check(g_live_submissions.completed==source_fence && g_live_submissions.last>draw_fence,
-                      "same-queue blit did not follow the exact draw without pretending completion");
-                fake::complete_work(g_live_submissions.last);
-                g_live_submissions.collect();
+                const auto combined=g_live_submissions.last;
+                check(result==PictureAdmission::completed && motion::shown==unique+1 &&
+                      fake::submissions==submitted+1 && fake::submitted_commands.size()==first_command+2 &&
+                      fake::acquisitions==initial_acquires+1 && g_live_submissions.completed==source_fence &&
+                      g_live_submissions.size==1 && combined>source_fence,
+                      "the optional draw and display did not share one unfinished queue credit");
+                check(reserve_original_submission(pending,{right_frame+1,right_epoch})==(LiveSubmissions::limit()==2) &&
+                      !reserve_original_submission(pending,{right_frame+1,right_epoch+1}) &&
+                      !reserve_original_submission(pending,{right_frame+2,right_epoch}),
+                      "a future source did not preserve the earlier original's exact queue credit");
+                untouched();
+                const auto waits=fake::waited.size();
+                advance(last);
+                service_gpu_presentation(false,nullptr,true);
+                post::drain();
+                fake::expect_ack(2,pending,true);
+                check(fake::waited.size()==waits && g_live_submissions.completed<combined &&
+                      fake::acquisitions==initial_acquires+2 && !fake::outstanding_image,
+                      "the original could not present while the combined optional work was in flight");
+                fake::queue_empty=true;
+                finish_motion_output();
+                std::printf("native runtime motion %.*s: PASS\n",int(scenario.size()),scenario.data());
+                return;
             }
             if (scenario=="completion-poll") {
                 fake::trace_present_completion=false;
@@ -1410,17 +1395,20 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
                       "optional present left its exact completed GPU reader outstanding");
             }
             if (scenario=="acquire-failure") {
-                check(result==PictureAdmission::rejected && fake::presents==shown && motion::shown==unique,
-                      "failed acquire became a successful motion present");
+                check(result==PictureAdmission::rejected && fake::presents==shown && motion::shown==unique &&
+                      fake::submitted_commands.size()==first_command && fake::submissions==submitted,
+                      "failed acquire still submitted or displayed its nominal draw");
                 fake::acquire=At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal;
             } else if (scenario=="acquire-expiry" || scenario=="acquire-resize") {
-                check(result==PictureAdmission::completed && fake::presents==shown+1 && motion::shown==unique,
-                      "invalidated drawable was abandoned or counted as motion");
+                check(result==PictureAdmission::completed && fake::presents==shown+1 && motion::shown==unique &&
+                      fake::submitted_commands.size()==first_command+1 && fake::submissions==submitted+1,
+                      "invalidated drawable did not close with only the legal blit");
                 check(fake::encoded_draws.size()==1 && fake::encoded_draws.front().group==original_group,
                       "acquire invalidation displayed stale motion or the pending successor");
             } else {
-                check(result==PictureAdmission::completed && fake::presents==shown+1 && motion::shown==unique+1,
-                      "completed native motion did not produce one unique present");
+                check(result==PictureAdmission::completed && fake::presents==shown+1 && motion::shown==unique+1 &&
+                      fake::submitted_commands.size()==first_command+2 && fake::submissions==submitted+1,
+                      "completed native motion did not submit and present one combined draw");
                 check(fake::sampled_alphas==std::vector<double>{0.25},"first 240 Hz slot has the wrong render time");
                 const auto count=fake::presents;
                 check(attempt()!=PictureAdmission::completed && fake::presents==count,
@@ -1431,7 +1419,7 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
                         request.deadline=first+grid*ordinal; request.expires=first+grid*(ordinal+1);
                         advance(request.deadline-1ms);
                         check(attempt()==PictureAdmission::deferred,"later 240 Hz pose did not record");
-                        prequeue(request);
+                        prepare(request);
                         advance(request.deadline);
                         check(attempt()==PictureAdmission::completed,"later 240 Hz pose did not present");
                         untouched();

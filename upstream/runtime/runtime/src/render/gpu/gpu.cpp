@@ -5636,8 +5636,8 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
         if (exact_warm) motion::trace_ready_queue(motion::PreparationResult::queue_cap);
         return PictureAdmission::no_work;
     }
-    const bool ready=(nominal_prepare || exact_warm) && !motion::optional_finish.idle() &&
-        motion::optional_finish.ready_to_submit(key);
+    const bool ready=((nominal_prepare && !prepare_only) || exact_warm) &&
+        !motion::optional_finish.idle() && motion::optional_finish.ready_to_submit(key);
     const bool check_credit=!prepare_only || ready;
     const bool spare=check_credit && g_live_submissions.try_spare(/*refresh_completion=*/true);
     ::at1::wgpu_scene::MotionSlot slot{&motion::output->right(),motion::completed(),pair.before,motion::ns(pair.shown),
@@ -5667,10 +5667,10 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
         return MotionFence{g_live_submissions.epoch,index};
     };
     const bool early=!adaptive || now<requested.deadline;
-    const auto draw=motion::output->queued_draw(slot);
-    if (!draw.index && motion::async_finish) {
+    const auto draw=nominal_prepare ? MotionFence{} : motion::output->queued_draw(slot);
+    if (!draw.index && motion::async_finish && !(nominal_prepare && ready)) {
         auto &finish=motion::optional_finish;
-        if (spare && sources_ready && (!nominal_prepare || ready)) {
+        if (!nominal_prepare && spare && sources_ready) {
             if (auto result=finish.take(key); result) {
                 queue_report(motion::PreparationResult::queue_taken);
                 std::array<At1HalCommandBuffer,SceneMotionOutput::max_chunks> ordered{};
@@ -5689,8 +5689,8 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
         // The exact source seals are already submitted and immutable. Record
         // and Finish on the CPU while that GPU work is running; waiting for
         // its fence here serialized both costs inside the short optional slot.
-        // Bank reuse still checks its last reader. Only the guarded take above
-        // may submit, retaining the mandatory source's queue credit.
+        // Bank reuse still checks its last reader. A nominal pose keeps its
+        // finished commands off the live queue until its surface turn.
         // The current slot is independently qualified for recording and for
         // queue admission. Start CPU work only with time left before the
         // exact source and avoid beginning an already late nominal sample.
@@ -5747,7 +5747,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
     }
     if (prepare_only) return PictureAdmission::no_work;
     if (!spare || !sources_ready) return PictureAdmission::deferred;
-    if (spare && early && motion::output->can_record(slot)) {
+    if (!nominal_prepare && early && motion::output->can_record(slot)) {
         ++motion::totals.record_attempted;
         if (motion::output->record(slot,hw::scene_motion_renderer(),[&](At1HalCommandBuffer cmd) {
             return queue_draw(std::span(&cmd,1));
@@ -5755,12 +5755,19 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
             return PictureAdmission::deferred;
     }
     if (preview(now)!=now) return PictureAdmission::deferred;
-    // A same-queue draw orders the blit, but each still occupies its own
-    // submission credit. Keep a credit for the sealed original.
+    auto recording=nominal_prepare ? motion::optional_finish.take(key) : motion::OptionalFinish::Result{};
+    if (nominal_prepare && !recording) return PictureAdmission::deferred;
+    if (recording) queue_report(motion::PreparationResult::queue_taken);
+    // A prequeued held or adaptive draw still has its own queue index.
     const MotionFence tail{g_live_submissions.epoch,g_live_submissions.last};
     const bool ordered=g_live_submissions.size==1 && draw==tail && !draw.reached_by(slot.completed);
-    auto bank=ordered ? motion::output->claim_ordered(slot,tail) : motion::output->claim(slot);
+    auto bank=recording ? motion::output->claim_recorded(slot,recording.receipt) :
+        ordered ? motion::output->claim_ordered(slot,tail) : motion::output->claim(slot);
+    const auto drop_recording=[&] {
+        if (recording) motion::output->submitted(recording.target,recording.receipt,{});
+    };
     if (!bank) {
+        drop_recording();
         count(motion::ReceiptTotals::draw_fence);
         return PictureAdmission::deferred;
     }
@@ -5771,6 +5778,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
     if (!drawable.texture || (drawable.status!=At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal &&
                               drawable.status!=At1HalSurfaceGetCurrentTextureStatus_SuccessSuboptimal)) {
         if (drawable.texture) at1HalTextureRelease(drawable.texture);
+        drop_recording();
         motion::output->release_claim(slot);
         return PictureAdmission::rejected;
     }
@@ -5778,6 +5786,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
     require_live_device();
     if (!view) {
         at1HalTextureRelease(drawable.texture);
+        drop_recording();
         motion::output->release_claim(slot);
         return PictureAdmission::rejected;
     }
@@ -5818,13 +5827,26 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
                 sample->offset_ns,sample->span_ns,bool((middle ? *middle : left).window.visible_hud()),
                 bool(middle && middle->window.visible_hud()));
     }
-    motion::output->release_claim(slot);
     const auto cmd=at1HalEncoderFinish(enc,nullptr);
     require_live_device();
-    const auto index=g_live_submissions.submit(cmd,"motion-blit",pair.after);
+    At1HalSubmissionIndex index;
+    if (fresh && recording && cmd) {
+        std::array<At1HalCommandBuffer,SceneMotionOutput::max_chunks+1> batch{};
+        for (unsigned i=0;i<recording.count;++i) batch[i]=recording.commands[i].get();
+        batch[recording.count]=cmd;
+        index=g_live_submissions.submit(std::span(batch).first(recording.count+1),"motion-blit",pair.after);
+        motion::output->submitted(recording.target,recording.receipt,{g_live_submissions.epoch,index});
+        motion::optional_finish.submitted();
+        ++motion::totals.draw_submitted;
+        queue_report(motion::PreparationResult::queue_submitted,index);
+    } else {
+        drop_recording(); // a stale acquisition still needs its legal closing blit
+        index=g_live_submissions.submit(cmd,"motion-blit",pair.after);
+        if (fresh) motion::output->consumed(bank,{g_live_submissions.epoch,index});
+        else if (use_last) motion::output->consumed(motion::last_interior_target,{g_live_submissions.epoch,index});
+    }
+    motion::output->release_claim(slot);
     motion::totals.blit_submitted+=fresh && index!=0;
-    if (fresh) motion::output->consumed(bank,{g_live_submissions.epoch,index});
-    else if (use_last) motion::output->consumed(motion::last_interior_target,{g_live_submissions.epoch,index});
     at1HalCommandBufferRelease(cmd);
     at1HalEncoderRelease(enc);
     const auto result=at1HalSurfacePresent(g_surface);
@@ -5963,11 +5985,8 @@ void prepare_nominal_motion(const ScheduledMotionSlot &slot) {
             }
         }
     }
-    // A previous turn may already own the recording for this exact slot.
-    // Submission is permitted only with both endpoint fences and spare
-    // credit. None of these early turns acquire a drawable.
-    if (motion::optional_finish.idle() || motion::optional_finish.ready_to_submit(motion::finish_key(slot)))
-        (void)present_motion(slot,MotionPass::prepare);
+    // A nominal recording waits for the surface turn after Finish.
+    if (motion::optional_finish.idle()) (void)present_motion(slot,MotionPass::prepare);
 }
 
 ScheduledMotionPair scheduled_motion_pair() {
@@ -6010,9 +6029,11 @@ ScheduledMotionPair scheduled_motion_pair() {
 }
 
 
-bool scheduled_motion_draw_submitted(const ScheduledMotionSlot &slot) {
+bool scheduled_motion_pose_ready(const ScheduledMotionSlot &slot) {
     if (!motion::output || motion::output->left().token!=slot.before ||
         motion::output->right().token!=slot.after) return false;
+    if (motion::async_finish && !motion::output->right().held[0] && !motion::optional_finish.idle() &&
+        motion::optional_finish.ready_to_submit(motion::finish_key(slot))) return true;
     ::at1::wgpu_scene::MotionSlot planned{};
     planned.held=&motion::output->right();
     planned.ordinal=slot.ordinal;

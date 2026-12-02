@@ -181,6 +181,8 @@ public:
     void release_claim(const MotionSlot &) noexcept;
     void expire_outputs(std::int64_t now_ns) noexcept;
     [[nodiscard]] HeldSceneTarget::Lease take_ready(const MotionSlot &) noexcept;
+    // The exact finished draw and the blit will enter one ordered submission.
+    [[nodiscard]] HeldSceneTarget::Lease take_recorded(const MotionSlot &, MotionRecording) noexcept;
     // The caller owns the queue and appends the blit behind this exact tail.
     [[nodiscard]] HeldSceneTarget::Lease take_ordered(const MotionSlot &, MotionFence tail) noexcept;
     // Only a claimed, completed recording exposes its camera. The caller

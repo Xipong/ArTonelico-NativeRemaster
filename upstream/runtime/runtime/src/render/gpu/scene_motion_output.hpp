@@ -141,6 +141,9 @@ public:
         return submitted(recording.target,recording.receipt,commands ? submit(commands.get()) : Fence{});
     }
     Target::Lease claim(const Slot &slot) noexcept { return presenter_.take_ready(slot); }
+    Target::Lease claim_recorded(const Slot &slot, Receipt receipt) noexcept {
+        return presenter_.take_recorded(slot,receipt);
+    }
     Target::Lease claim_ordered(const Slot &slot, Fence exact_tail) noexcept {
         return presenter_.take_ordered(slot,exact_tail);
     }

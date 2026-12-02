@@ -325,6 +325,14 @@ HeldSceneTarget::Lease MotionPresenter::take_ready(const MotionSlot &slot) noexc
     return take(slot,{});
 }
 
+HeldSceneTarget::Lease MotionPresenter::take_recorded(const MotionSlot &slot, MotionRecording recording) noexcept {
+    if (!recording || slot.ordinal<=last_claimed_ || !eligible(slot)) return {};
+    const auto &entry=slots_[slot.ordinal-1];
+    if (entry.recording!=recording || entry.submitted.index) return {};
+    last_claimed_=slot.ordinal;
+    return entry.bank;
+}
+
 HeldSceneTarget::Lease MotionPresenter::take_ordered(const MotionSlot &slot, MotionFence tail) noexcept {
     if (!tail.index || tail.epoch!=slot.completed.epoch || tail.index<=slot.completed.index) return {};
     return take(slot,tail);

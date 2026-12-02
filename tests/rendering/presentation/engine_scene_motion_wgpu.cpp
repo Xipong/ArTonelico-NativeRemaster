@@ -1104,14 +1104,23 @@ void authored_motion_slots(At1HalDevice device,At1HalQueue queue) {
             gpu::MotionSlot slot{&live.right(),done,1,t0,deadline-1'000'000,deadline,expires,true,ordinal,1'000'000};
             auto unsupported=slot; unsupported.shown_token=0;
             assert(!live.can_record(unsupported)); // queued source isn't the first native ACK
+            const bool combine=i==1;
+            ps2::renderer::gpu::SceneMotionOutput::Recording recorded;
             gpu::MotionFence drawing;
-            assert(live.record(slot,renderer,[&](At1HalCommandBuffer cmd){ return drawing=queue_exact(cmd); }));
+            if (combine) {
+                recorded=live.prepare(slot,renderer);
+                assert(recorded && recorded.count==1 && !live.claim_recorded(slot,recorded.receipt));
+            } else {
+                assert(live.record(slot,renderer,[&](At1HalCommandBuffer cmd){ return drawing=queue_exact(cmd); }));
+            }
             assert(!live.record(slot,renderer,queue_exact)); // one encoder per ordinal
             slot.now_ns=deadline;
-            assert(!live.claim(slot)); // index returned, completion not observed
-            at1HalDevicePoll(device,true,&drawing.index);
-            slot.completed=drawing;
-            const auto output=live.claim(slot);
+            assert(!live.claim(slot)); // no completed draw
+            if (drawing.index) {
+                at1HalDevicePoll(device,true,&drawing.index);
+                slot.completed=drawing;
+            }
+            const auto output=combine ? live.claim_recorded(slot,recorded.receipt) : live.claim(slot);
             assert(output && live.eligible(slot) && !live.claim(slot) && live.group(output));
             const auto consumer=at1HalBeginEncoding(device,nullptr);
             auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT, to=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
@@ -1126,8 +1135,18 @@ void authored_motion_slots(At1HalDevice device,At1HalQueue queue) {
             if (sampled) assert(witness.encode(device,consumer,{a.target->color(),output->color(),b.target->color()},
                 1u<<20,a.token,b.token,ordinal,sample->offset_ns,sample->span_ns,true));
 #endif
-            last_reader=submit(consumer);
-            live.consumed(output,last_reader);
+            if (combine) {
+                const std::array batch{at1HalEncoderFinish(recorded.encoders[0].get(),nullptr),
+                                       at1HalEncoderFinish(consumer,nullptr)};
+                assert(batch[0] && batch[1]);
+                last_reader={done.epoch,at1HalSubmit(queue,batch.size(),batch.data())};
+                assert(last_reader.index && live.submitted(output,recorded.receipt,last_reader));
+                for (auto cmd:batch) at1HalCommandBufferRelease(cmd);
+                at1HalEncoderRelease(consumer);
+            } else {
+                last_reader=submit(consumer);
+                live.consumed(output,last_reader);
+            }
             live.release_claim(slot);
 #ifdef AT1_MOTION_WITNESS_TEST
             if (sampled) {

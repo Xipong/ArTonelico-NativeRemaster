@@ -127,7 +127,7 @@ struct ScheduledMotionSlot {
 };
 ScheduledMotionPair scheduled_motion_pair();
 void prepare_nominal_motion(const ScheduledMotionSlot &slot); // optional draw preparation; never acquires or presents
-bool scheduled_motion_draw_submitted(const ScheduledMotionSlot &slot); // exact queued draw, without a fence wait
+bool scheduled_motion_pose_ready(const ScheduledMotionSlot &slot); // exact finished or queued pose, without a fence wait
 bool pending_midpoint_turn(); // nonblocking render-queue handoff to the host pump
 PresentationClock::time_point scheduled_source_deadline();
 PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw);

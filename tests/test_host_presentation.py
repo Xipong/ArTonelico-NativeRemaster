@@ -327,7 +327,7 @@ bool scheduled_picture_needs_present(){return needs_present;}
 bool scheduled_repeat_due(){return repeat_due;}
 ScheduledMotionPair pair;
 ScheduledMotionPair scheduled_motion_pair(){return pair;}
-bool scheduled_motion_draw_submitted(const ScheduledMotionSlot &){return false;}
+bool scheduled_motion_pose_ready(const ScheduledMotionSlot &){return false;}
 hp::Clock::time_point scheduled_source_deadline(){return pair.after_deadline;}
 PictureAdmission present_scheduled_picture(bool repeat,bool redraw,const ScheduledMotionSlot *slot){
     assert(!repeat);

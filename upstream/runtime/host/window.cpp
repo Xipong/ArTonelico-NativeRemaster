@@ -1586,7 +1586,7 @@ void service_gpu_presentation([[maybe_unused]] bool allow_repeat = true, [[maybe
             const auto work = next_motion_work(now);
             if (pre && !work.adaptive &&
                 (!work.slot.ordinal || now<work.slot.deadline ||
-                 !ps2::renderer::gpu::scheduled_motion_draw_submitted(work.slot))) return;
+                 !ps2::renderer::gpu::scheduled_motion_pose_ready(work.slot))) return;
             if (work.owns_interval) {
                 if (work.slot.ordinal && now >= work.wake) {
                     const auto outcome = attempt(false,&work.slot); // never turn an expired/refused pose into a repeat
@@ -1623,7 +1623,7 @@ void service_midpoint_before_native(ps2::tail_trace::WindowPresentTrace *trace) 
     } else {
         ps2::renderer::gpu::prepare_nominal_motion(work.slot);
         if (host_presentation::Clock::now()>=work.slot.deadline &&
-            ps2::renderer::gpu::scheduled_motion_draw_submitted(work.slot))
+            ps2::renderer::gpu::scheduled_motion_pose_ready(work.slot))
             service_gpu_presentation(false,trace,true);
     }
 }
