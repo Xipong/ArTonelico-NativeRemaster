@@ -74,11 +74,20 @@ inline bool valid(const at1::battle_numbers::Draw &draw) {
             std::all_of(f.number.chars.begin(),f.number.chars.begin()+f.number.size,
                         [](char c){return c>='0' && c<='9';});
     };
-    if (!draw.frame || !draw.epoch || !draw.owner || draw.asset>=draw.owner->assets.size() ||
-        !at1::battle_materials::owns(at1::battle_materials::stats,draw.owner->assets[draw.asset]) ||
-        !field(row.current) || (row.kind!=n::Kind::stats && row.kind!=n::Kind::burst)) return false;
+    if (!draw.frame || !draw.epoch || !field(row.current) ||
+        (row.kind!=n::Kind::stats && row.kind!=n::Kind::burst)) return false;
+    const auto &atlas=draw.texture;
+    if (atlas.tex0!=draw.runs[0].tex0 || atlas.surface ||
+        atlas.image!=scene_source::ImageSource{n::texture_descriptor,0,0} ||
+        atlas.palette.image.object!=n::texture_descriptor || atlas.palette.image.part!=1 ||
+        atlas.palette.first || atlas.palette.count!=256 ||
+        atlas.palette.order!=scene_source::PaletteSource::Order::index8) return false;
     const bool burst=row.kind==n::Kind::burst;
-    if (burst ? (!n::percentage(row.current) || row.maximum.number.size || draw.run_count!=2) :
+    const bool dock=draw.wide && draw.party.invocation &&
+        draw.party.frame==draw.frame && draw.party.epoch==draw.epoch &&
+        row.placement.frame==draw.frame && row.placement.epoch==draw.epoch;
+    if (burst ? (!n::percentage(row.current,dock ? row.placement : n::PercentAnchor{}) ||
+        row.maximum.number.size || draw.run_count!=2) :
         (!field(row.maximum) || !n::pair(row.current,row.maximum) || draw.run_count!=3)) return false;
     const auto tex0=draw.runs[0].tex0;
     const auto psm=unsigned(tex0>>20)&63u;

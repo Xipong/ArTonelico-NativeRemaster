@@ -29,7 +29,7 @@ FIELDS = {
     'field.encounter': PLACEMENT,
     'dialogue.advance': PLACEMENT,
     'battle.party': dict(anchor=('authored', 'right'), extra_inset_px=('int', 0, 106),
-                         burst_gap_px=('int', 0, 16)),
+                         top_inset_px=('int', 0, 64), burst_gap_px=('int', 0, 16)),
     'battle.commands': dict(font_px=('int', 8, 24), margin_px=('number', 0, 11.25),
                             baseline_px=('number', 0, 23)),
     'battle.names': dict(font_px=('int', 8, 24), tracking_px=('number', 0, 4),
@@ -141,9 +141,9 @@ def render_header(doc: dict) -> str:
             ', ' + repr(float(value['offset_y'])) + '};')
     value = doc['scene_groups']['battle.party']
     lines += ['enum class SceneAnchor { authored, right };',
-              'struct SceneParty { SceneAnchor anchor; int extra_inset16, burst_gap16; };',
+              'struct SceneParty { SceneAnchor anchor; int extra_inset16, top_inset16, burst_gap16; };',
               f'inline constexpr SceneParty battle_party{{SceneAnchor::{value["anchor"]}, '
-              f'{int(value["extra_inset_px"]*16)}, {int(value["burst_gap_px"]*16)}}};']
+              f'{int(value["extra_inset_px"]*16)}, {int(value["top_inset_px"]*16)}, {int(value["burst_gap_px"]*16)}}};']
     lines += ['inline constexpr int battle_source_em = 24;',
         'struct Commands { int font_px; double margin_px, baseline_px; };']
     value = doc['typography']['battle.commands']
@@ -272,6 +272,8 @@ def preview_svg(doc: dict, identifier: str, aspect: str) -> str:
         shapes.append(f'<rect x="{start:g}" y="0" width="1440" height="1080" fill="none" stroke="#8394a9"/>')
         if n * 3 > d * 4 and value['anchor'] == 'right':
             shapes.append(f'<path d="M {width-inset:g} 0 v 1080" stroke="#80e3cf" stroke-width="4"/>')
+            top = value['top_inset_px'] * 1080 / 448
+            shapes.append(f'<path d="M 0 {top:.4f} h {width:g}" stroke="#80e3cf" stroke-width="4"/>')
         detail = f'{aspect} · anchor={value["anchor"]} · extra inset={value["extra_inset_px"]} · Burst gap={value["burst_gap_px"]}'
         note += ' Направляющая не включает исходный отступ карточек. Точные границы даёт полный список боевого HUD.'
     else:

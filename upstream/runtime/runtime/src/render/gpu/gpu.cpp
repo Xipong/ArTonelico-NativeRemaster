@@ -22,7 +22,6 @@
 #include "at1_encounter_hud_carry.hpp"
 #include "at1_hud_bridge.hpp"
 #include "at1_battle_text.hpp"
-#include "at1_battle_glyphs.hpp"
 #include "at1_native_ui_bridge.hpp"
 #include "replacement_stream.hpp"
 #include "ps2/hitch.hpp"
@@ -3465,6 +3464,27 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
     return true;
 }
 
+namespace {
+std::shared_ptr<const owned_image::Palette> native_palette_view(
+    const std::shared_ptr<const owned_image::Image> &,const scene_source::PaletteSource &);
+
+struct BattleNumberAtlas {
+    std::shared_ptr<const owned_image::Image> image;
+    std::shared_ptr<const owned_image::Palette> palette;
+};
+
+std::optional<BattleNumberAtlas> battle_number_atlas(const at1::hud_source::TextureSource &source) {
+    const auto &key=source.palette.image;
+    const auto image=g_native_images.find({source.image.object,source.image.part,source.image.bank});
+    const auto clut=g_native_images.find({key.object,key.part,key.bank});
+    if (!image || !clut || image->width!=256 || image->height!=128 ||
+        (image->format!=PSMT8 && image->format!=PSMT8H) || clut->format!=PSMCT32) return {};
+    const auto palette=native_palette_view(clut,source.palette);
+    if (!palette) return {};
+    return BattleNumberAtlas{image,palette};
+}
+}
+
 bool draw_battle_numbers(const State &state, const at1::battle_numbers::Draw &draw, const char **reason) {
     if (reason) *reason=nullptr;
     const auto refuse=[&](const char *why){if(reason)*reason=why;return false;};
@@ -3473,14 +3493,14 @@ bool draw_battle_numbers(const State &state, const at1::battle_numbers::Draw &dr
         return refuse("number-frame-or-epoch");
     if (!battle_numbers_bridge::state(state,draw)) return refuse("number-material-state");
     if (at1::hud_source::active) return refuse("number-transfer-active");
-    const auto atlas=at1::battle_glyphs::find_atlas(*draw.owner);
+    const auto atlas=battle_number_atlas(draw.texture);
     if (!atlas) return refuse("number-source-content");
     at1::native_ui::Canvas canvas;
     State effective=state;
     effective.ctx[0].alpha=0x44; // first digit run owns it; Burst was checked above
     native_ui_bridge::Target target;
     try {
-        if (!compose_battle_numbers(draw,canvas)) return refuse("number-canvas");
+        if (!compose_battle_numbers(draw,*atlas->image,*atlas->palette,canvas)) return refuse("number-canvas");
         if (!native_ui_bridge::admit(effective,canvas,target,reason)) return false;
     } catch (const std::bad_alloc &) { return refuse("number-allocation"); }
     // Every fallible source check is complete. The ordinary native canvas

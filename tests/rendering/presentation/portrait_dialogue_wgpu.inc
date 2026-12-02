@@ -6,6 +6,7 @@ void battle_party_pixels() {
     constexpr unsigned logical_w=640,logical_h=448;
     constexpr unsigned background=0x00201808u, panel=0x00406080u;
     constexpr unsigned tint=0x00786450u, bar=0x00102030u, ink=0x0020b0d0u;
+    constexpr unsigned burst=0x00b07030u, ally=0x0038a046u, selection=0x008030d0u;
     const auto compose=[](unsigned first,unsigned second,bool halve){
         unsigned rgb=0;
         for(unsigned shift:{0u,8u,16u}) {
@@ -14,11 +15,14 @@ void battle_party_pixels() {
         }
         return rgb;
     };
+    constexpr std::uint64_t scanout_bank=fixture_color+1;
+    constexpr unsigned scanout_background=0x00395769u;
     unsigned frame=80;
-    for(const auto &[size,aspect,dx]:std::array{
-            std::tuple{std::array{1280u,720u},at1::camera::AspectRatio{16,9},106},
-            std::tuple{std::array{1152u,720u},at1::camera::AspectRatio{16,10},64},
-            std::tuple{std::array{960u,720u},at1::camera::AspectRatio{4,3},0}}) {
+    for(const auto &[size,aspect,dx,dy,alternate]:std::array{
+            std::tuple{std::array{1280u,720u},at1::camera::AspectRatio{16,9},106,-62,false},
+            std::tuple{std::array{1152u,720u},at1::camera::AspectRatio{16,10},64,-62,false},
+            std::tuple{std::array{960u,720u},at1::camera::AspectRatio{4,3},0,0,false},
+            std::tuple{std::array{1152u,720u},at1::camera::AspectRatio{16,10},64,-62,true}}) {
         const auto [width,height]=size;
         const auto scale=at1::camera::x_scale(aspect);
         constexpr auto x_offset=coord::gs_origin_x*coord::gs_units;
@@ -30,7 +34,6 @@ void battle_party_pixels() {
         scene_extent(width,height,logical_w,logical_h,dx!=0,scale);
         auto s=state(0,PSMCT24,logical_w,logical_h);
         s.ctx[0].xyoffset=std::uint64_t(x_offset)|(std::uint64_t(y_offset)<<32);
-        initialize_fixture_target(s);
         const hud::ScenePartyTicket ticket{frame,frame,hud::epoch.load(),display};
         unsigned ordinal=0;
         const auto proof=[&](const Sprite &vertices,hud::Family family) {
@@ -49,20 +52,33 @@ void battle_party_pixels() {
             for(auto &v:vertices) {v.x+=x_offset;v.y+=y_offset;v.a=alpha;}
             return vertices;
         };
-        const auto rect=[&](const Quad &q,unsigned rgb,unsigned alpha,std::uint64_t blend,bool member) {
+        const auto rect=[&](const Quad &q,unsigned rgb,unsigned alpha,std::uint64_t blend,bool member,
+                            hud::Family family=hud::Family::party_card) {
             auto paint=s;
             if(blend) {paint.prim|=0x40;paint.ctx[0].alpha=blend;}
             const auto v=source_vertices(q,rgb,alpha);
-            const auto owner=proof(v,hud::Family::party_card);
+            const auto owner=proof(v,family);
             const hud::Scope scope(member ? &owner : nullptr);
             ++g_setup_generation;
             gpu::draw(paint,v.data(),v.size());
             if(member)++ordinal;
         };
+        if (alternate) {
+            auto front=s;
+            front.ctx[0].native_color=scanout_bank;
+            initialize_fixture_target(front);
+            const auto v=source_vertices({0,0,640,448},scanout_background,128);
+            ++g_setup_generation;
+            gpu::draw(front,v.data(),v.size());
+            gpu::flush_all();
+        }
+        initialize_fixture_target(s);
         need(hud::begin_party(ticket),"battle party source registration");
         rect({0,0,640,448},background,128,0,false);
-        // Keep the entire footprint inside the original chart, with the
-        // overlay reading the frame in its top half and the world below.
+        rect({607,100,17,14},ally,128,0,false);
+        rect({470,135,24,12},selection,128,0,false);
+        // Burst and the cards share the same authenticated invocation.
+        rect({580,78,40,8},burst,128,0,true,hud::Family::party_burst_fill);
         rect({510,90,116,40},panel,128,0,true);
         rect({515,116,106,38},tint,64,0x44,true);
         rect({521,133,92,7},bar,128,0x8000000068ull,true);
@@ -82,31 +98,60 @@ void battle_party_pixels() {
         gpu::flush_all();
         hud::publish_party(ticket,ordinal);
         scene_party_finish_source(frame,dx!=0);
-        const auto picture=scene_picture({fixture_color,logical_w,logical_h,frame},true,true);
-        need(picture.width==width && bool(scene_seal_texture()),"battle party picture was not sealed");
-        gpu::submit();
+        const auto present=[&](std::uint64_t color) {
+            const auto picture=scene_picture({color,logical_w,logical_h,frame},true,true);
+            auto owned=scene_seal_texture();
+            need(picture.width==width && bool(owned),"battle party picture was not sealed");
+            gpu::submit();
+            return owned;
+        };
         const auto pitch=(width*4+255u)&~255u;
-        const auto buffer=gpu::make_buffer(std::uint64_t(pitch)*height,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
-        copy_scene_color(encoder,buffer,pitch);
-        const auto commands=at1HalEncoderFinish(encoder,nullptr);
-        need(commands && at1HalSubmit(g_queue,1,&commands),"copy battle party color");
-        at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
-        std::vector<unsigned> pixels(pitch/4*height);
-        need(read_replay_buffer(buffer,std::uint64_t(pitch)*height,pixels.data()),"battle party color readback");
-        at1HalBufferRelease(buffer);
+        const auto read=[&](At1HalTexture texture) {
+            const auto buffer=gpu::make_buffer(std::uint64_t(pitch)*height,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+            const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+            auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=texture;
+            auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;to.layout.bytesPerRow=pitch;
+            to.layout.rowsPerImage=height;
+            const At1HalExtent3D size{width,height,1};
+            at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
+            const auto commands=at1HalEncoderFinish(encoder,nullptr);
+            need(commands && at1HalSubmit(g_queue,1,&commands),"copy battle party color");
+            at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
+            std::vector<unsigned> pixels(pitch/4*height);
+            need(read_replay_buffer(buffer,std::uint64_t(pitch)*height,pixels.data()),"battle party color readback");
+            at1HalBufferRelease(buffer);
+            return pixels;
+        };
+        if (alternate) {
+            const auto old=present(scanout_bank);
+            const auto unmodified=read(old.color);
+            for (unsigned y=0;y<height;++y)
+                need(std::ranges::all_of(std::span(unmodified).subspan(y*pitch/4,width),[](unsigned rgba) {
+                    return (rgba&0xffffffu)==scanout_background;
+                }),"party dock changed the bank still being scanned out");
+            ++frame; // the bank with the completed authored batch scans out next
+        }
+        const auto drawn=present(fixture_color);
+        const auto pixels=read(drawn.color);
         const auto at=[&](int x,int y) {
             const auto px=unsigned(at1::camera::project_x(x,logical_w,scale)*width/logical_w);
             return pixels[(pitch/4)*(y*height/logical_h)+px]&0xffffffu;
         };
-        need(at(570+dx,102)==panel && at(534+dx,102)==ink,
-             "battle party panel and translated name share one right dock");
-        need(at(560+dx,124)==compose(tint,panel,true) &&
-             at(560+dx,136)==compose(compose(tint,background,true),bar,false),
-             "battle party translucency and additive HP use the ordered color at the dock");
-        if(dx) need(at(519,102)==background && at(519,142)==background,
-                    "battle party leaves no old frame or source-over pixels");
-        std::printf("PASS battle party %u:%u dock, localized ink, and ordered blends\n",aspect.width,aspect.height);
+        need(at(570+dx,102+dy)==panel && at(534+dx,102+dy)==ink && at(594+dx,82+dy)==burst,
+             "party panel, localized name and Burst share the dock");
+        need(at(560+dx,124+dy)==compose(tint,panel,true) &&
+             at(560+dx,136+dy)==compose(compose(tint,background,true),bar,false),
+             "party translucency and additive HP read the ordered color at the dock");
+        need(at(479,140)==selection,"world selection keeps its authored position");
+        if(dx) {
+            need(at(519,102)==background && at(519,142)==background,
+                 "wide party leaves no old frame or source-over pixels");
+            need(at(614,106)==ally,"wide party exposes the ally below its new dock");
+        } else {
+            need(at(614,106)==panel,"classic party preserves its authored placement");
+        }
+        std::printf("PASS battle party %u:%u canvas, Burst, ordered blends and ally aperture%s\n",
+            aspect.width,aspect.height,alternate ? " with alternating scanout" : "");
     }
 }
 

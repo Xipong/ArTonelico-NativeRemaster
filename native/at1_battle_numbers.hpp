@@ -3,7 +3,6 @@
 #include "at1_hud_source.hpp"
 
 #include "at1_named_text.hpp"
-#include "at1_resource_identity.hpp"
 #include "at1_ui_coordinates.hpp"
 #include "at1_ui_layout_data.hpp"
 
@@ -19,6 +18,7 @@
 namespace at1::battle_numbers {
 inline constexpr unsigned max_digits = 6, max_glyphs = 2*max_digits+1;
 inline constexpr unsigned max_width=160, max_height=22;
+inline constexpr unsigned texture_descriptor=ps2::at1_tim2_transfer::battle_atlas_descriptor;
 enum class Kind : unsigned { stats, burst };
 struct Number {
     std::array<char,max_digits> chars{};
@@ -41,8 +41,11 @@ constexpr Glyph glyph(Kind kind,char c) {
         if (c=='%') return {190,0,21,22};
         return index<10 ? Glyph{19*index,0,19,22} : Glyph{};
     }
-    if (c=='/') return {210,71,9,14};
-    return index<10 ? Glyph{183+9*(index%7),58+13*(index/7),9,13} : Glyph{};
+    using namespace ps2::at1_tim2_transfer;
+    if (c=='/') return {battle_stats_slash_u,battle_stats_slash_v,9,14};
+    if (index>=10) return {};
+    const auto [u,v]=battle_stats_digit_uv(index);
+    return {u,v,9,13};
 }
 // Origins and scale are the live GS 12.4 coordinates relative to XYOFFSET.
 // The stock formatter independently right-aligns the two stat fields.
@@ -99,8 +102,6 @@ struct Run {
 };
 struct Draw {
     Row row;
-    std::shared_ptr<const resources::SourceCatalog> owner;
-    unsigned asset{};
     std::array<Run,3> runs{}; // current, slash, maximum; or percent, value
     unsigned run_count{};
     hud_source::TextureSource texture{};
@@ -127,13 +128,6 @@ inline std::optional<Row> pair(Field current, Field maximum) {
         maximum.x<row.delimiter_x()+8*current.step) return {};
     return row;
 }
-inline std::optional<Row> percentage(Field value) {
-    if (!valid(value) || value.step!=16) return {};
-    Row row{value,{},Kind::burst};
-    if (row.end_x()>16*640 || row.width()>max_width || value.y>16*(448-int(row.height()))) return {};
-    return row;
-}
-
 // Preserve the stock run, advances and UVs. Apply the party layout gap
 // above the visible team's top card, not a per-label offset.
 // All live values share the same right anchor, regardless of digit count.
@@ -149,6 +143,14 @@ inline std::optional<PercentOrigin> percent_origin(const Row &row) noexcept {
         {left,0,right,top},coords::AxisDock{end},coords::AxisDock{end,ui_layout::battle_party.burst_gap16});
     if (!move) return {};
     return PercentOrigin{row.current.x+move->dx16,row.current.y+move->dy16};
+}
+
+inline std::optional<Row> percentage(Field value, PercentAnchor placement = {}) {
+    if (!valid(value) || value.step!=16) return {};
+    Row row{value,{},Kind::burst,placement};
+    if (row.width()>max_width || value.y>16*(448-int(row.height()))) return {};
+    if (row.end_x()>16*640 && !percent_origin(row)) return {};
+    return row;
 }
 
 // Compose the semantic string before drawing. In the one-cell overlap

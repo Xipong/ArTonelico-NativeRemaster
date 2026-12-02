@@ -9,16 +9,19 @@
 
 namespace native_image_fixture {
 
-inline void publish(unsigned descriptor,unsigned part,unsigned bank=0) {
+inline void publish(const ps2::at1_tim2_transfer::Upload &value) {
     using namespace ps2;
-    constexpr std::array<std::uint8_t,64> pixels{};
-    const at1_tim2_transfer::Upload value{{descriptor,part,bank},4,4,0,pixels};
     const auto previous=at1_tim2_transfer::submit.exchange(
         +[](Cpu&,unsigned,const at1_tim2_transfer::Upload&){return true;});
     Cpu cpu{};
     const auto accepted=at1_tim2_transfer::publish(cpu,0,value);
     at1_tim2_transfer::submit.store(previous);
     if(!accepted)throw std::runtime_error("source fixture publication failed");
+}
+
+inline void publish(unsigned descriptor,unsigned part,unsigned bank=0) {
+    constexpr std::array<std::uint8_t,64> pixels{};
+    publish({{descriptor,part,bank},4,4,0,pixels});
 }
 
 // Give the native execution the same initially available source images as
