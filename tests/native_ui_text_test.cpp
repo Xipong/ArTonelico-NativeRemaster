@@ -489,14 +489,13 @@ void edited_dialogue_recovery(const Bytes &elf,const char *package,const char *e
             ui::state.scopes.clear();side::producer::open={};
             return Result{{},{g_ram+text,g_ram+text+180},ld32(packet_context+48),true};
         }
-        // The instrumented stock outer return runs after the native body and
-        // cancels the same ticket when the original glyph writer was needed.
-        const bool submitted=draws>before && candidate && !refusal;
-        check(edges==std::vector<side::Edge>{side::Edge::begin,
-                  submitted?side::Edge::finish:side::Edge::cancel},
+        // The native body owns completion even when all of its ink is clipped.
+        const bool visible=x<640 && y<448;
+        auto completion=side::Edge::cancel;
+        if(candidate)completion=visible?side::Edge::finish:side::Edge::finish_empty_body;
+        check(edges==std::vector<side::Edge>{side::Edge::begin,completion},
               "editable AOT body did not close/retire its exact side scope");
-        if(candidate && !refusal) {
-            const bool visible=x<640 && y<448;
+        if(candidate) {
             check(draws==before+visible && ld32(packet_context)==packets,
                   "clipped editable dialogue emitted a stock duplicate or lost its native receipt");
             if(visible)check(presented.x>=0 && presented.y>=0 &&

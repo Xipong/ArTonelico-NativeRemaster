@@ -3380,7 +3380,7 @@ bool dialogue_scope(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ti
     }
     flush_all();
     if (edge==Edge::begin)return hw::scene_dialogue_begin(ticket);
-    return bool(hw::scene_dialogue_end(ticket,g_param_records));
+    return bool(hw::scene_dialogue_end(ticket,g_param_records,edge==Edge::finish_empty_body));
 }
 
 namespace {

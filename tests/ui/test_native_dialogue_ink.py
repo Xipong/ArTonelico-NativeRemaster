@@ -40,6 +40,10 @@ class NativeDialogueInk(unittest.TestCase):
         subprocess.run([str(self.executable), "coverage-parameters"], check=True, timeout=30,
                        env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
 
+    def test_empty_reveal_completes_the_placement_without_a_canvas(self):
+        subprocess.run([str(self.executable), "empty-reveal"], check=True, timeout=30,
+                       env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
+
     def test_full_source_dialogue_canvas(self):
         for scenario in ("wide", "tall", "full-source"):
             with self.subTest(scenario=scenario):

@@ -711,6 +711,9 @@ void consume_native_ui(const queue::Header &header,const std::uint8_t *payload) 
     });
     if(status==Delivery::unknown_ticket)throw std::logic_error("expired native UI marker");
     if(header.arg0)throw std::logic_error("native UI overtook an unfinished material transfer");
+    // Dropping a queued canvas can leave an open dialogue group incomplete
+    // even when its native body legitimately has no visible ink.
+    if(status==Delivery::stale)gpu::dialogue_scope(at1::dialogue_scene::Edge::cancel,{});
 }
 
 void load_world_palette(std::uint64_t tex0,const scene_source::PaletteSource &source) {
@@ -1441,7 +1444,7 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
         case queue::kFlush:
             serve_flush(); break;
         case queue::kNativeDialogue:
-            if (h.bytes==sizeof(at1::dialogue_scene::Ticket) && h.arg1<=unsigned(at1::dialogue_scene::Edge::cancel)) {
+            if (h.bytes==sizeof(at1::dialogue_scene::Ticket) && h.arg1<=unsigned(at1::dialogue_scene::Edge::finish_empty_body)) {
                 at1::dialogue_scene::Ticket ticket;
                 std::memcpy(&ticket,payload,sizeof ticket);
                 render_dialogue(static_cast<at1::dialogue_scene::Edge>(h.arg1),ticket,h.arg0!=0);

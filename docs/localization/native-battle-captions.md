@@ -94,6 +94,13 @@ HUD. `PS2_AT1_BATTLE_MATERIAL_TRACE=1` reports the first admitted source for eac
 scene caption. `PS2_AT1_TEXT_GEOMETRY_TRACE=1` reports captions prepared at the
 original widget boundary.
 
+
+The turn queue shows `БОСС` and `ХОД` in Russian. At native image publication,
+the caption owner authenticates the original `TURNICON2` indices and replaces
+only the two letter regions. The original palette, frame, icons and animation
+use their existing material and draw. The retail-backed `test_turn_queue_source_pixels`
+compares the two regions and every other index in both languages.
+
 ## Live battle numbers
 
 The native producer reads party HP/MP and Burst values from their live widget

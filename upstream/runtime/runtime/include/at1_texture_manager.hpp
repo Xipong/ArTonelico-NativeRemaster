@@ -10,6 +10,11 @@
 namespace ps2::at1_texture_manager {
 inline constexpr unsigned descriptors=0xadeae0,stride=320,count=4181;
 
+// The cold caption catalogue can supply a process-lifetime indexed plane.
+inline constexpr unsigned battle_turn_descriptor=descriptors+810u*stride;
+using BattleTurnPaint=std::span<const std::uint8_t> (*)(const at1_tim2_transfer::Upload &);
+inline std::atomic<BattleTurnPaint> battle_turn_paint{};
+
 struct UploadBinding {
     unsigned address{};
     std::span<const std::uint8_t> code;
@@ -144,7 +149,12 @@ inline void ensure(Cpu &c,unsigned address,bool palette,unsigned bank,unsigned d
     const auto owner=image_source(address);
     const at1_tim2_transfer::SourceIdentity identity{owner.object,unsigned(palette),palette?bank:0u};
     if(!at1_tim2_transfer::published(identity)) {
-        const auto value=image(address,palette,bank);
+        auto value=image(address,palette,bank);
+        if(address==battle_turn_descriptor && !palette) {
+            if(const auto paint=battle_turn_paint.load(std::memory_order_acquire)) {
+                if(const auto pixels=paint(value);!pixels.empty())value.pixels=pixels;
+            }
+        }
         if(!at1_tim2_transfer::publish(c,display,value))
             throw std::runtime_error("Source texture publication failed");
     }

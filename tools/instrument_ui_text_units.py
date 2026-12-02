@@ -132,6 +132,25 @@ def instrument_crafting_headings(sources, image):
     return '#include "at1_ui_text.hpp"\n' + source
 
 
+SAVE_LOCATION_UNIT = 'unit_000B.cpp'
+SAVE_LOCATION_CALL = 0x12d638
+SAVE_LOCATION_AOT = '94516b9ac271fed339b6183538022e41018a7eeb1c8d5699bac8d7bdb12d0965'
+
+
+def instrument_save_location(source, image):
+    # The 3D Type-15 renderer calls its glyph-run consumer with the resolved
+    # pointer and cell width at this call, after the descriptor has been read.
+    begin, end = 'L_0012D4D8:\n', 'L_0012D67C:\n'
+    if (source.count(begin) != 1 or source.count(end) != 1 or
+            sha(source[source.index(begin):source.index(end)].encode()) != SAVE_LOCATION_AOT or
+            image.read(SAVE_LOCATION_CALL, 4) != struct.pack('<I', 0x0c04b0a9) or
+            image.read(0x985834, 4) != struct.pack('<I', 0x12d4d8)):
+        raise ValueError('Save/Load location draw consumer drift')
+    label = f'L_{SAVE_LOCATION_CALL:08X}:\n'
+    hook = f'    ps2::at1_ui_text::observe(c, 0x{SAVE_LOCATION_CALL:08X}u);\n'
+    return '#include "at1_ui_text.hpp"\n' + source.replace(label, label + hook, 1)
+
+
 def instrument_recipe_message(source, image):
     for pc, expected in RECIPE_MESSAGE_WORDS.items():
         if struct.unpack('<I', image.read(pc, 4))[0] != expected:
@@ -1300,6 +1319,7 @@ def instrument(folder, output, elf, binding, *, profile=None):
     validate_recipe_consumers(sources)
     transformed[recipe_unit] = instrument_recipe_message(sources[recipe_unit], image).encode()
     transformed[CRAFTING_HEADING_UNIT] = instrument_crafting_headings(sources, image).encode()
+    transformed[SAVE_LOCATION_UNIT] = instrument_save_location(sources[SAVE_LOCATION_UNIT], image).encode()
     transformed.update(instrument_field_pickup(sources, image))
     transformed[ATTACK_CAPTION_UNIT] = instrument_attack_caption(sources[ATTACK_CAPTION_UNIT], image).encode()
     for pc, name in targets.items():
@@ -1394,6 +1414,8 @@ def instrument(folder, output, elf, binding, *, profile=None):
                'crafting_headings': {'unit': CRAFTING_HEADING_UNIT,
                                      'routes': {f'{capture:08X}': f'{retire:08X}'
                                                 for _, _, _, capture, _, retire in CRAFTING_HEADINGS}},
+               'save_location': {'unit': SAVE_LOCATION_UNIT, 'call': f'{SAVE_LOCATION_CALL:08X}',
+                                 'aot_sha256': SAVE_LOCATION_AOT},
                'attack_caption': {'unit': ATTACK_CAPTION_UNIT, 'width': '002B988C',
                                   'publish': '002B98E0', 'draw': '002B99DC',
                                   'bodies': {f'{lo:08X}-{hi:08X}': digest for lo, hi, digest in ATTACK_CAPTION_BODIES}},

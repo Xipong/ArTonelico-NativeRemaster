@@ -1829,7 +1829,7 @@ int finish_dialogue(Cpu &c,std::span<const MenuCodepoint> pairs) {
     // One writer owns it. Never replay a second writer after publication.
     require(!count || paint_dialogue(frame,text,pairs,native_canvas),
             "admitted native dialogue ink refused; terminate session");
-    if (native_canvas) ::at1::dialogue_scene::admit_body(text-64,frame+dialogue_frame,ctx);
+    ::at1::dialogue_scene::admit_body(text-64,frame+dialogue_frame,ctx,native_canvas);
     return 2;
 }
 
@@ -2178,6 +2178,42 @@ bool publish(std::uint32_t base,std::string &error) {
     for(auto &page:state.help_pages)page.pointer=base+page.blob_offset;
     return true;
 }
+namespace {
+bool ensure_published(Cpu &c,std::uint32_t pc) {
+    std::string why;
+    if(!at1_text::ensure_external_text_blob(c,pc,why)){++stats.refusals;return false;}
+    const auto base=at1_text::external_text_address(state.pool_offset,state.blob.size());
+    require(publish(base,why),why.c_str());
+    return true;
+}
+
+// Save/Load's animated slots use the 3D Type-15 text consumer. The two
+// location widgets retain their stock table pointer, attributes and transforms.
+void save_location_text(Cpu &c) {
+    constexpr unsigned call=0x12d638;
+    const auto widget=c.r[18].w[0],source=c.r[5].w[0];
+    if((widget!=0x42b190 && widget!=0x42b760) || state.mode!=at1_text::Mode::present ||
+       c.r[28].w[0]!=0xa7ea70 || ld16(widget+12)!=15 || ld32(widget+24)!=source ||
+       ld32(call)!=0x0c04b0a9 || ld32(0x985834)!=0x12d4d8 || !binding())return;
+    const auto row=find_source(source);
+    if(row==state.targets.size())return;
+    auto &target=state.targets[row];
+    // This consumer walks two bytes per glyph and has no inline controls.
+    const auto glyphs=target.ordinary.size();
+    if(target.external || target.format || !target.controls.empty() || 2*glyphs+1!=target.target.size())return;
+    const auto cell=c.r[6].w[0];
+    // The following time-label widget begins at x+214 in both templates.
+    // Keep an inset before it while preserving the original square cell.
+    constexpr unsigned width=202;
+    if(!glyphs || glyphs>width || !cell || cell>24)return;
+    if(!target.pointer && !ensure_published(c,call))return;
+    require(equal(target.pointer,target.target),"published save location translation drift; terminate session");
+    c.r[5].d[0]=target.pointer;
+    c.r[6].d[0]=std::min<std::size_t>(cell,width/glyphs);
+    ++stats.matched;++stats.draws;target.seen=true;
+}
+}
+
 bool wants_buffer(const Cpu &c,std::uint32_t pc) {
     if(!state.configured || (pc!=0x132af0 && pc!=0x13233c))return false;
     auto o=object(c,pc);if(!span(o,180))return false;auto i=find_source(ld32(o));
@@ -2200,6 +2236,7 @@ bool has_illustrated_help_plan(std::uint32_t source) {
 bool observe(Cpu &c,std::uint32_t pc) {
     if(!state.configured)return false;
     switch(pc) {
+    case 0x12d638:save_location_text(c);return false;
     case 0x19be8c:case 0x2d94a8:case 0x19bf84:case 0x19bf9c:
     case 0x19bfb4:case 0x19c010:case 0x19c018:pickup_observe(c,pc);return false;
     default:break;
@@ -2249,12 +2286,7 @@ bool observe(Cpu &c,std::uint32_t pc) {
         skill_panel(t,o) && skill_card_draw(c,o)?skill_card_rows:items_card_draw(c,o)?items_card_rows:0u;
     const auto box=help?std::optional<flow::Box>{}:direct_flow_box(t,o,fixed_rows);
     if(!binding() || c.r[28].w[0]!=0xa7ea70 || (!help && !box && !admission(t,o)) || state.scopes.size()>=64) {++stats.refusals;return false;}
-    if(!t.pointer && !t.external) {
-        std::string why;
-        if(!at1_text::ensure_external_text_blob(c,pc,why)) {++stats.refusals;return false;}
-        auto base=at1_text::external_text_address(state.pool_offset,state.blob.size());
-        require(publish(base,why),why.c_str());
-    }
+    if(!t.pointer && !t.external && !ensure_published(c,pc))return false;
     if(!t.pointer){++stats.refusals;return false;}
     require(equal(t.pointer,t.target),"published UI translation drift; terminate session");
     Scope scope{c.r[29].w[0],o,t.source,t.pointer,pc==0x132af0?2176u:2160u,i};

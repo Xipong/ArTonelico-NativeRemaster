@@ -217,8 +217,11 @@ void qhd_portrait_dialogue_pixels() {
     constexpr unsigned width = 3200, height = 1800;
     constexpr unsigned pitch = (width * 4u + 255u) & ~255u;
     std::uint64_t invocation = 0;
-    for (const auto &[left,actor,fade] : std::array{std::tuple{true,false,false},
-            std::tuple{false,false,false},std::tuple{true,true,false},std::tuple{true,false,true}}) {
+    for (const auto &[left,actor,fade,empty] : std::array{std::tuple{true,false,false,false},
+            std::tuple{false,false,false,false},std::tuple{true,true,false,false},std::tuple{true,false,true,false},
+            std::tuple{true,false,false,true},std::tuple{false,false,false,true}}) {
+        const bool name_visible=!fade && (!empty || !left);
+        const bool body_visible=!fade && !empty;
         const auto family=left ? hud::Family::portrait_left : hud::Family::portrait_right;
         scene_reset();
         scene_extent(width,height,640,448,true,scale);
@@ -311,7 +314,7 @@ void qhd_portrait_dialogue_pixels() {
         Canvas text_body=text_canvas(body_y+6,ink_rgb,false);
         const auto emphasis=ink_canvas(body_x+64,body_y+6,0x40000000u|name_rgb,InkMode::outlined_label,(68u<<8)|43u);
         const char *reason=nullptr;
-        if (!fade && !draw_native_ui(text,name,&reason))
+        if (name_visible && !draw_native_ui(text,name,&reason))
             throw std::runtime_error(std::string("ordinary native ink: ")+(reason?reason:"unknown"));
 
         auto pal=s;
@@ -348,9 +351,9 @@ void qhd_portrait_dialogue_pixels() {
             gpu::draw(pal,tip.data(),tip.size());
             gpu::emit_all();
         }
-        if (!fade && !draw_native_ui(text,text_body,&reason))
+        if (body_visible && !draw_native_ui(text,text_body,&reason))
             throw std::runtime_error(std::string("ordinary native body: ")+(reason?reason:"unknown"));
-        if (!fade && !draw_native_ui(text,emphasis,&reason))
+        if (body_visible && !draw_native_ui(text,emphasis,&reason))
             throw std::runtime_error(std::string("third native ink member: ")+(reason?reason:"unknown"));
         const auto proven=scene_dialogue;
         const auto refusal=[&](const char *reason,const auto &which) {
@@ -364,8 +367,14 @@ void qhd_portrait_dialogue_pixels() {
             wrong.body_dx=shift;wrong.tip_dx=shift/2;
             refusal("missing actor provenance cannot relocate the dialogue",wrong);
         }
+        if (empty && !name_visible) {
+            scene_dialogue=proven;
+            need(!dialogue_scope(at1::dialogue_scene::Edge::finish,ticket),
+                 "a missing visible body cannot be treated as an empty reveal");
+        }
         scene_dialogue=proven;
-        need(dialogue_scope(at1::dialogue_scene::Edge::finish,ticket),
+        const auto completion=empty ? at1::dialogue_scene::Edge::finish_empty_body : at1::dialogue_scene::Edge::finish;
+        need(dialogue_scope(completion,ticket),
              "same-source portrait or actor proof authorizes dialogue with an immutable indexed tail");
         const auto selected=scene_picture({fixture_color,640,448,invocation},true,true);
         need(selected.width==width,"selected portrait source");
@@ -404,14 +413,14 @@ void qhd_portrait_dialogue_pixels() {
         const auto ink_over=[&](const Canvas &canvas,unsigned background) {
             return at1::native_ui::blend(at1::native_ui::ink_pixel(canvas,16,16),background)&0xffffffu;
         };
-        need(at(body_x + 20, body_y + 9) == (fade ? body_rgb : ink_rgb) &&
-             at(body_x + 20, body_y - 17) == (fade ? base_rgb : name_rgb) &&
-             at(body_x + 68, body_y + 9) == (fade ? body_rgb : ink_over(emphasis,body_rgb)) &&
+        need(at(body_x + 20, body_y + 9) == (body_visible ? ink_rgb : body_rgb) &&
+             at(body_x + 20, body_y - 17) == (name_visible ? name_rgb : base_rgb) &&
+             at(body_x + 68, body_y + 9) == (body_visible ? ink_over(emphasis,body_rgb) : body_rgb) &&
              at(body_x - 16, body_y - 18) == body_rgb && at(body_x + 90, body_y + 20) == body_rgb &&
              tail_a == (left ? tail_l : tail_r) && tail_b == (left ? tail_r : tail_l),
              "native body, speaker ink, chrome and directional tail follow the authorized placement");
         std::printf("PASS QHD %s dialogue side=%u body_shift=%d tip_shift=%d\n",
-                    actor ? "actor" : fade ? "portrait fade" : "portrait",
+                    actor ? "actor" : fade ? "portrait fade" : empty ? "portrait empty reveal" : "portrait",
                     left ? 1u : 2u, shift, actor ? ticket.tip_dx : shift);
     }
 }

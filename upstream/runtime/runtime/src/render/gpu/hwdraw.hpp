@@ -200,7 +200,7 @@ void scene_party_finish_source(std::uint64_t frame, bool wide);
 // and attachment contents stay valid if collection cannot be moved as a unit.
 bool scene_dialogue_begin(const at1::dialogue_scene::Ticket &ticket);
 at1::dialogue_scene::Receipt scene_dialogue_end(const at1::dialogue_scene::Ticket &ticket,
-    std::span<ScenePartyParam> params);
+    std::span<ScenePartyParam> params, bool empty_body);
 void scene_dialogue_cancel();
 void scene_dialogue_retire();
 at1::dialogue_scene::Receipt scene_dialogue_selected();
