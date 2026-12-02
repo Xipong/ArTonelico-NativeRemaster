@@ -6718,7 +6718,14 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
 
     constexpr int u=source::gs_units;
     source::Rect bounds{65535,65535,-65535,-65535};
-    int card_right=-65535;
+    constexpr unsigned rail_parts=4;
+    // The authenticated source publishes track, fill, and the two frame
+    // sprites before the percentage canvas, followed by the cards.
+    const bool has_rail=g.count>rail_parts && g.parts[rail_parts].canvas && !g.parts[rail_parts].card &&
+        std::ranges::none_of(std::span(g.parts).first(rail_parts),[](const PartyPiece &p) {return p.card || p.canvas;});
+    const auto fill=has_rail ? g.parts[1].bounds : source::Rect{};
+    int card_right=-65535, rail_right=-65535;
+    bool fill_under_card=false;
     const auto visible_y=[](const source::Rect &r) { return r.bottom>0 && r.top<source::height*u; };
     for (unsigned i=0;i<g.count;++i) {
         const auto &p=g.parts[i];
@@ -6727,7 +6734,12 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
         if (r.top<0 || r.bottom>source::height*u) return;
         bounds={std::min(bounds.left,r.left),std::min(bounds.top,r.top),
                 std::max(bounds.right,r.right),std::max(bounds.bottom,r.bottom)};
-        if (p.card) card_right=std::max(card_right,r.right);
+        if (has_rail && i<rail_parts) rail_right=std::max(rail_right,r.right);
+        if (p.card) {
+            card_right=std::max(card_right,r.right);
+            fill_under_card |= has_rail && !p.canvas && r.left<=fill.left && fill.right<=r.right &&
+                r.top<=fill.top && fill.bottom<=r.bottom;
+        }
     }
     if (card_right<=0 || card_right>source::width*u) return;
     // Preserve the party card's authored right inset, but include the Burst
@@ -6738,6 +6750,17 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
                                                double(INT32_MAX/4)));
     const source::Rect aperture{-apron,0,source::width*u+apron,source::height*u};
     if (bounds.left<aperture.left || bounds.right>aperture.right) return;
+    // A wide battle camera can project the entire fill behind a card. Keep an
+    // already exposed fill at its authored origin, or clear the card edge
+    // with the whole four-piece rail and include that extent in the dock.
+    int rail_dx=0;
+    if (fill_under_card && fill.right<=card_right) {
+        const auto move=(card_right-fill.left+u-1)/u;
+        if (rail_right+move*u<=aperture.right) {
+            rail_dx=move;
+            bounds.right=std::max(bounds.right,rail_right+move*u);
+        }
+    }
     constexpr auto policy=at1::ui_layout::battle_party;
     if (policy.anchor==at1::ui_layout::SceneAnchor::authored) return;
     const auto offset=source::dock_group(bounds,aperture,
@@ -6749,8 +6772,9 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
     const int dx=std::max(0,offset->dx16)/(2*u)*2;
     const int dy=offset->dy16>=0 ? (offset->dy16+u-1)/u : offset->dy16/u;
     if ((!dx && !dy) || bounds.bottom+dy*u>aperture.bottom) return;
-    const source::HorizontalPlacement placement{g.width,x_scale,dx};
-    const float projected=placement.projected_delta();
+    const auto placement_for=[=](unsigned i) {
+        return source::HorizontalPlacement{g.width,x_scale,dx+(i<rail_parts ? rail_dx : 0)};
+    };
     struct Edit {
         SceneCanvasX x{};
         source::PixelSpan y{};
@@ -6802,7 +6826,7 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
                 if (member.copy<LV.cursor || member.copy+1!=member.op || op.run_count!=1 ||
                     !owns(LV.ops[member.copy],LOp::Copy) ||
                     LV.ops[member.copy].after!=op.after) return;
-                const auto x=placement.snapshot(project(std::floor(r.left/double(u))),
+                const auto x=placement_for(i).snapshot(project(std::floor(r.left/double(u))),
                     project(std::ceil(r.left/double(u))+(r.right-r.left)/double(u)));
                 const auto y=source::projected_span(std::floor(r.top/double(u))+dy,std::ceil(r.bottom/double(u))+dy,
                     source::height,g.height,run.scissor[1],run.scissor[1]+run.scissor[3],1);
@@ -6826,6 +6850,8 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
             p[22]=op.rect[3]=e.y.width;
             p[26]=unsigned(member.bounds.top/u+dy);
         } else {
+            const auto placement=placement_for(i);
+            const auto projected=placement.projected_delta();
             for (unsigned k=0;k<6;++k) {
                 auto &vertex=LV.vertices[member.vertex+k];
                 vertex.x+=projected;

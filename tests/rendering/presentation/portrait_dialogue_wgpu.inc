@@ -18,11 +18,13 @@ void battle_party_pixels() {
     constexpr std::uint64_t scanout_bank=fixture_color+1;
     constexpr unsigned scanout_background=0x00395769u;
     unsigned frame=80;
-    for(const auto &[size,aspect,dx,dy,alternate]:std::array{
-            std::tuple{std::array{1280u,720u},at1::camera::AspectRatio{16,9},106,-62,false},
-            std::tuple{std::array{1152u,720u},at1::camera::AspectRatio{16,10},64,-62,false},
-            std::tuple{std::array{960u,720u},at1::camera::AspectRatio{4,3},0,0,false},
-            std::tuple{std::array{1152u,720u},at1::camera::AspectRatio{16,10},64,-62,true}}) {
+    for(const auto &[size,aspect,dx,dy,alternate,rail_x,rail_dx]:std::array{
+            std::tuple{std::array{1280u,720u},at1::camera::AspectRatio{16,9},106,-62,false,0,0},
+            std::tuple{std::array{1152u,720u},at1::camera::AspectRatio{16,10},64,-62,false,0,0},
+            std::tuple{std::array{960u,720u},at1::camera::AspectRatio{4,3},0,0,false,0,0},
+            std::tuple{std::array{1152u,720u},at1::camera::AspectRatio{16,10},64,-62,true,0,0},
+            std::tuple{std::array{1280u,720u},at1::camera::AspectRatio{16,9},86,-62,false,555,64},
+            std::tuple{std::array{1152u,720u},at1::camera::AspectRatio{16,10},50,-62,false,613,0}}) {
         const auto [width,height]=size;
         const auto scale=at1::camera::x_scale(aspect);
         constexpr auto x_offset=coord::gs_origin_x*coord::gs_units;
@@ -77,24 +79,35 @@ void battle_party_pixels() {
         rect({0,0,640,448},background,128,0,false);
         rect({607,100,17,14},ally,128,0,false);
         rect({470,135,24,12},selection,128,0,false);
-        // Burst and the cards share the same authenticated invocation.
-        rect({580,78,40,8},burst,128,0,true,hud::Family::party_burst_fill);
-        rect({510,90,116,40},panel,128,0,true);
-        rect({515,116,106,38},tint,64,0x44,true);
-        rect({521,133,92,7},bar,128,0x8000000068ull,true);
-        {
-            constexpr Quad bounds{528,97,32,12};
-            const auto v=source_vertices(bounds,ink,128);
-            const auto owner=proof(v,hud::Family::party_card);
+        const auto canvas=[&](const Quad &bounds,unsigned rgb,hud::Family family) {
+            const auto v=source_vertices(bounds,rgb,128);
+            const auto owner=proof(v,family);
             const hud::Scope scope(&owner);
-            at1::native_ui::Canvas canvas{528,97,32,12,std::vector<unsigned>(32*12,0x80000000u|ink),1};
-            canvas.source_paint=at1::native_ui::SourcePaint{528*16,97*16,560*16,109*16,0,128,true};
+            const auto x=int(bounds.x),y=int(bounds.y);
+            const auto w=unsigned(bounds.w),h=unsigned(bounds.h);
+            at1::native_ui::Canvas ink_canvas{x,y,w,h,std::vector<unsigned>(w*h,0x80000000u|rgb),1};
+            ink_canvas.source_paint=at1::native_ui::SourcePaint{x*16,y*16,(x+int(w))*16,(y+int(h))*16,0,128,true};
             auto paint=s;
             paint.ctx[0].alpha=0x44;
             const char *why=nullptr;
-            need(draw_native_ui(paint,canvas,&why),why ? why : "battle party caption canvas");
+            need(draw_native_ui(paint,ink_canvas,&why),why ? why : "battle party caption canvas");
             ++ordinal;
+        };
+        // Burst and the cards share the same authenticated invocation.
+        if (rail_x) {
+            const auto x=double(rail_x);
+            rect({x+7,96,10,37},bar,128,0,true,hud::Family::party_burst_fill);
+            rect({x+7,106,10,22},burst,128,0x44,true,hud::Family::party_burst_fill);
+            rect({x,90,7,48},tint,128,0,true,hud::Family::party_burst_frame);
+            rect({x+17,90,9,48},tint,128,0,true,hud::Family::party_burst_frame);
+            canvas({580,78,40,8},burst,hud::Family::party_burst_fill);
+        } else {
+            rect({580,78,40,8},burst,128,0,true,hud::Family::party_burst_fill);
         }
+        rect({510,90,116,40},panel,128,0,true);
+        rect({515,116,106,38},tint,64,0x44,true);
+        rect({521,133,92,7},bar,128,0x8000000068ull,true);
+        canvas({528,97,32,12},ink,hud::Family::party_card);
         gpu::flush_all();
         hud::publish_party(ticket,ordinal);
         scene_party_finish_source(frame,dx!=0);
@@ -143,6 +156,13 @@ void battle_party_pixels() {
              at(560+dx,136+dy)==compose(compose(tint,background,true),bar,false),
              "party translucency and additive HP read the ordered color at the dock");
         need(at(479,140)==selection,"world selection keeps its authored position");
+        if (rail_x) {
+            const int shifted=rail_x+rail_dx+dx;
+            need(at(shifted+15,110+dy)==burst && at(shifted+15,99+dy)==bar &&
+                 at(shifted+20,97+dy)==tint,
+                 "Burst frame, fill and track stay readable next to the card");
+            if (rail_dx) need(at(rail_x+12+dx,110+dy)==panel,"the former rail position stays under the card");
+        }
         if(dx) {
             need(at(519,102)==background && at(519,142)==background,
                  "wide party leaves no old frame or source-over pixels");
@@ -151,7 +171,7 @@ void battle_party_pixels() {
             need(at(614,106)==panel,"classic party preserves its authored placement");
         }
         std::printf("PASS battle party %u:%u canvas, Burst, ordered blends and ally aperture%s\n",
-            aspect.width,aspect.height,alternate ? " with alternating scanout" : "");
+            aspect.width,aspect.height,alternate ? " with alternating scanout" : rail_x ? " with Burst rail" : "");
     }
 }
 
