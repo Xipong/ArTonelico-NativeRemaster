@@ -625,6 +625,72 @@ void exercise_sprite_publication(At1HalDevice device,At1HalQueue queue) {
              <<source_writes<<" sample writes="<<sample_writes<<" unchanged writes="<<unchanged_writes<<'\n';
 }
 
+void exercise_sprite_identity(At1HalDevice device,At1HalQueue queue) {
+    gpu::EffectRenderer renderer;
+    gpu::Painter clear;
+    assert(renderer.init(device,queue,gpu::NearDepth::large));
+    assert(clear.init(device,gpu::NearDepth::large));
+    const Texture color(device,gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
+    const Texture depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
+    const gpu::EffectTarget target{color.view,depth.view,nullptr,side,side,255};
+    constexpr Pixel black{0,0,0,255},indexed_red{248,0,0,255},indexed_green{0,248,0,255};
+    author::Group source;
+    source.owner=0xf00d;source.lifetime=73;source.generation=1;
+    source.surfaces.push_back({{0,0,side,side}});
+    auto red_atlas=std::make_shared<at1::hse_source::IndexedImage>();
+    red_atlas->indices.resize(red_atlas->width*red_atlas->height,1);red_atlas->palette[1]=0x001f;
+    auto green_atlas=std::make_shared<at1::hse_source::IndexedImage>(*red_atlas);green_atlas->palette[1]=0x03e0;
+    source.images={{8,author::Image::Indexed{red_atlas},1},{9,author::Image::Indexed{green_atlas},1}};
+    const auto left_pose=std::make_shared<at1::hse_source::Pose>();
+    left_pose->parts={{.offset=84,.image=8,.width=2,.height=side,.x=128,.y=128,.x_scale=4096,.y_scale=4096},
+                      {.offset=28,.image=9,.width=2,.height=side,.x=132,.y=128,.x_scale=4096,.y_scale=4096}};
+    source.passes.emplace_back(author::HseDraw{0,left_pose,{{0,-8}},100,{},0,{}});
+    const auto right_pose=std::make_shared<at1::hse_source::Pose>(*left_pose);
+    right_pose->parts[0].x+=2;right_pose->parts[1].x-=2;
+    std::ranges::reverse(right_pose->parts); // different author order, same part identities
+
+    const auto prepare=[&](const std::shared_ptr<const at1::hse_source::Pose> &pose) {
+        std::get<author::HseDraw>(source.passes.front()).pose=pose;
+        return renderer.prepare(source,target,{0,255,255});
+    };
+    const auto verify=[&](const gpu::EffectRenderer::Recording &left,const gpu::EffectRenderer::Recording &right,
+                         unsigned red_first,unsigned green_first,bool moving) {
+        assert(renderer.moves_to(left,right)==moving);
+        const auto transition=renderer.match(left,&right);
+        const auto encoder=at1HalBeginEncoding(device,nullptr);assert(encoder);
+        assert(clear.encode(encoder,{target.color,target.depth,At1HalLoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
+        assert(renderer.record_sample(encoder,left,transition,.5,target));
+        std::array<Pixel,side*side> expected;
+        for(unsigned y=0;y<side;++y)for(unsigned x=0;x<side;++x) {
+            auto pixel=black;
+            if(x>=red_first && x<red_first+2)pixel=indexed_red;
+            if(x>=green_first && x<green_first+2)pixel=indexed_green;
+            expected[y*side+x]=pixel;
+        }
+        read_pixels(device,queue,color,encoder,{}, {},nullptr,{}, {},expected);
+        at1HalEncoderRelease(encoder);
+    };
+    const auto left=prepare(left_pose),right=prepare(right_pose);assert(left && right);
+    verify(*left,*right,1,3,true);
+    auto missing=std::make_shared<at1::hse_source::Pose>(*right_pose);
+    missing->parts.erase(missing->parts.begin()); // only red moves; unmatched green keeps its source pose
+    const auto partial=prepare(missing);assert(partial);
+    verify(*left,*partial,1,4,true);
+    auto duplicate_left=std::make_shared<at1::hse_source::Pose>(*left_pose);
+    duplicate_left->parts[1].offset=duplicate_left->parts[0].offset;
+    const auto ambiguous_left=prepare(duplicate_left);assert(ambiguous_left);
+    verify(*ambiguous_left,*right,1,3,true);
+    auto duplicate_right=std::make_shared<at1::hse_source::Pose>(*right_pose);
+    duplicate_right->parts[0].offset=duplicate_right->parts[1].offset;
+    duplicate_right->parts[0].x=134;
+    const auto ambiguous_right=prepare(duplicate_right);assert(ambiguous_right);
+    verify(*left,*ambiguous_right,3,4,true); // first matching right part in authored order
+    duplicate_right->parts[0].x_scale=-4096;
+    const auto incompatible_first=prepare(duplicate_right);assert(incompatible_first);
+    verify(*left,*incompatible_first,0,4,true); // query finds the second match; recording keeps the first
+    std::cout<<"sprite motion identities: reordered, missing and duplicate parts preserve existing match pixels\n";
+}
+
 void exercise_resident_working_set(At1HalDevice device,At1HalQueue queue) {
     gpu::Painter painter;
     assert(painter.init(device,gpu::NearDepth::large));
@@ -1142,6 +1208,7 @@ int main() {
     exercise(device,queue);
     exercise_typed_material(device,queue);
     exercise_sprite_publication(device,queue);
+    exercise_sprite_identity(device,queue);
     exercise_internal_coverage_snapshot(device,queue);
     exercise_resident_working_set(device,queue);
     exercise_sampler_images(device,queue);
