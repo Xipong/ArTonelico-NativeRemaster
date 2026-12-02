@@ -8063,10 +8063,11 @@ public:
     ~SceneRenderPass() { discard_pending();end_pass(); }
     void interrupt_for_uv_compute() {
         // The UV dependency can only write its own storage buffer. Any
-        // attachment snapshots already taken are still valid after it.
-        const bool ok=flush_pending();
+        // attachment snapshots already taken are still valid after it, and
+        // queued native draws own immutable input slices. Resolve the new
+        // dependency before their shared visibility/raster section instead
+        // of draining that section for every authored UV value.
         end_pass();
-        if (!ok) throw std::runtime_error("Cannot record pending World draws before UV compute");
     }
     bool close() {
         const bool ok=flush_pending();
@@ -9622,7 +9623,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             frozen_sources.clear();
             source_frontier=op.after;
         }
-        if (op.kind!=LOp::World && op.kind!=LOp::Authored && op.kind!=LOp::WorldUv) {
+        if (op.kind!=LOp::World && op.kind!=LOp::Authored && op.kind!=LOp::WorldUv && op.kind!=LOp::Absorbed) {
             close_world(); check_world();
         }
         if (LV.motion_capture && op.g) switch (op.kind) {
