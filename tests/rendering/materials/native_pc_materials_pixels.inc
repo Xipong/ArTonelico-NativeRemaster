@@ -6,12 +6,14 @@ using namespace live;
 constexpr unsigned width=64,height=48,background=0x9a493721u;
 constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
 enum class Blend { replace, over, add, reverse, reverse_over, difference };
+enum class AlphaTest : unsigned { never,always,less,at_most,equal,at_least,greater,not_equal };
 struct Layer {
     float x=8,y=4,w=48,h=40,z=100,dx=0;
     unsigned color=0x80684828u;
     Blend blend=Blend::replace;
     unsigned alpha_fail=0,reference=64,compare=2;
-    bool alpha_test=false,alpha_at_most=false,zwrite=true;
+    bool alpha_test=false,zwrite=true;
+    AlphaTest alpha_compare=AlphaTest::at_least;
     std::array<unsigned,4> texels{};
     std::uint64_t image{};
     bool linear{}, upper_left_triangle{};
@@ -128,7 +130,7 @@ Recipe recipe(Layer layer,unsigned format,unsigned id,unsigned depth_format=0x31
     state.zbuf=(std::uint64_t(depth_format&15u)<<24)|(layer.zwrite?0:1ull<<32);
     state.test=(1u<<16)|(std::uint64_t(layer.compare)<<17);
     if(layer.alpha_test)
-        state.test|=1u|((layer.alpha_at_most ? 3u : 5u)<<1)|(layer.reference<<4)|(layer.alpha_fail<<12);
+        state.test|=1u|(unsigned(layer.alpha_compare)<<1)|(layer.reference<<4)|(layer.alpha_fail<<12);
     if(layer.blend==Blend::over)state.alpha=0x44u;
     if(layer.blend==Blend::add)state.alpha=0x48u;
     if(layer.blend==Blend::reverse)state.alpha=0x42u;
@@ -180,50 +182,90 @@ unsigned shade(const Layer &layer,float x,float y) {
     const auto v=std::clamp(unsigned((y-layer.y)*2.f/layer.h),0u,1u);
     return layer.texels[v*2+u];
 }
+unsigned compose_component(unsigned source,unsigned destination,unsigned alpha,Blend blend) {
+    constexpr long unit=128;
+    const auto s=long(source),d=long(destination),a=long(alpha);
+    long numerator=s*unit;
+    switch(blend) {
+    case Blend::over: numerator=d*unit+(s-d)*a; break;
+    case Blend::add: numerator=d*unit+s*a; break;
+    case Blend::reverse: numerator=d*unit-s*a; break;
+    case Blend::reverse_over: numerator=s*unit+(d-s)*a; break;
+    case Blend::difference: numerator=(s-d)*a; break;
+    case Blend::replace: break;
+    }
+    return unsigned(std::clamp((numerator+unit/2)/unit,0l,255l));
+}
+
 unsigned compose(unsigned destination,unsigned source,Blend blend,unsigned format) {
     unsigned result=format==PSMCT24 ? destination&0xff000000u : source&0xff000000u;
-    const auto a=double(source>>24)/128.;
     for(unsigned channel=0;channel<3;++channel) {
-        const auto s=double((source>>(8*channel))&255u),d=double((destination>>(8*channel))&255u);
-        const auto value=blend==Blend::over ? s*a+d*(1-a) : blend==Blend::add ? d+s*a :
-            blend==Blend::reverse ? d-s*a : blend==Blend::reverse_over ? s*(1-a)+d*a :
-            blend==Blend::difference ? (s-d)*a : s;
-        result|=unsigned(std::clamp(std::lround(value),0l,255l))<<(8*channel);
+        const auto shift=channel*8;
+        result|=compose_component((source>>shift)&255u,(destination>>shift)&255u,source>>24,blend)<<shift;
     }
     return result;
 }
+
+bool authored_alpha_test(AlphaTest test,unsigned alpha,unsigned reference) {
+    using A=AlphaTest;
+    switch(test) {
+    case A::never:return false;
+    case A::always:return true;
+    case A::less:return alpha<reference;
+    case A::at_most:return alpha<=reference;
+    case A::equal:return alpha==reference;
+    case A::at_least:return alpha>=reference;
+    case A::greater:return alpha>reference;
+    case A::not_equal:return alpha!=reference;
+    }
+    throw std::invalid_argument("unrecognized alpha test in World fixture");
+}
+
+constexpr float depth_unit=1.f/(1u<<24);
+struct ReferenceSample {
+    unsigned color=background;
+    float z{};
+    bool interpolated{};
+};
+
+ReferenceSample reference_pixel(std::span<const Layer> layers,unsigned format,float px,float py) {
+    ReferenceSample pixel;
+    for(const auto &layer:layers) {
+        if(px<layer.x || px>=layer.x+layer.w || py<layer.y || py>=layer.y+layer.h)continue;
+        if(layer.upper_left_triangle && (px-layer.x)/layer.w+(py-layer.y)/layer.h>=1)continue;
+        const float next=std::floor(layer.z+(px-layer.x)*layer.dx/layer.w);
+        if(layer.compare==0 || (layer.compare==2 && next<pixel.z) || (layer.compare==3 && next<=pixel.z))continue;
+        const auto source=shade(layer,px,py);
+        const bool passes=!layer.alpha_test || authored_alpha_test(layer.alpha_compare,source>>24,layer.reference);
+        if(passes || layer.alpha_fail==1)pixel.color=compose(pixel.color,source,layer.blend,format);
+        else if(layer.alpha_fail==3) {
+            // RGB_ONLY changes color without modifying stored alpha or Z.
+            pixel.color=(pixel.color&0xff000000u)|(compose(pixel.color,source,layer.blend,format)&0xffffffu);
+        }
+        if(layer.zwrite && (passes || layer.alpha_fail==2)) {
+            pixel.z=next;
+            pixel.interpolated=layer.dx!=0;
+        }
+    }
+    return pixel;
+}
+
 void oracle(const Pixels &actual,std::span<const Layer> layers,unsigned format,const char *label,
         unsigned tolerance=1,float shift_x=0) {
     for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
-        unsigned expected=background;float z=0;const float px=x+.5f-shift_x,py=y+.5f;
-        for(const auto &layer:layers) {
-            if(px<layer.x || px>=layer.x+layer.w || py<layer.y || py>=layer.y+layer.h)continue;
-            if(layer.upper_left_triangle &&
-               (px-layer.x)/layer.w+(py-layer.y)/layer.h>=1)continue;
-            const float next=std::floor(layer.z+(px-layer.x)*layer.dx/layer.w)/16777216.f;
-            if(layer.compare==0 || (layer.compare==2 && next<z) || (layer.compare==3 && next<=z))continue;
-            const auto source=shade(layer,px,py);
-            const auto alpha=source>>24;
-            const bool pass=!layer.alpha_test || (layer.alpha_at_most ? alpha<=layer.reference : alpha>=layer.reference);
-            if(pass || layer.alpha_fail==1)expected=compose(expected,source,layer.blend,format);
-            else if(layer.alpha_fail==3) {
-                // RGB_ONLY changes color without modifying stored alpha or Z.
-                expected=(expected&0xff000000u)|(compose(expected,source,layer.blend,format)&0xffffffu);
-            }
-            if(layer.zwrite && (pass || layer.alpha_fail==2))z=next;
-        }
+        const auto expected=reference_pixel(layers,format,x+.5f-shift_x,y+.5f);
         const auto at=y*width+x;
         bool correct=true;
         for(unsigned channel=0;channel<4;++channel) {
-            const auto a=int((actual.color[at]>>(8*channel))&255u),b=int((expected>>(8*channel))&255u);
+            const auto a=int((actual.color[at]>>(8*channel))&255u),b=int((expected.color>>(8*channel))&255u);
             correct &= unsigned(std::abs(a-b))<=(channel==3?0:tolerance);
         }
-        // One source depth code covers interpolation's floating roundoff;
-        // ties and layer visibility are still checked by the color oracle.
-        correct &= std::abs(actual.depth[at]-z)<=1.f/16777216.f;
+        // Only a sloped triangle needs a one-code allowance for interpolated Z.
+        const auto z=expected.z*depth_unit;
+        correct &= std::abs(actual.depth[at]-z)<=(expected.interpolated ? depth_unit : 0.f);
         if(!correct) {
             std::cerr<<label<<" pixel "<<x<<','<<y<<" got="<<std::hex<<actual.color[at]
-                <<" expected="<<expected<<std::dec<<" depth="<<actual.depth[at]<<" expected="<<z<<'\n';
+                <<" expected="<<expected.color<<std::dec<<" depth="<<actual.depth[at]<<" expected="<<z<<'\n';
             throw std::runtime_error("PC material differs from independent attachment oracle");
         }
     }
@@ -723,7 +765,8 @@ void indirect_sections_pixels() {
 #endif
 
 void model_pixels() {
-    for (unsigned program:{6u,9u}) for (bool textured:{false,true}) {
+    constexpr unsigned source_color_program=6,material_fade_program=9;
+    for (unsigned program:{source_color_program,material_fade_program}) for (bool textured:{false,true}) {
         initialize(PSMCT32);
         Layer layer;layer.color=0x80684828u;layer.blend=Blend::over;
         if (textured) {
@@ -740,15 +783,18 @@ void model_pixels() {
         item.source.geometry=std::move(geometry);
         auto model=std::make_shared<scene_source::WorldModelState>();
         model->program=program;model->camera=model->normal=identity;
-        model->clip={0,0,0,1000000};model->color={1,1,1,program==9?.5f:1.f};
+        constexpr float fade=.5f;
+        model->clip={0,0,0,1000000};model->color={1,1,1,program==material_fade_program ? fade : 1.f};
         item.source.program=std::move(model);
-        if (program==9) {
-            if (textured) for(auto &texel:layer.texels)texel=(texel&0xffffffu)|(64u<<24);
-            else layer.color=(layer.color&0xffffffu)|(64u<<24);
+        if (program==material_fade_program) {
+            const auto faded=[](unsigned rgba) {return (rgba&0xffffffu)|(unsigned((rgba>>24)*fade)<<24);};
+            if (textured) {
+                for(auto &texel:layer.texels)texel=faded(texel);
+            } else layer.color=faded(layer.color);
         }
         queue(item);const auto encoder=encode();
         oracle(read(encoder,SC.gen->color,SC.gen->depth),std::span(&layer,1),PSMCT32,
-            program==9?"model material fade":"model source opacity");
+            program==material_fade_program?"model material fade":"model source opacity");
     }
     std::puts("PASS PC materials: model source opacity and material fade use the same color/depth contract.");
 }
@@ -792,7 +838,7 @@ void overlapping_coverage_pixels() {
             layer.alpha_test=true;layer.alpha_fail=fail;layer.compare=3;
             layer.upper_left_triangle=true;
             layer.zwrite=fail!=3;
-            if (fail==2) {layer.alpha_at_most=true;layer.reference=128;}
+            if (fail==2) {layer.alpha_compare=AlphaTest::at_most;layer.reference=128;}
         }
         const unsigned first_depth=fail==2 ? 220 : 200;
         const unsigned second_depth=fail==2 ? 200 : 240;
@@ -823,25 +869,52 @@ void overlapping_coverage_pixels() {
     std::puts("PASS PC coverage: fragmented and joined FB_ONLY/ZB_ONLY/RGB_ONLY geometry preserve ordered RGBA and strict D32.");
 }
 
+void textured_alpha_comparisons() {
+    using A=AlphaTest;
+    constexpr unsigned reference=64,fail_modes=4;
+    constexpr std::array comparisons{A::never,A::always,A::less,A::at_most,A::equal,A::at_least,A::greater,A::not_equal};
+    constexpr unsigned panel_w=width/fail_modes,panel_h=height/comparisons.size();
+    constexpr std::array texels{
+        ((reference-1)<<24)|0x002060a0u, (reference<<24)|0x0057822cu,
+        ((reference+1)<<24)|0x00853064u, (128u<<24)|0x006e394eu};
+    for (unsigned format:{PSMCT24,PSMCT32}) {
+        std::vector<Layer> scene;
+        for (unsigned row=0;row<comparisons.size();++row) for (unsigned fail=0;fail<fail_modes;++fail) {
+            Layer tile;
+            tile.x=fail*panel_w;tile.y=row*panel_h;tile.w=panel_w;tile.h=panel_h;tile.z=200;
+            tile.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5700ull;
+            tile.texels=texels;tile.reference=reference;tile.alpha_test=true;
+            tile.alpha_fail=fail;tile.alpha_compare=comparisons[row];tile.blend=Blend::over;
+            scene.push_back(tile);
+            // Probe depth in both texel rows. Leave the first and last
+            // raster rows visible for the same gate's color and alpha oracle.
+            Layer behind;
+            behind.x=tile.x;behind.y=tile.y+1;behind.w=tile.w;behind.h=tile.h-2;
+            behind.z=tile.z-50;behind.color=0x9a6b2517u;
+            scene.push_back(behind);
+        }
+        run(scene,format,"all authored alpha comparisons on mixed texture tiles");
+    }
+    std::puts("PASS PC textured coverage: every comparison and fail mode writes the authored channels and depth.");
+}
+
 void pixels() {
-    pc_track_materials=true;pc_material_draws=0;
-    unsigned cases=0;
     for(unsigned format:{PSMCT24,PSMCT32}) {
         for(unsigned alpha:{0u,1u,16u,63u,64u,127u,128u,192u,255u}) {
             Layer layer;layer.color=(alpha<<24)|0x00a16b35u;layer.blend=Blend::over;
-            run({layer},format,"source-over");++cases;
+            run({layer},format,"source-over");
         }
         for(auto blend:{Blend::add,Blend::reverse,Blend::reverse_over,Blend::difference})for(unsigned alpha:{32u,64u,127u,128u}) {
             Layer layer;layer.color=(alpha<<24)|0x00312573u;layer.blend=blend;
             run({layer},format,blend==Blend::add?"additive":blend==Blend::reverse?"reverse-subtractive":
-                blend==Blend::reverse_over?"reverse source-over":"difference");++cases;
+                blend==Blend::reverse_over?"reverse source-over":"difference");
         }
         for(unsigned fail:{0u,1u,2u,3u}) {
             Layer leaf;leaf.z=200;leaf.blend=Blend::over;leaf.alpha_test=true;leaf.alpha_fail=fail;
             leaf.image=at1_tim2_transfer::kNativeSourceBit|(0x50434d1000ull+fail);
             leaf.texels={0x802060a0u,0x202060a0u,0x802060a0u,0x202060a0u};
             Layer behind;behind.y=24;behind.h=20;behind.z=150;behind.color=0x806b2517u;
-            run({leaf,behind},format,fail==0?"cutout":fail==1?"FB_ONLY core/fringe":fail==2?"ZB_ONLY core/fringe":"RGB_ONLY core/fringe");++cases;
+            run({leaf,behind},format,fail==0?"cutout":fail==1?"FB_ONLY core/fringe":fail==2?"ZB_ONLY core/fringe":"RGB_ONLY core/fringe");
         }
         // Port the zero-alpha depth hazard from the ordered-field experiment.
         // RGB source-over is a no-op, but passing alpha=0 still writes Z.
@@ -850,25 +923,25 @@ void pixels() {
         transparent.blend=Blend::over;transparent.alpha_test=true;
         Layer later;later.y=24;later.h=20;later.z=150;later.color=0x806b2517u;
         transparent.reference=0;
-        run({transparent,later},format,"zero-alpha pass still occludes later color");++cases;
+        run({transparent,later},format,"zero-alpha pass still occludes later color");
         transparent.reference=1;transparent.alpha_fail=1;
-        run({transparent,later},format,"zero-alpha FB_ONLY failure preserves earlier depth");++cases;
+        run({transparent,later},format,"zero-alpha FB_ONLY failure preserves earlier depth");
         Layer rising;rising.z=100;rising.dx=96;rising.color=0x804836c0u;
         Layer falling= rising;falling.z=196;falling.dx=-96;falling.color=0x80b07623u;
-        run({rising,falling},format,"crossing depth meshes");++cases;
+        run({rising,falling},format,"crossing depth meshes");
         Layer tied=falling;tied.compare=3;tied.color=0x8000ffffu;
-        run({falling,tied},format,"strict depth rejects equal mesh");++cases;
+        run({falling,tied},format,"strict depth rejects equal mesh");
         std::vector<Layer> accumulation;
         for(unsigned i=0;i<8;++i) {
             Layer layer;layer.z=100+i;layer.color=(64u<<24)|(0x00583320u+i*0x00050307u);layer.blend=Blend::over;
             accumulation.push_back(layer);
         }
-        run(accumulation,format,"eight transparent layers",8);++cases;
+        run(accumulation,format,"eight transparent layers",8);
     }
     overlapping_coverage_pixels();
+    textured_alpha_comparisons();
     model_pixels();
-    std::cout<<"PC_ROUTE native_material_draws="<<pc_material_draws<<'\n';
-    std::cout<<"PASS PC materials: "<<cases<<" CT24/CT32 source-over/reverse, additive/subtractive/difference, cutout, FB_ONLY/ZB_ONLY/RGB_ONLY, zero-alpha depth, crossing depth and bounded layer accumulation cases.\n";
+    std::puts("PASS PC materials: CT24/CT32 blends, cutouts, zero-alpha depth, crossing depths and accumulated layers.");
 }
 
 #ifndef AT1_NATIVE_PC_ONLY
@@ -901,8 +974,7 @@ void narrow_depth_pixels() {
         need(read_replay_buffer(buffer,sizeof raw,raw.data()),"read demanded narrow integer depth");
         at1HalBufferRelease(buffer);
         for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
-            const bool inside=x>=8 && x<56 && y>=4 && y<44;
-            const auto expected=!inside?0u:x>=16 && x<32?65535u:65534u;
+            const auto expected=unsigned(reference_pixel(layers,format,x+.5f,y+.5f).z);
             need(raw[y*width+x]==expected,"narrow integer export lost zero-alpha occlusion or strict Z ties");
         }
     }
@@ -941,19 +1013,28 @@ void filtered_coverage_pixels() {
 #endif
 
 void overbright() {
-    // The untextured World tint can exceed a byte before blending:
-    // trunc(255 * 201 / 128) = 400. Clamping to UNORM before the half-weight
-    // blend would silently turn the expected 200 into 127 or 128.
+    constexpr unsigned opacity=64;
+    constexpr std::array source_rgb{255u,230u,60u},gain{201u,177u,150u};
+    const auto pack=[](const auto &rgb,unsigned alpha) {
+        return rgb[0]|(rgb[1]<<8)|(rgb[2]<<16)|(alpha<<24);
+    };
     for(unsigned format:{PSMCT24,PSMCT32})for(auto blend:{Blend::over,Blend::add,Blend::reverse,Blend::reverse_over,Blend::difference}) {
         initialize(format);
-        Layer layer;layer.color=0x400000ffu;layer.blend=blend;
-        auto item=recipe(layer,format,0x5001);item.source.tint=0x808080c9u;
+        Layer layer;layer.color=pack(source_rgb,opacity);layer.blend=blend;
+        auto item=recipe(layer,format,0x5001);
+        item.source.tint=pack(gain,128);
         queue(item);
-        const unsigned background_color=(blend==Blend::reverse || blend==Blend::difference)?0x00ffffffu:0u;
+        const auto backdrop=(blend==Blend::reverse || blend==Blend::difference) ? 255u : 0u;
+        const std::array clear_rgb{backdrop,backdrop,backdrop};
+        const auto background_color=pack(clear_rgb,0);
         const auto encoder=encode(true,background_color);
         const auto actual=read(encoder,SC.gen->color,SC.gen->depth);
-        const unsigned covered=(format==PSMCT24?0u:64u<<24)|
-            (blend==Blend::reverse?0x00ffff37u:blend==Blend::difference?72u:200u);
+        std::array<unsigned,3> blended{};
+        for (unsigned channel=0;channel<3;++channel) {
+            const auto extended=source_rgb[channel]*gain[channel]/128;
+            blended[channel]=compose_component(extended,backdrop,opacity,blend);
+        }
+        const auto covered=pack(blended,format==PSMCT24 ? 0u : opacity);
         for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
             const bool inside=x+.5f>=layer.x && x+.5f<layer.x+layer.w &&
                 y+.5f>=layer.y && y+.5f<layer.y+layer.h;
@@ -961,17 +1042,17 @@ void overbright() {
             const auto at=y*width+x;
             for(unsigned channel=0;channel<4;++channel) {
                 const auto a=int((actual.color[at]>>(8*channel))&255u),b=int((expected>>(8*channel))&255u);
-                if(unsigned(std::abs(a-b))>(channel==3?0u:1u)) {
+                if(unsigned(std::abs(a-b))>(inside && channel!=3 ? 1u : 0u)) {
                     std::cerr<<"extended source RGB: format="<<format<<" blend="<<unsigned(blend)
                         <<" pixel="<<x<<','<<y<<" got="<<std::hex<<actual.color[at]<<" expected="<<expected<<std::dec<<'\n';
                     throw std::runtime_error("PC blend clamped extended source RGB before applying its weight");
                 }
             }
-            need(std::abs(actual.depth[at]-(inside?100.f/16777216.f:0.f))<=1.f/16777216.f,
+            need(actual.depth[at]==(inside ? layer.z*depth_unit : 0.f),
                  "extended source RGB retains attachment depth");
         }
     }
-    std::puts("PASS PC materials: source RGB 400 at half weight yields 200; reverse subtract from 255 yields 55; extended difference yields 72.");
+    std::puts("PASS PC materials: untextured gains above one preserve authored blend equations and depth.");
 }
 
 void texture_motion() {
