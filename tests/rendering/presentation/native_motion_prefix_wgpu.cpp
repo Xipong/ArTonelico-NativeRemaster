@@ -184,19 +184,22 @@ void native_depth_owner_fixture() {
         need(pass,"clear canonical D32 without integer attachment");
         at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);
     };
-    const auto read=[&](At1HalEncoder encoder,SceneDepth &owner,At1HalTextureView floating) {
-        owner.ensure_integer(encoder,width,height,floating);
+    const auto read_plane=[&](At1HalEncoder encoder,At1HalTexture texture) {
         const auto buffer=gpu::make_buffer(pixels*4,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-        auto source=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;source.texture=owner.integer;
+        auto source=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;source.texture=texture;
         auto destination=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
         destination.buffer=buffer;destination.layout={0,width*4,height};
         const At1HalExtent3D extent{width,height,1};
         at1HalEncoderCopyTextureToBuffer(encoder,&source,&destination,&extent);
         submit(encoder);
         std::array<unsigned,pixels> actual{};
-        need(read_replay_buffer(buffer,sizeof actual,actual.data()),"read demanded integer depth export");
+        need(read_replay_buffer(buffer,sizeof actual,actual.data()),"read exact depth pixels");
         at1HalBufferRelease(buffer);
         return actual;
+    };
+    const auto read=[&](At1HalEncoder encoder,SceneDepth &owner,At1HalTextureView floating) {
+        owner.ensure_integer(encoder,width,height,floating);
+        return read_plane(encoder,owner.integer);
     };
     std::array<unsigned,pixels> color,raw,floating;
     color.fill(0xff563412u);raw.fill(7u);floating.fill(std::bit_cast<unsigned>(7.f/16777216.f));
@@ -253,7 +256,47 @@ void native_depth_owner_fixture() {
     const auto changed=read(encoder,*target->depth_owner,target->depth_view);
     need(std::ranges::all_of(changed,[](unsigned value){return value==0xffffffu;}),
          "authored high-bit transition does not resurrect older integer values");
-    std::cout<<"Native D32 owner: retained prefix, poisoned raw reuse, saturated history and explicit integer reads preserve depth.\n";
+    // Give the live snapshot a test-only readback usage. Its production
+    // consumers sample it in the next Screen draw.
+    auto &owner=*target->depth_owner;
+    at1HalTextureViewRelease(owner.snapshot_view);
+    memlog::del_texture(owner.snapshot);
+    auto snapshot=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+    snapshot.size={width,height,1};
+    snapshot.format=At1HalTextureFormat_R32Uint;
+    snapshot.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|
+        At1HalTextureUsage_CopyDst|At1HalTextureUsage_CopySrc;
+    owner.snapshot=memlog::new_texture(g_device,&snapshot);
+    owner.snapshot_view=at1HalTextureCreateView(owner.snapshot,nullptr);
+    need(owner.snapshot_view,"create readable exact depth snapshot");
+
+    owner.native_clear();
+    const auto capture=[&](At1HalEncoder enc,float value,unsigned x,unsigned y) {
+        depth_clear(enc,target->depth_view,value);
+        owner.mark_native_depth_write();
+        auto &copy=push_op(LOp::Copy,target.get());
+        copy.copy_color=false;
+        copy.copy_exact_depth=true;
+        copy.rect[0]=x;copy.rect[1]=y;copy.rect[2]=5;copy.rect[3]=2;
+        scene_encode(enc,LV.at,nullptr,nullptr);
+    };
+    encoder=at1HalBeginEncoding(g_device,nullptr);
+    capture(encoder,(70000.f+.625f)/16777216.f,3,0);
+    submit(encoder);
+    encoder=at1HalBeginEncoding(g_device,nullptr);
+    capture(encoder,1.f,19,2);
+    const auto snapshots=read_plane(encoder,owner.snapshot);
+    for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
+        const unsigned expected=y<2 && 3<=x && x<8 ? 70001u :
+            y>=2 && 19<=x && x<24 ? 0xffffffu : 0u;
+        need(snapshots[y*width+x]==expected,"scissored exact snapshot rounds, saturates and preserves adjacent pixels");
+    }
+
+    encoder=at1HalBeginEncoding(g_device,nullptr);
+    const auto demanded=read(encoder,owner,target->depth_view);
+    need(std::ranges::all_of(demanded,[](unsigned value){return value==0xffffffu;}),
+         "later exact raw reader observes the entire latest D32 plane");
+    std::cout<<"Native D32 owner: retained prefix, saturated history, scissored snapshots and full integer reads preserve depth.\n";
 }
 
 void persistent_world_source_fixture(bool native_images=false,unsigned depth_format=0x30u) {

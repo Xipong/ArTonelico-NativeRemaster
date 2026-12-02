@@ -1365,6 +1365,7 @@ struct SceneDepth {
     bool integer_pending_ = false;
     bool integer_derivable_ = false;
     bool integer_pending() const noexcept { return integer_pending_; }
+    bool can_derive_snapshot() const noexcept { return integer_pending_ && integer_derivable_; }
     bool raw_fits_mask(std::uint32_t mask) const noexcept {
         return mask==~0u || (mask==0xffffu && z16_range) || (mask==0xffffffu && z24_range);
     }
@@ -1383,6 +1384,7 @@ struct SceneDepth {
     // The caller must close attachment passes first. Replay supplies its
     // private D32 output; the reusable scratch owner has no float texture.
     void ensure_integer(At1HalEncoder,unsigned width,unsigned height,At1HalTextureView floating=nullptr);
+    void derive_snapshot(At1HalEncoder,std::span<const scene_snapshot_batch::Rect>);
     bool world_attachment_compare(std::uint32_t mask) const noexcept {
         // Z32 can saturate but still orders above a certified Z16 destination.
         return exact_float_view && supports_native_compare(mask);
@@ -1402,8 +1404,10 @@ struct SceneDepth {
     At1HalTextureView view{};
     At1HalTexture integer{}, snapshot{};
     At1HalTextureView integer_view{}, snapshot_view{};
-    NativeDepthSync::CachedGroup export_binding;
+    NativeDepthSync::CachedGroup export_binding,snapshot_binding;
+    bool snapshot_initialized{};
     ~SceneDepth() {
+        snapshot_binding.reset();
         export_binding.reset();
         if (snapshot_view) at1HalTextureViewRelease(snapshot_view);
         if (snapshot) memlog::del_texture(snapshot);
@@ -2082,6 +2086,14 @@ void SceneDepth::ensure_integer(At1HalEncoder encoder,unsigned width,unsigned he
     if(trace)tail_trace::event("scene-depth-export",frame,integer_derivable_,std::uint64_t(width)*height,
         begin,tail_trace::Clock::now());
     integer_pending_=integer_derivable_=false;
+}
+
+void SceneDepth::derive_snapshot(At1HalEncoder encoder,std::span<const scene_snapshot_batch::Rect> regions) {
+    // A snapshot reader owns only these boxes. Leave the raw plane pending
+    // so a later writer, alias or save-state read takes its full export.
+    assert(can_derive_snapshot());
+    native_depth_sync.derive_snapshot(encoder,view,snapshot_view,regions,snapshot_binding,!snapshot_initialized);
+    snapshot_initialized=true;
 }
 
 // Authored effects write the scene's canonical D32 attachment. Export is
@@ -2972,8 +2984,8 @@ void make_depth(Gen &g,bool working_float=true) {
     auto &exact = *g.depth_owner;
     exact.integer = memlog::new_texture(g_gpu.ctx->device,&td);
     if (exact.integer) exact.integer_view = at1HalTextureCreateView(exact.integer,nullptr);
-    td.usage = At1HalTextureUsage_TextureBinding | At1HalTextureUsage_CopyDst;
-    if (!working_float) td.usage |= At1HalTextureUsage_RenderAttachment;
+    td.usage = At1HalTextureUsage_TextureBinding | At1HalTextureUsage_CopyDst |
+        At1HalTextureUsage_RenderAttachment;
     exact.snapshot = memlog::new_texture(g_gpu.ctx->device,&td);
     if (exact.snapshot) exact.snapshot_view = at1HalTextureCreateView(exact.snapshot,nullptr);
 }
@@ -3891,7 +3903,7 @@ static bool init_scene(Context &ctx) {
         native_depth_sync.discard_depth_sync(direct_depth);
         return false;
     }
-    if (!native_depth_sync.build_depth_sync(true,true)) return false;
+    if (!native_depth_sync.build_depth_sync(true,true) || !native_depth_sync.build_depth_snapshot()) return false;
     if (!native_texture_decoder.init(ctx.device,ctx.queue,ctx.discrete_adapter)) return false;
     make_scene_canvas_pipeline(ctx);
     if (!g_gpu.scene_canvas_layout || !g_gpu.scene_canvas) return false;
@@ -9510,6 +9522,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
     std::uint64_t backdrop_copies=0, backdrop_bytes=0;
     std::uint64_t depth_only_copies=0, skipped_color_bytes=0;
     std::uint64_t snapshot_groups=0, snapshot_shapes=0;
+    std::uint64_t derived_depth_rects=0, derived_depth_pixels=0;
     std::uint64_t field_groups=0,field_shapes=0,field_elided_bytes=0;
     std::uint64_t field_direct_groups=0,field_direct_bytes=0;
     SceneBindings bindings;
@@ -9649,16 +9662,24 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             const auto rect=[](const LOp &copy) {
                 return batch::Rect{copy.rect[0],copy.rect[1],copy.rect[2],copy.rect[3]};
             };
+            auto *depth_owner=op.g->depth_owner.get();
+            std::array<batch::Rect,max_group_ops> derived_regions;
+            unsigned derived_count=0;
             const auto emit_copy=[&](batch::Rect r, unsigned plane) {
+                if (plane==2 && depth_owner->can_derive_snapshot()) {
+                    assert(derived_count<derived_regions.size());
+                    derived_regions[derived_count++]=r;
+                    return;
+                }
                 const SceneEncodeTime::Scope timed(scene_time,SceneEncodeTime::snapshot);
-                if (plane==2) op.g->depth_owner->ensure_integer(enc,unsigned(op.g->w),unsigned(op.g->h));
+                if (plane==2) depth_owner->ensure_integer(enc,unsigned(op.g->w),unsigned(op.g->h));
                 auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT, to=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
-                from.texture=plane==2 ? op.g->depth_owner->integer : op.g->color;
+                from.texture=plane==2 ? depth_owner->integer : op.g->color;
                 if (plane==1) {
                     const auto *shadow=scene_shadow(*op.g);
                     if (!shadow) throw std::runtime_error("Native destination snapshot unavailable");
                     to.texture=shadow->texture;
-                } else to.texture=plane==2 ? op.g->depth_owner->snapshot : op.g->source_snapshot;
+                } else to.texture=plane==2 ? depth_owner->snapshot : op.g->source_snapshot;
                 to.origin=from.origin={r.x,r.y,0};
                 const At1HalExtent3D size{r.w,r.h,1};
                 at1HalEncoderCopyTextureToTexture(enc, &from, &to, &size);
@@ -9894,6 +9915,17 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                 const bool exact=needed(begin,2);
                 if (color) emit_copy(rect(op),op.kind==LOp::SourceCopy ? 0u : 1u);
                 if (exact) emit_copy(rect(op),2u);
+            }
+            if (derived_count) {
+                // All reads of this group follow its color/Z snapshot
+                // writes. No source leases or previous groups own these boxes.
+                const SceneEncodeTime::Scope timed(scene_time,SceneEncodeTime::snapshot);
+                const auto regions=std::span(derived_regions).first(derived_count);
+                depth_owner->derive_snapshot(enc,regions);
+                if (trace_copies) {
+                    derived_depth_rects+=derived_count;
+                    for (const auto &region:regions) derived_depth_pixels+=region.area();
+                }
             }
             if (trace_copies) for (unsigned i=0;i<count;++i) {
                 const auto &copy=LV.ops[begin+2*i];
@@ -10417,6 +10449,8 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                                       "scene-masked-import-copy","scene-authored-z-copy","scene-fork-copy"};
         for (unsigned i=0;i<std::size(names);++i)
             if (copy_count[i]) tail_trace::event(names[i],trace_frame,copy_count[i],copy_bytes[i],trace_start,end);
+        if (derived_depth_rects)
+            tail_trace::event("scene-z-snapshot-derive",trace_frame,derived_depth_rects,derived_depth_pixels,trace_start,end);
         for (unsigned i=0;i<fork_calls.size();++i)
             if (fork_calls[i]) tail_trace::event(fork_event_names[i],trace_frame,fork_calls[i],fork_bytes[i],trace_start,end);
         for (unsigned i=0;i<fork_barriers.size();++i)
