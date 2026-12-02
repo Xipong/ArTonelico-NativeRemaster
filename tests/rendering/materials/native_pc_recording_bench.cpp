@@ -86,10 +86,15 @@ int recording_benchmark(int argc,char **argv) {
         const auto end=std::chrono::steady_clock::now();
         need(ok,"benchmark sample recording");
         const auto us=std::chrono::duration<double,std::micro>(end-begin).count();
-        // Finish, submit and all GPU retirement are deliberately outside the
-        // timer, with one completed sample before admitting the next one.
-        submit(encoder);fence();
-        if(timed)std::printf("BENCH_RECORD index=%u quarter=%u us=%.3f\n",index,quarter,us);
+        // Keep the CPU recording timer separate from total host encoding
+        // and queue-completed wall time. Neither includes pixel readbacks.
+        submit(encoder);
+        const auto submitted=std::chrono::steady_clock::now();
+        fence();
+        const auto completed=std::chrono::steady_clock::now();
+        if(timed)std::printf("BENCH_RECORD index=%u quarter=%u us=%.3f submit_us=%.3f completed_us=%.3f\n",
+            index,quarter,us,std::chrono::duration<double,std::micro>(submitted-begin).count(),
+            std::chrono::duration<double,std::micro>(completed-begin).count());
     };
     for(unsigned i=0;i<warmup;++i)record(i,false);
     world_indirect_calls=world_indirect_capacity=0;
