@@ -1809,7 +1809,7 @@ int finish_dialogue(Cpu &c,std::span<const MenuCodepoint> pairs) {
     // One writer owns it. Never replay a second writer after publication.
     require(!count || paint_dialogue(frame,text,pairs,native_canvas),
             "admitted native dialogue ink refused; terminate session");
-    if (native_canvas) ::at1::dialogue_scene::admit_body(text-64,frame+dialogue_frame,ctx);
+    ::at1::dialogue_scene::admit_body(text-64,frame+dialogue_frame,ctx,native_canvas);
     return 2;
 }
 
