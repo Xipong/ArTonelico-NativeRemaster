@@ -20,7 +20,7 @@
 #include "at1_presentation_exchange.hpp"
 #include "at1_presented_history.hpp"
 #include "at1_hud_source.hpp"
-#include "../upstream/runtime/engine/include/at1/scene_motion.hpp"
+#include "at1_source_playout.hpp"
 
 namespace desktop_input { struct Surface; }
 
