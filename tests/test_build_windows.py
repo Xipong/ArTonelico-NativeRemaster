@@ -1361,7 +1361,8 @@ def install_actual_pointer_fixture(cache, *, desktop=False, raw=False, recipe=Fa
                ['at1_fastboot.hpp', 'at1_widescreen.hpp']} if desktop else {})
     if desktop:
         extras.update(module.BATTLE_NATIVE_SOURCES)
-        extras['upstream/runtime/runtime/include/at1_encounter_gauge.hpp'] = 'runtime/include/at1_encounter_gauge.hpp'
+        for name in ('at1_encounter_gauge.hpp', 'at1_source_playout.hpp'):
+            extras['upstream/runtime/runtime/include/' + name] = 'runtime/include/' + name
     cmake = cache['runtime'] / 'CMakeLists.txt'
     cmake.write_text((cmake.read_text() if cmake.exists() else '') +
                      '\ntarget_include_directories(ps2runtime PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include" "${AT1_NATIVE_SOURCE_DIR}")\n')

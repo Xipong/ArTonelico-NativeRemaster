@@ -4,7 +4,7 @@
 // selection belong to the EE/native pointer consumer, never to this header.
 #include "native_input_protocol.hpp"
 #include "native_input_coordinates.hpp"
-#include "../engine/include/at1/scene_motion.hpp"
+#include "../runtime/include/at1_source_playout.hpp"
 #include <array>
 #include <cstdint>
 #include <mutex>

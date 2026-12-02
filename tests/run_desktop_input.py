@@ -61,6 +61,8 @@ def main() -> int:
     if '#include "at1_window_ui.hpp"' in (runtime / 'host/desktop_input.hpp').read_text():
         for header in ('at1_window_ui.hpp', 'at1_native_ui.hpp', 'at1_ui_coordinates.hpp'):
             sources.append(Path(__file__).resolve().parents[1] / 'native' / header)
+    if '../runtime/include/at1_source_playout.hpp' in (runtime / 'host/desktop_pointer.hpp').read_text():
+        sources.append(runtime / 'runtime/include/at1_source_playout.hpp')
     hashes = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
     flags = ['-std=c++20', '-O2', '-g0', '-static', '-municode', '-DSDL_MAIN_HANDLED', '-Wall', '-Wextra', '-Werror',
              '-I' + winpath(Path(__file__).resolve().parents[1] / 'native'), '-I' + winpath(runtime / 'host'), '-I' + winpath(runtime / 'runtime/include'), '-I' + winpath(sdl / 'include/SDL2')]

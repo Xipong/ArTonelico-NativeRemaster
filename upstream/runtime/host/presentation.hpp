@@ -13,6 +13,7 @@
 #include <string_view>
 #include <vector>
 #include "../engine/include/at1/scene_motion.hpp"
+#include "../runtime/include/at1_source_playout.hpp"
 
 namespace host_presentation {
 using Clock = std::chrono::steady_clock;
