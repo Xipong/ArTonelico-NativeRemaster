@@ -342,12 +342,66 @@ void indirect_sections_pixels(bool counted,unsigned instances) {
         unsigned(counted),instances,world_passes,world_compute_dispatches,world_raster_draws,elapsed);
 }
 
+void indirect_retained_pages_pixels(bool counted) {
+    initialize(PSMCT24);
+    need(g_gpu.world_indirect,"retained World fixture needs indirect firstInstance");
+    g_gpu.world_indirect_count=counted;
+    Layer anchor;anchor.x=0;anchor.y=0;anchor.w=6;anchor.h=6;anchor.z=80;anchor.compare=3;
+    anchor.color=0x803060b0u;
+    auto old=recipe(anchor,PSMCT24,0x6401);old.source.model=identity;
+    const auto old_node=queue(old);
+    Layer tile=anchor;tile.z=100;tile.color=0x80b06030u;
+    auto recent=recipe(tile,PSMCT24,0x6500);recent.source.model=identity;
+    std::shared_ptr<const WorldInstance> recent_node;
+    // Populate ordinary persistent owners on successive immutable pages,
+    // then keep both publications alive across the submission boundary.
+    for(unsigned i=0;i<130;++i) {
+        recent.source.instance=0x6500+i;
+        recent.source.model[3][0]=i==129 ? 8.f : 2000.f+float(i);
+        recent_node=queue(recent);
+    }
+    submit(encode());fence();
+    need(old_node->uniform.slice.buffer!=recent_node->uniform.slice.buffer,
+         "retained fixture owns distinct old and recent pose pages");
+
+    std::vector<Layer> expected;
+    for(unsigned i=0;i<40;++i) {
+        old.source.frame=2;
+        queue(old);expected.push_back(anchor);
+        auto item=recent;
+        item.source.frame=2;item.source.instance=0x6600+i;
+        const float x=i%11==10 ? 2000.f : float(8*(1+i%7));
+        const float y=float(8*(i/7)),z=float(i);
+        item.source.model[3]={x,y,z,1};
+        queue(item);
+        auto input=tile;input.x+=x;input.y+=y;input.z+=z;expected.push_back(input);
+    }
+    // Alternating retained and new poses crosses more command windows than
+    // one section can own. Cull holes and isolated colored tiles expose an
+    // overwritten earlier window without depending on an internal pass count.
+    hw::scene_prepare();flush_world_parameters();fence();
+    const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+    clear(encoder,*SC.gen);
+    world_passes=world_raster_draws=world_compute_dispatches=0;
+    measure_world=true;
+    if(const auto compute=hw::scene_encode(encoder,~0u,nullptr,nullptr)) {
+        at1HalComputePassEnd(compute);at1HalComputePassRelease(compute);
+    }
+    measure_world=false;
+    oracle(read(encoder,SC.gen->color,SC.gen->depth),expected,PSMCT24,
+        "alternating retained/new World pose pages across section capacity");
+    std::printf("WORLD_RETAINED_PAGES counted=%u pairs=40 passes=%u dispatches=%u draws=%u\n",
+        unsigned(counted),world_passes,world_compute_dispatches,world_raster_draws);
+}
+
 void indirect_sections_pixels() {
     const bool counted=g_gpu.world_indirect_count;
     for (const auto instances:{300u,2200u}) {
         indirect_sections_pixels(false,instances);
         if(counted)indirect_sections_pixels(true,instances);
     }
+    indirect_retained_pages_pixels(false);
+    if(counted)indirect_retained_pages_pixels(true);
     std::puts("PASS ordered World sections retain coverage, depth, camera leases and culled instances across pages.");
 }
 
