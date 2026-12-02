@@ -258,17 +258,26 @@ public:
         if ((!current && !field_cancel_available()) || generation != surface_.generation) { size_ = 0; return false; }
         while (size_) {
             const auto command = commands_[0];
-            const bool live=command.generation==generation && command.frame<=frame && frame-command.frame<=2;
+            bool live=false;
+            if (command.generation==generation && command.frame<=frame) {
+                const auto age=frame-command.frame;
+                // The last playout tick can settle a waiting mixed field pick
+                // only with the exact right original and its live EE camera.
+                const bool settled_field=age==::at1::scene_motion::max_motion_playout_ticks &&
+                    current && surface_.scene_pointer==ScenePointer::field &&
+                    command.action==PointerAction::activate && command.world_left_frame &&
+                    command.presented_frame==surface_.frame && command.presented_frame==original_scene_;
+                live=age<=2 || settled_field;
+            }
             if (live && uses_scene_picture(command.action) &&
                 (!current || command.presented_frame>surface_.frame)) return false;
             // An earlier source hook may consume wheel only. Preserve a valid
             // click/cancel at the head for its established original handler.
-            if (scroll_only && command.generation == generation && command.frame <= frame &&
-                frame - command.frame <= 2 && command.action != PointerAction::increment &&
+            if (scroll_only && live && command.action != PointerAction::increment &&
                 command.action != PointerAction::decrement) return false;
             for (unsigned i = 1; i < size_; ++i) commands_[i - 1] = commands_[i];
             --size_;
-            if (command.generation != generation || command.frame > frame || frame - command.frame > 2) continue;
+            if (!live) continue;
             if (command.action == PointerAction::cancel && !surface_.can_cancel) continue;
             out = command;
             return true;

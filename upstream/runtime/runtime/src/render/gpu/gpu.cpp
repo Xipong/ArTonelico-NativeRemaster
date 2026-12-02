@@ -190,6 +190,7 @@ std::atomic<bool> g_present_inflight{false};
 // Render owner only. The due source keeps its turn across a busy post handoff.
 std::uint64_t g_canonical_worker_source = 0;
 std::uint64_t g_inflight_retained_revision = 0;
+std::uint64_t g_inflight_visible_source = 0;
 unsigned g_inflight_playout_ticks = 0;
 std::uint64_t g_overlay_revision = 0, g_inflight_overlay_revision = 0;
 std::atomic<std::uint64_t> g_presented_overlay_revision{0};
@@ -215,8 +216,9 @@ void retire_pending_picture(std::uint64_t replacing = 0) {
     }
 }
 void start_present(std::uint64_t source, bool retained_source = false, std::uint64_t older_revision = 0,
-                   unsigned playout_ticks = 0) {
+                   unsigned playout_ticks = 0, std::uint64_t visible_source = 0) {
     g_inflight_retained_revision = older_revision ? older_revision : retained_source ? g_picture.revision : 0;
+    g_inflight_visible_source = visible_source;
     g_inflight_playout_ticks = playout_ticks;
     g_inflight_overlay_revision = g_overlay_revision;
     g_inflight_present_source.store(source);
@@ -237,6 +239,13 @@ void acknowledge_present(std::uint64_t frame,bool success,WindowReceipts receipt
         if (source) desktop_input::pointer_bridge().shown_scene(
             native_pointer_source_timeline(source),native_pointer_source_frame(source),false,geometry,
             source_viewport_matches ? g_inflight_playout_ticks : 0);
+        else if (const auto visible=g_inflight_visible_source) {
+            // A retry can show retained color after its one source ACK failed.
+            // Publish the visible image without reviving that ACK or its credit.
+            desktop_input::pointer_bridge().shown_optional_scene(
+                native_pointer_source_timeline(visible),native_pointer_source_frame(visible),false,
+                source_viewport_matches ? geometry : desktop_input::GeometryReceipt{});
+        }
         g_presented_overlay_revision.store(g_inflight_overlay_revision,std::memory_order_release);
         if (frame && source && host_presentation::interpolation_hz()) {
             g_last_native_source = frame;
@@ -5497,7 +5506,7 @@ PictureAdmission present_retained(bool handoff_idle) {
         const auto timing=host_presentation::source_edge.motion_timing(frame);
         if (timing.deadline==picture.motion_deadline) playout_ticks=timing.playout_ticks;
     }
-    start_present(pending,true,older ? picture.revision : 0,playout_ticks);
+    start_present(pending,true,older ? picture.revision : 0,playout_ticks,picture.pointer_source);
     source_ledger.record("retained-attempt",frame,picture.held_world_of,picture.motion_deadline,older);
     static FakeStatus fake;
     At1HalSurfaceTexture st = AT1_HAL_SURFACE_TEXTURE_INIT;
