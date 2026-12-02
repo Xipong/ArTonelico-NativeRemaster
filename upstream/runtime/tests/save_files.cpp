@@ -276,6 +276,23 @@ int run_child(const std::string &mode, const std::string &card) {
         std::fprintf(stderr, "%s\n", e.what());
         return 1;
     }
+    if (mode == "card-backup-window") {
+        ps2::flush_memory_card(false);
+        const Bytes first = read_file(path);
+        if (!whole(first) || !has_marker(first)) return 1;
+        const fs::path backups = path.parent_path() / "card.backups";
+        if (fs::is_regular_file(backups)) fs::remove(backups);  // the temporary filesystem error is gone
+        for (unsigned i = 1; i <= 2; ++i) {
+            auto page = card_page(4000);
+            page[0] = static_cast<std::uint8_t>(i);
+            card_page(4000, std::move(page));
+            ps2::flush_memory_card(false);
+            const Bytes live = read_file(path);
+            if (!whole(live) || live[kMarkerAt] != i) return 1;
+        }
+        const auto copies = files_starting(backups, "card_");
+        return copies.size() == 1 && read_file(copies.front()) == first ? 0 : 1;
+    }
     if (retry_damaged_write) {
         ps2::flush_memory_card(false);
         if (read_file(path) != before || !fs::remove(path.parent_path() / "card.backups")) return 1;
@@ -436,6 +453,16 @@ void damaged_case(const std::string &what, const Bytes &damage) {
 
 // The check of a card, the backups and the lock.
 void guard_cases() {
+    for (bool blocked : {false, true}) {
+        const fs::path dir = fresh_folder(), card = dir / "card.ps2";
+        if (blocked) {
+            write_file(card, valid_card(93));
+            write_file(dir / "card.backups", {1});  // first backup cannot be published
+        }
+        check(child("card-backup-window", card) == 0, blocked ?
+              "backup cooldown: first save after temporary backup failure preserves the previous card" :
+              "backup cooldown: first replacement of a newly created card preserves the previous card");
+    }
     {
         Bytes card = valid_card(20);
         check(whole(card), "check: a formatted card with the right ECC passes");

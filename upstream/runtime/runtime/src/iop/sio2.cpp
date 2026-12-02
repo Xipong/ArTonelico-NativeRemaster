@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -67,8 +68,8 @@ struct Card {
     std::string file;     // the file this run reads and writes: the one given with --memcard, or the fresh card beside it
     std::string crash_file;  // where the card goes after a crash (never over `file`)
     os::FileLock owner;      // "<--memcard file>.lock", held for the whole run: no second run uses the same card
-    bool backed_up = false;  // a copy of the card file went to its backups folder on this run (or the newest one there was the same)
-    std::chrono::steady_clock::time_point backup_time{};
+    // Set only when the previous on-disk card has a verified or newly published backup.
+    std::optional<std::chrono::steady_clock::time_point> backup_time;
     std::vector<std::uint8_t> data;
     std::size_t address = 0;
     std::uint8_t term = 0x55;
@@ -427,9 +428,7 @@ std::vector<std::filesystem::path> list_backups(const std::string &card) {
 bool back_up(Card &c, bool must) {
     namespace fs = std::filesystem;
     const auto now = std::chrono::steady_clock::now();
-    if (!must && c.backed_up && now - c.backup_time < kBackupEvery) return true;
-    c.backed_up = true;
-    c.backup_time = now;
+    if (!must && c.backup_time && now - *c.backup_time < kBackupEvery) return true;
     std::vector<std::uint8_t> current;
     std::string why;
     const CardFile file = read_card_file(c.file, current, why);
@@ -437,7 +436,10 @@ bool back_up(Card &c, bool must) {
     const std::vector<fs::path> earlier = list_backups(c.file);
     if (!earlier.empty()) {
         std::vector<std::uint8_t> newest;
-        if (read_card_file(os::utf8(earlier.front()), newest, why) == CardFile::good && newest == current) return true;
+        if (read_card_file(os::utf8(earlier.front()), newest, why) == CardFile::good && newest == current) {
+            c.backup_time = now;
+            return true;
+        }
     }
     const fs::path dir = backups_dir(c.file);
     std::error_code error;
@@ -451,6 +453,7 @@ bool back_up(Card &c, bool must) {
         complained = true;
         return false;
     }
+    c.backup_time = now;
     std::fprintf(stderr, "[mc] backup of the card file before it is replaced: %s\n", os::utf8(target).c_str());
     const std::vector<fs::path> all = list_backups(c.file);
     for (std::size_t i = kKeepBackups; i < all.size(); ++i) fs::remove(all[i], error);
