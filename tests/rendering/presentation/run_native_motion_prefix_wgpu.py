@@ -135,6 +135,28 @@ def verify_draw_frame(stdout, stderr):
         raise RuntimeError('GPU bucket counts must agree with the independent executed HAL arguments')
 
 
+def verify_world_pso_diagnostics(stdout, stderr, enabled):
+    witness = records(stdout, 'world-pso-diagnostic-input')
+    lines = [line for line in stderr.splitlines() if line.startswith('[hw-pipeline] site=')]
+    if len(witness) != 1:
+        raise RuntimeError(f'expected one world PSO diagnostic workload receipt\n{stdout}{stderr}')
+    if not enabled:
+        if lines:
+            raise RuntimeError(f'disabled world PSO diagnostics emitted cold-miss records\n{stderr}')
+        return
+
+    expected = witness[0]
+    rows = records('\n'.join(lines), 'hw-pipeline')
+    scoped = [row for row in rows if row['frame'] == expected['frame']]
+    site = ('frame', 'command', 'primitive', 'setup', 'color')
+    if not 2 <= len(scoped) <= len(rows) < int(expected['attempts']):
+        raise RuntimeError(f'world PSO diagnostics did not report both outcomes within a bounded log\n{stdout}{stderr}')
+    if (any(row[key] != expected[key] for row in scoped for key in site) or
+            any(float(row['create_ms']) < 0 for row in scoped) or
+            [row['result'] for row in scoped[:2]] != ['failed', 'ok'] or
+            any(row['result'] != 'failed' for row in scoped[2:])):
+        raise RuntimeError(f'world PSO diagnostic attribution or retry outcomes do not match the caller\n{stdout}{stderr}')
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--optimize', action='store_true', help='compile the production renderer with -O2')
@@ -193,14 +215,19 @@ def main():
         if fixture == 'native-depth-owner-snapshot':
             selected = env | {'AT1_AUTHORED_DEPTH_SNAPSHOT_QA': '1'}
         submit_modes = ('0', '1') if fixture == 'resident-materials' else ('0',)
-        for submit_mode in submit_modes:
-            run = subprocess.run(args, env=selected | {'PS2_GPU_SUBMIT_THREAD': submit_mode},
-                                 capture_output=True, text=True, timeout=120)
+        configs = [(mode, {}) for mode in submit_modes]
+        if fixture == 'native-world-pso-diagnostics':
+            configs.extend(('0', setting) for setting in ({'PS2_HW_PIPELINE_LOG': '1'}, {'PS2_HITCH_LOG': '30'}))
+        for submit_mode, diagnostic_env in configs:
+            run_env = selected | {'PS2_GPU_SUBMIT_THREAD': submit_mode} | diagnostic_env
+            run = subprocess.run(args, env=run_env, capture_output=True, text=True, timeout=120)
             if run.returncode or 'Validation Error' in run.stderr or 'on Vulkan' not in run.stdout + run.stderr:
                 raise RuntimeError(f'prefix ({fixture or "all"}, submit={submit_mode}) '
                                    f'exit {run.returncode}\n{run.stdout}{run.stderr}')
             if fixture in ('native-draw-frame', 'native-draw-sample'):
                 verify_draw_frame(run.stdout, run.stderr)
+            if fixture == 'native-world-pso-diagnostics':
+                verify_world_pso_diagnostics(run.stdout, run.stderr, bool(diagnostic_env))
             output.extend(line + '\n' for line in run.stdout.splitlines()
                           if not line.startswith('[draw-object-witness] '))
             output.extend(line + '\n' for line in run.stderr.splitlines()

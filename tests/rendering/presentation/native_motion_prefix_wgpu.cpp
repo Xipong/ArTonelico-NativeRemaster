@@ -10,6 +10,7 @@
 #endif
 #undef __wrap_at1HalEncoderBeginRenderPass
 #include "render/gpu/hwdraw.cpp"
+#include "../materials/world_pso_warmup_wgpu.inc"
 
 namespace {
 bool measure_seed{};
@@ -102,11 +103,14 @@ extern "C" At1HalRenderPipeline __real_at1HalDeviceCreateRenderPipeline(
     At1HalDevice,const At1HalRenderPipelineDescriptor *);
 extern "C" At1HalRenderPipeline __wrap_at1HalDeviceCreateRenderPipeline(At1HalDevice device,
         const At1HalRenderPipelineDescriptor *desc) {
+    if (ps2::renderer::gpu::hw::world_pso_test::refuse_creation(desc)) return nullptr;
     const auto pipeline=__real_at1HalDeviceCreateRenderPipeline(device,desc);
     if(pipeline && desc && desc->fragment) {
         const auto &entry=desc->fragment->entryPoint;
         const auto name=entry.data ? std::string_view(entry.data,entry.length==AT1_HAL_STRLEN ?
             std::strlen(entry.data) : entry.length) : std::string_view{};
+        static std::mutex pipeline_tracker;
+        const std::lock_guard lock(pipeline_tracker);
         if(name.starts_with("fs_pc_")) {
             pc_material_pipelines.insert(pipeline);
             ++pc_material_creations;
@@ -1181,6 +1185,15 @@ void scene_fork_liveness_fixture() {
 
 int main(int argc,char **argv) try {
     using namespace ps2::renderer::gpu;
+    if (argc==2) {
+        const std::string_view fixture=argv[1];
+        namespace pso=hw::world_pso_test;
+        if (fixture=="native-world-pso-serial") return pso::startup(false,false);
+        if (fixture=="native-world-pso-parallel") return pso::startup(true,false);
+        if (fixture=="native-world-pso-serial-retry") return pso::startup(false,true);
+        if (fixture=="native-world-pso-parallel-retry") return pso::startup(true,true);
+        if (fixture=="native-world-pso-diagnostics") return pso::diagnostics();
+    }
     need(init(Mode::primary) && g_pc_scene,"headless renderer initialization");
     if (argc == 2 && std::string_view(argv[1]) == "native-pc-materials") {
         hw::pc_material_test::pixels();
