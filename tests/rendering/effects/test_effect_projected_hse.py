@@ -35,7 +35,7 @@ void unit_00B3(Cpu &c,unsigned entry,unsigned depth) {
 '''
 
 
-def test_projected_hse_retail(tmp_path):
+def prepare_projected_hse_retail(tmp_path):
     elf, generated = os.getenv('AT1_ELF'), os.getenv('AT1_SYSTEM_MENU_GENERATED')
     if not elf or not generated:
         if os.getenv('GITHUB_ACTIONS') or os.getenv('AT1_REQUIRE_AOT'):
@@ -77,6 +77,13 @@ def test_projected_hse_retail(tmp_path):
 
     author = unit(9, ((0x126328, 0x126f18), (0x127abc, None))) + \
         unit(10, ((0x128000, 0x1287d8), (0x128f2c, 0x12903c)))
+    # The retail runtime's billboard camera preparation (0x1302e4, kinds 1/4).
+    camera_unit = (generated / 'unit_000C.cpp').read_bytes()
+    assert sha256(camera_unit).hexdigest() == '0cdb320001361f4c284a4b169fb4998122697429742410763670cd10bacae09f'
+    camera_unit = camera_unit.decode('ascii')
+    first = camera_unit.index('\nL_00130364:\n') + 1
+    last = camera_unit.index('\nL_00130438:\n') + 1
+    author += 'void prepare_world(Cpu &c){\n' + camera_unit[first:last] + '}\n'
     prefix = (ROOT / 'tests/native_animation_timing.cpp').read_text().split('#include "animation_consumers.hpp"')[0]
     (tmp_path / 'effect_projected_hse_retail.inc').write_text(prefix + '''
 #include "ps2/vu.hpp"
@@ -107,6 +114,11 @@ void unit_0090(Cpu &c,unsigned entry,unsigned) {
     c.pc=c.r[31].w[0];
 }
 ''' + author + retail_trig_slices(generated) + '}\n', encoding='ascii')
+    return elf
+
+
+def test_projected_hse_retail(tmp_path):
+    elf = prepare_projected_hse_retail(tmp_path)
     binary = tmp_path / 'projected-hse'
     subprocess.run([
         os.getenv('AT1_EFFECT_TRACE_CXX', os.getenv('CXX', 'clang++')), '-std=c++20', '-O1', '-UNDEBUG',

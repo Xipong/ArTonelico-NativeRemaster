@@ -70,7 +70,7 @@ class Witness {
     std::atomic_uint errors{};
     gpu::EffectRenderer renderer;
     gpu::Painter clear;
-    unsigned cases{}, visible{}, wave_controls{}, order_controls{};
+    unsigned cases{}, visible{}, wave_controls{}, order_controls{}, world_cases{};
 
     Readback read(At1HalEncoder encoder, const Attachment &target) {
         const auto pitch = (target.width*4+255)&~255u;
@@ -118,27 +118,27 @@ class Witness {
 
     // Surround the effect with ordinary scene work, including an opaque depth
     // blocker. This detects a lost load, unordered composite or depth reset.
-    static model::Group marker(const model::ClipTransform &clip) {
+    static model::Group marker(const model::ClipTransform &clip,int center,int depth) {
         model::Group group;
         group.surfaces.push_back({clip});
         auto white = std::make_shared<model::RgbaImage>(model::RgbaImage{1,1,{{255,255,255,255}}});
         group.images.push_back({60000,model::Image::Rgba{white}});
         const auto vertex = [&](int x,int y) {
-            return model::SpriteVertex{clip.x16+16*x,clip.y16+16*y,0xfffffe,8,8};
+            return model::SpriteVertex{clip.x16+16*x,clip.y16+16*y,depth,8,8};
         };
-        const auto middle = clip.width/2;
         group.passes.emplace_back(model::ImageQuad{0,60000,
-            {vertex(middle-3,0),vertex(middle+3,0),vertex(middle-3,clip.height),vertex(middle+3,clip.height)},
+            {vertex(center-3,0),vertex(center+3,0),vertex(center-3,clip.height),vertex(center+3,clip.height)},
             {{0,1,0,1},model::Material::Blend::source_over,{},true},{}});
         return group;
     }
 
     Readback render(const model::Group *group,const model::ClipTransform &clip,
-                    const Attachment &target,float aperture, bool fail_texture=false, bool fail_vertex=false) {
-        const gpu::EffectTarget destination{target.cv,target.dv,nullptr,target.width,target.height,0xffffffu,aperture};
+                    const Attachment &target,float aperture, bool fail_texture=false, bool fail_vertex=false,
+                    int blocker_x=-1, int blocker_z=0xfffffe, unsigned depth_max=0xffffffu) {
+        const gpu::EffectTarget destination{target.cv,target.dv,nullptr,target.width,target.height,depth_max,aperture};
         const auto encoder = at1HalBeginEncoding(device,nullptr);
         assert(encoder && clear.encode(encoder,{target.cv,target.dv,At1HalLoadOp_Clear,{17/255.,31/255.,47/255.,1}},nullptr,0,{}));
-        const auto obstruction = renderer.prepare(marker(clip),destination,{});
+        const auto obstruction = renderer.prepare(marker(clip,blocker_x<0 ? clip.width/2 : blocker_x,blocker_z),destination,{});
         assert(obstruction && renderer.record(encoder,*obstruction));
         if (group) {
             if (fail_texture || fail_vertex) {
@@ -169,7 +169,7 @@ public:
         assert(adapter);
         auto info = AT1_HAL_ADAPTER_INFO_INIT;
         assert(at1HalAdapterGetInfo(adapter,&info)==At1HalStatus_Success && info.backendType==At1HalBackendType_Vulkan);
-        std::cout << "Mode5 Vulkan: " << std::string_view(info.description.data,info.description.length) << '\n';
+        std::cout << "Effect Vulkan: " << std::string_view(info.description.data,info.description.length) << '\n';
         at1HalAdapterInfoFreeMembers(info);
         auto desc = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
         desc.uncapturedErrorCallbackInfo.userdata1 = &errors;
@@ -185,15 +185,50 @@ public:
     }
     ~Witness() {
         at1HalDevicePoll(device,true,nullptr);
-        if (!cases || !visible || !wave_controls || !order_controls || errors.load())
-            std::cerr << "mode5 control cases=" << cases << " visible=" << visible << " waves=" << wave_controls
-                      << " order=" << order_controls << " api_errors=" << errors.load() << '\n';
-        assert(cases && visible && wave_controls && order_controls && !errors.load());
-        std::cout << "MODE5_VULKAN cases=" << cases << " visible=" << visible << " rgba_depth_mismatches=0 api_errors=0"
-                  << " wave_controls=" << wave_controls << " order_controls=" << order_controls << '\n';
+        if (!world_cases) {
+            if (!cases || !visible || !wave_controls || !order_controls || errors.load())
+                std::cerr << "mode5 control cases=" << cases << " visible=" << visible << " waves=" << wave_controls
+                          << " order=" << order_controls << " api_errors=" << errors.load() << '\n';
+            assert(cases && visible && wave_controls && order_controls && !errors.load());
+            std::cout << "MODE5_VULKAN cases=" << cases << " visible=" << visible << " rgba_depth_mismatches=0 api_errors=0"
+                      << " wave_controls=" << wave_controls << " order=" << order_controls << '\n';
+        }
         renderer.reset(); clear.reset();
         at1HalQueueRelease(queue); at1HalDeviceRelease(device);
         at1HalAdapterRelease(adapter); at1HalContextRelease(instance);
+    }
+    bool compare_projected_world(const model::Group &original,const model::Group &native,bool depth_tie) {
+        const auto clip=original.surfaces.front().clip;
+        const Attachment target(device,clip.width,clip.height);
+        constexpr int clear_depth=0;
+        constexpr unsigned depth_max=65535;
+        const int blocker_x=depth_tie ? 450 : 600;
+        const int blocker_z=depth_tie ? 38712 : clear_depth;
+        const auto background=render(nullptr,clip,target,1,false,false,blocker_x,blocker_z,depth_max);
+        const auto expected=render(&original,clip,target,1,false,false,blocker_x,blocker_z,depth_max);
+        const auto actual=render(&native,clip,target,1,false,false,blocker_x,blocker_z,depth_max);
+        // Keep both probes sensitive to the projected value. At the aperture
+        // the first column enters on row 208; at the blocker the exact depth
+        // passes GreaterEqual while a one-unit nearer blocker wins.
+        if (depth_tie) {
+            const auto one_nearer=render(&original,clip,target,1,false,false,blocker_x,blocker_z+1,depth_max);
+            const auto sample=150*target.width+blocker_x;
+            assert(expected.color[sample]!=background.color[sample]);
+            assert(one_nearer.color[sample]==background.color[sample]);
+            assert(expected.depth[sample]==float(blocker_z)/65536.f);
+        } else {
+            assert(expected.color[207*target.width]==background.color[207*target.width]);
+            assert(expected.color[208*target.width]!=background.color[208*target.width]);
+        }
+        unsigned rgba=0,depth=0;
+        for (std::size_t i=0;i<expected.color.size();++i) {
+            rgba+=expected.color[i]!=actual.color[i];
+            depth+=expected.depth[i]!=actual.depth[i];
+        }
+        ++world_cases;
+        std::cerr << "PROJECTED_HSE_VULKAN case=" << (depth_tie ? "depth" : "aperture")
+                  << " rgba_mismatches=" << rgba << " depth_mismatches=" << depth << std::endl;
+        return rgba==0 && depth==0;
     }
     void compare(const model::Group &original,const model::Group &native) {
         assert(!original.surfaces.empty() && !native.surfaces.empty() &&
@@ -252,4 +287,10 @@ public:
 void at1_mode5_wgpu_compare(const at1::effect_author::Group &original,const at1::effect_author::Group &native) {
     static Witness witness;
     witness.compare(original,native);
+}
+
+bool compare_projected_hse_world(const at1::effect_author::Group &original,const at1::effect_author::Group &native,
+                                 bool depth_tie) {
+    static Witness witness;
+    return witness.compare_projected_world(original,native,depth_tie);
 }
