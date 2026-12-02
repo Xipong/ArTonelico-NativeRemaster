@@ -135,6 +135,7 @@ struct Texture {
 struct Part {
     Parameters parameters{};
     scene_source::WorldDraw draw;
+    std::shared_ptr<const scene_source::WorldDraw> held;
 };
 struct WarmPose {
     unsigned first{},count{},cycles{};
@@ -299,8 +300,7 @@ inline ActorState *resolve_actor(unsigned address) {
     }
     return &actor;
 }
-inline scene_source::WorldDraw *prepare_part(ActorState &actor,unsigned ordinal,unsigned part,
-                                            const ActorPose &pose,std::uint64_t epoch) {
+inline Part *prepare_part(ActorState &actor,unsigned ordinal,unsigned part,const ActorPose &pose,std::uint64_t epoch) {
     auto source=pose.local;
     std::memcpy(source.part.data(),PS2_RAM+part,source.part.size());
     auto &node=actor.parts[ordinal];
@@ -317,13 +317,14 @@ inline scene_source::WorldDraw *prepare_part(ActorState &actor,unsigned ordinal,
         updated.resource=(std::uint64_t{0x41435452u+(updated.geometry->count==2 ? 1u : 0u)}<<32)|actor.address;
         draw=std::move(updated);
         node.parameters=source;
+        node.held.reset();
     }
     draw.lifetime=epoch;
     draw.source.anchor=pose.anchor;
     draw.source.billboard=pose.billboard;
     const auto opacity=128-((ld32(part+20)&1023u)>>3);
     draw.tint=(pose.color&0xffffffu)|((((pose.color>>24)*opacity)/128u)<<24);
-    return &draw;
+    return &node;
 }
 inline auto image_at(unsigned part) noexcept {return (ld32(part+20)>>14)&31u;}
 
@@ -336,6 +337,21 @@ inline void bind_texture(scene_source::WorldDraw &draw,const Texture &texture) n
     draw.tex0=texture.tex0;
     draw.image_source=texture.image;
     draw.palette_source=texture.palette;
+}
+inline bool retain_part(Part &part,const Texture &texture,const scene_source::Camera &camera) {
+    const auto &source=part.draw;
+    const auto &held=part.held;
+    if(held && held->lifetime==source.lifetime && held->source.anchor==source.source.anchor &&
+       held->source.billboard==source.source.billboard && held->tint==source.tint &&
+       held->tex0==texture.tex0 && held->image_source==texture.image && held->palette_source==texture.palette)
+        return true;
+    auto draw=source;
+    draw.source.camera={};
+    draw.frame=0;
+    bind_texture(draw,texture);
+    if(!scene_source::valid(draw,&camera))return false;
+    part.held=std::make_shared<const scene_source::WorldDraw>(std::move(draw));
+    return true;
 }
 inline bool texture_ready(unsigned descriptor) {
     // Match the image/palette arms of the native-residency leaf. Ordered
@@ -404,17 +420,12 @@ inline bool publish_warm_pose(Cpu &c) {
                     texture=&candidate.textures.emplace_back(read_texture(descriptor));
                 }
             }
-            const auto *part_draw=prepare_part(*actor,ordinal,part,pose,epoch);
-            if(!part_draw)return false;
-            auto draw=*part_draw;
-            draw.source.camera={};
-            draw.frame=0;
-            bind_texture(draw,*texture);
+            auto *node=prepare_part(*actor,ordinal,part,pose,epoch);
+            if(!node || !retain_part(*node,*texture,*camera))return false;
             // The ready image/palette arms and loop latch still consume EE
             // time. The palette arm adds six instructions over direct color.
             candidate.cycles+=texture->has_palette ? 40 : 34;
-            if(!scene_source::valid(draw,camera.get()))return false;
-            roster->push_back(std::make_shared<const scene_source::WorldDraw>(std::move(draw)));
+            roster->push_back(node->held);
         }
         if(roster->empty())return false;
         candidate.parts=at1_geometry::world_resources.watch_input<PartInput>(first,count*part_bytes);
@@ -458,11 +469,12 @@ inline bool prepare(Cpu &c) {
     if(!epoch || !camera || !source_valid())return false;
     auto *actor=resolve_actor(address);
     if(!actor)return false;
-    auto *draw=prepare_part(*actor,ordinal,part,read_pose(sprite,sp),epoch);
-    if(!draw)return false;
-    draw->frame=frame_number();
-    draw->source.camera=*camera;
-    if(!scene_source::valid(*draw))return false;
+    auto *node=prepare_part(*actor,ordinal,part,read_pose(sprite,sp),epoch);
+    if(!node)return false;
+    auto &draw=node->draw;
+    draw.frame=frame_number();
+    draw.source.camera=*camera;
+    if(!scene_source::valid(draw))return false;
     set32(c.r[21],unsigned(image));set32(c.r[2],0);
     pending={sp,unsigned(actor-actors.data()),ordinal,address,part};
     st64(sp+216,pending_cookie|sprite);
