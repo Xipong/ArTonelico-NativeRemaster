@@ -85,10 +85,6 @@ void focus_target(Cpu &c,bp::Action action){
 void target_observe(Cpu &c,bp::Seam seam){
  if(seam==bp::Seam::body_enter){bridge.body_enter(ram(),{0x1d573c,c.r[5].w[0],c.r[29].w[0]});return;}
  if(seam==bp::Seam::body_renderer){bridge.body_enter(ram(),{0x1db800,c.r[5].w[0],c.r[29].w[0]});return;}
- if(seam==bp::Seam::body_drawn){
-  if(bridge.body_draw(ram(),{c.r[29].w[0],c.r[20].w[0],c.r[19].w[0]}))++body_captures;
-  return;
- }
  if(seam==bp::Seam::before_target_selector&&target_click){
   target_click=false;
   const bp::Update u{0x1e2704,c.r[4].w[0],c.r[29].w[0]};
@@ -112,7 +108,7 @@ int main(int argc,char**argv){try{
  check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
  screen_source::submit.store(+[](Cpu&,const screen_source::Draw &){return true;});
  bp::set_hooks({target_observe,target_pressed,nullptr,nullptr,nullptr,nullptr,
-                [](const Cpu &body){bridge.body_projected(ram(),body);},primitive_drawn});
+                [](const bp::BodyDraw &draw){if(bridge.body_draw(ram(),draw))++body_captures;},primitive_drawn});
  // Reuse prior Attack producer and ORIGINAL consumer, then actual target list,
  // body projection, original target setter, operand, and target command commit.
  fixture();draw();click_pending=true;accept();check(ld16(A+598)==0,"Attack original consumer");
@@ -226,7 +222,7 @@ void unit_003C(Cpu &c,unsigned e,unsigned d){if(e==501){attack_consumer(c,0,d);r
     # Existing unit0039 sound/counter boundary is sufficient until execution fixtures extend it.
     u38=source['unit_0038.cpp']; u35=source['unit_0035.cpp']; u36=source['unit_0036.cpp']
     import instrument_screen_primitive_units as primitive
-    ua=primitive.instrument_unit('unit_000A.cpp',source['unit_000A.cpp'],ELF.read_bytes())
+    ua=primitive.instrument_unit('unit_000A.cpp',(G/'unit_000A.cpp').read_text(),ELF.read_bytes())
     u9=(G/'unit_0009.cpp').read_text()
     assert hashlib.sha256(u9.encode()).hexdigest() == '558487100037d16ad62720edff311d2019a7a3d303c5327199f9893178f27818'
     u9=primitive.instrument_unit('unit_0009.cpp',u9,ELF.read_bytes())

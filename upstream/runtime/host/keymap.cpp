@@ -32,14 +32,14 @@ constexpr Info kInfo[ActionCount] = {
     {"right_down", ""},
     {"right_left", ""},
     {"right_right", ""},
-    {"cross", "the four buttons on the right"},
+    {"cross", "Jump in the field / Back in game menus (Cross)"},
     {"circle", ""},
     {"square", ""},
     {"triangle", ""},
     {"l1", "the four shoulder buttons"},
     {"r1", ""},
     {"l2", ""},
-    {"r2", ""},
+    {"r2", "Show or hide the current area map (R2)"},
     {"l3", "the sticks pressed in"},
     {"r3", ""},
     {"start", "Start and Select"},
@@ -174,7 +174,7 @@ Config defaults() {
     set(DpadUp, {SDL_SCANCODE_UP}), set(DpadDown, {SDL_SCANCODE_DOWN}), set(DpadLeft, {SDL_SCANCODE_LEFT}), set(DpadRight, {SDL_SCANCODE_RIGHT});
     set(LeftUp, {SDL_SCANCODE_W}), set(LeftDown, {SDL_SCANCODE_S}), set(LeftLeft, {SDL_SCANCODE_A}), set(LeftRight, {SDL_SCANCODE_D});
     set(RightUp, {SDL_SCANCODE_I}), set(RightDown, {SDL_SCANCODE_K}), set(RightLeft, {SDL_SCANCODE_J}), set(RightRight, {SDL_SCANCODE_L});
-    set(Cross, {SDL_SCANCODE_ESCAPE, SDL_SCANCODE_BACKSPACE});
+    set(Cross, {SDL_SCANCODE_LCTRL, SDL_SCANCODE_RCTRL, SDL_SCANCODE_BACKSPACE});
     set(Circle, {SDL_SCANCODE_RETURN, SDL_SCANCODE_KP_ENTER, SDL_SCANCODE_SPACE, SDL_SCANCODE_E, kMouseMiddle});
     // Pointer activation belongs to the native UI. An unsupported widget must
     // not send an unrelated Square/Triangle action under the cursor.
@@ -183,7 +183,7 @@ Config defaults() {
     set(L1, {SDL_SCANCODE_LSHIFT, kMouseX2});
     set(R1, {SDL_SCANCODE_F});
     set(L2, {SDL_SCANCODE_Q});
-    set(R2, {SDL_SCANCODE_R});
+    set(R2, {SDL_SCANCODE_M});
     set(L3, {SDL_SCANCODE_X});
     set(R3, {SDL_SCANCODE_C});
     set(Start, {SDL_SCANCODE_P});
@@ -305,7 +305,8 @@ std::string default_file_text() {
     const Config c = defaults();
     std::string t =
         "# keys.ini: which key or mouse button works which button of the game's controller.\n"
-        "# Ar tonelico: Enter/Space/E confirms, Esc/Backspace cancels, Tab/T opens the game menu, P is Start, F3 is Select.\n"
+        "# Ar tonelico: Ctrl jumps in the field, M toggles the area map, Enter/Space/E confirms, Tab/T opens the game menu.\n"
+        "# Ctrl/Backspace goes back in game menus. Esc goes back in the F1 quick menu. P is Start, F3 is Select.\n"
         "# Existing bindings are read as written; restoring defaults selects this PC layout.\n"
         "#\n"
         "# Change a line, save the file, click back into the game window: the new keys are used at once.\n"
@@ -343,14 +344,14 @@ std::string card_text(const Config &c) {
     std::string t = "The game window must be in front.\n\n";
     const auto line = [&](const std::string &label, const std::string &keys) { t += label + ":  " + keys + "\n"; };
     line("Walk (up, left, down, right)", list(c, LeftUp) + ", " + list(c, LeftLeft) + ", " + list(c, LeftDown) + ", " + list(c, LeftRight));
-    line("Cross (JA cancel)", list(c, Cross));
+    line("Jump in the field / Back in game menus", list(c, Cross));
+    line("Area map (show / hide)", list(c, R2));
     line("Square", list(c, Square));
-    line("Triangle", list(c, Triangle));
-    line("Circle (JA confirm / dialogue)", list(c, Circle));
+    line("Game menu", list(c, Triangle));
+    line("Talk / Confirm", list(c, Circle));
     line("L1", list(c, L1));
     line("R1", list(c, R1));
     line("L2", list(c, L2));
-    line("R2", list(c, R2));
     line("Start (pause, press start)", list(c, Start));
     line("Select", list(c, Select));
     line("D-pad (menus)", list(c, DpadUp) + ", " + list(c, DpadDown) + ", " + list(c, DpadLeft) + ", " + list(c, DpadRight));
@@ -368,8 +369,8 @@ std::string card_text(const Config &c) {
 const char *action_label(int action) {
     static const char *const labels[kChangeableCount] = {
         "D-pad Up", "D-pad Down", "D-pad Left", "D-pad Right", "Left stick Up", "Left stick Down", "Left stick Left", "Left stick Right",
-        "Right stick Up", "Right stick Down", "Right stick Left", "Right stick Right", "Cross", "Circle", "Square", "Triangle",
-        "L1", "R1", "L2", "R2", "L3", "R3", "Start", "Select"};
+        "Right stick Up", "Right stick Down", "Right stick Left", "Right stick Right", "Jump / Back", "Talk / Confirm", "Square", "Game menu",
+        "L1", "R1", "L2", "Area map", "L3", "R3", "Start", "Select"};
     return action >= 0 && action < kChangeableCount ? labels[action] : action_name(action);
 }
 

@@ -53,7 +53,8 @@ def main():
         env['PS2_FRAME_LOG']=''  # production window.cpp has an opt-in static logger; fixture must never inherit a user path
         env['WSLENV']=':'.join([s for s in env.get('WSLENV','').split(':') if s and s.split('/')[0] not in ('TEMP','TMP','PS2_FRAME_LOG')]+['TEMP','TMP','PS2_FRAME_LOG'])
         flags=['-std=c++20','-O2','-static','-municode','-DSDL_MAIN_HANDLED','-Wall','-Wextra','-Werror','-ffunction-sections','-fdata-sections',
-               '-I'+win(P/'native'),'-I'+win(R/'host'),'-I'+win(R/'runtime/include'),'-I'+win(sdk/'include/SDL2')]
+               '-I'+win(P/'native'),'-I'+win(R/'host'),'-I'+win(R/'runtime/include'),
+               '-I'+win(R/'engine/include'),'-I'+win(sdk/'include/SDL2')]
         if not options.presentation_only:
             exe=out/'pc-input.exe'
             run([compiler,*flags,win(P/'tests/pc_input_prompts_win32.cpp'),win(R/'host/keymap.cpp'),win(P/'native/at1_input_prompts.cpp'),'-L'+win(sdk/'lib'),'-lSDL2.dll','-luser32','-Wl,--gc-sections','-o',win(exe)],env=env)

@@ -30,6 +30,7 @@ bool preempt(Cpu& c) {
     throw std::runtime_error("preempt");
 }
 void model_call(Cpu&, unsigned);
+void rebuild_call(Cpu&, unsigned);
 namespace kernel { int current_thread() { return 1; } }
 unsigned draws{}, auxiliary{}, materials{}, render_v0{};
 std::array<unsigned, 8> draw_order{};
@@ -67,6 +68,43 @@ void model_call(Cpu &c, unsigned address) {
     c.pc=c.r[31].w[0];
 }
 void dispatch(Cpu &c,unsigned,unsigned) { model_call(c,c.pc); }
+constexpr unsigned rebuild_source_file=0x1700000,rebuild_shape_frame=rebuild_source_file+0xe0;
+constexpr unsigned rebuild_shape_link=rebuild_shape_frame+40,rebuild_heap=0x1900000;
+unsigned rebuild_heap_cursor{};
+
+void rebuild_call(Cpu &c,unsigned address) {
+    switch(address) {
+    case 0x32bd50: // Resource directory has already relocated its Shape group.
+        if(c.r[4].w[0]!=rebuild_source_file)throw std::runtime_error("wrong model directory");
+        st32(c.r[6].w[0],rebuild_shape_frame);
+        c.r[2].w[0]=0;
+        break;
+    case 0x33b7a8:
+        if(c.r[4].w[0]!=rebuild_shape_frame)throw std::runtime_error("wrong Shape group");
+        set32(c.r[2],ld32(rebuild_shape_link)+16);
+        break;
+    case 0x33b7d0: return original_part::run(c);
+    case 0x33b800: return original_section::run(c);
+    case 0x33b888: return original_descriptor::run(c);
+    case 0x33b928: case 0x33b938: case 0x33b958: case 0x33b978: {
+        const auto plane=(address-0x33b918)/32;
+        set32(c.r[2],c.r[4].w[0]+16+16*(c.r[5].w[0]+plane*ld32(c.r[4].w[0]+12)));
+        break;
+    }
+    case 0x100388:
+        if(c.r[4].w[0]!=16 || c.r[5].w[0]>65536)
+            throw std::runtime_error("unexpected Shape allocation");
+        set32(c.r[2],rebuild_heap_cursor);
+        rebuild_heap_cursor+=(c.r[5].w[0]+15)&~15u;
+        break;
+    case 0x3d5acc:
+        std::memmove(g_ram+c.r[4].w[0],g_ram+c.r[5].w[0],c.r[6].w[0]);
+        break;
+    case 0x3d5ec8: case 0x343360: break;
+    default: throw std::runtime_error("unexpected Shape rebuild boundary");
+    }
+    c.pc=c.r[31].w[0];
+}
 }
 
 namespace {
@@ -237,6 +275,61 @@ void clip_guardband(float x,float w,bool rejected,float near=.125f) {
 #include "native_model_shape_packets.hpp"
 
 namespace {
+void check_inventory_model(const char *path) {
+    std::ifstream input(path,std::ios::binary);
+    const std::vector<std::uint8_t> asset((std::istreambuf_iterator<char>(input)),{});
+    check(asset.size()==17456,"retail Grathnode source size");
+    (void)model_source(3,{});
+    const auto rebuild=[&](auto routine) {
+        std::memset(g_ram+object,0,608);
+        std::memcpy(g_ram+rebuild_source_file,asset.data(),asset.size());
+        st32(rebuild_shape_link,rebuild_source_file+0x240);
+        st32(object+76,rebuild_source_file);
+        rebuild_heap_cursor=rebuild_heap;
+        Cpu cpu{};cpu.budget=1000000;cpu.r[4].w[0]=object;cpu.r[29].w[0]=sp;cpu.r[31].w[0]=0x14f470;
+        routine(cpu);
+        check(cpu.pc==0x14f470&&cpu.r[29].w[0]==sp,"Inventory model constructor return");
+        const auto shape=ld32(rebuild_shape_link)+16;
+        check(shape==rebuild_heap+16&&ld32(shape+12)==1,"Inventory model source link");
+        return shape;
+    };
+    const auto publish=[&](unsigned shape) {
+        st32(shape_state,shape);
+        Cpu cpu{};cpu.r[4].w[0]=shape_state;cpu.r[31].w[0]=0x3384a4;cpu.budget=2000;
+        hip_scene::author_part(cpu);
+        check(cpu.pc==0x3384a4,"Inventory native Shape preparation return");
+        return hip_scene::prepare_part(shape_state,0);
+    };
+
+    const auto original=rebuild(original_rebuild::run);
+    constexpr unsigned part_offset=16,descriptor_offset=0x90;
+    const auto bytes=ld32(original-4);
+    check(bytes==0x3b20&&ld32(original+descriptor_offset+4)==0xea4,"original total-record length");
+    bool rejected=false;
+    try { (void)publish(original); }
+    catch(const std::runtime_error &error) {
+        const std::string_view message=error.what();
+        rejected=message.find("HiP planar geometry extent disagrees")!=message.npos &&
+            message.find("[00000000 00000ea4 8000180b 000000ea]")!=message.npos;
+    }
+    check(rejected,"Inventory must reproduce the decoder failure before normalization");
+    std::vector<std::uint8_t> expected(g_ram+original,g_ram+original+bytes);
+    store(expected.data()+part_offset+4,0xec0u);
+    store(expected.data()+descriptor_offset+4,0xea0u);
+
+    const auto native=rebuild(native_rebuild::run);
+    check(std::equal(expected.begin(),expected.end(),g_ram+native),"normalization changed emitted model data");
+    check(hip_scene::next_record(native+part_offset)==native+bytes,"model part crosses its allocation");
+    const auto prepared=publish(native);
+    unsigned vertices=0;
+    for(const auto &mesh:prepared->meshes) {
+        check(mesh.geometry&&mesh.geometry->topology==scene_source::WorldTopology::triangles,
+              "native Inventory model lost triangle geometry");
+        vertices+=mesh.geometry->count;
+    }
+    check(vertices==234,"native Inventory model lost source vertices");
+}
+
 void long_mixed_model_sections() {
     (void)model_source(4,{3});
     at1_geometry::world_resources.clear();
@@ -417,9 +510,14 @@ void long_mixed_model_sections() {
 }
 
 int main(int argc,char**argv) { try {
-    using namespace ps2;check(argc==2,"ELF required");
+    using namespace ps2;check(argc==2||argc==6,"ELF and optional Inventory models required");
     std::ifstream input(argv[1],std::ios::binary);const std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
     check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
+    if(argc==6) {
+        for(int i=2;i<argc;++i)check_inventory_model(argv[i]);
+        std::cout<<checks<<" retail Inventory constructor and native publication checks PASS (ASan/UBSan)\n";
+        return 0;
+    }
     initial.assign(g_ram,g_ram+kRamSize);auto &wide=at1_widescreen::session();std::string error;
     paired_first(-80,96,1,false,false);
     paired_first(80,96,1,true,true);

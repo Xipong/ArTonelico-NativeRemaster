@@ -90,6 +90,16 @@ int main(int argc,char **argv){
     assert(!send(page::Command::fps)); // cannot edit outside transaction
     assert(send(page::Command::begin) && g_system_settings);
     assert(page::snapshot.japanese==expect_japanese);
+    assert(send(page::Command::display) && send(page::Command::advanced) && send(page::Command::controls));
+    assert(std::string(page::snapshot.key_rows[0].data())=="Area map: M");
+    assert(std::string(page::snapshot.key_rows[1].data())=="Jump/Back: Left Ctrl");
+    assert(send(page::Command::key_edit,1) && g_controls_capture==keymap::R2);
+    g_controls_capture=-1;
+    assert(send(page::Command::key_edit,2) && g_controls_capture==keymap::Cross);
+    g_controls_capture=-1;
+    assert(send(page::Command::key_page,-1) && page::snapshot.controls_page==5);
+    assert(send(page::Command::key_page,1) && page::snapshot.controls_page==0);
+    assert(send(page::Command::controls_back));
     assert(send(page::Command::audio));
     assert(std::string(page::snapshot.audio_output_name.data())=="System default");
     assert(send(page::Command::audio_output) && g_settings.draft.audio_device=="USB headphones");

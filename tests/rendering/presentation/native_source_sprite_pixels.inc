@@ -13,8 +13,13 @@ void native_source_sprite_pixels() {
     };
     source::enabled.store(true);
     unsigned wrong_pixels=0;
-    for(unsigned transform=0;transform<4;++transform)for(unsigned format:{PSMCT32,PSMCT16,PSMCT16S,PSMT8}) {
+    for(unsigned transform=0;transform<5;++transform)for(unsigned format:{PSMCT32,PSMCT16,PSMCT16S,PSMT8}) {
         const bool indexed=format==PSMT8,packed16=format==PSMCT16 || format==PSMCT16S;
+        const bool atlas_edges=transform==4;
+        const auto texel=[&](unsigned version,unsigned x,unsigned y) {
+            if(!atlas_edges)return pixel(version,x,y);
+            return x>=3 && x<=6 ? 0x80c08840u+version*8u : 0x803000f0u;
+        };
         gpu::restore_display(nullptr);
         gpu::wait_idle();gpu::reset_native_images();
         hw::scene_reset(true);hw::scene_motion_capture(false);
@@ -39,10 +44,11 @@ void native_source_sprite_pixels() {
             (std::uint64_t(format)<<20)|(4ull<<26)|(4ull<<30)|(1ull<<34)|(1ull<<35)|
             (std::uint64_t(140u*32u)<<37)|(1ull<<61);
         context.clamp=0; // mirrored retail UVs include one repeat period
+        if(atlas_edges)context.tex1=1u<<5; // linear magnification
         const auto publish=[&](std::uint64_t object,unsigned version,unsigned bank) {
             std::vector<std::uint8_t> bytes(texture_size*texture_size*(indexed?1u:packed16?2u:4u));
             for(unsigned y=0;y<texture_size;++y)for(unsigned x=0;x<texture_size;++x) {
-                const auto i=y*texture_size+x,color=pixel(version,x,y);
+                const auto i=y*texture_size+x,color=texel(version,x,y);
                 if(indexed)bytes[i]=std::uint8_t(i);
                 else if(packed16) {
                     const std::uint16_t cell=0x8000u|((color>>3)&31u)|(((color>>11)&31u)<<5)|(((color>>19)&31u)<<10);
@@ -53,7 +59,7 @@ void native_source_sprite_pixels() {
             if(indexed) {
                 std::array<unsigned,256> entries{};
                 for(unsigned i=0;i<256;++i)
-                    entries[(i&~24u)|((i&8u)<<1)|((i&16u)>>1)]=pixel(version,i%16,i/16);
+                    entries[(i&~24u)|((i&8u)<<1)|((i&16u)>>1)]=texel(version,i%16,i/16);
                 gpu::publish_image({{palette_id,1,bank},16,16,PSMCT32,
                     {reinterpret_cast<const std::uint8_t *>(entries.data()),sizeof entries}});
             }
@@ -61,9 +67,12 @@ void native_source_sprite_pixels() {
         ++::ps2::renderer::g_setup_generation;
         const auto draw=[&](unsigned ordinal,std::uint64_t object,unsigned bank) {
             const double size=transform==3?32:16;
+            const bool mirror=(ordinal&1u)!=0;
+            const auto u=atlas_edges ? (mirror ? 22.5 : 3.5) : (transform==1 ? 31.5 : .5);
+            const auto du=atlas_edges ? (mirror ? -4. : 4.) : (transform==1 ? -16. : 16.);
             auto vertices=gpu::make_sprite({double(1728+ordinal*32),1824,size,size,
-                transform==1?31.5:.5,transform==2?31.5:.5,
-                transform==1?-16.:16.,transform==2?-16.:16.},0x80808080u);
+                u,transform==2?31.5:.5,du,transform==2?-16.:16.},0x80808080u);
+
             source::Pair pair{};
             for(unsigned i=0;i<2;++i) {
                 auto &p=i?pair.second:pair.first;const auto &v=vertices[i];
@@ -74,26 +83,37 @@ void native_source_sprite_pixels() {
                 if(indexed)p.texture.palette={{palette_id,1,bank},0,256,0,0,scene_source::PaletteSource::Order::index8};
             }
             const source::Scope scope(&pair);
-            gpu::draw(state,vertices.data(),2);
+            const auto period=mirror ? texture_size : 0u;
+            // Keep the last sprite unbounded to check that the edge policy
+            // lives with its draw and that this fixture exposes outside taps.
+            gpu::draw(state,vertices.data(),2,atlas_edges && ordinal<3 ? (period+3)|((period+7)<<16) : 0);
+
         };
         publish(image_a,1,0);publish(image_b,2,1);
         draw(0,image_a,0);draw(1,image_b,1);draw(2,image_a,0);
-        // Queued earlier draws must keep the previous image and selected
-        // palette when the owner replaces its current value.
-        publish(image_a,3,0);draw(3,image_a,0);
+        // The clipped and unclipped atlas draws share the same resident
+        // binding and setup. Other cases exercise image revision retention.
+        if(!atlas_edges)publish(image_a,3,0);
+        draw(3,image_a,0);
         gpu::retire_images(image_a);gpu::retire_images(image_b);gpu::retire_images(palette_id);
         for(unsigned ordinal=0;ordinal<4;++ordinal) {
             const auto actual=gpu::capture_span({resources,resources->colors[0],ordinal*2,1});
             need(actual.size()==768,
                 "capture source-owned sprite after image retirement");
-            const auto version=ordinal==1?2u:ordinal==3?3u:1u;
+            const auto version=ordinal==1 ? 2u : ordinal==3 && !atlas_edges ? 3u : 1u;
             for(unsigned y=0;y<16;++y)for(unsigned x=0;x<16;++x) {
                 // The stretched rectangle keeps its existing continuous
                 // chart: floor(.5 + (pixel + .5)/2). Unit sprites own
                 // exact source cells, including either mirrored axis.
                 const auto tx=transform==1?15-x:transform==3?(x+1)/2:x;
                 const auto ty=transform==2?15-y:transform==3?(y+1)/2:y;
-                const auto expected=pixel(version,tx,ty)&(packed16?0xfff8f8f8u:0xffffffffu);
+                const auto expected=texel(version,atlas_edges ? 3 : tx,ty)&
+                    (packed16?0xfff8f8f8u:0xffffffffu);
+                if(atlas_edges && ordinal==3 && x>=12) {
+                    if(x==15)need(actual[(y*16+x)*3]!=std::uint8_t(expected),
+                                  "unbounded sprite still blends the adjacent atlas color");
+                    continue;
+                }
                 for(unsigned lane=0;lane<3;++lane) {
                     if(actual[(y*16+x)*3+lane]!=std::uint8_t(expected>>(lane*8))) {
                         if(wrong_pixels++<40)std::cerr<<"sprite pixel format="<<format<<" transform="<<transform<<" ordinal="<<ordinal
@@ -106,5 +126,5 @@ void native_source_sprite_pixels() {
     }
     source::enabled.store(false);
     need(!wrong_pixels,"source sprite changed nearest texels, image identity or palette generation");
-    std::cout<<"native source sprite pixels PASS: CT32/CT16/CT16S/T8 images, palette revisions, mirrored/stretched retained draws\n";
+    std::cout<<"native source sprite pixels PASS: CT32/CT16/CT16S/T8, palette revisions, mirrored/stretched draws and linear atlas edges\n";
 }

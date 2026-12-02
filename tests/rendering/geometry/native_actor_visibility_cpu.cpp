@@ -610,6 +610,8 @@ int main(int argc,char **argv) { try {
     // in the actual body writer, including each retail projection branch.
     at1_scene_capture::configure(false,motion_number);
     at1_geometry::world_submit.store(world_submit);
+    static std::vector<at1_battle_pointer::BodyDraw> body_draws;
+    at1_battle_pointer::body_draw_observer=+[](const at1_battle_pointer::BodyDraw &draw) { body_draws.push_back(draw); };
     for (const auto pc:{0x127e40u,0x128144u,0x1284f8u}) {
         namespace battle=at1_scene_capture::battle_body;
         check(wide.begin_frame(++frame),"wide battle frame");
@@ -649,8 +651,12 @@ int main(int argc,char **argv) { try {
         st16(image_descriptor+304,2);st16(image_descriptor+306,2);
         st64(image_descriptor+32,0x20157c85ddb09d00ull);
         world_draws.clear();
+        body_draws.clear();
         resident_effect::run(c);
         check(material_calls==1 && world_draws.size()==1,"wide battle body part disappeared");
+        check(body_draws.size()==1 && body_draws[0].stack==sp && body_draws[0].sprite==actor+battle::sprite_at &&
+              body_draws[0].part==component && body_draws[0].vertices==(pc==0x127e40u?2u:4u) &&
+              body_draws[0].triangles==3,"accepted wide body did not publish its projected picking shape");
         const auto &draw=world_draws.front();
         check(draw.geometry->vertices[0].local==scene_source::Vector{-80,96,0,1} &&
               draw.geometry->vertices[0].uv==std::array{9.f,17.f} && draw.tint==0x80808080 &&
@@ -659,6 +665,7 @@ int main(int argc,char **argv) { try {
         check(ld32(command)==scratch,"restored part entered the retired packet writer");
         wide.finish_frame(frame);
     }
+    at1_battle_pointer::body_draw_observer=nullptr;
     at1_geometry::world_submit.store(nullptr);
     at1_scene_capture::configure(false);
     verify_battle_camera_fit();

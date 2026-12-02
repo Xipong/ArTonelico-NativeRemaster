@@ -625,8 +625,9 @@ void load_keys() {
     if (have) keymap::parse(text, config, problems);
     for (const std::string &p : problems) std::fprintf(stderr, "[keys] %s, %s\n", g_keys_path.c_str(), p.c_str());
     g_keys = config;
-    kStartNotice = "OK: " + keymap::keys_text(g_keys, keymap::Circle) + "; Back: " + keymap::keys_text(g_keys, keymap::Cross)
-        + "; Game menu: " + keymap::keys_text(g_keys, keymap::Triangle) + "; F1: PC menu";
+    kStartNotice = "Map [" + keymap::keys_text(g_keys, keymap::R2) + "]  Jump / Back ["
+        + keymap::keys_text(g_keys, keymap::Cross) + "]  Confirm [" + keymap::keys_text(g_keys, keymap::Circle)
+        + "]  Game menu [" + keymap::keys_text(g_keys, keymap::Triangle) + "]  PC menu [F1]";
     if (!g_look_forced && config.look >= 0) g_look = config.look;
     g_keys.look = g_look;
     ps2::set_video_options(static_cast<std::uint32_t>(g_look));
@@ -1112,6 +1113,20 @@ void load_pc_settings_text(const std::filesystem::path &settings_path) {
 
 std::string audio_output_label(const std::string&);
 bool g_system_settings = false, g_system_advanced = false, g_system_audio = false, g_system_audio_levels = false, g_system_packs = false;
+// Begin with the field actions players need to discover. Both drawing and
+// capture use this same order while keys.ini keeps its controller action IDs.
+constexpr std::array<keymap::Action, keymap::kChangeableCount> system_control_actions{
+    keymap::R2, keymap::Cross, keymap::Circle, keymap::Triangle,
+    keymap::LeftUp, keymap::LeftDown, keymap::LeftLeft, keymap::LeftRight,
+    keymap::DpadUp, keymap::DpadDown, keymap::DpadLeft, keymap::DpadRight,
+    keymap::RightUp, keymap::RightDown, keymap::RightLeft, keymap::RightRight,
+    keymap::Square, keymap::L1, keymap::R1, keymap::L2,
+    keymap::L3, keymap::R3, keymap::Start, keymap::Select,
+};
+constexpr unsigned system_control_rows = 4;
+constexpr unsigned system_control_pages = system_control_actions.size() / system_control_rows;
+static_assert(system_control_pages * system_control_rows == system_control_actions.size());
+
 bool content_packs_available() {
 #if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER) && defined(PS2_GPU)
     static const bool manifest_owns_packs = ps2::os::env("PS2_PLAYER_MANIFEST_OWNS_PACKS") == "1";
@@ -1269,11 +1284,11 @@ ps2::at1_system_menu::HostView system_settings_view() {
     result.controls=g_system_settings&&g_system_controls;
     result.controls_page=g_controls_page;result.key_capture=g_controls_capture>=0;
     if(result.controls) {
-        constexpr const char* names[]{"Up","Down","Left","Right","LS Up","LS Down","LS Left","LS Right","RS Up","RS Down","RS Left","RS Right","Cross","Circle","Square","Triangle","L1","R1","L2","R2","L3","R3","Start","Select"};
+        constexpr const char* names[]{"Up","Down","Left","Right","LS Up","LS Down","LS Left","LS Right","RS Up","RS Down","RS Left","RS Right","Jump/Back","Talk/OK","Square","Game menu","L1","R1","L2","Area map","L3","R3","Start","Select"};
         static_assert(std::size(names)==keymap::kChangeableCount);
-        for(unsigned i=0;i<4;++i) {
-            const unsigned action=g_controls_page*4+i;
-            auto text=keymap::keys_text(g_keys,int(action));
+        for (unsigned i=0; i<system_control_rows; ++i) {
+            const auto action = system_control_actions[g_controls_page * system_control_rows + i];
+            auto text=keymap::keys_text(g_keys,action);
             for(auto &c:text)if(static_cast<unsigned char>(c)<32||static_cast<unsigned char>(c)>=127)c='?';
             std::snprintf(result.key_rows[i].data(),result.key_rows[i].size(),"%s: %.40s",names[action],text.c_str());
         }
@@ -1308,9 +1323,14 @@ void service_system_settings() {
                         g_system_controls=true;g_controls_page=0;g_controls_note.clear();accepted=true;
                     } else if(g_system_controls&&g_controls_capture<0) {
                         if(request.command==page::Command::controls_back) {g_system_controls=false;g_controls_note.clear();accepted=true;}
-                        else if(request.command==page::Command::key_page) {g_controls_page=(g_controls_page+6+(request.step<0?-1:1))%6;g_controls_note.clear();accepted=true;}
-                        else if(request.command==page::Command::key_edit&&request.step>=1&&request.step<=4) {
-                            g_controls_note.clear();g_controls_capture=int(g_controls_page*4)+request.step-1;
+                        else if (request.command==page::Command::key_page) {
+                            const unsigned offset = request.step<0 ? system_control_pages-1 : 1;
+                            g_controls_page = (g_controls_page + offset) % system_control_pages;
+                            g_controls_note.clear();accepted=true;
+                        }
+                        else if(request.command==page::Command::key_edit&&request.step>=1&&unsigned(request.step)<=system_control_rows) {
+                            g_controls_note.clear();
+                            g_controls_capture = system_control_actions[g_controls_page * system_control_rows + request.step - 1];
                             g_controls_wait_release=true;g_desktop.suppress();
                             g_port_gate[0].suspend();g_port_gate[1].suspend();accepted=true;
                         } else if(request.command==page::Command::key_save) {

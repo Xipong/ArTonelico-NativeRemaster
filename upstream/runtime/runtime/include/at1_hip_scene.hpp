@@ -11,6 +11,7 @@
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
 #include <bitset>
+#include <cstdio>
 #include <limits>
 #include <stdexcept>
 
@@ -56,14 +57,22 @@ inline unsigned next_section(unsigned section) {
 }
 // Pure decode into the owning Part. This value has no independent RAM lease;
 // only the final prepared meshes are published as versioned GPU resources.
-inline std::shared_ptr<const scene_source::WorldGeometry> geometry(unsigned descriptor) {
+inline std::shared_ptr<const scene_source::WorldGeometry> geometry(
+    unsigned descriptor,unsigned shape=0,unsigned part=0,unsigned section=0) {
     descriptor=physical(descriptor);
-    const auto count=read<std::uint32_t>(descriptor+12);
+    const auto header=read<std::array<std::uint32_t,4>>(descriptor);
+    const auto count=header[3];
     if(count>(1u<<20) || count>(kRamSize-16)/64)
         throw std::runtime_error("HiP vertex count is invalid");
     const auto bytes=16u+64u*count;
-    if(read<std::uint32_t>(descriptor+4)!=16u*count)
-        throw std::runtime_error("HiP planar geometry extent disagrees with its descriptor");
+    if(header[1]!=16u*count) {
+        char message[200];
+        std::snprintf(message,sizeof(message),
+            "HiP planar geometry extent disagrees with its descriptor: "
+            "shape=0x%08x part=0x%08x section=0x%08x descriptor=0x%08x [%08x %08x %08x %08x]",
+            shape,part,section,descriptor,header[0],header[1],header[2],header[3]);
+        throw std::runtime_error(message);
+    }
     const auto input=source(descriptor,bytes);
     auto result=std::make_shared<scene_source::WorldGeometry>();
     auto &mesh=*result;
@@ -388,7 +397,7 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                         if(found!=previous->authored.end() && found->first==descriptor &&
                            unchanged(descriptor-part,16+64*found->second->count))authored=found->second;
                     }
-                    if(!authored)authored=geometry(descriptor);
+                    if(!authored)authored=geometry(descriptor,pointer(state),part,section);
                     out.authored.emplace_back(descriptor,authored);
                     ranges.emplace_back(descriptor,16+64*authored->count);
                     const auto flags=read<std::uint32_t>(descriptor+8),kind=flags&7u;

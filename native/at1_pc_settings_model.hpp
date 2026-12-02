@@ -455,9 +455,9 @@ inline bool localized_line(unsigned index, std::string_view source, std::u32stri
     if(body.starts_with("Keys page: "))return append("controls.page",U"Кнопки: "+ascii(body.substr(11)),U"キーページ: "+ascii(body.substr(11)),{ascii(body.substr(11))});
     // Action labels are bounded host identifiers; SDL key names remain physical
     // keyboard labels, not strings interpreted as resource/control syntax.
-    constexpr std::array<std::string_view,24> names{"Up","Down","Left","Right","LS Up","LS Down","LS Left","LS Right","RS Up","RS Down","RS Left","RS Right","Cross","Circle","Square","Triangle","L1","R1","L2","R2","L3","R3","Start","Select"};
-    constexpr std::array<std::u32string_view,24> ru{U"Вверх",U"Вниз",U"Влево",U"Вправо",U"ЛС вверх",U"ЛС вниз",U"ЛС влево",U"ЛС вправо",U"ПС вверх",U"ПС вниз",U"ПС влево",U"ПС вправо",U"Крест",U"Круг",U"Квадрат",U"Треугольник",U"L1",U"R1",U"L2",U"R2",U"L3",U"R3",U"Start",U"Select"};
-    constexpr std::array<std::u32string_view,24> jp{U"上",U"下",U"左",U"右",U"左スティック上",U"左スティック下",U"左スティック左",U"左スティック右",U"右スティック上",U"右スティック下",U"右スティック左",U"右スティック右",U"×",U"○",U"□",U"△",U"L1",U"R1",U"L2",U"R2",U"L3",U"R3",U"Start",U"Select"};
+    constexpr std::array<std::string_view,24> names{"Up","Down","Left","Right","LS Up","LS Down","LS Left","LS Right","RS Up","RS Down","RS Left","RS Right","Jump/Back","Talk/OK","Square","Game menu","L1","R1","L2","Area map","L3","R3","Start","Select"};
+    constexpr std::array<std::u32string_view,24> ru{U"Вверх",U"Вниз",U"Влево",U"Вправо",U"ЛС вверх",U"ЛС вниз",U"ЛС влево",U"ЛС вправо",U"ПС вверх",U"ПС вниз",U"ПС влево",U"ПС вправо",U"Прыжок/назад",U"Действие/ОК",U"Квадрат",U"Меню игры",U"L1",U"R1",U"L2",U"Карта",U"L3",U"R3",U"Start",U"Select"};
+    constexpr std::array<std::u32string_view,24> jp{U"上",U"下",U"左",U"右",U"左スティック上",U"左スティック下",U"左スティック左",U"左スティック右",U"右スティック上",U"右スティック下",U"右スティック左",U"右スティック右",U"ジャンプ/戻る",U"話す/決定",U"□",U"メニュー",U"L1",U"R1",U"L2",U"マップ",U"L3",U"R3",U"Start",U"Select"};
     for(unsigned i=0;i<names.size();++i)if(body.starts_with(std::string(names[i])+": ")) {
         out+=japanese?jp[i]:ru[i];out+=U": ";out+=ascii(body.substr(names[i].size()+2));return true;
     }

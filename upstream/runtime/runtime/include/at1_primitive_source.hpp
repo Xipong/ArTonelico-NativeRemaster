@@ -3,6 +3,7 @@
 #include "at1_art_trace.hpp"
 #include "at1_battle_pointer.hpp"
 #include "at1_font_source.hpp"
+#include "at1_texture_labels.hpp"
 #include "ps2/generated.hpp"
 #include <bit>
 
@@ -157,7 +158,8 @@ inline void fog_strip(Cpu &c) {
     require(span(record,228) && span(parameters,76) && span(stack,80),"Native fog strip exceeds RAM");
     screen_source::Draw draw;draw.topology=scene_source::WorldTopology::strip;
     draw.smooth=true;draw.fixed_uv=false;draw.textured=true;draw.fog=true;draw.blend=true;draw.count=4;
-    draw.texture=texture(ld32(record+208));const auto rgba=color(record+64);
+    const auto image=ld32(record+208);
+    draw.texture=texture(image);const auto rgba=color(record+64);
     std::array<bool,4> emit{};
     for(unsigned i=0;i<4;++i) {
         c.f[0]=ld32(stack+4*i);set32(c.r[8],c.f[0]);c.vu0.vf[5]=c.r[8];
@@ -181,6 +183,9 @@ inline void fog_strip(Cpu &c) {
         emit[i]=!(fog&0x800u);
     }
     material(draw,0x7c,std::uint64_t(rgba)|(std::uint64_t(std::bit_cast<unsigned>(draw.vertices[3].q))<<32));
+    if (image==18 && (emit[2] || emit[3]) && at1_texture_labels::projected_save_caption &&
+        at1_texture_labels::startup_binding)
+        at1_texture_labels::projected_save_caption(c,*at1_texture_labels::startup_binding,draw);
     if(publish_projected(c,draw,emit))pointer(stack,record,draw);
     c.budget-=208;
 }
@@ -211,6 +216,8 @@ inline void projected_hse(Cpu &c,HseShape shape) {
     }
     material(draw,rectangle?0x156:0x154,std::uint64_t(rgba)|(std::uint64_t(fp::kOne)<<32));
     const bool complete=publish_projected(c,draw,emit);
+    const unsigned triangles=rectangle ? (complete ? 3u : 0u) : unsigned(emit[2])|(unsigned(emit[3])<<1);
+    if(triangles)at1_battle_pointer::observe_body_draw({stack,sprite,part,draw.count,triangles});
     if(complete)at1_art_trace::write(c,draw,draw.frame);
     set32(c.r[14],ld32(stack+208));c.budget-=rectangle?78:94;
 }

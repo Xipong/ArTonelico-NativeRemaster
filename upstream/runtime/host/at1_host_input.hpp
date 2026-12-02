@@ -56,7 +56,11 @@ inline prompts::Label key_label(const keymap::Config &c,int action) {
     return {mark,s}; // exact binding; rasterizer refuses unknown/overlong names
 }
 inline void publish(const keymap::Config &c) {
-    prompts::publish_bindings({key_label(c,keymap::Circle),key_label(c,keymap::Cross)});
+    auto confirm=key_label(c,keymap::Circle);
+    const auto title=prompts::title_key(confirm.text);
+    prompts::title_keyboard.store(title ? title : prompts::title_key(key_label(c,keymap::Start).text),
+                                  std::memory_order_relaxed);
+    prompts::publish_bindings({std::move(confirm),key_label(c,keymap::Cross)});
 }
 // One canonical SDL logical mapping, shared by polling and prompt consequence
 // tests: JP game's Circle is confirm; a modern SDL A/Cross must produce Circle.

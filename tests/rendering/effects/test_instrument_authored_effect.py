@@ -93,7 +93,7 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     body=add_visibility(body,0x127e40)
     projected=source/'unit_000A.cpp'
     projected_body=projected.read_bytes()
-    for label,hook in ((b'00128728',b'ps2::at1_scene_capture::actor_scene::finish_part(c);\n    ps2::at1_battle_pointer::notify(c, ps2::at1_battle_pointer::Seam::body_drawn);'),):
+    for label,hook in ((b'00128728',b'ps2::at1_scene_capture::actor_scene::finish_part(c);'),):
         marker=b'\nL_'+label+b':\n'
         assert projected_body.count(marker)==1
         projected_body=projected_body.replace(marker,marker+b'    '+hook+b'\n',1)
@@ -120,7 +120,7 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     with pytest.raises(ValueError,match='projected-HSE AOT body drift'):
         plan(source,elf)
     projected.write_bytes(projected_body)
-    projected.write_bytes(projected_body.replace(b'Seam::body_drawn',b'Seam::actor_reset',1))
+    projected.write_bytes(projected_body.replace(b'::actor_scene::finish_part(c)',b'::actor_scene::begin(c)',1))
     with pytest.raises(ValueError,match='projected-HSE AOT body drift'):
         plan(source,elf)
     projected.write_bytes(projected_body)

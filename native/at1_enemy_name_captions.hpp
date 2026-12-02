@@ -1,6 +1,6 @@
 #pragma once
 
-#include "at1_screen_source.hpp"
+#include "at1_caption_image.hpp"
 #include "at1_native_ui.hpp"
 #include "ps2/memory.hpp"
 #include <algorithm>
@@ -12,6 +12,12 @@ namespace at1::enemy_name_captions {
 inline constexpr std::uint32_t sprites=0x4a0568, name_widget=0x4a4fc8, letter_widget=0x4a5058;
 inline constexpr std::uint32_t letter_sprites=0x49e840, list=0x4a4d88;
 inline constexpr unsigned width_limit=96;
+inline constexpr std::uint64_t image_owner=0xca15000000000000ull;
+
+struct PreparedCaption {
+    unsigned width{};
+    ps2::at1_caption_image::Image image;
+};
 
 struct Caption {
     unsigned texture, x, y, width, height;
@@ -218,9 +224,9 @@ inline bool same_texture(const ps2::Cpu &cpu,const ps2::screen_source::Draw &dra
 // The original list writes the selected descriptor before drawing the name and
 // uses the source width to place its A/B/C/D letter. Keep that relationship in the
 // native draw queue, using the current list values so no continuation is retained.
-template<class CanvasFor>
+template<class Prepare>
 bool draw(ps2::Cpu &cpu,unsigned widget,unsigned index,unsigned sprite,unsigned sp,
-          ps2::screen_source::Draw &draw,CanvasFor canvas_for) {
+          ps2::screen_source::Draw &draw,Prepare prepare) {
     const auto caller=ps2::ld64(sp+2368);
     if ((caller!=0x304964u && caller!=0x32b504u) || ps2::ld64(sp+2312)!=0x1163f4u ||
         ps2::ld64(sp+2352)!=0x11907cu || ps2::ld32(widget+12)!=0 ||
@@ -240,19 +246,19 @@ bool draw(ps2::Cpu &cpu,unsigned widget,unsigned index,unsigned sprite,unsigned 
     const auto &source=letter ? suffix : *name;
     if (letter ? (index>=4 || sprite!=letter_sprites+20*index || !same_sprite(sprite,suffix)) :
                  (index!=name_index || sprite!=sprites+20*name_index)) return false;
-    if (!same_texture(cpu,draw,source)) return false;
+    if (!same_texture(cpu,draw,source) || cpu.r[22].d[0]>65535 || cpu.r[30].d[0]>65535) return false;
     const auto x=cpu.r[22].sd[0]+std::int16_t(ps2::ld16(widget+4))*16;
     const auto y=cpu.r[30].sd[0]+std::int16_t(ps2::ld16(widget+6))*16;
     const auto &a=draw.vertices[0];
     const auto &z=draw.vertices[1];
-    if (x%16 || y%16 || x<1728*16 || y<1824*16 || x!=a.x || y!=a.y ||
+    if (x%16 || y%16 || x<0 || y<0 || x!=a.x || y!=a.y || z.x>65535 || z.y>65535 ||
         x+source.width*16!=z.x || y+source.height*16!=z.y || (a.rgba>>24)>128) return false;
-    const auto *prepared=canvas_for(name_index,*name);
+    const auto *prepared=prepare(name_index,*name);
     if (!prepared) return false;
 
+    const auto shift=(prepared->width-name->width)*16;
+    if (z.x+shift>65535) return false;
     if (letter) {
-        const auto shift=(prepared->width-name->width)*16;
-        if (z.x+shift>65535) return false;
         draw.vertices[0].x+=shift;
         draw.vertices[1].x+=shift;
         return true;
@@ -261,19 +267,13 @@ bool draw(ps2::Cpu &cpu,unsigned widget,unsigned index,unsigned sprite,unsigned 
         draw.material_only=true;
         return true;
     }
-    auto canvas=*prepared;
-    canvas.x=int(x/16)-1728;
-    canvas.y=int(y/16)-1824;
-    canvas.source_paint=native_ui::SourcePaint{canvas.x*16,canvas.y*16,(canvas.x+int(canvas.width))*16,
-                                              (canvas.y+int(canvas.height))*16,a.z,a.rgba>>24,true};
-    for (auto &pixel:canvas.rgba) {
-        auto tinted=((pixel>>24)*(a.rgba>>24)/128)<<24;
-        for (unsigned channel=0;channel<24;channel+=8)
-            tinted|=std::min(255u,(pixel>>channel&255u)*(a.rgba>>channel&255u)/128)<<channel;
-        pixel=tinted;
-    }
-    if (!native_ui::valid(canvas)) return false;
-    draw.canvas=std::move(canvas);
+    // Let the same source scissor clip the name and its suffix in the wide
+    // target. The original signed actor position can cross either source edge.
+    const auto &image=prepared->image;
+    const auto u=prepared->width*image.scale*16, v=name->height*image.scale*16;
+    if(!ps2::at1_caption_image::paint(cpu,image,{image_owner|name_index,0,0},{0,0,u,v},draw))
+        return false;
+    draw.paint->bounds=std::array<unsigned,4>{a.x,a.y,z.x+shift,z.y};
     return true;
 }
 

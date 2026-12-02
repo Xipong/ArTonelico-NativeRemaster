@@ -162,6 +162,10 @@ SCENE_LIST_SPANS = {
                       (0x15b730,0x15b780,'field_list,floor'),
                       (0x15b7f8,0x15bb08,'field_quad')),
 }
+CAMP_TIMER_ORIGIN = ('    c.r[22].d[0] = c.r[6].d[0] + 0ull;\n'
+                     '    c.r[13].sd[0] = static_cast<std::int16_t>(ld16((c.r[5].w[0] + 8u)));\n')
+CAMP_TIMER_LAYOUT = CAMP_TIMER_ORIGIN.replace(
+    'c.r[6].d[0] + 0ull', f'{SESSION}.camp_timer_x(c)', 1)
 GAUGE_UNIT = 'unit_0032.cpp'
 GAUGE_TINT_LABEL = 'L_0011660C:\n'
 GAUGE_TINT_CALL = f'    if ({SESSION}.prepare_encounter_tint(c)) goto L_00116668;\n'
@@ -767,6 +771,9 @@ def composition_original(name, source):
         raw=encounter_tint_stage(raw,inverse=True)
         raw=encounter_packet_stage(raw,inverse=True)
         raw=category_arrow_stage(raw,inverse=True)
+        if raw.count(CAMP_TIMER_LAYOUT)!=1:
+            raise ValueError('camp timer inverse layout seam drift')
+        raw=raw.replace(CAMP_TIMER_LAYOUT,CAMP_TIMER_ORIGIN,1)
     for pc, unit, lo, hi, base, offset, expression in VALUE_SITES:
         if name != f'unit_{unit}.cpp': continue
         old=f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
@@ -998,7 +1005,10 @@ def composition_transform(files, apply):
     hooks['0011660C']={'unit':'unit_0005.cpp','kind':'source-scoped native encounter alpha modulation'}
     for pc in ('00114A00', '0011471C'):
         hooks[pc]['portrait'] = 'source-bound ordered native-scene packet observation'
-    if apply: texts['unit_0005.cpp']=portrait_stage(tinted)
+    if tinted.count(CAMP_TIMER_ORIGIN)!=1:
+        raise ValueError('camp timer layout seam drift')
+    hooks['001165BC']={'unit':'unit_0005.cpp','kind':'layout source-owned camp timer and digits'}
+    if apply: texts['unit_0005.cpp']=portrait_stage(tinted.replace(CAMP_TIMER_ORIGIN,CAMP_TIMER_LAYOUT,1))
     layout = encounter_type0_stage(texts['unit_0006.cpp'])
     hooks['00118B58']={'unit':'unit_0006.cpp','kind':'source-scoped native encounter type0 layout'}
     if apply: texts['unit_0006.cpp']=layout

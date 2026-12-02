@@ -19,6 +19,7 @@ def test_encounter_publication_admission(tmp_path):
         '-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-pthread',
         '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
         '-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),
+        '-I'+str(ROOT/'upstream/runtime/engine/include'),
         str(ROOT/'tests/ui/native_encounter_publication_cpu.cpp'),str(ROOT/'native/at1_widescreen.cpp'),
         str(ROOT/'upstream/runtime/runtime/src/at1_encounter_gauge.cpp'),
         '-o',str(binary)],check=True,timeout=120)
@@ -45,6 +46,7 @@ def test_encounter_publication_admission(tmp_path):
         'bank_uncommitted','bank_unpublished','palette_count','descriptor_bound')})
     expected.update(direct_color_image='installed_atlas_missing',
         foreign_caller='retail_wrapper_or_list_end',foreign_context='field_ui_context',
-        insufficient_budget='call_budget',nested_call='call_depth')
+        insufficient_budget='call_budget',nested_call='call_depth',
+        wide_camp='installed_atlas_missing')
     assert observed==expected,result.stderr
     assert f'{len(expected)} real encounter admission cases;' in result.stdout

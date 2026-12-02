@@ -1,4 +1,5 @@
 #include "at1_dialogue_scene.hpp"
+#include "at1_crafting_pointer.hpp"
 #include "at1_ui_text.hpp"
 #include "at1_help_layout.hpp"
 #include "at1_native_ui.hpp"
@@ -234,6 +235,22 @@ void parse(Target &t, bool translated, at1_text::ChoiceLiteral literal={}) {
         require(std::count(controls.begin(),controls.end(),"%s")==int(t.format),"UI template flag drift");
         require(ordinary.size()<=255,"UI native glyph counter exceeds 255");t.ordinary=std::move(ordinary);
     } else t.controls=std::move(controls);
+}
+void remove_save_console_wordmark(Target &target) {
+    if (!at1_text::save_console_wordmark_source(target.source)) return;
+    // These five retail file-operation messages assemble a decorative
+    // PlayStation 2 wordmark out of three atlas images and spacing commands.
+    // Keep protected package validation intact, then omit that art on PC.
+    constexpr auto art=at1_text::save_console_wordmark;
+    constexpr std::array<std::string_view,8> tags{"IM08","SP20","IM07","SP80","IM09","SP02","IM08","SP04"};
+    const auto controls=std::search(target.controls.begin(),target.controls.end(),tags.begin(),tags.end());
+    const auto bytes=std::search(target.target.begin(),target.target.end(),art.begin(),art.end());
+    require(controls!=target.controls.end() && bytes!=target.target.end(),"Save status wordmark source drift");
+    const auto start=unsigned(bytes-target.target.begin());
+    target.controls.erase(controls,controls+tags.size());
+    target.target.erase(bytes,bytes+art.size());
+    for (auto &glyph:target.ordinary) if (glyph>start) glyph-=unsigned(art.size());
+    for (auto &space:target.join_offsets) if (space>start) space-=unsigned(art.size());
 }
 std::uint32_t address(std::uint32_t offset, std::uint32_t n) {
     unsigned count=0;std::uint32_t result=0;
@@ -669,7 +686,8 @@ void copied_dialogue(Cpu &c) {
     const auto source=c.r[30].w[0];auto i=find_source(source);
     Bytes jp,ru;
     if(i==state.targets.size())i=take_pickup_copy(c,source,jp,ru);
-    const auto origin=i<state.targets.size() && !jp.empty()?at1_text::CopyOrigin::field_pickup:at1_text::CopyOrigin::elf_ui;
+    const auto origin=i<state.targets.size() && !jp.empty()?at1_text::CopyOrigin::field_pickup:
+        at1_text::save_console_wordmark_source(source)?at1_text::CopyOrigin::save_status:at1_text::CopyOrigin::elf_ui;
     if(i==state.targets.size())i=take_recipe_copy(c,source,jp,ru);
     if(i==state.targets.size() || state.targets[i].external || (state.targets[i].format && jp.empty()))return;
     auto &t=state.targets[i];
@@ -1614,7 +1632,7 @@ const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int 
 }
 
 bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std::uint32_t o,
-                 ui::LabelRole role,coordinates::Rect clip,std::u32string_view edit={}) try {
+                 ui::LabelRole role,coordinates::Rect clip,std::u32string_view edit={},int wide_dx=0) try {
     const auto submit=ui::submitter.load();
     if (!submit || ld16(o+20) || ld16(o+26) || ld16(o+28) || ld8(o+31)!=255 ||
         ld8(o+4)!=(ui::label_style(role).centered?17:16)) return false;
@@ -1632,7 +1650,9 @@ bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std
     const auto color=rgb(ld8(o+16))|(rgb(ld8(o+17))<<8)|(rgb(ld8(o+18))<<16);
     ui::Canvas canvas;
     const auto paint=[&](std::u32string_view value) {
-        return prepare_label(value,role,int(x-ox),int(y-oy),clip,color,opacity,canvas);
+        const auto *prepared=prepare_label(value,role,int(x-ox),int(y-oy),clip,color,opacity,canvas);
+        if(prepared && wide_dx) canvas.wide_origin={{canvas.x+wide_dx,canvas.y}};
+        return prepared;
     };
     // An invalid text edit uses the configured native label. Submission is
     // attempted once; its caller treats an owned renderer refusal as fatal.
@@ -2001,8 +2021,11 @@ int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuL
     const auto row=std::size_t(label-labels.begin());
     const auto edit=field ? (row<label_edits.field.size() ? std::u32string_view(label_edits.field[row])
                                                          : std::u32string_view{}) : system_label_edit(source);
+    const int wide_dx=field && at1_crafting_pointer::field_menu_row(
+        ::at1::source_ui::SourceRamView{{g_ram,kRamSize}},sp,w)
+        ? ::at1::ui_coordinates::source::left_dock_delta() : 0;
     require(menu_canvas(*label,pairs,object,field?ui::LabelRole::menu_item:ui::LabelRole::setting_value,
-                                   {0,0,coordinates::width,coordinates::height},edit),
+                                   {0,0,coordinates::width,coordinates::height},edit,wide_dx),
             "owned native menu draw refused");
     c.r[31].d[0]=caller;c.pc=caller;return 2;
 }
@@ -2065,6 +2088,7 @@ bool configure(const std::filesystem::path &package,const at1_text::ColdTextElf 
             require(slots?flags==slots:flags<=1,"UI unbound printf template slots");
             require(std::equal(t.original.begin(),t.original.end(),elf.begin()+off),"UI actual ELF C-string drift");
             parse(t,false);parse(t,true);
+            remove_save_console_wordmark(t);
             for(auto at:t.ordinary)if(auto ch=scalar(std::uint16_t(t.target[at]*256+t.target[at+1])))glyphs.insert(ch);
             if(t.format)++stats.deferred_templates;
             else {

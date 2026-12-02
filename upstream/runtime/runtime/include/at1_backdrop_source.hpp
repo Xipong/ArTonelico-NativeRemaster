@@ -2,6 +2,7 @@
 
 #include "at1_display_source.hpp"
 #include "at1_backdrop_layout.hpp"
+#include "at1_camera_projection.hpp"
 #include "at1_tim2_transfer.hpp"
 #include <atomic>
 #include <vector>
@@ -14,6 +15,7 @@ struct SurfaceImage {
     ::at1::display_resources::SurfaceId target;
     unsigned width{},height{};
     std::span<const std::uint8_t> rgb;
+    bool surround{};
     bool valid() const noexcept {
         return resources && target && (target==resources->colors[0] || target==resources->colors[1]) &&
             width==resources->spec.width && height==resources->spec.height &&
@@ -31,6 +33,15 @@ inline void require_source() {
         {0x133b5c,0x4e4,0x1a1d13e7}, {0x13427c,0x104,0x7693cc7b},
         {0x134590,0x340,0x6cfad859}, {0x134c34,0xfc,0xade2e3f3},
         {0x13520c,0x268,0x947f08b1},
+        {0x2beeec,8,0xfbef18da}, {0x2befd0,8,0xbc3e65fa},
+        {0x2cda64,8,0xfbef18da}, {0x2cdd2c,8,0xbc3e65fa},
+        {0x2d34e8,8,0xbc3e65fa}, {0x2d3708,8,0xaaac9c20},
+        {0x30bfc4,8,0xfbef18da}, {0x30c73c,8,0x3b9fcbba},
+        {0x2c2800,8,0x3cdd003a}, {0x2c6528,8,0xbc3e65fa},
+        {0x2c8300,8,0x6d2a9c89}, {0x30db34,8,0x7c8db31a},
+        {0x2d4184,8,0xbc3e65fa}, {0x2d4944,8,0x2b4857dc},
+        {0x2d6658,8,0xbc3e65fa}, {0x2d69b8,8,0xbc3e65fa},
+        {0x2d6d80,8,0xbc3e65fa},
     };
     static_assert([] {
         for (const auto s:spans) {
@@ -48,6 +59,52 @@ inline void require_source() {
         return true;
     }))throw std::runtime_error("Native backdrop source changed");
 }
+// Return slots relative to 1345E8's frame. The parent at 134C34 has
+// saved the screen-specific return, and 134CA0 connects the two frames.
+inline bool surrounds_ui(unsigned sp) {
+    if((sp&15u) || sp>kRamSize-104 || ld64(sp+72)!=0x134ca0) return false;
+    switch(ld64(sp+96)) {
+    case 0x2beef4: case 0x2befd8: // In-game main menu
+    case 0x2cda6c: case 0x2cdd34: // System
+    case 0x2d34f0: case 0x2d3710: // Title
+    case 0x30bfcc: case 0x30c744: // Save/Load
+    case 0x2c2808: case 0x2c6530: // Status and Cards
+    case 0x2c8308: case 0x30db3c: // Formation and Equipment
+    case 0x2d418c: case 0x2d494c: // Extra and Reyvateil
+    case 0x2d6660: case 0x2d69c0: // Grathnode and Music Hall
+    case 0x2d6d88: // Movie Theater selection menu
+        return true;
+    default:
+        return false;
+    }
+}
+
+inline constexpr unsigned band_view_width=1024;
+// Reserve the last texel for the right endpoint's half-texel phase.
+inline constexpr unsigned band_padding=(band_view_width-width)/2-1;
+
+inline bool surround_band(unsigned sp) {
+    return ::at1::camera::active_x_scale()<1.f && surrounds_ui(sp);
+}
+
+// 111844's exact 48-byte frame belongs to the three backdrop band draws.
+// Extend the destination by the same number of texels inserted in its view.
+inline void surround_band_sprite(const Cpu &c,unsigned index,std::uint32_t &x0,
+                                 std::uint32_t &x1,std::uint32_t &u1) {
+    const auto sp=c.r[29].w[0];
+    if(index!=1 || (sp&15u) || sp>kRamSize-152) return;
+    const auto caller=ld64(sp+32);
+    if(caller!=0x134724 && caller!=0x134788 && caller!=0x134888) return;
+    const auto view_width=1u<<unsigned((ld64(descriptor+32)>>26)&15u);
+    if(view_width!=band_view_width || !surround_band(sp+48)) return;
+    constexpr auto padding=band_padding*16;
+    if(x0<padding || x1>65535-padding || u1>16383-2*padding)
+        throw std::runtime_error("Native backdrop surround exceeds the band chart");
+    x0-=padding;
+    x1+=padding;
+    u1+=2*padding;
+}
+
 inline unsigned pixels(unsigned offset,unsigned bytes) {
     const auto base=ram_address::offset(ld32(0x58e058));
     if(!base || (base&15u) || std::uint64_t(base)+offset+bytes>kRamSize)
@@ -108,17 +165,23 @@ inline void pack_rgb(Cpu &c) {
     // Charge the original 13427C pixel packer; removed transport has no work.
     c.budget-=(width*height/(tile*tile))*(64*29+5);c.pc=c.r[31].w[0];
 }
-inline std::vector<std::uint8_t> linear_image(unsigned address,unsigned rows,unsigned stride) {
+inline std::vector<std::uint8_t> linear_image(unsigned address,unsigned rows,unsigned stride,unsigned side=0) {
     std::vector<std::uint8_t> result(std::size_t(stride)*rows*3);
     for(unsigned row=0;row<rows;++row) {
         for(unsigned column=0;column<columns;++column) {
             const auto tile_index=(row/tile)*columns+column;
             const auto source=address+tile_index*tile_bytes+(row%tile)*tile*3;
-            std::memcpy(result.data()+(std::size_t(row)*stride+column*tile)*3,PS2_RAM+source,tile*3);
+            std::memcpy(result.data()+(std::size_t(row)*stride+side+column*tile)*3,PS2_RAM+source,tile*3);
         }
-        for(unsigned x=width;x<stride;++x)
-            std::memcpy(result.data()+(std::size_t(row)*stride+x)*3,
-                        result.data()+(std::size_t(row)*stride+width-1)*3,3);
+        auto *line=result.data()+std::size_t(row)*stride*3;
+        for(unsigned x=0;x<side;++x) {
+            for(unsigned channel=0;channel<3;++channel) {
+                line[3*x+channel]=surround_sample(line[3*side+channel],channel,side-1-x);
+                line[3*(width+side+x)+channel]=surround_sample(line[3*(width+side-1)+channel],channel,x);
+            }
+        }
+        for(unsigned x=width+2*side;x<stride;++x)
+            std::memcpy(line+3*x,line+3*(width+2*side-1),3);
     }
     return result;
 }
@@ -138,7 +201,8 @@ inline void publish_band(Cpu &c,unsigned band,bool old) {
     const auto view_height=1u<<unsigned((tex0>>30)&15u);
     if(((tex0>>20)&63u)!=1 || view_width<width || view_width>2048 || view_height!=band_height)
         throw std::runtime_error("Native backdrop material extent changed");
-    const auto image=linear_image(address,band_height,view_width);
+    const auto side=view_width==band_view_width && surround_band(c.r[29].w[0])?band_padding:0;
+    const auto image=linear_image(address,band_height,view_width,side);
     const at1_tim2_transfer::Upload value{{descriptor,0,0},view_width,band_height,1,image};
     if(!at1_tim2_transfer::publish(c,display,value))
         throw std::runtime_error("Native backdrop image publication failed");
@@ -158,7 +222,10 @@ inline void publish_surface(Cpu &c) {
         throw std::runtime_error("Native backdrop has no display lifetime");
     const auto bank=(ld32(display+32)&1u)^1u;
     const auto image=linear_image(pixels(current_offset,width*height*3),height,width);
-    const SurfaceImage value{resources,resources->colors[bank],width,height,image};
+    const auto sp=c.r[29].w[0];
+    const bool surround=sp<=kRamSize-120 && !(sp&15u) &&
+        ld64(sp+8)==0x134804 && surrounds_ui(sp+16);
+    const SurfaceImage value{resources,resources->colors[bank],width,height,image,surround};
     const auto submit=surface_submit.load(std::memory_order_acquire);
     if(!value.valid() || !submit || !submit(c,value))
         throw std::runtime_error("Native backdrop surface publication failed");

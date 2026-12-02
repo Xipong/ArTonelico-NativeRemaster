@@ -76,6 +76,65 @@ void publish(Input &input,bool palette,unsigned bank=0) {
     const auto value=manager::image(texture,palette,bank);
     check(transfer::publish(input.cpu,0,value)==accept_upload,"publication result");
 }
+void check_camp_footer(at1_widescreen::Patch &patch) {
+    namespace coords=::at1::ui_coordinates::source;
+    constexpr unsigned sp=stack-2384, footer=stack+44676, base=0x418500;
+    constexpr unsigned x0=1728*16, x1=(1728+640)*16;
+    constexpr unsigned y0=(1824+404)*16, y1=(1824+448)*16;
+    st64(sp+2216,0x1163f4);st64(sp+2256,0x11907c);
+    st64(sp+2272,0x11e4e8);st64(sp+2304,0x11e430);
+    st64(sp+2320,footer);st64(sp+2336,0x2c5678);st64(sp+2368,0x2bf644);
+    st32(footer,base);st32(footer+76,404);st32(footer+96,1);st32(footer+100,1);
+    st64(sp-80+40,base);st64(sp-80+64,0x116940);
+    Cpu c{};c.r[29].d[0]=sp;c.r[31].d[0]=0x1163f4;c.r[6].d[0]=x0;
+    check(patch.begin_frame(frame()),"open real camp layout frame");
+    for(const float scale:{1.f,0.8333333f,0.75f,0.5714286f}) {
+        ::at1::camera::publish_x_scale(scale);
+        c.r[5].d[0]=base+2*48;
+        const auto timer_origin=patch.camp_timer_x(c);
+        if(scale==1.f) check(timer_origin==x0,"classic timer moved");
+        else {
+            const auto displacement=double(std::int64_t(timer_origin)-x0)/16.0;
+            const auto digit_right=coords::wide_x(624+displacement,coords::Anchor::center,scale);
+            const auto gauge_left=coords::wide_x(436,coords::Anchor::right,scale);
+            const auto gap=gauge_left-digit_right;
+            check(gap>=16*scale-0.01 && timer_origin<=x0,"timer separation from the visible gauge");
+        }
+        for(unsigned row=2;row<=6;++row) {
+            c.r[5].d[0]=base+row*48;
+            check(patch.camp_timer_x(c)==timer_origin,"timer ink and digits use different origins");
+        }
+        c.r[5].d[0]=base+48;
+        check(patch.camp_timer_x(c)==x0,"unrelated footer label moved");
+
+        screen_source::Draw plate;
+        plate.frame=frame();plate.count=2;plate.textured=true;
+        plate.vertices[0].x=x0;plate.vertices[0].y=y0;
+        plate.vertices[1].x=x1;plate.vertices[1].y=y1;
+        plate.vertices[0].u=1384;plate.vertices[1].u=1512;
+        c.r[29].d[0]=sp-80;
+        auto native=plate;
+        patch.screen_draw(c,0x4120a4,6,native);
+        const auto left=coords::wide_x(double(native.vertices[0].x)/16-1728,coords::Anchor::center,scale);
+        const auto right=coords::wide_x(double(native.vertices[1].x)/16-1728,coords::Anchor::center,scale);
+        check(left<=0.01 && left>-0.07 && right>=639.99 && right<640.07,"camp tile does not cover the aperture");
+        check(native.vertices[0].y==y0 && native.vertices[1].y==y1 &&
+              native.vertices[0].u==1384 && native.vertices[1].u==1512,"camp tile changed source samples");
+        st64(sp+2368,0x2bf664);
+        native=plate;
+        patch.screen_draw(c,0x4120a4,6,native);
+        check(native.vertices[0].x==x0 && native.vertices[1].x==x1,"ordinary menu tile moved");
+        c.r[29].d[0]=sp;c.r[5].d[0]=base+2*48;
+        check(patch.camp_timer_x(c)==x0,"ordinary menu timer moved");
+        st64(sp+2368,0x2bf644);
+    }
+    ::at1::camera::publish_x_scale(0.75f);
+    st16(base+3*48+4,575);
+    check(patch.camp_timer_x(c)==x0,"mutated timer table survived cached witness");
+    st16(base+3*48+4,576);
+    check(patch.camp_timer_x(c)!=x0,"restored timer table did not recover");
+    patch.finish_frame(frame());
+}
 void bind(at1_widescreen::Patch &patch,Input &input,const std::string &name,bool synchronous=true) {
     const std::vector<std::uint8_t> ram(g_ram,g_ram+kRamSize);
     std::array<std::uint8_t,kScratchpadSize> scratch;
@@ -111,6 +170,8 @@ int main(int argc,char **argv) {try {
     hud::enabled=true;hud::frame_provider=frame;
     window::install(+[](window::Canvas) {++canvases;return true;});
     transfer::submit=consume;
+    source_memory_revision::replace_ram(g_ram);
+    check_camp_footer(patch);
 
     // Both obsolete signed flags and both source list lengths are irrelevant
     // to readiness. Only the successfully published image and selected palette
@@ -148,6 +209,8 @@ int main(int argc,char **argv) {try {
     input.cpu.budget=4095;bind(patch,input,"insufficient_budget");
     input=prepared();publish(input,false);publish(input,true);
     bind(patch,input,"nested_call",false);
+    input=prepared();publish(input,false);publish(input,true);
+    st64(stack+80,0x2bf634);bind(patch,input,"wide_camp");
     std::cout<<cases<<" real encounter admission cases; atlas/finish rendering not exercised\n";
     return 0;
 } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}}

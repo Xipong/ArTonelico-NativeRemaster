@@ -14,7 +14,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def test_original_model_cull_and_callers(tmp_path):
+@pytest.fixture(scope='module')
+def original_model_fixture(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('model-visibility')
     generated = os.environ.get('AT1_GENERATED')
     elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
     if not generated or not elf.is_file():
@@ -64,6 +66,9 @@ def test_original_model_cull_and_callers(tmp_path):
         'original_clip_matrix': span('0090', 0x341c70, 0x341cb8),
         'original_clip_bounds': span('0090', 0x342898, 0x342988),
         'original_clip_copy': span('0090', 0x341ef0, 0x341f00),
+        'original_part': span('008E', 0x33b7d0, 0x33b800),
+        'original_section': span('008E', 0x33b800, 0x33b888),
+        'original_descriptor': span('008E', 0x33b888, 0x33b8d8),
     }
     clip = raw['008E'][raw['008E'].index('L_0033BDF8:\n'):]
     tail = '    [[clang::musttail]] return unit_008F(c, 1u, depth);\n}\n\n}\n'
@@ -78,6 +83,14 @@ def test_original_model_cull_and_callers(tmp_path):
         labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
         assert set(re.findall(r'goto (L_[0-9A-F]+)', body)) <= labels
         output += 'namespace ' + name + ' { using namespace ps2; void run(Cpu &c) {\n' + body + '} }\n'
+    from instrument_authored_effect_units import HIP_REBUILT_SHAPE_UNIT, graph_unit
+    rebuilt = graph_unit(HIP_REBUILT_SHAPE_UNIT, raw['0014'])
+    for name, text in (('original_rebuild', raw['0014']), ('native_rebuild', rebuilt)):
+        body = text[text.index('L_00150A24:\n'):text.index('L_00151134:\n')]
+        body = re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
+                      r'rebuild_call(c, \1);', body)
+        assert not re.search(r'\bdepth\b', body)
+        output += 'namespace ' + name + ' { using namespace ps2; void run(Cpu &c) {\n'+body+'} }\n'
     (tmp_path / 'model_visibility_aot.inc').write_text(output)
     sys.path.insert(0, str(ROOT / 'tests'))
     from native_model_shape_extract import write_shape_aot
@@ -91,7 +104,37 @@ def test_original_model_cull_and_callers(tmp_path):
                     '-I' + str(ROOT / 'upstream/runtime/engine/include'), '-I' + str(tmp_path),
                     str(ROOT / 'native/at1_widescreen.cpp'),
                     str(ROOT / 'tests/rendering/geometry/native_model_visibility_cpu.cpp'), '-o', str(binary)], check=True)
+    return binary, elf
+
+
+def test_original_model_cull_and_callers(original_model_fixture):
+    binary, elf = original_model_fixture
     subprocess.run([str(binary), str(elf)], check=True,
+                   env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
+
+
+def test_inventory_grathnode_rebuild(original_model_fixture, tmp_path):
+    rpk = os.environ.get('AT1_RPK')
+    if not rpk:
+        pytest.skip('set AT1_RPK for the four retail Inventory models')
+    from artonelico_resources import decompress_lzr
+    binary, elf = original_model_fixture
+    rows = (
+        ('blue', 1363105792, 3681, '9e2b48c2c8a1a32bf6e3567b827fe5ba12014b7357b6c7f71ec6d172c2c58ac7'),
+        ('green', 1363109888, 3676, 'ceac3a558564f9946c67c7f976a684c075b4d46728dc91cbfaf68e850b3ce526'),
+        ('purple', 1363113984, 3680, 'aabe634a2afe698b48de21f3e415fba8ff6ea6b2b159c748ab721f311cd47d36'),
+        ('red', 1363118080, 3663, 'ef66b377ecd8871ddb3b4f8b66d2fb8abec2cb8c17362b3b7f7a21e11b216f90'),
+    )
+    paths = []
+    with Path(rpk).open('rb') as archive:
+        for color, offset, size, digest in rows:
+            archive.seek(offset)
+            data = archive.read(size)
+            assert hashlib.sha256(data).hexdigest() == digest
+            path = tmp_path / f'{color}.bin'
+            path.write_bytes(decompress_lzr(data))
+            paths.append(path)
+    subprocess.run([str(binary), str(elf), *map(str, paths)], check=True,
                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
 
 

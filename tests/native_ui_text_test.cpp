@@ -628,11 +628,18 @@ int main(int argc,char **argv) {try {
         const auto nt=at1_text::word(wire,cursor+8), flags=at1_text::word(wire,cursor+12);cursor+=16;
         const auto original=std::span(wire).subspan(cursor,ns),target=std::span(wire).subspan(cursor+ns,nt);cursor+=ns+nt;
         const auto &t=ui::state.targets[i];
+        Bytes expected(target.begin(),target.end());
+        if(at1_text::save_console_wordmark_source(ui::address(file,ns))) {
+            const auto wordmark=at1_text::save_console_wordmark;
+            const auto at=std::search(expected.begin(),expected.end(),wordmark.begin(),wordmark.end());
+            check(at!=expected.end(),"source-bound save status lacks its protected wire wordmark");
+            expected.erase(at,at+wordmark.size());
+        }
         check(t.source==ui::address(file,ns) && t.format==flags && ui::equal(t.source,original) &&
-              std::ranges::equal(t.target,target) && ui::find_source(t.source)==i,"wire row, actual ELF source, authored bytes and stable row index");
+              t.target==expected && ui::find_source(t.source)==i,"wire row, actual ELF source, authored bytes and stable row index");
         if(flags){check(!t.pointer,"format may not enter direct pointer index");continue;}
-        check(t.pointer==heap+published && ui::equal(t.pointer,target),"exact immutable published offset/readback");
-        published=(published+nt+31)&~std::size_t(15);
+        check(t.pointer==heap+published && ui::equal(t.pointer,expected),"exact immutable published offset/readback");
+        published=(published+expected.size()+31)&~std::size_t(15);
         if(!std::ranges::any_of(t.ordinary,[&](auto at){return ui::scalar(std::uint16_t(t.target[at]*256u+t.target[at+1]))!=0;}))continue;
         if(first==rows || t.source<ui::state.targets[first].source)first=i;
         if(last==rows || t.source>ui::state.targets[last].source)last=i;
@@ -1228,18 +1235,19 @@ int main(int argc,char **argv) {try {
     const auto old_n=ld8(copy_object+30);ui::observe(c,0x13f2e8);
     check(!std::memcmp(&copy_cpu,&c,sizeof c) && ld8(copy_object+30)==old_n && !ui::state.copies[0].generation,"copied UI observe-only mutated native state");
     ui::state.mode=Mode::present;
-    // The traced first warning requires the parent's INTERNAL UI grammar v4:
-    // keep every SP/IM token, use the original native copy and measure the
-    // resulting derived layout. Wire StoryV3 remains a separate closed domain.
+    // Measure the first PC save warning through the original native copy.
+    // The authored line breaks must survive without the console wordmark.
     auto &checking=*std::find_if(ui::state.targets.begin(),ui::state.targets.end(),[](auto &t){return t.source==0xa40a58;});
     prepare_popup(checking.source,copy_slot);const auto first_refusals=ui::stats.refusals,first_measure=ui::stats.measurements;run_popup();
-    check(ui::stats.refusals==first_refusals && ui::stats.measurements==first_measure+1 && ui::state.copies[0].generation && ld32(copy_object)!=copy_slot+244 && equal_guest(copy_slot+244,checking.original),"first copied UI warning did not preserve/measure IM/SP through internal UI planner");
+    check(ui::stats.refusals==first_refusals && ui::stats.measurements==first_measure+1 && ui::state.copies[0].generation && ld32(copy_object)!=copy_slot+244 && equal_guest(copy_slot+244,checking.original),"first PC save warning failed source-preserving measurement");
     const auto &planned=at1_text::slots[0].layout;std::size_t protected_at=0;
+    constexpr std::string_view wordmark="IM08SP20IM07SP80IM09SP02IM08SP04";
+    check(std::search(planned.begin(),planned.end(),wordmark.begin(),wordmark.end())==planned.end(),"copied PC warning contains the console wordmark");
     for(const auto &control:checking.controls){
         auto found=std::search(planned.begin()+protected_at,planned.end(),control.begin(),control.end());
         check(found!=planned.end(),"first copied UI planner removed/reordered protected controls");protected_at=std::size_t(found-planned.begin())+control.size();
     }
-    std::cout<<"COPIED_UI native_slots=5 generation_renewal=PASS measure_draw=PASS no_double_metric=PASS revocation=PASS refusal_controls=6 mode_inert=PASS first_warning_IM_SP_measure=PASS late_external_publication=PASS\n";
+    std::cout<<"COPIED_UI native_slots=5 generation_renewal=PASS measure_draw=PASS no_double_metric=PASS revocation=PASS refusal_controls=6 mode_inert=PASS first_pc_warning_measure=PASS late_external_publication=PASS\n";
     // Unknown pointer (even with identical bytes) is not source-bound; source
     // corruption, font/entry drift and formatting templates stay original.
     auto &first=ui::state.targets[0];std::copy(first.original.begin(),first.original.end(),g_ram+0x1750000);

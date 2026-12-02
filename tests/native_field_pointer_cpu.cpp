@@ -51,10 +51,10 @@ struct Fixture {
         return true;
     }
     bool click(std::uint64_t frame,bool wide=false,std::uint64_t viewport=5,double x=28,double z=42,
-               double scale=.75){
-        const double sx=320+512*x/(z+100),sy=124+25000/(z+100);
+               double scale=.75,std::uint64_t world_left_frame=0,double camera_x=0){
+        const double sx=320+512*(x-camera_x)/(z+100),sy=124+25000/(z+100);
         const double shown=wide?320+(sx-320)*scale:sx;
-        return walk.click(ram,frame,viewport,wide,int(shown*65536/640),int(sy*65536/448));
+        return walk.click(ram,frame,viewport,wide,int(shown*65536/640),int(sy*65536/448),world_left_frame);
     }
 };
 }
@@ -105,6 +105,53 @@ int main(){
         c=resized.move();check(resized.walk.drive(c,resized.ram,50),"ultrawide click drives");
         check(position(resized.ram,sp-112)[0]>26,"using 16:9 or the current chart would walk left");
         at1::camera::publish_x_scale(.75f);
+    }
+    {
+        Fixture wide;
+        wide.at(actor+96,{105,0,20});
+        for (unsigned x=1;x<3;++x) {
+            wide.ram[grid_cells+x*8]=1;
+            wide.put(grid_cells+x*8+4,records);
+        }
+        wide.put(camera+1008,Fixture::as_int(persp[12]-105*512));
+        wide.ready(65);check(wide.capture(65,true),"wide endpoint camera");
+        check(wide.click(65,true,5,10,20,.75,0,105),"click on the left side beyond the classic chart");
+        c=wide.move();
+        check(wide.walk.drive(c,wide.ram,65)&&position(wide.ram,sp-112)[0]<105,"walk towards the wide left edge");
+        wide.at(actor+96,position(wide.ram,sp-112));
+        c.r[31].w[0]=sweep_pc;
+        wide.walk.after_sweep(c,wide.ram,65);
+        wide.ready(66);check(wide.capture(66,true),"acknowledge the next wide original");
+        check(wide.click(66,true,5,200,20,.75,65,105),"mixed click on the right side uses both wide endpoints");
+        c=wide.move();
+        check(wide.walk.drive(c,wide.ram,66)&&position(wide.ram,sp-112)[0]>105-6,"retarget the wide right edge");
+    }
+    {
+        Fixture moving;
+        moving.ready(70);check(moving.capture(70),"mixed left camera");
+        moving.ready(71);
+        moving.put(camera+1008,Fixture::as_int(persp[12]+3*512));
+        check(moving.capture(71),"mixed right camera");
+        check(moving.click(71,false,5,28,71,.75,70),"continuous endpoint cameras agree");
+        for (std::uint64_t frame=71;frame<=77;++frame) {
+            if(frame!=71)moving.ready(frame);
+            c=moving.move();
+            check(moving.walk.drive(c,moving.ram,frame),"committed route continues without further Present ACK");
+            moving.at(actor+96,position(moving.ram,sp-112)); // portable substitute for a successful stock sweep
+            c.r[31].w[0]=sweep_pc;
+            moving.walk.after_sweep(c,moving.ram,frame);
+        }
+        moving.walk.revoke_picture();
+        moving.ready(78);c=moving.move();
+        check(!moving.walk.drive(c,moving.ram,78),"explicit picture revocation cancels the route");
+
+        moving.at(actor+96,{26,0,24});
+        moving.ready(79);check(moving.capture(79),"left before camera discontinuity");
+        moving.ready(80);
+        moving.put(camera+1008,Fixture::as_int(persp[12]+27*512));
+        check(moving.capture(80),"right after camera discontinuity");
+        check(!moving.click(80,false,5,35,42,.75,79),"materially disagreeing rays cannot guess a goal");
+        check(moving.click(80,false,5,35,42),"right original alone remains clickable");
     }
     Fixture redirected;
     redirected.ready(60);check(redirected.capture(60),"retarget camera");
