@@ -12,7 +12,12 @@
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 
-bool preempt(Cpu &){return false;}
+bool pause_roster{};
+unsigned roster_preemptions{};
+bool preempt(Cpu &) {
+    ++roster_preemptions;
+    return pause_roster;
+}
 #define LOAD(N,T) T slow_ld##N(unsigned){std::abort();}
 LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
 #define STORE(N,T) void slow_st##N(unsigned,T){std::abort();}
@@ -104,7 +109,84 @@ static void test_callee(Cpu &c,unsigned unit,unsigned entry) {
     if(unit==1 && entry==259)target=0x10694c;
     material(c,target);
 }
+static std::vector<unsigned> roster_items;
+static void admitted_local_item(Cpu &c) {
+    roster_items.push_back(c.r[5].w[0]);
+    c.pc=c.r[31].w[0];
+}
 #include "retail_qmap_world_oracle.inc"
+
+static unsigned native_bounds_calls;
+static void native_roster_callee(Cpu &c,unsigned entry,unsigned) {
+    if(entry==126) {
+        ++native_bounds_calls;
+        at1_qmap_atlas::test_local_list_bounds(c);
+    } else {
+        check(entry==132,"unexpected Qmap roster callback");
+        admitted_local_item(c);
+    }
+}
+
+static void exercise_local_roster() {
+    constexpr unsigned roster=0x1870000, bounds=0x1880000, setup=0x1890000;
+    constexpr unsigned count=12, row_bytes=48, bound_bytes=32;
+    const auto bits=[](float v){return std::bit_cast<unsigned>(v);};
+    for(unsigned i=0;i<count;++i) {
+        const auto row=roster+row_bytes*i, limit=bounds+bound_bytes*i;
+        st32(row,1);st32(row+36,limit);
+        st32(limit,bits(-2048.f));st32(limit+4,bits(-2048.f));
+        st32(limit+12,bits(-1024.f));st32(limit+16,bits(2048.f));
+    }
+    // A mix of left and right misses exercises different original branch costs.
+    for(unsigned i:{2u,7u,11u}) {
+        st32(bounds+bound_bytes*i,bits(1024.f));
+        st32(bounds+bound_bytes*i+12,bits(2048.f));
+    }
+    st32(roster+row_bytes*count,0);
+    st32(setup+22944,bits(1.f));
+    Cpu seed{};
+    set32(seed.r[29],stack);set32(seed.r[31],returned);
+    set32(seed.r[4],context);set32(seed.r[5],roster);set32(seed.r[6],setup);
+
+    const auto compare=[&](int budget,unsigned depth=0) {
+        auto expected=seed,actual=seed;expected.budget=actual.budget=budget;
+        roster_items.clear();roster_preemptions=0;
+        retail_local_roster(expected,depth);
+        const auto expected_items=roster_items;
+        const auto expected_pauses=roster_preemptions;
+        std::array<std::uint8_t,48> expected_frame;
+        std::memcpy(expected_frame.data(),PS2_RAM+stack-48,48);
+        roster_items.clear();roster_preemptions=0;native_bounds_calls=0;
+        at1_qmap_atlas::route_local_list<native_roster_callee>(actual,0x15f63c,depth);
+        check(!std::memcmp(&actual,&expected,sizeof actual) && roster_items==expected_items &&
+              roster_preemptions==expected_pauses &&
+              !std::memcmp(expected_frame.data(),PS2_RAM+stack-48,48),
+              "Qmap roster must preserve the retail state, items and scheduler boundary");
+    };
+    compare(10000);check(roster_items.empty(),"cold roster has no admitted items");
+    compare(10000);check(roster_items.empty() && native_bounds_calls<count,
+        "unchanged rejected Qmap prefix should skip repeated bounds");
+    pause_roster=true;
+    compare(143);check(roster_preemptions==1,"warm roster must respect the first budget yield");
+    pause_roster=false;
+    compare(10000,kMaxDepth);
+    st32(roster+row_bytes*4,0);
+    compare(10000);check(roster_items.empty(),"live sentinel shortens a warm roster");
+    st32(roster+row_bytes*4,1);
+    compare(10000);
+    st32(bounds+bound_bytes*5+12,bits(1024.f));
+    compare(10000);check(roster_items==std::vector{roster+row_bytes*5},
+        "a bounds write must expose a newly admitted slot in a warm roster");
+    st32(bounds+bound_bytes*5+12,bits(-1024.f));
+    compare(10000);
+    st32(setup+22784,bits(1024.f));
+    compare(10000);check(roster_items.size()==count-3,"camera movement makes the other slots visible");
+    st32(setup+22784,0);
+    compare(10000);check(roster_items.empty(),"moving back restores the original admission");
+    scene_source::world_epoch.fetch_add(1);
+    compare(10000);check(roster_items.empty() && native_bounds_calls==count,
+        "replaced RAM establishes the roster again");
+}
 
 static Cpu seed(unsigned kind,bool fog_callback=true) {
     active_kind=kind;
@@ -403,6 +485,7 @@ int main(int argc,char **argv) {try {
     file.seekg(0x1000);file.read(reinterpret_cast<char *>(PS2_RAM+0x100000),9938616);check(bool(file),"retail constants");
     at1_geometry::world_submit.store(submitted);
     at1_geometry::world_placement_submit.store(placed);
+    exercise_local_roster();
     exercise<0>();exercise<1>();exercise<2>();exercise<3>();exercise<4>();
     std::puts("persistent Qmap: five source formats, callbacks, checkpoints, 20 capture policies, 40 display aliases, camera reuse, dirty geometry and allocation lifetimes passed");
     return 0;
