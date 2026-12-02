@@ -494,6 +494,37 @@ void texture_motion() {
     oracle(read(encoded,SC.gen->color,SC.gen->depth),std::span(&changed,1),PSMCT32,"replacement image",1,12);
     gpu::retire_images(layer.image);hw::scene_world_retire_range(unsigned(recipe0.source.resource),1);
     oracle(sample({1,2}),std::span(&layer,1),PSMCT32,"retained pair after image replacement and owner retirement",1,6);
+
+    // At a fixed pose, a one-texel phase shift selects another column of
+    // the same atlas. Coverage and depth are identical on both source turns.
+    Layer atlas=layer;
+    atlas.image=at1_tim2_transfer::kNativeSourceBit|0x50434d2100ull;
+    atlas.blend=Blend::replace;
+    atlas.texels={0x80473129u,0x80651975u,0x803e5c27u,0x803b2f6au};
+    auto stationary=recipe(atlas,PSMCT32,0x3002);
+    const auto original=queue(stationary);
+    const auto original_pixels=read(encode(),SC.gen->color,SC.gen->depth);
+    oracle(original_pixels,std::span(&atlas,1),PSMCT32,"original stationary atlas phase",0);
+
+    auto phase=std::make_shared<scene_source::WorldGeometry>(*stationary.source.geometry);
+    ++phase->revision;
+    for (auto &vertex:std::span(phase->vertices).first(phase->count)) vertex.uv[0]+=.5f;
+    stationary.source.geometry=std::move(phase);
+    ++stationary.source.frame;
+    const auto advanced=queue(stationary);
+    const auto advanced_pixels=read(encode(),SC.gen->color,SC.gen->depth);
+    atlas.texels[0]=atlas.texels[1];atlas.texels[2]=atlas.texels[3];
+    oracle(advanced_pixels,std::span(&atlas,1),PSMCT32,"advanced stationary atlas phase",0);
+    need(advanced_pixels.color!=original_pixels.color && advanced_pixels.depth==original_pixels.depth,
+         "switching a stationary atlas phase changes RGBA and preserves depth");
+
+    const OrderedSceneFrame::WorldKey atlas_key{stationary.source.lifetime,stationary.source.instance};
+    auto before=frame;before.identity=std::make_shared<const unsigned>(0);
+    before.world_nodes={{atlas_key,original}};before.actions={original};
+    auto after=before;after.identity=std::make_shared<const unsigned>(0);++after.picture;
+    after.world_nodes.at(atlas_key)=advanced;after.actions={advanced};
+    need(!before.moves_to(after),"a stationary atlas phase switch requested an interpolated frame");
+    std::cout<<"PASS stationary Qmap atlas phase switches exact RGBA, preserves Z and refuses interpolation.\n";
     std::cout<<"PASS PC materials: camera endpoints/quarter/midpoint, immutable image replacement and retained interpolation resource lifetime.\n";
 }
 

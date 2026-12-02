@@ -263,6 +263,71 @@ void exercise_part_alpha(Context &c) {
         }
     }
 }
+void exercise_held_hse_pose(Context &c) {
+    gpu::EffectRenderer renderer;
+    gpu::Painter clear;
+    assert(renderer.init(c.device,c.queue,gpu::NearDepth::large));
+    assert(clear.init(c.device,gpu::NearDepth::large));
+    const Target target(c.device);
+    auto atlas=std::make_shared<at1::hse_source::IndexedImage>();
+    atlas->palette[1]=0x801f;
+    atlas->palette[2]=0x83e0;
+    atlas->indices.resize(256*256);
+    for (unsigned y=0;y<256;++y) for (unsigned x=0;x<256;++x)
+        atlas->indices[y*256+x]=(x/2+y/2)%3;
+
+    author::Group group;
+    group.surfaces={{{13,-23,width,height}}};
+    group.images={{1,author::Image::Indexed{atlas},1,true}};
+    auto pose=std::make_shared<at1::hse_source::Pose>();
+    pose->x=1;
+    pose->y=-1;
+    pose->parts={{.flags=241,.image=1,.u=2,.v=2,.width=5,.height=6,.x=128,.y=128,.x_scale=4096,.y_scale=4150},
+                 {.flags=514,.image=1,.u=10,.v=28,.width=5,.height=7,.rotation=769,.x=127,.y=129,
+                  .x_scale=3089,.y_scale=4128},
+                 {.flags=2,.image=1,.u=251,.v=250,.width=5,.height=6,.rotation=4095,.x=131,.y=128,
+                  .x_scale=-4096,.y_scale=4079}};
+    author::HseDraw source{0,pose,{{32,28}},90,{},0,{}};
+    source.material.depth_write=true;
+    constexpr at1::hse_geometry::Trig trig{nullptr,[](void *,float angle) noexcept
+        -> std::optional<at1::hse_geometry::SinCos> {return at1::hse_geometry::SinCos{std::sin(angle),std::cos(angle)};}};
+    const auto prepare=[&](const author::HseDraw &input) {
+        group.passes={input};
+        auto work=renderer.prepare(group,target.view(),{0,255,255},trig);
+        assert(work && work->writes_scene_depth());
+        return work;
+    };
+    const auto record=[&](const gpu::EffectRenderer::Recording &work,bool batch) {
+        const auto encoder=at1HalBeginEncoding(c.device,nullptr);
+        assert(encoder && clear.encode(encoder,{target.cv,target.dv,At1HalLoadOp_Clear,{.1,.2,.4,1}},nullptr,0,{}));
+        const auto *one=&work;
+        assert(batch ? renderer.record_batch(encoder,std::span(&one,1)) : renderer.record(encoder,work));
+        auto pixels=read(c,target,encoder);
+        at1HalEncoderRelease(encoder);
+        return pixels;
+    };
+
+    const auto held=prepare(source);
+    const auto original=record(*held,false);
+    assert(std::ranges::any_of(original.depth,[](float z){return z==90/256.f;}));
+    auto next=source;
+    next.depth=143;
+    next.transform.origin={48,36};
+    for (unsigned i=0;i<65;++i) {
+        auto cel=std::make_shared<at1::hse_source::Pose>(*pose);
+        cel->parts.front().x=static_cast<std::int16_t>(140+i);
+        next.pose=std::move(cel);
+        const auto prepared=prepare(next);
+        if (i==64) {
+            const auto changed=record(*prepared,false);
+            assert(changed.color!=original.color && changed.depth!=original.depth);
+            assert(std::ranges::any_of(changed.depth,[](float z){return z==143/256.f;}));
+        }
+    }
+    const auto replay=record(*held,true);
+    assert(replay.color==original.color && replay.depth==original.depth);
+    std::cout<<"Held HSE pose preserves exact RGBA and depth after 65 newer cels\n";
+}
 void exercise_replaced_alpha(Context &c) {
     gpu::EffectRenderer renderer; assert(renderer.init(c.device,c.queue,gpu::NearDepth::large));
     auto image=std::make_shared<at1::hse_source::IndexedImage>();
@@ -338,6 +403,7 @@ int main() {
     Context context;
     exercise_composition(context);
     exercise_part_alpha(context);
+    exercise_held_hse_pose(context);
     exercise_replaced_alpha(context);
     std::cout<<"native coverage composition: black coverage, signed opacity, order, scissor, depth, refusal; HSE part alpha and overlapping alpha replacement: PASS\n";
 }
