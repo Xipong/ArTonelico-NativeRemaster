@@ -1,4 +1,5 @@
 #include "at1/wgpu_scene.hpp"
+#include "at1/wgpu_draw_calls.hpp"
 #include "at1/wgpu_hse.hpp"
 #include "at1/wgpu_wave.hpp"
 
@@ -277,6 +278,7 @@ void Painter::record_draws(At1HalRenderPass render, Streams streams, std::uint64
             end += next.count;
             ++i;
         }
+        ::at1::wgpu_draw_calls::record();
         at1HalRenderPassDraw(render, end - draw.first, draw.instances ? draw.instances : 1, draw.first,
             draw.instances ? 0u : alpha_test | (resident ? 0u : streams.fraction_bits));
     }

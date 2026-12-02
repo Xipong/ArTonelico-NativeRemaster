@@ -11,6 +11,7 @@
 #include "at1_surface_resources.hpp"
 #include "at1_surface_source.hpp"
 #include "ps2/at1_tail_trace.hpp"
+#include "ps2/at1_draw_trace.hpp"
 #include "ps2/at1_motion_ingress.hpp"
 #include "ps2/native_pointer.hpp"
 #include "at1_widescreen.hpp"
@@ -57,6 +58,7 @@
 namespace ps2::renderer {
 
 std::uint64_t g_render_frame = 0;
+static thread_local std::uint64_t last_draw_seal;
 
 State g_state;
 std::uint32_t g_setup_generation = 0;
@@ -225,6 +227,8 @@ bool submit_world_work(authored_scene::transport::WorkStream<Capacity,Work> &str
 bool submit_world_geometry(Cpu &,unsigned,const scene_source::WorldDraw &source) {
     if (!gpu_on() || !scene_source::valid(source)) return false;
     if (!queue::active()) {
+        if (tail_trace::range().first) draw_trace::begin_source(last_draw_seal+1);
+        const draw_trace::Current trace(draw_trace::source_frame);
         draw_world(source);
         return true;
     }
@@ -268,6 +272,8 @@ bool submit_world_placement(Cpu &,unsigned,const std::shared_ptr<const scene_sou
     // matching camera publication independently.
     if (!gpu_on() || !instance || !camera) return false;
     if (!queue::active()) {
+        if (tail_trace::range().first) draw_trace::begin_source(last_draw_seal+1);
+        const draw_trace::Current trace(draw_trace::source_frame);
         draw_field_placement(*instance,*camera);
         return true;
     }
@@ -1064,6 +1070,8 @@ void vblank(bool start) {
         else {
             motion_ingress::render.turn(motion_ingress::range(),frame,"render");
             g_render_frame=frame_count();
+            if (tail_trace::range().first) draw_trace::begin_source(g_render_frame);
+            const draw_trace::Current trace(draw_trace::source_frame);
             if (gpu_on()) gpu::flush();
         }
     }
@@ -1104,7 +1112,17 @@ static void stamp_direct_present();
 static scene_source::Frame g_source_frame;
 static bool g_present_movie = false;
 static ::at1::camera::AspectRatio g_next_scene_aspect = ::at1::camera::classic_aspect;
-bool present() { stamp_direct_present(); return present(display_picture()); }
+bool present() {
+    stamp_direct_present();
+    draw_trace::begin_source(g_source_frame.token);
+    const auto frame=draw_trace::source_frame;
+    const draw_trace::Current trace(frame);
+    const auto ok=present(display_picture());
+    draw_trace::seal_source(g_source_frame.token);
+    last_draw_seal=g_source_frame.token;
+    draw_trace::begin_source(last_draw_seal+1);
+    return ok;
+}
 
 bool present(const DisplayPicture &picture) {
     if (!gpu::has_surface()) return false;
@@ -1358,6 +1376,10 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
         // The ID here is a queue-side hint, not a claim about the item author.
         const auto next_seal = h.type == queue::kPresent ? h.arg0 : tail_trace::source_frame + 1;
         const auto message_begin = tail_trace::includes(next_seal) ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
+        const auto draw_frame=h.type==queue::kPresent ? h.arg0 : last_draw_seal+1;
+        if (tail_trace::range().first) draw_trace::begin_source(draw_frame);
+        const auto draw_capture=draw_trace::source_frame;
+        const draw_trace::Current draw_scope(draw_capture);
         switch (h.type) {
         case queue::kWorldScene:
             consume_world_geometry(h,payload);
@@ -1410,6 +1432,8 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
             }
             const auto seal_begin=world_draws>=128 ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
             on_present(picture.scanout);
+            draw_trace::seal_source(h.arg0);
+            last_draw_seal=h.arg0;
             if (world_draws>=128)
                 source_turn.observe_world_seal(h.arg0,world_draws,std::chrono::steady_clock::now()-seal_begin);
             presented = true;
@@ -1585,7 +1609,11 @@ void native_surface_state(ps2::state::Stream &s) {
 
 void render_state(ps2::state::Stream &s) {
     flush_and_wait();
-    if(s.loading())g_render_frame=frame_count();
+    if (s.loading()) {
+        g_render_frame=frame_count();
+        last_draw_seal=g_render_frame;
+        draw_trace::source_frame.reset();
+    }
     s.pod(g_state);
     world_material_state(s);
     native_display_state(s);

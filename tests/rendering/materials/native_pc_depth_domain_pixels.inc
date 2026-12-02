@@ -2,6 +2,29 @@
 // value. A fractional authored prefix must keep that ordering in both the
 // source frame and a cached intermediate frame.
 namespace pc_material_test {
+void flat_screen_depth_before_world() {
+    initialize(PSMCT32);
+    Layer prefix;prefix.x=prefix.y=0;prefix.w=width;prefix.h=height;
+    prefix.z=42000;prefix.color=0x8071394au;
+    auto screen=gpu::state(0,PSMCT32,width,height);
+    auto &raster=screen.ctx[0];
+    raster.zbuf=1u<<24; // Screen writes Z24; its authored depth fits Z16.
+    raster.test=(1u<<16)|(1u<<17); // always pass depth
+    auto vertices=gpu::make_sprite({prefix.x,prefix.y,prefix.w,prefix.h},prefix.color);
+    for(auto &vertex:vertices)vertex.z=unsigned(prefix.z);
+    gpu::queue_state(screen,vertices,0);
+
+    Layer below;below.w=16;below.compare=3;below.z=prefix.z-1;below.color=0x802080e0u;
+    Layer equal=below;equal.x+=below.w;equal.z=prefix.z;
+    Layer passing=equal;passing.x+=equal.w;passing.z=prefix.z+1;passing.color=0x80528d26u;
+    const std::array expected{prefix,below,equal,passing};
+    std::vector<Recipe> recipes;
+    for(const auto &layer:std::span(expected).subspan(1))
+        recipes.push_back(recipe(layer,PSMCT32,0xc0d0+recipes.size(),0x32u));
+    oracle(render(recipes),expected,PSMCT32,"flat Z24 Screen prefix and Z16 World compare");
+    std::puts("PASS PC depth domain: flat Z24 Screen depth preserves strictly compared Z16 World visibility.");
+}
+
 void depth_domain() {
     initialize(PSMCT32);
     auto &target=*SC.gen;

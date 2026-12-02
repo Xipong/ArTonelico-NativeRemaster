@@ -112,7 +112,7 @@ enum class Operation : std::uint8_t { add,subtract,reverse_subtract };
 enum class Premultiply : std::uint8_t { none,weight,inverse_weight };
 enum class DepthCompare : std::uint8_t { always,greater_equal,greater };
 enum class AlphaCompare : std::uint8_t { never,always,less,less_equal,equal,greater_equal,greater,not_equal };
-enum class Gate : std::uint8_t { all,passed,failed };
+enum class Gate : std::uint8_t { all,passed,failed,color_or_depth,all_filtered };
 
 struct CoveragePass {
     Gate gate{Gate::all};
@@ -198,8 +198,16 @@ struct Proof {
 
 constexpr Proof prove(const std::uint32_t *s,Inputs inputs={}) {
     const auto alpha=(s[0]&64u) ? AlphaCompare(s[7]&7u) : AlphaCompare::always;
-    return {coverage(alpha,std::uint8_t(s[8]),inputs.source_alpha),
-            inputs.source_alpha.known && inputs.source_alpha.maximum<=128,
+    const auto reference=std::uint8_t(s[8]);
+    const auto fail=(s[7]>>4)&3u;
+    // KEEP and ZB_ONLY need the source weight only for accepted RGB.
+    // The discrete alpha test runs before that blend and can bound it even
+    // when the mesh or texture contains overbright rejected opacity.
+    const bool bounded_on_pass=(fail==0 || fail==2) &&
+        ((alpha==AlphaCompare::less && reference<=129) ||
+         ((alpha==AlphaCompare::less_equal || alpha==AlphaCompare::equal) && reference<=128));
+    return {coverage(alpha,reference,inputs.source_alpha),
+            bounded_on_pass || (inputs.source_alpha.known && inputs.source_alpha.maximum<=128),
             inputs.dual_source,inputs.source_rgb};
 }
 
@@ -221,12 +229,11 @@ constexpr Material compile_proven(const std::uint32_t *s,Proof proof) {
         result.depth=depth_test==2 ? DepthCompare::greater_equal :
             depth_test==3 ? DepthCompare::greater : DepthCompare::always;
     const bool write_depth=depth_enabled && !(flags&32u);
-    unsigned color_mask=0;
-    bool partial_mask=false;
+    unsigned color_mask=0,partial_mask=0;
     for (unsigned i=0;i<(s[3]==1 ? 3u : 4u);++i) {
         const auto byte=(s[4]>>(8*i))&255u;
         if (byte!=255) color_mask|=1u<<i;
-        partial_mask|=byte!=0 && byte!=255;
+        if (byte!=0 && byte!=255) partial_mask|=1u<<i;
     }
     const auto outcome=proof.coverage_outcome;
     const auto fail=(modes>>4)&3u;
@@ -248,13 +255,16 @@ constexpr Material compile_proven(const std::uint32_t *s,Proof proof) {
     if (s[3]>1) return effect(Effect::packed_color);
     if (depth_enabled && s[6]!=0x30 && s[6]!=0x31 && s[6]!=0x32 && s[6]!=0x3a)
         return effect(Effect::invalid_material);
-    if (partial_mask) return effect(Effect::channel_bits);
+    // A proven depth-only ZB_ONLY draw has no blend or FRAME mask to
+    // evaluate. Destination tests can still gate its depth writes.
+    const auto writable=coverage_passes[0].color_mask | (count==2 ? coverage_passes[1].color_mask : 0u);
+    if (partial_mask&writable) return effect(Effect::channel_bits);
     if (flags&128u) return effect(Effect::destination_test);
     if (((modes>>28)&3u)>=2u) return effect(Effect::scanline_mask);
     if ((flags&(8u|1024u))==(8u|1024u)) return effect(Effect::per_pixel_blend);
-    if (!(flags&2048u) && (color_mask&7u)) return effect(Effect::color_wrap);
+    if (!(flags&2048u) && (writable&7u)) return effect(Effect::color_wrap);
 
-    if ((flags&8u) && (color_mask&7u)) {
+    if ((flags&8u) && (writable&7u)) {
         const auto a=(modes>>12)&3u,b=(modes>>14)&3u,c=(modes>>16)&3u,d=(modes>>18)&3u;
         if (a==3 || b==3 || c==3 || d==3) return effect(Effect::invalid_material);
         // A cancelled term never needs the destination alpha or its factor.
@@ -298,6 +308,21 @@ constexpr Material compile_proven(const std::uint32_t *s,Proof proof) {
     }
     if (result.intent==Intent::opaque && count==1 && coverage_passes[0].gate==Gate::passed)
         result.intent=Intent::cutout;
+    // With no writable alpha, a rejected ZB_ONLY fragment can preserve
+    // RGB using the source-over blend identity and still write its depth.
+    if (count==2 && fail==2 && !(color_mask&8u) && result.intent==Intent::source_over && result.source_weight) {
+        coverage_passes[0].gate=Gate::color_or_depth;
+        count=1;
+    }
+    // With read-only depth, stored alpha can keep the author's gate while
+    // both RGB_ONLY outcomes share one ordered RGB draw. Keep the same
+    // exact texture filtering used by the original gated shader.
+    if (count==2 && fail==3 && !write_depth && !proof.dual_source && result.uses_alpha_factor() && (color_mask&8u)) {
+        result.passes[0]={Gate::passed,8,false,true};
+        result.passes[1]={Gate::all_filtered,coverage_passes[1].color_mask};
+        result.pass_count=2;
+        return result;
+    }
     for (unsigned i=0;i<count;++i) {
         auto pass=coverage_passes[i];
         if ((pass.color_mask&8u) && result.uses_alpha_factor()) {

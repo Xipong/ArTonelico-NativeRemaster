@@ -1,4 +1,6 @@
 #pragma once
+
+#include "ps2/at1_draw_trace.hpp"
 #include "native_parameter_arena.hpp"
 #include <at1/hal.h>
 #include <array>
@@ -200,6 +202,7 @@ public:
         const auto pass=at1HalEncoderBeginRenderPass(encoder,&pass_descriptor);
         at1HalRenderPassSetPipeline(pass,pipeline_);
         at1HalRenderPassSetBindGroup(pass,0,group,0,nullptr);
+        draw_trace::direct_draw();
         at1HalRenderPassDraw(pass,3,1,0,0);
         at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);at1HalBindGroupRelease(group);
     }
@@ -247,6 +250,7 @@ public:
         }
         at1HalRenderPassSetPipeline(pass,rgb_pipeline_);
         at1HalRenderPassSetBindGroup(pass,0,group,0,nullptr);
+        draw_trace::direct_draw();
         at1HalRenderPassDraw(pass,3,1,0,0);
         at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);at1HalBindGroupRelease(group);
     }
@@ -329,7 +333,8 @@ public:
             const auto used_rows=std::min(rows,height-top);
             at1HalRenderPassSetScissorRect(pass,0,top,width,used_rows);
             at1HalRenderPassSetBindGroup(pass,0,group,0,nullptr);
-            at1HalRenderPassDraw(pass,3,1,0,0);
+            draw_trace::direct_draw();
+        at1HalRenderPassDraw(pass,3,1,0,0);
             top+=used_rows;
         }
         at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);

@@ -95,7 +95,7 @@ override HARDWARE_Z: bool = false; // use the ordered attachment compare instead
 // PC materials consume an authored source image and a coverage policy. Their
 // fragment program never reads the destination color or a second Z plane.
 override PC_MATERIAL: bool = false;
-override PC_COVERAGE: u32 = 0u; // all, accepted coverage, rejected coverage
+override PC_COVERAGE: u32 = 0u; // all, accepted, rejected, RGB on acceptance + Z, exact unconditionally
 override PC_PREMULTIPLY: u32 = 0u; // none, weight, inverse weight
 override PC_FACTOR_ALPHA: bool = false;
 
@@ -721,7 +721,12 @@ struct WorldIndirectBlock {
 @group(1) @binding(3) var<storage,read> indirect_input: WorldIndirectBlock;
 @group(1) @binding(4) var<storage,read> indirect_poses: array<u32>;
 @group(1) @binding(5) var<storage,read> indirect_cameras: array<u32>;
-@group(0) @binding(12) var<storage,read_write> indirect_commands: array<vec4u>;
+struct WorldIndirectOutput {
+    draws: array<vec4u,WORLD_INDIRECT_LIMIT>,
+    counts: array<vec4u,WORLD_INDIRECT_LIMIT>,
+    roster: array<u32,WORLD_INDIRECT_LIMIT>,
+}
+@group(0) @binding(12) var<storage,read_write> indirect_output: array<WorldIndirectOutput>;
 
 fn indirect_pose4(i: u32) -> vec4f {
     return bitcast<vec4f>(vec4u(indirect_poses[i],indirect_poses[i+1u],indirect_poses[i+2u],indirect_poses[i+3u]));
@@ -830,21 +835,39 @@ fn indirect_visible(candidate: WorldIndirectCandidate) -> bool {
 fn generate_world_indirect(@builtin(global_invocation_id) id: vec3u) {
     let bucket=id.x;
     if (bucket>=indirect_input.header.x) {return;}
-    let command_base=indirect_input.header.y;
+    let block=indirect_input.header.y;
     let range=indirect_input.buckets[bucket];
-    var written=0u;
+    var draws=0u;
+    var visible=0u;
+    var draw=vec4u(0u);
     for (var n=0u;n<range.y;n++) {
         let index=range.x+n;
         let candidate=indirect_input.candidates[index];
         if (indirect_visible(candidate)) {
-            indirect_commands[command_base+range.x+written]=vec4u(candidate.geometry.x,1u,candidate.geometry.y,index);
-            written++;
+            let instance=range.x+visible;
+            indirect_output[block].roster[instance]=index;
+            // Same vertex range: increasing instance indices preserve the
+            // independent draws' primitive order and select their own poses.
+            if (draw.y>0u && draw.x==candidate.geometry.x && draw.z==candidate.geometry.y) {
+                draw.y++;
+            } else {
+                if (draw.y>0u) {
+                    indirect_output[block].draws[range.x+draws]=draw;
+                    draws++;
+                }
+                draw=vec4u(candidate.geometry.x,1u,candidate.geometry.y,instance);
+            }
+            visible++;
         }
     }
+    if (draw.y>0u) {
+        indirect_output[block].draws[range.x+draws]=draw;
+        draws++;
+    }
     // Zero unused records for devices with indirect firstInstance but no
-    // indirect-count support. Both execution modes use this GPU roster.
-    for (var n=written;n<range.y;n++) {indirect_commands[command_base+range.x+n]=vec4u(0u);}
-    indirect_commands[command_base+WORLD_INDIRECT_LIMIT+bucket]=vec4u(written,0u,0u,0u);
+    // indirect-count support. Both execution modes use the same roster.
+    for (var n=draws;n<range.z;n++) {indirect_output[block].draws[range.x+n]=vec4u(0u);}
+    indirect_output[block].counts[bucket]=vec4u(draws,visible,range.x,0u);
 }
 
 @vertex
@@ -1884,6 +1907,7 @@ fn pc_material_source(in: VOut) -> PcSource {
     let source=shade_source(in,b,dsx,dsy);
     let accepted=pc_coverage(u32(source.a),b);
     if ((PC_COVERAGE==1u && !accepted) || (PC_COVERAGE==2u && accepted)) { discard; }
+    if (PC_COVERAGE==3u && !accepted) { return PcSource(vec4f(0.0),0.0); }
     let alpha=u32(source.a)&255u;
     let factor=(setups[b+7u]>>16u)&3u;
     var weight=1.0; // the RGB24 destination has opaque coverage

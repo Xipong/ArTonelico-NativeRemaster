@@ -99,10 +99,10 @@ void coverage_motion() {
         for (const auto phase:std::array<::at1::scene_motion::Sample,3>{{{127,191},{1,4},{3,4}}}) {
             const auto encoder=at1HalBeginEncoding(g_device,nullptr);
             const std::array encoders{encoder};
-            const auto pipelines=pc_material_pipelines.size();
+            const auto pipeline_creations=pc_material_creations;
             const auto recorded=frame.record_ordered(next,phase,encoders,*output);
             need(recorded==1,"cached opacity transition accepts interior coverage");
-            need(pc_material_pipelines.size()==pipelines,"optional opacity sample never compiles a pipeline");
+            need(pc_material_creations==pipeline_creations,"optional opacity sample never compiles a pipeline");
             const auto alpha=unsigned(std::lround(std::lerp(255.,64.,double(phase.offset_ns)/phase.span_ns)));
             const std::array expected{tinted(leaf,alpha),behind};
             oracle(read(encoder,output->color(),output->depth()),expected,format,

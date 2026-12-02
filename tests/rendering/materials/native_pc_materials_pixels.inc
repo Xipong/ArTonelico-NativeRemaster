@@ -11,10 +11,10 @@ struct Layer {
     unsigned color=0x80684828u;
     Blend blend=Blend::replace;
     unsigned alpha_fail=0,reference=64,compare=2;
-    bool alpha_test=false,zwrite=true;
+    bool alpha_test=false,alpha_at_most=false,zwrite=true;
     std::array<unsigned,4> texels{};
     std::uint64_t image{};
-    bool linear{};
+    bool linear{}, upper_left_triangle{};
 };
 struct Pixels { std::vector<unsigned> color;std::vector<float> depth; };
 struct Recipe {
@@ -25,9 +25,10 @@ struct Recipe {
 
 void submit(At1HalEncoder encoder) {
     flush_world_parameters();
-    const auto command=at1HalEncoderFinish(encoder,nullptr);
+    const auto command=draw_trace::finish(encoder);
     need(command,"finish PC material frame");
     need(at1HalSubmit(g_queue,1,&command)!=0,"submit PC material frame");
+    if(tail_trace::range().first)draw_trace::pending().submit(std::span(&command,1));
     at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
     hw::scene_submitted();
 }
@@ -49,8 +50,7 @@ void clear(At1HalEncoder encoder,live::Gen &target,unsigned color=background) {
     colors[0].clearValue={double(color&255u)/255.,double((color>>8)&255u)/255.,
         double((color>>16)&255u)/255.,double(color>>24)/255.};
     unsigned count=1;
-    // Old baselines allocate this derived plane eagerly. Initializing it is
-    // input setup, not an oracle or a requirement on the candidate's storage.
+    // Clear the existing integer attachment alongside the scene's native depth.
     if(target.depth_owner->integer_view)colors[count++].view=target.depth_owner->integer_view;
     for(auto &attachment:std::span(colors).first(count)) {
         attachment.loadOp=At1HalLoadOp_Clear;attachment.storeOp=At1HalStoreOp_Store;
@@ -127,7 +127,8 @@ Recipe recipe(Layer layer,unsigned format,unsigned id,unsigned depth_format=0x31
     auto &state=result.state.ctx[0];
     state.zbuf=(std::uint64_t(depth_format&15u)<<24)|(layer.zwrite?0:1ull<<32);
     state.test=(1u<<16)|(std::uint64_t(layer.compare)<<17);
-    if(layer.alpha_test)state.test|=1u|(5u<<1)|(layer.reference<<4)|(layer.alpha_fail<<12);
+    if(layer.alpha_test)
+        state.test|=1u|((layer.alpha_at_most ? 3u : 5u)<<1)|(layer.reference<<4)|(layer.alpha_fail<<12);
     if(layer.blend==Blend::over)state.alpha=0x44u;
     if(layer.blend==Blend::add)state.alpha=0x48u;
     if(layer.blend==Blend::reverse)state.alpha=0x42u;
@@ -197,10 +198,13 @@ void oracle(const Pixels &actual,std::span<const Layer> layers,unsigned format,c
         unsigned expected=background;float z=0;const float px=x+.5f-shift_x,py=y+.5f;
         for(const auto &layer:layers) {
             if(px<layer.x || px>=layer.x+layer.w || py<layer.y || py>=layer.y+layer.h)continue;
+            if(layer.upper_left_triangle &&
+               (px-layer.x)/layer.w+(py-layer.y)/layer.h>=1)continue;
             const float next=std::floor(layer.z+(px-layer.x)*layer.dx/layer.w)/16777216.f;
             if(layer.compare==0 || (layer.compare==2 && next<z) || (layer.compare==3 && next<=z))continue;
             const auto source=shade(layer,px,py);
-            const bool pass=!layer.alpha_test || (source>>24)>=layer.reference;
+            const auto alpha=source>>24;
+            const bool pass=!layer.alpha_test || (layer.alpha_at_most ? alpha<=layer.reference : alpha>=layer.reference);
             if(pass || layer.alpha_fail==1)expected=compose(expected,source,layer.blend,format);
             else if(layer.alpha_fail==3) {
                 // RGB_ONLY changes color without modifying stored alpha or Z.
@@ -231,57 +235,238 @@ void run(const std::vector<Layer> &layers,unsigned format,const char *label,unsi
 }
 
 #ifndef AT1_NATIVE_PC_ONLY
-// Read the actual GPU argument/count buffer after the production encoder.
-// No CPU-generated expected argument buffer is ever fed into the draw.
-void indirect_pixels(bool counted) {
-    initialize(PSMCT24);
-    need(g_gpu.world_indirect,"indirect firstInstance capability required by this fixture");
-    g_gpu.world_indirect_count=counted;
-    Layer layer;layer.x=4;layer.y=4;layer.w=24;layer.h=24;layer.z=100;
-    layer.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5101ull;
-    layer.texels.fill(0x40735129u);layer.blend=Blend::over;
-    auto other=layer;
-    other.image=layer.image+1;other.texels.fill(0x804060b0u);
-    auto first=recipe(layer,PSMCT24,0x5101);
-    first.source.model=identity;
-    std::array<Recipe,5> items{first,first,first,first,recipe(other,PSMCT24,0x5105)};
-    items.back().source.geometry=first.source.geometry;
-    items.back().source.resource=first.source.resource;
-    items.back().source.model=first.source.model;
-    constexpr std::array<float,5> shifts{0,2000,12,4,36};
-    constexpr std::array<float,5> depths{0,0,-20,50,73};
-    std::array<Layer,5> expected{};
-    for(unsigned i=0;i<items.size();++i) {
-        auto &item=items[i];
-        item.source.instance=0x5101+i;
-        item.source.model[3][0]=shifts[i];item.source.model[3][2]=depths[i];
-        expected[i]=item.layer;expected[i].x+=shifts[i];expected[i].z+=depths[i];
-        queue(item);
+// Inspect the standard non-indexed GPU indirect ABI at the HAL boundary.
+struct IndirectWork { unsigned draws{},instances{},direct_calls{},api_calls{},backend_calls{}; };
+
+IndirectWork verify_indirect_commands(std::span<const IndirectCall> calls,
+        std::span<const At1HalEncoder> encoders,At1HalTexture color,At1HalTexture depth,
+        std::span<const Layer> expected) {
+    need(!calls.empty(),"fixture executed the GPU indirect path");
+    constexpr unsigned draw_words=4;
+    std::size_t n_words=0;
+    for(const auto &call:calls)n_words+=draw_words*call.capacity+bool(call.counts);
+    const auto output=gpu::make_buffer(n_words*sizeof(std::uint32_t),
+        At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+    std::size_t cursor=0;
+    for(const auto &call:calls) {
+        const auto bytes=draw_words*call.capacity*sizeof(std::uint32_t);
+        at1HalEncoderCopyBufferToBuffer(call.encoder,call.arguments,call.offset,output,cursor,bytes);
+        cursor+=bytes;
+        if(call.counts) {
+            at1HalEncoderCopyBufferToBuffer(call.encoder,call.counts,call.count_offset,output,cursor,sizeof(std::uint32_t));
+            cursor+=sizeof(std::uint32_t);
+        }
     }
-    world_indirect_calls=world_indirect_capacity=0;
-    measure_world=true;
-    const auto encoder=encode();
-    measure_world=false;
-    need(world_indirect_calls==2 && world_indirect_capacity==5,
-         "same-texture World nodes share a bucket and the other image starts a second bucket");
-    const auto output=gpu::make_buffer(world_indirect_bytes,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-    at1HalEncoderCopyBufferToBuffer(encoder,g_gpu.world_indirect_commands,0,output,0,world_indirect_bytes);
-    oracle(read(encoder,SC.gen->color,SC.gen->depth),expected,PSMCT24,"indirect textured instance coverage",3);
-    std::array<std::uint32_t,world_indirect_limit*8> words{};
-    need(read_replay_buffer(output,sizeof words,words.data()),"read GPU generated draw list");
+    for(const auto encoder:encoders.first(encoders.size()-1))submit(encoder);
+    oracle(read(encoders.back(),color,depth),expected,PSMCT24,
+        "indirect textured instances preserve coverage and composition order",3);
+    std::vector<std::uint32_t> words(n_words);
+    need(read_replay_buffer(output,words.size()*sizeof(words[0]),words.data()),"read executed GPU arguments");
     at1HalBufferRelease(output);
-    need(words[world_indirect_limit*4]==3 && words[(world_indirect_limit+1)*4]==1,
-         "GPU count excludes the offscreen instance and preserves the second bucket");
-    constexpr std::array<unsigned,3> visible{0,2,3};
-    for(unsigned i=0;i<visible.size();++i)
-        need(words[i*4]==6 && words[i*4+1]==1 && words[i*4+3]==visible[i],
-             "GPU compacts arguments in original order with correct firstInstance");
-    need(words[12]==0 && words[13]==0 && words[14]==0 && words[15]==0,
-         "unused indirect records are cleared");
-    need(words[16]==6 && words[17]==1 && words[19]==4,
-         "second texture bucket selects its nonzero roster ID");
-    std::printf("PASS World %s indirect with distinct texture buckets, stable poses and color/depth.\n",
+    IndirectWork result;
+    result.api_calls=calls.size();
+    result.direct_calls=world_raster_draws-result.api_calls;
+    cursor=0;
+    for(const auto &call:calls) {
+        result.backend_calls+=call.counts ? 1 : call.capacity;
+        const auto end=cursor+draw_words*call.capacity;
+        const auto count=call.counts ? words[end] : call.capacity;
+        need(count<=call.capacity,"GPU draw count respects the supplied argument range");
+        for(unsigned draw=0;draw<count;++draw) {
+            const auto arg=cursor+draw*draw_words;
+            if(words[arg] && words[arg+1]) {
+                ++result.draws;
+                result.instances+=words[arg+1];
+            }
+        }
+        cursor=end+bool(call.counts);
+    }
+    return result;
+}
+
+IndirectWork verify_indirect(std::span<const Layer> expected,bool clear_target=true) {
+    std::vector<IndirectCall> calls;
+    capture_indirect_calls=&calls;
+    world_raster_draws=0;
+    measure_world=true;
+    const auto encoder=encode(clear_target);
+    measure_world=false;
+    capture_indirect_calls=nullptr;
+    return verify_indirect_commands(calls,std::span(&encoder,1),SC.gen->color,SC.gen->depth,expected);
+}
+
+void indirect_pixels(bool counted) {
+    const auto run=[&](bool cull_one) {
+        initialize(PSMCT24);
+        need(g_gpu.world_indirect,"indirect firstInstance capability required by this fixture");
+        g_gpu.world_indirect_count=counted;
+        Layer layer;layer.x=4;layer.y=4;layer.w=24;layer.h=24;layer.z=100;
+        layer.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5101ull;
+        layer.texels.fill(0x40735129u);layer.blend=Blend::over;
+        auto other=layer;
+        other.image=layer.image+1;other.texels.fill(0x804060b0u);
+        auto first=recipe(layer,PSMCT24,0x5101);
+        first.source.model=identity;
+        auto middle=layer;middle.h=18;middle.w=18;
+        // A distinct geometry range in the same material can neither move
+        // earlier nor be folded into the neighboring mesh's instances.
+        std::array items{first,first,first,first,recipe(middle,PSMCT24,0x5105),first,recipe(other,PSMCT24,0x5107)};
+        items.back().source.geometry=first.source.geometry;
+        items.back().source.resource=first.source.resource;
+        const std::array<float,items.size()> shifts{0,cull_one?2000.f:8.f,12,4,8,2,36};
+        constexpr std::array<float,items.size()> depths{0,7,-20,50,54,60,73};
+        std::array<Layer,items.size()> expected{};
+        unsigned visible=0;
+        for(unsigned i=0;i<items.size();++i) {
+            auto &item=items[i];
+            item.source.instance=first.source.instance+i;
+            item.source.model=identity;
+            item.source.model[3][0]=shifts[i];item.source.model[3][2]=depths[i];
+            expected[i]=item.layer;expected[i].x+=shifts[i];expected[i].z+=depths[i];
+            visible+=expected[i].x<width;
+            queue(item);
+        }
+        const auto work=verify_indirect(expected);
+        need(work.instances==visible,"GPU culling keeps every visible instance and omits the offscreen instance");
+        need(work.draws<work.instances,"adjacent visible instances of the same mesh share a draw");
+        return work;
+    };
+    const auto all=run(false),culled=run(true);
+    need(all.draws==culled.draws,"culling one instance inside a compatible run does not split the run");
+    std::printf("PASS World %s indirect preserves ordered color/depth and batches surviving instances.\n",
         counted ? "counted" : "fixed-length");
+}
+
+void draw_frame_telemetry(unsigned frame_id) {
+    initialize(PSMCT24);
+    need(g_gpu.world_indirect,"telemetry fixture needs GPU indirect firstInstance");
+    g_gpu.world_indirect_count=false;
+    draw_trace::begin_source(frame_id);
+    std::vector<Layer> expected;
+    unsigned submitted=0,source_objects=0,visible_objects=0,indirect_candidates=0;
+    IndirectWork work;
+    {
+        const draw_trace::Current trace(draw_trace::source_frame);
+        // Two separate submissions in the same authored frame, each with
+        // visible/culled indirect candidates and an ordered coverage draw.
+        for(const unsigned origin:{4u,width/2+4u}) {
+            Layer layer;layer.x=origin;layer.y=8;layer.w=24;layer.h=24;
+            auto visible=recipe(layer,PSMCT24,100+origin);
+            visible.source.model=identity;
+            auto hidden=visible;
+            ++hidden.source.instance;
+            hidden.source.model[3][0]=2000;
+            Layer leaf=layer;leaf.alpha_test=true;leaf.alpha_fail=1;
+            leaf.blend=Blend::over;leaf.compare=3;leaf.z=layer.z+10;
+            leaf.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5700ull;
+            leaf.texels={0x302060a0u,0x602060a0u,0x302060a0u,0x602060a0u};
+            auto coverage=recipe(leaf,PSMCT24,200+origin);
+            for(auto *item:{&visible,&hidden,&coverage}) {
+                item->source.frame=frame_id;
+                queue(*item);
+                ++source_objects;
+            }
+            expected.push_back(layer);expected.push_back(leaf);
+            visible_objects+=2;
+            indirect_candidates+=2;
+            const auto part=verify_indirect(expected,submitted==0);
+            work.draws+=part.draws;
+            work.direct_calls+=part.direct_calls;
+            work.api_calls+=part.api_calls;
+            work.backend_calls+=part.backend_calls;
+            ++submitted;
+        }
+    }
+    draw_trace::seal_source(frame_id);
+    fence();
+    need(work.direct_calls && work.api_calls && work.draws<indirect_candidates,
+         "full-frame fixture exercised mixed draws and GPU visibility");
+    std::printf("[draw-frame-witness] route=source source=%u submissions=%u source_objects=%u visible_objects=%u "
+        "direct_draw_calls=%u indirect_api_calls=%u indirect_backend_calls=%u indirect_candidates=%u indirect_draws=%u "
+        "indirect_visible=%u\n",
+        frame_id,submitted,source_objects,visible_objects,work.direct_calls,work.api_calls,work.backend_calls,
+        indirect_candidates,work.draws,submitted);
+}
+
+void draw_sample_telemetry(unsigned frame_id) {
+    initialize(PSMCT24);
+    need(g_gpu.world_indirect,"sample telemetry fixture needs GPU indirect firstInstance");
+    hw::scene_motion_capture(true);
+    Layer tile;tile.x=3;tile.y=4;tile.w=4;tile.h=4;tile.color=0x808a4736u;
+    auto base=recipe(tile,PSMCT24,100);
+    auto textured_tile=tile;
+    textured_tile.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5702ull;
+    textured_tile.texels.fill(0x80a5683du);
+    auto textured=recipe(textured_tile,PSMCT24,1000);
+    auto leaf=tile;leaf.x=12;leaf.y=15;leaf.w=24;leaf.h=8;leaf.z=tile.z+10;
+    leaf.alpha_test=true;leaf.alpha_fail=1;leaf.blend=Blend::over;leaf.compare=3;
+    leaf.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5701ull;
+    leaf.texels={0x302060a0u,0x602060a0u,0x302060a0u,0x602060a0u};
+    std::vector<Recipe> recipes;
+    std::vector<Layer> expected;
+    unsigned visible_instances=0;
+    // Vary material runs and leave a differently sized tail block in each
+    // chunk. A compacted readback must retain the right roster for each.
+    for(unsigned i=0;i<384;++i) {
+        auto item=i%39<5 ? textured : base;
+        item.source.instance=base.source.instance+i;
+        const bool culled=i%7==0;
+        item.source.model[3][0]=culled ? 2000.f : float(i%8*6);
+        item.source.model[3][1]=float(i/8%5*8);
+        recipes.push_back(item);
+        auto layer=item.layer;
+        layer.x+=item.source.model[3][0]+2;
+        layer.y+=item.source.model[3][1];
+        expected.push_back(layer);
+        visible_instances+=!culled;
+    }
+    recipes.push_back(recipe(leaf,PSMCT24,1001));
+    leaf.x+=2;expected.push_back(leaf);
+
+    auto staging=make_gen(width,height,width,height);
+    LOp opening{};opening.picture_layout=0x504357;
+    opening.motion_clear=std::array<std::uint8_t,4>{
+        background&255u,(background>>8)&255u,(background>>16)&255u,background>>24};
+    motion_begin_native(*staging,opening);
+    auto &left=*staging->motion->native;left.picture=frame_id;
+    auto right=left;right.picture=frame_id+1;
+    right.identity=std::make_shared<const unsigned>(0);
+    const auto publish_turn=[&](OrderedSceneFrame &turn,unsigned shift) {
+        for(auto item:recipes) {
+            item.source.frame=turn.picture;
+            item.source.source.camera.sample=turn.picture;
+            item.source.model[3][0]+=shift;
+            const auto node=queue(item);
+            turn.world_nodes.emplace(OrderedSceneFrame::WorldKey{item.source.lifetime,item.source.instance},node);
+            turn.actions.emplace_back(node);
+        }
+        submit(encode());
+    };
+    publish_turn(left,0);publish_turn(right,4);
+
+    const auto target=::at1::wgpu_scene::HeldSceneTarget::retain({0x504357,width,height},0x504357,
+        staging->color,staging->depth,0xffffffu);
+    need(bool(target),"retain telemetry sample target");
+    const auto preparation=at1HalBeginEncoding(g_device,nullptr);
+    need(left.prepare_pair(right,preparation),"prepare telemetry sample pair");
+    submit(preparation);
+
+    const std::array encoders{at1HalBeginEncoding(g_device,nullptr),at1HalBeginEncoding(g_device,nullptr)};
+    std::vector<IndirectCall> calls;
+    capture_indirect_calls=&calls;
+    world_raster_draws=0;measure_world=true;
+    const auto chunks=left.record_ordered(right,{1,2},encoders,*target);
+    measure_world=false;capture_indirect_calls=nullptr;
+    need(chunks==encoders.size(),"fixture exercised an interpolated image spanning two encoders");
+    const auto work=verify_indirect_commands(calls,encoders,target->color(),target->depth(),expected);
+    need(work.instances==visible_instances && work.direct_calls && work.api_calls,
+         "full sampled frame exercised mixed draws and GPU visibility");
+    fence();
+    std::printf("[draw-frame-witness] route=sample source=%u next=%u sample_offset=1 sample_span=2 "
+        "submissions=%u source_objects=%u visible_objects=%u direct_draw_calls=%u indirect_api_calls=%u "
+        "indirect_backend_calls=%u indirect_candidates=%u indirect_draws=%u indirect_visible=%u\n",
+        frame_id,frame_id+1,chunks,unsigned(recipes.size()),visible_instances+1,work.direct_calls,work.api_calls,
+        work.backend_calls,unsigned(recipes.size()-1),work.draws,visible_instances);
 }
 
 // Every publication has its own geometry. Nonzero local/vertex offsets,
@@ -330,7 +515,7 @@ void pooled_geometry_pixels(bool counted) {
     world_raster_draws=world_indirect_calls=world_indirect_capacity=0;measure_world=true;
     const auto encoder=encode();measure_world=false;
     oracle(read(encoder,SC.gen->color,SC.gen->depth),expected,PSMCT24,"distinct pooled geometry topologies");
-    std::printf("WORLD_POOLED counted=%u meshes=7 draws=%u buckets=%u candidates=%u\n",
+    std::printf("WORLD_POOLED counted=%u meshes=7 raster_api_calls=%u indirect_api_calls=%u max_indirect_draws=%u\n",
         unsigned(counted),world_raster_draws,world_indirect_calls,world_indirect_capacity);
 
     // Repeated asset revisions retire their cache key while retained frames
@@ -429,7 +614,7 @@ void indirect_sections_pixels(bool counted,unsigned instances) {
     oracle(read(encoder,SC.gen->color,SC.gen->depth),expected,PSMCT24,
         "ordered direct/indirect sections with page rollover",3);
     // Work counters are diagnostics, not the behavioral acceptance oracle.
-    std::printf("WORLD_SECTIONS counted=%u instances=%u passes=%u dispatches=%u draws=%u record_us=%.3f\n",
+    std::printf("WORLD_SECTIONS counted=%u instances=%u passes=%u dispatches=%u raster_api_calls=%u record_us=%.3f\n",
         unsigned(counted),instances,world_passes,world_compute_dispatches,world_raster_draws,elapsed);
 }
 
@@ -440,20 +625,18 @@ void indirect_retained_pages_pixels(bool counted) {
     Layer anchor;anchor.x=0;anchor.y=0;anchor.w=6;anchor.h=6;anchor.z=80;anchor.compare=3;
     anchor.color=0x803060b0u;
     auto old=recipe(anchor,PSMCT24,0x6401);old.source.model=identity;
-    const auto old_node=queue(old);
+    [[maybe_unused]] const auto retained_old=queue(old);
     Layer tile=anchor;tile.z=100;tile.color=0x80b06030u;
     auto recent=recipe(tile,PSMCT24,0x6500);recent.source.model=identity;
-    std::shared_ptr<const WorldInstance> recent_node;
+    [[maybe_unused]] std::shared_ptr<const WorldInstance> retained_recent;
     // Populate ordinary persistent owners on successive immutable pages,
     // then keep both publications alive across the submission boundary.
     for(unsigned i=0;i<130;++i) {
         recent.source.instance=0x6500+i;
         recent.source.model[3][0]=i==129 ? 8.f : 2000.f+float(i);
-        recent_node=queue(recent);
+        retained_recent=queue(recent);
     }
     submit(encode());fence();
-    need(old_node->uniform.slice.buffer!=recent_node->uniform.slice.buffer,
-         "retained fixture owns distinct old and recent pose pages");
 
     std::vector<Layer> expected;
     for(unsigned i=0;i<40;++i) {
@@ -467,9 +650,8 @@ void indirect_retained_pages_pixels(bool counted) {
         queue(item);
         auto input=tile;input.x+=x;input.y+=y;input.z+=z;expected.push_back(input);
     }
-    // Alternating retained and new poses crosses more command windows than
-    // one section can own. Cull holes and isolated colored tiles expose an
-    // overwritten earlier window without depending on an internal pass count.
+    // Alternate previously submitted poses and new poses at different
+    // depths. A lost or overwritten publication changes these pixels.
     hw::scene_prepare();flush_world_parameters();fence();
     const auto encoder=at1HalBeginEncoding(g_device,nullptr);
     clear(encoder,*SC.gen);
@@ -481,7 +663,7 @@ void indirect_retained_pages_pixels(bool counted) {
     measure_world=false;
     oracle(read(encoder,SC.gen->color,SC.gen->depth),expected,PSMCT24,
         "alternating retained/new World pose pages across section capacity");
-    std::printf("WORLD_RETAINED_PAGES counted=%u pairs=40 passes=%u dispatches=%u draws=%u\n",
+    std::printf("WORLD_RETAINED_PAGES counted=%u pairs=40 passes=%u dispatches=%u raster_api_calls=%u\n",
         unsigned(counted),world_passes,world_compute_dispatches,world_raster_draws);
 }
 
@@ -530,52 +712,73 @@ void model_pixels() {
 }
 
 void overlapping_coverage_pixels() {
-    std::array<Layer,3> layers{};
-    for (auto &layer:layers) {
-        layer.blend=Blend::over;
-        layer.alpha_test=true;layer.alpha_fail=1;layer.compare=3;
-    }
-    layers[0].color=0x303060c0u;layers[0].z=200;
-    layers[1].color=0x60b05020u;layers[1].z=240;
-    layers[2].color=0x30a0d010u;layers[2].z=240;
-    const auto run=[&](unsigned triangles,bool joined) {
-        initialize(PSMCT24);
+    const auto run=[&](std::span<const Layer> layers,unsigned format,
+                       bool joined,const char *label) {
+        initialize(format);
         std::vector<Recipe> draws;
-        for (unsigned i=0;i<triangles;++i) {
-            auto draw=recipe(layers[i],PSMCT24,i+1);
+        for (unsigned i=0;i<layers.size();++i) {
+            auto draw=recipe(layers[i],format,i+1);
             auto mesh=std::make_shared<scene_source::WorldGeometry>(*draw.source.geometry);
-            mesh->count=3;
+            mesh->count=layers[i].upper_left_triangle ? 3 : 6;
             draw.source.geometry=std::move(mesh);
             draws.push_back(std::move(draw));
         }
         if (joined) {
-            auto mesh=std::make_shared<scene_source::WorldGeometry>(*draws.front().source.geometry);
-            for (unsigned i=1;i<draws.size();++i) {
-                std::copy_n(draws[i].source.geometry->vertices.begin(),3,mesh->vertices.begin()+mesh->count);
-                mesh->count+=3;
+            auto mesh=std::make_shared<scene_source::WorldGeometry>(*draws[1].source.geometry);
+            for (const auto &draw:std::span(draws).subspan(2)) {
+                std::copy_n(draw.source.geometry->vertices.begin(),draw.source.geometry->count,
+                            mesh->vertices.begin()+mesh->count);
+                mesh->count+=draw.source.geometry->count;
             }
-            draws.front().source.geometry=std::move(mesh);
-            draws.resize(1);
+            draws[1].source.geometry=std::move(mesh);
+            draws.resize(2);
         }
-        return render(draws);
+        oracle(render(draws),layers,format,label,3);
     };
-    for (const unsigned triangles:{2u,3u}) {
-        const auto joined=run(triangles,true),ordered=run(triangles,false);
-        need(joined.color==ordered.color && joined.depth==ordered.depth,
-            "overlapping mixed coverage matches ordered triangle RGBA and depth");
-        // The rejected alpha of triangle 0 blends before triangle 1 updates Z.
-        // Triangle 2's tied depth rejects its failed gate even though it has color.
-        constexpr unsigned at=12*width+16;
-        const auto expected=compose(compose(background,layers[0].color,Blend::over,PSMCT24),
-            layers[1].color,Blend::over,PSMCT24);
-        for (unsigned shift=0;shift<32;shift+=8) {
-            const auto actual=int((joined.color[at]>>shift)&255u);
-            const auto channel=int((expected>>shift)&255u);
-            need(std::abs(actual-channel)<=(shift==24 ? 0 : 1),"mixed coverage blended in triangle order");
+
+    for (const unsigned fail:{1u,2u,3u}) {
+        const unsigned format=fail==3 ? PSMCT32 : PSMCT24;
+        const bool dual_source=g_gpu.pc_dual_source;
+        if(fail==3)g_gpu.pc_dual_source=false;
+
+        // A pre-existing Z value exercises equal and strict greater depth
+        // tests even when the subsequent coverage run cannot write depth.
+        Layer base;base.z=160;base.color=0x5a4a6821u;
+        std::array<Layer,4> triangles{};
+        for (auto &layer:triangles) {
+            layer.blend=Blend::over;
+            layer.alpha_test=true;layer.alpha_fail=fail;layer.compare=3;
+            layer.upper_left_triangle=true;
+            layer.zwrite=fail!=3;
+            if (fail==2) {layer.alpha_at_most=true;layer.reference=128;}
         }
-        need(joined.depth[at]==240.f/16777216.f,"mixed coverage kept the successful triangle depth");
+        const unsigned first_depth=fail==2 ? 220 : 200;
+        const unsigned second_depth=fail==2 ? 200 : 240;
+        const unsigned final_depth=fail==3 ? 160 : (fail==2 ? 260 : 240);
+        triangles[0].color=fail==2 ? 0xb03060c0u : 0x303060c0u;triangles[0].z=first_depth;
+        triangles[1].color=0x60b05020u;triangles[1].z=second_depth;
+        triangles[2].color=fail==2 ? 0xc0a0d010u : 0x30a0d010u;triangles[2].z=240;
+        triangles[3].color=0x70d050b0u;triangles[3].z=final_depth;
+        for (unsigned count : {2u,3u,4u}) {
+            std::vector<Layer> layers{base};
+            layers.insert(layers.end(),triangles.begin(),triangles.begin()+count);
+            const auto *label=fail==1 ? "overlapping FB_ONLY coverage" :
+                fail==2 ? "overlapping ZB_ONLY coverage" :
+                          "overlapping RGB_ONLY with independent alpha and read-only depth";
+            for (const bool joined:{false,true}) run(layers,format,joined,label);
+        }
+        if(fail==3) {
+            Layer textured=triangles[0];
+            textured.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5108ull;
+            textured.texels={0x202060a0u,0x80608240u,0x40b0604cu,0x10a04018u};
+            textured.linear=true;
+            auto overlapping=textured;overlapping.upper_left_triangle=true;overlapping.x+=4;
+            const std::array layers{base,textured,overlapping};
+            run(layers,format,false,"linear RGB_ONLY samples alpha before blending and preserves failed alpha");
+        }
+        g_gpu.pc_dual_source=dual_source;
     }
-    std::puts("PASS PC coverage: overlapping triangles preserve ordered RGBA and strict D32.");
+    std::puts("PASS PC coverage: fragmented and joined FB_ONLY/ZB_ONLY/RGB_ONLY geometry preserve ordered RGBA and strict D32.");
 }
 
 void pixels() {

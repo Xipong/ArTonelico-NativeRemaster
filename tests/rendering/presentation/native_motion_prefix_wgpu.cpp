@@ -27,6 +27,14 @@ std::unordered_set<At1HalRenderPipeline> pc_material_pipelines;
 unsigned world_color_copies{},world_depth_copies{},world_passes{},world_field_passes{};
 unsigned world_raster_draws{};
 unsigned world_indirect_calls{},world_indirect_capacity{};
+struct IndirectCall {
+    At1HalEncoder encoder{};
+    At1HalBuffer arguments{},counts{};
+    std::uint64_t offset{},count_offset{};
+    std::uint32_t capacity{};
+};
+std::vector<IndirectCall> *capture_indirect_calls{};
+At1HalEncoder captured_pass_encoder{};
 std::uint64_t world_color_copy_bytes{},world_depth_copy_bytes{};
 unsigned world_compute_dispatches{};
 unsigned world_texture_imports{};
@@ -58,6 +66,7 @@ extern "C" At1HalRenderPass __wrap_at1HalEncoderBeginRenderPass(At1HalEncoder en
     }
     if (measure_seed_init && desc && desc->colorAttachmentCount==1 &&
         desc->colorAttachments[0].loadOp==At1HalLoadOp_Clear) ++seed_init_clears;
+    if(capture_indirect_calls)captured_pass_encoder=encoder;
     return source_field_begin_pass(encoder,desc);
 }
 extern "C" void __real_at1HalRenderPassDrawWithState(At1HalRenderPass,const At1HalRenderDrawState *,
@@ -73,6 +82,7 @@ extern "C" void __wrap_at1HalRenderPassDrawIndirectWithState(At1HalRenderPass pa
         At1HalBuffer arguments,std::uint64_t offset,std::uint32_t count) {
     world_indirect_calls+=measure_world;
     if(measure_world)world_indirect_capacity+=count;
+    if(capture_indirect_calls)capture_indirect_calls->push_back({captured_pass_encoder,arguments,{},offset,0,count});
     world_raster_draws+=measure_world;
     pc_material_draws+=pc_track_materials && state && pc_material_pipelines.contains(state->pipeline);
     __real_at1HalRenderPassDrawIndirectWithState(pass,state,arguments,offset,count);
@@ -83,6 +93,7 @@ extern "C" void __wrap_at1HalRenderPassDrawIndirectCountWithState(At1HalRenderPa
         At1HalBuffer arguments,std::uint64_t offset,At1HalBuffer counts,std::uint64_t count_offset,std::uint32_t capacity) {
     world_indirect_calls+=measure_world;
     if(measure_world)world_indirect_capacity+=capacity;
+    if(capture_indirect_calls)capture_indirect_calls->push_back({captured_pass_encoder,arguments,counts,offset,count_offset,capacity});
     world_raster_draws+=measure_world;
     pc_material_draws+=pc_track_materials && state && pc_material_pipelines.contains(state->pipeline);
     __real_at1HalRenderPassDrawIndirectCountWithState(pass,state,arguments,offset,counts,count_offset,capacity);
@@ -1263,6 +1274,14 @@ int main(int argc,char **argv) try {
         hw::pc_batching_test::pixels();
         return 0;
     }
+    if (argc == 3 && std::string_view(argv[1]) == "native-draw-sample") {
+        hw::pc_material_test::draw_sample_telemetry(std::stoul(argv[2]));
+        return 0;
+    }
+    if (argc == 3 && std::string_view(argv[1]) == "native-draw-frame") {
+        hw::pc_material_test::draw_frame_telemetry(std::stoul(argv[2]));
+        return 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "native-pc-indirect") {
         hw::pc_material_test::indirect_pixels();
         return 0;
@@ -1273,6 +1292,7 @@ int main(int argc,char **argv) try {
     }
     if (argc == 2 && std::string_view(argv[1]) == "native-pc-depth-domain") {
         hw::pc_material_test::depth_domain();
+        hw::pc_material_test::flat_screen_depth_before_world();
         hw::pc_material_test::narrow_depth_pixels();
         hw::pc_material_test::filtered_coverage_pixels();
         return 0;
@@ -1373,6 +1393,7 @@ int main(int argc,char **argv) try {
     hw::pc_geometry_test::floor_clips();
     hw::pc_geometry_test::authored_depth();
     hw::pc_material_test::depth_domain();
+    hw::pc_material_test::flat_screen_depth_before_world();
     hw::pc_transition_test::coverage_motion();
     hw::pc_translation_test::instance_motion();
     hw::persistent_world_source_fixture(true);
