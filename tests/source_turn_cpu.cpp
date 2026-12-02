@@ -173,6 +173,12 @@ struct Fixture {
         hp::source_edge.time_motion_source(epoch,10,natural,period);
         gpu::g_picture.original_timing=hp::source_edge.original_timing(10);
     }
+    void stamp_motion_predecessor(hp::Clock::time_point due) {
+        constexpr auto period=16'666'666ns;
+        hp::source_edge.configure_motion(240);
+        hp::source_edge.time_motion_source(hp::source_edge.timing_epoch(),10,due-period,period);
+        gpu::g_picture.motion_deadline=due;
+    }
 };
 
 int main(int argc,char **){
@@ -315,6 +321,8 @@ int main(int argc,char **){
         const auto slot=hp::boundary.deadline();
         now=slot-9ms; // more than half the exact source period
         f.stamp_predecessor(slot-10ms,16666666ns);
+        gpu::post::busy=true;
+        gpu::g_live_submissions.indexed=1;
         assert(f.render()==Rendered::presented && retired==Frames{10});
     }
     {
@@ -494,10 +502,10 @@ int main(int argc,char **){
         assert(shown.empty() && retired.empty());
     }
     {
-        Fixture f(60);
-        const auto due=hp::boundary.deadline();
+        Fixture f;
+        const auto due=hp::boundary.deadline()+16ms;
         now=due-9ms;
-        f.stamp_predecessor(due-16ms,16666666ns);
+        f.stamp_motion_predecessor(due);
         q::ring.pressure=true;
         gpu::g_live_submissions.indexed=1;
         gpu::post::busy=true;
@@ -518,10 +526,10 @@ int main(int argc,char **){
         assert((shown==Frames{10,11}) && retired.empty());
     }
     for (const auto allow_present : {true,false}) {
-        Fixture f(60);
-        const auto due=hp::boundary.deadline();
+        Fixture f;
+        const auto due=hp::boundary.deadline()+16ms;
         now=due-9ms;
-        f.stamp_predecessor(due-16ms,16666666ns);
+        f.stamp_motion_predecessor(due);
         // The latest scene is already sealed while the scheduled original
         // is the older retained image. The ordinary successor gate uses the latest scene.
         gpu::delayed_picture=gpu::g_picture;
@@ -537,10 +545,10 @@ int main(int argc,char **){
         assert(f.render()==Rendered::presented && q::ring.pending.empty());
     }
     for (const auto mode : {0,1,2}) {
-        Fixture f(60);
-        const auto due=hp::boundary.deadline();
+        Fixture f;
+        const auto due=hp::boundary.deadline()+16ms;
         now=due-9ms;
-        f.stamp_predecessor(due-16ms,16666666ns);
+        f.stamp_motion_predecessor(due);
         gpu::g_live_submissions.indexed=mode==0 ? 0u : 1u;
         if (mode==1) q::ring.pending.front().epoch=q::timeline+1;
         if (mode==2) q::ring.pending.front().arg1=4; // movie cut

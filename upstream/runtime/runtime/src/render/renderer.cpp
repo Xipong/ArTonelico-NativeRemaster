@@ -1316,7 +1316,7 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
         // is the first item in the slice. Interpolation also has exact originals.
         if (const bool motion=host_presentation::source_edge.motion_hz()!=0;
             (h.type == queue::kWorldScene || h.type == queue::kAuthoredScene || h.type == queue::kNativeUi ||
-             (h.type==queue::kPresent && (motion || !(h.arg1&4u)))) &&
+             (motion && h.type==queue::kPresent)) &&
             (motion || host_presentation::source_edge.original_clocked())) {
             if (!original_before_work) original_before_work = gpu::prepared_original();
             const auto &original = *original_before_work;
@@ -1328,14 +1328,11 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
                     std::memcpy(&future,payload,sizeof future);
                     reserve_submission=gpu::reserve_original_submission(original.token,future);
                 }
-                const bool reserved_due=now>=original.deadline && source_turn.has_reserved_submission(original.token);
-                if (motion || h.type!=queue::kPresent || reserve_submission || reserved_due) {
-                    using Turn = host_presentation::SourceTurn::WorkTurn;
-                    const auto turn = source_turn.before_work(original.token, original.deadline, now,
-                        queue::render().producer_waiting_for_space(),reserve_submission);
-                    if (turn == Turn::wait) return Rendered::source_turn;
-                    if (turn == Turn::present) return Rendered::busy;
-                }
+                using Turn = host_presentation::SourceTurn::WorkTurn;
+                const auto turn = source_turn.before_work(original.token, original.deadline, now,
+                    queue::render().producer_waiting_for_space(),reserve_submission);
+                if (turn == Turn::wait) return Rendered::source_turn;
+                if (turn == Turn::present) return Rendered::busy;
             }
         }
         if (h.type == queue::kPresent && gpu::hold_for_canonical_present()) return Rendered::busy;
