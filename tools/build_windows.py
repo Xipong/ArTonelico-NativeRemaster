@@ -21,6 +21,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -1338,6 +1339,20 @@ def run_native_stage(mode, script, source, output, elf, receipt_name, binding, r
     return json.loads(result.read_text(encoding='utf-8'))
 
 
+def publish_player_directory(stage: Path, destination: Path) -> None:
+    # Even an empty destination claimed after preflight belongs to its creator.
+    # This driver runs under Linux/WSL; use the same no-replace operation as the
+    # asset publisher instead of POSIX rename, which can replace an empty dir.
+    spec = importlib.util.spec_from_file_location('_at1_publish_fs', Path(__file__).with_name('asset_filesystem.py'))
+    fs = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fs)
+    parent = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fs.rename_new(parent, stage.relative_to(destination.parent), destination.name)
+    finally:
+        os.close(parent)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--runtime', type=Path, required=True)
@@ -1399,7 +1414,10 @@ def main() -> int:
     cmake = sdk / 'cmake-windows/cmake-3.31.8-windows-x86_64/bin/cmake.exe'
     ninja = sdk / 'ninja-windows/ninja.exe'
     deps = sdk / 'ps2-native-deps/windows-x64'
-    for path in [compiler, cmake, ninja, deps / 'sdl2/bin/SDL2.dll']:
+    # package_port requires the whole Windows runtime payload to produce a PLAYER.
+    runtime_dlls = [deps / 'sdl2/bin/SDL2.dll']
+    runtime_dlls.extend(compiler_dir / name for name in ('libc++.dll', 'libunwind.dll', 'libwinpthread-1.dll'))
+    for path in (compiler, cmake, ninja, *runtime_dlls):
         if not path.is_file():
             parser.error('missing shared dependency: ' + str(path))
     if args.game_cache_patch is not None and not ar.is_file():
@@ -1484,7 +1502,11 @@ def main() -> int:
     receipt['jobs'] = args.jobs
     receipt['timings'] = {}
     workspace_stack = ExitStack()
-    destination_created = False
+
+    def write_run_receipt() -> None:
+        receipt['elapsed_seconds'] = round(time.monotonic() - started, 3)
+        (out / 'build-receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
+
     # CMD pushd drive mappings are shared by concurrent Windows processes.
     # Keep one owner across preflight, compilation and archive/link commands;
     # a second build using the same SDK must not recycle its temporary drive.
@@ -1810,44 +1832,44 @@ def main() -> int:
         links = [line for line in link_plan.splitlines() if line.startswith('build ps2run.exe:')]
         if len(links) != 1 or 'port_launcher.cpp.obj' not in links[0]:
             raise RuntimeError('embedded entrypoint is absent from the engine link')
-        destination.mkdir(parents=True)
-        destination_created = True
-        shutil.copy2(build / 'ps2run.exe', destination / 'ArTonelico.exe')
-        (destination / 'ArTonelico.exe').chmod(0o755)
-        shutil.copy2(deps / 'sdl2/bin/SDL2.dll', destination / 'SDL2.dll')
-        for name in ['libc++.dll', 'libunwind.dll', 'libwinpthread-1.dll']:
-            if (compiler_dir / name).is_file():
-                shutil.copy2(compiler_dir / name, destination / name)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        scratch = workspace_stack.enter_context(tempfile.TemporaryDirectory(
+            dir=destination.parent, prefix='.at1-build-publish-'))
+        payload = Path(scratch) / 'payload'
+        payload.mkdir()
+        shutil.copy2(build / 'ps2run.exe', payload / 'ArTonelico.exe')
+        (payload / 'ArTonelico.exe').chmod(0o755)
+        for dll in runtime_dlls:
+            shutil.copy2(dll, payload / dll.name)
         for name in receipt.get('cursor_assets', {}):
-            (destination / name).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(Path(__file__).resolve().parents[1] / name, destination / name)
+            (payload / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(project / name, payload / name)
         if 'font_assets' in receipt:
-            font_profile_tools().install(project, destination, receipt['font_assets'])
-        cache = destination / 'build-cache'
+            font_profile_tools().install(project, payload, receipt['font_assets'])
+        cache = payload / 'build-cache'
         cache.mkdir()
         shutil.copy2(game_archive, cache / 'libps2game.a')
         shutil.copy2(build / 'libps2runtime.a', cache / 'libps2runtime.a')
         receipt['build_cache'] = {p.name: file_binding(p) for p in cache.iterdir()}
         if prior is not None and receipt['build_cache']['libps2game.a'] != staged_binding:
             raise RuntimeError('validated game archive changed during publication')
-        receipt['status'] = 'built'
-        payload_names = ([p.name for p in destination.iterdir() if p.is_file()]
+        payload_names = ([p.name for p in payload.iterdir() if p.is_file()]
                          + list(receipt.get('cursor_assets', {})) + list(receipt.get('font_assets', {})))
-        receipt['payload'] = {name: file_binding(destination / name) for name in payload_names}
+        receipt['payload'] = {name: file_binding(payload / name) for name in payload_names}
         receipt['timings']['validation_publish_seconds'] = round(time.monotonic() - validation_started, 3)
-        print('Native Windows runtime:', destination, flush=True)
-    except Exception as error:
+        receipt['status'] = 'built'
+        write_run_receipt()
+        shutil.copy2(out / 'build-receipt.json', payload / 'build-receipt.json')
+        publish_player_directory(payload, destination)
+    except BaseException as error:
         receipt['status'] = 'failed'
         receipt['error'] = str(error)
+        write_run_receipt()
         raise
     finally:
         workspace_stack.close()
         native_lock.close()
-        receipt['elapsed_seconds'] = round(time.monotonic() - started, 3)
-        (out / 'build-receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
-        # Another invocation can claim the destination after our preflight.
-        if destination_created:
-            shutil.copy2(out / 'build-receipt.json', destination / 'build-receipt.json')
+    print('Native Windows runtime:', destination, flush=True)
     return 0
 
 
