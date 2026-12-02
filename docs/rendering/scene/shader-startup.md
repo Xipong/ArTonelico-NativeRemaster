@@ -53,8 +53,10 @@ cached recorder, включая цвет, окклюзию и отсутстви
 
 `AT1_RENDER_WARM_KEYS` относится к оставшимся явным integer effects и
 экранным материалам. Он не задаёт маршрут для обычного World материала.
-[CPU-проверка прогрева](../../../tests/rendering/materials/test_world_pso_warmup.py)
-проверяет последовательную и параллельную публикацию оставшихся pipeline.
+[Vulkan-проверки прогрева](../../../tests/rendering/presentation/run_native_motion_prefix_wgpu.py)
+проверяют, что последовательный и параллельный прогрев готовит настоящий
+pipeline, а отказ HAL допускает повторную попытку с корректным изображением.
+Отдельный сценарий проверяет события диагностики отказа и успешной компиляции.
 Проверка фактических native World draws, цвета, глубины и интерполяции:
 `python -B tests/rendering/presentation/run_native_motion_prefix_wgpu.py native-pc-materials`.
 
