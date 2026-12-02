@@ -325,6 +325,14 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                 if scenario == 'clocked-fused':
                     self.assertIn('source lock: fused and retained exact deadline PASS', proc.stdout)
 
+    def test_expired_vulkan_drawable_follows_original_admission_at_depth_two(self):
+        for mode in (0, 1, 2):
+            for scenario in ('acquire-cross-source', 'acquire-cross-capped', 'acquire-expiry'):
+                with self.subTest(submit_thread=mode, scenario=scenario):
+                    proc = run_presentation_case(self.binary, mode, 'runtime-motion', scenario, depth=2)
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    self.assertIn(f'native runtime motion {scenario}: PASS', proc.stdout)
+
     def test_depth_four_preserves_motion_fences_and_source_acks(self):
         for mode in (0, 1, 2):
             for scenario in ('source-fence', 'draw-fence', 'completion-poll', 'reset', 'acquire-failure',
