@@ -100,7 +100,8 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path,d
         with pytest.raises(ValueError): menu_keyboard.transform_unit(name,(original_out/name).read_text()+'\n')
         with pytest.raises(ValueError): menu_keyboard.transform_unit(name,(out/name).read_text())
     runtime=ROOT/'upstream/runtime'
-    inc=['-I'+str(ROOT/'upstream/runtime/host'),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(runtime/'runtime/include'),'-I'+str(runtime/'host')]
+    inc=['-I'+str(ROOT/'native'),'-I'+str(runtime/'runtime/include'),'-I'+str(runtime/'host'),
+         '-I'+str(runtime/'engine/include')]
     checked_units = [out/n for n in dict.fromkeys([*pointer.UNIT_SHA256,*dialogue.UNIT_SHA256,*menu_keyboard.UNIT_SHA256])]
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(lambda unit: checked([cxx,'-std=c++20','-fsyntax-only',*inc,'-I'+str(out),unit]),
