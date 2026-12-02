@@ -1160,8 +1160,9 @@ void scene_fork_liveness_fixture() {
             check(2,z);check(3,std::bit_cast<unsigned>(float(z)/16777216.f));
         }
     }
-    enum class ScreenCase { full, clipped, prefix };
-    constexpr unsigned screen_z=0x345,clip_left=9,clip_top=7,clip_right=width-5,clip_bottom=height-6;
+    enum class ScreenCase { full, clipped, prefix, following };
+    constexpr unsigned clip_left=9,clip_top=7,clip_right=width-5,clip_bottom=height-6;
+    constexpr unsigned follow_color=0x1101feffu,follow_z=0u;
     const auto color_at=[](unsigned x,unsigned y) {
         const auto alpha=(73*x+91*y+17)&255u;
         return (alpha<<24)|(0x291e00u+(y<<8)+x);
@@ -1173,7 +1174,11 @@ void scene_fork_liveness_fixture() {
         At1HalBuffer output;
         std::array<At1HalTexture,3> planes;
     };
-    for(bool capture:{false,true}) for(auto mode:{ScreenCase::full,ScreenCase::clipped,ScreenCase::prefix}) {
+    for(bool capture:{false,true}) for(auto mode:{ScreenCase::full,ScreenCase::clipped,ScreenCase::prefix,ScreenCase::following}) {
+        // Use the entire Z16 and byte RGB range in the consecutive-writer
+        // case. Its second sprite must use the ordinary material layout.
+        const unsigned screen_color=mode==ScreenCase::following ? 0x7f00ff80u : next_color;
+        const unsigned screen_z=mode==ScreenCase::following ? 0xffffu : 0x345u;
         scene_reset(true);
         scene_extent(width,height,width,height);
         scene_surface_bindings({SceneSurfaceBinding{fixture_color,fixture_depth,PSMCT24,PSMZ16S,width,height},{}});
@@ -1226,15 +1231,22 @@ void scene_fork_liveness_fixture() {
                 },SceneDepthAccess::read_only),"record the ordered CT24 prefix read");
         }
 
-        emit(draw,{0,0,width,height},next_color,screen_z,mode==ScreenCase::prefix ? 2 : 1);
+        emit(draw,{0,0,width,height},screen_color,screen_z,mode==ScreenCase::prefix ? 2 : 1);
+        if(mode==ScreenCase::following)
+            emit(draw,{clip_left,clip_top,clip_right-clip_left,clip_bottom-clip_top},follow_color,follow_z,1);
         const auto selected=select(22);
         const auto current=scene_read_surface(fixture_color);
         need(bool(current),"select CT24 Screen color and depth");
         scene_prepare({});
         const auto encoder=at1HalBeginEncoding(g_device,nullptr);
-        const auto previous_trace=std::exchange(tail_trace::source_frame,22);
+        const auto previous_trace=std::exchange(tail_trace::source_frame,mode==ScreenCase::following ? 23u : 22u);
+        watched_fork_source=held.color;watched_fork_copies=0;
         encode(encoder);
+        watched_fork_source=nullptr;
         tail_trace::source_frame=previous_trace;
+        // A correct image alone can hide a regression to the preserving copy.
+        if(!capture && (mode==ScreenCase::full || mode==ScreenCase::following))
+            need(watched_fork_copies==0,"a proven full CT24 write copied the retained RGBA image");
         scene_export_depth(encoder,fixture_color);
         copy_plane(encoder,output,held.color,0);
         copy_plane(encoder,output,selected.color,1);
@@ -1248,10 +1260,12 @@ void scene_fork_liveness_fixture() {
         for(unsigned y=0;y<height;++y) for(unsigned x=0;x<width;++x) {
             const unsigned i=y*width+x;
             const auto original=color_at(x,y);
-            const bool covered=mode!=ScreenCase::clipped ||
-                (x>=clip_left && x<clip_right && y>=clip_top && y<clip_bottom);
-            const auto expected=covered ? (original&0xff000000u)|(next_color&0xffffffu) : original;
-            const auto z=covered ? screen_z : z_at(x,y);
+            const bool inside=x>=clip_left && x<clip_right && y>=clip_top && y<clip_bottom;
+            const bool covered=mode!=ScreenCase::clipped || inside;
+            const bool following=mode==ScreenCase::following && inside;
+            const auto rgb=following ? follow_color : screen_color;
+            const auto expected=covered ? (original&0xff000000u)|(rgb&0xffffffu) : original;
+            const auto z=following ? follow_z : covered ? screen_z : z_at(x,y);
             need(pixels[i]==original,"later present changed the held CT24 source");
             need(pixels[plane+i]==expected,"CT24 Screen coverage changed RGB or stored alpha");
             need(pixels[2*plane+i]==z && pixels[3*plane+i]==z_bits(z),"CT24 Screen changed either Z plane");
