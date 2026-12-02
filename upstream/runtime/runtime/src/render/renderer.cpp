@@ -95,6 +95,7 @@ struct FieldPlacementRun {
     std::shared_ptr<const Schedule> schedule;
     std::size_t count=1;
     std::optional<std::uint64_t> frame;
+    unsigned owner{};
 };
 struct ActorPlacementRun {
     FieldPlacementRun placements;
@@ -332,33 +333,47 @@ void extend_field_placements(PendingFieldPlacements &pending,const FieldPlacemen
     ++run.count;
 }
 
-bool submit_world_placement(Cpu &,unsigned,const std::shared_ptr<const scene_source::WorldDraw> &instance,
-                            const std::shared_ptr<const scene_source::Camera> &camera,bool coalesce) {
-    // The field author validates the instance at replacement and leases the
-    // matching camera publication independently.
+bool submit_ordered_placement(const std::shared_ptr<const scene_source::WorldDraw> &instance,
+                              const std::shared_ptr<const scene_source::Camera> &camera,bool coalesce,
+                              std::optional<std::uint64_t> frame={},unsigned owner=0) {
+    // The author validates the instance at replacement and leases the matching
+    // camera publication independently.
     if (!gpu_on() || !instance || !camera) return false;
     if (!queue::active()) {
         if (tail_trace::range().first) draw_trace::begin_source(last_draw_seal+1);
         const draw_trace::Current trace(draw_trace::source_frame);
-        draw_field_placement(*instance,*camera,camera->sample);
+        draw_field_placement(*instance,*camera,frame.value_or(camera->sample));
         return true;
     }
-    if (!coalesce) return submit_world_work(g_world_draws,0,WorldWork{FieldPlacementRun{camera,instance,{},1,{}}});
+    if (!coalesce)
+        return submit_world_work(g_world_draws,0,WorldWork{FieldPlacementRun{camera,instance,{},1,frame,owner}});
     if (queue::role()!=queue::Role::Emulation) return false;
     auto &ring=queue::render();
     const auto stamp=world_stamp(0);
     auto &pending=g_field_placements;
     if (pending.ring==&ring && pending.stamp==stamp && ring.can_extend(pending.receipt) &&
-        pending.run->camera==camera && pending.run->count<256) {
+        pending.run->camera==camera && pending.run->owner==owner && pending.run->frame==frame &&
+        pending.run->count<256) {
         extend_field_placements(pending,instance);
         return true;
     }
     finish_field_placements();
     g_field_schedules.admit(stamp.scene);
     DeferredWorldWork<WorldWork> deferred;
-    if (!submit_world_work(g_world_draws,0,WorldWork{FieldPlacementRun{camera,instance,{},1,{}}},&deferred)) return false;
+    const FieldPlacementRun run{camera,instance,{},1,frame,owner};
+    if (!submit_world_work(g_world_draws,0,WorldWork{run},&deferred)) return false;
     g_field_placements={&ring,std::get_if<FieldPlacementRun>(deferred.item),stamp,deferred.receipt,{}};
     return true;
+}
+
+bool submit_world_placement(Cpu &,unsigned,const std::shared_ptr<const scene_source::WorldDraw> &instance,
+                            const std::shared_ptr<const scene_source::Camera> &camera,bool coalesce) {
+    return submit_ordered_placement(instance,camera,coalesce);
+}
+
+bool submit_world_ordered_part(Cpu &,unsigned actor,const std::shared_ptr<const scene_source::WorldDraw> &instance,
+                               const std::shared_ptr<const scene_source::Camera> &camera,std::uint64_t frame) {
+    return submit_ordered_placement(instance,camera,true,frame,actor);
 }
 
 bool valid_screen(const screen_source::Draw &draw) {
@@ -1038,6 +1053,7 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
     at1_geometry::world_submit.store(submit_world_geometry,std::memory_order_release);
     at1_geometry::world_batch_submit.store(submit_world_batch,std::memory_order_release);
     at1_geometry::world_placement_submit.store(submit_world_placement,std::memory_order_release);
+    at1_geometry::world_ordered_part_submit.store(submit_world_ordered_part,std::memory_order_release);
     at1_geometry::world_placement_batch_submit.store(submit_world_placement_batch,std::memory_order_release);
     at1_geometry::world_actor_submit.store(submit_world_actor,std::memory_order_release);
     at1_geometry::finish_world_placements.store(finish_field_placements,std::memory_order_release);

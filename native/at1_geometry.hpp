@@ -35,6 +35,12 @@ using WorldPlacementSubmit=bool (*)(Cpu &,unsigned,
     const std::shared_ptr<const scene_source::WorldDraw> &,
     const std::shared_ptr<const scene_source::Camera> &,bool coalesce);
 inline std::atomic<WorldPlacementSubmit> world_placement_submit{};
+// A battle actor can append validated, consecutive parts to its current
+// ordered marker. Source frame and actor identity are independent of camera.
+using WorldOrderedPartSubmit=bool (*)(Cpu &,unsigned actor,
+    const std::shared_ptr<const scene_source::WorldDraw> &,
+    const std::shared_ptr<const scene_source::Camera> &,std::uint64_t frame);
+inline std::atomic<WorldOrderedPartSubmit> world_ordered_part_submit{};
 // A retained roster contains validated, complete placements. The producer
 // can publish a different camera without rebuilding or copying the roster.
 using WorldPlacementRoster=std::vector<std::shared_ptr<const scene_source::WorldDraw>>;

@@ -259,13 +259,14 @@ inline void publish_look_at(const Cpu &cpu) noexcept {
 // ABI. They can render resident geometry before a camera-pose author has been
 // recovered for that context. Hold those exact matrices and cut on any change;
 // never infer an intermediate camera pose from a projected object or matrix.
-inline const scene_source::Camera *hold_matrices(unsigned context,const scene_source::Matrix &view,
-                                               const scene_source::Matrix &projection) noexcept {
+inline Publication *hold_matrix_publication(unsigned context,const scene_source::Matrix &view,
+                                            const scene_source::Matrix &projection) noexcept {
     if(!context || !current_epoch() || generation_serial==UINT32_MAX ||
-       publication_serial==UINT64_MAX || !scene_source::finite(view) || !scene_source::finite(projection))return nullptr;
+       publication_serial==UINT64_MAX)return nullptr;
     for(auto &entry:cameras)if(entry.context==context && !entry.source && entry.camera.generation &&
         !std::memcmp(entry.camera.view.data(),view.data(),sizeof view) &&
-        !std::memcmp(entry.camera.projection.data(),projection.data(),sizeof projection))return &entry.camera;
+        !std::memcmp(entry.camera.projection.data(),projection.data(),sizeof projection))return &entry;
+    if(!scene_source::finite(view) || !scene_source::finite(projection))return nullptr;
     scene_source::Camera value;
     value.view=view;value.projection=projection;value.identity=std::uint64_t(context)<<32;
     value.generation=(producer_epoch<<32)|++generation_serial;value.sample=++publication_serial;
@@ -277,7 +278,12 @@ inline const scene_source::Camera *hold_matrices(unsigned context,const scene_so
     for(auto &entry:cameras)if(entry.context==context){slot=&entry;break;}
     if(!slot)for(auto &entry:cameras)if(!entry.context){slot=&entry;break;}
     if(!slot)slot=&cameras[next++%cameras.size()];
-    *slot={context,0,value};return &slot->camera;
+    *slot={context,0,value};return slot;
+}
+inline const scene_source::Camera *hold_matrices(unsigned context,const scene_source::Matrix &view,
+                                               const scene_source::Matrix &projection) noexcept {
+    const auto *publication=hold_matrix_publication(context,view,projection);
+    return publication ? &publication->camera : nullptr;
 }
 inline const scene_source::Camera *resolve_matrices(unsigned context) noexcept {
     if((context&15u) || !span(context,208))return nullptr;
@@ -293,6 +299,16 @@ inline const scene_source::Camera *resolve(unsigned context) noexcept {
 
 // Retained placements share the exact sample without embedding it in each
 // transport item. Replacing a camera publication drops only the owner's copy.
+inline const std::shared_ptr<const scene_source::Camera> *camera_lease(Publication &publication) {
+    if(!publication.lease || publication.lease->sample!=publication.camera.sample)
+        publication.lease=std::make_shared<const scene_source::Camera>(publication.camera);
+    return &publication.lease;
+}
+inline const std::shared_ptr<const scene_source::Camera> *hold_matrices_lease(
+    unsigned context,const scene_source::Matrix &view,const scene_source::Matrix &projection) {
+    auto *publication=hold_matrix_publication(context,view,projection);
+    return publication ? camera_lease(*publication) : nullptr;
+}
 inline const std::shared_ptr<const scene_source::Camera> *resolve_lease(unsigned context) {
     auto *publication=find_publication(context);
     if(!publication) {
@@ -303,11 +319,7 @@ inline const std::shared_ptr<const scene_source::Camera> *resolve_lease(unsigned
             break;
         }
     }
-    if(!publication)return nullptr;
-    const auto &camera=publication->camera;
-    if(!publication->lease || publication->lease->sample!=camera.sample)
-        publication->lease=std::make_shared<const scene_source::Camera>(camera);
-    return &publication->lease;
+    return publication ? camera_lease(*publication) : nullptr;
 }
 
 // The ordinary field draw composes this exact world-to-clip matrix once
