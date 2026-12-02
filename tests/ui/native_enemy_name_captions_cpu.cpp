@@ -143,6 +143,8 @@ void harmonics() {
             st64(list+32,0x11907c);st64(list+48,0x2f41b8);
             screen_source::Draw draw;
             draw.count=2;draw.textured=draw.blend=true;
+            const auto atlas_width=ld16(sprite)==783 ? 256u : 128u;
+            draw.texture.tex0=std::uint64_t(std::countr_zero(atlas_width))<<26;
             draw.texture.image={0xadeae0u+ld16(sprite)*320u,0,0};
             const auto x=(1728u+ld16(descriptor+4))*16, y=(1824u+ld16(descriptor+6))*16;
             const auto width=mode==5?ld32(descriptor+16):ld16(sprite+10);
@@ -150,7 +152,10 @@ void harmonics() {
             const auto u=ld16(sprite+2)*16u+8, v=ld16(sprite+4)*16u+8;
             draw.vertices[0]={x,y,1,0x80808080u,u,v};
             draw.vertices[1]={x+width*16,y+height*16,1,0x80808080u,u+ld16(sprite+10)*16,v+ld16(sprite+12)*16};
-            if(mode==3)std::swap(draw.vertices[0].u,draw.vertices[1].u);
+            if(mode==3) {
+                draw.vertices[0].u=(ld16(sprite+6)+atlas_width)*16u+8u;
+                draw.vertices[1].u=(ld16(sprite+2)+atlas_width)*16u-8u;
+            }
             std::vector<screen_source::Draw> parts;
             const auto publish=[&](Cpu &,const screen_source::Draw &part){parts.push_back(part);};
             const bool handled=submit_harmonics(c,draw,publish);
@@ -164,6 +169,9 @@ void harmonics() {
                   parts.back().vertices[1].u==draw.vertices[1].u,"full atlas interval retained");
             for(unsigned i=0;i<parts.size();++i) {
                 const auto &part=parts[i];
+                const auto period=mode==3 ? atlas_width : 0u;
+                check(part.sample_u[0]==period+ld16(sprite+2) && part.sample_u[1]==period+ld16(sprite+6)+1,
+                      "linear taps retain the complete atlas tile and its original repeat period");
                 check(part.vertices[0].x<part.vertices[1].x && part.vertices[0].y==y &&
                       part.vertices[1].y==draw.vertices[1].y && part.texture.image==draw.texture.image &&
                       part.vertices[0].rgba==draw.vertices[0].rgba,"only native horizontal placement changes");

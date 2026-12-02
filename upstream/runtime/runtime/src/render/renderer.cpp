@@ -303,6 +303,10 @@ bool valid_screen(const screen_source::Draw &draw) {
     default:return false;
     }
     if(draw.textured && !at1::hud_source::valid(draw.texture))return false;
+    const auto [first_u,past_u]=draw.sample_u;
+    if((first_u || past_u) && (!draw.textured || !draw.texture.image || !draw.fixed_uv || draw.canvas || draw.paint ||
+                  draw.topology!=T::rectangle || first_u>=past_u ||
+                  std::min(draw.vertices[0].v,draw.vertices[1].v)<8))return false;
     if(draw.paint) {
         const auto &paint=*draw.paint;
         const auto &texture=paint.texture;
@@ -763,7 +767,8 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
             std::uint8_t(v.rgba>>16),std::uint8_t(v.rgba>>24),v.q,v.s,v.t,v.u,v.v,v.fog};
     }
     const auto emit=[&](const Vertex *v,unsigned count) {
-        gpu::draw(state,v,int(count));
+        const auto [first_u,past_u]=draw.sample_u;
+        gpu::draw(state,v,int(count),std::uint32_t(first_u)|(std::uint32_t(past_u)<<16));
         ++g_primitives;
     };
     if(draw.paint) {

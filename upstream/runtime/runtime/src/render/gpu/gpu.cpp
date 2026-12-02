@@ -913,6 +913,7 @@ struct SpriteImageMaterial {
     scene_source::PaletteSource palette;
     owned_image::TextureLease texture;
     std::uint64_t surface{};
+    std::uint32_t sample_u{};
     bool operator==(const SpriteImageMaterial &) const = default;
 };
 struct Batch {
@@ -3730,6 +3731,7 @@ static void append_scene_material(Batch &batch, const std::uint32_t *raster,
     material.mip_policy = mipmaps[0];
     material.image = source.texture;
     material.surface = source.surface;
+    material.sample_u = source.sample_u;
     batch.last_source = source;
     batch.any_mip |= material.mip_policy != 0;
 }
@@ -3810,7 +3812,7 @@ static std::optional<hw::ScenePartySprite> scene_party_sprite(const Vertex *v,un
         source.reserved,packets::scene_party_card(source.family)}};
 }
 
-static bool draw_impl(const State &st, const Vertex *v, int count) {
+static bool draw_impl(const State &st, const Vertex *v, int count, std::uint32_t sample_u) {
     if (draw_original_hud(st,v,count))return true;
     std::uint64_t attr = st.prim;
     const std::uint32_t prim = static_cast<std::uint32_t>(st.prim) & 7u;
@@ -3830,7 +3832,8 @@ static bool draw_impl(const State &st, const Vertex *v, int count) {
     }
     const std::uint32_t *setup = cache.setup;
     const std::uint32_t flags = cache.flags;
-    const auto source_image=scene_sprite_image(st,v,count,setup,cache.mip);
+    auto source_image=scene_sprite_image(st,v,count,setup,cache.mip);
+    source_image.sample_u=sample_u;
     const bool fst = flags & 16u, iip = flags & 1u;
     const int ofx = static_cast<int>(c.xyoffset & 0xFFFFu), ofy = static_cast<int>((c.xyoffset >> 32) & 0xFFFFu);
     const int scax0 = static_cast<int>(setup[10] & 0xFFFFu), scax1 = static_cast<int>(setup[10] >> 16);
@@ -3950,8 +3953,8 @@ static bool draw_impl(const State &st, const Vertex *v, int count) {
         ? scene_battle_caption(request,setup,v,count,prim) : battle::no_caption;
     const bool same_caption = !track_texture || (!b.material_evidence.empty() &&
         b.material_evidence.back().caption == caption);
-    const bool same_image = materials && b.last_source == source_image;
-    const bool same_material = same_image && same_caption &&
+    const bool same_source = materials && b.last_source == source_image;
+    const bool same_material = same_source && same_caption &&
         (b.setup_serial == cache.serial ||
          (std::equal(b.materials.back().raster.words.begin(),b.materials.back().raster.words.end(),setup) &&
           b.materials.back().mip_policy == cache.mip[0] &&
@@ -4006,8 +4009,8 @@ static bool draw_impl(const State &st, const Vertex *v, int count) {
     return true; // the ordered batch owns this primitive
 }
 
-void draw(const State &st, const Vertex *v, int count) {
-    draw_impl(st,v,count);
+void draw(const State &st, const Vertex *v, int count, std::uint32_t sample_u) {
+    draw_impl(st,v,count,sample_u);
 }
 
 

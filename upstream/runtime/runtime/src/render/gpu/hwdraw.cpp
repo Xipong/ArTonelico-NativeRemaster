@@ -5931,6 +5931,13 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             w[45] = static_cast<std::uint32_t>(feedback_offset[1]);
             w[46] = feedback_phase[0]; // exact bilinear X phase / 256
             w[47] = feedback_phase[1]; // exact bilinear Y phase / 256
+        } else if (material.sample_u) {
+            using namespace native_sprite_sampling;
+            const auto upper_center=(material.sample_u>>16)-1u;
+            const auto centers=(material.sample_u&65535u)|(upper_center<<16);
+            // The producer only supplies this chart for V at or above its
+            // first possible texel center. Keep the existing V sampling.
+            Footprint{{centers,0xffff0000u},Chart::linear_centers}.apply(w);
         } else if (point_cells || atlas_bounds) {
             using namespace native_sprite_sampling;
             Footprint footprint;

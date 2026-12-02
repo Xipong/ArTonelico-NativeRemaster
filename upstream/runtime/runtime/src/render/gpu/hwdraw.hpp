@@ -93,6 +93,7 @@ struct SceneMaterial {
     std::shared_ptr<const native_image::Texture> image;
     std::uint64_t surface{};
     SceneReplacement replacement;
+    std::uint32_t sample_u{}; // half-open U range, first low and past-last high
 };
 
 struct SceneBatch {

@@ -44,7 +44,7 @@ struct SurfaceTarget {
 extern Mode g_current_mode;  // set by init(); read through mode() on every shape, so it is not a call
 inline Mode mode() { return g_current_mode; }
 bool init(Mode m, const SurfaceTarget *target = nullptr);
-void draw(const State &s, const Vertex *v, int count);
+void draw(const State &s, const Vertex *v, int count, std::uint32_t sample_u=0);
 // Direct, ordered source object: transforms/camera never rebuild local vertices.
 void draw_world_geometry(const State &,const scene_source::WorldDraw &,const scene_source::Camera *camera=nullptr);
 void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes);
