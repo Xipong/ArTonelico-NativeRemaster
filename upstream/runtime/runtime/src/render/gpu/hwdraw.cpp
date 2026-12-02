@@ -468,9 +468,12 @@ unsigned native_attachment_blend(const std::uint32_t *s,Look &l,BlendSource sour
     const bool world=source!=BlendSource::screen;
     const auto alpha_test=(s[0]&64u) ? s[7]&7u : 1u;
     const auto alpha_fail=(s[7]>>4)&3u;
-    // A cutout discards both targets. A failing RGB_ONLY sample may
-    // preserve a writable alpha byte and still needs the ordered merge.
-    if ((s[0]&64u) && (!world || (alpha_test!=1u && alpha_fail==3u && !s[3] && (l.mask&8u))))
+    // Screen shading already evaluates the alpha test before blending.
+    // With masked Z and CT24 there is neither a conditional depth output
+    // nor a writable alpha byte that a failed test could need to preserve.
+    const bool screen_alpha_test=s[3]==PSMCT24 && !l.zwrite && !l.two_pass;
+    const bool preserve_alpha=alpha_test!=1u && alpha_fail==3u && !s[3] && (l.mask&8u);
+    if ((s[0]&64u) && ((!world && !screen_alpha_test) || preserve_alpha))
         return 0;
     unsigned channels=0;
     for (unsigned i=0;i<(s[3] ? 3u : 4u);++i) {
@@ -9645,21 +9648,37 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             const auto begin=LV.cursor-1;
             unsigned count=1;
             field.reset();
-            if (op.kind==LOp::Copy && LV.ops.size()-begin>=4) {
-                const auto &g=*op.g;
-                const auto shape=[&](std::size_t at,bool composed_only=true) -> const Run* {
-                    const auto &copy=LV.ops[at], &draw=LV.ops[at+1];
-                    if (copy.kind!=LOp::Copy || (composed_only && !copy.snapshot_shape) || copy.g!=op.g || copy.after!=op.after ||
-                        draw.kind!=LOp::Draw || draw.g!=op.g || draw.after!=op.after || draw.run_count!=1 ||
-                        !draw.destination_snapshot || draw.clear || draw.clear_color || draw.clear_depth || draw.storage_depth ||
-                        draw.motion_seed || draw.motion_reset_color || draw.motion_reset_z || draw.src ||
-                        !same_planes(draw.surface_layout,op.surface_layout)) return nullptr;
-                    if (LV.motion_capture && at!=begin && draw.motion_marked && !LV.ops[begin+1].motion_marked &&
-                        (!g.motion || !g.motion->native || g.motion->depth_revision!=g.depth_owner->motion_revision)) return nullptr;
-                    const auto &run=LV.runs[draw.run_first];
-                    const bool one_shape=run.shapes==1 && (run.vertices==3 || (composed_only && run.vertices==6));
-                    return run.look.native_compose && !run.look.gs_source_over && one_shape ? &run : nullptr;
-                };
+            const auto &g=*op.g;
+            const auto shape=[&](std::size_t at,bool composed_only=true) -> const Run* {
+                const auto &copy=LV.ops[at], &draw=LV.ops[at+1];
+                if (copy.kind!=LOp::Copy || (composed_only && !copy.snapshot_shape) || copy.g!=op.g || copy.after!=op.after ||
+                    draw.kind!=LOp::Draw || draw.g!=op.g || draw.after!=op.after || draw.run_count!=1 ||
+                    !draw.destination_snapshot || draw.clear || draw.clear_color || draw.clear_depth || draw.storage_depth ||
+                    draw.motion_seed || draw.motion_reset_color || draw.motion_reset_z || draw.src ||
+                    !same_planes(draw.surface_layout,op.surface_layout)) return nullptr;
+                if (LV.motion_capture && at!=begin && draw.motion_marked && !LV.ops[begin+1].motion_marked &&
+                    (!g.motion || !g.motion->native || g.motion->depth_revision!=g.depth_owner->motion_revision)) return nullptr;
+                const auto &run=LV.runs[draw.run_first];
+                const bool one_shape=run.shapes==1 && (run.vertices==3 || (composed_only && run.vertices==6));
+                return run.look.native_compose && !run.look.gs_source_over && one_shape ? &run : nullptr;
+            };
+            // A read-only integer depth owner can serve multiple ordered
+            // draws directly, including overlapping attachment blends.
+            // With no destination texture taps, overlap cannot require a
+            // copy or a render-pass break.
+            const auto reads_live_depth=[&](std::size_t at) {
+                const auto *run=shape(at);
+                const auto &copy=LV.ops[at];
+                return run && !run->look.zwrite && !run->look.two_pass &&
+                    copy.copy_exact_depth && !copy.copy_color;
+            };
+            if (op.kind==LOp::Copy && LV.ops.size()-begin>=4 &&
+                op.surface_layout.valid() && !force_snapshot_z() && reads_live_depth(begin)) {
+                for (auto at=begin+2; count<max_group_ops && at+1<LV.ops.size() && reads_live_depth(at); at+=2)
+                    ++count;
+            }
+            const bool shared_live_depth=count>1;
+            if (!shared_live_depth && op.kind==LOp::Copy && LV.ops.size()-begin>=4) {
                 const auto footprint=[&](const LOp &copy,const Run &run) {
                     batch::Footprint f{rect(copy),{},run.vertices==3 && g.w<=16384 && g.h<=16384};
                     if (!f.inside) return f; // Rectangles use their conservative copy rectangle.
@@ -9744,7 +9763,11 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             }
             compare_group=nullptr;
             z_compare.fill(ZCompare::snapshot);
-            if (!field.metadata && op.kind==LOp::Copy && op.copy_exact_depth && op.g->depth_owner->exact_float_view &&
+            if (shared_live_depth) {
+                g.depth_owner->ensure_integer(enc,unsigned(g.w),unsigned(g.h));
+                std::fill_n(z_compare.begin(),count,ZCompare::live_integer);
+                compare_group=&LV.ops[begin+1];
+            } else if (!field.metadata && op.kind==LOp::Copy && op.copy_exact_depth && op.g->depth_owner->exact_float_view &&
                 !force_snapshot_z()) {
                 bool z16_range=op.g->depth_owner->z16_range;
                 for (unsigned i=0;i<count && begin+2*i+1<LV.ops.size();++i) {
@@ -9829,6 +9852,8 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                     field_elided_bytes+=(field.sample_count-(field.direct ? 0u : field.bounds.area()))*8;
                     if (field.direct) { ++field_direct_groups; field_direct_bytes+=field.bounds.area()*8; }
                 }
+            } else if (shared_live_depth) {
+                snapshot_group_end=begin+2*count;
             } else if (count>1) {
                 if (trace_copies) { ++snapshot_groups; snapshot_shapes+=count; }
                 snapshot_group_end=begin+2*count;
@@ -10241,11 +10266,12 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                 // state keep their raster order in one draw. Legal render-pass
                 // groups already protect texture reads against earlier writes.
                 auto vertices=r.vertices;
-                const bool join_ordinary=ordinary(*item.op) && !r.look.gs_source_over && !r.look.native_compose;
-                while (group && join_ordinary && i+1<run_count) {
+                const bool join_draws=live_exact_depth ||
+                    (ordinary(*item.op) && !r.look.gs_source_over && !r.look.native_compose);
+                while (group && join_draws && i+1<run_count) {
                     const auto &next=items[i+1];
                     const auto &s=*next.run;
-                    if ((item.op!=next.op && (!join_ordinary || !ordinary(*next.op))) || next.group!=group ||
+                    if ((!live_exact_depth && item.op!=next.op && !ordinary(*next.op)) || next.group!=group ||
                         !(s.look==r.look) ||
                         s.first_vertex!=r.first_vertex+vertices || std::memcmp(s.scissor,r.scissor,sizeof r.scissor)) break;
                     vertices+=s.vertices;
