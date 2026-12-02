@@ -112,9 +112,16 @@ bool submit_battle_numbers(const ::at1::battle_numbers::Draw &draw) {
 bool submit_world_geometry(Cpu &cpu,unsigned depth,const scene_source::WorldDraw &draw) {
     fake::action("world");fake::check(cpu.pc==0x1234 && depth==7 && draw.resource==71,"world source changed");return true;
 }
+bool submit_world_batch(Cpu &,unsigned,std::vector<scene_source::WorldDraw> &&) {
+    throw std::runtime_error("startup must register, not execute, the World batch callback");
+}
 bool submit_world_placement(Cpu &,unsigned,const std::shared_ptr<const scene_source::WorldDraw> &,
                             const std::shared_ptr<const scene_source::Camera> &,bool) {
     throw std::runtime_error("startup must register, not execute, the field placement callback");
+}
+bool submit_world_placement_batch(Cpu &,unsigned,const std::shared_ptr<const at1_geometry::WorldPlacementRoster> &,
+                                  const std::shared_ptr<const scene_source::Camera> &,std::uint64_t) {
+    throw std::runtime_error("startup must register, not execute, the placement batch callback");
 }
 void finish_field_placements() {
     throw std::runtime_error("startup must register, not execute, the field placement finish callback");
@@ -222,6 +229,7 @@ int main(int argc, char **argv) {
         const bool native_ink = !refused;
         namespace world = ps2::at1_geometry;
         check(bool(world::world_submit.load())==native_ink && bool(world::world_material.load())==native_ink &&
+              bool(world::world_batch_submit.load())==native_ink && bool(world::world_placement_batch_submit.load())==native_ink &&
               bool(world::world_retire.load())==native_ink && bool(world::world_uv_prepare.load())==native_ink &&
               bool(world::world_uv_resolve.load())==native_ink && bool(world::world_mesh_prepare.load())==native_ink &&
               bool(ps2::at1_tim2_transfer::submit.load())==native_ink &&
