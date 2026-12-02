@@ -379,7 +379,7 @@ void Ring::notify_consumer([[maybe_unused]] std::uint32_t waiting) {
 }
 
 bool Ring::wait_for_deadline(std::chrono::steady_clock::time_point deadline,
-                             std::uint32_t seen, bool held_marker) {
+                             std::uint32_t seen, bool held_marker, [[maybe_unused]] bool passive) {
     using Clock = std::chrono::steady_clock;
     if (wake_ticket() != seen || Clock::now() >= deadline) return true;
 #ifdef _WIN32
@@ -405,13 +405,19 @@ bool Ring::wait_for_deadline(std::chrono::steady_clock::time_point deadline,
         const bool stats = this == &g_render && qs_on();
         const auto begin = stats ? now_us() : 0;
 #ifdef _WIN32
-        const auto nanoseconds = [](Clock::time_point value) {
-            return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(value.time_since_epoch()).count());
-        };
-        supported = host_simulation::try_wait_for_deadline(nanoseconds(deadline),1'000'000'000,
-            [&] { return nanoseconds(Clock::now()); },
-            [&](std::int64_t duration) { return deadline_wait_->timer.block(duration,deadline_wait_->wake); },
-            [] { YieldProcessor(); },interrupted);
+        if (passive) {
+            using TimerTick = std::chrono::duration<std::int64_t,std::ratio<1,10'000'000>>;
+            const auto remaining=std::chrono::ceil<TimerTick>(deadline-Clock::now()).count();
+            if (remaining>0) supported=deadline_wait_->timer.block(remaining,deadline_wait_->wake);
+        } else {
+            const auto nanoseconds = [](Clock::time_point value) {
+                return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(value.time_since_epoch()).count());
+            };
+            supported = host_simulation::try_wait_for_deadline(nanoseconds(deadline),1'000'000'000,
+                [&] { return nanoseconds(Clock::now()); },
+                [&](std::int64_t duration) { return deadline_wait_->timer.block(duration,deadline_wait_->wake); },
+                [] { YieldProcessor(); },interrupted);
+        }
 #elif defined(__linux__)
         const auto remaining = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline-Clock::now()).count();
         if (remaining>0) {

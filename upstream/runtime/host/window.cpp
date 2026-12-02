@@ -2318,8 +2318,9 @@ void wait_until(std::uint64_t target) {
 bool wait_for_original_deadline(bool held_marker, std::uint32_t observed_wake) {
     namespace hp = host_presentation;
     using namespace std::chrono_literals;
+    const bool clocked=hp::source_edge.original_clocked();
     const bool held_motion=held_marker && hp::source_edge.motion_hz()!=0;
-    if ((!hp::source_edge.original_clocked() && !held_motion) ||
+    if ((!clocked && !held_motion) ||
         ps2::render_wake_ticket()!=observed_wake) return false;
     namespace gpu = ps2::renderer::gpu;
     // The protected turn also accounts for the presentation cap, which can
@@ -2331,10 +2332,10 @@ bool wait_for_original_deadline(bool held_marker, std::uint32_t observed_wake) {
     // original. A queued marker needs short slices even when further away.
     if (remaining<=hp::Clock::duration{} || (!held_marker && remaining>6ms) ||
         ps2::render_wake_ticket()!=observed_wake) return false;
-    const auto slice=std::min(remaining,std::chrono::duration_cast<hp::Clock::duration>(2ms));
-    // A finished GPU job or a released source must interrupt this wait. A
-    // second, unrelated SDL timer previously hid those wakes for up to 2 ms.
-    return ps2::wait_render_deadline(now+slice,observed_wake,held_marker);
+    // Keep polling SDL during idle waits and checking ring pressure behind a held marker.
+    const auto limit=clocked && !held_marker ? 4ms : 2ms;
+    const auto slice=std::min(remaining,std::chrono::duration_cast<hp::Clock::duration>(limit));
+    return ps2::wait_render_deadline(now+slice,observed_wake,held_marker,clocked);
 }
 #endif
 
