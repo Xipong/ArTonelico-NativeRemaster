@@ -184,12 +184,16 @@ constexpr unsigned glyph_pixels = 14;
 // plate under it). Leave five logical pixels after its bottom at y=231.
 constexpr unsigned help_y = 236, help_pitch = glyph_pixels, child_canvas_y = 4, canvas_height = 268;
 constexpr unsigned help_caption_inset_y = 8; // inside the unscaled Sound-frame caps
+constexpr unsigned child_canvas_width = 432, wide_child_canvas_width = 480;
 struct Plate { std::uint16_t x, y, width, height; };
+constexpr Plate entry_plate{16,224,132,26};
+constexpr int wide_left = 43, wide_step = 4, wide_width = 400;
 constexpr Plate row_plate(unsigned row) {
     return {std::uint16_t(56 + 6 * row), std::uint16_t(27 + 29 * row), 322, 26};
 }
-constexpr Plate help_plate(const PageBinding &b) {
-    return {std::uint16_t(b.pc_help[0]), help_y, std::uint16_t(b.pc_help[1]),
+constexpr Plate help_plate(const PageBinding &b, bool wide = false) {
+    return {std::uint16_t(wide ? wide_left + wide_step*(rows-1) : b.pc_help[0]),
+            help_y, std::uint16_t(wide ? wide_width : b.pc_help[1]),
             std::uint16_t(2*help_caption_inset_y + help_pitch + glyph_pixels)};
 }
 
@@ -201,10 +205,12 @@ constexpr bool help_layout_valid(const PageBinding &b) {
 }
 // Keep the original chrome and a shallow stagger in source coordinates.
 // The native scene projects these sprites and the glyph canvas together.
-constexpr int wide_left = 43, wide_step = 4;
 constexpr Plate child_plate(unsigned i, bool wide) {
     auto p = row_plate(i);
-    if (wide) p.x = std::uint16_t(wide_left + wide_step * i);
+    if (wide) {
+        p.x = std::uint16_t(wide_left + wide_step * i);
+        p.width = wide_width;
+    }
     return p;
 }
 constexpr int arrow_width = 16, arrow_height = 20, wide_arrow_gap = 4;
@@ -216,11 +222,13 @@ constexpr Plate child_arrow(Plate p, bool right, bool wide) {
 enum class TextRole { entry, heading, row, help };
 struct TextStyle { std::uint16_t x, y; unsigned size; TextRole role; };
 constexpr TextStyle text_style(unsigned i, const PageBinding &b, bool wide = false) {
-    if (i == entry_index) return {20,232,glyph_pixels,TextRole::entry}; // unchanged parent entry
+    if (i == entry_index)
+        return {entry_plate.x+10, entry_plate.y+(entry_plate.height-glyph_pixels)/2,
+                glyph_pixels,TextRole::entry};
     if (i == 0) return {std::uint16_t(child_plate(0,wide).x + 10),child_canvas_y,glyph_pixels,TextRole::heading};
     constexpr unsigned size = glyph_pixels;
     if (i == help_index)
-        return {std::uint16_t(b.pc_help[0] + b.pc_help[2]),
+        return {std::uint16_t(help_plate(b,wide).x + b.pc_help[2]),
                 std::uint16_t(help_y + help_caption_inset_y), size, TextRole::help};
     const auto plate = child_plate(i-1,wide);
     return {std::uint16_t(plate.x + 10),std::uint16_t(plate.y + (plate.height-size)/2),size,TextRole::row};
@@ -462,6 +470,14 @@ void place_chrome(std::uint32_t addr, Plate p, bool visible) {
     put(addr + 4, p.x); put(addr + 6, p.y);
     put(addr + 8, std::uint16_t(visible ? 0 : 0xffff));
 }
+void prepare_root_entry(std::uint32_t h, const PageBinding &b, bool selected) {
+    const auto address=h+root_offset+b.widget_bytes;
+    const auto art=selected ? selection : plate;
+    copy(address,b.pc_chrome.data()+art*widget_bytes,widget_bytes);
+    place_chrome(address,entry_plate,true);
+    put(address+16,std::uint32_t(entry_plate.width));
+    put(address+20,std::uint32_t(entry_plate.height));
+}
 void create_child(std::uint32_t h, const PageBinding &b) {
     const auto list = h + child_offset;
     const auto skin_widget = [&](unsigned slot, Chrome art, Plate p, bool visible) {
@@ -529,6 +545,13 @@ void decorate_child_chrome(std::uint32_t h, const PageBinding &b, const HostView
         const auto p = child_plate(i,v.widescreen);
         place(i,plate,p,true);
         place(bezel_slot+i,bezel,p,true);
+    }
+    const auto help=help_plate(b,v.widescreen);
+    for (const auto slot:{rows,bezel_slot+rows}) {
+        const auto address=list+slot*widget_bytes;
+        const bool visible=slot==rows || ps2::load<std::uint16_t>(b.pc_help_frame.data())!=0;
+        place_chrome(address,help,visible);
+        put(address+16,std::uint32_t(help.width));
     }
     const auto p = child_plate(selected < rows ? selected : 0,v.widescreen);
     place(highlight_slot,selection,p,selected < rows);
@@ -609,10 +632,11 @@ void initialize_page(Cpu &c, const PageBinding &b) {
         read<std::uint16_t>(owner + b.selected_offset) != 0 ||
         !span(b.widgets, b.widget_bytes)) return;
     copy(h + root_offset, PS2_RAM + b.widgets, b.widget_bytes);
-    text_widget(h + root_offset + b.widget_bytes, h, entry_index, b);
-    for (unsigned i = 0; i < 48; ++i) put(h + root_offset + b.widget_bytes + 48 + i, std::uint8_t(0));
+    prepare_root_entry(h,b,false);
+    text_widget(h + root_offset + b.widget_bytes + widget_bytes, h, entry_index, b);
+    put(h + root_offset + b.widget_bytes + 2*widget_bytes, std::uint32_t(0));
 
-    string(h, 0, "PC SETTINGS"); string(h, entry_index, "PC settings");
+    string(h, 0, "PC SETTINGS"); string(h, entry_index, "  PC settings");
     put(owner, h + root_offset);
     put(owner + b.rows_offset, std::uint16_t(7));
     // Real selector initializer already established its 1024-cell storage.
@@ -805,7 +829,8 @@ void decorate_page(Cpu &c, const PageBinding &b) {
         c.r[31].d[0] != b.prepare_continuation || c.r[28].d[0] != b.global_pointer) return;
     const auto selected = read<std::uint16_t>(owner + b.selected_offset);
     if (read<std::uint32_t>(h + 12) == 1) {
-        string(h, entry_index, selected == 6 ? "> PC settings" : "  PC settings"); return;
+        prepare_root_entry(h,b,selected==6);
+        return;
     }
     if (read<std::uint32_t>(h + 12) != 2 || read<std::uint32_t>(owner) != h + child_offset) return;
     const auto state = view();
@@ -1100,13 +1125,14 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     const auto list = c.r[16].w[0], sp = c.r[29].w[0], context = c.r[19].w[0];
     // Only replace the text suffix. Never cover the retail System artwork:
     // the background, plates, bezels and arrows use the original sprite path.
-    const auto root_delta=root_offset+b.widget_bytes+b.owner_bytes;
+    const auto root_text=root_offset+b.widget_bytes+widget_bytes;
+    const auto root_delta=root_text+b.owner_bytes;
     const auto root_owner=list>=root_delta?list-root_delta:0;
     const auto root_h=root_owner?header(root_owner,b):0;
     const bool is_root=root_h && read<std::uint32_t>(root_h+12)==1 &&
         read<std::uint32_t>(root_owner)==root_h+root_offset;
 
-    const auto list_offset=is_root?root_offset+b.widget_bytes:child_text_offset;
+    const auto list_offset=is_root?root_text:child_text_offset;
     // At most one diagnostic per guard, only for our authenticated child.
     // The normal accepted path does not do extra guest reads for diagnostics.
     const auto refuse = [&](unsigned reason) {
@@ -1146,7 +1172,8 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     const bool wide_child = !is_root && capture_view.view.widescreen;
     const int origin_x=int(fx/16-1728), origin_y=int(fy/16-1824);
     const int canvas_y = is_root ? 0 : child_canvas_y;
-    ui::Canvas canvas{origin_x,origin_y+canvas_y,432,canvas_height,{},2};
+    ui::Canvas canvas{origin_x,origin_y+canvas_y,wide_child ? wide_child_canvas_width : child_canvas_width,
+                      canvas_height,{},2};
     std::vector<ui::Quad> quads;
     const auto language = [] {
         std::lock_guard lock(pc_settings_text_mutex);
@@ -1193,8 +1220,9 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         const auto draw_line = [&] {
             switch (style.role) {
             case TextRole::help:
-                return draw_pc_help(text,x,y,int(b.pc_help[1]-2*b.pc_help[2]),raster,quads);
+                return draw_pc_help(text,x,y,int(help_plate(b,wide_child).width-2*b.pc_help[2]),raster,quads);
             case TextRole::entry:
+                return draw_pc_row(text,x,entry_plate.x+entry_plate.width-10,y,raster,quads);
             case TextRole::heading:
                 return ::at1::text_renderer::line(text,x,y,raster,quads);
             case TextRole::row: {
@@ -1221,7 +1249,9 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         if (is_root || row) {
             if (quads.size()==first) return refuse(8);
             auto &box=pointer.bounds[is_root?0:i-1];
-            if (wide_child) {
+            if (is_root) {
+                box=plate_box(entry_plate,origin_x,origin_y,pointer.wide,x_scale);
+            } else if (wide_child) {
                 const auto plate=child_plate(i-1,true);
                 box=plate_box(plate,origin_x,origin_y,true,x_scale);
             }

@@ -133,6 +133,7 @@ class NativeSystemPageTests(unittest.TestCase):
                        '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-Wno-attributes',
                        '-I' + str(output), '-I' + str(ROOT / 'native'),
                        '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
+                       '-I' + str(ROOT / 'upstream/runtime/engine/include'),
                        '-I' + str(ROOT / 'upstream/runtime/host'),
                        str(ROOT / 'tests/native_system_page_test.cpp'), str(ROOT / 'native/at1_system_menu.cpp'),
                        str(ROOT / 'native/at1_widescreen.cpp'),

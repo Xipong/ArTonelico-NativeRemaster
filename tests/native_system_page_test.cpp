@@ -70,7 +70,7 @@ bool mixed_edit = false, saw_mixed_ink = false;
 unsigned interpolation_commands = 0;
 bool japanese = false, japanese_subpage = false;
 const char *visual_output = nullptr;
-unsigned help_frames = 0, help_slices = 0;
+unsigned help_frames = 0, help_slices = 0, pc_entry_plates = 0;
 std::uint32_t active_help_frame = 0;
 constexpr unsigned draw_context = 0x00ade9c0;
 bool fixture_raster(char32_t scalar, at1::native_ui::Glyph &glyph) {
@@ -98,7 +98,7 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
     const auto child=std::any_of(canvas.glyphs.begin(),canvas.glyphs.end(),[](const auto &q){return q.y==0;});
     const bool wide_child=widescreen && child;
     check(at1::native_ui::valid(canvas) && canvas.y == (child ? 56 : 52) &&
-          canvas.x==179 && canvas.width==432,
+          canvas.x==179 && canvas.width==(wide_child?480u:432u),
           "native canvas lost actual original pixel wrapper geometry");
     if (reject_native) return false;
     check(canvas.glyph_mode && canvas.rgba.empty() && canvas.glyph_opacity,
@@ -135,7 +135,7 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
                 return q.y==first_row_y;
             });
             check(first!=canvas.glyphs.end() &&
-                  (first_is_action ? first->x>first_left && first->x<first_left+151 : first->x==first_left),
+                  (first_is_action ? first->x>first_left && first->x<first_left+(wide_child?190:151) : first->x==first_left),
                   "first settings row isn't aligned to its plate");
             const auto bit=1u<<japanese_pages;
             if (!(japanese_ink&bit) && !ps2::ld64(0x01800000 - 6144 + 24)) {
@@ -152,8 +152,9 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
         for(const auto &q:canvas.glyphs)if(canvas.y+q.y >= 52+244) {
             const auto y=canvas.y+q.y;
             check(y==52+244 || y==52+258,"help escaped its two apertures");
-            check(at1::native_ui::origin24(q)>=152*24 && at1::native_ui::right24(q)<=394*24,
-                  "typed help escaped the retail Sound caption inset");
+            const int left=wide_child?77:152, right=wide_child?457:394;
+            check(at1::native_ui::origin24(q)>=left*24 && at1::native_ui::right24(q)<=right*24,
+                  "typed help escaped the Sound caption inset");
             next_lines+=y==52+258;
             ink.push_back(char(q.glyph.alpha4[0]));
         }
@@ -288,8 +289,9 @@ void fixture_external(Cpu &c, unsigned unit, unsigned entry, unsigned depth) {
         const auto u=104+8*(i%3), v=i/3;
         check(ld16(desc)==108 && ld16(desc+2)==u && ld16(desc+4)==start_v[v] &&
               ld16(desc+6)==u+7 && ld16(desc+8)==end_v[v],"Sound frame lost original atlas UVs or used speaker art");
-        const unsigned widths[]{8,246,8}, heights[]{8,28,8};
-        const unsigned xs[]{142,150,396}, ys[]{236,244,272};
+        const unsigned left=widescreen?67:142, width=widescreen?400:262;
+        const unsigned widths[]{8,width-16,8}, heights[]{8,28,8};
+        const unsigned xs[]{left,left+8,left+width-8}, ys[]{236,244,272};
         check(c.r[7].w[0]==(1728+179+xs[i%3])*16 && c.r[8].w[0]==(1824+52+ys[v])*16,
               "Sound frame slice destination does not meet its neighbours");
         if(entry==88) check(c.r[9].w[0]==16*widths[i%3] && c.r[10].w[0]==16*heights[v],
@@ -306,7 +308,20 @@ void fixture_external(Cpu &c, unsigned unit, unsigned entry, unsigned depth) {
             constexpr unsigned source_indices[]{1,2,4,5,6};
             const auto base = at1_system_page_binding.widgets;
             const auto type = ld16(widget+12);
-            constexpr unsigned panel_width=322;
+            const unsigned panel_width=widescreen?400:322;
+            const unsigned help_left=widescreen?67:142;
+            const unsigned help_width=widescreen?400:262;
+            const auto &binding=at1_system_page_binding;
+            const unsigned header=0x01800000-6144;
+            if (widget==header+64+binding.widget_bytes) {
+                const auto owner=header-binding.owner_bytes;
+                const auto selected=ld16(owner+binding.selected_offset)==6;
+                const auto authored=base+48*(selected?2:1);
+                check(ld32(widget)==ld32(authored) && ld16(widget+4)==16 && ld16(widget+6)==224 &&
+                      !ld16(widget+8) && ld32(widget+16)==132 && ld32(widget+20)==26,
+                      "PC entry did not submit the shared plate or its selected form");
+                ++pc_entry_plates;
+            }
             if (chrome_slot || (type == 11 && ld32(widget+16) == panel_width && ld16(widget+6) == 27)) {
                 const unsigned slot = chrome_slot++;
                 if (!slot) chrome_start = widget;
@@ -320,12 +335,12 @@ void fixture_external(Cpu &c, unsigned unit, unsigned entry, unsigned depth) {
                 if (slot<7) check(ld16(widget+8)==0 && ld32(widget+16)==panel_width &&
                                   (!widescreen || ld16(widget+4)==43+4*slot),
                                   "child retail plate was not visible at the authored width and stagger");
-                if (slot==7) check(ld16(widget+8)==0 && ld16(widget+4)==142 && ld16(widget+6)==236 &&
-                                   ld32(widget+16)==262 && ld32(widget+20)==44 && desc==ld32(base+40*48),
+                if (slot==7) check(ld16(widget+8)==0 && ld16(widget+4)==help_left && ld16(widget+6)==236 &&
+                                   ld32(widget+16)==help_width && ld32(widget+20)==44 && desc==ld32(base+40*48),
                                    "help did not adopt the source-bound Sound well plate and anchor");
                 if(slot==16) {
-                    check(ld16(widget+8)==0 && ld16(widget+4)==142 && ld16(widget+6)==236 &&
-                          ld32(widget+16)==262 && ld32(widget+20)==44 && desc>widget &&
+                    check(ld16(widget+8)==0 && ld16(widget+4)==help_left && ld16(widget+6)==236 &&
+                          ld32(widget+16)==help_width && ld32(widget+20)==44 && desc>widget &&
                           desc+180<=0x01800000,"missing private Sound frame on the help well");
                     const auto last_row_bezel=chrome_start+15*48;
                     check(ld16(widget+6)==ld16(last_row_bezel+6)+ld16(ld32(last_row_bezel)+12)+5,
@@ -552,7 +567,8 @@ int main(int argc, char **argv) {
             {8192,0},{0,0},{16384,0},{0,6}, // reopen and cancel child
             {16384,6}}); // original parent cancel => original cleanup and return
         wrapper(true);
-        check(saw_pc_entry && saw_pc_title && native_canvases>30, "native System captions were not published");
+        check(saw_pc_entry && saw_pc_title && pc_entry_plates && native_canvases>30,
+              "native System entry or child captions were not published");
         check(begins == 2 && cancels == 2 && applied == 2 && keeps == 1 && focus_rollbacks == 1,
               "transaction lifecycle incomplete");
         check(rates == std::set<int>({90,120,144,165,200,240}), "presentation command domain lost");
