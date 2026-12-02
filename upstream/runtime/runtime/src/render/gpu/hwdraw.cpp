@@ -8353,10 +8353,12 @@ bool record_prepared_world(At1HalEncoder encoder,SceneRenderPass &world_pass,
     if(uniform.buffer!=prepared.key.view) {
         if(!prepared.sample_group || prepared.sample_pose_page!=uniform.buffer) {
             auto key=prepared.key;key.view=uniform.buffer;
-            const auto group=create_scene_material_group(key);
+            const auto &texture=node.material->replacement ? node.material->replacement->texture : node.texture;
+            const auto group=world_scene_bindings().get(key,texture,[&]{return create_scene_material_group(key);},hit);
             if(!group)return false;
+            at1HalBindGroupAddRef(group);
             if(prepared.sample_group)at1HalBindGroupRelease(prepared.sample_group);
-            prepared.sample_group=group;prepared.sample_pose_page=uniform.buffer;hit=false;
+            prepared.sample_group=group;prepared.sample_pose_page=uniform.buffer;
         }
         paint.material=prepared.sample_group;
     }
@@ -8623,6 +8625,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     WorldPaint paint;
     paint.vertices=clipped ? world_floor_indices.get() : node.mesh->storage.get();
     const auto first_vertex=clipped ? 0u : node.mesh->first_vertex;
+    paint.first=first_vertex;
     paint.material_offsets={static_cast<std::uint32_t>(uniform.offset),static_cast<std::uint32_t>(program_uniform.offset)};
     paint.camera=camera->group.get();
     paint.camera_offset=camera_offset;
