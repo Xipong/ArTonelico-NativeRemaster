@@ -1,4 +1,5 @@
 #include "native_texture_cache.hpp"
+#include <chrono>
 #include <cstdlib>
 #include <iostream>
 #include <string_view>
@@ -26,6 +27,7 @@ static void lifetime() {
     const SourceKey source{42, 3, 5};
     std::vector<std::uint8_t> payload{4, 3, 2, 1, 0xff, 0xfe, 0xfd, 0xfc};
     const auto old = owner.upload(source, {2, 1, 0}, payload);
+    const auto original_save = owner.snapshot();
     check(old && old->id && old->revision, "source did not publish an image identity");
     check(owner.find(source) == old, "published resource cannot be found");
     check(owner.upload(source, {2, 1, 0}, payload) == old, "unchanged source was allocated again");
@@ -48,10 +50,10 @@ static void lifetime() {
     const auto reset = owner.upload(source, {2, 1, 0}, payload);
     check(reset->id != reloaded->id && reset->id != old->id, "reset reused a retained identity");
     equals(decode(*old, nullptr, 0, false, 2, 1), {0x01020304u, 0xfcfdfeffu}, "reset modified a retained old frame");
-    check(old->source_bytes == std::vector<std::uint8_t>{4,3,2,1,0xff,0xfe,0xfd,0xfc} &&
-          changed->source_bytes == payload, "retained source bytes changed after retirement and reset");
     const auto saved=owner.snapshot();
-    check(saved.size()==1 && saved.front().pixels==payload, "checkpoint lost current source bytes");
+    check(original_save.size()==1 && original_save.front().pixels==
+          std::vector<std::uint8_t>{4,3,2,1,0xff,0xfe,0xfd,0xfc} &&
+          saved.size()==1 && saved.front().pixels==payload,"checkpoint lost exact source revisions");
 }
 
 static void padding() {
@@ -59,14 +61,15 @@ static void padding() {
     const SourceKey key{11};
     std::vector<std::uint8_t> payload{0x21, 0x43, 0xa5, 0x77, 0x88};
     const auto first = owner.upload(key, {5, 1, 0x14}, payload);
+    const auto first_save = owner.snapshot();
     check(first && first->samples == std::vector<std::uint32_t>{1, 2, 3, 4, 5}, "nibble order changed");
     payload[2] = 0xf5; payload[3] = 0; payload[4] = 0;
     check(owner.upload(key, {5, 1, 0x14}, payload) == first, "padding created an image version");
     payload[2] = 0xf6;
     const auto next = owner.upload(key, {5, 1, 0x14}, payload);
     check(next != first && next->samples.back() == 6 && first->samples.back() == 5, "meaningful final nibble ignored");
-    check(first->source_bytes == std::vector<std::uint8_t>{0x21,0x43,0x05} &&
-          next->source_bytes == std::vector<std::uint8_t>{0x21,0x43,0x06},
+    check(first_save.at(0).pixels==std::vector<std::uint8_t>{0x21,0x43,0x05} &&
+          owner.snapshot().at(0).pixels==std::vector<std::uint8_t>{0x21,0x43,0x06},
           "source bytes retained padding or lost their immutable revision");
     const auto reshaped = owner.upload(key, {1, 5, 0x14}, payload);
     check(reshaped != next && reshaped->id == next->id && reshaped->revision != next->revision,
@@ -181,6 +184,43 @@ static void indexed_colors() {
            {0x81000000, 0x22334455, 0x81000002, 0x81000003}, "new material did not see palette update");
     equals(decode(*image, palette.get(), 0, false, 4, 1),
            {0x81000000, 0x81000001, 0x81000002, 0x81000003}, "old material lost frozen palette colors");
+
+    // Crop from a larger, strided image through a bank at nonzero offset.
+    for (const auto psm : {0x13u, 0x24u}) {
+        const unsigned colors = psm == 0x13u ? 256u : 16u;
+        constexpr unsigned stride = 48, w = 33, h = 15, base = 256;
+        constexpr std::array<std::uint32_t, 4> fixed{0, 0x001f, 0x83e0, 0x7c00};
+        constexpr std::array<std::uint32_t, 4> expanded{0, 0x110000f8, 0x9900f800, 0x11f80000};
+        std::array<std::uint32_t, 512> bank{};
+        std::bitset<512> covered;
+        for (unsigned j = 0; j < colors; ++j) {
+            bank[base + j] = ((0x80u + j % 4) << 24) | fixed[j % 4];
+            covered.set(base + j);
+        }
+        std::vector<std::uint8_t> bytes(psm == 0x13u ? stride * h : stride * h / 2);
+        std::vector<std::uint32_t> raw, expected;
+        for (unsigned y = 0; y < h; ++y) for (unsigned x = 0; x < stride; ++x) {
+            const auto k = x < w ? (x * 7 + y * 13) % (colors - 1) : colors - 1;
+            const auto off = y * stride + x;
+            if (psm == 0x13u) bytes[off] = std::uint8_t(k);
+            else bytes[off / 2] |= std::uint8_t(k << ((off % 2) * 4));
+            if (x < w) {
+                expected.push_back(expanded[k % 4]);
+                raw.push_back(bank[base + k]);
+            }
+        }
+        const auto src = owner.upload({psm}, {stride, h, psm}, bytes);
+        const auto verify = [&](unsigned cpsm = 0x0a) {
+            auto pal = owner.intern_palette(bank, covered);
+            return decode(*src, pal.get(), texa, true, w, h, cpsm, base);
+        };
+        check(verify() == expected, "full-bank decode changed a cropped indexed texture");
+        check(verify(1) == raw, "full CPSM24 bank lost inherited alpha");
+        covered.reset(base + colors - 1);
+        check(verify() == expected, "unused invalid palette index rejected a valid cropped texture");
+        covered.reset(base);
+        check(!verify(), "invalid selected index was used as a colour");
+    }
 }
 
 static void invalidity() {
@@ -308,6 +348,55 @@ static void decoder_reuse() {
     check(make()==first, "repeated palette contents did not reuse the original decode");
 }
 
+// A movie/texture revision can be replaced while its old draw remains alive.
+// Exercise both directly uploadable rows and shapes that must be repacked.
+static void direct_upload() {
+    At1HalDeviceImpl device;
+    At1HalQueueImpl queue;
+    ps2::renderer::gpu::hw::TextureDecoder decoder;
+    check(decoder.init(&device,&queue),"decoder init failed");
+    for(auto format:{0u,0x30u}) {
+        Registry owner;
+        const std::array<std::uint32_t,9> texels{
+            0x018a2301,0x10203040,0x7fabcdef,0xb0ffffff,0x80000000,0xdeddbbcc,
+            0x00010203,0xfffffffa,0x10203141};
+        // Misaligned transfer start plus trailing DMA padding.
+        auto payload=words(texels);
+        payload.insert(payload.begin(),0xf3);payload.push_back(0xf4);
+        const auto src=std::span(payload).subspan(1);
+        Texture t;
+        t.images[0]=owner.upload({7},{3,3,format},src);
+        t.width=3;t.height=2;
+        const auto old=decoder.acquire(t);
+        const auto &mip=old->texture->mips.front();
+        check(std::equal(mip.begin(),mip.end(),texels.begin(),texels.begin()+6) &&
+              old->alpha.minimum==1 && old->alpha.maximum==0xde,"direct prefix used padding or hidden rows");
+        // Padded level 0 and unpadded level 1 in the same submission.
+        t.levels=2;t.width=t.height=3;
+        const std::array<std::uint32_t,4> lower{0x0f244887,0x11223344,0x104172bc,0xc0ad23f4};
+        t.images[1]=owner.upload({8},{2,2,format},words(lower));
+        const auto whole=decoder.acquire(t);
+        const std::vector<std::uint32_t> padded{
+            texels[0],texels[1],texels[2],texels[2],texels[3],texels[4],texels[5],texels[5],
+            texels[6],texels[7],texels[8],texels[8],texels[6],texels[7],texels[8],texels[8]};
+        check(whole->texture->mips[0]==padded && std::ranges::equal(whole->texture->mips[1],lower),
+              "mixed mip chain lost padding or crossed a backing allocation");
+        t.levels=1;t.width=2;t.height=3;
+        const auto crop=decoder.acquire(t);
+        check(crop->texture->mips[0]==std::vector<std::uint32_t>{
+              texels[0],texels[1],texels[3],texels[4],texels[6],texels[7]},"horizontal crop lost its source stride");
+        const auto before=owner.snapshot();
+        t.levels=1;t.width=3;t.height=2;
+        payload[1]^=0xff;
+        t.images[0]=owner.upload({7},{3,3,format},src);
+        check(decoder.acquire(t)->texture->mips[0][0]==(texels[0]^0xffu) && mip.front()==texels[0],
+              "published draw changed when the source was replaced");
+        owner.restore(before);
+        t.images[0]=owner.find({7});
+        check(decoder.acquire(t)->texture->mips[0]==mip,"restored source bytes differ from held draw");
+    }
+}
+
 static void decoder_eviction() {
     At1HalDeviceImpl device;
     At1HalQueueImpl queue;
@@ -375,15 +464,43 @@ static void ordered_upload() {
           "empty filtered retirement closed an ordered draw batch");
 }
 
+// Optional component timing, not a gameplay test. The sink above performs
+// an actual host copy but does not measure HAL/driver/GPU execution.
+static void benchmark_changed_ct32() {
+    using namespace std::chrono;
+    constexpr unsigned w=1024,h=512,warm=16,count=96;
+    Registry owner;At1HalDeviceImpl device;At1HalQueueImpl queue;
+    ps2::renderer::gpu::hw::TextureDecoder decoder;
+    check(decoder.init(&device,&queue),"decoder init failed");
+    std::vector<std::uint8_t> data(4*w*h);
+    for(unsigned i=0;i<data.size();++i)data[i]=static_cast<std::uint8_t>((i*1664525u+1013904223u)>>17);
+    std::uint64_t checksum=0;std::array<double,count> times;
+    for(unsigned frame=0;frame<warm+count;++frame) {
+        data[0]=static_cast<std::uint8_t>(frame);
+        const auto start=steady_clock::now();
+        Texture view;view.width=w;view.height=h;view.images[0]=owner.upload({42},{w,h,0},data);
+        auto value=decoder.acquire(view);
+        const auto stop=steady_clock::now();
+        if(frame>=warm)times[frame-warm]=duration<double,std::micro>(stop-start).count();
+        checksum+=value->texture->mips.front().front();checksum+=value->texture->mips.front().back();
+        checksum+=value->alpha.minimum+value->alpha.maximum;
+    }
+    std::sort(times.begin(),times.end());
+    std::cout<<"1024x512 CT32 publish+acquire (CPU sink) median_us="<<times[count/2]
+             <<" p95_us="<<times[count*95/100]<<" checksum="<<checksum<<'\n';
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
     const std::string_view test = argv[1];
-    if (test == "lifetime") lifetime();
+    if (test == "bench-changed-ct32") benchmark_changed_ct32();
+    else if (test == "lifetime") lifetime();
     else if (test == "padding") padding();
     else if (test == "direct-colors") direct_colors();
     else if (test == "palette-inheritance") palette_inheritance();
     else if (test == "indexed-colors") indexed_colors();
     else if (test == "invalidity") invalidity();
+    else if (test == "direct-upload") direct_upload();
     else if (test == "decoder-reuse") decoder_reuse();
     else if (test == "ordered-upload") ordered_upload();
     else if (test == "decoder-eviction") decoder_eviction();

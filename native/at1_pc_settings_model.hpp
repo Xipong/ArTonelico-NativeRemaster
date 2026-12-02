@@ -5,15 +5,22 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <cstdint>
 #include <string>
 #include <string_view>
 
 namespace ps2::at1_system_menu {
+// Value 34 was the retired PC volume command; never reinterpret it on restore.
+enum class Command : std::uint32_t {
+    begin, resolution, fullscreen, fps, cursor, render_percent, apply, cancel, advanced, basic, present_mode, frame_latency, audio_mode, audio, background_audio, audio_buffer, audio_output, display, aspect, language, wall_textures, soundtrack, controls, key_edit, key_page, key_save, controls_back, packs, packs_back, choose_textures, clear_textures, choose_music, clear_music, audio_levels, interpolation_hz=35
+};
 struct HostView {
     bool available = false, preview = false, recovery = false;
     // These compare the draft to the last kept selection, not to the boot raster.
     bool save_for_restart = false, unchanged = false;
     int width = 0, height = 0, fps = 60, cursor = 100;
+    // Actual fullscreen drawable, not the saved windowed restore size.
+    int desktop_width = 0, desktop_height = 0;
     int render_percent = 100, interpolation_hz = 0;
     bool next_widescreen = false, aspect_pending = false;
     bool language_managed = false, next_russian = false, language_pending = false, russian_available = false;
@@ -52,12 +59,30 @@ struct Page {
 template<std::size_t N> inline std::string bounded(const std::array<char,N> &text) {
     return {text.begin(),std::find(text.begin(),text.end(),'\0')};
 }
+// Both the footer and every Back input use this decision. Traversing the
+// page tree must not cancel the transaction that owns an unapplied draft.
+struct BackAction {
+    ::ps2::at1_system_menu::Command command;
+    const char *label, *hint;
+};
+inline constexpr BackAction back_action(const View &view) {
+    using ::ps2::at1_system_menu::Command;
+    if(view.recovery)return {Command::cancel,"Back / retry restore","Retry restore; back on success"};
+    if(view.preview)return {Command::cancel,"Cancel / restore","Restore previous settings"};
+    if(view.controls)return {Command::controls_back,"Back to display","Return to display settings"};
+    if(view.packs)return {Command::packs_back,"Back to display","Return to display settings"};
+    if(view.audio_levels)return {Command::audio,"Back to audio","Return to Audio settings"};
+    if(view.advanced&&!view.audio)return {Command::display,"Back to display","Return to display settings"};
+    if(view.advanced||view.audio)return {Command::basic,"Back to basic","Return to basic settings"};
+    return {Command::cancel,"Back / cancel","Back; discard unapplied edits"};
+}
 // These are explanations of the requested values, not a claim that a surface
 // supports a mode or that a queued restart-only change is already active.
 inline std::string context_note(const View &view,unsigned selected) {
+    if(selected==6 && !view.key_capture)return back_action(view).hint;
     if(view.controls)return view.key_capture?"Press a key; Esc cancels":selected==4?"Left/right: next key page":selected==5?"Retry saving bindings":"Select a binding to change";
-    if(view.recovery)return selected==6?"Retry restore; back on success":"Restore failed: retry restore";
-    if(view.preview)return selected==6?"Restore previous settings":"Keep saves; cancel restores";
+    if(view.recovery)return "Restore failed: retry restore";
+    if(view.preview)return "Keep saves; cancel restores";
     if(view.packs&&selected<5) {
         if(selected==0)return view.texture_pack_pending?"Texture change: next launch":view.texture_pack_set?"Custom texture folder saved":"Choose a texture pack folder";
         if(selected==1)return "Use original textures";
@@ -67,7 +92,6 @@ inline std::string context_note(const View &view,unsigned selected) {
     }
     if(selected==5)return view.save_for_restart?"Applies on next launch":
                           view.unchanged?"Edit a setting first":"15 s to keep; else restore";
-    if(selected==6)return "Back; discard unapplied edits";
     if(view.audio_levels) {
         if(selected==0)return "Buffer: smaller may underrun";
         if(selected==1)return view.soundtrack_available?"Soundtrack: next launch":"Return to basic settings";
@@ -103,7 +127,7 @@ inline std::string context_note(const View &view,unsigned selected) {
         if(selected==3)return view.frame_latency?"Lower may reduce input delay":"Auto: backend queue depth";
         if(selected==4)return "Return to display settings";
     } else {
-        if(selected==0)return view.fullscreen?"Fullscreen uses desktop size":"Sets the window size";
+        if(selected==0)return view.fullscreen?"Turn off fullscreen to resize":"Sets the window size";
         if(selected==1)return view.fullscreen?"Borderless desktop fullscreen":"Windowed; size is adjustable";
         if(selected==2)return view.fps?"Output cap; game speed fixed":"No cap; game speed unchanged";
         if(selected==3)return "Display and language";
@@ -114,7 +138,11 @@ inline std::string context_note(const View &view,unsigned selected) {
 inline Page build(const View &view,unsigned selected,bool waiting=false) {
     Page page;
     std::array<std::array<char, 128>, 7> rows{};
-    std::snprintf(rows[0].data(), 128, "Resolution: %d x %d", view.width, view.height);
+    if (!view.fullscreen)
+        std::snprintf(rows[0].data(), 128, "Resolution: %d x %d", view.width, view.height);
+    else if (view.desktop_width > 0 && view.desktop_height > 0)
+        std::snprintf(rows[0].data(), 128, "Desktop: %d x %d", view.desktop_width, view.desktop_height);
+    else std::snprintf(rows[0].data(), 128, "Desktop: Auto");
     std::snprintf(rows[1].data(), 128, "Fullscreen: %s", view.fullscreen ? "ON" : "OFF");
     if(view.fps)std::snprintf(rows[2].data(),128,"Present cap: %d FPS",view.fps);
     else std::snprintf(rows[2].data(),128,"Present cap: Unlimited");
@@ -154,8 +182,8 @@ inline Page build(const View &view,unsigned selected,bool waiting=false) {
         std::snprintf(rows[3].data(),128,"Language: %s%s",
             !view.language_managed?"unavailable":view.next_russian?"Russian opening":"Japanese",
             view.language_pending?" *":"");
+        std::snprintf(rows[4].data(),128,"%s",view.packs_available?"Content packs":"Basic settings");
     }
-    if(view.advanced&&view.audio&&view.packs_available)std::snprintf(rows[4].data(),128,"Content packs");
     if(view.packs) {
         std::snprintf(rows[0].data(),128,"Choose textures...%s",view.texture_pack_pending?" *":"");
         std::snprintf(rows[1].data(),128,"Use original textures");
@@ -168,17 +196,11 @@ inline Page build(const View &view,unsigned selected,bool waiting=false) {
     }
     std::snprintf(rows[5].data(),128,"%s",view.recovery?"Retry restore":view.preview?"Keep / save changes":
         view.save_for_restart?"Save for restart":view.unchanged?"No changes to save":"Preview for 15 s");
-    std::snprintf(rows[6].data(),128,"%s",view.recovery?"Back / retry restore":view.preview?"Cancel / restore":"Back / cancel");
-    if(view.advanced&&!view.audio&&!view.controls&&!view.preview&&!view.recovery)
-        std::snprintf(rows[6].data(),128,"Back to basic");
-    if(view.advanced&&view.audio&&view.packs_available&&!view.packs&&!view.preview&&!view.recovery)
-        std::snprintf(rows[6].data(),128,"Back to basic");
-    if(view.packs&&!view.preview&&!view.recovery)std::snprintf(rows[6].data(),128,"Back to display");
+    std::snprintf(rows[6].data(),128,"%s",back_action(view).label);
     if(view.controls) {
         for(unsigned i=0;i<4;++i)std::snprintf(rows[i].data(),128,"%s",bounded(view.key_rows[i]).c_str());
         std::snprintf(rows[4].data(),128,"Keys page: %u / 6",view.controls_page+1);
         std::snprintf(rows[5].data(),128,"Save bindings");
-        std::snprintf(rows[6].data(),128,"Back to display");
     }
     for(unsigned i=0;i<rows.size();++i) {
         std::array<char,128> line{};
@@ -282,7 +304,7 @@ inline constexpr Message note_translations[]{
     {"Unknown mode; review settings", "display.mode.hint_unknown", U"Неизвестный режим вывода", U"出力方式を確認してください"},
     {"Lower may reduce input delay", "display.queue.hint_lower", U"Меньше: короче задержка ввода", U"少ないほど操作の遅れを軽減"},
     {"Auto: backend queue depth", "display.queue.hint_auto", U"Авто: глубина очереди вывода", U"出力側の標準値を使用"},
-    {"Fullscreen uses desktop size", "display.resolution.fullscreen_hint", U"Полный экран: размер монитора", U"全画面では画面全体の大きさ"},
+    {"Turn off fullscreen to resize", "display.resolution.fullscreen_hint", U"Выключите полный экран", U"サイズ変更はウィンドウで"},
     {"Client size; aspect preserved", "display.resolution.client_hint", U"Размер окна; без искажений", U"ウィンドウの大きさ。比率は維持"},
     {"Borderless desktop fullscreen", "display.fullscreen.hint_borderless", U"Полный экран без рамки окна", U"枠なしの全画面表示"},
     {"Windowed; size is adjustable", "display.fullscreen.hint_windowed", U"Размер окна можно менять", U"大きさを変えられるウィンドウ"},
@@ -304,6 +326,7 @@ inline constexpr Message settings_labels[]{
     {"Output (restart): Default", "audio.output.default", U"Выход (рестарт): системный", U"出力（要再起動）: 標準"},
     {"Output (restart): Named", "audio.output.named", U"Выход (рестарт): выбранный", U"出力（要再起動）: 指定機器"},
     {"More audio settings","audio.levels",U"Другие настройки звука", U"音声の詳細設定"},
+    {"Back to audio", "menu.back_to_audio", U"Назад к звуку", U"音声設定へ戻る"},
     {"Audio settings", "menu.audio", U"Настройки звука", U"音声設定"},
     {"Background: Mute", "audio.background.mute", U"В фоне: без звука", U"非操作時: 無音"},
     {"Background: Play", "audio.background.play", U"В фоне: со звуком", U"非操作時: 再生"},
@@ -325,6 +348,7 @@ inline constexpr Message settings_labels[]{
     {"Mode: INVALID", "display.mode.invalid", U"Вывод: INVALID", U"画面出力: 無効"},
     {"Interpolation: OFF", "display.interpolation.off", U"Интерполяция: выкл.", U"動き補間: オフ"},
     {"Queue: Auto", "display.queue.auto", U"Очередь: авто", U"待ち画像数: 自動"},
+    {"Desktop: Auto", "display.resolution.desktop_auto", U"Экран: авто", U"画面: 自動"},
     {"Fullscreen: ON", "display.fullscreen.on", U"Полный экран: вкл.", U"全画面: ON"},
     {"Fullscreen: OFF", "display.fullscreen.off", U"Полный экран: выкл.", U"全画面: OFF"},
     {"Present cap: Unlimited", "display.fps.unlimited", U"Лимит вывода: без лимита", U"表示上限: なし"},
@@ -356,7 +380,7 @@ inline std::optional<at1::pc_settings_text::Fields> text_fields(std::string_view
     using at1::pc_settings_text::Fields;
     if(key=="controls.page")return Fields(value_fields);
     if(key=="controls.title"||key=="controls.save"||key=="controls.back"||key=="controls.basic")return Fields{};
-    if (key == "display.resolution") return Fields(resolution_fields);
+    if (key == "display.resolution" || key == "display.resolution.desktop") return Fields(resolution_fields);
     if (key == "display.render.supersample" || key == "display.render.upscale" ||
         key == "display.render.output") return Fields(render_fields);
     if (key == "display.aspect.wide" || key == "display.aspect.classic" ||
@@ -476,14 +500,15 @@ inline bool localized_line(unsigned index, std::string_view source, std::u32stri
                       U"描画サイズ: " + original + std::u32string(jp_label) + std::u32string(pending),
                       {magnitude, pending});
     }
-    constexpr auto resolution_prefix = "Resolution: "sv;
+    const bool desktop = body.starts_with("Desktop: ");
+    const auto resolution_prefix = desktop ? "Desktop: "sv : "Resolution: "sv;
     if (index == 1 && body.starts_with(resolution_prefix)) {
         const auto resolution = body.substr(resolution_prefix.size());
         const auto split = resolution.find(" x ");
-        const auto fallback = U"Разрешение: " + ascii(resolution);
-        const auto jp_label = U"解像度: " + ascii(resolution);
+        const auto fallback = (desktop ? U"Экран: " : U"Разрешение: ") + ascii(resolution);
+        const auto jp_label = (desktop ? U"画面: " : U"解像度: ") + ascii(resolution);
         if (split == resolution.npos) { out += japanese ? jp_label : fallback; return true; }
-        return append("display.resolution", fallback, jp_label,
+        return append(desktop ? "display.resolution.desktop" : "display.resolution", fallback, jp_label,
                       {ascii(resolution.substr(0, split)), ascii(resolution.substr(split + 3))});
     }
     if (index == 3 && body.size() > 17 && body.starts_with("Present cap: ") && body.ends_with(" FPS")) {

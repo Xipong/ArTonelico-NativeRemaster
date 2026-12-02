@@ -539,6 +539,8 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
     translator = tmp_path / 'eerecomp'
     translator.write_bytes(b'synthetic translator')
     (cache['compiler'].parent / 'llvm-ar.exe').write_bytes(b'synthetic archiver')
+    for name in ('libc++.dll', 'libunwind.dll', 'libwinpthread-1.dll'):
+        (cache['compiler'].parent / name).write_bytes(b'synthetic bundled runtime')
     obj, out = tmp_path / 'obj', tmp_path / 'out'
     obj.mkdir()
     out.mkdir()
@@ -1670,3 +1672,46 @@ def test_missing_build_prerequisite_is_reported_before_publication(game_cache, t
     assert expected in capsys.readouterr().err
     assert not destination.exists()
     assert not events
+
+
+def test_failed_payload_copy_does_not_publish_partial_player(game_cache, tmp_path, monkeypatch):
+    _, events, destination, out = install_fake_windows_boundary(game_cache, tmp_path, monkeypatch)
+    copy = shutil.copy2
+
+    def disk_full(src, dst, *args, **kwargs):
+        if Path(src).name == 'libps2runtime.a':
+            raise OSError('fixture output volume full')
+        return copy(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, 'copy2', disk_full)
+    with pytest.raises(OSError, match='output volume full'):
+        module.main()
+    assert 'build' in events
+    assert json.loads((out / 'build-receipt.json').read_text())['status'] == 'failed'
+    assert not destination.exists()
+
+
+def test_missing_player_dll_fails_before_compilation(game_cache, tmp_path, monkeypatch, capsys):
+    _, events, destination, _ = install_fake_windows_boundary(game_cache, tmp_path, monkeypatch)
+    (game_cache['compiler'].parent / 'libunwind.dll').unlink()
+    with pytest.raises(SystemExit) as error:
+        module.main()
+    assert error.value.code == 2 and 'libunwind.dll' in capsys.readouterr().err
+    assert not events and not destination.exists()
+
+
+def test_publication_refuses_late_empty_destination(game_cache, tmp_path, monkeypatch):
+    _, _, destination, out = install_fake_windows_boundary(game_cache, tmp_path, monkeypatch)
+    copy = shutil.copy2
+
+    def claim_destination(src, dst, *args, **kwargs):
+        if Path(src).name == 'libps2runtime.a':
+            # Link has finished, but even the EXE must not be public yet.
+            destination.mkdir()
+        return copy(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, 'copy2', claim_destination)
+    with pytest.raises(FileExistsError):
+        module.main()
+    assert list(destination.iterdir()) == []
+    assert json.loads((out / 'build-receipt.json').read_text())['status'] == 'failed'

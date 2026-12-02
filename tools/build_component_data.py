@@ -19,7 +19,7 @@ import shutil
 import stat
 from typing import Callable, NamedTuple, cast
 
-from asset_filesystem import directory_fd, parent_fd, regular_at, rename_new, write_new
+from asset_filesystem import directory_fd, parent_fd, regular_at, rename_new, sync_directory, write_new
 from at1_pak import MAGIC as PAK_MAGIC, MAX_LOGICAL, SECTOR, PakReader, read_exact
 from build_game_data import BOOT_PROGRAM, ELF_SHA256, ISO_BYTES, ISO_SHA256
 import install_rpk_assets as rpk
@@ -332,39 +332,65 @@ def _read_layout(raw):
     return extents, inventory
 
 
-def _verify_roster(root, tree, parent=()):
-    wanted = set(tree)
-    with os.scandir(root) as entries:
-        for entry in entries:
-            kind = entry.stat(follow_symlinks=False).st_mode
-            if parent == ('assets',) and entry.name == 'loose-resources':
-                if not stat.S_ISDIR(kind):
-                    raise ValueError('loose resource adjunct must be a real directory')
-                continue  # separate installed resource inventory; never a logical disc extent
-            if not parent and entry.name in ('fonts.at1res', 'fonts.at1res.d'):
-                # The resource exporter may install fonts.at1res as either
-                # a bound blob or a loose directory at the same canonical path.
-                # Never traverse either adjunct or accept a symlink here.
-                if not (stat.S_ISDIR(kind) or (entry.name == 'fonts.at1res' and stat.S_ISREG(kind))):
-                    raise ValueError('font adjunct must be a regular file or real directory as named')
-                continue
-            key = entry.name.lower()
-            expected = tree.get(key)
-            if expected is None or key not in wanted or entry.name != expected[0]:
-                raise ValueError('unexpected component tree roster member')
-            wanted.remove(key)
-            children = expected[1]
-            if children is None:
-                if not stat.S_ISREG(kind):
-                    raise ValueError('component payload must be a regular file')
-            else:
-                fd = os.open(entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root)
-                try:
-                    _verify_roster(fd, children, (*parent, entry.name))
-                finally:
-                    os.close(fd)
-    if wanted:
-        raise ValueError('incomplete component tree roster')
+def _verify_roster(root, tree):
+    problems = []
+    remaining = 0
+
+    def report(message):
+        nonlocal remaining
+        if len(problems) < 8:
+            problems.append(message)
+        else:
+            remaining += 1
+
+    def visit(directory, expected_tree, parent):
+        wanted = set(expected_tree)
+        wrong_case = set()
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                path = '/'.join((*parent, entry.name))
+                kind = entry.stat(follow_symlinks=False).st_mode
+                if parent == ('assets',) and entry.name == 'loose-resources':
+                    if not stat.S_ISDIR(kind):
+                        report(f'loose resource adjunct must be a real directory: {path!r}')
+                    continue  # separate installed resource inventory
+                if not parent and entry.name in ('fonts.at1res', 'fonts.at1res.d'):
+                    # Do not traverse or accept a symlink for either adjunct.
+                    if not (stat.S_ISDIR(kind) or (entry.name == 'fonts.at1res' and stat.S_ISREG(kind))):
+                        report(f'font adjunct must be a regular file or real directory as named: {path!r}')
+                    continue
+                key = entry.name.lower()
+                expected = expected_tree.get(key)
+                if expected is not None and entry.name != expected[0]:
+                    correct = '/'.join((*parent, expected[0]))
+                    report(f'wrong case for component tree roster member: {path!r}; expected {correct!r}')
+                    wrong_case.add(key)
+                    continue
+                if expected is None or key not in wanted:
+                    report(f'unexpected component tree roster member: {path!r}')
+                    continue
+                wanted.remove(key)
+                children = expected[1]
+                if children is None:
+                    if not stat.S_ISREG(kind):
+                        report(f'component payload must be a regular file: {path!r}')
+                elif not stat.S_ISDIR(kind):
+                    report(f'component path must be a real directory: {path!r}')
+                else:
+                    fd = os.open(entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+                    try:
+                        visit(fd, children, (*parent, entry.name))
+                    finally:
+                        os.close(fd)
+        for key in sorted(wanted - wrong_case):
+            path = '/'.join((*parent, expected_tree[key][0]))
+            report(f'missing component tree roster member: {path!r}')
+
+    visit(root, tree, ())
+    if problems:
+        if remaining:
+            problems.append(f'... and {remaining} more component tree problems')
+        raise ValueError('\n'.join(problems))
 
 
 def _validate(root, plan_stream=False, plan_rpk=False):
@@ -372,15 +398,22 @@ def _validate(root, plan_stream=False, plan_rpk=False):
 
     @contextmanager
     def file(path, expected_size=None):
-        with regular_at(root, path) as stream:
+        try:
+            stream = regular_at(root, path)
+        except FileNotFoundError as e:
+            raise FileNotFoundError(e.errno, e.strerror, path) from e
+        except ValueError as e:
+            raise ValueError(f'{e}: {path!r}') from e
+        with stream:
             now = _stamp(os.fstat(stream.fileno()))
             if stamps.setdefault(path, now) != now:
-                raise ValueError('component file changed during validation')
+                raise ValueError(f'component file changed during validation: {path!r}')
             if expected_size is not None and now[2] != expected_size:
-                raise ValueError('component file size differs from layout')
+                raise ValueError(f'component file size differs from layout: {path!r} '
+                                 f'(bytes: expected {expected_size}, found {now[2]})')
             yield stream, now[2]
             if _stamp(os.fstat(stream.fileno())) != now:
-                raise ValueError('component file changed during validation')
+                raise ValueError(f'component file changed during validation: {path!r}')
 
     def metadata(path, limit):
         with file(path) as (stream, size):
@@ -398,9 +431,15 @@ def _validate(root, plan_stream=False, plan_rpk=False):
                        if rpk.matches_component(row.path, row.offset, row.size, rec['sha256'])), None)
     banks = {}
     stream_path = streams.COMPONENT_PATH
-    if stream_extent and stat.S_ISDIR(os.stat(stream_path, dir_fd=root, follow_symlinks=False).st_mode):
-        banks[stream_extent] = (stream_path, streams.InstalledStream(
-            metadata(f'{stream_path}/{streams.COMPAT_FILE}', streams.COMPAT_BYTES)))
+    if stream_extent:
+        try:
+            stream_info = os.stat(stream_path, dir_fd=root, follow_symlinks=False)
+        except (FileNotFoundError, NotADirectoryError):
+            pass  # Let the tree check describe the missing or invalid path.
+        else:
+            if stat.S_ISDIR(stream_info.st_mode):
+                banks[stream_extent] = (stream_path, streams.InstalledStream(
+                    metadata(f'{stream_path}/{streams.COMPAT_FILE}', streams.COMPAT_BYTES)))
     rpk_path = rpk.PHYSICAL_PATH
     if rpk_extent:
         try:
@@ -594,11 +633,13 @@ def build_component_data(source: Path, destination: Path) -> dict:
                 try:
                     _write_components(fd, plan, read)
                     result = _validate(fd)
+                    sync_directory(fd, recursive=True)
                     unchanged()
                     if _stamp(os.fstat(fd)) != _stamp(os.stat(stage, dir_fd=parent, follow_symlinks=False)):
                         raise ValueError('staging directory changed before publication')
                     rename_new(parent, stage, name)
                     published = True
+                    sync_directory(parent)
                 finally:
                     os.close(fd)
             finally:
@@ -622,6 +663,11 @@ def main():
         result = (validate_component_data_dir(args.validate) if args.validate is not None
                   else build_component_data(args.source, args.destination))
     except (OSError, ValueError) as e:
+        if args.validate is not None:
+            parser.exit(1, f'Cannot validate {str(args.validate)!r}:\n{e}\n'
+                           'Check that you selected the game-data directory. For an incomplete or damaged install, '
+                           're-extract the full PLAYER archive or import your SLPS-25604 disc into a new directory. '
+                           'Do not mix files from different installations. No files were changed.\n')
         parser.exit(1, f'{e}\n')
     print(json.dumps(result, indent=2))
     return 0

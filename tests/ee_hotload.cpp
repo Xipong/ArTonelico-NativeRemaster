@@ -10,7 +10,7 @@
 #include <fstream>
 #include <iterator>
 #include <vector>
-namespace ps2::quick { void load(); }
+namespace ps2::quick { void save(); void load(); void finish(); }
 namespace fixture {
 extern bool fail_snapshot;
 extern bool text_cold_boot;
@@ -93,10 +93,16 @@ int main(int argc,char** argv) {
         out.close();
         check(bool(out), "write isolated F8 fixture");
     };
-    auto expect_quick = [] (int kind, const char* message) {
+    auto expect_quick = [] (int kind, const char* message, ps2::QuickKey key = ps2::QuickKey::load) {
         ps2::QuickNotice notice;
-        check(ps2::quick_notice(notice) && notice.kind == kind, message);
+        check(ps2::quick_notice(notice) && notice.kind == kind && notice.key == key, message);
+        check(notice.show_on_picture() == (kind != 0 && key != ps2::QuickKey::report),
+              "only final F5/F8 answers belong over the game picture");
     };
+    ps2::quick_request(ps2::QuickKey::load);
+    expect_quick(0, "F8 acknowledges a pending load");
+    ps2::quick::load();
+    expect_quick(4, "F8 without a save shows visible trouble");
     // Public F8 admission precedes even the rollback snapshot. Neither a
     // cold-only feature nor a bad package prefix may disturb the live image.
     for(bool guarded:{false,true}) {
@@ -172,5 +178,12 @@ int main(int argc,char** argv) {
     check(!ps2::hw::dmac_pending(),"EI dispatches the registered native handler");
     check(c.base==0x1800000 && c.pc==0x120004 && c.r[2].d[0]==0x12345678,
           "nested native handler restores interrupted module base and caller state");
+    ps2::quick_request(ps2::QuickKey::save);
+    expect_quick(0, "F5 acknowledges a pending save", ps2::QuickKey::save);
+    ps2::quick::save();
+    ps2::quick::finish(); // Wait for the real file worker's completion.
+    expect_quick(1, "F5 confirms a completed save", ps2::QuickKey::save);
+    ps2::quick_request(ps2::QuickKey::report);
+    expect_quick(0, "F9 progress remains out of the picture", ps2::QuickKey::report);
     std::remove(argv[1]);std::printf("hot-load cache: %d failed\n",failed);return failed?1:0;
 }

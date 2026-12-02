@@ -832,6 +832,7 @@ void texture_motion() {
     initialize(PSMCT32);
     Layer layer;layer.x=8;layer.w=16;layer.y=8;layer.h=24;layer.z=120;layer.blend=Blend::over;
     layer.image=at1_tim2_transfer::kNativeSourceBit|0x50434d2000ull;layer.texels.fill(0x40735129u);
+    layer.alpha_test=true;layer.alpha_fail=2;layer.reference=64;
     auto recipe0=recipe(layer,PSMCT32,0x3001);
     const auto left=queue(recipe0);auto encoded=encode();
     auto first=read(encoded,SC.gen->color,SC.gen->depth);oracle(first,std::span(&layer,1),PSMCT32,"original texture");
@@ -839,7 +840,8 @@ void texture_motion() {
     auto &camera=recipe0.source.source.camera;
     camera.eye={-12,0,0,1};camera.view=scene_camera::view_from_pose(camera.axes,camera.eye,camera.bias_zoom);
     const auto right=queue(recipe0);encoded=encode();
-    oracle(read(encoded,SC.gen->color,SC.gen->depth),std::span(&layer,1),PSMCT32,"camera endpoint",1,12);
+    const auto right_pixels=read(encoded,SC.gen->color,SC.gen->depth);
+    oracle(right_pixels,std::span(&layer,1),PSMCT32,"camera endpoint",1,12);
     auto staging=make_gen(width,height,width,height);
     LOp opening{};opening.picture_layout=0x50434d;opening.motion_clear=std::array<std::uint8_t,4>{
         background&255u,(background>>8)&255u,(background>>16)&255u,background>>24};
@@ -859,6 +861,24 @@ void texture_motion() {
     };
     const auto midpoint=sample({1,2});oracle(midpoint,std::span(&layer,1),PSMCT32,"camera midpoint",1,6);
     oracle(sample({1,4}),std::span(&layer,1),PSMCT32,"camera quarter",1,3);
+
+    // The image, material setup and pose stay fixed. The new tint crosses
+    // AREF, writing depth while preserving every channel of the clear color.
+    const auto same_d32=[](const Pixels &a,const Pixels &b) {
+        return std::ranges::equal(std::as_bytes(std::span(a.depth)),std::as_bytes(std::span(b.depth)));
+    };
+    const auto tint=recipe0.source.tint;
+    recipe0.source.tint=(tint&0x00ffffffu)|0x40000000u;
+    ++recipe0.source.frame;++camera.sample;
+    queue(recipe0);encoded=encode();
+    const auto depth_only=read(encoded,SC.gen->color,SC.gen->depth);
+    need(std::ranges::all_of(depth_only.color,[](unsigned color) { return color==background; }) &&
+         same_d32(depth_only,right_pixels),"new opacity preserves clear RGBA and writes exact endpoint Z");
+    const auto retained=sample({1,2});
+    need(retained.color==midpoint.color && same_d32(retained,midpoint),
+         "same-image opacity change preserves retained RGBA and D32 bit for bit");
+    recipe0.source.tint=tint;
+
     Layer changed=layer;changed.texels.fill(0x40672517u);publish(changed);
     ++recipe0.source.frame;++camera.sample;
     queue(recipe0);encoded=encode();
@@ -871,6 +891,7 @@ void texture_motion() {
     Layer atlas=layer;
     atlas.image=at1_tim2_transfer::kNativeSourceBit|0x50434d2100ull;
     atlas.blend=Blend::replace;
+    atlas.alpha_test=false;
     atlas.texels={0x80473129u,0x80651975u,0x803e5c27u,0x803b2f6au};
     auto stationary=recipe(atlas,PSMCT32,0x3002);
     const auto original=queue(stationary);

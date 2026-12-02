@@ -79,6 +79,29 @@ void check_original_cue_witness() {
   disable_original_cue_witness();
  }
 }
+// A voice/effect start must not inherit the previous music member's catalog
+// provider just because the CRI pool reuses its transport, decoder, or job.
+void check_foreign_archive_start() {
+ constexpr uint32_t H2=0x10000,T2=0x11000,D2=0x12000,J2=0x13000;
+ for(bool full:{false,true})for(unsigned shared=0;shared!=4;++shared) {
+  Context ctx{};auto c=setup(ctx);
+  if(full)for(unsigned i=0;i<3;++i) {
+   const uint32_t h=0x20000+i*0x1000;
+   w(h+4,h+0x200);w(h+0x204,h+0x400);w(h+0x408,h+0x600);
+   auto start=c;start.r[4].w[0]=h;start.r[5].w[0]=0;start.r[6].w[0]=20+i;
+   replacement_observe(start,0x3aa378); // unrelated pending starts occupy the remaining slots
+  }
+  w(H2+4,shared==1?T:T2);w(T2+4,shared==2?D:D2);w(D2+8,shared==3?J:J2);
+  auto voice=c;voice.r[4].w[0]=H2;voice.r[5].w[0]=1;voice.r[6].w[0]=17;
+  replacement_observe(voice,0x3aa378);
+  w(L,0x11111111);w(R,0x22222222);
+  replacement_observe(c,0x399688);
+  assert(ctx.calls==(shared?1u:2u));
+  assert(replacement_stats().frames==(shared?0u:32u));
+  int16_t l,r;std::memcpy(&l,g_ram+L,2);std::memcpy(&r,g_ram+R,2);
+  assert(l==(shared?0x1111:100)&&r==(shared?0x2222:-100));
+ }
+}
 void check_strict_original_adx() {
  Context ctx{};
  auto c=setup(ctx,40,4,true,true);
@@ -137,6 +160,7 @@ int main(){Context ctx;auto c=setup(ctx);const auto before=c;
  for(auto config: {std::pair{32u,3u},std::pair{36u,4u}}){ctx={};c=setup(ctx,config.first,config.second);replacement_observe(c,0x399688);assert(replacement_stats().frames==32);}
  assert(!configure_replacement("wrong",provide,&ctx));
  check_original_cue_witness();
+ check_foreign_archive_start();
  check_strict_original_adx();
  std::cout<<"replacement staged atomic fallback, witnessed baseline, planar stereo and invalidation PASS\n";
 }

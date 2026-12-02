@@ -785,8 +785,9 @@ bool rasterize_russian(char32_t c,const NativeFontConfig &font,Tile &out,std::st
     if(russian_index(c)<0&&!(c==U' '&&metrics)){out.fill(0);error="not one of the 66 Russian letters";return false;}
     return rasterize_glyph(c,font,out,error,metrics,0);
 }
-bool configure(const std::filesystem::path &package,std::span<const std::uint8_t> elf,const SourceReader &rpk,Mode mode,
+bool configure(const std::filesystem::path &package,const ColdTextElf &source_elf,const SourceReader &rpk,Mode mode,
                const NativeFontConfig &font,std::string &error,const std::filesystem::path &edit_path) {
+    const auto elf=source_elf.bytes();
     error.clear();if(attempted){error="configure is cold-boot/process-once; hot toggle refused";return false;}attempted=true;
     try {
         require(mode==Mode::observe_only||mode==Mode::present,"unknown presentation mode");
@@ -804,7 +805,7 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
         require(story_choices||std::memcmp(magic.data(),"AT1RU02\0",8)==0,"package format");
         require(r.sha()==unhex(kElf)&&r.sha()==unhex(kRpk)&&r.sha()==unhex(kIndex),"package retail binding drift");
         require(!elf.empty() && elf.size()<=(16u<<20),"ELF size bound");
-        require(hash(elf.data(),elf.size())==unhex(kElf),"actual ELF hash drift");
+        require(source_elf.supported(),"actual ELF hash drift");
         // Full archive provenance is checked at import/offline. Startup only
         // needs the source EVDs this package will actually translate.
         require(rpk.read && rpk.size>0 && rpk.size<=(8ull<<30),"source size/reader bound");
