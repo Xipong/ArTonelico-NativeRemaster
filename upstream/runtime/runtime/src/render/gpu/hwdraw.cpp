@@ -7971,8 +7971,6 @@ class SceneRenderPass {
             at1HalBindGroupRelease(run.material);
             at1HalBufferRelease(run.vertices);
             if (run.camera) at1HalBindGroupRelease(run.camera);
-            if (run.pose_page) at1HalBufferRelease(run.pose_page);
-            if (run.camera_page) at1HalBufferRelease(run.camera_page);
         }
         pending_.clear();pending_encoder_=nullptr;
         pending_blocks_=pending_block_candidates_=0;
@@ -8199,8 +8197,9 @@ class SceneRenderPass {
         at1HalBindGroupAddRef(run.material);
         at1HalBufferAddRef(run.vertices);
         if (run.camera) at1HalBindGroupAddRef(run.camera);
-        if (run.pose_page) at1HalBufferAddRef(run.pose_page);
-        if (run.camera_page) at1HalBufferAddRef(run.camera_page);
+        // The exact material/camera groups already own pose_page and
+        // camera_page. Keep their borrowed identities for roster bindings;
+        // another pair of buffer references would retain the same lifetimes.
         return true;
     }
 public:
