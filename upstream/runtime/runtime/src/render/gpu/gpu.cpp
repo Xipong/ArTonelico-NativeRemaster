@@ -4020,7 +4020,7 @@ void draw(const State &st, const Vertex *v, int count, std::uint32_t sample_u) {
 
 
 void draw_world_geometry(const State &state,const scene_source::WorldDraw &source,const scene_source::Camera *camera,
-                         std::optional<std::uint64_t> frame) {
+                         std::optional<std::uint64_t> frame,const scene_source::WorldActorPose *actor) {
     if (!g_pc_scene || !scene_source::valid(source,camera))
         throw std::logic_error("invalid persistent scene submission");
     // Bind the current native target and immutable source material before drawing.
@@ -4031,6 +4031,7 @@ void draw_world_geometry(const State &state,const scene_source::WorldDraw &sourc
         draw.object.frame=frame.value_or(camera->sample);
         draw.object.source.camera=*camera;
     }
+    if (actor) scene_source::apply_actor_pose(draw.object,*actor);
     const std::uint64_t attr=source.prim;
     const auto &material=state.ctx[(attr>>9)&1u];
     make_setup(state,attr,draw.setup.data(),&material);

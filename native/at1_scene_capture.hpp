@@ -119,10 +119,7 @@ struct Parameters {
 };
 struct ActorPose {
     Parameters local{};
-    scene_source::Vector anchor{};
-    scene_source::Basis billboard{};
-    std::uint32_t color{};
-    bool operator==(const ActorPose &) const=default;
+    scene_source::WorldActorPose placement{};
 };
 struct Texture {
     unsigned descriptor{};
@@ -139,7 +136,7 @@ struct Part {
 };
 struct WarmPose {
     unsigned first{},count{},cycles{};
-    ActorPose pose{};
+    Parameters local{};
     std::array<std::int16_t,32> image_slots{};
     std::shared_ptr<const at1_geometry::WorldResources::InputRevision> parts;
     std::uint64_t epoch{},part_revision{};
@@ -281,9 +278,10 @@ inline ActorPose read_pose(unsigned sprite,unsigned stack) noexcept {
     local.pivot_x=load<std::int16_t>(PS2_RAM+sprite+134);local.pivot_y=load<std::int16_t>(PS2_RAM+sprite+136);
     local.sx=ld32(sprite+140);local.sy=ld32(sprite+144);
     local.flags=ld32(sprite+148);local.sprites=ld32(context+1156)!=0;
-    std::memcpy(pose.anchor.data(),PS2_RAM+context+64,sizeof pose.anchor);
-    std::memcpy(pose.billboard.data(),PS2_RAM+context+336,sizeof pose.billboard);
-    pose.color=ld32(sprite+116);
+    auto &placement=pose.placement;
+    std::memcpy(placement.anchor.data(),PS2_RAM+context+64,sizeof placement.anchor);
+    std::memcpy(placement.billboard.data(),PS2_RAM+context+336,sizeof placement.billboard);
+    placement.rgba=ld32(sprite+116);
     return pose;
 }
 inline ActorState *resolve_actor(unsigned address) {
@@ -300,8 +298,7 @@ inline ActorState *resolve_actor(unsigned address) {
     }
     return &actor;
 }
-inline Part *prepare_part(ActorState &actor,unsigned ordinal,unsigned part,const ActorPose &pose,std::uint64_t epoch) {
-    auto source=pose.local;
+inline Part *prepare_part(ActorState &actor,unsigned ordinal,unsigned part,Parameters source,std::uint64_t epoch) {
     std::memcpy(source.part.data(),PS2_RAM+part,source.part.size());
     auto &node=actor.parts[ordinal];
     auto &draw=node.draw;
@@ -315,15 +312,13 @@ inline Part *prepare_part(ActorState &actor,unsigned ordinal,unsigned part,const
         // Low32 identifies the allocation for retire_range. Identical unit
         // geometry remains shared across these actor allocation aliases.
         updated.resource=(std::uint64_t{0x41435452u+(updated.geometry->count==2 ? 1u : 0u)}<<32)|actor.address;
+        const auto flags=load<std::uint32_t>(source.part.data()+20);
+        updated.actor_opacity=static_cast<std::uint8_t>(128u-((flags&1023u)>>3));
         draw=std::move(updated);
         node.parameters=source;
         node.held.reset();
     }
     draw.lifetime=epoch;
-    draw.source.anchor=pose.anchor;
-    draw.source.billboard=pose.billboard;
-    const auto opacity=128-((ld32(part+20)&1023u)>>3);
-    draw.tint=(pose.color&0xffffffu)|((((pose.color>>24)*opacity)/128u)<<24);
     return &node;
 }
 inline auto image_at(unsigned part) noexcept {return (ld32(part+20)>>14)&31u;}
@@ -341,12 +336,14 @@ inline void bind_texture(scene_source::WorldDraw &draw,const Texture &texture) n
 inline bool retain_part(Part &part,const Texture &texture,const scene_source::Camera &camera) {
     const auto &source=part.draw;
     const auto &held=part.held;
-    if(held && held->lifetime==source.lifetime && held->source.anchor==source.source.anchor &&
-       held->source.billboard==source.source.billboard && held->tint==source.tint &&
-       held->tex0==texture.tex0 && held->image_source==texture.image && held->palette_source==texture.palette)
+    if(held && held->lifetime==source.lifetime && held->tex0==texture.tex0 &&
+       held->image_source==texture.image && held->palette_source==texture.palette)
         return true;
     auto draw=source;
     draw.source.camera={};
+    draw.source.anchor={};
+    draw.source.billboard={};
+    draw.tint=0x80808080u;
     draw.frame=0;
     bind_texture(draw,texture);
     if(!scene_source::valid(draw,&camera))return false;
@@ -364,7 +361,7 @@ inline bool texture_ready(unsigned descriptor) {
 
 struct PartInput {};
 inline bool publish_warm_pose(Cpu &c) {
-    const auto emit=at1_geometry::world_placement_batch_submit.load(std::memory_order_acquire);
+    const auto emit=at1_geometry::world_actor_submit.load(std::memory_order_acquire);
     if(!emit || !frame_number || enabled.load(std::memory_order_relaxed) || c.r[30].w[0]!=context)return false;
     const auto sp=c.r[29].w[0],sprite=c.r[20].w[0],address=sprite-64u,first=c.r[19].w[0];
     if(!field_sprite_caller(sp) || !range(address,kActorBytes) || ld32(sp+192) || ld32(sp+208))return false;
@@ -383,12 +380,13 @@ inline bool publish_warm_pose(Cpu &c) {
     if(!actor)return false;
 
     const auto pose=read_pose(sprite,sp);
+    if(!scene_source::valid(pose.placement))return false;
     std::array<std::int16_t,32> image_slots;
     std::memcpy(image_slots.data(),PS2_RAM+sprite+52,sizeof image_slots);
     auto &saved=actor->warm;
     const bool unchanged=saved.roster && saved.epoch==epoch && saved.first==first && saved.count==count &&
         saved.parts->value==saved.part_revision && saved.part_revision &&
-        saved.pose==pose && saved.image_slots==image_slots &&
+        saved.local==pose.local && saved.image_slots==image_slots &&
         std::ranges::all_of(saved.textures,[](const Texture &texture) {
             return texture_ready(texture.descriptor) && read_texture(texture.descriptor)==texture;
         });
@@ -420,7 +418,7 @@ inline bool publish_warm_pose(Cpu &c) {
                     texture=&candidate.textures.emplace_back(read_texture(descriptor));
                 }
             }
-            auto *node=prepare_part(*actor,ordinal,part,pose,epoch);
+            auto *node=prepare_part(*actor,ordinal,part,pose.local,epoch);
             if(!node || !retain_part(*node,*texture,*camera))return false;
             // The ready image/palette arms and loop latch still consume EE
             // time. The palette arm adds six instructions over direct color.
@@ -432,7 +430,7 @@ inline bool publish_warm_pose(Cpu &c) {
         if(!candidate.parts || !candidate.parts->value)return false;
         candidate.first=first;
         candidate.count=count;
-        candidate.pose=pose;
+        candidate.local=pose.local;
         candidate.image_slots=image_slots;
         candidate.epoch=epoch;
         candidate.part_revision=candidate.parts->value;
@@ -443,7 +441,7 @@ inline bool publish_warm_pose(Cpu &c) {
     // serialized resource path so the machine services that exact boundary.
     if(c.budget<static_cast<int>(saved.cycles) ||
        !scene_source::valid(saved.roster->front()->source,camera.get()))return false;
-    if(!emit(c,display,saved.roster,camera,frame_number()))
+    if(!emit(c,display,saved.roster,camera,frame_number(),pose.placement))
         throw std::runtime_error("World actor pose publication failed");
     // Run the real epilogue, including the authored material restore. This
     // ordinal is the final value left by the former per-part continuation.
@@ -469,9 +467,11 @@ inline bool prepare(Cpu &c) {
     if(!epoch || !camera || !source_valid())return false;
     auto *actor=resolve_actor(address);
     if(!actor)return false;
-    auto *node=prepare_part(*actor,ordinal,part,read_pose(sprite,sp),epoch);
+    const auto pose=read_pose(sprite,sp);
+    auto *node=prepare_part(*actor,ordinal,part,pose.local,epoch);
     if(!node)return false;
     auto &draw=node->draw;
+    scene_source::apply_actor_pose(draw,pose.placement);
     draw.frame=frame_number();
     draw.source.camera=*camera;
     if(!scene_source::valid(draw))return false;

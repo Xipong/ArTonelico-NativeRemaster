@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <vector>
@@ -35,6 +36,7 @@ bool allow_palette=true;
 std::optional<::at1::display_resources::Turn> published,restored;
 std::optional<::at1::surface_resources::Turn> surface;
 scene_source::WorldDraw drawn;
+std::vector<scene_source::WorldDraw> actor_draws;
 State raster;
 scene_source::PaletteSource selected;
 DisplaySource scanned{};
@@ -58,9 +60,17 @@ bool select_palette(const scene_source::PaletteSource &palette) {
     ++source_palettes;selected=palette;return allow_palette;
 }
 void retire_images(std::uint64_t){}
-void draw_world_geometry(const State &state,const scene_source::WorldDraw &draw,const scene_source::Camera *,
-                         std::optional<std::uint64_t>) {
+void draw_world_geometry(const State &state,const scene_source::WorldDraw &draw,const scene_source::Camera *camera,
+                         std::optional<std::uint64_t> frame,const scene_source::WorldActorPose *actor) {
     raster=state;drawn=draw;
+    if(camera) {
+        drawn.source.camera=*camera;
+        drawn.frame=frame.value_or(camera->sample);
+    }
+    if(actor) {
+        scene_source::apply_actor_pose(drawn,*actor);
+        actor_draws.push_back(drawn);
+    }
 }
 bool display(const DisplaySource &source,std::vector<std::uint32_t>&,unsigned&,unsigned&) {
     scanned=source;return true;
@@ -284,6 +294,51 @@ void materials() {
     assert(!gpu::drawn.mip_sources[4] && gpu::drawn.mip_sources[3]==mips[3]);
 }
 
+void actor_placements() {
+    auto geometry=std::make_shared<scene_source::WorldGeometry>();
+    geometry->revision=1;
+    geometry->count=3;
+    geometry->topology=scene_source::WorldTopology::triangles;
+    scene_source::WorldDraw part;
+    part.resource=1;part.instance=21;part.lifetime=1;part.geometry=geometry;
+    part.source.version=scene_source::qmap_version;
+    part.source.kind=scene_source::actor_strip;
+    part.image_source=image_a;
+    part.tex0=tex0;
+    part.actor_opacity=96;
+    auto first=std::make_shared<const scene_source::WorldDraw>(part);
+    part.instance=22;part.actor_opacity=60;
+    auto second=std::make_shared<const scene_source::WorldDraw>(part);
+    auto roster=std::make_shared<const at1_geometry::WorldPlacementRoster>(
+        at1_geometry::WorldPlacementRoster{first,second});
+    scene_source::Camera sample;
+    sample.identity=2;sample.generation=3;sample.sample=4;
+    auto camera=std::make_shared<const scene_source::Camera>(sample);
+    scene_source::WorldActorPose pose;
+    pose.anchor={5,6,7,1};
+    pose.billboard={{{1,0,0,0},{0,1,0,0},{0,0,1,0}}};
+    pose.rgba=0x7f102030u;
+    const auto submit=at1_geometry::world_actor_submit.load();
+    assert(submit(ee,0,roster,camera,0,pose));
+    pose.anchor[0]=14;
+    pose.rgba=0x60112233u;
+    assert(submit(ee,0,roster,camera,91,pose));
+    const auto &recorded=gpu::actor_draws;
+    assert(recorded.size()==4 && recorded[0].instance==21 && recorded[1].instance==22 &&
+           recorded[2].instance==21 && recorded[3].instance==22);
+    assert(recorded[0].frame==0 && recorded[2].frame==91 && recorded[3].source.camera.sample==sample.sample);
+    assert(recorded[0].source.anchor[0]==5 && recorded[2].source.anchor[0]==14 &&
+           recorded[0].source.billboard==pose.billboard);
+    assert(recorded[0].tint==0x5f102030u && recorded[1].tint==0x3b102030u &&
+           recorded[2].tint==0x48112233u && recorded[3].tint==0x2d112233u);
+    assert(recorded[2].image_source==image_a && recorded[2].geometry==geometry &&
+           first->source.anchor==scene_source::Vector{} && first->tint==0x80808080u);
+    pose.anchor[0]=std::numeric_limits<float>::quiet_NaN();
+    assert(!submit(ee,0,roster,camera,92,pose) && recorded.size()==4);
+    assert(at1_geometry::world_placement_batch_submit.load()(ee,0,roster,camera,93));
+    assert(gpu::drawn.tint==second->tint && gpu::drawn.source.anchor==second->source.anchor && recorded.size()==4);
+}
+
 void saved_state() {
     display::Owner owner;
     owner.initialize(display_owner,scene_source::world_epoch.load(),spec,scanout);
@@ -325,6 +380,6 @@ void saved_state() {
 }
 int main() {
     ps2::renderer::init();
-    display_control();offscreen();materials();saved_state();
+    display_control();offscreen();materials();actor_placements();saved_state();
     std::puts("native display: immutable scanout IDs, EE pacing, material inheritance, source-only selection and native resource restore passed");
 }

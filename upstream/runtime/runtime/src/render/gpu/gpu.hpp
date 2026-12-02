@@ -47,7 +47,7 @@ bool init(Mode m, const SurfaceTarget *target = nullptr);
 void draw(const State &s, const Vertex *v, int count, std::uint32_t sample_u=0);
 // Direct, ordered source object: transforms/camera never rebuild local vertices.
 void draw_world_geometry(const State &,const scene_source::WorldDraw &,const scene_source::Camera *camera=nullptr,
-                         std::optional<std::uint64_t> frame=std::nullopt);
+                         std::optional<std::uint64_t> frame=std::nullopt,const scene_source::WorldActorPose *actor=nullptr);
 void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes);
 void prepare_world_geometry(const scene_source::WorldMeshResource &);
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &);

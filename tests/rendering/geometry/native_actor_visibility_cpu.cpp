@@ -32,13 +32,15 @@ bool pause_material{};
 std::vector<unsigned> boundaries;
 std::vector<scene_source::WorldDraw> world_draws;
 std::vector<std::shared_ptr<const at1_geometry::WorldPlacementRoster>> actor_rosters;
+std::vector<scene_source::WorldActorPose> actor_placements;
 std::shared_ptr<const scene_source::Camera> actor_camera;
 std::uint64_t actor_frame{};
 bool world_actor_pose(Cpu &,unsigned,
                       const std::shared_ptr<const at1_geometry::WorldPlacementRoster> &roster,
-                      const std::shared_ptr<const scene_source::Camera> &camera,std::uint64_t frame) {
+                      const std::shared_ptr<const scene_source::Camera> &camera,std::uint64_t frame,
+                      const scene_source::WorldActorPose &pose) {
     boundaries.push_back(0x128740);
-    actor_rosters.push_back(roster);actor_camera=camera;actor_frame=frame;
+    actor_rosters.push_back(roster);actor_placements.push_back(pose);actor_camera=camera;actor_frame=frame;
     return true;
 }
 bool accept_upload(Cpu &,unsigned,const at1_tim2_transfer::Upload &) { return true; }
@@ -485,7 +487,7 @@ void verify_motion() {
     // Execute the authenticated multi-part owner and its real epilogue.
     // The movie/effect and paused cold-resource paths above use the original
     // part continuation. Warm actors submit their whole authored order.
-    at1_geometry::world_placement_batch_submit.store(world_actor_pose);
+    at1_geometry::world_actor_submit.store(world_actor_pose);
     at1_tim2_transfer::submit.store(accept_upload);
     constexpr unsigned part_size=28, other=image_descriptor+320;
     st32(sp+196,3u);
@@ -539,19 +541,21 @@ void verify_motion() {
         }
         return c.budget;
     };
-    at1_geometry::world_placement_batch_submit.store(nullptr);
+    at1_geometry::world_actor_submit.store(nullptr);
     const auto unbatched_budget=run_actor(false,{0x127ee0,0x127ee0,0x10ecdc});
     const auto unbatched_pose=world_draws;
-    at1_geometry::world_placement_batch_submit.store(world_actor_pose);
+    at1_geometry::world_actor_submit.store(world_actor_pose);
     check(run_actor(true)==unbatched_budget,"actor batching changed the authored guest instruction charge");
     const auto warm_pose=actor_rosters.back();
+    const auto warm_placement=actor_placements.back();
     const auto warm_camera=actor_camera;
     check(warm_pose->size()==2 && warm_pose->at(0)->uv_transform[2]==11 &&
           warm_pose->at(1)->uv_transform[2]==13 && warm_pose->at(0)->image_source.object==image_descriptor &&
-          warm_pose->at(1)->image_source.object==other && warm_pose->at(1)->tint>>24==48,
+          warm_pose->at(1)->image_source.object==other && warm_pose->at(1)->actor_opacity==96,
           "warm actor reordered parts or changed their authored state");
     for(unsigned i=0;i<warm_pose->size();++i) {
-        const auto &batched=*warm_pose->at(i);
+        auto batched=*warm_pose->at(i);
+        scene_source::apply_actor_pose(batched,warm_placement);
         const auto &unbatched=unbatched_pose[i];
         check(batched.instance==unbatched.instance && batched.resource==unbatched.resource &&
               batched.geometry==unbatched.geometry && batched.model==unbatched.model &&
@@ -565,6 +569,25 @@ void verify_motion() {
     check(actor_rosters.back()==warm_pose && actor_camera!=warm_camera &&
           actor_camera->sample==warm_camera->sample+1 && actor_frame!=actor_camera->sample,
           "camera-only movement must reuse the complete immutable pose");
+    const scene_source::Vector moved_anchor{92.f,100.f,101.f,1.f};
+    auto moved_billboard=warm_placement.billboard;
+    moved_billboard[0][0]=-.5f;
+    std::memcpy(g_ram+context+64,moved_anchor.data(),sizeof moved_anchor);
+    std::memcpy(g_ram+context+336,moved_billboard.data(),sizeof moved_billboard);
+    constexpr std::uint32_t moved_color=0x60112233u;
+    st32(actor+64+116,moved_color);
+    run_actor(true);
+    const auto moved_placement=actor_placements.back();
+    check(actor_rosters.back()==warm_pose && moved_placement.anchor==moved_anchor &&
+          moved_placement.billboard==moved_billboard && moved_placement.rgba==moved_color &&
+          warm_placement.anchor!=moved_anchor && warm_placement.rgba!=moved_color,
+          "movement, orientation and tint must be one pose update on the same roster");
+    auto moved_front=*warm_pose->at(0),moved_back=*warm_pose->at(1);
+    scene_source::apply_actor_pose(moved_front,moved_placement);
+    scene_source::apply_actor_pose(moved_back,moved_placement);
+    check(moved_front.tint==moved_color && moved_back.tint==0x48112233u &&
+          moved_front.source.anchor==moved_anchor && moved_back.source.billboard==moved_billboard,
+          "actor-level tint and body basis changed part opacity or orientation");
     st16(component+2*part_size,15);
     run_actor(true);
     const auto advanced=actor_rosters.back();
@@ -604,7 +627,7 @@ void verify_motion() {
     run_actor(true);
     check(actor_rosters.back()!=advanced && actor_rosters.back()->front()->instance!=advanced->front()->instance,
           "same-value actor registration must begin a distinct pose lifetime");
-    at1_geometry::world_placement_batch_submit.store(nullptr);
+    at1_geometry::world_actor_submit.store(nullptr);
     at1_tim2_transfer::submit.store(nullptr);
     at1_scene_capture::retire_for_guest_reset();check(!scene::pending.stack,"reset retires unfinished actor source state");
     at1_geometry::world_submit.store(nullptr);at1_geometry::world_retire.store(nullptr);at1_scene_capture::configure(false);
