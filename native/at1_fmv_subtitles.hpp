@@ -309,6 +309,133 @@ inline bool apply(const scrolling_ink::Atlas &atlas, const Cast &cast, unsigned 
 }
 } // namespace ending94::staff
 
+// Grayscale credit bands of the exact retail Movie/95.
+namespace ending95 {
+inline constexpr unsigned width=640,height=448,stop=661,reference=192;
+inline constexpr unsigned rate=30000,frames=6420,bytes=78653440;
+inline constexpr unsigned x0=280,x1=624;
+inline constexpr int y0=103,y1=798,slope=1728;
+inline constexpr Hash sfd_sha{
+    0x02,0x59,0x07,0x76,0xd4,0x99,0x3d,0x85,0x05,0x21,0xf8,0x8d,0x87,0x49,0x01,0x1b,
+    0xfd,0xd4,0x4b,0x1e,0x37,0x2f,0xe3,0xe4,0x44,0xce,0xff,0x81,0xcd,0x24,0x83,0x3a};
+inline constexpr std::array<std::pair<int,int>,2> bands{{{97,573},{657,801}}};
+inline constexpr std::array<int,20> starts{
+    103,141,192,218,243,294,320,346,371,397,423,448,474,499,552,664,703,728,754,779};
+inline constexpr unsigned cell_height=19;
+inline constexpr auto owned=[] {
+    std::array<std::uint8_t,y1-y0> out{};
+    for (const int a:starts) for (int y=a;y<a+int(cell_height);++y) out[y-y0]=1;
+    return out;
+}();
+static_assert([] {
+    for (const int a:starts)
+        if (!((bands[0].first<=a && a+int(cell_height)<=bands[0].second) ||
+              (bands[1].first<=a && a+int(cell_height)<=bands[1].second))) return false;
+    return true;
+}());
+struct Track {
+    std::array<std::uint8_t,height> fade{};
+    scrolling_ink::Atlas atlas;
+};
+inline bool read(Track &track, std::span<const std::uint8_t> &input) {
+    constexpr std::array<std::uint8_t,8> magic{'A','1','E','N','D','9','5','1'};
+    constexpr unsigned header=12;
+    if (input.size()<header || !std::equal(magic.begin(),magic.end(),input.begin())) return false;
+    const auto *p=input.data()+8;
+    const unsigned n=p[0] | (unsigned(p[1])<<8) | (unsigned(p[2])<<16) | (unsigned(p[3])<<24);
+    if (n<height || n>input.size()-header || n>height+owned.size()*(4+x1-x0)) return false;
+    std::copy_n(input.begin()+header,height,track.fade.begin());
+    if (std::any_of(track.fade.begin()+85,track.fade.begin()+364,[](auto v){return v!=255;}) ||
+        !scrolling_ink::read(track.atlas,input.subspan(header+height,n-height),x1-x0,owned)) return false;
+    for (const int a:starts) {
+        const auto first_line=track.atlas.lines.begin()+a-y0;
+        if (std::none_of(first_line,first_line+cell_height,[](const auto &line){return line.size!=0;})) return false;
+    }
+    input=input.subspan(header+n);
+    return true;
+}
+inline bool apply(const Track &track, unsigned picture, std::span<std::uint32_t> pixels) {
+    if (picture>=stop) return false;
+    const int dy=scrolling_ink::shift(reference,picture,slope);
+    const auto clip=[](int y){ return std::clamp(y,0,int(height)); };
+    // Inspect both complete visible bands before modifying either. RGB in the
+    // RPE gap and around the logo is not sampled or written at all.
+    for (const auto &[a,b]:bands) for (int y=clip(a+dy);y<clip(b+dy);++y) {
+        const auto row=pixels.subspan(y*width,width);
+        for (unsigned x=0;x<width;++x) {
+            const unsigned rgb=row[x]&0xffffffu;
+            if (rgb && (x<x0 || x>=x1 || rgb!=(rgb&255)*0x010101u)) return false;
+        }
+    }
+    bool changed=false;
+    for (const auto &[a,b]:bands) for (int y=clip(a+dy);y<clip(b+dy);++y) {
+        auto row=pixels.subspan(y*width,width);
+        for (unsigned x=x0;x<x1;++x) {
+            if (row[x]&0xffffffu) { row[x]&=0xff000000u; changed=true; }
+        }
+        const int ref=y-dy;
+        if (ref<y0 || ref>=y1 || !track.fade[y]) continue;
+        const auto &line=track.atlas.lines[ref-y0];
+        for (unsigned i=0;i<line.size;++i) {
+            const unsigned fade=(unsigned(track.atlas.ink[line.offset+i])*track.fade[y]+127)/255;
+            if (!fade) continue;
+            auto &pixel=row[x0+line.x+i];
+            pixel=(pixel&0xff000000u) | (fade*0x010101u);
+            changed=true;
+        }
+    }
+    return changed;
+}
+} // namespace ending95
+
+namespace ending99 {
+inline constexpr unsigned width=640,height=448,frames=2698,stop=900,reference=460;
+inline constexpr int x0=226,x1=574,y0=27,y1=383;
+inline constexpr int plate_x0=282,plate_x1=420,plate_y0=184;
+inline constexpr std::array<unsigned,2> plate_bottom{448,321};
+inline constexpr unsigned corridor_first=539, white=254;
+inline constexpr Hash sfd_sha{
+    0x40,0xd3,0x6e,0x3d,0x16,0xa7,0x6a,0x1e,0xf1,0xbd,0x7f,0x91,0x23,0xa9,0x25,0x45,
+    0x8b,0xdb,0x13,0x81,0x35,0xe3,0x85,0x1a,0x2f,0x4a,0xb4,0x92,0x6c,0x6f,0xf0,0xe8};
+struct Track {
+    scrolling_ink::Atlas matte,ink,keyline;
+    std::array<std::vector<std::uint8_t>,2> plates;
+    std::array<std::uint8_t,height> edge_fade{};
+    std::array<std::uint8_t,stop> scene_fade{};
+};
+
+inline bool read(Track &track,std::span<const std::uint8_t> &input) {
+    constexpr std::array<std::uint8_t,8> magic{'A','1','E','N','D','9','9','1'};
+    if(input.size()<magic.size()||!std::equal(magic.begin(),magic.end(),input.begin()))return false;
+    input=input.subspan(magic.size());
+    const auto take=[&](auto &value) {
+        if(input.size()<value.size())return false;
+        std::copy_n(input.begin(),value.size(),value.begin());
+        input=input.subspan(value.size());
+        return true;
+    };
+    if(!take(track.edge_fade)||!take(track.scene_fade))return false;
+    for(unsigned i=0;i<track.plates.size();++i) {
+        auto &plate=track.plates[i];
+        plate.resize((plate_x1-plate_x0)*(plate_bottom[i]-plate_y0)*3);
+        if(!take(plate))return false;
+    }
+    std::array<std::uint8_t,y1-y0> rows{};
+    rows.fill(1);
+    for(auto *atlas:{&track.matte,&track.ink,&track.keyline}) {
+        if(input.size()<4)return false;
+        const auto size=unsigned(input[0])|(unsigned(input[1])<<8)|
+            (unsigned(input[2])<<16)|(unsigned(input[3])<<24);
+        input=input.subspan(4);
+        if(size>input.size()||!scrolling_ink::read(*atlas,input.first(size),x1-x0,rows))return false;
+        input=input.subspan(size);
+    }
+    return true;
+}
+
+inline bool apply(const Track &,unsigned picture,std::span<std::uint32_t> pixels);
+} // namespace ending99
+
 struct Movie {
     unsigned record, rate, frames, bytes, width, height;
     Hash sha;
@@ -316,6 +443,8 @@ struct Movie {
     std::optional<ending94::Cast> cast;
     std::optional<ending94::vocal::Track> vocal;
     std::optional<scrolling_ink::Atlas> staff;
+    std::optional<ending95::Track> ending31;
+    std::optional<ending99::Track> shurelia;
 };
 
 inline std::optional<std::vector<Movie>> parse(std::span<const std::uint8_t> input) {
@@ -329,7 +458,8 @@ inline std::optional<std::vector<Movie>> parse(std::span<const std::uint8_t> inp
     auto header = magic;
     Hash elf{};
     if (!get_array(header)) return {};
-    const bool staff_wire = header.back() == '6';
+    const bool credit_rolls = header.back() == '9';
+    const bool staff_wire = credit_rolls || header.back() == '6';
     const bool mixed_wire = staff_wire || header.back() == '4';
     const bool ticker_wire = mixed_wire || header.back() == '3';
     const bool composed = ticker_wire || header.back() == '2';
@@ -348,6 +478,7 @@ inline std::optional<std::vector<Movie>> parse(std::span<const std::uint8_t> inp
     std::vector<Movie> result;
     result.reserve(count);
     bool found_ticker = false, found_extension = false, found_staff = false;
+    bool found_ending31 = false, found_shurelia = false;
     constexpr unsigned cast_marker = 0x40000000u;
     constexpr unsigned high_bit = 0x80000000u;
     for (unsigned i = 0; i < count; ++i) {
@@ -367,6 +498,25 @@ inline std::optional<std::vector<Movie>> parse(std::span<const std::uint8_t> inp
                 (staff_wire && !ending94::staff::read(m.staff.emplace(),input))) return {};
             found_staff=staff_wire;
             found_extension = true;
+            result.push_back(std::move(m));
+            continue;
+        }
+        if (credit_rolls && m.record == 95) {
+            if (patches != 0x20000000u || m.rate != ending95::rate || m.frames != ending95::frames ||
+                m.bytes != ending95::bytes || m.sha != ending95::sfd_sha ||
+                m.width != ending95::width || m.height != ending95::height ||
+                !ending95::read(m.ending31.emplace(),input)) return {};
+            found_ending31 = true;
+            result.push_back(std::move(m));
+            continue;
+        }
+        // A separate cast roll, with no writes to the following Japanese staff.
+        if (credit_rolls && m.record == 99) {
+            if (patches != 0x10000000u || m.rate != 30000 || m.frames != ending99::frames ||
+                m.bytes != 34545664 || m.sha != ending99::sfd_sha ||
+                m.width != ending99::width || m.height != ending99::height ||
+                !ending99::read(m.shurelia.emplace(),input)) return {};
+            found_shurelia = true;
             result.push_back(std::move(m));
             continue;
         }
@@ -444,7 +594,8 @@ inline std::optional<std::vector<Movie>> parse(std::span<const std::uint8_t> inp
         found_extension = found_extension || light_parts != 0;
         result.push_back(std::move(m));
     }
-    if (!input.empty() || (staff_wire && !found_staff) || (mixed_wire && !found_extension) ||
+    if (!input.empty() || (credit_rolls && (!found_ending31 || !found_shurelia)) || (staff_wire && !found_staff) ||
+        (mixed_wire && !found_extension) ||
         (!mixed_wire && ticker_wire && !found_ticker)) return {};
     return result;
 }
@@ -455,6 +606,71 @@ inline std::uint32_t blend(std::uint32_t pixel, unsigned gray, unsigned a) {
         out |= ((gray*a + ((pixel>>s)&255u)*(255-a) + 127) / 255) << s;
     return out;
 }
+
+namespace ending99 {
+inline bool apply(const Track &track,unsigned picture,std::span<std::uint32_t> pixels) {
+    if(picture>=stop)return false;
+    // The independently registered slope is 0.86878 decoded rows per source
+    // picture. Interpolate coverage vertically, including clipped edge rows.
+    const int shift=(int(reference)-int(picture))*86878;
+    constexpr int unit=100000;
+    const int origin=shift>=0?shift/unit:(shift-(unit-1))/unit;
+    const unsigned fraction=unsigned(shift-origin*unit);
+    const unsigned plate=picture>=corridor_first;
+    const unsigned scene_alpha=track.scene_fade[picture];
+    const auto line_at=[](const scrolling_ink::Atlas &atlas,int y) {
+        return y<y0||y>=y1?scrolling_ink::Line{}:atlas.lines[y-y0];
+    };
+    const auto pixel_at=[](const scrolling_ink::Atlas &atlas,scrolling_ink::Line line,unsigned x) {
+        return x>=line.x&&x-line.x<line.size?unsigned(atlas.ink[line.offset+x-line.x]):0u;
+    };
+    bool changed=false;
+    for(int y=std::max(0,y0+origin);y<std::min(int(height),y1+origin+1);++y) {
+        const unsigned fade=track.edge_fade[y];
+        if(!fade)continue;
+        const int row=y-origin;
+        const auto matte=line_at(track.matte,row),matte_above=line_at(track.matte,row-1);
+        const auto ink=line_at(track.ink,row),ink_above=line_at(track.ink,row-1);
+        const auto key=line_at(track.keyline,row),key_above=line_at(track.keyline,row-1);
+        unsigned left=x1-x0,right=0;
+        for(auto line:{matte,matte_above,ink,ink_above,key,key_above}) {
+            if(line.size) {
+                left=std::min(left,line.x);
+                right=std::max(right,line.x+line.size);
+            }
+        }
+        for(unsigned x=left;x<right;++x) {
+            const auto coverage=[&](const scrolling_ink::Atlas &atlas,scrolling_ink::Line a,scrolling_ink::Line b) {
+                const auto value=(pixel_at(atlas,a,x)*(unit-fraction)+pixel_at(atlas,b,x)*fraction+unit/2)/unit;
+                return (value*fade+127)/255;
+            };
+            const auto text=coverage(track.ink,ink,ink_above);
+            const auto edge=coverage(track.keyline,key,key_above);
+            const bool replace=pixel_at(track.matte,matte,x)||(fraction&&pixel_at(track.matte,matte_above,x));
+            if(!replace&&!text&&!edge)continue;
+            auto &dst=pixels[y*width+x0+x];
+            auto rgb=dst;
+            if(replace) {
+                rgb=dst&0xff000000u;
+                const int px=x0+int(x);
+                const bool on_plate=px>=plate_x0&&px<plate_x1&&y>=plate_y0&&y<int(plate_bottom[plate]);
+                for(unsigned channel=0;channel<3;++channel) {
+                    const unsigned full=on_plate
+                        ? track.plates[plate][((y-plate_y0)*(plate_x1-plate_x0)+px-plate_x0)*3+channel]
+                        : white;
+                    const unsigned background=(full*scene_alpha+white*(255-scene_alpha)+127)/255;
+                    rgb|=background<<(8*channel);
+                }
+            }
+            if(edge)rgb=blend(rgb,252,edge);
+            if(text)rgb=blend(rgb,22,text);
+            changed|=dst!=rgb;
+            dst=rgb;
+        }
+    }
+    return changed;
+}
+} // namespace ending99
 
 // Recover only missing glyph pixels, using the surround from THIS source
 // frame. Use the endpoint pair with the gentlest local color gradient.
@@ -632,6 +848,8 @@ inline bool apply(const Movie &movie, unsigned record, unsigned picture, unsigne
                   bool card_outline = false) try {
     if (movie.record != record || movie.rate != rate || picture >= movie.frames ||
         movie.width != width || movie.height != height || pixels.size() != width*height) return false;
+    if (movie.ending31) return !card_outline && ending95::apply(*movie.ending31,picture,pixels);
+    if (movie.shurelia) return !card_outline && ending99::apply(*movie.shurelia,picture,pixels);
     if (movie.cast) {
         if (card_outline) return false;
         // STAFF scans unmodified decoded source RGB; its owned lane is
