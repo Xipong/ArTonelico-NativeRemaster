@@ -1,15 +1,39 @@
 #include "at1/hse_source.hpp"
+#include "native_image_resources.hpp"
 #include <cassert>
 #include <fstream>
 #include <iostream>
 #include <iterator>
 
 namespace src = at1::hse_source;
+namespace native_image = ps2::renderer::gpu::hw::native_image;
 using Bytes = std::vector<std::uint8_t>;
 static Bytes read(const char *file) {
     std::ifstream input(file,std::ios::binary);
     assert(input);
     return {std::istreambuf_iterator<char>(input),{}};
+}
+
+static void matches_native_clut(const src::IndexedImage &atlas) {
+    const native_image::Image image{
+        .width=atlas.width, .height=atlas.height, .format=0x13,
+        .samples={atlas.indices.begin(),atlas.indices.end()},
+    };
+    native_image::Palette palette;
+    std::ranges::copy(atlas.palette,palette.entries.begin());
+    palette.valid.set();
+    constexpr src::Opacity opacity{0,255,127};
+    constexpr auto texa=std::uint64_t(opacity.unflagged)|(std::uint64_t(opacity.flagged)<<32);
+    const auto expected=native_image::decode(image,&palette,texa,true,atlas.width,atlas.height,0x02);
+    assert(expected);
+    std::vector<src::Pixel> actual(atlas.indices.size());
+    assert(src::expand(atlas,opacity,actual));
+    for (std::size_t i=0;i<actual.size();++i) {
+        const auto color=(*expected)[i];
+        const src::Pixel rgba{std::uint8_t(color),std::uint8_t(color>>8),
+                             std::uint8_t(color>>16),std::uint8_t(color>>24)};
+        assert(actual[i]==rgba);
+    }
 }
 
 static void palette_encoding() {
@@ -21,6 +45,7 @@ static void palette_encoding() {
     source.palette[1]=0x8000;
     source.palette[2]=0xffff;
     for (unsigned i=0;i<source.indices.size();++i) source.indices[i]=i%256;
+    matches_native_clut(source);
     const auto original=source;
     std::vector<src::Pixel> straight(source.indices.size()), premultiplied(straight.size());
     // Every 5-bit channel and every material alpha, including flagged black.
@@ -81,15 +106,8 @@ int main(int count,char **args) {
         assert(std::equal(image->indices.begin(),image->indices.end(),raw.begin()+544));
         for (unsigned k=0;k<256;++k)
             assert(image->palette[k]==(raw[20+2*k]|(unsigned(raw[21+2*k])<<8)));
+        matches_native_clut(*image);
         std::vector<src::Pixel> rgba(image->indices.size());
-        assert(src::expand(*image,{0,255,127},rgba));
-        for (unsigned k=0;k<rgba.size();++k) {
-            const unsigned at=20+2*raw[544+k];
-            const unsigned c=raw[at]|(unsigned(raw[at+1])<<8);
-            const auto chan=[](unsigned a) { return std::uint8_t((a&31)*8+(a&31)/4); };
-            const std::uint8_t a=c>=32768?127:c?255:0;
-            assert((rgba[k]==src::Pixel{chan(c),chan(c>>5),chan(c>>10),a}));
-        }
         auto probe=*image;
         probe.palette[1]=0x8000;
         probe.indices[0]=1;

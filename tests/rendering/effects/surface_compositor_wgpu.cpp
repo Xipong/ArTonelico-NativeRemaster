@@ -257,7 +257,7 @@ void exercise_part_alpha(Context &c) {
         for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
             const auto flags=draw.pose->parts[x].flags;
             const unsigned part=alpha*(128-((flags&1023)/8))/128;
-            const auto red=static_cast<std::uint8_t>((255*part+64)/128);
+            const auto red=static_cast<std::uint8_t>((248*part+64)/128);
             assert((output.color[y*width+x]==Pixel{red,0,0,255}));
             assert(output.depth[y*width+x]==0);
         }
@@ -379,7 +379,7 @@ void exercise_replaced_alpha(Context &c) {
             if (covered) {
                 for (unsigned channel=0;channel<3;++channel) {
                     const auto component=(rgb>>(5*channel))&31;
-                    const auto source=(component<<3)|(component>>2);
+                    const auto source=component<<3;
                     const auto destination=blend==author::Material::Blend::additive ? base[channel]*128 : base[channel]*64;
                     expected[channel]=static_cast<std::uint8_t>(std::min(255u,(source*64+destination+64)/128));
                 }

@@ -94,39 +94,57 @@ int main(int argc, char **argv) {
         auto fs = AT1_HAL_FRAGMENT_STATE_INIT; fs.module = module; fs.entryPoint = text("fs"); fs.targets = &target; fs.targetCount = 1;
         auto pd = AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT; pd.vertex.module = module; pd.vertex.entryPoint = text("vs"); pd.fragment = &fs;
         auto pipeline = at1HalDeviceCreateRenderPipeline(device, &pd);
+        require(pipeline, "blit pipeline");
         auto layout = at1HalRenderPipelineGetBindGroupLayout(pipeline, 0);
+        require(layout, "blit bind group layout");
+        at1HalShaderModuleRelease(module);
         const auto rect = ps2::native_video::fit(width, height, false);
         const U blit[8]{sw, sh, 0, 0, 0, U(rect.width), U(rect.height), 0};
-        const U marker[8]{1, 1, sw * sh, 0, 0, 11, 9, 0};
-        std::vector<U> pixels(std::size_t(sw) * sh + 1, 0xff28a614);
-        pixels.back() = 0xff2d17e8;
-        auto bd = AT1_HAL_BUFFER_DESCRIPTOR_INIT; bd.size = pixels.size() * 4; bd.usage = At1HalBufferUsage_Storage | At1HalBufferUsage_CopyDst;
-        auto source = at1HalDeviceCreateBuffer(device, &bd);
-        at1HalQueueWriteBuffer(queue, source, 0, pixels.data(), bd.size);
-        auto dummy_desc = AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
-        dummy_desc.size = {1, 1, 1}; dummy_desc.format = At1HalTextureFormat_RGBA8Unorm;
-        dummy_desc.usage = At1HalTextureUsage_TextureBinding;
-        auto dummy = at1HalDeviceCreateTexture(device, &dummy_desc);
-        auto dummy_view = at1HalTextureCreateView(dummy, nullptr);
-        auto make_group = [&](const U (&words)[8]) {
+        const U marker[8]{1, 1, 0, 0, 0, 11, 9, 0};
+        const std::vector<U> scene_pixels(std::size_t(sw) * sh, 0xff28a614);
+        const U marker_pixel = 0xff2d17e8;
+        auto make_group = [&](const U (&words)[8], const U *pixels, std::size_t bytes) {
+            auto td = AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+            td.size = {words[0], words[1], 1};
+            td.format = At1HalTextureFormat_RGBA8Unorm;
+            td.usage = At1HalTextureUsage_TextureBinding | At1HalTextureUsage_CopyDst;
+            auto source = at1HalDeviceCreateTexture(device, &td);
+            require(source, "blit source texture");
+            auto destination = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; destination.texture = source;
+            const At1HalTexelCopyBufferLayout rows{0, 4 * td.size.width, td.size.height};
+            at1HalQueueWriteTexture(queue, &destination, pixels, bytes, &rows, &td.size);
+            auto view = at1HalTextureCreateView(source, nullptr);
+            require(view, "blit source view");
+            auto bd = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
             bd.size = sizeof words; bd.usage = At1HalBufferUsage_Uniform | At1HalBufferUsage_CopyDst;
             auto uniform = at1HalDeviceCreateBuffer(device, &bd);
+            require(uniform, "blit uniform");
             at1HalQueueWriteBuffer(queue, uniform, 0, words, sizeof words);
-            At1HalBindGroupEntry be[] = {AT1_HAL_BIND_GROUP_ENTRY_INIT, AT1_HAL_BIND_GROUP_ENTRY_INIT, AT1_HAL_BIND_GROUP_ENTRY_INIT};
-            be[0].buffer = source; be[1].binding = 1; be[1].buffer = uniform;
-            be[2].binding = 2; be[2].textureView = dummy_view;
+            At1HalBindGroupEntry be[] = {AT1_HAL_BIND_GROUP_ENTRY_INIT, AT1_HAL_BIND_GROUP_ENTRY_INIT};
+            be[0].binding = 1; be[0].buffer = uniform; be[0].size = sizeof words;
+            be[1].binding = 2; be[1].textureView = view;
             auto gd = AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT; gd.layout = layout; gd.entryCount = std::size(be); gd.entries = be;
             auto group = at1HalDeviceCreateBindGroup(device, &gd);
-            at1HalBufferRelease(uniform);
+            at1HalBufferRelease(uniform); at1HalTextureViewRelease(view); at1HalTextureRelease(source);
+            require(group, "blit bind group");
             return group;
         };
-        const auto scene_group = make_group(blit), marker_group = make_group(marker);
+        const auto scene_group = make_group(blit, scene_pixels.data(), scene_pixels.size() * sizeof(U));
+        const auto marker_group = make_group(marker, &marker_pixel, sizeof marker_pixel);
         for (const U frame : {41u, 43u, 42u, 42u, 45u}) {
             MSG msg;
             while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
             auto image = AT1_HAL_SURFACE_TEXTURE_INIT;
-            at1HalSurfaceGetCurrentTexture(surface, &image);
-            if (frame == 41) std::cout << "first_acquire=" << image.status << std::endl;
+            at1HalSurfaceGetCurrentTexture(surface, true, &image);
+            if (frame == 41) {
+                std::cout << "first_acquire=" << image.status << std::endl;
+                if (dx12) {
+                    require(image.texture, "first DX12 acquire");
+                    at1HalTextureRelease(image.texture);
+                    // Dropping an unused image leaves its frame slot available.
+                    at1HalSurfaceGetCurrentTexture(surface, false, &image);
+                }
+            }
             require(image.texture && (image.status == At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal ||
                                       image.status == At1HalSurfaceGetCurrentTextureStatus_SuccessSuboptimal), "acquire");
             auto view = at1HalTextureCreateView(image.texture, nullptr);
@@ -156,7 +174,7 @@ int main(int argc, char **argv) {
         at1HalDevicePoll(device, true, nullptr);
         require(!errors, "WGPU validation errors");
         at1HalBindGroupRelease(scene_group); at1HalBindGroupRelease(marker_group);
-        at1HalTextureViewRelease(dummy_view); at1HalTextureRelease(dummy);
+        at1HalBindGroupLayoutRelease(layout); at1HalRenderPipelineRelease(pipeline);
         at1HalSurfaceUnconfigure(surface); at1HalSurfaceRelease(surface);
         DestroyWindow(hwnd);
         std::cout << "PASS " << argv[1] << " drawable=" << width << 'x' << height << " api_errors=" << errors << '\n';

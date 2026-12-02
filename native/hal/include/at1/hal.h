@@ -1592,7 +1592,9 @@ void at1HalSamplerRelease(At1HalSampler sampler);
 void at1HalShaderModuleRelease(At1HalShaderModule shaderModule);
 void at1HalSurfaceConfigure(At1HalSurface surface, At1HalSurfaceConfiguration const * config);
 At1HalStatus at1HalSurfaceGetCapabilities(At1HalSurface surface, At1HalAdapter adapter, At1HalSurfaceCapabilities * capabilities);
-void at1HalSurfaceGetCurrentTexture(At1HalSurface surface, At1HalSurfaceTexture * surfaceTexture);
+// With waitForDx12 false, a busy DX12 swapchain returns Timeout without acquiring an image.
+// Other backends use their normal acquisition wait.
+void at1HalSurfaceGetCurrentTexture(At1HalSurface surface, At1HalBool waitForDx12, At1HalSurfaceTexture * surfaceTexture);
 At1HalStatus at1HalSurfacePresent(At1HalSurface surface);
 void at1HalSurfaceUnconfigure(At1HalSurface surface);
 void at1HalSurfaceRelease(At1HalSurface surface);
