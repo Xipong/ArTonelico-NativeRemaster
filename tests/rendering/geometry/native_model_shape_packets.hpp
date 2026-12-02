@@ -329,6 +329,57 @@ void conditional_uv_history() {
     check(anchor->kind==UvKind::anchor&&anchor->program->program==1,
           "marker-only program replaced the previous program's anchor");
 }
+void retained_model_hierarchy() {
+    (void)model_source(4,{3},true);
+    constexpr unsigned first=0x1b10000,second=first+144,header=first-16;
+    std::memcpy(g_ram+second,g_ram+first,144);
+    st32(header+12,2);
+    st32(shape_indices+4,~0u);
+    st32(second+16+48,bits(8));
+    hip_scene::bind_micro(micro_state);
+    Cpu c{};c.budget=10000000;
+    const auto draw_shape=[&] {
+        resident_draws.clear();
+        hip_scene::draw(c,shape_state);
+    };
+    draw_shape();
+    check(resident_draws.size()==2 && resident_draws[0].model[3][0]==0 &&
+          resident_draws[1].model[3][0]==8,"Clip hierarchy lost the live pose of one record");
+    const auto first_program=resident_draws[0].program,second_program=resident_draws[1].program;
+    draw_shape();
+    check(resident_draws.size()==2 && resident_draws[0].program==first_program &&
+          resident_draws[1].program==second_program,"unchanged records republished shader parameters");
+    st32(second+84,0x80000000u);
+    draw_shape();
+    check(resident_draws.size()==2 && resident_draws[0].program==first_program &&
+          resident_draws[1].program!=second_program &&
+          bits(resident_draws[1].program->normal[0][1])==0x80000000u &&
+          bits(second_program->normal[0][1])==0,
+          "dirty record lost an authored float word or replaced a clean sibling");
+    const auto changed_program=resident_draws[1].program;
+    st32(first+8,1);
+    draw_shape();
+    check(resident_draws.size()==1 && resident_draws[0].program==changed_program,
+          "persistent hierarchy ignored live Clip visibility");
+    st32(first+8,0);
+    st32(second+12,~0u);
+    draw_shape();
+    check(resident_draws.size()==1 && resident_draws[0].program==first_program,
+          "persistent hierarchy ignored the live Shape selector");
+    st32(second+12,0);
+    st32(header+12,~0u);
+    draw_shape();
+    check(resident_draws.empty(),"negative retail Clip count emitted a model");
+    st32(header+12,2);
+    draw_shape();
+    check(resident_draws.size()==2 && resident_draws[0].program!=first_program,
+          "Clip table resize retained an expired hierarchy");
+    const auto rebuilt=resident_draws[0].program;
+    at1_geometry::world_resources.release(header,16+2*144);
+    draw_shape();
+    check(resident_draws.size()==2 && resident_draws[0].program!=rebuilt,
+          "Clip allocation reuse retained expired instance parameters");
+}
 void resident_models() {
     for(unsigned kind=0;kind<=6;++kind)
         for(const auto count:{3u,16u,49u,50u,97u,129u})compare_batches(kind,{5,count,48});
@@ -483,6 +534,7 @@ void resident_models() {
           scene_source::valid(resident_draws[0]),"empty section lost its source material");
     retained_parameters();
     conditional_uv_history();
+    retained_model_hierarchy();
     at1_geometry::world_submit.store(nullptr);at1_geometry::world_material.store(nullptr);
     at1_geometry::world_batch_submit.store(nullptr);
     at1_geometry::world_uv_prepare.store(nullptr);at1_geometry::world_uv_resolve.store(nullptr);
