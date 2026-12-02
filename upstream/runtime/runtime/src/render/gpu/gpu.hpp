@@ -115,6 +115,7 @@ struct ScheduledMotionPair {
     PresentationClock::time_point before_deadline{}, after_deadline{}, shown{};
     PresentationClock::time_point midpoint{}, midpoint_expires{}; // fixed pair-local host turn
     std::array<PresentationClock::time_point,::at1::scene_motion::max_held_sources> held_deadlines{};
+    PresentationClock::duration record_lead{};
     explicit operator bool() const noexcept { return before && after; }
 };
 struct ScheduledMotionSlot {
@@ -124,6 +125,7 @@ struct ScheduledMotionSlot {
 };
 ScheduledMotionPair scheduled_motion_pair();
 void prepare_nominal_motion(const ScheduledMotionSlot &slot); // optional draw preparation; never acquires or presents
+bool scheduled_motion_draw_submitted(const ScheduledMotionSlot &slot); // exact queued draw, without a fence wait
 bool pending_midpoint_turn(); // nonblocking render-queue handoff to the host pump
 PresentationClock::time_point scheduled_source_deadline();
 PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw);

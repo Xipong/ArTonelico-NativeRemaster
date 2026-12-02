@@ -1521,7 +1521,9 @@ MotionWork next_motion_work(host_presentation::Clock::time_point now) {
         hp::MotionWindow{pair.midpoint,pair.midpoint_expires,1} : hp::MotionWindow{}) :
         hp::motion_window(hz,pair.before_deadline,pair.after_deadline,pair.shown,now,turn.consumed,pair.held_deadlines);
     if (!window.ordinal) return {{},{},true};
-    const auto lead = adaptive ? hp::slow_motion_record_lead : hp::motion_record_lead;
+    const auto lead=adaptive ? hp::Clock::duration(hp::slow_motion_record_lead)
+        : std::min(window.expires-window.deadline,
+                   std::max(pair.record_lead,hp::Clock::duration(hp::motion_record_lead)));
     return {{pair.before, pair.after, window.deadline, window.expires, static_cast<unsigned>(hz), window.ordinal},
             std::max(window.deadline - lead, turn.retry), true, adaptive};
 }
@@ -1582,7 +1584,9 @@ void service_gpu_presentation([[maybe_unused]] bool allow_repeat = true, [[maybe
                 return; // source is due but still owns an unresolved gate / handoff
             }
             const auto work = next_motion_work(now);
-            if (pre && !work.adaptive) return; // pre-work turns are only for a sealed slow midpoint
+            if (pre && !work.adaptive &&
+                (!work.slot.ordinal || now<work.slot.deadline ||
+                 !ps2::renderer::gpu::scheduled_motion_draw_submitted(work.slot))) return;
             if (work.owns_interval) {
                 if (work.slot.ordinal && now >= work.wake) {
                     const auto outcome = attempt(false,&work.slot); // never turn an expired/refused pose into a repeat
@@ -1606,9 +1610,9 @@ void service_gpu_presentation([[maybe_unused]] bool allow_repeat = true, [[maybe
 }
 
 #ifdef PS2_GPU
-// Give the finish worker an early nominal recording. A finished held-world
-// draw can enter the spare GPU slot before its visual deadline. Mandatory
-// sources and a due slow midpoint keep their existing presentation turns.
+// Queue finished optional draws before their visual deadlines. A due,
+// already queued pose can get one nonblocking turn before new native work.
+// The source's exact turn still has first refusal in the presentation pump.
 void service_midpoint_before_native(ps2::tail_trace::WindowPresentTrace *trace) {
     if (g_menu_redraw) return;
     const auto now=host_presentation::Clock::now();
@@ -1618,6 +1622,9 @@ void service_midpoint_before_native(ps2::tail_trace::WindowPresentTrace *trace) 
         if (now>=work.wake) service_gpu_presentation(false,trace,true);
     } else {
         ps2::renderer::gpu::prepare_nominal_motion(work.slot);
+        if (host_presentation::Clock::now()>=work.slot.deadline &&
+            ps2::renderer::gpu::scheduled_motion_draw_submitted(work.slot))
+            service_gpu_presentation(false,trace,true);
     }
 }
 #endif

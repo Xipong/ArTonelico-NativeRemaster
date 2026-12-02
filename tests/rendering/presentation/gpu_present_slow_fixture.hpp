@@ -530,11 +530,12 @@ void verify_optional_finish(const ps2::renderer::gpu::DisplaySource &src) {
     const auto nominal_due=origin+243ms+hp::motion_grid(240);
     check(nominal && nominal.midpoint==TestClock::time_point{} && nominal.after_deadline==origin+259'700us,
           "early preparation fixture did not retain an exact nominal pair");
+    set_time(std::max(PresentationClock::now(),nominal_due-nominal.record_lead));
     check(PresentationClock::now()+hp::motion_record_lead < nominal_due,
           "nominal preparation fixture is already in the normal recording turn");
     const auto nominal_submissions=fake::submissions, nominal_acquires=fake::acquisitions;
     service_midpoint_before_native(nullptr);
-    wait_count(gate.entered,5,"nominal pre-GS turn did not start the optional finish worker");
+    wait_count(gate.entered,5,"nominal pre-work turn did not start the optional finish worker");
     check(fake::submissions==nominal_submissions && fake::acquisitions==nominal_acquires &&
           fake::events().size()==7 && scheduled_source_deadline()==nominal.after_deadline,
           "nominal CPU-only preparation consumed a GPU, drawable or source turn");
@@ -1170,7 +1171,10 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
     const auto hz=scheduled_rate ? std::atoi(scenario.data()+2) : 240;
     hp::set_interpolation_hz(hz);
     at1::window_ui::publish_display({1280,720,1280,720,1});
-    set_scheduled_presentation(true);
+    set_scheduled_presentation(true,[] {
+        std::lock_guard lock(fake::motion_wake_mutex);
+        fake::motion_woke.notify_all();
+    });
     set_scheduled_surface_visible(true);
     hp::boundary.configure(hz);
     edge.configure_motion(hp::boundary.effective_motion_rate(hz));
@@ -1204,7 +1208,8 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
     service_gpu_presentation(false,nullptr,true); post::drain();
     advance(first+(phase_offset ? 400us : 0us)); service_gpu_presentation(false,nullptr,true); post::drain();
     fake::expect_ack(1,ps2::native_pointer_source(7,left_frame),true);
-    if (scenario=="source-fence") fake::queue_empty=false;
+    const bool held_gpu=scenario=="source-fence" || scenario=="measured-lead";
+    if (held_gpu) fake::queue_empty=false;
     if (scenario=="cut") ++fake::scene_lifetime;
     submit(right_frame,first+1ms,last,52,right_epoch,ee_a+ee_span);
     const auto pair=scheduled_motion_pair();
@@ -1215,6 +1220,16 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
     request.before=left_frame; request.after=right_frame; request.hz=240; request.ordinal=1;
     request.deadline=first+grid; request.expires=first+grid*2;
     const auto attempt=[&] { return present_scheduled_picture(false,false,&request); };
+    const auto ready_for_submit=[&](const ScheduledMotionSlot &slot) {
+        std::unique_lock lock(fake::motion_wake_mutex);
+        check(fake::motion_woke.wait_for(lock,std::chrono::seconds(2),[&] {
+            return motion::optional_finish.ready_to_submit(motion::finish_key(slot));
+        }),"optional recording did not finish in its controlled window");
+    };
+    const auto prequeue=[&](const ScheduledMotionSlot &slot) {
+        ready_for_submit(slot);
+        prepare_nominal_motion(slot);
+    };
     const auto untouched=[&] {
         check(fake::events().size()==1 && g_pending_present_source==pending,
               "optional motion consumed or fabricated a source ACK");
@@ -1233,6 +1248,8 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
             advance(due-hp::motion_record_lead);
             service_gpu_presentation(false); post::drain();
             check(fake::midpoint_draws==i && fake::presents==shown+int(i)-1,"scheduled lead did not record without presenting");
+            const auto expires=std::min(first+hp::motion_grid(hz,i+1),last);
+            prequeue({left_frame,right_frame,due,expires,unsigned(hz),i});
             // Positive cap phase skew does not waste a prefinished draw.
             // Poll jitter must still use this exact scheduled visual sample.
             advance(std::max(due+100ns,hp::boundary.deadline()));
@@ -1243,6 +1260,40 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
             check(sample.span_ns==ee_span && sample.offset_ns==expected,"scheduled sampling used transport rather than authored time");
             untouched();
         }
+    } else if (scenario=="measured-lead") {
+        fake::motion_record_wall_ns=2'400'000;
+        const auto submissions=fake::submissions,acquisitions=fake::acquisitions;
+        // Observe the actual early recorder, then withhold B's indexed fence.
+        advance(request.deadline-pair.record_lead);
+        prepare_nominal_motion(request);
+        check(PresentationClock::now()<request.deadline && fake::midpoint_draws==1,
+              "native encoding did not finish before the grid deadline");
+        prequeue(request);
+        check(fake::submissions==submissions && fake::acquisitions==acquisitions,
+              "an in-flight B source failed to reserve submission and surface credit");
+        fake::poll_completed_index=source_fence;
+        prepare_nominal_motion(request);
+        check(fake::submissions==submissions+1 && fake::acquisitions==acquisitions,
+              "prepared optional draw did not enter the queue before acquiring");
+        advance(request.deadline);
+        check(attempt()==PictureAdmission::completed && motion::shown==1 &&
+              fake::sampled_alphas==std::vector{0.25},"prepared native pose missed its exact grid turn");
+        untouched();
+
+        request.ordinal=2;
+        request.deadline=first+hp::motion_grid(240,2);
+        request.expires=first+hp::motion_grid(240,3);
+        advance(request.deadline-scheduled_motion_pair().record_lead);
+        prepare_nominal_motion(request);
+        check(PresentationClock::now()<request.deadline && fake::midpoint_draws==2,
+              "observed recording duration did not leave time for the second grid turn");
+        fake::poll_completed_index=g_live_submissions.last;
+        prequeue(request);
+        advance(request.deadline);
+        const auto remaining=g_window_motion.consumed;
+        service_gpu_presentation(false,nullptr,true);
+        check(g_window_motion.consumed!=remaining && motion::shown==2 &&
+              fake::sampled_alphas==std::vector({0.25,0.5}),"second prepared pose missed its exact pre-work turn");
     } else {
         check(pair && pair.before==left_frame && pair.after==right_frame &&
               pair.midpoint==PresentationClock::time_point{} && pair.after_deadline==last,
@@ -1256,17 +1307,19 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
         } else {
             advance(request.deadline-1ms);
             const auto initial_acquires=fake::acquisitions;
-            if (scenario=="source-fence") {
-                const auto submitted=fake::submissions;
-                check(attempt()==PictureAdmission::deferred,"unfinished source admitted an interior pose");
-                check(fake::submissions==submitted && !fake::midpoint_draws && fake::acquisitions==initial_acquires,
-                      "source fence was replaced by CPU handoff completion");
-                fake::poll_completed_index=source_fence;
-            }
+            const auto submitted=fake::submissions;
             if (scenario=="draw-fence" || scenario=="completion-poll") fake::queue_empty=false;
             check(attempt()==PictureAdmission::deferred && fake::midpoint_draws==1,
                   "native pose was not recorded before its visual deadline");
-            check(fake::acquisitions==initial_acquires,"motion recording acquired a drawable before its deadline");
+            if (scenario=="source-fence") {
+                prequeue(request);
+                check(fake::submissions==submitted && fake::acquisitions==initial_acquires,
+                      "source fence was replaced by CPU handoff completion");
+                fake::poll_completed_index=source_fence;
+            }
+            prequeue(request);
+            check(fake::submissions==submitted+1 && fake::acquisitions==initial_acquires,
+                  "motion recording failed to queue or acquired a drawable before its deadline");
             const auto draw_fence=g_live_submissions.last;
             advance(request.deadline);
             if (scenario=="source-fence") fake::poll_completed_index=draw_fence;
@@ -1342,6 +1395,7 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
                         request.deadline=first+grid*ordinal; request.expires=first+grid*(ordinal+1);
                         advance(request.deadline-1ms);
                         check(attempt()==PictureAdmission::deferred,"later 240 Hz pose did not record");
+                        prequeue(request);
                         advance(request.deadline);
                         check(attempt()==PictureAdmission::completed,"later 240 Hz pose did not present");
                         untouched();

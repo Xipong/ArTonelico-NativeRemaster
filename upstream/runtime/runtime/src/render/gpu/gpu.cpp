@@ -1747,9 +1747,8 @@ public:
     }
 } preparation_journal;
 
-// DX12 may spend longer in Finish than the entire optional window. This
-// lane owns one closed recording (or one result), not the submit worker,
-// native renderer, canonical encoder, surface, or any pointer ACK.
+// This lane finishes a closed recording while required GPU work progresses.
+// It owns neither the native renderer nor submission, acquire or source ACK.
 struct FinishKey {
     std::uint64_t epoch{},before{},after{};
     PresentationClock::time_point due{},expires{};
@@ -1767,6 +1766,32 @@ struct FinishCost {
             (materially_less(pixels,other.pixels) || materially_less(work,other.work));
     }
 };
+class MotionRecordTime {
+public:
+    PresentationClock::duration budget(std::uint64_t epoch,FinishCost work,PresentationClock::time_point now) const {
+        using namespace std::chrono_literals;
+        if (!matches(epoch,work,now)) return 3ms;
+        return std::max(PresentationClock::duration(host_presentation::motion_record_lead),peak_+500us);
+    }
+    void observe(std::uint64_t epoch,FinishCost work,PresentationClock::time_point begin,PresentationClock::time_point end) {
+        if (!matches(epoch,work,begin)) peak_={};
+        epoch_=epoch;
+        work_=work;
+        observed_=end;
+        peak_=std::max(peak_*7/8,end-begin);
+    }
+private:
+    bool matches(std::uint64_t epoch,FinishCost work,PresentationClock::time_point now) const {
+        return epoch_==epoch && observed_!=PresentationClock::time_point{} &&
+            now-observed_<std::chrono::milliseconds(250) &&
+            !work.cheaper_than(work_) && !work_.cheaper_than(work);
+    }
+    std::uint64_t epoch_{};
+    FinishCost work_{};
+    PresentationClock::time_point observed_{};
+    PresentationClock::duration peak_{};
+} record_time;
+
 bool held_reservation_allowed() {
     static const auto setting=os::env("AT1_MOTION_RESERVE_HELD_QA");
     return setting.empty() || setting=="1";
@@ -2207,7 +2232,6 @@ void publish() try {
         }
         optional_finish.cancel();
         early_slot={};
-        async_finish=sealed.scene && std::strcmp(g_shader_backend,"dx12")==0;
         const auto extent=sealed.target->layout();
         record_cost=right_cost;
         right_cost={std::uint64_t(extent.width)*extent.height,sealed.scene ? sealed.scene->work_units() : 0};
@@ -2241,6 +2265,10 @@ void publish() try {
             if (held_proof) { transport={};held_world={}; }
             else held_proof="matched";
         }
+        // The held-transport prequeue remains qualified on DX12. Ordinary
+        // immutable replays can prepare on the existing single lane.
+        async_finish=sealed.scene && (std::strcmp(g_shader_backend,"dx12")==0 ||
+            (!transport[0] && std::strcmp(g_shader_backend,"vulkan")==0));
         const ::at1::wgpu_scene::MotionSource source{sealed.picture,ns(deadline),next.fence,sealed.target,
             ns(next.produced),picture.motion_timeline,transport};
         if (held_proof && trace(source.token)) [[unlikely]] {
@@ -5561,12 +5589,13 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
     namespace hp=host_presentation;
     const bool held_interval=motion::async_finish && !adaptive &&
         pair.held_deadlines[0]!=PresentationClock::time_point{};
+    const bool nominal_prepare=motion::async_finish && !adaptive && !held_interval;
     const auto *pending_hold=motion::held_world.find(pending_original_frame());
-    if ((prequeue && !held_interval) ||
-        (pass==MotionPass::prepare && (adaptive || now+hp::motion_record_lead>=requested.deadline)))
+    if ((prequeue && !held_interval) || (pass==MotionPass::prepare && !nominal_prepare))
         return PictureAdmission::no_work;
-    auto lead=hp::Clock::duration(adaptive ? hp::slow_motion_record_lead : hp::motion_record_lead);
-    if (pass==MotionPass::prepare) lead=hp::motion_grid(requested.hz);
+    auto lead=adaptive ? hp::Clock::duration(hp::slow_motion_record_lead) : pair.record_lead;
+    if (!adaptive && !nominal_prepare) lead=hp::motion_record_lead;
+    if (nominal_prepare) lead=std::min(lead,requested.expires-requested.deadline);
     const bool parallel=motion::parallel_finish_enabled(held_interval);
     const bool reserved_held=prequeue && pending_hold && requested.deadline==pending_hold->motion_deadline &&
         motion::reserve_held_source(pair,parallel);
@@ -5586,8 +5615,9 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
         if (exact_warm) motion::trace_ready_queue(motion::PreparationResult::queue_cap);
         return PictureAdmission::no_work;
     }
-    const bool ready=exact_warm && motion::optional_finish.ready_to_submit(key);
-    const bool check_credit=!prepare_only || (prequeue && ready);
+    const bool ready=(nominal_prepare || exact_warm) && !motion::optional_finish.idle() &&
+        motion::optional_finish.ready_to_submit(key);
+    const bool check_credit=!prepare_only || ready;
     const bool spare=check_credit && g_live_submissions.try_spare(/*refresh_completion=*/true);
     ::at1::wgpu_scene::MotionSlot slot{&motion::output->right(),motion::completed(),pair.before,motion::ns(pair.shown),
         motion::ns(now),motion::ns(requested.deadline),motion::ns(requested.expires),true,requested.ordinal,
@@ -5623,7 +5653,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
     const bool early=!adaptive || now<requested.deadline;
     if (!motion::output->queued_draw(slot).index && motion::async_finish) {
         auto &finish=motion::optional_finish;
-        if (spare && sources_ready) {
+        if (spare && sources_ready && (!nominal_prepare || ready)) {
             if (auto result=finish.take(key); result) {
                 queue_report(motion::PreparationResult::queue_taken);
                 std::array<At1HalCommandBuffer,SceneMotionOutput::max_chunks> ordered{};
@@ -5644,7 +5674,13 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
         // its fence here serialized both costs inside the short optional slot.
         // Bank reuse still checks its last reader. Only the guarded take above
         // may submit, retaining the mandatory source's queue credit.
-        const bool record_turn=held_interval ? prequeue : early;
+        // The current slot is independently qualified for recording and for
+        // queue admission. Start CPU work only with time left before the
+        // exact source and avoid beginning an already late nominal sample.
+        const bool nominal_runway=!nominal_prepare ||
+            (now<requested.deadline && pair.record_lead<requested.expires-now &&
+             hp::source_edge.producer_ready_for_motion(now));
+        const bool record_turn=held_interval ? prequeue : early && nominal_runway;
         if (record_turn) {
             const auto report=[&](motion::PreparationResult result,PresentationClock::time_point at,
                                   PresentationClock::duration cost={}) {
@@ -5676,6 +5712,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
             const auto begin=PresentationClock::now();
             auto recording=motion::output->prepare(slot,hw::scene_motion_renderer(),encoders);
             const auto end=PresentationClock::now();
+            if (nominal_prepare && recording) motion::record_time.observe(key.epoch,motion::record_cost,begin,end);
             if (tail_trace::includes(pair.after))
                 tail_trace::event("motion-record",pair.after,requested.ordinal,motion::ns(requested.expires),begin,end);
             if (end>=requested.expires) {
@@ -5905,7 +5942,11 @@ void prepare_nominal_motion(const ScheduledMotionSlot &slot) {
             }
         }
     }
-    if (motion::optional_finish.idle()) (void)present_motion(slot,MotionPass::prepare);
+    // A previous turn may already own the recording for this exact slot.
+    // Submission is permitted only with both endpoint fences and spare
+    // credit. None of these early turns acquire a drawable.
+    if (motion::optional_finish.idle() || motion::optional_finish.ready_to_submit(motion::finish_key(slot)))
+        (void)present_motion(slot,MotionPass::prepare);
 }
 
 ScheduledMotionPair scheduled_motion_pair() {
@@ -5940,10 +5981,24 @@ ScheduledMotionPair scheduled_motion_pair() {
         return {a.token,b.token,left.motion_deadline,right.motion_deadline,g_last_native_shown,
                 turn.plan.due,turn.plan.expires};
     }
+    const auto lead=motion::async_finish && !b.held[0]
+        ? motion::record_time.budget(g_live_submissions.epoch,motion::record_cost,now)
+        : PresentationClock::duration(host_presentation::motion_record_lead);
     return {a.token,b.token,left.motion_deadline,right.motion_deadline,g_last_native_shown,{},{},
-            motion::held_world.deadlines()};
+            motion::held_world.deadlines(),lead};
 }
 
+
+bool scheduled_motion_draw_submitted(const ScheduledMotionSlot &slot) {
+    if (!motion::output || motion::output->left().token!=slot.before ||
+        motion::output->right().token!=slot.after) return false;
+    ::at1::wgpu_scene::MotionSlot planned{};
+    planned.held=&motion::output->right();
+    planned.ordinal=slot.ordinal;
+    planned.deadline_ns=motion::ns(slot.deadline);
+    planned.expires_ns=motion::ns(slot.expires);
+    return motion::output->queued_draw(planned).index!=0;
+}
 
 PresentationClock::time_point scheduled_source_deadline() {
     refresh_motion_receipt();

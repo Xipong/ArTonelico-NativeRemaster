@@ -75,6 +75,7 @@ bool canonical_worker_wait=false;
 bool hold_for_canonical_present(){return canonical_worker_wait;}
 void suspend_presentation(){assert(false);}
 ScheduledMotionPair scheduled_motion_pair(){return {};}
+bool scheduled_motion_draw_submitted(const ScheduledMotionSlot &){return false;}
 hp::Clock::time_point scheduled_source_deadline(){
     const auto &timing=g_picture.original_timing;
     if (timing.epoch && timing.epoch==hp::source_edge.timing_epoch())

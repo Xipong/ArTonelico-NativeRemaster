@@ -1,8 +1,12 @@
 // CPU fake C API; draw recording alone is stubbed by test_gpu_present_ack.py.
 // Real present(), post job/worker/drain and async capture block are compiled.
 #include "hwdraw.hpp"
+#include <condition_variable>
 #include <map>
+#include <mutex>
 namespace fake {
+std::mutex motion_wake_mutex;
+std::condition_variable motion_woke;
 // The fake HAL must outlive the included renderer globals: their retained
 // motion targets release textures during destruction.
 std::map<At1HalTexture,At1HalTextureDescriptor> textures;
