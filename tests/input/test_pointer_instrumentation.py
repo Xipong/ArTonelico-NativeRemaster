@@ -12,12 +12,12 @@ import shutil
 import subprocess
 import sys
 import pytest
+from retail_test_inputs import private_path
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = ROOT / 'upstream/runtime'
-PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
-ELF = PRIVATE / 'retail-files/SLPS_256.04'
-GENERATED = PRIVATE / 'generated/retail-2f0a3fe2-text-ascii'
+ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
+GENERATED = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_WIDE_GENERATED', 'AT1_GENERATED')
 
 
 def load(name, path):
@@ -33,7 +33,7 @@ pointer = load('pointer_instrumenter', ROOT / 'tools/instrument_pointer_units.py
 
 @pytest.fixture
 def actual():
-    if not ELF.is_file() or not GENERATED.is_dir():
+    if ELF is None or GENERATED is None or not ELF.is_file() or not GENERATED.is_dir():
         pytest.skip('private exact-retail ELF/AOT unavailable')
     return GENERATED
 

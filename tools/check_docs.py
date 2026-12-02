@@ -14,15 +14,19 @@ ROOT = Path(__file__).resolve().parents[1]
 EXTERNAL = re.compile(r'[a-zA-Z][\w+.-]*:|//')
 LINK = re.compile(r'\]\(([^\s)]+)(?:\s+["\'][^)]*)?\)')
 SCRIPT = re.compile(r'\b(?:tools|tests)/[A-Za-z0-9_./-]+\.py\b')
+VENDORED = frozenset(('third_party', 'third-party', 'vendor', 'external'))
 
 
 def repository_files(root: Path) -> set[Path]:
     if (root / '.git').exists():
-        names = subprocess.check_output(['git', 'ls-files', '-z'], cwd=root).decode().split('\0')
+        names = subprocess.check_output(
+            ['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z'],
+            cwd=root).decode().split('\0')
         return {root / name for name in names if name}
     # An extracted SOURCE has no Git metadata. Do not walk arbitrary build trees.
     paths = set(root.glob('*'))
-    for directory in ('docs', 'localization', 'native', 'src', 'tools', 'tests', 'config', 'assets', 'upstream'):
+    paths.update(root / name for name in ('.github/AGENTS.md', 'game-data/AGENTS.md'))
+    for directory in ('docs', 'localization', 'native', 'tools', 'tests', 'config', 'assets', 'upstream'):
         paths.update((root / directory).rglob('*'))
     return {path for path in paths if path.is_file()}
 
@@ -68,7 +72,7 @@ def check(root: Path) -> tuple[list[str], int, int]:
     errors, links, commands = [], 0, 0
     for path in sorted(files):
         rel = path.relative_to(root).as_posix()
-        if path.suffix != '.md' or rel.startswith(('upstream/', 'third_party/')) or not path.is_file():
+        if path.suffix != '.md' or VENDORED.intersection(path.relative_to(root).parts) or not path.is_file():
             continue
         for number, line, fence in markdown_lines(path.read_text(encoding='utf-8')):
             if fence is None:
@@ -83,6 +87,8 @@ def check(root: Path) -> tuple[list[str], int, int]:
                         errors.append(f'{rel}:{number}: link escapes repository: {link}')
                     elif not target.exists():
                         errors.append(f'{rel}:{number}: missing link: {link}')
+                    elif target.is_file() and target not in files:
+                        errors.append(f'{rel}:{number}: link is not a source file: {link}')
                     elif fragment and target.suffix == '.md' and target.is_file():
                         if target not in anchors:
                             anchors[target] = heading_anchors(target.read_text(encoding='utf-8'))

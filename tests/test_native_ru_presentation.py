@@ -8,13 +8,13 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import unittest
+from retail_test_inputs import private_path
 
 ROOT = Path(__file__).resolve().parents[1]
-WORK = Path('/home/xipong/agent-work-main')
-PRIVATE = WORK/'builds/ArTonelicoNative/private'
 sys.path.insert(0, str(ROOT/'tools'))
 import compile_native_text_overlay as comp
 import instrument_text_units as instrument
@@ -68,12 +68,14 @@ class RuPresentationTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        cls.elf=private_path('retail-files/SLPS_256.04', 'AT1_ELF')
+        cls.baseline=private_path('generated/retail-2f0a3fe2-port-ipu1', 'AT1_GENERATED')
+        if cls.elf is None or cls.baseline is None or not cls.elf.is_file() or not cls.baseline.is_dir():
+            raise unittest.SkipTest('explicit retail ELF and raw AOT inputs required')
         if not os.environ.get('AGENT_OUT_DIR'):
             raise RuntimeError('run through agent-storage')
         cls.out=Path(os.environ['AGENT_OUT_DIR'])/cls.output_name
         cls.out.mkdir()
-        cls.elf=Path(os.environ.get('AT1_ELF', PRIVATE/'retail-files/SLPS_256.04'))
-        cls.baseline=Path(os.environ.get('AT1_GENERATED', PRIVATE/'generated/retail-2f0a3fe2-port-ipu1'))
         cls.transformed=cls.out/'transformed'
         cls.binding=instrument.snapshot(cls.baseline,cls.elf)
         cls.receipt=instrument.instrument(cls.baseline,cls.transformed,cls.elf,cls.binding)
@@ -100,7 +102,9 @@ class RuPresentationTests(unittest.TestCase):
             comp.lower(src,[{'kind':'text','text':'\ue05f'}],font,3)
 
     def build(self,windows=False,fixture='native_ru_presentation_test.cpp'):
-        cxx=os.environ.get('WINDOWS_CXX') if windows else str(WORK/'toolchains/clang-18.1.3/bin/clang++')
+        cxx=os.environ.get('WINDOWS_CXX') if windows else os.environ.get('CXX') or shutil.which('clang++')
+        if not cxx:
+            self.skipTest('existing Clang C++20 compiler or CXX required')
         exe=self.out/('presentation.exe' if windows else 'presentation')
         path=winpath if windows else str
         include=ROOT/'upstream/runtime/runtime/include'

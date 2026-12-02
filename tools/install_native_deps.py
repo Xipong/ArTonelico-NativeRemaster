@@ -19,7 +19,7 @@ PACKAGES = [
 
 def install(root: Path) -> None:
     if not os.environ.get('AGENT_RUN_DIR'):
-        raise RuntimeError('run through agent-storage; downloads are temporary')
+        raise RuntimeError('set AGENT_RUN_DIR to a work directory for temporary downloads')
     for package in PACKAGES:
         target = root / package['name']
         receipt = target / 'install-receipt.json'

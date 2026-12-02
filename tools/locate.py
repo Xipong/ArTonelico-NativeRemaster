@@ -17,7 +17,7 @@ ROLES = ("owners", "adapters", "consumers")
 ROLE_NAMES = {"owners": "Owner", "adapters": "Source adapter", "consumers": "Consumer"}
 PATH_ROLES = dict(ROLE_NAMES, contracts="Contract", tests="Test")
 SOURCE_SCOPES = (
-    "native", "src", "upstream/runtime/engine", "upstream/runtime/host",
+    "native", "upstream/runtime/engine", "upstream/runtime/host",
     "upstream/runtime/runtime/include", "upstream/runtime/runtime/src",
     "upstream/runtime/recomp", "tools",
 )
@@ -67,6 +67,45 @@ def path_routes(root, domains, value):
         ]
         if matches:
             yield domain, matches
+
+
+def changed_paths(root, ref):
+    """Effective branch/worktree changes since the merge base, including new files."""
+    if not (root / ".git").exists():
+        raise ValueError("--changed requires a Git checkout; use --path in a SOURCE export")
+
+    def git(*args):
+        result = subprocess.run(["git", *args], cwd=root, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, check=False)
+        if result.returncode:
+            raise ValueError(result.stderr.decode("utf-8", errors="replace").strip())
+        return result.stdout
+
+    commit = git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").decode().strip()
+    base = git("merge-base", "HEAD", commit).decode().strip()
+    # No rename detection: moving an owner affects both its old and new domain.
+    tracked = git("diff", "--name-only", "--no-renames", "-z", base, "--")
+    untracked = git("ls-files", "--others", "--exclude-standard", "-z")
+    return base, sorted({p.decode("utf-8") for p in (tracked + untracked).split(b"\0") if p})
+
+
+def changed_routes(root, domains, paths):
+    """Registry candidates, deliberately not a transitive dependency analysis."""
+    matched, unmapped, affected = [], [], set()
+    for path in paths:
+        found = list(path_routes(root, domains, path))
+        if not found:
+            unmapped.append(path)
+            continue
+        affected.update(domain["id"] for domain, _ in found)
+        matched.append({"path": path, "domains": [domain["id"] for domain, _ in found]})
+    return [domain for domain in domains if domain["id"] in affected], matched, unmapped
+
+
+def emit_json(domains, **details):
+    print(json.dumps({"domains": domains,
+                      "tests": list(dict.fromkeys(path for domain in domains for path in domain.get("tests", []))),
+                      **details}, ensure_ascii=False, indent=2))
 
 
 def routes(domains, query, *, symbols_only=False):
@@ -135,7 +174,13 @@ def generate_map(domains):
         "- От симптома к владельцу — `python tools/locate.py \"мерцает худ\"`.",
         "- От символа к определению — `python tools/locate.py --symbol scene_dialogue_end`.",
         "- От файла или каталога к домену — `python tools/locate.py --path native/at1_dialogue_scene.hpp`.",
+        "- От изменений ветки к владельцам — `python tools/locate.py --changed origin/main`.",
         "- Ближайшие проверки — `python tools/locate.py --tests presentation`.",
+        "- Структурированный ответ для агента — добавь `--json` к поиску.",
+        "",
+        "`--changed` сравнивает рабочее дерево с общей базой ветки и указанной ревизии, "
+        "учитывает новые неигнорируемые файлы и показывает пути без маршрута. "
+        "Это кандидаты для проверки по реестру, не полный граф зависимостей: потребителей проверь в коде.",
         "",
         "Маршруты хранятся в [config/code-owners.json](../config/code-owners.json). После изменения реестра "
         "обнови карту через `python tools/locate.py --write-map` и проверь её через `python tools/locate.py --check`.",
@@ -212,6 +257,8 @@ def check_registry(root, domains):
                 if not path.exists():
                     errors.append(f"{ident}: missing {role} path {value}")
                     continue
+                if path.is_dir() != value.endswith("/"):
+                    errors.append(f"{ident}: directory routes must end with / and file routes must not: {value}")
                 if path.is_dir() and tracked is not None and not any(
                     tracked_path.startswith(value.rstrip("/") + "/") for tracked_path in tracked
                 ):
@@ -416,13 +463,17 @@ def main(argv=None):
     mode.add_argument("--symbol", metavar="NAME", help="find exact symbol definitions and references")
     mode.add_argument("--tests", metavar="DOMAIN", help="show closest test suites")
     mode.add_argument("--path", metavar="PATH", help="find domains for a repository file or directory")
+    mode.add_argument("--changed", metavar="REF", help="route branch and local changes since the merge base with REF")
     mode.add_argument("--list", action="store_true", help="list available domains (default)")
     mode.add_argument("--check", action="store_true", help="validate routes, generated map and source ownership")
     mode.add_argument("--write-map", action="store_true", help="regenerate docs/PROJECT_MAP.md")
     parser.add_argument("query", nargs="*", help="domain, RU/EN symptoms or registered symbol")
+    parser.add_argument("--json", action="store_true", help="emit complete structured search results")
     args = parser.parse_args(argv)
-    if args.query and (args.symbol or args.tests or args.path or args.list or args.check or args.write_map):
+    if args.query and (args.symbol or args.tests or args.path or args.changed or args.list or args.check or args.write_map):
         parser.error("choose a query or one option")
+    if args.json and (args.check or args.write_map):
+        parser.error("--json applies to search/list modes")
     if args.symbol and not SYMBOL.fullmatch(args.symbol):
         parser.error("--symbol expects an identifier, optionally qualified with ::")
     try:
@@ -437,19 +488,45 @@ def main(argv=None):
         if args.write_map:
             (ROOT / MAP).write_text(generate_map(domains), encoding="utf-8", newline="\n")
             return 0
+        if args.changed:
+            base, paths = changed_paths(ROOT, args.changed)
+            matched, changes, unmapped = changed_routes(ROOT, domains, paths)
+            if args.json:
+                emit_json(matched, base=base, changes=changes, unmapped_paths=unmapped)
+            else:
+                print(f"Changes since merge base {base[:12]} (including local edits/new files):")
+                for change in changes:
+                    print(f"  {change['path']}: {', '.join(change['domains'])}")
+                for path in unmapped:
+                    print(f"  {path}: UNMAPPED — inspect consumers and update the registry if needed")
+                if not paths:
+                    print("  No changes.")
+                for domain in matched:
+                    print()
+                    show_route(domain, tests_only=True)
+                print("\nRegistry candidates only; inspect consumers before choosing validation scope.")
+            return 0
         if args.path:
             matches = list(path_routes(ROOT, domains, args.path))
-            for domain, entries in matches:
-                print(f"Domain: {domain['id']} — {domain['label']}")
-                for role, path in entries:
-                    print(f"  {PATH_ROLES[role]}: {path}")
+            if args.json:
+                emit_json([domain for domain, _ in matches], path=args.path,
+                          matches=[{"domain": domain["id"], "role": role, "path": path}
+                                   for domain, entries in matches for role, path in entries])
+            else:
+                for domain, entries in matches:
+                    print(f"Domain: {domain['id']} — {domain['label']}")
+                    for role, path in entries:
+                        print(f"  {PATH_ROLES[role]}: {path}")
             if not matches:
                 print(f"No registered domain for {args.path}; try --list or --symbol.", file=sys.stderr)
                 return 1
             return 0
         if args.list or not (args.query or args.symbol or args.tests):
-            for domain in domains:
-                print(f"{domain['id']:14} {domain['label']}")
+            if args.json:
+                emit_json([{"id": domain["id"], "label": domain["label"]} for domain in domains])
+            else:
+                for domain in domains:
+                    print(f"{domain['id']:14} {domain['label']}")
             return 0
         query = args.symbol or args.tests or " ".join(args.query)
         matched = routes(domains, query, symbols_only=bool(args.symbol))
@@ -461,13 +538,19 @@ def main(argv=None):
             if not hits and args.symbol:
                 print(f"No exact production/test symbol found: {query}", file=sys.stderr)
                 return 1
-            if hits:
+            if hits and not args.json:
                 print("Symbol candidates (definition heuristic; tracked source, vendor excluded):")
                 for definition, role, path, line, content in hits:
                     kind = "definition candidate" if definition else "reference"
                     print(f"  {kind} [{role}] {path}:{line}: {content[:140]}")
                 if matched:
                     print()
+        if args.json:
+            emit_json(matched, query=query, symbols=[
+                {"definition_candidate": definition, "role": role, "path": path,
+                 "line": line, "text": content}
+                for definition, role, path, line, content in hits])
+            return 0 if matched or hits else 1
         for i, domain in enumerate(matched[:3]):
             if i:
                 print()

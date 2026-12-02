@@ -21,7 +21,7 @@ software presenter, отдельного frontend или browser runtime.
    только в [SOURCE-BUILD.md](../../SOURCE-BUILD.md).
 4. `tools/package_port.py` проверяет связанный снимок исходников, runtime и
    установленные компоненты перед [поставкой PLAYER/SOURCE](portable-package.md).
-   Для изменённого runtime нужен новый [source snapshot](source-bindings.md).
+   Для изменённого runtime нужен новый [source snapshot](../../SOURCE-BUILD.md#привязка-исходников-и-кэш).
    Нельзя использовать старую квитанцию для другого дерева.
 
 ### Изменение source-bound hook
@@ -32,7 +32,9 @@ software presenter, отдельного frontend или browser runtime.
 Ресурсный этап связывает исходники через `tools/resource_profile.py`.
 При изменении адаптера обнови его source binding и проверку отказа или
 продолжения, если hook может оставить исходный автор активным.
-См. [время жизни нативных подсистем](native-subsystem-owners.md).
+Контракты lifetime находятся у владельцев: [графические ресурсы](../rendering/scene/native-resource-lifetimes.md),
+[текст](../ui/typography/native-ui-text-consumer.md), [ввод](../input/core/native-input-events.md)
+и [показ](../rendering/presentation/presentation-timing.md).
 
 ### Что исполняется во время игры
 
@@ -83,7 +85,10 @@ ELF и установленным RPK. [Формат компонентов](../
 не принимают PNACH/`--toggles`; source-bound адаптеры сохраняют исходные
 continuation, бюджет и watch/MMIO-порядок.
 
-PLAYER загружает только контрольные состояния v23. Состояние VU1 исключено из формата; параметры HiP восстанавливает нативный владелец.
+PLAYER принимает только текущий формат контрольного состояния. Его версию
+и reader определяет `kStateVersion` в [system.cpp](../../upstream/runtime/runtime/src/system.cpp);
+не поддерживайте отдельную таблицу версий в документации. Параметры HiP
+восстанавливает нативный владелец.
 Для продолжения из старого состояния загрузите обычное игровое сохранение
 с карты и создайте новый быстрый снимок F5. Формат сохранений на карте памяти
 прежний. Запись ввода v1 с `pace 1` или без этого поля читается,

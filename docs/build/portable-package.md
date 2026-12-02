@@ -1,12 +1,12 @@
 # Упаковка native SOURCE и PLAYER
 
-`tools/package_port.py` экспортирует один поддержанный профиль: **встроенный `ArTonelico.exe`, SDL2 и WGPU**. Форматы с внешним GS, отдельным frontend/launcher и частично подключёнными native stages больше не поддерживаются.
+`tools/package_port.py` экспортирует один поддержанный профиль: **встроенный `ArTonelico.exe`, SDL2 и WGPU**. Все обязательные native stages входят в один профиль.
 
 ## Входы
 
 SOURCE содержит port/runtime/tooling sources, текущую документацию и лицензии. Он исключает retail ELF, generated game C++, игровые архивы и компилированные переводные пакеты. PLAYER содержит проверенный Windows runtime, его DLL, fonts/cursors, настройки и явно выбранные игровые/локализационные данные. Состав текущего Git checkout шире состава SOURCE.
 
-У каждого нового архива свой `package-manifest.json`: inventory размеров и SHA-256, source identity, producer receipts и provenance. Старый manifest исходного исторического SOURCE не является inventory текущего checkout и удалён из корня проекта.
+У каждого нового архива свой `package-manifest.json`: inventory размеров и SHA-256, source identity, producer receipts и provenance.
 
 ## SOURCE
 
@@ -16,15 +16,15 @@ python3 tools/package_port.py --source-only \
   --destination /absolute/new-release/ArTonelico-SOURCE.zip
 ```
 
-Чистое Git-дерево runtime определяется по полному scoped inventory. Изменённое дерево требует нового явного `at1-source-tree-v1` snapshot через `--runtime-binding FILE`; создание описано в [SOURCE-BUILD.md](../../SOURCE-BUILD.md). Historical patch-list binding и извлечение старых выпусков не являются вариантом сборки. Извлечённый SOURCE проверяется по собственному архивному source manifest.
+Чистое Git-дерево runtime определяется по полному scoped inventory. Изменённое дерево требует нового явного `at1-source-tree-v1` snapshot через `--runtime-binding FILE`; создание описано в [SOURCE-BUILD.md](../../SOURCE-BUILD.md). Извлечённый SOURCE проверяется по собственному архивному source manifest.
 
 ## Contributor SOURCE без игры
 
 Передавайте агенту этот ZIP и SHA коммита. Не передавайте клон, GitHub `Source code` ZIP/tar.gz или обычный PLAYER: исторические файлы Git включают retail и готовые пакеты.
 
-На GitHub откройте **Actions → Contributor SOURCE (no game) → Run workflow**, выберите нужную ветку и сверьте SHA запуска. После успешной проверки скачайте `contributor-source-<SHA>` из **Artifacts**. Внутри — `ArTonelico-Contributor-SOURCE.zip` и `SHA256SUMS`. Артефакт доступен участникам приватного репозитория 14 дней; в каталоге скачанных файлов выполните `sha256sum -c SHA256SUMS` перед распаковкой внутреннего ZIP.
+На GitHub откройте **Actions → Contributor SOURCE (no game) → Run workflow**, выберите нужную ветку и сверьте SHA запуска. После успешной проверки скачайте `contributor-source-<SHA>` из **Artifacts**. Внутри — `ArTonelico-Contributor-SOURCE.zip` и `SHA256SUMS`. Artifact хранится 14 дней; в каталоге скачанных файлов выполните `sha256sum -c SHA256SUMS` перед распаковкой внутреннего ZIP.
 
-Тот же комплект можно получить на локальной машине с доступом к приватному checkout, Python 3.12+ и Git:
+Тот же комплект можно получить на локальной машине с доступом к checkout, Python 3.12+ и Git:
 
 ```sh
 python3 -B /path/to/checkout/tools/cloud_source.py \
@@ -70,7 +70,7 @@ python3 tools/package_port.py --player \
 
 Все input paths явные; SDK-каталоги служат источниками соответствующих лицензий. Полный `game-data` сначала создаётся [одноразовым импортом](../content/resources/component-data-format.md). Экспорт сверяет компоненты, logical disc identity и ELF со сборкой. Без полного каталога данных runtime-комплект нельзя запустить как самодостаточную игру.
 
-`--runtime-build` должен быть завершённой сборкой полного профиля с embedded entrypoint, полным набором native producer receipts и совпадающими исходниками. Отдельного `--launcher-build` нет. Пакет не может silently выбрать старый renderer или принять старый урезанный producer.
+`--runtime-build` должен быть завершённой сборкой полного профиля с embedded entrypoint, полным набором native producer receipts и совпадающими исходниками. Неполные или несовпадающие producer receipts отклоняются.
 
 При необходимости добавьте:
 
@@ -110,6 +110,6 @@ PLAYER включает runtime LICENSE и IPU notice, лицензию SDL2 и�
 
 ## Сборка из архива
 
-В Git-дереве полный порядок сборки описан в [SOURCE-BUILD.md](../../SOURCE-BUILD.md). Для проверки самого SOURCE ZIP запустите `python3 tools/verify_ru_source_build.py --help` в подготовленном Windows/WSL окружении. Нужны исходный ZIP (`--source-archive FILE`) и собственный matching ELF (`--elf FILE`). Verifier принимает `--source-archive` и заново выполняет все стадии `NATIVE_TRANSFORMS`, включая `fmv`; старые private patch recipes не используются. Windows CI применяет тот же список. SOURCE включает FMV-инструментатор, а PLAYER требует его `diagnostics/build/at1-fmv-instrumentation.json` в составе полного профиля.
+В Git-дереве полный порядок сборки описан в [SOURCE-BUILD.md](../../SOURCE-BUILD.md). Для проверки самого SOURCE ZIP запустите `python3 tools/verify_ru_source_build.py --help` в подготовленном Windows/WSL окружении. Нужны исходный ZIP (`--source-archive FILE`) и собственный matching ELF (`--elf FILE`). Verifier принимает `--source-archive` и заново выполняет все стадии `NATIVE_TRANSFORMS`, включая `fmv`. Windows CI применяет тот же список. SOURCE включает FMV-инструментатор, а PLAYER требует его `diagnostics/build/at1-fmv-instrumentation.json` в составе полного профиля.
 
 Проверенный архив означает согласованную структуру и происхождение файлов. Приёмка запуска, JP/RU, настроек, изображения, звука и сохранений выполняется отдельно на этой же собранной ревизии.

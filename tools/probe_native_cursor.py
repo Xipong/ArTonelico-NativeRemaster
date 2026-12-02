@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """NO GAME: inspect actual SDL/Win32 cursor resources.
 
-The default requires the historical v15 SOURCE and v16.3 SOURCE/PLAYER
-archives to match. Use --current to run the checkout-built harness without
-claiming archive parity. AT1_RUNTIME_ROOT overrides the checkout's runtime tree.
+Build the harness from the current checkout and compare native cursor pixels
+with the source artwork. AT1_RUNTIME_ROOT overrides the checkout's runtime tree.
 """
 import argparse
 from pathlib import Path
@@ -15,29 +14,23 @@ P=Path(__file__).resolve().parents[1]
 def sha(data):return hashlib.sha256(data).hexdigest()
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--current',action='store_true',help='exercise the current source harness, not historical archive parity')
     parser.add_argument('--sdl-root',type=Path,required='AT1_SDL_SDK_ROOT' not in os.environ,
                         default=os.environ.get('AT1_SDL_SDK_ROOT'),help='Windows SDL2 SDK directory')
     parser.add_argument('--cxx',type=Path,default=DEFAULT_CXX,help='Windows llvm-mingw clang++ executable')
-    parser.add_argument('--baseline-source',type=Path,help='historical v15 SOURCE ZIP')
-    parser.add_argument('--source-archive',type=Path,help='historical v16.3 SOURCE ZIP')
-    parser.add_argument('--player-archive',type=Path,help='historical v16.3 PLAYER ZIP')
     args=parser.parse_args()
-    archives=(args.baseline_source,args.source_archive,args.player_archive)
-    if not args.current and not all(p and p.is_file() for p in archives):
-        parser.error('supply all three archive arguments, or use --current')
     if not args.cxx.is_file():
         parser.error('Windows compiler not found; supply --cxx or AT1_WINDOWS_CXX')
     if not (args.sdl_root/'bin/SDL2.dll').is_file():
         parser.error('SDL2.dll not found under --sdl-root/bin')
-    if not all(k in os.environ for k in ('AGENT_OUT_DIR','AGENT_OBJ_DIR')):
-        parser.error('run through agent-storage (AGENT_OUT_DIR and AGENT_OBJ_DIR are required)')
+    for name in ('AGENT_OUT_DIR','AGENT_OBJ_DIR'):
+        value=os.environ.get(name)
+        if not value or not Path(value).is_dir():
+            parser.error(f'{name} must name an existing directory')
     out=Path(os.environ['AGENT_OUT_DIR']);obj=Path(os.environ['AGENT_OBJ_DIR'])
     runtime=Path(os.environ.get('AT1_RUNTIME_ROOT',P/'upstream/runtime')).resolve()
     sdk,compiler=args.sdl_root,args.cxx
     report={'scope':'NO GAME; real native cursor resources from selected sources, not physical cursor/input-desktop capture','status':'started','assets':{},'input_desktop_switched':False,'production_changes':False}
-    report['mode']='current_sources' if args.current else 'legacy_v15_v16_3_archives'
-    report['archive_binding']='not_requested' if args.current else 'unverified'
+    report['mode']='current_sources'
     report['runtime_root']=str(runtime)
     sources=[P/'tests/native_cursor_resource_win32.cpp',Path(__file__),runtime/'host/at1_cursor.hpp',sdk/'bin/SDL2.dll']
     report['source_hashes']={str(p):sha(p.read_bytes()) for p in sources}
@@ -46,20 +39,6 @@ def main():
         assets={name:(P/'assets/cursors'/name).read_bytes() for name in
                 ('at1-crystal.svg','at1-crystal-32.rgba','at1-crystal-48.rgba','at1-crystal-64.rgba')}
         for name,b in assets.items():report['assets'][name]={'sha256':sha(b),'bytes':len(b)}
-        if not args.current:
-            with zipfile.ZipFile(archives[0]) as baseline,zipfile.ZipFile(archives[1]) as source,zipfile.ZipFile(archives[2]) as player:
-                if source.read('upstream/runtime/host/at1_cursor.hpp')!=sources[2].read_bytes():
-                    raise ValueError('runtime cursor header is not shipped SOURCE')
-                if player.read('SDL2.dll')!=sources[3].read_bytes():
-                    raise ValueError('SDK SDL DLL is not shipped DLL')
-                for name,b in assets.items():
-                    path='assets/cursors/'+name
-                    if baseline.read(path)!=b or source.read(path)!=b:raise ValueError('original artwork drift')
-                    item=report['assets'][name];item.update(v15_source_byte_equal=True,v16_3_source_byte_equal=True)
-                    if name.endswith('.rgba'):
-                        if player.read(path)!=b:raise ValueError('shipped PLAYER cursor drift')
-                        item['v16_3_player_byte_equal']=True
-            report['archive_binding']='passed'
         shutil.copytree(P/'assets/cursors',out/'assets/cursors');shutil.copy2(sdk/'bin/SDL2.dll',obj/'SDL2.dll')
         exe=obj/'cursor-resource.exe';env=windows_env(obj)
         command=[str(compiler),'-std=c++20','-O2','-static','-municode','-DSDL_MAIN_HANDLED','-Wall','-Wextra','-Werror','-I'+win(runtime/'host'),'-I'+win(runtime/'runtime/include'),'-I'+win(sdk/'include/SDL2'),win(P/'tests/native_cursor_resource_win32.cpp'),'-L'+win(sdk/'lib'),'-lSDL2.dll','-luser32','-lgdi32','-o',win(exe)]
@@ -102,6 +81,6 @@ def main():
             if (out/name).is_file():z.write(out/name,name)
         for image in sorted(out.glob('native-*.png')):z.write(image,image.name)
         for source in sources[:3]:z.write(source,'source/'+source.name)
-    print(json.dumps({'status':report['status'],'mode':report['mode'],'archive_binding':report['archive_binding'],'error':report.get('error'),'native':report.get('native'),'pixel_comparison':report.get('pixel_comparison'),'all_original_assets_equal':None if args.current else report['archive_binding']=='passed'},indent=2))
+    print(json.dumps({'status':report['status'],'mode':report['mode'],'error':report.get('error'),'native':report.get('native'),'pixel_comparison':report.get('pixel_comparison')},indent=2))
     return status
 if __name__=='__main__':raise SystemExit(main())

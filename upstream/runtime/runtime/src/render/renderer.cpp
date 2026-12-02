@@ -24,11 +24,9 @@
 #include "../hw.hpp"
 #include "../kernel.hpp"
 #include "../dmac.hpp"
-#ifdef PS2_GPU
 #include "gpu/gpu.hpp"
 #include "at1_fmv_subtitle_source.hpp"
 #include "../../../host/presentation.hpp"
-#endif
 
 #include "ps2/hitch.hpp"
 #include "ps2/os.hpp"
@@ -82,11 +80,7 @@ struct WorldMaterialBinding {
 std::array<WorldMaterialBinding,2> g_world_material_bindings{}; // render owner
 std::uint64_t g_primitives = 0;
 
-#ifdef PS2_GPU
 bool gpu_on() { return gpu::mode() != gpu::Mode::off; }
-#else
-constexpr bool gpu_on() { return false; }
-#endif
 
 // The ordinary ordered bus owns these leases until the render thread consumes
 // their marker. Geometry itself remains shared with the persistent scene; a
@@ -229,17 +223,12 @@ bool submit_world_work(authored_scene::transport::WorkStream<Capacity,Work> &str
 }
 
 bool submit_world_geometry(Cpu &,unsigned,const scene_source::WorldDraw &source) {
-#ifdef PS2_GPU
     if (!gpu_on() || !scene_source::valid(source)) return false;
     if (!queue::active()) {
         draw_world(source);
         return true;
     }
     return submit_world_work(g_world_draws,0,WorldWork{source});
-#else
-    (void)source;
-    return false;
-#endif
 }
 
 void finish_field_placements() {
@@ -249,7 +238,6 @@ void finish_field_placements() {
     pending.ring->finish_deferred(pending.receipt);
 }
 
-#ifdef PS2_GPU
 void extend_field_placements(PendingFieldPlacements &pending,const FieldPlacementRun::Instance &instance) {
     auto &run=*pending.run;
     if (run.count==1) {
@@ -273,11 +261,9 @@ void extend_field_placements(PendingFieldPlacements &pending,const FieldPlacemen
     }
     ++run.count;
 }
-#endif
 
 bool submit_world_placement(Cpu &,unsigned,const std::shared_ptr<const scene_source::WorldDraw> &instance,
                             const std::shared_ptr<const scene_source::Camera> &camera,bool coalesce) {
-#ifdef PS2_GPU
     // The field author validates the instance at replacement and leases the
     // matching camera publication independently.
     if (!gpu_on() || !instance || !camera) return false;
@@ -301,10 +287,6 @@ bool submit_world_placement(Cpu &,unsigned,const std::shared_ptr<const scene_sou
     if (!submit_world_work(g_world_draws,0,WorldWork{FieldPlacementRun{camera,instance,{}}},&deferred)) return false;
     g_field_placements={&ring,std::get_if<FieldPlacementRun>(deferred.item),stamp,deferred.receipt,{}};
     return true;
-#else
-    (void)instance;(void)camera;(void)coalesce;
-    return false;
-#endif
 }
 
 bool valid_screen(const screen_source::Draw &draw) {
@@ -341,80 +323,50 @@ bool valid_screen(const screen_source::Draw &draw) {
 }
 
 bool submit_screen(Cpu &,const screen_source::Draw &source) {
-#ifdef PS2_GPU
     if(!gpu_on() || !valid_screen(source))return false;
     if(!queue::active()) {draw_screen(source);return true;}
     return submit_world_work(g_world_draws,0,WorldWork{source});
-#else
-    (void)source;return false;
-#endif
 }
 
 bool submit_screen_material(Cpu &,const scene_source::WorldMaterial &source) {
-#ifdef PS2_GPU
     if(!gpu_on())return false;
     if(!queue::active()) {apply_world_material(source);return true;}
     return submit_world_work(g_world_draws,0,WorldWork{source});
-#else
-    (void)source;return false;
-#endif
 }
 
 bool prepare_world_uv(Cpu &,unsigned,const std::shared_ptr<scene_source::WorldUvValue> &value) {
-#ifdef PS2_GPU
     if (!gpu_on() || !value) return false;
     if (!queue::active()) { gpu::prepare_world_uv(value); return true; }
     return submit_world_work(g_world_preparations,1,WorldPreparation{value});
-#else
-    (void)value;
-    return false;
-#endif
 }
 
 bool prepare_world_geometry(const scene_source::WorldMeshResource &source) {
-#ifdef PS2_GPU
     if (!gpu_on() || !source.resource || !source.lifetime || !source.geometry ||
         !scene_source::valid_lease(*source.geometry)) return false;
     if (!queue::active()) { gpu::prepare_world_geometry(source); return true; }
     return submit_world_work(g_world_preparations,2,WorldPreparation{source});
-#else
-    (void)source;
-    return false;
-#endif
 }
 
 bool submit_source_image(Cpu &,unsigned,const at1_tim2_transfer::Upload &source) {
-#ifdef PS2_GPU
     if(!gpu_on() || !source.valid())return false;
     if(!queue::active()) {gpu::publish_image(source);return true;}
     return submit_world_work(g_world_preparations,3,WorldPreparation{ImageUploadWork{source}});
-#else
-    (void)source;return false;
-#endif
 }
 
 void retire_source_images(Cpu &,std::uint64_t object) {
-#ifdef PS2_GPU
     if(!gpu_on())return;
     if(!queue::active()) {retire_image_binding(object);return;}
     if(!submit_world_work(g_world_preparations,4,WorldPreparation{ImageRetirement{object}}))
         throw std::logic_error("native image retirement crossed its source owner");
-#else
-    (void)object;
-#endif
 }
 
 bool submit_surface_image(Cpu &,const at1_backdrop_source::SurfaceImage &source) {
-#ifdef PS2_GPU
     if(!gpu_on() || !source.valid())return false;
     if(!queue::active()) {
         gpu::upload_surface_rgb24(source.target.value,source.width,source.height,source.rgb);
         return true;
     }
     return submit_world_work(g_world_preparations,6,WorldPreparation{SurfaceUploadWork{source}});
-#else
-    (void)source;return false;
-#endif
 }
 
 void consume_world_geometry(const queue::Header &header,const std::uint8_t *payload) {
@@ -428,7 +380,6 @@ void consume_world_geometry(const queue::Header &header,const std::uint8_t *payl
     const auto current=header.arg0 ? Stamp{} : stamp;
     const auto status=header.arg1==0
         ? g_world_draws.consume(ticket,current,[&](const auto &work) {
-#ifdef PS2_GPU
             const bool raster=work.stamp.layout==stamp.layout;
             if(const auto *world=std::get_if<scene_source::WorldDraw>(&work.group))draw_world(*world,raster);
             else if(const auto *run=std::get_if<FieldPlacementRun>(&work.group)) {
@@ -440,13 +391,9 @@ void consume_world_geometry(const queue::Header &header,const std::uint8_t *payl
             }
             else if(const auto *screen=std::get_if<screen_source::Draw>(&work.group))draw_screen(*screen,raster);
             else apply_world_material(std::get<scene_source::WorldMaterial>(work.group));
-#else
-            (void)work;
-#endif
         },StampScope::source)
         : g_world_preparations.consume(ticket,current,[&](const auto &work) {
             if (work.group.index()+1!=header.arg1) throw std::logic_error("world scene marker type mismatch");
-#ifdef PS2_GPU
             if (const auto *value=std::get_if<std::shared_ptr<scene_source::WorldUvValue>>(&work.group))
                 gpu::prepare_world_uv(*value);
             else if(const auto *value=std::get_if<scene_source::WorldMeshResource>(&work.group))
@@ -463,7 +410,6 @@ void consume_world_geometry(const queue::Header &header,const std::uint8_t *payl
                 const auto &surface=std::get<SurfaceUploadWork>(work.group);
                 gpu::upload_surface_rgb24(surface.target.value,surface.width,surface.height,surface.rgb);
             }
-#endif
         },StampScope::source);
     if (status==Delivery::unknown_ticket)
         throw std::logic_error("expired world scene marker");
@@ -482,7 +428,6 @@ struct WorldUvReadback : std::enable_shared_from_this<WorldUvReadback> {
 };
 bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue>> values,
                       std::span<std::array<std::uint32_t,2>> result) {
-#ifdef PS2_GPU
     if (!gpu_on() || values.size()!=result.size()) return false;
     if (!queue::active()) return gpu::resolve_world_uv(values,result);
     if (queue::role()!=queue::Role::Emulation) return false;
@@ -494,10 +439,6 @@ bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue
         queue::wait(request->done,done);
     if (request->error) std::rethrow_exception(request->error);
     return request->accepted;
-#else
-    (void)values;(void)result;
-    return false;
-#endif
 }
 void consume_world_uv_readback(const queue::Header &header,const std::uint8_t *payload) {
     if (header.bytes!=sizeof(std::uintptr_t)) throw std::logic_error("invalid world UV state request");
@@ -505,9 +446,7 @@ void consume_world_uv_readback(const queue::Header &header,const std::uint8_t *p
     std::memcpy(&pointer,payload,sizeof pointer);
     auto request=reinterpret_cast<WorldUvReadback *>(pointer)->shared_from_this();
     try {
-#ifdef PS2_GPU
         request->accepted=gpu_on() && gpu::resolve_world_uv(request->values,request->result);
-#endif
     } catch (...) { request->error=std::current_exception(); }
     request->done.store(1,std::memory_order_release);
     queue::notify(request->done);
@@ -520,7 +459,6 @@ struct NativeCaptureRequest : std::enable_shared_from_this<NativeCaptureRequest>
     std::exception_ptr error;
 };
 std::vector<std::uint8_t> capture_native_color(const ::at1::display_resources::CaptureSpan &source) {
-#ifdef PS2_GPU
     if(!gpu_on() || !source.valid())return {};
     if(!queue::active())return gpu::capture_span(source);
     if(queue::role()!=queue::Role::Emulation)return {};
@@ -531,9 +469,6 @@ std::vector<std::uint8_t> capture_native_color(const ::at1::display_resources::C
         queue::wait(request->done,done);
     if(request->error)std::rethrow_exception(request->error);
     return std::move(request->result);
-#else
-    (void)source;return {};
-#endif
 }
 void consume_native_capture(const queue::Header &header,const std::uint8_t *payload) {
     if(header.bytes!=sizeof(std::uintptr_t))throw std::logic_error("invalid native capture request");
@@ -541,9 +476,7 @@ void consume_native_capture(const queue::Header &header,const std::uint8_t *payl
     auto request=reinterpret_cast<NativeCaptureRequest *>(pointer)->shared_from_this();
     try {
         if(header.arg0)throw std::logic_error("native capture overtook an unfinished transfer");
-#ifdef PS2_GPU
         if(gpu_on())request->result=gpu::capture_span(request->source);
-#endif
     } catch(...) {request->error=std::current_exception();}
     request->done.store(1,std::memory_order_release);queue::notify(request->done);
 }
@@ -568,16 +501,12 @@ void update_native_display_control(const ::at1::display_resources::Turn &turn) {
 }
 
 bool submit_native_display(const ::at1::display_resources::Turn &turn) {
-#ifdef PS2_GPU
     if(!gpu_on() || !valid_native_display(turn))return false;
     if(queue::active()) {
         if(!submit_world_work(g_world_preparations,5,WorldPreparation{turn}))return false;
     } else apply_native_display(turn);
     update_native_display_control(turn);
     return true;
-#else
-    (void)turn;return false;
-#endif
 }
 
 void select_native_display(const ::at1::display_resources::Turn &turn,unsigned mask=3) {
@@ -602,19 +531,13 @@ void select_native_display(const ::at1::display_resources::Turn &turn,unsigned m
 void apply_native_display(const ::at1::display_resources::Turn &turn) {
     select_native_display(turn);
     g_native_display_render=turn;g_native_surface.reset();
-#ifdef PS2_GPU
     if(gpu_on())gpu::publish_display(turn);
-#endif
 }
 
 bool submit_native_surface(const ::at1::surface_resources::Turn &turn) {
-#ifdef PS2_GPU
     if(!gpu_on() || !::at1::surface_resources::valid(turn))return false;
     if(queue::active())return submit_world_work(g_world_preparations,7,WorldPreparation{turn});
     apply_native_surface(turn);return true;
-#else
-    (void)turn;return false;
-#endif
 }
 
 void apply_native_surface(const ::at1::surface_resources::Turn &turn) {
@@ -643,9 +566,7 @@ void apply_native_surface(const ::at1::surface_resources::Turn &turn) {
     }
     g_native_surface=turn.resources;
     ++g_setup_generation;
-#ifdef PS2_GPU
     if(gpu_on())gpu::publish_surface(turn);
-#endif
 }
 
 void retire_image_binding(std::uint64_t object) {
@@ -657,9 +578,7 @@ void retire_image_binding(std::uint64_t object) {
         if(retired(binding.palette.image.object))binding.palette={};
         for(auto &mip:binding.mips)if(retired(mip.object))mip={};
     }
-#ifdef PS2_GPU
     gpu::retire_images(object);
-#endif
 }
 
 bool submit_world_material(Cpu &cpu,unsigned,const scene_source::WorldMaterial &material) {
@@ -667,15 +586,11 @@ bool submit_world_material(Cpu &cpu,unsigned,const scene_source::WorldMaterial &
 }
 
 void retire_world_geometry(std::uint32_t begin,unsigned bytes) {
-#ifdef PS2_GPU
     if (!bytes || !gpu_on()) return;
     finish_field_placements();
     g_field_schedules.retire(begin,bytes);
     if (queue::active()) queue::post(queue::kWorldRetire,begin,bytes,nullptr,0);
     else gpu::retire_world_geometry(begin,bytes);
-#else
-    (void)begin;(void)bytes;
-#endif
 }
 
 using NativeUiWork=std::variant<at1::native_ui::Canvas,at1::window_ui::Canvas,at1::battle_numbers::Draw>;
@@ -708,13 +623,9 @@ bool publish_native_ui(NativeUiWork &&work) {
 std::uint64_t g_native_ui_accepted = 0, g_native_ui_refused = 0;
 void retire_battle_numbers(const at1::battle_numbers::Draw &draw);
 bool render_battle_numbers(const at1::battle_numbers::Draw &draw) {
-#ifdef PS2_GPU
     if (!gpu::draw_battle_numbers(g_state,draw)) return false;
     retire_battle_numbers(draw);
     return true;
-#else
-    (void)draw;return false;
-#endif
 }
 bool submit_battle_numbers(const at1::battle_numbers::Draw &draw) {
     if(!queue::active())return render_battle_numbers(draw);
@@ -722,9 +633,7 @@ bool submit_battle_numbers(const at1::battle_numbers::Draw &draw) {
 }
 bool render_native_ui(const at1::native_ui::Canvas &canvas) {
     bool accepted = false;
-#ifdef PS2_GPU
     accepted = gpu::draw_native_ui(g_state, canvas);
-#endif
     if (accepted) {
         if (!g_native_ui_accepted++) std::fprintf(stderr, "[at1-native-ui] source-bound draw replaced; native canvas %ux%u at %d,%d\n", canvas.width, canvas.height, canvas.x, canvas.y);
     } else {
@@ -732,7 +641,6 @@ bool render_native_ui(const at1::native_ui::Canvas &canvas) {
     }
     return accepted;
 }
-#ifdef PS2_GPU
 bool render_dialogue(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ticket &ticket,
                      bool blocked) {
     if (blocked) {
@@ -746,7 +654,6 @@ bool submit_dialogue(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::T
     if (queue::role()!=queue::Role::Emulation)return false;
     return queue::render().try_post(queue::kNativeDialogue,0,std::uint32_t(edge),&ticket,sizeof ticket);
 }
-#endif
 
 bool submit_native_ui(at1::native_ui::Canvas canvas) {
     if(!at1::native_ui::valid(canvas))return false;
@@ -756,7 +663,6 @@ bool submit_native_ui(at1::native_ui::Canvas canvas) {
 
 enum class WindowUiResult { staged, obsolete, refused };
 WindowUiResult render_window_ui(const at1::window_ui::Canvas &canvas) {
-#ifdef PS2_GPU
     const bool staged=canvas.authored_hud_base ? gpu::prepend_authored_hud(canvas) : gpu::draw_window_ui(canvas);
     if(!staged) {
         // The drawable can change during staging. Check after a refusal so a
@@ -768,9 +674,6 @@ WindowUiResult render_window_ui(const at1::window_ui::Canvas &canvas) {
         at1::encounter_hud_qa::admitted(canvas.frame,canvas.owner_epoch,
             canvas.encounter_base_owner,canvas.encounter_base_draws);
     return WindowUiResult::staged;
-#else
-    (void)canvas;return WindowUiResult::refused;
-#endif
 }
 bool submit_window_ui(at1::window_ui::Canvas canvas) {
     if(!at1::window_ui::valid(canvas))return false;
@@ -801,13 +704,10 @@ void consume_native_ui(const queue::Header &header,const std::uint8_t *payload) 
 void load_world_palette(std::uint64_t tex0,const scene_source::PaletteSource &source) {
     (void)tex0;
     if(!source)return;
-#ifdef PS2_GPU
     if(gpu_on() && !gpu::select_palette(source))
         throw std::logic_error("native palette source is unavailable");
-#endif
 }
 
-#ifdef PS2_GPU
 void draw_screen(const screen_source::Draw &draw, bool raster) {
     // The source author already completed each shape. No GS vertex queue or
     // command parser participates in this path, including diagnostic draws.
@@ -950,7 +850,6 @@ void draw_world(scene_source::WorldDraw draw, bool raster) {
         gpu::draw_world_geometry(g_state,draw);
     }
 }
-#endif
 
 // Decoded once from the authored material record, separately from local
 // geometry. This only updates the shared material binding; it is not a GS
@@ -1015,17 +914,12 @@ void render_surface(const ::at1::surface_resources::Turn &turn) {apply_native_su
 
 void render_screen(const screen_source::Draw &draw) {
     if(!valid_screen(draw))throw std::logic_error("invalid completed native screen draw");
-#ifdef PS2_GPU
     draw_screen(draw);
-#else
-    throw std::logic_error("native screen rendering requires the GPU owner");
-#endif
 }
 
 static void init_for_window([[maybe_unused]] const WindowTarget *target) {
     static bool built = false;
     if (built) return;
-#ifdef PS2_GPU
     gpu::SurfaceTarget surface_target{};
     if (target) surface_target = {static_cast<gpu::SurfaceTarget::Kind>(target->kind), target->display, target->window,
                                   target->surface, target->width, target->height};
@@ -1057,10 +951,6 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
         const auto frame=frame_count();return frame==UINT64_MAX?0:frame+1;
     },std::memory_order_release);
     at1::window_ui::install(submit_window_ui);
-#else
-    // A player build requires the native GPU owner.
-    if (target) throw std::runtime_error("native GPU support is required for a game window");
-#endif
     built = true;
 }
 
@@ -1073,9 +963,7 @@ void render_reset() {
     std::memset(&g_state, 0, sizeof g_state);
     g_world_material_bindings={};
     g_native_display_render.reset();g_native_surface.reset();
-#ifdef PS2_GPU
     if(gpu_on())gpu::restore_display(nullptr);
-#endif
     ++g_setup_generation;
     g_primitives = 0;
 }
@@ -1086,9 +974,7 @@ void soft_reset() {
     std::memset(&g_state, 0, sizeof g_state);
     g_world_material_bindings={};
     g_native_display_render.reset();g_native_surface.reset();
-#ifdef PS2_GPU
     if(gpu_on())gpu::restore_display(nullptr);
-#endif
     ++g_setup_generation;
 }
 
@@ -1102,18 +988,13 @@ void reset() {
 
 namespace at1_fmv {
 void decorate_native_frame(Frame &frame) {
-#ifdef PS2_GPU
     const auto *retail=retail_movie(frame.record);
     if (!retail) return;
     frame.subtitle_track=subtitle_source().find(frame);
     if (frame.subtitle_track)
         subtitles::apply(*frame.subtitle_track,frame.record,frame.source_picture,frame.source_rate,
             retail->geometry.decoded_width(),retail->geometry.decoded_height(),frame.pixels,retail->card_outline);
-#else
-    (void)frame;
-#endif
 }
-#ifdef PS2_GPU
 void prepare_subtitle_source() noexcept {
     try {
         subtitle_source().prepare(os::env("PS2_PLAYER_MANIFEST_OWNS_PACKS") == "1"
@@ -1122,7 +1003,6 @@ void prepare_subtitle_source() noexcept {
         subtitle_source().prepare({});
     }
 }
-#endif
 }
 
 at1::hud_source::TextureSource source_texture(unsigned context) {
@@ -1181,9 +1061,7 @@ void vblank(bool start) {
         else {
             motion_ingress::render.turn(motion_ingress::range(),frame,"render");
             g_render_frame=frame_count();
-#ifdef PS2_GPU
             if (gpu_on()) gpu::flush();
-#endif
         }
     }
 }
@@ -1192,33 +1070,19 @@ bool attach_window(int kind, void *display, std::uint64_t window, void *surface,
     const WindowTarget window_target{static_cast<WindowTarget::Kind>(kind), display, window, surface, width, height};
     init_for_window(&window_target);
 
-#ifdef PS2_GPU
     if (gpu::mode() != gpu::Mode::primary) return false;
     const gpu::SurfaceTarget target{static_cast<gpu::SurfaceTarget::Kind>(kind), display, window, surface, width, height};
     return gpu::attach_surface(target);
-#else
-    (void)kind, (void)display, (void)window, (void)surface, (void)width, (void)height;
-    return false;
-#endif
 }
 
 void resize_window(std::uint32_t width, std::uint32_t height) {
 
-#ifdef PS2_GPU
     gpu::resize_surface(width, height);
-#else
-    (void)width, (void)height;
-#endif
 }
 
 const char *configure_window_video(std::uint32_t width, std::uint32_t height,
                                    int render_percent, int present_mode, int frame_latency) {
-#ifdef PS2_GPU
     return gpu::configure_window_video(width, height, render_percent, present_mode, frame_latency);
-#else
-    (void)width; (void)height; (void)render_percent; (void)present_mode; (void)frame_latency;
-    return "Native renderer unavailable";
-#endif
 }
 
 DisplayPicture display_picture() {
@@ -1236,15 +1100,10 @@ static ::at1::camera::AspectRatio g_next_scene_aspect = ::at1::camera::classic_a
 bool present() { stamp_direct_present(); return present(display_picture()); }
 
 bool present(const DisplayPicture &picture) {
-#ifdef PS2_GPU
     if (!gpu::has_surface()) return false;
     if (!picture) { gpu::advance_blank_source(g_next_scene_aspect); return true; }
     const gpu::DisplaySource src{picture.native_color,picture.width,picture.height,g_present_movie};
     return gpu::present(src, g_source_frame, present_aspect(), g_next_scene_aspect);
-#else
-    (void)picture;
-    return false;
-#endif
 }
 
 bool display(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
@@ -1253,12 +1112,10 @@ bool display(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32
 bool display(const DisplayPicture &picture, std::vector<std::uint32_t> &rgba,
              std::uint32_t &width, std::uint32_t &height) {
     if(!picture) { rgba.clear();width=height=0;return false; }
-#ifdef PS2_GPU
     if(gpu_on()) {
         width=picture.width;height=picture.height;
         return gpu::display({picture.native_color,width,height,false},rgba,width,height);
     }
-#endif
     rgba.clear();width=height=0;return false;
 }
 
@@ -1279,9 +1136,7 @@ static std::atomic<std::uint32_t> g_flush_done{0};
 static std::exception_ptr g_flush_error;
 
 static void wait_gpu_idle() {
-#ifdef PS2_GPU
     if (gpu_on()) gpu::wait_idle();
-#endif
 }
 
 static void serve_flush() {
@@ -1431,13 +1286,11 @@ void post_present() {
 
 Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_present, double budget_ms) {
     queue::role() = queue::Role::Render;
-#ifdef PS2_GPU
     // A diagnostic selected the exact retained source. Yield to the host's
     // ordinary deadline pump before later screen/display work can replace it.
     if (gpu_on() && gpu::capture_source_pending()) return Rendered::busy;
     static host_presentation::SourceTurn source_turn; // one render owner
     std::optional<gpu::PreparedOriginal> original_before_work;
-#endif
     queue::Header h;
     const std::uint8_t *payload = nullptr;
     const auto start = std::chrono::steady_clock::now();
@@ -1454,7 +1307,6 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
         // Once the first item starts, return only between complete FIFO messages.
         const auto now = n == 1 ? start : std::chrono::steady_clock::now();
         if (n > 1 && std::chrono::duration<double, std::milli>(now - start).count() >= budget_ms) return Rendered::busy;
-#ifdef PS2_GPU
         // An atomic native draw can cross the source deadline even when it
         // is the first item in the slice. Interpolation also has exact originals.
         if (const bool motion=host_presentation::source_edge.motion_hz()!=0;
@@ -1487,7 +1339,6 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
                 return source_turn.clocked_deadline()>now ? Rendered::source_turn : Rendered::busy;
         }
         if (h.type != queue::kPresent && gpu::pending_midpoint_turn()) return Rendered::busy;
-#endif
         bool presented = false;
         hitch::Clock::time_point step_start{};
         double step_cpu = 0;
@@ -1512,9 +1363,7 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
             break;
 
         case queue::kWorldRetire:
-#ifdef PS2_GPU
             gpu::retire_world_geometry(h.arg0,h.arg1);
-#endif
             break;
         case queue::kAuthoredScene: {
             authored_scene::Command command{};
@@ -1525,12 +1374,7 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
             const auto stamp=!h.arg0 ?
                 authored_scene::source_stamp(g_render_frame) : authored_scene::transport::Stamp{};
             [[maybe_unused]] const auto delivery=authored_scene::receive(command,stamp,[&](const authored_scene::transport::Work &work) {
-#ifdef PS2_GPU
                 return gpu_on() && gpu::draw_authored_scene(work.group);
-#else
-                (void)work;
-                return false;
-#endif
             });
             break;
         }
@@ -1540,9 +1384,7 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
             tail_trace::source_frame = h.arg0;
             motion_ingress::render.turn(motion_ingress::range(),h.arg0,"render");
             g_render_frame=h.arg0;
-#ifdef PS2_GPU
             if (gpu_on()) gpu::flush();
-#endif
             break;
         case queue::kPresent: {
             tail_trace::source_frame = h.arg0;
@@ -1559,14 +1401,10 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
                 g_present_aspect = aspect == 1 ? 0 : aspect == 2 ? 1 : -1;
                 g_present_movie = (h.arg1 & 4u) != 0;
             }
-#ifdef PS2_GPU
             const auto seal_begin=world_draws>=128 ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-#endif
             on_present(picture.scanout);
-#ifdef PS2_GPU
             if (world_draws>=128)
                 source_turn.observe_world_seal(h.arg0,world_draws,std::chrono::steady_clock::now()-seal_begin);
-#endif
             presented = true;
             break;
         }
@@ -1575,13 +1413,11 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
         case queue::kFlush:
             serve_flush(); break;
         case queue::kNativeDialogue:
-#ifdef PS2_GPU
             if (h.bytes==sizeof(at1::dialogue_scene::Ticket) && h.arg1<=unsigned(at1::dialogue_scene::Edge::cancel)) {
                 at1::dialogue_scene::Ticket ticket;
                 std::memcpy(&ticket,payload,sizeof ticket);
                 render_dialogue(static_cast<at1::dialogue_scene::Edge>(h.arg1),ticket,h.arg0!=0);
             }
-#endif
             break;
         case queue::kNativeUi:
             consume_native_ui(h,payload);
@@ -1648,9 +1484,7 @@ std::uint64_t geometry_source() noexcept { return g_render_frame; }
 #endif
 
 void stats() {
-#ifdef PS2_GPU
     gpu::stats();
-#endif
     std::fprintf(stderr, "[native-scene] %llu primitives drawn\n", static_cast<unsigned long long>(g_primitives));
 }
 
@@ -1751,13 +1585,11 @@ void render_state(ps2::state::Stream &s) {
     native_surface_state(s);
     ++g_setup_generation;
     s.pod(g_primitives);
-#ifdef PS2_GPU
     gpu::image_state(s);
     if(s.loading() && gpu_on()) {
         gpu::restore_display(g_native_display_control ? &*g_native_display_control : nullptr);
     }
     gpu::surface_state(s);
-#endif
 }
 
 }

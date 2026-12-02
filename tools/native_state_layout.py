@@ -2,7 +2,7 @@
 
 Source contract: runtime/src/system.cpp::machine_state, ps2/state.hpp and
 ps2/cpu.hpp; native resource prefix: native/at1_native_resources.cpp::Session::state.
-The pinned nine-font metadata below comes from the exact kBlobSha256 package.
+The pinned nine-font metadata below comes from kResourcePackage.blob_sha256.
 No tag search, unknown-version fallback, package IO, or source-state mutation.
 The native reader still owns package readiness and all later subsystem checks.
 """

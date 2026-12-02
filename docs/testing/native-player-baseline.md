@@ -46,7 +46,7 @@ or locale textures; compare lossless crops at the same pixel coordinates.
 
 | Visible symptom | First evidence to collect |
 | --- | --- |
-| Entire battle map flashes or narrows | Match the fitted rectangle and ColorId to the presented source. Distinguish a missing source from an authored flash or wrong selection. See [scanout ownership](../rendering/scene/native-scanout-census.md). |
+| Entire battle map flashes or narrows | Match the fitted rectangle and ColorId to the presented source. Distinguish a missing source from an authored flash or wrong selection. See [scanout ownership](../rendering/presentation/native-target-resolution.md). |
 | A floor, pipe, character layer or side area alone disappears | Check its authored geometry, material identity, and lifetime in the previous and next source. A full-width PC frame can still lack one layer. For arena layers see [the original writer boundary](../rendering/widescreen/native-scene-side-clip.md). |
 | A splash shows a square, or one texture is unusually blurry | Compare decoded source color **and alpha**, the artist's intended edge, UV/atlas bounds and the effective sampler/blend in the actual draw. Check another consumer of the same material contract before changing it. |
 | A label or speaker name jumps or changes face for a frame | Bind the affected rectangle to its actual title, name or dialogue owner. Correlate native draw and text commit with the presented source. See [native UI typography](../ui/typography/native-ui-text-consumer.md). |

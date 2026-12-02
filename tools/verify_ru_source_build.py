@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Private SOURCE archive/Windows compile check; NEVER launches the game.
 
-Run through agent-storage; keep out/source-verification.json and
-out/source-verification.zip. --source-archive verifies/extracts a current
+Set fresh AGENT_RUN_DIR, AGENT_OUT_DIR and AGENT_OBJ_DIR directories; keep
+source-verification.json and source-verification.zip from AGENT_OUT_DIR.
+--source-archive verifies/extracts a current
 SOURCE archive and rebuilds the complete native PC profile without Git.
 Only existing SDKs are reused. No old generated code or game/runtime archives
 are accepted. Generated game code/retail bytes are disposable private inputs,
@@ -291,7 +292,7 @@ def main():
     except ValueError as error:
         parser.error(str(error))
     if not all(os.environ.get(k) for k in ('AGENT_RUN_DIR', 'AGENT_OUT_DIR', 'AGENT_OBJ_DIR')):
-        parser.error('run through agent-storage')
+        parser.error('set AGENT_RUN_DIR, AGENT_OUT_DIR and AGENT_OBJ_DIR to fresh work directories')
     run, out, obj = (Path(os.environ[k]) for k in ('AGENT_RUN_DIR', 'AGENT_OUT_DIR', 'AGENT_OBJ_DIR'))
     source = obj / 'Relocated SOURCE Check'
     source.mkdir()

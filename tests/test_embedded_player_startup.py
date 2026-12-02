@@ -155,18 +155,19 @@ int main() {
 
 
 def compile_explorer_peer(work: Path, out: Path) -> Path:
+    cxx = builder.require_compiler()
     source = work / "explorer-peer.cpp"
     source.write_text(EXPLORER_PEER)
     peer = work / "ExplorerPeer.exe"
     flags = [v for v in builder.FLAGS if v != "-municode"]
-    subprocess.run([str(builder.DEFAULT_CXX), *flags, builder.winpath(source), "-luser32", "-o", builder.winpath(peer)],
+    subprocess.run([str(cxx), *flags, builder.winpath(source), "-luser32", "-o", builder.winpath(peer)],
                    check=True, env=builder.windows_env(out), timeout=60)
     return peer
 
 
 def launch(exe: Path, work: Path, std: Path, args: list[str], environment: dict, timeout: int):
     config_path = work / "launch.json"
-    command = ["/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+    command = [builder.powershell_command(),
                "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                "-File", builder.winpath(PROJECT / "tools/windows_private_launch.ps1"),
                "-Config", builder.winpath(config_path)]
@@ -181,6 +182,7 @@ def launch(exe: Path, work: Path, std: Path, args: list[str], environment: dict,
 
 
 def run(layout: Path):
+    cxx = builder.require_compiler()
     out = Path(os.environ["AGENT_OUT_DIR"])
     work = Path(os.environ["AGENT_OBJ_DIR"])
     game = work / "embedded player"
@@ -194,7 +196,7 @@ def run(layout: Path):
     callback = work / "game.cpp"
     callback.write_text(CALLBACK)
     exe = game / "ArTonelico.exe"
-    compiler = [str(builder.DEFAULT_CXX), *(v for v in builder.FLAGS if v != "-municode"),
+    compiler = [str(cxx), *(v for v in builder.FLAGS if v != "-municode"),
                 "-DAT1_EMBEDDED_PLAYER", builder.winpath(PROJECT / "native/port_launcher.cpp"),
                 builder.winpath(callback), "-lbcrypt", "-lshell32", "-luser32",
                 "-o", builder.winpath(exe)]

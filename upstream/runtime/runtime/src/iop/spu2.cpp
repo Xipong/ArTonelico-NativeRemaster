@@ -1116,28 +1116,18 @@ void state(ps2::state::Stream &s) {
         audio_clock::discontinuity(true);
     }
     s.tag("spu2");
-    // Preserve the old counted RAM-vector framing and every following POD.
-    // Counted non-addressable trailer: g01 carried Gaussian history; g02 also
-    // carries the four preceding reverb outputs used for 24 -> 48 kHz mixing.
-    // The old tick-local static survived reset and could not resume a wet save
-    // sample-exactly. Keep this host DSP state with its actual owner instead.
-    // Voice/Core POD, addressable RAM and every following section are unchanged.
-    // Legacy missing histories start at zero, never stale playback data. The
-    // strict g01 reader cannot read g02 saves; both older formats load here.
-    constexpr std::uint32_t history_words = 4 + sizeof g_history / sizeof(std::uint16_t);
-    constexpr std::uint32_t mixer_words = history_words + sizeof g_reverb_history / sizeof(std::uint16_t);
+    // Current checkpoints include both voice interpolation and wet-mixer history.
+    // Keep their counted framing stable; system.cpp admits only this player's
+    // checkpoint version, so absent/older DSP trailers are corrupt input.
+    constexpr std::uint32_t mixer_words = 4 +
+        (sizeof g_history + sizeof g_reverb_history) / sizeof(std::uint16_t);
     const std::uint32_t words = s.count(kRamWords + mixer_words);
-    if (words != kRamWords && words != kRamWords + history_words && words != kRamWords + mixer_words)
+    if (words != kRamWords + mixer_words)
         throw std::runtime_error("unsupported SPU2 RAM/history state size");
     s.bytes(g_ram.data(), kRamWords * sizeof(std::uint16_t));
-    if (words != kRamWords) {
-        s.tag(words == kRamWords + history_words ? "spu2g01" : "spu2g02");
-        s.pod(g_history);
-    } else {
-        std::memset(g_history, 0, sizeof g_history);
-    }
-    if (words == kRamWords + mixer_words) s.pod(g_reverb_history);
-    else if (s.loading()) std::memset(g_reverb_history, 0, sizeof g_reverb_history);
+    s.tag("spu2g02");
+    s.pod(g_history);
+    s.pod(g_reverb_history);
     for (Core &k : g_cores) {
         s.pod(k.voices);
         if (s.loading())

@@ -1,7 +1,9 @@
 # Offline AOT window capture
 
 The native runtime can save selected EE RAM windows at selected guest frames
-for offline inspection. This is disabled unless all three
+for offline inspection. These are developer diagnostic host commands; the
+[PLAYER guide](../player/README.md) describes the embedded game entrypoint.
+This is disabled unless all three
 environment variables below are set:
 
 - `PS2_CAPTURE_AOT_DIR`: destination directory.
@@ -62,5 +64,5 @@ build/tools/eerecomp.exe game-data/boot.elf `
 This is an offline inspection path, not a replacement for the source-bound
 PLAYER build. Generated C++ does not enter a running game. A shipping change
 must go through the normal `NATIVE_TRANSFORMS` pipeline and its source checks,
-then be compiled and tested as a new PLAYER. See the repository's
-`SOURCE-BUILD.md` and `docs/build/native-only-pipeline.md` for that workflow.
+then be compiled and tested as a new PLAYER. Use [SOURCE-BUILD.md](../../SOURCE-BUILD.md) and the
+[execution contract](../build/native-only-pipeline.md) for that workflow.

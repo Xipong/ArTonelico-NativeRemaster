@@ -178,10 +178,11 @@ def test_builder_exporter_require_explicit_snapshot_for_actual_changes(source_ex
     assert 'runtime/include/inventory_probe.hpp' in port.verified_source_files(identity)
 
 
-def test_source_export_handles_existing_generated_docs_and_committed_modules(source_export):
+def test_source_export_preserves_build_guide_and_refreshes_distribution_notices(source_export):
     test = source_export
-    for name in ('SOURCE-BUILD.md', 'NOTICES.md'):
-        ep.put(test.project, name, 'stale previously generated documentation\n')
+    guide = '# Current build guide\n\n## Toolchain\n\nMaintained commands and anchors.\n'.encode()
+    ep.put(test.project, 'SOURCE-BUILD.md', guide)
+    ep.put(test.project, 'NOTICES.md', 'stale previously generated documentation\n')
     result = port.export(args(test))
     assert result['status'] == 'exported'
     assert result['kind'] == 'source'
@@ -197,7 +198,7 @@ def test_source_export_handles_existing_generated_docs_and_committed_modules(sou
             public = 'native/' + name
             assert manifest['provenance']['canonical_native_sources'][public] == port.digest(test.project / public)
             assert archive.read(public) == (test.project / public).read_bytes()
-        assert b'stale previously generated' not in archive.read('SOURCE-BUILD.md')
+        assert archive.read('SOURCE-BUILD.md') == guide
         assert b'stale previously generated' not in archive.read('NOTICES.md')
 
 

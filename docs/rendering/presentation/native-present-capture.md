@@ -19,12 +19,10 @@
 `tests/rendering/presentation/run_present_capture_wgpu.py` использует настоящий blit и WGPU swapchain
 на изолированном Win32 desktop. Ему нужны Windows/WSL interop и SDK,
 объявленные в `tests/wgpu_test_support.py`, а также свежие `AGENT_OBJ_DIR` и
-`AGENT_OUT_DIR` от storage runner:
+`AGENT_OUT_DIR` из [подготовленных рабочих каталогов](../../../SOURCE-BUILD.md#рабочие-каталоги):
 
 ```sh
-agent-storage run --task at-present-dx12 \
-  --keep out/present-capture.json --keep out/present-capture-dx12-qhd.png -- \
-  agent-python -B tests/rendering/presentation/run_present_capture_wgpu.py --backend dx12
+python -B tests/rendering/presentation/run_present_capture_wgpu.py --backend dx12
 ```
 
 Для второго API используйте `--backend vulkan` в отдельном запуске.

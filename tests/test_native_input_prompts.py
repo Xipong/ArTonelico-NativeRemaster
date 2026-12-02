@@ -85,6 +85,9 @@ def add_producer_witnesses(staged, output):
 
 class PromptTests(unittest.TestCase):
     def test_certified_sources_and_native_consumers(self):
+        if (shared.ELF is None or shared.GENERATED is None
+                or not shared.ELF.is_file() or not shared.GENERATED.is_dir()):
+            self.skipTest('retail ELF and text-stage AOT required for native prompt source witnesses')
         out=Path(os.environ['AGENT_OUT_DIR'])/'native-input-prompts';out.mkdir()
         (out/'source-receipt.json').write_text(json.dumps({'passed':False,'stage':'started'})+'\n')
         (out/'cpu-result.txt').write_text('NOT EXECUTED: source/compile checks pending\n')

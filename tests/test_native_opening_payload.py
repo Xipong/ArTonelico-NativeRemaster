@@ -1,8 +1,8 @@
 """Full retained RU opening V3/UI, actual no-window Windows acceptance.
 
-Run through agent-storage. The historical private native-v3 candidate is only
-verified if present; the UI under test is the canonical checkout package.
-No game/GS, source archive or runtime edits.
+Run with an isolated AGENT_OUT_DIR and explicit AT1_PRIVATE_ROOT. The retained
+authoring inputs must reproduce the canonical checkout packages. No game/GS,
+source archive or runtime edits.
 """
 from __future__ import annotations
 import collections
@@ -14,25 +14,23 @@ import struct
 import subprocess
 import sys
 import unittest
+from retail_test_inputs import private_path
 
 PROJECT = Path(__file__).resolve().parents[1]
-WORKSPACE = Path('/home/xipong/agent-work-main')
-PRIVATE = WORKSPACE / 'builds/ArTonelicoNative/private'
-DELIVERY = PRIVATE / 'localization/ru-opening/delivery'
-HISTORICAL_CANDIDATE = PRIVATE / 'localization/ru-opening/native-v3'
-WORKBOOK_UI_EVIDENCE = WORKSPACE / 'logs/agent-runs/at1-ui-handoff-2f3b3a3c006e4db79060fa959f1f92f0/kept/out/native-ui-text/basic-ui.at1ui'
+PRIVATE = private_path('')
+DELIVERY = PRIVATE / 'localization/ru-opening/delivery' if PRIVATE else None
 CANONICAL_UI = PROJECT / 'localization/ru-opening/basic-ui.at1ui'
 CANONICAL_STORY = PROJECT / 'localization/ru-opening/opening.at1ru'
 EXPECTED_STORY = '9228a1c25d1b9adcf929d88595ecbedb386e7f5ffb2a7a5f4d1c0985e6d166b7'
-HISTORICAL_STORY = '58650f289f440ef9103234da5b466c10133479fa21326699c72d44999bb6b1ce'
 EXPECTED_WORKBOOK_UI = 'ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5932febf6b9a43e'
 EXPECTED_UI = '0c63d4fcd3976a06fdccbe827e4576c78cf15e863c00c03312b3d9c03b26ab8c'
 SYSTEM_UI_EDITS = PROJECT/'config/ru-system-ui-edits.json'
 FONT = PROJECT / 'assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf'
-COMPILER = os.environ.get('WINDOWS_CXX', str(WORKSPACE / 'toolchains/llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe'))
 sys.path.insert(0, str(PROJECT / 'tools'))
+from windows_toolchain import DEFAULT_CXX
 import compile_native_text_overlay as story
 import compile_native_ui_text as ui
+COMPILER = Path(os.environ.get('WINDOWS_CXX') or DEFAULT_CXX)
 
 
 def digest(path):
@@ -81,6 +79,13 @@ def package_rows(data):
 
 class NativeOpeningPayloadTests(unittest.TestCase):
     def test_retained_full_opening_native_windows(self):
+        if PRIVATE is None or not all((PRIVATE / name).is_file() for name in (
+                'retail-files/SLPS_256.04', 'retail-files/RPK.BIN', 'localization/retail-catalog.json',
+                'localization/ru-opening/delivery/opening-ru.overlay.json',
+                'localization/ru-opening/delivery/basic-ui-ru.source-bound.json')):
+            self.skipTest('explicit AT1_PRIVATE_ROOT with retail sources and opening authoring inputs required')
+        if not COMPILER.is_file():
+            self.skipTest('Windows compiler required through WINDOWS_CXX, AT1_WINDOWS_CXX or AT1_SDK_ROOT')
         self.assertIn('AGENT_OUT_DIR', os.environ, 'run through agent-storage')
         out = Path(os.environ['AGENT_OUT_DIR']) / 'opening-payload'
         out.mkdir(exist_ok=False)
@@ -102,7 +107,7 @@ class NativeOpeningPayloadTests(unittest.TestCase):
             'tests/native_opening_payload_test.cpp', 'tests/test_native_opening_payload.py')]
         before = {str(p.relative_to(PROJECT)): digest(p) for p in sources}
         immutable = [DELIVERY / 'opening-ru.overlay.json', DELIVERY / 'basic-ui-ru.source-bound.json',
-                     PRIVATE / 'localization/retail-catalog.json', WORKBOOK_UI_EVIDENCE,
+                     PRIVATE / 'localization/retail-catalog.json',
                      CANONICAL_STORY, CANONICAL_UI, SYSTEM_UI_EDITS, FONT]
         immutable_before = {str(p): digest(p) for p in immutable}
         receipt['source_sha256'] = before
@@ -136,11 +141,10 @@ class NativeOpeningPayloadTests(unittest.TestCase):
                 # Retained authoring is never rewritten, transliterated or made
                 # to fit. Only the canonical V3 lowering is allowed.
                 self.assertEqual(replacement, story.lower(records[key]['segments'], overlay['targets'][key]['segments'], pairs, 3), key)
-            self.assertEqual(WORKBOOK_UI_EVIDENCE.stat().st_size, 18372)
-            self.assertEqual(digest(WORKBOOK_UI_EVIDENCE), EXPECTED_WORKBOOK_UI)
             elf = (PRIVATE / 'retail-files/SLPS_256.04').read_bytes()
             workbook_bytes, workbook_report = ui.compile_package(elf, story.load_json(DELIVERY / 'basic-ui-ru.source-bound.json'))
-            self.assertEqual(workbook_bytes, WORKBOOK_UI_EVIDENCE.read_bytes())
+            self.assertEqual(len(workbook_bytes), 18372)
+            self.assertEqual(hashlib.sha256(workbook_bytes).hexdigest(), EXPECTED_WORKBOOK_UI)
             self.assertEqual((workbook_report['count'], workbook_report['direct_candidates'],
                               workbook_report['deferred_templates']), (263, 262, 1))
             ui_bytes, ui_report = ui.add_viola_caption(elf, workbook_bytes)
@@ -158,16 +162,10 @@ class NativeOpeningPayloadTests(unittest.TestCase):
                              'direct_candidates': 263, 'deferred_templates': 1,
                              'workbook_base_sha256': EXPECTED_WORKBOOK_UI,
                              'canonical_ui_recompiled_byte_identically': True}
-            if HISTORICAL_CANDIDATE.exists():
-                self.assertEqual((HISTORICAL_CANDIDATE / 'opening.at1ru').stat().st_size, 11961934)
-                self.assertEqual(digest(HISTORICAL_CANDIDATE / 'opening.at1ru'), HISTORICAL_STORY)
-                self.assertEqual((HISTORICAL_CANDIDATE / 'basic-ui.at1ui').stat().st_size, 18372)
-                self.assertEqual(digest(HISTORICAL_CANDIDATE / 'basic-ui.at1ui'), EXPECTED_WORKBOOK_UI)
-                receipt['historical_candidate_directory'] = str(HISTORICAL_CANDIDATE)
-            runtime = PRIVATE / 'runtime-port/runtime/include'
+            runtime = PROJECT / 'upstream/runtime/runtime/include'
             self.assertTrue((runtime / 'ps2/memory.hpp').is_file())
             receipt['runtime_include'] = str(runtime)
-            receipt['compiler'] = {'path': COMPILER, 'sha256': digest(COMPILER)}
+            receipt['compiler'] = {'path': str(COMPILER), 'sha256': digest(COMPILER)}
             receipt['font'] = {'file': str(FONT), 'sha256': digest(FONT), 'family': 'Rounded Mplus 1c Medium',
                                'weight': 500, 'em_height_px': 20, 'baseline_from_tile_top_px': 19, 'proportional': True}
             env = dict(os.environ)

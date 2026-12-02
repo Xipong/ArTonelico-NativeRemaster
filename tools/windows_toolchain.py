@@ -11,7 +11,7 @@ import struct
 import subprocess
 
 SDK_ROOT = Path(os.environ.get('AT1_SDK_ROOT') or
-                (Path(os.environ.get('AT1_WORKSPACE', Path(__file__).resolve().parents[1])) / 'toolchains'))
+                (Path(os.environ.get('AT1_WORKSPACE', Path(__file__).resolve().parents[1])) / 'toolchains')).expanduser().resolve()
 
 
 def find_compiler() -> Path:
@@ -26,6 +26,25 @@ def find_compiler() -> Path:
 
 
 DEFAULT_CXX = find_compiler()
+
+
+def require_compiler(compiler: Path | None = None) -> Path:
+    compiler = compiler or find_compiler()
+    if not compiler.is_file():
+        raise RuntimeError(f'Windows C++ compiler is unavailable: {compiler}; '
+                           'set AT1_WINDOWS_CXX or AT1_SDK_ROOT')
+    return compiler
+
+
+def powershell_command() -> str:
+    configured = os.environ.get('AT1_WINDOWS_POWERSHELL')
+    command = configured or shutil.which('powershell.exe')
+    if command and (Path(command).is_file() or shutil.which(command)):
+        return command
+    raise RuntimeError('Windows PowerShell is unavailable; set AT1_WINDOWS_POWERSHELL '
+                       'or place powershell.exe on PATH')
+
+
 FLAGS = ['-std=c++20', '-O2', '-g0', '-static', '-mwindows', '-Wall', '-Wextra', '-Werror',
          '-DUNICODE', '-D_UNICODE', '-DWINVER=0x0A00', '-D_WIN32_WINNT=0x0A00', '-Wl,--no-insert-timestamp']
 

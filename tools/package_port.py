@@ -4,8 +4,9 @@
 Original discs are never read or copied. Imported native game data is included
 only with the explicit PLAYER --game-data directory and its producer validation.
 
-Python 3.10+ stdlib and Git only. Run writes through agent-storage. Paths naming
-private inputs are explicit CLI arguments, never inferred from sibling projects.
+Python 3.10+ stdlib and Git only. Set AGENT_RUN_DIR and AGENT_OUT_DIR to fresh
+work directories. Private inputs are explicit CLI arguments, never inferred
+from sibling projects.
 """
 from __future__ import annotations
 
@@ -77,7 +78,7 @@ COMPONENT_BOOT_FILES = ['boot.elf', COMPONENT_LAYOUT]
 RETIRED_DISC_SUFFIXES = {'.iso', '.at1pak', '.pak'}
 RETIRED_PAK_SOURCES = {'at1_game_data_pak.hpp', 'at1_game_data_pak.cpp'}
 
-READER_FILES = ('README-launcher.md', 'docs/player/steam-deck.md', 'docs/build/portable-package.md', 'config/launcher-defaults.ini',
+READER_FILES = ('docs/player/README.md', 'docs/player/steam-deck.md', 'docs/build/portable-package.md', 'config/launcher-defaults.ini',
                 'docs/player/native-resource-selection.md', 'config/resource-pack.example.at1pack')
 def source_filenames(mapping, *, excluding=()):
     return tuple(Path(name).name for name in mapping if Path(name).name not in excluding)
@@ -224,6 +225,7 @@ RU_BATTLE_FORMAT_FIELDS = {
 NAMED_TEXT_PART = re.compile(r'\{\{|\}\}|\{([a-z]+)\}|[^{}]+')
 SOURCE_SUFFIXES = {'.py', '.cpp', '.hpp', '.h', '.cc', '.c', '.cxx', '.hxx', '.inc', '.inl', '.md', '.txt',
                    '.json', '.toml', '.lock', '.rs', '.ini', '.patch', '.ps1', '.sh', '.cmake', '.wgsl', '.ttf', '.svg', '.rgba', '.html'}
+SOURCE_AGENT_DOCS = ('.github/AGENTS.md', 'game-data/AGENTS.md')
 FORBIDDEN_SUFFIXES = {*RETIRED_DISC_SUFFIXES, '.elf', '.rpk', '.evd', '.a', '.o', '.obj', '.exe', '.dll', '.pdb', '.map',
                       '.pyc', '.csv', '.tsv', '.xlsx', '.at1ovl', '.at1ru', '.at1text', '.at1ui', '.at1labels', '.at1layout', '.at1res', '.dds', '.zip', '.bin', '.idx', '.ps2'}
 SHA = re.compile(r'[0-9a-f]{64}\Z')
@@ -860,8 +862,10 @@ def validate_name_hooks(args, native: dict, runtime: dict, canonical: dict) -> d
 
 
 def non_source_member(name: str) -> bool:
+    if name in SOURCE_AGENT_DOCS:
+        return False
     return (Path(name).suffix.lower() in FORBIDDEN_SUFFIXES
-            or 'game-data' in PurePosixPath(name.casefold()).parts[:-1]
+            or bool({'.github', 'game-data'}.intersection(PurePosixPath(name.casefold()).parts[:-1]))
             or re.fullmatch(r'(?:unit_[0-9a-fA-F]{4}|table)\.cpp', Path(name).name) is not None)
 
 
@@ -930,9 +934,8 @@ def add_project_sources(payload: Payload, project: Path, *, exclude=()):
         notice = (re.match(r'^(?:licen[cs]e|copying|copyright|notices?)(?:[.-]|$)', path.name, re.IGNORECASE) is not None
                   and not non_source_member(name))
         if len(parts) == 1:
-            # These archive-specific documents are generated below. A source
-            # checkout may itself have come from an earlier SOURCE export.
-            if path.name.casefold() in {'source-build.md', 'notices.md'}:
+            # Distribution notices describe this archive and are generated below.
+            if path.name.casefold() == 'notices.md':
                 continue
             selected = path.suffix == '.md' or notice
         else:
@@ -1553,19 +1556,13 @@ def prepare(args):
         for name in provenance.get('texture_label_source_files', {}):
             if name.startswith('localization/'):
                 payload.file(args.project, name)
+        # Keep the maintained commands and anchors verbatim in a relocated SOURCE.
+        payload.file(args.project, 'SOURCE-BUILD.md')
+        # These instructions are source; adjacent workflows and retail data are not.
+        for name in SOURCE_AGENT_DOCS:
+            payload.file(args.project, name)
         add_project_sources(payload, args.project, exclude={'config/gs-portable-source-binding.json', 'config/gs-external-source-binding.json'})
         add_source_tree(payload, args.runtime_source, runtime, 'upstream/runtime')
-        # The docs provide a direct CMake recipe for these patched trees: no .git,
-        # absolute build workspace or network source checkout is needed to compile.
-        payload.add('SOURCE-BUILD.md', ('# Standalone source build\n\nSee [Сборка из архива](docs/build/portable-package.md#сборка-из-архива).\n'
-                                       + 'Patched sources: upstream/runtime.\n' +
-                                       'No game C++, ELF, ISO, libps2game.a, .at1ru/.at1ui/.at1labels, retail asset catalog or workbook is included.\n'
-                                       'Import your own matching retail ISO or legacy AT1PAK01 offline with tools/build_component_data.py.\n'
-                                       'Regenerate game code privately from the matching boot.elf. The runtime uses only imported component data.\n'
-                                       'RU authoring requires your own disc and a separately supplied translation kit; see localization/RU_OPENING.md.\n'
-                                       '\n## Прямой HAL\n\n'
-                                       'For the Linux HAL test SDK, see the [portable validation instructions]'
-                                       '(docs/testing/portable-validation.md#постоянная-геометрия-и-контрольные-состояния).\n').encode())
         dependencies = {'compile_time_only': ['Clang/llvm-mingw', 'CMake', 'Ninja',
                                                'Python 3.10+', 'SDL2 2.32.10 devel', 'Rust 1.93+, libclang, direct wgpu-hal (Cargo.lock)'],
                         'original_game': 'matching boot.elf for code regeneration; import component data offline for runtime use',
@@ -2050,6 +2047,8 @@ def verify_archive(path: Path) -> dict:
         if component_data and 'game-data' in folded:
             fail('component game-data archive root is not a directory')
         data_names = {n for n in names if n.casefold().startswith('game-data/')}
+        if kind == 'source':
+            data_names.difference_update(SOURCE_AGENT_DOCS)
         loose_names = {n for n in data_names if n.startswith(LOOSE_PREFIX)}
         if loose_names or 'loose_resources' in provenance:
             if (not component_data or kind != 'player' or 'native_slices' not in provenance
@@ -2228,7 +2227,7 @@ def verify_archive(path: Path) -> dict:
                             or not SHA.fullmatch(bound[name]) for name in COMPONENT_CONSUMERS):
                         fail('archive component game data runtime consumer binding mismatch')
         else:
-            required |= {'SOURCE-BUILD.md', 'tools/package_port.py', 'upstream/runtime/CMakeLists.txt'}
+            required |= {'SOURCE-BUILD.md', 'tools/package_port.py', 'upstream/runtime/CMakeLists.txt', *SOURCE_AGENT_DOCS}
             if 'tools/package_port.py' in names:
                 exporter = archive.read('tools/package_port.py')
                 if b'RESOURCE_DIRECTORY_FORMAT =' in exporter:
@@ -2553,7 +2552,7 @@ def export(args) -> dict:
                 'manifest_sha256': hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest(),
                 'dependencies': manifest['dependencies'], 'provenance': manifest['provenance'], 'archive_created': False}
     if not os.environ.get('AGENT_OUT_DIR') or not os.environ.get('AGENT_RUN_DIR'):
-        fail('run export through agent-storage (AGENT_OUT_DIR/AGENT_RUN_DIR required)')
+        fail('set AGENT_OUT_DIR and AGENT_RUN_DIR to fresh work directories before export')
     # Publish the verified archive itself. When the output is on another
     # volume, the hidden staging file belongs to that explicit output folder.
     work_dir = _zip_work_dir(Path(os.environ['AGENT_OUT_DIR']), destination)

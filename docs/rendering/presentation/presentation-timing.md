@@ -121,17 +121,16 @@ Hide/restore, меню, reset/load и shutdown не воскрешают кви�
 <a id="native-density-125-timing"></a>
 ### Тяжёлый маршрут с волнами, QHD/125%
 
-Из корня проекта в общем workspace, с абсолютными `PLAYER`, `GAME_DATA` и `QA_PACK` (совместимый локальный ресурсный пакет; не входит в SOURCE), в новом изолированном запуске:
+Из корня проекта, с абсолютными `PLAYER`, `GAME_DATA` и `QA_PACK` (совместимый локальный ресурсный пакет; не входит в SOURCE), в [новых рабочих каталогах](../../../SOURCE-BUILD.md#рабочие-каталоги):
 
 ```bash
-../../scripts/agent-storage run --task at1-wave-timing --keep out/public-probe.zip -- bash -c '
-  args=(); while IFS= read -r tap; do args+=(--press "$tap"); done < tests/fixtures/opening-wave-inputs.txt
-  exec ../../scripts/agent-python -B tools/probe_portable.py --route --root "$1" --game-data "$2" \
-    --resource-pack "$3" --gpu-backend dx12 \
-    --width 2560 --height 1440 --render-percent 125 --widescreen 1 \
-    --fps-limit 240 --present-mode fifo --frame-latency 0 --frames 31000 --timeout 1040 \
-    --frame-timing --real-audio "${args[@]}"
-' _ "$PLAYER" "$GAME_DATA" "$QA_PACK"
+AT1_TAPS=()
+while IFS= read -r tap; do AT1_TAPS+=(--press "$tap"); done < tests/fixtures/opening-wave-inputs.txt
+python -B tools/probe_portable.py --route --root "$PLAYER" --game-data "$GAME_DATA" \
+  --resource-pack "$QA_PACK" --gpu-backend dx12 \
+  --width 2560 --height 1440 --render-percent 125 --widescreen 1 \
+  --fps-limit 240 --present-mode fifo --frame-latency 0 --frames 31000 --timeout 1040 \
+  --frame-timing --real-audio "${AT1_TAPS[@]}"
 ```
 
 Окно волн — EE `27300:27400`, не всё время кампании. Отдельно сравните исходники, интервалы P50/P95/P99/max и аудио. Для воспроизведения изображения замените `--frame-timing --real-audio` на выбранные `--present-frame`; для реально показанной позы вместо этих флагов используйте `--interpolation-hz 240 --qa-motion-witness FIRST,LAST` и храните изображения приватно. Агрегат `[motion-output] interior` считает успешные Present, `paired` и `draw_submitted` не являются показом.
@@ -145,25 +144,26 @@ Hide/restore, меню, reset/load и shutdown не воскрешают кви�
 
 Соберите обе ревизии с поддержкой `AT1_HAL_QUEUE_TIMING` и зафиксируйте их SHA. В обычном прогоне Windows измеряет суммарное CPU-время процесса, а журнал отмечает успешные показы исходников. Отдельный GPU-прогон ставит HAL timestamp до первого и после последнего списка каждой отправки, включая загрузки, барьеры, рисование и переход к показу. Чтение timestamp выполняется при завершении. Сумма интервалов характеризует очередь GPU, физическая развёртка требует отдельного измерения.
 
-Из корня checkout задайте абсолютные `BEFORE`, `AFTER`, `GAME_DATA`, `JAPANESE_PACK` и `AGENT_WORK` (корень общего workspace). Создайте каталог `RESULTS` вне Git. Пример сохраняет все четыре архива одного повторения на Vulkan. Повторите для DX12, чередуя порядок baseline/candidate между повторениями.
+Из корня checkout задайте абсолютные `BEFORE`, `AFTER`, `GAME_DATA`, `JAPANESE_PACK`. Создайте каталог `RESULTS` вне Git. Пример сохраняет все четыре архива одного повторения на Vulkan. Повторите для DX12, чередуя порядок baseline/candidate между повторениями.
 
 ```bash
+set -e
 backend=vulkan
 for mode in cpu gpu; do
   for side in before after; do
     if [ "$side" = before ]; then player=$BEFORE; else player=$AFTER; fi
     task="at1-pipeline-$backend-$mode-$side"
-    "$AGENT_WORK/scripts/agent-storage" run --task "$task" -- bash -c '
-      "$7" -B tools/probe_portable.py --root "$1" --game-data "$2" \
-        --resource-pack "$3" --gpu-backend "$4" --pipeline-timing "$5" \
+    AT1_WORK="$RESULTS/$task"
+    mkdir "$AT1_WORK" "$AT1_WORK/run" "$AT1_WORK/obj" "$AT1_WORK/out"
+    AGENT_RUN_DIR="$AT1_WORK/run" AGENT_OBJ_DIR="$AT1_WORK/obj" AGENT_OUT_DIR="$AT1_WORK/out" \
+      python -B tools/probe_portable.py --root "$player" --game-data "$GAME_DATA" \
+        --resource-pack "$JAPANESE_PACK" --gpu-backend "$backend" --pipeline-timing "$mode" \
         --width 2560 --height 1440 --render-percent 125 --widescreen 1 --skip-opening 0 \
         --fps-limit 60 --interpolation-hz 0 --present-mode fifo --frame-latency 0 \
         --frames 7505 --timeout 240 --frame-timing --real-audio \
         --press 1800:start:6 --press 2700:circle:6 --press 3600:start:6 \
-        --press 4500:circle:6 --press 5400:circle:6 --press 7300:circle:6 &&
-      cp "$AGENT_OUT_DIR/public-probe.zip" "$6"
-    ' _ "$player" "$GAME_DATA" "$JAPANESE_PACK" "$backend" "$mode" "$RESULTS/$task.zip" \
-      "$AGENT_WORK/scripts/agent-python"
+        --press 4500:circle:6 --press 5400:circle:6 --press 7300:circle:6
+    cp "$AT1_WORK/out/public-probe.zip" "$RESULTS/$task.zip"
   done
 done
 python tools/compare_frame_timing.py --source-acks --range 7370:7470 \
@@ -179,7 +179,7 @@ python tools/compare_frame_timing.py --source-acks --range 7370:7470 \
 
 - Окна и независимые часы: [`test_host_presentation.py`](../../../tests/test_host_presentation.py), [`test_simulation_clock.py`](../../../tests/rendering/presentation/test_simulation_clock.py).
 - ACK, очередь/fence и точный захват: [`test_gpu_present_ack.py`](../../../tests/rendering/presentation/test_gpu_present_ack.py), [`test_live_submission_depth_wgpu.py`](../../../tests/test_live_submission_depth_wgpu.py), [`test_present_capture.py`](../../../tests/rendering/presentation/test_present_capture.py). [`test_runtime_scene_motion.py`](../../../tests/rendering/presentation/test_runtime_scene_motion.py) проверяет точные fences, три слота, отказ/просрочку acquire, resize/reset и смену lifetime. В `test_gpu_present_ack.py` отдельно проверяются cap предшественника и отрицательный ACK при потере устройства на старейшем fence. CPU fixture не измеряет GPU и не заменяет сборку PLAYER.
-- Геометрия/материал и motion: [`test_engine_scene_motion.py`](../../../tests/rendering/presentation/test_engine_scene_motion.py), [`run_qmap_apron_wgpu.py`](../../../tests/run_qmap_apron_wgpu.py) `--world-motion-only` и `--complete-motion-only` в `agent-storage` с `AT1_LINUX_WGPU_ROOT`. Поля/границы смотрите в [контракте боковой геометрии](../widescreen/native-scene-side-clip.md).
+- Геометрия/материал и motion: [`test_engine_scene_motion.py`](../../../tests/rendering/presentation/test_engine_scene_motion.py), [`run_qmap_apron_wgpu.py`](../../../tests/run_qmap_apron_wgpu.py) `--world-motion-only` и `--complete-motion-only` с отдельными рабочими каталогами и `AT1_LINUX_WGPU_ROOT`. Поля/границы смотрите в [контракте боковой геометрии](../widescreen/native-scene-side-clip.md).
 - [`run_qhd_motion_windows.ps1`](../../../tests/run_qhd_motion_windows.ps1) с закреплённым LLVM-MinGW и текущей прямой HAL-библиотекой измеряет подготовленные позы отдельно от EE и окна; `-GpuTimestamps` добавляет собственные аппаратные метки. На Linux эквивалентный компонентный режим: `AT1_BENCH_QHD_MOTION=gpu python -m pytest -qs tests/rendering/presentation/test_engine_scene_motion.py::test_qhd_motion_benchmark`.
 
 Изолированный сравнительный запуск и фазовые счётчики: [Windows PLAYER baseline](../../testing/native-player-baseline.md). Не подавляйте исходный authored camera shake (например, `Event/1.evd: 0x7ffff0b6(2,-1)` до диалога) интерполяцией всего изображения.

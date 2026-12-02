@@ -2,9 +2,10 @@
 from pathlib import Path
 import hashlib, os, re, shutil, subprocess, tempfile, unittest
 ROOT=Path(__file__).resolve().parents[1]
-PRIVATE=Path(os.environ.get('AT1_PRIVATE_ROOT','/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
-UNIT=PRIVATE/'generated/retail-2f0a3fe2-text-ascii/unit_0075.cpp'
-ELF=PRIVATE/'retail-files/SLPS_256.04'
+from retail_test_inputs import private_path
+GENERATED=private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_WIDE_GENERATED', 'AT1_GENERATED')
+UNIT=GENERATED/'unit_0075.cpp' if GENERATED else None
+ELF=private_path('retail-files/SLPS_256.04', 'AT1_ELF')
 SHA='864668269284fe1ff103b2bfacbf6dcb7b8511442f4fd1400062add87e5547a6'
 ELF_SHA='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 def extract(source):
@@ -21,10 +22,10 @@ def extract(source):
     return result
 class ReyvateilSource(unittest.TestCase):
     def test_source_drift(self):
-        if not UNIT.is_file():self.skipTest('private exact AOT unavailable')
+        if UNIT is None or not UNIT.is_file():self.skipTest('private exact AOT unavailable')
         with self.assertRaisesRegex(ValueError,'source drift'):extract(UNIT.read_text()+'\n')
     def test_actual_option_initializer_and_dispatch(self):
-        if not UNIT.is_file() or not ELF.is_file():self.skipTest('private exact AOT/ELF unavailable')
+        if UNIT is None or not UNIT.is_file() or ELF is None or not ELF.is_file():self.skipTest('private exact AOT/ELF unavailable')
         data=ELF.read_bytes();self.assertEqual(hashlib.sha256(data).hexdigest(),ELF_SHA)
         cxx=os.environ.get('CXX') or shutil.which('c++')
         if not cxx:self.skipTest('existing C++20 compiler unavailable')

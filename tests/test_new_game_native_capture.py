@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 import pytest
+from retail_test_inputs import private_path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -15,10 +16,9 @@ import instrument_native_capture_units as native_capture
 
 @pytest.fixture
 def raw_dir():
-    path = Path(os.environ.get('AT1_TITLE_AOT', os.environ.get('AT1_GENERATED', str((
-        ROOT / '../../builds/ArTonelicoNative/private/generated/retail-2f0a3fe2-text-ascii').resolve()))))
-    if not (path / 'unit_008F.cpp').is_file():
-        pytest.skip('pinned retail AOT unavailable (AT1_TITLE_AOT)')
+    path = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_TITLE_AOT', 'AT1_GENERATED')
+    if path is None or not (path / 'unit_008F.cpp').is_file():
+        pytest.skip('pinned retail AOT unavailable (AT1_TITLE_AOT, AT1_GENERATED or AT1_PRIVATE_ROOT)')
     return path
 
 
@@ -30,6 +30,9 @@ def raw_sdk(raw_dir):
 
 
 def test_retail_aot_native_surface_capture(raw_dir, tmp_path):
+    elf_path = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
+    if elf_path is None or not elf_path.is_file():
+        pytest.skip('requires authenticated retail AT1_ELF or AT1_PRIVATE_ROOT')
     def bounds(src, first, last):
         begin = src.index(f'\nL_{first}:\n')
         end = src.index(f'\nL_{last}:\n', begin + 1)
@@ -52,7 +55,7 @@ def test_retail_aot_native_surface_capture(raw_dir, tmp_path):
     assert menu.sha(all_units['008F'].encode()) == '52d759c7dbeb77d99a95ad003109abb681addca819c889e8a5f6b2cea12a9c53'
     assert menu.sha(all_units['0024'].encode()) == 'c7acfe2f57b3e97e305aac15b1fa7e17bd2880e81c068264f8cdbcdda51aa5d7'
     assert menu.sha(all_units['006F'].encode()) == '5e76b8bcfd347ef916f0d7d109cac5f134508285d05dc43959caa5068d33d58e'
-    elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf')).read_bytes()
+    elf = elf_path.read_bytes()
     assert menu.sha(elf) == menu.ELF_SHA256
     assert int.from_bytes(elf[0xa63f64-0xff000:0xa63f68-0xff000], 'little') == 0x33e594
 

@@ -3,11 +3,11 @@ project(ps2-native-recomp CXX)
 
 # Only clang builds the project (Clang, AppleClang, llvm-mingw): the vector units use clang builtins such as
 # __builtin_elementwise_min and __builtin_reduce_or (ps2/vu_ops.hpp) that GCC and MSVC lack. Stop here with a clear message
-# instead of hundreds of compile errors later. scripts/cxx.sh finds a clang++.
+# instead of hundreds of compile errors later. The source-build driver selects clang++.
 if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     message(FATAL_ERROR "ps2-native-recomp needs clang++ (Clang, AppleClang, llvm-mingw), but the C++ compiler "
         "is ${CMAKE_CXX_COMPILER_ID} (${CMAKE_CXX_COMPILER}). The code uses clang builtins that other compilers lack. "
-        "Install clang and configure again with -DCMAKE_CXX_COMPILER=clang++ in a new build folder (scripts/cxx.sh picks one).")
+        "Install clang and configure again with -DCMAKE_CXX_COMPILER=clang++ in a new build folder.")
 endif()
 
 set(CMAKE_CXX_STANDARD 20)
@@ -512,9 +512,6 @@ if(PS2_GENERATED)
     else()
         file(GLOB PS2_UNITS CONFIGURE_DEPENDS "${PS2_GENERATED}/*.cpp")
         add_library(ps2game STATIC ${PS2_UNITS})
-        # a unit that crashed the compiler is built with lower optimisation (scripts/build_units.sh); no list, no change
-        include("${CMAKE_SOURCE_DIR}/cmake/lowopt.cmake")
-        ps2_lowopt_apply(ps2game)
         target_include_directories(ps2game PRIVATE "${PS2_GENERATED}")
         target_link_libraries(ps2game PUBLIC ps2runtime)
         target_compile_options(ps2game PRIVATE -Wno-unused-label -Wno-unused-variable)

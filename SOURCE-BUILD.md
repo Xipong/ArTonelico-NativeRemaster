@@ -2,7 +2,7 @@
 
 Поддерживается один полный профиль `at1-native-pc-v1`: **SDL2 + прямой wgpu-hal + встроенный `ArTonelico.exe`**. Исходники runtime находятся в `upstream/runtime`; общий список обязательных преобразований — `NATIVE_TRANSFORMS` в `tools/build_windows.py`.
 
-`eerecomp` и `vurecomp` работают на этапе сборки. Готовый runtime не компилирует EE/VU-код во время игры: для EE используются AOT-модули, а для неподготовленных VU-программ остаётся интерпретатор. `game-data/disc.at1layout` и файлы компонентов нужны для запуска; импорт ISO/AT1PAK выполняется отдельно. [Какие части оригинального runtime ещё используются](docs/build/native-only-pipeline.md).
+`eerecomp` и `vurecomp` работают на этапе сборки. Готовый runtime не компилирует EE/VU-код во время игры: для EE используются AOT-модули, VU0 сохраняет AOT и интерпретатор для игровой логики. Графический VU1 заменён нативной HiP-сценой и GPU-шейдерами. `game-data/disc.at1layout` и файлы компонентов нужны для запуска; импорт ISO/AT1PAK выполняется отдельно. [Какие части оригинального runtime ещё используются](docs/build/native-only-pipeline.md).
 
 ## Канонические исходники
 
@@ -27,9 +27,32 @@ SDK и проверенные notices сохраняются отдельным 
 
 Это сборка runtime и проверка запуска интерфейса командной строки. Полный игровой каталог не включается; GPU/gameplay-приёмка в CI не выполняется. Готовый artifact нельзя считать полноценным PLAYER без данных и последующей упаковки.
 
+## Рабочие каталоги
+
+Из корня checkout подготовьте отдельный каталог для конкретного запуска.
+Windows builder и часть диагностических fixtures используют три явных
+переменных окружения; внешние `agent-storage` и `agent-python` не входят
+в репозиторий и не нужны для этой подготовки:
+
+```sh
+set -e
+AT1_WORK=/absolute/new-at1-work
+mkdir "$AT1_WORK" "$AT1_WORK/run" "$AT1_WORK/obj" "$AT1_WORK/out"
+export AGENT_RUN_DIR="$AT1_WORK/run"
+export AGENT_OBJ_DIR="$AT1_WORK/obj"
+export AGENT_OUT_DIR="$AT1_WORK/out"
+```
+
+Выберите новое имя вне checkout; родитель каталога должен существовать.
+`run` содержит изолированные временные данные, `obj` — промежуточную
+компиляцию, `out` — результаты этого запуска. SDK и постоянный build cache
+храните отдельно. Параллельные задачи получают разные каталоги. Для
+`tests/run_portable.py` достаточно `--output`: runner сам создаёт окружение
+каждого модуля.
+
 ## Существующее окружение Windows/WSL
 
-`tools/build_windows.py` использует Linux translator и Windows llvm-mingw/CMake/Ninja через WSL interop. Передайте пути явно:
+`tools/build_windows.py` использует Linux translator и Windows llvm-mingw/CMake/Ninja через WSL interop. Передайте пути явно. SDK задаётся `--sdk-root PATH` либо `AT1_SDK_ROOT`:
 
 ```sh
 python3 tools/build_windows.py \
@@ -41,11 +64,15 @@ python3 tools/build_windows.py \
   --sdk-root /absolute/toolchains
 ```
 
-Драйвер ожидает новые рабочие каталоги `AGENT_RUN_DIR`, `AGENT_OUT_DIR`, `AGENT_OBJ_DIR`, подготовленные используемым storage runner. `--generated` и `--destination` не должны содержать предыдущую сборку. **Объекты компиляции при этом сохраняются автоматически** в `SDK_ROOT/at1-build-cache`, вне временных каталогов агента. Следующий запуск той же команды с новыми выходными путями использует этот кэш. Схема SDK и закреплённые версии проверяются в драйвере: llvm-mingw, Windows CMake/Ninja и SDL2. Графическая библиотека собирается из `native/hal` через Cargo с закреплённым `Cargo.lock`; нужны Rust 1.93+, Windows GNU target и libclang. Это не команда для обычного Linux-компилятора без Windows interop.
+Драйвер использует [подготовленные рабочие каталоги](#рабочие-каталоги). `--generated` и `--destination` не должны содержать предыдущую сборку. **Объекты компиляции при этом сохраняются автоматически** в `SDK_ROOT/at1-build-cache`, вне временных каталогов агента. Следующий запуск той же команды с новыми выходными путями использует этот кэш. Схема SDK и закреплённые версии проверяются в драйвере: llvm-mingw, Windows CMake/Ninja и SDL2. Графическая библиотека собирается из `native/hal` через Cargo с закреплённым `Cargo.lock`; нужны Rust 1.93+, Windows GNU target и libclang. Это не команда для обычного Linux-компилятора без Windows interop.
+
+Если Windows PATH не доступен из WSL, передайте путь к `cmd.exe` через
+`--cmd PATH` или `AT1_WINDOWS_CMD`. Иначе builder ищет `cmd.exe` в PATH;
+расположение Windows-тома не зашито в проект.
 
 ## Прямой HAL
 
-Рендерер использует `wgpu-hal` 30.0.2. Игровой C++ обращается к HAL через
+Рендерер использует `wgpu-hal` из `native/hal/Cargo.lock`. Игровой C++ обращается к HAL через
 внутренние декларации в `native/hal/include/at1/hal.h`.
 Windows-драйверы автоматически собирают статический `at1_wgpu_hal` из текущего
 исходника и сохраняют хеш библиотеки и `Cargo.lock` в build receipt.
@@ -107,7 +134,7 @@ Windows HAL использует единый `at1-hal-target/shared-v1` в SDK-
 Управление скоростью и кэшем:
 
 - Без `--jobs` используется доступное число CPU с ограничением по памяти. Явный `--jobs N` имеет приоритет; также поддержан `CMAKE_BUILD_PARALLEL_LEVEL`. Если старый скрипт передаёт `--jobs 2`, уберите этот аргумент для автоматического выбора.
-- `--cache-dir /absolute/persistent-cache` задаёт другое постоянное место. Не помещайте его внутрь `AGENT_*`, generated или destination: storage runner удаляет временные каталоги. Для компиляции с Windows-диска можно выбрать, например, `--cache-dir /mnt/c/at1-build-cache`; это переносит compiler workspace с WSL UNC-пути на NTFS. Путь WSL builder должен быть без пробелов и shell-метасимволов, как и его существующие build-пути.
+- `--cache-dir /absolute/persistent-cache` задаёт другое постоянное место. Не помещайте его внутрь `AGENT_*`, generated или destination: эти каталоги относятся к одному запуску. Для компиляции с Windows-диска можно выбрать, например, `--cache-dir /mnt/c/at1-build-cache`; это переносит compiler workspace с WSL UNC-пути на NTFS. Путь WSL builder должен быть без пробелов и shell-метасимволов, как и его существующие build-пути.
 - `--no-build-cache` отключает постоянный Ninja workspace и повторное использование перевода ELF и использует свежий каталог `AGENT_OBJ_DIR`. Явно переданные архивные `--game-cache` / `--game-cache-patch` по-прежнему имеют собственный смысл.
 - Кэш можно удалить, когда сборки остановлены: следующий запуск автоматически создаст его заново. Для обновления исходников очищать его не нужно.
 
@@ -152,15 +179,37 @@ python3 tools/source_tree_binding.py snapshot \
   --root upstream/runtime --output /absolute/new-runtime-binding.json
 ```
 
-Builder принимает его через `--source-binding`, exporter — через `--runtime-binding`. Используется текущий `at1-source-tree-v1`; старые patch-list bindings и их архивные `config/runtime-*-binding.json` удалены. Snapshot проверяет конкретное дерево; менять старый receipt ради другого дерева нельзя.
+Builder принимает его через `--source-binding`, exporter — через `--runtime-binding`.
+Проверить привязку отдельно: `python3 tools/source_tree_binding.py check --root upstream/runtime --binding /absolute/new-runtime-binding.json`.
 
-`--game-cache PRIOR_BUILD_DIR` и `--game-cache-patch PRIOR_BUILD_DIR` остаются явными операциями с ранее опубликованным архивом того же полного профиля. Они проверяют исходники, генерацию, compiler и receipts; path-only legacy receipts не принимаются. Для обычной итерации используйте автоматический Ninja workspace выше: он сохраняет также runtime-объекты и не зависит от старой временной папки generated. Сборки с отдельными opt-in hooks, внешним GS или отдельным launcher больше нет.
+`at1-source-tree-v1` связывает полный Git HEAD, prefix поддерева, SHA-256
+каждого исходного файла и scoped binary diff. `manifest_sha256` идентифицирует
+канонический JSON, но не является цифровой подписью. Привязка включает tracked
+и nonignored untracked обычные файлы. Неполный inventory, лишний файл,
+изменение входов во время чтения, symlink, submodule и конфликтующий index
+вызывают отказ. Удаление или перемещение runtime-файла требует новой
+зафиксированной базы, а не правки старой квитанции. Снимок не перезаписывается
+и не меняет Git index.
+
+Канонический API — `capture()` / `validate()` в
+[tools/source_tree_binding.py](tools/source_tree_binding.py); проверка —
+`python3 -m unittest discover -s tests/build_tools -p test_source_tree_binding.py`.
+Snapshot подтверждает конкретное дерево; старую квитанцию нельзя использовать
+для другого бинарника.
+
+`--game-cache PRIOR_BUILD_DIR` и `--game-cache-patch PRIOR_BUILD_DIR` остаются явными операциями с ранее опубликованным архивом того же полного профиля. Они проверяют исходники, генерацию, compiler и receipts. Для обычной итерации используйте автоматический Ninja workspace выше: он сохраняет также runtime-объекты и не зависит от старой временной папки generated.
+
+Для прямых Windows GPU fixtures явно задайте `AT1_WINDOWS_CXX` на
+Windows-компилятор и `AT1_WGPU_ROOT` на подходящий HAL SDK. Общий helper
+`tests/wgpu_test_support.py` разрешает эти пути; он не доказывает наличие
+драйвера или доступность физического GPU. Linux fixtures используют
+отдельный `AT1_LINUX_WGPU_ROOT`.
 
 ## Данные и SOURCE ZIP
 
 Git checkout содержит `game-data/boot.elf` и некоторые небольшие ресурсы; SOURCE ZIP исключает retail ELF, сгенерированный игровой C++, оригинальные данные и переводные payloads. Для сборки из SOURCE нужен свой точный ELF и поддержанное окружение. Полный запуск требует matching `game-data`, подготовленного [импортом компонентов](docs/content/resources/component-data-format.md).
 
-`tools/verify_ru_source_build.py --source-archive FILE --elf FILE` проверяет текущий SOURCE, применяет весь `NATIVE_TRANSFORMS` и собирает новую compile closure без старых game/runtime archives и постоянного Ninja workspace. Она тоже выбирает доступный параллелизм автоматически; `--jobs N` задаёт его явно, прежнее ограничение 2–4 снято. Реконструкция исторической v10 из patch-наборов удалена. Проверка использует то же подготовленное Windows/WSL окружение и `AGENT_*` каталоги; `--help` перечисляет остальные параметры.
+`tools/verify_ru_source_build.py --source-archive FILE --elf FILE` проверяет текущий SOURCE, применяет весь `NATIVE_TRANSFORMS` и собирает новую compile closure без старых game/runtime archives и постоянного Ninja workspace. Она выбирает доступный параллелизм автоматически; `--jobs N` задаёт его явно. Проверка использует то же подготовленное Windows/WSL окружение и `AGENT_*` каталоги; `--help` перечисляет остальные параметры.
 
 Стадия `fmv` идёт сразу после `widescreen` и до `resource`: она принимает точный `unit_0013.cpp` после `fastboot → widescreen` и проверяет retail ELF, отображение `PT_LOAD` и три исходных opcode. Вставки `arm` / `ready` / `finish` сохраняют исходные инструкции, включая прежний `movie_packet()` в `0014D554`. Отдельный `at1-fmv-instrumentation.json` фиксирует входные/выходные хеши и позиции вызовов, не меняя формат или обратные проверки widescreen.
 

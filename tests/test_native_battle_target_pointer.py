@@ -10,12 +10,12 @@ import shutil
 import subprocess
 import sys
 import unittest
+from retail_test_inputs import private_path
 
 P = Path(__file__).resolve().parents[1]
 RUNTIME = P / 'upstream/runtime'
-PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
-G = Path(os.environ.get('AT1_WIDE_GENERATED',os.environ.get('AT1_GENERATED',PRIVATE/'generated/retail-2f0a3fe2-text-ascii')))
-ELF = Path(os.environ.get('AT1_ELF',PRIVATE/'retail-files/SLPS_256.04'))
+G = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_WIDE_GENERATED', 'AT1_GENERATED')
+ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
 sys.path.insert(0, str(P/'tools'))
 import instrument_battle_pointer_units as ins
 
@@ -272,7 +272,8 @@ void unit_003C(Cpu &c,unsigned e,unsigned d){if(e==501){attack_consumer(c,0,d);r
 
 class TargetTests(unittest.TestCase):
     def test_original_target_consumer(self):
-        if not ELF.exists() or not G.exists():self.skipTest('private exact retail unavailable; NOT native/game PASS')
+        if ELF is None or G is None or not ELF.is_file() or not G.is_dir():
+            self.skipTest('private exact retail unavailable; NOT native/game PASS')
         out=Path(os.environ['AGENT_OUT_DIR']);ins.elf_binding(ELF)
         cxx=os.environ.get('CXX') or shutil.which('clang++')
         if not cxx:self.skipTest('existing Clang unavailable')
