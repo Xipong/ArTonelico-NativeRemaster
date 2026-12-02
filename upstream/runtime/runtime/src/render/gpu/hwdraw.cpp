@@ -278,7 +278,11 @@ struct Look {
     }
 };
 
-Look with_fork_alpha(Look look) {
+// One pipeline for the proven opaque, flat, untextured Screen replacement.
+Look fork_alpha_look() {
+    Look look;
+    look.ok=true;
+    look.zwrite=true;
     look.reads_fork_alpha=true;
     look.mask=At1HalColorWriteMask_All;
     return look;
@@ -843,14 +847,14 @@ At1HalRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_o
         (fragment_depth ? "fs_color_depth" : "fs_color");
     if (l.reads_fork_alpha) fragment="fs_ct24_fork";
     fs.entryPoint = sv(fragment);
-    fs.constantCount = std::size(k);
-    fs.constants = k;
+    fs.constantCount = l.reads_fork_alpha ? 0u : std::size(k);
+    fs.constants = l.reads_fork_alpha ? nullptr : k;
     fs.targetCount = l.live_exact_depth ? 1u : std::size(targets);
     fs.targets = targets;
     At1HalRenderPipelineDescriptor d = AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
     d.layout = world ? g_gpu.world_pl : g_gpu.render_pl;
     d.vertex.module = g_gpu.render_module;
-    d.vertex.entryPoint = sv(l.sloped_depth ? "vs_depth" : "vs");
+    d.vertex.entryPoint = sv(l.reads_fork_alpha ? "vs_ct24_fork" : l.sloped_depth ? "vs_depth" : "vs");
     d.vertex.bufferCount = 1;
     d.vertex.buffers = &vbl;
     At1HalConstantEntry world_path=AT1_HAL_CONSTANT_ENTRY_INIT;
@@ -3817,9 +3821,8 @@ static bool warm_pipeline_key(std::uint64_t key, Look &l, bool &depth_only, bool
         (!l.live_exact_depth || (l.native_compose && l.ztest && !l.hardware_z && !l.storage_depth && !l.fused_afail)) &&
         (!l.fused_afail || (l.native_compose && !l.direct_color && l.zwrite && l.ztest && !l.two_pass && !l.storage_depth &&
                            !l.pabe_pass && !l.gs_source_over && !depth_only && !alpha_only)) &&
-        (!l.reads_fork_alpha || (l.zwrite && !l.ztest && l.mask==At1HalColorWriteMask_All &&
-          !l.native_compose && !l.blend && !l.gs_source_over && !l.scene_rgba8 && !l.storage_depth &&
-          !l.sloped_depth && !l.fused_afail && !l.two_pass && !l.pabe_pass && !depth_only && !alpha_only)) &&
+        (!l.reads_fork_alpha || (!depth_only && !alpha_only &&
+          key==pipe_key(fork_alpha_look(),false,false))) &&
         l.pabe_pass<=2 && !(depth_only && alpha_only) && pipe_key(l,depth_only,alpha_only)==key;
 }
 
@@ -3898,7 +3901,7 @@ static void prepare_scene_pipelines(bool parallel) {
         add(look, WorldPath::none, false);
         if (m.blend==Blend::Opaque && m.source==Source::Stock && m.write==WriteZ::Always &&
             !look.native_compose && !look.sloped_depth)
-            add(with_fork_alpha(look),WorldPath::none,false);
+            add(fork_alpha_look(),WorldPath::none,false);
         if (look.two_pass) add(look, WorldPath::none, true);
         if (m.blend == Blend::AddSource && m.source == Source::Stock) {
             look.storage_depth = true;
@@ -6243,7 +6246,12 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                 !sc[0] && !sc[1] && sc[2]==SC.width && sc[3]==SC.height && LV.vertices.size()==vertex_begin+6;
             if (fills_target && l.mask==15u)
                 pending_color_overwrite=scene_full_opaque_rect(*SC.gen,r,s,0u);
-            if (fills_target && l.mask==7u && l.zwrite && !l.blend && !l.native_compose && !l.sloped_depth)
+            // The specialized vertex/fragment pair consumes only constant
+            // byte RGB, flat Z and the previous alpha. Reject every material
+            // variant that could require shading, coverage or composition.
+            if (fills_target && l.mask==7u && l.zwrite && !l.blend && !l.native_compose &&
+                !l.sloped_depth && !l.scene_rgba8 && !l.gs_source_over && !l.direct_color &&
+                !l.premul && !l.fix && !l.pabe_pass && !l.fused_afail && !l.hardware_z && !l.live_exact_depth)
                 pending_rgb_overwrite=scene_full_opaque_rect(*SC.gen,r,s,1u);
         }
         const bool motion_seed=LV.motion_capture && !backdrop_draw && full_surface && primitive_kind==1 &&
@@ -10630,7 +10638,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             close();
             auto [initialize,barrier,inherit_alpha]=fork_replacement(std::span(LV.ops).subspan(LV.cursor),upto,*op.g);
             if (inherit_alpha) {
-                const auto look=with_fork_alpha(LV.runs[initialize->run_first].look);
+                const auto look=fork_alpha_look();
                 if (op.src->color!=op.g->color && pipeline_for(look,false,false)) {
                     fork_alpha_group.reset(create_scene_material_group({
                         LV.sbuf,LV.dummy_buf,op.g->view_buf,LV.dummy_view,
@@ -10940,7 +10948,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                 };
                 Look look=r.look;
                 if (item.op->reads_fork_alpha) {
-                    look=with_fork_alpha(look);
+                    look=fork_alpha_look();
                     draw(pipeline_for(look,false,false),look,false,false,r.first_vertex,r.vertices);
                     continue;
                 }
