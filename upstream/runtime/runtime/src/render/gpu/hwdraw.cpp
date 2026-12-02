@@ -1595,7 +1595,7 @@ public:
         if (encoder_!=encoder) close();
         if (!pass_) {
             auto desc=AT1_HAL_COMPUTE_PASS_DESCRIPTOR_INIT;
-            desc.label=sv("native UV dependencies");
+            desc.label=sv("native UV dependency");
             pass_=memlog::begin_compute(encoder,&desc);
             if (!pass_) throw std::runtime_error("Cannot begin native UV dependency pass");
             encoder_=encoder;
