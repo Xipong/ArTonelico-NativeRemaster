@@ -256,6 +256,10 @@ bool submit_world_batch(Cpu &cpu,unsigned writer,std::vector<scene_source::World
 void draw_field_run(const FieldPlacementRun &run,bool raster) {
     const auto &camera=*run.camera;
     const auto frame=run.frame.value_or(camera.sample);
+    if (run.frame && draw_trace::current) [[unlikely]] {
+        ++draw_trace::current->placement_rosters;
+        draw_trace::current->placement_roster_draws+=run.count;
+    }
     if (!run.schedule) {
         draw_field_placement(*run.first,camera,frame,raster);
         return;
@@ -445,6 +449,10 @@ void consume_world_geometry(const queue::Header &header,const std::uint8_t *payl
             const bool raster=work.stamp.layout==stamp.layout;
             if(const auto *world=std::get_if<scene_source::WorldDraw>(&work.group))draw_world(*world,raster);
             else if(const auto *draws=std::get_if<std::vector<scene_source::WorldDraw>>(&work.group)) {
+                if (draw_trace::current) [[unlikely]] {
+                    ++draw_trace::current->world_batches;
+                    draw_trace::current->world_batch_draws+=draws->size();
+                }
                 for (const auto &draw:*draws) draw_world(draw,raster);
             }
             else if(const auto *run=std::get_if<FieldPlacementRun>(&work.group)) draw_field_run(*run,raster);
