@@ -1351,10 +1351,30 @@ def publish_player_directory(stage: Path, destination: Path) -> None:
     try:
         fs.rename_new(parent, stage.name, destination.name)
     except OSError as error:
-        if error.errno in (errno.ENOSYS, errno.EOPNOTSUPP, errno.EINVAL):
-            raise OSError(error.errno, 'Windows build output needs atomic no-replace directory rename; '
-                          'choose a destination on the WSL Linux filesystem', str(destination)) from error
-        raise
+        if error.errno not in (errno.ENOSYS, errno.EOPNOTSUPP, errno.EINVAL):
+            raise
+        windows_parent = winpath(destination.parent)
+        if not re.match(r'^[A-Za-z]:/', windows_parent):
+            raise OSError(error.errno, 'Windows build output needs atomic no-replace directory rename',
+                          str(destination)) from error
+        # DrvFS can reject RENAME_NOREPLACE even on NTFS. Move the same two
+        # sibling names through the Windows directory API, which refuses an
+        # existing destination. Resolve only the parent, never a competing name.
+        from windows_toolchain import powershell_command
+        environment = dict(os.environ, AT1_PUBLISH_STAGE=posixpath.join(windows_parent, stage.name),
+                           AT1_PUBLISH_DESTINATION=posixpath.join(windows_parent, destination.name))
+        names = ('AT1_PUBLISH_STAGE', 'AT1_PUBLISH_DESTINATION')
+        inherited = [item for item in environment.get('WSLENV', '').split(':')
+                     if item and item.split('/')[0] not in names]
+        environment['WSLENV'] = ':'.join([*inherited, *(name + '/w' for name in names)])
+        command = "$ErrorActionPreference='Stop'; [IO.Directory]::Move($env:AT1_PUBLISH_STAGE,$env:AT1_PUBLISH_DESTINATION)"
+        try:
+            subprocess.run([powershell_command(), '-NoProfile', '-NonInteractive', '-Command', command],
+                           check=True, env=environment)
+        except subprocess.CalledProcessError as move_error:
+            if os.path.lexists(destination) and stage.is_dir():
+                raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(destination)) from move_error
+            raise
     finally:
         os.close(parent)
 
