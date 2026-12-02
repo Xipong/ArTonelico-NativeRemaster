@@ -45,7 +45,8 @@ SPANS = {
 
 def caption_inputs(instrument):
     owner = GENERATED / instrument.ATTACK_CAPTION_UNIT if GENERATED else None
-    composed = GENERATED if owner and owner.is_file() and instrument.ATTACK_CAPTION_HOOK in owner.read_text() else None
+    composed = (GENERATED if owner and owner.is_file() and
+                instrument.ATTACK_CAPTION_PUBLISH in owner.read_text() else None)
     raw = RAW or (GENERATED if not composed else None) or LEGACY_RAW
     return composed, raw
 
@@ -148,7 +149,7 @@ class AttackCaption(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
             if composed is None:
-                composed = compose_ui_stage(GENERATED, out)
+                composed = compose_ui_stage(raw, out)
             owner = (composed/instrument.ATTACK_CAPTION_UNIT).read_text()
             code = out / 'caption_aot.cpp'
             code.write_text(slices(composed, raw))

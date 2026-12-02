@@ -279,20 +279,39 @@ ATTACK_CAPTION_BODIES = (
 ATTACK_CAPTION_EDGE = ('    set32(c.r[16], c.r[16].w[0] + 54u);\n'
                        '    set32(c.r[19], static_cast<std::uint32_t>(static_cast<std::int32_t>(c.r[16].w[0]) >> 1));\n')
 ATTACK_CAPTION_HOOK = '    ps2::at1_ui_text::size_attack_caption(c);\n'
+ATTACK_CAPTION_PUBLISH = (
+    '    st32((c.r[18].w[0] + 16u), c.r[16].w[0]);\n'
+    '    st32((c.r[18].w[0] + 72u), c.r[20].w[0]);\n'
+    '    st32((c.r[18].w[0] + 120u), c.r[20].w[0]);\n'
+)
 
 
 def instrument_attack_caption(source, image):
     for pc, word in ((0x2b9888, 0x26100036), (0x2b988c, 0x00109843),
-                     (0x2b9928, 0x0c0ae614), (0x2b99dc, 0x0c0478f5)):
+                     (0x2b98dc, 0x26523b28), (0x2b98ec, 0x0c047941),
+                     (0x2b9928, 0x0c0ae614), (0x2b99b4, 0x0c0479a3),
+                     (0x2b99d0, 0x0c04789d), (0x2b99dc, 0x0c0478f5)):
         if image.u32(pc) != word:
             raise ValueError(f'attack caption ELF instruction drift {pc:08X}')
-    producer, _ = (recipe_pinned_body(source, begin, end, digest)
-                   for begin, end, digest in ATTACK_CAPTION_BODIES)
-    if producer.count(ATTACK_CAPTION_EDGE) != 1 or ATTACK_CAPTION_HOOK in source:
-        raise ValueError('attack caption width seam drift or duplicate')
+    producer, update = (recipe_pinned_body(source, begin, end, digest)
+                        for begin, end, digest in ATTACK_CAPTION_BODIES)
+    anchors = '    st16((c.r[18].w[0] + 52u), static_cast<std::uint16_t>(c.r[19].w[0]));\n'
+    if (producer.count(ATTACK_CAPTION_EDGE) != 1 or producer.count(anchors) != 1 or
+            ATTACK_CAPTION_HOOK in source or ATTACK_CAPTION_PUBLISH in source):
+        raise ValueError('attack caption owner seam drift or duplicate')
     prefix, tail = ATTACK_CAPTION_EDGE.split('\n', 1)
-    output = source.replace(producer, producer.replace(ATTACK_CAPTION_EDGE,
-                            prefix + '\n' + ATTACK_CAPTION_HOOK + tail, 1), 1)
+    author = producer.replace(ATTACK_CAPTION_EDGE, prefix + '\n' + ATTACK_CAPTION_HOOK + tail, 1)
+    # The plate's immutable command list sets width, face source and shadow
+    # source. Publish these with the two anchors before 11e504 opens the fade.
+    # 11e3d4 may draw as it updates visibility, even when the previous tick
+    # was hidden. Applying the command list after that test exposed old ink.
+    author = author.replace(anchors, ATTACK_CAPTION_PUBLISH + anchors, 1)
+    first, draw = update.index('L_002B99B4:'), update.index('L_002B99DC:')
+    # Keep the generated return labels for stable AOT dispatch. Neither of
+    # the retired calls can generate a return there in the new producer.
+    animate = (update[:first] + 'L_002B99B4:\nL_002B99BC:\nL_002B99D8:\n'
+               '    c.r[4].d[0] = c.r[17].d[0] + 0ull;\n' + update[draw:])
+    output = source.replace(producer, author, 1).replace(update, animate, 1)
     include = '#include "at1_ui_text.hpp"\n'
     return output if include in output else include + output
 
@@ -1376,6 +1395,7 @@ def instrument(folder, output, elf, binding, *, profile=None):
                                      'routes': {f'{capture:08X}': f'{retire:08X}'
                                                 for _, _, _, capture, _, retire in CRAFTING_HEADINGS}},
                'attack_caption': {'unit': ATTACK_CAPTION_UNIT, 'width': '002B988C',
+                                  'publish': '002B98E0', 'draw': '002B99DC',
                                   'bodies': {f'{lo:08X}-{hi:08X}': digest for lo, hi, digest in ATTACK_CAPTION_BODIES}},
                'system_widgets': {'unit': system_unit, 'entry': f'{begin:08X}',
                                   'source_sha256': system_proof['source_sha256'],

@@ -103,11 +103,18 @@ struct Draw {
 };
 static std::vector<Draw> draws;
 static std::vector<std::pair<unsigned,unsigned>> chrome;
+struct PublishedAttackPass { unsigned stock, paint, widget, x, alpha; };
+static std::vector<PublishedAttackPass> chain_passes;
+static bool chain_capture=false;
 
 namespace gen {
 void chrome_sink(Cpu &c) {
     check(c.r[21].w[0]==template_addr,"unexpected plate raster");
     const auto shape=c.r[5].w[0];
+    if(chain_capture) {
+        chrome.emplace_back(ld32(shape),ld32(shape+8));
+        c.pc=c.r[31].w[0];return;
+    }
     if(ld32(template_addr+16)==74 && ld32(plate+0x7c)==119) {c.pc=c.r[31].w[0];return;}
     chrome.emplace_back(ld32(shape),ld32(shape+8));
     check(ld32(shape+24)==0x49df60 && ld32(shape+8)==ld32(plate+0x68)*16,"authored plate did not consume the producer width");
@@ -117,6 +124,16 @@ void caption_sink(Cpu &c,unsigned depth) {
     const auto input=c;
     const auto p=c.r[29].w[0], o=c.r[5].w[0], anchor=ld32(o+8);
     const auto saved=ld16(o+22);
+    if(chain_capture) {
+        const auto stock=ld32(o);
+        ui::observe(c,0x13233c);
+        chain_passes.push_back({stock,ld32(o),c.r[21].w[0],anchor,ld8(o+19)});
+        c.r[29].w[0]=p-2160;c.r[16].w[0]=o;
+        ui::observe(c,0x1324fc);
+        check(ld32(o)==stock && ld32(o+8)==anchor && ld16(o+22)==saved,
+              "chained attack did not restore the authored object");
+        c=input;c.pc=c.r[31].w[0];return;
+    }
     if(ld32(template_addr+16)==74 && ld32(plate+0x7c)==119) {
         check(ld32(o)!=source,"early caption identity");
         ui::observe(c,0x13233c);
@@ -222,6 +239,54 @@ void prove_action_catalog(const std::filesystem::path &catalog,std::span<const s
               layout.ink_width && layout.plate_width<=640,"new action lettering outside the stock banner envelope");
     }
     check(named==298 && new_titles==32,"retail nonempty action selector coverage drift");
+
+    chain_capture=true;
+    ui::state.mode=at1_text::Mode::present;
+    std::copy(ui::state.blob.begin(),ui::state.blob.end(),g_ram+translated);
+    const auto published=ui::publish(translated,error);
+    check(published,error.c_str());
+    std::fill_n(g_ram+plate,128,0);
+    st8(plate+47,128);
+    constexpr struct {unsigned index, source;} actions[]{
+        {181,0x9a1d30},{300,0x9a2e90},{264,0x9a2550},{181,0x9a1d30},
+    };
+    for(const auto &[index,source]:actions) {
+        Cpu c{};
+        c.r[28].w[0]=0xa7ea70;c.r[29].w[0]=sp;c.r[31].w[0]=exit_pc;c.budget=5000000;
+        c.r[4].w[0]=plate-0xdfe60;c.r[5].w[0]=index;
+        gen::unit_003D(c,35,0);
+        check(c.pc==exit_pc && ld32(plate+0x7c)==120,"retail chained attack did not start");
+        const auto target=ui::state.targets[ui::find_source(source)].pointer;
+        chain_passes.clear();chrome.clear();
+        unsigned frames_drawn=0;
+        for(unsigned tick=0;tick<123;++tick) {
+            c.r[4].w[0]=ctx;c.r[5].w[0]=plate;c.r[31].w[0]=exit_pc;
+            gen::unit_006E(c,122,0);
+            check(c.pc==exit_pc && c.r[29].w[0]==sp,"retail chained attack update did not unwind");
+            if(!chain_passes.empty()) {
+                const auto center=(1728+320)*16;
+                check(chain_passes.size()==2 && chrome.size()==1,"attack did not draw both title passes over one plate");
+                check(chrome.front().second==ld32(plate+0x68)*16 &&
+                      chrome.front().first+chrome.front().second/2==center,"new plate lost its centered author bounds");
+                check(chain_passes[0].x==center && chain_passes[1].x==center+32 &&
+                      chain_passes[0].alpha==chain_passes[1].alpha,
+                      "plate face and shadow changed their source anchors or opacity");
+                ++frames_drawn;
+            }
+            for(const auto &pass:chain_passes) {
+                if(pass.stock!=source || pass.paint!=target) {
+                    std::ostringstream message;
+                    message<<"chained action "<<index<<" tick "<<tick<<" widget "<<std::hex<<pass.widget
+                           <<" stock "<<pass.stock<<" paint "<<pass.paint<<" expected "<<source;
+                    throw std::runtime_error(message.str());
+                }
+            }
+            chain_passes.clear();chrome.clear();
+        }
+        check(frames_drawn>100 && !ld32(plate+0x7c),"chained attack did not fade through expiry");
+    }
+    check(!ui::counters().refusals && ui::state.scopes.empty(),"chained original attack draw refused");
+    chain_capture=false;
     std::cout<<"PASS "<<named<<" retail action titles, "<<new_titles
              <<" newly localized titles fit at stock cell size\n";
 }
