@@ -97,10 +97,10 @@ bool submit_native_display(const ::at1::display_resources::Turn &) { throw std::
 std::vector<std::uint8_t> capture_native_color(const ::at1::display_resources::CaptureSpan &) { throw std::runtime_error("unexpected startup surface capture"); }
 bool submit_screen(Cpu &,const screen_source::Draw &) {throw std::runtime_error("unexpected screen draw during startup");}
 bool submit_screen_material(Cpu &,const scene_source::WorldMaterial &) {throw std::runtime_error("unexpected screen material during startup");}
-bool submit_native_ui(const ::at1::native_ui::Canvas &canvas) {
+bool submit_native_ui(::at1::native_ui::Canvas canvas) {
     fake::action("canvas");fake::check(canvas.x==17 && canvas.rgba==std::vector<std::uint32_t>{0x81234567},"canvas payload changed");return true;
 }
-bool submit_window_ui(const ::at1::window_ui::Canvas &canvas) {
+bool submit_window_ui(::at1::window_ui::Canvas canvas) {
     fake::action("window");fake::check(canvas.frame==97 && canvas.owner_epoch==11,"window payload changed");return true;
 }
 bool submit_dialogue(::at1::dialogue_scene::Edge, const ::at1::dialogue_scene::Ticket &) {
@@ -111,6 +111,13 @@ bool submit_battle_numbers(const ::at1::battle_numbers::Draw &draw) {
 }
 bool submit_world_geometry(Cpu &cpu,unsigned depth,const scene_source::WorldDraw &draw) {
     fake::action("world");fake::check(cpu.pc==0x1234 && depth==7 && draw.resource==71,"world source changed");return true;
+}
+bool submit_world_placement(Cpu &,unsigned,const std::shared_ptr<const scene_source::WorldDraw> &,
+                            const std::shared_ptr<const scene_source::Camera> &,bool) {
+    throw std::runtime_error("startup must register, not execute, the field placement callback");
+}
+void finish_field_placements() {
+    throw std::runtime_error("startup must register, not execute, the field placement finish callback");
 }
 bool submit_world_material(Cpu &cpu,unsigned depth,const scene_source::WorldMaterial &tail) {
     fake::action("material");fake::check(cpu.pc==0x1234 && depth==7 && tail.values.fog_color_value==9,"world material changed");return true;
@@ -243,11 +250,11 @@ int main(int argc, char **argv) {
             ps2::scene_source::WorldMeshResource mesh;mesh.resource=71;mesh.lifetime=23;
             check(world::world_mesh_prepare.load()(mesh),"registered mesh preparation failed");
             ::at1::native_ui::Canvas canvas;canvas.x=17;canvas.width=canvas.height=1;canvas.rgba={0x81234567};
-            check(::at1::native_ui::submitter.load()(canvas),"registered canvas submission failed");
+            check(::at1::native_ui::submitter.load()(std::move(canvas)),"registered canvas submission failed");
             ::at1::native_ui::Glyph glyph;
             check(::at1::native_ui::rasterizer.load()(U'Ж',glyph) && glyph.advance==19 && glyph.alpha4[0]==0x6f,"rasterized glyph lost");
             ::at1::window_ui::Canvas window;window.frame=97;window.owner_epoch=11;
-            check(::at1::window_ui::submitter.load()(window),"registered window submission failed");
+            check(::at1::window_ui::submitter.load()(std::move(window)),"registered window submission failed");
             ::at1::battle_numbers::Draw number;number.frame=97;number.texture.image.object=19;
             check(::at1::battle_numbers::submitter.load()(number),"registered battle number submission failed");
             check(fake::events==std::vector<std::string>{"world","material","retire","uv-prepare","uv-resolve","mesh","canvas","glyph","window","battle"},
