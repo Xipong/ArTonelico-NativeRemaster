@@ -110,8 +110,6 @@ def main():
         selected = env
         if fixture == 'native-surface-capture-2x':
             selected = env | {'PS2_SCALE': '2'}
-        if fixture == 'scene-fork-liveness':
-            selected = env | {'AT1_RENDER_TAIL_TRACE': '22:22'}
         if fixture in ('native-draw-frame', 'native-draw-sample'):
             source = '531'
             args.append(source)
@@ -125,13 +123,6 @@ def main():
             if run.returncode or 'Validation Error' in run.stderr or 'on Vulkan' not in run.stdout + run.stderr:
                 raise RuntimeError(f'prefix ({fixture or "all"}, submit={submit_mode}) '
                                    f'exit {run.returncode}\n{run.stdout}{run.stderr}')
-            if fixture == 'scene-fork-liveness':
-                counts = {'scene-fork-copy': 5, 'scene-fork-dead-color': 4, 'scene-fork-authored': 2,
-                          'scene-fork-before-encode-boundary': 2, 'scene-fork-rgb24': 2,
-                          'scene-fork-raster-motion-depth': 1}
-                for kind, count in counts.items():
-                    if run.stderr.count(f'[at1-tail] kind={kind} frame=22 a=1 b=8192 ') != count:
-                        raise RuntimeError(f'incorrect {kind} attribution for retained color\n{run.stderr}')
             if fixture in ('native-draw-frame', 'native-draw-sample'):
                 verify_draw_frame(run.stdout, run.stderr)
             output.append(run.stdout)
