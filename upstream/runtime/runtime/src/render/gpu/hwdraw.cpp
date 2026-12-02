@@ -4937,10 +4937,10 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::G
         object.geometry->topology==scene_source::WorldTopology::points ? 3.f : 0.f};
     for (unsigned i=0;i<4;++i) state.tint[i]=float((object.tint>>(8*i))&255u)/128.f;
     state.uv_transform=object.uv_transform;
-    const bool extend=object.extend_left && target.widescreen && target.x_scale<1.f &&
+    const bool extend=object.panorama_edge!=scene_source::PanoramaEdge::none && target.widescreen && target.x_scale<1.f &&
         target.logical_w==640 && draw.setup[2]==640 && draw.setup[10]==(639u<<16) &&
         object.geometry->topology==scene_source::WorldTopology::fan && object.geometry->count==4;
-    state.parameters={object.fog/255.f,float(target.w),float(extend)};
+    state.parameters={object.fog/255.f,float(target.w),extend ? float(object.panorama_edge) : 0.f};
     state.metadata_words=mesh.metadata_words;
     state.floor_info[2]=mesh.first_vertex;state.floor_info[3]=mesh.local_words;
     if (object.floor_plane_count) {
@@ -9239,7 +9239,8 @@ static bool shared_world_pose(const WorldInstance &node,const WorldInstance &rig
         return std::memcmp(&left,&right,sizeof left)==0;
     };
     if (a.program || b.program || a.floor_plane_count || b.floor_plane_count ||
-        a.space==scene_source::WorldSpace::particle || a.extend_left || !x.version ||
+        a.space==scene_source::WorldSpace::particle || a.panorama_edge!=scene_source::PanoramaEdge::none ||
+        b.panorama_edge!=scene_source::PanoramaEdge::none || !x.version ||
         x.version!=y.version || x.kind!=y.kind || x.anchor[3]!=1.f || y.anchor[3]!=1.f ||
         !same_bits(x.billboard,y.billboard) || a.tint!=b.tint || !same_bits(a.fog,b.fog) ||
         !scene_source::valid(x) || !scene_source::valid(y) ||

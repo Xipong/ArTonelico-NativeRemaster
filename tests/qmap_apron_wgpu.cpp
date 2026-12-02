@@ -1036,7 +1036,7 @@ void complete_motion_regression() {
     std::cout<<"Complete authored source: exact source seal and ordered foreground coverage across submissions\n";
 }
 
-void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_fan=false,bool panorama=false,bool replacement=false,bool affine=false,unsigned discrete=0,int model_program=-1,unsigned particle=0,bool verify_held_source=false) {
+void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_fan=false,bool panorama=false,bool replacement=false,bool affine=false,unsigned discrete=0,int model_program=-1,unsigned particle=0,bool verify_held_source=false,bool right_panorama=false) {
     using namespace scene_source;
     namespace scene=::at1::wgpu_scene;
     const bool modeled=model_program>=0,skinned=model_program==5;
@@ -1051,10 +1051,11 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     const auto old_wide=g_hardware_scene_wide;
     if(panorama) {
         g_dense_logical_w=w;g_dense_logical_h=h;
-        g_hardware_scene_aspect=::at1::camera::wide_aspect;g_hardware_scene_wide=true;
+        g_hardware_scene_aspect=x_scale==5.f/6 ? ::at1::camera::AspectRatio{16,10} : ::at1::camera::wide_aspect;
+        g_hardware_scene_wide=true;
     }
 
-    const auto source=[panorama,affine,particle](double t) {
+    const auto source=[panorama,affine,particle,right_panorama](double t) {
         Qmap q{};
         q.version=qmap_version;q.kind=qmap_quad;
         q.anchor={-8.375f,1.125f,42.f,1.f};
@@ -1074,6 +1075,14 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         c.view={Vector{x,0,z,0},Vector{0,1,0,0},Vector{-z,0,x,0},
                 Vector{-x*c.eye[0]+z*c.eye[2],-c.eye[1],-z*c.eye[0]-x*c.eye[2],1}};
         c.projection={Vector{112,0,0,0},Vector{0,98,0,0},Vector{2048,2048,1300,1},Vector{0,0,-2048,0}};
+        if(right_panorama) {
+            // Source X ends between the two wide apertures at about 707.
+            q.anchor={0,1.125f,42.f,1.f};
+            q.local={Vector{100,-8,0,1},Vector{145,-8,0,1},Vector{100,8,0,1},Vector{145,8,0,1}};
+            c.axes={Vector{1,0,0,0},Vector{0,1,0,0},Vector{0,0,1,0}};
+            c.eye={0,float(t*3.125),0,1};
+            c.view={c.axes[0],c.axes[1],c.axes[2],Vector{0,-c.eye[1],0,1}};
+        }
         if (affine) {
             // Retail field context +144: camera-space XY plus GS center,
             // and reversed Z (4096 - zoom*cameraZ), divided by W=1024.
@@ -1162,7 +1171,9 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         if(model_program==1)geometry->vertices[3].local={-15,-8,0,1};
     }
     reset_apron_scene(); hw::scene_extent(w,h,w,h,true,x_scale);
-    const std::array<unsigned,4> texels{0x80487c1fu,0x80675492u,0x80309f52u,0x80f04b82u};
+    const std::array<unsigned,4> texels=right_panorama
+        ? std::array{0x60487c1fu,0x60487c1fu,0x60487c1fu,0x60487c1fu}
+        : std::array{0x80487c1fu,0x80675492u,0x80309f52u,0x80f04b82u};
     std::shared_ptr<::at1::hd::Image> image;
     if(replacement) {
         image=std::make_shared<::at1::hd::Image>();
@@ -1175,8 +1186,9 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     const auto layout=authored_scene::layout.load();
     const auto frame=[&](std::uint64_t token,const Qmap &q,bool claimed,double time=0) {
         hw::scene_motion_audit(token);
-        auto ground=state(0,PSMCT24,w,h);
-        ground.ctx[0].frame=std::uint64_t(w/64)<<16|std::uint64_t(PSMCT24)<<24;
+        const unsigned color_psm=right_panorama ? PSMCT32 : PSMCT24;
+        auto ground=state(0,color_psm,w,h);
+        ground.ctx[0].frame=std::uint64_t(w/64)<<16|std::uint64_t(color_psm)<<24;
         ground.ctx[0].scissor=(std::uint64_t(w-1)<<16)|(std::uint64_t(h-1)<<48);
         ground.ctx[0].zbuf=0x0a000080u;
         ground.ctx[0].test=0x30000;
@@ -1186,7 +1198,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         queue_state(back,bg,0); submit();
         queue_state(ground,bg,0); submit();
         auto field=ground;
-        field.prim=world_fan ? 0x75u : 0x174u;
+        field.prim=right_panorama ? 0x15u : world_fan ? 0x75u : 0x174u;
         if(particle==1)field.prim=0x176u;
         if(discrete)field.prim=0x178u+(discrete-1u);
         if(modeled)field.prim=discrete ? 0x58u+discrete-1u : 0x5cu; // lit, textured Gouraud; these banks have no FGE
@@ -1194,7 +1206,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         auto &c=field.ctx[0];
         c.xyoffset=(std::uint64_t(2048-h/2)<<36)|(std::uint64_t(2048-w/2)<<4);
         c.tex0=tbp|(1ull<<14)|(1ull<<26)|(1ull<<30)|(1ull<<34);
-        c.tex1=1u<<5;
+        c.tex1=right_panorama ? 0u : 1u<<5;
         c.alpha=0x44u|(128ull<<32);
         c.test=0x50000u;
         std::array<Reg128,4> corners{};
@@ -1356,7 +1368,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
             if(world_fan) {
                 if(!panorama){object.space=WorldSpace::world;object.model=model;}
                 object.tint=118u|(111u<<8)|(126u<<16)|(87u<<24);object.fog=231;
-                object.extend_left=panorama;
+                if(panorama)object.panorama_edge=right_panorama ? PanoramaEdge::right : PanoramaEdge::left;
             }
             if(image) {
                 emit_all();
@@ -1412,12 +1424,18 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
                 hw::scene_position(g_commands.size());hw::scene_batch(batch,false);
             };
             render_fan();
-            const auto edge=v[0].x,right=v[1].x,origin=unsigned(c.xyoffset&65535u);
-            const bool reflected=edge<origin && origin-edge<(640u*16+5)/6 && right>origin && 2u*edge>=right &&
-                v[2].x==edge && v[3].x==right && v[0].y==v[1].y && v[2].y==v[3].y && v[0].y<v[2].y;
-            need(reflected,"panorama control must expose the authored side");
-            for(auto &corner:fan)corner.x=2u*edge-corner.x;
-            render_fan();
+            const auto left=v[0].x,right=v[1].x,origin=unsigned(c.xyoffset&65535u);
+            const bool rectangle=v[2].x==left && v[3].x==right &&
+                v[0].y==v[1].y && v[2].y==v[3].y && v[0].y<v[2].y;
+            const auto logical_right=double(right-origin)/16.0;
+            need(rectangle && (right_panorama ? (logical_right>704. && logical_right<746.) :
+                (left<origin && origin-left<(640u*16+5)/6 && right>origin && 2u*left>=right)),
+                "panorama witness must reach the intended aperture");
+            if(!right_panorama || x_scale==.75f) {
+                const auto edge=right_panorama ? right : left;
+                for(auto &corner:fan)corner.x=2u*edge-corner.x;
+                render_fan();
+            }
         } else if(world_fan) {
             for(const auto indices:{std::array{0u,1u,3u},std::array{0u,3u,2u}}) {
                 const std::array triangle{v[indices[0]],v[indices[1]],v[indices[2]]};
@@ -1524,6 +1542,14 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         at1HalSubmit(g_queue,1,&cmd);at1HalCommandBufferRelease(cmd);at1HalEncoderRelease(enc);
         const auto rgba=read_color(out);
         const auto depth=probe.read(target->views().depth,w,h);
+        if(right_panorama) {
+            const unsigned center=(h/2)*w;
+            const auto body=center+560, edge=center+639, ground=center+400;
+            need(depth[body]==depth[edge] && depth[body]!=depth[ground],
+                 "panorama side must cover the last column at source depth");
+            need((rgba[body]>>24)==(rgba[edge]>>24) && (rgba[body]>>24)!=(rgba[ground]>>24),
+                 "panorama side must write the source alpha through the last column");
+        }
         const auto [reference,unused,expected_z]=frame(right_token+1+n++,source(sample.alpha()),false,sample.alpha());
         const auto expected_rgba=read_color(reference.color);
         if(rgba!=expected_rgba || depth!=expected_z) {
@@ -2069,6 +2095,8 @@ int field_regression(std::string_view test) {
         world_qmap_motion_regression(3.f/4,69817,false,false,false,false,0,-1,0,true); // 16:9 with an exact held transport tick
         world_qmap_motion_regression(3.f/4,69825,true); // world transform, quantized perspective STQ and instance material
         world_qmap_motion_regression(3.f/4,69833,true,true); // authored panorama side is another GPU instance
+        world_qmap_motion_regression(3.f/4,69857,true,true,false,false,0,-1,0,false,true); // right panorama apron
+        world_qmap_motion_regression(5.f/6,69865,true,true,false,false,0,-1,0,false,true); // narrower frame already covered
         world_qmap_motion_regression(3.f/4,69841,false,false,true); // retained DDS payload and the original filter
         world_qmap_motion_regression(3.f/4,69849,false,false,false,true); // retail affine camera W=1024 and zoom
         world_qmap_motion_regression(1.f,69901,false,false,false,false,1); // authored logical point cells

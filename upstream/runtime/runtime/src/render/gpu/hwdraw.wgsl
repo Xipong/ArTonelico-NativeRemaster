@@ -542,12 +542,20 @@ fn world_reflected_xy(clip: vec4f) -> vec3f {
     let a=trunc((p0.xy*(1.0/p0.w))*16.0);let b=trunc((p1.xy*(1.0/p1.w))*16.0);
     let c=trunc((p2.xy*(1.0/p2.w))*16.0);let d=trunc((p3.xy*(1.0/p3.w))*16.0);
     let origin=world_view.xy_kind.x;
+    let right=world_view.parameters.z==2.0;
+    let classic_right=origin+world_view.rect.x*16.0;
+    let aperture_right=origin+world_view.rect.x*8.0*(1.0+1.0/world_view.rect.w);
+    let left_continuation=a.x<origin && origin-a.x<1707.0 && b.x>origin && 2.0*a.x>=b.x;
+    // Continue only the apron beyond the classic image. The reflected slice
+    // must reach this aperture's edge without a stretch or a second mirror.
+    let right_continuation=b.x>=classic_right && b.x<aperture_right && 2.0*b.x-a.x>=aperture_right;
     let valid=all(vec4f(p0.w,p1.w,p2.w,p3.w)>vec4f(0.0)) &&
-        a.x>=0.0 && a.x<origin && origin-a.x<1707.0 && b.x>origin &&
-        b.x<=65535.0 && 2.0*a.x>=b.x && c.x==b.x && d.x==a.x &&
+        a.x>=0.0 && a.x<b.x && b.x<=65535.0 && c.x==b.x && d.x==a.x &&
+        select(left_continuation,right_continuation,right) &&
         a.y==b.y && c.y==d.y && a.y<d.y;
     let raw=trunc(clip.xy*(16.0/clip.w));
-    var xy=(vec2f(2.0*a.x-raw.x,raw.y)-world_view.xy_kind.xy)/16.0;
+    let edge=select(a.x,b.x,right);
+    var xy=(vec2f(2.0*edge-raw.x,raw.y)-world_view.xy_kind.xy)/16.0;
     let center=world_view.rect.x*0.5;
     if(world_view.rect.w!=1.0) {xy.x=fma(xy.x-center,world_view.rect.w,center);}
     return vec3f(xy,select(0.0,1.0,valid));
