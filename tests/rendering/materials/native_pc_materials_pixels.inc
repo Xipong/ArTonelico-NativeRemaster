@@ -869,6 +869,34 @@ void overlapping_coverage_pixels() {
     std::puts("PASS PC coverage: fragmented and joined FB_ONLY/ZB_ONLY/RGB_ONLY geometry preserve ordered RGBA and strict D32.");
 }
 
+void additive_depth_only_rejection() {
+    // At full RGB weight, the forward/reverse blend is byte exact. A rejected
+    // texel contributes no RGB but holds back the later tied surface.
+    for (const auto blend:{Blend::add,Blend::reverse}) {
+        initialize(PSMCT24);
+        Layer base;base.z=120;base.color=0x9a628460u;
+        Layer mixed;
+        mixed.blend=blend;mixed.alpha_test=true;mixed.alpha_fail=2;mixed.compare=3;mixed.z=200;
+        mixed.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5432ull;
+        mixed.texels={0x80204030u,0x38204030u,0x38206028u,0x80206028u};
+        Layer tied;tied.z=200;tied.compare=3;tied.color=0x40e020c0u;
+        const std::array layers{base,mixed,tied};
+        std::vector<Recipe> recipes;
+        for (unsigned i=0;i<layers.size();++i) recipes.push_back(recipe(layers[i],PSMCT24,i+1));
+        const auto indirect=std::exchange(g_gpu.world_indirect,false);
+        const auto tracking=std::exchange(pc_track_materials,true);
+        const auto begin=pc_material_draws;
+        const auto actual=render(recipes);
+        g_gpu.world_indirect=indirect;
+        pc_track_materials=tracking;
+        oracle(actual,layers,PSMCT24,"additive/subtractive ZB_ONLY zero-contribution RGB",0);
+        const auto draws=pc_material_draws-begin;
+        need(draws==layers.size(),"each RGB-only ZB_ONLY material uses one native draw");
+        std::cout<<"PASS RGB-preserving ZB_ONLY "<<(blend==Blend::add?"additive":"subtractive")
+                 <<" ordered RGBA and D32; "<<draws<<" native draws.\n";
+    }
+}
+
 void textured_alpha_comparisons() {
     using A=AlphaTest;
     constexpr unsigned reference=64,fail_modes=4;
@@ -947,6 +975,7 @@ void pixels() {
         run(accumulation,format,"eight transparent layers",8);
     }
     overlapping_coverage_pixels();
+    additive_depth_only_rejection();
     textured_alpha_comparisons();
     model_pixels();
     std::puts("PASS PC materials: CT24/CT32 blends, cutouts, zero-alpha depth, crossing depths and accumulated layers.");
