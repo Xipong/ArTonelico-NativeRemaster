@@ -627,7 +627,6 @@ bool fit_dialogue_balloon(Cpu &c) {
     const bool author_current=draw_scope && balloon_current() && balloon_draw.slot==slot &&
         balloon_draw.draw_stack==sp && balloon_draw.context==context;
     auto portrait=author_current ? linked_portrait(state,balloon_draw) : dialogue::PortraitLink{};
-    if (chrome_only && !portrait)return false;
     require(guest_binding(c)&&ld32(0x1401e0)==0x02c0202d&&ld32(0x58efe0)==0x4177b0&&
             equal_owned(owned.layout_proof,owned.pointer,owned.layout),"published dialogue safe-area binding drift; terminate session");
     constexpr unsigned frame=0x4177b0;
@@ -683,8 +682,9 @@ bool fit_dialogue_balloon(Cpu &c) {
     auto origin=c.r[19].w[0];
     st32(origin,std::uint32_t(std::int64_t(std::int32_t(ld32(origin)))+dx));
     st32(origin+4,std::uint32_t(std::int64_t(std::int32_t(ld32(origin+4)))+dy));
-    // Every preceding native submission already occupies its ordered slot.
-    if (draw_scope) {
+    // The safe area applies from the first visible frame. Only a proven
+    // portrait may additionally move the whole composition during the fade.
+    if (draw_scope && (!chrome_only || portrait)) {
         const auto scale=::at1::camera::active_x_scale();
         const auto baseline_x=std::int32_t(c.r[6].w[0]),baseline_y=std::int32_t(c.r[7].w[0]);
         std::optional<anchor::Plan> plan;
