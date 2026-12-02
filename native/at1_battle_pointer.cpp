@@ -1,10 +1,7 @@
 #include "at1_battle_pointer.hpp"
-#include "ps2/memory.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>
-#include <limits>
-#include <utility>
 
 namespace ps2::at1_battle_pointer {
 namespace {
@@ -96,7 +93,7 @@ bool state(Ram r, Binding b, Snapshot &s) {
 }
 bool fresh(const Snapshot &s, Environment e) {
     return e.focused && e.exclusive && e.viewport_revision==s.viewport.revision &&
-        viewport(s.viewport) && s.frame && e.now>=s.frame && e.now-s.frame<=2;
+        viewport(s.viewport) && s.frame && e.now>=s.frame && e.now-s.frame<=2+s.playout_ticks;
 }
 bool triangle(Point p, Point a, Point b, Point c) {
     const auto cross=[](Point x,Point y,Point z){return (y.x-x.x)*(z.y-x.y)-(y.y-x.y)*(z.x-x.x);};
@@ -105,15 +102,16 @@ bool triangle(Point p, Point a, Point b, Point c) {
     const double x=cross(a,b,p),y=cross(b,c,p),z=cross(c,a,p);
     return area>0 ? x>=0 && y>=0 && z>=0 : x<=0 && y<=0 && z<=0;
 }
-bool quad_hit(const Quad &q,Point p) {
+bool quad_hit(const Quad &q,Point p,unsigned triangles=3) {
     const auto &v=q.strip;
-    return q.valid && (triangle(p,v[0],v[1],v[2]) || triangle(p,v[1],v[2],v[3]));
+    return q.valid && (((triangles&1) && triangle(p,v[0],v[1],v[2])) ||
+                      ((triangles&2) && triangle(p,v[1],v[2],v[3])));
 }
 int target_hit(const Snapshot &s, Point p) {
     int ordinal=-1;
     for (int i=0;i<s.body_count;++i) {
         const auto &body=s.bodies[i];
-        if (quad_hit(body.quad,p)) {
+        if (quad_hit(body.quad,p,body.triangles)) {
             if (ordinal>=0 && ordinal!=body.ordinal) return -1; // ambiguous overlap
             ordinal=body.ordinal;
         }
@@ -127,7 +125,10 @@ Point local(const Snapshot &s, Event e) {
 int hit(const Snapshot &s, Event e) {
     if (!std::isfinite(e.x) || !std::isfinite(e.y)) return -1;
     const Point p=local(s,e);
-    if (p.x<0 || p.x>=640 || p.y<0 || p.y>=448) return -1;
+    // The centered source chart occupies only the middle of the wide
+    // fitted viewport. Clip in the displayed raster, then use source XY.
+    const auto raster_width=s.viewport.width+2*s.viewport.left;
+    if (e.x<0 || e.x>=raster_width || p.y<0 || p.y>=448) return -1;
     if (s.binding.stage==Stage::target) return target_hit(s,p);
     int ordinal=s.label_valid && p.x>=s.label.left && p.x<s.label.right &&
         p.y>=s.label.top && p.y<s.label.bottom ? s.selected : -1;
@@ -144,9 +145,9 @@ bool same_identity_surface(const Snapshot &a, const Snapshot &b) {
 }
 Bridge::Bridge(std::string_view hash) : supported_(hash==retail_sha256) {}
 void Bridge::cancel() { pending_valid_=false; update_stack_=0; }
-void Bridge::reset() { cancel(); drawing_=false; icon_stack_=body_actor_=body_stack_=sprite_stack_=0; staged_={}; body_={}; }
+void Bridge::reset() { cancel(); drawing_=false; icon_stack_=body_actor_=body_stack_=sprite_stack_=0; staged_={}; body_ordinal_=-1; }
 bool Bridge::begin_draw(Ram r, Binding b, std::uint64_t frame, Viewport v) {
-    drawing_=false; icon_stack_=body_actor_=body_stack_=sprite_stack_=0; staged_={}; body_={};
+    drawing_=false; icon_stack_=body_actor_=body_stack_=sprite_stack_=0; staged_={}; body_ordinal_=-1;
     if (!supported_ || !frame || !viewport(v) || !state(r,b,staged_)) return false;
     staged_.frame=frame; staged_.viewport=v; drawing_=true; return true;
 }
@@ -170,7 +171,7 @@ bool Bridge::primitive_draw(Ram r, const PrimitiveDraw &d) {
     for (int i=0;i<4;++i) {
         q.strip[i]={double(d.vertices[i][0])/16.0-1728,
                     double(d.vertices[i][1])/16.0-1824};
-        if (q.strip[i].x<0 || q.strip[i].x>640 || q.strip[i].y<0 || q.strip[i].y>448) return false;
+        if (d.vertices[i][0]>65535 || d.vertices[i][1]>65535) return false;
     }
     if (!triangle(q.strip[0],q.strip[0],q.strip[1],q.strip[2]) ||
         !triangle(q.strip[3],q.strip[1],q.strip[2],q.strip[3])) return false;
@@ -200,69 +201,55 @@ bool Bridge::label_draw(Ram r, LabelDraw d) {
     staged_.label={int(x),int(y),int(x+135),int(y+29)}; staged_.label_valid=true; return true;
 }
 bool Bridge::body_enter(Ram r, BodyEnter d) {
-    body_={};
     if (d.pc==0x1d573c) {
         body_actor_=body_stack_=sprite_stack_=0;
+        body_ordinal_=-1;
         if (!drawing_ || staged_.binding.stage!=Stage::target || d.stack<496) return false;
         for (int i=0;i<staged_.count;++i) if (staged_.targets[i].actor==d.actor) {
-            body_actor_=d.actor; body_stack_=d.stack-96; return true;
+            body_actor_=d.actor;
+            body_stack_=d.stack-96;
+            body_ordinal_=i;
+            return true;
         }
     } else if (d.pc==0x1db800) {
         sprite_stack_=0;
         if (body_actor_ && d.actor==body_actor_+28064 && d.stack==body_stack_ &&
             range(r,d.stack,96) && r[body_actor_+8] && r[body_actor_+35817]) {
-            sprite_stack_=d.stack-400; return true;
+            sprite_stack_=d.stack-400;
+            return true;
         }
     }
     return false;
 }
-bool Bridge::body_projected(Ram r, const Cpu &cpu) {
-    if (!drawing_ || !sprite_stack_) return false;
-    const auto &regs=cpu.r;
-    const BodyDraw source{regs[29].w[0],regs[20].w[0],regs[19].w[0]};
-    if (source.stack!=sprite_stack_ || source.sprite!=body_actor_+28080 ||
-        !range(r,source.stack,496) || u32(r,source.stack+296)!=0x127ab0 ||
-        u32(r,source.stack+352)!=0x1db93c || u32(r,source.stack+384)!=0x1d582c)
-        return false;
-    body_={};
-    const auto continuation=regs[31].d[0];
-    const unsigned vertices=continuation==0x127e40 ? 2u :
-        (continuation==0x128144 || continuation==0x1284f8 ? 4u : 0u);
-    if (!vertices || regs[2].d[0] || regs[6].d[0]!=vertices || regs[12].d[0]!=vertices ||
-        regs[4].w[0]!=source.stack+128 || regs[5].w[0]!=source.stack+64 ||
-        !range(r,source.part,28)) return false;
+bool Bridge::body_draw(Ram r, BodyDraw draw) {
+    if (!drawing_ || body_ordinal_<0 || draw.stack!=sprite_stack_ || draw.sprite!=body_actor_+28080 ||
+        !range(r,draw.stack,496) || !range(r,draw.sprite,160) || !range(r,draw.part,28) ||
+        u32(r,draw.stack+296)!=0x127ab0 || u32(r,draw.stack+352)!=0x1db93c ||
+        u32(r,draw.stack+384)!=0x1d582c ||
+        (draw.vertices!=2 && draw.vertices!=4) || draw.triangles==0 || draw.triangles>3 ||
+        (draw.vertices==2 && draw.triangles!=3)) return false;
+    const auto opacity=128u-((u32(r,draw.part+20)&1023u)>>3);
+    if ((r[draw.sprite+119]*opacity)/128u==0) return false;
 
     Quad quad{};
-    for (unsigned i=0;i<vertices;++i) {
-        const auto p=source.stack+128+16*i;
-        quad.strip[i]={s32(r,p)/16.0-1728,s32(r,p+4)/16.0-1824};
-        if (quad.strip[i].x<0 || quad.strip[i].x>640 || quad.strip[i].y<0 || quad.strip[i].y>448) return false;
+    for (unsigned i=0;i<draw.vertices;++i) {
+        const auto p=draw.stack+128+16*i;
+        const auto x=u32(r,p),y=u32(r,p+4);
+        if (x>65535 || y>65535) return false;
+        quad.strip[i]={double(x)/16.0-1728,double(y)/16.0-1824};
     }
-    if (vertices==2) {
+    if (draw.vertices==2) {
         const auto a=quad.strip[0],b=quad.strip[1];
         if (a.x>=b.x || a.y>=b.y) return false;
         quad.strip={a,Point{b.x,a.y},Point{a.x,b.y},b};
     }
-    if (!triangle(quad.strip[0],quad.strip[0],quad.strip[1],quad.strip[2]) ||
-        !triangle(quad.strip[3],quad.strip[1],quad.strip[2],quad.strip[3])) return false;
-    quad.valid=true;
-    body_={source,quad};
-    return true;
-}
-bool Bridge::body_draw(Ram r, BodyDraw draw) {
-    // The retail part loop visits this seam after both an emitted draw and a
-    // cull. Consume only the matching, completed projection once.
-    const auto body=std::exchange(body_,{});
-    if (!drawing_ || !body.quad.valid || draw.stack!=body.source.stack ||
-        draw.sprite!=body.source.sprite || draw.part!=body.source.part ||
-        !range(r,draw.sprite,160) || !range(r,draw.part,28)) return false;
-    const auto opacity=128u-((u32(r,draw.part+20)&1023u)>>3);
-    if ((r[draw.sprite+119]*opacity)/128u==0) return false;
-    int ordinal=-1;
-    for (int i=0;i<staged_.count;++i) if (staged_.targets[i].actor==body_actor_) ordinal=i;
-    if (ordinal<0) return false;
+    const auto &v=quad.strip;
+    if (!triangle(v[0],v[0],v[1],v[2])) draw.triangles&=~1u;
+    if (!triangle(v[3],v[1],v[2],v[3])) draw.triangles&=~2u;
+    if (!draw.triangles) return false;
     if (staged_.body_count==int(staged_.bodies.size())) { drawing_=false; return false; }
-    staged_.bodies[staged_.body_count++]={ordinal,body.quad};
+    quad.valid=true;
+    staged_.bodies[staged_.body_count++]={body_ordinal_,quad,draw.triangles};
     return true;
 }
 bool Bridge::finish_draw(Ram r, Binding b, Snapshot &out) {
@@ -378,7 +365,7 @@ std::uint32_t Bridge::pressed_read(Ram r, Binding live, Read d, Environment env,
     return navigation?(ordinal==-3?0x10u:0x40u):(cancelling?0x4000u:0x2000u);
 }
 std::uint32_t scoped_ring_read(Cpu&c,std::uint32_t original,std::uint32_t pc){return hooks.ring_navigation?hooks.ring_navigation(c,original,pc):original;}
-void set_hooks(Hooks h) { hooks=h;body_projection_observer=h.body_projected;primitive_draw_observer=h.primitive_drawn; }
+void set_hooks(Hooks h) { hooks=h;body_draw_observer=h.body_drawn;primitive_draw_observer=h.primitive_drawn; }
 bool focus_target(Cpu &c, std::uint32_t continuation, std::uint32_t target, int id) {
     return hooks.target_focus && hooks.target_focus(c,continuation,target,id);
 }

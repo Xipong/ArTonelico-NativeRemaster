@@ -593,6 +593,14 @@ void verify_retained_visibility(const ps2::renderer::gpu::DisplaySource &src, co
     set_scheduled_presentation(true);
     set_scheduled_surface_visible(true);
     g_live_submissions.bind_queue();
+    auto &pointer=desktop_input::pointer_bridge();
+    pointer.publish_environment({true,true,false,1,1280,720,1280,720});
+    pointer.reset_scene_timeline(0);
+    pointer.shown_scene(0,source-1,false);
+    constexpr std::uint64_t ring_id=91;
+    desktop_input::Surface ring{desktop_input::SurfaceKind::menu,ring_id,source-1,false,false,true};
+    ring.scene_pointer=desktop_input::ScenePointer::battle_commands;
+    pointer.publish(ring);
     check(present(src,published_frame(source),0),"visible source was not ingested");
     post::drain();
     check(fake::events().empty(),"ingress alone acknowledged the source");
@@ -607,7 +615,14 @@ void verify_retained_visibility(const ps2::renderer::gpu::DisplaySource &src, co
     (void)present_scheduled_picture(false,false);
     post::drain();
     check(fake::acquisitions==acquired+2 && !scheduled_picture_needs_present() && fake::events().size()==1,
-          "source retry was delayed or resurrected its retired pointer receipt");
+          "source retry was delayed or acknowledged more than once");
+    desktop_input::PointerDispatch click{};
+    pointer.set_event_sink([&](const auto &event){click=event;});
+    pointer.click(source,32768,32768,false);
+    pointer.set_event_sink({});
+    desktop_input::PointerCommand command{};
+    check(click.command.presented_frame==source && pointer.submit(click,source) && !pointer.take(source,ring_id,command),
+          "visible retry hit the previous battle geometry while its own snapshot was unavailable");
     advance(16ms);
     check(present_scheduled_picture(true,false)==PictureAdmission::no_work && fake::acquisitions==acquired+2,
           "fresh unchanged picture spent an idle drawable");

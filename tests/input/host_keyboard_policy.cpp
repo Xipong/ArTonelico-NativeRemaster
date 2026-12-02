@@ -7,6 +7,14 @@ keymap::Config g_keys;
 #include "host_menu_keys.inc"
 int main() {
  auto c=keymap::defaults();
+ const auto pad_key=[&](int key){
+     desktop_input::Snapshot down;down.set(key);
+     return desktop_input::buttons(c,down);
+ };
+ assert(pad_key(SDL_SCANCODE_LCTRL)==0x4000 && pad_key(SDL_SCANCODE_RCTRL)==0x4000);
+ assert(pad_key(SDL_SCANCODE_ESCAPE)==0 && pad_key(SDL_SCANCODE_BACKSPACE)==0x4000);
+ assert(pad_key(SDL_SCANCODE_M)==0x0200 && pad_key(SDL_SCANCODE_R)==0);
+ assert(keymap::card_text(c).find("Area map (show / hide):  M")!=std::string::npos);
  assert(keyboard_policy::command(c,SDL_SCANCODE_RETURN)==Command::confirm);
  assert(keyboard_policy::command(c,SDL_SCANCODE_ESCAPE)==Command::cancel);
  assert(keyboard_policy::command(c,SDL_SCANCODE_W)==Command::up);
@@ -56,7 +64,7 @@ int main() {
  // Explicit H/M host bindings must reach the real window consumers. They
  // remain host-only, survive saving, and can be disabled without a migration.
  g_keys=keymap::defaults();errors.clear();
- keymap::parse("help = H\nmenu = M\n",g_keys,errors);assert(errors.empty());
+ keymap::parse("help = H\nmenu = M\nr2 = R\n",g_keys,errors);assert(errors.empty());
  assert(is_help_key(SDL_SCANCODE_H)&&is_menu_key(SDL_SCANCODE_M));
  assert(is_menu_key(SDL_SCANCODE_F1)&&!is_help_key(SDL_SCANCODE_M));
  desktop_input::Snapshot host_keys;host_keys.set(SDL_SCANCODE_H);host_keys.set(SDL_SCANCODE_M);

@@ -90,7 +90,7 @@ struct Readback {
 }
 int main() {
     Context context;
-    Target centered(context.device),full(context.device);
+    Target centered(context.device),full(context.device),surround(context.device);
     hw::SurfaceResampler surfaces;
     Pixels before;
     for(unsigned i=0;i<width*height;++i) {
@@ -99,7 +99,7 @@ int main() {
         before[2][i]=std::bit_cast<std::uint32_t>(i%2?.25f:.75f);
     }
     const auto encoder=at1HalBeginEncoding(context.device,nullptr);assert(encoder);
-    for(const auto *target:{&centered,&full})
+    for(const auto *target:{&centered,&full,&surround})
         surfaces.restore(context.device,context.queue,encoder,target->attachments(),width,height,before[0],before[1],before[2]);
     const std::array<std::uint32_t,8> original{
         0x010000ffu,0x0200ff00u,0x03ff0000u,0x04010203u,
@@ -110,20 +110,35 @@ int main() {
     // immutable pixels already used by the first target.
     source.fill(0x00b36629u);
     surfaces.rgb24(context.device,encoder,full.views[0],{width,height,1.f},4,2,source);
+    constexpr unsigned ambient_width=384;
+    std::array<std::uint32_t,ambient_width> ambient;
+    ambient.fill(0x00304050u);
+    ambient.front()=0x00506070u;
+    ambient.back()=0x0090a0b0u;
+    surfaces.rgb24(context.device,encoder,surround.views[0],{width,height,.5f},ambient_width,1,ambient,true);
     Readback centered_read(context,centered,encoder),full_read(context,full,encoder);
+    Readback surround_read(context,surround,encoder);
     const auto command=at1HalEncoderFinish(encoder,nullptr);assert(command);
     assert(at1HalSubmit(context.queue,1,&command));
     at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
     const auto a=centered_read.pixels(context);
     const auto b=full_read.pixels(context);
+    const auto c=surround_read.pixels(context);
+    // The projected center remains unchanged. The two outer strips continue
+    // the adjacent authored edge toward a low-contrast common background.
+    constexpr std::array<unsigned,width> ambient_rgb{
+        0x001a100cu,0x0035383fu,0x00304050u,0x00304050u,
+        0x00304050u,0x00304050u,0x0055585eu,0x001a100cu};
     for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
         const auto i=y*width+x;
         const auto rgb=x<2 || x>=6 ? before[0][i]&0xffffffu : original[(y/2)*4+x-2]&0xffffffu;
         assert(a[0][i]==((before[0][i]&0xff000000u)|rgb));
         assert(b[0][i]==((before[0][i]&0xff000000u)|0xb36629u));
+        assert(c[0][i]==((before[0][i]&0xff000000u)|ambient_rgb[x]));
         for(unsigned depth=1;depth<3;++depth) {
             assert(a[depth][i]==before[depth][i]);
             assert(b[depth][i]==before[depth][i]);
+            assert(c[depth][i]==before[depth][i]);
         }
     }
     std::cout<<"Native RGB surface upload preserves alpha, both depth planes, projection and ordered source values\n";

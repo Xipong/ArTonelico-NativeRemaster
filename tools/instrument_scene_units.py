@@ -152,9 +152,6 @@ def instrument_sprite_capture(source,owner):
     if 'at1_scene_capture' in source:raise ValueError('already sprite capture instrumented')
     row=next(row for row in SPRITE_SPANS if row[0]==owner)
     original = source
-    if owner == 'unit_000A.cpp' and source.startswith('#include "at1_battle_pointer.hpp"\n'):
-        import instrument_battle_pointer_units as battle
-        original = battle.observer_original(owner, source)
     if 'native_sprite_visible' in original:
         import instrument_widescreen_units as wide
         original = wide.visibility_original(original, owner)

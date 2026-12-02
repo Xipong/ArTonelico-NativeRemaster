@@ -24,10 +24,13 @@ void pc_cases(const std::filesystem::path &out) {
     check(input && std::wstring(input_name)!=desktop,"native_harness_not_on_user_input_desktop");
     Harness h;h.config=keymap::defaults();
     std::vector<std::uint16_t> masks;
-    for(auto scan:{SDL_SCANCODE_RETURN,SDL_SCANCODE_SPACE,SDL_SCANCODE_E,SDL_SCANCODE_ESCAPE,SDL_SCANCODE_BACKSPACE}) {
+    for(auto scan:{SDL_SCANCODE_RETURN,SDL_SCANCODE_SPACE,SDL_SCANCODE_E,SDL_SCANCODE_LCTRL,SDL_SCANCODE_BACKSPACE}) {
         h.reset();h.key(scan,true);auto mask=h.sample();masks.push_back(mask);
-        check(mask==((scan==SDL_SCANCODE_ESCAPE||scan==SDL_SCANCODE_BACKSPACE)?16384:8192),"PC_default_key_to_correct_native_mask");
+        check(mask==((scan==SDL_SCANCODE_LCTRL||scan==SDL_SCANCODE_BACKSPACE)?16384:8192),"PC_default_key_to_correct_native_mask");
     }
+    h.reset();h.key(SDL_SCANCODE_ESCAPE,true);check(h.sample()==0,"Esc_does_not_jump");
+    h.reset();h.key(SDL_SCANCODE_RCTRL,true);check(h.sample()==0x4000,"Right_Ctrl_also_jumps");
+    h.reset();h.key(SDL_SCANCODE_M,true);check(h.sample()==0x0200,"M_opens_the_area_map");
     h.reset();h.key(SDL_SCANCODE_TAB,true);check(h.sample()==4096,"Tab_is_only_game_menu_not_Select");
     h.reset();h.key(SDL_SCANCODE_T,true);check(h.sample()==4096,"T_menu_alias_retained");
     h.reset();h.key(SDL_SCANCODE_F1,true);check(h.sample()==0,"F1_stays_host_only");
@@ -36,7 +39,7 @@ void pc_cases(const std::filesystem::path &out) {
     check(problems.empty(),"new_keys_ini_parses_without_errors");
     for(int a=0;a<keymap::ActionCount;++a)
         check(parsed.inputs[a]==h.config.inputs[a],"new_keys_ini_roundtrip_actual_PCdefaults");
-    ai::publish(h.config);check(ip::label(ip::snapshot(),0).text=="ENTER"&&ip::label(ip::snapshot(),1).text=="ESC","prompt_labels_from_actual_defaults");
+    ai::publish(h.config);check(ip::label(ip::snapshot(),0).text=="ENTER"&&ip::label(ip::snapshot(),1).text=="LCTRL","prompt_labels_from_actual_defaults");
     ai::publish(custom);check(ip::label(ip::snapshot(),0).text=="Q","custom_label_from_actual_keys_ini");ai::publish(h.config);
     // Actual SDL virtual-controller consumer, using the same pad_mask as window.
     int index=SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,SDL_CONTROLLER_AXIS_MAX,SDL_CONTROLLER_BUTTON_MAX,0);

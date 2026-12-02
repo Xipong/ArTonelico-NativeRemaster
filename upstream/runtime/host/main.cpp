@@ -1000,8 +1000,8 @@ static int run_game(int argc, char **argv) {
             [](ps2::Cpu &c,std::uint32_t original,std::uint32_t pc){
                 return ps2::at1_desktop_pointer::session().battle_ring_read(c,{ps2::g_ram,ps2::kRamSize},original,pc);
             },
-            [](const ps2::Cpu &c) {
-                ps2::at1_desktop_pointer::session().battle_body_projected(c,{ps2::g_ram,ps2::kRamSize});
+            [](const ps2::at1_battle_pointer::BodyDraw &draw) {
+                ps2::at1_desktop_pointer::session().battle_body_draw(draw,{ps2::g_ram,ps2::kRamSize});
             },
             [](const ps2::at1_battle_pointer::PrimitiveDraw &draw) {
                 ps2::at1_desktop_pointer::session().battle_primitive_draw(draw,{ps2::g_ram,ps2::kRamSize});

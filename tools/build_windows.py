@@ -151,7 +151,7 @@ TEXTURE_LABEL_TOOLS = ('tools/instrument_texture_label_units.py', 'tools/build_n
 # self-contained producers must not acquire today's lazy-import dependencies.
 COMPOSITION_IMPORTS = {
     'instrument_fmv_units': ('instrument_widescreen_units',),
-    'instrument_scene_units': ('instrument_battle_pointer_units', 'instrument_widescreen_units'),
+    'instrument_scene_units': ('instrument_widescreen_units',),
     'instrument_texture_label_units': ('instrument_ui_text_units', 'instrument_name_text_units', 'instrument_widescreen_units'),
     'instrument_name_text_units': ('compile_native_text_overlay', 'compile_native_ui_text', 'instrument_text_units',
                                  'instrument_recipe_pointer_units', 'instrument_widescreen_units', 'instrument_ui_text_units'),
@@ -160,8 +160,6 @@ COMPOSITION_IMPORTS = {
     'instrument_recipe_pointer_units': ('instrument_fastboot_units', 'instrument_pointer_units', 'instrument_dialogue_pointer_units', 'instrument_widescreen_units'),
     'instrument_pointer_units': ('instrument_dialogue_pointer_units',),
     'instrument_dialogue_pointer_units': ('instrument_fastboot_units',),
-    # Scene uses observer_original on unit_000A, which replays the raw observer
-    # producer. The selector's recipe dependency is owned by the UI path above.
     'instrument_battle_pointer_units': ('instrument_fastboot_units', 'instrument_widescreen_units'),
     'instrument_text_units': ('compile_native_text_overlay',),
     'compile_native_ui_text': ('compile_native_text_overlay',),
@@ -1100,12 +1098,22 @@ def validate_game_cache(prior: Path, runtime: Path, elf: Path, generated: Path,
         old_generated = Path(prior_receipt.get('generated', ''))
         if not old_generated.is_absolute():
             raise ValueError('missing absolute prior generated input path')
-        original = game_inputs(old_generated, runtime, source,
-                               original_native_headers=prior_receipt.get('game_inputs', {}).get('runtime_headers', {}))
+        recorded = prior_receipt.get('game_inputs')
+        if not isinstance(recorded, dict) or not all(
+                isinstance(recorded.get(key), dict) for key in ('generated_files', 'runtime_headers')):
+            raise ValueError('missing/invalid recorded game input binding')
         current = game_inputs(generated, runtime)
+        if not allow_cpp_delta:
+            # Matching every generated file lets us reconstruct the original
+            # include closure without keeping the old build's temporary tree.
+            same_binding(current['generated_files'], recorded['generated_files'], 'generated source/header file set or bytes')
+        original = game_inputs(old_generated if allow_cpp_delta else generated, runtime, source,
+                               original_native_headers=recorded['runtime_headers'])
+        if not allow_cpp_delta:
+            same_binding(current['runtime_headers'], original['runtime_headers'], 'original compile-time runtime header closure')
+        same_binding(original, recorded, 'recorded game input binding')
         rebuilt, reused = [], []
         if allow_cpp_delta:
-            same_binding(original, prior_receipt.get('game_inputs', {}), 'recorded game input binding')
             old_files, new_files = original['generated_files'], current['generated_files']
             if set(old_files) != set(new_files):
                 raise ValueError('generated source set drift')
@@ -1119,10 +1127,6 @@ def validate_game_cache(prior: Path, runtime: Path, elf: Path, generated: Path,
                          'original compile-time runtime header closure')
             rebuilt = sorted(k for k in roots if new_files[k] != old_files[k])
             reused = sorted(roots - set(rebuilt))
-        else:
-            same_binding(current['generated_files'], original['generated_files'], 'generated source/header file set or bytes')
-            same_binding(current['runtime_headers'], original['runtime_headers'], 'original compile-time runtime header closure')
-        same_binding(original, prior_receipt.get('game_inputs', {}), 'recorded game input binding')
         valid_compile = compile_binding == prior_receipt.get('game_compile')
         if not valid_compile:
             raise ValueError('generated game compile flags/target drift')

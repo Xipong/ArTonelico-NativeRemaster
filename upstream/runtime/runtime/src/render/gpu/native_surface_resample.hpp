@@ -2,6 +2,7 @@
 
 #include "ps2/at1_draw_trace.hpp"
 #include "native_parameter_arena.hpp"
+#include "at1_backdrop_layout.hpp"
 #include <at1/hal.h>
 #include <array>
 #include <bit>
@@ -65,7 +66,7 @@ struct Planes { @location(0) color:vec4f, @location(1) integer:u32, @builtin(fra
 }
 )WGSL";
     static constexpr char rgb_shader_[]=R"WGSL(
-struct Image { size:vec4u, chart:vec4f, samples:array<u32>, }
+struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
 @group(0) @binding(0) var<storage,read> source:Image;
 @vertex fn vertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
     let positions=array<vec2f,3>(vec2f(-1.0,-1.0),vec2f(3.0,-1.0),vec2f(-1.0,3.0));
@@ -73,11 +74,24 @@ struct Image { size:vec4u, chart:vec4f, samples:array<u32>, }
 }
 @fragment fn fragment(@builtin(position) position:vec4f)->@location(0) vec4f {
     let normalized=position.xy/vec2f(source.size.zw);
-    let canonical=vec2f((normalized.x-0.5*(1.0-source.chart.x))/source.chart.x,normalized.y);
-    if(any(canonical<vec2f(0.0)) || any(canonical>=vec2f(1.0))) { discard; }
-    let pixel=min(vec2u(canonical*vec2f(source.size.xy)),source.size.xy-vec2u(1u));
-    let value=source.samples[pixel.y*source.size.x+pixel.x];
-    return vec4f(vec3f(vec3u(value,value>>8u,value>>16u)&vec3u(255u))/255.0,0.0);
+    let scale=bitcast<f32>(source.chart.x);
+    let canonical=vec2f((normalized.x-0.5*(1.0-scale))/scale,normalized.y);
+    let outside_x=canonical.x<0.0 || canonical.x>=1.0;
+    let fade=source.chart.y;
+    if(canonical.y<0.0 || canonical.y>=1.0 || (outside_x && fade==0u)) { discard; }
+    let source_x=floor(canonical.x*f32(source.size.x));
+    let column=u32(clamp(source_x,0.0,f32(source.size.x-1u)));
+    let row=min(u32(canonical.y*f32(source.size.y)),source.size.y-1u);
+    let value=source.samples[row*source.size.x+column];
+    var rgb=vec3u(value,value>>8u,value>>16u)&vec3u(255u);
+    if(outside_x) {
+        let color=source.chart.z;
+        let surround=vec3u(color,color>>8u,color>>16u)&vec3u(255u);
+        let distance=max(-source_x-1.0,source_x-f32(source.size.x));
+        let weight=u32(min(distance,f32(fade)));
+        rgb=(rgb*(fade-weight)+surround*weight)/fade;
+    }
+    return vec4f(vec3f(rgb)/255.0,0.0);
 }
 )WGSL";
     void initialize_rgb(At1HalDevice device) {
@@ -210,7 +224,8 @@ public:
     // render attachment mask preserves alpha, and no depth plane is bound.
     // Each recording retains a separate immutable upload allocation.
     void rgb24(At1HalDevice device,At1HalEncoder encoder,At1HalTextureView destination,
-               Chart target,std::uint32_t width,std::uint32_t height,std::span<const std::uint32_t> pixels) {
+               Chart target,std::uint32_t width,std::uint32_t height,std::span<const std::uint32_t> pixels,
+               bool surround=false) {
         if(!device || !encoder || !destination || !width || !height || !target.width || !target.height ||
            !(target.x_scale>0.f && target.x_scale<=1.f) || pixels.size()!=std::uint64_t(width)*height)
             throw std::invalid_argument("Invalid native RGB surface upload");
@@ -227,8 +242,11 @@ public:
             at1HalBufferRelease(buffer);
             throw std::runtime_error("Cannot map native RGB surface image");
         }
+        constexpr auto surround_color=::at1::backdrop::surround_color;
+        constexpr auto packed_color=surround_color[0]|(surround_color[1]<<8)|(surround_color[2]<<16);
         const std::array<std::uint32_t,header_words> header{
-            width,height,target.width,target.height,std::bit_cast<std::uint32_t>(target.x_scale),0,0,0};
+            width,height,target.width,target.height,std::bit_cast<std::uint32_t>(target.x_scale),
+            surround?::at1::backdrop::surround_fade:0u,packed_color,0};
         std::memcpy(mapped,header.data(),sizeof(header));
         std::memcpy(mapped+header_words,pixels.data(),pixels.size_bytes());
         at1HalBufferUnmap(buffer);

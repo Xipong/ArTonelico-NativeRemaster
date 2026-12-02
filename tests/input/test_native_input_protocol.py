@@ -163,8 +163,13 @@ def check_win32_receipt_dependencies(tmp_path, dependencies):
     import pytest
     consumer=load_consumer(WIN32_CONSUMER)
     project,runtime=stage_consumer_sources(tmp_path)
-    sdk=tmp_path/'sdk';sdl=sdk/'ps2-native-deps/windows-x64/sdl2/bin';sdl.mkdir(parents=True)
-    (sdl/'SDL2.dll').write_bytes(b'fixture native-library endpoint')
+    sdk=tmp_path/'sdk'
+    for dependency in ('llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe',
+                       'ps2-native-deps/windows-x64/sdl2/include/SDL2/SDL.h',
+                       'ps2-native-deps/windows-x64/sdl2/bin/SDL2.dll'):
+        endpoint=sdk/dependency
+        endpoint.parent.mkdir(parents=True,exist_ok=True)
+        endpoint.write_bytes(b'fixture SDK endpoint')
     out=tmp_path/'out';out.mkdir();(out/'desktop-input.exe').write_bytes(b'fixture executable endpoint')
     environment={'AGENT_OUT_DIR':str(out),'AGENT_RUN_DIR':str(out)}
     with patch.object(consumer,'__file__',str(project/WIN32_CONSUMER)), patch.dict(os.environ,environment,clear=True), patch.object(sys,'argv',[WIN32_CONSUMER.name,'--runtime',str(runtime),'--sdk-root',str(sdk)]), patch.object(consumer,'winpath',side_effect=str), patch.object(consumer.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='',stderr='')) as run:

@@ -13,7 +13,7 @@ int main(int argc,char **argv){try{
  check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
  bp::set_hooks({observe,pressed,kernel::set_battle_target_pointer_focus,
    [](Cpu&c,unsigned p){return co.selector_cancel_pressed(c,{g_ram,kRamSize},p);},
-   [](Cpu&c,unsigned p,bool down){return co.battle_navigation_pressed(c,{g_ram,kRamSize},p,down);}});
+   [](Cpu&c,unsigned p,bool down){return co.battle_navigation_pressed(c,{g_ram,kRamSize},p,down);},nullptr,battle_body_drawn});
  check(co.bind_cold_boot(bp::retail_sha256),"ELF binding");
  transport.publish_environment({true,true,false,7});
  for(int n:{2,8})for(int initial=0;initial<n;++initial)for(int direction:{-1,1}){

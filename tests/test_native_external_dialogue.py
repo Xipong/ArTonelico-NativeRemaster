@@ -156,6 +156,11 @@ class ExternalDialogueTests(unittest.TestCase):
             with self.subTest(backend=backend):
                 self.run_case('icons', backend)
 
+    def test_copied_pc_save_status_omits_console_wordmark(self):
+        for backend in self.backends:
+            with self.subTest(backend=backend):
+                self.run_case('save-status', backend)
+
     def test_old_evd_proportional_contract_unchanged(self):
         result = command([self.oldexe, 'contracts-prop', ELF, self.evd])
         (self.out / 'old-evd.txt').write_text(result.stdout + result.stderr)

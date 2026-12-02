@@ -110,7 +110,8 @@ void draw_root_meters(Fixture &f) {
         auto c=f.cpu;c.r[16].d[0]=Fixture::context;c.r[17].d[0]=sprite+80;c.r[29].d[0]=stack;
         page::observe_root_meter(c,b,draw);
     }
-    const auto label=root+b.widget_bytes;
+    page::prepare_root_entry(f.header,b,false);
+    const auto label=root+b.widget_bytes+48;
     page::text_widget(label,f.header,9,b);page::write(label+48,0u);
     page::string(f.header,9,"  PC settings");f.cpu.r[16].d[0]=label;
 }
@@ -204,6 +205,15 @@ int main() {
     for(bool wide:{false,true}) {
         CoordinatedPage h({1920,1080,1920,1080,1},wide);draw_root_meters(h.f);
         const auto p=h.submit();assert(p.root);assert(h.ack(p));h.drain();
+        const auto button=h.f.header+page::root_offset+h.f.binding.widget_bytes;
+        assert(page::read<std::uint32_t>(button)==Fixture::sprites[0]);
+        assert(page::read<std::uint16_t>(button+8)==0);
+        assert(page::read<std::uint32_t>(button+16)==132 && page::read<std::uint32_t>(button+20)==26);
+        const auto display_x=[&](int x){return wide ? 80*96+72*x : 96*x;};
+        const int left=179+page::read<std::uint16_t>(button+4);
+        const int top=52+page::read<std::uint16_t>(button+6);
+        assert(p.bounds[0]==(std::array{display_x(left),top*page::pointer_units,
+                                       display_x(left+132),(top+26)*page::pointer_units}));
         for(unsigned i=0;i<2;++i) {
             const auto &meter=p.original[18+i];assert(meter.shown&&meter.tex0==0x1001ull+i);
             const auto x=[&](int gs){return wide?(80*64+gs*48):gs*64;};

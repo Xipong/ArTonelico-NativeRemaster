@@ -18,7 +18,7 @@ def test_native_rgb_surface(tmp_path):
     binary = tmp_path / 'native-rgb-surface'
     subprocess.run([
         os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
-        '-I', GPU, '-I', sdk / 'include', Path(__file__).with_name('native_rgb_surface_wgpu.cpp'),
+        '-I', GPU, '-I', ROOT / 'native', '-I', sdk / 'include', Path(__file__).with_name('native_rgb_surface_wgpu.cpp'),
         f'-Wl,-rpath,{library.parent}', library, '-pthread', '-o', binary,
     ], check=True, timeout=60)
     runtime = tmp_path / 'runtime'

@@ -71,6 +71,19 @@ def test_retail_backdrop_source(raw_aot,tmp_path):
         assert runs[0].stdout==runs[1].stdout,'\n'.join(r.stdout for r in runs)
     drift=subprocess.run([str(bins[1]),str(elf),'64','1','1','drift'],env=env,capture_output=True,text=True,timeout=10)
     assert drift.returncode==0 and 'PASS drift' in drift.stdout,drift.stdout+drift.stderr
+    ui_callers=(
+        '2beef4','2befd8','2cda6c','2cdd34','2d34f0','2d3710','30bfcc','30c744',
+        '2c2808','2c6530','2c8308','30db3c','2d418c','2d494c','2d6660','2d69c0','2d6d88',
+    )
+    # Field and full-image Gallery share the author and retain their aperture.
+    for caller in (*ui_callers,'18b950','2d7364'):
+        for alpha,tint in ((128,0),(128,1),(64,1)):
+            run=subprocess.run([str(bins[1]),str(elf),str(alpha),str(tint),'1','normal',
+                caller,str(int(caller in ui_callers))],env=env,capture_output=True,text=True,timeout=10)
+            assert run.returncode==0,run.stdout+run.stderr
+    classic=subprocess.run([str(bins[1]),str(elf),'64','1','1','classic','2beef4','0'],
+        env=env,capture_output=True,text=True,timeout=10)
+    assert classic.returncode==0,classic.stdout+classic.stderr
 
 
 def test_retail_backdrop_owner_and_rgb_pack(raw_aot,tmp_path):

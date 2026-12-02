@@ -161,10 +161,11 @@ struct SurfaceUploadWork {
     ::at1::display_resources::Lease resources;
     ::at1::display_resources::SurfaceId target;
     unsigned width,height;
+    bool surround;
     std::vector<std::uint8_t> rgb;
     explicit SurfaceUploadWork(const at1_backdrop_source::SurfaceImage &value)
         : resources(value.resources),target(value.target),width(value.width),height(value.height),
-          rgb(value.rgb.begin(),value.rgb.end()) {}
+          surround(value.surround),rgb(value.rgb.begin(),value.rgb.end()) {}
 };
 using WorldPreparation=std::variant<std::shared_ptr<scene_source::WorldUvValue>,scene_source::WorldMeshResource,
                                     ImageUploadWork,ImageRetirement,::at1::display_resources::Turn,SurfaceUploadWork,::at1::surface_resources::Turn>;
@@ -308,14 +309,27 @@ bool valid_screen(const screen_source::Draw &draw) {
     default:return false;
     }
     if(draw.textured && !at1::hud_source::valid(draw.texture))return false;
+    const auto [first_u,past_u]=draw.sample_u;
+    if((first_u || past_u) && (!draw.textured || !draw.texture.image || !draw.fixed_uv || draw.canvas || draw.paint ||
+                  draw.topology!=T::rectangle || first_u>=past_u ||
+                  std::min(draw.vertices[0].v,draw.vertices[1].v)<8))return false;
     if(draw.paint) {
         const auto &paint=*draw.paint;
         const auto &texture=paint.texture;
-        const auto &uv=paint.uv;
-        if(!draw.textured || !draw.fixed_uv || draw.topology!=T::rectangle || draw.canvas ||
+        if(!draw.textured || draw.canvas ||
            !at1::hud_source::valid(texture) || texture.palette || texture.surface ||
-           !(texture.image.object&at1_tim2_transfer::kNativeSourceBit) || ((texture.tex0>>20)&63u) ||
-           uv[0]>=uv[2] || uv[2]>0x3fff || uv[1]>=uv[3] || uv[3]>0x3fff)return false;
+           !(texture.image.object&at1_tim2_transfer::kNativeSourceBit) || ((texture.tex0>>20)&63u))return false;
+        if (paint.projective_uv) {
+            const auto &uv=*paint.projective_uv;
+            if (draw.fixed_uv || draw.topology!=T::strip || paint.bounds ||
+                !(uv.scale_s>0.f && uv.scale_t>0.f) ||
+                !std::isfinite(uv.scale_s) || !std::isfinite(uv.scale_t) ||
+                !std::isfinite(uv.offset_s) || !std::isfinite(uv.offset_t)) return false;
+        } else {
+            const auto &uv=paint.uv;
+            if (!draw.fixed_uv || draw.topology!=T::rectangle ||
+                uv[0]>=uv[2] || uv[2]>0x3fff || uv[1]>=uv[3] || uv[3]>0x3fff)return false;
+        }
         if(paint.bounds) {
             const auto &xy=*paint.bounds;
             if(xy[0]>=xy[2] || xy[2]>0xffff || xy[1]>=xy[3] || xy[3]>0xffff)return false;
@@ -369,7 +383,7 @@ void retire_source_images(Cpu &,std::uint64_t object) {
 bool submit_surface_image(Cpu &,const at1_backdrop_source::SurfaceImage &source) {
     if(!gpu_on() || !source.valid())return false;
     if(!queue::active()) {
-        gpu::upload_surface_rgb24(source.target.value,source.width,source.height,source.rgb);
+        gpu::upload_surface_rgb24(source.target.value,source.width,source.height,source.rgb,source.surround);
         return true;
     }
     return submit_world_work(g_world_preparations,6,WorldPreparation{SurfaceUploadWork{source}});
@@ -414,7 +428,7 @@ void consume_world_geometry(const queue::Header &header,const std::uint8_t *payl
                 apply_native_surface(*value);
             else {
                 const auto &surface=std::get<SurfaceUploadWork>(work.group);
-                gpu::upload_surface_rgb24(surface.target.value,surface.width,surface.height,surface.rgb);
+                gpu::upload_surface_rgb24(surface.target.value,surface.width,surface.height,surface.rgb,surface.surround);
             }
         },StampScope::source);
     if (status==Delivery::unknown_ticket)
@@ -638,12 +652,14 @@ bool submit_battle_numbers(const at1::battle_numbers::Draw &draw) {
     return publish_native_ui(draw);
 }
 bool render_native_ui(const at1::native_ui::Canvas &canvas) {
-    bool accepted = false;
-    accepted = gpu::draw_native_ui(g_state, canvas);
+    const char *reason=nullptr;
+    const bool accepted=gpu::draw_native_ui(g_state,canvas,&reason);
     if (accepted) {
         if (!g_native_ui_accepted++) std::fprintf(stderr, "[at1-native-ui] source-bound draw replaced; native canvas %ux%u at %d,%d\n", canvas.width, canvas.height, canvas.x, canvas.y);
     } else {
-        if (!g_native_ui_refused++) std::fprintf(stderr, "[native-ui] canvas rejected by the native renderer\n");
+        if (!g_native_ui_refused++)
+            std::fprintf(stderr,"[native-ui] canvas rejected: %s (%ux%u at %d,%d)\n",
+                reason?reason:"native renderer",canvas.width,canvas.height,canvas.x,canvas.y);
     }
     return accepted;
 }
@@ -757,7 +773,8 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
             std::uint8_t(v.rgba>>16),std::uint8_t(v.rgba>>24),v.q,v.s,v.t,v.u,v.v,v.fog};
     }
     const auto emit=[&](const Vertex *v,unsigned count) {
-        gpu::draw(state,v,int(count));
+        const auto [first_u,past_u]=draw.sample_u;
+        gpu::draw(state,v,int(count),std::uint32_t(first_u)|(std::uint32_t(past_u)<<16));
         ++g_primitives;
     };
     if(draw.paint) {
@@ -782,6 +799,18 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
         const auto linear=context.tex1&(1u<<5);
         context.tex1=linear|(linear<<1);
         ++g_setup_generation;
+        if (paint.projective_uv) {
+            const auto &uv=*paint.projective_uv;
+            // Apply the crop in homogeneous coordinates so a tilted strip
+            // retains the source's perspective, fog and depth interpolation.
+            for (unsigned i=0;i<draw.count;++i) {
+                auto &vertex=vertices[i];
+                vertex.s=vertex.s*uv.scale_s+vertex.q*uv.offset_s;
+                vertex.t=vertex.t*uv.scale_t+vertex.q*uv.offset_t;
+            }
+            for (unsigned i=2;i<draw.count;++i) emit(vertices.data()+i-2,3);
+            return;
+        }
         if (paint.bounds) {
             const auto &xy=*paint.bounds;
             vertices[0].x=xy[0];vertices[0].y=xy[1];

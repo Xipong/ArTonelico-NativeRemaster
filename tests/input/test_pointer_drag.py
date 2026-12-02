@@ -19,7 +19,7 @@ class PointerDrag(unittest.TestCase):
             else:self.skipTest('SDL2 development headers unavailable')
         with tempfile.TemporaryDirectory() as directory:
             binary=str(Path(directory)/'drag')
-            command=[*compiler,'-std=c++20','-O1','-g','-pthread','-I'+str(ROOT/'upstream/runtime/host'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),*flags,str(ROOT/'tests'/source)]
+            command=[*compiler,'-std=c++20','-O1','-g','-pthread','-I'+str(ROOT/'upstream/runtime/host'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'native'),*flags,str(ROOT/'tests'/source)]
             if sdl:command+=[str(ROOT/'upstream/runtime/host/keymap.cpp')]
             if os.environ.get('AT1_SYSTEM_MENU_SANITIZE')=='1':command+=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie']
             subprocess.run([*command,*libs,'-o',binary],check=True,timeout=90)

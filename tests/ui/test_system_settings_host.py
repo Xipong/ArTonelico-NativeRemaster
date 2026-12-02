@@ -18,16 +18,22 @@ def test_original_system_page_host_transaction(tmp_path):
     bridge = source.index('bool g_system_settings = ', catalog)
     audio = source.index('bool enumerate_audio_choices(')
     audio_end = source.index('// once per video frame (from pace)', audio)
-    # Native binding capture/file writes are outside this settings transaction
-    # fixture. Keep those boundaries unreachable; use real audio owners below.
+    # Exercise selection of the real binding row while leaving SDL capture
+    # and key-file writes at their existing fixture boundaries.
     boundaries = r'''
 #include "keymap.hpp"
 bool g_system_controls=false,g_controls_wait_release=false;
 unsigned g_controls_page=0;int g_controls_capture=-1;std::string g_controls_note;
 keymap::Config g_keys{};
-namespace keymap {std::string keys_text(const Config&,int){std::abort();}}
-struct ControlsDesktopBoundary {void suppress(){std::abort();}}g_desktop;
-struct ControlsPortBoundary {void suspend(){std::abort();}}g_port_gate[2];
+namespace keymap {
+std::string keys_text(const Config&,int action) {
+    if(action==R2)return "M";
+    if(action==Cross)return "Left Ctrl";
+    return "key";
+}
+}
+struct ControlsDesktopBoundary {void suppress(){}}g_desktop;
+struct ControlsPortBoundary {void suspend(){}}g_port_gate[2];
 bool write_key_lines(const std::vector<int>&){std::abort();}
 '''
     (tmp_path / 'system-settings-owner.inc').write_text(
@@ -79,6 +85,9 @@ int main() {
         assert(text==U"あと"+std::u32string(digits.begin(),digits.end())+U"秒で元に戻ります");
     }
     std::u32string text;
+    assert(russian_line(1,"  Area map: M",text) && text==U"  Карта: M");
+    assert(russian_line(2,"> Jump/Back: Left Ctrl",text) && text==U"> Прыжок/назад: Left Ctrl");
+    assert(at1::pc_settings::localized_line(1,"  Area map: K",text,nullptr,true) && text==U"  マップ: K");
     assert(russian_line(8,"REVERT FAILED: error",text));
     assert(text==U"REVERT FAILED: error");
     assert(russian_line(8,"Waiting for host...",text));

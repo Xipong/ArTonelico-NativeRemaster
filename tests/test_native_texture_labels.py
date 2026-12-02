@@ -68,7 +68,7 @@ class NativeLabelTests(unittest.TestCase):
 
     def test_existing_identity_and_native_style_domains(self):
         p, _ = labels.profile()
-        self.assertEqual(len(p['labels']), 53)
+        self.assertEqual(len(p['labels']), 56)
         self.assertEqual(len({row['sprite'] for row in p['labels']}), len(p['labels']))
         source = next(s for s in p['labels'] if s['ja'] == 'ヘルプ')
         r = dict(ja=source['ja'], rect=source['rect'], ru='Справка', render='Справка',
@@ -93,7 +93,7 @@ class NativeLabelTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output=Path(directory)/'labels.at1labels'
             report=labels.compile_labels(recipes,None,elf,rpk,output,font=labels.FONT_FILE)
-            self.assertEqual(report['count'],53)
+            self.assertEqual(report['count'],len(labels.profile()[0]['labels']))
             self.assertTrue(all(row['fit'] for row in report['labels']))
             self.assertTrue(output.is_file())
         self.assertEqual(inputs,{path:hashlib.sha256(path.read_bytes()).hexdigest() for path in inputs})

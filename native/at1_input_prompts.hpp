@@ -1,6 +1,8 @@
 #pragma once
 #include "ps2/cpu.hpp"
 #include <array>
+#include <atomic>
+#include <string_view>
 #include <cstdint>
 #include <string>
 #include <span>
@@ -20,6 +22,20 @@ struct Snapshot {
 };
 // Window owner publishes actual keys.ini bindings; no guessed keyboard defaults.
 void publish_bindings(const std::array<Label, 2> &);
+// Only the title consumer uses this compact keyboard legend. Publish the exact
+// currently usable binding without allocating on the host-to-EE boundary.
+inline std::atomic<std::uint64_t> title_keyboard{};
+inline std::atomic<Device> title_device{Device::keyboard_mouse};
+constexpr std::uint64_t title_key(std::string_view key) {
+    if (key.size()>8) return 0;
+    std::uint64_t packed=0;
+    for (unsigned char ch:key) {
+        if (!((ch>='A' && ch<='Z') || (ch>='0' && ch<='9') || ch==' ' || ch=='-' || ch=='+' || ch=='/'))
+            return 0;
+        packed=(packed<<8)|ch;
+    }
+    return packed;
+}
 void accepted_input(Device);
 Snapshot snapshot();
 Label label(const Snapshot &, unsigned im_id);

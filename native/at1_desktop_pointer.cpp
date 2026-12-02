@@ -1355,6 +1355,7 @@ void Coordinator::publish_geometry(const Submitted &s) {
         } else if (s.owner==Owner::choice) {
             for(int i=0;i<s.choice.count && i<int(s.choice.items.size());++i)add(s.choice.items[i].rect);
         } else if (s.owner==Owner::main_menu) {
+            source.left_docked=true;
             for(int i=0;i<s.menu.count && i<int(s.menu.items.size());++i)add(s.menu.items[i].rect);
         } else if (s.owner==Owner::items) {
             if(s.items_list_valid)for(const auto &r:s.items.rows)if(r.ordinal>=0)add(r.rect);
@@ -1418,7 +1419,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             s.field.playout_ticks=playout_ticks;
             field_.remember(s.field);
             desktop_input::Surface field_surface{desktop_input::SurfaceKind::menu,epoch_,s.frame,false,true};
-            field_surface.world_pick=true;
+            field_surface.scene_pointer=desktop_input::ScenePointer::field;
             publish_surface(field_surface);
             continue;
         }
@@ -1510,6 +1511,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             if (!(s.battle.binding==battle_identity_) || consumed_battle_==s.battle.binding.generation) continue;
             const bool pointer=s.viewport_matches;
             auto image=s.battle;
+            image.playout_ticks=transport_.original_playout_ticks(image.frame);
             if (!pointer || !battle_presented_valid_ || !at1_battle_pointer::same_identity_surface(battle_presented_,image)) {
                 transport_.clear(); battle_.cancel(); battle_pending_=false;
                 battle_acked_.clear();
@@ -1519,8 +1521,8 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             const bool target=image.binding.stage==at1_battle_pointer::Stage::target;
             if (pointer) {
                 battle_acked_.remember(image);
-                desktop_input::Surface surface{desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,
-                    target,target||!environment_.wide_layout()};
+                desktop_input::Surface surface{desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,target,true};
+                surface.scene_pointer=target ? desktop_input::ScenePointer::battle_targets : desktop_input::ScenePointer::battle_commands;
                 publish_surface(surface);
             }
             else transport_.clear(); // source ACK admits keys, never guessed wide hits
@@ -1679,7 +1681,8 @@ void Coordinator::field_observe(Cpu &c,std::uint32_t pc,std::span<std::uint8_t> 
     }
     if(have_click){
         if(latest.action==desktop_input::PointerAction::cancel)field_.stop();
-        else field_.click(ram,latest.presented_frame,environment_.revision(),environment_.wide_layout(),latest.x,latest.y);
+        else field_.click(ram,latest.presented_frame,environment_.revision(),environment_.wide_layout(),
+                          latest.x,latest.y,latest.world_left_frame);
     }
     field_.drive(c,ram,collection_token_);
 }
@@ -1736,9 +1739,9 @@ void Coordinator::before_instruction(Cpu &c, std::uint32_t pc, std::span<const s
                                       ::at1::ui_coordinates::source::normalized_viewport(environment_.wide_layout(),environment_.revision()),collected_);
     }
 }
-void Coordinator::battle_body_projected(const Cpu &cpu, std::span<const std::uint8_t> ram) {
+void Coordinator::battle_body_draw(const at1_battle_pointer::BodyDraw &draw, std::span<const std::uint8_t> ram) {
     if (enabled_ && owner_==Owner::battle && battle_identity_.stage==at1_battle_pointer::Stage::target)
-        battle_.body_projected(ram,cpu);
+        battle_.body_draw(ram,draw);
 }
 
 void Coordinator::battle_primitive_draw(const at1_battle_pointer::PrimitiveDraw &draw, std::span<const std::uint8_t> ram) {
@@ -1756,7 +1759,7 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::spa
         {0x2ba510,0xdfb00000},{0x2b9df4,0x0c047a0c},
         {0x1d12e4,0x27bdffd0},{0x1d15c8,0xdfb00000},
         {0x1d149c,0xdfb00000},{0x1ced54,0x27bdff40},{0x1cf648,0xdfb00070},
-        {0x1d573c,0x27bdffa0},{0x1db800,0x27bdffe0},{0x128728,0x25ce0001},
+        {0x1d573c,0x27bdffa0},{0x1db800,0x27bdffe0},
         {0x1e2704,0x27bdfff0},{0x1d5104,0x27bdfff0},{0x2b9da8,0xde0f0430},
         };
     const auto index=static_cast<unsigned>(seam), sp=c.r[29].w[0];
@@ -1844,7 +1847,6 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::spa
     case Seam::target_draw_end:
     case Seam::body_enter:
     case Seam::body_renderer:
-    case Seam::body_drawn:
         break;
     default:
         frame_boundary(ram);
@@ -1864,8 +1866,6 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::spa
             battle_collected_valid_=battle_.finish_draw(ram,b,battle_collected_);
     } else if (seam==Seam::body_enter || seam==Seam::body_renderer) {
         battle_.body_enter(ram,{sites[index][0],c.r[5].w[0],sp});
-    } else if (seam==Seam::body_drawn) {
-        battle_.body_draw(ram,{sp,c.r[20].w[0],c.r[19].w[0]});
     } else if (seam==Seam::draw_begin && b.stage==bp::Stage::command) {
         battle_collected_valid_=false;
         if (c.r[5].w[0]==w) battle_.begin_draw(ram,b,collection_token_,
@@ -1879,7 +1879,7 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::spa
         battle_collected_valid_=battle_.finish_draw(ram,b,battle_collected_);
     } else if(seam==Seam::before_ring_navigation && b.stage==bp::Stage::command) {
         battle_.cancel();battle_pending_=false;
-        if(environment_.wide_layout()||!battle_presented_valid_||consumed_battle_==b.generation)return;
+        if(!battle_presented_valid_||consumed_battle_==b.generation)return;
         desktop_input::PointerCommand command{};
         if(!transport_.take(frame_,menu_surface_,command,true))return;
         const auto image=battle_acked_.find([&](const auto&s){return s.frame&&s.frame==command.presented_frame&&s.binding==b;});

@@ -272,9 +272,19 @@ int main(int argc,char** argv) { try {
     foreign_probe=false;
     for(unsigned index=0;index<sampled.size();++index)
         check(sampled[index]>=2 && uploaded[index]==1,"native title slot not shared by the root and child");
+    using namespace ps2::at1_input_prompts;
+    const auto enter=title_key("ENTER");
+    check(title_ink::keyboard_hint(enter)==U"Нажмите Enter" &&
+          title_ink::keyboard_hint(title_key("F10"))==U"Нажмите F10" &&
+          title_ink::keyboard_hint(title_key("M3"))==U"Нажмите СКМ",
+          "title does not identify the active binding");
+    title_keyboard.store(enter);
+    title(-1,0,true);
+    title(-1,0,true);
+    check(uploaded[0]==2,"binding changes must replace the title caption once");
     at1_tim2_transfer::reset_publications();
     title(-1,0,true);
-    check(uploaded[0]==2,"title resource unavailable after renderer reset");
+    check(uploaded[0]==3,"title resource unavailable after renderer reset");
     std::cout << "PASS: title source packets, root/child and 12 selector variants, nine ordered native captions, art exclusion and reset\n";
     return 0;
 } catch(const std::exception& e) { std::cerr<<e.what()<<'\n'; return 1; } }

@@ -26,6 +26,37 @@ constexpr bool stack(std::uint32_t sp, unsigned bytes) noexcept {
     return sp && !(sp & 15) && sp <= kRamSize - bytes;
 }
 struct Row { std::uint32_t source; std::uint16_t type; };
+
+// Retail list 2F416C -> 119060. The five frame sprites and animated bars
+// share this one horizontal chart. The enemy-selection sprites do not.
+inline constexpr unsigned harmonics_list=0x4a28f8;
+inline constexpr std::array harmonics_rows{
+    Row{0x49d5b8,5}, Row{0x49d61c,5}, Row{0x49d608,5}, Row{0x49d568,0},
+    Row{0x49d630,0}, Row{0x49d57c,0}, Row{0x49d57c,3}, Row{0x49d5b8,5},
+    Row{0x49d5f4,5}, Row{0x49d590,0}, Row{0x49d5a4,0}, Row{0x49d5cc,0},
+    Row{0x49d5cc,0}, Row{0x49d5cc,0}, Row{0x49d5cc,0}, Row{0x49d644,0},
+};
+
+inline unsigned harmonics_source(const Cpu &c,const screen_source::Draw &draw) noexcept {
+    constexpr std::uint64_t left_atlas=0xadeae0+783*320, right_atlas=0xadeae0+784*320;
+    const auto image=draw.texture.image.object;
+    if(image!=left_atlas && image!=right_atlas)return 0;
+    const auto sp=c.r[29].w[0];
+    if(!stack(sp,2464))return 0;
+    unsigned desc, list, type;
+    if(ld64(sp+48)==0x114a70 && ld64(sp+80)==0x118b90) {
+        desc=ld32(sp+40);list=sp+2320;type=0;
+    } else if(ld64(sp+64)==0x116940 && ld64(sp+2296)==0x1163f4) {
+        desc=ld32(sp+40);list=sp+2304;type=5;
+    } else if(ld64(sp+88)==0x11477c && ld64(sp+128)==0x1147c8 && ld64(sp+160)==0x1167ec) {
+        desc=ld32(sp+56);list=sp+2400;type=3;
+    } else return 0;
+    if(ld64(list+32)!=0x11907c || ld64(list+48)!=0x2f41b8 || desc<harmonics_list ||
+       (desc-harmonics_list)%48 || (desc-harmonics_list)/48>=harmonics_rows.size())return 0;
+    const auto row=harmonics_rows[(desc-harmonics_list)/48];
+    const auto expected=row.source>=0x49d630 ? right_atlas : left_atlas;
+    return row.type==type && ld32(desc)==row.source && ld16(desc+12)==type && image==expected ? row.source : 0;
+}
 inline constexpr std::array rows{
     Row{frame_atlas,11}, Row{0x49d970,0}, Row{0x49da10,0}, Row{0x49da60,20},
     Row{0x49db28,0}, Row{0x49da60,20}, Row{0x49d87c,0}, Row{0xc265b0,42},
@@ -86,6 +117,60 @@ inline bool stretched_frame(std::uint32_t sp, std::uint32_t sprite) noexcept {
     return sprite==frame_atlas+20*piece && frame(sp+112) && ld8(sp+112+224+272+35)==1;
 }
 } // namespace detail
+
+// Preserve the two ornaments at their authored scale. Extend the track
+// between them in the same chart as its fills and level markers.
+template<class Submit>
+bool submit_harmonics(Cpu &c,const screen_source::Draw &draw,Submit submit) {
+    namespace coord=::at1::ui_coordinates::source;
+    const auto scale=coord::source_x_scale();
+    if(scale<=0.f || scale>=1.f || draw.count!=2 || !draw.textured || !draw.fixed_uv || draw.canvas || draw.paint ||
+       draw.topology!=scene_source::WorldTopology::rectangle ||
+       (draw.hud && draw.hud->first.family!=::at1::hud_source::Family::source_sprite))return false;
+    const auto source=detail::harmonics_source(c,draw);
+    if(!source)return false;
+    const auto &a=draw.vertices[0],&b=draw.vertices[1];
+    if(a.x>=b.x || b.x>65535 || a.z!=b.z || a.rgba!=b.rgba)return false;
+
+    constexpr int units=coord::gs_units, origin=coord::gs_origin_x*units;
+    constexpr int cap=96*units, center=coord::width*units-2*cap;
+    constexpr int first=origin+cap, last=first+center;
+    const auto extra=-coord::original_x(0.,coord::Anchor::center,scale)*units;
+    if(extra>=origin)return false;
+    const auto reach=1+int(extra); // cover the fractional viewport edge
+    const auto position=[&](int x) {
+        const auto across=std::clamp(x-first,0,center);
+        return x-reach+across*(2*std::int64_t(reach))/center;
+    };
+    if(position(int(a.x))<0 || position(int(b.x))>65535)return false;
+    const auto texel=[&](unsigned x) {
+        return unsigned(std::int64_t(a.u)+(std::int64_t(b.u)-a.u)*(x-a.x)/(b.x-a.x));
+    };
+    // The widened chart exposes the subpixels after the final stock
+    // texel center. Keep taps in the complete authored tile, even when a
+    // cap divides it in two or the mirrored writer adds a repeat period.
+    const auto extent=1u<<((draw.texture.tex0>>26)&15u);
+    const auto period=(a.u/units)&~(extent-1u);
+    const unsigned min_u=ld16(source+2),past_u=ld16(source+6)+1u;
+    const auto sample_u=min_u<past_u && past_u<=extent && std::min(a.v,b.v)>=units/2
+        ? std::array{std::uint16_t(period+min_u),std::uint16_t(period+past_u)} : draw.sample_u;
+    const auto emit=[&](unsigned left,unsigned right) {
+        auto part=draw;
+        part.hud.reset(); // the canonical sprite bounds describe the unsplit source
+        part.sample_u=sample_u;
+        part.vertices[0].x=unsigned(position(int(left)));
+        part.vertices[1].x=unsigned(position(int(right)));
+        part.vertices[0].u=texel(left);
+        part.vertices[1].u=texel(right);
+        submit(c,part);
+    };
+    auto left=a.x;
+    for(unsigned seam:{first,last}) if(left<seam && seam<b.x) {
+        emit(left,seam);left=seam;
+    }
+    emit(left,b.x);
+    return true;
+}
 
 inline bool panel(std::uint32_t sp, std::uint32_t sprite) noexcept {
     using namespace detail;

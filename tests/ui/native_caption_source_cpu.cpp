@@ -3,6 +3,7 @@
 #include "at1_widescreen.hpp"
 #include "at1_system_menu.hpp"
 #include "at1_text_overlay.hpp"
+#include "at1_primitive_source.hpp"
 #include "at1_ui_screen.hpp"
 #include "at1_texture_labels.hpp"
 #include "at1_map_captions.hpp"
@@ -28,6 +29,7 @@ LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::
 STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
 #undef LOAD
 #undef STORE
+void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error("unexpected unaligned STQ source");}
 }
 const ps2::at1_system_menu::PageBinding at1_system_page_binding{};
 #include "caption_source_aot.inc"
@@ -41,6 +43,7 @@ std::uint64_t frame(){return 42;}
 std::vector<screen_source::Draw> draws;
 bool capture(Cpu &,const screen_source::Draw &draw){draws.push_back(draw);return true;}
 unsigned result_uploads{}, charge_uploads{}, title_uploads{}, save_empty_uploads{}, map_uploads{}, panel_uploads{};
+unsigned category_uploads{};
 bool capture_caption_image(Cpu &,unsigned context,const at1_tim2_transfer::Upload &image) {
     namespace result=at1::result_captions;
     check(context==0 && image.valid() && image.source.native() && image.format==0);
@@ -62,6 +65,16 @@ bool capture_caption_image(Cpu &,unsigned context,const at1_tim2_transfer::Uploa
             return true;
         }
         const auto sprite=std::uint32_t(image.source.object);
+        if (sprite==0x412db4) {
+            check(image.width==256 && image.height==128);
+            unsigned ink=0;
+            for(std::size_t i=3;i<image.pixels.size();i+=4) {
+                check(image.pixels[i]<=128);
+                if(image.pixels[i])++ink;
+            }
+            check(ink>0);
+            ++category_uploads;return true;
+        }
         if (sprite==0x411a98 || sprite==0x411aac || sprite==0x4119e4) {
             check(image.width==(sprite==0x411aac ? 512u : 256u));
             check(image.height==(sprite==0x4119e4 ? 64u : 128u));
@@ -206,6 +219,7 @@ int main(int argc,char **argv)try {
     source_memory_revision::replace_ram(g_ram);std::string error;
     if (!at1_texture_labels::load_catalog(argv[2],at1_texture_label_binding,error))
         throw std::runtime_error(error);
+    at1_texture_labels::startup_binding=&at1_texture_label_binding;
     at1::hud_source::frame_provider=frame;screen_source::submit=capture;at1_tim2_transfer::submit=capture_caption_image;
     std::vector<std::uint8_t> before(kRamSize),expected(kRamSize);
     std::vector<at1::native_ui::Canvas> canvases;
@@ -262,32 +276,91 @@ int main(int argc,char **argv)try {
         check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}));
     }
     check(title_uploads==1);
-    // Both empty-slot widgets keep their source rectangle, tint and Z. The
-    // translated ink must use that sprite's raster state during the fade.
-    for(const unsigned widget:{0x42b2b0u,0x42b880u}) {
-        for(const unsigned opacity:{48u,128u}) {
-            ++cases;
-            auto c=prepare(widget,0,opacity);
-            const auto initial=c;
-            std::memcpy(before.data(),g_ram,kRamSize);auto original=c;
-            caption_aot::retail(original);
-            std::array<std::uint64_t,10> words;std::memcpy(words.data(),g_spr,sizeof words);
-            std::memcpy(g_ram,before.data(),kRamSize);std::memset(g_spr,0xa5,kScratchpadSize);
-            caption_aot::native(c);
-            check(draws.size()==1 && draws[0].paint && !draws[0].canvas);
-            const auto &draw=draws[0];
-            check(draw.count==2 && draw.context==0 &&
-                  draw.texture.image.object==0xadeae0+unsigned(ld16(initial.r[5].w[0]))*320);
-            check(at1_ui_screen::xyz(draw.vertices[0])==words[6] && at1_ui_screen::xyz(draw.vertices[1])==words[8]);
-            check(at1_ui_screen::uv(draw.vertices[0])==words[5] && at1_ui_screen::uv(draw.vertices[1])==words[7]);
-            check(draw.vertices[0].rgba==std::uint32_t(words[4]) && draw.vertices[0].z==0x1234);
-            check((draw.paint->uv==std::array<unsigned,4>{32,32,163*64+32,16*64+32}));
-            check(c.budget==original.budget && c.pc==original.pc);
-            check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}));
+    // Inventory initializes the real 421260 list at (59,50). The same
+    // materials label is reused by Shop through the 4333e0 descriptor.
+    for(unsigned widget:{0x421320u,0x4333e0u})for(unsigned opacity:{128u,64u}) {
+        ++cases;
+        constexpr unsigned sprite=0x412db4,slot=0xadeae0+30*320;
+        check(ld32(widget)==sprite && ld16(widget+4)==3 && ld16(widget+6)==20);
+        auto c=prepare(widget,0,opacity);
+        c.r[22].d[0]=(1728+59)*16;c.r[30].d[0]=(1824+50)*16;
+        c.r[6].d[0]=(1728+62)*16;c.r[7].d[0]=(1824+70)*16;
+        st64(slot+32,0x2000050000000000ull|(std::uint64_t(7)<<26)|(std::uint64_t(7)<<30));
+        std::memcpy(before.data(),g_ram,kRamSize);auto original=c;caption_aot::retail(original);
+        std::array<std::uint64_t,10> words;std::memcpy(words.data(),g_spr,sizeof words);
+        std::memcpy(g_ram,before.data(),kRamSize);std::memset(g_spr,0xa5,kScratchpadSize);
+        caption_aot::native(c);
+        check(draws.size()==1 && draws[0].paint && !draws[0].canvas);
+        const auto &draw=draws[0];
+        check(draw.texture.image.object==slot && !draw.paint->bounds && draw.blend);
+        check(draw.paint->texture.image.object==0xca13000000412db4ull);
+        check(draw.paint->uv==std::array<unsigned,4>{32,32,38*64+32,21*64+32});
+        check(at1_ui_screen::xyz(draw.vertices[0])==words[6] && at1_ui_screen::xyz(draw.vertices[1])==words[8]);
+        check(at1_ui_screen::uv(draw.vertices[0])==words[5] && at1_ui_screen::uv(draw.vertices[1])==words[7]);
+        check(draw.material.primitive_value==0x156 && draw.material.color_value==words[4] &&
+              draw.vertices[0].rgba>>24==opacity && draw.vertices[1].z==0x1234);
+        check(c.budget==original.budget && c.pc==original.pc);
+        check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}));
+    }
+    check(category_uploads==1);
+    // A tilted save slot enters the production fogged STQ writer. Its
+    // localized image must keep the actual source geometry and texture latch.
+    for (unsigned variant=0;variant<4;++variant) {
+        ++cases;draws.clear();
+        constexpr unsigned record=0x1701000,parameters=0x1702000,atlas=0xadeae0+18*320;
+        const auto float_at=[](unsigned addr,float value){st32(addr,std::bit_cast<unsigned>(value));};
+        Cpu c{};c.budget=1000;c.r[16].w[0]=record;c.r[20].w[0]=parameters;c.r[29].w[0]=outer;
+        st64(outer+64,0x12de68);st64(outer+104,0x12ddec);st64(outer+128,variant==2 ? 0x30d0f0 : 0x30d0f4);
+        st64(atlas+32,0x2000050000000000ull|(8ull<<26)|(7ull<<30));
+        st32(record+208,18);st32(record+64,96);st32(record+68,80);st32(record+72,64);st32(record+76,48);
+        float_at(parameters+32,32768.f);float_at(parameters+40,91.f);
+        for(unsigned i=0;i<4;++i) {
+            float_at(outer+i*4,float(i+1)*.125f);
+            float_at(record+80+i*16,(73.5f+(i&1 ? 163.f : 0.f)+(variant==3 ? 1.f : 0.f))/256);
+            float_at(record+84+i*16,(66.5f+(i&2 ? 16.f : 0.f))/128);
+            float_at(record+88+i*16,1.f);
+            st32(record+144+i*16,28000+100*(i&1));st32(record+148+i*16,29000+100*(i&2));
+            st32(record+152+i*16,0x12340);st32(record+156+i*16,20+i);
+        }
+        if (variant==1) {
+            // The first half is clipped, but the other triangle retains the
+            // same immutable image and the UV transform over its vertices.
+            float_at(parameters+32,21.f);float_at(parameters+36,23.f);
+            float_at(parameters+44,91.f);float_at(parameters+40,2139.f);
+            st32(parameters+56,0);st32(parameters+60,1);st32(parameters+72,2139);
+        }
+        at1_primitive_source::fog_strip(c);
+        check(draws.size()==1 && draws[0].count==(variant==1 ? 3u : 4u) && draws[0].fog);
+        const auto &draw=draws[0];
+        check(draw.texture.image.object==atlas && draw.texture.tex0==ld64(atlas+32));
+        check(draw.material.primitive_value==0x7c && bool(draw.paint)==(variant<2));
+        if (draw.paint) {
+            check(draw.paint->projective_uv.has_value() && !draw.paint->bounds && !draw.canvas);
+            check(draw.paint->texture.image.object==0xca130000004157d0ull);
+            const auto &uv=*draw.paint->projective_uv;
+            for(unsigned i=0;i<draw.count;++i) {
+                const auto &p=draw.vertices[i];const auto corner=i+unsigned(variant==1);
+                check(p.rgba==0x30405060 && p.z==0x1234 && p.fog==91);
+                const auto x=(p.s*uv.scale_s+p.q*uv.offset_s)/p.q;
+                const auto y=(p.t*uv.scale_t+p.q*uv.offset_t)/p.q;
+                check(std::abs(x-(.5f+(corner&1 ? 163.f : 0.f))*4.f/1024.f)<1e-6f);
+                check(std::abs(y-(.5f+(corner&2 ? 16.f : 0.f))*4.f/128.f)<1e-6f);
+            }
         }
     }
     check(save_empty_uploads==1);
     if (argc==4) {
+        // Save/Load use this same title widget with different index and
+        // parent from the shared 154px title page. Both fit the stock slots.
+        for(unsigned index:{6u,7u}) {
+            ++cases;
+            auto c=prepare(0x419760,index,128);
+            const auto width=ld16(c.r[5].w[0]+10);
+            c.r[6].d[0]-=16*(width/2);
+            st64(outer+2336,0x30bfe8);
+            caption_aot::native(c);
+            check(draws.size()==1 && draws[0].canvas && draws[0].canvas->width==width && !draws[0].paint);
+        }
         struct Row {unsigned widget,sprite,texture,u,v,width,height,tex_w,tex_h;};
         constexpr Row panels[]{
             {0x417fc0,0x411a98,60,208,21,48,18,8,7},

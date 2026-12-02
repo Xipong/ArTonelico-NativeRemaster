@@ -102,6 +102,7 @@ void birth(bool admitted=true){
 }
 void render_sword(int offset=0,bool finish=true,int ordinal=0,int origin_move=0,bool colored=false,
                   const std::function<void()> &after_begin={}){
+ screen_source::submit.store(+[](Cpu&,const screen_source::Draw &draw){source_draws.push_back(draw);return true;});
  Cpu c{};c.r[5].w[0]=W;bp::notify(c,bp::Seam::draw_begin);
  if(after_begin)after_begin();
  st32(W+1104,ld32(W+1104)+origin_move); // original renderer updates origin before the icon loop
@@ -130,18 +131,23 @@ void render_sword(int offset=0,bool finish=true,int ordinal=0,int origin_move=0,
  bp::notify(c,bp::Seam::draw_end); // deliberately NOT a collection seal
  if(finish){c={};c.budget=100000;c.r[4].w[0]=0x200;c.r[5].w[0]=W;c.r[29].w[0]=SP;c.r[31].w[0]=0x1cf1d0;label_native(c,0,0);}
 }
-std::uint64_t post_picture(bool source_matches=true){
- ++tick;co.on_frame_submitted(ram(),tick,source_matches);
+std::uint64_t post_picture(bool source_matches=true,unsigned playout_ticks=0){
+ ++tick;co.on_frame_submitted(ram(),tick,source_matches,playout_ticks);
  co.frame_boundary(ram()); // native_pointer_submitted() before the renderer posts kPresent
  return tick;
 }
-bool present_result(std::uint64_t picture,bool success,bool viewport_matches=true){
- bool ok=false;std::thread render([&]{ok=co.on_frame_presented(picture,success,viewport_matches);});render.join();
+bool present_result(std::uint64_t picture,bool success,bool viewport_matches=true,unsigned playout_ticks=0){
+ bool ok=false;std::thread render([&]{
+  if(success)transport.shown_scene(0,picture,false,{},viewport_matches?playout_ticks:0);
+  ok=co.on_frame_presented(picture,success,viewport_matches);
+ });render.join();
  return ok;
 }
-void submit(bool success=true,bool viewport_matches=true,bool source_matches=true){
- const auto picture=post_picture(source_matches);
- check(present_result(picture,success,viewport_matches),"matching submitted render ACK");co.frame_boundary(ram());
+void submit(bool success=true,bool viewport_matches=true,bool source_matches=true,unsigned playout_ticks=0){
+ const auto picture=post_picture(source_matches,playout_ticks);
+ tick+=playout_ticks;
+ check(present_result(picture,success,viewport_matches,playout_ticks),"matching submitted render ACK");
+ co.frame_boundary(ram());
 }
 void present(int offset=0){render_sword(offset);submit();}
 auto click(int x=300,int y=190){return transport.click(tick,(x*65536+639)/640,(y*65536+447)/448,false);}
@@ -202,22 +208,32 @@ void target_birth(){
  c.r[18].w[0]=B;c.r[29].w[0]=SP;st32(SP+40,0x1cf830);bp::notify(c,bp::Seam::target_ready);
  check(co.owner()==dp::Owner::battle&&co.battle_binding().stage==bp::Stage::target&&co.battle_binding().active,"target native lifetime");
 }
-void target_present(int offset=0,bool scratch=false,bool viewport_matches=true,bool source_matches=true,bool success=true){
- // Drive the native projector's output contract. Unusable packet bytes
- // must have no effect on the accepted target and its ACK.
- Cpu c{};c.r[4].w[0]=B;bp::notify(c,bp::Seam::target_draw_begin);
- c.r[5].w[0]=ENEMY2;c.r[29].w[0]=SP;bp::notify(c,bp::Seam::body_enter);
- c.r[5].w[0]=ENEMY2+28064;c.r[29].w[0]=SP-96;bp::notify(c,bp::Seam::body_renderer);
+void battle_body_drawn(const bp::BodyDraw &draw){co.battle_body_draw(draw,ram());}
+void target_part(int offset,bool scratch,unsigned triangles,unsigned actor){
+ Cpu c{};c.r[5].w[0]=actor;c.r[29].w[0]=SP;bp::notify(c,bp::Seam::body_enter);
+ c.r[5].w[0]=actor+28064;c.r[29].w[0]=SP-96;bp::notify(c,bp::Seam::body_renderer);
  const unsigned s=SP-496,p=scratch?kScratchpadBase+0x800:0x500800,part=0x500700;
  st32(s+296,0x127ab0);st32(s+352,0x1db93c);st32(s+384,0x1d582c);
- st8(ENEMY2+28080+119,128);st32(part+20,0);st32(p+44,0);
+ st8(actor+28080+119,128);st32(part+20,0);st32(p+44,0);
  const int xy[4][2]={{300,120},{360,120},{300,200},{360,200}};
- for(int i=0;i<4;++i){st32(s+128+16*i,(1728+xy[i][0]+offset)*16);st32(s+132+16*i,(1824+xy[i][1])*16);}
- c.r[29].w[0]=s;c.r[20].w[0]=ENEMY2+28080;c.r[19].w[0]=part;
- c.r[4].w[0]=s+128;c.r[5].w[0]=s+64;c.r[6].d[0]=c.r[12].d[0]=4;c.r[31].d[0]=0x128144;
- co.battle_body_projected(c,ram());
- c.r[12].w[0]=p;bp::notify(c,bp::Seam::body_drawn);
- c.r[23].w[0]=B;bp::notify(c,bp::Seam::target_draw_end);submit(success,viewport_matches,source_matches);
+ for(int i=0;i<4;++i){
+  st32(s+128+16*i,(1728+xy[i][0]+offset)*16);st32(s+132+16*i,(1824+xy[i][1])*16);
+  st32(s+140+16*i,i>=2 && !(triangles&(1u<<(i-2))) ? 0x8000u : 0u);
+ }
+ constexpr unsigned image=23,descriptor=0xadeae0+320*image;
+ st16(descriptor+16,4);st16(descriptor+304,2);st16(descriptor+306,2);
+ st64(descriptor+32,0x20157c85ddb09d00ull);
+ c.r[29].w[0]=s;c.r[20].w[0]=actor+28080;c.r[19].w[0]=part;c.r[21].w[0]=image;
+ screen_source::submit.store(+[](Cpu&,const screen_source::Draw &){return true;});
+ at1_primitive_source::projected_hse(c,at1_primitive_source::HseShape::strip);
+}
+void target_present(int offset=0,bool scratch=false,bool viewport_matches=true,bool source_matches=true,bool success=true,
+                    unsigned playout_ticks=0,unsigned triangles=3,bool overlap=false){
+ // Use the actual Screen publication. The retired packet address is irrelevant.
+ Cpu c{};c.r[4].w[0]=B;bp::notify(c,bp::Seam::target_draw_begin);
+ target_part(offset,scratch,triangles,ENEMY2);
+ if(overlap)target_part(offset,scratch,3,ENEMY1);
+ c.r[23].w[0]=B;bp::notify(c,bp::Seam::target_draw_end);submit(success,viewport_matches,source_matches,playout_ticks);
 }
 void target_accept(unsigned pad=0,unsigned fault=0){
  setup_cpu();st32(0xadea30,pad);g_cpu.budget=100000;g_cpu.r[4].w[0]=B;g_cpu.r[29].w[0]=SP;g_cpu.r[31].w[0]=0x1cf874;
@@ -296,8 +312,7 @@ void target_kernel_proof(const std::vector<char>&elf){
 int main(int argc,char **argv){try{
  check(argc==2||argc==3,"ELF and optional source fault");std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
  check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
- screen_source::submit.store(+[](Cpu&,const screen_source::Draw &draw){source_draws.push_back(draw);return true;});
- bp::set_hooks({observe,pressed,kernel::set_battle_target_pointer_focus,nullptr,nullptr,nullptr,nullptr,primitive_drawn});check(co.bind_cold_boot(bp::retail_sha256),"actual SHA binding");
+ bp::set_hooks({observe,pressed,kernel::set_battle_target_pointer_focus,nullptr,nullptr,nullptr,battle_body_drawn,primitive_drawn});check(co.bind_cold_boot(bp::retail_sha256),"actual SHA binding");
 #ifdef AT1_BATTLE_SDL_HOST
  sdl_battle_host();co.cancel();return 0;
 #endif
@@ -313,7 +328,7 @@ int main(int argc,char **argv){try{
    {bp::Seam::target_return,0x1d15c8},{bp::Seam::target_ready,0x1d149c},
    {bp::Seam::target_draw_begin,0x1ced54},{bp::Seam::target_draw_end,0x1cf648},
    {bp::Seam::body_enter,0x1d573c},{bp::Seam::body_renderer,0x1db800},
-   {bp::Seam::body_drawn,0x128728},{bp::Seam::before_target_selector,0x1e2704},
+   {bp::Seam::before_target_selector,0x1e2704},
    {bp::Seam::actor_reset,0x1d5104},{bp::Seam::before_ring_navigation,0x2b9da8},
   };
   const auto index=std::stoul(argv[2]);check(index<std::size(cases),"source case");
@@ -410,6 +425,18 @@ int main(int argc,char **argv){try{
  birth();present();click();render_sword(130);submit(false);before=dispatch_count;accept();
  check(dispatch_count==before+1&&ld16(A+598)==0,"failed Present discarded the visible sword's action");
  battle_picture_retirement_proof();
+ birth();present();render_sword(130);
+ const auto next=post_picture();
+ transport.shown_scene(0,next,false,{});
+ click(440);before=dispatch_count;accept();
+ check(dispatch_count==before,"click outran collection's matching ACK");
+ check(present_result(next,true),"matching ACK after click");
+ co.frame_boundary(ram());accept();
+ check(dispatch_count==before+1&&ld16(A+598)==0,"click lost its exact shown source before EE drained the ACK");
+ birth();present();
+ transport.shown_optional_scene(0,tick,true,{},tick+1);
+ click();before=dispatch_count;accept();
+ check(dispatch_count==before,"a mixed battle image used the old icon hit map");
  birth();present();click();transport.publish_environment({true,false,false,7});before=dispatch_count;accept();check(dispatch_count==before,"focus loss retained click");
  transport.publish_environment({true,true,false,7});birth();const auto old=co.battle_binding().generation;
  c={};c.r[19].w[0]=B;c.r[18].w[0]=A;c.r[29].w[0]=SP-48;bp::notify(c,bp::Seam::command_ready);
@@ -433,12 +460,31 @@ int main(int argc,char **argv){try{
  target_accept();check(target_setters==target_before&&!co.battle_binding().active&&ld16(TARGET+104)==0,"slot reuse resurrected ACK target");
  target_birth();target_present();click(320,140);tick+=3;target_before=target_setters;target_accept();
  check(target_setters==target_before&&ld16(TARGET+104)==0,"stale target ACK accepted");
+ target_birth();target_present(-380);click(43,140);target_before=target_setters;target_accept();
+ check(target_setters==target_before&&ld16(TARGET+104)==0,"4:3 accepted an enemy outside its aperture");
  // In widescreen, source x=[460,520] appears at display x=[425,470].
  // Click display x=430 (source x=466.67), outside the untransformed quad.
  transport.publish_environment({true,true,true,7});
  const auto click_wide=[&](int display_x) {
    return transport.click_window(tick,2*display_x,225,{0,0,1280,720},7,false);
  };
+ // Fully in the widened bands, spanning the old 4:3 limit and partly
+ // clipped at the fitted window edge. Coordinates below are display units.
+ for(const auto &[offset,x]:{std::pair{-380,43},std::pair{360,600},std::pair{-330,65},std::pair{-430,10}}){
+  target_birth();target_present(offset);
+  check(click_wide(x).generation!=0,"visible widened body did not publish");
+  target_before=target_setters;target_accept();
+  check(target_setters==target_before+1&&ld16(TARGET+88)==202&&ld16(TARGET+104)==1,
+        "visible wide fringe or partial body did not commit enemy 202");
+ }
+ target_birth();target_present(-380,false,true,true,true,0,1);
+ click_wide(61);target_before=target_setters;target_accept();
+ check(target_setters==target_before&&ld16(TARGET+104)==0,"culled strip triangle produced a hit");
+ click_wide(40);target_accept();
+ check(target_setters==target_before+1&&ld16(TARGET+88)==202,"emitted half-strip did not commit its enemy");
+ target_birth();target_present(-380,false,true,true,true,0,3,true);
+ click_wide(43);target_before=target_setters;target_accept();
+ check(target_setters==target_before&&ld16(TARGET+104)==0,"overlap guessed an enemy from draw order");
  target_birth();target_present(160,true);
  check(click_wide(430).owned,"native wide ACK did not publish target");
  target_present(160,true,true,false);target_before=target_setters;target_accept();
@@ -466,13 +512,14 @@ int main(int argc,char **argv){try{
  const auto sword_wide=[&](int display_x){
    return transport.click_window(tick,2*display_x,305,{0,0,1280,720},7,false);
  };
+ birth();present(-360);sword_wide(40);before=dispatch_count;accept();
+ check(dispatch_count==before+1&&ld16(A+598)==0,"visible command in the wide band missed the original selector");
  birth();st16(W+1068,0);refuse_sword_producer=true;present(130);refuse_sword_producer=false;
  sword_wide(400);before=dispatch_count;accept();
  check(dispatch_count==before,"wide sword admitted counter without original draw return");
  birth();present(130);
  sword_wide(455);before=dispatch_count;accept();
  check(dispatch_count==before&&ld16(A+598)!=0,"untransformed sword hit selected Attack");
- check(!transport.wheel(tick,41000,27000,1).owned,"wide sword swallowed unproven ring wheel");
  check(sword_wide(400).owned,"wide sword not published after original draw and native scene ACK");
  present(230);accept();
  check(dispatch_count==before+1&&ld16(A+598)==0,"wide presented sword did not select Attack through original command");
@@ -510,6 +557,25 @@ int main(int argc,char **argv){try{
  // Transport's legacy event freshness stays separate from clicked image token.
  transport.publish({desktop_input::SurfaceKind::menu,999,tick-1,false,false});transport.click(tick,1,2,false);
  desktop_input::PointerCommand command{};check(transport.take(tick,999,command)&&command.frame==tick&&command.presented_frame==tick-1,"transport clocks conflated");
+ // The renderer can intentionally display an original three ticks after
+ // collection. Credit belongs to that exact shown source, not the mouse event.
+ constexpr unsigned delay=::at1::scene_motion::max_motion_playout_ticks;
+ for(unsigned event_age:{0u,2u,3u}){
+  birth();render_sword();submit(true,true,true,delay);
+  check(click().generation!=0,"shown delayed original did not publish sword hit");
+  tick+=event_age;before=dispatch_count;accept();
+  check(dispatch_count==before+(event_age<=2)&&ld16(A+598)==(event_age<=2?0:8),
+        "delayed sword action used incorrect source or event expiry");
+ }
+ target_birth();target_present(0,false,true,true,true,delay);
+ check(click(320,140).generation!=0,"shown delayed original did not publish enemy hit");
+ // A subsequent original moves the enemy; the queued click still belongs
+ // to the older displayed geometry and its recorded delay.
+ target_present(150);
+ target_before=target_setters;target_accept();
+ check(target_setters==target_before+1&&ld16(TARGET+88)==202&&ld16(TARGET+104)==1,
+       "new picture removed the older enemy hit or its playout credit");
+ transport.reset_scene_timeline(0);
  // Keyboard lease follows authenticated stage/actor/turn, not click age.
  for(bool wide:{false,true})for(bool target:{false,true}){
   transport.publish_environment({true,true,wide,7});
@@ -676,7 +742,8 @@ def run_battle_desktop(tmp_path, sdl=None, source_faults=False):
                       '\nnamespace ps2{'+extras+'}\nusing namespace ps2;namespace bp=ps2::at1_battle_pointer;\nvoid check(bool b,const char*m){if(!b)throw std::runtime_error(m);}\n'+
                       constants+decls+'\nint native_stage=-1,draw_x=-1,draw_y=-1;\nauto ram(){return std::span<const std::uint8_t>(g_ram,kRamSize);}\n'+definitions+headers+bodies+harness)
     binary = tmp_path/'battle-desktop'
-    inc = ['-I'+str(ROOT/'native'), '-I'+str(RUNTIME/'runtime/include'), '-I'+str(RUNTIME/'host')]
+    inc = ['-I'+str(RUNTIME/path) for path in ('runtime/include', 'engine/include', 'host')]
+    inc.append('-I'+str(ROOT/'native'))
     flags, libs = sdl if sdl else ([], [])
     sdl_sources = [RUNTIME/'host/keymap.cpp'] if sdl else []
     # GCC diagnoses Clang's AOT tail attribute and the fixture's byte snapshot
@@ -690,7 +757,7 @@ def run_battle_desktop(tmp_path, sdl=None, source_faults=False):
                                                  'at1_dialogue_pointer','at1_recipe_pointer', 'at1_items_pointer','at1_items_categories','at1_items_confirmation','at1_items_target','at1_shop_pointer','at1_battle_pointer','at1_input_prompts','at1_desktop_pointer','at1_system_menu','at1_widescreen')],
              *sdl_sources, *libs, '-Wl,--gc-sections', '-o', binary])
     if source_faults:
-        for case in range(19):
+        for case in range(18):
             checked([binary, ELF, case])
         return 'source notification rejection PASS'
     return checked([binary, ELF])

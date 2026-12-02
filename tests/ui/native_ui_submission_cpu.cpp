@@ -110,6 +110,11 @@ int main() {
         check(g_param_records.back()[2]==62 && g_param_records.back()[3]==30 &&
               g_param_records.back()[25]==100 && g_param_records.back()[26]==42 && g_param_records.back()[27]==1);
         check(std::equal(scene_input.rgba.begin(),scene_input.rgba.end(),g_arena.data()+g_param_records.back()[6]));
+        scene_input.wide_origin=std::array{-61,42};
+        hw::next_scene.source_x=std::uint32_t(-61);
+        check(draw_native_ui(state,scene_input));
+        check(g_param_records.back()[2]==62 && g_param_records.back()[3]==30 &&
+              g_param_records.back()[25]==std::uint32_t(-61) && g_param_records.back()[26]==42);
         scene_input.wide_origin.reset();
         events.clear();
         hw::next_scene = {};

@@ -38,6 +38,9 @@ RETIRED_VU1_WRITERS = {
     ),
 }
 HIP_PREPARE_UNIT = 'unit_008D.cpp'
+HIP_REBUILT_SHAPE_UNIT = 'unit_0014.cpp'
+HIP_REBUILT_SHAPE = (0x150a24, 0x151134,
+    'e1460329b65f6b42b1cb6cded0a5db1c7aba52b131781c946d74f7a1c31f4a3d')
 HIP_PREPARE_RANGE = (
     (0x337d08,0x337da0,'84a8e0da91cdfea07c43bd42f9a94679926b9bb231d9252b1c8c58e2e277b297',
      ((0x337d08,'begin'),(0x337d30,'allocated'),(0x337d40,'allocation_error'),
@@ -57,6 +60,7 @@ SCOPES = {
     **{name: () for name in RETIRED_VU1_WRITERS},
     HIP_SHAPE_UNIT: (),
     HIP_PREPARE_UNIT: (),
+    HIP_REBUILT_SHAPE_UNIT: (),
     'unit_000B.cpp': (), # raw attached battle camera transform
     'unit_001D.cpp': (), # ordinary pooled HSE actor/descriptor lifecycle
     'unit_001E.cpp': (), # resident surface leaves
@@ -159,7 +163,7 @@ PARTICLE_INGRESS = '#include "at1_battle_particle_ingress.hpp"\n'
 RESULT = 'at1-authored-effect-instrumentation.json'
 FORMAT = 'at1-authored-effect-source-v1'
 PRODUCTION = 'effect-families'
-EFFECT_UNITS = {'unit_000B.cpp', 'unit_0018.cpp', 'unit_001E.cpp', 'unit_001F.cpp', 'unit_001D.cpp', 'unit_0009.cpp', 'unit_000A.cpp', *RETIRED_VU1_WRITERS, HIP_SHAPE_UNIT, HIP_PREPARE_UNIT}
+EFFECT_UNITS = {'unit_000B.cpp', 'unit_0018.cpp', 'unit_001E.cpp', 'unit_001F.cpp', 'unit_001D.cpp', 'unit_0009.cpp', 'unit_000A.cpp', *RETIRED_VU1_WRITERS, HIP_SHAPE_UNIT, HIP_PREPARE_UNIT, HIP_REBUILT_SHAPE_UNIT}
 
 
 def units_for(profile):
@@ -214,13 +218,8 @@ def original_projected_hse(block):
     # Invert only the established read-only observations at their exact
     # source labels. Keep them in the emitted code and reject duplicates,
     # moved hooks, changed arguments or any other predecessor edits.
-    hooks=(
-        (0x128728,'ps2::at1_scene_capture::actor_scene::finish_part(c);'),
-        (0x128728,'ps2::at1_battle_pointer::notify(c, ps2::at1_battle_pointer::Seam::body_drawn);'),
-    )
-    for pc,hook in hooks:
-        label=f'\nL_{pc:08X}:\n'
-        block=known_optional(block,label+'    '+hook+'\n',label)
+    label='\nL_00128728:\n'
+    block=known_optional(block,label+'    ps2::at1_scene_capture::actor_scene::finish_part(c);\n',label)
     from instrument_scene_units import ACTOR_SCENE_HOOKS
     for pc,hook in ACTOR_SCENE_HOOKS.items():
         label=f'\nL_{pc:08X}:\n'
@@ -477,7 +476,25 @@ def surface_source_unit(text):
     return '#include "at1_effect_surface_source.hpp"\n'+text
 
 
+def normalize_rebuilt_shape(text):
+    lo, hi, pin = HIP_REBUILT_SHAPE
+    original = body(text, lo, hi)
+    if digest(original.encode('ascii')) != pin:
+        raise ValueError(f'HiP rebuilt Shape author AOT body drift at {lo:#x}')
+    # 0x150A24 expands source strips into triangle lists. Its two length
+    # stores include the 16-byte record headers, while the Shape/section SDK
+    # walkers and native source owner interpret word 1 as payload dwords.
+    rebuilt=original
+    for target in ('c.r[30].w[0]', 'c.r[12].w[0]'):
+        store=f'    st32(({target} + 4u), c.r[15].w[0]'
+        dwords='    set32(c.r[15], c.r[15].w[0] >> 2);\n'
+        rebuilt=exact(rebuilt,dwords+store+');',dwords+store+' - 4u);')
+    return text.replace(original,rebuilt,1)
+
+
 def graph_unit(name, text, profile=PRODUCTION):
+    if name == HIP_REBUILT_SHAPE_UNIT:
+        return normalize_rebuilt_shape(text)
     if name in RETIRED_VU1_WRITERS:
         for lo,hi,pin in RETIRED_VU1_WRITERS[name]:
             text=replace_hip_source_scope(text,lo,hi,pin,'',owner='VU1 packet')
