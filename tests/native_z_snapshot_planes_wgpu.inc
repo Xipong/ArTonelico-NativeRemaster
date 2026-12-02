@@ -298,6 +298,71 @@ void native_live_exact_depth() {
     std::puts("PASS live exact Z: zero GEQUAL and read-only tests preserve all RGBA, R32, and D32 pixels without unnecessary copies.");
 }
 
+void native_alpha_tested_reverse_subtract() {
+    constexpr unsigned bg=0x712f1b0du, raw_z=300u, rejected_z=600u;
+    constexpr unsigned float_z=std::bit_cast<unsigned>(300.25f/16777216.f);
+    struct Result {
+        std::vector<unsigned> rgba, depth, floating;
+    };
+    const auto run=[&](bool serial) {
+        seal_reset();
+        hw::scene_extent(width,height,width,height);
+        auto material=state(0,PSMCT24);
+        material.prim=0x15bu; // IIP, texture, blend, fixed UV
+        material.texa=1u<<15;
+        material.dthe=serial; // CT24 ignores dither, but DIMX declines the attachment blend
+        auto &c=material.ctx[0];
+        c.zbuf=0x102000080ull; // Z16, masked
+        c.tex0=(1ull<<14)|(1ull<<34); // MODULATE RGBA
+        c.tex1=1u<<5; // linear
+        c.alpha=0x62u|(25ull<<32); // Cd - ceil(Cs * 25/128)
+        c.test=0x50000u|(1u<<12)|(64u<<4)|(5u<<1)|1u; // Z GEQUAL, alpha GEQUAL / FB_ONLY
+        initialize_fixture_target(material);
+
+        hw::SceneSurfaceValue seed;
+        seed.color_resource=fixture_color;seed.depth_resource=fixture_depth;
+        seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=1;
+        seed.color.resize(width*height,bg);
+        seed.depth.resize(width*height,float_z);
+        for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x)
+            seed.integer.push_back(x<38 ? raw_z : rejected_z);
+        hw::scene_restore_surface_values({std::move(seed)});
+        seal_submit();
+
+        const std::array images{seal_texture_source(0xf40311u,0x403c2864u),
+                                seal_texture_source(0xf40312u,0x3f3c2864u)};
+        for (const auto &[left,bank]:{std::pair{4u,0u},std::pair{12u,1u},std::pair{39u,0u}}) {
+            std::array<Vertex,3> vertices{};
+            for (unsigned i=0;i<vertices.size();++i) {
+                auto &v=vertices[i];
+                v.x=16*(left+(i==1 ? 24u : 0u));
+                v.y=16*(4u+(i==2 ? 24u : 0u));
+                v.u=v.v=8;v.q=1.f;v.z=raw_z+(i==1 ? 24u : 0u);
+                v.r=v.g=v.b=v.a=128;
+            }
+            queue_vertices(material,vertices,1,images[bank]);
+        }
+        hw::scene_position(2);
+        need(hw::scene_picture({fixture_color,width,height,656},true).width==width,"seal Screen subtract scene");
+        const auto image=hw::scene_seal_texture();
+        need(bool(image),"read Screen subtract scene");
+        seal_submit();
+        return Result{seal_read(image),seal_depth_read(),seal_depth_read(fixture_color,true)};
+    };
+    const auto direct=run(false),serial=run(true);
+    need(direct.rgba==serial.rgba && direct.depth==serial.depth && direct.floating==serial.floating,
+         "alpha-tested attachment reverse subtract must match all three snapshot planes");
+    const auto pixel=[&](unsigned x) {return direct.rgba[7*width+x];};
+    need(pixel(5)==0x71231300u && pixel(14)==0x71170b00u && pixel(30)==0x71231300u && pixel(41)==bg,
+         "alpha pass/failure, overlap, clamp, and rejected depth match the expected CT24 pixels");
+    for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
+        const auto at=y*width+x;
+        need(direct.depth[at]==(x<38 ? raw_z : rejected_z) && direct.floating[at]==float_z,
+             "masked Screen draws must preserve independent raw and fractional Z");
+    }
+    std::puts("PASS CT24 alpha-tested reverse subtract with exact RGBA, R32, and D32.");
+}
+
 void native_compose_without_snapshot_order() {
     constexpr unsigned w=3200,h=1800,count=96;
     constexpr unsigned texel=0x983c2840u,bg=0x712f1b0du,base=0xa0000123u;
