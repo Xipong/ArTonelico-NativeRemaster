@@ -124,7 +124,10 @@ SPRITE_SPANS = (
 # remain in their original order; publication resumes at a real source label.
 ACTOR_SCENE_HOOKS = {
     0x127abc: '    ps2::at1_scene_capture::actor_scene::begin(c);\n',
-    0x127ca4: '    if (ps2::at1_scene_capture::actor_scene::prepare(c)) goto L_00127E40;\n',
+    0x127ca4: ('    if (ps2::at1_scene_capture::actor_scene::publish_warm_pose(c)) {\n'
+                '        [[clang::musttail]] return unit_000A(c, 27u, depth);\n'
+                '    }\n'
+                '    if (ps2::at1_scene_capture::actor_scene::prepare(c)) goto L_00127E40;\n'),
     0x127ee0: ('    if (ps2::at1_scene_capture::actor_scene::active(c)) {\n'
                 '        ps2::at1_scene_capture::actor_scene::submit(c);\n'
                 '        [[clang::musttail]] return unit_000A(c, 26u, depth);\n'
@@ -162,6 +165,8 @@ def instrument_sprite_capture(source,owner):
             if source.count(anchor)!=1:raise ValueError('actor world source seam drift')
             source=source.replace(anchor,anchor+hook,1)
     else:
+        if source.count('case 27u: goto L_00128740;')!=1:
+            raise ValueError('actor pose epilogue dispatcher drift')
         anchor='L_00128728:\n'
         if source.count(anchor)!=1:raise ValueError('actor part completion seam drift')
         source=source.replace(anchor,anchor+'    ps2::at1_scene_capture::actor_scene::finish_part(c);\n',1)

@@ -435,7 +435,7 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
                **{f'{pc:08X}':'native live scene actor registry query; original lifecycle and resumed loops retained' for pc in SCENE_QUERIES},
                '00128728':'source actor part completion and serialized submission advance',
                '00127ABC':'serialized source actor phase initialization before the original prologue',
-               '00127CA4':'source-owned actor geometry and pose before projection',
+               '00127CA4':'retained field HSE actor pose or ordered texture continuation before projection',
                '00127EE0':'ordered resident actor submission after original material callbacks',
                '00127EFC':'serialized actor submission continuation after material publication',
                '0015C000':'native Qmap sprite continuation owner; no projected scratch or packet geometry',

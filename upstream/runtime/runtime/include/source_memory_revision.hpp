@@ -175,6 +175,7 @@ inline constexpr BoundRange code_ranges[] = {
     {{0x183cfc, 0x183d30}, Proof::display_source},
     {{0x18bb2c, 0x18bb80}, Proof::portrait},
     {{0x1af380, 0x1af3ec}, Proof::actor},
+    {{0x1b248c,0x1b24c0},Proof::actor},
     {{0x1b5034, 0x1b52c0}, Proof::actor},
     {{0x14f1b0, 0x14f1f0}, Proof::hip_textures},
     {{0x14f380, 0x14f3c0}, Proof::hip_textures},

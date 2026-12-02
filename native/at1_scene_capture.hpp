@@ -85,7 +85,7 @@ inline bool field_sprite_caller(unsigned sp) noexcept {
     return range(sp,352+16) && load<std::uint64_t>(PS2_RAM+sp+296)==0x127ab0u &&
         load<std::uint64_t>(PS2_RAM+sp+352)==0x1b5294u;
 }
-inline bool source_matches() {
+inline bool source_matches() noexcept {
     // Build uses complete ELF/AOT SHA-256 bindings. This bounded FNV check also
     // refuses ordinary live code drift; it is not a cryptographic attestation.
     constexpr unsigned spans[][3] = {
@@ -117,18 +117,47 @@ struct Parameters {
     bool sprites{};
     bool operator==(const Parameters &) const=default;
 };
-struct Instance {
-    scene_registry_revision::Snapshot registration{};
-    unsigned actor{},component{};
-    std::uint64_t identity{};
+struct ActorPose {
+    Parameters local{};
+    scene_source::Vector anchor{};
+    scene_source::Basis billboard{};
+    std::uint32_t color{};
+    bool operator==(const ActorPose &) const=default;
+};
+struct Texture {
+    unsigned descriptor{};
+    std::uint64_t tex0{};
+    scene_source::ImageSource image{};
+    scene_source::PaletteSource palette{};
+    bool has_palette{};
+    bool operator==(const Texture &) const=default;
+};
+struct Part {
     Parameters parameters{};
     scene_source::WorldDraw draw;
 };
-inline std::array<std::array<Instance,max_parts>,kActors> instances{};
-struct SlotOwner { unsigned actor{};scene_registry_revision::Snapshot registration{}; };
-inline std::array<SlotOwner,kActors> slot_owners{};
-inline std::uint64_t next_identity{}, checked_epoch{};
-inline bool code_valid{};
+struct WarmPose {
+    unsigned first{},count{},cycles{};
+    ActorPose pose{};
+    std::array<std::int16_t,32> image_slots{};
+    std::shared_ptr<const at1_geometry::WorldResources::InputRevision> parts;
+    std::uint64_t epoch{},part_revision{};
+    std::vector<Texture> textures;
+    std::shared_ptr<const at1_geometry::WorldPlacementRoster> roster;
+};
+struct ActorState {
+    unsigned address{};
+    scene_registry_revision::Snapshot registration{};
+    std::array<Part,max_parts> parts{};
+    WarmPose warm;
+    void reset() noexcept {
+        address=0;registration={};warm={};
+        for(auto &part:parts)part={};
+    }
+};
+inline std::array<ActorState,kActors> actors{};
+inline std::uint64_t next_identity{};
+inline source_memory_revision::CachedCheck source_check;
 struct Pending { unsigned stack{},slot{},ordinal{},actor{},component{}; };
 inline Pending pending{};
 
@@ -238,64 +267,205 @@ inline bool parameters(const Parameters &in,scene_source::WorldDraw &draw) noexc
     return true;
 }
 
+inline bool source_valid() noexcept {
+    constexpr auto proof=source_memory_revision::Proof::actor;
+    return source_check.matches(source_memory_revision::revision(PS2_RAM,proof),source_matches);
+}
+
+inline ActorPose read_pose(unsigned sprite,unsigned stack) noexcept {
+    ActorPose pose;
+    auto &local=pose.local;
+    local.pose_x=load<std::int32_t>(PS2_RAM+stack+200);local.pose_y=load<std::int32_t>(PS2_RAM+stack+204);
+    local.rotation=load<std::int16_t>(PS2_RAM+sprite+132);
+    local.pivot_x=load<std::int16_t>(PS2_RAM+sprite+134);local.pivot_y=load<std::int16_t>(PS2_RAM+sprite+136);
+    local.sx=ld32(sprite+140);local.sy=ld32(sprite+144);
+    local.flags=ld32(sprite+148);local.sprites=ld32(context+1156)!=0;
+    std::memcpy(pose.anchor.data(),PS2_RAM+context+64,sizeof pose.anchor);
+    std::memcpy(pose.billboard.data(),PS2_RAM+context+336,sizeof pose.billboard);
+    pose.color=ld32(sprite+116);
+    return pose;
+}
+inline ActorState *resolve_actor(unsigned address) {
+    const auto slot=slot_witness.unique_slot(address);
+    const auto registration=scene_registry_revision::snapshot(slot);
+    if(!registration.epoch)return nullptr;
+    auto &actor=actors[slot];
+    if(actor.address!=address || actor.registration!=registration) {
+        if(actor.address)if(const auto retire=at1_geometry::world_retire.load(std::memory_order_acquire))
+            retire(actor.address,kActorBytes);
+        actor.reset();
+        actor.address=address;
+        actor.registration=registration;
+    }
+    return &actor;
+}
+inline scene_source::WorldDraw *prepare_part(ActorState &actor,unsigned ordinal,unsigned part,
+                                            const ActorPose &pose,std::uint64_t epoch) {
+    auto source=pose.local;
+    std::memcpy(source.part.data(),PS2_RAM+part,source.part.size());
+    auto &node=actor.parts[ordinal];
+    auto &draw=node.draw;
+    if(!draw.geometry || node.parameters!=source) {
+        auto updated=draw;
+        if(!parameters(source,updated))return nullptr;
+        if(!updated.instance) {
+            if(next_identity==UINT32_MAX)throw std::runtime_error("World actor instance identity exhausted");
+            updated.instance=actor_namespace|++next_identity;
+        }
+        // Low32 identifies the allocation for retire_range. Identical unit
+        // geometry remains shared across these actor allocation aliases.
+        updated.resource=(std::uint64_t{0x41435452u+(updated.geometry->count==2 ? 1u : 0u)}<<32)|actor.address;
+        draw=std::move(updated);
+        node.parameters=source;
+    }
+    draw.lifetime=epoch;
+    draw.source.anchor=pose.anchor;
+    draw.source.billboard=pose.billboard;
+    const auto opacity=128-((ld32(part+20)&1023u)>>3);
+    draw.tint=(pose.color&0xffffffu)|((((pose.color>>24)*opacity)/128u)<<24);
+    return &draw;
+}
+inline auto image_at(unsigned part) noexcept {return (ld32(part+20)>>14)&31u;}
+
+inline Texture read_texture(unsigned descriptor) {
+    const auto tex0=ld64(descriptor+32);
+    return {descriptor,tex0,at1_texture_manager::image_source(descriptor),
+            at1_texture_manager::palette_source(descriptor,tex0),ld16(descriptor+16)!=0};
+}
+inline void bind_texture(scene_source::WorldDraw &draw,const Texture &texture) noexcept {
+    draw.tex0=texture.tex0;
+    draw.image_source=texture.image;
+    draw.palette_source=texture.palette;
+}
+inline bool texture_ready(unsigned descriptor) {
+    // Match the image/palette arms of the native-residency leaf. Ordered
+    // callbacks that upload new images or commit a new palette bank still
+    // run at their individual part boundary.
+    return at1_texture_manager::image_ready(descriptor) &&
+        (!ld16(descriptor+16) ||
+         (ld16(descriptor+304)==ld16(descriptor+306) && at1_texture_manager::palette_ready(descriptor)));
+}
+
+struct PartInput {};
+inline bool publish_warm_pose(Cpu &c) {
+    const auto emit=at1_geometry::world_placement_batch_submit.load(std::memory_order_acquire);
+    if(!emit || !frame_number || enabled.load(std::memory_order_relaxed) || c.r[30].w[0]!=context)return false;
+    const auto sp=c.r[29].w[0],sprite=c.r[20].w[0],address=sprite-64u,first=c.r[19].w[0];
+    if(!field_sprite_caller(sp) || !range(address,kActorBytes) || ld32(sp+192) || ld32(sp+208))return false;
+    const auto count=ld32(sp+196);
+    constexpr unsigned part_bytes=28;
+    if(count<2 || count>max_parts || (first&3u) || first<0x100000u || first>kRamSize-count*part_bytes)return false;
+    const auto epoch=scene_source::world_epoch.load(std::memory_order_acquire);
+    if(!epoch || !source_valid())return false;
+    const auto *camera_slot=field_camera::resolve_lease(context);
+    if(!camera_slot)return false;
+    // Keep an owned sample even if retiring a replaced registration flushes
+    // an older, already queued use of this camera.
+    const auto camera=*camera_slot;
+    const auto display=ld32(context);
+    auto *actor=resolve_actor(address);
+    if(!actor)return false;
+
+    const auto pose=read_pose(sprite,sp);
+    std::array<std::int16_t,32> image_slots;
+    std::memcpy(image_slots.data(),PS2_RAM+sprite+52,sizeof image_slots);
+    auto &saved=actor->warm;
+    const bool unchanged=saved.roster && saved.epoch==epoch && saved.first==first && saved.count==count &&
+        saved.parts->value==saved.part_revision && saved.part_revision &&
+        saved.pose==pose && saved.image_slots==image_slots &&
+        std::ranges::all_of(saved.textures,[](const Texture &texture) {
+            return texture_ready(texture.descriptor) && read_texture(texture.descriptor)==texture;
+        });
+    if(!unchanged) {
+        WarmPose candidate;
+        auto roster=std::make_shared<at1_geometry::WorldPlacementRoster>();
+        roster->reserve(count);
+        // Texture selectors repeat across a composed actor. Resolve the
+        // authored binding once on the first part that uses this descriptor.
+        std::array<const Texture *,32> images{};
+        candidate.textures.reserve(images.size());
+        for(unsigned ordinal=0;ordinal<count;++ordinal) {
+            const auto part=first+ordinal*part_bytes;
+            const auto selector=image_at(part);
+            const auto image=image_slots[selector];
+            if(image<0) {
+                // Missing-image branch 127CA4/128724 and the loop latch.
+                candidate.cycles+=14;
+                continue;
+            }
+            if(unsigned(image)>=at1_texture_manager::count)return false;
+            const auto descriptor=at1_texture_manager::descriptors+unsigned(image)*at1_texture_manager::stride;
+            auto &texture=images[selector];
+            if(!texture) {
+                const auto existing=std::ranges::find(candidate.textures,descriptor,&Texture::descriptor);
+                if(existing!=candidate.textures.end())texture=&*existing;
+                else {
+                    if(!texture_ready(descriptor))return false;
+                    texture=&candidate.textures.emplace_back(read_texture(descriptor));
+                }
+            }
+            const auto *part_draw=prepare_part(*actor,ordinal,part,pose,epoch);
+            if(!part_draw)return false;
+            auto draw=*part_draw;
+            draw.source.camera={};
+            draw.frame=0;
+            bind_texture(draw,*texture);
+            // The ready image/palette arms and loop latch still consume EE
+            // time. The palette arm adds six instructions over direct color.
+            candidate.cycles+=texture->has_palette ? 40 : 34;
+            if(!scene_source::valid(draw,camera.get()))return false;
+            roster->push_back(std::make_shared<const scene_source::WorldDraw>(std::move(draw)));
+        }
+        if(roster->empty())return false;
+        candidate.parts=at1_geometry::world_resources.watch_input<PartInput>(first,count*part_bytes);
+        if(!candidate.parts || !candidate.parts->value)return false;
+        candidate.first=first;
+        candidate.count=count;
+        candidate.pose=pose;
+        candidate.image_slots=image_slots;
+        candidate.epoch=epoch;
+        candidate.part_revision=candidate.parts->value;
+        candidate.roster=std::move(roster);
+        saved=std::move(candidate);
+    }
+    // If preemption could have fallen between parts, take the existing
+    // serialized resource path so the machine services that exact boundary.
+    if(c.budget<static_cast<int>(saved.cycles) ||
+       !scene_source::valid(saved.roster->front()->source,camera.get()))return false;
+    if(!emit(c,display,saved.roster,camera,frame_number()))
+        throw std::runtime_error("World actor pose publication failed");
+    // Run the real epilogue, including the authored material restore. This
+    // ordinal is the final value left by the former per-part continuation.
+    c.budget-=static_cast<int>(saved.cycles);
+    st32(sp+208,count);
+    set32(c.r[2],0);
+    return true;
+}
+
 inline bool prepare(Cpu &c) {
     pending={};
     if(!frame_number || enabled.load(std::memory_order_relaxed) ||
        !at1_geometry::world_submit.load(std::memory_order_acquire) || c.r[30].w[0]!=context)return false;
-    const auto sp=c.r[29].w[0],actor=c.r[20].w[0]-64u,part=c.r[19].w[0];
-    if(!field_sprite_caller(sp) || !range(actor,kActorBytes) || part<0x100000u ||
-       part>kRamSize-28u || (part&3u) || load<unsigned>(PS2_RAM+sp+192))return false;
-    const auto slot=slot_witness.unique_slot(actor),ordinal=load<unsigned>(PS2_RAM+sp+208);
-    if(slot==kActors || ordinal>=max_parts || ordinal>=load<unsigned>(PS2_RAM+sp+196))return false;
-    const auto registration=scene_registry_revision::snapshot(slot);
+    const auto sp=c.r[29].w[0],sprite=c.r[20].w[0],address=sprite-64u,part=c.r[19].w[0];
+    if(!field_sprite_caller(sp) || !range(address,kActorBytes) || part<0x100000u ||
+       part>kRamSize-28u || (part&3u) || ld32(sp+192))return false;
+    const auto ordinal=ld32(sp+208);
+    if(ordinal>=max_parts || ordinal>=ld32(sp+196))return false;
+    const auto image=static_cast<std::int16_t>(ld16(sprite+52+2*image_at(part)));
+    if(image<0)return false; // original invisible/missing-image branch retains its own continuation
     const auto epoch=scene_source::world_epoch.load(std::memory_order_acquire);
     const auto *camera=field_camera::resolve(context);
-    if(!registration.epoch || !epoch || !camera)return false;
-    if(checked_epoch!=epoch){checked_epoch=epoch;code_valid=source_matches();}
-    if(!code_valid)return false;
-    const auto sprite=actor+64;
-    Parameters source;
-    std::memcpy(source.part.data(),PS2_RAM+part,source.part.size());
-    source.pose_x=load<std::int32_t>(PS2_RAM+sp+200);source.pose_y=load<std::int32_t>(PS2_RAM+sp+204);
-    source.rotation=load<std::int16_t>(PS2_RAM+sprite+132);
-    source.pivot_x=load<std::int16_t>(PS2_RAM+sprite+134);source.pivot_y=load<std::int16_t>(PS2_RAM+sprite+136);
-    source.sx=load<unsigned>(PS2_RAM+sprite+140);source.sy=load<unsigned>(PS2_RAM+sprite+144);
-    source.flags=load<unsigned>(PS2_RAM+sprite+148);source.sprites=load<unsigned>(PS2_RAM+context+1156)!=0;
-    const auto image=load<std::int16_t>(PS2_RAM+sprite+52+((load<unsigned>(source.part.data()+20)>>13)&62u));
-    if(image<0)return false; // original invisible/missing-image branch retains its own continuation
-    auto &allocation=slot_owners[slot];
-    if(allocation.actor!=actor || allocation.registration!=registration) {
-        if(allocation.actor)if(const auto retire=at1_geometry::world_retire.load(std::memory_order_acquire))
-            retire(allocation.actor,kActorBytes);
-        for(auto &old:instances[slot])old={};
-        allocation={actor,registration};
-    }
-    auto &node=instances[slot][ordinal];
-    if(!node.identity || node.actor!=actor || node.registration!=registration) {
-        if(next_identity==UINT32_MAX)throw std::runtime_error("World actor instance identity exhausted");
-        node={};node.identity=actor_namespace|++next_identity;node.actor=actor;node.registration=registration;
-    }
-    if(!node.draw.geometry || node.parameters!=source) {
-        if(!parameters(source,node.draw))return false;
-        node.parameters=source;
-    }
-    node.component=part;
-    auto &draw=node.draw;
-    // Low32 names the source allocation for retire_range; identical unit
-    // geometry is shared by the renderer across these allocation aliases.
-    draw.resource=(std::uint64_t{0x41435452u+(draw.geometry->count==2 ? 1u : 0u)}<<32)|actor;
-    draw.instance=node.identity;draw.lifetime=epoch;draw.frame=frame_number();
-    draw.source.camera=*camera;
-    std::memcpy(draw.source.anchor.data(),PS2_RAM+context+64,16);
-    std::memcpy(draw.source.billboard.data(),PS2_RAM+context+336,48);
-    draw.tint=load<unsigned>(PS2_RAM+sprite+116)&0xffffffu;
-    const auto alpha=load<std::uint8_t>(PS2_RAM+sprite+119);
-    const auto opacity=128-((load<unsigned>(source.part.data()+20)&1023u)>>3);
-    draw.tint|=((alpha*opacity)/128u)<<24;
-    if(!scene_source::valid(draw))return false;
+    if(!epoch || !camera || !source_valid())return false;
+    auto *actor=resolve_actor(address);
+    if(!actor)return false;
+    auto *draw=prepare_part(*actor,ordinal,part,read_pose(sprite,sp),epoch);
+    if(!draw)return false;
+    draw->frame=frame_number();
+    draw->source.camera=*camera;
+    if(!scene_source::valid(*draw))return false;
     set32(c.r[21],unsigned(image));set32(c.r[2],0);
-    pending={sp,slot,ordinal,actor,part};
-    st64(sp+216,pending_cookie|c.r[20].w[0]);
+    pending={sp,unsigned(actor-actors.data()),ordinal,address,part};
+    st64(sp+216,pending_cookie|sprite);
     return true;
 }
 
@@ -326,13 +496,11 @@ inline void finish_part(const Cpu &c) {
 inline void submit(Cpu &c) {
     restore(c);
     const auto owner=std::exchange(pending,{});
-    auto &draw=instances[owner.slot][owner.ordinal].draw;
+    auto &draw=actors[owner.slot].parts[owner.ordinal].draw;
     const auto image=c.r[18].w[0];
     const auto descriptor=std::uint64_t{0xadeae0}+std::uint64_t(image)*320;
     if(descriptor>kRamSize-320u)throw std::runtime_error("World actor texture descriptor is invalid");
-    draw.tex0=load<std::uint64_t>(PS2_RAM+descriptor+32);
-    draw.image_source=at1_texture_manager::image_source(static_cast<unsigned>(descriptor));
-    draw.palette_source=at1_texture_manager::palette_source(static_cast<unsigned>(descriptor),*draw.tex0);
+    bind_texture(draw,read_texture(static_cast<unsigned>(descriptor)));
     const auto emit=at1_geometry::world_submit.load(std::memory_order_acquire);
     if(!emit || !emit(c,c.r[16].w[0],draw))throw std::runtime_error("World actor publication failed");
     st64(owner.stack+216,0);
@@ -505,9 +673,9 @@ inline bool submit(Cpu &cpu) {
 
 inline void reset_actor_scene() noexcept {
     battle_body::reset();
-    actor_scene::pending={};actor_scene::checked_epoch=0;actor_scene::code_valid=false;
-    actor_scene::slot_witness={};actor_scene::slot_owners={};
-    for(auto &actor:actor_scene::instances)for(auto &part:actor)part={};
+    actor_scene::pending={};actor_scene::source_check={};
+    actor_scene::slot_witness={};
+    for(auto &actor:actor_scene::actors)actor.reset();
 }
 inline void begin(const Cpu &c) {
     if(!enabled.load(std::memory_order_relaxed))return;
