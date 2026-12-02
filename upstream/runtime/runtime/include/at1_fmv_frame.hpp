@@ -84,6 +84,7 @@ inline constexpr RetailMovie retail_movies[] = {
     {96, 0x00990fc0, "movie/ed/ending34.sfd", {1}},
     {97, 0x00990fe8, "movie/event/syu_OP.sfd", {1}, true},
     {98, 0x00991010, "movie/event/syu_OP2.sfd", {1}, true},
+    {99, 0x00991038, "movie/event/syu_ED.sfd", {1}},
     {101, 0x00991088, "movie/op0B.sfd", {1}},
     {102, 0x00991098, "movie/AT_OP0D.sfd", {1}, false, true},
 };

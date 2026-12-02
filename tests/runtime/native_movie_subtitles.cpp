@@ -41,5 +41,36 @@ int main() {
     { auto bad=wire; bad[8]^=1; assert(!subtitles::parse(bad)); }
     { auto bad=wire; bad[44]=92; assert(!subtitles::parse(bad)); }
     { auto bad=wire; bad.push_back(0); assert(!subtitles::parse(bad)); }
+    // A one-pixel source glyph follows the decoded picture clock in both
+    // adjacent output rows. Nearby original pixels and GS alpha are untouched.
+    subtitles::Movie roll{};
+    roll.record=99;
+    roll.rate=30000;
+    roll.frames=2698;
+    roll.width=640;
+    roll.height=448;
+    auto &authored=roll.shurelia.emplace();
+    authored.edge_fade.fill(255);
+    constexpr unsigned x=550,y=35;
+    for(auto *atlas:{&authored.matte,&authored.ink,&authored.keyline})
+        atlas->lines.resize(subtitles::ending99::y1-subtitles::ending99::y0);
+    for(auto *atlas:{&authored.matte,&authored.ink}) {
+        atlas->lines[y-subtitles::ending99::y0]={x-subtitles::ending99::x0,0,1};
+        atlas->ink.push_back(255);
+    }
+    const auto pixel=[](unsigned x,unsigned y){return y*640+x;};
+    std::fill(written.begin(),written.end(),0x8065791bu);
+    auto picture=written;
+    picture[pixel(x,y)]=0x80161616u;
+    assert(subtitles::apply(roll,99,460,30000,640,448,written));
+    assert(written==picture);
+    std::fill(written.begin(),written.end(),0x8065791bu);
+    picture=written;
+    picture[pixel(x,y-1)]=0x80343434u;
+    picture[pixel(x,y)]=0x80e0e0e0u;
+    assert(subtitles::apply(roll,99,461,30000,640,448,written));
+    assert(written==picture);
+    assert(!subtitles::apply(roll,99,900,30000,640,448,written));
+    assert(written==picture);
     std::puts("PASS movie subtitle pack, cue timing, pixel coverage and alpha preservation");
 }
