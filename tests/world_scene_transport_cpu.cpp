@@ -116,7 +116,8 @@ void publish_image(const at1_tim2_transfer::Upload &source) {
     record(direct ? (part ? Operation::pure_palette : Operation::pure_image) :
         (part ? Operation::palette : Operation::image), id);
 }
-void upload_surface_rgb24(std::uint64_t target,unsigned width,unsigned height,std::span<const std::uint8_t> pixels) {
+void upload_surface_rgb24(std::uint64_t target,unsigned width,unsigned height,
+                          std::span<const std::uint8_t> pixels,bool) {
     assert(target==surface_target && width==640 && height==448);
     assert(std::ranges::equal(pixels,surface_pixels));
     record(Operation::surface,1);

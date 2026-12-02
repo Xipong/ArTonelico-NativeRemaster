@@ -477,6 +477,7 @@ void unit_00B4(Cpu&c,std::uint32_t entry,std::uint32_t){
     assert 'dialogue side ACK PASS' in checked([binary,ramfile,'dialogue-side'])
     assert 'source field input PASS' in checked([binary,ramfile,'field'])
     assert 'menu dispatch refusal PASS' in checked([binary,ramfile,'dispatch'])
+    assert 'wide field menu artwork PASS' in checked([binary,ramfile,'menu-art',ELF])
 
 
 

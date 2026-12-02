@@ -353,19 +353,21 @@ bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canva
     return false;
 }
 
-const ui::Canvas *prepare_enemy_name(unsigned index,const enemy_label::Caption &source) {
-    static std::array<ui::Canvas,enemy_label::captions.size()> prepared;
-    auto &canvas=prepared[index];
-    if (canvas.width) return &canvas;
+const enemy_label::PreparedCaption *prepare_enemy_name(unsigned index,const enemy_label::Caption &source) {
+    static std::array<enemy_label::PreparedCaption,enemy_label::captions.size()> prepared;
+    auto &entry=prepared[index];
+    if (entry.width) return &entry;
     Label label;
     label.text=source.text;
     label.width=enemy_label::width_limit;
     label.height=int(source.height);
     label.preferred=14;
     label.minimum=11;
+    ui::Canvas canvas;
     if (!outline_a(label,state.faces,canvas,nullptr,CaptionStyle::enemy_name)) return nullptr;
     enemy_label::trim_to_ink(canvas,source.width);
-    return &canvas;
+    entry={canvas.width,at1_caption_image::prepare(canvas)};
+    return &entry;
 }
 
 // Supplementary battle captions share the authenticated native font catalog.
@@ -979,6 +981,39 @@ bool draw_charge_caption(Cpu &c,const Binding &b,screen_source::Draw &draw) {
     return true;
 }
 
+void draw_projected_save_caption(Cpu &c,const Binding &binding,screen_source::Draw &draw) {
+    constexpr unsigned sprite=0x4157d0, atlas_index=18, atlas_width=256, atlas_height=128;
+    constexpr float u=73.f,v=66.f,width=163.f,height=16.f;
+    constexpr scene_source::ImageSource atlas{0xadeae0u+atlas_index*320u,0,0};
+    const auto stack=c.r[29].w[0];
+    // 30CF60 projects a complete carousel slot through 12DDBC and 12DE10.
+    // Other widgets reuse the fogged strip writer and the same save atlas.
+    if (!same(binding) || !span(stack,136) ||
+        read<std::uint64_t>(stack+64)!=0x12de68 || read<std::uint64_t>(stack+104)!=0x12ddec ||
+        read<std::uint64_t>(stack+128)!=0x30d0f4 ||
+        draw.count!=4 || draw.topology!=scene_source::WorldTopology::strip || draw.fixed_uv ||
+        !draw.fog || !draw.textured || draw.texture.image!=atlas ||
+        ((draw.texture.tex0>>26)&15)!=8 || ((draw.texture.tex0>>30)&15)!=7) return;
+    for (unsigned i=0;i<draw.count;++i) {
+        const auto &p=draw.vertices[i];
+        const auto s=(u+.5f+(i&1 ? width : 0.f))/atlas_width;
+        const auto t=(v+.5f+(i&2 ? height : 0.f))/atlas_height;
+        if (!(p.q>0.f && std::abs(p.s/p.q-s)<=1e-6f && std::abs(p.t/p.q-t)<=1e-6f)) return;
+    }
+    const auto label=std::find_if(state.labels.begin(),state.labels.end(),[](const auto &row){return row.sprite==sprite;});
+    if (label==state.labels.end() || !label->source_image || !resident(binding)) return;
+    const auto source=std::find_if(binding.sources.begin(),binding.sources.end(),
+        [](const auto &row){return row.sprite==sprite && row.paint==CaptionStyle::save_empty;});
+    if (source==binding.sources.end() || !std::equal(source->bytes.begin(),source->bytes.end(),PS2_RAM+sprite)) return;
+    constexpr std::uint64_t owner=0xca13000000000000ull;
+    const auto &image=*label->source_image;
+    const auto x_scale=float(image.scale)/float(image.width), y_scale=float(image.scale)/float(image.height);
+    draw.paint=screen_source::ImagePaint{at1_caption_image::texture(c,image,{owner|sprite,0,0},draw)};
+    draw.paint->projective_uv=screen_source::ImagePaint::ProjectiveUv{
+        atlas_width*x_scale,atlas_height*y_scale,-u*x_scale,-v*y_scale};
+    ++stats.matched;++stats.submitted;
+}
+
 }
 
 bool load_catalog(const std::filesystem::path &path, const Binding &b, std::string &error) {
@@ -1079,6 +1114,7 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
         }
         state.faces = std::move(faces); state.labels = std::move(labels); state.profile = b.profile_sha256; state.ready = true;
         prepare_pc_font();
+        projected_save_caption=draw_projected_save_caption;
         state.shared_titles = std::any_of(state.labels.begin(),state.labels.end(),[](const Label &l){return l.layout==1;});
         stats.loaded = state.labels.size();
         stats.font_glyphs = state.faces.size() * at1::caption_outline::glyph_count;
@@ -1164,7 +1200,8 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
         const auto width=ps2::load<std::uint16_t>(original->bytes.data()+10);
         const auto height=ps2::load<std::uint16_t>(original->bytes.data()+12);
         const auto paint=original->paint;
-        const bool fixed_source=paint==CaptionStyle::system_option || paint==CaptionStyle::save_empty;
+        if (paint==CaptionStyle::save_empty) return false;
+        const bool fixed_source=paint==CaptionStyle::system_option;
         if (original->resident_ink || fixed_source || paint==CaptionStyle::status_gradient || paint==CaptionStyle::formation ||
             paint==CaptionStyle::shop_category) {
             const scene_source::ImageSource image{0xadeae0u+unsigned(texture)*320u,0,0};
@@ -1301,7 +1338,7 @@ bool draw_source(Cpu &c,const Binding &b,screen_source::Draw &draw) {
         if(!same(b) || state.faces.empty() || c.r[28].d[0]!=b.global_pointer || !resident(b)) return false;
         if(!enemy_label::draw(c,unsigned(widget),unsigned(index),unsigned(sprite),unsigned(sp),draw,prepare_enemy_name))
             return false;
-        if(draw.canvas) { ++stats.matched; ++stats.submitted; }
+        if(draw.paint) { ++stats.matched; ++stats.submitted; }
         return true;
     }
     Cpu source=c;source.r[29].d[0]=sp+96;source.r[21].d[0]=widget;

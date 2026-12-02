@@ -1,4 +1,6 @@
 #include "at1_backdrop_layout.hpp"
+#include "at1_widescreen.hpp"
+#include "at1_screen_source.hpp"
 
 void equipment_hook_002D5658(ps2::Cpu&);void equipment_hook_002D56AC(ps2::Cpu&);
 void reyv_stage4_initialize(ps2::Cpu&,std::uint32_t,std::uint32_t);void reyv_stage4_update(ps2::Cpu&,std::uint32_t,std::uint32_t);void reyv_child_resume(ps2::Cpu&,std::uint32_t,std::uint32_t);extern bool reyv_hold_stage4;
@@ -472,9 +474,49 @@ void shifted_dialogue_input() {
     complete(20,receipt);
     check(!session().presented(),"a new balloon lifetime adopted the old bank's author");
 }
+void docked_menu_art(const char *elf_path){
+ fixture();
+ std::ifstream input(elf_path,std::ios::binary);
+ const std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
+ ps2::at1_widescreen::Patch patch;
+ std::string error;
+ check(patch.bind_cold_boot(elf,error),error.c_str());
+ constexpr unsigned widget=mf::DS-16-48-2224;
+ constexpr unsigned origin=1728*16;
+ ps2::st64(widget+2216,0x1163f4);ps2::st64(widget+2256,0x11907c);ps2::st64(widget+2272,0x2bedf4);
+ ::at1::camera::publish_x_scale(::at1::camera::wide_x_scale);
+ unsigned frame=0;
+ for(const int mode:{0,1,2}){
+  mf::fixture(mode);
+  for(const unsigned kind:{0u,1u}){
+   ps2::Cpu c{};const unsigned bytes=kind==0?144u:160u;
+   const auto leaf=widget-bytes;c.r[29].w[0]=leaf;
+   ps2::st32(leaf+bytes-40,mf::T);ps2::st64(leaf+bytes-8,0x117e68);
+   ps2::screen_source::Draw source;
+   source.count=2;source.vertices[0].x=origin+34*16;source.vertices[1].x=origin+54*16;
+   auto classic=source;patch.screen_draw(c,0x412270,kind,classic);
+   check(classic.vertices[0].x==source.vertices[0].x,"classic field menu plate moved");
+   check(patch.begin_frame(++frame),"field menu wide frame failed");
+   auto moved=source;patch.screen_draw(c,0x412270,kind,moved);
+   const int offset=::at1::ui_coordinates::source::left_dock_delta()*16;
+   check(moved.vertices[0].x==unsigned(int(source.vertices[0].x)+offset) &&
+         moved.vertices[1].x==unsigned(int(source.vertices[1].x)+offset) && moved.vertices[0].x<origin,
+         "visible cap/fill and hit chart did not share the field menu left inset");
+   ps2::st64(mf::N-8,0x2bf668);
+   auto foreign=source;patch.screen_draw(c,0x412270,kind,foreign);
+   check(foreign.vertices[0].x==source.vertices[0].x,"a recycled row template moved in a foreign call");
+   ps2::st64(mf::N-8,0x2bf688);
+   patch.finish_frame(frame);
+  }
+ }
+}
 int main(int argc,char **argv){try{
- check(argc==2 || argc==3,"image argument");std::ifstream input(argv[1],std::ios::binary);
+ check(argc==2 || argc==3 || argc==4,"image argument");std::ifstream input(argv[1],std::ios::binary);
  image.resize(ps2::kRamSize);input.read(reinterpret_cast<char*>(image.data()),image.size());check(bool(input),"RAM image");
+ if(argc==4){
+  check(std::string_view(argv[2])=="menu-art","unknown fixture mode");
+  docked_menu_art(argv[3]);std::cout<<"wide field menu artwork PASS\n";return 0;
+ }
  if(argc==3){
   if(std::string_view(argv[2])=="dispatch"){menu_dispatch_refusal();std::cout<<"menu dispatch refusal PASS\n";return 0;}
   if(std::string_view(argv[2])=="dialogue-side"){shifted_dialogue_input();std::cout<<"dialogue side ACK PASS\n";return 0;}
@@ -611,21 +653,22 @@ int main(int argc,char **argv){try{
  check(!desktop_input::keyboard_navigation().active(ps2::test_frame,transport.environment()),"focus loss retained main keyboard permit");
  transport.publish_environment({true,true,false,9});flush();
  check(!desktop_input::keyboard_navigation().active(ps2::test_frame,transport.environment()),"focus regain invented main keyboard ACK");
- // Wide source ACK uses the same compressed row coordinates as its
- // authenticated cap/fill/text draw. The old uncompressed position must miss.
+ // Wide source ACK uses left-docked coordinates for the whole field menu.
+ // The authored size is unchanged and the former right extent must miss.
  ::at1::camera::publish_x_scale(::at1::camera::wide_x_scale);
  transport.publish_environment({true,true,true,10});flush();
  check(!desktop_input::keyboard_navigation().active(ps2::test_frame,transport.environment()),"wide change inherited ACK");
  check(!transport.click(165,12288,12000,false).owned,"wide change inherited pointer ACK");
  draw_menu(c);submit(166);ack(166);flush();
  check(co.owner()==Owner::main_menu&&desktop_input::keyboard_navigation().active(166,transport.environment()),"wide keyboard source ACK missing");
- auto old_focus=ps2::ld16(mf::N+1058);
- check(transport.click(166,4096,12000,false).owned,"wide menu surface absent");
+ const auto old_focus=ps2::ld16(mf::N+1058);
+ check(fixture_visible_geometry && fixture_visible_geometry->count>1,"wide menu receipt missing");
+ const auto moved_row=fixture_visible_geometry->bounds[1];
+ check(moved_row.left<8192 && moved_row.right<25472,"wide menu retained its central chart");
  c.r[4].w[0]=mf::N+28;c.r[29].w[0]=mf::N-32;c.r[31].w[0]=0x2bec6c;ps2::st32(mf::N-16,0x2bf5b0);
- check(co.selector_pressed(c,ram,0x1000)==0x1000 && ps2::ld16(mf::N+1058)==old_focus,"wide old column activated row");
- for(int x : {8191,10803,25472,57344}) {
+ for(int x : {int(std::ceil(moved_row.left))-1,int(std::ceil(moved_row.right)),25472,57344}) {
   check(transport.click(166,x,12000,false).owned,"wide ACK surface missing");
-  check(co.selector_pressed(c,ram,0x1000)==0x1000 && ps2::ld16(mf::N+1058)==old_focus,"wide outside half-open edge activated row");
+  check(co.selector_pressed(c,ram,0)==0 && ps2::ld16(mf::N+1058)==old_focus,"wide outside half-open edge activated row");
  }
  for(unsigned f=167;f<287;++f){clock_at(f);flush();check(co.selector_pressed(c,ram,0x1000)==0x1000,"wide keyboard operand changed");
  check(desktop_input::keyboard_navigation().active(f,transport.environment()),"wide keyboard lease oscillated");}
@@ -637,7 +680,7 @@ int main(int argc,char **argv){try{
  check(!transport.click(287,12288,12000,false).owned,"fallback aspect published wide geometry");
  check(desktop_input::keyboard_navigation().active(287,transport.environment()),"fallback aspect revoked coordinate-independent keyboard lease");
  draw_menu(c);submit(288);ack(288);flush();
- dclick(110,81);selector(c);
+ dclick(40,81);selector(c);
  check(c.r[2].w[0]==1 && ps2::ld16(mf::N+1058)==1 && ps2::ld16(mf::N+1082)==14,"wide mapped click failed original native selector");
  check(!transport.click(288,12288,12000,false).owned,"wide duplicate consumed surface");
  c.r[29].w[0]=mf::N;hook_002BF6AC(c);flush();

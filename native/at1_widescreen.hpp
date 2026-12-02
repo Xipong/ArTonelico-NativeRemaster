@@ -158,6 +158,7 @@ public:
     std::uint64_t party_panel_xyz(const Cpu&, std::uint32_t sprite, std::uint64_t xyz) noexcept;
     std::uint64_t party_number_xyz(const Cpu&, std::uint64_t xyz) noexcept;
     std::uint64_t party_bar_xyz(const Cpu&, std::uint64_t xyz) noexcept;
+    std::uint64_t camp_timer_x(const Cpu &) noexcept;
     // AFTER the unchanged original XYZ store. The source witness is independent
     // of the widescreen preference; placement belongs to the native renderer.
     // The pinned encounter caller prepares the whole family before entering

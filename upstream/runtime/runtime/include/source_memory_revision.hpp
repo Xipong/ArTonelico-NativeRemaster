@@ -22,7 +22,7 @@ enum class Proof : unsigned {
     ui_mirrored_texture, ui_stretched_texture, ui_tiled_texture, ui_burst_texture, texture_upload, display_texture,
     ui_quad_texture, glyph_upload, glyph_text, glyph_record, backdrop_source, movie_source, ui_record_texture,
     font_numbers, font_rectangle, ui_bar, screen_material, ui_border, ui_strip, ui_stq, graphics_boot, field_material, speaker_name, projected_source,
-    effect_surface, surface_geometry, texture_construction, capture_surface, screen_record, ui_leaf, ribbon_source, callback_screen, graphics_sdk, effect_mesh, texture_lifecycle, result_captions, charge_captions, count,
+    effect_surface, surface_geometry, texture_construction, capture_surface, screen_record, ui_leaf, ribbon_source, callback_screen, graphics_sdk, effect_mesh, texture_lifecycle, result_captions, charge_captions, camp_footer, count,
 };
 static_assert(static_cast<unsigned>(Proof::count) <= 64);
 struct BoundRange {
@@ -150,6 +150,23 @@ inline constexpr BoundRange code_ranges[] = {
     {{0x134590, 0x1348d0}, Proof::backdrop_source},
     {{0x134c34, 0x134d30}, Proof::backdrop_source},
     {{0x13520c, 0x135474}, Proof::backdrop_source},
+    {{0x2beeec, 0x2beef4}, Proof::backdrop_source},
+    {{0x2befd0, 0x2befd8}, Proof::backdrop_source},
+    {{0x2cda64, 0x2cda6c}, Proof::backdrop_source},
+    {{0x2cdd2c, 0x2cdd34}, Proof::backdrop_source},
+    {{0x2d34e8, 0x2d34f0}, Proof::backdrop_source},
+    {{0x2d3708, 0x2d3710}, Proof::backdrop_source},
+    {{0x30bfc4, 0x30bfcc}, Proof::backdrop_source},
+    {{0x30c73c, 0x30c744}, Proof::backdrop_source},
+    {{0x2c2800, 0x2c2808}, Proof::backdrop_source},
+    {{0x2c6528, 0x2c6530}, Proof::backdrop_source},
+    {{0x2c8300, 0x2c8308}, Proof::backdrop_source},
+    {{0x2d4184, 0x2d418c}, Proof::backdrop_source},
+    {{0x2d4944, 0x2d494c}, Proof::backdrop_source},
+    {{0x2d6658, 0x2d6660}, Proof::backdrop_source},
+    {{0x2d69b8, 0x2d69c0}, Proof::backdrop_source},
+    {{0x2d6d80, 0x2d6d88}, Proof::backdrop_source},
+    {{0x30db34, 0x30db3c}, Proof::backdrop_source},
     {{0x14cc18, 0x14d5d8}, Proof::movie_source},
     {{0x1799b0, 0x17c35c}, Proof::effect_surface},
     {{0x109f70, 0x10a064}, Proof::movie_source},
@@ -188,6 +205,11 @@ inline constexpr bool covers_code(Proof proof, unsigned address, unsigned bytes)
 // Exact immutable data bytes used by a native owner. Keep mutable font fields,
 // scales, audio histories and output buffers out of these subscriptions.
 inline constexpr BoundRange data_ranges[] = {
+    {{0x418560,0x418568}, Proof::camp_footer},
+    {{0x418590,0x418598}, Proof::camp_footer},
+    {{0x4185c0,0x4185c8}, Proof::camp_footer},
+    {{0x4185f0,0x4185f8}, Proof::camp_footer},
+    {{0x418620,0x418628}, Proof::camp_footer},
     {{0x94b470,0x94b480},Proof::callback_screen},
     {{0x94b500,0x94b520},Proof::callback_screen},
     {{0xa77ff0, 0xa78000}, Proof::animated_strip},
@@ -269,6 +291,7 @@ struct DescriptorTable {
 };
 inline constexpr DescriptorTable descriptor_tables[] = {
     {0x418500, 7, 4, false, Proof::shop_footer},
+    {0x418500, 7, 4, false, Proof::camp_footer},
     {0x41d8d0, 19, 4, true, Proof::shop_preview},
     {0x429510, 77, 2, false, Proof::shop_list},
 };

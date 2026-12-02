@@ -64,7 +64,8 @@ bool draw_window_ui(const at1::window_ui::Canvas &, const char **reason = nullpt
 bool prepend_authored_hud(const at1::window_ui::Canvas &);
 void publish_image(const at1_tim2_transfer::Upload &);
 // Full logical surface update; the native owner preserves its alpha and depth.
-void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,std::span<const std::uint8_t> rgb);
+void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
+                          std::span<const std::uint8_t> rgb,bool surround=false);
 void retire_images(std::uint64_t object);
 void publish_display(const ::at1::display_resources::Turn &);
 void publish_surface(const ::at1::surface_resources::Turn &);

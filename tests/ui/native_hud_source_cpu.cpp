@@ -154,6 +154,7 @@ screen_source::Draw observe(Source &s) {
 }
 void begin(bool wide=false) {
     hud::reset();hud::enabled=true;hud::frame_provider=frame42;
+    at1::camera::publish_x_scale(wide?at1::camera::wide_x_scale:at1::camera::classic_x_scale);
     window_ui::publish_display(wide?at1::ui_coordinates::DisplayMetrics{1280,720,2560,1440,7}:
                                   at1::ui_coordinates::DisplayMetrics{1440,1080,1440,1080,8});
     std::memset(g_spr,0xa5,kScratchpadSize);lists();
@@ -271,8 +272,8 @@ int main() try {
         }
     }
     for(unsigned name:{0u,1u,2u,3u,4u,5u,6u,7u,10u}){begin();pair(panel(hp,1,name));}
-    // The field's mode-1/2 menu draws the play-time strip after the field.
-    // Its gauge and footer must both render in the composed source scene.
+    // Camp and exploration share the wide gauge. Classic camp keeps
+    // the gauge in the ordered source scene with its footer.
     constexpr std::array field_menu_call{0x0c06657bu,0x0220202du,0x0220202du,
         0x3405ae84u,0x0c0b155cu,0x02452821u};
     constexpr unsigned field_return=encounter_sp+2384+48+32;
@@ -283,7 +284,7 @@ int main() try {
         begin(wide);auto menu=encounter(row);
         pg::begin({42,90,7,0,13},hud::epoch.load());
         st64(field_return,0x2bf634);
-        pair(menu,hud::Family::source_sprite);
+        pair(menu,wide?hud::Family::encounter:hud::Family::source_sprite);
         check(pg::active && pg::parts==0);
         pg::cancel();
         begin(wide);pg::begin({42,91,7,0,13},hud::epoch.load());

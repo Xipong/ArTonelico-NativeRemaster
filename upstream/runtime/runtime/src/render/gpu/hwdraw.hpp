@@ -156,7 +156,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped);
 std::array<std::uint32_t,2> scene_target_extent(const SceneBatch &);
 void scene_display_target(const SceneBatch &);
 void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
-                         std::shared_ptr<const ::at1::hd::Image> image);
+                         std::shared_ptr<const ::at1::hd::Image> image,bool surround=false);
 
 // Direct source-resource submission. Local geometry belongs to the location,
 // independently of camera samples and presentation targets. Material words are

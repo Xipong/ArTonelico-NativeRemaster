@@ -18,14 +18,18 @@ struct Vertex {
     float s{},t{},q=1.f;
     std::uint8_t fog{};
 };
-// An owned replacement for the sampled image of a fixed-UV rectangle.
+// An owned replacement for the sampled image of a rectangle or projected strip.
 // Persistent source material registers remain those of the original draw.
 struct ImagePaint {
+    struct ProjectiveUv {
+        float scale_s{},scale_t{},offset_s{},offset_t{};
+    };
     ::at1::hud_source::TextureSource texture;
     std::array<unsigned,4> uv{}; // left, top, right, bottom in source 12.4 units
     // Authenticated expanded captions have their own bounds. The source
     // vertices retain their original coordinates, tint and depth.
     std::optional<std::array<unsigned,4>> bounds{};
+    std::optional<ProjectiveUv> projective_uv{};
 };
 struct Draw {
     scene_source::WorldTopology topology=scene_source::WorldTopology::rectangle;

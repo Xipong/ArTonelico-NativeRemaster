@@ -3726,6 +3726,15 @@ static void append_scene_material(Batch &batch, const std::uint32_t *raster,
     batch.any_mip |= material.mip_policy != 0;
 }
 
+static void record_pointer_sprite(Batch &batch,const Vertex *vertices) {
+    const auto *proof=at1::hud_source::active_pointer;
+    if(!proof || !at1::hud_source::current(*proof))return;
+    const auto xyz=[](const Vertex &v) {return std::uint64_t(v.x)|(std::uint64_t(v.y)<<16)|(std::uint64_t(v.z)<<32);};
+    if(xyz(vertices[0])!=proof->first.actual || xyz(vertices[1])!=proof->second.actual)return;
+    if(batch.pointer_count==batch.pointer_parts.size())batch.pointer_overflow=true;
+    else batch.pointer_parts[batch.pointer_count++]={std::uint32_t(batch.prims.size()/kPrimWords),proof->first};
+}
+
 // Preserve real source geometry before the fixed GS scissor discards it.
 // It shares the material resolver and immutable command ordering, retaining
 // source-owned images and explicit surface identities throughout the draw.
@@ -3765,6 +3774,7 @@ static bool draw_native_unclipped(const State &st, std::uint64_t attr, const Set
     }
     mark_scene_static_material(s,record,vertex_count,bool(source_image.texture));
     record[0]=0; record[2]=0; record[3]=std::uint32_t(b.maxx)|(std::uint32_t(b.maxy)<<16);
+    if((attr&7u)==6 && vertex_count==2)record_pointer_sprite(b,vertices);
     b.prims.append(record,kPrimWords);
 
     plan_hd(1);
@@ -3951,13 +3961,7 @@ static bool draw_impl(const State &st, const Vertex *v, int count) {
     rec[2] = static_cast<std::uint32_t>(minx) | (static_cast<std::uint32_t>(miny) << 16);
     rec[3] = static_cast<std::uint32_t>(maxx) | (static_cast<std::uint32_t>(maxy) << 16);
     if (g_pc_scene && prim==6 && count==2) {
-        if (const auto *p=at1::hud_source::active_pointer; p && at1::hud_source::current(*p)) {
-            const auto xyz=[](const Vertex &a) {return std::uint64_t(a.x)|(std::uint64_t(a.y)<<16)|(std::uint64_t(a.z)<<32);};
-            if (xyz(v[0])==p->first.actual && xyz(v[1])==p->second.actual) {
-                if (b.pointer_count==b.pointer_parts.size()) b.pointer_overflow=true;
-                else b.pointer_parts[b.pointer_count++]={std::uint32_t(b.prims.size()/kPrimWords),p->first};
-            }
-        }
+        record_pointer_sprite(b,v);
         if (const auto *p=at1::hud_source::active_portrait; p && p->first.portrait.invocation &&
             at1::hud_source::current(*p)) {
             const auto xyz=[](const Vertex &a) {return std::uint64_t(a.x)|(std::uint64_t(a.y)<<16)|(std::uint64_t(a.z)<<32);};
@@ -4092,7 +4096,8 @@ namespace {
 #include "native_image_ingress.inc"
 }
 
-void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,std::span<const std::uint8_t> rgb) {
+void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
+                          std::span<const std::uint8_t> rgb,bool surround) {
     if (!resource || !width || !height || width>2048 || height>2048 || rgb.size()!=std::size_t(width)*height*3)
         throw std::invalid_argument("invalid native surface RGB image");
     auto image=std::make_shared<at1::hd::Image>();
@@ -4103,7 +4108,7 @@ void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
     image->blocks=std::move(pixels);
     flush_all();
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-    hw::scene_surface_rgb24(resource,width,height,std::move(image));
+    hw::scene_surface_rgb24(resource,width,height,std::move(image),surround);
 }
 
 void publish_image(const at1_tim2_transfer::Upload &source) {

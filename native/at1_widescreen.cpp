@@ -1,6 +1,7 @@
 #include "at1_sha256.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_inventory_quantity.hpp"
+#include "at1_crafting_pointer.hpp"
 #include "at1_encounter_hud.hpp"
 #include "at1_encounter_hud_qa.hpp"
 #include "at1_battle_numbers.hpp"
@@ -538,6 +539,29 @@ bool field_menu_encounter(std::uint32_t wrapper_stack) noexcept {
     return match_model_source(field_menu_encounter_code,witness);
 }
 
+bool classic_camp_encounter(std::uint32_t wrapper_stack) noexcept {
+    return ::at1::camera::active_x_scale()==::at1::camera::classic_x_scale &&
+        field_menu_encounter(wrapper_stack);
+}
+
+constexpr unsigned camp_footer_list=0x418500, camp_footer_tile=0x4120a4;
+constexpr unsigned camp_footer_frame_bytes=2384;
+
+// 2BF63C -> 2C5570 -> 11E3D4 -> 11E444 -> 119060 -> 1163B0 -> 116588.
+// The same footer descriptor table also serves shops and other menus.
+bool camp_footer_stack(std::uint32_t sp) noexcept {
+    constexpr unsigned footer_offset=44676, menu_bytes=44848;
+    if(!stack_fits(sp,camp_footer_frame_bytes+menu_bytes) || ld64(sp+2216)!=0x1163f4 ||
+       ld64(sp+2256)!=0x11907c || ld64(sp+2272)!=0x11e4e8 || ld64(sp+2304)!=0x11e430 ||
+       ld64(sp+2336)!=0x2c5678 || ld64(sp+2368)!=0x2bf644)return false;
+    const auto footer=sp+camp_footer_frame_bytes+footer_offset;
+    if(ld64(sp+2320)!=footer || ld32(footer)!=camp_footer_list || ld32(footer+96)!=1 ||
+       ld32(footer+72)!=0 || ld32(footer+76)!=404 ||
+       (ld32(footer+100)!=1 && !ld32(footer+104)))return false;
+    static source_memory_revision::CachedCheck witness;
+    return match_model_source(field_menu_encounter_code,witness);
+}
+
 bool title_sprite(std::uint32_t sp, std::uint32_t record, std::uint32_t sprite) noexcept {
     // Only the retail title's type-0 sprites. The shared builder also draws
     // in-game UI; a texture bank, sprite address or screen position alone is
@@ -619,7 +643,7 @@ std::uint64_t Patch::panel_xyz(std::uint32_t sp,std::uint32_t descriptor,
     if (descriptor) {
         if (encounter_gauge_sprite(sp,descriptor,sprite)) {
             ++frame_ui_;
-            return field_menu_encounter(sp+encounter_tail_frame_bytes)?xyz:right_anchored_xyz(xyz);
+            return classic_camp_encounter(sp+encounter_tail_frame_bytes)?xyz:right_anchored_xyz(xyz);
         }
         // Preserve the authored 4:3 title inside the wide viewport without
         // changing the whole frame's DAR, guest layout, or click mapping.
@@ -1111,9 +1135,9 @@ void Patch::bind_prepared_encounter(const Cpu &c,
         return refuse("source_ticket_or_stack");
     encounter_input_={*draw,sp,frame,hud::epoch.load(std::memory_order_acquire)};
 
-    // The menu's footer and the encounter gauge share the scene's authored
-    // coordinates and draw order. Only exploration owns the window gauge.
-    if(field_menu_encounter(sp))return;
+    // Wide camp and exploration share the window HUD owner. In classic mode
+    // the camp keeps the source draw order shared with its footer.
+    if(classic_camp_encounter(sp))return;
 
     // In the sole retail field wrapper, keep 119060 and all its material
     // bookkeeping. Admit only its published non-allocating texture branch:
@@ -1275,7 +1299,46 @@ bool Patch::prepare_encounter_type0(Cpu &c) noexcept {
     return true;
 }
 
+namespace {
+bool field_menu_heading(const Cpu &c) noexcept {
+    constexpr unsigned widget=0x419760;
+    const auto leaf=c.r[29].w[0];
+    if(!stack_fits(leaf,2440) || type0_descriptor(leaf)!=widget)return false;
+    const auto frame=leaf+96;
+    const auto owner=ld32(frame+2224);
+    return ld16(widget+4)==130 && ld16(widget+6)==19 && ld16(widget+12)==1 &&
+        ld32(frame+2216)==0x1163f4 && ld32(frame+2256)==0x11907c &&
+        ld32(frame+2272)==0x11e4e8 && ld32(frame+2304)==0x11e430 &&
+        ld32(frame+2336)==0x2bfb88 && owner>=0x100064 && owner<=kRamSize-200 &&
+        ld32(frame+2288)==owner && ld32(frame+2320)==owner && ld32(owner)==widget &&
+        ld32(owner-100)==0x418170 && ld32(owner+100)==0x426c90 &&
+        ld32(owner+8)==0 && ld32(owner+96)==1 && ld32(owner+108)==(20u<<16|209u);
+}
+}
+
 void Patch::submit_screen(Cpu &c,screen_source::Draw &draw) {
+    if(draw.count==2 && field_menu_heading(c)) {
+        // The localized heading can own its own wider image bounds. Move
+        // those exact endpoints only after its source observer has run.
+        const auto dx=compose_ui() ? ::at1::ui_coordinates::source::left_dock_delta() : 0;
+        for(auto &vertex:std::span{draw.vertices}.first(2))
+            vertex.x=std::uint32_t(int(vertex.x)+dx*16);
+        if(draw.paint && draw.paint->bounds) {
+            auto &bounds=*draw.paint->bounds;
+            bounds[0]=unsigned(int(bounds[0])+dx*16);
+            bounds[2]=unsigned(int(bounds[2])+dx*16);
+        }
+        if(draw.hud) {
+            const auto update=[&](auto &v,unsigned i) {
+                const auto &position=draw.vertices[i];
+                const auto paint=draw.paint && draw.paint->bounds;
+                v.actual=v.original=at1_ui_screen::xy(paint?(*draw.paint->bounds)[2*i]:position.x,
+                    paint?(*draw.paint->bounds)[2*i+1]:position.y,position.z);
+            };
+            update(draw.hud->first,0);update(draw.hud->second,1);
+        }
+        if(draw.canvas && dx)draw.canvas->wide_origin={{draw.canvas->x+dx,draw.canvas->y}};
+    }
     auto &pending=encounter_window_;
     if(pending.cpu==&c && draw.hud && draw.hud->first.family==::at1::hud_source::Family::encounter) {
         const auto sp=c.r[29].w[0],sprite=c.r[17].w[0];
@@ -1290,7 +1353,78 @@ void Patch::submit_screen(Cpu &c,screen_source::Draw &draw) {
         pending.draws[pending.count++]=std::move(draw);++native_encounter_draws_;
         return;
     }
+    if(compose_ui() && at1_battle_hud::submit_harmonics(c,draw,at1_ui_screen::publish))return;
     at1_ui_screen::publish(c,draw);
+}
+
+namespace {
+bool field_menu_plate(std::uint32_t sp,std::uint32_t sprite,unsigned kind) noexcept {
+    if(sprite<0x412220 || sprite>0x4122e8 || kind>1)return false;
+    const unsigned bytes=kind==0 ? 144 : 160;
+    if(!stack_fits(sp,bytes) || ld32(sp+bytes-8)!=0x117e68)return false;
+    const auto descriptor=ld32(sp+bytes-40);
+    const ::at1::source_ui::SourceRamView ram{{g_ram,kRamSize}};
+    if(descriptor>=at1_crafting_pointer::menu_template+3*48 ||
+       !at1_crafting_pointer::field_menu_row(ram,sp+bytes,descriptor) || ld16(descriptor+12)!=25)return false;
+    const auto base=ld32(descriptor);
+    return (base==0x412220 || base==0x412270 || base==0x4122c0) &&
+        sprite>=base && sprite-base<60 && (sprite-base)%20==0;
+}
+}
+
+std::uint64_t Patch::camp_timer_x(const Cpu &c) noexcept {
+    const auto x=c.r[6].d[0];
+    const auto descriptor=c.r[5].w[0];
+    constexpr auto first=camp_footer_list+2*48, last=camp_footer_list+6*48;
+    if(descriptor<first || descriptor>last || (descriptor-first)%48)return x;
+    namespace coord=::at1::ui_coordinates::source;
+    const auto scale=coord::source_x_scale();
+    const auto sp=c.r[29].w[0];
+    constexpr unsigned origin=coord::gs_origin_x*coord::gs_units;
+    if(!compose_ui() || scale>=1.f || scale<=0.f || x!=origin || c.r[31].d[0]!=0x1163f4 ||
+       !camp_footer_stack(sp))return x;
+    constexpr unsigned positions[]{448,576,588,600,612};
+    constexpr unsigned resources[]{0xc265b0,0x40ce90,0x40cf94,0x40ce90,0x40ce90};
+    static source_memory_revision::CachedCheck witness;
+    if(!witness.matches(source_memory_revision::revision(PS2_RAM,Proof::camp_footer), [&] {
+        for(unsigned row=0;row<std::size(positions);++row) {
+            const auto d=first+row*48;
+            if(ld32(d)!=resources[row] || ld16(d+4)!=positions[row] || ld16(d+6)!=7 ||
+               ld32(d+12)!=(row?20u:15u))return false;
+        }
+        return !ld32(camp_footer_list+7*48);
+    }))return x;
+
+    // Leave room between the last timer digit and the right-docked gauge
+    // art. Both coordinates are expressed in the same authored UI chart.
+    using coord::Anchor;
+    constexpr double gauge_left=436, gap=16, last_digit_end=624;
+    const auto gauge_edge=coord::wide_x(gauge_left,Anchor::right,scale);
+    const auto room=coord::original_x(gauge_edge,Anchor::center,scale)-gap-last_digit_end;
+    const auto offset=std::clamp(room,-300.0,0.0);
+    return std::uint64_t(std::int64_t(x)+coord::floor_fixed(offset*coord::gs_units));
+}
+
+namespace {
+void spread_camp_footer(const Cpu &c,screen_source::Draw &draw) noexcept {
+    namespace coord=::at1::ui_coordinates::source;
+    const auto scale=coord::source_x_scale();
+    const auto sp=c.r[29].w[0];
+    if(scale>=1.f || scale<=0.f || !stack_fits(sp,camp_footer_frame_bytes+80) ||
+       ld64(sp+64)!=0x116940 || ld64(sp+40)!=camp_footer_list || !camp_footer_stack(sp+80) ||
+       ld32(camp_footer_list)!=camp_footer_tile || ld32(camp_footer_list+12)!=5 ||
+       ld32(camp_footer_list+16)!=coord::width || ld32(camp_footer_list+20)!=44)return;
+    constexpr unsigned x0=coord::gs_origin_x*coord::gs_units, x1=(coord::gs_origin_x+coord::width)*coord::gs_units;
+    constexpr unsigned y0=(coord::gs_origin_y+404)*coord::gs_units, y1=(coord::gs_origin_y+coord::height)*coord::gs_units;
+    if(draw.vertices[0].x!=x0 || draw.vertices[1].x!=x1 ||
+       draw.vertices[0].y!=y0 || draw.vertices[1].y!=y1)return;
+    // The tinted tile spans the actual aperture through the ordinary
+    // source projection. Keep its original vertical bounds and material.
+    draw.vertices[0].x=std::max<std::int64_t>(0,coord::floor_fixed(
+        (coord::gs_origin_x+coord::original_x(0.,coord::Anchor::center,scale))*coord::gs_units));
+    draw.vertices[1].x=std::min<std::int64_t>(65535,-coord::floor_fixed(
+        -(coord::gs_origin_x+coord::original_x(coord::width,coord::Anchor::center,scale))*coord::gs_units));
+}
 }
 
 void Patch::screen_draw(Cpu &c,std::uint32_t sprite,unsigned kind,screen_source::Draw &draw) {
@@ -1302,6 +1436,7 @@ void Patch::screen_draw(Cpu &c,std::uint32_t sprite,unsigned kind,screen_source:
         return;
     }
     if(draw.count!=2)return;
+    if(kind==6 && sprite==camp_footer_tile && compose_ui())spread_camp_footer(c,draw);
     namespace title=at1_title_captions;
     if(kind==0 && sprite>=title::first_sprite &&
        sprite<title::first_sprite+title::captions.size()*title::sprite_stride &&
@@ -1314,6 +1449,11 @@ void Patch::screen_draw(Cpu &c,std::uint32_t sprite,unsigned kind,screen_source:
         if(kind==3)(void)category_arrow_xyz(c,at1_ui_screen::xyz(v));
         else if(kind!=7)(void)party_panel_xyz(c,sprite,at1_ui_screen::xyz(v));
     }
+    if(compose_ui() && field_menu_plate(c.r[29].w[0],sprite,kind)) {
+        const int offset=::at1::ui_coordinates::source::left_dock_delta()*16;
+        for(auto &vertex:std::span{draw.vertices}.first(draw.count))
+            vertex.x=std::uint32_t(int(vertex.x)+offset);
+    }
     source_pair(c,draw,hp::Family::source_sprite);
     if(!draw.hud)return;
     const auto sp=c.r[29].w[0];
@@ -1323,7 +1463,7 @@ void Patch::screen_draw(Cpu &c,std::uint32_t sprite,unsigned kind,screen_source:
         // The gauge belongs to the field author even inside a menu. Claim
         // it before issuing pointer parts, whose ordinal and invocation
         // would invalidate the encounter proof if only the family changed.
-        if(!field_menu_encounter(sp+encounter_tail_frame_bytes))
+        if(!classic_camp_encounter(sp+encounter_tail_frame_bytes))
             pair.first.family=pair.second.family=hp::Family::encounter;
         return;
     }

@@ -2,6 +2,7 @@
 #include "at1_screen_source.hpp"
 #include "at1_ui_texture_source.hpp"
 #include "at1_capture_source.hpp"
+#include "at1_backdrop_source.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/mmi.hpp"
 #include <bit>
@@ -89,7 +90,8 @@ inline screen_source::Draw mirrored(const Cpu &c) {
 inline screen_source::Draw record(const Cpu &c) {
     const auto source=c.r[17].w[0];
     if(source>kRamSize-84 || (source&15))throw std::runtime_error("Invalid source screen record");
-    auto draw=make(Writer::record_sprite,ld32(source+80));
+    const auto index=ld32(source+80);
+    auto draw=make(Writer::record_sprite,index);
     std::uint64_t color=std::uint64_t(0x3f800000u)<<32;
     for(unsigned i=0;i<4;++i)color|=std::uint64_t(ld32(source+4*i)&255)<<(8*i);
     for(unsigned i=0;i<2;++i) {
@@ -97,6 +99,7 @@ inline screen_source::Draw record(const Cpu &c) {
         vertex(draw.vertices[i],xy(ld32(b)&65535,ld32(b+4)&65535,ld32(b+8)),
             xy(ld32(a)&0x3fff,ld32(a+4)&0x3fff),color);
     }
+    at1_backdrop_source::surround_band_sprite(c,index,draw.vertices[0].x,draw.vertices[1].x,draw.vertices[1].u);
     return draw;
 }
 inline std::uint32_t scaled(Cpu &c,unsigned value,unsigned scale) {

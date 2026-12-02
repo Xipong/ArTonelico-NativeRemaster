@@ -4,7 +4,6 @@
 namespace ps2::at1_crafting_pointer {
 namespace {
 constexpr std::uint32_t ram_size = 32u * 1024u * 1024u;
-constexpr std::uint32_t menu_template = 0x417c30;
 constexpr std::array<std::uint32_t, 14> titles{
     0xa293e0, 0xa79428, 0xa79430, 0xa79438, 0xa293f0, 0xa79440, 0xa79448,
     0xa29400, 0xa79450, 0xa79458, 0xa29410, 0xa29420, 0xa29430, 0xa79460};

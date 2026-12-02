@@ -1355,6 +1355,7 @@ void Coordinator::publish_geometry(const Submitted &s) {
         } else if (s.owner==Owner::choice) {
             for(int i=0;i<s.choice.count && i<int(s.choice.items.size());++i)add(s.choice.items[i].rect);
         } else if (s.owner==Owner::main_menu) {
+            source.left_docked=true;
             for(int i=0;i<s.menu.count && i<int(s.menu.items.size());++i)add(s.menu.items[i].rect);
         } else if (s.owner==Owner::items) {
             if(s.items_list_valid)for(const auto &r:s.items.rows)if(r.ordinal>=0)add(r.rect);

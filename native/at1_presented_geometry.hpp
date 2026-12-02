@@ -23,6 +23,7 @@ struct Source {
     Ticket ticket;
     std::array<Bounds,desktop_input::geometry_capacity> bounds{}; // original logical pixels
     unsigned count{}, parts{};
+    bool left_docked{};
     std::uint64_t actions_revision{};
     std::uint64_t dialogue_serial{};
     std::uint32_t dialogue_slot{};
@@ -87,7 +88,8 @@ inline Receipt project(const std::shared_ptr<const Source> &s,std::uint64_t imag
     out->actions_revision=s->actions_revision;
     constexpr double extent=ui_coordinates::source::normalized_extent;
     constexpr double width=ui_coordinates::source::width,height=ui_coordinates::source::height;
-    out->left=(1.-x_scale)*extent/2.+dx*x_scale*extent/width;
+    const auto offset=s->left_docked ? ui_coordinates::source::left_dock_delta(x_scale) : dx;
+    out->left=(1.-x_scale)*extent/2.+offset*x_scale*extent/width;
     out->width=extent*x_scale;out->height=extent;
     for(unsigned i=0;i<s->count;++i) {
         const auto &r=s->bounds[i];

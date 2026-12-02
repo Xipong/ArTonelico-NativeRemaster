@@ -45,6 +45,9 @@ bool state_requires_cold_boot();
 // prepared replacement occupies this draw's ordered renderer slot.
 bool draw_source(Cpu &,const Binding &,screen_source::Draw &);
 bool draw_stretched_source(Cpu &,const Binding &,screen_source::Draw &);
+// The slot carousel publishes via the native projected strip writer.
+using ProjectedSaveCaption = void (*)(Cpu &,const Binding &,screen_source::Draw &);
+inline constinit ProjectedSaveCaption projected_save_caption = nullptr;
 struct Counters { std::uint64_t loaded{}, matched{}, submitted{}, refused{}, layout_refused{}, font_glyphs{}, prepared{}; };
 Counters counters();
 }
