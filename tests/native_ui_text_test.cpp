@@ -533,6 +533,29 @@ void edited_dialogue_recovery(const Bytes &elf,const char *package,const char *e
         check(count==3 && bool(out),"cannot write original dialogue canvas captures");
     }
     check(pool==Bytes(g_ram+heap,g_ram+heap+pool.size()),"render/fallback mutated the edited immutable pool");
+    // An owned common balloon must fit from its first fade sample. Otherwise
+    // the completed frame and its text pop into view together at full opacity.
+    constexpr unsigned frame=0x4177b0;
+    constexpr int width=220,height=78,x=82;
+    st32(frame+16,width);st32(frame+20,height);
+    for(unsigned i=1;i<=8;++i)st16(frame+i*48+8,0xffff);
+    for(const int y:{-16,59,385}) for(const unsigned phase:{1u,2u}) {
+        const auto fitted_y=std::clamp(y,8,440-height);
+        for(const unsigned opacity:{30u,66u,96u,100u}) {
+            baseline(c);
+            c.r[17].w[0]=slot+16;c.r[19].w[0]=stack+160;c.r[15].w[0]=0x58efe0;
+            c.r[6].sd[0]=x;c.r[7].sd[0]=y;
+            st32(stack+120,0x13e864);
+            st32(stack+16,width);st32(stack+20,height);
+            st32(stack+160,x+20);st32(stack+164,y+16);
+            st16(slot+28,opacity);
+            st8(slot+19,opacity==100?0:phase);
+            check(!observe(c,0x1401e0) && c.r[6].sw[0]==x && c.r[7].sw[0]==fitted_y &&
+                  int(ld32(stack+160))==x+20 && int(ld32(stack+164))==fitted_y+16 &&
+                  ld32(frame+16)==width && ld32(frame+20)==height,
+                  "translated frame and text origin diverged during the stock fade");
+        }
+    }
     // A real layout refusal occurs before pointer publication; stock Japanese
     // bytes and column policy remain intact, and its real AOT measure runs once.
     const auto before=stats.refusals;
