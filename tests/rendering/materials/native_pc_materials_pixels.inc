@@ -388,7 +388,7 @@ void indirect_pixels() {
 // Cross parameter-page and command-window boundaries with real source
 // records. Mixed coverage stays between identical indirect materials, and
 // camera-cache eviction cannot retire a deferred direct draw's binding.
-void indirect_sections_pixels(bool counted,unsigned instances) {
+void indirect_sections_pixels(bool counted,unsigned instances,bool fragmented=false) {
     initialize(PSMCT24);
     hw::scene_motion_capture(true);
     need(g_gpu.world_indirect,"ordered World fixture needs indirect firstInstance");
@@ -409,8 +409,12 @@ void indirect_sections_pixels(bool counted,unsigned instances) {
         const float y=float(((i/6)%5)*8),z=float((i%7)*4);
         item.source.model[3]={x,y,z,1};
         auto input=layer;input.x+=x;input.y+=y;input.z+=z;
+        if(fragmented) {
+            input.compare=2+(i&1u);
+            item.state.ctx[0].test=(1u<<16)|(std::uint64_t(input.compare)<<17);
+        }
         held.push_back(queue(item));expected.push_back(input);
-        if(i%17!=8)continue;
+        if(fragmented || i%17!=8)continue;
         auto cutout=leaf;cutout.x+=float((i%6)*8);cutout.y+=y;cutout.z+=z+2;
         auto direct=recipe(cutout,PSMCT24,0x10000+i);
         // Distinct immutable camera uniforms exercise eviction while the
@@ -452,12 +456,28 @@ void indirect_sections_pixels(bool counted,unsigned instances) {
     const auto output=::at1::wgpu_scene::HeldSceneTarget::retain({0x504352,width,height},0x504352,
         staging->color,staging->depth,0xffffffu);
     need(bool(output),"retain ordered World section target");
-    for (const auto phase:std::array<::at1::scene_motion::Sample,4>{{{1,4},{3,4},{1,2},{1,4}}}) {
-        const auto sample=at1HalBeginEncoding(g_device,nullptr);
-        need(frame.prepare_pair(frame,sample),"prepare held ordered World sections");
-        need(frame.record_sample(frame,phase,sample,*output),"record held ordered World sections");
-        oracle(read(sample,output->color(),output->depth()),expected,PSMCT24,
-            "retained section topology with direct coverage and page rollover",3);
+    const auto sample=[&](::at1::scene_motion::Sample phase) {
+        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        need(frame.prepare_pair(frame,encoder),"prepare held ordered World sections");
+        need(frame.record_sample(frame,phase,encoder,*output),"record held ordered World sections");
+        oracle(read(encoder,output->color(),output->depth()),expected,PSMCT24,
+            fragmented ? "fragmented retained direct section" :
+                         "retained section topology with direct coverage and page rollover",3);
+    };
+    if(fragmented) {
+        const auto cancelled=at1HalBeginEncoding(g_device,nullptr);
+        need(frame.prepare_pair(frame,cancelled),"prepare fragmented retained section");
+        need(frame.record_sample(frame,{1,2},cancelled,*output),"record cancelled direct section");
+        at1HalEncoderRelease(cancelled);
+    }
+    for (const auto phase:std::array<::at1::scene_motion::Sample,4>{{{1,4},{3,4},{1,2},{1,4}}}) sample(phase);
+    if(fragmented) {
+        // Changing the batching policy invalidates the plan. Neither a
+        // discarded direct recording nor a generated roster owns pixels.
+        const auto threshold=std::exchange(g_gpu.world_indirect_min_batch,1u);
+        sample({1,2});
+        g_gpu.world_indirect_min_batch=threshold;
+        sample({3,4});
     }
 }
 
@@ -519,6 +539,7 @@ void indirect_sections_pixels() {
         indirect_sections_pixels(false,instances);
         if(counted)indirect_sections_pixels(true,instances);
     }
+    indirect_sections_pixels(false,300,true);
     indirect_retained_pages_pixels(false);
     if(counted)indirect_retained_pages_pixels(true);
     std::puts("PASS ordered World sections retain coverage, depth, camera leases and culled instances across pages.");
