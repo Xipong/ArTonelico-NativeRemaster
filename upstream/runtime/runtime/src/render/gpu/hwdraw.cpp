@@ -7819,11 +7819,14 @@ class SceneRenderPass {
     std::array<At1HalTextureView,3> views_{};
     bool contains_world_{},contains_effects_{};
     scene_snapshot_batch::AttachmentSnapshot<At1HalEncoder,At1HalTexture> color_snapshot_,exact_snapshot_;
-    // Keep an ordered roster until the next real attachment dependency.
-    // These are candidates, not an executable CPU draw list.
+    // Keep both native direct draws and visibility candidates in authored
+    // order until an attachment dependency. A coverage gate is not a GPU
+    // dependency and must not split visibility preparation into tiny passes.
     std::vector<WorldPaint> pending_;
     WorldAttachments pending_target_{};
     At1HalEncoder pending_encoder_{};
+    unsigned pending_blocks_{},pending_block_candidates_{};
+    At1HalBuffer pending_pose_page_{},pending_camera_page_{};
     std::optional<ReplayParameterSlab> indirect_upload_;
     At1HalEncoder indirect_encoder_{};
     std::array<SceneBuffer,1> spill_page_{};
@@ -7833,10 +7836,13 @@ class SceneRenderPass {
         for (const auto &run:pending_) {
             at1HalBindGroupRelease(run.material);
             at1HalBufferRelease(run.vertices);
-            at1HalBufferRelease(run.pose_page);
-            at1HalBufferRelease(run.camera_page);
+            if (run.camera) at1HalBindGroupRelease(run.camera);
+            if (run.pose_page) at1HalBufferRelease(run.pose_page);
+            if (run.camera_page) at1HalBufferRelease(run.camera_page);
         }
         pending_.clear();pending_encoder_=nullptr;
+        pending_blocks_=pending_block_candidates_=0;
+        pending_pose_page_=pending_camera_page_=nullptr;
     }
     bool seal_indirect_input() {
         const bool ok=!indirect_upload_ || indirect_upload_->finish();
@@ -7913,25 +7919,38 @@ class SceneRenderPass {
         return true;
     }
 
-    bool flush_pending() {
-        if (pending_.empty()) return true;
-        // The entire candidate roster is processed in one compute pass,
-        // followed by indirect-count draws in the original bucket order.
-        end_pass();
+    struct PreparedIndirect {
+        std::size_t first{},end{};
+        unsigned candidates{},buckets{};
+        At1HalBindGroup input{};
+        std::uint32_t offset{};
+        ~PreparedIndirect() { if (input) at1HalBindGroupRelease(input); }
+    };
+
+    bool prepare_indirect(At1HalEncoder encoder,std::size_t first,unsigned index,PreparedIndirect &prepared) {
         WorldIndirectBlock block{};
-        unsigned buckets=0;
-        for (unsigned i=0;i<pending_.size();++i) {
-            block.candidates[i]=pending_[i].candidate();
-            if (!i || !pending_[i-1].same_bucket(pending_[i]))
-                block.buckets[buckets++]={i,1,0,0};
+        unsigned buckets=0,candidates=0;
+        const auto &begin=pending_[first];
+        auto end=first;
+        for (;end<pending_.size();++end) {
+            const auto &run=pending_[end];
+            if (!run.indirect) continue;
+            if (candidates==world_indirect_limit || run.pose_page!=begin.pose_page ||
+                run.camera_page!=begin.camera_page) break;
+            block.candidates[candidates]=run.candidate();
+            // Direct coverage between two matching materials still owns its
+            // original position. It always starts a new indirect bucket.
+            if (end==first || !pending_[end-1].indirect || !pending_[end-1].same_bucket(run))
+                block.buckets[buckets++]={candidates,1,0,0};
             else ++block.buckets[buckets-1][1];
+            ++candidates;
         }
         block.header[0]=buckets;
-        const auto encoder=pending_encoder_;
+        block.header[1]=static_cast<std::uint32_t>(index*world_indirect_bytes/16);
         const auto slice=upload_indirect(encoder,block);
         if (!slice.buffer) return false;
         SceneBindingKey key{};
-        key.arena=slice.buffer;key.view=pending_[0].pose_page;key.program=pending_[0].camera_page;
+        key.arena=slice.buffer;key.view=begin.pose_page;key.program=begin.camera_page;
         bool hit=false;
         const auto input=indirect_bindings_.get(key,[&] {
             std::array<At1HalBindGroupEntry,3> entries{
@@ -7944,47 +7963,92 @@ class SceneRenderPass {
             return memlog::new_group(LV.ctx.device,&desc);
         },hit);
         if (!input) return false;
-        const auto offset=static_cast<std::uint32_t>(slice.offset);
-        auto desc=AT1_HAL_COMPUTE_PASS_DESCRIPTOR_INIT;
-        desc.label=sv("native world indirect generation");
-        const auto compute=memlog::begin_compute(encoder,&desc);
-        if (!compute) return false;
-        at1HalComputePassSetPipeline(compute,g_gpu.world_indirect_compute);
-        at1HalComputePassSetBindGroup(compute,0,g_gpu.world_indirect_output_group,0,nullptr);
-        at1HalComputePassSetBindGroup(compute,1,input,1,&offset);
-        at1HalComputePassDispatchWorkgroups(compute,(buckets+63)/64,1,1);
-        at1HalComputePassEnd(compute);at1HalComputePassRelease(compute);
-        if (!begin(encoder,pending_target_)) return false;
-        contains_world_=true;++pass_count;
-        for (unsigned i=0;i<buckets;++i) {
-            const auto &range=block.buckets[i];
-            pending_[range[0]].paint_indirect(commands_,input,offset,range[0],range[1],i);
+        // More than eight pages can be prepared before recording. Pin each
+        // exact descriptor across the small bind-group cache's evictions.
+        at1HalBindGroupAddRef(input);
+        prepared.first=first;prepared.end=end;
+        prepared.candidates=candidates;prepared.buckets=buckets;
+        prepared.input=input;prepared.offset=static_cast<std::uint32_t>(slice.offset);
+        return true;
+    }
+
+    bool flush_pending() {
+        if (pending_.empty()) return true;
+        const auto encoder=pending_encoder_;
+        std::array<PreparedIndirect,world_indirect_block_limit> prepared;
+        unsigned blocks=0;
+        // Upload and prepare all immutable inputs before opening either GPU
+        // pass. Each dispatch owns a separate output window, so none can
+        // overwrite commands that an earlier raster bucket still needs.
+        for (std::size_t at=0;at<pending_.size();) {
+            if (!pending_[at].indirect) { ++at;continue; }
+            if (blocks==prepared.size() || !prepare_indirect(encoder,at,blocks,prepared[blocks])) return false;
+            at=prepared[blocks++].end;
         }
-        indirect_candidates+=static_cast<unsigned>(pending_.size());
-        indirect_buckets+=buckets;++indirect_dispatches;
-        // Visible draw count is intentionally not read back to the CPU.
-        // native_draws counts submitted bucket capacities, not GPU visibility.
-        native_draws+=static_cast<unsigned>(pending_.size());
+        if (blocks) {
+            end_pass();
+            auto desc=AT1_HAL_COMPUTE_PASS_DESCRIPTOR_INIT;
+            desc.label=sv("native world indirect generation");
+            const auto compute=memlog::begin_compute(encoder,&desc);
+            if (!compute) return false;
+            at1HalComputePassSetPipeline(compute,g_gpu.world_indirect_compute);
+            at1HalComputePassSetBindGroup(compute,0,g_gpu.world_indirect_output_group,0,nullptr);
+            for (unsigned i=0;i<blocks;++i) {
+                const auto &batch=prepared[i];
+                at1HalComputePassSetBindGroup(compute,1,batch.input,1,&batch.offset);
+                at1HalComputePassDispatchWorkgroups(compute,(batch.buckets+63)/64,1,1);
+                indirect_candidates+=batch.candidates;
+                indirect_buckets+=batch.buckets;++indirect_dispatches;
+            }
+            at1HalComputePassEnd(compute);at1HalComputePassRelease(compute);
+        }
+        if (!begin(encoder,pending_target_)) return false;
+        if (!contains_world_) {
+            contains_world_=true;++pass_count;
+            mixed_passes+=contains_effects_;
+        }
+        unsigned block=0,candidate=0,bucket=0;
+        for (std::size_t at=0;at<pending_.size();) {
+            const auto &run=pending_[at];
+            if (!run.indirect) { native_draws+=run.paint(commands_);++at;continue; }
+            if (at>=prepared[block].end) { ++block;candidate=bucket=0; }
+            const auto &batch=prepared[block];
+            unsigned count=1;
+            while (at+count<batch.end && pending_[at+count].indirect && run.same_bucket(pending_[at+count])) ++count;
+            run.paint_indirect(commands_,batch.input,batch.offset,candidate,count,bucket,
+                block*world_indirect_bytes);
+            // Count submitted capacities without reading visibility back.
+            native_draws+=count;candidate+=count;++bucket;at+=count;
+        }
         discard_pending();
         return true;
     }
-    bool enqueue_indirect(At1HalEncoder encoder,const WorldAttachments &target,const WorldPaint &run) {
+    bool enqueue_native(At1HalEncoder encoder,const WorldAttachments &target,const WorldPaint &run) {
         const auto views=std::array{target.color_view,target.exact_view,target.depth_view};
+        const auto new_block=[&] {
+            return run.indirect && (!pending_block_candidates_ || pending_block_candidates_==world_indirect_limit ||
+                pending_pose_page_!=run.pose_page || pending_camera_page_!=run.camera_page);
+        };
         if (!pending_.empty() &&
             (pending_encoder_!=encoder ||
              std::array{pending_target_.color_view,pending_target_.exact_view,pending_target_.depth_view}!=views ||
-             pending_[0].pose_page!=run.pose_page || pending_[0].camera_page!=run.camera_page ||
-             pending_.size()==world_indirect_limit))
+             pending_.size()==2048 || (new_block() && pending_blocks_==world_indirect_block_limit)))
             if (!flush_pending()) return false;
         if (pending_.empty()) {pending_target_=target;pending_encoder_=encoder;}
         if (!pending_.capacity()) pending_.reserve(world_indirect_limit);
         pending_.push_back(run);
+        if (new_block()) {
+            ++pending_blocks_;pending_block_candidates_=0;
+            pending_pose_page_=run.pose_page;pending_camera_page_=run.camera_page;
+        }
+        if (run.indirect) ++pending_block_candidates_;
         // Bindings and arena pages can be evicted during subsequent source
         // admission. Keep exact resource identities until the encoder owns them.
         at1HalBindGroupAddRef(run.material);
         at1HalBufferAddRef(run.vertices);
-        at1HalBufferAddRef(run.pose_page);
-        at1HalBufferAddRef(run.camera_page);
+        if (run.camera) at1HalBindGroupAddRef(run.camera);
+        if (run.pose_page) at1HalBufferAddRef(run.pose_page);
+        if (run.camera_page) at1HalBufferAddRef(run.camera_page);
         return true;
     }
 public:
@@ -8035,8 +8099,8 @@ public:
         return pass_;
     }
     bool record(At1HalEncoder encoder,const WorldAttachments &target,const WorldPaint &run) {
-        if (run.indirect) {
-            if (!enqueue_indirect(encoder,target,run)) return false;
+        if (run.native) {
+            if (!enqueue_native(encoder,target,run)) return false;
         } else {
             if (!flush_pending()) return false;
             copies(encoder,target,run);
@@ -8052,7 +8116,7 @@ public:
         const scene_snapshot_batch::Rect writes{sc[0],sc[1],sc[2],sc[3]};
         if (run.writes&scene_snapshot_batch::color) color_snapshot_.written(writes);
         if (run.writes&scene_snapshot_batch::depth) exact_snapshot_.written(writes);
-        if (!run.indirect) (run.native ? native_draws : effect_draws)+=run.paint(commands_);
+        if (!run.native) effect_draws+=run.paint(commands_);
         return true;
     }
 };
