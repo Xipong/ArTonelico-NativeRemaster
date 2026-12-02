@@ -159,6 +159,13 @@ class AttackCaption(unittest.TestCase):
                             PROJECT/'native/at1_story_controls.cpp', PROJECT/'native/at1_font_raster.cpp',
                             '-Wl,--gc-sections', '-o', exe], check=True, timeout=90)
             subprocess.run([exe, ELF], check=True, timeout=20)
+            campaign = importlib.import_module('compile_campaign_targets')
+            authored = campaign.story.load_json(PROJECT/'localization/ru-campaign/ui.targets.json')
+            image = ELF.read_bytes()
+            payload, _ = campaign.ui.compile_package(image, campaign.ui_catalog(image, authored))
+            package = out/'ui.at1ui'
+            package.write_bytes(payload)
+            subprocess.run([exe, ELF, package], check=True, timeout=20)
 
 
 if __name__ == '__main__':

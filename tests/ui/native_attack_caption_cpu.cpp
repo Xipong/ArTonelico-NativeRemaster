@@ -185,6 +185,47 @@ auto authored_route(at1_text::Mode mode) {
     return result;
 }
 
+void prove_action_catalog(const std::filesystem::path &catalog,std::span<const std::uint8_t> elf) {
+    std::string error;
+    const auto configured=ui::configure(catalog,elf,at1_text::Mode::observe_only,{},error);
+    check(configured,error.c_str());
+    constexpr unsigned end=309, exit_pc=0x1fff000;
+    unsigned named=0, new_titles=0;
+    for(unsigned index=0;index<=end;++index) {
+        Cpu c{};
+        c.r[4].w[0]=index;
+        c.r[31].w[0]=exit_pc;
+        gen::unit_0020(c,302,0); // 183dec, select the actual retail action descriptor
+        check(c.pc==exit_pc,"action descriptor selector did not return");
+        const auto row=c.r[2].w[0];
+        if(index==end) {
+            check(!row,"out-of-range action unexpectedly selected");
+            break;
+        }
+        check(row,"in-range retail action descriptor missing");
+        c.r[4].w[0]=row;
+        gen::unit_0020(c,303,0); // 183e14, exact source used by 1f4318's banner
+        check(c.pc==exit_pc && c.r[2].w[0],"action title selector did not return a source");
+        const auto title=c.r[2].w[0];
+        if(!ld8(title))continue;
+        ++named;
+        const auto target_index=ui::find_source(title);
+        if(target_index==ui::state.targets.size())
+            throw std::runtime_error("untranslated retail action slot "+std::to_string(index));
+        if(index<232 || index>263)continue;
+        ++new_titles;
+        const auto &target=ui::state.targets[target_index];
+        const auto layout=ui::attack_caption_layout(target);
+        // No font metrics are supplied, so every glyph consumes the entire
+        // stock cell. The real proportional run can only get narrower.
+        check(target.target!=target.original && layout.cell==cell &&
+              layout.ink_width && layout.plate_width<=640,"new action lettering outside the stock banner envelope");
+    }
+    check(named==298 && new_titles==32,"retail nonempty action selector coverage drift");
+    std::cout<<"PASS "<<named<<" retail action titles, "<<new_titles
+             <<" newly localized titles fit at stock cell size\n";
+}
+
 void prove_generic_centering() {
     // The same retail 1325d0/1326a0 consumer used by a full-reveal card
     // label. Only the widget descriptor is controlled; its actual centering
@@ -257,9 +298,18 @@ void prove_original_chain() {
 #endif
 
 int main(int argc,char **argv) try {
-    check(argc==2,"expected retail ELF");
+    const bool catalog=argc==3;
+    check(argc==2 || catalog,"expected retail ELF and optional campaign UI package");
     const auto elf=ui::read(argv[1],16u<<20);
     std::copy(elf.begin()+0x1000,elf.begin()+0x1000+0x97a6b8,g_ram+0x100000);
+#ifdef CAPTION_AOT
+    if(catalog) {
+        prove_action_catalog(argv[2],elf);
+        return 0;
+    }
+#else
+    check(!catalog,"campaign action catalog requires retail selectors");
+#endif
     check(ld32(0x6e7d60)==source && ld32(0x6e7d64)==source,"retail action row");
     ui::state.configured=true;ui::state.mode=at1_text::Mode::present;ui::state.proportional=true;ui::state.base=translated;
     ui::Target row;row.source=source;row.pointer=translated;row.original.assign(g_ram+source,g_ram+source+17);
