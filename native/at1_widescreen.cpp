@@ -1300,6 +1300,61 @@ bool Patch::prepare_encounter_type0(Cpu &c) noexcept {
 }
 
 namespace {
+struct MenuBackdropTile {
+    unsigned descriptor, sprite, texture, x, y, width, height;
+};
+constexpr MenuBackdropTile menu_backdrop_edges[]{
+    {0x4194c0,0x4126c8,49,  0,  0,256,171},
+    {0x4194f0,0x4126dc,49,  0,171,171, 85},
+    {0x419580,0x412718,50,  0,256,128, 77},
+    {0x4192b0,0x4125e8,47,  0,333,256,115},
+    {0x418f80,0x412494,45,540,  0,100,115},
+    {0x419670,0x41276c,51,547,115, 93, 77},
+    {0x419610,0x412758,51,477,192,163,256},
+};
+
+std::optional<screen_source::Draw> extend_menu_backdrop(const Cpu &c,const screen_source::Draw &draw) {
+    namespace coord=::at1::ui_coordinates::source;
+    const auto scale=coord::source_x_scale();
+    if(!(scale>0.f && scale<1.f) || draw.count!=2 || draw.topology!=scene_source::WorldTopology::rectangle ||
+       !draw.textured || !draw.fixed_uv || draw.material_only || draw.paint || draw.canvas)return {};
+    const auto sp=c.r[29].w[0],sprite=c.r[17].w[0];
+    const auto *tile=std::find_if(std::begin(menu_backdrop_edges),std::end(menu_backdrop_edges),
+        [sprite](const auto &edge) {return edge.sprite==sprite;});
+    if(tile==std::end(menu_backdrop_edges) || !stack_fits(sp,2456) ||
+       type0_descriptor(sp)!=tile->descriptor || ld64(sp+2312)!=0x1163f4 ||
+       ld64(sp+2352)!=0x11907c || ld64(sp+2368)!=0x2bf88c)return {};
+    // Items draws 2BF828 directly. The Main wrapper has a second caller
+    // for the fade; match the steady menu's return above the wrapper too.
+    const auto caller=ld64(sp+2432);
+    if(caller!=0x2c494c && !(caller==0x2bef44 && ld64(sp+2448)==0x2bf654))return {};
+    const auto descriptor=tile->descriptor;
+    const auto image=at1_texture_manager::descriptors+tile->texture*at1_texture_manager::stride;
+    if(ld32(descriptor)!=sprite || ld32(descriptor+8) || ld32(descriptor+12) ||
+       ld16(descriptor+4)!=tile->x || ld16(descriptor+6)!=tile->y ||
+       ld16(sprite)!=tile->texture || ld16(sprite+10)!=tile->width || ld16(sprite+12)!=tile->height ||
+       draw.texture.image!=at1_texture_manager::image_source(image) || draw.texture.surface)return {};
+    constexpr unsigned units=coord::gs_units;
+    constexpr unsigned gx=coord::gs_origin_x*units,gy=coord::gs_origin_y*units;
+    const auto &a=draw.vertices[0],&b=draw.vertices[1];
+    if(a.x!=gx+tile->x*units || b.x!=a.x+tile->width*units || a.y!=gy+tile->y*units ||
+       b.y!=a.y+tile->height*units || a.u!=ld16(sprite+2)*units+8 || b.u!=ld16(sprite+6)*units+24 ||
+       a.v!=ld16(sprite+4)*units+8 || b.v!=ld16(sprite+8)*units+24)return {};
+    const bool left=tile->x==0;
+    const auto outer=(coord::gs_origin_x+coord::original_x(left?0:coord::width,coord::Anchor::center,scale))*units;
+    const auto fixed=left?std::floor(outer):std::ceil(outer);
+    if(fixed<0 || fixed>65535)return {};
+
+    // Keep the entire authored chart and its local material. Continue the
+    // outermost texel column, keeping the tile's original V mapping.
+    auto edge=draw;
+    edge.hud.reset();
+    edge.vertices[0].x=left?unsigned(fixed):b.x;
+    edge.vertices[1].x=left?a.x:unsigned(fixed);
+    edge.vertices[0].u=edge.vertices[1].u=left?a.u:b.u-units;
+    return edge;
+}
+
 bool field_menu_heading(const Cpu &c) noexcept {
     constexpr unsigned widget=0x419760;
     const auto leaf=c.r[29].w[0];
@@ -1355,6 +1410,14 @@ void Patch::submit_screen(Cpu &c,screen_source::Draw &draw) {
     }
     if(compose_ui() && at1_battle_hud::submit_harmonics(c,draw,at1_ui_screen::publish))return;
     at1_ui_screen::publish(c,draw);
+    if(compose_ui()) {
+        if(const auto edge=extend_menu_backdrop(c,draw)) {
+            // The extension changes local vertices only. Retire the same
+            // source register values that the original draw just published.
+            const auto submit=screen_source::submit.load(std::memory_order_acquire);
+            if(!submit || !submit(c,*edge))throw std::runtime_error("Native menu backdrop submission failed");
+        }
+    }
 }
 
 namespace {

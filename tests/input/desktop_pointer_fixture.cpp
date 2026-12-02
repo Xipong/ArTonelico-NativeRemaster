@@ -1,6 +1,6 @@
 #include "at1_backdrop_layout.hpp"
 #include "at1_widescreen.hpp"
-#include "at1_screen_source.hpp"
+#include "at1_ui_screen.hpp"
 
 void equipment_hook_002D5658(ps2::Cpu&);void equipment_hook_002D56AC(ps2::Cpu&);
 void reyv_stage4_initialize(ps2::Cpu&,std::uint32_t,std::uint32_t);void reyv_stage4_update(ps2::Cpu&,std::uint32_t,std::uint32_t);void reyv_child_resume(ps2::Cpu&,std::uint32_t,std::uint32_t);extern bool reyv_hold_stage4;
@@ -474,6 +474,103 @@ void shifted_dialogue_input() {
     complete(20,receipt);
     check(!session().presented(),"a new balloon lifetime adopted the old bank's author");
 }
+void menu_backdrop_art(ps2::at1_widescreen::Patch &patch,unsigned frame) {
+ namespace writer=ps2::at1_ui_screen;
+ namespace coord=::at1::ui_coordinates::source;
+ namespace material=ps2::scene_source;
+ using ps2::screen_source::Draw;
+ static std::vector<Draw> submitted;
+ const auto previous=ps2::screen_source::submit.exchange(+[](ps2::Cpu &,const Draw &draw) {
+  submitted.push_back(draw);return true;
+ });
+ constexpr unsigned sp=0x1e00000,gx=coord::gs_origin_x*16,gy=coord::gs_origin_y*16;
+ const auto prepare=[&](unsigned descriptor) {
+  ps2::Cpu c{};
+  c.r[29].w[0]=sp;
+  c.r[17].w[0]=ps2::ld32(descriptor);
+  c.r[18].w[0]=ps2::ld16(c.r[17].w[0]);
+  c.r[20].w[0]=gx+ps2::ld16(descriptor+4)*16;
+  c.r[21].w[0]=gy+ps2::ld16(descriptor+6)*16;
+  ps2::st64(sp+40,descriptor);
+  ps2::st64(sp+48,0x114a70);
+  ps2::st64(sp+80,0x118b90);
+  ps2::st64(sp+2312,0x1163f4);
+  ps2::st64(sp+2352,0x11907c);
+  ps2::st64(sp+2368,0x2bf88c);
+  return c;
+ };
+ ps2::st64(0xa7a778,0x3f8000005f434241ULL);
+ ps2::st32(0xa7a798,0x182);
+ constexpr unsigned left[]{0x4194c0,0x4194f0,0x419580,0x4192b0};
+ constexpr unsigned right[]{0x418f80,0x419670,0x419610};
+ constexpr unsigned inner[]{gx,gx+coord::width*16};
+ constexpr unsigned outer[]{gx-1707,gx+coord::width*16+1707};
+ check(patch.begin_frame(frame),"menu background fixture did not own a frame");
+ const auto verify=[&](unsigned side,const auto &rows) {
+  unsigned top=gy;
+  for(const auto descriptor:rows) {
+   auto c=prepare(descriptor);
+   auto draw=writer::sprite(c,writer::Writer::sprite);
+   draw.frame=frame;
+   draw.hud.emplace();
+   auto &context=draw.material.contexts[0];
+   context.fields=material::WorldMaterialContext::blend|material::WorldMaterialContext::test;
+   context.blend_value=0x85;
+   context.test_value=0x5000;
+   submitted.clear();
+   patch.submit_screen(c,draw);
+   check(submitted.size()==2,"authored menu edge failed to submit its extension");
+   const auto &original=submitted[0],&edge=submitted[1];
+   check(original.hud && !edge.hud && edge.frame==draw.frame && edge.texture==draw.texture &&
+         edge.material.contexts[0].fields==context.fields &&
+         edge.material.contexts[0].blend_value==context.blend_value &&
+         edge.material.contexts[0].test_value==context.test_value &&
+         edge.material.primitive_value==original.material.primitive_value &&
+         edge.material.color_value==original.material.color_value &&
+         edge.material.uv_value==original.material.uv_value,
+         "extension changed the texture owner, retired state, or pointer evidence");
+   const auto &start=draw.vertices[0],&end=draw.vertices[1];
+   const auto u=side?end.u-16:start.u;
+   check(edge.vertices[0].x==(side?inner[side]:outer[side]) &&
+         edge.vertices[1].x==(side?outer[side]:inner[side]) &&
+         edge.vertices[0].u==u && edge.vertices[1].u==u && start.y==top,
+         "extension overlapped the center, sampled an atlas neighbor, or left a gap");
+   for(unsigned i=0;i<2;++i) {
+    const auto &source=draw.vertices[i];
+    check(writer::xyz(original.vertices[i])==writer::xyz(source) &&
+          writer::uv(original.vertices[i])==writer::uv(source) &&
+          original.vertices[i].rgba==source.rgba &&
+          edge.vertices[i].y==source.y && edge.vertices[i].v==source.v &&
+          edge.vertices[i].z==source.z && edge.vertices[i].rgba==source.rgba,
+          "extension changed the original chart or lost source V, tint or depth");
+   }
+   top=end.y;
+  }
+  check(top==gy+coord::height*16,"extension did not reach the bottom of the chart");
+ };
+ for(const unsigned caller:{0x2bef44u,0x2c494cu}) {
+  ps2::st64(sp+2432,caller);
+  ps2::st64(sp+2448,caller==0x2bef44?0x2bf654:0);
+  verify(0,left);verify(1,right);
+ }
+ auto c=prepare(left[0]);
+ auto draw=writer::sprite(c,writer::Writer::sprite);
+ const auto unchanged=[&](const char *failure) {
+  submitted.clear();patch.submit_screen(c,draw);check(submitted.size()==1,failure);
+ };
+ ps2::st64(sp+2432,0x2bef44);ps2::st64(sp+2448,0x2befe4);
+ unchanged("fade reused the menu background extension");
+ ps2::st64(sp+2432,0x2ccc10);
+ unchanged("another parent reused the menu background extension");
+ ps2::st64(sp+2432,0x2c494c);
+ draw.vertices[0].x+=16;
+ unchanged("moving menu artwork was extended from the settled position");
+ draw.vertices[0].x-=16;
+ ::at1::camera::publish_x_scale(::at1::camera::classic_x_scale);
+ unchanged("4:3 menu emitted a widescreen extension");
+ patch.finish_frame(frame);
+ ps2::screen_source::submit.store(previous);
+}
 void docked_menu_art(const char *elf_path){
  fixture();
  std::ifstream input(elf_path,std::ios::binary);
@@ -509,6 +606,7 @@ void docked_menu_art(const char *elf_path){
    patch.finish_frame(frame);
   }
  }
+ menu_backdrop_art(patch,frame+1);
 }
 int main(int argc,char **argv){try{
  check(argc==2 || argc==3 || argc==4,"image argument");std::ifstream input(argv[1],std::ios::binary);
