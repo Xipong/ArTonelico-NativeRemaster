@@ -926,7 +926,7 @@ inline void draw(Cpu &c,unsigned state) {
     begin_binding(state);
     const auto submit=at1_geometry::world_submit.load(std::memory_order_acquire);
     const auto submit_group=at1_geometry::world_batch_submit.load(std::memory_order_acquire);
-    if(!submit || !submit_group)throw std::runtime_error("HiP persistent scene consumer is unavailable");
+    if(!submit)throw std::runtime_error("HiP persistent scene consumer is unavailable");
     const auto camera=model_camera(binding.common);
     const auto mode=uv_mode(program_index(binding.program));
     const auto common_attributes=read<std::uint32_t>(binding.common+216);
@@ -955,7 +955,7 @@ inline void draw(Cpu &c,unsigned state) {
         if(grouped && mode!=UvMode::animated)group.reserve(std::min(group_limit,part->meshes.size()));
         const auto flush_group=[&] {
             if(group.empty())return;
-            if(!submit_group(c,0,std::move(group)))throw std::runtime_error("HiP authored scene group submission failed");
+            if(!submit_group || !submit_group(c,0,std::move(group)))throw std::runtime_error("HiP authored scene group submission failed");
             group.clear();
         };
         // Coefficients are bound by the authored section, and slots not
