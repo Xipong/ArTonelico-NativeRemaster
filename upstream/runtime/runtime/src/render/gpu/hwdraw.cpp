@@ -660,6 +660,8 @@ struct Gpu {
     Context *ctx = nullptr;
     At1HalBindGroupLayout render_layout = nullptr;
     At1HalPipelineLayout render_pl = nullptr;
+    At1HalBindGroupLayout fork_alpha_layout = nullptr;
+    At1HalPipelineLayout fork_alpha_pl = nullptr;
     At1HalBindGroupLayout world_layout = nullptr;
     At1HalBindGroupLayout world_camera_layout = nullptr;
     At1HalPipelineLayout world_pl = nullptr;
@@ -852,7 +854,7 @@ At1HalRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_o
     fs.targetCount = l.live_exact_depth ? 1u : std::size(targets);
     fs.targets = targets;
     At1HalRenderPipelineDescriptor d = AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
-    d.layout = world ? g_gpu.world_pl : g_gpu.render_pl;
+    d.layout = world ? g_gpu.world_pl : l.reads_fork_alpha ? g_gpu.fork_alpha_pl : g_gpu.render_pl;
     d.vertex.module = g_gpu.render_module;
     d.vertex.entryPoint = sv(l.reads_fork_alpha ? "vs_ct24_fork" : l.sloped_depth ? "vs_depth" : "vs");
     d.vertex.bufferCount = 1;
@@ -1264,6 +1266,18 @@ bool build_layouts(Context &c) {
         return at1HalDeviceCreatePipelineLayout(c.device, &d);
     };
     G.render_pl = pipeline_layout({G.render_layout});
+    // The full CT24 raster needs only its flat setup, view and retained
+    // alpha. Do not expand the general Screen layout or bind unused images,
+    // a sampler, geometry arena or destination-depth snapshot.
+    auto fork_setup=rl[0],fork_view=rl[2];
+    fork_setup.visibility=fork_view.visibility=At1HalShaderStage_Vertex;
+    G.fork_alpha_layout=make_layout(c,{fork_setup,fork_view,rl[7]});
+    if (!G.fork_alpha_layout) return false;
+    G.fork_alpha_pl=pipeline_layout({G.fork_alpha_layout});
+    if (!G.fork_alpha_pl) {
+        at1HalBindGroupLayoutRelease(std::exchange(G.fork_alpha_layout,nullptr));
+        return false;
+    }
     rl[0].visibility=At1HalShaderStage_Vertex|At1HalShaderStage_Fragment;
     rl[2].buffer.hasDynamicOffset=true;
     auto model=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
@@ -7450,6 +7464,20 @@ At1HalBindGroup create_scene_material_group(const SceneBindingKey &key) {
     return memlog::new_group(g_gpu.ctx->device,&desc);
 }
 
+At1HalBindGroup create_fork_alpha_group(At1HalBuffer view,At1HalTextureView retained) {
+    auto setup=AT1_HAL_BIND_GROUP_ENTRY_INIT;
+    setup.binding=0;setup.buffer=LV.sbuf;setup.size=AT1_HAL_WHOLE_SIZE;
+    auto viewport=AT1_HAL_BIND_GROUP_ENTRY_INIT;
+    viewport.binding=2;viewport.buffer=view;viewport.size=AT1_HAL_WHOLE_SIZE;
+    auto alpha=AT1_HAL_BIND_GROUP_ENTRY_INIT;
+    alpha.binding=7;alpha.textureView=retained;
+    const At1HalBindGroupEntry entries[]{setup,viewport,alpha};
+    auto desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+    desc.layout=g_gpu.fork_alpha_layout;
+    desc.entryCount=std::size(entries);desc.entries=entries;
+    return memlog::new_group(g_gpu.ctx->device,&desc);
+}
+
 WorldParameters own_world_uv_slice(NativeBufferSlice slice) {
     at1HalBufferAddRef(slice.buffer);
     return {slice,SceneBuffer(slice.buffer,[](At1HalBuffer buffer){at1HalBufferRelease(buffer);})};
@@ -10640,10 +10668,8 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             if (inherit_alpha) {
                 const auto look=fork_alpha_look();
                 if (op.src->color!=op.g->color && pipeline_for(look,false,false)) {
-                    fork_alpha_group.reset(create_scene_material_group({
-                        LV.sbuf,LV.dummy_buf,op.g->view_buf,LV.dummy_view,
-                        native_texture_decoder.sampler(nullptr),LV.dummy_view,op.src->color_view,
-                        op.g->depth_owner->snapshot_view}));
+                    const SceneEncodeTime::Scope timed(scene_time,SceneEncodeTime::material_bind);
+                    fork_alpha_group.reset(create_fork_alpha_group(op.g->view_buf,op.src->color_view));
                 }
                 if (fork_alpha_group) initialize->reads_fork_alpha=true;
                 else initialize=nullptr;
