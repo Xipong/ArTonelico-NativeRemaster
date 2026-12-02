@@ -69,6 +69,7 @@ struct NativeFinish {
     bool entered{},released{};
 } native_finish;
 std::size_t world_pending_draws{};
+bool world_publication_waiting{};
 std::uintptr_t encoder_id=20000;
 bool queue_empty = true;
 bool trace_present_completion=false;
@@ -139,7 +140,10 @@ std::uint64_t scene_encounter_field(std::uint64_t bank) {
 void scene_submitted() { std::abort(); }
 void memlog_report(void *, void *, std::uint64_t) { std::abort(); }
 }
-namespace ps2::renderer { std::uint64_t input_source_frame() noexcept {return 1;} }
+namespace ps2::renderer {
+std::uint64_t input_source_frame() noexcept {return 1;}
+bool world_publication_waiting() noexcept { return fake::world_publication_waiting; }
+}
 namespace ps2 {
 void native_pointer_presented(std::uint64_t frame, bool success) {
     native_pointer_presented(frame,success,true);

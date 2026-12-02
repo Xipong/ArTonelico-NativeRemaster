@@ -41,6 +41,7 @@ void credits_and_lifetimes() {
     auto refuse = [&](Ticket t) noexcept { refused = t; return false; };
     assert(stream.try_publish(initial, std::move(pending), refuse) == Publish::full);
     assert(!refused.serial && pending.get() == identity);
+    assert(!stream.producer_waiting_for_space()); // fullness alone does not park the author
     assert(stream.consume(b, initial, unexpected) == Delivery::unknown_ticket);
     assert(stream.consume({a.serial, 99}, initial, unexpected) == Delivery::unknown_ticket);
     unsigned waits = 0;
@@ -48,9 +49,9 @@ void credits_and_lifetimes() {
         ++waits;
         // Completion after arming but before sleeping changes the expected
         // word; the author cannot sleep on a credit that was already retired.
-        assert(word.load() == expected);
+        assert(word.load() == expected && stream.producer_waiting_for_space());
         assert(stream.consume(a, initial, [&](const auto &work) { assert(*work.group == 1); }) == Delivery::delivered);
-        assert(word.load() != expected);
+        assert(word.load() != expected && !stream.producer_waiting_for_space());
     });
     assert(waits == 1 && wakes == 1);
     assert(stream.try_publish(initial, std::move(pending), refuse) == Publish::bus_refused);

@@ -2305,7 +2305,8 @@ void publish() try {
             return optional_finish.can_prepare(g_live_submissions.epoch,record_cost,PresentationClock::now()) &&
                 optional_finish.start(parallel);
         };
-        const bool reserve=paired && PresentationClock::now()<deadline && (!async_finish || can_warm());
+        const bool reserve=paired && PresentationClock::now()<deadline &&
+            !renderer::world_publication_waiting() && (!async_finish || can_warm());
         const auto published=PresentationClock::now();
         midpoint={};
         const auto &a=output->left();
@@ -5587,7 +5588,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
     const bool prequeue=pass==MotionPass::prequeue;
     if (!motion::enabled() || !requested.ordinal || requested.ordinal>::at1::scene_motion::max_interior_slots ||
         requested.hz!=unsigned(host_presentation::source_edge.motion_hz()) ||
-        (prepare_only && !motion::async_finish))
+        (prepare_only && !motion::async_finish) || renderer::world_publication_waiting())
         return PictureAdmission::no_work;
     const auto key=motion::finish_key(requested);
     const bool exact_warm=motion::early_slot.ordinal && key==motion::finish_key(motion::early_slot);
@@ -5798,7 +5799,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
         motion::owns_held_source(pending,now);
     const auto &right=motion::right.picture;
     slot.spare=motion::held(right,now) && preview(now)==now &&
-        (pending==pair.after || middle_due);
+        (pending==pair.after || middle_due) && !renderer::world_publication_waiting();
     const auto &left=motion::left.picture;
     auto *middle=motion::held_world.at(requested.deadline);
     // Retire the exact FIFO source at most once. A late grid turn cannot skip
@@ -5898,7 +5899,8 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
 } // namespace
 
 void prepare_nominal_motion(const ScheduledMotionSlot &slot) {
-    if (!slot.ordinal || !motion::async_finish || scheduled_picture_available()) return;
+    if (!slot.ordinal || !motion::async_finish || renderer::world_publication_waiting() ||
+        scheduled_picture_available()) return;
     namespace hp=host_presentation;
     {
         const auto pair=scheduled_motion_pair();
@@ -6061,7 +6063,8 @@ bool pending_midpoint_turn() {
     // Never hold the native queue for a planned/missing GPU receipt. An already
     // drawable midpoint gets at most one turn for this source pair, only
     // while both queue and presentation clocks have spare source capacity.
-    if (motion::midpoint.yielded || (!motion::recipe && !motion::midpoint.plan)) return false;
+    if (motion::midpoint.yielded || (!motion::recipe && !motion::midpoint.plan) ||
+        renderer::world_publication_waiting()) return false;
     const auto pair=scheduled_motion_pair();
     const auto now=PresentationClock::now();
     if (pair.midpoint==PresentationClock::time_point{} || now<pair.midpoint ||

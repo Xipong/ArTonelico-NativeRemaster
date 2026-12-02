@@ -14,6 +14,7 @@ namespace ps2::renderer {
 std::uint32_t g_setup_generation{};
 at1::hud_source::TextureSource benchmark_texture;
 std::uint64_t input_source_frame() noexcept { return frame_count()+1; }
+bool world_publication_waiting() noexcept {return false;}
 at1::hud_source::TextureSource source_texture(unsigned) {return benchmark_texture;}
 std::array<scene_source::ImageSource,6> source_texture_mips(unsigned) {return {};}
 }

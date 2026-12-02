@@ -1273,6 +1273,32 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
             check(sample.span_ns==ee_span && sample.offset_ns==expected,"scheduled sampling used transport rather than authored time");
             untouched();
         }
+    } else if (scenario=="world-pressure") {
+        const auto submits=fake::submissions,acquires=fake::acquisitions;
+        advance(request.deadline-pair.record_lead);
+        fake::world_publication_waiting=true;
+        prepare_nominal_motion(request);
+        check(!fake::midpoint_draws && fake::submissions==submits && fake::acquisitions==acquires,
+              "optional preparation held a render turn while required publication waited");
+        fake::world_publication_waiting=false;
+        prepare_nominal_motion(request);
+        prepare(request);
+        advance(request.deadline);
+        fake::world_publication_waiting=true;
+        check(attempt()==PictureAdmission::no_work && fake::submissions==submits && fake::acquisitions==acquires,
+              "a finished optional pose spent queue or surface credit while the author waited");
+        untouched();
+        advance(last);
+        service_gpu_presentation(false,nullptr,true);
+        post::drain();
+        fake::expect_ack(2,pending,true);
+        check(fake::submissions==submits+1 && fake::acquisitions==acquires+1 &&
+              !motion::shown && !g_pending_present_source,
+              "authored pressure displaced the exact original");
+        fake::world_publication_waiting=false;
+        finish_motion_output();
+        std::printf("native runtime motion %.*s: PASS\n",int(scenario.size()),scenario.data());
+        return;
     } else if (scenario=="measured-lead") {
         fake::motion_record_wall_ns=2'400'000;
         const auto submissions=fake::submissions,acquisitions=fake::acquisitions;
@@ -1346,6 +1372,7 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
             }
             if (scenario=="acquire-failure") fake::acquire=At1HalSurfaceGetCurrentTextureStatus_Timeout;
             if (scenario=="acquire-expiry") fake::after_acquire=[&] { advance(request.expires); };
+            if (scenario=="acquire-pressure") fake::after_acquire=[] { fake::world_publication_waiting=true; };
             if (scenario=="acquire-resize") fake::after_acquire=[] {
                 at1::window_ui::publish_display({1280,720,1280,720,2});
             };
@@ -1399,7 +1426,7 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
                       fake::submitted_commands.size()==first_command && fake::submissions==submitted,
                       "failed acquire still submitted or displayed its nominal draw");
                 fake::acquire=At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal;
-            } else if (scenario=="acquire-expiry" || scenario=="acquire-resize") {
+            } else if (scenario=="acquire-expiry" || scenario=="acquire-resize" || scenario=="acquire-pressure") {
                 check(result==PictureAdmission::completed && fake::presents==shown+1 && motion::shown==unique &&
                       fake::submitted_commands.size()==first_command+1 && fake::submissions==submitted+1,
                       "invalidated drawable did not close with only the legal blit");

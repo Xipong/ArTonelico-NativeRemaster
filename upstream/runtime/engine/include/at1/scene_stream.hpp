@@ -79,6 +79,12 @@ public:
             std::invoke(wait, slot.state, std::uint32_t(waiting));
     }
 
+    // Render owner only. A blocked author has wrapped onto the oldest
+    // unretired slot. The existing per-credit word is the wait receipt.
+    bool producer_waiting_for_space() const noexcept {
+        return slots_[read_].state.load(std::memory_order_acquire)==waiting;
+    }
+
     template<class Visit>
     [[nodiscard]] Delivery consume(Ticket ticket, Stamp current, Visit &&visit,
                                    StampScope scope=StampScope::target)

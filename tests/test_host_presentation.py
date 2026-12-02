@@ -461,7 +461,8 @@ Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn, double budget
             gpu::seal(h.arg0);
         }
 '''
-        receive_source = 'namespace ps2::renderer {\n' + scope(gs, 'static void receive_source_marker(') + '\n}\n'
+        receive_source = 'namespace ps2::renderer {\n' + '\n'.join(scope(gs, name) for name in (
+            'static void receive_source_marker(', 'bool world_publication_waiting()')) + '\n}\n'
         gpu_owner = 'namespace ps2::renderer::gpu {\n' + '\n'.join(scope(gpu, name) for name in (
             'bool clocked_original(', 'PresentationClock::time_point original_surface_deadline(',
             'bool pending_source_precedes(', 'PreparedOriginal prepared_original(',
@@ -489,7 +490,7 @@ Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn, double budget
                 binary = self.out/'source-turn'
                 subprocess.run(compiler+['-std=c++20','-DPS2_GPU','-Wall','-Wextra','-Werror','-pthread',
                                          '-I'+str(runtime/'host'),'-I'+str(runtime/'runtime/include'),'-I'+str(ROOT/'native'),
-                                         '-I'+str(runtime/'runtime/src'),
+                                         '-I'+str(runtime/'runtime/src'),'-I'+str(runtime/'engine/include'),
                                          '-I'+str(self.out),str(ROOT/'tests/source_turn_cpu.cpp'),'-o',str(binary)],
                                check=True,timeout=90)
                 result=subprocess.run([str(binary)],capture_output=True,text=True,timeout=10)

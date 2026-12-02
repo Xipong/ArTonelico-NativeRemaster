@@ -224,7 +224,10 @@ bool submit_world_work(authored_scene::transport::WorkStream<Capacity,Work> &str
         const tail_trace::Scope stall("ee-world-lease-wait", frame_count(),kind,0,
                                       std::chrono::microseconds(50));
         queue::render().flush();
-        stream.wait_for_space(queue::wait);
+        stream.wait_for_space([first=true](auto &state, auto expected) mutable {
+            if (std::exchange(first,false)) queue::render().wake();
+            queue::wait(state,expected);
+        });
     }
 }
 
@@ -1438,6 +1441,10 @@ void post_present() {
     }
 }
 
+bool world_publication_waiting() noexcept {
+    return g_world_draws.producer_waiting_for_space() || g_world_preparations.producer_waiting_for_space();
+}
+
 Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_present, double budget_ms) {
     queue::role() = queue::Role::Render;
 #ifdef PS2_GPU
@@ -1481,8 +1488,10 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
                     std::memcpy(&future,payload,sizeof future);
                     reserve_submission=gpu::reserve_original_submission(original.token,future);
                 }
+                const bool producer_waiting=!reserve_submission &&
+                    (queue::render().producer_waiting_for_space() || (motion && world_publication_waiting()));
                 const auto turn = source_turn.before_work(original.token, original.deadline, now,
-                    queue::render().producer_waiting_for_space(),reserve_submission);
+                    producer_waiting,reserve_submission);
                 if (turn == Turn::wait) return Rendered::source_turn;
                 if (turn == Turn::present) return Rendered::busy;
             }

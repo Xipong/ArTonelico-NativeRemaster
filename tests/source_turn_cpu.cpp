@@ -3,6 +3,7 @@
 #include "presentation.hpp"
 #include "ps2/at1_tail_trace.hpp"
 #include "render/gpu/gpu.hpp"
+#include "at1/scene_stream.hpp"
 #include <cassert>
 #include <cstring>
 #include <deque>
@@ -50,6 +51,7 @@ Ring &render(){return ring;}
 void notify(std::atomic<unsigned> &){++ring.wakes;}
 }
 std::atomic<unsigned> g_received_sources{0};
+at1::scene_transport::WorkStream<2,unsigned> g_world_draws{queue::notify},g_world_preparations{queue::notify};
 namespace gpu {
 bool g_scheduled_presentation=true,g_scheduled_window_visible=true,g_surface=true,allow_submit=true;
 unsigned g_surface_width=1,g_surface_height=1;
@@ -245,7 +247,38 @@ int main(int argc,char **){
         assert(f.render()==Rendered::presented && q::ring.pending.empty() &&
                renderer::g_received_sources==2);
     }
-    return 0;
+        {
+            Fixture f;
+            constexpr auto period=16'666'666ns;
+            const auto deadline=hp::boundary.deadline()+300us;
+            hp::source_edge.configure_motion(240);
+            hp::source_edge.time_motion_source(hp::source_edge.timing_epoch(),10,deadline-period,period);
+            gpu::g_picture.motion_deadline=deadline;
+            gpu::g_live_submissions.indexed=1;
+            q::ring.pending.push_front({q::kWorldScene,0});
+            now=deadline-100us;
+            using namespace at1::scene_transport;
+            auto &world=renderer::g_world_draws;
+            constexpr Stamp epoch{7,1};
+            Ticket a,b;
+            assert(world.try_publish(epoch,1,[&](Ticket t) noexcept {a=t;return true;})==Publish::queued);
+            assert(world.try_publish(epoch,2,[&](Ticket t) noexcept {b=t;return true;})==Publish::queued);
+            assert(world.try_publish(epoch,3,[](Ticket) noexcept {return false;})==Publish::full);
+            world.wait_for_space([&](auto &credit,auto expected) {
+                assert(credit.load()==expected && renderer::world_publication_waiting());
+                // The required world item ahead of the future marker can retire
+                // immediately. The future marker still cannot spend reserved GPU credit.
+                assert(f.render()==Rendered::source_turn && q::ring.pops==2 &&
+                       q::ring.pending.front().arg0==11 && renderer::g_received_sources==1);
+                assert(world.consume(a,epoch,[](const auto &w){assert(w.group==1);})==Delivery::delivered);
+            });
+            assert(!renderer::world_publication_waiting());
+            now=deadline;
+            service_gpu_presentation(false);
+            assert(shown==Frames{10} && f.render()==Rendered::presented);
+            assert(world.consume(b,epoch,[](const auto &w){assert(w.group==2);})==Delivery::delivered);
+        }
+        return 0;
     }
     {
         Fixture f;
