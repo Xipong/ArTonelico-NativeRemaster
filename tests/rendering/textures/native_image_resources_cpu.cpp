@@ -184,6 +184,43 @@ static void indexed_colors() {
            {0x81000000, 0x22334455, 0x81000002, 0x81000003}, "new material did not see palette update");
     equals(decode(*image, palette.get(), 0, false, 4, 1),
            {0x81000000, 0x81000001, 0x81000002, 0x81000003}, "old material lost frozen palette colors");
+
+    // Crop from a larger, strided image through a bank at nonzero offset.
+    for (const auto psm : {0x13u, 0x24u}) {
+        const unsigned colors = psm == 0x13u ? 256u : 16u;
+        constexpr unsigned stride = 48, w = 33, h = 15, base = 256;
+        constexpr std::array<std::uint32_t, 4> fixed{0, 0x001f, 0x83e0, 0x7c00};
+        constexpr std::array<std::uint32_t, 4> expanded{0, 0x110000f8, 0x9900f800, 0x11f80000};
+        std::array<std::uint32_t, 512> bank{};
+        std::bitset<512> covered;
+        for (unsigned j = 0; j < colors; ++j) {
+            bank[base + j] = ((0x80u + j % 4) << 24) | fixed[j % 4];
+            covered.set(base + j);
+        }
+        std::vector<std::uint8_t> bytes(psm == 0x13u ? stride * h : stride * h / 2);
+        std::vector<std::uint32_t> raw, expected;
+        for (unsigned y = 0; y < h; ++y) for (unsigned x = 0; x < stride; ++x) {
+            const auto k = x < w ? (x * 7 + y * 13) % (colors - 1) : colors - 1;
+            const auto off = y * stride + x;
+            if (psm == 0x13u) bytes[off] = std::uint8_t(k);
+            else bytes[off / 2] |= std::uint8_t(k << ((off % 2) * 4));
+            if (x < w) {
+                expected.push_back(expanded[k % 4]);
+                raw.push_back(bank[base + k]);
+            }
+        }
+        const auto src = owner.upload({psm}, {stride, h, psm}, bytes);
+        const auto verify = [&](unsigned cpsm = 0x0a) {
+            auto pal = owner.intern_palette(bank, covered);
+            return decode(*src, pal.get(), texa, true, w, h, cpsm, base);
+        };
+        check(verify() == expected, "full-bank decode changed a cropped indexed texture");
+        check(verify(1) == raw, "full CPSM24 bank lost inherited alpha");
+        covered.reset(base + colors - 1);
+        check(verify() == expected, "unused invalid palette index rejected a valid cropped texture");
+        covered.reset(base);
+        check(!verify(), "invalid selected index was used as a colour");
+    }
 }
 
 static void invalidity() {

@@ -298,6 +298,28 @@ inline std::optional<std::vector<std::uint32_t>> decode(const Image &image, cons
             (((value >> 10u) & 31u) << 19u) | (alpha << 24u);
     };
     std::vector<std::uint32_t> result(std::size_t(width) * height);
+    const unsigned colors = four ? 16u : 256u;
+    if (indexed && result.size() > colors) {
+        // Prove coverage once for this bank, not once for every texel. Keep
+        // the checked path for tiny crops and for sparse CLUTs: an unused
+        // invalid entry must not reject an otherwise valid crop.
+        unsigned known = 0;
+        while (known < colors && palette->valid[palette_first + known]) ++known;
+        if (known == colors) {
+            const auto *lookup = palette->entries.data() + palette_first;
+            std::array<std::uint32_t, 256> rgba;
+            if (palette_storage_format == 2 || palette_storage_format == 0x0a) {
+                std::transform(lookup, lookup + colors, rgba.begin(), expand16);
+                lookup = rgba.data();
+            }
+            for (unsigned y = 0; y < height; ++y) {
+                const auto *row = image.samples.data() + std::size_t(y) * image.width;
+                std::transform(row, row + width, result.data() + std::size_t(y) * width,
+                    [&](auto index) { return lookup[index & (colors - 1)]; });
+            }
+            return result;
+        }
+    }
     for (unsigned y = 0; y < height; ++y) for (unsigned x = 0; x < width; ++x) {
         auto value = image.samples[std::size_t(y) * image.width + x];
         if (indexed) {
