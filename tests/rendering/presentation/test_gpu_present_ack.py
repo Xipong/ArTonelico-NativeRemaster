@@ -217,6 +217,27 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn('canonical worker turn: nonblocking ingress, wake, exact ACK PASS', proc.stdout)
 
+    def test_worker_timing_is_opt_in(self):
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled), patch.dict(os.environ):
+                os.environ.pop('PS2_GPU_WGPU_TIME', None)
+                if enabled:
+                    os.environ['PS2_GPU_WGPU_TIME'] = '300'
+                proc = self.run_case(self.binary, 2, 'canonical-worker-turn')
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                pattern = r'worker jobs=[1-9][0-9]*\b' if enabled else r'worker jobs=0\b'
+                self.assertRegex(proc.stdout, pattern)
+
+    def test_bounded_trace_identifies_the_submission_that_blocks_a_source(self):
+        with patch.dict(os.environ, {'AT1_RENDER_TAIL_TRACE': '100:101'}):
+            proc = run_presentation_case(self.binary, 0, 'submission-index', depth=2)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        receipt = re.search(r'waited fence=(\d+) epoch=(\d+)', proc.stdout)
+        self.assertIsNotNone(receipt, proc.stdout)
+        fence, epoch = receipt.groups()
+        self.assertIn(f'kind=submission-index frame=100 a={fence} b={epoch} ', proc.stderr)
+        self.assertIn(f'kind=oldest-fence-index frame=101 a={fence} b={epoch} ', proc.stderr)
+
     def test_clocked_originals_keep_their_deadlines_and_fifo(self):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):

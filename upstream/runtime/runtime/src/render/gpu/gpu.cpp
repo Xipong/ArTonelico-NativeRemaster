@@ -1298,8 +1298,9 @@ struct LiveSubmissions {
             if (size>=budget) poll();
         }
         while (size >= budget) {
-            const LiveStep step{LiveStep::fence, route, frame, 0, size};
             const auto oldest = fences[(next + max_limit - size) % max_limit];
+            const LiveStep step{LiveStep::fence, route, frame, 0, size};
+            const tail_trace::Scope fence_trace{"oldest-fence-index",frame,oldest,epoch};
             at1HalDevicePoll(g_device, true, &oldest);
             require_live_device();
             collect();
@@ -1339,6 +1340,8 @@ struct LiveSubmissions {
                 static_cast<unsigned long long>(frame));
             exit_failed_presentation();
         }
+        if (step.tail.begin != tail_trace::Clock::time_point{})
+            tail_trace::event("submission-index",frame,fence,epoch,step.tail.begin,tail_trace::Clock::now());
         last=fence;
         g_window_payload_pool.submitted(fence);
         if (motion_seal) { seal_frame=motion_seal; seal_index=fence; seal_produced=host_presentation::Clock::now(); }

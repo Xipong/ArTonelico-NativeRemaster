@@ -530,6 +530,19 @@ int main(int argc, char **argv) {
         g_video_limits.maxTextureDimension2D = 16384;
         DisplaySource src{1, 640, 448, false};
         if (argc > 1) {
+            if (std::string_view(argv[1]) == "submission-index") {
+                LiveSubmissions traced;
+                traced.bind_queue();
+                fake::queue_empty=false;
+                const auto fence=traced.submit(command,"motion-draw",100);
+                for(unsigned n=1;n<LiveSubmissions::limit();++n) traced.submit(command,"source",100);
+                const auto before=fake::waited.size();
+                traced.admit("source",101);
+                check(fake::waited.size()==before+1 && fake::waited.back()==fence,"trace scenario did not wait for the intended submission");
+                std::printf("waited fence=%llu epoch=%llu\n",static_cast<unsigned long long>(fence),
+                            static_cast<unsigned long long>(traced.epoch));
+                return 0;
+            }
             if (std::string_view(argv[1]) == "retained-visibility") {
                 check(argc==3,"retained visibility backend missing");
                 verify_retained_visibility(src,argv[2]); return 0;
@@ -577,6 +590,9 @@ int main(int argc, char **argv) {
                 fake::expect_ack(1, frame, true);
                 check(!hold_for_canonical_present() && !pending_original_frame(),
                       "the completed source held another turn");
+                std::uint64_t worker_ns{}, worker_jobs{};
+                check(wt::post_totals(worker_ns,worker_jobs),"there was no submit worker");
+                std::printf("worker jobs=%llu\n",static_cast<unsigned long long>(worker_jobs));
                 set_scheduled_presentation(false);
                 std::puts("canonical worker turn: nonblocking ingress, wake, exact ACK PASS");
                 return 0;

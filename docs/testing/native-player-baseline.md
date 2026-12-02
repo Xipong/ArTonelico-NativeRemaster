@@ -255,6 +255,17 @@ The trace records EE World lease waits of 50 microseconds or longer.
 | `source-cpu-prepare` | command records before packing | palette loads for this source |
 | `native-scene-encoder-count` | physical prefixes plus final encoder | whether final encoder handed to worker |
 | `motion-record`, `motion-finish` | optional slot ordinal | slot expiry in steady-clock nanoseconds |
+| `submission-index` | submitted fence index | queue epoch |
+| `oldest-fence-index` | fence index the render owner waited for | queue epoch |
+
+Join the two index events on both fields to attribute a wait to the earlier
+submission's source frame. Include preceding source frames in the diagnostic
+range so the earlier submission is not excluded. These events identify the
+submission, not how long its commands ran on the GPU. Use a separate ordinary
+replay with the bounded trace disabled for frame pacing. Set
+`AT1_HAL_QUEUE_TIMING=1` for explicit whole-queue GPU timing; the window title
+does not collect GPU timestamps. `PS2_GPU_WGPU_TIME` still opts in to CPU
+timing, including time spent by the submit worker.
 
 The bounded source trace also reports `[world-materials]` with actual native
 material draws, destination effect draws, color/depth snapshot copies and
