@@ -30,6 +30,7 @@ void check(bool ok, const std::source_location where=std::source_location::curre
 bool raster(char32_t scalar, at1::native_ui::Glyph &glyph) {
     glyph.advance = 12;
     glyph.alpha4[0] = std::uint8_t(scalar);
+    glyph.alpha4[12] = std::uint8_t(scalar >> 8);
     // Column 2 exists in the actual 24px glyph ABI but is skipped by the
     // old floor(x*24/14) sampling. A 28px target must retain it.
     if (scalar != U' ') for (unsigned y = 0; y < 24; ++y) glyph.alpha4[y * 12 + 1] = 15;
@@ -434,7 +435,11 @@ int main() {
         check(submissions==before+1);
         check(!transport.click(ps2::pc_frame,30000,40000,false).owned);
         seal();
-        check(page::pointer_shown.root && captured.glyphs.size()==14);
+        check(page::pointer_shown.root);
+        std::u32string rendered_label;
+        for(const auto &quad:captured.glyphs)
+            rendered_label.push_back(char32_t(quad.glyph.alpha4[0]) | (char32_t(quad.glyph.alpha4[12]) << 8));
+        check(rendered_label==U"Настройки ПК");
         check(page::pointer_shown.bounds[0]==widget_box(rootplate,wide));
         // Root right-click is deliberately not advertised as Back.
         const auto &r=page::pointer_shown.bounds[0];
