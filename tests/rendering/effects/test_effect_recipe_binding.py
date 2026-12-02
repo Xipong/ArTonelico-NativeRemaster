@@ -5,8 +5,8 @@ from struct import pack, unpack_from
 import subprocess
 
 import pytest
-from rendering.effects.test_effect_hse_source import ROOT, capture, extract_hse_effect_sources
-from native_state_layout import RAM_SIZE, read_layout
+from rendering.effects.test_effect_hse_source import ROOT, archived_battle_ee, extract_hse_effect_sources
+from native_state_layout import RAM_SIZE
 from instrument_effect_source_units import authenticate_elf, transform_unit
 
 
@@ -18,21 +18,8 @@ def test_retail_mode17_before_author(tmp_path):
     authenticate_elf(Path(elf).read_bytes())
     _, animation, _, _, _, tim = extract_hse_effect_sources(tmp_path)
     logs = Path(os.environ['AT1_RETAINED_RUNS'])
-    with capture(logs, 'at-v16g-campaign-continue-6e28cb67c83b4db6a3a14bf195278c43',
-                 'campaign-evidence.zip', 'd3ef1ed7d91c539932f92dae10231648cb949ea4d841e64e78a7dcec8ddbdbf9') as z:
-        member, = [n for n in z.namelist() if n.endswith('f032000/report.state')]
-        with z.open(member) as source:
-            layout = read_layout(source)
-            assert layout.frame == 32000
-            source.seek(layout.cpu_offset)
-            cpu = source.read(layout.ram_offset-layout.cpu_offset)
-            ram = source.read(RAM_SIZE)
-        flat, = [n for n in z.namelist() if n.endswith('f028000/report.state')]
-        with z.open(flat) as source:
-            layout = read_layout(source)
-            assert layout.frame == 28000
-            source.seek(layout.cpu_offset)
-            flat_cpu = source.read(layout.ram_offset-layout.cpu_offset)
+    cpu, ram = archived_battle_ee(logs, 32000)
+    flat_cpu, _ = archived_battle_ee(logs, 28000, include_ram=False)
     u32 = lambda address: unpack_from('<I', ram, address)[0]
     sprite = u32(0x863dd0)+0xdfee0+28080
     table = u32(sprite+8)

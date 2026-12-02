@@ -613,9 +613,20 @@ bool fit_dialogue_balloon(Cpu &c) {
     const auto slot=state-16,index=(slot-0xc3fb98)/480,text=slot+64;
     const auto &owned=slots[index];
     if(!owned.metric||!owned.pointer||ld32(text)!=owned.pointer||ld16(slot)==0xffff)return false;
+    const auto opacity=ld16(state+12);
+    const auto phase=ld8(state+3);
+    // The retail fade draws the frame and tail, then skips the text at
+    // 13E864. The same portrait owns their placement during the fade.
+    const bool chrome_only=opacity>=30 && opacity<100 && (phase==1 || phase==2);
     // Only the actual dialogue draw caller, not the other 13f9e4 UI callers.
     if(!span(sp,176)||ld32(sp+120)!=0x13e864||c.r[19].w[0]!=sp+160||
-       ld8(state+2)!=0||ld16(state+12)!=100||c.r[15].w[0]!=0x58efe0)return false;
+       ld8(state+2)!=0||(opacity!=100 && !chrome_only)||c.r[15].w[0]!=0x58efe0)return false;
+    const auto context=c.r[22].w[0], caller=sp+128;
+    const bool draw_scope=span(caller,80) && ld32(caller+64)==0x13e9c0 && !(context&15u) &&
+        span(context,104) && std::int32_t(ld32(context+100))>=0;
+    const bool author_current=draw_scope && balloon_current() && balloon_draw.slot==slot &&
+        balloon_draw.draw_stack==sp && balloon_draw.context==context;
+    auto portrait=author_current ? linked_portrait(state,balloon_draw) : dialogue::PortraitLink{};
     require(guest_binding(c)&&ld32(0x1401e0)==0x02c0202d&&ld32(0x58efe0)==0x4177b0&&
             equal_owned(owned.layout_proof,owned.pointer,owned.layout),"published dialogue safe-area binding drift; terminate session");
     constexpr unsigned frame=0x4177b0;
@@ -671,18 +682,14 @@ bool fit_dialogue_balloon(Cpu &c) {
     auto origin=c.r[19].w[0];
     st32(origin,std::uint32_t(std::int64_t(std::int32_t(ld32(origin)))+dx));
     st32(origin+4,std::uint32_t(std::int64_t(std::int32_t(ld32(origin+4)))+dy));
-    const auto context=c.r[22].w[0];
-    const auto caller=sp+128;
-    // Every preceding native submission already occupies its ordered slot.
-    if (span(caller,80) && ld32(caller+64)==0x13e9c0 && !(context&15u) &&
-        span(context,104) && std::int32_t(ld32(context+100))>=0) {
+    // The safe area applies from the first visible frame. Only a proven
+    // portrait may additionally move the whole composition during the fade.
+    if (draw_scope && (!chrome_only || portrait)) {
         const auto scale=::at1::camera::active_x_scale();
         const auto baseline_x=std::int32_t(c.r[6].w[0]),baseline_y=std::int32_t(c.r[7].w[0]);
         std::optional<anchor::Plan> plan;
         const auto descriptor_dx=std::int32_t(ld32(c.r[15].w[0]+12));
         const auto layout_x=std::int32_t(ld32(sp+32));
-        const bool author_current=balloon_current() && balloon_draw.slot==slot &&
-            balloon_draw.draw_stack==sp && balloon_draw.context==context;
         if(author_current && actor_tip && rigid && !ld8(state+3) && !ld32(state+16) &&
             std::int64_t(layout_x)+descriptor_dx==x) {
             const auto origin=[&](::at1::dialogue_scene::Rect r) {
@@ -693,7 +700,7 @@ bool fit_dialogue_balloon(Cpu &c) {
         }
         dialogue::Placement placement{
             {baseline_x+left,baseline_y+top,baseline_x+right,baseline_y+bottom},x,baseline_x};
-        auto portrait=author_current && !plan ? linked_portrait(state,balloon_draw) : dialogue::PortraitLink{};
+        if (plan)portrait={};
         if (portrait && !(scale>0.f && scale<1.f))portrait={};
         if (portrait) {
             using ::at1::ui_coordinates::source::width;
@@ -703,7 +710,7 @@ bool fit_dialogue_balloon(Cpu &c) {
             if (!dx || placement.shift(scale)!=dx) {portrait={};placement.original_x=x;}
         }
         dialogue::begin(slot,caller,context,placement,bool(plan),plan ? plan->body_dx : 0,plan ? plan->tip_dx : 0,
-            portrait);
+            portrait,chrome_only);
     }
     return false;
 }

@@ -181,11 +181,17 @@ int main() {
         Surface menu_image{SurfaceKind::menu,90,100,true,true,true};
         ui.publish_environment(context);ui.reset_scene_timeline(7);ui.publish(menu_image,a);
         ui.click_window(100,px,py,fitted,45,false);check(!ui.take(100,90,command)); // no successful image yet
-        ui.shown_scene(7,100,false,a);ui.publish(menu_image,a);
+        ui.shown_scene(7,100,false,a,3);ui.publish(menu_image,a);
         ui.click_window(100,px,py,fitted,45,false);
         check(ui.take(100,90,command) && command.presented_frame==100);
         check(command.x==std::int64_t(px)*65536/cw && command.y==std::int64_t(py)*65536/ch);
         ui.click_window(100,0,0,fitted,45,false);check(!ui.take(100,90,command)); // displayed bounds own admission
+        auto obsolete=std::make_shared<PresentedGeometry>(*a);
+        ++obsolete->identity.epoch;
+        ui.shown_optional_scene(7,100,true,obsolete);
+        ui.click_window(104,px,py,fitted,45,false);
+        check(!ui.take(104,90,command)); // playout does not authorize stale geometry
+        ui.shown_scene(7,100,false,a,3);
 
         // No newly displayed image, even after the small source-history ring
         // has turned over. This is the host state after skipped/failed Present.

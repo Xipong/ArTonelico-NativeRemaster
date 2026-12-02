@@ -22,9 +22,9 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import instrument_ui_text_units as ui
 
 
-def consumer_unit(source, unit, ranges, hooked=False, profile=None):
+def consumer_unit(source, unit, ranges, hooked=False, profile=None, *, instrument_list=True):
     """Retain statements verbatim; trap every excluded fallthrough boundary."""
-    if unit == '0005':
+    if unit == '0005' and instrument_list:
         # This isolated Japanese System fixture does not link the RU package
         # reader. The separate Help fixture executes the type-15 Help hook.
         source = ui.instrument_native_list(source, help_layout=False)

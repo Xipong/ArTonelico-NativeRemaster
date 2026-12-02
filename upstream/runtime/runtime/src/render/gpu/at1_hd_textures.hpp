@@ -167,6 +167,11 @@ public:
     void publish_ready();
     bool enabled() const { return enabled_; }
     bool source_keys() const { return overrides_.source_keys(); }
+    // A compatible filename must match the source format and dimensions.
+    // AssetId filenames instead require a match against authored content.
+    bool may_replace(std::uint64_t tex0) const {
+        return enabled_ && (source_keys() || overrides_.may_have_compatible_key(tex0));
+    }
     void bind_sources(std::shared_ptr<const at1::resources::SourceCatalog>);
     SourceMatch source_match_native(const Request &, const ps2::renderer::gpu::hw::native_image::Texture &);
     std::uint64_t generation() const { return generation_; }

@@ -1018,9 +1018,9 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
         std::array<bool, 33> sizes{};
         for (auto em : {11, 12, 13, 14, 16, 19, 24}) sizes[em] = true;
         std::vector<Label> labels;
-        std::vector<CaptionStyle> paints;
+        std::vector<const Source *> sources;
         labels.reserve(count);
-        paints.reserve(count);
+        sources.reserve(count);
         for (unsigned i = 0; i < count; ++i) {
             Label l;
             l.preset = word();
@@ -1050,7 +1050,7 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
             require(l.text.find(U'\n') == std::u32string::npos, "caption preset line grammar");
             for (int em = l.minimum; em <= l.preferred; ++em) sizes[em] = true;
             labels.push_back(std::move(l));
-            paints.push_back(source->paint);
+            sources.push_back(&*source);
         }
         require(at == bytes.size(), "trailing native label bytes");
 
@@ -1067,9 +1067,11 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
         }
         for (std::size_t i = 0; i < labels.size(); ++i) {
             auto &label = labels[i];
-            if (!outline_a(label, faces, label.prepared, nullptr, paints[i]))
+            const auto &source = *sources[i];
+            if (!outline_a(label, faces, label.prepared, nullptr, source.paint))
                 throw std::runtime_error("caption text exceeds authored bounds for sprite " + std::to_string(label.sprite));
-            if (paints[i]==CaptionStyle::save_empty || paints[i]==CaptionStyle::system_option) {
+            if (label.layout || source.resident_ink ||
+                source.paint == CaptionStyle::save_empty || source.paint == CaptionStyle::system_option) {
                 label.source_image=at1_caption_image::prepare(label.prepared);
                 label.prepared={};
             }
@@ -1163,7 +1165,7 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
         const auto height=ps2::load<std::uint16_t>(original->bytes.data()+12);
         const auto paint=original->paint;
         const bool fixed_source=paint==CaptionStyle::system_option || paint==CaptionStyle::save_empty;
-        if (fixed_source || paint==CaptionStyle::status_gradient || paint==CaptionStyle::formation ||
+        if (original->resident_ink || fixed_source || paint==CaptionStyle::status_gradient || paint==CaptionStyle::formation ||
             paint==CaptionStyle::shop_category) {
             const scene_source::ImageSource image{0xadeae0u+unsigned(texture)*320u,0,0};
             if ((fixed_source && (seam!=0x118b58 || index!=0)) || c.r[18].d[0]!=texture || draw.texture.image!=image)
@@ -1223,12 +1225,22 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
     const auto rgba = read<std::uint32_t>(0xa7a778);
     if ((rgba >> 24) > 128 || c.r[31].d[0]!=seam) return false;
     if (row->source_image) {
-        // Save and System option sprites inherit the current blend and
-        // depth state. Replace only their ink in the ordered source draw.
-        constexpr std::uint64_t option_caption_image=0xca13000000000000ull;
-        require(at1_caption_image::paint(c,*row->source_image,{option_caption_image|sprite,0,0},
-            read<std::uint16_t>(sprite+2),read<std::uint16_t>(sprite+4),draw),
-            "Native menu caption image could not match the source sprite");
+        // Menus reuse immutable ink and keep the original sprite's blend,
+        // alpha test, depth and tint through opening and closing fades.
+        constexpr std::uint64_t menu_caption_image=0xca13000000000000ull;
+        const at1_tim2_transfer::SourceIdentity source{menu_caption_image|sprite,0,0};
+        const auto &image=*row->source_image;
+        if (row->layout) {
+            const auto ink_width=unsigned(row->width)*16,ink_height=unsigned(row->height)*16;
+            require(at1_caption_image::paint(c,image,source,{0,0,ink_width*image.scale,ink_height*image.scale},draw),
+                    "Native menu title exceeds its resident image");
+            draw.paint->bounds=std::array<unsigned,4>{unsigned(fx),unsigned(fy),
+                unsigned(fx)+ink_width,unsigned(fy)+ink_height};
+        } else {
+            require(at1_caption_image::paint(c,image,source,
+                read<std::uint16_t>(sprite+2),read<std::uint16_t>(sprite+4),draw),
+                "Native menu caption image could not match the source sprite");
+        }
         geometry(at1::caption_geometry::Result::prepared);
         ++stats.matched;
         return true;

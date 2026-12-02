@@ -58,10 +58,9 @@ namespace detail {
 
 inline std::optional<model::SurfaceDraw> mode5_draw(const Actor &a, const VerticalWave *wave, bool half,
         const Source &source, model::SurfaceId surface) {
-    // Native materials currently cover alpha <= unity. Do not clamp a
-    // doubled mode-5 alpha, or replace its alpha-128 direct HSE shortcut by
-    // a sample from the temporary surface: either would change the picture.
-    if (a.material.rgba[3]>128 || (!wave && a.material.rgba[3]==128) ||
+    // Native surface materials currently cover alpha <= unity. Do not
+    // clamp a doubled mode-5 alpha. Direct HSE is compiled separately.
+    if (a.material.rgba[3]>128 ||
         !std::isfinite(a.sx) || !std::isfinite(a.sy)) return {};
     const auto material=a.material.resolve();
     if (!material) return {};
@@ -149,14 +148,20 @@ public:
         if (!usable(source)) return {};
         Compiler compiler(source);
         const bool half=recipe.layout==WaveRecipe::SurfaceLayout::half_scale;
+        auto cursor=source;
         for (const auto *generation:{&recipe.leading,&recipe.trailing}) {
             if (!generation->paint) continue;
             const auto surface=compiler.paint(*generation->paint);
             if (!surface) return {};
             for (const auto &entry:generation->draws) {
+                if (const auto *actor=mode5_direct_hse(entry)) {
+                    if (!detail::append_projected_hse(compiler.group_,*actor,cursor,source.scissor,effect_trig::source))
+                        return {};
+                    continue;
+                }
                 const auto *wave=std::get_if<VerticalWave>(&entry);
                 const auto &actor=wave ? wave->actor : std::get<Actor>(entry);
-                auto draw=detail::mode5_draw(actor,wave,half,source,*surface);
+                auto draw=detail::mode5_draw(actor,wave,half,cursor,*surface);
                 if (!draw) return {};
                 compiler.group_.passes.emplace_back(std::move(*draw));
             }
@@ -174,7 +179,12 @@ private:
     }
 
     std::optional<model::SurfaceId> paint(const Actor &actor) {
+        // Both wave authors paint neutral layers that their consumers only
+        // sample. Consecutive identical cels can use the same immutable paint.
+        if (painted_ && *painted_==actor) return painted_surface_;
         const auto id=static_cast<model::SurfaceId>(group_.surfaces.size());
+        painted_=&actor;
+        painted_surface_=id;
         group_.surfaces.push_back({{1920*16,1920*16,256,256}});
         group_.passes.emplace_back(model::Clear{id,{}});
         if (actor.animation<0) return id;
@@ -198,6 +208,8 @@ private:
 
     const Source &source_;
     model::Group group_;
+    const Actor *painted_{};
+    model::SurfaceId painted_surface_{};
 };
 
 } // namespace at1::effect_recipe

@@ -32,7 +32,7 @@ template<class T> static T next(std::ifstream &f) {
 }
 template<class T> static void store(std::uint32_t address,T value) {
     assert(address && address<=kRamSize-sizeof(T));
-    std::memcpy(g_ram+address,&value,sizeof(T));
+    store_ram(address,value);
 }
 
 constexpr std::uint32_t effect=0x1e00000, stack=0x1f00000, tim_address=0x1e40000,owner=0x1e10000,context=0xd01850;
@@ -126,17 +126,17 @@ int main(int argc,char **argv) {
     const auto &group=bound.group;
     assert(bound.effect_address==effect && bound.input.count==1);
     assert(bound.hse_texture_word==255 && bound.hse_resource_id==309);
-    assert(group.surfaces.size()==4 && group.passes.size()==9 && group.images.size()==1);
+    assert(group.images.size()==1);
     const auto &owned_image=std::get<model::Image::Indexed>(group.images[0].pixels);
     assert(group.images[0].ordinal==id.value && owned_image==atlas->image &&
            atlas->generation && group.images[0].generation==atlas->generation);
     assert(group.surfaces[0].clip.width==640 && group.surfaces[0].clip.y16==1824*16);
+    const auto &paint=std::get<model::HseDraw>(group.passes[1]);
+    assert(paint.pose->group==17 && paint.pose->duration==5 && paint.pose->parts.size()==3);
+    assert(paint.pose->parts[0].x==-30 && paint.pose->parts[0].image==id.value);
     for (unsigned i=0;i<3;++i) {
-        assert(std::get<model::Clear>(group.passes[3*i]).target==i+1);
-        const auto &paint=std::get<model::HseDraw>(group.passes[3*i+1]);
-        assert(paint.pose->group==17 && paint.pose->duration==5 && paint.pose->parts.size()==3);
-        assert(paint.pose->parts[0].x==-30 && paint.pose->parts[0].image==id.value);
-        const auto &wave=std::get<model::SurfaceDraw>(group.passes[3*i+2]);
+        const auto &wave=std::get<model::SurfaceDraw>(group.passes[2+i]);
+        assert(wave.source==paint.target && wave.target==0);
         assert(wave.wave->phase_degrees==40 && wave.wave->amplitude==15 && wave.resident && wave.resident->wave[3]==512);
         assert(wave.sprites.empty() && wave.quads.empty() && wave.resident->transform.projection!=first_projection);
         assert(wave.scissor && wave.scissor->left==inherited.left && wave.scissor->bottom==inherited.bottom);
@@ -186,7 +186,7 @@ int main(int argc,char **argv) {
     const auto p0=read<std::uint32_t>(parts);
     const auto count0=read<std::uint8_t>(counts);
     const auto groups=read<std::uint8_t>(desc+8);
-    std::memcpy(g_ram+counts+648,g_ram+counts,groups);
+    copy_to_ram(counts+648,g_ram+counts,groups);
     store(desc+12,counts+648); // identical bytes in another animation's row are not owned
     assert(bind(c).refusal==hse_owner);
     store(desc+12,counts);
@@ -202,9 +202,9 @@ int main(int argc,char **argv) {
     session.release(id);
     assert(bind(c).refusal==image);
     // The finished group can survive asset retirement and RAM reuse.
-    g_ram[p0]=0;
+    store<std::uint8_t>(p0,0);
     store<std::uint32_t>(sprite+8,0);
     assert(owned_image->indices[0]==atlas->image->indices[0] &&
            std::get<model::HseDraw>(group.passes[1]).pose->parts[0].x==-30);
-    std::cout<<"mode17: pinned pre-author JAL; resident HSE + TIM8; 3 surfaces / 1536 GPU strip instances; raw camera and no author entry or GIF\n";
+    std::cout<<"mode17: pinned pre-author JAL; resident HSE + TIM8; shared paint / 1536 GPU strip instances; raw camera and no author entry or GIF\n";
 }

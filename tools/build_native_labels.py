@@ -98,6 +98,8 @@ def profile(path=PROFILE):
     if p['format'] != 'at1-texture-label-binding-v1': raise ValueError('binding format')
     if any(row.get('paint', 'menu') not in CAPTION_ROLES for row in p['labels']):
         raise ValueError('unknown native caption paint role')
+    if any(type(row.get('resident_ink', False)) is not bool for row in p['labels']):
+        raise ValueError('native caption resident ink must be a boolean')
     return p, sha(raw)
 
 def elf_reader(data, p):

@@ -23,11 +23,15 @@ struct VerticalWave {
 };
 struct Mode5Generation {
     std::optional<Actor> paint;
-    // Actor is the ordinary type-0 consumer. At alpha 128 the original
-    // wrapper switches to direct HSE; the recipe compiler refuses that whole group
-    // until its projected-HSE writer and camera ownership are qualified.
-    std::vector<std::variant<VerticalWave,Actor>> draws;
+    // The type-0 consumer bypasses the surface at alpha 128 (0x17af38).
+    using Draw=std::variant<VerticalWave,Actor>;
+    std::vector<Draw> draws;
 };
+
+inline const Actor *mode5_direct_hse(const Mode5Generation::Draw &draw) noexcept {
+    const auto *actor=std::get_if<Actor>(&draw);
+    return actor && actor->material.rgba[3]==128 ? actor : nullptr;
+}
 struct Mode5Recipe {
     Mode5Generation leading, trailing;
     WaveRecipe::SurfaceLayout layout{};

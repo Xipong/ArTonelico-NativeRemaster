@@ -328,6 +328,10 @@ bool valid_screen(const screen_source::Draw &draw) {
            !at1::hud_source::valid(texture) || texture.palette || texture.surface ||
            !(texture.image.object&at1_tim2_transfer::kNativeSourceBit) || ((texture.tex0>>20)&63u) ||
            uv[0]>=uv[2] || uv[2]>0x3fff || uv[1]>=uv[3] || uv[3]>0x3fff)return false;
+        if(paint.bounds) {
+            const auto &xy=*paint.bounds;
+            if(xy[0]>=xy[2] || xy[2]>0xffff || xy[1]>=xy[3] || xy[3]>0xffff)return false;
+        }
     }
     for(unsigned i=0;i<draw.count;++i) {
         const auto &v=draw.vertices[i];
@@ -869,6 +873,11 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
         const auto linear=context.tex1&(1u<<5);
         context.tex1=linear|(linear<<1);
         ++g_setup_generation;
+        if (paint.bounds) {
+            const auto &xy=*paint.bounds;
+            vertices[0].x=xy[0];vertices[0].y=xy[1];
+            vertices[1].x=xy[2];vertices[1].y=xy[3];
+        }
         vertices[0].u=paint.uv[0];vertices[0].v=paint.uv[1];
         vertices[1].u=paint.uv[2];vertices[1].v=paint.uv[3];
         emit(vertices.data(),2);
@@ -907,7 +916,7 @@ void draw_field_placement(const scene_source::WorldDraw &instance,const scene_so
         g_state.ctx[context].tex0=*instance.tex0;
         g_world_material_bindings[context]={instance.image_source,instance.palette_source,instance.mip_sources,0,{}};
         ++g_setup_generation;
-        load_world_palette(*instance.tex0,instance.palette_source);
+        if (!raster) load_world_palette(*instance.tex0,instance.palette_source);
     }
     if (raster) gpu::draw_world_geometry(g_state,instance,&camera);
 }
@@ -929,15 +938,14 @@ void draw_world(scene_source::WorldDraw draw, bool raster) {
         g_state.ctx[context].tex0=*draw.tex0;
         binding={image,palette,mips,0,{}};
         ++g_setup_generation;
-        load_world_palette(*draw.tex0,palette);
+        if (!raster) load_world_palette(*draw.tex0,palette);
     } else {
         if(image) {binding.image=image;binding.mips=mips;binding.surface=0;binding.surface_lease.reset();}
         else if(std::any_of(mips.begin(),mips.end(),[](const auto &mip){return bool(mip);}))binding.mips=mips;
         if(palette)binding.palette=palette;
     }
     if(raster) {
-        if(!draw.tex0 && binding.palette && !gpu::select_palette(binding.palette))
-            throw std::logic_error("inherited native palette source is unavailable");
+        // The texture lease validates only the palette the draw actually samples.
         draw.image_source=binding.image;draw.palette_source=binding.palette;draw.mip_sources=binding.mips;
         gpu::draw_world_geometry(g_state,draw);
     }
@@ -1397,7 +1405,8 @@ static std::uint32_t submit_source_aspect(std::uint64_t frame) {
     // may queue a 4:3 surface while the host normalizes clicks for 16:9.
     const bool pointer_viewport_matches = native_pointer_viewport_matches(
         g_options.widescreen, wide.enabled(), queued_aspect);
-    native_pointer_submitted(frame, pointer_viewport_matches);
+    native_pointer_submitted(frame,pointer_viewport_matches,
+        host_presentation::source_edge.motion_timing(frame).playout_ticks);
     return queued_aspect;
 }
 

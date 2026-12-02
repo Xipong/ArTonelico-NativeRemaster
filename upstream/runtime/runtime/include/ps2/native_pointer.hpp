@@ -16,7 +16,8 @@ inline constexpr bool native_pointer_viewport_matches(bool requested_wide,
 // immutable draw interval, then opens the next collection interval.
 // viewport_matches compares the queued render aspect with host normalization.
 // False still seals source keyboard ownership, but cannot authenticate pointer geometry.
-void native_pointer_submitted(std::uint64_t frame, bool viewport_matches);
+// Intentional playout reserves storage; only a display ACK admits input.
+void native_pointer_submitted(std::uint64_t frame,bool viewport_matches,unsigned playout_ticks);
 // Host-only provenance rides along the retained picture and async completion.
 // Guest frames are already bounded to 32 bits by the native queue. Zero is an
 // untracked redraw; never map it to a pending source after a timeline change.

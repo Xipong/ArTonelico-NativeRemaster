@@ -17,6 +17,7 @@ struct Source {
     std::uint32_t sprite;
     std::array<std::uint8_t, 20> bytes;
     CaptionStyle paint = CaptionStyle::menu;
+    bool resident_ink = false;
 };
 struct Guard { std::uint32_t address; std::span<const std::uint8_t> bytes; };
 // Generated only from the pinned actual ELF/profile, never supplied by a label

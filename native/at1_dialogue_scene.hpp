@@ -39,7 +39,7 @@ struct Placement {
     }
 };
 
-// One source frame can own one proved settled dialogue. A serial identifies
+// One source frame can own one proved dialogue draw. A serial identifies
 // the exact generated draw, not the text value or an atlas entry.
 struct PortraitLink {
     std::uint64_t invocation{}, source{}, epoch{};
@@ -55,6 +55,7 @@ struct Ticket {
     bool actor_tip{};
     int body_dx{}, tip_dx{};
     PortraitLink portrait;
+    bool chrome_only{};
     std::optional<int> shift() const {
         if (!actor_tip)return placement.shift(x_scale);
         if (x_scale>0.f && x_scale<camera::classic_x_scale && body_dx &&
@@ -96,7 +97,7 @@ inline thread_local std::array<PortraitWriter,2> portraits;
 
 // EE thread. Both markers travel by value on the ordered native render queue.
 inline void begin(std::uint32_t slot, std::uint32_t stack, std::uint32_t context, Placement placement,
-                  bool actor_tip=false,int body_dx=0,int tip_dx=0,PortraitLink portrait={}) {
+                  bool actor_tip=false,int body_dx=0,int tip_dx=0,PortraitLink portrait={},bool chrome_only=false) {
     const auto source=source_now.load(std::memory_order_acquire);
     const auto post=enqueue.load(std::memory_order_acquire);
     if (!source || !post)return;
@@ -105,8 +106,8 @@ inline void begin(std::uint32_t slot, std::uint32_t stack, std::uint32_t context
     const auto scale=camera::active_x_scale();
     const auto frame=source();
     if (!frame || producer::serial==UINT64_MAX)return;
-    if (portrait && (portrait.source!=frame || actor_tip))return;
-    const Ticket ticket{frame,producer::serial+1,slot,scale,placement,actor_tip,body_dx,tip_dx,portrait};
+    if ((portrait && (portrait.source!=frame || actor_tip)) || (chrome_only && !portrait))return;
+    const Ticket ticket{frame,producer::serial+1,slot,scale,placement,actor_tip,body_dx,tip_dx,portrait,chrome_only};
     if (!ticket.shift().value_or(0))return;
     producer::serial=ticket.serial;
     if (post(Edge::begin,ticket))producer::open={ticket,stack,context,false};
@@ -118,6 +119,15 @@ inline std::uint64_t serial_for(std::uint64_t source,std::uint32_t slot,float sc
 inline void admit_body(std::uint32_t slot,std::uint32_t stack,std::uint32_t context) {
     auto &current=producer::open;
     current.body=current.ticket.slot==slot && current.stack==stack && current.draw_context==context;
+}
+inline void finish_chrome(std::uint32_t stack,std::uint32_t slot,std::uint32_t context) {
+    const auto &open=producer::open;
+    if (!open.ticket.chrome_only || open.stack<stack || open.stack-stack!=128 ||
+        open.ticket.slot!=slot || open.draw_context!=context)return;
+    const auto current=std::exchange(producer::open,{});
+    const auto source=source_now.load(std::memory_order_acquire);
+    if (const auto post=enqueue.load(std::memory_order_acquire))
+        post(source && current.ticket.source==source() ? Edge::finish : Edge::cancel,current.ticket);
 }
 inline void leave(std::uint32_t stack,std::uint32_t slot,std::uint32_t context,bool body_return) {
     if (producer::open.stack!=stack || !producer::open.ticket.serial)return;

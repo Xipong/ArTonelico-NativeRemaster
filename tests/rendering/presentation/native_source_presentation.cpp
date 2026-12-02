@@ -6,6 +6,7 @@
 #include "at1_display_resources.hpp"
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/native_pointer.hpp"
+#include "presentation.hpp"
 #include "graphics_sync.hpp"
 #include "render/renderer.hpp"
 #include <atomic>
@@ -19,10 +20,10 @@
 
 namespace ps2 {
 Options g_options=[] {Options options;options.widescreen=true;return options;}();
-struct PointerSubmission {std::uint64_t frame;bool matches;};
+struct PointerSubmission {std::uint64_t frame;bool matches;unsigned playout_ticks;};
 std::vector<PointerSubmission> pointer_submissions;
-void native_pointer_submitted(std::uint64_t frame,bool matches) {
-    pointer_submissions.push_back({frame,matches});
+void native_pointer_submitted(std::uint64_t frame,bool matches,unsigned playout_ticks) {
+    pointer_submissions.push_back({frame,matches,playout_ticks});
 }
 std::uint64_t current_frame=0, current_cycles=0;
 std::uint64_t now(){return current_cycles;}
@@ -122,7 +123,11 @@ int main(int argc,char **argv) {
         stamp(17,DisplayAspect::unchanged);submit(17,1,false);
         // Even a positive scene observation cannot authorize another frame.
         stamp(17,DisplayAspect::hor_plus_16_9,0,0,100);submit(18,1,false);
+        auto &edge=host_presentation::source_edge;
+        edge.configure_motion(240,3);
+        edge.time_motion_source(edge.motion_epoch(),19,host_presentation::Clock::now(),std::chrono::milliseconds(16));
         stamp(19,DisplayAspect::hor_plus_16_9,0,0,1);submit(19,2,true);
+        assert(ps2::pointer_submissions.back().playout_ticks==3);
         // Re-presenting a source neither consumes its successor's metadata nor
         // reopens collection; its pointer still refers to the same picture.
         const auto seals=source::seals,begins=source::begins;
@@ -131,6 +136,7 @@ int main(int argc,char **argv) {
         assert(source::seals==seals && source::begins==begins);
         assert(ps2::pointer_submissions.back().matches);
         submit(20,1,false);
+        assert(ps2::pointer_submissions.back().playout_ticks==0);
     } else if(scenario=="disabled") {
         ps2::g_options.widescreen=false;
         assert(ps2::renderer::submit_source_aspect(1)==0);

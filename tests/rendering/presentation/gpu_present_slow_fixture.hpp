@@ -160,12 +160,15 @@ void verify_uncaptured_source(const ps2::renderer::gpu::DisplaySource &src) {
         post::drain();
         service_gpu_presentation(false);
         check(fake::events().empty(),"first source deadline was bypassed");
+        check(!desktop_input::pointer_bridge().original_playout_ticks(token),"prepared color authenticated pointer input");
     }
     for (unsigned i=0;i<3;++i) {
         fake::time_ns=duration_cast<nanoseconds>(origin+(3+i)*period).count();
         service_gpu_presentation(false);
         post::drain();
         fake::expect_ack(i+1,first+i,true);
+        check(desktop_input::pointer_bridge().original_playout_ticks(first+i)==3,
+              "successful original lost its playout delay before pointer admission");
     }
     check(fake::midpoint_draws==0,"uncertified source invented a pose");
     std::puts("uncaptured world source: three paced original ACKs PASS");

@@ -191,6 +191,7 @@ std::atomic<bool> g_present_inflight{false};
 // Render owner only. The due source keeps its turn across a busy post handoff.
 std::uint64_t g_canonical_worker_source = 0;
 std::uint64_t g_inflight_retained_revision = 0;
+unsigned g_inflight_playout_ticks = 0;
 std::uint64_t g_overlay_revision = 0, g_inflight_overlay_revision = 0;
 std::atomic<std::uint64_t> g_presented_overlay_revision{0};
 std::atomic<std::uint64_t> g_retained_revision{0}, g_retained_presented{0}, g_retained_unique{0}, g_unseen_retired{0};
@@ -214,8 +215,10 @@ void retire_pending_picture(std::uint64_t replacing = 0) {
         native_pointer_presented(source, false);
     }
 }
-void start_present(std::uint64_t source, bool retained_source = false, std::uint64_t older_revision = 0) {
+void start_present(std::uint64_t source, bool retained_source = false, std::uint64_t older_revision = 0,
+                   unsigned playout_ticks = 0) {
     g_inflight_retained_revision = older_revision ? older_revision : retained_source ? g_picture.revision : 0;
+    g_inflight_playout_ticks = playout_ticks;
     g_inflight_overlay_revision = g_overlay_revision;
     g_inflight_present_source.store(source);
     g_present_inflight.store(true);
@@ -233,7 +236,8 @@ void acknowledge_present(std::uint64_t frame,bool success,WindowReceipts receipt
     }
     if (success) {
         if (source) desktop_input::pointer_bridge().shown_scene(
-            native_pointer_source_timeline(source),native_pointer_source_frame(source),false,geometry);
+            native_pointer_source_timeline(source),native_pointer_source_frame(source),false,geometry,
+            source_viewport_matches ? g_inflight_playout_ticks : 0);
         g_presented_overlay_revision.store(g_inflight_overlay_revision,std::memory_order_release);
         if (frame && source && host_presentation::interpolation_hz()) {
             g_last_native_source = frame;
@@ -4033,8 +4037,8 @@ void draw_world_geometry(const State &state,const scene_source::WorldDraw &sourc
         ((draw.setup[7]>>8)&2u) && (draw.setup[14]<=2 || draw.setup[14]==0x0au)) {
         draw.static_texture=bool(draw.native_image);
     }
-    if ((attr&16u) && g_hd.enabled()) try {
-        hd_bind_sources();
+    if ((attr&16u) && g_hd.may_replace(material.tex0)) try {
+        if (g_hd.source_keys()) g_hd.bind_sources(std::atomic_load(&at1::resources::source_catalog));
         const at1::hd::Request request{material.tex0,state.texa,material.clamp,
             ((material.tex1>>2)&7u)!=0 && ((material.tex1>>6)&7u)>=2};
         if (auto image=g_hd.lookup_native(request,draw.native_image)) {
@@ -5496,7 +5500,12 @@ PictureAdmission present_retained(bool handoff_idle) {
     retained_blit_words(picture,post::g_blit);
     const auto pending = (older ? g_delayed_tokens[g_delayed_head] : g_pending_present_source).exchange(0);
     const auto frame = std::uint64_t(native_pointer_source_frame(pending));
-    start_present(pending, true,older ? picture.revision : 0);
+    unsigned playout_ticks=0;
+    if (frame==picture.frame && picture.motion_deadline!=PresentationClock::time_point{} && motion::enabled()) {
+        const auto timing=host_presentation::source_edge.motion_timing(frame);
+        if (timing.deadline==picture.motion_deadline) playout_ticks=timing.playout_ticks;
+    }
+    start_present(pending,true,older ? picture.revision : 0,playout_ticks);
     source_ledger.record("retained-attempt",frame,picture.held_world_of,picture.motion_deadline,older);
     static FakeStatus fake;
     At1HalSurfaceTexture st = AT1_HAL_SURFACE_TEXTURE_INIT;
