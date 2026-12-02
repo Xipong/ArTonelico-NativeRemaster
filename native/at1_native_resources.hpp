@@ -16,10 +16,8 @@
 // Original guest allocator/free and TIM2/CLUT/GIF/render consumers remain owners.
 namespace ps2::state { class Stream; }
 namespace ps2::at1_native_resources {
-// Compatibility aliases; data is owned by the generated source/package manifest.
+// Runtime fixtures share the generated loader's retail ELF binding directly.
 inline constexpr auto kElfSha256 = kResourceLoader.elf_sha256;
-inline constexpr auto kBlobSha256 = kResourcePackage.blob_sha256;
-inline constexpr auto kBlobBytes = kResourcePackage.blob_bytes;
 class Session {
 public:
     // Parent calls only at cold boot using independently computed loaded ELF hash.
@@ -57,4 +55,3 @@ private:
 };
 Session &session();
 }
-

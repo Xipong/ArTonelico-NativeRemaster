@@ -1,21 +1,21 @@
 """Installed RPK localization bootstrap with controlled source/core endpoints.
 
-Run under agent-storage. CXX and PS2_RUNTIME_PORT can select existing toolchains/
-headers. AT1_BOOTSTRAP_SANITIZE=1 enables ASan/UBSan for the same contracts.
+Run with an isolated AGENT_OUT_DIR. CXX selects the host compiler;
+AT1_BOOTSTRAP_SANITIZE=1 enables ASan/UBSan for the same contracts.
 """
 from __future__ import annotations
 
 import os
 import json
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import unittest
 
 PROJECT = Path(__file__).resolve().parents[2]
-WORKSPACE = Path('/home/xipong/agent-work-main')
-RUNTIME = Path(os.environ.get('PS2_RUNTIME_PORT', PROJECT / 'upstream/runtime'))
-CXX = os.environ.get('CXX', str(WORKSPACE / 'toolchains/clang-18.1.3/bin/clang++'))
+RUNTIME = PROJECT / 'upstream/runtime'
+CXX = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
 
 CORE_LIFECYCLE_PROBE = r'''
 // Actual Core report/barrier; controlled optional-owner state, no guest execution.
@@ -66,6 +66,8 @@ def command(args, **kwargs):
 class NativeTextBootstrapTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        if not CXX:
+            raise unittest.SkipTest('existing C++20 compiler unavailable')
         if not os.environ.get('AGENT_OUT_DIR'):
             raise RuntimeError('use agent-storage run (isolated artifacts required)')
         out = Path(os.environ['AGENT_OUT_DIR']) / 'native-text-bootstrap'
@@ -76,7 +78,7 @@ class NativeTextBootstrapTests(unittest.TestCase):
         cls.fonts.parent.mkdir(parents=True)
         shutil.copy2(PROJECT / 'assets/fonts/profiles.json', cls.fonts)
         flags = ['-fsanitize=address,undefined', '-fno-omit-frame-pointer'] if os.environ.get('AT1_BOOTSTRAP_SANITIZE') == '1' else []
-        command([CXX, '-std=c++20', '-O1', '-g0', '-Wall', '-Wextra', '-Werror', *flags,
+        command([*CXX, '-std=c++20', '-O1', '-g0', '-Wall', '-Wextra', '-Werror', *flags,
                  '-I' + str(PROJECT / 'native'), '-I' + str(RUNTIME / 'runtime/include'),
                  PROJECT / 'tests/ui/native_text_bootstrap_test.cpp', PROJECT / 'native/at1_text_bootstrap.cpp',
                  '-o', cls.exe])
@@ -104,7 +106,7 @@ class NativeTextBootstrapTests(unittest.TestCase):
         source = self.out / 'core-lifecycle.cpp'
         source.write_text(CORE_LIFECYCLE_PROBE)
         exe = self.out / 'core-lifecycle'
-        command([CXX, '-std=c++20', '-O1', '-g0', '-ffunction-sections', '-fdata-sections',
+        command([*CXX, '-std=c++20', '-O1', '-g0', '-ffunction-sections', '-fdata-sections',
                  '-I' + str(PROJECT / 'native'), '-I' + str(RUNTIME / 'runtime/include'),
                  source, '-Wl,--gc-sections', '-o', exe])
         self.assertIn('core lifecycle PASS', command([exe]).stdout)

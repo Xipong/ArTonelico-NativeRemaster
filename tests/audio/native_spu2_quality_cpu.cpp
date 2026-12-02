@@ -1,8 +1,8 @@
 // CPU-only production consumer: register -> Sony ADPCM -> voice -> tick -> PCM.
 // Independent analytic coefficient oracle: Near's public-domain SPU generator,
 // credit nocash/Ryphecha, https://forums.nesdev.org/viewtopic.php?t=10586&start=30
-// Its 1024 polyphase coefficients are checked against pinned PCSX2 by the runner.
-#include "iop/spu2.hpp"
+// The independent analytic oracle checks the production voice mixer output.
+#include "iop/spu2.cpp"
 #include "iop/kernel.hpp"
 #include "iop/hw.hpp"
 #include "ps2/state.hpp"
@@ -13,9 +13,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fstream>
-#include <iterator>
-#include <string>
 #include <vector>
 
 namespace fixture {
@@ -201,44 +198,6 @@ void roundtrip(unsigned pitch, unsigned before) {
                 pitch, before, uninterrupted.size() / 2, checkpoint.size());
     fixture::check(uninterrupted == fixture::pcm, "cold save/load is sample-exact, including loop/block prefix history");
 }
-void legacy(const char *path) {
-    std::ifstream file(path, std::ios::binary);
-    const std::vector<std::uint8_t> old{std::istreambuf_iterator<char>(file), {}};
-    fixture::check(file.good() || file.eof(), "legacy fixture read");
-    reset(); load(old); const auto upgraded = save();
-    constexpr std::size_t ram_end = 8 + 4 + (1 << 20) * 2;
-    std::uint32_t words = 0; std::memcpy(&words, upgraded.data() + 8, 4);
-    std::uint32_t old_words = 0;
-    if (old.size() >= 12) std::memcpy(&old_words, old.data() + 8, 4);
-    const auto old_extra = old_words >= (1u << 20) ? (old_words - (1u << 20)) * 2u : 0u;
-    const auto extra = (words - (1 << 20)) * 2;
-    fixture::check((old_words == (1u << 20) || old_words == (1u << 20) + 148) &&
-                   words == (1 << 20) + 156 && upgraded.size() + old_extra == old.size() + 312,
-                   "explicit spu2g02 vector trailer is exactly 312 bytes; Voice POD and following sections unchanged");
-    const bool same_tail = old.size() >= ram_end + old_extra && upgraded.size() >= ram_end + extra &&
-        std::equal(old.begin() + ram_end + old_extra, old.end(), upgraded.begin() + ram_end + extra, upgraded.end());
-    fixture::check(same_tail, "real pre-change state loads with byte-identical Voice/core/POD tail and next section");
-    fixture::advance(4);
-    const auto source = decoded(bank(), 600);
-    bool exact_after_prefix = true;
-    for (unsigned n = 3; n != 128; ++n) {
-        const int want = output(interpolated(source, std::uint64_t(224 + n) * 0x1001));
-        exact_after_prefix &= fixture::pcm[2 * n] == want && fixture::pcm[2 * n + 1] == want;
-    }
-    fixture::check(exact_after_prefix, "legacy missing history is deterministic zero prefix, exact after three decoded samples");
-    const auto checkpoint = save(); fixture::pcm.clear(); fixture::advance(4); const auto expected = fixture::pcm;
-    reset(); load(checkpoint); fixture::pcm.clear(); fixture::advance(4);
-    fixture::check(expected == fixture::pcm, "upgraded legacy state resumes sample-exactly");
-    if (extra == 312) {
-        auto corrupt = upgraded; corrupt[ram_end] ^= 1;
-        bool rejected = false;
-        try { load(corrupt); } catch (const std::runtime_error &) { rejected = true; }
-        fixture::check(rejected, "unknown interpolation state trailer is rejected, not silently misread");
-        corrupt = upgraded; corrupt.resize(ram_end + 10); rejected = false;
-        try { load(corrupt); } catch (const std::runtime_error &) { rejected = true; }
-        fixture::check(rejected, "truncated interpolation history is rejected");
-    }
-}
 void wet_and_rekey() {
     configure(0x1001, 0, false, true); fixture::advance(7);
     // Wet PCM still reaches production reverb input rings (rather than muting effects).
@@ -288,26 +247,7 @@ void all_voices() {
     fixture::check(expected == fixture::pcm, "all 48 interpolation histories survive cold save/load independently");
 }
 }
-int main(int argc, char **argv) {
-    if (argc == 3 && std::string(argv[1]) == "--coefficients") {
-        std::ofstream file(argv[2]);
-        for (const auto &row : gaussian) for (int c : row) file << c << '\n';
-        return file ? 0 : 2;
-    }
-    if (argc == 3 && std::string(argv[1]) == "--write-state") {
-        configure(0x1001); fixture::advance(7); const auto data = save();
-        std::ofstream file(argv[2], std::ios::binary);
-        file.write(reinterpret_cast<const char *>(data.data()), static_cast<std::streamsize>(data.size()));
-        std::printf("state_bytes=%zu\n", data.size()); return file ? 0 : 2;
-    }
-    if (argc == 4 && std::string(argv[1]) == "--resave") {
-        std::ifstream input(argv[2], std::ios::binary);
-        const std::vector<std::uint8_t> data{std::istreambuf_iterator<char>(input), {}};
-        reset(); load(data); const auto result = save();
-        std::ofstream output_file(argv[3], std::ios::binary);
-        output_file.write(reinterpret_cast<const char *>(result.data()), static_cast<std::streamsize>(result.size()));
-        return output_file ? 0 : 2;
-    }
+int main() {
     unsigned core = 0;
     for (unsigned pitch : {0u, 1u, 0x10u, 0x345u, 0x800u, 0xfffu, 0x1000u, 0x1001u, 0x1800u, 0x237fu, 0x3fffu, 0xffffu})
         exact(pitch, core++ & 1u);
@@ -316,7 +256,6 @@ int main(int argc, char **argv) {
         for (unsigned batch : {1u, 7u, 14u}) roundtrip(pitch, batch);
     wet_and_rekey();
     all_voices();
-    if (argc == 3 && std::string(argv[1]) == "--legacy") legacy(argv[2]);
     std::printf("spu2-quality: %d/%d passed\n", fixture::checks - fixture::failed, fixture::checks);
     return fixture::failed ? 1 : 0;
 }

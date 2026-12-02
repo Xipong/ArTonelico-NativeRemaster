@@ -11,7 +11,6 @@ on:
       - 'docs/**'
       - '*.md'
       - 'native/**'
-      - 'src/**'
       - 'config/**'
       - 'localization/**'
       - 'tools/**'
@@ -65,8 +64,9 @@ jobs:
           paths = subprocess.check_output(['git', 'diff', '--name-only', '--no-renames',
                                            '-z', os.environ['PR_BASE'], 'HEAD']).split(b'\0')
           paths = [os.fsdecode(p) for p in paths if p]
-          docs_only = bool(paths) and all(p.endswith('.md') and
-              ('/' not in p or p.startswith('docs/')) for p in paths)
+          # Scoped AGENTS/README files belong to the same lightweight
+          # navigation gate as root/docs guides, even inside source trees.
+          docs_only = bool(paths) and all(p.endswith('.md') for p in paths)
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
               print('code=' + str(not docs_only).lower(), file=out)
               print('full=false', file=out)

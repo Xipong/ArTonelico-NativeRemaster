@@ -37,6 +37,11 @@ def test_maintainer_paths_removed_without_touching_runtime(tmp_path):
     ('fixtures/source.txt', b'mislabeled\0binary'),
     ('tests/retail-font.ttf', b'mislabeled'),
     ('notes.md', b'-----BEGIN OPENSSH ' + b'PRIVATE KEY-----'),
+    ('.github/workflows/ci.yml', b'name: must-not-ship'),
+    ('.github/notes.md', b'not an approved scoped instruction'),
+    ('game-data/notes.md', b'not an approved scoped instruction'),
+    ('game-data/boot.elf', b'not a real ELF'),
+    ('game-data/AGENTS.md', b'mislabeled\0binary'),
 ])
 def test_contributor_guard_refuses_unshareable_member(tmp_path, name, data):
     archive = tmp_path / 'candidate.zip'
@@ -52,17 +57,24 @@ def test_contributor_guard_accepts_synthetic_config_and_platform_example(tmp_pat
         bundle.writestr('config/resource-pack.example.at1pack', 'AT1PACK1\n')
         bundle.writestr('docs/examples.md', 'Conventional Deck example: /home/deck/Games\n')
         bundle.writestr(cloud.CAPTION_FONT, b'\0synthetic font bytes')
+        bundle.writestr('.github/AGENTS.md', '# CI instructions\n')
+        bundle.writestr('game-data/AGENTS.md', '# Component instructions\n')
     cloud.check_members(archive)
 
 
-def test_contributor_checkout_keeps_only_caption_inputs(tmp_path):
+def test_contributor_checkout_keeps_scoped_docs_and_only_caption_inputs(tmp_path):
     subprocess.run(['git', 'init', '-q', tmp_path], check=True)
     source = (
+        '.github/AGENTS.md',
+        'game-data/AGENTS.md',
         'localization/ru-opening/menu-labels.json',
         cloud.CAPTION_FONT,
         'localization/ru-opening/typeface/OFL.txt',
     )
     excluded = (
+        '.github/workflows/ci.yml',
+        '.github/notes.md',
+        'game-data/notes.md',
         'game-data/game.elf',
         'localization/ru-opening/opening.at1ru',
         'localization/ru-opening/nemo.at1pack',

@@ -8,7 +8,7 @@ python3 tests/run_portable.py --compiler clang++ --suite tests/input/test_pointe
 python3 tests/run_portable.py --compiler clang++ --aot --output "$results"
 ```
 
-`$results` — **новый** каталог; без `--output` runner создаст временный. `--suite` можно повторять. Используй путь модуля от корня репозитория; сокращённое имя файла допустимо, только если оно однозначно среди всех найденных suites. Нужны Python 3.12+, Git, CMake, Make, Clang с C++20 (`std::format` для использующих его тестов), `pytest Pillow numpy fonttools openpyxl`. В общем workspace используй существующий `scripts/agent-python` и `agent-storage run`; передай `--keep out/portable/summary.json`, а `--output "$AGENT_OUT_DIR/portable"` раскрывай **внутри** дочерней команды.
+`$results` — **новый** каталог; без `--output` runner создаст временный. `--suite` можно повторять. Используй путь модуля от корня репозитория; сокращённое имя файла допустимо, только если оно однозначно среди всех найденных suites. Нужны Python 3.12+, Git, CMake, Make, Clang с C++20 (`std::format` для использующих его тестов), `pytest Pillow numpy fonttools openpyxl`. Используй Python выбранного окружения. Внешние workspace-обёртки не требуются; runner создаёт изолированные каталоги сам. Для прямого запуска отдельных fixtures см. [рабочие каталоги](../../SOURCE-BUILD.md#рабочие-каталоги).
 
 ## Маршруты по области проверки
 
@@ -61,8 +61,8 @@ python3 tests/run_portable.py --suite tests/rendering/presentation/test_gpu_pres
 
 Это production CPU-логика с контролируемыми границами GPU/растра. Для
 сравнения RGBA и depth на реальном Vulkan запусти
-`python -B tests/run_qmap_apron_wgpu.py --world-motion-only` через `agent-storage run`
-с `AT1_LINUX_WGPU_ROOT` (SDK с `include/at1/hal.h` и `lib/libat1_wgpu_hal.so`).
+`python -B tests/run_qmap_apron_wgpu.py --world-motion-only` с отдельными рабочими каталогами
+и `AT1_LINUX_WGPU_ROOT` (SDK с `include/at1/hal.h` и `lib/libat1_wgpu_hal.so`).
 `--complete-motion-only` проверяет полную упорядоченную композицию,
 `--particle-motion-only` — источник частиц и промежуточные позы. Эти тесты не запускают PLAYER.
 

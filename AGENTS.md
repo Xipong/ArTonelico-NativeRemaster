@@ -1,5 +1,14 @@
 # Ar tonelico Native Remaster
 
+## Начни с текущего checkout
+
+Проверь `git status --short --branch` и базу своей ветки. При параллельной работе
+используй отдельный worktree и договорись о владельцах файлов; один интегратор
+собирает общий кандидат. Делай небольшие тематические коммиты. Текущие контракты
+находятся в [docs/README.md](docs/README.md), история попыток — в Git и PR.
+В contributor SOURCE нет `.git` и remotes: используй `--path`/`--symbol`
+и указывай ревизию архива. `git status` и `--changed` относятся к Git checkout.
+
 ## Найди владельца
 
 Из корня checkout запусти `python tools/locate.py`. Поиск работает локально
@@ -11,12 +20,24 @@
 | Домен | `python tools/locate.py presentation` |
 | Символ | `python tools/locate.py --symbol scene_dialogue_end` |
 | Файл или каталог | `python tools/locate.py --path native/at1_dialogue_scene.hpp` |
+| Изменения своей ветки | `python tools/locate.py --changed origin/main` |
 | Нужна ближайшая проверка | `python tools/locate.py --tests motion` |
+
+Для машинного чтения добавь `--json`. Маршруты по изменениям включают локальные
+правки и новые файлы, явно показывают пути без владельца и предлагают проверки
+по реестру. Это не полный анализ зависимостей: потребителей проследи в коде.
 
 [Карта проекта](docs/PROJECT_MAP.md) содержит те же маршруты с переходами по
 файлам. [Направление](PROJECT_DIRECTION.md) описывает продукт и качество.
 [Сборка](SOURCE-BUILD.md) и [приёмка PLAYER](docs/testing/native-player-baseline.md)
 нужны при работе с исполняемым кандидатом.
+
+Локальные инструкции уточняют область работы:
+[CI](.github/AGENTS.md), [bindings](config/AGENTS.md),
+[поставляемые данные](game-data/AGENTS.md), [локализация](localization/AGENTS.md),
+[native](native/AGENTS.md), [HAL](native/hal/AGENTS.md),
+[runtime](upstream/runtime/AGENTS.md), [инструменты](tools/AGENTS.md),
+[тесты](tests/AGENTS.md), [документация](docs/AGENTS.md).
 
 ## Меняй исполняемый путь
 
@@ -68,5 +89,5 @@
   из-за отсутствия retail-входа или SDK оставляет это свойство непроверенным.
 - Один владелец тестового игрового окна. Используй изолированную карту и
   настройки. Бинарники, retail-данные, generated AOT, captures и журналы
-  храни вне Git. В `agent-work-main` используй его общий Python, кэш и
-  `agent-storage` для временной работы.
+  храни вне Git. Переиспользуй доступные Python, SDK и кэш; рабочие каталоги
+  задавай явно по [инструкции сборки](SOURCE-BUILD.md).

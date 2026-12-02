@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 
-from wgpu_test_support import G, R, ROOT, painter_sources
+from wgpu_test_support import G, R, ROOT, SDK_ROOT, painter_sources
 
 
 def main():
@@ -27,8 +27,8 @@ def main():
                         help='check pixels of native primitives and framebuffer feedback')
     args = parser.parse_args()
     obj = Path(os.environ['AGENT_OBJ_DIR'])
-    sdk = Path(os.environ.get('AT1_LINUX_WGPU_ROOT', str(
-        ROOT.parents[1] / 'toolchains/ps2-native-deps/linux-x64/at1-wgpu-hal')))
+    sdk = Path(os.environ.get('AT1_LINUX_WGPU_ROOT') or
+               SDK_ROOT / 'ps2-native-deps/linux-x64/at1-wgpu-hal').expanduser().resolve()
     lib = (sdk / 'lib/libat1_wgpu_hal.so').resolve(strict=True)
     engine = ROOT / 'upstream/runtime/engine'
     sources = [ROOT / 'tests/qmap_apron_wgpu.cpp', *painter_sources(obj), G / 'authored_painter.cpp',

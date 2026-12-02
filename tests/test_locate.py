@@ -2,11 +2,13 @@
 
 from contextlib import redirect_stdout
 import io
+import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,6 +58,7 @@ class NavigatorTests(unittest.TestCase):
             ("./tests/ui", "portraits", "tests"),
             (ROOT / "docs/rendering/widescreen/native-window-hud.md", "ui", "contracts"),
             ("upstream/runtime/recomp/main.cpp", "runtime", "owners"),
+            ("native/hal/Cargo.toml", "build", "owners"),
         ]
         for path, expected_domain, expected_role in patterns:
             with self.subTest(path=path):
@@ -154,6 +157,89 @@ class NavigatorTests(unittest.TestCase):
         test_routes = next(line for line in capture.getvalue().splitlines() if line.startswith("Tests: "))
         self.assertIn("tests/rendering/presentation/test_gpu_present_ack.py", test_routes[7:].split(", "))
         self.assertNotIn("Owner:", capture.getvalue())
+
+    def test_json_search_exposes_routes_and_exact_symbol_locations(self):
+        capture = io.StringIO()
+        with redirect_stdout(capture):
+            self.assertEqual(locate.main(["--symbol", "OrderedSceneFrame", "--json"]), 0)
+        result = json.loads(capture.getvalue())
+        self.assertIn("motion", [domain["id"] for domain in result["domains"]])
+        self.assertTrue(result["symbols"][0]["definition_candidate"])
+        self.assertTrue(result["symbols"][0]["path"].endswith("/gpu/hwdraw.cpp"))
+        self.assertGreater(result["symbols"][0]["line"], 0)
+        self.assertEqual(len(result["tests"]), len(set(result["tests"])))
+
+    def test_changed_routes_include_branch_local_renames_and_unknown_paths(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-c", "user.name=Navigation test", "-c", "user.email=test@example.invalid",
+                     *args], cwd=root, stderr=subprocess.PIPE).decode().strip()
+
+            git("init", "-q")
+            (root / "native").mkdir()
+            for name in ("owner.cpp", "removed.cpp", "local.cpp", "staged.cpp"):
+                (root / "native" / name).write_text("original\n")
+            (root / ".gitignore").write_text("scratch/\n")
+            git("add", ".")
+            git("commit", "-qm", "base")
+            base = git("rev-parse", "HEAD")
+            git("branch", "upstream")
+            (root / "native/owner.cpp").write_text("branch change\n")
+            git("commit", "-qam", "branch change")
+            branch = git("rev-parse", "HEAD")
+            git("checkout", "-q", "upstream")
+            (root / "upstream-only.txt").write_text("other branch\n")
+            git("add", ".")
+            git("commit", "-qm", "upstream changed")
+            git("checkout", "-q", "--detach", branch)
+            git("mv", "native/removed.cpp", "native/renamed.cpp")
+            (root / "native/local.cpp").write_text("unstaged\n")
+            (root / "native/staged.cpp").write_text("staged\n")
+            git("add", "native/staged.cpp")
+            (root / "new component.hpp").write_text("untracked\n")
+            (root / "scratch").mkdir()
+            (root / "scratch/generated.cpp").write_text("ignored\n")
+            actual_base, paths = locate.changed_paths(root, "upstream")
+            self.assertEqual(actual_base, base)
+            self.assertEqual(paths, ["native/local.cpp", "native/owner.cpp", "native/removed.cpp",
+                                     "native/renamed.cpp", "native/staged.cpp", "new component.hpp"])
+            domain = {"id": "runtime", "label": "Runtime", "owners": [{"path": "native/"}],
+                      "adapters": [], "consumers": [], "contracts": [], "tests": []}
+            matched, changes, unmapped = locate.changed_routes(root, [domain], paths)
+            self.assertEqual(matched, [domain])
+            self.assertEqual([change["path"] for change in changes], paths[:-1])
+            self.assertEqual(unmapped, ["new component.hpp"])
+            with patch.object(locate, "ROOT", root), patch.object(locate, "load_registry", return_value=[domain]):
+                capture = io.StringIO()
+                with redirect_stdout(capture):
+                    self.assertEqual(locate.main(["--changed", "upstream", "--json"]), 0)
+                report = json.loads(capture.getvalue())
+                self.assertEqual(report["unmapped_paths"], unmapped)
+                self.assertEqual(report["base"], base)
+
+    def test_changed_mode_requires_git_and_valid_revision(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with self.assertRaisesRegex(ValueError, "requires a Git checkout"):
+                locate.changed_paths(root, "HEAD")
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            with self.assertRaises(ValueError):
+                locate.changed_paths(root, "--help")
+
+    def test_removed_directory_still_routes_its_old_children(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            owner = root / "native/hal"
+            owner.mkdir(parents=True)
+            domain = {"id": "hal", "owners": [{"path": "native/hal/"}],
+                      "adapters": [], "consumers": [], "contracts": [], "tests": []}
+            before = list(locate.path_routes(root, [domain], "native/hal/Cargo.toml"))
+            self.assertEqual(len(before), 1)
+            owner.rmdir()
+            self.assertEqual(list(locate.path_routes(root, [domain], "native/hal/Cargo.toml")), before)
 
     def test_symbol_definition_precedes_general_owner_routes(self):
         for command in (["--symbol", "OrderedSceneFrame"], ["OrderedSceneFrame"]):

@@ -12,13 +12,14 @@ import shutil
 import subprocess
 import sys
 import unittest
+from retail_test_inputs import private_path
 
 P=Path(__file__).resolve().parents[1]
-W=Path('/home/xipong/agent-work-main')
-B=W/'builds/ArTonelicoNative/private'
-G=Path(os.environ.get('AT1_GENERATED', B/'generated/retail-2f0a3fe2-text-ascii'))
+G=private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_GENERATED')
 R=P/'upstream/runtime/runtime'
-ELF=Path(os.environ.get('AT1_ELF', B/'retail-files/SLPS_256.04'))
+ELF=private_path('retail-files/SLPS_256.04', 'AT1_ELF')
+RPK=private_path('retail-files/RPK.BIN', 'AT1_RPK')
+FONT_REFERENCES=private_path('localization/retail-fonts', 'AT1_FONT_REFERENCES')
 sys.path.insert(0,str(P/'tools'))
 import build_native_resources as producer
 import instrument_resource_units as instrumenter
@@ -92,18 +93,21 @@ def slices(folder,out):
 class NativeResourcesTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        if (not all(path is not None and path.is_file() for path in (ELF, RPK))
+                or not all(path is not None and path.is_dir() for path in (G, FONT_REFERENCES))):
+            raise unittest.SkipTest('retail ELF/RPK, generated AOT and font reference inputs required')
         if not os.environ.get('AGENT_OBJ_DIR') or not os.environ.get('AGENT_OUT_DIR'):
             raise RuntimeError('use scripts/agent-storage run')
         cls.obj=Path(os.environ['AGENT_OBJ_DIR'])/'native-resources'
         cls.out=Path(os.environ['AGENT_OUT_DIR'])/'native-resources'
         cls.obj.mkdir();cls.out.mkdir()
         cls.blob=cls.out/'game-data/fonts.at1res'
-        cls.asset_receipt=producer.produce(ELF,B/'retail-files/RPK.BIN',B/'localization/retail-fonts',cls.blob,cls.out/'assets.json')
+        cls.asset_receipt=producer.produce(ELF,RPK,FONT_REFERENCES,cls.blob,cls.out/'assets.json')
         corrupt=bytearray(cls.blob.read_bytes());corrupt[-1]^=1
         cls.blob.with_name('fonts.at1res.corrupt').write_bytes(corrupt)
         # Only this known 43KiB extent is read. No Source() full-RPK hash.
         cls.fp=cls.obj/'font.fp'
-        with (B/'retail-files/RPK.BIN').open('rb') as f:
+        with RPK.open('rb') as f:
             f.seek(producer.ROOT_SECTOR*2048);cls.fp.write_bytes(f.read(producer.ROOT_SIZE))
         cls.generated=cls.obj/'generated'
         cls.snapshot=instrumenter.validate(instrumenter.read_inputs(G),ELF)
@@ -179,9 +183,9 @@ class NativeResourcesTests(unittest.TestCase):
         self.assertEqual(len(self.asset_receipt['assets']),9)
         self.assertEqual(sha(self.blob),producer.BLOB_SHA256)
         with self.assertRaisesRegex(ValueError,'fresh'):
-            producer.produce(ELF,B/'retail-files/RPK.BIN',B/'localization/retail-fonts',self.blob,self.out/'never.json')
+            producer.produce(ELF,RPK,FONT_REFERENCES,self.blob,self.out/'never.json')
         with self.assertRaises((ValueError,FileNotFoundError)):
-            producer.build(ELF,B/'retail-files/RPK.BIN',self.obj/'missing-references')
+            producer.build(ELF,RPK,self.obj/'missing-references')
         # No unnoticed shared source changes during acceptance.
         for relative,digest in self.receipt['sources'].items():self.assertEqual(sha(P/relative),digest,relative)
         self.receipt['producer_guards']='exact nine independent references/fresh output/missing reference PASS';self.save()

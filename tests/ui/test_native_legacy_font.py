@@ -12,11 +12,13 @@ import os
 import re
 import subprocess
 import unittest
+from retail_test_inputs import private_path
 
 PROJECT = Path(__file__).resolve().parents[2]
-PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
-ELF = Path(os.environ.get('AT1_ELF', PRIVATE/'retail-files/SLPS_256.04'))
-GENERATED = Path(os.environ.get('AT1_GENERATED', PRIVATE/'generated/retail-2f0a3fe2-text-ascii'))
+ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
+GENERATED = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_GENERATED')
+CATALOG = private_path('localization/retail-catalog.json', 'AT1_RETAIL_CATALOG')
+RPK = private_path('retail-files/RPK.BIN', 'AT1_RPK')
 RUNTIME = PROJECT/'upstream/runtime/runtime/include'
 sys.path.insert(0, str(PROJECT/'tools'))
 from artonelico_resources import parse_evd, read_elf_index  # pyright: ignore[reportMissingImports]
@@ -65,10 +67,10 @@ def slices(output):
 
 
 def rows(elf):
-    catalog = (PRIVATE/'localization/retail-catalog.json').read_bytes()
+    catalog = CATALOG.read_bytes()
     assert hashlib.sha256(catalog).hexdigest() == '5638d3e85e96e155e94bb962d2510c02e588a1c77b2298c0b68421117146f12c'
     source = {r['id']: r for r in json.loads(catalog)['records']}
-    rpk = PRIVATE/'retail-files/RPK.BIN'
+    rpk = RPK
     entries = {e.name: e for e in read_elf_index(elf, rpk.stat().st_size, None)}
     with rpk.open('rb') as stream:
         for event, ordinal in [(584, 9), (586, 6), (697, 8), (699, 4)]:
@@ -87,9 +89,8 @@ def rows(elf):
 
 class LegacyFontTests(unittest.TestCase):
 
-    @unittest.skipUnless(ELF.is_file() and GENERATED.is_dir()
-                         and (PRIVATE/'localization/retail-catalog.json').is_file()
-                         and (PRIVATE/'retail-files/RPK.BIN').is_file(),
+    @unittest.skipUnless(GENERATED is not None and GENERATED.is_dir()
+                         and all(path is not None and path.is_file() for path in (ELF, CATALOG, RPK)),
                          'exact retail AOT, catalog and RPK inputs required')
     def test_retail_source_and_aot(self):
         from test_native_story_controls import command

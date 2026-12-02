@@ -1,37 +1,44 @@
 #!/usr/bin/env python3
-"""CPU-only original bounded ADX/ABI/tracer acceptance; owned agent-storage only.
+"""CPU-only original bounded ADX/ABI/tracer acceptance with explicit retail inputs.
 
 No SDL, game, GPU, audio device, desktop, user config/save or soundtrack export.
-Usage: agent-storage run --task at1-music --keep out/evidence.json -- agent-python
-       P/tests/native_music_acceptance.py
+Set AGENT_OUT_DIR to an empty work directory. Supply AT1_GENERATED, AT1_ELF and
+AT1_INPUT_MANIFEST, or AT1_PRIVATE_ROOT with generated/retail-2f0a3fe2-text-ascii
+and retail-files. The manifest identifies the source disc image to read.
+The host oracle requires clang++, g++, FFmpeg and NumPy. Windows additionally
+requires AT1_WINDOWS_CXX/AT1_SDK_ROOT and AT1_WINDOWS_PYTHON or python.exe on PATH.
 """
 from __future__ import annotations
+import argparse
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import subprocess
 import sys
 
 sys.dont_write_bytecode = True
 P = Path(__file__).resolve().parents[1]
-W = P.parents[1]
-R = W/'builds/ArTonelicoNative/private/runtime-desktop-v2'
-G = W/'builds/ArTonelicoNative/private/generated/retail-2f0a3fe2-native-remaster-v16i'
-ROOT = W/'builds/ArTonelicoNative/private/retail-files'
+R = P/'upstream/runtime'
+from retail_test_inputs import private_path
+G = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_GENERATED')
+ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
+MANIFEST = private_path('retail-files/input-manifest.json', 'AT1_INPUT_MANIFEST')
 sys.path.insert(0, str(P/'tools'))
 import instrument_audio_units as hooks
+from windows_toolchain import require_compiler, windows_env, winpath as wp
 
 
 def sha(b):
     return hashlib.sha256(b).hexdigest()
 
 
-def run(argv, evidence):
-    p = subprocess.run([str(x) for x in argv], capture_output=True, text=True, timeout=180)
+def run(argv, evidence, *, env=None):
+    p = subprocess.run([str(x) for x in argv], env=env, capture_output=True, text=True, timeout=180)
     evidence.append({'argv': [str(x) for x in argv], 'exit': p.returncode,
                      'stdout': p.stdout[-10000:], 'stderr': p.stderr[-10000:]})
     if p.returncode:
@@ -40,7 +47,7 @@ def run(argv, evidence):
 
 
 def original_member():
-    manifest = json.loads((ROOT/'input-manifest.json').read_text())
+    manifest = json.loads(MANIFEST.read_text())
     image = Path(manifest['source']['path'])
     before = (image.stat().st_size, image.stat().st_mtime_ns)
     ent = next(x for x in manifest['inventory'] if x['path']=='SOUND/STREAM/STREAM.AFS')
@@ -92,9 +99,9 @@ def reference(data, scale_bias, rounded, history):
 
 
 def instrumentation(out, evidence):
-    binding=hooks.snapshot(G, ROOT/'SLPS_256.04')
+    binding=hooks.snapshot(G, ELF)
     dest=out/'generated'
-    receipt=hooks.instrument(G,dest,ROOT/'SLPS_256.04',binding)
+    receipt=hooks.instrument(G,dest,ELF,binding)
     assert len(receipt['hooks'])==37
     assert hooks.inventory(G)==binding['files']
     changed={n for n in binding['files'] if receipt['files'][n]!=binding['files'][n]}
@@ -110,13 +117,13 @@ def instrumentation(out, evidence):
         restored=restored.replace('#include "at1_native_music.hpp"\n','',1)
         assert restored==before
     try:
-        hooks.instrument(G,dest,ROOT/'SLPS_256.04',binding)
+        hooks.instrument(G,dest,ELF,binding)
         raise AssertionError('existing output accepted')
     except ValueError:
         pass
     bad=dict(binding); bad['elf_sha256']='0'*64
     try:
-        hooks.instrument(G,out/'bad-generated',ROOT/'SLPS_256.04',bad)
+        hooks.instrument(G,out/'bad-generated',ELF,bad)
         raise AssertionError('drift accepted')
     except ValueError:
         pass
@@ -152,7 +159,7 @@ def aot_execution(out, dest, evidence):
         run(['clang++','-std=c++20','-O2','-I'+str(R/'runtime/include'),'-I'+str(P/'native'),
              '-I'+str(G),'-I'+str(work),P/'tests/native_music_aot.cpp',P/'native/at1_native_music.cpp',
              '-o',work/'aot'],evidence)
-        results.append(json.loads(run([work/'aot',ROOT/'SLPS_256.04'],evidence)))
+        results.append(json.loads(run([work/'aot',ELF],evidence)))
     a,b=results
     assert a['starts']==b['starts']==3 and a['events']==0 and b['events']==11 and b['dropped']==0
     assert a['cpu_digest']==b['cpu_digest'] and a['ram_digest']==b['ram_digest']
@@ -160,13 +167,39 @@ def aot_execution(out, dest, evidence):
             'scope':'actual bounded AOT play/slot-selection and CRI GetStat; external ADXT_StartAfs/server/lock spies; not game playback'}
 
 
-def main():
-    out=Path(os.environ['AGENT_OUT_DIR'])
+def main(argv=None):
+    parser=argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--skip-windows', action='store_true',
+                        help='run the host oracles and explicitly skip the Windows PCM comparison')
+    args=parser.parse_args(argv)
+    for name,path,directory in [('AT1_GENERATED',G,True),('AT1_ELF',ELF,False),
+                               ('AT1_INPUT_MANIFEST',MANIFEST,False)]:
+        if path is None or not (path.is_dir() if directory else path.is_file()):
+            parser.error(f'{name} is unavailable; set it explicitly or configure AT1_PRIVATE_ROOT')
+    output=os.environ.get('AGENT_OUT_DIR')
+    if not output or not Path(output).is_dir():
+        parser.error('AGENT_OUT_DIR must name an existing empty work directory')
+    out=Path(output).resolve()
+    if any(out.iterdir()):
+        parser.error('AGENT_OUT_DIR must be empty; this gate writes private fixture and PCM data')
+    for name in ('clang++','g++','ffmpeg'):
+        if not shutil.which(name):
+            parser.error(f'{name} must be available on PATH')
+    win=None
+    windows_python=None
+    if not args.skip_windows:
+        try:
+            win=require_compiler()
+        except RuntimeError as error:
+            parser.error(str(error))
+        windows_python=os.environ.get('AT1_WINDOWS_PYTHON') or shutil.which('python.exe')
+        if not windows_python or not (Path(windows_python).is_file() or shutil.which(windows_python)):
+            parser.error('Windows Python is unavailable; set AT1_WINDOWS_PYTHON or put python.exe on PATH')
     report={'scope':'CPU only; no live game/device or active music routing', 'commands':[]}
     bound=[P/'tests/native_music_cpu.cpp',P/'tests/native_music_aot.cpp',R/'runtime/src/iop/native_adx.cpp',
            R/'runtime/src/iop/native_adx.hpp',P/'native/at1_native_music.cpp',P/'native/at1_native_music.hpp',
-           P/'tools/instrument_audio_units.py',P/'tools/instrument_text_units.py',Path(__file__)]
-    report['bound_sources']={str(p.relative_to(W)):sha(p.read_bytes()) for p in bound}
+           P/'tools/instrument_audio_units.py',P/'tools/instrument_text_units.py',Path(__file__).resolve()]
+    report['bound_sources']={str(p.relative_to(P)):sha(p.read_bytes()) for p in bound}
     try:
         data,report['fixture']=original_member()
         fixture=out/'original.adx'; fixture.write_bytes(data)
@@ -203,28 +236,23 @@ def main():
             'ffmpeg_block_padding_trimmed_frames':len(ff_all)-len(ff), 'reference_arithmetic_exact':True,
             'native_bit_exact':bool(np.array_equal(ff,native)),'max_abs_delta':float(np.max(np.abs(diff))),
             'rms_delta_s16':rms, 'snr_db':float(20*math.log10(np.sqrt(np.mean(ff.astype(float)**2))/rms)),
-            'ffmpeg_coefficients':ffcoef,'reason':'FFmpeg 6.1.1 scale versus CRI scale+1, rounded vs truncated coefficient; no source asset modified'}
+            'ffmpeg_coefficients':ffcoef,'reason':'validated FFmpeg scale versus CRI scale+1, rounded vs truncated coefficient; no source asset modified'}
         report['instrumentation'],dest=instrumentation(out,report['commands'])
         report['aot_execution']=aot_execution(out,dest,report['commands'])
-        win=W/'toolchains/llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe'
-        def wp(p):
-            return subprocess.check_output(['wslpath','-w',str(p)],text=True).strip()
-        exe=out/'music-cpu.exe'
-        winflags=['-std=c++20','-O2','-static','-Wall','-Wextra','-Werror',
-                  '-I'+wp(R/'runtime/include'),'-I'+wp(R/'runtime/src/iop'),'-I'+wp(P/'native')]
-        env=os.environ.copy()
-        os.environ['TEMP']=os.environ['TMP']=wp(out)
-        os.environ['WSLENV']=':'.join([s for s in env.get('WSLENV','').split(':') if s and s.split('/')[0] not in {'TEMP','TMP'}]+['TEMP','TMP'])
-        try:
-            run([win,*winflags,*[wp(p) for p in sources],'-o',wp(exe)],report['commands'])
+        if args.skip_windows:
+            report['windows']={'status':'skipped','reason':'--skip-windows requested'}
+        else:
+            exe=out/'music-cpu.exe'
+            winflags=['-std=c++20','-O2','-static','-Wall','-Wextra','-Werror',
+                      '-I'+wp(R/'runtime/include'),'-I'+wp(R/'runtime/src/iop'),'-I'+wp(P/'native')]
+            env=windows_env(out)
+            run([win,*winflags,*[wp(p) for p in sources],'-o',wp(exe)],report['commands'],env=env)
             code='import subprocess,sys; p=subprocess.run(sys.argv[1:],capture_output=True,text=True,creationflags=0x08000000); print(p.stdout,end=""); print(p.stderr,end="",file=sys.stderr); sys.exit(p.returncode)'
-            text=run(['/mnt/c/Users/Cosmi/AppData/Local/Programs/Python/Python313/python.exe','-B','-c',code,
-                      wp(exe),wp(fixture),wp(out/'windows.pcm')],report['commands'])
+            text=run([windows_python,'-B','-c',code,
+                      wp(exe),wp(fixture),wp(out/'windows.pcm')],report['commands'],env=env)
             report['windows']=json.loads(text)
             assert (out/'windows.pcm').read_bytes()==(out/'clang.pcm').read_bytes()
-        finally:
-            os.environ.clear(); os.environ.update(env)
-        assert report['bound_sources']=={str(p.relative_to(W)):sha(p.read_bytes()) for p in bound}, 'source drift during acceptance'
+        assert report['bound_sources']=={str(p.relative_to(P)):sha(p.read_bytes()) for p in bound}, 'source drift during acceptance'
         report['source_drift_checked']=True
         report['status']='passed'
     except BaseException as e:

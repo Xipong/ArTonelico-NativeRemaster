@@ -116,7 +116,8 @@ leases. Изменение эпохи отзывает новые обращен
 
 ## Checkpoint
 
-Версия machine state — 24. Она сохраняет image contents, source keys,
+Формат machine state определяет `kStateVersion` в
+[system.cpp](../../../upstream/runtime/runtime/src/system.cpp). Он сохраняет image contents, source keys,
 палитру, ColorId/DepthId и значения нативных плоскостей. Восстановление
 проверяет размеры, форматы и согласованность общей глубины. Обработчик
 не восстанавливает GS placement или графический массив.

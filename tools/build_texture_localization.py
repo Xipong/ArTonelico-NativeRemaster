@@ -358,7 +358,7 @@ def build_format_variants(source_dir, inventory_path, witness_path, base_deliver
     """Reuse authored DDS bytes at content-derived native indexed-family keys.
 
     This is a producer/consumer witness, not a claim about unobserved draws.
-    Requires agent-storage for the disposable CPU compiler output; never builds
+    Requires AGENT_OBJ_DIR for the disposable CPU compiler output; never builds
     or modifies the native game. The original delivery is strictly read-only.
     """
     source_dir, base_delivery, runtime_dir, output = map(Path, (source_dir, base_delivery, runtime_dir, output))

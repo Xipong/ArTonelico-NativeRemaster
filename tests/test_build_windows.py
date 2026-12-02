@@ -528,6 +528,9 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
         monkeypatch.setattr(module, 'validate_slice_receipts', lambda *a, **k: {})
         monkeypatch.setattr(module, 'validate_texture_label_receipt', lambda *a, **k: {})
     sdk = cache['sdk']
+    cmd = sdk / 'cmd.exe'
+    cmd.write_bytes(b'synthetic Windows command interpreter')
+    monkeypatch.setenv('AT1_WINDOWS_CMD', str(cmd))
     for name in ['cmake-windows/cmake-3.31.8-windows-x86_64/bin/cmake.exe', 'ninja-windows/ninja.exe',
                  'ps2-native-deps/windows-x64/sdl2/bin/SDL2.dll']:
         path = sdk / name
@@ -962,10 +965,14 @@ target_link_libraries(ps2run PRIVATE ps2game ps2runtime)
 
 def test_real_windows_producer_patch_and_imported_runtime_consumer(game_cache, tmp_path, monkeypatch):
     """Actual Windows CMake/Ninja/clang/llvm-ar through main; no game or window."""
-    sdk = Path('/home/xipong/agent-work-main/toolchains')
+    configured_sdk = os.environ.get('AT1_SDK_ROOT')
+    cmd = os.environ.get('AT1_WINDOWS_CMD') or shutil.which('cmd.exe')
+    if not configured_sdk or not cmd:
+        pytest.skip('requires AT1_SDK_ROOT and cmd.exe (or AT1_WINDOWS_CMD)')
+    sdk = Path(configured_sdk)
     compiler = sdk / 'llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe'
-    if not compiler.is_file() or not Path('/mnt/c/Windows/System32/cmd.exe').is_file():
-        pytest.skip('requires existing WSL Windows SDK (never installs one)')
+    if not compiler.is_file() or not (Path(cmd).is_file() or shutil.which(cmd)):
+        pytest.skip('configured Windows compiler or command interpreter is unavailable')
     cache, runtime = game_cache, game_cache['runtime']
     template = cache['old']
     # The tiny game has no retail hooks. Substitute only the source/producer
@@ -1035,7 +1042,7 @@ target_link_libraries(ps2run PRIVATE ps2game ps2runtime)
         monkeypatch.setattr(sys, 'argv', argv)
         assert module.main() == 0
         executable = root / 'published/ArTonelico.exe'
-        result = subprocess.check_output(['/mnt/c/Windows/System32/cmd.exe', '/d', '/c', module.winpath(executable)],
+        result = subprocess.check_output([cmd, '/d', '/c', module.winpath(executable)],
                                          text=True).strip()
         receipt = json.loads((root / 'published/build-receipt.json').read_text())
         return root, receipt, result
@@ -1318,13 +1325,16 @@ def fresh_raw_generated(private):
 
 
 def install_actual_pointer_fixture(cache, *, desktop=False, raw=False, recipe=False, ru=False):
-    private = Path(__import__('os').environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
+    configured_private = os.environ.get('AT1_PRIVATE_ROOT')
+    private = Path(configured_private) if configured_private else None
     if raw and os.environ.get('AT1_AOT_RECEIPT'):
         # Reuse authenticated output; this branch does not rerun translation.
         elf = Path(os.environ['AT1_ELF'])
         generated = fresh_raw_generated(private)
         module.ui_profile_validator().load_profile().validate(elf.read_bytes())
     else:
+        if private is None:
+            pytest.skip('requires explicit AT1_PRIVATE_ROOT or the raw AT1_AOT_RECEIPT/AT1_ELF inputs')
         elf = private / 'retail-files/SLPS_256.04'
         generated = private / 'generated/retail-2f0a3fe2-text-ascii'
         if not elf.is_file() or not generated.is_dir():
@@ -1618,3 +1628,45 @@ def test_only_current_caption_source_bindings_are_accepted():
     assert not module.valid_texture_label_hooks({**current, 'hooks': {'001069D0': 'unit_0001.cpp'}})
     for fmt in ('at1-texture-label-unit-output-v1', 'at1-texture-label-unit-output-v2', 'unknown'):
         assert not module.valid_texture_label_hooks({**current, 'format': fmt})
+
+
+@pytest.mark.parametrize('environment_defaults', [False, True])
+def test_build_toolchain_can_be_selected_without_private_workspace(game_cache, tmp_path, monkeypatch, environment_defaults):
+    argv, events, destination, _ = install_fake_windows_boundary(game_cache, tmp_path, monkeypatch)
+    sdk = game_cache['sdk']
+    if environment_defaults:
+        monkeypatch.setenv('AT1_SDK_ROOT', str(sdk))
+        at = argv.index('--sdk-root')
+        del argv[at:at + 2]
+    else:
+        monkeypatch.setenv('AT1_SDK_ROOT', str(tmp_path / 'unused-sdk'))
+        argv += ['--cmd', str(sdk / 'cmd.exe')]
+        monkeypatch.setenv('AT1_WINDOWS_CMD', str(tmp_path / 'unused-cmd.exe'))
+    assert module.main() == 0
+    receipt = json.loads((destination / 'build-receipt.json').read_text())
+    assert receipt['compiler'] == str(game_cache['compiler'])
+    assert 'build' in events
+    assert any(command[0] == str(sdk / 'cmd.exe') for command in receipt['commands'])
+
+
+@pytest.mark.parametrize('missing', ['sdk', 'cmd', 'AGENT_RUN_DIR', 'AGENT_OUT_DIR', 'AGENT_OBJ_DIR'])
+def test_missing_build_prerequisite_is_reported_before_publication(game_cache, tmp_path, monkeypatch, capsys, missing):
+    argv, events, destination, _ = install_fake_windows_boundary(game_cache, tmp_path, monkeypatch)
+    if missing == 'sdk':
+        at = argv.index('--sdk-root')
+        del argv[at:at + 2]
+        monkeypatch.delenv('AT1_SDK_ROOT', raising=False)
+        expected = '--sdk-root or AT1_SDK_ROOT'
+    elif missing == 'cmd':
+        monkeypatch.delenv('AT1_WINDOWS_CMD', raising=False)
+        monkeypatch.setattr(module.shutil, 'which', lambda _: None)
+        expected = '--cmd or AT1_WINDOWS_CMD'
+    else:
+        monkeypatch.delenv(missing)
+        expected = missing + ' must name an existing isolated working directory'
+    with pytest.raises(SystemExit) as failure:
+        module.main()
+    assert failure.value.code == 2
+    assert expected in capsys.readouterr().err
+    assert not destination.exists()
+    assert not events

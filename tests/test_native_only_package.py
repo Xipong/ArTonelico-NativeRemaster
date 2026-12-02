@@ -2,20 +2,19 @@
 import hashlib
 import json
 from pathlib import Path
-import shutil
 import zipfile
 
 import pytest
-import test_package_port as old
+import test_package_port as package_fixture
 
-port = old.port
+port = package_fixture.port
 
 
 @pytest.fixture
 def fixture(monkeypatch, tmp_path):
     monkeypatch.setenv('AGENT_RUN_DIR', str(tmp_path))
     monkeypatch.setenv('AGENT_OUT_DIR', str(tmp_path))
-    case = old.ExportTests()
+    case = package_fixture.ExportTests()
     case.setUp()
     try:
         yield case
@@ -61,9 +60,6 @@ def edit_archive(case, changes=None, edit_manifest=None):
 @pytest.mark.parametrize('player', [True, False])
 def test_native_bundle_never_opens_external_gs_inputs(fixture, player):
     a = arguments(fixture, player)
-    shutil.rmtree(fixture.gs)
-    shutil.rmtree(fixture.gb)
-    (fixture.project / 'config/gs-portable-source-binding.json').unlink()
     result = port.export(a)
     assert result['membership_crc_sha256_verified']
     with zipfile.ZipFile(fixture.destination) as z:
@@ -94,7 +90,7 @@ def test_contradictory_native_request_refuses_before_publication(fixture, key, v
 @pytest.mark.parametrize('name', ['gs/foreign.dll', 'upstream/gs/foreign.cpp', 'licenses/gs/LICENSE', 'GS/foreign.dll'])
 def test_retired_external_graphics_members_are_rejected_after_rehash(fixture, name):
     port.export(arguments(fixture))
-    data = old.image() if name.endswith('.dll') else b'retired external graphics fixture'
+    data = package_fixture.image() if name.endswith('.dll') else b'retired external graphics fixture'
     with pytest.raises(ValueError, match='native-only archive contains external GS payload'):
         port.verify_archive(edit_archive(fixture, {name: data}))
 

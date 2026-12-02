@@ -5,11 +5,14 @@ import os
 import shutil
 import subprocess
 import tempfile
+import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
-UNIT = PRIVATE/'generated/retail-2f0a3fe2-text-ascii/unit_0013.cpp'
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from retail_test_inputs import private_path
+GENERATED = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_GENERATED')
+UNIT = GENERATED/'unit_0013.cpp' if GENERATED else None
 SHA = '793cd929ef03f316d8622248045afe0a0c3c2207938d8ccceaf859ec432820e2'
 
 
@@ -26,12 +29,12 @@ def gate(source):
 
 class MovieSkipSource(unittest.TestCase):
     def test_exact_source_drift_rejected(self):
-        if not UNIT.is_file(): self.skipTest('private original AOT unavailable')
+        if UNIT is None or not UNIT.is_file(): self.skipTest('private original AOT unavailable')
         with self.assertRaisesRegex(ValueError, 'SHA-256 drift'):
             gate(UNIT.read_text()+'\n')
 
     def test_original_post_frame_skip_gate(self):
-        if not UNIT.is_file(): self.skipTest('private original AOT unavailable')
+        if UNIT is None or not UNIT.is_file(): self.skipTest('private original AOT unavailable')
         compiler = os.environ.get('CXX') or shutil.which('g++')
         if not compiler: self.skipTest('existing C++20 compiler unavailable')
         code = (ROOT/'tests/runtime/movie_skip_source.cpp').read_text()

@@ -1,19 +1,21 @@
 """Retail encounter atlas identity and indexed color decoding."""
-import os
 from pathlib import Path
 import struct
 import sys
 import pytest
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
+sys.path.insert(0,str(ROOT/'tests'))
+from retail_test_inputs import private_path
 from instrument_widescreen_units import elf_binding
 from artonelico_resources import read_elf_index, read_fp_index, decompress_lzr
 from compare_battle_typography import decode_linear_indexed
 
 
 def test_retail_encounter_atlas_binding():
-    private=Path(os.environ.get('AT1_PRIVATE_ROOT') or ROOT.parents[1]/'builds/ArTonelicoNative/private')
-    elf=Path(os.environ.get('AT1_ELF') or private/'game-data/retail-2f0a3fe2-components/boot.elf')
+    elf=private_path('game-data/retail-2f0a3fe2-components/boot.elf', 'AT1_ELF')
+    if elf is None:
+        pytest.skip('requires AT1_ELF or AT1_PRIVATE_ROOT')
     rpk=elf.parent/'assets/RPK.BIN'
     if not elf.is_file() or not rpk.is_file():
         pytest.skip('requires authenticated retail AT1_ELF and adjacent assets/RPK.BIN')

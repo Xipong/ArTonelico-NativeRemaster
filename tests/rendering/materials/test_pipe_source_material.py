@@ -9,6 +9,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'tools'))
+sys.path.insert(0, str(ROOT / 'tests'))
+from retail_test_inputs import private_path
 from artonelico_resources import decompress_lzr, read_elf_index
 from asset_registry import fp_tables
 from compare_battle_typography import decode_linear_indexed
@@ -16,8 +18,9 @@ from resource_profile import load_profile
 
 
 def test_retail_pipe_material(tmp_path):
-    data = Path(os.environ.get('AT1_EFFECT_DATA') or ROOT.parents[1] /
-                'builds/ArTonelicoNative/private/game-data/retail-2f0a3fe2-components')
+    data = private_path('game-data/retail-2f0a3fe2-components', 'AT1_EFFECT_DATA')
+    if data is None:
+        pytest.skip('requires AT1_EFFECT_DATA or AT1_PRIVATE_ROOT')
     rpk = data / 'assets/RPK.BIN'
     if not rpk.is_file() or not (data / 'boot.elf').is_file():
         pytest.skip('requires installed retail ELF/RPK')

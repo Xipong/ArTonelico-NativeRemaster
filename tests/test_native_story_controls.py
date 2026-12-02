@@ -12,12 +12,14 @@ import struct
 import subprocess
 import sys
 import unittest
+from retail_test_inputs import private_path
 
 PROJECT = Path(__file__).resolve().parents[1]
-WS = Path('/home/xipong/agent-work-main')
-PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', WS/'builds/ArTonelicoNative/private'))
-ELF = Path(os.environ.get('AT1_ELF', PRIVATE/'retail-files/SLPS_256.04'))
-GENERATED = Path(os.environ.get('AT1_GENERATED', PRIVATE/'generated/retail-2f0a3fe2-text-ascii'))
+ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
+GENERATED = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_GENERATED')
+RETAIL_FILES = private_path('retail-files', 'AT1_RETAIL_FILES')
+CATALOG = private_path('localization/retail-catalog.json', 'AT1_RETAIL_CATALOG')
+OPENING_OVERLAY = private_path('localization/ru-opening/delivery/opening-ru.overlay.json', 'AT1_OPENING_OVERLAY')
 RUNTIME = PROJECT/'upstream/runtime/runtime/include'
 sys.path.insert(0, str(PROJECT/'tools'))
 import compile_native_text_overlay as comp
@@ -117,18 +119,17 @@ class LayoutTests(unittest.TestCase):
             with self.assertRaises(ValueError): comp.layout(raw, 13, 3)
 
 
-@unittest.skipUnless(ELF.is_file() and GENERATED.is_dir() and all((PRIVATE/name).is_file() for name in (
-    'localization/retail-catalog.json',
-    'localization/ru-opening/delivery/opening-ru.overlay.json',
-    'retail-files/SLPS_256.04', 'retail-files/RPK.BIN')),
+@unittest.skipUnless(GENERATED is not None and GENERATED.is_dir() and RETAIL_FILES is not None
+    and all(path is not None and path.is_file() for path in (
+        ELF, CATALOG, OPENING_OVERLAY, RETAIL_FILES/'SLPS_256.04', RETAIL_FILES/'RPK.BIN')),
     'exact retail AOT, source ELF/RPK, catalog and opening overlay required')
 class RetailTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.out = Path(os.environ['AGENT_OUT_DIR'])/'story-controls'
         cls.out.mkdir(exist_ok=True)
-        cls.catalog = comp.load_json(PRIVATE/'localization/retail-catalog.json')
-        cls.overlay = comp.load_json(PRIVATE/'localization/ru-opening/delivery/opening-ru.overlay.json')
+        cls.catalog = comp.load_json(CATALOG)
+        cls.overlay = comp.load_json(OPENING_OVERLAY)
         cls.rows = {r['id']: r for r in cls.catalog['records']}
         elf = ELF.read_bytes()
         if hashlib.sha256(elf).hexdigest() != comp.BINDING['elf_sha256']:
@@ -156,7 +157,7 @@ class RetailTests(unittest.TestCase):
         self.assertEqual(noops, ['Event/1.evd:dialogue/0'])
         special = 'Event/30.evd:dialogue/16'
         self.assertEqual(lowered[special], b'VB15CS30'+b''.join(comp.VIRTUAL_ASCII[ch] if ch in comp.VIRTUAL_ASCII else ch.encode('cp932') for ch in 'Быть не может!')+b'1X\0')
-        source = comp.resources.Source(PRIVATE/'retail-files')
+        source = comp.resources.Source(RETAIL_FILES)
         payload = comp.compile_package(source, self.catalog, self.overlay, 3)
         self.assertEqual(payload[:8], comp.V3_MAGIC)
         self.assertEqual(payload[-32:], hashlib.sha256(payload[:-32]).digest())

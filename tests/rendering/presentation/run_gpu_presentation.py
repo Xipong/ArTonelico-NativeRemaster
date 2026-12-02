@@ -16,24 +16,19 @@ from test_gpu_present_ack import (
     presentation_scopes, run_presentation_case,
 )
 
+sys.path.insert(0, str(PROJECT / 'tools'))
+from windows_toolchain import require_compiler, windows_env, winpath as win
+
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def win(path):
-    return subprocess.check_output(['wslpath', '-w', str(path.resolve())], text=True).strip()
-
-
 def windows_checks(out, gpu, report):
-    workspace = Path('/home/xipong/agent-work-main')
-    compiler = shlex.split(os.environ.get('WINDOWS_CXX', str(workspace /
-        'toolchains/llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe')))
+    configured = os.environ.get('WINDOWS_CXX')
+    compiler = shlex.split(configured) if configured else [str(require_compiler())]
     sdk = PROJECT / 'native/hal'
-    env = os.environ.copy()
-    env['TEMP'] = env['TMP'] = win(Path(os.environ['AGENT_RUN_DIR']))
-    env['WSLENV'] = ':'.join([s for s in env.get('WSLENV', '').split(':')
-                            if s and s.split('/')[0] not in ('TEMP', 'TMP')] + ['TEMP', 'TMP'])
+    env = windows_env(Path(os.environ['AGENT_RUN_DIR']))
     args = [*compiler, '-std=c++20', '-DPS2_GPU', '-fsyntax-only',
             '-I' + win(PROJECT / 'native'), '-I' + win(RUNTIME / 'runtime/include'),
             '-I' + win(RUNTIME / 'runtime/src'), '-I' + win(RUNTIME / 'engine/include'), '-I' + win(sdk / 'include'), win(gpu)]

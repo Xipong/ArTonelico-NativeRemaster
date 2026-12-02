@@ -35,8 +35,8 @@ def main():
         cpu=out/'settings-cpu'
         command=['g++','-std=c++20','-Wall','-Wextra','-Werror','-I'+str(P/'native'),'-I'+str(r/'host'),str(P/'tests/in_game_settings_cpu.cpp'),str(r/'host/quickmenu.cpp'),'-o',str(cpu)]
         run(command);receipt['cpu']=run([str(cpu),str(out)])
-        cxx=str(builder.DEFAULT_CXX); env=builder.windows_env(out)
-        include=['-I'+builder.winpath(r/'host'),'-I'+builder.winpath(r/'runtime/include'),'-I'+builder.winpath(P/'native'),'-I'+builder.winpath(Path('/home/xipong/agent-work-main/toolchains/ps2-native-deps/windows-x64/sdl2/include/SDL2'))]
+        cxx=str(builder.require_compiler()); env=builder.windows_env(out)
+        include=['-I'+builder.winpath(r/'host'),'-I'+builder.winpath(r/'runtime/include'),'-I'+builder.winpath(P/'native'),'-I'+builder.winpath(builder.SDK_ROOT/'ps2-native-deps/windows-x64/sdl2/include/SDL2')]
         for name in ('host/window.cpp','host/quickmenu.cpp'):
             run([cxx,'-std=c++20','-O1','-g0','-DPS2_GPU','-DSDL_MAIN_HANDLED','-Wall','-Wextra','-Werror',*include,'-c',builder.winpath(r/name),'-o',builder.winpath(obj/(Path(name).stem+'.obj'))],env)
         # Same CPU menu assertions with real private RU glyph rasterizer, no HWND.

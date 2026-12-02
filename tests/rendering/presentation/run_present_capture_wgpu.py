@@ -13,7 +13,7 @@ import subprocess
 import numpy as np
 from PIL import Image
 
-from wgpu_test_support import COMPILER, POWERSHELL, WGPU, sha, winpath
+from wgpu_test_support import COMPILER, WGPU, require_windows_fixture, sha, winpath
 
 ROOT = Path(__file__).resolve().parents[3]
 RUNTIME = ROOT / 'upstream/runtime/runtime'
@@ -23,6 +23,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--backend', choices=('dx12', 'vulkan'), default='dx12')
     args = parser.parse_args()
+    powershell = require_windows_fixture()
     obj, out = (Path(os.environ[key]) for key in ('AGENT_OBJ_DIR', 'AGENT_OUT_DIR'))
     binary, fixture = obj / 'present-capture.exe', Path(__file__).with_name('present_capture_wgpu.cpp')
     renderer = RUNTIME / 'src/render/gpu'
@@ -58,7 +59,7 @@ def main():
                                    'cwd': win(run), 'log': win(log), 'timeout_seconds': 30,
                                    'environment': {'PATH': native_path, 'PS2_PRESENT_CAPTURE_FRAMES': '45,43,42,42',
                                                    'PS2_PRESENT_CAPTURE_DIR': win(run)}}))
-        proc = subprocess.run([POWERSHELL, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+        proc = subprocess.run([powershell, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
                                win(private_launch), '-Config', win(cfg)],
                               env=env, capture_output=True, text=True, errors='replace', timeout=45)
         native = log.read_text(errors='replace') if log.exists() else ''

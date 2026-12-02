@@ -15,9 +15,9 @@ import sys
 import tempfile
 
 import pytest
+from retail_test_inputs import private_path
 
 ROOT = Path(__file__).resolve().parents[1]
-PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
 
 
 def sha(path):
@@ -46,27 +46,24 @@ def copy_verified_raw(aot, root, destination, command):
 def composed():
     if not os.environ.get('AGENT_OBJ_DIR') or not os.environ.get('AGENT_OUT_DIR'):
         pytest.fail('run through agent-storage; owned output required')
+    elf = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
+    if elf is None or not elf.is_file():
+        pytest.skip('explicit retail AT1_ELF or AT1_PRIVATE_ROOT required')
     portable = os.environ.get('AT1_AOT_RECEIPT')
     if portable:
         receipt_path = Path(portable)
         aot = json.loads(receipt_path.read_text())
         assert aot['status'] == 'passed', 'portable AOT generation was not validated'
-        elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
         for name, digest in aot['sources'].items():
             assert sha(ROOT / name) == digest, 'translator input changed: ' + name
         prior = {'translator': {'path': str(receipt_path.parent / 'eerecomp'),
                                 'sha256': aot['eerecomp_sha256']},
                  'elf_sha256': aot['elf_sha256'], 'bootstrap_entries': aot['bootstrap_entries']}
     else:
-        frozen = Path(os.environ.get('AT1_COMPOSITION_BUILD_RECEIPT',
-                                    PRIVATE/'native-windows/native-first-base-0f24fe2/build-receipt.json'))
-        if not frozen.is_file():
-            frozen = PRIVATE/'native-windows/retail-2f0a3fe2-native-remaster-v16i/build-receipt.json'
-        elf = ROOT/'game-data/boot.elf'
-        if not elf.is_file():
-            elf = PRIVATE/'retail-files/SLPS_256.04'
-        if not frozen.is_file() or not elf.is_file():
-            pytest.skip('verified portable AOT receipt or private translator/retail ELF unavailable')
+        frozen = os.environ.get('AT1_COMPOSITION_BUILD_RECEIPT')
+        if not frozen or not Path(frozen).is_file():
+            pytest.skip('AT1_AOT_RECEIPT or AT1_COMPOSITION_BUILD_RECEIPT required')
+        frozen = Path(frozen)
         prior = json.loads(frozen.read_text())
     translator = Path(prior['translator']['path'])
     if not translator.is_file():

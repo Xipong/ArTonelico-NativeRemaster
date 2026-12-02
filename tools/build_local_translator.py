@@ -92,7 +92,7 @@ def build(args: argparse.Namespace) -> Path:
         raise ValueError('the translator cache must be outside the runtime source tree')
     run_dir = os.environ.get('AGENT_RUN_DIR')
     if run_dir and cache.is_relative_to(Path(run_dir).resolve()):
-        raise ValueError('the translator cache must survive agent-storage cleanup; set --cache-dir')
+        raise ValueError('the translator cache must be outside AGENT_RUN_DIR; set --cache-dir')
 
     cxx = executable(args.cxx, '--cxx')
     cmake = executable(args.cmake, '--cmake')

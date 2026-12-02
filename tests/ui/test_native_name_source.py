@@ -5,13 +5,14 @@ import os
 import shlex
 import subprocess
 import pytest
+from retail_test_inputs import private_path
 ROOT=Path(__file__).resolve().parents[2]
-PRIVATE=Path(os.environ.get('AT1_PRIVATE_ROOT','/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
+GENERATED=private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_WIDE_GENERATED', 'AT1_GENERATED')
 
 
 def test_native_name_source(tmp_path):
-    elf=Path(os.environ.get('AT1_ELF',ROOT/'game-data/boot.elf'))
-    if not elf.is_file():pytest.skip('requires authenticated retail AT1_ELF')
+    elf=private_path('retail-files/SLPS_256.04', 'AT1_ELF')
+    if elf is None or not elf.is_file():pytest.skip('requires authenticated retail AT1_ELF')
     assert hashlib.sha256(elf.read_bytes()).hexdigest()=='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
     binary=tmp_path/'name-source'
     subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-g',
@@ -27,9 +28,10 @@ def test_retail_style_one_name_producer(tmp_path):
     import re
     import sys
 
-    elf=Path(os.environ.get('AT1_ELF',PRIVATE/'retail-files/SLPS_256.04'))
-    unit=PRIVATE/'generated/retail-2f0a3fe2-text-ascii/unit_0010.cpp'
-    if not elf.is_file() or not unit.is_file():pytest.skip('requires authenticated retail ELF and AOT')
+    elf=private_path('retail-files/SLPS_256.04', 'AT1_ELF')
+    unit=GENERATED/'unit_0010.cpp' if GENERATED else None
+    if elf is None or unit is None or not elf.is_file() or not unit.is_file():
+        pytest.skip('requires authenticated retail ELF and AOT')
     assert hashlib.sha256(elf.read_bytes()).hexdigest()=='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
     sys.path.insert(0,str(ROOT/'tools'))
     from instrument_dialogue_pointer_units import original_unit
@@ -50,8 +52,8 @@ def test_retail_style_one_name_producer(tmp_path):
 def test_retail_type25_frame_consumes_native_width(tmp_path):
     import sys
 
-    unit=PRIVATE/'generated/retail-2f0a3fe2-text-ascii/unit_0005.cpp'
-    if not unit.is_file():pytest.skip('requires authenticated retail AOT')
+    unit=GENERATED/'unit_0005.cpp' if GENERATED else None
+    if unit is None or not unit.is_file():pytest.skip('requires authenticated retail AOT')
     sys.path.insert(0,str(ROOT/'tools'))
     import instrument_name_text_units as names
     original=names.reviewed_original(unit.read_text())

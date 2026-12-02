@@ -9,12 +9,14 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from retail_test_inputs import private_path
 
 PROJECT = Path(__file__).resolve().parents[2]
 RUNTIME = PROJECT / 'upstream/runtime'
-PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
-GENERATED = PRIVATE / 'generated/retail-2f0a3fe2-text-ascii'
+GENERATED = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_WIDE_GENERATED', 'AT1_GENERATED')
 SHA = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 
 HARNESS = r'''
@@ -238,8 +240,8 @@ class CraftingPointerTests(unittest.TestCase):
         self.compile_run('crafting-pointer-contract')
 
     def test_exact_native_consumers(self):
-        elf = PRIVATE/'retail-files/SLPS_256.04'
-        if not elf.exists() or not GENERATED.exists():
+        elf = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
+        if elf is None or GENERATED is None or not elf.is_file() or not GENERATED.is_dir():
             self.skipTest('private exact-retail ELF/AOT unavailable')
         data = elf.read_bytes()
         self.assertEqual(hashlib.sha256(data).hexdigest(), SHA)

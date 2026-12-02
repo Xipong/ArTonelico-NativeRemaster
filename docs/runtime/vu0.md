@@ -35,7 +35,10 @@ not generated as VU0 programs.
   that compiled key for the rest of the process.
 - `PS2_VU0_STATS=1` reports compiled calls, interpreted calls and restarts.
 
-`python3 scripts/test_vu0_codegen.py` runs synthetic instruction programs with a
+`python3 upstream/runtime/scripts/test_vu0_codegen.py` runs synthetic instruction programs with a
 C++20 compiler supporting `std::format` (`CXX` selects it). It covers arithmetic,
 branches, flags, code/data wrap, recording, code replacement, compiled-call
 rollback, host stop and instruction budgets. Real game recordings remain local.
+
+The [runtime execution contract](../build/native-only-pipeline.md) separates
+VU0 gameplay computations from the [native graphics owners](../rendering/native-render-ownership.md).

@@ -3,38 +3,40 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 import time
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-WINDOWS = Path('/mnt/c/Windows/System32')
+sys.path.insert(0, str(ROOT / 'tools'))
+from windows_toolchain import powershell_command, winpath
 
 
-pytestmark = pytest.mark.skipif(os.name != 'nt' and not (WINDOWS / 'cmd.exe').exists(),
-                                reason='requires native Windows or WSL interop')
+@pytest.fixture
+def windows_commands():
+    try:
+        powershell = powershell_command()
+    except RuntimeError as error:
+        pytest.skip(str(error))
+    cmd = os.environ.get('AT1_WINDOWS_CMD') or shutil.which('cmd.exe')
+    if not cmd or not (Path(cmd).is_file() or shutil.which(cmd)):
+        pytest.skip('cmd.exe is unavailable; set AT1_WINDOWS_CMD or place cmd.exe on PATH')
+    return Path(shutil.which(powershell) or powershell), Path(shutil.which(cmd) or cmd)
 
 
-def winpath(path):
-    if os.name == 'nt':
-        return str(path)
-    return subprocess.check_output(['wslpath', '-w', str(path)], text=True).strip()
-
-
-def system_dir():
-    return Path(os.environ['SystemRoot']) / 'System32' if os.name == 'nt' else WINDOWS
-
-
-def private_launcher():
-    return [str(system_dir() / 'WindowsPowerShell/v1.0/powershell.exe'), '-NoProfile',
+def private_launcher(powershell):
+    return [str(powershell), '-NoProfile',
             '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
             winpath(ROOT / 'tools/windows_private_launch.ps1')]
 
 
-def test_private_launch_requires_explicit_unpaced_opt_in(tmp_path):
-    exe = winpath(system_dir() / 'cmd.exe')
-    launcher = private_launcher()
+def test_private_launch_requires_explicit_unpaced_opt_in(tmp_path, windows_commands):
+    powershell, cmd = windows_commands
+    exe = winpath(cmd)
+    launcher = private_launcher(powershell)
 
     def run(case, tail, **extra):
         cfg = tmp_path / (case + '.json')
@@ -57,10 +59,11 @@ def test_private_launch_requires_explicit_unpaced_opt_in(tmp_path):
         receipt = json.loads(result.stdout)
         assert receipt['child_exit_code'] == 0 and not receipt['timed_out']
 
-def test_private_launch_serializes_children_and_cancels_before_creating_a_desktop(tmp_path):
-    launcher = private_launcher()
-    shell = winpath(system_dir() / 'WindowsPowerShell/v1.0/powershell.exe')
-    cmd = winpath(system_dir() / 'cmd.exe')
+def test_private_launch_serializes_children_and_cancels_before_creating_a_desktop(tmp_path, windows_commands):
+    powershell, command = windows_commands
+    launcher = private_launcher(powershell)
+    shell = winpath(powershell)
+    cmd = winpath(command)
     release = tmp_path / 'release-holder'
     release_arg = winpath(release).replace("'", "''")
     hold = f"while (!(Test-Path -LiteralPath '{release_arg}')) {{ Start-Sleep -Milliseconds 100 }}"

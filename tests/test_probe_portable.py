@@ -291,6 +291,10 @@ def public_probe(tmp_path, monkeypatch):
     data = run/'isolated-user-data'
     monkeypatch.setenv('AGENT_RUN_DIR', str(run))
     monkeypatch.setenv('AGENT_OUT_DIR', str(out))
+    powershell = tmp_path/'Windows tools/powershell.exe'
+    powershell.parent.mkdir()
+    powershell.write_bytes(b'fixture')
+    monkeypatch.setenv('AT1_WINDOWS_POWERSHELL', str(powershell))
     monkeypatch.setattr(module, 'winpath', lambda path: str(path.resolve()))
 
     def check_output(command, **kwargs):
@@ -309,6 +313,7 @@ def public_probe(tmp_path, monkeypatch):
                 if dry_run_args is not None:
                     dry_run_args.extend(command[1:-1])
                 return subprocess.CompletedProcess(command, 0, json.dumps(plan), '')
+            assert command[0] == str(powershell)
             log = data/'logs/launcher-41-1.log'
             log.parent.mkdir()
             config = json.loads(Path(command[command.index('-Config') + 1]).read_text(encoding='utf-8'))
@@ -340,6 +345,30 @@ def public_probe(tmp_path, monkeypatch):
         return code, report
 
     return execute
+
+
+@pytest.mark.parametrize('name', ['AGENT_RUN_DIR', 'AGENT_OUT_DIR'])
+@pytest.mark.parametrize('missing', [True, False])
+def test_probe_requires_explicit_existing_work_directories(public_probe, monkeypatch, capsys, tmp_path, name, missing):
+    run = Path(module.os.environ['AGENT_RUN_DIR'])
+    if missing:
+        monkeypatch.delenv(name)
+    else:
+        monkeypatch.setenv(name, str(tmp_path/'absent'))
+    with pytest.raises(SystemExit) as error:
+        public_probe()
+    assert error.value.code == 2
+    assert f'{name} must name an existing directory' in capsys.readouterr().err
+    assert not (run/'isolated-user-data').exists()
+
+
+def test_probe_rejects_missing_powershell_before_launch(public_probe, monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv('AT1_WINDOWS_POWERSHELL', str(tmp_path/'absent.exe'))
+    with pytest.raises(SystemExit) as error:
+        public_probe()
+    assert error.value.code == 2
+    assert 'AT1_WINDOWS_POWERSHELL' in capsys.readouterr().err
+    assert not (Path(module.os.environ['AGENT_RUN_DIR'])/'isolated-user-data').exists()
 
 
 @pytest.mark.parametrize('bound,ok', [('7980:8020', True), ('7980:8100', False), ('8000:9999', False), (None, True)])

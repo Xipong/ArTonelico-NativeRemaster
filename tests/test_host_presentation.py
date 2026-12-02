@@ -474,8 +474,10 @@ Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn, double budget
         queue = (runtime/'runtime/src/render/queue.hpp').read_text()
         (self.out/'source_queue_types.hpp').write_text(scope(queue, 'enum Type :') + ';\n')
         compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
-        old_ingress, removed = re.subn(r'#ifdef PS2_GPU\n.*?\n#endif\n', '', ingress, flags=re.S)
-        self.assertEqual(removed,1)  # original peek → dispatch path, no presentation guard
+        # The negative control dispatches immediately after the time budget
+        # check, without giving a prepared source its presentation turn.
+        work_guard = 'if (const bool motion='
+        old_ingress = ingress[:ingress.index('        ' + work_guard)]
         for guarded, batched_budget, protect_native_work, expected in (
             (False,False,False,1),(True,False,True,0),(True,True,True,2),(True,False,False,3)
         ):
@@ -485,7 +487,7 @@ Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn, double budget
                     observed, replacements = re.subn(r'n > 1 &&', '!(n & 7u) &&', observed)
                     self.assertEqual(replacements,1)
                 if guarded and not protect_native_work:
-                    observed = observed.replace(scope(observed, 'if (const bool motion='), '')
+                    observed = observed.replace(scope(observed, work_guard), '')
                 slice_file.write_text(gpu_owner + receive_source + shim + observed + marker + egress + '\n}\n' + host_owner)
                 binary = self.out/'source-turn'
                 subprocess.run(compiler+['-std=c++20','-DPS2_GPU','-Wall','-Wextra','-Werror','-pthread',

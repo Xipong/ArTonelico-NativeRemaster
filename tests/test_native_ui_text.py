@@ -17,10 +17,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from retail_test_inputs import private_path
 
 PROJECT = Path(__file__).resolve().parents[1]
-WS = Path('/home/xipong/agent-work-main')
-PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', WS/'builds/ArTonelicoNative/private'))
 sys.path.insert(0, str(PROJECT/'tools'))
 import compile_native_ui_text as comp
 import instrument_ui_text_units as ins
@@ -38,13 +37,13 @@ def choice_targets(payload):
         raise AssertionError('choice package EOF')
     return rows
 
-ELF = Path(os.environ.get('AT1_ELF', PRIVATE/'retail-files/SLPS_256.04'))
-CATALOG = PRIVATE/'localization/ru-opening/delivery/basic-ui-ru.source-bound.json'
+ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
+CATALOG = private_path('localization/ru-opening/delivery/basic-ui-ru.source-bound.json', 'AT1_UI_SOURCE_CATALOG')
 CANONICAL_UI = PROJECT/'localization/ru-opening/basic-ui.at1ui'
 CANONICAL_UI_SHA256 = '0c63d4fcd3976a06fdccbe827e4576c78cf15e863c00c03312b3d9c03b26ab8c'
 SYSTEM_UI_EDITS = PROJECT/'config/ru-system-ui-edits.json'
 WORKBOOK_UI_SHA256 = 'ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5932febf6b9a43e'
-GENERATED = Path(os.environ.get('AT1_WIDE_GENERATED', PRIVATE/'generated/retail-2f0a3fe2-text-ascii'))
+GENERATED = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_WIDE_GENERATED')
 RUNTIME = PROJECT/'upstream/runtime/runtime/include'
 
 
@@ -159,6 +158,8 @@ class DialogueFontAdmissionTests(unittest.TestCase):
 class UITests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        if not all(path is not None and path.is_file() for path in (ELF, CATALOG)):
+            raise unittest.SkipTest('retail AT1_ELF and AT1_UI_SOURCE_CATALOG or AT1_PRIVATE_ROOT required')
         cls.out = Path(os.environ['AGENT_OUT_DIR'])/'native-ui-text'
         cls.out.mkdir(exist_ok=True)
         (cls.out/'cpu-result.txt').write_text('NOT EXECUTED: see test runner failure\n')
@@ -236,8 +237,8 @@ class UITests(unittest.TestCase):
         with self.assertRaises(ValueError):comp.guest_address([(0x100,0x700000,10,100)],0x108,8)
 
     def test_authored_capacity_and_independent_external_slots(self):
-        candidates = Path(os.environ.get('AT1_UI_CAPACITY_CANDIDATES', str(PRIVATE/'localization/ru-campaign/candidates')))
-        batches = sorted(candidates.glob('ui-*.json'))
+        candidates = private_path('localization/ru-campaign/candidates', 'AT1_UI_CAPACITY_CANDIDATES')
+        batches = sorted(candidates.glob('ui-*.json')) if candidates else []
         if not batches:
             self.skipTest('requires the private authored UI campaign candidate batches')
         legacy_max, new_max = 4096, 8192
@@ -400,8 +401,13 @@ class UITests(unittest.TestCase):
 
     def ellipsis_choice_fixture(self):
         if not hasattr(self.__class__, 'choice_fixture'):
-            source = story.resources.Source(PRIVATE/'retail-files')
-            catalog = story.load_json(PRIVATE/'localization/retail-catalog.json')
+            retail = private_path('retail-files', 'AT1_RETAIL_FILES')
+            catalog_path = private_path('localization/retail-catalog.json', 'AT1_RETAIL_CATALOG')
+            if (retail is None or catalog_path is None or not catalog_path.is_file()
+                    or not (retail/'SLPS_256.04').is_file() or not (retail/'RPK.BIN').is_file()):
+                self.skipTest('retail source files and catalog required for the original choice producer')
+            source = story.resources.Source(retail)
+            catalog = story.load_json(catalog_path)
             ids = ('Event/377.evd:choice/0/0', 'Event/377.evd:choice/0/1', 'Event/377.evd:choice/1/0')
             rows = {r['id']: r for r in catalog['records']}
             overlay = {'format': story.resources.OVERLAY_FORMAT, 'binding': story.BINDING,
@@ -412,6 +418,8 @@ class UITests(unittest.TestCase):
         return self.choice_fixture
 
     def test_native_ellipsis_ui_and_evd_choices(self):
+        if GENERATED is None or not GENERATED.is_dir():
+            self.skipTest('text-stage AT1_WIDE_GENERATED or AT1_PRIVATE_ROOT required')
         out = self.out/'ellipsis'
         out.mkdir()
         # Only disposable fixture copies receive authored punctuation. The
@@ -513,6 +521,8 @@ class UITests(unittest.TestCase):
             self.assertEqual({ch for ch in ''.join(text) + 'アЖ A' if not cmap.get(ord(ch))}, set())
 
     def test_instrumentation_and_actual_native_consumers(self):
+        if GENERATED is None or not GENERATED.is_dir():
+            self.skipTest('text-stage AT1_WIDE_GENERATED or AT1_PRIVATE_ROOT required')
         binding=ins.snapshot(GENERATED,ELF)
         staged=self.out/'staged'
         receipt=ins.instrument(GENERATED,staged,ELF,binding)

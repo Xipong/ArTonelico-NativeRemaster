@@ -14,16 +14,17 @@ import subprocess
 import sys
 import unittest
 import zlib
+from retail_test_inputs import private_path
 
 PROJECT = Path(__file__).resolve().parents[1]
 RUNTIME = PROJECT / 'upstream/runtime/runtime'
-WORKSPACE = Path('/home/xipong/agent-work-main')
 sys.path.insert(0, str(PROJECT / 'tools'))
 import artonelico_resources as ar
 import compile_native_text_overlay as comp
 import export_native_text_edits as editor
 import instrument_text_units as ins
-PRIVATE = WORKSPACE / 'builds/ArTonelicoNative/private'
+RETAIL_FILES = private_path('retail-files', 'AT1_RETAIL_FILES')
+CATALOG = private_path('localization/retail-catalog.json', 'AT1_RETAIL_CATALOG')
 WCXX = os.environ.get('WINDOWS_CXX', '')
 
 
@@ -227,12 +228,18 @@ int main(){try{
 class NativeOverlayTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        if (RETAIL_FILES is None or CATALOG is None or not CATALOG.is_file()
+                or not (RETAIL_FILES/'SLPS_256.04').is_file() or not (RETAIL_FILES/'RPK.BIN').is_file()):
+            raise unittest.SkipTest('retail source files and catalog require explicit private inputs')
+        cls.cxx = os.environ.get('CXX') or shutil.which('clang++')
+        if not cls.cxx:
+            raise unittest.SkipTest('existing Clang C++20 compiler or CXX required')
         if not os.environ.get('AGENT_OUT_DIR'):
             raise RuntimeError('run through agent-storage')
         cls.out = Path(os.environ['AGENT_OUT_DIR']) / 'native-text-overlay'
         cls.out.mkdir()
-        cls.source = ar.Source(PRIVATE / 'retail-files')
-        cls.catalog = comp.load_json(PRIVATE / 'localization/retail-catalog.json')
+        cls.source = ar.Source(RETAIL_FILES)
+        cls.catalog = comp.load_json(CATALOG)
         cls.id = 'Event/1.evd:dialogue/28'
         cls.row = next(r for r in cls.catalog['records'] if r['id'] == cls.id)
         cls.overlay = {'format': ar.OVERLAY_FORMAT, 'binding': comp.BINDING,
@@ -250,7 +257,6 @@ class NativeOverlayTests(unittest.TestCase):
         cls.probe = cls.out / 'virtual-probe.cpp'
         cls.probe.write_text(VIRTUAL_PROBE.replace('@FIXTURE@', (PROJECT/'tests/native_text_overlay_test.cpp').as_posix()))
         cls.lexe = cls.out / 'contracts'
-        cls.cxx = str(WORKSPACE / 'toolchains/clang-18.1.3/bin/clang++')
         cls.includes = ['-I'+str(PROJECT/'native'), '-I'+str(RUNTIME/'include')]
         command([cls.cxx, '-std=c++20', '-O1', '-g0', '-Wall', '-Wextra', *cls.includes,
                  PROJECT / 'tests/native_text_overlay_test.cpp', PROJECT / 'native/at1_font_raster.cpp', PROJECT / 'native/at1_ui_text.cpp', PROJECT / 'native/at1_name_text.cpp', PROJECT / 'native/at1_story_controls.cpp', '-o', cls.lexe])
@@ -344,8 +350,8 @@ class NativeOverlayTests(unittest.TestCase):
         self.assertIn('do not match this .at1ru package', result.stderr)
 
     def authored_v4(self):
-        path = PRIVATE / 'localization/ru-opening/delivery/opening-ru.overlay.json'
-        if not path.is_file():
+        path = private_path('localization/ru-opening/delivery/opening-ru.overlay.json', 'AT1_OPENING_OVERLAY')
+        if path is None or not path.is_file():
             self.skipTest('requires accepted retail opening-ru.overlay.json')
         overlay = comp.load_json(path)
         # Two shared-EVD rows separated by a row from another event. Keep the
@@ -775,7 +781,7 @@ class NativeOverlayTests(unittest.TestCase):
         env['TEMP'] = env['TMP'] = winpath(self.out)
         env['WSLENV'] = ':'.join(filter(None,[env.get('WSLENV',''),'TEMP','TMP']))
         command([WCXX,'-std=c++20','-O1','-g0','-static','-Wall','-Wextra',
-                 '-I'+winpath(PROJECT/'native'), '-I'+winpath(PRIVATE/'runtime-port/runtime/include'),winpath(probe),winpath(PROJECT/'native/at1_font_raster.cpp'),winpath(PROJECT/'native/at1_ui_text.cpp'),winpath(PROJECT/'native/at1_name_text.cpp'),winpath(PROJECT/'native/at1_story_controls.cpp'),'-lgdi32','-lbcrypt','-o',winpath(exe)],env=env)
+                 '-I'+winpath(PROJECT/'native'), '-I'+winpath(RUNTIME/'include'),winpath(probe),winpath(PROJECT/'native/at1_font_raster.cpp'),winpath(PROJECT/'native/at1_ui_text.cpp'),winpath(PROJECT/'native/at1_name_text.cpp'),winpath(PROJECT/'native/at1_story_controls.cpp'),'-lgdi32','-lbcrypt','-o',winpath(exe)],env=env)
         exe.chmod(0o700)
         profiles = json.loads((PROJECT/'assets/fonts/profiles.json').read_text())['profiles']
         def font_args(profile):
@@ -838,7 +844,7 @@ class NativeOverlayTests(unittest.TestCase):
         env['TEMP'] = env['TMP'] = winpath(self.out)
         env['WSLENV'] = ':'.join(filter(None, [env.get('WSLENV',''), 'TEMP', 'TMP']))
         command([WCXX, '-std=c++20', '-O1', '-g0', '-static', '-Wall', '-Wextra',
-                 '-I'+winpath(PROJECT/'native'), '-I'+winpath(PRIVATE/'runtime-port/runtime/include'),
+                 '-I'+winpath(PROJECT/'native'), '-I'+winpath(RUNTIME/'include'),
                  winpath(PROJECT/'tests/native_text_overlay_test.cpp'), winpath(PROJECT/'native/at1_font_raster.cpp'), winpath(PROJECT/'native/at1_ui_text.cpp'),winpath(PROJECT/'native/at1_name_text.cpp'), winpath(PROJECT/'native/at1_story_controls.cpp'), '-lgdi32','-lbcrypt', '-o', winpath(exe)], env=env)
         exe.chmod(0o700)  # native Windows producer creates a non-executable WSL inode
         profiles = json.loads((PROJECT/'assets/fonts/profiles.json').read_text())

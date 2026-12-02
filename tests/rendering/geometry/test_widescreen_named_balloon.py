@@ -16,16 +16,16 @@ import struct
 import subprocess
 import sys
 import pytest
+from retail_test_inputs import private_path
 
 ROOT = Path(__file__).resolve().parents[3]
-PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
 
 
 def test_actual_common_named_balloon_resource_closure(tmp_path):
-    elf = PRIVATE/'retail-files/SLPS_256.04'
-    baseline = PRIVATE/'generated/retail-2f0a3fe2-text-ascii'
+    elf = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
+    baseline = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_WIDE_GENERATED', 'AT1_GENERATED')
     include = ROOT/'upstream/runtime/runtime/include'
-    if not elf.is_file() or not baseline.is_dir():
+    if elf is None or baseline is None or not elf.is_file() or not baseline.is_dir():
         pytest.skip('private exact retail ELF/AOT required; no game data downloaded')
     spec = importlib.util.spec_from_file_location('wide_named_hooks', ROOT/'tools/instrument_widescreen_units.py')
     wide = importlib.util.module_from_spec(spec)

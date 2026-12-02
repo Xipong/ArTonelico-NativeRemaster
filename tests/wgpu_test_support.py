@@ -2,16 +2,27 @@
 from pathlib import Path
 import hashlib
 import os
-import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 R = ROOT / 'upstream/runtime/runtime'
 G = R / 'src/render/gpu'
 
-WORK = Path('/home/xipong/agent-work-main')
-WGPU = Path(os.environ.get('AT1_WGPU_ROOT', WORK / 'toolchains/ps2-native-deps/windows-x64/at1-wgpu-hal'))
-COMPILER = Path(os.environ.get('AT1_WINDOWS_CXX', WORK / 'toolchains/llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe'))
-POWERSHELL = '/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe'
+sys.path.insert(0, str(ROOT / 'tools'))
+from windows_toolchain import DEFAULT_CXX as COMPILER, SDK_ROOT, powershell_command, require_compiler
+from windows_toolchain import winpath as _winpath
+
+WGPU = Path(os.environ.get('AT1_WGPU_ROOT', SDK_ROOT / 'ps2-native-deps/windows-x64/at1-wgpu-hal')).expanduser().resolve()
+
+
+def require_windows_fixture() -> str:
+    """Validate only when a Windows lane runs; Linux imports need no Windows SDK."""
+    require_compiler(COMPILER)
+    for name in ('include/at1/hal.h', 'lib/at1_wgpu_hal.dll', 'lib/libat1_wgpu_hal.dll.a'):
+        if not (WGPU / name).is_file():
+            raise RuntimeError(f'Windows HAL fixture SDK is missing {name} in {WGPU}; '
+                               'set AT1_WGPU_ROOT to a Windows SDK built by tools/build_wgpu_hal.py')
+    return powershell_command()
 
 
 def sha(path):
@@ -19,7 +30,7 @@ def sha(path):
 
 
 def winpath(path):
-    return subprocess.check_output(['wslpath', '-w', str(path.resolve())], text=True).strip().replace('\\', '/')
+    return _winpath(path).replace('\\', '/')
 
 
 def function(source, signature):
