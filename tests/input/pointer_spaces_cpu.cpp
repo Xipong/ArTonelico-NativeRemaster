@@ -176,7 +176,8 @@ int main() {
     field.click(23,345,345,false);
     field.shown_scene(2,26,false);
     ground.frame=26;field.publish(ground);
-    check(!field.take(26,91,command)); // a missed acknowledgement expires the physical click
+    check(field.take(26,91,command) && command.presented_frame==26 && command.world_left_frame==23 &&
+          command.x==345); // the exact right original can settle the third tick
     field.shown_optional_scene(2,26,true); // no world camera endpoints supplied
     field.click(26,350,350,false);
     check(!field.take(26,91,command));
@@ -187,9 +188,14 @@ int main() {
     check(!field.take(31,91,command));
     ground.frame=31;field.publish(ground);
     check(field.take(31,91,command) && command.presented_frame==31 && command.x==351);
-    field.shown_optional_scene(2,31,true);
+    field.shown_optional_scene(2,31,true,{},33);
+    field.click(31,346,346,false);
+    field.shown_scene(2,34,false); // a newer original cannot settle the missed right frame
+    ground.frame=34;field.publish(ground);
+    check(!field.take(34,91,command));
+    field.shown_optional_scene(2,34,true);
     ground.scene_pointer=ScenePointer::none;field.publish(ground); // does not gate HUD/modal actions
-    field.click(31,300,300,false); check(field.take(31,91,command));
+    field.click(34,300,300,false); check(field.take(34,91,command));
     field.clear();field.reset_scene_timeline(3);
     ground.frame=20;ground.scene_pointer=ScenePointer::field;field.publish(ground);
     field.shown_scene(2,21,true);
