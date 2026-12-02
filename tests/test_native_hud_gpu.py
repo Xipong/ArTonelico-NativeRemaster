@@ -58,6 +58,9 @@ def prepare_dependencies(source_root, tmp_path):
                                  'std::map<owned_image::Texture::Key,', 'using PaletteViewKey=',
                                  'std::map<PaletteViewKey,'))
     native.append(re.search(r'owned_image::TextureLease bind_native_image\([^;]+;', gpu_source).group())
+    native.extend(scope(native_source, marker) + ';' for marker in
+                  ('struct TextureSelection {', 'struct TextureSelections {'))
+    native.append('TextureSelections g_texture_selections;')
     native.extend(scope(gpu_source, marker) for marker in
                   ('std::uint32_t z_max(', 'static std::uint32_t scissor_pair(',
                    'std::uint32_t mip_top_of(const std::uint32_t *mip) {',
