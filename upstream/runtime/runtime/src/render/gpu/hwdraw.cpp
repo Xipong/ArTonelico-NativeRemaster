@@ -7637,7 +7637,7 @@ struct WorldPaint {
     bool copy_color{},copy_depth{};
     unsigned writes{};
     scene_snapshot_batch::Rect bounds{};
-    bool indirect{},cull{};
+    bool indirect{},cull{},paired_coverage{};
     At1HalBuffer pose_page{},camera_page{};
     std::array<scene_source::Vector,2> mesh_bounds{};
     SceneBindingKey indirect_key{};
@@ -7674,6 +7674,24 @@ struct WorldPaint {
         commands.binding(1,camera,&camera_offset);
         commands.scissor(scissor.data());
         if (blend) commands.blend(blend_constant);
+        if (paired_coverage) {
+            // The passed and failed gates cannot write the same sample of
+            // one triangle. Alternate their local order so adjacent equal
+            // gates share a vertex span without changing triangle order.
+            constexpr unsigned triangle=3;
+            unsigned gate=0;
+            const auto draw_gate=[&](unsigned size,unsigned start) {
+                commands.pipeline(pipelines[gate]);
+                commands.draw(size,start,instance);
+                gate^=1;
+            };
+            const auto last=first+count-triangle;
+            draw_gate(triangle,first);
+            for (unsigned start=first;start<last;start+=triangle)
+                draw_gate(2*triangle,start);
+            draw_gate(triangle,last);
+            return count/triangle+1;
+        }
         unsigned draws=0;
         for (const auto pipeline:pipelines) {
             if (!pipeline) break;
@@ -8329,10 +8347,12 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
             if(pc.passes[i].color_mask)paint.writes|=scene_snapshot_batch::color;
             if(pc.passes[i].depth_write)paint.writes|=scene_snapshot_batch::depth;
         }
-        // Coverage passes are disjoint, but self-overlapping mesh triangles
-        // must retain their authored order. Ordinary opaque/translucent
-        // meshes issue one complete draw; a core/fringe pair stays per shape.
-        paint.count=pc.pass_count==1 ? draw_count : node.mesh->arity;
+        using Gate=pc_material::Gate;
+        paint.paired_coverage=node.mesh->arity==3 && draw_count>3 && pc.pass_count==2 &&
+            pc.passes[0].gate==Gate::passed && pc.passes[1].gate==Gate::failed &&
+            !pc.passes[0].alpha_only && !pc.passes[1].alpha_only &&
+            pc.passes[0].dual_source==pc.passes[1].dual_source;
+        paint.count=pc.pass_count==1 || paint.paired_coverage ? draw_count : node.mesh->arity;
         paint.indirect=g_gpu.world_indirect && pc.pass_count==1;
         if (paint.indirect) {
             paint.pose_page=uniform.buffer;paint.camera_page=camera->slice.buffer;

@@ -323,6 +323,55 @@ void model_pixels() {
     std::puts("PASS PC materials: model source opacity and material fade use the same color/depth contract.");
 }
 
+void overlapping_coverage_pixels() {
+    std::array<Layer,3> layers{};
+    for (auto &layer:layers) {
+        layer.blend=Blend::over;
+        layer.alpha_test=true;layer.alpha_fail=1;layer.compare=3;
+    }
+    layers[0].color=0x303060c0u;layers[0].z=200;
+    layers[1].color=0x60b05020u;layers[1].z=240;
+    layers[2].color=0x30a0d010u;layers[2].z=240;
+    const auto run=[&](unsigned triangles,bool joined) {
+        initialize(PSMCT24);
+        std::vector<Recipe> draws;
+        for (unsigned i=0;i<triangles;++i) {
+            auto draw=recipe(layers[i],PSMCT24,i+1);
+            auto mesh=std::make_shared<scene_source::WorldGeometry>(*draw.source.geometry);
+            mesh->count=3;
+            draw.source.geometry=std::move(mesh);
+            draws.push_back(std::move(draw));
+        }
+        if (joined) {
+            auto mesh=std::make_shared<scene_source::WorldGeometry>(*draws.front().source.geometry);
+            for (unsigned i=1;i<draws.size();++i) {
+                std::copy_n(draws[i].source.geometry->vertices.begin(),3,mesh->vertices.begin()+mesh->count);
+                mesh->count+=3;
+            }
+            draws.front().source.geometry=std::move(mesh);
+            draws.resize(1);
+        }
+        return render(draws);
+    };
+    for (const unsigned triangles:{2u,3u}) {
+        const auto joined=run(triangles,true),ordered=run(triangles,false);
+        need(joined.color==ordered.color && joined.depth==ordered.depth,
+            "overlapping mixed coverage matches ordered triangle RGBA and depth");
+        // The rejected alpha of triangle 0 blends before triangle 1 updates Z.
+        // Triangle 2's tied depth rejects its failed gate even though it has color.
+        constexpr unsigned at=12*width+16;
+        const auto expected=compose(compose(background,layers[0].color,Blend::over,PSMCT24),
+            layers[1].color,Blend::over,PSMCT24);
+        for (unsigned shift=0;shift<32;shift+=8) {
+            const auto actual=int((joined.color[at]>>shift)&255u);
+            const auto channel=int((expected>>shift)&255u);
+            need(std::abs(actual-channel)<=(shift==24 ? 0 : 1),"mixed coverage blended in triangle order");
+        }
+        need(joined.depth[at]==240.f/16777216.f,"mixed coverage kept the successful triangle depth");
+    }
+    std::puts("PASS PC coverage: overlapping triangles preserve ordered RGBA and strict D32.");
+}
+
 void pixels() {
     pc_track_materials=true;pc_material_draws=0;
     unsigned cases=0;
@@ -365,6 +414,7 @@ void pixels() {
         }
         run(accumulation,format,"eight transparent layers",8);++cases;
     }
+    overlapping_coverage_pixels();
     model_pixels();
     std::cout<<"PC_ROUTE native_material_draws="<<pc_material_draws<<'\n';
     std::cout<<"PASS PC materials: "<<cases<<" CT24/CT32 source-over/reverse, additive/subtractive/difference, cutout, FB_ONLY/ZB_ONLY/RGB_ONLY, zero-alpha depth, crossing depth and bounded layer accumulation cases.\n";
