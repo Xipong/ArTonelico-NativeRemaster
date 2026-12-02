@@ -1401,7 +1401,8 @@ struct SceneDepth {
     }
     // The caller must close attachment passes first. Replay supplies its
     // private D32 output; the reusable scratch owner has no float texture.
-    void ensure_integer(At1HalEncoder,unsigned width,unsigned height,At1HalTextureView floating=nullptr);
+    void ensure_integer(At1HalEncoder,unsigned width,unsigned height,At1HalTextureView floating=nullptr,
+                        const char *consumer="scene-depth-export-explicit");
     void derive_snapshot(At1HalEncoder,std::span<const scene_snapshot_batch::Rect>,At1HalTextureView floating=nullptr);
     bool world_attachment_compare(std::uint32_t mask) const noexcept {
         // Z32 can saturate but still orders above a certified Z16 destination.
@@ -2179,7 +2180,8 @@ struct SceneWork {
 
 NativeDepthSync native_depth_sync;
 
-void SceneDepth::ensure_integer(At1HalEncoder encoder,unsigned width,unsigned height,At1HalTextureView floating) {
+void SceneDepth::ensure_integer(At1HalEncoder encoder,unsigned width,unsigned height,At1HalTextureView floating,
+                                const char *consumer) {
     if (!integer_pending_) return;
     const auto frame=tail_trace::source_frame;
     const bool trace=tail_trace::includes(frame);
@@ -2199,8 +2201,13 @@ void SceneDepth::ensure_integer(At1HalEncoder encoder,unsigned width,unsigned he
     // Cache only the depth owner's stable attachment tuple, never private replay D32 views.
     native_depth_sync.sync_authored_depth(encoder,floating,before,integer_view,width,height,integer_derivable_,
         floating==view ? &export_binding : nullptr);
-    if(trace)tail_trace::event("scene-depth-export",frame,integer_derivable_,std::uint64_t(width)*height,
-        begin,tail_trace::Clock::now());
+    if(trace) {
+        const auto end=tail_trace::Clock::now();
+        const auto pixels=std::uint64_t(width)*height;
+        tail_trace::event("scene-depth-export",frame,integer_derivable_,pixels,begin,end);
+        // Attribute the existing total without adding work outside tracing.
+        tail_trace::event(consumer,frame,integer_derivable_,pixels,begin,end);
+    }
     integer_pending_=integer_derivable_=false;
 }
 
@@ -2235,7 +2242,7 @@ struct SceneAuthoredDepth {
         // return that texel to the same float value. Ordinary <=24-bit scene
         // depth has no such history dependency.
         if (write!=Write::none && !target.z24_range)
-            target.ensure_integer(encoder,width,height,floating);
+            target.ensure_integer(encoder,width,height,floating,"scene-depth-export-authored-history");
     }
     void after(At1HalEncoder encoder) const {
         (void)encoder;
@@ -5431,8 +5438,6 @@ void scene_world_draw(const SceneWorldDraw &draw) {
     target.maxy=int(setup[11]>>16); target.frame=object.frame;
     target.color_resource=draw.color_resource;target.depth_resource=draw.depth_resource;
     scene_bind_target(target);
-    // A depth-only motion recipe can become a new source endpoint.
-    // MotionPresenter requires that endpoint to own a disjoint color too.
     // Source endpoints lease immutable color; their replay owns a separate
     // depth prefix. A depth-only update does not invalidate either lease.
     if (access.color && !writable_scene(SC.gen.get(),SceneForkReason::world_color))
@@ -6659,7 +6664,8 @@ void scene_export_depth(At1HalEncoder encoder,std::uint64_t resource) {
     auto *selected=surface_generation(resource);
     if (!selected || !selected->depth_owner || !selected->depth_owner->resource)
         throw std::runtime_error("Native surface depth export has no published owner");
-    selected->depth_owner->ensure_integer(encoder,unsigned(selected->w),unsigned(selected->h));
+    selected->depth_owner->ensure_integer(encoder,unsigned(selected->w),unsigned(selected->h),nullptr,
+        "scene-depth-export-surface");
 }
 
 void scene_restore_surface_values(std::vector<SceneSurfaceValue> values) {
@@ -8633,7 +8639,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     if(!native && depth.integer_pending() &&
        (scene_copy_exact_depth(look) || look.zwrite || look.two_pass || look.storage_depth)) {
         if(!world_pass.close())return false;
-        depth.ensure_integer(encoder,target.w,target.h,depth_view);
+        depth.ensure_integer(encoder,target.w,target.h,depth_view,"scene-depth-export-world-effect");
     }
     if (!native && look.native_compose && look.ztest && !look.storage_depth && exact_attachment_compare && !force_snapshot_z()) {
         auto attachment=look;
@@ -9411,7 +9417,7 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
                 cached_depth=regions[used-1];
                 continue;
             }
-            if (plane) replay_depth.ensure_integer(encoder,width,height,actual.depth);
+            if (plane) replay_depth.ensure_integer(encoder,width,height,actual.depth,"scene-depth-export-replay-snapshot");
             scene_snapshot_batch::emit_copy_regions(std::span(regions).first(used),[&](Box region) {
                 copy_box(plane ? target.depth_owner->integer : output.color(),
                          plane ? target.depth_owner->snapshot : shadow->texture,region,At1HalTextureAspect_All);
@@ -9613,7 +9619,7 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
             replay_depth.needs_integer_before_write(look.sloped_depth || look.hardware_z,
                 run.depth_write_bound,!look.storage_depth)) {
             finish_pass();
-            replay_depth.ensure_integer(encoder,width,height,actual.depth);
+            replay_depth.ensure_integer(encoder,width,height,actual.depth,"scene-depth-export-replay-writer");
         }
         if (const auto *batch=field_batch(wave_index,batch_index,i)) {
             const auto &wave=waves[wave_index];
@@ -10081,7 +10087,8 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                     return;
                 }
                 const SceneEncodeTime::Scope timed(scene_time,SceneEncodeTime::snapshot);
-                if (plane==2) depth_owner->ensure_integer(enc,unsigned(op.g->w),unsigned(op.g->h));
+                if (plane==2) depth_owner->ensure_integer(enc,unsigned(op.g->w),unsigned(op.g->h),nullptr,
+                    "scene-depth-export-screen-snapshot");
                 auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT, to=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
                 from.texture=plane==2 ? depth_owner->integer : op.g->color;
                 if (plane==1) {
@@ -10207,7 +10214,8 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                         // bounded snapshot directly. Do not materialize the
                         // whole raw image just to select live field storage.
                         const bool derive=g.depth_owner->can_derive_snapshot();
-                        if (!derive) g.depth_owner->ensure_integer(enc,unsigned(g.w),unsigned(g.h));
+                        if (!derive) g.depth_owner->ensure_integer(enc,unsigned(g.w),unsigned(g.h),nullptr,
+                            "scene-depth-export-field");
                         const bool direct=!derive && field.bind_live(g.color_view,g.depth_owner->integer_view);
                         auto group=source_field_metadata_groups().bind(meta);
                         if (group) {
@@ -10222,7 +10230,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             compare_group=nullptr;
             z_compare.fill(ZCompare::snapshot);
             if (shared_live_depth) {
-                g.depth_owner->ensure_integer(enc,unsigned(g.w),unsigned(g.h));
+                g.depth_owner->ensure_integer(enc,unsigned(g.w),unsigned(g.h),nullptr,"scene-depth-export-live-depth");
                 std::fill_n(z_compare.begin(),count,ZCompare::live_integer);
                 compare_group=&LV.ops[begin+1];
             } else if (!field.metadata && op.kind==LOp::Copy && op.copy_exact_depth && op.g->depth_owner->exact_float_view &&
@@ -10272,7 +10280,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                     // integer write may still have to reset fractional D32.
                     if (run.shapes==1 && !owner.can_derive_snapshot() && (read_only ||
                         (run.flat_zero_depth && owner.raw_fits_mask(texture_setup(run).second[23])))) {
-                        owner.ensure_integer(enc,unsigned(draw.g->w),unsigned(draw.g->h));
+                        owner.ensure_integer(enc,unsigned(draw.g->w),unsigned(draw.g->h),nullptr,"scene-depth-export-live-depth");
                         z_compare[0]=ZCompare::live_integer;
                         compare_group=&draw;
                     }
@@ -10650,7 +10658,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                     return (look.zwrite || look.two_pass || look.storage_depth) &&
                         g.depth_owner->needs_integer_before_write(paired,item.depth_write_bound,!look.storage_depth);
                 }))
-                g.depth_owner->ensure_integer(enc,unsigned(g.w),unsigned(g.h));
+                g.depth_owner->ensure_integer(enc,unsigned(g.w),unsigned(g.h),nullptr,"scene-depth-export-screen-writer");
             At1HalRenderPassColorAttachment colors[2] = {
                 AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT};
             colors[0].view = g.color_view;
