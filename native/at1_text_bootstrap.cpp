@@ -66,7 +66,8 @@ bool configure_from_environment(std::span<const std::uint8_t> boot_elf, std::str
         const auto mode_name = os::env("PS2_AT1_TEXT_MODE");
         if (mode_name != "present" && mode_name != "observe")
             throw std::runtime_error("PS2_AT1_TEXT_MODE must explicitly be present or observe");
-        if (!supports_elf(boot_elf))
+        const ColdTextElf source_elf(boot_elf);
+        if (!source_elf.supported())
             throw std::runtime_error("loaded retail ELF does not match the supported retail text hooks");
         const auto root = distribution();
         const auto catalog = at1::font_profiles::load(root);
@@ -83,12 +84,12 @@ bool configure_from_environment(std::span<const std::uint8_t> boot_elf, std::str
 #ifdef _WIN32
         font_backend::ColdRasterScope cold_font;
 #endif
-        if (!configure(package, boot_elf, rpk, mode, font, error, edits)) return false;
+        if (!configure(package, source_elf, rpk, mode, font, error, edits)) return false;
         if (!ui_package.empty()) {
-            if (!at1_ui_text::configure(ui_package, boot_elf, mode, font, error)) return false;
+            if (!at1_ui_text::configure(ui_package, source_elf, mode, font, error)) return false;
             // Names extend the same immutable UI pool before any guest allocation.
             const bool campaign_names = !os::env("PS2_AT1_NATIVE_LABELS").empty();
-            if (!at1_name_text::configure(ui_package, boot_elf, mode, font, error, campaign_names)) return false;
+            if (!at1_name_text::configure(ui_package, source_elf, mode, font, error, campaign_names)) return false;
         }
 #ifdef _WIN32
         if (!cold_font.finish(error)) return false;

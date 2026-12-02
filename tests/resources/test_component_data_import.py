@@ -1,7 +1,10 @@
 """Synthetic retail-shaped ISO tests through the real producer/validator."""
+import errno
 import hashlib
 import json
+import os
 from pathlib import Path
+import stat
 import struct
 import sys
 
@@ -141,6 +144,72 @@ def disc(tmp_path, monkeypatch, request):
     # Cross chunk boundaries without a large fixture.
     monkeypatch.setattr(cd, 'CHUNK', 16 << 10)
     return path, data, sources
+
+
+@pytest.fixture(params=['components', 'rpk', 'stream'])
+def install_bank(request, disc, tmp_path):
+    iso, _, sources = disc
+    if request.param == 'components':
+        return request.param, lambda dest: cd.build_component_data(iso, dest), cd.validate_component_data_dir
+    bank = cd.rpk if request.param == 'rpk' else cd.streams
+    original = tmp_path / 'archive'
+    original.write_bytes(sources[bank.COMPONENT_PATH][1])
+    if request.param == 'rpk':
+        boot = tmp_path / 'boot.elf'
+        boot.write_bytes(sources['boot.elf'][1])
+        return request.param, lambda dest: bank.install(original, boot, dest), bank.validate
+    return request.param, lambda dest: bank.install(original, dest), bank.validate
+
+
+@pytest.mark.parametrize('disc', ['split-both'], indirect=True)
+def test_installer_handles_directory_writeback(install_bank, tmp_path, monkeypatch):
+    kind, install, validate = install_bank
+    # Fail writeback for the directory containing a known leaf, not on
+    # an arbitrary Nth syscall. Payload writes themselves succeed.
+    leaf = {'components': 'IOPRP.IMG', 'rpk': 'file.lzr', 'stream': 'first.adx'}[kind]
+    fsync = os.fsync
+
+    def disk_error(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode) and leaf in os.listdir(fd):
+            raise OSError(errno.EIO, 'directory writeback failed')
+        fsync(fd)
+
+    dest = tmp_path / 'installed'
+    original_tree = set(tmp_path.iterdir())
+    with monkeypatch.context() as m:
+        m.setattr(os, 'fsync', disk_error)
+        with pytest.raises(OSError) as exc:
+            install(dest)
+        assert exc.value.errno == errno.EIO
+        assert set(tmp_path.iterdir()) == original_tree
+
+    # A filesystem may support regular-file fsync, but not directory fsync.
+    def unsupported(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, 'directory fsync unsupported')
+        fsync(fd)
+
+    monkeypatch.setattr(os, 'fsync', unsupported)
+    assert install(dest) == validate(dest)
+
+
+def test_parent_writeback_error_keeps_published_components(disc, tmp_path, monkeypatch):
+    fsync = os.fsync
+    parent = tmp_path.stat()
+
+    def disk_error(fd):
+        if os.path.samestat(parent, os.fstat(fd)):
+            raise OSError(errno.EIO, 'cannot confirm publication')
+        fsync(fd)
+
+    monkeypatch.setattr(os, 'fsync', disk_error)
+    source, _, _ = disc
+    dest = tmp_path / 'installed'
+    with pytest.raises(OSError) as exc:
+        cd.build_component_data(source, dest)
+    assert exc.value.errno == errno.EIO
+    # Rename succeeded; deleting the valid install would lose data.
+    cd.validate_component_data_dir(dest)
 
 
 def test_streamed_build_is_deterministic_exact_and_offline(disc, tmp_path, monkeypatch):
@@ -361,3 +430,60 @@ def test_offline_validator_rejects_noncanonical_or_tampered_tree(disc, tmp_path,
         manifest_path.write_text(json.dumps(manifest))
     with pytest.raises(ValueError, match=message):
         cd.validate_component_data_dir(out)
+
+
+def _validate_cli(root, monkeypatch, capsys):
+    monkeypatch.setattr(sys, 'argv', ['build_component_data.py', '--validate', str(root)])
+    with pytest.raises(SystemExit) as result:
+        cd.main()
+    assert result.value.code == 1
+    output = capsys.readouterr()
+    assert not output.out
+    return output.err
+
+
+@pytest.mark.parametrize('disc', ['split-both'], indirect=True)
+def test_validate_cli_points_out_installation_structure_problems(disc, tmp_path, monkeypatch, capsys):
+    source, _, _ = disc
+    out = tmp_path / 'game data'
+    cd.build_component_data(source, out)
+    # Cover missing STREAM.AFS too (before the roster, the old probe failed
+    # here prematurely), wrong case, and an unsafe substitution for a file.
+    (out / cd.streams.COMPONENT_PATH).unlink()
+    (out / 'movies/OPENING.SFD').rename(out / 'movies/opening.sfd')
+    module = out / 'system/MODULES/IOPRP.IMG'
+    module.unlink()
+    module.symlink_to(source)
+    (out / 'assets/unrelated.dds').write_bytes(b'leave in place')
+    error = _validate_cli(out, monkeypatch, capsys)
+    assert 'missing' in error and repr(cd.streams.COMPONENT_PATH) in error
+    assert 'case' in error and "'movies/opening.sfd'" in error and "'movies/OPENING.SFD'" in error
+    assert 'regular file' in error and "'system/MODULES/IOPRP.IMG'" in error
+    assert 'unexpected' in error and "'assets/unrelated.dds'" in error
+    assert str(out) in error and 'extract' in error and 'import' in error
+    assert module.is_symlink() and (out / 'assets/unrelated.dds').read_bytes() == b'leave in place'
+
+
+def test_validate_cli_reports_truncated_component_with_sizes(disc, tmp_path, monkeypatch, capsys):
+    source, _, _ = disc
+    out = tmp_path / 'game-data'
+    cd.build_component_data(source, out)
+    component = out / 'movies/OPENING.SFD'
+    original = component.read_bytes()
+    component.write_bytes(original[:1])
+    error = _validate_cli(out, monkeypatch, capsys)
+    assert "'movies/OPENING.SFD'" in error
+    assert f'bytes: expected {len(original)}, found 1' in error
+    assert component.read_bytes() == original[:1]
+
+
+def test_validate_cli_bounds_the_number_of_installation_problems(disc, tmp_path, monkeypatch, capsys):
+    source, _, _ = disc
+    out = tmp_path / 'game-data'
+    cd.build_component_data(source, out)
+    extras = [out / f'unrelated-{i}.bin' for i in range(10)]
+    for extra in extras:
+        extra.touch()
+    error = _validate_cli(out, monkeypatch, capsys)
+    assert 0 < error.count('unexpected component') < len(extras)
+    assert 'more' in error and all(extra.is_file() for extra in extras)

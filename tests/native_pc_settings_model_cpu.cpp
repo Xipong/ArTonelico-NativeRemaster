@@ -35,7 +35,7 @@ int main() {
     view.advanced=true;view.cursor=0;view.present_mode=4;
     page=model::build(view,3);
     const std::array<std::string,7> advanced{{"  Cursor size: Auto","  Interpolation: OFF","  Mode: Relaxed",
-        "> Queue: Auto","  Controls","  Preview for 15 s","  Back to basic"}};
+        "> Queue: Auto","  Controls","  Preview for 15 s","  Back to display"}};
     assert(page.rows==advanced && page.note=="Auto: backend queue depth");
     std::u32string text_interpolation;
     assert(model::russian_line(2,advanced[1],text_interpolation) && text_interpolation==U"  Интерполяция: выкл.");
@@ -60,7 +60,9 @@ int main() {
     model::View sound;
     sound.audio=true;
     assert(model::build(sound,4).rows[4]=="> More audio settings");
+    assert(model::build(sound,6).rows[6]=="> Back to basic");
     sound.audio_levels=true;
+    assert(model::build(sound,6).rows[6]=="> Back to audio");
     assert(model::build(sound,1).rows[1]=="> Basic settings");
     assert(model::build(sound,4).rows[4]=="> Audio settings");
     sound.soundtrack_available=true;
@@ -76,6 +78,7 @@ int main() {
     view.audio=true;view.audio_mode=1;view.audio_background=1;view.audio_output_default=false;
     view.next_widescreen=true;view.aspect_pending=true;view.render_percent=150;
     const auto display=model::build(view,1);
+    assert(display.rows[4]=="  Basic settings" && display.rows[6]=="  Back to basic");
     assert(display.rows[0]=="  Aspect: Match window *");
     assert(display.rows[1]=="> Render: 150% (SS target)" && display.note=="Larger image, scaled down");
     auto low_render = view;

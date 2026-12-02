@@ -46,7 +46,8 @@ int main() {
         return result;
     };
     std::vector<menu::HostView> views{host};
-    host.fps=0;views.push_back(host);
+    host.fps=0;host.desktop_width=2560;host.desktop_height=1440;views.push_back(host);
+    auto windowed=host;windowed.fullscreen=false;views.push_back(windowed);
     auto more=host;more.advanced=true;more.cursor=0;views.push_back(more);
     more.cursor=200;more.present_mode=3;more.frame_latency=8;more.interpolation_hz=240;views.push_back(more);
     auto walls=more;walls.audio=walls.packs=walls.packs_available=walls.walls_available=true;views.push_back(walls);
@@ -83,7 +84,7 @@ int main() {
              candidate.advanced&&candidate.audio?(selected<2||selected==3):
              candidate.advanced?selected<4:
              candidate.audio_levels?(selected<4&&(selected!=1||candidate.soundtrack_available)):
-             candidate.audio?(selected>0&&selected<4):selected<3);
+             candidate.audio?(selected>0&&selected<4):(selected<3 && (selected!=0 || !candidate.fullscreen)));
         assert(half(left+8)==(adjust?0:0xffff) && half(right+8)==half(left+8));
         assert(half(left+4)+21==half(accent+4) && half(right+4)==half(accent+4)+326);
         // The private source and the native Cyrillic compositor must agree.
@@ -177,9 +178,9 @@ int main() {
     binding.update_continuation=0x7000;binding.update_caller=0x8000;
     binding.input=0x2000;binding.fade=0x2100;
     auto &bridge=desktop_input::pointer_bridge();
-    for(unsigned input=0;input<6;++input) {
+    for(unsigned input=0;input<7;++input) {
         menu::host_reset();menu::pointer_reset();bridge.clear();
-        host={};host.available=true;menu::host_publish(host);
+        host={};host.available=true;host.audio=host.audio_levels=input==6;menu::host_publish(host);
         put32(h+12,2);put64(h+16,menu::view().epoch);put64(h+24,0);
         put32(owner,h+menu::child_offset);st16(owner+binding.selected_offset,2);
         put64(owner-16,binding.update_caller);st8(binding.fade,128);
@@ -188,7 +189,8 @@ int main() {
         menu::PointerSnapshot candidate{};
         candidate.generation=1;candidate.frame=10;candidate.viewport=1;
         candidate.epoch=menu::view().epoch;candidate.owner=owner;candidate.header=h;
-        candidate.bounds[5]={0,0,640*menu::pointer_units,448*menu::pointer_units}; // Apply hit, independent of selected FPS
+        candidate.audio=host.audio;candidate.audio_levels=host.audio_levels;
+        candidate.bounds[input==6?6:5]={0,0,640*menu::pointer_units,448*menu::pointer_units}; // Apply hit, independent of selected FPS
         for(unsigned i=0;i<7;++i)
             std::copy_n(g_ram+h+menu::strings_offset+(i+1)*menu::string_bytes,61,candidate.text[i].begin());
         menu::pointer_draw=candidate;menu::pointer_binding=binding;menu::pointer_pending_draw=true;
@@ -205,9 +207,9 @@ int main() {
         if(input==5)st16(binding.input+30,1);// original horizontal repeat
         assert(menu::update_page(c,binding));
         menu::HostRequest request{};
-        if(input<4) {
+        if(input<4 || input==6) {
             assert(menu::host_take(request));
-            assert(request.command==(input==0?menu::Command::apply:input==3?menu::Command::cancel:menu::Command::fps));
+            assert(request.command==(input==6?menu::Command::audio:input==0?menu::Command::apply:input==3?menu::Command::cancel:menu::Command::fps));
         } else {
             assert(!menu::host_take(request));
             assert(ld16(owner+binding.selected_offset)==2);

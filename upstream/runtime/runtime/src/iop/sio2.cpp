@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -67,8 +68,8 @@ struct Card {
     std::string file;     // the file this run reads and writes: the one given with --memcard, or the fresh card beside it
     std::string crash_file;  // where the card goes after a crash (never over `file`)
     os::FileLock owner;      // "<--memcard file>.lock", held for the whole run: no second run uses the same card
-    bool backed_up = false;  // a copy of the card file went to its backups folder on this run (or the newest one there was the same)
-    std::chrono::steady_clock::time_point backup_time{};
+    // Set only when the previous on-disk card has a verified or newly published backup.
+    std::optional<std::chrono::steady_clock::time_point> backup_time;
     std::vector<std::uint8_t> data;
     std::size_t address = 0;
     std::uint8_t term = 0x55;
@@ -427,9 +428,7 @@ std::vector<std::filesystem::path> list_backups(const std::string &card) {
 bool back_up(Card &c, bool must) {
     namespace fs = std::filesystem;
     const auto now = std::chrono::steady_clock::now();
-    if (!must && c.backed_up && now - c.backup_time < kBackupEvery) return true;
-    c.backed_up = true;
-    c.backup_time = now;
+    if (!must && c.backup_time && now - *c.backup_time < kBackupEvery) return true;
     std::vector<std::uint8_t> current;
     std::string why;
     const CardFile file = read_card_file(c.file, current, why);
@@ -437,7 +436,10 @@ bool back_up(Card &c, bool must) {
     const std::vector<fs::path> earlier = list_backups(c.file);
     if (!earlier.empty()) {
         std::vector<std::uint8_t> newest;
-        if (read_card_file(os::utf8(earlier.front()), newest, why) == CardFile::good && newest == current) return true;
+        if (read_card_file(os::utf8(earlier.front()), newest, why) == CardFile::good && newest == current) {
+            c.backup_time = now;
+            return true;
+        }
     }
     const fs::path dir = backups_dir(c.file);
     std::error_code error;
@@ -451,15 +453,60 @@ bool back_up(Card &c, bool must) {
         complained = true;
         return false;
     }
+    c.backup_time = now;
     std::fprintf(stderr, "[mc] backup of the card file before it is replaced: %s\n", os::utf8(target).c_str());
     const std::vector<fs::path> all = list_backups(c.file);
     for (std::size_t i = kKeepBackups; i < all.size(); ++i) fs::remove(all[i], error);
     return true;
 }
 
-// The card file `named` is damaged (or empty) and must not be used: the newest backup that passes the check takes its place. A
-// damaged file is first moved aside to "<name>.damaged-<date>_<time>.ps2", never deleted (its newest saves may still be worth
-// something to a tool such as mymc). Returns false, with nothing changed, when there is no good backup or the file cannot be moved.
+// Keep the original name reachable until the restored card is atomically published.
+// A second recovery within a second must not overwrite an earlier player's image.
+// Prefer a second name for the existing file; FAT volumes need a durable copy instead.
+std::string keep_damaged(const std::string &named, std::string &why) {
+    namespace fs = std::filesystem;
+    const fs::path source = os::path(named);
+    const std::string stamp = "damaged-" + now_text();
+    std::error_code ec;
+    const bool plain_source = fs::is_regular_file(fs::symlink_status(source, ec));
+    for (unsigned n = 1; n <= 100; ++n) {
+        const std::string tag = n == 1 ? stamp : stamp + "_" + std::to_string(n);
+        const std::string aside = beside(named, tag.c_str());
+        const fs::path target = os::path(aside);
+        const auto status = fs::symlink_status(target, ec);
+        if (fs::exists(status)) {
+            if (plain_source && fs::is_regular_file(status) && fs::equivalent(source, target, ec)) return aside;
+            continue;
+        }
+        if (plain_source) {
+            fs::create_hard_link(source, target, ec);
+            if (!ec) return aside;
+            if (ec == std::errc::file_exists) continue;
+        }
+        if (fs::copy_file(source, target, fs::copy_options::none, ec)) {
+            std::FILE *f = os::open(aside, "rb+");
+            if (f) {
+#ifdef _WIN32
+                const bool synced = _commit(_fileno(f)) == 0;
+#else
+                const bool synced = fsync(fileno(f)) == 0;
+#endif
+                if (std::fclose(f) == 0 && synced) return aside;
+            }
+            fs::remove(target, ec);  // only our own newly copied file
+            why = "cannot sync the preserved card image";
+            return {};
+        }
+        if (ec == std::errc::file_exists) continue;
+        why = ec.message();
+        return {};
+    }
+    why = "no free name for the damaged card";
+    return {};
+}
+
+// With the card lock held, mount the newest verified backup after preserving any
+// damaged original. A failed disk publication keeps the original live for a later retry.
 bool restore_backup(const std::string &named, bool empty, std::vector<std::uint8_t> &data) {
     std::string why;
     for (const std::filesystem::path &backup : list_backups(named)) {
@@ -469,9 +516,9 @@ bool restore_backup(const std::string &named, bool empty, std::vector<std::uint8
             continue;
         }
         if (!empty) {
-            const std::string aside = beside(named, ("damaged-" + now_text()).c_str());
-            if (!os::move_replacing(named, aside, &why)) {
-                std::fprintf(stderr, "[mc]          It cannot be moved aside (%s), so it is not replaced by a backup.\n", why.c_str());
+            const std::string aside = keep_damaged(named, why);
+            if (aside.empty()) {
+                std::fprintf(stderr, "[mc]          It cannot be preserved (%s), so it is not replaced by a backup.\n", why.c_str());
                 return false;
             }
             std::fprintf(stderr, "[mc]          The damaged file is kept as %s.\n", aside.c_str());
@@ -613,8 +660,8 @@ void load_card() {
             data.swap(restored);
             got = CardFile::good;
         } else if (got == CardFile::damaged && data.size() == kCardBytes) {
-            const std::string aside = beside(named, ("damaged-" + now_text()).c_str());
-            if (os::replace_file(aside, data.data(), data.size(), &why))
+            const std::string aside = keep_damaged(named, why);
+            if (!aside.empty())
                 std::fprintf(stderr, "[mc]          There is no good backup, so it is used as it is; a copy of it is kept as %s.\n", aside.c_str());
             else
                 std::fprintf(stderr, "[mc]          There is no good backup, so it is used as it is (no copy of it could be made: %s).\n", why.c_str());

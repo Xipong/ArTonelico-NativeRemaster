@@ -196,6 +196,8 @@ void quick_request(QuickKey key);
 struct QuickNotice {
     std::string text;
     int kind = 0;
+    QuickKey key = QuickKey::report;
+    bool show_on_picture() const { return kind > 0 && key != QuickKey::report; }
 };
 bool quick_notice(QuickNotice &notice);
 // The window thread calls this in its loop: a request the emulation does not answer (the game hangs inside the runner) is given up

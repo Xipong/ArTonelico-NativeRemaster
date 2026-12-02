@@ -143,6 +143,8 @@ struct Event {
 std::uint64_t g_base = 0;
 std::int64_t g_given = 0;
 std::vector<Event> g_events;
+// EE-owner only, invalidated before any mutation or checkpoint restore.
+Event *g_next_event = nullptr;
 std::atomic<bool> g_halted{false};  // set by the window thread when it is closed, read by the emulation thread (and the vector unit loops)
 std::string g_halt_reason;
 std::uint64_t g_frames = 0;
@@ -157,27 +159,35 @@ void (*g_state_complete)(bool, bool) = nullptr;
 
 std::atomic<std::uint32_t> g_video_options{0};
 
-std::uint64_t next_event_time() {
-    std::uint64_t t = UINT64_MAX;
-    for (const Event &e : g_events) t = std::min(t, e.at);
-    return t;
+Event *next_event() {
+    if (!g_next_event && !g_events.empty())
+        g_next_event = &*std::min_element(g_events.begin(), g_events.end(),
+            [](const Event &a, const Event &b) { return a.at < b.at; });
+    return g_next_event;
 }
 
-void run_due_events() {
+std::uint64_t next_event_time() {
+    const auto *event = next_event();
+    return event ? event->at : UINT64_MAX;
+}
+
+std::uint64_t run_due_events() {
     const cost::EeScope events_time(cost::kEeEvents);
     sync_iop();
     for (;;) {
         const std::uint64_t t = now();
-        auto it = std::min_element(g_events.begin(), g_events.end(), [](const Event &a, const Event &b) { return a.at < b.at; });
-        if (it == g_events.end() || it->at > t) return;
-        auto action = std::move(it->action);
-        g_events.erase(it);
+        Event *event = next_event();
+        if (!event) return UINT64_MAX;
+        if (event->at > t) return event->at;
+        auto action = std::move(event->action);
+        g_next_event = nullptr;
+        g_events.erase(g_events.begin() + (event - g_events.data()));
         action();
     }
 }
 
-void refill(Cpu &c) {
-    const std::uint64_t t = now(), next = next_event_time();
+void refill(Cpu &c, std::uint64_t next) {
+    const std::uint64_t t = now();
     std::int64_t slice = kMaxSlice;
     if (next != UINT64_MAX) slice = std::clamp<std::int64_t>(static_cast<std::int64_t>(next - std::min(next, t)), 1, kMaxSlice);
     set_budget(c, slice);
@@ -545,6 +555,7 @@ void set_budget(Cpu &c, std::int64_t cycles) {
 }
 
 void schedule(int event, std::uint64_t at, std::function<void()> action) {
+    g_next_event = nullptr;
     g_events.erase(std::remove_if(g_events.begin(), g_events.end(), [&](const Event &e) { return e.id == event; }), g_events.end());
     g_events.push_back({event, at, std::move(action)});
 }
@@ -556,8 +567,7 @@ std::uint64_t scheduled_at(int event) {
 }
 
 bool preempt(Cpu &c) {
-    run_due_events();
-    refill(c);
+    refill(c, run_due_events());
     const bool machine_boundary = g_halted || g_state_request || g_state_operation.load(std::memory_order_relaxed);
     const bool unwind = machine_boundary || kernel::must_unwind();
     return unwind;
@@ -699,6 +709,7 @@ void machine_state(state::Stream &s) {
     const bool forced_rate = g_options.rate_forced, forced_pal = g_options.pal;
     s.pod(g_options.pal);
     if (forced_rate) g_options.pal = forced_pal;  // --pal / --ntsc win over the state (a 50 Hz disc can be run at 60 Hz to see what a 60 Hz one asks)
+    if (s.loading()) g_next_event = nullptr;
     s.vec(g_events, [&s](Event &e) {
         s.pod(e.id);
         s.pod(e.at);
@@ -1062,7 +1073,7 @@ int run() {
             idle(c);
             continue;
         }
-        if (c.budget <= 0) refill(c);
+        if (c.budget <= 0) refill(c, next_event_time());
         {
             const cost::EeScope dispatch_time(cost::kEeDispatch);
             if (at1_effect_graph_cut::pending())

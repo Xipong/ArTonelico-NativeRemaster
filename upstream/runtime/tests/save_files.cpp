@@ -276,6 +276,23 @@ int run_child(const std::string &mode, const std::string &card) {
         std::fprintf(stderr, "%s\n", e.what());
         return 1;
     }
+    if (mode == "card-backup-window") {
+        ps2::flush_memory_card(false);
+        const Bytes first = read_file(path);
+        if (!whole(first) || !has_marker(first)) return 1;
+        const fs::path backups = path.parent_path() / "card.backups";
+        if (fs::is_regular_file(backups)) fs::remove(backups);  // the temporary filesystem error is gone
+        for (unsigned i = 1; i <= 2; ++i) {
+            auto page = card_page(4000);
+            page[0] = static_cast<std::uint8_t>(i);
+            card_page(4000, std::move(page));
+            ps2::flush_memory_card(false);
+            const Bytes live = read_file(path);
+            if (!whole(live) || live[kMarkerAt] != i) return 1;
+        }
+        const auto copies = files_starting(backups, "card_");
+        return copies.size() == 1 && read_file(copies.front()) == first ? 0 : 1;
+    }
     if (retry_damaged_write) {
         ps2::flush_memory_card(false);
         if (read_file(path) != before || !fs::remove(path.parent_path() / "card.backups")) return 1;
@@ -436,6 +453,16 @@ void damaged_case(const std::string &what, const Bytes &damage) {
 
 // The check of a card, the backups and the lock.
 void guard_cases() {
+    for (bool blocked : {false, true}) {
+        const fs::path dir = fresh_folder(), card = dir / "card.ps2";
+        if (blocked) {
+            write_file(card, valid_card(93));
+            write_file(dir / "card.backups", {1});  // first backup cannot be published
+        }
+        check(child("card-backup-window", card) == 0, blocked ?
+              "backup cooldown: first save after temporary backup failure preserves the previous card" :
+              "backup cooldown: first replacement of a newly created card preserves the previous card");
+    }
     {
         Bytes card = valid_card(20);
         check(whole(card), "check: a formatted card with the right ECC passes");
@@ -622,6 +649,33 @@ void pc_card_cases() {
         check(child("pc-card-init", card) == 0 && read_file(card) == good, "PC: existing damage follows normal backup recovery");
         const auto damaged = files_starting(dir, "card.damaged-");
         check(damaged.size() == 1 && read_file(damaged.front()) == Bytes({1, 2, 3}), "PC: damaged original is kept");
+    }
+    for (bool cut : {false, true}) {
+        const fs::path dir = fresh_folder(), card = dir / "card.ps2", stage = dir / "card.ps2.tmp";
+        const Bytes damaged{4, 8, 15, 16, 23, 42}, good = valid_card(82);
+        fs::create_directory(dir / "card.backups");
+        write_file(dir / "card.backups/card_latest.ps2", good);
+        write_file(card, damaged);
+        if (cut) {
+            check(child("pc-card-cut", card) == 3 && read_file(card) == damaged,
+                  "PC recovery: interruption before publishing the replacement keeps the current card live");
+        } else {
+            fs::create_directory(stage);  // the restored card cannot be published yet
+            check(child("pc-card-init", card) == 0 && read_file(card) == damaged,
+                  "PC recovery: mount the good backup without removing the current card on publish failure");
+            fs::remove(stage);
+        }
+        const auto asides = files_starting(dir, "card.damaged-");
+        const Bytes earlier{9, 8, 7};
+        check(asides.size() == 1 && read_file(asides.front()) == damaged &&
+              ps2::os::replace_file(ps2::os::utf8(asides.front()), earlier.data(), earlier.size()),
+              "PC recovery: preserve the evidence before publication");
+        check(child("pc-card-init", card) == 0 && read_file(card) == good,
+              "PC recovery: relaunch retries and publishes the good backup once storage is writable");
+        const auto after = files_starting(dir, "card.damaged-");
+        check(asides.size() == 1 && read_file(asides.front()) == earlier &&
+              std::any_of(after.begin(), after.end(), [&](const auto &p){ return read_file(p) == damaged; }),
+              "PC recovery: a retry cannot overwrite a different damaged archive");
     }
     for (const char *name : {"card.backups", "card.crash.ps2", "card.fresh.ps2", "card.ps2.tmp", "card.damaged-observed.ps2"}) {
         const fs::path dir = fresh_folder(), card = dir / "card.ps2", artifact = dir / name;
