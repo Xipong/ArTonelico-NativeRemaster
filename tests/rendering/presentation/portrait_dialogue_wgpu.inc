@@ -24,16 +24,20 @@ void battle_party_pixels() {
             std::tuple{std::array{960u,720u},at1::camera::AspectRatio{4,3},0,0,false,0,0},
             std::tuple{std::array{1152u,720u},at1::camera::AspectRatio{16,10},64,-62,true,0,0},
             std::tuple{std::array{1280u,720u},at1::camera::AspectRatio{16,9},86,-62,false,555,64},
-            std::tuple{std::array{1152u,720u},at1::camera::AspectRatio{16,10},50,-62,false,613,0}}) {
+            std::tuple{std::array{1152u,720u},at1::camera::AspectRatio{16,10},50,-62,false,613,0},
+            std::tuple{std::array{1020u,720u},at1::camera::AspectRatio{17,12},0,0,false,555,64}}) {
         const auto [width,height]=size;
         const auto scale=at1::camera::x_scale(aspect);
+        const bool wide=scale<at1::camera::classic_x_scale;
+        const int authored_y=(rail_dx && !dx && !dy) ? -62 : 0; // party already touches the top dock
+        const int moved_y=authored_y+dy;
         constexpr auto x_offset=coord::gs_origin_x*coord::gs_units;
         constexpr auto y_offset=coord::gs_origin_y*coord::gs_units;
         const at1::ui_coordinates::DisplayMetrics display{int(width),int(height),int(width),int(height),++frame};
         at1::window_ui::publish_display(display);
         hud::enabled.store(true,std::memory_order_release);
         scene_reset();
-        scene_extent(width,height,logical_w,logical_h,dx!=0,scale);
+        scene_extent(width,height,logical_w,logical_h,wide,scale);
         auto s=state(0,PSMCT24,logical_w,logical_h);
         s.ctx[0].xyoffset=std::uint64_t(x_offset)|(std::uint64_t(y_offset)<<32);
         const hud::ScenePartyTicket ticket{frame,frame,hud::epoch.load(),display};
@@ -58,7 +62,9 @@ void battle_party_pixels() {
                             hud::Family family=hud::Family::party_card) {
             auto paint=s;
             if(blend) {paint.prim|=0x40;paint.ctx[0].alpha=blend;}
-            const auto v=source_vertices(q,rgb,alpha);
+            auto bounds=q;
+            if (member) bounds.y+=authored_y;
+            const auto v=source_vertices(bounds,rgb,alpha);
             const auto owner=proof(v,family);
             const hud::Scope scope(member ? &owner : nullptr);
             ++g_setup_generation;
@@ -79,7 +85,8 @@ void battle_party_pixels() {
         rect({0,0,640,448},background,128,0,false);
         rect({607,100,17,14},ally,128,0,false);
         rect({470,135,24,12},selection,128,0,false);
-        const auto canvas=[&](const Quad &bounds,unsigned rgb,hud::Family family) {
+        const auto canvas=[&](Quad bounds,unsigned rgb,hud::Family family) {
+            bounds.y+=authored_y;
             const auto v=source_vertices(bounds,rgb,128);
             const auto owner=proof(v,family);
             const hud::Scope scope(&owner);
@@ -110,7 +117,7 @@ void battle_party_pixels() {
         canvas({528,97,32,12},ink,hud::Family::party_card);
         gpu::flush_all();
         hud::publish_party(ticket,ordinal);
-        scene_party_finish_source(frame,dx!=0);
+        scene_party_finish_source(frame,wide);
         const auto present=[&](std::uint64_t color) {
             const auto picture=scene_picture({color,logical_w,logical_h,frame},true,true);
             auto owned=scene_seal_texture();
@@ -150,28 +157,31 @@ void battle_party_pixels() {
             const auto px=unsigned(at1::camera::project_x(x,logical_w,scale)*width/logical_w);
             return pixels[(pitch/4)*(y*height/logical_h)+px]&0xffffffu;
         };
-        need(at(570+dx,102+dy)==panel && at(534+dx,102+dy)==ink && at(594+dx,82+dy)==burst,
+        need(at(570+dx,102+moved_y)==panel && at(534+dx,102+moved_y)==ink && at(594+dx,82+moved_y)==burst,
              "party panel, localized name and Burst share the dock");
-        need(at(560+dx,124+dy)==compose(tint,panel,true) &&
-             at(560+dx,136+dy)==compose(compose(tint,background,true),bar,false),
+        need(at(560+dx,124+moved_y)==compose(tint,panel,true) &&
+             at(560+dx,136+moved_y)==compose(compose(tint,background,true),bar,false),
              "party translucency and additive HP read the ordered color at the dock");
         need(at(479,140)==selection,"world selection keeps its authored position");
         if (rail_x) {
             const int shifted=rail_x+rail_dx+dx;
-            need(at(shifted+15,110+dy)==burst && at(shifted+15,99+dy)==bar &&
-                 at(shifted+20,97+dy)==tint,
+            need(at(shifted+15,110+moved_y)==burst && at(shifted+15,99+moved_y)==bar &&
+                 at(shifted+20,97+moved_y)==tint,
                  "Burst frame, fill and track stay readable next to the card");
-            if (rail_dx) need(at(rail_x+12+dx,110+dy)==panel,"the former rail position stays under the card");
+            if (rail_dx) need(at(rail_x+12+dx,110+moved_y)==panel,"the former rail position stays under the card");
         }
         if(dx) {
             need(at(519,102)==background && at(519,142)==background,
                  "wide party leaves no old frame or source-over pixels");
             need(at(614,106)==ally,"wide party exposes the ally below its new dock");
-        } else {
+        } else if (!wide) {
             need(at(614,106)==panel,"classic party preserves its authored placement");
+        } else {
+            need(at(614,106)==ally,"rail-only movement keeps the already docked party clear of the ally");
         }
         std::printf("PASS battle party %u:%u canvas, Burst, ordered blends and ally aperture%s\n",
-            aspect.width,aspect.height,alternate ? " with alternating scanout" : rail_x ? " with Burst rail" : "");
+            aspect.width,aspect.height,alternate ? " with alternating scanout" : authored_y ? " with rail-only movement" :
+            rail_x ? " with Burst rail" : "");
     }
 }
 

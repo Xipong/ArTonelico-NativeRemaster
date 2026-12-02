@@ -6771,7 +6771,7 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
     // the exact resulting phase, including half-projected-pixel displacement.
     const int dx=std::max(0,offset->dx16)/(2*u)*2;
     const int dy=offset->dy16>=0 ? (offset->dy16+u-1)/u : offset->dy16/u;
-    if ((!dx && !dy) || bounds.bottom+dy*u>aperture.bottom) return;
+    if ((!dx && !dy && !rail_dx) || bounds.bottom+dy*u>aperture.bottom) return;
     const auto placement_for=[=](unsigned i) {
         return source::HorizontalPlacement{g.width,x_scale,dx+(i<rail_parts ? rail_dx : 0)};
     };
