@@ -112,7 +112,7 @@ enum class Operation : std::uint8_t { add,subtract,reverse_subtract };
 enum class Premultiply : std::uint8_t { none,weight,inverse_weight };
 enum class DepthCompare : std::uint8_t { always,greater_equal,greater };
 enum class AlphaCompare : std::uint8_t { never,always,less,less_equal,equal,greater_equal,greater,not_equal };
-enum class Gate : std::uint8_t { all,passed,failed };
+enum class Gate : std::uint8_t { all,passed,failed,color_or_depth };
 
 struct CoveragePass {
     Gate gate{Gate::all};
@@ -298,6 +298,13 @@ constexpr Material compile_proven(const std::uint32_t *s,Proof proof) {
     }
     if (result.intent==Intent::opaque && count==1 && coverage_passes[0].gate==Gate::passed)
         result.intent=Intent::cutout;
+    // Both ZB_ONLY outcomes write the same depth. RGB24 masks physical
+    // alpha, so source-over can use a zero contribution and zero weight
+    // on rejection while retaining the accepted RGB blend.
+    if (s[3]==1 && fail==2 && count==2 && result.intent==Intent::source_over && result.source_weight) {
+        coverage_passes[0].gate=Gate::color_or_depth;
+        count=1;
+    }
     for (unsigned i=0;i<count;++i) {
         auto pass=coverage_passes[i];
         if ((pass.color_mask&8u) && result.uses_alpha_factor()) {

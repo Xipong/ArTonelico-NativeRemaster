@@ -95,7 +95,7 @@ override HARDWARE_Z: bool = false; // use the ordered attachment compare instead
 // PC materials consume an authored source image and a coverage policy. Their
 // fragment program never reads the destination color or a second Z plane.
 override PC_MATERIAL: bool = false;
-override PC_COVERAGE: u32 = 0u; // all, accepted coverage, rejected coverage
+override PC_COVERAGE: u32 = 0u; // all, accepted, rejected, or RGB on acceptance and Z for both
 override PC_PREMULTIPLY: u32 = 0u; // none, weight, inverse weight
 override PC_FACTOR_ALPHA: bool = false;
 
@@ -1861,6 +1861,7 @@ fn pc_material_source(in: VOut) -> PcSource {
     let source=shade_source(in,b,dsx,dsy);
     let accepted=pc_coverage(u32(source.a),b);
     if ((PC_COVERAGE==1u && !accepted) || (PC_COVERAGE==2u && accepted)) { discard; }
+    if (PC_COVERAGE==3u && !accepted) { return PcSource(vec4f(0.0),0.0); }
     let alpha=u32(source.a)&255u;
     let factor=(setups[b+7u]>>16u)&3u;
     var weight=1.0; // the RGB24 destination has opaque coverage

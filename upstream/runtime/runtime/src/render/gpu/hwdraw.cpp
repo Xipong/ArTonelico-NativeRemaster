@@ -7624,6 +7624,29 @@ struct WorldBindingTelemetry {
     }
 };
 
+struct WorldMaterialCensus {
+    std::array<unsigned,5> native_passes{};
+    unsigned manual{},mixed_zb_only{},fused{},integer_domain{};
+
+    void add(const WorldMaterial &owner,const pc_material::Material &material,bool native) {
+        if (native) ++native_passes[material.pass_count];
+        else ++manual;
+        const auto &s=owner.setup;
+        if (s[3]==1u && (s[0]&(32u|64u|512u))==(64u|512u) &&
+            (s[7]&(3u<<8)) && ((s[7]>>4)&3u)==2u && owner.pc_proof.coverage_outcome<0)
+            ++mixed_zb_only;
+        if (material.pass_count && material.passes[0].gate==pc_material::Gate::color_or_depth)
+            ++(native ? fused : integer_domain);
+    }
+
+    void report(std::uint64_t frame) const {
+        std::fprintf(stderr,"[world-material-census] frame=%llu passes0=%u passes1=%u passes2=%u passes3=%u passes4=%u "
+            "manual=%u ct24_mixed_zb_only=%u fused=%u fusion_blocked_by_depth=%u\n",
+            static_cast<unsigned long long>(frame),native_passes[0],native_passes[1],native_passes[2],
+            native_passes[3],native_passes[4],manual,mixed_zb_only,fused,integer_domain);
+    }
+};
+
 struct WorldPaint {
     At1HalBuffer vertices{};
     At1HalBindGroup material{},camera{};
@@ -7989,6 +8012,7 @@ public:
     unsigned depth_snapshot_reuses{};
     std::uint64_t copied_bytes{};
     WorldBindingTelemetry binding_audit;
+    std::optional<WorldMaterialCensus> material_census;
 
     SceneRenderPass() = default;
     SceneRenderPass(const SceneRenderPass &) = delete;
@@ -8227,6 +8251,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     // material always writes the one D32 attachment used by authored effects.
     const auto depth_mask=node.material->setup[23];
     const bool native=world_uses_pc_material(pc,depth,depth_mask);
+    if (world_pass.material_census) world_pass.material_census->add(*node.material,pc,native);
     if(native && !pc.pass_count)return true;
     if(!native && depth.integer_pending() &&
        (scene_copy_exact_depth(look) || look.zwrite || look.two_pass || look.storage_depth)) {
@@ -9488,6 +9513,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
     std::unordered_map<std::uint64_t,std::unordered_map<std::uint32_t,std::shared_ptr<DecodedTexture>>> frozen_sources;
     const auto trace_frame = tail_trace::source_frame;
     const bool trace_copies = tail_trace::includes(trace_frame);
+    if (trace_copies) world_pass.material_census.emplace();
     std::optional<SceneEncodeTime> timings;
     auto *const scene_time=trace_copies ? &timings.emplace() : nullptr;
     auto *snapshot_census=trace_copies ? SnapshotCensus::for_frame(trace_frame) : nullptr;
@@ -10398,6 +10424,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
     }
     world_ok=world_pass.finish() && world_ok;
     check_world();
+    if (world_pass.material_census) world_pass.material_census->report(trace_frame);
     if (trace_copies && world_pass.draw_count) {
         std::fprintf(stderr,"[world-materials] route=source frame=%llu native_draws=%u effect_draws=%u color_copies=%u depth_copies=%u copy_bytes=%llu\n",
             static_cast<unsigned long long>(trace_frame),world_pass.native_draws,world_pass.effect_draws,

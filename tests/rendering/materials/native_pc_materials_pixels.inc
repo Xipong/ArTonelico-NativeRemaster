@@ -230,6 +230,93 @@ void run(const std::vector<Layer> &layers,unsigned format,const char *label,unsi
     oracle(render(recipes),layers,format,label,tolerance);
 }
 
+void zb_only_pixels() {
+    constexpr unsigned plane=width*height;
+    constexpr unsigned blended=0x9a2e3759u; // half weight on R/B, retain masked G and physical alpha
+    constexpr unsigned z=240,high_raw=0xfedcba98u;
+    constexpr float saturated=float(0xffffffu)/16777216.f;
+    enum class Mode { fused, split, manual };
+    std::vector<unsigned> fused_color;
+    for (const auto mode:{Mode::fused,Mode::split,Mode::manual}) {
+        const unsigned color_format=mode==Mode::split ? PSMCT32 : PSMCT24;
+        const bool manual=mode==Mode::manual;
+        const unsigned depth_format=manual ? 0x30u : 0x31u;
+        initialize(color_format,width,height,depth_format);
+        Layer layer;
+        layer.x=8;layer.y=8;layer.w=16;layer.h=16;layer.z=float(z);
+        layer.blend=Blend::over;layer.compare=3;
+        layer.alpha_test=true;layer.alpha_fail=2;layer.reference=64;
+        layer.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5a01ull;
+        layer.texels={0x20937b99u,0x40135f91u,0x20937b99u,0x40135f91u};
+        auto gated=recipe(layer,color_format,0x5a01,depth_format);
+        // CT32 with all alpha bits masked produces the same planes through
+        // the two coverage gates. Keep G masked in both color formats.
+        gated.state.ctx[0].frame|=(mode==Mode::split ? 0xff00ff00ull : 0x0000ff00ull)<<32;
+        queue(gated);
+        auto tied=layer;tied.image=0;tied.alpha_test=false;tied.blend=Blend::replace;
+        tied.color=0x80898281u;
+        auto strict=recipe(tied,color_format,0x5a02,depth_format);
+        queue(strict);
+
+        const auto traced=std::exchange(tail_trace::source_frame,91u+unsigned(mode));
+        hw::scene_prepare();
+        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        auto &target=*SC.gen;
+        if (manual) {
+            std::array<unsigned,plane> color,integer{},floating{};
+            color.fill(background);
+            for (unsigned y=0;y<height;++y) {
+                integer[y*width+10]=high_raw;
+                floating[y*width+10]=std::bit_cast<unsigned>(saturated);
+            }
+            surface_resampler.restore(g_device,g_queue,encoder,
+                {target.color_view,target.depth_owner->integer_view,target.depth_view},width,height,color,integer,floating);
+            target.depth_owner->native_clear();
+            target.depth_owner->z16_range=target.depth_owner->z24_range=false;
+        } else clear(encoder,target);
+        if (const auto compute=hw::scene_encode(encoder,~0u,nullptr,nullptr)) {
+            at1HalComputePassEnd(compute);at1HalComputePassRelease(compute);
+        }
+        scene_export_depth(encoder,SC.gen->color_resource);
+        tail_trace::source_frame=traced;
+        const auto raw_buffer=gpu::make_buffer(plane*4,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+        auto source=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;source.texture=SC.gen->depth_owner->integer;
+        auto destination=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
+        destination.buffer=raw_buffer;destination.layout={0,width*4,height};
+        const At1HalExtent3D extent{width,height,1};
+        at1HalEncoderCopyTextureToBuffer(encoder,&source,&destination,&extent);
+        const auto pixels=read(encoder,SC.gen->color,SC.gen->depth);
+        if (mode==Mode::fused) fused_color=pixels.color;
+        if (mode==Mode::split) need(pixels.color==fused_color,"fused CT24 matches the split hardware blend bit-for-bit");
+        std::array<unsigned,plane> raw{};
+        need(read_replay_buffer(raw_buffer,sizeof raw,raw.data()),"read exact CT24 ZB_ONLY depth");
+        at1HalBufferRelease(raw_buffer);
+        for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
+            const auto i=y*width+x;
+            const bool occluded=manual && x==10;
+            const bool inside=!occluded && 8<=x && x<24 && 8<=y && y<24;
+            const bool accepted=inside && x>=16;
+            const unsigned color=accepted ? blended : background;
+            const auto actual=pixels.color[i];
+            // Hardware source-over can round the contributed R/B by one
+            // byte value. Failed coverage and masked lanes must be exact.
+            const bool rgb=accepted ?
+                (actual&0xff00ff00u)==(color&0xff00ff00u) &&
+                std::abs(int(actual&255u)-int(color&255u))<=1 &&
+                std::abs(int((actual>>16)&255u)-int((color>>16)&255u))<=1 : actual==color;
+            const auto integer=occluded ? high_raw : inside ? z : 0u;
+            const float depth=occluded ? saturated : inside ? float(z)/16777216.f : 0.f;
+            if (!rgb || pixels.depth[i]!=depth || raw[i]!=integer) {
+                std::cerr<<"CT24 ZB_ONLY depth format="<<std::hex<<depth_format<<std::dec<<" pixel="<<x<<','<<y
+                    <<std::hex<<" RGBA="<<actual<<"/"<<color<<" raw="<<raw[i]<<"/"<<integer
+                    <<std::dec<<" D32="<<pixels.depth[i]<<"/"<<depth<<'\n';
+                throw std::runtime_error("CT24 ZB_ONLY changed masked RGB, alpha, or one of its depth planes");
+            }
+        }
+    }
+    std::puts("PASS CT24 ZB_ONLY exact RGB/alpha masks, rejected depth, strict ties and raw Z32.");
+}
+
 #ifndef AT1_NATIVE_PC_ONLY
 // Read the actual GPU argument/count buffer after the production encoder.
 // No CPU-generated expected argument buffer is ever fed into the draw.
@@ -373,6 +460,7 @@ void overlapping_coverage_pixels() {
 }
 
 void pixels() {
+    zb_only_pixels();
     pc_track_materials=true;pc_material_draws=0;
     unsigned cases=0;
     for(unsigned format:{PSMCT24,PSMCT32}) {

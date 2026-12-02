@@ -47,7 +47,8 @@ Pixel draw(const pc::Material &m,Pixel target,Color source,unsigned depth) {
             }
             std::abort();
         };
-        for (unsigned channel=0;channel<4;++channel) if (pass.color_mask&(1u<<channel)) {
+        const unsigned color_mask=pass.gate==pc::Gate::color_or_depth && !covered ? 0u : pass.color_mask;
+        for (unsigned channel=0;channel<4;++channel) if (color_mask&(1u<<channel)) {
             if (channel==3) target.color[3]=source[3]&255u;
             else {
                 double rgb=source[channel]/255.;
@@ -110,10 +111,10 @@ void coverage_and_order() {
 
 void all_coverage_comparisons() {
     const Pixel initial{{30,80,160,40},4};
-    for (unsigned comparison=0;comparison<8;++comparison)
+    for (unsigned format:{0u,1u}) for (unsigned comparison=0;comparison<8;++comparison)
     for (unsigned fail=0;fail<4;++fail)
     for (unsigned alpha:{0u,63u,64u,65u,128u}) {
-        auto setup=material(0x44,fail,comparison,0);setup[8]=64;
+        auto setup=material(0x44,fail,comparison,format);setup[8]=64;
         const auto unknown=pc::compile(setup.data(),byte_source({0,128,true}));
         const auto bounded=pc::compile(setup.data(),byte_source(pc::AlphaRange::constant(alpha)));
         const auto a=draw(unknown,initial,{200,40,80,alpha},8);
