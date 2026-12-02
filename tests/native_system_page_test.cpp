@@ -130,7 +130,7 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
             constexpr int first_row_y=27+(26-14)/2-4;
             // The Audio page now starts with a navigation action, not a
             // volume. Like Choose textures, its caption is centered in X.
-            const bool first_is_action = japanese_pages==3 || japanese_pages==5;
+            const bool first_is_action = japanese_subpage && (japanese_pages==3 || japanese_pages==5);
             const auto first = std::find_if(canvas.glyphs.begin(),canvas.glyphs.end(),[&](const auto &q){
                 return q.y==first_row_y;
             });
@@ -234,9 +234,14 @@ void service() {
             if (settings.preview) ++keeps; else ++applied;
             accepted = settings.apply(frame * 100, setter); break;
         case menu::Command::cancel: accepted = settings.cancel(setter); ++cancels; break;
-        case menu::Command::basic: case menu::Command::packs_back: case menu::Command::controls_back:
-            check(japanese && japanese_subpage,"unexpected page-navigation request");
+        case menu::Command::basic: case menu::Command::display: case menu::Command::audio:
+        case menu::Command::packs_back: case menu::Command::controls_back: {
+            constexpr std::array expected{menu::Command::cancel,menu::Command::basic,menu::Command::display,
+                menu::Command::basic,menu::Command::audio,menu::Command::packs_back,menu::Command::controls_back};
+            check(japanese && japanese_subpage && expected.at(japanese_pages)==request.command,
+                  "Back did not request the immediate parent of the displayed page");
             japanese_subpage=false; break;
+        }
         default: throw std::runtime_error("unexpected host command in scripted witness");
         }
         auto bad = request; ++bad.id;
@@ -614,7 +619,7 @@ int main(int argc, char **argv) {
             widescreen = japanese_pages!=0;
             japanese_subpage=true;
             frames = {{16,6},{8192,0},{0,0},{16384,0},{0,6},{16384,6}};
-            if(japanese_pages==1 || japanese_pages==2 || japanese_pages==6)
+            if(japanese_pages!=0)
                 frames.insert(frames.begin()+4,{{0,0},{16384,0}});
             if (japanese_pages==2) {
                 // Actual selector movement/down then left on the new adjustable row.

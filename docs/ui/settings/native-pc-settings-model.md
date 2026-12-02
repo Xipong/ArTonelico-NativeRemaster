@@ -1,6 +1,6 @@
 # PC settings
 
-Open **Options → PC Settings** at the title, or **System → PC Settings** during play. Both open the same page inside the game's original System frame. Up/down selects a row; left/right adjusts a value. Confirm or click to open a page, Cancel or right-click to go back. The wheel adjusts values, not page links. The help below the seven rows is not a button.
+Open **Options → PC Settings** at the title, or **System → PC Settings** during play. Both open the same page inside the game's original System frame. Up/down selects a row; left/right adjusts a value. Confirm or click to open a page, Cancel or right-click to go back. Back returns one level and keeps your unapplied edits when you visit another page. Back from Basic discards the draft; during a live preview, Back always restores the previous settings. The wheel adjusts values, not page links. The help below the seven rows is not a button.
 
 ## Context and actions
 

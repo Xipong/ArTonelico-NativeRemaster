@@ -59,10 +59,6 @@ bool prepare(Cpu &, const Binding &);
 // an INI. Host takes each request once and completes it after using its existing
 // settings transaction (including preview, keep, cancel and focus-loss rollback).
 // No host publication => the original six-row menu, with no stack extension.
-// Value 34 was the retired PC volume command; never reinterpret it on restore.
-enum class Command : std::uint32_t {
-    begin, resolution, fullscreen, fps, cursor, render_percent, apply, cancel, advanced, basic, present_mode, frame_latency, audio_mode, audio, background_audio, audio_buffer, audio_output, display, aspect, language, wall_textures, soundtrack, controls, key_edit, key_page, key_save, controls_back, packs, packs_back, choose_textures, clear_textures, choose_music, clear_music, audio_levels, interpolation_hz=35
-};
 // One inventory owns host routing and input policy. IDs cross the asynchronous
 // page boundary, so the retired slot stays empty and unknown IDs fail closed.
 enum class CommandRoute : std::uint8_t {

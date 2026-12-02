@@ -752,23 +752,18 @@ bool update_page(Cpu &c, const PageBinding &b) {
         mouse=true;result=cancel?2:1;
         if (!cancel) { selected=std::uint16_t(row);put(owner+b.selected_offset,selected); }
     }
-    if(state.view.controls) {
-        if(state.view.key_capture)return true;
-        if(result==2 || (result==1&&selected==6))send(h,Command::controls_back,1);
-        else if(result==1&&selected==5)send(h,Command::key_save,1);
+    if(state.view.controls&&state.view.key_capture)return true;
+    if(result==2 || (result==1&&selected==6)) {
+        send(h,::at1::pc_settings::back_action(state.view).command,1);
+    } else if(state.view.controls) {
+        if(result==1&&selected==5)send(h,Command::key_save,1);
         else if(result==1&&selected<4)send(h,Command::key_edit,int(selected)+1);
         else if(selected==4) {
             const auto buttons=read<std::uint32_t>(b.input+8);
             const int step=mouse?mouse_step:(buttons&128)?-1:(buttons&32)||result==1?1:0;
             if(step)send(h,Command::key_page,step);
         }
-        return true;
-    }
-    if ((result == 2 || (result == 1 && selected == 6)) &&
-        state.view.advanced&&(!state.view.audio||state.view.packs_available)&&!state.view.preview&&!state.view.recovery)
-        send(h,state.view.packs?Command::packs_back:Command::basic,1);
-    else if (result == 2 || (result == 1 && selected == 6)) send(h, Command::cancel, 1);
-    else if (result == 1 && selected == 5) send(h, Command::apply, 1);
+    } else if (result == 1 && selected == 5) send(h, Command::apply, 1);
     else if (selected < 5) {
         const auto buttons = read<std::uint32_t>(b.input + 8);
         const int step = mouse ? mouse_step : (buttons & 128) ? -1 : (buttons & 32) || result == 1 ? 1 : 0;

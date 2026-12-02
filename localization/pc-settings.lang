@@ -29,6 +29,7 @@ audio.output.hint_default = Системный выход при запуске
 audio.output.hint_name = Имя устройства сокращено
 audio.output.named = Выход (рестарт): выбранный
 cancel.discard = Назад без применения правок
+menu.back_to_audio = Назад к звуку
 controls.basic = Назад к основным
 controls.title = Управление
 controls.save = Сохранить кнопки

@@ -5,10 +5,15 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <cstdint>
 #include <string>
 #include <string_view>
 
 namespace ps2::at1_system_menu {
+// Value 34 was the retired PC volume command; never reinterpret it on restore.
+enum class Command : std::uint32_t {
+    begin, resolution, fullscreen, fps, cursor, render_percent, apply, cancel, advanced, basic, present_mode, frame_latency, audio_mode, audio, background_audio, audio_buffer, audio_output, display, aspect, language, wall_textures, soundtrack, controls, key_edit, key_page, key_save, controls_back, packs, packs_back, choose_textures, clear_textures, choose_music, clear_music, audio_levels, interpolation_hz=35
+};
 struct HostView {
     bool available = false, preview = false, recovery = false;
     // These compare the draft to the last kept selection, not to the boot raster.
@@ -52,12 +57,30 @@ struct Page {
 template<std::size_t N> inline std::string bounded(const std::array<char,N> &text) {
     return {text.begin(),std::find(text.begin(),text.end(),'\0')};
 }
+// Both the footer and every Back input use this decision. Traversing the
+// page tree must not cancel the transaction that owns an unapplied draft.
+struct BackAction {
+    ::ps2::at1_system_menu::Command command;
+    const char *label, *hint;
+};
+inline constexpr BackAction back_action(const View &view) {
+    using ::ps2::at1_system_menu::Command;
+    if(view.recovery)return {Command::cancel,"Back / retry restore","Retry restore; back on success"};
+    if(view.preview)return {Command::cancel,"Cancel / restore","Restore previous settings"};
+    if(view.controls)return {Command::controls_back,"Back to display","Return to display settings"};
+    if(view.packs)return {Command::packs_back,"Back to display","Return to display settings"};
+    if(view.audio_levels)return {Command::audio,"Back to audio","Return to Audio settings"};
+    if(view.advanced&&!view.audio)return {Command::display,"Back to display","Return to display settings"};
+    if(view.advanced||view.audio)return {Command::basic,"Back to basic","Return to basic settings"};
+    return {Command::cancel,"Back / cancel","Back; discard unapplied edits"};
+}
 // These are explanations of the requested values, not a claim that a surface
 // supports a mode or that a queued restart-only change is already active.
 inline std::string context_note(const View &view,unsigned selected) {
+    if(selected==6 && !view.key_capture)return back_action(view).hint;
     if(view.controls)return view.key_capture?"Press a key; Esc cancels":selected==4?"Left/right: next key page":selected==5?"Retry saving bindings":"Select a binding to change";
-    if(view.recovery)return selected==6?"Retry restore; back on success":"Restore failed: retry restore";
-    if(view.preview)return selected==6?"Restore previous settings":"Keep saves; cancel restores";
+    if(view.recovery)return "Restore failed: retry restore";
+    if(view.preview)return "Keep saves; cancel restores";
     if(view.packs&&selected<5) {
         if(selected==0)return view.texture_pack_pending?"Texture change: next launch":view.texture_pack_set?"Custom texture folder saved":"Choose a texture pack folder";
         if(selected==1)return "Use original textures";
@@ -67,7 +90,6 @@ inline std::string context_note(const View &view,unsigned selected) {
     }
     if(selected==5)return view.save_for_restart?"Applies on next launch":
                           view.unchanged?"Edit a setting first":"15 s to keep; else restore";
-    if(selected==6)return "Back; discard unapplied edits";
     if(view.audio_levels) {
         if(selected==0)return "Buffer: smaller may underrun";
         if(selected==1)return view.soundtrack_available?"Soundtrack: next launch":"Return to basic settings";
@@ -154,8 +176,8 @@ inline Page build(const View &view,unsigned selected,bool waiting=false) {
         std::snprintf(rows[3].data(),128,"Language: %s%s",
             !view.language_managed?"unavailable":view.next_russian?"Russian opening":"Japanese",
             view.language_pending?" *":"");
+        std::snprintf(rows[4].data(),128,"%s",view.packs_available?"Content packs":"Basic settings");
     }
-    if(view.advanced&&view.audio&&view.packs_available)std::snprintf(rows[4].data(),128,"Content packs");
     if(view.packs) {
         std::snprintf(rows[0].data(),128,"Choose textures...%s",view.texture_pack_pending?" *":"");
         std::snprintf(rows[1].data(),128,"Use original textures");
@@ -168,17 +190,11 @@ inline Page build(const View &view,unsigned selected,bool waiting=false) {
     }
     std::snprintf(rows[5].data(),128,"%s",view.recovery?"Retry restore":view.preview?"Keep / save changes":
         view.save_for_restart?"Save for restart":view.unchanged?"No changes to save":"Preview for 15 s");
-    std::snprintf(rows[6].data(),128,"%s",view.recovery?"Back / retry restore":view.preview?"Cancel / restore":"Back / cancel");
-    if(view.advanced&&!view.audio&&!view.controls&&!view.preview&&!view.recovery)
-        std::snprintf(rows[6].data(),128,"Back to basic");
-    if(view.advanced&&view.audio&&view.packs_available&&!view.packs&&!view.preview&&!view.recovery)
-        std::snprintf(rows[6].data(),128,"Back to basic");
-    if(view.packs&&!view.preview&&!view.recovery)std::snprintf(rows[6].data(),128,"Back to display");
+    std::snprintf(rows[6].data(),128,"%s",back_action(view).label);
     if(view.controls) {
         for(unsigned i=0;i<4;++i)std::snprintf(rows[i].data(),128,"%s",bounded(view.key_rows[i]).c_str());
         std::snprintf(rows[4].data(),128,"Keys page: %u / 6",view.controls_page+1);
         std::snprintf(rows[5].data(),128,"Save bindings");
-        std::snprintf(rows[6].data(),128,"Back to display");
     }
     for(unsigned i=0;i<rows.size();++i) {
         std::array<char,128> line{};
@@ -304,6 +320,7 @@ inline constexpr Message settings_labels[]{
     {"Output (restart): Default", "audio.output.default", U"Выход (рестарт): системный", U"出力（要再起動）: 標準"},
     {"Output (restart): Named", "audio.output.named", U"Выход (рестарт): выбранный", U"出力（要再起動）: 指定機器"},
     {"More audio settings","audio.levels",U"Другие настройки звука", U"音声の詳細設定"},
+    {"Back to audio", "menu.back_to_audio", U"Назад к звуку", U"音声設定へ戻る"},
     {"Audio settings", "menu.audio", U"Настройки звука", U"音声設定"},
     {"Background: Mute", "audio.background.mute", U"В фоне: без звука", U"非操作時: 無音"},
     {"Background: Play", "audio.background.play", U"В фоне: со звуком", U"非操作時: 再生"},

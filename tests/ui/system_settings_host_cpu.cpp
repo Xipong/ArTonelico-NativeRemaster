@@ -96,7 +96,18 @@ int main(int argc,char **argv){
     const auto enumerations=AudioOutputOps::calls;
     for(int i=0;i<300;++i)service_system_settings();
     assert(AudioOutputOps::calls==enumerations && g_settings.draft.audio_device=="Наушники 音楽");
-    assert(send(page::Command::cancel) && g_settings.current.audio_device.empty());
+    // Navigate back out of two nested pages just as Esc, controller Back or
+    // the footer would. Only Back at the root may discard the draft.
+    const auto back=[] { return send(at1::pc_settings::back_action(page::snapshot).command); };
+    assert(send(page::Command::audio_levels) && page::snapshot.audio_levels);
+    assert(back() && page::snapshot.audio && !page::snapshot.audio_levels);
+    assert(back() && g_system_settings && !page::snapshot.audio && !page::snapshot.advanced);
+    assert(g_settings.draft.audio_device=="Наушники 音楽" && g_settings.current.audio_device.empty());
+    assert(send(page::Command::display) && send(page::Command::advanced));
+    assert(back() && page::snapshot.advanced && page::snapshot.audio);
+    assert(back() && g_system_settings && !page::snapshot.advanced && !page::snapshot.audio);
+    assert(g_settings.draft.audio_device=="Наушники 音楽");
+    assert(back() && !g_system_settings && g_settings.draft.audio_device.empty());
     assert(send(page::Command::begin));
     assert(page::snapshot.unchanged && !page::snapshot.save_for_restart);
     assert(send(page::Command::fps));assert(g_settings.draft.fps==90 && g_live_video.fps==60);
@@ -116,8 +127,9 @@ int main(int argc,char **argv){
     assert(send(page::Command::apply));assert(!g_settings.preview && g_settings.current.fps==120);
     assert(at1_player_settings::read_player(g_settings.path).at("fps_limit")=="120");
     assert(send(page::Command::fps));assert(g_settings.draft.fps==144);
+    assert(send(page::Command::audio) && send(page::Command::audio_levels));
     assert(send(page::Command::apply));assert(g_live_video.fps==144);
-    assert(send(page::Command::cancel));assert(!g_system_settings && g_live_video.fps==120);
+    assert(back());assert(!g_system_settings && g_live_video.fps==120);
     assert(send(page::Command::begin));assert(send(page::Command::fps));assert(send(page::Command::apply));
     assert(g_settings.tick(now,false,set_player_video));service_system_settings();
     assert(!page::snapshot.preview && page::snapshot.fps==120 && g_live_video.fps==120);
