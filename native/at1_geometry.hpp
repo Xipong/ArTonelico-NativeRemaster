@@ -15,6 +15,7 @@
 #include <initializer_list>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -31,6 +32,23 @@ inline std::atomic<WorldSubmit> world_submit{};
 // between them. The renderer takes ownership of that ordered interval.
 using WorldBatchSubmit=bool (*)(Cpu &,unsigned,std::vector<scene_source::WorldDraw> &&);
 inline std::atomic<WorldBatchSubmit> world_batch_submit{};
+// Unlike a field roster, an ordered World batch can inherit the previous
+// material binding or contain material-only rows.
+class WorldBatchLease {
+public:
+    using Draws=std::vector<std::shared_ptr<const scene_source::WorldDraw>>;
+    explicit WorldBatchLease(Draws draws) : draws_(std::move(draws)) {
+        if(draws_.empty() || !std::ranges::all_of(draws_,[](const auto &draw) {
+            return draw && scene_source::valid(*draw);
+        }))throw std::invalid_argument("invalid retained World batch");
+    }
+    const Draws &draws() const noexcept {return draws_;}
+private:
+    Draws draws_;
+};
+using WorldRetainedSubmit=bool (*)(Cpu &,unsigned,const std::shared_ptr<const WorldBatchLease> &,
+                                   const scene_source::Camera &,std::uint64_t frame);
+inline std::atomic<WorldRetainedSubmit> world_retained_submit{};
 using WorldPlacementSubmit=bool (*)(Cpu &,unsigned,
     const std::shared_ptr<const scene_source::WorldDraw> &,
     const std::shared_ptr<const scene_source::Camera> &,bool coalesce);

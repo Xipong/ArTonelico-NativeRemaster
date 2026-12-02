@@ -14,7 +14,9 @@
 #include <cstdio>
 #include <future>
 #include <limits>
+#include <optional>
 #include <stdexcept>
+#include <system_error>
 #include <thread>
 
 namespace ps2::hip_scene {
@@ -665,22 +667,84 @@ inline void prepare(unsigned state) {
 }
 
 using ModelStateLease=std::shared_ptr<const scene_source::WorldModelState>;
+inline constexpr std::size_t model_batch_limit=256;
+class ModelRoster {
+    using Draw=std::shared_ptr<const scene_source::WorldDraw>;
+    struct Group {
+        std::shared_ptr<const at1_geometry::WorldBatchLease> lease;
+        bool dirty{};
+    };
+    std::vector<Draw> rows_;
+    std::vector<Group> groups_;
+public:
+    explicit ModelRoster(std::size_t rows) : rows_(rows),groups_((rows+model_batch_limit-1)/model_batch_limit) {}
+    const Draw &row(std::size_t index) const noexcept {return rows_[index];}
+    void replace(std::size_t index,Draw draw) noexcept {
+        rows_[index]=std::move(draw);
+        groups_[index/model_batch_limit].dirty=true;
+    }
+    template<class Publish>
+    void publish(Publish &&submit) {
+        for(std::size_t i=0;i<groups_.size();++i) {
+            auto &group=groups_[i];
+            if(group.dirty) {
+                at1_geometry::WorldBatchLease::Draws draws;
+                const auto begin=i*model_batch_limit;
+                const auto end=std::min(begin+model_batch_limit,rows_.size());
+                for(auto row=begin;row<end;++row)if(rows_[row])draws.push_back(rows_[row]);
+                group.lease=draws.empty() ? nullptr :
+                    std::make_shared<const at1_geometry::WorldBatchLease>(std::move(draws));
+                group.dirty=false;
+            }
+            if(group.lease)submit(group.lease);
+        }
+    }
+};
+class ModelInstance {
+    struct Pose {
+        scene_source::Matrix model,normal,camera;
+        std::array<scene_source::Vector,4> appearance;
+        unsigned program,attributes;
+    };
+    std::optional<Pose> previous_pose_;
+    std::optional<ModelRoster> roster_;
+public:
+    std::vector<ModelStateLease> sections;
+    explicit ModelInstance(const Part &part) : sections(part.sections.size()) {}
+    ModelRoster *settled_roster(std::size_t meshes,const scene_source::Matrix &model,
+                                const scene_source::Matrix &normal,const scene_source::Matrix &camera,
+                                const std::array<scene_source::Vector,4> &appearance,
+                                unsigned program,unsigned attributes) {
+        const bool quiet=previous_pose_ && previous_pose_->program==program && previous_pose_->attributes==attributes &&
+            !std::memcmp(&previous_pose_->model,&model,sizeof(model)) &&
+            !std::memcmp(&previous_pose_->normal,&normal,sizeof(normal)) &&
+            !std::memcmp(&previous_pose_->camera,&camera,sizeof(camera)) &&
+            !std::memcmp(&previous_pose_->appearance,&appearance,sizeof(appearance));
+        if(!quiet) {
+            previous_pose_=Pose{model,normal,camera,appearance,program,attributes};
+            return nullptr;
+        }
+        if(!roster_)roster_.emplace(meshes);
+        return &*roster_;
+    }
+};
 // The Clip resource supplies a permanent, ordered array of node addresses.
 // Visibility, the selected Shape part, matrices, and blend references
 // remain live game values at those addresses.
 class ModelNode {
     mutable std::weak_ptr<const Part> parameter_part_;
-    mutable std::vector<ModelStateLease> parameter_sections_;
+    mutable std::optional<ModelInstance> instance_;
 public:
     const unsigned record;
     const unsigned blend_offset;
     ModelNode(unsigned address,unsigned offset) noexcept : record(address),blend_offset(offset) {}
-    std::span<ModelStateLease> sections(const std::shared_ptr<const Part> &part) const {
+    ModelInstance &instance(const std::shared_ptr<const Part> &part) const {
         if(parameter_part_.lock()!=part) {
-            parameter_sections_.assign(part->sections.size(),{});
+            parameter_part_.reset();
+            instance_.emplace(*part);
             parameter_part_=part;
         }
-        return parameter_sections_;
+        return *instance_;
     }
 };
 struct ModelHierarchy {
@@ -1033,9 +1097,9 @@ inline void begin_binding(unsigned) {
             throw std::runtime_error("HiP draw has no source Micro binding");
     }
 }
-inline scene_source::Camera model_camera(unsigned common) {
+inline scene_source::Camera model_camera(unsigned common,const scene_source::Matrix &combined) {
     constexpr unsigned camera=0xc26870;
-    const auto combined=read<scene_source::Matrix>(common),view=read<scene_source::Matrix>(common+64);
+    const auto view=read<scene_source::Matrix>(common+64);
     const auto projection=read<scene_source::Matrix>(camera);
     if(combined==read<scene_source::Matrix>(camera+192) && view==read<scene_source::Matrix>(camera+64))
         if(const auto known=field_camera::find_matrices(view,projection))return *known;
@@ -1107,9 +1171,13 @@ inline void draw(Cpu &c,unsigned state) {
     begin_binding(state);
     const auto submit=at1_geometry::world_submit.load(std::memory_order_acquire);
     const auto submit_group=at1_geometry::world_batch_submit.load(std::memory_order_acquire);
+    const auto submit_roster=at1_geometry::world_retained_submit.load(std::memory_order_acquire);
     if(!submit)throw std::runtime_error("HiP persistent scene consumer is unavailable");
-    const auto camera=model_camera(binding.common);
-    const auto mode=uv_mode(program_index(binding.program));
+    const auto view_projection=read<scene_source::Matrix>(binding.common);
+    const auto camera=model_camera(binding.common,view_projection);
+    const auto shader_program=program_index(binding.program);
+    const auto mode=uv_mode(shader_program);
+    const auto appearance=read<std::array<scene_source::Vector,4>>(binding.common+192);
     const auto common_attributes=read<std::uint32_t>(binding.common+216);
     const auto prepare_uv=at1_geometry::world_uv_prepare.load(std::memory_order_acquire);
     const auto hierarchy=model_hierarchy(pointer(state+12));
@@ -1129,13 +1197,17 @@ inline void draw(Cpu &c,unsigned state) {
         const auto model=read<scene_source::Matrix>(record+16);
         const auto &steps=part->uv[unsigned(mode)][binding.input_side];
         InstanceParameters parameters(record,coefficients);
-        const auto retained=mode==UvMode::animated ? std::span<ModelStateLease>{} : node.sections(part);
-        unsigned instance=0,input_base=0;
+        auto *retained=mode==UvMode::animated ? nullptr : &node.instance(part);
+        unsigned input_base=0;
         std::shared_ptr<scene_source::WorldUvValue> uv;
-        constexpr std::size_t group_limit=256;
         const bool grouped=part->meshes.size()>1;
+        // A changing pose batches directly. The shared rows are useful once
+        // repeated source invocations attest a stable transform and camera.
+        auto *roster=retained && grouped ? retained->settled_roster(part->meshes.size(),model,
+            read<scene_source::Matrix>(record+80),view_projection,appearance,shader_program,common_attributes) : nullptr;
         std::vector<scene_source::WorldDraw> group;
-        if(grouped && mode!=UvMode::animated)group.reserve(std::min(group_limit,part->meshes.size()));
+        if(!roster && grouped && mode!=UvMode::animated)
+            group.reserve(std::min(model_batch_limit,part->meshes.size()));
         const auto flush_group=[&] {
             if(group.empty())return;
             if(!submit_group || !submit_group(c,0,std::move(group)))throw std::runtime_error("HiP authored scene group submission failed");
@@ -1145,9 +1217,10 @@ inline void draw(Cpu &c,unsigned state) {
         // assigned there remain inherited from the preceding section or part.
         // Apply its live UV writes once before the section's first input.
         auto &materials=part_materials(*part,state);
+        const std::shared_ptr<const scene_source::WorldMaterial> no_material;
         for(std::size_t section_index=0;section_index<part->sections.size();++section_index) {
             const auto &section=part->sections[section_index];
-            auto *previous=retained.empty() ? nullptr : &retained[section_index];
+            auto *previous=retained ? &retained->sections[section_index] : nullptr;
             const auto first_writes=steps[section.begin].writes;
             for(unsigned j=0;j<section.coefficient_count;++j) {
                 coefficients[j]=section.coefficients+16*j;
@@ -1172,12 +1245,9 @@ inline void draw(Cpu &c,unsigned state) {
                         if(!prepare_uv || !prepare_uv(c,0,uv))throw std::runtime_error("HiP UV parameter preparation failed");
                     }
                 }
-                scene_source::WorldDraw item;
-                item.resource=(std::uint64_t(0x80000000u|mesh.batch)<<32)|mesh.address;
-                item.instance=(std::uint64_t(record)<<32)|++instance;
-                item.lifetime=part->lifetime;
-                item.frame=camera.sample;
-                if(m==section.begin)item.material=materials.get(section_index,section.address);
+                const auto resource=(std::uint64_t(0x80000000u|mesh.batch)<<32)|mesh.address;
+                const auto instance=(std::uint64_t(record)<<32)|(m+1);
+                const auto &material=m==section.begin ? materials.get(section_index,section.address) : no_material;
                 const auto primitive=mesh.kind|mesh.attributes|common_attributes;
                 ModelStateLease program;
                 const bool derived=writes&(UvStep::vertices|UvStep::anchor);
@@ -1191,9 +1261,9 @@ inline void draw(Cpu &c,unsigned state) {
                         output=std::make_shared<UvOutput>();
                         output->headers=headers;
                         auto &vertex=output->vertex;
-                        vertex.resource=mesh.source_geometry==mesh.geometry ? item.resource :
+                        vertex.resource=mesh.source_geometry==mesh.geometry ? resource :
                             (std::uint64_t(0xc0000000u|mesh.batch)<<32)|mesh.address;
-                        vertex.frame=item.frame;vertex.lifetime=item.lifetime;vertex.instance=item.instance;
+                        vertex.frame=camera.sample;vertex.lifetime=part->lifetime;vertex.instance=instance;
                         vertex.geometry=mesh.source_geometry;vertex.model=model;vertex.program=program;vertex.camera=camera;
                     }
                     if(writes&UvStep::vertices)binding.uv.output(output_base,output,mesh.source_geometry->count);
@@ -1204,24 +1274,45 @@ inline void draw(Cpu &c,unsigned state) {
                     const bool anchor=mode==UvMode::anchor && mesh.kind>=5;
                     binding.uv.literal(118,{0,std::bit_cast<std::uint32_t>(anchor ? 1.f : -1.f)});
                 }
+                if(!mesh.geometry && !material) {
+                    if(roster && roster->row(m))roster->replace(m,{});
+                    continue;
+                }
+                // The row's geometry, identity and lifetime come from the
+                // same retained Part. Camera sample and frame are delivered
+                // separately. An ordered UV write still runs on every visit.
+                if(roster) {
+                    const auto &prior=roster->row(m);
+                    if(prior && prior->material==material && (!mesh.geometry ||
+                       (prior->program==program && prior->prim==primitive &&
+                        !std::memcmp(&prior->model,&model,sizeof(model)))))continue;
+                }
+                scene_source::WorldDraw item;
+                item.resource=resource;item.instance=instance;item.lifetime=part->lifetime;
+                item.frame=camera.sample;item.material=material;
                 if(mesh.geometry) {
                     item.geometry=mesh.geometry;item.space=scene_source::WorldSpace::world;
                     item.model=model;
                     item.source.version=scene_source::qmap_version;item.source.kind=scene_source::qmap_quad;
                     item.source.camera=camera;item.prim=primitive;
                     item.program=std::move(program);
-                } else if(item.material)item.material_only=true;
-                else continue;
-                if(grouped) {
+                } else item.material_only=true;
+                if(roster) {
+                    roster->replace(m,std::make_shared<const scene_source::WorldDraw>(std::move(item)));
+                } else if(grouped) {
                     group.push_back(std::move(item));
-                    if(group.size()==group_limit) {
+                    if(group.size()==model_batch_limit) {
                         flush_group();
-                        if(mode!=UvMode::animated)group.reserve(std::min(group_limit,part->meshes.size()-instance));
+                        if(mode!=UvMode::animated)group.reserve(std::min(model_batch_limit,part->meshes.size()-m-1));
                     }
                 } else if(!submit(c,0,item))throw std::runtime_error("HiP authored source submission failed");
             }
         }
-        flush_group();
+        if(roster)roster->publish([&](const auto &lease) {
+            if(!submit_roster || !submit_roster(c,0,lease,camera,camera.sample))
+                throw std::runtime_error("HiP retained scene roster publication failed");
+        });
+        else flush_group();
         binding.coefficients=coefficients;
     }
 }

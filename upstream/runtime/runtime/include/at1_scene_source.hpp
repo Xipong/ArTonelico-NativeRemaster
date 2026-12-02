@@ -84,13 +84,16 @@ inline bool finite(const std::array<Vector,N> &m) noexcept {
     for(const auto &v:m) if(!finite(v))return false;
     return true;
 }
+inline bool valid(const Camera &camera) noexcept {
+    return camera.identity && camera.generation && camera.sample &&
+        finite(camera.view) && finite(camera.projection) && finite(camera.axes) &&
+        finite(camera.eye) && finite(camera.bias_zoom);
+}
 inline bool valid(const Qmap &q,const Camera *sample=nullptr) noexcept {
     if(!q.version)return true;
     const auto &c=sample ? *sample : q.camera;
     return q.version==qmap_version && (q.kind==qmap_quad || q.kind==actor_strip || q.kind==qmap_rectangle) &&
-           c.identity && c.generation && c.sample &&
-           finite(q.local) && finite(q.anchor) && finite(q.billboard) &&
-           finite(c.view) && finite(c.projection) && finite(c.axes) && finite(c.eye) && finite(c.bias_zoom);
+           finite(q.local) && finite(q.anchor) && finite(q.billboard) && valid(c);
 }
 
 // A resource owns local vertices independently of camera publications and

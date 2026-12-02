@@ -96,8 +96,13 @@ struct FieldPlacementRun {
     std::size_t count=1;
     std::optional<std::uint64_t> frame;
 };
+struct RetainedWorldBatch {
+    std::shared_ptr<const at1_geometry::WorldBatchLease> lease;
+    scene_source::Camera camera;
+    std::uint64_t frame{};
+};
 using WorldWork=std::variant<scene_source::WorldDraw,std::vector<scene_source::WorldDraw>,
-    FieldPlacementRun,screen_source::Draw,scene_source::WorldMaterial>;
+    FieldPlacementRun,RetainedWorldBatch,screen_source::Draw,scene_source::WorldMaterial>;
 // Emulation-only cursor. The stream owns the run until the marker is retired.
 // A matching unpublished queue receipt makes it safe to extend in place.
 struct PendingFieldPlacements {
@@ -178,7 +183,8 @@ using WorldPreparation=std::variant<std::shared_ptr<scene_source::WorldUvValue>,
 authored_scene::transport::WorkStream<512,WorldWork> g_world_draws{queue::notify};
 authored_scene::transport::WorkStream<1024,WorldPreparation> g_world_preparations{queue::notify};
 void apply_world_material(const scene_source::WorldMaterial &);
-void draw_world(const scene_source::WorldDraw &,bool raster=true);
+void draw_world(const scene_source::WorldDraw &,bool raster=true,const scene_source::Camera *camera=nullptr,
+                std::optional<std::uint64_t> frame={});
 void draw_field_placement(const scene_source::WorldDraw &,const scene_source::Camera &,
                           std::uint64_t frame,bool raster=true);
 void draw_screen(const screen_source::Draw &, bool raster=true);
@@ -251,6 +257,24 @@ bool submit_world_batch(Cpu &cpu,unsigned writer,std::vector<scene_source::World
         return true;
     }
     return submit_world_work(g_world_draws,0,WorldWork{std::move(draws)});
+}
+
+void draw_retained_world_batch(const RetainedWorldBatch &work,bool raster) {
+    for(const auto &draw:work.lease->draws())
+        draw_world(*draw,raster,&work.camera,work.frame);
+}
+
+bool submit_world_retained(Cpu &,unsigned,const std::shared_ptr<const at1_geometry::WorldBatchLease> &lease,
+                           const scene_source::Camera &camera,std::uint64_t frame) {
+    if(!gpu_on() || !lease || !frame || !scene_source::valid(camera))return false;
+    RetainedWorldBatch work{lease,camera,frame};
+    if(!queue::active()) {
+        if(tail_trace::range().first)draw_trace::begin_source(last_draw_seal+1);
+        const draw_trace::Current trace(draw_trace::source_frame);
+        draw_retained_world_batch(work,true);
+        return true;
+    }
+    return submit_world_work(g_world_draws,0,WorldWork{std::move(work)});
 }
 
 void draw_field_run(const FieldPlacementRun &run,bool raster) {
@@ -454,6 +478,13 @@ void consume_world_geometry(const queue::Header &header,const std::uint8_t *payl
                     draw_trace::current->world_batch_draws+=draws->size();
                 }
                 for (const auto &draw:*draws) draw_world(draw,raster);
+            }
+            else if(const auto *retained=std::get_if<RetainedWorldBatch>(&work.group)) {
+                if (draw_trace::current) [[unlikely]] {
+                    ++draw_trace::current->world_batches;
+                    draw_trace::current->world_batch_draws+=retained->lease->draws().size();
+                }
+                draw_retained_world_batch(*retained,raster);
             }
             else if(const auto *run=std::get_if<FieldPlacementRun>(&work.group)) draw_field_run(*run,raster);
             else if(const auto *screen=std::get_if<screen_source::Draw>(&work.group))draw_screen(*screen,raster);
@@ -907,7 +938,8 @@ void draw_field_placement(const scene_source::WorldDraw &instance,const scene_so
     if (raster) gpu::draw_world_geometry(g_state,instance,&camera,frame);
 }
 
-void draw_world(const scene_source::WorldDraw &draw,bool raster) {
+void draw_world(const scene_source::WorldDraw &draw,bool raster,const scene_source::Camera *camera,
+                std::optional<std::uint64_t> frame) {
     if (draw.material) apply_world_material(*draw.material);
     if (draw.material_only) return;
     const auto context=(draw.prim>>9)&1u;
@@ -933,12 +965,12 @@ void draw_world(const scene_source::WorldDraw &draw,bool raster) {
     if (!raster) return;
     if (draw.tex0 && !draw.material) {
         // A complete authored selection already matches the binding above.
-        gpu::draw_world_geometry(g_state,draw);
+        gpu::draw_world_geometry(g_state,draw,camera,frame);
         return;
     }
     auto resolved=draw;
     resolved.image_source=binding.image;resolved.palette_source=binding.palette;resolved.mip_sources=binding.mips;
-    gpu::draw_world_geometry(g_state,resolved);
+    gpu::draw_world_geometry(g_state,resolved,camera,frame);
 }
 
 // Decoded once from the authored material record, separately from local
@@ -1017,6 +1049,7 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
         throw std::runtime_error("native GPU initialization failed; no alternate renderer is installed");
     at1_geometry::world_submit.store(submit_world_geometry,std::memory_order_release);
     at1_geometry::world_batch_submit.store(submit_world_batch,std::memory_order_release);
+    at1_geometry::world_retained_submit.store(submit_world_retained,std::memory_order_release);
     at1_geometry::world_placement_submit.store(submit_world_placement,std::memory_order_release);
     at1_geometry::world_placement_batch_submit.store(submit_world_placement_batch,std::memory_order_release);
     at1_geometry::finish_world_placements.store(finish_field_placements,std::memory_order_release);
