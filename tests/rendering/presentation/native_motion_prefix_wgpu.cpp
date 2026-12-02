@@ -276,6 +276,14 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         paint_expected(result,color,offset,mask);
         return result;
     };
+    const auto expect_pixels=[](const Pixels &actual,const Pixels &expected,const char *label) {
+        const auto [pixel,reference]=std::mismatch(actual.begin(),actual.end(),expected.begin());
+        if(pixel==actual.end())return;
+        const auto at=unsigned(pixel-actual.begin());
+        std::cerr<<label<<": plane="<<at/plane<<" x="<<at%width<<" y="<<(at%plane)/width
+                 <<" actual=0x"<<std::hex<<*pixel<<" expected=0x"<<*reference<<std::dec<<'\n';
+        need(false,label);
+    };
     scene_source::WorldDraw source;
     source.instance=source.resource=77;source.lifetime=55;source.frame=1;
     source.geometry=geometry;source.prim=3;source.space=scene_source::WorldSpace::world;
@@ -323,6 +331,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         for(auto &color:colors) {color.loadOp=At1HalLoadOp_Clear;color.storeOp=At1HalStoreOp_Store;}
         auto depth=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
         depth.view=target->depth_view;depth.depthLoadOp=At1HalLoadOp_Clear;depth.depthStoreOp=At1HalStoreOp_Store;
+        depth.depthClearValue=0.f;
         auto pass=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
         pass.colorAttachmentCount=2;pass.colorAttachments=colors;pass.depthStencilAttachment=&depth;
         const auto clear=at1HalEncoderBeginRenderPass(encoder,&pass);
@@ -392,8 +401,8 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
                 held.push_back(LV.ops.back().world);
                 submitted();
                 previous_poses.push_back(expected_pose(original,offset));
-                need(replayed(*held.back())==previous_poses.back(),
-                     "native World image follows its camera and exact Z on the covered samples");
+                expect_pixels(replayed(*held.back()),previous_poses.back(),
+                              "native World image follows its camera and exact Z on the covered samples");
                 if(frame)need(world_texture_imports==imports,
                               "camera-only World update reimported an unchanged native image");
                 for(unsigned prior=0;prior+1<held.size();++prior)
@@ -483,8 +492,8 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         std::shared_ptr<const OrderedSceneFrame> next=std::move(SC.gen->motion->native);
         SC.gen->motion.reset();
         const auto current=expected_pose(source.tint,source.model[3][0],mask);
-        need(replayed(*next->world_nodes.at(key))==current,
-             "captured pose uses its current transform, material and both depths");
+        expect_pixels(replayed(*next->world_nodes.at(key)),current,
+                      "captured pose uses its current transform, material and both depths");
         if(frame==6) hw::scene_world_retire_range(177,1);
         for(unsigned endpoint=0;endpoint<endpoints.size();++endpoint) if(endpoints[endpoint])
             need(replayed(*endpoints[endpoint]->world_nodes.at(key))==endpoint_pixels[endpoint],
