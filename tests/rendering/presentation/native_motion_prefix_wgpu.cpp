@@ -529,6 +529,98 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
     std::puts("Persistent World source: queued poses, cycling captured endpoints and an older held pose preserve exact color/raw/float depth.");
 }
 
+void partial_replay_snapshot_pixels() {
+    using namespace live;
+    constexpr unsigned width=3200,height=1800;
+    constexpr unsigned rgba=0x76543210u,raw_z=0xfedcba98u;
+    hw::scene_extent(width,height,width,height);
+    auto source=make_gen(width,height,width,height);
+    const auto scratch=native_replay_scratch(width,height);
+    need(source && scratch,"allocate the replay fixture");
+
+    constexpr std::string_view code=R"WGSL(
+@group(0) @binding(0) var color: texture_2d<f32>;
+@group(0) @binding(1) var depth: texture_2d<u32>;
+@group(0) @binding(2) var<storage,read_write> result: array<vec2u>;
+@compute @workgroup_size(1) fn sample() {
+    let points=array(vec2i(17,11),vec2i(23,37),vec2i(18,11),vec2i(3199,1799));
+    for (var i=0u;i<4u;i++) {
+        let c=vec4u(round(textureLoad(color,points[i],0)*255.0));
+        result[i]=vec2u(c.r|(c.g<<8u)|(c.b<<16u)|(c.a<<24u),textureLoad(depth,points[i],0).x);
+    }
+}
+)WGSL";
+    auto shader=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+    shader.code={code.data(),code.size()};
+    const auto module=at1HalCompileShader(g_device,&shader);
+    auto desc=AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+    desc.compute.module=module;desc.compute.entryPoint={"sample",6};
+    const auto pipeline=at1HalDeviceCreateComputePipeline(g_device,&desc);
+    need(module && pipeline,"compile the replay pixel reader");
+    const auto layout=at1HalComputePipelineGetBindGroupLayout(pipeline,0);
+    using Pixel=std::array<unsigned,2>;
+    using Readback=std::array<Pixel,4>;
+    const auto result=gpu::make_buffer(sizeof(Readback),At1HalBufferUsage_Storage|At1HalBufferUsage_CopySrc);
+    At1HalBindGroupEntry entries[]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+    for(unsigned i=0;i<std::size(entries);i++) entries[i].binding=i;
+    const auto &shadow=*LV.replay_scratch.shadow;
+    entries[0].textureView=shadow.view;
+    entries[1].textureView=scratch->depth_owner->snapshot_view;
+    entries[2].buffer=result;entries[2].size=sizeof(Readback);
+    auto binds=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+    binds.layout=layout;binds.entryCount=std::size(entries);binds.entries=entries;
+    const auto group=at1HalDeviceCreateBindGroup(g_device,&binds);
+    need(group,"bind the real private replay snapshots");
+
+    const auto run=[&](unsigned x,unsigned y,bool first) {
+        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        if(first) {
+            At1HalRenderPassColorAttachment planes[]{
+                AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+            planes[0].view=source->color_view;
+            planes[0].clearValue={16./255,50./255,84./255,118./255};
+            planes[1].view=source->depth_owner->integer_view;
+            planes[1].clearValue={double(raw_z),0,0,0};
+            for(auto &plane:planes) {
+                plane.loadOp=At1HalLoadOp_Clear;plane.storeOp=At1HalStoreOp_Store;
+            }
+            auto pass_desc=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
+            pass_desc.colorAttachmentCount=2;pass_desc.colorAttachments=planes;
+            const auto pass=at1HalEncoderBeginRenderPass(encoder,&pass_desc);
+            need(pass,"write the reference color and exact Z planes");
+            at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);
+        }
+        const auto copy=[&](At1HalTexture src,At1HalTexture dst) {
+            auto a=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT,b=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
+            a.texture=src;b.texture=dst;a.origin=b.origin={x,y,0};
+            const At1HalExtent3D pixel{1,1,1};
+            at1HalEncoderCopyTextureToTexture(encoder,&a,&b,&pixel);
+        };
+        copy(source->color,shadow.texture);
+        copy(source->depth_owner->integer,scratch->depth_owner->snapshot);
+        const auto pass=at1HalEncoderBeginComputePass(encoder,nullptr);
+        at1HalComputePassSetPipeline(pass,pipeline);
+        at1HalComputePassSetBindGroup(pass,0,group,0,nullptr);
+        at1HalComputePassDispatchWorkgroups(pass,1,1,1);
+        at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);
+        const auto commands=at1HalEncoderFinish(encoder,nullptr);
+        need(commands && at1HalSubmit(g_queue,1,&commands),"submit partial replay and readback");
+        at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
+        Readback pixels{};
+        need(read_replay_buffer(result,sizeof pixels,pixels.data()),"map the replay pixel results");
+        return pixels;
+    };
+
+    const Pixel copied{rgba,raw_z},untouched{0,0};
+    need(run(17,11,true)==Readback{copied,untouched,untouched,untouched},
+         "first partial replay copy did not preserve payload and zero untouched RGBA/Z");
+    need(run(23,37,false)==Readback{copied,copied,untouched,untouched},
+         "next partial replay copy lost prior coverage or changed untouched RGBA/Z");
+    at1HalBindGroupRelease(group);at1HalBufferRelease(result);at1HalBindGroupLayoutRelease(layout);
+    at1HalComputePipelineRelease(pipeline);at1HalShaderModuleRelease(module);
+    std::puts("PASS 3200x1800 private replay snapshots: first partial RGBA/R32Uint copy, zero outside, and preservation across submissions.");
+}
+
 void recycled_color_scratch_fixture(unsigned width,unsigned height,bool two_snapshots) {
     using namespace live;
     constexpr unsigned rgb0=0x4f32a175, rgb1=0xc84d12e9, rgb2=0x8276df13;
@@ -1251,6 +1343,10 @@ int main(int argc,char **argv) try {
     }
     if(argc==2 && std::string_view(argv[1])=="recycled-motion-history") {
         hw::seed_pool_fixture(true);
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="partial-replay-snapshots") {
+        hw::partial_replay_snapshot_pixels();
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="split-z16s-seed") {
