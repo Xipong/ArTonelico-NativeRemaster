@@ -2,8 +2,10 @@
 // The clock, ring I/O and GPU retained picture state are controlled here.
 #include "presentation.hpp"
 #include "ps2/at1_tail_trace.hpp"
+#include "ps2/native_pointer.hpp"
 #include "render/gpu/gpu.hpp"
 #include <cassert>
+#include <cstring>
 #include <deque>
 #include <iostream>
 #include <utility>
@@ -22,7 +24,8 @@ Options g_options;
 namespace renderer {
 namespace queue {
 #include "source_queue_types.hpp"
-struct Header { unsigned type,arg0; };
+constexpr std::uint32_t timeline=41;
+struct Header { unsigned type,arg0,arg1{},epoch=timeline; };
 struct Ring {
     std::deque<Header> pending;
     unsigned pops=0, wakes=0;
@@ -30,9 +33,13 @@ struct Ring {
     std::size_t world_draws{};
     bool producer_waiting_for_space() const { return pressure; }
     bool pressure{};
-    bool peek(Header &h,const std::uint8_t *&) {
+    scene_source::Frame packet{};
+    bool peek(Header &h,const std::uint8_t *&payload) {
         if (pending.empty()) return false;
-        h=pending.front(); return true;
+        h=pending.front();
+        packet={h.arg0,h.epoch,0};
+        payload=reinterpret_cast<const std::uint8_t *>(&packet);
+        return true;
     }
     void pop(Header h) {
         assert(pending.front().type==h.type && pending.front().arg0==h.arg0);
@@ -51,9 +58,24 @@ std::atomic<std::uint64_t> g_pending_present_source{0};
 auto &g_pending_present_frame=g_pending_present_source;
 std::uint64_t g_canonical_worker_source{};
 std::size_t pending_world_draws(){return queue::render().world_draws;}
-std::uint64_t pending_original_token(){return g_pending_present_source.load();}
+std::uint64_t pending_original_token() {
+    const auto frame=g_pending_present_frame.load();
+    return frame ? native_pointer_source(queue::timeline,frame) : 0;
+}
 std::uint64_t pending_original_frame(){return g_pending_present_frame.load();}
-std::uint64_t native_pointer_source_frame(std::uint64_t token){return token;}
+namespace post {
+bool busy{};
+unsigned armed{};
+bool try_idle(){return !busy;}
+void request_idle_wake(){++armed;}
+}
+struct {
+    unsigned indexed{};
+    bool try_spare() const {
+        assert(!post::busy);
+        return indexed<1;
+    }
+} g_live_submissions;
 struct RetainedPicture {
     bool available{};
     std::uint64_t frame{},revision{};
@@ -65,7 +87,8 @@ namespace motion {
 bool enabled(){return hp::source_edge.motion_hz()!=0;}
 bool owns_held_source(std::uint64_t,PresentationClock::time_point){return false;}
 }
-const RetainedPicture &scheduled_picture(){return g_picture;}
+std::optional<RetainedPicture> delayed_picture;
+const RetainedPicture &scheduled_picture(){return delayed_picture ? *delayed_picture : g_picture;}
 std::uint64_t g_motion_shown_successor_revision{};
 bool scheduled_picture_needs_present(){return g_pending_present_frame.load()!=0;}
 bool scheduled_repeat_due(){return false;}
@@ -84,7 +107,7 @@ hp::Clock::time_point scheduled_source_deadline(){
 PictureAdmission present_scheduled_picture(bool allow_repeat,bool redraw,const ScheduledMotionSlot *slot){
     assert(!allow_repeat && !redraw && !slot);
     if (!allow_submit) return PictureAdmission::rejected;
-    const auto stamp=g_picture.original_timing;
+    const auto stamp=scheduled_picture().original_timing;
     const bool admitted=stamp.epoch
         ? hp::boundary.begin_original(stamp.deadline,stamp.nominal_period,stamp.epoch,::now)
         : hp::boundary.begin(::now);
@@ -92,6 +115,7 @@ PictureAdmission present_scheduled_picture(bool allow_repeat,bool redraw,const S
     const auto frame=g_pending_present_frame.exchange(0);
     assert(frame!=0);
     shown.push_back(frame);
+    delayed_picture.reset();
     hp::boundary.completed(true,::now);
     return PictureAdmission::completed;
 }
@@ -100,8 +124,9 @@ void seal(unsigned frame){
     g_picture={true,frame,g_picture.revision+1,{}};
 }
 bool scheduled_picture_available(){
-    return g_scheduled_presentation && g_picture.available && g_surface && g_surface_width && g_surface_height &&
-        !g_device_lost && hp::source_edge.eligible(g_picture.frame) && ::now>=g_picture.motion_deadline;
+    const auto &picture=scheduled_picture();
+    return g_scheduled_presentation && picture.available && g_surface && g_surface_width && g_surface_height &&
+        !g_device_lost && hp::source_edge.eligible(picture.frame) && ::now>=picture.motion_deadline;
 }
 }
 }
@@ -126,6 +151,10 @@ struct Fixture {
         gpu::g_device_lost=gpu::g_present_inflight=false;
         gpu::g_picture={};gpu::g_pending_present_frame=0;gpu::midpoint_drawable=false;gpu::canonical_worker_wait=false;
         gpu::g_motion_shown_successor_revision=0;
+        gpu::g_live_submissions={};
+        gpu::delayed_picture.reset();
+        gpu::post::busy=false;
+        gpu::post::armed=0;
         shown.clear();retired.clear();q::ring={};renderer::g_received_sources=0;
         assert(hp::boundary.begin(now)); // f9 uses the slot before f10 is sealed
         now+=3ms;
@@ -463,5 +492,58 @@ int main(int argc,char **){
         assert(renderer::render_turn(f.source_turn,.292)==Rendered::busy);
         assert(now==due-292us+31ms && q::ring.pending.front().arg0==11);
         assert(shown.empty() && retired.empty());
+    }
+    {
+        Fixture f(60);
+        const auto due=hp::boundary.deadline();
+        now=due-9ms;
+        f.stamp_predecessor(due-16ms,16666666ns);
+        q::ring.pressure=true;
+        gpu::g_live_submissions.indexed=1;
+        gpu::post::busy=true;
+        assert(f.render()==Rendered::source_turn && gpu::post::armed==1);
+        gpu::post::busy=false;
+        assert(f.render()==Rendered::source_turn && now==due-9ms);
+        assert(q::ring.pending.front().arg0==11 && renderer::g_received_sources==1);
+        service_gpu_presentation(false);
+        assert(shown.empty() && retired.empty());
+
+        now=due;
+        service_gpu_presentation(false);
+        assert(shown==Frames{10} && retired.empty());
+        assert(f.render()==Rendered::presented && q::ring.pending.empty());
+        now=hp::boundary.deadline();
+        assert(hp::source_edge.release(11));
+        service_gpu_presentation(false);
+        assert((shown==Frames{10,11}) && retired.empty());
+    }
+    for (const auto allow_present : {true,false}) {
+        Fixture f(60);
+        const auto due=hp::boundary.deadline();
+        now=due-9ms;
+        f.stamp_predecessor(due-16ms,16666666ns);
+        // The latest scene is already sealed while the scheduled original
+        // is the older retained image. The ordinary successor gate uses the latest scene.
+        gpu::delayed_picture=gpu::g_picture;
+        gpu::g_picture.frame=11;
+        q::ring.pending.front().arg0=12;
+        gpu::g_live_submissions.indexed=1;
+        assert(f.render()==Rendered::source_turn && now==due-9ms);
+        now=due;
+        assert(f.render()==Rendered::busy && q::ring.pending.front().arg0==12);
+        gpu::allow_submit=allow_present;
+        service_gpu_presentation(false);
+        assert(shown==(allow_present ? Frames{10} : Frames{}));
+        assert(f.render()==Rendered::presented && q::ring.pending.empty());
+    }
+    for (const auto mode : {0,1,2}) {
+        Fixture f(60);
+        const auto due=hp::boundary.deadline();
+        now=due-9ms;
+        f.stamp_predecessor(due-16ms,16666666ns);
+        gpu::g_live_submissions.indexed=mode==0 ? 0u : 1u;
+        if (mode==1) q::ring.pending.front().epoch=q::timeline+1;
+        if (mode==2) q::ring.pending.front().arg1=4; // movie cut
+        assert(f.render()==Rendered::presented && q::ring.pending.empty());
     }
 }

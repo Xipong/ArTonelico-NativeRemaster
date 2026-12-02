@@ -557,13 +557,19 @@ class SourceTurn {
 public:
     enum class WorkTurn { proceed, wait, present };
 
+    bool has_reserved_submission(std::uint64_t token) const { return reserved_work_turn_==token; }
+
     WorkTurn before_work(std::uint64_t token, Clock::time_point deadline,
-                       Clock::time_point now, bool producer_waiting) {
+                       Clock::time_point now, bool producer_waiting, bool reserve_submission = false) {
         if (!token || token == work_turn_) return WorkTurn::proceed;
         if (now >= deadline) {
             // A refused admission must leave the native queue able to progress.
             work_turn_ = token;
             return WorkTurn::present;
+        }
+        if (reserve_submission) {
+            reserved_work_turn_ = token;
+            return WorkTurn::wait;
         }
         if (!producer_waiting && deadline - now <= std::chrono::milliseconds(2))
             return WorkTurn::wait;
@@ -612,6 +618,7 @@ private:
     static constexpr auto retry_grace=std::chrono::microseconds(250);
     std::uint64_t source_{}, timing_epoch_{};
     std::uint64_t work_turn_{};
+    std::uint64_t reserved_work_turn_{};
     Clock::time_point deadline_{};
     struct WorldSeal {
         std::uint64_t source{}, epoch{};

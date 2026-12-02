@@ -1182,6 +1182,7 @@ struct QueuedPicture {
     DisplayPicture scanout;
     ::at1::camera::AspectRatio next_scene_aspect;
 };
+static_assert(offsetof(QueuedPicture, source)==0);
 // Decompose the conversion so the EE cycle count can never overflow a
 // multiplication by one billion. Unrepresentable time disables motion only.
 std::int64_t source_time_ns(std::uint64_t cycles) noexcept {
@@ -1315,16 +1316,26 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
         // is the first item in the slice. Interpolation also has exact originals.
         if (const bool motion=host_presentation::source_edge.motion_hz()!=0;
             (h.type == queue::kWorldScene || h.type == queue::kAuthoredScene || h.type == queue::kNativeUi ||
-             (motion && h.type==queue::kPresent)) &&
+             (h.type==queue::kPresent && (motion || !(h.arg1&4u)))) &&
             (motion || host_presentation::source_edge.original_clocked())) {
             if (!original_before_work) original_before_work = gpu::prepared_original();
             const auto &original = *original_before_work;
             if (original.token) {
-                using Turn = host_presentation::SourceTurn::WorkTurn;
-                const auto turn = source_turn.before_work(original.token, original.deadline, now,
-                    queue::render().producer_waiting_for_space());
-                if (turn == Turn::wait) return Rendered::source_turn;
-                if (turn == Turn::present) return Rendered::busy;
+                bool reserve_submission=false;
+                if (h.type==queue::kPresent && !(h.arg1&4u) && now<original.deadline &&
+                    h.arg0>native_pointer_source_frame(original.token)) {
+                    scene_source::Frame future;
+                    std::memcpy(&future,payload,sizeof future);
+                    reserve_submission=gpu::reserve_original_submission(original.token,future);
+                }
+                const bool reserved_due=now>=original.deadline && source_turn.has_reserved_submission(original.token);
+                if (motion || h.type!=queue::kPresent || reserve_submission || reserved_due) {
+                    using Turn = host_presentation::SourceTurn::WorkTurn;
+                    const auto turn = source_turn.before_work(original.token, original.deadline, now,
+                        queue::render().producer_waiting_for_space(),reserve_submission);
+                    if (turn == Turn::wait) return Rendered::source_turn;
+                    if (turn == Turn::present) return Rendered::busy;
+                }
             }
         }
         if (h.type == queue::kPresent && gpu::hold_for_canonical_present()) return Rendered::busy;

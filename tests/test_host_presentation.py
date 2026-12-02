@@ -466,7 +466,8 @@ Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn, double budget
         receive_source = 'namespace ps2::renderer {\n' + scope(gs, 'static void receive_source_marker(') + '\n}\n'
         gpu_owner = 'namespace ps2::renderer::gpu {\n' + '\n'.join(scope(gpu, name) for name in (
             'bool clocked_original(', 'PresentationClock::time_point original_surface_deadline(',
-            'bool pending_source_precedes(', 'PreparedOriginal prepared_original(')) + '\n}\n'
+            'bool pending_source_precedes(', 'PreparedOriginal prepared_original(',
+            'bool reserve_original_submission(')) + '\n}\n'
         host_owner = motion_slice(host) + '\n' + scope(host,'void service_gpu_presentation(').replace(
             'boundary.ready()', 'boundary.ready(now)').replace(
             'host_presentation::Clock::now() >= original_due', 'now >= original_due')
