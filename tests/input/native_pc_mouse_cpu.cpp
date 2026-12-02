@@ -126,6 +126,19 @@ int main() {
     check(page::host_take(request)&&request.command==page::Command::resolution&&request.step==1);
     update();page::HostRequest duplicate;check(!page::host_take(duplicate));
     check(page::host_complete(request,host,true));update();
+    // A displayed desktop size is readable but not adjustable. A wheel
+    // action must not move selection to it; a click may focus its help.
+    host.fullscreen=true;host.desktop_width=2560;host.desktop_height=1440;
+    page::host_publish(host);check(!page::pointer_live());write_page();
+    page::write<std::uint16_t>(owner+b.selected_offset,1);draw();seal();
+    const auto desktop_row=page::pointer_shown.bounds[0];
+    const int dx=int(std::int64_t(desktop_row[0]+desktop_row[2])*65536/(2*pu*640));
+    const int dy=int(std::int64_t(desktop_row[1]+desktop_row[3])*65536/(2*pu*448));
+    check(transport.wheel(ps2::pc_frame,dx,dy,-1).owned);update();
+    check(!page::host_take(request) && page::read<std::uint16_t>(owner+b.selected_offset)==1);
+    draw();seal();click(0);update();
+    check(!page::host_take(request) && page::read<std::uint16_t>(owner+b.selected_offset)==0);
+    host.fullscreen=false;page::host_publish(host);check(!page::pointer_live());write_page();
     for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,3>{{{1,page::Command::fullscreen},{3,page::Command::display},{4,page::Command::audio}}}){
         draw();seal();click(row);update();check(page::host_take(request)&&request.command==command);
         check(page::host_complete(request,host,true));update();
@@ -150,8 +163,11 @@ int main() {
         draw();seal();click(row);update();check(page::host_take(request)&&request.command==command);
         check(page::host_complete(request,host,true));update();
     }
+    draw();seal();click(6);update();check(page::host_take(request)&&request.command==page::Command::display);
+    host.audio=true;page::host_publish(host);check(!page::pointer_live());
+    check(page::host_complete(request,host,true));update();write_page();
     draw();seal();click(6);update();check(page::host_take(request)&&request.command==page::Command::basic);
-    host.advanced=false;page::host_publish(host);check(!page::pointer_live());
+    host.advanced=false;host.audio=false;page::host_publish(host);check(!page::pointer_live());
     check(page::host_complete(request,host,true));update();check(page::read<std::uint16_t>(owner+b.selected_offset)==0);
     write_page();
     // Wall textures belong to Content packs, not Advanced display.

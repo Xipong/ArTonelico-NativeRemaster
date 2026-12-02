@@ -33,6 +33,8 @@ struct AudioOutputOps {
 ps2sound::OutputChoiceCache g_audio_choices;
 int client_w=1920,client_h=1080;
 void SDL_GetWindowSize(int *,int *w,int *h) { *w=client_w;*h=client_h; }
+int drawable_w=3440,drawable_h=1440;
+void SDL_GetWindowSizeInPixels(int *,int *w,int *h) { *w=drawable_w;*h=drawable_h; }
 struct SDL_DisplayMode {int w=1920,h=1080,refresh_rate=60;};
 int SDL_GetWindowDisplayIndex(int *window) {assert(window==g_window);return 0;}
 int SDL_GetDesktopDisplayMode(int display,SDL_DisplayMode *mode) {assert(display==0);*mode={};return 0;}
@@ -47,7 +49,7 @@ bool refuse_set=false;
 bool set_player_video(const host_settings::Video &v,std::string &error) {
     ++setter_calls;
     if(refuse_set){error="fixture rejection";return false;}
-    g_live_video=v;return true;
+    g_live_video=v;window_flags=v.fullscreen?SDL_WINDOW_FULLSCREEN:0;return true;
 }
 namespace ps2 {
 Options g_options;
@@ -277,6 +279,39 @@ int main(int argc,char **argv){
         }
     }
     assert(send(page::Command::cancel));
+    // A windowed preset is not a borderless fullscreen output size. While
+    // pending, say Auto; once preview/Keep uses fullscreen, show actual pixels.
+    assert(send(page::Command::begin));
+    const auto windowed=g_settings.current;
+    const auto before_full=at1_player_settings::read_player(g_settings.path);
+    const auto full_calls=setter_calls;
+    const auto resolution=[] { return at1::pc_settings::build(page::snapshot,0).rows[0]; };
+    assert(resolution()=="> Resolution: 2560 x 1440");
+    assert(send(page::Command::fullscreen));
+    assert(!send(page::Command::resolution) && !send(page::Command::resolution,-1));
+    assert(resolution()=="> Desktop: Auto");
+    assert(g_settings.draft.width==windowed.width && g_settings.draft.height==windowed.height);
+    assert(setter_calls==full_calls && at1_player_settings::read_player(g_settings.path)==before_full);
+    assert(at1::pc_settings::build(page::snapshot,0).note=="Turn off fullscreen to resize");
+    assert(send(page::Command::apply) && page::snapshot.preview);
+    assert(resolution()=="> Desktop: 3440 x 1440");
+    assert(at1_player_settings::read_player(g_settings.path)==before_full);
+    assert(send(page::Command::apply) && !page::snapshot.preview);
+    assert(resolution()=="> Desktop: 3440 x 1440");
+    drawable_w=3840;drawable_h=2160;
+    service_system_settings();assert(resolution()=="> Desktop: 3840 x 2160");
+    drawable_w=0;drawable_h=0;
+    service_system_settings();assert(resolution()=="> Desktop: Auto");
+    auto kept_full=before_full;kept_full["fullscreen"]="1";
+    assert(at1_player_settings::read_player(g_settings.path)==kept_full);
+    assert(!send(page::Command::resolution) && send(page::Command::apply));
+    assert(setter_calls==full_calls+1 && !page::snapshot.preview);
+    assert(send(page::Command::fullscreen));
+    assert(resolution()=="> Resolution: 2560 x 1440" && send(page::Command::resolution,-1));
+    assert(g_settings.draft.width!=windowed.width || g_settings.draft.height!=windowed.height);
+    assert(send(page::Command::apply) && page::snapshot.preview && !g_live_video.fullscreen);
+    assert(send(page::Command::cancel) && g_live_video.fullscreen);
+    assert(at1_player_settings::read_player(g_settings.path)==kept_full);
     g_settings.path.clear();assert(send(page::Command::begin));assert(send(page::Command::fps));
     assert(!send(page::Command::apply) && !g_settings.preview && g_live_video.fps==fps_before_close);
     assert(send(page::Command::display));assert(!send(page::Command::render_percent));assert(send(page::Command::cancel));

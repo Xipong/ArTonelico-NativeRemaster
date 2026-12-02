@@ -19,6 +19,8 @@ struct HostView {
     // These compare the draft to the last kept selection, not to the boot raster.
     bool save_for_restart = false, unchanged = false;
     int width = 0, height = 0, fps = 60, cursor = 100;
+    // Actual fullscreen drawable, not the saved windowed restore size.
+    int desktop_width = 0, desktop_height = 0;
     int render_percent = 100, interpolation_hz = 0;
     bool next_widescreen = false, aspect_pending = false;
     bool language_managed = false, next_russian = false, language_pending = false, russian_available = false;
@@ -125,7 +127,7 @@ inline std::string context_note(const View &view,unsigned selected) {
         if(selected==3)return view.frame_latency?"Lower may reduce input delay":"Auto: backend queue depth";
         if(selected==4)return "Return to display settings";
     } else {
-        if(selected==0)return view.fullscreen?"Fullscreen uses desktop size":"Sets the window size";
+        if(selected==0)return view.fullscreen?"Turn off fullscreen to resize":"Sets the window size";
         if(selected==1)return view.fullscreen?"Borderless desktop fullscreen":"Windowed; size is adjustable";
         if(selected==2)return view.fps?"Output cap; game speed fixed":"No cap; game speed unchanged";
         if(selected==3)return "Display and language";
@@ -136,7 +138,11 @@ inline std::string context_note(const View &view,unsigned selected) {
 inline Page build(const View &view,unsigned selected,bool waiting=false) {
     Page page;
     std::array<std::array<char, 128>, 7> rows{};
-    std::snprintf(rows[0].data(), 128, "Resolution: %d x %d", view.width, view.height);
+    if (!view.fullscreen)
+        std::snprintf(rows[0].data(), 128, "Resolution: %d x %d", view.width, view.height);
+    else if (view.desktop_width > 0 && view.desktop_height > 0)
+        std::snprintf(rows[0].data(), 128, "Desktop: %d x %d", view.desktop_width, view.desktop_height);
+    else std::snprintf(rows[0].data(), 128, "Desktop: Auto");
     std::snprintf(rows[1].data(), 128, "Fullscreen: %s", view.fullscreen ? "ON" : "OFF");
     if(view.fps)std::snprintf(rows[2].data(),128,"Present cap: %d FPS",view.fps);
     else std::snprintf(rows[2].data(),128,"Present cap: Unlimited");
@@ -298,7 +304,7 @@ inline constexpr Message note_translations[]{
     {"Unknown mode; review settings", "display.mode.hint_unknown", U"Неизвестный режим вывода", U"出力方式を確認してください"},
     {"Lower may reduce input delay", "display.queue.hint_lower", U"Меньше: короче задержка ввода", U"少ないほど操作の遅れを軽減"},
     {"Auto: backend queue depth", "display.queue.hint_auto", U"Авто: глубина очереди вывода", U"出力側の標準値を使用"},
-    {"Fullscreen uses desktop size", "display.resolution.fullscreen_hint", U"Полный экран: размер монитора", U"全画面では画面全体の大きさ"},
+    {"Turn off fullscreen to resize", "display.resolution.fullscreen_hint", U"Выключите полный экран", U"サイズ変更はウィンドウで"},
     {"Client size; aspect preserved", "display.resolution.client_hint", U"Размер окна; без искажений", U"ウィンドウの大きさ。比率は維持"},
     {"Borderless desktop fullscreen", "display.fullscreen.hint_borderless", U"Полный экран без рамки окна", U"枠なしの全画面表示"},
     {"Windowed; size is adjustable", "display.fullscreen.hint_windowed", U"Размер окна можно менять", U"大きさを変えられるウィンドウ"},
@@ -342,6 +348,7 @@ inline constexpr Message settings_labels[]{
     {"Mode: INVALID", "display.mode.invalid", U"Вывод: INVALID", U"画面出力: 無効"},
     {"Interpolation: OFF", "display.interpolation.off", U"Интерполяция: выкл.", U"動き補間: オフ"},
     {"Queue: Auto", "display.queue.auto", U"Очередь: авто", U"待ち画像数: 自動"},
+    {"Desktop: Auto", "display.resolution.desktop_auto", U"Экран: авто", U"画面: 自動"},
     {"Fullscreen: ON", "display.fullscreen.on", U"Полный экран: вкл.", U"全画面: ON"},
     {"Fullscreen: OFF", "display.fullscreen.off", U"Полный экран: выкл.", U"全画面: OFF"},
     {"Present cap: Unlimited", "display.fps.unlimited", U"Лимит вывода: без лимита", U"表示上限: なし"},
@@ -373,7 +380,7 @@ inline std::optional<at1::pc_settings_text::Fields> text_fields(std::string_view
     using at1::pc_settings_text::Fields;
     if(key=="controls.page")return Fields(value_fields);
     if(key=="controls.title"||key=="controls.save"||key=="controls.back"||key=="controls.basic")return Fields{};
-    if (key == "display.resolution") return Fields(resolution_fields);
+    if (key == "display.resolution" || key == "display.resolution.desktop") return Fields(resolution_fields);
     if (key == "display.render.supersample" || key == "display.render.upscale" ||
         key == "display.render.output") return Fields(render_fields);
     if (key == "display.aspect.wide" || key == "display.aspect.classic" ||
@@ -493,14 +500,15 @@ inline bool localized_line(unsigned index, std::string_view source, std::u32stri
                       U"描画サイズ: " + original + std::u32string(jp_label) + std::u32string(pending),
                       {magnitude, pending});
     }
-    constexpr auto resolution_prefix = "Resolution: "sv;
+    const bool desktop = body.starts_with("Desktop: ");
+    const auto resolution_prefix = desktop ? "Desktop: "sv : "Resolution: "sv;
     if (index == 1 && body.starts_with(resolution_prefix)) {
         const auto resolution = body.substr(resolution_prefix.size());
         const auto split = resolution.find(" x ");
-        const auto fallback = U"Разрешение: " + ascii(resolution);
-        const auto jp_label = U"解像度: " + ascii(resolution);
+        const auto fallback = (desktop ? U"Экран: " : U"Разрешение: ") + ascii(resolution);
+        const auto jp_label = (desktop ? U"画面: " : U"解像度: ") + ascii(resolution);
         if (split == resolution.npos) { out += japanese ? jp_label : fallback; return true; }
-        return append("display.resolution", fallback, jp_label,
+        return append(desktop ? "display.resolution.desktop" : "display.resolution", fallback, jp_label,
                       {ascii(resolution.substr(0, split)), ascii(resolution.substr(split + 3))});
     }
     if (index == 3 && body.size() > 17 && body.starts_with("Present cap: ") && body.ends_with(" FPS")) {

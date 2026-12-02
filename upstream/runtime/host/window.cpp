@@ -1048,6 +1048,7 @@ bool edit_player_setting(ps2::at1_system_menu::Command command, int step) {
             if(!g_settings.recovery)g_settings.note = "Keep or cancel the preview before editing.";
             return false;
         }
+        if (!ps2::at1_system_menu::setting_enabled(command, g_settings.draft.fullscreen)) return false;
         if (command == Command::resolution) {
             SDL_DisplayMode mode{};
             const int display=g_window?SDL_GetWindowDisplayIndex(g_window):-1;
@@ -1236,6 +1237,12 @@ ps2::at1_system_menu::HostView system_settings_view() {
     result.render_percent=video.render_percent;
     result.interpolation_hz=video.interpolation_hz;
     result.width=video.width; result.height=video.height; result.fullscreen=video.fullscreen;
+    // Before applying a fullscreen draft there is no fullscreen drawable to
+    // report. Auto is more honest than the windowed restore size or a guessed
+    // conversion from desktop logical units to high-DPI pixels.
+    if (g_system_settings && result.available && result.fullscreen && !result.advanced && !result.audio &&
+        (SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN))
+        SDL_GetWindowSizeInPixels(g_window, &result.desktop_width, &result.desktop_height);
     result.fps=video.fps; result.cursor=video.cursor;result.audio_mode=video.audio_mode;result.audio_background=video.audio_background;result.audio_buffer=video.audio_buffer;
     result.audio_output_default=video.audio_device.empty();
     // Keep exact UTF-8 identity in settings; the source widget gets a numbered,

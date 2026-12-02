@@ -6,7 +6,7 @@ Open **Options → PC Settings** at the title, or **System → PC Settings** dur
 
 | Page | Choices |
 | --- | --- |
-| Basic | Resolution sets the window size; fullscreen uses the desktop. Present cap is in FPS (`Unlimited` means zero); it does not change game speed. |
+| Basic | Resolution sets the window size. In borderless fullscreen it becomes a read-only Desktop row showing actual output pixels, or Auto before Apply. Turn fullscreen off in the draft to edit the windowed size. Present cap is in FPS (`Unlimited` means zero); it does not change game speed. |
 | Game & display settings | Aspect is classic 4:3 or partial 16:9, not a stretch. Unconverted scenes can remain 4:3. Render selects 50/75% upscale, 100% fitted drawable, or 125/150/200% supersampling. Language and available content packs are launch settings. |
 | Advanced display | Cursor size follows the window/DPI automatically or uses an explicit percentage. Mode requests Auto/FIFO/Mailbox/Immediate/Relaxed. Queue requests Auto or 1–8 frames; neither option guarantees backend support or lower latency. Interpolation requests Off, 120, 144, 165, 200, 240 or 360 Hz **where motion data is available**. Without it, the game shows the original image. `interpolation_hz` defaults to Off (`0`) and is saved independently of `fps_limit`; it changes neither the output cap nor game speed. Controls opens binding pages. |
 | Content packs | Texture and soundtrack source selection. Hidden when the active `resource_pack` manifest owns both choices (including original assets). Wall textures appears here for the reviewed installed Q38 pack when no custom texture pack is selected. |

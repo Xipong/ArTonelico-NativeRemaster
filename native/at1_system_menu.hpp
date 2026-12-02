@@ -134,6 +134,10 @@ inline constexpr bool adjustment_command(Command c) {
     const auto *entry=command_descriptor(c);
     return entry && entry->input==CommandInput::adjustment;
 }
+// Borderless desktop mode does not have a selectable display resolution.
+inline constexpr bool setting_enabled(Command c, bool fullscreen) {
+    return c != Command::resolution || !fullscreen;
+}
 enum class CommandPage : std::uint8_t { basic, advanced, audio, display, controls, packs, audio_levels };
 inline constexpr std::array<std::array<Command,5>,7> page_command_dispatch{{
     {Command::resolution,Command::fullscreen,Command::fps,Command::display,Command::audio},
@@ -207,7 +211,7 @@ inline constexpr int pointer_units=96; // fine enough for the source fixed24 gly
 struct PointerSnapshot {
     std::uint64_t generation{}, frame{}, viewport{}, epoch{};
     std::uint32_t owner{}, header{};
-    bool wide{}, root{}, advanced{}, audio{}, audio_levels{}, walls_available{}, soundtrack_available{}, controls{}, packs{}, packs_available{};
+    bool wide{}, root{}, fullscreen{}, advanced{}, audio{}, audio_levels{}, walls_available{}, soundtrack_available{}, controls{}, packs{}, packs_available{};
     unsigned controls_page{};bool key_capture{};
     std::array<RootTarget,20> original{};
     std::array<std::array<int,4>,7> bounds{}; // screen edges in pointer_units per pixel

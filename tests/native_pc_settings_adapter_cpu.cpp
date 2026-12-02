@@ -46,7 +46,8 @@ int main() {
         return result;
     };
     std::vector<menu::HostView> views{host};
-    host.fps=0;views.push_back(host);
+    host.fps=0;host.desktop_width=2560;host.desktop_height=1440;views.push_back(host);
+    auto windowed=host;windowed.fullscreen=false;views.push_back(windowed);
     auto more=host;more.advanced=true;more.cursor=0;views.push_back(more);
     more.cursor=200;more.present_mode=3;more.frame_latency=8;more.interpolation_hz=240;views.push_back(more);
     auto walls=more;walls.audio=walls.packs=walls.packs_available=walls.walls_available=true;views.push_back(walls);
@@ -83,7 +84,7 @@ int main() {
              candidate.advanced&&candidate.audio?(selected<2||selected==3):
              candidate.advanced?selected<4:
              candidate.audio_levels?(selected<4&&(selected!=1||candidate.soundtrack_available)):
-             candidate.audio?(selected>0&&selected<4):selected<3);
+             candidate.audio?(selected>0&&selected<4):(selected<3 && (selected!=0 || !candidate.fullscreen)));
         assert(half(left+8)==(adjust?0:0xffff) && half(right+8)==half(left+8));
         assert(half(left+4)+21==half(accent+4) && half(right+4)==half(accent+4)+326);
         // The private source and the native Cyrillic compositor must agree.

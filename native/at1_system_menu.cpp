@@ -497,7 +497,8 @@ void create_child(std::uint32_t h, const PageBinding &b) {
 }
 bool child_adjustable(const HostView &v, unsigned selected, bool waiting) {
     const auto commands = row_commands(v.advanced,v.audio,v.walls_available,v.soundtrack_available,v.controls,v.packs,v.packs_available,v.audio_levels);
-    return !v.controls && !waiting && !v.preview && !v.recovery && selected < commands.size() && adjustment_command(commands[selected]);
+    return !v.controls && !waiting && !v.preview && !v.recovery && selected < commands.size() &&
+        adjustment_command(commands[selected]) && setting_enabled(commands[selected],v.fullscreen);
 }
 bool child_chrome_at(std::uint32_t h,unsigned slot,Plate p,bool arrow) {
     const auto addr=h+child_offset+slot*widget_bytes;
@@ -769,7 +770,8 @@ bool update_page(Cpu &c, const PageBinding &b) {
         const int step = mouse ? mouse_step : (buttons & 128) ? -1 : (buttons & 32) || result == 1 ? 1 : 0;
         const auto commands=row_commands(state.view.advanced,state.view.audio,state.view.walls_available,state.view.soundtrack_available,false,state.view.packs,state.view.packs_available,state.view.audio_levels);
         const auto command=commands[selected];
-        if (step && (adjustment_command(command) || result==1)) send(h, command, step);
+        if (step && setting_enabled(command,state.view.fullscreen) &&
+            (adjustment_command(command) || result==1)) send(h, command, step);
     }
     if (mouse && read<std::uint64_t>(h+24))
         at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
@@ -1158,6 +1160,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     PointerSnapshot pointer;pointer.owner=owner;pointer.header=h;pointer.root=is_root;
     const auto x_scale=::at1::camera::active_x_scale();
     pointer.epoch=capture_view.epoch;pointer.wide=capture_view.view.widescreen;pointer.advanced=!is_root&&capture_view.view.advanced;pointer.audio=!is_root&&capture_view.view.audio;pointer.audio_levels=!is_root&&capture_view.view.audio_levels;pointer.controls=!is_root&&capture_view.view.controls;pointer.controls_page=capture_view.view.controls_page;pointer.key_capture=capture_view.view.key_capture;
+    pointer.fullscreen=!is_root&&capture_view.view.fullscreen;
     pointer.walls_available=!is_root&&capture_view.view.walls_available;
     pointer.soundtrack_available=!is_root&&capture_view.view.soundtrack_available;
     pointer.packs=!is_root&&capture_view.view.packs;pointer.packs_available=!is_root&&capture_view.view.packs_available;
@@ -1256,7 +1259,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     }
     const bool same=pointer_draw.controls==pointer.controls && pointer_draw.packs==pointer.packs && pointer_draw.packs_available==pointer.packs_available && pointer_draw.controls_page==pointer.controls_page && pointer_draw.key_capture==pointer.key_capture && pointer_draw.advanced==pointer.advanced && pointer_draw.audio_levels==pointer.audio_levels && pointer_draw.audio==pointer.audio && pointer_draw.walls_available==pointer.walls_available && pointer_draw.soundtrack_available==pointer.soundtrack_available &&
         pointer_draw.root==pointer.root && pointer_draw.owner==pointer.owner && pointer_draw.epoch==pointer.epoch &&
-        pointer_draw.viewport==pointer.viewport && pointer_draw.wide==pointer.wide &&
+        pointer_draw.viewport==pointer.viewport && pointer_draw.wide==pointer.wide && pointer_draw.fullscreen==pointer.fullscreen &&
         pointer_draw.bounds==pointer.bounds && pointer_draw.arrows==pointer.arrows && pointer_draw.arrow_row==pointer.arrow_row &&
         pointer_draw.text==pointer.text && pointer_draw.original==pointer.original;
     if (!same) {
@@ -1278,6 +1281,7 @@ void release_page(Cpu &c, const PageBinding &b) {
 }
 bool pointer_live() {
     const auto &p=pointer_draw;const auto state=view();
+    if (!p.root && p.fullscreen!=state.view.fullscreen) return false;
     return p.generation && state.view.available && state.epoch==p.epoch &&
         state.view.widescreen==p.wide && (p.root||(state.view.controls==p.controls&&state.view.packs==p.packs&&state.view.packs_available==p.packs_available&&state.view.controls_page==p.controls_page&&state.view.key_capture==p.key_capture&&state.view.advanced==p.advanced&&state.view.audio_levels==p.audio_levels&&state.view.audio==p.audio&&state.view.walls_available==p.walls_available&&state.view.soundtrack_available==p.soundtrack_available)) && header(p.owner,pointer_binding)==p.header &&
         read<std::uint32_t>(p.header+12)==(p.root?1u:2u) &&
@@ -1335,12 +1339,14 @@ bool pointer_take(unsigned &row,bool &cancel,int *step,int *level) {
             for(unsigned i=0;i<p.arrows.size();++i)if(within(p.arrows[i])) {
                 row=p.arrow_row;cancel=false;if(step)*step=i?1:-1;pointer_revoke();bridge.clear();return true;
             }
-        for(unsigned i=0;i<(p.root?1u:7u);++i){const auto &r=p.bounds[i];
+        for(unsigned i=0;i<(p.root?1u:7u);++i) if(within(p.bounds[i])) {
             const bool adjustment=cmd.action==desktop_input::PointerAction::increment || cmd.action==desktop_input::PointerAction::decrement;
-            if(adjustment && (p.root || i>=5 || !adjustment_command(row_commands(p.advanced,p.audio,p.walls_available,p.soundtrack_available,p.controls,p.packs,p.packs_available,p.audio_levels)[i])))continue; // never scroll Apply/Back/page navigation
-            if(within(r)){
-                row=i;cancel=false;if(step)*step=cmd.action==desktop_input::PointerAction::decrement?-1:1;pointer_revoke();bridge.clear();return true;
+            if(adjustment) {
+                if(p.root || i>=5)continue; // never scroll Apply/Back/page navigation
+                const auto command=row_commands(p.advanced,p.audio,p.walls_available,p.soundtrack_available,p.controls,p.packs,p.packs_available,p.audio_levels)[i];
+                if(!adjustment_command(command) || !setting_enabled(command,p.fullscreen))continue;
             }
+            row=i;cancel=false;if(step)*step=cmd.action==desktop_input::PointerAction::decrement?-1:1;pointer_revoke();bridge.clear();return true;
         }
         if(p.root)for(unsigned i=0;i<18;++i)if(p.original[i].shown) {
             const auto &r=p.original[i].bounds64;

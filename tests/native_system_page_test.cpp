@@ -68,7 +68,7 @@ unsigned wide_child_canvases = 0;
 unsigned japanese_pages = 0, japanese_canvases = 0, japanese_ink = 0;
 bool mixed_edit = false, saw_mixed_ink = false;
 unsigned interpolation_commands = 0;
-bool japanese = false, japanese_subpage = false;
+bool japanese = false, japanese_subpage = false, desktop_drawable = false;
 const char *visual_output = nullptr;
 unsigned help_frames = 0, help_slices = 0;
 std::uint32_t active_help_frame = 0;
@@ -189,6 +189,7 @@ menu::HostView host_view() {
     }
     v.width = settings.draft.width; v.height = settings.draft.height;
     v.fullscreen = settings.draft.fullscreen; v.fps = settings.draft.fps;
+    if(v.fullscreen && desktop_drawable) { v.desktop_width=2560; v.desktop_height=1440; }
     v.cursor = settings.draft.cursor; v.render_percent = settings.draft.render_percent;
     v.interpolation_hz = settings.draft.interpolation_hz;
     std::snprintf(v.note.data(), v.note.size(), "%s",
@@ -640,6 +641,16 @@ int main(int argc, char **argv) {
         check(saw_mixed_ink,"edited Cyrillic setting never reached the Japanese page's submitted canvas");
         mixed_edit=false;
         ps2::at1_system_menu::host_set_pc_settings_text({},nullptr);
+        // The real selector must not submit an edit for left or confirm on the
+        // read-only row, and both variants must use the retail JP glyph bank.
+        settings.current.fullscreen=true;
+        for(bool drawable:{false,true}) {
+            desktop_drawable=drawable;widescreen=drawable;
+            const auto before=japanese_canvases, sent=requests;
+            frames={{16,6},{8192,0},{0,0},{128,0},{0,0},{8192,0},{0,0},{16384,0},{0,6},{16384,6}};
+            wrapper(true,false,drawable);
+            check(japanese_canvases>before && requests==sent+2,"fullscreen row refused its canvas or submitted a resize");
+        }
         japanese=false;
         widescreen=false;
         at1::native_ui::install(nullptr, nullptr);
