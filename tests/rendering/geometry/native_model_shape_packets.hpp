@@ -17,6 +17,7 @@ std::vector<SourceBatch> source_batches_seen;
 unsigned source_phase{};
 bool collecting_source{};
 std::vector<scene_source::WorldDraw> resident_draws;
+std::size_t resident_publications{};
 std::vector<scene_source::WorldMeshResource> prepared_meshes;
 }
 
@@ -211,7 +212,21 @@ void compare_batches(unsigned kind,const std::vector<unsigned> &counts) {
     }
     for(unsigned i=0;i<100;++i)check(hip_scene::prepare_part(shape_state,0)==prepared,"unchanged model read its vertex resource again");
 }
-bool collect_resident(Cpu&,unsigned,const scene_source::WorldDraw &draw) {resident_draws.push_back(draw);return true;}
+bool collect_resident(Cpu&,unsigned,const scene_source::WorldDraw &draw) {
+    check(scene_source::valid(draw),"invalid source draw reached the renderer");
+    ++resident_publications;
+    resident_draws.push_back(draw);
+    return true;
+}
+bool collect_model_group(Cpu&,unsigned,std::vector<scene_source::WorldDraw> &&group) {
+    check(!group.empty(),"empty HiP group reached the renderer");
+    ++resident_publications;
+    for(auto &draw:group) {
+        check(scene_source::valid(draw),"invalid grouped source draw reached the renderer");
+        resident_draws.push_back(std::move(draw));
+    }
+    return true;
+}
 bool collect_uv(Cpu&,unsigned,const std::shared_ptr<scene_source::WorldUvValue>&) {return true;}
 bool resolve_uv_contract(std::span<const std::shared_ptr<scene_source::WorldUvValue>> values,
         std::span<std::array<std::uint32_t,2>> result) {
@@ -336,14 +351,18 @@ void resident_models() {
     }
     const auto load_meshes=prepared_meshes.size();
     at1_geometry::world_submit.store(collect_resident);
+    at1_geometry::world_batch_submit.store(collect_model_group);
     at1_geometry::world_uv_prepare.store(collect_uv);at1_geometry::world_uv_resolve.store(resolve_uv_contract);
     hip_scene::bind_micro(micro_state);
     resident_draws.clear();
+    resident_publications=0;
     store(g_ram+0xa83740,0xdeadbeefu);
     Cpu c{};c.budget=10000000;c.r[29].w[0]=sp;c.r[31].w[0]=0x14f410;
     c.r[4].w[0]=shape_node;c.r[5].w[0]=3;resident_callback::run(c);
     check(c.pc==0x14f410&&c.r[29].w[0]==sp&&c.r[2].w[0]==0,"persistent Shape callback ABI");
     check(resident_draws.size()==original->meshes.size()&&resident_draws[0].geometry==first,"persistent Shape source geometry");
+    check(resident_draws.size()>1 && resident_publications==1,
+          "one ordered Shape instance published separately for each mesh");
     for(unsigned i=0;i<resident_draws.size();++i) {
         check(std::uint32_t(resident_draws[i].instance)==i+1,"source mesh placements share an instance identity");
         check(resident_draws[i].resource==prepared_meshes[i].resource &&
@@ -465,6 +484,7 @@ void resident_models() {
     retained_parameters();
     conditional_uv_history();
     at1_geometry::world_submit.store(nullptr);at1_geometry::world_material.store(nullptr);
+    at1_geometry::world_batch_submit.store(nullptr);
     at1_geometry::world_uv_prepare.store(nullptr);at1_geometry::world_uv_resolve.store(nullptr);
     at1_geometry::world_mesh_prepare.store(nullptr);prepared_meshes.clear();
 }

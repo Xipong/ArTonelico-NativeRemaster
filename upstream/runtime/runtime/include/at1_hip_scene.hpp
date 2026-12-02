@@ -925,7 +925,8 @@ public:
 inline void draw(Cpu &c,unsigned state) {
     begin_binding(state);
     const auto submit=at1_geometry::world_submit.load(std::memory_order_acquire);
-    if(!submit)throw std::runtime_error("HiP persistent scene consumer is unavailable");
+    const auto submit_group=at1_geometry::world_batch_submit.load(std::memory_order_acquire);
+    if(!submit || !submit_group)throw std::runtime_error("HiP persistent scene consumer is unavailable");
     const auto camera=model_camera(binding.common);
     const auto mode=uv_mode(program_index(binding.program));
     const auto common_attributes=read<std::uint32_t>(binding.common+216);
@@ -948,6 +949,15 @@ inline void draw(Cpu &c,unsigned state) {
         InstanceParameters parameters(record,coefficients);
         unsigned instance=0,input_base=0;
         std::shared_ptr<scene_source::WorldUvValue> uv;
+        constexpr std::size_t group_limit=256;
+        const bool grouped=part->meshes.size()>1;
+        std::vector<scene_source::WorldDraw> group;
+        if(grouped && mode!=UvMode::animated)group.reserve(std::min(group_limit,part->meshes.size()));
+        const auto flush_group=[&] {
+            if(group.empty())return;
+            if(!submit_group(c,0,std::move(group)))throw std::runtime_error("HiP authored scene group submission failed");
+            group.clear();
+        };
         // Coefficients are bound by the authored section, and slots not
         // assigned there remain inherited from the preceding section or part.
         // Apply its live UV writes once before the section's first input.
@@ -969,6 +979,9 @@ inline void draw(Cpu &c,unsigned state) {
                     if(writes&UvStep::input)binding.uv.words(input_base,mesh.input);
                     uv.reset();
                     if(writes&UvStep::sample) {
+                        // UV preparation is an ordered renderer operation.
+                        // Earlier draws must enter the stream before it.
+                        flush_group();
                         uv=binding.uv.sample(uv_sample_address(mesh.buffer),camera.sample);
                         if(!prepare_uv || !prepare_uv(c,0,uv))throw std::runtime_error("HiP UV parameter preparation failed");
                     }
@@ -1013,10 +1026,16 @@ inline void draw(Cpu &c,unsigned state) {
                     item.program=std::move(program);
                 } else if(item.material)item.material_only=true;
                 else continue;
-                if(!scene_source::valid(item) || !submit(c,0,item))
-                    throw std::runtime_error("HiP authored source submission failed");
+                if(grouped) {
+                    group.push_back(std::move(item));
+                    if(group.size()==group_limit) {
+                        flush_group();
+                        if(mode!=UvMode::animated)group.reserve(std::min(group_limit,part->meshes.size()-instance));
+                    }
+                } else if(!submit(c,0,item))throw std::runtime_error("HiP authored source submission failed");
             }
         }
+        flush_group();
         binding.coefficients=coefficients;
     }
 }
