@@ -2276,21 +2276,22 @@ struct PartyRecording {
     ScenePartyTicket ticket{};
     std::uint64_t gen{};
     PortraitTarget target{};
-    std::size_t seal=no_party_field;
+    Gen *attachment{};
+    std::size_t end=no_party_field;
     unsigned width{}, height{};
     unsigned count{};
-    bool sealed{}, retained{};
+    bool retained{};
     std::array<PartyPiece, kScenePartyParts> parts{};
-    void discard() { count=0; sealed=retained=false; seal=no_party_field; }
+    void discard() { count=0; retained=false; attachment=nullptr; end=no_party_field; }
 };
 struct PartyRecordings {
-    // Current color/depth, up to two handoff banks, and one queued seal.
+    // Current color/depth, up to two handoff banks, and one completed batch.
     std::array<PartyRecording,4> groups;
     std::uint64_t epoch{}, newest{};
     bool closed{};
     void discard() { for (auto &g:groups) g.discard(); }
-    void discard_unsealed_picture(bool include_retained=false) {
-        for (auto &g:groups) if(g.seal==no_party_field && (include_retained || !g.retained)) g.discard();
+    void discard_unfinished_picture(bool include_retained=false) {
+        for (auto &g:groups) if(!g.attachment && (include_retained || !g.retained)) g.discard();
     }
 } scene_party;
 
@@ -2303,7 +2304,7 @@ void scene_party_record(const ScenePartyPart &part, const PartyPiece *piece) {
         SC.x_scale<::at1::camera::classic_x_scale &&
         SC.logical_w==party_coords::width && SC.logical_h==party_coords::height;
     for(auto &g:owner.groups) if(g.count && g.ticket.invocation==t.invocation) {
-        if (!current || g.retained || g.sealed || t!=g.ticket || g.gen!=SC.gen->id ||
+        if (!current || g.retained || g.attachment || t!=g.ticket || g.gen!=SC.gen->id ||
             g.target!=portrait_target() || part.ordinal!=g.count || g.count==g.parts.size()) g.discard();
         else { g.parts[g.count]=*piece; g.parts[g.count++].card=part.card; }
         return;
@@ -3226,7 +3227,7 @@ bool pipelines_ok(const Look &l, const PipelineSite &site) {
 
 void scene_refuse(const char *reason) {
     if (SC.gen) SC.gen->dialogue_paint={};
-    scene_party.discard_unsealed_picture();
+    scene_party.discard_unfinished_picture();
     scene_portrait_discard(PortraitDiscard::Current); // separately owned pictures survive a current-target refusal
     SC.valid = false;
     SC.wide_clear = false;
@@ -3981,7 +3982,7 @@ static void scene_retain_work(bool reusable, bool awaiting_source = false) {
     // The evicted slot's texture may immediately become SC.gen again. Its
     // old retained proof cannot follow it into that new use of the storage.
     scene_portrait_forget_retained(*slot);
-    for(auto &g:scene_party.groups) if(g.count && g.seal==no_party_field) {
+    for(auto &g:scene_party.groups) if(g.count && !g.attachment) {
         if(g.retained && slot->gen && g.gen==slot->gen->id) g.discard();
         else if(!g.retained && reusable && awaiting_source && SC.widescreen && SC.gen &&
                 g.gen==SC.gen->id && g.target==portrait_target()) g.retained=true;
@@ -4035,7 +4036,7 @@ static bool scene_resume_retained(live::DeferredScene *target) {
     if (SC.valid && SC.gen) {
         scene_retain_work(true,true);
         scene_portrait_discard(PortraitDiscard::Current);
-        scene_party.discard_unsealed_picture();
+        scene_party.discard_unfinished_picture();
     }
     if (SC.gen) LV.retired.push_back(std::move(SC.gen));
     SC.gen=std::move(next.gen);
@@ -4079,7 +4080,7 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
     if (LV.replay_scratch.width!=width || LV.replay_scratch.height!=height) LV.replay_scratch={};
     authored_scene::invalidate_layout();
     scene_portrait_discard(PortraitDiscard::Unsealed);
-    scene_party.discard_unsealed_picture(true);
+    scene_party.discard_unfinished_picture(true);
     if(SC.gen) LV.retired.push_back(std::move(SC.gen));
     for(auto *bank:retained_scenes()) {
         if(bank->gen) LV.retired.push_back(std::move(bank->gen));
@@ -5720,7 +5721,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             f(r[4])<=0 && f(r[5])<=0 && f(r[4])+f(r[6])>=SC.logical_w && f(r[5])+f(r[7])>=SC.logical_h &&
             (feedback || bank_copy || !(s[0]&(2u|4u)));
         const bool overwrite = full_clear(r, s, l);
-        if (overwrite) { scene_portrait_discard(PortraitDiscard::Current); scene_party.discard_unsealed_picture(); }
+        if (overwrite) { scene_portrait_discard(PortraitDiscard::Current); scene_party.discard_unfinished_picture(); }
         // The authenticated portrait/stone packets set PRIM.ABE. Their
         // color-only CT24 source-over also owns an ordered destination copy.
         const bool portrait_source_over=(s[0]&(2u|8u|16u|128u|1024u))==(2u|8u|16u) &&
@@ -6381,9 +6382,23 @@ at1::dialogue_scene::Receipt scene_dialogue_end(const at1::dialogue_scene::Ticke
 }
 
 void scene_party_finish(const ScenePartyTicket &ticket, unsigned count) {
-    for(auto &g:live::scene_party.groups) if(g.count && ticket==g.ticket) {
-        if (g.sealed || count != g.count) g.discard();
-        else g.sealed=true;
+    using namespace live;
+    for (auto &g:scene_party.groups) if (g.count && ticket==g.ticket) {
+        const auto admissible=[&](const Gen *gen) {
+            return gen && gen->id==g.gen && gen->widescreen && gen->x_scale<::at1::camera::classic_x_scale &&
+                unsigned(gen->w)==g.width && unsigned(gen->h)==g.height && portrait_target(gen)==g.target;
+        };
+        Gen *attachment=nullptr;
+        if (!g.retained && SC.valid && admissible(SC.gen.get())) attachment=SC.gen.get();
+        if (g.retained) {
+            const auto bank=native_targets.find(g.target.color);
+            if (bank!=native_targets.end() && bank->second.owned() && admissible(bank->second.gen.get()))
+                attachment=bank->second.gen.get();
+        }
+        // The source closes the authored write batch. Scanout can select
+        // the other display bank while these exact writes are still mutable.
+        if (g.attachment || count!=g.count || !attachment) g.discard();
+        else { g.attachment=attachment; g.end=LV.ops.size(); }
         return;
     }
 }
@@ -6396,18 +6411,6 @@ void scene_party_finish_source(std::uint64_t frame, bool wide) {
 
 static void scene_seal_selection() {
     using namespace live;
-    // Bind only the exact queued native copy. A following extent belongs to
-    // the next picture and need not share the same projection.
-    for(auto &g:scene_party.groups) {
-        if(!g.sealed || g.seal!=no_party_field || !SC.selection || !SC.widescreen ||
-           SC.selection->id!=g.gen || SC.boundary!=g.ticket.frame || SC.width!=g.width || SC.height!=g.height) continue;
-        bool selected=SC.valid && !g.retained && SC.selection==SC.gen.get() && g.target==portrait_target();
-        if(g.retained) for(const auto *bank:retained_scenes())
-            if(bank->owned() && !bank->awaiting_source && bank->non_movie_source && bank->gen.get()==SC.selection &&
-               bank->boundary==g.ticket.frame && g.target==portrait_target(bank->gen.get()))
-                selected=true;
-        if(selected) g.seal=LV.ops.size();
-    }
     if (SC.selection && SC.widescreen && SC.logical_w == 640) {
         // A queued read of this exact wide picture survives rollover, but
         // never grants permission to edit a different picture or 4:3 frame.
@@ -6703,10 +6706,10 @@ bool scene_before(std::uint32_t command) { return live::LV.cursor < live::LV.ops
 static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::span<ScenePartyParam> params) {
     using namespace live;
     struct Clear { PartyRecording &g; ~Clear() { g.discard(); } } clear{g};
-    if (!prepare || !g.sealed || !SC.on || g.seal<LV.cursor || g.seal>=LV.ops.size()) return;
-    const auto &seal=LV.ops[g.seal];
-    if (seal.kind!=LOp::SceneSeal || !seal.g || seal.g->id!=g.gen ||
-        unsigned(seal.g->w)!=g.width || unsigned(seal.g->h)!=g.height) return;
+    if (!prepare || !g.attachment || g.end<=LV.cursor || g.end>LV.ops.size()) return;
+    const auto &target=*g.attachment;
+    if (target.id!=g.gen || unsigned(target.w)!=g.width || unsigned(target.h)!=g.height ||
+        portrait_target(&target)!=g.target) return;
     namespace source=at1::ui_coordinates::source;
     std::scoped_lock lock(at1::hud_source::mutex,at1::window_ui::display_mutex);
     if (!at1::hud_source::enabled.load(std::memory_order_relaxed) ||
@@ -6729,7 +6732,7 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
     if (card_right<=0 || card_right>source::width*u) return;
     // Preserve the party card's authored right inset, but include the Burst
     // extent so a gauge extending further right can limit the entire move.
-    const auto x_scale=seal.g->x_scale;
+    const auto x_scale=target.x_scale;
     const auto project = [=](double x) {return ::at1::camera::project_x(x,source::width,x_scale);};
     const auto apron = static_cast<int>(std::min(-::at1::camera::unproject_x(0,source::width,x_scale)*u,
                                                double(INT32_MAX/4)));
@@ -6754,10 +6757,10 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
     };
     std::array<Edit,kScenePartyParts> edits{};
     std::size_t last_op=LV.cursor,last_vertex=0;
-    const auto owns=[&](const LOp &o,LOp::Kind kind) {return o.kind==kind && o.g==seal.g;};
+    const auto owns=[&](const LOp &o,LOp::Kind kind) {return o.kind==kind && o.g==&target;};
     for (unsigned i=0;i<g.count;++i) {
         const auto &member=g.parts[i];
-        if (member.op<last_op || member.op>=g.seal) return;
+        if (member.op<last_op || member.op>=g.end) return;
         const auto &op=LV.ops[member.op];
         const auto &r=member.bounds;
         last_op=member.op;
