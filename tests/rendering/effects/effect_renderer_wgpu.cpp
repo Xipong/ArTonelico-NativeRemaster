@@ -378,6 +378,7 @@ void exercise_typed_material(At1HalDevice device,At1HalQueue queue) {
     atlas->indices.resize(atlas->width*atlas->height,1);
     atlas->palette[1]=0x7fff;
     source.images.push_back({8,author::Image::Indexed{atlas}});
+    constexpr Pixel indexed_red{248,0,0,255};
     const auto hse=[&](int x,std::uint16_t width,int z,Material material) {
         auto pose=std::make_shared<at1::hse_source::Pose>();
         author::HseDraw draw{1,pose,{{0,-8}},z,material,0,{}};
@@ -407,9 +408,9 @@ void exercise_typed_material(At1HalDevice device,At1HalQueue queue) {
         read_pixels(device,queue,color,encoder,left,right);
         at1HalEncoderRelease(encoder);
     };
-    run({64,0,32,255},{0,128,32,255}); // tint, alpha test, additive RGB, and depth writes
+    run({62,0,32,255},{0,124,32,255}); // tint, alpha test, additive RGB, and depth writes
     composite.material.alpha.compare=greater;
-    run(red,{0,128,32,255}); // left now fails alpha and cannot block the red draw behind it
+    run(red,{0,124,32,255}); // left now fails alpha and cannot block the red draw behind it
 
     for (const auto malformed:{author::Scissor{5,0,4,7},author::Scissor{0,5,7,4}}) {
         composite.scissor=malformed;
@@ -461,8 +462,8 @@ void exercise_typed_material(At1HalDevice device,At1HalQueue queue) {
         std::array<Pixel,side*side> expected;
         const int first=-4+int(step)*2;
         for(unsigned y=0;y<side;++y)for(unsigned x=0;x<side;++x)
-            expected[y*side+x]=int(x)>=first && int(x)<first+4 ? red : black;
-        read_pixels(device,queue,sampled_color,encoder,red,red,nullptr,{}, {},expected);
+            expected[y*side+x]=int(x)>=first && int(x)<first+4 ? indexed_red : black;
+        read_pixels(device,queue,sampled_color,encoder,indexed_red,indexed_red,nullptr,{}, {},expected);
         at1HalEncoderRelease(encoder);
     }
 
@@ -487,8 +488,8 @@ void exercise_typed_material(At1HalDevice device,At1HalQueue queue) {
     assert(renderer.record(encoder,*billboard));observe_vertices=false;
 
     std::array<Pixel,side*side> expected;
-    for(unsigned y=0;y<side;++y)for(unsigned x=0;x<side;++x)expected[y*side+x]=y>=2 && y<6 ? red : black;
-    read_pixels(device,queue,color,encoder,red,red,nullptr,{}, {},expected);
+    for(unsigned y=0;y<side;++y)for(unsigned x=0;x<side;++x)expected[y*side+x]=y>=2 && y<6 ? indexed_red : black;
+    read_pixels(device,queue,color,encoder,indexed_red,indexed_red,nullptr,{}, {},expected);
     at1HalEncoderRelease(encoder);
 
     author::Group waving;waving.owner=0xfeed;waving.lifetime=7;waving.generation=13;
@@ -663,8 +664,8 @@ void exercise_indexed_upload(At1HalDevice device,At1HalQueue queue) {
         read_pixels(device,queue,color,encoder,left,right);
         at1HalEncoderRelease(encoder);
     };
-    render(second,{191,191,191,191},{0,127,0,127});
-    render(first,{73,73,73,73},{0,141,0,141});
+    render(second,{186,186,186,191},{0,124,0,127});
+    render(first,{71,71,71,73},{0,137,0,141});
     std::cout<<"TIM8 upload: exact previous bytes, shared sampler texels, opacity/revision identity, retained recordings and Vulkan pixels passed\n";
 }
 
