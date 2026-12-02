@@ -213,6 +213,20 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn('canonical worker turn: nonblocking ingress, wake, exact ACK PASS', proc.stdout)
 
+    def test_vulkan_fifo_acquire_releases_render_owner_until_the_exact_drawable(self):
+        for scenario in ('vulkan-fifo-acquire', 'vulkan-fifo-acquire-resize',
+                         'vulkan-fifo-acquire-older', 'vulkan-fifo-acquire-reset'):
+            with self.subTest(scenario=scenario):
+                proc = self.run_case(self.binary, 0, scenario)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn('independent queue, exact ACK and drawable retirement PASS', proc.stdout)
+
+    def test_device_loss_during_worker_acquire_fails_its_exact_source(self):
+        proc = self.run_case(self.binary, 0, 'vulkan-fifo-acquire-device-lost')
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn('terminal device loss', proc.stderr)
+        self.assertEqual(re.findall(r'terminal source ACK (\d+) (\d+)', proc.stderr), [('140', '0')])
+
     def test_worker_timing_is_opt_in(self):
         for enabled in (False, True):
             with self.subTest(enabled=enabled), patch.dict(os.environ):

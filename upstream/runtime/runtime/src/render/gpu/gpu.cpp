@@ -4332,8 +4332,115 @@ void stats() {
                  static_cast<unsigned long long>(g_filter_shapes));
 }
 
+namespace {
+// Windows Vulkan can wait for an older submission, an available FIFO image
+// and its native acquire fence in one call. Keep the wait off the render and
+// submit owners. Only the render owner touches live credits or presents.
+class RetainedAcquire {
+    enum Phase : std::uint32_t { idle, acquiring, available, stopping };
+public:
+    struct Key {
+        At1HalSurface surface{};
+        std::uint64_t token{}, revision{}, frame{};
+        bool operator==(const Key &) const = default;
+    };
+    struct Result {
+        At1HalSurfaceTexture drawable = AT1_HAL_SURFACE_TEXTURE_INIT;
+        double ms{};
+    };
+
+    ~RetainedAcquire() {
+        cancel();
+        if (worker.joinable()) {
+            phase.store(stopping,std::memory_order_release);
+            phase.notify_one();
+            worker.join();
+        }
+    }
+
+    bool active() const { return phase.load(std::memory_order_acquire)!=idle; }
+    bool ready() const { return phase.load(std::memory_order_acquire)==available; }
+    Key key() const { return request; }
+    bool needs_configuration() const { return abandoned; }
+    void configured() { abandoned=false; }
+
+    bool start(Key key,void (*wake)()) {
+        if (!worker.joinable()) {
+            try { worker=std::thread([this] { run(); }); }
+            catch (const std::system_error &) { return false; }
+        }
+        request=key;
+        completion=wake;
+        phase.store(acquiring,std::memory_order_release);
+        phase.notify_one();
+        return true;
+    }
+
+    Result take() {
+        auto value=std::exchange(result,{});
+        phase.store(idle,std::memory_order_release);
+        return value;
+    }
+
+    void cancel() {
+        if (!active()) return;
+        phase.wait(acquiring,std::memory_order_acquire);
+        if (!ready()) return;
+        if (const auto texture=take().drawable.texture) {
+            at1HalTextureRelease(texture);
+            // Vulkan cannot return an abandoned image to its swapchain.
+            // Reconfigure before any new attempt on this drawable.
+            abandoned=true;
+        }
+    }
+
+    void wait_slice() {
+#ifdef _WIN32
+        auto old=std::uint32_t(acquiring);
+        post::WaitOnAddress(&phase,&old,sizeof old,1);
+#else
+        std::this_thread::yield();
+#endif
+    }
+
+private:
+    void run() {
+        for (;;) {
+            const auto state=phase.load(std::memory_order_acquire);
+            if (state==stopping) return;
+            if (state!=acquiring) {
+                phase.wait(state,std::memory_order_acquire);
+                continue;
+            }
+            const auto job=request;
+            const auto notify=completion;
+            const auto begin=tail_trace::Clock::now();
+            at1HalSurfaceGetCurrentTexture(job.surface,true,&result.drawable);
+            const auto end=tail_trace::Clock::now();
+            result.ms=std::chrono::duration<double,std::milli>(end-begin).count();
+            if (tail_trace::includes(job.frame))
+                tail_trace::event("acquire",job.frame,0,0,begin,end);
+            phase.store(available,std::memory_order_release);
+            phase.notify_all();
+#ifdef _WIN32
+            post::WakeByAddressSingle(&phase);
+#endif
+            notify();
+        }
+    }
+
+    Key request;
+    Result result;
+    void (*completion)(){};
+    bool abandoned{};
+    std::atomic<std::uint32_t> phase{idle};
+    std::thread worker;
+} retained_acquire;
+}
+
 void configure_surface() {
     require_live_device();
+    retained_acquire.cancel();
     post::drain();  // no present of the old swap chain may be in flight
     motion::clear();
     g_retained_presented.store(false, std::memory_order_relaxed);
@@ -4358,6 +4465,7 @@ void configure_surface() {
     if (g_frame_latency) config.maximumFrameLatency = g_frame_latency;
     require_live_device();
     at1HalSurfaceConfigure(g_surface, &config);
+    retained_acquire.configured();
 }
 
 const char *present_mode_name(At1HalPresentMode mode) {
@@ -4814,6 +4922,10 @@ bool present(const DisplaySource &src, scene_source::Frame publication, int aspe
     const auto source_epoch=publication.token ? publication.epoch : 0;
     require_live_device();
     if (!g_surface) return false; // headless renderers have no presentation target
+    // The ordered render queue holds the next seal during a surface acquire.
+    // A direct owner crossing the same boundary must retire the drawable too.
+    retained_acquire.cancel();
+    if (retained_acquire.needs_configuration() && !g_scheduled_presentation) configure_surface();
     post::drain(); // complete the old blit and surface attempt before reusing its fields
     refresh_motion_receipt();
     hw::scene_motion_audit(motion::trace(frame) ? frame : 0);
@@ -5240,6 +5352,7 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
 
 void suspend_presentation() {
     g_canonical_worker_source = 0;
+    retained_acquire.cancel();
     post::drain(); // completion must retire its own immutable token first
     at1::window_ui::reset_presented();
     encounter::retirements={};
@@ -5288,6 +5401,10 @@ void set_scheduled_surface_visible(bool visible) {
 std::size_t pending_world_draws() { return hw::pending_world_draws(); }
 
 bool hold_for_canonical_present() {
+    if (retained_acquire.active()) {
+        retained_acquire.wait_slice();
+        return true;
+    }
     if (!g_canonical_worker_source ||
         g_pending_present_source.load(std::memory_order_acquire) != g_canonical_worker_source)
         return false;
@@ -5319,6 +5436,9 @@ const RetainedPicture &scheduled_picture() {
     return g_delayed_count ? g_delayed_sources[g_delayed_head].picture : g_picture;
 }
 void refresh_motion_receipt() {
+    // The exact FIFO head remains eligible for this drawable while a newer
+    // simulation edge opens. It must not be retired by the motion clock.
+    if (retained_acquire.active()) return;
     if (!motion::optional_finish.idle())
         motion::optional_finish.cancel(PresentationClock::now());
     if (!post::try_idle()) {
@@ -5374,7 +5494,8 @@ void refresh_motion_receipt() {
 }
 PreparedOriginal prepared_original() {
     if (!g_scheduled_presentation || !g_picture.available || !g_surface ||
-        g_present_inflight.load(std::memory_order_acquire) || g_device_lost.load(std::memory_order_acquire))
+        retained_acquire.active() || g_present_inflight.load(std::memory_order_acquire) ||
+        g_device_lost.load(std::memory_order_acquire))
         return {};
     const auto &picture = scheduled_picture();
     const auto token = pending_original_token();
@@ -5411,6 +5532,10 @@ bool scheduled_picture_turn_available() {
 }
 
 bool scheduled_picture_available() {
+    if (retained_acquire.active()) {
+        require_live_device();
+        return retained_acquire.ready();
+    }
     if (!g_scheduled_presentation || !g_picture.available || !g_surface || !g_surface_width || !g_surface_height ||
         g_device_lost.load(std::memory_order_acquire)) return false;
     if (g_canonical_worker_source &&
@@ -5507,6 +5632,9 @@ PictureAdmission present_retained(bool handoff_idle, const AcquiredDrawable *acq
     require_live_device();
     if (!g_surface || !g_picture.available || !g_surface_width || !g_surface_height) return PictureAdmission::no_work;
     if (g_scheduled_presentation && g_present_inflight.load(std::memory_order_acquire)) return PictureAdmission::pending;
+    if (retained_acquire.needs_configuration()) configure_surface();
+    const bool waiting_drawable=retained_acquire.active();
+    if (waiting_drawable && (acquired || !retained_acquire.ready())) return PictureAdmission::pending;
     if (!handoff_idle) post::drain();
     if (acquired) {
         const auto pending=pending_original_token();
@@ -5522,6 +5650,36 @@ PictureAdmission present_retained(bool handoff_idle, const AcquiredDrawable *acq
     // Admission is before acquire (a capped acquired DX12 image would be stranded).
     const bool original=g_scheduled_presentation && pending_original_frame()==picture.frame && clocked_original(picture);
     const auto source_cap=original ? original_surface_deadline(picture) : host_presentation::boundary.deadline();
+    const RetainedAcquire::Key key{g_surface,pending_original_token(),picture.revision,picture.frame};
+    if (waiting_drawable) {
+        if (retained_acquire.key()!=key) {
+            retained_acquire.cancel();
+            return PictureAdmission::deferred;
+        }
+        // Native work may spend a credit while acquire blocks. A ready
+        // image waits for that fence without parking the render owner.
+        if (g_live_submissions.size>=g_live_submissions.limit()) {
+            g_live_submissions.poll();
+            if (g_live_submissions.size>=g_live_submissions.limit()) return PictureAdmission::pending;
+        }
+    }
+    static const bool plain_acquire=!std::getenv("PS2_PRESENT_FAKE") && !std::getenv("PS2_PRESENT_LOG");
+    if (!waiting_drawable && !acquired && g_scheduled_presentation && g_scheduled_window_visible &&
+               post::render_wake && key.token &&
+               native_pointer_source_frame(key.token)==key.frame &&
+               g_surface_target.kind==SurfaceTarget::Win32 && g_present_mode==At1HalPresentMode_Fifo &&
+               std::strcmp(g_shader_backend,"vulkan")==0 &&
+               !g_present_capture.armed() && !g_overlay.on && !ps2::hitch::on() &&
+               plain_acquire &&
+               PresentationClock::now()>=source_cap) {
+        // Do not reserve the cap or remove the source's ticket yet. The
+        // active acquire excludes optional surface work until its result.
+        g_live_submissions.admit("retained",picture.frame);
+        if (retained_acquire.start(key,post::render_wake)) {
+            source_ledger.record("retained-acquire-worker",picture.frame,0,picture.motion_deadline);
+            return PictureAdmission::pending;
+        }
+    }
     if (!begin_source_surface(picture,original)) {
         if (source_ledger.includes(picture.frame) && pending_original_frame()==picture.frame)
             source_ledger.record("gate-cap",picture.frame,picture.held_world_of,picture.motion_deadline,0,{},true);
@@ -5533,7 +5691,8 @@ PictureAdmission present_retained(bool handoff_idle, const AcquiredDrawable *acq
             (long long)motion::ns(source_cap),(long long)motion::ns(PresentationClock::now()));
     // A timer may arrive between native draws. Pending source recording is not
     // part of the already submitted source, even on its first scheduled present.
-    if (!acquired) g_live_submissions.admit("retained", picture.frame); // before taking a source token or surface image
+    if (!acquired && !waiting_drawable)
+        g_live_submissions.admit("retained", picture.frame); // before taking a source token or surface image
     // Native surface identity and resolved display aspect belong to the source.
     // Destination dimensions and host-only postfilter follow live settings.
     if (picture.widescreen && !(picture.aspect == ::at1::camera::requested_aspect()))
@@ -5550,7 +5709,11 @@ PictureAdmission present_retained(bool handoff_idle, const AcquiredDrawable *acq
     source_ledger.record("retained-attempt",frame,picture.held_world_of,picture.motion_deadline,older);
     At1HalSurfaceTexture st = AT1_HAL_SURFACE_TEXTURE_INIT;
     double acquire_ms=0;
-    if (acquired) {
+    if (waiting_drawable) {
+        const auto result=retained_acquire.take();
+        st=result.drawable;
+        acquire_ms=result.ms;
+    } else if (acquired) {
         st=std::exchange(acquired->texture,st);
         source_ledger.record("retained-acquired",frame,0,picture.motion_deadline);
     } else {
@@ -5620,7 +5783,9 @@ enum class MotionPass { present, prepare, prequeue };
 PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass pass=MotionPass::present) {
     const bool prepare_only=pass!=MotionPass::present;
     const bool prequeue=pass==MotionPass::prequeue;
-    if (!motion::enabled() || !requested.ordinal || requested.ordinal>::at1::scene_motion::max_interior_slots ||
+    if (retained_acquire.active() || retained_acquire.needs_configuration() ||
+        !motion::enabled() || !requested.ordinal ||
+        requested.ordinal>::at1::scene_motion::max_interior_slots ||
         requested.hz!=unsigned(host_presentation::source_edge.motion_hz()) ||
         (prepare_only && !motion::async_finish))
         return PictureAdmission::no_work;
@@ -6017,7 +6182,8 @@ void prepare_nominal_motion(const ScheduledMotionSlot &slot) {
 }
 
 ScheduledMotionPair scheduled_motion_pair() {
-    if (!motion::enabled() || !g_surface || !g_surface_width || !g_surface_height ||
+    if (retained_acquire.active() || retained_acquire.needs_configuration() ||
+        !motion::enabled() || !g_surface || !g_surface_width || !g_surface_height ||
         g_device_lost.load(std::memory_order_acquire)) return {};
     if (!post::try_idle()) {
         motion::wake_ready_queue();
@@ -6072,7 +6238,7 @@ bool pending_midpoint_turn() {
     // Never hold the native queue for a planned/missing GPU receipt. An already
     // drawable midpoint gets at most one turn for this source pair, only
     // while both queue and presentation clocks have spare source capacity.
-    if (motion::midpoint.yielded || (!motion::recipe && !motion::midpoint.plan)) return false;
+    if (retained_acquire.active() || motion::midpoint.yielded || (!motion::recipe && !motion::midpoint.plan)) return false;
     const auto pair=scheduled_motion_pair();
     const auto now=PresentationClock::now();
     if (pair.midpoint==PresentationClock::time_point{} || now<pair.midpoint ||
