@@ -25,6 +25,7 @@ RUNTIME = PROJECT / 'upstream/runtime/runtime'
 WORDS = {
     0x13f2e8: 0xae300040, 0x18bdd0: 0x27bdffb0,
     0x132af0: 0x27bdf780, 0x13233c: 0x27bdf790,
+    0x12d638: 0x0c04b0a9,
     0x3430c0: 0x2403003e, 0x3430c4: 0x0000000c,
     0x3430c8: 0x03e00008, 0x3430cc: 0,
     0x343830: 0x0c0d0c30, 0x343834: 0x00448021,
@@ -163,7 +164,7 @@ void invalidate_window_instances() {
         (self.out / 'receipt.json').write_text(json.dumps(self.receipt, indent=2) + '\n')
 
     def test_exact_safe_point_whitelist(self):
-        self.case('safe-points', 'exact four safe-points + opcode/neighbor refusals PASS')
+        self.case('safe-points', 'exact five safe-points + opcode/neighbor refusals PASS')
 
     def test_read_only_query_and_fatal_unknown_syscalls(self):
         self.case('query', 'EndOfHeap v0-only + fatal narrow guards PASS')
