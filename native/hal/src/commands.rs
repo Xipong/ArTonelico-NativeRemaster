@@ -1422,7 +1422,26 @@ unsafe fn set_render_vertex(device: &Device, encoder: &mut EncoderState, state: 
         return render_error(device, encoder, "Vertex slot exceeds HAL limit");
     };
     if b.is_null() {
-        state.dependencies_dirty |= stream.take().is_some();
+        if stream.take().is_none() {
+            return;
+        }
+        state.dependencies_dirty = true;
+    } else if let Some(old) = stream.as_mut().filter(|old| Arc::as_ptr(&old.buffer) == b.cast()) {
+        // The pass already owns this immutable buffer. Changing its range
+        // needs neither another lease nor another dependency walk.
+        let Some(remaining) = old.buffer.size.checked_sub(offset) else {
+            return render_error(device, encoder, "Invalid vertex buffer range");
+        };
+        let size = if size == u64::MAX { remaining } else { size };
+        if size == 0 || size > remaining {
+            return render_error(device, encoder, "Invalid vertex buffer range");
+        }
+        let size = NonZeroU64::new(size);
+        if old.offset == offset && old.size == size {
+            return;
+        }
+        old.offset = offset;
+        old.size = size;
     } else {
         let Some(binding) = render_range(b, offset, size) else {
             return render_error(device, encoder, "Invalid vertex buffer range");
@@ -1466,6 +1485,9 @@ pub unsafe extern "C" fn at1HalRenderPassSetScissorRect(
 }
 
 unsafe fn set_render_scissor(encoder: &mut EncoderState, state: &mut RenderState, rect: hal::Rect<u32>) {
+    if state.scissor.as_ref().is_some_and(|old| old.x == rect.x && old.y == rect.y && old.w == rect.w && old.h == rect.h) {
+        return;
+    }
     if state.native_open {
         encoder.raw.as_mut().unwrap().set_scissor_rect(&rect);
     }
@@ -1481,7 +1503,11 @@ pub unsafe extern "C" fn at1HalRenderPassSetBlendConstant(
 }
 
 unsafe fn set_render_blend(encoder: &mut EncoderState, state: &mut RenderState, c: &At1HalColor) {
-    state.blend = [c.r as f32, c.g as f32, c.b as f32, c.a as f32];
+    let blend = [c.r as f32, c.g as f32, c.b as f32, c.a as f32];
+    if state.blend == blend {
+        return;
+    }
+    state.blend = blend;
     if state.native_open {
         encoder
             .raw
@@ -1494,6 +1520,9 @@ unsafe fn set_render_blend(encoder: &mut EncoderState, state: &mut RenderState, 
 #[no_mangle]
 pub unsafe extern "C" fn at1HalRenderPassSetStencilReference(h: At1HalRenderPass, value: u32) {
     with_render(h, |_, encoder, state| {
+        if state.stencil == value {
+            return;
+        }
         state.stencil = value;
         if state.native_open {
             encoder.raw.as_mut().unwrap().set_stencil_reference(value);
@@ -1845,7 +1874,7 @@ pub unsafe extern "C" fn at1HalRenderPassDraw(
 }
 
 unsafe fn draw_render(device: &Device, encoder: &mut EncoderState, state: &mut RenderState, vertices: u32, instances: u32, first_vertex: u32, first_instance: u32) {
-    set_indirect_buffers(state, [None, None]);
+    set_indirect_buffers(state, [ptr::null_mut(), ptr::null_mut()]);
     if state.draw_ready(device, encoder) {
         encoder
             .raw
@@ -1910,22 +1939,23 @@ pub unsafe extern "C" fn at1HalRenderPassDrawWithState(
     });
 }
 
-fn set_indirect_buffers(state: &mut RenderState, buffers: [Option<Arc<Buffer>>; 2]) {
-    if state.indirect.iter().zip(&buffers).any(|(old, new)| match (old, new) {
-        (Some(old), Some(new)) => !Arc::ptr_eq(old, new),
-        (None, None) => false,
-        _ => true,
-    }) {
-        state.dependencies_dirty = true;
-        state.indirect = buffers;
+unsafe fn set_indirect_buffers(state: &mut RenderState, buffers: [At1HalBuffer; 2]) {
+    for (old, new) in state.indirect.iter_mut().zip(buffers) {
+        let previous = old.as_ref().map_or(ptr::null(), Arc::as_ptr);
+        if previous != new.cast::<Buffer>() {
+            // Validate ranges at each call, but retain an unchanged command
+            // page once for the pass instead of cloning twice per bucket.
+            *old = (!new.is_null()).then(|| clone_handle::<Buffer, _>(new));
+            state.dependencies_dirty = true;
+        }
     }
 }
 
-unsafe fn indirect_range(device: &Device, buffer: At1HalBuffer, offset: u64, bytes: u64) -> Option<Arc<Buffer>> {
+unsafe fn indirect_range(device: &Device, buffer: At1HalBuffer, offset: u64, bytes: u64) -> Option<&'static Buffer> {
     if buffer.is_null() || offset % 4 != 0 || bytes == 0 {
         return None;
     }
-    let buffer = clone_handle::<Buffer, _>(buffer);
+    let buffer = ref_handle::<Buffer, _>(buffer);
     if !std::ptr::eq(device, buffer.device.as_ref())
         || buffer.usage & At1HalBufferUsage_Indirect == 0
         || offset.checked_add(bytes).is_none_or(|end| end > buffer.size)
@@ -1945,21 +1975,21 @@ pub unsafe extern "C" fn at1HalRenderPassDrawIndirectWithState(
 ) {
     with_render(h, |device, encoder, state| {
         if draws == 0 { return; }
-        let Some(arguments) = indirect_range(device, arguments, offset, u64::from(draws) * 16) else {
+        let Some(argument_buffer) = indirect_range(device, arguments, offset, u64::from(draws) * 16) else {
             return render_error(device, encoder, "Invalid indirect draw argument range");
         };
         apply_render_state(device, encoder, state, pending);
         if encoder.failed { return; }
-        set_indirect_buffers(state, [Some(arguments.clone()), None]);
+        set_indirect_buffers(state, [arguments, ptr::null_mut()]);
         if state.draw_ready(device, encoder) {
             let raw = encoder.raw.as_mut().unwrap();
             if draws == 1 || device.features.contains(wgt::Features::MULTI_DRAW_INDIRECT_COUNT) {
-                raw.draw_indirect(arguments.raw(), offset, draws);
+                raw.draw_indirect(argument_buffer.raw(), offset, draws);
             } else {
                 // Vulkan implementations without multiDrawIndirect may only
                 // record one command at a time; the GPU still owns arguments.
                 for i in 0..draws {
-                    raw.draw_indirect(arguments.raw(), offset + u64::from(i) * 16, 1);
+                    raw.draw_indirect(argument_buffer.raw(), offset + u64::from(i) * 16, 1);
                 }
             }
         }
@@ -1981,18 +2011,18 @@ pub unsafe extern "C" fn at1HalRenderPassDrawIndirectCountWithState(
         if !device.features.contains(wgt::Features::MULTI_DRAW_INDIRECT_COUNT) {
             return render_error(device, encoder, "Indirect count feature not enabled");
         }
-        let Some(arguments) = indirect_range(device, arguments, offset, u64::from(max_draws) * 16) else {
+        let Some(argument_buffer) = indirect_range(device, arguments, offset, u64::from(max_draws) * 16) else {
             return render_error(device, encoder, "Invalid indirect draw argument range");
         };
-        let Some(count) = indirect_range(device, count, count_offset, 4) else {
+        let Some(count_buffer) = indirect_range(device, count, count_offset, 4) else {
             return render_error(device, encoder, "Invalid indirect draw count range");
         };
         apply_render_state(device, encoder, state, pending);
         if encoder.failed { return; }
-        set_indirect_buffers(state, [Some(arguments.clone()), Some(count.clone())]);
+        set_indirect_buffers(state, [arguments, count]);
         if state.draw_ready(device, encoder) {
             encoder.raw.as_mut().unwrap().draw_indirect_count(
-                arguments.raw(), offset, count.raw(), count_offset, max_draws);
+                argument_buffer.raw(), offset, count_buffer.raw(), count_offset, max_draws);
         }
     });
 }
