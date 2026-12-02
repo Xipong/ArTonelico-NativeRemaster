@@ -4,6 +4,7 @@
 #include "gpu.hpp"
 #include "at1_surface_resources.hpp"
 #include "ps2/at1_tail_trace.hpp"
+#include "ps2/at1_draw_trace.hpp"
 #include "hwdraw.hpp"
 #include "scene_motion_output.hpp"
 #include "scene_motion_witness.hpp"
@@ -1363,6 +1364,7 @@ struct LiveSubmissions {
         }
         if (step.tail.begin != tail_trace::Clock::time_point{})
             tail_trace::event("submission-index",frame,fence,epoch,step.tail.begin,tail_trace::Clock::now());
+        if (tail_trace::range().first) [[unlikely]] draw_trace::pending().submit(batch);
         last=fence;
         g_window_payload_pool.submitted(fence);
         if (motion_seal) { seal_frame=motion_seal; seal_index=fence; seal_produced=host_presentation::Clock::now(); }
@@ -1425,7 +1427,7 @@ void run(Job &j) {
     At1HalCommandBuffer cmd;
     {
         const LiveStep step{LiveStep::finish, j.trace_route, j.trace_frame, j.trace_commands, g_live_submissions.size};
-        cmd=at1HalEncoderFinish(j.enc,nullptr);
+        cmd=draw_trace::finish(j.enc);
     }
     require_live_device();
     const auto frontier_queue = j.frontier_frame ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
@@ -1958,7 +1960,7 @@ private:
                 const LiveStep step{LiveStep::finish,"motion-draw-worker",key.after,count,0};
                 const bool trace_finish=trace_selection().count!=0;
                 const auto cpu_from=trace_finish ? wt::cpu_ticks() : 0;
-                command.reset(at1HalEncoderFinish(encoder.get(),nullptr));
+                command.reset(draw_trace::finish(encoder.get()));
                 if (trace_finish && cpu_from) {
                     const auto cpu_to=wt::cpu_ticks();
                     if (cpu_to>=cpu_from) cpu_ticks=cpu_to-cpu_from;
@@ -2619,6 +2621,9 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
         post::g_blit_pending = false;
         return;
     }
+    std::optional<draw_trace::Current> draw_scope;
+    if (draw_trace::source_frame && !draw_trace::current) [[unlikely]]
+        draw_scope.emplace(draw_trace::source_frame);
     const auto trace_frame = tail_trace::range().first ? tail_trace::source_frame : LiveStep::threshold_ms() ? frame_count() : 0;
     const tail_trace::Scope source_submit("host-submit",trace_frame,g_commands.size(),present_view != nullptr);
 
@@ -2755,7 +2760,7 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
     {
         const LiveStep step{LiveStep::finish, "source", trace_frame, g_commands.size(), g_live_submissions.size};
         wt::Scope s(wt::kFinish);
-        cmd = at1HalEncoderFinish(enc, nullptr);
+        cmd = draw_trace::finish(enc);
     }
     {
         wt::Scope s(wt::kSubmit);

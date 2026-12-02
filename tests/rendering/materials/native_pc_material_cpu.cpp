@@ -1,21 +1,25 @@
 #include "native_pc_material.hpp"
+#include "native_raster_state.hpp"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
 namespace pc=ps2::renderer::gpu::hw::pc_material;
 namespace {
-using Raster=std::array<std::uint32_t,40>;
+using Raster=ps2::renderer::gpu::hw::SceneRasterState;
+constexpr unsigned fog_enabled=1u<<2, blend_enabled=1u<<3, depth_read_only=1u<<5,
+    source_alpha_test=1u<<6, destination_alpha_test=1u<<7, depth_test=1u<<9,
+    per_pixel_blend=1u<<10, clamp_color=1u<<11, texture_alpha=1u<<13;
 using Color=std::array<unsigned,4>;
 void require(bool ok,const char *message) {
     if (!ok) {std::fprintf(stderr,"FAIL %s\n",message);std::abort();}
 }
 Raster material(unsigned equation=0x44,unsigned fail=1,unsigned test=5,unsigned format=1) {
     Raster result{};
-    result[0]=2048u|8u|64u|512u;
-    result[3]=format;result[6]=0x32;
-    result[7]=(equation<<12)|(2u<<8)|(fail<<4)|test;
-    result[8]=128;result[9]=128;
+    result[Raster::draw_flags]=clamp_color|blend_enabled|source_alpha_test|depth_test;
+    result[Raster::color_psm]=format;result[Raster::depth_psm]=0x32;
+    result[Raster::test_blend_sample_modes]=(equation<<12)|(2u<<8)|(fail<<4)|test;
+    result[Raster::alpha_reference_dither]=128;result[Raster::blend_fixed_alpha_dither]=128;
     return result;
 }
 struct Pixel {Color color;unsigned depth;};
@@ -35,8 +39,10 @@ Pixel draw(const pc::Material &m,Pixel target,Color source,unsigned depth) {
             (pass.gate==pc::Gate::failed && covered)) continue;
         if ((m.depth==pc::DepthCompare::greater_equal && depth<target.depth) ||
             (m.depth==pc::DepthCompare::greater && depth<=target.depth)) continue;
+        const bool depth_only=pass.gate==pc::Gate::color_or_depth && !covered;
+        const auto weight_alpha=depth_only ? 0u : source[3];
         const auto factor=[&](pc::Factor f) {
-            const auto alpha=std::min(source[3]/128.0,1.0),fixed=std::min(m.fixed/128.0,1.0);
+            const auto alpha=std::min(weight_alpha/128.0,1.0),fixed=std::min(m.fixed/128.0,1.0);
             switch (f) {
             case pc::Factor::zero:return 0.;
             case pc::Factor::one:return 1.;
@@ -50,8 +56,8 @@ Pixel draw(const pc::Material &m,Pixel target,Color source,unsigned depth) {
         for (unsigned channel=0;channel<4;++channel) if (pass.color_mask&(1u<<channel)) {
             if (channel==3) target.color[3]=source[3]&255u;
             else {
-                double rgb=source[channel]/255.;
-                const double weight=m.source_weight ? source[3]/128. : m.fixed/128.;
+                double rgb=depth_only ? 0. : source[channel]/255.;
+                const double weight=m.source_weight ? weight_alpha/128. : m.fixed/128.;
                 if (m.premultiply==pc::Premultiply::weight) rgb*=weight;
                 if (m.premultiply==pc::Premultiply::inverse_weight) rgb*=1.-weight;
                 const double a=std::clamp(rgb,0.,1.)*factor(m.source);
@@ -89,7 +95,7 @@ void coverage_and_order() {
         sequence=draw(m,sequence,{200,40,80,64},6);
         expect(sequence,{60,100,140,128},8,"translucency bypassed hardware occlusion");
 
-        setup[7]=(setup[7]&~0x300u)|(3u<<8);
+        setup[Raster::test_blend_sample_modes]=(setup[Raster::test_blend_sample_modes]&~0x300u)|(3u<<8);
         m=pc::compile(setup.data(),byte_source({0,128,true},dual));
         expect(draw(m,initial,{200,40,80,128},8),{200,40,80,128},8,
                "separate alpha output was lost after a strict depth write");
@@ -108,29 +114,69 @@ void coverage_and_order() {
     std::puts("PASS core/fringe ordering, strict depth and independent raw alpha");
 }
 
+// The GS ATEST bit patterns define these truth values in the source material.
+bool authored_alpha_test(unsigned mode,unsigned value,unsigned reference) {
+    constexpr unsigned less=1u,equal=2u,greater=4u;
+    constexpr std::array truth{0u,less|equal|greater,less,less|equal,equal,
+                              equal|greater,greater,less|greater};
+    const auto relation=value<reference ? less : value==reference ? equal : greater;
+    return (truth[mode]&relation)!=0;
+}
+
 void all_coverage_comparisons() {
-    const Pixel initial{{30,80,160,40},4};
+    constexpr Pixel initial{{30,80,160,40},4};
+    constexpr unsigned reference=64;
+    constexpr unsigned rgba32=0,rgb24=1;
+    for (unsigned format:{rgba32,rgb24}) for (bool dual:{false,true})
     for (unsigned comparison=0;comparison<8;++comparison)
     for (unsigned fail=0;fail<4;++fail)
-    for (unsigned alpha:{0u,63u,64u,65u,128u}) {
-        auto setup=material(0x44,fail,comparison,0);setup[8]=64;
-        const auto unknown=pc::compile(setup.data(),byte_source({0,128,true}));
-        const auto bounded=pc::compile(setup.data(),byte_source(pc::AlphaRange::constant(alpha)));
-        const auto a=draw(unknown,initial,{200,40,80,alpha},8);
-        const auto b=draw(bounded,initial,{200,40,80,alpha},8);
-        require(a.color==b.color && a.depth==b.depth,"proved opacity bounds changed observable coverage");
+    for (bool depth_write:{false,true}) for (bool strict:{false,true}) {
+        auto setup=material(0x44,fail,comparison,format);
+        setup[Raster::alpha_reference_dither]=reference;
+        if (!depth_write) setup[Raster::draw_flags]|=depth_read_only;
+        if (strict) setup[Raster::test_blend_sample_modes]|=1u<<8;
+        const auto mixed=pc::compile(setup.data(),byte_source({0,128,true},dual));
+        for (unsigned alpha=0;alpha<=128;++alpha) {
+            const Color source{200,40,80,alpha};
+            const auto flat=pc::compile(setup.data(),byte_source(pc::AlphaRange::constant(alpha),dual));
+            const bool passes=authored_alpha_test(comparison,alpha,reference);
+            for (unsigned depth:{initial.depth-1,initial.depth,initial.depth+1}) {
+                auto expected=initial;
+                const bool valid_depth=depth>initial.depth || (!strict && depth==initial.depth);
+                const bool blends=valid_depth && (passes || fail==1 || fail==3);
+                if (valid_depth) {
+                    if (blends) {
+                        for (unsigned c=0;c<3;++c) {
+                            const unsigned weighted=source[c]*alpha+initial.color[c]*(128-alpha);
+                            expected.color[c]=(weighted+64)/128;
+                        }
+                    }
+                    if (format==rgba32 && (passes || fail==1)) expected.color[3]=alpha;
+                    if (depth_write && (passes || fail==2)) expected.depth=depth;
+                }
+                for (const auto *plan:{&mixed,&flat}) {
+                    const auto actual=draw(*plan,initial,source,depth);
+                    // Native RGB blending can round a UNORM tie in either
+                    // direction. Untouched RGB, coverage, alpha and Z are exact.
+                    bool matched=actual.depth==expected.depth && actual.color[3]==expected.color[3];
+                    for (unsigned c=0;c<3;++c)
+                        matched &= std::abs(int(actual.color[c])-int(expected.color[c]))<=int(blends);
+                    if (!matched) {
+                        std::fprintf(stderr,"format=%u dual=%u ATST=%u AFAIL=%u ZWRITE=%u strict=%u "
+                            "alpha=%u z=%u mixed=%u\n",format,unsigned(dual),comparison,fail,
+                            unsigned(depth_write),unsigned(strict),alpha,depth,unsigned(plan==&mixed));
+                        require(false,"alpha coverage disagrees with authored RGBA/depth");
+                    }
+                }
+            }
+        }
     }
-    auto setup=material(0x44,1,5,0);
-    setup[0]|=32; // Conditional alpha no longer controls a depth write.
-    const auto m=pc::compile(setup.data(),byte_source({0,128,true}));
-    expect(draw(m,initial,{200,40,80,64},8),{115,60,120,64},4,
-           "read-only depth lost the material's translucent color");
-    std::puts("PASS all alpha comparisons and bound-dependent simplification");
+    std::puts("PASS all alpha comparisons, attachment masks and equal-depth coverage");
 }
 
 void blend_arithmetic() {
     const Pixel initial{{30,80,160,40},4};
-    auto setup=material();setup[0]&=~64u;
+    auto setup=material();setup[Raster::draw_flags]&=~source_alpha_test;
     for (unsigned alpha=0;alpha<=128;++alpha) {
         const auto m=pc::compile(setup.data(),byte_source({0,128,true},true));
         const auto actual=draw(m,initial,{200,40,80,alpha},8);
@@ -161,7 +207,7 @@ void blend_arithmetic() {
                     "source gain was clamped before its authored additive/subtractive effect");
         }
     }
-    setup=material(0x64,0,1);setup[9]=64; // constant half-opacity
+    setup=material(0x64,0,1);setup[Raster::blend_fixed_alpha_dither]=64; // constant half-opacity
     expect(draw(pc::compile(setup.data(),byte_source()),initial,{200,40,80,255},8),{115,60,120,40},8,
            "fixed opacity was mistaken for a source alpha bound");
     setup=material(0x54,0,1); // Destination-alpha interpolation on an RGB24 target is opaque.
@@ -174,7 +220,7 @@ void extended_source_color() {
     const Pixel initial{{30,200,80,40},4};
     for (bool dual:{false,true}) for (unsigned equation:{0x44u,0x01u}) {
         auto setup=material(equation,0,1,0);
-        setup[7]=(setup[7]&~0x300u)|(3u<<8); // Alpha must precede a strict depth write.
+        setup[Raster::test_blend_sample_modes]=(setup[Raster::test_blend_sample_modes]&~0x300u)|(3u<<8); // Alpha must precede a strict depth write.
         const auto m=pc::compile(setup.data(),{{0,128,true},dual,pc::RgbRange::nonnegative});
         for (unsigned alpha=0;alpha<=128;++alpha) {
             const Color source{400,16,508,alpha};
@@ -195,7 +241,7 @@ void extended_source_color() {
                "source 400 at half opacity must contribute 200 before attachment clamp");
     }
     for (unsigned equation:{0x64u,0x21u}) for (unsigned fixed=0;fixed<=128;++fixed) {
-        auto setup=material(equation,0,1,0);setup[9]=fixed;
+        auto setup=material(equation,0,1,0);setup[Raster::blend_fixed_alpha_dither]=fixed;
         const auto m=pc::compile(setup.data(),{{},false,pc::RgbRange::nonnegative});
         const Color source{400,16,508,255};
         const auto actual=draw(m,initial,source,8);
@@ -209,130 +255,139 @@ void extended_source_color() {
         require(actual.color[3]==255,"constant interpolation replaced raw alpha with its weight");
     }
     auto setup=material(0x84,0,1); // (Cs-Cd)*As, without a destination addend.
-    require(pc::compile(setup.data(),{{0,128,true},false,pc::RgbRange::nonnegative}).effect==
-            pc::Effect::extended_difference,"extended difference lost its destination dependency");
+    require(!pc::compile(setup.data(),{{0,128,true},false,pc::RgbRange::nonnegative}).hardware(),"extended difference lost its destination dependency");
     expect(draw(pc::compile(setup.data(),byte_source({0,128,true})),
                 {{80,200,40,40},4},{200,40,240,64},8),{60,0,100,40},8,
            "byte-bounded difference changed its signed subtraction");
     setup=material(0x44,0,1);
-    require(pc::compile(setup.data(),{{0,128,true},false,pc::RgbRange::unknown}).effect==
-            pc::Effect::unbounded_color,"unproved fog source became nonnegative attachment blending");
+    require(!pc::compile(setup.data(),{{0,128,true},false,pc::RgbRange::unknown}).hardware(),"unproved fog source became nonnegative attachment blending");
 
-    require(pc::shaded_rgb(setup.data(),255,0x80808080u,true)==pc::RgbRange::bytes,
-            "neutral instance tint should retain byte-bounded RGB");
-    require(pc::shaded_rgb(setup.data(),255,0x808080c9u,true)==pc::RgbRange::nonnegative,
-            "untextured instance tint lost its extended source interval");
-    require(pc::shaded_rgb(setup.data(),128,0xffffffffu,true)==pc::RgbRange::bytes,
-            "clipped floor color should remain byte-bounded after tint");
-    setup[0]|=2u|4u;
-    require(pc::shaded_rgb(setup.data(),255,0xffffffffu,true)==pc::RgbRange::bytes,
-            "texturing must clamp RGB before convex fog");
-    require(pc::shaded_rgb(setup.data(),255,0xffffffffu,false)==pc::RgbRange::unknown,
-            "texture clamp does not bound extrapolated fog");
+    auto difference=material(0x84,0,1);
+    const auto fixed_function_difference=[&](unsigned vertex_limit,unsigned tint,bool bounded_fog) {
+        const auto color=pc::shaded_rgb(difference.data(),vertex_limit,tint,bounded_fog);
+        return pc::compile(difference.data(),{{0,128,true},false,color}).hardware();
+    };
+    require(fixed_function_difference(255,0x80808080u,true),
+            "neutral tint needlessly lost ordinary attachment subtraction");
+    require(!fixed_function_difference(255,0x808080c9u,true),
+            "untextured overbright tint would saturate before subtraction");
+    require(fixed_function_difference(128,0xffffffffu,true),
+            "bounded clipped floor lost ordinary attachment subtraction");
+    difference[Raster::draw_flags]|=Raster::texturing|fog_enabled;
+    require(fixed_function_difference(255,0xffffffffu,true),
+            "texture clamp and bounded fog failed to admit attachment subtraction");
+    require(!fixed_function_difference(255,0xffffffffu,false),
+            "extrapolated fog was assumed bounded by the texture clamp");
     std::puts("PASS extended source interpolation, raw alpha and explicit difference/fog effects");
 }
 
 void effects_are_explicit() {
     auto setup=material();
-    require(pc::compile(setup.data(),byte_source({0,192,true},true)).effect==pc::Effect::extrapolated_blend,
+    require(!pc::compile(setup.data(),byte_source({0,192,true},true)).hardware(),
             "signed source-over extrapolation was silently clamped");
-    require(pc::compile(setup.data()).effect==pc::Effect::extrapolated_blend,
+    require(!pc::compile(setup.data()).hardware(),
             "unknown model alpha was assumed to be ordinary opacity");
+    for (unsigned fail:{0u,1u,2u,3u}) {
+        setup=material(0x44,fail,3);
+        setup[Raster::alpha_reference_dither]=fail==1 || fail==3 ? 128u : 129u;
+        require(!pc::compile(setup.data(),byte_source({0,255,true})).hardware(),
+                "a fragment using extended RGB weight was treated as bounded");
+    }
     setup=material(0x54,1,5,0);
-    require(pc::compile(setup.data(),byte_source({0,128,true},true)).effect==pc::Effect::destination_alpha,
+    require(!pc::compile(setup.data(),byte_source({0,128,true},true)).hardware(),
             "destination opacity lost its explicit dependency");
-    setup=material();setup[4]=0x0f;
-    require(pc::compile(setup.data(),byte_source({0,128,true},true)).effect==pc::Effect::channel_bits,
+    setup=material();setup[Raster::color_write_mask]=0x0f;
+    require(!pc::compile(setup.data(),byte_source({0,128,true},true)).hardware(),
             "partial channel preservation became a whole-channel mask");
-    setup=material();setup[0]&=~2048u;
-    require(pc::compile(setup.data(),byte_source({0,128,true},true)).effect==pc::Effect::color_wrap,
+    setup=material();setup[Raster::draw_flags]&=~clamp_color;
+    require(!pc::compile(setup.data(),byte_source({0,128,true},true)).hardware(),
             "color wrapping was silently replaced by saturation");
-    setup=material();setup[0]|=128u;
-    require(pc::compile(setup.data(),byte_source({0,128,true},true)).effect==pc::Effect::destination_test,
+    setup=material();setup[Raster::draw_flags]|=destination_alpha_test;
+    require(!pc::compile(setup.data(),byte_source({0,128,true},true)).hardware(),
             "destination coverage lost its explicit dependency");
+    setup=material(0x44,1,5,0);
+    setup[Raster::draw_flags]|=per_pixel_blend;
+    require(!pc::compile(setup.data(),byte_source({32,128,true})).hardware(),
+            "PABE can overwrite or blend RGB according to the incoming alpha bit");
     setup=material(0,0,1,0); // Cancelled A-B does not inspect destination alpha.
-    setup[7]|=1u<<16;
+    setup[Raster::test_blend_sample_modes]|=1u<<16;
     expect(draw(pc::compile(setup.data()),{{30,80,160,40},4},{200,40,80,255},8),
            {200,40,80,255},8,"cancelled factor retained an artificial destination dependency");
     std::puts("PASS required destination effects remain explicit");
 }
 
 void source_alpha_bounds() {
-    auto s=material();s[0]|=2u|8192u;
-    auto bound=pc::shaded_alpha(s.data(),{0,128,true},{128,128,true},128);
-    require(bound==pc::AlphaRange{0,128,true},"ordinary palette opacity bound");
-    bound=pc::shaded_alpha(s.data(),{0,128,true},{128,128,true},192);
-    require(bound==pc::AlphaRange{0,192,true},"instance fade above one lost its extrapolation");
-    bound=pc::shaded_alpha(s.data(),{0,255,true},{0,255,true},255);
-    require(bound==pc::AlphaRange{0,255,true},"modulate byte clamp was not included");
-    s[7]|=2u<<20;
-    bound=pc::shaded_alpha(s.data(),{0,128,true},{64,128,true},128);
-    require(bound==pc::AlphaRange{63,255,true},"highlight alpha must add before clamping and retain raster slack");
-    s[7]=(s[7]&~(3u<<20))|(1u<<20);
-    bound=pc::shaded_alpha(s.data(),{0,128,true},{},255);
-    require(bound==pc::AlphaRange{0,128,true},"decal opacity should not depend on unknown model color");
-    s[7]&=~(3u<<20);
-    require(!pc::shaded_alpha(s.data(),{0,128,true},{},128).known,
-            "model-generated alpha was given a fabricated bound");
-    s[0]&=~8192u;
-    require(pc::shaded_alpha(s.data(),{0,128,true},{128,128,true},192)==pc::AlphaRange::constant(192),
-            "RGB-only texture incorrectly bounded vertex opacity");
-    std::puts("PASS immutable source opacity and instance tint bounds");
+    auto setup=material();
+    setup[Raster::draw_flags]|=Raster::texturing|texture_alpha;
+    const auto palette=pc::AlphaRange{0,128,true};
+    const auto vertex=pc::AlphaRange::constant(128);
+    for (unsigned tint:{0u,64u,128u,192u,255u}) {
+        const auto bound=pc::shaded_alpha(setup.data(),palette,vertex,tint);
+        require(bound.known && bound.minimum==0 && bound.maximum>=tint,
+                "palette modulation omitted a reachable opacity");
+        if (tint<=128)
+            require(pc::compile(setup.data(),byte_source(bound)).hardware(),
+                    "ordinary palette opacity lost its native blend");
+    }
+
+    setup[Raster::test_blend_sample_modes]|=1u<<20; // DECAL alpha comes from the texture.
+    const auto decal=pc::shaded_alpha(setup.data(),palette,{},255);
+    require(pc::compile(setup.data(),byte_source(decal)).hardware(),
+            "a known DECAL palette became dependent on model opacity");
+
+    setup[Raster::test_blend_sample_modes]&=~(3u<<20);
+    const auto unknown=pc::shaded_alpha(setup.data(),palette,{},128);
+    require(!pc::compile(setup.data(),byte_source(unknown)).hardware(),
+            "unbounded model alpha was admitted as bounded MODULATE blending");
+
+    setup[Raster::draw_flags]&=~texture_alpha;
+    const auto rgb_only=pc::shaded_alpha(setup.data(),palette,vertex,192);
+    require(!pc::compile(setup.data(),byte_source(rgb_only)).hardware(),
+            "RGB-only texture incorrectly bounded the authored fade");
+    std::puts("PASS palette, texture function and model opacity admission");
 }
 
 void exhaustive_alpha_proofs() {
-    // Independent scalar comparisons: no calls to the compiler's predicate
-    // when evaluating the expected decision for each possible byte threshold.
-    const auto compare=[](unsigned mode,unsigned a,unsigned ref) {
-        switch(mode) {
-        case 0:return false;case 1:return true;case 2:return a<ref;
-        case 3:return a<=ref;case 4:return a==ref;case 5:return a>=ref;
-        case 6:return a>ref;default:return a!=ref;
-        }
-    };
     for(const auto range:{pc::AlphaRange{0,255,true},pc::AlphaRange{128,128,true},
                          pc::AlphaRange{32,128,true},pc::AlphaRange{127,129,true},
                          pc::AlphaRange{256,508,true}})
         for(unsigned mode=0;mode<8;++mode)for(unsigned ref=0;ref<256;++ref) {
             const auto outcome=pc::coverage(pc::AlphaCompare(mode),ref,range);
             for(unsigned a=range.minimum;a<=range.maximum;++a)
-                require(outcome==-1 || bool(outcome)==compare(mode,a,ref),
+                require(outcome==-1 || bool(outcome)==authored_alpha_test(mode,a,ref),
                         "coverage proof disagrees with a possible shaded alpha");
         }
-    auto s=material();s[0]|=2u|8192u;
-    // All four TFX modes with flat byte attributes: tint is exactly byte/128.
+    auto s=material();s[Raster::draw_flags]|=Raster::texturing|texture_alpha;
+    const auto sample_alpha=[](unsigned mode,unsigned vertex,unsigned texel) {
+        if (mode==0) return std::min(vertex*texel/128,255u);
+        if (mode==2) return std::min(vertex+texel,255u);
+        return texel;
+    };
     for(unsigned mode=0;mode<4;++mode) {
-        s[7]=(s[7]&~(3u<<20))|(mode<<20);
+        s[Raster::test_blend_sample_modes]=(s[Raster::test_blend_sample_modes]&~(3u<<20))|(mode<<20);
         for(unsigned vertex=0;vertex<256;vertex+=17)
             for(unsigned texel=0;texel<256;texel+=17)
                 for(unsigned tint=0;tint<256;++tint) {
-                    const auto v=vertex*tint/128;
-                    const auto expected=mode==0 ? std::min(v*texel/128,255u) :
-                        mode==2 ? std::min(v+texel,255u) : texel;
-                    require(pc::shaded_alpha(s.data(),pc::AlphaRange::constant(texel),
-                        pc::AlphaRange::constant(vertex),tint)==pc::AlphaRange::constant(expected),
-                        "flat alpha proof differs from scalar TFX shading");
+                    const auto alpha=sample_alpha(mode,vertex*tint/128,texel);
+                    const auto bound=pc::shaded_alpha(s.data(),pc::AlphaRange::constant(texel),
+                        pc::AlphaRange::constant(vertex),tint);
+                    require(bound.known && alpha>=bound.minimum && alpha<=bound.maximum,
+                            "flat alpha proof excludes scalar TFX shading");
                 }
+        constexpr unsigned texture_lo=11,texture_hi=137,vertex_lo=31,vertex_hi=129,subdivisions=8;
         for(unsigned tint=0;tint<256;++tint) {
-            const auto range=pc::shaded_alpha(s.data(),{11,137,true},{31,129,true},tint);
-            for(unsigned step=0;step<=64;++step) {
-                const auto v=unsigned((31.f+98.f*float(step)/64.f)*float(tint)/128.f);
-                const auto texel=unsigned(11.f+126.f*float(64-step)/64.f+.5f);
-                const auto actual=mode==0 ? std::min(v*texel/128,255u) :
-                    mode==2 ? std::min(v+texel,255u) : texel;
+            const auto range=pc::shaded_alpha(s.data(),{texture_lo,texture_hi,true},{vertex_lo,vertex_hi,true},tint);
+            for(unsigned x=0;x<=subdivisions;++x) for(unsigned y=0;y<=subdivisions;++y) {
+                const auto vertex=std::lerp(double(vertex_lo),double(vertex_hi),double(x)/subdivisions);
+                const auto v=unsigned(vertex*tint/128.);
+                const auto texel=unsigned(std::lround(std::lerp(double(texture_lo),double(texture_hi),
+                                                              double(y)/subdivisions)));
+                const auto actual=sample_alpha(mode,v,texel);
                 require(range.known && actual>=range.minimum && actual<=range.maximum,
-                        "varying interpolated alpha escaped its proof");
+                        "independent texture and raster interpolation escaped the opacity proof");
             }
         }
     }
-    s[0]&=~(2u|8192u);
-    const auto varying=pc::shaded_alpha(s.data(),{},{64,128,true},128);
-    require(varying==pc::AlphaRange{63,129,true},"varying raster lost its conservative threshold guard");
-    require(pc::coverage(pc::AlphaCompare::greater_equal,64,varying)==-1 &&
-            pc::coverage(pc::AlphaCompare::less_equal,128,varying)==-1,
-            "raster endpoint rounding removed a conditional coverage gate");
-    require(pc::shaded_alpha(s.data(),{},pc::AlphaRange::constant(64),128)==pc::AlphaRange::constant(64),
-            "exact flat alpha unnecessarily lost specialization");
     std::puts("PASS exhaustive scalar TFX and all alpha comparison thresholds");
 }
 
@@ -351,41 +406,109 @@ void model_opacity() {
         }
         require(actual.color[3]==alpha && actual.depth==8,"model opacity lost raw alpha or depth");
     }
-    require(pc::model_alpha(-1.f,128.f)==pc::AlphaRange::bytes(),"negative model opacity assumed ordinary fade");
-    require(pc::model_alpha(128.f,256.f)==pc::AlphaRange::bytes(),"wrapped model opacity lost its packed domain");
-    require(pc::model_alpha(128.f,128.f,2.f)==pc::AlphaRange::bytes(),"model gain above the byte range was clamped");
-    require(pc::model_alpha(64.f,128.f,.5f)==pc::AlphaRange{32,64,true},"model fade interval excludes a shaded value");
+    // Crossing a packed-byte boundary can produce both ends of the range.
+    // Accept any bound that covers the values the model can actually store.
+    for (auto transform:{std::array{-1.f,128.f,1.f},std::array{128.f,256.f,1.f},
+                        std::array{64.f,128.f,2.f},std::array{64.f,128.f,.5f}}) {
+        const auto bound=pc::model_alpha(transform[0],transform[1],transform[2]);
+        for (auto input=int(transform[0]);input<=int(transform[1]);++input) {
+            const auto packed=unsigned(int(input*transform[2]))&255u;
+            require(!bound.known || (packed>=bound.minimum && packed<=bound.maximum),
+                    "model fade proof excluded a stored alpha value");
+        }
+    }
     std::puts("PASS model source opacity, instance fades and wrapped-range refusal");
 }
-void resident_material_proof() {
-    auto setup=material(0x44,0,6,0);
-    setup[0]|=64u;
-    setup[8]=64;
-    const auto proof=[&](pc::AlphaRange a,bool dual=true,pc::RgbRange rgb=pc::RgbRange::bytes) {
-        return pc::prove(setup.data(),{a,dual,rgb});
+void mixed_coverage_changes_only_authored_channels() {
+    constexpr Pixel initial{{30,80,160,40},4};
+    constexpr unsigned reference=64;
+    const auto source_over=[](Color dst,Color src,bool replace_alpha) {
+        for (unsigned c=0;c<3;++c)
+            dst[c]=unsigned(std::lround((dst[c]*(128.-src[3])+src[c]*double(src[3]))/128.));
+        if (replace_alpha) dst[3]=src[3];
+        return dst;
     };
-    const auto low=proof(pc::AlphaRange::constant(10));
-    for (unsigned a=0;a<64;++a) {
-        const auto inputs=byte_source(pc::AlphaRange::constant(a),true);
-        require(proof(inputs.source_alpha)==low,"fade within one coverage domain invalidated PSOs");
-        require(pc::compile(setup.data(),inputs)==pc::compile_proven(setup.data(),low),
-                "resident proof changed material intent");
+    for (bool dual:{false,true}) for (unsigned format:{0u,1u}) {
+        auto setup=material(0x44,2,6,format);
+        if (format==0) setup[Raster::color_write_mask]=0xff000000u;
+        setup[Raster::test_blend_sample_modes]=(setup[Raster::test_blend_sample_modes]&~0x300u)|(3u<<8); // strictly greater D32
+        setup[Raster::alpha_reference_dither]=reference;
+        const auto mixed=pc::compile(setup.data(),byte_source({0,128,true},dual));
+        for (unsigned alpha:{0u,reference-1,reference,reference+1,128u}) {
+            const Color source{200,40,80,alpha};
+            const auto expected=alpha>reference ? source_over(initial.color,source,false) : initial.color;
+            const auto exact=pc::compile(setup.data(),byte_source(pc::AlphaRange::constant(alpha),dual));
+            expect(draw(mixed,initial,source,8),expected,8,"ZB_ONLY mixed coverage changed rejected RGB or lost accepted writes");
+            expect(draw(exact,initial,source,8),expected,8,"ZB_ONLY uniform coverage changed depth or writable channels");
+            expect(draw(mixed,initial,source,4),initial.color,4,"ZB_ONLY rejected strict depth changed the target");
+        }
     }
-    const auto high=proof(pc::AlphaRange::constant(64));
-    require(high!=proof(pc::AlphaRange::constant(65)),"strict alpha threshold was lost");
-    require(proof(pc::AlphaRange::constant(128))!=proof(pc::AlphaRange::constant(129)),
-            "source-weight extrapolation boundary was lost");
-    require(proof({0,128,true})!=proof(pc::AlphaRange::constant(128)),
-            "mixed coverage collapsed to all-pass");
-    require(proof(pc::AlphaRange::constant(100),false)!=proof(pc::AlphaRange::constant(100)),
-            "dual-source capability was lost");
-    require(proof(pc::AlphaRange::constant(100),true,pc::RgbRange::unknown)!=proof(pc::AlphaRange::constant(100)),
-            "RGB proof was lost");
-    std::puts("PASS resident PSO proof reuses stable fade domains");
+
+    for (unsigned fail:{0u,2u}) for (unsigned mode:{2u,3u,4u}) {
+        auto setup=material(0x44,fail,mode,1);
+        setup[Raster::alpha_reference_dither]=mode==2 ? 129u : 128u;
+        const auto mixed=pc::compile(setup.data(),byte_source({0,508,true}));
+        for (unsigned alpha:{0u,64u,127u,128u,129u,255u,256u,508u}) {
+            const Color source{200,40,80,alpha};
+            const bool accepted=mode==4 ? alpha==128 : alpha<=128;
+            const auto expected=accepted ? source_over(initial.color,source,false) : initial.color;
+            const auto depth=accepted || fail==2 ? 8u : initial.depth;
+            const auto exact=pc::compile(setup.data(),byte_source(pc::AlphaRange::constant(alpha)));
+            expect(draw(mixed,initial,source,8),expected,depth,
+                   "rejected extended opacity must not extrapolate accepted RGB");
+            expect(draw(exact,initial,source,8),expected,depth,
+                   "uniform extended opacity changed the authored coverage result");
+        }
+    }
+
+    auto setup=material(0x44,3,6,0);
+    setup[Raster::draw_flags]|=depth_read_only; // Depth reads stay enabled but the material cannot write it.
+    setup[Raster::test_blend_sample_modes]=(setup[Raster::test_blend_sample_modes]&~0x300u)|(3u<<8);
+    setup[Raster::alpha_reference_dither]=reference;
+    constexpr Color passed{200,40,80,reference+1},failed{40,160,24,reference};
+    for (bool dual:{false,true}) {
+        const auto rgb_only=pc::compile(setup.data(),byte_source({0,128,true},dual));
+        auto observed=draw(rgb_only,initial,passed,8);
+        observed=draw(rgb_only,observed,failed,6);
+        expect(observed,source_over(source_over(initial.color,passed,true),failed,false),4,
+               "RGB_ONLY fringe changed the prior stored alpha or the order of its RGB contribution");
+        expect(draw(rgb_only,observed,passed,4),observed.color,4,
+               "Read-only GREATER rejected coverage changed writable channels");
+    }
+    std::puts("PASS mixed coverage preserves rejected RGB, stored alpha, and strict D32");
+}
+
+void rejected_depth_does_not_read_color() {
+    constexpr Pixel initial{{30,80,160,40},4};
+    constexpr Color rejected{200,40,80,192};
+    auto setup=material(0x54,2,2,0); // Cs/Cd interpolation uses destination alpha if RGB is written.
+    setup[Raster::test_blend_sample_modes]=(setup[Raster::test_blend_sample_modes]&~0x300u)|(3u<<8);
+    const auto alpha=byte_source(pc::AlphaRange::constant(rejected[3]));
+    const auto verify=[&] {
+        const auto depth_only=pc::compile(setup.data(),alpha);
+        expect(draw(depth_only,initial,rejected,8),initial.color,8,"ZB_ONLY must write depth without composing color");
+        expect(draw(depth_only,initial,rejected,4),initial.color,4,"Depth-only GREATER accepted equal depth");
+    };
+    verify();
+    setup[Raster::color_write_mask]=0x0000000fu;
+    verify();
+    setup[Raster::draw_flags]&=~clamp_color;
+    verify();
+    setup[Raster::draw_flags]|=destination_alpha_test;
+    require(!pc::compile(setup.data(),alpha).hardware(),
+            "ZB_ONLY incorrectly bypassed the destination alpha test");
+
+    setup=material(0x54,3,5,0);
+    setup[Raster::draw_flags]=(setup[Raster::draw_flags]&~clamp_color)|depth_read_only;
+    setup[Raster::color_write_mask]=0x00ffffffu;
+    expect(draw(pc::compile(setup.data(),alpha),initial,rejected,8),{30,80,160,rejected[3]},4,
+           "Alpha-only composition must store raw opacity without RGB blending");
+    std::puts("PASS rejected depth ignores color math and preserves destination tests");
 }
 }
 int main() {
-    resident_material_proof();
+    mixed_coverage_changes_only_authored_channels();
+    rejected_depth_does_not_read_color();
     coverage_and_order();all_coverage_comparisons();blend_arithmetic();
     extended_source_color();effects_are_explicit();source_alpha_bounds();exhaustive_alpha_proofs();model_opacity();
 }

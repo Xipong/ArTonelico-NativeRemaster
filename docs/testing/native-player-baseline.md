@@ -238,7 +238,7 @@ The trace records EE World lease waits of 50 microseconds or longer.
 |---|---|---|
 | `scene-render-passes` | render passes | draw operations |
 | `scene-world-render-passes` | resident World render passes | World paint operations |
-| `scene-world-material-draws` | native material GPU draws | destination effect GPU draws |
+| `scene-world-material-direct-draws` | native material direct draws | destination effect direct draws |
 | `scene-world-effect-copy` | ordered effect snapshot copies | bytes |
 | `scene-world-depth-snapshot` | World exact-Z copy commands | World requests covered by an existing exact snapshot |
 | `scene-pipeline-miss` | exact PSO key | success |
@@ -265,13 +265,46 @@ measures the whole GPU queue. The window title displays a sampled GPU-time
 estimate. Set `PS2_GPU_WGPU_TIME` to collect CPU timings, including the time
 spent by the submit worker.
 
-The bounded source trace also reports `[world-materials]` with actual native
-material draws, destination effect draws, color/depth snapshot copies and
-bytes. Ordinary World materials use hardware blending and depth directly.
-Only explicit effects that read the destination request an ordered snapshot;
-World has no per-primitive gather arena or deferred resolve waves. The
-`scene-destination-copy` and `scene-exact-z-copy` counters exclude World
-copies, which are attributed by `scene-world-effect-copy`.
+The bounded trace emits one `[draw-frame]` row per sealed source scene and
+per submitted interpolated scene. Source counters span ordered work between
+source seals, including early encode submissions. Sample counters cover all
+submitted command buffers of that sample. Join by `route`, `source`, `next`
+and `serial`. Sample offsets and spans are in nanoseconds. The `submissions`
+field counts contributing command buffers.
+
+| Field | Unit |
+|---|---|
+| `source_objects` | World source records admitted to the renderer or enumerated by the sample tape, before draw elimination |
+| `visible_objects` | World source records surviving renderer admission and coarse culling, including conservatively admitted records |
+| `direct_draw_calls` | Direct calls for the scene, including World, Screen, authored effects and native surface passes |
+| `indirect_api_calls` | HAL draw-indirect calls |
+| `indirect_backend_calls` | Backend indirect calls, including fixed-range calls on devices without count support |
+| `indirect_candidates` | World candidates evaluated by GPU visibility |
+| `indirect_draws` | GPU-generated indirect draws with nonempty arguments after compaction and instancing |
+| `material_buckets` | World material binding groups encountered in raster order |
+| `coverage_passes` | Emitted World draws belonging to a multipass coverage recipe |
+
+Draw counts cover scene construction. Swapchain blits and host overlays live
+in the presentation route. A World source record may describe a mesh or one
+authored placement. Per-pixel alpha, depth and occlusion still act during raster.
+
+The GPU count is copied only inside the diagnostic range and mapped after
+submission with the ordinary completion poll. A missing GPU result is
+reported as `-1` for `visible_objects` and `indirect_draws`. For a detailed
+trace, also set `AT1_WORLD_DRAW_SPLIT_TRACE=1`. Join the count and roster from
+`[draw-indirect-bucket]` to `[world-bucket-boundary]` by the frame key and
+`flush`, `block` and `bucket`. The roster contains block-local candidate IDs
+in raster order. Use the bucket's `first_candidate` to map them to its World
+paint ordinals. Boundary reason bits from low to high are material, alpha
+coverage, depth domain, scissor, texture, GPU resource page, composition
+order and indirect block. Several bits can describe one boundary.
+
+`[world-materials]` also reports direct World material and effect draws,
+color/depth snapshot copies and bytes. Ordinary World materials use
+hardware blending and depth directly. Effects that read the destination
+request an ordered snapshot. The `scene-destination-copy` and
+`scene-exact-z-copy` counters count Screen copies, and
+`scene-world-effect-copy` counts World copies.
 
 An optional startup `AT1_RENDER_WARM_KEYS` comma-separated list of up to
 32 entries isolates a PSO cold miss from ongoing work. Bare decimal or hex

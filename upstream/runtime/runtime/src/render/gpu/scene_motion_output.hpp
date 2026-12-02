@@ -1,6 +1,7 @@
 #pragma once
 
 #include "at1/motion_presenter.hpp"
+#include "ps2/at1_draw_trace.hpp"
 #include <algorithm>
 #include <bit>
 #include <limits>
@@ -18,8 +19,8 @@ class SceneMotionOutput {
     using Source = ::at1::wgpu_scene::MotionSource;
     using Slot = ::at1::wgpu_scene::MotionSlot;
     using Renderer = ::at1::wgpu_scene::EffectRenderer;
-    struct ReleaseEncoder { void operator()(At1HalEncoder e) const { at1HalEncoderRelease(e); } };
-    struct ReleaseCommands { void operator()(At1HalCommandBuffer c) const { at1HalCommandBufferRelease(c); } };
+    struct ReleaseEncoder { void operator()(At1HalEncoder e) const { draw_trace::release(e); } };
+    struct ReleaseCommands { void operator()(At1HalCommandBuffer c) const { draw_trace::release(c); } };
 public:
     static constexpr unsigned max_chunks=::at1::wgpu_scene::MotionScene::max_encoder_count;
     using Encoder = std::unique_ptr<std::remove_pointer_t<At1HalEncoder>,ReleaseEncoder>;
@@ -137,7 +138,7 @@ public:
     bool record(const Slot &slot, const Renderer &renderer, auto &&submit) {
         const auto recording=prepare(slot,renderer);
         if (!recording) return false;
-        const Commands commands{at1HalEncoderFinish(recording.encoders.front().get(),nullptr)};
+        const Commands commands{draw_trace::finish(recording.encoders.front().get())};
         return submitted(recording.target,recording.receipt,commands ? submit(commands.get()) : Fence{});
     }
     Target::Lease claim(const Slot &slot) noexcept { return presenter_.take_ready(slot); }

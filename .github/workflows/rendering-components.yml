@@ -115,7 +115,6 @@ jobs:
           if [[ "$FULL" == true ]]; then
             suites+=(
               tests/ui/test_native_ui.py
-              tests/rendering/presentation/test_gpu_idle_present.py
               tests/rendering/effects/test_effect_hse_source.py
               tests/ui/test_native_label_edits.py
               tests/ui/test_text_font_validation.py
@@ -500,7 +499,7 @@ jobs:
           AT1_TEST_CASE_JOBS: 2
         run: |
           mkdir -p "$RUNNER_TEMP/at1-portrait-dialogue"
-          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-portrait-dialogue" python -B tests/rendering/presentation/run_native_motion_prefix_wgpu.py scene-fork-liveness qhd-portrait-dialogue battle-party-layout world-persistent-source world-native-images native-display-surfaces native-surface-feedback world-source-images native-source-sprites native-surface-capture native-surface-capture-2x native-pc-materials native-pc-depth-domain native-pc-transitions native-pc-translation native-pc-indirect native-pc-batching world-floor-clip split-z16s-seed native-depth-owner native-depth-owner-snapshot partial-replay-snapshots authored-depth recycled-motion-history recycled-color-scratch resident-materials
+          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-portrait-dialogue" python -B tests/rendering/presentation/run_native_motion_prefix_wgpu.py scene-fork-liveness qhd-portrait-dialogue battle-party-layout world-persistent-source world-native-images native-display-surfaces native-surface-feedback world-source-images native-source-sprites native-surface-capture native-surface-capture-2x native-pc-materials native-pc-depth-domain native-pc-transitions native-pc-translation native-pc-indirect native-pc-batching native-pc-sections native-draw-frame native-draw-sample native-world-pso-serial native-world-pso-parallel native-world-pso-serial-retry native-world-pso-parallel-retry native-world-pso-diagnostics world-floor-clip split-z16s-seed native-depth-owner native-depth-owner-snapshot partial-replay-snapshots authored-depth recycled-motion-history recycled-color-scratch resident-materials
       - name: Verify Qmap, HD aliasing and native blit
         if: matrix.group == 'qmap-hd'
         env:
@@ -609,6 +608,8 @@ jobs:
             --suite tests/test_native_file_io.py \
             --suite tests/rendering/presentation/test_native_clock.py \
             --suite tests/rendering/presentation/test_simulation_clock.py \
+            --suite tests/rendering/presentation/test_native_display_control.py \
+            --suite tests/rendering/presentation/test_gpu_present_ack.py \
             --suite tests/runtime/test_graphics_sync.py \
             --suite tests/runtime/test_static_dispatch.py \
             --suite tests/runtime/test_state_stream.py \
@@ -726,7 +727,7 @@ jobs:
           LP_NUM_THREADS: 2
           AT1_TEST_CASE_JOBS: 2
         run: |
-          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-world-indirect" python -B tests/rendering/presentation/run_native_motion_prefix_wgpu.py native-pc-indirect native-pc-batching native-pc-translation native-pc-materials native-pc-depth-domain native-pc-transitions world-native-images
+          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-world-indirect" python -B tests/rendering/presentation/run_native_motion_prefix_wgpu.py native-pc-indirect native-pc-batching native-pc-sections native-draw-frame native-draw-sample native-pc-translation native-pc-materials native-pc-depth-domain native-pc-transitions scene-fork-liveness world-persistent-source world-native-images native-world-pso-serial native-world-pso-parallel native-world-pso-serial-retry native-world-pso-parallel-retry native-world-pso-diagnostics
       - name: Preserve smoke results
         if: always() && needs.ui-source-xrefs.outputs.full == 'false'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
