@@ -59,8 +59,8 @@ def make_slices(folder, output, *, elf_path=ELF):
     # callees throw; there are no native-consumer success stubs.
     spans = {
         '000C': [(0x130adc,0x131a8c),(0x131a8c,0x132e54),(0x132fec,0x133ad0)],
-        '0003': [(0x10e5ec,0x10e79c),(0x10ecbc,0x10ed04)],
-        '0005': [(0x116510,0x116588),(0x117164,0x117358),(0x117638,0x117648)],
+        '0003': [(0x10d908,0x10d980),(0x10e5ec,0x10e79c),(0x10ecbc,0x10ed04)],
+        '0005': [(0x114ccc,0x114f44),(0x116510,0x116588),(0x117164,0x117358),(0x117638,0x117648)],
         '0006': [(0x118fe4,0x119060)],
         '0007': [(0x11e0ec,0x11e2dc),(0x11e830,0x11efbc)],
         '0004': [(0x1138b4,0x113900)],
@@ -87,6 +87,10 @@ def make_slices(folder, output, *, elf_path=ELF):
         for lo, hi in ranges:
             raw = src[src.index(f'L_{lo:08X}:'):src.index(f'L_{hi:08X}:')]
             receipt[f'{unit}:{lo:08x}-{hi:08x}'] = hashlib.sha256(raw.encode()).hexdigest()
+            if (lo, hi) == (0x114ccc, 0x114f44):
+                # The IM sprite writer also hosts an unrelated settings observer.
+                # Run its original packet writer with the controlled footer context.
+                raw = raw.replace(ins.root_meter_insertion(), '', 1)
             raw = raw.replace('L_00131C90:\n', 'L_00131C90:\n    fixture_dialogue_packet(c);\n', 1)
             raw = raw.replace('ps2::at1_dialogue_pointer::session().finish_balloon(', 'fixture_balloon_return(')
             # Equivalent to the parent's required observe-first composition;

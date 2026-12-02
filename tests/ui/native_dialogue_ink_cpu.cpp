@@ -141,7 +141,44 @@ int main(int argc,char **argv) { try {
     const std::string_view scenario=argv[1];
     ui::install(submit,nullptr);labels::label_font=glyph;
     auto cpu=prepare();
-    if(scenario=="glyph-capacity") {
+    if(scenario=="empty-reveal") {
+        namespace dialogue=at1::dialogue_scene;
+        constexpr unsigned stack=frame+labels::dialogue_frame;
+        struct Completion {dialogue::Edge edge;std::uint64_t serial;};
+        static std::vector<Completion> completions;
+        dialogue::source_now.store(+[]() -> std::uint64_t {return 41;});
+        dialogue::enqueue.store(+[](dialogue::Edge edge,const dialogue::Ticket &ticket) {
+            completions.push_back({edge,ticket.serial});return true;
+        });
+        ::at1::camera::publish_x_scale(::at1::camera::x_scale({16,9}));
+        const dialogue::Placement moved{{8,40,226,150},-54,8};
+        for (const auto outcome:{dialogue::Edge::finish_empty_body,dialogue::Edge::finish,dialogue::Edge::cancel}) {
+            const unsigned canvas_before=submitted;
+            const auto events_before=completions.size();
+            cpu=prepare();
+            dialogue::begin(slot,stack,ctx,moved);
+            if (outcome!=dialogue::Edge::cancel) {
+                check(labels::begin_dialogue(cpu,codec),"reveal owner refused its text");
+                if (outcome==dialogue::Edge::finish) record(0,14,55);
+                check(labels::finish_dialogue(cpu,codec)==2,"native reveal failed to finish");
+            } else {
+                st8(source,'Z');
+                check(!labels::begin_dialogue(cpu,codec) && labels::finish_dialogue(cpu,codec)==0,
+                      "unsupported body obtained an ink receipt");
+            }
+            dialogue::leave(stack,slot,ctx,true);
+            check(completions.size()==events_before+2 && completions[events_before].edge==dialogue::Edge::begin &&
+                  completions[events_before].serial==completions.back().serial && completions.back().edge==outcome &&
+                  submitted==canvas_before+unsigned(outcome==dialogue::Edge::finish),
+                  "empty reveal, visible ink and body refusal lost their distinct results");
+        }
+        ::at1::camera::publish_x_scale(::at1::camera::x_scale({4,3}));
+        const auto events_before=completions.size();
+        dialogue::begin(slot,stack,ctx,moved);
+        check(completions.size()==events_before,"classic aperture received a widescreen placement");
+        dialogue::enqueue.store(nullptr);
+        dialogue::source_now.store(nullptr);
+    } else if(scenario=="glyph-capacity") {
         for(auto *cache:{&labels::label_renderer,&labels::dialogue_renderer}) {
             check(cache->bind(capacity_outline,80),"capacity font bind");
             capacity_calls=0;capacity_support_all=false;

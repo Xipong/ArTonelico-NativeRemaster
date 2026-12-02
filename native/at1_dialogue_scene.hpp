@@ -75,7 +75,7 @@ struct Receipt {
         return bool(*this) && generation && scanout==frame && frame>=source;
     }
 };
-enum class Edge : std::uint32_t { begin, finish, cancel };
+enum class Edge : std::uint32_t { begin, finish, cancel, finish_empty_body };
 using Source = std::uint64_t (*)();
 using Enqueue = bool (*)(Edge, const Ticket &);
 inline std::atomic<Source> source_now{};
@@ -84,7 +84,7 @@ namespace producer {
 struct Scope {
     Ticket ticket;
     std::uint32_t stack{}, draw_context{};
-    bool body{};
+    Edge body{Edge::cancel};
 };
 inline thread_local Scope open;
 inline thread_local std::uint64_t serial{};
@@ -110,15 +110,17 @@ inline void begin(std::uint32_t slot, std::uint32_t stack, std::uint32_t context
     const Ticket ticket{frame,producer::serial+1,slot,scale,placement,actor_tip,body_dx,tip_dx,portrait,chrome_only};
     if (!ticket.shift().value_or(0))return;
     producer::serial=ticket.serial;
-    if (post(Edge::begin,ticket))producer::open={ticket,stack,context,false};
+    if (post(Edge::begin,ticket))producer::open={ticket,stack,context};
 }
 inline std::uint64_t serial_for(std::uint64_t source,std::uint32_t slot,float scale) {
     const auto &ticket=producer::open.ticket;
     return ticket.source==source && ticket.slot==slot && ticket.x_scale==scale ? ticket.serial : 0;
 }
-inline void admit_body(std::uint32_t slot,std::uint32_t stack,std::uint32_t context) {
+inline void admit_body(std::uint32_t slot,std::uint32_t stack,std::uint32_t context,bool has_ink) {
     auto &current=producer::open;
-    current.body=current.ticket.slot==slot && current.stack==stack && current.draw_context==context;
+    current.body=Edge::cancel;
+    if (current.ticket.slot==slot && current.stack==stack && current.draw_context==context)
+        current.body=has_ink ? Edge::finish : Edge::finish_empty_body;
 }
 inline void finish_chrome(std::uint32_t stack,std::uint32_t slot,std::uint32_t context) {
     const auto &open=producer::open;
@@ -135,8 +137,8 @@ inline void leave(std::uint32_t stack,std::uint32_t slot,std::uint32_t context,b
     const auto source=source_now.load(std::memory_order_acquire);
     const auto post=enqueue.load(std::memory_order_acquire);
     if (!post)return;
-    const bool complete=body_return && current.body && current.ticket.slot==slot &&
+    const bool complete=body_return && current.ticket.slot==slot &&
         current.draw_context==context && source && current.ticket.source==source();
-    post(complete ? Edge::finish : Edge::cancel,current.ticket);
+    post(complete ? current.body : Edge::cancel,current.ticket);
 }
 } // namespace at1::dialogue_scene

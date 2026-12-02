@@ -249,6 +249,7 @@ class RetailInstrumentationTests(unittest.TestCase):
         units.add('0085')  # recipe message producer
         units.add(Path(ui.ATTACK_CAPTION_UNIT).stem.removeprefix('unit_'))
         units.add(Path(ui.CRAFTING_HEADING_UNIT).stem.removeprefix('unit_'))
+        units.add(Path(ui.SAVE_LOCATION_UNIT).stem.removeprefix('unit_'))
         for pins in (ui.ITEM_NAMES_AOT, ui.DIALOGUE_AOT, ui.HELP_AOT, ui.PICKUP_PINS, ui.BATTLE_NUMBER_AOT):
             units.update(unit for unit, *_ in pins)
         units.update(f'{(pc - 0x100000) // 0x4000:04X}' for pc in text.HOOKS)
