@@ -60,26 +60,29 @@ static void mode5_cpu_test() {
     auto plan=recipe::plan_mode5(*in,true);
     assert(plan);
     auto group=recipe::Compiler::compile(*in,src);
-    assert(group && group->surfaces.size()==3 && group->images.size()==1);
-    unsigned clears=0,paints=0,waves=0,sprites=0,projected=0;
+    assert(group && group->images.size()==1);
+    unsigned waves=0,sprites=0,projected=0;
+    const auto &paint=std::get<model::HseDraw>(group->passes[1]);
+    assert(paint.material==model::Material{});
     for (const auto &pass:group->passes) {
-        if (std::holds_alternative<model::Clear>(pass)) ++clears;
-        if (const auto *paint=std::get_if<model::HseDraw>(&pass)) {
-            ++paints; assert(paint->material==model::Material{});
-        }
         if (const auto *draw=std::get_if<model::SurfaceDraw>(&pass)) {
-            assert(draw->target==0 && draw->source>0 && draw->source<3);
+            assert(draw->target==0 && draw->source==paint.target);
             projected+=draw->resident ? unsigned(std::max(1.f,draw->resident->wave[3])) : draw->sprites.size();
             if (draw->wave) { ++waves; assert(draw->wave->axis==at1::effect_wave::Axis::vertical_bands); }
             else ++sprites;
         }
     }
-    assert(clears==2 && paints==2 && waves==4 && sprites==2);
+    assert(waves==4 && sprites==2);
     assert(projected>sprites && "wave bands are resident instances, not CPU-projected vertices");
     auto missing=src; missing.projection.reset();
     assert(!recipe::Compiler::compile(*in,missing));
     auto invalid=*in; invalid.actor.material.rgba[3]=128;
-    assert(!recipe::Compiler::compile(invalid,src)); // direct projected HSE is not owned
+    assert(!recipe::Compiler::compile(invalid,src)); // direct projected HSE requires the live matrix
+    auto direct=src;
+    direct.hse_projection=recipe::Source::HseProjection{*src.projection,true};
+    const auto direct_group=recipe::Compiler::compile(invalid,direct);
+    assert(direct_group && std::ranges::any_of(direct_group->passes,
+        [](const auto &pass){return std::holds_alternative<model::ImageQuad>(pass);}));
     invalid=*in; invalid.flags|=std::uint64_t{1}<<13;
     assert(!recipe::Compiler::compile(invalid,src));
     invalid=*in; invalid.layers[0].alpha=65;
@@ -94,24 +97,25 @@ static void mode5_cpu_test() {
 
 #ifdef AT1_RECIPE_RETAIL
 static void mode5_compare(const model::Group &native,const model::Group &retail) {
-    assert(native.surfaces.size()==retail.surfaces.size() && native.images.size()==retail.images.size());
-    assert(native.passes.size()==retail.passes.size());
-    for (unsigned i=0;i<native.surfaces.size();++i) assert(native.surfaces[i].clip==retail.surfaces[i].clip);
+    assert(native.surfaces.front().clip==retail.surfaces.front().clip && native.images.size()==retail.images.size());
     for (unsigned i=0;i<native.images.size();++i) {
         assert(native.images[i].ordinal==retail.images[i].ordinal);
         const auto &a=std::get<model::Image::Indexed>(native.images[i].pixels);
         const auto &b=std::get<model::Image::Indexed>(retail.images[i].pixels);
         assert(a && b && a->palette==b->palette && a->indices==b->indices);
     }
-    for (unsigned i=0;i<native.passes.size();++i) {
-        const auto &a=native.passes[i], &b=retail.passes[i];
-        assert(a.index()==b.index());
-        if (const auto *clear=std::get_if<model::Clear>(&a)) {
-            const auto &other=std::get<model::Clear>(b);
-            assert(clear->target==other.target && clear->rgba==other.rgba);
-        } else if (const auto *paint=std::get_if<model::HseDraw>(&a)) {
-            const auto &other=std::get<model::HseDraw>(b);
-            assert(paint->target==other.target && paint->depth==other.depth && paint->material==other.material);
+    const auto &clear=std::get<model::Clear>(native.passes[0]);
+    const auto *paint=std::get_if<model::HseDraw>(&native.passes[1]);
+    auto cursor=native.passes.begin()+2;
+    unsigned source_id{};
+    for (const auto &b:retail.passes) {
+        if (const auto *other=std::get_if<model::Clear>(&b)) {
+            source_id=other->target;
+            assert(clear.rgba==other->rgba && native.surfaces[clear.target].clip==retail.surfaces[source_id].clip);
+        } else if (const auto *expected=std::get_if<model::HseDraw>(&b)) {
+            assert(paint);
+            const auto &other=*expected;
+            assert(paint->depth==other.depth && paint->material==other.material);
             assert(paint->color_mask==other.color_mask && paint->projection.has_value()==other.projection.has_value());
             assert(paint->transform.origin.x16==other.transform.origin.x16 && paint->transform.origin.y16==other.transform.origin.y16);
             assert(paint->transform.x_scale==other.transform.x_scale && paint->transform.y_scale==other.transform.y_scale);
@@ -124,9 +128,45 @@ static void mode5_compare(const model::Group &native,const model::Group &retail)
                 assert(u.image==v.image && u.u==v.u && u.v==v.v && u.width==v.width && u.height==v.height);
                 assert(u.rotation==v.rotation && u.x==v.x && u.y==v.y && u.x_scale==v.x_scale && u.y_scale==v.y_scale);
             }
+        } else if (const auto *expected=std::get_if<model::ImageQuad>(&b)) {
+            assert(cursor!=native.passes.end());
+            const auto &draw=std::get<model::ImageQuad>(*cursor++);
+            assert(draw.source && draw.target==expected->target && draw.image==expected->image &&
+                   draw.material==expected->material && draw.scissor==expected->scissor);
+            const auto &local=*draw.source;
+            if (expected->source) {
+                assert(local.x==expected->source->x && local.y==expected->source->y && local.uv16==expected->source->uv16);
+                assert(source_matrix(local)==source_matrix(*expected->source));
+                continue;
+            }
+            const unsigned count=local.rectangle ? 2 : 4;
+            std::array<at1::effect_projection::FloatCorner,4> corners{};
+            std::uint32_t status{};
+            const auto evaluate=[&](const auto &axis,unsigned corner) {
+                const auto word=[](float x){return std::bit_cast<std::uint32_t>(x);};
+                return std::bit_cast<float>(ps2::fp::ee::add(status,
+                    ps2::fp::ee::add(status,word(axis[0]),word(corner&1 ? axis[1] : -axis[1])),
+                    word(corner&2 ? axis[2] : -axis[2])));
+            };
+            for (unsigned i=0;i<count;++i) {
+                const unsigned corner=local.rectangle && i==1 ? 3 : i;
+                corners[i]={evaluate(local.x,corner),evaluate(local.y,corner),0};
+            }
+            auto projector=at1::effect_projection::Projector::prepare({32,source_matrix(local)});
+            assert(projector);
+            const auto projected=projector->project_hse(corners,count);
+            assert(projected && !projected->culled);
+            for (unsigned i=0;i<4;++i) {
+                const auto &p=projected->corners[i];
+                const auto &q=expected->vertices[i];
+                assert(p.x16==q.x16 && p.y16==q.y16 && p.z==q.z);
+                assert(local.uv16[(i&1) ? 2 : 0]==q.u16 && local.uv16[(i&2) ? 3 : 1]==q.v16);
+            }
         } else {
-            const auto draw=expanded_surface(std::get<model::SurfaceDraw>(a)),other=expanded_surface(std::get<model::SurfaceDraw>(b));
-            assert(draw.source==other.source && draw.target==other.target && draw.material==other.material && draw.scissor==other.scissor);
+            assert(cursor!=native.passes.end());
+            const auto draw=expanded_surface(std::get<model::SurfaceDraw>(*cursor++)),other=expanded_surface(std::get<model::SurfaceDraw>(b));
+            assert(draw.source==clear.target && other.source==source_id && draw.target==other.target &&
+                   draw.material==other.material && draw.scissor==other.scissor);
             assert(draw.wave.has_value()==other.wave.has_value() && draw.sprites.size()==other.sprites.size() && draw.quads.size()==other.quads.size());
             assert(draw.quads.empty());
             if (draw.wave) {
@@ -139,7 +179,7 @@ static void mode5_compare(const model::Group &native,const model::Group &retail)
                 for (unsigned k=0;k<2;++k) {
                     const auto &u=draw.sprites[j].vertices[k],&v=other.sprites[j].vertices[k];
                     if (u.u16!=v.u16 || u.v16!=v.v16) {
-                        std::fprintf(stderr,"mode5 UV pass=%u sprite=%u corner=%u native=%d,%d retail=%d,%d\n",i,j,k,u.u16,u.v16,v.u16,v.v16);
+                        std::fprintf(stderr,"mode5 UV sprite=%u corner=%u native=%d,%d retail=%d,%d\n",j,k,u.u16,u.v16,v.u16,v.v16);
                         std::abort();
                     }
                     if (!draw.sprites[j].culled) assert(u.x16==v.x16 && u.y16==v.y16 && u.z==v.z);
@@ -147,6 +187,7 @@ static void mode5_compare(const model::Group &native,const model::Group &retail)
             }
         }
     }
+    assert(cursor==native.passes.end());
 }
 
 static void mode5_retail_test(Resources &res,recipe::Source src) {
@@ -166,10 +207,14 @@ static void mode5_retail_test(Resources &res,recipe::Source src) {
     st16(registry,2);st32(registry+4,table);st32(registry+8,arena);st32(registry+12,allocations);st16(registry+16,1);
     st32(allocations,start);st8(table+8,3);st32(table+12,arena+516);st32(table+16,arena+4);
     for (unsigned i=0;i<3;++i) { st8(arena+516+i,1);st32(arena+4+4*i,start+48+28*i); }
+    st32(0xc26520,128);st32(0xc26524,128);st32(0xc26528,1);
     unsigned admitted=0,refused=0;
     for (unsigned flags:{0x100u,0x500u,0x700u,0x1500u,0x1700u})
-      for (auto count:{std::int8_t{-1},std::int8_t{0},std::int8_t{1},std::int8_t{3}}) {
+      for (auto count:{std::int8_t{-1},std::int8_t{0},std::int8_t{1},std::int8_t{3}})
+      for (std::uint8_t alpha:{83,128}) {
         auto input=mode5_snapshot();
+        put(input.actor,119,alpha);
+        src.hse_projection=recipe::Source::HseProjection{*src.projection,true};
         put(input.effect,44,count);
         put(input.effect,256,std::uint64_t{0x1000000000000017}|flags);
         std::memcpy(g_ram+owner,input.effect.data(),input.effect.size());
@@ -189,13 +234,14 @@ static void mode5_retail_test(Resources &res,recipe::Source src) {
         set32(c.r[4],owner);set32(c.r[16],owner);set32(c.r[29],sp);set32(c.r[28],gp);
         st64(sp+8,0x1db8e8);
         bind_source_camera(c,src,owner);
+        st32(0xd01850+1156,1);
         const auto memory_before_bind=std::vector<std::uint8_t>(g_ram,g_ram+kRamSize);
         auto bound=binding::bind_mode5(c,{src.scene,src.scissor},session);
         assert(std::memcmp(memory_before_bind.data(),g_ram,kRamSize)==0);
         assert(bound.value.has_value()==compiled.has_value());
         if (bound.value) {
             assert(bound.refusal==binding::Refusal::none);
-            mode5_compare(*compiled,bound.value->group);
+            if (!compiled->passes.empty()) mode5_compare(*compiled,bound.value->group);
             compiled=std::move(bound.value->group);
         }
         struct Output { Resources *resources; std::optional<model::Group> group; } observed{&res,{}};
@@ -205,12 +251,20 @@ static void mode5_retail_test(Resources &res,recipe::Source src) {
                     assert(ordinal==11);return static_cast<Output*>(p)->resources->atlas;
                 },
                 [](void *p,model::Group &&group) noexcept { static_cast<Output*>(p)->group=std::move(group); }});
+            namespace cut=ps2::at1_effect_graph_cut;
+            cut::stage_guest(1);
+            cut::Scoped retained(c,true,true,cut::Author::mode5);
+            assert(cut::pending());
+            // Execute the unmodified reference writers while checking whether
+            // the production continuation would consume the same direct draw.
             gen::unit_001F(c,188,0);
             assert(c.pc==0x17f270 && c.r[29].w[0]==sp);
+            cut::finish(c,cut::Author::mode5);
+            assert(!cut::pending());
         }
         assert(std::memcmp(g_ram+actor,input.actor.data(),input.actor.size())==0);
         assert(ld32(owner+88)==400 && ld32(owner+56)==24);
-        assert(ld64(owner+256)==((state->flags&~0xffULL)|((flags&0x400) ? 83u : 0x17u)));
+        assert(ld64(owner+256)==((state->flags&~0xffULL)|((flags&0x400) ? unsigned(alpha) : 0x17u)));
         if (!compiled) { ++refused;continue; }
         ++admitted;
         if (compiled->passes.empty()) { assert(!observed.group);continue; }
@@ -220,7 +274,7 @@ static void mode5_retail_test(Resources &res,recipe::Source src) {
         if (count==3 && (flags==0x500 || flags==0x700)) at1_mode5_wgpu_compare(*observed.group,*compiled);
 #endif
       }
-    assert(admitted==20 && refused==0);
+    assert(admitted==40 && refused==0);
     std::printf("mode5 retail recipe: admitted=%u refused=%u\n",admitted,refused);
 }
 #endif

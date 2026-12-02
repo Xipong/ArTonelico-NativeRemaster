@@ -405,12 +405,21 @@ template<Author Kind> inline auto bind_author(const Cpu &c, SceneClip scene, con
         detail::Resources res{session,input->actor.animation_table,input->actor.animation,
                               resource_id,{},Refusal::hse_owner};
         const bool direct_hse=[&] {
-            if constexpr (Kind==Author::plain || Kind==Author::layered) {
+            if constexpr (Kind==Author::mode5) {
+                return std::ranges::any_of(plan->trailing.draws,recipe::mode5_direct_hse);
+            } else if constexpr (Kind==Author::plain || Kind==Author::layered) {
                 for (const auto *gen:{&plan->leading,&plan->middle,&plan->trailing})
                     if (std::ranges::any_of(gen->draws,[](const auto &draw){return draw.direct_hse;})) return true;
             }
             return false;
         }();
+        if constexpr (Kind==Author::mode5) {
+            // Direct HSE keeps the wrapper's source atlas alpha policy.
+            constexpr auto opacity=0x00c26520u;
+            if (direct_hse && (detail::read<std::uint32_t>(opacity)!=128 ||
+                               detail::read<std::uint32_t>(opacity+4)!=128 || detail::read<std::uint32_t>(opacity+8)!=1))
+                return reject(Refusal::opacity);
+        }
         const bool painted=[&] {
             if constexpr (Kind==Author::mode5) return plan->leading.paint || plan->trailing.paint;
             else return plan->leading.paint || plan->middle.paint || plan->trailing.paint;
