@@ -14,6 +14,7 @@ int recording_benchmark(int argc,char **argv) {
     need(samples && samples<=1000 && warmup<=100 && instances && instances<=2200,"bounded recording benchmark inputs");
     need(gpu::init(Mode::primary) && g_pc_scene,"headless benchmark renderer initialization");
     initialize(PSMCT32);
+    hw::scene_motion_capture(true);
     need(g_gpu.world_indirect && g_gpu.world_indirect_count,"counted indirect benchmark capabilities");
     auto base=shared_recipe(PSMCT32,0x8101,at1_tim2_transfer::kNativeSourceBit|0x50434d8101ull);
     std::vector<Recipe> recipes;

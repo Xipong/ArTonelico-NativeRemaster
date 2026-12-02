@@ -7,6 +7,7 @@ void instance_motion() {
     pc_track_materials=true;
     for (unsigned format:{PSMCT24,PSMCT32}) for (bool split:{false,true}) {
         initialize(format);
+        hw::scene_motion_capture(true);
         Layer layer;layer.x=8;layer.y=8;layer.w=16;layer.h=24;layer.z=120;
         layer.blend=Blend::over;
         layer.image=at1_tim2_transfer::kNativeSourceBit|(0x50434d3200ull+split);
