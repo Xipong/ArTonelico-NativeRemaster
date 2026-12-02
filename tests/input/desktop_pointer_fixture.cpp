@@ -294,7 +294,8 @@ void field_source_input(){
  // Genuine stick motion and keyboard D-pad retain the exact candidate that
  // original code produced. A press edge without motion also wins the tick.
  for(const auto &[lx,held,pressed,manual_move]: {
-     std::tuple{220,0xffff0000u,0u,true},std::tuple{128,0xffff0020u,0u,true},std::tuple{128,0xffff0000u,0x2000u,false}}) {
+     std::tuple{220,0xffff0000u,0u,true},std::tuple{128,0xffff0020u,0u,true},
+     std::tuple{128,0xffff0000u,0x2000u,false},std::tuple{128,0xffff0000u,0x0200u,false}}) {
    const auto frame=static_cast<unsigned>(ps2::test_frame+1);
    next_picture(frame);click(frame);
    ram[0xadea6a]=lx;ps2::st32(0xadea28,held);ps2::st32(0xadea30,pressed);

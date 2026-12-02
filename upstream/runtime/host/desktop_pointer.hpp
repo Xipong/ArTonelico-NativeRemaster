@@ -47,8 +47,9 @@ public:
     bool submit(const PointerDispatch &dispatch,std::uint64_t frame) {
         std::lock_guard lock(mutex_);
         auto command=dispatch.command;
+        const bool stop_field=command.action==PointerAction::cancel && field_cancel_available();
         if(dispatch.epoch!=epoch_ || dispatch.space!=surface_.space || dispatch.viewport_revision!=environment_.viewport_revision ||
-           dispatch.widescreen!=environment_.widescreen || !fresh(frame) || command.frame>frame || frame-command.frame>2 ||
+           dispatch.widescreen!=environment_.widescreen || (!stop_field && !fresh(frame)) || command.frame>frame || frame-command.frame>2 ||
            (command.action==PointerAction::cancel && !surface_.can_cancel))return false;
         if(command.action==PointerAction::position) {
             // A final release may cross a publication boundary, but never a
@@ -110,16 +111,15 @@ public:
         surface_geometry_.reset();
         size_ = 0; capture_={};surface_admitted_=false;++epoch_;
     }
-    // The presenter owns the visible image; only EE publishes its input
-    // surface. A mixed motion image has no complete field camera receipt.
-    // Do not enqueue a new world click against the last original. Cancel and
-    // already queued source clicks retain their original input authority.
+    // The presenter names the visible picture immediately. The EE input
+    // surface can trail that notification while it drains the same ACK.
     void shown_scene(std::uint32_t timeline, std::uint64_t source, bool mixed_motion, GeometryReceipt geometry={},
                      unsigned playout_ticks=0) {
         std::lock_guard lock(mutex_);
         if (!source || timeline!=scene_timeline_ || source<shown_scene_) return;
         shown_scene_=source;
         mixed_scene_=mixed_motion;
+        world_right_frame_=0;
         shown_geometry_=std::move(geometry);
         if (!mixed_motion) {
             original_scene_=source;
@@ -133,22 +133,25 @@ public:
     }
     // Actual optional display, with no new source acknowledgement. It may
     // show an older retained original or a mixed world with unchanged UI.
-    void shown_optional_scene(std::uint32_t timeline,std::uint64_t source,bool mixed_motion,GeometryReceipt geometry={}) {
+    void shown_optional_scene(std::uint32_t timeline,std::uint64_t source,bool mixed_motion,
+                              GeometryReceipt geometry={},std::uint64_t world_right_frame=0) {
         std::lock_guard lock(mutex_);
         if (!source || timeline!=scene_timeline_) return;
         shown_scene_=source;mixed_scene_=mixed_motion;shown_geometry_=std::move(geometry);
+        world_right_frame_=mixed_motion && source<world_right_frame ? world_right_frame : 0;
     }
     void reset_scene_timeline(std::uint32_t timeline) {
         std::lock_guard lock(mutex_);
         scene_timeline_=timeline;
-        shown_scene_=original_scene_=0;
+        shown_scene_=original_scene_=world_right_frame_=0;
+        if (surface_.world_pick) {size_=0;surface_admitted_=false;++epoch_;}
         surface_playout_ticks_=original_playout_ticks_=0;
         mixed_scene_=false;
         shown_geometry_.reset();
     }
     void forget_scene() {
         std::lock_guard lock(mutex_);
-        shown_geometry_.reset();original_scene_=0;surface_playout_ticks_=original_playout_ticks_=0;
+        shown_geometry_.reset();original_scene_=world_right_frame_=0;surface_playout_ticks_=original_playout_ticks_=0;
         surface_admitted_=false;size_=0;capture_={};++epoch_;
     }
     bool image_current(const GeometryReceipt &image) {
@@ -206,12 +209,22 @@ private:
     }
     PointerResult click_locked(std::uint64_t frame,int x,int y,bool right) {
         if(right){capture_={};size_=0;++epoch_;}
-        if (!fresh(frame)) return {surface_.kind != SurfaceKind::none, 0, 0};
+        if (!(right && field_cancel_available()) && !fresh(frame)) return {surface_.kind != SurfaceKind::none, 0, 0};
         PointerResult result{true, 0, surface_.generation};
         if (x < 0 || y < 0 || x >= 65536 || y >= 65536) return result;
         if (!right && surface_geometry_ && !contains_geometry(x,y)) return result;
-        if (!right && surface_.world_pick &&
-            (mixed_scene_ || (shown_scene_ && surface_.frame!=shown_scene_))) return result;
+        if (!right && surface_.world_pick) {
+            // An exact original seen before EE has published it keeps that
+            // image ID. A mixed image waits for the right original so the
+            // field owner can compare the two endpoint picks.
+            const auto shown=shown_scene_ ? shown_scene_ : surface_.frame;
+            if (mixed_scene_ && !world_right_frame_) return result;
+            const auto target=mixed_scene_ ? world_right_frame_ : shown;
+            PointerCommand command{PointerAction::activate,surface_.generation,frame,x,y,target};
+            if (mixed_scene_) command.world_left_frame=shown;
+            emit(command);
+            return result;
+        }
         if(!right && surface_.kind==SurfaceKind::menu && surface_.drag_owner && allowed()) {
             for(const auto &r:surface_.drag_regions)if(r.target && x>=r.bounds[0] && x<r.bounds[2] && y>=r.bounds[1] && y<r.bounds[3]) {
                 if(!++gesture_)++gesture_;
@@ -245,9 +258,13 @@ public:
     }
     bool take(std::uint64_t frame, std::uint64_t generation, PointerCommand &out, bool scroll_only = false) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!fresh(frame) || generation != surface_.generation) { size_ = 0; return false; }
+        const bool current=fresh(frame);
+        if ((!current && !field_cancel_available()) || generation != surface_.generation) { size_ = 0; return false; }
         while (size_) {
             const auto command = commands_[0];
+            const bool live=command.generation==generation && command.frame<=frame && frame-command.frame<=2;
+            if (surface_.world_pick && command.action==PointerAction::activate && live &&
+                (!current || command.presented_frame>surface_.frame)) return false;
             // An earlier source hook may consume wheel only. Preserve a valid
             // click/cancel at the head for its established original handler.
             if (scroll_only && command.generation == generation && command.frame <= frame &&
@@ -285,7 +302,11 @@ private:
         emit({PointerAction::position,surface_.generation,frame,x,y,surface_.frame,capture_.gesture,capture_.target});
     }
     bool queue_command(const PointerCommand &command) {
-        if(command.action==PointerAction::position) {size_=1;commands_[0]=command;return true;}
+        // A field click replaces the destination, including a click that is
+        // still waiting for its camera. Other surfaces keep discrete actions.
+        if(command.action==PointerAction::position || (surface_.world_pick && command.action==PointerAction::activate)) {
+            size_=1;commands_[0]=command;return true;
+        }
         if(size_==commands_.size())return false;
         commands_[size_++]=command;return true;
     }
@@ -296,13 +317,23 @@ private:
     unsigned playout_ticks_locked(std::uint64_t source) const {
         return source && source==original_scene_ ? original_playout_ticks_ : 0;
     }
+    bool admitted() const {
+        return surface_admitted_ && allowed() && space_available() && surface_.kind!=SurfaceKind::none && surface_.generation;
+    }
+    bool field_cancel_available() const {
+        // Stopping a current walk has no spatial hit to prove.
+        return surface_.world_pick && surface_.can_cancel && admitted();
+    }
     bool fresh(std::uint64_t frame) const {
-        return surface_admitted_ && allowed() && space_available() && surface_.kind != SurfaceKind::none && surface_.generation &&
-            frame >= surface_.frame && (surface_geometry_ ?
-                surface_.geometry_serial==surface_geometry_->identity.serial && surface_.geometry_image==surface_geometry_->image &&
+        if (!admitted() || frame<surface_.frame) return false;
+        if (surface_geometry_)
+            return surface_.geometry_serial==surface_geometry_->identity.serial && surface_.geometry_image==surface_geometry_->image &&
                 (surface_geometry_==shown_geometry_ || same_visible_ui(surface_geometry_,shown_geometry_)) &&
                 surface_geometry_->identity.viewport==environment_.viewport_revision &&
-                surface_geometry_->identity.source==surface_.frame : frame-surface_.frame<=2+surface_playout_ticks_);
+                surface_geometry_->identity.source==surface_.frame;
+        return frame-surface_.frame<=2+surface_playout_ticks_ ||
+            (surface_.world_pick && original_scene_>surface_.frame && frame>=original_scene_ &&
+             frame-original_scene_<=2+original_playout_ticks_);
     }
     bool contains_geometry(int x,int y) const {
         const auto &g=*surface_geometry_;
@@ -315,7 +346,7 @@ private:
     Surface surface_{};
     HostEnvironment environment_{};
     std::uint32_t scene_timeline_{};
-    std::uint64_t shown_scene_{},original_scene_{};
+    std::uint64_t shown_scene_{},original_scene_{},world_right_frame_{};
     unsigned surface_playout_ticks_{},original_playout_ticks_{};
     bool mixed_scene_{};
     GeometryReceipt shown_geometry_;

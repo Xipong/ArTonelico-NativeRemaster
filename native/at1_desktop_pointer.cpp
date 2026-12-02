@@ -1510,6 +1510,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             if (!(s.battle.binding==battle_identity_) || consumed_battle_==s.battle.binding.generation) continue;
             const bool pointer=s.viewport_matches;
             auto image=s.battle;
+            image.playout_ticks=transport_.original_playout_ticks(image.frame);
             if (!pointer || !battle_presented_valid_ || !at1_battle_pointer::same_identity_surface(battle_presented_,image)) {
                 transport_.clear(); battle_.cancel(); battle_pending_=false;
                 battle_acked_.clear();
@@ -1519,9 +1520,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             const bool target=image.binding.stage==at1_battle_pointer::Stage::target;
             if (pointer) {
                 battle_acked_.remember(image);
-                desktop_input::Surface surface{desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,
-                    target,target||!environment_.wide_layout()};
-                publish_surface(surface);
+                publish_surface({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,target,true});
             }
             else transport_.clear(); // source ACK admits keys, never guessed wide hits
             battle_navigation_=s.battle.binding;
@@ -1679,7 +1678,8 @@ void Coordinator::field_observe(Cpu &c,std::uint32_t pc,std::span<std::uint8_t> 
     }
     if(have_click){
         if(latest.action==desktop_input::PointerAction::cancel)field_.stop();
-        else field_.click(ram,latest.presented_frame,environment_.revision(),environment_.wide_layout(),latest.x,latest.y);
+        else field_.click(ram,latest.presented_frame,environment_.revision(),environment_.wide_layout(),
+                          latest.x,latest.y,latest.world_left_frame);
     }
     field_.drive(c,ram,collection_token_);
 }
@@ -1879,7 +1879,7 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::spa
         battle_collected_valid_=battle_.finish_draw(ram,b,battle_collected_);
     } else if(seam==Seam::before_ring_navigation && b.stage==bp::Stage::command) {
         battle_.cancel();battle_pending_=false;
-        if(environment_.wide_layout()||!battle_presented_valid_||consumed_battle_==b.generation)return;
+        if(!battle_presented_valid_||consumed_battle_==b.generation)return;
         desktop_input::PointerCommand command{};
         if(!transport_.take(frame_,menu_surface_,command,true))return;
         const auto image=battle_acked_.find([&](const auto&s){return s.frame&&s.frame==command.presented_frame&&s.binding==b;});

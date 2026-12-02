@@ -143,40 +143,50 @@ public:
     bool matches(const Image&i,Ram ram)const{
         return i.frame&&i.area==area_&&i.area==area(ram)&&i.camera==View(ram).u32(camera_slot);
     }
-    void remember(const Image& image){
-        history_.remember(image);
-        if (image.frame>=last_presented_) {
-            last_presented_=image.frame;
-            last_playout_ticks_=image.playout_ticks;
-        }
-    }
+    void remember(const Image& image){history_.remember(image);}
     // A displayed picture with no valid camera retires input to the old
     // image, not the current field update or the next camera collection.
-    void revoke_picture(){history_.clear();last_presented_=0;stop();}
+    void revoke_picture(){history_.clear();stop();}
     void stop(){goal_={};attempt_=false;attempt_distance_=0;expires_=0;}
-    bool click(Ram ram,std::uint64_t event_image,std::uint64_t viewport,bool wide,int x,int y){
+    bool click(Ram ram,std::uint64_t event_image,std::uint64_t viewport,bool wide,int x,int y,
+               std::uint64_t world_left_frame=0){
         stop(); // a new click, including an unwalkable click, supersedes a goal
         if(x<0||x>=65536||y<0||y>=65536)return false;
-        const auto* i=history_.find([&](const Image&v){
-            return v.frame==event_image&&v.viewport==viewport&&v.wide==wide&&matches(v,ram);
-        });
-        if(!i||last_<i->frame||last_-i->frame>3+i->playout_ticks)return false;
+        const auto image_at=[&](std::uint64_t frame) {
+            return history_.find([&](const Image&v){
+                return v.frame==frame&&v.viewport==viewport&&v.wide==wide&&matches(v,ram);
+            });
+        };
+        const auto* image=image_at(event_image);
+        if(!image||last_<image->frame||last_-image->frame>3+image->playout_ticks)return false;
         const auto p=position(ram,actor+96);
         if(!finite(p))return false;
         const double sx=double(x)*640/65536,sy=double(y)*448/65536;
-        // Input can consume an older presented frame after a resize. Invert
-        // the chart captured with its original projection, not the live one.
-        const int gx=static_cast<int>(std::lround(16*(1728+::at1::camera::unproject_x(sx,640,i->x_scale))));
         const int gy=static_cast<int>(std::lround(16*(1824+sy)));
-        goal_=::at1::field_grid::pick(ram,grid,i->matrix,gx,gy,p);
+        const auto pick=[&](const Image& picture) {
+            // Invert the chart captured with the picture's own projection.
+            const int gx=static_cast<int>(std::lround(16*(1728+::at1::camera::unproject_x(sx,640,picture.x_scale))));
+            return ::at1::field_grid::pick(ram,grid,picture.matrix,gx,gy,p);
+        };
+        auto destination=pick(*image);
+        if(world_left_frame) {
+            // A mixed picture has no single camera. Both authenticated
+            // endpoint rays must agree on a nearby destination and floor.
+            const auto* left=image_at(world_left_frame);
+            if(!left || !destination || world_left_frame>=event_image ||
+               last_-left->frame>3+left->playout_ticks)return false;
+            const auto prior=pick(*left);
+            if(!prior || distance(*prior,*destination)>::at1::field_grid::kCellSize/4 ||
+               std::abs((*prior)[1]-(*destination)[1])>::at1::field_grid::kHeightUnit/2)return false;
+        }
+        goal_=destination;
         if(goal_)expires_=last_+180;
         return goal_.has_value();
     }
     bool drive(Cpu&c,std::span<std::uint8_t> ram,std::uint64_t frame){
         if(accepted_||!on_source_frame(ram,frame)||!motion_owner(c,ram,stack_,drive_pc))return false;
         accepted_=true;
-        if(manual(c,ram)||!goal_||frame>expires_||!last_presented_||
-           frame<last_presented_||frame-last_presented_>3+last_playout_ticks_){stop();return false;}
+        if(manual(c,ram)||!goal_||frame>expires_){stop();return false;}
         const auto sp=c.r[29].w[0];
         const auto p=position(ram,actor+96),candidate=position(ram,sp);
         if(!finite(p)||!finite(*goal_)||!finite(candidate)||candidate[0]!=p[0]||candidate[2]!=p[2]){
@@ -212,9 +222,8 @@ public:
     }
 private:
     Area area_{};
-    std::uint64_t last_{},expires_{},last_presented_{};
+    std::uint64_t last_{},expires_{};
     std::uint32_t stack_{},capture_sp_{};
-    unsigned last_playout_ticks_{};
     bool accepted_{},attempt_{};
     double attempt_distance_{};
     std::optional<Position> goal_;

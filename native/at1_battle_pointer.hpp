@@ -36,6 +36,7 @@ struct Snapshot {
     Binding binding{};
     Viewport viewport{};
     std::uint64_t frame{};
+    unsigned playout_ticks{}; // display delay confirmed for this exact original
     int count{}, selected{}, turn_id{-1}, origin_x{}, origin_y{};
     std::uint32_t phase{};
     std::array<int,10> ids{};

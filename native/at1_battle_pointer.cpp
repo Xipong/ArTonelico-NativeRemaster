@@ -96,7 +96,7 @@ bool state(Ram r, Binding b, Snapshot &s) {
 }
 bool fresh(const Snapshot &s, Environment e) {
     return e.focused && e.exclusive && e.viewport_revision==s.viewport.revision &&
-        viewport(s.viewport) && s.frame && e.now>=s.frame && e.now-s.frame<=2;
+        viewport(s.viewport) && s.frame && e.now>=s.frame && e.now-s.frame<=2+s.playout_ticks;
 }
 bool triangle(Point p, Point a, Point b, Point c) {
     const auto cross=[](Point x,Point y,Point z){return (y.x-x.x)*(z.y-x.y)-(y.y-x.y)*(z.x-x.x);};

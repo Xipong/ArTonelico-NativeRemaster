@@ -5809,17 +5809,21 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
         tail_trace::event("motion-surface-present",pair.after,requested.ordinal,result,
                           present_begin,PresentationClock::now());
     require_presented(result,"motion-blit",pair.after);
-    // The mixed replay does not attest a scene-wide camera. Only a genuinely
-    // shown interior suppresses new world picks; an expired-acquire fallback
-    // actually shows the last original again and restores its exact camera.
+    // A mixed replay can name its endpoint sources. Field input qualifies
+    // both original cameras before using a click made on the replay.
     auto visible_ui=left.pointer_geometry;
     if (fresh) {
         if (!desktop_input::same_visible_ui(left.pointer_geometry,right.pointer_geometry) ||
             (middle && !desktop_input::same_visible_ui(left.pointer_geometry,middle->pointer_geometry))) visible_ui.reset();
     } else if (use_last) visible_ui=last.picture.pointer_geometry;
-    if (left.pointer_source) desktop_input::pointer_bridge().shown_optional_scene(
-        native_pointer_source_timeline(left.pointer_source),
-        native_pointer_source_frame(left.pointer_source),fresh || use_last,visible_ui);
+    if (left.pointer_source) {
+        const auto timeline=native_pointer_source_timeline(left.pointer_source);
+        const auto world_right=(fresh || use_last) && right.pointer_source &&
+            native_pointer_source_timeline(right.pointer_source)==timeline ?
+            native_pointer_source_frame(right.pointer_source) : 0;
+        desktop_input::pointer_bridge().shown_optional_scene(timeline,
+            native_pointer_source_frame(left.pointer_source),fresh || use_last,visible_ui,world_right);
+    }
     host_presentation::completed(true,0); // host present count only, never a world source receipt
     if (sampled) motion_witness().presented(result);
     at1HalTextureViewRelease(view);

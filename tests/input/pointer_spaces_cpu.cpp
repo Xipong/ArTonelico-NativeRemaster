@@ -124,8 +124,8 @@ int main() {
     env.drawable_height=0;bridge.publish_environment(env);bridge.publish(surface);
     pending.clear();bridge.set_event_sink([&](const PointerDispatch &value){pending.push_back(value);});
     bridge.click_window(21,100,100,scene,32,false);check(pending.empty());
-    // An interior without a scene-wide camera is visible but grants no input
-    // image. A legitimate click taken on A can still be consumed after it.
+    // A real field click retains the displayed source through the EE ACK
+    // race. An interior waits for an original before it can authorize a pick.
     PointerBridge field;
     field.publish_environment({true,true,true,33,1920,1080,1920,1080});
     field.reset_scene_timeline(2);
@@ -133,23 +133,63 @@ int main() {
     field.shown_scene(2,20,false);
     field.publish(ground);
     check(field.click(20,100,100,false).owned);
-    field.shown_scene(2,20,true);
-    check(field.click(20,200,200,false).owned);
+    field.shown_optional_scene(2,20,true,{},21);
     check(field.take(20,91,command) && command.presented_frame==20 && command.x==100);
+    check(field.click(20,200,200,false).owned);
     check(!field.take(20,91,command));
     check(field.click(20,200,200,true).owned && field.take(20,91,command) && command.action==PointerAction::cancel);
-    field.shown_scene(1,20,false); // stale callback cannot vouch for the camera
-    field.click(20,200,200,false); check(!field.take(20,91,command));
     field.shown_scene(2,20,false); // expired acquisition actually re-shows A
     field.click(20,200,200,false); check(field.take(20,91,command) && command.presented_frame==20);
     field.shown_scene(2,21,false); // B visible before EE publishes its image
     field.shown_scene(2,20,true);  // late A must not change B's receipt
-    field.click(21,300,300,false); check(!field.take(21,91,command));
+    std::vector<PointerDispatch> field_events;
+    field.set_event_sink([&](const PointerDispatch &event){field_events.push_back(event);});
+    field.click(21,300,300,false);
+    check(field_events.size()==1 && field.submit(field_events.back(),21) && !field.take(21,91,command));
     ground.frame=21;field.publish(ground);
-    field.click(21,300,300,false); check(field.take(21,91,command) && command.presented_frame==21);
-    field.shown_scene(2,21,true);
+    check(field.take(21,91,command) && command.presented_frame==21 && command.frame==21 && command.x==300);
+    field.set_event_sink({});
+    field.shown_optional_scene(2,21,true,{},23);
+    field.click(21,330,330,false);
+    field.click(21,340,340,false); // only the latest walk intent can run
+    check(!field.take(21,91,command));
+    field.shown_scene(1,23,false); // stale timeline does not settle it
+    check(!field.take(22,91,command));
+    field.shown_scene(2,22,false); // another original is not the right camera
+    ground.frame=22;field.publish(ground);
+    check(!field.take(22,91,command));
+    field.shown_scene(2,23,false);
+    ground.frame=23;field.publish(ground);
+    check(field.take(23,91,command) && command.frame==21 && command.presented_frame==23 &&
+          command.world_left_frame==21 && command.x==340);
+    check(!field.take(23,91,command));
+    field.shown_optional_scene(2,23,true,{},26);
+    field_events.clear();
+    field.set_event_sink([&](const PointerDispatch &event){field_events.push_back(event);});
+    field.click(23,341,341,false);
+    check(field_events.size()==1 && field.submit(field_events.front(),23) && !field.take(23,91,command));
+    field.click(23,341,341,true);
+    check(field_events.size()==2 && !field.submit(field_events.front(),23) && field.submit(field_events.back(),23));
+    check(field.take(23,91,command) && command.action==PointerAction::cancel);
+    check(!field.take(23,91,command));
+    field.set_event_sink({});
+    field.click(23,345,345,false);
+    field.shown_scene(2,26,false);
+    ground.frame=26;field.publish(ground);
+    check(!field.take(26,91,command)); // a missed acknowledgement expires the physical click
+    field.shown_optional_scene(2,26,true); // no world camera endpoints supplied
+    field.click(26,350,350,false);
+    check(!field.take(26,91,command));
+    field.click(30,350,350,true); // stalled renderer still allows stop
+    check(field.take(30,91,command) && command.action==PointerAction::cancel);
+    field.shown_scene(2,31,false);
+    field.click(31,351,351,false); // exact new original outran an expired EE surface
+    check(!field.take(31,91,command));
+    ground.frame=31;field.publish(ground);
+    check(field.take(31,91,command) && command.presented_frame==31 && command.x==351);
+    field.shown_optional_scene(2,31,true);
     ground.world_pick=false;field.publish(ground); // does not gate HUD/modal actions
-    field.click(21,300,300,false); check(field.take(21,91,command));
+    field.click(31,300,300,false); check(field.take(31,91,command));
     field.clear();field.reset_scene_timeline(3);
     ground.frame=20;ground.world_pick=true;field.publish(ground);
     field.shown_scene(2,21,true);

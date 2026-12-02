@@ -32,6 +32,7 @@ struct PointerCommand {
     std::uint64_t presented_frame{}; // immutable clicked image; frame above stays event clock
     std::uint64_t gesture{};
     std::uint32_t target{};
+    std::uint64_t world_left_frame{}; // left original of a mixed picture, if any
 };
 struct PointerResult { bool owned{}; std::uint16_t buttons{}; std::uint64_t generation{}; };
 struct HostEnvironment {
