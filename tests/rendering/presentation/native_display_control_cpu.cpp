@@ -58,7 +58,8 @@ bool select_palette(const scene_source::PaletteSource &palette) {
     ++source_palettes;selected=palette;return allow_palette;
 }
 void retire_images(std::uint64_t){}
-void draw_world_geometry(const State &state,const scene_source::WorldDraw &draw,const scene_source::Camera *) {
+void draw_world_geometry(const State &state,const scene_source::WorldDraw &draw,const scene_source::Camera *,
+                         std::optional<std::uint64_t>) {
     raster=state;drawn=draw;
 }
 bool display(const DisplaySource &source,std::vector<std::uint32_t>&,unsigned&,unsigned&) {

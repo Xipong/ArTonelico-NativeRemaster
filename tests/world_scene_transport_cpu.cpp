@@ -1,4 +1,5 @@
 #define PS2_GPU 1
+#include "at1_geometry.hpp"
 #include "at1_scene_source.hpp"
 #include "at1_screen_source.hpp"
 #include "at1_tim2_transfer.hpp"
@@ -7,6 +8,7 @@
 #include "at1_surface_resources.hpp"
 #include "at1_native_capture.hpp"
 #include "authored_scene.hpp"
+#include "ps2/at1_draw_trace.hpp"
 #include "ps2/at1_tail_trace.hpp"
 
 #include <algorithm>
@@ -24,6 +26,7 @@ namespace renderer {
 namespace {
 namespace bus = queue;
 namespace display = ::at1::display_resources;
+std::uint64_t last_draw_seal{};
 
 enum class Operation { prepare, uv, material, draw, retire, present, image, palette, image_retire, display, pure_image, pure_palette, pure_image_retire, capture, surface };
 struct Observation {
@@ -36,9 +39,12 @@ std::optional<Observation> observed;
 struct Placement {
     std::uint64_t instance,camera;
     std::uint32_t tint=0x80808080u;
+    std::uint64_t frame=camera;
+    bool raster=true;
     bool operator==(const Placement &) const = default;
 };
 std::vector<Placement> observed_placements;
+std::vector<Observation> *world_batch_draws{};
 unsigned material_id;
 std::array<unsigned, 2> resident_images{}, resident_pure_images{};
 bool require_images{}, require_pure_images{};
@@ -143,6 +149,11 @@ void retire_world_geometry(std::uint32_t begin, unsigned bytes) {
 } // namespace gpu
 
 void draw_world(scene_source::WorldDraw source, bool raster) {
+    if (world_batch_draws) {
+        assert(source.geometry && source.geometry->revision==7);
+        world_batch_draws->push_back({Operation::draw,unsigned(source.instance),raster});
+        return;
+    }
     assert(source.geometry && source.geometry->revision == source.instance);
     assert(source.material && source.material->revision == source.instance);
     assert(material_id == source.instance);
@@ -164,14 +175,14 @@ void draw_world(scene_source::WorldDraw source, bool raster) {
     record(Operation::draw, source.instance, raster);
 }
 
-void draw_field_placement(const scene_source::WorldDraw &instance,const scene_source::Camera &camera,bool raster) {
+void draw_field_placement(const scene_source::WorldDraw &instance,const scene_source::Camera &camera,
+                          std::uint64_t frame,bool raster) {
     if (!instance.geometry) {
-        assert(raster);
-        observed_placements.push_back({instance.instance,camera.sample,instance.tint});
+        observed_placements.push_back({instance.instance,camera.sample,instance.tint,frame,raster});
         return;
     }
     auto sampled=instance;
-    sampled.frame=camera.sample;
+    sampled.frame=frame;
     sampled.source.camera=camera;
     draw_world(std::move(sampled),raster);
 }
@@ -371,6 +382,66 @@ void consecutive_placements() {
     consume_placements(std::array{Placement{4,9},Placement{5,9,0xfeedface},Placement{4,9}});
     consume(Operation::retire,0x30000);
     assert(bus::render().empty());
+}
+
+void owned_world_batches() {
+    auto mesh=std::make_shared<scene_source::WorldGeometry>();
+    mesh->revision=7;mesh->count=1;
+    auto camera=std::make_shared<scene_source::Camera>();
+    camera->identity=1;camera->generation=1;camera->sample=8;
+    const auto source=[&](unsigned id) {
+        scene_source::WorldDraw draw;
+        draw.resource=draw.lifetime=1;draw.instance=id;draw.geometry=mesh;
+        draw.source.version=scene_source::qmap_version;draw.source.kind=scene_source::qmap_quad;
+        draw.source.camera=*camera;
+        return draw;
+    };
+    auto &ring=bus::render();
+    bus::role()=bus::Role::Emulation;
+    Cpu cpu{};
+    std::vector invalid{source(1),scene_source::WorldDraw{}};
+    assert(!submit_world_batch(cpu,0,std::move(invalid)) && ring.empty());
+    assert(submit_world_batch(cpu,0,{source(1),source(3),source(2)}));
+    bus::post(bus::kPresent,51,0,nullptr,0);
+    auto first=std::make_shared<scene_source::WorldDraw>();first->instance=4;
+    auto second=std::make_shared<scene_source::WorldDraw>();second->instance=6;
+    auto edited=std::make_shared<scene_source::WorldDraw>(*second);edited->tint=0xfeedface;
+    auto roster=std::make_shared<const at1_geometry::WorldPlacementRoster>(
+        at1_geometry::WorldPlacementRoster{first,second});
+    const std::weak_ptr<const at1_geometry::WorldPlacementRoster> original=roster;
+    assert(submit_world_placement_batch(cpu,0,roster,camera,0));
+    assert(submit_world_placement_batch(cpu,0,roster,camera,100));
+    roster=std::make_shared<const at1_geometry::WorldPlacementRoster>(
+        at1_geometry::WorldPlacementRoster{first,edited});
+    assert(submit_world_placement_batch(cpu,0,roster,camera,101));
+    ++authored_scene::layout;
+
+    const auto consume_batch=[&] {
+        bus::role()=bus::Role::Render;
+        bus::Header header{};
+        const std::uint8_t *payload{};
+        assert(ring.peek(header,payload) && header.type==bus::kWorldScene);
+        consume_world_geometry(header,payload);
+        ring.pop(header);
+    };
+    std::vector<Observation> draws;
+    world_batch_draws=&draws;
+    consume_batch();
+    world_batch_draws=nullptr;
+    assert((draws==std::vector{Observation{Operation::draw,1},Observation{Operation::draw,3},
+                               Observation{Operation::draw,2}}));
+    consume(Operation::present,51);
+    consume_batch();
+    assert(!original.expired());
+    consume_batch();
+    assert(original.expired());
+    consume_batch();
+    assert((observed_placements==std::vector{
+        Placement{4,8,0x80808080,0,false},Placement{6,8,0x80808080,0,false},
+        Placement{4,8,0x80808080,100,false},Placement{6,8,0x80808080,100,false},
+        Placement{4,8,0x80808080,101,false},Placement{6,8,0xfeedface,101,false}}));
+    observed_placements.clear();
+    assert(ring.empty());
 }
 
 void placement_surface_lifetime() {
@@ -650,6 +721,7 @@ int main() {
     bus::render().start(1u << 20);
     ps2::renderer::backlog();
     ps2::renderer::consecutive_placements();
+    ps2::renderer::owned_world_batches();
     ps2::renderer::placement_surface_lifetime();
     ps2::renderer::image_order();
     ps2::renderer::pure_image_order();

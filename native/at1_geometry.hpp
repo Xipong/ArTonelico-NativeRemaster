@@ -27,10 +27,21 @@ namespace ps2::at1_geometry {
 // returning; immutable geometry remains shared across source frames.
 using WorldSubmit=bool (*)(Cpu &,unsigned,const scene_source::WorldDraw &);
 inline std::atomic<WorldSubmit> world_submit{};
+// A batch contains consecutive draws with no ordered source operation
+// between them. The renderer takes ownership of that ordered interval.
+using WorldBatchSubmit=bool (*)(Cpu &,unsigned,std::vector<scene_source::WorldDraw> &&);
+inline std::atomic<WorldBatchSubmit> world_batch_submit{};
 using WorldPlacementSubmit=bool (*)(Cpu &,unsigned,
     const std::shared_ptr<const scene_source::WorldDraw> &,
     const std::shared_ptr<const scene_source::Camera> &,bool coalesce);
 inline std::atomic<WorldPlacementSubmit> world_placement_submit{};
+// A retained roster contains validated, complete placements. The producer
+// can publish a different camera without rebuilding or copying the roster.
+using WorldPlacementRoster=std::vector<std::shared_ptr<const scene_source::WorldDraw>>;
+using WorldPlacementBatchSubmit=bool (*)(Cpu &,unsigned,
+    const std::shared_ptr<const WorldPlacementRoster> &,
+    const std::shared_ptr<const scene_source::Camera> &,std::uint64_t frame);
+inline std::atomic<WorldPlacementBatchSubmit> world_placement_batch_submit{};
 using FinishWorldPlacements=void (*)();
 inline std::atomic<FinishWorldPlacements> finish_world_placements{};
 using WorldMaterial=bool (*)(Cpu &,unsigned,const scene_source::WorldMaterial &);
