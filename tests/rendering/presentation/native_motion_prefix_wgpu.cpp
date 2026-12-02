@@ -22,7 +22,7 @@ bool measure_seed_init{};
 unsigned seed_init_copies{},seed_init_clears{};
 bool measure_world{};
 bool pc_track_materials{};
-unsigned pc_material_draws{};
+unsigned pc_material_draws{},pc_material_creations{};
 std::unordered_set<At1HalRenderPipeline> pc_material_pipelines;
 unsigned world_color_copies{},world_depth_copies{},world_passes{},world_field_passes{};
 unsigned world_raster_draws{};
@@ -96,7 +96,10 @@ extern "C" At1HalRenderPipeline __wrap_at1HalDeviceCreateRenderPipeline(At1HalDe
         const auto &entry=desc->fragment->entryPoint;
         const auto name=entry.data ? std::string_view(entry.data,entry.length==AT1_HAL_STRLEN ?
             std::strlen(entry.data) : entry.length) : std::string_view{};
-        if(name.starts_with("fs_pc_"))pc_material_pipelines.insert(pipeline);
+        if(name.starts_with("fs_pc_")) {
+            pc_material_pipelines.insert(pipeline);
+            ++pc_material_creations;
+        }
         else pc_material_pipelines.erase(pipeline);
     }
     return pipeline;
