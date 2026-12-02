@@ -637,6 +637,42 @@ void ordered_replay_slots(At1HalDevice device, At1HalQueue queue) {
     gpu::MotionPresenter motion(device);
     const auto paired=[&] { return motion.paired(); };
     {
+        // Both actual endpoints show the same image: the moving tagged
+        // geometry remains outside the viewport. The source recipes still
+        // differ, and their immutable color needs no duplicate allocation.
+        const auto color=make_color(),depth=make_depth();
+        const auto backing=gpu::HeldSceneTarget::retain(layout,11,color.image,depth.image,999);
+        const auto source=gpu::HeldSceneTarget::retain_source(layout,11,color.image,999);
+        const auto alias_output=gpu::HeldSceneTarget::retain(layout,12,color.image,pz.image,999);
+        assert(backing && source && alias_output);
+        const auto left=make(1,-100,100),right=make(2,-60,100);
+        auto first_source=seal(*left,backing,1);
+        first_source.target=source;
+        auto second_source=first_source;
+        second_source.token=2;second_source.deadline_ns+=span;second_source.timeline.time_ns+=span;
+        second_source.sealed=submit(encoder()); // a new recipe, no color write
+        at1HalDevicePoll(device,true,&second_source.sealed.index);
+        const auto original=readback(device,queue,color,[](auto){});
+        assert(motion.publish(first_source,left) && motion.publish(second_source,right) && paired());
+        const auto [deadline,expires,ordinal]=scheduled_fixture_slots(t0,t0+span)[0];
+        gpu::MotionSlot slot{&second_source,second_source.sealed,1,t0,deadline,deadline,expires,true,ordinal};
+        const auto enc=encoder();
+        assert(!motion.try_record(slot,enc,alias_output));
+        const auto recorded=motion.try_record(slot,enc,out);
+        assert(recorded);
+        const auto fence=submit(enc);
+        assert(motion.submitted(recorded,fence));
+        at1HalDevicePoll(device,true,&fence.index);slot.completed=fence;
+        assert(motion.take_ready(slot)==out);
+        assert(readback(device,queue,oc,[](auto){})==original);
+        assert(readback(device,queue,color,[](auto){})==original);
+        motion.reset();
+        // A writable endpoint sharing the same color is still rejected.
+        second_source.target=backing;
+        assert(motion.publish(first_source,left) && motion.publish(second_source,right) && !paired());
+        motion.reset();
+    }
+    {
         const auto third=make(3,128,100);
         const auto c=seal(*third,spare,3);
         const auto skipped=first->matches, resumed=second->matches;

@@ -26,8 +26,8 @@ void instance_motion() {
                "instance translation source endpoint");
         const auto source_creations=pc_material_creations;
         need(pc_material_draws>initial_draws,"source endpoint records a native material draw");
-        need(source_creations-initial_creations<=(split ? 2u : 1u),
-             "first source draw creates only the material pipeline work it uses");
+        need(source_creations-initial_creations<=2u,
+             "first source resolves its coverage or direct/indirect variants once");
 
         // Camera, source geometry, tint and material stay fixed. Only the
         // instance's model translation changes between the two source ticks.

@@ -140,7 +140,7 @@ void retained_descriptors() {
     opening.motion_clear=std::array<std::uint8_t,4>{
         background&255u,(background>>8)&255u,(background>>16)&255u,background>>24};
     motion_begin_native(*staging,opening);
-    auto &frame=*staging->motion->native;frame.picture=1;
+    auto &frame=*staging->motion->native;frame.picture=1;frame.trace=true;
     for(const auto &node:left) {
         frame.world_nodes.emplace(OrderedSceneFrame::WorldKey{
             node->source.object.lifetime,node->source.object.instance},node);
@@ -163,6 +163,19 @@ void retained_descriptors() {
         oracle(read(encoder,output->color(),output->depth()),expected,PSMCT32,
             "retained descriptor motion",3,shift);
     };
+    const auto preparation=at1HalBeginEncoding(g_device,nullptr);
+    need(frame.prepare_pair(next,preparation),"prepare retained roster before optional recording");
+    submit(preparation);
+    const auto cancelled=at1HalBeginEncoding(g_device,nullptr);
+    need(frame.record_sample(next,{1,2},cancelled,*output),"record discarded material roster");
+    at1HalEncoderRelease(cancelled);
+    // Keep an earlier roster reservation alive while another phase records
+    // and submits. Each result must still use its own camera offsets.
+    const auto delayed=at1HalBeginEncoding(g_device,nullptr);
+    need(frame.record_sample(next,{1,4},delayed,*output),"record delayed material roster");
+    sample({3,4},6);
+    oracle(read(delayed,output->color(),output->depth()),expected,PSMCT32,
+        "delayed retained descriptor motion",3,2);
     sample({1,4},2);sample({1,2},4);
 
     // Later source-only publications reuse the authored identities with
@@ -174,6 +187,11 @@ void retained_descriptors() {
     for(unsigned i=0;i<1100;++i) {
         auto item=base;item.source.instance=0x10000+i;item.source.frame=3;
         item.source.model[3][0]=2000;
+        // Independent source cameras retire the sampled camera page as
+        // well as rolling the material/pose arenas. All pressure stays offscreen.
+        auto &camera=item.source.source.camera;
+        camera.sample=3;camera.eye={-float(i),0,0,1};
+        camera.view=scene_camera::view_from_pose(camera.axes,camera.eye,camera.bias_zoom);
         describe(item,1000+i,2,replacement);pressure.push_back(queue(item));
     }
     std::vector<Layer> changed;
@@ -189,6 +207,49 @@ void retained_descriptors() {
     std::puts("PASS retained material descriptors: source/quarter/half/three-quarter preserve independent RGBA/D32 after image and owner replacement.");
 }
 
+void dispatch_paths() {
+    const bool available=g_gpu.world_indirect,counted=g_gpu.world_indirect_count;
+    need(available,"dispatch comparison needs indirect firstInstance");
+    std::array<Pixels,2> direct;
+    for(unsigned route=0;route<3;++route) for(unsigned fragmented=0;fragmented<2;++fragmented) {
+        initialize(PSMCT32);
+        g_gpu.world_indirect=route!=0;
+        g_gpu.world_indirect_min_batch=route==2 ? 1u : 2u;
+        auto base=shared_recipe(PSMCT32,0x7a01,at1_tim2_transfer::kNativeSourceBit|0x50434d7a01ull);
+        std::vector<Layer> expected;
+        // Alternating strict/non-strict depth deliberately produces singleton
+        // buckets. Both recipes include distinct descriptor offsets, overlaps,
+        // nonzero pooled geometry/pose offsets and an offscreen object.
+        for(unsigned i=0;i<19;++i) {
+            auto item=base;item.source.instance=0x7a00+i;
+            item.source.model[3]={i==7 ? 2000.f : float(4+(i%5)*8),
+                float(4+((i/5)%3)*12),float((i%3)*8),1};
+            expected.push_back(describe(item,40+i,fragmented ? 2+(i&1u) : 2));
+            queue(item);
+        }
+        world_indirect_calls=world_indirect_capacity=0;
+        world_raster_draws=world_passes=world_compute_dispatches=0;
+        measure_world=true;
+        const auto encoder=encode();
+        measure_world=false;
+        auto actual=read(encoder,SC.gen->color,SC.gen->depth);
+        oracle(actual,expected,PSMCT32,"direct and generated descriptor addressing",3);
+        if(!route) direct[fragmented]=actual;
+        else need(actual.color==direct[fragmented].color && actual.depth==direct[fragmented].depth,
+            "direct, adaptive and always-indirect preserve identical color/depth");
+        std::printf("WORLD_DISPATCH route=%s grouping=%s instances=%zu buckets=%u candidates=%u passes=%u dispatches=%u draws=%u\n",
+            route==0 ? "direct" : route==1 ? "adaptive" : "indirect",fragmented ? "fragmented" : "coherent",
+            expected.size(),world_indirect_calls,world_indirect_capacity,world_passes,world_compute_dispatches,world_raster_draws);
+    }
+    // The same whole-page direct bindings survive descriptor rollover and
+    // later image publication in a retained camera pair.
+    g_gpu.world_indirect=false;
+    retained_descriptors();
+    g_gpu.world_indirect=available;g_gpu.world_indirect_count=counted;g_gpu.world_indirect_min_batch=2;
+    retained_descriptors();
+    std::puts("PASS direct/indirect source and retained descriptor paths preserve independent RGBA/D32.");
+}
+
 void pixels() {
     const bool counted=g_gpu.world_indirect_count;
     for(unsigned format:{PSMCT24,PSMCT32}) {
@@ -198,6 +259,7 @@ void pixels() {
     descriptor_depth(false);
     if(counted)descriptor_depth(true);
     retained_descriptors();
+    dispatch_paths();
     std::puts("PASS compatible material batches preserve fog, region clamp, alpha references, strict depth ties and source order.");
 }
 } // namespace pc_batching_test

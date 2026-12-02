@@ -68,6 +68,11 @@ public:
         friend class EffectRenderer;
         const Recording *left_{},*right_{};
         std::vector<std::pair<std::size_t,std::size_t>> moving_sprites_;
+        // The serialized render owner may retry a phase on another target
+        // or after canceling an encoder. Keep its immutable parameter leases
+        // with this exact pair, separately from the original sprite cache.
+        mutable double sampled_alpha_{-1};
+        mutable std::vector<std::shared_ptr<const SpriteParameters>> sampled_sprites_;
     };
     Transition match(const Recording &left,const Recording *right) const;
     bool record_sample(At1HalEncoder,const Recording &left,const Transition &,

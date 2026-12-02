@@ -244,13 +244,15 @@ void indirect_pixels(bool counted) {
     other.image=layer.image+1;other.texels.fill(0x804060b0u);
     auto first=recipe(layer,PSMCT24,0x5101);
     first.source.model=identity;
-    std::array<Recipe,5> items{first,first,first,first,recipe(other,PSMCT24,0x5105)};
-    items.back().source.geometry=first.source.geometry;
-    items.back().source.resource=first.source.resource;
-    items.back().source.model=first.source.model;
-    constexpr std::array<float,5> shifts{0,2000,12,4,36};
-    constexpr std::array<float,5> depths{0,0,-20,50,73};
-    std::array<Layer,5> expected{};
+    std::array<Recipe,6> items{first,first,first,first,recipe(other,PSMCT24,0x5105),recipe(other,PSMCT24,0x5106)};
+    for(unsigned i=4;i<items.size();++i) {
+        items[i].source.geometry=first.source.geometry;
+        items[i].source.resource=first.source.resource;
+        items[i].source.model=first.source.model;
+    }
+    constexpr std::array<float,6> shifts{0,2000,12,4,36,32};
+    constexpr std::array<float,6> depths{0,0,-20,50,73,71};
+    std::array<Layer,6> expected{};
     for(unsigned i=0;i<items.size();++i) {
         auto &item=items[i];
         item.source.instance=0x5101+i;
@@ -262,7 +264,7 @@ void indirect_pixels(bool counted) {
     measure_world=true;
     const auto encoder=encode();
     measure_world=false;
-    need(world_indirect_calls==2 && world_indirect_capacity==5,
+    need(world_indirect_calls==2 && world_indirect_capacity==6,
          "same-texture World nodes share a bucket and the other image starts a second bucket");
     const auto output=gpu::make_buffer(world_indirect_bytes,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
     at1HalEncoderCopyBufferToBuffer(encoder,g_gpu.world_indirect_commands,0,output,0,world_indirect_bytes);
@@ -270,7 +272,7 @@ void indirect_pixels(bool counted) {
     std::array<std::uint32_t,world_indirect_limit*8> words{};
     need(read_replay_buffer(output,sizeof words,words.data()),"read GPU generated draw list");
     at1HalBufferRelease(output);
-    need(words[world_indirect_limit*4]==3 && words[(world_indirect_limit+1)*4]==1,
+    need(words[world_indirect_limit*4]==3 && words[(world_indirect_limit+1)*4]==2,
          "GPU count excludes the offscreen instance and preserves the second bucket");
     constexpr std::array<unsigned,3> visible{0,2,3};
     for(unsigned i=0;i<visible.size();++i)
@@ -280,6 +282,8 @@ void indirect_pixels(bool counted) {
          "unused indirect records are cleared");
     need(words[16]==6 && words[17]==1 && words[19]==4,
          "second texture bucket selects its nonzero roster ID");
+    need(words[20]==6 && words[21]==1 && words[23]==5,
+         "second texture bucket retains both authored instances");
     std::printf("PASS World %s indirect with distinct texture buckets, stable poses and color/depth.\n",
         counted ? "counted" : "fixed-length");
 }
@@ -386,6 +390,7 @@ void indirect_pixels() {
 // camera-cache eviction cannot retire a deferred direct draw's binding.
 void indirect_sections_pixels(bool counted,unsigned instances) {
     initialize(PSMCT24);
+    hw::scene_motion_capture(true);
     need(g_gpu.world_indirect,"ordered World fixture needs indirect firstInstance");
     g_gpu.world_indirect_count=counted;
     Layer layer;layer.x=4;layer.y=4;layer.w=8;layer.h=8;layer.z=100;
@@ -396,6 +401,7 @@ void indirect_sections_pixels(bool counted,unsigned instances) {
     leaf.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5201ull;
     leaf.texels={0x2060b030u,0x60b03060u,0x2060b030u,0x60b03060u};
     std::vector<Layer> expected;
+    std::vector<std::shared_ptr<const WorldInstance>> held;
     for(unsigned i=0;i<instances;++i) {
         auto item=first;
         item.source.instance=0x5200+i;
@@ -403,7 +409,7 @@ void indirect_sections_pixels(bool counted,unsigned instances) {
         const float y=float(((i/6)%5)*8),z=float((i%7)*4);
         item.source.model[3]={x,y,z,1};
         auto input=layer;input.x+=x;input.y+=y;input.z+=z;
-        queue(item);expected.push_back(input);
+        held.push_back(queue(item));expected.push_back(input);
         if(i%17!=8)continue;
         auto cutout=leaf;cutout.x+=float((i%6)*8);cutout.y+=y;cutout.z+=z+2;
         auto direct=recipe(cutout,PSMCT24,0x10000+i);
@@ -412,7 +418,7 @@ void indirect_sections_pixels(bool counted,unsigned instances) {
         const float camera=float(i+1)/4;
         direct.source.model=identity;direct.source.model[3][0]=-camera;
         direct.source.source.camera.view[3][0]=camera;
-        queue(direct);expected.push_back(cutout);
+        held.push_back(queue(direct));expected.push_back(cutout);
     }
     hw::scene_prepare();flush_world_parameters();fence();
     const auto encoder=at1HalBeginEncoding(g_device,nullptr);
@@ -431,6 +437,28 @@ void indirect_sections_pixels(bool counted,unsigned instances) {
     // Work counters are diagnostics, not the behavioral acceptance oracle.
     std::printf("WORLD_SECTIONS counted=%u instances=%u passes=%u dispatches=%u draws=%u record_us=%.3f\n",
         unsigned(counted),instances,world_passes,world_compute_dispatches,world_raster_draws,elapsed);
+
+    auto staging=make_gen(width,height,width,height);
+    LOp opening{};opening.picture_layout=0x504352;
+    opening.motion_clear=std::array<std::uint8_t,4>{background&255u,(background>>8)&255u,
+        (background>>16)&255u,background>>24};
+    motion_begin_native(*staging,opening);
+    auto &frame=*staging->motion->native;frame.picture=1;frame.trace=true;
+    for (const auto &node:held) {
+        frame.world_nodes.emplace(OrderedSceneFrame::WorldKey{
+            node->source.object.lifetime,node->source.object.instance},node);
+        frame.actions.emplace_back(node);
+    }
+    const auto output=::at1::wgpu_scene::HeldSceneTarget::retain({0x504352,width,height},0x504352,
+        staging->color,staging->depth,0xffffffu);
+    need(bool(output),"retain ordered World section target");
+    for (const auto phase:std::array<::at1::scene_motion::Sample,4>{{{1,4},{3,4},{1,2},{1,4}}}) {
+        const auto sample=at1HalBeginEncoding(g_device,nullptr);
+        need(frame.prepare_pair(frame,sample),"prepare held ordered World sections");
+        need(frame.record_sample(frame,phase,sample,*output),"record held ordered World sections");
+        oracle(read(sample,output->color(),output->depth()),expected,PSMCT24,
+            "retained section topology with direct coverage and page rollover",3);
+    }
 }
 
 void indirect_retained_pages_pixels(bool counted) {
@@ -530,19 +558,21 @@ void model_pixels() {
 }
 
 void overlapping_coverage_pixels() {
+    for (unsigned format:{PSMCT24,PSMCT32}) for (unsigned fail:{1u,2u,3u}) {
     std::array<Layer,3> layers{};
     for (auto &layer:layers) {
         layer.blend=Blend::over;
-        layer.alpha_test=true;layer.alpha_fail=1;layer.compare=3;
+        layer.alpha_test=true;layer.alpha_fail=fail;layer.compare=3;
+        layer.zwrite=fail!=3;
     }
     layers[0].color=0x303060c0u;layers[0].z=200;
     layers[1].color=0x60b05020u;layers[1].z=240;
     layers[2].color=0x30a0d010u;layers[2].z=240;
     const auto run=[&](unsigned triangles,bool joined) {
-        initialize(PSMCT24);
+        initialize(format);
         std::vector<Recipe> draws;
         for (unsigned i=0;i<triangles;++i) {
-            auto draw=recipe(layers[i],PSMCT24,i+1);
+            auto draw=recipe(layers[i],format,i+1);
             auto mesh=std::make_shared<scene_source::WorldGeometry>(*draw.source.geometry);
             mesh->count=3;
             draw.source.geometry=std::move(mesh);
@@ -563,19 +593,128 @@ void overlapping_coverage_pixels() {
         const auto joined=run(triangles,true),ordered=run(triangles,false);
         need(joined.color==ordered.color && joined.depth==ordered.depth,
             "overlapping mixed coverage matches ordered triangle RGBA and depth");
-        // The rejected alpha of triangle 0 blends before triangle 1 updates Z.
-        // Triangle 2's tied depth rejects its failed gate even though it has color.
+        // The first and last triangles reject alpha. ZB_ONLY still occludes,
+        // FB_ONLY contributes color before the middle triangle writes Z, and
+        // read-only RGB_ONLY retains the middle triangle's stored opacity.
         constexpr unsigned at=12*width+16;
-        const auto expected=compose(compose(background,layers[0].color,Blend::over,PSMCT24),
-            layers[1].color,Blend::over,PSMCT24);
+        auto expected=background;
+        for(unsigned i=0;i<triangles;++i) {
+            if (i==2 && fail!=3) continue;
+            if (i!=1 && fail==2) continue;
+            const auto prior_alpha=expected&0xff000000u;
+            expected=compose(expected,layers[i].color,Blend::over,format);
+            if(i!=1 && fail==3)expected=(expected&0xffffffu)|prior_alpha;
+        }
         for (unsigned shift=0;shift<32;shift+=8) {
             const auto actual=int((joined.color[at]>>shift)&255u);
             const auto channel=int((expected>>shift)&255u);
             need(std::abs(actual-channel)<=(shift==24 ? 0 : 1),"mixed coverage blended in triangle order");
         }
-        need(joined.depth[at]==240.f/16777216.f,"mixed coverage kept the successful triangle depth");
+        need(joined.depth[at]==(fail==3 ? 0.f : 240.f/16777216.f),"mixed coverage kept the successful triangle depth");
+    }
     }
     std::puts("PASS PC coverage: overlapping triangles preserve ordered RGBA and strict D32.");
+}
+
+// Continuous material color has its own independent reference. Alpha stays
+// discrete next to AREF even when color, tint, texture and fog are fractional.
+void continuous_color_pixels() {
+    struct Case { bool textured,linear,fog,conditional;unsigned function; };
+    constexpr std::array cases{Case{false,false,false,false,0},Case{false,false,true,false,0},
+        Case{true,false,false,false,0},Case{true,true,false,false,0},
+        Case{true,true,true,true,0},Case{true,true,true,true,1},
+        Case{true,true,true,true,2},Case{true,true,true,true,3}};
+    constexpr std::array<unsigned,3> left{19,73,137},right{211,163,53},tint{201,173,149},fog_color{61,29,101};
+    constexpr unsigned texture_rgb[4]={0x0065b33du,0x003217c1u,0x00a17b6bu,0x00d3a51fu};
+    unsigned checked=0;
+    for (unsigned format:{PSMCT24,PSMCT32}) for (unsigned index=0;index<cases.size();++index) {
+        const auto test=cases[index];
+        // Isolate hardware UNORM filtering from color-gain rounding. The
+        // conditional cases below exercise modulation/fog with exact taps.
+        const bool filter_only=test.textured && test.linear && !test.conditional;
+        const auto low=filter_only ? std::array<unsigned,3>{128,128,128} : left;
+        const auto high=filter_only ? low : right;
+        const auto gain=filter_only ? low : tint;
+        initialize(format);
+        Layer layer;layer.w=32;layer.z=200;layer.blend=Blend::over;
+        layer.alpha_test=true;layer.alpha_fail=2;
+        layer.reference=test.conditional ? (test.function==2 ? 80u : 64u) : 0u;
+        layer.linear=test.linear;
+        const unsigned vertex_alpha=!test.textured ? 64u : test.function>=2 ? 16u : 128u;
+        if(test.textured) {
+            layer.image=at1_tim2_transfer::kNativeSourceBit|(0x50434d5800ull+index);
+            for(unsigned i=0;i<4;++i)layer.texels[i]=texture_rgb[i]|((filter_only ? 128u : i&1 ? 65u : 63u)<<24);
+        }
+        auto item=recipe(layer,format,0x5801);
+        item.source.tint=0x80000000u|gain[0]|(gain[1]<<8)|(gain[2]<<16);
+        item.source.fog=201.3f;
+        item.state.fogcol=fog_color[0]|(fog_color[1]<<8)|(fog_color[2]<<16);
+        if(test.textured)item.state.ctx[0].tex0|=std::uint64_t(test.function)<<35;
+        if(test.fog)item.source.prim|=32u;
+        item.state.prim=item.source.prim;
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        for(auto &vertex:std::span(mesh->vertices).first(mesh->count)) {
+            const bool at_right=vertex.uv[0]!=0;
+            const auto &rgb=at_right ? high : low;
+            vertex.rgba=rgb[0]|(rgb[1]<<8)|(rgb[2]<<16)|(vertex_alpha<<24);
+            vertex.fog=at_right ? 243.75f : 27.25f;
+        }
+        item.source.geometry=std::move(mesh);
+        queue(item);const auto encoder=encode();
+        const auto actual=read(encoder,SC.gen->color,SC.gen->depth);
+        unsigned rejected=0,accepted=0;
+        for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
+            const double u=(x+.5-layer.x)/layer.w,v=(y+.5-layer.y)/layer.h;
+            const bool inside=u>=0 && u<1 && v>=0 && v<1;
+            unsigned expected=background;
+            if(inside) {
+                std::array<double,4> sample{};
+                if(test.textured)for(unsigned channel=0;channel<4;++channel) {
+                    const auto tap=[&](unsigned i){return double((layer.texels[i]>>(8*channel))&255u);};
+                    if(test.linear) {
+                        const double fu=std::clamp(u*2-.5,0.,1.),fv=std::clamp(v*2-.5,0.,1.);
+                        sample[channel]=std::lerp(std::lerp(tap(0),tap(1),fu),std::lerp(tap(2),tap(3),fu),fv);
+                    } else sample[channel]=tap(unsigned(v*2)*2+unsigned(u*2));
+                }
+                const unsigned texture_alpha=unsigned(std::lround(sample[3]));
+                unsigned alpha=vertex_alpha;
+                if(test.textured)alpha=test.function==0 ? std::min(texture_alpha*vertex_alpha/128,255u) :
+                    test.function==2 ? std::min(texture_alpha+vertex_alpha,255u) : texture_alpha;
+                const bool pass=alpha>=layer.reference;
+                if(pass) {
+                    ++accepted;
+                    expected=format==PSMCT24 ? background&0xff000000u : alpha<<24;
+                    for(unsigned channel=0;channel<3;++channel) {
+                        double color=std::lerp(double(low[channel]),double(high[channel]),u)*gain[channel]/128.;
+                        if(test.textured)color=test.function==1 ? sample[channel] :
+                            std::clamp(color*sample[channel]/128.+(test.function>=2 ? vertex_alpha : 0u),0.,255.);
+                        if(test.fog) {
+                            const double fog=std::lerp(27.25,243.75,u)*double(item.source.fog)/255.;
+                            color=(fog*color+(255.-fog)*fog_color[channel])/256.;
+                        }
+                        const double opacity=double(alpha)/128.,destination=(background>>(8*channel))&255u;
+                        const auto stored=std::clamp(std::lround(color*opacity+destination*(1.-opacity)),0l,255l);
+                        expected|=unsigned(stored)<<(8*channel);
+                    }
+                } else ++rejected;
+            }
+            const auto at=y*width+x;
+            for(unsigned channel=0;channel<4;++channel) {
+                const int got=(actual.color[at]>>(8*channel))&255u,wanted=(expected>>(8*channel))&255u;
+                if(std::abs(got-wanted)>(channel==3 ? 0 : 1)) {
+                    std::cerr<<"continuous PC color: format="<<format<<" case="<<index<<" pixel="<<x<<','<<y
+                        <<" got="<<std::hex<<actual.color[at]<<" expected="<<expected<<std::dec<<'\n';
+                    throw std::runtime_error("continuous native color differs from independent material equation");
+                }
+            }
+            need(actual.depth[at]==(inside ? 200.f/16777216.f : 0.f),
+                "continuous RGB changed native depth, including rejected ZB_ONLY coverage");
+        }
+        need(accepted && (!test.conditional || rejected),"continuous material exercised both sides of its alpha gate");
+        ++checked;
+    }
+    std::cout<<"PASS PC continuous RGB: "<<checked
+        <<" CT24/CT32 tint, point/linear TFX and authored fog cases preserve discrete alpha and depth.\n";
 }
 
 void pixels() {
@@ -597,6 +736,14 @@ void pixels() {
             leaf.texels={0x802060a0u,0x202060a0u,0x802060a0u,0x202060a0u};
             Layer behind;behind.y=24;behind.h=20;behind.z=150;behind.color=0x806b2517u;
             run({leaf,behind},format,fail==0?"cutout":fail==1?"FB_ONLY core/fringe":fail==2?"ZB_ONLY core/fringe":"RGB_ONLY core/fringe");++cases;
+        }
+        for(auto blend:{Blend::replace,Blend::over,Blend::add,Blend::reverse,Blend::reverse_over,Blend::difference}) {
+            Layer leaf;leaf.z=200;leaf.zwrite=false;leaf.blend=blend;
+            leaf.alpha_test=true;leaf.alpha_fail=3;
+            leaf.image=at1_tim2_transfer::kNativeSourceBit|0x50434d1600ull;
+            leaf.texels={0x802060a0u,0x202060a0u,0x802060a0u,0x202060a0u};
+            Layer behind;behind.y=24;behind.h=20;behind.z=150;behind.color=0x806b2517u;
+            run({leaf,behind},format,"RGB_ONLY independent alpha with read-only depth");++cases;
         }
         // Port the zero-alpha depth hazard from the ordered-field experiment.
         // RGB source-over is a no-op, but passing alpha=0 still writes Z.
@@ -624,9 +771,85 @@ void pixels() {
     model_pixels();
     std::cout<<"PC_ROUTE native_material_draws="<<pc_material_draws<<'\n';
     std::cout<<"PASS PC materials: "<<cases<<" CT24/CT32 source-over/reverse, additive/subtractive/difference, cutout, FB_ONLY/ZB_ONLY/RGB_ONLY, zero-alpha depth, crossing depth and bounded layer accumulation cases.\n";
+    continuous_color_pixels();
 }
 
 #ifndef AT1_NATIVE_PC_ONLY
+void replacement_filter_pixels() {
+    struct Chart { unsigned size,origin,mode,minimum,maximum; };
+    const std::array charts{Chart{2,0,0,0,1},Chart{2,0,1,0,1},Chart{4,1,1,0,3},
+        Chart{4,1,2,1,2},Chart{4,1,2,0,1},Chart{4,1,0,0,3}};
+    const std::array texels{0x802a3c4eu,0x80605a32u,0x80324a6au,0x805a3662u};
+    for(unsigned format:{PSMCT24,PSMCT32}) for(unsigned index=0;index<charts.size();++index) {
+        initialize(format);
+        const auto chart=charts[index];
+        Layer layer;layer.linear=true;layer.alpha_test=true;layer.reference=64;
+        layer.image=at1_tim2_transfer::kNativeSourceBit|(0x50434d5700ull+index);
+        layer.texels.fill(0x80808080u);
+        auto item=recipe(layer,format,0x5701);
+        auto &context=item.state.ctx[0];
+        const auto exponent=chart.size==2 ? 1u : 2u;
+        context.tex0=(context.tex0&~(255ull<<26))|(std::uint64_t(exponent)<<26)|(std::uint64_t(exponent)<<30);
+        context.clamp=chart.mode|(chart.mode<<2)|(std::uint64_t(chart.minimum)<<4)|
+            (std::uint64_t(chart.maximum)<<14)|(std::uint64_t(chart.minimum)<<24)|
+            (std::uint64_t(chart.maximum)<<34);
+        auto geometry=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        for(auto &vertex:std::span(geometry->vertices).first(geometry->count))
+            for(auto &coordinate:vertex.uv)coordinate=coordinate*1.5f-.25f;
+        item.source.geometry=std::move(geometry);
+        const std::vector<unsigned> stock(chart.size*chart.size,0x80808080u);
+        gpu::publish_image({{layer.image,0,0},chart.size,chart.size,PSMCT32,
+            {reinterpret_cast<const std::uint8_t *>(stock.data()),stock.size()*4}});
+        auto image=std::make_shared<::at1::hd::Image>();
+        image->width=image->height=2;image->format=4;
+        image->blocks=std::vector<unsigned>(texels.begin(),texels.end());
+        gpu::emit_all();
+        SceneWorldDraw draw;draw.object=item.source;
+        gpu::make_setup(item.state,draw.object.prim,draw.setup.data(),&context);
+        gpu::make_mip(item.state,draw.object.prim,draw.mipmaps.data(),&context);
+        draw.xy_offset={unsigned(context.xyoffset&65535u),unsigned(context.xyoffset>>32)&65535u};
+        draw.color_resource=context.native_color;draw.depth_resource=context.native_depth;
+        draw.width=context.native_width;draw.height=context.native_height;
+        draw.native_image=gpu::bind_native_image(draw.setup.data(),draw.mipmaps.data(),draw.object.image_source);
+        draw.replacement=gpu::hd_replacement(image,chart.origin,chart.origin,2,2);
+        hw::scene_position(static_cast<std::uint32_t>(gpu::g_commands.size()));hw::scene_world_draw(draw);
+        const auto encoder=encode();
+        const auto actual=read(encoder,SC.gen->color,SC.gen->depth);
+        const auto address=[&](int local) {
+            int global=local+int(chart.origin);
+            if(chart.mode==0)global=(global%int(chart.size)+int(chart.size))%int(chart.size);
+            else if(chart.mode==1)global=std::clamp(global,0,int(chart.size)-1);
+            else global=std::clamp(global,int(chart.minimum),int(chart.maximum));
+            return unsigned(std::clamp(global-int(chart.origin),0,1));
+        };
+        for(unsigned y=0;y<height;++y) for(unsigned x=0;x<width;++x) {
+            const bool inside=x+.5f>=layer.x && x+.5f<layer.x+layer.w &&
+                y+.5f>=layer.y && y+.5f<layer.y+layer.h;
+            unsigned expected=background;
+            if(inside) {
+                const double u=((x+.5-layer.x)*1.5/layer.w-.25)*chart.size-chart.origin-.5;
+                const double v=((y+.5-layer.y)*1.5/layer.h-.25)*chart.size-chart.origin-.5;
+                const int ix=int(std::floor(u)),iy=int(std::floor(v));
+                const auto fu=u-ix,fv=v-iy;
+                expected=format==PSMCT24 ? background&0xff000000u : 0x80000000u;
+                for(unsigned channel=0;channel<3;++channel) {
+                    const auto tap=[&](int px,int py) {return double((texels[address(py)*2+address(px)]>>(channel*8))&255u);};
+                    const auto top=std::lerp(tap(ix,iy),tap(ix+1,iy),fu);
+                    const auto bottom=std::lerp(tap(ix,iy+1),tap(ix+1,iy+1),fu);
+                    expected|=unsigned(std::floor(std::lerp(top,bottom,fv)+.5))<<(channel*8);
+                }
+            }
+            const auto at=y*width+x;
+            for(unsigned channel=0;channel<4;++channel)
+                need(std::abs(int((actual.color[at]>>(channel*8))&255u)-int((expected>>(channel*8))&255u))<=
+                    (channel==3 ? 0 : 1),"filtered replacement changed chart edge or stored opacity");
+            need(std::abs(actual.depth[at]-(inside ? layer.z/16777216.f : 0.f))<=1.f/16777216.f,
+                "filtered replacement changed native depth");
+        }
+    }
+    std::puts("PASS replacement filtering: repeat, clamp, cropped and region-clamped charts with proved alpha coverage.");
+}
+
 void narrow_depth_pixels() {
     for(unsigned depth_format:{0x32u,0x3au})for(unsigned format:{PSMCT24,PSMCT32}) {
         initialize(format,width,height,depth_format);
@@ -692,6 +915,7 @@ void filtered_coverage_pixels() {
         oracle(render(recipes),layers,format,"fixed mip LOD uses authored lower-level alpha and color");
     }
     std::puts("PASS PC filtering: CT24/CT32 point, linear threshold and fixed mip LOD.");
+    replacement_filter_pixels();
 }
 #endif
 

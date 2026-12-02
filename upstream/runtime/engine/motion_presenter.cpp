@@ -121,10 +121,15 @@ bool MotionPresenter::admit_source(const MotionSource &source, bool scene) noexc
             held.deadline_ns<source.deadline_ns;
         time=held.timeline.time_ns;deadline=held.deadline_ns;
     }
+    // Native recipes own independent retained geometry and depth prefixes.
+    // Their source targets are immutable color leases, so a depth-only
+    // source may share the same color. Writable authored endpoints and every
+    // optional output retain the stricter disjoint attachment contract.
+    const bool immutable_sources=scene && !source.target->depth() && !right_.target->depth();
     if (!same_epoch || (!adjacent && !held_world) || source.deadline_ns<=right_.deadline_ns ||
         source.timeline.time_ns-right_.timeline.time_ns>scene_motion::nominal_pair_limit_ns ||
         source.sealed.epoch!=right_.sealed.epoch || source.sealed.index<=right_.sealed.index ||
-        !source.target->disjoint(*right_.target) || bool(right_scene_)!=scene) reset();
+        (!immutable_sources && !source.target->disjoint(*right_.target)) || bool(right_scene_)!=scene) reset();
     return true;
 }
 

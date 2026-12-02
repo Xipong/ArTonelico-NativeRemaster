@@ -75,9 +75,8 @@ def main():
                 raise RuntimeError(f'prefix ({fixture or "all"}, submit={submit_mode}) '
                                    f'exit {run.returncode}\n{run.stdout}{run.stderr}')
             if fixture == 'scene-fork-liveness':
-                counts = {'scene-fork-copy': 5, 'scene-fork-dead-color': 4, 'scene-fork-authored': 2,
-                          'scene-fork-before-encode-boundary': 2, 'scene-fork-rgb24': 2,
-                          'scene-fork-raster-motion-depth': 1}
+                counts = {'scene-fork-copy': 4, 'scene-fork-dead-color': 4, 'scene-fork-authored': 2,
+                          'scene-fork-before-encode-boundary': 2, 'scene-fork-rgb24': 2}
                 for kind, count in counts.items():
                     if run.stderr.count(f'[at1-tail] kind={kind} frame=22 a=1 b=8192 ') != count:
                         raise RuntimeError(f'incorrect {kind} attribution for retained color\n{run.stderr}')

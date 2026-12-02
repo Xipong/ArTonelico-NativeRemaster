@@ -120,6 +120,8 @@ struct CoveragePass {
     bool depth_write{};
     bool alpha_only{}; // raw opacity output; no RGB blend and no depth write
     bool dual_source{}; // raw opacity and RGB weight are separate outputs
+    bool conditional_color{}; // rejected coverage blends the existing RGB unchanged
+    bool conditional_alpha{}; // rejected coverage preserves the stored opacity
     constexpr bool operator==(const CoveragePass &) const = default;
 };
 
@@ -298,6 +300,30 @@ constexpr Material compile_proven(const std::uint32_t *s,Proof proof) {
     }
     if (result.intent==Intent::opaque && count==1 && coverage_passes[0].gate==Gate::passed)
         result.intent=Intent::cutout;
+    if (count==2 && coverage_passes[0].depth_write==coverage_passes[1].depth_write) {
+        auto &pass=coverage_passes[0];
+        // ZB_ONLY has identical depth coverage on both sides of the alpha
+        // threshold. Source-over rejection is the identity blend: zero
+        // premultiplied color and zero RGB weight. A second source preserves
+        // physical alpha independently when the target actually writes it.
+        if (fail==2 && result.intent==Intent::source_over && result.source_weight &&
+            (!(pass.color_mask&8u) || proof.dual_source)) {
+            pass.gate=Gate::all;
+            pass.conditional_color=true;
+            pass.conditional_alpha=(pass.color_mask&8u)!=0;
+            pass.dual_source=pass.conditional_alpha;
+            count=1;
+        // With read-only depth, RGB_ONLY always shades the same RGB. Only
+        // opacity is conditional; independent secondary RGB/alpha factors
+        // express that write policy in one ordinary attachment operation.
+        } else if (fail==3 && proof.dual_source &&
+                   pass.color_mask==(coverage_passes[1].color_mask|8u)) {
+            pass.gate=Gate::all;
+            pass.conditional_alpha=true;
+            pass.dual_source=true;
+            count=1;
+        }
+    }
     for (unsigned i=0;i<count;++i) {
         auto pass=coverage_passes[i];
         if ((pass.color_mask&8u) && result.uses_alpha_factor()) {

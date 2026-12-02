@@ -152,9 +152,18 @@ ink, and the canvas leaves scene depth intact. If an ink tile cannot be
 retained, the normal source draw succeeds and the optional motion recipe
 is unavailable for that source.
 
+Each retained ink tile reuses a bounded set of replay bindings for the
+presenter's rotating output images. A binding owns its exact output and
+scratch views; replacing either surface selects a new binding. Eviction or
+tile retirement releases only the owner's reference, so already recorded
+commands retain their resources through submission or cancellation. The
+binding never owns the scene recipe or the output-slot owner.
+
 `tests/run_qmap_apron_wgpu.py --dialogue-motion-only` compares all five
-interior poses with separately drawn controls in CT24 and CT32, including a
-later foreground draw and forced ink-allocation refusal. Windows presentation timing is measured separately.
+interior poses with independently positioned required native World sources
+in CT24 and CT32. It also checks rotating and replaced outputs, discarded
+recordings, scratch replacement, owner reset, a later foreground draw and
+forced ink-allocation refusal. Windows presentation timing is measured separately.
 
 #### Визуальная регрессия: кристалл и люк после первого боя
 

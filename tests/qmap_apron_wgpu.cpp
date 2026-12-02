@@ -10,6 +10,7 @@
 // Observe native mesh/material residency and parameter traffic through the real HAL.
 namespace {
 bool refuse_held_canvas{};
+unsigned canvas_replay_bindings{};
 std::uint64_t world_mesh_allocations{},world_mesh_bytes{},world_material_allocations{};
 std::uint64_t world_texture_allocations{};
 std::uint64_t world_parameter_writes{},world_parameter_bytes{},world_model_writes{},world_camera_writes{};
@@ -84,6 +85,13 @@ extern "C" At1HalTexture __wrap_at1HalDeviceCreateTexture(At1HalDevice dev,const
         return nullptr;
     }
     return __real_at1HalDeviceCreateTexture(dev,d);
+}
+extern "C" At1HalBindGroup __real_at1HalDeviceCreateBindGroup(At1HalDevice,const At1HalBindGroupDescriptor *);
+extern "C" At1HalBindGroup __wrap_at1HalDeviceCreateBindGroup(At1HalDevice dev,const At1HalBindGroupDescriptor *d) {
+    const auto group=__real_at1HalDeviceCreateBindGroup(dev,d);
+    if(group && d && d->entryCount==4 && d->entries[0].binding==7 && d->entries[1].binding==8 &&
+        d->entries[2].binding==9 && d->entries[3].binding==10) ++canvas_replay_bindings;
+    return group;
 }
 
 namespace ps2::renderer {
@@ -1655,7 +1663,7 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
     constexpr std::uint64_t part=a::actor_namespace,life=41;
     reset_apron_scene(); hw::scene_extent(w,h,w,h);
     hw::scene_motion_capture(true);
-    const auto layout=authored_scene::layout.load();
+    auto layout=authored_scene::layout.load();
     const auto fpsm=ordinary ? PSMCT24 : PSMCT32;
     auto gs=state(0,fpsm);
     gs.ctx[0].zbuf=ordinary ? 0x0a000080u : 0x80u;
@@ -1702,9 +1710,9 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
     };
     auto ink_state=gs;
     ink_state.ctx[0].xyoffset=std::uint64_t(1728*16)|(std::uint64_t(1824*16)<<32);
-    const auto draw_dialogue=[&](unsigned reveal) {
+    const auto draw_dialogue=[&](unsigned reveal,unsigned canvas_width=12,unsigned canvas_height=2) {
         ::at1::native_ui::Canvas canvas;
-        canvas.x=18;canvas.y=14;canvas.width=12;canvas.height=2;canvas.raster_scale=4;
+        canvas.x=18;canvas.y=14;canvas.width=canvas_width;canvas.height=canvas_height;canvas.raster_scale=4;
         const auto stride=canvas.width*canvas.raster_scale;
         canvas.rgba.resize(stride*canvas.height*canvas.raster_scale);
         for (std::size_t at=0;at<canvas.rgba.size();++at) {
@@ -1722,6 +1730,11 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
     if (dialogue) depth_probe.emplace();
     const auto frame=[&](std::uint64_t token,float x,unsigned ink,std::uint64_t name,std::uint64_t lifetime,
                          float span=6,unsigned uv=8,unsigned reveal=0,bool expect_refusal=false) {
+        // Canvas replay is compared with an independently positioned required
+        // native World source. Screen's integer blend rounds differently at
+        // filtered CT24 edges; that is a separate material contract.
+        const bool source_control=dialogue && !name;
+        if(source_control)hw::scene_motion_capture(false);
         if (ordinary) hw::scene_motion_audit(token);
         upload_cel(ink);
         queue_state(gs,make_sprite({0,0,w,h},bg),0);submit();
@@ -1729,9 +1742,10 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
         auto occluder=make_sprite({21,14,1,2},front);
         occluder[0].z=occluder[1].z=1000;
         if (!dialogue) { queue_state(gs,occluder,0);submit(); }
-        if(name) {
+        if(name || source_control) {
             scene_source::WorldDraw object;
-            object.resource=part;object.instance=name;object.lifetime=lifetime;object.frame=token;
+            object.resource=part;object.instance=name ? name : part;
+            object.lifetime=source_control ? life : lifetime;object.frame=token;
             object.geometry=a::mesh(true);object.tex0=material.ctx[0].tex0;object.prim=0x156;
             object.image_source=cel;object.palette_source=palette_source;
             object.source.version=scene_source::qmap_version;object.source.kind=scene_source::qmap_rectangle;
@@ -1777,6 +1791,7 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
              "actor motion endpoint retention");
         auto pixels=read_color(seal.color);
         hw::scene_extent(w,h,w,h);
+        if(source_control)hw::scene_motion_capture(true);
         return std::pair{std::move(motion),std::move(pixels)};
     };
     if (dialogue) {
@@ -1789,46 +1804,108 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
         need(pixel(right_rgb,27,14)!=(bg&0xffffffu) && pixel(right_rgb,27,14)!=(right_ink&0xffffffu) &&
              pixel(left_rgb,27,14)==(bg&0xffffffu),
              "right source did not publish a distinct reveal");
-        auto desc=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
-        desc.size={w,h,1};desc.mipLevelCount=desc.sampleCount=1;
-        desc.format=s::Painter::color_format;
-        desc.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|
-            At1HalTextureUsage_CopySrc|At1HalTextureUsage_CopyDst|At1HalTextureUsage_StorageBinding;
-        const auto color=at1HalDeviceCreateTexture(g_device,&desc);
-        desc.format=s::Painter::depth_format;
-        desc.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst;
-        const auto depth=at1HalDeviceCreateTexture(g_device,&desc);
-        const auto target=s::HeldSceneTarget::retain(left->target->layout(),UINT64_MAX,color,depth,0xffffff,
-                                                     left->target->views().x_scale);
-        need(bool(target),"dialogue interpolation target");
-        const auto record=[&](const auto &a,const auto &b,unsigned step) {
-            const auto encoder=at1HalBeginEncoding(g_device,nullptr);
-            need(a->scene->record_to(*b->scene,{step,6},encoder,*target),"ordered dialogue sample refused");
-            const auto commands=at1HalEncoderFinish(encoder,nullptr);
-            at1HalSubmit(g_queue,1,&commands);
-            at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
+        const auto make_output=[&] {
+            auto desc=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+            desc.size={w,h,1};desc.mipLevelCount=desc.sampleCount=1;
+            desc.format=s::Painter::color_format;
+            desc.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|
+                At1HalTextureUsage_CopySrc|At1HalTextureUsage_CopyDst|At1HalTextureUsage_StorageBinding;
+            const auto color=at1HalDeviceCreateTexture(g_device,&desc);
+            desc.format=s::Painter::depth_format;
+            desc.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst;
+            const auto depth=at1HalDeviceCreateTexture(g_device,&desc);
+            const auto output=s::HeldSceneTarget::retain(left->target->layout(),UINT64_MAX,color,depth,0xffffff,
+                                                         left->target->views().x_scale);
+            at1HalTextureRelease(depth);at1HalTextureRelease(color);
+            need(bool(output),"dialogue interpolation target");
+            return output;
         };
+        const auto target=make_output();
+        const auto color=target->color();
+        const auto encode=[&](const auto &a,const auto &b,unsigned step,const auto &output) {
+            const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+            need(a->scene->record_to(*b->scene,{step,6},encoder,output),"ordered dialogue sample refused");
+            const auto commands=at1HalEncoderFinish(encoder,nullptr);
+            at1HalEncoderRelease(encoder);
+            need(bool(commands),"ordered dialogue sample finish refused");
+            return commands;
+        };
+        const auto record=[&](const auto &a,const auto &b,unsigned step,const auto &output) {
+            const auto commands=encode(a,b,step,output);
+            at1HalSubmit(g_queue,1,&commands);
+            at1HalCommandBufferRelease(commands);
+        };
+        std::array<std::vector<unsigned>,5> references,depth_references;
+        const auto initial_bindings=canvas_replay_bindings;
         for (unsigned step=1;step<6;++step) {
-            record(left,right,step);
-            // Ordinary draws at the independently calculated pose, with
-            // the same source-owned left ink and subsequent foreground.
+            record(left,right,step,*target);
+            // Required native source draws at the independently calculated
+            // pose, with the left ink and subsequent foreground.
             const auto [unmarked,expected]=frame(52602+step,18.25f+step,1,0,0,6,8,1);
-            need(!unmarked && read_color(color)==expected,"retained ink order, blend or reveal differed from source");
+            const auto actual=read_color(color);
+            if(actual!=expected) {
+                unsigned differences=0;
+                for(unsigned pixel=0;pixel<actual.size();++pixel)if(actual[pixel]!=expected[pixel]) {
+                    if(differences<12)std::cerr<<"DIALOGUE_PIXEL format="<<(ordinary ? 24 : 32)<<" step="<<step
+                        <<" x="<<pixel%w<<" y="<<pixel/w<<" actual="<<std::hex<<actual[pixel]
+                        <<" expected="<<expected[pixel]<<std::dec<<'\n';
+                    ++differences;
+                }
+                std::cerr<<"DIALOGUE_DIFFERENCES count="<<differences<<'\n';
+            }
+            need(!unmarked && actual==expected,"retained ink order, blend or reveal differed from source");
             need(depth_probe->read(target->views().depth,w,h)==reference_depth,"held canvas changed scene depth");
+            references[step-1]=expected;depth_references[step-1]=reference_depth;
         }
+        std::cout<<"CANVAS_BINDINGS format="<<(ordinary ? 24 : 32)<<" same_output_samples=5 created="
+                 <<canvas_replay_bindings-initial_bindings<<'\n';
+        const auto verify=[&](const auto &output,unsigned step) {
+            need(read_color(output.color())==references[step-1],"reused canvas output changed source ink or destination pixels");
+            need(depth_probe->read(output.views().depth,w,h)==depth_references[step-1],"reused canvas output changed depth");
+        };
+        // Actual output images rotate independently of the sample ordinal.
+        // Repeated and nonmonotonic samples must always read the selected slot.
+        const std::array slots{target,make_output(),make_output()};
+        const auto rotating_bindings=canvas_replay_bindings;
+        for(unsigned round=0;round<3;++round)for(unsigned slot=0;slot<slots.size();++slot) {
+            const auto step=1+(round*3+slot)%5;
+            record(left,right,step,*slots[slot]);verify(*slots[slot],step);
+        }
+        std::cout<<"CANVAS_BINDINGS format="<<(ordinary ? 24 : 32)<<" rotating_samples=9 created="
+                 <<canvas_replay_bindings-rotating_bindings<<'\n';
+        for(unsigned replacement=0;replacement<4;++replacement) {
+            const auto output=make_output();
+            record(left,right,3,*output);verify(*output,3);
+        }
+        record(left,right,4,*target);verify(*target,4);
+        const auto cancelled=at1HalBeginEncoding(g_device,nullptr);
+        need(left->scene->record_to(*right->scene,{1,6},cancelled,*target),"cancellable canvas sample refused");
+        at1HalEncoderRelease(cancelled);
+        verify(*target,4);
+        record(left,right,2,*target);verify(*target,2);
+
+        // A larger required canvas replaces scratch without changing the
+        // retained source ink or an earlier output image's identity.
+        draw_dialogue(2,40,8);flush_all();submit();
+        record(left,right,3,*target);verify(*target,3);
         need(read_color(left->target->color())==left_rgb && read_color(right->target->color())==right_rgb,
              "replay modified an immutable source endpoint");
-        // The presenter holds a pair and the next source, not every source
-        // tested since process start. Release this pair after its last reader.
+        // A finished command owns its GPU inputs even after the source pair,
+        // binding owners and source pools retire before submission.
+        const auto retired_commands=encode(left,right,2,*target);
         left.reset();right.reset();
+        hw::scene_motion_capture(false);reset_apron_scene(true);hw::scene_extent(w,h,w,h);
+        layout=authored_scene::layout.load();hw::scene_motion_capture(true);
         auto open_before=frame(52609,18.25f,1,part,life).first;
         auto opens=frame(52610,24.25f,1,part,life,6,8,1).first;
+        at1HalSubmit(g_queue,1,&retired_commands);at1HalCommandBufferRelease(retired_commands);
+        verify(*target,2);
         auto closes=frame(52611,18.25f,1,part,life).first;
         need(open_before->scene->moves_to(*opens->scene) && opens->scene->moves_to(*closes->scene),
              "opening or closing the canvas broke a moving world pair");
-        record(open_before,opens,3);
+        record(open_before,opens,3,*target);
         const auto before_open=read_color(color);
-        record(opens,closes,3);
+        record(opens,closes,3,*target);
         const auto before_close=read_color(color);
         const auto no_ink=frame(52612,21.25f,1,0,0).second;
         const auto still_ink=frame(52613,21.25f,1,0,0,6,8,1).second;
@@ -1842,10 +1919,9 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
         const auto [refused,canonical]=frame(52620,18.25f,1,part,life,6,8,1,true);
         need(!refuse_held_canvas && !refused && canonical==left_rgb,
              "optional capture failure changed the required native canvas");
-        at1HalTextureRelease(depth);at1HalTextureRelease(color);
         hw::scene_motion_capture(false);
         std::cout<<"Ordered dialogue "<<(ordinary ? "CT24" : "CT32")
-                 <<": five exact interior poses, held reveal and open/close, depth/foreground order, unchanged endpoints and refusal\n";
+                 <<": exact poses, output reuse, cancellation, scratch replacement, owner reset, held reveal/open/close, depth order and refusal\n";
         return;
     }
     auto [left,left_rgb]=frame(52601,18.25f,1,part,life);
