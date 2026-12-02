@@ -244,10 +244,8 @@ inline UvWord uv_word(const void *value) noexcept {
     UvWord result;std::memcpy(result.data(),value,8);return result;
 }
 struct Mesh {
-    unsigned address{},section{},flags{};
-    unsigned batch{},buffer{},attributes{},output_offset{},count_word{},coefficient_count{};
-    bool section_first{},has_primitive{};
-    std::array<unsigned,4> coefficient_sources{};
+    unsigned address{},kind{};
+    unsigned batch{},buffer{},attributes{},output_offset{},count_word{};
     std::shared_ptr<const scene_source::WorldGeometry> geometry;
     std::shared_ptr<const scene_source::WorldGeometry> source_geometry;
     std::shared_ptr<const UvWords> input;
@@ -270,8 +268,13 @@ struct UvStep {
     };
     unsigned writes{};
 };
+struct Section {
+    unsigned address{},coefficients{},coefficient_count{};
+    std::size_t begin{},end{};
+};
 struct Part {
     std::vector<Mesh> meshes;
+    std::vector<Section> sections;
     std::array<unsigned,4> coefficient_sources{};
     std::array<std::array<std::vector<UvStep>,2>,unsigned(UvMode::count)> uv;
     unsigned capacity{};
@@ -292,7 +295,8 @@ inline void compile_uv_plan(Part &part) {
         auto &steps=part.uv[variant][bank];steps.resize(part.meshes.size());
         std::bitset<uv_slots> live;live.set();
         bool group_uv_read=false;
-        for(std::size_t i=part.meshes.size();i>0;) {
+        for(auto section=part.sections.rbegin();section!=part.sections.rend();++section)
+        for(auto i=section->end;i>section->begin;) {
             const auto &mesh=part.meshes[--i];
             auto &writes=steps[i].writes;
             const auto base=uv_input_base(bool(bank) != bool(mesh.buffer&1u));
@@ -303,7 +307,7 @@ inline void compile_uv_plan(Part &part) {
                 }
             };
             if(mesh.source_geometry) {
-                if(mode==UvMode::anchor && (mesh.flags&7u)>=5)write(119,1,UvStep::anchor);
+                if(mode==UvMode::anchor && mesh.kind>=5)write(119,1,UvStep::anchor);
                 if(mode==UvMode::anchor || mode==UvMode::marker)write(118,1,UvStep::marker);
                 const auto output=base+part.capacity+mesh.output_offset;
                 write(output+4,3*mesh.source_geometry->count,UvStep::vertices);
@@ -318,7 +322,7 @@ inline void compile_uv_plan(Part &part) {
                 group_uv_read=false;
                 write(base,unsigned(mesh.input->size()),UvStep::input);
             }
-            if(mesh.section_first)for(unsigned j=0;j<mesh.coefficient_count;++j)
+            if(i==section->begin)for(unsigned j=0;j<section->coefficient_count;++j)
                 write(24+j,1,1u<<j);
         }
     }
@@ -326,11 +330,11 @@ inline void compile_uv_plan(Part &part) {
 inline unsigned render_attributes() {
     return graphics_boot_source::model_attributes();
 }
-inline std::shared_ptr<const scene_source::WorldMaterial> mesh_material(unsigned state,const Mesh &mesh) {
-    if(!read<std::uint32_t>(mesh.section+12))return {};
-    const auto selector=read<std::uint32_t>(mesh.section+8);
+inline std::shared_ptr<const scene_source::WorldMaterial> section_material(unsigned state,unsigned section) {
+    if(!read<std::uint32_t>(section+12))return {};
+    const auto selector=read<std::uint32_t>(section+8);
     if(const auto packets=pointer(state+8)) {
-        auto value=material(mesh.section+32);
+        auto value=material(section+32);
         return material(indexed_texture(packets,selector,true),std::move(value));
     }
     if(const auto texture=pointer(state+4))return texture_material(indexed_texture(texture,selector,false));
@@ -383,7 +387,6 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                     advance(section,16ull*(3ull+(read<std::uint32_t>(section+32)&0x7fffu))) : 0u;
                 if(coefficient_count>4)throw std::runtime_error("HiP section coefficients exceed source Common slots");
                 if(coefficients)owns(coefficients,16u*coefficient_count);
-                for(unsigned i=0;i<coefficient_count;++i)out.coefficient_sources[i]=coefficients+16*i;
                 const auto first_section_mesh=out.meshes.size();
                 unsigned input=capacity,output=250;
                 auto descriptor=section_geometry;
@@ -478,7 +481,7 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                             }
                         }
                         Mesh item;
-                        item.address=descriptor;item.section=section;item.flags=flags;
+                        item.address=descriptor;item.kind=kind;
                         item.batch=batch++;item.buffer=buffer;
                         item.attributes=(attributes&8u)|((flags&attributes)&16u);
                         item.geometry=std::move(lease);
@@ -494,7 +497,6 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                         if(input_words->empty())item.input=input_words;
                         item.output_offset=output_offset;
                         item.count_word=count|(flushed ? 0x8000u : 0u);
-                        item.coefficient_count=coefficient_count;
                         input_words->push_back({item.count_word,kind});
                         input_words->push_back({item.attributes,0});
                         for(const auto &vertex:item.source_geometry->vertices) {
@@ -504,9 +506,7 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                             input_words->push_back(uv_word(vertex.extra.data()));
                         }
                         output_offset+=4+3*count;
-                        item.section_first=out.meshes.size()==first_section_mesh;item.has_primitive=true;
-                        item.coefficient_sources=out.coefficient_sources;
-                        if(item.section_first)(void)mesh_material(state,item);
+                        if(out.meshes.size()==first_section_mesh)(void)section_material(state,section);
                         out.meshes.push_back(std::move(item));++ordinal;
                         input-=2+4*count;output-=3+4*count;
                         auto consumed=count-unsigned(carry_center);
@@ -518,11 +518,11 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                     descriptor=next_record(descriptor);
                 }
                 if(out.meshes.size()==first_section_mesh) {
-                    Mesh item;item.address=section;item.section=section;item.section_first=true;
-                    item.coefficient_count=coefficient_count;
-                    item.coefficient_sources=out.coefficient_sources;
-                    (void)mesh_material(state,item);out.meshes.push_back(std::move(item));++ordinal;
+                    Mesh item;item.address=section;
+                    (void)section_material(state,section);out.meshes.push_back(std::move(item));++ordinal;
                 }
+                out.sections.push_back({section,coefficients,coefficient_count,first_section_mesh,out.meshes.size()});
+                for(unsigned i=0;i<coefficient_count;++i)out.coefficient_sources[i]=coefficients+16*i;
                 section=descriptor;
             }
             out.capacity=capacity;
@@ -896,19 +896,29 @@ inline scene_source::WorldModelState model_state(unsigned record,
 // so same-address RAM updates are always sampled again at the source boundary.
 class InstanceParameters {
     unsigned record_;
-    std::array<unsigned,4> coefficients_{};
+    std::array<unsigned,4> section_coefficients_;
+    std::array<unsigned,4> sampled_coefficients_{};
+    bool coefficients_changed_{};
     std::shared_ptr<const scene_source::WorldModelState> current_;
 public:
-    explicit InstanceParameters(unsigned record) noexcept : record_(record) {}
+    InstanceParameters(unsigned record,const std::array<unsigned,4> &coefficients) noexcept
+        : record_(record),section_coefficients_(coefficients) {}
+    void bind_coefficients(const std::array<unsigned,4> &coefficients) noexcept {
+        section_coefficients_=coefficients;
+        coefficients_changed_=sampled_coefficients_!=section_coefficients_;
+    }
     std::shared_ptr<const scene_source::WorldModelState> get(
-            const std::array<unsigned,4> &coefficients,
             const std::shared_ptr<scene_source::WorldUvValue> &uv) {
-        if(current_ && coefficients_==coefficients && current_->uv==uv)return current_;
+        if(current_ && !coefficients_changed_ && current_->uv==uv)return current_;
         auto value=current_ ? std::make_shared<scene_source::WorldModelState>(*current_) :
-            std::make_shared<scene_source::WorldModelState>(model_state(record_,coefficients));
-        if(current_)for(unsigned i=0;i<coefficients.size();++i)
-            if(coefficients[i]!=coefficients_[i])value->coefficients[i]=read<scene_source::Vector>(coefficients[i]);
-        value->uv=uv;coefficients_=coefficients;current_=std::move(value);
+            std::make_shared<scene_source::WorldModelState>(model_state(record_,section_coefficients_));
+        if(current_ && coefficients_changed_)for(unsigned i=0;i<section_coefficients_.size();++i)
+            if(section_coefficients_[i]!=sampled_coefficients_[i])
+                value->coefficients[i]=read<scene_source::Vector>(section_coefficients_[i]);
+        sampled_coefficients_=section_coefficients_;
+        coefficients_changed_=false;
+        value->uv=uv;
+        current_=std::move(value);
         return current_;
     }
 };
@@ -918,6 +928,7 @@ inline void draw(Cpu &c,unsigned state) {
     if(!submit)throw std::runtime_error("HiP persistent scene consumer is unavailable");
     const auto camera=model_camera(binding.common);
     const auto mode=uv_mode(program_index(binding.program));
+    const auto common_attributes=read<std::uint32_t>(binding.common+216);
     const auto prepare_uv=at1_geometry::world_uv_prepare.load(std::memory_order_acquire);
     const auto hierarchy=pointer(state+12),count=read<std::uint32_t>(hierarchy+12),blends=pointer(state+52);
     for(unsigned i=0;i<count;++i) {
@@ -931,77 +942,82 @@ inline void draw(Cpu &c,unsigned state) {
         binding.uv.words(10,source(state+16,32).data(),2);
         bind_lights(record);
         const auto part=prepare_part(state,unsigned(selected));
-        const auto inherited=binding.coefficients;
+        auto coefficients=binding.coefficients;
         const auto model=read<scene_source::Matrix>(record+16);
-        const auto common_attributes=read<std::uint32_t>(binding.common+216);
         const auto &steps=part->uv[unsigned(mode)][binding.input_side];
-        InstanceParameters parameters(record);
+        InstanceParameters parameters(record,coefficients);
         unsigned instance=0,input_base=0;
         std::shared_ptr<scene_source::WorldUvValue> uv;
-        for(std::size_t m=0;m<part->meshes.size();++m) {
-            const auto &mesh=part->meshes[m];
-            const auto writes=steps[m].writes;
-            auto coefficients=inherited;
-            for(unsigned j=0;j<4;++j) {
-                if(mesh.coefficient_sources[j])coefficients[j]=mesh.coefficient_sources[j];
-                if(writes&(1u<<j))binding.uv.literal(24+j,uv_word(source(coefficients[j],16).data()));
+        // Coefficients are bound by the authored section, and slots not
+        // assigned there remain inherited from the preceding section or part.
+        // Apply its live UV writes once before the section's first input.
+        for(const auto &section:part->sections) {
+            const auto first_writes=steps[section.begin].writes;
+            for(unsigned j=0;j<section.coefficient_count;++j) {
+                coefficients[j]=section.coefficients+16*j;
+                if(first_writes&(1u<<j))binding.uv.literal(24+j,uv_word(source(coefficients[j],16).data()));
             }
-            if(mesh.input) {
-                input_base=uv_input_base(binding.input_side);
-                binding.input_side=!binding.input_side;
-                // The whole authored input group precedes its first output;
-                // a UV read may refer to a later mesh in that same group.
-                if(writes&UvStep::input)binding.uv.words(input_base,mesh.input);
-                uv.reset();
-                if(writes&UvStep::sample) {
-                    uv=binding.uv.sample(uv_sample_address(mesh.buffer),camera.sample);
-                    if(!prepare_uv || !prepare_uv(c,0,uv))throw std::runtime_error("HiP UV parameter preparation failed");
+            if(section.coefficient_count)parameters.bind_coefficients(coefficients);
+            for(auto m=section.begin;m<section.end;++m) {
+                const auto &mesh=part->meshes[m];
+                const auto writes=steps[m].writes;
+                if(mesh.input) {
+                    input_base=uv_input_base(binding.input_side);
+                    binding.input_side=!binding.input_side;
+                    // The whole authored input group precedes its first output;
+                    // a UV read may refer to a later mesh in that same group.
+                    if(writes&UvStep::input)binding.uv.words(input_base,mesh.input);
+                    uv.reset();
+                    if(writes&UvStep::sample) {
+                        uv=binding.uv.sample(uv_sample_address(mesh.buffer),camera.sample);
+                        if(!prepare_uv || !prepare_uv(c,0,uv))throw std::runtime_error("HiP UV parameter preparation failed");
+                    }
                 }
-            }
-            scene_source::WorldDraw item;
-            item.resource=(std::uint64_t(0x80000000u|mesh.batch)<<32)|mesh.address;
-            item.instance=(std::uint64_t(record)<<32)|++instance;
-            item.lifetime=part->lifetime;
-            item.frame=camera.sample;
-            if(mesh.section_first)item.material=mesh_material(state,mesh);
-            const auto primitive=(mesh.flags&7u)|mesh.attributes|common_attributes;
-            std::shared_ptr<const scene_source::WorldModelState> program;
-            const bool derived=writes&(UvStep::vertices|UvStep::anchor);
-            if(mesh.geometry || derived)program=parameters.get(coefficients,uv);
-            if(derived || (writes&UvStep::headers)) {
-                const auto output_base=input_base+part->capacity+mesh.output_offset;
-                const std::array headers{binding.headers[0],UvWord{mesh.flags&7u,0},
-                    UvWord{(common_attributes&65535u)|mesh.attributes,0},UvWord{mesh.count_word&65535u,binding.headers[1][1]}};
-                std::shared_ptr<UvOutput> output;
-                if(derived) {
-                    output=std::make_shared<UvOutput>();
-                    output->headers=headers;
-                    auto &vertex=output->vertex;
-                    vertex.resource=mesh.source_geometry==mesh.geometry ? item.resource :
-                        (std::uint64_t(0xc0000000u|mesh.batch)<<32)|mesh.address;
-                    vertex.frame=item.frame;vertex.lifetime=item.lifetime;vertex.instance=item.instance;
-                    vertex.geometry=mesh.source_geometry;vertex.model=model;vertex.program=program;vertex.camera=camera;
+                scene_source::WorldDraw item;
+                item.resource=(std::uint64_t(0x80000000u|mesh.batch)<<32)|mesh.address;
+                item.instance=(std::uint64_t(record)<<32)|++instance;
+                item.lifetime=part->lifetime;
+                item.frame=camera.sample;
+                if(m==section.begin)item.material=section_material(state,section.address);
+                const auto primitive=mesh.kind|mesh.attributes|common_attributes;
+                std::shared_ptr<const scene_source::WorldModelState> program;
+                const bool derived=writes&(UvStep::vertices|UvStep::anchor);
+                if(mesh.geometry || derived)program=parameters.get(uv);
+                if(derived || (writes&UvStep::headers)) {
+                    const auto output_base=input_base+part->capacity+mesh.output_offset;
+                    const std::array headers{binding.headers[0],UvWord{mesh.kind,0},
+                        UvWord{(common_attributes&65535u)|mesh.attributes,0},UvWord{mesh.count_word&65535u,binding.headers[1][1]}};
+                    std::shared_ptr<UvOutput> output;
+                    if(derived) {
+                        output=std::make_shared<UvOutput>();
+                        output->headers=headers;
+                        auto &vertex=output->vertex;
+                        vertex.resource=mesh.source_geometry==mesh.geometry ? item.resource :
+                            (std::uint64_t(0xc0000000u|mesh.batch)<<32)|mesh.address;
+                        vertex.frame=item.frame;vertex.lifetime=item.lifetime;vertex.instance=item.instance;
+                        vertex.geometry=mesh.source_geometry;vertex.model=model;vertex.program=program;vertex.camera=camera;
+                    }
+                    if(writes&UvStep::vertices)binding.uv.output(output_base,output,mesh.source_geometry->count);
+                    else if(writes&UvStep::headers)binding.uv.words(output_base,headers);
+                    if(writes&UvStep::anchor)binding.uv.anchor(std::move(output));
                 }
-                if(writes&UvStep::vertices)binding.uv.output(output_base,output,mesh.source_geometry->count);
-                else if(writes&UvStep::headers)binding.uv.words(output_base,headers);
-                if(writes&UvStep::anchor)binding.uv.anchor(std::move(output));
+                if(writes&UvStep::marker) {
+                    const bool anchor=mode==UvMode::anchor && mesh.kind>=5;
+                    binding.uv.literal(118,{0,std::bit_cast<std::uint32_t>(anchor ? 1.f : -1.f)});
+                }
+                if(mesh.geometry) {
+                    item.geometry=mesh.geometry;item.space=scene_source::WorldSpace::world;
+                    item.model=model;
+                    item.source.version=scene_source::qmap_version;item.source.kind=scene_source::qmap_quad;
+                    item.source.camera=camera;item.prim=primitive;
+                    item.program=std::move(program);
+                } else if(item.material)item.material_only=true;
+                else continue;
+                if(!scene_source::valid(item) || !submit(c,0,item))
+                    throw std::runtime_error("HiP authored source submission failed");
             }
-            if(writes&UvStep::marker) {
-                const bool anchor=mode==UvMode::anchor && (mesh.flags&7u)>=5;
-                binding.uv.literal(118,{0,std::bit_cast<std::uint32_t>(anchor ? 1.f : -1.f)});
-            }
-            if(mesh.geometry) {
-                item.geometry=mesh.geometry;item.space=scene_source::WorldSpace::world;
-                item.model=model;
-                item.source.version=scene_source::qmap_version;item.source.kind=scene_source::qmap_quad;
-                item.source.camera=camera;item.prim=primitive;
-                item.program=std::move(program);
-            } else if(item.material)item.material_only=true;
-            else continue;
-            if(!scene_source::valid(item) || !submit(c,0,item))
-                throw std::runtime_error("HiP authored source submission failed");
         }
-        for(unsigned j=0;j<4;++j)if(part->coefficient_sources[j])binding.coefficients[j]=part->coefficient_sources[j];
+        binding.coefficients=coefficients;
     }
 }
 

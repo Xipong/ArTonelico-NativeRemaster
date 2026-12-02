@@ -39,31 +39,32 @@ int main() {
     auto expected=hip_scene::model_state(record,coefficients);
     auto uv=std::make_shared<scene_source::WorldUvValue>();
     expected.uv=uv;
-    hip_scene::InstanceParameters instance(record);
-    const auto first=instance.get(coefficients,uv);
+    hip_scene::InstanceParameters instance(record,coefficients);
+    const auto first=instance.get(uv);
     equal_parameters(*first,expected);
-    for(unsigned mesh=0;mesh<1024;++mesh)assert(instance.get(coefficients,uv)==first);
+    for(unsigned mesh=0;mesh<1024;++mesh)assert(instance.get(uv)==first);
 
     auto other_coefficients=coefficients;other_coefficients[2]=alternate;
     auto expected_other=hip_scene::model_state(record,other_coefficients);expected_other.uv=uv;
-    const auto other=instance.get(other_coefficients,uv);
+    instance.bind_coefficients(other_coefficients);
+    const auto other=instance.get(uv);
     assert(other!=first);
     equal_parameters(*other,expected_other);
     equal_parameters(*first,expected);
     auto next_uv=std::make_shared<scene_source::WorldUvValue>();
     expected_other.uv=next_uv;
-    const auto new_uv=instance.get(other_coefficients,next_uv);
+    const auto new_uv=instance.get(next_uv);
     assert(new_uv!=other && new_uv->uv==next_uv && other->uv==uv);
     equal_parameters(*new_uv,expected_other);
-    assert(instance.get(other_coefficients,next_uv)==new_uv);
+    assert(instance.get(next_uv)==new_uv);
 
     // The next source instance must read the current bytes even when every
     // source address and UV lease is unchanged. Prior queued snapshots survive.
     put(common+128,0x7fc98765u);put(record+80,0x80000000u);
     hip_scene::binding.blend_values[2][3][1]=17.f;
-    hip_scene::InstanceParameters next_instance(record);
+    hip_scene::InstanceParameters next_instance(record,coefficients);
     auto expected_next=hip_scene::model_state(record,coefficients);expected_next.uv=uv;
-    const auto next=next_instance.get(coefficients,uv);
+    const auto next=next_instance.get(uv);
     assert(next!=first);
     equal_parameters(*next,expected_next);
     equal_parameters(*first,expected);
@@ -71,8 +72,8 @@ int main() {
     // Missing weighted-pose state must still refuse publication at its first
     // consumer. Sharing cannot invent an initialized blend from another model.
     hip_scene::binding.blend_known=false;
-    hip_scene::InstanceParameters unknown(record);
+    hip_scene::InstanceParameters unknown(record,coefficients);
     bool refused=false;
-    try {(void)unknown.get(coefficients,{});}catch(const std::runtime_error &) {refused=true;}
+    try {(void)unknown.get({});}catch(const std::runtime_error &) {refused=true;}
     assert(refused);
 }
