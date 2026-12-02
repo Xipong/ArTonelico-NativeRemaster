@@ -55,6 +55,7 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -2748,10 +2749,15 @@ struct AudioOutputOps {
         names.clear();const int count=SDL_GetNumAudioDevices(0);
         if(count<0||count>4096)return false;
         for(int i=0;i<count;++i) {
-            const char* value=SDL_GetAudioDeviceName(i,0);if(!value)return false;
+            const char* value=SDL_GetAudioDeviceName(i,0);
+            if(!value)return false; // incomplete inventory cannot prove uniqueness
             std::string copy(value); // SDL owns/invalidate its returned pointer
-            try{at1_player_settings::valid_audio_device(copy);}catch(...){return false;}
-            if(copy.empty())return false;names.push_back(std::move(copy));
+            // Unselectable names cannot match any valid configured identity.
+            // Keep other endpoints usable without trimming/aliasing their names.
+            if(copy.empty())continue;
+            try{at1_player_settings::valid_audio_device(copy);}
+            catch(const std::runtime_error&){continue;}
+            names.push_back(std::move(copy));
         }
         return true;
     }
