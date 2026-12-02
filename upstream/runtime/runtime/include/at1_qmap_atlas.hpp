@@ -132,6 +132,14 @@ struct WorldWriter {
     unsigned fog_callback,fog_alternate,fog_base;
     unsigned clut,upload,palette,epilogue,restore;
 };
+struct WorldRecordLayout { unsigned bytes,handle,flags,fog,tag; };
+inline constexpr std::array<WorldRecordLayout,5> world_records{{
+    {45,32,36,37,0x992c58},
+    {77,64,68,69,0x992c78},
+    {39,20,30,31,0x992c98},
+    {59,40,50,51,0x992cd8},
+    {52,20,24,44,0x992cb8},
+}};
 inline constexpr std::array<WorldWriter,5> world_writers{{
     {0x15bcb0,0x15c044,0x15c08c,0x15c0c4,0x15c0f0,0x15c134,0x15c168,0x15c1ac,0x15c1ec,0x15c238,0x15c324,0x15c328},
     {0x15c33c,0x15c780,0x15c7c8,0x15c800,0x15c82c,0x15c870,0x15c8a4,0x15c8f0,0x15c930,0x15c97c,0x15cab8,0x15cabc},
@@ -149,10 +157,8 @@ inline void render_world(Cpu &c,unsigned pc,unsigned depth) {
     constexpr unsigned frame=rectangle ? 192 : 288,saved=frame-32;
     constexpr unsigned context_reg=rectangle ? 17 : 18,display_reg=rectangle ? 18 : 17;
     constexpr unsigned tint=rectangle ? 128 : 224,fog_color=rectangle ? 144 : 240;
-    constexpr unsigned handle_at=std::array{32u,64u,20u,40u,20u}[Kind];
-    constexpr unsigned flags_at=std::array{36u,68u,30u,50u,24u}[Kind];
-    constexpr unsigned base_at=std::array{37u,69u,31u,51u,44u}[Kind];
-    constexpr unsigned tag=std::array{0x992c58u,0x992c78u,0x992c98u,0x992cd8u,0x992cb8u}[Kind];
+    constexpr auto layout=world_records[Kind];
+    constexpr auto handle_at=layout.handle,flags_at=layout.flags,base_at=layout.fog,tag=layout.tag;
     constexpr auto flow=world_writers[Kind];
     auto &r=c.r;
     const auto invoke=[&](unsigned target,unsigned resume) {
@@ -562,25 +568,25 @@ struct LocalRejectedPrefix : RosterPages<8> {
     }
 }
 
-// Kind-3 type-50/51 map quads with a resident, single-bank image have no
-// fog, lighting, resource or palette-window callback. The leading sequence
-// can be owned by one native raster roster. Its final member still executes
-// the authenticated source epilogue for the guest scratch state.
-struct LocalStaticQuads {
+// Compact type-50/51 map placements with a resident single-bank image
+// and fully visible fog can use one native roster. A uniform source kind
+// lets the final member execute the full source epilogue and reproduce
+// the guest scratch state for the section.
+struct LocalStaticQmap {
     using Roster=at1_geometry::WorldPlacementRoster;
-    static constexpr unsigned kind=3;
+    static constexpr std::array kind_route{0u,0u,0x15f7b8u,0x15f7ccu,0x15f7e0u};
     static constexpr unsigned record_bytes=LocalRejectedPrefix::record_bytes;
     static constexpr unsigned kind_table=0x992ea8, type_table=0x992ebc;
     static constexpr unsigned context_mode_table=0x992a80;
     static constexpr unsigned fog_callback=0x58eba8;
     static constexpr unsigned tint_address=0xc265d0;
-    // 43 for admitted list routing. 136 for the item including the
-    // mode-match no-op, descriptor no-op, kind dispatch and native writer.
-    static constexpr int item_cost=179;
+    // 43 for admitted list routing. The item takes 135 or 136,
+    // depending on the exact continuation after its native writer.
+    int item_cost() const noexcept {return kind==4 ? 178 : 179;}
 
-    unsigned first{},last{},context{};
+    unsigned first{},last{},context{},kind{};
     std::uint64_t epoch{},device{},textures{};
-    bool examined{};
+    bool examined{}, alpha_from_record{};
     RosterPages<32> source;
     scene_source::Basis billboard;
     unsigned tint{};
@@ -609,10 +615,11 @@ struct LocalStaticQuads {
         return true;
     }
 
-    std::shared_ptr<const scene_source::WorldDraw> existing_quad(unsigned slot,int x,int y) {
+    std::shared_ptr<const scene_source::WorldDraw> existing_member(unsigned slot,int x,int y) {
         if(!source.watch(slot,40) || ld8(slot+32)!=kind)return {};
         const auto descriptor=ld32(slot),data=ld32(slot+36);
-        if(!source.watch(descriptor,16) || !source.watch(data,59))return {};
+        const auto layout=world_records[kind];
+        if(!source.watch(descriptor,16) || !source.watch(data,layout.bytes))return {};
         const auto type=ld32(descriptor+12);
         if((type!=50 && type!=51) || ld32(type_table+4*type)!=0x160ccc ||
            ld32(context_mode_table+4*(type-43))!=0x159f38)return {};
@@ -621,14 +628,14 @@ struct LocalStaticQuads {
         if(index<0 || !field_camera::span(base,20))return {};
         const auto row=base+20*unsigned(index);
         if(!source.watch(row,20) || std::int16_t(ld16(row+14))>=256)return {};
-        const auto handle=std::int16_t(ld16(data+40));
-        const auto ctx=ld8(data+43);
+        const auto handle=std::int16_t(ld16(data+layout.handle));
+        const auto ctx=ld8(data+layout.handle+3);
         const auto texture=at1_texture_manager::descriptors+unsigned(handle)*at1_texture_manager::stride;
         if(handle<5 || ctx>1 || !source.watch(texture,at1_texture_manager::stride) ||
            ld16(texture+16)>1 || !at1_texture_manager::image_ready(texture) ||
            (ld16(texture+16) && (ld16(texture+304)!=ld16(texture+306) ||
                                 !at1_texture_manager::palette_ready(texture))))return {};
-        const auto color=data+51+((ld16(data+50)&1u) ? 4u : 0u);
+        const auto color=data+layout.fog+((ld16(data+layout.flags)&1u) ? 4u : 0u);
         if(ld8(color+3)!=255)return {};
         const auto instance=(0x51ull<<56)|(std::uint64_t(context&0x1ffffffu)<<25)|slot;
         const auto key=(std::uint64_t(kind)<<56)|(instance&0x00ffffffffffffffull);
@@ -636,30 +643,33 @@ struct LocalStaticQuads {
         if(!attachment || !attachment->value)return {};
         const auto &draw=attachment->value;
         const auto tex0=ld64(texture+32);
-        const auto primitive=unsigned((ld64(0x992cd8+16*ctx)>>47)&0x7ff);
-        const auto owner=at1_qmap_atlas::source(slot,data,false,kind);
+        const auto primitive=unsigned((ld64(layout.tag+16*ctx)>>47)&0x7ff);
+        const auto owner=at1_qmap_atlas::source(slot,data,kind!=3,kind);
         const auto cell=owner ? source_cell(*owner) : std::nullopt;
-        if(draw->lifetime!=lifetime || draw->instance!=instance || draw->tint!=tint ||
+        const auto color_tint=alpha_from_record ? (tint&0x00ffffffu)|(unsigned(ld8(data+25))<<24) : tint;
+        if(draw->lifetime!=lifetime || draw->instance!=instance || draw->tint!=color_tint ||
            draw->fog!=255.f || draw->prim!=primitive || draw->tex0!=tex0 || draw->material ||
            (draw->palette_source && draw->palette_source.order==scene_source::PaletteSource::Order::linear) ||
            draw->image_source!=at1_texture_manager::image_source(texture) ||
            draw->palette_source!=at1_texture_manager::palette_source(texture,tex0) ||
            attachment->atlas_input!=cell ||
            std::memcmp(draw->source.anchor.data(),PS2_RAM+slot+16,sizeof draw->source.anchor) ||
-           std::memcmp(draw->source.billboard.data(),billboard.data(),sizeof billboard) ||
-           draw->geometry!=world_geometry<kind>(data) || !narrow_aperture(data,x,y))return {};
+           std::memcmp(draw->source.billboard.data(),billboard.data(),sizeof billboard))return {};
+        const auto geometry=kind==2 ? world_geometry<2>(data) :
+            kind==3 ? world_geometry<3>(data) : world_geometry<4>(data);
+        if(draw->geometry!=geometry || !narrow_aperture(data,x,y))return {};
         return draw;
     }
 
     [[gnu::noinline]] void examine(int x,int y) {
         examined=true;examined_x=x;examined_y=y;
-        if(!source.watch(0x992cd8,32) || !source.watch(kind_table,4*(kind+1)) ||
+        if(!source.watch(world_records[kind].tag,32) || !source.watch(kind_table,4*(kind+1)) ||
            !source.watch(type_table+50*4,8) || !source.watch(context_mode_table+4*(50-43),8) ||
-           ld32(kind_table+kind*4)!=0x15f7cc)return;
+           ld32(kind_table+kind*4)!=kind_route[kind])return;
         Roster entries;
         for(auto slot=first;field_camera::span(slot,40) && ld32(slot);
             slot+=record_bytes) {
-            auto member=existing_quad(slot,x,y);
+            auto member=existing_member(slot,x,y);
             if(!member)break;
             entries.push_back(std::move(member));last=slot;
         }
@@ -670,35 +680,37 @@ struct LocalStaticQuads {
 };
 
 struct LocalStaticRoomOwner {
-    mutable LocalStaticQuads section;
+    mutable LocalStaticQmap section;
 };
 
-[[gnu::noinline]] inline bool publish_local_static_quads(Cpu &c,unsigned depth) {
+[[gnu::noinline]] inline bool publish_local_static_qmap(Cpu &c,unsigned depth) {
     constexpr auto max_direct_depth=kMaxDepth-2;
     const auto publish=at1_geometry::world_placement_batch_submit.load(std::memory_order_acquire);
     const auto context=c.r[17].w[0],first=c.r[16].w[0];
-    if(!publish || depth>=max_direct_depth || c.budget<4*LocalStaticQuads::item_cost ||
-       !field_camera::span(first,40) || ld8(first+32)!=LocalStaticQuads::kind ||
-       !field_camera::span(context,664) || ld32(context+656)!=1 || ld32(context+660)!=1 ||
-       ld32(LocalStaticQuads::fog_callback))return false;
+    if(!publish || depth>=max_direct_depth || c.budget<4*179 || !field_camera::span(first,40))return false;
+    const auto kind=ld8(first+32);
+    if(kind<2 || kind>4 || !field_camera::span(context,664) ||
+       ld32(context+656)!=1 || ld32(context+660)!=1 || ld32(LocalStaticQmap::fog_callback))return false;
     const int x=std::int32_t(c.f[0]),y=std::int32_t(fp::cvt_w_s(c.f[20]));
     const auto epoch=scene_source::world_epoch.load(std::memory_order_acquire);
     const auto device=at1_tim2_transfer::publication_epoch.load(std::memory_order_acquire);
     const auto textures=at1_tim2_transfer::descriptor_revision;
     unsigned tint=0;
-    for(unsigned i=0;i<4;++i)tint|=(ld32(LocalStaticQuads::tint_address+4*i)&255u)<<(8*i);
+    for(unsigned i=0;i<4;++i)tint|=(ld32(LocalStaticQmap::tint_address+4*i)&255u)<<(8*i);
+    const bool alpha_from_record=kind==4 && ld32(LocalStaticQmap::tint_address+12)==128;
     const auto owner=at1_geometry::world_resources.get_object<LocalStaticRoomOwner>(first,4,
         [=]{return std::span<const std::uint8_t>(PS2_RAM+first,4);},
         [](LocalStaticRoomOwner &,std::span<const std::uint8_t>){return true;},context);
     auto &section=owner->section;
-    if(section.first!=first || section.context!=context || section.epoch!=epoch ||
+    if(section.first!=first || section.context!=context || section.kind!=kind || section.epoch!=epoch ||
        section.device!=device || section.textures!=textures || section.tint!=tint ||
+       section.alpha_from_record!=alpha_from_record ||
        std::memcmp(section.billboard.data(),PS2_RAM+context+336,sizeof section.billboard) ||
        (section.examined && !section.source.current()) ||
        (section.roster ? !section.admits(x,y) : section.examined_x!=x || section.examined_y!=y)) {
         section={};
-        section.first=first;section.context=context;section.epoch=epoch;section.device=device;
-        section.textures=textures;section.tint=tint;
+        section.first=first;section.context=context;section.kind=kind;section.epoch=epoch;section.device=device;
+        section.textures=textures;section.tint=tint;section.alpha_from_record=alpha_from_record;
         section.examined_x=x;section.examined_y=y;
         std::memcpy(section.billboard.data(),PS2_RAM+context+336,sizeof section.billboard);
         // Existing placement versions are prepared by the ordinary resource
@@ -707,12 +719,12 @@ struct LocalStaticRoomOwner {
     }
     if(!section.examined)section.examine(x,y);
     if(!section.roster || !device ||
-       section.roster->size()>unsigned(c.budget)/LocalStaticQuads::item_cost)return false;
+       section.roster->size()>unsigned(c.budget)/section.item_cost())return false;
     const auto *camera=field_camera::resolve_lease(context);
     if(!camera)throw std::runtime_error("Qmap static section camera is not published");
     if(!publish(c,ld32(context),section.roster,*camera,(*camera)->sample))
         throw std::runtime_error("Qmap static section publication failed");
-    c.budget-=int(section.roster->size()*LocalStaticQuads::item_cost);
+    c.budget-=int(section.roster->size()*section.item_cost());
     set32(c.r[16],section.last);
     return true;
 }
@@ -757,7 +769,7 @@ inline void route_local_list(Cpu &c,unsigned pc,unsigned depth) {
         c.budget-=39;f[20]=f[0]^fp::kSign;
         if(!r[15].d[0])goto done;
         f[0]=fp::cvt_w_s(f[21]);--c.budget;
-        if(depth<kMaxDepth && c.budget>0 && !publish_local_static_quads(c,depth))
+        if(depth<kMaxDepth && c.budget>0 && !publish_local_static_qmap(c,depth))
             skip_local_rejected_prefix(c);
         goto test;
     }

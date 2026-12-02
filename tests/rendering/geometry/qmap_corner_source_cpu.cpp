@@ -281,23 +281,28 @@ static void static_units17(Cpu &c,unsigned entry,unsigned depth) {
         ++static_callbacks;
         constexpr auto route=at1_qmap_atlas::route_item<static_units16,static_units17,static_units05>;
         if(route(c,0x15f730,depth)) {
-            check(c.pc==0x15f7cc,"static Qmap kind dispatch");
+            check(c.pc==0x15f7b8 || c.pc==0x15f7cc || c.pc==0x15f7e0,"static Qmap kind dispatch");
             route(c,c.pc,depth);
         }
         return;
     }
     case 146: retail_static_descriptor(c,depth);return;
+    case 29: at1_qmap_atlas::render_world<2>(c,0x15cad0,depth);return;
     case 56: at1_qmap_atlas::render_world<3>(c,0x15d848,depth);return;
+    case 42: at1_qmap_atlas::render_world<4>(c,0x15d184,depth);return;
     default: throw std::runtime_error("unexpected static Qmap entry");
     }
 }
 
-static void exercise_static_qmap_section() {
+static void exercise_static_qmap_section(unsigned kind) {
     constexpr unsigned roster=0x18b0000, records=0x18c0000, asset=0x18d0000;
     constexpr unsigned rows=0x18e0000, setup=0x18f0000, count=8;
     constexpr unsigned handle=11,texture=0xadeae0+320*handle;
-    auto initial=seed(3,false);
+    scene_source::world_epoch.fetch_add(1);
+    auto initial=seed(kind,false);
     yield_at=0;static_roster_test=true;
+    fill_ram(roster,0,48*(count+1));fill_ram(records,0,64*count);
+    st32(setup+22784,0);
     st32(context+656,1);st32(context+660,1);
     st32(setup+22944,std::bit_cast<unsigned>(1.f));
     st32(asset,rows);st16(asset+8,0);st32(asset+12,50);
@@ -305,10 +310,13 @@ static void exercise_static_qmap_section() {
     st16(rows,handle);st16(rows+14,0);
     for(unsigned i=0;i<count;++i) {
         const auto placement=roster+48*i, mesh=records+64*i;
-        st32(placement,asset+16*(i&1));st8(placement+32,3);st32(placement+36,mesh);
+        st32(placement,asset+16*(i&1));st8(placement+32,std::uint8_t(kind));st32(placement+36,mesh);
         st32(placement+16,std::bit_cast<unsigned>(float(i)));
         st32(placement+28,std::bit_cast<unsigned>(1.f));
-        st16(mesh+40,handle);st8(mesh+43,1);st8(mesh+54,255);
+        const auto texture_word=kind==3 ? 40u : 20u;
+        const auto fog_alpha=kind==2 ? 34u : kind==3 ? 54u : 47u;
+        st16(mesh+texture_word,handle);st8(mesh+texture_word+3,1);st8(mesh+fog_alpha,255);
+        if(kind==4)st8(mesh+25,std::uint8_t(i+30));
     }
     st32(roster+48*count,0);
     st16(texture+16,0);st64(texture+32,0);
@@ -332,7 +340,7 @@ static void exercise_static_qmap_section() {
         std::memcpy(expected_frame.data(),PS2_RAM+stack-expected_frame.size(),expected_frame.size());
         run(actual,true);
         if(static_batches!=unsigned(batch))
-            throw std::runtime_error("unexpected Qmap section count at step "+std::to_string(step)+
+            throw std::runtime_error("unexpected Qmap section for kind "+std::to_string(kind)+" at step "+std::to_string(step)+
                 " (expected "+std::to_string(batch)+", observed "+std::to_string(static_batches)+")");
         check(static_callbacks==(batch ? 1u : expected_callbacks),"live Qmap callbacks after section submission");
         check(std::memcmp(&actual,&expected,sizeof actual)==0,"static section preserves EE register state and budget");
@@ -363,6 +371,14 @@ static void exercise_static_qmap_section() {
           static_roster->front()->source.anchor[0]==4.f && static_roster->at(1)==held->at(1),
           "static transform mutation updates the affected member and preserves other versions");
     compare(false,950);
+    if(kind==4) {
+        check(static_roster->front()->tint>>24==30,"compact rectangle owns its source alpha");
+        st32(0xc265dc,0x180);
+        compare(false);
+        compare(true);
+        check(static_roster->front()->tint>>24==128,
+              "global alpha author includes the full word when selecting per-record alpha");
+    }
     const auto indexed=0x13ull<<20;
     st16(texture+16,1);st16(texture+304,2);st16(texture+306,2);st64(texture+32,indexed);
     publish(texture,true,2);
@@ -631,7 +647,7 @@ int main(int argc,char **argv) {try {
     at1_geometry::world_submit.store(submitted);
     at1_geometry::world_placement_submit.store(placed);
     exercise_local_roster();
-    exercise_static_qmap_section();
+    for(unsigned kind:{2u,3u,4u})exercise_static_qmap_section(kind);
     exercise<0>();exercise<1>();exercise<2>();exercise<3>();exercise<4>();
     std::puts("persistent Qmap: five source formats, callbacks, checkpoints, 20 capture policies, 40 display aliases, camera reuse, dirty geometry and allocation lifetimes passed");
     return 0;
