@@ -1506,7 +1506,6 @@ struct WorldMaterial {
     std::uint32_t setup_words{};
     std::shared_ptr<DecodedTexture> texture;
     native_image::TextureLease native_image;
-    std::shared_ptr<SceneBindings> bindings;
     std::shared_ptr<const WorldImage> replacement;
     pc_material::Proof pc_proof{};
     pc_material::Material pc;
@@ -7273,8 +7272,8 @@ public:
     }
 };
 
-// Raster bindings that can be shared across partial encodes of one source
-// tape. The texture owner is kept visible to TextureDecoder::cache_usage;
+// Raster bindings shared by compatible immutable inputs. The texture owner
+// is kept visible to TextureDecoder::cache_usage;
 // external feedback/destination snapshots never enter this cache. Clear it
 // before retiring native surface/texture owners, not several frames later.
 // Fixed four-way sets avoid heap churn and a full-cache scan on every miss.
@@ -7333,6 +7332,13 @@ static SourceSceneBindings &source_scene_bindings() {
     static SourceSceneBindings instance;
     return instance;
 }
+static SourceSceneBindings &world_scene_bindings() {
+    // Material/geometry pages make these descriptors independent of the
+    // individual World material owner. Keep one bounded index across source
+    // and interpolated frames, with actual resources retained by the group.
+    static SourceSceneBindings instance;
+    return instance;
+}
 static FieldMetadataGroups &source_field_metadata_groups() {
     // Only the arena page descriptor is persistent; FieldBatch itself
     // contains raw pointers into the current tape and must stay local.
@@ -7341,6 +7347,7 @@ static FieldMetadataGroups &source_field_metadata_groups() {
 }
 void reset_scene_binding_caches() {
     source_scene_bindings().clear();
+    world_scene_bindings().clear();
     source_field_metadata_groups().reset();
 }
 
@@ -8554,12 +8561,10 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         }
         bool hit=false;
         auto &recording_bindings=replay_dirty ? replay->materials : transient_bindings;
-        auto *bindings=&recording_bindings;
         if(!replay_dirty && node.texture==node.material->texture) {
-            if(!node.material->bindings)node.material->bindings=std::make_shared<SceneBindings>();
-            bindings=node.material->bindings.get();
-        }
-        paint.material=bindings->get(key,[&]{return create_scene_material_group(key);},hit);
+            const auto &texture=node.material->replacement ? node.material->replacement->texture : node.texture;
+            paint.material=world_scene_bindings().get(key,texture,[&]{return create_scene_material_group(key);},hit);
+        } else paint.material=recording_bindings.get(key,[&]{return create_scene_material_group(key);},hit);
         world_pass.binding_audit.record(hit);
         if(!paint.material)return false;
         at1HalBindGroupAddRef(paint.material);
@@ -8609,12 +8614,10 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     if (!valid) return false;
     bool hit=false;
     auto &recording_bindings=replay_dirty ? replay->materials : transient_bindings;
-    auto *bindings=&recording_bindings;
     if (!replay_dirty && !destination && !exact && node.texture==node.material->texture) {
-        if (!node.material->bindings) node.material->bindings=std::make_shared<SceneBindings>();
-        bindings=node.material->bindings.get();
-    }
-    paint.material=bindings->get(key,[&]{return create_scene_material_group(key);},hit);
+        const auto &texture=node.material->replacement ? node.material->replacement->texture : node.texture;
+        paint.material=world_scene_bindings().get(key,texture,[&]{return create_scene_material_group(key);},hit);
+    } else paint.material=recording_bindings.get(key,[&]{return create_scene_material_group(key);},hit);
     world_pass.binding_audit.record(hit);
     if (!paint.material) return false;
     // Keep the exact resource views alive while recording every primitive.
