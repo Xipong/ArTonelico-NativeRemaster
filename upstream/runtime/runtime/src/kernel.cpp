@@ -486,6 +486,7 @@ bool allocate_text_blob(Cpu &c, std::uint32_t continuation, std::uint32_t bytes,
         case 0x18bdd0:expected=0x27bdffb0;break; // source-bound EVD choices
         case 0x132af0:expected=0x27bdf780;break; // UI measure before prologue
         case 0x13233c:expected=0x27bdf790;break; // UI draw before prologue
+        case 0x12d638:expected=0x0c04b0a9;break; // Save/Load location draw
     }
     if (!expected || c.r[28].w[0] != 0xa7ea70 || ld32(continuation) != expected)
         return refuse("text heap exact retail continuation/GP binding");

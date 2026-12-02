@@ -39,6 +39,7 @@ namespace {
 constexpr std::pair<unsigned, unsigned> kSafePoints[]{
     {0x13f2e8, 0xae300040}, {0x18bdd0, 0x27bdffb0},
     {0x132af0, 0x27bdf780}, {0x13233c, 0x27bdf790},
+    {0x12d638, 0x0c04b0a9},
 };
 constexpr unsigned kQueryWords[]{0x3430c0, 0x3430c4, 0x3430c8, 0x3430cc, 0x343830, 0x343834};
 
@@ -192,7 +193,7 @@ void safe_point_contract() {
     catch (const std::runtime_error &) { fatal = true; }
     check(fatal && stopped && g_text_call && g_text_attempted && !g_text_owned && current()->wait_id == 1,
           "partial allocator wait-identity change was not fatal/latched");
-    std::cout << "exact four safe-points + opcode/neighbor refusals PASS; accepted=" << accepted
+    std::cout << "exact five safe-points + opcode/neighbor refusals PASS; accepted=" << accepted
               << " refused=" << refused << " waiting-preflight=1 partial-wait-fatal=1\n";
 }
 
