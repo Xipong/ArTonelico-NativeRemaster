@@ -158,8 +158,8 @@ At1HalEncoder encode(bool clear_target=true,unsigned clear_color=background) {
     }
     return encoder;
 }
-Pixels render(std::vector<Recipe> &recipes) {
-    for(auto &item:recipes)queue(item);
+Pixels render(const std::vector<Recipe> &recipes) {
+    for (const auto &item:recipes) gpu::draw_world_geometry(item.state,item.source);
     const auto encoder=encode();
     return read(encoder,SC.gen->color,SC.gen->depth);
 }
