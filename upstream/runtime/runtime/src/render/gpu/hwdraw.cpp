@@ -1675,6 +1675,7 @@ std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1HalEncoder,
     const std::shared_ptr<scene_source::WorldUvValue> &,double,const std::function<void()> &before_compute,
     WorldUvComputeBatch *batch=nullptr);
 WorldParameters field_model_parameters;
+struct WorldPreparedNative;
 struct WorldInstance {
     SceneWorldDraw source;
     std::shared_ptr<const WorldMesh> mesh;
@@ -1689,7 +1690,9 @@ struct WorldInstance {
     mutable WorldParameters program_uniform;
     mutable WorldModelUniform sampled_program_state;
     mutable WorldParameters sampled_program_uniform;
+    mutable std::shared_ptr<WorldPreparedNative> prepared_native;
 };
+void reset_world_preparation(WorldInstance &);
 
 struct HeldFieldWave {
     using Box=scene_snapshot_batch::Rect;
@@ -5526,6 +5529,7 @@ void scene_world_draw(const SceneWorldDraw &draw) {
         instance=std::make_shared<WorldInstance>();
         parameters.instances.push_back(instance);
     }
+    reset_world_preparation(*instance);
     instance->source=draw; instance->mesh=mesh; instance->material=parameters.material;
     // Decoding belongs to this draw's immutable image lease. A
     // reused untextured/replacement pose must not retain its previous texels.
@@ -7910,6 +7914,7 @@ struct ReplayWorldUploads {
     SceneBindings materials;
     const OrderedSceneFrame::Geometry &geometry;
     PipelineUse pipeline_use;
+    unsigned prepared_worlds{};
 
     ReplayWorldUploads(At1HalDevice device,At1HalEncoder encoder,const OrderedSceneFrame::Geometry &plan,
                        PipelineUse use)
@@ -8248,6 +8253,48 @@ struct WorldPhaseCamera {
     WorldCameraLease binding;
 };
 
+// Freeze the source's native raster contract once. Interpolated cameras and
+// affine translations change only two parameter slices; they do not change
+// material proofs, pipeline selection or immutable geometry/texture bindings.
+// Keep this slot when a WorldInstance is recycled, so steady-state source
+// publication does not allocate another preparation object for every draw.
+struct WorldPreparedNative {
+    WorldPaint paint;
+    pc_material::Material material;
+    SceneBindingKey key;
+    WorldCameraLease camera;
+    At1HalBindGroup source_group{},sample_group{};
+    At1HalBuffer sample_pose_page{};
+    unsigned vertices{},instances{};
+    bool ready{};
+
+    WorldPreparedNative()=default;
+    WorldPreparedNative(const WorldPreparedNative &)=delete;
+    ~WorldPreparedNative() { reset(); }
+    void reset() {
+        if (source_group) at1HalBindGroupRelease(std::exchange(source_group,nullptr));
+        if (sample_group) at1HalBindGroupRelease(std::exchange(sample_group,nullptr));
+        for (auto &pipeline:paint.pipelines)
+            if (pipeline) at1HalRenderPipelineRelease(std::exchange(pipeline,nullptr));
+        camera={};sample_pose_page=nullptr;ready=false;
+    }
+    void prepare(const WorldPaint &source,const pc_material::Material &contract,
+                 const SceneBindingKey &binding,const WorldCameraLease &view,
+                 unsigned vertex_count,unsigned instance_count) {
+        reset();
+        paint=source;material=contract;key=binding;camera=view;
+        vertices=vertex_count;instances=instance_count;
+        source_group=source.material;
+        at1HalBindGroupAddRef(source_group);
+        for (const auto pipeline:paint.pipelines) if(pipeline) at1HalRenderPipelineAddRef(pipeline);
+        ready=true;
+    }
+};
+
+void reset_world_preparation(WorldInstance &node) {
+    if(node.prepared_native)node.prepared_native->reset();
+}
+
 bool world_pipelines_ready(const Look &look,WorldPath path) {
     const auto cached=[&](const Look &state,bool depth=false,bool alpha=false) {
         return pipeline_for(state,depth,alpha,nullptr,PipelineUse::Cached,path)!=nullptr;
@@ -8289,6 +8336,51 @@ bool world_uses_pc_material(const pc_material::Material &material,const SceneDep
         std::uint32_t mask) {
     return material.hardware() && (!material.uses_depth() ||
         (mask<=0xffffffu && depth.supports_native_compare(mask)));
+}
+
+bool record_prepared_world(At1HalEncoder encoder,SceneRenderPass &world_pass,
+        const WorldInstance &node,WorldPreparedNative &prepared,Gen &target,
+        At1HalTexture color,At1HalTextureView color_view,At1HalTextureView depth_view,
+        WorldPhaseCamera *phase_camera,const WorldParameters *linear_pose) {
+    auto paint=prepared.paint;
+    const auto &uniform=linear_pose ? linear_pose->slice : node.uniform.slice;
+    paint.material_offsets[0]=static_cast<std::uint32_t>(uniform.offset);
+    if(paint.indirect) {
+        paint.pose_page=uniform.buffer;
+        paint.indirect_key.view=uniform.buffer;
+    }
+    bool hit=true;
+    if(uniform.buffer!=prepared.key.view) {
+        if(!prepared.sample_group || prepared.sample_pose_page!=uniform.buffer) {
+            auto key=prepared.key;key.view=uniform.buffer;
+            const auto group=create_scene_material_group(key);
+            if(!group)return false;
+            if(prepared.sample_group)at1HalBindGroupRelease(prepared.sample_group);
+            prepared.sample_group=group;prepared.sample_pose_page=uniform.buffer;hit=false;
+        }
+        paint.material=prepared.sample_group;
+    }
+    world_pass.binding_audit.record(hit);
+    const auto *camera=&prepared.camera;
+    if(phase_camera) {
+        if(!phase_camera->binding.group) {
+            const auto sampled=world_camera_parameters(phase_camera->camera,phase_camera->alpha);
+            if(!sampled)return false;
+            phase_camera->binding=*sampled;
+        }
+        camera=&phase_camera->binding;
+    }
+    paint.camera=camera->group.get();
+    paint.camera_offset=static_cast<std::uint32_t>(camera->slice.offset);
+    if(paint.indirect)paint.camera_page=camera->slice.buffer;
+    const WorldAttachments attachments{color,nullptr,nullptr,nullptr,color_view,nullptr,depth_view,nullptr,nullptr};
+    const auto first=paint.first;
+    for(paint.instance=0;paint.instance<prepared.instances;++paint.instance)
+        for(paint.first=first;paint.first<first+prepared.vertices;paint.first+=paint.count)
+            if(!world_pass.record(encoder,attachments,paint))return false;
+    if(paint.writes&scene_snapshot_batch::depth)
+        target.depth_owner->mark_native_depth_write(node.material->setup[23],true);
+    return true;
 }
 
 bool world_pc_pipelines(const WorldInstance &node,const pc_material::Material &material,
@@ -8375,6 +8467,12 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     const bool held=&sample==&node.source && (!replay ||
         (node.state.rect==std::array{float(target.logical_w),float(target.logical_h),float(target.h),target.x_scale} &&
          node.state.parameters[1]==float(target.w)));
+    if(held && !sampled_program && !sampled_uv && node.prepared_native && node.prepared_native->ready &&
+       world_uses_pc_material(node.prepared_native->material,*target.depth_owner,node.material->setup[23])) {
+        if(replay)++replay->prepared_worlds;
+        return record_prepared_world(encoder,world_pass,node,*node.prepared_native,target,color,color_view,depth_view,
+            phase_camera,linear_pose);
+    }
     const auto &state=phase_camera || held ? node.state : evaluated.emplace(world_uniform(sample,target,*node.mesh));
     const auto &sample_camera=phase_camera ? phase_camera->camera : sample.object.source.camera;
     const auto &base_program=sampled_program ? *sampled_program : node.program_state;
@@ -8571,6 +8669,10 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         const std::unique_ptr<std::remove_pointer_t<At1HalBindGroup>,decltype(&at1HalBindGroupRelease)>
             material_lease(paint.material,at1HalBindGroupRelease);
         const auto instances=1u+unsigned(state.parameters[2]!=0.f);
+        if(!replay && held && !sample.object.program && !clipped) {
+            if(!node.prepared_native)node.prepared_native=std::make_shared<WorldPreparedNative>();
+            node.prepared_native->prepare(paint,pc,key,*camera,draw_count,instances);
+        }
         for(paint.instance=0;paint.instance<instances;++paint.instance)
             for(paint.first=first_vertex;paint.first-first_vertex<draw_count;paint.first+=paint.count)
                 if(!world_pass.record(encoder,attachments,paint))return false;
@@ -9275,11 +9377,14 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
             const bool attachment_compare=replay_depth.world_attachment_compare(setup[23]);
             const bool translation_ready=[&] {
                 if (!match.linear_pose) return true;
-                const auto &material=world_pc_material(node,node.source,node.state,node.program_state);
+                const auto prepared=node.prepared_native && node.prepared_native->ready;
+                const auto &material=prepared ? node.prepared_native->material :
+                    world_pc_material(node,node.source,node.state,node.program_state);
                 // An earlier replay effect can change the depth domain after
                 // pair preparation. Such a draw needs the sampled CPU pose
                 // and its current snapshot bounds, never a stale source box.
                 if (!world_uses_pc_material(material,replay_depth,setup[23])) return false;
+                if(prepared)return true;
                 std::array<At1HalRenderPipeline,4> pipelines{};
                 return world_pc_pipelines(node,material,WorldPath::field,world_pipeline_use,pipelines);
             }();
@@ -9489,10 +9594,10 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
             binding_creates,field_groups,field_members,gather_passes,snapshot_groups,joined,world_pass.pass_count,world_pass.draw_count,ms,
             world_pass.native_draws,world_pass.effect_draws,world_pass.color_copies,world_pass.depth_copies,
             static_cast<unsigned long long>(world_pass.copied_bytes),unsigned(seed_z16));
-        std::fprintf(stderr,"[motion-uploads] left=%llu right=%llu pose_slices=%u pose_payload=%llu pose_copy=%llu\n",
+        std::fprintf(stderr,"[motion-uploads] left=%llu right=%llu pose_slices=%u pose_payload=%llu pose_copy=%llu prepared_worlds=%u\n",
             static_cast<unsigned long long>(picture),static_cast<unsigned long long>(right->picture),
             uploads.poses.slices(),static_cast<unsigned long long>(uploads.poses.payload_bytes()),
-            static_cast<unsigned long long>(uploads.poses.copy_bytes()));
+            static_cast<unsigned long long>(uploads.poses.copy_bytes()),uploads.prepared_worlds);
         if (phase_camera_worlds) std::fprintf(stderr,
             "[motion-camera-phase] left=%llu right=%llu shared_worlds=%u shared_camera_pairs=%u gpu_poses=%u\n",
             static_cast<unsigned long long>(picture),static_cast<unsigned long long>(right->picture),
