@@ -321,6 +321,9 @@ void check_inventory_model(const char *path) {
     check(std::equal(expected.begin(),expected.end(),g_ram+native),"normalization changed emitted model data");
     check(hip_scene::next_record(native+part_offset)==native+bytes,"model part crosses its allocation");
     const auto prepared=publish(native);
+    auto &materials=hip_scene::part_materials(*prepared,shape_state);
+    check(prepared->sections.size()==1 && !materials.get(0,prepared->sections.front().address),
+          "retail Inventory Shape must inherit the active material with no section texture selector");
     unsigned vertices=0;
     for(const auto &mesh:prepared->meshes) {
         check(mesh.geometry&&mesh.geometry->topology==scene_source::WorldTopology::triangles,

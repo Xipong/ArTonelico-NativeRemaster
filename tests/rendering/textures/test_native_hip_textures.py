@@ -77,7 +77,7 @@ def hip_source(tmp_path_factory):
     return binary, elf
 
 
-@pytest.mark.parametrize('case', ['embedded', 'tim2', 'ordering', 'submission', 'lifetime', 'restore',
+@pytest.mark.parametrize('case', ['embedded', 'tim2', 'ordering', 'submission', 'section-material', 'lifetime', 'restore',
                                  'producers', 'continuations', 'guards', 'invalid'])
 def test_source_hip_texture_result(hip_source, case):
     binary, elf = hip_source

@@ -311,15 +311,23 @@ public:
     template<class T>
     std::shared_ptr<const InputRevision> watch_input(std::uint32_t source,unsigned bytes,
             std::initializer_list<std::pair<std::uint32_t,unsigned>> ranges={}) {
+        return watch_input<T>(source,bytes,std::span(ranges.begin(),ranges.end()));
+    }
+    template<class T>
+    std::shared_ptr<const InputRevision> watch_input(std::uint32_t source,unsigned bytes,
+            std::span<const std::pair<std::uint32_t,unsigned>> ranges) {
         const auto address=ram_address::offset(source);
         for(const auto &[first,count]:ranges)
             if(first<address || !count || std::uint64_t(first)+count>std::uint64_t(address)+bytes)return {};
         const auto [view,_]=source_view(address,bytes,key<ObservedInput<T>>(bytes));
         if(!view)return {};
         if(!view->input_revision) {
-            view->geometry_ranges.assign(ranges);
+            view->geometry_ranges.assign(ranges.begin(),ranges.end());
             view->input_revision=std::make_shared<InputRevision>();
             view->mark_clean();
+        } else if(!std::equal(ranges.begin(),ranges.end(),view->geometry_ranges.begin(),view->geometry_ranges.end())) {
+            view->geometry_ranges.assign(ranges.begin(),ranges.end());
+            ++view->input_revision->value;
         }
         return view->input_revision;
     }

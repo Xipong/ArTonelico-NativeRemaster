@@ -179,8 +179,57 @@ inline bool decode_material(scene_source::WorldMaterial &material,std::span<cons
     }
     return true;
 }
+// A section's authored candidate is immutable after resolving its selected
+// resource. Keep the exact source leases that can change that choice, separate
+// from pose data and the geometry owner's layout/vertex leases.
+struct MaterialInputs {
+    struct Source {
+        std::shared_ptr<const at1_geometry::WorldResources::InputRevision> revision;
+        std::uint64_t snapshot{};
+    };
+    struct Texture {
+        unsigned address{};
+        std::uint64_t revision{};
+    };
+    // Two selector fields, one indexed chunk, and up to two material records.
+    std::array<Source,5> sources{};
+    std::array<Texture,2> textures{};
+    unsigned source_count{},texture_count{};
+    std::uint64_t bindings=hip_textures::material_binding_revision;
+
+    void watch(const std::shared_ptr<const at1_geometry::WorldResources::InputRevision> &revision) {
+        if (!revision) throw std::runtime_error("HiP material source lease is unavailable");
+        sources[source_count++]={revision,revision->value};
+    }
+    template<class SourceType=MaterialInputs>
+    void watch(unsigned address,unsigned bytes,
+            std::span<const std::pair<unsigned,unsigned>> ranges={}) {
+        watch(at1_geometry::world_resources.watch_input<SourceType>(address,bytes,ranges));
+    }
+    const hip_textures::Material *texture(unsigned address) {
+        const auto *binding=hip_textures::material(address);
+        textures[texture_count++]={address,binding ? binding->revision : 0};
+        return binding;
+    }
+    bool unchanged() {
+        if (!source_count) return false;
+        for (unsigned i=0;i<source_count;++i) {
+            const auto &source=sources[i];
+            if (source.revision->value!=source.snapshot) return false;
+        }
+        if (bindings!=hip_textures::material_binding_revision) {
+            for (unsigned i=0;i<texture_count;++i) {
+                const auto &source=textures[i];
+                const auto *binding=hip_textures::material(source.address);
+                if ((binding ? binding->revision : 0)!=source.revision) return false;
+            }
+            bindings=hip_textures::material_binding_revision;
+        }
+        return true;
+    }
+};
 inline std::shared_ptr<const scene_source::WorldMaterial> material(unsigned address,
-        std::shared_ptr<const scene_source::WorldMaterial> parent={}) {
+        std::shared_ptr<const scene_source::WorldMaterial> parent={},MaterialInputs *inputs=nullptr) {
     address=physical(address);
     const auto tag=read<std::uint64_t>(address);
     const auto loops=unsigned(tag&0x7fff),nreg=unsigned((tag>>60)&15u),mode=unsigned((tag>>58)&3u);
@@ -188,9 +237,10 @@ inline std::shared_ptr<const scene_source::WorldMaterial> material(unsigned addr
     if(mode>1 || values>32768)
         throw std::runtime_error("HiP material record is invalid");
     const auto bytes=16u+unsigned(mode==0 ? values*16 : ((values+1)/2)*16);
+    if (inputs) inputs->watch(address,bytes);
     if(!loops && !((tag>>46)&1))return parent;
     source(address,bytes);
-    const auto binding=hip_textures::material(address);
+    const auto *binding=inputs ? inputs->texture(address) : hip_textures::material(address);
     return at1_geometry::world_resources.get_material(address,bytes,
         [=]{return source(address,bytes);},
         [=](scene_source::WorldMaterial &out,std::span<const std::uint8_t> input) {
@@ -200,9 +250,10 @@ inline std::shared_ptr<const scene_source::WorldMaterial> material(unsigned addr
         },std::move(parent),binding ? binding->revision : 0);
 }
 inline std::shared_ptr<const scene_source::WorldMaterial> texture_material(unsigned address,
-        std::shared_ptr<const scene_source::WorldMaterial> parent={}) {
+        MaterialInputs *inputs=nullptr) {
     address=physical(address);source(address,16);
-    const auto binding=hip_textures::material(address);
+    if (inputs) inputs->watch(address,16);
+    const auto *binding=inputs ? inputs->texture(address) : hip_textures::material(address);
     return at1_geometry::world_resources.get_material(address,16,
         [=]{return source(address,16);},
         [=](scene_source::WorldMaterial &out,std::span<const std::uint8_t> input) {
@@ -210,34 +261,44 @@ inline std::shared_ptr<const scene_source::WorldMaterial> texture_material(unsig
             material_field(out,binding && binding->plain_record ? 6u : unsigned(reg),value);
             if(binding)hip_textures::apply(*binding,out);
             return true;
-        },std::move(parent),binding ? binding->revision : 1);
+        },{},binding ? binding->revision : 1);
 }
-struct TextureIndex {bool packet{};std::vector<unsigned> records;};
-inline unsigned indexed_texture(unsigned chunk,unsigned index,bool packet) {
+struct TextureIndex {
+    unsigned bytes{};
+    std::vector<unsigned> records;
+    std::vector<std::pair<unsigned,unsigned>> layout;
+};
+struct PacketIndexInput {};
+struct PlainIndexInput {};
+struct IndexedTexture {
+    unsigned address{};
+    std::shared_ptr<const TextureIndex> index;
+};
+inline IndexedTexture indexed_texture(unsigned chunk,unsigned index,bool packet) {
     chunk=physical(chunk);
-    if(const auto known=at1_geometry::world_resources.find_object<TextureIndex>(chunk,unsigned(packet)))
-        if(index<known->records.size())return known->records[index];
+    if(auto known=at1_geometry::world_resources.find_object<TextureIndex>(chunk,unsigned(packet)))
+        if(index<known->records.size())return {known->records[index],std::move(known)};
+
+    TextureIndex prepared;
     auto end=advance(chunk,16);
     for(unsigned i=0;i<=index;++i) {
         if(i>65535)throw std::runtime_error("HiP texture selector is invalid");
+        prepared.records.push_back(end);
+        prepared.layout.emplace_back(packet ? end : end+16,packet ? 2 : 8);
         const auto bytes=packet ? 16ull*(1ull+(read<std::uint64_t>(end)&0x7fffu)) :
             4ull*(8ull+read<std::uint32_t>(end+16)+read<std::uint32_t>(end+20));
         end=advance(end,bytes);
     }
-    const auto bytes=end-chunk;
+    prepared.bytes=end-chunk;
+    const auto bytes=prepared.bytes;
     const auto table=at1_geometry::world_resources.get_object<TextureIndex>(chunk,bytes,
-        [=]{return source(chunk,bytes);},[=](TextureIndex &out,std::span<const std::uint8_t>) {
-            out.packet=packet;auto record=advance(chunk,16);
-            for(unsigned i=0;i<=index;++i) {
-                out.records.push_back(record);
-                const auto width=packet ? 16ull*(1ull+(read<std::uint64_t>(record)&0x7fffu)) :
-                    4ull*(8ull+read<std::uint32_t>(record+16)+read<std::uint32_t>(record+20));
-                record=advance(record,width);
-            }
-            return record==end;
+        [=]{return source(chunk,bytes);},[&](TextureIndex &out,std::span<const std::uint8_t>) {
+            out=std::move(prepared);
+            at1_geometry::world_resources.geometry_ranges<TextureIndex>(chunk,out.layout,unsigned(packet));
+            return true;
         },unsigned(packet));
     if(!table || index>=table->records.size())throw std::runtime_error("HiP texture index is invalid");
-    return table->records[index];
+    return {table->records[index],table};
 }
 using UvWord=std::array<std::uint32_t,2>;
 using UvWords=std::vector<UvWord>;
@@ -274,9 +335,51 @@ struct Section {
     unsigned address{},coefficients{},coefficient_count{};
     std::size_t begin{},end{};
 };
+struct SectionMaterial {
+    MaterialInputs inputs;
+    std::shared_ptr<const scene_source::WorldMaterial> value;
+
+    const std::shared_ptr<const scene_source::WorldMaterial> &get(unsigned state,unsigned section,
+            const std::shared_ptr<const at1_geometry::WorldResources::InputRevision> &shape_input) {
+        if (inputs.unchanged()) return value;
+
+        MaterialInputs updated;
+        updated.watch(section+8,8);
+        std::shared_ptr<const scene_source::WorldMaterial> selected;
+        if (read<std::uint32_t>(section+12)) {
+            const auto selector=read<std::uint32_t>(section+8);
+            updated.watch(shape_input);
+            if (const auto packets=pointer(state+8)) {
+                auto base=material(section+32,{},&updated);
+                const auto indexed=indexed_texture(packets,selector,true);
+                updated.watch<PacketIndexInput>(packets,indexed.index->bytes,indexed.index->layout);
+                selected=material(indexed.address,std::move(base),&updated);
+            } else if (const auto texture=pointer(state+4)) {
+                const auto indexed=indexed_texture(texture,selector,false);
+                updated.watch<PlainIndexInput>(texture,indexed.index->bytes,indexed.index->layout);
+                selected=texture_material(indexed.address,&updated);
+            }
+        }
+        inputs=std::move(updated);
+        value=std::move(selected);
+        return value;
+    }
+};
+struct PartMaterials {
+    unsigned state{};
+    std::shared_ptr<const at1_geometry::WorldResources::InputRevision> shape_input;
+    std::vector<SectionMaterial> sections;
+
+    const std::shared_ptr<const scene_source::WorldMaterial> &get(std::size_t index,unsigned section) {
+        return sections[index].get(state,section,shape_input);
+    }
+};
 struct Part {
     std::vector<Mesh> meshes;
     std::vector<Section> sections;
+    // Different Shape instances may use the same local geometry with their
+    // own texture chunks. These resource bindings belong to the pair.
+    mutable std::vector<PartMaterials> materials;
     std::array<unsigned,4> coefficient_sources{};
     std::array<std::array<std::vector<UvStep>,2>,unsigned(UvMode::count)> uv;
     unsigned capacity{};
@@ -350,15 +453,18 @@ inline void compile_uv_plan(Part &part) {
 inline unsigned render_attributes() {
     return graphics_boot_source::model_attributes();
 }
-inline std::shared_ptr<const scene_source::WorldMaterial> section_material(unsigned state,unsigned section) {
-    if(!read<std::uint32_t>(section+12))return {};
-    const auto selector=read<std::uint32_t>(section+8);
-    if(const auto packets=pointer(state+8)) {
-        auto value=material(section+32);
-        return material(indexed_texture(packets,selector,true),std::move(value));
-    }
-    if(const auto texture=pointer(state+4))return texture_material(indexed_texture(texture,selector,false));
-    return {};
+inline PartMaterials &part_materials(const Part &part,unsigned state) {
+    const auto found=std::find_if(part.materials.begin(),part.materials.end(),
+        [state](const auto &bindings) { return bindings.state==state && bindings.shape_input->value; });
+    if (found!=part.materials.end()) return *found;
+
+    std::erase_if(part.materials,[](const auto &bindings) { return !bindings.shape_input->value; });
+    auto shape_input=at1_geometry::world_resources.watch_input<MaterialInputs>(state+4,8);
+    if (!shape_input) throw std::runtime_error("HiP Shape material selectors are unavailable");
+    PartMaterials bindings{state,std::move(shape_input),std::vector<SectionMaterial>(part.sections.size())};
+    for (std::size_t i=0;i<part.sections.size();++i)
+        (void)bindings.get(i,part.sections[i].address);
+    return part.materials.emplace_back(std::move(bindings));
 }
 // Original 337710 primitive grouping and strip/fan carry vertices. This is
 // evaluated once from the resource. It is not a frame-time packet builder:
@@ -526,7 +632,6 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                             input_words->push_back(uv_word(vertex.extra.data()));
                         }
                         output_offset+=4+3*count;
-                        if(out.meshes.size()==first_section_mesh)(void)section_material(state,section);
                         out.meshes.push_back(std::move(item));++ordinal;
                         input-=2+4*count;output-=3+4*count;
                         auto consumed=count-unsigned(carry_center);
@@ -539,7 +644,7 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                 }
                 if(out.meshes.size()==first_section_mesh) {
                     Mesh item;item.address=section;
-                    (void)section_material(state,section);out.meshes.push_back(std::move(item));++ordinal;
+                    out.meshes.push_back(std::move(item));++ordinal;
                 }
                 out.sections.push_back({section,coefficients,coefficient_count,first_section_mesh,out.meshes.size()});
                 for(unsigned i=0;i<coefficient_count;++i)out.coefficient_sources[i]=coefficients+16*i;
@@ -551,6 +656,7 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
             return true;
         },context);
     if(!result)throw std::runtime_error("HiP source part failed preparation");
+    (void)part_materials(*result,state);
     return result;
 }
 inline void prepare(unsigned state) {
@@ -1038,6 +1144,7 @@ inline void draw(Cpu &c,unsigned state) {
         // Coefficients are bound by the authored section, and slots not
         // assigned there remain inherited from the preceding section or part.
         // Apply its live UV writes once before the section's first input.
+        auto &materials=part_materials(*part,state);
         for(std::size_t section_index=0;section_index<part->sections.size();++section_index) {
             const auto &section=part->sections[section_index];
             auto *previous=retained.empty() ? nullptr : &retained[section_index];
@@ -1070,7 +1177,7 @@ inline void draw(Cpu &c,unsigned state) {
                 item.instance=(std::uint64_t(record)<<32)|++instance;
                 item.lifetime=part->lifetime;
                 item.frame=camera.sample;
-                if(m==section.begin)item.material=section_material(state,section.address);
+                if(m==section.begin)item.material=materials.get(section_index,section.address);
                 const auto primitive=mesh.kind|mesh.attributes|common_attributes;
                 ModelStateLease program;
                 const bool derived=writes&(UvStep::vertices|UvStep::anchor);
