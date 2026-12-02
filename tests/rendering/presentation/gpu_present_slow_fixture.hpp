@@ -559,6 +559,9 @@ void verify_optional_finish(const ps2::renderer::gpu::DisplaySource &src) {
     check(g_live_submissions.epoch==cold && estimate()==8ms,"old Finish blocked a same-epoch probe indefinitely");
     submit(origin+610ms,90,3ms);pump(origin+613ms);ack(9);
     submit(origin+614ms,100,15'700us);
+    const auto recovered=scheduled_motion_pair();
+    const auto recovered_due=recovered.before_deadline+hp::motion_grid(240);
+    set_time(std::max(PresentationClock::now(),recovered_due-recovered.record_lead));
     service_midpoint_before_native(nullptr);
     wait_count(gate.entered,6,"recovered estimate did not start a fresh Finish");
     permit_finish();
