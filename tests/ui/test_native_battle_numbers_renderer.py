@@ -38,7 +38,13 @@ def test_typed_battle_number_consumer(tmp_path):
     from cpp_fixture_support import scope
     source = (GPU / 'gpu.cpp').read_text()
     hd = (GPU / 'at1_hd_gpu.inc').read_text()
-    (tmp_path / 'number_helpers.inc').write_text(scope(hd, 'bool compose_battle_numbers('))
+    ingress = (GPU / 'native_image_ingress.inc').read_text()
+    helper = scope(ingress, 'owned_image::PalettePatch palette_patch(')
+    helper += scope(ingress, 'std::shared_ptr<const owned_image::Palette> native_palette_view(')
+    helper += scope(source, 'struct BattleNumberAtlas {') + ';'
+    helper += scope(source, 'std::optional<BattleNumberAtlas> battle_number_atlas(')
+    helper += scope(hd, 'bool compose_battle_numbers(')
+    (tmp_path / 'number_helpers.inc').write_text(helper)
     (tmp_path / 'number_consumer.inc').write_text(scope(source, 'bool draw_battle_numbers('))
     renderer = (RT / 'src/render/renderer.cpp').read_text()
     scope_names = [

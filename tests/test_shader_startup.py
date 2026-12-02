@@ -107,7 +107,7 @@ bool submit_dialogue(::at1::dialogue_scene::Edge, const ::at1::dialogue_scene::T
     throw std::runtime_error("startup must register, not execute, the dialogue callback");
 }
 bool submit_battle_numbers(const ::at1::battle_numbers::Draw &draw) {
-    fake::action("battle");fake::check(draw.frame==97 && draw.asset==19,"battle number payload changed");return true;
+    fake::action("battle");fake::check(draw.frame==97 && draw.texture.image.object==19,"battle number payload changed");return true;
 }
 bool submit_world_geometry(Cpu &cpu,unsigned depth,const scene_source::WorldDraw &draw) {
     fake::action("world");fake::check(cpu.pc==0x1234 && depth==7 && draw.resource==71,"world source changed");return true;
@@ -248,7 +248,7 @@ int main(int argc, char **argv) {
             check(::at1::native_ui::rasterizer.load()(U'Ж',glyph) && glyph.advance==19 && glyph.alpha4[0]==0x6f,"rasterized glyph lost");
             ::at1::window_ui::Canvas window;window.frame=97;window.owner_epoch=11;
             check(::at1::window_ui::submitter.load()(window),"registered window submission failed");
-            ::at1::battle_numbers::Draw number;number.frame=97;number.asset=19;
+            ::at1::battle_numbers::Draw number;number.frame=97;number.texture.image.object=19;
             check(::at1::battle_numbers::submitter.load()(number),"registered battle number submission failed");
             check(fake::events==std::vector<std::string>{"world","material","retire","uv-prepare","uv-resolve","mesh","canvas","glyph","window","battle"},
                   "requested startup actions were dropped, reordered or duplicated");
