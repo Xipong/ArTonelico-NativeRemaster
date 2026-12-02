@@ -7955,10 +7955,12 @@ struct WorldRecordingSchedule {
         std::uint64_t revision{};
         At1HalBuffer pose{},camera{};
         unsigned count{},first{},instance{};
+        bool eligible{};
         bool matches(const WorldPaint &paint) const {
             return paint.prepared_owner && owner==paint.prepared_owner->prepared_native &&
                 revision==paint.prepared_revision && pose==paint.pose_page && camera==paint.camera_page &&
-                count==paint.count && first==paint.first && instance==paint.instance;
+                count==paint.count && first==paint.first && instance==paint.instance &&
+                eligible==paint.indirect;
         }
     };
     struct Block {
@@ -7978,7 +7980,7 @@ struct WorldRecordingSchedule {
         std::vector<Command> commands;
         std::size_t bytes{};
         unsigned min_batch{},direct_candidates{};
-        bool ready{};
+        bool ready{},direct_only{};
         bool matches(std::span<const WorldPaint> paints) const {
             if (!ready || min_batch!=g_gpu.world_indirect_min_batch || stamps.size()!=paints.size()) return false;
             for (std::size_t i=0;i<paints.size();++i) if (!stamps[i].matches(paints[i])) return false;
@@ -7997,22 +7999,34 @@ struct WorldRecordingSchedule {
         }
     }
 
-    Section *section(unsigned index,std::span<const WorldPaint> paints,unsigned blocks,bool &hit) {
+    Section *find(unsigned index,std::span<const WorldPaint> paints) {
         if (index>=sections.size()) return nullptr;
         extent=std::max(extent,index+1);
         auto &slot=sections[index];
-        if (slot && slot->matches(paints)) {hit=true;return slot.get();}
+        if (slot && slot->matches(paints)) return slot.get();
         if (slot) {bytes-=slot->bytes;slot.reset();}
+        return nullptr;
+    }
+
+    Section *create(unsigned index,std::span<const WorldPaint> paints,unsigned blocks) {
+        if (index>=sections.size()) return nullptr;
+        auto &slot=sections[index];
+        assert(!slot);
         // Dynamic models/coverage still prepare normally. They cannot lend
         // their neighboring section a stable material or geometry identity.
         if (std::ranges::any_of(paints,[](const auto &paint){return !paint.prepared_owner;})) return nullptr;
+        // Reserve only blocks that survived direct/indirect selection.
+        // An all-direct section has an implicit ordered command list.
         const auto size=sizeof(Section)+blocks*sizeof(Block)+paints.size()*
-            (sizeof(Stamp)+sizeof(Command)+4*sizeof(Page));
+            (sizeof(Stamp)+(blocks ? sizeof(Command) : 0)+4*sizeof(Page));
         if (size>byte_limit-bytes) return nullptr;
         slot=std::make_unique<Section>();
         slot->bytes=size;bytes+=size;
         slot->min_batch=g_gpu.world_indirect_min_batch;
-        slot->stamps.reserve(paints.size());slot->commands.reserve(paints.size());slot->blocks.reserve(blocks);
+        slot->direct_only=blocks==0;
+        slot->stamps.reserve(paints.size());
+        if (blocks) slot->commands.reserve(paints.size());
+        slot->blocks.reserve(blocks);
         const auto pin=[&](At1HalBuffer page) {
             if (!page || std::ranges::any_of(slot->pages,[&](const auto &held){return held.get()==page;})) return;
             at1HalBufferAddRef(page);
@@ -8021,7 +8035,7 @@ struct WorldRecordingSchedule {
         };
         for (const auto &paint:paints) {
             slot->stamps.push_back({paint.prepared_owner->prepared_native,paint.prepared_revision,
-                paint.pose_page,paint.camera_page,paint.count,paint.first,paint.instance});
+                paint.pose_page,paint.camera_page,paint.count,paint.first,paint.instance,paint.indirect});
             // Replace these leases on page rollover; never retain an arena's
             // history or let a recycled buffer address match an older plan.
             pin(paint.pose_page);pin(paint.camera_page);
@@ -8312,26 +8326,43 @@ class SceneRenderPass {
     bool flush_pending() {
         if (pending_.empty()) return true;
         const auto encoder=pending_encoder_;
-        bool reused=false;
-        auto *retained=schedule_ ? schedule_->section(section_index_++,pending_,pending_blocks_,reused) : nullptr;
-        if (schedule_ && !retained) ++schedule_uncached;
+        const auto section=section_index_++;
+        auto *retained=schedule_ ? schedule_->find(section,pending_) : nullptr;
+        const bool reused=retained!=nullptr;
         if (reused) ++schedule_reuses;
         // Material identity is known only after ordered preparation. Select
-        // direct draws here, before uploading a roster or opening compute.
-        // Never join matching paints across a direct coverage operation.
-        for (std::size_t at=0;!reused && at<pending_.size();) {
-            auto &run=pending_[at];
-            if (!run.indirect) { ++at;continue; }
-            auto end=at+1;
-            while (end<pending_.size() && pending_[end].indirect &&
-                   run.same_bucket(pending_[end]) && run.pose_page==pending_[end].pose_page &&
-                   run.camera_page==pending_[end].camera_page) ++end;
-            if (end-at<g_gpu.world_indirect_min_batch) {
-                for (auto i=at;i<end;++i) pending_[i].indirect=false;
-                direct_candidates+=static_cast<unsigned>(end-at);
-                if (retained) retained->direct_candidates+=static_cast<unsigned>(end-at);
+        // direct draws before reserving retained rosters or opening compute.
+        // Keep the original eligibility until the cache stamps are captured.
+        if (!reused) {
+            std::bitset<2048> selected;
+            unsigned demoted=0,selected_blocks=0,candidates=0;
+            At1HalBuffer pose{},camera{};
+            for (std::size_t at=0;at<pending_.size();) {
+                const auto &run=pending_[at];
+                if (!run.indirect) { ++at;continue; }
+                auto end=at+1;
+                while (end<pending_.size() && pending_[end].indirect &&
+                       run.same_bucket(pending_[end]) && run.pose_page==pending_[end].pose_page &&
+                       run.camera_page==pending_[end].camera_page) ++end;
+                if (end-at<g_gpu.world_indirect_min_batch) {
+                    demoted+=static_cast<unsigned>(end-at);
+                } else for (auto i=at;i<end;++i) {
+                    selected.set(i);
+                    const auto &paint=pending_[i];
+                    if (!candidates || candidates==world_indirect_limit ||
+                        pose!=paint.pose_page || camera!=paint.camera_page) {
+                        ++selected_blocks;candidates=0;
+                        pose=paint.pose_page;camera=paint.camera_page;
+                    }
+                    ++candidates;
+                }
+                at=end;
             }
-            at=end;
+            if (schedule_) retained=schedule_->create(section,pending_,selected_blocks);
+            if (retained) retained->direct_candidates=demoted;
+            else if (schedule_) ++schedule_uncached;
+            direct_candidates+=demoted;
+            for (std::size_t i=0;i<pending_.size();++i) pending_[i].indirect=selected[i];
         }
         std::array<PreparedIndirect,world_indirect_block_limit> prepared;
         unsigned blocks=0;
@@ -8381,7 +8412,9 @@ class SceneRenderPass {
             contains_world_=true;++pass_count;
             mixed_passes+=contains_effects_;
         }
-        if (reused) {
+        if (reused && retained->direct_only) {
+            for (const auto &run:pending_) native_draws+=run.paint(commands_);
+        } else if (reused) {
             for (const auto &command:retained->commands) {
                 const auto &run=pending_[command.paint];
                 if (command.block==world_indirect_block_limit) native_draws+=run.paint(commands_);
@@ -8397,7 +8430,7 @@ class SceneRenderPass {
         for (std::size_t at=0;!reused && at<pending_.size();) {
             const auto &run=pending_[at];
             if (!run.indirect) {
-                if (retained) retained->commands.push_back({at});
+                if (retained && !retained->direct_only) retained->commands.push_back({at});
                 native_draws+=run.paint(commands_);++at;continue;
             }
             if (at>=prepared[block].end) { ++block;candidate=bucket=0; }
