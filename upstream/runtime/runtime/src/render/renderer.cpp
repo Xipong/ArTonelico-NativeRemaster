@@ -642,12 +642,14 @@ bool submit_battle_numbers(const at1::battle_numbers::Draw &draw) {
     return publish_native_ui(draw);
 }
 bool render_native_ui(const at1::native_ui::Canvas &canvas) {
-    bool accepted = false;
-    accepted = gpu::draw_native_ui(g_state, canvas);
+    const char *reason=nullptr;
+    const bool accepted=gpu::draw_native_ui(g_state,canvas,&reason);
     if (accepted) {
         if (!g_native_ui_accepted++) std::fprintf(stderr, "[at1-native-ui] source-bound draw replaced; native canvas %ux%u at %d,%d\n", canvas.width, canvas.height, canvas.x, canvas.y);
     } else {
-        if (!g_native_ui_refused++) std::fprintf(stderr, "[native-ui] canvas rejected by the native renderer\n");
+        if (!g_native_ui_refused++)
+            std::fprintf(stderr,"[native-ui] canvas rejected: %s (%ux%u at %d,%d)\n",
+                reason?reason:"native renderer",canvas.width,canvas.height,canvas.x,canvas.y);
     }
     return accepted;
 }

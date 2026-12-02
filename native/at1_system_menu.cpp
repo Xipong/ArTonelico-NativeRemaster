@@ -184,10 +184,11 @@ constexpr unsigned glyph_pixels = 14;
 // plate under it). Leave five logical pixels after its bottom at y=231.
 constexpr unsigned help_y = 236, help_pitch = glyph_pixels, child_canvas_y = 4, canvas_height = 268;
 constexpr unsigned help_caption_inset_y = 8; // inside the unscaled Sound-frame caps
-constexpr unsigned child_canvas_width = 432, wide_child_canvas_width = 480;
+// The source surface is 640 pixels wide even at a 16:9 presentation.
+constexpr unsigned child_canvas_width = 432, wide_child_canvas_width = 456;
 struct Plate { std::uint16_t x, y, width, height; };
 constexpr Plate entry_plate{16,224,132,26};
-constexpr int wide_left = 43, wide_step = 4, wide_width = 400;
+constexpr int wide_left = 43, wide_step = 4, wide_width = 384;
 constexpr Plate row_plate(unsigned row) {
     return {std::uint16_t(56 + 6 * row), std::uint16_t(27 + 29 * row), 322, 26};
 }

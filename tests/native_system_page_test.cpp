@@ -6,6 +6,7 @@
 #include "ps2/fpu.hpp"
 #include "at1_system_menu.hpp"
 #include "at1_battle_numbers_source.hpp"
+#include "at1_native_ui_bridge.hpp"
 #include "settings.hpp"
 #include <bit>
 #include <cmath>
@@ -98,8 +99,18 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
     const auto child=std::any_of(canvas.glyphs.begin(),canvas.glyphs.end(),[](const auto &q){return q.y==0;});
     const bool wide_child=widescreen && child;
     check(at1::native_ui::valid(canvas) && canvas.y == (child ? 56 : 52) &&
-          canvas.x==179 && canvas.width==(wide_child?480u:432u),
+          canvas.x==179 && canvas.width==(wide_child?456u:432u),
           "native canvas lost actual original pixel wrapper geometry");
+    ps2::renderer::State state{};
+    auto &source=state.ctx[0];
+    source.native_color=1;
+    source.native_width=640;source.native_height=448;
+    source.xyoffset=1728u*16 | (std::uint64_t(1824u*16)<<32);
+    source.scissor=(639ull<<16)|(447ull<<48);
+    ps2::renderer::gpu::native_ui_bridge::Target target;
+    const char *why=nullptr;
+    const bool admitted=ps2::renderer::gpu::native_ui_bridge::admit(state,canvas,target,&why);
+    check(admitted,why ? why : "settings caption exceeded its fixed source surface");
     if (reject_native) return false;
     check(canvas.glyph_mode && canvas.rgba.empty() && canvas.glyph_opacity,
           "native page no longer uses an owned glyph atlas");
@@ -135,7 +146,7 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
                 return q.y==first_row_y;
             });
             check(first!=canvas.glyphs.end() &&
-                  (first_is_action ? first->x>first_left && first->x<first_left+(wide_child?190:151) : first->x==first_left),
+                  (first_is_action ? first->x>first_left && first->x<first_left+(wide_child?182:151) : first->x==first_left),
                   "first settings row isn't aligned to its plate");
             const auto bit=1u<<japanese_pages;
             if (!(japanese_ink&bit) && !ps2::ld64(0x01800000 - 6144 + 24)) {
@@ -152,7 +163,7 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
         for(const auto &q:canvas.glyphs)if(canvas.y+q.y >= 52+244) {
             const auto y=canvas.y+q.y;
             check(y==52+244 || y==52+258,"help escaped its two apertures");
-            const int left=wide_child?77:152, right=wide_child?457:394;
+            const int left=wide_child?77:152, right=wide_child?441:394;
             check(at1::native_ui::origin24(q)>=left*24 && at1::native_ui::right24(q)<=right*24,
                   "typed help escaped the Sound caption inset");
             next_lines+=y==52+258;
@@ -289,7 +300,7 @@ void fixture_external(Cpu &c, unsigned unit, unsigned entry, unsigned depth) {
         const auto u=104+8*(i%3), v=i/3;
         check(ld16(desc)==108 && ld16(desc+2)==u && ld16(desc+4)==start_v[v] &&
               ld16(desc+6)==u+7 && ld16(desc+8)==end_v[v],"Sound frame lost original atlas UVs or used speaker art");
-        const unsigned left=widescreen?67:142, width=widescreen?400:262;
+        const unsigned left=widescreen?67:142, width=widescreen?384:262;
         const unsigned widths[]{8,width-16,8}, heights[]{8,28,8};
         const unsigned xs[]{left,left+8,left+width-8}, ys[]{236,244,272};
         check(c.r[7].w[0]==(1728+179+xs[i%3])*16 && c.r[8].w[0]==(1824+52+ys[v])*16,
@@ -308,9 +319,9 @@ void fixture_external(Cpu &c, unsigned unit, unsigned entry, unsigned depth) {
             constexpr unsigned source_indices[]{1,2,4,5,6};
             const auto base = at1_system_page_binding.widgets;
             const auto type = ld16(widget+12);
-            const unsigned panel_width=widescreen?400:322;
+            const unsigned panel_width=widescreen?384:322;
             const unsigned help_left=widescreen?67:142;
-            const unsigned help_width=widescreen?400:262;
+            const unsigned help_width=widescreen?384:262;
             const auto &binding=at1_system_page_binding;
             const unsigned header=0x01800000-6144;
             if (widget==header+64+binding.widget_bytes) {

@@ -43,6 +43,7 @@ std::uint64_t frame(){return 42;}
 std::vector<screen_source::Draw> draws;
 bool capture(Cpu &,const screen_source::Draw &draw){draws.push_back(draw);return true;}
 unsigned result_uploads{}, charge_uploads{}, title_uploads{}, save_empty_uploads{}, map_uploads{}, panel_uploads{};
+unsigned category_uploads{};
 bool capture_caption_image(Cpu &,unsigned context,const at1_tim2_transfer::Upload &image) {
     namespace result=at1::result_captions;
     check(context==0 && image.valid() && image.source.native() && image.format==0);
@@ -64,6 +65,16 @@ bool capture_caption_image(Cpu &,unsigned context,const at1_tim2_transfer::Uploa
             return true;
         }
         const auto sprite=std::uint32_t(image.source.object);
+        if (sprite==0x412db4) {
+            check(image.width==256 && image.height==128);
+            unsigned ink=0;
+            for(std::size_t i=3;i<image.pixels.size();i+=4) {
+                check(image.pixels[i]<=128);
+                if(image.pixels[i])++ink;
+            }
+            check(ink>0);
+            ++category_uploads;return true;
+        }
         if (sprite==0x411a98 || sprite==0x411aac || sprite==0x4119e4) {
             check(image.width==(sprite==0x411aac ? 512u : 256u));
             check(image.height==(sprite==0x4119e4 ? 64u : 128u));
@@ -265,6 +276,33 @@ int main(int argc,char **argv)try {
         check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}));
     }
     check(title_uploads==1);
+    // Inventory initializes the real 421260 list at (59,50). The same
+    // materials label is reused by Shop through the 4333e0 descriptor.
+    for(unsigned widget:{0x421320u,0x4333e0u})for(unsigned opacity:{128u,64u}) {
+        ++cases;
+        constexpr unsigned sprite=0x412db4,slot=0xadeae0+30*320;
+        check(ld32(widget)==sprite && ld16(widget+4)==3 && ld16(widget+6)==20);
+        auto c=prepare(widget,0,opacity);
+        c.r[22].d[0]=(1728+59)*16;c.r[30].d[0]=(1824+50)*16;
+        c.r[6].d[0]=(1728+62)*16;c.r[7].d[0]=(1824+70)*16;
+        st64(slot+32,0x2000050000000000ull|(std::uint64_t(7)<<26)|(std::uint64_t(7)<<30));
+        std::memcpy(before.data(),g_ram,kRamSize);auto original=c;caption_aot::retail(original);
+        std::array<std::uint64_t,10> words;std::memcpy(words.data(),g_spr,sizeof words);
+        std::memcpy(g_ram,before.data(),kRamSize);std::memset(g_spr,0xa5,kScratchpadSize);
+        caption_aot::native(c);
+        check(draws.size()==1 && draws[0].paint && !draws[0].canvas);
+        const auto &draw=draws[0];
+        check(draw.texture.image.object==slot && !draw.paint->bounds && draw.blend);
+        check(draw.paint->texture.image.object==0xca13000000412db4ull);
+        check(draw.paint->uv==std::array<unsigned,4>{32,32,38*64+32,21*64+32});
+        check(at1_ui_screen::xyz(draw.vertices[0])==words[6] && at1_ui_screen::xyz(draw.vertices[1])==words[8]);
+        check(at1_ui_screen::uv(draw.vertices[0])==words[5] && at1_ui_screen::uv(draw.vertices[1])==words[7]);
+        check(draw.material.primitive_value==0x156 && draw.material.color_value==words[4] &&
+              draw.vertices[0].rgba>>24==opacity && draw.vertices[1].z==0x1234);
+        check(c.budget==original.budget && c.pc==original.pc);
+        check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}));
+    }
+    check(category_uploads==1);
     // A tilted save slot enters the production fogged STQ writer. Its
     // localized image must keep the actual source geometry and texture latch.
     for (unsigned variant=0;variant<4;++variant) {

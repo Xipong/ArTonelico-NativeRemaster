@@ -1105,7 +1105,10 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
             const auto &source = *sources[i];
             if (!outline_a(label, faces, label.prepared, nullptr, source.paint))
                 throw std::runtime_error("caption text exceeds authored bounds for sprite " + std::to_string(label.sprite));
-            if (label.layout || source.resident_ink ||
+            // Item and Shop category tabs share the authored sprite atlas.
+            // Replace its ink within the draw so TEST, depth and tint still
+            // belong to the tab, including the first inventory frame.
+            if (label.layout || source.resident_ink || source.paint == CaptionStyle::shop_category ||
                 source.paint == CaptionStyle::save_empty || source.paint == CaptionStyle::system_option) {
                 label.source_image=at1_caption_image::prepare(label.prepared);
                 label.prepared={};
