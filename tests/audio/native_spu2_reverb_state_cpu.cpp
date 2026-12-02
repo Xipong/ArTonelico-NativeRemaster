@@ -1,6 +1,8 @@
 // Real wet mixer -> PCM sink -> cold save/load, with isolated backing memory.
 #include "iop/spu2.cpp"
 #include <array>
+#include <chrono>
+#include <string_view>
 
 namespace fixture {
 std::uint64_t clock{}, next{};
@@ -85,6 +87,48 @@ void continuation() {
         fixture::check(save() == expected_state, "wet continuation preserves complete state and following section framing");
     }
 }
+// Two cascaded all-pass delays with zero gains expose the old second-delay
+// cells directly. Test the actual RAM reader/writer, including a ring which
+// is not a power of two, an address that wraps at 32 bits and a wrapped batch.
+void delayed_cells() {
+    constexpr unsigned size = 67, start = 0x10000 - size;
+    configure();
+    reg32(0x2e0, start); reg(0x33c, 0);
+    for (unsigned i = 0; i < 10; ++i) reg(0x760 + 0x14 + 2*i, 0);
+    for (unsigned i = 0; i < 22; ++i) reg32(0x2e4 + 4*i, 0);
+    reg32(0x2e4 + 4*spu::kApf2Size, 135);  // delay of one word
+    reg32(0x2e4 + 4*spu::kApf2LDst, 0xffffffffu);
+    reg32(0x2e4 + 4*spu::kApf2RDst, 30);
+    for (unsigned i = 0; i < size; ++i) spu::ram()[start+i] = 100+i;
+    std::int32_t in[spu::kBatch][2]{}, out[spu::kBatch][2]{}, last[2]{};
+    // At 66: left tap offset is 0xffffffff + (67-1) -> 65 (u32).
+    // Right offset is 29. The next right tap reads back the zero that
+    // the previous step just wrote at ring position 29.
+    spu::run_reverb(spu::g_cores[0], size-1, in, out, last);
+    fixture::check(out[1][0] == 164 && out[1][1] == 128 &&
+                   out[3][0] == 165 && out[3][1] == 0,
+                   "all-pass delay wraps its authored address before the physical ring");
+}
+// Optional timing for the real two-core mixer and sink, not the audio device.
+// Keep out of the default test run. Include the same fixture in both builds.
+void benchmark() {
+    using namespace std::chrono;
+    configure();
+    fixture::pcm.reserve(2000 * spu::kBatch * 2);
+    fixture::advance(1000);
+    std::array<double,21> times;
+    std::uint64_t checksum = 0;
+    for (auto &us : times) {
+        fixture::pcm.clear();
+        const auto start = steady_clock::now();
+        fixture::advance(2000);
+        us = duration<double,std::micro>(steady_clock::now()-start).count()/2000;
+        for (auto sample : fixture::pcm) checksum = checksum*31 + std::uint16_t(sample);
+    }
+    std::sort(times.begin(),times.end());
+    std::printf("two-core wet SPU tick (32 stereo frames), median_us=%.4f checksum=%llu\n",
+                times[times.size()/2], static_cast<unsigned long long>(checksum));
+}
 std::uint32_t count(const std::vector<std::uint8_t> &data) {
     std::uint32_t result; std::memcpy(&result, data.data() + 8, 4); return result;
 }
@@ -121,7 +165,9 @@ void versions() {
     }
 }
 }
-int main(int argc, char **) {
+int main(int argc, char **argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "bench-wet") { benchmark(); return 0; }
+    delayed_cells();
     continuation();
     if (argc == 1) versions();
     std::printf("native wet-state contract: %u/%u passed\n", fixture::checks - fixture::failed, fixture::checks);

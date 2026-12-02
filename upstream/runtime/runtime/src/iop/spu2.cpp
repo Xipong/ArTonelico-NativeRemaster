@@ -605,21 +605,35 @@ std::int32_t mul15(std::int32_t sample, std::uint16_t volume) { return scale15(s
 void run_reverb(Core &k, std::uint64_t step_base, const std::int32_t (*in)[2], std::int32_t (*out)[2], std::int32_t (&last)[2]) {
     const auto reg32 = [&k](std::uint32_t off) { return static_cast<std::uint32_t>(k.regs[off >> 1]) << 16 | k.regs[(off + 2) >> 1]; };
     const std::uint32_t start = reg32(0x2E0) & kRamMask, end = ((static_cast<std::uint32_t>(k.regs[0x33C >> 1]) << 16) | 0xFFFFu) & kRamMask;
-    const std::uint64_t size = end >= start ? end - start + 1u : 0u;
+    const std::uint32_t size = end >= start ? end - start + 1u : 0u;
     if (size < 64) {
         for (unsigned n = 0; n < kBatch; ++n) out[n][0] = out[n][1] = 0;
         return;
     }
-    std::uint32_t address[22];
-    for (unsigned i = 0; i < 22; ++i) address[i] = reg32(kRevAddress + i * 4);
+    // Registers cannot change within this batch. Normalize each tap once so
+    // the sample loop only has to wrap the sum of two in-range positions.
+    const auto relative = [size](std::uint32_t offset) { return offset < size ? offset : offset % size; };
+    std::uint32_t address[22], delayed[4];
+    for (unsigned i = 0; i < 22; ++i) {
+        const auto raw = reg32(kRevAddress + i * 4);
+        address[i] = relative(raw);
+        if (i >= kApf1LDst) {
+            // The authored delay offset is a 32-bit word address, including
+            // its wrap before projection into this (possibly non-power-of-two) ring.
+            const auto back = address[i < kApf2LDst ? kApf1Size : kApf2Size];
+            delayed[i - kApf1LDst] = relative(raw + (size - back));
+        }
+    }
     const std::uint16_t *vol = &k.regs[kRevVolume >> 1];
+    auto at = static_cast<std::uint32_t>(step_base % size);
     for (unsigned t = 0; t < kBatch / 2; ++t) {
-        const std::uint64_t at = (step_base + t) % size;
-        // a cell of the ring, 'offset' words away from where this step is (a step further on, the same cell is one nearer to the writer)
-        const auto cell = [&](std::uint32_t offset, int adjust = 0) -> std::uint16_t & { return g_ram[start + (at + offset + size + adjust) % size]; };
+        const auto cell = [&](std::uint32_t offset) -> std::uint16_t & {
+            const auto pos = at + offset;
+            return g_ram[start + (pos < size ? pos : pos - size)];
+        };
         const std::int32_t in_l = mul15((in[t * 2][0] + in[t * 2 + 1][0]) / 2, vol[kVolInL]), in_r = mul15((in[t * 2][1] + in[t * 2 + 1][1]) / 2, vol[kVolInR]);
         const auto reflect = [&](std::int32_t input, std::uint32_t source, std::uint32_t target) {
-            const std::int32_t before = static_cast<std::int16_t>(cell(target, -1));
+            const std::int32_t before = static_cast<std::int16_t>(cell(target ? target - 1 : size - 1));
             const std::int32_t sum = input + mul15(static_cast<std::int16_t>(cell(source)), vol[kVolWall]) - before;
             cell(target) = static_cast<std::uint16_t>(clamp16(mul15(sum, vol[kVolIir]) + before));
         };
@@ -631,12 +645,11 @@ void run_reverb(Core &k, std::uint64_t step_base, const std::int32_t (*in)[2], s
             std::int32_t o = mul15(static_cast<std::int16_t>(cell(address[c1])), vol[kVolComb1]) + mul15(static_cast<std::int16_t>(cell(address[c2])), vol[kVolComb2]) +
                              mul15(static_cast<std::int16_t>(cell(address[c3])), vol[kVolComb3]) + mul15(static_cast<std::int16_t>(cell(address[c4])), vol[kVolComb4]);
             o = clamp16(o);
-            const std::uint32_t back1 = address[kApf1Size], back2 = address[kApf2Size];
-            const std::int32_t d1 = static_cast<std::int16_t>(cell(address[apf1] + size - back1 % size));
+            const std::int32_t d1 = static_cast<std::int16_t>(cell(delayed[apf1 - kApf1LDst]));
             o = clamp16(o - mul15(d1, vol[kVolApf1]));
             cell(address[apf1]) = static_cast<std::uint16_t>(o);
             o = clamp16(mul15(o, vol[kVolApf1]) + d1);
-            const std::int32_t d2 = static_cast<std::int16_t>(cell(address[apf2] + size - back2 % size));
+            const std::int32_t d2 = static_cast<std::int16_t>(cell(delayed[apf2 - kApf1LDst]));
             o = clamp16(o - mul15(d2, vol[kVolApf2]));
             cell(address[apf2]) = static_cast<std::uint16_t>(o);
             return clamp16(mul15(o, vol[kVolApf2]) + d2);
@@ -650,6 +663,7 @@ void run_reverb(Core &k, std::uint64_t step_base, const std::int32_t (*in)[2], s
         out[t * 2 + 1][1] = right;
         last[0] = left;
         last[1] = right;
+        if (++at == size) at = 0;
     }
 }
 
