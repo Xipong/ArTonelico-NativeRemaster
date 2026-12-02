@@ -5388,13 +5388,8 @@ PreparedOriginal prepared_original() {
     return {token,std::max(picture.motion_deadline,hp::boundary.deadline())};
 }
 
-bool scheduled_picture_available() {
-    if (!g_scheduled_presentation || !g_picture.available || !g_surface || !g_surface_width || !g_surface_height ||
-        g_device_lost.load(std::memory_order_acquire)) return false;
-    if (g_canonical_worker_source &&
-        g_pending_present_source.load(std::memory_order_acquire) == g_canonical_worker_source &&
-        !post::try_idle()) return false;
-    refresh_motion_receipt();
+namespace {
+bool scheduled_picture_turn_available() {
     const auto &picture=scheduled_picture();
     const auto now=PresentationClock::now();
     const auto pending=pending_original_frame();
@@ -5412,6 +5407,17 @@ bool scheduled_picture_available() {
     if (available) motion::trace_ready_queue(motion::PreparationResult::queue_canonical,pending);
     return available;
 }
+}
+
+bool scheduled_picture_available() {
+    if (!g_scheduled_presentation || !g_picture.available || !g_surface || !g_surface_width || !g_surface_height ||
+        g_device_lost.load(std::memory_order_acquire)) return false;
+    if (g_canonical_worker_source &&
+        g_pending_present_source.load(std::memory_order_acquire) == g_canonical_worker_source &&
+        !post::try_idle()) return false;
+    refresh_motion_receipt();
+    return scheduled_picture_turn_available();
+}
 
 bool scheduled_picture_needs_present() {
     // Skipping a repeat must not suppress the first present, an acquire retry,
@@ -5427,7 +5433,11 @@ bool scheduled_repeat_due() {
 }
 
 namespace {
-PictureAdmission present_retained(bool handoff_idle = false);
+struct AcquiredDrawable {
+    At1HalSurfaceTexture &texture;
+    At1HalTextureView view;
+};
+PictureAdmission present_retained(bool handoff_idle = false, const AcquiredDrawable *acquired = nullptr);
 }
 PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw) {
     if (!scheduled_picture_available()) return PictureAdmission::no_work;
@@ -5492,12 +5502,20 @@ void retained_blit_words(const RetainedPicture &picture,std::uint32_t (&words)[8
     words[6]=static_cast<std::uint32_t>(rect.height);
     words[7]=native_video::presentation_options(ps2::video_options(),g_render_percent!=0);
 }
-PictureAdmission present_retained(bool handoff_idle) {
+PictureAdmission present_retained(bool handoff_idle, const AcquiredDrawable *acquired) {
     require_live_device();
     if (!g_surface || !g_picture.available || !g_surface_width || !g_surface_height) return PictureAdmission::no_work;
     if (g_scheduled_presentation && g_present_inflight.load(std::memory_order_acquire)) return PictureAdmission::pending;
     if (!handoff_idle) post::drain();
-    if (g_scheduled_presentation && !scheduled_picture_available()) return PictureAdmission::deferred;
+    if (acquired) {
+        const auto pending=pending_original_token();
+        // This is the current mandatory head with no older FIFO entry to
+        // retire. The optional caller still owns its claim and drawable.
+        if (!g_scheduled_presentation || g_delayed_count || !pending || pending!=g_picture.pointer_source ||
+            pending==g_canonical_worker_source || g_present_capture.armed() ||
+            g_live_submissions.size>=g_live_submissions.limit() || !scheduled_picture_turn_available())
+            return PictureAdmission::deferred;
+    } else if (g_scheduled_presentation && !scheduled_picture_available()) return PictureAdmission::deferred;
     const bool older=g_scheduled_presentation && g_delayed_count;
     auto &picture=older ? g_delayed_sources[g_delayed_head].picture : g_picture;
     // Admission is before acquire (a capped acquired DX12 image would be stranded).
@@ -5514,7 +5532,7 @@ PictureAdmission present_retained(bool handoff_idle) {
             (long long)motion::ns(source_cap),(long long)motion::ns(PresentationClock::now()));
     // A timer may arrive between native draws. Pending source recording is not
     // part of the already submitted source, even on its first scheduled present.
-    g_live_submissions.admit("retained", picture.frame); // before taking a source token or surface image
+    if (!acquired) g_live_submissions.admit("retained", picture.frame); // before taking a source token or surface image
     // Native surface identity and resolved display aspect belong to the source.
     // Destination dimensions and host-only postfilter follow live settings.
     if (picture.widescreen && !(picture.aspect == ::at1::camera::requested_aspect()))
@@ -5529,20 +5547,26 @@ PictureAdmission present_retained(bool handoff_idle) {
     }
     start_present(pending,true,older ? picture.revision : 0,playout_ticks,picture.pointer_source);
     source_ledger.record("retained-attempt",frame,picture.held_world_of,picture.motion_deadline,older);
-    static FakeStatus fake;
     At1HalSurfaceTexture st = AT1_HAL_SURFACE_TEXTURE_INIT;
-    const auto acquire_from = PresentLog::Clock::now();
-    const bool faked = fake.hit();
-    if (faked && !fake.status) std::this_thread::sleep_for(std::chrono::seconds(12));
-    if (faked && fake.status) st.status = static_cast<At1HalSurfaceGetCurrentTextureStatus>(fake.status);
-    else {
-        wt::Scope s(wt::kAcquire);
-        require_live_device();
-        const LiveStep step{LiveStep::acquire, "retained", picture.frame, 0, g_live_submissions.size};
-        at1HalSurfaceGetCurrentTexture(g_surface, true, &st);
+    double acquire_ms=0;
+    if (acquired) {
+        st=std::exchange(acquired->texture,st);
+        source_ledger.record("retained-acquired",frame,0,picture.motion_deadline);
+    } else {
+        static FakeStatus fake;
+        const auto acquire_from = PresentLog::Clock::now();
+        const bool faked = fake.hit();
+        if (faked && !fake.status) std::this_thread::sleep_for(std::chrono::seconds(12));
+        if (faked && fake.status) st.status = static_cast<At1HalSurfaceGetCurrentTextureStatus>(fake.status);
+        else {
+            wt::Scope s(wt::kAcquire);
+            require_live_device();
+            const LiveStep step{LiveStep::acquire, "retained", picture.frame, 0, g_live_submissions.size};
+            at1HalSurfaceGetCurrentTexture(g_surface, true, &st);
+        }
+        acquire_ms = std::chrono::duration<double, std::milli>(PresentLog::Clock::now() - acquire_from).count();
     }
     require_live_device();
-    const double acquire_ms = std::chrono::duration<double, std::milli>(PresentLog::Clock::now() - acquire_from).count();
     const bool reconfigure = note_acquire(st.status, acquire_ms);
     if ((st.status != At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal && st.status != At1HalSurfaceGetCurrentTextureStatus_SuccessSuboptimal) || !st.texture) {
         if (st.texture) at1HalTextureRelease(st.texture);
@@ -5551,7 +5575,7 @@ PictureAdmission present_retained(bool handoff_idle) {
         acknowledge_present(frame, false);
         return PictureAdmission::rejected;
     }
-    At1HalTextureView target = at1HalTextureCreateView(st.texture, nullptr);
+    At1HalTextureView target = acquired ? acquired->view : at1HalTextureCreateView(st.texture, nullptr);
     require_live_device();
     if (!target) {
         source_ledger.record("view-failed",frame,0,picture.motion_deadline);
@@ -5788,6 +5812,17 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
         return PictureAdmission::rejected;
     }
     now=PresentationClock::now();
+    if (now>=pair.after_deadline && g_picture.frame==pair.after &&
+        std::strcmp(g_shader_backend,"vulkan")==0) {
+        // The replay no longer has a surface turn. Its untouched drawable
+        // can carry this exact source once the ordinary original gate opens.
+        const AcquiredDrawable acquired{drawable,view};
+        const auto admission=present_retained(true,&acquired);
+        if (!drawable.texture) {
+            motion::output->release_claim(slot);
+            return admission;
+        }
+    }
     slot.now_ns=motion::ns(now);
     const auto pending=pending_original_frame();
     const auto *pending_middle=motion::held_world.find(pending);
