@@ -502,13 +502,8 @@ std::uint32_t g_scale = 1;
 int g_render_percent = 0; // nonzero only for output-driven primary startup with a drawable
 std::uint32_t g_sharp_2d = 1;
 
-bool g_timestamps = false;
 bool g_discrete_adapter = false;
 std::uint32_t g_vendor_id = 0;  // PCI vendor id of the chosen adapter (0x8086 Intel), 0 when unknown
-At1HalQuerySet g_queries = nullptr;
-At1HalBuffer g_query_read = nullptr;
-bool g_query_pending = false, g_query_ready = false;
-std::uint64_t g_measured_ns = 0, g_measured = 0, g_total_passes = 0;
 At1HalDevice g_device = nullptr;
 At1HalLimits g_video_limits = AT1_HAL_LIMITS_INIT;
 At1HalQueue g_queue = nullptr;
@@ -850,7 +845,7 @@ struct Job {
     void (*render_wake)(){}; // captured before handing off this job
 
     At1HalBuffer data = nullptr, params = nullptr;
-    bool measure = false, writes = false;  // writes: the job writes the arena and parameter records first
+    bool writes = false;  // writes: the job writes the arena and parameter records first
     bool blit = false;                     // and before them present()'s picture parameters
     std::uint32_t blit_words[8] = {};
     Arena arena;
@@ -1193,11 +1188,6 @@ void wait_until(const bool &flag) {
     while (!flag) pump();
 }
 
-void query_mapped(At1HalMapAsyncStatus status, At1HalStringView, void *) {
-    if (status == At1HalMapAsyncStatus_Success) g_query_ready = true;
-    else g_query_pending = false;
-}
-
 // Independent of PS2_HITCH_LOG/PS2_PRESENT_LOG: observe the shipping sync or
 // worker route without opting into their synchronous diagnostic submission mode.
 struct LiveStep {
@@ -1422,11 +1412,6 @@ void run(Job &j) {
     at1HalCommandBufferRelease(cmd);
     if (j.enc) at1HalEncoderRelease(j.enc);
 
-    if (j.measure) {
-        At1HalBufferMapCallbackInfo cb = AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
-        cb.callback = query_mapped;
-        at1HalBufferMapAsync(g_query_read, At1HalMapMode_Read, 0, 16, cb);
-    }
     if (!j.view) {
 
         g_live_submissions.poll();
@@ -2490,7 +2475,7 @@ void submit_retained_picture(At1HalTextureView view,std::uint64_t frame,const Re
         j.trace_route = "retained-post";
         j.trace_frame = picture.frame;
         j.trace_commands = 0;
-        j.measure = j.writes = false;
+        j.writes = false;
         j.blit = post_blit && post::g_blit_pending;
         if (j.blit) std::memcpy(j.blit_words, post::g_blit, sizeof post::g_blit), post::g_blit_pending = false;
         fill_post_picture(j, view, frame);
@@ -2641,24 +2626,6 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
         upload_data();
         wt::write(g_queue, g_params, 0, g_param_records.data(), g_param_records.size() * kParamStride);
     }
-    if (g_query_ready) {
-        wt::Scope s(wt::kCopy);
-        const void *mapped = at1HalBufferGetConstMappedRange(g_query_read, 0, 16);
-        if (mapped) {
-            std::uint64_t t[2];
-            std::memcpy(t, mapped, sizeof t);
-            if (t[1] > t[0]) {
-                // HAL resolves native timestamp ticks. Convert once on the
-                // CPU instead of inserting Core's GPU conversion dispatch.
-                g_measured_ns += static_cast<std::uint64_t>(
-                    static_cast<double>(t[1] - t[0]) * at1HalQueueGetTimestampPeriod(g_queue));
-                ++g_measured;
-            }
-        }
-        at1HalBufferUnmap(g_query_read);
-        g_query_ready = g_query_pending = false;
-    }
-    const bool measure=g_timestamps && !g_query_pending && card_work;
     if (wt::g_on) ++wt::g_submits;
     At1HalEncoder enc;
     {
@@ -2668,16 +2635,10 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
     const auto tail_encode_from = tail_trace::includes(trace_frame) ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     if (trace) { trace->async=async; trace->begin=EncodeFrontierTrace::Clock::now(); }
     ++g_submits;
-    if(card_work)++g_total_passes;
     const auto scene_begin=trace ? EncodeFrontierTrace::Clock::now() : EncodeFrontierTrace::Clock::time_point{};
-    if(measure)at1HalEncoderWriteTimestamp(enc,g_queries,0);
     if(card_work) {
         auto pass=hw::scene_encode(enc,~0u,nullptr,g_group);
         if(pass) {at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
-    }
-    if(measure) {
-        at1HalEncoderWriteTimestamp(enc,g_queries,1);
-        at1HalEncoderResolveQuerySet(enc,g_queries,0,2,g_query_read,0);
     }
     for(const auto &command:g_commands) {
         ++g_dispatches[command.pipeline];
@@ -2714,7 +2675,6 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
         j.frontier_serial = trace ? trace->serial : 0;
         j.motion_seal=motion_seal;
 
-        j.measure = measure;
         j.data = g_data;
         j.params = g_params;
         fill_post_picture(j, present_view, present_frame);
@@ -2728,7 +2688,6 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
         std::swap(j.arena, g_arena);
         std::swap(j.records, g_param_records);
         }
-        if (measure) g_query_pending = true;
         post::go();
         post::g_presented_async = present_view != nullptr;
     } else {
@@ -2754,13 +2713,6 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
     if (wt::g_on) --wt::g_calls[wt::kSubmit];
     if (card_work) hw::scene_submitted();
     hw::memlog_tick(g_device, g_queue, frame_count());  // PS2_GPU_MEMLOG=<n>
-    if (measure) {
-        wt::Scope s(wt::kCopy);
-        g_query_pending = true;
-        At1HalBufferMapCallbackInfo cb = AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
-        cb.callback = query_mapped;
-        at1HalBufferMapAsync(g_query_read, At1HalMapMode_Read, 0, 16, cb);
-    }
     if (!present_view) {
         wt::Scope s(wt::kPoll);
         g_live_submissions.poll();
@@ -3115,13 +3067,7 @@ static bool open_backend(std::uint32_t backends, const char *name, const std::st
     limits.maxTextureDimension2D = supported.maxTextureDimension2D;
     At1HalDeviceDescriptor dd = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
     dd.requiredLimits = &limits;
-    At1HalFeatureName features[4];
-    g_timestamps = at1HalAdapterHasFeature(adapter, At1HalFeatureName_TimestampQuery) &&
-        at1HalAdapterHasFeature(adapter, At1HalFeatureName_TimestampQueryInsideEncoders);
-    if (g_timestamps) {
-        features[dd.requiredFeatureCount++] = At1HalFeatureName_TimestampQuery;
-        features[dd.requiredFeatureCount++] = At1HalFeatureName_TimestampQueryInsideEncoders;
-    }
+    At1HalFeatureName features[2];
     if (at1HalAdapterHasFeature(adapter, At1HalFeatureName_DualSourceBlending)) features[dd.requiredFeatureCount++] = At1HalFeatureName_DualSourceBlending;  // exact native scene alpha when the adapter provides it
     if (at1HalAdapterHasFeature(adapter,At1HalFeatureName_TextureCompressionBC))
         features[dd.requiredFeatureCount++]=At1HalFeatureName_TextureCompressionBC;
@@ -3274,13 +3220,6 @@ bool init(Mode m, const SurfaceTarget *target) {
     if (!early_locale) configure_hd(hd_loading);
     g_cache=make_buffer(std::uint64_t(kCacheWords)*4,At1HalBufferUsage_Storage|At1HalBufferUsage_CopyDst);
     g_cache_copy.assign(kCacheWords,0);
-    if (g_timestamps) {
-        At1HalQuerySetDescriptor qd = AT1_HAL_QUERY_SET_DESCRIPTOR_INIT;
-        qd.type = At1HalQueryType_Timestamp;
-        qd.count = 2;
-        g_queries = at1HalDeviceCreateQuerySet(g_device, &qd);
-        g_query_read = make_buffer(16, At1HalBufferUsage_MapRead | At1HalBufferUsage_CopyDst);
-    }
 
     At1HalBindGroupLayoutEntry le[3]{AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT,AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT,AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT};
     constexpr unsigned binding[]{2,3,6};
@@ -6055,11 +5994,6 @@ bool present_again() {
     // Report completion of this invocation; acquiring a picture only admits
     // its later presentation to the worker.
     return present_retained()==PictureAdmission::completed;
-}
-
-double busy_ms() {
-    if (!g_measured) return 0.0;
-    return static_cast<double>(g_measured_ns) / static_cast<double>(g_measured) * static_cast<double>(g_total_passes) / 1e6;
 }
 
 bool display(const DisplaySource &src,std::vector<std::uint32_t> &rgba,std::uint32_t &width,std::uint32_t &height) {

@@ -1221,14 +1221,6 @@ const char *configure_window_video(std::uint32_t width, std::uint32_t height,
 #endif
 }
 
-double gpu_busy_ms() {
-#ifdef PS2_GPU
-    return gpu::busy_ms();
-#else
-    return 0.0;
-#endif
-}
-
 DisplayPicture display_picture() {
     if(!g_native_display_control)return {};
     const auto &turn=*g_native_display_control;

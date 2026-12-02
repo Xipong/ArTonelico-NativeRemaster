@@ -2448,19 +2448,18 @@ double resident_mb() {
 
 void show_speed() {
     static std::uint64_t start = 0;
-    static double cpu_start = 0.0, gpu_start = 0.0;
+    static double cpu_start = 0.0;
     static host_presentation::Snapshot seen;
     const std::uint64_t now = SDL_GetPerformanceCounter();
     if (!start) {
         start = now;
         cpu_start = process_cpu_seconds();
-        gpu_start = ps2::gpu_busy_ms();
         seen = host_presentation::boundary.snapshot();
     }
     const double seconds = static_cast<double>(now - start) / static_cast<double>(SDL_GetPerformanceFrequency());
     if (seconds < 1.0) return;
     const auto current = host_presentation::boundary.snapshot();
-    const double cpu = process_cpu_seconds(), gpu = ps2::gpu_busy_ms();
+    const double cpu = process_cpu_seconds();
     const auto gaps = current.intervals-seen.intervals;
     char frame[160] = "present dt n/a";
     if (gaps) std::snprintf(frame,sizeof frame,"present dt %.1f ms; recent %zu median/p95/p99/max %.1f/%.1f/%.1f/%.1f",(current.interval_ms-seen.interval_ms)/gaps,current.recent_intervals,current.median_ms,current.p95_ms,current.p99_ms,current.max_ms);
@@ -2470,16 +2469,14 @@ void show_speed() {
     char stretched[40] = "";
     if (g_pipe && g_pipe->tempo() < 0.995) std::snprintf(stretched, sizeof stretched, ", stretched x%.1f", 1.0 / g_pipe->tempo());
     // Process CPU seconds/wall seconds is occupied CPU CORES, not machine load.
-    // gpu_busy_ms is the renderer's sampled GPU-time estimate, not utilization.
-    std::snprintf(title, sizeof title, "EE/vblank %.1f Hz | %s | %s | CPU %.2f cores | GPU-time est %.1f ms/s | RAM %.0f MB | audio %.0f ms%s",
+    std::snprintf(title, sizeof title, "EE/vblank %.1f Hz | %s | %s | CPU %.2f cores | RAM %.0f MB | audio %.0f ms%s",
                   double(current.ee-seen.ee)/seconds,present_rate,frame,
-                  (cpu-cpu_start)/seconds,std::max(0.0,gpu-gpu_start)/seconds,resident_mb(),queued,stretched);
+                  (cpu-cpu_start)/seconds,resident_mb(),queued,stretched);
     g_speed_title = title;
     refresh_title();
     start = now;
     seen = current;
     cpu_start = cpu;
-    gpu_start = gpu;
 }
 
 // PS2_PRESENT_LOG=1: once a second, how long the emulation thread waited per frame for the window thread (post_present: the

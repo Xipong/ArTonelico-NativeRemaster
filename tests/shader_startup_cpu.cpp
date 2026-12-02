@@ -26,7 +26,7 @@ At1HalBackendType backend = At1HalBackendType_Vulkan;
 std::uint32_t mask = 0, fail_mask = 0;
 int fail_stage = 0, instances_released = 0, adapters_released = 0, devices_released = 0, infos_freed = 0;
 int instances_created = 0, adapters_created = 0, devices_created = 0;
-bool software_vulkan = false, software_all = false, timestamp = true, dual = true;
+bool software_vulkan = false, software_all = false, dual = true;
 std::string init_failure;
 std::map<At1HalShaderModule,unsigned> module_refs;
 int buffers_created = 0;
@@ -85,7 +85,7 @@ void reset() {
     device_attempts.clear(); cleanup.clear();
     g_dx12_compiler = nullptr;
     attempts.clear(); fail_mask = 0; fail_stage = 0;
-    software_vulkan = software_all = false; timestamp = dual = true;
+    software_vulkan = software_all = false; dual = true;
     init_failure.clear(); buffers_created = 0;
     shader_in_flight=0;hold_shaders=false;allow_shader_finish=true;fault_injected=false;
     pipelines.clear();module_refs.clear();g_device_lost=false;
@@ -241,7 +241,7 @@ At1HalStatus at1HalAdapterGetLimits(At1HalAdapter, At1HalLimits *l) {
     fake::limits(l); return fake::fail_stage == 4 ? At1HalStatus_Error : At1HalStatus_Success;
 }
 At1HalBool at1HalAdapterHasFeature(At1HalAdapter, At1HalFeatureName f) {
-    return (f == At1HalFeatureName_TimestampQuery || f == At1HalFeatureName_TimestampQueryInsideEncoders) ? fake::timestamp : f == At1HalFeatureName_DualSourceBlending ? fake::dual : false;
+    return f == At1HalFeatureName_DualSourceBlending && fake::dual;
 }
 At1HalDevice at1HalOpenDevice(At1HalAdapter, const At1HalDeviceDescriptor *d) {
     using namespace fake;
@@ -367,13 +367,11 @@ void at1HalShaderModuleRelease(At1HalShaderModule module) {
     fake::check(refs>0,"unknown or already released shader module");--refs;
 }
 At1HalQueue at1HalDeviceGetQueue(At1HalDevice) { return reinterpret_cast<At1HalQueue>(17); }
-At1HalQuerySet at1HalDeviceCreateQuerySet(At1HalDevice, const At1HalQuerySetDescriptor *) { return reinterpret_cast<At1HalQuerySet>(18); }
 void at1HalQueueWriteBuffer(At1HalQueue, At1HalBuffer, std::uint64_t, const void *, std::size_t) {}
 void at1HalBufferUnmap(At1HalBuffer) { std::abort(); }
 const void *at1HalBufferGetConstMappedRange(At1HalBuffer, std::size_t, std::size_t) { std::abort(); }
 At1HalBool at1HalDevicePoll(At1HalDevice, At1HalBool, const At1HalSubmissionIndex *) { return true; }
 std::uint32_t at1HalAbiVersion() { return 1; }
-float at1HalQueueGetTimestampPeriod(At1HalQueue) { return 1.0f; }
 }
 
 int main(int argc, char **argv) {
@@ -626,8 +624,8 @@ int main(int argc, char **argv) {
             check(!g_instance && !g_adapter && !g_device && !g_surface && !fake::live_surface, "surface startup failure left live state");
             fake::no_device_leaks();
         }
-        for (bool timestamp : {false, true}) for (bool dual : {false, true}) {
-            fake::reset(); fake::timestamp = timestamp; fake::dual = dual;
+        for (bool dual : {false, true}) {
+            fake::reset(); fake::dual = dual;
             check(open_backend(At1HalInstanceBackend_Vulkan, "Vulkan", {}), "feature combination failed");
         }
 
