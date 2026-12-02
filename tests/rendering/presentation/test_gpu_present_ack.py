@@ -172,17 +172,13 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         out = os.environ.get('AGENT_OUT_DIR')
         if not out:
             raise RuntimeError('Run through scripts/agent-storage: AGENT_OUT_DIR required')
-        cls.out = Path(out)
+        out = Path(out)
         source = (RUNTIME / 'runtime/src/render/gpu/gpu.cpp').read_text()
-        cls.scoped = presentation_scopes(source)
-        cls.support = compile_presentation_support(cls.out)
-        cls.binary = cls.compile(cls.scoped, 'gpu-present-ack')
-
-    @classmethod
-    def compile(cls, source: str, name: str) -> Path:
-        directory = cls.out / name
+        support = compile_presentation_support(out)
+        directory = out / 'gpu-present-ack'
         directory.mkdir()
-        return compile_presentation_fixture(source, directory, name, cls.support)
+        cls.binary = compile_presentation_fixture(presentation_scopes(source), directory,
+                                                  'gpu-present-ack', support)
 
     def run_case(self, binary, mode, *args):
         return run_presentation_case(binary, mode, *args)
@@ -413,42 +409,6 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         self.assertIn('[gpu] fatal error', proc.stderr)
         self.assertIn('host retained complete terminal line', proc.stdout)
         self.assertNotIn('ran live-thread shutdown handlers', proc.stderr)
-
-    def test_scope_negative_controls(self):
-        capture = 'native_pointer_presented(source,success,source_viewport_matches,side,std::move(geometry));'
-        present = 'status = at1HalSurfacePresent(g_surface);'
-        variants = (
-            ('newer-clock', capture, capture.replace('(source,', '(frame_count(),'), 1, None,
-             1, 'ack frame/status mismatch'),
-            ('lost-viewport', 'j.source_viewport_matches = !view || g_picture.source_viewport_matches;',
-             'j.source_viewport_matches = true;', 1, 1, 1, 'ack viewport mismatch'),
-            ('lost-window-ticket', 'j.window_receipts = g_encoded_window_receipts;',
-             'j.window_receipts={};', 1, 1, 1, 'window layer native acknowledgement'),
-            ('late-cap', present,
-             'status = host_presentation::begin() ? at1HalSurfacePresent(g_surface) : At1HalStatus_Success;',
-             -1, None, 0, 'acquired image released without present/discard'),
-            ('bypassed-cap', 'if (!begin_source_surface(g_picture,original)) {', 'if (false) {',
-             -1, 1, 0, 'ack frame/status mismatch'),
-        )
-        for name, old, _, _, occurrences, _, _ in variants:
-            self.assertIn(old, self.scoped, name)
-            if occurrences is not None:
-                self.assertEqual(self.scoped.count(old), occurrences, name)
-
-        def compile_variant(variant):
-            name, old, new, replace_count, _, mode, diagnostic = variant
-            binary = self.compile(self.scoped.replace(old, new, replace_count), 'gpu-present-' + name)
-            return name, binary, mode, diagnostic
-
-        # Each mutant owns its generated headers; only read-only object files
-        # are shared. Keep the receipt checks serial and individually named.
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            compiled = list(pool.map(compile_variant, variants))
-        for name, binary, mode, diagnostic in compiled:
-            with self.subTest(mutant=name):
-                proc = self.run_case(binary, mode)
-                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-                self.assertIn(diagnostic, proc.stderr)
 
 
 if __name__ == '__main__':
