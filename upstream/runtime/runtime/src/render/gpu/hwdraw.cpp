@@ -10484,19 +10484,20 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                         screen_depth_upper_bound(texture_setup(run).second)>0xffffu) z16_range=false;
                 }
             }
-            if (count==1 && !field.metadata && op.kind==LOp::Copy && !op.copy_color && op.copy_exact_depth &&
+            if (count==1 && !field.metadata && op.kind==LOp::Copy && op.copy_exact_depth &&
                 z_compare[0]==ZCompare::snapshot && !force_snapshot_z() && begin+1<LV.ops.size()) {
                 const auto &draw=LV.ops[begin+1];
                 if (draw.kind==LOp::Draw && draw.g==op.g && draw.after==op.after && draw.run_count==1 &&
                     draw.destination_snapshot && !draw.clear && !draw.clear_color && !draw.clear_depth && !draw.storage_depth) {
                     const auto &run=LV.runs[draw.run_first];
                     auto &owner=*draw.g->depth_owner;
+                    // The RGB snapshot remains ordered independently of the read-only Z comparison.
                     const bool read_only=!run.look.zwrite && !run.look.two_pass;
                     // GEQUAL with a zero candidate accepts only raw zero if
                     // the owner certifies the compared range. An identical
                     // integer write may still have to reset fractional D32.
                     if (run.shapes==1 && (read_only ||
-                        (run.flat_zero_depth && owner.raw_fits_mask(texture_setup(run).second[23])))) {
+                        (!op.copy_color && run.flat_zero_depth && owner.raw_fits_mask(texture_setup(run).second[23])))) {
                         owner.ensure_integer(enc,unsigned(draw.g->w),unsigned(draw.g->h));
                         z_compare[0]=ZCompare::live_integer;
                         compare_group=&draw;

@@ -295,7 +295,52 @@ void native_live_exact_depth() {
                  "live raw Z comparison must preserve RGBA, raw Z, and D32 after ordered writes");
         }
     }
-    std::puts("PASS live exact Z: zero GEQUAL and read-only tests preserve all RGBA, R32, and D32 pixels without unnecessary copies.");
+    seal_reset();
+    hw::scene_extent(width,height,width,height);
+    auto blend=state(0,PSMCT24);
+    blend.prim|=0x40u;
+    blend.dthe=1; // CT24 ignores dither, but DIMX declines the attachment blend.
+    auto &c=blend.ctx[0];
+    c.zbuf=0x102000080ull; // Z16, masked.
+    c.alpha=0x62u|(25ull<<32); // Cd - ceil(Cs * 25/128).
+    c.test=0x50000u;
+    initialize_fixture_target(blend);
+
+    constexpr unsigned raw_left=0x10000u+300u, raw_right=0x10000u+600u;
+    hw::SceneSurfaceValue seed;
+    seed.color_resource=fixture_color;seed.depth_resource=fixture_depth;
+    seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=1;
+    seed.color.resize(width*height,bg);
+    seed.depth.resize(width*height,std::bit_cast<unsigned>(fractional));
+    for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x)
+        seed.integer.push_back(x<36 ? raw_left : raw_right);
+    hw::scene_restore_surface_values({std::move(seed)});
+    seal_submit();
+
+    paint(blend,{4,4,36,24},0x80000080u,300,1);
+    paint(blend,{12,4,36,24},0x80008000u,300,1);
+    hw::scene_position(2);
+    need(hw::scene_picture({fixture_color,width,height,784},true).width==width,"seal the overlapping RGB snapshot draws");
+    const auto image=hw::scene_seal_texture();
+    need(bool(image),"read the overlapping RGB snapshot draws");
+    const auto before=seal_copy_plane_bytes;
+    count_seal_work=true;seal_submit();count_seal_work=false;
+
+    const auto rgba=seal_read(image);
+    const auto raw=seal_depth_read();
+    const auto floating=seal_depth_read(fixture_color,true);
+    for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
+        const bool passed=x<36 && y>=4 && y<28;
+        const unsigned r=passed && x>=4 ? 25u : 0u;
+        const unsigned g=passed && x>=12 ? 25u : 0u;
+        const auto at=y*width+x;
+        need(rgba[at]==bg-r-(g<<8) && raw[at]==(x<36 ? raw_left : raw_right) &&
+             floating[at]==std::bit_cast<unsigned>(fractional),
+             "ordered RGB blending against live masked Z must preserve all three planes");
+    }
+    need(seal_copy_plane_bytes[0]>before[0] && seal_copy_plane_bytes[1]==before[1],
+         "read-only exact Z must retain the ordered RGB snapshots only");
+    std::puts("PASS live exact Z: zero GEQUAL and ordered RGB blends preserve all RGBA, R32, and D32 pixels.");
 }
 
 void native_alpha_tested_reverse_subtract() {
