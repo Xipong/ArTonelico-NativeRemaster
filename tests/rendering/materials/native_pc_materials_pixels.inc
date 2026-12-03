@@ -802,6 +802,68 @@ void model_pixels() {
     std::puts("PASS PC materials: model source opacity and material fade use the same color/depth contract.");
 }
 
+void check_map_feedback_target_changes(Recipe item,const Pixels &original) {
+    constexpr unsigned at=12+8*width;
+    constexpr unsigned color=0xc10e519au;
+    const auto blend=[=](unsigned destination) {
+        unsigned rgba=color&0xff000000u;
+        for (const unsigned shift:{0u,8u,16u}) {
+            const int src=(color>>shift)&255u,dst=(destination>>shift)&255u;
+            rgba|=unsigned(std::clamp(dst+(((src-dst)*int(color>>24))>>7),0,255))<<shift;
+        }
+        return rgba;
+    };
+    const auto held=hw::scene_read_color(SC.gen->color_resource);
+    const auto previous_depth=SC.gen->depth_owner;
+    need(bool(held),"hold the source color through a later World write");
+
+    const auto next_triangle=[&](unsigned z) {
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        mesh->count=3;
+        mesh->vertices.resize(mesh->count);
+        for (auto &vertex:mesh->vertices) {
+            vertex.local[2]=z;
+            vertex.extra={float(color&255u),float((color>>8)&255u),float((color>>16)&255u),float(color>>24)};
+        }
+        ++mesh->revision;
+        item.source.geometry=std::move(mesh);
+        ++item.source.frame;
+        ++item.source.resource;
+        ++item.source.instance;
+        queue(item);
+        // Keep the exact integer compare active through both owner changes.
+        SC.gen->depth_owner->exact_float_view=false;
+        world_depth_copies=0;
+        measure_world=true;
+        const auto encoder=encode(false);
+        measure_world=false;
+        need(!world_depth_copies,"rebound feedback continues to use live integer Z");
+        return read(encoder,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
+    };
+
+    const auto current=next_triangle(500);
+    need(SC.gen->color!=held.color && SC.gen->depth_owner==previous_depth,
+         "a leased color forks while the World write retains its current depth owner");
+    need(current.color[at]==blend(original.color[at]) && current.exact[at]==500 && current.depth[at]==500*depth_unit,
+         "feedback writes the new color and shared depth after the fork");
+
+    item.state.ctx[0].native_depth+=0x100u;
+    initialize_fixture_target(item.state);
+    submit(encode(false));
+    need(SC.gen->depth_owner!=previous_depth,"rebinding a Z resource uses a separate owner");
+    const auto seed=read(at1HalBeginEncoding(g_device,nullptr),SC.gen->color,
+        SC.gen->depth,width,height,SC.gen->depth_owner->integer);
+    const auto new_depth=next_triangle(300);
+    need(new_depth.color[at]==blend(seed.color[at]) && new_depth.exact[at]==300 && new_depth.depth[at]==300*depth_unit,
+         "feedback uses the replacement integer Z rather than the old plane with depth 500");
+
+    const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+    const auto previous=read(encoder,held.color,previous_depth->texture,width,height,previous_depth->integer);
+    need(previous.color==original.color && previous.exact==current.exact && previous.depth==current.depth,
+         "held color and retired depth retain their last written pixels");
+    std::puts("PASS ordered map feedback after leased Color fork and Depth owner replacement.");
+}
+
 void map_ordered_feedback() {
     struct LayerValue { unsigned color,z; };
     constexpr LayerValue layers[]{
@@ -892,7 +954,10 @@ void map_ordered_feedback() {
             }
             else need(world_color_copies && world_depth_copies,
                 "reference exercises color and raw depth snapshot composition");
-            return read(enc,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
+            auto pixels=read(enc,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
+            if (ordered && paletted && format==PSMCT32 && zfmt==PSMZ16S)
+                check_map_feedback_target_changes(item,pixels);
+            return pixels;
         };
         const auto baseline=render_map(false);
         unsigned value=background,z=0;
