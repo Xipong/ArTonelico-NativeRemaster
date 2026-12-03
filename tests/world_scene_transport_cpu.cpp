@@ -57,7 +57,6 @@ unsigned material_id;
 std::array<unsigned, 2> resident_images{}, resident_pure_images{};
 bool require_images{}, require_pure_images{};
 std::atomic<unsigned> source_stalls{};
-constexpr std::uint64_t last_draw_seal=0;
 std::array<display::DisplayResources,2> display_resources;
 std::optional<display::Turn> display_control;
 unsigned display_control_updates{};
