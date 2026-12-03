@@ -26,6 +26,14 @@ inline std::uint32_t combatant_address(std::uint32_t owner, unsigned slot) {
     return owner + combatants_offset + combatant_stride * slot;
 }
 
+inline bool valid_combatant_address(std::uint32_t owner, std::uint32_t address) {
+    if (!valid_owner(owner)) return false;
+    const auto first = combatant_address(owner, 0);
+    if (address < first) return false;
+    const auto offset = address - first;
+    return offset % combatant_stride == 0 && offset / combatant_stride < roster_capacity;
+}
+
 // Model existence is a live battle roster property. The target plan stores
 // IDs and resolves them at effect consumption, including after KO/removal.
 inline std::uint32_t resolve(std::uint32_t owner, int id) {
@@ -46,16 +54,17 @@ inline Combatant read_combatant(std::uint32_t address) {
 }
 
 inline unsigned build(std::uint32_t guest_plan, int mode, std::uint32_t actor_address) {
+    // A delayed effect may outlive its target plan or the author allocation.
+    // Never use a stale plan to clear another encounter's live selection.
+    if (!encounter.find(guest_plan)) return 0;
     auto &plan = encounter.require(guest_plan);
-    if (mode < 0 || mode > int(Scope::authored_opponents) || !actor_address) {
+    const auto owner = guest_plan - guest_plan_offset;
+    if (mode < 0 || mode > int(Scope::authored_opponents) ||
+        !valid_combatant_address(owner, actor_address) ||
+        std::int32_t(ld32(actor_address + 36)) < 0) {
         plan.clear();
         return 0;
     }
-    const auto owner = guest_plan - guest_plan_offset;
-    const auto first = combatant_address(owner, 0);
-    if (actor_address < first || (actor_address - first) % combatant_stride ||
-        (actor_address - first) / combatant_stride >= roster_capacity)
-        throw std::runtime_error("battle target author is not an encounter combatant");
     std::array<Combatant, roster_capacity> roster{};
     const auto end = std::clamp(int(std::int16_t(ld16(owner + combatant_count))), 0, int(roster_capacity));
     int count = 0;
@@ -75,11 +84,12 @@ inline unsigned build_current(std::uint32_t guest_plan, int mode) {
 }
 
 inline std::uint32_t next(std::uint32_t guest_plan, std::uint32_t cursor_address) {
-    const auto &plan = encounter.require(guest_plan);
+    const auto *plan = encounter.find(guest_plan);
+    if (!plan || !cursor_address) return 0;
     const auto cursor = ld32(cursor_address);
-    if (cursor >= plan.committed().size()) return 0;
+    if (cursor >= plan->committed().size()) return 0;
     st32(cursor_address, cursor + 1);
-    return resolve(guest_plan - guest_plan_offset, plan.committed_at(cursor));
+    return resolve(guest_plan - guest_plan_offset, plan->committed_at(cursor));
 }
 
 inline int authored_mode(int authored) {
@@ -88,7 +98,7 @@ inline int authored_mode(int authored) {
 }
 
 inline unsigned automatic_team_mask(std::uint32_t actor, int mode) {
-    if (mode != 0 && mode != 1 && mode != 2 && mode != 3 && mode != 9) return 0;
+    if (!actor || (mode != 0 && mode != 1 && mode != 2 && mode != 3 && mode != 9)) return 0;
     const bool enemy_actor = ld32(actor + 32) != 0;
     const bool opponent = mode == 0 || mode == 2;
     return enemy_actor != opponent ? 32u : 16u;
