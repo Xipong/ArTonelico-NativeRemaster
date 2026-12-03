@@ -9,6 +9,7 @@ use std::ptr;
 pub(crate) struct ShaderModule {
     pub device: Arc<Device>,
     raw: Option<Box<dyn hal::DynShaderModule>>,
+    ordered_fragment: Option<interlock::Shader>,
     entries: Vec<ShaderEntry>,
 }
 
@@ -246,6 +247,7 @@ unsafe fn create_shader(
     Ok(Arc::new(ShaderModule {
         device,
         raw: Some(raw),
+        ordered_fragment: None,
         entries,
     }))
 }
@@ -295,6 +297,84 @@ pub unsafe extern "C" fn at1HalCompileTrustedShader(
             != 0,
     };
     created(create_shader(device.clone(), descriptor, checks))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1HalCompileOrderedFragmentShader(
+    device: ffi::At1HalDevice,
+    descriptor: *const ffi::At1HalShaderModuleDescriptor,
+    entry: ffi::At1HalStringView,
+) -> ffi::At1HalShaderModule {
+    if device.is_null() {
+        return ptr::null_mut();
+    }
+    let device = clone_handle::<Device, _>(device);
+    if !device.ordered_fragment_interlock {
+        return ptr::null_mut();
+    }
+    created((|| {
+        let desc = descriptor.as_ref().ok_or("null shader descriptor")?;
+        let source = str_view(desc.code);
+        let name = str_view(entry);
+        let (ordered_fragment, index) =
+            interlock::Shader::parse(&source, &name, naga_capabilities(&device))?;
+        let entry = ShaderEntry {
+            name,
+            stage: naga::ShaderStage::Fragment,
+            bindings: reflect(
+                &ordered_fragment.module,
+                ordered_fragment.info.get_entry_point(index),
+                naga::ShaderStage::Fragment,
+            ),
+        };
+        Ok(Arc::new(ShaderModule {
+            device,
+            raw: None,
+            ordered_fragment: Some(ordered_fragment),
+            entries: vec![entry],
+        }))
+    })())
+}
+
+unsafe fn ordered_fragment_stage(
+    shader: &ShaderModule,
+    index: usize,
+    constants: &naga::back::PipelineConstants,
+    layout: &PipelineLayout,
+) -> Result<Option<ShaderModule>, String> {
+    let Some(ordered) = &shader.ordered_fragment else {
+        return Ok(None);
+    };
+    // Vulkan maps the sorted entries of each layout to consecutive native
+    // descriptor slots. Raw SPIR-V must use the same map as a Naga stage.
+    let mut binding_map = naga::back::spv::BindingMap::new();
+    for (group, layout) in layout.groups.iter().enumerate() {
+        for (binding, entry) in layout.entries.iter().enumerate() {
+            binding_map.insert(
+                naga::ResourceBinding { group: group as u32, binding: entry.binding },
+                naga::back::spv::BindingInfo {
+                    descriptor_set: group as u32,
+                    binding: binding as u32,
+                    binding_array_size: entry.count.map(|count| count.get()),
+                },
+            );
+        }
+    }
+    let entry = &shader.entries[index].name;
+    let words = ordered.emit(entry, constants, binding_map)?;
+    let raw = shader.device.raw().create_shader_module(
+        &hal::ShaderModuleDescriptor {
+            label: Some(entry),
+            runtime_checks: wgt::ShaderRuntimeChecks::checked(),
+        },
+        hal::ShaderInput::SpirV(&words),
+    ).map_err(|error| format!("HAL ordered fragment shader: {error}"))?;
+    Ok(Some(ShaderModule {
+        device: shader.device.clone(),
+        raw: Some(raw),
+        ordered_fragment: None,
+        entries: Vec::new(),
+    }))
 }
 
 unsafe fn make_bgl(
@@ -993,7 +1073,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateComputePipeline(
                         constants: &constants,
                         zero_initialize_workgroup_memory: true,
                     },
-                    cache: None,
+                    cache: device.pipeline_cache(),
                 })
                 .map_err(|error| format!("HAL compute pipeline: {error}"))?;
             Ok(Arc::new(ComputePipeline {
@@ -1133,6 +1213,11 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
             } else {
                 None
             };
+            let ordered_fragment = if let Some((_, shader, index)) = fragment {
+                ordered_fragment_stage(shader, index, &fragment_constants, &layout)?
+            } else {
+                None
+            };
             let primitive = convert::primitive(&desc.primitive);
             let label = label_view(desc.label);
             let raw = device
@@ -1157,14 +1242,14 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                         alpha_to_coverage_enabled: desc.multisample.alphaToCoverageEnabled != 0,
                     },
                     fragment_stage: fragment.map(|(_, shader, index)| hal::ProgrammableStage {
-                        module: shader.raw(),
+                        module: ordered_fragment.as_ref().unwrap_or(shader).raw(),
                         entry_point: &shader.entries[index].name,
                         constants: &fragment_constants,
                         zero_initialize_workgroup_memory: true,
                     }),
                     color_targets: backend_targets,
                     multiview_mask: None,
-                    cache: None,
+                    cache: device.pipeline_cache(),
                 })
                 .map_err(|error| format!("HAL render pipeline: {error}"))?;
             Ok(Arc::new(RenderPipeline {

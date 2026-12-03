@@ -98,7 +98,6 @@ void read_oracle_service(Cpu& cpu) {
         presentation.push_back({3, pc, 0, 0});
         break;
     case 0x1afae0:
-    case 0x1b447c:
     case 0x153750:
         set32(cpu.r[2], authored_frame < 3);
         break;
@@ -178,12 +177,8 @@ void call(Cpu &c, std::uint32_t target, std::uint32_t depth) {
         if (testing_wait) { c.pc = target; read_oracle_service(c); return; }
         ++waits;
         wait_argument = c.r[4].w[0];
+        st64(actor + 272, waits == 1 ? 256u : 0u);
         set32(c.r[2], actor);
-        break;
-    case 0x1b447c:
-        if (testing_wait) { c.pc = target; read_oracle_service(c); return; }
-        check(c.r[4].w[0] == actor, "wrong actor movement author");
-        set32(c.r[2], waits == 1);
         break;
     case 0x18cdf0:
         ++dialogue_calls;
@@ -258,6 +253,7 @@ void environment_step(unsigned attempt) {
     st8(0x573fe4u, attempt < 3);
     st32(0x573ffcu, 1);
     st32(0x573fe0u, 5);
+    st64(actor + 272, attempt < 3 ? 256u : 0u);
     st64(actor + 208, attempt >= 3 ? 1ull << 32 : 0u);
     st32(0xd0e274u, attempt < 3 ? 0x3f800000u : 0u);
     st32(0xd0e284u, 0);
@@ -421,7 +417,29 @@ int main(int argc, char **argv) {
         for (const auto [address, length] : {std::pair{0xa09cacu, 72u}, {0xa76f98u, 24u}, {0x94b1e0u, 252u}}) {
             copy_to_ram(address, elf.data() + address - 0xff000, length);
         }
-        all_event_waits(argv[2]);
+        const bool campaign = std::string_view(argv[2]) != "--embedded";
+        if (campaign) all_event_waits(argv[2]);
+        // Compare both the EVD decision and the ABI seen by other retail callers.
+        for (auto busy : {0u, 256u})
+            for (auto action : {0u, 6u, 0xffu})
+                for (auto state : {0u, 1u, 8u, 0xffu})
+                    for (unsigned mode=0; mode<8; ++mode) {
+                        auto expected=make(source);
+                        set32(expected.r[4],actor);
+                        set32(expected.r[14],0xab);
+                        set32(expected.r[15],0xcd);
+                        st64(actor+272,busy);
+                        st8(actor+225,action); st8(actor+236,state);
+                        st64(actor+416,(1ull<<48) | (mode<<1));
+                        auto actual=expected;
+                        expected.pc=0x1b447c;
+                        retail_wait::run(expected);
+                        at1_event_vm::actor_motion_pending(actual);
+                        check(expected.r[2].d[0]==actual.r[2].d[0] &&
+                              expected.r[14].d[0]==actual.r[14].d[0] && expected.r[15].d[0]==actual.r[15].d[0] &&
+                              expected.budget==actual.budget, "actor motion predicate/ABI differed from the retail leaf");
+                    }
+        st64(actor+416,0);
         screen_source::submit.store(&screen_draw);
         screen_source::submit_material.store(&screen_material);
         wait_cases();
@@ -504,31 +522,36 @@ int main(int argc, char **argv) {
         check(cpu.pc == done && frame_calls == ticks_before + 2 && waits == waits_before,
               "duration command did not complete on the third authored frame");
 
-        member = read(std::filesystem::path(argv[2]) / "117.evd");
-        auto loading = make(source);
-        set32(loading.r[4], 117);
-        set32(loading.r[16], mounted);
-        set32(loading.r[18], context);
-        st32(context + 4, 0x1501000);
-        st16(context + 1440, 117);
-        check(at1_event::load(loading) && read_count == 1, "failed to publish named event");
-        effects.clear();
-        const auto frame_before = frame_calls;
-        cpu = make(ld32(context + 12), 0x1961b4);
-        cpu.budget = 0;
-        at1_event_vm::run(cpu, secondary, 0);
-        check(cpu.pc == (resume | kUnwind) && effects == std::vector<unsigned>{0x076},
-              "secondary lost first gameplay continuation at a scheduler boundary");
-        roundtrip();
-        cpu.budget = 1'000'000;
-        at1_event_vm::run(cpu, resume, 0);
-        check(cpu.pc == 0x1961b4 && cpu.r[2].w[0] == 4 &&
-              effects == std::vector<unsigned>({0x076, 0x076}) && frame_calls == frame_before && read_count == 1,
-              "secondary repeated an action, drove a primary frame, or reopened the installed resource");
+        if (campaign) {
+            member = read(std::filesystem::path(argv[2]) / "117.evd");
+            auto loading = make(source);
+            set32(loading.r[4], 117);
+            set32(loading.r[16], mounted);
+            set32(loading.r[18], context);
+            st32(context + 4, 0x1501000);
+            st16(context + 1440, 117);
+            check(at1_event::load(loading) && read_count == 1, "failed to publish named event");
+            effects.clear();
+            const auto frame_before = frame_calls;
+            cpu = make(ld32(context + 12), 0x1961b4);
+            cpu.budget = 0;
+            at1_event_vm::run(cpu, secondary, 0);
+            check(cpu.pc == (resume | kUnwind) && effects == std::vector<unsigned>{0x076},
+                  "secondary lost first gameplay continuation at a scheduler boundary");
+            roundtrip();
+            cpu.budget = 1'000'000;
+            at1_event_vm::run(cpu, resume, 0);
+            check(cpu.pc == 0x1961b4 && cpu.r[2].w[0] == 4 &&
+                  effects == std::vector<unsigned>({0x076, 0x076}) && frame_calls == frame_before && read_count == 1,
+                  "secondary repeated an action, drove a primary frame, or reopened the installed resource");
 
+        }
+        thread_id = UINT32_MAX;
         cpu = make(0);
         at1_event_vm::run(cpu, secondary, 0);
-        check(cpu.pc == done && cpu.r[2].w[0] == 0, "null secondary must complete");
+        check(cpu.pc == done && cpu.r[2].w[0] == 0 && cpu.budget == 999983,
+              "an empty secondary script needs no thread and no frame");
+        thread_id = 1;
 
         install(source, {op(0x031),1, op(0x03f)});
         blocked = 0x191538;
@@ -539,7 +562,22 @@ int main(int argc, char **argv) {
         cpu = make(source);
         at1_event_vm::run(cpu, first, 0);
         check(cpu.pc == done, "a terminated event survived reuse of its guest stack");
-        std::cout << "EVD PASS 976 files, wait predicates, overlay phases, ordered wake and restored state\n";
+        // Same SP on different EE threads is not the same continuation.
+        auto other = make(source);
+        blocked = 0x191538;
+        at1_event_vm::run(other, first, 0);
+        ++thread_id;
+        auto sibling = make(source);
+        blocked = 0x191538;
+        at1_event_vm::run(sibling, first, 0);
+        check(other.pc == suspended && sibling.pc == suspended, "contexts did not suspend independently");
+        roundtrip();
+        at1_event_vm::discard_thread(thread_id - 1);
+        set32(sibling.r[2], 2);
+        at1_event_vm::run(sibling, resume, 0);
+        check(sibling.pc == done, "discarding another thread removed its sibling");
+        std::cout << (campaign ? "976 retail EVD files; " : "embedded streams; ")
+                  << "wait predicates, overlay phases, ordered wake and restored state passed\n";
         return 0;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

@@ -432,17 +432,19 @@ static void exercise_registered_room_qmap() {
     publish(texture,false);
     rooms.publish(owner);
 
-    static std::shared_ptr<const at1_geometry::WorldPlacementRoster> held;
+    static std::shared_ptr<const at1_geometry::WorldRoomRoster> held;
     static scene_source::WorldRoomView room_view;
     static unsigned first_seen,count_seen;
     static std::uint64_t sample_seen;
     at1_geometry::world_room_submit.store(+[](Cpu &,
-        const std::shared_ptr<const at1_geometry::WorldPlacementRoster> &placements,
+        const std::shared_ptr<const at1_geometry::WorldRoomRoster> &placements,
         const std::shared_ptr<const scene_source::Camera> &camera,unsigned first,unsigned size,
         const scene_source::WorldRoomView &view) {
         held=placements;room_view=view;first_seen=first;count_seen=size;sample_seen=camera->sample;
-        for(const auto &item:std::span(*placements).subspan(first,size))
-            check(item && item->image_source && scene_source::valid(*item,camera.get()),"bound material receipt");
+        for(unsigned i=first;i<first+size;++i) {
+            const auto &item=(*placements)[i];
+            check(item.image_source && scene_source::valid(item,camera.get()),"bound material receipt");
+        }
         return true;
     });
     screen_source::submit_material.store(+[](Cpu &,const scene_source::WorldMaterial &){return true;});
@@ -462,7 +464,7 @@ static void exercise_registered_room_qmap() {
           "the resource is prepared when its placement is actually visited");
     const auto stable=held;
     for(unsigned i=0;i<10;++i) {
-        const auto &member=*stable->at(i);
+        const auto &member=(*stable)[i];
         const auto &mesh=*member.geometry;
         check(mesh.count==(i%5==1 || i%5==3 ? 4u : 2u) &&
               mesh.vertices[0].local==scene_source::Vector{12,16,2,1} &&
@@ -475,7 +477,7 @@ static void exercise_registered_room_qmap() {
     run(0);
     check(held==stable && first_pair!=sample_seen && count_seen==10 &&
           room_view.billboard[0][0]==2.f && (room_view.rgba&255u)==111 &&
-          room_view.authored_alpha && ((held->at(4)->tint>>24)==91),
+          room_view.authored_alpha && (((*held)[4].tint>>24)==91),
           "camera, tint and billboard use a new view of the same room and preserve compact alpha");
     for(unsigned i=10;i<14;++i) {
         Cpu c{};
@@ -515,18 +517,33 @@ static void exercise_registered_room_qmap() {
     st64(texture+32,1ull<<34);
     publish(texture,false);
     run(0);
-    check(held!=stable && held->at(0)->tex0==1ull<<34 && stable->at(0)->tex0==0 &&
-          held->at(5)==stable->at(5) && held->at(0)->geometry==stable->at(0)->geometry,
+    check(held!=stable && (*held)[0].tex0==1ull<<34 && (*stable)[0].tex0==0 &&
+          &(*held)[5]==&(*stable)[5] && (*held)[0].geometry==(*stable)[0].geometry,
           "texture replacement changes only its own material bindings and retains queued versions");
 
-    const auto old_lifetime=stable->front()->lifetime;
+    const auto old_lifetime=(*stable)[0].lifetime;
     rooms.retire(0);
-    check(!rooms.at(0) && stable->front()->geometry->vertices[0].uv==std::array{8.f,12.f},
+    check(!rooms.at(0) && (*stable)[0].geometry->vertices[0].uv==std::array{8.f,12.f},
           "room release leaves queued immutable leases valid");
     rooms.publish(owner);
     run(0,10000,1);
-    check(held->front()->lifetime!=old_lifetime,
+    check((*held)[0].lifetime!=old_lifetime,
           "reusing the same source address starts a new room lifetime");
+    rooms.clear();
+    // A cold binding in two different flag words must split the range at its
+    // first use. Admitting it once unblocks both placements, not just that word.
+    constexpr unsigned long_count=130;
+    st16(owner+16,long_count);
+    for(unsigned i=1;i<long_count;++i) {
+        std::memcpy(PS2_RAM+roster+48*i,PS2_RAM+roster,48);
+        if(i==64 || i==128)st32(roster+48*i+36,meshes+128*5);
+    }
+    at1_tim2_transfer::invalidate(cold);
+    rooms.publish(owner);
+    run(0,100000);check(count_seen==64 && !at1_texture_manager::image_ready(cold),
+          "room stops at the first unpublished material after slot 63");
+    run(64,100000);check(count_seen==66 && (*held)[64].image_source==(*held)[128].image_source,
+          "one material publication completes both cold runs in order");
     rooms.clear();
     at1_geometry::world_room_submit.store(nullptr);
     screen_source::submit_material.store(nullptr);

@@ -83,8 +83,8 @@ public:
                 qmap_materials_.erase(placement);
             }
             for(const auto &section:room->qmap.segments)
-                for(const auto &binding:section.texture_members) {
-                    if(auto it=qmap_textures_.find(binding.first);it!=qmap_textures_.end()) {
+                for(const auto &binding:section.textures) {
+                    if(auto it=qmap_textures_.find(binding.texture);it!=qmap_textures_.end()) {
                         std::erase_if(it->second,[=](const auto &location) {return location.first==index;});
                         if(it->second.empty())qmap_textures_.erase(it);
                     }
@@ -318,8 +318,8 @@ private:
         groups_[room.group].push_back(index);
         addresses_.emplace(address,index);
         for(unsigned section=0;section<room.qmap.segments.size();++section)
-            for(const auto &binding:room.qmap.segments[section].texture_members)
-                qmap_textures_[binding.first].emplace_back(index,section);
+            for(const auto &binding:room.qmap.segments[section].textures)
+                qmap_textures_[binding.texture].emplace_back(index,section);
         rooms_.push_back(std::move(room));
         indexed_=false;
     }

@@ -97,6 +97,33 @@ void phase_stall_and_live_change() {
     assert(live.snapshot().deadline_samples == 0 && live.snapshot().deadline_resyncs == 0);
 }
 
+void original_deadline_recovers_after_late_admission() {
+    hp::Boundary scheduler;
+    constexpr auto period=16'666'666ns;
+    constexpr std::uint64_t epoch=1;
+    const auto first=zero+100ms;
+    const auto second=first+period;
+    const auto third=second+period;
+
+    scheduler.configure(60);
+    // A previous menu redraw owns an ordinary slot, while the first original
+    // already has its own deadline from the running game clock.
+    assert(scheduler.begin(first-1ms));
+    assert(scheduler.original_deadline(first,period,epoch)==first);
+    assert(!scheduler.begin_original(first,period,epoch,first-1ns));
+    assert(scheduler.begin_original(first,period,epoch,first));
+
+    assert(scheduler.begin_original(second,period,epoch,second+12ms));
+    assert(!scheduler.ready(third));
+    assert(scheduler.original_deadline(third,period,epoch)==third);
+    assert(scheduler.begin_original(third,period,epoch,third));
+
+    scheduler.configure(30);
+    assert(scheduler.begin(first-1ms));
+    assert(scheduler.original_deadline(first,period,epoch)>first);
+    assert(!scheduler.begin_original(first,period,epoch,first));
+}
+
 void cap_publication_without_completion() {
     hp::Boundary b;
     constexpr auto tick=4166666ns;
@@ -279,6 +306,7 @@ int main(int argc, char **argv) {
     }
     rates_and_clock_independence();
     phase_stall_and_live_change();
+    original_deadline_recovers_after_late_admission();
     cap_publication_without_completion();
     bounded_distribution_and_failure();
     scheduled_ownership_and_deadlines();

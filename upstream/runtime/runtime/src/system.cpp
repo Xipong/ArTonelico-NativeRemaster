@@ -1305,7 +1305,6 @@ bool parse_axis(const std::string &spec, AxisPress &press) {
     return press.frame || press.frames;
 }
 
-double gpu_busy_ms() { return renderer::gpu_busy_ms(); }
 
 std::uint64_t frames_run() { return g_frames; }
 std::uint64_t primitives_drawn() { return renderer::primitives_drawn(); }
