@@ -172,7 +172,7 @@ RESOURCE_OPTIONAL_HOOK_PCS = {
 
 @cache
 def audio_hook_pcs() -> frozenset[str]:
-    """The local v8 producer owns the probe maps; its four ADX leaves are direct hooks."""
+    """Resolve the admitted audio owners and four direct ADX decoder hooks."""
     # Use the verifier's trusted tools, never code from an archive or --project.
     script = Path(__file__).resolve().with_name('instrument_audio_units.py')
     spec = importlib.util.spec_from_file_location('_at1_export_audio_profile', script)
@@ -186,6 +186,8 @@ def audio_hook_pcs() -> frozenset[str]:
         sys.path.pop(0)
     pcs = {*producer.HOOKS, *producer.MONO_HOOKS,
            0x003BFEB8, 0x003BFE58, 0x003C04E8, 0x003C0418}
+    pcs.update(begin for spans in producer.SEQUENCE_SPANS.values()
+               for begin, _, owner, _, _ in spans if owner)
     return frozenset(f'{pc:08X}' for pc in pcs)
 
 

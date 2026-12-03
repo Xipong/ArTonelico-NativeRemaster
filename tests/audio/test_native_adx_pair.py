@@ -128,7 +128,8 @@ def test_native_adx_pair_receipt_consumers(audio_archive):
     record, verify = audio_archive
     assert record['format'] == 'at1-audio-native-block-v8'
     roster = record['hooks']
-    assert len(roster) == 29
+    assert len(roster) == 48
+    assert {'00108C30', '001437B8', '00147638', '001477E4', '00148894'} <= roster.keys()
     for change in ({'format': 'at1-audio-passive-v1'},
                    {'hooks': dict(list(roster.items())[:-1])},
                    {'hooks': {**roster, 'FFFFFFFF': {}}},
@@ -142,6 +143,6 @@ def test_native_adx_receipt_rejects_same_count_address_substitution(audio_archiv
     roster = record['hooks'].copy()
     assert '003BFEBC' not in roster
     roster['003BFEBC'] = roster.pop('003BFEB8')
-    assert len(roster) == len(record['hooks']) == 29
+    assert len(roster) == len(record['hooks']) == 48
     with pytest.raises(ValueError, match='native slice archive transform receipt mismatch: audio'):
         verify({**record, 'hooks': roster})

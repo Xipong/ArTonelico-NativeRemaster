@@ -49,6 +49,7 @@ bool Player::play_midi(unsigned channel, std::uint64_t now) {
     source.channels = {};
     source.midi.start(next_quantum(now));
     midi_playing_ |= 1u << channel;
+    schedule_changed_ = true;
     return true;
 }
 
@@ -69,6 +70,7 @@ int Player::play_effect(unsigned channel, unsigned group, unsigned track, std::u
     source.loaded_effects |= 1u << handle;
     source.running_effects |= 1u << handle;
     effect_playing_ |= 1u << channel;
+    schedule_changed_ = true;
     return int(handle);
 }
 
@@ -155,6 +157,7 @@ void Player::play_note(unsigned port, unsigned handle, unsigned program, unsigne
                        unsigned gain, unsigned pan, std::uint64_t now) {
     if (program >= 128 || note >= 128) return;
     direct_notes_.push_back({next_quantum(now), port, handle, program, note, level(gain), level(pan), false});
+    schedule_changed_ = true;
 }
 
 void Player::move_note(unsigned port_id, unsigned handle, unsigned program, unsigned note,
@@ -178,6 +181,7 @@ void Player::move_note(unsigned port_id, unsigned handle, unsigned program, unsi
                                      gain_delta, gain_ticks);
 
         last_ramp_quantum_ = std::max(last_ramp_quantum_, at - 1 + gain_ticks);
+        schedule_changed_ = true;
         if (pan_controller != 12 && pan_controller != 13) return;
 
         const auto target_pan = int(level(pan));
@@ -192,6 +196,7 @@ void Player::move_note(unsigned port_id, unsigned handle, unsigned program, unsi
 void Player::stop_note(unsigned port, unsigned handle, unsigned program, unsigned note, std::uint64_t now) {
     if (program >= 128 || note >= 128) return;
     direct_notes_.push_back({next_quantum(now), port, handle, program, note, 0, 0, true});
+    schedule_changed_ = true;
 }
 
 void Player::stop_port(unsigned port_id, bool immediate) {
@@ -202,7 +207,8 @@ void Player::stop_port(unsigned port_id, bool immediate) {
 }
 
 void Player::release_port_notes(unsigned port_id) {
-    std::erase_if(direct_notes_, [=](const auto &note) { return note.port == port_id; });
+    if (std::erase_if(direct_notes_, [=](const auto &note) { return note.port == port_id; }))
+        schedule_changed_ = true;
     voices_.change([=](const NoteVoice &voice) { return voice.port == port_id; },
                    [](NoteVoice &voice) { voice.sound.release_quickly(); });
 }
@@ -210,6 +216,7 @@ void Player::release_port_notes(unsigned port_id) {
 void Player::stop_midi(unsigned port_id, bool immediate) {
     port(port_id).midi.active = false;
     midi_playing_ &= ~(1u << port_id);
+    schedule_changed_ = true;
     voices_.stop([=](const NoteVoice &voice) {
         return voice.port == port_id && voice.source == VoiceSource::midi;
     }, immediate);
@@ -219,6 +226,7 @@ void Player::stop_effect(unsigned port_id, bool immediate) {
     auto &source = port(port_id);
     source.loaded_effects = source.running_effects = 0;
     effect_playing_ &= ~(1u << port_id);
+    schedule_changed_ = true;
     voices_.stop([=](const NoteVoice &voice) {
         return voice.port == port_id && voice.source == VoiceSource::effect;
     }, immediate);
@@ -231,6 +239,7 @@ void Player::stop_effect(unsigned port_id, unsigned handle, bool immediate) {
     source.loaded_effects &= ~(1u << handle);
     source.running_effects &= ~(1u << handle);
     if (!source.running_effects) effect_playing_ &= ~(1u << port_id);
+    schedule_changed_ = true;
     if (running) {
         voices_.stop([=](const NoteVoice &voice) {
             return voice.port == port_id && voice.source == VoiceSource::effect && voice.handle == handle;
@@ -403,17 +412,45 @@ void Player::advance(std::uint64_t through) {
         }
     }
     direct_notes_.erase(direct_notes_.begin(), notes_done);
+    schedule_changed_ = true;
+}
+
+std::uint64_t Player::next_deadline() {
+    if (!schedule_changed_) return deadline_;
+    auto next = last_quantum_ < last_ramp_quantum_ ? last_quantum_ + 1 : no_deadline;
+    if (!direct_notes_.empty()) next = std::min(next, direct_notes_.front().due);
+    for (auto playing = midi_playing_; playing; playing &= playing - 1) {
+        const auto &port = ports_[std::countr_zero(playing)];
+        const auto &track = banks_.get(port.midi_sequence).sequences.midi.value();
+        next = std::min(next, port.midi.deadline(track, port.midi_speed));
+    }
+    for (auto playing = effect_playing_; playing; playing &= playing - 1) {
+        const auto &port = ports_[std::countr_zero(playing)];
+        const auto &bank = banks_.get(port.effect_sequence).sequences;
+        for (auto running = port.running_effects; running; running &= running - 1) {
+            const auto &effect = port.effects[std::countr_zero(running)];
+            next = std::min(next, effect.deadline(bank));
+        }
+    }
+    if (next <= last_quantum_) throw std::runtime_error("Nonadvancing EzMIDI deadline");
+    deadline_ = next;
+    schedule_changed_ = false;
+    return next;
 }
 
 void Player::render(std::uint64_t cycles, spu2::SequenceBus output, std::size_t frames) {
-    if (!(midi_playing_ | effect_playing_) && direct_notes_.empty() && last_quantum_ >= last_ramp_quantum_) {
-        voices_.render(banks_, output, frames);
-        return;
-    }
     while (frames) {
+        const auto deadline = next_deadline();
+        if (deadline == no_deadline) {
+            voices_.render(banks_, output, frames);
+            return;
+        }
         const auto at = quantum(cycles);
-        advance(at);
-        const auto remaining = origin_ + (at + 1) * cycles_per_quantum - cycles;
+        if (at >= deadline) {
+            advance(at);
+            continue;
+        }
+        const auto remaining = origin_ + deadline * cycles_per_quantum - cycles;
         const auto batch = std::min<std::uint64_t>(frames, (remaining + audio_sample_cycles - 1) /
                                                            audio_sample_cycles);
         voices_.render(banks_, output, batch);

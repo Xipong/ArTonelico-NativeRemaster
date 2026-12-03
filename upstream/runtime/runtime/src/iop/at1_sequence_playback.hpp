@@ -41,6 +41,15 @@ struct EffectPlayback {
         tick_cost = effect_tick_cost(static_cast<unsigned>(speed));
     }
 
+    std::uint64_t deadline(const SequenceBank &bank) const {
+        const auto *selected = bank.effect(group, track);
+        if (!selected || !tick_cost || cursor > selected->notes.size() || tick > selected->end_tick)
+            throw std::runtime_error("Invalid restored EzMIDI effect position");
+        const auto boundary = cursor < selected->notes.size() ? selected->notes[cursor].tick : selected->end_tick;
+        if (boundary < tick) throw std::runtime_error("Nonmonotonic EzMIDI effect timeline");
+        return time.next(tick_cost * (boundary - tick));
+    }
+
     template <class Play>
     void advance(const SequenceBank &bank, unsigned port_gain, unsigned port_pan,
                  unsigned environment_gain, unsigned environment_pan,
@@ -88,6 +97,13 @@ struct MidiPlayback {
         *this = {};
         active = true;
         time.start(first_quantum);
+    }
+
+    std::uint64_t deadline(const MidiTrack &track, unsigned speed) const {
+        const auto &event = track.events.at(cursor);
+        if (!tempo || elapsed_ticks > event.delta)
+            throw std::runtime_error("Invalid restored EzMIDI MIDI delay");
+        return time.next(midi_tick_cost(tempo, track.pulses_per_quarter, speed) * (event.delta - elapsed_ticks));
     }
 
     template <class Apply>
