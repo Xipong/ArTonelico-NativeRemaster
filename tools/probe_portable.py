@@ -345,7 +345,6 @@ def parse_args():
     p.add_argument('--interpolation-hz', type=int, choices=(0,120,144,165,200,240,360),
                    help='one-run source-motion rate; 0 explicitly disables interpolation')
     p.add_argument('--present-mode', choices=('auto','fifo','mailbox','immediate','relaxed'), help='request an exact mode from the public player')
-    p.add_argument('--gpu-backend', choices=('vulkan','dx12'), help='request an exact native backend for this run')
     p.add_argument('--frame-latency', type=int, choices=range(9), help='driver frame-latency hint; 0 is automatic')
     p.add_argument('--cursor-scale', choices=['auto','100','150','200'], help='explicit cursor policy in public plan')
     p.add_argument('--width', type=int, default=1280, help='actual QA client width, not a performance fallback')
@@ -400,9 +399,9 @@ def parse_args():
         p.error('a QA card fixture is incompatible with first-save creation')
     if a.frame_timing and a.frames < 2:
         p.error('frame timing requires at least two refreshes')
-    if a.pipeline_timing and (not a.frame_timing or not a.real_audio or not a.gpu_backend or
+    if a.pipeline_timing and (not a.frame_timing or not a.real_audio or
                               not a.present_mode or a.present_mode == 'auto' or a.hitch_ms is not None):
-        p.error('--pipeline-timing requires normal audio, frame timing, exact backend/present mode, and no hitch trace')
+        p.error('--pipeline-timing requires normal audio, frame timing, an exact present mode, and no hitch trace')
     if a.scene_audit and (a.frame_timing or a.scene_audit[1] > a.frames):
         p.error('--scene-audit requires a range within --frames and no --frame-timing')
     if a.qa_motion_witness and (a.qa_motion_witness[0] >= a.qa_motion_witness[1] or
@@ -461,8 +460,6 @@ def main() -> int:
         native += ['--interpolation-hz', str(a.interpolation_hz)]
     if a.present_mode is not None:
         native += ['--present-mode', a.present_mode]
-    if a.gpu_backend is not None:
-        native += ['--gpu-backend', a.gpu_backend]
     if a.frame_latency is not None:
         native += ['--frame-latency', str(a.frame_latency)]
     if a.cursor_scale is not None:
@@ -615,10 +612,10 @@ def main() -> int:
     if ((expected_mode and surface_mode != expected_mode) or
             (expected_latency and surface_latency != expected_latency)):
         ok = False
-    backend = re.findall(r'^\[gpu\] graphics API: (Vulkan|Direct3D 12)(?: |\r?$)', text, re.M)
-    actual_backend = {'Vulkan':'vulkan','Direct3D 12':'dx12'}.get(backend[-1]) if backend else None
-    requested_backend = a.gpu_backend
-    if requested_backend is not None and actual_backend != requested_backend:
+    backend = re.findall(r'^\[gpu\] graphics API: ([^\r\n]*)', text, re.M)
+    actual_backend = 'vulkan' if backend and re.match(r'^Vulkan(?: |$)', backend[-1]) else None
+    requested_backend = 'vulkan'
+    if actual_backend != requested_backend:
         ok = False
     audio_lines = re.findall(r'^\[audio\] (?:default output |selected output )[^\r\n]*'
                              r'\(([^()\r\n]+)\)(?::|;)[^\r\n]*callback PCM16 stereo 48000 Hz', text, re.M)

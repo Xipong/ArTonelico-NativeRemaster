@@ -886,8 +886,7 @@ class LauncherTests(unittest.TestCase):
     def test_removed_flags_are_rejected_and_not_advertised(self):
         help_result = run([self.exe, '--help'], env=self.winenv)
         self.assertEqual(help_result.returncode, 0, help_result.stderr)
-        self.assertIn('--gpu-backend', help_result.stdout)
-        for option, *values in [('--non-interactive',), ('--qa-gpu-backend', 'vulkan'),
+        for option, *values in [('--gpu-backend', 'vulkan'), ('--non-interactive',), ('--qa-gpu-backend', 'vulkan'),
                                 ('--qa-fmv-whole',), ('--qa-fmv-original',), ('--qa-native-encounter-only',)]:
             with self.subTest(option=option):
                 result, payload = self.call('--dry-run', '--frames', '600', option, *values)
@@ -901,37 +900,25 @@ class LauncherTests(unittest.TestCase):
         self.assertFalse(payload['launched'])
         self.assertFalse((self.fixture / 'user-data').exists())
 
-    def test_game_backend_selection_with_a_frame_limit(self):
-        key, opt = 'PS2_GPU_BACKEND', '--gpu-backend'
-        base, plan = self.call('--dry-run', '--frames', '600')
-        self.assertEqual(base.returncode, 0, plan)
-        self.assertNotIn(key, plan['environment'])
-        for backend in ('vulkan', 'dx12'):
-            ret, plan = self.call('--dry-run', '--frames', '60000', opt, backend)
-            self.assertEqual(ret.returncode, 0, plan)
-            self.assertEqual(plan['environment'][key], backend)
-            self.assertEqual(plan['argv'][-2:], ['--frames', '60000'])
-            self.assertFalse(plan['launched'])
-
-    def test_game_backend_selection_without_a_frame_limit(self):
-        key, opt = 'PS2_GPU_BACKEND', '--gpu-backend'
-        inherited = dict(self.winenv, PS2_GPU_BACKEND='inherited-backend')
+    def test_native_vulkan_launch_clears_inherited_backend_override(self):
+        key = 'PS2_GPU_BACKEND'
+        inherited = dict(self.winenv, PS2_GPU_BACKEND='retired-backend')
         if os.name != 'nt':
             inherited['WSLENV'] += ':PS2_GPU_BACKEND'
-        for backend, expected in (('dx12', 'dx12'), ('vulkan', 'vulkan'), ('auto', '')):
-            dry, plan = self.call('--dry-run', opt, backend, env=inherited)
-            self.assertEqual(dry.returncode, 0, plan)
-            self.assertEqual(plan['environment'].get(key, ''), expected)
-            data = self.root / ('unbounded backend ' + backend)
-            data.mkdir()
-            ret, receipt = self.call('--user-data', builder.winpath(data), opt, backend, env=inherited)
-            self.assertEqual(ret.returncode, 37, receipt)
-            log = data / 'logs' / Path(receipt['log'].replace('\\', '/')).name
-            self.assertEqual(json.loads(log.read_text(encoding='utf-8'))['environment'][key], expected)
-        for args in [(opt, ''), (opt, 'dx11')]:
-            ret, receipt = self.call('--dry-run', *args)
-            self.assertEqual(ret.returncode, 2, receipt)
-            self.assertIn('gpu-backend', receipt['error'])
+        for frame_args in ((), ('--frames', '60000')):
+            with self.subTest(frame_args=frame_args):
+                dry, plan = self.call('--dry-run', *frame_args, env=inherited)
+                self.assertEqual(dry.returncode, 0, plan)
+                self.assertNotIn(key, plan['environment'])
+                self.assertFalse(plan['launched'])
+                if frame_args:
+                    self.assertEqual(plan['argv'][-2:], list(frame_args))
+                data = self.root / ('native Vulkan bounded' if frame_args else 'native Vulkan unbounded')
+                data.mkdir()
+                ret, receipt = self.call('--user-data', builder.winpath(data), *frame_args, env=inherited)
+                self.assertEqual(ret.returncode, 37, receipt)
+                log = data / 'logs' / Path(receipt['log'].replace('\\', '/')).name
+                self.assertEqual(json.loads(log.read_text(encoding='utf-8'))['environment'][key], '')
 
     def test_title_legacy_controls_are_rejected(self):
         for option in ('--qa-title-original', '--qa-title-unclamped'):
