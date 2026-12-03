@@ -61,6 +61,7 @@ def test_native_font_source(tmp_path):
     command=[*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-w',
              '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
              '-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),
+             '-I'+str(ROOT/'upstream/runtime/engine/include'),
              '-I'+str(tmp_path),str(ROOT/'native/at1_widescreen.cpp'),
              str(Path(__file__).with_name('native_font_source_cpu.cpp')),'-o',str(binary)]
     result=subprocess.run(command,capture_output=True,text=True,timeout=180)

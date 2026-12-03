@@ -81,7 +81,7 @@ void battle_party_pixels() {
         initialize_fixture_target(s);
         need(hud::begin_party(ticket),"battle party source registration");
         rect({0,0,640,448},background,128,0,false);
-        rect({607,100,17,14},ally,128,0,false);
+        rect({539,100,17,14},ally,128,0,false);
         rect({470,135,24,12},selection,128,0,false);
         const auto canvas=[&](Quad bounds,unsigned rgb,hud::Family family) {
             bounds.y+=authored_y;
@@ -172,11 +172,11 @@ void battle_party_pixels() {
         if(dx) {
             need(at(519,102+authored_y)==background && at(519,142+authored_y)==background,
                  "wide party leaves no old frame or source-over pixels");
-            need(at(614,106)==ally,"wide party exposes the ally below its new dock");
+            need(at(546,106)==ally,"wide party exposes the ally below its new dock");
         } else if (!wide) {
-            need(at(614,106)==panel,"classic party preserves its authored placement");
+            need(at(546,106)==panel,"classic party preserves its authored placement");
         } else {
-            need(at(614,106)==ally,"rail-only movement keeps the already docked party clear of the ally");
+            need(at(546,106)==ally,"rail-only movement keeps the already docked party clear of the ally");
         }
         std::printf("PASS battle party %u:%u canvas, Burst, ordered blends and ally aperture%s\n",
             aspect.width,aspect.height,alternate ? " with alternating scanout" : authored_y<0 ? " with rail-only movement" :

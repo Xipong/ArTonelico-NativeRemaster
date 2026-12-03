@@ -92,7 +92,7 @@ int main(){
         self.assertEqual(doc['typography']['battle.commands']['baseline_px'], 17.5)
         layout.check_generated(self.root)
         before = (self.root / layout.HEADERS[0]).read_bytes()
-        self.assertEqual(list(map(float,self.compiled_profile().split()))[3:],[16,0.5,17.5])
+        self.assertEqual(list(map(float,self.compiled_profile().split()))[2:],[16,0.5,17.5])
         # A direct JSON edit without generation is an actionable failure,
         # including the same imported gate used by the production builder.
         doc['typography']['battle.commands']['baseline_px'] = 18
