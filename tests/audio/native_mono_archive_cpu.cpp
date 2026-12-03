@@ -128,8 +128,12 @@ disc::NativeFile disc::open_native_file(const std::string &name) {
 
 int main(int argc, char **argv) {
     try {
-        check(argc == 2, "expected installed audio tree");
+        check(argc == 3, "expected installed audio tree and game volume table");
         audio_root = argv[1];
+        std::array<std::uint8_t, 4 * 1000> gain_table{};
+        std::ifstream gains(argv[2], std::ios::binary);
+        gains.read(reinterpret_cast<char *>(gain_table.data()), gain_table.size());
+        check(bool(gains), "missing retail attenuation table");
         auto sse = member(audio_root / "SSE/SSE.AFS", 0);
         auto voice = member(audio_root / "voice/V1000.AFS", 0);
         std::vector<std::int16_t> pcm;
@@ -171,6 +175,22 @@ int main(int argc, char **argv) {
             if (j + 1 < batches) output = next();
         }
         check(audible, "mono PCM fixture never exercised resampling audible data");
+        for (int attenuation = 1; attenuation >= -1000; --attenuation) {
+            volume(1, 0, attenuation);
+            const auto db = static_cast<unsigned>(-std::clamp(attenuation, -999, 0));
+            const auto cri = std::min(le32(gain_table.data() + db * 4), 255u);
+            // Original CRI_ADXI +0x27e4 multiplies the center table
+            // entries, divides to one decimal digit, then rounds it.
+            const auto decigain = (std::uint64_t(cri * 180 * 255 * 10) * 0x81018203u) >> 47;
+            const auto gain = static_cast<std::int32_t>((decigain + 5) / 10);
+            const auto i = (samples_checked - 1) >> 1;
+            const auto source = (samples_checked & 1u) ? (pcm[i - 1] + pcm[i]) >> 1 : pcm[i];
+            ++samples_checked;
+            std::int32_t sample = 0;
+            check(provider(&sample, 1) && sample == ((source * gain) >> 8),
+                  "native attenuation differs from the original EE/CRI curve");
+        }
+        volume(1, 0, 0);
         control(1, 3, 0);
         check(silent(), "pause continued consuming voiced frames");
         start(1, 0);

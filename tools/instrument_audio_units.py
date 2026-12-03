@@ -88,6 +88,13 @@ def mono_span(source, start, end):
     return source[source.index(a):source.index(b)]
 
 
+def mono_volume_lut(elf):
+    table = elf[0x8EF350-0xFF000:0x8F02F0-0xFF000]
+    if sha(table) != 'ba7a4e40b40741d52daddb3e80bf6c55d0ddcf93df46580ba6de9ad8c5e9c138':
+        raise ValueError('native mono audio retail volume table drift')
+    return table
+
+
 def validate_mono(source, elf):
     for lo, hi, aot, code in MONO_SPANS:
         if sha(mono_span(source, lo, hi).encode()) != aot or sha(elf[lo-0xff000:hi-0xff000]) != code:
@@ -95,6 +102,13 @@ def validate_mono(source, elf):
     table = elf[0x591070-0xff000:0x5910d0-0xff000]
     if sha(table) != 'a7073ebb1a30a5cbadbcba5ca2b6060433994b963edb6c70fdd4c25b41b27ee7':
         raise ValueError('native mono audio archive roster drift')
+    mono_volume_lut(elf)
+    for lo, hi, digest in (
+            (0x3B7AB0, 0x3B7AF8, '7480e8280cdce23bbc7009b012eb032b8fb02cebe95c2d152579b85a081f8eff'),
+            (0x3B7CA4, 0x3B7CE4, '615dbf7727a045d924ba47f11469e0e3bd0b25dd4d7551f1021a87e16d50f3b9'),
+            (0x3B9180, 0x3B91C0, '1e08ad12e0f6eee68018df3bb78d3d05fdee19486a26215914d71ea308ef578e')):
+        if sha(elf[lo-0xFF000:hi-0xFF000]) != digest:
+            raise ValueError(f'native mono audio retail volume publisher drift at {lo:08X}')
 
 
 def instrument_mono(source):

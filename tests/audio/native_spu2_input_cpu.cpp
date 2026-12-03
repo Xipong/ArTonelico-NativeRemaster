@@ -117,6 +117,29 @@ void compare_span(unsigned id) {
     if (id == 99) check(state() == scalar_state, "serialized SPU2 state bytes equal scalar");
 }
 void reg(unsigned off, unsigned value) { spu::write(0x1f900000u + off, value, 2); }
+void native_mono_consumer() {
+    using fixture::check;
+    reset();
+    auto &core = spu::g_cores[1];
+    core.input_count = 3;
+    core.bvol[0] = 0x6000;
+    core.bvol[1] = 0x4000;
+    constexpr std::int16_t input[3][2] = {{-31000, 31000}, {-31000, 31000}, {-32768, 32767}};
+    spu::Routing route;
+    route.input_wet[0] = route.input_wet[1] = true;
+    constexpr std::int32_t mono[] = {-2000, 2000, 0};
+    constexpr std::int16_t expected[3][2] = {{-32767, 29000}, {-29000, 32767}, {-32768, 32767}};
+    for (unsigned index = 0; index < 3; ++index) {
+        std::memcpy(core.input[index], input[index], sizeof(input[index]));
+        std::int32_t dry[2]{}, wet[2]{};
+        std::int16_t raw_l{}, raw_r{};
+        spu::render_input(1, route, dry, wet, raw_l, raw_r, mono[index]);
+        check(raw_l == expected[index][0] && raw_r == expected[index][1], "retail CRI accumulator PCM bounds");
+        check(dry[0] == (expected[index][0] * 0x6000 >> 15) &&
+              dry[1] == (expected[index][1] * 0x4000 >> 15) &&
+              wet[0] == dry[0] && wet[1] == dry[1], "CRI bus saturation precedes SPU2 BVol and routing");
+    }
+}
 void public_consumer() {
     using fixture::check;
     reset();
@@ -171,6 +194,7 @@ void public_consumer() {
 }
 int main() {
     for (unsigned id = 0; id < 100; ++id) compare_span(id);
+    native_mono_consumer();
     public_consumer();
 #if defined(AT1_SPU2_INPUT_SSE2)
     const char *backend = "SSE2 + scalar IRQ/tail fallback";

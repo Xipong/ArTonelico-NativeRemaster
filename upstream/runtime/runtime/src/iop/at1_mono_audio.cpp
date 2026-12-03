@@ -227,9 +227,10 @@ bool mix(std::int32_t *mono, std::size_t frames) {
 void set_gain(Slot &slot, std::int16_t attenuation) {
     slot.attenuation = attenuation;
     const auto db = std::clamp<std::int32_t>(attenuation, -999, 0);
-    // CRI centers the mono source for both speakers. At maximum source volume
-    // the pinned IOP pan tables produce 180/256 on each output.
-    const auto cri_volume = static_cast<std::int32_t>(255.0 * std::pow(10.0, db / 200.0) + 0.5);
+    // The retail EE lookup at 0x8EF350 truncates its 256-scaled amplitude.
+    // CRI_ADXI clamps that value to 255 before rounding the center pan gain.
+    const auto volume = static_cast<std::int32_t>(256.0 * std::pow(10.0, db / 200.0));
+    const auto cri_volume = std::min(volume, 255);
     slot.gain = (cri_volume * 180 + 127) / 255;
 }
 

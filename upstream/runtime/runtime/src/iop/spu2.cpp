@@ -527,8 +527,10 @@ void render_input(int core, const Routing &route, std::int32_t *dry, std::int32_
         k.input_read = (k.input_read + 1) % kInputFrames;
         --k.input_count;
     }
-    raw_l = clamp16(left);
-    raw_r = clamp16(right);
+    // The retail CRI bus saturates its 32-bit stream sum symmetrically before
+    // it sends PCM16 to BVol. Apply the same bounds when adding native cues.
+    raw_l = static_cast<std::int16_t>(mono ? std::clamp(left, -32767, 32767) : left);
+    raw_r = static_cast<std::int16_t>(mono ? std::clamp(right, -32767, 32767) : right);
     const std::int32_t l = raw_l * static_cast<std::int16_t>(k.bvol[0]) >> 15;
     const std::int32_t r = raw_r * static_cast<std::int16_t>(k.bvol[1]) >> 15;
     dry[0] += l;
