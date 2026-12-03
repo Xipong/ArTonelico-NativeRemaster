@@ -13,8 +13,8 @@ pub unsafe fn open_device(
     adapter: &Adapter,
     required: wgt::Features,
     limits: &wgt::Limits,
+    hints: &wgt::MemoryHints,
 ) -> Result<(hal::DynOpenDevice, bool), hal::DeviceError> {
-    let hints = &wgt::MemoryHints::Performance;
     if let Some(vulkan) = adapter.raw.as_any().downcast_ref::<hal::vulkan::Adapter>() {
         if supports_ordered_images(adapter, vulkan) {
             let mut feature = vk::PhysicalDeviceFragmentShaderInterlockFeaturesEXT::default()
