@@ -13,9 +13,41 @@ struct ShaderEntry {
     name: String,
     stage: naga::ShaderStage,
     bindings: Result<ShaderBindings, String>,
-    // Owned by the caller's WGSL module: releasing it also releases all words.
-    // PSO creation only retains an Arc while Vulkan reads the inline SPIR-V.
-    spirv: Mutex<BTreeMap<StageConstants, Arc<[u32]>>>,
+    // Owned by the caller's WGSL module. On a device without maintenance5,
+    // each specialized entry also caches its native shader module, avoiding
+    // repeated driver-object creation for fixed-function pipeline variants.
+    spirv: Mutex<BTreeMap<StageConstants, Arc<ShaderBinary>>>,
+}
+struct ShaderBinary {
+    words: Box<[u32]>,
+    module: Option<NativeShaderModule>,
+}
+struct NativeShaderModule {
+    device: Arc<Device>,
+    raw: vk::ShaderModule,
+}
+impl Drop for NativeShaderModule {
+    fn drop(&mut self) {
+        unsafe { self.device.raw.destroy_shader_module(self.raw, None) }
+    }
+}
+impl ShaderBinary {
+    fn stage<'a>(
+        &'a self,
+        stage: vk::ShaderStageFlags,
+        name: &'a std::ffi::CStr,
+        inline: &'a mut vk::ShaderModuleCreateInfo<'a>,
+    ) -> vk::PipelineShaderStageCreateInfo<'a> {
+        let info = vk::PipelineShaderStageCreateInfo::default()
+            .stage(stage)
+            .name(name);
+        if let Some(module) = &self.module {
+            info.module(module.raw)
+        } else {
+            *inline = vk::ShaderModuleCreateInfo::default().code(&self.words);
+            info.push(inline)
+        }
+    }
 }
 pub(crate) struct ShaderModule {
     pub device: Arc<Device>,
@@ -1151,7 +1183,7 @@ fn emit_stage(
     shader: &ShaderModule,
     index: usize,
     constants: &PipelineConstants,
-) -> Result<Arc<[u32]>, String> {
+) -> Result<Arc<ShaderBinary>, String> {
     let entry = &shader.entries[index];
     let mut key: StageConstants = constants
         .iter()
@@ -1244,9 +1276,27 @@ fn emit_stage(
         )
         .map_err(|e| format!("SPIR-V emission: {e}"))?
     };
-    let words: Arc<[u32]> = words.into();
-    cache.insert(key, words.clone());
-    Ok(words)
+    let module = if shader.device.maintenance5 {
+        None
+    } else {
+        let raw = unsafe {
+            shader
+                .device
+                .raw
+                .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None)
+        }
+        .map_err(|error| format!("Vulkan shader module creation: {error}"))?;
+        Some(NativeShaderModule {
+            device: shader.device.clone(),
+            raw,
+        })
+    };
+    let binary = Arc::new(ShaderBinary {
+        words: words.into_boxed_slice(),
+        module,
+    });
+    cache.insert(key, binary.clone());
+    Ok(binary)
 }
 fn pipeline_result(
     device: &Device,
@@ -1301,13 +1351,10 @@ pub unsafe extern "C" fn at1HalDeviceCreateComputePipeline(
             )?;
             let entry = CString::new(shader.entries[index].name.as_str())
                 .map_err(|_| "shader entry contains NUL")?;
-            // Vulkan 1.4 maintenance5 accepts SPIR-V directly during pipeline
-            // creation; no transient VkShaderModule object or copy is needed.
-            let mut module = vk::ShaderModuleCreateInfo::default().code(&native);
-            let stage = vk::PipelineShaderStageCreateInfo::default()
-                .stage(vk::ShaderStageFlags::COMPUTE)
-                .name(&entry)
-                .push(&mut module);
+            // Inline SPIR-V is selected only when maintenance5 was enabled;
+            // baseline devices use the entry's cached VkShaderModule instead.
+            let mut module = vk::ShaderModuleCreateInfo::default();
+            let stage = native.stage(vk::ShaderStageFlags::COMPUTE, &entry, &mut module);
             let info = vk::ComputePipelineCreateInfo::default()
                 .stage(stage)
                 .layout(layout.raw);
@@ -1402,21 +1449,19 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                         .map_err(|_| "fragment entry contains NUL")
                 })
                 .transpose()?;
-            let mut vertex_module = vk::ShaderModuleCreateInfo::default().code(&native_vertex);
-            let mut fragment_module = native_fragment
-                .as_ref()
-                .map(|code| vk::ShaderModuleCreateInfo::default().code(code));
-            let mut stages = vec![vk::PipelineShaderStageCreateInfo::default()
-                .stage(vk::ShaderStageFlags::VERTEX)
-                .name(&vertex_name)
-                .push(&mut vertex_module)];
-            if let (Some(module), Some(name)) = (&mut fragment_module, &fragment_name) {
-                stages.push(
-                    vk::PipelineShaderStageCreateInfo::default()
-                        .stage(vk::ShaderStageFlags::FRAGMENT)
-                        .name(name)
-                        .push(module),
-                );
+            let mut vertex_module = vk::ShaderModuleCreateInfo::default();
+            let mut fragment_module = vk::ShaderModuleCreateInfo::default();
+            let mut stages = vec![native_vertex.stage(
+                vk::ShaderStageFlags::VERTEX,
+                &vertex_name,
+                &mut vertex_module,
+            )];
+            if let (Some(binary), Some(name)) = (&native_fragment, &fragment_name) {
+                stages.push(binary.stage(
+                    vk::ShaderStageFlags::FRAGMENT,
+                    name,
+                    &mut fragment_module,
+                ));
             }
             let source_buffers = slice(desc.vertex.buffers, desc.vertex.bufferCount);
             if source_buffers.len() > device.limits.maxVertexBuffers.min(32) as usize {
