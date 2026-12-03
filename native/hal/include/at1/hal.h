@@ -1620,6 +1620,11 @@ At1HalSubmissionIndex at1HalDeviceGetCompletedSubmissionIndex(At1HalDevice devic
 void at1HalSetLogCallback(At1HalLogCallback callback, void *userdata);
 void at1HalSetLogLevel(At1HalLogLevel level);
 At1HalShaderModule at1HalCompileTrustedShader(At1HalDevice device, At1HalShaderModuleDescriptor const * descriptor, At1HalShaderRuntimeChecks runtimeChecks);
+/* Ordered single-sample access to RGBA8Unorm and R32Uint storage images. */
+At1HalBool at1HalDeviceHasOrderedFragmentInterlock(At1HalDevice device);
+/* Trusted WGSL. The fragment must execute the empty ordered_fragment_begin/end marker calls
+ * exactly once in order, and access its shared storage images inside that section. */
+At1HalShaderModule at1HalCompileOrderedFragmentShader(At1HalDevice device, At1HalShaderModuleDescriptor const * descriptor, At1HalStringView entryPoint);
 uint32_t at1HalAbiVersion(void);
 void at1HalFinishQueueTiming(At1HalDevice device);
 

@@ -1298,10 +1298,6 @@ const char *configure_window_video(std::uint32_t width, std::uint32_t height,
     return gpu::configure_window_video(width, height, render_percent, present_mode, frame_latency);
 }
 
-double gpu_busy_ms() {
-    return gpu::busy_ms();
-}
-
 DisplayPicture display_picture() {
     if(!g_native_display_control)return {};
     const auto &turn=*g_native_display_control;

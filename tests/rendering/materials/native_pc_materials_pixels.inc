@@ -18,7 +18,7 @@ struct Layer {
     std::uint64_t image{};
     bool linear{}, upper_left_triangle{};
 };
-struct Pixels { std::vector<unsigned> color;std::vector<float> depth; };
+struct Pixels { std::vector<unsigned> color;std::vector<float> depth;std::vector<unsigned> exact; };
 struct Recipe {
     Layer layer;
     State state;
@@ -67,24 +67,27 @@ void clear(At1HalEncoder encoder,live::Gen &target,unsigned color=background) {
     at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);
     target.depth_owner->native_clear();
 }
-Pixels read(At1HalEncoder encoder,At1HalTexture color,At1HalTexture depth,unsigned w=width,unsigned h=height) {
+Pixels read(At1HalEncoder encoder,At1HalTexture color,At1HalTexture depth,
+            unsigned w=width,unsigned h=height,At1HalTexture exact=nullptr) {
     const auto bytes=std::uint64_t(w)*h*4;
-    const auto buffer=gpu::make_buffer(2*bytes,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-    const std::array textures{color,depth};
-    for(unsigned i=0;i<2;++i) {
+    const unsigned planes=exact ? 3 : 2;
+    const auto buffer=gpu::make_buffer(planes*bytes,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+    const std::array textures{color,depth,exact};
+    for(unsigned i=0;i<planes;++i) {
         auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=textures[i];
-        if(i)from.aspect=At1HalTextureAspect_DepthOnly;
+        if(i==1)from.aspect=At1HalTextureAspect_DepthOnly;
         auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;
         to.layout={bytes*i,w*4,h};
         const At1HalExtent3D extent{w,h,1};
         at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
     }
     submit(encoder);
-    std::vector<unsigned> words(w*h*2);
-    need(read_replay_buffer(buffer,bytes*2,words.data()),"read PC RGBA and attachment depth");
+    std::vector<unsigned> words(w*h*planes);
+    need(read_replay_buffer(buffer,bytes*planes,words.data()),"read PC RGBA and attachment depth");
     at1HalBufferRelease(buffer);
     Pixels pixels;pixels.color.assign(words.begin(),words.begin()+w*h);pixels.depth.resize(w*h);
     for(unsigned i=0;i<w*h;++i)pixels.depth[i]=std::bit_cast<float>(words[w*h+i]);
+    if(exact)pixels.exact.assign(words.begin()+2*w*h,words.end());
     return pixels;
 }
 void initialize(unsigned format,unsigned physical_w=width,unsigned physical_h=height,unsigned depth_format=0x31u) {
@@ -799,6 +802,193 @@ void model_pixels() {
     std::puts("PASS PC materials: model source opacity and material fade use the same color/depth contract.");
 }
 
+void check_map_feedback_target_changes(Recipe item,const Pixels &original) {
+    constexpr unsigned at=12+8*width;
+    constexpr unsigned color=0xc10e519au;
+    const auto blend=[=](unsigned destination) {
+        unsigned rgba=color&0xff000000u;
+        for (const unsigned shift:{0u,8u,16u}) {
+            const int src=(color>>shift)&255u,dst=(destination>>shift)&255u;
+            rgba|=unsigned(std::clamp(dst+(((src-dst)*int(color>>24))>>7),0,255))<<shift;
+        }
+        return rgba;
+    };
+    const auto held=hw::scene_read_color(SC.gen->color_resource);
+    const auto previous_depth=SC.gen->depth_owner;
+    need(bool(held),"hold the source color through a later World write");
+
+    const auto next_triangle=[&](unsigned z) {
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        mesh->count=3;
+        mesh->vertices.resize(mesh->count);
+        for (auto &vertex:mesh->vertices) {
+            vertex.local[2]=z;
+            vertex.extra={float(color&255u),float((color>>8)&255u),float((color>>16)&255u),float(color>>24)};
+        }
+        ++mesh->revision;
+        item.source.geometry=std::move(mesh);
+        ++item.source.frame;
+        ++item.source.resource;
+        ++item.source.instance;
+        queue(item);
+        // Keep the exact integer compare active through both owner changes.
+        SC.gen->depth_owner->exact_float_view=false;
+        world_depth_copies=0;
+        measure_world=true;
+        const auto encoder=encode(false);
+        measure_world=false;
+        need(!world_depth_copies,"rebound feedback continues to use live integer Z");
+        return read(encoder,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
+    };
+
+    const auto current=next_triangle(500);
+    need(SC.gen->color!=held.color && SC.gen->depth_owner==previous_depth,
+         "a leased color forks while the World write retains its current depth owner");
+    need(current.color[at]==blend(original.color[at]) && current.exact[at]==500 && current.depth[at]==500*depth_unit,
+         "feedback writes the new color and shared depth after the fork");
+
+    item.state.ctx[0].native_depth+=0x100u;
+    initialize_fixture_target(item.state);
+    submit(encode(false));
+    need(SC.gen->depth_owner!=previous_depth,"rebinding a Z resource uses a separate owner");
+    const auto seed=read(at1HalBeginEncoding(g_device,nullptr),SC.gen->color,
+        SC.gen->depth,width,height,SC.gen->depth_owner->integer);
+    const auto new_depth=next_triangle(300);
+    need(new_depth.color[at]==blend(seed.color[at]) && new_depth.exact[at]==300 && new_depth.depth[at]==300*depth_unit,
+         "feedback uses the replacement integer Z rather than the old plane with depth 500");
+
+    const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+    const auto previous=read(encoder,held.color,previous_depth->texture,width,height,previous_depth->integer);
+    need(previous.color==original.color && previous.exact==current.exact && previous.depth==current.depth,
+         "held color and retired depth retain their last written pixels");
+    std::puts("PASS ordered map feedback after leased Color fork and Depth owner replacement.");
+}
+
+void map_ordered_feedback() {
+    struct LayerValue { unsigned color,z; };
+    constexpr LayerValue layers[]{
+        {0xc12525e0u,400},
+        {0x3fca0473u,450}, // RGB update, no Z write
+        {0x400082e7u,425}, // alpha exactly AREF
+        {0xb4ffff00u,424}, // occluded in GEQUAL
+        {0xd304d020u,425}, // later primitive at equal Z
+    };
+    const auto interlock=g_gpu.map_ordered_pipeline;
+    const bool coalesce=ps2::os::env("AT1_VULKAN_MAP_PASS_COALESCE_QA")=="1";
+    need(at1HalDeviceHasOrderedFragmentInterlock(g_device) && interlock,
+         "map feedback fixture requires Vulkan ordered fragment support");
+    for (const bool paletted:{false,true})
+    for (const unsigned format:{PSMCT24,PSMCT32}) for (const unsigned zfmt:{PSMZ16,PSMZ16S}) {
+        const bool series=paletted && format==PSMCT32 && zfmt==PSMZ16S;
+        const unsigned meshes=series ? 4u : 1u;
+        const auto render_map=[&](bool ordered) {
+            initialize(format,width,height,zfmt);
+            g_gpu.map_ordered_pipeline=ordered ? interlock : nullptr;
+            Layer material;material.blend=Blend::over;
+            material.alpha_test=true;material.alpha_fail=1;material.reference=64;
+            auto item=recipe(material,format,0x514d,zfmt);
+            if (paletted) {
+                constexpr auto image=at1_tim2_transfer::kNativeSourceBit|0x50434d4157ull;
+                constexpr auto palette=image+1;
+                // The ordinary PSMT4 texture path must shade the same alpha
+                // values. Index 7 modulates each model channel by 128/128.
+                constexpr std::array<std::uint8_t,4> indices{0x77,0x77,0x77,0x77};
+                constexpr auto entries=[] {
+                    std::array<unsigned,16> values{};
+                    values[7]=0x80808080u;
+                    return values;
+                }();
+                gpu::publish_image({{image,0,0},4,2,PSMT4,indices});
+                gpu::publish_image({{palette,0,0},16,1,PSMCT32,
+                    {reinterpret_cast<const std::uint8_t *>(entries.data()),sizeof entries}});
+                item.source.prim|=16u;
+                item.source.image_source={image,0,0};
+                item.source.palette_source={{palette,0,0},0,16,0,0,scene_source::PaletteSource::Order::linear};
+                item.state.prim=item.source.prim;
+                auto &ctx=item.state.ctx[0];
+                ctx.tex0=(1ull<<14)|(std::uint64_t(PSMT4)<<20)|(2ull<<26)|(1ull<<30)|(1ull<<34);
+                ctx.clamp=1u|(1u<<2);
+            }
+            auto geometry=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+            const auto corner=geometry->vertices;
+            geometry->count=3*std::size(layers);
+            geometry->vertices.resize(geometry->count);
+            for (unsigned primitive=0;primitive<std::size(layers);++primitive) for(unsigned i=0;i<3;++i) {
+                auto &vertex=geometry->vertices[3*primitive+i];
+                vertex=corner[i];
+                vertex.local[2]=layers[primitive].z;
+                const auto color=layers[primitive].color;
+                vertex.extra={float(color&255u),float((color>>8)&255u),float((color>>16)&255u),float(color>>24)};
+            }
+            auto model=std::make_shared<scene_source::WorldModelState>();
+            model->program=6;model->camera=model->normal=identity;
+            model->clip={0,0,0,1000000};model->color={1,1,1,1};
+            item.source.program=std::move(model); item.source.geometry=std::move(geometry);
+            for (unsigned mesh=0;mesh<meshes;++mesh) {
+                if (series && mesh==2) {
+                    Layer middle;middle.x=55;middle.y=37;middle.w=5;middle.h=5;middle.z=900;
+                    auto ordinary=recipe(middle,format,0x514c,zfmt);
+                    queue(ordinary);
+                }
+                queue(item);
+                ++item.source.resource;
+                ++item.source.instance;
+            }
+            hw::scene_prepare();
+            const auto enc=at1HalBeginEncoding(g_device,nullptr);
+            clear(enc,*SC.gen);
+            // Model a target whose current integer plane cannot be replaced
+            // by a hardware D32 compare in the ordinary effect path.
+            SC.gen->depth_owner->exact_float_view=false;
+            world_color_copies=world_depth_copies=world_map_passes=0;
+            measure_world=true;
+            if (const auto compute=hw::scene_encode(enc,~0u,nullptr,nullptr)) {
+                at1HalComputePassEnd(compute);at1HalComputePassRelease(compute);
+            }
+            measure_world=false;
+            if (ordered) {
+                need(!world_color_copies && !world_depth_copies,
+                     "modeled ordered feedback requires no pre-draw snapshots");
+                need(world_map_passes==(series && coalesce ? 2u : meshes),
+                     "only consecutive interlock meshes share the ordered pass");
+            }
+            else need(world_color_copies && world_depth_copies,
+                "reference exercises color and raw depth snapshot composition");
+            auto pixels=read(enc,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
+            if (ordered && paletted && format==PSMCT32 && zfmt==PSMZ16S)
+                check_map_feedback_target_changes(item,pixels);
+            return pixels;
+        };
+        const auto baseline=render_map(false);
+        unsigned value=background,z=0;
+        for (unsigned mesh=0;mesh<meshes;++mesh) for (const auto layer:layers) {
+            if (layer.z<z) continue;
+            const unsigned alpha=layer.color>>24;
+            unsigned result=format==PSMCT24 ? value&0xff000000u : alpha<<24;
+            for (unsigned shift:{0u,8u,16u}) {
+                const int source=(layer.color>>shift)&255u;
+                const int destination=(value>>shift)&255u;
+                result|=unsigned(std::clamp(destination+(((source-destination)*int(alpha))>>7),0,255))<<shift;
+            }
+            value=result;
+            if(alpha>=64)z=layer.z;
+        }
+        constexpr unsigned at=12+8*width;
+        need(baseline.exact[at]==z && baseline.depth[at]==float(z)*depth_unit && baseline.color[at]==value,
+             "independent map oracle for signed RGB, FB_ONLY and masked GEQUAL");
+        const auto actual=render_map(true);
+        need(actual.color==baseline.color && actual.exact==baseline.exact,
+             "map interlock preserves every RGBA8 and raw integer depth bit");
+        need(std::ranges::equal(actual.depth,baseline.depth,[](float a,float b) {
+            return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
+        }),"map interlock preserves every D32 bit");
+        std::cout<<"PASS modeled map signed overlap/FB_ONLY RGBA8 D32 R32, format="<<format
+            <<" z="<<zfmt<<" psmt4="<<paletted<<" meshes="<<meshes<<" passes="<<world_map_passes
+            <<" without feedback copies\n";
+    }
+    g_gpu.map_ordered_pipeline=interlock;
+}
+
 void overlapping_coverage_pixels() {
     const auto run=[&](std::span<const Layer> layers,unsigned format,
                        bool joined,const char *label) {
@@ -987,6 +1177,33 @@ void atlas_framebuffer_only_coverage() {
         std::cout<<"PASS atlas FB_ONLY format="<<format<<" block="<<block
                  <<" RGBA/D32 exact draws="<<baseline_draws<<"->"<<draws<<"\n";
     }
+}
+
+void clipped_direct_field_coverage() {
+    initialize(PSMCT24);
+    Layer edge;
+    edge.x=width-4;edge.w=16;edge.z=200;
+    edge.blend=Blend::over;edge.alpha_test=true;edge.alpha_fail=1;edge.reference=96;
+    edge.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5355ull;
+    edge.texels={0x80684828u,0x80684828u,0x20806448u,0x20806448u};
+    auto outside=edge;
+    outside.x=width+20;
+    auto visible=recipe(edge,PSMCT24,1);
+    const auto hidden=recipe(outside,PSMCT24,2);
+    const auto tracking=std::exchange(pc_track_materials,true);
+    auto begin=pc_material_draws;
+    const auto reference=render({visible});
+    const auto draws=pc_material_draws-begin;
+    begin=pc_material_draws;
+    const auto actual=render({visible,hidden});
+    pc_track_materials=tracking;
+
+    oracle(actual,std::span(&edge,1),PSMCT24,"clipped mixed direct field RGB and depth");
+    need(actual.color==reference.color && actual.depth==reference.depth,
+         "off-scissor mixed coverage leaves both attachments unchanged");
+    need(draws>0 && pc_material_draws-begin==draws,
+         "off-scissor mixed coverage records no material draws");
+    std::puts("PASS direct off-scissor mixed coverage retires before recording and retains the clipped edge.");
 }
 
 void textured_alpha_comparisons() {
