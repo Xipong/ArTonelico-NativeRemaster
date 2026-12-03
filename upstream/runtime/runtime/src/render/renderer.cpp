@@ -697,6 +697,7 @@ struct NativeCaptureRequest : std::enable_shared_from_this<NativeCaptureRequest>
     if(queue::role()!=queue::Role::Emulation)return {};
     finish_field_placements();
     auto request=std::make_shared<NativeCaptureRequest>();request->source=source;
+    const hitch_history::Scope capture("capture-source-wait","ee",frame_count(),source.first_tile,source.count);
     const auto pointer=reinterpret_cast<std::uintptr_t>(request.get());
     queue::post_boundary(queue::kNativeCapture,0,0,&pointer,sizeof pointer);
     for(auto done=request->done.load(std::memory_order_acquire);!done;done=request->done.load(std::memory_order_acquire))

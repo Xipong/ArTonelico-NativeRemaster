@@ -13,6 +13,7 @@
 #include "at1_tim2_transfer.hpp"
 #include "at1_display_resources.hpp"
 #include "at1_native_capture.hpp"
+#include "native_capture_readback.hpp"
 #include "ps2/state.hpp"
 #include "overlay.hpp"
 #include "setup.hpp"
@@ -807,10 +808,11 @@ unsigned g_image_publications{};
 std::optional<::at1::display_resources::Turn> g_native_display;
 struct SurfaceReadback {
     hw::SceneColorRead image;
-    std::vector<std::uint32_t> pixels;
+    std::vector<std::uint8_t> rgb;
     ::at1::display_resources::RasterLease raster;
 };
 std::array<SurfaceReadback,2> g_surface_readbacks;
+CaptureReadback g_capture_readback;
 
 void reset_native_images();
 owned_image::TextureLease bind_native_image(const std::uint32_t *,const std::uint32_t *,scene_source::ImageSource={},
@@ -3261,6 +3263,7 @@ bool init(Mode m, const SurfaceTarget *target) {
     }
     g_queue = at1HalDeviceGetQueue(g_device);
     g_live_submissions.bind_queue();
+    g_capture_readback.prepare(g_device);
 
     // Packed raster replay/profiling had its own renderer. Native scenes use
     // the ordinary ordered submission in both windowed and offscreen runs.
