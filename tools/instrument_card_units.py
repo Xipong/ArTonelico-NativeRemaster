@@ -36,6 +36,7 @@ MODULE_LOADER = (0x108c30, 0x108d20)
 MODULE_ELF = '2d7c2747e69c8ab21c181843fd3d8b8a678d51793da1b10d170dfb7df9ed5ab6'
 MODULE_AOT = '220a39045da389d15fd7320057f5704787b54acbc3d8624c6e499d520d9ecd92'
 CONTROLLER_GATE = '    if (c.r[4].w[0] == 3u) { ps2::at1_native_controller::omit_controller_module(c); return; }\n'
+CARD_GATE = '    if (c.r[4].w[0] == 4u) { ps2::at1_card_service::omit_module(c); return; }\n'
 INCLUDE = '#include "at1_card_service.hpp"\n'
 
 
@@ -88,8 +89,7 @@ def omit_driver(source):
     before = span(source, *MODULE_LOADER)
     if not before.startswith(start + CONTROLLER_GATE) or digest(before.replace(CONTROLLER_GATE, '', 1).encode()) != MODULE_AOT:
         raise ValueError('card AOT loader drift')
-    gate = '    if (c.r[4].w[0] == 4u) { ps2::at1_card_service::omit_module(c); return; }\n'
-    return INCLUDE + source.replace(start + CONTROLLER_GATE, start + CONTROLLER_GATE + gate, 1)
+    return INCLUDE + source.replace(start + CONTROLLER_GATE, start + CONTROLLER_GATE + CARD_GATE, 1)
 
 
 def instrument(folder, output, elf, *, runtime=None):

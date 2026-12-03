@@ -22,9 +22,18 @@ def test_native_adx_pair_production_binding_and_cpu(tmp_path):
     raw = os.environ.get('AT1_GENERATED')
     elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
     if not raw or not elf.is_file():
-        import pytest
         pytest.skip('AT1_GENERATED and AT1_ELF required for actual retail AOT differential')
     raw = Path(raw)
+    from instrument_card_units import CARD_GATE, CONTROLLER_GATE, omit_driver
+    from instrument_controller_units import translate_unit
+    boot_unit = 'unit_0002.cpp'
+    boot = omit_driver(translate_unit('0002', (raw / boot_unit).read_text()))
+    boot_with_audio, _, _ = hooks.instrument_sequences(boot_unit, boot, elf.read_bytes())
+    assert CONTROLLER_GATE + CARD_GATE in boot_with_audio
+    assert 'at1_sequence_source::omit_sequence_module(c)' in boot_with_audio
+    with pytest.raises(ValueError, match='retail owner drift'):
+        hooks.instrument_sequences(boot_unit, boot.replace(CONTROLLER_GATE + CARD_GATE, CARD_GATE + CONTROLLER_GATE),
+                                   elf.read_bytes())
     binding = hooks.snapshot(raw, elf)
     output = tmp_path / 'instrumented'
     receipt = hooks.instrument(raw, output, elf, binding)

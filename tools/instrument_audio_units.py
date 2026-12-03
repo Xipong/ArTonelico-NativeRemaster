@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import struct
+from instrument_card_units import CARD_GATE, CONTROLLER_GATE
 from instrument_text_units import inventory
 from native_sources import AUDIO_PROJECT_ADAPTERS, AUDIO_RUNTIME_ADAPTERS
 
@@ -137,8 +138,6 @@ SEQUENCE_SPANS = {
     ),
 }
 SEQUENCE_DRIVERS = ('modmidi', 'modsein', 'modsesq', 'modhsyn', 'ezmidi')
-CONTROLLER_GATE = ('    if (c.r[4].w[0] == 3u) { '
-                   'ps2::at1_native_controller::omit_controller_module(c); return; }\n')
 AUDIO_ADAPTERS = (*('native/' + name for name in AUDIO_PROJECT_ADAPTERS),
                   *('upstream/runtime/' + name for name in AUDIO_RUNTIME_ADAPTERS))
 
@@ -158,7 +157,12 @@ def authenticate_sequences(source, owners, elf):
     for (lo, hi, _, aot, code) in owners:
         current = mono_span(source, lo, hi)
         if lo == 0x108c30:
-            current = current.replace(CONTROLLER_GATE, '')
+            label = f'L_{lo:08X}:\n'
+            controller = label + CONTROLLER_GATE
+            previous = next((prefix for prefix in (controller + CARD_GATE, controller)
+                             if current.startswith(prefix)), None)
+            if previous is not None:
+                current = label + current[len(previous):]
         if sha(current.encode()) != aot or sha(elf[lo-0xff000:hi-0xff000]) != code:
             raise ValueError(f'native sampled audio retail owner drift at {lo:08X}')
     for slot, driver in enumerate(SEQUENCE_DRIVERS, 7):
