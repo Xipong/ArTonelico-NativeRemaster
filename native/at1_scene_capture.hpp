@@ -29,7 +29,7 @@ constexpr unsigned kActors = at1_scene_registry::slot_count;
 constexpr unsigned kActorBytes = at1_scene_registry::actor_bytes;
 constexpr unsigned kContextBytes = 1184;
 // Four scalar loads in source-bound actor draw 0x1b5034, not a guessed camera.
-constexpr unsigned kOriginAddress = 0xa0ff98;
+constexpr unsigned kOriginAddress = at1_actor_projection::field_origin_address;
 struct Actor {
     std::uint64_t registration_generation{};
     std::uint32_t source_address{}; // provenance only, never dereferenced by a consumer
@@ -77,11 +77,6 @@ inline void retire_for_guest_reset(bool reset_world=true) {
 }
 inline bool range(unsigned address, unsigned size) {
     return address >= 0x100000 && address <= kRamSize-size && !(address & 15);
-}
-// Authenticated field-actor call chain; these are source stack frames.
-inline bool field_sprite_caller(unsigned sp) noexcept {
-    return range(sp,352+16) && load<std::uint64_t>(PS2_RAM+sp+296)==0x127ab0u &&
-        load<std::uint64_t>(PS2_RAM+sp+352)==0x1b5294u;
 }
 inline bool source_matches() noexcept {
     // Build uses complete ELF/AOT SHA-256 bindings. This bounded FNV check also
@@ -211,17 +206,18 @@ inline bool source_valid() noexcept {
     return source_check.matches(source_memory_revision::revision(PS2_RAM,proof),source_matches);
 }
 
-inline ActorPose read_pose(unsigned sprite,const at1_actor_projection::Pose &cel) noexcept {
+inline ActorPose read_pose(unsigned sprite,const at1_actor_projection::Pose &cel,
+                          const at1_actor_projection::BillboardDraw &turn) noexcept {
     ActorPose pose;
     auto &local=pose.local;
     local.pose_x=cel.x;local.pose_y=cel.y;
     local.rotation=load<std::int16_t>(PS2_RAM+sprite+132);
     local.pivot_x=load<std::int16_t>(PS2_RAM+sprite+134);local.pivot_y=load<std::int16_t>(PS2_RAM+sprite+136);
     local.sx=ld32(sprite+140);local.sy=ld32(sprite+144);
-    local.flags=ld32(sprite+148);local.sprites=ld32(context+1156)!=0;
+    local.flags=ld32(sprite+148);local.sprites=true;
     auto &placement=pose.placement;
-    std::memcpy(placement.anchor.data(),PS2_RAM+context+64,sizeof placement.anchor);
-    std::memcpy(placement.billboard.data(),PS2_RAM+context+336,sizeof placement.billboard);
+    placement.anchor=std::bit_cast<scene_source::Vector>(turn.anchor);
+    placement.billboard=std::bit_cast<scene_source::Basis>(turn.axes);
     placement.rgba=ld32(sprite+116);
     return pose;
 }
@@ -306,7 +302,8 @@ inline bool publish_warm_pose(Cpu &c) {
     if(!emit || !frame_number || enabled.load(std::memory_order_relaxed) || c.r[30].w[0]!=context)return false;
     const auto sp=c.r[29].w[0],sprite=c.r[20].w[0],address=sprite-64u;
     const auto *cel=at1_actor_projection::current_pose(c);
-    if(!cel || cel->index || !field_sprite_caller(sp) || !range(address,kActorBytes) || ld32(sp+192))return false;
+    const auto *turn=at1_actor_projection::field_presentation(c);
+    if(!cel || !turn || cel->index || !range(address,kActorBytes) || ld32(sp+192))return false;
     const auto count=cel->group->size();
     if(count<2 || count>max_parts)return false;
     const auto epoch=scene_source::world_epoch.load(std::memory_order_acquire);
@@ -320,7 +317,7 @@ inline bool publish_warm_pose(Cpu &c) {
     auto *actor=resolve_actor(address);
     if(!actor)return false;
 
-    const auto pose=read_pose(sprite,*cel);
+    const auto pose=read_pose(sprite,*cel,*turn);
     if(!scene_source::valid(pose.placement))return false;
     std::array<std::int16_t,32> image_slots;
     std::memcpy(image_slots.data(),PS2_RAM+sprite+52,sizeof image_slots);
@@ -392,7 +389,8 @@ inline bool prepare(Cpu &c) {
     const auto sp=c.r[29].w[0],sprite=c.r[20].w[0],address=sprite-64u;
     const auto *cel=at1_actor_projection::current_pose(c);
     const auto *part=at1_actor_projection::current_source(c);
-    if(!cel || !part || !field_sprite_caller(sp) || !range(address,kActorBytes) || ld32(sp+192))return false;
+    const auto *turn=at1_actor_projection::field_presentation(c);
+    if(!cel || !part || !turn || !range(address,kActorBytes) || ld32(sp+192))return false;
     const auto ordinal=cel->index;
     if(ordinal>=max_parts)return false;
     const auto image=static_cast<std::int16_t>(ld16(sprite+52+2*image_at(*part)));
@@ -402,7 +400,7 @@ inline bool prepare(Cpu &c) {
     if(!epoch || !camera || !source_valid())return false;
     auto *actor=resolve_actor(address);
     if(!actor)return false;
-    const auto pose=read_pose(sprite,*cel);
+    const auto pose=read_pose(sprite,*cel,*turn);
     auto *node=prepare_part(*actor,ordinal,*part,pose.local,epoch);
     if(!node)return false;
     auto &draw=node->draw;
@@ -417,9 +415,9 @@ inline bool prepare(Cpu &c) {
 }
 
 inline bool active(const Cpu &c) noexcept {
-    const auto stack=c.r[29].w[0];
     return !enabled.load(std::memory_order_relaxed) && c.r[30].w[0]==context &&
-        field_sprite_caller(stack) && at1_actor_projection::uses_material(c,at1_actor_projection::MaterialRoute::field_actor);
+        at1_actor_projection::field_presentation(c) &&
+        at1_actor_projection::uses_material(c,at1_actor_projection::MaterialRoute::field_actor);
 }
 inline void restore(Cpu &c) {
     if(!active(c))throw std::runtime_error("World actor continuation lost its source phase");

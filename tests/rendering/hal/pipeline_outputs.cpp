@@ -1,5 +1,6 @@
 // Readbacks exercise the exact C entrypoints used by PLAYER, linked only to HAL.
 #include <at1/hal.h>
+#include "vulkan_pipeline_cache.hpp"
 #include <array>
 #include <cassert>
 #include <cstdint>
@@ -661,27 +662,48 @@ fn read_color(p: vec2i) -> vec4f { return textureLoad(color_input, p, 0); }
 }
 }
 int main(int argc, char **argv){
-    assert(argc == 1 || (argc == 2 && std::strcmp(argv[1], "dx12") == 0));
+    const bool dx12 = argc == 2 && std::strcmp(argv[1], "dx12") == 0;
+    const bool cache_probe = argc == 2 && std::strcmp(argv[1], "vulkan-cache") == 0;
+    assert(argc == 1 || dx12 || cache_probe);
     assert(at1HalAbiVersion()==2);
     auto instance=at1HalCreateContext(nullptr);assert(instance);
     At1HalAdapter adapter{};auto options=AT1_HAL_ADAPTER_OPTIONS_INIT;
-    options.backendType=argc==2?At1HalBackendType_D3D12:At1HalBackendType_Vulkan;
+    options.backendType=dx12?At1HalBackendType_D3D12:At1HalBackendType_Vulkan;
+    options.forceFallbackAdapter = cache_probe;
     adapter = at1HalSelectAdapter(instance,&options);assert(adapter);
     auto info = AT1_HAL_ADAPTER_INFO_INIT;
     assert(at1HalAdapterGetInfo(adapter, &info) == At1HalStatus_Success);
     assert(info.backendType == options.backendType);
+    if (cache_probe) assert(info.adapterType == At1HalAdapterType_CPU);
     std::printf("Adapter: %.*s (%.*s) on %s\n", int(info.device.length), info.device.data,
-                int(info.description.length), info.description.data, argc == 2 ? "DX12" : "Vulkan");
+                int(info.description.length), info.description.data, dx12 ? "DX12" : "Vulkan");
     at1HalAdapterInfoFreeMembers(info);
     const bool dual=at1HalAdapterHasFeature(adapter,At1HalFeatureName_DualSourceBlending);
     auto desc=AT1_HAL_DEVICE_DESCRIPTOR_INIT;At1HalFeatureName feature=At1HalFeatureName_DualSourceBlending;
     if(dual){desc.requiredFeatureCount=1;desc.requiredFeatures=&feature;}
     desc.uncapturedErrorCallbackInfo.callback=[](const At1HalDevice*,At1HalErrorType,At1HalStringView message,void*){++errors;std::fprintf(stderr,"HAL error: %.*s\n",int(message.length),message.data);};
     device = at1HalOpenDevice(adapter,&desc);assert(device);queue=at1HalDeviceGetQueue(device);assert(queue);
+    namespace cache = ps2::renderer::gpu::vulkan_pipeline_cache;
+    const bool save_cache = cache_probe && cache::enable(device);
+    if (cache_probe) {
+        static constexpr char wgsl[] = "@compute @workgroup_size(1) fn run() {}";
+        auto shader = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+        shader.code = {wgsl, sizeof(wgsl) - 1};
+        const auto module = at1HalCompileShader(device, &shader);
+        assert(module);
+        auto pipeline = AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+        pipeline.compute.module = module;
+        pipeline.compute.entryPoint = {"run", 3};
+        const auto compute = at1HalDeviceCreateComputePipeline(device, &pipeline);
+        assert(compute);
+        at1HalComputePipelineRelease(compute);
+        at1HalShaderModuleRelease(module);
+    }
     color_output(false);color_output(false,1);if(dual)color_output(true);else std::puts("SKIP dual-source blend: adapter lacks feature");
     stencil_output();blend_default();stencil_output(true);override_output();
     integer_mask_after_depth(false);integer_mask_after_depth(true);
     discard_output(false);discard_output(true);aliased_attachments();dynamic_binding_lifetime();unused_attachment_binding();whole_mip_chain();
     at1HalDevicePoll(device,true,nullptr);assert(!errors);
+    if (save_cache) cache::save(device);
     at1HalQueueRelease(queue);at1HalDeviceRelease(device);at1HalAdapterRelease(adapter);at1HalContextRelease(instance);
 }

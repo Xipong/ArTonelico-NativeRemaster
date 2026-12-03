@@ -112,12 +112,12 @@ SLICE_OPTIONAL_GROUPS = (
     ('at1_event_vm.hpp', 'at1_event_executor.cpp', 'at1_event_state.hpp'),
     ('at1_event_script.hpp', 'at1_event_script.cpp'),
     ('at1_field_grid.hpp', 'at1_field_collision.hpp', 'at1_field_collision_source.hpp', 'at1_field_support.hpp'),
-    ('at1_room_objects.hpp', 'at1_room_objects_source.hpp', 'at1_room_volume_index.hpp'),
+    ('at1_room_objects.hpp', 'at1_room_objects_source.hpp', 'at1_room_volume_index.hpp', 'at1_room_geometry.hpp'),
     ('at1_room_tick.hpp', 'at1_room_tick_source.hpp'),
 )
 SLICE_OPTIONAL_FILES = {name for group in SLICE_OPTIONAL_GROUPS for name in group}
 SLICE_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.SLICE_NATIVE_SOURCES)
-SLICE_TOOLS = ('tools/instrument_display_units.py', 'tools/instrument_hip_texture_units.py', 'tools/instrument_native_capture_units.py', 'tools/instrument_resource_units.py', 'tools/instrument_event_waits.py', 'tools/instrument_room_objects.py', 'tools/instrument_room_tick.py', 'tools/instrument_field_movement.py', 'tools/instrument_audio_units.py', 'tools/instrument_effect_asset_units.py', 'tools/instrument_glyph_cache_units.py', 'tools/build_native_resources.py',
+SLICE_TOOLS = ('tools/instrument_display_units.py', 'tools/instrument_hip_texture_units.py', 'tools/instrument_native_capture_units.py', 'tools/instrument_resource_units.py', 'tools/instrument_event_waits.py', 'tools/instrument_room_objects.py', 'tools/instrument_room_geometry.py', 'tools/instrument_room_tick.py', 'tools/instrument_field_movement.py', 'tools/instrument_audio_units.py', 'tools/instrument_card_units.py', 'tools/instrument_controller_units.py', 'tools/instrument_effect_asset_units.py', 'tools/instrument_glyph_cache_units.py', 'tools/build_native_resources.py',
                'tools/build_windows.py', 'tools/verify_ru_source_build.py', 'tools/instrument_fastboot_units.py',
                'tools/instrument_text_units.py', 'tools/artonelico_resources.py',
                'tools/resource_profile.py', 'tools/asset_registry.py', 'tools/game_source_bindings.py',
@@ -146,7 +146,9 @@ RESOURCE_CURRENT_HOOK_PCS = frozenset({
     '00160E74', '001AEDB8', '001AFBA8', '001AFC28', '001B03AC', '001B04CC',
     '001B0590', '001B0B04', '001B0DCC', '001B2DA8', '001BAE6C',
     '001B1D94', '001B1E0C', '001B1EA0', '001B1F34', '001BAC20', '001BAED8', '001BD878',
-    '001CE43C', '001DC27C', '001DCC88',
+    '001B8F18', '001C3710', '001C4010',
+    '001B16E0', '001B1794', '001B1884', '001BCA88', '001BD1F8',
+    '001DC27C', '001DCC88',
     '001A3B4C', '001E1B5C', '001E7710', '001E7A84',
     '0018B828', '0018C110', '001988BC',
     '003D5B7C', '003D5BB8', '003D5BDC', '003D5C18',
@@ -160,7 +162,9 @@ RESOURCE_OPTIONAL_HOOK_PCS = {
     'at1_field_camera.hpp': {'001A1FA8', '001A271C', '001A2C98', '001A3024', '001A350C', '001A2964', '001A3134', '00342308'},
     'at1_item_effects.hpp': {'00184FF4', '0031ABE0', '00327DA0'},
     'at1_event_script.hpp': {'00195D4C', '00195D74'},
-    'at1_event_vm.hpp': {'00194FD0', '00195040', '00195104', '001951A0', '001953A4'},
+    'at1_event_vm.hpp': {'00194FD0', '00195040', '00195104', '001951A0', '001953A4',
+                         '00190434', '00192488', '001925EC', '00194650', '001946A4', '0019475C',
+                         '00194D44', '00195B10', '00195BB8', '00196150'},
     'at1_archive_io.hpp': {'00102610', '00102A70', '001028D0', '00102944'},
     'at1_field_collision_source.hpp': {'0019E388', '0019F360', '0019F730', '0019F818', '0019F980', '0019FAC4'},
     'at1_field_support.hpp': {'001A6668', '001A6F50'},
@@ -169,7 +173,7 @@ RESOURCE_OPTIONAL_HOOK_PCS = {
 
 @cache
 def audio_hook_pcs() -> frozenset[str]:
-    """The local v8 producer owns the probe maps; its four ADX leaves are direct hooks."""
+    """Resolve the admitted audio owners and four direct ADX decoder hooks."""
     # Use the verifier's trusted tools, never code from an archive or --project.
     script = Path(__file__).resolve().with_name('instrument_audio_units.py')
     spec = importlib.util.spec_from_file_location('_at1_export_audio_profile', script)
@@ -183,6 +187,8 @@ def audio_hook_pcs() -> frozenset[str]:
         sys.path.pop(0)
     pcs = {*producer.HOOKS, *producer.MONO_HOOKS,
            0x003BFEB8, 0x003BFE58, 0x003C04E8, 0x003C0418}
+    pcs.update(begin for spans in producer.SEQUENCE_SPANS.values()
+               for begin, _, owner, _, _ in spans if owner)
     return frozenset(f'{pc:08X}' for pc in pcs)
 
 

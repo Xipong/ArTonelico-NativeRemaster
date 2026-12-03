@@ -21,6 +21,7 @@ import instrument_display_units as display_source
 import instrument_hip_texture_units as hip_textures
 import instrument_pointer_units as pointer_source
 import instrument_room_objects as room_objects
+import instrument_room_geometry as room_geometry
 import instrument_room_tick as room_tick
 import instrument_event_waits as event_waits
 import instrument_field_rooms as field_rooms
@@ -518,6 +519,7 @@ def validate(files, elf):
         room_objects.instrument_unit(files[unit].decode(), unit, image)
     field_movement.validate(files, image)
     room_tick.validate(files, image)
+    room_geometry.validate(files, image)
     display_source.validate(files, data)
     hip_textures.validate(files, data)
     text = files[OWNER].decode('utf-8')
@@ -737,6 +739,8 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
         transformed[unit] = field_movement.instrument_unit(transformed[unit].decode(), unit, movement_rules).encode()
     for unit in room_tick.SPANS:
         transformed[unit] = room_tick.instrument_unit(transformed[unit].decode(), unit).encode()
+    for unit in room_geometry.SPANS:
+        transformed[unit] = room_geometry.instrument_unit(transformed[unit].decode(), unit).encode()
     for unit in battle_targets.SPANS:
         transformed[unit] = battle_targets.instrument(transformed[unit].decode(), unit).encode()
     for unit in battle_initiative.UNITS:
@@ -784,7 +788,6 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
                '00160E74':'compiled offscreen field appearance and material state effects',
                '001DC27C':'retire previous stage environment before rebuilding its source',
                '001DCC88':'publish stage layers, visual floor and decor at completed import',
-               '001CE43C':'retire stage environment before releasing its scene resources',
                '0019F730':'publish native collision field after authored base cells and room overlays are complete',
                '001A6668':'native support under the actor footprint using the resolved collision field',
                '001A3B4C':'native field movement through ordered terrain, actor and room-object contacts',
@@ -794,14 +797,21 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
                '001AEDB8':'clear native active room membership at a field reset',
                '001B0DCC':'select work-bearing room slots and advance the ambient timer queue',
                '001BAE6C':'admit attached state, movement and specialized visual stages in authored order',
+               '001B8F18':'construct native room geometry from the 52-byte authored record',
+               '001C3710':'save room extents for the suspending one-object script operation',
+               '001C4010':'save both room extents for the suspending two-object script operation',
                '001BAED8':'publish spatial coverage after movement commits both horizontal axes',
                '001BAC20':'publish both scripted door extents before the visual callbacks',
                '001BD878':'publish spatial coverage after a scripted room object translation',
+               '001BCA88':'query actor clearance against native room geometry',
+               '001BD1F8':'query obstruction against native room geometry',
                **{f'{pc:08X}':'query room-volume candidates in the authored interaction cell'
                   for pc, _ in room_objects.INTERACTION_CELLS},
+               **{f'{pc:08X}':'query spatial candidates before the authored room callback'
+                  for pc, *_ in room_objects.SCRIPT_VOLUME_QUERIES},
                **{f'{pc:08X}':'native field collision '+call for pc, _, _, call, _, _ in
                   COLLISION_FUNCTIONS + COLLISION_LIFETIME},
-               '003DBF5C':'retire native geometry at actual SDK allocation free before coalescing',
+               '003DBF5C':'retire native room and stage ownership at SDK allocation free before coalescing',
                **{f'{pc:08X}':'source-owned field camera publication/cut; original simulation and view stores retained'
                   for pc,_,_ in FIELD_CAMERA_HOOKS},
                '00342308':'exact battle camera world pose publication after original look-at constructor',
@@ -809,6 +819,9 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
                '001B24B0':'opt-in source actor and camera observation completion',
                **{f'{pc:08X}': 'native Event VM '+name for pc, _, _, name, _, _ in EVENT_VM_BODIES},
                **{f'{pc:08X}': 'native Event VM '+name + ' execution' for pc, _, _, name, _, _ in EVENT_EXECUTION_BODIES},
+               **{f'{pc:08X}': 'native Event VM branch result or label resolution'
+                  for pc in (0x190434, 0x192488, 0x1925EC, 0x194650, 0x1946A4, 0x19475C,
+                             0x194D44, 0x195B10, 0x195BB8, 0x196150)},
                '001951A0': 'resume the active native event after a game-service return or scheduler yield',
                '0018C110': 'retire guest EVD wait dispatch and move its latch into the event context',
                '0018B828': 'apply native event overlay phases at authored world update positions',

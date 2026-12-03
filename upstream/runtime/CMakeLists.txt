@@ -176,6 +176,8 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_native_controller.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_card_service.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_card_service.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_movie_file.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_movie_file.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_audio_trace.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_hse_owner_epoch.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_hse_timeline.hpp"
@@ -230,6 +232,7 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_room_objects.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_room_objects_source.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_room_volume_index.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_room_geometry.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_room_tick.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_room_tick_source.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_field_movement.hpp"
@@ -267,6 +270,10 @@ else()
         runtime/src/iop/spu2.cpp
         runtime/src/iop/native_adx.cpp
         runtime/src/iop/at1_mono_audio.cpp
+        runtime/src/iop/at1_ezmidi_bank.cpp
+        runtime/src/iop/at1_sequence_player.cpp
+        runtime/src/iop/at1_sequence_source.cpp
+        runtime/src/iop/at1_sound_control.cpp
         runtime/src/iop/sio2.cpp
         runtime/src/iop/card_filesystem.cpp
         runtime/src/iop/io.cpp

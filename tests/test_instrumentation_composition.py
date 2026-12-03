@@ -343,11 +343,10 @@ def test_fmv_stage_authenticates_and_preserves_the_complete_production_unit(comp
     # actual transformed candidate and preserves later source composition.
     for pc,(_,word) in fmv.SITES.items():
         assert receipts['fmv']['input']['elf']['words'][f'{pc:08X}'] == f'{word:08X}'
-    # Resource composition also owns the HiP plugin setup in this unit. Replay
-    # that complete authenticated source transform before comparing the FMV
-    # predecessor and the native HiP owner with the delivered unit.
+    # Replay both later HiP stages on the exact FMV predecessor.
     hip = modules['resource'].hip_textures
     expected = hip.instrument_unit(fmv_source, unit, Path(report['elf']).read_bytes())
+    expected = modules['authored_effect'].graph_unit(unit, expected)
     assert final == expected
     from native_header_delivery import check_resource_header
     for name in ('at1_fmv_hooks.hpp', 'at1_fmv_frame.hpp', 'at1_fmv_subtitles.hpp'):

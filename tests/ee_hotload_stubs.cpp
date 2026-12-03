@@ -152,7 +152,12 @@ void state(ps2::state::Stream &s) {
 }
 }
 namespace ps2::at1_card_service {
+void reset() {}
 void state(ps2::state::Stream &s) { s.tag("at1-card"); }
+}
+namespace ps2::at1_movie_file {
+void reset() {}
+void source_state(ps2::state::Stream &s) { s.tag("movie-io"); }
 }
 namespace ps2::iop::spu2 {void output_discontinuity(){++fixture::input_timeline_audio_resets;}}
 namespace ps2 {

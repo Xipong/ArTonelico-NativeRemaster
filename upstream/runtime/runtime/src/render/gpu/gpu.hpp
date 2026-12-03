@@ -47,7 +47,7 @@ inline Mode mode() { return g_current_mode; }
 bool init(Mode m, const SurfaceTarget *target = nullptr);
 void draw(const State &s, const Vertex *v, int count, std::uint32_t sample_u=0);
 void draw_raster_band(const State &,const Vertex *,const ::at1::display_resources::RasterBand &);
-std::optional<scene_source::RoomViewport> room_viewport(const Context &) noexcept;
+std::optional<scene_source::RoomViewport> room_viewport(const Context &);
 // Direct, ordered source object: transforms/camera never rebuild local vertices.
 void draw_world_geometry(const State &,const scene_source::WorldDraw &,const scene_source::Camera *camera=nullptr,
                          std::optional<std::uint64_t> frame=std::nullopt,const scene_source::WorldActorPose *actor=nullptr,
@@ -138,6 +138,9 @@ PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw);
 PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw,
                                             const ScheduledMotionSlot *motion);
 void finish_motion_output();
+#ifdef _WIN32
+void save_vulkan_pipeline_cache();
+#endif
 // Render owner: an explicitly requested source is held for its next normal
 // capped present (at most two seconds). Pump host events/presentation before
 // consuming more native messages; normal gameplay never takes this barrier.
@@ -145,7 +148,6 @@ bool capture_source_pending();
 void suspend_presentation(); // drain completion, retire an unseen token; keep pixels for restore
 void reset_presentation();   // drain completion, invalidate source/field history
 bool present_again();
-double busy_ms();
 void stats();
 
 }

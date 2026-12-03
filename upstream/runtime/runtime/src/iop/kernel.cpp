@@ -4,6 +4,7 @@
 #include "io.hpp"
 #include "sio2.hpp"
 #include "spu2.hpp"
+#include "../kernel.hpp"
 #include "../load_stats.hpp"
 
 #include "ps2/state.hpp"
@@ -511,6 +512,11 @@ void register_hle_library(const std::string &name, std::uint32_t version) { g_hl
 
 bool library_exists(const std::string &name) { return g_libraries.count(name) || g_hle_versions.count(name); }
 
+std::uint32_t guest_export(const std::string &name, unsigned ordinal) {
+    const auto library = g_libraries.find(name);
+    return library == g_libraries.end() ? 0u : ram32(library->second + 20 + ordinal * 4);
+}
+
 const std::map<int, Module> &modules() { return g_modules; }
 
 void register_hle_module(const std::string &name, HleModuleStart start) { g_hle_modules[name] = std::move(start); }
@@ -539,6 +545,8 @@ void deliver_interrupts() {
         if (g_trace_modules && line == 9) std::fprintf(stderr, "[iop] spu2 interrupt -> 0x%08X at %llu\n", handler.handler, static_cast<unsigned long long>(g_now));
         const std::uint32_t result = call_guest(handler.handler, handler.arg);
         if (result == 0 && line < 32) hw::set_interrupt_mask(static_cast<unsigned>(line), false);
+        if (line == 0x24 || line == 0x28)
+            ps2::kernel::wake_game_audio(ps2::kernel::GameAudioEvent::voice_transfer_complete);
     }
 }
 

@@ -45,11 +45,15 @@ Collision &collision_owner() { static Collision collision; return collision; }
 }
 // The audio fixture has no renderer or resident geometry to retire.
 namespace ps2::at1_archive_io { void reset() {} }
+namespace ps2::at1_movie_file { void reset() {} }
 namespace ps2::at1_game_cadence { void reset() {} }
 namespace ps2::at1_field_rooms { struct Rooms { void clear() {} } rooms; }
 namespace ps2::at1_scene_lists::stage_environment { void reset_source() {} }
-namespace ps2::at1_room_objects_source { void retire() {} }
+namespace ps2::at1_room_objects_source { void retire_timeline() {} }
 namespace ps2::at1_battle_targets { struct Encounter { void clear() {} } encounter; }
+namespace ps2::at1_battle_initiative { struct Encounter { void clear() {} } encounter; }
+namespace ps2::at1_card_service { void reset() {} }
+namespace ps2::at1_sequence_source { void reset() {} }
 namespace ps2::scene_source { std::atomic<std::uint64_t> world_epoch{}; }
 namespace ps2::hip_scene { void reset_source(bool) {} }
 namespace ps2::hip_textures { void reset() {} }

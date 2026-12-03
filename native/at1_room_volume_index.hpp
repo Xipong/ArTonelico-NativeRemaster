@@ -1,6 +1,6 @@
 #pragma once
 
-#include "at1_field_volumes.hpp"
+#include "at1_room_geometry.hpp"
 #include "at1_room_objects.hpp"
 #include "ps2/memory.hpp"
 
@@ -10,17 +10,12 @@ namespace motion = ::at1::field_grid;
 using ::at1::field::active_room_objects;
 using ::at1::field::RoomSlotMask;
 
-[[nodiscard]] inline motion::Bounds cell_bounds(std::uint32_t object) {
-    return {std::bit_cast<float>(ld32(object + 4)), std::bit_cast<float>(ld32(object + 8)),
-            std::bit_cast<float>(ld32(object + 16)), std::bit_cast<float>(ld32(object + 20))};
-}
-
 [[nodiscard]] inline std::uint32_t descriptor(std::uint32_t object) {
     return 0x7ed570u + 40u * std::bit_cast<std::int16_t>(ld16(object + 172));
 }
 
 // Each axis indexes a slot over its covered buckets. Both axes must match.
-// The resource owns the exact bounds, height, flags and material kind.
+// The room geometry owns the extents. Flags and kind remain on the game object.
 class VolumeIndex {
     struct BucketRange {
         int first = 0, last = -1;
@@ -86,9 +81,9 @@ class VolumeIndex {
                             std::max({a, b, double(world_first), double(world_last)}));
     }
 
-    static std::array<BucketRange, 2> index_extent(motion::Bounds bounds) {
-        const auto left = motion::source_cell_axis(bounds.left), right = motion::source_cell_axis(bounds.right);
-        const auto near = motion::source_cell_axis(bounds.near), far = motion::source_cell_axis(bounds.far);
+    static std::array<BucketRange, 2> index_extent(const at1_room_geometry::RoomGeometry::Volume& volume) {
+        const auto bounds = volume.extent.cells();
+        const auto [left, near, right, far] = volume.world;
         // The narrow-phase footprint test accepts collinear points along a collapsed
         // contour, including a contour made of one repeated point.
         if (left == right || near == far) return {BucketRange{.unbounded = true}, BucketRange{.unbounded = true}};
@@ -107,6 +102,11 @@ class VolumeIndex {
     Axis x_, z_;
 
 public:
+    void erase(unsigned slot) {
+        x_.replace(slot, {});
+        z_.replace(slot, {});
+    }
+
     void clear() {
         x_ = {};
         z_ = {};
@@ -115,7 +115,7 @@ public:
     void changed(std::uint32_t object) {
         const auto [first, last] = active_room_objects.memberships(object);
         if (first == last) return;
-        const auto [x, z] = index_extent(cell_bounds(object));
+        const auto [x, z] = index_extent(at1_room_geometry::geometry.at(object));
         for (auto it = first; it != last; ++it) {
             x_.replace(it->second, x);
             z_.replace(it->second, z);
@@ -125,7 +125,7 @@ public:
     void rebuild() {
         clear();
         for (auto slot = active_room_objects.next(0); slot != RoomSlotMask::end; slot = active_room_objects.next(slot + 1)) {
-            const auto [x, z] = index_extent(cell_bounds(active_room_objects.at(slot)));
+            const auto [x, z] = index_extent(at1_room_geometry::geometry.at(active_room_objects.at(slot)));
             x_.replace(slot, x);
             z_.replace(slot, z);
         }
@@ -136,6 +136,15 @@ public:
             return bucket_range(double(value) * motion::kCellSize, (double(value) + width) * motion::kCellSize);
         };
         return candidates(axis(cell.x), axis(cell.z));
+    }
+
+    [[nodiscard]] RoomSlotMask authored_bounds(motion::Bounds bounds) const {
+        const auto axis = [](float a, float b) {
+            if (!std::isfinite(a) || !std::isfinite(b)) return BucketRange{.unbounded = true};
+            return bucket_range(double(std::min(a, b)) * motion::kCellSize,
+                                double(std::max(a, b)) * motion::kCellSize);
+        };
+        return candidates(axis(bounds.left, bounds.right), axis(bounds.near, bounds.far));
     }
 
     [[nodiscard]] RoomSlotMask disk(motion::Point center, float radius) const {

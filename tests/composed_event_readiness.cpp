@@ -1,4 +1,5 @@
 // Compile the emitted unit slice with the production dispatcher and event consumers.
+#include "at1/event.hpp"
 #include "at1_event_script.hpp"
 #include "at1_event_vm.hpp"
 #include "ps2/disc.hpp"
@@ -23,6 +24,7 @@ constexpr unsigned end_opcode = 0x7ffff03f, label_opcode = 0x7ffff057;
 unsigned active_id, load_reads, text_boundaries, desktop_boundaries;
 std::uint64_t mount{1};
 std::vector<std::uint8_t> payload;
+at1::event::LabelIndex linked_labels;
 std::string path(unsigned id) { return "Event/" + std::to_string(id) + ".evd"; }
 }
 
@@ -32,6 +34,10 @@ alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
 Options g_options{};
 void halt(const std::string &why) { throw std::runtime_error(why); }
 bool preempt(Cpu &) { throw std::runtime_error("unexpected preemption"); }
+void at1_event_vm::publish_labels(std::uint32_t address, const ::at1::event::LabelIndex &index) {
+    check(address == descriptor, "wrong event owner for linked labels");
+    linked_labels = index;
+}
 #define LOAD(n, t) t slow_ld##n(std::uint32_t) { throw std::runtime_error("unexpected MMIO read"); }
 #define STORE(n, t) void slow_st##n(std::uint32_t, t) { throw std::runtime_error("unexpected MMIO write"); }
 LOAD(8, std::uint8_t) LOAD(16, std::uint16_t) LOAD(32, std::uint32_t) LOAD(64, std::uint64_t)
@@ -112,12 +118,13 @@ void scenario(unsigned id, unsigned label, bool cached) {
 
     c = caller();
     st16(descriptor + 1440, id);
+    fill_ram(labels, 0xab, ::at1::event::label_slots * 4);
     set32(c.r[30], descriptor);
     call(c, 0x1960f8, 0);
     check(c.pc == 0x196104 && c.r[2].d[0] == 3 && c.budget == 10000 - 3 - 392,
           "the actual guest caller did not resume after label indexing");
     for (unsigned i = 0; i < 50; ++i)
-        check(ld32(labels + i * 4) == (i == label ? 0 : 0xffffffffu),
+        check(linked_labels.entries[i] == (i == label ? 0 : 0xffffffffu) && ld32(labels + i * 4) == 0xababababu,
               "wrong label target or stale label from the previous event");
 
     c = caller();

@@ -17,7 +17,6 @@ namespace event = ::at1::event;
 constexpr unsigned max_file = 1u << 20;
 constexpr unsigned event_count = 976;
 constexpr unsigned event_id_offset = 1440;
-constexpr unsigned label_offset = 1184;
 constexpr unsigned variable_offset = 23276;
 constexpr unsigned width_address = 0x73abb0;
 constexpr unsigned width_bytes = event::opcode_width_entries * 4;
@@ -199,20 +198,13 @@ bool embedded_execution(std::uint32_t address, event::Program &program) {
 }
 
 void link_labels(Cpu &cpu) {
-    constexpr unsigned label_bytes = event::label_slots * 4;
-    const auto guest = guest_program(cpu, label_offset + label_bytes);
-    const Range table{guest.context + label_offset, label_bytes};
+    const auto guest = guest_program(cpu, 12);
     const bool campaign = cpu.r[31].w[0] == campaign_link_return;
     std::optional<event::LabelIndex> embedded;
     if (!campaign) embedded = event::index_labels(guest.memory(), opcode_widths());
     if (!campaign && !embedded) throw std::runtime_error("invalid embedded event labels");
     const auto &labels = campaign ? campaign_program(guest).labels : *embedded;
-    if (table.overlaps(guest.range(labels.words)) || table.overlaps({width_address, width_bytes}))
-        throw std::runtime_error("overlapping event label table");
-
-    for (unsigned i = 0; i < labels.entries.size(); ++i)
-        st32(table.start + i * 4, labels.entries[i]);
-
+    publish_labels(guest.context, labels);
     cpu.r[2].d[0] = labels.words;
     const auto cost = labels.commands ? 371 + 16 * labels.commands + 5 * labels.definitions : 363;
     retire(cpu, static_cast<std::int32_t>(cost));

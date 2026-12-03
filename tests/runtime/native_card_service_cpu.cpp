@@ -14,6 +14,27 @@
 #include <iterator>
 #include <vector>
 
+#ifdef AT1_CARD_MENU_WITNESS
+#include "units.hpp"
+
+namespace {
+unsigned card_wait_callbacks;
+}
+
+namespace ps2 {
+void call(Cpu &cpu, std::uint32_t target, std::uint32_t) {
+    assert(target == 0x30c948);
+    ++card_wait_callbacks;
+    cpu.pc = cpu.r[31].w[0];
+}
+
+bool preempt(Cpu &) { std::abort(); } // The original invalid submit retries until preemption.
+std::uint16_t slow_ld16(std::uint32_t) { std::abort(); }
+std::uint64_t slow_ld64(std::uint32_t) { std::abort(); }
+void slow_st64(std::uint32_t, std::uint64_t) { std::abort(); }
+}
+#endif
+
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
 Options g_options;
@@ -128,6 +149,39 @@ int main(int argc, char **argv) {
     test.path(gamefile);
     test.submit(Operation::create, name_at);
     assert(test.poll(1) == status(0x11));
+
+    // Load menu presence probe (13B208 -> 13AE84 -> 351F38). The original
+    // stack holds just one entry, while the result is in the count field.
+    constexpr auto count_only = UINT32_MAX;
+    constexpr auto directory_entry_size = 56;
+    fill_ram(payload_at, 0x6a, directory_entry_size);
+    for (const auto *name : {"/BISLPS-25604AT", "/BISLPS-NOT-PRESENT"}) {
+        test.path(name);
+        const bool present = std::strcmp(name, "/BISLPS-25604AT") == 0;
+        st32(gp - 17264u, 0x30c948);
+#ifdef AT1_CARD_MENU_WITNESS
+        const auto callbacks_before = card_wait_callbacks;
+        test.cpu.r[4].w[0] = 0;
+        test.cpu.r[5].w[0] = name_at;
+        test.cpu.budget = 5000;
+        gen::unit_000E(test.cpu, 199, 0);
+        test.expect(present);
+        assert(card_wait_callbacks == callbacks_before + 1);
+#endif
+        st32(arguments, UINT32_MAX);
+        test.submit(Operation::list, name_at, 0, count_only, payload_at, arguments);
+        test.poll(0);
+        assert(ld32(arguments) == UINT32_MAX);
+        assert(test.poll(1) == 0);
+        assert(ld32(arguments) == unsigned{present});
+        assert(std::all_of(PS2_RAM + payload_at, PS2_RAM + payload_at + directory_entry_size,
+                           [](auto byte) { return byte == 0x6a; }));
+    }
+    st32(gp - 17264u, 0);
+    test.path("/BISLPS-25604AT/GAMEFILE");
+    test.submit(Operation::list, name_at, 0, 1, payload_at, arguments);
+    assert(test.poll(1) == 0 && ld32(arguments) == 1);
+    assert(std::strcmp(reinterpret_cast<const char *>(PS2_RAM + payload_at + 24), "GAMEFILE") == 0);
 
     test.path("BISLPS-25604AT/*");
     test.submit(Operation::list, name_at, 2, 4, payload_at, arguments);

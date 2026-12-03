@@ -19,7 +19,7 @@ constexpr unsigned object(unsigned ordinal) { return objects+608*ordinal; }
 constexpr auto bits(float value) { return std::bit_cast<unsigned>(value); }
 
 int thread=1;
-bool slice=false, suspend_draw=false, edit_materials=false;
+bool slice=false, suspend_draw=false, edit_materials=false, recycle_model=false;
 std::vector<unsigned> draws, material_phases, display_phases;
 unsigned cameras{};
 
@@ -30,21 +30,23 @@ void prepare() {
     constexpr std::array<float,10> depths{1,3,3,2,3,1,4,2,3,3};
     st32(0xa77af4,bits(4095.f));
     std::memcpy(g_ram+0xc26930,&at1_model_transform::identity,sizeof(at1_model_transform::identity));
+    at1_model_collection::reset();
     hip_scene::ordered_models.clear();hip_scene::ordered_shapes.clear();
     for(unsigned i=0;i<types.size();++i) {
-        st32(object(i)+44,0);
-        st32(object(i)+88,types[i]);
+        at1_model_collection::publish(object(i),types[i],128+i,i==0 || i>=8);
+        at1_model_collection::enable(object(i),i!=disabled);
+        const at1_model_collection::BoundPoint point{bits(-500.f),0,0,bits(depths[i])};
+        at1_model_collection::prepare_bounds(object(i),{point,point,point});
+        st32(object(i)+44,99);
+        st32(object(i)+88,99);
         st32(object(i)+108,99);
+        st32(object(i)+124,99);
         st32(object(i)+288,i!=excluded);
-        for(unsigned corner=0;corner<8;++corner) {
-            st32(object(i)+144+16*corner,bits(-500.f));
-            st32(object(i)+156+16*corner,bits(depths[i]));
-        }
         std::memcpy(g_ram+object(i)+320,&at1_model_transform::identity,sizeof(at1_model_transform::identity));
         std::memcpy(g_ram+object(i)+384,&at1_model_transform::identity,sizeof(at1_model_transform::identity));
-        st32(object(i)+308,128+i);
-        st32(object(i)+512,i!=disabled);
-        st32(object(i)+596,i==0 || i>=8);
+        st32(object(i)+308,99);
+        st32(object(i)+512,99);
+        st32(object(i)+596,99);
         if(types[i]==1 || types[i]==2) {
             hip_scene::ordered_models.emplace(object(i),object(i));
             hip_scene::ordered_shapes[object(i)].object=object(i);
@@ -90,18 +92,24 @@ void dispatch(Cpu &cpu,unsigned,unsigned) {
     const auto ordinal=(model-objects)/608;
     switch(cpu.pc) {
     case 0x14f7c4:
-        if(ordinal>=8)require(ld32(model+596)!=0,"unloaded unsorted model reached the author");
-        require(ld32(model+44)==ld32(model+308),"material not visible at the draw boundary");
+        if(ordinal>=8)require(at1_model_collection::registry.find(model)->ready,"unloaded unsorted model reached the author");
+        require(at1_model_collection::micro_selection(model+44)==(ordinal==5 && edit_materials ? 219u : 128+ordinal),
+                "model program not visible at the draw boundary");
         draws.push_back(ordinal);
         if(ordinal==2 && edit_materials) {
-            st32(object(3)+88,4);
-            st32(object(5)+88,1);
-            st32(object(5)+308,219);
+            at1_model_collection::publish(object(3),4,131,false);
+            at1_model_collection::publish(object(5),1,219,false);
             if(suspend_draw) {
                 suspend_draw=false;
                 cpu.pc=draw_yield|kUnwind;
                 return;
             }
+        }
+        if(ordinal==2 && recycle_model) {
+            const auto bounds=at1_model_collection::bounds_at(object(5));
+            at1_model_collection::retire(object(5));
+            at1_model_collection::publish(object(5),4,133);
+            at1_model_collection::prepare_bounds(object(5),bounds);
         }
         break;
     case 0x12c888:
@@ -133,14 +141,20 @@ void check_result(const Cpu &cpu,unsigned sp,bool changed) {
     require(draws==expected,"depth, tie, or live material/ordinal order changed");
     require(material_phases==std::vector<unsigned>{1,3,1},"phase effects changed");
     require(cameras==2 && display_phases==std::vector<unsigned>{0,2},"background pass ordering changed");
-    require(ld32(object(excluded)+108)==1 && ld32(object(disabled)+108)==0, "visibility fields changed");
-    require(ld32(object(0)+124)==bits(1) && ld32(object(2)+124)==bits(3), "projected depths changed");
-    require(ld32(object(8)+108)==99 && ld32(object(9)+108)==99,"unsorted model was touched");
+    for(unsigned ordinal=0;ordinal<10;++ordinal)
+        for(unsigned offset:{44u,88u,108u,124u,308u,512u,596u})
+            require(ld32(object(ordinal)+offset)==99,"model collection wrote a retired guest field");
 }
 
 void roundtrip() {
     state::Writer writer;
     at1_model_collection::source_state(writer);
+    state::Reader broken(writer.out.data(),writer.out.size()-1);
+    bool refused=false;
+    try { at1_model_collection::source_state(broken); }
+    catch(const std::runtime_error &) { refused=true; }
+    require(refused && at1_model_collection::registry.find(object(0)),
+            "truncated checkpoint replaced the current model registry");
     at1_model_collection::reset();
     state::Reader reader(writer.out.data(),writer.out.size());
     at1_model_collection::source_state(reader);
@@ -209,6 +223,17 @@ int main() try {
     }
     require(checkpointed_draw && checkpointed_order,"checkpoints did not exercise material and order continuations");
     check_result(cpu,stack,true);
+    slice=edit_materials=false;
+    prepare();
+    recycle_model=true;
+    cpu=start(stack,10,120000);
+    at1_scene_lists::model_pass(cpu,entry,0);
+    require(draws==std::vector<unsigned>({8,9,2,1,0,3,4}),"retired sorted draw reused a live address");
+    recycle_model=false;
+    draws.clear();
+    cpu=start(stack,10,120000);
+    at1_scene_lists::model_pass(cpu,entry,0);
+    require(draws==std::vector<unsigned>({8,9,2,1,0,3,4,5}),"new model never joined the next collection");
     std::puts("Native model collection, callback resume, thread interleave, and checkpoints PASS");
     return 0;
 } catch(const std::exception &error) { std::fprintf(stderr,"%s\n",error.what()); return 1; }

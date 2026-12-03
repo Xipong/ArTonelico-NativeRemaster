@@ -119,6 +119,39 @@ Correlate these spans on the monotonic timestamp, not by assuming that an EE
 tick, marker and displayed frame are equivalent. Report source intervals and
 physical display timing from the separate uninstrumented run.
 
+### Длительный поиск фризов
+
+Задайте `AT1_HITCH_HISTORY_MS=40` в окружении Windows PLAYER и повторите
+длинный маршрут с обычным pacing, звуком и отключённой интерполяцией. Для
+первого прохода используйте тот же набор входных действий с `--frame-timing`
+и отдельным профилем. Для кампании подходит
+[ввод до первой волны](../../tests/fixtures/opening-wave-inputs.txt).
+Холодный запуск и повтор с прогретым драйвером записывайте отдельно.
+
+Журнал срабатывает на паузу между границами EE или успешными ACK исходников
+длиной от указанного порога (20–5000 мс). При штатном выходе он выводит до 16
+окон с 125 мс контекста с обеих сторон интервала. `begin` и `end` используют
+монотонные наносекунды. Строка с `end=0` показывает операцию, выполнявшуюся в
+момент срабатывания. Последующая запись с тем же `span` содержит её полный
+интервал. `frame=0` оставляет для привязки монотонное время, например у
+чтения ресурса. Паузы меню видны в интервалах `menu-hold`.
+
+- `source-enqueue`, `source-receipt-wait`, `render-message` и
+  `producer-backpressure` показывают, кому принадлежала работа при ожидании
+  EE. У `render-message` поля `a` и `b` содержат тип сообщения и его
+  первый аргумент.
+- `submission-index` и `wait-for-submission` связывают отправку с ожиданием
+  того же fence по индексу `a` и поколению очереди `b`. `acquire` и
+  `present` показывают границы вызова HAL. Событие показа Windows берите из ETW.
+- `render-pipeline-miss` и `world-pipeline-miss` включают создание pipeline.
+  Поля `a` и `b` содержат ключ и путь геометрии. Для разделения работы
+  приложения и драйвера используйте CPU stacks из отдельной записи WPR.
+
+`history_wrapped`, `omitted`, `windows_omitted` и `active_omitted` указывают
+на неполное окно. `collected_until` указывает границу правого контекста,
+когда сеанс завершился сразу после фриза. Для запуска, зависшего до
+штатного выхода, используйте внешнюю запись ETW.
+
 For an audio change, use a separate normal-audio run; record the selected cue,
 one pause/resume and stop, and retain continuity and reset evidence. An
 isolated mixer fixture or a shared ADMA counter alone does not establish

@@ -29,6 +29,75 @@ void slow_st32(unsigned, std::uint32_t) { throw std::runtime_error("slow write32
 void slow_st64(unsigned, std::uint64_t) { throw std::runtime_error("slow write64"); }
 void slow_st128(unsigned, const Reg128&) { throw std::runtime_error("slow write128"); }
 bool preempt(Cpu&) { throw std::runtime_error("preempt"); }
+
+struct FieldReceipt {
+    at1_model_transform::Vector position{},anchor{};
+    at1_model_transform::Matrix clip{};
+    bool deferred{};
+    std::vector<unsigned> calls;
+};
+FieldReceipt field_receipt;
+bool field_roundtrip{};
+
+class FieldFixtureState final : public state::Stream {
+    std::vector<std::uint8_t> &data_;
+    std::size_t offset_{};
+public:
+    FieldFixtureState(bool saving,std::vector<std::uint8_t> &data) : state::Stream(saving),data_(data) {}
+    void bytes(void *p,std::size_t n) override {
+        if(saving()) {
+            const auto *first=static_cast<const std::uint8_t *>(p);
+            data_.insert(data_.end(),first,first+n);
+        } else {
+            if(offset_+n>data_.size())throw std::runtime_error("truncated field draw state");
+            std::memcpy(p,data_.data()+offset_,n);
+            offset_+=n;
+        }
+    }
+};
+
+void observe_field_turn(Cpu &c,unsigned address) {
+    using namespace at1_actor_projection;
+    field_receipt.calls.push_back(address);
+    if(address==0x127a88) {
+        const auto sprite=c.r[5].w[0],context=c.r[4].w[0],child_stack=c.r[29].w[0]-368;
+        field_receipt.position=at1_model_transform::read_aligned<at1_model_transform::Vector>(sprite+32);
+        Cpu child=c;
+        set32(child.r[20],sprite);set32(child.r[30],context);set32(child.r[29],child_stack);
+        st64(child_stack+296,0x127ab0);st64(child_stack+352,0x1b5294);
+        if(const auto *draw=field_presentation(child)) {
+            field_receipt.anchor=draw->anchor;
+            begin(child);
+            field_receipt.deferred=bool(active(child)->billboard_scale);
+            if(field_roundtrip) {
+                std::vector<std::uint8_t> data;
+                FieldFixtureState save(true,data);
+                source_state(save);
+                reset();
+                FieldFixtureState load(false,data);
+                source_state(load);
+            }
+            LocalPart local;
+            local.count=2;local.corners[0].w[3]=local.corners[1].w[3]=fp::kOne;
+            observe_projection(child,*active(child),sprite,local);
+            field_receipt.clip=active(child)->clip;
+            finish(child);
+        } else {
+            field_receipt.anchor=at1_model_transform::read_aligned<at1_model_transform::Vector>(context+64);
+            field_receipt.clip=at1_model_transform::read_aligned<Matrix>(context+208);
+            // The same retail return PC can represent a transformed actor
+            // without a native billboard owner.
+            begin(child);
+            if(!active(child) || active(child)->billboard_scale)
+                throw std::runtime_error("Non-billboard field draw lost its shared projection path");
+            finish(child);
+        }
+    }
+    c.pc=c.r[31].w[0];
+}
+
+void observe_private_billboard_turn(Cpu &,unsigned);
+
 unsigned material_calls{};
 bool pause_material{};
 std::vector<unsigned> boundaries;
@@ -83,6 +152,74 @@ void material_call(Cpu &c, unsigned address) {
 }
 }
 #include "actor_visibility_aot.inc"
+
+namespace ps2 {
+struct PrivateBillboardReceipt {
+    std::vector<unsigned> calls;
+    at1_model_transform::Vector anchor{};
+    at1_model_transform::Matrix clip{};
+    unsigned tint{},flags{},blend{};
+};
+PrivateBillboardReceipt private_billboard;
+bool missing_private_animation{};
+
+void observe_private_billboard_turn(Cpu &c,unsigned address) {
+    using namespace at1_actor_projection;
+    private_billboard.calls.push_back(address);
+    switch(address) {
+        case 0x125c00:
+            std::memset(PS2_RAM+c.r[4].w[0],0,160);
+            break;
+        case 0x125d78:
+            st32(c.r[4].w[0]+8,c.r[5].w[0]);
+            break;
+        case 0x12890c:
+            st32(c.r[4].w[0],missing_private_animation ? -1u : 3u);st16(c.r[5].w[0],8);
+            break;
+        case 0x126278:
+            st16(c.r[4].w[0]+124,c.r[5].w[0]);
+            break;
+        case 0x127a88: {
+            const auto context=c.r[4].w[0],sprite=c.r[5].w[0];
+            const auto stack=c.r[29].w[0]-BillboardDraw::nested_bytes;
+            const auto caller=c.r[31].w[0];
+            private_billboard.tint=ld32(sprite+116);
+            private_billboard.flags=ld32(sprite+148);
+            private_billboard.blend=ld8(sprite+130);
+            if(!(private_billboard.tint>>24) || (ld16(sprite+124)&0x8000u))break;
+            Cpu child=c;
+            set32(child.r[20],sprite);set32(child.r[30],context);set32(child.r[29],stack);
+            st64(stack+296,0x127ab0);st64(stack+352,caller);
+            const auto source=billboard_source(child);
+            if(!source)throw std::runtime_error("unexpected private billboard owner");
+            if(const auto *draw=billboard_presentation(child,*source)) {
+                private_billboard.anchor=draw->anchor;
+                begin(child);
+                if(caller==0x180878) {
+                    std::vector<std::uint8_t> data;
+                    FieldFixtureState save(true,data);
+                    source_state(save);
+                    reset();
+                    FieldFixtureState load(false,data);
+                    source_state(load);
+                }
+                LocalPart local;
+                local.count=2;local.corners[0].w[3]=local.corners[1].w[3]=fp::kOne;
+                observe_projection(child,*active(child),sprite,local);
+                private_billboard.clip=active(child)->clip;
+                finish(child);
+            } else {
+                private_billboard.anchor=at1_model_transform::read_aligned<at1_model_transform::Vector>(context+64);
+                original_hse_transform::run(child);
+                std::memcpy(private_billboard.clip.data(),child.vu0.vf+20,sizeof private_billboard.clip);
+            }
+            break;
+        }
+        default: throw std::runtime_error("unexpected private billboard callback");
+    }
+    c.pc=c.r[31].w[0];
+}
+}
 
 namespace {
 using namespace ps2;
@@ -235,18 +372,6 @@ void verify_source_transform() {
     publish_shared_basis(native_basis,state_context,state_context+144,model_at);
     check(!std::memcmp(native_basis.vu0.vf+20,original_clip.data(),64) &&
           !std::memcmp(g_ram+state_context+208,original_clip.data(),64),"shared HSE author changed its projection");
-    for(unsigned caller:{0x12faacu,0x180878u}) {
-        Cpu native{};
-        set32(native.r[29],state_sp);set32(native.r[20],sprite);set32(native.r[30],state_context);
-        st32(state_sp+296,0x127ab0);st32(state_sp+352,caller);
-        st32(sprite+140,fp::kOne);st32(sprite+144,fp::kOne);
-        std::memset(g_ram+state_context+208,0xa7,64);
-        begin(native);
-        check(active(native)->clip==original_clip && active(native)->authored,"private HSE author read a staged matrix");
-        check(std::all_of(g_ram+state_context+208,g_ram+state_context+272,[](auto x){return x==0xa7;}),
-              "private HSE author published a staged matrix");
-        finish(native);
-    }
     for(const auto caller:{0x127ab0u,0x127a58u}) {
         // Effects read the matrix changed by an earlier call. A regular
         // sprite owns the same scale locally without publishing it.
@@ -626,9 +751,20 @@ void verify_motion() {
     std::memset(g_ram+sp+64,0xa5,128);
     const auto source_bytes=std::vector<std::uint8_t>(g_ram+sp+64,g_ram+sp+192);
     const auto scratch_bytes=std::vector<std::uint8_t>(g_spr,g_spr+kScratchpadSize);
+    std::memset(g_ram+context+64,0x7f,16);
+    std::memset(g_ram+at1_scene_capture::kOriginAddress,0,16);
+    std::memset(g_ram+actor+400,0,16);
+    scene_source::Vector field_anchor{80,96,100,1};
+    auto field_turn=[&] {
+        std::memcpy(g_ram+actor+96,field_anchor.data(),16);
+        Cpu producer{};
+        set32(producer.r[29],sp+368);set32(producer.r[18],context);set32(producer.r[19],actor);
+        check(at1_actor_projection::begin_field_turn(producer),"fixture did not author an ordinary field turn");
+    };
     auto run=[&](float x,bool yielding=false,bool restored=false) {
         ++motion_frame;world_draws.clear();boundaries.clear();material_calls=0;
-        const scene_source::Vector anchor{x,96,100,1};std::memcpy(g_ram+context+64,anchor.data(),16);
+        field_anchor[0]=x;
+        field_turn();
         // Old cursor values cannot affect native publication. Resource
         // readiness, including a real callback yield, still orders the draw.
         store(g_ram+command,scratch+16);store(g_ram+command+4,scratch);store(g_ram+command+48,1u);
@@ -746,6 +882,7 @@ void verify_motion() {
         ++motion_frame;material_calls=0;boundaries.clear();world_draws.clear();
         st32(sp+208,0);
         st64(sp+296,0x127ab0);
+        field_turn();
         Cpu c{};
         c.pc=0x127ca4;c.budget=10000;
         set32(c.r[29],sp);set32(c.r[30],context);
@@ -800,7 +937,7 @@ void verify_motion() {
     const scene_source::Vector moved_anchor{92.f,100.f,101.f,1.f};
     auto moved_billboard=warm_placement.billboard;
     moved_billboard[0][0]=-.5f;
-    std::memcpy(g_ram+context+64,moved_anchor.data(),sizeof moved_anchor);
+    field_anchor=moved_anchor;
     std::memcpy(g_ram+context+336,moved_billboard.data(),sizeof moved_billboard);
     constexpr std::uint32_t moved_color=0x60112233u;
     st32(actor+64+116,moved_color);
@@ -860,7 +997,135 @@ void verify_motion() {
     at1_geometry::world_actor_submit.store(nullptr);
     at1_tim2_transfer::submit.store(nullptr);
     at1_scene_capture::retire_for_guest_reset();check(!scene::pending.stack,"reset retires unfinished actor source state");
+    at1_actor_projection::reset();
     at1_geometry::world_submit.store(nullptr);at1_geometry::world_retire.store(nullptr);at1_scene_capture::configure(false);
+}
+
+void verify_field_billboard() {
+    using at1_model_transform::Vector;
+    using at1_model_transform::Matrix;
+    constexpr unsigned turn_stack=sp+368;
+    const Matrix view{{{bits(.8f),0,bits(.3f),0},{0,bits(1),0,0},{bits(-.3f),0,bits(.8f),0},
+                       {bits(-23.f),bits(11.f),bits(42.f),bits(1)}}};
+    const Matrix projection{{{bits(1.7f),0,0,0},{0,bits(-2.2f),0,0},{bits(.4f),bits(.1f),bits(1),0},
+                             {bits(2048.f),bits(2048.f),0,bits(1)}}};
+    const Matrix model{{{bits(.9f),bits(.12f),0,0},{bits(-.77f),bits(.5f),0,0},{0,0,bits(1),0},{}}};
+    const Vector origin{bits(44.25f),bits(-15.f),bits(3.75f),bits(99.f)};
+    const Vector world{bits(-12.125f),bits(20.f),bits(16.5f),bits(1)};
+    const Vector shake{bits(.117f),bits(-2.25f),bits(3.625f),bits(117.5f)};
+    const auto run=[&](bool native,unsigned special,bool material,bool scaled_part) {
+        at1_actor_projection::reset();field_receipt={};
+        std::memcpy(PS2_RAM+context+80,&view,sizeof view);
+        std::memcpy(PS2_RAM+context+144,&projection,sizeof projection);
+        std::memcpy(PS2_RAM+context+336,&model,sizeof model);
+        std::memcpy(PS2_RAM+at1_scene_capture::kOriginAddress,&origin,sizeof origin);
+        std::memcpy(PS2_RAM+actor+96,&world,sizeof world);
+        std::memcpy(PS2_RAM+actor+400,&shake,sizeof shake);
+        std::memset(PS2_RAM+context+64,0xa5,16);std::memset(PS2_RAM+context+208,0xa5,64);
+        std::memset(PS2_RAM+context+384,0xa5,16);std::memset(PS2_RAM+turn_stack,0xa6,48);
+        st32(actor+48,special==1);st32(actor+52,special==2);
+        st32(actor+64+140,scaled_part ? bits(.7f) : fp::kOne);
+        st32(actor+64+144,scaled_part ? bits(1.25f) : fp::kOne);
+        st8(actor+183,128);st32(context+656,material ? 17u : 0u);st32(context+660,0);
+        Cpu cpu{};
+        cpu.budget=10000;
+        set32(cpu.r[29],turn_stack+96);set32(cpu.r[31],0x12ff18);
+        set32(cpu.r[4],context);set32(cpu.r[5],actor);
+        cpu.vu0.vf[0].w[3]=fp::kOne;
+        if(native)native_field_billboard::run(cpu);
+        else original_field_billboard::run(cpu);
+        check(cpu.pc==0x12ff18 && cpu.r[29].w[0]==turn_stack+96 && at1_actor_projection::billboard_draws.empty(),
+              "field sprite failed to close its authored draw turn");
+        check(at1_model_transform::read_aligned<Vector>(actor+96)==world,
+              "field sprite changed simulation position after returning");
+        check(ld32(context+656)==0 && ld32(context+660)==0,"field sprite changed the ordered material reset");
+        if(native && !special) {
+            const auto untouched=[](unsigned first,unsigned bytes,std::uint8_t marker) {
+                return std::all_of(PS2_RAM+first,PS2_RAM+first+bytes,[marker](auto byte){return byte==marker;});
+            };
+            check(untouched(context+64,16,0xa5) && untouched(context+208,64,0xa5) &&
+                  untouched(context+384,16,0xa5) && untouched(turn_stack,48,0xa6),
+                  "ordinary native sprite wrote retired pose scratch");
+            check(field_receipt.position==world && field_receipt.deferred,"ordinary sprite changed live position or projected a retained pose");
+        }
+        return std::pair{cpu.budget,field_receipt};
+    };
+    for(unsigned special=0;special<=2;++special)for(bool material:{false,true}) {
+        const auto [legacy_budget,legacy]=run(false,special,material,false);
+        field_roundtrip=!special && material;
+        const auto [native_budget,native]=run(true,special,material,false);
+        field_roundtrip=false;
+        check(legacy_budget==native_budget && legacy.calls==native.calls,"native field turn changed the source draw or its scheduler budget");
+        if(!special) {
+            check(legacy.position!=world && legacy.anchor==native.anchor && legacy.clip==native.clip,
+                  "native field anchor or its on-demand clip projection differs from retail VU");
+        }
+    }
+    const auto base=run(false,0,false,false).second;
+    const auto scaled=run(true,0,false,true).second;
+    check(scaled.clip==at1_actor_projection::scaled(base.clip,bits(.7f),bits(1.25f)),
+          "native field turn lost anisotropic HSE scale at the projection boundary");
+}
+
+void verify_private_billboards() {
+    using namespace at1_actor_projection;
+    const Matrix view{{{bits(.8f),0,bits(.3f),0},{0,bits(1),0,0},{bits(-.3f),0,bits(.8f),0},
+                       {bits(-23.f),bits(11.f),bits(42.f),bits(1)}}};
+    const Matrix projection{{{bits(1.7f),0,0,0},{0,bits(-2.2f),0,0},{bits(.4f),bits(.1f),bits(1),0},
+                             {bits(2048.f),bits(2048.f),0,bits(1)}}};
+    const Matrix model{{{bits(.9f),bits(.12f),0,0},{bits(-.77f),bits(.5f),0,0},{0,0,bits(1),0},{}}};
+    const Vector world{bits(-12.125f),bits(20.f),bits(16.5f),bits(.875f)};
+    constexpr unsigned return_address=0x1304b4;
+    const auto run=[&](bool native,bool animated,bool scaled,bool visible,bool resource_present) {
+        reset();private_billboard={};
+        missing_private_animation=!resource_present;
+        std::memset(PS2_RAM+context+16,0xa5,64);
+        std::memcpy(PS2_RAM+context+80,&view,sizeof view);
+        std::memcpy(PS2_RAM+context+144,&projection,sizeof projection);
+        std::memcpy(PS2_RAM+context+336,&model,sizeof model);
+        std::memset(PS2_RAM+context+208,0xa5,64);std::memset(PS2_RAM+context+384,0xa5,16);
+        std::memcpy(PS2_RAM+actor+32,&world,sizeof world);
+        const auto sx=scaled ? bits(.7f) : fp::kOne,sy=scaled ? bits(1.25f) : fp::kOne;
+        st32(actor+140,sx);st32(actor+144,sy);
+        st16(actor+124,resource_present ? 3u : 0xffffu);
+        st32(actor+148,2);st8(actor+130,3);
+        st32(actor+116,(visible ? 0x60000000u : 0u)|0x00214788u);
+        for(unsigned i=0;i<4;++i)st32(sp+i*8,ld8(actor+116+i));
+        Cpu cpu{};
+        cpu.budget=10000;
+        cpu.vu0.vf[0].w[3]=fp::kOne;
+        set32(cpu.r[29],sp);set32(cpu.r[31],return_address);
+        set32(cpu.r[4],context);set32(cpu.r[5],actor);
+        set32(cpu.r[6],2137);set32(cpu.r[7],3);set32(cpu.r[8],7);
+        set32(cpu.r[9],static_cast<unsigned>(-31));set32(cpu.r[10],27);set32(cpu.r[11],-6u);
+        cpu.f[12]=sx;cpu.f[13]=sy;
+        if(animated) {
+            if(native)native_animation_effect::run(cpu);
+            else original_animation_effect::run(cpu);
+        } else {
+            if(native)native_attached_actor::run(cpu);
+            else original_attached_actor::run(cpu);
+        }
+        check(cpu.pc==return_address && cpu.r[29].w[0]==sp && billboard_draws.empty(),
+              "private billboard failed to finish its draw");
+        if(native) {
+            const auto untouched=[](unsigned first,unsigned bytes) {
+                return std::all_of(PS2_RAM+first,PS2_RAM+first+bytes,[](auto byte){return byte==0xa5;});
+            };
+            check(untouched(context+16,64) && untouched(context+208,64) && untouched(context+384,16),
+                  "private billboard touched retired camera scratch");
+            check(ld32(context+1156)==1,"private billboard lost the source sprite material flag");
+        }
+        return std::pair{cpu.budget,private_billboard};
+    };
+    for(bool animated:{false,true})for(bool scaled:{false,true})for(unsigned state=0;state<3;++state) {
+        const auto [legacy_budget,legacy]=run(false,animated,scaled,state!=1,state!=2);
+        const auto [native_budget,native]=run(true,animated,scaled,state!=1,state!=2);
+        check(legacy_budget==native_budget && legacy.calls==native.calls,"private billboard changed callback order or game clock");
+        check(legacy.anchor==native.anchor && legacy.clip==native.clip,"private billboard changed its visible projection");
+        check(legacy.tint==native.tint && legacy.flags==native.flags && legacy.blend==native.blend,
+              "private billboard changed tint, flip, or blending");
+    }
 }
 }
 
@@ -1099,6 +1364,8 @@ int main(int argc,char **argv) { try {
     verify_battle_camera_fit();
     verify_effect_sources();
     verify_surface_sources();
+    verify_field_billboard();
+    verify_private_billboards();
     verify_motion();
     std::cout<<"PASS original actor projector/3 packet arms: "<<checks<<" checks; source coordinates and motion identity retained\n";
     return 0;

@@ -8,6 +8,11 @@ from instrument_scene_units import block, sha
 
 API = 'ps2::at1_event_vm::'
 SPANS = {
+    'unit_002D.cpp': (
+        (0x1b447c, 0x1b44d8,
+         '2f7ab30b786970df11ee0945d14ae14525028a02947801a4335d129666888aeb',
+         '4eb7c496eb7fed2f069f4d5f1ed425fa20cc806734c73a2ac3ffad8a9afd9bb6'),
+    ),
     'unit_0022.cpp': (
         (0x18B828, 0x18BDD0,
          '24e63bb2825228b10e41812e8cdd58cc099a95aa0727b103e81a1ecaa15c61f6',
@@ -19,20 +24,50 @@ SPANS = {
          'cb130194ef4ba5cff11e6ed091d7f37f2566db31cc76391bb487194afe6df5b9'),
     ),
     'unit_0024.cpp': (
+        (0x190434, 0x19043C,
+         'b2207cf5d58dbe53a1e5a319d1c97ef787e239e0674055cab8c544340312928e',
+         'b90f039857ed8d794b9134b866c788ab6f53873edd19a3d6abd1a65d20de6871'),
         (0x191FA0, 0x1920A0,
          'f3dfd3368f85297ab34869ae9bee28d37905500f87596b6e57c3fea1e0844a6a',
          '77c59660a414074336a761c4b445122a050ffc374e66ea298ec69f56fb5e0e72'),
+        (0x192488, 0x192490,
+         '71aad05300410b2edce52197ddabdce2e7236b99742945f35192748367a6195c',
+         '73cf6d1159ac8864cc8eb885d6d54e8654a8c8bcb14b5137407d1ad21841cb87'),
+        (0x1925EC, 0x19260C,
+         '99953aa1e21377940ab33c91ac41031dcd796976321ee81284cc2e57a2acd4a1',
+         'abe2f53e738501d9527eb8f5ac3ce9d6dc4154b689ba0400fcfbfc34dab76f98'),
     ),
     'unit_0025.cpp': (
+        (0x194650, 0x19467C,
+         '209dbe680ec3619b9c746f876d8a77cb67230e1757e6db7727a5fa3aa5fb837a',
+         '0230b0051400f7ad7e82c4ea1e9682f36f89bc9e49221dddb338735abb2d9d48'),
+        (0x1946A4, 0x1946D8,
+         'f376ce161107c1c4ee5f2b95e3dc4d5e99db2ffb23da56b08684847e81160fca',
+         'cc20ee4fff81498e992d3c02ba13814b00210ea1ddcb4775b9ea93945a10342c'),
+        (0x19475C, 0x194764,
+         'fe57ce4d86997d18ce0d17d6e9f2688b5ccacd495b76258cdb0bf5db918de98d',
+         '9fc35fed6c5249765137d8416c4bd875a786c1df2c37cd6d975652d5a1927281'),
         (0x194B94, 0x194BB8,
          '2623480ed2c0749552610efb7a8b21cfeaf9f65fea3b8503c094c329ec432e9a',
          'b745961077d1ee328b20ab68cfb414549717521f6daad644fa404116c4a7e1cd'),
+        (0x194D44, 0x194D50,
+         '8cf481a836cb80c1db4bbaf847ec982b9825b151f3b26bbb4f6d8a4d43268ac8',
+         '0d10ad413581f77c06fe244969e92e6af76615588525adf88ad990cacca2829b'),
         (0x1954A4, 0x195738,
          '81a8705075b49856f80e7a8fae08600e309386d4e71983013e7153721658ece0',
          'fd2607960b1ffcc8ee71f49c72eb136473d372916a1bcd318297dd84c724a588'),
         (0x1959DC, 0x195A64,
          'd12a967180da0af8ec73138ba845bb7f649ef2ccab6a6c957d2d04333145bcd3',
          '5ff6eab67e88e266e2d46198df1344a0e92d9c8a513f6685a14d80824c9dc8d6'),
+        (0x195B10, 0x195B28,
+         '78e0c107889e6912b3db8d245e035dc16a39b2674624fac4a5b75692c5211d6c',
+         '91f54823ec54944d1828bce82b2aa6a6d06dfb1a2274a79b5d93178ffdc9d2d6'),
+        (0x195BB8, 0x195BCC,
+         '305803c46bba81516f12632168c63649f3380f4b61d1c0af878b1ea80e719f7c',
+         '4f5a8294764156d1b1a5baf63a6b531535d6d944620b3be76f79ac2b46cd0129'),
+        (0x196150, 0x19615C,
+         '07c9f8ee4e7ee1ecabc68974400810a3d4c3bd9718779e6a25e0202996af852b',
+         '40d8f53cdbff503792e236437d8805ae7ef1186fae9767086ef6ad2a086a625d'),
     ),
     'unit_0026.cpp': (
         (0x1986F8, 0x1988CC,
@@ -176,16 +211,60 @@ def field_mode(source):
     return retire(source, 0x1988BC, 0x1988CC, '')
 
 
+def branch_selectors(source, writers):
+    for lo, hi, context, value in writers:
+        old = block(source, lo, hi)
+        selector = f'c.r[{context}].w[0]'
+        call = f'{API}set_branch_selector({selector}, {value});'
+        source = substitute(source, old, substitute(old, f'st32(({selector} + 23272u), {value});', call))
+    return source
+
+
+def label_consumer(source, lo, hi, calculation, destination, label):
+    old = block(source, lo, hi)
+    tail = ('    set32(c.r[15], c.r[15].w[0] << 2);\n'
+            '    set32(c.r[15], c.r[15].w[0] + c.r[18].w[0]);\n'
+            f'    set32(c.r[{destination}], ld32((c.r[15].w[0] + 1184u)));\n')
+    resolve = f'    set32(c.r[{destination}], {API}label_target(c.r[18].w[0], {label}));\n'
+    return substitute(source, old, substitute(old, calculation + tail, resolve))
+
+
+def event_flow(source, unit):
+    if unit == 'unit_0024.cpp':
+        source = branch_selectors(source, ((0x190434, 0x19043C, 17, 'c.r[2].w[0]'),
+                                          (0x192488, 0x192490, 18, 'c.r[15].w[0]')))
+        return label_consumer(source, 0x1925EC, 0x19260C, '', 4, 'c.r[15].w[0]')
+    source = branch_selectors(source, ((0x19475C, 0x194764, 18, 'c.r[2].w[0]'),
+                                      (0x194D44, 0x194D50, 18, 'c.r[15].w[0]'),
+                                      (0x195B10, 0x195B28, 16, 'c.r[18].w[0]'),
+                                      (0x195BB8, 0x195BCC, 16, 'c.r[18].w[0]'),
+                                      (0x196150, 0x19615C, 30, '0u')))
+    source = label_consumer(source, 0x194650, 0x19467C,
+                            '    set32(c.r[15], c.r[2].w[0] + c.r[15].w[0]);\n',
+                            15, 'c.r[2].w[0] + c.r[15].w[0]')
+    return label_consumer(source, 0x1946A4, 0x1946D8,
+                          '    set32(c.r[14], ld32((c.r[18].w[0] + 23272u)));\n'
+                          '    set32(c.r[15], c.r[15].w[0] + c.r[14].w[0]);\n',
+                          2, f'c.r[15].w[0] + {API}branch_selector(c.r[18].w[0])')
+
+
 def instrument_unit(source, unit):
-    if unit == 'unit_0022.cpp':
+    if unit == 'unit_002D.cpp':
+        source = retire(source, 0x1B447C, 0x1B44D8,
+                        'L_001B447C:\n'
+                        f'    {API}actor_motion_pending(c);\n'
+                        '    c.pc = c.r[31].w[0]; return;\n')
+    elif unit == 'unit_0022.cpp':
         source = advance_overlays(source)
     elif unit == 'unit_0023.cpp':
         source = retire(source, 0x18C110, 0x18C428, '')
     elif unit == 'unit_0024.cpp':
         source = start_overlays(source)
+        source = event_flow(source, unit)
     elif unit == 'unit_0025.cpp':
         source = retire(source, 0x194B94, 0x194BB8, '')
         source = context_lifetime(source)
+        source = event_flow(source, unit)
     elif unit == 'unit_0026.cpp':
         source = field_mode(source)
     return '#include "at1_event_vm.hpp"\n#include "at1_event_state.hpp"\n' + source

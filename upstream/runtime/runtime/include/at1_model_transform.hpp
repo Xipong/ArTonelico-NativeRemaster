@@ -1,5 +1,6 @@
 #pragma once
 
+#include "at1_model_collection.hpp"
 #include "at1_scene_visibility.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/memory.hpp"
@@ -196,7 +197,7 @@ inline std::uint32_t dot(const Vector &row,const Vector &point) {
     return value;
 }
 
-inline Projection admit(unsigned object,float x_scale,bool apron,
+inline Projection admit(unsigned object,const at1_model_collection::Bounds &authored,float x_scale,bool apron,
                         bool need_depth,unsigned &status,int &credit) {
     constexpr unsigned context=0xc26870;
     const auto resolved=resolve(object+320,status,credit);
@@ -209,7 +210,7 @@ inline Projection admit(unsigned object,float x_scale,bool apron,
         if(need_depth) {
             const Vector camera_depth{camera[0][3],camera[1][3],camera[2][3],camera[3][3]};
             for(unsigned column=0;column<world.size();++column)result.depth_row[column]=dot(camera_depth,world[column]);
-            result.first_depth=dot(result.depth_row,read_aligned<Vector>(object+144));
+            result.first_depth=dot(result.depth_row,authored.lower);
         }
         return result;
     }
@@ -223,7 +224,7 @@ inline Projection admit(unsigned object,float x_scale,bool apron,
         std::numeric_limits<std::int32_t>::max(),std::numeric_limits<std::int32_t>::min()};
     unsigned far_count=0,behind_count=0;
     for(unsigned index=0;index<8;++index) {
-        const auto point=transform(projection,read_aligned<Vector>(object+144+16*index));
+        const auto point=transform(projection,authored.corner(index));
         if(!index)result.first_depth=point[3];
         const auto inverse_w=fp::div(one,point[3]).value;
         const auto x=fp::mul(point[0],inverse_w),y=fp::mul(point[1],inverse_w);

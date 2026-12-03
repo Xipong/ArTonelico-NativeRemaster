@@ -1,6 +1,10 @@
 #pragma once
 
 #include "ps2/cpu.hpp"
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <vector>
 
 namespace ps2::at1_native_lzr {
 
@@ -16,6 +20,9 @@ enum class Result { Complete, Diagnostic, Suspended };
 // existing MMIO routing; the original caller owns allocation, prologue,
 // error reporting and epilogue. Suspended already publishes pc | kUnwind.
 Result decode(Cpu &c, Continuation from);
+
+// Decode an owned resource span without placing it in guest memory.
+std::vector<std::uint8_t> decode(std::span<const std::uint8_t> source, std::size_t maximum_size);
 
 // Optional bounded batching inside the native engine. A refusal leaves this
 // token boundary unchanged (possibly after earlier complete tokens), and the

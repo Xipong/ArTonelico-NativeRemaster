@@ -31,6 +31,7 @@ struct Result {
 // call stages the affected pages and publishes them together on success.
 Result free_clusters(std::span<const std::uint8_t> image);
 Result list(std::span<const std::uint8_t> image, std::string_view pattern, std::size_t skip, std::span<Entry> entries);
+Result count(std::span<const std::uint8_t> image, std::string_view pattern, std::size_t skip);
 Status stat(std::span<const std::uint8_t> image, std::string_view path, Entry &entry);
 Result read(std::span<const std::uint8_t> image, std::string_view path, std::size_t position,
             std::span<std::uint8_t> destination);

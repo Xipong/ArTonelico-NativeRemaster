@@ -8,6 +8,7 @@
 #include "at1_hip_game_pose.hpp"
 #include "at1_hip_textures.hpp"
 #include "at1_graphics_boot_source.hpp"
+#include "at1_model_collection.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/memory.hpp"
@@ -529,6 +530,172 @@ inline unsigned shape_source_address(unsigned file) {
     throw std::runtime_error("HiP model has no Shape source");
 }
 
+using at1_model_collection::Bounds;
+using at1_model_collection::BoundPoint;
+
+inline void include_bounds(Bounds &bounds,const BoundPoint &lower,const BoundPoint &upper) {
+    for(unsigned lane=0;lane<lower.size();++lane) {
+        bounds.lower[lane]=fp::vu_min(bounds.lower[lane],lower[lane]);
+        bounds.upper[lane]=fp::vu_max(bounds.upper[lane],upper[lane]);
+    }
+}
+
+inline unsigned authored_count(unsigned address) {
+    return unsigned(std::max(0,read<std::int32_t>(address)));
+}
+
+inline Bounds decode_model_bounds(unsigned shape,int &credit) {
+    Bounds bounds;
+    bool seeded=false;
+    const auto parts=authored_count(shape+12);
+    auto part=advance(shape,16);
+    // Keep virtual scheduling at the actual resource return. The descriptor
+    // lookup debts are computed from the indexes of the original walks.
+    credit+=4+unsigned(parts!=0)+103;
+    for(unsigned p=0;p<parts;++p) {
+        const auto end=next_record(part);
+        const auto sections=authored_count(part+12);
+        auto section=advance(part,16);
+        unsigned preceding_mesh_steps=0;
+        credit+=2+4+7*p+4+unsigned(sections!=0)+9;
+        for(unsigned s=0;s<sections;++s) {
+            if(section>=end || end-section<48)throw std::runtime_error("HiP bounds section escapes its part");
+            const auto meshes=authored_count(section+4);
+            auto mesh=first_mesh(section);
+            credit+=2+5+unsigned(s!=0)+preceding_mesh_steps+4+2*unsigned(meshes!=0)+5;
+            preceding_mesh_steps+=15+2*unsigned(meshes!=0)+8*meshes;
+            for(unsigned m=0;m<meshes;++m) {
+                if(mesh>=end || end-mesh<16)throw std::runtime_error("HiP bounds mesh escapes its part");
+                const auto next=next_record(mesh);
+                if(next>end)throw std::runtime_error("HiP bounds mesh extends past its part");
+                const auto count=authored_count(mesh+12);
+                const auto positions=advance(mesh,16);
+                if(std::uint64_t(count)*16>next-positions)
+                    throw std::runtime_error("HiP bounds vertices extend past their descriptor");
+                credit+=2+11+unsigned(m!=0)+7*m+3+5;
+                if(!seeded) {
+                    bounds.lower=bounds.upper=read<BoundPoint>(positions);
+                    seeded=true;
+                    credit+=14;
+                } else {
+                    const auto step=count<32 ? 1u : count/16;
+                    credit+=7+4*unsigned(count>=32)+2*unsigned(count!=0);
+                    for(unsigned vertex=0;vertex<count;vertex+=step) {
+                        const auto point=read<BoundPoint>(positions+16*vertex);
+                        include_bounds(bounds,point,point);
+                        credit+=19;
+                    }
+                }
+                mesh=next;
+            }
+            section=mesh;
+        }
+        part=end;
+    }
+    bounds.center=bounds.lower;
+    const auto half=ld32(0xa77b00);
+    for(unsigned axis=0;axis<3;++axis)
+        bounds.center[axis]=fp::mul(fp::add(bounds.lower[axis],bounds.upper[axis]),half);
+    return bounds;
+}
+
+inline void finish_model_bounds(Cpu &c) {
+    const auto frame=c.r[29].w[0];
+    const auto model=ld32(frame+36);
+    int credit=0;
+    const auto bounds=decode_model_bounds(physical(c.r[2].w[0]),credit);
+    at1_model_collection::prepare_bounds(model,bounds);
+    st32(model+288,0);
+    c.budget-=credit;
+    c.r[31].d[0]=ld64(frame+136);
+    set32(c.r[29],frame+144);
+    c.pc=c.r[31].w[0];
+}
+
+inline void expand_billboard_bounds(Cpu &c) {
+    const auto address=c.r[4].w[0];
+    auto bounds=at1_model_collection::bounds_at(address);
+    std::uint32_t radius=0;
+    for(unsigned axis=0;axis<3;++axis) {
+        for(const auto side:{bounds.lower[axis],bounds.upper[axis]}) {
+            const auto extent=fp::ee::sub(c.fcr31,side,bounds.center[axis])&fp::kAbs;
+            fpu_compare(c,fp::key(radius)<fp::key(extent));
+            if(c.fcr31&kFpuCondition)radius=extent;
+        }
+    }
+    for(unsigned axis=0;axis<3;++axis) {
+        bounds.lower[axis]=fp::ee::sub(c.fcr31,bounds.center[axis],radius);
+        bounds.upper[axis]=fp::ee::add(c.fcr31,radius,bounds.center[axis]);
+    }
+    bounds.lower[3]=bounds.upper[3]=ld32(0xa77b3c);
+    at1_model_collection::prepare_bounds(address,bounds);
+    at1_model_collection::face_camera(address,c.r[5].sw[0]);
+    c.budget-=160;
+    c.pc=c.r[31].w[0];
+}
+
+inline void store_bounds(unsigned stack,const Bounds &bounds) {
+    st128(stack,std::bit_cast<Reg128>(bounds.lower));
+    st128(stack+16,std::bit_cast<Reg128>(bounds.upper));
+}
+
+inline void field_camera_bounds(Cpu &c) {
+    using namespace at1_model_collection;
+    const auto first=c.r[5].w[0];
+    const auto count=unsigned(std::max<std::int64_t>(0,c.r[6].sd[0]));
+    const auto backdrop=[&](unsigned ordinal) {
+        const auto *model=registry.find(first+model_stride*ordinal);
+        return model && model->type==DrawClass::background;
+    };
+    unsigned ordinal=0;
+    int credit=5+2*unsigned(count!=0);
+    while(ordinal<count && backdrop(ordinal))++ordinal;
+    credit+=9*ordinal;
+    Bounds bounds;
+    if(ordinal<count) {
+        bounds=bounds_at(first+model_stride*ordinal);
+        credit+=25;
+        for(;ordinal<count;++ordinal) {
+            credit+=8;
+            if(backdrop(ordinal))continue;
+            const auto &current=bounds_at(first+model_stride*ordinal);
+            include_bounds(bounds,current.lower,current.upper);
+            credit+=15;
+        }
+        ++credit;
+    } else credit+=3;
+    const auto stack=c.r[29].w[0]-80;
+    set32(c.r[29],stack);
+    st64(stack+64,c.r[16].d[0]);
+    st64(stack+72,c.r[31].d[0]);
+    store_bounds(stack+32,bounds);
+    c.f[5]=bounds.lower[0];
+    c.budget-=credit;
+}
+
+inline void field_fog_bounds(Cpu &c) {
+    const auto state=c.r[4].w[0], first=state+1040;
+    const auto room=ld32(state+62040);
+    const auto count=authored_count(state+62444+4*room);
+    Bounds bounds;
+    if(count) {
+        bounds=at1_model_collection::bounds_at(first);
+        for(unsigned ordinal=0;ordinal<count;++ordinal) {
+            const auto &current=at1_model_collection::bounds_at(first+at1_model_collection::model_stride*ordinal);
+            include_bounds(bounds,current.lower,current.upper);
+        }
+    }
+    const auto stack=c.r[29].w[0]-64;
+    set32(c.r[29],stack);
+    st64(stack+32,c.r[16].d[0]);
+    st64(stack+40,c.r[17].d[0]);
+    st64(stack+48,c.r[18].d[0]);
+    st64(stack+56,c.r[31].d[0]);
+    c.r[18].d[0]=c.r[4].d[0];
+    store_bounds(stack,bounds);
+    c.budget-=23+unsigned(count!=0)*12+17*count;
+}
+
 // The first coefficient in an eligible Shape section is shared game state.
 // AUV authors publish its two rates, while the applied scroll phase lives
 // here from the first animated model draw through the allocation's lifetime.
@@ -608,9 +775,81 @@ inline std::shared_ptr<const ScrollLayout> model_scroll_layout(unsigned file) {
     layout->channels=std::move(channels);
     return layout;
 }
+inline void bind_model_common(unsigned model,unsigned common) {
+    auto &entry=at1_model_collection::registry.bind_common(model,common);
+    entry.camera={read<scene_source::Matrix>(common),read<scene_source::Matrix>(common+64)};
+    auto &appearance=entry.appearance;
+    appearance.eye=read<at1_model_collection::MaterialVector>(common+192);
+    appearance.clip=read<at1_model_collection::MaterialVector>(common+224);
+    // The Common allocation already contains its other authored values.
+    appearance.color={read<std::uint32_t>(common+240),0x3d4ccccdu,fp::kOne,fp::kOne};
+}
+
+inline void model_uv_rate(unsigned model,unsigned axis,std::uint32_t rate) {
+    auto *entry=at1_model_collection::registry.find(model);
+    if(!entry)throw std::runtime_error("HiP texture motion has no model owner");
+    entry->appearance.rate[axis]=rate;
+}
+
+inline void model_color(unsigned model,unsigned source,std::uint32_t scale) {
+    auto *entry=at1_model_collection::registry.find(model);
+    if(!entry)throw std::runtime_error("HiP coloration has no model owner");
+    const auto color=read<at1_model_collection::MaterialVector>(source);
+    for(unsigned lane=0;lane<color.size();++lane)
+        entry->appearance.tint[lane]=fp::mul(color[lane],scale);
+}
+
+inline void model_fade_rgb(unsigned model,std::uint32_t amount) {
+    if(auto *entry=at1_model_collection::registry.find(model))
+        std::fill_n(entry->appearance.tint.begin(),3,amount);
+}
+
+inline void model_fade_alpha(unsigned model,std::uint32_t amount) {
+    if(auto *entry=at1_model_collection::registry.find(model))entry->appearance.tint[3]=amount;
+}
+
+inline unsigned advance_model_appearance(Cpu &c,unsigned address) {
+    auto *model=at1_model_collection::registry.find(address);
+    if(!model || !model->common)throw std::runtime_error("HiP draw has no model appearance owner");
+    auto &appearance=model->appearance;
+    appearance.eye=read<at1_model_collection::MaterialVector>(0xc26a00);
+    appearance.eye[3]=0;
+    appearance.clip=read<at1_model_collection::MaterialVector>(0xc26a40);
+    // Keep source-time credits at the next live AUV/draw boundary.
+    c.budget-=25+(model->program!=7 ? 2 : 0);
+    if(model->program==7 || model->program==10) {
+        std::copy(appearance.phase.begin(),appearance.phase.end(),appearance.eye.begin());
+        c.budget-=21+15+1;
+        for(unsigned axis=0;axis<appearance.phase.size();++axis) {
+            auto &phase=appearance.phase[axis];
+            phase=fp::ee::add(c.fcr31,phase,appearance.rate[axis]);
+            // A signed integral period yields |rate| <= 1. The source
+            // truncates each add, so a phase in [0,1) needs at most one wrap.
+            if(fp::key(phase)>=fp::key(fp::kOne)) {
+                phase=fp::ee::sub(c.fcr31,phase,fp::kOne);
+                c.budget-=6+axis;
+            }
+            const auto negative=fp::key(phase)<fp::key(0u);
+            fpu_compare(c,negative);
+            if(negative) {
+                phase=fp::ee::add(c.fcr31,phase,fp::kOne);
+                fpu_compare(c,false);
+                c.budget-=8;
+            }
+        }
+    }
+    c.budget-=4;
+    if(model->program==9 || model->program==10) {
+        appearance.color=appearance.tint;
+        c.budget-=6;
+    }
+    return model->program;
+}
+
 inline void advance_model_uv(Cpu &c) {
     const auto model=physical(c.r[4].w[0]), common=pointer(model+20);
     const auto layout=model_scroll_layout(pointer(model+76));
+    auto *appearance=at1_model_collection::registry.appearance_for(common);
     constexpr std::uint32_t period=0x3f800000u;
     unsigned destination=common+192;
     for(const auto address:layout->channels) {
@@ -623,9 +862,11 @@ inline void advance_model_uv(Cpu &c) {
                 offset=fp::ee::sub(c.fcr31,offset,period);
             while(fp::key(offset)<fp::key(0u))
                 offset=fp::ee::add(c.fcr31,offset,period);
-            // Common is still read by the model's real fog, clipping and
-            // lighting consumers when material phases overlap those rows.
-            if(ld32(destination+4*axis)!=offset)st32(destination+4*axis,offset);
+            // Coefficients can override other Common parameters, in section order.
+            if(appearance && destination==common+192)appearance->eye[axis]=offset;
+            else if(appearance && destination==common+224)appearance->clip[axis]=offset;
+            else if(appearance && destination==common+240)appearance->color[axis]=offset;
+            else if(ld32(destination+4*axis)!=offset)st32(destination+4*axis,offset);
         }
         destination+=16;
     }
@@ -725,14 +966,14 @@ inline void retire_model_order(Cpu &c) {
     c.budget-=15;
     c.pc=c.r[31].w[0];
 }
-inline void update_model_order(unsigned object,const DepthRow &row) {
+inline void update_model_order(unsigned object,const Bounds &bounds,const DepthRow &row) {
     object=physical(object);
     auto &shape=ordered_shapes.at(ordered_models.at(object));
     OrderProjection projection;
     projection.row=row;
-    projection.lower=projection.upper=projected_depth(projection.row,read<scene_source::Vector>(object+144));
+    projection.lower=projection.upper=at1_model_transform::dot(row,bounds.lower);
     for(unsigned i=1;i<9;++i) {
-        const auto depth=projected_depth(projection.row,read<scene_source::Vector>(object+144+16*i));
+        const auto depth=at1_model_transform::dot(row,i==8 ? bounds.center : bounds.corner(i));
         projection.lower=fp::vu_min(projection.lower,depth);
         projection.upper=fp::vu_max(projection.upper,depth);
     }
@@ -1287,10 +1528,33 @@ public:
                         const std::shared_ptr<const UvWords> &values,unsigned first) {
         assign(at,count,{0,0,first,values,{},false});
     }
-    void words(unsigned at,const void *data,unsigned count) {
-        assign(at,count,{});
+private:
+    void write_words(unsigned at,const void *data,unsigned count) {
         const auto *bytes=static_cast<const std::uint8_t *>(data);
         for(unsigned i=0;i<count;++i)inline_words_[(at+i)&uv_slot_mask]=uv_word(bytes+16*i);
+    }
+public:
+    void words(unsigned at,const void *data,unsigned count) {
+        assign(at,count,{});
+        write_words(at,data,count);
+    }
+    struct CommonWords {
+        std::array<UvWord,8> camera;
+        UvWord eye, clip, color;
+    };
+    void common(unsigned address,const std::uint8_t *data,const CommonWords *model=nullptr) {
+        assign(16,52,{});
+        if(model) {
+            std::copy(model->camera.begin(),model->camera.end(),inline_words_.begin()+16);
+            write_words(24,data+128,4);
+            write_words(29,data+208,1);
+            inline_words_[30]=model->clip;
+            inline_words_[31]=model->color;
+            write_words(32,data+256,36);
+        } else write_words(16,data,52);
+        // The eye parameter interpolates. Other Common words remain discrete.
+        const auto eye=model ? model->eye : uv_word(data+192);
+        literal(28,eye,true,address+192);
     }
     void words(unsigned at,std::span<const UvWord> values) {
         assign(at,unsigned(values.size()),{});
@@ -1467,13 +1731,20 @@ inline void bind_micro(unsigned state,bool publish=true) {
             binding.uv.literal(8,binding.headers[0]);binding.uv.literal(9,binding.headers[1]);
         }
     }
-    binding.common=pointer(state+44);source(binding.common,832);
+    binding.common=pointer(state+44);
+    const auto *common=source(binding.common,832).data();
     for(unsigned i=0;i<4;++i)binding.coefficients[i]=binding.common+128+16*i;
     if(publish) {
-        binding.uv.words(16,source(binding.common,832).data(),52);
-        // Common owns this continuous UV/eye parameter. Other raw words,
-        // including wrapped source/output headers, remain discrete values.
-        binding.uv.literal(28,uv_word(source(binding.common+192,16).data()),true,binding.common+192);
+        if(const auto *model=at1_model_collection::registry.model_for_common(binding.common)) {
+            const auto &appearance=model->appearance;
+            UvBoundary::CommonWords words{{},uv_word(appearance.eye.data()),uv_word(appearance.clip.data()),
+                uv_word(appearance.color.data())};
+            for(unsigned column=0;column<4;++column) {
+                words.camera[column]=uv_word(model->camera.combined[column].data());
+                words.camera[column+4]=uv_word(model->camera.view[column].data());
+            }
+            binding.uv.common(binding.common,common,&words);
+        } else binding.uv.common(binding.common,common);
     }
 }
 inline void author_part(Cpu &c) {
@@ -1539,25 +1810,26 @@ inline void begin_binding(unsigned) {
             throw std::runtime_error("HiP draw has no source Micro binding");
     }
 }
-inline scene_source::Camera model_camera(unsigned common,const scene_source::Matrix &combined) {
+inline at1_model_collection::ModelCamera common_camera(unsigned common) {
+    if(const auto *model=at1_model_collection::registry.model_for_common(common))return model->camera;
+    return {read<scene_source::Matrix>(common),read<scene_source::Matrix>(common+64)};
+}
+inline scene_source::Camera model_camera(unsigned common,const at1_model_collection::ModelCamera &matrices) {
     constexpr unsigned camera=0xc26870;
-    const auto view=read<scene_source::Matrix>(common+64);
     const auto projection=read<scene_source::Matrix>(camera);
-    if(combined==read<scene_source::Matrix>(camera+192) && view==read<scene_source::Matrix>(camera+64))
-        if(const auto known=field_camera::find_matrices(view,projection))return *known;
+    if(matrices.combined==read<scene_source::Matrix>(camera+192) && matrices.view==read<scene_source::Matrix>(camera+64))
+        if(const auto known=field_camera::find_matrices(matrices.view,projection))return *known;
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
-    return *field_camera::hold_matrices(common,combined,identity);
+    return *field_camera::hold_matrices(common,matrices.combined,identity);
 }
 inline scene_source::WorldModelState model_state(const scene_source::Matrix &normal,
-        const std::array<unsigned,4> &coefficients) {
+        const std::array<unsigned,4> &coefficients,const std::array<scene_source::Vector,4> &appearance,
+        const scene_source::Matrix &view_projection) {
     scene_source::WorldModelState result;
     result.program=program_index(binding.program);
-    result.camera=read<scene_source::Matrix>(binding.common);
+    result.camera=view_projection;
     result.normal=normal;
-    result.eye=read<scene_source::Vector>(binding.common+192);
-    result.fog=read<scene_source::Vector>(binding.common+208);
-    result.clip=read<scene_source::Vector>(binding.common+224);
-    result.color=read<scene_source::Vector>(binding.common+240);
+    result.eye=appearance[0];result.fog=appearance[1];result.clip=appearance[2];result.color=appearance[3];
     result.lights=read<scene_source::Basis>(binding.common+256);
     result.light_color=read<std::array<scene_source::Vector,4>>(binding.common+384);
     for(unsigned i=0;i<4;++i)result.coefficients[i]=coefficient_value(coefficients[i]);
@@ -1581,20 +1853,25 @@ inline bool same_model_state(const scene_source::WorldModelState &a,
 // program has no UV expression tied to ordered history.
 class InstanceParameters {
     const scene_source::Matrix &normal_;
+    const std::array<scene_source::Vector,4> &appearance_;
+    const scene_source::Matrix &view_projection_;
     std::array<unsigned,4> section_coefficients_;
     std::array<unsigned,4> sampled_coefficients_{};
     bool coefficients_changed_{};
     ModelStateLease current_;
 public:
-    InstanceParameters(const scene_source::Matrix &normal,const std::array<unsigned,4> &coefficients) noexcept
-        : normal_(normal),section_coefficients_(coefficients) {}
+    InstanceParameters(const scene_source::Matrix &normal,const std::array<unsigned,4> &coefficients,
+                       const std::array<scene_source::Vector,4> &appearance,
+                       const scene_source::Matrix &view_projection) noexcept
+        : normal_(normal),appearance_(appearance),view_projection_(view_projection),
+          section_coefficients_(coefficients) {}
     void bind_coefficients(const std::array<unsigned,4> &coefficients) noexcept {
         section_coefficients_=coefficients;
         coefficients_changed_=sampled_coefficients_!=section_coefficients_;
     }
     ModelStateLease get(const std::shared_ptr<scene_source::WorldUvValue> &uv,ModelStateLease *previous=nullptr) {
         if(current_ && !coefficients_changed_ && current_->uv==uv)return current_;
-        auto value=current_ ? *current_ : model_state(normal_,section_coefficients_);
+        auto value=current_ ? *current_ : model_state(normal_,section_coefficients_,appearance_,view_projection_);
         if(current_ && coefficients_changed_)for(unsigned i=0;i<section_coefficients_.size();++i)
             if(section_coefficients_[i]!=sampled_coefficients_[i])
                 value.coefficients[i]=coefficient_value(section_coefficients_[i]);
@@ -1699,17 +1976,27 @@ public:
         if(plan_.reverse_side)binding.input_side=!binding.input_side;
     }
 };
+inline std::array<scene_source::Vector,4> model_appearance(unsigned common) {
+    if(const auto *appearance=at1_model_collection::registry.appearance_for(common)) {
+        return {std::bit_cast<scene_source::Vector>(appearance->eye),
+            read<scene_source::Vector>(common+208),std::bit_cast<scene_source::Vector>(appearance->clip),
+            std::bit_cast<scene_source::Vector>(appearance->color)};
+    }
+    return read<std::array<scene_source::Vector,4>>(common+192);
+}
+
 inline void draw(Cpu &c,unsigned state) {
     begin_binding(state);
     const auto submit=at1_geometry::world_submit.load(std::memory_order_acquire);
     const auto submit_group=at1_geometry::world_batch_submit.load(std::memory_order_acquire);
     const auto submit_roster=at1_geometry::world_retained_submit.load(std::memory_order_acquire);
     if(!submit)throw std::runtime_error("HiP persistent scene consumer is unavailable");
-    const auto view_projection=read<scene_source::Matrix>(binding.common);
-    const auto camera=model_camera(binding.common,view_projection);
+    const auto matrices=common_camera(binding.common);
+    const auto &view_projection=matrices.combined;
+    const auto camera=model_camera(binding.common,matrices);
     const auto shader_program=program_index(binding.program);
     const auto mode=uv_mode(shader_program);
-    const auto appearance=read<std::array<scene_source::Vector,4>>(binding.common+192);
+    const auto appearance=model_appearance(binding.common);
     const auto common_attributes=read<std::uint32_t>(binding.common+216);
     const auto prepare_uv=at1_geometry::world_uv_prepare.load(std::memory_order_acquire);
     const auto clip=pointer(state+12);
@@ -1732,7 +2019,7 @@ inline void draw(Cpu &c,unsigned state) {
         auto coefficients=binding.coefficients;
         const auto &model=transform.world;
         PartUvEvaluation animation(*part,mode,common_attributes);
-        InstanceParameters parameters(transform.normal,coefficients);
+        InstanceParameters parameters(transform.normal,coefficients,appearance,view_projection);
         auto *retained=mode==UvMode::animated ? nullptr : &node.instance(part);
         std::shared_ptr<scene_source::WorldUvValue> uv;
         const bool grouped=part->meshes.size()>1;

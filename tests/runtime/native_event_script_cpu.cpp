@@ -1,4 +1,5 @@
 #include "at1_event_script.hpp"
+#include "at1_event_vm.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/generated.hpp"
 
@@ -18,6 +19,9 @@ LOAD(8, std::uint8_t) LOAD(16, std::uint16_t) LOAD(32, std::uint32_t) LOAD(64, s
 STORE(8, std::uint8_t) STORE(16, std::uint16_t) STORE(32, std::uint32_t) STORE(64, std::uint64_t)
 #undef STORE
 bool preempt(Cpu &) { throw std::runtime_error("unexpected preemption"); }
+void at1_event_vm::publish_labels(std::uint32_t, const ::at1::event::LabelIndex &) {
+    throw std::runtime_error("unexpected event link during resource loading");
+}
 } // namespace ps2
 
 namespace {

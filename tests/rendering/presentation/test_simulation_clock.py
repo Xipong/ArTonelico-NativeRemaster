@@ -22,5 +22,6 @@ def test_host_pacing_posts_sources_and_preserves_game_cadence(tmp_path):
     source.write_text(fixture.replace('/* PRODUCTION_PACE */', scope(host, 'void pace(')))
     binary = tmp_path / 'host-pacing'
     subprocess.run(['c++', '-std=c++20', '-Wall', '-Wextra', '-Werror',
-                    '-I' + str(HOST), str(source), '-o', str(binary)], check=True)
+                    '-I' + str(HOST), '-I' + str(HOST.parent / 'runtime/include'),
+                    str(source), '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True, timeout=15)

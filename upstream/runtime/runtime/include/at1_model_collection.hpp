@@ -3,8 +3,10 @@
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <set>
 #include <utility>
 #include <vector>
@@ -13,21 +15,49 @@ namespace ps2::at1_model_collection {
 
 inline constexpr unsigned depth_count = 4096;
 inline constexpr unsigned frame_bytes = 16;
+inline constexpr unsigned model_stride = 608;
 
-struct ModelRecord {
-    static constexpr unsigned bytes = 608;
-    unsigned address;
+enum class DrawClass : unsigned {
+    foreground, scene_ordered, scene_ordered_with_depth, depth, overlay, background
+};
+enum class CollectionPhase : unsigned { background, foreground, ordered };
+enum class CameraFacing : unsigned { scene, translation, joint };
 
-    unsigned type() const { return ld32(address+88); }
-    bool visible() const { return !ld32(address+108); }
-    bool enabled() const { return ld32(address+512)!=0; }
-    bool loaded() const { return ld32(address+596)!=0; }
-    bool order_triangles() const { return ld32(address+96)!=0; }
-    unsigned material() const { return ld32(address+308); }
-    std::uint32_t projected_depth() const { return ld32(address+124); }
-    void set_visible(bool visible) const { st32(address+108,unsigned(!visible)); }
-    void set_projected_depth(std::uint32_t depth) const { st32(address+124,depth); }
-    void select_material(unsigned value) const { st32(address+44,value); }
+using BoundPoint = std::array<std::uint32_t,4>;
+struct Bounds {
+    BoundPoint lower{}, upper{}, center{};
+
+    BoundPoint corner(unsigned index) const {
+        return {index&1 ? upper[0] : lower[0],index&2 ? upper[1] : lower[1],
+            index&4 ? upper[2] : lower[2],index==7 ? upper[3] : lower[3]};
+    }
+};
+
+using MaterialVector = std::array<std::uint32_t,4>;
+using CameraMatrix = std::array<std::array<float,4>,4>;
+struct ModelCamera {
+    CameraMatrix combined{}, view{};
+};
+
+struct ModelAppearance {
+    std::array<std::uint32_t,2> phase{}, rate{};
+    MaterialVector tint{0x3f800000u,0x3f800000u,0x3f800000u,0x3f800000u};
+    MaterialVector eye{}, clip{}, color{};
+};
+
+struct Model {
+    unsigned address{};
+    DrawClass type{};
+    unsigned program{1};
+    bool ready{}, enabled{}, visible{};
+    std::uint32_t depth{};
+    std::uint64_t lifetime{};
+    Bounds bounds;
+    unsigned common{};
+    CameraFacing facing{};
+    unsigned facing_joint{};
+    ModelCamera camera;
+    ModelAppearance appearance;
 };
 
 struct ModelRange {
@@ -35,17 +65,184 @@ struct ModelRange {
 
     bool valid() const {
         const auto start=ram_address::offset(first);
-        return !count || (start<kRamSize && count<=(kRamSize-start)/ModelRecord::bytes);
+        return !count || (start<kRamSize && count<=(kRamSize-start)/model_stride);
     }
 
-    ModelRecord at(unsigned ordinal) const {
-        return {first+ModelRecord::bytes*ordinal};
+    unsigned address(unsigned ordinal) const {
+        return first+model_stride*ordinal;
     }
 };
+
+class Registry {
+    static CollectionPhase phase(DrawClass type) {
+        if(type==DrawClass::background)return CollectionPhase::background;
+        if(type==DrawClass::foreground)return CollectionPhase::foreground;
+        return CollectionPhase::ordered;
+    }
+
+    std::map<unsigned,Model> models;
+    std::map<unsigned,unsigned> common_owners;
+    std::array<std::set<unsigned>,3> indices;
+    std::uint64_t last_lifetime{};
+
+    std::set<unsigned> &index(DrawClass type) { return indices[unsigned(phase(type))]; }
+
+public:
+    Model *find(unsigned address) {
+        const auto it=models.find(ram_address::offset(address));
+        return it==models.end() ? nullptr : &it->second;
+    }
+
+    void publish(unsigned address, DrawClass type, unsigned program, bool ready=true) {
+        address=ram_address::offset(address);
+        if(address<16 || (address&15) || !ModelRange{address,1}.valid())
+            throw std::runtime_error("invalid native model identity");
+        const auto [it,inserted]=models.try_emplace(address,Model{address,type,program,ready,ready,false,0,0,
+            {},0,CameraFacing::scene,0,{},{}});
+        if(inserted) {
+            try { index(type).insert(address); }
+            catch(...) { models.erase(it); throw; }
+            it->second.lifetime=++last_lifetime;
+        }
+        else {
+            auto &model=it->second;
+            if(phase(model.type)!=phase(type)) {
+                index(type).insert(address);
+                index(model.type).erase(address);
+            }
+            model.type=type;
+            model.program=program;
+            if(ready && !model.ready)model.enabled=true;
+            model.ready=ready;
+        }
+    }
+
+    bool retire(unsigned address) {
+        const auto it=models.find(ram_address::offset(address));
+        if(it==models.end())return false;
+        const bool ready=it->second.ready;
+        if(it->second.common)common_owners.erase(it->second.common);
+        index(it->second.type).erase(it->first);
+        models.erase(it);
+        return ready;
+    }
+
+    Model &bind_common(unsigned address,unsigned common) {
+        auto *model=find(address);
+        common=ram_address::offset(common);
+        if(!model || common<16 || (common&15) || common>kRamSize-832)
+            throw std::runtime_error("invalid native model appearance binding");
+        const auto [owner,inserted]=common_owners.try_emplace(common,model->address);
+        if(!inserted && owner->second!=model->address)
+            throw std::runtime_error("HiP Common has multiple model owners");
+        if(model->common && model->common!=common)common_owners.erase(model->common);
+        model->common=common;
+        return *model;
+    }
+
+    Model *model_for_common(unsigned common) {
+        const auto owner=common_owners.find(ram_address::offset(common));
+        if(owner==common_owners.end())return nullptr;
+        return find(owner->second);
+    }
+
+    ModelAppearance *appearance_for(unsigned common) {
+        if(auto *model=model_for_common(common))return &model->appearance;
+        return nullptr;
+    }
+
+    unsigned next(ModelRange range,unsigned ordinal,CollectionPhase phase) const {
+        const auto begin=ram_address::offset(range.first);
+        const auto &members=indices[unsigned(phase)];
+        auto candidate=members.lower_bound(begin+model_stride*ordinal);
+        const auto end=begin+model_stride*range.count;
+        while(candidate!=members.end() && *candidate<end) {
+            const auto displacement=*candidate-begin;
+            if(displacement%model_stride==0)return displacement/model_stride;
+            ++candidate;
+        }
+        return range.count;
+    }
+
+    void state(state::Stream &s) {
+        const auto record=[&](Model &model) {
+            s.pod(model.address); s.pod(model.type); s.pod(model.program); s.pod(model.ready);
+            s.pod(model.enabled); s.pod(model.visible); s.pod(model.depth);
+            s.pod(model.lifetime);
+            s.pod(model.bounds);
+            s.pod(model.common);
+            s.pod(model.facing);
+            s.pod(model.facing_joint);
+            s.pod(model.camera);
+            s.pod(model.appearance);
+        };
+        if(s.saving()) {
+            s.pod(last_lifetime);
+            s.count(models.size());
+            for(auto &[_,model]:models)record(model);
+            return;
+        }
+        Registry restored;
+        std::uint64_t lifetime{};
+        s.pod(lifetime);
+        const auto count=s.count(0);
+        std::set<std::uint64_t> lifetimes;
+        for(unsigned i=0;i<count;++i) {
+            Model model;
+            record(model);
+            if(model.address!=ram_address::offset(model.address) || restored.find(model.address) ||
+               !model.lifetime || model.lifetime>lifetime || !lifetimes.insert(model.lifetime).second ||
+               model.facing>CameraFacing::joint)
+                throw std::runtime_error("invalid native model identity");
+            restored.publish(model.address,model.type,model.program,model.ready);
+            *restored.find(model.address)=model;
+            if(model.common)restored.bind_common(model.address,model.common);
+        }
+        restored.last_lifetime=lifetime;
+        *this=std::move(restored);
+    }
+
+    bool known_lifetime(std::uint64_t value) const { return value && value<=last_lifetime; }
+};
+
+inline Registry registry;
+inline void publish(unsigned address,unsigned type,unsigned program,bool ready=true) {
+    registry.publish(address,static_cast<DrawClass>(type),program,ready);
+}
+inline bool retire(unsigned address) { return registry.retire(address); }
+inline void prepare_bounds(unsigned address,const Bounds &bounds) {
+    if(!registry.find(address))publish(address,unsigned(DrawClass::foreground),1,false);
+    registry.find(address)->bounds=bounds;
+}
+inline const Bounds &bounds_at(unsigned address) {
+    if(const auto *model=registry.find(address))return model->bounds;
+    throw std::runtime_error("model bounds have no owner");
+}
+inline void face_camera(unsigned address,std::int32_t joint) {
+    auto *model=registry.find(address);
+    if(!model)throw std::runtime_error("HiP billboard has no model owner");
+    model->facing=joint<0 ? CameraFacing::translation : CameraFacing::joint;
+    model->facing_joint=joint<0 ? 0u : unsigned(joint);
+}
+inline void enable(unsigned address,bool enabled) {
+    if(auto *model=registry.find(address))model->enabled=enabled;
+}
+inline unsigned program(unsigned address) {
+    if(auto *model=registry.find(address))return model->program;
+    throw std::runtime_error("model program has no owner");
+}
+inline unsigned micro_selection(unsigned selector) {
+    // The Micro node's borrowed pointer identifies the model which supplied
+    // the program. Other Micro nodes pass their own independent authored word.
+    constexpr unsigned program_link=44;
+    if(const auto *model=registry.find(selector-program_link))return model->program;
+    return ld32(selector);
+}
 
 struct Entry {
     std::uint32_t ordinal;
     std::uint32_t depth;
+    std::uint64_t lifetime;
 
     // The source walks ascending keys and inserts each ordinal at
     // the front of its bucket.
@@ -112,7 +309,10 @@ inline void discard_thread(int thread) {
         if(pass.active && pass.thread==thread) pass.release();
 }
 
-inline void reset() { passes.clear(); }
+inline void reset() {
+    passes.clear();
+    registry={};
+}
 
 inline void source_state(state::Stream &s) {
     s.tag("modelcol");
@@ -137,10 +337,13 @@ inline void source_state(state::Stream &s) {
         s.vec(pass.entries);
     };
     if(s.saving()) {
+        registry.state(s);
         s.count(std::count_if(passes.begin(),passes.end(),[](const auto &pass){return pass.active;}));
         for(auto &pass:passes) if(pass.active) record(pass);
         return;
     }
+    Registry restored_registry;
+    restored_registry.state(s);
     const auto count=s.count(0);
     std::deque<Pass> restored;
     std::set<std::pair<int,std::uint32_t>> owners;
@@ -148,15 +351,17 @@ inline void source_state(state::Stream &s) {
         auto &pass=restored.emplace_back();
         record(pass);
         if(pass.thread<0 || !owners.emplace(pass.thread,pass.frame).second ||
-           !pass.models.valid() || pass.clock_remaining>kRamSize/ModelRecord::bytes ||
+           !pass.models.valid() || pass.clock_remaining>kRamSize/model_stride ||
            pass.ordinal>pass.models.count || pass.entries.size()>pass.models.count ||
            pass.cursor>pass.entries.size() || pass.next_depth>depth_count ||
            std::any_of(pass.entries.begin(),pass.entries.end(),[&](const auto &entry) {
-               return entry.depth>=depth_count || entry.ordinal>=pass.models.count;
+               return entry.depth>=depth_count || entry.ordinal>=pass.models.count ||
+                   !restored_registry.known_lifetime(entry.lifetime);
            }))
             throw std::runtime_error("invalid native model collection continuation");
         pass.active=true;
     }
+    registry=std::move(restored_registry);
     passes.swap(restored);
 }
 

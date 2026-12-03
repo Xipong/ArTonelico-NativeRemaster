@@ -1,5 +1,6 @@
 #pragma once
 
+#include "at1/event.hpp"
 #include "ps2/fpu.hpp"
 #include <array>
 #include <cstdint>
@@ -101,6 +102,8 @@ struct Overlay {
 struct EventContext {
     WaitSlot wait;
     std::array<Overlay, 3> overlays{};
+    std::array<std::uint32_t, ::at1::event::label_slots> labels{};
+    std::uint32_t label_words{}, branch_selector{};
     std::uint8_t progressing{};
     int thread{};
 

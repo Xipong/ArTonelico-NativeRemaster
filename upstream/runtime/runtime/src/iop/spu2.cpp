@@ -5,6 +5,7 @@
 #include "kernel.hpp"
 #include "native_adpcm.hpp"
 #include "native_pcm.hpp"
+#include "voice_dsp.hpp"
 #include "../load_stats.hpp"
 #include "ps2/os.hpp"
 
@@ -43,26 +44,9 @@ constexpr unsigned kSpuLine = 9;
 constexpr std::uint32_t kRingWords = 0x200;
 static_assert(kRingWords % kBatch == 0, "a batch must not straddle the ring end");
 
-enum Phase { kOff, kAttack, kDecay, kSustain, kRelease };
-
-struct Envelope {
-    int counter = 0;
-    std::int32_t level = 0;
-
-    void step(int rate, bool decrease, bool exponential) {
-        const int shift = rate >> 2;
-        int cycles = 1 << std::max(0, shift - 11);
-        if (exponential && !decrease && level > 0x6000) cycles *= 4;
-        if (++counter < cycles) return;
-        counter = 0;
-        int delta = (decrease ? -8 + (rate & 3) : 7 - (rate & 3)) << std::max(0, 11 - shift);
-        // The chip scales an exponential decrease with a shift, which rounds down. A division rounds to 0, which made the step 0 once
-        // the step times the level fell under 0x8000, so a release stopped short (at 4095 for rates 44 and up, lower for faster ones) and the voice never
-        // went off: ENVX never read 0 and Digital Devil Saga's sound driver stopped starting effects (a wall switch made no sound).
-        if (exponential && decrease) delta = (delta * level) >> 15;
-        level = std::clamp(level + delta, 0, 0x7FFF);
-    }
-};
+using audio::voice_dsp::Envelope;
+using audio::voice_dsp::Phase;
+using enum audio::voice_dsp::Phase;
 
 struct Voice {
     std::uint16_t voll = 0, volr = 0, pitch = 0, adsr1 = 0, adsr2 = 0;
@@ -104,6 +88,11 @@ Core g_cores[2];
 bool g_block_end[2][24][2];
 std::int16_t g_history[2][24][3] = {}; // last three samples of the preceding decoded block
 std::int32_t g_reverb_history[2][2] = {}; // previous 24 kHz wet output, interpolated at 48 kHz
+struct CinematicReverb {
+    bool saved{}, studio_large{};
+    std::array<std::uint16_t, 2> depth{};
+};
+CinematicReverb g_cinematic_reverb;
 
 std::int16_t *history(const Voice &v) {
     const int c = &v >= g_cores[1].voices ? 1 : 0;
@@ -117,6 +106,7 @@ bool *block_end(const Voice &v) {
 std::uint16_t g_spdif_out = 0, g_spdif_mode = 0, g_spdif_media = 0;
 std::function<void(const std::int16_t *, std::size_t)> g_sink;
 NativeStreamInput g_native_stream_input;
+NativeSequenceInput g_native_sequence_input;
 std::function<void()> g_output_discontinuity_sink;
 std::uint64_t g_next_tick = 0;
 bool g_tick_pending = false;
@@ -224,29 +214,6 @@ void key_on(Voice &v) {
     check_irq(v.block[0], 8);
 }
 
-void update_envelope(Voice &v) {
-    Envelope &e = v.env;
-    switch (v.phase) {
-    case kAttack:
-        e.step((v.adsr1 >> 8) & 0x7F, false, v.adsr1 & 0x8000u);
-        if (e.level >= 0x7FFF) v.phase = kDecay;
-        break;
-    case kDecay:
-        e.step(((v.adsr1 >> 4) & 0xF) << 2, true, true);
-        if (e.level <= ((v.adsr1 & 0xF) + 1) * 0x800) v.phase = kSustain;
-        break;
-    case kSustain:
-        e.step((v.adsr2 >> 6) & 0x7F, v.adsr2 & 0x4000u, v.adsr2 & 0x8000u);
-        break;
-    case kRelease:
-        e.step((v.adsr2 & 0x1F) << 2, true, v.adsr2 & 0x20u);
-        if (e.level <= 0) v.phase = kOff;
-        break;
-    default:
-        break;
-    }
-}
-
 std::int32_t volume(std::uint16_t reg, Envelope &e) {
     if (!(reg & 0x8000u)) return static_cast<std::int16_t>(reg << 1);
     e.step(reg & 0x7F, reg & 0x2000u, reg & 0x4000u);
@@ -289,93 +256,6 @@ Routing routing(const Core &k) {
     return r;
 }
 
-// Sony Gaussian polyphase kernel, independently generated from Near's public-domain
-// analytic generator (credit nocash/Ryphecha):
-// https://forums.nesdev.org/viewtopic.php?t=10586&start=30
-// All 1024 mapped taps and per-product >>15 rounding agree with PCSX2 SPU2
-// at 9fe8235edaf38a257fbe464fec0f1d664f607346 (interpolate_table.h, Mixer.cpp).
-// These are fixed coefficients, not a runtime floating-point approximation.
-constexpr std::int16_t kGaussian[512] = {
-    -1, -1, -1, -1, -1, -1, -1, -1,
-    -1, -1, -1, -1, -1, -1, -1, -1,
-    0, 0, 0, 0, 0, 0, 0, 1,
-    1, 1, 1, 2, 2, 2, 3, 3,
-    3, 4, 4, 5, 5, 6, 7, 7,
-    8, 9, 9, 10, 11, 12, 13, 14,
-    15, 16, 17, 18, 19, 21, 22, 24,
-    25, 27, 28, 30, 32, 33, 35, 37,
-    39, 41, 44, 46, 48, 51, 53, 56,
-    58, 61, 64, 67, 70, 73, 77, 80,
-    84, 87, 91, 95, 99, 103, 107, 111,
-    116, 120, 125, 130, 135, 140, 145, 150,
-    156, 161, 167, 173, 179, 186, 192, 199,
-    205, 212, 219, 227, 234, 242, 250, 257,
-    266, 274, 283, 291, 300, 309, 319, 328,
-    338, 348, 358, 369, 379, 390, 401, 412,
-    424, 436, 448, 460, 473, 485, 498, 512,
-    525, 539, 553, 567, 582, 597, 612, 627,
-    643, 659, 675, 692, 708, 726, 743, 761,
-    779, 797, 816, 835, 854, 874, 894, 914,
-    935, 956, 977, 999, 1020, 1043, 1066, 1089,
-    1112, 1136, 1160, 1184, 1209, 1234, 1260, 1286,
-    1312, 1339, 1366, 1394, 1422, 1450, 1479, 1508,
-    1537, 1567, 1598, 1628, 1660, 1691, 1723, 1756,
-    1789, 1822, 1856, 1890, 1924, 1959, 1995, 2031,
-    2067, 2104, 2141, 2179, 2217, 2256, 2295, 2334,
-    2374, 2415, 2456, 2497, 2539, 2582, 2624, 2668,
-    2712, 2756, 2801, 2846, 2892, 2938, 2985, 3032,
-    3079, 3128, 3176, 3225, 3275, 3325, 3376, 3427,
-    3479, 3531, 3584, 3637, 3691, 3745, 3799, 3855,
-    3910, 3967, 4023, 4081, 4138, 4197, 4255, 4315,
-    4374, 4435, 4495, 4557, 4619, 4681, 4744, 4807,
-    4871, 4935, 5000, 5065, 5131, 5197, 5264, 5332,
-    5399, 5468, 5536, 5606, 5676, 5746, 5817, 5888,
-    5959, 6032, 6104, 6177, 6251, 6325, 6400, 6475,
-    6550, 6626, 6702, 6779, 6856, 6934, 7012, 7091,
-    7170, 7249, 7329, 7409, 7490, 7571, 7653, 7735,
-    7817, 7900, 7983, 8066, 8150, 8234, 8319, 8404,
-    8489, 8575, 8661, 8748, 8834, 8922, 9009, 9097,
-    9185, 9273, 9362, 9451, 9541, 9630, 9720, 9811,
-    9901, 9992, 10083, 10174, 10266, 10358, 10450, 10542,
-    10635, 10727, 10820, 10913, 11007, 11100, 11194, 11288,
-    11382, 11476, 11571, 11665, 11760, 11855, 11950, 12045,
-    12140, 12236, 12331, 12427, 12522, 12618, 12714, 12809,
-    12905, 13001, 13097, 13193, 13289, 13385, 13481, 13577,
-    13673, 13769, 13865, 13961, 14056, 14152, 14248, 14343,
-    14439, 14534, 14630, 14725, 14820, 14915, 15010, 15104,
-    15199, 15293, 15387, 15481, 15575, 15669, 15762, 15855,
-    15948, 16041, 16133, 16226, 16317, 16409, 16500, 16592,
-    16682, 16773, 16863, 16953, 17042, 17131, 17220, 17308,
-    17396, 17484, 17571, 17658, 17744, 17830, 17916, 18001,
-    18086, 18170, 18254, 18337, 18420, 18502, 18584, 18665,
-    18746, 18826, 18905, 18985, 19063, 19141, 19219, 19295,
-    19372, 19447, 19522, 19597, 19671, 19744, 19816, 19888,
-    19959, 20030, 20100, 20169, 20238, 20306, 20373, 20439,
-    20505, 20570, 20634, 20698, 20760, 20822, 20884, 20944,
-    21004, 21063, 21121, 21178, 21235, 21290, 21345, 21399,
-    21452, 21505, 21556, 21607, 21657, 21706, 21754, 21801,
-    21848, 21893, 21938, 21982, 22025, 22066, 22107, 22148,
-    22187, 22225, 22262, 22299, 22334, 22369, 22402, 22435,
-    22467, 22498, 22527, 22556, 22584, 22611, 22637, 22662,
-    22686, 22709, 22731, 22752, 22772, 22791, 22809, 22826,
-    22842, 22857, 22872, 22885, 22897, 22908, 22918, 22927,
-    22935, 22942, 22948, 22953, 22957, 22960, 22962, 22963,
-};
-
-// The four chronological taps are [current-3, current-2, current-1, current].
-// Keep the chip/reference's causal delay and 8-bit fractional phase, including
-// its small DC attenuation. Do not normalize the table or substitute a single
-// shift after summation: each signed product rounds down independently.
-std::int32_t gaussian_sample(const Voice &v, const std::int16_t *previous, std::uint32_t position) {
-    const int index = static_cast<int>(position >> 12);
-    const unsigned phase = (position & 0xFF0u) >> 4;
-    const auto sample = [&](int offset) -> std::int32_t { return offset < 0 ? previous[3 + offset] : v.buffer[offset]; };
-    return ((kGaussian[255 - phase] * sample(index - 3)) >> 15) +
-           ((kGaussian[511 - phase] * sample(index - 2)) >> 15) +
-           ((kGaussian[256 + phase] * sample(index - 1)) >> 15) +
-           ((kGaussian[phase] * sample(index)) >> 15);
-}
-
 // Adapted from exoteric33/ps2-native-recomp 82b8f2f8 (MIT; see upstream/runtime/LICENSE).
 // The noise generator, one per core, as the public PlayStation hardware documentation (nocash's psx-spx, "SPU Noise Generator")
 // describes the first PlayStation's: a 16-bit shift register that takes in one new bit (the inverted parity of bits 15, 12, 11 and 10)
@@ -415,7 +295,7 @@ void render_voice(Voice &v, unsigned voice, const Routing &route, std::int32_t (
     std::uint32_t position = v.position;
     for (unsigned n = 0; n < kBatch; ++n) {
         if (v.phase == kOff) break;
-        const std::int32_t sample = noise ? noise[n] : gaussian_sample(v, previous, position);
+        const std::int32_t sample = noise ? noise[n] : audio::voice_dsp::gaussian_sample(v.buffer, previous, position);
         position += step;
         while ((position >> 12) >= 28) {
             position -= 28u << 12;
@@ -434,7 +314,7 @@ void render_voice(Voice &v, unsigned voice, const Routing &route, std::int32_t (
             check_irq(v.block[0], 8);
             decode_block(v, v.buffer + 28);
         }
-        update_envelope(v);
+        audio::voice_dsp::update_envelope(v.env, v.phase, v.adsr1, v.adsr2);
         const std::int32_t out = sample * v.env.level >> 15;
         if (raw) raw[n] = clamp16(out);
         // the volume sweeps step once per sample whatever the voice is sent to
@@ -610,16 +490,49 @@ std::int32_t master(std::uint16_t reg) { return reg & 0x8000u ? 0x7FFF : static_
 // The master block from 0x10 on is kept in the unused end of the core's register array (0x3E0 on), so a saved state needs nothing new
 // (a state saved before this existed has no volumes in it: its reverb stays silent until the game sets the reverb again).
 enum { kRevAddress = 0x2E4, kRevVolume = 0x3E4 };
+constexpr std::array<std::uint16_t, 22> studio_taps{
+    0xe3, 0xa9, 0xdfb, 0xb58, 0xd09, 0xa3c, 0xbd9, 0x973, 0xb59, 0x8da, 0x8d9,
+    0x5e9, 0x7ec, 0x4b0, 0x6ef, 0x3d2, 0x5ea, 0x31d, 0x31c, 0x238, 0x154, 0xaa};
+constexpr std::array<std::uint16_t, 10> studio_coefficients{
+    0x6f60, 0x4fa8, 0xbce0, 0x4510, 0xbef0, 0xa680, 0x5680, 0x52c0, 0x8000, 0x8000};
 enum { kApf1Size, kApf2Size, kSameLDst, kSameRDst, kComb1L, kComb1R, kComb2L, kComb2R, kSameLSrc, kSameRSrc, kDiffLDst, kDiffRDst, kComb3L, kComb3R,
        kComb4L, kComb4R, kDiffLSrc, kDiffRSrc, kApf1LDst, kApf1RDst, kApf2LDst, kApf2RDst };
 enum { kVolIir, kVolComb1, kVolComb2, kVolComb3, kVolComb4, kVolWall, kVolApf1, kVolApf2, kVolInL, kVolInR };
+
+constexpr unsigned studio_words = 0x37f0;
+constexpr std::array<std::uint16_t, 22> off_taps{
+    0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+constexpr std::array<std::uint16_t, 10> off_coefficients{};
+
+std::uint32_t effect_end(const Core &core) {
+    return ((std::uint32_t(core.regs[0x33c >> 1]) << 16) | 0xffffu) & kRamMask;
+}
+
+void set_effect_address(Core &core, unsigned reg, std::uint32_t value) {
+    core.regs[reg >> 1] = static_cast<std::uint16_t>(value >> 16);
+    core.regs[(reg + 2) >> 1] = static_cast<std::uint16_t>(value);
+}
+
+void set_reverb_preset(Core &core, bool studio_large) {
+    const auto &taps = studio_large ? studio_taps : off_taps;
+    const auto &coefficients = studio_large ? studio_coefficients : off_coefficients;
+    for (unsigned tap = 0; tap < taps.size(); ++tap)
+        set_effect_address(core, kRevAddress + tap * 4, taps[tap] * 4u);
+    std::ranges::copy(coefficients, core.regs + (kRevVolume >> 1));
+    const auto size = studio_large ? studio_words : 8u;
+    set_effect_address(core, 0x2e0, effect_end(core) + 1 - size);
+}
+
+void clear_studio_work(const Core &core) {
+    std::fill_n(g_ram.begin() + effect_end(core) + 1 - studio_words, studio_words, 0);
+}
 
 std::int32_t mul15(std::int32_t sample, std::uint16_t volume) { return scale15(sample, static_cast<std::int16_t>(volume)); }
 
 // The 'out' of 32 samples for the 32 samples of the wet side 'in'. step_base counts the reverb steps from the start of the run.
 void run_reverb(Core &k, std::uint64_t step_base, const std::int32_t (*in)[2], std::int32_t (*out)[2], std::int32_t (&last)[2]) {
     const auto reg32 = [&k](std::uint32_t off) { return static_cast<std::uint32_t>(k.regs[off >> 1]) << 16 | k.regs[(off + 2) >> 1]; };
-    const std::uint32_t start = reg32(0x2E0) & kRamMask, end = ((static_cast<std::uint32_t>(k.regs[0x33C >> 1]) << 16) | 0xFFFFu) & kRamMask;
+    const std::uint32_t start = reg32(0x2E0) & kRamMask, end = effect_end(k);
     const std::uint32_t size = end >= start ? end - start + 1u : 0u;
     if (size < 64) {
         for (unsigned n = 0; n < kBatch; ++n) out[n][0] = out[n][1] = 0;
@@ -703,6 +616,8 @@ void tick() {
     std::int16_t rings[2][8][kBatch] = {};
     std::int32_t stream[kBatch][2]{};
     const bool stream_present = g_native_stream_input && g_native_stream_input(stream, kBatch);
+    if (g_native_sequence_input)
+        g_native_sequence_input(g_next_tick, {{sum[0], sum[1]}, {wet[0], wet[1]}}, kBatch);
     static const bool count = std::getenv("PS2_SPU2_COUNT") != nullptr;
     static std::uint64_t ticks = 0, active = 0, phases[5] = {};
     for (int c = 0; c < 2; ++c) {
@@ -995,6 +910,7 @@ void reset() {
     std::memset(g_block_end, 0, sizeof g_block_end);
     std::memset(g_history, 0, sizeof g_history);
     std::memset(g_reverb_history, 0, sizeof g_reverb_history);
+    g_cinematic_reverb = {};
     g_spdif_out = g_spdif_mode = g_spdif_media = 0;
     g_next_tick = 0;
     g_tick_pending = false;
@@ -1109,6 +1025,88 @@ void dma_stop(int core) {
 
 void set_sink(std::function<void(const std::int16_t *, std::size_t)> sink) { g_sink = std::move(sink); }
 void set_native_stream_input(NativeStreamInput input) { g_native_stream_input = input; }
+void set_native_sequence_input(NativeSequenceInput input) {
+    g_native_sequence_input = input;
+    if (input) keep_ticking();
+}
+bool sequence_studio_reverb(unsigned core) {
+    const auto &source = g_cores[core];
+    for (unsigned tap = 0; tap < studio_taps.size(); ++tap) {
+        const auto reg = (kRevAddress + tap * 4) >> 1;
+        if (source.regs[reg] || source.regs[reg + 1] != studio_taps[tap] * 4u) return false;
+    }
+    return std::equal(studio_coefficients.begin(), studio_coefficients.end(), source.regs + (kRevVolume >> 1));
+}
+
+void set_sequence_studio_reverb(unsigned core) {
+    // Re-selecting the active preset leaves its delay line and wet levels intact.
+    if (sequence_studio_reverb(core)) return;
+    auto &source = g_cores[core];
+    set_reverb_preset(source, true);
+    clear_studio_work(source);
+    std::ranges::fill(g_reverb_history[core], 0);
+    set_sequence_reverb_depth(core, 0);
+}
+
+void set_sequence_reverb_depth(unsigned core, std::uint16_t amount) {
+    g_cores[core].evol[0] = g_cores[core].evol[1] = amount;
+}
+
+bool voice_transfer_active(unsigned core) {
+    return (g_cores[core].attr & 0x30u) || g_cores[core].admas;
+}
+
+void configure_game_mixer(bool clear_work) {
+    for (unsigned index = 0; index < 2; ++index) {
+        auto &core = g_cores[index];
+        core.regs[0x33c >> 1] = index == 0 ? 8 : 0;
+        set_reverb_preset(core, false);
+        // The preset is replaced even if DMA prevents clearing its RAM now.
+        std::ranges::fill(g_reverb_history[index], 0);
+        // The game explicitly clears the Studio Large work area even though
+        // the selected preset is now Off.
+        if (clear_work) {
+            check_irq(effect_end(core) + 1 - studio_words, studio_words);
+            clear_studio_work(core);
+        }
+        write_core(index, 0x19a, core.attr | 0x80u);
+        core.mvol[0] = core.mvol[1] = 0x3fff;
+        set_sequence_reverb_depth(index, 0x3fff);
+    }
+    // The game selects analog output after setting both cores.
+    g_spdif_out = (g_spdif_out & 0xfe57u) | 0x20u;
+    g_spdif_mode = (g_spdif_mode & 0x67fdu) | 0x800u;
+    g_spdif_media = 0x200;
+}
+
+void clear_game_reverb_work() {
+    for (unsigned index = 0; index < 2; ++index) {
+        const auto &core = g_cores[index];
+        check_irq(effect_end(core) + 1 - studio_words, studio_words);
+        clear_studio_work(core);
+        std::ranges::fill(g_reverb_history[index], 0);
+    }
+}
+
+void begin_cinematic_audio() {
+    const auto &core = g_cores[0];
+    g_cinematic_reverb = {true, sequence_studio_reverb(0), {core.evol[0], core.evol[1]}};
+    for (unsigned index = 0; index < 2; ++index) {
+        write_core(index, 0x19a, g_cores[index].attr & ~0x80u);
+        set_sequence_reverb_depth(index, 0);
+    }
+}
+
+void end_cinematic_audio(bool clear_work) {
+    if (!g_cinematic_reverb.saved) throw std::runtime_error("Missing movie reverb settings");
+    configure_game_mixer(clear_work);
+    auto &core = g_cores[0];
+    set_reverb_preset(core, g_cinematic_reverb.studio_large);
+    core.evol[0] = g_cinematic_reverb.depth[0];
+    core.evol[1] = g_cinematic_reverb.depth[1];
+    g_cinematic_reverb = {};
+}
+
 void set_output_discontinuity_sink(std::function<void()> sink) { g_output_discontinuity_sink = std::move(sink); }
 void output_discontinuity() { if (g_output_discontinuity_sink) g_output_discontinuity_sink(); }
 
@@ -1190,6 +1188,9 @@ void state(ps2::state::Stream &s) {
     s.pod(g_spdif_media);
     s.pod(g_next_tick);
     s.pod(g_tick_pending);
+    s.pod(g_cinematic_reverb.saved);
+    s.pod(g_cinematic_reverb.studio_large);
+    s.pod(g_cinematic_reverb.depth);
 }
 
 }

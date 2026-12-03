@@ -34,6 +34,7 @@ std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
 std::uint8_t slow_ld8(std::uint32_t) { throw std::runtime_error("unexpected slow byte read"); }
 std::uint16_t slow_ld16(std::uint32_t) { throw std::runtime_error("unexpected slow halfword read"); }
 void slow_st8(std::uint32_t,std::uint8_t) { throw std::runtime_error("unexpected slow byte write"); }
+void slow_st16(std::uint32_t,std::uint16_t) { throw std::runtime_error("unexpected slow halfword write"); }
 std::uint64_t slow_ld64(std::uint32_t) { throw std::runtime_error("unexpected slow doubleword read"); }
 void slow_ld128(std::uint32_t,Reg128 &) { throw std::runtime_error("unexpected slow quadword read"); }
 std::uint32_t slow_ld32(std::uint32_t) { throw std::runtime_error("unexpected slow read"); }
@@ -64,14 +65,23 @@ namespace at1_mono_audio {
 void reset() { ++archive_audio_resets; }
 void source_state(ps2::state::Stream &s) { s.tag("afs-audio"); }
 }
+namespace at1_sequence_source {
+void reset() {}
+void source_state(ps2::state::Stream &s) { s.tag("game-sampled-sequences"); }
+}
 namespace at1_archive_io {
 void reset() {}
 void source_state(ps2::state::Stream &s) { s.tag("rpk-read"); bool active=false; s.pod(active); }
+}
+namespace at1_movie_file {
+void reset() {}
+void source_state(ps2::state::Stream &s) { s.tag("movie-io"); }
 }
 namespace iop::sio2 {
 [[noreturn]] void unexpected_card_io() { throw std::runtime_error("unexpected mounted card access"); }
 card::Result card_capacity() { unexpected_card_io(); }
 card::Result list_card_files(std::string_view, std::size_t, std::span<card::Entry>) { unexpected_card_io(); }
+card::Result count_card_files(std::string_view, std::size_t) { unexpected_card_io(); }
 card::Status stat_card_file(std::string_view, card::Entry &) { unexpected_card_io(); }
 card::Result read_card_data(std::string_view, std::size_t, std::span<std::uint8_t>) { unexpected_card_io(); }
 card::Result write_card_data(std::string_view, std::size_t, std::span<const std::uint8_t>) { unexpected_card_io(); }

@@ -20,6 +20,7 @@ constexpr unsigned stack = 0x1401000, labels = descriptor + 1184, vars = descrip
 constexpr unsigned campaign_link = 0x196104, campaign_start = 0x196190, substitute_return = 0x19532c;
 unsigned active_id{}, installed_reads{}, scheduler_calls{};
 std::vector<std::uint8_t> payload;
+at1::event::LabelIndex linked_labels;
 
 void check(bool condition, const char *why) {
     if (!condition) throw std::runtime_error(why);
@@ -35,6 +36,10 @@ void slow_st8(std::uint32_t, std::uint8_t) { throw std::runtime_error("unexpecte
 void slow_st16(std::uint32_t, std::uint16_t) { throw std::runtime_error("unexpected event MMIO halfword write"); }
 void slow_st32(std::uint32_t, std::uint32_t) { throw std::runtime_error("unexpected event MMIO write"); }
 bool preempt(Cpu &) { ++scheduler_calls; return true; }
+void at1_event_vm::publish_labels(std::uint32_t address, const ::at1::event::LabelIndex &index) {
+    check(address == descriptor, "linked labels were published to another event");
+    linked_labels = index;
+}
 std::uint64_t disc::mount_revision() { return 1; }
 std::uint32_t disc::named_resource(std::string_view path, std::size_t limit, std::vector<std::uint8_t> *out) {
     check(path == "Event/" + std::to_string(active_id) + ".evd" && payload.size() <= limit && out,
@@ -94,7 +99,9 @@ unsigned compare_event(const std::filesystem::path &directory, unsigned id) {
     fill_ram(labels, 0xab, 50 * 4);
     auto native = caller(address, campaign_link);
     native_link_labels(native);
-    check(expected == read_labels() && old.r[2].d[0] == native.r[2].d[0] &&
+    check(expected == linked_labels.entries && linked_labels.words == old.r[2].d[0] &&
+          read_labels()[0] == 0xababababu && read_labels()[49] == 0xababababu &&
+          old.r[2].d[0] == native.r[2].d[0] &&
           native.pc == campaign_link && native.budget == old.budget,
           "campaign labels, length, or virtual time differ from the original");
 
@@ -123,16 +130,18 @@ void embedded_program() {
     auto original = caller(raw, 0x195b10);
     retail_link_labels(original);
     const auto expected = read_labels();
+    fill_ram(labels, 0xab, 50 * 4);
     auto native = caller(raw, 0x195b10);
     native_link_labels(native);
-    check(expected == read_labels() && read_labels()[4] == 2 && native.r[2].d[0] == words.size() &&
+    check(expected == linked_labels.entries && linked_labels.entries[4] == 2 &&
+          read_labels()[4] == 0xababababu && native.r[2].d[0] == words.size() &&
           native.pc == original.pc && native.budget == original.budget,
           "duplicate embedded labels must target the later definition");
 
     native = caller(raw, 0x195b10);
     native.budget = 20;
     native_link_labels(native);
-    check(scheduler_calls == 1 && native.pc == (0x195b10 | kUnwind) && expected == read_labels(),
+    check(scheduler_calls == 1 && native.pc == (0x195b10 | kUnwind) && expected == linked_labels.entries,
           "a due scheduler event must see a complete label table and resume at the caller");
 
     const std::array operands{variable, variable + 15, 0xffffffffu, end};
@@ -156,7 +165,7 @@ void embedded_program() {
     native = caller(raw, 0x195b10);
     try { native_link_labels(native); }
     catch (const std::runtime_error &) {
-        check(expected == read_labels(), "invalid embedded input partially changed label targets");
+        check(expected == linked_labels.entries, "invalid embedded input partially changed label targets");
         return;
     }
     throw std::runtime_error("out-of-range label accepted");

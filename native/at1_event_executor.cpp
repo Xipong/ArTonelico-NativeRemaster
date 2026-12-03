@@ -4,6 +4,8 @@
 #include "at1_screen_material_source.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/state.hpp"
+#include <algorithm>
+#include <list>
 #include <map>
 #include <stdexcept>
 #include <utility>
@@ -24,8 +26,7 @@ constexpr std::uint32_t dialogue_available = 0x00863dd0;
 constexpr std::uint32_t cue_state = 981;
 constexpr std::uint32_t skip_state = 1114;
 constexpr std::uint32_t text_status = 1118;
-constexpr std::uint32_t label_table = 1184;
-constexpr std::uint32_t branch_value = 23272;
+constexpr std::uint32_t context_minimum_bytes = 23276;
 constexpr std::uint32_t absent_label = 0xffffffffu;
 
 enum class Phase : std::uint8_t {
@@ -51,7 +52,6 @@ struct Execution {
     bool campaign{};
     bool dispatch_more{};
     Wake wake{};
-    std::uint8_t wake_state{};
     std::optional<event::Program> embedded;
     const event::Program *program{};
 
@@ -71,7 +71,6 @@ struct Execution {
 
     void clear_wake() noexcept {
         wake = Wake::none;
-        wake_state = 0;
     }
 
     void set_destination(std::uint32_t word) {
@@ -83,20 +82,17 @@ struct Execution {
         cursor = static_cast<std::uint32_t>(program->command_index(word));
     }
 
-    std::uint32_t destination(std::uint32_t label) const {
-        // Stack programs can reference the parent's label table. Campaign
-        // labels come from the mounted program that defined them.
-        if (campaign && !secondary && label < event::label_slots)
-            return program->labels.entries[label];
-        const auto address = context + label_table + label * 4;
-        if (address < 0x100000 || address > kRamSize - 4)
-            throw std::runtime_error("invalid event label address");
-        return ld32(address);
-    }
 };
 
 using Invocation = std::pair<int, std::uint32_t>;
-std::map<Invocation, Execution> executions;
+// An EE thread owns its nested continuations. The most recent frame is the
+// usual resume target; list nodes stay stable across reentrant game services.
+using ThreadFrames = std::list<std::pair<std::uint32_t, Execution>>;
+using Frames = std::array<ThreadFrames, 256>;
+Frames executions;
+auto frame_at(ThreadFrames& stack, std::uint32_t sp) {
+    return std::ranges::find(stack, sp, &ThreadFrames::value_type::first);
+}
 std::map<std::uint32_t, EventContext> contexts;
 bool field_mode_busy{};
 
@@ -118,10 +114,9 @@ bool valid_invocation(Invocation id, const Execution &execution) {
     const auto [thread, stack] = id;
     const auto stack_size = execution.secondary ? 64u : 96u;
     return thread >= 0 && thread < 256 && stack >= 0x100000 && stack <= kRamSize - stack_size &&
-           execution.context >= 0x100000 && execution.context <= kRamSize - branch_value - 4 &&
+           execution.context >= 0x100000 && execution.context <= kRamSize - context_minimum_bytes &&
            !((stack | execution.context) & 3) && !(execution.caller & 3) &&
-           execution.phase <= Phase::wait_voice && execution.wake <= Wake::mode &&
-           execution.wake_state <= (execution.wake == Wake::overlays ? 7u : 1u);
+           execution.phase <= Phase::wait_voice && execution.wake <= Wake::mode;
 }
 
 bool invoke(Cpu &c, Execution &execution, Phase next, std::uint32_t target, std::uint32_t depth) {
@@ -155,20 +150,6 @@ void wait_result(Cpu& c, Execution& execution, bool ready, bool clear = true, in
     execution.phase = Phase::wait_return;
 }
 
-void wake_overlays(std::uint32_t address, std::uint8_t progressing) {
-    for (auto& [id, execution] : executions) {
-        if (execution.context == address && execution.wake == Wake::overlays) {
-            execution.wake_state = progressing;
-        }
-    }
-}
-
-void publish_overlay_activity(std::uint32_t address, EventContext& scene, OverlayLayer layer) {
-    const auto previous = scene.progressing;
-    scene.refresh(layer);
-    if (previous != scene.progressing) wake_overlays(address, scene.progressing);
-}
-
 void overlay_result(Cpu& c, Execution& execution, std::uint8_t moving) {
     // The three branches used different return tails in the source.
     const int charge = (moving & 2) ? 10 : (moving & 1) ? 13 : (moving & 4) ? 16 : 22;
@@ -186,7 +167,8 @@ void admit_wait(Cpu& c, Execution& execution) {
     // Input, text and cancellation ran before the original per-attempt
     // dispatch. A suspended command re-enters at that same boundary.
     c.budget -= 9 + 19 + 33 + 15 + 6;
-    auto& wait = context_state(address).wait;
+    auto& scene = context_state(address);
+    auto& wait = scene.wait;
     c.budget -= wait.begin(execution.current().operands[1]) ? 19 : 16;
     switch (execution.wake) {
     case Wake::frames:
@@ -194,11 +176,11 @@ void admit_wait(Cpu& c, Execution& execution) {
         break;
     case Wake::overlays:
         wait.leave_frame();
-        overlay_result(c, execution, execution.wake_state);
+        overlay_result(c, execution, scene.progressing);
         break;
     case Wake::mode:
         wait.leave_frame();
-        wait_result(c, execution, !execution.wake_state, true, execution.wake_state ? 13 : 16);
+        wait_result(c, execution, !field_mode_busy, true, field_mode_busy ? 13 : 16);
         break;
     default:
         throw std::runtime_error("EVD command has no wake condition");
@@ -245,7 +227,6 @@ bool wait_service(Cpu& c, Execution& execution, unsigned argument, std::uint32_t
     case WaitKind::overlays:
         if (scene.progressing && !execution.secondary) {
             execution.wake = Wake::overlays;
-            execution.wake_state = scene.progressing;
         }
         overlay_result(c, execution, scene.progressing);
         return true;
@@ -315,7 +296,6 @@ bool wait_service(Cpu& c, Execution& execution, unsigned argument, std::uint32_t
     case WaitKind::mode:
         if (field_mode_busy && !execution.secondary) {
             execution.wake = Wake::mode;
-            execution.wake_state = 1;
         }
         wait_result(c, execution, !field_mode_busy, true, field_mode_busy ? 13 : 16);
         return true;
@@ -326,22 +306,68 @@ bool wait_service(Cpu& c, Execution& execution, unsigned argument, std::uint32_t
 }
 }
 
+// Retail 001B447C is a non-yielding actor predicate. The EVD invokes the
+// same owner as other recompiled callers; retain its scratch registers,
+// delay-slot load, and data-dependent scheduler charge at the source entry.
+void actor_motion_pending(Cpu& c) {
+    const auto actor = c.r[4].w[0];
+    c.r[15].d[0] = ld64(actor + 272) & 256u;
+    set32(c.r[2], 1);
+    c.budget -= 4;
+    if (c.r[15].d[0]) { c.budget -= 2; return; }
+    c.r[14].sd[0] = std::int8_t(ld8(actor + 225));
+    c.budget -= 4;
+    if (c.r[14].sd[0] == 6) {
+        c.r[14].sd[0] = std::int8_t(ld8(actor + 236));
+        set32(c.r[15], 8);
+        c.budget -= 4;
+        if (c.r[14].sd[0] == 1) { c.budget -= 2; return; }
+        c.budget -= 2;
+        if (c.r[14].sd[0] == 8) { c.budget -= 2; return; }
+    }
+    c.r[15].d[0] = ld64(actor + 416);
+    const auto mode = unsigned(c.r[15].d[0] >> 1) & 7u;
+    set32(c.r[15], mode - 1);
+    set32(c.r[2], mode == 1 || mode == 2);
+    c.budget -= 7;
+}
+
 void begin_context(std::uint32_t address) {
     EventContext initial;
     initial.thread = kernel::current_thread();
     contexts.insert_or_assign(address, initial);
-    wake_overlays(address, 0);
 }
 
 void end_context(std::uint32_t address) {
     contexts.erase(address);
-    wake_overlays(address, 0);
+}
+
+void publish_labels(std::uint32_t address, const event::LabelIndex &index) {
+    auto &scene = context_state(address);
+    scene.labels = index.entries;
+    scene.label_words = index.words;
+}
+
+std::uint32_t label_target(std::uint32_t address, std::uint32_t label) {
+    const auto scene = contexts.find(address);
+    if (scene == contexts.end() || !scene->second.label_words)
+        throw std::runtime_error("event context has no linked labels");
+    const auto &labels = scene->second.labels;
+    return label < labels.size() ? labels[label] : absent_label;
+}
+
+void set_branch_selector(std::uint32_t address, std::uint32_t value) {
+    context_state(address).branch_selector = value;
+}
+
+std::uint32_t branch_selector(std::uint32_t address) {
+    return context_state(address).branch_selector;
 }
 
 void snap_overlay(std::uint32_t address, OverlayLayer layer, std::uint32_t value) {
     auto& scene = context_state(address);
     scene.overlay(layer).snap(value);
-    publish_overlay_activity(address, scene, layer);
+    scene.refresh(layer);
 }
 
 void start_overlay(Cpu& c, std::uint32_t address, OverlayLayer layer, bool colored) {
@@ -355,7 +381,7 @@ void start_overlay(Cpu& c, std::uint32_t address, OverlayLayer layer, bool color
     }
     const auto normal_rate = overlay.animate(c.fcr31, c.r[colored ? 8 : 5].w[0],
         static_cast<std::int32_t>(c.r[colored ? 9 : 6].w[0]));
-    publish_overlay_activity(address, scene, layer);
+    scene.refresh(layer);
     c.budget -= 23 + (colored ? 19 : 0) + (normal_rate ? 0 : 6);
 }
 
@@ -363,7 +389,7 @@ void apply_overlay(Cpu& c, std::uint32_t address, OverlayLayer layer) {
     auto& scene = context_state(address);
     auto& overlay = scene.overlay(layer);
     c.budget -= 16 + overlay.tick(c.fcr31);
-    publish_overlay_activity(address, scene, layer);
+    scene.refresh(layer);
     // Keep a held overlay visible while its current authored amount is nonzero.
     if (fp::key(overlay.current) == fp::key(0)) {
         c.budget -= 20;
@@ -408,34 +434,34 @@ void apply_overlay(Cpu& c, std::uint32_t address, OverlayLayer layer) {
 }
 
 void set_field_mode(bool busy) {
-    if (busy == field_mode_busy) return;
     field_mode_busy = busy;
-    for (auto& [id, execution] : executions) {
-        if (execution.wake == Wake::mode) execution.wake_state = busy;
-    }
 }
 
 void run(Cpu &c, std::uint32_t entry, std::uint32_t depth) {
     if (entry != primary_entry && entry != secondary_entry && entry != resume_entry)
         throw std::runtime_error("invalid event execution entry");
     const bool secondary = entry == secondary_entry;
+    if (secondary && !c.r[5].w[0]) {
+        c.budget -= 17;
+        c.r[2].d[0] = 0;
+        c.pc = c.r[31].w[0];
+        return;
+    }
     const auto thread = kernel::current_thread();
     const auto stack = c.r[29].w[0];
+    if (thread < 0 || unsigned(thread) >= executions.size()) throw std::runtime_error("invalid event thread");
+    auto& frames = executions[thread];
     Invocation id{thread, stack};
+    auto active = frames.end();
     if (entry != resume_entry) {
         const auto source = c.r[5].w[0];
         c.budget -= secondary ? 10 : 18;
-        if (secondary && !source) {
-            c.budget -= 7;
-            c.r[2].d[0] = 0;
-            c.pc = c.r[31].w[0];
-            return;
-        }
         const auto caller = c.r[31].w[0];
         id.second -= secondary ? 64u : 96u;
-        auto [it, inserted] = executions.try_emplace(id);
-        if (!inserted) throw std::runtime_error("duplicate active event invocation");
-        auto &execution = it->second;
+        if (frame_at(frames, id.second) != frames.end()) throw std::runtime_error("duplicate active event invocation");
+        active = frames.emplace(frames.begin());
+        active->first = id.second;
+        auto &execution = active->second;
         execution.context = c.r[4].w[0];
         execution.source = source;
         execution.caller = caller;
@@ -444,14 +470,19 @@ void run(Cpu &c, std::uint32_t entry, std::uint32_t depth) {
         execution.dispatch_more = true;
         execution.campaign = secondary ? caller == 0x1961b4 :
             caller == 0x195338 && stack <= kRamSize - 24 && ld32(stack + 16) == 0x196190;
-        if (!valid_invocation(id, execution)) throw std::runtime_error("invalid event execution frame");
-        execution.bind();
+        try {
+            if (!valid_invocation(id, execution)) throw std::runtime_error("invalid event execution frame");
+            execution.bind();
+        } catch (...) {
+            frames.erase(active);
+            throw;
+        }
 
         if (secondary) {
             c.budget -= execution.current().kind == CommandKind::end ? 5 : 8;
             if (execution.current().ends_execution()) {
                 c.budget -= 7;
-                executions.erase(it);
+                frames.erase(active);
                 c.r[2].d[0] = 0;
                 c.pc = caller;
                 return;
@@ -460,10 +491,9 @@ void run(Cpu &c, std::uint32_t entry, std::uint32_t depth) {
             st32(id.second, 1);
         }
         set32(c.r[29], id.second);
-    }
+    } else active = frame_at(frames, id.second);
 
-    auto active = executions.find(id);
-    if (active == executions.end()) throw std::runtime_error("orphaned event execution continuation");
+    if (active == frames.end()) throw std::runtime_error("orphaned event execution continuation");
     auto &execution = active->second;
     const auto context = execution.context;
     const auto finish = [&] {
@@ -472,7 +502,7 @@ void run(Cpu &c, std::uint32_t entry, std::uint32_t depth) {
         set32(c.r[29], id.second + (execution.secondary ? 64u : 96u));
         set32(c.r[31], caller);
         c.pc = caller;
-        executions.erase(active);
+        frames.erase(active);
     };
 
     for (;;) {
@@ -536,7 +566,7 @@ void run(Cpu &c, std::uint32_t entry, std::uint32_t depth) {
                 complete(c, execution, true, execution.dispatch_more);
                 break;
             case CommandKind::branch: {
-                const auto word = execution.destination(command.operands[0] + ld32(context + branch_value));
+                const auto word = label_target(context, command.operands[0] + branch_selector(context));
                 c.budget -= word == absent_label ? 13 : 12;
                 if (word != absent_label) execution.set_destination(word);
                 complete(c, execution, false, execution.dispatch_more);
@@ -619,7 +649,10 @@ void run(Cpu &c, std::uint32_t entry, std::uint32_t depth) {
             }
             c.budget -= 4;
             set32(c.r[4], c.r[2].w[0]);
-            if (!invoke(c, execution, Phase::wait_actor_move, 0x1b447c, depth + 2)) return;
+            actor_motion_pending(c);
+            [[fallthrough]];
+        case Phase::wait_actor_move:
+            wait_result(c, execution, !c.r[2].d[0], true, c.r[2].d[0] ? 7 : 12);
             continue;
         case Phase::wait_actor_flag: {
             const auto actor = c.r[2].w[0];
@@ -627,9 +660,6 @@ void run(Cpu &c, std::uint32_t entry, std::uint32_t depth) {
             wait_result(c, execution, ready, true, actor ? (ready ? 17 : 13) : 9);
             continue;
         }
-        case Phase::wait_actor_move:
-            wait_result(c, execution, !c.r[2].d[0], true, c.r[2].d[0] ? 7 : 12);
-            continue;
         case Phase::wait_scene_actor:
             wait_result(c, execution, c.r[2].d[0] != 0, false, c.r[2].d[0] ? 7 : 9);
             continue;
@@ -652,7 +682,7 @@ void run(Cpu &c, std::uint32_t entry, std::uint32_t depth) {
             const auto option = c.r[2].w[0];
             c.budget -= 4;
             if (option != absent_label) {
-                const auto word = execution.destination(execution.current().operands[0] + option);
+                const auto word = label_target(context, execution.current().operands[0] + option);
                 c.budget -= 10;
                 if (word != absent_label) execution.set_destination(word);
             }
@@ -737,21 +767,22 @@ void run(Cpu &c, std::uint32_t entry, std::uint32_t depth) {
 }
 
 void discard_thread(int id) {
-    const auto first = executions.lower_bound({id, 0});
-    const auto end = executions.upper_bound({id, UINT32_MAX});
-    executions.erase(first, end);
+    if (id >= 0 && unsigned(id) < executions.size()) executions[id].clear();
     std::erase_if(contexts, [id](const auto& entry) { return entry.second.thread == id; });
 }
 
 void reset() {
-    executions.clear();
+    for (auto& stack : executions) stack.clear();
     contexts.clear();
     field_mode_busy = false;
 }
 
 void state(ps2::state::Stream &s) {
     s.tag("event-vm");
-    const auto count = s.count(executions.size());
+    std::size_t active_count{};
+    if (s.saving()) for (const auto& frames : executions) active_count += frames.size();
+    const auto count = s.count(active_count);
+    Frames restored_frames;
     const auto transfer = [&](Invocation &id, Execution &execution) {
         s.pod(id.first);
         s.pod(id.second);
@@ -764,35 +795,50 @@ void state(ps2::state::Stream &s) {
         s.pod(execution.campaign);
         s.pod(execution.dispatch_more);
         s.pod(execution.wake);
-        s.pod(execution.wake_state);
+        // Preserve the checkpoint layout without retaining a second live
+        // copy of overlay/mode state in every suspended invocation.
+        std::uint8_t observed{};
+        if (s.saving()) {
+            if (execution.wake == Wake::mode) observed = field_mode_busy;
+            else if (execution.wake == Wake::overlays) {
+                if (auto it = contexts.find(execution.context); it != contexts.end()) observed = it->second.progressing;
+            }
+        }
+        s.pod(observed);
+        if (observed > (execution.wake == Wake::overlays ? 7u : 1u))
+            throw std::runtime_error("invalid event wake state");
     };
     if (s.saving()) {
-        for (auto &[id, execution] : executions) {
-            auto stored = id;
-            transfer(stored, execution);
-        }
+        for (unsigned thread = 0; thread < executions.size(); ++thread)
+            for (auto& [sp, execution] : executions[thread]) {
+                Invocation id{int(thread), sp};
+                transfer(id, execution);
+            }
     } else {
-        std::map<Invocation, Execution> restored_invocations;
         for (std::uint32_t index = 0; index < count; ++index) {
             Invocation id{};
             Execution restored;
             transfer(id, restored);
             if (!valid_invocation(id, restored)) throw std::runtime_error("invalid event execution state");
-            auto [entry, inserted] = restored_invocations.emplace(id, std::move(restored));
-            if (!inserted) throw std::runtime_error("duplicate event execution state");
-            entry->second.bind();
-            if (entry->second.wake != Wake::none && entry->second.current().kind != CommandKind::wait) {
+            auto& frames = restored_frames[id.first];
+            if (frame_at(frames, id.second) != frames.end()) throw std::runtime_error("duplicate event execution state");
+            auto& execution = frames.emplace_back(id.second, std::move(restored)).second;
+            execution.bind();
+            if (execution.wake != Wake::none && execution.current().kind != CommandKind::wait) {
                 throw std::runtime_error("event wake condition has no active wait command");
             }
         }
-        executions.swap(restored_invocations);
     }
 
     s.tag("eventwait");
-    s.pod(field_mode_busy);
+    auto busy = field_mode_busy;
+    s.pod(busy);
     const auto scene_count = s.count(contexts.size());
     const auto transfer_scene = [&](EventContext& scene) {
         s.pod(scene.thread);
+        s.pod(scene.branch_selector);
+        s.pod(scene.label_words);
+        if (scene.label_words) s.pod(scene.labels);
         auto& wait = scene.wait;
         s.pod(wait.clock);
         s.pod(wait.deadline);
@@ -822,8 +868,12 @@ void state(ps2::state::Stream &s) {
             s.pod(address);
             transfer_scene(scene);
             const auto& wait = scene.wait;
-            if (address < 0x100000 || address > kRamSize - branch_value - 4 || (address & 3) ||
+            if (address < 0x100000 || address > kRamSize - context_minimum_bytes || (address & 3) ||
                 scene.thread < 0 || scene.thread >= 256 || wait.clock > UINT64_MAX - 0x8000u ||
+                scene.label_words > kRamSize / 4 ||
+                (scene.label_words && std::ranges::any_of(scene.labels, [&](auto target) {
+                    return target != absent_label && target >= scene.label_words;
+                })) ||
                 (wait.frame_pending && (!wait.active || wait.deadline <= wait.clock ||
                                         wait.deadline - wait.clock > 0x7fffu))) {
                 throw std::runtime_error("invalid event wait context");
@@ -835,7 +885,9 @@ void state(ps2::state::Stream &s) {
                 throw std::runtime_error("duplicate event wait context");
             }
         }
+        executions.swap(restored_frames);
         contexts.swap(restored_scenes);
+        field_mode_busy = busy;
     }
 }
 }

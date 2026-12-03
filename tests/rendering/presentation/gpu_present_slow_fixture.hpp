@@ -822,7 +822,7 @@ void verify_clocked_originals(const ps2::renderer::gpu::DisplaySource &src,bool 
     check(pending_original_frame()==a && fake::events().empty() && !pending_source_precedes(b),
           "eligible B displaced the immutable A before its cap turn");
     check(present_scheduled_picture(false,false)==PictureAdmission::no_work,"A presented early");
-    const auto due=first+period+100us;
+    const auto due=first+period+4ms;
     advance(due);
     if (win32_fifo) fake::after_acquire=[&] { advance(due+2ms); };
     show_original();
@@ -850,6 +850,93 @@ void verify_clocked_originals(const ps2::renderer::gpu::DisplaySource &src,bool 
         std::puts("clocked originals: immutable FIFO, exact deadlines and retirement PASS");
     }
     set_scheduled_presentation(false);
+}
+
+void verify_early_clocked_originals(const ps2::renderer::gpu::DisplaySource &src) {
+    using namespace std::chrono;
+    using namespace ps2::renderer::gpu;
+    using fake::check;
+    namespace hp=host_presentation;
+    constexpr auto period=16'666'666ns, lead=period/4;
+    constexpr std::uint64_t first=2510;
+    const auto first_stamp=PresentationClock::time_point(10s);
+    const auto token=[](std::uint64_t frame) { return ps2::native_pointer_source(7,frame); };
+    const auto advance=[](PresentationClock::time_point t) {
+        const auto ns=duration_cast<nanoseconds>(t.time_since_epoch()).count();
+        check(ns>=fake::time_ns.load(),"early source fixture rewound monotonic time");
+        fake::time_ns=ns;
+    };
+    static std::atomic<unsigned> wakes{};
+    const auto wait_worker=[](unsigned count) {
+        const auto limit=system_clock::now()+3s;
+        while (wakes.load()<count && system_clock::now()<limit) std::this_thread::yield();
+        check(wakes.load()==count,"early source acquire did not wake its owner");
+    };
+    fake::slow_fixture=true;
+    g_shader_backend="vulkan";
+    g_present_mode=At1HalPresentMode_Fifo;
+    g_surface_target.kind=SurfaceTarget::Win32;
+    hp::set_interpolation_hz(0);
+    hp::boundary.configure(60);
+    hp::source_edge.configure_motion(0,0,true);
+    at1::window_ui::publish_display({1280,720,1280,720,5});
+    set_scheduled_presentation(true,+[] { ++wakes; });
+    set_scheduled_surface_visible(true);
+    g_live_submissions.bind_queue();
+    const auto stage=[&](std::uint64_t frame,PresentationClock::time_point stamp,bool proof) {
+        advance(stamp-8ms);
+        hp::source_edge.defer(frame);
+        hp::source_edge.time_motion_source(hp::source_edge.timing_epoch(),frame,stamp,period,{},proof);
+        check(present(src,published_frame(token(frame)),0),"sealed original did not reach renderer");
+        post::drain();
+    };
+    stage(first,first_stamp,true);
+    check(scheduled_source_deadline()==first_stamp-lead && hp::source_edge.original_timing(first).deadline==first_stamp,
+          "early policy changed EE timing or lost its bounded source turn");
+    advance(first_stamp-lead-1ns);
+    check(present_scheduled_picture(false,false)==PictureAdmission::no_work && fake::events().empty(),
+          "original acquired before its single early deadline");
+    advance(first_stamp-lead);
+    check(!hp::source_edge.eligible(first) && present_scheduled_picture(false,false)==PictureAdmission::pending,
+          "eligible sealed original did not begin its early acquire");
+    wait_worker(1);
+    check(present_scheduled_picture(false,false)==PictureAdmission::completed,
+          "ready original could not present before the clock-only EE wait ended");
+    fake::expect_ack(1,token(first),true);
+    advance(first_stamp);
+    check(hp::source_edge.release(first),"early presentation consumed the EE gate");
+    check(present_scheduled_picture(false,false)==PictureAdmission::no_work && fake::presents==1,
+          "EE release presented the same source twice");
+
+    const auto second_stamp=first_stamp+period;
+    stage(first+1,second_stamp,false);
+    advance(second_stamp-lead);
+    check(scheduled_source_deadline()==second_stamp &&
+          present_scheduled_picture(false,false)==PictureAdmission::no_work,
+          "unproved audio wait received an early turn");
+    advance(second_stamp);
+    check(present_scheduled_picture(false,false)==PictureAdmission::no_work && hp::source_edge.release(first+1),
+          "nominal source bypassed its EE release");
+    check(present_scheduled_picture(false,false)==PictureAdmission::pending,"nominal source failed to acquire");
+    wait_worker(2);
+    check(present_scheduled_picture(false,false)==PictureAdmission::completed,"nominal drawable did not present");
+    fake::expect_ack(2,token(first+1),true);
+
+    const auto third_stamp=first_stamp+period*2;
+    stage(first+2,third_stamp,true);
+    advance(third_stamp-lead);
+    check(present_scheduled_picture(false,false)==PictureAdmission::pending,"third early acquire did not start");
+    wait_worker(3);
+    advance(third_stamp+1ms);
+    check(present_scheduled_picture(false,false)==PictureAdmission::no_work,
+          "late early-acquire completion bypassed a still-held source gate");
+    check(hp::source_edge.release(first+2),"late acquire consumed the EE gate");
+    check(present_scheduled_picture(false,false)==PictureAdmission::completed,"released source did not retire its drawable");
+    fake::expect_ack(3,token(first+2),true);
+    set_scheduled_presentation(false);
+    check(fake::acquisitions==3 && fake::presents==3 && fake::texture_releases==3,
+          "single admission policy duplicated or leaked a surface turn");
+    std::puts("bounded early original: one admission, exact ACK and unchanged EE edge PASS");
 }
 
 enum class HeldPreparation {

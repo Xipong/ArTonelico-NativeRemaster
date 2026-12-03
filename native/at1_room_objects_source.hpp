@@ -27,13 +27,12 @@ inline std::uint32_t slot_from_alias(std::uint32_t alias) {
 }
 
 template<class Next>
-inline bool skip_to_candidate(Cpu& c, unsigned cursor, unsigned empty_cost, std::uint32_t resume, Next&& next_candidate) {
-    // Let the recompiled loop take its own exit when no more entries are
-    // present. That exit can publish flags or return accumulated results.
-    constexpr unsigned last = ActiveRoomObjects::slot_count - 1;
-    for (unsigned first = c.r[cursor].w[0]; first < last; first = c.r[cursor].w[0]) {
+inline bool skip_to_candidate(Cpu& c, unsigned cursor, unsigned empty_cost, std::uint32_t resume,
+                              Next&& next_candidate, unsigned limit = ActiveRoomObjects::slot_count - 1) {
+    // The limit identifies the continuation still owned by the caller.
+    for (unsigned first = c.r[cursor].w[0]; first < limit; first = c.r[cursor].w[0]) {
         const unsigned present = next_candidate(first);
-        const unsigned target = present < last ? present : last;
+        const unsigned target = std::min(present, limit);
         if (target == first) break;
 
         // Skip the vacant slots up to the next existing scheduler boundary.
@@ -44,12 +43,55 @@ inline bool skip_to_candidate(Cpu& c, unsigned cursor, unsigned empty_cost, std:
         set32(c.r[cursor], next);
         set32(c.r[15], next * 4);
         c.budget -= int(skipped * empty_cost);
-        if (c.budget < 0 && preempt(c)) {
+        if (next != ActiveRoomObjects::slot_count && c.budget < 0 && preempt(c)) {
             c.pc = resume | kUnwind;
             return true;
         }
     }
     return false;
+}
+
+inline bool skip_outside_actor_support(Cpu& c) {
+    // The authored receiver rejects outside the disk's rectangular envelope
+    // dilated by A104A8 before it projects onto the volume footprint.
+    const auto actor = c.r[20].w[0];
+    return skip_to_candidate(c, 16, 7, 0x1b16e0, [&](unsigned first) {
+        const auto x = std::bit_cast<float>(ld32(actor + 96));
+        const auto z = std::bit_cast<float>(ld32(actor + 104));
+        const auto radius = std::bit_cast<float>(ld32(actor + 24));
+        const auto margin = std::bit_cast<float>(ld32(0xa104a8));
+        return at1_room_volume_index::index.disk({x, z}, radius + margin).next(first);
+    }, ActiveRoomObjects::slot_count);
+}
+
+inline bool skip_outside_event_cell(Cpu& c) {
+    auto fp_status = c.fcr31;
+    const auto axis = [&](unsigned reg) {
+        return std::bit_cast<int>(fp::cvt_w_s(fp::ee::add(fp_status, c.f[reg], c.f[20])));
+    };
+    const at1_room_volume_index::motion::CellIndex cell{axis(23), axis(22)};
+    return skip_to_candidate(c, 17, 8, 0x1b1794, [&](unsigned first) {
+        return at1_room_volume_index::index.cell(cell, 1).next(first);
+    }, ActiveRoomObjects::slot_count);
+}
+
+inline bool skip_outside_translated_room(Cpu& c) {
+    return skip_to_candidate(c, 16, 7, 0x1b1884, [&](unsigned first) {
+        // The script receiver evaluates overlap at the translated and original
+        // placements. Re-read the extent after each callback or scheduler event.
+        using namespace at1_room_geometry;
+        const auto& extent = geometry.at(c.r[18].w[0]).extent;
+        auto fp_status = c.fcr31;
+        const auto shifted = [&](Plane plane, unsigned reg) {
+            return std::bit_cast<float>(fp::ee::add(fp_status, c.f[reg], extent.word(plane)));
+        };
+        const auto& index = at1_room_volume_index::index;
+        auto candidates = index.authored_bounds(extent.cells());
+        const auto destination = index.authored_bounds({shifted(Plane::Left, 22), shifted(Plane::Near, 21),
+                                                       shifted(Plane::Right, 22), shifted(Plane::Far, 21)});
+        for (unsigned word = 0; word < candidates.words.size(); ++word) candidates.words[word] |= destination.words[word];
+        return candidates.next(first);
+    }, ActiveRoomObjects::slot_count);
 }
 
 inline bool skip_empty(Cpu& c, unsigned cursor, unsigned empty_cost, std::uint32_t resume) {
@@ -86,6 +128,21 @@ inline void retire() {
     at1_room_volume_index::index.clear();
 }
 
+inline void retire_allocation(std::uint32_t address) {
+    if (!at1_room_geometry::geometry.erase(address)) return;
+    const auto [first, last] = active_room_objects.memberships(address);
+    for (auto it = first; it != last; ++it) {
+        at1_room_volume_index::index.erase(it->second);
+        ::at1::field::room_tick.erase(it->second);
+    }
+    active_room_objects.erase(address);
+}
+
+inline void retire_timeline() {
+    retire();
+    at1_room_geometry::geometry.clear();
+}
+
 inline void clear(Cpu& c) {
     retire();
     c.budget -= 6 + 9 * int(ActiveRoomObjects::slot_count);
@@ -108,12 +165,8 @@ inline void state(state::Stream& stream) {
     stream.tag("roomobjs");
     auto slots = active_room_objects.slots();
     stream.pod(slots);
+    at1_room_geometry::geometry.state(stream, slots);
     if (stream.loading()) {
-        for (auto object : slots) {
-            if (object && ((object & 15u) || object > kRamSize - 624)) {
-                throw std::runtime_error("invalid active room object in checkpoint");
-            }
-        }
         active_room_objects.replace(slots);
         at1_room_tick_source::rebuild();
         at1_room_volume_index::index.rebuild();

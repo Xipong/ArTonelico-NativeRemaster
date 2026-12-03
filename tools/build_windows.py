@@ -151,6 +151,7 @@ TEXTURE_LABEL_TOOLS = ('tools/instrument_texture_label_units.py', 'tools/build_n
 # self-contained producers must not acquire today's lazy-import dependencies.
 COMPOSITION_IMPORTS = {
     'instrument_fmv_units': ('instrument_widescreen_units',),
+    'instrument_movie_file_units': ('instrument_fastboot_units',),
     'instrument_controller_units': ('instrument_fastboot_units',),
     'instrument_card_units': ('instrument_controller_units', 'instrument_fastboot_units'),
     'instrument_scene_units': ('instrument_widescreen_units',),
@@ -1297,12 +1298,13 @@ def patch_game_archive(admitted: dict, objects: dict, delta: Path, staged: Path,
 # stage owns generated/, so no partially instrumented executable is produced.
 FMV_PRODUCER_HEADERS = ('runtime/include/at1_fmv_hooks.hpp', 'runtime/include/at1_fmv_frame.hpp')
 NATIVE_API_TRANSFORMS = frozenset(('fastboot', 'pointer', 'dialogue_pointer', 'recipe_pointer',
-                                   'controller', 'card', 'menu_keyboard', 'battle_pointer', 'save_backgrounds', 'screen'))
+                                   'controller', 'card', 'movie_file', 'menu_keyboard', 'battle_pointer', 'save_backgrounds', 'screen'))
 NATIVE_TRANSFORMS = (
     ('text', 'at1-text-instrumentation.json'),
     ('fastboot', 'fastboot-hooks-receipt.json'),
     ('widescreen', 'at1-widescreen-instrumentation.json'),
     ('fmv', 'at1-fmv-instrumentation.json'),
+    ('movie_file', 'at1-movie-file-instrumentation.json'),
     ('controller', 'at1-controller-instrumentation.json'),
     ('card', 'at1-card-instrumentation.json'),
     ('dialogue_pointer', 'dialogue-pointer-hooks-receipt.json'),
@@ -1332,10 +1334,10 @@ def run_native_stage(mode, script, source, output, elf, receipt_name, binding, r
     def produce():
         if mode in NATIVE_API_TRANSFORMS:
             options = {'desktop_modal': True} if mode in ('pointer', 'recipe_pointer') else {}
-            if mode in ('controller', 'card'):
+            if mode in ('controller', 'card', 'movie_file'):
                 options = {'runtime': runtime}
             record = apply_api_transform(script, source, output, elf, **options)
-            if mode in ('controller', 'card', 'battle_pointer', 'menu_keyboard', 'save_backgrounds', 'screen'):
+            if mode in ('controller', 'card', 'movie_file', 'battle_pointer', 'menu_keyboard', 'save_backgrounds', 'screen'):
                 if json.loads(result.read_text()) != record:
                     raise ValueError(mode + ' instrumenter receipt/return mismatch')
             else:
@@ -1631,6 +1633,12 @@ def main() -> int:
                     expected = {name: canonical_sources[name] for name in modules}
                     expected.update({'upstream/runtime/' + name: source['source_files'][name] for name in adapters})
                     same_binding(transformed.get('module_sources', {}), expected, 'card module source binding')
+                if mode == 'movie_file':
+                    modules = ('native/at1_movie_file.cpp', 'native/at1_movie_file.hpp')
+                    adapters = ('runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp')
+                    expected = {name: canonical_sources[name] for name in modules}
+                    expected.update({'upstream/runtime/' + name: source['source_files'][name] for name in adapters})
+                    same_binding(transformed.get('module_sources', {}), expected, 'movie file module source binding')
                 if mode in ('pointer', 'recipe_pointer', 'menu_keyboard'):
                     receipt[mode + '_hooks']['staged_adapter_sources'] = validate_pointer_sources(runtime, transformed, mode=mode)
                 if mode == 'recipe_pointer':
@@ -1653,7 +1661,7 @@ def main() -> int:
                         save_header: canonical_sources[save_header]}
                 if mode in ('pointer', 'recipe_pointer'):
                     execution = 'instrument(source, destination, elf, desktop_modal=True)'
-                elif mode in ('controller', 'card'):
+                elif mode in ('controller', 'card', 'movie_file'):
                     execution = 'instrument(source, destination, elf, runtime=runtime)'
                 else:
                     execution = 'instrument(source, destination, elf)'

@@ -44,7 +44,7 @@ struct AsyncRead {
     std::mutex mutex;
     std::condition_variable cv;
     bool enabled{}, entered{}, proceed{}, finished{}, fail{};
-    unsigned calls{}, ee_requests{};
+    unsigned calls{};
     std::uint64_t mount=1;
     std::thread::id owner;
 } async_read;
@@ -135,12 +135,7 @@ NativeRead prepare_native_read(std::uint64_t offset, std::size_t n) {
         if (a.fail) throw std::runtime_error("installed source failed after staging");
     }};
 }
-NativeRead prepare_native_ee_read(std::uint32_t sector, std::uint32_t count) {
-    ++fixture::async_read.ee_requests;
-    return prepare_native_read(std::uint64_t(sector)*kSector,std::size_t(count)*kSector);
-}
 bool native_read_current(std::uint64_t mount) { return mount==fixture::async_read.mount; }
-bool read_native_movie(std::uint32_t, std::uint32_t, const ByteSink &) { return false; }
 std::optional<Entry> find(const std::string &path) {
     return path == "cdrom0:DATA.BIN" ? std::optional<Entry>{{31, ps2::iop::kRamSize + 37, false}} : std::nullopt;
 }
@@ -391,7 +386,7 @@ void host_overlap(bool remount, std::string_view route) {
         }
         iop::g_watch_hi=1; // preserve scheduled-owner wrapped/watched writes
         if (!to_ee) want(dst,offset,ps2::disc::kSector);
-        const auto calls=a.calls, ee_requests=a.ee_requests;
+        const auto calls=a.calls;
         if (!to_ee) start(fsv,dst,1);
         else {
             auto issue=[&](unsigned method,unsigned command) {
@@ -402,7 +397,6 @@ void host_overlap(bool remount, std::string_view route) {
             if (route=="stream") check(issue(9,1) && !issue(9,2),"original EE stream start/read contract");
             else check(!issue(1,0),"EE RPC stays pending");
         }
-        check(a.ee_requests==ee_requests+unsigned(to_ee),"EE uses named movie-aware resolver only");
         check(scheduled.size()==1 && scheduled.front().at==clock+(fsv?600:650) && !reads && !stores,
               "worker must leave exact guest due job and untouched RAM");
         const auto edge=scheduled.front();
