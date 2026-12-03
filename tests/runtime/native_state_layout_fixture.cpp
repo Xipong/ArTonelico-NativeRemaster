@@ -34,6 +34,7 @@ std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
 std::uint8_t slow_ld8(std::uint32_t) { throw std::runtime_error("unexpected slow byte read"); }
 std::uint16_t slow_ld16(std::uint32_t) { throw std::runtime_error("unexpected slow halfword read"); }
 void slow_st8(std::uint32_t,std::uint8_t) { throw std::runtime_error("unexpected slow byte write"); }
+void slow_st16(std::uint32_t,std::uint16_t) { throw std::runtime_error("unexpected slow halfword write"); }
 std::uint64_t slow_ld64(std::uint32_t) { throw std::runtime_error("unexpected slow doubleword read"); }
 void slow_ld128(std::uint32_t,Reg128 &) { throw std::runtime_error("unexpected slow quadword read"); }
 std::uint32_t slow_ld32(std::uint32_t) { throw std::runtime_error("unexpected slow read"); }
