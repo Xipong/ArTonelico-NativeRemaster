@@ -1628,6 +1628,15 @@ At1HalShaderModule at1HalCompileOrderedFragmentShader(At1HalDevice device, At1Ha
 uint32_t at1HalAbiVersion(void);
 void at1HalFinishQueueTiming(At1HalDevice device);
 
+#define AT1_HAL_PIPELINE_CACHE_MAX_BYTES (16u * 1024u * 1024u)
+typedef void (*At1HalPipelineCacheSink)(uint8_t const *data, size_t size, void *userdata);
+/* Vulkan only. Configure once, before creating pipelines. Optional seed bytes
+ * come from this same HAL export API and remain borrowed during this call. */
+At1HalBool at1HalDeviceEnablePipelineCache(At1HalDevice device, uint8_t const *seed, size_t size);
+/* Call after pipeline creation has stopped. The sink borrows data for one
+ * synchronous invocation. No queue completion wait is needed. */
+At1HalBool at1HalDeviceExportPipelineCache(At1HalDevice device, At1HalPipelineCacheSink sink, void *userdata);
+
 #ifdef __cplusplus
 }
 #endif

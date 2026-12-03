@@ -28,6 +28,7 @@ pub(crate) struct Device {
     pub limits: wgt::Limits,
     pub ordered_buffers: wgt::BufferUses,
     pub ordered_textures: wgt::TextureUses,
+    pub pipeline_cache: std::sync::OnceLock<Option<pipeline_cache::PipelineCache>>,
     error_callback: At1HalUncapturedErrorCallbackInfo,
     lost_callback: At1HalDeviceLostCallbackInfo,
     pub lost: AtomicBool,
@@ -42,6 +43,9 @@ impl Device {
     }
     pub fn fence(&self) -> &dyn hal::DynFence {
         self.fence.as_deref().unwrap()
+    }
+    pub fn pipeline_cache(&self) -> Option<&dyn hal::DynPipelineCache> {
+        self.pipeline_cache.get()?.as_ref().map(|cache| cache.raw.as_ref())
     }
     pub fn report_error(&self, kind: u32, message: &str) {
         if let Some(callback) = self.error_callback.callback {
@@ -76,6 +80,9 @@ impl Device {
 }
 impl Drop for Device {
     fn drop(&mut self) {
+        if let Some(cache) = self.pipeline_cache.take().flatten() {
+            unsafe { self.raw.destroy_pipeline_cache(cache.raw) };
+        }
         self.state.get_mut().destroy(&*self.raw);
         if let Some(fence) = self.fence.take() {
             unsafe { self.raw.destroy_fence(fence) };
@@ -383,6 +390,7 @@ pub unsafe extern "C" fn at1HalOpenDevice(
                     limits,
                     ordered_buffers: adapter.raw.get_ordered_buffer_usages(),
                     ordered_textures: adapter.raw.get_ordered_texture_usages(),
+                    pipeline_cache: std::sync::OnceLock::new(),
                     error_callback: d.uncapturedErrorCallbackInfo,
                     lost_callback: d.deviceLostCallbackInfo,
                     lost: AtomicBool::new(false),
