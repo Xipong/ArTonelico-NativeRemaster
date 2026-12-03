@@ -156,9 +156,13 @@ def test_retail_battle_switch_survives_production_composition(composed, tmp_path
     if '--indexed-jump-table' not in report['translation']['command']:
         pytest.skip('fresh retail translator required (tests/run_portable.py --aot)')
     elf = Path(report['elf']).read_bytes()
-    # The pinned retail ELF supplies the requested switch destinations.
-    start = 0xA27A1C - 0x100000 + 0x1000
-    slots = struct.unpack_from('<51I', elf, start)
+    # The pinned retail ELF supplies both battle dispatch tables. The split-guard
+    # table starts with the observed retail miss 0x0024F8F0; exercise every case
+    # through the generated registry before and after production instrumentation.
+    split_slots = struct.unpack_from('<95I', elf, 0xA2788C - 0x100000 + 0x1000)
+    assert split_slots[0] == 0x0024F8F0
+    inline_slots = struct.unpack_from('<51I', elf, 0xA27A1C - 0x100000 + 0x1000)
+    slots = tuple(dict.fromkeys((*split_slots, *inline_slots)))
     compiler = shlex.split(os.environ.get('CXX', 'clang++'))
     for stage in ('raw', 'texture_label'):
         source_root = stages[stage]
