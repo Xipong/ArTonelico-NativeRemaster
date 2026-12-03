@@ -342,17 +342,17 @@ fn device_memory_hints(backend: wgt::Backend) -> wgt::MemoryHints {
         const MIB: u64 = 1024 * 1024;
         let selected = std::env::var("AT1_VULKAN_MEMORY_HINT_QA");
         let hint = match selected.as_deref() {
-            Ok("usage") => wgt::MemoryHints::MemoryUsage,
+            Ok("usage") | Ok("") | Err(_) => wgt::MemoryHints::MemoryUsage,
             Ok("small") => wgt::MemoryHints::Manual {
                 suballocated_device_memory_block_size: 32 * MIB..128 * MIB,
             },
-            Ok("performance") | Err(_) => return wgt::MemoryHints::Performance,
+            Ok("performance") => wgt::MemoryHints::Performance,
             Ok(other) => {
-                eprintln!("[at1-vulkan-memory] unknown QA hint={other:?}; using performance");
-                return wgt::MemoryHints::Performance;
+                eprintln!("[at1-vulkan-memory] unknown QA hint={other:?}; using memory usage");
+                wgt::MemoryHints::MemoryUsage
             }
         };
-        eprintln!("[at1-vulkan-memory] QA hint={hint:?}");
+        eprintln!("[at1-vulkan-memory] hint={hint:?}");
         return hint;
     }
     wgt::MemoryHints::Performance
