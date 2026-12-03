@@ -1289,6 +1289,14 @@ mod tests {
             count: usize,
             commands: *const At1HalCommandBuffer,
         ) -> At1HalSubmissionIndex;
+        fn at1HalQueueWriteTexture(
+            queue: At1HalQueue,
+            destination: *const At1HalTexelCopyTextureInfo,
+            data: *const c_void,
+            data_size: usize,
+            layout: *const At1HalTexelCopyBufferLayout,
+            size: *const At1HalExtent3D,
+        );
         fn at1HalDevicePoll(
             device: At1HalDevice,
             wait: At1HalBool,
@@ -1539,6 +1547,27 @@ mod tests {
                 config.usage = At1HalTextureUsage_CopyDst;
                 at1HalSurfaceConfigure(surface, &config);
                 let transfer_only = acquire(surface);
+                // The first upload only initializes one texel. The untouched
+                // image area must be cleared without using an attachment.
+                let texel = [17u8, 34, 51, 255];
+                at1HalQueueWriteTexture(
+                    queue,
+                    &At1HalTexelCopyTextureInfo {
+                        texture: transfer_only,
+                        origin: At1HalOrigin3D { x: 1, y: 2, z: 0 },
+                        ..Default::default()
+                    },
+                    texel.as_ptr().cast(),
+                    texel.len(),
+                    &At1HalTexelCopyBufferLayout {
+                        bytesPerRow: 4,
+                        rowsPerImage: 1,
+                        ..Default::default()
+                    },
+                    &At1HalExtent3D { width: 1, height: 1, depthOrArrayLayers: 1 },
+                );
+                assert_ne!(at1HalSubmit(queue, 0, ptr::null()), 0);
+                assert_eq!(at1HalSurfacePresent(surface), At1HalStatus_Success);
                 at1HalTextureRelease(transfer_only);
                 config.usage = At1HalTextureUsage_RenderAttachment;
                 at1HalSurfaceConfigure(surface, &config);
