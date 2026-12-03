@@ -170,10 +170,13 @@ inline void begin_billboard(const Cpu &c,unsigned sprite,unsigned context,const 
 inline bool begin_field_turn(const Cpu &c) {
     using at1_model_transform::read_aligned;
     const auto actor=c.r[19].w[0];
-    // Effects and transformed objects have their own source authors.
-    if(ld32(actor+52) || ld32(actor+48))return false;
     if(!actor || actor>kRamSize-416 || (actor&15u))
         throw std::runtime_error("Invalid ordinary field actor source");
+    // Effects and transformed objects have their own source authors.
+    if(ld32(actor+52) || ld32(actor+48))return false;
+    const auto stack=c.r[29].w[0], context=c.r[18].w[0];
+    if(stack>kRamSize-96 || (context&15u))
+        throw std::runtime_error("Invalid ordinary field actor turn");
     auto anchor=read_aligned<Vector>(actor+96);
     const auto shake=read_aligned<Vector>(actor+400);
     for(unsigned lane=0;lane<3;++lane)
@@ -198,6 +201,8 @@ inline void begin_attached_actor_turn(const Cpu &c) {
 
 inline void begin_animation_effect_turn(const Cpu &c) {
     const auto sprite=c.r[29].w[0];
+    if(sprite<0x100000+BillboardDraw::nested_bytes || sprite>kRamSize-160 || (sprite&15u))
+        throw std::runtime_error("Invalid HSE animation effect source");
     if(!visible_billboard_source(sprite))return;
     const Vector anchor{fp::cvt_s_w(c.r[20].w[0]),fp::cvt_s_w(c.r[21].w[0]),
                         fp::cvt_s_w(c.r[22].w[0]),ld32(0x9a0d9cu)};
@@ -418,10 +423,16 @@ inline void begin(Cpu &c) {
     const auto thread=kernel::current_thread();
     if(const auto source=billboard_source(c)) {
         const auto *draw=billboard_presentation(c,*source);
-        if(!draw || draw->thread!=thread)throw std::runtime_error("HSE source draw lost its billboard placement");
-        start(c,{},true,thread);
-        active(c)->billboard_scale=std::array{x_unit && y_unit ? fp::kOne : x,x_unit && y_unit ? fp::kOne : y};
-        return;
+        if(draw) {
+            if(draw->thread!=thread)throw std::runtime_error("HSE source draw belongs to another thread");
+            start(c,{},true,thread);
+            active(c)->billboard_scale=std::array{x_unit && y_unit ? fp::kOne : x,x_unit && y_unit ? fp::kOne : y};
+            return;
+        }
+        // Transformed field actors share this return PC, but deliberately
+        // retain the shared published basis instead of a billboard turn.
+        if(*source!=BillboardSource::field_actor)
+            throw std::runtime_error("HSE source draw lost its billboard placement");
     }
     const auto continuation=ld32(stack+296);
     const bool projected_effect=continuation==0x127a58;

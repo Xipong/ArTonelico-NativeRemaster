@@ -85,6 +85,12 @@ void observe_field_turn(Cpu &c,unsigned address) {
         } else {
             field_receipt.anchor=at1_model_transform::read_aligned<at1_model_transform::Vector>(context+64);
             field_receipt.clip=at1_model_transform::read_aligned<Matrix>(context+208);
+            // The same retail return PC can represent a transformed actor
+            // without a native billboard owner.
+            begin(child);
+            if(!active(child) || active(child)->billboard_scale)
+                throw std::runtime_error("Non-billboard field draw lost its shared projection path");
+            finish(child);
         }
     }
     c.pc=c.r[31].w[0];
