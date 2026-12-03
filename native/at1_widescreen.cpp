@@ -6,6 +6,7 @@
 #include "at1_encounter_hud_qa.hpp"
 #include "at1_battle_numbers.hpp"
 #include "at1_battle_hud.hpp"
+#include "at1_battle_numbers_source.hpp"
 #include "at1_scene_capture.hpp"
 #include "at1_effect_recipe_binding.hpp"
 #include "at1_effect_author.hpp"
@@ -1380,7 +1381,11 @@ bool field_menu_heading(const Cpu &c) noexcept {
 }
 
 void Patch::submit_screen(Cpu &c,screen_source::Draw &draw) {
-    if(draw.count==2 && field_menu_heading(c)) {
+    namespace charge=at1_battle_numbers_source;
+    const auto *rail=draw.count==2 ? charge::charge_caption_owner(c,c.r[17].w[0]) : nullptr;
+    const bool heading=draw.count==2 && field_menu_heading(c);
+    if(rail)charge::detail::paint_charge_placement(*rail,draw);
+    if(heading) {
         // The localized heading can own its own wider image bounds. Move
         // those exact endpoints only after its source observer has run.
         const auto dx=compose_ui() ? ::at1::ui_coordinates::source::left_dock_delta() : 0;
@@ -1391,16 +1396,16 @@ void Patch::submit_screen(Cpu &c,screen_source::Draw &draw) {
             bounds[0]=unsigned(int(bounds[0])+dx*16);
             bounds[2]=unsigned(int(bounds[2])+dx*16);
         }
-        if(draw.hud) {
-            const auto update=[&](auto &v,unsigned i) {
-                const auto &position=draw.vertices[i];
-                const auto paint=draw.paint && draw.paint->bounds;
-                v.actual=v.original=at1_ui_screen::xy(paint?(*draw.paint->bounds)[2*i]:position.x,
-                    paint?(*draw.paint->bounds)[2*i+1]:position.y,position.z);
-            };
-            update(draw.hud->first,0);update(draw.hud->second,1);
-        }
         if(draw.canvas && dx)draw.canvas->wide_origin={{draw.canvas->x+dx,draw.canvas->y}};
+    }
+    if((rail || heading) && draw.hud) {
+        const auto update=[&](auto &v,unsigned i) {
+            const auto &position=draw.vertices[i];
+            const auto paint=draw.paint && draw.paint->bounds;
+            v.actual=v.original=at1_ui_screen::xy(paint?(*draw.paint->bounds)[2*i]:position.x,
+                paint?(*draw.paint->bounds)[2*i+1]:position.y,position.z);
+        };
+        update(draw.hud->first,0);update(draw.hud->second,1);
     }
     auto &pending=encounter_window_;
     if(pending.cpu==&c && draw.hud && draw.hud->first.family==::at1::hud_source::Family::encounter) {

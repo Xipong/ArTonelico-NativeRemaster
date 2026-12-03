@@ -27,7 +27,42 @@ void check(bool ok,const char *why) { if (!ok) throw std::runtime_error(why); }
 constexpr unsigned listsp=0x1d00000;
 
 std::vector<std::array<unsigned,3>> charge_rows;
-void record_charge_row(Cpu &c) { charge_rows.push_back({c.r[5].w[0],c.r[6].w[0],c.r[7].w[0]}); }
+std::vector<std::array<unsigned,4>> charge_geometry;
+std::vector<std::array<unsigned,4>> authored_geometry;
+void record_charge_row(Cpu &c) {
+    namespace charge=ps2::at1_battle_numbers_source;
+    const auto d=c.r[5].w[0],x=c.r[6].w[0],y=c.r[7].w[0];
+    charge_rows.push_back({d,x,y});
+    const auto x0=x+std::int16_t(ld16(d+4))*16,y0=y+std::int16_t(ld16(d+6))*16;
+    const auto saved=c.r[29];
+    const bool digits=ld32(d+12)==22;
+    const auto first=digits ? charge::numbers::format(std::int32_t(ld32(d+16)))->size*15u*16u : 0u;
+    const auto last=digits ? first : ld16(ld32(d)+10)*16u;
+    const auto height=ld16(ld32(d)+12)*16u;
+    const auto sp=saved.w[0]-(digits ? 6576u : 2336u);
+    set32(c.r[29],sp);
+    const auto sample=[&](unsigned left,unsigned right) {
+        screen_source::Draw draw;
+        draw.count=2;
+        draw.vertices[0]={left,y0,14,0x80607080};
+        draw.vertices[1]={right,y0+height,14,0x80607080};
+        authored_geometry.push_back({left,y0,right,y0+height});
+        if(digits)charge::place_charge_digit(c,draw);
+        else {
+            st64(sp+40,d);
+            st64(sp+2328,0x1163f4);
+            if(const auto *owner=charge::charge_caption_owner(c,ld32(d)))
+                charge::detail::paint_charge_placement(*owner,draw);
+        }
+        const auto &a=draw.vertices[0],&b=draw.vertices[1];
+        check(a.z==14 && b.z==14 && a.rgba==0x80607080 && b.rgba==0x80607080,
+              "charge placement preserves tint and Z");
+        charge_geometry.push_back({a.x,a.y,b.x,b.y});
+    };
+    if(digits)for(auto left=x0-first;left<x0+last;left+=30u*16u)sample(left,left+30u*16u);
+    else sample(x0,x0+last);
+    c.r[29]=saved;
+}
 
 void verify_charge_source(bool wide) {
     namespace hud = ps2::at1_battle_hud;
@@ -51,37 +86,54 @@ void verify_charge_source(bool wide) {
     check(ld32(0x4a8058)==0x4a18dc && ld16(0x4a8058+12)==7 && ld32(numeric)==0x4a1940 &&
           ld16(numeric+12)==22, "purple effect descriptor sources/types");
     const auto verify=[&](unsigned d,unsigned count,unsigned caller,unsigned authored_x,
-                          unsigned y,unsigned painted_x) {
+                          unsigned y,unsigned top,unsigned bottom) {
         auto run=c;
         set32(run.r[5],d);
         set32(run.r[6],authored_x);
         set32(run.r[7],y);
         set32(run.r[31],caller);
         charge_rows.clear();
+        charge_geometry.clear();
+        authored_geometry.clear();
         battle_charge_list(run,0);
         check(run.pc==caller && run.r[29].w[0]==listsp && run.r[18].w[0]==0x7777,
               "charge effect continuation and callee-saved registers");
         check(charge_rows.size()==count,"complete charge list");
         for (unsigned i=0;i<count;++i) {
-            const std::array expected{d+48*i,(1728u+painted_x)*16,(1824u+y)*16};
-            check(charge_rows[i]==expected,"charge rows must share the same group placement");
+            const std::array expected{d+48*i,(1728u+authored_x)*16,(1824u+y)*16};
+            check(charge_rows[i]==expected,"charge rail leaves authored list positions intact");
         }
+        if(top) {
+            for(const auto &q:charge_geometry) {
+                const auto stage_x=[](unsigned x) {
+                    return ::at1::ui_coordinates::source::wide_x(double(x)/16-1728);
+                };
+                check(stage_x(q[0])>=437.9 && stage_x(q[2])<=632 &&
+                      q[1]>=(1824+top)*16 && q[3]<=(1824+bottom)*16 && q[0]<q[2] && q[1]<q[3],
+                      "owned charge ink stays in its responsive slot above the action title");
+            }
+        } else check(charge_geometry==authored_geometry,"unowned charge leaves authored placement intact");
+        for(std::size_t i=2;i<charge_geometry.size();++i)
+            check(charge_geometry[i-1][2]==charge_geometry[i][0],"percent digits share one fixed-point transform");
+        return charge_geometry;
     };
     st32(numeric+16,190);
-    verify(0x4a7f98,1,0x307a28,357,27,wide?323:357); // 254 px heading
-    verify(0x4a7ff8,1,0x307a40,336,79,wide?323:336); // 255 px heading
-    verify(0x4a8058,2,0x307a58,570,125,wide?452:570); // 3 digits centered around x-2
+    verify(0x4a7f98,1,0x307a28,357,27,wide?8:0,27);
+    verify(0x4a7ff8,1,0x307a40,336,79,wide?30:0,49);
+    const auto stable=verify(0x4a8058,2,0x307a58,570,125,wide?52:0,74);
     st32(numeric+16,9);
-    verify(0x4a8058,2,0x307a58,570,125,wide?438:570); // sign sets the right edge
+    verify(0x4a8058,2,0x307a58,570,125,wide?52:0,74);
     st32(numeric+16,2500);
-    verify(0x4a8058,2,0x307a58,570,125,wide?452:570);
+    verify(0x4a8058,2,0x307a58,570,125,wide?52:0,74);
     // The white Burst widget can move or disappear without moving the message.
     st16(battle+hud::burst_offset+40+100,500);
     st16(battle+hud::burst_offset+40+102,160);
-    verify(0x4a8058,2,0x307a58,570,125,wide?452:570);
-    verify(0x4a8058,2,0x307a40,570,125,570);
+    st32(numeric+16,190);
+    check(verify(0x4a8058,2,0x307a58,570,125,wide?52:0,74)==stable,
+          "other headings and the white gauge cannot reposition the multiplier");
+    verify(0x4a8058,2,0x307a40,570,125,0,0);
     st64(listsp+32,0x1cf414);
-    verify(0x4a8058,2,0x307a58,570,125,570);
+    verify(0x4a8058,2,0x307a58,570,125,0,0);
     st32(numeric+16,initial);
 }
 
@@ -96,6 +148,9 @@ int main(int argc,char **argv) try {
     std::string error;
     check(wide.bind_cold_boot(elf,error),error.c_str());
     check(wide.begin_frame(2),"wide source frame");
-    verify_charge_source(true);
+    for (const auto aspect:{::at1::camera::classic_aspect,::at1::camera::wide_aspect,::at1::camera::AspectRatio{16,10}}) {
+        ::at1::camera::publish_x_scale(::at1::camera::x_scale(aspect));
+        verify_charge_source(true);
+    }
     std::cout<<"NATIVE_BATTLE_CHARGE_SOURCE PASS: real source list, placement, continuation and publication lifetime; NO GAME\n";
 } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}

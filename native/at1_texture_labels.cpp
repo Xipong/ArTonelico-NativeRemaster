@@ -1,4 +1,5 @@
 #include "at1_texture_labels.hpp"
+#include "at1_battle_numbers_source.hpp"
 #include "at1_battle_commands.hpp"
 #include "at1_battle_glyphs.hpp"
 #include "at1_battle_hud.hpp"
@@ -913,9 +914,28 @@ constexpr std::array charge_captions{
     ChargeCaption{0x4a80e8,0x4a18f0,0x307b28,104,210,108,39,CaptionStyle::charge_level,U"Уровень",U"заряда"},
 };
 
+struct ChargeImage {
+    at1_caption_image::Image image;
+    std::array<unsigned,4> ink{};
+};
+
+std::array<unsigned,4> charge_ink_uv(const ui::Canvas &canvas) {
+    const unsigned w=canvas.width*canvas.raster_scale,h=canvas.height*canvas.raster_scale;
+    unsigned left=w,top=h,right=0,bottom=0;
+    for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x)
+        if(canvas.rgba[std::size_t(y)*w+x]>>24) {
+            left=std::min(left,x);top=std::min(top,y);
+            right=std::max(right,x+1);bottom=std::max(bottom,y+1);
+        }
+    require(left<right && top<bottom,"Native charge caption has no ink");
+    // Keep one transparent texel for linear sampling of the outer glow.
+    return {(left ? left-1 : 0)*16,(top ? top-1 : 0)*16,
+            std::min(w,right+1)*16,std::min(h,bottom+1)*16};
+}
+
 const auto &charge_images() {
     static const auto images=[] {
-        std::array<at1_caption_image::Image,charge_captions.size()> out;
+        std::array<ChargeImage,charge_captions.size()> out;
         for (unsigned i=0;i<out.size();++i) {
             const auto &source=charge_captions[i];
             const auto render=[&](std::u32string_view text,int height,int em) {
@@ -927,14 +947,15 @@ const auto &charge_images() {
                 return result;
             };
             if (source.second_line.empty()) {
-                out[i]=at1_caption_image::prepare(render(source.text,source.height,24));
+                const auto canvas=render(source.text,source.height,24);
+                out[i]={at1_caption_image::prepare(canvas),charge_ink_uv(canvas)};
                 continue;
             }
             auto image=render(source.text,source.height/2,16);
             const auto line=render(source.second_line,source.height-image.height,16);
             image.rgba.insert(image.rgba.end(),line.rgba.begin(),line.rgba.end());
             image.height=source.height;
-            out[i]=at1_caption_image::prepare(image);
+            out[i].image=at1_caption_image::prepare(image);
         }
         return out;
     }();
@@ -1062,7 +1083,11 @@ bool draw_charge_caption(Cpu &c,const Binding &b,screen_source::Draw &draw) {
         return true;
     }
     const auto index=unsigned(row-charge_captions.begin());
-    require(at1_caption_image::paint(c,charge_images()[index],{0xca12000000000001ull+index,0,0},source.u,source.v,draw),
+    const auto &caption=charge_images()[index];
+    const at1_tim2_transfer::SourceIdentity identity{0xca12000000000001ull+index,0,0};
+    const bool rail=source.second_line.empty() && at1_battle_numbers_source::charge_caption_owner(c,source.sprite);
+    require(rail ? at1_caption_image::paint(c,caption.image,identity,caption.ink,draw) :
+                   at1_caption_image::paint(c,caption.image,identity,source.u,source.v,draw),
             "Native charge caption paint does not match the sprite UVs");
     ++stats.matched;++stats.submitted;
     return true;

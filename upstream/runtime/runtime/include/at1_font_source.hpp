@@ -1,6 +1,7 @@
 #pragma once
 
 #include "at1_battle_hud.hpp"
+#include "at1_battle_numbers_source.hpp"
 #include "at1_display_source.hpp"
 #include "at1_glyph_cache.hpp"
 #include "at1_screen_source.hpp"
@@ -154,7 +155,7 @@ inline void numbers(Cpu &c) {
     const auto image_index=ld16(first_record);
     const auto image=texture(image_index);
     const auto charge=at1_texture_labels::charge_glyph;
-    const bool charge_run=charge && image_index==815 && span(sp,6688) &&
+    const bool charge_run=image_index==815 && span(sp,6688) &&
         ld64(sp+4216)==0x119a88 && ld64(sp+4224)==0x11a848 &&
         ld64(sp+4296)==0x11ba30 && ld32(sp+4280)==0x4a8088 &&
         ld64(sp+4336)==0x117c90 && ld64(sp+6568)==0x1163f4 &&
@@ -179,7 +180,10 @@ inline void numbers(Cpu &c) {
         (void)at1_widescreen::session().party_number_xyz(c,position(draw.vertices[0]));
         (void)at1_widescreen::session().party_number_xyz(c,position(draw.vertices[1]));
         at1_widescreen::session().hud_number_draw(c,draw);
-        if(charge_run)charge(c,glyph,draw);
+        if(charge_run) {
+            if(charge)charge(c,glyph,draw);
+            at1_battle_numbers_source::place_charge_digit(c,draw);
+        }
         material(draw,0x156,rgba);submit(c,draw);
     }
     c.r[23].sd[0]=std::int32_t(first+count);

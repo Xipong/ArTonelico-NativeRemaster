@@ -67,12 +67,19 @@ inline constexpr unsigned charge_list=0x4a8058;
 namespace src = ::at1::ui_coordinates::source;
 // The three effect lists have fixed authored callers and share the same
 // visual stack. Each list applies its placement to all of its descriptors.
-struct ChargeListRow { unsigned list, sprite, caller, width; };
+struct ChargeListRow { unsigned list, sprite, caller, width, top, bottom; };
 inline constexpr std::array charge_stack{
-    ChargeListRow{0x4a7f98,0x4a18b4,0x307a28,254},
-    ChargeListRow{0x4a7ff8,0x4a18c8,0x307a40,255},
-    ChargeListRow{charge_list,0x4a18dc,0x307a58,41},
+    ChargeListRow{0x4a7f98,0x4a18b4,0x307a28,254,8,27},
+    ChargeListRow{0x4a7ff8,0x4a18c8,0x307a40,255,30,49},
+    ChargeListRow{charge_list,0x4a18dc,0x307a58,41,52,74},
 };
+struct ChargePlacement {
+    const Cpu *cpu{};
+    unsigned stack{};
+    const ChargeListRow *row{};
+    src::Rect source{};
+};
+inline thread_local ChargePlacement charge_placement;
 
 inline std::optional<src::Rect> charge_bounds(int x,int y) noexcept {
     constexpr unsigned d=charge_list, sign=0x4a18dc, digits=0x4a1940;
@@ -99,6 +106,7 @@ inline std::optional<src::Rect> charge_bounds(int x,int y) noexcept {
 
 inline void place_charge_stack(Cpu &c,const ChargeListRow &row) noexcept {
     namespace hud = ps2::at1_battle_hud;
+    charge_placement={};
     if (!at1_widescreen::session().native_ui_active()) return;
     const auto sp=c.r[29].w[0], battle=c.r[23].w[0];
     if (c.r[29].d[0]!=sp || c.r[23].d[0]!=battle || !hud::detail::stack(sp,104) ||
@@ -114,14 +122,43 @@ inline void place_charge_stack(Cpu &c,const ChargeListRow &row) noexcept {
     const int left=x+half(row.list+4)*u, top=y+half(row.list+6)*u;
     const auto bounds=row.list==charge_list ? charge_bounds(x,y) :
         std::optional(src::Rect{left,top,left+int(row.width)*u,top+half(row.sprite+12)*u});
-    if(!bounds || bounds->left>=bounds->right) return;
-    // Use the popup lane left of the white gauge. That gauge can appear or
-    // change its attachment during an attack without moving this message.
-    constexpr int center=450;
-    const int dx=(center-(bounds->left+bounds->right)/(2*u))*u;
-    if(bounds->left+dx<0 || bounds->right+dx>src::width*u)return;
-    // 1163B0 owns r18 across the full list and restores it on return.
-    c.r[18].sd[0]+=dx;
+    if(!bounds || bounds->left>=bounds->right || bounds->top>=bounds->bottom) return;
+    charge_placement={&c,sp,&row,*bounds};
+}
+
+inline const ChargePlacement *charge_list_owner(const Cpu &c,unsigned frame) noexcept {
+    const auto &placement=charge_placement;
+    const auto sp=c.r[29].w[0];
+    if (placement.cpu!=&c || c.r[29].d[0]!=sp || sp!=placement.stack-frame ||
+        ld64(placement.stack+32)!=0x11907c || ld64(placement.stack+48)!=placement.row->caller)
+        return nullptr;
+    return &placement;
+}
+
+inline void paint_charge_placement(const ChargePlacement &placement,screen_source::Draw &draw) noexcept {
+    constexpr int u=src::gs_units;
+    const auto &row=*placement.row;
+    const auto &source=placement.source;
+    // Reserve fixed slots above the action-title strip. The right edge comes
+    // from the active aperture, while the timeline retains the left side.
+    const auto right=src::original_x(632.0);
+    const auto available=std::min(255.0,right-438.0);
+    const auto center=right-available*.5;
+    const auto scale=available/255.0;
+    const auto width=row.list==charge_list ? (source.right-source.left)*std::min(scale,.68) : row.width*u*scale;
+    const auto map=[&](auto &x,auto &y) {
+        const auto tx=(std::int64_t(x)-(src::gs_origin_x*u+source.left))/double(source.right-source.left);
+        const auto ty=(std::int64_t(y)-(src::gs_origin_y*u+source.top))/double(source.bottom-source.top);
+        x=unsigned(src::floor_fixed((src::gs_origin_x+center)*u+(tx-.5)*width));
+        y=unsigned(src::floor_fixed((src::gs_origin_y+row.top+ty*(row.bottom-row.top))*u));
+    };
+    map(draw.vertices[0].x,draw.vertices[0].y);
+    map(draw.vertices[1].x,draw.vertices[1].y);
+    if(draw.paint && draw.paint->bounds) {
+        auto &bounds=*draw.paint->bounds;
+        map(bounds[0],bounds[1]);
+        map(bounds[2],bounds[3]);
+    }
 }
 
 inline std::optional<std::uint64_t> tint(std::uint32_t d, bool numeric) noexcept {
@@ -264,6 +301,20 @@ inline void commit(const Plan &p) noexcept {
     st32(0xc2654c,1); st32(0xc26550,0);
 }
 } // namespace detail
+
+inline const detail::ChargePlacement *charge_caption_owner(const Cpu &c,unsigned sprite) noexcept {
+    constexpr unsigned list_frame=2336;
+    const auto *owner=detail::charge_list_owner(c,list_frame);
+    const auto sp=c.r[29].w[0];
+    return owner && owner->row->sprite==sprite && ld64(sp+40)==owner->row->list &&
+        ld64(sp+2328)==0x1163f4 ? owner : nullptr;
+}
+
+inline void place_charge_digit(const Cpu &c,screen_source::Draw &draw) noexcept {
+    constexpr unsigned list_frame=6576;
+    const auto *owner=detail::charge_list_owner(c,list_frame);
+    if(owner && owner->row->list==detail::charge_list)detail::paint_charge_placement(*owner,draw);
+}
 
 // Zero leaves a foreign descriptor group. Two or three completes the owned
 // native group in its ordered list slot.
