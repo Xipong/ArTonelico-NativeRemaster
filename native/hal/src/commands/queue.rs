@@ -1,0 +1,768 @@
+use super::*;
+
+pub(super) unsafe fn initialize_image(
+    device: &Arc<Device>,
+    native: &mut PooledEncoder,
+    use_: &TextureUse,
+    from: TextureState,
+    aspects: vk::ImageAspectFlags,
+    command: vk::CommandBuffer,
+) -> Result<TextureState, String> {
+    let texture = &use_.texture;
+    let range = image_range(texture, use_.mip, use_.layer);
+    let (bw, bh, block) = convert::block_info(texture.format);
+    if bw == 1 && texture.sample_count == 1 && !texture.is_surface() {
+        return Ok(clear_image(
+            &device.raw,
+            command,
+            texture,
+            range,
+            from,
+            aspects,
+        ));
+    }
+    if bw > 1 {
+        let width = (texture.size.width >> use_.mip).max(1);
+        let height = (texture.size.height >> use_.mip).max(1);
+        let size =
+            u64::from(width.div_ceil(bw)) * u64::from(height.div_ceil(bh)) * u64::from(block);
+        let staging = resources::create_buffer(
+            device.clone(),
+            size,
+            At1HalBufferUsage_MapWrite | At1HalBufferUsage_CopySrc,
+            false,
+        )?;
+        ptr::write_bytes(staging.mapped_ptr().unwrap().as_ptr(), 0, size as usize);
+        staging
+            .flush(0, size)
+            .map_err(|e| format!("Flush initial compressed image: {e}"))?;
+        let to = image_access(
+            vk::PipelineStageFlags2::COPY,
+            vk::AccessFlags2::TRANSFER_WRITE,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+        );
+        texture_barrier(&device.raw, command, texture, range, from, to);
+        buffer_barrier(
+            &device.raw,
+            command,
+            &staging,
+            host_write(),
+            buffer_access(
+                vk::PipelineStageFlags2::COPY,
+                vk::AccessFlags2::TRANSFER_READ,
+            ),
+        );
+        let copy = vk::BufferImageCopy::default()
+            .image_subresource(
+                vk::ImageSubresourceLayers::default()
+                    .aspect_mask(aspects)
+                    .mip_level(use_.mip)
+                    .base_array_layer(use_.layer)
+                    .layer_count(1),
+            )
+            .image_extent(vk::Extent3D {
+                width,
+                height,
+                depth: 1,
+            });
+        device
+            .raw
+            .cmd_copy_buffer_to_image(command, staging.raw, texture.raw, to.layout, &[copy]);
+        native.keep.push(Keep::Upload(staging));
+        return Ok(to);
+    }
+    // Swapchain and multisampled images are cleared as attachments: WSI need
+    // not support TRANSFER_DST, and clear-image requires one sample.
+    let depth = aspects.intersects(vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL);
+    let to = if depth {
+        image_access(
+            vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
+                | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
+            vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE,
+            vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        )
+    } else {
+        image_access(
+            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+        )
+    };
+    texture_barrier(&device.raw, command, texture, range, from, to);
+    let view_raw = device
+        .raw
+        .create_image_view(
+            &vk::ImageViewCreateInfo::default()
+                .image(texture.raw)
+                .view_type(vk::ImageViewType::TYPE_2D)
+                .format(texture.format)
+                .subresource_range(range),
+            None,
+        )
+        .map_err(|e| format!("Initial attachment view: {e}"))?;
+    device
+        .counters
+        .texture_views
+        .fetch_add(1, Ordering::Relaxed);
+    let view = Arc::new(TextureView {
+        raw: view_raw,
+        texture: texture.clone(),
+        range,
+        format: texture.format,
+        dimension: At1HalTextureViewDimension_2D,
+    });
+    let color = [vk::RenderingAttachmentInfo::default()
+        .image_view(view_raw)
+        .image_layout(to.layout)
+        .load_op(vk::AttachmentLoadOp::CLEAR)
+        .store_op(vk::AttachmentStoreOp::STORE)
+        .clear_value(vk::ClearValue {
+            color: vk::ClearColorValue { uint32: [0; 4] },
+        })];
+    let depth_attachment = vk::RenderingAttachmentInfo::default()
+        .image_view(view_raw)
+        .image_layout(to.layout)
+        .load_op(if aspects.contains(vk::ImageAspectFlags::DEPTH) {
+            vk::AttachmentLoadOp::CLEAR
+        } else {
+            vk::AttachmentLoadOp::LOAD
+        })
+        .store_op(vk::AttachmentStoreOp::STORE)
+        .clear_value(vk::ClearValue {
+            depth_stencil: vk::ClearDepthStencilValue {
+                depth: 0.,
+                stencil: 0,
+            },
+        });
+    let stencil_attachment = vk::RenderingAttachmentInfo::default()
+        .image_view(view_raw)
+        .image_layout(to.layout)
+        .load_op(if aspects.contains(vk::ImageAspectFlags::STENCIL) {
+            vk::AttachmentLoadOp::CLEAR
+        } else {
+            vk::AttachmentLoadOp::LOAD
+        })
+        .store_op(vk::AttachmentStoreOp::STORE)
+        .clear_value(vk::ClearValue {
+            depth_stencil: vk::ClearDepthStencilValue {
+                depth: 0.,
+                stencil: 0,
+            },
+        });
+    let mut info = vk::RenderingInfo::default()
+        .render_area(vk::Rect2D {
+            offset: vk::Offset2D { x: 0, y: 0 },
+            extent: vk::Extent2D {
+                width: (texture.size.width >> use_.mip).max(1),
+                height: (texture.size.height >> use_.mip).max(1),
+            },
+        })
+        .layer_count(1);
+    if depth {
+        if range.aspect_mask.contains(vk::ImageAspectFlags::DEPTH) {
+            info = info.depth_attachment(&depth_attachment);
+        }
+        if range.aspect_mask.contains(vk::ImageAspectFlags::STENCIL) {
+            info = info.stencil_attachment(&stencil_attachment);
+        }
+    } else {
+        info = info.color_attachments(&color);
+    }
+    device.raw.cmd_begin_rendering(command, &info);
+    device.raw.cmd_end_rendering(command);
+    native.keep.push(Keep::View(view));
+    Ok(to)
+}
+unsafe fn prepare(device: &Arc<Device>, recorded: &mut Recorded) -> Result<(), String> {
+    let native = recorded.native.as_mut().unwrap();
+    device
+        .raw
+        .begin_command_buffer(
+            native.prepare,
+            &vk::CommandBufferBeginInfo::default()
+                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+        )
+        .map_err(|e| format!("Begin submission transitions: {e}"))?;
+    for prefix in &native.prefixes {
+        let bytes = prefix.bytes.ok_or("Unsealed prefix reached submission")?;
+        if bytes == 0 {
+            continue;
+        }
+        let buffer = &prefix.destination;
+        let state = &mut *buffer.state.get();
+        let copy = buffer_access(
+            vk::PipelineStageFlags2::COPY,
+            vk::AccessFlags2::TRANSFER_WRITE,
+        );
+        if !state.initialized && bytes < buffer.size {
+            let clear = buffer_access(
+                vk::PipelineStageFlags2::CLEAR,
+                vk::AccessFlags2::TRANSFER_WRITE,
+            );
+            buffer_barrier(&device.raw, native.prepare, buffer, *state, clear);
+            device
+                .raw
+                .cmd_fill_buffer(native.prepare, buffer.raw, 0, buffer.allocation_size, 0);
+            *state = clear;
+        }
+        buffer_barrier(&device.raw, native.prepare, buffer, *state, copy);
+        buffer_barrier(
+            &device.raw,
+            native.prepare,
+            &prefix.staging.buffer,
+            host_write(),
+            buffer_access(
+                vk::PipelineStageFlags2::COPY,
+                vk::AccessFlags2::TRANSFER_READ,
+            ),
+        );
+        device.raw.cmd_copy_buffer(
+            native.prepare,
+            prefix.staging.buffer.raw,
+            buffer.raw,
+            &[vk::BufferCopy {
+                src_offset: 0,
+                dst_offset: 0,
+                size: bytes,
+            }],
+        );
+        *state = copy;
+    }
+    for use_ in native.buffers.values() {
+        let buffer = &use_.buffer;
+        let state = &mut *buffer.state.get();
+        let mut from = *state;
+        if !from.initialized && !use_.first_initializes {
+            let clear = buffer_access(
+                vk::PipelineStageFlags2::CLEAR,
+                vk::AccessFlags2::TRANSFER_WRITE,
+            );
+            buffer_barrier(&device.raw, native.prepare, buffer, from, clear);
+            device
+                .raw
+                .cmd_fill_buffer(native.prepare, buffer.raw, 0, buffer.allocation_size, 0);
+            from = clear;
+        }
+        if buffer_hazard(from, use_.first) {
+            buffer_barrier(&device.raw, native.prepare, buffer, from, use_.first);
+        }
+        *state = use_.last;
+        state.initialized = true;
+        if !writes(from.access) && !writes(state.access) {
+            state.stage |= from.stage;
+            state.access |= from.access;
+        }
+    }
+    let uses = std::mem::take(&mut native.textures);
+    for use_ in uses.values() {
+        let texture = &use_.texture;
+        let state = &mut (&mut *texture.states.get())[subresource(texture, use_.mip, use_.layer)];
+        let mut from = *state;
+        let missing = use_.initialize_before & !from.initialized;
+        if !missing.is_empty() {
+            let command = native.prepare;
+            from = initialize_image(device, native, use_, from, missing, command)?;
+        }
+        if image_hazard(from, use_.first) {
+            texture_barrier(
+                &device.raw,
+                native.prepare,
+                texture,
+                image_range(texture, use_.mip, use_.layer),
+                from,
+                use_.first,
+            );
+        }
+        let initialized = (state.initialized | use_.initialized_after) & !use_.discarded_after;
+        *state = use_.last;
+        state.initialized = initialized;
+        if from.layout == state.layout && !writes(from.access) && !writes(state.access) {
+            state.stage |= from.stage;
+            state.access |= from.access;
+        }
+    }
+    native.textures = uses;
+    device
+        .raw
+        .end_command_buffer(native.prepare)
+        .map_err(|e| format!("Finish submission transitions: {e}"))?;
+    Ok(())
+}
+
+pub(super) unsafe fn submit(
+    device: &Arc<Device>,
+    handles: &[At1HalCommandBuffer],
+    mapping: Option<(Recorded, PendingMap)>,
+) -> u64 {
+    let mut queue = device.state.lock();
+    if device.lost.load(Ordering::Acquire) {
+        return 0;
+    }
+    let mut lists = Vec::with_capacity(handles.len() + 2);
+    let mut seen = HashSet::new();
+    for &handle in handles {
+        if handle.is_null() || !seen.insert(handle as usize) {
+            fail(device, "Null or duplicate submitted command list");
+            return 0;
+        }
+        let command = ref_handle::<CommandBuffer, _>(handle);
+        if !same_device(device, &command.device) || command.recorded.lock().is_none() {
+            fail(
+                device,
+                "Invalid command list device or already submitted list",
+            );
+            return 0;
+        }
+    }
+    if let Some(pending) = queue.pending.take() {
+        match pending.finish() {
+            Ok(recorded) => lists.push(recorded),
+            Err(error) => {
+                driver_error(device, error);
+                return 0;
+            }
+        }
+    }
+    for &handle in handles {
+        lists.push(
+            ref_handle::<CommandBuffer, _>(handle)
+                .recorded
+                .lock()
+                .take()
+                .unwrap(),
+        );
+    }
+    let map = match mapping {
+        Some((record, pending)) => {
+            lists.push(record);
+            Some(pending)
+        }
+        None => None,
+    };
+    let mut surfaces = Vec::<Arc<Texture>>::new();
+    for record in &lists {
+        let native = record.native.as_ref().unwrap();
+        for use_ in native.buffers.values() {
+            if use_.buffer.is_cpu_owned()
+                && map
+                    .as_ref()
+                    .is_none_or(|m| !Arc::ptr_eq(&m.buffer, &use_.buffer))
+            {
+                fail(device, "Submission uses a CPU-mapped buffer");
+                return 0;
+            }
+        }
+        for prefix in &native.prefixes {
+            if prefix.destination.is_cpu_owned() {
+                fail(device, "Prefix destination is CPU-mapped");
+                return 0;
+            }
+        }
+        for use_ in native.textures.values() {
+            if let Some(frame) = use_.texture.surface_frame() {
+                if frame.retired.load(Ordering::Acquire) || frame.submitted() != 0 {
+                    fail(device, "Swapchain acquisition already retired or submitted");
+                    return 0;
+                }
+                if !surfaces.iter().any(|old| Arc::ptr_eq(old, &use_.texture)) {
+                    surfaces.push(use_.texture.clone());
+                }
+            }
+        }
+    }
+    let index = match queue.last.checked_add(1) {
+        Some(index) => index,
+        None => {
+            device.device_lost("Timeline submission index exhausted");
+            return 0;
+        }
+    };
+    for record in &mut lists {
+        if let Err(message) = prepare(device, record) {
+            device.device_lost(&message);
+            return 0;
+        }
+    }
+    let timing_pair = if let Some(timing) = queue.timing.as_mut() {
+        match timing.next(&device.raw) {
+            Ok(pair) => Some(pair),
+            Err(error) => {
+                timing.fail(error);
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let mut tail = if !surfaces.is_empty() || timing_pair.is_some() {
+        match new_state(device) {
+            Ok(state) => Some(state),
+            Err(error) => {
+                device.device_lost(&format!("Cannot encode final transitions: {error}"));
+                return 0;
+            }
+        }
+    } else {
+        None
+    };
+    for texture in &surfaces {
+        let state = &mut (&mut *texture.states.get())[0];
+        let present = image_access(
+            vk::PipelineStageFlags2::NONE,
+            vk::AccessFlags2::NONE,
+            vk::ImageLayout::PRESENT_SRC_KHR,
+        );
+        texture_barrier(
+            &device.raw,
+            tail.as_ref().unwrap().command(),
+            texture,
+            image_range(texture, 0, 0),
+            *state,
+            present,
+        );
+        let initialized = state.initialized;
+        *state = present;
+        state.initialized = initialized;
+    }
+    let mut start = None;
+    if let Some((pool, query)) = timing_pair {
+        match new_state(device) {
+            Ok(state) => {
+                device
+                    .raw
+                    .cmd_reset_query_pool(state.command(), pool, query, 2);
+                device.raw.cmd_write_timestamp2(
+                    state.command(),
+                    vk::PipelineStageFlags2::TOP_OF_PIPE,
+                    pool,
+                    query,
+                );
+                match state.finish() {
+                    Ok(record) => start = Some(record),
+                    Err(error) => {
+                        device.device_lost(&format!("Cannot finish submitted batch: {error}"));
+                        return 0;
+                    }
+                }
+                device.raw.cmd_write_timestamp2(
+                    tail.as_ref().unwrap().command(),
+                    vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
+                    pool,
+                    query + 1,
+                );
+            }
+            Err(error) => {
+                device.device_lost(&format!("Cannot finish submitted batch: {error}"));
+                return 0;
+            }
+        }
+    }
+    let tail = match tail.take() {
+        Some(state) => match state.finish() {
+            Ok(record) => Some(record),
+            Err(error) => {
+                device.device_lost(&format!("Cannot finish submitted batch: {error}"));
+                return 0;
+            }
+        },
+        None => None,
+    };
+    let mut command_infos = Vec::with_capacity(lists.len() * 2 + 2);
+    if let Some(record) = &start {
+        command_infos.push(
+            vk::CommandBufferSubmitInfo::default()
+                .command_buffer(record.native.as_ref().unwrap().command),
+        );
+    }
+    for record in &lists {
+        let native = record.native.as_ref().unwrap();
+        command_infos.push(vk::CommandBufferSubmitInfo::default().command_buffer(native.prepare));
+        command_infos.push(vk::CommandBufferSubmitInfo::default().command_buffer(native.command));
+    }
+    if let Some(record) = &tail {
+        command_infos.push(
+            vk::CommandBufferSubmitInfo::default()
+                .command_buffer(record.native.as_ref().unwrap().command),
+        );
+    }
+    let mut waits = Vec::with_capacity(surfaces.len());
+    let mut signals = Vec::with_capacity(surfaces.len() + 1);
+    for texture in &surfaces {
+        let frame = texture.surface_frame().unwrap();
+        if let Some(semaphore) = frame.acquire_wait() {
+            let mut first_stages = vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
+                | vk::PipelineStageFlags2::ALL_TRANSFER;
+            for record in &lists {
+                for use_ in record.native.as_ref().unwrap().textures.values() {
+                    if Arc::ptr_eq(&use_.texture, texture) {
+                        first_stages |= use_.first.stage;
+                    }
+                }
+            }
+            waits.push(
+                vk::SemaphoreSubmitInfo::default()
+                    .semaphore(semaphore)
+                    .stage_mask(first_stages),
+            );
+        }
+        signals.push(
+            vk::SemaphoreSubmitInfo::default()
+                .semaphore(frame.present_signal())
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
+        );
+    }
+    signals.push(
+        vk::SemaphoreSubmitInfo::default()
+            .semaphore(device.timeline)
+            .value(index)
+            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
+    );
+    let submission = vk::SubmitInfo2::default()
+        .wait_semaphore_infos(&waits)
+        .command_buffer_infos(&command_infos)
+        .signal_semaphore_infos(&signals);
+    if let Err(error) = device
+        .raw
+        .queue_submit2(device.queue, &[submission], vk::Fence::null())
+    {
+        for texture in &surfaces {
+            texture.surface_frame().unwrap().mark_submission_failed();
+        }
+        device.device_lost(&format!("vkQueueSubmit2 failed: {error}"));
+        if device
+            .raw
+            .device_wait_idle()
+            .is_err_and(|e| e != vk::Result::ERROR_DEVICE_LOST)
+        {
+            std::mem::forget(lists);
+            std::mem::forget(tail);
+            std::mem::forget(start);
+            std::mem::forget(device.clone());
+        }
+        return 0;
+    }
+    queue.last = index;
+    for texture in &surfaces {
+        texture.surface_frame().unwrap().mark_submitted(index);
+    }
+    for page in &mut queue.uploads {
+        if page.retire == 0 && page.cursor > 0 {
+            page.retire = index;
+        }
+    }
+    if let Some(record) = start {
+        lists.push(record);
+    }
+    queue.inflight.push_back(Submission { index, lists, tail });
+    if let Some(mut map) = map {
+        map.index = index;
+        queue.maps.push_back(map);
+    }
+    if timing_pair.is_some() {
+        queue.timing.as_mut().unwrap().record(index);
+    }
+    index
+}
+#[no_mangle]
+pub unsafe extern "C" fn at1HalSubmit(
+    q: At1HalQueue,
+    count: usize,
+    commands: *const At1HalCommandBuffer,
+) -> At1HalSubmissionIndex {
+    if q.is_null() || (count != 0 && commands.is_null()) {
+        return 0;
+    }
+    let device = clone_handle::<Device, _>(q);
+    submit(&device, slice(commands, count), None)
+}
+#[no_mangle]
+pub unsafe extern "C" fn at1HalQueueGetTimestampPeriod(q: At1HalQueue) -> f32 {
+    ref_handle::<Device, _>(q)
+        .adapter
+        .properties
+        .limits
+        .timestamp_period
+}
+#[no_mangle]
+pub unsafe extern "C" fn at1HalQueueOnSubmittedWorkDone(
+    q: At1HalQueue,
+    info: At1HalQueueWorkDoneCallbackInfo,
+) {
+    let device = clone_handle::<Device, _>(q);
+    if device.state.lock().pending.is_some() {
+        submit(&device, &[], None);
+    }
+    let mut queue = device.state.lock();
+    let index = queue.last;
+    queue.callbacks.push_back(DoneCallback { index, info });
+    drop(queue);
+    poll(&device, false, None);
+}
+pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> bool {
+    let target = {
+        let queue = device.state.lock();
+        target.unwrap_or(queue.last).min(queue.last)
+    };
+    if wait {
+        let semaphores = [device.timeline];
+        let values = [target];
+        if let Err(error) = device.raw.wait_semaphores(
+            &vk::SemaphoreWaitInfo::default()
+                .semaphores(&semaphores)
+                .values(&values),
+            u64::MAX,
+        ) {
+            driver_error(device, error);
+            if error == vk::Result::ERROR_DEVICE_LOST {
+                cancel_lost(device);
+            }
+            return false;
+        }
+    }
+    let value = match device.raw.get_semaphore_counter_value(device.timeline) {
+        Ok(value) => value,
+        Err(error) => {
+            driver_error(device, error);
+            if error == vk::Result::ERROR_DEVICE_LOST {
+                cancel_lost(device);
+            }
+            return false;
+        }
+    };
+    let mut queue = device.state.lock();
+    queue.completed = queue.completed.max(value);
+    let completed = queue.completed;
+    let mut retired = Vec::new();
+    while queue.inflight.front().is_some_and(|s| s.index <= completed) {
+        retired.push(queue.inflight.pop_front().unwrap());
+    }
+    let mut callbacks = Vec::new();
+    while queue
+        .callbacks
+        .front()
+        .is_some_and(|s| s.index <= completed)
+    {
+        callbacks.push(queue.callbacks.pop_front().unwrap());
+    }
+    let mut maps = Vec::new();
+    while queue.maps.front().is_some_and(|s| s.index <= completed) {
+        maps.push(queue.maps.pop_front().unwrap());
+    }
+    let empty = queue.completed >= queue.last;
+    drop(queue);
+    drop(retired);
+    for pending in maps {
+        let success = mapping::complete_map(&pending);
+        if let Some(callback) = pending.info.callback {
+            callback(
+                if success {
+                    At1HalMapAsyncStatus_Success
+                } else {
+                    At1HalMapAsyncStatus_Error
+                },
+                message_view(if success {
+                    ""
+                } else {
+                    "Mapping cancelled or unavailable"
+                }),
+                pending.info.userdata1,
+            );
+        }
+    }
+    for done in callbacks {
+        if let Some(callback) = done.info.callback {
+            callback(
+                At1HalQueueWorkDoneStatus_Success,
+                message_view(""),
+                done.info.userdata1,
+            );
+        }
+    }
+    empty
+}
+unsafe fn cancel_lost(device: &Device) {
+    let (callbacks, maps, submissions, pending, uploads) = {
+        let mut queue = device.state.lock();
+        (
+            std::mem::take(&mut queue.callbacks),
+            std::mem::take(&mut queue.maps),
+            std::mem::take(&mut queue.inflight),
+            queue.pending.take(),
+            std::mem::take(&mut queue.uploads),
+        )
+    };
+    drop(submissions);
+    drop(pending);
+    drop(uploads);
+    for map in maps {
+        mapping::cancel_map(&map.buffer, map.generation);
+        if let Some(callback) = map.info.callback {
+            callback(
+                At1HalMapAsyncStatus_Error,
+                message_view("Vulkan device lost"),
+                map.info.userdata1,
+            );
+        }
+    }
+    for done in callbacks {
+        if let Some(callback) = done.info.callback {
+            callback(
+                At1HalQueueWorkDoneStatus_Error,
+                message_view("Vulkan device lost"),
+                done.info.userdata1,
+            );
+        }
+    }
+}
+pub(crate) fn wait_idle(device: &Device) -> bool {
+    unsafe {
+        let result = {
+            let _queue = device.state.lock();
+            device.raw.queue_wait_idle(device.queue)
+        };
+        match result {
+            Ok(()) => poll(device, false, None),
+            Err(vk::Result::ERROR_DEVICE_LOST) => {
+                device.device_lost("Vulkan device lost during teardown");
+                cancel_lost(device);
+                true
+            }
+            Err(error) => {
+                driver_error(device, error);
+                false
+            }
+        }
+    }
+}
+pub(crate) unsafe fn drain(device: &Arc<Device>) {
+    if device.state.lock().pending.is_some() {
+        submit(device, &[], None);
+    }
+    if wait_idle(device) {
+        device.state.lock().uploads.clear();
+    }
+}
+pub(crate) unsafe fn finish_timing(device: &Device) {
+    let mut queue = device.state.lock();
+    if let Some(timing) = queue.timing.as_mut() {
+        timing.report(device);
+    }
+}
+#[no_mangle]
+pub unsafe extern "C" fn at1HalDevicePoll(
+    h: At1HalDevice,
+    wait: At1HalBool,
+    index: *const At1HalSubmissionIndex,
+) -> At1HalBool {
+    poll(
+        ref_handle::<Device, _>(h),
+        wait != 0,
+        index.as_ref().copied(),
+    ) as At1HalBool
+}
+#[no_mangle]
+pub unsafe extern "C" fn at1HalDeviceGetCompletedSubmissionIndex(
+    h: At1HalDevice,
+) -> At1HalSubmissionIndex {
+    ref_handle::<Device, _>(h).state.lock().completed
+}
