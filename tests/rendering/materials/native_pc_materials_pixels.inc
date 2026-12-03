@@ -1038,8 +1038,37 @@ void hip_snapshot_bounds() {
     hip.source.instance=101;hip.source.resource=(1ull<<63)|101;
     const auto [candidate,bounded]=render_model(hip);
     need(depth_equal(candidate,baseline),"HiP snapshot ROI retains exact RGBA8 and D32 at overlap and alpha edges");
-    need(bounded[0]>0 && bounded[0]<full[0]/2 && bounded[1]==bounded[0],
-        "verified bounded copies for both planes");
+    need(bounded[0]>0 && bounded[0]<full[0]/4 && bounded[1]==bounded[0],
+        "shared-edge triangle pair uses one bounded copy per plane");
+
+    // Identical screen coverage is not a shared-edge separation proof:
+    // the second translucent primitive must see the first primitive's RGB/Z.
+    auto overlap_model=model,overlap_hip=hip;
+    auto overlap_geometry=std::make_shared<scene_source::WorldGeometry>(*geometry);
+    for (unsigned i=0;i<3;++i) overlap_geometry->vertices[i+3]=overlap_geometry->vertices[i];
+    overlap_model.source.geometry=overlap_hip.source.geometry=overlap_geometry;
+    overlap_model.source.instance=overlap_model.source.resource=102;
+    overlap_hip.source.instance=103;overlap_hip.source.resource=(1ull<<63)|103;
+    const auto [overlap_baseline,overlap_full]=render_model(overlap_model);
+    const auto [overlap_candidate,overlap_copy]=render_model(overlap_hip);
+    need(depth_equal(overlap_candidate,overlap_baseline) && overlap_full==full &&
+         overlap_copy[0]==2*bounded[0] && overlap_copy[1]==overlap_copy[0],
+        "overlapping triangles retain separate ordered RGB and raw Z frontiers");
+
+    // The packed strip expands to the same two triangles; its shared source
+    // indices also exercise the rolling projection cache.
+    auto strip_model=model,strip_hip=hip;
+    auto strip_geometry=std::make_shared<scene_source::WorldGeometry>(*geometry);
+    strip_geometry->topology=scene_source::WorldTopology::strip;
+    strip_geometry->vertices[3]=strip_geometry->vertices[4];
+    strip_geometry->count=4;
+    strip_model.source.geometry=strip_hip.source.geometry=strip_geometry;
+    strip_model.source.instance=strip_model.source.resource=104;
+    strip_hip.source.instance=105;strip_hip.source.resource=(1ull<<63)|105;
+    const auto [strip_baseline,strip_full]=render_model(strip_model);
+    const auto [strip_candidate,strip_copy]=render_model(strip_hip);
+    need(depth_equal(strip_candidate,strip_baseline) && strip_full==full && strip_copy==bounded,
+        "strip reuses both projected corners and the shared attachment frontier");
 
     auto winding=std::make_shared<scene_source::WorldModelState>(*program);
     winding->program=6;
