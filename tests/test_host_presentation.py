@@ -274,6 +274,7 @@ bool trace_slow=false,trace_prior=false;
 std::unique_ptr<int> present_trace;
 std::string steps;
 namespace ps2::renderer::gpu {
+bool prepare_scheduled_source_drawable(){return false;}
 bool scheduled_picture_available(){return available;}
 bool scheduled_picture_needs_present(){return novel;}
 }
@@ -330,6 +331,7 @@ namespace ps2 {
 std::uint32_t picture_frame(){return marker;}
 namespace renderer::gpu {
 void suspend_presentation(){assert(false);}
+bool prepare_scheduled_source_drawable(){return false;}
 bool scheduled_picture_available(){return available;}
 bool scheduled_picture_needs_present(){return needs_present;}
 bool scheduled_repeat_due(){return repeat_due;}
