@@ -1,0 +1,7 @@
+diff --git a/tools/build_windows.py b/tools/build_windows.py
+index b3cc6237f766b2b5842a7f0722ba15f61e6bda8b..f0837e584b756ed107b42d7ed06d06ebeda744bb 100644
+--- a/tools/build_windows.py
++++ b/tools/build_windows.py
+@@ -1440 +1440 @@ def main() -> int:
+-    compiler_dir = sdk / 'llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin'
++    compiler_dir = (sdk / 'llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin').resolve(strict=True)

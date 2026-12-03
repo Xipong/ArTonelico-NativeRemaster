@@ -1,0 +1,69 @@
+diff --git a/wgpu-hal/src/vulkan/swapchain/native.rs b/wgpu-hal/src/vulkan/swapchain/native.rs
+index 218b9ef165c5bbc4e1505ba5ea0828c472ff5c21..05a4c72d20e64119bfc91e7bca7430f267fc5ac3 100644
+--- a/wgpu-hal/src/vulkan/swapchain/native.rs
++++ b/wgpu-hal/src/vulkan/swapchain/native.rs
+@@ -276,0 +277,4 @@ impl Surface for NativeSurface {
++        let defer_acquire_fence = cfg!(target_os = "windows")
++            && std::env::var_os("AT1_VULKAN_DEFER_ACQUIRE_FENCE_QA")
++                .is_some_and(|value| value == "1");
++
+@@ -296,0 +301,2 @@ impl Surface for NativeSurface {
++            acquire_fence_pending: false,
++            defer_acquire_fence,
+@@ -320 +326 @@ pub(crate) struct NativeSwapchain {
+-    /// Fence used to wait on the acquired image.
++    /// Win32 CPU throttle. GPU access still waits on the acquire semaphore.
+@@ -321,0 +328,2 @@ pub(crate) struct NativeSwapchain {
++    acquire_fence_pending: bool,
++    defer_acquire_fence: bool,
+@@ -380,0 +389,3 @@ impl Swapchain for NativeSwapchain {
++        // A discarded image may never have submitted a wait on its semaphore.
++        // Finish that acquire before destroying either synchronization object.
++        let _ = self.finish_acquire_fence(u64::MAX);
+@@ -468,0 +480,8 @@ impl Swapchain for NativeSwapchain {
++        // In the deferred mode this retires the previous acquisition before
++        // reusing its fence. The first draw can wait for the new image on GPU.
++        if let Err(error) = self.finish_acquire_fence(timeout_ns) {
++            return Err(match error {
++                vk::Result::TIMEOUT => crate::SurfaceError::Timeout,
++                other => map_host_device_oom_and_lost_err(other).into(),
++            });
++        }
+@@ -501,13 +520,9 @@ impl Swapchain for NativeSwapchain {
+-        if let Some(fence) = self.fence {
+-            unsafe {
+-                // The `wait_all` argument must be `true` to avoid crash on some Android devices. See https://github.com/gfx-rs/wgpu/pull/8769
+-                self.device
+-                    .raw
+-                    .wait_for_fences(&[fence], true, timeout_ns)
+-                    .map_err(map_host_device_oom_and_lost_err)?;
+-
+-                self.device
+-                    .raw
+-                    .reset_fences(&[fence])
+-                    .map_err(map_host_device_oom_and_lost_err)?;
+-            }
++        self.acquire_fence_pending = self.fence.is_some();
++        if !self.defer_acquire_fence {
++            self.finish_acquire_fence(timeout_ns)
++                .map_err(|error| match error {
++                    // This call already acquired the image. Require a new
++                    // swapchain before retrying instead of losing that ownership.
++                    vk::Result::TIMEOUT => crate::SurfaceError::Outdated,
++                    other => map_host_device_oom_and_lost_err(other).into(),
++                })?;
+@@ -645,0 +661,14 @@ impl NativeSwapchain {
++    fn finish_acquire_fence(&mut self, timeout_ns: u64) -> Result<(), vk::Result> {
++        if self.acquire_fence_pending {
++            let fence = self.fence.expect("pending acquire must own a fence");
++            unsafe {
++                self.device
++                    .raw
++                    .wait_for_fences(&[fence], true, timeout_ns)?;
++                self.device.raw.reset_fences(&[fence])?;
++            }
++            self.acquire_fence_pending = false;
++        }
++        Ok(())
++    }
++

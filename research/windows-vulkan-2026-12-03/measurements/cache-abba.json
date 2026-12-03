@@ -1,0 +1,70 @@
+[
+  {
+    "arm": "seed",
+    "exe": "985413A6BD2D498FC4D72DA27A67628E7A8E986684E9F5C9D41EA5DCEE22D1EF",
+    "blob_bytes": 3499452,
+    "blob_sha256": "FF855C5DF53004BF153FA150B9EE586B331E8420D48830515F493B28C41DA498",
+    "native_receipts": [
+      "[at1-vulkan-cache] mode=record file_bytes=0 verified_bytes=0 read_ms=0.000",
+      "[at1-vulkan-cache] initial_blob_bytes=0 initial_payload_bytes=0 create_ms=0.537",
+      "[hw-pipeline-startup] batch=27 workers=4 ms=2753.43 prepared=27",
+      "[hw-native-pipeline-startup] requested=9 ready=9 ms=3580.61",
+      "[hw-field-startup] capture=1 direct=1 ms=406.381",
+      "[at1-vulkan-cache] export=1 written_bytes=3499452 save_ms=300.680"
+    ]
+  },
+  {
+    "arm": "a1",
+    "exe": "985413A6BD2D498FC4D72DA27A67628E7A8E986684E9F5C9D41EA5DCEE22D1EF",
+    "blob_bytes": 3499452,
+    "blob_sha256": "7A65496CCC434AEA6842DEE8FD430051533CF6FF69571C434C6D7722E9C33F1C",
+    "native_receipts": [
+      "[at1-vulkan-cache] mode=record file_bytes=0 verified_bytes=0 read_ms=0.000",
+      "[at1-vulkan-cache] initial_blob_bytes=0 initial_payload_bytes=0 create_ms=0.502",
+      "[hw-pipeline-startup] batch=27 workers=4 ms=29.35 prepared=27",
+      "[hw-native-pipeline-startup] requested=9 ready=9 ms=38.77",
+      "[hw-field-startup] capture=1 direct=1 ms=7.346",
+      "[at1-vulkan-cache] export=1 written_bytes=3499452 save_ms=95.936"
+    ]
+  },
+  {
+    "arm": "b1",
+    "exe": "985413A6BD2D498FC4D72DA27A67628E7A8E986684E9F5C9D41EA5DCEE22D1EF",
+    "blob_bytes": 3499452,
+    "blob_sha256": "FF855C5DF53004BF153FA150B9EE586B331E8420D48830515F493B28C41DA498",
+    "native_receipts": [
+      "[at1-vulkan-cache] mode=replay file_bytes=3499452 verified_bytes=3499412 read_ms=22.228",
+      "[at1-vulkan-cache] initial_blob_bytes=3499396 initial_payload_bytes=3499364 create_ms=6.774",
+      "[hw-pipeline-startup] batch=27 workers=4 ms=44.04 prepared=27",
+      "[hw-native-pipeline-startup] requested=9 ready=9 ms=40.48",
+      "[hw-field-startup] capture=1 direct=1 ms=8.355"
+    ]
+  },
+  {
+    "arm": "b2",
+    "exe": "985413A6BD2D498FC4D72DA27A67628E7A8E986684E9F5C9D41EA5DCEE22D1EF",
+    "blob_bytes": 3499452,
+    "blob_sha256": "FF855C5DF53004BF153FA150B9EE586B331E8420D48830515F493B28C41DA498",
+    "native_receipts": [
+      "[at1-vulkan-cache] mode=replay file_bytes=3499452 verified_bytes=3499412 read_ms=23.183",
+      "[at1-vulkan-cache] initial_blob_bytes=3499396 initial_payload_bytes=3499364 create_ms=9.083",
+      "[hw-pipeline-startup] batch=27 workers=4 ms=35.65 prepared=27",
+      "[hw-native-pipeline-startup] requested=9 ready=9 ms=49.52",
+      "[hw-field-startup] capture=1 direct=1 ms=10.222"
+    ]
+  },
+  {
+    "arm": "a2",
+    "exe": "985413A6BD2D498FC4D72DA27A67628E7A8E986684E9F5C9D41EA5DCEE22D1EF",
+    "blob_bytes": 3499452,
+    "blob_sha256": "5E1256FFFAF2A12649109A8F796982F87F823774DD71BD0972924EB677D553E0",
+    "native_receipts": [
+      "[at1-vulkan-cache] mode=record file_bytes=0 verified_bytes=0 read_ms=0.000",
+      "[at1-vulkan-cache] initial_blob_bytes=0 initial_payload_bytes=0 create_ms=0.541",
+      "[hw-pipeline-startup] batch=27 workers=4 ms=26.22 prepared=27",
+      "[hw-native-pipeline-startup] requested=9 ready=9 ms=34.50",
+      "[hw-field-startup] capture=1 direct=1 ms=6.313",
+      "[at1-vulkan-cache] export=1 written_bytes=3499452 save_ms=110.463"
+    ]
+  }
+]

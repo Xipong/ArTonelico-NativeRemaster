@@ -1,0 +1,5465 @@
+{
+  "player_sha256": "909b2096acdcb81d1b08bf19469682469a34c0839aa630bac6337ebaa9b8a103",
+  "history": {
+    "windows": 16,
+    "windows_omitted": 13,
+    "active_omitted": 0,
+    "collected_until": 98230032031100
+  },
+  "ee_wall_ms": {
+    "n": 30999,
+    "p50": 16.66,
+    "p95": 16.94,
+    "p99": 17.16,
+    "max": 52.87
+  },
+  "ee_wall_ms_selected": {
+    "n": 46,
+    "p50": 18.69,
+    "p95": 27.85,
+    "p99": 31.0,
+    "max": 31.0
+  },
+  "ee_selected_longest": [
+    {
+      "frame": 30608,
+      "wall_ms": 31.0,
+      "cpu_ms": 15.62,
+      "wait_window_ms": 0.12,
+      "wait_sound_ms": 0.0,
+      "shapes": 421.0,
+      "audio_ms": 67.0
+    },
+    {
+      "frame": 30592,
+      "wall_ms": 27.99,
+      "cpu_ms": 15.62,
+      "wait_window_ms": 0.15,
+      "wait_sound_ms": 0.0,
+      "shapes": 457.0,
+      "audio_ms": 54.0
+    },
+    {
+      "frame": 30607,
+      "wall_ms": 27.85,
+      "cpu_ms": 15.62,
+      "wait_window_ms": 0.16,
+      "wait_sound_ms": 0.0,
+      "shapes": 421.0,
+      "audio_ms": 56.0
+    },
+    {
+      "frame": 30609,
+      "wall_ms": 26.52,
+      "cpu_ms": 15.62,
+      "wait_window_ms": 0.11,
+      "wait_sound_ms": 0.0,
+      "shapes": 421.0,
+      "audio_ms": 76.0
+    },
+    {
+      "frame": 30595,
+      "wall_ms": 25.98,
+      "cpu_ms": 15.62,
+      "wait_window_ms": 0.13,
+      "wait_sound_ms": 0.0,
+      "shapes": 500.0,
+      "audio_ms": 60.0
+    },
+    {
+      "frame": 30593,
+      "wall_ms": 25.79,
+      "cpu_ms": 0.0,
+      "wait_window_ms": 0.15,
+      "wait_sound_ms": 0.0,
+      "shapes": 422.0,
+      "audio_ms": 70.0
+    }
+  ],
+  "ee_intervals_over_30_ms": [
+    {
+      "frame": 8,
+      "wall_ms": 52.87,
+      "cpu_ms": 31.25,
+      "wait_window_ms": 0.11,
+      "wait_sound_ms": 0.0,
+      "shapes": 0.0,
+      "audio_ms": 15.0
+    },
+    {
+      "frame": 30608,
+      "wall_ms": 31.0,
+      "cpu_ms": 15.62,
+      "wait_window_ms": 0.12,
+      "wait_sound_ms": 0.0,
+      "shapes": 421.0,
+      "audio_ms": 67.0
+    },
+    {
+      "frame": 30984,
+      "wall_ms": 30.59,
+      "cpu_ms": 46.88,
+      "wait_window_ms": 0.11,
+      "wait_sound_ms": 0.0,
+      "shapes": 509.0,
+      "audio_ms": 53.0
+    }
+  ],
+  "application_ack_ms": {
+    "n": 30991,
+    "p50": 16.6622,
+    "p95": 17.253,
+    "p99": 18.5673,
+    "max": 44.4261
+  },
+  "application_ack_ms_selected": {
+    "n": 46,
+    "p50": 21.4188,
+    "p95": 30.373,
+    "p99": 31.4553,
+    "max": 31.4553
+  },
+  "application_ack_selected_longest": [
+    [
+      30603,
+      31.4553,
+      0
+    ],
+    [
+      30606,
+      31.1211,
+      0
+    ],
+    [
+      30591,
+      30.373,
+      0
+    ],
+    [
+      30602,
+      29.4599,
+      0
+    ],
+    [
+      30618,
+      28.9012,
+      0
+    ],
+    [
+      30605,
+      28.4765,
+      0
+    ]
+  ],
+  "application_ack_intervals_over_30_ms": [
+    [
+      2963,
+      44.4261,
+      0
+    ],
+    [
+      4517,
+      30.6311,
+      0
+    ],
+    [
+      21998,
+      34.4589,
+      0
+    ],
+    [
+      27376,
+      36.9875,
+      0
+    ],
+    [
+      30591,
+      30.373,
+      0
+    ],
+    [
+      30603,
+      31.4553,
+      0
+    ],
+    [
+      30606,
+      31.1211,
+      0
+    ],
+    [
+      30973,
+      30.0526,
+      0
+    ],
+    [
+      30982,
+      36.2326,
+      0
+    ],
+    [
+      30984,
+      31.1045,
+      0
+    ]
+  ],
+  "source_id_gaps": [],
+  "windows": [
+    {
+      "window": 1,
+      "begin_ns": 97711687460300,
+      "end_ns": 97711990322900,
+      "records": 204,
+      "omitted": 0,
+      "wrapped": false,
+      "triggers": [
+        {
+          "phase": "ee-gap",
+          "route": "ee",
+          "frame": 8,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 97711812460300,
+          "end_ns": 97711865322900,
+          "duration_ms": 52.8626,
+          "intersecting_owner_spans": [
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 7,
+              "a": 35,
+              "b": 0,
+              "span": 3503,
+              "begin_ns": 97711812634000,
+              "end_ns": 97711864184800,
+              "overlap_ms": 51.5508
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 8,
+              "a": 9,
+              "b": 5,
+              "span": 3505,
+              "begin_ns": 97711812638500,
+              "end_ns": 97711864182800,
+              "overlap_ms": 51.5443
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 7,
+              "a": 4,
+              "b": 0,
+              "span": 3508,
+              "begin_ns": 97711814447600,
+              "end_ns": 97711864187900,
+              "overlap_ms": 49.7403
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "window": 2,
+      "begin_ns": 97760988631200,
+      "end_ns": 97761283058100,
+      "records": 323,
+      "omitted": 0,
+      "wrapped": false,
+      "triggers": [
+        {
+          "phase": "original-ack-gap",
+          "route": "present",
+          "frame": 2963,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 97761113631200,
+          "end_ns": 97761158058100,
+          "duration_ms": 44.4269,
+          "intersecting_owner_spans": [
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 2962,
+              "a": 13609,
+              "b": 0,
+              "span": 292215,
+              "begin_ns": 97761113646200,
+              "end_ns": 97761152875000,
+              "overlap_ms": 39.2288
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 2963,
+              "a": 4,
+              "b": 2963,
+              "span": 292297,
+              "begin_ns": 97761114647000,
+              "end_ns": 97761152873600,
+              "overlap_ms": 38.2266
+            },
+            {
+              "phase": "clock-wait",
+              "route": "ee",
+              "frame": 2963,
+              "a": 977611284320,
+              "b": 10000000,
+              "span": 292214,
+              "begin_ns": 97761113624500,
+              "end_ns": 97761128433900,
+              "overlap_ms": 14.8027
+            },
+            {
+              "phase": "clock-wait",
+              "route": "ee",
+              "frame": 2965,
+              "a": 977611617007,
+              "b": 10000000,
+              "span": 292305,
+              "begin_ns": 97761147107700,
+              "end_ns": 97761161998500,
+              "overlap_ms": 10.9504
+            },
+            {
+              "phase": "clock-wait",
+              "route": "ee",
+              "frame": 2964,
+              "a": 977611450750,
+              "b": 10000000,
+              "span": 292301,
+              "begin_ns": 97761141839500,
+              "end_ns": 97761145111700,
+              "overlap_ms": 3.2722
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 2963,
+              "a": 2956,
+              "b": 1,
+              "span": 292309,
+              "begin_ns": 97761152906200,
+              "end_ns": 97761156148000,
+              "overlap_ms": 3.2418
+            },
+            {
+              "phase": "present",
+              "route": "retained",
+              "frame": 2963,
+              "a": 0,
+              "b": 2,
+              "span": 292320,
+              "begin_ns": 97761156320700,
+              "end_ns": 97761158055400,
+              "overlap_ms": 1.7347
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 2963,
+              "a": 13611,
+              "b": 1,
+              "span": 292312,
+              "begin_ns": 97761153217200,
+              "end_ns": 97761154354200,
+              "overlap_ms": 1.137
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "window": 3,
+      "begin_ns": 97786886091800,
+      "end_ns": 97787166723400,
+      "records": 302,
+      "omitted": 0,
+      "wrapped": false,
+      "triggers": [
+        {
+          "phase": "original-ack-gap",
+          "route": "present",
+          "frame": 4517,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 97787011091800,
+          "end_ns": 97787041723400,
+          "duration_ms": 30.6316,
+          "intersecting_owner_spans": [
+            {
+              "phase": "clock-wait",
+              "route": "ee",
+              "frame": 4518,
+              "a": 977870430421,
+              "b": 10000000,
+              "span": 488476,
+              "begin_ns": 97787032622400,
+              "end_ns": 97787043057100,
+              "overlap_ms": 9.101
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 4517,
+              "a": 4510,
+              "b": 1,
+              "span": 488480,
+              "begin_ns": 97787033813300,
+              "end_ns": 97787041065100,
+              "overlap_ms": 7.2518
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 4516,
+              "a": 22069,
+              "b": 0,
+              "span": 488425,
+              "begin_ns": 97787012812700,
+              "end_ns": 97787017339900,
+              "overlap_ms": 4.5272
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 4516,
+              "a": 22074,
+              "b": 0,
+              "span": 488472,
+              "begin_ns": 97787029527200,
+              "end_ns": 97787033793900,
+              "overlap_ms": 4.2667
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 4517,
+              "a": 4,
+              "b": 4517,
+              "span": 488473,
+              "begin_ns": 97787029528800,
+              "end_ns": 97787033792800,
+              "overlap_ms": 4.264
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 4516,
+              "a": 22071,
+              "b": 0,
+              "span": 488455,
+              "begin_ns": 97787021226700,
+              "end_ns": 97787025386700,
+              "overlap_ms": 4.16
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 4516,
+              "a": 22071,
+              "b": 0,
+              "span": 488458,
+              "begin_ns": 97787025463900,
+              "end_ns": 97787029082200,
+              "overlap_ms": 3.6183
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 4516,
+              "a": 22069,
+              "b": 0,
+              "span": 488428,
+              "begin_ns": 97787017422600,
+              "end_ns": 97787020312400,
+              "overlap_ms": 2.8898
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 4517,
+              "a": 22074,
+              "b": 0,
+              "span": 488636,
+              "begin_ns": 97787037573800,
+              "end_ns": 97787039543000,
+              "overlap_ms": 1.9692
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 4516,
+              "a": 22068,
+              "b": 0,
+              "span": 488306,
+              "begin_ns": 97787011147400,
+              "end_ns": 97787012746700,
+              "overlap_ms": 1.5993
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 4517,
+              "a": 22074,
+              "b": 1,
+              "span": 488483,
+              "begin_ns": 97787033881900,
+              "end_ns": 97787035061800,
+              "overlap_ms": 1.1799
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "window": 4,
+      "begin_ns": 97787855701700,
+      "end_ns": 97788130790800,
+      "records": 296,
+      "omitted": 0,
+      "wrapped": false,
+      "triggers": [
+        {
+          "phase": "original-ack-gap",
+          "route": "present",
+          "frame": 4575,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 97787980701700,
+          "end_ns": 97788005790800,
+          "duration_ms": 25.0891,
+          "intersecting_owner_spans": [
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 4574,
+              "a": 22458,
+              "b": 0,
+              "span": 498606,
+              "begin_ns": 97787984184800,
+              "end_ns": 97787997777700,
+              "overlap_ms": 13.5929
+            },
+            {
+              "phase": "clock-wait",
+              "route": "ee",
+              "frame": 4576,
+              "a": 977880094699,
+              "b": 10000000,
+              "span": 498741,
+              "begin_ns": 97787997461600,
+              "end_ns": 97788009743800,
+              "overlap_ms": 8.3292
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 4575,
+              "a": 4568,
+              "b": 1,
+              "span": 498745,
+              "begin_ns": 97787997794300,
+              "end_ns": 97788005064400,
+              "overlap_ms": 7.2701
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 4575,
+              "a": 4,
+              "b": 4575,
+              "span": 498737,
+              "begin_ns": 97787990812500,
+              "end_ns": 97787997776800,
+              "overlap_ms": 6.9643
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 4575,
+              "a": 9,
+              "b": 3,
+              "span": 498610,
+              "begin_ns": 97787984249100,
+              "end_ns": 97787989293400,
+              "overlap_ms": 5.0443
+            },
+            {
+              "phase": "clock-wait",
+              "route": "ee",
+              "frame": 4575,
+              "a": 977879927973,
+              "b": 10000000,
+              "span": 498619,
+              "begin_ns": 97787989425300,
+              "end_ns": 97787992938100,
+              "overlap_ms": 3.5128
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 4574,
+              "a": 22456,
+              "b": 0,
+              "span": 498599,
+              "begin_ns": 97787980804800,
+              "end_ns": 97787983190700,
+              "overlap_ms": 2.3859
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 4575,
+              "a": 22459,
+              "b": 0,
+              "span": 498897,
+              "begin_ns": 97788000763800,
+              "end_ns": 97788002874400,
+              "overlap_ms": 2.1106
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 4575,
+              "a": 22459,
+              "b": 1,
+              "span": 498748,
+              "begin_ns": 97787997878000,
+              "end_ns": 97787998964400,
+              "overlap_ms": 1.0864
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "window": 5,
+      "begin_ns": 97801618626700,
+      "end_ns": 97801895267000,
+      "records": 311,
+      "omitted": 0,
+      "wrapped": false,
+      "triggers": [
+        {
+          "phase": "original-ack-gap",
+          "route": "present",
+          "frame": 5401,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 97801743626700,
+          "end_ns": 97801770267000,
+          "duration_ms": 26.6403,
+          "intersecting_owner_spans": [
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 5400,
+              "a": 28296,
+              "b": 0,
+              "span": 645796,
+              "begin_ns": 97801743722100,
+              "end_ns": 97801760358100,
+              "overlap_ms": 16.636
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 5401,
+              "a": 13,
+              "b": 0,
+              "span": 645798,
+              "begin_ns": 97801743736700,
+              "end_ns": 97801760355400,
+              "overlap_ms": 16.6187
+            },
+            {
+              "phase": "clock-wait",
+              "route": "ee",
+              "frame": 5402,
+              "a": 978017755156,
+              "b": 10000000,
+              "span": 645913,
+              "begin_ns": 97801763951900,
+              "end_ns": 97801775833900,
+              "overlap_ms": 6.3151
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 5401,
+              "a": 5394,
+              "b": 1,
+              "span": 645917,
+              "begin_ns": 97801765175400,
+              "end_ns": 97801769717200,
+              "overlap_ms": 4.5418
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 5400,
+              "a": 28304,
+              "b": 0,
+              "span": 645909,
+              "begin_ns": 97801762757300,
+              "end_ns": 97801765161000,
+              "overlap_ms": 2.4037
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 5401,
+              "a": 4,
+              "b": 5401,
+              "span": 645910,
+              "begin_ns": 97801762758300,
+              "end_ns": 97801765160100,
+              "overlap_ms": 2.4018
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 5401,
+              "a": 28304,
+              "b": 0,
+              "span": 645974,
+              "begin_ns": 97801767013400,
+              "end_ns": 97801768254900,
+              "overlap_ms": 1.2415
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 5401,
+              "a": 28304,
+              "b": 1,
+              "span": 645920,
+              "begin_ns": 97801765224500,
+              "end_ns": 97801766254300,
+              "overlap_ms": 1.0298
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "window": 6,
+      "begin_ns": 97863399742300,
+      "end_ns": 97863679487100,
+      "records": 302,
+      "omitted": 0,
+      "wrapped": false,
+      "triggers": [
+        {
+          "phase": "original-ack-gap",
+          "route": "present",
+          "frame": 9108,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 97863524742300,
+          "end_ns": 97863554487100,
+          "duration_ms": 29.7448,
+          "intersecting_owner_spans": [
+            {
+              "phase": "clock-wait",
+              "route": "ee",
+              "frame": 9109,
+              "a": 978635569037,
+              "b": 10000000,
+              "span": 1212830,
+              "begin_ns": 97863544530300,
+              "end_ns": 97863557138200,
+              "overlap_ms": 9.9568
+            },
+            {
+              "phase": "clock-wait",
+              "route": "ee",
+              "frame": 9108,
+              "a": 978635402780,
+              "b": 10000000,
+              "span": 1212823,
+              "begin_ns": 97863530934900,
+              "end_ns": 97863540325300,
+              "overlap_ms": 9.3904
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 9108,
+              "a": 9101,
+              "b": 1,
+              "span": 1212834,
+              "begin_ns": 97863544933300,
+              "end_ns": 97863553810700,
+              "overlap_ms": 8.8774
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 9107,
+              "a": 44235,
+              "b": 0,
+              "span": 1212825,
+              "begin_ns": 97863537678700,
+              "end_ns": 97863544905900,
+              "overlap_ms": 7.2272
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 9108,
+              "a": 4,
+              "b": 9108,
+              "span": 1212826,
+              "begin_ns": 97863537682900,
+              "end_ns": 97863544904800,
+              "overlap_ms": 7.2219
+            },
+            {
+              "phase": "window-poll",
+              "route": "window",
+              "frame": 9107,
+              "a": 44235,
+              "b": 0,
+              "span": 1212824,
+              "begin_ns": 97863531318300,
+              "end_ns": 97863537673900,
+              "overlap_ms": 6.3556
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 9107,
+              "a": 44234,
+              "b": 0,
+              "span": 1212820,
+              "begin_ns": 97863527943100,
+              "end_ns": 97863531316800,
+              "overlap_ms": 3.3737
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 9108,
+              "a": 44236,
+              "b": 1,
+              "span": 1212837,
+              "begin_ns": 97863544990800,
+              "end_ns": 97863546574700,
+              "overlap_ms": 1.5839
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 9108,
+              "a": 44236,
+              "b": 0,
+              "span": 1213176,
+              "begin_ns": 97863549571100,
+              "end_ns": 97863550915700,
+              "overlap_ms": 1.3446
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 9108,
+              "a": 44236,
+              "b": 0,
+              "span": 1213172,
+              "begin_ns": 97863547438800,
+              "end_ns": 97863548619500,
+              "overlap_ms": 1.1807
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "window": 7,
+      "begin_ns": 98009211212600,
+      "end_ns": 98009487640600,
+      "records": 302,
+      "omitted": 0,
+      "wrapped": false,
+      "triggers": [
+        {
+          "phase": "original-ack-gap",
+          "route": "present",
+          "frame": 17857,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98009336212600,
+          "end_ns": 98009362640600,
+          "duration_ms": 26.428,
+          "intersecting_owner_spans": [
+            {
+              "phase": "clock-wait",
+              "route": "ee",
+              "frame": 17857,
+              "a": 980093514031,
+              "b": 10000000,
+              "span": 4628985,
+              "begin_ns": 98009337589700,
+              "end_ns": 98009353064400,
+              "overlap_ms": 15.4747
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 17857,
+              "a": 97727,
+              "b": 0,
+              "span": 4628996,
+              "begin_ns": 98009344412400,
+              "end_ns": 98009353391600,
+              "overlap_ms": 8.9792
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 17857,
+              "a": 97727,
+              "b": 0,
+              "span": 4628993,
+              "begin_ns": 98009339583000,
+              "end_ns": 98009344326600,
+              "overlap_ms": 4.7436
+            },
+            {
+              "phase": "clock-wait",
+              "route": "ee",
+              "frame": 17858,
+              "a": 980093680412,
+              "b": 10000000,
+              "span": 4629199,
+              "begin_ns": 98009358651800,
+              "end_ns": 98009369093600,
+              "overlap_ms": 3.9888
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 17856,
+              "a": 97727,
+              "b": 0,
+              "span": 4628987,
+              "begin_ns": 98009337639400,
+              "end_ns": 98009339516800,
+              "overlap_ms": 1.8774
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 17857,
+              "a": 4,
+              "b": 17857,
+              "span": 4628988,
+              "begin_ns": 98009337641500,
+              "end_ns": 98009339516100,
+              "overlap_ms": 1.8746
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 17857,
+              "a": 97728,
+              "b": 1,
+              "span": 4629001,
+              "begin_ns": 98009353578600,
+              "end_ns": 98009355013400,
+              "overlap_ms": 1.4348
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "window": 8,
+      "begin_ns": 98026776786500,
+      "end_ns": 98027053562600,
+      "records": 299,
+      "omitted": 0,
+      "wrapped": false,
+      "triggers": [
+        {
+          "phase": "ee-gap",
+          "route": "ee",
+          "frame": 18911,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98026901786500,
+          "end_ns": 98026928562600,
+          "duration_ms": 26.7761,
+          "intersecting_owner_spans": [
+            {
+              "phase": "clock-wait",
+              "route": "ee",
+              "frame": 18911,
+              "a": 980269174819,
+              "b": 10000000,
+              "span": 5110345,
+              "begin_ns": 98026904188500,
+              "end_ns": 98026928556300,
+              "overlap_ms": 24.3678
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 18911,
+              "a": 104454,
+              "b": 0,
+              "span": 5110359,
+              "begin_ns": 98026914611800,
+              "end_ns": 98026919834400,
+              "overlap_ms": 5.2226
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 18911,
+              "a": 104454,
+              "b": 0,
+              "span": 5110353,
+              "begin_ns": 98026906020200,
+              "end_ns": 98026910869400,
+              "overlap_ms": 4.8492
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 18911,
+              "a": 104454,
+              "b": 0,
+              "span": 5110365,
+              "begin_ns": 98026924077900,
+              "end_ns": 98026928954500,
+              "overlap_ms": 4.4847
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 18911,
+              "a": 104454,
+              "b": 0,
+              "span": 5110362,
+              "begin_ns": 98026919934800,
+              "end_ns": 98026924001500,
+              "overlap_ms": 4.0667
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 18911,
+              "a": 104454,
+              "b": 0,
+              "span": 5110356,
+              "begin_ns": 98026910948800,
+              "end_ns": 98026914519400,
+              "overlap_ms": 3.5706
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 18910,
+              "a": 104454,
+              "b": 0,
+              "span": 5110347,
+              "begin_ns": 98026904231200,
+              "end_ns": 98026905961200,
+              "overlap_ms": 1.73
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 18911,
+              "a": 4,
+              "b": 18911,
+              "span": 5110348,
+              "begin_ns": 98026904232600,
+              "end_ns": 98026905959900,
+              "overlap_ms": 1.7273
+            }
+          ]
+        },
+        {
+          "phase": "original-ack-gap",
+          "route": "present",
+          "frame": 18911,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98026903117500,
+          "end_ns": 98026930521400,
+          "duration_ms": 27.4039,
+          "intersecting_owner_spans": [
+            {
+              "phase": "clock-wait",
+              "route": "ee",
+              "frame": 18911,
+              "a": 980269174819,
+              "b": 10000000,
+              "span": 5110345,
+              "begin_ns": 98026904188500,
+              "end_ns": 98026928556300,
+              "overlap_ms": 24.3678
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 18911,
+              "a": 104454,
+              "b": 0,
+              "span": 5110359,
+              "begin_ns": 98026914611800,
+              "end_ns": 98026919834400,
+              "overlap_ms": 5.2226
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 18911,
+              "a": 104454,
+              "b": 0,
+              "span": 5110365,
+              "begin_ns": 98026924077900,
+              "end_ns": 98026928954500,
+              "overlap_ms": 4.8766
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 18911,
+              "a": 104454,
+              "b": 0,
+              "span": 5110353,
+              "begin_ns": 98026906020200,
+              "end_ns": 98026910869400,
+              "overlap_ms": 4.8492
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 18911,
+              "a": 104454,
+              "b": 0,
+              "span": 5110362,
+              "begin_ns": 98026919934800,
+              "end_ns": 98026924001500,
+              "overlap_ms": 4.0667
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 18911,
+              "a": 104454,
+              "b": 0,
+              "span": 5110356,
+              "begin_ns": 98026910948800,
+              "end_ns": 98026914519400,
+              "overlap_ms": 3.5706
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 18910,
+              "a": 104454,
+              "b": 0,
+              "span": 5110347,
+              "begin_ns": 98026904231200,
+              "end_ns": 98026905961200,
+              "overlap_ms": 1.73
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 18911,
+              "a": 4,
+              "b": 18911,
+              "span": 5110348,
+              "begin_ns": 98026904232600,
+              "end_ns": 98026905959900,
+              "overlap_ms": 1.7273
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "window": 9,
+      "begin_ns": 98078226849200,
+      "end_ns": 98078511308200,
+      "records": 320,
+      "omitted": 0,
+      "wrapped": false,
+      "triggers": [
+        {
+          "phase": "original-ack-gap",
+          "route": "present",
+          "frame": 21998,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98078351849200,
+          "end_ns": 98078386308200,
+          "duration_ms": 34.459,
+          "intersecting_owner_spans": [
+            {
+              "phase": "clock-wait",
+              "route": "ee",
+              "frame": 21999,
+              "a": 980783819066,
+              "b": 10000000,
+              "span": 6367048,
+              "begin_ns": 98078370044600,
+              "end_ns": 98078382473600,
+              "overlap_ms": 12.429
+            },
+            {
+              "phase": "clock-wait",
+              "route": "ee",
+              "frame": 21998,
+              "a": 980783652537,
+              "b": 10000000,
+              "span": 6367003,
+              "begin_ns": 98078353191000,
+              "end_ns": 98078365514700,
+              "overlap_ms": 12.3237
+            },
+            {
+              "phase": "window-poll",
+              "route": "window",
+              "frame": 21998,
+              "a": 123458,
+              "b": 0,
+              "span": 6367043,
+              "begin_ns": 98078366962800,
+              "end_ns": 98078376518400,
+              "overlap_ms": 9.5556
+            },
+            {
+              "phase": "present",
+              "route": "retained",
+              "frame": 21998,
+              "a": 0,
+              "b": 2,
+              "span": 6367051,
+              "begin_ns": 98078380296000,
+              "end_ns": 98078386304800,
+              "overlap_ms": 6.0088
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 21998,
+              "a": 123455,
+              "b": 0,
+              "span": 6367011,
+              "begin_ns": 98078354565200,
+              "end_ns": 98078359902600,
+              "overlap_ms": 5.3374
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 21998,
+              "a": 123455,
+              "b": 0,
+              "span": 6367014,
+              "begin_ns": 98078359984000,
+              "end_ns": 98078364597000,
+              "overlap_ms": 4.613
+            },
+            {
+              "phase": "queue",
+              "route": "retained",
+              "frame": 21998,
+              "a": 0,
+              "b": 1,
+              "span": 6367050,
+              "begin_ns": 98078376619900,
+              "end_ns": 98078380291200,
+              "overlap_ms": 3.6713
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 21998,
+              "a": 21991,
+              "b": 1,
+              "span": 6367023,
+              "begin_ns": 98078365691500,
+              "end_ns": 98078367675700,
+              "overlap_ms": 1.9842
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 21997,
+              "a": 123455,
+              "b": 0,
+              "span": 6367005,
+              "begin_ns": 98078353433600,
+              "end_ns": 98078354521800,
+              "overlap_ms": 1.0882
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 21998,
+              "a": 4,
+              "b": 21998,
+              "span": 6367006,
+              "begin_ns": 98078353435100,
+              "end_ns": 98078354521200,
+              "overlap_ms": 1.0861
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 21998,
+              "a": 123456,
+              "b": 0,
+              "span": 6367022,
+              "begin_ns": 98078365682700,
+              "end_ns": 98078366699200,
+              "overlap_ms": 1.0165
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "window": 10,
+      "begin_ns": 98167853774000,
+      "end_ns": 98168140761200,
+      "records": 324,
+      "omitted": 0,
+      "wrapped": false,
+      "triggers": [
+        {
+          "phase": "original-ack-gap",
+          "route": "present",
+          "frame": 27376,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98167978774000,
+          "end_ns": 98168015761200,
+          "duration_ms": 36.9872,
+          "intersecting_owner_spans": [
+            {
+              "phase": "effect-cutover",
+              "route": "ee",
+              "frame": 0,
+              "a": 27376,
+              "b": 3,
+              "span": 8382613,
+              "begin_ns": 98167995316900,
+              "end_ns": 98168016323800,
+              "overlap_ms": 20.4443
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 27376,
+              "a": 156435,
+              "b": 0,
+              "span": 8382618,
+              "begin_ns": 98167996025100,
+              "end_ns": 98168015062300,
+              "overlap_ms": 19.0372
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 27377,
+              "a": 9,
+              "b": 5,
+              "span": 8382619,
+              "begin_ns": 98167996026200,
+              "end_ns": 98168015059600,
+              "overlap_ms": 19.0334
+            },
+            {
+              "phase": "clock-wait",
+              "route": "ee",
+              "frame": 27376,
+              "a": 981679942986,
+              "b": 10000000,
+              "span": 8382562,
+              "begin_ns": 98167980670600,
+              "end_ns": 98167994464100,
+              "overlap_ms": 13.7935
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 27376,
+              "a": 156424,
+              "b": 0,
+              "span": 8382573,
+              "begin_ns": 98167987223300,
+              "end_ns": 98167991172400,
+              "overlap_ms": 3.9491
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 27376,
+              "a": 156424,
+              "b": 0,
+              "span": 8382570,
+              "begin_ns": 98167983562000,
+              "end_ns": 98167987159400,
+              "overlap_ms": 3.5974
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 27376,
+              "a": 156424,
+              "b": 0,
+              "span": 8382576,
+              "begin_ns": 98167991241100,
+              "end_ns": 98167994464000,
+              "overlap_ms": 3.2229
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 27375,
+              "a": 156424,
+              "b": 0,
+              "span": 8382564,
+              "begin_ns": 98167980707700,
+              "end_ns": 98167983492000,
+              "overlap_ms": 2.7843
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 27376,
+              "a": 4,
+              "b": 27376,
+              "span": 8382565,
+              "begin_ns": 98167980710900,
+              "end_ns": 98167983490900,
+              "overlap_ms": 2.78
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 27376,
+              "a": 27369,
+              "b": 1,
+              "span": 8382583,
+              "begin_ns": 98167994561100,
+              "end_ns": 98167996120900,
+              "overlap_ms": 1.5598
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "window": 11,
+      "begin_ns": 98221133985500,
+      "end_ns": 98221411234500,
+      "records": 297,
+      "omitted": 0,
+      "wrapped": false,
+      "triggers": [
+        {
+          "phase": "original-ack-gap",
+          "route": "present",
+          "frame": 30573,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98221258985500,
+          "end_ns": 98221286234500,
+          "duration_ms": 27.249,
+          "intersecting_owner_spans": [
+            {
+              "phase": "clock-wait",
+              "route": "ee",
+              "frame": 30573,
+              "a": 982212745006,
+              "b": 10000000,
+              "span": 10185358,
+              "begin_ns": 98221261592100,
+              "end_ns": 98221274500800,
+              "overlap_ms": 12.9087
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30573,
+              "a": 30566,
+              "b": 1,
+              "span": 10185375,
+              "begin_ns": 98221274570300,
+              "end_ns": 98221285492500,
+              "overlap_ms": 10.9222
+            },
+            {
+              "phase": "clock-wait",
+              "route": "ee",
+              "frame": 30574,
+              "a": 982212911708,
+              "b": 10000000,
+              "span": 10186506,
+              "begin_ns": 98221277440300,
+              "end_ns": 98221291171000,
+              "overlap_ms": 8.7942
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30572,
+              "a": 179184,
+              "b": 0,
+              "span": 10185360,
+              "begin_ns": 98221261637200,
+              "end_ns": 98221269787500,
+              "overlap_ms": 8.1503
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 30573,
+              "a": 4,
+              "b": 30573,
+              "span": 10185361,
+              "begin_ns": 98221261642300,
+              "end_ns": 98221269786000,
+              "overlap_ms": 8.1437
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 30573,
+              "a": 179184,
+              "b": 0,
+              "span": 10185366,
+              "begin_ns": 98221269873600,
+              "end_ns": 98221274346100,
+              "overlap_ms": 4.4725
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30573,
+              "a": 179198,
+              "b": 0,
+              "span": 10186520,
+              "begin_ns": 98221283634500,
+              "end_ns": 98221285016500,
+              "overlap_ms": 1.382
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30572,
+              "a": 179181,
+              "b": 0,
+              "span": 10184258,
+              "begin_ns": 98221259037700,
+              "end_ns": 98221260155800,
+              "overlap_ms": 1.1181
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30573,
+              "a": 179198,
+              "b": 0,
+              "span": 10186508,
+              "begin_ns": 98221277479300,
+              "end_ns": 98221278547700,
+              "overlap_ms": 1.0684
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30573,
+              "a": 179198,
+              "b": 0,
+              "span": 10186516,
+              "begin_ns": 98221281551700,
+              "end_ns": 98221282586800,
+              "overlap_ms": 1.0351
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "window": 12,
+      "begin_ns": 98221311987300,
+      "end_ns": 98221589936400,
+      "records": 283,
+      "omitted": 0,
+      "wrapped": false,
+      "triggers": [
+        {
+          "phase": "original-ack-gap",
+          "route": "present",
+          "frame": 30583,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98221436987300,
+          "end_ns": 98221464936400,
+          "duration_ms": 27.9491,
+          "intersecting_owner_spans": [
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30583,
+              "a": 30576,
+              "b": 1,
+              "span": 10196226,
+              "begin_ns": 98221448281000,
+              "end_ns": 98221464146100,
+              "overlap_ms": 15.8651
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30582,
+              "a": 179217,
+              "b": 0,
+              "span": 10195231,
+              "begin_ns": 98221437191000,
+              "end_ns": 98221448264400,
+              "overlap_ms": 11.0734
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 30583,
+              "a": 4,
+              "b": 30583,
+              "span": 10196221,
+              "begin_ns": 98221438472500,
+              "end_ns": 98221448262500,
+              "overlap_ms": 9.79
+            },
+            {
+              "phase": "clock-wait",
+              "route": "ee",
+              "frame": 30584,
+              "a": 982214575540,
+              "b": 10000000,
+              "span": 10196965,
+              "begin_ns": 98221450656500,
+              "end_ns": 98221457761000,
+              "overlap_ms": 7.1045
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30583,
+              "a": 0,
+              "b": 0,
+              "span": 10196223,
+              "begin_ns": 98221442843600,
+              "end_ns": 98221449811900,
+              "overlap_ms": 6.9683
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30584,
+              "a": 0,
+              "b": 0,
+              "span": 10197305,
+              "begin_ns": 98221460054200,
+              "end_ns": 98221476271100,
+              "overlap_ms": 4.8822
+            },
+            {
+              "phase": "clock-wait",
+              "route": "ee",
+              "frame": 30583,
+              "a": 982214408986,
+              "b": 10000000,
+              "span": 10195229,
+              "begin_ns": 98221433928900,
+              "end_ns": 98221440930200,
+              "overlap_ms": 3.9429
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30583,
+              "a": 179219,
+              "b": 0,
+              "span": 10197304,
+              "begin_ns": 98221459881400,
+              "end_ns": 98221461773100,
+              "overlap_ms": 1.8917
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30583,
+              "a": 179219,
+              "b": 0,
+              "span": 10197307,
+              "begin_ns": 98221461826900,
+              "end_ns": 98221463510100,
+              "overlap_ms": 1.6832
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30583,
+              "a": 179218,
+              "b": 0,
+              "span": 10197297,
+              "begin_ns": 98221455642400,
+              "end_ns": 98221457238600,
+              "overlap_ms": 1.5962
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30583,
+              "a": 179218,
+              "b": 0,
+              "span": 10197299,
+              "begin_ns": 98221457285500,
+              "end_ns": 98221458763000,
+              "overlap_ms": 1.4775
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30583,
+              "a": 179218,
+              "b": 0,
+              "span": 10197291,
+              "begin_ns": 98221452193500,
+              "end_ns": 98221453601400,
+              "overlap_ms": 1.4079
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 30583,
+              "a": 179218,
+              "b": 1,
+              "span": 10196230,
+              "begin_ns": 98221448550800,
+              "end_ns": 98221449646200,
+              "overlap_ms": 1.0954
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30583,
+              "a": 179219,
+              "b": 0,
+              "span": 10197302,
+              "begin_ns": 98221458819100,
+              "end_ns": 98221459836200,
+              "overlap_ms": 1.0171
+            }
+          ]
+        },
+        {
+          "phase": "original-ack-gap",
+          "route": "present",
+          "frame": 30585,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98221488594600,
+          "end_ns": 98221514189600,
+          "duration_ms": 25.595,
+          "intersecting_owner_spans": [
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30585,
+              "a": 30578,
+              "b": 1,
+              "span": 10198407,
+              "begin_ns": 98221499046400,
+              "end_ns": 98221513281100,
+              "overlap_ms": 14.2347
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30585,
+              "a": 0,
+              "b": 0,
+              "span": 10198385,
+              "begin_ns": 98221479001600,
+              "end_ns": 98221500318300,
+              "overlap_ms": 11.7237
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30586,
+              "a": 0,
+              "b": 0,
+              "span": 10199475,
+              "begin_ns": 98221503557800,
+              "end_ns": 98221525890600,
+              "overlap_ms": 10.6318
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30584,
+              "a": 179222,
+              "b": 0,
+              "span": 10198402,
+              "begin_ns": 98221488659600,
+              "end_ns": 98221499023000,
+              "overlap_ms": 10.3634
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 30585,
+              "a": 4,
+              "b": 30585,
+              "span": 10198403,
+              "begin_ns": 98221488666700,
+              "end_ns": 98221499021600,
+              "overlap_ms": 10.3549
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30585,
+              "a": 179223,
+              "b": 0,
+              "span": 10199479,
+              "begin_ns": 98221506276400,
+              "end_ns": 98221508772600,
+              "overlap_ms": 2.4962
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30585,
+              "a": 179223,
+              "b": 0,
+              "span": 10199485,
+              "begin_ns": 98221510835600,
+              "end_ns": 98221513274500,
+              "overlap_ms": 2.4389
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30585,
+              "a": 179223,
+              "b": 0,
+              "span": 10199474,
+              "begin_ns": 98221503341200,
+              "end_ns": 98221505222200,
+              "overlap_ms": 1.881
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30585,
+              "a": 179223,
+              "b": 0,
+              "span": 10199414,
+              "begin_ns": 98221501691500,
+              "end_ns": 98221503286400,
+              "overlap_ms": 1.5949
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 30585,
+              "a": 179222,
+              "b": 1,
+              "span": 10198410,
+              "begin_ns": 98221499109000,
+              "end_ns": 98221500160300,
+              "overlap_ms": 1.0513
+            }
+          ]
+        },
+        {
+          "phase": "ee-gap",
+          "route": "ee",
+          "frame": 30587,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98221501279300,
+          "end_ns": 98221526664300,
+          "duration_ms": 25.385,
+          "intersecting_owner_spans": [
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30586,
+              "a": 0,
+              "b": 0,
+              "span": 10199475,
+              "begin_ns": 98221503557800,
+              "end_ns": 98221525890600,
+              "overlap_ms": 22.3328
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30585,
+              "a": 30578,
+              "b": 1,
+              "span": 10198407,
+              "begin_ns": 98221499046400,
+              "end_ns": 98221513281100,
+              "overlap_ms": 12.0018
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30585,
+              "a": 179223,
+              "b": 0,
+              "span": 10199490,
+              "begin_ns": 98221514278400,
+              "end_ns": 98221524575200,
+              "overlap_ms": 10.2968
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 30586,
+              "a": 4,
+              "b": 30586,
+              "span": 10199491,
+              "begin_ns": 98221514285400,
+              "end_ns": 98221524573800,
+              "overlap_ms": 10.2884
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30585,
+              "a": 179223,
+              "b": 0,
+              "span": 10199479,
+              "begin_ns": 98221506276400,
+              "end_ns": 98221508772600,
+              "overlap_ms": 2.4962
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30585,
+              "a": 179223,
+              "b": 0,
+              "span": 10199485,
+              "begin_ns": 98221510835600,
+              "end_ns": 98221513274500,
+              "overlap_ms": 2.4389
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30586,
+              "a": 30579,
+              "b": 1,
+              "span": 10199495,
+              "begin_ns": 98221524601600,
+              "end_ns": 98221537609400,
+              "overlap_ms": 2.0627
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30585,
+              "a": 179223,
+              "b": 0,
+              "span": 10199474,
+              "begin_ns": 98221503341200,
+              "end_ns": 98221505222200,
+              "overlap_ms": 1.881
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30585,
+              "a": 179223,
+              "b": 0,
+              "span": 10199414,
+              "begin_ns": 98221501691500,
+              "end_ns": 98221503286400,
+              "overlap_ms": 1.5949
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 30586,
+              "a": 179224,
+              "b": 1,
+              "span": 10199498,
+              "begin_ns": 98221524730400,
+              "end_ns": 98221525761200,
+              "overlap_ms": 1.0308
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "window": 13,
+      "begin_ns": 98221467238200,
+      "end_ns": 98221742422700,
+      "records": 260,
+      "omitted": 0,
+      "wrapped": false,
+      "triggers": [
+        {
+          "phase": "ee-gap",
+          "route": "ee",
+          "frame": 30591,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98221592238200,
+          "end_ns": 98221617422700,
+          "duration_ms": 25.1845,
+          "intersecting_owner_spans": [
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30590,
+              "a": 0,
+              "b": 0,
+              "span": 10203787,
+              "begin_ns": 98221594081100,
+              "end_ns": 98221616570000,
+              "overlap_ms": 22.4889
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30589,
+              "a": 30582,
+              "b": 1,
+              "span": 10202729,
+              "begin_ns": 98221590076300,
+              "end_ns": 98221603826800,
+              "overlap_ms": 11.5886
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30589,
+              "a": 179232,
+              "b": 0,
+              "span": 10203804,
+              "begin_ns": 98221604761000,
+              "end_ns": 98221615098900,
+              "overlap_ms": 10.3379
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 30590,
+              "a": 4,
+              "b": 30590,
+              "span": 10203805,
+              "begin_ns": 98221604767700,
+              "end_ns": 98221615097500,
+              "overlap_ms": 10.3298
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30589,
+              "a": 179231,
+              "b": 0,
+              "span": 10203789,
+              "begin_ns": 98221594791900,
+              "end_ns": 98221597112000,
+              "overlap_ms": 2.3201
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30590,
+              "a": 30583,
+              "b": 1,
+              "span": 10203809,
+              "begin_ns": 98221615124600,
+              "end_ns": 98221627153800,
+              "overlap_ms": 2.2981
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30589,
+              "a": 179231,
+              "b": 0,
+              "span": 10203793,
+              "begin_ns": 98221598767900,
+              "end_ns": 98221600688000,
+              "overlap_ms": 1.9201
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30589,
+              "a": 179231,
+              "b": 0,
+              "span": 10203791,
+              "begin_ns": 98221597164900,
+              "end_ns": 98221598690000,
+              "overlap_ms": 1.5251
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30589,
+              "a": 179231,
+              "b": 0,
+              "span": 10203797,
+              "begin_ns": 98221601728100,
+              "end_ns": 98221603198500,
+              "overlap_ms": 1.4704
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 30590,
+              "a": 179232,
+              "b": 1,
+              "span": 10203812,
+              "begin_ns": 98221615182300,
+              "end_ns": 98221616418900,
+              "overlap_ms": 1.2366
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30589,
+              "a": 179231,
+              "b": 0,
+              "span": 10203646,
+              "begin_ns": 98221592650100,
+              "end_ns": 98221593689700,
+              "overlap_ms": 1.0396
+            }
+          ]
+        },
+        {
+          "phase": "original-ack-gap",
+          "route": "present",
+          "frame": 30585,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98221488594600,
+          "end_ns": 98221514189600,
+          "duration_ms": 25.595,
+          "intersecting_owner_spans": [
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30585,
+              "a": 30578,
+              "b": 1,
+              "span": 10198407,
+              "begin_ns": 98221499046400,
+              "end_ns": 98221513281100,
+              "overlap_ms": 14.2347
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30585,
+              "a": 0,
+              "b": 0,
+              "span": 10198385,
+              "begin_ns": 98221479001600,
+              "end_ns": 98221500318300,
+              "overlap_ms": 11.7237
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30586,
+              "a": 0,
+              "b": 0,
+              "span": 10199475,
+              "begin_ns": 98221503557800,
+              "end_ns": 98221525890600,
+              "overlap_ms": 10.6318
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30584,
+              "a": 179222,
+              "b": 0,
+              "span": 10198402,
+              "begin_ns": 98221488659600,
+              "end_ns": 98221499023000,
+              "overlap_ms": 10.3634
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 30585,
+              "a": 4,
+              "b": 30585,
+              "span": 10198403,
+              "begin_ns": 98221488666700,
+              "end_ns": 98221499021600,
+              "overlap_ms": 10.3549
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30585,
+              "a": 179223,
+              "b": 0,
+              "span": 10199479,
+              "begin_ns": 98221506276400,
+              "end_ns": 98221508772600,
+              "overlap_ms": 2.4962
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30585,
+              "a": 179223,
+              "b": 0,
+              "span": 10199485,
+              "begin_ns": 98221510835600,
+              "end_ns": 98221513274500,
+              "overlap_ms": 2.4389
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30585,
+              "a": 179223,
+              "b": 0,
+              "span": 10199474,
+              "begin_ns": 98221503341200,
+              "end_ns": 98221505222200,
+              "overlap_ms": 1.881
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30585,
+              "a": 179223,
+              "b": 0,
+              "span": 10199414,
+              "begin_ns": 98221501691500,
+              "end_ns": 98221503286400,
+              "overlap_ms": 1.5949
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 30585,
+              "a": 179222,
+              "b": 1,
+              "span": 10198410,
+              "begin_ns": 98221499109000,
+              "end_ns": 98221500160300,
+              "overlap_ms": 1.0513
+            }
+          ]
+        },
+        {
+          "phase": "ee-gap",
+          "route": "ee",
+          "frame": 30587,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98221501279300,
+          "end_ns": 98221526664300,
+          "duration_ms": 25.385,
+          "intersecting_owner_spans": [
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30586,
+              "a": 0,
+              "b": 0,
+              "span": 10199475,
+              "begin_ns": 98221503557800,
+              "end_ns": 98221525890600,
+              "overlap_ms": 22.3328
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30585,
+              "a": 30578,
+              "b": 1,
+              "span": 10198407,
+              "begin_ns": 98221499046400,
+              "end_ns": 98221513281100,
+              "overlap_ms": 12.0018
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30585,
+              "a": 179223,
+              "b": 0,
+              "span": 10199490,
+              "begin_ns": 98221514278400,
+              "end_ns": 98221524575200,
+              "overlap_ms": 10.2968
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 30586,
+              "a": 4,
+              "b": 30586,
+              "span": 10199491,
+              "begin_ns": 98221514285400,
+              "end_ns": 98221524573800,
+              "overlap_ms": 10.2884
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30585,
+              "a": 179223,
+              "b": 0,
+              "span": 10199479,
+              "begin_ns": 98221506276400,
+              "end_ns": 98221508772600,
+              "overlap_ms": 2.4962
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30585,
+              "a": 179223,
+              "b": 0,
+              "span": 10199485,
+              "begin_ns": 98221510835600,
+              "end_ns": 98221513274500,
+              "overlap_ms": 2.4389
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30586,
+              "a": 30579,
+              "b": 1,
+              "span": 10199495,
+              "begin_ns": 98221524601600,
+              "end_ns": 98221537609400,
+              "overlap_ms": 2.0627
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30585,
+              "a": 179223,
+              "b": 0,
+              "span": 10199474,
+              "begin_ns": 98221503341200,
+              "end_ns": 98221505222200,
+              "overlap_ms": 1.881
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30585,
+              "a": 179223,
+              "b": 0,
+              "span": 10199414,
+              "begin_ns": 98221501691500,
+              "end_ns": 98221503286400,
+              "overlap_ms": 1.5949
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 30586,
+              "a": 179224,
+              "b": 1,
+              "span": 10199498,
+              "begin_ns": 98221524730400,
+              "end_ns": 98221525761200,
+              "overlap_ms": 1.0308
+            }
+          ]
+        },
+        {
+          "phase": "ee-gap",
+          "route": "ee",
+          "frame": 30592,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98221617422700,
+          "end_ns": 98221645444800,
+          "duration_ms": 28.0221,
+          "intersecting_owner_spans": [
+            {
+              "phase": "window-poll",
+              "route": "window",
+              "frame": 30590,
+              "a": 179232,
+              "b": 0,
+              "span": 10204547,
+              "begin_ns": 98221617416500,
+              "end_ns": 0,
+              "overlap_ms": 28.0221
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30591,
+              "a": 0,
+              "b": 0,
+              "span": 10204866,
+              "begin_ns": 98221619710500,
+              "end_ns": 98221644428700,
+              "overlap_ms": 24.7182
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30590,
+              "a": 179234,
+              "b": 0,
+              "span": 10204880,
+              "begin_ns": 98221628574600,
+              "end_ns": 98221642828900,
+              "overlap_ms": 14.2543
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 30591,
+              "a": 4,
+              "b": 30591,
+              "span": 10204881,
+              "begin_ns": 98221628580700,
+              "end_ns": 98221642819500,
+              "overlap_ms": 14.2388
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30590,
+              "a": 30583,
+              "b": 1,
+              "span": 10203809,
+              "begin_ns": 98221615124600,
+              "end_ns": 98221627153800,
+              "overlap_ms": 9.7311
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30591,
+              "a": 30584,
+              "b": 1,
+              "span": 10204885,
+              "begin_ns": 98221642846700,
+              "end_ns": 98221657587700,
+              "overlap_ms": 2.5981
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30590,
+              "a": 179233,
+              "b": 0,
+              "span": 10204869,
+              "begin_ns": 98221621536300,
+              "end_ns": 98221623494900,
+              "overlap_ms": 1.9586
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30590,
+              "a": 179233,
+              "b": 0,
+              "span": 10204867,
+              "begin_ns": 98221619791900,
+              "end_ns": 98221621489100,
+              "overlap_ms": 1.6972
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30590,
+              "a": 179233,
+              "b": 0,
+              "span": 10204864,
+              "begin_ns": 98221618060700,
+              "end_ns": 98221619656400,
+              "overlap_ms": 1.5957
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30590,
+              "a": 179233,
+              "b": 0,
+              "span": 10204875,
+              "begin_ns": 98221625699600,
+              "end_ns": 98221627261300,
+              "overlap_ms": 1.5617
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 30591,
+              "a": 179234,
+              "b": 1,
+              "span": 10204888,
+              "begin_ns": 98221642917900,
+              "end_ns": 98221644250300,
+              "overlap_ms": 1.3324
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30590,
+              "a": 179233,
+              "b": 0,
+              "span": 10204871,
+              "begin_ns": 98221623557900,
+              "end_ns": 98221624657200,
+              "overlap_ms": 1.0993
+            }
+          ]
+        },
+        {
+          "phase": "original-ack-gap",
+          "route": "present",
+          "frame": 30591,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98221628515500,
+          "end_ns": 98221658888000,
+          "duration_ms": 30.3725,
+          "intersecting_owner_spans": [
+            {
+              "phase": "window-poll",
+              "route": "window",
+              "frame": 30590,
+              "a": 179232,
+              "b": 0,
+              "span": 10204547,
+              "begin_ns": 98221617416500,
+              "end_ns": 0,
+              "overlap_ms": 30.3725
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30591,
+              "a": 0,
+              "b": 0,
+              "span": 10204866,
+              "begin_ns": 98221619710500,
+              "end_ns": 98221644428700,
+              "overlap_ms": 15.9132
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30591,
+              "a": 30584,
+              "b": 1,
+              "span": 10204885,
+              "begin_ns": 98221642846700,
+              "end_ns": 98221657587700,
+              "overlap_ms": 14.741
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30590,
+              "a": 179234,
+              "b": 0,
+              "span": 10204880,
+              "begin_ns": 98221628574600,
+              "end_ns": 98221642828900,
+              "overlap_ms": 14.2543
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 30591,
+              "a": 4,
+              "b": 30591,
+              "span": 10204881,
+              "begin_ns": 98221628580700,
+              "end_ns": 98221642819500,
+              "overlap_ms": 14.2388
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30592,
+              "a": 0,
+              "b": 0,
+              "span": 10205945,
+              "begin_ns": 98221647395900,
+              "end_ns": 98221670398700,
+              "overlap_ms": 11.4921
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30591,
+              "a": 179235,
+              "b": 0,
+              "span": 10205947,
+              "begin_ns": 98221648886600,
+              "end_ns": 98221650597900,
+              "overlap_ms": 1.7113
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30591,
+              "a": 179235,
+              "b": 0,
+              "span": 10205944,
+              "begin_ns": 98221647302200,
+              "end_ns": 98221648827300,
+              "overlap_ms": 1.5251
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30591,
+              "a": 179235,
+              "b": 0,
+              "span": 10205957,
+              "begin_ns": 98221654674500,
+              "end_ns": 98221656140200,
+              "overlap_ms": 1.4657
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 30591,
+              "a": 179234,
+              "b": 1,
+              "span": 10204888,
+              "begin_ns": 98221642917900,
+              "end_ns": 98221644250300,
+              "overlap_ms": 1.3324
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30591,
+              "a": 179235,
+              "b": 0,
+              "span": 10205953,
+              "begin_ns": 98221652587000,
+              "end_ns": 98221653655600,
+              "overlap_ms": 1.0686
+            }
+          ]
+        },
+        {
+          "phase": "ee-gap",
+          "route": "ee",
+          "frame": 30593,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98221645444800,
+          "end_ns": 98221671237700,
+          "duration_ms": 25.7929,
+          "intersecting_owner_spans": [
+            {
+              "phase": "window-poll",
+              "route": "window",
+              "frame": 30590,
+              "a": 179232,
+              "b": 0,
+              "span": 10204547,
+              "begin_ns": 98221617416500,
+              "end_ns": 0,
+              "overlap_ms": 25.7929
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30592,
+              "a": 0,
+              "b": 0,
+              "span": 10205945,
+              "begin_ns": 98221647395900,
+              "end_ns": 98221670398700,
+              "overlap_ms": 23.0028
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30591,
+              "a": 30584,
+              "b": 1,
+              "span": 10204885,
+              "begin_ns": 98221642846700,
+              "end_ns": 98221657587700,
+              "overlap_ms": 12.1429
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30591,
+              "a": 179236,
+              "b": 0,
+              "span": 10205966,
+              "begin_ns": 98221658947900,
+              "end_ns": 98221669006400,
+              "overlap_ms": 10.0585
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 30592,
+              "a": 4,
+              "b": 30592,
+              "span": 10205967,
+              "begin_ns": 98221658955500,
+              "end_ns": 98221669005400,
+              "overlap_ms": 10.0499
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30592,
+              "a": 30585,
+              "b": 1,
+              "span": 10205971,
+              "begin_ns": 98221669025600,
+              "end_ns": 98221682969900,
+              "overlap_ms": 2.2121
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30591,
+              "a": 179235,
+              "b": 0,
+              "span": 10205947,
+              "begin_ns": 98221648886600,
+              "end_ns": 98221650597900,
+              "overlap_ms": 1.7113
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30591,
+              "a": 179235,
+              "b": 0,
+              "span": 10205944,
+              "begin_ns": 98221647302200,
+              "end_ns": 98221648827300,
+              "overlap_ms": 1.5251
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30591,
+              "a": 179235,
+              "b": 0,
+              "span": 10205957,
+              "begin_ns": 98221654674500,
+              "end_ns": 98221656140200,
+              "overlap_ms": 1.4657
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 30592,
+              "a": 179236,
+              "b": 1,
+              "span": 10205974,
+              "begin_ns": 98221669126700,
+              "end_ns": 98221670242400,
+              "overlap_ms": 1.1157
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30591,
+              "a": 179235,
+              "b": 0,
+              "span": 10205953,
+              "begin_ns": 98221652587000,
+              "end_ns": 98221653655600,
+              "overlap_ms": 1.0686
+            }
+          ]
+        },
+        {
+          "phase": "original-ack-gap",
+          "route": "present",
+          "frame": 30592,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98221658888000,
+          "end_ns": 98221684425100,
+          "duration_ms": 25.5371,
+          "intersecting_owner_spans": [
+            {
+              "phase": "window-poll",
+              "route": "window",
+              "frame": 30590,
+              "a": 179232,
+              "b": 0,
+              "span": 10204547,
+              "begin_ns": 98221617416500,
+              "end_ns": 0,
+              "overlap_ms": 25.5371
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30592,
+              "a": 30585,
+              "b": 1,
+              "span": 10205971,
+              "begin_ns": 98221669025600,
+              "end_ns": 98221682969900,
+              "overlap_ms": 13.9443
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30592,
+              "a": 0,
+              "b": 0,
+              "span": 10205945,
+              "begin_ns": 98221647395900,
+              "end_ns": 98221670398700,
+              "overlap_ms": 11.5107
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30593,
+              "a": 0,
+              "b": 0,
+              "span": 10207029,
+              "begin_ns": 98221673534900,
+              "end_ns": 98221695432100,
+              "overlap_ms": 10.8902
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30591,
+              "a": 179236,
+              "b": 0,
+              "span": 10205966,
+              "begin_ns": 98221658947900,
+              "end_ns": 98221669006400,
+              "overlap_ms": 10.0585
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 30592,
+              "a": 4,
+              "b": 30592,
+              "span": 10205967,
+              "begin_ns": 98221658955500,
+              "end_ns": 98221669005400,
+              "overlap_ms": 10.0499
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30592,
+              "a": 179237,
+              "b": 0,
+              "span": 10207043,
+              "begin_ns": 98221681245400,
+              "end_ns": 98221682994500,
+              "overlap_ms": 1.7491
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30592,
+              "a": 179237,
+              "b": 0,
+              "span": 10207035,
+              "begin_ns": 98221676511600,
+              "end_ns": 98221677986800,
+              "overlap_ms": 1.4752
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30592,
+              "a": 179237,
+              "b": 0,
+              "span": 10207026,
+              "begin_ns": 98221671800600,
+              "end_ns": 98221673244100,
+              "overlap_ms": 1.4435
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30592,
+              "a": 179237,
+              "b": 0,
+              "span": 10207028,
+              "begin_ns": 98221673287800,
+              "end_ns": 98221674482900,
+              "overlap_ms": 1.1951
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30592,
+              "a": 179237,
+              "b": 0,
+              "span": 10207039,
+              "begin_ns": 98221679034500,
+              "end_ns": 98221680204400,
+              "overlap_ms": 1.1699
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 30592,
+              "a": 179236,
+              "b": 1,
+              "span": 10205974,
+              "begin_ns": 98221669126700,
+              "end_ns": 98221670242400,
+              "overlap_ms": 1.1157
+            }
+          ]
+        },
+        {
+          "phase": "original-ack-gap",
+          "route": "present",
+          "frame": 30593,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98221684425100,
+          "end_ns": 98221710986900,
+          "duration_ms": 26.5618,
+          "intersecting_owner_spans": [
+            {
+              "phase": "window-poll",
+              "route": "window",
+              "frame": 30590,
+              "a": 179232,
+              "b": 0,
+              "span": 10204547,
+              "begin_ns": 98221617416500,
+              "end_ns": 0,
+              "overlap_ms": 26.5618
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30593,
+              "a": 30586,
+              "b": 1,
+              "span": 10207053,
+              "begin_ns": 98221694179400,
+              "end_ns": 98221709337900,
+              "overlap_ms": 15.1585
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30594,
+              "a": 0,
+              "b": 0,
+              "span": 10208109,
+              "begin_ns": 98221698243900,
+              "end_ns": 98221721538400,
+              "overlap_ms": 12.743
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30593,
+              "a": 0,
+              "b": 0,
+              "span": 10207029,
+              "begin_ns": 98221673534900,
+              "end_ns": 98221695432100,
+              "overlap_ms": 11.007
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30592,
+              "a": 179238,
+              "b": 0,
+              "span": 10207048,
+              "begin_ns": 98221684497800,
+              "end_ns": 98221694157900,
+              "overlap_ms": 9.6601
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 30593,
+              "a": 4,
+              "b": 30593,
+              "span": 10207049,
+              "begin_ns": 98221684506000,
+              "end_ns": 98221694156200,
+              "overlap_ms": 9.6502
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30593,
+              "a": 179239,
+              "b": 0,
+              "span": 10208078,
+              "begin_ns": 98221696744400,
+              "end_ns": 98221698808100,
+              "overlap_ms": 2.0637
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30593,
+              "a": 179239,
+              "b": 0,
+              "span": 10208115,
+              "begin_ns": 98221701355200,
+              "end_ns": 98221703322300,
+              "overlap_ms": 1.9671
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30593,
+              "a": 179239,
+              "b": 0,
+              "span": 10208123,
+              "begin_ns": 98221707179100,
+              "end_ns": 98221709072200,
+              "overlap_ms": 1.8931
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30593,
+              "a": 179239,
+              "b": 0,
+              "span": 10208113,
+              "begin_ns": 98221699850100,
+              "end_ns": 98221701315400,
+              "overlap_ms": 1.4653
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30593,
+              "a": 179239,
+              "b": 0,
+              "span": 10208121,
+              "begin_ns": 98221705692400,
+              "end_ns": 98221707138600,
+              "overlap_ms": 1.4462
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30593,
+              "a": 179239,
+              "b": 0,
+              "span": 10208117,
+              "begin_ns": 98221703446500,
+              "end_ns": 98221704629900,
+              "overlap_ms": 1.1834
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 30593,
+              "a": 179238,
+              "b": 1,
+              "span": 10207056,
+              "begin_ns": 98221694251800,
+              "end_ns": 98221695286600,
+              "overlap_ms": 1.0348
+            },
+            {
+              "phase": "present",
+              "route": "retained",
+              "frame": 30593,
+              "a": 0,
+              "b": 2,
+              "span": 10208128,
+              "begin_ns": 98221709954400,
+              "end_ns": 98221710983600,
+              "overlap_ms": 1.0292
+            }
+          ]
+        },
+        {
+          "phase": "ee-gap",
+          "route": "ee",
+          "frame": 30595,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98221696220700,
+          "end_ns": 98221722201700,
+          "duration_ms": 25.981,
+          "intersecting_owner_spans": [
+            {
+              "phase": "window-poll",
+              "route": "window",
+              "frame": 30590,
+              "a": 179232,
+              "b": 0,
+              "span": 10204547,
+              "begin_ns": 98221617416500,
+              "end_ns": 0,
+              "overlap_ms": 25.981
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30594,
+              "a": 0,
+              "b": 0,
+              "span": 10208109,
+              "begin_ns": 98221698243900,
+              "end_ns": 98221721538400,
+              "overlap_ms": 23.2945
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30593,
+              "a": 30586,
+              "b": 1,
+              "span": 10207053,
+              "begin_ns": 98221694179400,
+              "end_ns": 98221709337900,
+              "overlap_ms": 13.1172
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30593,
+              "a": 179240,
+              "b": 0,
+              "span": 10208130,
+              "begin_ns": 98221711957600,
+              "end_ns": 98221720050500,
+              "overlap_ms": 8.0929
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 30594,
+              "a": 4,
+              "b": 30594,
+              "span": 10208131,
+              "begin_ns": 98221711964300,
+              "end_ns": 98221720049300,
+              "overlap_ms": 8.085
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30593,
+              "a": 179239,
+              "b": 0,
+              "span": 10208078,
+              "begin_ns": 98221696744400,
+              "end_ns": 98221698808100,
+              "overlap_ms": 2.0637
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30593,
+              "a": 179239,
+              "b": 0,
+              "span": 10208115,
+              "begin_ns": 98221701355200,
+              "end_ns": 98221703322300,
+              "overlap_ms": 1.9671
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30593,
+              "a": 179239,
+              "b": 0,
+              "span": 10208123,
+              "begin_ns": 98221707179100,
+              "end_ns": 98221709072200,
+              "overlap_ms": 1.8931
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30593,
+              "a": 179239,
+              "b": 0,
+              "span": 10208113,
+              "begin_ns": 98221699850100,
+              "end_ns": 98221701315400,
+              "overlap_ms": 1.4653
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30593,
+              "a": 179239,
+              "b": 0,
+              "span": 10208121,
+              "begin_ns": 98221705692400,
+              "end_ns": 98221707138600,
+              "overlap_ms": 1.4462
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30593,
+              "a": 179239,
+              "b": 0,
+              "span": 10208117,
+              "begin_ns": 98221703446500,
+              "end_ns": 98221704629900,
+              "overlap_ms": 1.1834
+            },
+            {
+              "phase": "present",
+              "route": "retained",
+              "frame": 30593,
+              "a": 0,
+              "b": 2,
+              "span": 10208128,
+              "begin_ns": 98221709954400,
+              "end_ns": 98221710983600,
+              "overlap_ms": 1.0292
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "window": 14,
+      "begin_ns": 98221721182500,
+      "end_ns": 98222000642000,
+      "records": 256,
+      "omitted": 0,
+      "wrapped": false,
+      "triggers": [
+        {
+          "phase": "original-ack-gap",
+          "route": "present",
+          "frame": 30602,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98221846182500,
+          "end_ns": 98221875642000,
+          "duration_ms": 29.4595,
+          "intersecting_owner_spans": [
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30602,
+              "a": 30595,
+              "b": 1,
+              "span": 10216282,
+              "begin_ns": 98221862404900,
+              "end_ns": 98221873714700,
+              "overlap_ms": 11.3098
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30601,
+              "a": 179256,
+              "b": 0,
+              "span": 10216275,
+              "begin_ns": 98221851159400,
+              "end_ns": 98221862381900,
+              "overlap_ms": 11.2225
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 30602,
+              "a": 4,
+              "b": 30602,
+              "span": 10216276,
+              "begin_ns": 98221851167000,
+              "end_ns": 98221862380100,
+              "overlap_ms": 11.2131
+            },
+            {
+              "phase": "clock-wait",
+              "route": "ee",
+              "frame": 30603,
+              "a": 982218551448,
+              "b": 10000000,
+              "span": 10216270,
+              "begin_ns": 98221841489100,
+              "end_ns": 98221855264600,
+              "overlap_ms": 9.0821
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30603,
+              "a": 0,
+              "b": 0,
+              "span": 10216278,
+              "begin_ns": 98221855823500,
+              "end_ns": 98221863867500,
+              "overlap_ms": 8.044
+            },
+            {
+              "phase": "clock-wait",
+              "route": "ee",
+              "frame": 30604,
+              "a": 982218717221,
+              "b": 10000000,
+              "span": 10217280,
+              "begin_ns": 98221866628700,
+              "end_ns": 98221871768000,
+              "overlap_ms": 5.1393
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30604,
+              "a": 0,
+              "b": 0,
+              "span": 10217292,
+              "begin_ns": 98221872636500,
+              "end_ns": 98221893682600,
+              "overlap_ms": 3.0055
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30602,
+              "a": 179258,
+              "b": 0,
+              "span": 10217291,
+              "begin_ns": 98221871885300,
+              "end_ns": 98221873683700,
+              "overlap_ms": 1.7984
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30602,
+              "a": 179257,
+              "b": 0,
+              "span": 10217288,
+              "begin_ns": 98221870353900,
+              "end_ns": 98221871799100,
+              "overlap_ms": 1.4452
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30602,
+              "a": 179257,
+              "b": 0,
+              "span": 10217286,
+              "begin_ns": 98221868867400,
+              "end_ns": 98221870239500,
+              "overlap_ms": 1.3721
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 30602,
+              "a": 179257,
+              "b": 1,
+              "span": 10216285,
+              "begin_ns": 98221862479200,
+              "end_ns": 98221863711300,
+              "overlap_ms": 1.2321
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30602,
+              "a": 179257,
+              "b": 0,
+              "span": 10217277,
+              "begin_ns": 98221865742300,
+              "end_ns": 98221866896000,
+              "overlap_ms": 1.1537
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30602,
+              "a": 179257,
+              "b": 0,
+              "span": 10217282,
+              "begin_ns": 98221867014500,
+              "end_ns": 98221868165000,
+              "overlap_ms": 1.1505
+            },
+            {
+              "phase": "present",
+              "route": "retained",
+              "frame": 30602,
+              "a": 0,
+              "b": 2,
+              "span": 10217296,
+              "begin_ns": 98221874557500,
+              "end_ns": 98221875638600,
+              "overlap_ms": 1.0811
+            }
+          ]
+        },
+        {
+          "phase": "ee-gap",
+          "route": "ee",
+          "frame": 30595,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98221696220700,
+          "end_ns": 98221722201700,
+          "duration_ms": 25.981,
+          "intersecting_owner_spans": [
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30594,
+              "a": 0,
+              "b": 0,
+              "span": 10208109,
+              "begin_ns": 98221698243900,
+              "end_ns": 98221721538400,
+              "overlap_ms": 23.2945
+            }
+          ]
+        },
+        {
+          "phase": "original-ack-gap",
+          "route": "present",
+          "frame": 30603,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98221875642000,
+          "end_ns": 98221907097200,
+          "duration_ms": 31.4552,
+          "intersecting_owner_spans": [
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30604,
+              "a": 0,
+              "b": 0,
+              "span": 10217292,
+              "begin_ns": 98221872636500,
+              "end_ns": 98221893682600,
+              "overlap_ms": 18.0406
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30602,
+              "a": 179258,
+              "b": 0,
+              "span": 10217297,
+              "begin_ns": 98221875695700,
+              "end_ns": 98221891691300,
+              "overlap_ms": 15.9956
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 30603,
+              "a": 4,
+              "b": 30603,
+              "span": 10217298,
+              "begin_ns": 98221875703500,
+              "end_ns": 98221891689700,
+              "overlap_ms": 15.9862
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30603,
+              "a": 30596,
+              "b": 1,
+              "span": 10217302,
+              "begin_ns": 98221891715300,
+              "end_ns": 98221905604000,
+              "overlap_ms": 13.8887
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30605,
+              "a": 0,
+              "b": 0,
+              "span": 10218313,
+              "begin_ns": 98221896686700,
+              "end_ns": 98221917289500,
+              "overlap_ms": 10.4105
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30603,
+              "a": 179260,
+              "b": 0,
+              "span": 10218312,
+              "begin_ns": 98221896659900,
+              "end_ns": 98221898662500,
+              "overlap_ms": 2.0026
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 30603,
+              "a": 179259,
+              "b": 1,
+              "span": 10217305,
+              "begin_ns": 98221891784700,
+              "end_ns": 98221893504500,
+              "overlap_ms": 1.7198
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30603,
+              "a": 179260,
+              "b": 0,
+              "span": 10218321,
+              "begin_ns": 98221901739600,
+              "end_ns": 98221903184500,
+              "overlap_ms": 1.4449
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30603,
+              "a": 179260,
+              "b": 0,
+              "span": 10218325,
+              "begin_ns": 98221904230100,
+              "end_ns": 98221905619200,
+              "overlap_ms": 1.3891
+            }
+          ]
+        },
+        {
+          "phase": "ee-gap",
+          "route": "ee",
+          "frame": 30607,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98221919928200,
+          "end_ns": 98221947779100,
+          "duration_ms": 27.8509,
+          "intersecting_owner_spans": [
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30606,
+              "a": 0,
+              "b": 0,
+              "span": 10219384,
+              "begin_ns": 98221920521500,
+              "end_ns": 98221945153800,
+              "overlap_ms": 24.6323
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30604,
+              "a": 179263,
+              "b": 0,
+              "span": 10219405,
+              "begin_ns": 98221933122500,
+              "end_ns": 98221943486700,
+              "overlap_ms": 10.3642
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 30605,
+              "a": 4,
+              "b": 30605,
+              "span": 10219406,
+              "begin_ns": 98221933129500,
+              "end_ns": 98221943485300,
+              "overlap_ms": 10.3558
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30604,
+              "a": 30597,
+              "b": 1,
+              "span": 10218335,
+              "begin_ns": 98221915854100,
+              "end_ns": 98221930126700,
+              "overlap_ms": 10.1985
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30605,
+              "a": 30598,
+              "b": 1,
+              "span": 10219410,
+              "begin_ns": 98221943509300,
+              "end_ns": 98221959348900,
+              "overlap_ms": 4.2698
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30604,
+              "a": 179262,
+              "b": 0,
+              "span": 10219388,
+              "begin_ns": 98221922198200,
+              "end_ns": 98221923666000,
+              "overlap_ms": 1.4678
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30604,
+              "a": 179262,
+              "b": 0,
+              "span": 10219400,
+              "begin_ns": 98221928863600,
+              "end_ns": 98221930218700,
+              "overlap_ms": 1.3551
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 30605,
+              "a": 179263,
+              "b": 1,
+              "span": 10219413,
+              "begin_ns": 98221943677900,
+              "end_ns": 98221944981100,
+              "overlap_ms": 1.3032
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30604,
+              "a": 179261,
+              "b": 0,
+              "span": 10219379,
+              "begin_ns": 98221919683100,
+              "end_ns": 98221921148900,
+              "overlap_ms": 1.2207
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30604,
+              "a": 179262,
+              "b": 0,
+              "span": 10219396,
+              "begin_ns": 98221926718600,
+              "end_ns": 98221927797300,
+              "overlap_ms": 1.0787
+            }
+          ]
+        },
+        {
+          "phase": "original-ack-gap",
+          "route": "present",
+          "frame": 30605,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98221931957400,
+          "end_ns": 98221960434100,
+          "duration_ms": 28.4767,
+          "intersecting_owner_spans": [
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30605,
+              "a": 30598,
+              "b": 1,
+              "span": 10219410,
+              "begin_ns": 98221943509300,
+              "end_ns": 98221959348900,
+              "overlap_ms": 15.8396
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30606,
+              "a": 0,
+              "b": 0,
+              "span": 10219384,
+              "begin_ns": 98221920521500,
+              "end_ns": 98221945153800,
+              "overlap_ms": 13.1964
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30607,
+              "a": 0,
+              "b": 0,
+              "span": 10220461,
+              "begin_ns": 98221948387300,
+              "end_ns": 98221975930900,
+              "overlap_ms": 12.0468
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30604,
+              "a": 179263,
+              "b": 0,
+              "span": 10219405,
+              "begin_ns": 98221933122500,
+              "end_ns": 98221943486700,
+              "overlap_ms": 10.3642
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 30605,
+              "a": 4,
+              "b": 30605,
+              "span": 10219406,
+              "begin_ns": 98221933129500,
+              "end_ns": 98221943485300,
+              "overlap_ms": 10.3558
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179264,
+              "b": 0,
+              "span": 10220463,
+              "begin_ns": 98221948575400,
+              "end_ns": 98221950678600,
+              "overlap_ms": 2.1032
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179264,
+              "b": 0,
+              "span": 10220473,
+              "begin_ns": 98221956428000,
+              "end_ns": 98221958305500,
+              "overlap_ms": 1.8775
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179263,
+              "b": 0,
+              "span": 10220456,
+              "begin_ns": 98221946965200,
+              "end_ns": 98221948522900,
+              "overlap_ms": 1.5577
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179264,
+              "b": 0,
+              "span": 10220467,
+              "begin_ns": 98221952174000,
+              "end_ns": 98221953645500,
+              "overlap_ms": 1.4715
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179264,
+              "b": 0,
+              "span": 10220469,
+              "begin_ns": 98221953706600,
+              "end_ns": 98221955149100,
+              "overlap_ms": 1.4425
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179264,
+              "b": 0,
+              "span": 10220465,
+              "begin_ns": 98221950766000,
+              "end_ns": 98221952128100,
+              "overlap_ms": 1.3621
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 30605,
+              "a": 179263,
+              "b": 1,
+              "span": 10219413,
+              "begin_ns": 98221943677900,
+              "end_ns": 98221944981100,
+              "overlap_ms": 1.3032
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179264,
+              "b": 0,
+              "span": 10220471,
+              "begin_ns": 98221955194400,
+              "end_ns": 98221956372700,
+              "overlap_ms": 1.1783
+            }
+          ]
+        },
+        {
+          "phase": "ee-gap",
+          "route": "ee",
+          "frame": 30608,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98221947779100,
+          "end_ns": 98221978780000,
+          "duration_ms": 31.0009,
+          "intersecting_owner_spans": [
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30607,
+              "a": 0,
+              "b": 0,
+              "span": 10220461,
+              "begin_ns": 98221948387300,
+              "end_ns": 98221975930900,
+              "overlap_ms": 27.5436
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179265,
+              "b": 0,
+              "span": 10220480,
+              "begin_ns": 98221961738400,
+              "end_ns": 98221974473800,
+              "overlap_ms": 12.7354
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 30606,
+              "a": 4,
+              "b": 30606,
+              "span": 10220481,
+              "begin_ns": 98221961746000,
+              "end_ns": 98221974472200,
+              "overlap_ms": 12.7262
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30605,
+              "a": 30598,
+              "b": 1,
+              "span": 10219410,
+              "begin_ns": 98221943509300,
+              "end_ns": 98221959348900,
+              "overlap_ms": 11.5698
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30606,
+              "a": 30599,
+              "b": 1,
+              "span": 10220485,
+              "begin_ns": 98221974506000,
+              "end_ns": 98221990394200,
+              "overlap_ms": 4.274
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179264,
+              "b": 0,
+              "span": 10220463,
+              "begin_ns": 98221948575400,
+              "end_ns": 98221950678600,
+              "overlap_ms": 2.1032
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179264,
+              "b": 0,
+              "span": 10220473,
+              "begin_ns": 98221956428000,
+              "end_ns": 98221958305500,
+              "overlap_ms": 1.8775
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179264,
+              "b": 0,
+              "span": 10220467,
+              "begin_ns": 98221952174000,
+              "end_ns": 98221953645500,
+              "overlap_ms": 1.4715
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179264,
+              "b": 0,
+              "span": 10220469,
+              "begin_ns": 98221953706600,
+              "end_ns": 98221955149100,
+              "overlap_ms": 1.4425
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179264,
+              "b": 0,
+              "span": 10220465,
+              "begin_ns": 98221950766000,
+              "end_ns": 98221952128100,
+              "overlap_ms": 1.3621
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 30606,
+              "a": 179265,
+              "b": 1,
+              "span": 10220488,
+              "begin_ns": 98221974566200,
+              "end_ns": 98221975788100,
+              "overlap_ms": 1.2219
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179264,
+              "b": 0,
+              "span": 10220471,
+              "begin_ns": 98221955194400,
+              "end_ns": 98221956372700,
+              "overlap_ms": 1.1783
+            }
+          ]
+        },
+        {
+          "phase": "original-ack-gap",
+          "route": "present",
+          "frame": 30606,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98221960434100,
+          "end_ns": 98221991554400,
+          "duration_ms": 31.1203,
+          "intersecting_owner_spans": [
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30606,
+              "a": 30599,
+              "b": 1,
+              "span": 10220485,
+              "begin_ns": 98221974506000,
+              "end_ns": 98221990394200,
+              "overlap_ms": 15.8882
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30607,
+              "a": 0,
+              "b": 0,
+              "span": 10220461,
+              "begin_ns": 98221948387300,
+              "end_ns": 98221975930900,
+              "overlap_ms": 15.4968
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179265,
+              "b": 0,
+              "span": 10220480,
+              "begin_ns": 98221961738400,
+              "end_ns": 98221974473800,
+              "overlap_ms": 12.7354
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 30606,
+              "a": 4,
+              "b": 30606,
+              "span": 10220481,
+              "begin_ns": 98221961746000,
+              "end_ns": 98221974472200,
+              "overlap_ms": 12.7262
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30608,
+              "a": 0,
+              "b": 0,
+              "span": 10221535,
+              "begin_ns": 98221979240100,
+              "end_ns": 98222002312700,
+              "overlap_ms": 12.3143
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30606,
+              "a": 179266,
+              "b": 0,
+              "span": 10221537,
+              "begin_ns": 98221979362700,
+              "end_ns": 98221980945600,
+              "overlap_ms": 1.5829
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30606,
+              "a": 179266,
+              "b": 0,
+              "span": 10221545,
+              "begin_ns": 98221984507400,
+              "end_ns": 98221985895600,
+              "overlap_ms": 1.3882
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30606,
+              "a": 179266,
+              "b": 0,
+              "span": 10221539,
+              "begin_ns": 98221980986900,
+              "end_ns": 98221982370400,
+              "overlap_ms": 1.3835
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30606,
+              "a": 179266,
+              "b": 0,
+              "span": 10221549,
+              "begin_ns": 98221987541500,
+              "end_ns": 98221988921200,
+              "overlap_ms": 1.3797
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30606,
+              "a": 179266,
+              "b": 0,
+              "span": 10221547,
+              "begin_ns": 98221986033600,
+              "end_ns": 98221987407600,
+              "overlap_ms": 1.374
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 30606,
+              "a": 179265,
+              "b": 1,
+              "span": 10220488,
+              "begin_ns": 98221974566200,
+              "end_ns": 98221975788100,
+              "overlap_ms": 1.2219
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30606,
+              "a": 179265,
+              "b": 0,
+              "span": 10221530,
+              "begin_ns": 98221978146900,
+              "end_ns": 98221979321400,
+              "overlap_ms": 1.1745
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30606,
+              "a": 179266,
+              "b": 0,
+              "span": 10221541,
+              "begin_ns": 98221982804200,
+              "end_ns": 98221983950300,
+              "overlap_ms": 1.1461
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "window": 15,
+      "begin_ns": 98221853780000,
+      "end_ns": 98222130272800,
+      "records": 257,
+      "omitted": 0,
+      "wrapped": false,
+      "triggers": [
+        {
+          "phase": "ee-gap",
+          "route": "ee",
+          "frame": 30609,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98221978780000,
+          "end_ns": 98222005272800,
+          "duration_ms": 26.4928,
+          "intersecting_owner_spans": [
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30608,
+              "a": 0,
+              "b": 0,
+              "span": 10221535,
+              "begin_ns": 98221979240100,
+              "end_ns": 98222002312700,
+              "overlap_ms": 23.0726
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30606,
+              "a": 30599,
+              "b": 1,
+              "span": 10220485,
+              "begin_ns": 98221974506000,
+              "end_ns": 98221990394200,
+              "overlap_ms": 11.6142
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30606,
+              "a": 179267,
+              "b": 0,
+              "span": 10221558,
+              "begin_ns": 98221992796600,
+              "end_ns": 98222001046600,
+              "overlap_ms": 8.25
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 30607,
+              "a": 4,
+              "b": 30607,
+              "span": 10221559,
+              "begin_ns": 98221992802800,
+              "end_ns": 98222001045500,
+              "overlap_ms": 8.2427
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30607,
+              "a": 30600,
+              "b": 1,
+              "span": 10221563,
+              "begin_ns": 98222001067100,
+              "end_ns": 98222002904500,
+              "overlap_ms": 1.8374
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30606,
+              "a": 179266,
+              "b": 0,
+              "span": 10221537,
+              "begin_ns": 98221979362700,
+              "end_ns": 98221980945600,
+              "overlap_ms": 1.5829
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30606,
+              "a": 179266,
+              "b": 0,
+              "span": 10221545,
+              "begin_ns": 98221984507400,
+              "end_ns": 98221985895600,
+              "overlap_ms": 1.3882
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30606,
+              "a": 179266,
+              "b": 0,
+              "span": 10221539,
+              "begin_ns": 98221980986900,
+              "end_ns": 98221982370400,
+              "overlap_ms": 1.3835
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30606,
+              "a": 179266,
+              "b": 0,
+              "span": 10221549,
+              "begin_ns": 98221987541500,
+              "end_ns": 98221988921200,
+              "overlap_ms": 1.3797
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30606,
+              "a": 179266,
+              "b": 0,
+              "span": 10221547,
+              "begin_ns": 98221986033600,
+              "end_ns": 98221987407600,
+              "overlap_ms": 1.374
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30606,
+              "a": 179266,
+              "b": 0,
+              "span": 10221541,
+              "begin_ns": 98221982804200,
+              "end_ns": 98221983950300,
+              "overlap_ms": 1.1461
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30607,
+              "a": 179268,
+              "b": 0,
+              "span": 10222315,
+              "begin_ns": 98222004208800,
+              "end_ns": 98222016534400,
+              "overlap_ms": 1.064
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 30607,
+              "a": 179267,
+              "b": 1,
+              "span": 10221566,
+              "begin_ns": 98222001132900,
+              "end_ns": 98222002167400,
+              "overlap_ms": 1.0345
+            }
+          ]
+        },
+        {
+          "phase": "original-ack-gap",
+          "route": "present",
+          "frame": 30603,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98221875642000,
+          "end_ns": 98221907097200,
+          "duration_ms": 31.4552,
+          "intersecting_owner_spans": [
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30604,
+              "a": 0,
+              "b": 0,
+              "span": 10217292,
+              "begin_ns": 98221872636500,
+              "end_ns": 98221893682600,
+              "overlap_ms": 18.0406
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30602,
+              "a": 179258,
+              "b": 0,
+              "span": 10217297,
+              "begin_ns": 98221875695700,
+              "end_ns": 98221891691300,
+              "overlap_ms": 15.9956
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 30603,
+              "a": 4,
+              "b": 30603,
+              "span": 10217298,
+              "begin_ns": 98221875703500,
+              "end_ns": 98221891689700,
+              "overlap_ms": 15.9862
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30603,
+              "a": 30596,
+              "b": 1,
+              "span": 10217302,
+              "begin_ns": 98221891715300,
+              "end_ns": 98221905604000,
+              "overlap_ms": 13.8887
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30605,
+              "a": 0,
+              "b": 0,
+              "span": 10218313,
+              "begin_ns": 98221896686700,
+              "end_ns": 98221917289500,
+              "overlap_ms": 10.4105
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30603,
+              "a": 179260,
+              "b": 0,
+              "span": 10218312,
+              "begin_ns": 98221896659900,
+              "end_ns": 98221898662500,
+              "overlap_ms": 2.0026
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 30603,
+              "a": 179259,
+              "b": 1,
+              "span": 10217305,
+              "begin_ns": 98221891784700,
+              "end_ns": 98221893504500,
+              "overlap_ms": 1.7198
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30603,
+              "a": 179260,
+              "b": 0,
+              "span": 10218321,
+              "begin_ns": 98221901739600,
+              "end_ns": 98221903184500,
+              "overlap_ms": 1.4449
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30603,
+              "a": 179260,
+              "b": 0,
+              "span": 10218325,
+              "begin_ns": 98221904230100,
+              "end_ns": 98221905619200,
+              "overlap_ms": 1.3891
+            }
+          ]
+        },
+        {
+          "phase": "ee-gap",
+          "route": "ee",
+          "frame": 30607,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98221919928200,
+          "end_ns": 98221947779100,
+          "duration_ms": 27.8509,
+          "intersecting_owner_spans": [
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30606,
+              "a": 0,
+              "b": 0,
+              "span": 10219384,
+              "begin_ns": 98221920521500,
+              "end_ns": 98221945153800,
+              "overlap_ms": 24.6323
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30604,
+              "a": 179263,
+              "b": 0,
+              "span": 10219405,
+              "begin_ns": 98221933122500,
+              "end_ns": 98221943486700,
+              "overlap_ms": 10.3642
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 30605,
+              "a": 4,
+              "b": 30605,
+              "span": 10219406,
+              "begin_ns": 98221933129500,
+              "end_ns": 98221943485300,
+              "overlap_ms": 10.3558
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30604,
+              "a": 30597,
+              "b": 1,
+              "span": 10218335,
+              "begin_ns": 98221915854100,
+              "end_ns": 98221930126700,
+              "overlap_ms": 10.1985
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30605,
+              "a": 30598,
+              "b": 1,
+              "span": 10219410,
+              "begin_ns": 98221943509300,
+              "end_ns": 98221959348900,
+              "overlap_ms": 4.2698
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30604,
+              "a": 179262,
+              "b": 0,
+              "span": 10219388,
+              "begin_ns": 98221922198200,
+              "end_ns": 98221923666000,
+              "overlap_ms": 1.4678
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30604,
+              "a": 179262,
+              "b": 0,
+              "span": 10219400,
+              "begin_ns": 98221928863600,
+              "end_ns": 98221930218700,
+              "overlap_ms": 1.3551
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 30605,
+              "a": 179263,
+              "b": 1,
+              "span": 10219413,
+              "begin_ns": 98221943677900,
+              "end_ns": 98221944981100,
+              "overlap_ms": 1.3032
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30604,
+              "a": 179261,
+              "b": 0,
+              "span": 10219379,
+              "begin_ns": 98221919683100,
+              "end_ns": 98221921148900,
+              "overlap_ms": 1.2207
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30604,
+              "a": 179262,
+              "b": 0,
+              "span": 10219396,
+              "begin_ns": 98221926718600,
+              "end_ns": 98221927797300,
+              "overlap_ms": 1.0787
+            }
+          ]
+        },
+        {
+          "phase": "original-ack-gap",
+          "route": "present",
+          "frame": 30605,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98221931957400,
+          "end_ns": 98221960434100,
+          "duration_ms": 28.4767,
+          "intersecting_owner_spans": [
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30605,
+              "a": 30598,
+              "b": 1,
+              "span": 10219410,
+              "begin_ns": 98221943509300,
+              "end_ns": 98221959348900,
+              "overlap_ms": 15.8396
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30606,
+              "a": 0,
+              "b": 0,
+              "span": 10219384,
+              "begin_ns": 98221920521500,
+              "end_ns": 98221945153800,
+              "overlap_ms": 13.1964
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30607,
+              "a": 0,
+              "b": 0,
+              "span": 10220461,
+              "begin_ns": 98221948387300,
+              "end_ns": 98221975930900,
+              "overlap_ms": 12.0468
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30604,
+              "a": 179263,
+              "b": 0,
+              "span": 10219405,
+              "begin_ns": 98221933122500,
+              "end_ns": 98221943486700,
+              "overlap_ms": 10.3642
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 30605,
+              "a": 4,
+              "b": 30605,
+              "span": 10219406,
+              "begin_ns": 98221933129500,
+              "end_ns": 98221943485300,
+              "overlap_ms": 10.3558
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179264,
+              "b": 0,
+              "span": 10220463,
+              "begin_ns": 98221948575400,
+              "end_ns": 98221950678600,
+              "overlap_ms": 2.1032
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179264,
+              "b": 0,
+              "span": 10220473,
+              "begin_ns": 98221956428000,
+              "end_ns": 98221958305500,
+              "overlap_ms": 1.8775
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179263,
+              "b": 0,
+              "span": 10220456,
+              "begin_ns": 98221946965200,
+              "end_ns": 98221948522900,
+              "overlap_ms": 1.5577
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179264,
+              "b": 0,
+              "span": 10220467,
+              "begin_ns": 98221952174000,
+              "end_ns": 98221953645500,
+              "overlap_ms": 1.4715
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179264,
+              "b": 0,
+              "span": 10220469,
+              "begin_ns": 98221953706600,
+              "end_ns": 98221955149100,
+              "overlap_ms": 1.4425
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179264,
+              "b": 0,
+              "span": 10220465,
+              "begin_ns": 98221950766000,
+              "end_ns": 98221952128100,
+              "overlap_ms": 1.3621
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 30605,
+              "a": 179263,
+              "b": 1,
+              "span": 10219413,
+              "begin_ns": 98221943677900,
+              "end_ns": 98221944981100,
+              "overlap_ms": 1.3032
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179264,
+              "b": 0,
+              "span": 10220471,
+              "begin_ns": 98221955194400,
+              "end_ns": 98221956372700,
+              "overlap_ms": 1.1783
+            }
+          ]
+        },
+        {
+          "phase": "ee-gap",
+          "route": "ee",
+          "frame": 30608,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98221947779100,
+          "end_ns": 98221978780000,
+          "duration_ms": 31.0009,
+          "intersecting_owner_spans": [
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30607,
+              "a": 0,
+              "b": 0,
+              "span": 10220461,
+              "begin_ns": 98221948387300,
+              "end_ns": 98221975930900,
+              "overlap_ms": 27.5436
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179265,
+              "b": 0,
+              "span": 10220480,
+              "begin_ns": 98221961738400,
+              "end_ns": 98221974473800,
+              "overlap_ms": 12.7354
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 30606,
+              "a": 4,
+              "b": 30606,
+              "span": 10220481,
+              "begin_ns": 98221961746000,
+              "end_ns": 98221974472200,
+              "overlap_ms": 12.7262
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30605,
+              "a": 30598,
+              "b": 1,
+              "span": 10219410,
+              "begin_ns": 98221943509300,
+              "end_ns": 98221959348900,
+              "overlap_ms": 11.5698
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30606,
+              "a": 30599,
+              "b": 1,
+              "span": 10220485,
+              "begin_ns": 98221974506000,
+              "end_ns": 98221990394200,
+              "overlap_ms": 4.274
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179264,
+              "b": 0,
+              "span": 10220463,
+              "begin_ns": 98221948575400,
+              "end_ns": 98221950678600,
+              "overlap_ms": 2.1032
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179264,
+              "b": 0,
+              "span": 10220473,
+              "begin_ns": 98221956428000,
+              "end_ns": 98221958305500,
+              "overlap_ms": 1.8775
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179264,
+              "b": 0,
+              "span": 10220467,
+              "begin_ns": 98221952174000,
+              "end_ns": 98221953645500,
+              "overlap_ms": 1.4715
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179264,
+              "b": 0,
+              "span": 10220469,
+              "begin_ns": 98221953706600,
+              "end_ns": 98221955149100,
+              "overlap_ms": 1.4425
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179264,
+              "b": 0,
+              "span": 10220465,
+              "begin_ns": 98221950766000,
+              "end_ns": 98221952128100,
+              "overlap_ms": 1.3621
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 30606,
+              "a": 179265,
+              "b": 1,
+              "span": 10220488,
+              "begin_ns": 98221974566200,
+              "end_ns": 98221975788100,
+              "overlap_ms": 1.2219
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179264,
+              "b": 0,
+              "span": 10220471,
+              "begin_ns": 98221955194400,
+              "end_ns": 98221956372700,
+              "overlap_ms": 1.1783
+            }
+          ]
+        },
+        {
+          "phase": "original-ack-gap",
+          "route": "present",
+          "frame": 30606,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98221960434100,
+          "end_ns": 98221991554400,
+          "duration_ms": 31.1203,
+          "intersecting_owner_spans": [
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30606,
+              "a": 30599,
+              "b": 1,
+              "span": 10220485,
+              "begin_ns": 98221974506000,
+              "end_ns": 98221990394200,
+              "overlap_ms": 15.8882
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30607,
+              "a": 0,
+              "b": 0,
+              "span": 10220461,
+              "begin_ns": 98221948387300,
+              "end_ns": 98221975930900,
+              "overlap_ms": 15.4968
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30605,
+              "a": 179265,
+              "b": 0,
+              "span": 10220480,
+              "begin_ns": 98221961738400,
+              "end_ns": 98221974473800,
+              "overlap_ms": 12.7354
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 30606,
+              "a": 4,
+              "b": 30606,
+              "span": 10220481,
+              "begin_ns": 98221961746000,
+              "end_ns": 98221974472200,
+              "overlap_ms": 12.7262
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30608,
+              "a": 0,
+              "b": 0,
+              "span": 10221535,
+              "begin_ns": 98221979240100,
+              "end_ns": 98222002312700,
+              "overlap_ms": 12.3143
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30606,
+              "a": 179266,
+              "b": 0,
+              "span": 10221537,
+              "begin_ns": 98221979362700,
+              "end_ns": 98221980945600,
+              "overlap_ms": 1.5829
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30606,
+              "a": 179266,
+              "b": 0,
+              "span": 10221545,
+              "begin_ns": 98221984507400,
+              "end_ns": 98221985895600,
+              "overlap_ms": 1.3882
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30606,
+              "a": 179266,
+              "b": 0,
+              "span": 10221539,
+              "begin_ns": 98221980986900,
+              "end_ns": 98221982370400,
+              "overlap_ms": 1.3835
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30606,
+              "a": 179266,
+              "b": 0,
+              "span": 10221549,
+              "begin_ns": 98221987541500,
+              "end_ns": 98221988921200,
+              "overlap_ms": 1.3797
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30606,
+              "a": 179266,
+              "b": 0,
+              "span": 10221547,
+              "begin_ns": 98221986033600,
+              "end_ns": 98221987407600,
+              "overlap_ms": 1.374
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 30606,
+              "a": 179265,
+              "b": 1,
+              "span": 10220488,
+              "begin_ns": 98221974566200,
+              "end_ns": 98221975788100,
+              "overlap_ms": 1.2219
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30606,
+              "a": 179265,
+              "b": 0,
+              "span": 10221530,
+              "begin_ns": 98221978146900,
+              "end_ns": 98221979321400,
+              "overlap_ms": 1.1745
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30606,
+              "a": 179266,
+              "b": 0,
+              "span": 10221541,
+              "begin_ns": 98221982804200,
+              "end_ns": 98221983950300,
+              "overlap_ms": 1.1461
+            }
+          ]
+        },
+        {
+          "phase": "original-ack-gap",
+          "route": "present",
+          "frame": 30609,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98222021687000,
+          "end_ns": 98222046715200,
+          "duration_ms": 25.0282,
+          "intersecting_owner_spans": [
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30608,
+              "a": 179270,
+              "b": 0,
+              "span": 10223390,
+              "begin_ns": 98222021728200,
+              "end_ns": 98222032981700,
+              "overlap_ms": 11.2535
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30610,
+              "a": 0,
+              "b": 0,
+              "span": 10223590,
+              "begin_ns": 98222023524600,
+              "end_ns": 98222034630500,
+              "overlap_ms": 11.1059
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30609,
+              "a": 30602,
+              "b": 1,
+              "span": 10223594,
+              "begin_ns": 98222033002700,
+              "end_ns": 98222044097300,
+              "overlap_ms": 11.0946
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 30609,
+              "a": 4,
+              "b": 30609,
+              "span": 10223585,
+              "begin_ns": 98222022044600,
+              "end_ns": 98222032979600,
+              "overlap_ms": 10.935
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30611,
+              "a": 0,
+              "b": 0,
+              "span": 10224609,
+              "begin_ns": 98222039046700,
+              "end_ns": 98222059194600,
+              "overlap_ms": 7.6685
+            },
+            {
+              "phase": "clock-wait",
+              "route": "ee",
+              "frame": 30611,
+              "a": 982220383994,
+              "b": 10000000,
+              "span": 10224601,
+              "begin_ns": 98222036514700,
+              "end_ns": 98222038565000,
+              "overlap_ms": 2.0503
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30609,
+              "a": 179272,
+              "b": 0,
+              "span": 10224615,
+              "begin_ns": 98222042667400,
+              "end_ns": 98222044496500,
+              "overlap_ms": 1.8291
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30609,
+              "a": 179272,
+              "b": 0,
+              "span": 10224613,
+              "begin_ns": 98222041132200,
+              "end_ns": 98222042607600,
+              "overlap_ms": 1.4754
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30609,
+              "a": 179272,
+              "b": 0,
+              "span": 10224611,
+              "begin_ns": 98222039652100,
+              "end_ns": 98222041089800,
+              "overlap_ms": 1.4377
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 30609,
+              "a": 179271,
+              "b": 1,
+              "span": 10223597,
+              "begin_ns": 98222033077700,
+              "end_ns": 98222034486100,
+              "overlap_ms": 1.4084
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30609,
+              "a": 179271,
+              "b": 0,
+              "span": 10224608,
+              "begin_ns": 98222038601300,
+              "end_ns": 98222039602700,
+              "overlap_ms": 1.0014
+            }
+          ]
+        },
+        {
+          "phase": "original-ack-gap",
+          "route": "present",
+          "frame": 30610,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98222046715200,
+          "end_ns": 98222073014800,
+          "duration_ms": 26.2996,
+          "intersecting_owner_spans": [
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30610,
+              "a": 30603,
+              "b": 1,
+              "span": 10224625,
+              "begin_ns": 98222057616200,
+              "end_ns": 98222071822300,
+              "overlap_ms": 14.2061
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30611,
+              "a": 0,
+              "b": 0,
+              "span": 10224609,
+              "begin_ns": 98222039046700,
+              "end_ns": 98222059194600,
+              "overlap_ms": 12.4794
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30612,
+              "a": 0,
+              "b": 0,
+              "span": 10225625,
+              "begin_ns": 98222061604000,
+              "end_ns": 98222081668400,
+              "overlap_ms": 11.4108
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30609,
+              "a": 179273,
+              "b": 0,
+              "span": 10224620,
+              "begin_ns": 98222046782900,
+              "end_ns": 98222057586500,
+              "overlap_ms": 10.8036
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 30610,
+              "a": 4,
+              "b": 30610,
+              "span": 10224621,
+              "begin_ns": 98222046789400,
+              "end_ns": 98222057585300,
+              "overlap_ms": 10.7959
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30610,
+              "a": 179274,
+              "b": 0,
+              "span": 10225631,
+              "begin_ns": 98222064847400,
+              "end_ns": 98222066324900,
+              "overlap_ms": 1.4775
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30610,
+              "a": 179274,
+              "b": 0,
+              "span": 10225633,
+              "begin_ns": 98222066366900,
+              "end_ns": 98222067839800,
+              "overlap_ms": 1.4729
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30610,
+              "a": 179274,
+              "b": 0,
+              "span": 10225627,
+              "begin_ns": 98222061832700,
+              "end_ns": 98222063303600,
+              "overlap_ms": 1.4709
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30610,
+              "a": 179274,
+              "b": 0,
+              "span": 10225629,
+              "begin_ns": 98222063340200,
+              "end_ns": 98222064807900,
+              "overlap_ms": 1.4677
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 30610,
+              "a": 179273,
+              "b": 1,
+              "span": 10224628,
+              "begin_ns": 98222057716800,
+              "end_ns": 98222059037900,
+              "overlap_ms": 1.3211
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30610,
+              "a": 179273,
+              "b": 0,
+              "span": 10225620,
+              "begin_ns": 98222060651300,
+              "end_ns": 98222061793800,
+              "overlap_ms": 1.1425
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30610,
+              "a": 179274,
+              "b": 0,
+              "span": 10225635,
+              "begin_ns": 98222067876400,
+              "end_ns": 98222068878000,
+              "overlap_ms": 1.0016
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "window": 16,
+      "begin_ns": 98222074377500,
+      "end_ns": 98222353263100,
+      "records": 338,
+      "omitted": 0,
+      "wrapped": false,
+      "triggers": [
+        {
+          "phase": "original-ack-gap",
+          "route": "present",
+          "frame": 30618,
+          "a": 0,
+          "b": 0,
+          "span": 0,
+          "begin_ns": 98222199377500,
+          "end_ns": 98222228263100,
+          "duration_ms": 28.8856,
+          "intersecting_owner_spans": [
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30617,
+              "a": 179288,
+              "b": 0,
+              "span": 10232200,
+              "begin_ns": 98222199885700,
+              "end_ns": 98222213554600,
+              "overlap_ms": 13.6689
+            },
+            {
+              "phase": "acquire",
+              "route": "acquire-worker",
+              "frame": 30618,
+              "a": 30611,
+              "b": 1,
+              "span": 10233000,
+              "begin_ns": 98222213576900,
+              "end_ns": 98222227009100,
+              "overlap_ms": 13.4322
+            },
+            {
+              "phase": "render-message",
+              "route": "window",
+              "frame": 30618,
+              "a": 4,
+              "b": 30618,
+              "span": 10232991,
+              "begin_ns": 98222201433200,
+              "end_ns": 98222213553100,
+              "overlap_ms": 12.1199
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30619,
+              "a": 0,
+              "b": 0,
+              "span": 10232996,
+              "begin_ns": 98222203717100,
+              "end_ns": 98222214956600,
+              "overlap_ms": 11.2395
+            },
+            {
+              "phase": "world-lease-wait",
+              "route": "ee",
+              "frame": 30620,
+              "a": 0,
+              "b": 0,
+              "span": 10234000,
+              "begin_ns": 98222217750900,
+              "end_ns": 98222235656600,
+              "overlap_ms": 10.5122
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30618,
+              "a": 179290,
+              "b": 0,
+              "span": 10234012,
+              "begin_ns": 98222224598900,
+              "end_ns": 98222226560400,
+              "overlap_ms": 1.9615
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30618,
+              "a": 179289,
+              "b": 0,
+              "span": 10233995,
+              "begin_ns": 98222216868100,
+              "end_ns": 98222218453900,
+              "overlap_ms": 1.5858
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30618,
+              "a": 179290,
+              "b": 0,
+              "span": 10234010,
+              "begin_ns": 98222223081600,
+              "end_ns": 98222224560400,
+              "overlap_ms": 1.4788
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30618,
+              "a": 179290,
+              "b": 0,
+              "span": 10234004,
+              "begin_ns": 98222219477300,
+              "end_ns": 98222220936600,
+              "overlap_ms": 1.4593
+            },
+            {
+              "phase": "window-wait",
+              "route": "window",
+              "frame": 30618,
+              "a": 179289,
+              "b": 1,
+              "span": 10233003,
+              "begin_ns": 98222213642300,
+              "end_ns": 98222214833700,
+              "overlap_ms": 1.1914
+            },
+            {
+              "phase": "render-turn",
+              "route": "window",
+              "frame": 30618,
+              "a": 179290,
+              "b": 0,
+              "span": 10234008,
+              "begin_ns": 98222221994500,
+              "end_ns": 98222223037300,
+              "overlap_ms": 1.0428
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

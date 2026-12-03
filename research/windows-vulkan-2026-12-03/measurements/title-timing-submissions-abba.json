@@ -1,0 +1,34 @@
+{
+  "at1-runs\\title-timing-qhd-a1": {
+    "player_sha256": "909b2096acdcb81d1b08bf19469682469a34c0839aa630bac6337ebaa9b8a103",
+    "source_count": 114,
+    "internal_submission_count_histogram": {
+      "1": 114
+    },
+    "disabled_receipt": false
+  },
+  "at1-runs\\title-timing-qhd-b1": {
+    "player_sha256": "909b2096acdcb81d1b08bf19469682469a34c0839aa630bac6337ebaa9b8a103",
+    "source_count": 114,
+    "internal_submission_count_histogram": {
+      "0": 114
+    },
+    "disabled_receipt": true
+  },
+  "at1-runs\\title-timing-qhd-b2": {
+    "player_sha256": "909b2096acdcb81d1b08bf19469682469a34c0839aa630bac6337ebaa9b8a103",
+    "source_count": 114,
+    "internal_submission_count_histogram": {
+      "0": 114
+    },
+    "disabled_receipt": true
+  },
+  "at1-runs\\title-timing-qhd-a2": {
+    "player_sha256": "909b2096acdcb81d1b08bf19469682469a34c0839aa630bac6337ebaa9b8a103",
+    "source_count": 114,
+    "internal_submission_count_histogram": {
+      "1": 114
+    },
+    "disabled_receipt": false
+  }
+}

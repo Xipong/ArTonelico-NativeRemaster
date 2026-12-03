@@ -1,0 +1,7 @@
+diff --git a/native/hal/Cargo.lock b/native/hal/Cargo.lock
+index cd4fba3a4d16510046eccca1ca4957c5a8777f9a..ab8a6f008d65e1364f0c75c3cde3d594d98fe725 100644
+--- a/native/hal/Cargo.lock
++++ b/native/hal/Cargo.lock
+@@ -827,2 +826,0 @@ version = "30.0.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "a57452fe453658e141aafdb09de1028afa498805fab518238ddf372a518813ff"
