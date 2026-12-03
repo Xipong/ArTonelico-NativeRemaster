@@ -9,7 +9,7 @@ import tarfile
 import unittest
 from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[2]
-spec=importlib.util.spec_from_file_location('ci_wgpu_notices',ROOT/'tools/ci_wgpu_notices.py')
+spec=importlib.util.spec_from_file_location('ci_vulkan_notices',ROOT/'tools/ci_vulkan_notices.py')
 ci=importlib.util.module_from_spec(spec);spec.loader.exec_module(ci)
 def archive(files):
     out=io.BytesIO()
@@ -48,7 +48,7 @@ class Notices(unittest.TestCase):
             return io.BytesIO(expected[url])
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            (root / 'ci_wgpu_legal_pins.json').write_text(ci.json.dumps({
+            (root / 'ci_vulkan_legal_pins.json').write_text(ci.json.dumps({
                 f'example/demo@{commit}': {'LICENSE': hashlib.sha256(legal).hexdigest()},
             }))
             with patch.object(ci, '__file__', str(root / 'notice.py')), \

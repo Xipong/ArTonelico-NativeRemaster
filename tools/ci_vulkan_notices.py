@@ -53,7 +53,7 @@ def collect_package(p):
         # Curated recovery inventory was verified against exact Git tree/blob IDs.
         # Raw, SHA256-pinned texts avoid unauthenticated GitHub API rate limits
         # on shared Actions runner IPs; unknown upstreams fail closed.
-        pins=json.loads(Path(__file__).with_name('ci_wgpu_legal_pins.json').read_text())
+        pins=json.loads(Path(__file__).with_name('ci_vulkan_legal_pins.json').read_text())
         entries=pins.get(f'{base}@{commit}')
         cc0_exception=name=='hexf-parse' and version=='0.2.1' and metadata.get('license')=='CC0-1.0'
         if entries is None and not cc0_exception:raise ValueError('unreviewed upstream legal recovery: '+name)
@@ -79,14 +79,14 @@ def prepare(out):
     lock=(root/'native/hal/Cargo.lock').read_bytes()
     packages=tomllib.loads(lock.decode('utf-8'))['package']
     local=[p for p in packages if 'source' not in p]
-    if len(local)!=1 or local[0]['name']!='at1-wgpu-hal':
+    if len(local)!=1 or local[0]['name']!='at1-vulkan-hal':
         raise ValueError('unexpected unbound local HAL package')
-    if any(p['name'] in ('wgpu-core','wgpu-native','wgpu') for p in packages):
-        raise ValueError('Core is not part of the direct HAL dependency graph')
+    if any(p['name'] in ('wgpu-core','wgpu-native','wgpu','wgpu-hal','wgpu-types') for p in packages):
+        raise ValueError('native Vulkan must not depend on WebGPU crates')
     with ThreadPoolExecutor(max_workers=4) as pool:
         records=list(pool.map(collect_package,[p for p in packages if 'source' in p]))
-    hal=next(r for r in records if r['name']=='wgpu-hal')
-    chunks=['Ar tonelico direct wgpu-hal adapter.\n'
+    hal=next(r for r in records if r['name']=='naga')
+    chunks=['Ar tonelico native Vulkan 1.3 renderer (ash, Naga and gpu-allocator).\n'
             'Dependencies bound by native/hal/Cargo.lock, including build/other-platform crates.\n'
             'The Rust standard library is MIT OR Apache-2.0, copyright The Rust Project Developers.\n'
             'No claim of exact linked-crate selection.\n']
@@ -101,7 +101,7 @@ def prepare(out):
         text=next(text for path,text in hal['texts'] if PurePosixPath(path).name==name)
         (out/(name+'.txt')).write_text(text,encoding='utf-8')
     (out/'NOTICE.txt').write_text(''.join(chunks),encoding='utf-8')
-    manifest={'implementation':'at1-wgpu-hal','cargo_lock_sha256':hashlib.sha256(lock).hexdigest(),
+    manifest={'implementation':'at1-vulkan-hal','cargo_lock_sha256':hashlib.sha256(lock).hexdigest(),
               'packages':[{k:v for k,v in r.items() if k!='texts'} for r in records]}
     (out/'source-inventory.txt').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8')
     return len(records)

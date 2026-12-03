@@ -62,7 +62,7 @@ def dependency_key():
 
 
 def notice_key():
-    names = ('ci_wgpu_notices.py', 'ci_wgpu_legal_pins.json')
+    names = ('ci_vulkan_notices.py', 'ci_vulkan_legal_pins.json')
     files={name:digest(Path(__file__).with_name(name)) for name in names}
     files['Cargo.lock']=digest(Path(__file__).resolve().parents[1]/'native/hal/Cargo.lock')
     return hashlib.sha256(json.dumps(files,sort_keys=True).encode()).hexdigest()[:20]
@@ -156,7 +156,7 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     cache['workspace']=str(workspace.root)
     cache['workspace_reused']=workspace.reused
     timings['source_sync']=round(time.perf_counter()-started,3)
-    from build_wgpu_hal import build as build_hal, source_binding as hal_source_binding, WINDOWS_TARGET
+    from build_vulkan_hal import build as build_hal, source_binding as hal_source_binding, WINDOWS_TARGET
     started=time.perf_counter()
     hal_library=build_hal(project=src,target=WINDOWS_TARGET,
                           target_dir=workspace.root/'hal-target',linker=cc,jobs=jobs)
@@ -247,7 +247,7 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     test_env={**os.environ,'PATH':str(cc.parent)+os.pathsep+os.environ.get('PATH','')}
     run(build/'ps2windowscrashreporttest.exe',env=test_env,timeout=10)
     os.environ['CXX']='"'+str(cc)+'"'
-    for test in ['test_ci_windows_runtime.py','test_ci_wgpu_notices.py','test_native_battle_captions.py']:
+    for test in ['test_ci_windows_runtime.py','test_ci_vulkan_notices.py','test_native_battle_captions.py']:
         run(sys.executable,'-m','unittest','discover','-s',src/'tests','-p',test,cwd=src)
     notices=out/'notices'
     shutil.copy2(runtime/'LICENSE',notices/'runtime-LICENSE.txt')
@@ -262,9 +262,9 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     shutil.copy2(sdl/'include/SDL2/SDL.h',notices/'SDL.h')
     (out/'BUILD-README.txt').write_text('Private CI runtime binary bundle, NOT a full PLAYER or validated release.\nAdd to a separate matching PLAYER copy, preserving its assets/config/localization. Supply your own game-data and optional exact caption catalog.\nStart ArTonelico.exe; all native producers are linked. Display options are in the in-game PC menu.\nNo game data, generated game sources, localization or private fonts/catalogs are included. No game/GPU/audio acceptance performed.\n',encoding='utf-8')
     timings['package']=round(time.perf_counter()-started,3)
-    receipt={'source_sha':head,'wgpu_notice_packages':cache['notice_packages'],'build_profile':'at1-native-pc-v1','native_instrumentation':instrumentation,'entrypoint':{'format':'at1-embedded-windows-v1','public':'ArTonelico.exe'},'pe_closure':pe_closure,'dependencies':DEPS,'elf_sha256':ELF_SHA,'files':inventory(out),'tests':'Windows --help, crash reporting and portable caption/source-function fixtures; retail consumer skipped without private catalog','game_gpu_tested':False,'release':False,'jobs':jobs,'build_cache':cache,'timings_seconds':timings}
+    receipt={'source_sha':head,'vulkan_notice_packages':cache['notice_packages'],'build_profile':'at1-native-pc-v1','native_instrumentation':instrumentation,'entrypoint':{'format':'at1-embedded-windows-v1','public':'ArTonelico.exe'},'pe_closure':pe_closure,'dependencies':DEPS,'elf_sha256':ELF_SHA,'files':inventory(out),'tests':'Windows --help, crash reporting and portable caption/source-function fixtures; retail consumer skipped without private catalog','game_gpu_tested':False,'release':False,'jobs':jobs,'build_cache':cache,'timings_seconds':timings}
     receipt['optimization']=optimization.receipt()
-    receipt['graphics']={'implementation':'at1-wgpu-hal','cargo_lock_sha256':digest(src/'native/hal/Cargo.lock'),'library_sha256':digest(hal_library),'sources':hal_source_binding(src)}
+    receipt['graphics']={'implementation':'at1-vulkan-hal','cargo_lock_sha256':digest(src/'native/hal/Cargo.lock'),'library_sha256':digest(hal_library),'sources':hal_source_binding(src)}
     if font_assets is not None:
         receipt['required_external_font_assets']=font_assets
     (out/'build-receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
@@ -305,7 +305,7 @@ def main():
     elf=src/'game-data/boot.elf'
     if digest(elf)!=ELF_SHA:raise ValueError('retail ELF mismatch')
     sys.path.insert(0,str(src/'tools'))
-    from ci_wgpu_notices import prepare as prepare_wgpu_notices
+    from ci_vulkan_notices import prepare as prepare_vulkan_notices
     from build_windows import validate_native_sources
     validate_native_sources(src/'upstream/runtime',ui_text_hooks=True,name_text_hooks=True,
                             battle_pointer_hooks=True,texture_label_hooks=True)
@@ -313,7 +313,7 @@ def main():
     (out/'notices').mkdir()
     with helpers.Workspace(cache_root/'sdk',{'dependencies':dependency_key()}) as sdk_workspace:
         sdk,cache['sdk_hit']=prepare_dependencies(sdk_workspace.root/'packages')
-        count,cache['notices_hit']=prepare_notices(sdk_workspace.root/'notices',out/'notices/wgpu',prepare_wgpu_notices)
+        count,cache['notices_hit']=prepare_notices(sdk_workspace.root/'notices',out/'notices/vulkan',prepare_vulkan_notices)
         cache['notice_packages']=count
         timings['sdk_lock_wait']=round(sdk_workspace.wait_seconds,3)
     timings['sdk_and_notices']=round(time.perf_counter()-started,3)
