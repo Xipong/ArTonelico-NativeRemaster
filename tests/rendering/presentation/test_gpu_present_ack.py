@@ -161,8 +161,11 @@ def run_presentation_case(binary: Path, mode: int, *args, depth=None):
                 'AT1_GPU_SUBMISSION_DEPTH_QA', 'AT1_DX12_REPEAT_GRACE'):
         env.pop(key, None)
     env.pop('AT1_VULKAN_EARLY_ACQUIRE_QA', None)
+    env.pop('AT1_VULKAN_SOURCE_LEAD_QA', None)
     if args and args[0] == 'vulkan-early-acquire':
         env['AT1_VULKAN_EARLY_ACQUIRE_QA'] = '1'
+    if args and args[0] == 'vulkan-source-lead':
+        env['AT1_VULKAN_SOURCE_LEAD_QA'] = '1'
     env['PS2_GPU_SUBMIT_THREAD'] = str(mode)
     if depth is not None:
         env['AT1_GPU_SUBMISSION_DEPTH_QA'] = str(depth)
@@ -253,6 +256,11 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn('terminal device loss', proc.stderr)
         self.assertEqual(re.findall(r'terminal source ACK (\d+) (\d+)', proc.stderr), [('140', '0')])
+
+    def test_vulkan_source_lead_shows_only_exact_sealed_originals(self):
+        proc = self.run_case(self.binary, 0, 'vulkan-source-lead')
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('Vulkan source lead: exact early ACK, nominal wait and stale drawable PASS', proc.stdout)
 
     def test_worker_timing_is_opt_in(self):
         for enabled in (False, True):

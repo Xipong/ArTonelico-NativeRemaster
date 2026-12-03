@@ -618,6 +618,7 @@ int main(int argc, char **argv) {
             if (std::string_view(argv[1]) == "clocked-originals-win32-vulkan") {
                 verify_clocked_originals(src,true); return 0;
             }
+            if (std::string_view(argv[1])=="vulkan-source-lead") { verify_vulkan_source_lead(src); return 0; }
             if (argc==3 && std::string_view(argv[1])=="vulkan-early-acquire") {
                 verify_vulkan_early_acquire(src,argv[2]); return 0;
             }

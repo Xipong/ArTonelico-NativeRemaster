@@ -417,14 +417,17 @@ bool clocked_original(const RetainedPicture &picture) {
     return timing.epoch && g_scheduled_window_visible && host_presentation::source_edge.original_clocked() &&
         timing.epoch==host_presentation::source_edge.timing_epoch();
 }
+PresentationClock::duration original_surface_lead(const RetainedPicture &picture);
 PresentationClock::time_point original_surface_deadline(const RetainedPicture &picture) {
     const auto &timing=picture.original_timing;
-    return host_presentation::boundary.original_deadline(timing.deadline,timing.nominal_period,timing.epoch);
+    return host_presentation::boundary.original_deadline(timing.deadline,timing.nominal_period,timing.epoch,
+                                                          original_surface_lead(picture));
 }
 bool begin_source_surface(const RetainedPicture &picture,bool original) {
     if (!original) return host_presentation::begin();
     const auto &timing=picture.original_timing;
-    return host_presentation::boundary.begin_original(timing.deadline,timing.nominal_period,timing.epoch);
+    return host_presentation::boundary.begin_original(timing.deadline,timing.nominal_period,timing.epoch,
+                                                       PresentationClock::now(),original_surface_lead(picture));
 }
 // The overlay (overlay.hpp): the quick menu's panel, drawn over the game's picture in the present pass with alpha blending. Its pixels
 // sit in a storage buffer like everything else here (no texture: the same code on every native backend).
@@ -4508,6 +4511,22 @@ bool can_start_retained_acquire(const RetainedAcquire::Key &key) {
            !g_overlay.on && !ps2::hitch::on() && plain_acquire;
 }
 
+PresentationClock::duration original_surface_lead(const RetainedPicture &picture) {
+    using namespace std::chrono;
+    static const bool enabled=[] {
+        const auto *value=std::getenv("AT1_VULKAN_SOURCE_LEAD_QA");
+        return value && std::strcmp(value,"1")==0;
+    }();
+    const auto &timing=picture.original_timing;
+    constexpr auto ntsc_period=duration_cast<PresentationClock::duration>(nanoseconds(16'666'666));
+    if (!enabled || !timing.clock_only_wait || timing.nominal_period!=ntsc_period ||
+        host_presentation::interpolation_hz() || !g_surface_width || !g_surface_height ||
+        !picture.source_viewport_matches || !picture.texture_scene || retained_acquire.needs_configuration()) return {};
+    const auto key=retained_acquire_key(picture,true);
+    if (key.token!=picture.pointer_source || !can_start_retained_acquire(key)) return {};
+    return ceil<PresentationClock::duration>(nanoseconds(4'166'667));
+}
+
 constexpr auto source_acquire_lead=std::chrono::milliseconds(4);
 }
 
@@ -5618,9 +5637,25 @@ bool scheduled_picture_turn_available() {
     const auto &picture=scheduled_picture();
     const auto now=PresentationClock::now();
     const auto pending=pending_original_frame();
-    if (pending==picture.frame && clocked_original(picture) && now<picture.original_timing.deadline)
-        return false;
-    const bool eligible=host_presentation::source_edge.eligible(picture.frame);
+    bool eligible=host_presentation::source_edge.eligible(picture.frame);
+    if (pending==picture.frame && clocked_original(picture) && (!eligible || now<picture.original_timing.deadline)) {
+        const auto stamp=picture.original_timing.deadline;
+        const auto lead=original_surface_lead(picture);
+        const auto &timing=picture.original_timing;
+        const auto due=lead==PresentationClock::duration{} ? stamp :
+            host_presentation::boundary.original_deadline(stamp,timing.nominal_period,timing.epoch,lead);
+        if (now<due) return false;
+        if (!eligible && due<stamp) {
+            // The input snapshot already belongs to this immutable source.
+            // The early turn is optional while the submit owner or GPU credit is busy.
+            if (!post::try_idle()) {
+                post::request_idle_wake();
+                return false;
+            }
+            if (g_live_submissions.size>=g_live_submissions.limit()) return false;
+            eligible=true;
+        }
+    }
     const bool own_stamp=eligible && motion::held(picture,now);
     const bool pair_owns=eligible && !own_stamp && motion::owns_held_source(pending,now);
     const bool available=eligible && !own_stamp && !pair_owns;
@@ -5641,7 +5676,7 @@ bool scheduled_picture_available() {
         const auto &picture=scheduled_picture();
         const bool original=pending_original_frame()==picture.frame && clocked_original(picture);
         // Wake the owner to retire a stale drawable. A matching original
-        // still needs its simulation edge even if the driver finished early.
+        // still needs an eligible source turn even if the driver finished early.
         return retained_acquire.key()!=retained_acquire_key(picture,original) ||
                !original || scheduled_picture_turn_available();
     }
