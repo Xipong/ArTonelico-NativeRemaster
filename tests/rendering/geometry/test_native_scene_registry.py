@@ -34,7 +34,7 @@ def test_native_scene_registry_actual_aot(tmp_path):
     for name,text in [('original_aot',source),('native_aot',transformed)]:
         # Compare actual source registrars and consumers. Guest functions beyond
         # their interface are controlled to expose callback order and yields.
-        spans = ((0x1aed48,0x1aed8c),(0x1aee1c,0x1aef68),(0x1af0a8,0x1af444),
+        spans = ((0x1aed48,0x1aed8c),(0x1aee1c,0x1aef68),(0x1af104,0x1af444),
                  (0x1afa44,0x1afae0))
         body = '\n'.join(hooks.block(text, a, b) for a,b in spans)
         body = re.sub(

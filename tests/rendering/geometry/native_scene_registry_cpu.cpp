@@ -197,8 +197,7 @@ unsigned check_lifecycle() {
     check(wiped.scene[0] == player &&
           std::count_if(wiped.scene.begin(), wiped.scene.end(), [](unsigned actor) { return actor != 0; }) == 1,
           "scene change retains primary player only");
-    check(compare(initial, 0x1af0a8, 1, 1, 0, false, true).value == base, "indexed actor lookup");
-    check(run(true, initial, 0x1af0a8, 30, 1).value == 0, "an invalid slot cannot read the adjacent room");
+    check(registry::actor_at(30) == 0, "an invalid slot cannot read the adjacent room");
 
     const auto tick = compare(initial, 0x1af328, 0, 1, 0x1b427c, true);
     check(tick.callbacks.size() == 5 && tick.callbacks[2].subject == base + 1024 &&

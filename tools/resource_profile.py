@@ -415,6 +415,7 @@ def adapter_sources(project, runtime=None):
                  'tools/instrument_field_movement.py',
                  'native/at1_item_effects.hpp', 'native/at1_event_vm.hpp', 'native/at1_display_resources.hpp', 'native/at1_native_capture.hpp',
                  'native/at1_scene_registry.hpp', 'native/at1_scene_capture.hpp', 'native/at1_actor_projection.hpp',
+                 'native/at1_field_interaction.hpp',
                  'native/at1_surface_resources.hpp',
                  'native/at1_hse_owner_epoch.hpp', 'native/at1_model_sha256.hpp'):
         sources[name] = ar.digest((project / name).read_bytes())

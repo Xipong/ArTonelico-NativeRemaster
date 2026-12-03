@@ -148,6 +148,7 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_archive_io.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_item_effects.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_scene_registry.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_field_interaction.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_display_resources.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_surface_resources.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_backdrop_layout.hpp"

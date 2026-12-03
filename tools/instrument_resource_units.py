@@ -88,6 +88,7 @@ from instrument_scene_units import (
     FIELD_CAMERA_OWNER, FIELD_CAMERA_SPANS, FIELD_CAMERA_HOOKS, LOOK_AT_CAMERA_OWNER,
     instrument_field_camera, instrument_look_at_camera, validate_field_camera,
     SCENE_OWNER, SCENE_QUERIES, ACTOR_DEBUG_OWNER, ACTOR_INDEX_CALLER, ACTOR_MEMBERSHIP_SPANS,
+    FIELD_INTERACTION_SPANS, instrument_field_interaction, validate_field_interaction,
     CAPTURE_OWNER, CAPTURE_SPANS, SPRITE_SPANS,
     block, sprite_block, instrument_sprite_capture, inverse_sprite_capture,
     instrument_scene_capture, inverse_scene_capture,
@@ -535,6 +536,7 @@ def validate(files, elf):
         instrument_sprite_capture(files[owner].decode(),owner)
         if sha(image.read(lo,hi-lo))!=elf_hash:raise ValueError('sprite complete ELF drift')
     validate_actor_membership(files, image)
+    validate_field_interaction(files, image)
     for pc, (end, _, _, _, elf_hash) in SCENE_QUERIES.items():
         if sha(image.read(pc, end-pc)) != elf_hash:
             raise ValueError('native scene registry ELF body drift')
@@ -607,6 +609,8 @@ def validate(files, elf):
                       for _,lo,_,aot,code in hip_textures.SPANS},
         scene_registry={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': elf}
                         for _, lo, _, aot, elf in (*ACTOR_MEMBERSHIP_SPANS, ACTOR_INDEX_CALLER)},
+        field_interaction={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': elf}
+                           for _, lo, _, aot, elf in FIELD_INTERACTION_SPANS},
         event_vm={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': code}
                   for lo, _, _, _, aot, code in EVENT_VM_BODIES + EVENT_EXECUTION_BODIES},
         archive={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': code} for lo, _, aot, code in ARCHIVE_SPANS},
@@ -714,6 +718,8 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
     # distinct NPC author is replaced. Keep both substitutions on that unit.
     for owner in (SCENE_OWNER, ACTOR_DEBUG_OWNER):
         transformed[owner]=instrument_scene_registry(transformed[owner].decode(), owner).encode()
+    owner = ACTOR_INDEX_CALLER[0]
+    transformed[owner] = instrument_field_interaction(transformed[owner].decode()).encode()
     movement_rules = field_movement.coverage_rules(collision_image)
     for unit in field_movement.SPANS:
         transformed[unit] = field_movement.instrument_unit(transformed[unit].decode(), unit, movement_rules).encode()
@@ -735,6 +741,7 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
                **{f'{lo:08X}':'native field actor membership, source callback ordering and registration lifetime'
                   for _, lo, _, _, _ in ACTOR_MEMBERSHIP_SPANS},
                **{f'{pc:08X}':'first matching actor in native registration order' for pc in SCENE_QUERIES},
+               '001C7934':'native NPC interaction search and action setup after original room-trigger priority',
                '00128728':'source actor part completion and serialized submission advance',
                '00127ABC':'serialized source actor phase initialization before the original prologue',
                '00127CA4':'retained field HSE actor pose or ordered texture continuation before projection',

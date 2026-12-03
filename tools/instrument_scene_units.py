@@ -5,6 +5,7 @@ replace the owned actor table, while the remaining source callbacks keep
 their original ordered continuations.
 """
 import hashlib
+import re
 
 
 def sha(data):
@@ -124,6 +125,31 @@ ACTOR_INDEX_CALLER = (
     '14a9aa93e1c7cd75868026fc513feb0789a0b4c9b38639c4f032c5c384df5b33',
     '367f5d7898d91c6ec51f2e5e14f8db3ca5e9cd2e1e536cb5a4a98033d7ea1a76',
 )
+FIELD_INTERACTION_SPANS = (
+    ACTOR_INDEX_CALLER,
+    ('unit_0027.cpp', 0x19c714, 0x19c740,
+     '13d3c3833623547583d4a0f565a695db952f536257a64ca20776945fff241ddc',
+     '5baf415d4149b4b99e0daf88c55726f42ebe785fd45bf37b17e0b0ea4839c52d'),
+    ('unit_002D.cpp', 0x1b4ffc, 0x1b5034,
+     '962e35581e11846daf93da8af64886fc3c921fe380968ae00f700cdf28b39197',
+     '3c025d36061600af681353f2f4902bc19e7f084c77ae7cafd8d07d6193e79aa8'),
+    ('unit_0030.cpp', 0x1c1138, 0x1c11ac,
+     '4ec3e47166421f853c5e7ee163b5b76bea441e5cb0ae271efde5b6eac73c64ac',
+     '0725d027323249494a9f10dc0a63c86c7cd88efd602b161f40373be853230df5'),
+    ('unit_0031.cpp', 0x1c50c4, 0x1c50e4,
+     '380bb7f3c75a12bdcda51ed78f44be5f41e6a8bb008b154d7868dd9f77be880f',
+     '3fa7daa9e658deed74373b202743502e51e6dd93caa7dbfbd3e87e815c35306f'),
+    ('unit_0031.cpp', 0x1c7d64, 0x1c7fd0,
+     '80552f4eddf434a5633b26c8a24e1a4e60cf6775fdff611f2bf6878ee2eb7069',
+     'e8ff1e766579e2dd315c3ea574f69152a0ee0f583c11dd60f44b5ed1b26c9995'),
+    ('unit_00B2.cpp', 0x3cabc8, 0x3caf60,
+     '24d952e24cbbaa1f87b363e4c29a882102f9cde1f29ea313b49a2e285671c26c',
+     '7ab10c97f01f535229fe65d17988ca03d059c1121d4f167d891541e012d62ed3'),
+    ('unit_00B3.cpp', 0x3cd168, 0x3cd330,
+     '812424996a8b3cebad603b212065049f244585433a45325ffc90c4f50ee1426a',
+     'd028ddb693f8a52a549b18e98d01d792e0b896b49345878f3813a25850d1a689'),
+)
+FIELD_INTERACTION_DATA = (0xa78b6c, 0x28, '936adefbd5361c3e4af336143145ec98c8cdafd1be4346a5145af39b0e5a4221')
 
 
 CAPTURE_OWNER = 'unit_002C.cpp'
@@ -233,6 +259,34 @@ def validate_actor_membership(files, image):
         raise ValueError(f'field actor indexed lookup caller drift at {lo:08X}')
 
 
+def remove_scene_body(source, lo, hi, replacement='', keep_entry=None):
+    original = block(source, lo, hi)
+    removed = [label for label in re.findall(r'^L_([0-9A-F]{8}):', original, re.M)
+               if int(label, 16) != keep_entry]
+    for label in removed:
+        source = re.sub(rf'^    case \d+u: goto L_{label};\n', '', source, flags=re.M)
+    return source.replace(original, replacement, 1)
+
+
+def validate_field_interaction(files, image):
+    for owner, lo, hi, aot, elf in FIELD_INTERACTION_SPANS:
+        if (sha(block(files[owner].decode(), lo, hi).encode()) != aot or
+                sha(image.read(lo, hi-lo)) != elf):
+            raise ValueError(f'field interaction source drift at {lo:08X}')
+    location, length, digest = FIELD_INTERACTION_DATA
+    if sha(image.read(location, length)) != digest:
+        raise ValueError('authored NPC interaction radius or angle drift')
+
+
+def instrument_field_interaction(source):
+    source = remove_scene_body(
+        source, 0x1c7934, 0x1c7c48,
+        'L_001C7934:\n    ps2::at1_field_interaction::confirm(c);\n    return;\n',
+        keep_entry=0x1c7934)
+    source = remove_scene_body(source, 0x1c7fb0, 0x1c7fd0)
+    return '#include "at1_field_interaction.hpp"\n' + source
+
+
 def instrument_scene_registry(source, owner=SCENE_OWNER):
     namespace = 'ps2::at1_scene_registry'
     include = '#include "at1_scene_registry.hpp"\n'
@@ -309,7 +363,7 @@ def instrument_scene_registry(source, owner=SCENE_OWNER):
                 raise ValueError(f'field actor registry publication drift at {lo:08X}')
             return original.replace(before, after)
         alter(lo, hi, publisher)
-    slot_reads(0x1af0a8, 0x1af104, 14, 1)
+    source = remove_scene_body(source, 0x1af0a8, 0x1af104)
     slot_reads(0x1af194, 0x1af234, 14, 1)
     slot_reads(0x1af194, 0x1af234, 16, 5)
 
