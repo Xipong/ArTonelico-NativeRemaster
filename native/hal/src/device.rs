@@ -24,6 +24,7 @@ pub(crate) struct Device {
     pub state: Mutex<commands::QueueState>,
     pub adapter: Arc<Adapter>,
     pub features: wgt::Features,
+    pub ordered_fragment_interlock: bool,
     pub limits: wgt::Limits,
     pub ordered_buffers: wgt::BufferUses,
     pub ordered_textures: wgt::TextureUses,
@@ -373,11 +374,9 @@ pub unsafe extern "C" fn at1HalOpenDevice(
     let result = if let Some(message) = err {
         Err(message)
     } else {
-        adapter
-            .raw
-            .open(required, &limits, &wgt::MemoryHints::Performance)
+        interlock::open_device(&adapter, required, &limits)
             .map_err(|e| e.to_string())
-            .and_then(|opened| {
+            .and_then(|(opened, ordered_fragment_interlock)| {
                 let fence = opened.device.create_fence().map_err(|e| e.to_string())?;
                 Ok(Arc::new(Device {
                     encoder_pool: Arc::new(Mutex::new(Vec::new())),
@@ -387,6 +386,7 @@ pub unsafe extern "C" fn at1HalOpenDevice(
                     state: Mutex::new(commands::QueueState::new(timing)),
                     adapter: adapter.clone(),
                     features: required,
+                    ordered_fragment_interlock,
                     limits,
                     ordered_buffers: adapter.raw.get_ordered_buffer_usages(),
                     ordered_textures: adapter.raw.get_ordered_texture_usages(),
@@ -404,6 +404,11 @@ pub unsafe extern "C" fn at1HalOpenDevice(
             ptr::null_mut()
         }
     }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1HalDeviceHasOrderedFragmentInterlock(device: At1HalDevice) -> At1HalBool {
+    (!device.is_null() && ref_handle::<Device, _>(device).ordered_fragment_interlock) as At1HalBool
 }
 
 fn output_string(s: String) -> At1HalStringView {
