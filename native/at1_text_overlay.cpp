@@ -874,9 +874,14 @@ bool configure(const std::filesystem::path &package,const ColdTextElf &source_el
                     edited_records+=changed!=0;
                     edits.erase(edit);
                 }
-                require(next.blob.size()+t.replacement.size()+32<=(4u<<20),"session text blob bound");
-                t.blob_offset=std::uint32_t(next.blob.size());next.blob.insert(next.blob.end(),t.replacement.begin(),t.replacement.end());
-                next.blob.resize((next.blob.size()+16+15)&~std::size_t(15),0); // NUL + >=16 readable zero padding per string
+                // Proportional dialogue is published from the live slot's layout.
+                // Only choices pass their original replacement bytes to the guest.
+                if (!font.proportional || t.is_choice()) {
+                    require(next.blob.size()+t.replacement.size()+32<=(4u<<20),"session text blob bound");
+                    t.blob_offset=std::uint32_t(next.blob.size());
+                    next.blob.insert(next.blob.end(),t.replacement.begin(),t.replacement.end());
+                    next.blob.resize((next.blob.size()+31)&~std::size_t(15),0);
+                }
                 next.targets.push_back(std::move(t));
             }catch(const std::exception &e){throw std::runtime_error(t.id()+": "+e.what());}
         }
@@ -948,7 +953,7 @@ bool reserve_external_text_blob(std::span<const std::uint8_t> bytes,std::uint32_
 }
 bool ensure_external_text_blob(Cpu &c,std::uint32_t pc,std::string &error){
     error.clear();if(config.guest_blob)return true;
-    if(config.mode!=Mode::present||config.blob.empty()||config.heap_declined){error="immutable text pool unavailable";return false;}
+    if(config.mode!=Mode::present||config.targets.empty()||config.heap_declined){error="immutable text pool unavailable";return false;}
     std::vector<kernel::TextProtectedSpan> protected_spans;
     for(auto &v:active)if(v.used){const auto &bound=config.events.at(v.event);
         protected_spans.push_back({v.desc,0x332});protected_spans.push_back({v.raw,std::uint32_t(bound.evd.size())});protected_spans.push_back({v.records,std::uint32_t(bound.records.size()*24)});}
