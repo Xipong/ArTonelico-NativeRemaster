@@ -789,11 +789,16 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
                '001A6668':'native support under the actor footprint using the resolved collision field',
                '001A3B4C':'native field movement through ordered terrain, actor and room-object contacts',
                '001A6F50':'retire layer covering loop used only by the replaced support query',
-               '001B2DA8':'select active room object membership without publishing a guest table',
-               '001B0B04':'retire active room membership after gameplay teardown',
+               '001B2DA8':'select active room-object slots and build the native room volume index',
+               '001B0B04':'retire active room membership and spatial coverage after gameplay teardown',
                '001AEDB8':'clear native active room membership at a field reset',
                '001B0DCC':'select work-bearing room slots and advance the ambient timer queue',
                '001BAE6C':'admit attached state, movement and specialized visual stages in authored order',
+               '001BAED8':'publish spatial coverage after movement commits both horizontal axes',
+               '001BAC20':'publish both scripted door extents before the visual callbacks',
+               '001BD878':'publish spatial coverage after a scripted room object translation',
+               **{f'{pc:08X}':'query room-volume candidates in the authored interaction cell'
+                  for pc, _ in room_objects.INTERACTION_CELLS},
                **{f'{pc:08X}':'native field collision '+call for pc, _, _, call, _, _ in
                   COLLISION_FUNCTIONS + COLLISION_LIFETIME},
                '003DBF5C':'retire native geometry at actual SDK allocation free before coalescing',

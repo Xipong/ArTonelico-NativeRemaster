@@ -2,6 +2,7 @@
 
 #include "at1_room_objects.hpp"
 #include "at1_room_tick.hpp"
+#include "at1_room_volume_index.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
@@ -85,6 +86,11 @@ inline void write_flags(std::uint32_t object, std::uint64_t flags) {
 inline void write_anchor(std::uint32_t object, unsigned offset, std::uint32_t word) {
     st32(object + offset, word);
     changed(object, true);
+}
+
+inline void write_extent(std::uint32_t object, unsigned offset, std::uint32_t word) {
+    write_anchor(object, offset, word);
+    if (offset != 12 && offset != 24) at1_room_volume_index::index.changed(object);
 }
 
 inline void write_attachment_progress(std::uint32_t attachment, unsigned offset, std::uint32_t word) {

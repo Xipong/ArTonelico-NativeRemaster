@@ -1,7 +1,7 @@
 #pragma once
 
 #include "at1_field_volumes.hpp"
-#include "at1_room_objects.hpp"
+#include "at1_room_volume_index.hpp"
 #include "at1_scene_registry.hpp"
 
 namespace ps2::at1_field_movement_source {
@@ -40,11 +40,8 @@ inline void write_position(std::uint32_t address, const motion::Position& positi
     const auto flags = ld32(address + 176);
     if ((flags & 0x300u) != 0x300u) return {.flags = flags};
     unsigned mode = 0;
-    if (read_contact_mode) {
-        const auto kind = std::bit_cast<std::int16_t>(ld16(address + 172));
-        mode = (ld32(0x7ed570 + 40u * kind + 36u) >> 21u) & 3u;
-    }
-    return {{read_float(address + 4), read_float(address + 8), read_float(address + 16), read_float(address + 20)},
+    if (read_contact_mode) mode = (ld32(at1_room_volume_index::descriptor(address) + 36u) >> 21u) & 3u;
+    return {at1_room_volume_index::cell_bounds(address),
             read_float(address + 12), read_float(address + 24), mode, flags};
 }
 
@@ -52,14 +49,14 @@ inline void write_position(std::uint32_t address, const motion::Position& positi
     return motion::collision_owner().field({PS2_RAM, kRamSize}, map);
 }
 
-// Actor and room-object records retain their current gameplay authors.
-// Read the live fields through the two owners' ordered active membership.
+// Query room bounds through the spatial owner and keep the NPC pass separate.
 class LiveVolumes {
 public:
     LiveVolumes(std::uint32_t actor, const motion::CollisionField* field) : actor_(actor), field_(field) {}
 
     [[nodiscard]] bool wall_covered(motion::CellIndex cell, int lower, int upper) const {
-        return for_room_objects([&](auto object) { return read_room_volume(object).covers(cell, lower, upper); });
+        return for_room_objects(at1_room_volume_index::index.cell(cell),
+                                [&](auto object) { return read_room_volume(object).covers(cell, lower, upper); });
     }
 
     [[nodiscard]] bool overlaps_npcs(const motion::ActorMovement& actor, const motion::Position& probe) const {
@@ -71,7 +68,7 @@ public:
     }
 
     [[nodiscard]] bool overlaps_room_objects(const motion::ActorMovement& actor, const motion::Position& probe) const {
-        return for_room_objects([&](auto object) {
+        return for_room_objects(at1_room_volume_index::index.disk(probe.horizontal(), actor.radius), [&](auto object) {
             const auto room = read_room_volume(object, true);
             return motion::room_volume_active(actor, probe, room) &&
                    motion::disk_overlaps(room.world_bounds().contour(), {}, probe.horizontal(), actor.radius);
@@ -79,7 +76,7 @@ public:
     }
 
     [[nodiscard]] float object_support(const motion::ActorMovement& actor, float height) const {
-        for_room_objects([&](auto object) {
+        for_room_objects(at1_room_volume_index::index.disk(actor.position.horizontal(), actor.radius), [&](auto object) {
             height = motion::room_support(actor, read_room_volume(object), height);
             return false;
         });
@@ -101,10 +98,19 @@ public:
             return false;
         });
         bool room_correction = false;
-        const bool changed_height = for_room_objects([&](auto object) {
+        const auto radius = sweep.actor_at(candidate).radius;
+        const auto query = [&](motion::Point point) {
+            // The authored edge sentinel rounds to zero for a zero or tiny disk.
+            if (radius >= 0.0f && radius < 0x1p-30f) return at1_room_volume_index::active_room_objects.occupied();
+            return at1_room_volume_index::index.disk(point, radius);
+        };
+        auto candidates = query(candidate.horizontal());
+        const bool changed_height = for_room_objects(candidates, [&](auto object) {
+            const auto prior = candidate.horizontal();
             const auto before = pending_height;
             room_correction |= motion::resolve_room_contact(sweep.actor_at(candidate), read_room_volume(object, true),
                                                            candidate, room_correction, step);
+            if (candidate.x != prior.x || candidate.z != prior.z) candidates = query(candidate.horizontal());
             return before != pending_height;
         });
         if (!changed_height) corrected |= room_correction;
@@ -112,15 +118,18 @@ public:
 
 private:
     template<class Visit>
-    bool for_room_objects(Visit&& visit) const {
-        const auto& objects = ::at1::field::active_room_objects;
+    bool for_room_objects(const at1_room_volume_index::RoomSlotMask& candidates, Visit&& visit) const {
+        const auto& objects = at1_room_volume_index::active_room_objects;
+        const auto charge_vacant = [&](unsigned first, unsigned limit) {
+            vacant_slot_charge_ += 7 * int(limit - first - objects.occupied().count(first, limit));
+        };
         unsigned cursor = 0;
-        for (auto slot = objects.next(cursor); slot != objects.slot_count; slot = objects.next(cursor)) {
-            vacant_slot_charge_ += 7 * int(slot - cursor);
+        for (auto slot = candidates.next(cursor); slot != objects.slot_count; slot = candidates.next(cursor)) {
+            charge_vacant(cursor, slot);
             if (visit(objects.at(slot))) return true;
             cursor = slot + 1;
         }
-        vacant_slot_charge_ += 7 * int(objects.slot_count - cursor);
+        charge_vacant(cursor, objects.slot_count);
         return false;
     }
 

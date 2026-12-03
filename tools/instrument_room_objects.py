@@ -55,11 +55,11 @@ LOOPS = {
         (0x1B1288, 16, 7), (0x1B1364, 16, 7), (0x1B13EC, 16, 7), (0x1B1474, 16, 7),
         (0x1B151C, 16, 7), (0x1B15CC, 16, 7), (0x1B1658, 16, 7), (0x1B16E0, 16, 7),
         (0x1B1794, 17, 8), (0x1B1884, 16, 7), (0x1B19B4, 16, 7), (0x1B1A30, 16, 9),
-        (0x1B1AB4, 16, 7), (0x1B1B30, 16, 9), (0x1B1D94, 16, 8), (0x1B1E0C, 16, 8),
-        (0x1B1EA0, 16, 8), (0x1B1F34, 16, 8), (0x1B1FE8, 12, 7), (0x1B2120, 17, 8),
+        (0x1B1AB4, 16, 7), (0x1B1B30, 16, 9), (0x1B1FE8, 12, 7), (0x1B2120, 17, 8),
         (0x1B21C0, 13, 7), (0x1B2234, 16, 7), (0x1B28B8, 18, 7),
     ),
 }
+INTERACTION_CELLS = ((0x1B1D94, 28), (0x1B1E0C, 0), (0x1B1EA0, 8), (0x1B1F34, 16))
 
 # Some original branches put the effective address in a saved register before
 # a second lookup. Limit the conversion to those specific loads.
@@ -134,6 +134,10 @@ def instrument_unit(source, unit, image):
             source = substitute(source, original, substitute(original, load,
                                 f'{API}slot_from_alias(c.r[{register}].w[0])', count))
         source = gate_state_lookups(source)
+        for pc, offset in INTERACTION_CELLS:
+            label = f'L_{pc:08X}:\n'
+            source = substitute(source, label, label +
+                                f'    if ({API}skip_outside_cell(c, {offset}u, 0x{pc:08X}u)) return;\n')
 
     for pc, cursor, cost in LOOPS.get(unit, ()):
         label = f'L_{pc:08X}:\n'

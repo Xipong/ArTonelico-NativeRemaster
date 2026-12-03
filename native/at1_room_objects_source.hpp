@@ -2,6 +2,7 @@
 
 #include "at1_room_objects.hpp"
 #include "at1_room_tick_source.hpp"
+#include "at1_room_volume_index.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
@@ -25,12 +26,13 @@ inline std::uint32_t slot_from_alias(std::uint32_t alias) {
     return slot((alias - 0x00D13E90u) / 4);
 }
 
-inline bool skip_empty(Cpu& c, unsigned cursor, unsigned empty_cost, std::uint32_t resume) {
+template<class Next>
+inline bool skip_to_candidate(Cpu& c, unsigned cursor, unsigned empty_cost, std::uint32_t resume, Next&& next_candidate) {
     // Let the recompiled loop take its own exit when no more entries are
     // present. That exit can publish flags or return accumulated results.
     constexpr unsigned last = ActiveRoomObjects::slot_count - 1;
     for (unsigned first = c.r[cursor].w[0]; first < last; first = c.r[cursor].w[0]) {
-        const unsigned present = active_room_objects.next(first);
+        const unsigned present = next_candidate(first);
         const unsigned target = present < last ? present : last;
         if (target == first) break;
 
@@ -50,6 +52,20 @@ inline bool skip_empty(Cpu& c, unsigned cursor, unsigned empty_cost, std::uint32
     return false;
 }
 
+inline bool skip_empty(Cpu& c, unsigned cursor, unsigned empty_cost, std::uint32_t resume) {
+    return skip_to_candidate(c, cursor, empty_cost, resume, [](unsigned first) { return active_room_objects.next(first); });
+}
+
+inline bool skip_outside_cell(Cpu& c, unsigned stack_offset, std::uint32_t resume) {
+    const auto probe = c.r[29].w[0] + stack_offset;
+    const at1_room_volume_index::motion::CellIndex cell{std::bit_cast<int>(ld32(probe)), std::bit_cast<int>(ld32(probe + 4))};
+    // The interaction predicate tests overlap with the whole cell. Its authored
+    // kind, vertical band and activation tests run on the surviving slots.
+    return skip_to_candidate(c, 16, 8, resume, [&](unsigned first) {
+        return at1_room_volume_index::index.cell(cell, 1).next(first);
+    });
+}
+
 inline void publish(Cpu& c) {
     ActiveRoomObjects::Slots slots{};
     int count = 0;
@@ -59,6 +75,7 @@ inline void publish(Cpu& c) {
     }
     active_room_objects.replace(slots);
     at1_room_tick_source::rebuild();
+    at1_room_volume_index::index.rebuild();
     c.budget -= 7 + 10 * int(slots.size()) + count;
     c.pc = c.r[31].w[0];
 }
@@ -66,6 +83,7 @@ inline void publish(Cpu& c) {
 inline void retire() {
     active_room_objects.clear();
     ::at1::field::room_tick = {};
+    at1_room_volume_index::index.clear();
 }
 
 inline void clear(Cpu& c) {
@@ -98,6 +116,7 @@ inline void state(state::Stream& stream) {
         }
         active_room_objects.replace(slots);
         at1_room_tick_source::rebuild();
+        at1_room_volume_index::index.rebuild();
     }
 }
 

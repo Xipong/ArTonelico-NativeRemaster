@@ -44,6 +44,7 @@ def test_native_room_tick_actual_aot(tmp_path):
             ('unit_002C.cpp', 0x1B0DCC, 0x1B0FC0),
             ('unit_002E.cpp', 0x1BAE6C, 0x1BB2F4),
             ('unit_002E.cpp', 0x1B8EA0, 0x1B8F18),
+            ('unit_002F.cpp', 0x1BD84C, 0x1BD8DC),
             ('unit_0032.cpp', 0x1C97F4, 0x1C98D0),
             ('unit_0032.cpp', 0x1CB170, 0x1CB1FC),
         ))
@@ -56,7 +57,7 @@ def test_native_room_tick_actual_aot(tmp_path):
             body, count = jumps.subn(switch, body, count=1)
             assert count == 1
         resumes = (0x1B0DCC, 0x1B0DFC, 0x1B0E60, 0x1B0F10, 0x1B0E14, 0x1BAE6C,
-                   0x1B8EA0, 0x1C97F4, 0x1CB170, 0x1CB184)
+                   0x1B8EA0, 0x1BD84C, 0x1C97F4, 0x1CB170, 0x1CB184)
         output += f'namespace {flavor} {{ using namespace ps2; void run(Cpu& c) {{ switch(c.pc) {{\n'
         output += ''.join(f'case {pc:#x}: goto L_{pc:08X};\n' for pc in resumes)
         output += 'default: fixture::source_service(c); return;\n}\n'

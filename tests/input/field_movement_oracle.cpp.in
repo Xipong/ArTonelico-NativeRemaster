@@ -101,6 +101,51 @@ void set_room(unsigned object, Bounds bounds, float bottom, float top, unsigned 
     st32(0x7ed570 + 40 * mode + 36, mode << 21);
     st32(object + 176, flags);
 }
+
+void publish_volumes(const at1::field::ActiveRoomObjects::Slots& slots) {
+    for (unsigned slot = 0; slot < slots.size(); ++slot) st32(0xd13e98 + 4 * slot, slots[slot]);
+    at1::field::active_room_objects.replace(slots);
+    ps2::at1_room_volume_index::index.rebuild();
+}
+
+void retraction_enters_another_bucket() {
+    constexpr float split = 2 * kCellSize, radius = 16;
+    constexpr float initial = split - radius - 4;
+    const Position start_position{initial, -3 * kHeightUnit, 1.5f * kCellSize, 1};
+    set_room(RoomObject, {(initial - 24) / kCellSize, 1, (initial - 3) / kCellSize, 2}, 2, 5, 1, 0x300);
+    set_room(AnotherRoomObject, {(split + 0.25f) / kCellSize, 1, 2.4f, 2}, 2, 5, 1, 0x300);
+    at1::field::ActiveRoomObjects::Slots slots{};
+    slots[3] = RoomObject;
+    slots[93] = AnotherRoomObject;
+    publish_volumes(slots);
+    const auto candidates = ps2::at1_room_volume_index::index.disk(start_position.horizontal(), radius);
+    if (!candidates.at(3) || candidates.at(93)) throw std::runtime_error("fixture needs disjoint broad-phase buckets");
+    ps2::at1_scene_registry::actors.set(1, 0);
+
+    st32(Extra + 4, 0);
+    write_float(Extra, -1.0f);
+    write_float(Actor + 24, radius);
+    write_position(Actor + 96, start_position);
+    write_position(Proposed, start_position);
+    Cpu stock = start(false);
+    set32(stock.r[4], Map);
+    set32(stock.r[5], Actor);
+    set32(stock.r[6], Proposed);
+    set32(stock.r[7], Extra + 4);
+    set32(stock.r[8], Extra);
+    original::unit_002C(stock, 110, 0);
+
+    LiveVolumes volumes(Actor, read_field(Map));
+    const FieldMovement movement(volumes, read_field(Map), clip_rules(), read_actor(Actor), false);
+    float height = -1;
+    bool corrected = false;
+    auto candidate = start_position;
+    volumes.resolve_contacts(movement, candidate, height, corrected, [](float, bool) { return false; });
+    const auto expected = read_position(Proposed);
+    if (!corrected || !ld32(Extra + 4) || !near(candidate, expected) || expected.x >= split - radius + 1) {
+        throw std::runtime_error("a contact after retraction was lost or reordered");
+    }
+}
 }
 
 int main(int argc, char** argv) {
@@ -137,12 +182,18 @@ int main(int argc, char** argv) {
         set_room(AnotherRoomObject, {2, 1, 3, 2}, 0, 4, (mode + 1) & 3u, 0x300);
         st32(0xd11e20 + 4, dynamics & 1 ? Npc : 0u);
         ps2::at1_scene_registry::actors.set(1, dynamics & 1 ? Npc : 0u);
-        st32(0xd13e98 + 4 * 3, dynamics & 2 ? RoomObject : 0u);
-        st32(0xd13e98 + 4 * 93, dynamics & 2 ? AnotherRoomObject : 0u);
         at1::field::ActiveRoomObjects::Slots room{};
         room[3] = dynamics & 2 ? RoomObject : 0u;
         room[93] = dynamics & 2 ? AnotherRoomObject : 0u;
-        at1::field::active_room_objects.replace(room);
+        for (unsigned slot = 100; slot < 138; ++slot) {
+            const auto distant = AnotherRoomObject + 0x1000 * (slot - 99);
+            float place = float(slot) * 2;
+            set_room(distant, {place, -place, place + 1, -place + 1}, 0, 4, 1, 0x700);
+            room[slot] = distant;
+        }
+        publish_volumes(room);
+        const auto local = ps2::at1_room_volume_index::index.disk({kCellSize, kCellSize}, 16);
+        if (local.count(100, 138)) throw std::runtime_error("the movement probe opened a distant volume");
         for (const float x : {-0.20f,0.12f,0.49f,0.85f,1.05f,1.3f,1.85f,2.1f,2.70f,3.8f,4.4f}) {
             for (const float z : {-0.17f,0.09f,0.50f,0.89f,1.02f,1.24f,1.76f,2.56f,3.19f,3.94f,4.3f}) {
                 for (const unsigned tier : {0u,3u,7u,11u}) {
@@ -189,4 +240,5 @@ int main(int argc, char** argv) {
         }
     }
     if (mismatches) throw std::runtime_error(std::to_string(mismatches) + " native field motion differences");
+    retraction_enters_another_bucket();
 }

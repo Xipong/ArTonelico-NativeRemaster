@@ -91,6 +91,8 @@ void source_service(Cpu& c) {
         break;
     case 0x1b8ad8:
         break; // The fixture uses ambient-only objects for this class.
+    case 0x1b1844:
+        break; // No secondary script triggers in the translated room.
     default:
         throw std::runtime_error("unexpected room-tick service " + std::to_string(c.pc));
     }
@@ -146,6 +148,10 @@ Observation run(bool installed) {
     st32(attached + 228, 6);
     st16(motion + 48, 0x100);
     st16(motion + 50, 2);
+    st32(motion + 4, bits(1.95f));
+    st32(motion + 8, bits(0.25f));
+    st32(motion + 16, bits(1.99f));
+    st32(motion + 20, bits(0.75f));
     st8(model_b + 33, 125);
     ActiveRoomObjects::Slots slots{};
     slots[2] = stationary;
@@ -158,6 +164,9 @@ Observation run(bool installed) {
     for (unsigned i = 0; i < slots.size(); ++i) st32(table + 4 * i, slots[i]);
     tick::active_room_objects.replace(slots);
     tick::rebuild();
+    auto& spatial = at1_room_volume_index::index;
+    spatial.rebuild();
+    check(spatial.cell({1, 0}).at(7) && !spatial.cell({2, 0}).at(7), "mover starts west of the bucket boundary");
 
     Observation observation;
     for (frame = 0; frame < 300; ++frame) {
@@ -166,7 +175,8 @@ Observation run(bool installed) {
             else st64(object + 176, value);
         };
         const auto anchor = [&](auto object, auto offset, auto value) {
-            if (installed) tick::write_anchor(object, offset, value);
+            if (installed && offset == 4) tick::write_extent(object, offset, value);
+            else if (installed) tick::write_anchor(object, offset, value);
             else st32(object + offset, value);
         };
         st16(0xA7A7C8, frame >= 16 && frame <= 31 ? 1 : 0);
@@ -202,11 +212,51 @@ Observation run(bool installed) {
             else original::run(c);
         } while (c.pc & kUnwind);
         check(c.pc == ret && c.r[29].w[0] == stack, "room tick return");
+        if (installed && frame < 4) {
+            const auto cells = at1_room_volume_index::cell_bounds(motion);
+            check(spatial.cell({1, 0}).at(7) == (cells.left < 2.0f) &&
+                  spatial.cell({2, 0}).at(7) == (cells.right >= 2.0f),
+                  "motion must republish its spatial coverage before the next query");
+            if (frame == 2) check(spatial.cell({2, 0}).at(7), "fixture mover never crossed its spatial boundary");
+        }
         observation.states.insert(observation.states.end(), g_ram + base, g_ram + base + 0x3000);
     }
     observation.events = events;
     observation.object_entries = object_entries;
     return observation;
+}
+
+std::array<std::uint32_t, 6> script_translation(bool installed) {
+    st32(motion + 4, bits(1.f));
+    st32(motion + 8, bits(0.25f));
+    st32(motion + 12, bits(2.f));
+    st32(motion + 16, bits(1.5f));
+    st32(motion + 20, bits(0.75f));
+    st32(motion + 24, bits(4.f));
+    ActiveRoomObjects::Slots slots{};
+    slots[17] = slots[171] = motion;
+    tick::active_room_objects.replace(slots);
+    auto& spatial = at1_room_volume_index::index;
+    spatial.rebuild();
+    Cpu c{};
+    c.budget = 5000;
+    c.pc = 0x1bd84c;
+    set32(c.r[4], motion);
+    set32(c.r[29], stack);
+    set32(c.r[31], ret);
+    c.f[12] = bits(20.f);
+    c.f[13] = bits(2.f);
+    c.f[14] = bits(1.f);
+    (installed ? native::run : original::run)(c);
+    check(c.pc == ret, "authored room translation did not return");
+    if (installed) {
+        const auto old_cells = spatial.cell({1, 0});
+        const auto new_cells = spatial.cell({21, 2});
+        check(old_cells.next(0) == 256 && new_cells.next(0) == 17 && new_cells.next(18) == 171,
+              "the script must translate both memberships of one volume");
+    }
+    return {ld32(motion + 4), ld32(motion + 8), ld32(motion + 12),
+            ld32(motion + 16), ld32(motion + 20), ld32(motion + 24)};
 }
 
 } // namespace fixture
@@ -219,6 +269,8 @@ int main(int argc, char** argv) {
     auto installed = run(true);
     check(old.events == installed.events, "observable callback order and shared RNG");
     check(old.states == installed.states, "room bounds, pose, animation and ambient state");
+    const auto authored_translation = script_translation(false);
+    check(authored_translation == script_translation(true), "script translation changed authored room bounds");
     check(installed.object_entries < old.object_entries / 2, "steady objects still enter the tick");
     check(std::any_of(installed.events.begin(), installed.events.end(), [](const Event& e) {
         return e.stage == 0x170be0 && e.owner == first && e.value == 144;

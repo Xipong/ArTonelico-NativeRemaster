@@ -1,0 +1,155 @@
+#pragma once
+
+#include "at1_field_volumes.hpp"
+#include "at1_room_objects.hpp"
+#include "ps2/memory.hpp"
+
+namespace ps2::at1_room_volume_index {
+
+namespace motion = ::at1::field_grid;
+using ::at1::field::active_room_objects;
+using ::at1::field::RoomSlotMask;
+
+[[nodiscard]] inline motion::Bounds cell_bounds(std::uint32_t object) {
+    return {std::bit_cast<float>(ld32(object + 4)), std::bit_cast<float>(ld32(object + 8)),
+            std::bit_cast<float>(ld32(object + 16)), std::bit_cast<float>(ld32(object + 20))};
+}
+
+[[nodiscard]] inline std::uint32_t descriptor(std::uint32_t object) {
+    return 0x7ed570u + 40u * std::bit_cast<std::int16_t>(ld16(object + 172));
+}
+
+// Each axis indexes a slot over its covered buckets. Both axes must match.
+// The resource owns the exact bounds, height, flags and material kind.
+class VolumeIndex {
+    struct BucketRange {
+        int first = 0, last = -1;
+        bool unbounded = false;
+        bool operator==(const BucketRange&) const = default;
+    };
+
+    struct Axis {
+        std::unordered_map<int, RoomSlotMask> buckets;
+        std::array<BucketRange, RoomSlotMask::end> slot_ranges{};
+        RoomSlotMask unbounded;
+
+        void replace(unsigned slot, BucketRange next) {
+            const auto prior = slot_ranges[slot];
+            if (prior == next) return;
+            if (!prior.unbounded) {
+                for (int bucket = prior.first; bucket <= prior.last; ++bucket) {
+                    const auto entry = buckets.find(bucket);
+                    auto& slots = entry->second;
+                    slots.set(slot, false);
+                    if (slots.next(0) == RoomSlotMask::end) buckets.erase(entry);
+                }
+            }
+            if (!next.unbounded) {
+                for (int bucket = next.first; bucket <= next.last; ++bucket) buckets[bucket].set(slot, true);
+            }
+            unbounded.set(slot, next.unbounded);
+            slot_ranges[slot] = next;
+        }
+
+        [[nodiscard]] RoomSlotMask candidates(BucketRange range) const {
+            if (range.unbounded) return active_room_objects.occupied();
+            auto result = unbounded;
+            for (int bucket = range.first; bucket <= range.last; ++bucket) {
+                const auto entry = buckets.find(bucket);
+                if (entry == buckets.end()) continue;
+                for (unsigned word = 0; word < result.words.size(); ++word) {
+                    result.words[word] |= entry->second.words[word];
+                }
+            }
+            return result;
+        }
+    };
+
+    static BucketRange bucket_range(double first, double last) {
+        constexpr double bucket_size = 2.0 * motion::kCellSize;
+        constexpr double coordinate_limit = 65536.0;
+        if (!(first >= -coordinate_limit && last <= coordinate_limit)) return {.unbounded = true};
+        const auto low = static_cast<int>(std::floor(first / bucket_size));
+        const auto high = static_cast<int>(std::floor(last / bucket_size));
+        // A wide interval contributes to the axis without allocating a row per bucket.
+        if (high - low > 32) return {.unbounded = true};
+        return {low, high};
+    }
+
+    static BucketRange bucket_range_for_extent(float first, float last, float world_first, float world_last) {
+        if (!std::isfinite(first) || !std::isfinite(last) ||
+            !std::isfinite(world_first) || !std::isfinite(world_last)) return {.unbounded = true};
+        // A cell probe uses the authored grid coordinates, while a disk probe
+        // uses the same bounds after the game's rounded world conversion.
+        const double a = double(first) * motion::kCellSize, b = double(last) * motion::kCellSize;
+        return bucket_range(std::min({a, b, double(world_first), double(world_last)}),
+                            std::max({a, b, double(world_first), double(world_last)}));
+    }
+
+    static std::array<BucketRange, 2> index_extent(motion::Bounds bounds) {
+        const auto left = motion::source_cell_axis(bounds.left), right = motion::source_cell_axis(bounds.right);
+        const auto near = motion::source_cell_axis(bounds.near), far = motion::source_cell_axis(bounds.far);
+        // The narrow-phase footprint test accepts collinear points along a collapsed
+        // contour, including a contour made of one repeated point.
+        if (left == right || near == far) return {BucketRange{.unbounded = true}, BucketRange{.unbounded = true}};
+        return {bucket_range_for_extent(bounds.left, bounds.right, left, right),
+                bucket_range_for_extent(bounds.near, bounds.far, near, far)};
+    }
+
+    [[nodiscard]] RoomSlotMask candidates(BucketRange x, BucketRange z) const {
+        auto result = x_.candidates(x);
+        if (result.next(0) == RoomSlotMask::end) return result;
+        const auto depth = z_.candidates(z);
+        for (unsigned word = 0; word < result.words.size(); ++word) result.words[word] &= depth.words[word];
+        return result;
+    }
+
+    Axis x_, z_;
+
+public:
+    void clear() {
+        x_ = {};
+        z_ = {};
+    }
+
+    void changed(std::uint32_t object) {
+        const auto [first, last] = active_room_objects.memberships(object);
+        if (first == last) return;
+        const auto [x, z] = index_extent(cell_bounds(object));
+        for (auto it = first; it != last; ++it) {
+            x_.replace(it->second, x);
+            z_.replace(it->second, z);
+        }
+    }
+
+    void rebuild() {
+        clear();
+        for (auto slot = active_room_objects.next(0); slot != RoomSlotMask::end; slot = active_room_objects.next(slot + 1)) {
+            const auto [x, z] = index_extent(cell_bounds(active_room_objects.at(slot)));
+            x_.replace(slot, x);
+            z_.replace(slot, z);
+        }
+    }
+
+    [[nodiscard]] RoomSlotMask cell(motion::CellIndex cell, unsigned width = 0) const {
+        const auto axis = [width](int value) {
+            return bucket_range(double(value) * motion::kCellSize, (double(value) + width) * motion::kCellSize);
+        };
+        return candidates(axis(cell.x), axis(cell.z));
+    }
+
+    [[nodiscard]] RoomSlotMask disk(motion::Point center, float radius) const {
+        if (!std::isfinite(center.x) || !std::isfinite(center.z) || !std::isfinite(radius)) {
+            return active_room_objects.occupied();
+        }
+        // Round outward by one world unit. In this coordinate range it covers
+        // EE projection and distance rounding before the exact edge test.
+        const double extent = 1.0 + std::max(0.0f, radius);
+        return candidates(bucket_range(center.x - extent, center.x + extent),
+                          bucket_range(center.z - extent, center.z + extent));
+    }
+};
+
+inline VolumeIndex index;
+
+} // namespace ps2::at1_room_volume_index

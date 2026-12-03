@@ -112,7 +112,7 @@ SLICE_OPTIONAL_GROUPS = (
     ('at1_event_vm.hpp', 'at1_event_executor.cpp', 'at1_event_state.hpp'),
     ('at1_event_script.hpp', 'at1_event_script.cpp'),
     ('at1_field_grid.hpp', 'at1_field_collision.hpp', 'at1_field_collision_source.hpp', 'at1_field_support.hpp'),
-    ('at1_room_objects.hpp', 'at1_room_objects_source.hpp'),
+    ('at1_room_objects.hpp', 'at1_room_objects_source.hpp', 'at1_room_volume_index.hpp'),
     ('at1_room_tick.hpp', 'at1_room_tick_source.hpp'),
 )
 SLICE_OPTIONAL_FILES = {name for group in SLICE_OPTIONAL_GROUPS for name in group}
@@ -145,6 +145,7 @@ RESOURCE_CURRENT_HOOK_PCS = frozenset({
     '00127ABC', '00127CA4', '00127EE0', '00127EFC', '00128728', '001B248C', '001B24B0',
     '00160E74', '001AEDB8', '001AFBA8', '001AFC28', '001B03AC', '001B04CC',
     '001B0590', '001B0B04', '001B0DCC', '001B2DA8', '001BAE6C',
+    '001B1D94', '001B1E0C', '001B1EA0', '001B1F34', '001BAC20', '001BAED8', '001BD878',
     '001CE43C', '001DC27C', '001DCC88',
     '001A3B4C', '001E1B5C', '001E7710', '001E7A84',
     '0018B828', '0018C110', '001988BC',

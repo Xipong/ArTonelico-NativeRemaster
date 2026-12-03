@@ -11,6 +11,7 @@ constexpr std::uint32_t OldTable = 0x00D13E98, Room = 0x1200000, Stack = 0x17000
 constexpr std::uint32_t Return = 0x100100, A = 0x1400000, B = A + 0x400, C = B + 0x400;
 std::vector<std::uint32_t> visits;
 bool yield_once;
+bool move_on_refill;
 
 void check(bool valid, const char* message) {
     if (!valid) throw std::runtime_error(message);
@@ -26,6 +27,10 @@ std::uint32_t g_watch_base{}, g_watch_end{};
 void watch_hit(std::uint32_t, std::uint32_t, const char*) { throw std::runtime_error("unexpected RAM watch"); }
 bool preempt(Cpu& c) {
     c.budget = 100000;
+    if (std::exchange(move_on_refill, false)) {
+        at1_room_tick_source::write_extent(A, 4, std::bit_cast<std::uint32_t>(3.15f));
+        at1_room_tick_source::write_extent(A, 16, std::bit_cast<std::uint32_t>(4.15f));
+    }
     return std::exchange(yield_once, false);
 }
 
@@ -35,8 +40,20 @@ LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::
 STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
 
 void unit_002F(Cpu& c, unsigned entry, unsigned) {
+    if (entry == 29) {
+        visits.push_back(c.r[4].w[0]);
+        goto L_001BD2EC;
+    }
     if (entry != 20) throw std::runtime_error("unexpected room object receiver");
     visits.push_back(c.r[4].w[0]);
+    c.pc = c.r[31].w[0];
+    return;
+@CELL_CONTACT@
+}
+
+void unit_0026(Cpu& c, unsigned entry, unsigned) {
+    if (entry != 244 && entry != 320) throw std::runtime_error("unexpected interaction service");
+    set32(c.r[2], 1); // The fixture uses prepositioned cells and no terrain obstruction.
     c.pc = c.r[31].w[0];
 }
 
@@ -44,6 +61,8 @@ void unit_002F(Cpu& c, unsigned entry, unsigned) {
     switch (entry) { \
     case 0x1B0B04: goto L_001B0B04; \
     case 0x1B16A8: goto L_001B16A8; case 0x1B16E0: goto L_001B16E0; \
+    case 0x1B1D94: goto L_001B1D94; case 0x1B1E0C: goto L_001B1E0C; \
+    case 0x1B1EA0: goto L_001B1EA0; case 0x1B1F34: goto L_001B1F34; \
     case 0x1B23E4: goto L_001B23E4; case 0x1B2DA8: goto L_001B2DA8; \
     default: throw std::runtime_error("unexpected room object caller"); \
     }
@@ -100,10 +119,54 @@ std::vector<std::uint32_t> support(bool host, bool suspend = false) {
     return visits;
 }
 
+std::pair<unsigned, unsigned> interaction_cell(bool host, unsigned address, bool suspend = false, bool move = false) {
+    auto c = cpu();
+    const auto frame = Stack - 128;
+    const auto result = Room + 1032;
+    st32(result, 0);
+    for (unsigned offset : {0, 8, 16, 28}) {
+        st32(frame + offset, 3);
+        st32(frame + offset + 4, 0);
+    }
+    st32(frame + 24, result);
+    st32(frame + 36, 6);
+    st64(frame + 120, Return);
+    set32(c.r[18], 0xd11e20);
+    set32(c.r[19], 1);
+    set32(c.r[20], 40);
+    set32(c.r[21], 0x7ed570);
+    set32(c.r[29], frame);
+    if (suspend || move) {
+        c.budget = 16;
+        yield_once = suspend;
+        move_on_refill = move;
+    }
+    visits.clear();
+    auto run = host ? native : original;
+    run(c, address, 0);
+    if (suspend) {
+        check(c.pc == (address | kUnwind), "room interaction passed its scheduler boundary");
+        run(c, address, 0);
+    }
+    check(c.pc == Return && c.r[2].w[0] == 1, "room interaction did not return a blocker");
+    return {ld32(result), unsigned(visits.size())};
+}
+
 }
 
 int main() {
+    const auto set_extent = [](auto room, float left) {
+        st32(room + 4, std::bit_cast<std::uint32_t>(left));
+        st32(room + 8, std::bit_cast<std::uint32_t>(0.f));
+        st32(room + 16, std::bit_cast<std::uint32_t>(left + 1.f));
+        st32(room + 20, std::bit_cast<std::uint32_t>(1.f));
+    };
+    auto& spatial = at1_room_volume_index::index;
+    set_extent(A, 1.0f);
+    set_extent(B, 20.0f);
+    set_extent(C, 30.0f);
     assign({{61, A}, {64, B}, {255, C}});
+    check(spatial.cell({1, 0}).next(0) == 61, "activation did not index authored bounds");
     const auto retail_support = support(false, true);
     check(retail_support == std::vector<std::uint32_t>({A, B, C}), "fixture missed ordered slots");
 
@@ -123,12 +186,20 @@ int main() {
     auto retire = cpu();
     native(retire, 0x1B0B04);
     check(support(true).empty(), "retirement left live room objects");
+    check(spatial.cell({1, 0}).next(0) == 256, "retirement left a spatial candidate");
+    set_extent(B, 40.0f);
     assign({{199, B}});
     check(support(true) == std::vector<std::uint32_t>({B}), "same-address room reload reused stale membership");
+    check(spatial.cell({20, 0}).next(0) == 256 && spatial.cell({40, 0}).next(0) == 199,
+          "room reload did not index the replacement extent");
 
     state::Reader restored(saved.out.data(), saved.out.size());
     at1_room_objects_source::state(restored);
     check(support(true) == std::vector<std::uint32_t>({A, C, A}), "checkpoint lost active room objects");
+    const auto restored_candidates = spatial.cell({1, 0});
+    check(restored_candidates.next(0) == 1 && restored_candidates.next(2) == 135 &&
+          restored_candidates.next(136) == 256 && spatial.cell({40, 0}).next(0) == 256,
+          "restore must recover both memberships for an aliased collider");
 
     state::Reader truncated(saved.out.data(), saved.out.size() - 1);
     bool refused = false;
@@ -136,4 +207,28 @@ int main() {
     catch (const std::runtime_error&) { refused = true; }
     check(refused && support(true) == std::vector<std::uint32_t>({A, C, A}),
           "partial checkpoint mutated active room membership");
+
+    // Both near blockers overlap the cell only at fractional coordinates.
+    set_extent(A, -20.0f);
+    set_extent(B, 3.40f);
+    set_extent(C, 3.25f);
+    for (const auto room : {A, B, C}) {
+        st16(room + 172, 2);
+        st32(room + 176, 0x100);
+        st32(room + 24, std::bit_cast<std::uint32_t>(4.0f));
+    }
+    st8(0x7ed570 + 40 * 2 + 39, 1);
+    assign({{12, A}, {71, A}, {93, B}, {139, C}, {240, A}});
+    for (unsigned query : {0x1B1D94, 0x1B1E0C, 0x1B1EA0, 0x1B1F34}) {
+        const auto [retail, retail_visits] = interaction_cell(false, query);
+        const auto [indexed, indexed_visits] = interaction_cell(true, query, true);
+        check(retail == B && retail == indexed && retail_visits == 3 && indexed_visits == 1,
+              "cell interaction no longer preserves blocker order or skips distant volumes");
+    }
+    const auto authored_refill = interaction_cell(false, 0x1B1D94, false, true);
+    set_extent(A, -20.0f);
+    spatial.changed(A);
+    const auto indexed_refill = interaction_cell(true, 0x1B1D94, false, true);
+    check(authored_refill.first == A && indexed_refill == authored_refill && !move_on_refill,
+          "cell interaction reused candidates across a non-unwinding author event");
 }

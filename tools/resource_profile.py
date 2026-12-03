@@ -50,6 +50,7 @@ RESOURCE_PROJECT_ADAPTERS = (
     'native/at1_field_grid.hpp', 'native/at1_field_collision.hpp', 'native/at1_field_collision_source.hpp',
     'native/at1_field_support.hpp',
     'native/at1_room_objects.hpp', 'native/at1_room_objects_source.hpp', 'tools/instrument_room_objects.py',
+    'native/at1_room_volume_index.hpp',
     'native/at1_room_tick.hpp', 'native/at1_room_tick_source.hpp', 'tools/instrument_room_tick.py',
     'native/at1_field_movement.hpp', 'native/at1_field_movement_source.hpp', 'native/at1_field_volumes.hpp',
     'tools/instrument_field_movement.py',
