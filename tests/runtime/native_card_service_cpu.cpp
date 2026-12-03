@@ -129,6 +129,29 @@ int main(int argc, char **argv) {
     test.submit(Operation::create, name_at);
     assert(test.poll(1) == status(0x11));
 
+    // Load menu presence probe (13B208 -> 13AE84 -> 351F38). The original
+    // stack holds just one entry, while the result is in the count field.
+    constexpr auto count_only = UINT32_MAX;
+    constexpr auto directory_entry_size = 56;
+    fill_ram(payload_at, 0x6a, directory_entry_size);
+    for (const auto *name : {"/BISLPS-25604AT", "/BISLPS-NOT-PRESENT"}) {
+        test.path(name);
+        st32(arguments, UINT32_MAX);
+        st32(gp - 17264u, 0x30c948);
+        test.submit(Operation::list, name_at, 0, count_only, payload_at, arguments);
+        test.poll(0);
+        assert(ld32(arguments) == UINT32_MAX);
+        assert(test.poll(1) == 0);
+        assert(ld32(arguments) == unsigned{std::strcmp(name, "/BISLPS-25604AT") == 0});
+        assert(std::all_of(PS2_RAM + payload_at, PS2_RAM + payload_at + directory_entry_size,
+                           [](auto byte) { return byte == 0x6a; }));
+    }
+    st32(gp - 17264u, 0);
+    test.path("/BISLPS-25604AT/GAMEFILE");
+    test.submit(Operation::list, name_at, 0, 1, payload_at, arguments);
+    assert(test.poll(1) == 0 && ld32(arguments) == 1);
+    assert(std::strcmp(reinterpret_cast<const char *>(PS2_RAM + payload_at + 24), "GAMEFILE") == 0);
+
     test.path("BISLPS-25604AT/*");
     test.submit(Operation::list, name_at, 2, 4, payload_at, arguments);
     assert(test.poll(1) == 0);

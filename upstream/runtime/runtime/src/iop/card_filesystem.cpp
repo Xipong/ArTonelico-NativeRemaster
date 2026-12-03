@@ -275,7 +275,8 @@ Result free_clusters(std::span<const std::uint8_t> image) {
     return {Status::ok, available};
 }
 
-Result list(std::span<const std::uint8_t> image, std::string_view pattern, std::size_t skip, std::span<Entry> entries) {
+static Result scan_directory(std::span<const std::uint8_t> image, std::string_view pattern, std::size_t skip,
+                             std::optional<std::span<Entry>> entries) {
     const Volume volume(image);
     Directory dir;
     const auto parent = volume.parent(pattern, dir);
@@ -283,13 +284,24 @@ Result list(std::span<const std::uint8_t> image, std::string_view pattern, std::
     if (pattern.size() > 32 || pattern.find('\0') != std::string_view::npos) return {Status::denied};
     if (pattern.empty()) pattern = "*";
     unsigned count = 0;
-    for (unsigned i = 0; i < dir.entry.length && count != entries.size(); ++i) {
+    for (unsigned i = 0; i < dir.entry.length && (!entries || count != entries->size()); ++i) {
         const auto *p = volume.page(volume.slot_page(dir, i));
         if (!(read16(p) & live) || !matches(pattern, name_at(p))) continue;
         if (skip) --skip;
-        else entries[count++] = entry_at(p);
+        else {
+            if (entries) (*entries)[count] = entry_at(p);
+            ++count;
+        }
     }
     return {Status::ok, count};
+}
+
+Result list(std::span<const std::uint8_t> image, std::string_view pattern, std::size_t skip, std::span<Entry> entries) {
+    return scan_directory(image, pattern, skip, entries);
+}
+
+Result count(std::span<const std::uint8_t> image, std::string_view pattern, std::size_t skip) {
+    return scan_directory(image, pattern, skip, std::nullopt);
 }
 
 Status stat(std::span<const std::uint8_t> image, std::string_view path, Entry &entry) {

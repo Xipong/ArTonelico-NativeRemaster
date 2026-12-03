@@ -81,6 +81,7 @@ namespace iop::sio2 {
 [[noreturn]] void unexpected_card_io() { throw std::runtime_error("unexpected mounted card access"); }
 card::Result card_capacity() { unexpected_card_io(); }
 card::Result list_card_files(std::string_view, std::size_t, std::span<card::Entry>) { unexpected_card_io(); }
+card::Result count_card_files(std::string_view, std::size_t) { unexpected_card_io(); }
 card::Status stat_card_file(std::string_view, card::Entry &) { unexpected_card_io(); }
 card::Result read_card_data(std::string_view, std::size_t, std::span<std::uint8_t>) { unexpected_card_io(); }
 card::Result write_card_data(std::string_view, std::size_t, std::span<const std::uint8_t>) { unexpected_card_io(); }

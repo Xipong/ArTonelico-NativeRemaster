@@ -1000,6 +1000,11 @@ card::Result list_card_files(std::string_view pattern, std::size_t skip, std::sp
     return card::list(g_card.data, pattern, skip, entries);
 }
 
+card::Result count_card_files(std::string_view pattern, std::size_t skip) {
+    std::lock_guard hold(g_card.lock);
+    return card::count(g_card.data, pattern, skip);
+}
+
 card::Status stat_card_file(std::string_view path, card::Entry &entry) {
     std::lock_guard hold(g_card.lock);
     return card::stat(g_card.data, path, entry);
