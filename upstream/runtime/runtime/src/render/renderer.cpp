@@ -731,6 +731,11 @@ bool valid_native_display(const ::at1::display_resources::Turn &turn) {
 void update_native_display_control(const ::at1::display_resources::Turn &turn) {
     const bool new_picture=!g_native_display_control ||
         g_native_display_control->present_bank!=turn.present_bank;
+    const bool new_identity = new_picture ||
+        g_native_display_control->resources->lifetime != turn.resources->lifetime ||
+        g_native_display_control->resources->epoch != turn.resources->epoch;
+    if (new_identity) session_timing::session.image_selected(frame_count(), turn.resources->epoch,
+        turn.resources->lifetime, turn.serial, turn.source_counter);
     g_native_display_control=turn;
     if(new_picture)kernel::pace_picture();
 }
@@ -1559,6 +1564,9 @@ static void stamp_direct_present() {
     const auto frame = frame_count();
     const auto aspect = submit_source_aspect(frame);
     g_source_frame = {static_cast<std::uint32_t>(frame),g_source_aspect.generation};
+    session_timing::session.ready(g_source_frame.token, g_source_frame.epoch);
+    session_timing::session.published(g_source_frame.token, g_source_frame.epoch);
+    session_timing::session.received(g_source_frame.token, g_source_frame.epoch);
     g_present_aspect = aspect == 1 ? 0 : aspect == 2 ? 1 : -1;
     g_present_movie = at1_widescreen::session().take_movie_packet();
     g_next_scene_aspect = ::at1::camera::latch_aspect();
@@ -1570,11 +1578,14 @@ void post_present() {
     const auto movie = at1_widescreen::session().take_movie_packet();
     const scene_source::Frame source{static_cast<std::uint32_t>(frame),g_source_aspect.generation,source_time_ns(ps2::now())};
     const QueuedPicture picture{source,display_picture(),::at1::camera::latch_aspect()};
+    session_timing::session.ready(source.token, source.epoch);
     {
         const tail_trace::Scope enqueue("ee-present-enqueue", frame);
         const hitch_history::Scope publish("source-enqueue", "ee", frame, source.token, queued_aspect);
         queue::post_boundary(queue::kPresent, source.token, queued_aspect | (movie ? 4u : 0u), &picture, sizeof picture);
     }
+    session_timing::session.published(source.token, source.epoch);
+    hitch_history::observe(hitch_history::Counter::source_publish, source.token);
     ++g_published_sources;
     for (auto received = g_received_sources.load(std::memory_order_acquire);
          g_published_sources - received > 2; received = g_received_sources.load(std::memory_order_acquire)) {
@@ -1703,6 +1714,7 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
             {
                 const tail_trace::Scope prepare("render-seal-prepare",h.arg0);
                 std::memcpy(&picture, payload, sizeof picture);
+                session_timing::session.received(picture.source.token, picture.source.epoch);
                 receive_source_marker(h);
                 motion_ingress::render.seal(picture.source.token);
                 g_source_frame = picture.source;

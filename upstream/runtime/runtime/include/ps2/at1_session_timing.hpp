@@ -16,10 +16,12 @@ using namespace std::chrono_literals;
 
 enum class Metric : unsigned {
     ee_gap, source_ready_gap, source_publish_gap, source_handoff,
-    source_to_present, new_image_present_gap, present_gap, count
+    source_to_present, source_present_gap, present_gap,
+    image_publish_gap, image_to_present, new_image_present_gap, count
 };
 inline constexpr const char *names[]{"ee-gap", "source-ready-gap", "source-publish-gap", "source-handoff",
-    "source-to-present", "new-image-present-gap", "present-gap"};
+    "source-to-present", "source-present-gap", "present-gap",
+    "image-publish-gap", "image-to-present", "new-image-present-gap"};
 inline constexpr std::size_t metric_count = static_cast<unsigned>(Metric::count);
 inline constexpr std::size_t worst_capacity = 16, reason_capacity = 4;
 
@@ -32,10 +34,20 @@ struct Span {
     Time begin{}, end{};
 };
 struct Reason { Span span{}; Clock::duration overlap{}; };
+struct Image {
+    std::uint64_t serial{}, lifetime{}, epoch{};
+    std::uint32_t counter{};
+    Time selected{};
+    explicit operator bool() const { return serial != 0; }
+    bool same(const Image &other) const {
+        return serial == other.serial && lifetime == other.lifetime && epoch == other.epoch;
+    }
+};
 struct Interval {
     std::uint64_t frame{}, epoch{}, previous_frame{}, previous_epoch{};
     Time begin{}, end{};
     std::array<Reason, reason_capacity> reasons{};
+    Image image{};
     Clock::duration duration() const { return end - begin; }
 };
 struct Series {
@@ -49,23 +61,27 @@ struct Series {
 // admission or pacing. A mutex is taken only at source/Present boundaries and
 // when an already existing phase scope exceeded one millisecond.
 class Session {
-    struct Point { std::uint64_t frame{}, epoch{}; Time time{}; bool valid{}; };
+    struct Point { std::uint64_t frame{}, epoch{}; Time time{}; bool valid{}; Image image{}; };
     struct Source {
         std::uint64_t frame{}, epoch{};
         Time ready{};
         bool valid{}, received{}, shown{};
+        Image image{};
     };
     // Crash output cannot take the collection mutex or access non-atomic rows.
     // Publish only the largest interval of each series, with its strongest
     // measured overlapping phase; a torn row is skipped without spinning.
     struct CrashRow {
-        std::atomic<std::uint64_t> sequence{0}, frame{0}, epoch{0};
+        std::atomic<std::uint64_t> sequence{0}, frame{0}, epoch{0}, image_serial{0}, image_lifetime{0}, image_epoch{0};
         std::atomic<std::int64_t> begin{0}, end{0}, overlap{0};
         std::atomic<const char *> phase{nullptr}, route{nullptr};
         void publish(const Interval &value) {
             sequence.fetch_add(1, std::memory_order_acq_rel);
             frame.store(value.frame, std::memory_order_relaxed);
             epoch.store(value.epoch, std::memory_order_relaxed);
+            image_serial.store(value.image.serial, std::memory_order_relaxed);
+            image_lifetime.store(value.image.lifetime, std::memory_order_relaxed);
+            image_epoch.store(value.image.epoch, std::memory_order_relaxed);
             begin.store(nanoseconds(value.begin), std::memory_order_relaxed);
             end.store(nanoseconds(value.end), std::memory_order_relaxed);
             phase.store(value.reasons[0].span.phase, std::memory_order_relaxed);
@@ -86,6 +102,7 @@ class Session {
     std::size_t recent_next_{}, recent_size_{};
     std::uint64_t failed_sources_{}, missing_sources_{}, deliberate_pauses_{};
     bool paused_{};
+    Image current_image_{}, shown_image_{};
 
     static void attach(Interval &interval, const Span &span) {
         const auto begin = std::max(interval.begin, span.begin);
@@ -102,7 +119,7 @@ class Session {
             std::swap(reasons[i], reasons[i-1]);
     }
     void interval(Metric metric, std::uint64_t frame, std::uint64_t epoch, Time begin, Time end,
-                  std::uint64_t previous_frame = 0, std::uint64_t previous_epoch = 0) {
+                  std::uint64_t previous_frame = 0, std::uint64_t previous_epoch = 0, const Image *image = nullptr) {
         if (end < begin) return;
         const auto index = static_cast<unsigned>(metric);
         auto &series = series_[index];
@@ -115,18 +132,19 @@ class Session {
         const auto slot = std::min(series.retained++, worst_capacity - 1);
         series.retained = std::min(series.retained, worst_capacity);
         auto &entry = series.worst[slot];
-        entry = {frame, epoch, previous_frame, previous_epoch, begin, end, {}};
+        entry = {frame, epoch, previous_frame, previous_epoch, begin, end, {}, image ? *image : Image{}};
         for (std::size_t i = 0; i != recent_size_; ++i) attach(entry, recent_[i]);
         for (std::size_t i = slot; i && series.worst[i].duration() > series.worst[i-1].duration(); --i)
             std::swap(series.worst[i], series.worst[i-1]);
         crash_[index].publish(series.worst[0]);
     }
-    void observe_locked(Metric metric, std::uint64_t frame, std::uint64_t epoch, Time now) {
+    void observe_locked(Metric metric, std::uint64_t frame, std::uint64_t epoch, Time now, const Image *image = nullptr) {
         auto &previous = previous_[static_cast<unsigned>(metric)];
-        if (previous.valid && frame == previous.frame && epoch == previous.epoch && metric != Metric::present_gap) return;
+        const bool same = image ? previous.image.same(*image) : frame == previous.frame && epoch == previous.epoch;
+        if (previous.valid && same && metric != Metric::present_gap) return;
         if (!paused_ && previous.valid && now >= previous.time)
-            interval(metric, frame, epoch, previous.time, now, previous.frame, previous.epoch);
-        previous = {frame, epoch, now, !paused_};
+            interval(metric, frame, epoch, previous.time, now, previous.frame, previous.epoch, image);
+        previous = {frame, epoch, now, !paused_, image ? *image : Image{}};
     }
     Source *source(std::uint64_t frame, std::uint64_t epoch) {
         auto &entry = sources_[frame % sources_.size()];
@@ -138,13 +156,24 @@ public:
         std::lock_guard lock(mutex_);
         observe_locked(metric, frame, epoch, now);
     }
+    // A real display-bank selection, independent of Vblank/source token churn.
+    // The source thread latches this identity into each ordered transport ticket.
+    void image_selected(std::uint64_t frame, std::uint64_t epoch, std::uint64_t lifetime,
+                        std::uint64_t serial, std::uint32_t counter, Time now = Clock::now()) {
+        if (!serial || !epoch || !lifetime) return;
+        std::lock_guard lock(mutex_);
+        const Image image{serial, lifetime, epoch, counter, now};
+        if (current_image_.same(image)) return;
+        current_image_ = image;
+        observe_locked(Metric::image_publish_gap, frame, epoch, now, &image);
+    }
     // Source authoring is complete, immediately before the ordered FIFO post.
     // This precedes publication because the consumer may run before post returns.
     void ready(std::uint64_t frame, std::uint64_t epoch, Time now = Clock::now()) {
         if (!frame) return;
         std::lock_guard lock(mutex_);
         if (source(frame, epoch)) return;
-        sources_[frame % sources_.size()] = {frame, epoch, now, true, false, false};
+        sources_[frame % sources_.size()] = {frame, epoch, now, true, false, false, current_image_};
         observe_locked(Metric::source_ready_gap, frame, epoch, now);
     }
     // FIFO post returned. A source receipt can already exist; this timestamp
@@ -169,9 +198,15 @@ public:
         if (entry && entry->shown) return;
         if (entry) {
             entry->shown = true;
-            if (!paused_) interval(Metric::source_to_present, frame, epoch, entry->ready, now);
+            if (!paused_) interval(Metric::source_to_present, frame, epoch, entry->ready, now, 0, 0, &entry->image);
+            if (entry->image && !shown_image_.same(entry->image)) {
+                if (!paused_ && entry->image.selected != Time{})
+                    interval(Metric::image_to_present, frame, epoch, entry->image.selected, now, 0, 0, &entry->image);
+                observe_locked(Metric::new_image_present_gap, frame, epoch, now, &entry->image);
+                shown_image_ = entry->image;
+            }
         } else ++missing_sources_;
-        observe_locked(Metric::new_image_present_gap, frame, epoch, now);
+        observe_locked(Metric::source_present_gap, frame, epoch, now);
     }
     void phase(const Span &span) {
         if (!span.phase || span.end - span.begin < 1ms) return;
@@ -195,14 +230,17 @@ public:
         // An intentional quick-menu dwell is not a transition stall. Rearm
         // boundary clocks, preserving all prior session evidence and totals.
         previous_ = {};
-        if (!paused) for (auto &entry : sources_) entry.valid = false;
+        if (!paused) {
+            for (auto &entry : sources_) entry.valid = false;
+            current_image_.selected = {};
+        }
     }
     Series snapshot(Metric metric) const {
         std::lock_guard lock(mutex_);
         return series_[static_cast<unsigned>(metric)];
     }
     struct CrashSample {
-        std::uint64_t frame{}, epoch{};
+        std::uint64_t frame{}, epoch{}, image_serial{}, image_lifetime{}, image_epoch{};
         std::int64_t begin{}, end{}, overlap{};
         const char *phase{}, *route{};
     };
@@ -211,10 +249,13 @@ public:
         const auto sequence = entry.sequence.load(std::memory_order_acquire);
         if (!sequence || sequence & 1u) return false;
         out = {entry.frame.load(std::memory_order_relaxed), entry.epoch.load(std::memory_order_relaxed),
+               entry.image_serial.load(std::memory_order_relaxed), entry.image_lifetime.load(std::memory_order_relaxed),
+               entry.image_epoch.load(std::memory_order_relaxed),
                entry.begin.load(std::memory_order_relaxed), entry.end.load(std::memory_order_relaxed),
                entry.overlap.load(std::memory_order_relaxed), entry.phase.load(std::memory_order_relaxed),
                entry.route.load(std::memory_order_relaxed)};
-        return sequence == entry.sequence.load(std::memory_order_acquire);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        return sequence == entry.sequence.load(std::memory_order_relaxed);
     }
     void write(std::FILE *out) const {
         std::lock_guard lock(mutex_);
@@ -230,9 +271,11 @@ public:
                 series.retained ? ms(series.worst[0].duration()) : 0.0, series.retained);
             for (std::size_t n = 0; n != series.retained; ++n) {
                 const auto &entry = series.worst[n];
-                std::fprintf(out, "[session-timing-worst] metric=%s rank=%zu frame=%llu epoch=%llu previous_frame=%llu previous_epoch=%llu begin=%lld end=%lld ms=%.3f\n",
+                std::fprintf(out, "[session-timing-worst] metric=%s rank=%zu frame=%llu epoch=%llu previous_frame=%llu previous_epoch=%llu image_serial=%llu image_lifetime=%llu image_epoch=%llu image_counter=%u begin=%lld end=%lld ms=%.3f\n",
                     names[i], n + 1, static_cast<unsigned long long>(entry.frame), static_cast<unsigned long long>(entry.epoch),
                     static_cast<unsigned long long>(entry.previous_frame), static_cast<unsigned long long>(entry.previous_epoch),
+                    static_cast<unsigned long long>(entry.image.serial), static_cast<unsigned long long>(entry.image.lifetime),
+                    static_cast<unsigned long long>(entry.image.epoch), unsigned(entry.image.counter),
                     static_cast<long long>(nanoseconds(entry.begin)), static_cast<long long>(nanoseconds(entry.end)), ms(entry.duration()));
                 for (const auto &reason : entry.reasons) if (reason.span.phase)
                     std::fprintf(out, "[session-timing-phase] metric=%s rank=%zu phase=%s route=%s frame=%llu a=%llu b=%llu begin=%lld end=%lld overlap_ms=%.3f\n",

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "at1_session_timing.hpp"
+
 #include <array>
 #include <charconv>
 #include <chrono>
@@ -30,7 +32,7 @@ inline std::chrono::milliseconds threshold() {
 
 inline bool enabled() { return threshold() != 0ms; }
 
-enum class Counter { ee, original_ack };
+enum class Counter { ee, original_ack, source_publish };
 
 struct Event {
     const char *phase{}, *route{};
@@ -64,7 +66,7 @@ class History {
     std::array<Event, active_capacity> active_{};
     std::array<Event, history_capacity> recent_{};
     std::array<Capture, capture_limit> captures_{};
-    std::array<Time, 2> last_{};
+    std::array<Time, 3> last_{};
     Time overwritten_through_{};
     std::size_t recent_next_{}, recent_size_{}, capture_count_{}, active_omitted_{}, capture_omitted_{};
     std::uint64_t next_id_{};
@@ -149,10 +151,13 @@ public:
     void observe(Counter counter, std::uint64_t frame, Time now, Clock::duration limit) {
         std::lock_guard lock(mutex_);
         auto &last = last_[static_cast<std::size_t>(counter)];
-        const bool ee = counter == Counter::ee;
-        const Event point{ee ? "ee-frame" : "original-ack", ee ? "ee" : "present", frame, 0, 0, 0, now, now};
+        const auto index = static_cast<std::size_t>(counter);
+        static constexpr const char *phases[]{"ee-frame", "original-ack", "source-publish"};
+        static constexpr const char *gaps[]{"ee-gap", "original-ack-gap", "source-publish-gap"};
+        const char *route = counter == Counter::original_ack ? "present" : "ee";
+        const Event point{phases[index], route, frame, 0, 0, 0, now, now};
         if (last != Time{} && now - last >= limit)
-            capture({ee ? "ee-gap" : "original-ack-gap", point.route, frame, 0, 0, 0, last, now});
+            capture({gaps[index], route, frame, 0, 0, 0, last, now});
         last = now;
         add(point);
     }
@@ -187,10 +192,11 @@ inline History &history() {
 class Scope {
     std::size_t slot_ = History::invalid_slot;
     Clock::duration minimum_;
+    session_timing::Scope session_;
 
 public:
     Scope(const char *phase, const char *route, std::uint64_t frame = 0, std::uint64_t a = 0,
-          std::uint64_t b = 0, Clock::duration minimum = {}) : minimum_(minimum) {
+          std::uint64_t b = 0, Clock::duration minimum = {}) : minimum_(minimum), session_(phase, route, frame, a, b) {
         if (phase && enabled()) slot_ = history().begin(phase, route, frame, a, b, Clock::now());
     }
     Scope(const Scope &) = delete;
@@ -205,10 +211,12 @@ inline void mark(const char *phase, const char *route, std::uint64_t frame,
 }
 
 inline void observe(Counter counter, std::uint64_t frame) {
+    if (counter == Counter::ee) session_timing::session.observe(session_timing::Metric::ee_gap, frame);
     if (const auto limit = threshold(); limit != 0ms) history().observe(counter, frame, Clock::now(), limit);
 }
 
 inline void write(std::FILE *out) {
+    session_timing::session.write(out);
     if (enabled()) history().write(out);
 }
 

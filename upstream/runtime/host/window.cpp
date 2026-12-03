@@ -2651,6 +2651,7 @@ struct FrameLog {
 FrameLog g_frame_log;
 
 void on_vblank() {
+    ps2::hitch_history::observe(ps2::hitch_history::Counter::ee, ps2::frames_run());
     host_presentation::boundary.ee_vblank();
     show_speed();
     poll();
@@ -2658,6 +2659,7 @@ void on_vblank() {
     pace();
     if (g_frame_log.file) g_frame_log.frame(0.0, 0.0, queued_ms());
     if (g_menu.is_open()) {  // the quick menu: this thread is the window's too, so it answers the window while the game waits
+        const ps2::session_timing::Pause pause;
         const double since = audio_seconds();
         while (g_menu.is_open()) {
             poll();
@@ -2671,6 +2673,7 @@ void on_vblank() {
 // The quick menu with threads: the emulation thread waits here, at the end of its frame, until the menu closes.
 void hold_for_menu() {
     if (!g_menu_hold.load(std::memory_order_acquire)) return;
+    const ps2::session_timing::Pause pause;
     const ps2::hitch_history::Scope hold("menu-hold", "ee", ps2::frames_run());
     const double since = audio_seconds();
     while (g_menu_hold.load(std::memory_order_acquire)) std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -3412,11 +3415,11 @@ static void report_presentation_statistics() {
         std::fprintf(stderr,"[scene-capture] %s; original raster fallback, interpolation disabled\n",ok?"observation saved":"cannot save new observation file");
     }
     const auto s = host_presentation::boundary.snapshot();
-    std::fprintf(stderr, "[window-stats] ee=%llu presents=%llu failed=%llu capped=%llu intervals=%llu interval_total_ms=%.3f p95_ms=%.3f max_ms=%.3f median_ms=%.3f p99_ms=%.3f recent_intervals=%zu\n",
+    std::fprintf(stderr, "[window-stats] ee=%llu presents=%llu failed=%llu capped=%llu intervals=%llu interval_total_ms=%.3f p95_ms=%.3f max_ms=%.3f median_ms=%.3f p99_ms=%.3f recent_intervals=%zu session_max_ms=%.3f\n",
                  static_cast<unsigned long long>(s.ee), static_cast<unsigned long long>(s.presents),
                  static_cast<unsigned long long>(s.failed), static_cast<unsigned long long>(s.capped),
                  static_cast<unsigned long long>(s.intervals), s.interval_ms, s.p95_ms, s.max_ms,
-                 s.median_ms, s.p99_ms, s.recent_intervals);
+                 s.median_ms, s.p99_ms, s.recent_intervals, s.session_max_ms);
     if (s.deadline_samples)
         std::fprintf(stderr, "[present-deadline] recent_slots=%zu late_p95_ms=%.3f late_p99_ms=%.3f resyncs=%llu\n",
                      s.deadline_samples, s.deadline_p95_ms, s.deadline_p99_ms,
@@ -3475,6 +3478,7 @@ int run_window(const std::function<int()> &emulate) {
 #endif
         report_presentation_statistics();
         if(ps2::tail_trace::defer_slow_steps()) ps2::tail_trace::slow_journal().finish(stderr);
+        ps2::hitch_history::write(stderr);
         host_presentation::finish_source_ack_route();
 #ifdef __APPLE__
         destroy_metal_view();
@@ -3522,8 +3526,7 @@ int run_window(const std::function<int()> &emulate) {
             if (trace_edge) ps2::tail_trace::event("ee-source-edge",source,0,0,t1,released_at);
         }
         hold_for_menu();
-        if (ps2::hitch_history::enabled())
-            ps2::hitch_history::observe(ps2::hitch_history::Counter::ee, ps2::frames_run());
+        ps2::hitch_history::observe(ps2::hitch_history::Counter::ee, ps2::frames_run());
         if (ps2::hitch::on()) {  // PS2_HITCH_LOG=<ms>: a frame of the emulation thread that took long, and what it waited for (docs/hitches.md)
             static auto last = WaitLog::Clock::now();
             static double last_cpu = ps2::hitch::thread_cpu_ms();

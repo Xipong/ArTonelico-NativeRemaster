@@ -60,7 +60,7 @@ int main() {
     assert(ready.worst[0].reasons[1].overlap == 80ms); // overlapping durations are never summed
     const auto published = trace.snapshot(Metric::source_publish_gap);
     assert(published.worst[0].duration() == 202ms);
-    const auto shown = trace.snapshot(Metric::new_image_present_gap);
+    const auto shown = trace.snapshot(Metric::source_present_gap);
     assert(shown.samples == 2001 && shown.worst[0].duration() == 216ms);
     const auto delay = trace.snapshot(Metric::source_to_present);
     assert(delay.samples == 2002 && delay.worst[0].duration() == 20ms);
@@ -84,8 +84,44 @@ int main() {
     trace.ready(2, 4, base + 140s);
     trace.published(2, 4, base + 140s + 1ms);
     trace.acknowledged(2, 4, true, base + 140s + 2ms);
-    assert(trace.snapshot(Metric::new_image_present_gap).worst[0].duration() < 100s);
+    assert(trace.snapshot(Metric::source_present_gap).worst[0].duration() < 100s);
     trace.write(stdout);
+
+    // Vblank tokens keep flowing, but the game selects no new display image.
+    // Transport cadence is healthy while authored-image cadence must expose it.
+    Session authored;
+    authored.image_selected(100, 10, 20, 1, 7, base);
+    for (unsigned n = 1; n <= 1000; ++n) {
+        const auto now = base + (n-1) * 16ms;
+        authored.ready(n, 3, now);
+        authored.published(n, 3, now + 1ms);
+        authored.acknowledged(n, 3, true, now + 2ms);
+        authored.observe(Metric::present_gap, n, 3, now + 2ms);
+    }
+    assert(authored.snapshot(Metric::source_present_gap).samples == 999);
+    assert(authored.snapshot(Metric::source_present_gap).worst[0].duration() == 16ms);
+    assert(authored.snapshot(Metric::new_image_present_gap).samples == 0);
+    assert(authored.snapshot(Metric::image_to_present).samples == 1);
+    authored.image_selected(1100, 10, 20, 2, 8, base + 16s);
+    authored.ready(1001, 3, base + 16s + 1ms);
+    authored.image_selected(1101, 10, 20, 3, 9, base + 16s + 2ms);
+    authored.acknowledged(1001, 3, true, base + 16s + 9ms);
+    const auto images = authored.snapshot(Metric::new_image_present_gap);
+    assert(images.samples == 1 && images.worst[0].duration() == 16s + 7ms);
+    assert(images.worst[0].frame == 1001 && images.worst[0].epoch == 3);
+    assert(images.worst[0].image.serial == 2 && images.worst[0].image.lifetime == 20);
+    assert(images.worst[0].image.epoch == 10 && images.worst[0].image.counter == 8);
+    assert(authored.snapshot(Metric::image_publish_gap).worst[0].duration() == 16s);
+    assert(authored.snapshot(Metric::image_to_present).worst[0].duration() == 9ms);
+    authored.ready(1002, 3, base + 16s + 16ms);
+    authored.acknowledged(1002, 3, true, base + 16s + 18ms);
+    assert(authored.snapshot(Metric::new_image_present_gap).samples == 2);
+    assert(authored.snapshot(Metric::image_to_present).worst[0].image.serial == 3);
+    // A replacement resource lifetime is distinct even when serial/counter repeat.
+    authored.image_selected(1102, 11, 21, 3, 9, base + 16s + 19ms);
+    authored.ready(1003, 3, base + 16s + 20ms);
+    authored.acknowledged(1003, 3, true, base + 16s + 22ms);
+    assert(authored.snapshot(Metric::new_image_present_gap).samples == 3);
 
     Session concurrent;
     std::thread producer([&] {

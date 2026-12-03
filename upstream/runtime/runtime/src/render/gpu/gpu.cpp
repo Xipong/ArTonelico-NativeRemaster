@@ -266,6 +266,7 @@ void acknowledge_present(std::uint64_t frame,bool success,WindowReceipts receipt
     if (source) {
         native_pointer_presented(source,success,source_viewport_matches,side,std::move(geometry));
         source_ledger.record(success ? "ack-shown" : "ack-failed",scanout,frame);
+        session_timing::session.acknowledged(scanout, native_pointer_source_timeline(source), success);
         if (success) hitch_history::observe(hitch_history::Counter::original_ack, scanout);
     }
     if (success && source_viewport_matches && side && tail_trace::includes(scanout)) {

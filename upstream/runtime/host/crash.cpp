@@ -6,6 +6,7 @@
 #include "crash.hpp"
 
 #include "ps2/crash.hpp"
+#include "ps2/at1_session_timing.hpp"
 
 #include <cstdint>
 #include <initializer_list>
@@ -752,6 +753,19 @@ void write_report(const char *head, bool stack) {
         l.put("[crash] game: not started yet").end();
     }
     if (stack) print_stack(1);
+    for (std::size_t i = 0; i != ps2::session_timing::metric_count; ++i) {
+        ps2::session_timing::Session::CrashSample sample;
+        if (!ps2::session_timing::session.crash_sample(static_cast<ps2::session_timing::Metric>(i), sample)) continue;
+        l.put("[crash-timing] metric=").put(ps2::session_timing::names[i])
+            .put(" frame=").dec(sample.frame).put(" epoch=").dec(sample.epoch)
+            .put(" image_serial=").dec(sample.image_serial).put(" image_lifetime=").dec(sample.image_lifetime)
+            .put(" image_epoch=").dec(sample.image_epoch)
+            .put(" begin_ns=").dec(static_cast<std::uint64_t>(sample.begin))
+            .put(" end_ns=").dec(static_cast<std::uint64_t>(sample.end))
+            .put(" phase=").put(sample.phase ? sample.phase : "unattributed")
+            .put(" route=").put(sample.route ? sample.route : "unknown")
+            .put(" overlap_ns=").dec(static_cast<std::uint64_t>(sample.overlap)).end();
+    }
 }
 
 // A second crash while the report is written: what was found so far, as it is.
