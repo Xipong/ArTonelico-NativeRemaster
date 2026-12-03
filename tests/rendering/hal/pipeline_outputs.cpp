@@ -414,6 +414,113 @@ void integer_clear_output(At1HalTextureFormat format, unsigned channels) {
     std::printf("PASS %u-channel integer attachment clear preserves integer values\n", channels);
 }
 
+void partial_depth_clear(bool separate_encoders) {
+    auto depth = texture(At1HalTextureFormat_Depth32Float,
+                         At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc);
+    auto depth_view = at1HalTextureCreateView(depth, nullptr);
+    assert(depth_view);
+    auto ds = AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    ds.view = depth_view;
+    ds.depthLoadOp = At1HalLoadOp_Clear;
+    ds.depthStoreOp = At1HalStoreOp_Discard;
+    ds.depthClearValue = .75f;
+    auto desc = AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
+    desc.depthStencilAttachment = &ds;
+    auto encoder = at1HalBeginEncoding(device, nullptr);
+    auto pass = at1HalEncoderBeginRenderPass(encoder, &desc);
+    assert(pass);
+    at1HalRenderPassEnd(pass);
+    at1HalRenderPassRelease(pass);
+    if (separate_encoders) {
+        submit(encoder);
+        encoder = at1HalBeginEncoding(device, nullptr);
+    }
+
+    // The smaller color attachment restricts the render area. A depth clear
+    // now overwrites only this rectangle; discarded texels outside it are zero.
+    auto small_desc = AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+    small_desc.size = {width / 2, height / 2, 1};
+    small_desc.format = At1HalTextureFormat_RGBA8Unorm;
+    small_desc.usage = At1HalTextureUsage_RenderAttachment;
+    auto small = at1HalDeviceCreateTexture(device, &small_desc);
+    assert(small);
+    auto small_view = at1HalTextureCreateView(small, nullptr);
+    assert(small_view);
+    auto color = AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    color.view = small_view;
+    color.loadOp = At1HalLoadOp_Clear;
+    color.storeOp = At1HalStoreOp_Store;
+    desc.colorAttachmentCount = 1;
+    desc.colorAttachments = &color;
+    ds.depthStoreOp = At1HalStoreOp_Store;
+    ds.depthClearValue = .25f;
+    pass = at1HalEncoderBeginRenderPass(encoder, &desc);
+    assert(pass);
+    at1HalRenderPassEnd(pass);
+    at1HalRenderPassRelease(pass);
+    at1HalTextureViewRelease(small_view);
+    at1HalTextureRelease(small);
+    at1HalTextureViewRelease(depth_view);
+    const auto pixels = readback(encoder, depth);
+    for (unsigned y = 0; y < height; ++y) {
+        for (unsigned x = 0; x < width; ++x) {
+            float value{};
+            std::memcpy(&value, pixels[y * width + x].data(), sizeof(value));
+            const float expected = x < width / 2 && y < height / 2 ? .25f : 0.f;
+            if (value != expected) {
+                std::fprintf(stderr, "partial depth clear separate=%u (%u,%u): got %g, expected %g\n",
+                             separate_encoders, x, y, value, expected);
+                std::abort();
+            }
+        }
+    }
+    std::printf("PASS partial depth clear initializes discarded texels outside render area (separate=%u)\n",
+                separate_encoders);
+}
+
+void partial_resolve_output() {
+    auto target = texture(At1HalTextureFormat_RGBA8Unorm,
+                          At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc);
+    auto view = at1HalTextureCreateView(target, nullptr);
+    assert(view);
+    auto encoder = at1HalBeginEncoding(device, nullptr);
+    color_pass(encoder, view, At1HalLoadOp_Clear, At1HalStoreOp_Discard, {1, 0, 0, 1});
+
+    auto small_desc = AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+    small_desc.size = {width / 2, height / 2, 1};
+    small_desc.sampleCount = 4;
+    small_desc.format = At1HalTextureFormat_RGBA8Unorm;
+    small_desc.usage = At1HalTextureUsage_RenderAttachment;
+    auto small = at1HalDeviceCreateTexture(device, &small_desc);
+    assert(small);
+    auto small_view = at1HalTextureCreateView(small, nullptr);
+    assert(small_view);
+    auto color = AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    color.view = small_view;
+    color.resolveTarget = view;
+    color.loadOp = At1HalLoadOp_Clear;
+    color.storeOp = At1HalStoreOp_Discard;
+    color.clearValue = {0, 1, 0, 1};
+    auto desc = AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
+    desc.colorAttachmentCount = 1;
+    desc.colorAttachments = &color;
+    auto pass = at1HalEncoderBeginRenderPass(encoder, &desc);
+    assert(pass);
+    at1HalRenderPassEnd(pass);
+    at1HalRenderPassRelease(pass);
+    at1HalTextureViewRelease(small_view);
+    at1HalTextureRelease(small);
+    at1HalTextureViewRelease(view);
+    const auto pixels = readback(encoder, target);
+    for (unsigned y = 0; y < height; ++y) {
+        for (unsigned x = 0; x < width; ++x) {
+            const Pixel expected = x < width / 2 && y < height / 2 ? Pixel{0, 255, 0, 255} : Pixel{};
+            assert(pixels[y * width + x] == expected);
+        }
+    }
+    std::puts("PASS partial MSAA resolve initializes discarded texels outside render area");
+}
+
 void discard_output(bool separate_encoders) {
     auto target = texture(At1HalTextureFormat_RGBA8Unorm,
                           At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc);
@@ -750,6 +857,7 @@ int main(int argc, char **argv){
     color_output(false);color_output(false,1);if(dual)color_output(true);else std::puts("SKIP dual-source blend: adapter lacks feature");
     stencil_output();blend_default();stencil_output(true);override_output();
     integer_mask_after_depth(false);integer_mask_after_depth(true);
+    partial_depth_clear(false);partial_depth_clear(true);partial_resolve_output();
     integer_clear_output(At1HalTextureFormat_RG32Uint,2);integer_clear_output(At1HalTextureFormat_RGBA32Uint,4);
     discard_output(false);discard_output(true);aliased_attachments();dynamic_binding_lifetime();unused_attachment_binding();whole_mip_chain();
     at1HalDevicePoll(device,true,nullptr);assert(!errors);

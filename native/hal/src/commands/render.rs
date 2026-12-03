@@ -519,6 +519,10 @@ pub unsafe extern "C" fn at1HalRenderPassSetStencilReference(h: At1HalRenderPass
 }
 
 impl RenderState {
+    fn covers_view(&self, view: &TextureView) -> bool {
+        self.extent.width == (view.texture.size.width >> view.range.base_mip_level).max(1)
+            && self.extent.height == (view.texture.size.height >> view.range.base_mip_level).max(1)
+    }
     unsafe fn begin_native(&mut self, encoder: &mut EncoderState) -> bool {
         let color_access = image_access(
             vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
@@ -528,10 +532,7 @@ impl RenderState {
         for color in self.colors.iter().flatten() {
             let full = !self.continued
                 && color.load == At1HalLoadOp_Clear
-                && self.extent.width
-                    == (color.view.texture.size.width >> color.view.range.base_mip_level).max(1)
-                && self.extent.height
-                    == (color.view.texture.size.height >> color.view.range.base_mip_level).max(1);
+                && self.covers_view(&color.view);
             encoder.use_texture(
                 &color.view.texture,
                 color.view.range,
@@ -550,7 +551,11 @@ impl RenderState {
                     &resolve.texture,
                     resolve.range,
                     color_access,
-                    vk::ImageAspectFlags::COLOR,
+                    if self.covers_view(resolve) {
+                        vk::ImageAspectFlags::COLOR
+                    } else {
+                        vk::ImageAspectFlags::empty()
+                    },
                 );
                 if !self.continued {
                     encoder.keep(Keep::View(resolve.clone()));
@@ -559,7 +564,7 @@ impl RenderState {
         }
         if let Some(depth) = &self.depth {
             let mut overwritten = vk::ImageAspectFlags::empty();
-            if !self.continued {
+            if !self.continued && self.covers_view(&depth.view) {
                 if depth.depth_load == At1HalLoadOp_Clear {
                     overwritten |= vk::ImageAspectFlags::DEPTH;
                 }
