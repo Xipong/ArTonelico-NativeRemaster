@@ -963,7 +963,7 @@ std::uint64_t pc_pipeline_key(const pc_material::Material &material,
         (std::uint64_t(pass.depth_write)<<17) | (std::uint64_t(pass.alpha_only)<<18) |
         (std::uint64_t(pass.dual_source)<<19) | (std::uint64_t(material.premultiply)<<20) |
         (std::uint64_t(material.uses_alpha_factor())<<22) | (std::uint64_t(replacement)<<23) |
-        (std::uint64_t(path)<<24);
+        (std::uint64_t(path)<<24) | (std::uint64_t(material.exact_texel_filter)<<28);
 }
 
 At1HalShaderModule pc_dual_module() {
@@ -1018,6 +1018,7 @@ At1HalRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     const At1HalConstantEntry constants[]{
         {sv("PC_MATERIAL"),1.0},
         {sv("PC_COVERAGE"),double(pass.gate)},
+        {sv("PC_EXACT_TEXEL_FILTER"),double(material.exact_texel_filter)},
         {sv("PC_PREMULTIPLY"),pass.alpha_only ? 0.0 : double(material.premultiply)},
         {sv("PC_FACTOR_ALPHA"),double(material.uses_alpha_factor() && !pass.alpha_only && !pass.dual_source)},
         {sv("PC_SCENE_RGBA8"),double(replacement)},
@@ -1541,6 +1542,8 @@ struct WorldMaterial {
     std::array<std::uint32_t,kHwSetup> setup{};
     Look look;
     pc_material::AuthoredRaster authored;
+    std::optional<std::array<unsigned,4>> atlas_taps;
+    pc_material::AlphaRange atlas_alpha;
     SceneBuffer buffer;
     std::uint32_t setup_words{};
     std::shared_ptr<DecodedTexture> texture;
@@ -5579,11 +5582,28 @@ void scene_world_draw(const SceneWorldDraw &draw) {
                 std::span<const std::uint32_t>{};
             if(scene_material_af(words.data(),primitive.data(),image))words[41]|=1048576u;
         }
+        std::optional<std::array<unsigned,4>> atlas_taps;
+        const bool qmap=(object.resource&0xff00000000000000ull)==scene_source::field_qmap_resource &&
+            object.source.version==scene_source::qmap_version &&
+            (object.source.kind==scene_source::qmap_rectangle || object.source.kind==scene_source::qmap_quad);
+        if (draw.native_image && draw.native_image->palette && !draw.replacement &&
+            (qmap || object.atlas_cell) && object.geometry->count<=4 && !object.program &&
+            !object.floor_plane_count) {
+            const auto &first=object.geometry->vertices.front().uv;
+            std::array<float,4> uv{first[0],first[1],first[0],first[1]};
+            for (const auto &vertex:object.geometry->vertices) for (unsigned axis=0;axis<2;++axis) {
+                uv[axis]=std::min(uv[axis],vertex.uv[axis]);
+                uv[axis+2]=std::max(uv[axis+2],vertex.uv[axis]);
+            }
+            std::array<unsigned,4> taps{};
+            if (native_sprite_sampling::atlas_opacity_taps(words.data(),uv,taps)) atlas_taps=taps;
+        }
         if (!parameters.material || parameters.material->setup!=words || !same_image ||
-            parameters.material->native_image!=draw.native_image) {
+            parameters.material->native_image!=draw.native_image || parameters.material->atlas_taps!=atlas_taps) {
             auto material=std::make_shared<WorldMaterial>();
             material->setup=words; material->look=look;
             material->authored=pc_material::decode(words.data());
+            material->atlas_taps=atlas_taps;
             if (!material->authored.pose_dependent())
                 material->pc_plans[0].material=pc_material::compile(material->authored);
             material->native_image=draw.native_image;
@@ -8080,7 +8100,8 @@ public:
             "[world-object-path] route=%s source=%llu next=%llu serial=%llu stream=%llu ordinal=%u "
             "lifetime=%llu instance=%llu resource=%llu mesh=%llu setup=%016llx image=%016llx decision=%s "
             "depth_owner=%llu depth_mask=%08x depth_domain=%u depth_compare=%u effect=%u "
-            "coverage=%u alpha_compare=%u alpha_ref=%u native=%u indirect=%u gpu_cull=%u color_snapshot=%u depth_snapshot=%u "
+            "coverage=%u alpha_compare=%u alpha_ref=%u afail=%u texture_format=%x atlas=%u atlas_min=%u atlas_max=%u atlas_fold=%u "
+            "native=%u indirect=%u gpu_cull=%u color_snapshot=%u depth_snapshot=%u "
             "vertices=%u instances=%u step=%u scissor=%u,%u,%u,%u\n",
             id.route,draw_trace::number(id.source),draw_trace::number(id.next),
             draw_trace::number(id.serial),draw_trace::number(stream_),ordinal,
@@ -8088,7 +8109,9 @@ public:
             draw_trace::number(object.resource),draw_trace::number(node.mesh->source->revision),
             draw_trace::number(setup),draw_trace::number(image),decision,draw_trace::number(depth.resource),
             depth_mask,domain,unsigned(material.depth),unsigned(material.effect),gates,unsigned(material.alpha),unsigned(material.reference),
-            unsigned(paint && paint->native),unsigned(paint && paint->indirect),unsigned(paint && paint->cull),
+            unsigned(node.material->authored.alpha_fail),node.material->setup[14],unsigned(node.material->atlas_alpha.known),
+            node.material->atlas_alpha.minimum,node.material->atlas_alpha.maximum,
+            unsigned(material.exact_texel_filter),unsigned(paint && paint->native),unsigned(paint && paint->indirect),unsigned(paint && paint->cull),
             unsigned(paint && paint->copy_color),unsigned(paint && paint->copy_depth),vertices,instances,
             paint ? paint->count : 0,scissor[0],scissor[1],scissor[2],scissor[3]);
     }
@@ -8660,6 +8683,7 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
     const auto &material=*node.material;
     const auto &raster=material.authored;
     pc_material::Inputs inputs{.dual_source=g_gpu.pc_dual_source};
+    pc_material::AlphaRange atlas_alpha;
     if (raster.needs_opacity()) {
         auto vertices=pc_material::AlphaRange{node.mesh->alpha_min,node.mesh->alpha_max,true};
         if (state.floor_info[0]) vertices=pc_material::AlphaRange::constant(128);
@@ -8670,8 +8694,14 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
                 program.info[0]==9 || program.info[0]==10 ? program.color[3] : 1.f);
         }
         const auto texture=material.replacement ? material.replacement->texture : node.texture;
+        const auto tint=sample.object.tint>>24;
         inputs.source_alpha=pc_material::shaded_alpha(raster,
-            texture ? texture->alpha : pc_material::AlphaRange{},vertices,sample.object.tint>>24);
+            texture ? texture->alpha : pc_material::AlphaRange{},vertices,tint);
+        if (material.atlas_alpha.known && raster.alpha_fail==1 &&
+            !sample.object.program && !state.floor_info[0] &&
+            sample.object.geometry==node.source.object.geometry &&
+            sample.object.uv_transform==std::array{1.f,1.f,0.f,0.f})
+            atlas_alpha=pc_material::shaded_alpha(raster,material.atlas_alpha,vertices,tint);
     }
     if (raster.needs_rgb()) {
         const bool bounded_fog=(state.floor_info[0] || sample.object.program || node.mesh->byte_fog) &&
@@ -8679,7 +8709,9 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
         inputs.source_rgb=pc_material::shaded_rgb(raster,state.floor_info[0] ? 128u : 255u,
             sample.object.tint,bounded_fog);
     }
-    const auto proof=pc_material::prove(raster,inputs);
+    auto proof=pc_material::prove(raster,inputs);
+    if (proof.coverage_outcome==-1 && atlas_alpha.known)
+        proof.atlas_coverage=pc_material::coverage(raster.alpha,raster.reference,atlas_alpha);
     if (source) node.source_pc_proof=proof;
     return proof;
 }
@@ -8827,6 +8859,13 @@ bool prepare_world_coverage(const WorldInstance &node,const WorldInstance &right
     };
     if (!prepare(mixed) || !prepare(material(pc_material::AlphaRange::constant(interval.minimum))) ||
         !prepare(material(pc_material::AlphaRange::constant(interval.maximum)))) return false;
+    if (owner.atlas_alpha.known && raster.alpha_fail==1 && mixed.pass_count>1) {
+        auto proof=pc_material::prove(raster,{interval,g_gpu.pc_dual_source,pc_material::RgbRange::bytes});
+        for (const int outcome:{0,1}) {
+            proof.atlas_coverage=outcome;
+            if (!prepare(pc_material::compile_proven(raster,proof))) return false;
+        }
+    }
     // EQUAL/NOT_EQUAL can have the same outcome at both interval ends and
     // the opposite one at the reference. Include that interior outcome too.
     const auto reference=raster.reference;
@@ -10737,7 +10776,13 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             auto &node=*op.world;
             auto &material=*node.material;
             if(material.native_image && !material.replacement) {
-                if(!material.texture)material.texture=native_texture_decoder.acquire(*material.native_image);
+                if (!material.texture) {
+                    material.texture=native_texture_decoder.acquire(*material.native_image);
+                    if (material.atlas_taps) {
+                        const auto [left,top,right,bottom]=*material.atlas_taps;
+                        material.atlas_alpha=material.texture->atlas_opacity.range(left,top,right,bottom);
+                    }
+                }
                 node.texture=material.texture;
             } else if (!material.replacement && source_needs_decode(material.setup.data(),false)) {
                 throw std::runtime_error("World material has no owned image");

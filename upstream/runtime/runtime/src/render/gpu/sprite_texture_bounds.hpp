@@ -62,6 +62,38 @@ inline void apply_atlas_u(std::uint32_t *s,std::uint32_t bounds) noexcept {
     s[7]=(s[7]&~(3u<<24))|(2u<<24);s[18]=bounds;
 }
 
+// These are the immutable source vertex UV extrema, after the authored
+// texture address policy has been selected. A bilinear tap can reach a
+// neighboring row or column on either side. Keep a whole repeat axis when
+// the interval crosses its seam; the original address rules remain intact.
+inline bool atlas_opacity_taps(const std::uint32_t *s,
+        const std::array<float,4> &uv,std::array<unsigned,4> &taps) noexcept {
+    constexpr unsigned required=2u|16u|16384u;
+    if ((s[0]&required)!=required || s[52] || (s[41]&~(1048576u|262144u|4u))) return false;
+    for (unsigned axis=0;axis<2;++axis) {
+        const auto first=uv[axis],last=uv[axis+2];
+        const auto exponent=(s[15]>>(8*axis))&255u;
+        if (!(first>=-4096.f && last<=4096.f && first<=last) || exponent>11) return false;
+        int lo=int(std::floor(first))-1,hi=int(std::ceil(last));
+        const int extent=1u<<exponent;
+        const auto mode=(s[7]>>(24+2*axis))&3u;
+        const auto region=s[18+axis];
+        const int mn=region&65535u,mx=region>>16;
+        if (mode==3u) {
+            lo=mx;hi=mn|mx;
+        } else if (mode==2u) {
+            if (mn>mx) return false;
+            lo=std::clamp(lo,mn,mx);hi=std::clamp(hi,mn,mx);
+        } else if (mode==0u && (lo<0 || hi>=extent)) {
+            lo=0;hi=extent-1;
+        } else {
+            lo=std::clamp(lo,0,extent-1);hi=std::clamp(hi,0,extent-1);
+        }
+        taps[axis]=unsigned(lo);taps[axis+2]=unsigned(hi);
+    }
+    return true;
+}
+
 namespace detail {
 // Authored one-texel-per-cell sprites use half-texel UV centers.
 // Their continuous PC edge may reach the next atlas row/column even though no

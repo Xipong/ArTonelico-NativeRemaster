@@ -62,7 +62,7 @@ def test_material_footprint_charts(tmp_path):
 #include <cassert>
 int main() {
     using namespace native_sprite_sampling;
-    std::array<unsigned,52> setup{};
+    std::array<unsigned,53> setup{};
     // Equal endpoints do not imply equal coverage: the authored cell chart
     // covers four point taps, while a continuous rectangle reaches a fifth.
     assert(point_span(7,4,8,72)==(3u<<16));
@@ -89,8 +89,17 @@ int main() {
     assert(((setup[7]>>24)&3u)==2 && setup[18]==atlas);
     assert(!atlas_u_bounds(setup.data(),{6,5,29,41},atlas));
     assert(!atlas_u_bounds(setup.data(),{7,5,30,41},atlas));
-    setup[7]=3u<<24;
+    std::array<unsigned,4> taps{};
+    assert((atlas_opacity_taps(setup.data(),{7.f,5.f,30.f,42.f},taps) &&
+            taps==std::array<unsigned,4>{7,4,29,42}));
+    assert((atlas_opacity_taps(setup.data(),{7.f,0.f,30.f,42.f},taps) &&
+            taps==std::array<unsigned,4>{7,0,29,255}));
+    setup[7]=3u<<24;setup[18]=7u|(240u<<16);
     assert(!atlas_u_bounds(setup.data(),{7,5,29,41},atlas));
+    assert((atlas_opacity_taps(setup.data(),{7.f,5.f,30.f,42.f},taps) &&
+            taps==std::array<unsigned,4>{240,4,247,42}));
+    setup[52]=1;
+    assert(!atlas_opacity_taps(setup.data(),{7.f,5.f,30.f,42.f},taps));
 }
 ''')
     subprocess.run(['g++', '-std=c++20', '-Wall', '-Wextra', '-Werror',
