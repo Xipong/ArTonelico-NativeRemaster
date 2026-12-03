@@ -487,9 +487,14 @@ impl SurfaceFrame {
             present = present.push(&mut present_fences);
         }
         let _queue = generation.device.state.lock();
+        trace_vulkan(format_args!(
+            "begin vkQueuePresentKHR image={} slot={} submission={}",
+            self.image, self.slot, self.submitted()
+        ));
         let result = generation
             .loader
             .queue_present(generation.device.queue, &present);
+        trace_vulkan(format_args!("end vkQueuePresentKHR result={result:?}"));
         if matches!(
             result,
             Ok(_) | Err(vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::ERROR_SURFACE_LOST_KHR)
@@ -1428,12 +1433,15 @@ pub unsafe extern "C" fn at1HalSurfaceGetCurrentTexture(
             return;
         }
     }
-    match generation.loader.acquire_next_image(
+    trace_vulkan(format_args!("begin vkAcquireNextImageKHR slot={slot} timeout={timeout}"));
+    let result = generation.loader.acquire_next_image(
         generation.raw,
         timeout,
         generation.slots[slot].acquire,
         vk::Fence::null(),
-    ) {
+    );
+    trace_vulkan(format_args!("end vkAcquireNextImageKHR result={result:?}"));
+    match result {
         Ok((image, suboptimal)) => {
             if image as usize >= generation.images.len() {
                 generation.poisoned.store(true, Ordering::Release);
