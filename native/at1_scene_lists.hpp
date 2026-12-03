@@ -580,7 +580,7 @@ inline void model_pass(Cpu &c,unsigned pc,unsigned depth) {
                 c.budget-=23;
             }
             ++pass->ordinal; c.budget-=4;
-            if(pass->ordinal<pass->models.count && detail::pause(c,pc))return;
+            if(pass->ordinal<pass->models.count && detail::pause(c,0x150304))return;
         }
         std::sort(pass->entries.begin(),pass->entries.end());
         pass->drew=false;
