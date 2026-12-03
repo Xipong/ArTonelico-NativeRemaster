@@ -1565,6 +1565,21 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                     }
                 }
             }
+            if device.vk_features.independent_blend == vk::FALSE
+                && blend_attachments.windows(2).any(|pair| {
+                    let (a, b) = (&pair[0], &pair[1]);
+                    a.blend_enable != b.blend_enable
+                        || a.src_color_blend_factor != b.src_color_blend_factor
+                        || a.dst_color_blend_factor != b.dst_color_blend_factor
+                        || a.color_blend_op != b.color_blend_op
+                        || a.src_alpha_blend_factor != b.src_alpha_blend_factor
+                        || a.dst_alpha_blend_factor != b.dst_alpha_blend_factor
+                        || a.alpha_blend_op != b.alpha_blend_op
+                        || a.color_write_mask != b.color_write_mask
+                })
+            {
+                return Err("independentBlend is required for differing color attachment blend states or write masks".into());
+            }
             let blend =
                 vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_attachments);
             let mut depth_state = vk::PipelineDepthStencilStateCreateInfo::default();

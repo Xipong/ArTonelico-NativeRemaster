@@ -1318,6 +1318,21 @@ mod tests {
         vk::FALSE
     }
 
+    unsafe extern "C" fn count_expected_capability_error(
+        _: *const At1HalDevice,
+        kind: At1HalErrorType,
+        message: At1HalStringView,
+        userdata: *mut std::ffi::c_void,
+    ) {
+        let message = str_view(message);
+        let expected = kind == At1HalErrorType_Validation && message.contains("independentBlend");
+        (&*userdata.cast::<AtomicUsize>())
+            .fetch_add(if expected { 1 } else { 1000 }, Ordering::Relaxed);
+        if !expected {
+            eprintln!("[baseline-unexpected-error] {message}");
+        }
+    }
+
     unsafe extern "C" fn map_complete(
         status: At1HalMapAsyncStatus,
         _: At1HalStringView,
@@ -1419,24 +1434,47 @@ mod tests {
             targets: &color,
             ..Default::default()
         };
-        let graphics = at1HalDeviceCreateRenderPipeline(
-            device,
-            &At1HalRenderPipelineDescriptor {
-                vertex: At1HalVertexState {
-                    module: shader,
-                    entryPoint: message_view("vs"),
-                    ..Default::default()
-                },
-                fragment: &fragment,
-                multisample: At1HalMultisampleState {
-                    count: 1,
-                    mask: u32::MAX,
-                    ..Default::default()
-                },
+        let graphics_desc = At1HalRenderPipelineDescriptor {
+            vertex: At1HalVertexState {
+                module: shader,
+                entryPoint: message_view("vs"),
                 ..Default::default()
             },
-        );
+            fragment: &fragment,
+            multisample: At1HalMultisampleState {
+                count: 1,
+                mask: u32::MAX,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let graphics = at1HalDeviceCreateRenderPipeline(device, &graphics_desc);
         assert!(!graphics.is_null());
+        let mut targets = [color, color];
+        let mrt_fragment = At1HalFragmentState {
+            targetCount: targets.len(),
+            targets: targets.as_ptr(),
+            ..fragment
+        };
+        let mrt_desc = At1HalRenderPipelineDescriptor {
+            fragment: &mrt_fragment,
+            ..graphics_desc
+        };
+        // independentBlend is disabled on this real VkDevice. Identical MRT
+        // states are valid; differing write masks must fail before Vulkan.
+        let identical = at1HalDeviceCreateRenderPipeline(device, &mrt_desc);
+        assert!(!identical.is_null());
+        at1HalRenderPipelineRelease(identical);
+        targets[1].writeMask = At1HalColorWriteMask_Red;
+        let different_fragment = At1HalFragmentState {
+            targets: targets.as_ptr(),
+            ..mrt_fragment
+        };
+        let different_desc = At1HalRenderPipelineDescriptor {
+            fragment: &different_fragment,
+            ..graphics_desc
+        };
+        assert!(at1HalDeviceCreateRenderPipeline(device, &different_desc).is_null());
         at1HalShaderModuleRelease(shader);
         for (pipeline, expected) in compute {
             let output = at1HalDeviceCreateBuffer(
@@ -1572,6 +1610,7 @@ mod tests {
     fn baseline_shader_modules_compute_and_graphics_readback() {
         unsafe {
             let errors = AtomicUsize::new(0);
+            let capability_errors = AtomicUsize::new(0);
             let entry = ash::Entry::load().expect("Vulkan loader is required");
             let extensions = [
                 ash::ext::debug_utils::NAME,
@@ -1624,13 +1663,29 @@ mod tests {
             let capabilities = Arc::get_mut(&mut adapter).unwrap();
             capabilities.maintenance5 = false;
             capabilities.swapchain_maintenance1 = false;
-            let device = open_device(adapter, &At1HalDeviceDescriptor::default()).unwrap();
+            capabilities.vk_features.independent_blend = vk::FALSE;
+            let device = open_device(
+                adapter,
+                &At1HalDeviceDescriptor {
+                    uncapturedErrorCallbackInfo: At1HalUncapturedErrorCallbackInfo {
+                        callback: Some(count_expected_capability_error),
+                        userdata1: (&capability_errors as *const AtomicUsize).cast_mut().cast(),
+                    },
+                    ..Default::default()
+                },
+            )
+            .unwrap();
             let handle = arc_handle(device.clone());
             baseline_shader_outputs(handle);
             at1HalDeviceRelease(handle);
             drop(device);
             debug_loader.destroy_debug_utils_messenger(messenger, None);
             drop(instance);
+            assert_eq!(
+                capability_errors.load(Ordering::Acquire),
+                1,
+                "one named unsupported MRT error"
+            );
             assert_eq!(
                 errors.load(Ordering::Acquire),
                 0,
