@@ -104,6 +104,7 @@ class Session {
     std::size_t recent_next_{}, recent_size_{};
     std::uint64_t failed_sources_{}, missing_sources_{}, deliberate_pauses_{};
     bool paused_{};
+    Time pause_started_{};
     Image current_image_{}, shown_image_{};
 
     static void attach(Interval &interval, const Span &span) {
@@ -144,13 +145,14 @@ class Session {
         auto &previous = previous_[static_cast<unsigned>(metric)];
         const bool same = image ? previous.image.same(*image) : frame == previous.frame && epoch == previous.epoch;
         if (previous.valid && same && metric != Metric::present_gap) return;
-        if (!paused_ && previous.valid && now >= previous.time)
+        const bool suspended = paused_ && metric != Metric::present_gap;
+        if (!suspended && previous.valid && now >= previous.time)
             interval(metric, frame, epoch, previous.time, now, previous.frame, previous.epoch, image);
-        previous = {frame, epoch, now, !paused_, image ? *image : Image{}};
+        previous = {frame, epoch, now, true, image ? *image : Image{}};
     }
     void image_visible_locked(const Source &entry, std::uint64_t frame, std::uint64_t epoch, Time now) {
         if (!entry.image || shown_image_.same(entry.image)) return;
-        if (!paused_ && entry.image.selected != Time{})
+        if (entry.image.selected != Time{})
             interval(Metric::image_to_present, frame, epoch, entry.image.selected, now, 0, 0, &entry.image);
         observe_locked(Metric::new_image_present_gap, frame, epoch, now, &entry.image);
         shown_image_ = entry.image;
@@ -201,7 +203,7 @@ public:
         auto *entry = source(frame, epoch);
         if (!entry || entry->received) return;
         entry->received = true;
-        if (!paused_) interval(Metric::source_handoff, frame, epoch, entry->ready, now);
+        interval(Metric::source_handoff, frame, epoch, entry->ready, now);
     }
     void acknowledged(std::uint64_t frame, std::uint64_t epoch, bool success, Time now = Clock::now()) {
         if (!frame) return; // repeats/generated poses do not advance this clock
@@ -211,7 +213,7 @@ public:
         if (entry && entry->shown) return;
         if (entry) {
             entry->shown = true;
-            if (!paused_) interval(Metric::source_to_present, frame, epoch, entry->ready, now, 0, 0, &entry->image);
+            interval(Metric::source_to_present, frame, epoch, entry->ready, now, 0, 0, &entry->image);
             image_visible_locked(*entry, frame, epoch, now);
         } else ++missing_sources_;
         observe_locked(Metric::source_present_gap, frame, epoch, now);
@@ -237,18 +239,27 @@ public:
             if (series.retained) crash_[i].publish(series.worst[0]);
         }
     }
-    void pause(bool paused) {
+    void pause(bool paused, Time now = Clock::now()) {
         std::lock_guard lock(mutex_);
         if (paused_ == paused) return;
         deliberate_pauses_ += paused;
         paused_ = paused;
-        // An intentional quick-menu dwell is not a transition stall. Rearm
-        // boundary clocks, preserving all prior session evidence and totals.
-        previous_ = {};
-        if (!paused) {
-            for (auto &entry : sources_) entry.valid = false;
-            current_image_.selected = {};
+        if (paused) { pause_started_ = now; return; }
+        // Exclude only the intentional producer dwell. Output remains live:
+        // its first menu Present, slow rendering and already queued handoffs
+        // must still expose the cost of opening the menu.
+        const auto omit_dwell = [&](Time &stamp) {
+            if (stamp != Time{} && now > stamp)
+                stamp += now - std::max(stamp, pause_started_);
+        };
+        for (std::size_t i = 0; i != metric_count; ++i)
+            if (i != static_cast<unsigned>(Metric::present_gap) && previous_[i].valid)
+                omit_dwell(previous_[i].time);
+        for (auto &entry : sources_) if (entry.valid) {
+            omit_dwell(entry.ready);
+            omit_dwell(entry.image.selected);
         }
+        omit_dwell(current_image_.selected);
     }
     Series snapshot(Metric metric) const {
         std::lock_guard lock(mutex_);

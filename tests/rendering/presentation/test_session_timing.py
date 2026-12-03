@@ -79,8 +79,8 @@ int main() {
     assert(trace.snapshot(Metric::source_to_present).samples == 2003);
     // The user intentionally leaves the quick menu open. Preserve old records,
     // rearm clocks and do not rank that deliberate 100-second dwell as a hitch.
-    trace.pause(true);
-    trace.pause(false);
+    trace.pause(true, base + 40s + 3ms);
+    trace.pause(false, base + 140s);
     trace.ready(2, 4, base + 140s);
     trace.published(2, 4, base + 140s + 1ms);
     trace.acknowledged(2, 4, true, base + 140s + 2ms);
@@ -143,6 +143,33 @@ int main() {
     retry.ready(3, 3, base + 41ms);
     retry.acknowledged(3, 3, true, base + 42ms);
     assert(retry.snapshot(Metric::new_image_present_gap).worst[0].duration() == 32ms);
+
+    // Menu rendering continues after the EE starts intentionally waiting.
+    // Its expensive first Present and already queued source remain measured.
+    Session menu;
+    menu.observe(Metric::ee_gap, 1, 0, base);
+    menu.observe(Metric::present_gap, 1, 0, base + 2ms);
+    menu.image_selected(1, 10, 20, 1, 1, base);
+    menu.ready(1, 3, base);
+    menu.acknowledged(1, 3, true, base + 2ms);
+    menu.image_selected(2, 10, 20, 2, 2, base + 15ms);
+    menu.ready(2, 3, base + 16ms);
+    menu.observe(Metric::ee_gap, 2, 0, base + 16ms);
+    menu.pause(true, base + 16ms);
+    menu.received(2, 3, base + 190ms);
+    menu.acknowledged(2, 3, true, base + 200ms);
+    menu.observe(Metric::present_gap, 2, 0, base + 200ms);
+    assert(menu.snapshot(Metric::present_gap).worst[0].duration() == 198ms);
+    assert(menu.snapshot(Metric::source_handoff).worst[0].duration() == 174ms);
+    assert(menu.snapshot(Metric::image_to_present).worst[0].duration() == 185ms);
+    for (unsigned n = 1; n <= 6250; ++n)
+        menu.observe(Metric::present_gap, 0, 0, base + 200ms + n * 16ms);
+    menu.pause(false, base + 100s + 200ms);
+    menu.observe(Metric::ee_gap, 3, 0, base + 100s + 220ms);
+    menu.ready(3, 3, base + 100s + 220ms);
+    assert(menu.snapshot(Metric::ee_gap).worst[0].duration() == 20ms);
+    assert(menu.snapshot(Metric::source_ready_gap).worst[0].duration() == 20ms);
+    assert(menu.snapshot(Metric::present_gap).worst[0].duration() == 198ms);
 
     Session concurrent;
     std::thread producer([&] {

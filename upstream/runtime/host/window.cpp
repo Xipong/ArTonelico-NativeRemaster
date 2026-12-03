@@ -3525,8 +3525,8 @@ int run_window(const std::function<int()> &emulate) {
             // End at gate release, not the window's later wake or native ACK.
             if (trace_edge) ps2::tail_trace::event("ee-source-edge",source,0,0,t1,released_at);
         }
-        hold_for_menu();
         ps2::hitch_history::observe(ps2::hitch_history::Counter::ee, ps2::frames_run());
+        hold_for_menu();
         if (ps2::hitch::on()) {  // PS2_HITCH_LOG=<ms>: a frame of the emulation thread that took long, and what it waited for (docs/hitches.md)
             static auto last = WaitLog::Clock::now();
             static double last_cpu = ps2::hitch::thread_cpu_ms();
