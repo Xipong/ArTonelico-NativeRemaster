@@ -127,6 +127,11 @@ bool submit_world_placement_batch(Cpu &,unsigned,const std::shared_ptr<const at1
                                   const std::shared_ptr<const scene_source::Camera> &,std::uint64_t) {
     throw std::runtime_error("startup must register, not execute, the placement batch callback");
 }
+bool submit_world_room(Cpu &,const std::shared_ptr<const at1_geometry::WorldRoomRoster> &,
+                       const std::shared_ptr<const scene_source::Camera> &,unsigned,unsigned,
+                       const scene_source::WorldRoomView &) {
+    throw std::runtime_error("startup must register, not execute, the room callback");
+}
 bool submit_world_actor(Cpu &,unsigned,const std::shared_ptr<const at1_geometry::WorldPlacementRoster> &,
                         const std::shared_ptr<const scene_source::Camera> &,std::uint64_t,
                         const scene_source::WorldActorPose &) {
@@ -246,6 +251,7 @@ int main(int argc, char **argv) {
         namespace world = ps2::at1_geometry;
         check(bool(world::world_submit.load())==native_ink && bool(world::world_material.load())==native_ink &&
               bool(world::world_batch_submit.load())==native_ink && bool(world::world_placement_batch_submit.load())==native_ink &&
+              bool(world::world_room_submit.load())==native_ink &&
               bool(world::world_retained_submit.load())==native_ink &&
               bool(world::world_actor_submit.load())==native_ink &&
               bool(world::world_ordered_part_submit.load())==native_ink &&
