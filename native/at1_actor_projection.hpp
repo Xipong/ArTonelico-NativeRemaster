@@ -126,13 +126,15 @@ struct Evaluation {
     int clocks{7}; // charge for the remaining EE scheduler at the part boundary
 };
 
-// 1B5034's ordinary sprite branch has its own graphics pose. The actor's
-// position remains available for interaction and simulation throughout drawing.
-struct FieldDraw {
+enum class BillboardSource : std::uint32_t { field_actor, attached_actor, animation_effect };
+
+// A producer owns its presentation state until its HSE call returns. All
+// three sources use camera-local axes and a world-space anchor.
+struct BillboardDraw {
     static constexpr unsigned nested_bytes=16u+352u; // 127A88 then 127ABC
-    static constexpr unsigned origin_address=0xa0ff98;
     unsigned stack{},sprite{},context{};
     int thread{};
+    BillboardSource source{};
     Vector anchor{};
     std::array<Vector,3> axes{};
     Matrix view{},projection{};
@@ -143,50 +145,102 @@ struct FieldDraw {
         return compose(projection,placement);
     }
 };
-inline std::vector<FieldDraw> field_draws;
+inline constexpr unsigned field_origin_address=0xa0ff98;
+inline std::vector<BillboardDraw> billboard_draws;
 
-inline FieldDraw field_pose(unsigned sprite,unsigned context,unsigned stack,int thread) {
-    using at1_model_transform::read_aligned;
-    const auto actor=sprite-64u;
-    auto anchor=read_aligned<Vector>(actor+96);
-    const auto shake=read_aligned<Vector>(actor+400);
-    for(unsigned lane=0;lane<3;++lane)
-        anchor[lane]=fp::add(fp::add(anchor[lane],shake[lane]),ld32(FieldDraw::origin_address+4u*lane));
-    return {stack,sprite,context,thread,anchor,read_aligned<std::array<Vector,3>>(context+336),
-            read_aligned<Matrix>(context+80),read_aligned<Matrix>(context+144)};
+inline auto billboard_turn(unsigned stack) {
+    return std::ranges::find(billboard_draws,stack,&BillboardDraw::stack);
 }
 
-inline auto field_turn(unsigned stack) {
-    return std::ranges::find(field_draws,stack,&FieldDraw::stack);
+inline void begin_billboard(const Cpu &c,unsigned sprite,unsigned context,const Vector &anchor,
+                            BillboardSource source) {
+    using at1_model_transform::read_aligned;
+    const auto stack=c.r[29].w[0];
+    if(stack<0x100000+BillboardDraw::nested_bytes || stack>kRamSize-32 || (stack&15u) ||
+       !sprite || sprite>kRamSize-160 || !context || context>kRamSize-1160)
+        throw std::runtime_error("Invalid HSE billboard source");
+    BillboardDraw draw{stack,sprite,context,kernel::current_thread(),source,anchor,
+                       read_aligned<std::array<Vector,3>>(context+336),
+                       read_aligned<Matrix>(context+80),read_aligned<Matrix>(context+144)};
+    const auto existing=billboard_turn(stack);
+    if(existing!=billboard_draws.end())*existing=draw;
+    else billboard_draws.push_back(draw);
 }
 
 inline bool begin_field_turn(const Cpu &c) {
-    const auto stack=c.r[29].w[0],actor=c.r[19].w[0],context=c.r[18].w[0];
+    using at1_model_transform::read_aligned;
+    const auto actor=c.r[19].w[0];
     // Effects and transformed objects have their own source authors.
     if(ld32(actor+52) || ld32(actor+48))return false;
-    if(stack<0x100000+FieldDraw::nested_bytes || stack>kRamSize-96 || (stack&15u) ||
-       !actor || actor>kRamSize-416 || (actor&15u) || !context ||
-       context>kRamSize-1160 || (context&15u))
+    if(!actor || actor>kRamSize-416 || (actor&15u))
         throw std::runtime_error("Invalid ordinary field actor source");
-    const auto pose=field_pose(actor+64,context,stack,kernel::current_thread());
-    const auto prior=field_turn(stack);
-    if(prior!=field_draws.end())*prior=pose;
-    else field_draws.push_back(pose);
+    auto anchor=read_aligned<Vector>(actor+96);
+    const auto shake=read_aligned<Vector>(actor+400);
+    for(unsigned lane=0;lane<3;++lane)
+        anchor[lane]=fp::add(fp::add(anchor[lane],shake[lane]),ld32(field_origin_address+4u*lane));
+    begin_billboard(c,actor+64,c.r[18].w[0],anchor,BillboardSource::field_actor);
     return true;
+}
+
+inline bool visible_billboard_source(unsigned sprite) {
+    // Both private owners enter through 127A88, which skips these draws.
+    return ld8(sprite+119)!=0 && static_cast<std::int16_t>(ld16(sprite+124))>=0;
+}
+
+inline void begin_attached_actor_turn(const Cpu &c) {
+    const auto sprite=c.r[18].w[0];
+    if(!sprite || sprite>kRamSize-160)
+        throw std::runtime_error("Invalid HSE attachment source");
+    if(!visible_billboard_source(sprite))return;
+    begin_billboard(c,sprite,c.r[17].w[0],at1_model_transform::read_aligned<Vector>(sprite+32),
+                    BillboardSource::attached_actor);
+}
+
+inline void begin_animation_effect_turn(const Cpu &c) {
+    const auto sprite=c.r[29].w[0];
+    if(!visible_billboard_source(sprite))return;
+    const Vector anchor{fp::cvt_s_w(c.r[20].w[0]),fp::cvt_s_w(c.r[21].w[0]),
+                        fp::cvt_s_w(c.r[22].w[0]),ld32(0x9a0d9cu)};
+    begin_billboard(c,sprite,c.r[16].w[0],anchor,BillboardSource::animation_effect);
 }
 
 inline bool finish_field_turn(const Cpu &c) {
-    const auto prior=field_turn(c.r[29].w[0]);
-    if(prior==field_draws.end() || prior->sprite!=c.r[19].w[0]+64u || prior->context!=c.r[18].w[0])return false;
-    field_draws.erase(prior);
+    const auto prior=billboard_turn(c.r[29].w[0]);
+    if(prior==billboard_draws.end() || prior->source!=BillboardSource::field_actor ||
+       prior->sprite!=c.r[19].w[0]+64u || prior->context!=c.r[18].w[0])return false;
+    billboard_draws.erase(prior);
     return true;
 }
 
-inline const FieldDraw *field_presentation(const Cpu &c) {
+inline void finish_effect_turn(const Cpu &c,BillboardSource source) {
+    const auto prior=billboard_turn(c.r[29].w[0]);
+    if(prior==billboard_draws.end())return;
+    if(prior->source!=source)throw std::runtime_error("Wrong HSE effect draw owner");
+    billboard_draws.erase(prior);
+}
+
+inline std::optional<BillboardSource> billboard_source(const Cpu &c) {
     const auto sp=c.r[29].w[0];
-    if(sp<0x100000 || sp>kRamSize-464 || (sp&15u) || ld64(sp+296)!=0x127ab0 || ld64(sp+352)!=0x1b5294)return nullptr;
-    const auto prior=field_turn(sp+FieldDraw::nested_bytes);
-    return prior!=field_draws.end() && prior->sprite==c.r[20].w[0] && prior->context==c.r[30].w[0] ? &*prior : nullptr;
+    if(sp<0x100000 || sp>kRamSize-464 || (sp&15u) || ld64(sp+296)!=0x127ab0)return {};
+    switch(ld64(sp+352)) {
+        case 0x1b5294: return BillboardSource::field_actor;
+        case 0x12faac: return BillboardSource::attached_actor;
+        case 0x180878: return BillboardSource::animation_effect;
+        default: return {};
+    }
+}
+
+inline const BillboardDraw *billboard_presentation(const Cpu &c,BillboardSource source) {
+    const auto prior=billboard_turn(c.r[29].w[0]+BillboardDraw::nested_bytes);
+    if(prior==billboard_draws.end() || prior->source!=source || prior->sprite!=c.r[20].w[0] ||
+       prior->context!=c.r[30].w[0])
+        return nullptr;
+    return &*prior;
+}
+
+inline const BillboardDraw *field_presentation(const Cpu &c) {
+    return billboard_source(c)==BillboardSource::field_actor ?
+        billboard_presentation(c,BillboardSource::field_actor) : nullptr;
 }
 
 enum class MaterialRoute : std::uint8_t { regular, field_actor, effect_graph };
@@ -244,7 +298,7 @@ struct Invocation {
     Pose pose;
     LocalPart local;
     MaterialRoute material{};
-    std::optional<std::array<unsigned,2>> field_scale;
+    std::optional<std::array<unsigned,2>> billboard_scale;
 };
 inline std::vector<Invocation> invocations;
 
@@ -306,13 +360,13 @@ inline void finish(const Cpu &c) {
 
 inline void reset() {
     invocations.clear();
-    field_draws.clear();
+    billboard_draws.clear();
     for(auto &pose:local_poses)pose={};
 }
 
 inline void discard_thread(int thread) {
     std::erase_if(invocations,[thread](const Invocation &entry) { return entry.thread==thread; });
-    std::erase_if(field_draws,[thread](const FieldDraw &entry) { return entry.thread==thread; });
+    std::erase_if(billboard_draws,[thread](const BillboardDraw &entry) { return entry.thread==thread; });
 }
 
 inline bool valid_source(unsigned stack,unsigned sprite,unsigned context) {
@@ -361,17 +415,18 @@ inline void begin(Cpu &c) {
     const bool x_unit=fp::key(x)==fp::key(one),y_unit=fp::key(y)==fp::key(one);
     c.r[5].d[0]=ld8(sprite+130);
     c.budget-=30+(x_unit ? 4 : 0)+(x_unit && y_unit ? 0 : 51);
-    if(field_presentation(c)) {
-        start(c,{},true,kernel::current_thread());
-        active(c)->field_scale=std::array{x_unit && y_unit ? fp::kOne : x,x_unit && y_unit ? fp::kOne : y};
+    const auto thread=kernel::current_thread();
+    if(const auto source=billboard_source(c)) {
+        const auto *draw=billboard_presentation(c,*source);
+        if(!draw || draw->thread!=thread)throw std::runtime_error("HSE source draw lost its billboard placement");
+        start(c,{},true,thread);
+        active(c)->billboard_scale=std::array{x_unit && y_unit ? fp::kOne : x,x_unit && y_unit ? fp::kOne : y};
         return;
     }
     const auto continuation=ld32(stack+296);
     const bool projected_effect=continuation==0x127a58;
     const auto source=(context+208)&~15u;
-    const auto caller=ld32(stack+352);
-    const bool own_basis=continuation==0x127ab0 && (caller==0x12faac || caller==0x180878);
-    const auto stored=own_basis ? source_basis(context+144,context+336) : at1_model_transform::read_aligned<Matrix>(source);
+    const auto stored=at1_model_transform::read_aligned<Matrix>(source);
     Matrix clip=stored;
     bool authored=true;
     if(!x_unit || !y_unit) {
@@ -381,13 +436,13 @@ inline void begin(Cpu &c) {
             // later passes. Its matrix also feeds remaining source VU users.
             publish_basis(c,source,stored,clip);
         }
-    } else if(!own_basis) {
+    } else {
         // The shared field, battle and effect authors also deliver an
         // active source transform to consumers outside this invocation.
         std::memcpy(clip.data(),&c.vu0.vf[20],sizeof clip);
         authored=clip==stored;
     }
-    start(c,clip,authored,kernel::current_thread());
+    start(c,clip,authored,thread);
 }
 
 inline bool select_pose(Cpu &c) {
@@ -418,13 +473,14 @@ inline bool advance_pose(Cpu &c) {
 }
 
 inline void observe_projection(Cpu &c,Invocation &entry,unsigned component,const LocalPart &local) {
-    if(entry.field_scale) {
-        const auto *draw=field_presentation(c);
-        if(!draw)throw std::runtime_error("Field sprite projection lost its draw turn");
-        const auto [x,y]=*entry.field_scale;
+    if(entry.billboard_scale) {
+        const auto source=billboard_source(c);
+        const auto *draw=source ? billboard_presentation(c,*source) : nullptr;
+        if(!draw || draw->thread!=entry.thread)throw std::runtime_error("HSE projection lost its billboard turn");
+        const auto [x,y]=*entry.billboard_scale;
         entry.clip=draw->clip();
         if(x!=fp::kOne || y!=fp::kOne)entry.clip=scaled(entry.clip,x,y);
-        entry.field_scale.reset();
+        entry.billboard_scale.reset();
     }
     const auto value=project(entry.clip,std::span(local.corners).first(local.count));
     set32(c.r[2],value.visible ? 0u : UINT32_MAX);
@@ -482,11 +538,11 @@ inline void source_state(state::Stream &s) {
         unsigned vertices=value.part ? value.part->count : 0;
         s.pod(value.stack); s.pod(value.sprite); s.pod(value.context); s.pod(value.component);
         s.pod(value.thread); s.pod(value.clip); s.pod(value.authored); s.pod(vertices);
-        bool needs_field_clip=bool(value.field_scale);
-        s.pod(needs_field_clip);
-        if(needs_field_clip) {
-            if(s.loading())value.field_scale.emplace();
-            s.pod(*value.field_scale);
+        bool needs_billboard_clip=bool(value.billboard_scale);
+        s.pod(needs_billboard_clip);
+        if(needs_billboard_clip) {
+            if(s.loading())value.billboard_scale.emplace();
+            s.pod(*value.billboard_scale);
         }
         if(!valid_source(value.stack,value.sprite,value.context) || value.thread<0 || value.thread>255 ||
            value.component>kRamSize-28 ||
@@ -529,35 +585,38 @@ inline void source_state(state::Stream &s) {
             restored.push_back(value);
         }
     }
-    s.tag("field-hse-turn");
-    const auto turns=s.count(field_draws.size());
-    if(turns>255)throw std::runtime_error("Invalid field sprite turn count");
-    std::vector<FieldDraw> saved;
+    s.tag("hse-bill");
+    const auto turns=s.count(billboard_draws.size());
+    if(turns>255)throw std::runtime_error("Invalid HSE billboard turn count");
+    std::vector<BillboardDraw> saved;
     if(s.loading())saved.reserve(turns);
     for(unsigned i=0;i<turns;++i) {
-        auto value=s.saving() ? field_draws[i] : FieldDraw{};
+        auto value=s.saving() ? billboard_draws[i] : BillboardDraw{};
         s.pod(value.stack);s.pod(value.sprite);s.pod(value.context);s.pod(value.thread);
-        s.pod(value.anchor);s.pod(value.axes);s.pod(value.view);s.pod(value.projection);
-        if(value.stack<FieldDraw::nested_bytes || value.stack>kRamSize-96 ||
-           !valid_source(value.stack-FieldDraw::nested_bytes,value.sprite,value.context) ||
-           (value.context&15u) || value.thread<0 || value.thread>255)
-            throw std::runtime_error("Invalid saved field sprite turn");
+        s.pod(value.source);s.pod(value.anchor);s.pod(value.axes);s.pod(value.view);s.pod(value.projection);
+        if(value.stack<BillboardDraw::nested_bytes || value.stack>kRamSize-32 ||
+           !valid_source(value.stack-BillboardDraw::nested_bytes,value.sprite,value.context) ||
+           value.thread<0 || value.thread>255 ||
+           value.source>BillboardSource::animation_effect ||
+           (value.source==BillboardSource::animation_effect && value.sprite!=value.stack))
+            throw std::runtime_error("Invalid saved HSE billboard turn");
         if(s.loading()) {
-            if(std::ranges::find(saved,value.stack,&FieldDraw::stack)!=saved.end())
-                throw std::runtime_error("Duplicate field sprite turn in state");
+            if(std::ranges::find(saved,value.stack,&BillboardDraw::stack)!=saved.end())
+                throw std::runtime_error("Duplicate HSE billboard turn in state");
             saved.push_back(value);
         }
     }
     if(s.loading()) {
         for(const auto &invocation:restored) {
-            if(!invocation.field_scale && invocation.material!=MaterialRoute::field_actor)continue;
-            const auto turn=std::ranges::find(saved,invocation.stack+FieldDraw::nested_bytes,&FieldDraw::stack);
+            if(!invocation.billboard_scale && invocation.material!=MaterialRoute::field_actor)continue;
+            const auto turn=std::ranges::find(saved,invocation.stack+BillboardDraw::nested_bytes,&BillboardDraw::stack);
             if(turn==saved.end() || turn->sprite!=invocation.sprite || turn->context!=invocation.context ||
-               turn->thread!=invocation.thread)
-                throw std::runtime_error("Saved HSE invocation lost its field draw turn");
+               turn->thread!=invocation.thread ||
+               (invocation.material==MaterialRoute::field_actor && turn->source!=BillboardSource::field_actor))
+                throw std::runtime_error("Saved HSE invocation lost its billboard turn");
         }
         invocations.swap(restored);
-        field_draws.swap(saved);
+        billboard_draws.swap(saved);
     }
 }
 

@@ -29,7 +29,7 @@ constexpr unsigned kActors = at1_scene_registry::slot_count;
 constexpr unsigned kActorBytes = at1_scene_registry::actor_bytes;
 constexpr unsigned kContextBytes = 1184;
 // Four scalar loads in source-bound actor draw 0x1b5034, not a guessed camera.
-constexpr unsigned kOriginAddress = at1_actor_projection::FieldDraw::origin_address;
+constexpr unsigned kOriginAddress = at1_actor_projection::field_origin_address;
 struct Actor {
     std::uint64_t registration_generation{};
     std::uint32_t source_address{}; // provenance only, never dereferenced by a consumer
@@ -207,7 +207,7 @@ inline bool source_valid() noexcept {
 }
 
 inline ActorPose read_pose(unsigned sprite,const at1_actor_projection::Pose &cel,
-                          const at1_actor_projection::FieldDraw &turn) noexcept {
+                          const at1_actor_projection::BillboardDraw &turn) noexcept {
     ActorPose pose;
     auto &local=pose.local;
     local.pose_x=cel.x;local.pose_y=cel.y;
