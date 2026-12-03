@@ -812,10 +812,13 @@ void map_ordered_feedback() {
         {0xd304d020u,425}, // later primitive at equal Z
     };
     const auto interlock=g_gpu.map_ordered_pipeline;
+    const bool coalesce=ps2::os::env("AT1_VULKAN_MAP_PASS_COALESCE_QA")=="1";
     need(at1HalDeviceHasOrderedFragmentInterlock(g_device) && interlock,
          "map feedback fixture requires Vulkan ordered fragment support");
     for (const bool paletted:{false,true})
     for (const unsigned format:{PSMCT24,PSMCT32}) for (const unsigned zfmt:{PSMZ16,PSMZ16S}) {
+        const bool series=paletted && format==PSMCT32 && zfmt==PSMZ16S;
+        const unsigned meshes=series ? 4u : 1u;
         const auto render_map=[&](bool ordered) {
             initialize(format,width,height,zfmt);
             g_gpu.map_ordered_pipeline=ordered ? interlock : nullptr;
@@ -859,28 +862,41 @@ void map_ordered_feedback() {
             model->program=6;model->camera=model->normal=identity;
             model->clip={0,0,0,1000000};model->color={1,1,1,1};
             item.source.program=std::move(model); item.source.geometry=std::move(geometry);
-            queue(item);
+            for (unsigned mesh=0;mesh<meshes;++mesh) {
+                if (series && mesh==2) {
+                    Layer middle;middle.x=55;middle.y=37;middle.w=5;middle.h=5;middle.z=900;
+                    auto ordinary=recipe(middle,format,0x514c,zfmt);
+                    queue(ordinary);
+                }
+                queue(item);
+                ++item.source.resource;
+                ++item.source.instance;
+            }
             hw::scene_prepare();
             const auto enc=at1HalBeginEncoding(g_device,nullptr);
             clear(enc,*SC.gen);
             // Model a target whose current integer plane cannot be replaced
             // by a hardware D32 compare in the ordinary effect path.
             SC.gen->depth_owner->exact_float_view=false;
-            world_color_copies=world_depth_copies=world_raster_draws=0;
+            world_color_copies=world_depth_copies=world_map_passes=0;
             measure_world=true;
             if (const auto compute=hw::scene_encode(enc,~0u,nullptr,nullptr)) {
                 at1HalComputePassEnd(compute);at1HalComputePassRelease(compute);
             }
             measure_world=false;
-            if (ordered) need(!world_color_copies && !world_depth_copies,
-                "modeled ordered feedback requires no pre-draw snapshots");
+            if (ordered) {
+                need(!world_color_copies && !world_depth_copies,
+                     "modeled ordered feedback requires no pre-draw snapshots");
+                need(world_map_passes==(series && coalesce ? 2u : meshes),
+                     "only consecutive interlock meshes share the ordered pass");
+            }
             else need(world_color_copies && world_depth_copies,
                 "reference exercises color and raw depth snapshot composition");
             return read(enc,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
         };
         const auto baseline=render_map(false);
         unsigned value=background,z=0;
-        for (const auto layer:layers) {
+        for (unsigned mesh=0;mesh<meshes;++mesh) for (const auto layer:layers) {
             if (layer.z<z) continue;
             const unsigned alpha=layer.color>>24;
             unsigned result=format==PSMCT24 ? value&0xff000000u : alpha<<24;
@@ -902,7 +918,8 @@ void map_ordered_feedback() {
             return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
         }),"map interlock preserves every D32 bit");
         std::cout<<"PASS modeled map signed overlap/FB_ONLY RGBA8 D32 R32, format="<<format
-            <<" z="<<zfmt<<" psmt4="<<paletted<<" without feedback copies\n";
+            <<" z="<<zfmt<<" psmt4="<<paletted<<" meshes="<<meshes<<" passes="<<world_map_passes
+            <<" without feedback copies\n";
     }
     g_gpu.map_ordered_pipeline=interlock;
 }

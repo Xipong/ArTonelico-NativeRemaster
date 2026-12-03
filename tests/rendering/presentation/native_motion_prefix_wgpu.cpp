@@ -25,7 +25,7 @@ bool measure_world{};
 bool pc_track_materials{};
 unsigned pc_material_draws{},pc_material_creations{};
 std::unordered_set<At1HalRenderPipeline> pc_material_pipelines;
-unsigned world_color_copies{},world_depth_copies{},world_passes{},world_field_passes{};
+unsigned world_color_copies{},world_depth_copies{},world_passes{},world_field_passes{},world_map_passes{};
 unsigned world_raster_draws{};
 unsigned world_indirect_calls{},world_indirect_capacity{};
 struct IndirectCall {
@@ -63,6 +63,7 @@ extern "C" At1HalRenderPass __wrap_at1HalEncoderBeginRenderPass(At1HalEncoder en
         const auto &label=desc->label;
         const auto name=label.length==AT1_HAL_STRLEN ? std::string_view(label.data) : std::string_view(label.data,label.length);
         world_passes+=name=="native resident world";
+        world_map_passes+=name=="native HiP ordered feedback";
         world_field_passes+=name=="native field gather" || name=="native ordered field resolve";
     }
     if (measure_seed_init && desc && desc->colorAttachmentCount==1 &&
