@@ -188,7 +188,8 @@ bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canva
     // The longest enemy name needs 69.58% after rounding to the 4x lattice.
     // Keep its authored minimum em and the same spacing as the other names.
     const int minimum_ink_width = style == CaptionStyle::shop_category ? 550 :
-        style == CaptionStyle::enemy_name ? 695 : menu_min_ink_width_per_mille;
+        style == CaptionStyle::enemy_name ? 695 :
+        style == CaptionStyle::system_option ? 650 : menu_min_ink_width_per_mille;
     const bool status_gradient=style==CaptionStyle::status_gradient;
     const bool blue_gradient=style==CaptionStyle::menu || status_gradient;
     const bool charge=style==CaptionStyle::charge_harmony || style==CaptionStyle::charge_boost || style==CaptionStyle::charge_level;
@@ -267,8 +268,7 @@ bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canva
         const auto rim=style == CaptionStyle::save_empty || plain ? Mask{} : dilate(ink,w,h,radius);
         const auto dark=(style == CaptionStyle::formation || style == CaptionStyle::enemy_name) ? dilate(ink,w,h,8) :
             blue_gradient ? dilate(ink,w,h,5) : Mask{};
-        const auto shade=blue_gradient || style == CaptionStyle::heading ||
-            style == CaptionStyle::system_option ? shadow(rim,w,h) : Mask{};
+        const auto shade=blue_gradient || style==CaptionStyle::heading ? shadow(rim,w,h) : Mask{};
         const int free=cw-w-8*l.padding;
         const int ox=4*l.padding+(l.align==1 ? free/2 : l.align==2 ? free : 0),oy=(ch-h)/2;
         canvas.width=unsigned(l.width); canvas.height=unsigned(l.height); canvas.raster_scale=4;
@@ -294,7 +294,11 @@ bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canva
                 pixel=over(pixel,{128,101,227},rim[i]);
                 pixel=over(pixel,{241,241,254},ink[i]);
             } else if (style == CaptionStyle::system_option) {
-                pixel=over(0,{1,1,1},(unsigned(shade[i])*190+127)/255);
+                // The original BGM and Japanese options share a dark silhouette
+                // displaced below and to the right of the white keyline.
+                constexpr int offset=6; // dense samples, 1.5 source pixels
+                const auto cast=x>=offset && y>=offset ? rim[i-offset*(w+1)] : 0;
+                pixel=over(0,{1,1,1},(unsigned(cast)*190+127)/255);
                 pixel=over(pixel,{255,255,255},rim[i]);
                 pixel=over(pixel,{65,66,107},ink[i]);
             } else if (style == CaptionStyle::save_empty) {

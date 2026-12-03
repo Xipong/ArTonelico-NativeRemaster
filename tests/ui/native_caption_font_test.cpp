@@ -167,8 +167,12 @@ void config_save_captions(bool enabled) {
         draw.vertices[1]={fx+width*16,fy+height*16,1,0x80808080u,(u+width)*16+8,(v+height)*16+8};
         const auto before=c;
         auto caption=draw;
-        const bool expected=enabled && widget!=bgm;
-        check(at1_texture_labels::draw_source(c,at1_texture_label_binding,caption)==expected,"config/save admission");
+        // The Save notice is drawn by its projected caption owner, separately
+        // from the six captions carried by the System sprite draw.
+        const bool expected=enabled && texture==107;
+        const bool admitted=at1_texture_labels::draw_source(c,at1_texture_label_binding,caption);
+        if(admitted!=expected) std::cerr<<"config/save widget 0x"<<std::hex<<widget<<" sprite 0x"<<sprite<<'\n';
+        check(admitted==expected,"config/save admission");
         check(!std::memcmp(&before,&c,sizeof c),"config/save changed CPU state");
         if (!expected) {
             check(!caption.canvas && !caption.paint,"original config/save sprite changed");
@@ -181,13 +185,8 @@ void config_save_captions(bool enabled) {
               caption.vertices[0].z==1 && caption.vertices[0].rgba==0x80808080u,
               "config/save changed authored geometry, depth or tint");
         const auto has=[&](auto rgba){return std::find(image.pixels.begin(),image.pixels.end(),rgba)!=image.pixels.end();};
-        if (texture==107) {
-            check(has(0x806b4241u) && has(0x80ffffffu),"System option slate ink or white outline missing");
-        } else {
-            check(has(0x7af0f0f0u) && std::all_of(image.pixels.begin(),image.pixels.end(),[](auto p){
-                return !p || ((p&0xffffffu)==0xf0f0f0u && (p>>24)<=122);
-            }),"save slot lost its soft white single-layer ink");
-        }
+        check(has(0x806b4241u) && has(0x80ffffffu) && has(0x5f010101u),
+              "System option slate ink, white outline or cast silhouette missing");
         const auto destination=os::env("AT1_CAPTION_CAPTURE_DIR");
         if (!destination.empty()) {
             std::ofstream file(os::path(destination)/(std::to_string(sprite)+".rgba"),std::ios::binary);
@@ -206,7 +205,7 @@ void config_save_captions(bool enabled) {
         check(!at1_texture_labels::draw_source(c,at1_texture_label_binding,wrong_uv) && !wrong_uv.canvas,
               "foreign config/save UV admitted");
     }
-    check(translated==(enabled ? 7u : 0u) && at1_texture_labels::counters().submitted==translated,
+    check(translated==(enabled ? 6u : 0u) && at1_texture_labels::counters().submitted==translated,
           "config/save caption count");
     submitted=translated;
     original=std::size(widgets)-translated;
