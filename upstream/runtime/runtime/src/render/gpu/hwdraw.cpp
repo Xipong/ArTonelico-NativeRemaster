@@ -675,6 +675,8 @@ struct Gpu {
     At1HalBindGroupLayout world_layout = nullptr;
     At1HalBindGroupLayout world_camera_layout = nullptr;
     At1HalPipelineLayout world_pl = nullptr;
+    At1HalBindGroupLayout map_ordered_target_layout{};
+    At1HalRenderPipeline map_ordered_pipeline{};
     At1HalBindGroupLayout world_indirect_input{},world_indirect_output{};
     At1HalPipelineLayout world_indirect_pl{},world_indirect_compute_pl{};
     At1HalComputePipeline world_indirect_compute{};
@@ -1995,12 +1997,35 @@ struct Gen {
     At1HalTexture source_snapshot = nullptr;
     At1HalTextureView source_snapshot_view = nullptr;
     At1HalBuffer view_buf = nullptr;
+    At1HalBindGroup ordered_feedback{};
+    std::array<At1HalTextureView,2> ordered_feedback_views{};
+    At1HalBindGroup bind_ordered_feedback() {
+        const auto &z=*depth_owner;
+        const std::array views{color_view,z.integer_view};
+        if (ordered_feedback && ordered_feedback_views==views) return ordered_feedback;
+        if (ordered_feedback) memlog::del_group(std::exchange(ordered_feedback,nullptr));
+        if (at1HalTextureGetFormat(color)!=At1HalTextureFormat_RGBA8Unorm ||
+            at1HalTextureGetFormat(z.integer)!=At1HalTextureFormat_R32Uint ||
+            at1HalTextureGetFormat(z.texture)!=At1HalTextureFormat_Depth32Float ||
+            !(at1HalTextureGetUsage(color)&At1HalTextureUsage_StorageBinding) ||
+            !(at1HalTextureGetUsage(z.integer)&At1HalTextureUsage_StorageBinding)) return nullptr;
+        At1HalBindGroupEntry entries[]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+        entries[0].textureView=views[0];
+        entries[1].binding=1; entries[1].textureView=views[1];
+        auto group=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+        group.layout=g_gpu.map_ordered_target_layout;
+        group.entryCount=std::size(entries); group.entries=entries;
+        ordered_feedback=memlog::new_group(g_gpu.ctx->device,&group);
+        ordered_feedback_views=views;
+        return ordered_feedback;
+    }
     void release_source_snapshot() {
         if (source_snapshot_view) at1HalTextureViewRelease(std::exchange(source_snapshot_view,nullptr));
         if (source_snapshot) memlog::del_texture(std::exchange(source_snapshot,nullptr));
         g_scene_shadow_bytes-=std::exchange(source_snapshot_bytes,0);
     }
     ~Gen() {
+        if (ordered_feedback) memlog::del_group(ordered_feedback);
         release_source_snapshot();
         if (view_buf) memlog::del_buffer(view_buf);
         if (color_view) at1HalTextureViewRelease(color_view);
@@ -4062,6 +4087,113 @@ static bool init_scene(Context &ctx) {
 
 namespace { bool field_capture_enabled(); }
 
+static void prepare_map_ordered_pipeline(Context &ctx) {
+    if (!at1HalDeviceHasOrderedFragmentInterlock(ctx.device)) return;
+    auto color=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    color.visibility=At1HalShaderStage_Fragment;
+    color.storageTexture.access=At1HalStorageTextureAccess_ReadWrite;
+    color.storageTexture.format=At1HalTextureFormat_RGBA8Unorm;
+    color.storageTexture.viewDimension=At1HalTextureViewDimension_2D;
+    auto depth=color;
+    depth.binding=1;
+    depth.storageTexture.format=At1HalTextureFormat_R32Uint;
+    const auto target=make_layout(ctx,{color,depth});
+    if (!target) return;
+
+    const At1HalBindGroupLayout groups[]{g_gpu.world_layout,g_gpu.world_camera_layout,target};
+    auto layout_desc=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+    layout_desc.bindGroupLayoutCount=std::size(groups);
+    layout_desc.bindGroupLayouts=groups;
+    const auto layout=at1HalDeviceCreatePipelineLayout(ctx.device,&layout_desc);
+    auto shader=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+    shader.label=sv("native HiP ordered feedback");
+    std::string source=kHwShader;
+    source+=R"WGSL(
+@group(2) @binding(0) var map_live_color: texture_storage_2d<rgba8unorm,read_write>;
+@group(2) @binding(1) var map_live_depth: texture_storage_2d<r32uint,read_write>;
+
+// Only the ordered Vulkan module lowers these markers to interlock operations.
+fn ordered_fragment_begin() {}
+fn ordered_fragment_end() {}
+
+@fragment
+fn fs_map_ordered(raw: VOut) -> @builtin(frag_depth) f32 {
+    let in=discrete_fragment(raw);
+    let dsx=dpdxFine(in.st);
+    let dsy=dpdyFine(in.st);
+    let b=setup_base(in.si);
+    let at=vec2i(in.pos.xy);
+    let rgba=shade_source(in,b,dsx,dsy);
+    let z=source_depth(in);
+    var write_depth=false;
+    ordered_fragment_begin();
+    if (z>=(textureLoad(map_live_depth,at).r&65535u)) {
+        let previous=vec4u(round(clamp(textureLoad(map_live_color,at),vec4f(0.0),vec4f(1.0))*255.0));
+        let value=color(in,native_shaded(in,b,rgba,previous,false,false));
+        let ct24=(setups[b+3u]&15u)==1u;
+        textureStore(map_live_color,at,vec4f(value.rgb,select(value.a,f32(previous.a)/255.0,ct24)));
+        // FB_ONLY commits the framebuffer on both alpha outcomes. Its
+        // failed-alpha fragment can leave storage writes and discard D32.
+        if (u32(rgba.a)>=(setups[b+8u]&255u)) {
+            textureStore(map_live_depth,at,vec4u(z,0u,0u,0u));
+            write_depth=true;
+        }
+    }
+    ordered_fragment_end();
+    if (!write_depth) { discard; }
+    return sample_depth(z);
+}
+
+)WGSL";
+    shader.code=sv(source.c_str());
+    const auto entry=sv("fs_map_ordered");
+    const auto module=layout ? at1HalCompileOrderedFragmentShader(ctx.device,&shader,entry) : nullptr;
+    if (module) {
+        const At1HalConstantEntry world_path{sv("WORLD_PATH"),double(WorldPath::model)};
+        const At1HalConstantEntry compose{sv("BMODE"),5.0};
+        auto attribute=AT1_HAL_VERTEX_ATTRIBUTE_INIT;
+        attribute.format=At1HalVertexFormat_Uint32;
+        auto vertex=AT1_HAL_VERTEX_BUFFER_LAYOUT_INIT;
+        vertex.arrayStride=sizeof(std::uint32_t);
+        vertex.stepMode=At1HalVertexStepMode_Vertex;
+        vertex.attributeCount=1;
+        vertex.attributes=&attribute;
+        auto fragment=AT1_HAL_FRAGMENT_STATE_INIT;
+        fragment.module=module;
+        fragment.entryPoint=entry;
+        fragment.constantCount=1;
+        fragment.constants=&compose;
+        auto z=AT1_HAL_DEPTH_STENCIL_STATE_INIT;
+        z.format=At1HalTextureFormat_Depth32Float;
+        z.depthWriteEnabled=At1HalOptionalBool_True;
+        z.depthCompare=At1HalCompareFunction_Always;
+        auto desc=AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
+        desc.label=shader.label;
+        desc.layout=layout;
+        desc.vertex.module=g_gpu.render_module;
+        desc.vertex.entryPoint=sv("vs_world");
+        desc.vertex.bufferCount=1;
+        desc.vertex.buffers=&vertex;
+        desc.vertex.constantCount=1;
+        desc.vertex.constants=&world_path;
+        desc.primitive.topology=At1HalPrimitiveTopology_TriangleList;
+        desc.primitive.cullMode=At1HalCullMode_None;
+        desc.primitive.frontFace=At1HalFrontFace_CCW;
+        desc.depthStencil=&z;
+        desc.multisample.count=1;
+        desc.multisample.mask=0xffffffffu;
+        desc.fragment=&fragment;
+        g_gpu.map_ordered_pipeline=memlog::new_rpipe(ctx.device,&desc);
+        at1HalShaderModuleRelease(module);
+    }
+    if (layout) at1HalPipelineLayoutRelease(layout);
+    if (!g_gpu.map_ordered_pipeline) {
+        at1HalBindGroupLayoutRelease(target);
+        return;
+    }
+    g_gpu.map_ordered_target_layout=target;
+}
+
 bool scene_init(Context &ctx) {
     if (!init_scene(ctx)) return false;
     live::surface_resampler.prepare_capture(ctx.device);
@@ -4071,6 +4203,7 @@ bool scene_init(Context &ctx) {
         os::env("AT1_SERIAL_MATERIAL_STARTUP") != "1";
     prepare_scene_pipelines(parallel);
     prepare_native_scene_pipelines();
+    prepare_map_ordered_pipeline(ctx);
     if (field_capture_enabled()) {
         // Screen effects retain their ordered destination fold. Prepare
         // its fixed variants on the device owner without recording work.
@@ -8610,6 +8743,38 @@ public:
         commands_.reset(pass_);
         return pass_;
     }
+    bool record_map_ordered(At1HalEncoder encoder,At1HalTextureView depth_view,At1HalBindGroup targets,
+                            const WorldPaint &run) {
+        // End the normal attachment pass before using the same two images
+        // as storage. A prior integer export and every subsequent attachment
+        // user get the ordinary HAL barriers at this pass boundary.
+        if (!close(world_split_order | world_split_depth)) return false;
+        auto depth=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        depth.view=depth_view;
+        depth.depthLoadOp=At1HalLoadOp_Load;
+        depth.depthStoreOp=At1HalStoreOp_Store;
+        auto desc=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
+        desc.label=sv("native HiP ordered feedback");
+        desc.depthStencilAttachment=&depth;
+        const auto pass=memlog::begin_render(encoder,&desc);
+        if (!pass) return false;
+        NativePassCommands commands(pass);
+        commands.pipeline(g_gpu.map_ordered_pipeline);
+        commands.binding(0,run.material,run.material_offsets.data(),run.material_offsets.size());
+        commands.binding(1,run.camera,&run.camera_offset);
+        at1HalRenderPassSetBindGroup(pass,2,targets,0,nullptr);
+        commands.vertices(0,run.vertices);
+        commands.scissor(run.scissor.data());
+        commands.draw(run.count,run.first);
+        at1HalRenderPassEnd(pass);
+        at1HalRenderPassRelease(pass);
+        ++pass_count;
+        ++draw_count;
+        ++effect_draws;
+        if (auto *frame=draw_trace::current) ++frame->visible_on_cpu;
+        if (draw_audit_) draw_audit_->direct(run,draw_count-1,1);
+        return true;
+    }
     bool record(At1HalEncoder encoder,const WorldAttachments &target,const WorldPaint &run) {
         if (run.native) {
             if (!enqueue_native(encoder,target,run)) return false;
@@ -8983,6 +9148,23 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     }
     const bool destination=!native && ((look.native_compose && !node.material->setup[51]) || look.gs_source_over);
     const bool exact=!native && scene_copy_exact_depth(look) && !look.hardware_z;
+    const auto *setup=node.material->setup.data();
+    const auto &raster=node.material->authored;
+    const bool ordered_material=g_gpu.map_ordered_pipeline && !replay && !LV.motion_capture &&
+        path==WorldPath::model && !state.parameters[2] && !state.floor_info[0] &&
+        node.mesh->arity==3 && pc.effect==pc_material::Effect::extrapolated_blend &&
+        destination && exact && look.native_compose && look.sloped_depth && !look.storage_depth &&
+        look.two_pass && !look.alpha_two && !look.pabe_pass && !look.scene_rgba8 &&
+        (raster.color_format==0 ? look.mask==15 : raster.color_format==1 && look.mask==7) &&
+        raster.depth_test==2 && (raster.flags&512u) && !(raster.flags&(32u|128u)) && !raster.scanline_mask &&
+        raster.alpha==pc_material::AlphaCompare::greater_equal && raster.reference==64 && raster.alpha_fail==1 &&
+        depth_mask==0xffffu && (raster.depth_format==PSMZ16 || raster.depth_format==PSMZ16S) &&
+        (setup[41]&~1048576u)==0 && !setup[51] &&
+        color && color==target.color && color_view && color_view==target.color_view &&
+        depth.integer && depth.integer_view && depth.texture && depth_view && depth_view==depth.view;
+    const auto ordered_targets=ordered_material ? target.bind_ordered_feedback() : nullptr;
+    const bool snapshot_color=destination && !ordered_targets;
+    const bool snapshot_depth=exact && !ordered_targets;
     const auto &sc=node.scissor;
     std::optional<WorldUniform> packed_particle;
     const auto pose=[&]() -> const WorldUniform & {
@@ -9068,14 +9250,14 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     if (phase_camera) camera=&phase_camera->binding;
     if(!camera)return false;
     const auto camera_offset=static_cast<std::uint32_t>(camera->slice.offset);
-    const auto *shadow=replay ? LV.replay_scratch.shadow.get() : scene_shadow(target,destination);
-    if (destination && !shadow) return false;
+    const auto *shadow=replay ? LV.replay_scratch.shadow.get() : scene_shadow(target,snapshot_color);
+    if (snapshot_color && !shadow) return false;
     SceneBindingKey key{node.material->buffer.get(),node.mesh->storage.get(),uniform.buffer,
         node.material->replacement ? node.material->replacement->texture->view :
             node.texture ? node.texture->view : LV.dummy_view,
         native_texture_decoder.sampler((node.material->replacement || node.texture) ? node.material->setup.data() : nullptr),LV.dummy_view,
-        destination ? shadow->view : LV.dummy_view,
-        exact ? target.depth_owner->snapshot_view : LV.dummy_depth_view,true,program_uniform.buffer,
+        snapshot_color ? shadow->view : LV.dummy_view,
+        snapshot_depth ? target.depth_owner->snapshot_view : LV.dummy_depth_view,true,program_uniform.buffer,
         uv ? uv->value.slice.buffer : LV.dummy_buf,
         // A clipped floor takes the fan path before any model UV reads.
         floor_corners ? floor_corners->buffer : uv ? uv->value.slice.buffer : LV.dummy_buf};
@@ -9096,7 +9278,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     paint.camera=camera->group.get();
     paint.camera_offset=camera_offset;
     paint.scissor=sc; paint.bounds=bounds;paint.native=native;
-    paint.copy_color=destination; paint.copy_depth=exact;
+    paint.copy_color=snapshot_color; paint.copy_depth=snapshot_depth;
     paint.blend=look.blend && (look.src==kConst || look.src==kInvConst || look.dst==kConst || look.dst==kInvConst);
     paint.blend_constant=look.constant;
     if (world_pass.audits_draws()) paint.indirect_key=key;
@@ -9155,6 +9337,19 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         if(paint.writes&scene_snapshot_batch::depth)depth.mark_native_depth_write(depth_mask,true);
         return true;
     }
+    if (ordered_targets) {
+        bool hit=false;
+        paint.material=transient_bindings.get(key,[&]{return create_scene_material_group(key);},hit);
+        world_pass.binding_audit.record(hit);
+        if (!paint.material) return false;
+        paint.count=draw_count;
+        paint.pipelines[0]=g_gpu.map_ordered_pipeline;
+        paint.writes=scene_snapshot_batch::color | scene_snapshot_batch::depth;
+        world_pass.audit_object(node,depth,pc,&paint,draw_count,1,"map_ordered_interlock");
+        if (!world_pass.record_map_ordered(encoder,depth_view,ordered_targets,paint)) return false;
+        depth.native_write(true,depth_mask);
+        return true;
+    }
     // A source rectangle has one depth/sample owner across both triangles.
     // General strips/fans retain original triangle order for composition.
     const auto step=(destination || exact || split_draws(look)) ? node.mesh->arity : draw_count;
@@ -9171,7 +9366,6 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     };
     Run run{};run.look=look;run.vertices=step;run.shapes=1;
     const auto instances=1u+unsigned(state.parameters[2]!=0.f);
-    const auto *setup=node.material->setup.data();
     // A destination effect can preserve its incoming Z on FB_ONLY failure
     // in the same pass when the shared float attachment is certified.
     bool fused=false;
