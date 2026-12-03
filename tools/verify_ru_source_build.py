@@ -234,6 +234,7 @@ def instrument_sources(build, source, runtime, raw, elf, obj, out, native, *, co
             hooks['glyph_instrumenter'] = bound(source / 'tools/instrument_glyph_cache_units.py')
             hooks['hse_screen_instrumenter'] = bound(source / 'tools/instrument_hse_screen_writers.py')
             hooks['hse_timeline_instrumenter'] = bound(source / 'tools/instrument_hse_timeline.py')
+            hooks['hse_pose_instrumenter'] = bound(source / 'tools/instrument_hse_pose.py')
         if mode == 'ui_text':
             hooks['source_profile'] = build.ui_source_profile(source)
         if mode == 'texture_label':

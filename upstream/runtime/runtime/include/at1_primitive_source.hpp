@@ -194,18 +194,19 @@ inline void fog_strip(Cpu &c) {
 enum class HseShape { rectangle,strip,rotated_strip };
 inline void projected_hse(Cpu &c,HseShape shape) {
     using namespace detail;authenticate(Author::projected_hse);
-    const auto stack=c.r[29].w[0],sprite=c.r[20].w[0],part=c.r[19].w[0];
-    require(span(stack,352) && span(sprite,160) && span(part,28),"Native projected sprite exceeds RAM");
-    const auto flags=ld32(part+20);const auto source_flags=ld64(sprite+144);
+    const auto stack=c.r[29].w[0],sprite=c.r[20].w[0];
+    const auto *part=at1_actor_projection::current_source(c);
+    require(span(stack,352) && span(sprite,160) && part,"Native projected sprite lacks a source part");
+    const auto flags=part->flags;const auto source_flags=ld32(sprite+148);
     const bool rotated=shape==HseShape::rotated_strip;
-    const bool flip_x=bool(flags&1)!=(!rotated && bool((source_flags>>33)&1));
-    const bool flip_y=bool(flags&2)!=(!rotated && bool((source_flags>>34)&1));
-    const auto u=unsigned(ld16(part)),v=unsigned(ld16(part+2));
-    const auto width=c.r[22].w[0],height=c.r[23].w[0];
+    const bool flip_x=bool(flags&1)!=(!rotated && bool(source_flags&2));
+    const bool flip_y=bool(flags&2)!=(!rotated && bool(source_flags&4));
+    const auto u=unsigned(part->u),v=unsigned(part->v);
+    const auto width=part->width,height=part->height;
     const auto u0=(u+(flip_x?width+255:0))*16,u1=(u+(flip_x?256:width))*16;
     const auto v0=(v+(flip_y?height+255:0))*16,v1=(v+(flip_y?256:height))*16;
-    const auto alpha=unsigned(ld8(sprite+119))*(128u-((flags&1023u)>>3))/128u;
-    const auto rgba=ld8(sprite+116)|(unsigned(ld8(sprite+117))<<8)|(unsigned(ld8(sprite+118))<<16)|(alpha<<24);
+    const auto alpha=::at1::hse_source::part_alpha(ld8(sprite+119),flags);
+    const auto rgba=(ld32(sprite+116)&0xffffffu)|(unsigned(alpha)<<24);
     const bool rectangle=shape==HseShape::rectangle;
     screen_source::Draw draw;draw.topology=rectangle?scene_source::WorldTopology::rectangle:scene_source::WorldTopology::strip;
     draw.textured=true;draw.blend=true;draw.count=rectangle?2:4;draw.texture=texture(c.r[21].w[0]);
@@ -221,8 +222,8 @@ inline void projected_hse(Cpu &c,HseShape shape) {
     material(draw,rectangle?0x156:0x154,std::uint64_t(rgba)|(std::uint64_t(fp::kOne)<<32));
     const bool complete=publish_projected(c,draw,emit);
     const unsigned triangles=rectangle ? (complete ? 3u : 0u) : unsigned(emit[2])|(unsigned(emit[3])<<1);
-    if(triangles)at1_battle_pointer::observe_body_draw({stack,sprite,part,draw.count,triangles,projected->pick_points()});
+    if(triangles)at1_battle_pointer::observe_body_draw({stack,sprite,part->offset,draw.count,triangles,projected->pick_points(),alpha});
     if(complete)at1_art_trace::write(c,draw,draw.frame);
-    set32(c.r[14],ld32(stack+208));c.budget-=rectangle?78:94;
+    set32(c.r[14],at1_actor_projection::ordinal(c));c.budget-=rectangle?78:94;
 }
 } // namespace ps2::at1_primitive_source

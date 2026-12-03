@@ -518,6 +518,8 @@ def qualify_authored_transition(generated: Path, native: dict, previous: dict, p
             raise ValueError('authored HSE screen instrumenter binding drift')
         if hooks.get('hse_timeline_instrumenter') != file_binding(project / 'tools/instrument_hse_timeline.py'):
             raise ValueError('authored HSE timeline instrumenter binding drift')
+        if hooks.get('hse_pose_instrumenter') != file_binding(project / 'tools/instrument_hse_pose.py'):
+            raise ValueError('authored HSE pose instrumenter binding drift')
     raw = hooks.get('raw_inputs', {}).get('generated_files', {})
     if {n:b.get('sha256') for n,b in raw.items()} != {n:h for n,h in previous.items() if Path(n).suffix in CPP_SUFFIXES}:
         raise ValueError('authored effect predecessor inventory drift')
@@ -1529,6 +1531,7 @@ def main() -> int:
             receipt[mode + '_hooks']['glyph_instrumenter'] = file_binding(hook_script('glyph_cache'))
             receipt[mode + '_hooks']['hse_screen_instrumenter'] = file_binding(driver.parent / 'instrument_hse_screen_writers.py')
             receipt[mode + '_hooks']['hse_timeline_instrumenter'] = file_binding(driver.parent / 'instrument_hse_timeline.py')
+            receipt[mode + '_hooks']['hse_pose_instrumenter'] = file_binding(driver.parent / 'instrument_hse_pose.py')
     if any(n in canonical_sources for n in SLICE_NATIVE_SOURCES):
         receipt['resource_manifest'] = resource_manifest_binding()
     if args.game_cache_patch is not None:

@@ -224,6 +224,9 @@ void target_part(int offset,bool scratch,unsigned triangles,unsigned actor){
  at1_actor_projection::start(c,{},true);
  auto *invocation=at1_actor_projection::active(c);
  invocation->component=part;invocation->part=projection;
+ auto group=std::make_shared<at1_hse_timeline::Group>(1);
+ group->front().offset=part;group->front().width=32;group->front().height=32;
+ invocation->pose={group,0,0,0};
  at1_primitive_source::projected_hse(c,at1_primitive_source::HseShape::strip);
  at1_actor_projection::finish(c);
 }

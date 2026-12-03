@@ -44,15 +44,13 @@ def native_hooks(name):
         from instrument_scene_units import ACTOR_SCENE_HOOKS
         for pc,hook in ACTOR_SCENE_HOOKS.items():result.setdefault(pc,[]).append(hook)
         for pc,statement in (
-            (0x127abc,'ps2::at1_effect_graph_cut::projected_hse_entry(c);'),
             (0x127ca4,'if (ps2::at1_effect_graph_cut::projected_hse_prepare(c)) goto L_00127E40;'),
             (0x127ee0,'if (ps2::at1_effect_graph_cut::projected_hse_active(c)) { ps2::at1_effect_graph_cut::projected_hse_complete(c); [[clang::musttail]] return unit_000A(c, 26u, depth); }'),
             (0x127efc,'if (ps2::at1_effect_graph_cut::projected_hse_active(c)) { ps2::at1_effect_graph_cut::projected_hse_complete(c); [[clang::musttail]] return unit_000A(c, 26u, depth); }'),
         ):result.setdefault(pc,[]).append('    '+statement+'\n')
         arms=((0x127ee0,'rectangle'),)
     else:
-        from instrument_authored_effect_units import ACTOR_PROJECTION_RELEASE, BATTLE_BODY_FINISH
-        result.setdefault(0x128728,[]).append(ACTOR_PROJECTION_RELEASE)
+        from instrument_authored_effect_units import BATTLE_BODY_FINISH
         result.setdefault(0x128740,[]).append(BATTLE_BODY_FINISH)
         arms=((0x1281e4,'strip'),(0x128598,'rotated_strip'))
     for at,shape in arms:result.setdefault(at,[]).append(battle_body_draw(name,shape))

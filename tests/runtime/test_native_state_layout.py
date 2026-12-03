@@ -79,7 +79,7 @@ def built_state_machine(tmp_path_factory):
     compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
     assert compiler, 'a host C++20 compiler is required'
     run([*compiler, '-std=c++20', '-O1', '-g0', '-I'+str(root), '-I'+str(P/'native'),
-         '-I'+str(R/'include'), '-I'+str(R/'src'), *sources, '-o', exe])
+         '-I'+str(R/'include'), '-I'+str(R/'src'), '-I'+str(R.parent/'engine/include'), *sources, '-o', exe])
     yield root, exe, hashes, extracted, compiler
     assert {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs} == hashes
 

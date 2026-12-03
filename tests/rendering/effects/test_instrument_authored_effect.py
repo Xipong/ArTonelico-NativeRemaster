@@ -75,8 +75,10 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     dispatch.write_bytes(original)
     hse=source/'unit_0009.cpp'
     body=hse.read_bytes()
-    marker=b'\nL_00127ABC:\n'
-    body=body.replace(marker,marker+b'    ps2::at1_scene_capture::actor_scene::begin(c);\n',1)
+    marker=b'\nL_00127CA4:\n'
+    from instrument_scene_units import ACTOR_SCENE_HOOKS
+    actor_hook=ACTOR_SCENE_HOOKS[0x127ca4].encode('ascii')
+    body=body.replace(marker,marker+actor_hook,1)
     plain_condition=b'const bool t = c.r[2].d[0] != 0ull;'
 
     def visibility_condition(pc):
@@ -124,7 +126,7 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     with pytest.raises(ValueError,match='projected-HSE AOT body drift'):
         plan(source,elf)
     projected.write_bytes(projected_body)
-    hse.write_bytes(body.replace(b'::actor_scene::begin(c)',b'::actor_scene::submit(c)',1))
+    hse.write_bytes(body.replace(actor_hook,actor_hook.replace(b'::actor_scene::prepare(c)',b'::actor_scene::submit(c)'),1))
     with pytest.raises(ValueError,match='AOT body drift'):
         plan(source,elf)
 

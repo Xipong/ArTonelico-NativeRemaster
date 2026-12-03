@@ -233,8 +233,7 @@ bool Bridge::body_draw(Ram r, BodyDraw draw) {
         u32(r,draw.stack+384)!=0x1d582c ||
         (draw.vertices!=2 && draw.vertices!=4) || draw.triangles==0 || draw.triangles>3 ||
         (draw.vertices==2 && draw.triangles!=3)) return false;
-    const auto opacity=128u-((u32(r,draw.part+20)&1023u)>>3);
-    if ((r[draw.sprite+119]*opacity)/128u==0) return false;
+    if (!draw.alpha) return false;
 
     Quad quad{};
     for (unsigned i=0;i<draw.vertices;++i) {

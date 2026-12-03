@@ -205,6 +205,11 @@ int main(int argc,char **argv){try{
         auto *invocation=at1_actor_projection::active(native);
         invocation->component=part;
         invocation->part=projection;
+        auto group=std::make_shared<at1_hse_timeline::Group>(8);
+        auto &source=group->back();
+        source=::at1::hse_source::decode_part(std::span<const std::uint8_t,28>(PS2_RAM+part,28),part);
+        source.width=91;source.height=117;
+        invocation->pose={group,0,0,7};
         if(shape==0)native_hse_rectangle(native);else if(shape==1)native_hse_strip(native);else native_hse_rotated(native);
         at1_actor_projection::finish(native);
         compare(expected,true,true);check(native.r[14].w[0]==old.r[14].w[0],"projected sprite part continuation");++cases;

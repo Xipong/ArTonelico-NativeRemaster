@@ -1,5 +1,8 @@
 #pragma once
 
+#include "at1/effect_hse_projected.hpp"
+#include "at1/effect_trig.hpp"
+#include "at1_hse_timeline.hpp"
 #include "at1_model_transform.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/generated.hpp"
@@ -15,6 +18,76 @@ namespace ps2::kernel { int current_thread(); }
 namespace ps2::at1_actor_projection {
 
 using at1_model_transform::Matrix;
+using SourcePart=::at1::hse_source::Part;
+using Orientation=::at1::effect_recipe::detail::HseOrientation;
+
+struct Pose {
+    std::shared_ptr<const at1_hse_timeline::Group> group;
+    std::int16_t x{},y{};
+    unsigned index{};
+};
+
+struct LocalPart {
+    std::array<Reg128,4> corners{};
+    unsigned count{};
+    bool rotated{};
+    unsigned turn_clocks{};
+};
+
+struct LocalPose {
+    std::weak_ptr<const at1_hse_timeline::Group> group;
+    Orientation orientation{};
+    std::int16_t x{},y{};
+    std::vector<std::optional<LocalPart>> parts;
+};
+
+// Render-only derived state. These slots do not retain game assets or follow
+// camera/position changes. An overwritten slot is rebuilt from the live pose.
+inline std::array<LocalPose,256> local_poses;
+
+inline Orientation orientation(const Cpu &c) {
+    const auto actor=c.r[20].w[0];
+    return {static_cast<std::int16_t>(ld16(actor+132)),static_cast<std::int16_t>(ld16(actor+134)),
+            static_cast<std::int16_t>(ld16(actor+136)),ld32(actor+148)&6u,ld32(c.r[30].w[0]+1156)!=0};
+}
+
+inline LocalPart local_geometry(const Pose &pose,const SourcePart &part,const Orientation &appearance) {
+    LocalPart local;
+    const ::at1::hse_geometry::Trig trig{&local.turn_clocks,[](void *clocks,float radians) noexcept
+            -> std::optional<::at1::hse_geometry::SinCos> {
+        const auto turn=::at1::effect_trig::turn(radians);
+        if(!turn)return {};
+        *static_cast<unsigned *>(clocks)+=turn->clocks;
+        return turn->angle;
+    }};
+    const auto shape=::at1::effect_recipe::detail::hse_local_instance(pose.x,pose.y,part,appearance,trig);
+    if(!shape)throw std::runtime_error("Invalid HSE part orientation");
+    local.count=shape->rectangle ? 2 : 4;
+    local.rotated=shape->rotated;
+    const auto signed_axis=[](float component,bool positive) {
+        return std::bit_cast<std::uint32_t>(component)^(positive ? 0u : fp::kSign);
+    };
+    const auto coordinate=[&](const auto &axis,unsigned corner) {
+        unsigned status{};
+        auto value=std::bit_cast<std::uint32_t>(axis[0]);
+        value=fp::ee::add(status,value,signed_axis(axis[1],corner&1));
+        value=fp::ee::add(status,value,signed_axis(axis[2],corner&2));
+        return value;
+    };
+    for(unsigned index=0;index<local.count;++index) {
+        const auto corner=local.count==2 && index==1 ? 3u : index;
+        if(local.rotated) {
+            local.corners[index].w[0]=coordinate(shape->x,corner);
+            local.corners[index].w[1]=coordinate(shape->y,corner);
+        } else {
+            unsigned status{};
+            local.corners[index].w[0]=fp::ee::add(status,std::bit_cast<unsigned>(shape->x[0]),signed_axis(shape->x[1],corner&1));
+            local.corners[index].w[1]=fp::ee::add(status,std::bit_cast<unsigned>(shape->y[0]),signed_axis(shape->y[2],corner&2));
+        }
+        local.corners[index].w[3]=fp::kOne;
+    }
+    return local;
+}
 
 struct Corner {
     std::uint16_t x16{}, y16{};
@@ -51,6 +124,8 @@ struct Evaluation {
     bool visible{};
     int clocks{7}; // charge for the remaining EE scheduler at the part boundary
 };
+
+enum class MaterialRoute : std::uint8_t { regular, field_actor, effect_graph };
 
 // Coordinates at the clipping and picking boundaries are quantized by the
 // source projection. Keep those rounding rules without updating VU registers.
@@ -102,6 +177,9 @@ struct Invocation {
     Matrix clip{};
     bool authored{};
     std::optional<Part> part;
+    Pose pose;
+    LocalPart local;
+    MaterialRoute material{};
 };
 inline std::vector<Invocation> invocations;
 
@@ -120,10 +198,39 @@ inline const Part *current(const Cpu &c) {
     return entry && entry->part && entry->component==c.r[19].w[0] ? &*entry->part : nullptr;
 }
 
+inline const Pose *current_pose(const Cpu &c) {
+    const auto *entry=active(c);
+    return entry && entry->pose.group ? &entry->pose : nullptr;
+}
+
+inline const SourcePart *current_source(const Cpu &c) {
+    const auto *pose=current_pose(c);
+    if(!pose || pose->index>=pose->group->size())return nullptr;
+    return &(*pose->group)[pose->index];
+}
+
+inline unsigned ordinal(const Cpu &c) {
+    const auto *pose=current_pose(c);
+    return pose ? pose->index : 0;
+}
+
+inline bool uses_material(const Cpu &c,MaterialRoute route) {
+    const auto *entry=active(c);
+    return entry && entry->material==route;
+}
+
+inline void material_route(const Cpu &c,MaterialRoute route) {
+    auto *entry=active(c);
+    if(!entry)throw std::runtime_error("HSE material without its invocation");
+    entry->material=route;
+}
+
 inline void release(const Cpu &c) {
     if(auto *entry=active(c)) {
         entry->component=0;
         entry->part.reset();
+        entry->local={};
+        entry->material=MaterialRoute::regular;
     }
 }
 
@@ -132,7 +239,10 @@ inline void finish(const Cpu &c) {
     if(entry!=invocations.end())invocations.erase(entry);
 }
 
-inline void reset() { invocations.clear(); }
+inline void reset() {
+    invocations.clear();
+    for(auto &pose:local_poses)pose={};
+}
 
 inline void discard_thread(int thread) {
     std::erase_if(invocations,[thread](const Invocation &entry) { return entry.thread==thread; });
@@ -146,7 +256,7 @@ inline bool valid_source(unsigned stack,unsigned sprite,unsigned context) {
 inline void start(const Cpu &c,const Matrix &clip,bool authored,int thread=0) {
     const auto stack=c.r[29].w[0],sprite=c.r[20].w[0],context=c.r[30].w[0];
     if(!valid_source(stack,sprite,context))throw std::runtime_error("Invalid HSE projection source");
-    Invocation value{stack,sprite,context,0,thread,clip,authored,{}};
+    Invocation value{stack,sprite,context,0,thread,clip,authored,{},{},{},MaterialRoute::regular};
     const auto prior=find(stack);
     if(prior!=invocations.end())*prior=value;
     else invocations.push_back(value);
@@ -210,6 +320,79 @@ inline void begin(Cpu &c) {
     c.budget-=30+(x_unit ? 4 : 0)+(x_unit && y_unit ? 0 : 51);
 }
 
+inline bool select_pose(Cpu &c) {
+    auto *entry=active(c);
+    if(!entry)throw std::runtime_error("HSE cel without its source transform");
+    const auto actor=entry->sprite;
+    const auto animation=ld16(actor+124),frame=ld16(actor+126);
+    const auto &clip=at1_hse_timeline::resolve(ld32(actor+8),animation);
+    c.budget-=27;
+    if(frame>=unsigned(clip.size()))return false;
+    const auto &cel=clip[frame];
+    entry->pose={clip.group(cel),cel.x,cel.y,0};
+    if(!entry->pose.group || entry->pose.group->empty())return false;
+    c.budget-=11;
+    set32(c.r[19],entry->pose.group->front().offset);
+    return true;
+}
+
+inline bool advance_pose(Cpu &c) {
+    auto *entry=active(c);
+    if(!entry || !entry->pose.group)throw std::runtime_error("HSE part without its current cel");
+    release(c);
+    const auto next=++entry->pose.index;
+    c.budget-=6;
+    if(next>=entry->pose.group->size())return false;
+    set32(c.r[19],(*entry->pose.group)[next].offset);
+    return true;
+}
+
+inline void observe_projection(Cpu &c,Invocation &entry,unsigned component,const LocalPart &local) {
+    const auto value=project(entry.clip,std::span(local.corners).first(local.count));
+    set32(c.r[2],value.visible ? 0u : UINT32_MAX);
+    entry.component=value.projected ? component : 0;
+    entry.part=value.projected;
+    entry.local=local;
+    c.budget-=value.clocks;
+}
+
+inline unsigned project_source_part(Cpu &c) {
+    auto *entry=active(c);
+    const auto *part=current_source(c);
+    if(!entry || !part)throw std::runtime_error("HSE projection without a source part");
+    const auto slot=(part->flags>>14)&31;
+    const auto image=static_cast<std::int16_t>(ld16(entry->sprite+52+slot*2));
+    c.r[21].sd[0]=image;
+    c.budget-=7;
+    if(image<0)return 0;
+
+    const auto appearance=orientation(c);
+    const auto &pose=entry->pose;
+    auto &cache=local_poses[(entry->sprite>>4)&255];
+    if(cache.group.lock()!=pose.group || cache.x!=pose.x || cache.y!=pose.y || cache.orientation!=appearance) {
+        cache.group=pose.group;
+        cache.x=pose.x;
+        cache.y=pose.y;
+        cache.orientation=appearance;
+        cache.parts.assign(pose.group->size(),std::nullopt);
+    }
+    auto &local=cache.parts[pose.index];
+    if(!local)local=local_geometry(pose,*part,appearance);
+    set32(c.r[22],part->width);set32(c.r[23],part->height);
+    const unsigned continuation=local->count==2 ? 0x127e40 : local->rotated ? 0x1284f8 : 0x128144;
+    set32(c.r[31],continuation);
+    c.pc=continuation;
+    const bool mirror_x=appearance.flags&2,mirror_y=appearance.flags&4;
+    const bool check_rotation=(unsigned(part->rotation+appearance.rotation)&4095u)!=0;
+    // Keep source-time accounting at each part and material boundary. The
+    // native turn and projection complete together before the next yield.
+    const auto geometry_clocks=local->rotated ? 109+3*mirror_x+3*mirror_y+int(local->turn_clocks) :
+        3+(local->count==2 ? 32 : 41)-mirror_x-mirror_y;
+    c.budget-=44+(check_rotation ? 8 : 0)+geometry_clocks;
+    observe_projection(c,*entry,part->offset,*local);
+    return continuation;
+}
+
 inline void source_state(state::Stream &s) {
     s.tag("hse-xfm");
     const auto count=s.count(invocations.size());
@@ -231,6 +414,31 @@ inline void source_state(state::Stream &s) {
             s.pod(corner.x16); s.pod(corner.y16); s.pod(corner.depth); s.pod(corner.masked);
             if(s.loading()) value.part->add(corner);
         }
+        s.pod(value.local.count);s.pod(value.local.rotated);s.pod(value.local.turn_clocks);
+        s.pod(value.material);
+        if((value.local.count!=0 && value.local.count!=2 && value.local.count!=4) ||
+           value.material>MaterialRoute::effect_graph)
+            throw std::runtime_error("Invalid HSE local part in state");
+        for(unsigned n=0;n<value.local.count;++n)s.pod(value.local.corners[n]);
+        bool has_pose=bool(value.pose.group);
+        s.pod(has_pose);
+        if(has_pose) {
+            auto size=s.count(s.saving() ? value.pose.group->size() : 0);
+            s.pod(value.pose.x);s.pod(value.pose.y);s.pod(value.pose.index);
+            if(size>127 || value.pose.index>size)throw std::runtime_error("Invalid HSE cel in state");
+            auto restored_group=s.loading() ? std::make_shared<at1_hse_timeline::Group>() : nullptr;
+            if(restored_group)restored_group->reserve(size);
+            for(unsigned n=0;n<size;++n) {
+                SourcePart source=s.saving() ? (*value.pose.group)[n] : SourcePart{};
+                s.pod(source.offset);s.pod(source.flags);s.pod(source.size_flags);
+                s.pod(source.u);s.pod(source.v);s.pod(source.width);s.pod(source.height);s.pod(source.rotation);
+                s.pod(source.x);s.pod(source.y);s.pod(source.x_scale);s.pod(source.y_scale);
+                if(!source.offset || source.offset>kRamSize-28 || (source.offset&3u))
+                    throw std::runtime_error("Invalid HSE source part in state");
+                if(restored_group)restored_group->push_back(source);
+            }
+            if(restored_group)value.pose.group=std::move(restored_group);
+        }
         if(s.loading()) {
             if(std::ranges::find(restored,value.stack,&Invocation::stack)!=restored.end())
                 throw std::runtime_error("Duplicate HSE projection in state");
@@ -238,25 +446,6 @@ inline void source_state(state::Stream &s) {
         }
     }
     if(s.loading()) invocations.swap(restored);
-}
-
-inline void run(Cpu &c) {
-    const auto stack=c.r[29].w[0], source=c.r[5].w[0], count=c.r[6].w[0], caller=c.r[31].w[0];
-    if(stack<0x100000 || stack>kRamSize-352 || (stack&15) || source!=stack+64 ||
-       !((caller==0x127e40 && count==2) || ((caller==0x128144 || caller==0x1284f8) && count==4)))
-        throw std::runtime_error("Invalid HSE part projection caller");
-    auto *entry=active(c);
-    if(!entry)throw std::runtime_error("HSE part without its source transform");
-    std::array<Reg128,4> local;
-    std::memcpy(local.data(),PS2_RAM+source,count*sizeof(Reg128));
-    const auto value=project(entry->clip,std::span(local).first(count));
-    set32(c.r[2],value.visible ? 0u : UINT32_MAX);
-    entry->component=value.projected ? c.r[19].w[0] : 0;
-    entry->part=value.projected;
-    // The guest scheduler still accounts for this HSE leaf. A part is now one
-    // operation; scheduling remains at the enclosing material and part edges.
-    c.budget-=value.clocks;
-    c.pc=caller;
 }
 
 }

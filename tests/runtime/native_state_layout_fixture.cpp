@@ -208,8 +208,14 @@ int main(int argc,char **argv) { try {
             set32(g_cpu.r[30],0xd01850);
             at1_actor_projection::start(g_cpu,at1_model_transform::identity,true);
             const std::array<float,8> positions{x,1900.f,32.f,1.f,x+16.f,1916.f,32.f,1.f};
-            std::memcpy(g_ram+stack+64,positions.data(),sizeof(positions));
-            at1_actor_projection::run(g_cpu);
+            at1_actor_projection::LocalPart local;
+            local.count=2;
+            std::memcpy(local.corners.data(),positions.data(),sizeof positions);
+            auto *invocation=at1_actor_projection::active(g_cpu);
+            auto group=std::make_shared<at1_hse_timeline::Group>(1);
+            group->front().offset=g_cpu.r[19].w[0];group->front().width=16;
+            invocation->pose={group,3,7,0};
+            at1_actor_projection::observe_projection(g_cpu,*invocation,g_cpu.r[19].w[0],local);
             check(g_cpu.r[2].w[0]==0 && at1_actor_projection::current(g_cpu),"test actor was not admitted");
         };
         const auto check_projection=[](unsigned first_x) {
@@ -218,6 +224,10 @@ int main(int argc,char **argv) { try {
                   "checkpoint restored a different projected actor part");
             check(at1_actor_projection::active(g_cpu)->clip==at1_model_transform::identity,
                   "checkpoint restored a different actor transform");
+            const auto *pose=at1_actor_projection::current_pose(g_cpu);
+            const auto *source=at1_actor_projection::current_source(g_cpu);
+            check(pose && pose->x==3 && pose->y==7 && source && source->width==16,
+                  "checkpoint restored a different HSE cel");
         };
         auto load = [&](const auto &bytes) {
             bool started = false;

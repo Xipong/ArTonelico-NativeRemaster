@@ -168,7 +168,6 @@ SPRITE_SPANS = (
 # The source path enters before local corner construction. Material callbacks
 # remain in their original order; publication resumes at a real source label.
 ACTOR_SCENE_HOOKS = {
-    0x127abc: '    ps2::at1_scene_capture::actor_scene::begin(c);\n',
     0x127ca4: ('    if (ps2::at1_scene_capture::actor_scene::publish_warm_pose(c)) {\n'
                 '        [[clang::musttail]] return unit_000A(c, 27u, depth);\n'
                 '    }\n'

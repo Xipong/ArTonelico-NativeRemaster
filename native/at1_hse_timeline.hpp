@@ -1,10 +1,12 @@
 #pragma once
 
+#include "at1/hse_source.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/memory.hpp"
 
 #include <algorithm>
 #include <cstdint>
+#include <memory>
 #include <stdexcept>
 #include <unordered_map>
 #include <vector>
@@ -16,17 +18,25 @@ namespace ps2::at1_hse_timeline {
 struct Cel {
     std::uint16_t duration{};
     std::int16_t next{}, previous{-1};
+    std::uint16_t group{};
+    std::int16_t x{},y{};
 };
+
+using Group = std::vector<::at1::hse_source::Part>;
 
 class Timeline {
 public:
-    Timeline(unsigned commands, unsigned count) {
+    Timeline(unsigned commands,unsigned count,unsigned counts=0,unsigned parts=0,unsigned groups=0) {
         if (!commands || commands > kRamSize || 10 * count > kRamSize - commands) return;
         cels_.resize(count);
         std::int16_t previous = -1;
         for (unsigned index = 0; index < count; ++index) {
             auto &cel = cels_[index];
-            cel.duration = ld16(commands + 10 * index + 2);
+            const auto source=commands+10*index;
+            cel.duration=ld16(source+2);
+            cel.group=ld16(source);
+            cel.x=static_cast<std::int16_t>(ld16(source+6));
+            cel.y=static_cast<std::int16_t>(ld16(source+8));
             cel.previous = previous;
             if (cel.duration) previous = static_cast<std::int16_t>(index);
         }
@@ -36,20 +46,40 @@ public:
             cel.next = next;
             if (cel.duration) next = static_cast<std::int16_t>(index - 1);
         }
+        if(!counts || !parts || groups>127 || counts>kRamSize-groups || parts>kRamSize-4*groups)return;
+        groups_.resize(groups);
+        for(const auto &cel : cels_) {
+            if(cel.group>=groups || groups_[cel.group])continue;
+            const auto first=ld32(parts+4*cel.group);
+            const auto size=static_cast<std::int8_t>(ld8(counts+cel.group));
+            if(size<0 || (size && (!first || (first&3u) || first>kRamSize-28u*unsigned(size))))continue;
+            auto group=std::make_shared<Group>();
+            group->reserve(unsigned(size));
+            for(unsigned index=0;index<unsigned(size);++index) {
+                const auto address=first+28*index;
+                group->push_back(::at1::hse_source::decode_part(std::span<const std::uint8_t,28>(PS2_RAM+address,28),address));
+            }
+            groups_[cel.group]=std::move(group);
+        }
     }
 
     int size() const { return static_cast<int>(cels_.size()); }
     const Cel &operator[](int index) const { return cels_[index]; }
 
+    std::shared_ptr<const Group> group(const Cel &cel) const {
+        return cel.group<groups_.size() ? groups_[cel.group] : nullptr;
+    }
+
 private:
     std::vector<Cel> cels_;
+    std::vector<std::shared_ptr<const Group>> groups_;
 };
 
 // The remaining HSE loaders still hand around the normalized descriptor.
 // Invalidate at loader publication and retirement. A checkpoint can recreate
 // the same timeline on first use from its restored resource.
 struct LoadedTimeline {
-    unsigned commands{}, count{};
+    unsigned commands{}, count{},counts{},parts{},groups{};
     Timeline timeline;
 };
 inline std::unordered_map<unsigned, LoadedTimeline> loaded;
@@ -71,10 +101,14 @@ inline const Timeline &resolve(unsigned table, std::uint16_t animation) {
     const unsigned address = static_cast<unsigned>(descriptor);
     const auto commands = ld32(address + 4);
     const auto count = ld8(address);
+    const auto groups=ld8(address+8);
+    const auto counts=ld32(address+12),parts=ld32(address+16);
     auto found = loaded.find(address);
-    if (found != loaded.end() && found->second.commands == commands && found->second.count == count)
+    if(found!=loaded.end() && found->second.commands==commands && found->second.count==count &&
+       found->second.counts==counts && found->second.parts==parts && found->second.groups==groups)
         return found->second.timeline;
-    return loaded.insert_or_assign(address, LoadedTimeline{commands, count, Timeline(commands, count)})
+    return loaded.insert_or_assign(address, LoadedTimeline{commands,count,counts,parts,groups,
+        Timeline(commands,count,counts,parts,groups)})
         .first->second.timeline;
 }
 inline void publish(unsigned descriptor) {

@@ -20,7 +20,18 @@ struct Part {
     std::uint32_t offset{}, flags{}, size_flags{};
     std::uint16_t image{}, u{}, v{}, width{}, height{}, rotation{};
     std::int16_t x{}, y{}, x_scale{}, y_scale{};
+    bool operator==(const Part &) const=default;
 };
+
+inline Part decode_part(std::span<const std::uint8_t,28> bytes,unsigned position) {
+    const auto u16=[&](unsigned at) { return std::uint16_t(bytes[at]|unsigned(bytes[at+1])<<8); };
+    const auto s16=[&](unsigned at) { return static_cast<std::int16_t>(u16(at)); };
+    const auto u32=[&](unsigned at) { return std::uint32_t(u16(at))|(std::uint32_t(u16(at+2))<<16); };
+    const auto form=u32(8),flags=u32(20);
+    const auto square=static_cast<std::uint16_t>((form>>28)*8);
+    return {position,flags,form,0,u16(0),u16(2),square?square:u16(12),square?square:u16(14),
+            u16(16),s16(4),s16(6),s16(24),s16(26)};
+}
 
 struct Pose {
     unsigned cel_count{}, group{}, duration{};
@@ -68,9 +79,6 @@ public:
         const auto u16=[&](unsigned i) {
             return std::uint16_t(unsigned(src[i])|(unsigned(src[i+1])<<8));
         };
-        const auto u32=[&](unsigned i) {
-            return std::uint32_t(u16(i))|(std::uint32_t(u16(i+2))<<16);
-        };
         const auto s16=[&](unsigned i) { return static_cast<std::int16_t>(u16(i)); };
 
         Animation out;
@@ -84,13 +92,8 @@ public:
         for (auto count:counts) {
             auto &group=out.groups_.emplace_back(Group{at,{}});
             group.parts.reserve(count);
-            for (unsigned i=0;i<count;++i,at+=28) {
-                const auto flags=u32(at+20), form=u32(at+8);
-                const auto square=static_cast<std::uint16_t>((form>>28)*8);
-                group.parts.push_back({at,flags,form,0,
-                    u16(at),u16(at+2),square?square:u16(at+12),square?square:u16(at+14),
-                    u16(at+16),s16(at+4),s16(at+6),s16(at+24),s16(at+26)});
-            }
+            for (unsigned i=0;i<count;++i,at+=28)
+                group.parts.push_back(decode_part(std::span<const std::uint8_t,28>(src.data()+at,28),at));
         }
         return out;
     }

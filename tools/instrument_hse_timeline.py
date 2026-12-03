@@ -51,6 +51,8 @@ def transform(name, text):
     loads = (
         (0x12a9ac, 0x12a9c0, '\nL_0012A9AC:\n', 'c.r[16].w[0]',
          '75fa1d459c697d574ad0b7f018e915d086529fe7cd1d8f73371eb89540e286f0'),
+        (0x12ad30, 0x12ad54, '\nL_0012AD30:\n', 'c.r[23].w[0]',
+         '8de64f52aa41ef090f0fd3fbe467df0db2ec6a9fee2c05576e1bde49c2961514'),
         (0x12add0, 0x12adf4, '    st32((c.r[23].w[0] + 4u), c.r[15].w[0]);\n', 'c.r[23].w[0]',
          '58b6cc4b39395a70e3c8cd0e5e1432e96740a76e9f5a4d5970208a2a300a395d'),
     )

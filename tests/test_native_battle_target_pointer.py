@@ -63,6 +63,7 @@ void render_target(unsigned actor=E2,bool capture=true,unsigned output=0x620000,
  st32(d+8,0x500000);st8(d+119,128);st8(d+131,1);st16(d+124,0);st16(d+126,0);
  float_at(0xa76e40,1);float_at(d+140,1);float_at(d+144,1);
  st16(d+52,8);st32(0xadeae0+320*8,0xffffffffu);st16(0xadeae0+320*8+16,0);st64(0xadeae0+320*8+32,0);
+ st8(0x500000,1);st8(0x500008,1);
  st32(0x500004,0x500100);st32(0x50000c,0x500200);st32(0x500010,0x500300);
  st16(0x500100,0);st16(0x500106,128);st16(0x500108,128);st8(0x500200,1);st32(0x500300,0x500400);
  st16(0x50040c,64);st16(0x50040e,96);st16(0x500418,4096);st16(0x50041a,4096);
@@ -208,10 +209,6 @@ void unit_0035(Cpu &c,unsigned e,unsigned d){
  throw std::runtime_error("unselected actor render dependency");}
 void unit_0036(Cpu &c,unsigned e,unsigned d){if(e==339){sprite_body(c,0,d);return;}throw std::runtime_error("unselected body dependency");}
 void unit_0009(Cpu &c,unsigned e,unsigned d){if(e==198){sprite_gate(c,0,d);return;}if(e==200){sprite_render(c,0,d);return;}throw std::runtime_error("unselected sprite dependency");}
-void unit_000A(Cpu &c,unsigned e,unsigned){
- if(e!=54)throw std::runtime_error("unselected projection dependency");
- at1_actor_projection::run(c);
-}
 void unit_003B(Cpu&,unsigned,unsigned){throw std::runtime_error("unselected attachment");}
 void unit_001F(Cpu&,unsigned,unsigned){throw std::runtime_error("unsupported alternate body renderer");}
 void unit_0081(Cpu &c,unsigned e,unsigned){if(e==100){set32(c.r[2],0);c.pc=c.r[31].w[0];return;}throw std::runtime_error("unselected texture override");}
@@ -225,23 +222,25 @@ void unit_003C(Cpu &c,unsigned e,unsigned d){if(e==501){attack_consumer(c,0,d);r
     u38=source['unit_0038.cpp']; u35=source['unit_0035.cpp']; u36=source['unit_0036.cpp']
     import instrument_screen_primitive_units as primitive
     import instrument_hse_transform as hse_transform
+    import instrument_hse_pose as hse_pose
     u36=hse_transform.instrument_unit('unit_0036.cpp',u36)
     ua=primitive.instrument_unit('unit_000A.cpp',(G/'unit_000A.cpp').read_text(),ELF.read_bytes())
-    ua=hse_transform.instrument_unit('unit_000A.cpp',ua)
+    ua=hse_pose.instrument_unit('unit_000A.cpp',hse_transform.instrument_unit('unit_000A.cpp',ua))
     u9=(G/'unit_0009.cpp').read_text()
     assert hashlib.sha256(u9.encode()).hexdigest() == '558487100037d16ad62720edff311d2019a7a3d303c5327199f9893178f27818'
     u9=primitive.instrument_unit('unit_0009.cpp',u9,ELF.read_bytes())
-    u9=hse_transform.instrument_unit('unit_0009.cpp',u9)
+    u9=hse_pose.instrument_unit('unit_0009.cpp',hse_transform.instrument_unit('unit_0009.cpp',u9))
     def join_units(body):
         # Exact cross-unit tail entries are replaced by intra-slice gotos. Every
         # unselected tail and missing label traps, including omitted fallthroughs.
-        entries={4:'00128080',1:'00128000',26:'00128728',27:'00128740'}
+        entries={1:'00128000',7:'00128144',20:'001284F8',25:'00128724',26:'00128728',27:'00128740'}
         def sub(m):
             unit,entry=m.group(1),int(m.group(2))
             if unit=='000A' and entry in entries:return 'goto L_'+entries[entry]+';'
+            if unit=='0009' and entry==205:return 'goto L_00127CA4;'
             return 'throw std::runtime_error("unselected native cross-unit tail '+unit+':'+str(entry)+'");'
         return re.sub(r'\[\[clang::musttail\]\] return unit_([0-9A-F]+)\(c, (\d+)u, depth\);',sub,body)
-    sprite=join_units(part(u9,0x127abc,0x128000) if 'L_00128000:' in u9 else u9[u9.index('L_00127ABC:'):u9.index('\n}\n\n}',u9.index('L_00127ABC:'))])+'\n'+part(ua,0x128000,0x1287d8)
+    sprite=join_units((part(u9,0x127abc,0x128000) if 'L_00128000:' in u9 else u9[u9.index('L_00127ABC:'):u9.index('\n}\n\n}',u9.index('L_00127ABC:'))])+'\n'+part(ua,0x128000,0x1287d8))
     # Stop at the actual next function 1287d8; no omitted fallthrough is executable.
     u38=targets.instrument(u38,'unit_0038.cpp')
     target_builder=part(u38,0x1e1b5c,0x1e2214)
@@ -267,7 +266,7 @@ void unit_003C(Cpu &c,unsigned e,unsigned d){if(e==501){attack_consumer(c,0,d);r
     prefix=f.HARNESS[:f.HARNESS.index('int main(')]
     target=TARGET[:TARGET.index('int main(')]
     main=TARGET[TARGET.index('int main('):]
-    return prefix+'\n#include <bit>\n#include "at1_scene_lists.hpp"\n#include "at1_battle_targets_source.hpp"\n'+decls+target+headers+bodies+''.join(wrap(name,body, 'check(c.r[18].w[0]==A&&c.r[22].w[0]==E2&&c.r[21].w[0]==99,"native attack command receipt identities");throw AttackReceipt{};\n' if name=='attack_receipt' else '') for name,body in rows)+main
+    return prefix+'\n#include <bit>\n#include "at1_scene_lists.hpp"\n#include "at1_battle_targets_source.hpp"\n#include "at1_scene_capture.hpp"\n'+decls+target+headers+bodies+''.join(wrap(name,body, 'check(c.r[18].w[0]==A&&c.r[22].w[0]==E2&&c.r[21].w[0]==99,"native attack command receipt identities");throw AttackReceipt{};\n' if name=='attack_receipt' else '') for name,body in rows)+main
 
 
 class TargetTests(unittest.TestCase):

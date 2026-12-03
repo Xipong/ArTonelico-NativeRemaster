@@ -4,6 +4,7 @@
 #include "ps2/at1_tail_trace.hpp"
 #include "at1_scene_epoch.hpp"
 #include "at1_geometry.hpp"
+#include "at1_actor_projection.hpp"
 #include "at1_texture_manager.hpp"
 #include <stdexcept>
 #include "../../engine/include/at1/effect_modes.hpp"
@@ -259,12 +260,6 @@ inline void hse_complete(Cpu &c) {
 // Direct HSE shares the same persistent unit mesh, with a raw world camera.
 // Preserve its original resource calls and cumulative context side effects;
 // local corner projection and all three packet writers are retired together.
-inline constexpr std::uint64_t projected_hse_phase=0x4853505200000000ull;
-inline void projected_hse_entry(const Cpu &c) {
-    const auto sp=c.r[29].w[0];
-    if(at1_geometry::world_material.load(std::memory_order_acquire) && sp>=352 && sp<=kRamSize)
-        st64(sp-352+216,0);
-}
 [[nodiscard]] inline bool projected_hse_owned(const Cpu &c) noexcept {
     const auto route=detail::synchronous() ? detail::armed : detail::continuation.route;
     if(detail::saved(c,296)!=0x127a58)return false;
@@ -276,29 +271,30 @@ inline void projected_hse_entry(const Cpu &c) {
     return (middle || (route==detail::Route::layered && caller==0x17aff8)) && detail::resuming(c,352+80,middle);
 }
 [[nodiscard]] inline bool projected_hse_active(const Cpu &c) noexcept {
-    const auto sp=c.r[29].w[0],actor=c.r[20].w[0];
-    return sp && !(sp&15) && sp<=kRamSize-352 && actor && actor<=kRamSize-160 &&
-        ld64(sp+216)==(projected_hse_phase|actor);
+    return at1_actor_projection::uses_material(c,at1_actor_projection::MaterialRoute::effect_graph);
 }
 [[nodiscard]] inline bool projected_hse_prepare(Cpu &c) {
     if(!projected_hse_owned(c) || !at1_geometry::world_material.load(std::memory_order_acquire))return false;
-    const auto actor=c.r[20].w[0],part=c.r[19].w[0],sp=c.r[29].w[0];
-    if(!actor || actor>kRamSize-160 || !part || part>kRamSize-28 || !sp || sp>kRamSize-352)
+    const auto actor=c.r[20].w[0];
+    const auto *part=at1_actor_projection::current_source(c);
+    if(!part)
         throw std::runtime_error("Resident projected HSE source allocation is invalid");
-    const auto image=static_cast<std::int16_t>(ld16(actor+52+((ld32(part+20)>>13)&62)));
+    const auto image=static_cast<std::int16_t>(ld16(actor+52+((part->flags>>13)&62)));
     if(image<0)throw std::runtime_error("Resident projected HSE source image changed after publication");
     set32(c.r[21],static_cast<unsigned>(image));set32(c.r[2],0);
-    st64(sp+216,projected_hse_phase|actor);
+    at1_actor_projection::material_route(c,at1_actor_projection::MaterialRoute::effect_graph);
     return true;
 }
 inline void projected_hse_complete(Cpu &c) {
     if(!projected_hse_active(c))throw std::runtime_error("Resident projected HSE continuation lost its source phase");
-    const auto actor=c.r[20].w[0],part=c.r[19].w[0],context=c.r[30].w[0];
-    const auto image=static_cast<unsigned>(static_cast<std::int16_t>(ld16(actor+52+((ld32(part+20)>>13)&62))));
+    const auto actor=c.r[20].w[0],context=c.r[30].w[0];
+    const auto *part=at1_actor_projection::current_source(c);
+    if(!part)throw std::runtime_error("Resident projected HSE source allocation is invalid");
+    const auto image=static_cast<unsigned>(static_cast<std::int16_t>(ld16(actor+52+((part->flags>>13)&62))));
     const auto descriptor=std::uint64_t{0xadeae0}+std::uint64_t{320}*image;
     if(image>32767 || descriptor>kRamSize-320u || context>kRamSize-1160)
         throw std::runtime_error("Resident projected HSE material descriptor is invalid");
-    const auto angle=(int(ld16(part+16))+static_cast<std::int16_t>(ld16(actor+132)))%4096;
+    const auto angle=(int(part->rotation)+static_cast<std::int16_t>(ld16(actor+132)))%4096;
     const bool rotated=angle!=0 && angle!=4095;
     const auto context_index=unsigned((ld64(!rotated && ld32(context+1156) ? 0xa76e28 : 0xa76e30)>>56)&1u);
     scene_source::WorldMaterial material;
@@ -311,8 +307,8 @@ inline void projected_hse_complete(Cpu &c) {
     material.palette_source=at1_texture_manager::palette_source(static_cast<unsigned>(descriptor),policy.texture_value);
     const auto publish=at1_geometry::world_material.load(std::memory_order_acquire);
     if(!publish || !publish(c,c.r[16].w[0],material))throw std::runtime_error("Resident projected_hse material publication failed");
-    st64(c.r[29].w[0]+216,0);
-    set32(c.r[14],ld32(c.r[29].w[0]+208));
+    at1_actor_projection::material_route(c,at1_actor_projection::MaterialRoute::regular);
+    set32(c.r[14],at1_actor_projection::ordinal(c));
     detail::record(&detail::WriterCounts::hse_tags);
 }
 

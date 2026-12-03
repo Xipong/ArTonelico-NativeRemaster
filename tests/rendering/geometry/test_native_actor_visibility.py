@@ -22,6 +22,7 @@ def test_original_actor_visibility_and_packets(tmp_path):
     import instrument_texture_residency_units as residency
     import instrument_authored_effect_units as effects
     import instrument_hse_transform as hse_transform
+    import instrument_hse_pose as hse_pose
     data = elf.read_bytes()
     assert len(data) == wide.ELF_SIZE and hashlib.sha256(data).hexdigest() == wide.ELF_SHA256
     raw = {n: (Path(generated) / n).read_text() for n in wide.VISIBILITY_UNITS}
@@ -59,6 +60,19 @@ def test_original_actor_visibility_and_packets(tmp_path):
     battle_basis=battle_source[start:battle_source.index(last,start)]
     assert hashlib.sha256(battle_basis.encode()).hexdigest()==witness
     output+=('namespace original_hse_basis { using namespace ps2; void publish(Cpu &c) {\n'+battle_basis+'} }\n')
+    sys.path[:0]=[str(ROOT/'tests'),str(ROOT/'tests/rendering/effects')]
+    from test_effect_projected_hse import retail_trig_slices
+    pose=hse_pose.scope(raw['unit_0009.cpp'],0x127ca4,0x127e40)
+    pose+=hse_pose.scope(raw['unit_000A.cpp'],0x128080,0x128144)
+    pose+=hse_pose.scope(raw['unit_000A.cpp'],0x12832c,0x1284f8)
+    pose=re.sub(r'\[\[clang::musttail\]\] return unit_000A\(c, (\d+)u, depth\);',
+                lambda m: 'goto '+entries['000A',int(m[1])]+';',pose)
+    pose=re.sub(r'if \(depth < kMaxDepth\) unit_000A\(c, 54u, depth \+ 1u\); else \{ c.pc = 0x00128F2Cu; return; \} '
+                r'if \(c.pc != 0x[0-9A-F]+u\) \[\[unlikely\]\] return;',
+                'c.pc=c.r[31].w[0]; return;',pose)
+    output+=('namespace original_pose { using namespace ps2; constexpr unsigned kMaxDepth=192;\n'+
+             retail_trig_slices(generated)+'void run(Cpu &c,unsigned depth=0) {\n'+pose+
+             '\nL_00128724: c.pc=0; return; } }\n')
     authored = {n: effects.graph_unit(n, text) for n, text in motion.items()}
     authored = {n: hse_transform.instrument_unit(n,text) for n,text in authored.items()}
     for name in hse_transform.PRODUCERS:
@@ -66,6 +80,9 @@ def test_original_actor_visibility_and_packets(tmp_path):
         translated=hse_transform.instrument_unit(name,producer)
         assert translated.count('c.vu0.vf[20]')==producer.count('c.vu0.vf[20]')-1
     warm = {name: residency.instrument_unit(name, text, data) for name, text in motion.items()}
+    authored = {name: hse_pose.instrument_unit(name,text) for name,text in authored.items()}
+    motion = {name: hse_pose.instrument_unit(name,hse_transform.instrument_unit(name,text)) for name,text in motion.items()}
+    warm = {name: hse_pose.instrument_unit(name,hse_transform.instrument_unit(name,text)) for name,text in warm.items()}
     for name, texts in (('original_actor', raw), ('native_actor', modified), ('motion_actor', motion),
                         ('resident_effect', authored), ('warm_actor', warm)):
         motion_owner = name in ('motion_actor', 'resident_effect', 'warm_actor')
@@ -79,10 +96,10 @@ def test_original_actor_visibility_and_packets(tmp_path):
         body += rest[rest.index('L_00128000:\n'):rest.index(end + ':\n')]
         if name != 'warm_actor':
             body += 'L_00128728:\n'
-            original_next = next(line for line in raw['unit_000A.cpp'].split('L_00128728:\n',1)[1].splitlines() if line.strip())
-            end_prefix = rest.split('L_00128728:\n',1)[1].split(original_next,1)[0]
             if motion_owner:
-                body += end_prefix + '    goto L_00128740;\nL_00128740:\n'
+                body += ('    ps2::at1_scene_capture::actor_scene::finish_part(c);\n'
+                         '    ps2::at1_actor_projection::release(c);\n'
+                         '    goto L_00128740;\nL_00128740:\n')
                 if name == 'resident_effect':
                     assert 'L_00128740:\n' + effects.BATTLE_BODY_FINISH in rest
                     body += effects.BATTLE_BODY_FINISH

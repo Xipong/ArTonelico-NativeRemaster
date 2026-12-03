@@ -56,7 +56,11 @@ int main() {
         projection::Matrix matrix;
         std::memcpy(matrix.data(),input.vu0.vf+20,sizeof matrix);
         projection::start(native,matrix,true);
-        projection::run(native);
+        projection::LocalPart local;
+        local.count=count;
+        std::memcpy(local.corners.data(),g_ram+src,count*16);
+        projection::observe_projection(native,*projection::active(native),native.r[19].w[0],local);
+        native.pc=native.r[31].w[0];
         assert(native.pc==source.pc && native.r[2].d[0]==source.r[2].d[0]);
         assert(native.budget==source.budget);
         assert(std::memcmp(&native.vu0,&input.vu0,sizeof native.vu0)==0);

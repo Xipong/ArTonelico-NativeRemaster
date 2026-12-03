@@ -278,14 +278,12 @@ def replace_actor_projector(text):
     for pc in (0x128fc0,0x128fc8,0x129010,0x129034):
         if f'L_{pc:08X}' in prefix or f'L_{pc:08X}' in suffix:
             raise ValueError('new external actor projector continuation')
-    target = ('\nL_00128F2C:\n    ps2::at1_actor_projection::run(c);\n    return;'
-              '\nL_00128F48:\nL_00128FF8:\n'
+    target = ('\nL_00128F2C:\nL_00128F48:\nL_00128FF8:\n'
               '    throw std::runtime_error("Retired HSE projector instruction continuation");')
     return '#include "at1_actor_projection.hpp"\n'+prefix+target+suffix
 
 
 BATTLE_BODY_FINISH = "    ps2::at1_scene_capture::battle_body::finish(c);\n"
-ACTOR_PROJECTION_RELEASE = "    ps2::at1_actor_projection::release(c);\n"
 
 
 def battle_body_draw(name,shape):
@@ -303,8 +301,6 @@ def instrument_battle_body(name, text):
         arms = ((0x1281e4, "strip"), (0x128598, "rotated_strip"))
         end = "\nL_00128740:\n"
         text = exact(text, end, end + BATTLE_BODY_FINISH)
-        finish = "\nL_00128728:\n"
-        text = exact(text, finish, finish + ACTOR_PROJECTION_RELEASE)
     else:
         return text
     for at,shape in arms:
@@ -663,7 +659,6 @@ def graph_unit(name, text, profile=PRODUCTION):
             (0x1264d8,'if (ps2::at1_effect_graph_cut::hse_prepare(c)) goto L_001266D0;'),
             (0x126768,'if (ps2::at1_effect_graph_cut::hse_active(c)) { ps2::at1_effect_graph_cut::hse_complete(c); goto L_00126EA0; }'),
             (0x126784,'if (ps2::at1_effect_graph_cut::hse_active(c)) { ps2::at1_effect_graph_cut::hse_complete(c); goto L_00126EA0; }'),
-            (0x127abc,'ps2::at1_effect_graph_cut::projected_hse_entry(c);'),
             (0x127ca4,'if (ps2::at1_effect_graph_cut::projected_hse_prepare(c)) goto L_00127E40;'),
             (0x127ee0,'if (ps2::at1_effect_graph_cut::projected_hse_active(c)) { ps2::at1_effect_graph_cut::projected_hse_complete(c); [[clang::musttail]] return unit_000A(c, 26u, depth); }'),
             (0x127efc,'if (ps2::at1_effect_graph_cut::projected_hse_active(c)) { ps2::at1_effect_graph_cut::projected_hse_complete(c); [[clang::musttail]] return unit_000A(c, 26u, depth); }'),

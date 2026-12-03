@@ -103,6 +103,112 @@ void start_test_projection(const Cpu &c,bool authored=true) {
     at1_actor_projection::start(c,matrix,authored);
 }
 
+void fixture_pose(Cpu &c) {
+    static std::shared_ptr<const at1_hse_timeline::Group> prior;
+    const auto first=c.r[19].w[0];
+    at1_hse_timeline::Group parts;
+    for(unsigned i=0;i<ld32(sp+196);++i) {
+        const auto address=first+28*i;
+        parts.push_back(::at1::hse_source::decode_part(std::span<const std::uint8_t,28>(PS2_RAM+address,28),address));
+    }
+    if(!prior || *prior!=parts)prior=std::make_shared<const at1_hse_timeline::Group>(std::move(parts));
+    at1_actor_projection::active(c)->pose={prior,static_cast<std::int16_t>(ld32(sp+200)),
+                                          static_cast<std::int16_t>(ld32(sp+204)),0};
+}
+
+void fixture_projection(Cpu &c) {
+    at1_actor_projection::LocalPart local;
+    local.count=c.r[6].w[0];local.rotated=c.r[31].w[0]==0x1284f8;
+    std::memcpy(local.corners.data(),PS2_RAM+sp+64,local.count*16);
+    at1_actor_projection::observe_projection(c,*at1_actor_projection::active(c),c.r[19].w[0],local);
+    c.pc=c.r[31].w[0];
+}
+
+void verify_normalized_pose() {
+    using namespace at1_actor_projection;
+    constexpr unsigned descriptor=0x1d00000,commands=descriptor+0x40,counts=descriptor+0x90,
+        parts=descriptor+0xa0,first=descriptor+0xc0,sprite=actor+0x400;
+    st8(descriptor,3);st8(descriptor+8,2);
+    st32(descriptor+4,commands);st32(descriptor+12,counts);st32(descriptor+16,parts);
+    st16(commands,0);st16(commands+6,3);st16(commands+8,0xfffb);
+    st32(sp+200,3);st32(sp+204,std::uint32_t(-5));
+    st16(commands+10,0);st16(commands+16,7);st16(commands+18,5);
+    st16(commands+20,1);
+    st8(counts,5);st8(counts+1,0);
+    st32(parts,first);st32(parts+4,first+140);
+    st32(sprite+8,descriptor);st16(sprite+124,0);st16(sprite+126,0);
+    st16(sprite+52,7);st16(sprite+54,0xffff);
+    st16(sprite+134,5);st16(sprite+136,0xfff7);
+    constexpr std::array<unsigned,5> angles{0,513,4095,32768,65535};
+    for(unsigned i=0;i<angles.size();++i) {
+        const auto address=first+28*i;
+        st16(address,250);st16(address+2,247);
+        st16(address+4,37+i);st16(address+6,71-i);
+        st32(address+8,i==1 ? 3u<<28 : 0);
+        st16(address+12,i==3 ? 0u : 37u);st16(address+14,21);
+        st16(address+16,angles[i]);st32(address+20,256u|(i==1 ? 1u<<14 : i%4));
+        st16(address+24,4096);st16(address+26,i&1 ? 0xf000 : 2048);
+    }
+    at1_hse_timeline::publish(descriptor);
+    const auto &clip=at1_hse_timeline::resolve(descriptor,0);
+    check(clip.size()==3 && clip.group(clip[0])==clip.group(clip[1]) && clip[1].x==7 &&
+          clip.group(clip[2])->empty(),"normalized descriptor lost its shared or empty group");
+    for(const bool sprites:{false,true})for(unsigned flips:{0u,2u,4u,6u})
+    for(const int turn:{-32768,-4097,-1,0,17,4095,32767}) {
+        st32(context+1156,sprites);
+        st32(sprite+148,flips);st16(sprite+132,static_cast<std::uint16_t>(turn));
+        Cpu native{};
+        set32(native.r[29],sp);set32(native.r[30],context);set32(native.r[20],sprite);
+        native.budget=100000;
+        start(native,at1_model_transform::identity,true);
+        check(select_pose(native),"typed source did not open a populated cel");
+        do {
+            auto old=native;
+            old.f[26]=ld32(0xa76e44);old.f[29]=ld32(0xa76e48);
+            old.f[28]=ld32(0xa76e4c);old.f[27]=ld32(0xa76e40);
+            original_pose::run(old);
+            std::array<Reg128,4> expected;
+            std::memcpy(expected.data(),g_ram+sp+64,64);
+            std::memset(g_ram+sp+64,0xa7,64);
+            const auto pc=project_source_part(native);
+            check(pc==old.pc && native.r[21].d[0]==old.r[21].d[0],"typed HSE part changed its image skip or shape");
+            if(pc) {
+                const auto &local=active(native)->local;
+                const bool equal=native.r[22].w[0]==old.r[22].w[0] && native.r[23].w[0]==old.r[23].w[0] &&
+                    local.count==old.r[6].w[0] && !std::memcmp(local.corners.data(),expected.data(),local.count*16);
+                const auto clocks=project(active(native)->clip,std::span(local.corners).first(local.count)).clocks;
+                if(!equal || native.budget+clocks!=old.budget) {
+                    std::cerr<<"shape="<<std::hex<<pc<<" turn="<<std::dec<<turn<<" flips="<<flips
+                             <<" part="<<ordinal(native)<<" clocks="<<native.budget+clocks<<'/'<<old.budget;
+                    for(unsigned vertex=0;vertex<local.count;++vertex)for(unsigned lane=0;lane<4;++lane)
+                        if(local.corners[vertex].w[lane]!=expected[vertex].w[lane])
+                            std::cerr<<" ["<<vertex<<','<<lane<<"] "<<std::hex<<local.corners[vertex].w[lane]
+                                     <<'/'<<expected[vertex].w[lane];
+                    std::cerr<<'\n';
+                }
+                check(equal,"typed HSE local corners differ from original AOT");
+                check(native.budget+clocks==old.budget,"typed HSE part changed source-time accounting");
+                check(std::all_of(g_ram+sp+64,g_ram+sp+128,[](auto x){return x==0xa7;}),
+                      "typed HSE part staged corners on the EE stack");
+            }
+        } while(advance_pose(native));
+        finish(native);
+    }
+    Cpu native{};
+    set32(native.r[29],sp);set32(native.r[30],context);set32(native.r[20],sprite);
+    start(native,at1_model_transform::identity,true);
+    check(select_pose(native) && current_source(native)->u==250,"published HSE cel missing");
+    st16(first,19);
+    st16(commands+6,113);
+    at1_hse_timeline::publish(descriptor);
+    check(current_source(native)->u==250 && current_pose(native)->x==3,"republication altered a suspended cel");
+    finish(native);
+    start(native,at1_model_transform::identity,true);
+    check(select_pose(native) && current_source(native)->u==19 && current_pose(native)->x==113,
+          "synthesized HSE publication did not replace its cel and parts");
+    finish(native);
+}
+
 void verify_source_transform() {
     using namespace at1_actor_projection;
     constexpr auto state_sp=sp-0x1000,state_context=context+0x1000,sprite=actor+0x1000;
@@ -230,7 +336,9 @@ Cpu projected(unsigned continuation, float x, float y, float width=32, float hei
     auto projected_source=c;
     original_projector::run(projected_source); // raw packet oracle
     start_test_projection(c);
-    at1_actor_projection::run(c);
+    st16(component+12,32);st16(component+14,48);
+    fixture_pose(c);
+    fixture_projection(c);
     check(c.pc==continuation && c.r[2].d[0]==projected_source.r[2].d[0],
         "native projector continuation and classic admission");
     material_calls=0;
@@ -382,6 +490,7 @@ void verify_effect_sources() {
             if(projected) {
                 set32(c.r[20],object);set32(c.r[19],component);set32(c.r[30],context);
                 st64(sp+296,0x127a58);st64(sp+352+72,0x179a80);st32(sp+208,0);
+                start_test_projection(c);fixture_pose(c);
             }
             std::fill(g_spr,g_spr+1024,0xa5);st32(writer,scratch+16);pause_material=yielding;
             c.pc=projected ? 0x127ca4 : 0x126328;
@@ -525,13 +634,14 @@ void verify_motion() {
         store(g_ram+command,scratch+16);store(g_ram+command+4,scratch);store(g_ram+command+48,1u);
         Cpu c{};c.pc=0x127ca4;c.budget=10000;c.r[29].w[0]=sp;c.r[30].w[0]=context;
         c.r[20].w[0]=actor+64;c.r[19].w[0]=component;
+        start_test_projection(c);fixture_pose(c);
         pause_material=yielding;motion_actor::run(c);
         if(yielding) {
             check(world_draws.empty() && c.pc==(0x10d954u|kUnwind),"a yielded image callback must not publish out of order");
             if(restored) {
                 scene_source::world_epoch.fetch_add(1);
                 at1_scene_capture::retire_for_guest_reset();
-                check(scene::active(c) && !scene::pending.stack,"saved guest phase must survive host scene reset");
+                check(scene::active(c) && !scene::pending.stack,"saved HSE phase must survive host scene reset");
             }
             c.pc=c.r[31].w[0];motion_actor::run(c);
         }
@@ -640,9 +750,10 @@ void verify_motion() {
         c.pc=0x127ca4;c.budget=10000;
         set32(c.r[29],sp);set32(c.r[30],context);
         set32(c.r[20],actor+64);set32(c.r[19],component);
+        start_test_projection(c);fixture_pose(c);
         const auto before=actor_rosters.size();
         warm_actor::run(c);
-        check(c.pc==0x127ab0 && c.r[29].w[0]==sp+352 && ld32(sp+208)==3,
+        check(c.pc==0x127ab0 && c.r[29].w[0]==sp+352,
               "actor must return through the original epilogue");
         check(!scene::active(c) && ld64(sp+216)==0,"whole actor left a pending part continuation");
         check(std::equal(scratch_bytes.begin(),scratch_bytes.end(),g_spr),"actor pose emitted retired geometry");
@@ -725,6 +836,7 @@ void verify_motion() {
         st32(sp+208,0);
         set32(c.r[29],sp);set32(c.r[30],context);
         set32(c.r[20],actor+64);set32(c.r[19],component);
+        start_test_projection(c);fixture_pose(c);
         const auto before=actor_rosters.size();
         check(!scene::publish_warm_pose(c) && actor_rosters.size()==before,
               "an exhausted guest slice must preserve the part preemption boundary");
@@ -736,6 +848,7 @@ void verify_motion() {
         st32(sp+208,0);
         set32(c.r[29],sp);set32(c.r[30],context);
         set32(c.r[20],actor+64);set32(c.r[19],component);
+        start_test_projection(c);fixture_pose(c);
         check(!scene::publish_warm_pose(c),"actor batching must invalidate its code witness after a source write");
     }
     st32(0x1b248c,source_instruction);
@@ -896,7 +1009,8 @@ int main(int argc,char **argv) { try {
         auto c=projected(pc,-80,96);
         set32(c.r[20],actor+battle::sprite_at);
         start_test_projection(c);
-        at1_actor_projection::run(c);
+        fixture_pose(c);
+        fixture_projection(c);
         st32(0x863dd0,actor-battle::first);
         st8(actor+8,1);
         st8(actor+35817,1);
@@ -952,7 +1066,7 @@ int main(int argc,char **argv) { try {
         const auto first_camera=draw.source.camera;
         ++motion_frame;
         c=continuation;
-        at1_actor_projection::run(c);
+        fixture_projection(c);
         resident_effect::run(c);
         check(battle_parts.back()==first && world_draws.back().frame==motion_frame &&
               world_draws.back().source.camera==first_camera,"unchanged battle pose rebuilt its placement");
@@ -960,7 +1074,7 @@ int main(int argc,char **argv) { try {
               "unchanged battle pose skipped the source picking or close");
         st16(image_descriptor+306,3);
         c=continuation;
-        at1_actor_projection::run(c);
+        fixture_projection(c);
         resident_effect::run(c);
         const auto changed=battle_parts.back();
         check(changed!=first && changed->geometry==first->geometry && changed->palette_source.image.bank==3 &&
@@ -968,7 +1082,7 @@ int main(int argc,char **argv) { try {
         retired_actors.clear();
         battle::retire(actor);
         c=continuation;
-        at1_actor_projection::run(c);
+        fixture_projection(c);
         resident_effect::run(c);
         check(retired_actors==std::vector{std::pair{actor,battle::stride}} &&
               battle_parts.back()->lifetime!=changed->lifetime && battle_parts.back()->instance==changed->instance,
@@ -981,6 +1095,7 @@ int main(int argc,char **argv) { try {
     at1_geometry::world_retire.store(nullptr);
     at1_scene_capture::configure(false);
     verify_source_transform();
+    verify_normalized_pose();
     verify_battle_camera_fit();
     verify_effect_sources();
     verify_surface_sources();
