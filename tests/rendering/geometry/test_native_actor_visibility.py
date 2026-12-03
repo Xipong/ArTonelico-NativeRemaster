@@ -19,6 +19,7 @@ def test_original_actor_visibility_and_packets(tmp_path):
     sys.path.insert(0, str(ROOT / 'tools'))
     import instrument_widescreen_units as wide
     import instrument_scene_units as scene
+    import instrument_texture_residency_units as residency
     import instrument_authored_effect_units as effects
     data = elf.read_bytes()
     assert len(data) == wide.ELF_SIZE and hashlib.sha256(data).hexdigest() == wide.ELF_SHA256
@@ -44,19 +45,28 @@ def test_original_actor_visibility_and_packets(tmp_path):
     projector = raw['unit_000A.cpp'].split('L_00128F2C:\n', 1)[1].split('L_0012903C:\n', 1)[0]
     output = 'namespace original_projector { using namespace ps2; void run(Cpu &c) {\n' + projector + '} }\n'
     authored = {n: effects.graph_unit(n, text) for n, text in motion.items()}
-    for name, texts in (('original_actor', raw), ('native_actor', modified), ('motion_actor', motion), ('resident_effect', authored)):
-        entry = 'L_00127CA4' if name in ('motion_actor','resident_effect') else 'L_00127E40'
+    warm = {name: residency.instrument_unit(name, text, data) for name, text in motion.items()}
+    for name, texts in (('original_actor', raw), ('native_actor', modified), ('motion_actor', motion),
+                        ('resident_effect', authored), ('warm_actor', warm)):
+        motion_owner = name in ('motion_actor', 'resident_effect', 'warm_actor')
+        entry = 'L_00127CA4' if motion_owner else 'L_00127E40'
         first = texts['unit_0009.cpp'].split(entry + ':\n', 1)[1]
         tail = '    [[clang::musttail]] return unit_000A(c, 1u, depth);\n}\n\n}\n'
         assert first.endswith(tail)
         body = entry + ':\n' + first[:-len(tail)] + '    goto L_00128000;\n'
         rest = texts['unit_000A.cpp']
-        body += rest[rest.index('L_00128000:\n'):rest.index('L_00128728:\n')]
-        body += 'L_00128728:\n'
-        original_next = next(line for line in raw['unit_000A.cpp'].split('L_00128728:\n',1)[1].splitlines() if line.strip())
-        end_prefix = rest.split('L_00128728:\n',1)[1].split(original_next,1)[0]
-        body += end_prefix
-        body += '    return;\n'
+        end = 'L_001287D8' if name == 'warm_actor' else 'L_00128728'
+        body += rest[rest.index('L_00128000:\n'):rest.index(end + ':\n')]
+        if name != 'warm_actor':
+            body += 'L_00128728:\n'
+            original_next = next(line for line in raw['unit_000A.cpp'].split('L_00128728:\n',1)[1].splitlines() if line.strip())
+            end_prefix = rest.split('L_00128728:\n',1)[1].split(original_next,1)[0]
+            if motion_owner:
+                body += end_prefix + '    goto L_00128740;\nL_00128740:\n'
+                if name == 'resident_effect':
+                    assert 'L_00128740:\n' + effects.BATTLE_BODY_FINISH in rest
+                    body += effects.BATTLE_BODY_FINISH
+            body += '    return;\n'
         body = re.sub(r'\[\[clang::musttail\]\] return unit_(\w+)\(c, (\d+)u, depth\);',
                       lambda m: 'goto ' + entries[m[1], int(m[2])] + ';', body)
         body = re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
@@ -64,7 +74,7 @@ def test_original_actor_visibility_and_packets(tmp_path):
         labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
         assert set(re.findall(r'goto (L_[0-9A-F]+)', body)) <= labels
         output += ('namespace ' + name + ' { using namespace ps2; void run(Cpu &c) { switch(c.pc) {' +
-                   ''.join(f'case 0x{pc:08X}:goto L_{pc:08X};' for pc in ([pc for pc, _ in wide.VISIBILITY_SITES] + ([0x127ca4,0x127e84,0x127efc] if name in ('motion_actor','resident_effect') else []))) +
+                   ''.join(f'case 0x{pc:08X}:goto L_{pc:08X};' for pc in ([pc for pc, _ in wide.VISIBILITY_SITES] + ([0x127ca4,0x127e84,0x127efc] if motion_owner else []))) +
                    'default:throw std::runtime_error("unknown actor continuation");}\n' + body + '} }\n')
     for name,text in (('original_hse',raw['unit_0009.cpp']),('resident_hse',authored['unit_0009.cpp'])):
         body=text[text.index('L_00126328:\n'):text.index('L_00126F18:\n')]

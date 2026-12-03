@@ -66,9 +66,50 @@ bool capture_placement(Cpu &,unsigned,const std::shared_ptr<const scene_source::
     return true;
 }
 
+std::vector<unsigned> pending_registry_slots;
+std::vector<std::vector<unsigned>> completed_registry_runs;
+
+void seal_registry_run() {
+    if(!pending_registry_slots.empty())
+        completed_registry_runs.push_back(std::exchange(pending_registry_slots,{}));
+}
+
+void field_registry_item(Cpu &c,unsigned entry,unsigned depth) {
+    assert(entry==132 && depth==1 && at1_qmap_atlas::local_placement_run);
+    pending_registry_slots.push_back(c.r[5].w[0]);
+    c.pc=c.r[5].w[0]==0x1830100 ? 0xfeed0000 : c.r[31].w[0];
+}
+
+void exercise_registry_run() {
+    Cpu cpu{};
+    at1_geometry::finish_world_placements.store(seal_registry_run);
+    const auto item=[&](unsigned slot,unsigned depth=0) {
+        set32(cpu.r[16],slot);
+        const auto completed=at1_qmap_atlas::route_field_scene_item<field_registry_item>(cpu,depth);
+        assert(!at1_qmap_atlas::local_placement_run && cpu.r[31].w[0]==0x1b02d8);
+        return completed;
+    };
+    assert(item(0x1810000));
+    assert(item(0x1829f40));
+    assert(completed_registry_runs.empty());
+    assert(!item(0x1830100) && cpu.pc==0xfeed0000);
+    assert((completed_registry_runs==std::vector<std::vector<unsigned>>{{0x1810000,0x1829f40,0x1830100}}));
+    assert(item(0x1880000));
+    floor_yield=true;
+    assert(at1_qmap_atlas::preempt_field_scene(cpu));
+    assert((completed_registry_runs.back()==std::vector<unsigned>{0x1880000}));
+    assert(item(0x1890000));
+    assert(!item(0x1900000,kMaxDepth) && cpu.pc==0x15f730);
+    assert((completed_registry_runs.back()==std::vector<unsigned>{0x1890000}));
+    assert(item(0x1910000));
+    at1_qmap_atlas::finish_qmap_run();
+    assert((completed_registry_runs.back()==std::vector<unsigned>{0x1910000}));
+    at1_geometry::finish_world_placements.store(nullptr);
+}
 }
 namespace ps2 {void dispatch(Cpu &c,unsigned,unsigned) {material(c);}}
 int main(int argc,char **argv){
+    exercise_registry_run();
     // Synthetic policy records keep the public fixture independent of private
     // assets. With AT1_ELF, compare every byte against the actual retail data.
     std::vector<std::uint8_t> elf;

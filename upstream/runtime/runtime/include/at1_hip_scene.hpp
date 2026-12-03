@@ -12,8 +12,12 @@
 #include "ps2/state.hpp"
 #include <bitset>
 #include <cstdio>
+#include <future>
 #include <limits>
+#include <optional>
 #include <stdexcept>
+#include <system_error>
+#include <thread>
 
 namespace ps2::hip_scene {
 inline unsigned physical(unsigned address) noexcept {return address&0x1fffffffu;}
@@ -177,8 +181,57 @@ inline bool decode_material(scene_source::WorldMaterial &material,std::span<cons
     }
     return true;
 }
+// A section's authored candidate is immutable after resolving its selected
+// resource. Keep the exact source leases that can change that choice, separate
+// from pose data and the geometry owner's layout/vertex leases.
+struct MaterialInputs {
+    struct Source {
+        std::shared_ptr<const at1_geometry::WorldResources::InputRevision> revision;
+        std::uint64_t snapshot{};
+    };
+    struct Texture {
+        unsigned address{};
+        std::uint64_t revision{};
+    };
+    // Two selector fields, one indexed chunk, and up to two material records.
+    std::array<Source,5> sources{};
+    std::array<Texture,2> textures{};
+    unsigned source_count{},texture_count{};
+    std::uint64_t bindings=hip_textures::material_binding_revision;
+
+    void watch(const std::shared_ptr<const at1_geometry::WorldResources::InputRevision> &revision) {
+        if (!revision) throw std::runtime_error("HiP material source lease is unavailable");
+        sources[source_count++]={revision,revision->value};
+    }
+    template<class SourceType=MaterialInputs>
+    void watch(unsigned address,unsigned bytes,
+            std::span<const std::pair<unsigned,unsigned>> ranges={}) {
+        watch(at1_geometry::world_resources.watch_input<SourceType>(address,bytes,ranges));
+    }
+    const hip_textures::Material *texture(unsigned address) {
+        const auto *binding=hip_textures::material(address);
+        textures[texture_count++]={address,binding ? binding->revision : 0};
+        return binding;
+    }
+    bool unchanged() {
+        if (!source_count) return false;
+        for (unsigned i=0;i<source_count;++i) {
+            const auto &source=sources[i];
+            if (source.revision->value!=source.snapshot) return false;
+        }
+        if (bindings!=hip_textures::material_binding_revision) {
+            for (unsigned i=0;i<texture_count;++i) {
+                const auto &source=textures[i];
+                const auto *binding=hip_textures::material(source.address);
+                if ((binding ? binding->revision : 0)!=source.revision) return false;
+            }
+            bindings=hip_textures::material_binding_revision;
+        }
+        return true;
+    }
+};
 inline std::shared_ptr<const scene_source::WorldMaterial> material(unsigned address,
-        std::shared_ptr<const scene_source::WorldMaterial> parent={}) {
+        std::shared_ptr<const scene_source::WorldMaterial> parent={},MaterialInputs *inputs=nullptr) {
     address=physical(address);
     const auto tag=read<std::uint64_t>(address);
     const auto loops=unsigned(tag&0x7fff),nreg=unsigned((tag>>60)&15u),mode=unsigned((tag>>58)&3u);
@@ -186,9 +239,10 @@ inline std::shared_ptr<const scene_source::WorldMaterial> material(unsigned addr
     if(mode>1 || values>32768)
         throw std::runtime_error("HiP material record is invalid");
     const auto bytes=16u+unsigned(mode==0 ? values*16 : ((values+1)/2)*16);
+    if (inputs) inputs->watch(address,bytes);
     if(!loops && !((tag>>46)&1))return parent;
     source(address,bytes);
-    const auto binding=hip_textures::material(address);
+    const auto *binding=inputs ? inputs->texture(address) : hip_textures::material(address);
     return at1_geometry::world_resources.get_material(address,bytes,
         [=]{return source(address,bytes);},
         [=](scene_source::WorldMaterial &out,std::span<const std::uint8_t> input) {
@@ -198,9 +252,10 @@ inline std::shared_ptr<const scene_source::WorldMaterial> material(unsigned addr
         },std::move(parent),binding ? binding->revision : 0);
 }
 inline std::shared_ptr<const scene_source::WorldMaterial> texture_material(unsigned address,
-        std::shared_ptr<const scene_source::WorldMaterial> parent={}) {
+        MaterialInputs *inputs=nullptr) {
     address=physical(address);source(address,16);
-    const auto binding=hip_textures::material(address);
+    if (inputs) inputs->watch(address,16);
+    const auto *binding=inputs ? inputs->texture(address) : hip_textures::material(address);
     return at1_geometry::world_resources.get_material(address,16,
         [=]{return source(address,16);},
         [=](scene_source::WorldMaterial &out,std::span<const std::uint8_t> input) {
@@ -208,34 +263,44 @@ inline std::shared_ptr<const scene_source::WorldMaterial> texture_material(unsig
             material_field(out,binding && binding->plain_record ? 6u : unsigned(reg),value);
             if(binding)hip_textures::apply(*binding,out);
             return true;
-        },std::move(parent),binding ? binding->revision : 1);
+        },{},binding ? binding->revision : 1);
 }
-struct TextureIndex {bool packet{};std::vector<unsigned> records;};
-inline unsigned indexed_texture(unsigned chunk,unsigned index,bool packet) {
+struct TextureIndex {
+    unsigned bytes{};
+    std::vector<unsigned> records;
+    std::vector<std::pair<unsigned,unsigned>> layout;
+};
+struct PacketIndexInput {};
+struct PlainIndexInput {};
+struct IndexedTexture {
+    unsigned address{};
+    std::shared_ptr<const TextureIndex> index;
+};
+inline IndexedTexture indexed_texture(unsigned chunk,unsigned index,bool packet) {
     chunk=physical(chunk);
-    if(const auto known=at1_geometry::world_resources.find_object<TextureIndex>(chunk,unsigned(packet)))
-        if(index<known->records.size())return known->records[index];
+    if(auto known=at1_geometry::world_resources.find_object<TextureIndex>(chunk,unsigned(packet)))
+        if(index<known->records.size())return {known->records[index],std::move(known)};
+
+    TextureIndex prepared;
     auto end=advance(chunk,16);
     for(unsigned i=0;i<=index;++i) {
         if(i>65535)throw std::runtime_error("HiP texture selector is invalid");
+        prepared.records.push_back(end);
+        prepared.layout.emplace_back(packet ? end : end+16,packet ? 2 : 8);
         const auto bytes=packet ? 16ull*(1ull+(read<std::uint64_t>(end)&0x7fffu)) :
             4ull*(8ull+read<std::uint32_t>(end+16)+read<std::uint32_t>(end+20));
         end=advance(end,bytes);
     }
-    const auto bytes=end-chunk;
+    prepared.bytes=end-chunk;
+    const auto bytes=prepared.bytes;
     const auto table=at1_geometry::world_resources.get_object<TextureIndex>(chunk,bytes,
-        [=]{return source(chunk,bytes);},[=](TextureIndex &out,std::span<const std::uint8_t>) {
-            out.packet=packet;auto record=advance(chunk,16);
-            for(unsigned i=0;i<=index;++i) {
-                out.records.push_back(record);
-                const auto width=packet ? 16ull*(1ull+(read<std::uint64_t>(record)&0x7fffu)) :
-                    4ull*(8ull+read<std::uint32_t>(record+16)+read<std::uint32_t>(record+20));
-                record=advance(record,width);
-            }
-            return record==end;
+        [=]{return source(chunk,bytes);},[&](TextureIndex &out,std::span<const std::uint8_t>) {
+            out=std::move(prepared);
+            at1_geometry::world_resources.geometry_ranges<TextureIndex>(chunk,out.layout,unsigned(packet));
+            return true;
         },unsigned(packet));
     if(!table || index>=table->records.size())throw std::runtime_error("HiP texture index is invalid");
-    return table->records[index];
+    return {table->records[index],table};
 }
 using UvWord=std::array<std::uint32_t,2>;
 using UvWords=std::vector<UvWord>;
@@ -244,10 +309,8 @@ inline UvWord uv_word(const void *value) noexcept {
     UvWord result;std::memcpy(result.data(),value,8);return result;
 }
 struct Mesh {
-    unsigned address{},section{},flags{};
-    unsigned batch{},buffer{},attributes{},output_offset{},count_word{},coefficient_count{};
-    bool section_first{},has_primitive{};
-    std::array<unsigned,4> coefficient_sources{};
+    unsigned address{},kind{};
+    unsigned batch{},buffer{},attributes{},output_offset{},count_word{};
     std::shared_ptr<const scene_source::WorldGeometry> geometry;
     std::shared_ptr<const scene_source::WorldGeometry> source_geometry;
     std::shared_ptr<const UvWords> input;
@@ -270,8 +333,55 @@ struct UvStep {
     };
     unsigned writes{};
 };
+struct Section {
+    unsigned address{},coefficients{},coefficient_count{};
+    std::size_t begin{},end{};
+};
+struct SectionMaterial {
+    MaterialInputs inputs;
+    std::shared_ptr<const scene_source::WorldMaterial> value;
+
+    const std::shared_ptr<const scene_source::WorldMaterial> &get(unsigned state,unsigned section,
+            const std::shared_ptr<const at1_geometry::WorldResources::InputRevision> &shape_input) {
+        if (inputs.unchanged()) return value;
+
+        MaterialInputs updated;
+        updated.watch(section+8,8);
+        std::shared_ptr<const scene_source::WorldMaterial> selected;
+        if (read<std::uint32_t>(section+12)) {
+            const auto selector=read<std::uint32_t>(section+8);
+            updated.watch(shape_input);
+            if (const auto packets=pointer(state+8)) {
+                auto base=material(section+32,{},&updated);
+                const auto indexed=indexed_texture(packets,selector,true);
+                updated.watch<PacketIndexInput>(packets,indexed.index->bytes,indexed.index->layout);
+                selected=material(indexed.address,std::move(base),&updated);
+            } else if (const auto texture=pointer(state+4)) {
+                const auto indexed=indexed_texture(texture,selector,false);
+                updated.watch<PlainIndexInput>(texture,indexed.index->bytes,indexed.index->layout);
+                selected=texture_material(indexed.address,&updated);
+            }
+        }
+        inputs=std::move(updated);
+        value=std::move(selected);
+        return value;
+    }
+};
+struct PartMaterials {
+    unsigned state{};
+    std::shared_ptr<const at1_geometry::WorldResources::InputRevision> shape_input;
+    std::vector<SectionMaterial> sections;
+
+    const std::shared_ptr<const scene_source::WorldMaterial> &get(std::size_t index,unsigned section) {
+        return sections[index].get(state,section,shape_input);
+    }
+};
 struct Part {
     std::vector<Mesh> meshes;
+    std::vector<Section> sections;
+    // Different Shape instances may use the same local geometry with their
+    // own texture chunks. These resource bindings belong to the pair.
+    mutable std::vector<PartMaterials> materials;
     std::array<unsigned,4> coefficient_sources{};
     std::array<std::array<std::vector<UvStep>,2>,unsigned(UvMode::count)> uv;
     unsigned capacity{};
@@ -286,13 +396,14 @@ struct Part {
 // writes backwards, retaining their last writer and the producers reached
 // by those reads. Both initial banks are known here; neither dynamic
 // parameters nor vertex results need to be evaluated to compile the plan.
-inline void compile_uv_plan(Part &part) {
-    for(unsigned variant=0;variant<unsigned(UvMode::count);++variant)for(unsigned bank=0;bank<2;++bank) {
+inline void compile_uv_bank(Part &part,unsigned bank) {
+    for(unsigned variant=0;variant<unsigned(UvMode::count);++variant) {
         const auto mode=UvMode(variant);
         auto &steps=part.uv[variant][bank];steps.resize(part.meshes.size());
         std::bitset<uv_slots> live;live.set();
         bool group_uv_read=false;
-        for(std::size_t i=part.meshes.size();i>0;) {
+        for(auto section=part.sections.rbegin();section!=part.sections.rend();++section)
+        for(auto i=section->end;i>section->begin;) {
             const auto &mesh=part.meshes[--i];
             auto &writes=steps[i].writes;
             const auto base=uv_input_base(bool(bank) != bool(mesh.buffer&1u));
@@ -303,7 +414,7 @@ inline void compile_uv_plan(Part &part) {
                 }
             };
             if(mesh.source_geometry) {
-                if(mode==UvMode::anchor && (mesh.flags&7u)>=5)write(119,1,UvStep::anchor);
+                if(mode==UvMode::anchor && mesh.kind>=5)write(119,1,UvStep::anchor);
                 if(mode==UvMode::anchor || mode==UvMode::marker)write(118,1,UvStep::marker);
                 const auto output=base+part.capacity+mesh.output_offset;
                 write(output+4,3*mesh.source_geometry->count,UvStep::vertices);
@@ -318,29 +429,59 @@ inline void compile_uv_plan(Part &part) {
                 group_uv_read=false;
                 write(base,unsigned(mesh.input->size()),UvStep::input);
             }
-            if(mesh.section_first)for(unsigned j=0;j<mesh.coefficient_count;++j)
+            if(i==section->begin)for(unsigned j=0;j<section->coefficient_count;++j)
                 write(24+j,1,1u<<j);
         }
     }
 }
+inline void compile_uv_plan(Part &part) {
+    // The two cold plans read the same completed geometry but each owns
+    // disjoint output vectors. Guest reads, registration and UV history
+    // still belong to the calling EE owner.
+    std::size_t vertices=0;
+    for(const auto &mesh:part.meshes)if(mesh.source_geometry)vertices+=mesh.source_geometry->count;
+    std::future<void> second_bank;
+    if(vertices>=8192 && std::thread::hardware_concurrency()>1) {
+        try {
+            second_bank=std::async(std::launch::async,[&part]{compile_uv_bank(part,1);});
+        } catch(const std::system_error &) {
+            // Even a process at its thread limit can prepare a valid asset.
+        }
+    }
+    compile_uv_bank(part,0);
+    if(second_bank.valid())second_bank.get();
+    else compile_uv_bank(part,1);
+}
 inline unsigned render_attributes() {
     return graphics_boot_source::model_attributes();
 }
-inline std::shared_ptr<const scene_source::WorldMaterial> mesh_material(unsigned state,const Mesh &mesh) {
-    if(!read<std::uint32_t>(mesh.section+12))return {};
-    const auto selector=read<std::uint32_t>(mesh.section+8);
-    if(const auto packets=pointer(state+8)) {
-        auto value=material(mesh.section+32);
-        return material(indexed_texture(packets,selector,true),std::move(value));
-    }
-    if(const auto texture=pointer(state+4))return texture_material(indexed_texture(texture,selector,false));
-    return {};
+inline PartMaterials &part_materials(const Part &part,unsigned state) {
+    const auto found=std::find_if(part.materials.begin(),part.materials.end(),
+        [state](const auto &bindings) { return bindings.state==state && bindings.shape_input->value; });
+    if (found!=part.materials.end()) return *found;
+
+    std::erase_if(part.materials,[](const auto &bindings) { return !bindings.shape_input->value; });
+    auto shape_input=at1_geometry::world_resources.watch_input<MaterialInputs>(state+4,8);
+    if (!shape_input) throw std::runtime_error("HiP Shape material selectors are unavailable");
+    PartMaterials bindings{state,std::move(shape_input),std::vector<SectionMaterial>(part.sections.size())};
+    for (std::size_t i=0;i<part.sections.size();++i)
+        (void)bindings.get(i,part.sections[i].address);
+    return part.materials.emplace_back(std::move(bindings));
 }
+inline void publish_meshes(at1_geometry::WorldMeshBatch &meshes) {
+    if(meshes.empty())return;
+    if(const auto publish=at1_geometry::world_mesh_prepare_batch.load(std::memory_order_acquire);
+       publish && !publish(std::move(meshes)))
+        throw std::runtime_error("HiP resident mesh preparation failed");
+    meshes.clear();
+}
+
 // Original 337710 primitive grouping and strip/fan carry vertices. This is
 // evaluated once from the resource. It is not a frame-time packet builder:
 // the resulting local meshes, normal-prefix coefficients and UV phase are
 // permanent source data shared by every camera sample and presentation.
-inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
+inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index,
+                                               at1_geometry::WorldMeshBatch *model_meshes=nullptr) {
     const auto capacity=read<std::uint32_t>(state+16);
     if(capacity<18 || capacity>1024)throw std::runtime_error("HiP authored part capacity is invalid");
     const auto attributes=render_attributes()&24u;
@@ -351,9 +492,11 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
     if(part!=block(pointer(state),index))
         throw std::runtime_error("HiP part has no native source ownership");
     const auto bytes=next_record(part)-part;
+    at1_geometry::WorldMeshBatch part_meshes;
+    auto &mesh_batch=model_meshes ? *model_meshes : part_meshes;
     const auto result=at1_geometry::world_resources.get_object<Part>(part,bytes,
         [=]{return source(part,bytes);},
-        [=](Part &out,std::span<const std::uint8_t> input,const std::shared_ptr<const Part> &previous,
+        [=,&mesh_batch](Part &out,std::span<const std::uint8_t> input,const std::shared_ptr<const Part> &previous,
             const auto &unchanged) {
             out.lifetime=at1_geometry::world_resources.lifetime(part);
             const auto owns=[&](unsigned at,std::uint64_t size) {
@@ -383,7 +526,6 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                     advance(section,16ull*(3ull+(read<std::uint32_t>(section+32)&0x7fffu))) : 0u;
                 if(coefficient_count>4)throw std::runtime_error("HiP section coefficients exceed source Common slots");
                 if(coefficients)owns(coefficients,16u*coefficient_count);
-                for(unsigned i=0;i<coefficient_count;++i)out.coefficient_sources[i]=coefficients+16*i;
                 const auto first_section_mesh=out.meshes.size();
                 unsigned input=capacity,output=250;
                 auto descriptor=section_geometry;
@@ -478,23 +620,21 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                             }
                         }
                         Mesh item;
-                        item.address=descriptor;item.section=section;item.flags=flags;
+                        item.address=descriptor;item.kind=kind;
                         item.batch=batch++;item.buffer=buffer;
                         item.attributes=(attributes&8u)|((flags&attributes)&16u);
                         item.geometry=std::move(lease);
                         if(item.geometry && (!previous || ordinal>=previous->meshes.size() ||
                            previous->meshes[ordinal].geometry!=item.geometry)) {
-                            const auto prepare=at1_geometry::world_mesh_prepare.load(std::memory_order_acquire);
-                            const scene_source::WorldMeshResource resource{
+                            mesh_batch.push_back({
                                 (std::uint64_t(0x80000000u|item.batch)<<32)|descriptor,
-                                out.lifetime,item.geometry};
-                            if(prepare && !prepare(resource))throw std::runtime_error("HiP resident mesh preparation failed");
+                                out.lifetime,item.geometry});
+                            if(mesh_batch.size()==at1_geometry::world_mesh_batch_limit)publish_meshes(mesh_batch);
                         }
                         item.source_geometry=std::move(source_lease);
                         if(input_words->empty())item.input=input_words;
                         item.output_offset=output_offset;
                         item.count_word=count|(flushed ? 0x8000u : 0u);
-                        item.coefficient_count=coefficient_count;
                         input_words->push_back({item.count_word,kind});
                         input_words->push_back({item.attributes,0});
                         for(const auto &vertex:item.source_geometry->vertices) {
@@ -504,9 +644,6 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                             input_words->push_back(uv_word(vertex.extra.data()));
                         }
                         output_offset+=4+3*count;
-                        item.section_first=out.meshes.size()==first_section_mesh;item.has_primitive=true;
-                        item.coefficient_sources=out.coefficient_sources;
-                        if(item.section_first)(void)mesh_material(state,item);
                         out.meshes.push_back(std::move(item));++ordinal;
                         input-=2+4*count;output-=3+4*count;
                         auto consumed=count-unsigned(carry_center);
@@ -518,11 +655,11 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                     descriptor=next_record(descriptor);
                 }
                 if(out.meshes.size()==first_section_mesh) {
-                    Mesh item;item.address=section;item.section=section;item.section_first=true;
-                    item.coefficient_count=coefficient_count;
-                    item.coefficient_sources=out.coefficient_sources;
-                    (void)mesh_material(state,item);out.meshes.push_back(std::move(item));++ordinal;
+                    Mesh item;item.address=section;
+                    out.meshes.push_back(std::move(item));++ordinal;
                 }
+                out.sections.push_back({section,coefficients,coefficient_count,first_section_mesh,out.meshes.size()});
+                for(unsigned i=0;i<coefficient_count;++i)out.coefficient_sources[i]=coefficients+16*i;
                 section=descriptor;
             }
             out.capacity=capacity;
@@ -531,11 +668,118 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
             return true;
         },context);
     if(!result)throw std::runtime_error("HiP source part failed preparation");
+    if(!model_meshes)publish_meshes(part_meshes);
+    (void)part_materials(*result,state);
     return result;
 }
 inline void prepare(unsigned state) {
     const auto shape=pointer(state),count=read<std::uint32_t>(shape+12);
-    for(unsigned i=0;i<count;++i)(void)prepare_part(state,i);
+    at1_geometry::WorldMeshBatch meshes;
+    for(unsigned i=0;i<count;++i)(void)prepare_part(state,i,&meshes);
+    publish_meshes(meshes);
+}
+
+using ModelStateLease=std::shared_ptr<const scene_source::WorldModelState>;
+inline constexpr std::size_t model_batch_limit=256;
+class ModelRoster {
+    using Draw=std::shared_ptr<const scene_source::WorldDraw>;
+    struct Group {
+        std::shared_ptr<const at1_geometry::WorldBatchLease> lease;
+        bool dirty{};
+    };
+    std::vector<Draw> rows_;
+    std::vector<Group> groups_;
+public:
+    explicit ModelRoster(std::size_t rows) : rows_(rows),groups_((rows+model_batch_limit-1)/model_batch_limit) {}
+    const Draw &row(std::size_t index) const noexcept {return rows_[index];}
+    void replace(std::size_t index,Draw draw) noexcept {
+        rows_[index]=std::move(draw);
+        groups_[index/model_batch_limit].dirty=true;
+    }
+    template<class Publish>
+    void publish(Publish &&submit) {
+        for(std::size_t i=0;i<groups_.size();++i) {
+            auto &group=groups_[i];
+            if(group.dirty) {
+                at1_geometry::WorldBatchLease::Draws draws;
+                const auto begin=i*model_batch_limit;
+                const auto end=std::min(begin+model_batch_limit,rows_.size());
+                for(auto row=begin;row<end;++row)if(rows_[row])draws.push_back(rows_[row]);
+                group.lease=draws.empty() ? nullptr :
+                    std::make_shared<const at1_geometry::WorldBatchLease>(std::move(draws));
+                group.dirty=false;
+            }
+            if(group.lease)submit(group.lease);
+        }
+    }
+};
+class ModelInstance {
+    struct Pose {
+        scene_source::Matrix model,normal,camera;
+        std::array<scene_source::Vector,4> appearance;
+        unsigned program,attributes;
+    };
+    std::optional<Pose> previous_pose_;
+    std::optional<ModelRoster> roster_;
+public:
+    std::vector<ModelStateLease> sections;
+    explicit ModelInstance(const Part &part) : sections(part.sections.size()) {}
+    ModelRoster *settled_roster(std::size_t meshes,const scene_source::Matrix &model,
+                                const scene_source::Matrix &normal,const scene_source::Matrix &camera,
+                                const std::array<scene_source::Vector,4> &appearance,
+                                unsigned program,unsigned attributes) {
+        const bool quiet=previous_pose_ && previous_pose_->program==program && previous_pose_->attributes==attributes &&
+            !std::memcmp(&previous_pose_->model,&model,sizeof(model)) &&
+            !std::memcmp(&previous_pose_->normal,&normal,sizeof(normal)) &&
+            !std::memcmp(&previous_pose_->camera,&camera,sizeof(camera)) &&
+            !std::memcmp(&previous_pose_->appearance,&appearance,sizeof(appearance));
+        if(!quiet) {
+            previous_pose_=Pose{model,normal,camera,appearance,program,attributes};
+            return nullptr;
+        }
+        if(!roster_)roster_.emplace(meshes);
+        return &*roster_;
+    }
+};
+// The Clip resource supplies a permanent, ordered array of node addresses.
+// Visibility, the selected Shape part, matrices, and blend references
+// remain live game values at those addresses.
+class ModelNode {
+    mutable std::weak_ptr<const Part> parameter_part_;
+    mutable std::optional<ModelInstance> instance_;
+public:
+    const unsigned record;
+    const unsigned blend_offset;
+    ModelNode(unsigned address,unsigned offset) noexcept : record(address),blend_offset(offset) {}
+    ModelInstance &instance(const std::shared_ptr<const Part> &part) const {
+        if(parameter_part_.lock()!=part) {
+            parameter_part_.reset();
+            instance_.emplace(*part);
+            parameter_part_=part;
+        }
+        return *instance_;
+    }
+};
+struct ModelHierarchy {
+    std::vector<ModelNode> nodes;
+};
+inline std::shared_ptr<const ModelHierarchy> model_hierarchy(unsigned address) {
+    if(const auto known=at1_geometry::world_resources.find_object<ModelHierarchy>(address))return known;
+    const auto header=source(address,16);
+    const auto hierarchy=at1_geometry::world_resources.get_object<ModelHierarchy>(address,16,
+        [=]{return header;},[=](ModelHierarchy &out,std::span<const std::uint8_t> input) {
+            // The original Shape loop compares the Clip count as signed.
+            std::int32_t authored_count;
+            std::memcpy(&authored_count,input.data()+12,sizeof(authored_count));
+            const auto count=unsigned(std::max(0,authored_count));
+            advance(address,16ull+144ull*count);
+            out.nodes.reserve(count);
+            for(unsigned i=0;i<count;++i)out.nodes.emplace_back(address+16+144*i,4*i);
+            at1_geometry::world_resources.geometry_ranges<ModelHierarchy>(address,{{address+12,4}});
+            return true;
+        });
+    if(!hierarchy)throw std::runtime_error("HiP Clip hierarchy is invalid");
+    return hierarchy;
 }
 
 inline constexpr std::array<unsigned,12> programs{
@@ -808,6 +1052,9 @@ inline void author_part(Cpu &c) {
     const auto part=block(pointer(state),index);
     st32(advance(pointer(state+56),4ull*index),part);
     (void)prepare_part(state,index);
+    if(!index) {
+        if(const auto hierarchy=pointer(state+12))(void)model_hierarchy(hierarchy);
+    }
     c.r[2].d[0]=0;c.budget-=8;c.pc=c.r[31].w[0];
 }
 inline void cached_prepare(Cpu &c) {
@@ -821,12 +1068,12 @@ inline void inherit_part(unsigned state,unsigned index) {
     for(unsigned i=0;i<4;++i)if(part->coefficient_sources[i])binding.coefficients[i]=part->coefficient_sources[i];
 }
 inline void inherit_shape(unsigned state) {
-    const auto hierarchy=pointer(state+12),count=read<std::uint32_t>(hierarchy+12);
+    const auto hierarchy=model_hierarchy(pointer(state+12));
     const auto blends=pointer(state+52);
-    for(unsigned i=0;i<count;++i) {
-        const auto record=advance(hierarchy,16ull+144ull*i);
+    for(const auto &node:hierarchy->nodes) {
+        const auto record=node.record;
         if(read<std::uint32_t>(record+8)&1u)continue;
-        const auto blend=read<std::uint32_t>(advance(blends,4ull*i));
+        const auto blend=read<std::uint32_t>(blends+node.blend_offset);
         if(blend!=~0u)binding.blend=physical(blend);
         const auto selected=read<std::int32_t>(record+12);
         if(selected!=-1)inherit_part(state,unsigned(selected));
@@ -863,9 +1110,9 @@ inline void begin_binding(unsigned) {
             throw std::runtime_error("HiP draw has no source Micro binding");
     }
 }
-inline scene_source::Camera model_camera(unsigned common) {
+inline scene_source::Camera model_camera(unsigned common,const scene_source::Matrix &combined) {
     constexpr unsigned camera=0xc26870;
-    const auto combined=read<scene_source::Matrix>(common),view=read<scene_source::Matrix>(common+64);
+    const auto view=read<scene_source::Matrix>(common+64);
     const auto projection=read<scene_source::Matrix>(camera);
     if(combined==read<scene_source::Matrix>(camera+192) && view==read<scene_source::Matrix>(camera+64))
         if(const auto known=field_camera::find_matrices(view,projection))return *known;
@@ -889,41 +1136,69 @@ inline scene_source::WorldModelState model_state(unsigned record,
     else if(result.program==5)throw std::runtime_error("HiP weighted model has no restored blend parameters");
     return result;
 }
-// One source hierarchy instance owns its matrices, lighting and blend state
-// for the whole native submission. No guest callbacks execute between meshes.
-// Publish these parameters once per coefficient/UV binding, sharing that
-// immutable lease across all its meshes. A later instance starts a new owner,
-// so same-address RAM updates are always sampled again at the source boundary.
+// Preserve authored float words, including signed zero and NaN payloads.
+inline bool same_model_state(const scene_source::WorldModelState &a,
+                             const scene_source::WorldModelState &b) noexcept {
+    const auto same=[](const auto &left,const auto &right) {
+        return !std::memcmp(&left,&right,sizeof(left));
+    };
+    return a.program==b.program && a.uv==b.uv && same(a.camera,b.camera) && same(a.normal,b.normal) &&
+        same(a.eye,b.eye) && same(a.fog,b.fog) && same(a.clip,b.clip) && same(a.color,b.color) &&
+        same(a.coefficients,b.coefficients) && same(a.lights,b.lights) && same(a.light_color,b.light_color) &&
+        same(a.blend,b.blend);
+}
+// Sample live game values at each Shape invocation. Meshes share the
+// resulting immutable lease. Reuse an identical section snapshot when the
+// program has no UV expression tied to ordered history.
 class InstanceParameters {
     unsigned record_;
-    std::array<unsigned,4> coefficients_{};
-    std::shared_ptr<const scene_source::WorldModelState> current_;
+    std::array<unsigned,4> section_coefficients_;
+    std::array<unsigned,4> sampled_coefficients_{};
+    bool coefficients_changed_{};
+    ModelStateLease current_;
 public:
-    explicit InstanceParameters(unsigned record) noexcept : record_(record) {}
-    std::shared_ptr<const scene_source::WorldModelState> get(
-            const std::array<unsigned,4> &coefficients,
-            const std::shared_ptr<scene_source::WorldUvValue> &uv) {
-        if(current_ && coefficients_==coefficients && current_->uv==uv)return current_;
-        auto value=current_ ? std::make_shared<scene_source::WorldModelState>(*current_) :
-            std::make_shared<scene_source::WorldModelState>(model_state(record_,coefficients));
-        if(current_)for(unsigned i=0;i<coefficients.size();++i)
-            if(coefficients[i]!=coefficients_[i])value->coefficients[i]=read<scene_source::Vector>(coefficients[i]);
-        value->uv=uv;coefficients_=coefficients;current_=std::move(value);
+    InstanceParameters(unsigned record,const std::array<unsigned,4> &coefficients) noexcept
+        : record_(record),section_coefficients_(coefficients) {}
+    void bind_coefficients(const std::array<unsigned,4> &coefficients) noexcept {
+        section_coefficients_=coefficients;
+        coefficients_changed_=sampled_coefficients_!=section_coefficients_;
+    }
+    ModelStateLease get(const std::shared_ptr<scene_source::WorldUvValue> &uv,ModelStateLease *previous=nullptr) {
+        if(current_ && !coefficients_changed_ && current_->uv==uv)return current_;
+        auto value=current_ ? *current_ : model_state(record_,section_coefficients_);
+        if(current_ && coefficients_changed_)for(unsigned i=0;i<section_coefficients_.size();++i)
+            if(section_coefficients_[i]!=sampled_coefficients_[i])
+                value.coefficients[i]=read<scene_source::Vector>(section_coefficients_[i]);
+        sampled_coefficients_=section_coefficients_;
+        coefficients_changed_=false;
+        value.uv=uv;
+        if(previous && *previous && same_model_state(value,**previous))current_=*previous;
+        else {
+            current_=std::make_shared<scene_source::WorldModelState>(std::move(value));
+            if(previous)*previous=current_;
+        }
         return current_;
     }
 };
 inline void draw(Cpu &c,unsigned state) {
     begin_binding(state);
     const auto submit=at1_geometry::world_submit.load(std::memory_order_acquire);
+    const auto submit_group=at1_geometry::world_batch_submit.load(std::memory_order_acquire);
+    const auto submit_roster=at1_geometry::world_retained_submit.load(std::memory_order_acquire);
     if(!submit)throw std::runtime_error("HiP persistent scene consumer is unavailable");
-    const auto camera=model_camera(binding.common);
-    const auto mode=uv_mode(program_index(binding.program));
+    const auto view_projection=read<scene_source::Matrix>(binding.common);
+    const auto camera=model_camera(binding.common,view_projection);
+    const auto shader_program=program_index(binding.program);
+    const auto mode=uv_mode(shader_program);
+    const auto appearance=read<std::array<scene_source::Vector,4>>(binding.common+192);
+    const auto common_attributes=read<std::uint32_t>(binding.common+216);
     const auto prepare_uv=at1_geometry::world_uv_prepare.load(std::memory_order_acquire);
-    const auto hierarchy=pointer(state+12),count=read<std::uint32_t>(hierarchy+12),blends=pointer(state+52);
-    for(unsigned i=0;i<count;++i) {
-        const auto record=advance(hierarchy,16ull+144ull*i);
+    const auto hierarchy=model_hierarchy(pointer(state+12));
+    const auto blends=pointer(state+52);
+    for(const auto &node:hierarchy->nodes) {
+        const auto record=node.record;
         if(read<std::uint32_t>(record+8)&1u)continue;
-        const auto blend=read<std::uint32_t>(advance(blends,4ull*i));
+        const auto blend=read<std::uint32_t>(blends+node.blend_offset);
         if(blend!=~0u)bind_blend(blend);
         const auto selected=read<std::int32_t>(record+12);
         if(selected==-1)continue;
@@ -931,77 +1206,127 @@ inline void draw(Cpu &c,unsigned state) {
         binding.uv.words(10,source(state+16,32).data(),2);
         bind_lights(record);
         const auto part=prepare_part(state,unsigned(selected));
-        const auto inherited=binding.coefficients;
+        auto coefficients=binding.coefficients;
         const auto model=read<scene_source::Matrix>(record+16);
-        const auto common_attributes=read<std::uint32_t>(binding.common+216);
         const auto &steps=part->uv[unsigned(mode)][binding.input_side];
-        InstanceParameters parameters(record);
-        unsigned instance=0,input_base=0;
+        InstanceParameters parameters(record,coefficients);
+        auto *retained=mode==UvMode::animated ? nullptr : &node.instance(part);
+        unsigned input_base=0;
         std::shared_ptr<scene_source::WorldUvValue> uv;
-        for(std::size_t m=0;m<part->meshes.size();++m) {
-            const auto &mesh=part->meshes[m];
-            const auto writes=steps[m].writes;
-            auto coefficients=inherited;
-            for(unsigned j=0;j<4;++j) {
-                if(mesh.coefficient_sources[j])coefficients[j]=mesh.coefficient_sources[j];
-                if(writes&(1u<<j))binding.uv.literal(24+j,uv_word(source(coefficients[j],16).data()));
+        const bool grouped=part->meshes.size()>1;
+        // A changing pose batches directly. The shared rows are useful once
+        // repeated source invocations attest a stable transform and camera.
+        auto *roster=retained && grouped ? retained->settled_roster(part->meshes.size(),model,
+            read<scene_source::Matrix>(record+80),view_projection,appearance,shader_program,common_attributes) : nullptr;
+        std::vector<scene_source::WorldDraw> group;
+        if(!roster && grouped && mode!=UvMode::animated)
+            group.reserve(std::min(model_batch_limit,part->meshes.size()));
+        const auto flush_group=[&] {
+            if(group.empty())return;
+            if(!submit_group || !submit_group(c,0,std::move(group)))throw std::runtime_error("HiP authored scene group submission failed");
+            group.clear();
+        };
+        // Coefficients are bound by the authored section, and slots not
+        // assigned there remain inherited from the preceding section or part.
+        // Apply its live UV writes once before the section's first input.
+        auto &materials=part_materials(*part,state);
+        const std::shared_ptr<const scene_source::WorldMaterial> no_material;
+        for(std::size_t section_index=0;section_index<part->sections.size();++section_index) {
+            const auto &section=part->sections[section_index];
+            auto *previous=retained ? &retained->sections[section_index] : nullptr;
+            const auto first_writes=steps[section.begin].writes;
+            for(unsigned j=0;j<section.coefficient_count;++j) {
+                coefficients[j]=section.coefficients+16*j;
+                if(first_writes&(1u<<j))binding.uv.literal(24+j,uv_word(source(coefficients[j],16).data()));
             }
-            if(mesh.input) {
-                input_base=uv_input_base(binding.input_side);
-                binding.input_side=!binding.input_side;
-                // The whole authored input group precedes its first output;
-                // a UV read may refer to a later mesh in that same group.
-                if(writes&UvStep::input)binding.uv.words(input_base,mesh.input);
-                uv.reset();
-                if(writes&UvStep::sample) {
-                    uv=binding.uv.sample(uv_sample_address(mesh.buffer),camera.sample);
-                    if(!prepare_uv || !prepare_uv(c,0,uv))throw std::runtime_error("HiP UV parameter preparation failed");
+            if(section.coefficient_count)parameters.bind_coefficients(coefficients);
+            for(auto m=section.begin;m<section.end;++m) {
+                const auto &mesh=part->meshes[m];
+                const auto writes=steps[m].writes;
+                if(mesh.input) {
+                    input_base=uv_input_base(binding.input_side);
+                    binding.input_side=!binding.input_side;
+                    // The whole authored input group precedes its first output;
+                    // a UV read may refer to a later mesh in that same group.
+                    if(writes&UvStep::input)binding.uv.words(input_base,mesh.input);
+                    uv.reset();
+                    if(writes&UvStep::sample) {
+                        // UV preparation is an ordered renderer operation.
+                        // Earlier draws must enter the stream before it.
+                        flush_group();
+                        uv=binding.uv.sample(uv_sample_address(mesh.buffer),camera.sample);
+                        if(!prepare_uv || !prepare_uv(c,0,uv))throw std::runtime_error("HiP UV parameter preparation failed");
+                    }
                 }
-            }
-            scene_source::WorldDraw item;
-            item.resource=(std::uint64_t(0x80000000u|mesh.batch)<<32)|mesh.address;
-            item.instance=(std::uint64_t(record)<<32)|++instance;
-            item.lifetime=part->lifetime;
-            item.frame=camera.sample;
-            if(mesh.section_first)item.material=mesh_material(state,mesh);
-            const auto primitive=(mesh.flags&7u)|mesh.attributes|common_attributes;
-            std::shared_ptr<const scene_source::WorldModelState> program;
-            const bool derived=writes&(UvStep::vertices|UvStep::anchor);
-            if(mesh.geometry || derived)program=parameters.get(coefficients,uv);
-            if(derived || (writes&UvStep::headers)) {
-                const auto output_base=input_base+part->capacity+mesh.output_offset;
-                const std::array headers{binding.headers[0],UvWord{mesh.flags&7u,0},
-                    UvWord{(common_attributes&65535u)|mesh.attributes,0},UvWord{mesh.count_word&65535u,binding.headers[1][1]}};
-                std::shared_ptr<UvOutput> output;
-                if(derived) {
-                    output=std::make_shared<UvOutput>();
-                    output->headers=headers;
-                    auto &vertex=output->vertex;
-                    vertex.resource=mesh.source_geometry==mesh.geometry ? item.resource :
-                        (std::uint64_t(0xc0000000u|mesh.batch)<<32)|mesh.address;
-                    vertex.frame=item.frame;vertex.lifetime=item.lifetime;vertex.instance=item.instance;
-                    vertex.geometry=mesh.source_geometry;vertex.model=model;vertex.program=program;vertex.camera=camera;
+                const auto resource=(std::uint64_t(0x80000000u|mesh.batch)<<32)|mesh.address;
+                const auto instance=(std::uint64_t(record)<<32)|(m+1);
+                const auto &material=m==section.begin ? materials.get(section_index,section.address) : no_material;
+                const auto primitive=mesh.kind|mesh.attributes|common_attributes;
+                ModelStateLease program;
+                const bool derived=writes&(UvStep::vertices|UvStep::anchor);
+                if(mesh.geometry || derived)program=parameters.get(uv,previous);
+                if(derived || (writes&UvStep::headers)) {
+                    const auto output_base=input_base+part->capacity+mesh.output_offset;
+                    const std::array headers{binding.headers[0],UvWord{mesh.kind,0},
+                        UvWord{(common_attributes&65535u)|mesh.attributes,0},UvWord{mesh.count_word&65535u,binding.headers[1][1]}};
+                    std::shared_ptr<UvOutput> output;
+                    if(derived) {
+                        output=std::make_shared<UvOutput>();
+                        output->headers=headers;
+                        auto &vertex=output->vertex;
+                        vertex.resource=mesh.source_geometry==mesh.geometry ? resource :
+                            (std::uint64_t(0xc0000000u|mesh.batch)<<32)|mesh.address;
+                        vertex.frame=camera.sample;vertex.lifetime=part->lifetime;vertex.instance=instance;
+                        vertex.geometry=mesh.source_geometry;vertex.model=model;vertex.program=program;vertex.camera=camera;
+                    }
+                    if(writes&UvStep::vertices)binding.uv.output(output_base,output,mesh.source_geometry->count);
+                    else if(writes&UvStep::headers)binding.uv.words(output_base,headers);
+                    if(writes&UvStep::anchor)binding.uv.anchor(std::move(output));
                 }
-                if(writes&UvStep::vertices)binding.uv.output(output_base,output,mesh.source_geometry->count);
-                else if(writes&UvStep::headers)binding.uv.words(output_base,headers);
-                if(writes&UvStep::anchor)binding.uv.anchor(std::move(output));
+                if(writes&UvStep::marker) {
+                    const bool anchor=mode==UvMode::anchor && mesh.kind>=5;
+                    binding.uv.literal(118,{0,std::bit_cast<std::uint32_t>(anchor ? 1.f : -1.f)});
+                }
+                if(!mesh.geometry && !material) {
+                    if(roster && roster->row(m))roster->replace(m,{});
+                    continue;
+                }
+                // The row's geometry, identity and lifetime come from the
+                // same retained Part. Camera sample and frame are delivered
+                // separately. An ordered UV write still runs on every visit.
+                if(roster) {
+                    const auto &prior=roster->row(m);
+                    if(prior && prior->material==material && (!mesh.geometry ||
+                       (prior->program==program && prior->prim==primitive &&
+                        !std::memcmp(&prior->model,&model,sizeof(model)))))continue;
+                }
+                scene_source::WorldDraw item;
+                item.resource=resource;item.instance=instance;item.lifetime=part->lifetime;
+                item.frame=camera.sample;item.material=material;
+                if(mesh.geometry) {
+                    item.geometry=mesh.geometry;item.space=scene_source::WorldSpace::world;
+                    item.model=model;
+                    item.source.version=scene_source::qmap_version;item.source.kind=scene_source::qmap_quad;
+                    item.source.camera=camera;item.prim=primitive;
+                    item.program=std::move(program);
+                } else item.material_only=true;
+                if(roster) {
+                    roster->replace(m,std::make_shared<const scene_source::WorldDraw>(std::move(item)));
+                } else if(grouped) {
+                    group.push_back(std::move(item));
+                    if(group.size()==model_batch_limit) {
+                        flush_group();
+                        if(mode!=UvMode::animated)group.reserve(std::min(model_batch_limit,part->meshes.size()-m-1));
+                    }
+                } else if(!submit(c,0,item))throw std::runtime_error("HiP authored source submission failed");
             }
-            if(writes&UvStep::marker) {
-                const bool anchor=mode==UvMode::anchor && (mesh.flags&7u)>=5;
-                binding.uv.literal(118,{0,std::bit_cast<std::uint32_t>(anchor ? 1.f : -1.f)});
-            }
-            if(mesh.geometry) {
-                item.geometry=mesh.geometry;item.space=scene_source::WorldSpace::world;
-                item.model=model;
-                item.source.version=scene_source::qmap_version;item.source.kind=scene_source::qmap_quad;
-                item.source.camera=camera;item.prim=primitive;
-                item.program=std::move(program);
-            } else if(item.material)item.material_only=true;
-            else continue;
-            if(!scene_source::valid(item) || !submit(c,0,item))
-                throw std::runtime_error("HiP authored source submission failed");
         }
-        for(unsigned j=0;j<4;++j)if(part->coefficient_sources[j])binding.coefficients[j]=part->coefficient_sources[j];
+        if(roster)roster->publish([&](const auto &lease) {
+            if(!submit_roster || !submit_roster(c,0,lease,camera,camera.sample))
+                throw std::runtime_error("HiP retained scene roster publication failed");
+        });
+        else flush_group();
+        binding.coefficients=coefficients;
     }
 }
 

@@ -163,7 +163,14 @@ def run_presentation_case(binary: Path, mode: int, *args, depth=None):
     env['PS2_GPU_SUBMIT_THREAD'] = str(mode)
     if depth is not None:
         env['AT1_GPU_SUBMISSION_DEPTH_QA'] = str(depth)
-    return subprocess.run([str(binary), *args], env=env, capture_output=True, text=True, timeout=20)
+    try:
+        return subprocess.run([str(binary), *args], env=env, capture_output=True, text=True, timeout=20)
+    except subprocess.TimeoutExpired as exc:
+        # TimeoutExpired carries bytes even with text=True. Report the failing
+        # mode and the child output in the portable runner's JUnit diagnostics.
+        output = b'\n'.join(part for part in (exc.stdout, exc.stderr) if part)
+        details = output.decode(errors='replace')
+        raise AssertionError(f'presentation case {args or ("default",)} timed out in mode {mode}\n{details}') from None
 
 
 class GPUPresentAcknowledgementCPU(unittest.TestCase):
@@ -212,6 +219,30 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         proc = self.run_case(self.binary, 2, 'canonical-worker-turn')
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn('canonical worker turn: nonblocking ingress, wake, exact ACK PASS', proc.stdout)
+
+    def test_vulkan_fifo_acquire_releases_render_owner_until_the_exact_drawable(self):
+        for scenario in ('vulkan-fifo-acquire', 'vulkan-fifo-acquire-resize',
+                         'vulkan-fifo-acquire-older', 'vulkan-fifo-acquire-reset'):
+            with self.subTest(scenario=scenario):
+                proc = self.run_case(self.binary, 0, scenario)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn('independent queue, exact ACK and drawable retirement PASS', proc.stdout)
+
+    def test_vulkan_fifo_acquire_preserves_native_motion_turns(self):
+        proc = self.run_case(self.binary, 0, 'runtime-motion', 'hz240-vulkan-fifo')
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('native runtime motion hz240-vulkan-fifo: PASS', proc.stdout)
+
+    def test_clocked_win32_vulkan_originals_preserve_cadence_during_acquire(self):
+        proc = self.run_case(self.binary, 0, 'clocked-originals-win32-vulkan')
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('clocked Win32 Vulkan FIFO: acquire delay preserves all three source turns PASS', proc.stdout)
+
+    def test_device_loss_during_worker_acquire_fails_its_exact_source(self):
+        proc = self.run_case(self.binary, 0, 'vulkan-fifo-acquire-device-lost')
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn('terminal device loss', proc.stderr)
+        self.assertEqual(re.findall(r'terminal source ACK (\d+) (\d+)', proc.stderr), [('140', '0')])
 
     def test_worker_timing_is_opt_in(self):
         for enabled in (False, True):

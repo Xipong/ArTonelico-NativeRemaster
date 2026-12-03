@@ -118,20 +118,54 @@ inline std::optional<std::array<std::int32_t,4>> atlas_bounds(
 // A resumed list is a new producer scope. An authored callback can publish
 // another ordered message or yield, which closes the visited prefix.
 inline bool local_placement_run=false;
+
+inline void finish_qmap_run() {
+    if(const auto finish=at1_geometry::finish_world_placements.load(std::memory_order_acquire))
+        finish();
+}
+
 struct LocalPlacementRun {
     bool previous=std::exchange(local_placement_run,true);
+    bool keep_run=false;
     ~LocalPlacementRun() {
         local_placement_run=previous;
-        if(const auto finish=at1_geometry::finish_world_placements.load(std::memory_order_acquire))
-            finish();
+        if(!keep_run)finish_qmap_run();
     }
 };
+
+// The room registry can continue an ordered run across separately allocated
+// members. Returning to the pinned continuation preserves the pending run;
+// a source suspension closes it before another EE scope can publish.
+template<UnitFn Unit>
+inline bool route_field_scene_item(Cpu &c,unsigned depth) {
+    constexpr unsigned resume=0x1b02d8;
+    LocalPlacementRun run;
+    set32(c.r[31],resume);
+    c.r[5].d[0]=c.r[16].d[0];
+    if(depth<kMaxDepth)Unit(c,132,depth+1);
+    else c.pc=0x15f730;
+    run.keep_run=c.pc==resume;
+    return run.keep_run;
+}
+
+inline bool preempt_field_scene(Cpu &c) {
+    finish_qmap_run();
+    return preempt(c);
+}
 
 struct WorldWriter {
     unsigned entry,light_return,callback_alternate,callback_base;
     unsigned fog_callback,fog_alternate,fog_base;
     unsigned clut,upload,palette,epilogue,restore;
 };
+struct WorldRecordLayout { unsigned bytes,handle,flags,fog,tag; };
+inline constexpr std::array<WorldRecordLayout,5> world_records{{
+    {45,32,36,37,0x992c58},
+    {77,64,68,69,0x992c78},
+    {39,20,30,31,0x992c98},
+    {59,40,50,51,0x992cd8},
+    {52,20,24,44,0x992cb8},
+}};
 inline constexpr std::array<WorldWriter,5> world_writers{{
     {0x15bcb0,0x15c044,0x15c08c,0x15c0c4,0x15c0f0,0x15c134,0x15c168,0x15c1ac,0x15c1ec,0x15c238,0x15c324,0x15c328},
     {0x15c33c,0x15c780,0x15c7c8,0x15c800,0x15c82c,0x15c870,0x15c8a4,0x15c8f0,0x15c930,0x15c97c,0x15cab8,0x15cabc},
@@ -139,6 +173,189 @@ inline constexpr std::array<WorldWriter,5> world_writers{{
     {0x15d848,0,0x15dd28,0x15dd60,0x15dd8c,0x15ddd4,0x15de08,0x15de54,0x15de94,0x15dee0,0x15e01c,0x15e020},
     {0x15d184,0,0x15d594,0x15d5cc,0x15d5f8,0x15d640,0x15d674,0x15d6b8,0x15d6f8,0x15d744,0x15d830,0x15d834},
 }};
+
+namespace field_light {
+inline constexpr unsigned slots=0xd10de0,camera_owner=0xd10890;
+inline constexpr unsigned anchor_slot=camera_owner+1344;
+inline constexpr unsigned quad_probe=0x1c26e8;
+
+// The field registry prepares its per-item basis at +384 and shares the
+// anchor at +64. Local billboard lists can author +64 for each placement.
+inline bool has_shared_field_anchor(const Cpu &c,unsigned writer_frame) {
+    const auto stack=c.r[29].w[0];
+    return field_camera::span(stack,writer_frame+24) && ld64(stack+writer_frame+16)==0x1b02d8u;
+}
+
+inline bool verified_source(bool quad) {
+    static constexpr auto matches=[](unsigned first,unsigned bytes,unsigned expected) {
+        unsigned hash=2166136261u;
+        for(unsigned i=0;i<bytes;++i)hash=(hash^PS2_RAM[first+i])*16777619u;
+        return hash==expected;
+    };
+    static ram_revision::Proof author,probe;
+    return author.check(0x19de6c,0x25c,[]{return matches(0x19de6c,0x25c,0xa0ddf00f);}) &&
+        (!quad || probe.check(quad_probe,8,[]{return matches(quad_probe,8,0x7e2f8d04);}));
+}
+
+inline constexpr std::array<int,5> inactive_light_costs{31,47,0,0,0};
+
+inline bool inactive() {
+    return !(ld8(slots+19) | ld8(slots+51));
+}
+
+// The inactive-light branch only clears the authored selection bit. Commit
+// a changed bit, then retain the exact scratch register and scheduler effects
+// of the authenticated source. A small budget takes the ordinary EE call so
+// its mid-loop yield can still happen on the original boundary.
+template<unsigned Kind>
+inline bool finish_inactive(Cpu &c,unsigned data,unsigned resume,unsigned depth) {
+    static_assert(Kind<2);
+    constexpr int cost=inactive_light_costs[Kind];
+    if(depth>=kMaxDepth || c.budget<cost || !inactive() || !verified_source(false))
+        return false;
+    auto &r=c.r;
+    const auto flags=data+world_records[Kind].flags;
+    const auto value=ld32(flags);
+    set32(r[31],resume);
+    if constexpr(Kind==1) {
+        const auto stack=r[29].w[0],sp=stack-64;
+        set32(r[29],sp);
+        for(unsigned i=0;i<6;++i)st64(sp+8*i,r[16+i].d[0]);
+        st64(sp+48,r[31].d[0]);
+        if(value&1u)st32(flags,value&~1u);
+        set32(r[14],0u-2u);
+        set32(r[29],stack);
+    } else {
+        if(value&1u)st32(flags,value&~1u);
+        set32(r[9],camera_owner);
+        set32(r[10],100);
+        set32(r[11],slots);
+        set32(r[13],slots+32);
+        set32(r[14],2);
+    }
+    set32(r[15],Kind==1 ? 64 : 0);c.budget-=cost;c.pc=resume;
+    return true;
+}
+
+struct Sample {
+    Reg128 position{},anchor{},distance{};
+    unsigned radius{},radius_squared{},mac{},status{},factor{},factor_flags{};
+    bool valid{},outside{};
+};
+
+// Projection, radius comparison and falloff depend only on this light and
+// the shared camera anchor. Per-record alpha stays with the ordered author.
+inline const Sample &sample(unsigned index,unsigned anchor) {
+    static std::array<Sample,2> samples;
+    auto &result=samples[index];
+    const auto source=slots+32*index;
+    Reg128 position,origin;
+    ld128(source,position);
+    ld128(anchor&~15u,origin);
+    const auto radius=100u*ld8(source+18);
+    if(result.valid && result.radius==radius &&
+       !std::memcmp(&result.position,&position,sizeof position) &&
+       !std::memcmp(&result.anchor,&origin,sizeof origin))return result;
+
+    Vu0Regs vu{};
+    vu.vf[4]=position;vu.vf[5]=origin;
+    vu::sub4<0>(vu,14,4,4,5);
+    vu::mul4<0>(vu,14,4,4,4);
+    vu::addbc4<0>(vu,8,4,4,vu.vf[4].w[1]);
+    vu::addbc4<1>(vu,8,4,4,vu.vf[4].w[2]);
+    result.position=position;result.anchor=origin;result.distance=vu.vf[4];
+    result.mac=vu.mac;result.status=vu.status;
+    result.radius=radius;result.radius_squared=fp::cvt_s_w(radius*radius);
+    result.outside=fp::key(result.radius_squared)<fp::key(result.distance.w[0]);
+    if(!result.outside) {
+        const auto radius_float=fp::cvt_s_w(radius);
+        result.factor_flags=0;
+        const auto length=fp::ee::sqrt(result.factor_flags,result.distance.w[0]);
+        const auto remaining=fp::ee::sub(result.factor_flags,radius_float,length);
+        result.factor=fp::ee::div(result.factor_flags,remaining,radius_float);
+    }
+    result.valid=true;
+    return result;
+}
+
+template<unsigned Kind>
+inline bool finish_active(Cpu &c,unsigned data,unsigned resume,unsigned depth) {
+    static_assert(Kind<2);
+    constexpr bool quad=Kind==1;
+    constexpr int longest=quad ? 117 : 85;
+    constexpr auto layout=world_records[Kind];
+    if(depth>=kMaxDepth-unsigned(quad) || c.budget<longest ||
+       inactive())return false;
+    const auto camera=ld32(anchor_slot);
+    const auto anchor=camera+64;
+    if(!camera || !field_camera::span(anchor&~15u,16) || !verified_source(quad))return false;
+
+    auto &r=c.r;
+    auto &f=c.f;
+    const auto record_arg=r[5].d[0];
+    const auto stack=r[29].w[0],sp=stack-64;
+    set32(r[31],resume);
+    if constexpr(quad) {
+        set32(r[29],sp);
+        for(unsigned i=0;i<6;++i)st64(sp+8*i,r[16+i].d[0]);
+        st64(sp+48,r[31].d[0]);
+        set32(r[14],0u-2u);
+    } else {
+        set32(r[9],camera_owner);set32(r[10],100);set32(r[11],slots);
+    }
+    const auto flags=data+layout.flags;
+    st32(flags,ld32(flags)&~1u);
+    int cost=quad ? 29 : 11; // entry and, for the quad, restore
+    bool selected=false;
+    for(unsigned index=0;index<2;++index) {
+        const auto source=slots+32*index;
+        if constexpr(!quad)set32(r[13],source);
+        cost+=4;
+        if(ld8(source+19)) {
+            if constexpr(quad) {
+                // The authenticated 0x1C26E8 body only returns.
+                set32(r[4],slots-24720);
+                set32(r[5],anchor);
+                r[6].d[0]=record_arg;
+                cost+=7;
+            }
+            const auto &light=sample(index,anchor);
+            c.vu0.vf[4]=light.distance;c.vu0.vf[5]=light.anchor;
+            c.vu0.status=(c.vu0.status&0xff0u)|light.status;c.vu0.mac=light.mac;
+            r[8]=light.distance;f[4]=light.distance.w[0];
+            set32(r[quad ? 13 : 12],light.radius);
+            mmi::mult(c,0,light.radius,light.radius);
+            f[0]=light.radius_squared;fpu_compare(c,light.outside);
+            cost+=18;
+            if(!light.outside) {
+                st32(flags,ld32(flags)|1u);
+                const auto base=ld8(data+layout.fog+3),peak=ld8(source+16);
+                r[14].d[0]=base;
+                f[3]=fp::cvt_s_w(base);f[1]=fp::cvt_s_w(unsigned(peak)-base);
+                f[2]=fp::cvt_s_w(light.radius);c.fcr31|=light.factor_flags;
+                f[1]=fp::ee::mul(c.fcr31,f[1],light.factor);
+                f[3]=fp::ee::add(c.fcr31,f[3],f[1]);f[0]=fp::cvt_w_s(f[3]);
+                set32(r[15],f[0]);st8(data+layout.fog+7,std::uint8_t(r[15].w[0]));
+                cost+=25;
+                selected=true;
+                break;
+            }
+        }
+        cost+=5;
+    }
+    if(!selected) {
+        set32(r[15],quad ? 64 : 0);
+        if constexpr(!quad){set32(r[14],2);cost+=2;}
+    }
+    if constexpr(quad) {
+        for(unsigned i=0;i<6;++i)r[16+i].d[0]=ld64(sp+8*i);
+        r[31].d[0]=ld64(sp+48);
+        set32(r[29],stack);
+    }
+    c.budget-=cost;c.pc=r[31].w[0];
+    return true;
+}
+} // namespace field_light
 
 // This owner retains the retail material/CLUT and game lighting calls, with
 // their actual continuation PCs. Its guest frame survives yielding callbacks
@@ -149,10 +366,8 @@ inline void render_world(Cpu &c,unsigned pc,unsigned depth) {
     constexpr unsigned frame=rectangle ? 192 : 288,saved=frame-32;
     constexpr unsigned context_reg=rectangle ? 17 : 18,display_reg=rectangle ? 18 : 17;
     constexpr unsigned tint=rectangle ? 128 : 224,fog_color=rectangle ? 144 : 240;
-    constexpr unsigned handle_at=std::array{32u,64u,20u,40u,20u}[Kind];
-    constexpr unsigned flags_at=std::array{36u,68u,30u,50u,24u}[Kind];
-    constexpr unsigned base_at=std::array{37u,69u,31u,51u,44u}[Kind];
-    constexpr unsigned tag=std::array{0x992c58u,0x992c78u,0x992c98u,0x992cd8u,0x992cb8u}[Kind];
+    constexpr auto layout=world_records[Kind];
+    constexpr auto handle_at=layout.handle,flags_at=layout.flags,base_at=layout.fog,tag=layout.tag;
     constexpr auto flow=world_writers[Kind];
     auto &r=c.r;
     const auto invoke=[&](unsigned target,unsigned resume) {
@@ -184,7 +399,11 @@ inline void render_world(Cpu &c,unsigned pc,unsigned depth) {
             // These callbacks own game lighting changes in the source
             // record; neither reads the discarded projected scratch.
             set32(r[4],sp+32);r[5].d[0]=r[16].d[0];
-            if(!invoke(Kind==0 ? 0x19de6c : 0x19df70,flow.light_return))return;
+            const auto data=r[16].w[0];
+            const bool finished=field_light::finish_inactive<Kind>(c,data,flow.light_return,depth) ||
+                (field_light::has_shared_field_anchor(c,frame) &&
+                 field_light::finish_active<Kind>(c,data,flow.light_return,depth));
+            if(!finished && !invoke(Kind==0 ? 0x19de6c : 0x19df70,flow.light_return))return;
         }
         goto select_fog;
     }
@@ -384,6 +603,125 @@ inline void resume_field_list_basis(Cpu &c) {
     publish_field_basis(c,22);c.budget-=16;
 }
 
+// A room anchor projection is independent of the residency decision. Keep
+// its exact VU inputs and outputs, and leave the live room walk in charge of
+// offsets, residency, resource lifetime and ordered callbacks.
+class FieldRegistryProjection {
+public:
+    static constexpr unsigned call_pc=0x1b00f4, target_pc=0x1afe60;
+
+    void begin(const Cpu &c) {
+        const auto epoch=scene_source::world_epoch.load(std::memory_order_acquire);
+        if(epoch!=epoch_) {
+            samples_.fill({});
+            epoch_=epoch;
+            previous_q_numerator_=0;
+            observed_=false;
+        }
+        const auto &v=c.vu0;
+        const auto q_numerator=v.vf[0].w[3];
+        const auto unchanged=observed_ && previous_q_numerator_==q_numerator &&
+            std::memcmp(previous_matrix_.data(),v.vf+16,sizeof previous_matrix_)==0;
+        observed_=true;
+        previous_q_numerator_=q_numerator;
+        std::memcpy(previous_matrix_.data(),v.vf+16,sizeof previous_matrix_);
+        // The moving-camera path calls the actual projector directly.
+        active_=unchanged && code(call_,call_pc,caller_) && code(target_,target_pc,projector_);
+    }
+
+    void end() noexcept { active_=false; }
+    [[nodiscard]] bool active() const noexcept { return active_; }
+
+    template<UnitFn Unit>
+    void project(Cpu &c,unsigned depth) {
+        constexpr std::uint32_t sticky=0xfc0;
+        const auto slot=c.r[17].w[0];
+        const auto source=c.r[5].w[0]&~15u;
+        const auto output=c.r[4].w[0];
+        // MMIO or a misaligned output must keep the original memory operations.
+        if(slot>=samples_.size() || source>=kRamSize || output>=kRamSize || (output&15u)) {
+            Unit(c,246,depth);
+            return;
+        }
+        auto &v=c.vu0;
+        auto &sample=samples_[slot];
+        const auto q_numerator=v.vf[0].w[3];
+        Reg128 anchor;
+        ld128(source,anchor);
+        if(sample.valid && sample.q_numerator==q_numerator &&
+           std::memcmp(&anchor,&sample.anchor,sizeof anchor)==0 &&
+           std::memcmp(v.vf+16,sample.matrix.data(),sizeof sample.matrix)==0) {
+            v.vf[4]=anchor;
+            v.vf[5]=sample.projected;
+            v.vf[6]=sample.fixed;
+            v.acc=sample.acc;
+            v.q=sample.q;
+            v.mac=sample.mac;
+            v.status=(v.status&sticky)|sample.status;
+            st128(output,v.vf[6]);
+            set32(c.r[15],sample.x);
+            st32(output,c.r[15].w[0]);
+            set32(c.r[15],sample.y);
+            c.budget-=20;
+            st32(output+4,c.r[15].w[0]);
+            c.pc=c.r[31].w[0];
+            return;
+        }
+        const auto inherited=v.status&sticky;
+        // The source only ORs its newly raised sticky flags with inherited
+        // flags. Retain the former so a hit never resurrects a caller's flags.
+        v.status&=~sticky;
+        Unit(c,246,depth);
+        sample.valid=true;
+        sample.q_numerator=q_numerator;
+        sample.anchor=anchor;
+        std::memcpy(sample.matrix.data(),v.vf+16,sizeof sample.matrix);
+        sample.projected=v.vf[5];
+        sample.fixed=v.vf[6];
+        sample.acc=v.acc;
+        sample.q=v.q;
+        sample.mac=v.mac;
+        sample.status=v.status;
+        sample.x=ld32(output);
+        sample.y=c.r[15].w[0];
+        v.status|=inherited;
+    }
+
+private:
+    template<std::size_t N>
+    static bool code(ram_revision::Proof &proof,unsigned pc,
+                     const std::array<std::uint32_t,N> &expected) noexcept {
+        return proof.check(pc,sizeof expected,[&]{
+            return std::memcmp(PS2_RAM+pc,expected.data(),sizeof expected)==0;
+        });
+    }
+
+    static constexpr std::array<std::uint32_t,4> caller_{
+        0x8e050014,0x24a50010,0x0c06bf98,0x03a0202d,
+    };
+    static constexpr std::array<std::uint32_t,20> projector_{
+        0xd8a40000,0x4be481bc,0x4be488bd,0x4be490be,0x4be4994b,
+        0x4be503bc,0x4a0003bf,0x4bc0295c,0x4be6297d,0x4a66297c,
+        0xf8860000,0x8c8f0000,0x000f7903,0x25eff940,0xac8f0000,
+        0x8c8f0004,0x000f7903,0x25eff8e0,0x03e00008,0xac8f0004,
+    };
+    using Matrix=std::array<Reg128,4>;
+    struct Sample {
+        Matrix matrix;
+        Reg128 anchor,projected,fixed,acc;
+        std::uint32_t x,y,q,mac,status,q_numerator;
+        bool valid;
+    };
+    std::array<Sample,2048> samples_{};
+    ram_revision::Proof call_,target_;
+    Matrix previous_matrix_{};
+    std::uint32_t previous_q_numerator_{};
+    std::uint64_t epoch_{};
+    bool observed_{},active_{};
+};
+
+inline FieldRegistryProjection field_registry_projection;
+
 // The main field roster checks registry state before it projects an anchor.
 enum class RegistryMember { end, skip, candidate };
 template<bool Begin>
@@ -476,19 +814,13 @@ inline void test_local_list_bounds(Cpu &c) { // 0x15F5C4
     ret();
 }
 
-// A stable off-screen prefix can be admitted once. Its last rejection runs
-// live to reproduce guest scratch registers. The recorded instruction cost
-// accounts for each earlier test and its roster step.
-struct LocalRejectedPrefix {
+template<unsigned Capacity>
+struct RosterPages {
     struct Page {
         unsigned address{};
         std::uint64_t revision{};
     };
-    static constexpr unsigned record_bytes=48;
-    unsigned first{},last{},center_x{},center_y{};
-    int elapsed{};
-    std::uint64_t epoch{};
-    std::array<Page,8> pages{};
+    std::array<Page,Capacity> pages{};
     unsigned page_count{};
 
     bool watch(unsigned address,unsigned bytes) {
@@ -508,6 +840,16 @@ struct LocalRejectedPrefix {
             return ram_revision::stamp(item.address,1,false)==item.revision;
         });
     }
+};
+
+// A stable off-screen prefix can be admitted once. Its last rejection runs
+// live to reproduce guest scratch registers. The recorded instruction cost
+// accounts for each earlier test and its roster step.
+struct LocalRejectedPrefix : RosterPages<8> {
+    static constexpr unsigned record_bytes=48;
+    unsigned first{},last{},center_x{},center_y{};
+    int elapsed{};
+    std::uint64_t epoch{};
 };
 
 [[gnu::noinline]] inline void learn_local_rejected_prefix(LocalRejectedPrefix &prefix,int budget) {
@@ -558,6 +900,177 @@ struct LocalRejectedPrefix {
     }
 }
 
+// Type-50/51 map placements with a resident single-bank image,
+// inactive lights and fully visible fog can use one native roster. A uniform source kind
+// lets the final member execute the full source epilogue and reproduce
+// the guest scratch state for the section.
+struct LocalStaticQmap {
+    using Roster=at1_geometry::WorldPlacementRoster;
+    static constexpr std::array kind_route{0x15f790u,0x15f7a4u,0x15f7b8u,0x15f7ccu,0x15f7e0u};
+    static constexpr unsigned record_bytes=LocalRejectedPrefix::record_bytes;
+    static constexpr unsigned kind_table=0x992ea8, type_table=0x992ebc;
+    static constexpr unsigned context_mode_table=0x992a80;
+    static constexpr unsigned fog_callback=0x58eba8;
+    static constexpr unsigned tint_address=0xc265d0;
+    // 43 for admitted list routing. The item takes 135 or 136,
+    // depending on the exact continuation after its native writer.
+    int item_cost() const noexcept {return (kind==4 ? 178 : 179)+field_light::inactive_light_costs[kind];}
+
+    unsigned first{},last{},context{},kind{};
+    std::uint64_t epoch{},device{},textures{};
+    bool examined{}, alpha_from_record{};
+    RosterPages<32> source;
+    scene_source::Basis billboard;
+    unsigned tint{};
+    int examined_x{},examined_y{};
+    std::array<int,4> aperture{-1000000,-1000000,1000000,1000000};
+    std::shared_ptr<const Roster> roster;
+
+    bool admits(int x,int y) const noexcept {
+        return x>=aperture[0] && y>=aperture[1] && x<=aperture[2] && y<=aperture[3];
+    }
+
+    bool narrow_aperture(unsigned data,int x,int y) {
+        const auto axis=[](unsigned at){return double(std::bit_cast<float>(ld32(at)));};
+        const auto left=axis(data),top=axis(data+4),right=axis(data+12),bottom=axis(data+16);
+        const auto bounded=[](double value){return std::isfinite(value) && std::abs(value)<1000000.;};
+        if(!bounded(left)||!bounded(top)||!bounded(right)||!bounded(bottom))return false;
+        auto limited=aperture;
+        // Exact integer-to-single conversion holds over this interval.
+        // Leave the equality edges to the ordinary EE admission predicate.
+        limited[0]=std::max(limited[0],int(std::floor(left-320))+1);
+        limited[1]=std::max(limited[1],int(std::floor(top-224))+1);
+        limited[2]=std::min(limited[2],int(std::ceil(right+320))-1);
+        limited[3]=std::min(limited[3],int(std::ceil(bottom+224))-1);
+        if(x<limited[0] || y<limited[1] || x>limited[2] || y>limited[3])return false;
+        aperture=limited;
+        return true;
+    }
+
+    std::shared_ptr<const scene_source::WorldDraw> existing_member(unsigned slot,int x,int y) {
+        if(!source.watch(slot,40) || ld8(slot+32)!=kind)return {};
+        const auto descriptor=ld32(slot),data=ld32(slot+36);
+        const auto layout=world_records[kind];
+        if(!source.watch(descriptor,16) || !source.watch(data,layout.bytes))return {};
+        const auto type=ld32(descriptor+12);
+        if((type!=50 && type!=51) || ld32(type_table+4*type)!=0x160ccc ||
+           ld32(context_mode_table+4*(type-43))!=0x159f38)return {};
+        const auto index=std::int16_t(ld16(descriptor+8));
+        const auto base=ld32(descriptor);
+        if(index<0 || !field_camera::span(base,20))return {};
+        const auto row=base+20*unsigned(index);
+        if(!source.watch(row,20) || std::int16_t(ld16(row+14))>=256)return {};
+        const auto handle=std::int16_t(ld16(data+layout.handle));
+        const auto ctx=ld8(data+layout.handle+3);
+        const auto texture=at1_texture_manager::descriptors+unsigned(handle)*at1_texture_manager::stride;
+        if(handle<5 || ctx>1 || !source.watch(texture,at1_texture_manager::stride) ||
+           ld16(texture+16)>1 || !at1_texture_manager::image_ready(texture) ||
+           (ld16(texture+16) && (ld16(texture+304)!=ld16(texture+306) ||
+                                !at1_texture_manager::palette_ready(texture))))return {};
+        const bool alternate=(ld16(data+layout.flags)&1u)!=0;
+        if(kind<2 && alternate)return {};
+        const auto color=data+layout.fog+(alternate ? 4u : 0u);
+        if(ld8(color+3)!=255)return {};
+        const auto instance=(0x51ull<<56)|(std::uint64_t(context&0x1ffffffu)<<25)|slot;
+        const auto key=(std::uint64_t(kind)<<56)|(instance&0x00ffffffffffffffull);
+        const auto [attachment,lifetime]=at1_geometry::world_resources.get_attachment<Placement>(data,key);
+        if(!attachment || !attachment->value)return {};
+        const auto &draw=attachment->value;
+        const auto tex0=ld64(texture+32);
+        const auto primitive=unsigned((ld64(layout.tag+16*ctx)>>47)&0x7ff);
+        const bool rectangle=kind==0 || kind==2 || kind==4;
+        const auto owner=at1_qmap_atlas::source(slot,data,rectangle,kind==1 ? 0 : kind);
+        const auto cell=owner ? source_cell(*owner) : std::nullopt;
+        const auto color_tint=alpha_from_record ? (tint&0x00ffffffu)|(unsigned(ld8(data+25))<<24) : tint;
+        if(draw->lifetime!=lifetime || draw->instance!=instance || draw->tint!=color_tint ||
+           draw->fog!=255.f || draw->prim!=primitive || draw->tex0!=tex0 || draw->material ||
+           (draw->palette_source && draw->palette_source.order==scene_source::PaletteSource::Order::linear) ||
+           draw->image_source!=at1_texture_manager::image_source(texture) ||
+           draw->palette_source!=at1_texture_manager::palette_source(texture,tex0) ||
+           attachment->atlas_input!=cell ||
+           std::memcmp(draw->source.anchor.data(),PS2_RAM+slot+16,sizeof draw->source.anchor) ||
+           std::memcmp(draw->source.billboard.data(),billboard.data(),sizeof billboard))return {};
+        std::shared_ptr<const scene_source::WorldGeometry> geometry;
+        switch(kind) {
+        case 0: geometry=world_geometry<0>(data);break;
+        case 1: geometry=world_geometry<1>(data);break;
+        case 2: geometry=world_geometry<2>(data);break;
+        case 3: geometry=world_geometry<3>(data);break;
+        case 4: geometry=world_geometry<4>(data);break;
+        }
+        if(draw->geometry!=geometry || !narrow_aperture(data,x,y))return {};
+        return draw;
+    }
+
+    [[gnu::noinline]] void examine(int x,int y) {
+        examined=true;examined_x=x;examined_y=y;
+        if(!source.watch(world_records[kind].tag,32) || !source.watch(kind_table,4*(kind+1)) ||
+           !source.watch(type_table+50*4,8) || !source.watch(context_mode_table+4*(50-43),8) ||
+           ld32(kind_table+kind*4)!=kind_route[kind])return;
+        Roster entries;
+        for(auto slot=first;field_camera::span(slot,40) && ld32(slot);
+            slot+=record_bytes) {
+            auto member=existing_member(slot,x,y);
+            if(!member)break;
+            entries.push_back(std::move(member));last=slot;
+        }
+        if(entries.size()<5 || !source.current())return;
+        entries.pop_back();
+        roster=std::make_shared<const Roster>(std::move(entries));
+    }
+};
+
+struct LocalStaticRoomOwner {
+    mutable LocalStaticQmap section;
+};
+
+[[gnu::noinline]] inline bool publish_local_static_qmap(Cpu &c,unsigned depth) {
+    constexpr auto max_direct_depth=kMaxDepth-2;
+    const auto publish=at1_geometry::world_placement_batch_submit.load(std::memory_order_acquire);
+    const auto context=c.r[17].w[0],first=c.r[16].w[0];
+    if(!publish || depth>=max_direct_depth || c.budget<4*179 || !field_camera::span(first,40))return false;
+    const auto kind=ld8(first+32);
+    if(kind>4 || !field_camera::span(context,664) ||
+       ld32(context+656)!=1 || ld32(context+660)!=1 || ld32(LocalStaticQmap::fog_callback) ||
+       (kind<2 && (!field_light::inactive() || !field_light::verified_source(false))))return false;
+    const int x=std::int32_t(c.f[0]),y=std::int32_t(fp::cvt_w_s(c.f[20]));
+    const auto epoch=scene_source::world_epoch.load(std::memory_order_acquire);
+    const auto device=at1_tim2_transfer::publication_epoch.load(std::memory_order_acquire);
+    const auto textures=at1_tim2_transfer::descriptor_revision;
+    unsigned tint=0;
+    for(unsigned i=0;i<4;++i)tint|=(ld32(LocalStaticQmap::tint_address+4*i)&255u)<<(8*i);
+    const bool alpha_from_record=kind==4 && ld32(LocalStaticQmap::tint_address+12)==128;
+    const auto owner=at1_geometry::world_resources.get_object<LocalStaticRoomOwner>(first,4,
+        [=]{return std::span<const std::uint8_t>(PS2_RAM+first,4);},
+        [](LocalStaticRoomOwner &,std::span<const std::uint8_t>){return true;},context);
+    auto &section=owner->section;
+    if(section.first!=first || section.context!=context || section.kind!=kind || section.epoch!=epoch ||
+       section.device!=device || section.textures!=textures || section.tint!=tint ||
+       section.alpha_from_record!=alpha_from_record ||
+       std::memcmp(section.billboard.data(),PS2_RAM+context+336,sizeof section.billboard) ||
+       (section.examined && !section.source.current()) ||
+       (section.roster ? !section.admits(x,y) : section.examined_x!=x || section.examined_y!=y)) {
+        section={};
+        section.first=first;section.context=context;section.kind=kind;section.epoch=epoch;section.device=device;
+        section.textures=textures;section.tint=tint;section.alpha_from_record=alpha_from_record;
+        section.examined_x=x;section.examined_y=y;
+        std::memcpy(section.billboard.data(),PS2_RAM+context+336,sizeof section.billboard);
+        // Existing placement versions are prepared by the ordinary resource
+        // owners before the first registration of a section.
+        return false;
+    }
+    if(!section.examined)section.examine(x,y);
+    if(!section.roster || !device ||
+       section.roster->size()>unsigned(c.budget)/section.item_cost())return false;
+    const auto *camera=field_camera::resolve_lease(context);
+    if(!camera)throw std::runtime_error("Qmap static section camera is not published");
+    if(!publish(c,ld32(context),section.roster,*camera,(*camera)->sample))
+        throw std::runtime_error("Qmap static section publication failed");
+    c.budget-=int(section.roster->size()*section.item_cost());
+    set32(c.r[16],section.last);
+    return true;
+}
+
 // Authenticated local Qmap roster, before any perspective projection. The
 // sentinel and slot reads occur after callbacks; the list is not immutable.
 template<UnitFn Unit>
@@ -598,7 +1111,8 @@ inline void route_local_list(Cpu &c,unsigned pc,unsigned depth) {
         c.budget-=39;f[20]=f[0]^fp::kSign;
         if(!r[15].d[0])goto done;
         f[0]=fp::cvt_w_s(f[21]);--c.budget;
-        if(depth<kMaxDepth && c.budget>0)skip_local_rejected_prefix(c);
+        if(depth<kMaxDepth && c.budget>0 && !publish_local_static_qmap(c,depth))
+            skip_local_rejected_prefix(c);
         goto test;
     }
     case 0x15F6DC:test:

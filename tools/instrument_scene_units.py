@@ -124,7 +124,10 @@ SPRITE_SPANS = (
 # remain in their original order; publication resumes at a real source label.
 ACTOR_SCENE_HOOKS = {
     0x127abc: '    ps2::at1_scene_capture::actor_scene::begin(c);\n',
-    0x127ca4: '    if (ps2::at1_scene_capture::actor_scene::prepare(c)) goto L_00127E40;\n',
+    0x127ca4: ('    if (ps2::at1_scene_capture::actor_scene::publish_warm_pose(c)) {\n'
+                '        [[clang::musttail]] return unit_000A(c, 27u, depth);\n'
+                '    }\n'
+                '    if (ps2::at1_scene_capture::actor_scene::prepare(c)) goto L_00127E40;\n'),
     0x127ee0: ('    if (ps2::at1_scene_capture::actor_scene::active(c)) {\n'
                 '        ps2::at1_scene_capture::actor_scene::submit(c);\n'
                 '        [[clang::musttail]] return unit_000A(c, 26u, depth);\n'
@@ -162,6 +165,8 @@ def instrument_sprite_capture(source,owner):
             if source.count(anchor)!=1:raise ValueError('actor world source seam drift')
             source=source.replace(anchor,anchor+hook,1)
     else:
+        if source.count('case 27u: goto L_00128740;')!=1:
+            raise ValueError('actor pose epilogue dispatcher drift')
         anchor='L_00128728:\n'
         if source.count(anchor)!=1:raise ValueError('actor part completion seam drift')
         source=source.replace(anchor,anchor+'    ps2::at1_scene_capture::actor_scene::finish_part(c);\n',1)
@@ -225,6 +230,10 @@ def block(text, lo, hi):
     return text[text.index(a):text.index(b)]
 
 
+QMAP_FIELD_ROSTER = (0x1b0088,0x1b02fc,
+    '2da2aec6da3bacdbc989657cbb9ab1683f0d991f2f9ae14a03772fc3b2c3a333',
+    '94aea0140dea65dac3ca0b319ef375bac0149a13b848e24fbd5224e37bb98abd')
+
 QMAP_FIELD_BASIS = (0x1b0218,0x1b02d8,
     '9dae7b3365de80f7a899a837cbd4f030980dd69a7cbdd101982de186858cd13b',
     'f8560db41f5a36774f013ddec3da83fced822aa9fb9f11da3525d0301d78b3e3')
@@ -237,14 +246,61 @@ FIELD_REGISTRY_BOUNDS = (0x1b0138,0x1b0194,
     '574624109366bb024e116be614481d722e0a86a91436cfeffb6d1e6719b95635')
 
 
+QMAP_FIELD_PROJECTION = (0x1afe60,0x1afeb0,246,
+    '8ef01d3fd839cfccb6c9af16c6007f15f485107b2adac0d0c6007d2a1d0c5691',
+    '2fcaeeb6d39f6ec10ac33d488c3f7924500e6884092f738d91d3bb6c60d57e01')
+QMAP_FIELD_PROJECTION_CALL = (0x1b00f4,0x1b0104,
+    'dd6df61a87fafbf74eb2a6928f540b7fcc389b14b8edb0b3a3972e23661c37fe',
+    'f12751ae19a81f9d1a0c9dcaecc52490895e4b854482008fb2460307720f5b1f')
+
+
+def validate_qmap_field_projection(source,image):
+    first,last,entry,aot,elf=QMAP_FIELD_PROJECTION
+    if (sha(block(source,first,last).encode())!=aot or
+            sha(image.read(first,last-first))!=elf or
+            source.count(f'case {entry}u: goto L_{first:08X};')!=1):
+        raise ValueError('Qmap field anchor projector source drift')
+
+
 def instrument_qmap_field_basis(source,image=None):
+    original=source
+    first,last,aot,elf=QMAP_FIELD_ROSTER
+    roster=block(source,first,last)
+    if sha(roster.encode())!=aot or (image is not None and sha(image.read(first,last-first))!=elf):
+        raise ValueError('Qmap field registry continuations drift')
+    lo,hi,aot,elf=QMAP_FIELD_PROJECTION_CALL
+    projection=block(original,lo,hi)
+    if sha(projection.encode())!=aot or (image is not None and sha(image.read(lo,hi-lo))!=elf):
+        raise ValueError('Qmap field anchor projector call drift')
+    projector='ps2::at1_qmap_atlas::field_registry_projection'
+    raw='if (depth < kMaxDepth) unit_002B(c, 246u, depth + 1u);'
+    if projection.count(raw)!=1:raise ValueError('Qmap field anchor projector dispatch drift')
+    selected=(f'if (depth < kMaxDepth) {{ '
+              f'if ({projector}.active()) {projector}.project<unit_002B>(c,depth+1u); '
+              f'else unit_002B(c, 246u, depth + 1u); }}')
+    projected=roster.replace(projection,projection.replace(raw,selected,1),1)
+    finish='ps2::at1_qmap_atlas::finish_qmap_run();'
+    stop=projector+'.end(); '+finish
+    bounded=(projected.replace('return;', '{ '+stop+' return; }')
+                      .replace('preempt(c)', 'ps2::at1_qmap_atlas::preempt_field_scene(c)')
+                      .replace('L_001B0194:\n', 'L_001B0194:\n    '+finish+'\n',1)
+                      .replace('L_001B0088:\n', f'L_001B0088:\n    {projector}.begin(c);\n',1))
+    source=source.replace(roster,bounded,1)
+    exit_label='L_001B02FC:\n'
+    if source.count(exit_label)!=1:raise ValueError('Qmap field registry exit drift')
+    source=source.replace(exit_label,exit_label+'    '+stop+'\n',1)
+
     lo,hi,aot,elf=QMAP_FIELD_BASIS
     body=block(source,lo,hi)
-    if sha(body.encode())!=aot or (image is not None and sha(image.read(lo,hi-lo))!=elf):
+    if sha(block(original,lo,hi).encode())!=aot or (
+            image is not None and sha(image.read(lo,hi-lo))!=elf):
         raise ValueError('Qmap field-scene complete basis drift')
     call='    { c.r[31].sd[0] = static_cast<std::int32_t>(0x001B02D8u);'
     if body.count(call)!=1:raise ValueError('Qmap field-scene dispatch drift')
-    owned='L_001B0218:\n    ps2::at1_qmap_atlas::prepare_field_scene_basis(c);\n'+body[body.index(call):]
+    owned=('L_001B0218:\n'
+           '    ps2::at1_qmap_atlas::prepare_field_scene_basis(c);\n'
+           '    if (!ps2::at1_qmap_atlas::route_field_scene_item<unit_0017>(c,depth)) '
+           f'{{ {projector}.end(); return; }}\n')
     source = source.replace(body,owned,1)
     member, bounds = (block(source,lo,hi) for lo,hi,_,_ in (FIELD_REGISTRY_MEMBER, FIELD_REGISTRY_BOUNDS))
     for body,(lo,hi,aot,elf) in ((member, FIELD_REGISTRY_MEMBER), (bounds, FIELD_REGISTRY_BOUNDS)):

@@ -34,6 +34,8 @@ struct Frame : std::enable_shared_from_this<Frame> {
     std::uint64_t source_objects{}, visible_on_cpu{}, uncullable_candidates{};
     std::uint64_t direct_calls{}, indirect_calls{}, indirect_backend_calls{}, indirect_candidates{};
     std::uint64_t material_buckets{}, coverage_passes{};
+    std::uint64_t world_batches{}, world_batch_draws{}, placement_rosters{}, placement_roster_draws{};
+    std::uint64_t field_placement_runs{}, field_placement_run_draws{};
     unsigned indirect_flushes{};
     bool sealed{};
     std::atomic<bool> incomplete{}, discarded{};
@@ -51,12 +53,16 @@ struct Frame : std::enable_shared_from_this<Frame> {
         std::fprintf(stderr,
             "[draw-frame] route=%s source=%llu next=%llu serial=%llu sample_offset=%lld sample_span=%lld submissions=%llu "
             "source_objects=%llu visible_objects=%lld direct_draw_calls=%llu indirect_api_calls=%llu "
-            "indirect_backend_calls=%llu indirect_candidates=%llu indirect_draws=%lld material_buckets=%llu coverage_passes=%llu\n",
+            "indirect_backend_calls=%llu indirect_candidates=%llu indirect_draws=%lld material_buckets=%llu coverage_passes=%llu "
+            "world_batches=%llu world_batch_draws=%llu placement_rosters=%llu placement_roster_draws=%llu "
+            "field_placement_runs=%llu field_placement_run_draws=%llu\n",
             key.route,number(key.source),number(key.next),number(key.serial),
             static_cast<long long>(key.sample_offset),static_cast<long long>(key.sample_span),number(submissions),
             number(source_objects),available ? static_cast<long long>(visible_on_cpu+visible-uncullable_candidates) : -1ll,
             number(direct_calls),number(indirect_calls),number(indirect_backend_calls),number(indirect_candidates),
-            available ? static_cast<long long>(drawn) : -1ll,number(material_buckets),number(coverage_passes));
+            available ? static_cast<long long>(drawn) : -1ll,number(material_buckets),number(coverage_passes),
+            number(world_batches),number(world_batch_draws),number(placement_rosters),number(placement_roster_draws),
+            number(field_placement_runs),number(field_placement_run_draws));
     }
 };
 

@@ -95,7 +95,8 @@ override HARDWARE_Z: bool = false; // use the ordered attachment compare instead
 // PC materials consume an authored source image and a coverage policy. Their
 // fragment program never reads the destination color or a second Z plane.
 override PC_MATERIAL: bool = false;
-override PC_COVERAGE: u32 = 0u; // all, accepted, rejected, RGB on acceptance + Z, exact unconditionally
+override PC_COVERAGE: u32 = 0u;
+override PC_EXACT_TEXEL_FILTER: bool = false; // all, accepted, rejected, RGB on acceptance + Z, exact unconditionally
 override PC_PREMULTIPLY: u32 = 0u; // none, weight, inverse weight
 override PC_FACTOR_ALPHA: bool = false;
 
@@ -1536,7 +1537,7 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
         // Leave proven all-pass/all-fail PC draws and RGB-only textures on
         // hardware filtering; retain exact taps for the actual coverage gate.
         let exact_texel_filter=source_texture_has_alpha_test(b) &&
-            (!PC_MATERIAL || (PC_COVERAGE!=0u && (flags&F_TCC)!=0u));
+            (!PC_MATERIAL || ((PC_COVERAGE!=0u || PC_EXACT_TEXEL_FILTER) && (flags&F_TCC)!=0u));
         let mip=native_mip_pick(b,select(in.st.z,1.0,(flags&F_FST)!=0u),linear);
         if ((source & 4194304u) != 0u) {
             t=captured_backdrop_band(tex,b,vec2f(u,vv),mip.linear);

@@ -283,6 +283,8 @@ field counts contributing command buffers.
 | `indirect_draws` | GPU-generated indirect draws with nonempty arguments after compaction and instancing |
 | `material_buckets` | World material binding groups encountered in raster order |
 | `coverage_passes` | Emitted World draws belonging to a multipass coverage recipe |
+| `world_batches`, `world_batch_draws` | Ordered model groups consumed and the mesh draws they carry |
+| `placement_rosters`, `placement_roster_draws` | Ordered retained actor rosters consumed and the parts they carry |
 
 Draw counts cover scene construction. Swapchain blits and host overlays live
 in the presentation route. A World source record may describe a mesh or one

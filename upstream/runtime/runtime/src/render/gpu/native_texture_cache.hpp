@@ -36,6 +36,42 @@ inline bool source_texture_has_alpha_test(const std::uint32_t *setup) {
         (setup[0]&(pabe|alpha_blend))==(pabe|alpha_blend);
 }
 
+// The atlas coverage proof needs bounds from the uploaded texels after CLUT,
+// TA and AEM conversion. Small tile bounds keep that metadata with the sealed
+// texture revision without retaining a second copy of its pixels.
+class AtlasOpacity {
+    static constexpr unsigned tile=4;
+    unsigned width_{},height_{},columns_{};
+    std::vector<std::uint16_t> limits_;
+public:
+    pc_material::AlphaRange analyze(std::span<const std::uint32_t> words,unsigned width,unsigned height) {
+        width_=width;height_=height;columns_=(width+tile-1)/tile;
+        limits_.assign(std::size_t(columns_)*((height+tile-1)/tile),0xffu);
+        for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
+            auto &limits=limits_[std::size_t(y/tile)*columns_+x/tile];
+            const unsigned alpha=words[std::size_t(y)*width+x]>>24;
+            const auto low=std::min(unsigned(limits&255u),alpha);
+            const auto high=std::max(unsigned(limits>>8),alpha);
+            limits=std::uint16_t(low|(high<<8));
+        }
+        const auto all=range(0,0,width-1,height-1);
+        if (all.minimum==all.maximum) *this={};
+        return all;
+    }
+
+    pc_material::AlphaRange range(unsigned left,unsigned top,unsigned right,unsigned bottom) const {
+        if (limits_.empty() || left>right || top>bottom || right>=width_ || bottom>=height_) return {};
+        pc_material::AlphaRange result{255,0,true};
+        for (unsigned row=top/tile;row<=bottom/tile;++row)
+            for (unsigned column=left/tile;column<=right/tile;++column) {
+                const auto bounds=limits_[std::size_t(row)*columns_+column];
+                result.minimum=std::min(result.minimum,unsigned(bounds&255u));
+                result.maximum=std::max(result.maximum,unsigned(bounds>>8));
+            }
+        return result;
+    }
+};
+
 struct DecodedTexture {
     At1HalTexture texture{};
     At1HalTextureView view{};
@@ -44,6 +80,7 @@ struct DecodedTexture {
     // A material can prove ordinary opacity without rereading the image or
     // palette on every source or interpolated draw.
     pc_material::AlphaRange alpha=pc_material::AlphaRange::bytes();
+    AtlasOpacity atlas_opacity;
     std::uint64_t bytes{};
     ~DecodedTexture() {
         if(view)at1HalTextureViewRelease(view);
@@ -233,6 +270,8 @@ public:
         std::array<std::vector<std::uint32_t>,7> pixels;
         std::array<At1HalRgba8MipData,7> mips{};
         pc_material::AlphaRange alpha;
+        AtlasOpacity atlas_opacity;
+        const bool atlas=source.levels==1 && source.palette;
         std::uint64_t bytes=0;
         for(unsigned i=0;i<source.levels;++i) {
             const auto w=std::max(1u,(source.width+(1u<<i)-1)>>i);
@@ -254,7 +293,8 @@ public:
                 pixels[i]=std::move(*decoded);
                 words=pixels[i];
             }
-            const auto level_alpha=pc_material::alpha_range(words);
+            const auto level_alpha=atlas ? atlas_opacity.analyze(words,w,h) :
+                pc_material::alpha_range(words);
             alpha=i ? pc_material::unite(alpha,level_alpha) : level_alpha;
             if(w!=physical_w || h!=physical_h) {
                 // Expand from the last row so later destinations cannot
@@ -279,6 +319,7 @@ public:
             throw std::runtime_error("Cannot upload native sampled texture");
         value->bytes=bytes;
         value->alpha=alpha;
+        value->atlas_opacity=std::move(atlas_opacity);
         // The interner only holds weak palette identities. Keep the identity
         // reusable as long as the corresponding sampled result can be reused.
         value->palette=source.palette;

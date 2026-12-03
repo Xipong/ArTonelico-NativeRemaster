@@ -97,7 +97,7 @@ std::shared_ptr<ScopedDepthWrite> authored_write(At1HalTextureView depth) {
     return work;
 }
 
-void run_paired_depth(const char *output,bool paired,bool saturated) {
+void run_paired_depth(const char *output,bool paired,bool saturated,bool mesh_only=false) {
     namespace author=::at1::effect_author;
     need(init(Mode::primary) && g_scale==1 && g_pc_scene,"production headless paired depth initialization");
     hw::scene_extent(w,h,w,h);
@@ -120,12 +120,51 @@ void run_paired_depth(const char *output,bool paired,bool saturated) {
     world.source.version=scene_source::qmap_version;world.source.kind=scene_source::actor_strip;
     world.source.camera.identity=world.source.camera.generation=world.source.camera.sample=1;
     world.source.camera.view=world.source.camera.projection=identity;
+    if(paired) {
+        // The depth/color witness consumes the mesh in the middle of a
+        // cold geometry page. The synchronous route admits it at first use.
+        std::vector<scene_source::WorldMeshResource> prepared;
+        for(unsigned i=0;i<224;++i) {
+            if(i==112)prepared.push_back({world.resource,world.lifetime,geometry});
+            auto local=std::make_shared<scene_source::WorldGeometry>();
+            local->revision=1;local->topology=scene_source::WorldTopology::triangles;local->count=48;
+            local->vertices.resize(local->count);
+            local->vertices.front().normal_residual=.5f;
+            prepared.push_back({100000+i,world.lifetime,std::move(local)});
+        }
+        hw::scene_world_prepare_batch(prepared);
+    }
     seed.ctx[0].test=0x30000;
     // The effect covers this color-only triangle before the first checkpoint.
     // The source consumer must keep its order and can reuse its live pass.
     draw_world_geometry(seed,world,nullptr);
     const auto attachment=hw::scene_attachment();
     need(attachment.generation && attachment.depth,"paired depth target opened");
+    if(mesh_only) {
+        hw::scene_prepare({});
+        const auto enc=at1HalBeginEncoding(g_device,nullptr);
+        std::array<unsigned,plane_count*w*h> pixels{};
+        auto buf=make_buffer(sizeof pixels,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
+        need(!hw::scene_encode(enc,~0u,nullptr,nullptr),"unexpected cold World compute");
+        copy_native_planes(enc,buf,0);
+        const auto commands=at1HalEncoderFinish(enc,nullptr);
+        at1HalSubmit(g_queue,1,&commands);hw::scene_submitted();
+        at1HalCommandBufferRelease(commands);at1HalEncoderRelease(enc);
+        need(read_replay_buffer(buf,sizeof pixels,pixels.data()),"cold World source readback");
+        at1HalBufferRelease(buf);
+        unsigned painted=0;
+        for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
+            const auto i=y*w+x;
+            painted+=(pixels[i]&0xffffffu)!=(background(x,y)&0xffffffu);
+            need(pixels[w*h+i]==old,"color-only mesh changed the depth plane");
+        }
+        need(painted && painted<w*h,"prepared geometry should visibly cover part of the target");
+        std::ofstream file(output,std::ios::binary);
+        file.write(reinterpret_cast<const char *>(pixels.data()),sizeof pixels);file.close();
+        need(bool(file),"write cold World color and depth witness");
+        std::cout<<"PASS cold World mesh witness, "<<painted<<" painted pixels\n";
+        return;
+    }
 
     const auto white=std::make_shared<author::RgbaImage>(author::RgbaImage{1,1,{{255,255,255,255}}});
     const auto blend=paired ? author::Material::Blend::source_over : author::Material::Blend::source_over_replace_alpha;
@@ -315,8 +354,9 @@ void run_z(const char *output,bool control,bool z16,bool authored_snapshot) {
 
 int main(int argc,char **argv) try {
     if (argc==4) {
+        const std::string_view seed=argv[3];
         ps2::renderer::gpu::run_paired_depth(argv[1],std::string_view(argv[2])=="paired",
-            std::string_view(argv[3])=="saturated");
+            seed=="saturated",seed=="mesh-only");
         return 0;
     }
     if (argc!=5) throw std::runtime_error("usage: native-hw-z OUTPUT snapshot|attachment 32|16s snapshot|in-place");

@@ -182,6 +182,7 @@ struct Material {
     std::uint8_t reference{},fixed{128};
     bool source_weight{}; // weight comes from shaded alpha, otherwise fixed/128
     Premultiply premultiply{}; // source contribution before attachment normalization
+    bool exact_texel_filter{};
     std::array<CoveragePass,4> passes{};
     unsigned pass_count{};
     constexpr bool operator==(const Material &) const = default;
@@ -242,6 +243,7 @@ struct Proof {
     int coverage_outcome{};
     bool bounded_source_weight{},dual_source{};
     RgbRange source_rgb{};
+    int atlas_coverage{-1};
     constexpr bool operator==(const Proof &) const = default;
 };
 
@@ -350,11 +352,23 @@ constexpr Material compile_proven(const AuthoredRaster &raster,Proof proof) {
                 return effect(Effect::unbounded_color);
         }
     }
+    // FB_ONLY has the same RGB operation on both outcomes but writes
+    // depth only on acceptance. An authored atlas chart can establish one
+    // outcome with the original sampling and color arithmetic.
+    if (count==2 && fail==1 && proof.atlas_coverage>=0) {
+        coverage_passes[0]=coverage_passes[proof.atlas_coverage==0 ? 1 : 0];
+        coverage_passes[0].gate=Gate::all;
+        result.exact_texel_filter=true;
+        count=1;
+    }
     if (result.intent==Intent::opaque && count==1 && coverage_passes[0].gate==Gate::passed)
         result.intent=Intent::cutout;
-    // With no writable alpha, a rejected ZB_ONLY fragment can preserve
-    // RGB using the source-over blend identity and still write its depth.
-    if (count==2 && fail==2 && !(color_mask&8u) && result.intent==Intent::source_over && result.source_weight) {
+    // A rejected ZB_ONLY fragment still writes depth. Zero shader color
+    // and weight preserve RGB for source-over, additive and subtractive
+    // blending when the attachment does not write physical alpha.
+    const bool preserves_rgb_at_zero=(result.intent==Intent::source_over && result.source_weight) ||
+        result.intent==Intent::additive || result.intent==Intent::subtractive;
+    if (count==2 && fail==2 && !(color_mask&8u) && preserves_rgb_at_zero) {
         coverage_passes[0].gate=Gate::color_or_depth;
         count=1;
     }
