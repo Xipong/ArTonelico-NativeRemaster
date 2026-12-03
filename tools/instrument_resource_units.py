@@ -676,8 +676,6 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
     strings=instrument_strlen(strings)
     strings=instrument_memset(strings)
     transformed[STRINGS_OWNER]=('#include "at1_native_strings.hpp"\n#include "at1_native_memory.hpp"\n'+strings).encode()
-    for owner in (SCENE_OWNER, ACTOR_DEBUG_OWNER):
-        transformed[owner]=instrument_scene_registry(files[owner].decode(), owner).encode()
     transformed[FADE_OWNER]=instrument_scene_fade(files[FADE_OWNER].decode()).encode()
     transformed[CAPTURE_OWNER]=instrument_qmap_field_basis(
         instrument_scene_capture(files[CAPTURE_OWNER].decode())).encode()
@@ -704,6 +702,10 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
         transformed[FIELD_SUPPORT_OWNER].decode(), collision_image).encode()
     for unit in room_objects.SPANS:
         transformed[unit] = room_objects.instrument_unit(transformed[unit].decode(), unit, collision_image).encode()
+    # The room-object proof covers the debug range in unit 002A before the
+    # distinct NPC author is replaced. Keep both substitutions on that unit.
+    for owner in (SCENE_OWNER, ACTOR_DEBUG_OWNER):
+        transformed[owner]=instrument_scene_registry(transformed[owner].decode(), owner).encode()
     receipt=dict(format='at1-resource-aot-output-v1',input=actual,
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
         adapter_sources=adapter_sources,
