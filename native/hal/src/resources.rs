@@ -1,199 +1,399 @@
+//! Vulkan resources with explicit allocation policy and submission-owned lifetime.
 use crate::*;
 use ffi::*;
-use std::{cell::UnsafeCell, ptr, sync::{atomic::AtomicUsize, Weak}};
+use gpu_allocator::{
+    vulkan::{Allocation, AllocationCreateDesc, AllocationScheme},
+    MemoryLocation,
+};
+use std::{
+    cell::UnsafeCell,
+    ptr::{self, NonNull},
+    sync::atomic::AtomicU64,
+};
 
+#[derive(Clone, Copy, Default)]
 pub(crate) struct BufferState {
-    pub usage: wgt::BufferUses,
+    pub stage: vk::PipelineStageFlags2,
+    pub access: vk::AccessFlags2,
     pub initialized: bool,
 }
 
 pub(crate) struct Buffer {
-    pub raw: Option<Box<dyn hal::DynBuffer>>,
+    pub raw: vk::Buffer,
     pub device: Arc<Device>,
     pub size: u64,
     pub allocation_size: u64,
     pub usage: u64,
-    // Queue submission is the sole reader/writer of this state. Recording keeps
-    // its own first/last uses until the device queue lock establishes order.
+    pub allocation: Option<Allocation>,
+    // Queue state serializes global last-use transitions. Encoders keep private
+    // first/last states until submission, so recording never invents queue order.
     pub state: UnsafeCell<BufferState>,
-    pub map_generation: std::sync::atomic::AtomicU64,
-    cpu_owned: Option<AtomicBool>,
+    pub map_generation: AtomicU64,
+    cpu_owned: AtomicBool,
     pub mapping: Mutex<commands::Mapping>,
     pub prefix_staging: Mutex<Option<Arc<commands::PrefixStaging>>>,
 }
-// `state` is protected by device.state; `mapping` retains its separate lock
-// because map completion and CPU unmap also run outside the queue lock.
 unsafe impl Sync for Buffer {}
 impl Buffer {
-    pub fn raw(&self) -> &dyn hal::DynBuffer {
-        self.raw.as_deref().unwrap()
+    pub fn raw(&self) -> vk::Buffer {
+        self.raw
     }
     pub fn can_be_cpu_owned(&self) -> bool {
         self.usage & (At1HalBufferUsage_MapRead | At1HalBufferUsage_MapWrite) != 0
             || self.is_cpu_owned()
     }
     pub fn is_cpu_owned(&self) -> bool {
-        self.cpu_owned.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire))
+        self.cpu_owned.load(Ordering::Acquire)
     }
     pub fn set_cpu_owned(&self, value: bool) {
-        self.cpu_owned.as_ref().unwrap().store(value, Ordering::Release);
+        self.cpu_owned.store(value, Ordering::Release)
+    }
+    pub fn mapped_ptr(&self) -> Option<NonNull<u8>> {
+        self.allocation.as_ref()?.mapped_ptr().map(NonNull::cast)
+    }
+    pub fn flush(&self, offset: u64, size: u64) -> Result<(), vk::Result> {
+        self.mapped_memory_operation(offset, size, false)
+    }
+    pub fn invalidate(&self, offset: u64, size: u64) -> Result<(), vk::Result> {
+        self.mapped_memory_operation(offset, size, true)
+    }
+    fn mapped_memory_operation(
+        &self,
+        offset: u64,
+        size: u64,
+        invalidate: bool,
+    ) -> Result<(), vk::Result> {
+        let allocation = self
+            .allocation
+            .as_ref()
+            .ok_or(vk::Result::ERROR_MEMORY_MAP_FAILED)?;
+        if allocation.mapped_ptr().is_none()
+            || offset > self.allocation_size
+            || size > self.allocation_size - offset
+        {
+            return Err(vk::Result::ERROR_MEMORY_MAP_FAILED);
+        }
+        if size == 0
+            || allocation
+                .memory_properties()
+                .contains(vk::MemoryPropertyFlags::HOST_COHERENT)
+        {
+            return Ok(());
+        }
+        let atom = self
+            .device
+            .adapter
+            .properties
+            .limits
+            .non_coherent_atom_size
+            .max(1);
+        let begin = allocation.offset() + offset;
+        let end = begin + size;
+        let aligned_begin = begin / atom * atom;
+        let aligned_end = end.div_ceil(atom) * atom;
+        // Host suballocations are padded and aligned at creation so an atom
+        // never overlaps another resource. Dedicated allocations can end on
+        // a partial final atom, for which Vulkan specifies WHOLE_SIZE.
+        let span = if aligned_end > allocation.offset() + allocation.size() {
+            if !allocation.is_dedicated() {
+                return Err(vk::Result::ERROR_MEMORY_MAP_FAILED);
+            }
+            vk::WHOLE_SIZE
+        } else {
+            aligned_end - aligned_begin
+        };
+        unsafe {
+            let ranges = [vk::MappedMemoryRange::default()
+                .memory(allocation.memory())
+                .offset(aligned_begin)
+                .size(span)];
+            if invalidate {
+                self.device.raw.invalidate_mapped_memory_ranges(&ranges)
+            } else {
+                self.device.raw.flush_mapped_memory_ranges(&ranges)
+            }
+        }
     }
 }
 impl Drop for Buffer {
     fn drop(&mut self) {
         unsafe {
             commands::cleanup_mapping(self);
-            self.device.raw.destroy_buffer(self.raw.take().unwrap());
+            self.device.raw.destroy_buffer(self.raw, None);
         }
+        if let Some(allocation) = self.allocation.take() {
+            if let Err(e) = self.device.allocator.lock().free(allocation) {
+                self.device.report_error(
+                    At1HalErrorType_Internal,
+                    &format!("free buffer allocation: {e}"),
+                );
+            }
+        }
+        self.device.counters.buffers.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
-/// The public texture handles collectively own the acquisition. Views and
-/// recorded commands only retain resources until their submission fence.
-pub(crate) struct SurfaceFrame {
-    raw: UnsafeCell<Option<Box<dyn hal::DynSurfaceTexture>>>,
-    surface: Weak<Surface>,
-    public_refs: AtomicUsize,
-    retired: AtomicBool,
-}
-// Acquisition consumption and submission are serialized by the device queue.
-// The renderer carries a public handle throughout recording and presentation.
-unsafe impl Send for SurfaceFrame {}
-unsafe impl Sync for SurfaceFrame {}
-impl SurfaceFrame {
-    pub fn new(raw: Box<dyn hal::DynSurfaceTexture>, surface: Weak<Surface>) -> Self {
-        Self {
-            raw: UnsafeCell::new(Some(raw)),
-            surface,
-            public_refs: AtomicUsize::new(1),
-            retired: AtomicBool::new(false),
-        }
-    }
-
-    /// The caller holds the device queue lock, or is retiring an idle surface.
-    pub unsafe fn take(&self) -> Option<Box<dyn hal::DynSurfaceTexture>> {
-        self.retired.store(true, Ordering::Release);
-        (*self.raw.get()).take()
-    }
-}
 pub(crate) enum TextureStorage {
-    Owned(Option<Box<dyn hal::DynTexture>>),
-    Surface(SurfaceFrame),
+    Owned(Option<Allocation>),
+    Surface(wsi::SurfaceFrame),
 }
 #[derive(Clone, Copy)]
 pub(crate) struct TextureState {
-    pub usage: wgt::TextureUses,
-    pub initialized: hal::FormatAspects,
+    pub stage: vk::PipelineStageFlags2,
+    pub access: vk::AccessFlags2,
+    pub layout: vk::ImageLayout,
+    pub initialized: vk::ImageAspectFlags,
 }
 impl TextureState {
     pub const NEW: Self = Self {
-        usage: wgt::TextureUses::UNINITIALIZED,
-        initialized: hal::FormatAspects::empty(),
+        stage: vk::PipelineStageFlags2::NONE,
+        access: vk::AccessFlags2::NONE,
+        layout: vk::ImageLayout::UNDEFINED,
+        initialized: vk::ImageAspectFlags::empty(),
     };
 }
 pub(crate) struct Texture {
+    pub raw: vk::Image,
     pub storage: TextureStorage,
     pub device: Arc<Device>,
-    pub size: wgt::Extent3d,
+    // This ABI only creates 2D and 2D-array images; depth is the array count.
+    pub size: vk::Extent3D,
     pub mip_count: u32,
     pub sample_count: u32,
-    pub format: wgt::TextureFormat,
+    pub format: vk::Format,
+    pub format_c: u32,
     pub usage: u64,
-    // Access only while holding device.state, including present transitions.
+    pub view_formats: Vec<vk::Format>,
     pub states: UnsafeCell<Vec<TextureState>>,
 }
 unsafe impl Sync for Texture {}
 impl Texture {
-    pub fn raw(&self) -> &dyn hal::DynTexture {
-        match &self.storage {
-            TextureStorage::Owned(raw) => raw.as_deref().unwrap(),
-            TextureStorage::Surface(frame) => unsafe {
-                (*frame.raw.get())
-                    .as_deref()
-                    .expect("surface acquisition already retired")
-                    .borrow()
-            },
-        }
-    }
-    pub fn surface_raw(&self) -> Option<&dyn hal::DynSurfaceTexture> {
-        match &self.storage {
-            TextureStorage::Owned(_) => None,
-            TextureStorage::Surface(frame) => unsafe { (*frame.raw.get()).as_deref() },
-        }
+    pub fn raw(&self) -> vk::Image {
+        self.raw
     }
     pub fn is_surface(&self) -> bool {
         matches!(self.storage, TextureStorage::Surface(_))
     }
+    pub fn surface_frame(&self) -> Option<&wsi::SurfaceFrame> {
+        if let TextureStorage::Surface(frame) = &self.storage {
+            Some(frame)
+        } else {
+            None
+        }
+    }
     pub fn surface_is_retired(&self) -> bool {
-        matches!(&self.storage, TextureStorage::Surface(frame) if frame.retired.load(Ordering::Acquire))
+        self.surface_frame()
+            .is_some_and(|frame| frame.retired.load(Ordering::Acquire))
     }
     pub fn layers(&self) -> u32 {
-        self.size.depth_or_array_layers
+        self.size.depth
     }
 }
 impl Drop for Texture {
     fn drop(&mut self) {
-        if let TextureStorage::Owned(raw) = &mut self.storage {
-            unsafe {
-                self.device.raw.destroy_texture(raw.take().unwrap());
+        if let TextureStorage::Owned(allocation) = &mut self.storage {
+            unsafe { self.device.raw.destroy_image(self.raw, None) }
+            if let Some(allocation) = allocation.take() {
+                if let Err(e) = self.device.allocator.lock().free(allocation) {
+                    self.device.report_error(
+                        At1HalErrorType_Internal,
+                        &format!("free image allocation: {e}"),
+                    );
+                }
             }
+            self.device
+                .counters
+                .textures
+                .fetch_sub(1, Ordering::Relaxed);
         }
     }
 }
 pub(crate) struct TextureView {
-    pub raw: Option<Box<dyn hal::DynTextureView>>,
+    pub raw: vk::ImageView,
     pub texture: Arc<Texture>,
-    pub range: wgt::ImageSubresourceRange,
-    pub format: wgt::TextureFormat,
-    pub dimension: wgt::TextureViewDimension,
+    pub range: vk::ImageSubresourceRange,
+    pub format: vk::Format,
+    pub dimension: u32,
 }
 impl TextureView {
-    pub fn raw(&self) -> &dyn hal::DynTextureView {
-        self.raw.as_deref().unwrap()
+    pub fn raw(&self) -> vk::ImageView {
+        self.raw
     }
 }
 impl Drop for TextureView {
     fn drop(&mut self) {
-        unsafe {
-            self.texture
-                .device
-                .raw
-                .destroy_texture_view(self.raw.take().unwrap());
-        }
+        unsafe { self.texture.device.raw.destroy_image_view(self.raw, None) }
+        self.texture
+            .device
+            .counters
+            .texture_views
+            .fetch_sub(1, Ordering::Relaxed);
     }
 }
 pub(crate) struct Sampler {
-    pub raw: Option<Box<dyn hal::DynSampler>>,
+    pub raw: vk::Sampler,
     pub device: Arc<Device>,
 }
 impl Sampler {
-    pub fn raw(&self) -> &dyn hal::DynSampler {
-        self.raw.as_deref().unwrap()
+    pub fn raw(&self) -> vk::Sampler {
+        self.raw
     }
 }
 impl Drop for Sampler {
     fn drop(&mut self) {
-        unsafe {
-            self.device.raw.destroy_sampler(self.raw.take().unwrap());
-        }
+        unsafe { self.device.raw.destroy_sampler(self.raw, None) }
     }
 }
 pub(crate) struct QuerySet {
-    pub raw: Option<Box<dyn hal::DynQuerySet>>,
+    pub raw: vk::QueryPool,
     pub device: Arc<Device>,
     pub count: u32,
-    pub ty: wgt::QueryType,
+    pub ty: u32,
 }
 impl QuerySet {
-    pub fn raw(&self) -> &dyn hal::DynQuerySet {
-        self.raw.as_deref().unwrap()
+    pub fn raw(&self) -> vk::QueryPool {
+        self.raw
     }
 }
 impl Drop for QuerySet {
     fn drop(&mut self) {
-        unsafe {
-            self.device.raw.destroy_query_set(self.raw.take().unwrap());
+        unsafe { self.device.raw.destroy_query_pool(self.raw, None) }
+        self.device
+            .counters
+            .query_sets
+            .fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+pub(crate) fn create_buffer(
+    device: Arc<Device>,
+    size: u64,
+    usage: u64,
+    mapped: bool,
+) -> Result<Arc<Buffer>, String> {
+    create_buffer_named(device, size, usage, mapped, "AT1 buffer")
+}
+fn create_buffer_named(
+    device: Arc<Device>,
+    size: u64,
+    usage: u64,
+    mapped: bool,
+    label: &str,
+) -> Result<Arc<Buffer>, String> {
+    if device.lost.load(Ordering::Acquire) {
+        return Err("buffer creation on a lost device".into());
+    }
+    if size > device.limits.maxBufferSize || size > isize::MAX as u64 {
+        return Err("buffer exceeds device/host address limit".into());
+    }
+    let actual_size = size.max(4).checked_add(3).ok_or("buffer size overflow")? & !3;
+    if actual_size > device.limits.maxBufferSize {
+        return Err("aligned buffer exceeds device limit".into());
+    }
+    let host = mapped || usage & (At1HalBufferUsage_MapRead | At1HalBufferUsage_MapWrite) != 0;
+    let location = if usage & At1HalBufferUsage_MapRead != 0 {
+        MemoryLocation::GpuToCpu
+    } else if host {
+        MemoryLocation::CpuToGpu
+    } else {
+        MemoryLocation::GpuOnly
+    };
+    // TRANSFER_DST supports the renderer's explicit initial clear and uploads.
+    let buffer_usage = convert::buffer_usage(usage) | vk::BufferUsageFlags::TRANSFER_DST;
+    unsafe {
+        let raw = device
+            .raw
+            .create_buffer(
+                &vk::BufferCreateInfo::default()
+                    .size(actual_size)
+                    .usage(buffer_usage)
+                    .sharing_mode(vk::SharingMode::EXCLUSIVE),
+                None,
+            )
+            .map_err(|e| format!("vkCreateBuffer: {e}"))?;
+        let mut dedicated = vk::MemoryDedicatedRequirements::default();
+        let mut requirements2 = vk::MemoryRequirements2::default().push_next(&mut dedicated);
+        device.raw.get_buffer_memory_requirements2(
+            &vk::BufferMemoryRequirementsInfo2::default().buffer(raw),
+            &mut requirements2,
+        );
+        let mut requirements = requirements2.memory_requirements;
+        if host && dedicated.requires_dedicated_allocation == 0 {
+            let atom = device
+                .adapter
+                .properties
+                .limits
+                .non_coherent_atom_size
+                .max(1);
+            requirements.alignment = requirements.alignment.max(atom);
+            requirements.size = requirements.size.div_ceil(atom) * atom;
         }
+        let scheme = if dedicated.requires_dedicated_allocation != 0 {
+            AllocationScheme::DedicatedBuffer(raw)
+        } else {
+            AllocationScheme::GpuAllocatorManaged
+        };
+        let allocation = match device.allocator.lock().allocate(&AllocationCreateDesc {
+            name: label,
+            requirements,
+            location,
+            linear: true,
+            allocation_scheme: scheme,
+        }) {
+            Ok(value) => value,
+            Err(e) => {
+                device.raw.destroy_buffer(raw, None);
+                return Err(format!("allocate buffer memory: {e}"));
+            }
+        };
+        if let Err(e) = device
+            .raw
+            .bind_buffer_memory(raw, allocation.memory(), allocation.offset())
+        {
+            device.raw.destroy_buffer(raw, None);
+            let _ = device.allocator.lock().free(allocation);
+            return Err(format!("bind buffer memory: {e}"));
+        }
+        if host && allocation.mapped_ptr().is_none() {
+            device.raw.destroy_buffer(raw, None);
+            let _ = device.allocator.lock().free(allocation);
+            return Err("host-visible buffer allocation was not mapped".into());
+        }
+        device.debug_name(raw, label);
+        device.counters.buffers.fetch_add(1, Ordering::Relaxed);
+        let buffer = Arc::new(Buffer {
+            raw,
+            device,
+            size,
+            allocation_size: actual_size,
+            usage,
+            allocation: Some(allocation),
+            state: UnsafeCell::new(BufferState::default()),
+            map_generation: AtomicU64::new(1),
+            cpu_owned: AtomicBool::new(mapped),
+            mapping: Mutex::new(if mapped {
+                commands::Mapping::initial(size as usize)
+            } else {
+                commands::Mapping::default()
+            }),
+            prefix_staging: Mutex::new(None),
+        });
+        if mapped {
+            ptr::write_bytes(
+                buffer.mapped_ptr().unwrap().as_ptr(),
+                0,
+                actual_size as usize,
+            );
+            buffer
+                .flush(0, actual_size)
+                .map_err(|e| format!("flush initial mapped buffer: {e}"))?;
+            *buffer.state.get() = BufferState {
+                stage: vk::PipelineStageFlags2::HOST,
+                access: vk::AccessFlags2::HOST_WRITE,
+                initialized: true,
+            };
+        }
+        Ok(buffer)
     }
 }
 
@@ -207,59 +407,222 @@ pub unsafe extern "C" fn at1HalDeviceCreateBuffer(
     }
     let device = clone_handle::<Device, _>(device);
     let d = &*desc;
-    if d.size > device.limits.max_buffer_size {
-        eprintln!("[at1-hal] {}", "buffer exceeds device limit");
-        return ptr::null_mut();
-    }
-    let label = label_view(d.label);
-    // HAL may make a uniform's accessible range wider than its logical C
-    // binding. Initialize that padding as well as the public buffer bytes.
-    let alignment = if d.usage & At1HalBufferUsage_Uniform != 0 {
-        device
-            .adapter
-            .capabilities
-            .alignments
-            .uniform_bounds_check_alignment
-            .get()
-            .max(4)
-    } else {
-        4
-    };
-    let actual_size = d.size.max(4).next_multiple_of(alignment);
-    let descriptor = hal::BufferDescriptor {
-        label: label.as_deref(),
-        size: actual_size,
-        usage: convert::buffer_uses(d.usage) | wgt::BufferUses::COPY_DST,
-        memory_flags: hal::MemoryFlags::PREFER_COHERENT,
-    };
-    match device.raw.create_buffer(&descriptor) {
-        Ok(raw) => {
-            let mapping = if d.mappedAtCreation != 0 {
-                commands::Mapping::initial(d.size as usize)
-            } else {
-                commands::Mapping::default()
-            };
-            arc_handle(Arc::new(Buffer {
-                raw: Some(raw),
-                device,
-                size: d.size,
-                allocation_size: actual_size,
-                usage: d.usage,
-                state: UnsafeCell::new(BufferState { usage: wgt::BufferUses::empty(), initialized: false }),
-                map_generation: std::sync::atomic::AtomicU64::new(1),
-                cpu_owned: (d.mappedAtCreation != 0 || d.usage & (At1HalBufferUsage_MapRead | At1HalBufferUsage_MapWrite) != 0)
-                    .then(|| AtomicBool::new(d.mappedAtCreation != 0)),
-                mapping: Mutex::new(mapping),
-                prefix_staging: Mutex::new(None),
-            }))
-        }
+    let label = label_view(d.label).unwrap_or_else(|| "AT1 buffer".into());
+    match create_buffer_named(
+        device.clone(),
+        d.size,
+        d.usage,
+        d.mappedAtCreation != 0,
+        &label,
+    ) {
+        Ok(buffer) => arc_handle(buffer),
         Err(e) => {
-            eprintln!("[at1-hal] {}", &format!("create buffer: {e}"));
+            device.report_error(At1HalErrorType_Validation, &e);
             ptr::null_mut()
         }
     }
 }
 
+fn sample_flags(count: u32) -> Option<vk::SampleCountFlags> {
+    Some(match count {
+        1 => vk::SampleCountFlags::TYPE_1,
+        2 => vk::SampleCountFlags::TYPE_2,
+        4 => vk::SampleCountFlags::TYPE_4,
+        8 => vk::SampleCountFlags::TYPE_8,
+        16 => vk::SampleCountFlags::TYPE_16,
+        32 => vk::SampleCountFlags::TYPE_32,
+        64 => vk::SampleCountFlags::TYPE_64,
+        _ => return None,
+    })
+}
+fn compatible_format(a: vk::Format, b: vk::Format) -> bool {
+    a == b
+        || matches!(
+            (a, b),
+            (vk::Format::R8G8B8A8_UNORM, vk::Format::R8G8B8A8_SRGB)
+                | (vk::Format::R8G8B8A8_SRGB, vk::Format::R8G8B8A8_UNORM)
+                | (vk::Format::B8G8R8A8_UNORM, vk::Format::B8G8R8A8_SRGB)
+                | (vk::Format::B8G8R8A8_SRGB, vk::Format::B8G8R8A8_UNORM)
+        )
+}
+unsafe fn create_texture(
+    device: Arc<Device>,
+    d: &At1HalTextureDescriptor,
+) -> Result<Arc<Texture>, String> {
+    if device.lost.load(Ordering::Acquire) {
+        return Err("image creation on a lost device".into());
+    }
+    let format = convert::format(d.format).ok_or("unsupported texture format")?;
+    let (block_width, _, _) = convert::block_info(format);
+    if block_width > 1 && !device.has_feature(At1HalFeatureName_TextureCompressionBC) {
+        return Err("BC texture compression is unavailable".into());
+    }
+    let size = vk::Extent3D {
+        width: d.size.width,
+        height: d.size.height,
+        depth: d.size.depthOrArrayLayers,
+    };
+    if size.width == 0 || size.height == 0 || size.depth == 0 || d.mipLevelCount == 0 {
+        return Err("empty texture extent or mip count".into());
+    }
+    if size.width > device.limits.maxTextureDimension2D
+        || size.height > device.limits.maxTextureDimension2D
+        || size.depth > device.limits.maxTextureArrayLayers
+        || d.mipLevelCount > 32 - size.width.max(size.height).leading_zeros()
+    {
+        return Err("texture dimensions/mip levels exceed limits".into());
+    }
+    let samples = sample_flags(d.sampleCount).ok_or("invalid texture sample count")?;
+    let scratch = d.usage & At1HalTextureUsage_ScratchWriteBeforeRead != 0;
+    let usage = d.usage & !At1HalTextureUsage_ScratchWriteBeforeRead;
+    if scratch
+        && (usage != (At1HalTextureUsage_StorageBinding | At1HalTextureUsage_CopySrc)
+            || format != vk::Format::R8G8B8A8_UNORM
+            || d.sampleCount != 1
+            || d.mipLevelCount != 1
+            || size.depth != 1)
+    {
+        return Err("invalid write-before-read scratch texture".into());
+    }
+    let aspects = convert::aspects(format);
+    let depth = aspects.intersects(vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL);
+    let mut vk_usage = convert::texture_usage(usage);
+    if depth {
+        vk_usage &= !vk::ImageUsageFlags::COLOR_ATTACHMENT;
+        vk_usage |= vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT;
+    } else if d.sampleCount > 1 {
+        vk_usage |= vk::ImageUsageFlags::COLOR_ATTACHMENT;
+    }
+    if d.sampleCount == 1 && !scratch {
+        vk_usage |= vk::ImageUsageFlags::TRANSFER_DST;
+    }
+    if vk_usage.is_empty() {
+        return Err("texture has no Vulkan usage".into());
+    }
+    if d.viewFormatCount != 0 && d.viewFormats.is_null() {
+        return Err("null texture view format list".into());
+    }
+    let mut view_formats = vec![format];
+    for &view in slice(d.viewFormats, d.viewFormatCount) {
+        let view = convert::format(view).ok_or("unsupported texture view format")?;
+        if !compatible_format(format, view) {
+            return Err("incompatible texture view format".into());
+        }
+        if !view_formats.contains(&view) {
+            view_formats.push(view);
+        }
+    }
+    let flags = if view_formats.len() > 1 {
+        vk::ImageCreateFlags::MUTABLE_FORMAT
+    } else {
+        vk::ImageCreateFlags::empty()
+    };
+    let supported = device
+        .adapter
+        .instance
+        .raw
+        .get_physical_device_image_format_properties(
+            device.adapter.raw,
+            format,
+            vk::ImageType::TYPE_2D,
+            vk::ImageTiling::OPTIMAL,
+            vk_usage,
+            flags,
+        )
+        .map_err(|e| format!("unsupported image format/usage combination: {e}"))?;
+    if !supported.sample_counts.contains(samples)
+        || d.mipLevelCount > supported.max_mip_levels
+        || size.depth > supported.max_array_layers
+        || size.width > supported.max_extent.width
+        || size.height > supported.max_extent.height
+    {
+        return Err("image format does not support requested dimensions or samples".into());
+    }
+    let mut format_list = vk::ImageFormatListCreateInfo::default().view_formats(&view_formats);
+    let mut info = vk::ImageCreateInfo::default()
+        .flags(flags)
+        .image_type(vk::ImageType::TYPE_2D)
+        .format(format)
+        .extent(vk::Extent3D {
+            width: size.width,
+            height: size.height,
+            depth: 1,
+        })
+        .mip_levels(d.mipLevelCount)
+        .array_layers(size.depth)
+        .samples(samples)
+        .tiling(vk::ImageTiling::OPTIMAL)
+        .usage(vk_usage)
+        .sharing_mode(vk::SharingMode::EXCLUSIVE)
+        .initial_layout(vk::ImageLayout::UNDEFINED);
+    if view_formats.len() > 1 {
+        info = info.push_next(&mut format_list);
+    }
+    let raw = device
+        .raw
+        .create_image(&info, None)
+        .map_err(|e| format!("vkCreateImage: {e}"))?;
+    let mut dedicated = vk::MemoryDedicatedRequirements::default();
+    let mut requirements = vk::MemoryRequirements2::default().push_next(&mut dedicated);
+    device.raw.get_image_memory_requirements2(
+        &vk::ImageMemoryRequirementsInfo2::default().image(raw),
+        &mut requirements,
+    );
+    let memory_requirements = requirements.memory_requirements;
+    let label = label_view(d.label).unwrap_or_else(|| "AT1 image".into());
+    let scheme = if dedicated.requires_dedicated_allocation != 0 {
+        AllocationScheme::DedicatedImage(raw)
+    } else {
+        AllocationScheme::GpuAllocatorManaged
+    };
+    let allocation = match device.allocator.lock().allocate(&AllocationCreateDesc {
+        name: &label,
+        requirements: memory_requirements,
+        location: MemoryLocation::GpuOnly,
+        linear: false,
+        allocation_scheme: scheme,
+    }) {
+        Ok(value) => value,
+        Err(e) => {
+            device.raw.destroy_image(raw, None);
+            return Err(format!("allocate image memory: {e}"));
+        }
+    };
+    if let Err(e) = device
+        .raw
+        .bind_image_memory(raw, allocation.memory(), allocation.offset())
+    {
+        device.raw.destroy_image(raw, None);
+        let _ = device.allocator.lock().free(allocation);
+        return Err(format!("bind image memory: {e}"));
+    }
+    device.debug_name(raw, &label);
+    device.counters.textures.fetch_add(1, Ordering::Relaxed);
+    let count = u64::from(d.mipLevelCount) * u64::from(size.depth);
+    Ok(Arc::new(Texture {
+        raw,
+        storage: TextureStorage::Owned(Some(allocation)),
+        device,
+        size,
+        mip_count: d.mipLevelCount,
+        sample_count: d.sampleCount,
+        format,
+        format_c: d.format,
+        usage,
+        view_formats,
+        states: UnsafeCell::new(vec![
+            if scratch {
+                TextureState {
+                    initialized: aspects,
+                    ..TextureState::NEW
+                }
+            } else {
+                TextureState::NEW
+            };
+            count as usize
+        ]),
+    }))
+}
 #[no_mangle]
 pub unsafe extern "C" fn at1HalDeviceCreateTexture(
     device: At1HalDevice,
@@ -269,110 +632,21 @@ pub unsafe extern "C" fn at1HalDeviceCreateTexture(
         return ptr::null_mut();
     }
     let device = clone_handle::<Device, _>(device);
-    let d = &*desc;
-    let Some(format) = convert::format(d.format) else {
-        eprintln!("[at1-hal] {}", "unsupported texture format");
-        return ptr::null_mut();
-    };
-    if format.is_compressed() && !device.features.contains(wgt::Features::TEXTURE_COMPRESSION_BC) {
-        device.report_error(At1HalErrorType_Validation, "compressed texture feature was not enabled");
-        return ptr::null_mut();
-    }
-    let size = wgt::Extent3d {
-        width: d.size.width,
-        height: d.size.height,
-        depth_or_array_layers: d.size.depthOrArrayLayers,
-    };
-    if size.width == 0
-        || size.height == 0
-        || size.depth_or_array_layers == 0
-        || d.mipLevelCount == 0
-        || d.sampleCount == 0
-    {
-        device.report_error(
-            At1HalErrorType_Validation,
-            "empty texture extent, mip count or sample count",
-        );
-        return ptr::null_mut();
-    }
-    let label = label_view(d.label);
-    let scratch = d.usage & At1HalTextureUsage_ScratchWriteBeforeRead != 0;
-    let declared_usage = d.usage & !At1HalTextureUsage_ScratchWriteBeforeRead;
-    if scratch && (declared_usage != (At1HalTextureUsage_StorageBinding | At1HalTextureUsage_CopySrc)
-        || format != wgt::TextureFormat::Rgba8Unorm || d.sampleCount != 1
-        || d.mipLevelCount != 1 || size.depth_or_array_layers != 1)
-    {
-        device.report_error(At1HalErrorType_Validation, "invalid write-before-read scratch texture");
-        return ptr::null_mut();
-    }
-    let mut usage = convert::texture_uses(declared_usage, format);
-    if d.sampleCount == 1 && !scratch {
-        usage |= wgt::TextureUses::COPY_DST;
-    }
-    // Depth and multisample resources are initialized by a clear attachment.
-    if format.is_depth_stencil_format() {
-        usage |= wgt::TextureUses::DEPTH_STENCIL_WRITE;
-    }
-    if d.sampleCount > 1 && !format.is_depth_stencil_format() {
-        usage |= wgt::TextureUses::COLOR_TARGET;
-    }
-    let descriptor = hal::TextureDescriptor {
-        label: label.as_deref(),
-        size,
-        mip_level_count: d.mipLevelCount,
-        sample_count: d.sampleCount,
-        dimension: wgt::TextureDimension::D2,
-        format,
-        usage,
-        memory_flags: hal::MemoryFlags::empty(),
-        view_formats: slice(d.viewFormats, d.viewFormatCount)
-            .iter()
-            .filter_map(|f| convert::format(*f))
-            .collect(),
-    };
-    match device.raw.create_texture(&descriptor) {
-        Ok(raw) => {
-            // Vulkan HAL 30.0.2 decrements this counter on destruction but
-            // increments it only through add_raw_texture. Other backends
-            // already count an owned texture when creating it.
-            if device.adapter.info.backend == wgt::Backend::Vulkan {
-                device.raw.add_raw_texture(raw.as_ref());
-            }
-            let count = (d.mipLevelCount * size.depth_or_array_layers) as usize;
-            arc_handle(Arc::new(Texture {
-                storage: TextureStorage::Owned(Some(raw)),
-                device,
-                size,
-                mip_count: d.mipLevelCount,
-                sample_count: d.sampleCount,
-                format,
-                usage: declared_usage,
-                states: UnsafeCell::new(vec![if scratch {
-                    // Waive only the software zero-content guarantee. The
-                    // initial native layout/state transition remains required.
-                    TextureState { initialized: hal::FormatAspects::COLOR, ..TextureState::NEW }
-                } else { TextureState::NEW }; count]),
-            }))
-        }
+    match create_texture(device.clone(), &*desc) {
+        Ok(texture) => arc_handle(texture),
         Err(e) => {
-            eprintln!("[at1-hal] {}", &format!("create texture: {e}"));
+            device.report_error(At1HalErrorType_Validation, &e);
             ptr::null_mut()
         }
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn at1HalTextureCreateView(
-    texture: At1HalTexture,
+unsafe fn create_view(
+    texture: Arc<Texture>,
     desc: *const At1HalTextureViewDescriptor,
-) -> At1HalTextureView {
-    if texture.is_null() {
-        return ptr::null_mut();
-    }
-    let texture = clone_handle::<Texture, _>(texture);
+) -> Result<Arc<TextureView>, String> {
     if texture.surface_is_retired() {
-        texture.device.report_error(At1HalErrorType_Validation, "view of a retired surface acquisition");
-        return ptr::null_mut();
+        return Err("view of a retired surface acquisition".into());
     }
     let default = At1HalTextureViewDescriptor {
         mipLevelCount: u32::MAX,
@@ -383,20 +657,26 @@ pub unsafe extern "C" fn at1HalTextureCreateView(
     let format = if d.format == At1HalTextureFormat_Undefined {
         texture.format
     } else {
-        let Some(f) = convert::format(d.format) else {
-            texture
-                .device
-                .report_error(At1HalErrorType_Validation, "unsupported texture view format");
-            return ptr::null_mut();
-        };
-        f
+        convert::format(d.format).ok_or("unsupported view format")?
     };
-    let dimension = if d.dimension == At1HalTextureViewDimension_Undefined && texture.layers() > 1 {
-        wgt::TextureViewDimension::D2Array
+    if !texture.view_formats.contains(&format) {
+        return Err("view format was not enabled on this image".into());
+    }
+    let dimension = if d.dimension == At1HalTextureViewDimension_Undefined {
+        if texture.layers() > 1 {
+            At1HalTextureViewDimension_2DArray
+        } else {
+            At1HalTextureViewDimension_2D
+        }
     } else {
-        convert::view_dimension(d.dimension)
+        d.dimension
     };
-    let mip_count = if d.mipLevelCount == u32::MAX {
+    let view_type = match dimension {
+        At1HalTextureViewDimension_2D => vk::ImageViewType::TYPE_2D,
+        At1HalTextureViewDimension_2DArray => vk::ImageViewType::TYPE_2D_ARRAY,
+        _ => return Err("only native 2D/2D-array image views are supported".into()),
+    };
+    let mips = if d.mipLevelCount == u32::MAX {
         texture.mip_count.saturating_sub(d.baseMipLevel)
     } else {
         d.mipLevelCount
@@ -406,142 +686,217 @@ pub unsafe extern "C" fn at1HalTextureCreateView(
     } else {
         d.arrayLayerCount
     };
-    if mip_count == 0
+    if mips == 0
         || layers == 0
-        || d.baseMipLevel + mip_count > texture.mip_count
-        || d.baseArrayLayer + layers > texture.layers()
+        || d.baseMipLevel >= texture.mip_count
+        || mips > texture.mip_count - d.baseMipLevel
+        || d.baseArrayLayer >= texture.layers()
+        || layers > texture.layers() - d.baseArrayLayer
+        || (view_type == vk::ImageViewType::TYPE_2D && layers != 1)
     {
-        texture
-            .device
-            .report_error(At1HalErrorType_Validation, "texture view range out of bounds");
-        return ptr::null_mut();
+        return Err("image view subresource range is invalid".into());
     }
-    let range = wgt::ImageSubresourceRange {
-        aspect: convert::aspect(d.aspect),
-        base_mip_level: d.baseMipLevel,
-        mip_level_count: Some(mip_count),
-        base_array_layer: d.baseArrayLayer,
-        array_layer_count: Some(layers),
+    let all_aspects = convert::aspects(format);
+    let aspects = match d.aspect {
+        At1HalTextureAspect_DepthOnly => vk::ImageAspectFlags::DEPTH,
+        At1HalTextureAspect_StencilOnly => vk::ImageAspectFlags::STENCIL,
+        At1HalTextureAspect_Undefined | At1HalTextureAspect_All => all_aspects,
+        _ => return Err("invalid view aspect".into()),
     };
-    let label = label_view(d.label);
-    let descriptor = hal::TextureViewDescriptor {
-        label: label.as_deref(),
-        format,
-        dimension,
-        range,
-        usage: convert::texture_uses(if d.usage == 0 { texture.usage } else { d.usage }, format),
-    };
-    match texture
+    if !all_aspects.contains(aspects) {
+        return Err("view aspect is not present in the format".into());
+    }
+    let range = vk::ImageSubresourceRange::default()
+        .aspect_mask(aspects)
+        .base_mip_level(d.baseMipLevel)
+        .level_count(mips)
+        .base_array_layer(d.baseArrayLayer)
+        .layer_count(layers);
+    if d.usage & !texture.usage != 0 {
+        return Err("view usage exceeds image usage".into());
+    }
+    let mut info = vk::ImageViewCreateInfo::default()
+        .image(texture.raw)
+        .view_type(view_type)
+        .format(format)
+        .subresource_range(range);
+    let mut usage_info = vk::ImageViewUsageCreateInfo::default();
+    if d.usage != 0 {
+        let mut usage = convert::texture_usage(d.usage);
+        if all_aspects.intersects(vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL)
+            && usage.contains(vk::ImageUsageFlags::COLOR_ATTACHMENT)
+        {
+            usage &= !vk::ImageUsageFlags::COLOR_ATTACHMENT;
+            usage |= vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT;
+        }
+        usage_info = usage_info.usage(usage);
+        info = info.push_next(&mut usage_info);
+    }
+    let raw = texture
         .device
         .raw
-        .create_texture_view(texture.raw(), &descriptor)
-    {
-        Ok(raw) => arc_handle(Arc::new(TextureView {
-            raw: Some(raw),
-            texture,
-            range,
-            format,
-            dimension,
-        })),
+        .create_image_view(&info, None)
+        .map_err(|e| format!("vkCreateImageView: {e}"))?;
+    if let Some(label) = label_view(d.label) {
+        texture.device.debug_name(raw, &label);
+    }
+    texture
+        .device
+        .counters
+        .texture_views
+        .fetch_add(1, Ordering::Relaxed);
+    Ok(Arc::new(TextureView {
+        raw,
+        texture,
+        range,
+        format,
+        dimension,
+    }))
+}
+#[no_mangle]
+pub unsafe extern "C" fn at1HalTextureCreateView(
+    texture: At1HalTexture,
+    desc: *const At1HalTextureViewDescriptor,
+) -> At1HalTextureView {
+    if texture.is_null() {
+        return ptr::null_mut();
+    }
+    let texture = clone_handle::<Texture, _>(texture);
+    match create_view(texture.clone(), desc) {
+        Ok(view) => arc_handle(view),
         Err(e) => {
-            texture
-                .device
-                .report_error(At1HalErrorType_OutOfMemory, &format!("create view: {e}"));
+            texture.device.report_error(At1HalErrorType_Validation, &e);
             ptr::null_mut()
         }
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceCreateSampler(
-    device: At1HalDevice,
+unsafe fn create_sampler(
+    device: Arc<Device>,
     desc: *const At1HalSamplerDescriptor,
-) -> At1HalSampler {
-    let device = clone_handle::<Device, _>(device);
+) -> Result<Arc<Sampler>, String> {
     let default = At1HalSamplerDescriptor {
         lodMaxClamp: 32.0,
         maxAnisotropy: 1,
         ..Default::default()
     };
     let d = desc.as_ref().unwrap_or(&default);
+    if !d.lodMinClamp.is_finite()
+        || !d.lodMaxClamp.is_finite()
+        || d.lodMinClamp < 0.0
+        || d.lodMaxClamp < d.lodMinClamp
+    {
+        return Err("invalid sampler LOD range".into());
+    }
+    let anisotropy = d.maxAnisotropy.max(1) as f32;
+    if anisotropy > 1.0
+        && (device.vk_features.sampler_anisotropy == 0
+            || anisotropy > device.adapter.properties.limits.max_sampler_anisotropy)
+    {
+        return Err("requested sampler anisotropy is unsupported".into());
+    }
     let address = |v| match v {
-        At1HalAddressMode_Repeat => wgt::AddressMode::Repeat,
-        At1HalAddressMode_MirrorRepeat => wgt::AddressMode::MirrorRepeat,
-        _ => wgt::AddressMode::ClampToEdge,
+        At1HalAddressMode_Repeat => vk::SamplerAddressMode::REPEAT,
+        At1HalAddressMode_MirrorRepeat => vk::SamplerAddressMode::MIRRORED_REPEAT,
+        _ => vk::SamplerAddressMode::CLAMP_TO_EDGE,
     };
     let filter = |v| {
         if v == At1HalFilterMode_Linear {
-            wgt::FilterMode::Linear
+            vk::Filter::LINEAR
         } else {
-            wgt::FilterMode::Nearest
+            vk::Filter::NEAREST
         }
     };
-    let label = label_view(d.label);
-    let descriptor = hal::SamplerDescriptor {
-        label: label.as_deref(),
-        address_modes: [
-            address(d.addressModeU),
-            address(d.addressModeV),
-            address(d.addressModeW),
-        ],
-        mag_filter: filter(d.magFilter),
-        min_filter: filter(d.minFilter),
-        mipmap_filter: if d.mipmapFilter == At1HalMipmapFilterMode_Linear {
-            wgt::MipmapFilterMode::Linear
+    let info = vk::SamplerCreateInfo::default()
+        .mag_filter(filter(d.magFilter))
+        .min_filter(filter(d.minFilter))
+        .mipmap_mode(if d.mipmapFilter == At1HalMipmapFilterMode_Linear {
+            vk::SamplerMipmapMode::LINEAR
         } else {
-            wgt::MipmapFilterMode::Nearest
-        },
-        lod_clamp: d.lodMinClamp..d.lodMaxClamp,
-        compare: if d.compare == At1HalCompareFunction_Undefined {
-            None
-        } else {
-            Some(convert::compare(d.compare))
-        },
-        anisotropy_clamp: d.maxAnisotropy.max(1),
-        border_color: None,
-    };
-    match device.raw.create_sampler(&descriptor) {
-        Ok(raw) => arc_handle(Arc::new(Sampler {
-            raw: Some(raw),
-            device,
-        })),
+            vk::SamplerMipmapMode::NEAREST
+        })
+        .address_mode_u(address(d.addressModeU))
+        .address_mode_v(address(d.addressModeV))
+        .address_mode_w(address(d.addressModeW))
+        .min_lod(d.lodMinClamp)
+        .max_lod(d.lodMaxClamp)
+        .anisotropy_enable(anisotropy > 1.0)
+        .max_anisotropy(anisotropy)
+        .compare_enable(d.compare != At1HalCompareFunction_Undefined)
+        .compare_op(convert::compare(d.compare));
+    let raw = device
+        .raw
+        .create_sampler(&info, None)
+        .map_err(|e| format!("vkCreateSampler: {e}"))?;
+    if let Some(label) = label_view(d.label) {
+        device.debug_name(raw, &label);
+    }
+    Ok(Arc::new(Sampler { raw, device }))
+}
+#[no_mangle]
+pub unsafe extern "C" fn at1HalDeviceCreateSampler(
+    device: At1HalDevice,
+    desc: *const At1HalSamplerDescriptor,
+) -> At1HalSampler {
+    if device.is_null() {
+        return ptr::null_mut();
+    }
+    let device = clone_handle::<Device, _>(device);
+    match create_sampler(device.clone(), desc) {
+        Ok(sampler) => arc_handle(sampler),
         Err(e) => {
-            eprintln!("[at1-hal] {}", &format!("create sampler: {e}"));
+            device.report_error(At1HalErrorType_Validation, &e);
             ptr::null_mut()
         }
     }
 }
-
 #[no_mangle]
 pub unsafe extern "C" fn at1HalDeviceCreateQuerySet(
     device: At1HalDevice,
     desc: *const At1HalQuerySetDescriptor,
 ) -> At1HalQuerySet {
+    if device.is_null() || desc.is_null() {
+        return ptr::null_mut();
+    }
     let device = clone_handle::<Device, _>(device);
     let d = &*desc;
     let ty = match d.type_ {
-        At1HalQueryType_Timestamp => wgt::QueryType::Timestamp,
-        At1HalQueryType_Occlusion => wgt::QueryType::Occlusion,
+        At1HalQueryType_Timestamp if device.has_feature(At1HalFeatureName_TimestampQuery) => {
+            vk::QueryType::TIMESTAMP
+        }
+        At1HalQueryType_Occlusion => vk::QueryType::OCCLUSION,
         _ => {
-            eprintln!("[at1-hal] {}", "unsupported query type");
+            device.report_error(At1HalErrorType_Validation, "unsupported query type");
             return ptr::null_mut();
         }
     };
-    let label = label_view(d.label);
-    let descriptor = wgt::QuerySetDescriptor {
-        label: label.as_deref(),
-        ty,
-        count: d.count,
-    };
-    match device.raw.create_query_set(&descriptor) {
-        Ok(raw) => arc_handle(Arc::new(QuerySet {
-            raw: Some(raw),
-            device,
-            count: d.count,
-            ty,
-        })),
+    if d.count == 0 {
+        device.report_error(At1HalErrorType_Validation, "query count is zero");
+        return ptr::null_mut();
+    }
+    match device.raw.create_query_pool(
+        &vk::QueryPoolCreateInfo::default()
+            .query_type(ty)
+            .query_count(d.count),
+        None,
+    ) {
+        Ok(raw) => {
+            if let Some(label) = label_view(d.label) {
+                device.debug_name(raw, &label);
+            }
+            device.counters.query_sets.fetch_add(1, Ordering::Relaxed);
+            arc_handle(Arc::new(QuerySet {
+                raw,
+                device,
+                count: d.count,
+                ty: d.type_,
+            }))
+        }
         Err(e) => {
-            eprintln!("[at1-hal] {}", &format!("create query set: {e}"));
+            device.report_error(
+                At1HalErrorType_OutOfMemory,
+                &format!("vkCreateQueryPool: {e}"),
+            );
             ptr::null_mut()
         }
     }
@@ -559,13 +914,36 @@ macro_rules! refs {
         }
     };
 }
-refs!(Buffer, At1HalBuffer, at1HalBufferAddRef, at1HalBufferRelease);
+refs!(
+    Buffer,
+    At1HalBuffer,
+    at1HalBufferAddRef,
+    at1HalBufferRelease
+);
+refs!(
+    TextureView,
+    At1HalTextureView,
+    at1HalTextureViewAddRef,
+    at1HalTextureViewRelease
+);
+refs!(
+    Sampler,
+    At1HalSampler,
+    at1HalSamplerAddRef,
+    at1HalSamplerRelease
+);
+refs!(
+    QuerySet,
+    At1HalQuerySet,
+    at1HalQuerySetAddRef,
+    at1HalQuerySetRelease
+);
 #[no_mangle]
 pub unsafe extern "C" fn at1HalTextureAddRef(h: At1HalTexture) {
     if h.is_null() {
         return;
     }
-    if let TextureStorage::Surface(frame) = &ref_handle::<Texture, _>(h).storage {
+    if let Some(frame) = ref_handle::<Texture, _>(h).surface_frame() {
         frame.public_refs.fetch_add(1, Ordering::Relaxed);
     }
     add_ref::<Texture, _>(h);
@@ -576,7 +954,7 @@ pub unsafe extern "C" fn at1HalTextureRelease(h: At1HalTexture) {
         return;
     }
     let texture = Arc::from_raw(h.cast::<Texture>());
-    if let TextureStorage::Surface(frame) = &texture.storage {
+    if let Some(frame) = texture.surface_frame() {
         if frame.public_refs.fetch_sub(1, Ordering::AcqRel) == 1
             && !frame.retired.load(Ordering::Acquire)
         {
@@ -586,19 +964,6 @@ pub unsafe extern "C" fn at1HalTextureRelease(h: At1HalTexture) {
         }
     }
 }
-refs!(
-    TextureView,
-    At1HalTextureView,
-    at1HalTextureViewAddRef,
-    at1HalTextureViewRelease
-);
-refs!(Sampler, At1HalSampler, at1HalSamplerAddRef, at1HalSamplerRelease);
-refs!(
-    QuerySet,
-    At1HalQuerySet,
-    at1HalQuerySetAddRef,
-    at1HalQuerySetRelease
-);
 #[no_mangle]
 pub unsafe extern "C" fn at1HalBufferGetSize(h: At1HalBuffer) -> u64 {
     ref_handle::<Buffer, _>(h).size
@@ -617,7 +982,7 @@ pub unsafe extern "C" fn at1HalTextureGetHeight(h: At1HalTexture) -> u32 {
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1HalTextureGetDepthOrArrayLayers(h: At1HalTexture) -> u32 {
-    ref_handle::<Texture, _>(h).size.depth_or_array_layers
+    ref_handle::<Texture, _>(h).size.depth
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1HalTextureGetMipLevelCount(h: At1HalTexture) -> u32 {
@@ -633,5 +998,5 @@ pub unsafe extern "C" fn at1HalTextureGetUsage(h: At1HalTexture) -> u64 {
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1HalTextureGetFormat(h: At1HalTexture) -> At1HalTextureFormat {
-    convert::format_to_c(ref_handle::<Texture, _>(h).format)
+    ref_handle::<Texture, _>(h).format_c
 }
