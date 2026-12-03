@@ -1315,6 +1315,7 @@ int main(int argc,char **argv) try {
     need(init(Mode::primary) && g_pc_scene,"headless renderer initialization");
     if (argc == 2 && std::string_view(argv[1]) == "native-pc-atlas-coverage") {
         hw::pc_material_test::atlas_framebuffer_only_coverage();
+        hw::pc_material_test::clipped_direct_field_coverage();
         return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "native-pc-materials") {
