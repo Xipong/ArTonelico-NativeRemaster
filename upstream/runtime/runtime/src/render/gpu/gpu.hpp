@@ -133,6 +133,7 @@ void prepare_nominal_motion(const ScheduledMotionSlot &slot); // optional draw p
 bool pending_midpoint_turn(); // nonblocking render-queue handoff to the host pump
 PresentationClock::time_point scheduled_source_deadline();
 PresentationClock::time_point scheduled_source_acquire_wake();
+PresentationClock::time_point protected_source_acquire_until();
 bool prepare_scheduled_source_drawable();
 PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw);
 PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw,

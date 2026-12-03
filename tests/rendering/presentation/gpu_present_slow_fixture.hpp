@@ -906,8 +906,16 @@ void verify_vulkan_early_acquire(const ps2::renderer::gpu::DisplaySource &src,st
             std::unique_lock lock(gate.mutex);
             check(gate.cv.wait_for(lock,3s,[&] { return gate.entered; }),"worker did not enter acquire");
         }
+        check(protected_source_acquire_until()==PresentationClock::time_point{},
+              "early acquire held native work before the source edge");
         advance(due);
+        check(protected_source_acquire_until()==PresentationClock::time_point{},
+              "native work slept behind an unreleased source");
         check(hp::source_edge.release(frame),"production gate was consumed prematurely");
+        check(protected_source_acquire_until()==due+1ms,"due source lost its bounded drawable handoff");
+        advance(due+1ms);
+        check(protected_source_acquire_until()==PresentationClock::time_point{},
+              "unresolved acquire held native work beyond the handoff budget");
         check(present_scheduled_picture(false,false)==PictureAdmission::no_work && fake::events().empty(),
               "nominal edge converted unresolved WSI work into a receipt");
         {
