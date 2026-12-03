@@ -16,6 +16,8 @@
 #include "native_image_binding.hpp"
 #include "native_pc_material.hpp"
 #include "qmap_alpha_support.hpp"
+#include "ps2/at1_hitch_history.hpp"
+#include "ps2/at1_tail_trace.hpp"
 
 namespace ps2::renderer::gpu::hw {
 
@@ -268,6 +270,8 @@ public:
     std::shared_ptr<DecodedTexture> acquire(const native_image::Texture &source) {
         const auto key=source.key();
         if(auto value=reuse(owned_,key))return value;
+        const hitch_history::Scope prepare("texture-prepare","window",tail_trace::source_frame,
+            source.images[0] ? source.images[0]->id : 0,std::uint64_t(source.width)*source.height);
         prune();
         const auto mip_extent=1u<<(source.levels-1);
         auto width=source.width,height=source.height;
@@ -344,6 +348,8 @@ public:
         const ReplacementKey key{source->blocks.storage_identity(),source->blocks.data(),
             {source->width,source->height,source->format,transcode}};
         if(auto value=reuse(replacements_,key))return value;
+        const hitch_history::Scope prepare("texture-replacement-prepare","window",tail_trace::source_frame,
+            source->blocks.size()*sizeof(std::uint32_t),std::uint64_t(source->width)*source->height);
         prune();
         const At1HalTextureFormat formats[]{At1HalTextureFormat_BC1RGBAUnorm,At1HalTextureFormat_BC2RGBAUnorm,
             At1HalTextureFormat_BC3RGBAUnorm,At1HalTextureFormat_RGBA8Unorm,At1HalTextureFormat_BGRA8Unorm};
