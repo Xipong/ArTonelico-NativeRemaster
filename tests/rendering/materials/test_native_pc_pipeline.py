@@ -16,6 +16,9 @@ def test_native_pc_pipeline_identity(tmp_path):
     production = "\n".join(scope(source, name) for name in (
         "At1HalBlendFactor pc_factor(", "std::uint64_t pc_pipeline_key(",
         "At1HalRenderPipeline pc_pipeline_for("))
+    production += '\n#include "scene_pipeline_inventory.inc"\n'
+    production += "\n".join(scope(source, name) for name in (
+        "static bool warm_pc_pipeline(", "static void prepare_native_scene_pipelines("))
     (tmp_path / "native_pc_pipeline_production.inc").write_text(production)
     binary = tmp_path / "native-pc-pipeline"
     command = [*shlex.split(os.environ.get("CXX", "g++")), "-std=c++20", "-O2",

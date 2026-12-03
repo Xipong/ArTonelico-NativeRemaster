@@ -3977,10 +3977,28 @@ static bool warm_pc_pipeline(std::uint64_t key) {
 
 static void prepare_native_scene_pipelines() {
     const auto start=std::chrono::steady_clock::now();
+    // A material program is shared by field geometry, actors and particles.
+    // The recorded inventory used to warm only the vertex paths reached by
+    // its sample scene, leaving the same material cold on the first battle
+    // actor. Prepare each real vertex program before source publication starts.
+    // Direct draws are required even when the device supports indirect: an
+    // ordered multi-pass material cannot be submitted as a single indirect run.
+    std::vector<std::uint64_t> keys;
+    keys.reserve(observed_pc_pipelines.size()*world_path_count*2);
+    for (const auto observed:observed_pc_pipelines) {
+        if (observed&(1ull<<29)) { keys.push_back(observed);continue; } // field-only raster depth
+        for (unsigned path=0;path<world_path_count;++path) {
+            const auto key=(observed&~(7ull<<24))|(std::uint64_t(path)<<24);
+            keys.push_back(key&~(1ull<<27));
+            if (g_gpu.world_indirect && (key&(1ull<<27))) keys.push_back(key);
+        }
+    }
+    std::sort(keys.begin(),keys.end());
+    keys.erase(std::unique(keys.begin(),keys.end()),keys.end());
     std::size_t ready=0;
-    for (const auto key:observed_pc_pipelines) ready+=warm_pc_pipeline(key);
+    for (const auto key:keys) ready+=warm_pc_pipeline(key);
     std::fprintf(stderr,"[hw-native-pipeline-startup] requested=%zu ready=%zu ms=%.2f\n",
-        observed_pc_pipelines.size(),ready,
+        keys.size(),ready,
         std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
 }
 

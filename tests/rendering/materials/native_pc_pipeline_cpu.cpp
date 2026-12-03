@@ -10,9 +10,11 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace pc_material=ps2::renderer::gpu::hw::pc_material;
 enum class WorldPath {field,model,particle,particle_model,none};
+constexpr auto world_path_count=static_cast<unsigned>(WorldPath::none);
 enum class PipelineUse {Draw,Startup,StartupBatch,Cached};
 constexpr std::array pipeline_path_names{"field","model","particle","particle_model","screen"};
 constexpr At1HalStringView sv(const char *text) {return {text,AT1_HAL_STRLEN};}
@@ -30,8 +32,10 @@ struct Gpu {
     At1HalShaderModule render_module{};
     At1HalPipelineLayout world_pl{},world_indirect_pl{};
     std::unordered_map<std::uint64_t,At1HalRenderPipeline> pc_pipelines;
+    bool pc_dual_source=true,world_indirect=true;
 } g_gpu;
 At1HalShaderModule pc_dual_module() {return reinterpret_cast<At1HalShaderModule>(2);}
+bool qmap_raster_depth_qa() {return false;}
 
 namespace witness {
 void need(bool value,const char *why) {if(!value)throw std::runtime_error(why);}
@@ -116,6 +120,29 @@ int main() {
              "replacement and source sampling shared a pipeline");
         need(pc_pipeline_for(material,alpha,path,false,PipelineUse::Draw,true)!=first,
              "direct and indirect vertex inputs shared a pipeline");
+
+        prepare_native_scene_pipelines();
+        auto prepared_families=witness::pipelines.size();
+        // These are normal recorded material programs used with actor and
+        // particle-model geometry, independent of the warmup implementation.
+        for(const auto model_path:{WorldPath::model,WorldPath::particle_model}) {
+            for(const auto key:observed_pc_pipelines) {
+                const auto actor=(key&~(7ull<<24))|(std::uint64_t(model_path)<<24);
+                need(warm_pc_pipeline(actor),"actor material program was not available");
+                need(warm_pc_pipeline(actor&~(1ull<<27)),"direct actor material was not available");
+            }
+        }
+        need(witness::pipelines.size()==prepared_families,
+             "first actor/particle-model material required synchronous compilation");
+        prepare_native_scene_pipelines();
+        need(witness::pipelines.size()==prepared_families,"repeated startup preparation rebuilt retained PSOs");
+        g_gpu.pc_pipelines.clear();g_gpu.world_indirect=false;
+        prepare_native_scene_pipelines();prepared_families=witness::pipelines.size();
+        for(const auto key:observed_pc_pipelines)
+            need(warm_pc_pipeline((key&~((7ull<<24)|(1ull<<27)))|(1ull<<24)),
+                 "a direct-only device lost an actor material template");
+        need(witness::pipelines.size()==prepared_families,
+             "a direct-only device compiled the first actor material during drawing");
         std::puts("PASS native material pipeline identity and descriptor behavior");
     } catch(const std::exception &error) {
         std::fprintf(stderr,"FAIL %s\n",error.what());return 1;
