@@ -1061,6 +1061,8 @@ void configure_game_mixer(bool clear_work) {
         auto &core = g_cores[index];
         core.regs[0x33c >> 1] = index == 0 ? 8 : 0;
         set_reverb_preset(core, false);
+        // The preset is replaced even if DMA prevents clearing its RAM now.
+        std::ranges::fill(g_reverb_history[index], 0);
         // The game explicitly clears the Studio Large work area even though
         // the selected preset is now Off.
         if (clear_work) {
@@ -1078,9 +1080,11 @@ void configure_game_mixer(bool clear_work) {
 }
 
 void clear_game_reverb_work() {
-    for (const auto &core : g_cores) {
+    for (unsigned index = 0; index < 2; ++index) {
+        const auto &core = g_cores[index];
         check_irq(effect_end(core) + 1 - studio_words, studio_words);
         clear_studio_work(core);
+        std::ranges::fill(g_reverb_history[index], 0);
     }
 }
 
