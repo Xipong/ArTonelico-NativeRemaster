@@ -82,6 +82,7 @@ bool preempt(Cpu &) {
     return true;
 }
 namespace kernel { int current_thread() { return thread; } }
+namespace at1_widescreen { Patch &session() noexcept { static Patch viewport;return viewport; } }
 
 void bad_entry(Cpu &,unsigned) { throw std::runtime_error("unexpected continuation"); }
 void dispatch(Cpu &cpu,unsigned,unsigned) {

@@ -234,8 +234,8 @@ void transforms_and_camera() {
         if(phase==0) {
             for(const auto model:{object,parent,grandparent}) {
                 const auto transform=model+320;
-                std::memcpy(g_ram+transform,g_ram+object+320,64);
-                std::memcpy(g_ram+transform+64,g_ram+object+384,64);
+                std::memcpy(g_ram+transform,&at1_model_transform::identity,sizeof(at1_model_transform::identity));
+                std::memcpy(g_ram+transform+64,&at1_model_transform::identity,sizeof(at1_model_transform::identity));
                 st32(model+480,bits(.75f));st32(model+484,bits(1.25f));st32(model+488,bits(1.5f));
                 st32(model+464,bits(model==object ? .7f : -.3f));
                 st32(model+468,bits(model==object ? -4.5f : .45f));
@@ -285,6 +285,18 @@ void transforms_and_camera() {
         check(next.world==old[phase].world,"render-visible world transform changed after authored motion or reparent");
         check(next.depth==old[phase].depth,"native W row changed sorting depth during camera movement");
         check(next.visible==old[phase].visible,"native bounds changed admission during camera movement");
+    }
+    for(float side:{-700.f,-.0625f,0.f,.0625f,639.9375f,640.f,1280.f}) {
+        setup(side,96);
+        st32(matrix+44,bits(1));st32(matrix+60,0);
+        for(unsigned corner=0;corner<8;++corner)
+            st32(object+152+16*corner,bits(corner<4 ? -1.f : 1.f));
+        auto c=caller();
+        original_cull::run(c);
+        unsigned status=0;int credit=0;
+        const auto current=at1_model_transform::admit(object,1,false,true,status,credit);
+        check(current.visible==(c.r[2].w[0]==0),"native mixed-W edge decision changed");
+        check(current.first_depth==bits(-1),"native mixed-W first-corner depth changed");
     }
     at1_model_transform::authenticate();
     const auto value=ld8(0x14f4bc);
@@ -410,11 +422,12 @@ void check_ordered_model(const std::vector<std::uint8_t> &asset,bool retail) {
     compare(*expected.front(),*initial,0);
     bool order_changed=false;
     for(unsigned phase=0;phase<cameras.size();++phase) {
-        hip_scene::update_model_order(object,cameras[phase]);
+        const auto depth=std::bit_cast<hip_scene::DepthRow>(cameras[phase]);
+        hip_scene::update_model_order(object,depth);
         const auto ordered=hip_scene::prepare_part(shape_state,0);
         order_changed|=ordered!=initial;
         compare(*expected[phase+1],*ordered,phase+1);
-        hip_scene::update_model_order(object,cameras[phase]);
+        hip_scene::update_model_order(object,depth);
         check(hip_scene::prepare_part(shape_state,0)==ordered,"unchanged logical order prepared a new mesh");
     }
     check(order_changed,"camera witness left the authored triangle order unchanged");
