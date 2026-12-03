@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -55,8 +56,12 @@ struct NativeRead {
 // Archive ordinals are stable across raw and split installs of the admitted
 // retail layout. Work owns the mount while the caller owns publication.
 struct ArchiveMember { std::uint32_t ordinal, bytes; };
+struct ArchiveRead {
+    std::uint64_t mount{};
+    std::function<std::shared_ptr<const std::vector<std::uint8_t>>()> read;
+};
 std::optional<ArchiveMember> archive_member(std::string_view name);
-NativeRead prepare_archive_read(ArchiveMember member);
+ArchiveRead prepare_archive_read(ArchiveMember member);
 NativeRead prepare_native_read(std::uint64_t offset, std::size_t size);
 bool native_read_current(std::uint64_t mount);
 using ByteSink = std::function<void(std::size_t offset, const std::uint8_t *data, std::size_t size)>;

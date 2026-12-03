@@ -23,12 +23,12 @@ struct Pipe {
     double queued_ms() const { return queued; }
     void frame(double) {}
     void note_wait(double waited) { assert(waited >= 0 && waited < 2); }
-} pipe;
-Pipe *g_pipe = &pipe;
+} audio_pipe;
+Pipe *g_pipe = &audio_pipe;
 void note_audio() {}
 void SDL_Delay(unsigned ms) {
     counter += frequency / 1000 * ms;
-    if (drains_audio) pipe.queued = std::max(0.0, pipe.queued - ms * 2);
+    if (drains_audio) audio_pipe.queued = std::max(0.0, audio_pipe.queued - ms * 2);
 }
 struct Post { std::uint64_t at, target, frequency; bool clock_only_wait; };
 std::vector<Post> posts;
@@ -48,7 +48,7 @@ int main() {
         g_simulation_clock = {};
         ps2::g_options.pal = pal;
         g_audio.device = device;
-        pipe.queued = 90;
+        audio_pipe.queued = 90;
         counter = frequency;
         posts.clear();
         const auto period = frequency / (pal ? 50 : 60);
@@ -80,17 +80,17 @@ int main() {
     g_simulation_clock = {};
     g_audio.device = 1;
     use_audio_clock = drains_audio = true;
-    pipe.queued = 100;
+    audio_pipe.queued = 100;
     before = counter;
     posts.clear();
     pace(&post);
     assert(counter > before && counter - before < frequency);
-    assert(!pipe.full() && posts.size() == 1 && posts[0].frequency == 0 && !posts[0].clock_only_wait);
+    assert(!audio_pipe.full() && posts.size() == 1 && posts[0].frequency == 0 && !posts[0].clock_only_wait);
 
     // Stalled audio cannot hold game progress indefinitely. Subsequent work
     // advances on the game clock until the device becomes usable again.
     drains_audio = false;
-    pipe.queued = 400;
+    audio_pipe.queued = 400;
     before = counter;
     pace(&post);
     assert(counter - before >= frequency && counter - before < 2 * frequency);
@@ -102,7 +102,7 @@ int main() {
     g_simulation_clock = {};
     use_audio_clock = false;
     drains_audio = true;
-    pipe.queued = host_simulation::Clock::audio_ceiling_ms + 2;
+    audio_pipe.queued = host_simulation::Clock::audio_ceiling_ms + 2;
     pace(&post);
     assert(posts.back().frequency == frequency && !posts.back().clock_only_wait);
     std::puts("host pacing: source cadence, post ordering and stalled-device progress PASS");

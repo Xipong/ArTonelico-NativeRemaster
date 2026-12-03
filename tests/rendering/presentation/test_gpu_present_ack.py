@@ -454,6 +454,7 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn('[gpu] fatal error', proc.stderr)
         self.assertIn('host retained complete terminal line', proc.stdout)
+        self.assertIn('host retained session timing', proc.stdout)
         self.assertNotIn('ran live-thread shutdown handlers', proc.stderr)
 
 

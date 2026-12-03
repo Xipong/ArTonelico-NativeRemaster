@@ -14,6 +14,7 @@
 #include <vector>
 #include "../engine/include/at1/scene_motion.hpp"
 #include "../runtime/include/at1_source_playout.hpp"
+#include "../runtime/include/ps2/at1_session_timing.hpp"
 
 namespace host_presentation {
 using Clock = std::chrono::steady_clock;
@@ -58,7 +59,7 @@ struct Snapshot {
     double interval_ms{}, p95_ms{}, max_ms{};
     // Distribution covers only the bounded recent successful-present gaps.
     // intervals/interval_ms above remain lifetime totals for delta reporting.
-    double median_ms{}, p99_ms{};
+    double median_ms{}, p99_ms{}, session_max_ms{};
     std::size_t recent_intervals{};
     // Time the render owner actually reserved the slot minus its deadline.
     // Separate from native completion, scanout and game input latency.
@@ -174,6 +175,7 @@ public:
             used_ = std::min(used_ + 1, gaps_.size());
             ++intervals_;
             interval_ms_ += ms;
+            session_max_ms_ = std::max(session_max_ms_, ms);
         }
         have_present_ = true;
         last_ = now;
@@ -191,6 +193,7 @@ public:
             s.max_ms = sorted[used_ - 1];
             s.recent_intervals = used_;
         }
+        s.session_max_ms = session_max_ms_;
         s.deadline_resyncs = deadline_resyncs_;
         if (deadline_used_) {
             auto sorted = deadline_late_;
@@ -269,7 +272,7 @@ private:
     Clock::time_point last_{};
     bool have_present_{};
     std::uint64_t presents_{}, failed_{}, capped_{}, intervals_{};
-    double interval_ms_{};
+    double interval_ms_{}, session_max_ms_{};
     std::array<double, 240> gaps_{}; // bounded recent successful-present intervals
     std::size_t used_{}, write_{};
     std::array<double, 240> deadline_late_{}; // bounded recent capped slots
@@ -706,6 +709,7 @@ inline void finish_source_ack_route() {
 inline void completed(bool success, std::uint64_t source=0) {
     const auto now=Clock::now();
     boundary.completed(success,now);
+    if (success) ps2::session_timing::session.observe(ps2::session_timing::Metric::present_gap, source, 0, now);
     if (!success || !source) return;
     // The application boundary, not display telemetry. No output for an
     // untracked redraw or generated pose; the native owner passes its token.

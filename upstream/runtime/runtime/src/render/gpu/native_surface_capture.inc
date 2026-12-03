@@ -59,36 +59,38 @@ bool read_native_surface_pixels(At1HalTexture texture,unsigned width,unsigned he
     if(cache.image.resource!=image.resource || cache.image.generation!=image.generation ||
        cache.image.owner!=image.owner) {
         // Retaining the selected value forces subsequent writers to detach.
-        // The entire linear image can serve later spans of the same version;
+        // The authored RGB tiles serve later spans of the same version;
         // an intervening writer obtains a different generation automatically.
         SurfaceReadback next;
         next.image=image;
-        if(!read_native_surface_pixels(image.color,image.width,image.height,At1HalTextureAspect_All,next.pixels))return {};
+        const hitch_history::Scope capture("capture-readback","window",frame_count(),
+            std::uint64_t(image.width)*image.height*4,rgb_bytes);
+        if(!g_commands.empty() || hw::scene_pending())submit();
+        // Join the CPU submit handoff to preserve queue order. Mapping waits
+        // for this transfer only; no extra GPU idle fence is introduced.
+        post::drain();
+        g_live_submissions.admit();
+        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        if(!encoder)throw std::runtime_error("Cannot begin native capture readback");
+        try {
+            g_capture_readback.encode(g_queue,encoder,image.view,image.width,image.height,image.scale,image.x_scale);
+        } catch(...) {at1HalEncoderRelease(encoder);throw;}
+        const auto commands=at1HalEncoderFinish(encoder,nullptr);
+        at1HalEncoderRelease(encoder);
+        if(!commands)throw std::runtime_error("Cannot finish native capture readback");
+        try {
+            require_live_device();
+            g_live_submissions.submit(commands);
+        } catch(...) {at1HalCommandBufferRelease(commands);throw;}
+        at1HalCommandBufferRelease(commands);
+        {
+            const hitch_history::Scope map("capture-map-wait","window",frame_count(),rgb_bytes);
+            if(!g_capture_readback.read(next.rgb,[] {pump();}))return {};
+        }
         cache=std::move(next);
     }
-    // The authored capture takes sample zero at each source texel. At higher
-    // density that is x+0.5/scale, followed by the surface's horizontal chart.
-    // Preserve this sampling position rather than selecting the texel center.
-    std::vector<std::uint8_t> result(request.count*tile_bytes);
-    auto *output=result.data();
-    for(unsigned i=request.first_tile;i<request.first_tile+request.count;++i) {
-        const auto left=(i%columns)*tile,top=(i/columns)*tile;
-        std::array<std::uint32_t,tile> source_columns;
-        for(unsigned x=0;x<tile;++x) {
-            const float px=(float((left+x)*image.scale)+.5f)/float(image.scale);
-            const float projected=image.x_scale*px+.5f*(1.f-image.x_scale)*float(image.logical_w);
-            source_columns[x]=std::min(std::uint32_t(projected*float(image.width)/float(image.logical_w)),image.width-1);
-        }
-        for(unsigned y=0;y<tile;++y) {
-            const float py=(float((top+y)*image.scale)+.5f)/float(image.scale);
-            const auto sy=std::min(std::uint32_t(py*float(image.height)/float(image.logical_h)),image.height-1);
-            const auto *row=cache.pixels.data()+std::size_t(sy)*image.width;
-            for(const auto sx:source_columns) {
-                const auto pixel=row[sx];
-                for(unsigned channel=0;channel<pixel_bytes;++channel)*output++=std::uint8_t(pixel>>(channel*8));
-            }
-        }
-    }
+    const auto first=cache.rgb.begin()+request.first_tile*tile_bytes;
+    std::vector<std::uint8_t> result(first,first+request.count*tile_bytes);
     if(request.retain_raster && !cache.raster) cache.raster=std::make_shared<const hw::SceneColorRead>(cache.image);
     return {std::move(result),request.retain_raster ? cache.raster : nullptr};
 }

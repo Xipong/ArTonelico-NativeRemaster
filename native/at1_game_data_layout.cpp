@@ -2,10 +2,12 @@
 #include "at1_model_sha256.hpp"
 #include "at1_installed_stream.hpp"
 #include "at1_installed_rpk.hpp"
+#include "at1_archive_residency.hpp"
 
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cstring>
 #include <map>
 #include <optional>
 #include <stdexcept>
@@ -352,8 +354,32 @@ struct Layout::State {
     installed_rpk::Bank<Handle> *named_bank = nullptr; // owned by an extent
     std::optional<installed_rpk::RawIndex> raw_rpk_index;
     std::size_t raw_rpk_extent{};
+    std::optional<installed_rpk::FileInfo> raw_rpk_info;
+    mutable archive_residency::Cache archive{installed_rpk::member_count};
     std::optional<std::size_t> stream_extent;
     std::optional<installed_stream::MemberIndex> raw_stream_index;
+
+    Layout::ArchiveLease archive_resource(Layout::ArchiveMember member) const {
+        if (named_bank) {
+            return archive.acquire(member.ordinal, member.bytes,
+                [&] { named_bank->validate_member(member.ordinal, member.bytes); },
+                [&](auto *out) { named_bank->read_member(member.ordinal, reinterpret_cast<char *>(out), member.bytes); });
+        }
+        if (raw_rpk_index && raw_rpk_info) {
+            const auto &file = extents[raw_rpk_extent].file;
+            return archive.acquire(member.ordinal, member.bytes,
+                [&] {
+                    raw_rpk_index->validate_member(member.ordinal, member.bytes);
+                    if (rpk_file_info(file) != *raw_rpk_info)
+                        fail("RPK backing changed since admission");
+                },
+                [&](auto *out) {
+                    raw_rpk_index->read_member(member.ordinal, reinterpret_cast<char *>(out), member.bytes,
+                        [&](std::uint64_t at, char *dest, std::size_t size) { read_file(file, at, dest, size); });
+                });
+        }
+        throw std::runtime_error("named RPK member requires the pinned mounted layout");
+    }
 #endif
 };
 
@@ -546,6 +572,7 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
                 [&](std::uint64_t offset, char *out, std::size_t length) {
                     read_file(elf->file, offset, out, length);
                 }));
+            candidate->raw_rpk_info = rpk_file_info(raw->file);
         }
         state_ = std::move(candidate);
         return true;
@@ -589,12 +616,16 @@ std::vector<Layout::Component> Layout::components() const {
 std::uint32_t Layout::named_resource(std::string_view name, std::size_t limit, std::vector<std::uint8_t> *output) const {
     const std::shared_lock lock(mutex_);
 #if defined(_WIN32) || defined(__linux__)
-    if (state_ && state_->named_bank) return state_->named_bank->named(name, limit, output);
-    if (state_ && state_->raw_rpk_index) {
-        const auto &archive = state_->extents[state_->raw_rpk_extent];
-        return state_->raw_rpk_index->named(name, limit, output, [&](std::uint64_t offset, char *out, std::size_t size) {
-            read_file(archive.file, offset, out, size);
-        });
+    std::optional<installed_rpk::MemberInfo> member;
+    if (state_ && state_->named_bank) member = state_->named_bank->find(name);
+    else if (state_ && state_->raw_rpk_index) member = state_->raw_rpk_index->find(name);
+    if (member) {
+        if (member->bytes > limit) fail("named resource exceeds consumer limit");
+        if (output) {
+            const auto bytes = state_->archive_resource({member->ordinal, member->bytes});
+            output->assign(bytes->begin(), bytes->end());
+        }
+        return member->bytes;
     }
 #endif
     return 0;
@@ -613,26 +644,20 @@ std::optional<Layout::ArchiveMember> Layout::archive_member(std::string_view nam
     return {};
 }
 
-void Layout::read_archive_member(ArchiveMember member, void *out) const {
+Layout::ArchiveLease Layout::archive_resource(ArchiveMember member) const {
     const std::shared_lock lock(mutex_);
 #if defined(_WIN32) || defined(__linux__)
-    if (state_ && state_->named_bank) {
-        state_->named_bank->read_member(member.ordinal, static_cast<char *>(out), member.bytes);
-        return;
-    }
-    if (state_ && state_->raw_rpk_index) {
-        const auto &archive = state_->extents[state_->raw_rpk_extent];
-        state_->raw_rpk_index->read_member(member.ordinal, static_cast<char *>(out), member.bytes,
-            [&](std::uint64_t offset, char *bytes, std::size_t size) {
-                read_file(archive.file, offset, bytes, size);
-            });
-        return;
-    }
+    if (state_) return state_->archive_resource(member);
 #else
     (void)member;
-    (void)out;
 #endif
     throw std::runtime_error("named RPK member requires the pinned mounted layout");
+}
+
+void Layout::read_archive_member(ArchiveMember member, void *out) const {
+    if (!out) throw std::runtime_error("null named RPK destination");
+    const auto bytes = archive_resource(member);
+    std::memcpy(out, bytes->data(), bytes->size());
 }
 
 std::uint32_t Layout::stream_member_size(std::uint32_t ordinal) const {

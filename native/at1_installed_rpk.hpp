@@ -131,9 +131,14 @@ public:
 
     template<class Read>
     void read_member(std::uint32_t ordinal, char *out, std::size_t size, Read &&read) const {
-        if (ordinal >= members_.size() || size != members_[ordinal].bytes || !out)
-            fail("wrong named archive member extent");
+        validate_member(ordinal, size);
+        if (!out) fail("null named archive member destination");
         read(members_[ordinal].offset, out, size);
+    }
+
+    void validate_member(std::uint32_t ordinal, std::size_t size) const {
+        if (ordinal >= members_.size() || size != members_[ordinal].bytes)
+            fail("wrong named archive member extent");
     }
 private:
     struct Member { std::uint32_t offset, bytes; };
@@ -219,6 +224,17 @@ public:
         if (ordinal >= members_.size() || size != members_[ordinal].end - members_[ordinal].offset || !out)
             fail("wrong named archive member extent");
         read_member(members_[ordinal], 0, out, size);
+    }
+
+    // Resident payloads still authenticate the current leaf and its ancestors.
+    // A changed file or substituted path cannot reuse bytes from admission.
+    void validate_member(std::uint32_t ordinal, std::size_t size) const {
+        if (ordinal >= members_.size() || size != members_[ordinal].end - members_[ordinal].offset)
+            fail("wrong named archive member extent");
+        const auto &member = members_[ordinal];
+        const auto file = open_(member.path);
+        if (inspect_(file) != member.info)
+            throw std::runtime_error("installed RPK member changed since admission: " + member.path);
     }
 
     std::size_t read(std::uint64_t offset, void *out, std::size_t bytes) const {

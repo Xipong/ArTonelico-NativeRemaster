@@ -1,5 +1,7 @@
 #pragma once
 
+#include "at1_session_timing.hpp"
+
 #include <array>
 #include <charconv>
 #include <chrono>
@@ -30,7 +32,7 @@ inline std::chrono::milliseconds threshold() {
 
 inline bool enabled() { return threshold() != 0ms; }
 
-enum class Counter { ee, original_ack };
+enum class Counter { ee, original_ack, source_publish };
 
 struct Event {
     const char *phase{}, *route{};
@@ -51,6 +53,7 @@ class History {
     struct Capture {
         std::array<Event, capture_capacity> events{};
         Time from{}, through{};
+        Clock::duration severity{};
         std::size_t size{}, omitted{};
         bool history_wrapped{};
 
@@ -64,7 +67,7 @@ class History {
     std::array<Event, active_capacity> active_{};
     std::array<Event, history_capacity> recent_{};
     std::array<Capture, capture_limit> captures_{};
-    std::array<Time, 2> last_{};
+    std::array<Time, 3> last_{};
     Time overwritten_through_{};
     std::size_t recent_next_{}, recent_size_{}, capture_count_{}, active_omitted_{}, capture_omitted_{};
     std::uint64_t next_id_{};
@@ -77,16 +80,16 @@ class History {
         }
         recent_[recent_next_] = event;
         recent_next_ = (recent_next_ + 1) % recent_.size();
-        for (std::size_t i = capture_count_; i != 0; --i) {
-            auto &capture = captures_[i - 1];
-            if (event.begin > capture.through) break;
-            if (event.end >= capture.from) capture.add(event);
+        for (std::size_t i = 0; i != capture_count_; ++i) {
+            auto &capture = captures_[i];
+            if (event.begin <= capture.through && event.end >= capture.from) capture.add(event);
         }
     }
 
     void capture(const Event &trigger) {
-        if (capture_count_ && trigger.end <= captures_[capture_count_ - 1].through) {
-            auto &capture = captures_[capture_count_ - 1];
+        for (std::size_t i = 0; i != capture_count_; ++i) {
+            auto &capture = captures_[i];
+            if (trigger.end < capture.from || trigger.end > capture.through) continue;
             const auto from = trigger.begin - context;
             if (from < capture.from) {
                 for (std::size_t i = 0; i != recent_size_; ++i) {
@@ -96,14 +99,23 @@ class History {
                 capture.from = from;
                 capture.history_wrapped = overwritten_through_ >= from;
             }
+            capture.severity = std::max(capture.severity, trigger.end - trigger.begin);
             add(trigger);
             return;
         }
+        std::size_t slot = capture_count_;
         if (capture_count_ == captures_.size()) {
             ++capture_omitted_;
-            return;
+            slot = 0;
+            for (std::size_t i = 1; i != capture_count_; ++i)
+                if (captures_[i].severity < captures_[slot].severity) slot = i;
+            if (trigger.end - trigger.begin <= captures_[slot].severity) return;
+        } else {
+            ++capture_count_;
         }
-        auto &capture = captures_[capture_count_++];
+        auto &capture = captures_[slot];
+        capture.size = capture.omitted = 0;
+        capture.severity = trigger.end - trigger.begin;
         capture.from = trigger.begin - context;
         capture.through = trigger.end + context;
         capture.history_wrapped = overwritten_through_ >= capture.from;
@@ -149,10 +161,13 @@ public:
     void observe(Counter counter, std::uint64_t frame, Time now, Clock::duration limit) {
         std::lock_guard lock(mutex_);
         auto &last = last_[static_cast<std::size_t>(counter)];
-        const bool ee = counter == Counter::ee;
-        const Event point{ee ? "ee-frame" : "original-ack", ee ? "ee" : "present", frame, 0, 0, 0, now, now};
+        const auto index = static_cast<std::size_t>(counter);
+        static constexpr const char *phases[]{"ee-frame", "original-ack", "source-publish"};
+        static constexpr const char *gaps[]{"ee-gap", "original-ack-gap", "source-publish-gap"};
+        const char *route = counter == Counter::original_ack ? "present" : "ee";
+        const Event point{phases[index], route, frame, 0, 0, 0, now, now};
         if (last != Time{} && now - last >= limit)
-            capture({ee ? "ee-gap" : "original-ack-gap", point.route, frame, 0, 0, 0, last, now});
+            capture({gaps[index], route, frame, 0, 0, 0, last, now});
         last = now;
         add(point);
     }
@@ -187,10 +202,11 @@ inline History &history() {
 class Scope {
     std::size_t slot_ = History::invalid_slot;
     Clock::duration minimum_;
+    session_timing::Scope session_;
 
 public:
     Scope(const char *phase, const char *route, std::uint64_t frame = 0, std::uint64_t a = 0,
-          std::uint64_t b = 0, Clock::duration minimum = {}) : minimum_(minimum) {
+          std::uint64_t b = 0, Clock::duration minimum = {}) : minimum_(minimum), session_(phase, route, frame, a, b) {
         if (phase && enabled()) slot_ = history().begin(phase, route, frame, a, b, Clock::now());
     }
     Scope(const Scope &) = delete;
@@ -205,10 +221,12 @@ inline void mark(const char *phase, const char *route, std::uint64_t frame,
 }
 
 inline void observe(Counter counter, std::uint64_t frame) {
+    if (counter == Counter::ee) session_timing::session.observe(session_timing::Metric::ee_gap, frame);
     if (const auto limit = threshold(); limit != 0ms) history().observe(counter, frame, Clock::now(), limit);
 }
 
 inline void write(std::FILE *out) {
+    session_timing::session.write(out);
     if (enabled()) history().write(out);
 }
 
