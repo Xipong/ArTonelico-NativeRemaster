@@ -1,4 +1,5 @@
 #include "at1_battle_pointer.hpp"
+#include "at1_battle_targets.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -32,17 +33,21 @@ bool state(Ram r, Binding b, Snapshot &s) {
         u32(r,b.actor+36)!=u32(r,b.owner+0xcd224)) return false;
     s.binding=b; s.turn_id=s32(r,b.actor+36);
     if (b.stage==Stage::target) {
-        const auto t=b.owner+target_offset, params=b.owner+0x1a8000;
-        // Kind0: native normal single living enemy. Group/self/dead/special
-        // selection remains entirely native, never coerced into this contract.
+        const auto *plan=at1_battle_targets::encounter.find(b.owner+target_offset);
+        const auto params=b.owner+0x1a8000;
+        if (!plan || plan->actor()!=s.turn_id || !plan->committed().empty()) return false;
+        // The presented body binding covers normal single living enemies.
         if (s16(r,b.actor+598)!=0 || s16(r,b.actor+606)!=0 ||
-            s16(r,params+6340)!=0 || s16(r,params+6342)!=0 || s16(r,t+104)!=0) return false;
-        const int n=s16(r,t+84);
-        if (n<1 || n>8 || s16(r,t+86)!=n) return false;
-        s.count=n; s.selected=s16(r,t); s.horizontal_selected=s16(r,t+2); s.target_kind=0;
+            s16(r,params+6340)!=0 || s16(r,params+6342)!=0) return false;
+        using at1_battle_targets::Order;
+        const auto x=plan->ordered(Order::ascending_x), z=plan->ordered(Order::descending_z);
+        const int n=int(x.size());
+        if (n<1 || n>8 || z.size()!=x.size()) return false;
+        s.count=n; s.selected=plan->ordinal(Order::ascending_x);
+        s.horizontal_selected=plan->ordinal(Order::descending_z); s.target_kind=0;
         if (s.selected<0 || s.selected>=n || s.horizontal_selected<0 || s.horizontal_selected>=n) return false;
         for (int i=0;i<n;++i) {
-            const int id=s16(r,t+4+2*i);
+            const int id=x[i];
             if (id<0) return false;
             unsigned actor=0;
             for (unsigned slot=0;slot<23;++slot) {
@@ -51,7 +56,7 @@ bool state(Ram r, Binding b, Snapshot &s) {
             }
             if (!actor || s32(r,actor+32)!=1 || !r[actor+8] ||
                 !r[actor+35792] || !r[actor+35793] || r[actor+35815]) return false;
-            s.targets[i]={id,actor}; s.horizontal_ids[i]=s16(r,t+44+2*i);
+            s.targets[i]={id,actor}; s.horizontal_ids[i]=z[i];
             for (int j=0;j<i;++j) if (s.targets[j].id==id || s.horizontal_ids[j]==s.horizontal_ids[i]) return false;
         }
         for (int i=0;i<n;++i) {

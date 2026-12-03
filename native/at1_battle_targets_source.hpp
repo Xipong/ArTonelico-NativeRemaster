@@ -1,0 +1,125 @@
+#pragma once
+
+#include "at1_battle_targets.hpp"
+#include "ps2/fpu.hpp"
+#include "ps2/memory.hpp"
+
+namespace ps2::at1_battle_targets {
+
+inline constexpr std::uint32_t battle_pointer = 0x863dd0;
+inline constexpr std::uint32_t combatants_offset = 0xdfee0;
+inline constexpr std::uint32_t combatant_stride = 35904;
+inline constexpr std::uint32_t combatant_count = 0x1a98a0;
+inline constexpr std::uint32_t acting_id = 0xcd224;
+inline constexpr std::uint32_t battle_size = 0x1b3c40;
+
+inline bool valid_owner(std::uint32_t address) {
+    return address >= 0x100000 && !(address & 15u) && address <= kRamSize - battle_size;
+}
+
+inline void begin(std::uint32_t address) {
+    if (!valid_owner(address)) throw std::runtime_error("invalid battle allocation");
+    encounter.begin(address);
+}
+
+inline std::uint32_t combatant_address(std::uint32_t owner, unsigned slot) {
+    return owner + combatants_offset + combatant_stride * slot;
+}
+
+// Model existence is a live battle roster property. The target plan stores
+// IDs and resolves them at effect consumption, including after KO/removal.
+inline std::uint32_t resolve(std::uint32_t owner, int id) {
+    if (!valid_owner(owner) || id < 0) return 0;
+    for (unsigned slot = 0; slot < roster_capacity; ++slot) {
+        const auto address = combatant_address(owner, slot);
+        if (ld8(address + 35817) && ld32(address + 36) == unsigned(id)) return address;
+    }
+    return 0;
+}
+
+inline Combatant read_combatant(std::uint32_t address) {
+    return {
+        Id(ld16(address + 36)), std::int32_t(ld32(address + 32)), ld8(address + 35815),
+        ld8(address + 35792) != 0, ld8(address + 35793) != 0,
+        fp::key(ld32(address + 512)), fp::key(ld32(address + 520)),
+    };
+}
+
+inline unsigned build(std::uint32_t guest_plan, int mode, std::uint32_t actor_address) {
+    auto &plan = encounter.require(guest_plan);
+    if (mode < 0 || mode > int(Scope::authored_opponents) || !actor_address) {
+        plan.clear();
+        return 0;
+    }
+    const auto owner = guest_plan - guest_plan_offset;
+    std::array<Combatant, roster_capacity> roster{};
+    const auto end = std::clamp(int(std::int16_t(ld16(owner + combatant_count))), 0, int(roster_capacity));
+    int count = 0;
+    for (; count < end; ++count) {
+        const auto address = combatant_address(owner, unsigned(count));
+        if (std::int32_t(ld32(address + 36)) < 0) break;
+        roster[count] = read_combatant(address);
+    }
+    return plan.build(read_combatant(actor_address), Scope(mode),
+                      std::span(roster.data(), unsigned(count)));
+}
+
+inline unsigned build_current(std::uint32_t guest_plan, int mode) {
+    const auto owner = guest_plan - guest_plan_offset;
+    const auto actor = valid_owner(owner) ? resolve(owner, std::int32_t(ld32(owner + acting_id))) : 0;
+    return build(guest_plan, mode, actor);
+}
+
+inline std::uint32_t next(std::uint32_t guest_plan, std::uint32_t cursor_address) {
+    const auto &plan = encounter.require(guest_plan);
+    const auto cursor = ld32(cursor_address);
+    if (cursor >= plan.committed().size()) return 0;
+    st32(cursor_address, cursor + 1);
+    return resolve(guest_plan - guest_plan_offset, plan.committed_at(cursor));
+}
+
+inline int authored_mode(int authored) {
+    constexpr int modes[] = {9, 0, 1, 2, 3, 4, 5, 6, 7, 8};
+    return authored >= 0 && authored < int(std::size(modes)) ? modes[authored] : -1;
+}
+
+inline unsigned automatic_team_mask(std::uint32_t actor, int mode) {
+    if (mode != 0 && mode != 1 && mode != 2 && mode != 3 && mode != 9) return 0;
+    const bool enemy_actor = ld32(actor + 32) != 0;
+    const bool opponent = mode == 0 || mode == 2;
+    return enemy_actor != opponent ? 32u : 16u;
+}
+
+inline bool automatic_target_eligible(std::uint32_t actor) {
+    // Mask A885 requires participation and eligibility for targeting, then
+    // excludes four independent actor statuses.
+    constexpr std::array<unsigned, 4> excluded_statuses{3027, 3029, 3030, 3031};
+    return actor && ld8(actor + 35792) && ld8(actor + 35793) &&
+        std::none_of(excluded_statuses.begin(), excluded_statuses.end(),
+                     [&](unsigned offset) { return ld8(actor + 0x8000 + offset); });
+}
+
+inline std::uint32_t target_random() {
+    // The shared stream stays with its current owner, including intervening
+    // draws by status effects. 3D5F00 updates this same 64-bit LCG state.
+    const auto seed = ld32(0x8fb7f8) + 168;
+    const auto next_seed = ld64(seed) * ld64(0xa75fc0) + 1;
+    st64(seed, next_seed);
+    return (next_seed >> 32) & 0x7fffffffu;
+}
+
+inline void choose_random(std::uint32_t guest_plan, bool filtered) {
+    auto &plan = encounter.require(guest_plan);
+    std::array<Id, roster_capacity> eligible{};
+    unsigned count = 0;
+    for (Id id : plan.ordered(Order::ascending_x)) {
+        if (!filtered || automatic_target_eligible(resolve(guest_plan - guest_plan_offset, id)))
+            eligible[count++] = id;
+    }
+    if (!count) return;
+    const auto id = eligible[(target_random() >> 8) % count];
+    if (id >= 0) plan.append(id);
+}
+
+inline void finish(Cpu &cpu) { cpu.pc = cpu.r[31].w[0]; }
+}

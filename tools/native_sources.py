@@ -157,6 +157,7 @@ SLICE_NATIVE_SOURCES = {
     'at1_item_effects.hpp', 'at1_scene_registry.hpp', 'at1_scene_capture.hpp', 'at1_display_resources.hpp', 'at1_surface_resources.hpp', 'at1_native_capture.hpp', 'at1_backdrop_layout.hpp',
     'at1_hse_owner_epoch.hpp', 'at1_hse_timeline.hpp', 'at1_actor_projection.hpp', 'at1_model_sha256.hpp',
     'at1_field_interaction.hpp',
+    'at1_battle_targets.hpp', 'at1_battle_targets_source.hpp',
 )}
 
 AUDIO_RUNTIME_ADAPTERS = ('runtime/src/iop/at1_mono_audio.cpp', 'runtime/src/iop/native_adx.cpp',

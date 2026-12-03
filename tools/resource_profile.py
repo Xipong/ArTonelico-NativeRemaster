@@ -25,6 +25,7 @@ BUILD_INPUTS = (
     'tools/artonelico_resources.py', 'tools/at1_lzr.py', 'tools/asset_registry.py', 'tools/at1_tim2.py',
     'tools/resource_profile.py', 'tools/game_source_bindings.py',
     'tools/instrument_scene_units.py', 'tools/instrument_field_rooms.py', 'tools/instrument_display_units.py', 'tools/instrument_hip_texture_units.py', 'tools/instrument_native_capture_units.py',
+    'tools/instrument_battle_targets.py',
     'tools/instrument_battle_pointer_units.py', 'tools/instrument_fastboot_units.py', 'tools/input_source_profiles.py',
     'config/native-resource-profile.json',
 )
@@ -419,6 +420,7 @@ def adapter_sources(project, runtime=None):
                  'native/at1_scene_registry.hpp', 'native/at1_scene_capture.hpp', 'native/at1_actor_projection.hpp',
                  'native/at1_field_interaction.hpp',
                  'native/at1_scene_lists.hpp',
+                 'native/at1_battle_targets.hpp', 'native/at1_battle_targets_source.hpp',
                  'native/at1_surface_resources.hpp',
                  'native/at1_hse_owner_epoch.hpp', 'native/at1_model_sha256.hpp'):
         sources[name] = ar.digest((project / name).read_bytes())

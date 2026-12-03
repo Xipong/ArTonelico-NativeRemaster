@@ -15,10 +15,10 @@ void fault_after_observe(Cpu &,bp::Seam seam){
  case 2:transport.publish_environment({true,true,false,8});break;
  case 3:tick+=3;break;
  case 4:st32(B+0xcd224,78);break;
- case 5:st16(TARGET,1);st16(TARGET+2,0);break;
- case 6:st16(TARGET+2,0);break;
- case 7:st16(TARGET+4,999);break;
- case 8:st16(TARGET+104,1);break;
+ case 5:target_plan().focus(202);break;
+ case 6:target_list(2,false);break;
+ case 7:st32(ENEMY1+36,999);break;
+ case 8:target_plan().append(201);break;
  case 9:st8(ENEMY2+35817,0);break;
  case 10:st32(0xadea28,0x10);break;
  }
@@ -29,12 +29,12 @@ int main(int argc,char **argv){try{
  after_observe=fault_after_observe;
  check(argc==2,"ELF");std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
  check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
- bp::set_hooks({observe,pressed,kernel::set_battle_target_pointer_focus,
+ bp::set_hooks({observe,pressed,count_target_focus,
    [](Cpu&c,unsigned p){return co.selector_cancel_pressed(c,{g_ram,kRamSize},p);},nullptr,nullptr,battle_body_drawn});
  check(co.bind_cold_boot(bp::retail_sha256),"ELF binding");
  transport.publish_environment({true,true,false,7});
  for(int selected:{0,1}){
-  target_birth();st16(TARGET,selected);st16(TARGET+2,1-selected);target_present();
+  target_birth();target_plan().focus(201+selected);target_present();
   const auto setters=target_setters,dispatches=dispatch_count;
   const auto before=std::vector<unsigned char>(g_ram+B,g_ram+B+0x1b2ba0);
   check(transport.click(tick,320*65536/640,140*65536/448,true).owned,"target right click not owned");

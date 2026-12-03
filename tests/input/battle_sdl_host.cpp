@@ -98,7 +98,7 @@ void sdl_battle_host() {
     queue_sdl_click(window,320,155);
     queue_sdl_window(window,SDL_WINDOWEVENT_EXPOSED); // or a non-geometric notice after a click
     poll_sdl_battle();target_accept();
-    check(target_setters==setter_before+1&&ld16(TARGET+88)==202&&ld16(TARGET+104)==1,
+    check(target_setters==setter_before+1&&target_plan().committed_at(0)==202&&target_plan().committed().size()==1,
           "unchanged SDL window notices discarded the acknowledged battle target click");
     check(transport.environment().viewport_revision==viewport,"unchanged SDL window notices changed the viewport identity");
 
@@ -107,19 +107,19 @@ void sdl_battle_host() {
     target_birth();target_present(0,true);setter_before=target_setters;
     queue_sdl_click(window,320,155);queue_sdl_window(window,SDL_WINDOWEVENT_FOCUS_LOST);
     poll_sdl_battle();target_accept();
-    check(target_setters==setter_before&&ld16(TARGET+104)==0,"focus loss replayed an in-flight battle click");
+    check(target_setters==setter_before&&target_plan().committed().size()==0,"focus loss replayed an in-flight battle click");
     g_port_gate[0].deliver(true,true,false); // model the normal neutral controller sample after focus recovery
     queue_sdl_window(window,SDL_WINDOWEVENT_FOCUS_GAINED);poll_sdl_battle();
     target_birth();target_present(0,true);setter_before=target_setters;
     queue_sdl_click(window,320,155);poll_sdl_battle();
     SDL_SetWindowSize(window,800,600);
     queue_sdl_window(window,SDL_WINDOWEVENT_SIZE_CHANGED);poll_sdl_battle();target_accept();
-    check(target_setters==setter_before&&ld16(TARGET+104)==0,"real SDL resize replayed an in-flight battle click");
+    check(target_setters==setter_before&&target_plan().committed().size()==0,"real SDL resize replayed an in-flight battle click");
 
     // The fresh post-resize presentation really is usable at the new geometry.
     target_present(0,true);
     queue_sdl_click(window,400,194);poll_sdl_battle();target_accept();
-    check(target_setters==setter_before+1&&ld16(TARGET+88)==202&&ld16(TARGET+104)==1,"fresh post-resize ACK refused battle click");
+    check(target_setters==setter_before+1&&target_plan().committed_at(0)==202&&target_plan().committed().size()==1,"fresh post-resize ACK refused battle click");
     transport.set_event_sink({});
     g_desktop.bind(nullptr);SDL_DestroyWindow(window);SDL_Quit();
     std::cout<<"SDL queued LMB -> original Attack0 -> original target commit enemy202/count1 PASS\n";

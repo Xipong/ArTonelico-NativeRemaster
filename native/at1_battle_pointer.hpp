@@ -152,10 +152,7 @@ std::uint32_t scoped_cancel_read(Cpu &, std::uint32_t original);
 std::uint32_t scoped_navigation_read(Cpu &, std::uint32_t original, bool down);
 } // namespace ps2::at1_battle_pointer
 namespace ps2::kernel {
-// Parent kernel owner: checked original 1e268c(T,id), unit_0038 entry319.
-// PRE 1e2704 only. Preserve complete Cpu except charged budget; NEVER refill.
-// The original leaf is <= 246 budget units for 8+8 entries, no stack or calls.
-inline constexpr int battle_target_pointer_setter_budget = 256;
+// Focus the encounter's target plan at the authenticated stage-6 input seam.
 bool set_battle_target_pointer_focus(Cpu &, std::uint32_t continuation,
                                      std::uint32_t target, int target_id);
 }
