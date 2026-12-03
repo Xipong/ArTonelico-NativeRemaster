@@ -4,7 +4,7 @@ Use matching extracted Windows players from the base and candidate commits.
 Record both exact source commits from the build receipts. Start each run with
 its own copy of the **same** memory card and player settings. Never use a
 personal live card for repeatable scripted input. Keep the window size,
-WGPU backend, present mode, game data, game speed, audio device and input
+Vulkan backend, present mode, game data, game speed, audio device and input
 sequence the same. Use original art with `--no-hd` unless testing a particular
 HD pack; record the language and pack choices separately. A selected resource
 manifest owns its texture choice, so configure original textures in that
@@ -167,7 +167,7 @@ image readback, or synthetic replay alone is not an accepted gameplay run.
 Для отдельного захвата RGP установите `AT1_HAL_GPU_PROFILE=1` до запуска
 Windows PLAYER. HAL запишет выбранные GPU, backend и драйвер в
 `[at1-gpu-profile]`. На Vulkan он включит debug labels и информацию шейдеров
-для отладчика. На D3D12 и Metal параметры шейдеров не меняются. Режим не
+для отладчика. Режим не
 включает validation, timestamps или readback.
 
 Подключите [Radeon Developer Panel](https://gpuopen.com/manuals/rdp_manual/)
@@ -218,7 +218,7 @@ so a slower source cadence remains a visible failure. A passed timing gate
 does not establish visual equivalence or physical display cadence.
 
 On Windows, test FreeSync separately within the monitor's reported range.
-Use DX12 with the Immediate present mode and borderless fullscreen. Verify
+Use Vulkan with the supported Immediate present mode and borderless fullscreen. Verify
 the selected mode and tearing flags in a PresentMon capture, then confirm
 adaptive refresh in the monitor's live display indicator. These checks
 observe different parts of the path. A 240 Hz output cannot scan out a new
@@ -240,8 +240,8 @@ source pairs. Neither observes a physical display. See [motion ownership](../ren
 
 ## Component and diagnostic routes
 
-Use the pinned game HAL SDK (`AT1_LINUX_WGPU_ROOT`, SDK layout
-`include/at1/hal.h`, `lib/libat1_wgpu_hal.so`) and intended
+Use the pinned game HAL SDK (`AT1_LINUX_VULKAN_ROOT`, SDK layout
+`include/at1/hal.h`, `lib/libat1_vulkan_hal.so`) and intended
 Vulkan ICD. Offscreen tests are source/pixel/lifetime evidence, not
 Windows display acceptance. Preserve assertions and report skipped private
 inputs separately.
@@ -357,7 +357,7 @@ The `source-cpu-prepare` span is separate from `worker-drain` and GPU
 admission. Use untraced comparisons for cadence and latency percentiles.
 
 For retail comparison include 4:3, 16:9 QHD and a 16:10 fitted window,
-DX12 and Vulkan as supported; inspect non-interpolated visual baseline
+the supported Vulkan present modes; inspect non-interpolated visual baseline
 before motion. `PresentMon`/physical display attribution and
 source/app ACK metrics are separate: see
 [presentation timing](../rendering/presentation/presentation-timing.md).

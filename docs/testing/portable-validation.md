@@ -32,13 +32,13 @@ python3 tests/run_portable.py --suite tests/rendering/geometry/test_native_geome
   --suite tests/runtime/test_graphics_sync.py
 ```
 
-Реальный offscreen WGPU/HW readback управляемых фигур и переходов aspect (без игры и swapchain):
+Реальный offscreen Vulkan/HW readback управляемых фигур и переходов aspect (без игры и swapchain):
 
 ```sh
 python3 tests/rendering/geometry/run_native_geometry_wgpu.py --work-dir "$results" --backend vulkan
 ```
 
-Подготовьте SDK командой `python tools/build_wgpu_hal.py --sdk build/hal-sdk` и задайте `AT1_LINUX_WGPU_ROOT` на этот каталог. Нужны Vulkan-драйвер и Clang C++20; проверка использует ту же прямую HAL-библиотеку, что и PLAYER. Эта проверка не доказывает миграцию отдельных source authors, в частности Qmap: действующие проверки его writer/visibility — `tests/rendering/geometry/test_qmap_atlas_transport.py` и `tests/rendering/geometry/test_field_camera_source.py` (точные ELF / raw AOT).
+Подготовьте SDK командой `python tools/build_vulkan_hal.py --sdk build/hal-sdk` и задайте `AT1_LINUX_VULKAN_ROOT` на этот каталог. Нужны Vulkan-драйвер и Clang C++20; проверка использует ту же прямую HAL-библиотеку, что и PLAYER. Эта проверка не доказывает миграцию отдельных source authors, в частности Qmap: действующие проверки его writer/visibility — `tests/rendering/geometry/test_qmap_atlas_transport.py` и `tests/rendering/geometry/test_field_camera_source.py` (точные ELF / raw AOT).
 
 ## Аудио: SPU2, SoundPipe и устройство
 
@@ -62,7 +62,7 @@ python3 tests/run_portable.py --suite tests/rendering/presentation/test_gpu_pres
 Это production CPU-логика с контролируемыми границами GPU/растра. Для
 сравнения RGBA и depth на реальном Vulkan запусти
 `python -B tests/run_qmap_apron_wgpu.py --world-motion-only` с отдельными рабочими каталогами
-и `AT1_LINUX_WGPU_ROOT` (SDK с `include/at1/hal.h` и `lib/libat1_wgpu_hal.so`).
+и `AT1_LINUX_VULKAN_ROOT` (SDK с `include/at1/hal.h` и `lib/libat1_vulkan_hal.so`).
 `--complete-motion-only` проверяет полную упорядоченную композицию,
 `--particle-motion-only` — источник частиц и промежуточные позы. Эти тесты не запускают PLAYER.
 
@@ -110,7 +110,7 @@ HSE-проверки извлекают все три таблицы режим�
 общего wave author с настоящим AOT: параметры, геометрию, HSE/TIM-владение,
 игровые записи, allocator, продолжение после yield и отсутствие заменённых
 raster kicks. Отдельный `test_effect_wave_family_wgpu.py` требует
-`AT1_LINUX_WGPU_ROOT` и Vulkan: это полный offscreen color/depth readback,
+`AT1_LINUX_VULKAN_ROOT` и Vulkan: это полный offscreen color/depth readback,
 а не часть CPU-only результата CI.
 CI готовит raw AOT один раз на прогон. Независимые наборы используют
 `--prepared-aot` из внутреннего кэша этого прогона и проверяют SHA-256 ELF,
