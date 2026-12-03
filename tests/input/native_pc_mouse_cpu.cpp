@@ -64,7 +64,7 @@ int main() {
     ps2::Cpu c{}; c.budget = 1000;
     c.r[16].d[0] = list; c.r[19].d[0] = context; c.r[29].d[0] = sp; c.r[28].d[0] = b.global_pointer;
     c.r[18].sd[0] = (1728 + 179) * 16; c.r[17].sd[0] = (1824 + 52) * 16;
-    page::HostView host;host.available=true;page::host_publish(host);
+    page::HostView host;host.available=true;host.width=1920;host.height=1080;page::host_publish(host);
     auto &transport=desktop_input::pointer_bridge();
     transport.publish_environment({true,true,false,1});
     auto &co=ps2::at1_desktop_pointer::session();

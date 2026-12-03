@@ -134,6 +134,20 @@ int main() {
         h.activate(p,i,commands[i]);
     }
 
+    // Escape uses the acknowledged PC owner and waits for the save result.
+    {
+        CoordinatedPage h;
+        const auto p=h.submit();assert(h.ack(p));h.drain();
+        assert(h.bridge.finish_settings(ps2::pc_frame) && h.dispatched.size()==1);
+        assert(h.bridge.submit(h.dispatched.back(),ps2::pc_frame));
+        h.f.update();page::HostRequest request;
+        assert(page::host_take(request) && request.command==page::Command::finish);
+        const auto header=h.f.header;
+        assert(page::read<std::uint32_t>(header+12)==2);
+        assert(page::host_complete(request,h.f.host,true));h.f.update();
+        assert(page::read<std::uint32_t>(header+12)==1 && !page::pointer_live());
+    }
+
     // A successful image with a different viewport cannot admit coordinates
     // or retain queued clicks. Source keyboard ownership survives until a
     // fresh matching native image restores pointer input, including at QHD/DPI.

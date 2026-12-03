@@ -364,7 +364,7 @@ void navigation_renew(std::uint32_t,std::uint32_t,const PageBinding &,bool admit
 struct RootDraw {PointerSnapshot snapshot{};std::uint32_t context{},stack{},widget{};int slot=-1;} root_draw;
 struct MouseAdjustment { std::uint32_t owner{},header{},row{},mask{};std::uint64_t epoch{},frame{},viewport{};bool wide{}; int level=-1; RootTarget source{}; } mouse_adjustment,level_adjustment;
 void pointer_reset() { navigation_reset();root_draw={};mouse_adjustment={};level_adjustment={};pointer_draw={}; pointer_shown={}; pointer_surface=0; pointer_pending_draw=false; }
-bool pointer_take(unsigned &, bool &, int * = nullptr,int * = nullptr);
+bool pointer_take(unsigned &, bool &, int * = nullptr,int * = nullptr,bool * = nullptr);
 bool root_source(std::uint32_t,const PageBinding &,unsigned,RootTarget &);
 struct HostState { HostView view; std::uint64_t epoch, completed; bool accepted; };
 HostState view() {
@@ -676,7 +676,7 @@ bool update_page(Cpu &c, const PageBinding &b) {
         if (pending == state.completed) {
             const auto command = Command(read<std::uint32_t>(h + 32));
             put(h + 24, std::uint64_t(0));
-            if (command == Command::cancel && state.accepted) root(owner, h, b);
+            if (state.accepted && (command==Command::cancel || command==Command::finish)) root(owner,h,b);
             else if (state.accepted&&navigation_command(command)) {
                 put(owner+b.selected_offset,std::uint16_t(0));
                 pointer_reset();desktop_input::pointer_bridge().clear();
@@ -688,7 +688,7 @@ bool update_page(Cpu &c, const PageBinding &b) {
         // Parent must restore preview before withdrawing availability/reset.
         root(owner, h, b); return true;
     }
-    bool mouse=false, cancel=false;unsigned row=0;int mouse_step=1;
+    bool mouse=false, cancel=false, finish=false;unsigned row=0;int mouse_step=1;
     const bool pointer_owner=pointer_shown.owner==owner && pointer_shown.header==h;
     // Original selector repeats can move the row without a new button edge.
     // Keep their priority and discard the click instead of replaying it later.
@@ -697,12 +697,13 @@ bool update_page(Cpu &c, const PageBinding &b) {
     if (pointer_owner && original_input) {
         pointer_revoke();desktop_input::pointer_bridge().clear();
     }
-    if (pointer_owner && !original_input && pointer_take(row,cancel,&mouse_step)) {
-        mouse=true;result=cancel?2:1;
-        if (!cancel) { selected=std::uint16_t(row);put(owner+b.selected_offset,selected); }
+    if (pointer_owner && !original_input && pointer_take(row,cancel,&mouse_step,nullptr,&finish)) {
+        mouse=true;result=cancel||finish?2:1;
+        if (!cancel && !finish) { selected=std::uint16_t(row);put(owner+b.selected_offset,selected); }
     }
     if(state.view.controls&&state.view.key_capture)return true;
-    if(result==2 || (result==1&&selected==6)) {
+    if (finish && !state.view.controls) send(h,Command::finish,1);
+    else if(result==2 || (result==1&&selected==6)) {
         send(h,::at1::pc_settings::back_action(state.view).command,1);
     } else if(state.view.controls) {
         if(result==1&&selected==5)send(h,Command::key_save,1);
@@ -751,9 +752,7 @@ void decorate_page(Cpu &c, const PageBinding &b) {
     const auto selected = read<std::uint16_t>(owner + b.selected_offset);
     if (read<std::uint32_t>(h + 12) == 1) {
         prepare_root_entry(h,b,selected==6);
-        return;
     }
-
 }
 
 namespace {
@@ -1242,7 +1241,7 @@ bool pointer_matches(const PointerSnapshot &p) {
     }
     return true;
 }
-bool pointer_take(unsigned &row,bool &cancel,int *step,int *level) {
+bool pointer_take(unsigned &row,bool &cancel,int *step,int *level,bool *finish) {
     auto &bridge=desktop_input::pointer_bridge();const auto env=bridge.environment();
     const auto frame=ps2::frame_count();const auto p=pointer_shown;
     if (!pointer_surface) return false;
@@ -1262,6 +1261,10 @@ bool pointer_take(unsigned &row,bool &cancel,int *step,int *level) {
             *level=int(std::clamp((x*100+extent/2)/extent,std::int64_t(0),std::int64_t(100)));
             row=cmd.target;cancel=false;if(step)*step=1;
             pointer_revoke();return true;
+        }
+        if (cmd.action==desktop_input::PointerAction::finish) {
+            if (p.root || !finish) continue;
+            *finish=true;pointer_revoke();bridge.clear();return true;
         }
         if(cmd.action==desktop_input::PointerAction::cancel){if(p.root)continue;cancel=true;pointer_revoke();bridge.clear();return true;}
         // Compare fixed-point intervals directly in the normalized viewport.

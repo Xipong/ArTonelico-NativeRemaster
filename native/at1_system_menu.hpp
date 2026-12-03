@@ -109,8 +109,9 @@ inline constexpr std::array command_dispatch{
     CommandDescriptor{Command::audio_levels, CommandRoute::navigation, CommandInput::navigation, {false,true,true}},
     CommandDescriptor{static_cast<Command>(34), CommandRoute::unavailable, CommandInput::unavailable},
     CommandDescriptor{Command::interpolation_hz, CommandRoute::advanced},
+    CommandDescriptor{Command::finish, CommandRoute::player, CommandInput::activation},
 };
-static_assert(command_dispatch.size()==36);
+static_assert(command_dispatch.size()==37);
 static_assert([] {
     for(std::size_t i=0;i<command_dispatch.size();++i)
         if(static_cast<std::uint32_t>(command_dispatch[i].command)!=i ||

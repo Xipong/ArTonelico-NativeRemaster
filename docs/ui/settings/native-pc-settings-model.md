@@ -1,6 +1,6 @@
 # PC settings
 
-Open **Options → PC Settings** at the title, or **System → PC Settings** during play. Both open the same centered native panel. Up/down selects a row; left/right adjusts a value. Confirm or click to open a page, Cancel or right-click to go back. Back returns one level and keeps your unapplied edits when you visit another page. Back from Basic discards the draft; during a live preview, Back always restores the previous settings. The wheel adjusts values, not page links. The area below the seven rows shows help and transaction status.
+Open **Options → PC Settings** at the title, or **System → PC Settings** during play. Both open the same centered native panel. Up/down selects a row; left/right adjusts a value. Enter, Space or a click opens a page. Esc saves edits and returns to System. The Back row, controller Cancel and right-click go back. Back returns one level and keeps your unapplied edits when you visit another page. Back from Basic discards the draft; during a live preview, Back always restores the previous settings. The wheel adjusts values, not page links. The area below the seven rows shows help and transaction status.
 
 ## Context and actions
 

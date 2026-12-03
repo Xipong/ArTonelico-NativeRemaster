@@ -1031,9 +1031,10 @@ bool edit_player_setting(ps2::at1_system_menu::Command command, int step) {
     if(ps2::at1_system_menu::command_route(command)!=ps2::at1_system_menu::CommandRoute::player)return false;
     try {
         if (command == Command::cancel) return g_settings.cancel(set_player_video);
-        if (command == Command::apply) {
-            if (!g_settings.preview && !g_settings.recovery && g_settings.draft == g_settings.current) return true;
-            return g_settings.apply(SDL_GetTicks(), set_player_video);
+        if (command==Command::apply || command==Command::finish) {
+            if (!g_settings.preview && !g_settings.recovery && g_settings.draft==g_settings.current) return true;
+            if (!g_settings.apply(SDL_GetTicks(),set_player_video)) return false;
+            return command==Command::apply || !g_settings.preview || g_settings.keep(set_player_video);
         }
         if (command == Command::begin) {
             if (g_settings.preview && !g_settings.cancel(set_player_video)) return false;
@@ -1357,7 +1358,7 @@ void service_system_settings() {
                 return;
             }
             if(g_system_packs&&request.command!=page::Command::apply&&request.command!=page::Command::cancel&&
-               request.command!=page::Command::wall_textures) {
+               request.command!=page::Command::finish&&request.command!=page::Command::wall_textures) {
                 page::host_complete(request,system_settings_view(),false);return;
             }
             const bool page_request=page::navigation_command(request.command);
@@ -1439,7 +1440,9 @@ void service_system_settings() {
             else if (request.command == page::Command::begin || request.command == page::Command::cancel || g_system_settings) {
                 accepted=edit_player_setting(request.command, request.step);
                 if (request.command==page::Command::begin) {g_system_settings=accepted;g_system_advanced=false;g_system_audio=false;g_system_audio_levels=false;g_system_packs=false;}
-                if (request.command==page::Command::cancel && accepted) {g_system_settings=false;g_system_advanced=false;g_system_audio=false;g_system_audio_levels=false;g_system_packs=false;}
+                if (accepted && (request.command==page::Command::cancel || request.command==page::Command::finish)) {
+                    g_system_settings=false;g_system_advanced=false;g_system_audio=false;g_system_audio_levels=false;g_system_packs=false;
+                }
             }
         }
         page::host_complete(request, system_settings_view(), accepted);

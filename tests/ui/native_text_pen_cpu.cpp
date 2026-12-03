@@ -11,7 +11,7 @@ bool font(char32_t scalar,ui::Glyph &out) {
     return true;
 }
 int main() {
-    // The real PC-page consumer uses at1::text_renderer::line() to create quads in the 432px canvas.
+    // The real PC-page consumer uses at1::text_renderer::line() to create quads in the logical canvas.
     // 60 narrow glyphs at advance 6 fit: the last origin is 406.5, not
     // 436 (rounding every advance) or 407 (rounding the final origin).
     std::vector<ui::Quad> quads;
@@ -45,7 +45,7 @@ int main() {
     // still atomic refusals and leave the previous page quads untouched.
     const auto count=quads.size();
     assert(!at1::text_renderer::line(U"!",12,6,font,quads) && quads.size()==count);
-    assert(!at1::text_renderer::line(std::u32string(4,char32_t(24)),400,6,font,quads) && quads.size()==count);
+    assert(!at1::text_renderer::line(std::u32string(4,char32_t(24)),608,6,font,quads) && quads.size()==count);
     assert(!at1::text_renderer::line(std::u32string(61,char32_t(6)),0,0,font,quads) && quads.size()==count);
     assert(!at1::text_renderer::line(std::u32string(1,char32_t(0)),12,6,font,quads) && quads.size()==count);
     std::cout<<"PASS native PC pen: "<<checks<<" exact fixed24 metric positions, fitting row, anchors, atomic fallback\n";
