@@ -120,6 +120,20 @@ void run_paired_depth(const char *output,bool paired,bool saturated) {
     world.source.version=scene_source::qmap_version;world.source.kind=scene_source::actor_strip;
     world.source.camera.identity=world.source.camera.generation=world.source.camera.sample=1;
     world.source.camera.view=world.source.camera.projection=identity;
+    if(paired) {
+        // The depth/color witness consumes the mesh in the middle of a
+        // cold geometry page. The synchronous route admits it at first use.
+        std::vector<scene_source::WorldMeshResource> prepared;
+        for(unsigned i=0;i<224;++i) {
+            if(i==112)prepared.push_back({world.resource,world.lifetime,geometry});
+            auto local=std::make_shared<scene_source::WorldGeometry>();
+            local->revision=1;local->topology=scene_source::WorldTopology::triangles;local->count=48;
+            local->vertices.resize(local->count);
+            local->vertices.front().normal_residual=.5f;
+            prepared.push_back({100000+i,world.lifetime,std::move(local)});
+        }
+        hw::scene_world_prepare_batch(prepared);
+    }
     seed.ctx[0].test=0x30000;
     // The effect covers this color-only triangle before the first checkpoint.
     // The source consumer must keep its order and can reuse its live pass.

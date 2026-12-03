@@ -7,6 +7,7 @@
 #include "native_depth_sync.hpp"
 #include "native_parameter_arena.hpp"
 #include "world_mesh_cache.hpp"
+#include "world_mesh_packing.hpp"
 #include "native_texture_cache.hpp"
 #include "native_surface_resample.hpp"
 #include "at1_camera_projection.hpp"
@@ -1463,66 +1464,67 @@ class WorldGeometryPages {
     At1HalDevice device_{};
     At1HalQueue queue_{};
     SceneBuffer page_;
-    std::vector<std::uint32_t> words_;
-    std::size_t published_{},capacity_{};
+    std::unique_ptr<std::uint32_t[]> words_;
+    std::size_t used_{},published_{},capacity_{},cpu_capacity_{};
 public:
-    struct Allocation {
+    struct Reservation {
         SceneBuffer storage;
-        std::uint32_t local_words{},first_vertex{};
+        std::uint32_t first_word{};
+        std::span<std::uint32_t> words;
     };
     void reset() {
-        page_.reset();words_.clear();published_=capacity_=0;
+        page_.reset();words_.reset();used_=published_=capacity_=cpu_capacity_=0;
         device_=nullptr;queue_=nullptr;
     }
     void flush() {
-        if(published_==words_.size())return;
+        if(published_==used_)return;
         at1HalQueueWriteBuffer(queue_,page_.get(),published_*sizeof(std::uint32_t),
-            words_.data()+published_,(words_.size()-published_)*sizeof(std::uint32_t));
-        published_=words_.size();
+            words_.get()+published_,(used_-published_)*sizeof(std::uint32_t));
+        published_=used_;
     }
-    Allocation append(At1HalDevice device,At1HalQueue queue,std::span<const std::uint32_t> local,
-                      std::span<const std::uint32_t> vertices) {
+    static std::uint64_t word_limit(At1HalDevice device) {
+        auto limits=AT1_HAL_LIMITS_INIT;
+        if(at1HalDeviceGetLimits(device,&limits)!=At1HalStatus_Success)
+            throw std::runtime_error("Cannot query resident world geometry limits");
+        return std::min(limits.maxBufferSize,limits.maxStorageBufferBindingSize)/sizeof(std::uint32_t);
+    }
+    void make_room(At1HalDevice device,At1HalQueue queue,std::size_t count,
+                   std::size_t preferred=1u<<18) {
         if(device_!=device || queue_!=queue) {reset();device_=device;queue_=queue;}
-        const auto count=local.size()+vertices.size();
-        if(!page_ || count>capacity_-words_.size()) {
+        if(!page_ || count>capacity_-used_) {
             flush();
-            auto limits=AT1_HAL_LIMITS_INIT;
-            if(at1HalDeviceGetLimits(device,&limits)!=At1HalStatus_Success)
-                throw std::runtime_error("Cannot query resident world geometry limits");
-            const auto maximum=std::min(limits.maxBufferSize,limits.maxStorageBufferBindingSize)/sizeof(std::uint32_t);
+            const auto maximum=word_limit(device);
             if(count>maximum)throw std::runtime_error("Resident world geometry exceeds storage binding limit");
-            const auto capacity=std::max<std::uint64_t>(count,std::min<std::uint64_t>(maximum,1u<<18));
+            const auto capacity=std::max<std::uint64_t>(count,std::min<std::uint64_t>(maximum,preferred));
             auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
             desc.label=sv("world geometry page");desc.size=capacity*sizeof(std::uint32_t);
             desc.usage=At1HalBufferUsage_Storage|At1HalBufferUsage_Vertex|At1HalBufferUsage_CopyDst;
             SceneBuffer page(memlog::new_buffer(device,&desc),memlog::del_buffer);
             if(!page)throw std::runtime_error("Cannot allocate resident world geometry page");
+            if(cpu_capacity_<capacity) {
+                words_=std::make_unique_for_overwrite<std::uint32_t[]>(capacity);
+                cpu_capacity_=static_cast<std::size_t>(capacity);
+            }
             page_=std::move(page);capacity_=static_cast<std::size_t>(capacity);
-            words_.clear();words_.reserve(capacity_);published_=0;
+            used_=published_=0;
         }
-        const auto local_begin=static_cast<std::uint32_t>(words_.size());
-        words_.insert(words_.end(),local.begin(),local.end());
-        const auto first_vertex=static_cast<std::uint32_t>(words_.size());
-        words_.insert(words_.end(),vertices.begin(),vertices.end());
-        return {page_,local_begin,first_vertex};
+    }
+    // The render owner packs this reservation completely before another
+    // reservation, rollover or upload can observe it.
+    Reservation reserve(std::size_t count) {
+        assert(count<=capacity_-used_);
+        const auto first=used_;
+        used_+=count;
+        return {page_,static_cast<std::uint32_t>(first),{words_.get()+first,count}};
     }
 };
 WorldGeometryPages world_geometry_pages;
 
-struct WorldMesh {
+struct WorldMesh : WorldMeshTraits {
     std::shared_ptr<const scene_source::WorldGeometry> source;
     SceneBuffer storage;
     std::uint32_t count{},first_vertex{},local_words{};
     mutable std::array<std::unique_ptr<WorldFloorClip>,2> floor_clips;
-    bool unit_w=true;
-    std::uint32_t arity{3};
-    std::uint32_t metadata_words{};
-    bool normal_prefix{};
-    bool byte_fog=true;
-    unsigned alpha_min=255,alpha_max=0;
-    float model_alpha_min=std::numeric_limits<float>::max();
-    float model_alpha_max=std::numeric_limits<float>::lowest();
-    std::array<scene_source::Vector,2> bounds{};
     mutable std::shared_ptr<SceneBindings> uv_bindings;
 };
 struct WorldImage {
@@ -5253,89 +5255,30 @@ std::shared_ptr<const live::WorldImage> resident_world_image(const SceneWorldDra
     return image;
 }
 
-std::shared_ptr<const live::WorldMesh> resident_mesh(const scene_source::WorldDraw &object) {
+std::shared_ptr<const live::WorldMesh> retain_world_mesh(
+        const std::shared_ptr<const scene_source::WorldGeometry> &source,const WorldMeshPack &packed,
+        const live::SceneBuffer &storage,std::uint32_t first_word) {
     using namespace live;
-    const auto &geometry=*object.geometry;
-    const auto source_frame=tail_trace::source_frame+1;
-    const tail_trace::Scope prepare("world-mesh-prepare",source_frame,geometry.count);
     auto mesh=std::make_shared<WorldMesh>();
-    mesh->source=object.geometry;
-    mesh->normal_prefix=std::ranges::any_of(std::span(geometry.vertices).first(geometry.count),[](const auto &v) {
-        return v.normal_residual!=1.f || v.normal_prefix!=scene_source::Vector{};
-    });
-    mesh->unit_w=std::ranges::all_of(std::span(geometry.vertices).first(geometry.count),[](const auto &v){return v.local[3]==1.f;});
-    mesh->bounds.fill(geometry.vertices[0].local);
-    for (unsigned i=1;i<geometry.count;++i) for (unsigned axis=0;axis<3;++axis) {
-        mesh->bounds[0][axis]=std::min(mesh->bounds[0][axis],geometry.vertices[i].local[axis]);
-        mesh->bounds[1][axis]=std::max(mesh->bounds[1][axis],geometry.vertices[i].local[axis]);
-    }
-    std::vector<std::uint32_t> vertices;
-    vertices.reserve(std::size_t(geometry.count)*3);
-    const auto local_count=std::max(3u,geometry.count+geometry.guard_count);
-    std::vector<scene_source::Vector> local(local_count*4);
-    for(unsigned i=0;i<geometry.count;++i) {
-        const auto fog=geometry.vertices[i].fog;
-        mesh->byte_fog &= fog>=0.f && fog<=255.f;
-        const auto alpha=geometry.vertices[i].rgba>>24;
-        mesh->alpha_min=std::min(mesh->alpha_min,alpha);
-        mesh->alpha_max=std::max(mesh->alpha_max,alpha);
-        mesh->model_alpha_min=std::min(mesh->model_alpha_min,geometry.vertices[i].extra[3]);
-        mesh->model_alpha_max=std::max(mesh->model_alpha_max,geometry.vertices[i].extra[3]);
-        local[i]=geometry.vertices[i].local;
-        local[local_count+i]=geometry.vertices[i].normal;
-        local[2*local_count+i]=geometry.vertices[i].extra;
-        const auto &vertex=geometry.vertices[i];
-        local[3*local_count+i]={vertex.uv[0],vertex.uv[1],vertex.q,vertex.uv_w};
-    }
-    for(unsigned i=0;i<geometry.guard_count;++i)local[geometry.count+i]=geometry.guard_previous[i];
-    mesh->metadata_words=local_count*(mesh->normal_prefix ? 23u : 18u);
-    std::vector<std::uint32_t> words(mesh->metadata_words);
-    std::memcpy(words.data(),local.data(),local.size()*sizeof(scene_source::Vector));
-    for(unsigned i=0;i<geometry.count;++i) {
-        words[local_count*16+i]=geometry.vertices[i].rgba;
-        words[local_count*17+i]=std::bit_cast<std::uint32_t>(geometry.vertices[i].fog);
-        if(mesh->normal_prefix) {
-            words[local_count*18+i]=std::bit_cast<std::uint32_t>(geometry.vertices[i].normal_residual);
-            const auto prefix=std::bit_cast<std::array<std::uint32_t,4>>(geometry.vertices[i].normal_prefix);
-            std::ranges::copy(prefix,words.begin()+local_count*19+i*4);
-        }
-    }
-    unsigned ordinal=0;
-    const auto primitive=[&](unsigned a,unsigned b,unsigned c,unsigned arity) {
-        const auto previous=[&](unsigned distance) {
-            if(c>=distance)return c-distance;
-            const auto index=distance-c-1;
-            return index<geometry.guard_count ? geometry.count+index : c;
-        };
-        const auto parity=geometry.topology==scene_source::WorldTopology::strip && (ordinal&1u) ? 256u : 0u;
-        words.insert(words.end(),{a,b,c,previous(1),previous(2),unsigned(geometry.topology)|parity});
-        ++ordinal;
-        if(arity==6)for(unsigned i:std::array{0u,1u,2u,1u,3u,2u})vertices.push_back(i);
-        else {vertices.push_back(a);vertices.push_back(b);vertices.push_back(c);}
-    };
-    if (geometry.topology==scene_source::WorldTopology::rectangle) {
-        mesh->arity=6;
-        for(unsigned first=0;first<geometry.count;first+=2)primitive(first,first+1,first+1,6);
-    } else if(geometry.topology==scene_source::WorldTopology::points) {
-        mesh->arity=6;
-        for(unsigned i=0;i<geometry.count;++i)primitive(i,i,i,6);
-    } else if(geometry.topology==scene_source::WorldTopology::lines ||
-              geometry.topology==scene_source::WorldTopology::line_strip) {
-        mesh->arity=6;
-        const auto step=geometry.topology==scene_source::WorldTopology::lines ? 2u : 1u;
-        for(unsigned i=0;i+1<geometry.count;i+=step)primitive(i,i+1,i+1,6);
-    } else if(geometry.topology==scene_source::WorldTopology::triangles) {
-        for(unsigned i=0;i<geometry.count;i+=3)primitive(i,i+1,i+2,3);
-    } else for(unsigned i=2;i<geometry.count;++i) {
-        primitive(geometry.topology==scene_source::WorldTopology::fan ? 0u : i-2,i-1,i,3);
-    }
-    const tail_trace::Scope stage("world-mesh-stage",source_frame,geometry.count,
-        (words.size()+vertices.size())*sizeof(std::uint32_t));
-    const auto allocation=world_geometry_pages.append(LV.ctx.device,LV.ctx.queue,words,vertices);
-    mesh->storage=allocation.storage;
-    mesh->first_vertex=allocation.first_vertex;mesh->local_words=allocation.local_words;
-    mesh->count=static_cast<std::uint32_t>(vertices.size());
+    static_cast<WorldMeshTraits &>(*mesh)=packed.traits;
+    mesh->source=source;
+    mesh->storage=storage;
+    mesh->local_words=first_word;
+    mesh->first_vertex=first_word+static_cast<std::uint32_t>(packed.words().size());
+    mesh->count=static_cast<std::uint32_t>(packed.vertices().size());
     return mesh;
+}
+
+std::shared_ptr<const live::WorldMesh> resident_mesh(
+        const std::shared_ptr<const scene_source::WorldGeometry> &geometry) {
+    using namespace live;
+    const tail_trace::Scope prepare("world-mesh-prepare",tail_trace::source_frame+1,geometry->count);
+    WorldMeshPack packed(*geometry);
+    world_geometry_pages.make_room(LV.ctx.device,LV.ctx.queue,packed.size());
+    const auto reservation=world_geometry_pages.reserve(packed.size());
+    packed.assign(reservation.words);
+    packed.pack();
+    return retain_world_mesh(geometry,packed,reservation.storage,reservation.first_word);
 }
 }
 
@@ -5390,11 +5333,83 @@ bool scene_world_uv_resolve(std::span<const std::shared_ptr<scene_source::WorldU
 
 void scene_world_prepare(const scene_source::WorldMeshResource &source) {
     using namespace live;
-    if(!source.resource || !source.lifetime || !source.geometry || !scene_source::valid_lease(*source.geometry))
+    if(!scene_source::valid(source))
         throw std::runtime_error("Invalid resident world resource preparation");
-    scene_source::WorldDraw object;object.geometry=source.geometry;
     LV.world_resources.get({source.lifetime,source.resource,source.geometry->variant},source.geometry,
-        [&] { return resident_mesh(object); });
+        [&] { return resident_mesh(source.geometry); });
+}
+
+void scene_world_prepare_batch(std::span<const scene_source::WorldMeshResource> sources) {
+    using namespace live;
+    std::uint64_t total_vertices=0;
+    for (const auto &source:sources) {
+        if (!scene_source::valid(source))
+            throw std::runtime_error("Invalid resident world resource preparation");
+        total_vertices+=source.geometry->count;
+    }
+    if(total_vertices<WorldMeshPacking::minimum_vertices || total_vertices>WorldMeshPacking::maximum_vertices) {
+        for(const auto &source:sources)scene_world_prepare(source);
+        return;
+    }
+
+    constexpr auto existing=std::numeric_limits<std::size_t>::max();
+    std::vector<std::size_t> indices,owners;
+    std::vector<WorldMeshPack> packed;
+    std::unordered_map<const scene_source::WorldGeometry *,std::size_t> seen;
+    std::size_t word_count=0,vertices_to_pack=0;
+    indices.reserve(sources.size());
+    owners.reserve(sources.size());
+    packed.reserve(sources.size());
+    seen.reserve(sources.size());
+    for(std::size_t i=0;i<sources.size();++i) {
+        const auto &source=sources[i];
+        if (LV.world_resources.contains_geometry(*source.geometry)) {
+            indices.push_back(existing);
+            continue;
+        }
+        const auto [it,inserted]=seen.try_emplace(source.geometry.get(),packed.size());
+        if (inserted) {
+            packed.emplace_back(*source.geometry);
+            owners.push_back(i);
+            word_count+=packed.back().size();
+            vertices_to_pack+=source.geometry->count;
+        }
+        indices.push_back(it->second);
+    }
+
+    if(vertices_to_pack<WorldMeshPacking::minimum_vertices || word_count>WorldGeometryPages::word_limit(LV.ctx.device)) {
+        for(const auto &source:sources)scene_world_prepare(source);
+        return;
+    }
+
+    // Keep a large model's independent new meshes in one contiguous page.
+    // The small-mesh page remains available for other ordered resources.
+    WorldGeometryPages page;
+    page.make_room(LV.ctx.device,LV.ctx.queue,word_count,word_count);
+    const auto reservation=page.reserve(word_count);
+    {
+        const tail_trace::Scope pack("world-mesh-pack-batch",tail_trace::source_frame+1,
+            packed.size(),word_count*sizeof(std::uint32_t));
+        static WorldMeshPacking packing;
+        packing.prepare(packed,reservation.words);
+    }
+    page.flush();
+    std::vector<std::shared_ptr<const WorldMesh>> prepared;
+    prepared.reserve(packed.size());
+    auto word=reservation.first_word;
+    for(std::size_t i=0;i<packed.size();++i) {
+        prepared.push_back(retain_world_mesh(sources[owners[i]].geometry,packed[i],reservation.storage,word));
+        word+=static_cast<std::uint32_t>(packed[i].size());
+    }
+    for(std::size_t i=0;i<sources.size();++i) {
+        const auto &source=sources[i];
+        const auto slot=indices[i];
+        LV.world_resources.get({source.lifetime,source.resource,source.geometry->variant},source.geometry,[&] {
+            // An earlier entry may have replaced the last key for an alias.
+            if(slot==existing)return resident_mesh(source.geometry);
+            return prepared[slot];
+        });
+    }
 }
 
 void scene_world_retire_range(std::uint32_t begin,std::uint32_t bytes) {
@@ -5471,7 +5486,7 @@ void scene_world_draw(const SceneWorldDraw &draw) {
     SC.gen->surface_layout.color=access.color; SC.gen->surface_layout.depth=access.depth;
     invalidate_surface_versions(access.color,access.depth);
     const auto mesh=LV.world_resources.get({object.lifetime,object.resource,object.geometry->variant},object.geometry,
-        [&] { return resident_mesh(object); });
+        [&] { return resident_mesh(object.geometry); });
     auto &parameters=previous==LV.world_states.end() ? LV.world_states.try_emplace(instance_key).first->second : previous->second;
     parameters.resource=object.resource;
     const bool same_image=[&] {
@@ -7517,7 +7532,7 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1HalEncoder encoder,
     // lease while sharing the same real allocation address for retirement.
     const auto key=SceneWork::WorldResourceKey{expression.lifetime,
         expression.resource^0x0080000000000000ull,expression.geometry->variant};
-    const auto resident=LV.world_resources.get(key,object.geometry,[&] { return resident_mesh(object); });
+    const auto resident=LV.world_resources.get(key,object.geometry,[&] { return resident_mesh(object.geometry); });
     const auto &mesh=*resident;
     WorldUniform state{};state.model=model;state.metadata_words=mesh.metadata_words;
     state.floor_info[2]=mesh.first_vertex;state.floor_info[3]=mesh.local_words;

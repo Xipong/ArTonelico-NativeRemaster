@@ -4094,6 +4094,10 @@ void prepare_world_geometry(const scene_source::WorldMeshResource &source) {
     hw::scene_world_prepare(source);
 }
 
+void prepare_world_geometry_batch(std::span<const scene_source::WorldMeshResource> sources) {
+    hw::scene_world_prepare_batch(sources);
+}
+
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &value) {
     emit_all();
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));

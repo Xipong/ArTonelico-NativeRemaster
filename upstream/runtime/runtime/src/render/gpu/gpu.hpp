@@ -50,6 +50,7 @@ void draw_world_geometry(const State &,const scene_source::WorldDraw &,const sce
                          std::optional<std::uint64_t> frame=std::nullopt);
 void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes);
 void prepare_world_geometry(const scene_source::WorldMeshResource &);
+void prepare_world_geometry_batch(std::span<const scene_source::WorldMeshResource>);
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &);
 bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue>>,
                       std::span<std::array<std::uint32_t,2>>);

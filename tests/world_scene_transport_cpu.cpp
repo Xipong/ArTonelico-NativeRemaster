@@ -45,6 +45,7 @@ struct Placement {
 };
 std::vector<Placement> observed_placements;
 std::vector<Observation> *world_batch_draws{};
+std::vector<unsigned> prepared_mesh_batch;
 unsigned material_id;
 std::array<unsigned, 2> resident_images{}, resident_pure_images{};
 bool require_images{}, require_pure_images{};
@@ -137,6 +138,12 @@ void retire_images(std::uint64_t object) {
 void prepare_world_geometry(const scene_source::WorldMeshResource &source) {
     assert(source.geometry && source.geometry->revision == source.resource);
     record(Operation::prepare, source.resource);
+}
+void prepare_world_geometry_batch(std::span<const scene_source::WorldMeshResource> sources) {
+    for (const auto &source:sources) {
+        assert(source.geometry && source.geometry->revision==source.resource);
+        prepared_mesh_batch.push_back(unsigned(source.resource));
+    }
 }
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &value) {
     assert(value->source && value->source->frame == value->frame);
@@ -444,6 +451,33 @@ void owned_world_batches() {
     assert(ring.empty());
 }
 
+void owned_mesh_batch() {
+    auto &ring=bus::render();
+    bus::role()=bus::Role::Emulation;
+    const auto source=[](unsigned id) {
+        auto mesh=std::make_shared<scene_source::WorldGeometry>();
+        mesh->revision=id;mesh->count=1;
+        return scene_source::WorldMeshResource{id,1,std::move(mesh)};
+    };
+    at1_geometry::WorldMeshBatch invalid{source(91),{}};
+    assert(!prepare_world_geometry_batch(std::move(invalid)) && ring.empty());
+    at1_geometry::WorldMeshBatch meshes{source(91),source(93),source(92)};
+    const std::weak_ptr<const scene_source::WorldGeometry> first=meshes.front().geometry;
+    assert(prepare_world_geometry_batch(std::move(meshes)));
+    retire_world_geometry(91,1);
+    ++scene_source::world_epoch;
+
+    bus::role()=bus::Role::Render;
+    bus::Header header{};
+    const std::uint8_t *payload{};
+    assert(!first.expired() && ring.peek(header,payload) && header.type==bus::kWorldScene);
+    consume_world_geometry(header,payload);
+    ring.pop(header);
+    assert((prepared_mesh_batch==std::vector<unsigned>{91,93,92}) && first.expired());
+    consume(Operation::retire,91);
+    assert(ring.empty());
+}
+
 void placement_surface_lifetime() {
     for(const bool surface_first : {true,false}) {
         bus::role()=bus::Role::Emulation;
@@ -722,6 +756,7 @@ int main() {
     ps2::renderer::backlog();
     ps2::renderer::consecutive_placements();
     ps2::renderer::owned_world_batches();
+    ps2::renderer::owned_mesh_batch();
     ps2::renderer::placement_surface_lifetime();
     ps2::renderer::image_order();
     ps2::renderer::pure_image_order();

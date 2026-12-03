@@ -333,10 +333,12 @@ void resident_models() {
     for(unsigned kind=0;kind<=6;++kind)
         for(const auto count:{3u,16u,49u,50u,97u,129u})compare_batches(kind,{5,count,48});
     prepared_meshes.clear();
-    at1_geometry::world_mesh_prepare.store(+[](const scene_source::WorldMeshResource &mesh) {
-        check(mesh.resource&&mesh.lifetime&&mesh.geometry&&scene_source::valid_lease(*mesh.geometry),
-              "load preparation lost its render resource");
-        prepared_meshes.push_back(mesh);return true;
+    at1_geometry::world_mesh_prepare_batch.store(+[](at1_geometry::WorldMeshBatch &&meshes) {
+        for(const auto &mesh:meshes) {
+            check(scene_source::valid(mesh),"load preparation lost its render resource");
+            prepared_meshes.push_back(mesh);
+        }
+        return true;
     });
     const auto descriptors=model_source(4,{129,49,49},true);
     const auto original=hip_scene::prepare_part(shape_state,0);
@@ -486,7 +488,7 @@ void resident_models() {
     at1_geometry::world_submit.store(nullptr);at1_geometry::world_material.store(nullptr);
     at1_geometry::world_batch_submit.store(nullptr);
     at1_geometry::world_uv_prepare.store(nullptr);at1_geometry::world_uv_resolve.store(nullptr);
-    at1_geometry::world_mesh_prepare.store(nullptr);prepared_meshes.clear();
+    at1_geometry::world_mesh_prepare_batch.store(nullptr);prepared_meshes.clear();
 }
 }
 
