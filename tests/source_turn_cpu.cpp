@@ -61,6 +61,7 @@ struct RetainedPicture {
     hp::Clock::time_point motion_deadline{};
 } g_picture{};
 using PresentationClock=hp::Clock;
+PresentationClock::duration original_surface_lead(const RetainedPicture &){return {};}
 namespace motion {
 bool enabled(){return hp::source_edge.motion_hz()!=0;}
 bool owns_held_source(std::uint64_t,PresentationClock::time_point){return false;}
