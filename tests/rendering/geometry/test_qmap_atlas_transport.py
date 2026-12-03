@@ -87,3 +87,49 @@ def test_persistent_qmap_sources(tmp_path):
         str(Path(__file__).with_name('qmap_corner_source_cpu.cpp')),'-o',str(exe)]
     subprocess.run(command,check=True,timeout=120)
     subprocess.run([str(exe),str(elf)],check=True,timeout=45)
+
+
+def test_qmap_field_registry_projection_matches_retail(tmp_path):
+    raw=Path(os.environ.get('AT1_QMAP_AOT',os.environ.get('AT1_GENERATED','')))
+    elf=Path(os.environ.get('AT1_QMAP_ELF',os.environ.get('AT1_ELF',str(ROOT/'game-data/boot.elf'))))
+    if not (raw/'unit_002B.cpp').is_file() or not (raw/'unit_002C.cpp').is_file() or not elf.is_file():
+        pytest.skip('requires exact retail ELF and raw AOT')
+    sys.path.insert(0,str(ROOT/'tools'))
+    import resource_profile as profile
+    import instrument_scene_units as scene
+
+    image=profile.validate_elf(elf.read_bytes(),profile.load_profile())
+    projector=(raw/'unit_002B.cpp').read_text()
+    caller=(raw/'unit_002C.cpp').read_text()
+    scene.validate_qmap_field_projection(projector,image)
+    owned=scene.instrument_qmap_field_basis(caller,image)
+
+    lo,hi,entry,_,_=scene.QMAP_FIELD_PROJECTION
+    first,last,_,_=scene.QMAP_FIELD_PROJECTION_CALL
+    projection=scene.block(projector,lo,hi)
+    with pytest.raises(ValueError,match='projector source drift'):
+        scene.validate_qmap_field_projection(projector.replace(
+            projection,projection.replace('c.budget -= 20;','c.budget -= 19;',1),1),image)
+
+    def rom_bytes(name,start,end):
+        values=','.join(str(i) for i in image.read(start,end-start))
+        return f'constexpr std::array<std::uint8_t,{end-start}> {name}{{{values}}};\n'
+
+    fixture=(rom_bytes('caller_code',first,last)+rom_bytes('projector_code',lo,hi)+
+             'void unit_002B(Cpu &c,unsigned entry,unsigned) {\n'
+             f'    check(entry=={entry},"unexpected field projection entry");\n'
+             '    ++projections;\n'+projection+'}\n')
+    for name,source in (('retail_call',caller),('native_call',owned)):
+        body=scene.block(source,first,last)
+        fixture+=f'void {name}(Cpu &c,unsigned depth) {{\n'+body+'}\n'
+    fixture+='void native_begin(Cpu &c) {\n'+scene.block(owned,0x1b0088,0x1b0090)+'}\n'
+    (tmp_path/'retail_field_registry_projection.inc').write_text(fixture)
+
+    exe=tmp_path/'field-registry-projector'
+    command=shlex.split(os.environ.get('CXX','clang++'))+[
+        '-std=c++20','-mavx2','-O1','-g','-ffp-contract=off',
+        '-fsanitize=address,undefined','-fno-sanitize-recover=all',
+        '-I'+str(RT/'include'),'-I'+str(ROOT/'upstream/runtime/engine/include'),'-I'+str(ROOT/'native'),
+        '-I'+str(tmp_path),str(Path(__file__).with_name('field_registry_projection_cpu.cpp')),'-o',str(exe)]
+    subprocess.run(command,check=True,timeout=120)
+    subprocess.run([str(exe)],check=True,timeout=30)
