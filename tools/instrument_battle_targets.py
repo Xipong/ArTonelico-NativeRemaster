@@ -143,7 +143,8 @@ def instrument(src, unit):
         src = replace_once(src, '    st32((c.r[15].w[0] + 15824u), c.r[2].w[0]);\n',
                            f'    {OWNER}begin(c.r[2].w[0]);\n'
                            '    st32((c.r[15].w[0] + 15824u), c.r[2].w[0]);\n')
-        src = replace_once(src, 'L_001CE6B4:\n', f'L_001CE6B4:\n    {OWNER}encounter.clear();\n')
+        src = replace_once(src, 'L_001CE6B4:\n',
+                           f'L_001CE6B4:\n    {OWNER}encounter.end(ld32({OWNER}battle_pointer));\n')
     elif unit == 'unit_0038.cpp':
         src = selector(src)
     elif unit == 'unit_0034.cpp':

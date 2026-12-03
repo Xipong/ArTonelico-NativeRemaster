@@ -259,7 +259,6 @@ void target_kernel_proof(const std::vector<char>&elf){
   check(std::equal(bytes.begin(),bytes.end(),g_ram),"target focus wrote guest RAM");
  }
  for(int guard=0;guard<45;++guard){
-  if(guard==33||guard==34||guard==35||guard==36||guard==37)continue;
   target_kernel_fixture();Cpu copy=g_cpu;Cpu*c=&g_cpu;unsigned pc=0x1e2704,target=TARGET;int id=202;
   switch(guard){
    case 0:tp::encounter.clear();break;case 1:c=&copy;break;case 2:kernel::g_ee_thread={};break;
@@ -276,7 +275,9 @@ void target_kernel_proof(const std::vector<char>&elf){
    case 26:st32(0x863dd0,B+16);break;case 27:st32(B+0xcd224,78);break;
    case 28:st16(A+598,3);break;case 29:st16(B+0x1a8000+6340,1);break;
    case 30:st16(B+0x1a8000+6342,1);break;case 31:target_plan().append(201);break;
-   case 32:target_list(9,false);break;case 38:id=999;break;
+   case 32:target_list(9,false);break;case 33:st8(ENEMY2+35817,0);break;
+   case 34:st32(ENEMY2+36,207);break;case 35:st32(A+32,1);break;
+   case 36:st8(ENEMY2+35815,1);break;case 37:st32(ENEMY2+32,0);break;case 38:id=999;break;
    case 39:st8(ENEMY2+35793,0);break;
    case 40:st8(A+35904*3+35817,1);st32(A+35904*3+36,202);break;
    case 41:st8(0x1e2704,ld8(0x1e2704)^1);break;
@@ -578,9 +579,11 @@ int main(int argc,char **argv){try{
   check(!desktop_input::keyboard_navigation().active(tick,transport.environment()),"battle actor reset retained lease");
  }
  transport.publish_environment({true,true,false,7});
- target_birth();target_present();click(320,140);bool target_fatal=false;
- try{target_accept(0,4);}catch(...){target_fatal=true;}
- check(target_fatal&&stopped&&kernel::g_battle_call,"coordinator swallowed fatal target call");
+ target_birth();target_present();click(320,140);
+ const auto dispatches=dispatch_count;
+ target_accept(0,4);
+ check(dispatch_count==dispatches&&!stopped&&!kernel::g_battle_call&&target_plan().committed_at(0)==202,
+       "target focus entered the retired guest setter");
  // revoke() retires the publisher/ACK history/pending operand, not the native
  // stage identity. A fatal kernel call must not emit the next mouse pulse.
  check(pressed(g_cpu,0)==0&&!click(320,140).owned,"fatal target call left pending mouse pulse/surface");

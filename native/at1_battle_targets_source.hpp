@@ -52,6 +52,10 @@ inline unsigned build(std::uint32_t guest_plan, int mode, std::uint32_t actor_ad
         return 0;
     }
     const auto owner = guest_plan - guest_plan_offset;
+    const auto first = combatant_address(owner, 0);
+    if (actor_address < first || (actor_address - first) % combatant_stride ||
+        (actor_address - first) / combatant_stride >= roster_capacity)
+        throw std::runtime_error("battle target author is not an encounter combatant");
     std::array<Combatant, roster_capacity> roster{};
     const auto end = std::clamp(int(std::int16_t(ld16(owner + combatant_count))), 0, int(roster_capacity));
     int count = 0;

@@ -173,7 +173,12 @@ void checkpoint_lifecycle() {
         throw std::logic_error("overlapping encounter accepted");
     } catch (const std::runtime_error &) {}
     check(!targets::encounter.find(T + 2) && !targets::encounter.find(0), "invalid battle target address resolves");
-    targets::encounter.clear();
+    try {
+        targets::encounter.end(B + 16);
+        throw std::logic_error("foreign allocation released battle plan");
+    } catch (const std::runtime_error &) {}
+    check(targets::encounter.find(T), "foreign release retired the active battle plan");
+    targets::encounter.end(B);
     check(!targets::encounter.find(T), "retired battle plan resolves");
     state::Reader input(output.out.data(), output.out.size());
     targets::encounter.state(input, B);

@@ -192,6 +192,8 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_items_target.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_shop_pointer.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_battle_pointer.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_battle_targets.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_battle_targets_source.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_pointer_runtime.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_crafting_pointer.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_dialogue_pointer.cpp"

@@ -15,7 +15,7 @@ using Id = std::int16_t;
 inline constexpr Id no_target = -1;
 
 enum class Order { ascending_x, descending_z };
-enum class Result : int { pending = 0, confirm = 1, cancel = 2, moved = 4, unavailable = 5 };
+enum class Result : int { moved = 4, unavailable = 5 };
 enum class Scope {
     one_opponent, one_ally, marked_opponents, marked_allies,
     unmarked_opponents, unmarked_allies, opponents, allies,
@@ -194,6 +194,12 @@ public:
         if (!owner || owner_)
             throw std::runtime_error("invalid battle target plan lifetime");
         owner_ = owner;
+    }
+
+    void end(std::uint32_t owner) {
+        if (!owner || owner != owner_)
+            throw std::runtime_error("invalid battle target plan release");
+        clear();
     }
 
     void clear() {
