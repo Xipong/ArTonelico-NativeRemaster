@@ -4,6 +4,7 @@
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/state.hpp"
 #include "queue.hpp"
+#include "ps2/at1_hitch_history.hpp"
 
 #include <cassert>
 #include <string_view>
