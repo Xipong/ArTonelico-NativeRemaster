@@ -1,13 +1,12 @@
-//! Private boundary between Ar tonelico's C++ renderer and wgpu-hal.
+//! Ar tonelico's Vulkan 1.3 renderer boundary. Commands lower directly to Vulkan.
 #![allow(non_snake_case, non_upper_case_globals, dead_code)]
 
+pub(crate) use ash::vk;
 pub(crate) use parking_lot::Mutex;
 pub(crate) use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
-pub(crate) use wgpu_hal as hal;
-pub(crate) use wgpu_types as wgt;
 
 #[allow(
     non_camel_case_types,
@@ -27,6 +26,7 @@ mod pipeline;
 mod pipeline_cache;
 mod queue_timing;
 mod resources;
+mod wsi;
 pub(crate) use device::*;
 pub(crate) use pipeline::*;
 pub(crate) use resources::*;
@@ -84,5 +84,5 @@ pub(crate) fn message_view(value: &str) -> ffi::At1HalStringView {
 /// Identifies the declaration layout used by standalone GPU fixtures.
 #[no_mangle]
 pub extern "C" fn at1HalAbiVersion() -> u32 {
-    2
+    3
 }
