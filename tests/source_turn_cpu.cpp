@@ -61,6 +61,9 @@ struct RetainedPicture {
     hp::Clock::time_point motion_deadline{};
 } g_picture{};
 using PresentationClock=hp::Clock;
+// This boundary controls nominal source turns without a WSI acquire worker.
+// The opt-in early acquire path is exercised by gpu_present_ack_cpu instead.
+PresentationClock::duration original_surface_lead(const RetainedPicture &){return {};}
 namespace motion {
 bool enabled(){return hp::source_edge.motion_hz()!=0;}
 bool owns_held_source(std::uint64_t,PresentationClock::time_point){return false;}
