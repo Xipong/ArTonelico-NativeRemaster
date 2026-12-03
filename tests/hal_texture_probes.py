@@ -9,7 +9,7 @@ from hal_test_support import HEADERS, ROOT, library_path
 
 
 SHADER = ROOT / 'upstream/runtime/runtime/src/render/gpu/hwdraw.wgsl'
-BACKENDS = ('vulkan', 'vulkan-cpu', 'dx12', 'metal')
+BACKENDS = ('vulkan', 'vulkan-cpu')
 
 
 def words(*value):
@@ -33,7 +33,7 @@ def dispatch(work_dir: Path, backend, entry, probe, inputs):
     binary = work_dir / ('texture-probe.exe' if os.name == 'nt' else 'texture-probe')
     compiler = shlex.split(os.environ.get('CXX', 'c++'))
     if os.name == 'nt':
-        import_library = library.with_name('libat1_wgpu_hal.dll.a')
+        import_library = library.with_name('libat1_vulkan_hal.dll.a')
         link = [str(import_library if import_library.is_file() else library)]
     else:
         link = [str(library), '-Wl,-rpath,' + str(library.parent)]

@@ -26,13 +26,13 @@ struct Context {
     unsigned validations{};
     explicit Context(const char *backend) {
         const bool software = std::strcmp(backend, "vulkan-cpu") == 0 || std::strcmp(backend, "--software") == 0;
-        const bool dx12 = std::strcmp(backend, "dx12") == 0;
+
         auto id = AT1_HAL_CONTEXT_DESCRIPTOR_INIT;
-        id.backends = dx12 ? At1HalInstanceBackend_DX12 : At1HalInstanceBackend_Vulkan;
+        id.backends = At1HalInstanceBackend_Vulkan;
         instance = at1HalCreateContext(&id);
         require(instance, "HAL instance");
         auto options = AT1_HAL_ADAPTER_OPTIONS_INIT;
-        options.backendType = dx12 ? At1HalBackendType_D3D12 : At1HalBackendType_Vulkan; options.forceFallbackAdapter = software;
+        options.backendType = At1HalBackendType_Vulkan; options.forceFallbackAdapter = software;
         adapter = at1HalSelectAdapter(instance, &options);
         require(adapter, "HAL adapter");
         auto info = AT1_HAL_ADAPTER_INFO_INIT;
@@ -729,7 +729,7 @@ static void encoder_prefix(Context &c) {
 }
 
 int main(int argc,char**argv){
-    require(at1HalAbiVersion()==2,"direct HAL ABI");
+    require(at1HalAbiVersion()==3,"direct HAL ABI");
     Context c(argc>=2?argv[1]:"vulkan");
     buffers(c);
     encoder_prefix(c);

@@ -40,12 +40,6 @@ struct Gpu {
             context_desc.backends = At1HalInstanceBackend_Vulkan;
             options.backendType = At1HalBackendType_Vulkan;
             options.forceFallbackAdapter = backend == "vulkan-cpu";
-        } else if (backend == "dx12") {
-            context_desc.backends = At1HalInstanceBackend_DX12;
-            options.backendType = At1HalBackendType_D3D12;
-        } else if (backend == "metal") {
-            context_desc.backends = At1HalInstanceBackend_Metal;
-            options.backendType = At1HalBackendType_Metal;
         } else {
             throw std::runtime_error("unsupported HAL fixture backend");
         }

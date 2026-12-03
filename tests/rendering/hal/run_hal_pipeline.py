@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Compile and execute direct HAL pixel/lifetime contracts on Vulkan or DX12."""
+"""Compile and execute direct HAL pixel/lifetime contracts on native Vulkan 1.3."""
 from argparse import ArgumentParser
 import hashlib
 import os
 from pathlib import Path
-from shutil import copy2
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -19,16 +18,11 @@ def main():
     parser.add_argument('--library', required=True, type=Path)
     parser.add_argument('--work-dir', required=True, type=Path)
     parser.add_argument('--cxx', default=os.environ.get('CXX', 'c++'))
-    parser.add_argument('--backend', choices=('vulkan', 'dx12'), default='vulkan')
-    parser.add_argument('--dxc-dir', type=Path, help='Directory containing dxcompiler.dll and dxil.dll')
+    parser.add_argument('--backend', choices=('vulkan',), default='vulkan')
     parser.add_argument('--vulkan-cache', action='store_true', help='Exercise persistent pipeline cache on software Vulkan')
     args = parser.parse_args()
     library = args.library.resolve(strict=True)
     windows = os.name == 'nt' or Path(args.cxx).suffix == '.exe'
-    if args.backend == 'dx12' and not windows:
-        parser.error('DX12 requires a Windows compiler')
-    if args.dxc_dir and not windows:
-        parser.error('--dxc-dir requires a Windows compiler')
     if args.vulkan_cache and args.backend != 'vulkan':
         parser.error('--vulkan-cache requires Vulkan')
     work = args.work_dir.resolve()
@@ -44,9 +38,6 @@ def main():
             return subprocess.check_output(['wslpath', '-w', str(path)], text=True).strip()
         return str(path)
 
-    if args.dxc_dir:
-        for name in ('dxcompiler.dll', 'dxil.dll'):
-            copy2(args.dxc_dir / name, work / name)
     linker = ['-static-libgcc', '-static-libstdc++',
               '-lws2_32', '-luserenv', '-lntdll', '-ldbghelp', '-lsynchronization',
               '-lbcrypt', '-ladvapi32', '-luser32', '-lshell32', '-lole32'] if windows else [
@@ -62,7 +53,7 @@ def main():
     if args.vulkan_cache:
         verify_cache(binary, work, env)
     else:
-        run = [str(binary), 'dx12'] if args.backend == 'dx12' else [str(binary)]
+        run = [str(binary)]
         subprocess.run(run, check=True, timeout=90, cwd=work, env=env)
 
 
@@ -85,7 +76,7 @@ def verify_cache(binary, work, env):
         assert len(complete) > 40 and complete[:7] == b'AT1VKPC'
         replay = run('replay')
         assert f'verified_bytes={len(complete) - 40}' in replay and 'seed rejected' not in replay
-        assert f'initial_blob_bytes={len(complete) - 56} ' in replay
+        assert f'initial_blob_bytes={len(complete) - 80} ' in replay
         assert cache.read_bytes() == complete
 
         cache.write_bytes(complete[:-1])
@@ -94,7 +85,7 @@ def verify_cache(binary, work, env):
 
         foreign = bytes([complete[40] ^ 1]) + complete[41:]
         cache.write_bytes(complete[:8] + hashlib.sha256(foreign).digest() + foreign)
-        assert 'seed rejected: device or driver identity' in run('persist')
+        assert 'seed rejected: native cache/device/driver identity' in run('persist')
         replay = run('replay')
         assert 'seed rejected' not in replay and 'verified_bytes=0' not in replay
 

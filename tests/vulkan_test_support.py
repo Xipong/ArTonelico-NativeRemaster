@@ -12,16 +12,16 @@ sys.path.insert(0, str(ROOT / 'tools'))
 from windows_toolchain import DEFAULT_CXX as COMPILER, SDK_ROOT, powershell_command, require_compiler
 from windows_toolchain import winpath as _winpath
 
-WGPU = Path(os.environ.get('AT1_WGPU_ROOT', SDK_ROOT / 'ps2-native-deps/windows-x64/at1-wgpu-hal')).expanduser().resolve()
+VULKAN = Path(os.environ.get('AT1_VULKAN_ROOT', SDK_ROOT / 'ps2-native-deps/windows-x64/at1-vulkan-hal')).expanduser().resolve()
 
 
 def require_windows_fixture() -> str:
     """Validate only when a Windows lane runs; Linux imports need no Windows SDK."""
     require_compiler(COMPILER)
-    for name in ('include/at1/hal.h', 'lib/at1_wgpu_hal.dll', 'lib/libat1_wgpu_hal.dll.a'):
-        if not (WGPU / name).is_file():
-            raise RuntimeError(f'Windows HAL fixture SDK is missing {name} in {WGPU}; '
-                               'set AT1_WGPU_ROOT to a Windows SDK built by tools/build_wgpu_hal.py')
+    for name in ('include/at1/hal.h', 'lib/at1_vulkan_hal.dll', 'lib/libat1_vulkan_hal.dll.a'):
+        if not (VULKAN / name).is_file():
+            raise RuntimeError(f'Windows HAL fixture SDK is missing {name} in {VULKAN}; '
+                               'set AT1_VULKAN_ROOT to a Windows SDK built by tools/build_vulkan_hal.py')
     return powershell_command()
 
 

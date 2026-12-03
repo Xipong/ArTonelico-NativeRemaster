@@ -456,8 +456,8 @@ void dynamic_binding_lifetime() {
     pipeline_desc.fragment = &fragment;
     std::array<At1HalRenderPipeline, 2> pipelines{};
     for (auto &render : pipelines) {
-        // Distinct compatible layouts require descriptor tables to be
-        // reapplied on DX12, without giving the binding a new lifetime.
+        // Distinct compatible layouts preserve the binding's existing lifetime
+        // while the recorder reapplies its dynamic descriptor offsets.
         pipeline_desc.layout = at1HalDeviceCreatePipelineLayout(device, &layout_desc);
         assert(pipeline_desc.layout);
         render = at1HalDeviceCreateRenderPipeline(device, &pipeline_desc);
@@ -662,13 +662,12 @@ fn read_color(p: vec2i) -> vec4f { return textureLoad(color_input, p, 0); }
 }
 }
 int main(int argc, char **argv){
-    const bool dx12 = argc == 2 && std::strcmp(argv[1], "dx12") == 0;
     const bool cache_probe = argc == 2 && std::strcmp(argv[1], "vulkan-cache") == 0;
-    assert(argc == 1 || dx12 || cache_probe);
-    assert(at1HalAbiVersion()==2);
+    assert(argc == 1 || cache_probe);
+    assert(at1HalAbiVersion()==3);
     auto instance=at1HalCreateContext(nullptr);assert(instance);
     At1HalAdapter adapter{};auto options=AT1_HAL_ADAPTER_OPTIONS_INIT;
-    options.backendType=dx12?At1HalBackendType_D3D12:At1HalBackendType_Vulkan;
+    options.backendType=At1HalBackendType_Vulkan;
     options.forceFallbackAdapter = cache_probe;
     adapter = at1HalSelectAdapter(instance,&options);assert(adapter);
     auto info = AT1_HAL_ADAPTER_INFO_INIT;
@@ -676,7 +675,7 @@ int main(int argc, char **argv){
     assert(info.backendType == options.backendType);
     if (cache_probe) assert(info.adapterType == At1HalAdapterType_CPU);
     std::printf("Adapter: %.*s (%.*s) on %s\n", int(info.device.length), info.device.data,
-                int(info.description.length), info.description.data, dx12 ? "DX12" : "Vulkan");
+                int(info.description.length), info.description.data, "Vulkan");
     at1HalAdapterInfoFreeMembers(info);
     const bool dual=at1HalAdapterHasFeature(adapter,At1HalFeatureName_DualSourceBlending);
     auto desc=AT1_HAL_DEVICE_DESCRIPTOR_INIT;At1HalFeatureName feature=At1HalFeatureName_DualSourceBlending;

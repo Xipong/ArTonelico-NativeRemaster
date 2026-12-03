@@ -1,9 +1,8 @@
-"""Run ordered HAL compute and readback on Vulkan or DX12, with no Core fallback."""
+"""Run ordered native Vulkan compute, readback and optional X11 presentation."""
 import argparse
 import json
 import os
 from pathlib import Path
-from shutil import copy2
 from statistics import median, quantiles
 import subprocess
 import sys
@@ -19,14 +18,13 @@ def windows(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--backend', choices=('vulkan-cpu', 'vulkan', 'dx12'), default='vulkan-cpu')
+    parser.add_argument('--backend', choices=('vulkan-cpu', 'vulkan'), default='vulkan-cpu')
     parser.add_argument('--sdk-root', type=Path, help='Windows llvm-mingw toolchain root (WSL)')
-    parser.add_argument('--dxc-dir', type=Path)
     parser.add_argument('--work-dir', type=Path, default=Path(os.environ.get('AGENT_OBJ_DIR', ROOT / 'build/hal-compute')))
     parser.add_argument('--rounds', type=int, default=1)
     parser.add_argument('--surface-x11', action='store_true', help='also exercise an X11 swapchain')
     args = parser.parse_args()
-    if args.surface_x11 and (args.sdk_root or args.backend == 'dx12' or sys.platform != 'linux'):
+    if args.surface_x11 and (args.sdk_root or sys.platform != 'linux'):
         parser.error('--surface-x11 requires Linux Vulkan')
     if args.rounds < 1:
         parser.error('--rounds must be positive')
@@ -38,20 +36,16 @@ def main():
     binary = work / ('hal-compute.exe' if args.sdk_root else 'hal-compute')
     if args.sdk_root:
         sys.path.insert(0, str(ROOT / 'tools'))
-        from build_wgpu_hal import build, shared_cache_dir, WINDOWS_TARGET
+        from build_vulkan_hal import build, shared_cache_dir, WINDOWS_TARGET
         cxx = args.sdk_root / 'llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe'
         cache = shared_cache_dir(args.sdk_root / 'at1-hal-target')
         library = build(target=WINDOWS_TARGET, target_dir=cache, linker=cxx)
-        for name in ('dxcompiler.dll', 'dxil.dll') if args.dxc_dir else ():
-            copy2(args.dxc_dir / name, work / name)
         command = [str(cxx), '-O3', '-std=c++20', '-I', windows(HEADERS),
                    '-static-libgcc', '-static-libstdc++', windows(source), windows(library),
                    '-lws2_32', '-luserenv', '-lntdll', '-ldbghelp', '-lsynchronization',
                    '-lbcrypt', '-ladvapi32', '-luser32', '-lshell32', '-lole32',
                    '-o', windows(binary)]
     else:
-        if args.backend == 'dx12' and os.name != 'nt':
-            parser.error('DX12 requires the Windows toolchain')
         library = library_path()
         command = [os.environ.get('CXX', 'g++'), '-O2', '-std=c++20', '-I', str(HEADERS),
                    str(source), str(library), '-Wl,-rpath,' + str(library.parent),
@@ -92,7 +86,7 @@ def main():
             times.extend(int(row.split(',')[1]) / 1e6 for row in rows[20:])
         samples[case] = {'samples': len(times), 'p50_ms': median(times),
                          'p95_ms': quantiles(times, n=100)[94]}
-    report = {'implementation': 'direct-wgpu-hal', 'backend': args.backend,
+    report = {'implementation': 'native-vulkan', 'backend': args.backend,
               'scope': 'Finish CPU time in the isolated compute fixture; not game FPS',
               'resource_order': 'passed',
               'cases': samples}

@@ -11,20 +11,20 @@ At1HalStringView text(const char *s) { return {s, std::strlen(s)}; }
 
 int main(int argc, char **argv) {
     if (argc != 2 && argc != 3) return 2;
-    if (at1HalAbiVersion() != 2) return 2;
+    if (at1HalAbiVersion() != 3) return 2;
     const bool software = std::strcmp(argv[1], "vulkan-cpu") == 0;
     const bool grouped = argc == 3 && (std::strcmp(argv[2], "grouped") == 0 || std::strcmp(argv[2], "debug") == 0);
     const bool debug = grouped && std::strcmp(argv[2], "debug") == 0;
     if (argc == 3 && !grouped) return 2;
-    const bool dx12 = std::strcmp(argv[1], "dx12") == 0;
+
     auto instance_desc = AT1_HAL_CONTEXT_DESCRIPTOR_INIT;
-    instance_desc.backends = dx12 ? At1HalInstanceBackend_DX12 : At1HalInstanceBackend_Vulkan;
-    instance_desc.dx12ShaderCompiler = At1HalDx12Compiler_Dxc;
-    instance_desc.dxcPath = text("./dxcompiler.dll");
+    instance_desc.backends = At1HalInstanceBackend_Vulkan;
+
+
     auto instance = at1HalCreateContext(&instance_desc);
     auto options = AT1_HAL_ADAPTER_OPTIONS_INIT;
     options.forceFallbackAdapter = software;
-    options.backendType = dx12 ? At1HalBackendType_D3D12 : At1HalBackendType_Vulkan;
+    options.backendType = At1HalBackendType_Vulkan;
     At1HalAdapter adapter{};
     adapter = at1HalSelectAdapter(instance, &options);
     if (!adapter) return 3;
