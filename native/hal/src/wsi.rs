@@ -141,25 +141,39 @@ impl SurfaceFrame {
         // Consume whichever binary semaphore currently owns the image. This
         // rare cancellation path does not advance the renderer's timeline or
         // wait for unrelated submissions. Normal rendering never comes here.
-        let semaphore = if self.submitted() == 0 {
-            generation.slots[self.slot].acquire
-        } else {
-            self.present_signal()
-        };
-        let fence = match generation.device.raw.create_fence(&vk::FenceCreateInfo::default(), None) {
+        let fence = match generation
+            .device
+            .raw
+            .create_fence(&vk::FenceCreateInfo::default(), None)
+        {
             Ok(fence) => fence,
             Err(error) => {
                 generation.poisoned.store(true, Ordering::Release);
                 return Err(error);
             }
         };
-        let waits = [vk::SemaphoreSubmitInfo::default()
-            .semaphore(semaphore)
-            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
-        let submits = [vk::SubmitInfo2::default().wait_semaphore_infos(&waits)];
         let queued = {
             let _queue = generation.device.state.lock();
-            generation.device.raw.queue_submit2(generation.device.queue, &submits, fence)
+            // Submission preflight and mark_submitted use this same lock.
+            // A concurrent final public release must not select the acquire
+            // semaphore just before a successful submission consumes it.
+            if generation.poisoned.load(Ordering::Acquire) {
+                generation.device.raw.destroy_fence(fence, None);
+                return Err(vk::Result::ERROR_DEVICE_LOST);
+            }
+            let semaphore = if self.submitted() == 0 {
+                generation.slots[self.slot].acquire
+            } else {
+                self.present_signal()
+            };
+            let waits = [vk::SemaphoreSubmitInfo::default()
+                .semaphore(semaphore)
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
+            let submits = [vk::SubmitInfo2::default().wait_semaphore_infos(&waits)];
+            generation
+                .device
+                .raw
+                .queue_submit2(generation.device.queue, &submits, fence)
         };
         if let Err(error) = queued {
             generation.poisoned.store(true, Ordering::Release);
@@ -168,7 +182,11 @@ impl SurfaceFrame {
             }
             return Err(error);
         }
-        match generation.device.raw.wait_for_fences(&[fence], true, u64::MAX) {
+        match generation
+            .device
+            .raw
+            .wait_for_fences(&[fence], true, u64::MAX)
+        {
             Ok(()) => generation.device.raw.destroy_fence(fence, None),
             Err(error) => {
                 generation.poisoned.store(true, Ordering::Release);
@@ -180,7 +198,8 @@ impl SurfaceFrame {
         }
         generation.maintenance.release_swapchain_images(
             &vk::ReleaseSwapchainImagesInfoEXT::default()
-                .swapchain(generation.raw).image_indices(&[self.image]),
+                .swapchain(generation.raw)
+                .image_indices(&[self.image]),
         )
     }
 }
@@ -200,16 +219,20 @@ impl SwapchainGeneration {
         }
         let loader = &surface.instance.surface_loader;
         let physical = device.adapter.raw;
-        if !loader.get_physical_device_surface_support(physical, device.adapter.queue_family, surface.raw)
+        if !loader
+            .get_physical_device_surface_support(physical, device.adapter.queue_family, surface.raw)
             .map_err(|error| error.to_string())?
         {
             return Err("the selected graphics queue cannot present to this surface".into());
         }
-        let caps = loader.get_physical_device_surface_capabilities(physical, surface.raw)
+        let caps = loader
+            .get_physical_device_surface_capabilities(physical, surface.raw)
             .map_err(|error| error.to_string())?;
-        let formats = loader.get_physical_device_surface_formats(physical, surface.raw)
+        let formats = loader
+            .get_physical_device_surface_formats(physical, surface.raw)
             .map_err(|error| error.to_string())?;
-        let modes = loader.get_physical_device_surface_present_modes(physical, surface.raw)
+        let modes = loader
+            .get_physical_device_surface_present_modes(physical, surface.raw)
             .map_err(|error| error.to_string())?;
         let format = convert::format(config.format).ok_or("unsupported surface texture format")?;
         if !srgb_formats(&formats).contains(&config.format) {
@@ -218,7 +241,10 @@ impl SwapchainGeneration {
         if config.viewFormatCount != 0 && config.viewFormats.is_null() {
             return Err("null surface view format array".into());
         }
-        if slice(config.viewFormats, config.viewFormatCount).iter().any(|entry| *entry != config.format) {
+        if slice(config.viewFormats, config.viewFormatCount)
+            .iter()
+            .any(|entry| *entry != config.format)
+        {
             return Err("native swapchain views use the selected surface format; format reinterpretation is unsupported".into());
         }
         let mode = present_mode(config.presentMode).ok_or("unsupported present mode")?;
@@ -233,8 +259,12 @@ impl SwapchainGeneration {
         }
         let extent = if caps.current_extent.width == u32::MAX {
             vk::Extent2D {
-                width: config.width.clamp(caps.min_image_extent.width, caps.max_image_extent.width),
-                height: config.height.clamp(caps.min_image_extent.height, caps.max_image_extent.height),
+                width: config
+                    .width
+                    .clamp(caps.min_image_extent.width, caps.max_image_extent.width),
+                height: config
+                    .height
+                    .clamp(caps.min_image_extent.height, caps.max_image_extent.height),
             }
         } else {
             caps.current_extent
@@ -249,48 +279,85 @@ impl SwapchainGeneration {
         }
         let slot_count = latency.min(image_count).max(1);
         let loader = khr::swapchain::Device::new(&surface.instance.raw, &device.raw);
-        let maintenance = ext::swapchain_maintenance1::Device::new(&surface.instance.raw, &device.raw);
-        let transform = if caps.supported_transforms.contains(vk::SurfaceTransformFlagsKHR::IDENTITY) {
+        let maintenance =
+            ext::swapchain_maintenance1::Device::new(&surface.instance.raw, &device.raw);
+        let transform = if caps
+            .supported_transforms
+            .contains(vk::SurfaceTransformFlagsKHR::IDENTITY)
+        {
             vk::SurfaceTransformFlagsKHR::IDENTITY
         } else {
             caps.current_transform
         };
-        let old_handle = old.filter(|generation| !generation.native_retired.load(Ordering::Acquire))
+        let old_handle = old
+            .filter(|generation| !generation.native_retired.load(Ordering::Acquire))
             .map_or(vk::SwapchainKHR::null(), |generation| generation.raw);
         let create = vk::SwapchainCreateInfoKHR::default()
-            .surface(surface.raw).min_image_count(image_count)
-            .image_format(format).image_color_space(vk::ColorSpaceKHR::SRGB_NONLINEAR)
-            .image_extent(extent).image_array_layers(1).image_usage(usage)
+            .surface(surface.raw)
+            .min_image_count(image_count)
+            .image_format(format)
+            .image_color_space(vk::ColorSpaceKHR::SRGB_NONLINEAR)
+            .image_extent(extent)
+            .image_array_layers(1)
+            .image_usage(usage)
             .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
-            .pre_transform(transform).composite_alpha(alpha).present_mode(mode)
-            .clipped(true).old_swapchain(old_handle);
+            .pre_transform(transform)
+            .composite_alpha(alpha)
+            .present_mode(mode)
+            .clipped(true)
+            .old_swapchain(old_handle);
         // Vulkan retires oldSwapchain when this call is made, including when
         // creation of the replacement fails. Never pass that retired handle
         // as oldSwapchain a second time.
         if old_handle != vk::SwapchainKHR::null() {
             old.unwrap().native_retired.store(true, Ordering::Release);
         }
-        let raw = loader.create_swapchain(&create, None).map_err(|error| error.to_string())?;
+        let raw = loader
+            .create_swapchain(&create, None)
+            .map_err(|error| error.to_string())?;
         let mut generation = Self {
-            raw, loader, maintenance, device, _surface: surface.native.clone(),
-            extent, format, format_c: config.format, usage: config.usage,
-            images: Vec::new(), present: Vec::new(), slots: Vec::new(),
-            poisoned: AtomicBool::new(false), native_retired: AtomicBool::new(false),
+            raw,
+            loader,
+            maintenance,
+            device,
+            _surface: surface.native.clone(),
+            extent,
+            format,
+            format_c: config.format,
+            usage: config.usage,
+            images: Vec::new(),
+            present: Vec::new(),
+            slots: Vec::new(),
+            poisoned: AtomicBool::new(false),
+            native_retired: AtomicBool::new(false),
         };
-        generation.images = generation.loader.get_swapchain_images(raw).map_err(|error| error.to_string())?;
+        generation.images = generation
+            .loader
+            .get_swapchain_images(raw)
+            .map_err(|error| error.to_string())?;
         if generation.images.is_empty() {
             return Err("Vulkan returned a swapchain without images".into());
         }
         for _ in &generation.images {
-            generation.present.push(generation.device.raw
-                .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
-                .map_err(|error| error.to_string())?);
+            generation.present.push(
+                generation
+                    .device
+                    .raw
+                    .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
+                    .map_err(|error| error.to_string())?,
+            );
         }
         for _ in 0..slot_count {
-            let acquire = generation.device.raw
+            let acquire = generation
+                .device
+                .raw
                 .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
                 .map_err(|error| error.to_string())?;
-            let fence = match generation.device.raw.create_fence(&vk::FenceCreateInfo::default(), None) {
+            let fence = match generation
+                .device
+                .raw
+                .create_fence(&vk::FenceCreateInfo::default(), None)
+            {
                 Ok(fence) => fence,
                 Err(error) => {
                     generation.device.raw.destroy_semaphore(acquire, None);
@@ -298,7 +365,9 @@ impl SwapchainGeneration {
                 }
             };
             generation.slots.push(FrameSlot {
-                acquire, present_fence: fence, submission: AtomicU64::new(0),
+                acquire,
+                present_fence: fence,
+                submission: AtomicU64::new(0),
                 present_pending: AtomicBool::new(false),
             });
         }
@@ -308,12 +377,20 @@ impl SwapchainGeneration {
     unsafe fn slot_ready(&self, index: usize, timeout: u64) -> Result<bool, vk::Result> {
         let slot = &self.slots[index];
         let submission = slot.submission.load(Ordering::Acquire);
-        if submission != 0 && self.device.raw.get_semaphore_counter_value(self.device.timeline)? < submission {
+        if submission != 0
+            && self
+                .device
+                .raw
+                .get_semaphore_counter_value(self.device.timeline)?
+                < submission
+        {
             if timeout == 0 {
                 return Ok(false);
             }
             match self.device.raw.wait_semaphores(
-                &vk::SemaphoreWaitInfo::default().semaphores(&[self.device.timeline]).values(&[submission]),
+                &vk::SemaphoreWaitInfo::default()
+                    .semaphores(&[self.device.timeline])
+                    .values(&[submission]),
                 timeout,
             ) {
                 Err(vk::Result::TIMEOUT) => return Ok(false),
@@ -325,7 +402,11 @@ impl SwapchainGeneration {
                 if timeout == 0 {
                     return Ok(false);
                 }
-                match self.device.raw.wait_for_fences(&[slot.present_fence], true, timeout) {
+                match self
+                    .device
+                    .raw
+                    .wait_for_fences(&[slot.present_fence], true, timeout)
+                {
                     Err(vk::Result::TIMEOUT) => return Ok(false),
                     result => result?,
                 }
@@ -340,7 +421,10 @@ impl SwapchainGeneration {
         if self.poisoned.load(Ordering::Acquire) {
             return Ok(false);
         }
-        let completed = self.device.raw.get_semaphore_counter_value(self.device.timeline)?;
+        let completed = self
+            .device
+            .raw
+            .get_semaphore_counter_value(self.device.timeline)?;
         for slot in &self.slots {
             if slot.submission.load(Ordering::Acquire) > completed {
                 return Ok(false);
@@ -355,17 +439,26 @@ impl SwapchainGeneration {
     }
 
     unsafe fn retire(&self) -> Result<(), vk::Result> {
-        let submission = self.slots.iter().map(|slot| slot.submission.load(Ordering::Acquire))
-            .max().unwrap_or(0);
+        let submission = self
+            .slots
+            .iter()
+            .map(|slot| slot.submission.load(Ordering::Acquire))
+            .max()
+            .unwrap_or(0);
         if submission != 0 {
             self.device.raw.wait_semaphores(
-                &vk::SemaphoreWaitInfo::default().semaphores(&[self.device.timeline]).values(&[submission]),
+                &vk::SemaphoreWaitInfo::default()
+                    .semaphores(&[self.device.timeline])
+                    .values(&[submission]),
                 u64::MAX,
             )?;
         }
-        let fences: Vec<_> = self.slots.iter()
+        let fences: Vec<_> = self
+            .slots
+            .iter()
             .filter(|slot| slot.present_pending.load(Ordering::Acquire))
-            .map(|slot| slot.present_fence).collect();
+            .map(|slot| slot.present_fence)
+            .collect();
         if !fences.is_empty() {
             self.device.raw.wait_for_fences(&fences, true, u64::MAX)?;
         }
@@ -431,7 +524,10 @@ fn present_c(value: vk::PresentModeKHR) -> Option<u32> {
     })
 }
 
-fn alpha_mode(value: u32, supported: vk::CompositeAlphaFlagsKHR) -> Option<vk::CompositeAlphaFlagsKHR> {
+fn alpha_mode(
+    value: u32,
+    supported: vk::CompositeAlphaFlagsKHR,
+) -> Option<vk::CompositeAlphaFlagsKHR> {
     if value == At1HalCompositeAlphaMode_Auto {
         return [
             vk::CompositeAlphaFlagsKHR::OPAQUE,
@@ -455,11 +551,26 @@ fn alpha_mode(value: u32, supported: vk::CompositeAlphaFlagsKHR) -> Option<vk::C
 fn usage_c(flags: vk::ImageUsageFlags) -> u64 {
     let mut usage = 0;
     for (flag, bit) in [
-        (vk::ImageUsageFlags::TRANSFER_SRC, At1HalTextureUsage_CopySrc),
-        (vk::ImageUsageFlags::TRANSFER_DST, At1HalTextureUsage_CopyDst),
-        (vk::ImageUsageFlags::SAMPLED, At1HalTextureUsage_TextureBinding),
-        (vk::ImageUsageFlags::STORAGE, At1HalTextureUsage_StorageBinding),
-        (vk::ImageUsageFlags::COLOR_ATTACHMENT, At1HalTextureUsage_RenderAttachment),
+        (
+            vk::ImageUsageFlags::TRANSFER_SRC,
+            At1HalTextureUsage_CopySrc,
+        ),
+        (
+            vk::ImageUsageFlags::TRANSFER_DST,
+            At1HalTextureUsage_CopyDst,
+        ),
+        (
+            vk::ImageUsageFlags::SAMPLED,
+            At1HalTextureUsage_TextureBinding,
+        ),
+        (
+            vk::ImageUsageFlags::STORAGE,
+            At1HalTextureUsage_StorageBinding,
+        ),
+        (
+            vk::ImageUsageFlags::COLOR_ATTACHMENT,
+            At1HalTextureUsage_RenderAttachment,
+        ),
     ] {
         if flags.contains(flag) {
             usage |= bit;
@@ -501,7 +612,9 @@ pub unsafe extern "C" fn at1HalCreateSurface(
     if context.is_null() {
         return ptr::null_mut();
     }
-    let Some(desc) = descriptor.as_ref() else { return ptr::null_mut() };
+    let Some(desc) = descriptor.as_ref() else {
+        return ptr::null_mut();
+    };
     let instance = clone_handle::<Instance, _>(context);
     if !enabled(&instance, khr::surface::NAME) {
         eprintln!("[at1-vulkan] VK_KHR_surface is not enabled");
@@ -520,43 +633,62 @@ pub unsafe extern "C" fn at1HalCreateSurface(
         }
         At1HalNativeSurfaceKind_Xlib
             if enabled(&instance, khr::xlib_surface::NAME)
-                && !desc.display.is_null() && desc.window != 0 =>
+                && !desc.display.is_null()
+                && desc.window != 0 =>
         {
             khr::xlib_surface::Instance::new(&instance.entry, &instance.raw).create_xlib_surface(
                 &vk::XlibSurfaceCreateInfoKHR::default()
-                    .dpy(desc.display.cast()).window(desc.window as _),
+                    .dpy(desc.display.cast())
+                    .window(desc.window as _),
                 None,
             )
         }
         At1HalNativeSurfaceKind_Xcb
             if enabled(&instance, khr::xcb_surface::NAME)
-                && !desc.display.is_null() && desc.window != 0 && desc.window <= u32::MAX as u64 =>
+                && !desc.display.is_null()
+                && desc.window != 0
+                && desc.window <= u32::MAX as u64 =>
         {
             khr::xcb_surface::Instance::new(&instance.entry, &instance.raw).create_xcb_surface(
                 &vk::XcbSurfaceCreateInfoKHR::default()
-                    .connection(desc.display.cast()).window(desc.window as u32),
+                    .connection(desc.display.cast())
+                    .window(desc.window as u32),
                 None,
             )
         }
         At1HalNativeSurfaceKind_Wayland
             if enabled(&instance, khr::wayland_surface::NAME)
-                && !desc.display.is_null() && !desc.surface.is_null() =>
+                && !desc.display.is_null()
+                && !desc.surface.is_null() =>
         {
-            khr::wayland_surface::Instance::new(&instance.entry, &instance.raw).create_wayland_surface(
-                &vk::WaylandSurfaceCreateInfoKHR::default()
-                    .display(desc.display.cast()).surface(desc.surface.cast()),
-                None,
-            )
+            khr::wayland_surface::Instance::new(&instance.entry, &instance.raw)
+                .create_wayland_surface(
+                    &vk::WaylandSurfaceCreateInfoKHR::default()
+                        .display(desc.display.cast())
+                        .surface(desc.surface.cast()),
+                    None,
+                )
         }
         _ => {
-            eprintln!("[at1-vulkan] unsupported or invalid native surface handle: {}", desc.kind);
+            eprintln!(
+                "[at1-vulkan] unsupported or invalid native surface handle: {}",
+                desc.kind
+            );
             return ptr::null_mut();
         }
     };
     match result {
         Ok(raw) => {
-            let native = Arc::new(NativeSurface { raw, instance: instance.clone() });
-            arc_handle(Arc::new(Surface { raw, instance, native, state: Mutex::default() }))
+            let native = Arc::new(NativeSurface {
+                raw,
+                instance: instance.clone(),
+            });
+            arc_handle(Arc::new(Surface {
+                raw,
+                instance,
+                native,
+                state: Mutex::default(),
+            }))
         }
         Err(error) => {
             eprintln!("[at1-vulkan] creating surface: {error}");
@@ -571,7 +703,9 @@ pub unsafe extern "C" fn at1HalSurfaceGetCapabilities(
     adapter: At1HalAdapter,
     output: *mut At1HalSurfaceCapabilities,
 ) -> At1HalStatus {
-    let Some(out) = output.as_mut() else { return At1HalStatus_Error };
+    let Some(out) = output.as_mut() else {
+        return At1HalStatus_Error;
+    };
     *out = At1HalSurfaceCapabilities::default();
     if surface.is_null() || adapter.is_null() {
         return At1HalStatus_Error;
@@ -587,7 +721,11 @@ pub unsafe extern "C" fn at1HalSurfaceGetCapabilities(
     }
     let loader = &surface.instance.surface_loader;
     let query = || -> Result<_, vk::Result> {
-        if !loader.get_physical_device_surface_support(adapter.raw, adapter.queue_family, surface.raw)? {
+        if !loader.get_physical_device_surface_support(
+            adapter.raw,
+            adapter.queue_family,
+            surface.raw,
+        )? {
             return Err(vk::Result::ERROR_INITIALIZATION_FAILED);
         }
         Ok((
@@ -604,14 +742,21 @@ pub unsafe extern "C" fn at1HalSurfaceGetCapabilities(
         }
     };
     let formats = srgb_formats(&formats).into_boxed_slice();
-    let modes = modes.into_iter().filter_map(present_c).collect::<Vec<_>>().into_boxed_slice();
+    let modes = modes
+        .into_iter()
+        .filter_map(present_c)
+        .collect::<Vec<_>>()
+        .into_boxed_slice();
     let alpha = [
         At1HalCompositeAlphaMode_Opaque,
         At1HalCompositeAlphaMode_Premultiplied,
         At1HalCompositeAlphaMode_Unpremultiplied,
         At1HalCompositeAlphaMode_Inherit,
-    ].into_iter().filter(|mode| alpha_mode(*mode, caps.supported_composite_alpha).is_some())
-        .collect::<Vec<_>>().into_boxed_slice();
+    ]
+    .into_iter()
+    .filter(|mode| alpha_mode(*mode, caps.supported_composite_alpha).is_some())
+    .collect::<Vec<_>>()
+    .into_boxed_slice();
     if formats.is_empty() || modes.is_empty() || alpha.is_empty() {
         return At1HalStatus_Error;
     }
@@ -633,7 +778,10 @@ pub unsafe extern "C" fn at1HalSurfaceCapabilitiesFreeMembers(caps: At1HalSurfac
         (caps.alphaModes, caps.alphaModeCount),
     ] {
         if !pointer.is_null() {
-            drop(Box::from_raw(ptr::slice_from_raw_parts_mut(pointer.cast_mut(), count)));
+            drop(Box::from_raw(ptr::slice_from_raw_parts_mut(
+                pointer.cast_mut(),
+                count,
+            )));
         }
     }
 }
@@ -643,7 +791,11 @@ impl Surface {
     /// presentation. Internal recording/submission leases do not discard it.
     pub fn discard_if_current(&self, texture: &Arc<Texture>) {
         let mut state = self.state.lock();
-        if !state.texture.as_ref().is_some_and(|current| Arc::ptr_eq(current, texture)) {
+        if !state
+            .texture
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, texture))
+        {
             return;
         }
         state.texture = None;
@@ -653,7 +805,10 @@ impl Surface {
         }
         drop(state);
         if let Err(error) = result {
-            texture.device.report_error(At1HalErrorType_Internal, &format!("discard surface acquisition: {error}"));
+            texture.device.report_error(
+                At1HalErrorType_Internal,
+                &format!("discard surface acquisition: {error}"),
+            );
         }
     }
 }
@@ -667,13 +822,12 @@ impl SurfaceState {
     }
 
     unsafe fn reap_retired(&mut self) {
-        self.retired.retain(|generation| {
-            match generation.completed() {
+        self.retired
+            .retain(|generation| match generation.completed() {
                 Ok(completed) => !completed,
                 Err(vk::Result::ERROR_DEVICE_LOST) => false,
                 Err(_) => true,
-            }
-        });
+            });
     }
 }
 
@@ -699,7 +853,9 @@ pub unsafe extern "C" fn at1HalSurfaceConfigure(
     if surface.is_null() {
         return;
     }
-    let Some(config) = configuration.as_ref() else { return };
+    let Some(config) = configuration.as_ref() else {
+        return;
+    };
     if config.device.is_null() {
         return;
     }
@@ -709,7 +865,10 @@ pub unsafe extern "C" fn at1HalSurfaceConfigure(
     state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Error;
     if let Err(error) = state.discard_current() {
         drop(state);
-        device.report_error(At1HalErrorType_Internal, &format!("reconfigure surface: {error}"));
+        device.report_error(
+            At1HalErrorType_Internal,
+            &format!("reconfigure surface: {error}"),
+        );
         return;
     }
     state.reap_retired();
@@ -723,8 +882,10 @@ pub unsafe extern "C" fn at1HalSurfaceConfigure(
         if !Arc::ptr_eq(&old.device, &device) {
             if Arc::strong_count(old) != 1 {
                 drop(state);
-                device.report_error(At1HalErrorType_Validation,
-                    "release old surface views and submissions before changing the Vulkan device");
+                device.report_error(
+                    At1HalErrorType_Validation,
+                    "release old surface views and submissions before changing the Vulkan device",
+                );
                 return;
             }
             // A swapchain from another VkDevice cannot be passed as
@@ -749,7 +910,10 @@ pub unsafe extern "C" fn at1HalSurfaceConfigure(
                 state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Occluded;
             }
             drop(state);
-            device.report_error(At1HalErrorType_Validation, &format!("configure swapchain: {message}"));
+            device.report_error(
+                At1HalErrorType_Validation,
+                &format!("configure swapchain: {message}"),
+            );
         }
     }
 }
@@ -769,7 +933,11 @@ pub unsafe extern "C" fn at1HalSurfaceUnconfigure(surface: At1HalSurface) {
     // Keep the dormant generation while external views still own it, so a
     // subsequent configure can retire its native handle through oldSwapchain.
     // With no external leases it can be destroyed immediately and precisely.
-    if state.generation.as_ref().is_some_and(|generation| Arc::strong_count(generation) == 1) {
+    if state
+        .generation
+        .as_ref()
+        .is_some_and(|generation| Arc::strong_count(generation) == 1)
+    {
         state.generation = None;
     }
 }
@@ -800,20 +968,25 @@ pub unsafe extern "C" fn at1HalSurfaceGetCurrentTexture(
         out.status = state.unavailable;
         return;
     }
-    let Some(generation) = state.generation.clone() else { return };
+    let Some(generation) = state.generation.clone() else {
+        return;
+    };
     if generation.device.lost.load(Ordering::Acquire) {
         return;
     }
     if state.texture.is_some() {
         drop(state);
-        generation.device.report_error(At1HalErrorType_Validation, "surface image is already acquired");
+        generation.device.report_error(
+            At1HalErrorType_Validation,
+            "surface image is already acquired",
+        );
         return;
     }
     state.reap_retired();
     let slot = state.next_slot;
     let timeout = if wait == 0 { 0 } else { ACQUIRE_TIMEOUT_NS };
     match generation.slot_ready(slot, timeout) {
-        Ok(true) => {},
+        Ok(true) => {}
         Ok(false) => {
             out.status = At1HalSurfaceGetCurrentTextureStatus_Timeout;
             return;
@@ -821,36 +994,58 @@ pub unsafe extern "C" fn at1HalSurfaceGetCurrentTexture(
         Err(error) => {
             drop(state);
             if error == vk::Result::ERROR_DEVICE_LOST {
-                generation.device.device_lost("device lost during surface frame admission");
+                generation
+                    .device
+                    .device_lost("device lost during surface frame admission");
             } else {
-                generation.device.report_error(At1HalErrorType_Internal, &format!("surface frame admission: {error}"));
+                generation.device.report_error(
+                    At1HalErrorType_Internal,
+                    &format!("surface frame admission: {error}"),
+                );
             }
             return;
         }
     }
     match generation.loader.acquire_next_image(
-        generation.raw, timeout, generation.slots[slot].acquire, vk::Fence::null(),
+        generation.raw,
+        timeout,
+        generation.slots[slot].acquire,
+        vk::Fence::null(),
     ) {
         Ok((image, suboptimal)) => {
             if image as usize >= generation.images.len() {
                 generation.poisoned.store(true, Ordering::Release);
                 state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Error;
                 drop(state);
-                generation.device.device_lost("driver returned an invalid swapchain image index");
+                generation
+                    .device
+                    .device_lost("driver returned an invalid swapchain image index");
                 return;
             }
             let texture = Arc::new(Texture {
                 raw: generation.images[image as usize],
                 device: generation.device.clone(),
-                size: vk::Extent3D { width: generation.extent.width, height: generation.extent.height, depth: 1 },
-                mip_count: 1, sample_count: 1,
-                format: generation.format, format_c: generation.format_c,
-                usage: generation.usage, view_formats: vec![generation.format],
+                size: vk::Extent3D {
+                    width: generation.extent.width,
+                    height: generation.extent.height,
+                    depth: 1,
+                },
+                mip_count: 1,
+                sample_count: 1,
+                format: generation.format,
+                format_c: generation.format_c,
+                usage: generation.usage,
+                view_formats: vec![generation.format],
                 states: UnsafeCell::new(vec![TextureState::NEW]),
                 storage: TextureStorage::Surface(SurfaceFrame {
-                    surface: Arc::downgrade(&surface), public_refs: AtomicUsize::new(1),
-                    retired: AtomicBool::new(false), generation: generation.clone(),
-                    image, slot, acquire_consumed: AtomicBool::new(false), submission: AtomicU64::new(0),
+                    surface: Arc::downgrade(&surface),
+                    public_refs: AtomicUsize::new(1),
+                    retired: AtomicBool::new(false),
+                    generation: generation.clone(),
+                    image,
+                    slot,
+                    acquire_consumed: AtomicBool::new(false),
+                    submission: AtomicU64::new(0),
                 }),
             });
             state.next_slot = (slot + 1) % generation.slots.len();
@@ -865,7 +1060,9 @@ pub unsafe extern "C" fn at1HalSurfaceGetCurrentTexture(
         }
         Err(error) => {
             out.status = match error {
-                vk::Result::TIMEOUT | vk::Result::NOT_READY => At1HalSurfaceGetCurrentTextureStatus_Timeout,
+                vk::Result::TIMEOUT | vk::Result::NOT_READY => {
+                    At1HalSurfaceGetCurrentTextureStatus_Timeout
+                }
                 vk::Result::ERROR_OUT_OF_DATE_KHR => {
                     state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Outdated;
                     At1HalSurfaceGetCurrentTextureStatus_Outdated
@@ -878,9 +1075,13 @@ pub unsafe extern "C" fn at1HalSurfaceGetCurrentTexture(
             };
             drop(state);
             if error == vk::Result::ERROR_DEVICE_LOST {
-                generation.device.device_lost("device lost during Vulkan image acquisition");
+                generation
+                    .device
+                    .device_lost("device lost during Vulkan image acquisition");
             } else if out.status == At1HalSurfaceGetCurrentTextureStatus_Error {
-                generation.device.report_error(At1HalErrorType_Internal, &format!("acquire image: {error}"));
+                generation
+                    .device
+                    .report_error(At1HalErrorType_Internal, &format!("acquire image: {error}"));
             }
         }
     }
@@ -893,13 +1094,17 @@ pub unsafe extern "C" fn at1HalSurfacePresent(surface: At1HalSurface) -> At1HalS
     }
     let surface = ref_handle::<Surface, _>(surface);
     let mut state = surface.state.lock();
-    let Some(texture) = state.texture.as_ref().cloned() else { return At1HalStatus_Error };
+    let Some(texture) = state.texture.as_ref().cloned() else {
+        return At1HalStatus_Error;
+    };
     let frame = texture.surface_frame().unwrap();
     let generation = &frame.generation;
     if frame.submitted() == 0 || frame.retired.load(Ordering::Acquire) {
         drop(state);
-        generation.device.report_error(At1HalErrorType_Validation,
-            "present requires exactly one successful native submission using the acquired image");
+        generation.device.report_error(
+            At1HalErrorType_Validation,
+            "present requires exactly one successful native submission using the acquired image",
+        );
         return At1HalStatus_Error;
     }
     let slot = &generation.slots[frame.slot];
@@ -908,11 +1113,16 @@ pub unsafe extern "C" fn at1HalSurfacePresent(surface: At1HalSurface) -> At1HalS
     let indices = [frame.image];
     let fences = [slot.present_fence];
     let mut present_fences = vk::SwapchainPresentFenceInfoEXT::default().fences(&fences);
-    let present = vk::PresentInfoKHR::default().wait_semaphores(&semaphores)
-        .swapchains(&swapchains).image_indices(&indices).push_next(&mut present_fences);
+    let present = vk::PresentInfoKHR::default()
+        .wait_semaphores(&semaphores)
+        .swapchains(&swapchains)
+        .image_indices(&indices)
+        .push_next(&mut present_fences);
     let result = {
         let _queue = generation.device.state.lock();
-        generation.loader.queue_present(generation.device.queue, &present)
+        generation
+            .loader
+            .queue_present(generation.device.queue, &present)
     };
     match result {
         Ok(suboptimal) => {
@@ -941,7 +1151,10 @@ pub unsafe extern "C" fn at1HalSurfacePresent(surface: At1HalSurface) -> At1HalS
         Err(error) => {
             state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Error;
             state.texture = None;
-            if matches!(error, vk::Result::ERROR_OUT_OF_HOST_MEMORY | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY) {
+            if matches!(
+                error,
+                vk::Result::ERROR_OUT_OF_HOST_MEMORY | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY
+            ) {
                 // Vulkan guarantees these failures leave the objects and
                 // synchronization primitives unchanged: consume the signal
                 // and release the acquired image without waiting on a fence
@@ -955,9 +1168,13 @@ pub unsafe extern "C" fn at1HalSurfacePresent(surface: At1HalSurface) -> At1HalS
             }
             drop(state);
             if error == vk::Result::ERROR_DEVICE_LOST {
-                generation.device.device_lost("device lost during Vulkan presentation");
+                generation
+                    .device
+                    .device_lost("device lost during Vulkan presentation");
             } else {
-                generation.device.report_error(At1HalErrorType_Internal, &format!("present image: {error}"));
+                generation
+                    .device
+                    .report_error(At1HalErrorType_Internal, &format!("present image: {error}"));
             }
             At1HalStatus_Error
         }
