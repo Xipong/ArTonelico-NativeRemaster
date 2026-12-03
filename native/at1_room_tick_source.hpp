@@ -88,9 +88,36 @@ inline void write_anchor(std::uint32_t object, unsigned offset, std::uint32_t wo
     changed(object, true);
 }
 
-inline void write_extent(std::uint32_t object, unsigned offset, std::uint32_t word) {
-    write_anchor(object, offset, word);
-    if (offset != 12 && offset != 24) at1_room_volume_index::index.changed(object);
+inline void write_extent(std::uint32_t object, at1_room_geometry::Plane plane, std::uint32_t word) {
+    at1_room_geometry::geometry.set(object, plane, word);
+    changed(object, true);
+}
+
+inline void restore_extent(std::uint32_t object, std::uint32_t address) {
+    at1_room_geometry::geometry.put(object, at1_room_geometry::load_extent(address));
+    at1_room_volume_index::index.changed(object);
+    changed(object, true);
+}
+
+inline void translate_extent(Cpu& c, std::uint32_t object, std::uint32_t dx, std::uint32_t dz, std::uint32_t dy) {
+    at1_room_geometry::translate(object, c.fcr31, dx, dz, dy);
+    at1_room_volume_index::index.changed(object);
+    changed(object, true);
+}
+
+inline void apply_motion(Cpu& c, std::uint32_t object) {
+    auto& fp_status = c.fcr31;
+    const auto bias = ld32(0xa10360u), cell_scale = ld32(0xa10364u), step_scale = ld32(0xa10368u);
+    const auto delta = [&](unsigned axis) {
+        return fp::ee::sub(fp_status, ld32(object + 64 + axis), ld32(object + 32 + axis));
+    };
+    const auto dx = fp::ee::div(fp_status, fp::ee::add(fp_status, delta(0), bias), cell_scale);
+    const auto dy = fp::ee::div(fp_status, fp::ee::sub(fp_status, delta(4), bias) ^ fp::kSign, step_scale);
+    const auto dz = fp::ee::div(fp_status, fp::ee::add(fp_status, delta(8), bias), cell_scale);
+    Reg128 transform;
+    ld128(object + 64, transform);
+    st128(object + 32, transform);
+    translate_extent(c, object, dx, dz, dy);
 }
 
 inline void write_attachment_progress(std::uint32_t attachment, unsigned offset, std::uint32_t word) {

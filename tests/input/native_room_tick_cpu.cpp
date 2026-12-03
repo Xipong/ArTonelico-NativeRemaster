@@ -44,8 +44,13 @@ struct Observation {
 };
 
 unsigned object_entries{}, frame{}, rng_draws{};
+bool installed_source{};
 std::vector<Event> events;
 unsigned bits(float value) { return std::bit_cast<unsigned>(value); }
+
+unsigned current_left(std::uint32_t object) {
+    return installed_source ? at1_room_geometry::word(object, at1_room_geometry::Plane::Left) : ld32(object + 4);
+}
 
 void source_service(Cpu& c) {
     const auto arg = c.r[4].w[0];
@@ -69,14 +74,14 @@ void source_service(Cpu& c) {
         events.push_back({frame, c.pc, arg, ld32(attached + 208)});
         break;
     case 0x1b427c:
-        events.push_back({frame, c.pc, arg - 192, ld32(arg - 192 + 4)});
+        events.push_back({frame, c.pc, arg - 192, current_left(arg - 192)});
         break;
     case 0x125e80:
         // The readiness check can publish the mode's completion bit during a tick.
         if (frame % 3 == 2) st64(arg + 144, 0x100000000ull);
         break;
     case 0x125d78:
-        events.push_back({frame, c.pc, arg - 192, ld32(arg - 192 + 4)});
+        events.push_back({frame, c.pc, arg - 192, current_left(arg - 192)});
         st64(arg + 144, 0);
         break;
     case 0x3d5f00: {
@@ -124,6 +129,7 @@ void load_elf(const char* path) {
 }
 
 Observation run(bool installed) {
+    installed_source = installed;
     events.clear();
     object_entries = rng_draws = 0;
     std::memset(g_ram + base, 0, 0x3000);
@@ -165,6 +171,9 @@ Observation run(bool installed) {
     tick::active_room_objects.replace(slots);
     tick::rebuild();
     auto& spatial = at1_room_volume_index::index;
+    for (auto object : {motion, mode2, mode4, first, last, stationary}) {
+        at1_room_geometry::geometry.put(object, at1_room_geometry::load_extent(object + 4));
+    }
     spatial.rebuild();
     check(spatial.cell({1, 0}).at(7) && !spatial.cell({2, 0}).at(7), "mover starts west of the bucket boundary");
 
@@ -175,8 +184,10 @@ Observation run(bool installed) {
             else st64(object + 176, value);
         };
         const auto anchor = [&](auto object, auto offset, auto value) {
-            if (installed && offset == 4) tick::write_extent(object, offset, value);
-            else if (installed) tick::write_anchor(object, offset, value);
+            if (installed && offset == 4) {
+                tick::write_extent(object, at1_room_geometry::Plane::Left, value);
+                spatial.changed(object);
+            } else if (installed) tick::write_anchor(object, offset, value);
             else st32(object + offset, value);
         };
         st16(0xA7A7C8, frame >= 16 && frame <= 31 ? 1 : 0);
@@ -213,13 +224,20 @@ Observation run(bool installed) {
         } while (c.pc & kUnwind);
         check(c.pc == ret && c.r[29].w[0] == stack, "room tick return");
         if (installed && frame < 4) {
-            const auto cells = at1_room_volume_index::cell_bounds(motion);
+            const auto cells = at1_room_geometry::geometry.at(motion).extent.cells();
             check(spatial.cell({1, 0}).at(7) == (cells.left < 2.0f) &&
                   spatial.cell({2, 0}).at(7) == (cells.right >= 2.0f),
                   "motion must republish its spatial coverage before the next query");
             if (frame == 2) check(spatial.cell({2, 0}).at(7), "fixture mover never crossed its spatial boundary");
         }
+        const auto start = observation.states.size();
         observation.states.insert(observation.states.end(), g_ram + base, g_ram + base + 0x3000);
+        if (installed) {
+            check(ld32(motion + 4) == bits(1.95f), "owned movement wrote bounds to the guest record");
+            auto* stored = observation.states.data() + start + motion - base + 4;
+            const auto& extent = at1_room_geometry::geometry.at(motion).extent;
+            std::memcpy(stored, extent.planes.data(), sizeof(extent.planes));
+        }
     }
     observation.events = events;
     observation.object_entries = object_entries;
@@ -237,6 +255,7 @@ std::array<std::uint32_t, 6> script_translation(bool installed) {
     slots[17] = slots[171] = motion;
     tick::active_room_objects.replace(slots);
     auto& spatial = at1_room_volume_index::index;
+    at1_room_geometry::geometry.put(motion, at1_room_geometry::load_extent(motion + 4));
     spatial.rebuild();
     Cpu c{};
     c.budget = 5000;
@@ -254,9 +273,97 @@ std::array<std::uint32_t, 6> script_translation(bool installed) {
         const auto new_cells = spatial.cell({21, 2});
         check(old_cells.next(0) == 256 && new_cells.next(0) == 17 && new_cells.next(18) == 171,
               "the script must translate both memberships of one volume");
+        check(ld32(motion + 4) == bits(1.f), "script translation rewrote guest extent");
+        return at1_room_geometry::geometry.at(motion).extent.planes;
     }
     return {ld32(motion + 4), ld32(motion + 8), ld32(motion + 12),
             ld32(motion + 16), ld32(motion + 20), ld32(motion + 24)};
+}
+
+std::pair<std::array<std::uint32_t, 6>, std::array<std::uint32_t, 3>> construct_volume(bool installed) {
+    constexpr auto resource = motion + 0x300;
+    constexpr unsigned kind = 430;
+    st16(resource, kind);
+    for (unsigned axis = 0; axis < 3; ++axis) {
+        st32(resource + 4 + 4 * axis, bits(5.5f + float(axis)));
+        st32(resource + 16 + 4 * axis, axis == 1 ? bits(13.f) : ld32(0xa100b0));
+        st32(0x7ed570 + 40 * kind + 4 + 4 * axis, bits(float(axis) + 1.0f));
+    }
+    if (installed) {
+        for (unsigned axis = 0; axis < 6; ++axis) st32(motion + 4 + 4 * axis, 0xdeadbeefu);
+    }
+    Cpu c{};
+    c.budget = 5000;
+    c.pc = 0x1b8f18;
+    set32(c.r[4], motion);
+    set32(c.r[5], resource);
+    set32(c.r[29], stack);
+    set32(c.r[31], ret);
+    (installed ? native::run : original::run)(c);
+    check(c.pc == ret && c.r[29].w[0] == stack, "room extent construction did not return");
+    if (installed) check(ld32(motion + 4) == 0xdeadbeefu, "constructor copied its native extent to guest RAM");
+    const auto extent = installed ? at1_room_geometry::geometry.at(motion).extent :
+                                    at1_room_geometry::load_extent(motion + 4);
+    return {extent.planes, {ld32(motion + 32), ld32(motion + 36), ld32(motion + 40)}};
+}
+
+using PlaneWords = std::array<std::uint32_t, 6>;
+
+std::pair<PlaneWords, PlaneWords> script_extent_snapshot(bool installed, bool pair, bool crosses_event) {
+    using namespace at1_room_geometry;
+    constexpr auto companion = motion + 0x800;
+    const Extent first_extent{{bits(1.f), bits(2.f), bits(3.f), bits(4.f), bits(5.f), bits(6.f)}};
+    const Extent second_extent{{bits(8.f), bits(9.f), bits(10.f), bits(11.f), bits(12.f), bits(13.f)}};
+    const auto set = [&](std::uint32_t object, const Extent& extent) {
+        if (installed) {
+            geometry.put(object, extent);
+        } else {
+            for (unsigned i = 0; i < extent.planes.size(); ++i) st32(object + 4 + i * 4, extent.planes[i]);
+        }
+    };
+    set(motion, first_extent);
+    set(companion, second_extent);
+    ActiveRoomObjects::Slots slots{};
+    slots[17] = motion;
+    slots[170] = companion;
+    tick::active_room_objects.replace(slots);
+    if (installed) at1_room_volume_index::index.rebuild();
+
+    Cpu c{};
+    c.budget = crosses_event ? 5 : 5000;
+    c.pc = pair ? 0x1c4010 : 0x1c3710;
+    set32(c.r[13], motion + 576);
+    set32(c.r[14], stack + (pair ? 80 : 64));
+    set32(c.r[15], motion);
+    set32(c.r[16], motion);
+    set32(c.r[17], companion);
+    set32(c.r[29], stack);
+    set32(c.r[31], ret);
+    const auto run = installed ? native::run : original::run;
+    run(c);
+    auto other_at_capture = second_extent;
+    if (crosses_event) {
+        check(c.pc == ((pair ? 0x1c4010u : 0x1c3710u) | kUnwind), "snapshot lost the script scheduler boundary");
+        set(motion, second_extent);
+        if (pair) {
+            other_at_capture.planes[0] = bits(7.f);
+            set(companion, other_at_capture);
+        }
+        c.pc &= ~kUnwind;
+        run(c);
+    }
+    check(c.pc == ret, "authored geometry snapshot did not complete");
+    // The scenario queue may move both objects before its caller resumes.
+    set(motion, second_extent);
+    if (pair) set(companion, first_extent);
+    c.pc = pair ? 0x1c48b4 : 0x1c3dec;
+    run(c);
+    const auto read = [&](std::uint32_t object) {
+        return installed ? geometry.at(object).extent.planes : load_extent(object + 4).planes;
+    };
+    check(c.pc == ret && read(motion) == first_extent.planes, "authored geometry snapshot was lost");
+    check(read(companion) == other_at_capture.planes, "paired snapshot used a companion extent from before the event");
+    return {read(motion), read(companion)};
 }
 
 } // namespace fixture
@@ -271,6 +378,15 @@ int main(int argc, char** argv) {
     check(old.states == installed.states, "room bounds, pose, animation and ambient state");
     const auto authored_translation = script_translation(false);
     check(authored_translation == script_translation(true), "script translation changed authored room bounds");
+    const auto authored_extent = construct_volume(false);
+    check(authored_extent == construct_volume(true), "default or explicit bounds changed the model anchor");
+    for (bool paired : {false, true}) {
+        for (bool crosses_event : {false, true}) {
+            const auto snapshot = script_extent_snapshot(false, paired, crosses_event);
+            check(snapshot == script_extent_snapshot(true, paired, crosses_event),
+                  "script resuming after input lost the authored extent");
+        }
+    }
     check(installed.object_entries < old.object_entries / 2, "steady objects still enter the tick");
     check(std::any_of(installed.events.begin(), installed.events.end(), [](const Event& e) {
         return e.stage == 0x170be0 && e.owner == first && e.value == 144;

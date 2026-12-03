@@ -70,8 +70,6 @@ FLAGS = {
     'unit_0030.cpp': (0x1C04E0,),
     'unit_0032.cpp': (0x1C8F54, 0x1C95E8, 0x1C9704),
 }
-ANCHOR = (0x1BA518, 0x1BA570, 0x1BA5C8, 0x1BA620, 0x1BA67C, 0x1BA6D8, 0x1BA72C,
-          0x1BA858, 0x1BA8F8, 0x1BA998, 0x1BAA38, 0x1BAADC, 0x1BAB80, 0x1BAC1C)
 MOTION_EVENTS = {
     'unit_002C.cpp': ((0x1B239C, 'ld32(c.r[29].w[0] + 8u)'), (0x1B3678, 'c.r[19].w[0]')),
     'unit_002E.cpp': ((0x1BAD64, 'c.r[18].w[0]'), (0x1BAD6C, 'c.r[19].w[0]')),
@@ -196,10 +194,6 @@ def native_admission(source):
         '    c.budget -= 2;\n    { c.r[31].sd[0] = static_cast<std::int32_t>(0x001BAED0u);')
     native = after_label(native, 0x1BAED0, f'if (!{API}admit_motion(c, c.r[16].w[0])) goto L_001BAED8;')
     native = after_label(native, 0x1BB0FC, f'if (!{API}admit_visual(c, c.r[16].w[0], c.r[15].d[0])) goto L_001BB2DC;')
-    native = substitute(native, '    st128((c.r[14].w[0]) & ~15u, c.r[8]);\n',
-                        '    st128((c.r[14].w[0]) & ~15u, c.r[8]);\n'
-                        '    ps2::at1_room_volume_index::index.changed(c.r[16].w[0]);\n'
-                        f'    {API}changed(c.r[16].w[0], true);\n')
     return substitute(source, original, native)
 
 
@@ -237,23 +231,8 @@ def instrument_unit(source, unit):
         source = native_admission(source)
         source = rewrite_stores(source, 0x1B8DC0, r'st8\(\((c\.r\[15\]\.w\[0\] \+ 33u)\), ',
                                 rf'{API}write_ambient_timer(\1, ')
-        for pc in ANCHOR:
-            writer = 'write_extent' if pc <= 0x1BA72C else 'write_anchor'
-            source = rewrite_stores(source, pc,
-                                    r'st32\(\((c\.r\[(?:4|18|19)\]\.w\[0\]) \+ (4|8|12|16|20|24)u\), ',
-                                    rf'{API}{writer}(\1, \2u, ')
-        # The paired-door command writes both records before either callback.
-        source = after_label(source, 0x1BAC20,
-                             'ps2::at1_room_volume_index::index.changed(c.r[18].w[0]);\n'
-                             '    ps2::at1_room_volume_index::index.changed(c.r[19].w[0]);')
         for pc, owner in ((0x1BA094, 17), (0x1B9FB0, 18), (0x1BADC0, 4)):
             source = after_label(source, pc, f'{API}changed(c.r[{owner}].w[0], true);')
-    elif unit == 'unit_002F.cpp':
-        source = rewrite_stores(source, 0x1BD878,
-                                r'st32\(\((c\.r\[16\]\.w\[0\]) \+ (4|8|12|16|20|24)u\), ',
-                                rf'{API}write_anchor(\1, \2u, ')
-        store = f'    {API}write_anchor(c.r[16].w[0], 24u, c.f[22]);\n'
-        source = substitute(source, store, store + '    ps2::at1_room_volume_index::index.changed(c.r[16].w[0]);\n')
     elif unit == 'unit_0032.cpp':
         for pc in (0x1CB0C8, 0x1CB114, 0x1CB1FC, 0x1CB248, 0x1CB278):
             source = rewrite_stores(source, pc,

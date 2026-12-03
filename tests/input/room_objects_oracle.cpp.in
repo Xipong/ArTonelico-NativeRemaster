@@ -12,6 +12,7 @@ constexpr std::uint32_t Return = 0x100100, A = 0x1400000, B = A + 0x400, C = B +
 std::vector<std::uint32_t> visits;
 bool yield_once;
 bool move_on_refill;
+bool installed_contact;
 
 void check(bool valid, const char* message) {
     if (!valid) throw std::runtime_error(message);
@@ -28,8 +29,15 @@ void watch_hit(std::uint32_t, std::uint32_t, const char*) { throw std::runtime_e
 bool preempt(Cpu& c) {
     c.budget = 100000;
     if (std::exchange(move_on_refill, false)) {
-        at1_room_tick_source::write_extent(A, 4, std::bit_cast<std::uint32_t>(3.15f));
-        at1_room_tick_source::write_extent(A, 16, std::bit_cast<std::uint32_t>(4.15f));
+        using at1_room_geometry::Plane;
+        if (installed_contact) {
+            at1_room_tick_source::write_extent(A, Plane::Left, std::bit_cast<std::uint32_t>(3.15f));
+            at1_room_tick_source::write_extent(A, Plane::Right, std::bit_cast<std::uint32_t>(4.15f));
+            at1_room_volume_index::index.changed(A);
+        } else {
+            st32(A + 4, std::bit_cast<std::uint32_t>(3.15f));
+            st32(A + 16, std::bit_cast<std::uint32_t>(4.15f));
+        }
     }
     return std::exchange(yield_once, false);
 }
@@ -42,6 +50,7 @@ STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,s
 void unit_002F(Cpu& c, unsigned entry, unsigned) {
     if (entry == 29) {
         visits.push_back(c.r[4].w[0]);
+        if (installed_contact) goto native_001BD2EC;
         goto L_001BD2EC;
     }
     if (entry != 20) throw std::runtime_error("unexpected room object receiver");
@@ -49,6 +58,7 @@ void unit_002F(Cpu& c, unsigned entry, unsigned) {
     c.pc = c.r[31].w[0];
     return;
 @CELL_CONTACT@
+@NATIVE_CELL_CONTACT@
 }
 
 void unit_0026(Cpu& c, unsigned entry, unsigned) {
@@ -120,6 +130,7 @@ std::vector<std::uint32_t> support(bool host, bool suspend = false) {
 }
 
 std::pair<unsigned, unsigned> interaction_cell(bool host, unsigned address, bool suspend = false, bool move = false) {
+    installed_contact = host;
     auto c = cpu();
     const auto frame = Stack - 128;
     const auto result = Room + 1032;
@@ -160,6 +171,7 @@ int main() {
         st32(room + 8, std::bit_cast<std::uint32_t>(0.f));
         st32(room + 16, std::bit_cast<std::uint32_t>(left + 1.f));
         st32(room + 20, std::bit_cast<std::uint32_t>(1.f));
+        at1_room_geometry::geometry.put(room, at1_room_geometry::load_extent(room + 4));
     };
     auto& spatial = at1_room_volume_index::index;
     set_extent(A, 1.0f);
@@ -187,6 +199,7 @@ int main() {
     native(retire, 0x1B0B04);
     check(support(true).empty(), "retirement left live room objects");
     check(spatial.cell({1, 0}).next(0) == 256, "retirement left a spatial candidate");
+    set_extent(A, 50.0f);
     set_extent(B, 40.0f);
     assign({{199, B}});
     check(support(true) == std::vector<std::uint32_t>({B}), "same-address room reload reused stale membership");
@@ -216,6 +229,7 @@ int main() {
         st16(room + 172, 2);
         st32(room + 176, 0x100);
         st32(room + 24, std::bit_cast<std::uint32_t>(4.0f));
+        at1_room_geometry::geometry.put(room, at1_room_geometry::load_extent(room + 4));
     }
     st8(0x7ed570 + 40 * 2 + 39, 1);
     assign({{12, A}, {71, A}, {93, B}, {139, C}, {240, A}});
@@ -231,4 +245,13 @@ int main() {
     const auto indexed_refill = interaction_cell(true, 0x1B1D94, false, true);
     check(authored_refill.first == A && indexed_refill == authored_refill && !move_on_refill,
           "cell interaction reused candidates across a non-unwinding author event");
+    check(ld32(A + 4) == std::bit_cast<std::uint32_t>(-20.0f),
+          "the owned volume wrote a duplicate extent into guest RAM");
+
+    at1_room_objects_source::retire_allocation(A);
+    check(at1::field::active_room_objects.find(A) == -1, "allocation retirement left script slots at a freed object");
+    set_extent(A, 40);
+    assign({{12, A}});
+    check(spatial.cell({3, 0}).next(0) == 256 && spatial.cell({40, 0}).next(0) == 12,
+          "an allocation address retained the previous object's extent");
 }

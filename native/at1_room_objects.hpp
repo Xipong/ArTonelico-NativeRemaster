@@ -99,6 +99,17 @@ public:
 
     const Slots& slots() const { return slots_; }
 
+    bool erase(Object object) {
+        const auto [first, last] = memberships(object);
+        if (first == last) return false;
+        for (auto it = first; it != last; ++it) {
+            slots_[it->second] = 0;
+            occupied_.set(it->second, false);
+        }
+        memberships_.erase(first, last);
+        return true;
+    }
+
     void replace(const Slots& slots) {
         slots_ = slots;
         occupied_ = {};

@@ -86,6 +86,21 @@ inline void retire() {
     at1_room_volume_index::index.clear();
 }
 
+inline void retire_allocation(std::uint32_t address) {
+    if (!at1_room_geometry::geometry.erase(address)) return;
+    const auto [first, last] = active_room_objects.memberships(address);
+    for (auto it = first; it != last; ++it) {
+        at1_room_volume_index::index.erase(it->second);
+        ::at1::field::room_tick.erase(it->second);
+    }
+    active_room_objects.erase(address);
+}
+
+inline void retire_timeline() {
+    retire();
+    at1_room_geometry::geometry.clear();
+}
+
 inline void clear(Cpu& c) {
     retire();
     c.budget -= 6 + 9 * int(ActiveRoomObjects::slot_count);
@@ -108,12 +123,8 @@ inline void state(state::Stream& stream) {
     stream.tag("roomobjs");
     auto slots = active_room_objects.slots();
     stream.pod(slots);
+    at1_room_geometry::geometry.state(stream, slots);
     if (stream.loading()) {
-        for (auto object : slots) {
-            if (object && ((object & 15u) || object > kRamSize - 624)) {
-                throw std::runtime_error("invalid active room object in checkpoint");
-            }
-        }
         active_room_objects.replace(slots);
         at1_room_tick_source::rebuild();
         at1_room_volume_index::index.rebuild();

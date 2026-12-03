@@ -230,6 +230,7 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_room_objects.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_room_objects_source.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_room_volume_index.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_room_geometry.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_room_tick.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_room_tick_source.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_field_movement.hpp"

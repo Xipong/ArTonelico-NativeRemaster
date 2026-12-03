@@ -126,8 +126,13 @@ def test_retail_room_object_membership(tmp_path, monkeypatch):
     original = (raw / 'unit_002C.cpp').read_text()
     template = (ROOT / 'tests/input/room_objects_oracle.cpp.in').read_text()
     src = tmp_path / 'room-objects-retail.cpp'
-    leaf = part((raw / 'unit_002F.cpp').read_text(), 0x1BD2EC, 0x1BD3A4)
+    room_unit = 'unit_002F.cpp'
+    stock_geometry = (raw / room_unit).read_text()
+    native_geometry = resources.room_geometry.instrument_unit(stock_geometry, room_unit)
+    leaf = part(stock_geometry, 0x1BD2EC, 0x1BD3A4)
+    native_leaf = part(native_geometry, 0x1BD2EC, 0x1BD3A4).replace('L_', 'native_')
     src.write_text(template.replace('@CELL_CONTACT@', leaf)
+                   .replace('@NATIVE_CELL_CONTACT@', native_leaf)
                    .replace('@ORIGINAL@', ''.join(part(original, *span) for span in spans))
                    .replace('@NATIVE@', ''.join(part(native['unit_002C.cpp'], *span) for span in spans)))
     cpp_consumer(src, tmp_path)

@@ -59,6 +59,7 @@ def built_state_machine(tmp_path_factory):
                   'at1_room_tick_source.hpp',
                   'at1_field_collision.hpp', 'at1_field_grid.hpp', 'at1_geometry.hpp',
                   'at1_hse_timeline.hpp', 'at1_room_objects.hpp', 'at1_room_objects_source.hpp',
+                  'at1_room_geometry.hpp', 'at1_room_volume_index.hpp',
                   'at1_scene_registry.hpp', 'at1_card_service.hpp')), *sources]
     hashes = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
     source = inputs[0].read_text()

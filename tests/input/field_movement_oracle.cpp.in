@@ -100,6 +100,7 @@ void set_room(unsigned object, Bounds bounds, float bottom, float top, unsigned 
     st16(object + 172, static_cast<std::uint16_t>(mode));
     st32(0x7ed570 + 40 * mode + 36, mode << 21);
     st32(object + 176, flags);
+    ps2::at1_room_geometry::geometry.put(object, ps2::at1_room_geometry::load_extent(object + 4));
 }
 
 void publish_volumes(const at1::field::ActiveRoomObjects::Slots& slots) {

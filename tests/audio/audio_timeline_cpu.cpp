@@ -48,7 +48,7 @@ namespace ps2::at1_archive_io { void reset() {} }
 namespace ps2::at1_game_cadence { void reset() {} }
 namespace ps2::at1_field_rooms { struct Rooms { void clear() {} } rooms; }
 namespace ps2::at1_scene_lists::stage_environment { void reset_source() {} }
-namespace ps2::at1_room_objects_source { void retire() {} }
+namespace ps2::at1_room_objects_source { void retire_timeline() {} }
 namespace ps2::at1_battle_targets { struct Encounter { void clear() {} } encounter; }
 namespace ps2::at1_battle_initiative { struct Encounter { void clear() {} } encounter; }
 namespace ps2::at1_card_service { void reset() {} }

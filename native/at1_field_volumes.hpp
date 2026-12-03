@@ -17,14 +17,10 @@ struct RoomVolume {
     float bottom_step, top_step;
     unsigned mode;
     std::uint32_t flags;
+    Bounds world;
 
     [[nodiscard]] bool enabled() const { return (flags & 0x300u) == 0x300u; }
     [[nodiscard]] bool walkable_surface() const { return flags & 0xc00u; }
-
-    [[nodiscard]] Bounds world_bounds() const {
-        return {source_cell_axis(cells.left), source_cell_axis(cells.near),
-                source_cell_axis(cells.right), source_cell_axis(cells.far)};
-    }
 
     [[nodiscard]] bool covers(CellIndex cell, int lower, int upper) const {
         return enabled() && cells.left <= cell.x && cell.x < cells.right &&
@@ -81,7 +77,7 @@ struct NpcVolume {
     if (!room.enabled() || !room.walkable_surface()) return incumbent;
     const auto height = source_height_step(room.top_step);
     if (height < actor.position.y - kHeightUnit || incumbent <= height) return incumbent;
-    if (disk_overlaps(room.world_bounds().contour(), {}, actor.position.horizontal(), actor.radius)) return height;
+    if (disk_overlaps(room.world.contour(), {}, actor.position.horizontal(), actor.radius)) return height;
     return incumbent;
 }
 
@@ -127,7 +123,7 @@ bool resolve_room_contact(const ActorMovement& actor, const RoomVolume& room, Po
         return false;
     }
 
-    const auto contour = room.world_bounds().contour();
+    const auto contour = room.world.contour();
     bool may_touch_corner = false;
     const auto contact = nearest_edge(contour, candidate.horizontal(), actor.radius, may_touch_corner);
     if (contact) {

@@ -156,7 +156,7 @@ SLICE_NATIVE_SOURCES = {
     'at1_native_controller.hpp', 'at1_native_controller.cpp',
     'at1_card_service.hpp', 'at1_card_service.cpp',
     'at1_field_grid.hpp', 'at1_field_collision.hpp', 'at1_field_collision_source.hpp', 'at1_field_support.hpp',
-    'at1_room_objects.hpp', 'at1_room_objects_source.hpp', 'at1_room_volume_index.hpp',
+    'at1_room_objects.hpp', 'at1_room_objects_source.hpp', 'at1_room_volume_index.hpp', 'at1_room_geometry.hpp',
     'at1_room_tick.hpp', 'at1_room_tick_source.hpp',
     'at1_field_movement.hpp', 'at1_field_movement_source.hpp', 'at1_field_volumes.hpp',
     'at1_resource_manifest.hpp', 'at1_event_script.hpp', 'at1_event_script.cpp', 'at1_event_executor.cpp', 'at1_event_state.hpp',

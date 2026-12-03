@@ -41,8 +41,10 @@ inline void write_position(std::uint32_t address, const motion::Position& positi
     if ((flags & 0x300u) != 0x300u) return {.flags = flags};
     unsigned mode = 0;
     if (read_contact_mode) mode = (ld32(at1_room_volume_index::descriptor(address) + 36u) >> 21u) & 3u;
-    return {at1_room_volume_index::cell_bounds(address),
-            read_float(address + 12), read_float(address + 24), mode, flags};
+    using namespace at1_room_geometry;
+    const auto& volume = geometry.at(address);
+    return {volume.extent.cells(), volume.extent.coordinate(Plane::Bottom), volume.extent.coordinate(Plane::Top),
+            mode, flags, volume.world};
 }
 
 [[nodiscard]] inline const motion::CollisionField* read_field(std::uint32_t map) {
@@ -71,7 +73,7 @@ public:
         return for_room_objects(at1_room_volume_index::index.disk(probe.horizontal(), actor.radius), [&](auto object) {
             const auto room = read_room_volume(object, true);
             return motion::room_volume_active(actor, probe, room) &&
-                   motion::disk_overlaps(room.world_bounds().contour(), {}, probe.horizontal(), actor.radius);
+                   motion::disk_overlaps(room.world.contour(), {}, probe.horizontal(), actor.radius);
         });
     }
 
