@@ -219,6 +219,8 @@ def main():
             selected = env | {'AT1_AUTHORED_DEPTH_SNAPSHOT_QA': '1'}
         submit_modes = ('0', '1') if fixture == 'resident-materials' else ('0',)
         configs = [(mode, {}) for mode in submit_modes]
+        if fixture == 'native-qmap-raster-depth':
+            configs.append(('0', {'AT1_QMAP_RASTER_DEPTH_QA': '1'}))
         if fixture == 'native-world-pso-diagnostics':
             configs.extend(('0', setting) for setting in ({'PS2_HW_PIPELINE_LOG': '1'}, {'PS2_HITCH_LOG': '30'}))
         for submit_mode, diagnostic_env in configs:
