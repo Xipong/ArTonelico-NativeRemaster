@@ -1214,7 +1214,20 @@ fn emit_stage(
         );
     }
     let words = if shader.ordered_fragment {
-        shader.source.emit(&entry.name, constants, binding_map)?
+        let words = shader.source.emit(&entry.name, constants, binding_map)?;
+        // Write the exact specialized module before entering any native shader
+        // or pipeline creation call. The ICD may terminate the process there.
+        if let Some(path) = std::env::var_os("AT1_HAL_ORDERED_SPIRV_DUMP") {
+            let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+            match std::fs::write(&path, bytes) {
+                Ok(()) => eprintln!(
+                    "[at1-vulkan] ordered SPIR-V entry={} dumped to {:?}",
+                    entry.name, path
+                ),
+                Err(error) => eprintln!("[at1-vulkan] ordered SPIR-V dump failed: {error}"),
+            }
+        }
+        words
     } else {
         let (module, info) = naga::back::pipeline_constants::process_overrides(
             &shader.source.module,
