@@ -1,10 +1,11 @@
-#include "at1_battle_initiative_source.hpp"
+#include "at1_battle_admission_source.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/state.hpp"
 
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <utility>
 #include <vector>
 
 namespace ps2 {
@@ -28,6 +29,10 @@ constexpr auto SeedBase = 0x910000, Seed = SeedBase + 168;
 constexpr auto Sprite = 0x4a33d8u;
 constexpr auto Button = 0x00ae0000 - 5592;
 std::vector<std::array<std::uint32_t, 4>> calls;
+UnitFn running_battle{};
+bool refresh_controller{}, wait_for_battle_frame{};
+std::uint32_t next_held{}, next_pressed{};
+void observe_during_battle_frame(Cpu &, unsigned);
 
 void check(bool value, const char *why) { if (!value) throw std::runtime_error(why); }
 void finish(Cpu &c) { c.pc = c.r[31].w[0]; }
@@ -38,6 +43,10 @@ void battle_update(Cpu &c) {
 void unit_0001(Cpu &c, unsigned entry, unsigned) {
     check(entry == 391, "battle input service");
     calls.push_back({entry});
+    if (refresh_controller) {
+        st32(Button, next_held);
+        st32(Button + 8, next_pressed);
+    }
     finish(c);
 }
 void unit_0004(Cpu &c, unsigned entry, unsigned) {
@@ -61,10 +70,15 @@ void unit_001F(Cpu &c, unsigned entry, unsigned) {
     if (entry == 226) calls.push_back({ld16(Sprite + 8), ld32(Sprite + 68)});
     finish(c);
 }
-void unit_0033(Cpu &c, unsigned entry, unsigned) {
-    check(entry == 436, "battle task check");
-    set32(c.r[2], 0);
+void unit_0033(Cpu &c, unsigned entry, unsigned depth) {
+    check(entry == 436 || entry == 418, "battle task check");
     calls.push_back({entry});
+    if (entry == 436 && wait_for_battle_frame) {
+        observe_during_battle_frame(c, depth);
+        return;
+    }
+    if (entry == 418) st32(Button, 0);
+    set32(c.r[2], 0);
     finish(c);
 }
 void unit_0036(Cpu &c, unsigned entry, unsigned) {
@@ -73,10 +87,15 @@ void unit_0036(Cpu &c, unsigned entry, unsigned) {
     calls.push_back({entry, c.r[4].w[0]});
     finish(c);
 }
+void publish_battle_frame(Cpu &c) {
+    calls.push_back({0x1ceb80, c.r[4].w[0]});
+    finish(c);
+}
 
 #include "sources.hpp"
 
 auto &timeline() { return initiative::encounter.require(Q); }
+auto &admission() { return initiative::encounter.admission(B); }
 
 unsigned sequence;
 
@@ -89,6 +108,7 @@ int invoke(UnitFn unit, unsigned entry, int a1, int a2, int a3, unsigned a0) {
     cpu.r[7].sd[0] = a3;
     cpu.r[29].d[0] = 0x1f00000;
     cpu.r[31].d[0] = 0x55555550;
+    running_battle = unit;
     unit(cpu, entry, 0);
     check(cpu.pc == 0x55555550 && cpu.r[29].w[0] == 0x1f00000, "initiative caller continuation");
     return cpu.r[2].sw[0];
@@ -97,6 +117,11 @@ int invoke(UnitFn unit, unsigned entry, int a1, int a2, int a3, unsigned a0) {
 void compare() {
     check(timeline().size() == ld32(Q + 828), "initiative row count");
     check(timeline().acting() == std::int32_t(ld32(Q + 836)), "selected actor");
+    const auto flags = ld32(Q + 2608);
+    check(admission().initiative_visible() == bool(flags & 1u) &&
+          admission().interrupt_requested() == bool(flags & 2u) &&
+          admission().song_action() == bool(flags & 4u) &&
+          admission().interrupt_allowed() == bool(flags & 8u), "battle admission state");
     for (unsigned i = 0; i < timeline().size(); ++i) {
         const auto &row = timeline().row(i);
         const std::int32_t fields[]{row.remaining, row.actions, row.actor, row.portrait,
@@ -116,22 +141,31 @@ void paired(unsigned entry, int a1 = 0, int a2 = 0, int a3 = 0, bool returns = f
     sequence = entry;
     calls.clear();
     const auto saved_seed = ld64(Seed);
-    const auto saved_flags = ld64(Q + 2608);
+    const auto previous_input = ld64(Button);
+    const auto previous_cancel = ld32(Button + 8);
+    const auto previous_exit = ld64(B + targets::combatant_count);
     const auto input = entry == entry_1e6cd8 || entry == entry_1e7598;
     const auto old = invoke(retail::unit_0039, entry, input ? Q : a1, a2, a3, input ? 0xade9c0 : Q);
     const auto emitted = calls;
     const auto seed = ld64(Seed);
     const auto flags = ld64(Q + 2608);
+    const auto exits = ld64(B + targets::combatant_count);
     std::array<std::uint8_t, 848> reservation;
     std::memcpy(reservation.data(), g_ram + Q, reservation.size());
     st64(Seed, saved_seed);
-    st64(Q + 2608, saved_flags);
+    st64(Button, previous_input);
+    st32(Button + 8, previous_cancel);
+    st64(B + targets::combatant_count, previous_exit);
+    constexpr auto unused = 0x6ab58923f232e700ull;
+    st64(Q + 2608, unused);
     calls.clear();
     const auto actual = invoke(native::unit_0039, entry, input ? Q : a1, a2, a3, input ? 0xade9c0 : Q);
     check(!returns || actual == old, "initiative query result");
     check(seed == ld64(Seed), "shared RNG ordering");
-    if (flags != ld64(Q + 2608) || calls != emitted) {
-        std::cerr << "operation " << entry << " flags " << flags << '/' << ld64(Q + 2608) << '\n';
+    check(ld64(Q + 2608) == unused, "native admission wrote the retired packed state");
+    st64(Q + 2608, flags);
+    if (exits != ld64(B + targets::combatant_count) || calls != emitted) {
+        std::cerr << "operation " << entry << " exit " << exits << '/' << ld64(B + targets::combatant_count) << '\n';
         for (auto *events : {&emitted, static_cast<const decltype(calls) *>(&calls)}) {
             std::cerr << "calls:";
             for (const auto &event : *events)
@@ -152,6 +186,29 @@ void begin() {
     initiative::encounter.clear();
     initiative::encounter.begin(B);
     paired(entry_1e69ec);
+}
+
+void set_modes(unsigned bits) {
+    st64(Q + 2608, bits);
+    admission().start(false);
+    admission().show_initiative(bits & 1);
+    if (bits & 2) admission().request_interrupt();
+    admission().set_song_action(bits & 4);
+    admission().allow_interrupt(bits & 8);
+}
+
+void script_mode(unsigned command, unsigned enabled) {
+    constexpr auto arguments = 0x910800;
+    constexpr unsigned slot = 2;
+    st8(arguments + slot * 4 + 4, std::uint8_t(enabled));
+    invoke(retail::script_writer, command, arguments, slot, 0, 0);
+    const auto flags = ld64(Q + 2608);
+    constexpr auto unused = 0xf6a514be8347e80aull;
+    st64(Q + 2608, unused);
+    invoke(native::script_writer, command, arguments, slot, 0, 0);
+    check(ld64(Q + 2608) == unused, "native battle script wrote the retired flags");
+    st64(Q + 2608, flags);
+    compare();
 }
 
 void initial(unsigned count) {
@@ -207,7 +264,7 @@ int main(int argc, char **argv) {
         paired(entry_1e7b58, 100, 0, 0, true);
         paired(entry_1e7c6c, 5);
         paired(entry_1e7d68, 100);
-        st64(Q + 2608, 1);
+        set_modes(1);
         for (unsigned i = 0; i < 10; ++i) {
             paired(entry_1e6b34);
             paired(entry_1e6cd8);
@@ -225,12 +282,63 @@ int main(int argc, char **argv) {
         st32(forced + 36, 110);
         st8(forced + 35815, 1);
         st8(forced + 35817, 1);
-        st64(Q + 2608, 10);
+        set_modes(10);
         paired(entry_1e7598);
         check(timeline().acting() == 110 && timeline().time(110) == 0, "forced actor sequence");
         paired(entry_1e720c, 101, 401, 0, true);
         paired(entry_1e70f4, 102, 0, 0, true);
         paired(entry_1e7050, 401, 0, 0, true);
+
+        begin();
+        const auto front = targets::combatant_address(B, 0);
+        const auto singer = targets::combatant_address(B, 1);
+        st16(B + targets::combatant_count, 2);
+        for (auto [address, id] : {std::pair{front, 200u}, std::pair{singer, 201u}}) {
+            st8(address + 35817, 1);
+            st32(address + 36, id);
+        }
+        st8(singer + 35815, 1);
+        paired(entry_1e6f20, 200, 1, 6, true);
+        set_modes(4);
+        script_mode(0, 3);
+        script_mode(1, 1);
+        st32(Button, 0);
+        paired(entry_1e7a84, 0, 0, 0, true);
+        st32(Button, 0x1000);
+        paired(entry_1e7a84, 0, 0, 0, true);
+        check(admission().interrupt_requested(), "Triangle request");
+        st32(Button, 0);
+        refresh_controller = true;
+        next_pressed = 4;
+        paired(entry_1e7598);
+        check(admission().interrupt_requested(), "abort before admission consumed the interrupt");
+        next_pressed = 0;
+        paired(entry_1e7598);
+        check(timeline().acting() == 201 && !admission().interrupt_requested(), "interrupt consumed once");
+
+        // A newly sampled press can arrive after the initial observation.
+        // The no-ready frame polls the input again before its authored wait.
+        paired(entry_1e7050, 201, 0, 0, true);
+        paired(entry_1e7590, -1);
+        set_modes(13);
+        st32(Button, 0);
+        next_held = 0x1000;
+        wait_for_battle_frame = true;
+        paired(entry_1e7598);
+        check(timeline().acting() == 201 && !admission().interrupt_requested(), "interrupt from the battle frame");
+        wait_for_battle_frame = false;
+        refresh_controller = false;
+
+        // A live acting song blocks both the request and its UI offer.
+        st8(singer + 0x8000 + 3047, 1);
+        st32(Button, 0x1000);
+        paired(entry_1e7a84, 0, 0, 0, true);
+        check(!admission().interrupt_requested(), "acting song allowed a recursive interrupt");
+        paired(entry_1e6cd8);
+        script_mode(0, 0);
+        script_mode(1, 0);
+        paired(entry_1e6cd8);
+        st32(Button, 0);
 
         state::Writer output;
         initiative::encounter.state(output, B);

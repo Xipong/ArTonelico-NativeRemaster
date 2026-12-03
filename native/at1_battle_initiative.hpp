@@ -1,5 +1,7 @@
 #pragma once
 
+#include "at1_battle_admission.hpp"
+
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -294,6 +296,7 @@ public:
         if (!owner || owner_) throw std::runtime_error("invalid battle initiative allocation");
         owner_ = owner;
         timeline_ = {};
+        admission_ = {};
     }
 
     void end(std::uint32_t owner) {
@@ -301,7 +304,7 @@ public:
         clear();
     }
 
-    void clear() { owner_ = 0; timeline_ = {}; }
+    void clear() { owner_ = 0; timeline_ = {}; admission_ = {}; }
 
     std::int32_t acting(std::uint32_t owner) const {
         return owner_ && owner_ == owner ? timeline_.acting() : -1;
@@ -313,8 +316,15 @@ public:
         return timeline_;
     }
 
+    Admission &admission(std::uint32_t owner) {
+        if (!owner_ || owner != owner_)
+            throw std::runtime_error("battle admission has no live encounter");
+        return admission_;
+    }
+
     template <typename Stream>
     void state(Stream &stream, std::uint32_t live_owner) {
+        admission_.state(stream);
         stream.tag("batorder");
         stream.pod(owner_);
         timeline_.state(stream);
@@ -326,6 +336,7 @@ public:
 private:
     std::uint32_t owner_{};
     Timeline timeline_;
+    Admission admission_;
 };
 
 inline Encounter encounter;

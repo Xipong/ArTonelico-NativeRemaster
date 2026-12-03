@@ -167,6 +167,7 @@ SLICE_NATIVE_SOURCES = {
     'at1_field_interaction.hpp',
     'at1_battle_targets.hpp', 'at1_battle_targets_source.hpp',
     'at1_battle_initiative.hpp', 'at1_battle_initiative_source.hpp',
+    'at1_battle_admission.hpp', 'at1_battle_admission_source.hpp',
 )}
 
 AUDIO_RUNTIME_ADAPTERS = ('runtime/include/ps2/disc.hpp', 'runtime/include/ps2/native_lossless_game.hpp',

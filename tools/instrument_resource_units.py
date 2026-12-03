@@ -26,6 +26,7 @@ import instrument_event_waits as event_waits
 import instrument_field_rooms as field_rooms
 import instrument_battle_targets as battle_targets
 import instrument_battle_initiative as battle_initiative
+import instrument_battle_admission as battle_admission
 import instrument_field_movement as field_movement
 from instrument_fastboot_units import plain_path, read_inputs, load_binding, sha
 
@@ -539,6 +540,7 @@ def validate(files, elf):
     field_rooms.verify_room_material(files,image)
     battle_targets.verify(files, image)
     battle_initiative.verify(files, image)
+    battle_admission.verify(files, image)
     for owner, lo, hi, aot_hash, elf_hash in CAPTURE_SPANS:
         if sha(block(files[owner].decode(),lo,hi).encode())!=aot_hash or sha(image.read(lo,hi-lo))!=elf_hash:
             raise ValueError('scene capture complete source/ELF drift')
@@ -739,6 +741,8 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
         transformed[unit] = battle_targets.instrument(transformed[unit].decode(), unit).encode()
     for unit in battle_initiative.UNITS:
         transformed[unit] = battle_initiative.instrument(transformed[unit].decode(), unit).encode()
+    for unit in battle_admission.SPANS:
+        transformed[unit] = battle_admission.instrument(transformed[unit].decode(), unit).encode()
     for unit in event_waits.SPANS:
         transformed[unit] = event_waits.instrument_unit(transformed[unit].decode(), unit).encode()
     receipt=dict(format='at1-resource-aot-output-v1',input=actual,
@@ -762,6 +766,7 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
                '001C7934':'native NPC interaction search and action setup after original room-trigger priority',
                '001E1B5C':'native battle target lists, selection, committed effects and target plan lifetime',
                '001E7710':'native battle initiative, turn admission, forced actions and turn display state',
+               '001E7A84':'observe the authored Reyvateil interrupt through native turn admission',
                '00128728':'source actor part completion and serialized submission advance',
                '00127ABC':'serialized source actor phase initialization before the original prologue',
                '00127CA4':'retained field HSE actor pose or ordered texture continuation before projection',
