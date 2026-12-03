@@ -65,7 +65,7 @@ int main() {
     page::write(owner, h+page::child_offset); page::write<std::uint64_t>(sp + 32, b.native_list_caller);
     page::write(context, ps2::kScratchpadBase); page::write(context + 4, ps2::kScratchpadBase + 0x2000);
     page::write<std::uint8_t>(b.fade, 128);
-    const auto source_page=at1::pc_settings::build({.width=1920,.height=1080},0);
+    const auto source_page=at1::pc_settings::build({.width=1920,.height=1080,.advanced=true,.audio=true},0);
     std::array<std::string,9> lines;
     lines[0]="PC SETTINGS";std::copy(source_page.rows.begin(),source_page.rows.end(),lines.begin()+1);
     lines[8]=source_page.note;
@@ -74,7 +74,8 @@ int main() {
     ps2::Cpu c{}; c.budget = 1000;
     c.r[16].d[0] = list; c.r[19].d[0] = context; c.r[29].d[0] = sp; c.r[28].d[0] = b.global_pointer;
     c.r[18].sd[0] = (1728 + 179) * 16; c.r[17].sd[0] = (1824 + 52) * 16;
-    page::HostView host;host.available=true;host.width=1920;host.height=1080;page::host_publish(host);
+    page::HostView host;host.available=true;host.width=1920;host.height=1080;host.advanced=host.audio=true;page::host_publish(host);
+    page::decorate_child_chrome(h,b,host,0,false);
     auto &transport=desktop_input::pointer_bridge();
     transport.publish_environment({true,true,false,1});
     auto &co=ps2::at1_desktop_pointer::session();
@@ -117,7 +118,10 @@ int main() {
     };
     const auto write_page=[&]{
         const auto model=at1::pc_settings::build(host,0);
+        page::string(h,0,at1::pc_settings::heading(host));
         for(unsigned i=0;i<model.rows.size();++i)page::string(h,i+1,model.rows[i].c_str());
+        page::string(h,page::help_index,model.note);
+        page::decorate_child_chrome(h,b,host,page::read<std::uint16_t>(owner+b.selected_offset),false);
     };
     draw();check(!transport.click(10,20000,20000,false).owned); // draw is not presentation
     seal();check(co.owner()==ps2::at1_desktop_pointer::Owner::pc_page);
@@ -140,122 +144,45 @@ int main() {
     draw();seal();click(0);update();
     check(!page::host_take(request) && page::read<std::uint16_t>(owner+b.selected_offset)==0);
     host.fullscreen=false;page::host_publish(host);check(!page::pointer_live());write_page();
-    for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,3>{{{1,page::Command::fullscreen},{3,page::Command::display},{4,page::Command::audio}}}){
-        draw();seal();click(row);update();check(page::host_take(request)&&request.command==command);
-        check(page::host_complete(request,host,true));update();
-    }
-    // A semantic view change invalidates the old shown surface, even before
-    // another draw; the pending reply cannot replay its preceding mouse click.
-    draw();seal();click(3);update();check(page::host_take(request)&&request.command==page::Command::display);
-    host.advanced=true;host.audio=true;page::host_publish(host);check(!page::pointer_live());
-    check(page::host_complete(request,host,true));update();
-    check(page::read<std::uint16_t>(owner+b.selected_offset)==0);
-    check(!desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
-    write_page();
-    for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,3>{{{0,page::Command::aspect},{1,page::Command::render_percent},{3,page::Command::language}}}) {
-        draw();seal();click(row);update();check(page::host_take(request)&&request.command==command&&request.step==1);
-        check(page::host_complete(request,host,true));update();
-    }
-    draw();seal();click(2);update();check(page::host_take(request)&&request.command==page::Command::advanced);
-    host.audio=false;page::host_publish(host);check(!page::pointer_live());
-    check(page::host_complete(request,host,true));update();
-    write_page();
-    for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,4>{{{0,page::Command::cursor},{1,page::Command::interpolation_hz},{2,page::Command::present_mode},{3,page::Command::frame_latency}}}){
-        draw();seal();click(row);update();check(page::host_take(request)&&request.command==command);
-        check(page::host_complete(request,host,true));update();
-    }
-    draw();seal();click(6);update();check(page::host_take(request)&&request.command==page::Command::display);
-    host.audio=true;page::host_publish(host);check(!page::pointer_live());
-    check(page::host_complete(request,host,true));update();write_page();
-    draw();seal();click(6);update();check(page::host_take(request)&&request.command==page::Command::basic);
-    host.advanced=false;host.audio=false;page::host_publish(host);check(!page::pointer_live());
-    check(page::host_complete(request,host,true));update();check(page::read<std::uint16_t>(owner+b.selected_offset)==0);
-    write_page();
-    // Wall textures belong to Content packs, not Advanced display.
-    draw();seal();click(3);update();check(page::host_take(request)&&request.command==page::Command::display);
-    host.advanced=true;host.audio=true;host.packs_available=true;
-    check(page::host_complete(request,host,true));update();write_page();
-    draw();seal();click(4);update();check(page::host_take(request)&&request.command==page::Command::packs);
-    host.packs=true;
-    check(page::host_complete(request,host,true));update();write_page();
-    draw();seal();
-    host.walls_available=true;page::host_publish(host);check(!page::pointer_live());
-    write_page();
-    draw();seal();click(4);update();
-    check(page::host_take(request)&&request.command==page::Command::wall_textures);
-    check(page::host_complete(request,host,true));update();
-    draw();seal();
-    const auto &wall_row=page::pointer_shown.bounds[4];
-    const int wx=int(std::int64_t(wall_row[0]+wall_row[2])*65536/(2*pu*640));
-    const int wy=int(std::int64_t(wall_row[1]+wall_row[3])*65536/(2*pu*448));
-    check(transport.wheel(ps2::pc_frame,wx,wy,-1).owned);update();
-    check(page::host_take(request)&&request.command==page::Command::wall_textures&&request.step==-1);
-    check(page::host_complete(request,host,true));update();
-    draw();seal();click(6);update();check(page::host_take(request)&&request.command==page::Command::packs_back);
-    host.packs=false;
-    check(page::host_complete(request,host,true));update();write_page();
-    draw();seal();click(6);update();check(page::host_take(request)&&request.command==page::Command::basic);
-    host.advanced=false;host.audio=false;page::host_publish(host);check(!page::pointer_live());
-    check(page::host_complete(request,host,true));update();check(page::read<std::uint16_t>(owner+b.selected_offset)==0);
-    for(unsigned i=0;i<9;++i)page::string(h,i,lines[i]);
-    // Audio is a third semantic view, with its own stale-surface/keyboard lease.
-    draw();seal();click(4);update();check(page::host_take(request)&&request.command==page::Command::audio);
-    host.audio=true;page::host_publish(host);check(!page::pointer_live());
-    check(page::host_complete(request,host,true));update();check(page::read<std::uint16_t>(owner+b.selected_offset)==0);
-    check(!desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
-    const char* audio[]{"  Basic settings","  Audio: Direct","  Background: Mute","  Output (restart): Named","  More audio settings"};
-    for(unsigned i=0;i<5;++i)page::string(h,i+1,audio[i]);
-    for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,3>{{{1,page::Command::audio_mode},{2,page::Command::background_audio},{3,page::Command::audio_output}}}){
-        draw();seal();click(row);update();check(page::host_take(request)&&request.command==command);
-        check(page::host_complete(request,host,true));update();
-    }
-    const std::array editable{page::Command::audio_mode,page::Command::background_audio,page::Command::audio_output};
-    for(unsigned row=0;row<7;++row)for(int step:{-1,1}){
-        draw();seal();const auto &r=page::pointer_shown.bounds[row];
-        const int x=int(std::int64_t(r[0]+r[2])*65536/(2*pu*640)),y=int(std::int64_t(r[1]+r[3])*65536/(2*pu*448));
-        check(transport.wheel(ps2::pc_frame,x,y,step).owned);update();
-        const bool changed=page::host_take(request);check(changed==(row>0&&row<4));
-        if(changed){
-            check(request.command==editable[row-1]&&request.step==step);
-            check(page::host_complete(request,host,true));update();
-        }
-    }
-    const auto write_audio_page=[&]{
-        const auto model=at1::pc_settings::build(host,0);
-        for(unsigned i=0;i<5;++i)page::string(h,i+1,model.rows[i].c_str());
+    using C=page::Command;
+    const auto request_row=[&](unsigned row,C command) {
+        draw();seal();click(row);update();
+        check(page::host_take(request)&&request.command==command&&request.step==1);
     };
-    draw();seal();click(4);update();
-    check(page::host_take(request)&&request.command==page::Command::audio_levels);
-    host.audio_levels=true;page::host_publish(host);check(!page::pointer_live());
-    check(page::host_complete(request,host,true));update();write_audio_page();
+    const auto wheel_row=[&](unsigned row,int step,C command) {
+        draw();seal();const auto &hit=page::pointer_shown.bounds[row];
+        const int x=int(std::int64_t(hit[0]+hit[2])*65536/(2*pu*640));
+        const int y=int(std::int64_t(hit[1]+hit[3])*65536/(2*pu*448));
+        check(transport.wheel(ps2::pc_frame,x,y,step).owned);update();
+        check(page::host_take(request)&&request.command==command&&request.step==step);
+    };
+    const auto reply=[&]{check(page::host_complete(request,host,true));update();write_page();};
+    for(auto [row,command]:std::array<std::pair<unsigned,C>,4>{{{1,C::fullscreen},{2,C::render_percent},{3,C::fps},{4,C::interpolation_hz}}}){
+        request_row(row,command);reply();
+    }
+    // A semantic page change invalidates the shown surface. Its pending reply
+    // must not replay the click or grant the new page keyboard ownership.
+    request_row(6,C::basic);
+    host.advanced=host.audio=false;host.packs_available=true;
+    page::host_publish(host);check(!page::pointer_live());reply();
     check(page::read<std::uint16_t>(owner+b.selected_offset)==0);
-    draw();seal();click(0);update();
-    check(page::host_take(request)&&request.command==page::Command::audio_buffer);
-    check(page::host_complete(request,host,true));update();
-    draw();seal();
-    host.soundtrack_available=true;page::host_publish(host);check(!page::pointer_live());
-    write_audio_page();draw();seal();click(1);update();
-    check(page::host_take(request)&&request.command==page::Command::soundtrack);
-    check(page::host_complete(request,host,true));update();
-    draw();seal();
-    const auto &soundtrack_row=page::pointer_shown.bounds[1];
-    const int sx=int(std::int64_t(soundtrack_row[0]+soundtrack_row[2])*65536/(2*pu*640));
-    const int sy=int(std::int64_t(soundtrack_row[1]+soundtrack_row[3])*65536/(2*pu*448));
-    check(transport.wheel(ps2::pc_frame,sx,sy,-1).owned);update();
-    check(page::host_take(request)&&request.command==page::Command::soundtrack&&request.step==-1);
-    check(page::host_complete(request,host,true));update();
-    draw();seal();click(4);update();
-    check(page::host_take(request)&&request.command==page::Command::audio);
-    host.audio_levels=false;page::host_publish(host);check(!page::pointer_live());
-    check(page::host_complete(request,host,true));update();write_audio_page();
-    draw();seal();click(4);update();
-    check(page::host_take(request)&&request.command==page::Command::audio_levels);
-    host.audio_levels=true;host.soundtrack_available=false;
-    check(page::host_complete(request,host,true));update();write_audio_page();
-    draw();seal();click(1);update();check(page::host_take(request)&&request.command==page::Command::basic);
-    host.audio=false;host.audio_levels=false;page::host_publish(host);check(!page::pointer_live());
-    check(page::host_complete(request,host,true));update();check(page::read<std::uint16_t>(owner+b.selected_offset)==0);
-    for(unsigned i=0;i<9;++i)page::string(h,i,lines[i]);
+    check(!desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
+    request_row(3,C::advanced);host.advanced=true;reply();
+    for(auto [row,command]:std::array<std::pair<unsigned,C>,3>{{{0,C::aspect},{1,C::language},{2,C::cursor}}}) {
+        request_row(row,command);reply();
+    }
+    request_row(4,C::basic);host.advanced=false;reply();
+    request_row(4,C::packs);host.packs=true;reply();
+    draw();seal();host.walls_available=true;page::host_publish(host);check(!page::pointer_live());write_page();
+    request_row(4,C::wall_textures);reply();wheel_row(4,-1,C::wall_textures);reply();
+    request_row(6,C::packs_back);host.packs=false;reply();
+    request_row(1,C::audio);host.audio=true;reply();
+    request_row(0,C::audio_output);reply();
+    request_row(1,C::background_audio);reply();
+    draw();seal();host.soundtrack_available=true;page::host_publish(host);check(!page::pointer_live());write_page();
+    request_row(2,C::soundtrack);reply();wheel_row(2,-1,C::soundtrack);reply();
+    request_row(4,C::basic);host.audio=false;reply();
+    request_row(0,C::display);host.advanced=host.audio=true;reply();
     // Real Apply and Back follow the same native host transaction, not raw pad RAM.
     draw();seal();click(5);update();check(page::host_take(request)&&request.command==page::Command::apply);
     check(page::host_complete(request,host,true));update();
@@ -266,7 +193,7 @@ int main() {
         const int y=int(std::int64_t(r[1]+r[3])*65536/(2*pu*448));
         check(transport.wheel(ps2::pc_frame,x,y,step).owned);
         check(transport.wheel(ps2::pc_frame,x,y,step).owned); // queue duplicate, consume one
-        update();const bool changed=page::host_take(request);check(changed==(row<3));
+        update();const bool changed=page::host_take(request);check(changed==(row<5));
         if(changed){check(request.step==step);check(page::host_complete(request,host,true));update();}
         update();check(!page::host_take(request));
     }
@@ -326,11 +253,9 @@ int main() {
     try{(void)page::draw_native_list(c,b);}catch(const std::runtime_error &){refused=true;}
     check(refused);accept=true;seal();
     check(!transport.click(ps2::pc_frame,20000,20000,false).owned);
-    // The wide page uses the actual visible plates for hit areas, including
-    // padding outside the glyph quads; classic remains glyph-only.
+    // Both aspects use the visible plate including padding outside glyphs.
     draw();seal();const auto classic=page::pointer_shown.bounds[0];
-    // Classic centers the 14px glyphs inside the 26px plate starting at y=79.
-    constexpr std::array first_row{245,85,547,99};
+    constexpr std::array first_row{235,79,557,105};
     check(classic==std::array{pu*first_row[0],pu*first_row[1],pu*first_row[2],pu*first_row[3]});
     // In normalized coordinates test the first/last accepted sample and the
     // adjacent rejected sample on each edge, not just the published rectangle.
@@ -404,11 +329,14 @@ int main() {
         transport.click(ps2::pc_frame,int(std::int64_t(edge)*65536/(pu*640)),midy,false);
         update();check(!page::host_take(request));
     }
-    click(2);update();check(page::host_take(request)&&request.command==page::Command::fps);
+    click(3);update();check(page::host_take(request)&&request.command==page::Command::fps);
     check(page::host_complete(request,host,true));update();
     // Header/note and between-row pixels cannot invent a command.
     draw();seal();transport.click(ps2::pc_frame,30000,9000,false);update();check(!page::host_take(request));
-    click(6,true);update();check(page::host_take(request)&&request.command==page::Command::cancel);
+    click(6,true);update();check(page::host_take(request)&&request.command==page::Command::basic);
+    host.advanced=host.audio=false;reply();
+    draw();seal();click(at1::pc_settings::layout(host).count-1,true);update();
+    check(page::host_take(request)&&request.command==page::Command::cancel);
     check(page::host_complete(request,host,true));update();
     check(page::read<std::uint32_t>(h+12)==1 && !page::pointer_live());
     co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));

@@ -86,12 +86,12 @@ struct Fixture {
         page::write<std::uint64_t>(sp+32,binding.native_list_caller);
         page::write(context,ps2::kScratchpadBase);page::write(context+4,ps2::kScratchpadBase+0x2000);
         page::write<std::uint8_t>(binding.fade,128);
-        host.available=true;host.widescreen=wide;
+        host.available=true;host.widescreen=wide;host.advanced=host.audio=true;
         host.width=320;host.height=240; // draft settings must never size the live UI
         page::host_publish(host);page::create_child(header,binding);
         page::decorate_child_chrome(header,binding,host,0,false);
-        const auto captions=at1::pc_settings::build({.width=1920,.height=1080},0);
-        page::string(header,0,"PC SETTINGS");
+        const auto captions=at1::pc_settings::build(host,0);
+        page::string(header,0,at1::pc_settings::heading(host));
         for(unsigned i=0;i<captions.rows.size();++i) page::string(header,i+1,captions.rows[i]);
         page::string(header,page::help_index,captions.note);
         cpu.budget=1000;cpu.r[16].d[0]=list;cpu.r[19].d[0]=context;cpu.r[29].d[0]=sp;

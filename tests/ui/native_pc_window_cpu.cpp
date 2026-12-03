@@ -49,19 +49,19 @@ int main() {
         assert(captured.y+captured.glyphs.front().y==glyph_y+3);
         for(unsigned i=0;i<page::rows;++i) {
             const auto r=p.bounds[i];assert(r[0]<r[2]&&r[1]<r[3]);
-            if (wide) {
+            {
                 const auto widget=f.widget(i);
                 const int left=179+page::read<std::uint16_t>(widget+4);
                 const auto width=page::read<std::uint32_t>(widget+16);
-                assert(width==384 && page::read<std::uint32_t>(f.widget(page::bezel_slot+i)+16)==width);
+                assert(width==(wide?384u:322u) && page::read<std::uint32_t>(f.widget(page::bezel_slot+i)+16)==width);
                 assert(r[0]==display_x96(left,wide) && r[2]==display_x96(left+width,wide));
                 const auto authored_x=page::read<std::uint16_t>(f.list+(i+1)*48+4);
                 assert(179+authored_x==left+10);
                 const auto q=std::find_if(captured.glyphs.begin(),captured.glyphs.end(),
-                    [&](const auto &g){return captured.y+g.y==52+3+page::text_style(i+1,f.binding).y;});
+                    [&](const auto &g){return captured.y+g.y==52+3+page::text_style(i+1,f.binding,wide).y;});
                 assert(q!=captured.glyphs.end());
                 assert(captured.x+q->x>=179+12+authored_x);
-                if(i<3)assert(captured.x+q->x==179+12+authored_x); // two-column rows
+                if(i<5)assert(captured.x+q->x==179+12+authored_x); // two-column rows
                 const auto last=std::find_if(captured.glyphs.rbegin(),captured.glyphs.rend(),
                     [&](const auto &g){return g.y==q->y;});
                 assert(last!=captured.glyphs.rend());
@@ -75,8 +75,8 @@ int main() {
 
     {
         Fixture f(display,true);f.draw();const auto p=f.collect();f.present(p);
-        const auto [x,y]=Fixture::center({display_x96(179+142,true),page::pointer_units*(52+236),
-                                        display_x96(179+142+262,true),page::pointer_units*(52+280)});
+        const auto [x,y]=Fixture::center({display_x96(179+142,true),page::pointer_units*(52+302),
+                                        display_x96(179+142+262,true),page::pointer_units*(52+346)});
         assert(desktop_input::pointer_bridge().click(ps2::pc_frame,x,y,false).owned);
         f.update();page::HostRequest request;assert(!page::host_take(request));
     }

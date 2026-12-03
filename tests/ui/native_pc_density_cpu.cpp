@@ -85,7 +85,7 @@ int main(int argc, char **argv) {
     page::write(owner, h+page::child_offset); page::write<std::uint64_t>(sp + 32, b.native_list_caller);
     page::write(context, ps2::kScratchpadBase); page::write(context + 4, ps2::kScratchpadBase + 0x2000);
     page::write<std::uint8_t>(b.fade, 128);
-    page::HostView host;host.available=true;host.width=1920;host.height=1080;
+    page::HostView host;host.available=true;host.width=1920;host.height=1080;host.advanced=host.audio=true;
     const auto model=at1::pc_settings::build(host,0);
     std::array<std::string,9> lines;lines[0]="PC SETTINGS";
     std::copy(model.rows.begin(),model.rows.end(),lines.begin()+1);
@@ -136,16 +136,16 @@ int main(int argc, char **argv) {
     // same source anchors and are projected together with the text.
     // The 14px tile is centered in the original 26px plate: 27 + 6.
     check(extremes(wide,4)[0]==232*96 && extremes(wide,33)==std::array{232*96,596*96});
-    check(extremes(wide,62)==std::array{236*96,600*96});
+    check(extremes(wide,71)==std::array{236*96,600*96});
     submissions=0;
     c=before_wide;host.widescreen=false;page::host_publish(host);
     page::decorate_child_chrome(h,b,host,0,false);
     check(page::draw_native_list(c, b) == 2 && submissions == 1);
     check(ui::valid(captured) && captured.x == 179 && captured.y == 56);
-    check(captured.width == 432 && captured.height == 268 && captured.raster_scale == 2);
+    check(captured.width == 432 && captured.height == 342 && captured.raster_scale == 2);
     check(captured.glyph_mode && captured.rgba.empty() && !captured.glyphs.empty());
     check(extremes(captured,4)[0]==96*245 && extremes(captured,33)==std::array{96*245,96*547});
-    check(extremes(captured,62)==std::array{96*251,96*553});
+    check(extremes(captured,71)==std::array{96*251,96*553});
     check(wide.glyphs.size()==captured.glyphs.size());
     for (unsigned i=0;i<wide.glyphs.size();++i) {
         check(wide.glyphs[i].size==captured.glyphs[i].size && wide.glyphs[i].y==captured.glyphs[i].y);
@@ -157,17 +157,17 @@ int main(int argc, char **argv) {
     const auto original_quads = captured.glyphs;
     auto rasterize_capture = [&] {
         auto q = captured.glyphs; auto opacity = captured.glyph_opacity;
-        captured.glyph_mode=false; captured.glyphs.clear(); captured.rgba.resize(864*536);
+        captured.glyph_mode=false; captured.glyphs.clear(); captured.rgba.resize(captured.width*captured.height*4);
         if (!at1::text_renderer::paint(q,opacity,captured)) throw std::runtime_error("glyph oracle");
     };
     rasterize_capture();
     check(std::any_of(captured.rgba.begin(), captured.rgba.end(), [](auto p) { return p >> 24; }));
-    // No font enlargement, shifted origin or changed line spacing: every pixel
-    // stays in the original logical text rows and their 14px glyph box.
+    // Every painted pixel remains in the staggered logical text rows and
+    // their 14px glyph box even as the scale and font density change.
     bool original_bounds = true;
     for (unsigned y = 0; y < captured.height * 2; ++y) {
         bool row = false;
-        for (unsigned i = 0; i < 8; ++i) { unsigned start = i ? 29 + (i-1)*29 : 0; row |= y >= start * 2 && y < (start + 14) * 2; }
+        for (unsigned i = 0; i < 8; ++i) { unsigned start = i ? 29 + (i-1)*38 : 0; row |= y >= start * 2 && y < (start + 14) * 2; }
         for (unsigned x = 0; x < captured.width * 2; ++x)
             if (captured.rgba[y * captured.width * 2 + x] >> 24) original_bounds &= row && x >= 24;
     }
@@ -187,7 +187,7 @@ int main(int argc, char **argv) {
     high_font=true;page::write<std::uint8_t>(b.fade,128);
     check(page::draw_native_list(c,b)==2);
     check(captured.raster_scale==4 && ui::high_glyphs(captured) && ui::valid(captured));
-    check(captured.x==179 && captured.y==56 && captured.width==432 && captured.height==268);
+    check(captured.x==179 && captured.y==56 && captured.width==432 && captured.height==342);
     check(captured.glyphs.size()==original_quads.size());
     for(unsigned i=0;i<captured.glyphs.size();++i)
         check(captured.glyphs[i].x==original_quads[i].x && captured.glyphs[i].y==original_quads[i].y &&
@@ -199,9 +199,8 @@ int main(int argc, char **argv) {
     check(page::draw_native_list(c,b)==2 && ui::valid(captured));
     check(std::any_of(captured.glyphs.begin(),captured.glyphs.end(),[](const auto &q){return q.fraction24!=0;}));
     for(unsigned row=0;row<7;++row) {
-        const int y=33+int(row)*29;
-        const auto x=extremes(captured,y);
-        check(page::pointer_draw.bounds[row]==std::array{x[0],96*(52+y),x[1],96*(52+y+14)});
+        const int x=179+56+6*int(row),y=52+27+38*int(row);
+        check(page::pointer_draw.bounds[row]==std::array{96*x,96*y,96*(x+322),96*(y+26)});
     }
     std::vector<ui::Quad> aligned;
     check(page::draw_pc_row(U"  AA: BBB",60,370,35,raster,aligned) && aligned.size()==5);
@@ -243,6 +242,7 @@ int main(int argc, char **argv) {
         host.fullscreen = true;
         host.fps = 240;
         host.language_managed = host.russian_available = host.language_pending = host.next_russian = true;
+        host.advanced=host.audio=false;
         views.push_back(host);
         host.advanced = true;
         host.interpolation_hz = 240;
@@ -256,11 +256,9 @@ int main(int argc, char **argv) {
         host.audio_output_default = false;
         std::snprintf(host.audio_output_name.data(), host.audio_output_name.size(), "USB Wide Surround Headphones");
         views.push_back(host);
-        host.audio_levels = true;
-        host.audio_buffer = 2048;
         host.soundtrack_available = host.soundtrack_pending = true;
         views.push_back(host);
-        host.audio_levels = host.audio = false;
+        host.audio = false;
         host.packs = host.walls_available = host.packs_available = host.walls_pending = true;
         views.push_back(host);
         host.packs = false;
@@ -273,12 +271,12 @@ int main(int argc, char **argv) {
         views.push_back(host);
         for (bool editable : {false, true}) {
             if (editable) page::host_set_pc_settings_text(*catalog, nullptr);
-            for (auto settings : views) for (bool is_wide : {false, true}) for (unsigned selected = 0; selected < 7; ++selected) {
+            for (auto settings : views) for (bool is_wide : {false, true}) for (unsigned selected = 0; selected < at1::pc_settings::layout(settings).count; ++selected) {
                 settings.widescreen = is_wide;
                 page::host_publish(settings);
                 page::decorate_child_chrome(h, b, settings, selected, false);
                 const auto model = at1::pc_settings::build(settings, selected);
-                page::string(h, 0, "PC SETTINGS");
+                page::string(h, 0, at1::pc_settings::heading(settings));
                 for (unsigned row = 0; row < 7; ++row) page::string(h, row + 1, model.rows[row].c_str());
                 page::string(h, 8, model.note.c_str());
                 if (page::draw_native_list(c, b) != 2 || !ui::valid(captured) || !ui::high_glyphs(captured)) {
@@ -293,7 +291,7 @@ int main(int argc, char **argv) {
             }
         }
     }
-    std::cout << "{\"checks\":" << checks << ",\"atlas_bytes\":" << atlas_words.size()*4 << ",\"glyph_count\":" << glyph_count << ",\"logical_width\":432,\"logical_height\":268,\"density\":2,\"real_pc_pages\":" << pc_pages << ",\"game_launched\":false}\n";
+    std::cout << "{\"checks\":" << checks << ",\"atlas_bytes\":" << atlas_words.size()*4 << ",\"glyph_count\":" << glyph_count << ",\"logical_width\":432,\"logical_height\":342,\"density\":2,\"real_pc_pages\":" << pc_pages << ",\"game_launched\":false}\n";
   } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }
 
