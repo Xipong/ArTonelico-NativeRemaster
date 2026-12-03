@@ -103,7 +103,7 @@ struct ActorPlacementRun {
 };
 struct RoomPlacementRun {
     std::shared_ptr<const scene_source::Camera> camera;
-    std::shared_ptr<const at1_geometry::WorldPlacementRoster> roster;
+    std::shared_ptr<const at1_geometry::WorldRoomRoster> roster;
     unsigned first{},count{};
     scene_source::WorldRoomView view;
 };
@@ -323,8 +323,8 @@ void draw_placement_run(const RoomPlacementRun &run,bool raster) {
         ++trace->placement_rosters;
         trace->placement_roster_draws+=run.count;
     }
-    for(const auto &instance:std::span(*run.roster).subspan(run.first,run.count))
-        draw_field_placement(*instance,*run.camera,run.camera->sample,raster,nullptr,&run.view);
+    for(unsigned i=run.first;i<run.first+run.count;++i)
+        draw_field_placement((*run.roster)[i],*run.camera,run.camera->sample,raster,nullptr,&run.view);
 }
 
 template<class Run>
@@ -345,7 +345,7 @@ bool submit_world_placement_batch(Cpu &,unsigned,
     return submit_placement_run(FieldPlacementRun{camera,{},roster,roster->size(),frame});
 }
 
-bool submit_world_room(Cpu &,const std::shared_ptr<const at1_geometry::WorldPlacementRoster> &roster,
+bool submit_world_room(Cpu &,const std::shared_ptr<const at1_geometry::WorldRoomRoster> &roster,
                        const std::shared_ptr<const scene_source::Camera> &camera,unsigned first,
                        unsigned count,const scene_source::WorldRoomView &view) {
     if(!gpu_on() || !roster || !camera || first>roster->size() || !count ||

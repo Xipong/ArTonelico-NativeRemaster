@@ -4,8 +4,7 @@
 #include "at1_qmap_records.hpp"
 #include "at1_texture_manager.hpp"
 #include <algorithm>
-#include <map>
-#include <set>
+#include <bit>
 
 namespace ps2::at1_room_qmap {
 
@@ -23,23 +22,64 @@ struct Tile {
     [[nodiscard]] unsigned fog() const noexcept {return alternate ? alternate_fog : base_fog;}
 };
 
+// These flags delimit ordered runs. Source slots are already dense; changing
+// fog or texture readiness need not allocate/erase a tree node for each tile.
+class MemberFlags {
+    std::vector<std::uint64_t> words_;
+    unsigned marked_{};
+public:
+    void set(unsigned member,bool value) {
+        const auto word=member/64;
+        if(word>=words_.size()) {
+            if(!value)return;
+            words_.resize(word+1);
+        }
+        const auto mask=std::uint64_t{1}<<(member%64);
+        if(bool(words_[word]&mask)==value)return;
+        if(value){words_[word]|=mask;++marked_;}
+        else {words_[word]&=~mask;--marked_;}
+    }
+    [[nodiscard]] unsigned next(unsigned member,unsigned end) const noexcept {
+        if(!marked_ || member>=end)return end;
+        auto word=member/64;
+        if(word>=words_.size())return end;
+        auto bits=words_[word]&(~std::uint64_t{}<<(member%64));
+        while(!bits) {
+            if(++word>=words_.size() || word*64>=end)return end;
+            bits=words_[word];
+        }
+        return std::min(end,word*64+unsigned(std::countr_zero(bits)));
+    }
+};
+
 struct Segment {
     std::vector<Tile> tiles;
     std::vector<unsigned> costs{0};
-    std::map<unsigned,std::vector<unsigned>> texture_members;
-    mutable std::shared_ptr<const at1_geometry::WorldPlacementRoster> draws;
+    using Roster=at1_geometry::WorldRoomRoster;
+    struct TextureMembers {
+        unsigned texture;
+        std::vector<unsigned> members;
+        mutable bool dirty{};
+    };
+    // Sorted once as the authored room is registered. Slots in this array
+    // are stable from the first bind until room retirement.
+    std::vector<TextureMembers> textures;
+    mutable std::shared_ptr<Roster> draws;
     mutable std::uint64_t device{};
-    mutable std::set<unsigned> pending_textures;
-    mutable std::set<unsigned> changed_textures;
-    std::set<unsigned> effects;
+    mutable std::vector<unsigned> changed;
+    mutable MemberFlags pending_textures;
+    mutable bool reset_bindings{};
+    MemberFlags effects;
     unsigned lighting{};
 
     void add(Tile tile) {
         // 1B0218 setup, 15F730 and its admitted writer, then 1B02D8.
         // These charges mark the next remaining EE scheduler boundary.
         constexpr std::array<unsigned,5> ordinary_cost{219,235,188,188,187};
-        if(tile.fog()>>24!=255)effects.insert(unsigned(tiles.size()));
-        texture_members[tile.texture].push_back(unsigned(tiles.size()));
+        effects.set(unsigned(tiles.size()),tile.fog()>>24!=255);
+        auto it=std::ranges::lower_bound(textures,tile.texture,{},&TextureMembers::texture);
+        if(it==textures.end() || it->texture!=tile.texture)it=textures.insert(it,{tile.texture,{}});
+        it->members.push_back(unsigned(tiles.size()));
         lighting+=tile.kind<2;
         costs.push_back(costs.back()+ordinary_cost[tile.kind]);
         tiles.push_back(std::move(tile));
@@ -48,8 +88,7 @@ struct Segment {
     void appearance(unsigned member,std::uint8_t alpha) {
         auto &tile=tiles[member];
         tile.base_fog=(tile.base_fog&0xffffffu)|(unsigned(alpha)<<24);
-        if(tile.fog()>>24!=255)effects.insert(member);
-        else effects.erase(member);
+        effects.set(member,tile.fog()>>24!=255);
     }
 
     static bool ready(unsigned texture) {
@@ -58,8 +97,8 @@ struct Segment {
                                    at1_texture_manager::palette_ready(texture)));
     }
 
-    static auto material(const Tile &tile) {
-        const auto texture=tile.texture;
+    static auto placement(const Tile &tile,std::uint64_t tex0,scene_source::ImageSource image,
+                          scene_source::PaletteSource palette) {
         scene_source::WorldDraw draw;
         draw.geometry=tile.mesh.geometry;
         draw.resource=tile.mesh.resource;
@@ -71,47 +110,73 @@ struct Segment {
         draw.source.anchor=tile.anchor;
         draw.tint=(draw.tint&0xffffffu)|(unsigned(tile.alpha)<<24);
         draw.atlas_cell=tile.atlas_cell;
-        draw.tex0=ld64(texture+32);
-        draw.image_source=at1_texture_manager::image_source(texture);
-        draw.palette_source=at1_texture_manager::palette_source(texture,*draw.tex0);
-        return std::make_shared<const scene_source::WorldDraw>(std::move(draw));
+        draw.tex0=tex0;
+        draw.image_source=image;
+        draw.palette_source=palette;
+        return draw;
     }
 
     void invalidate_texture(unsigned texture) const {
-        if(!texture)draws.reset();
-        else if(draws)changed_textures.insert(texture);
-    }
-
-    void refresh_texture(at1_geometry::WorldPlacementRoster &next,unsigned texture) const {
-        const auto available=ready(texture);
-        for(const auto member:texture_members.at(texture)) {
-            if(available) {
-                next[member]=material(tiles[member]);
-                pending_textures.erase(member);
-            } else {
-                next[member].reset();
-                pending_textures.insert(member);
-            }
+        if(!texture){reset_bindings=true;return;}
+        if(!draws)return;
+        const auto it=std::ranges::lower_bound(textures,texture,{},&TextureMembers::texture);
+        if(it!=textures.end() && it->texture==texture && !it->dirty) {
+            changed.push_back(unsigned(it-textures.begin()));
+            it->dirty=true;
         }
     }
 
-    const std::shared_ptr<const at1_geometry::WorldPlacementRoster> &bind(Cpu &c,unsigned display,unsigned first) const {
+    void refresh(Roster &next,unsigned binding,bool available) const {
+        const auto &[texture,members,dirty]=textures[binding];
+        if(!available) {
+            next.bindings[binding].reset();
+            for(auto member:members)pending_textures.set(member,true);
+            return;
+        }
+        const auto tex0=ld64(texture+32);
+        const auto image=at1_texture_manager::image_source(texture);
+        const auto palette=at1_texture_manager::palette_source(texture,tex0);
+        auto group=std::make_shared<Roster::Group>();
+        group->reserve(members.size());
+        for(const auto member:members) {
+            group->push_back(placement(tiles[member],tex0,image,palette));
+            pending_textures.set(member,false);
+        }
+        next.bindings[binding]=std::move(group);
+    }
+
+    std::shared_ptr<const Roster> bind(Cpu &c,unsigned display,unsigned first) const {
         const auto next_device=at1_tim2_transfer::publication_epoch.load(std::memory_order_acquire);
-        if(!draws || device!=next_device) {
-            auto next=std::make_shared<at1_geometry::WorldPlacementRoster>(tiles.size());
-            pending_textures.clear();
-            for(const auto &binding:texture_members)refresh_texture(*next,binding.first);
+        if(!draws || reset_bindings || device!=next_device) {
+            auto next=std::make_shared<Roster>();
+            if(draws)next->order=draws->order;
+            else {
+                auto order=std::make_shared<Roster::Order>(tiles.size());
+                for(unsigned i=0;i<textures.size();++i)
+                    for(unsigned j=0;j<textures[i].members.size();++j)
+                        (*order)[textures[i].members[j]]={i,j};
+                next->order=std::move(order);
+            }
+            next->bindings.resize(textures.size());
+            reset_bindings=false;
+            for(unsigned i=0;i<textures.size();++i) {
+                refresh(*next,i,ready(textures[i].texture));
+                textures[i].dirty=false;
+            }
+            changed.clear();
             draws=std::move(next);
             device=next_device;
-            changed_textures.clear();
-        } else if(!changed_textures.empty()) {
-            auto next=std::make_shared<at1_geometry::WorldPlacementRoster>(*draws);
-            for(auto texture:changed_textures)refresh_texture(*next,texture);
-            draws=std::move(next);
-            changed_textures.clear();
+        } else if(!changed.empty()) {
+            if(draws.use_count()!=1)draws=std::make_shared<Roster>(*draws);
+            for(auto i:changed) {
+                refresh(*draws,i,ready(textures[i].texture));
+                textures[i].dirty=false;
+            }
+            changed.clear();
         }
-        if(pending_textures.contains(first)) {
-            const auto texture=tiles[first].texture;
+        const auto binding=(*draws->order)[first].binding;
+        if(!draws->bindings[binding]) {
+            const auto texture=textures[binding].texture;
             if(!at1_texture_manager::image_ready(texture))
                 at1_texture_manager::ensure(c,texture,false,0,display);
             if(ld16(texture+16) &&
@@ -120,12 +185,8 @@ struct Segment {
                 at1_texture_manager::ensure(c,texture,true,bank,display);
                 st16(texture+306,bank);
             }
-            auto next=std::make_shared<at1_geometry::WorldPlacementRoster>(*draws);
-            for(const auto member:texture_members.at(texture)) {
-                (*next)[member]=material(tiles[member]);
-                pending_textures.erase(member);
-            }
-            draws=std::move(next);
+            if(draws.use_count()!=1)draws=std::make_shared<Roster>(*draws);
+            refresh(*draws,binding,true);
         }
         return draws;
     }
