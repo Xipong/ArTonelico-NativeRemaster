@@ -1,61 +1,11 @@
-name: Configure software Vulkan for the native tests
-description: Configure software Vulkan for the native tests
+name: Configure software Vulkan 1.4 for the native tests
+description: Verify the loader and Lavapipe device before running GPU tests
 runs:
   using: composite
   steps:
-    - name: Locate and configure Lavapipe
+    - name: Configure and verify Vulkan 1.4
       shell: bash
       run: |
-        export AT1_LINUX_VULKAN_ROOT="$RUNNER_TEMP/at1-vulkan"
-        export XDG_RUNTIME_DIR="$RUNNER_TEMP/at1-vulkan-runtime"
-        export VULKAN_ROOT="$RUNNER_TEMP/at1-vulkan-root"
-        mkdir -m 700 -p "$XDG_RUNTIME_DIR"
-        multiarch=$(gcc -print-multiarch)
-        libdir="$VULKAN_ROOT/usr/lib/$multiarch"
-        if { ! compgen -G "$VULKAN_ROOT/usr/share/vulkan/icd.d/lvp_icd*.json" >/dev/null &&
-             ! compgen -G "/usr/share/vulkan/icd.d/lvp_icd*.json" >/dev/null; } ||
-           ! command -v xvfb-run >/dev/null || ! command -v xauth >/dev/null ||
-           [[ ! -f "$VULKAN_ROOT/usr/include/X11/Xlib.h" && ! -f /usr/include/X11/Xlib.h ]]; then
-          # A missing cache or image change must not turn a GPU case into a skip.
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libx11-dev xvfb xauth
-          VULKAN_ROOT="$RUNNER_TEMP/at1-empty-vulkan-root"
-        elif [[ -d "$VULKAN_ROOT/usr/include" ]]; then
-          # libx11-dev's linker symlink normally points at the installed runtime.
-          x11=$(ldconfig -p | awk '/libX11\.so\.6 /{if(!p)p=$NF} END{print p}')
-          test -f "$x11"
-          mkdir -p "$libdir"
-          ln -sfn "$x11" "$libdir/libX11.so"
-          export CPATH="$VULKAN_ROOT/usr/include:$VULKAN_ROOT/usr/include/$multiarch${CPATH:+:$CPATH}"
-          export LIBRARY_PATH="$libdir${LIBRARY_PATH:+:$LIBRARY_PATH}"
-        fi
-        export VULKAN_LIBDIR="$libdir"
-        python - <<'PY_GPU'
-        import ctypes, json, os
-        from pathlib import Path
-        root = Path(os.environ['VULKAN_ROOT'])
-        icds = 'usr/share/vulkan/icd.d'
-        def lvp(directory):
-            return sorted(p for p in directory.glob('lvp_icd*.json') if 'i686' not in p.name)
-        drivers = lvp(root / icds)
-        exported = ['AT1_LINUX_VULKAN_ROOT', 'XDG_RUNTIME_DIR']
-        if drivers:
-            assert len(drivers) == 1, drivers
-            icd = json.loads(drivers[0].read_text())
-            original = Path(icd['ICD']['library_path'])
-            library = root / original.relative_to('/') if original.is_absolute() else Path(os.environ['VULKAN_LIBDIR']) / original
-            assert library.is_file(), library
-            ctypes.CDLL(str(library))
-            icd['ICD']['library_path'] = str(library)
-            driver = Path(os.environ['XDG_RUNTIME_DIR']) / 'lvp.json'
-            driver.write_text(json.dumps(icd))
-            exported.extend(name for name in ('CPATH', 'LIBRARY_PATH') if name in os.environ)
-        else:
-            drivers = lvp(Path('/') / icds)
-            assert len(drivers) == 1, drivers
-            driver = drivers[0]
-        with open(os.environ['GITHUB_ENV'], 'a') as output:
-            for name in exported:
-                output.write(name+'='+os.environ[name]+'\n')
-            output.write('VK_ICD_FILENAMES='+str(driver)+'\n')
-        PY_GPU
+        python -B tools/ci_vulkan_runtime.py configure \
+          --root "$RUNNER_TEMP/at1-vulkan-root" --archives "$RUNNER_TEMP/at1-debs" \
+          --runtime "$RUNNER_TEMP/at1-vulkan-runtime" --sdk "$RUNNER_TEMP/at1-vulkan"

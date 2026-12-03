@@ -10,14 +10,18 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Check Vulkan runtime provisioning
+      shell: bash
+      run: python -B tests/build_tools/test_ci_vulkan_runtime.py
     - name: Resolve image-specific dependency identities
       id: keys
       env:
-        HAL_SOURCE: ${{ hashFiles('native/hal/**', 'tools/build_vulkan_hal.py', 'tools/build_workspace.py', '.github/scripts/ci_hal_sdk.py') }}
+        HAL_SOURCE: ${{ hashFiles('native/hal/**', 'tools/build_vulkan_hal.py', 'tools/build_workspace.py', '.github/scripts/ci_hal_sdk.py', '.github/actions/native-hal/action.yml') }}
+        VULKAN_RUNTIME: ${{ hashFiles('tools/ci_vulkan_runtime.py', '.github/actions/native-hal/action.yml', '.github/actions/native-vulkan/action.yml') }}
       shell: bash
       run: |
-        echo "sdk=at1-vulkan-hal-sdk-v3-${ImageOS:-ubuntu24}-${ImageVersion:-unknown}-${RUNNER_ARCH}-rust1.93.0-$HAL_SOURCE" >> "$GITHUB_OUTPUT"
-        echo "apt=at1-vulkan-root-v3-${ImageOS:-ubuntu24}-${ImageVersion:-unknown}-${RUNNER_ARCH}" >> "$GITHUB_OUTPUT"
+        echo "sdk=at1-vulkan-hal-sdk-v4-${ImageOS:-ubuntu26}-${ImageVersion:-unknown}-${RUNNER_ARCH}-rust1.93.0-$HAL_SOURCE" >> "$GITHUB_OUTPUT"
+        echo "apt=at1-vulkan-root-v4-${ImageOS:-ubuntu26}-${ImageVersion:-unknown}-${RUNNER_ARCH}-$VULKAN_RUNTIME" >> "$GITHUB_OUTPUT"
     - name: Restore pinned HAL outputs
       id: sdk-cache
       uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
@@ -34,23 +38,17 @@ runs:
       if: steps.apt-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
-        mkdir -p "$RUNNER_TEMP/at1-debs/partial"
-        args=(-o "Dir::Cache::archives=$RUNNER_TEMP/at1-debs" --no-install-recommends --download-only -y install mesa-vulkan-drivers libx11-dev xvfb xauth)
-        sudo apt-get "${args[@]}" || { sudo apt-get update -qq; sudo apt-get "${args[@]}"; }
-        mkdir -p "$RUNNER_TEMP/at1-vulkan-root"
-        shopt -s nullglob
-        for package in "$RUNNER_TEMP"/at1-debs/*.deb; do
-          dpkg-deb --extract "$package" "$RUNNER_TEMP/at1-vulkan-root"
-        done
+        python -B tools/ci_vulkan_runtime.py prepare \
+          --root "$RUNNER_TEMP/at1-vulkan-root" --archives "$RUNNER_TEMP/at1-debs"
     - name: Build source-bound direct HAL (once)
       if: steps.sdk-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
         # bindgen needs the shared libclang, not the 29 MB development archive.
-        libclang=$(ldconfig -p | awk '/libclang-18\.so/{if(!p)p=$NF} END{print p}')
+        libclang=$(ldconfig -p | awk '/libclang-[0-9]+\.so/{if(!p)p=$NF} END{print p}')
         if [[ -z "$libclang" ]]; then
           sudo apt-get install -y --no-install-recommends libclang-dev || { sudo apt-get update -qq; sudo apt-get install -y --no-install-recommends libclang-dev; }
-          libclang=$(ldconfig -p | awk '/libclang-18\.so/{if(!p)p=$NF} END{print p}')
+          libclang=$(ldconfig -p | awk '/libclang-[0-9]+\.so/{if(!p)p=$NF} END{print p}')
         fi
         test -f "$libclang"
         export LIBCLANG_PATH="$libclang"
