@@ -118,14 +118,40 @@ inline std::optional<std::array<std::int32_t,4>> atlas_bounds(
 // A resumed list is a new producer scope. An authored callback can publish
 // another ordered message or yield, which closes the visited prefix.
 inline bool local_placement_run=false;
+
+inline void finish_qmap_run() {
+    if(const auto finish=at1_geometry::finish_world_placements.load(std::memory_order_acquire))
+        finish();
+}
+
 struct LocalPlacementRun {
     bool previous=std::exchange(local_placement_run,true);
+    bool keep_run=false;
     ~LocalPlacementRun() {
         local_placement_run=previous;
-        if(const auto finish=at1_geometry::finish_world_placements.load(std::memory_order_acquire))
-            finish();
+        if(!keep_run)finish_qmap_run();
     }
 };
+
+// The room registry can continue an ordered run across separately allocated
+// members. Returning to the pinned continuation preserves the pending run;
+// a source suspension closes it before another EE scope can publish.
+template<UnitFn Unit>
+inline bool route_field_scene_item(Cpu &c,unsigned depth) {
+    constexpr unsigned resume=0x1b02d8;
+    LocalPlacementRun run;
+    set32(c.r[31],resume);
+    c.r[5].d[0]=c.r[16].d[0];
+    if(depth<kMaxDepth)Unit(c,132,depth+1);
+    else c.pc=0x15f730;
+    run.keep_run=c.pc==resume;
+    return run.keep_run;
+}
+
+inline bool preempt_field_scene(Cpu &c) {
+    finish_qmap_run();
+    return preempt(c);
+}
 
 struct WorldWriter {
     unsigned entry,light_return,callback_alternate,callback_base;

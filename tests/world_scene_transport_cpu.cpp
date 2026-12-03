@@ -340,6 +340,18 @@ void backlog() {
     assert(bus::render().empty());
 }
 
+void expect_placement_group(std::initializer_list<Placement> expected) {
+    bus::role()=bus::Role::Render;
+    auto &ring=bus::render();
+    bus::Header header{};
+    const std::uint8_t *payload{};
+    assert(ring.peek(header,payload) && header.type==bus::kWorldScene);
+    consume_world_geometry(header,payload);
+    ring.pop(header);
+    assert(std::ranges::equal(observed_placements,expected));
+    observed_placements.clear();
+}
+
 void consecutive_placements() {
     bus::role()=bus::Role::Emulation;
     auto first_camera=std::make_shared<scene_source::Camera>();
@@ -365,21 +377,10 @@ void consecutive_placements() {
     finish_field_placements();
     retire_world_geometry(third->resource,1);
     first.reset();second.reset();third.reset();edited.reset();first_camera.reset();second_camera.reset();
-    const auto consume_placements=[&](auto expected) {
-        bus::role()=bus::Role::Render;
-        auto &ring=bus::render();
-        bus::Header header{};
-        const std::uint8_t *payload{};
-        assert(ring.peek(header,payload) && header.type==bus::kWorldScene);
-        consume_world_geometry(header,payload);
-        ring.pop(header);
-        assert(std::ranges::equal(observed_placements,expected));
-        observed_placements.clear();
-    };
-    consume_placements(std::array{Placement{4,8},Placement{5,8},Placement{6,8}});
+    expect_placement_group({Placement{4,8},Placement{5,8},Placement{6,8}});
     consume(Operation::present,77);
-    consume_placements(std::array{Placement{4,9},Placement{5,9}});
-    consume_placements(std::array{Placement{4,9},Placement{5,9,0xfeedface},Placement{4,9}});
+    expect_placement_group({Placement{4,9},Placement{5,9}});
+    expect_placement_group({Placement{4,9},Placement{5,9,0xfeedface},Placement{4,9}});
     consume(Operation::retire,0x30000);
     assert(bus::render().empty());
 }
@@ -587,7 +588,23 @@ void capture_order() {
             bus::role()=bus::Role::Emulation;
             bus::render().hold();
             assert(submit_native_display(owner.turn(0,{true,0x80123400u,0},true)));
+            Cpu cpu{};
+            auto camera=std::make_shared<scene_source::Camera>();
+            camera->identity=1;camera->generation=1;camera->sample=8;
+            const auto place=[&](unsigned id) {
+                auto draw=std::make_shared<scene_source::WorldDraw>();
+                draw->instance=id;
+                assert(submit_world_placement(cpu,0,draw,camera,true));
+            };
+            place(4);place(5);
             leases=publish(19);
+            place(6);
+            scene_source::WorldMaterial tail;
+            tail.values.fields=scene_source::WorldMaterialValues::fog_color;tail.values.fog_color_value=19;
+            tail.image_source=material_image_source;tail.palette_source=material_palette_source;
+            assert(submit_world_material(cpu,0,tail));
+            place(7);
+            assert(bus::render().empty());
             try {result=capture_native_color(source);}
             catch(const std::runtime_error &) {threw=true;}
             catch(const std::logic_error &) {threw=true;}
@@ -595,7 +612,12 @@ void capture_order() {
         auto &incoming=bus::render();
         bus::Header header;const std::uint8_t *payload;
         while(!incoming.peek(header,payload))incoming.wait_for_work(10);
-        consume(Operation::display,0);expect_group(19,leases);
+        consume(Operation::display,0);
+        expect_placement_group({Placement{4,8},Placement{5,8}});
+        expect_group(19,leases);
+        expect_placement_group({Placement{6,8}});
+        consume(Operation::material,19);
+        expect_placement_group({Placement{7,8}});
         // The published capture marker proves the source has been copied.
         // Revoke every producer-owned reference before consuming the request.
         while(!bus::render().peek(header,payload))bus::render().wait_for_work(10);

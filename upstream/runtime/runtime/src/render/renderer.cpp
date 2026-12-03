@@ -191,6 +191,8 @@ authored_scene::transport::Stamp world_stamp(unsigned kind) {
         authored_scene::source_stamp(scene_source::world_epoch.load(std::memory_order_acquire));
 }
 
+void finish_field_placements();
+
 template<class Work> struct DeferredWorldWork {
     Work *item{};
     std::uint64_t receipt{};
@@ -200,6 +202,7 @@ template<std::size_t Capacity,class Work>
 bool submit_world_work(authored_scene::transport::WorkStream<Capacity,Work> &stream,unsigned kind,Work &&owned,
                        DeferredWorldWork<Work> *deferred=nullptr) {
     if (queue::role()!=queue::Role::Emulation) return false;
+    if (!deferred && g_field_placements.ring) finish_field_placements();
     // Immutable resource preparations and completed draws share source order.
     const auto stamp=world_stamp(kind);
     for (;;) {
@@ -498,6 +501,7 @@ bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue
     if (!gpu_on() || values.size()!=result.size()) return false;
     if (!queue::active()) return gpu::resolve_world_uv(values,result);
     if (queue::role()!=queue::Role::Emulation) return false;
+    finish_field_placements();
     auto request=std::make_shared<WorldUvReadback>();
     request->values=values;request->result=result;
     const auto pointer=reinterpret_cast<std::uintptr_t>(request.get());
@@ -529,6 +533,7 @@ std::vector<std::uint8_t> capture_native_color(const ::at1::display_resources::C
     if(!gpu_on() || !source.valid())return {};
     if(!queue::active())return gpu::capture_span(source);
     if(queue::role()!=queue::Role::Emulation)return {};
+    finish_field_placements();
     auto request=std::make_shared<NativeCaptureRequest>();request->source=source;
     const auto pointer=reinterpret_cast<std::uintptr_t>(request.get());
     queue::post_boundary(queue::kNativeCapture,0,0,&pointer,sizeof pointer);

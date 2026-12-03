@@ -230,6 +230,10 @@ def block(text, lo, hi):
     return text[text.index(a):text.index(b)]
 
 
+QMAP_FIELD_ROSTER = (0x1b0088,0x1b02fc,
+    '2da2aec6da3bacdbc989657cbb9ab1683f0d991f2f9ae14a03772fc3b2c3a333',
+    '94aea0140dea65dac3ca0b319ef375bac0149a13b848e24fbd5224e37bb98abd')
+
 QMAP_FIELD_BASIS = (0x1b0218,0x1b02d8,
     '9dae7b3365de80f7a899a837cbd4f030980dd69a7cbdd101982de186858cd13b',
     'f8560db41f5a36774f013ddec3da83fced822aa9fb9f11da3525d0301d78b3e3')
@@ -243,13 +247,30 @@ FIELD_REGISTRY_BOUNDS = (0x1b0138,0x1b0194,
 
 
 def instrument_qmap_field_basis(source,image=None):
+    original=source
+    first,last,aot,elf=QMAP_FIELD_ROSTER
+    roster=block(source,first,last)
+    if sha(roster.encode())!=aot or (image is not None and sha(image.read(first,last-first))!=elf):
+        raise ValueError('Qmap field registry continuations drift')
+    finish='ps2::at1_qmap_atlas::finish_qmap_run();'
+    bounded=(roster.replace('return;', '{ '+finish+' return; }')
+                   .replace('preempt(c)', 'ps2::at1_qmap_atlas::preempt_field_scene(c)')
+                   .replace('L_001B0194:\n', 'L_001B0194:\n    '+finish+'\n',1))
+    source=source.replace(roster,bounded,1)
+    exit_label='L_001B02FC:\n'
+    if source.count(exit_label)!=1:raise ValueError('Qmap field registry exit drift')
+    source=source.replace(exit_label,exit_label+'    '+finish+'\n',1)
+
     lo,hi,aot,elf=QMAP_FIELD_BASIS
     body=block(source,lo,hi)
-    if sha(body.encode())!=aot or (image is not None and sha(image.read(lo,hi-lo))!=elf):
+    if sha(block(original,lo,hi).encode())!=aot or (
+            image is not None and sha(image.read(lo,hi-lo))!=elf):
         raise ValueError('Qmap field-scene complete basis drift')
     call='    { c.r[31].sd[0] = static_cast<std::int32_t>(0x001B02D8u);'
     if body.count(call)!=1:raise ValueError('Qmap field-scene dispatch drift')
-    owned='L_001B0218:\n    ps2::at1_qmap_atlas::prepare_field_scene_basis(c);\n'+body[body.index(call):]
+    owned=('L_001B0218:\n'
+           '    ps2::at1_qmap_atlas::prepare_field_scene_basis(c);\n'
+           '    if (!ps2::at1_qmap_atlas::route_field_scene_item<unit_0017>(c,depth)) return;\n')
     source = source.replace(body,owned,1)
     member, bounds = (block(source,lo,hi) for lo,hi,_,_ in (FIELD_REGISTRY_MEMBER, FIELD_REGISTRY_BOUNDS))
     for body,(lo,hi,aot,elf) in ((member, FIELD_REGISTRY_MEMBER), (bounds, FIELD_REGISTRY_BOUNDS)):
