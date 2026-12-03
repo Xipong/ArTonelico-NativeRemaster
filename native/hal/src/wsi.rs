@@ -1264,6 +1264,7 @@ pub unsafe extern "C" fn at1HalSurfaceRelease(surface: At1HalSurface) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::c_void;
 
     // Exercise the exported production command path, including its private
     // recording modules, without changing their Rust visibility for tests.
