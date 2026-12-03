@@ -1478,6 +1478,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             if (!s.viewport_matches) { at1_system_menu::pointer_revoke();transport_.clear();continue; }
             desktop_input::Surface surface{desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,!s.pc.root,
                 !s.pc.root || std::any_of(s.pc.original.begin(),s.pc.original.end(),[](const auto &t){return t.shown;})};
+            surface.can_finish=!s.pc.root;
             if(s.pc.root)for(unsigned i=0;i<2;++i)if(s.pc.original[18+i].shown) {
                 const auto &r=s.pc.original[18+i].bounds64;
                 surface.drag_owner=epoch_;

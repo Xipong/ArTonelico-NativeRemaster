@@ -50,7 +50,8 @@ public:
         const bool stop_field=command.action==PointerAction::cancel && field_cancel_available();
         if(dispatch.epoch!=epoch_ || dispatch.space!=surface_.space || dispatch.viewport_revision!=environment_.viewport_revision ||
            dispatch.widescreen!=environment_.widescreen || (!stop_field && !fresh(frame)) || command.frame>frame || frame-command.frame>2 ||
-           (command.action==PointerAction::cancel && !surface_.can_cancel))return false;
+           (command.action==PointerAction::cancel && !surface_.can_cancel) ||
+           (command.action==PointerAction::finish && !surface_.can_finish))return false;
         if(command.action==PointerAction::position) {
             // A final release may cross a publication boundary, but never a
             // source owner, region, gesture, or host-environment boundary.
@@ -189,6 +190,14 @@ public:
         if(!window_point(x,y,scene,revision,nx,ny))return {true,0,0};
         return wheel_locked(frame,nx,ny,direction);
     }
+    // Escape belongs to the displayed PC settings owner. A stale panel
+    // cannot submit Finish or turn the same press into a guest Cancel.
+    bool finish_settings(std::uint64_t frame) {
+        std::lock_guard lock(mutex_);
+        if(!surface_.can_finish)return false;
+        if(fresh(frame))emit({PointerAction::finish,surface_.generation,frame,0,0,surface_.frame});
+        return true;
+    }
     PointerResult drag(std::uint64_t frame,int x,int y,bool release=false) {
         std::lock_guard lock(mutex_);
         return drag_locked(frame,x,y,release);
@@ -279,6 +288,7 @@ public:
             --size_;
             if (!live) continue;
             if (command.action == PointerAction::cancel && !surface_.can_cancel) continue;
+            if (command.action == PointerAction::finish && !surface_.can_finish) continue;
             out = command;
             return true;
         }

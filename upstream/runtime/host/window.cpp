@@ -2176,10 +2176,16 @@ void poll() {
     g_desktop.set_event_sink([](int input,bool down) {
         // The EE owner can grant the lease between polls. Resolve a complete
         // DOWN/UP batch against that lease before either edge is translated.
-        const bool navigation=desktop_input::keyboard_navigation().active(ps2::frames_run(),
-            desktop_input::pointer_bridge().environment());
-        g_input_dispatcher.set_menu_navigation(g_keys,navigation,SDL_GetTicks());
-        g_input_dispatcher.desktop(g_keys,input,down,SDL_GetTicks());
+        const auto frame=ps2::frames_run();
+        const auto ticks=SDL_GetTicks();
+        auto &bridge=desktop_input::pointer_bridge();
+        const bool navigation=desktop_input::keyboard_navigation().active(frame,bridge.environment());
+        g_input_dispatcher.set_menu_navigation(g_keys,navigation,ticks);
+        if(input==SDL_SCANCODE_ESCAPE) {
+            if(down && !bridge.finish_settings(frame))g_input_dispatcher.cancel_game_menu(ticks);
+            return;
+        }
+        g_input_dispatcher.desktop(g_keys,input,down,ticks);
     },[] { g_input_dispatcher.revoke(at1::input::Source::pointer,0); });
     const bool focused=g_window && SDL_GetKeyboardFocus()==g_window;
     if(g_desktop.focused() && !focused) {

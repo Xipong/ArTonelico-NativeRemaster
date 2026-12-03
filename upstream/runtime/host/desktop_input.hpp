@@ -88,7 +88,8 @@ public:
         }
         if (!focused_) return;
         if (e.type == SDL_KEYDOWN) {
-            if (!e.key.repeat && !keymap::is_reserved(e.key.keysym.scancode)) press(e.key.keysym.scancode, game_allowed);
+            if (!e.key.repeat && (e.key.keysym.scancode==SDL_SCANCODE_ESCAPE || !keymap::is_reserved(e.key.keysym.scancode)))
+                press(e.key.keysym.scancode, game_allowed);
         } else if (e.type == SDL_MOUSEBUTTONDOWN) {
             const int input = mouse_input(e.button.button);
             if (!input) return;

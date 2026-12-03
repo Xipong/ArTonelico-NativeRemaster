@@ -10,7 +10,7 @@ namespace desktop_input {
 enum class SurfaceKind { none, dialogue, menu };
 enum class PointerSpace { source_scene, native_canvas };
 enum class ScenePointer { none, field, battle_commands, battle_targets };
-enum class PointerAction { activate, cancel, increment, decrement, position };
+enum class PointerAction { activate, cancel, increment, decrement, position, finish };
 struct DragRegion {
     std::uint32_t target{};
     std::array<int,4> bounds{}; // normalized actual presented rectangle
@@ -25,6 +25,7 @@ struct Surface {
     PointerSpace space{PointerSpace::source_scene};
     ScenePointer scene_pointer{}; // spatial actions use the displayed scene
     std::uint64_t geometry_serial{}, geometry_image{}; // receipt owned by PointerBridge, not this value ABI
+    bool can_finish{}; // only the displayed PC settings panel
 };
 struct PointerCommand {
     PointerAction action{};
