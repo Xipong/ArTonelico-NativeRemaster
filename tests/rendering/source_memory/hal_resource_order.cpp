@@ -642,14 +642,32 @@ static void completion(Context &c) {
 }
 
 #ifdef AT1_TEST_XLIB
-static void surface_acquisition(Context &c) {
-    auto *display = XOpenDisplay(nullptr);
-    require(display, "X11 display");
-    const auto window = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, 64, 64, 0, 0, 0);
-    require(window != 0, "X11 window");
-    XMapWindow(display, window);
-    XSync(display, False);
-    const At1HalSurfaceDescriptor desc{At1HalNativeSurfaceKind_Xlib, display, nullptr, window};
+struct X11Window {
+    Display *display{};
+    Window window{};
+    explicit X11Window(bool enabled) {
+        if (!enabled) return;
+        // Vulkan presentation may use Xlib from its own threads. This must be
+        // initialized before either the fixture or the driver uses Xlib.
+        require(XInitThreads() != 0, "X11 thread support");
+        display = XOpenDisplay(nullptr);
+        require(display, "X11 display");
+        window = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, 64, 64, 0, 0, 0);
+        require(window != 0, "X11 window");
+        XMapWindow(display, window);
+        XSync(display, False);
+    }
+    X11Window(const X11Window &) = delete;
+    X11Window &operator=(const X11Window &) = delete;
+    ~X11Window() {
+        if (!display) return;
+        XDestroyWindow(display, window);
+        XCloseDisplay(display);
+    }
+};
+
+static void surface_acquisition(Context &c, const X11Window &x11) {
+    const At1HalSurfaceDescriptor desc{At1HalNativeSurfaceKind_Xlib, x11.display, nullptr, x11.window};
     const auto surface = at1HalCreateSurface(c.instance, &desc);
     require(surface, "X11 surface");
     auto caps = AT1_HAL_SURFACE_CAPABILITIES_INIT;
@@ -700,8 +718,6 @@ static void surface_acquisition(Context &c) {
     at1HalSurfaceConfigure(surface,&config);
     at1HalTextureRelease(acquire("acquire after explicit swapchain reconfiguration"));
     at1HalSurfaceRelease(surface);
-    XDestroyWindow(display,window);
-    XCloseDisplay(display);
     std::puts("PASS X11 swapchain discard, direct reacquisition, reconfiguration and present");
 }
 #endif
@@ -772,12 +788,19 @@ int main(int argc,char**argv){
     // aborts while the harness redirects stdout to its diagnostic log.
     std::setvbuf(stdout, nullptr, _IOLBF, BUFSIZ);
     require(at1HalAbiVersion()==3,"direct HAL ABI");
-    Context c(argc>=2?argv[1]:"vulkan");
-    buffers(c);
-    encoder_prefix(c);
-    partial_maps(c);mapping_excludes_gpu(c);textures(c);upload_pages(c);attachments(c);released_device_recordings(c);error_callback_reentry(c);concurrent_submissions(c);concurrent_completion(c);completion(c);
+    {
 #ifdef AT1_TEST_XLIB
-    if (argc==3 && std::strcmp(argv[2],"surface-x11")==0) surface_acquisition(c);
+        // In-flight commands retain native swapchains after SurfaceRelease.
+        // Keep their Xlib connection alive through device and instance teardown.
+        X11Window x11(argc==3 && std::strcmp(argv[2],"surface-x11")==0);
 #endif
+        Context c(argc>=2?argv[1]:"vulkan");
+        buffers(c);
+        encoder_prefix(c);
+        partial_maps(c);mapping_excludes_gpu(c);textures(c);upload_pages(c);attachments(c);released_device_recordings(c);error_callback_reentry(c);concurrent_submissions(c);concurrent_completion(c);completion(c);
+#ifdef AT1_TEST_XLIB
+        if (x11.display) surface_acquisition(c, x11);
+#endif
+    }
     std::puts("PASS direct HAL resource semantics");
 }
