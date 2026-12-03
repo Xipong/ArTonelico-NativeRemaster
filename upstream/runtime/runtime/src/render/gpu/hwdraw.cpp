@@ -1560,6 +1560,9 @@ struct WorldMaterial {
     pc_material::AuthoredRaster authored;
     std::optional<std::array<unsigned,4>> atlas_taps;
     pc_material::AlphaRange atlas_alpha;
+    std::optional<qmap_alpha_support::Chart> qmap_chart;
+    std::shared_ptr<const scene_source::WorldGeometry> qmap_geometry;
+    std::optional<qmap_alpha_support::LocalFootprint> qmap_support;
     SceneBuffer buffer;
     std::uint32_t setup_words{};
     std::shared_ptr<DecodedTexture> texture;
@@ -5595,12 +5598,27 @@ void scene_world_draw(const SceneWorldDraw &draw) {
             std::array<unsigned,4> taps{};
             if (native_sprite_sampling::atlas_opacity_taps(words.data(),uv,taps)) atlas_taps=taps;
         }
+        const auto raster=pc_material::decode(words.data());
+        std::optional<qmap_alpha_support::Chart> qmap_chart;
+        if(qmap && object.source.kind==scene_source::qmap_quad && draw.native_image &&
+           draw.native_image->levels==1 && draw.native_image->palette && !draw.replacement &&
+           !object.program && !object.floor_plane_count &&
+           object.geometry->topology==scene_source::WorldTopology::strip && object.geometry->count==4 &&
+           qmap_alpha_support::zero_opacity_is_inert(raster)) {
+            qmap_chart=qmap_alpha_support::authored_chart(words.data(),qmap_alpha_support::source_uv(*object.geometry));
+        }
+        // The UV chart belongs to the decoded image revision. The mapped XY
+        // footprint also depends on this particular source geometry lease.
+        const auto qmap_geometry=qmap_chart ? object.geometry : nullptr;
         if (!parameters.material || parameters.material->setup!=words || !same_image ||
-            parameters.material->native_image!=draw.native_image || parameters.material->atlas_taps!=atlas_taps) {
+            parameters.material->native_image!=draw.native_image || parameters.material->atlas_taps!=atlas_taps ||
+            parameters.material->qmap_geometry!=qmap_geometry) {
             auto material=std::make_shared<WorldMaterial>();
             material->setup=words; material->look=look;
-            material->authored=pc_material::decode(words.data());
+            material->authored=raster;
             material->atlas_taps=atlas_taps;
+            material->qmap_chart=qmap_chart;
+            material->qmap_geometry=qmap_geometry;
             if (!material->authored.pose_dependent())
                 material->pc_plans[0].material=pc_material::compile(material->authored);
             material->native_image=draw.native_image;
@@ -8751,6 +8769,25 @@ bool world_uses_pc_material(const pc_material::Material &material,const SceneDep
         (mask<=0xffffffu && depth.supports_native_compare(mask)));
 }
 
+void apply_qmap_support(WorldPaint &paint,const WorldMaterial &owner,const pc_material::Material &material,
+        const SceneWorldDraw &draw,const WorldUniform &state,
+        const scene_source::Camera &camera) noexcept {
+    constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    constexpr scene_source::Basis billboard{identity[0],identity[1],identity[2]};
+    // The scissor trims raster work on the two native opacity outcomes. It
+    // leaves their order, original mesh, sample interpolants and depth tests
+    // intact. A sampled projection outside this affine billboard chart uses
+    // its full asset bounds.
+    const auto &sample=draw.object;
+    if(!owner.qmap_support || draw.native_image!=owner.native_image || draw.replacement ||
+       material.intent!=pc_material::Intent::source_over || material.pass_count!=2 ||
+       sample.geometry!=owner.qmap_geometry || sample.uv_transform!=std::array{1.f,1.f,0.f,0.f} ||
+       sample.space!=scene_source::WorldSpace::billboard || sample.model!=identity ||
+       sample.source.billboard!=billboard || sample.program || sample.floor_plane_count || state.parameters[2]!=0.f)return;
+    paint.scissor=qmap_alpha_support::project(*owner.qmap_support,state.billboard[3],camera,state.rect,
+                                             state.parameters[1],state.xy_kind,paint.scissor);
+}
+
 bool record_prepared_world(At1HalEncoder encoder,SceneRenderPass &world_pass,
         const WorldInstance &node,WorldPreparedNative &prepared,Gen &target,
         At1HalTexture color,At1HalTextureView color_view,At1HalTextureView depth_view,
@@ -8788,6 +8825,9 @@ bool record_prepared_world(At1HalEncoder encoder,SceneRenderPass &world_pass,
     paint.camera=camera->group.get();
     paint.camera_offset=static_cast<std::uint32_t>(camera->slice.offset);
     if(paint.indirect)paint.camera_page=camera->slice.buffer;
+    if(!linear_pose)
+        apply_qmap_support(paint,*node.material,prepared.material,node.source,node.state,
+                           phase_camera ? phase_camera->camera : node.source.object.source.camera);
     world_pass.audit_object(node,*target.depth_owner,prepared.material,&paint,prepared.vertices,prepared.instances,"prepared");
     const WorldAttachments attachments{color,nullptr,nullptr,nullptr,color_view,nullptr,depth_view,nullptr,nullptr};
     const auto first=paint.first;
@@ -9116,6 +9156,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
             if(!node.prepared_native)node.prepared_native=std::make_shared<WorldPreparedNative>();
             node.prepared_native->prepare(paint,pc,key,*camera,draw_count,instances);
         }
+        if(!linear_pose)apply_qmap_support(paint,*node.material,pc,sample,state,sample_camera);
         world_pass.audit_object(node,depth,pc,&paint,draw_count,instances,indirect ? "indirect" : "native_direct");
         for(paint.instance=0;paint.instance<instances;++paint.instance)
             for(paint.first=first_vertex;paint.first-first_vertex<draw_count;paint.first+=paint.count)
@@ -10814,6 +10855,13 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                     if (material.atlas_taps) {
                         const auto [left,top,right,bottom]=*material.atlas_taps;
                         material.atlas_alpha=material.texture->atlas_opacity.range(left,top,right,bottom);
+                    }
+                    if(material.qmap_chart) {
+                        if(const auto support=material.texture->atlas_opacity.support(*material.qmap_chart)) {
+                            const auto &geometry=*material.qmap_geometry;
+                            material.qmap_support=qmap_alpha_support::local_bounds(geometry,
+                                qmap_alpha_support::source_uv(geometry),*support);
+                        }
                     }
                 }
                 node.texture=material.texture;
