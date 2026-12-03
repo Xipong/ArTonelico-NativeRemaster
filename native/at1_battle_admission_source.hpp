@@ -60,12 +60,9 @@ inline void schedule_interrupt(std::uint32_t queue, std::uint32_t actor, std::in
     auto &order = timeline(queue);
     // The portrait service can yield before this insertion. Recheck both
     // capacity and actor lifetime at the actual mutation boundary.
-    if (order.size() >= capacity || !at1_battle_targets::valid_owner(queue - queue_offset)) return;
-    const auto owner = queue - queue_offset;
-    const auto first = at1_battle_targets::combatant_address(owner, 0);
-    if (actor < first || (actor - first) % at1_battle_targets::combatant_stride ||
-        (actor - first) / at1_battle_targets::combatant_stride >= at1_battle_targets::roster_capacity ||
-        !ld8(actor + 35817)) return;
+    if (order.size() >= capacity ||
+        !at1_battle_targets::valid_combatant_address(queue - queue_offset, actor) ||
+        !ld8(actor + 35817) || std::int32_t(ld32(actor + 36)) < 0) return;
     order.insert(std::int32_t(ld32(actor + 36)), portrait, 0);
     order.start_forced_icon();
 }
