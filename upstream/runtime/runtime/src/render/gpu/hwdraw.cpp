@@ -2033,6 +2033,7 @@ struct LOp {
     std::shared_ptr<scene_source::WorldUvValue> world_uv;
     std::shared_ptr<const SceneSurfaceValue> surface;
     std::shared_ptr<const ::at1::hd::Image> rgb24;
+    std::shared_ptr<const SceneColorRead> rgb24_raster;
     bool rgb24_surround=false;
 };
 
@@ -6658,18 +6659,21 @@ std::shared_ptr<const void> color_lease(live::Gen &generation) {
 }
 
 void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
-                         std::shared_ptr<const ::at1::hd::Image> image,bool surround) {
+                         std::shared_ptr<const ::at1::hd::Image> image,bool surround,
+                         std::shared_ptr<const SceneColorRead> raster) {
     using namespace live;
     auto *generation=surface_generation(resource);
-    if(!generation || width!=generation->logical_w || height!=generation->logical_h || !image ||
-       image->format!=4 || image->width!=width || image->height!=height ||
-       image->blocks.size()!=std::uint64_t(width)*height)
+    if(!generation || width!=generation->logical_w || height!=generation->logical_h ||
+       (raster ? (image || !*raster || raster->logical_w!=width || raster->logical_h!=height) :
+        (!image || image->format!=4 || image->width!=width || image->height!=height ||
+         image->blocks.size()!=std::uint64_t(width)*height)))
         throw std::invalid_argument("Native RGB upload requires the complete owned surface");
     LV.ops.reserve(LV.ops.size()+2);
     generation=writable_scene(generation,SceneForkReason::rgb24);
     if(!generation)throw std::runtime_error("Cannot preserve native RGB surface lease");
     auto &op=push_op(LOp::SurfaceRgb24,generation);
     op.rgb24=std::move(image);
+    op.rgb24_raster=std::move(raster);
     op.rgb24_surround=surround;
     op.surface_layout.color=true;op.surface_layout.depth=false;
     generation->motion.reset();generation->motion_refusal="native-rgb24-write";
@@ -10642,10 +10646,16 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
         }
         case LOp::SurfaceRgb24: {
             close();
-            surface_resampler.rgb24(LV.ctx.device,enc,op.g->color_view,
-                {std::uint32_t(op.g->w),std::uint32_t(op.g->h),op.g->x_scale},
-                op.rgb24->width,op.rgb24->height,std::span(op.rgb24->blocks.data(),op.rgb24->blocks.size()),
-                op.rgb24_surround);
+            const SurfaceResampler::Chart target{std::uint32_t(op.g->w),std::uint32_t(op.g->h),op.g->x_scale};
+            if(const auto &raster=op.rgb24_raster) {
+                if(raster->color==op.g->color)throw std::logic_error("Captured color aliases the menu target");
+                surface_resampler.copy_rgb(LV.ctx.device,LV.ctx.queue,enc,raster->view,
+                    raster->x_scale,op.g->color_view,target);
+            } else {
+                surface_resampler.rgb24(LV.ctx.device,enc,op.g->color_view,target,
+                    op.rgb24->width,op.rgb24->height,std::span(op.rgb24->blocks.data(),op.rgb24->blocks.size()),
+                    op.rgb24_surround);
+            }
             break;
         }
         case LOp::SurfaceRestore: {

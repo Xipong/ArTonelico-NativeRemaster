@@ -59,7 +59,7 @@ static void publish() {
     if (++reads==split || (refill && reads==split+1)) running->budget=-1;
 }
 
-static std::vector<std::uint8_t> native_capture(const at1::display_resources::CaptureSpan &request) {
+static at1::display_resources::CapturedTiles native_capture(const at1::display_resources::CaptureSpan &request) {
     capture_continuation(running->r[29].w[0]);
     ++requests;
     check(request.valid() && request.resources==ps2::at1_display_source::owner.current() &&
@@ -74,7 +74,7 @@ static std::vector<std::uint8_t> native_capture(const at1::display_resources::Ca
         }
     }
     reads+=request.count;
-    return destination;
+    return {std::move(destination),{}};
 }
 
 namespace ps2 {

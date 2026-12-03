@@ -4,6 +4,7 @@
 #include "at1_backdrop_layout.hpp"
 #include "at1_camera_projection.hpp"
 #include "at1_tim2_transfer.hpp"
+#include "at1_native_capture.hpp"
 #include <atomic>
 #include <vector>
 
@@ -16,14 +17,35 @@ struct SurfaceImage {
     unsigned width{},height{};
     std::span<const std::uint8_t> rgb;
     bool surround{};
+    ::at1::display_resources::RasterLease raster{};
     bool valid() const noexcept {
         return resources && target && (target==resources->colors[0] || target==resources->colors[1]) &&
             width==resources->spec.width && height==resources->spec.height &&
-            rgb.size()==std::size_t(width)*height*3;
+            (raster ? rgb.empty() : rgb.size()==std::size_t(width)*height*3);
     }
 };
 using SurfaceSubmit=bool (*)(Cpu &,const SurfaceImage &);
 inline std::atomic<SurfaceSubmit> surface_submit{};
+
+// Only the two neutral menu fades consume a complete capture as a picture.
+// A changed bank or a write between capture spans still produces guest tiles,
+// but those mixed versions cannot name a single raster.
+struct MenuCapture {
+    ::at1::display_resources::Lease resources;
+    ::at1::display_resources::RasterLease raster;
+    unsigned base{},next{};
+
+    void append(const ::at1::display_resources::CaptureSpan &span,unsigned buffer,
+                const ::at1::display_resources::RasterLease &image) {
+        if(!span.first_tile) *this={span.resources,image,buffer,0};
+        if(!image || resources!=span.resources || base!=buffer || raster!=image || next!=span.first_tile) {
+            *this={};
+            return;
+        }
+        next+=span.count;
+    }
+};
+inline MenuCapture menu_capture;
 
 inline void require_source() {
     constexpr auto proof=source_memory_revision::Proof::backdrop_source;
@@ -142,6 +164,7 @@ inline void release(Cpu &c) {
     require_source();
     const auto consume=at1_tim2_transfer::retire.load(std::memory_order_acquire);
     if(!consume)throw std::runtime_error("Native backdrop retirement is not installed");
+    menu_capture={};
     at1_tim2_transfer::invalidate(descriptor);
     consume(c,descriptor);
 }
@@ -155,6 +178,7 @@ inline void pack_rgb(Cpu &c) {
     const auto address=pixels(current_offset,count*4);
     if(ram_address::offset(c.r[4].w[0])!=address)
         throw std::runtime_error("Native backdrop decoded image owner changed");
+    menu_capture={};
     note_ram_write(address,count*3);
     for(unsigned i=0;i<count;++i) {
         const auto *from=PS2_RAM+address+i*4;
@@ -221,11 +245,17 @@ inline void publish_surface(Cpu &c) {
        resources->epoch!=scene_source::world_epoch.load(std::memory_order_acquire))
         throw std::runtime_error("Native backdrop has no display lifetime");
     const auto bank=(ld32(display+32)&1u)^1u;
-    const auto image=linear_image(pixels(current_offset,width*height*3),height,width);
     const auto sp=c.r[29].w[0];
-    const bool surround=sp<=kRamSize-120 && !(sp&15u) &&
-        ld64(sp+8)==0x134804 && surrounds_ui(sp+16);
-    const SurfaceImage value{resources,resources->colors[bank],width,height,image,surround};
+    const bool ui_stack=sp<=kRamSize-120 && !(sp&15u) && ld64(sp+8)==0x134804;
+    const bool surround=ui_stack && surrounds_ui(sp+16);
+    const auto caller=ui_stack ? ld64(sp+112) : 0;
+    const auto address=pixels(current_offset,width*height*3);
+    const bool menu_fade=caller==0x2befd8 || caller==0x2cdd34;
+    const auto raster=menu_fade && menu_capture.resources==resources &&
+        menu_capture.base==address-current_offset && menu_capture.next==tile_count
+        ? menu_capture.raster : nullptr;
+    const auto image=raster ? std::vector<std::uint8_t>{} : linear_image(address,height,width);
+    const SurfaceImage value{resources,resources->colors[bank],width,height,image,surround,raster};
     const auto submit=surface_submit.load(std::memory_order_acquire);
     if(!value.valid() || !submit || !submit(c,value))
         throw std::runtime_error("Native backdrop surface publication failed");

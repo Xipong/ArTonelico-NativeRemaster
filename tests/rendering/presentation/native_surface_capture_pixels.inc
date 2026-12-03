@@ -49,7 +49,7 @@ void native_surface_capture_pixels() {
         const auto capture=[&](unsigned bank,unsigned x,unsigned y,unsigned count=1) {
             const auto current=owner.current();
             const auto first=(y/16)*(logical_w/16)+x/16;
-            auto output=gpu::capture_span({current,current->colors[bank],first,count});
+            auto output=gpu::capture_span({current,current->colors[bank],first,count}).rgb;
             need(output.size()==count*768,"capture native color tiles");
             ++captures;
             return output;
@@ -75,6 +75,8 @@ void native_surface_capture_pixels() {
         check_pattern(0,624,432);check_pattern(1,0,0);
         const auto held=hw::scene_read_color(resources->colors[0].value);
         need(bool(held),"retain native capture color lease");
+        const auto snapshot=gpu::capture_span({resources,resources->colors[0],0,1,true}).raster;
+        need(bool(snapshot),"retain a menu capture at physical raster density");
         constexpr unsigned held_x=17,held_y=23;
         const auto old=sample(held_x,held_y,0);
         const auto check_solid=[&](unsigned bank,unsigned color,unsigned x=16,unsigned y=32) {
@@ -87,6 +89,14 @@ void native_surface_capture_pixels() {
         gpu::publish_display(owner.turn(2,{true,0x80315273u,0x1234u}));
         check_solid(0,0x315273u);
         need(read_sample(held.color,held_x,held_y)==old,"later writer changed a held capture lease");
+        const auto cleared=hw::scene_read_color(resources->colors[0].value);
+        gpu::upload_surface_rgb24(resources->colors[0].value,logical_w,logical_h,{},true,snapshot);
+        gpu::wait_idle();
+        const auto fade=hw::scene_read_color(resources->colors[0].value);
+        for(const auto point:{std::pair{0u,0u},std::pair{held_x,held_y},std::pair{held_x+1,held_y}})
+            need(read_sample(fade.color,point.first,point.second)==
+                ((read_sample(cleared.color,point.first,point.second)&0xff000000u)|sample(point.first,point.second,0)),
+                "menu fade re-quantized captured pixels");
         check_pattern(1,48,80);
         gpu::publish_display(owner.turn(4,{true,0x806b2517u,0x5678u}));
         check_solid(0,0x6b2517u,320,224);

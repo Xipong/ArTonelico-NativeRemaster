@@ -802,6 +802,7 @@ std::optional<::at1::display_resources::Turn> g_native_display;
 struct SurfaceReadback {
     hw::SceneColorRead image;
     std::vector<std::uint32_t> pixels;
+    ::at1::display_resources::RasterLease raster;
 };
 std::array<SurfaceReadback,2> g_surface_readbacks;
 
@@ -4113,9 +4114,17 @@ namespace {
 }
 
 void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
-                          std::span<const std::uint8_t> rgb,bool surround) {
-    if (!resource || !width || !height || width>2048 || height>2048 || rgb.size()!=std::size_t(width)*height*3)
+                          std::span<const std::uint8_t> rgb,bool surround,
+                          ::at1::display_resources::RasterLease raster) {
+    if (!resource || !width || !height || width>2048 || height>2048 ||
+        (raster ? !rgb.empty() : rgb.size()!=std::size_t(width)*height*3))
         throw std::invalid_argument("invalid native surface RGB image");
+    if(raster) {
+        flush_all();
+        hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
+        hw::scene_surface_rgb24(resource,width,height,{},surround,std::move(raster));
+        return;
+    }
     auto image=std::make_shared<at1::hd::Image>();
     image->width=width;image->height=height;image->format=4;
     std::vector<std::uint32_t> pixels(std::size_t(width)*height);

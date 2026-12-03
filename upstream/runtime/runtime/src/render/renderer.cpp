@@ -163,9 +163,10 @@ struct SurfaceUploadWork {
     unsigned width,height;
     bool surround;
     std::vector<std::uint8_t> rgb;
+    ::at1::display_resources::RasterLease raster;
     explicit SurfaceUploadWork(const at1_backdrop_source::SurfaceImage &value)
         : resources(value.resources),target(value.target),width(value.width),height(value.height),
-          surround(value.surround),rgb(value.rgb.begin(),value.rgb.end()) {}
+          surround(value.surround),rgb(value.rgb.begin(),value.rgb.end()),raster(value.raster) {}
 };
 using WorldPreparation=std::variant<std::shared_ptr<scene_source::WorldUvValue>,scene_source::WorldMeshResource,
                                     ImageUploadWork,ImageRetirement,::at1::display_resources::Turn,SurfaceUploadWork,::at1::surface_resources::Turn>;
@@ -383,7 +384,7 @@ void retire_source_images(Cpu &,std::uint64_t object) {
 bool submit_surface_image(Cpu &,const at1_backdrop_source::SurfaceImage &source) {
     if(!gpu_on() || !source.valid())return false;
     if(!queue::active()) {
-        gpu::upload_surface_rgb24(source.target.value,source.width,source.height,source.rgb,source.surround);
+        gpu::upload_surface_rgb24(source.target.value,source.width,source.height,source.rgb,source.surround,source.raster);
         return true;
     }
     return submit_world_work(g_world_preparations,6,WorldPreparation{SurfaceUploadWork{source}});
@@ -428,7 +429,7 @@ void consume_world_geometry(const queue::Header &header,const std::uint8_t *payl
                 apply_native_surface(*value);
             else {
                 const auto &surface=std::get<SurfaceUploadWork>(work.group);
-                gpu::upload_surface_rgb24(surface.target.value,surface.width,surface.height,surface.rgb,surface.surround);
+                gpu::upload_surface_rgb24(surface.target.value,surface.width,surface.height,surface.rgb,surface.surround,surface.raster);
             }
         },StampScope::source);
     if (status==Delivery::unknown_ticket)
@@ -474,11 +475,11 @@ void consume_world_uv_readback(const queue::Header &header,const std::uint8_t *p
 
 struct NativeCaptureRequest : std::enable_shared_from_this<NativeCaptureRequest> {
     ::at1::display_resources::CaptureSpan source;
-    std::vector<std::uint8_t> result;
+    ::at1::display_resources::CapturedTiles result;
     std::atomic<std::uint32_t> done{};
     std::exception_ptr error;
 };
-std::vector<std::uint8_t> capture_native_color(const ::at1::display_resources::CaptureSpan &source) {
+::at1::display_resources::CapturedTiles capture_native_color(const ::at1::display_resources::CaptureSpan &source) {
     if(!gpu_on() || !source.valid())return {};
     if(!queue::active())return gpu::capture_span(source);
     if(queue::role()!=queue::Role::Emulation)return {};
