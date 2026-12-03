@@ -40,6 +40,7 @@ def dispatch(work_dir: Path, backend, entry, probe, inputs):
     gpu_source = SHADER.parent
     subprocess.run([*compiler, '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread',
                     '-I' + str(HEADERS), '-I' + str(gpu_source), '-I' + str(ROOT / 'native'),
+                    '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
                     str(ROOT / 'tests/rendering/hal/texture_storage_probes.cpp'),
                     str(gpu_source / 'at1_hd_textures.cpp'), *link, '-o', str(binary)], check=True, timeout=120)
     env = os.environ.copy()

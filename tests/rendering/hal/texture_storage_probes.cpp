@@ -69,17 +69,15 @@ int main(int argc, char **argv) try {
         read(input,arena.data(),arena.size());
         read(input,image.data(),image.size());
         const auto setups=gpu.buffer(setup.size()*4,At1HalBufferUsage_Storage,setup.data());
-        const auto material=gpu.buffer(arena.size()*4,At1HalBufferUsage_Storage,arena.data());
         auto hd=std::make_shared<at1::hd::Image>();
         hd->width=width;hd->height=height;hd->format=format;hd->blocks=std::move(image);
         const auto texture=decoded.acquire_replacement(hd,source_texture_has_alpha_test(setup.data()));
         require(texture && texture->view,"create sampled replacement texture view");
         At1HalBindGroupEntry entries[]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT,
-            AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+            AT1_HAL_BIND_GROUP_ENTRY_INIT};
         entries[0].binding=0;entries[0].buffer=setups.get();
-        entries[1].binding=1;entries[1].buffer=material.get();
-        entries[2].binding=4;entries[2].textureView=texture->view;
-        entries[3].binding=5;entries[3].sampler=decoded.sampler(setup.data());
+        entries[1].binding=4;entries[1].textureView=texture->view;
+        entries[2].binding=5;entries[2].sampler=decoded.sampler(setup.data());
         const auto inputs = group(gpu, input_layout.get(), entries,std::size(entries));
         std::vector<std::uint32_t> result(pixels);
         const auto bytes = result.size() * sizeof(result[0]);
