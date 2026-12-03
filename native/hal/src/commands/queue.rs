@@ -258,6 +258,18 @@ unsafe fn prepare(device: &Arc<Device>, recorded: &mut Recorded) -> Result<(), S
         let texture = &use_.texture;
         let state = &mut (&mut *texture.states.get())[subresource(texture, use_.mip, use_.layer)];
         let mut from = *state;
+        if texture.is_surface()
+            && matches!(
+                from.layout,
+                vk::ImageLayout::UNDEFINED | vk::ImageLayout::PRESENT_SRC_KHR
+            )
+        {
+            // Make the first transition depend on the WSI acquisition wait.
+            from.stage = use_.first.stage
+                | vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
+                | vk::PipelineStageFlags2::ALL_TRANSFER;
+            from.access = vk::AccessFlags2::NONE;
+        }
         let missing = use_.initialize_before & !from.initialized;
         if !missing.is_empty() {
             let command = native.prepare;
