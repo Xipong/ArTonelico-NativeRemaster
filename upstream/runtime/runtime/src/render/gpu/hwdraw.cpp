@@ -9005,7 +9005,11 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     // Mixed native coverage is recorded directly, outside the single-pass
     // indirect culler. Reject the entire source draw only when its affine
     // projection cannot reach the scissor in either coverage pass.
-    if (!replay && native && pc.pass_count>1 && path==WorldPath::field && !clipped &&
+    static const bool trial_scissor_culling=[] {
+        const char *value=std::getenv("AT1_WORLD_SCISSOR_CULL_QA");
+        return value && std::string_view(value)=="1";
+    }();
+    if (trial_scissor_culling && !replay && native && pc.pass_count>1 && path==WorldPath::field && !clipped &&
         node.mesh->unit_w && !state.parameters[2] && state.xy_kind[3]<2.f &&
         !world_sample_bounds<true>(node,state,sample_camera).area()) {
         world_pass.audit_object(node,depth,pc,nullptr,0,0,"outside_scissor");
