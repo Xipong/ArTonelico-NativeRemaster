@@ -83,6 +83,7 @@ struct SwapchainGeneration {
     present: Vec<vk::Semaphore>,
     slots: Vec<FrameSlot>,
     poisoned: AtomicBool,
+    native_retired: AtomicBool,
 }
 
 /// The renderer submits all commands using an acquired image in one queue
@@ -189,7 +190,7 @@ impl SwapchainGeneration {
         surface: &Surface,
         device: Arc<Device>,
         config: &At1HalSurfaceConfiguration,
-        old: vk::SwapchainKHR,
+        old: Option<&Arc<Self>>,
     ) -> Result<Arc<Self>, String> {
         if !device.swapchain_enabled || !device.swapchain_maintenance1 {
             return Err("window rendering requires VK_KHR_swapchain and VK_EXT_swapchain_maintenance1 with swapchainMaintenance1; headless rendering does not".into());
@@ -254,19 +255,27 @@ impl SwapchainGeneration {
         } else {
             caps.current_transform
         };
+        let old_handle = old.filter(|generation| !generation.native_retired.load(Ordering::Acquire))
+            .map_or(vk::SwapchainKHR::null(), |generation| generation.raw);
         let create = vk::SwapchainCreateInfoKHR::default()
             .surface(surface.raw).min_image_count(image_count)
             .image_format(format).image_color_space(vk::ColorSpaceKHR::SRGB_NONLINEAR)
             .image_extent(extent).image_array_layers(1).image_usage(usage)
             .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
             .pre_transform(transform).composite_alpha(alpha).present_mode(mode)
-            .clipped(true).old_swapchain(old);
+            .clipped(true).old_swapchain(old_handle);
+        // Vulkan retires oldSwapchain when this call is made, including when
+        // creation of the replacement fails. Never pass that retired handle
+        // as oldSwapchain a second time.
+        if old_handle != vk::SwapchainKHR::null() {
+            old.unwrap().native_retired.store(true, Ordering::Release);
+        }
         let raw = loader.create_swapchain(&create, None).map_err(|error| error.to_string())?;
         let mut generation = Self {
             raw, loader, maintenance, device, _surface: surface.native.clone(),
             extent, format, format_c: config.format, usage: config.usage,
             images: Vec::new(), present: Vec::new(), slots: Vec::new(),
-            poisoned: AtomicBool::new(false),
+            poisoned: AtomicBool::new(false), native_retired: AtomicBool::new(false),
         };
         generation.images = generation.loader.get_swapchain_images(raw).map_err(|error| error.to_string())?;
         if generation.images.is_empty() {
@@ -572,6 +581,10 @@ pub unsafe extern "C" fn at1HalSurfaceGetCapabilities(
     if !Arc::ptr_eq(&surface.instance, &adapter.instance) {
         return At1HalStatus_Error;
     }
+    if !adapter.swapchain_enabled || !adapter.swapchain_maintenance1 {
+        eprintln!("[at1-vulkan] window rendering requires VK_EXT_swapchain_maintenance1 and its instance dependencies");
+        return At1HalStatus_Error;
+    }
     let loader = &surface.instance.surface_loader;
     let query = || -> Result<_, vk::Result> {
         if !loader.get_physical_device_surface_support(adapter.raw, adapter.queue_family, surface.raw)? {
@@ -623,4 +636,335 @@ pub unsafe extern "C" fn at1HalSurfaceCapabilitiesFreeMembers(caps: At1HalSurfac
             drop(Box::from_raw(ptr::slice_from_raw_parts_mut(pointer.cast_mut(), count)));
         }
     }
+}
+
+impl Surface {
+    /// Called only when the last public texture handle is released without
+    /// presentation. Internal recording/submission leases do not discard it.
+    pub fn discard_if_current(&self, texture: &Arc<Texture>) {
+        let mut state = self.state.lock();
+        if !state.texture.as_ref().is_some_and(|current| Arc::ptr_eq(current, texture)) {
+            return;
+        }
+        state.texture = None;
+        let result = unsafe { texture.surface_frame().unwrap().discard() };
+        if result.is_err() {
+            state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Error;
+        }
+        drop(state);
+        if let Err(error) = result {
+            texture.device.report_error(At1HalErrorType_Internal, &format!("discard surface acquisition: {error}"));
+        }
+    }
+}
+
+impl SurfaceState {
+    unsafe fn discard_current(&mut self) -> Result<(), vk::Result> {
+        if let Some(texture) = self.texture.take() {
+            texture.surface_frame().unwrap().discard()?;
+        }
+        Ok(())
+    }
+
+    unsafe fn reap_retired(&mut self) {
+        self.retired.retain(|generation| {
+            match generation.completed() {
+                Ok(completed) => !completed,
+                Err(vk::Result::ERROR_DEVICE_LOST) => false,
+                Err(_) => true,
+            }
+        });
+    }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        // SurfaceFrame contains a weak reference to this owner. Native image
+        // and VkSurfaceKHR lifetime remains in its generation until all views
+        // and queue submissions have released their leases.
+        let state = self.state.get_mut();
+        unsafe {
+            if let Err(error) = state.discard_current() {
+                eprintln!("[at1-vulkan] surface teardown: {error}");
+            }
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1HalSurfaceConfigure(
+    surface: At1HalSurface,
+    configuration: *const At1HalSurfaceConfiguration,
+) {
+    if surface.is_null() {
+        return;
+    }
+    let Some(config) = configuration.as_ref() else { return };
+    if config.device.is_null() {
+        return;
+    }
+    let surface = ref_handle::<Surface, _>(surface);
+    let device = clone_handle::<Device, _>(config.device);
+    let mut state = surface.state.lock();
+    state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Error;
+    if let Err(error) = state.discard_current() {
+        drop(state);
+        device.report_error(At1HalErrorType_Internal, &format!("reconfigure surface: {error}"));
+        return;
+    }
+    state.reap_retired();
+    if config.width == 0 || config.height == 0 {
+        // Minimize does not manufacture a 1x1 swapchain or repeatedly churn
+        // its allocations. The dormant generation can seed restoration.
+        state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Occluded;
+        return;
+    }
+    if let Some(old) = &state.generation {
+        if !Arc::ptr_eq(&old.device, &device) {
+            if Arc::strong_count(old) != 1 {
+                drop(state);
+                device.report_error(At1HalErrorType_Validation,
+                    "release old surface views and submissions before changing the Vulkan device");
+                return;
+            }
+            // A swapchain from another VkDevice cannot be passed as
+            // oldSwapchain. Exact timeline/present retirement precedes its
+            // destruction; ordinary same-device resizing never waits here.
+            state.generation = None;
+        }
+    }
+    match SwapchainGeneration::create(surface, device.clone(), config, state.generation.as_ref()) {
+        Ok(generation) => {
+            if let Some(old) = state.generation.replace(generation) {
+                state.retired.push(old);
+            }
+            state.next_slot = 0;
+            state.unavailable = 0;
+            state.reap_retired();
+        }
+        Err(message) => {
+            // The current extent can become zero independently of the
+            // requested window size (for example during a Win32 minimize).
+            if message == "surface is minimized" {
+                state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Occluded;
+            }
+            drop(state);
+            device.report_error(At1HalErrorType_Validation, &format!("configure swapchain: {message}"));
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1HalSurfaceUnconfigure(surface: At1HalSurface) {
+    if surface.is_null() {
+        return;
+    }
+    let surface = ref_handle::<Surface, _>(surface);
+    let mut state = surface.state.lock();
+    state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Error;
+    if let Err(error) = state.discard_current() {
+        eprintln!("[at1-vulkan] unconfigure surface: {error}");
+    }
+    state.reap_retired();
+    // Keep the dormant generation while external views still own it, so a
+    // subsequent configure can retire its native handle through oldSwapchain.
+    // With no external leases it can be destroyed immediately and precisely.
+    if state.generation.as_ref().is_some_and(|generation| Arc::strong_count(generation) == 1) {
+        state.generation = None;
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1HalSurfaceGetCurrentTexture(
+    surface: At1HalSurface,
+    wait: At1HalBool,
+    output: *mut At1HalSurfaceTexture,
+) {
+    let Some(out) = output.as_mut() else { return };
+    out.texture = ptr::null_mut();
+    out.status = At1HalSurfaceGetCurrentTextureStatus_Error;
+    if surface.is_null() {
+        return;
+    }
+    let surface = clone_handle::<Surface, _>(surface);
+    let mut state = if wait == 0 {
+        let Some(state) = surface.state.try_lock() else {
+            out.status = At1HalSurfaceGetCurrentTextureStatus_Timeout;
+            return;
+        };
+        state
+    } else {
+        surface.state.lock()
+    };
+    if state.unavailable != 0 {
+        out.status = state.unavailable;
+        return;
+    }
+    let Some(generation) = state.generation.clone() else { return };
+    if generation.device.lost.load(Ordering::Acquire) {
+        return;
+    }
+    if state.texture.is_some() {
+        drop(state);
+        generation.device.report_error(At1HalErrorType_Validation, "surface image is already acquired");
+        return;
+    }
+    state.reap_retired();
+    let slot = state.next_slot;
+    let timeout = if wait == 0 { 0 } else { ACQUIRE_TIMEOUT_NS };
+    match generation.slot_ready(slot, timeout) {
+        Ok(true) => {},
+        Ok(false) => {
+            out.status = At1HalSurfaceGetCurrentTextureStatus_Timeout;
+            return;
+        }
+        Err(error) => {
+            drop(state);
+            if error == vk::Result::ERROR_DEVICE_LOST {
+                generation.device.device_lost("device lost during surface frame admission");
+            } else {
+                generation.device.report_error(At1HalErrorType_Internal, &format!("surface frame admission: {error}"));
+            }
+            return;
+        }
+    }
+    match generation.loader.acquire_next_image(
+        generation.raw, timeout, generation.slots[slot].acquire, vk::Fence::null(),
+    ) {
+        Ok((image, suboptimal)) => {
+            if image as usize >= generation.images.len() {
+                generation.poisoned.store(true, Ordering::Release);
+                state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Error;
+                drop(state);
+                generation.device.device_lost("driver returned an invalid swapchain image index");
+                return;
+            }
+            let texture = Arc::new(Texture {
+                raw: generation.images[image as usize],
+                device: generation.device.clone(),
+                size: vk::Extent3D { width: generation.extent.width, height: generation.extent.height, depth: 1 },
+                mip_count: 1, sample_count: 1,
+                format: generation.format, format_c: generation.format_c,
+                usage: generation.usage, view_formats: vec![generation.format],
+                states: UnsafeCell::new(vec![TextureState::NEW]),
+                storage: TextureStorage::Surface(SurfaceFrame {
+                    surface: Arc::downgrade(&surface), public_refs: AtomicUsize::new(1),
+                    retired: AtomicBool::new(false), generation: generation.clone(),
+                    image, slot, acquire_consumed: AtomicBool::new(false), submission: AtomicU64::new(0),
+                }),
+            });
+            state.next_slot = (slot + 1) % generation.slots.len();
+            out.texture = arc_handle(texture.clone());
+            state.texture = Some(texture);
+            out.status = if suboptimal {
+                state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Outdated;
+                At1HalSurfaceGetCurrentTextureStatus_SuccessSuboptimal
+            } else {
+                At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal
+            };
+        }
+        Err(error) => {
+            out.status = match error {
+                vk::Result::TIMEOUT | vk::Result::NOT_READY => At1HalSurfaceGetCurrentTextureStatus_Timeout,
+                vk::Result::ERROR_OUT_OF_DATE_KHR => {
+                    state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Outdated;
+                    At1HalSurfaceGetCurrentTextureStatus_Outdated
+                }
+                vk::Result::ERROR_SURFACE_LOST_KHR => {
+                    state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Lost;
+                    At1HalSurfaceGetCurrentTextureStatus_Lost
+                }
+                _ => At1HalSurfaceGetCurrentTextureStatus_Error,
+            };
+            drop(state);
+            if error == vk::Result::ERROR_DEVICE_LOST {
+                generation.device.device_lost("device lost during Vulkan image acquisition");
+            } else if out.status == At1HalSurfaceGetCurrentTextureStatus_Error {
+                generation.device.report_error(At1HalErrorType_Internal, &format!("acquire image: {error}"));
+            }
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1HalSurfacePresent(surface: At1HalSurface) -> At1HalStatus {
+    if surface.is_null() {
+        return At1HalStatus_Error;
+    }
+    let surface = ref_handle::<Surface, _>(surface);
+    let mut state = surface.state.lock();
+    let Some(texture) = state.texture.as_ref().cloned() else { return At1HalStatus_Error };
+    let frame = texture.surface_frame().unwrap();
+    let generation = &frame.generation;
+    if frame.submitted() == 0 || frame.retired.load(Ordering::Acquire) {
+        drop(state);
+        generation.device.report_error(At1HalErrorType_Validation,
+            "present requires exactly one successful native submission using the acquired image");
+        return At1HalStatus_Error;
+    }
+    let slot = &generation.slots[frame.slot];
+    let semaphores = [frame.present_signal()];
+    let swapchains = [generation.raw];
+    let indices = [frame.image];
+    let fences = [slot.present_fence];
+    let mut present_fences = vk::SwapchainPresentFenceInfoEXT::default().fences(&fences);
+    let present = vk::PresentInfoKHR::default().wait_semaphores(&semaphores)
+        .swapchains(&swapchains).image_indices(&indices).push_next(&mut present_fences);
+    let result = {
+        let _queue = generation.device.state.lock();
+        generation.loader.queue_present(generation.device.queue, &present)
+    };
+    match result {
+        Ok(suboptimal) => {
+            slot.present_pending.store(true, Ordering::Release);
+            frame.retired.store(true, Ordering::Release);
+            state.texture = None;
+            if suboptimal {
+                state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Outdated;
+            }
+            At1HalStatus_Success
+        }
+        Err(vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::ERROR_SURFACE_LOST_KHR) => {
+            // These rejected presentation requests still enqueue their
+            // semaphore waits and present-fence signal. Ownership was released.
+            slot.present_pending.store(true, Ordering::Release);
+            frame.retired.store(true, Ordering::Release);
+            state.texture = None;
+            if result == Err(vk::Result::ERROR_OUT_OF_DATE_KHR) {
+                state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Outdated;
+                At1HalStatus_Outdated
+            } else {
+                state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Lost;
+                At1HalStatus_SurfaceLost
+            }
+        }
+        Err(error) => {
+            state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Error;
+            state.texture = None;
+            if matches!(error, vk::Result::ERROR_OUT_OF_HOST_MEMORY | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY) {
+                // Vulkan guarantees these failures leave the objects and
+                // synchronization primitives unchanged: consume the signal
+                // and release the acquired image without waiting on a fence
+                // that was never enqueued by QueuePresent.
+                if frame.discard().is_err() {
+                    generation.poisoned.store(true, Ordering::Release);
+                }
+            } else {
+                frame.mark_submission_failed();
+                frame.retired.store(true, Ordering::Release);
+            }
+            drop(state);
+            if error == vk::Result::ERROR_DEVICE_LOST {
+                generation.device.device_lost("device lost during Vulkan presentation");
+            } else {
+                generation.device.report_error(At1HalErrorType_Internal, &format!("present image: {error}"));
+            }
+            At1HalStatus_Error
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1HalSurfaceRelease(surface: At1HalSurface) {
+    release::<Surface, _>(surface)
 }
