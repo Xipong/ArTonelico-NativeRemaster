@@ -29,6 +29,7 @@ void check(bool condition, const char *why) {
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{};
 alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
+std::uint16_t slow_ld16(std::uint32_t) { throw std::runtime_error("unexpected event MMIO halfword read"); }
 std::uint32_t slow_ld32(std::uint32_t) { throw std::runtime_error("unexpected event MMIO read"); }
 void slow_st8(std::uint32_t, std::uint8_t) { throw std::runtime_error("unexpected event MMIO byte write"); }
 void slow_st16(std::uint32_t, std::uint16_t) { throw std::runtime_error("unexpected event MMIO halfword write"); }
