@@ -3166,7 +3166,12 @@ static bool open_backend(std::uint32_t backends, const char *name, const std::st
     At1HalDeviceDescriptor dd = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
     dd.requiredLimits = &limits;
     At1HalFeatureName features[4];
-    g_timestamps = at1HalAdapterHasFeature(adapter, At1HalFeatureName_TimestampQuery) &&
+    const auto *disable_title_gpu_timing = std::getenv("AT1_VULKAN_DISABLE_TITLE_TIMING_QA");
+    const bool title_gpu_timing = !(info.backendType == At1HalBackendType_Vulkan &&
+        disable_title_gpu_timing && std::strcmp(disable_title_gpu_timing, "1") == 0);
+    if (!title_gpu_timing)
+        std::fputs("[gpu] qualification: window GPU time readback disabled\n", stderr);
+    g_timestamps = title_gpu_timing && at1HalAdapterHasFeature(adapter, At1HalFeatureName_TimestampQuery) &&
         at1HalAdapterHasFeature(adapter, At1HalFeatureName_TimestampQueryInsideEncoders);
     if (g_timestamps) {
         features[dd.requiredFeatureCount++] = At1HalFeatureName_TimestampQuery;
