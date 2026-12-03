@@ -143,12 +143,12 @@
     {
       "id": "resources",
       "label": "Архивы, компоненты, ресурсы и загрузка",
-      "aliases": ["loading", "archive", "resources", "resource", "fastboot", "disc", "rpk", "afs", "cdvd", "fileio", "загрузка", "архив", "ресурсы", "компоненты", "диск", "долгий старт"],
-      "owners": [{"path": "native/at1_native_resources.cpp", "symbols": ["Session::prepare", "Session::finish"]}, {"path": "native/at1_resource_provider.hpp"}, {"path": "native/at1_resource_package.cpp"}, {"path": "native/at1_resource_file.cpp"}, {"path": "upstream/runtime/runtime/src/disc.cpp", "symbols": ["read_native_file"]}, {"path": "upstream/runtime/host/game_data_boot.hpp"}],
-      "adapters": [{"path": "tools/instrument_resource_units.py"}, {"path": "native/at1_fastboot.cpp"}],
+      "aliases": ["loading", "archive", "resources", "resource", "fastboot", "disc", "rpk", "afs", "cdvd", "fileio", "evd", "event script", "загрузка", "архив", "ресурсы", "компоненты", "диск", "долгий старт", "сценарии"],
+      "owners": [{"path": "native/at1_native_resources.cpp", "symbols": ["Session::prepare", "Session::finish"]}, {"path": "native/at1_resource_provider.hpp"}, {"path": "native/at1_resource_package.cpp"}, {"path": "native/at1_resource_file.cpp"}, {"path": "upstream/runtime/runtime/src/disc.cpp", "symbols": ["read_native_file"]}, {"path": "upstream/runtime/host/game_data_boot.hpp"}, {"path": "native/at1_event_script.cpp", "symbols": ["EventCatalog"]}, {"path": "upstream/runtime/engine/include/at1/event.hpp", "symbols": ["Script", "Program", "LabelIndex", "VariableBindings"]}, {"path": "upstream/runtime/engine/event.cpp"}],
+      "adapters": [{"path": "tools/instrument_resource_units.py", "symbols": ["instrument_event_vm", "instrument_event_loader"]}, {"path": "native/at1_fastboot.cpp"}, {"path": "native/at1_event_script.hpp"}, {"path": "native/at1_event_vm.hpp"}],
       "consumers": [{"path": "upstream/runtime/host/main.cpp"}, {"path": "upstream/runtime/runtime/src/iop/cdvd.cpp"}, {"path": "upstream/runtime/runtime/src/iop/cdvdfsv.cpp"}],
       "contracts": ["docs/content/resources/component-data-format.md", "docs/runtime/native-file-io.md", "docs/runtime/performance-and-fastboot.md"],
-      "tests": ["tests/test_native_resources.py", "tests/test_component_disc_reader.py", "tests/resources/test_native_disc_transfer.py", "tests/runtime/test_iop_read_publication.py", "tests/resources/test_fastboot_instrumentation.py", "tests/resources/test_resource_package_boundary.py", "tests/resources/test_resource_archive_hook_count.py"]
+      "tests": ["tests/test_native_resources.py", "tests/runtime/test_native_event_script.py", "tests/runtime/test_native_event_vm.py", "tests/test_component_disc_reader.py", "tests/resources/test_native_disc_transfer.py", "tests/runtime/test_iop_read_publication.py", "tests/resources/test_fastboot_instrumentation.py", "tests/resources/test_resource_package_boundary.py", "tests/resources/test_resource_archive_hook_count.py"]
     },
     {
       "id": "audio",
