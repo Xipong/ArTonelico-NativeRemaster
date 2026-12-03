@@ -234,6 +234,72 @@ override alpha:f32=0.0;
     const Pixel red{255,0,0,255};for(auto pixel:readback(encoder,target))assert(pixel==red);
     std::puts("PASS independent vertex/fragment override values by name and numeric ID");
 }
+void stage_reuse_output() {
+    auto sd = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+    sd.code = text(R"(
+override tone:f32=0.0;
+override alpha:f32=1.0;
+struct Out { @builtin(position) position:vec4f, @location(0) @interpolate(flat) tone:f32 };
+@vertex fn vs(@builtin(vertex_index) index:u32)->Out {
+    let positions=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));
+    var out:Out;out.position=vec4f(positions[index],0,1);out.tone=tone;return out;
+}
+@fragment fn fs(in:Out)->@location(0) vec4f { return vec4f(in.tone,tone,0,alpha); }
+@fragment fn blue(in:Out)->@location(0) vec4f { return vec4f(0,tone,in.tone,alpha); }
+)");
+    const auto module = at1HalCompileShader(device, &sd);assert(module);
+    // The same code can be used with an extra, unused descriptor set.
+    auto group_desc = AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    const auto group = at1HalDeviceCreateBindGroupLayout(device, &group_desc);assert(group);
+    auto layout_desc = AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+    layout_desc.bindGroupLayoutCount = 1;layout_desc.bindGroupLayouts = &group;
+    const auto layout = at1HalDeviceCreatePipelineLayout(device, &layout_desc);assert(layout);
+    struct Variant { double vertex, fragment; const char *entry; bool reversed, defaults; Pixel expected; };
+    const std::array<Variant, 6> variants{{
+        {1,0,"fs",false,false,{255,0,0,255}},
+        {0,1,"fs",false,false,{0,255,0,255}},
+        {1,0,"fs",true,false,{255,0,0,255}},
+        {0,1,"fs",true,false,{0,255,0,255}},
+        {0,0,"fs",false,true,{0,0,0,255}},
+        {1,0,"blue",true,false,{0,0,255,255}},
+    }};
+    std::array<At1HalRenderPipeline, variants.size()> pipelines{};
+    for (unsigned i = 0; i < variants.size(); ++i) {
+        const auto &variant = variants[i];
+        auto target = AT1_HAL_COLOR_TARGET_STATE_INIT;target.format = At1HalTextureFormat_RGBA8Unorm;
+        auto fragment = AT1_HAL_FRAGMENT_STATE_INIT;
+        fragment.module = module;fragment.entryPoint = text(variant.entry);
+        fragment.targetCount = 1;fragment.targets = &target;
+        auto desc = AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
+        desc.vertex.module = module;desc.vertex.entryPoint = text("vs");desc.fragment = &fragment;
+        desc.layout = variant.reversed ? layout : nullptr;
+        const At1HalConstantEntry vertex_constant{text("tone"), variant.vertex};
+        std::array<At1HalConstantEntry, 2> constants{{{text("tone"), variant.fragment}, {text("alpha"), 1.0}}};
+        if (variant.reversed) std::swap(constants[0], constants[1]);
+        if (!variant.defaults) {
+            desc.vertex.constantCount = 1;desc.vertex.constants = &vertex_constant;
+            fragment.constantCount = constants.size();fragment.constants = constants.data();
+        }
+        pipelines[i] = at1HalDeviceCreateRenderPipeline(device, &desc);assert(pipelines[i]);
+    }
+    at1HalShaderModuleRelease(module);
+    at1HalPipelineLayoutRelease(layout);at1HalBindGroupLayoutRelease(group);
+    for (unsigned i = 0; i < pipelines.size(); ++i) {
+        const auto target = texture(At1HalTextureFormat_RGBA8Unorm, At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc);
+        const auto view = at1HalTextureCreateView(target, nullptr);assert(view);
+        const auto encoder = at1HalBeginEncoding(device, nullptr);assert(encoder);
+        auto color = AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        color.view = view;color.loadOp = At1HalLoadOp_Clear;color.storeOp = At1HalStoreOp_Store;color.clearValue = {1,1,1,1};
+        auto pass_desc = AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
+        pass_desc.colorAttachmentCount = 1;pass_desc.colorAttachments = &color;
+        const auto pass = at1HalEncoderBeginRenderPass(encoder, &pass_desc);assert(pass);
+        at1HalRenderPassSetPipeline(pass, pipelines[i]);at1HalRenderPassDraw(pass, 3, 1, 0, 0);
+        at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);
+        at1HalRenderPipelineRelease(pipelines[i]);at1HalTextureViewRelease(view);
+        for (const auto pixel : readback(encoder, target)) assert(pixel == variants[i].expected);
+    }
+    std::puts("PASS shared SPIR-V preserves entry points, stage overrides, defaults and layouts after module release");
+}
 void stencil_output(bool default_reference=false){
     auto module=shader(false);auto write=pipeline(module,false,1), test=pipeline(module,false,2);at1HalShaderModuleRelease(module);
     auto group=binding(write,{0,1,0,1}), checked=binding(test,{0,1,0,1});auto vertex=vertices();
@@ -855,7 +921,7 @@ int main(int argc, char **argv){
         at1HalShaderModuleRelease(module);
     }
     color_output(false);color_output(false,1);if(dual)color_output(true);else std::puts("SKIP dual-source blend: adapter lacks feature");
-    stencil_output();blend_default();stencil_output(true);override_output();
+    stencil_output();blend_default();stencil_output(true);override_output();stage_reuse_output();
     integer_mask_after_depth(false);integer_mask_after_depth(true);
     partial_depth_clear(false);partial_depth_clear(true);partial_resolve_output();
     integer_clear_output(At1HalTextureFormat_RG32Uint,2);integer_clear_output(At1HalTextureFormat_RGBA32Uint,4);

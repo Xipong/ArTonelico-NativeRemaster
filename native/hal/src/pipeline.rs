@@ -1,5 +1,5 @@
 //! Native Vulkan descriptors and pipelines. WGSL is parsed once; each selected
-//! entry point is specialized and emitted as SPIR-V at pipeline construction.
+//! entry/override variant is emitted once and shared across fixed-function PSOs.
 use crate::ffi::*;
 use crate::*;
 use ash::vk::{self, TaggedStructure};
@@ -8,10 +8,14 @@ use std::{collections::BTreeMap, ffi::CString, ptr};
 
 type ShaderBindings = Vec<(u32, At1HalBindGroupLayoutEntry)>;
 type UsedBindings = Vec<(usize, Vec<usize>)>;
+type StageConstants = Vec<(String, u64)>;
 struct ShaderEntry {
     name: String,
     stage: naga::ShaderStage,
     bindings: Result<ShaderBindings, String>,
+    // Owned by the caller's WGSL module: releasing it also releases all words.
+    // PSO creation only retains an Arc while Vulkan reads the inline SPIR-V.
+    spirv: Mutex<BTreeMap<StageConstants, Arc<[u32]>>>,
 }
 pub(crate) struct ShaderModule {
     pub device: Arc<Device>,
@@ -273,6 +277,7 @@ unsafe fn create_shader(
             name: entry.name.clone(),
             stage: entry.stage,
             bindings: reflect(&module, info.get_entry_point(index), entry.stage),
+            spirv: Mutex::new(BTreeMap::new()),
         })
         .collect();
     device
@@ -355,6 +360,7 @@ pub unsafe extern "C" fn at1HalCompileOrderedFragmentShader(
                     name,
                     stage: naga::ShaderStage::Fragment,
                     bindings,
+                    spirv: Mutex::new(BTreeMap::new()),
                 }],
                 checks: 0,
             }))
@@ -1141,28 +1147,39 @@ unsafe fn constants(
     }
     Ok(result)
 }
-unsafe fn emit_stage(
+fn emit_stage(
     shader: &ShaderModule,
     index: usize,
     constants: &PipelineConstants,
-    layout: &PipelineLayout,
-) -> Result<Vec<u32>, String> {
+) -> Result<Arc<[u32]>, String> {
     let entry = &shader.entries[index];
+    let mut key: StageConstants = constants
+        .iter()
+        .map(|(name, value)| (name.clone(), value.to_bits()))
+        .collect();
+    key.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    // Serialize only identical WGSL entry owners. No queue/cache ownership lock
+    // is held, and failures reach callbacks after this guard has been dropped.
+    let mut cache = entry.spirv.lock();
+    if let Some(words) = cache.get(&key) {
+        return Ok(words.clone());
+    }
     let mut binding_map = spv::BindingMap::new();
-    for (group, layout) in layout.groups.iter().enumerate() {
-        for binding in &layout.entries {
-            binding_map.insert(
-                naga::ResourceBinding {
-                    group: group as u32,
-                    binding: binding.binding,
-                },
-                spv::BindingInfo {
-                    descriptor_set: group as u32,
-                    binding: binding.binding,
-                    binding_array_size: None,
-                },
-            );
-        }
+    // HAL descriptors use the shader's group/binding numbers without remapping.
+    // The pipeline layout is validated before reaching this point; extra unused
+    // bindings, blending, attachment formats and depth state cannot change code.
+    for (group, binding) in entry.bindings.as_ref().map_err(Clone::clone)? {
+        binding_map.insert(
+            naga::ResourceBinding {
+                group: *group,
+                binding: binding.binding,
+            },
+            spv::BindingInfo {
+                descriptor_set: *group,
+                binding: binding.binding,
+                binding_array_size: None,
+            },
+        );
     }
     let words = if shader.ordered_fragment {
         shader.source.emit(&entry.name, constants, binding_map)?
@@ -1227,6 +1244,8 @@ unsafe fn emit_stage(
         )
         .map_err(|e| format!("SPIR-V emission: {e}"))?
     };
+    let words: Arc<[u32]> = words.into();
+    cache.insert(key, words.clone());
     Ok(words)
 }
 fn pipeline_result(
@@ -1279,7 +1298,6 @@ pub unsafe extern "C" fn at1HalDeviceCreateComputePipeline(
                 shader,
                 index,
                 &constants(desc.compute.constants, desc.compute.constantCount)?,
-                &layout,
             )?;
             let entry = CString::new(shader.entries[index].name.as_str())
                 .map_err(|_| "shader entry contains NUL")?;
@@ -1366,7 +1384,6 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                 vertex,
                 vertex_index,
                 &constants(desc.vertex.constants, desc.vertex.constantCount)?,
-                &layout,
             )?;
             let vertex_name = CString::new(vertex.entries[vertex_index].name.as_str())
                 .map_err(|_| "vertex entry contains NUL")?;
@@ -1375,7 +1392,6 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                     shader,
                     index,
                     &constants(f.constants, f.constantCount)?,
-                    &layout,
                 )?)
             } else {
                 None
