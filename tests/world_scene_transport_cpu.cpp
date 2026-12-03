@@ -1,6 +1,7 @@
 #define PS2_GPU 1
 #include "at1_geometry.hpp"
 #include "at1_scene_source.hpp"
+#include "at1_room_visibility.hpp"
 #include "at1_screen_source.hpp"
 #include "at1_tim2_transfer.hpp"
 #include "at1_backdrop_source.hpp"
@@ -8,6 +9,8 @@
 #include "at1_surface_resources.hpp"
 #include "at1_native_capture.hpp"
 #include "authored_scene.hpp"
+#include "renderer.hpp"
+#include "presentation.hpp"
 #include "ps2/at1_draw_trace.hpp"
 #include "ps2/at1_tail_trace.hpp"
 
@@ -23,6 +26,7 @@
 
 namespace ps2 {
 namespace renderer {
+State g_state{};
 namespace {
 namespace bus = queue;
 namespace display = ::at1::display_resources;
@@ -44,6 +48,8 @@ struct Placement {
     bool operator==(const Placement &) const = default;
 };
 std::vector<Placement> observed_placements;
+std::vector<std::uint32_t> observed_room_tints;
+std::vector<std::uint64_t> room_texture_binds;
 std::vector<Observation> *world_batch_draws{};
 struct RetainedObservation {
     unsigned id,material;
@@ -99,6 +105,10 @@ std::array<std::uint8_t, 32> image_pixels(unsigned id) {
 }
 
 namespace gpu {
+std::optional<scene_source::RoomViewport> room_viewport(const Context &context) {
+    if(!context.native_width || !context.native_height)return {};
+    return scene_source::RoomViewport{context.native_width,context.native_height,1.f};
+}
 display::CapturedTiles capture_span(const display::CaptureSpan &source) {
     assert(source.valid() && source.resources->object==capture_resources.object &&
         source.resources->epoch==capture_resources.epoch && source.resources->lifetime==capture_resources.lifetime &&
@@ -196,10 +206,17 @@ void draw_world(const scene_source::WorldDraw &source,bool raster,const scene_so
     record(Operation::draw, source.instance, raster);
 }
 
+void bind_field_placement_texture(const scene_source::WorldDraw &instance,bool load_palette) {
+    assert(!load_palette);
+    room_texture_binds.push_back(instance.instance);
+}
+
 void draw_field_placement(const scene_source::WorldDraw &instance,const scene_source::Camera &camera,
-                          std::uint64_t frame,bool raster,const scene_source::WorldActorPose *actor) {
+                          std::uint64_t frame,bool raster,const scene_source::WorldActorPose *actor,
+                          const scene_source::WorldRoomView *room) {
     auto sampled=instance;
     if (actor) scene_source::apply_actor_pose(sampled,*actor);
+    if (room) observed_room_tints.push_back(room->rgba);
     if (!sampled.geometry) {
         observed_placements.push_back({sampled.instance,camera.sample,sampled.tint,frame,raster});
         return;
@@ -498,6 +515,44 @@ void owned_world_batches() {
         Placement{4,8,0x40ccbbaa,102,false},Placement{6,8,0x20ccbbaa,102,false}}));
     observed_placements.clear();
     assert(ring.empty());
+}
+
+void owned_room_batches() {
+    using Roster=at1_geometry::WorldRoomRoster;
+    auto group=std::make_shared<Roster::Group>(3);
+    for(unsigned i=0;i<group->size();++i)(*group)[i].instance=41+i;
+    auto roster=std::make_shared<Roster>();
+    roster->order=std::make_shared<const Roster::Order>(Roster::Order{{0,2},{0,0},{0,1}});
+    roster->bindings={group};
+    group.reset();
+    auto camera=std::make_shared<scene_source::Camera>();
+    camera->identity=1;camera->generation=1;camera->sample=70;
+    scene_source::WorldRoomView view;
+    view.billboard={{{1,0,0,0},{0,1,0,0},{0,0,1,0}}};
+    view.rgba=0x10203040u;
+    const std::weak_ptr<const Roster> roster_lifetime=roster;
+    const std::weak_ptr<const scene_source::Camera> camera_lifetime=camera;
+    bus::role()=bus::Role::Emulation;
+    auto &ring=bus::render();
+    Cpu cpu{};
+    assert(!submit_world_room(cpu,roster,camera,0,0,view));
+    assert(!submit_world_room(cpu,roster,camera,2,2,view));
+    assert(!submit_world_room(cpu,roster,camera,4,1,view) && ring.empty());
+    assert(submit_world_room(cpu,roster,camera,1,2,view));
+    view.rgba=0x50607080u;
+    assert(submit_world_room(cpu,roster,camera,0,1,view));
+    view.rgba=0;
+    roster.reset();camera.reset();
+    assert(!roster_lifetime.expired() && !camera_lifetime.expired());
+    consume_placements(std::array{Placement{41,70},Placement{42,70}});
+    assert((observed_room_tints==std::vector<std::uint32_t>{0x10203040u,0x10203040u}));
+    observed_room_tints.clear();
+    assert(!roster_lifetime.expired() && !camera_lifetime.expired());
+    consume_placements(std::array{Placement{43,70}});
+    assert((observed_room_tints==std::vector<std::uint32_t>{0x50607080u}));
+    observed_room_tints.clear();
+    assert(roster_lifetime.expired() && camera_lifetime.expired());
+    assert(ring.empty() && room_texture_binds.empty());
 }
 
 void retained_world_batches() {
@@ -874,6 +929,7 @@ int main() {
     ps2::renderer::consecutive_placements();
     ps2::renderer::ordered_battle_parts();
     ps2::renderer::owned_world_batches();
+    ps2::renderer::owned_room_batches();
     ps2::renderer::retained_world_batches();
     ps2::renderer::owned_mesh_batch();
     ps2::renderer::placement_surface_lifetime();
