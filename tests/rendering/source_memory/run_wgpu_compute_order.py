@@ -22,12 +22,16 @@ def main():
     parser.add_argument('--sdk-root', type=Path, help='Windows llvm-mingw toolchain root (WSL)')
     parser.add_argument('--work-dir', type=Path, default=Path(os.environ.get('AGENT_OBJ_DIR', ROOT / 'build/hal-compute')))
     parser.add_argument('--rounds', type=int, default=1)
+    parser.add_argument('--resource-rounds', type=int, default=1,
+                        help='independent resource/WSI processes; stop at the first failure')
     parser.add_argument('--surface-x11', action='store_true', help='also exercise an X11 swapchain')
     args = parser.parse_args()
     if args.surface_x11 and (args.sdk_root or sys.platform != 'linux'):
         parser.error('--surface-x11 requires Linux Vulkan')
     if args.rounds < 1:
         parser.error('--rounds must be positive')
+    if args.resource_rounds < 1:
+        parser.error('--resource-rounds must be positive')
     work = args.work_dir.resolve()
     work.mkdir(parents=True, exist_ok=True)
     out = Path(os.environ.get('AGENT_OUT_DIR', work))
@@ -66,7 +70,9 @@ def main():
         argv.append('surface-x11')
     try:
         with resource_log.open('w') as log:
-            subprocess.run(argv, cwd=work, stdout=log, stderr=log, check=True, timeout=60)
+            for round_index in range(args.resource_rounds):
+                print(f'Resource round {round_index + 1}/{args.resource_rounds}', file=log, flush=True)
+                subprocess.run(argv, cwd=work, stdout=log, stderr=log, check=True, timeout=60)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
         print(resource_log.read_text(errors='replace'), file=sys.stderr)
         raise
@@ -89,6 +95,7 @@ def main():
     report = {'implementation': 'native-vulkan', 'backend': args.backend,
               'scope': 'Finish CPU time in the isolated compute fixture; not game FPS',
               'resource_order': 'passed',
+              'resource_rounds': args.resource_rounds,
               'cases': samples}
     (out / 'compute-order.json').write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report, indent=2))

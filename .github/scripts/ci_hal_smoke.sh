@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if xvfb-run -a python tests/rendering/source_memory/run_wgpu_compute_order.py --surface-x11 --backend vulkan-cpu --work-dir "$RUNNER_TEMP/hal-compute"; then
+if xvfb-run -a python tests/rendering/source_memory/run_wgpu_compute_order.py --surface-x11 --resource-rounds 20 --backend vulkan-cpu --work-dir "$RUNNER_TEMP/hal-compute"; then
     :
 else
     status=$?

@@ -64,6 +64,8 @@ Notices берутся из закреплённых SDK и проверенны
 Linux GPU runtime проходит отдельную проверку настоящего loader и Lavapipe
 на Vulkan 1.4; подготовка и локальные команды описаны в
 [portable validation](../testing/portable-validation.md).
+Resource/X11 smoke повторяет fixture в 20 независимых процессах и останавливается
+при первой ошибке; это отдельная проверка стабильности очереди и WSI.
 Обычный World-набор и полная группа motion-prefix запускают `native-pc-batching`
 через канонический `run_native_motion_prefix_wgpu.py`: общие страницы
 материалов, сохранение исходного порядка и удерживаемые выборки после
