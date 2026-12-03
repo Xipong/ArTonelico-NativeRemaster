@@ -82,6 +82,7 @@ card::Status delete_card_entry(std::string_view) { unexpected_card_io(); }
 card::Status format_card(bool) { unexpected_card_io(); }
 }
 namespace at1_scene_lists::stage_environment {
+void reset_source() {}
 void source_state(ps2::state::Stream &s) { s.tag("stageenv"); s.count(0); }
 }
 unsigned window_invalidations = 0;

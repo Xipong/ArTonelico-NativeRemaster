@@ -228,12 +228,68 @@ void exercise_stage_environment(unsigned context) {
     const auto restored_layer=draw_list(panorama,decor,0x1ddaac);
     assert(restored_layer->size()==2 &&
            restored_layer->back()->panorama_edge==scene_source::PanoramaEdge::right);
-    at1_geometry::world_resources.release(stage,0x90000);
+    at1_geometry::world_resources.clear();
+    assert(env::layer_count(stage)==1 && std::bit_cast<float>(env::depth_switch(stage,0))==120.f);
+    const auto rebound=draw_list(panorama,decor,0x1ddaac);
+    assert(rebound!=restored_layer && rebound->size()==2 && (*first)[0]->geometry->count==4);
+    env::retire_allocation(stage-2480);
     assert(!env::submit(after,panorama,env::Role::panorama));
     at1_geometry::world_placement_batch_submit.store(nullptr);
     screen_source::submit_material.store(nullptr);
     field_camera::cameras[0]=previous_camera;
 }
+
+#if __has_include("retail_battle_stage.inc")
+#include "retail_battle_stage.inc"
+
+void exercise_bound_battle_transition(unsigned stage) {
+    namespace env=at1_scene_lists::stage_environment;
+    constexpr unsigned owner_slot=0x863dd0,encounter=0x1a21000,stack=0x1d0000;
+    const auto battle=stage-2480;
+    st32(owner_slot,battle);
+    st16(encounter+98,3);
+    st16(stage+env::source_globals+25764,3);
+    Cpu entry{};set32(entry.r[17],encounter);set32(entry.r[29],stack);
+    std::vector<unsigned> calls;
+    retail_battle_transition(entry,[&](Cpu &cpu,unsigned index,unsigned) {
+        calls.push_back(index);
+        const auto continuation=cpu.r[31].w[0];
+        if(index==201)set32(cpu.r[2],ld32(owner_slot));
+        else if(index==304) {
+            auto load=cpu;
+            retail_battle_stage_argument(load,[&](Cpu &author,unsigned arg,unsigned) {
+                assert(arg==13 && author.r[4].w[0]==stage && author.r[5].w[0]==3);
+                set32(author.r[22],author.r[4].w[0]);
+                const auto frame=author.r[29].w[0]-400;
+                set32(author.r[29],frame);
+                st64(frame+376,author.r[31].w[0]);
+                native_stage_publish(author);
+            });
+            assert(load.pc==0x1ce724);
+        } else {
+            assert(index==269 && cpu.r[31].w[0]==0x1cdb0c);
+            auto upload=cpu;
+            set32(upload.r[16],0x860000);
+            retail_post_battle_stage_upload(upload,[](Cpu &source,unsigned arg,unsigned) {
+                assert(arg==9 && source.r[4].w[0]==3);
+                source.pc=source.r[31].w[0];
+            });
+            assert(upload.pc==0x1ce454);
+        }
+        cpu.pc=continuation;
+    });
+    assert((calls==std::vector<unsigned>{201,304,269}));
+    Cpu draw{};set32(draw.r[17],stage);set32(draw.r[15],0x80000);
+    const auto expected=retail_stage_layers(draw);
+    assert(expected==1);
+    set32(draw.r[15],0x80000);
+    assert(native_stage_layers(draw)==expected);
+    st32(stage+env::source_globals+env::layer_count_offset,0);
+    set32(draw.r[15],0x80000);
+    assert(native_stage_layers(draw)==expected);
+    st32(stage+env::source_globals+env::layer_count_offset,expected);
+}
+#endif
 
 void exercise_battle_decor(unsigned context,std::span<const std::uint8_t> elf) {
     using namespace at1_scene_lists;
@@ -312,7 +368,14 @@ void exercise_battle_decor(unsigned context,std::span<const std::uint8_t> elf) {
     st32(stage+env::source_globals+env::layer_count_offset,0);
     st32(floor_base,0);
     author(sources,images);
+#if __has_include("retail_battle_stage.inc")
+    std::memcpy(PS2_RAM+layer,PS2_RAM+decor_base,env::record_bytes);
+    st32(layer+env::record_bytes,0);
+    st32(stage+env::source_globals+env::layer_count_offset,1);
+    exercise_bound_battle_transition(stage);
+#else
     env::stage_lists.publish(stage);
+#endif
     render(retail_count);
     state::Writer checkpoint;
     env::source_state(checkpoint);
@@ -321,7 +384,14 @@ void exercise_battle_decor(unsigned context,std::span<const std::uint8_t> elf) {
     state::Reader restored(checkpoint.out.data(),checkpoint.out.size());
     env::source_state(restored);
     render(retail_count);
-    at1_geometry::world_resources.release(stage,0x90000);
+    constexpr unsigned battle=stage-2480;
+    st32(battle-4,0x1b3c40|1);
+#if __has_include("retail_battle_stage.inc")
+    Cpu release{};set32(release.r[16],battle);
+    native_stage_release(release);
+#else
+    env::retire_allocation(battle);
+#endif
     assert(!env::roster_end(decor_base));
     std::puts("battle stage decor: 278 retail placements and full author capacity, ordered draws and lifetime PASS");
 }

@@ -1204,18 +1204,15 @@ struct Roster {
 struct MeshInput;
 struct MaterialRowInput;
 struct TextureInput;
-struct StageLifetime;
 
 class StageLists {
 public:
-    void clear() {
+    void clear() noexcept {
         rosters_.clear();
         stages_.clear();
-        epoch_=scene_source::world_epoch.load(std::memory_order_acquire);
     }
 
-    void retire(unsigned stage) {
-        synchronize();
+    void retire(unsigned stage) noexcept {
         if(auto it=stages_.find(stage);it!=stages_.end()) {
             for(auto base:it->second.bases)rosters_.erase(base);
             stages_.erase(it);
@@ -1223,7 +1220,6 @@ public:
     }
 
     void publish(unsigned stage) {
-        synchronize();
         constexpr unsigned layers_at=source_globals+layer_count_offset;
         if(!field_camera::span(stage,layers_at+4))
             throw std::runtime_error("Invalid stage environment storage");
@@ -1236,10 +1232,7 @@ public:
         imported.push_back(import(stage,stage+visual_floor_offset,RosterKind::floor));
         imported.push_back(import(stage,stage+decor_offset,RosterKind::decor));
         retire(stage);
-        auto lifetime=at1_geometry::world_resources.watch_input<StageLifetime>(stage+layers_at,4);
-        if(!lifetime)throw std::runtime_error("Invalid stage allocation lifetime");
         auto &owner=stages_[stage];
-        owner.lifetime=std::move(lifetime);
         owner.depth_switches.reserve(layers);
         for(unsigned i=0;i<layers;++i)
             owner.depth_switches.push_back(ld32(stage+i*layer_bytes+layer_depth_switch));
@@ -1250,34 +1243,20 @@ public:
     }
 
     Roster *find(unsigned address) {
-        synchronize();
         auto it=rosters_.upper_bound(address);
         if(it==rosters_.begin())return nullptr;
         auto &roster=(--it)->second;
-        const auto owner=stages_.find(roster.owner);
-        if(owner==stages_.end())return nullptr;
-        if(!owner->second.lifetime->value) {
-            retire(roster.owner);
-            return nullptr;
-        }
         return address<=roster.end && (address-roster.base)%record_bytes==0 ? &roster : nullptr;
     }
 
-    [[nodiscard]] std::span<const unsigned> depth_switches(unsigned stage) {
-        synchronize();
+    [[nodiscard]] std::span<const unsigned> depth_switches(unsigned stage) const {
         const auto owner=stages_.find(stage);
-        if(owner==stages_.end() || !owner->second.lifetime->value)
+        if(owner==stages_.end())
             throw std::runtime_error("Stage layer ownership is unavailable");
         return owner->second.depth_switches;
     }
 
     void state(state::Stream &stream) {
-        synchronize();
-        if(stream.saving()) {
-            std::vector<unsigned> retired;
-            for(const auto &[base,owner]:stages_)if(!owner.lifetime->value)retired.push_back(base);
-            for(auto base:retired)retire(base);
-        }
         stream.tag("stageenv");
         const auto count=stream.count(stages_.size());
         if(count>kRamSize/(source_globals+layer_count_offset+4))
@@ -1302,10 +1281,6 @@ public:
 
 private:
     enum class RosterKind { layer, floor, decor };
-
-    void synchronize() {
-        if(epoch_!=scene_source::world_epoch.load(std::memory_order_acquire))clear();
-    }
 
     static Roster import(unsigned stage,unsigned base,RosterKind kind) {
         // 1DC34C and 1DC650 give the field author 128 layer or floor records.
@@ -1359,14 +1334,19 @@ private:
 
     struct Owner {
         std::vector<unsigned> bases,depth_switches;
-        std::shared_ptr<const at1_geometry::WorldResources::InputRevision> lifetime;
     };
-    std::uint64_t epoch_=scene_source::world_epoch.load(std::memory_order_acquire);
     std::map<unsigned,Owner> stages_;
     std::map<unsigned,Roster> rosters_;
 };
 
 inline StageLists stage_lists;
+inline void retire_allocation(unsigned allocation) noexcept {
+    // Every stage author receives the same embedded member of its battle owner.
+    constexpr unsigned stage_offset=2480;
+    const auto address=ram_address::offset(allocation);
+    if(address<ram_address::kSize-stage_offset)stage_lists.retire(address+stage_offset);
+}
+inline void reset_source() noexcept { stage_lists.clear(); }
 inline void source_state(state::Stream &stream) { stage_lists.state(stream); }
 inline unsigned layer_count(unsigned stage) { return unsigned(stage_lists.depth_switches(stage).size()); }
 inline unsigned depth_switch(unsigned stage,unsigned layer) {

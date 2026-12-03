@@ -34,10 +34,6 @@ SPANS = {
         (0x160e18,0x160f0c,'a99030eea00c40540c20de9c85e8a92531d065b292c98253bb4c04f3075da867',
          'bbfe65c32c2656a6df91fee1986a4b6980ceced569f89847fc4481528e4c3e84'),
     ),
-    'unit_0033.cpp':(
-        (0x1ce43c,0x1ce454,'5726b1787ae410523de23aeec2330c39f826b246608173f7e285af7945d0923d',
-         'd4b17ebfbc93217199ef50ef72f0ff0cd52707388abf27e478bfde598579bf88'),
-    ),
     'unit_0037.cpp':(
         (0x1dc27c,0x1dc338,'79ea6eccd7eac757d8a96bb3ded8ad3b3367e62001dd827bf05b55123e1de055',
          '63b131efa5fb9c615d375eae624b66b10a56c1c3559c893c35c08b6593a76be7'),
@@ -221,35 +217,29 @@ def instrument_rejection(source):
     return source
 
 
-def instrument_stage(source, owner):
+def instrument_stage(source):
     stage = 'ps2::at1_scene_lists::stage_environment::'
     registry = stage + 'stage_lists'
-    if owner == 'unit_0037.cpp':
-        for pc,call in ((0x1dc27c,f'{registry}.retire(c.r[4].w[0]);'),
-                        (0x1dcc88,f'{registry}.publish(c.r[22].w[0]);')):
-            label=f'L_{pc:08X}:\n'
-            source=replace_once(source,label,label+f'    {call}\n')
-        body=block(source,0x1dd90c,0x1ddb68)
-        next_layer=body.index('L_001DD95C:\n')+len('L_001DD95C:\n')
-        switch_end=body.index('    set32(c.r[14], ld32((c.r[29].w[0] + 16u)));',next_layer)
-        native=(body[:next_layer]+f'    c.f[1] = {stage}depth_switch(c.r[17].w[0],c.r[16].w[0]);\n'+
-                body[switch_end:])
-        for source_reg in (15,20):
-            native=replace_once(native,f'set32(c.r[15], ld32((c.r[{source_reg}].w[0] + 25760u)));',
-                f'set32(c.r[15], {stage}layer_count(c.r[17].w[0]));')
-        source=replace_once(source,body,native)
-    else:
-        label='L_001CE43C:\n'
-        source=replace_once(source,label,label+
-            f'    {registry}.retire(ld32(c.r[16].w[0]+15824u)+2480u);\n')
-    return '#include "at1_scene_lists.hpp"\n'+source
+    for pc,call in ((0x1dc27c,f'{registry}.retire(c.r[4].w[0]);'),
+                    (0x1dcc88,f'{registry}.publish(c.r[22].w[0]);')):
+        label=f'L_{pc:08X}:\n'
+        source=replace_once(source,label,label+f'    {call}\n')
+    body=block(source,0x1dd90c,0x1ddb68)
+    next_layer=body.index('L_001DD95C:\n')+len('L_001DD95C:\n')
+    switch_end=body.index('    set32(c.r[14], ld32((c.r[29].w[0] + 16u)));',next_layer)
+    native=(body[:next_layer]+f'    c.f[1] = {stage}depth_switch(c.r[17].w[0],c.r[16].w[0]);\n'+
+            body[switch_end:])
+    for source_reg in (15,20):
+        native=replace_once(native,f'set32(c.r[15], ld32((c.r[{source_reg}].w[0] + 25760u)));',
+            f'set32(c.r[15], {stage}layer_count(c.r[17].w[0]));')
+    return '#include "at1_scene_lists.hpp"\n'+replace_once(source,body,native)
 
 
 def instrument(source, owner, image=None, verify_text=True):
     if verify_text:
         verify(source, owner, image)
-    if owner in ('unit_0033.cpp','unit_0037.cpp'):
-        return instrument_stage(source,owner)
+    if owner=='unit_0037.cpp':
+        return instrument_stage(source)
     transform = {'unit_002B.cpp':instrument_lifetime, 'unit_002C.cpp':instrument_events,
                  'unit_002E.cpp':instrument_depth, 'unit_0018.cpp':instrument_rejection}[owner]
     header = 'at1_qmap_material.hpp' if owner == 'unit_0018.cpp' else 'at1_field_rooms.hpp'

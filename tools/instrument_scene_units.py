@@ -518,8 +518,9 @@ def instrument_world_free(source,image=None):
     if sha(block(source,lo,hi).encode())!=aot or (image is not None and sha(image.read(lo,hi-lo))!=elf):
         raise ValueError('native scene allocation-free owner drift')
     label=f'L_{lo:08X}:\n'
-    hook='    ps2::at1_geometry::world_allocation_freed(c.r[16].w[0], std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n'
-    return '#include "at1_geometry.hpp"\n'+source.replace(label,label+hook,1)
+    hook=('    ps2::at1_scene_lists::stage_environment::retire_allocation(c.r[16].w[0]);\n'
+          '    ps2::at1_geometry::world_allocation_freed(c.r[16].w[0], std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n')
+    return '#include "at1_scene_lists.hpp"\n'+source.replace(label,label+hook,1)
 
 
 QMAP_OWNER = 'unit_0017.cpp'

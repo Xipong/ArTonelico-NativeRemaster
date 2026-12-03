@@ -702,6 +702,7 @@ void retire_native_timeline(bool replacing_elf) {
     at1_actor_projection::reset();
     at1_hse_timeline::reset();
     at1_model_collection::reset();
+    at1_scene_lists::stage_environment::reset_source();
     at1_event_vm::reset();
     at1_mono_audio::reset();
     if (replacing_elf) at1_card_service::reset();
