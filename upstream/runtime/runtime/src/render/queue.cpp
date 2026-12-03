@@ -1,5 +1,6 @@
 #include "queue.hpp"
 #include "ps2/at1_tail_trace.hpp"
+#include "ps2/at1_hitch_history.hpp"
 
 #include <algorithm>
 #include <climits>
@@ -281,6 +282,9 @@ void Ring::publish() {
 // ring empty or goes to sleep; a wake missed between the two costs at most the 1 ms the sleep is bounded by, and needs the whole ring
 // unread.
 void Ring::wait_for_space(std::uint64_t until_tail) {
+    const char *route = this != &g_render ? "private-ring" :
+        g_role == Role::Emulation ? "ee-to-render" : "render-loopback";
+    const hitch_history::Scope pressure("producer-backpressure", route, 0, until_tail, write_);
     const bool stats = this == &g_render && qs_on();
     const bool trace = tail_trace::defer_slow_steps();
     const auto begin = stats || trace ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
@@ -306,8 +310,6 @@ void Ring::wait_for_space(std::uint64_t until_tail) {
         q.full_us.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(end-begin).count());
     }
     if (trace && end-begin >= std::chrono::milliseconds(1)) {
-        const char *route = this != &g_render ? "private-ring" :
-            g_role == Role::Emulation ? "ee-to-render" : "render-loopback";
         // Producer pressure is not a source frame or GPU execution interval.
         // Correlate its monotonic interval with frame ACKs after capture.
         tail_trace::slow_journal().add("producer-backpressure",route,0,0,0,begin,end);

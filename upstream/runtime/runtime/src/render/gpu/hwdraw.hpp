@@ -121,6 +121,7 @@ struct SceneBatch {
     std::uint64_t input_source{}; // ordered source token, independent of EE progress
     std::uint64_t color_resource{},depth_resource{};
     bool initialize_surfaces{};
+    bool trace_display_bank{};
 };
 inline constexpr std::uint32_t kSceneStaticTexture = 0x800u; // whole stock texture has no rendered subpixels
 inline constexpr std::uint32_t kSceneStaticSprite = 0x1000u; // authored unit sprite samples are certified host uploads

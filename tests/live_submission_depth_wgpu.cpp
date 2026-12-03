@@ -8,6 +8,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <span>
+
+namespace ps2::terminal_log {
+template<class... Args> void report(const char *, Args...) {}
+}
 
 namespace {
 At1HalDevice g_device;
@@ -15,10 +21,30 @@ At1HalQueue g_queue;
 std::atomic<unsigned> errors{};
 namespace host_presentation { using Clock = std::chrono::steady_clock; }
 struct CaptureGate { bool active{}; bool armed() const { return active; } } g_present_capture;
+namespace tail_trace {
+using Clock = std::chrono::steady_clock;
+std::pair<unsigned,unsigned> range() { return {}; }
+template<class... Args> void event(Args...) {}
+}
+namespace draw_trace {
+struct SubmissionAudit {
+    void submit(std::span<const At1HalCommandBuffer>) {}
+};
+SubmissionAudit pending() { return {}; }
+}
+namespace hitch_history {
+template<class... Args> void mark(Args...) {}
+}
 struct LiveStep {
     enum Phase { fence, queue };
+    struct Tail { tail_trace::Clock::time_point begin{}; } tail;
     LiveStep(Phase, const char *, std::uint64_t, std::uint64_t, unsigned) {}
 };
+struct PayloadPool {
+    void clear() {}
+    void submitted(At1HalSubmissionIndex) {}
+} g_window_payload_pool;
+[[noreturn]] void exit_failed_presentation() { std::abort(); }
 
 void require(bool ok, const char *reason) {
     if (!ok) {
@@ -31,38 +57,29 @@ void require_live_device() { require(!errors.load(), "WGPU error/device loss"); 
 #include "live_submission_policy.hpp"
 
 
-void check_receipts() {
-    using Verdict = LiveSubmissions::Verdict;
+void check_prefix_retirement() {
     LiveSubmissions state;
-    // Mirror a backend with undispatched receipts: use exact fence IDs and
-    // deliberately withhold delivery. No fake poll, indexed wait, or submit.
-    state.bind_queue();
-    auto &stale = state.receipts[0];
-    stale.epoch = state.epoch;
-    stale.fence = 1;
-    stale.verdict.store(Verdict::waiting);
     state.bind_queue();
     state.last = LiveSubmissions::limit();
     state.size = LiveSubmissions::limit();
     state.next = state.size % state.fences.size();
     for (unsigned i=0; i<state.size; ++i) state.fences[i] = i+1;
-    auto &now = state.receipts[1];
-    now.epoch = state.epoch;
-    now.fence = state.last;
-    stale.verdict.store(Verdict::success);
-    now.verdict.store(Verdict::failed);
-    state.collect();
-    require(state.completed == 0 && state.size == state.last, "stale/failed receipt retired live capacity");
-    now.fence = 1;
-    now.verdict.store(Verdict::success);
-    state.collect();
-    require(state.completed == 1 && state.size == state.last-1 &&
-            state.partial_retirements.load() == 1, "exact prefix retirement failed");
+
+    state.retire_through(0);
+    state.retire_through(state.last+1);
+    require(state.completed == 0 && state.size == state.last, "out-of-range fence retired live capacity");
+    state.retire_through(1);
+    require(state.completed == 1 && state.size == state.last-1, "completed fence did not retire its exact prefix");
+    state.retire_through(1);
+    require(state.completed == 1 && state.size == state.last-1, "duplicate fence freed another credit");
 }
+
 }
 
 int main() {
-    check_receipts();
+    check_prefix_retirement();
+    const auto *flag = std::getenv("AT1_VULKAN_SOURCE_ENCODE_BEFORE_FENCE_QA");
+    const bool late_admission = flag && std::strcmp(flag, "1") == 0;
     auto descriptor = AT1_HAL_CONTEXT_DESCRIPTOR_INIT;
     descriptor.backends = At1HalInstanceBackend_Vulkan;
     descriptor.flags = At1HalInstanceFlag_Validation;
@@ -91,14 +108,16 @@ int main() {
     bd.size = frames*bytes;
     bd.usage = At1HalBufferUsage_CopyDst | At1HalBufferUsage_MapRead;
     auto dst = at1HalDeviceCreateBuffer(g_device, &bd);
-    auto submit = [&](unsigned frame, unsigned copies) {
+    auto submit = [&](unsigned frame, unsigned copies, bool admit_after_encode = false) {
         auto enc = at1HalBeginEncoding(g_device, nullptr);
         // A fixed transfer burst, repeated identically at each depth, gives
         // the backend a chance to keep multiple submissions outstanding.
         for (unsigned copy=0; copy<copies; ++copy)
             at1HalEncoderCopyBufferToBuffer(enc, src, 0, dst, frame*bytes, bytes);
         auto cmd = at1HalEncoderFinish(enc, nullptr);
-        g_live_submissions.submit(cmd);
+        if (admit_after_encode) g_live_submissions.admit();
+        const auto expected = g_live_submissions.last + 1;
+        require(g_live_submissions.submit(cmd) == expected, "staging or recording emitted a separate submission");
         at1HalCommandBufferRelease(cmd);
         at1HalEncoderRelease(enc);
     };
@@ -117,8 +136,9 @@ int main() {
             require(g_live_submissions.size < LiveSubmissions::limit(), "optional work consumed canonical reserve");
             ++spare;
         }
-        g_live_submissions.admit();
-        submit(frame, 64);
+        const bool overlap = !capture && late_admission;
+        if (!overlap) g_live_submissions.admit();
+        submit(frame, 64, overlap);
         const auto pending = g_live_submissions.size;
         require(pending <= (capture ? LiveSubmissions::capture_limit : LiveSubmissions::limit()),
                 "capacity or exact-capture admission exceeded budget");
@@ -163,8 +183,9 @@ int main() {
     at1HalAdapterRelease(adapter);
     at1HalContextRelease(instance);
     require_live_device();
-    std::printf("PASS depth=%u digest=%llx peak=%u waits=%llu partial=%llu optional=%u\n",
+    std::printf("PASS depth=%u digest=%llx peak=%u waits=%llu partial=%llu optional=%u overlap=%u\n",
                 LiveSubmissions::limit(), static_cast<unsigned long long>(digest), peak,
                 static_cast<unsigned long long>(g_live_submissions.waits.load()),
-                static_cast<unsigned long long>(g_live_submissions.partial_retirements.load()), spare);
+                static_cast<unsigned long long>(g_live_submissions.partial_retirements.load()),
+                spare, unsigned(late_admission));
 }

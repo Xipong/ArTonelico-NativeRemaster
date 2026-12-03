@@ -24,9 +24,11 @@ pub(crate) struct Device {
     pub state: Mutex<commands::QueueState>,
     pub adapter: Arc<Adapter>,
     pub features: wgt::Features,
+    pub ordered_fragment_interlock: bool,
     pub limits: wgt::Limits,
     pub ordered_buffers: wgt::BufferUses,
     pub ordered_textures: wgt::TextureUses,
+    pub pipeline_cache: std::sync::OnceLock<Option<pipeline_cache::PipelineCache>>,
     error_callback: At1HalUncapturedErrorCallbackInfo,
     lost_callback: At1HalDeviceLostCallbackInfo,
     pub lost: AtomicBool,
@@ -41,6 +43,9 @@ impl Device {
     }
     pub fn fence(&self) -> &dyn hal::DynFence {
         self.fence.as_deref().unwrap()
+    }
+    pub fn pipeline_cache(&self) -> Option<&dyn hal::DynPipelineCache> {
+        self.pipeline_cache.get()?.as_ref().map(|cache| cache.raw.as_ref())
     }
     pub fn report_error(&self, kind: u32, message: &str) {
         if let Some(callback) = self.error_callback.callback {
@@ -75,6 +80,9 @@ impl Device {
 }
 impl Drop for Device {
     fn drop(&mut self) {
+        if let Some(cache) = self.pipeline_cache.take().flatten() {
+            unsafe { self.raw.destroy_pipeline_cache(cache.raw) };
+        }
         self.state.get_mut().destroy(&*self.raw);
         if let Some(fence) = self.fence.take() {
             unsafe { self.raw.destroy_fence(fence) };
@@ -329,6 +337,27 @@ pub unsafe extern "C" fn at1HalSelectAdapter(
         arc_handle(adapter)
     })
 }
+fn device_memory_hints(backend: wgt::Backend) -> wgt::MemoryHints {
+    if cfg!(target_os = "windows") && backend == wgt::Backend::Vulkan {
+        const MIB: u64 = 1024 * 1024;
+        let selected = std::env::var("AT1_VULKAN_MEMORY_HINT_QA");
+        let hint = match selected.as_deref() {
+            Ok("usage") => wgt::MemoryHints::MemoryUsage,
+            Ok("small") => wgt::MemoryHints::Manual {
+                suballocated_device_memory_block_size: 32 * MIB..128 * MIB,
+            },
+            Ok("performance") | Err(_) => return wgt::MemoryHints::Performance,
+            Ok(other) => {
+                eprintln!("[at1-vulkan-memory] unknown QA hint={other:?}; using performance");
+                return wgt::MemoryHints::Performance;
+            }
+        };
+        eprintln!("[at1-vulkan-memory] QA hint={hint:?}");
+        return hint;
+    }
+    wgt::MemoryHints::Performance
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn at1HalOpenDevice(
     adapter: At1HalAdapter,
@@ -366,11 +395,10 @@ pub unsafe extern "C" fn at1HalOpenDevice(
     let result = if let Some(message) = err {
         Err(message)
     } else {
-        adapter
-            .raw
-            .open(required, &limits, &wgt::MemoryHints::Performance)
+        let memory_hints = device_memory_hints(adapter.info.backend);
+        interlock::open_device(&adapter, required, &limits, &memory_hints)
             .map_err(|e| e.to_string())
-            .and_then(|opened| {
+            .and_then(|(opened, ordered_fragment_interlock)| {
                 let fence = opened.device.create_fence().map_err(|e| e.to_string())?;
                 Ok(Arc::new(Device {
                     encoder_pool: Arc::new(Mutex::new(Vec::new())),
@@ -380,9 +408,11 @@ pub unsafe extern "C" fn at1HalOpenDevice(
                     state: Mutex::new(commands::QueueState::new(timing)),
                     adapter: adapter.clone(),
                     features: required,
+                    ordered_fragment_interlock,
                     limits,
                     ordered_buffers: adapter.raw.get_ordered_buffer_usages(),
                     ordered_textures: adapter.raw.get_ordered_texture_usages(),
+                    pipeline_cache: std::sync::OnceLock::new(),
                     error_callback: d.uncapturedErrorCallbackInfo,
                     lost_callback: d.deviceLostCallbackInfo,
                     lost: AtomicBool::new(false),
@@ -396,6 +426,11 @@ pub unsafe extern "C" fn at1HalOpenDevice(
             ptr::null_mut()
         }
     }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1HalDeviceHasOrderedFragmentInterlock(device: At1HalDevice) -> At1HalBool {
+    (!device.is_null() && ref_handle::<Device, _>(device).ordered_fragment_interlock) as At1HalBool
 }
 
 fn output_string(s: String) -> At1HalStringView {
