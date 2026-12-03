@@ -11361,28 +11361,40 @@ void scene_submitted() {
         if (published || bank.owned() || (bank.gen && bank.gen.get()==SC.selection)) { ++it; continue; }
         it=native_targets.erase(it);
     }
-    // Reuse detached attachments only after all commands referring to their
-    // Gen have been recorded and every presentation lease has expired. Queue
-    // ordering protects already-submitted draws; no host GPU wait is needed.
-    // Bound the pool independently of resolution and slow presentation.
+    // After handoff, retired generations can supply spare backing. Earlier
+    // commands own their views and run before any use by the next source.
+    // make_gen still requires the separate presentation/alias lease to expire.
     constexpr std::uint64_t pool_limit = 128ull<<20;
     const auto bytes = [](const Gen &g) {
         return std::uint64_t(g.w)*g.h*(4u+(g.depth_owner?12u:0u))+g.source_snapshot_bytes;
     };
-    for (auto &retired : LV.retired) {
-        if (!retired || retired->obsolete_extent || bytes(*retired)>pool_limit) continue;
-        auto *slot = &LV.recycled.front();
-        for (auto &spare : LV.recycled)
-            if (!spare) { slot=&spare; break; }
-            else if (spare->sealed_color.expired()) slot=&spare;
-        std::uint64_t total=bytes(*retired);
-        for (const auto &spare : LV.recycled) if (&spare!=slot && spare) total+=bytes(*spare);
-        if (total<=pool_limit) {
-            // Only color, view parameters and eligible depth are reused.
-            // Sealed motion frames and encoded commands own their resources.
-            retired->motion.reset();
-            *slot=std::move(retired);
+    std::uint64_t pooled_bytes=0;
+    for (const auto &spare:LV.recycled) if (spare) pooled_bytes+=bytes(*spare);
+    for (auto &retired:LV.retired) {
+        if (!retired || retired->obsolete_extent) continue;
+        // A color fork shares the working Z plane. Keep only the detached
+        // color backing so each retired color does not consume another Z
+        // plane's worth of the spare budget.
+        if (retired->depth_owner.use_count()>1) {
+            retired->depth_owner.reset();
+            retired->depth=nullptr;
+            retired->depth_view=nullptr;
         }
+        const auto retired_bytes=bytes(*retired);
+        if (retired_bytes>pool_limit) continue;
+        auto slot=std::ranges::find_if(LV.recycled,[](const auto &spare){ return !spare; });
+        // Replace older spares under pressure even when a slot is empty.
+        // Leases own their own references if their spare is evicted.
+        while (slot==LV.recycled.end() || pooled_bytes+retired_bytes>pool_limit) {
+            slot=std::ranges::min_element(LV.recycled,[](const auto &a,const auto &b){
+                return a && (!b || a->id<b->id);
+            });
+            pooled_bytes-=bytes(**slot);
+            slot->reset();
+        }
+        retired->motion.reset();
+        *slot=std::move(retired);
+        pooled_bytes+=retired_bytes;
     }
     LV.retired.clear();
 }
